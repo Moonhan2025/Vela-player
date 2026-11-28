@@ -67,6 +67,12 @@ same option).
   弹幕速度, 弹幕随屏幕缩放, 防挡字幕, blocked keywords (comma separated) and
   the mounted-source list with per-source offsets. Settings apply live and the
   popover animates in/out.
+- The bottom control bar follows the Bilibili fullscreen layout: a full-width
+  gradient strip with a flat icon row (play/time, danmaku on-off + settings,
+  send capsule, quality/rate pills, volume, diagnostics, fullscreen) that
+  fades and slides away after 3s of inactivity — even while paused. In that
+  hidden state a TV-style pause badge sits bottom-right and resumes playback
+  when clicked.
 - Hold the left mouse button on the video, or hold the Right arrow key, to
   play at 2x (a `» 2x 快进中` badge appears); release restores the previous
   rate. A short Right-arrow tap seeks +5 s. Danmaku font size is adjustable

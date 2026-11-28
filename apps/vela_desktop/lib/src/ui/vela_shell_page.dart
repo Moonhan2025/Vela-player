@@ -162,13 +162,11 @@ class _VelaShellPageState extends State<VelaShellPage>
       setState(() => _osdVisible = true);
     }
     _osdHideTimer?.cancel();
-    if (_autoHideLocked ||
-        !widget.controller.mediaVisible ||
-        !widget.controller.playbackState.isPlaying) {
+    if (_autoHideLocked || !widget.controller.mediaVisible) {
       return;
     }
     _osdHideTimer = Timer(const Duration(seconds: 3), () {
-      if (!mounted || _autoHideLocked || !widget.controller.playbackState.isPlaying) {
+      if (!mounted || _autoHideLocked) {
         return;
       }
       setState(() => _osdVisible = false);
@@ -452,11 +450,24 @@ class _VelaShellPageState extends State<VelaShellPage>
                   right: 0,
                   child: IgnorePointer(child: Center(child: _SpeedBoostBadge())),
                 ),
+              if (ctrl.mediaVisible &&
+                  !ctrl.playbackState.isPlaying &&
+                  !_osdVisible)
+                Positioned(
+                  right: 16,
+                  bottom: 14,
+                  child: _PausedBadge(
+                    onTap: () {
+                      _bumpOsdVisibility();
+                      unawaited(ctrl.togglePlayPause());
+                    },
+                  ),
+                ),
               Align(
                 alignment: Alignment.bottomCenter,
                 child: PlaybackOsdOverlay(
                   controller: ctrl,
-                  visible: _osdVisible || !ctrl.playbackState.isPlaying,
+                  visible: _osdVisible,
                   danmakuFocusNode: _danmakuFocusNode,
                   onUserInteraction: _bumpOsdVisibility,
                   onLockAutoHideChanged: (locked) {
@@ -469,6 +480,57 @@ class _VelaShellPageState extends State<VelaShellPage>
           ),
         );
       },
+    );
+  }
+}
+
+class _PausedBadge extends StatelessWidget {
+  const _PausedBadge({required this.onTap});
+
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return TweenAnimationBuilder<double>(
+      tween: Tween<double>(begin: 0.0, end: 1.0),
+      duration: const Duration(milliseconds: 200),
+      curve: Curves.easeOutCubic,
+      builder: (context, t, child) {
+        return Opacity(
+          opacity: t,
+          child: Transform.scale(scale: 0.85 + 0.15 * t, child: child),
+        );
+      },
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+          decoration: BoxDecoration(
+            color: const Color(0xB3000000),
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: const Color(0x22FFFFFF)),
+          ),
+          child: const Stack(
+            alignment: Alignment.center,
+            children: <Widget>[
+              Icon(Icons.tv_rounded, size: 30, color: Colors.white),
+              Positioned(
+                right: 1,
+                bottom: 1,
+                child: Icon(
+                  Icons.pause_rounded,
+                  size: 14,
+                  color: Colors.white,
+                  shadows: <Shadow>[
+                    Shadow(color: Colors.black54, blurRadius: 2),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }

@@ -117,12 +117,14 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
 
     return IgnorePointer(
       ignoring: !showControls,
-      child: AnimatedOpacity(
-        opacity: showControls ? 1.0 : 0.0,
-        duration: const Duration(milliseconds: 180),
+      child: AnimatedSlide(
+        offset: showControls ? Offset.zero : const Offset(0, 0.12),
+        duration: const Duration(milliseconds: 200),
         curve: Curves.easeOutCubic,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(20, 12, 20, 18),
+        child: AnimatedOpacity(
+          opacity: showControls ? 1.0 : 0.0,
+          duration: const Duration(milliseconds: 180),
+          curve: Curves.easeOutCubic,
           child: Column(
             mainAxisAlignment: MainAxisAlignment.end,
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -150,7 +152,7 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
                         key: ValueKey<String>('popover-${_openPopover.name}'),
                         alignment: Alignment.bottomRight,
                         child: Padding(
-                          padding: const EdgeInsets.only(bottom: 10),
+                          padding: const EdgeInsets.only(right: 16, bottom: 8),
                           child: MouseRegion(
                             onEnter: (_) {
                               _hoveredOsd = true;
@@ -174,181 +176,198 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
                   _hoveredOsd = false;
                   _syncAutoHideLock();
                 },
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(16),
-                  child: BackdropFilter(
-                    filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
-                    child: Container(
-                      padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
-                      decoration: BoxDecoration(
-                        color: const Color(0xBA14161D),
-                        borderRadius: BorderRadius.circular(16),
-                        border: Border.all(color: const Color(0x24FFFFFF)),
+                child: Container(
+                  decoration: const BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: <Color>[
+                        Color(0x00000000),
+                        Color(0x99000000),
+                        Color(0xE0000000),
+                      ],
+                      stops: <double>[0.0, 0.45, 1.0],
+                    ),
+                  ),
+                  padding: const EdgeInsets.fromLTRB(16, 14, 16, 8),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      _HeatmapSeekBar(
+                        position: state.position,
+                        duration: state.duration,
+                        buffered: state.buffered,
+                        buckets: ctrl.densityBuckets,
+                        onSeek: (target) {
+                          widget.onUserInteraction();
+                          unawaited(ctrl.seekTo(target));
+                        },
                       ),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
+                      const SizedBox(height: 2),
+                      Row(
                         children: <Widget>[
-                          _HeatmapSeekBar(
-                            position: state.position,
-                            duration: state.duration,
-                            buffered: state.buffered,
-                            buckets: ctrl.densityBuckets,
-                            onSeek: (target) {
+                          _OsdIconButton(
+                            tooltip: state.isPlaying ? '暂停 (Space)' : '播放 (Space)',
+                            icon: state.isPlaying
+                                ? Icons.pause_rounded
+                                : Icons.play_arrow_rounded,
+                            iconSize: 26,
+                            onTap: () {
                               widget.onUserInteraction();
-                              unawaited(ctrl.seekTo(target));
+                              unawaited(ctrl.togglePlayPause());
                             },
                           ),
-                          const SizedBox(height: 8),
-                          Row(
-                            children: <Widget>[
-                              _OsdIconButton(
-                                tooltip: state.isPlaying ? '暂停 (Space)' : '播放 (Space)',
-                                icon: state.isPlaying
-                                    ? Icons.pause_rounded
-                                    : Icons.play_arrow_rounded,
-                                iconSize: 24,
-                                onTap: () {
-                                  widget.onUserInteraction();
-                                  unawaited(ctrl.togglePlayPause());
-                                },
-                              ),
-                              const SizedBox(width: 6),
-                              Text(
-                                '${_fmt(state.position)} / ${_fmt(state.duration)}',
-                                style: const TextStyle(
-                                  color: Colors.white70,
-                                  fontSize: 12,
-                                  fontFeatures: <FontFeature>[
-                                    FontFeature.tabularFigures(),
-                                  ],
+                          const SizedBox(width: 2),
+                          Text(
+                            '${_fmt(state.position)} / ${_fmt(state.duration)}',
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                              fontFeatures: <FontFeature>[
+                                FontFeature.tabularFigures(),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          _OsdIconButton(
+                            tooltip:
+                                ctrl.danmakuVisible ? '关闭弹幕 (D)' : '显示弹幕 (D)',
+                            icon: ctrl.danmakuVisible
+                                ? Icons.subtitles_rounded
+                                : Icons.subtitles_off_rounded,
+                            active: ctrl.danmakuVisible,
+                            onTap: () {
+                              widget.onUserInteraction();
+                              ctrl.toggleDanmakuVisible();
+                            },
+                          ),
+                          _OsdIconButton(
+                            tooltip: '弹幕设置',
+                            icon: Icons.tune_rounded,
+                            active: _openPopover == _OsdPopover.danmaku,
+                            onTap: () =>
+                                _togglePopover(_OsdPopover.danmaku),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: _DanmakuSendCapsule(
+                              focusNode: widget.danmakuFocusNode,
+                              textController: _danmakuInput,
+                              danmakuEnabled: ctrl.danmakuVisible,
+                              selectedColorArgb: _selectedColorArgb,
+                              onCycleColor: () {
+                                widget.onUserInteraction();
+                                final idx = _danmakuPalette
+                                    .indexOf(_selectedColorArgb);
+                                setState(() {
+                                  _selectedColorArgb = _danmakuPalette[
+                                      (idx + 1) % _danmakuPalette.length];
+                                });
+                              },
+                              onToggleDanmaku: () {
+                                widget.onUserInteraction();
+                                ctrl.toggleDanmakuVisible();
+                              },
+                              onSubmit: _submitDanmaku,
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          _OsdPillButton(
+                            label: _slotChipText(ctrl.activeSlotSpec),
+                            active: _openPopover == _OsdPopover.quality ||
+                                ctrl.activeSlot > 0,
+                            accent: const Color(0xFFFB7299),
+                            tooltip: '画质增强与 RIFE 补帧设置',
+                            leadingIcon: Icons.settings_rounded,
+                            rotateIconOnHoverDegrees: -45.0,
+                            onTap: () => _togglePopover(_OsdPopover.quality),
+                          ),
+                          const SizedBox(width: 4),
+                          _OsdPillButton(
+                            label:
+                                '${state.rate.toStringAsFixed(state.rate == state.rate.roundToDouble() ? 1 : 2)}x',
+                            active: _openPopover == _OsdPopover.tracksAndSpeed,
+                            accent: const Color(0xFF00AEEC),
+                            onTap: () =>
+                                _togglePopover(_OsdPopover.tracksAndSpeed),
+                          ),
+                          const SizedBox(width: 6),
+                          _OsdIconButton(
+                            tooltip: state.isMuted ? '取消静音' : '静音',
+                            icon: state.isMuted || state.volume <= 0.1
+                                ? Icons.volume_off_rounded
+                                : (state.volume < 50
+                                    ? Icons.volume_down_rounded
+                                    : Icons.volume_up_rounded),
+                            onTap: () {
+                              widget.onUserInteraction();
+                              unawaited(ctrl.toggleMute());
+                            },
+                          ),
+                          SizedBox(
+                            width: 76,
+                            child: SliderTheme(
+                              data: SliderTheme.of(context).copyWith(
+                                trackHeight: 2.5,
+                                thumbShape: const RoundSliderThumbShape(
+                                  enabledThumbRadius: 5,
                                 ),
+                                overlayShape:
+                                    SliderComponentShape.noOverlay,
                               ),
-                              const SizedBox(width: 10),
-                              _OsdIconButton(
-                                tooltip: state.isMuted ? '取消静音' : '静音',
-                                icon: state.isMuted || state.volume <= 0.1
-                                    ? Icons.volume_off_rounded
-                                    : (state.volume < 50
-                                        ? Icons.volume_down_rounded
-                                        : Icons.volume_up_rounded),
-                                onTap: () {
+                              child: Slider(
+                                value: state.isMuted
+                                    ? 0.0
+                                    : state.volume.clamp(0.0, 100.0),
+                                max: 100.0,
+                                activeColor: const Color(0xFF00AEEC),
+                                inactiveColor: Colors.white24,
+                                onChanged: (v) {
                                   widget.onUserInteraction();
-                                  unawaited(ctrl.toggleMute());
+                                  if (state.isMuted && v > 0) {
+                                    unawaited(ctrl.toggleMute());
+                                  }
+                                  unawaited(ctrl.setVolume(v));
                                 },
                               ),
-                              SizedBox(
-                                width: 74,
-                                child: SliderTheme(
-                                  data: SliderTheme.of(context).copyWith(
-                                    trackHeight: 2.5,
-                                    thumbShape: const RoundSliderThumbShape(
-                                      enabledThumbRadius: 5,
-                                    ),
-                                    overlayShape:
-                                        SliderComponentShape.noOverlay,
-                                  ),
-                                  child: Slider(
-                                    value: state.isMuted
-                                        ? 0.0
-                                        : state.volume.clamp(0.0, 100.0),
-                                    max: 100.0,
-                                    activeColor: const Color(0xFF00AEEC),
-                                    inactiveColor: Colors.white24,
-                                    onChanged: (v) {
-                                      widget.onUserInteraction();
-                                      if (state.isMuted && v > 0) {
-                                        unawaited(ctrl.toggleMute());
-                                      }
-                                      unawaited(ctrl.setVolume(v));
-                                    },
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: 10),
-                              Expanded(
-                                child: _DanmakuSendCapsule(
-                                  focusNode: widget.danmakuFocusNode,
-                                  textController: _danmakuInput,
-                                  danmakuEnabled: ctrl.danmakuVisible,
-                                  selectedColorArgb: _selectedColorArgb,
-                                  onCycleColor: () {
-                                    widget.onUserInteraction();
-                                    final idx = _danmakuPalette
-                                        .indexOf(_selectedColorArgb);
-                                    setState(() {
-                                      _selectedColorArgb = _danmakuPalette[
-                                          (idx + 1) % _danmakuPalette.length];
-                                    });
-                                  },
-                                  onToggleDanmaku: () {
-                                    widget.onUserInteraction();
-                                    ctrl.toggleDanmakuVisible();
-                                  },
-                                  onSubmit: _submitDanmaku,
-                                ),
-                              ),
-                              const SizedBox(width: 10),
-                              _OsdPillButton(
-                                label: '${state.rate.toStringAsFixed(state.rate == state.rate.roundToDouble() ? 1 : 2)}x',
-                                active: _openPopover == _OsdPopover.tracksAndSpeed,
-                                accent: const Color(0xFF00AEEC),
-                                onTap: () =>
-                                    _togglePopover(_OsdPopover.tracksAndSpeed),
-                              ),
-                              const SizedBox(width: 6),
-                              _OsdPillButton(
-                                label: '弹幕 (${ctrl.danmakuSources.length})',
-                                active: _openPopover == _OsdPopover.danmaku,
-                                accent: const Color(0xFF00AEEC),
-                                onTap: () => _togglePopover(_OsdPopover.danmaku),
-                              ),
-                              const SizedBox(width: 6),
-                              _OsdPillButton(
-                                label: _slotChipText(ctrl.activeSlotSpec),
-                                active: _openPopover == _OsdPopover.quality ||
-                                    ctrl.activeSlot > 0,
-                                accent: const Color(0xFFFB7299),
-                                tooltip: '画质增强与 RIFE 补帧设置',
-                                leadingIcon: Icons.settings_rounded,
-                                rotateIconOnHoverDegrees: -45.0,
-                                onTap: () => _togglePopover(_OsdPopover.quality),
-                              ),
-                              const SizedBox(width: 6),
-                              _OsdIconButton(
-                                tooltip: '设置与实时诊断',
-                                icon: Icons.settings_rounded,
-                                rotateOnHoverDegrees: -45.0,
-                                active: ctrl.diagnosticsOpen,
-                                onTap: () {
-                                  widget.onUserInteraction();
-                                  ctrl.toggleDiagnosticsDrawer();
-                                },
-                              ),
-                              _OsdIconButton(
-                                tooltip: '返回主页',
-                                icon: Icons.home_outlined,
-                                onTap: () {
-                                  widget.onUserInteraction();
-                                  unawaited(ctrl.closeCurrentMedia());
-                                },
-                              ),
-                              _OsdIconButton(
-                                tooltip: ctrl.windowState.isFullscreen
-                                    ? '退出全屏 (F11)'
-                                    : '全屏 (F11)',
-                                icon: ctrl.windowState.isFullscreen
-                                    ? Icons.fullscreen_exit_rounded
-                                    : Icons.fullscreen_rounded,
-                                onTap: () {
-                                  widget.onUserInteraction();
-                                  unawaited(ctrl.toggleFullscreen());
-                                },
-                              ),
-                            ],
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                          _OsdIconButton(
+                            tooltip: '设置与实时诊断',
+                            icon: Icons.settings_rounded,
+                            rotateOnHoverDegrees: -45.0,
+                            active: ctrl.diagnosticsOpen,
+                            onTap: () {
+                              widget.onUserInteraction();
+                              ctrl.toggleDiagnosticsDrawer();
+                            },
+                          ),
+                          if (!ctrl.windowState.isFullscreen)
+                            _OsdIconButton(
+                              tooltip: '返回主页',
+                              icon: Icons.home_outlined,
+                              onTap: () {
+                                widget.onUserInteraction();
+                                unawaited(ctrl.closeCurrentMedia());
+                              },
+                            ),
+                          _OsdIconButton(
+                            tooltip: ctrl.windowState.isFullscreen
+                                ? '退出全屏 (F11)'
+                                : '全屏 (F11)',
+                            icon: ctrl.windowState.isFullscreen
+                                ? Icons.fullscreen_exit_rounded
+                                : Icons.fullscreen_rounded,
+                            onTap: () {
+                              widget.onUserInteraction();
+                              unawaited(ctrl.toggleFullscreen());
+                            },
                           ),
                         ],
                       ),
-                    ),
+                    ],
                   ),
                 ),
               ),
