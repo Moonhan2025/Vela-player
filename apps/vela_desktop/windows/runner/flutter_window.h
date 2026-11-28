@@ -40,6 +40,8 @@ class FlutterWindow : public Win32Window {
   flutter::EncodableMap BuildWindowStateMap() const;
   void HandleDropFiles(HDROP drop);
   bool ToggleFullscreen();
+  bool TogglePictureInPicture();
+  void ExitPipIfActive();
   void SynthesizeChildPointerRelease();
 
   flutter::DartProject project_;
@@ -60,15 +62,18 @@ class FlutterWindow : public Win32Window {
   bool stage_visible_ = false;
 
   bool is_fullscreen_ = false;
+  bool is_pip_ = false;
   bool is_window_dragging_ = false;
   bool last_emitted_fullscreen_ = false;
   bool last_emitted_maximized_ = false;
   bool last_emitted_minimized_ = false;
   bool last_emitted_stage_visible_ = false;
+  bool last_emitted_pip_ = false;
   bool has_emitted_state_ = false;
 
   LONG_PTR saved_style_ = 0;
   WINDOWPLACEMENT saved_placement_{sizeof(WINDOWPLACEMENT)};
+  WINDOWPLACEMENT pip_saved_placement_{sizeof(WINDOWPLACEMENT)};
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_

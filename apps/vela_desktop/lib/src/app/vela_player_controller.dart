@@ -8,6 +8,7 @@ import 'package:vela_core/vela_core.dart';
 
 import '../config/vela_runtime_config.dart';
 import '../danmaku/danmu_api_sidecar_client.dart';
+import '../danmaku/danmaku_style.dart';
 import '../danmaku/vela_danmaku_pipeline.dart';
 import '../media/local_file_media_source_provider.dart';
 import '../playback/libmpv_plan_b_player_backend.dart';
@@ -71,6 +72,11 @@ class VelaPlayerController extends ChangeNotifier {
   double _danmakuScrollSpeed = 1.0;
   bool _danmakuScaleWithScreen = false;
   bool _danmakuAvoidSubtitles = false;
+  String _danmakuFontFamily = 'Microsoft YaHei';
+  bool _danmakuBold = true;
+  DanmakuStrokeStyle _danmakuStrokeStyle = DanmakuStrokeStyle.outline;
+  List<String> _localPlaylist = const <String>[];
+  int _localPlaylistIndex = -1;
   bool _diagnosticsOpen = false;
   String _statusMessage = '正在初始化 Plan B 引擎…';
   VelaToastMessage? _activeToast;
@@ -114,6 +120,20 @@ class VelaPlayerController extends ChangeNotifier {
   double get danmakuScrollSpeed => _danmakuScrollSpeed;
   bool get danmakuScaleWithScreen => _danmakuScaleWithScreen;
   bool get danmakuAvoidSubtitles => _danmakuAvoidSubtitles;
+  String get danmakuFontFamily => _danmakuFontFamily;
+  bool get danmakuBold => _danmakuBold;
+  DanmakuStrokeStyle get danmakuStrokeStyle => _danmakuStrokeStyle;
+
+  bool get hasPreviousLocalEpisode => _localPlaylistIndex > 0;
+  bool get hasNextLocalEpisode =>
+      _localPlaylistIndex >= 0 &&
+      _localPlaylistIndex < _localPlaylist.length - 1;
+  String? get previousLocalEpisodeTitle => hasPreviousLocalEpisode
+      ? p.basenameWithoutExtension(_localPlaylist[_localPlaylistIndex - 1])
+      : null;
+  String? get nextLocalEpisodeTitle => hasNextLocalEpisode
+      ? p.basenameWithoutExtension(_localPlaylist[_localPlaylistIndex + 1])
+      : null;
 
   DanmakuFilterConfig get danmakuFilterConfig =>
       danmakuPipeline is VelaDanmakuPipeline
@@ -523,6 +543,7 @@ class VelaPlayerController extends ChangeNotifier {
     if (_disposed || _busy) return;
     _busy = true;
     _currentItem = item;
+    await _refreshLocalPlaylist(item);
     _statusMessage = '正在打开 ${item.displayTitle}…';
     notifyListeners();
 
@@ -568,6 +589,41 @@ class VelaPlayerController extends ChangeNotifier {
       _busy = false;
       notifyListeners();
     }
+  }
+
+  /// Builds a PotPlayer-style sibling playlist for local files and tracks the
+  /// index of the currently opened episode.
+  Future<void> _refreshLocalPlaylist(MediaItem item) async {
+    final provider = mediaProvider;
+    final locator = item.locator.replaceAll('\\', '/');
+    if (provider is! LocalFileMediaSourceProvider ||
+        !LocalFileMediaSourceProvider.isSupportedVideoPath(locator) ||
+        !File(locator).existsSync()) {
+      _localPlaylist = const <String>[];
+      _localPlaylistIndex = -1;
+      return;
+    }
+    final paths = await provider.listSiblingVideoPaths(locator);
+    _localPlaylist = paths;
+    _localPlaylistIndex = paths.indexOf(locator);
+    if (_localPlaylistIndex < 0) {
+      _localPlaylist = const <String>[];
+    }
+  }
+
+  Future<void> playPreviousLocalEpisode() => _playLocalPlaylistOffset(-1);
+
+  Future<void> playNextLocalEpisode() => _playLocalPlaylistOffset(1);
+
+  Future<void> _playLocalPlaylistOffset(int delta) async {
+    if (_busy || _localPlaylist.isEmpty) return;
+    final target = _localPlaylistIndex + delta;
+    if (target < 0 || target >= _localPlaylist.length) return;
+    final provider = mediaProvider;
+    if (provider is! LocalFileMediaSourceProvider) return;
+    await _persistCurrentWatchProgress(force: true);
+    final item = await provider.createMediaItemFromPath(_localPlaylist[target]);
+    await openMediaItem(item);
   }
 
   Future<void> _loadDanmakuForCurrent(MediaItem item) async {
@@ -694,6 +750,8 @@ class VelaPlayerController extends ChangeNotifier {
     await danmakuPipeline.clear();
     _mediaVisible = false;
     _currentItem = null;
+    _localPlaylist = const <String>[];
+    _localPlaylistIndex = -1;
     _currentIdentity = null;
     _danmakuSources = const <DanmakuSourceInfo>[];
     _densityBuckets = const <DanmakuDensityBucket>[];
@@ -759,6 +817,13 @@ class VelaPlayerController extends ChangeNotifier {
   Future<void> toggleFullscreen() =>
       playerBackend.surfaceHost.toggleFullscreen();
 
+  Future<void> togglePictureInPicture() async {
+    final host = playerBackend.surfaceHost;
+    await host.togglePictureInPicture();
+    _windowState = host.currentWindowState;
+    notifyListeners();
+  }
+
   Future<void> beginWindowDrag() =>
       playerBackend.surfaceHost.beginWindowDrag();
 
@@ -813,6 +878,34 @@ class VelaPlayerController extends ChangeNotifier {
     notifyListeners();
   }
 
+  void setDanmakuFontFamily(String family) {
+    _danmakuFontFamily = family;
+    notifyListeners();
+  }
+
+  void setDanmakuBold(bool value) {
+    _danmakuBold = value;
+    notifyListeners();
+  }
+
+  void setDanmakuStrokeStyle(DanmakuStrokeStyle style) {
+    _danmakuStrokeStyle = style;
+    notifyListeners();
+  }
+
+  void resetDanmakuStyleDefaults() {
+    _danmakuOpacity = 0.38;
+    _danmakuDisplayArea = 0.55;
+    _danmakuFontScale = 1.0;
+    _danmakuScrollSpeed = 1.0;
+    _danmakuScaleWithScreen = false;
+    _danmakuAvoidSubtitles = false;
+    _danmakuFontFamily = 'Microsoft YaHei';
+    _danmakuBold = true;
+    _danmakuStrokeStyle = DanmakuStrokeStyle.outline;
+    notifyListeners();
+  }
+
   Future<void> updateDanmakuFilter(
     DanmakuFilterConfig Function(DanmakuFilterConfig current) mutate,
   ) async {
@@ -831,6 +924,7 @@ class VelaPlayerController extends ChangeNotifier {
     required String text,
     DanmakuMode mode = DanmakuMode.scrollRtl,
     int colorArgb = 0xFFFFFFFF,
+    double fontSize = 25.0,
   }) async {
     final trimmed = text.trim();
     if (trimmed.isEmpty) return;
@@ -843,6 +937,7 @@ class VelaPlayerController extends ChangeNotifier {
         text: trimmed,
         mode: mode,
         colorArgb: colorArgb,
+        fontSize: fontSize,
       ),
     );
     pushToast(

@@ -531,6 +531,45 @@ chain_1_rife=no
       expect(classic.usesMpvDanmaku, isTrue);
     });
   });
+
+  group('Local playlist', () {
+    test('naturally orders episode filenames', () {
+      expect(
+        LocalFileMediaSourceProvider.naturalCompare(
+          'Koori no Jouheki - 2 [WebRip].mkv',
+          'Koori no Jouheki - 10 [WebRip].mkv',
+        ),
+        lessThan(0),
+      );
+      expect(
+        LocalFileMediaSourceProvider.naturalCompare('第2话.mkv', '第10话.mkv'),
+        lessThan(0),
+      );
+      expect(
+        LocalFileMediaSourceProvider.naturalCompare('EP10.mkv', 'EP10.MKV'),
+        0,
+      );
+    });
+
+    test('scans sibling videos in natural order and ignores non-video', () async {
+      final tempDir = await Directory.systemTemp.createTemp('vela_playlist_');
+      addTearDown(() => tempDir.delete(recursive: true));
+      for (final name in <String>['EP10.mkv', 'EP2.mkv', 'note.txt']) {
+        File(p.join(tempDir.path, name)).writeAsStringSync('');
+      }
+      Directory(p.join(tempDir.path, 'sub')).createSync();
+
+      final provider = LocalFileMediaSourceProvider(
+        historyStore: LocalWatchHistoryStore(persistToDisk: false),
+      );
+      final paths = await provider.listSiblingVideoPaths(
+        p.join(tempDir.path, 'EP10.mkv'),
+      );
+      expect(paths, hasLength(2));
+      expect(p.basename(paths.first), 'EP2.mkv');
+      expect(p.basename(paths.last), 'EP10.mkv');
+    });
+  });
 }
 
 class _FakeQualityPlayerBackend implements PlayerBackend {

@@ -56,6 +56,7 @@ class _PendingItem {
     required this.startTime,
     required this.endTime,
     required this.fontSize,
+    required this.width,
   });
 
   final DanmakuComment comment;
@@ -64,6 +65,7 @@ class _PendingItem {
   final double startTime;
   final double endTime;
   final double fontSize;
+  final double width;
   bool dropped = false;
 }
 
@@ -78,7 +80,7 @@ class _PendingItem {
 class DanmakuLayoutEngine {
   const DanmakuLayoutEngine._();
 
-  static const Duration defaultScrollDuration = Duration(seconds: 12);
+  static const Duration defaultScrollDuration = Duration(seconds: 14);
   static const Duration defaultFixedDuration = Duration(seconds: 5);
 
   /// Stage 0 logarithmic font growth for merged duplicate comments.
@@ -154,6 +156,9 @@ class DanmakuLayoutEngine {
 
     final scrollSec = math.max(1.0, scrollDuration.inMicroseconds / 1000000.0);
     final fixedSec = math.max(0.5, fixedDuration.inMicroseconds / 1000000.0);
+    // Constant scroll speed: longer comments keep travelling for longer
+    // instead of speeding up to finish in the same time window.
+    final scrollVelocity = canvasWidth / scrollSec;
 
     // 1. Build pending items with merged `xN` labels & logarithmic font sizes.
     // uosc_danmaku grows merged fonts by 8pt per log(n) at a 66pt base, max 100.
@@ -165,21 +170,28 @@ class DanmakuLayoutEngine {
       final startSec = c.timestamp.inMicroseconds / 1000000.0;
       final isFixed = c.mode == DanmakuMode.topFixed ||
           c.mode == DanmakuMode.bottomFixed;
-      final durSec = isFixed ? fixedSec : scrollSec;
+      final selfScale =
+          c.isSelf ? (c.fontSize / 25.0).clamp(0.5, 2.0) : 1.0;
       final fs = mergedFontSize(
-        baseFontSize,
+        baseFontSize * selfScale,
         count,
         growth: mergeGrowth,
         maxSize: mergeMaxSize,
       );
+      final displayText = formatMergedText(c.text, count);
+      final width = math.max(1.0, measureWidth(displayText, fs));
+      final endSec = isFixed
+          ? startSec + fixedSec
+          : startSec + (canvasWidth + width) / scrollVelocity;
       pending.add(
         _PendingItem(
           comment: c,
           mergeCount: count,
-          displayText: formatMergedText(c.text, count),
+          displayText: displayText,
           startTime: startSec,
-          endTime: startSec + durSec,
+          endTime: endSec,
           fontSize: fs,
+          width: width,
         ),
       );
     }
@@ -248,7 +260,7 @@ class DanmakuLayoutEngine {
     for (final item in pending) {
       if (item.dropped) continue;
       final c = item.comment;
-      final width = math.max(1.0, measureWidth(item.displayText, item.fontSize));
+      final width = item.width;
       // Lanes reserve the pitch plus extra room for merged (larger) fonts.
       final itemHeight = math.max(laneHeight, item.fontSize * 1.5);
 
@@ -275,6 +287,18 @@ class DanmakuLayoutEngine {
             velocity: 0,
           ),
         );
+        // Fixed comments hold their lane for their whole lifetime; scrolling
+        // comments must not be scheduled across them.
+        final fixedBlocker = _ActiveLaneEntry(
+          y: y,
+          height: itemHeight,
+          startTime: item.startTime,
+          endTime: item.endTime,
+          length: width,
+          velocity: 0,
+        );
+        rtlEntries.add(fixedBlocker);
+        ltrEntries.add(fixedBlocker);
         laidOut.add(
           DanmakuLayoutItem(
             comment: c,
@@ -328,7 +352,7 @@ class DanmakuLayoutEngine {
         );
       } else if (c.mode == DanmakuMode.reverseScrollLtr) {
         ltrEntries.removeWhere((e) => e.endTime <= item.startTime);
-        final velocity = (width + canvasWidth) / scrollSec;
+        final velocity = scrollVelocity;
         var y = _findTopY(
           ltrEntries,
           startY: topPadding,
@@ -374,7 +398,7 @@ class DanmakuLayoutEngine {
         );
       } else {
         rtlEntries.removeWhere((e) => e.endTime <= item.startTime);
-        final velocity = (width + canvasWidth) / scrollSec;
+        final velocity = scrollVelocity;
         var y = _findTopY(
           rtlEntries,
           startY: topPadding,

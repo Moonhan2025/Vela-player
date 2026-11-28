@@ -6,6 +6,7 @@ enum DanmakuMode {
   topFixed,
   bottomFixed,
   reverseScrollLtr,
+  advanced,
 }
 
 /// Immutable single danmaku comment aligned to media timeline.
@@ -81,6 +82,7 @@ class DanmakuFilterConfig {
     this.showBottom = true,
     this.showScroll = true,
     this.showColored = true,
+    this.showAdvanced = true,
   });
 
   final bool deduplicate;
@@ -90,6 +92,7 @@ class DanmakuFilterConfig {
   final bool showBottom;
   final bool showScroll;
   final bool showColored;
+  final bool showAdvanced;
 
   DanmakuFilterConfig copyWith({
     bool? deduplicate,
@@ -99,6 +102,7 @@ class DanmakuFilterConfig {
     bool? showBottom,
     bool? showScroll,
     bool? showColored,
+    bool? showAdvanced,
   }) {
     return DanmakuFilterConfig(
       deduplicate: deduplicate ?? this.deduplicate,
@@ -108,6 +112,7 @@ class DanmakuFilterConfig {
       showBottom: showBottom ?? this.showBottom,
       showScroll: showScroll ?? this.showScroll,
       showColored: showColored ?? this.showColored,
+      showAdvanced: showAdvanced ?? this.showAdvanced,
     );
   }
 }
@@ -137,6 +142,7 @@ class DanmakuSendRequest {
     required this.text,
     this.mode = DanmakuMode.scrollRtl,
     this.colorArgb = 0xFFFFFFFF,
+    this.fontSize = 25.0,
     this.syncUpstream = false,
   });
 
@@ -145,6 +151,7 @@ class DanmakuSendRequest {
   final String text;
   final DanmakuMode mode;
   final int colorArgb;
+  final double fontSize;
   final bool syncUpstream;
 }
 

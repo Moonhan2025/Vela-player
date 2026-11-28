@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:vela_core/vela_core.dart';
 
 import '../danmaku/danmaku_layout_engine.dart';
+import '../danmaku/danmaku_style.dart';
 import '../danmaku/vela_danmaku_pipeline.dart';
 
 /// 120Hz+ high-refresh transparent danmaku overlay rendered directly on the
@@ -28,6 +29,9 @@ class DanmakuCanvasOverlay extends StatefulWidget {
     this.scrollSpeed = 1.0,
     this.scaleWithScreen = true,
     this.avoidSubtitles = false,
+    this.fontFamily = 'Microsoft YaHei',
+    this.bold = true,
+    this.strokeStyle = DanmakuStrokeStyle.outline,
   });
 
   final Listenable repaintListenable;
@@ -42,6 +46,9 @@ class DanmakuCanvasOverlay extends StatefulWidget {
   final double scrollSpeed;
   final bool scaleWithScreen;
   final bool avoidSubtitles;
+  final String fontFamily;
+  final bool bold;
+  final DanmakuStrokeStyle strokeStyle;
 
   @override
   State<DanmakuCanvasOverlay> createState() => _DanmakuCanvasOverlayState();
@@ -63,6 +70,9 @@ class _DanmakuCanvasOverlayState extends State<DanmakuCanvasOverlay> {
     scrollSpeed: widget.scrollSpeed,
     scaleWithScreen: widget.scaleWithScreen,
     avoidSubtitles: widget.avoidSubtitles,
+    fontFamily: widget.fontFamily,
+    bold: widget.bold,
+    strokeStyle: widget.strokeStyle,
   );
 
   void _syncPainter() {
@@ -70,6 +80,15 @@ class _DanmakuCanvasOverlayState extends State<DanmakuCanvasOverlay> {
     if (!identical(painter.pipeline, widget.pipeline)) {
       painter.pipeline = widget.pipeline;
       painter.clearCaches();
+    }
+    if (painter.fontFamily != widget.fontFamily || painter.bold != widget.bold) {
+      painter.fontFamily = widget.fontFamily;
+      painter.bold = widget.bold;
+      painter.clearCaches();
+    }
+    if (painter.strokeStyle != widget.strokeStyle) {
+      painter.strokeStyle = widget.strokeStyle;
+      painter._disposeSprites();
     }
     if ((painter.opacity - widget.opacity).abs() > 0.001) {
       painter.opacity = widget.opacity;
@@ -119,6 +138,9 @@ class _DanmakuPainter extends CustomPainter {
     required this.scrollSpeed,
     required this.scaleWithScreen,
     required this.avoidSubtitles,
+    required this.fontFamily,
+    required this.bold,
+    required this.strokeStyle,
   }) : super(repaint: repaint);
 
   DanmakuPipeline pipeline;
@@ -131,6 +153,9 @@ class _DanmakuPainter extends CustomPainter {
   double scrollSpeed;
   bool scaleWithScreen;
   bool avoidSubtitles;
+  String fontFamily;
+  bool bold;
+  DanmakuStrokeStyle strokeStyle;
   double dpr = 1.0;
 
   void clearCaches() {
@@ -148,24 +173,17 @@ class _DanmakuPainter extends CustomPainter {
     _spriteCache.clear();
   }
 
-  static const String _fontFamily = 'Microsoft YaHei';
-
   // uosc_danmaku lays out ASS events on a fixed 1920x1080 canvas with
   // fontsize 66; mirror that reference so on-screen proportions match the
   // mpv.net classic renderer instead of using a fixed logical font size.
   // Reference font size for a 1080p-tall stage. The ASS script's 66px reads far
 // too large on 4K fullscreen (logo-sized glyphs), so the Flutter overlay uses
-// a calmer 36px baseline while the slider still scales it 30%-200%.
+// a calmer fixed 30px logical baseline while the slider still scales 30%-200%.
   static const double _referenceCanvasHeight = 1080.0;
   static const double _referenceFontSize = 36.0;
 
-  // Outline thickness stays proportional to the glyph (ASS \bord≈1 at 66px)
-  // independent of the chosen baseline font size.
-  static const double _outlineRatioBase = 66.0;
-
-  // Lane pitch in multiples of the font size; 2.0 leaves a wide, clearly
-  // readable gap between lines even in burst scenes.
-  static const double _lanePitch = 2.0;
+  // Lane pitch in multiples of the font size; matches Bilibili's tighter rows.
+  static const double _lanePitch = 1.5;
 
   // Pre-composited sprites: outline + fill are rasterized opaquely once, then
   // drawn with group opacity. This matches libass `\alpha` semantics and keeps
@@ -192,9 +210,11 @@ class _DanmakuPainter extends CustomPainter {
     final items = _ensureLayout(size, now);
     if (items.isEmpty) return;
 
-    final maxLifetimeSec =
-        DanmakuLayoutEngine.defaultScrollDuration.inMicroseconds / 1000000.0;
-    final minStartSec = nowSec - maxLifetimeSec;
+    // A generous fixed look-behind costs little (a few hundred items at
+    // typical densities) and makes the time window incapable of dropping a
+    // scrolling comment before its geometry leaves the canvas, regardless of
+    // speed or comment length.
+    final minStartSec = nowSec - 120.0;
 
     // Binary search first item whose startTimeSec >= minStartSec, then walk
     // backwards slightly to catch fixed/long-duration overlap cleanly.
@@ -204,21 +224,30 @@ class _DanmakuPainter extends CustomPainter {
     for (var i = idx; i < items.length; i++) {
       final item = items[i];
       if (item.startTimeSec > nowSec) break;
-      if (item.endTimeSec < nowSec) continue;
+
+      // Scrolling comments are culled purely by geometry below, so a stale or
+      // mismatched lifetime can never erase them before they exit the canvas.
+      // Fixed comments still end on their scheduled lifetime.
+      final isFixed = item.comment.mode == DanmakuMode.topFixed ||
+          item.comment.mode == DanmakuMode.bottomFixed;
+      if (isFixed && item.endTimeSec < nowSec) continue;
 
       final comment = item.comment;
       final elapsed = nowSec - item.startTimeSec;
-      final double x;
 
-      if (comment.mode == DanmakuMode.topFixed ||
-          comment.mode == DanmakuMode.bottomFixed) {
-        x = (size.width - item.width) * 0.5;
-      } else if (comment.mode == DanmakuMode.reverseScrollLtr) {
-        x = -item.width + elapsed * item.velocity;
-      } else {
-        x = size.width - elapsed * item.velocity;
+      if (isFixed) {
+        // Center on the rasterized glyph width instead of the layout estimate
+        // so merged `xN` labels sit exactly in the middle of the stage.
+        final sprite = _obtainSprite(item);
+        final fillWidth = sprite.width - sprite.pad * 2;
+        final x = (size.width - fillWidth) * 0.5;
+        _paintComment(canvas, item, sprite, Offset(x, item.y));
+        continue;
       }
 
+      final x = comment.mode == DanmakuMode.reverseScrollLtr
+          ? -item.width + elapsed * item.velocity
+          : size.width - elapsed * item.velocity;
       if (x + item.width < -16 || x > size.width + 16) continue;
 
       final sprite = _obtainSprite(item);
@@ -237,15 +266,22 @@ class _DanmakuPainter extends CustomPainter {
     final w = size.width.round();
     final h = size.height.round();
     final styleSignature =
-        '${fontScale.toStringAsFixed(2)}|${scrollSpeed.toStringAsFixed(2)}|$scaleWithScreen|$avoidSubtitles';
+        '${fontScale.toStringAsFixed(2)}|${scrollSpeed.toStringAsFixed(2)}|$scaleWithScreen|$avoidSubtitles|$fontFamily|${bold ? 1 : 0}|${strokeStyle.name}';
     final referenceFont = scaleWithScreen
         ? _referenceFontSize * size.height / _referenceCanvasHeight
-        : 24.0;
+        : 30.0;
     final baseFontSize = math.max(10.0, referenceFont * fontScale);
     final scale = baseFontSize / _referenceFontSize;
+    final baseScrollSec =
+        DanmakuLayoutEngine.defaultScrollDuration.inMicroseconds / 1000000.0;
+    // Constant pixel speed across window sizes: a 1920-wide stage keeps the
+    // 14s baseline, smaller stages (e.g. the 640-wide PiP) complete sooner so
+    // glyphs do not crawl relative to the normal window.
     final scrollDuration = Duration(
-      microseconds:
-          math.max(1, (12.0 / math.max(0.1, scrollSpeed)) * 1000000).round(),
+      microseconds: math.max(
+        1,
+        (baseScrollSec * (w / 1920.0) / math.max(0.1, scrollSpeed)) * 1000000,
+      ).round(),
     );
     final bottomPadding = avoidSubtitles
         ? math.max(40.0, size.height * 0.15)
@@ -342,15 +378,16 @@ class _DanmakuPainter extends CustomPainter {
   }
 
   double _measureTextWidth(String text, double fontSize) {
-    final key = '$text|${fontSize.toStringAsFixed(1)}';
+    final key =
+        '$text|${fontSize.toStringAsFixed(1)}|$fontFamily|${bold ? 1 : 0}';
     return _widthCache.putIfAbsent(key, () {
       final tp = TextPainter(
         text: TextSpan(
           text: text,
           style: TextStyle(
             fontSize: fontSize,
-            fontFamily: _fontFamily,
-            fontWeight: FontWeight.w700,
+            fontFamily: fontFamily,
+            fontWeight: bold ? FontWeight.w700 : FontWeight.w400,
             height: 1.2,
           ),
         ),
@@ -403,7 +440,25 @@ class _DanmakuPainter extends CustomPainter {
       );
     }
     final paint = Paint()..filterQuality = FilterQuality.medium;
-    canvas.drawImage(sprite.image, offset - Offset(sprite.pad, sprite.pad), paint);
+    // Sprites are rasterized at dpr resolution; draw them into their logical
+    // bounds so glyphs keep the configured size and the layout/culling math
+    // (which is in logical units) matches what is actually on screen.
+    canvas.drawImageRect(
+      sprite.image,
+      Rect.fromLTWH(
+        0,
+        0,
+        sprite.image.width.toDouble(),
+        sprite.image.height.toDouble(),
+      ),
+      Rect.fromLTWH(
+        offset.dx - sprite.pad,
+        offset.dy - sprite.pad,
+        sprite.width,
+        sprite.height,
+      ),
+      paint,
+    );
   }
 
   TextSpan _buildSpan(
@@ -425,26 +480,43 @@ class _DanmakuPainter extends CustomPainter {
 
   _DanmakuSprite _obtainSprite(DanmakuLayoutItem item) {
     final key =
-        '${item.displayText}|${item.comment.colorArgb}|${item.fontSize.toStringAsFixed(1)}|${item.mergeCount}|${opacity.toStringAsFixed(2)}|${dpr.toStringAsFixed(2)}';
+        '${item.displayText}|${item.comment.colorArgb}|${item.fontSize.toStringAsFixed(1)}|${item.mergeCount}|${opacity.toStringAsFixed(2)}|${dpr.toStringAsFixed(2)}|$fontFamily|${bold ? 1 : 0}|${strokeStyle.name}';
     final cached = _spriteCache[key];
     if (cached != null) return cached;
 
-    final outlineRadius = math.max(0.8, item.fontSize / _outlineRatioBase);
-    final pad = outlineRadius + 1.0;
+    final double outlineRadius;
+    final double shadowOffset;
+    switch (strokeStyle) {
+      case DanmakuStrokeStyle.heavy:
+        outlineRadius = (item.fontSize / 12).clamp(1.8, 3.6);
+        shadowOffset = 0;
+      case DanmakuStrokeStyle.outline:
+        // 1.5x the classic thin outline for clearer edges on bright scenes.
+        outlineRadius = math.max(1.2, item.fontSize / 44.0);
+        shadowOffset = 0;
+      case DanmakuStrokeStyle.shadow45:
+        outlineRadius = 0;
+        shadowOffset = math.max(1.4, item.fontSize * 0.05);
+      case DanmakuStrokeStyle.none:
+        outlineRadius = 0;
+        shadowOffset = 0;
+    }
+    final pad = math.max(outlineRadius, shadowOffset) + 1.0;
+    final weight = bold ? FontWeight.w700 : FontWeight.w400;
 
     final fillColor = Color(item.comment.colorArgb);
     final fillBase = TextStyle(
       color: fillColor,
       fontSize: item.fontSize,
-      fontFamily: _fontFamily,
-      fontWeight: FontWeight.w700,
+      fontFamily: fontFamily,
+      fontWeight: weight,
       height: 1.2,
     );
     final fillCount = TextStyle(
       color: fillColor,
       fontSize: item.fontSize,
-      fontFamily: _fontFamily,
-      fontWeight: FontWeight.w700,
+      fontFamily: fontFamily,
+      fontWeight: weight,
       fontStyle: FontStyle.italic,
       height: 1.2,
     );
@@ -479,10 +551,27 @@ class _DanmakuPainter extends CustomPainter {
       Paint()..color = Color.fromRGBO(0, 0, 0, opacity),
     );
     final base = Offset(pad, pad);
-    outline.paint(recording, base + Offset(-outlineRadius, 0));
-    outline.paint(recording, base + Offset(outlineRadius, 0));
-    outline.paint(recording, base + Offset(0, -outlineRadius));
-    outline.paint(recording, base + Offset(0, outlineRadius));
+    switch (strokeStyle) {
+      case DanmakuStrokeStyle.heavy:
+        final diagonal = outlineRadius * 0.7071;
+        outline.paint(recording, base + Offset(-outlineRadius, 0));
+        outline.paint(recording, base + Offset(outlineRadius, 0));
+        outline.paint(recording, base + Offset(0, -outlineRadius));
+        outline.paint(recording, base + Offset(0, outlineRadius));
+        outline.paint(recording, base + Offset(-diagonal, -diagonal));
+        outline.paint(recording, base + Offset(diagonal, -diagonal));
+        outline.paint(recording, base + Offset(-diagonal, diagonal));
+        outline.paint(recording, base + Offset(diagonal, diagonal));
+      case DanmakuStrokeStyle.outline:
+        outline.paint(recording, base + Offset(-outlineRadius, 0));
+        outline.paint(recording, base + Offset(outlineRadius, 0));
+        outline.paint(recording, base + Offset(0, -outlineRadius));
+        outline.paint(recording, base + Offset(0, outlineRadius));
+      case DanmakuStrokeStyle.shadow45:
+        outline.paint(recording, base + Offset(shadowOffset, shadowOffset));
+      case DanmakuStrokeStyle.none:
+        break;
+    }
     fill.paint(recording, base);
     recording.restore();
     final picture = recorder.endRecording();
@@ -514,6 +603,9 @@ class _DanmakuPainter extends CustomPainter {
         oldDelegate.scrollSpeed != scrollSpeed ||
         oldDelegate.scaleWithScreen != scaleWithScreen ||
         oldDelegate.avoidSubtitles != avoidSubtitles ||
+        oldDelegate.fontFamily != fontFamily ||
+        oldDelegate.bold != bold ||
+        oldDelegate.strokeStyle != strokeStyle ||
         oldDelegate.pipeline != pipeline;
   }
 }

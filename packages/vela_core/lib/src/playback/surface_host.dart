@@ -99,24 +99,28 @@ class WindowStateSnapshot {
     this.isMaximized = false,
     this.isMinimized = false,
     this.isStageVisible = false,
+    this.isPip = false,
   });
 
   final bool isFullscreen;
   final bool isMaximized;
   final bool isMinimized;
   final bool isStageVisible;
+  final bool isPip;
 
   WindowStateSnapshot copyWith({
     bool? isFullscreen,
     bool? isMaximized,
     bool? isMinimized,
     bool? isStageVisible,
+    bool? isPip,
   }) {
     return WindowStateSnapshot(
       isFullscreen: isFullscreen ?? this.isFullscreen,
       isMaximized: isMaximized ?? this.isMaximized,
       isMinimized: isMinimized ?? this.isMinimized,
       isStageVisible: isStageVisible ?? this.isStageVisible,
+      isPip: isPip ?? this.isPip,
     );
   }
 
@@ -164,6 +168,9 @@ abstract interface class NativeVideoSurfaceHost {
   });
 
   Future<bool> toggleFullscreen();
+
+  /// Toggles a small always-on-top picture-in-picture window (desktop hosts).
+  Future<bool> togglePictureInPicture();
 
   Future<void> beginWindowDrag();
 

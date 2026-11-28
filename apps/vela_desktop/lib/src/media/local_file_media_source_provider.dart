@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:crypto/crypto.dart';
 import 'package:file_selector/file_selector.dart';
@@ -212,6 +213,44 @@ class LocalFileMediaSourceProvider
   static bool isSupportedDanmakuPath(String filePath) {
     final ext = p.extension(filePath).toLowerCase();
     return ext == '.xml' || ext == '.json';
+  }
+
+  /// Natural filename ordering: `EP2` sorts before `EP10`.
+  static int naturalCompare(String a, String b) {
+    final ta = _naturalTokens(a.toLowerCase());
+    final tb = _naturalTokens(b.toLowerCase());
+    final shared = math.min(ta.length, tb.length);
+    for (var i = 0; i < shared; i++) {
+      final x = int.tryParse(ta[i]);
+      final y = int.tryParse(tb[i]);
+      final cmp = (x != null && y != null) ? x.compareTo(y) : ta[i].compareTo(tb[i]);
+      if (cmp != 0) return cmp;
+    }
+    return ta.length.compareTo(tb.length);
+  }
+
+  static List<String> _naturalTokens(String value) => RegExp(r'\d+|\D+')
+      .allMatches(value)
+      .map((match) => match[0]!)
+      .toList(growable: false);
+
+  /// Lists playable videos in the same folder as [filePath], naturally sorted.
+  Future<List<String>> listSiblingVideoPaths(String filePath) async {
+    final normalized = filePath.trim().replaceAll('\\', '/');
+    final dir = Directory(p.dirname(normalized));
+    if (!await dir.exists()) return const <String>[];
+    try {
+      final files = <String>[];
+      await for (final entity in dir.list(followLinks: false)) {
+        if (entity is File && isSupportedVideoPath(entity.path)) {
+          files.add(entity.path.replaceAll('\\', '/'));
+        }
+      }
+      files.sort((a, b) => naturalCompare(p.basename(a), p.basename(b)));
+      return files;
+    } catch (_) {
+      return const <String>[];
+    }
   }
 
   /// Opens the native OS file picker and wraps the chosen video as a [MediaItem].

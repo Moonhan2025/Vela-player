@@ -5,9 +5,11 @@ import 'dart:ui';
 import 'package:file_selector/file_selector.dart';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:vela_core/vela_core.dart';
 
 import '../app/vela_player_controller.dart';
+import '../danmaku/danmaku_style.dart';
 import '../danmaku/vela_danmaku_pipeline.dart';
 import 'vela_micro_widgets.dart';
 
@@ -16,6 +18,8 @@ enum _OsdPopover {
   quality,
   tracksAndSpeed,
   danmaku,
+  volume,
+  sendStyle,
 }
 
 /// Bilibili-accented frosted floating playback OSD with 120-segment heatmap
@@ -50,16 +54,18 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
     _OsdPopover.danmaku: GlobalKey(),
     _OsdPopover.quality: GlobalKey(),
     _OsdPopover.tracksAndSpeed: GlobalKey(),
+    _OsdPopover.volume: GlobalKey(),
+    _OsdPopover.sendStyle: GlobalKey(),
   };
   double _popoverDx = 0;
+  bool _volumeHovered = false;
+  Timer? _volumeCloseTimer;
+  DanmakuMode _sendMode = DanmakuMode.scrollRtl;
+  double _sendFontSize = 25.0;
 
-  static const List<int> _danmakuPalette = <int>[
-    0xFFFFFFFF,
-    0xFFFB7299,
-    0xFF00AEEC,
-    0xFFFFD54F,
-    0xFF69F0AE,
-  ];
+  // Distance from the overlay bottom to the floating cards' bottom edge;
+  // keeps them just above the control row instead of above the seekbar band.
+  static const double _popoverBottomInset = 54;
 
   @override
   void initState() {
@@ -76,11 +82,14 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
     }
     if (!widget.visible && _openPopover != _OsdPopover.none && !_hoveredOsd) {
       _openPopover = _OsdPopover.none;
+      _volumeHovered = false;
+      _volumeCloseTimer?.cancel();
     }
   }
 
   @override
   void dispose() {
+    _volumeCloseTimer?.cancel();
     widget.danmakuFocusNode.removeListener(_syncAutoHideLock);
     _danmakuInput.dispose();
     super.dispose();
@@ -105,8 +114,47 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
     _syncAutoHideLock();
   }
 
+  /// Hovering the speaker opens the vertical volume card (Bilibili style) and
+  /// tapping it toggles mute instead of toggling the card.
+  void _handleVolumeHover(bool hovering) {
+    if (hovering) {
+      widget.onUserInteraction();
+      _volumeHovered = true;
+      _volumeCloseTimer?.cancel();
+      if (_openPopover == _OsdPopover.none) {
+        setState(() => _openPopover = _OsdPopover.volume);
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _recomputePopoverAnchor(_OsdPopover.volume);
+        });
+        _syncAutoHideLock();
+      }
+      return;
+    }
+    _volumeHovered = false;
+    if (_openPopover == _OsdPopover.volume) {
+      _scheduleVolumeClose();
+    }
+  }
+
+  void _onVolumeCardHover(bool hovering) {
+    if (_openPopover != _OsdPopover.volume) return;
+    _volumeHovered = hovering;
+    _volumeCloseTimer?.cancel();
+    if (!hovering) _scheduleVolumeClose();
+  }
+
+  void _scheduleVolumeClose() {
+    _volumeCloseTimer?.cancel();
+    _volumeCloseTimer = Timer(const Duration(milliseconds: 250), () {
+      if (!mounted || _volumeHovered) return;
+      if (_openPopover != _OsdPopover.volume) return;
+      setState(() => _openPopover = _OsdPopover.none);
+      _syncAutoHideLock();
+    });
+  }
+
   /// Centers the card above the button that opened it (Bilibili style) and
-  /// clamps it so the 340px card never leaves the window edges.
+  /// clamps it so the card never leaves the window edges.
   void _recomputePopoverAnchor(_OsdPopover target) {
     final anchorBox =
         _anchorKeys[target]?.currentContext?.findRenderObject() as RenderBox?;
@@ -117,7 +165,7 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
       anchorBox.localToGlobal(anchorBox.size.center(Offset.zero)),
     );
     final half = overlayBox.size.width / 2;
-    const halfCard = 170.0;
+    final halfCard = target == _OsdPopover.volume ? 28.0 : 170.0;
     final maxDx = math.max(0.0, half - halfCard - 8);
     final dx = (center.dx - half).clamp(-maxDx, maxDx);
     if ((dx - _popoverDx).abs() > 0.5) {
@@ -131,7 +179,9 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
     unawaited(
       widget.controller.sendDanmaku(
         text: text,
+        mode: _sendMode,
         colorArgb: _selectedColorArgb,
+        fontSize: _sendFontSize,
       ),
     );
     _danmakuInput.clear();
@@ -156,61 +206,23 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
           opacity: showControls ? 1.0 : 0.0,
           duration: const Duration(milliseconds: 180),
           curve: Curves.easeOutCubic,
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.end,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
+          child: Stack(
+            fit: StackFit.expand,
             children: <Widget>[
-              AnimatedSwitcher(
-                duration: const Duration(milliseconds: 180),
-                switchInCurve: Curves.easeOutCubic,
-                switchOutCurve: Curves.easeInCubic,
-                transitionBuilder: (child, animation) {
-                  return FadeTransition(
-                    opacity: animation,
-                    child: ScaleTransition(
-                      scale: Tween<double>(begin: 0.94, end: 1.0)
-                          .animate(animation),
-                      alignment: Alignment.bottomRight,
-                      child: child,
-                    ),
-                  );
-                },
-                child: _openPopover == _OsdPopover.none
-                    ? const SizedBox.shrink(
-                        key: ValueKey<String>('popover-none'),
-                      )
-                    : Align(
-                        key: ValueKey<String>('popover-${_openPopover.name}'),
-                        alignment: Alignment.bottomCenter,
-                        child: Padding(
-                          padding: const EdgeInsets.only(bottom: 8),
-                          child: Transform.translate(
-                            offset: Offset(_popoverDx, 0),
-                            child: MouseRegion(
-                              onEnter: (_) {
-                                _hoveredOsd = true;
-                                _syncAutoHideLock();
-                              },
-                              onExit: (_) {
-                                _hoveredOsd = false;
-                                _syncAutoHideLock();
-                              },
-                              child: _buildPopoverCard(ctrl),
-                            ),
-                          ),
-                        ),
-                      ),
-              ),
-              MouseRegion(
-                onEnter: (_) {
-                  _hoveredOsd = true;
-                  _syncAutoHideLock();
-                },
-                onExit: (_) {
-                  _hoveredOsd = false;
-                  _syncAutoHideLock();
-                },
-                child: Container(
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: 0,
+                child: MouseRegion(
+                  onEnter: (_) {
+                    _hoveredOsd = true;
+                    _syncAutoHideLock();
+                  },
+                  onExit: (_) {
+                    _hoveredOsd = false;
+                    _syncAutoHideLock();
+                  },
+                  child: Container(
                   decoration: const BoxDecoration(
                     gradient: LinearGradient(
                       begin: Alignment.topCenter,
@@ -238,8 +250,48 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
                         },
                       ),
                       const SizedBox(height: 2),
-                      Row(
+                      LayoutBuilder(
+                        builder: (context, constraints) {
+                          final capsuleWidth =
+                              (constraints.maxWidth - 700).clamp(0.0, 300.0);
+                          final compact = constraints.maxWidth < 720;
+                          if (ctrl.windowState.isPip) {
+                            return Row(
+                              children: <Widget>[
+                                _OsdIconButton(
+                                  tooltip: state.isPlaying
+                                      ? '暂停 (Space)'
+                                      : '播放 (Space)',
+                                  icon: state.isPlaying
+                                      ? Icons.pause_rounded
+                                      : Icons.play_arrow_rounded,
+                                  iconSize: 26,
+                                  onTap: () {
+                                    widget.onUserInteraction();
+                                    unawaited(ctrl.togglePlayPause());
+                                  },
+                                ),
+                                const Spacer(),
+                                Text(
+                                  '${_fmt(state.position)} / ${_fmt(state.duration)}',
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w600,
+                                    fontFeatures: <FontFeature>[
+                                      FontFeature.tabularFigures(),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            );
+                          }
+                          return Row(
                         children: <Widget>[
+                          if (ctrl.hasPreviousLocalEpisode) ...<Widget>[
+                            _skipEpisodeButton(previous: true),
+                            const SizedBox(width: 2),
+                          ],
                           _OsdIconButton(
                             tooltip: state.isPlaying ? '暂停 (Space)' : '播放 (Space)',
                             icon: state.isPlaying
@@ -251,7 +303,8 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
                               unawaited(ctrl.togglePlayPause());
                             },
                           ),
-                          const SizedBox(width: 2),
+                          _skipEpisodeButton(previous: false),
+                          const SizedBox(width: 4),
                           Text(
                             '${_fmt(state.position)} / ${_fmt(state.duration)}',
                             style: const TextStyle(
@@ -264,6 +317,7 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
                             ),
                           ),
                           const SizedBox(width: 8),
+                          const Spacer(),
                           _OsdIconButton(
                             tooltip:
                                 ctrl.danmakuVisible ? '关闭弹幕 (D)' : '显示弹幕 (D)',
@@ -276,82 +330,85 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
                               ctrl.toggleDanmakuVisible();
                             },
                           ),
-                          KeyedSubtree(
-                            key: _anchorKeys[_OsdPopover.danmaku],
-                            child: _OsdIconButton(
-                              tooltip: '弹幕设置',
-                              icon: Icons.tune_rounded,
-                              active: _openPopover == _OsdPopover.danmaku,
-                              onTap: () =>
-                                  _togglePopover(_OsdPopover.danmaku),
+                          if (!compact)
+                            KeyedSubtree(
+                              key: _anchorKeys[_OsdPopover.danmaku],
+                              child: _OsdIconButton(
+                                tooltip: '弹幕设置',
+                                icon: Icons.tune_rounded,
+                                active: _openPopover == _OsdPopover.danmaku,
+                                onTap: () =>
+                                    _togglePopover(_OsdPopover.danmaku),
+                              ),
                             ),
-                          ),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: _DanmakuSendCapsule(
-                              focusNode: widget.danmakuFocusNode,
-                              textController: _danmakuInput,
-                              danmakuEnabled: ctrl.danmakuVisible,
-                              selectedColorArgb: _selectedColorArgb,
-                              onCycleColor: () {
-                                widget.onUserInteraction();
-                                final idx = _danmakuPalette
-                                    .indexOf(_selectedColorArgb);
-                                setState(() {
-                                  _selectedColorArgb = _danmakuPalette[
-                                      (idx + 1) % _danmakuPalette.length];
-                                });
-                              },
-                              onToggleDanmaku: () {
-                                widget.onUserInteraction();
-                                ctrl.toggleDanmakuVisible();
-                              },
-                              onSubmit: _submitDanmaku,
+                          const SizedBox(width: 8),
+                          if (!compact && capsuleWidth >= 160)
+                            KeyedSubtree(
+                              key: _anchorKeys[_OsdPopover.sendStyle],
+                              child: SizedBox(
+                                width: capsuleWidth,
+                                child: _DanmakuSendCapsule(
+                                  focusNode: widget.danmakuFocusNode,
+                                  textController: _danmakuInput,
+                                  styleActive:
+                                      _openPopover == _OsdPopover.sendStyle,
+                                  onOpenStyle: () =>
+                                      _togglePopover(_OsdPopover.sendStyle),
+                                  onSubmit: _submitDanmaku,
+                                ),
+                              ),
                             ),
-                          ),
-                          const SizedBox(width: 10),
-                          KeyedSubtree(
-                            key: _anchorKeys[_OsdPopover.quality],
-                            child: _OsdPillButton(
-                              label: _slotChipText(ctrl.activeSlotSpec),
-                              active: _openPopover == _OsdPopover.quality ||
-                                  ctrl.activeSlot > 0,
-                              accent: const Color(0xFFFB7299),
-                              tooltip: '画质增强与 RIFE 补帧设置',
-                              leadingIcon: Icons.settings_rounded,
-                              rotateIconOnHoverDegrees: -45.0,
-                              onTap: () => _togglePopover(_OsdPopover.quality),
+                          if (!compact) const Spacer(),
+                          if (!compact)
+                            KeyedSubtree(
+                              key: _anchorKeys[_OsdPopover.quality],
+                              child: _OsdPillButton(
+                                label: _slotChipText(ctrl.activeSlotSpec),
+                                active: _openPopover == _OsdPopover.quality ||
+                                    ctrl.activeSlot > 0,
+                                accent: const Color(0xFFFB7299),
+                                tooltip: '画质增强与 RIFE 补帧设置',
+                                leadingIcon: Icons.settings_rounded,
+                                rotateIconOnHoverDegrees: -45.0,
+                                onTap: () => _togglePopover(_OsdPopover.quality),
+                              ),
                             ),
-                          ),
-                          const SizedBox(width: 4),
-                          KeyedSubtree(
-                            key: _anchorKeys[_OsdPopover.tracksAndSpeed],
-                            child: _OsdPillButton(
-                              label:
-                                  '${state.rate.toStringAsFixed(state.rate == state.rate.roundToDouble() ? 1 : 2)}x',
-                              active: _openPopover == _OsdPopover.tracksAndSpeed,
-                              accent: const Color(0xFF00AEEC),
-                              onTap: () =>
-                                  _togglePopover(_OsdPopover.tracksAndSpeed),
+                          if (!compact) const SizedBox(width: 4),
+                          if (!compact)
+                            KeyedSubtree(
+                              key: _anchorKeys[_OsdPopover.tracksAndSpeed],
+                              child: _OsdPillButton(
+                                label:
+                                    '${state.rate.toStringAsFixed(state.rate == state.rate.roundToDouble() ? 1 : 2)}x',
+                                active: _openPopover ==
+                                    _OsdPopover.tracksAndSpeed,
+                                accent: const Color(0xFF00AEEC),
+                                onTap: () =>
+                                    _togglePopover(_OsdPopover.tracksAndSpeed),
+                              ),
                             ),
-                          ),
                           const SizedBox(width: 6),
-                          _VolumeControl(
-                            controller: ctrl,
-                            onInteraction: widget.onUserInteraction,
+                          KeyedSubtree(
+                            key: _anchorKeys[_OsdPopover.volume],
+                            child: _VolumeControl(
+                              controller: ctrl,
+                              onInteraction: widget.onUserInteraction,
+                              onHoverChanged: _handleVolumeHover,
+                            ),
                           ),
                           const SizedBox(width: 4),
-                          _OsdIconButton(
-                            tooltip: '设置与实时诊断',
-                            icon: Icons.settings_rounded,
-                            rotateOnHoverDegrees: -45.0,
-                            active: ctrl.diagnosticsOpen,
-                            onTap: () {
-                              widget.onUserInteraction();
-                              ctrl.toggleDiagnosticsDrawer();
-                            },
-                          ),
-                          if (!ctrl.windowState.isFullscreen)
+                          if (!compact)
+                            _OsdIconButton(
+                              tooltip: '设置与实时诊断',
+                              icon: Icons.settings_rounded,
+                              rotateOnHoverDegrees: -45.0,
+                              active: ctrl.diagnosticsOpen,
+                              onTap: () {
+                                widget.onUserInteraction();
+                                ctrl.toggleDiagnosticsDrawer();
+                              },
+                            ),
+                          if (!compact && !ctrl.windowState.isFullscreen)
                             _OsdIconButton(
                               tooltip: '返回主页',
                               icon: Icons.home_outlined,
@@ -373,9 +430,62 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
                             },
                           ),
                         ],
+                          );
+                        },
                       ),
                     ],
                   ),
+                ),
+              ),
+              ),
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: _popoverBottomInset,
+                child: AnimatedSwitcher(
+                  duration: const Duration(milliseconds: 180),
+                  switchInCurve: Curves.easeOutCubic,
+                  switchOutCurve: Curves.easeInCubic,
+                  transitionBuilder: (child, animation) {
+                    final slide = Tween<Offset>(
+                      begin: const Offset(0, 0.18),
+                      end: Offset.zero,
+                    ).animate(
+                      CurvedAnimation(
+                        parent: animation,
+                        curve: Curves.easeOutCubic,
+                      ),
+                    );
+                    return FadeTransition(
+                      opacity: animation,
+                      child: SlideTransition(position: slide, child: child),
+                    );
+                  },
+                  child: _openPopover == _OsdPopover.none
+                      ? const SizedBox.shrink(
+                          key: ValueKey<String>('popover-none'),
+                        )
+                      : Align(
+                          key: ValueKey<String>('popover-${_openPopover.name}'),
+                          alignment: Alignment.bottomCenter,
+                          heightFactor: 1.0,
+                          child: Transform.translate(
+                            offset: Offset(_popoverDx, 0),
+                            child: MouseRegion(
+                              onEnter: (_) {
+                                _hoveredOsd = true;
+                                _onVolumeCardHover(true);
+                                _syncAutoHideLock();
+                              },
+                              onExit: (_) {
+                                _hoveredOsd = false;
+                                _onVolumeCardHover(false);
+                                _syncAutoHideLock();
+                              },
+                              child: _buildPopoverCard(ctrl),
+                            ),
+                          ),
+                        ),
                 ),
               ),
             ],
@@ -385,7 +495,37 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
     );
   }
 
+  Widget _skipEpisodeButton({required bool previous}) {
+    final ctrl = widget.controller;
+    final enabled =
+        previous ? ctrl.hasPreviousLocalEpisode : ctrl.hasNextLocalEpisode;
+    final title =
+        previous ? ctrl.previousLocalEpisodeTitle : ctrl.nextLocalEpisodeTitle;
+    final label = previous ? '上一个' : '下一个';
+    return VelaInteractiveIconButton(
+      tooltip: title == null ? label : '$label（$title）',
+      icon: previous ? Icons.skip_previous_rounded : Icons.skip_next_rounded,
+      iconSize: 20,
+      color: enabled ? Colors.white : Colors.white24,
+      enabled: enabled,
+      onTap: () {
+        widget.onUserInteraction();
+        unawaited(
+          previous
+              ? ctrl.playPreviousLocalEpisode()
+              : ctrl.playNextLocalEpisode(),
+        );
+      },
+    );
+  }
+
   Widget _buildPopoverCard(VelaPlayerController ctrl) {
+    if (_openPopover == _OsdPopover.volume) {
+      return _VolumeCard(
+        controller: ctrl,
+        onInteraction: widget.onUserInteraction,
+      );
+    }
     return ClipRRect(
       borderRadius: BorderRadius.circular(14),
       child: BackdropFilter(
@@ -404,7 +544,26 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
             _OsdPopover.tracksAndSpeed =>
               _TracksAndSpeedPopover(controller: ctrl),
             _OsdPopover.danmaku => _DanmakuSettingsPopover(controller: ctrl),
-            _OsdPopover.none => const SizedBox.shrink(),
+            _OsdPopover.sendStyle => _SendStylePopover(
+              fontSize: _sendFontSize,
+              mode: _sendMode,
+              colorArgb: _selectedColorArgb,
+              onFontSize: (value) {
+                widget.onUserInteraction();
+                setState(() => _sendFontSize = value);
+              },
+              onMode: (mode) {
+                widget.onUserInteraction();
+                setState(() => _sendMode = mode);
+              },
+              onColor: (color) {
+                widget.onUserInteraction();
+                setState(() => _selectedColorArgb = color);
+              },
+            ),
+            _OsdPopover.volume ||
+            _OsdPopover.none =>
+              const SizedBox.shrink(),
           },
         ),
       ),
@@ -718,19 +877,15 @@ class _DanmakuSendCapsule extends StatelessWidget {
   const _DanmakuSendCapsule({
     required this.focusNode,
     required this.textController,
-    required this.danmakuEnabled,
-    required this.selectedColorArgb,
-    required this.onCycleColor,
-    required this.onToggleDanmaku,
+    required this.styleActive,
+    required this.onOpenStyle,
     required this.onSubmit,
   });
 
   final FocusNode focusNode;
   final TextEditingController textController;
-  final bool danmakuEnabled;
-  final int selectedColorArgb;
-  final VoidCallback onCycleColor;
-  final VoidCallback onToggleDanmaku;
+  final bool styleActive;
+  final VoidCallback onOpenStyle;
   final VoidCallback onSubmit;
 
   @override
@@ -749,30 +904,12 @@ class _DanmakuSendCapsule extends StatelessWidget {
       child: Row(
         children: <Widget>[
           VelaInteractiveIconButton(
-            tooltip: danmakuEnabled ? '隐藏弹幕 (D)' : '显示弹幕 (D)',
-            icon: danmakuEnabled
-                ? Icons.comment_rounded
-                : Icons.comments_disabled_outlined,
+            tooltip: '弹幕样式',
+            icon: Icons.format_color_text,
             iconSize: 16,
-            color: danmakuEnabled ? const Color(0xFF00AEEC) : Colors.white38,
+            active: styleActive,
             padding: const EdgeInsets.all(8),
-            onTap: onToggleDanmaku,
-          ),
-          VelaTooltip(
-            message: '切换弹幕颜色',
-            child: GestureDetector(
-              onTap: onCycleColor,
-              child: Container(
-                width: 14,
-                height: 14,
-                margin: const EdgeInsets.only(right: 6),
-                decoration: BoxDecoration(
-                  color: Color(selectedColorArgb),
-                  shape: BoxShape.circle,
-                  border: Border.all(color: Colors.white54, width: 1.2),
-                ),
-              ),
-            ),
+            onTap: onOpenStyle,
           ),
           Expanded(
             child: TextField(
@@ -784,7 +921,7 @@ class _DanmakuSendCapsule extends StatelessWidget {
               decoration: const InputDecoration(
                 isDense: true,
                 border: InputBorder.none,
-                hintText: '发条弹幕一起吐槽吧（支持中文 IME）…',
+                hintText: '发条弹幕一起吐槽吧…',
                 hintStyle: TextStyle(color: Colors.white38, fontSize: 12),
                 contentPadding: EdgeInsets.symmetric(vertical: 8),
               ),
@@ -1139,6 +1276,14 @@ class _DanmakuSettingsPopoverState extends State<_DanmakuSettingsPopover> {
   late final TextEditingController _blockedCtrl = TextEditingController(
     text: widget.controller.danmakuFilterConfig.blockedKeywords.join(', '),
   );
+  bool _showAdvanced = false;
+
+  static const Map<String, String> _fontOptions = <String, String>{
+    '黑体': 'Microsoft YaHei',
+    '宋体': 'SimSun',
+    '楷体': 'KaiTi',
+    '仿宋': 'FangSong',
+  };
 
   VelaPlayerController get _ctrl => widget.controller;
 
@@ -1168,6 +1313,46 @@ class _DanmakuSettingsPopoverState extends State<_DanmakuSettingsPopover> {
     if (speed < 0.85) return '慢';
     if (speed > 1.2) return '快';
     return '适中';
+  }
+
+  Widget _fontPresets() {
+    Widget chip(String label, double value) {
+      final active = (_ctrl.danmakuFontScale - value).abs() < 0.01;
+      return Expanded(
+        child: GestureDetector(
+          onTap: () => _ctrl.setDanmakuFontScale(value),
+          child: Container(
+            height: 28,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: active ? const Color(0xFFFB7299) : const Color(0xFF2A2C33),
+              borderRadius: BorderRadius.circular(6),
+            ),
+            child: Text(
+              label,
+              style: TextStyle(
+                color: active ? Colors.white : Colors.white70,
+                fontSize: 11.5,
+                fontWeight: active ? FontWeight.w600 : FontWeight.w400,
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 2),
+      child: Row(
+        children: <Widget>[
+          chip('小', 0.75),
+          const SizedBox(width: 6),
+          chip('标准', 1.0),
+          const SizedBox(width: 6),
+          chip('大', 1.5),
+        ],
+      ),
+    );
   }
 
   Widget _sliderRow(
@@ -1253,49 +1438,24 @@ class _DanmakuSettingsPopoverState extends State<_DanmakuSettingsPopover> {
 
   @override
   Widget build(BuildContext context) {
-    final filter = _ctrl.danmakuFilterConfig;
     return SingleChildScrollView(
-      child: Column(
+      child: _showAdvanced ? _buildAdvancedPage() : _buildMainPage(),
+    );
+  }
+
+  Widget _buildMainPage() {
+    final filter = _ctrl.danmakuFilterConfig;
+    return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
-          Row(
-            children: <Widget>[
-              const Expanded(
-                child: Text(
-                  '弹幕样式与过滤',
-                  style: TextStyle(
-                    color: Colors.white,
-                    fontSize: 13.5,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-              ),
-              TextButton(
-                onPressed: _ctrl.openManualDanmakuSearch,
-                child: const Text('搜索绑定', style: TextStyle(fontSize: 11.5)),
-              ),
-              TextButton(
-                onPressed: () async {
-                  final picked = await openFile(
-                    acceptedTypeGroups: const <XTypeGroup>[
-                      XTypeGroup(
-                        label: '弹幕文件',
-                        extensions: <String>['xml', 'json'],
-                      ),
-                    ],
-                  );
-                  if (picked != null) {
-                    final pipeline = _ctrl.danmakuPipeline;
-                    if (pipeline is VelaDanmakuPipeline) {
-                      await pipeline.attachLocalDanmakuFile(picked.path);
-                    }
-                  }
-                },
-                child:
-                    const Text('导入 XML/JSON', style: TextStyle(fontSize: 11.5)),
-              ),
-            ],
+          const Text(
+            '弹幕样式与过滤',
+            style: TextStyle(
+              color: Colors.white,
+              fontSize: 13.5,
+              fontWeight: FontWeight.w700,
+            ),
           ),
           const Text(
             '按类型过滤',
@@ -1335,11 +1495,14 @@ class _DanmakuSettingsPopoverState extends State<_DanmakuSettingsPopover> {
                       config.copyWith(showColored: !config.showColored),
                 ),
               ),
-              const _DanmakuFilterChip(
+              _DanmakuFilterChip(
                 icon: Icons.auto_awesome_outlined,
                 label: '高级',
-                active: false,
-                enabled: false,
+                active: filter.showAdvanced,
+                onTap: () => _toggleFilter(
+                  (config) =>
+                      config.copyWith(showAdvanced: !config.showAdvanced),
+                ),
               ),
             ],
           ),
@@ -1362,6 +1525,7 @@ class _DanmakuSettingsPopoverState extends State<_DanmakuSettingsPopover> {
             _ctrl.setDanmakuOpacity,
             const Color(0xFF00AEEC),
           ),
+          _fontPresets(),
           _sliderRow(
             '弹幕字号',
             _ctrl.danmakuFontScale,
@@ -1419,83 +1583,621 @@ class _DanmakuSettingsPopoverState extends State<_DanmakuSettingsPopover> {
             ),
           ),
           const Divider(color: Colors.white12, height: 14),
-          const Text(
-            '已挂载弹幕源',
-            style: TextStyle(color: Colors.white70, fontSize: 12),
+          InkWell(
+            borderRadius: BorderRadius.circular(6),
+            onTap: () => setState(() => _showAdvanced = true),
+            child: const Padding(
+              padding: EdgeInsets.symmetric(vertical: 6),
+              child: Row(
+                children: <Widget>[
+                  Expanded(
+                    child: Text(
+                      '高级设置',
+                      style: TextStyle(color: Colors.white70, fontSize: 12),
+                    ),
+                  ),
+                  Icon(
+                    Icons.chevron_right_rounded,
+                    size: 18,
+                    color: Colors.white38,
+                  ),
+                ],
+              ),
+            ),
           ),
-          const SizedBox(height: 6),
-          if (_ctrl.danmakuSources.isEmpty)
-            const Text(
-              '暂无已挂载弹幕（发送或拖拽 .xml/.json 即可叠加）',
-              style: TextStyle(color: Colors.white38, fontSize: 11),
-            )
-          else
-            for (final source in _ctrl.danmakuSources)
-              Container(
-                margin: const EdgeInsets.only(bottom: 6),
-                padding: const EdgeInsets.all(8),
-                decoration: BoxDecoration(
-                  color: const Color(0x14FFFFFF),
-                  borderRadius: BorderRadius.circular(8),
+        ],
+    );
+  }
+
+  Widget _buildAdvancedPage() {
+    final stroke = _ctrl.danmakuStrokeStyle;
+    final fontValue = _fontOptions.containsValue(_ctrl.danmakuFontFamily)
+        ? _ctrl.danmakuFontFamily
+        : _fontOptions.values.first;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        Row(
+          children: <Widget>[
+            SizedBox(
+              width: 24,
+              height: 24,
+              child: IconButton(
+                padding: EdgeInsets.zero,
+                visualDensity: VisualDensity.compact,
+                icon: const Icon(
+                  Icons.chevron_left_rounded,
+                  size: 20,
+                  color: Colors.white,
                 ),
-                child: Row(
-                  children: <Widget>[
-                    Checkbox(
-                      value: source.enabled,
-                      activeColor: const Color(0xFF00AEEC),
-                      onChanged: (v) => unawaited(
-                        _ctrl.toggleSourceEnabled(
-                          source.sourceId,
-                          v ?? true,
-                        ),
-                      ),
+                onPressed: () => setState(() => _showAdvanced = false),
+              ),
+            ),
+            const SizedBox(width: 2),
+            const Text(
+              '更多弹幕设置',
+              style: TextStyle(
+                color: Colors.white,
+                fontSize: 13.5,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ],
+        ),
+        const Divider(color: Colors.white12, height: 14),
+        const Text(
+          '弹幕字体',
+          style: TextStyle(color: Colors.white70, fontSize: 12),
+        ),
+        const SizedBox(height: 6),
+        Row(
+          children: <Widget>[
+            Expanded(
+              child: Container(
+                height: 34,
+                padding: const EdgeInsets.symmetric(horizontal: 10),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF0D0F14),
+                  borderRadius: BorderRadius.circular(6),
+                  border: Border.all(color: const Color(0x22FFFFFF)),
+                ),
+                child: DropdownButtonHideUnderline(
+                  child: DropdownButton<String>(
+                    isExpanded: true,
+                    value: fontValue,
+                    dropdownColor: const Color(0xFF14161D),
+                    borderRadius: BorderRadius.circular(8),
+                    icon: const Icon(
+                      Icons.arrow_drop_down_rounded,
+                      color: Colors.white54,
+                      size: 18,
                     ),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: <Widget>[
-                          Text(
-                            '${source.providerName} · ${source.label}',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(color: Colors.white, fontSize: 11.5),
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 12,
+                      fontFamily: 'Microsoft YaHei',
+                    ),
+                    items: _fontOptions.entries
+                        .map(
+                          (entry) => DropdownMenuItem<String>(
+                            value: entry.value,
+                            child: Text(entry.key),
                           ),
-                          Text(
-                            '${source.commentCount} 条 · 偏移 ${(source.offset.inMilliseconds / 1000).toStringAsFixed(1)}s',
-                            style: const TextStyle(color: Colors.white54, fontSize: 10.5),
-                          ),
-                        ],
-                      ),
-                    ),
-                    IconButton(
-                      icon: const Icon(Icons.remove, size: 14, color: Colors.white70),
-                      onPressed: () => unawaited(
-                        _ctrl.adjustSourceOffset(
-                          source.sourceId,
-                          const Duration(milliseconds: -500),
-                        ),
-                      ),
-                    ),
-                    IconButton(
-                      icon: const Icon(Icons.add, size: 14, color: Colors.white70),
-                      onPressed: () => unawaited(
-                        _ctrl.adjustSourceOffset(
-                          source.sourceId,
-                          const Duration(milliseconds: 500),
-                        ),
-                      ),
-                    ),
-                  ],
+                        )
+                        .toList(growable: false),
+                    onChanged: (value) {
+                      if (value == null) return;
+                      _ctrl.setDanmakuFontFamily(value);
+                      setState(() {});
+                    },
+                  ),
                 ),
               ),
-        ],
+            ),
+            const SizedBox(width: 8),
+            Checkbox(
+              value: _ctrl.danmakuBold,
+              activeColor: const Color(0xFFFB7299),
+              visualDensity: VisualDensity.compact,
+              materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              onChanged: (value) {
+                _ctrl.setDanmakuBold(value ?? true);
+                setState(() {});
+              },
+            ),
+            const Text(
+              '粗体',
+              style: TextStyle(color: Colors.white70, fontSize: 12),
+            ),
+          ],
+        ),
+        const SizedBox(height: 12),
+        const Text(
+          '描边类型',
+          style: TextStyle(color: Colors.white70, fontSize: 12),
+        ),
+        const SizedBox(height: 6),
+        Row(
+          children: <Widget>[
+            _strokeChoice('重墨', DanmakuStrokeStyle.heavy, stroke),
+            const SizedBox(width: 6),
+            _strokeChoice('描边', DanmakuStrokeStyle.outline, stroke),
+            const SizedBox(width: 6),
+            _strokeChoice('45°投影', DanmakuStrokeStyle.shadow45, stroke),
+            const SizedBox(width: 6),
+            _strokeChoice('无', DanmakuStrokeStyle.none, stroke),
+          ],
+        ),
+        const SizedBox(height: 16),
+        OutlinedButton(
+          onPressed: () {
+            _ctrl.resetDanmakuStyleDefaults();
+            setState(() {});
+          },
+          style: OutlinedButton.styleFrom(
+            foregroundColor: Colors.white70,
+            side: const BorderSide(color: Color(0x33FFFFFF)),
+            minimumSize: const Size.fromHeight(34),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(8),
+            ),
+          ),
+          child: const Text('恢复默认设置', style: TextStyle(fontSize: 12)),
+        ),
+        const Divider(color: Colors.white12, height: 20),
+        const Text(
+          '弹幕源配置',
+          style: TextStyle(color: Colors.white70, fontSize: 12),
+        ),
+        const SizedBox(height: 4),
+        Row(
+          children: <Widget>[
+            TextButton(
+              onPressed: _ctrl.openManualDanmakuSearch,
+              child: const Text('搜索绑定', style: TextStyle(fontSize: 11.5)),
+            ),
+            TextButton(
+              onPressed: () => unawaited(_importLocalDanmaku()),
+              child:
+                  const Text('导入 XML/JSON', style: TextStyle(fontSize: 11.5)),
+            ),
+          ],
+        ),
+        if (_ctrl.danmakuSources.isEmpty)
+          const Padding(
+            padding: EdgeInsets.only(top: 4),
+            child: Text(
+              '暂无已挂载弹幕（发送或拖拽 .xml/.json 即可叠加）',
+              style: TextStyle(color: Colors.white38, fontSize: 11),
+            ),
+          )
+        else
+          for (final source in _ctrl.danmakuSources)
+            Container(
+              margin: const EdgeInsets.only(bottom: 6),
+              padding: const EdgeInsets.all(8),
+              decoration: BoxDecoration(
+                color: const Color(0x14FFFFFF),
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Row(
+                children: <Widget>[
+                  Checkbox(
+                    value: source.enabled,
+                    activeColor: const Color(0xFF00AEEC),
+                    onChanged: (v) => unawaited(
+                      _ctrl.toggleSourceEnabled(
+                        source.sourceId,
+                        v ?? true,
+                      ),
+                    ),
+                  ),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Text(
+                          '${source.providerName} · ${source.label}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 11.5,
+                          ),
+                        ),
+                        Text(
+                          '${source.commentCount} 条 · 偏移 ${(source.offset.inMilliseconds / 1000).toStringAsFixed(1)}s',
+                          style: const TextStyle(
+                            color: Colors.white54,
+                            fontSize: 10.5,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  IconButton(
+                    icon: const Icon(
+                      Icons.remove,
+                      size: 14,
+                      color: Colors.white70,
+                    ),
+                    onPressed: () => unawaited(
+                      _ctrl.adjustSourceOffset(
+                        source.sourceId,
+                        const Duration(milliseconds: -500),
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    icon: const Icon(
+                      Icons.add,
+                      size: 14,
+                      color: Colors.white70,
+                    ),
+                    onPressed: () => unawaited(
+                      _ctrl.adjustSourceOffset(
+                        source.sourceId,
+                        const Duration(milliseconds: 500),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+      ],
+    );
+  }
+
+  Future<void> _importLocalDanmaku() async {
+    final picked = await openFile(
+      acceptedTypeGroups: const <XTypeGroup>[
+        XTypeGroup(label: '弹幕文件', extensions: <String>['xml', 'json']),
+      ],
+    );
+    if (picked == null) return;
+    final pipeline = _ctrl.danmakuPipeline;
+    if (pipeline is VelaDanmakuPipeline) {
+      await pipeline.attachLocalDanmakuFile(picked.path);
+    }
+  }
+
+  Widget _strokeChoice(
+    String label,
+    DanmakuStrokeStyle style,
+    DanmakuStrokeStyle current,
+  ) {
+    final active = current == style;
+    return Expanded(
+      child: GestureDetector(
+        onTap: () {
+          _ctrl.setDanmakuStrokeStyle(style);
+          setState(() {});
+        },
+        child: Container(
+          height: 32,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: active ? const Color(0xFFFB7299) : const Color(0xFF2A2C33),
+            borderRadius: BorderRadius.circular(6),
+          ),
+          child: Text(
+            label,
+            style: TextStyle(
+              color: active ? Colors.white : Colors.white70,
+              fontSize: 12,
+              fontWeight: active ? FontWeight.w600 : FontWeight.w400,
+            ),
+          ),
+        ),
       ),
     );
   }
 }
 
-class _VolumeControl extends StatefulWidget {
+/// Bilibili-style outbound danmaku style card: font size, mode and color.
+class _SendStylePopover extends StatefulWidget {
+  const _SendStylePopover({
+    required this.fontSize,
+    required this.mode,
+    required this.colorArgb,
+    required this.onFontSize,
+    required this.onMode,
+    required this.onColor,
+  });
+
+  final double fontSize;
+  final DanmakuMode mode;
+  final int colorArgb;
+  final ValueChanged<double> onFontSize;
+  final ValueChanged<DanmakuMode> onMode;
+  final ValueChanged<int> onColor;
+
+  @override
+  State<_SendStylePopover> createState() => _SendStylePopoverState();
+}
+
+class _SendStylePopoverState extends State<_SendStylePopover> {
+  late final TextEditingController _hexCtrl =
+      TextEditingController(text: _hex(widget.colorArgb));
+  final FocusNode _hexFocus = FocusNode();
+
+  static const List<int> _palette = <int>[
+    0xFFFF5D5D,
+    0xFFFF9F43,
+    0xFFFFD93D,
+    0xFFFFF066,
+    0xFFB8E986,
+    0xFF7ED321,
+    0xFF50E3C2,
+    0xFF00AEEC,
+    0xFF4A90E2,
+    0xFF9013FE,
+    0xFFFF69B4,
+    0xFFFB7299,
+    0xFFFFFFFF,
+    0xFFBFBFBF,
+    0xFF7F7F7F,
+    0xFF000000,
+  ];
+
+  static String _hex(int argb) =>
+      '#${(argb & 0xFFFFFF).toRadixString(16).padLeft(6, '0').toUpperCase()}';
+
+  @override
+  void didUpdateWidget(covariant _SendStylePopover oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.colorArgb != oldWidget.colorArgb && !_hexFocus.hasFocus) {
+      _hexCtrl.text = _hex(widget.colorArgb);
+    }
+  }
+
+  @override
+  void dispose() {
+    _hexCtrl.dispose();
+    _hexFocus.dispose();
+    super.dispose();
+  }
+
+  void _applyHex() {
+    var raw = _hexCtrl.text.trim();
+    if (raw.startsWith('#')) raw = raw.substring(1);
+    final value = raw.length == 6 ? int.tryParse(raw, radix: 16) : null;
+    if (value == null) {
+      _hexCtrl.text = _hex(widget.colorArgb);
+      return;
+    }
+    widget.onColor(0xFF000000 | value);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        const Text(
+          '字号',
+          style: TextStyle(color: Colors.white70, fontSize: 12),
+        ),
+        const SizedBox(height: 6),
+        Row(
+          children: <Widget>[
+            _segment('小', widget.fontSize <= 20, () => widget.onFontSize(18)),
+            const SizedBox(width: 8),
+            _segment('标准', widget.fontSize > 20, () => widget.onFontSize(25)),
+          ],
+        ),
+        const SizedBox(height: 14),
+        const Text(
+          '模式',
+          style: TextStyle(color: Colors.white70, fontSize: 12),
+        ),
+        const SizedBox(height: 6),
+        Row(
+          children: <Widget>[
+            _modeTile('滚动', Icons.swap_horiz_rounded, DanmakuMode.scrollRtl),
+            const SizedBox(width: 8),
+            _modeTile(
+              '顶部',
+              Icons.vertical_align_top_rounded,
+              DanmakuMode.topFixed,
+            ),
+            const SizedBox(width: 8),
+            _modeTile(
+              '底部',
+              Icons.vertical_align_bottom_rounded,
+              DanmakuMode.bottomFixed,
+            ),
+          ],
+        ),
+        const SizedBox(height: 14),
+        const Text(
+          '颜色',
+          style: TextStyle(color: Colors.white70, fontSize: 12),
+        ),
+        const SizedBox(height: 6),
+        Row(
+          children: <Widget>[
+            SizedBox(
+              width: 110,
+              height: 32,
+              child: Focus(
+                onKeyEvent: (node, event) => event is KeyDownEvent
+                    ? KeyEventResult.handled
+                    : KeyEventResult.ignored,
+                child: TextField(
+                focusNode: _hexFocus,
+                controller: _hexCtrl,
+                style: const TextStyle(color: Colors.white, fontSize: 12),
+                textInputAction: TextInputAction.done,
+                onSubmitted: (_) => _applyHex(),
+                onTapOutside: (_) => _applyHex(),
+                decoration: InputDecoration(
+                  isDense: true,
+                  filled: true,
+                  fillColor: const Color(0xFF0D0F14),
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 9,
+                  ),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(6),
+                    borderSide: const BorderSide(color: Color(0x22FFFFFF)),
+                  ),
+                  enabledBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(6),
+                    borderSide: const BorderSide(color: Color(0x22FFFFFF)),
+                  ),
+                  focusedBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(6),
+                    borderSide: const BorderSide(color: Color(0xFF00AEEC)),
+                  ),
+                ),
+              ),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Container(
+              width: 32,
+              height: 32,
+              decoration: BoxDecoration(
+                color: Color(widget.colorArgb),
+                borderRadius: BorderRadius.circular(6),
+                border: Border.all(color: const Color(0x4DFFFFFF)),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 7,
+          runSpacing: 7,
+          children: _palette.map(_swatch).toList(growable: false),
+        ),
+      ],
+    );
+  }
+
+  Widget _segment(String label, bool active, VoidCallback onTap) {
+    return Expanded(
+      child: GestureDetector(
+        onTap: onTap,
+        child: Container(
+          height: 32,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: active ? const Color(0xFFFB7299) : const Color(0xFF2A2C33),
+            borderRadius: BorderRadius.circular(6),
+          ),
+          child: Text(
+            label,
+            style: TextStyle(
+              color: active ? Colors.white : Colors.white70,
+              fontSize: 12,
+              fontWeight: active ? FontWeight.w600 : FontWeight.w400,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _modeTile(String label, IconData icon, DanmakuMode mode) {
+    final active = widget.mode == mode;
+    return Expanded(
+      child: GestureDetector(
+        onTap: () => widget.onMode(mode),
+        child: Container(
+          height: 52,
+          decoration: BoxDecoration(
+            color: active ? const Color(0xFFFB7299) : const Color(0xFF2A2C33),
+            borderRadius: BorderRadius.circular(6),
+          ),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: <Widget>[
+              Icon(
+                icon,
+                size: 18,
+                color: active ? Colors.white : Colors.white60,
+              ),
+              const SizedBox(height: 2),
+              Text(
+                label,
+                style: TextStyle(
+                  color: active ? Colors.white : Colors.white70,
+                  fontSize: 11,
+                  fontWeight: active ? FontWeight.w600 : FontWeight.w400,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _swatch(int argb) {
+    final selected = (argb & 0xFFFFFF) == (widget.colorArgb & 0xFFFFFF);
+    return GestureDetector(
+      onTap: () {
+        _hexCtrl.text = _hex(argb);
+        widget.onColor(0xFF000000 | argb);
+      },
+      child: Container(
+        width: 24,
+        height: 24,
+        decoration: BoxDecoration(
+          color: Color(argb),
+          borderRadius: BorderRadius.circular(4),
+          border: Border.all(
+            color: selected ? Colors.white : const Color(0x33FFFFFF),
+            width: selected ? 2 : 1,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _VolumeControl extends StatelessWidget {
   const _VolumeControl({
+    required this.controller,
+    required this.onInteraction,
+    required this.onHoverChanged,
+  });
+
+  final VelaPlayerController controller;
+  final VoidCallback onInteraction;
+  final ValueChanged<bool> onHoverChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final state = controller.playbackState;
+    return SizedBox(
+      width: 40,
+      height: 40,
+      child: VelaInteractiveIconButton(
+        icon: state.isMuted || state.volume <= 0.1
+            ? Icons.volume_off_rounded
+            : (state.volume < 50
+                ? Icons.volume_down_rounded
+                : Icons.volume_up_rounded),
+        onHoverChanged: onHoverChanged,
+        onTap: () {
+          onInteraction();
+          unawaited(controller.toggleMute());
+        },
+      ),
+    );
+  }
+}
+
+/// Bilibili-style volume card: a narrow vertical slider with the numeric
+/// level on top, shown while the speaker is hovered.
+class _VolumeCard extends StatelessWidget {
+  const _VolumeCard({
     required this.controller,
     required this.onInteraction,
   });
@@ -1504,107 +2206,64 @@ class _VolumeControl extends StatefulWidget {
   final VoidCallback onInteraction;
 
   @override
-  State<_VolumeControl> createState() => _VolumeControlState();
-}
-
-/// Bilibili-style volume control: tapping the speaker pops a vertical slider
-/// card above the icon with the numeric level on top.
-class _VolumeControlState extends State<_VolumeControl> {
-  bool _open = false;
-
-  @override
   Widget build(BuildContext context) {
-    final state = widget.controller.playbackState;
-    return SizedBox(
+    final state = controller.playbackState;
+    return Container(
       width: 40,
-      height: 40,
-      child: Stack(
-        clipBehavior: Clip.none,
-        alignment: Alignment.center,
+      padding: const EdgeInsets.symmetric(vertical: 10),
+      decoration: BoxDecoration(
+        color: const Color(0xE6111319),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: const Color(0x2EFFFFFF)),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
         children: <Widget>[
-          _OsdIconButton(
-            tooltip: state.isMuted ? '取消静音' : '音量',
-            icon: state.isMuted || state.volume <= 0.1
-                ? Icons.volume_off_rounded
-                : (state.volume < 50
-                    ? Icons.volume_down_rounded
-                    : Icons.volume_up_rounded),
-            onTap: () {
-              widget.onInteraction();
-              setState(() => _open = !_open);
-            },
+          Text(
+            '${state.isMuted ? 0 : state.volume.round()}',
+            style: const TextStyle(
+              color: Colors.white,
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              fontFeatures: <FontFeature>[
+                FontFeature.tabularFigures(),
+              ],
+            ),
           ),
-          if (_open)
-            Positioned(
-              bottom: 44,
-              child: MouseRegion(
-                onEnter: (_) => widget.onInteraction(),
-                child: Container(
-                  width: 40,
-                  padding: const EdgeInsets.symmetric(vertical: 10),
-                  decoration: BoxDecoration(
-                    color: const Color(0xE6111319),
-                    borderRadius: BorderRadius.circular(20),
-                    border: Border.all(color: const Color(0x2EFFFFFF)),
+          const SizedBox(height: 8),
+          SizedBox(
+            width: 40,
+            height: 116,
+            child: RotatedBox(
+              quarterTurns: 3,
+              child: SizedBox(
+                width: 116,
+                child: SliderTheme(
+                  data: SliderTheme.of(context).copyWith(
+                    trackHeight: 3,
+                    thumbShape: const RoundSliderThumbShape(
+                      enabledThumbRadius: 6,
+                    ),
+                    overlayShape: SliderComponentShape.noOverlay,
+                    activeTrackColor: const Color(0xFF00AEEC),
+                    inactiveTrackColor: const Color(0x33FFFFFF),
+                    thumbColor: const Color(0xFF00AEEC),
                   ),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: <Widget>[
-                      Text(
-                        '${state.isMuted ? 0 : state.volume.round()}',
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                          fontFeatures: <FontFeature>[
-                            FontFeature.tabularFigures(),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(height: 8),
-                      SizedBox(
-                        width: 40,
-                        height: 116,
-                        child: RotatedBox(
-                          quarterTurns: 3,
-                          child: SizedBox(
-                            width: 116,
-                            child: SliderTheme(
-                              data: SliderTheme.of(context).copyWith(
-                                trackHeight: 3,
-                                thumbShape: const RoundSliderThumbShape(
-                                  enabledThumbRadius: 6,
-                                ),
-                                overlayShape:
-                                    SliderComponentShape.noOverlay,
-                                activeTrackColor: const Color(0xFF00AEEC),
-                                inactiveTrackColor: const Color(0x33FFFFFF),
-                                thumbColor: const Color(0xFF00AEEC),
-                              ),
-                              child: Slider(
-                                value: state.isMuted
-                                    ? 0.0
-                                    : state.volume.clamp(0.0, 100.0),
-                                max: 100.0,
-                                onChanged: (v) {
-                                  widget.onInteraction();
-                                  if (state.isMuted && v > 0) {
-                                    unawaited(
-                                      widget.controller.toggleMute(),
-                                    );
-                                  }
-                                  unawaited(widget.controller.setVolume(v));
-                                },
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ],
+                  child: Slider(
+                    value: state.isMuted ? 0.0 : state.volume.clamp(0.0, 100.0),
+                    max: 100.0,
+                    onChanged: (v) {
+                      onInteraction();
+                      if (state.isMuted && v > 0) {
+                        unawaited(controller.toggleMute());
+                      }
+                      unawaited(controller.setVolume(v));
+                    },
                   ),
                 ),
               ),
             ),
+          ),
         ],
       ),
     );
@@ -1616,29 +2275,27 @@ class _DanmakuFilterChip extends StatelessWidget {
     required this.icon,
     required this.label,
     required this.active,
-    this.enabled = true,
     this.onTap,
   });
 
   final IconData icon;
   final String label;
   final bool active;
-  final bool enabled;
   final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
-    final chip = InkWell(
+    return InkWell(
       borderRadius: BorderRadius.circular(10),
-      onTap: enabled ? onTap : null,
+      onTap: onTap,
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 160),
         curve: Curves.easeOutCubic,
-        width: 64,
-        padding: const EdgeInsets.symmetric(vertical: 7),
+        width: 56,
+        padding: const EdgeInsets.symmetric(vertical: 6),
         decoration: BoxDecoration(
           color: active ? const Color(0x2EFB7299) : const Color(0x14FFFFFF),
-          borderRadius: BorderRadius.circular(10),
+          borderRadius: BorderRadius.circular(8),
           border: Border.all(
             color: active ? const Color(0xAAFB7299) : const Color(0x18FFFFFF),
           ),
@@ -1648,7 +2305,7 @@ class _DanmakuFilterChip extends StatelessWidget {
           children: <Widget>[
             Icon(
               icon,
-              size: 17,
+              size: 16,
               color: active ? const Color(0xFFFB7299) : Colors.white60,
             ),
             const SizedBox(height: 3),
@@ -1663,11 +2320,6 @@ class _DanmakuFilterChip extends StatelessWidget {
           ],
         ),
       ),
-    );
-    if (enabled) return chip;
-    return Opacity(
-      opacity: 0.38,
-      child: Tooltip(message: '暂不支持高级弹幕', child: chip),
     );
   }
 }

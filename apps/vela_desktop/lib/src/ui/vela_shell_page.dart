@@ -13,6 +13,7 @@ import 'danmaku_search_dialog.dart';
 import 'diagnostics_drawer.dart';
 import 'empty_stage_home.dart';
 import 'playback_osd_overlay.dart';
+import 'vela_micro_widgets.dart';
 import 'vela_toast.dart';
 
 /// Main Stage 1 v0.5 desktop player shell hosting the Plan B transparent stage,
@@ -324,8 +325,6 @@ class _VelaShellPageState extends State<VelaShellPage>
       listenable: ctrl,
       builder: (context, _) {
         _scheduleStageSync();
-        final isFullscreen = ctrl.windowState.isFullscreen;
-        final showTitleBar = !isFullscreen;
 
         return Focus(
           focusNode: _shellFocusNode,
@@ -333,33 +332,41 @@ class _VelaShellPageState extends State<VelaShellPage>
           onKeyEvent: _handleKeyEvent,
           child: Scaffold(
             backgroundColor: Colors.transparent,
-            body: Column(
+            body: Row(
               children: <Widget>[
-                AnimatedSize(
-                  duration: const Duration(milliseconds: 180),
-                  curve: Curves.easeOutCubic,
-                  alignment: Alignment.topCenter,
-                  child: showTitleBar
-                      ? CustomTitleBar(
-                          controller: ctrl,
-                          uiFpsListenable: _uiFps,
-                        )
-                      : const SizedBox(width: double.infinity),
-                ),
                 Expanded(
-                  child: Row(
+                  child: Stack(
                     children: <Widget>[
-                      Expanded(
-                        child: _buildStage(ctrl),
-                      ),
-                      if (ctrl.diagnosticsOpen)
-                        DiagnosticsDrawer(
-                          controller: ctrl,
-                          uiFpsListenable: _uiFps,
+                      Positioned.fill(child: _buildStage(ctrl)),
+                      Positioned(
+                        top: 0,
+                        left: 0,
+                        right: 0,
+                        child: IgnorePointer(
+                          ignoring: !_osdVisible,
+                          child: AnimatedSlide(
+                            offset: _osdVisible
+                                ? Offset.zero
+                                : const Offset(0, -1.1),
+                            duration: const Duration(milliseconds: 220),
+                            curve: Curves.easeOutCubic,
+                            child: AnimatedOpacity(
+                              opacity: _osdVisible ? 1.0 : 0.0,
+                              duration: const Duration(milliseconds: 180),
+                              curve: Curves.easeOutCubic,
+                              child: CustomTitleBar(controller: ctrl),
+                            ),
+                          ),
                         ),
+                      ),
                     ],
                   ),
                 ),
+                if (ctrl.diagnosticsOpen)
+                  DiagnosticsDrawer(
+                    controller: ctrl,
+                    uiFpsListenable: _uiFps,
+                  ),
               ],
             ),
           ),
@@ -397,7 +404,11 @@ class _VelaShellPageState extends State<VelaShellPage>
                     _bumpOsdVisibility();
                   },
                   onDoubleTap: () {
-                    unawaited(ctrl.toggleFullscreen());
+                    if (ctrl.windowState.isPip) {
+                      unawaited(ctrl.togglePictureInPicture());
+                    } else {
+                      unawaited(ctrl.toggleFullscreen());
+                    }
                     _bumpOsdVisibility();
                   },
                   onLongPressStart: (_) {
@@ -423,6 +434,9 @@ class _VelaShellPageState extends State<VelaShellPage>
                   scrollSpeed: ctrl.danmakuScrollSpeed,
                   scaleWithScreen: ctrl.danmakuScaleWithScreen,
                   avoidSubtitles: ctrl.danmakuAvoidSubtitles,
+                  fontFamily: ctrl.danmakuFontFamily,
+                  bold: ctrl.danmakuBold,
+                  strokeStyle: ctrl.danmakuStrokeStyle,
                   maxVisibleLanes: ctrl.danmakuPipeline is VelaDanmakuPipeline
                       ? (ctrl.danmakuPipeline as VelaDanmakuPipeline)
                           .filterConfig
@@ -449,7 +463,7 @@ class _VelaShellPageState extends State<VelaShellPage>
                   ),
                 ),
               Positioned(
-                top: 16,
+                top: 56,
                 left: 18,
                 child: VelaLeftSlideToast(toast: ctrl.activeToast),
               ),
@@ -459,19 +473,6 @@ class _VelaShellPageState extends State<VelaShellPage>
                   left: 0,
                   right: 0,
                   child: IgnorePointer(child: Center(child: _SpeedBoostBadge())),
-                ),
-              if (ctrl.mediaVisible &&
-                  !ctrl.playbackState.isPlaying &&
-                  !_osdVisible)
-                Positioned(
-                  right: 16,
-                  bottom: 14,
-                  child: _PausedBadge(
-                    onTap: () {
-                      _bumpOsdVisibility();
-                      unawaited(ctrl.togglePlayPause());
-                    },
-                  ),
                 ),
               Align(
                 alignment: Alignment.bottomCenter,
@@ -486,6 +487,21 @@ class _VelaShellPageState extends State<VelaShellPage>
                   },
                 ),
               ),
+              // Bilibili-style pause watermark: floats just above the right end of the
+              // bar while the OSD is visible, then settles into the corner.
+              if (ctrl.mediaVisible && !ctrl.playbackState.isPlaying)
+                AnimatedPositioned(
+                  duration: const Duration(milliseconds: 200),
+                  curve: Curves.easeOutCubic,
+                  right: 44,
+                  bottom: _osdVisible ? 94 : 12,
+                  child: _PausedBadge(
+                    onTap: () {
+                      _bumpOsdVisibility();
+                      unawaited(ctrl.togglePlayPause());
+                    },
+                  ),
+                ),
             ],
           ),
         );
@@ -511,38 +527,104 @@ class _PausedBadge extends StatelessWidget {
           child: Transform.scale(scale: 0.85 + 0.15 * t, child: child),
         );
       },
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: onTap,
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-          decoration: BoxDecoration(
-            color: const Color(0xB3000000),
-            borderRadius: BorderRadius.circular(10),
-            border: Border.all(color: const Color(0x22FFFFFF)),
-          ),
-          child: const Stack(
-            alignment: Alignment.center,
-            children: <Widget>[
-              Icon(Icons.tv_rounded, size: 30, color: Colors.white),
-              Positioned(
-                right: 1,
-                bottom: 1,
-                child: Icon(
-                  Icons.pause_rounded,
-                  size: 14,
-                  color: Colors.white,
-                  shadows: <Shadow>[
-                    Shadow(color: Colors.black54, blurRadius: 2),
-                  ],
-                ),
-              ),
-            ],
+      child: VelaTooltip(
+        message: '继续播放',
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: onTap,
+          child: const SizedBox(
+            width: 58,
+            height: 56,
+            child: CustomPaint(painter: _PauseTvWatermarkPainter()),
           ),
         ),
       ),
     );
   }
+}
+
+/// A TV-shaped pause watermark (rounded body, two antennae, rounded play
+/// cutout). Deliberately shaped differently from Bililili's mascot logo.
+class _PauseTvWatermarkPainter extends CustomPainter {
+  const _PauseTvWatermarkPainter();
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final w = size.width;
+    final h = size.height;
+    final body = Path()
+      ..addRRect(
+        RRect.fromRectAndRadius(
+          Rect.fromLTWH(w * 0.03, h * 0.26, w * 0.94, h * 0.70),
+          Radius.circular(h * 0.15),
+        ),
+      );
+
+    final cx = w * 0.52;
+    final cy = h * 0.61;
+    final half = h * 0.18;
+    final play = Path()
+      ..moveTo(cx - half * 0.72, cy - half)
+      ..quadraticBezierTo(
+        cx - half * 0.95,
+        cy - half * 1.02,
+        cx - half * 0.38,
+        cy - half * 0.72,
+      )
+      ..lineTo(cx + half * 0.92, cy - half * 0.10)
+      ..quadraticBezierTo(cx + half * 1.12, cy, cx + half * 0.92, cy + half * 0.10)
+      ..lineTo(cx - half * 0.38, cy + half * 0.72)
+      ..quadraticBezierTo(
+        cx - half * 0.95,
+        cy + half * 1.02,
+        cx - half * 0.72,
+        cy + half,
+      )
+      ..close();
+    final shape = Path.combine(PathOperation.difference, body, play);
+
+    final antennaLeft = <Offset>[
+      Offset(w * 0.40, h * 0.26),
+      Offset(w * 0.30, h * 0.05),
+    ];
+    final antennaRight = <Offset>[
+      Offset(w * 0.62, h * 0.26),
+      Offset(w * 0.71, h * 0.02),
+    ];
+    final antennaLeftPath = Path()..addPolygon(antennaLeft, false);
+    final antennaRightPath = Path()..addPolygon(antennaRight, false);
+    final strokeWidth = h * 0.062;
+
+    final shadowFill = Paint()
+      ..color = const Color(0x59000000)
+      ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 3);
+    final shadowStroke = Paint()
+      ..color = const Color(0x59000000)
+      ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 3)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = strokeWidth
+      ..strokeCap = StrokeCap.round;
+    final whiteFill = Paint()..color = const Color(0xF7FFFFFF);
+    final whiteStroke = Paint()
+      ..color = const Color(0xF7FFFFFF)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = strokeWidth
+      ..strokeCap = StrokeCap.round;
+
+    canvas.save();
+    canvas.translate(0, 2.2);
+    canvas.drawPath(shape, shadowFill);
+    canvas.drawPath(antennaLeftPath, shadowStroke);
+    canvas.drawPath(antennaRightPath, shadowStroke);
+    canvas.restore();
+
+    canvas.drawPath(shape, whiteFill);
+    canvas.drawPath(antennaLeftPath, whiteStroke);
+    canvas.drawPath(antennaRightPath, whiteStroke);
+  }
+
+  @override
+  bool shouldRepaint(covariant _PauseTvWatermarkPainter oldDelegate) => false;
 }
 
 class _SpeedBoostBadge extends StatelessWidget {

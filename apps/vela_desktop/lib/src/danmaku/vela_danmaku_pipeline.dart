@@ -383,6 +383,7 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
       text: request.text.trim(),
       mode: request.mode,
       colorArgb: request.colorArgb,
+      fontSize: request.fontSize,
       isSelf: true,
     );
 
@@ -436,6 +437,7 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
               'timestampMs': c.timestamp.inMilliseconds,
               'mode': c.mode.name,
               'colorArgb': c.colorArgb,
+              'fontSize': c.fontSize,
               'text': c.text,
               'isSelf': true,
             },
@@ -538,6 +540,7 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
     return switch (mode) {
       DanmakuMode.topFixed => _filterConfig.showTop,
       DanmakuMode.bottomFixed => _filterConfig.showBottom,
+      DanmakuMode.advanced => _filterConfig.showAdvanced,
       DanmakuMode.scrollRtl || DanmakuMode.reverseScrollLtr =>
         _filterConfig.showScroll,
     };

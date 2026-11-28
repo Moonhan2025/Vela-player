@@ -156,6 +156,7 @@ abstract final class DanmakuParser {
               orElse: () => DanmakuMode.scrollRtl,
             ),
             colorArgb: colorArgb,
+            fontSize: (item['fontSize'] as num?)?.toDouble() ?? 25.0,
             isSelf: isSelfDefault || item['isSelf'] == true,
           ),
         );
@@ -308,6 +309,7 @@ abstract final class DanmakuParser {
       4 => DanmakuMode.bottomFixed,
       5 => DanmakuMode.topFixed,
       6 => DanmakuMode.reverseScrollLtr,
+      7 || 8 || 9 => DanmakuMode.advanced,
       _ => DanmakuMode.scrollRtl,
     };
   }
@@ -318,6 +320,7 @@ abstract final class DanmakuParser {
       DanmakuMode.bottomFixed => 4,
       DanmakuMode.topFixed => 5,
       DanmakuMode.reverseScrollLtr => 6,
+      DanmakuMode.advanced => 7,
     };
   }
 

@@ -232,6 +232,13 @@ class _FakeSurfaceHost implements NativeVideoSurfaceHost {
   }
 
   @override
+  Future<bool> togglePictureInPicture() async {
+    _state = _state.copyWith(isPip: !_state.isPip);
+    if (!_controller.isClosed) _controller.add(_state);
+    return _state.isPip;
+  }
+
+  @override
   Future<void> beginWindowDrag() async {}
 
   @override

@@ -60,6 +60,7 @@ class Win32PlanBSurfaceHost implements NativeVideoSurfaceHost {
             isMaximized: raw['isMaximized'] == true,
             isMinimized: raw['isMinimized'] == true,
             isStageVisible: raw['isStageVisible'] == true,
+            isPip: raw['isPip'] == true,
           ),
         );
       }
@@ -108,6 +109,7 @@ class Win32PlanBSurfaceHost implements NativeVideoSurfaceHost {
             isMaximized: stateMap['isMaximized'] == true,
             isMinimized: stateMap['isMinimized'] == true,
             isStageVisible: stateMap['isStageVisible'] == true,
+            isPip: stateMap['isPip'] == true,
           ),
         );
       }
@@ -164,6 +166,27 @@ class Win32PlanBSurfaceHost implements NativeVideoSurfaceHost {
       // Ignored in headless widget tests.
     }
     return _windowState.isFullscreen;
+  }
+
+  @override
+  Future<bool> togglePictureInPicture() async {
+    if (_disposed) return _windowState.isPip;
+    try {
+      final next = await _channel.invokeMethod<bool>('togglePip');
+      if (next != null) {
+        _updateWindowState(
+          _windowState.copyWith(
+            isPip: next,
+            isFullscreen: false,
+            isMaximized: false,
+          ),
+        );
+        return next;
+      }
+    } on MissingPluginException {
+      // Ignored in headless widget tests.
+    }
+    return _windowState.isPip;
   }
 
   @override

@@ -183,6 +183,10 @@ void FlutterWindow::SetupSurfaceChannel() {
           result->Success(flutter::EncodableValue(ToggleFullscreen()));
           return;
         }
+        if (call.method_name() == "togglePip") {
+          result->Success(flutter::EncodableValue(TogglePictureInPicture()));
+          return;
+        }
         if (call.method_name() == "beginDrag") {
           HWND hwnd = GetHandle();
           result->Success();
@@ -247,6 +251,9 @@ void FlutterWindow::SetupSurfaceChannel() {
           if (HWND hwnd = GetHandle()) {
             if (is_fullscreen_) {
               ToggleFullscreen();
+            }
+            if (is_pip_) {
+              ExitPipIfActive();
             }
             if (IsZoomed(hwnd)) {
               ShowWindow(hwnd, SW_RESTORE);
@@ -419,6 +426,8 @@ flutter::EncodableMap FlutterWindow::BuildWindowStateMap() const {
        flutter::EncodableValue(is_minimized)},
       {flutter::EncodableValue("isStageVisible"),
        flutter::EncodableValue(stage_effective)},
+      {flutter::EncodableValue("isPip"),
+       flutter::EncodableValue(is_pip_)},
   };
 }
 
@@ -437,6 +446,7 @@ void FlutterWindow::EmitWindowStateIfChanged(bool force) {
       is_fullscreen_ == last_emitted_fullscreen_ &&
       is_maximized == last_emitted_maximized_ &&
       is_minimized == last_emitted_minimized_ &&
+      is_pip_ == last_emitted_pip_ &&
       stage_effective == last_emitted_stage_visible_) {
     return;
   }
@@ -445,6 +455,7 @@ void FlutterWindow::EmitWindowStateIfChanged(bool force) {
   last_emitted_fullscreen_ = is_fullscreen_;
   last_emitted_maximized_ = is_maximized;
   last_emitted_minimized_ = is_minimized;
+  last_emitted_pip_ = is_pip_;
   last_emitted_stage_visible_ = stage_effective;
 
   surface_channel_->InvokeMethod(
@@ -482,10 +493,84 @@ void FlutterWindow::HandleDropFiles(HDROP drop) {
   }
 }
 
+void FlutterWindow::ExitPipIfActive() {
+  if (!is_pip_) {
+    return;
+  }
+  HWND hwnd = GetHandle();
+  if (hwnd != nullptr) {
+    SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    SetWindowPlacement(hwnd, &pip_saved_placement_);
+  }
+  if (HWND host = video_host_.GetHandle()) {
+    SetWindowPos(host, HWND_NOTOPMOST, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+  }
+  is_pip_ = false;
+}
+
+bool FlutterWindow::TogglePictureInPicture() {
+  HWND hwnd = GetHandle();
+  if (hwnd == nullptr) {
+    return is_pip_;
+  }
+
+  if (!is_pip_) {
+    if (is_fullscreen_) {
+      ToggleFullscreen();
+    }
+    if (IsZoomed(hwnd)) {
+      ShowWindow(hwnd, SW_RESTORE);
+    }
+    pip_saved_placement_.length = sizeof(WINDOWPLACEMENT);
+    GetWindowPlacement(hwnd, &pip_saved_placement_);
+
+    MONITORINFO mi{sizeof(MONITORINFO)};
+    if (GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST),
+                        &mi)) {
+      // Set the flag before resizing so WM_GETMINMAXINFO allows the 16:9
+      // PiP height (the normal window minimum is 400 logical px tall).
+      is_pip_ = true;
+      const UINT dpi = FlutterDesktopGetDpiForHWND(hwnd);
+      const double scale = dpi / 96.0;
+      const int margin = static_cast<int>(24 * scale);
+      const int work_w =
+          std::max<int>(1, mi.rcWork.right - mi.rcWork.left);
+      int width = static_cast<int>(640 * scale);
+      width = std::min(width, std::max(320, work_w - margin * 2));
+      const int height = static_cast<int>(width * 9.0 / 16.0);
+      const int left = mi.rcWork.right - width - margin;
+      const int top = mi.rcWork.bottom - height - margin;
+      // Picture-in-picture is a compact always-on-top player; the video host
+      // must be topmost as well so it stays glued behind the Flutter surface.
+      SetWindowPos(hwnd, HWND_TOPMOST, left, top, width, height,
+                   SWP_NOACTIVATE | SWP_FRAMECHANGED);
+      if (HWND host = video_host_.GetHandle()) {
+        SetWindowPos(host, HWND_TOPMOST, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+      }
+    }
+  } else {
+    ExitPipIfActive();
+    SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER |
+                     SWP_FRAMECHANGED);
+  }
+
+  EnableTransparentBackdrop();
+  SyncVideoHost();
+  EmitWindowStateIfChanged();
+  return is_pip_;
+}
+
 bool FlutterWindow::ToggleFullscreen() {
   HWND hwnd = GetHandle();
   if (hwnd == nullptr) {
     return is_fullscreen_;
+  }
+  if (is_pip_) {
+    ExitPipIfActive();
   }
 
   if (!is_fullscreen_) {
@@ -600,7 +685,8 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
       const UINT dpi = FlutterDesktopGetDpiForHWND(hwnd);
       const double scale = dpi / 96.0;
       mmi->ptMinTrackSize.x = static_cast<LONG>(640 * scale);
-      mmi->ptMinTrackSize.y = static_cast<LONG>(400 * scale);
+      mmi->ptMinTrackSize.y =
+          static_cast<LONG>((is_pip_ ? 360 : 400) * scale);
       if (!is_fullscreen_) {
         HMONITOR monitor =
             MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
