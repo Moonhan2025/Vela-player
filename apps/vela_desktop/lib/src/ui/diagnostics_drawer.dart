@@ -24,7 +24,7 @@ class DiagnosticsDrawer extends StatelessWidget {
     final logs = controller.recentLogs;
 
     return Container(
-      width: 340,
+      width: 380,
       decoration: const BoxDecoration(
         color: Color(0xFF14161D),
         border: Border(left: BorderSide(color: Color(0x22FFFFFF))),
@@ -133,7 +133,7 @@ class DiagnosticsDrawer extends StatelessWidget {
                           .entries
                           .map((e) => '${e.key}=${e.value}')
                           .join(', '),
-                      maxLines: 3,
+                      maxLines: 6,
                     ),
                   _kv('vf', telemetry.vf.isEmpty ? '(empty)' : telemetry.vf, maxLines: 3),
                 ],
