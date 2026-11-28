@@ -8,7 +8,7 @@ This repository includes modified/unmodified source files from several third-par
 
 | Component | Upstream Repository | License | Path in Repo | Notes |
 | :--- | :--- | :--- | :--- | :--- |
-| **uosc** (`5.13.0` baseline) | `https://github.com/tomasklaen/uosc` | **LGPL-2.1** (contains `lib/fzy.lua` under MIT and `lib/utils.lua` FFI snippet from `thumbfast` under MPL-2.0) | `packages/ui-bili-uosc/scripts/uosc/` & `fonts/` | `bin/ziggy-*` binaries are excluded from Git and kept in the runtime directory |
+| **uosc** (`5.13.0` baseline) | `https://github.com/tomasklaen/uosc` | **LGPL-2.1** (see [LICENSE.LGPL-2.1](packages/ui-bili-uosc/LICENSE.LGPL-2.1); contains `lib/fzy.lua` under MIT and `lib/utils.lua` FFI snippet from `thumbfast` under MPL-2.0) | `packages/ui-bili-uosc/scripts/uosc/` & `fonts/` | `bin/ziggy-*` binaries are excluded from Git and kept in the runtime directory |
 | **uosc_danmaku** | `https://github.com/Tony15246/uosc_danmaku` | **MIT** | `packages/danmaku-engine/scripts/uosc_danmaku/` | Preserves original `LICENSE` inside component folder |
 | **thumbfast** | `https://github.com/po5/thumbfast` | **MPL-2.0** | `packages/mpv-bootstrap/scripts/thumbfast.lua` | Unmodified script with MPL-2.0 header intact |
 

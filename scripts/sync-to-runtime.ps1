@@ -221,14 +221,16 @@ Sync-FileItem `
     -Destination (Join-Path $PortableConfig 'script-opts\uosc_danmaku.conf') `
     -AllowHardLink
 
-# 4. aji-bridge (only sync AnimeJaNai bridge for AnimeJaNai profiles; harmless on portable-glsl too, or skip)
+# 4. aji-bridge (sync AnimeJaNai menu + RIFE video-sync bridge for AnimeJaNai profiles)
 if ($Profile -ne 'portable-glsl') {
-    Sync-FileItem `
-        -Source (Join-Path $RepoRoot 'packages\aji-bridge\scripts\animejanai_uosc_menu.lua') `
-        -Destination (Join-Path $PortableConfig 'scripts\animejanai_uosc_menu.lua') `
-        -AllowHardLink
+    foreach ($ajiScript in @('animejanai_uosc_menu.lua', 'animejanai_rife_sync.lua')) {
+        Sync-FileItem `
+            -Source (Join-Path $RepoRoot "packages\aji-bridge\scripts\$ajiScript") `
+            -Destination (Join-Path $PortableConfig "scripts\$ajiScript") `
+            -AllowHardLink
+    }
 } else {
-    Write-Log 'SKIP' 'animejanai_uosc_menu.lua skipped for portable-glsl profile'
+    Write-Log 'SKIP' 'aji-bridge scripts skipped for portable-glsl profile'
 }
 
 # 5. mpv-bootstrap scripts

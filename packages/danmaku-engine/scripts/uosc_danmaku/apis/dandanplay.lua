@@ -393,6 +393,18 @@ local function match_file(file_path, file_name, callback)
     local first_matched = false
     local cancel_fn = nil
 
+    local function build_args(server)
+        local url = server .. "/api/v2/match"
+        local body = {
+            fileName = file_name or "",
+            fileHash = hash or "00000000000000000000000000000000",
+            fileSize = (file_info and file_info.size) or 0,
+            videoDuration = math.floor(mp.get_property_number("duration", 0)),
+            matchMode = hash and "hashAndFileName" or "fileNameOnly",
+        }
+        return make_danmaku_request_args("POST", url, nil, body)
+    end
+
     local function apply_match(server, data)
         DANMAKU.anime = data.matches[1].animeTitle
         DANMAKU.episode = data.matches[1].episodeTitle

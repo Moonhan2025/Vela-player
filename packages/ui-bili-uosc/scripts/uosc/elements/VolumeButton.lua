@@ -111,7 +111,8 @@ function VolumeButton:render()
 		icon_name = 'volume_down'
 	end
 	local cx, cy = round((self.ax + self.bx) / 2), round((self.ay + self.by) / 2)
-	ass:icon(cx, cy, self.font_size, icon_name, {
+	local icon_size = round(self.font_size * (1 + 0.13 * self.hover_anim) * 10) / 10
+	ass:icon(cx, cy, icon_size, icon_name, {
 		color = state.mute and (accent or fg) or fg,
 		border = options.text_border * state.scale,
 		border_color = bg,

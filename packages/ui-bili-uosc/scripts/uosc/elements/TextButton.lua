@@ -60,11 +60,20 @@ function TextButton:render()
 
 	local is_hover = self.proximity_raw <= 0
 	self.hover_anim = step_anim(self.hover_anim, is_hover and 1 or 0, 18)
+	self.click_anim = step_anim(self.click_anim or 0, 0, 16)
 	if self.on_click then
-		cursor:zone('primary_click', self, function() mp.add_timeout(0.01, self.on_click) end)
+		cursor:zone('primary_click', self, function()
+			self.click_anim = 1
+			request_render()
+			mp.add_timeout(0.01, self.on_click)
+		end)
 	end
 	if self.on_right_click then
-		cursor:zone('secondary_click', self, function() mp.add_timeout(0.01, self.on_right_click) end)
+		cursor:zone('secondary_click', self, function()
+			self.click_anim = 1
+			request_render()
+			mp.add_timeout(0.01, self.on_right_click)
+		end)
 	end
 	if self.on_wheel_up then
 		cursor:zone('wheel_up', self, self.on_wheel_up)
@@ -89,8 +98,9 @@ function TextButton:render()
 
 	local cx = round(self.ax + (self.bx - self.ax) / 2)
 	local cy = round(self.ay + (self.by - self.ay) / 2)
+	local txt_size = round(self.font_size * (1 + 0.06 * self.hover_anim - 0.05 * self.click_anim) * 10) / 10
 	ass:txt(cx, cy, 5, self.label, {
-		size = self.font_size,
+		size = txt_size,
 		color = self.active and (accent or fg) or fg,
 		bold = self.active,
 		border = math.max(0.7, options.text_border * 0.65) * state.scale,

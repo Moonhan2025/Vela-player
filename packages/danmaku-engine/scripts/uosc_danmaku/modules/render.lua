@@ -232,26 +232,194 @@ function hide_danmaku_func()
 end
 
 local message_overlay = mp.create_osd_overlay('ass-events')
-local message_timer = mp.add_timeout(3, function()
-    message_overlay:remove()
-end, true)
+local toast_timer = nil
+local toast_state = nil
+
+local function utf8_estimate_width(str, fs)
+    local w = 0
+    local i = 1
+    local len = #str
+    while i <= len do
+        local b = string.byte(str, i)
+        if b < 0x80 then
+            w = w + fs * 0.54
+            i = i + 1
+        elseif b < 0xE0 then
+            w = w + fs * 0.85
+            i = i + 2
+        elseif b < 0xF0 then
+            w = w + fs * 1.02
+            i = i + 3
+        else
+            w = w + fs * 1.05
+            i = i + 4
+        end
+    end
+    return w
+end
+
+local function ass_escape_toast(str)
+    return (str:gsub("\\", "\\\\"):gsub("{", "\\{"):gsub("}", "\\}"))
+end
+
+local function rounded_rect_draw(x1, y1, x2, y2, r)
+    local c = r * 0.55228475
+    return string.format(
+        "m %.1f %.1f l %.1f %.1f b %.1f %.1f %.1f %.1f %.1f %.1f l %.1f %.1f b %.1f %.1f %.1f %.1f %.1f %.1f l %.1f %.1f b %.1f %.1f %.1f %.1f %.1f %.1f l %.1f %.1f b %.1f %.1f %.1f %.1f %.1f %.1f",
+        x1 + r, y1,
+        x2 - r, y1,
+        x2 - r + c, y1, x2, y1 + r - c, x2, y1 + r,
+        x2, y2 - r,
+        x2, y2 - r + c, x2 - r + c, y2, x2 - r, y2,
+        x1 + r, y2,
+        x1 + r - c, y2, x1, y2 - r + c, x1, y2 - r,
+        x1, y1 + r,
+        x1, y1 + r - c, x1 + r - c, y1, x1 + r, y1
+    )
+end
+
+local function render_toast_frame()
+    if not toast_state then return end
+    local now = mp.get_time()
+    local elapsed = now - toast_state.start_time
+    local in_dur = 0.24
+    local hold_dur = toast_state.hold_dur
+    local out_dur = 0.20
+    local total_dur = in_dur + hold_dur + out_dur
+
+    if elapsed >= total_dur then
+        if toast_timer then toast_timer:kill() end
+        toast_state = nil
+        message_overlay:remove()
+        return
+    end
+
+    local progress_x, alpha_factor = 1, 1
+    if elapsed < in_dur then
+        local p = elapsed / in_dur
+        progress_x = 1 - (1 - p) ^ 3
+        alpha_factor = math.min(1, p * 1.4)
+    elseif elapsed > in_dur + hold_dur then
+        local p = (elapsed - in_dur - hold_dur) / out_dur
+        progress_x = 1 - (p ^ 2.2)
+        alpha_factor = math.max(0, 1 - p)
+    end
+
+    local W, H = 1920, 1080
+    if osd_width > 0 and osd_height > 0 then
+        local ratio = osd_width / osd_height
+        if W / H < ratio then
+            H = W / ratio
+        end
+    end
+
+    local card_w = toast_state.card_w
+    local card_h = toast_state.card_h
+    local target_x = 28
+    local hidden_x = -card_w - 24
+    local cur_x = hidden_x + (target_x - hidden_x) * progress_x
+    local cur_y = 84
+
+    local bg_alpha = string.format("%02X", math.floor(255 * (1 - 0.64 * alpha_factor)))
+    local bd_alpha = string.format("%02X", math.floor(255 * (1 - 0.45 * alpha_factor)))
+    local fg_alpha = string.format("%02X", math.floor(255 * (1 - 0.90 * alpha_factor)))
+    local sub_alpha = string.format("%02X", math.floor(255 * (1 - 0.78 * alpha_factor)))
+    local accent = toast_state.accent
+
+    local events = {}
+    -- Card background
+    events[#events + 1] = string.format(
+        "{\\rDefault\\an7\\pos(0,0)\\bord1\\shad0\\1c&H1C1918&\\3c&H3D3632&\\1a&H%s&\\3a&H%s&\\p1}%s{\\p0}",
+        bg_alpha, bd_alpha,
+        rounded_rect_draw(cur_x, cur_y, cur_x + card_w, cur_y + card_h, 12)
+    )
+    -- Left accent pill bar
+    local bar_x1 = cur_x + 12
+    local bar_y1 = cur_y + 13
+    local bar_x2 = bar_x1 + 5
+    local bar_y2 = cur_y + card_h - 13
+    events[#events + 1] = string.format(
+        "{\\rDefault\\an7\\pos(0,0)\\bord0\\shad0\\1c&H%s&\\1a&H%s&\\p1}%s{\\p0}",
+        accent, fg_alpha,
+        rounded_rect_draw(bar_x1, bar_y1, bar_x2, bar_y2, 2.5)
+    )
+
+    -- Text lines
+    local text_x = cur_x + 28
+    local line_y = cur_y + 13
+    local fontname = options.fontname or "Microsoft YaHei"
+    for idx, line in ipairs(toast_state.lines) do
+        local is_first = (idx == 1)
+        local fs = is_first and 23 or 19
+        local col = is_first and "FFFFFF" or "DCE0E8"
+        local alp = is_first and fg_alpha or sub_alpha
+        local b = is_first and "1" or "0"
+        events[#events + 1] = string.format(
+            "{\\rDefault\\an7\\pos(%.1f,%.1f)\\fn%s\\fs%d\\b%s\\bord0\\shad0\\1c&H%s&\\1a&H%s&}%s",
+            text_x, line_y, fontname, fs, b, col, alp, ass_escape_toast(line)
+        )
+        line_y = line_y + (is_first and 29 or 25)
+    end
+
+    message_overlay.res_x = W
+    message_overlay.res_y = H
+    message_overlay.z = 5
+    message_overlay.data = table.concat(events, "\n")
+    message_overlay:update()
+end
 
 function show_message(text, time)
-    message_timer.timeout = time or 3
-    message_timer:kill()
-    message_overlay:remove()
-    local message = string.format("{\\an%d\\pos(%d,%d)}%s", options.message_alignment,
-       options.message_x, options.message_y, text)
-    local width, height = 1920, 1080
-    local ratio = osd_width / osd_height
-    if width / height < ratio then
-        height = width / ratio
+    if toast_timer then
+        toast_timer:kill()
+        toast_timer = nil
     end
-    message_overlay.res_x = width
-    message_overlay.res_y = height
-    message_overlay.data = message
-    message_overlay:update()
-    message_timer:resume()
+    if not text or text == "" then
+        toast_state = nil
+        message_overlay:remove()
+        return
+    end
+
+    local normalized = tostring(text):gsub("\\N", "\n")
+    local lines = {}
+    for line in normalized:gmatch("([^\r\n]+)") do
+        local trimmed = line:match("^%s*(.-)%s*$")
+        if trimmed ~= "" then
+            lines[#lines + 1] = trimmed
+        end
+    end
+    if #lines == 0 then
+        toast_state = nil
+        message_overlay:remove()
+        return
+    end
+
+    local max_w = 0
+    local total_text_h = 0
+    for idx, line in ipairs(lines) do
+        local fs = (idx == 1) and 23 or 19
+        local w = utf8_estimate_width(line, fs)
+        if w > max_w then max_w = w end
+        total_text_h = total_text_h + ((idx == 1) and 29 or 25)
+    end
+
+    local accent = "9972FB" -- Bilibili Pink (#fb7299 in BGR)
+    if normalized:find("失败") or normalized:find("错误") or normalized:find("无数据") or normalized:find("为空") or normalized:find("无效") then
+        accent = "6E61FF" -- Error red (#ff616e in BGR)
+    elseif normalized:find("成功") or normalized:find("已发送") then
+        accent = "75E0A5" -- Success green (#a5e075 in BGR)
+    end
+
+    toast_state = {
+        lines = lines,
+        card_w = math.max(220, math.min(760, math.ceil(max_w + 52))),
+        card_h = math.max(52, total_text_h + 22),
+        hold_dur = time or 3,
+        start_time = mp.get_time(),
+        accent = accent,
+    }
+
+    render_toast_frame()
+    toast_timer = mp.add_periodic_timer(1 / 60, render_toast_frame)
 end
 
 mp.observe_property('osd-width', 'number', function(_, value) osd_width = value or osd_width end)

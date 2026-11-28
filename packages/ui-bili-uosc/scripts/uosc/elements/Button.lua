@@ -19,6 +19,7 @@ function Button:init(id, props)
 	self.background = props.background or bg
 	self.is_clickable = true
 	self.hover_anim = 0
+	self.click_anim = 0
 	---@type fun()|nil
 	self.on_click = props.on_click
 	Element.init(self, id, props)
@@ -27,6 +28,8 @@ end
 function Button:on_coordinates() self.font_size = round((self.by - self.ay) * 0.7) end
 function Button:handle_cursor_click()
 	if not self.on_click or not self.is_clickable then return end
+	self.click_anim = 1
+	request_render()
 	-- We delay the callback to next tick, otherwise we are risking race
 	-- conditions as we are in the middle of event dispatching.
 	-- For example, handler might add a menu to the end of the element stack, and that
@@ -43,6 +46,7 @@ function Button:render()
 	local is_clickable = self.is_clickable and self.on_click ~= nil
 	local is_hover = self.proximity_raw <= 0
 	self.hover_anim = step_anim(self.hover_anim, (is_hover and is_clickable) and 1 or 0, 18)
+	self.click_anim = step_anim(self.click_anim or 0, 0, 16)
 	local use_bili_theme = options.timeline_position == 'above_controls'
 	local active_color = use_bili_theme and (accent or self.foreground) or self.foreground
 	local foreground = (self.active and not use_bili_theme) and self.background or (self.active and active_color or self.foreground)
@@ -90,11 +94,15 @@ function Button:render()
 
 	-- Icon
 	local x, y = round(self.ax + (self.bx - self.ax) / 2), round(self.ay + (self.by - self.ay) / 2)
-	ass:icon(x, y, self.font_size, self.icon, {
+	local scale_mult = 1 + 0.13 * self.hover_anim - 0.10 * self.click_anim
+	local icon_size = round(self.font_size * scale_mult * 10) / 10
+	local icon_rotate = (self.icon == 'settings') and (-45 * self.hover_anim) or nil
+	ass:icon(x, y, icon_size, self.icon, {
 		color = foreground,
 		border = self.active and 0 or options.text_border * state.scale,
 		border_color = background,
 		opacity = visibility,
+		rotate = icon_rotate,
 		clip = icon_clip,
 	})
 

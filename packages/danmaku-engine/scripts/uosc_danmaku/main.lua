@@ -574,7 +574,7 @@ function publish_danmaku_heatmap()
         mp.commandv("script-message-to", "uosc", "set-heatmap", "")
         return
     end
-    local bins = 72
+    local bins = 120
     local counts = {}
     for i = 1, bins do counts[i] = 0 end
     for _, c in ipairs(COMMENTS) do
@@ -585,25 +585,37 @@ function publish_danmaku_heatmap()
             counts[idx] = counts[idx] + 1
         end
     end
-    -- Smooth with 3-tap kernel so high-energy peaks look organic
+    -- Light 3-tap smoothing so waves stay organic without flattening peaks
     local smooth = {}
-    local max_val = 1
+    local sorted = {}
     for i = 1, bins do
         local prev_c = counts[math.max(1, i - 1)]
         local next_c = counts[math.min(bins, i + 1)]
-        local val = prev_c * 0.25 + counts[i] * 0.5 + next_c * 0.25
+        local val = prev_c * 0.15 + counts[i] * 0.70 + next_c * 0.15
         smooth[i] = val
-        if val > max_val then max_val = val end
+        sorted[i] = val
     end
+    table.sort(sorted)
+    local p10 = sorted[math.max(1, math.floor(bins * 0.10))] or 0
+    local p98 = sorted[math.min(bins, math.ceil(bins * 0.98))] or sorted[bins] or 1
+    local floor_val = p10 * 0.90
+    local peak_val = math.max(floor_val + 1e-6, p98)
+    local span = peak_val - floor_val
+
+    local function to_ny(val)
+        local ratio = math.max(0, math.min(1, (val - floor_val) / span))
+        local curved = ratio ^ 1.65
+        return math.max(0, math.min(0.98, 0.98 - curved * 0.98))
+    end
+
     local norm = {0, 1}
     for i = 1, bins do
         local nx = (i - 0.5) / bins
-        local ny = math.min(0.92, 1 - (smooth[i] / max_val))
         norm[#norm + 1] = nx
-        norm[#norm + 1] = ny
+        norm[#norm + 1] = to_ny(smooth[i])
     end
     norm[#norm + 1] = 1
-    norm[#norm + 1] = math.min(0.92, 1 - (smooth[bins] / max_val))
+    norm[#norm + 1] = to_ny(smooth[bins])
     norm[#norm + 1] = 1
     norm[#norm + 1] = 1
     mp.commandv("script-message-to", "uosc", "set-heatmap", utils.format_json(norm))
@@ -656,7 +668,6 @@ function auto_load_danmaku(path, dir, filename, number)
             local history_dir = history[dir]
             if history_dir ~= nil then
                 --2.如果存在，则获取number和id
-                DANMAKU.anime = history_dir.animeTitle
                 local episode_number = history_dir.episodeTitle and history_dir.episodeTitle:match("%d+")
                 local history_number = history_dir.episodeNumber
                 local history_id = history_dir.episodeId
@@ -680,6 +691,7 @@ function auto_load_danmaku(path, dir, filename, number)
                 end
                 if playing_number ~= nil then
                     local x = playing_number - history_number --获取集数差值
+                    DANMAKU.anime = history_dir.animeTitle
                     DANMAKU.episode = episode_number and string.format("第%s话", episode_number + x) or history_dir.episodeTitle
                     DANMAKU.api_server = history_api_server or nil
                     show_message("自动加载上次匹配的弹幕", 3)

@@ -10,13 +10,13 @@
 
 - **B站桌面端风格 `uosc` 界面（`packages/ui-bili-uosc`）**
   - 底部悬浮控制栏、`above_controls` 进度条 + B站粉 `#FB7299` / B站蓝 `#00AEEC` 双色体系；
-  - 原创交互元件：`TimeDisplay.lua`（左下角时长切换）、`DanmakuPill.lua`（居中弹幕发送胶囊）、`TextButton.lua`（跳过OP / 超分档位 / 倍速滚轮菜单 / 字幕 / 选集）、`VolumeButton.lua`（悬停上滑音量条）、小电视角标暂停提示、220ms 阻尼动画与防遮挡 Tooltip；
+  - 原创交互元件：`TimeDisplay.lua`（左下角时长切换）、`DanmakuPill.lua`（居中弹幕发送胶囊）、`TextButton.lua`（超分档位 / 倍速滚轮菜单 / 字幕 / 选集）、`VolumeButton.lua`（悬停上滑音量条）、小电视角标暂停提示、220ms 阻尼动画与防遮挡 Tooltip；
   - 配合 `thumbfast` 紧凑缩略图与无厚灰边预览。
 - **全网弹幕引擎与双向互动（`packages/danmaku-engine`）**
-  - `120Hz` 平滑弹幕重绘、多源按序聚合、72 分段双色高能弹幕密度热力条；
+  - `120Hz` 平滑弹幕重绘、多源按序聚合、120 分段动态高能弹幕密度热力条与 B站风滑入 Toast 提示；
   - 本地即时上屏并持久化，播放 B站链接且携带登录态 `cookies.txt` 时支持同步回写 B站弹幕池。
 - **超分与补帧桥接（`packages/aji-bridge` & `profiles/`）**
-  - 实时同步当前档位至 `user-data/aji/profile`；
+  - 实时同步当前档位至 `user-data/aji/profile`，并通过 `animejanai_rife_sync.lua` 在 RIFE 补帧档位自动切换 `video-sync=audio` + `interpolation=no` 防止掉帧；
   - 预设三档硬件配置模板：`win-rtx-tensorrt`（含 `HD Upscale + RIFE 2x`、`SVFI V2 Compact 2x` 与 `V3.1Sharp1 Balanced` 对比槽）、`win-gpu-directml`、`portable-glsl`。
 - **可移植运行胶水与侧车模板（`packages/mpv-bootstrap` & `sidecars/`）**
   - `vela_bootstrap.lua`：启动期动态解析 `~~/cookies.txt` 与可选代理，彻底告别盘符与本地端口硬编码；

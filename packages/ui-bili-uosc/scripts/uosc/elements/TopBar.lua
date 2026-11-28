@@ -1,5 +1,57 @@
 local Element = require('elements/Element')
 
+local begin_native_drag
+do
+	local ok, ffi = pcall(require, 'ffi')
+	if ok and state.platform == 'windows' then
+		pcall(ffi.cdef, [[
+			void* GetForegroundWindow(void);
+			void* FindWindowExW(void* hWndParent, void* hWndChildAfter, const wchar_t* lpszClass, const wchar_t* lpszWindow);
+			unsigned long GetCurrentThreadId(void);
+			unsigned long GetCurrentProcessId(void);
+			unsigned long GetWindowThreadProcessId(void* hWnd, unsigned long* lpdwProcessId);
+			int AttachThreadInput(unsigned long idAttach, unsigned long idAttachTo, int fAttach);
+			int ReleaseCapture(void);
+			int PostMessageW(void* hWnd, unsigned int Msg, unsigned long long wParam, long long lParam);
+		]])
+		local pid_buf = ffi.new('unsigned long[1]')
+		local self_pid = ffi.C.GetCurrentProcessId()
+		local self_tid = ffi.C.GetCurrentThreadId()
+		local function release_thread_capture(target_hwnd)
+			if target_hwnd == nil then return end
+			local tid = ffi.C.GetWindowThreadProcessId(target_hwnd, pid_buf)
+			if tid == 0 or pid_buf[0] ~= self_pid then return end
+			local attached = tid ~= self_tid
+			if attached then ffi.C.AttachThreadInput(self_tid, tid, 1) end
+			ffi.C.ReleaseCapture()
+			if attached then ffi.C.AttachThreadInput(self_tid, tid, 0) end
+		end
+		begin_native_drag = function()
+			local hwnd = ffi.C.GetForegroundWindow()
+			if hwnd ~= nil then
+				local target_tid = ffi.C.GetWindowThreadProcessId(hwnd, pid_buf)
+				if pid_buf[0] == self_pid then
+					-- Release capture on any child mpv/VO window thread first, then on root host window
+					local child = ffi.C.FindWindowExW(hwnd, nil, nil, nil)
+					while child ~= nil do
+						release_thread_capture(child)
+						child = ffi.C.FindWindowExW(hwnd, child, nil, nil)
+					end
+					local attached = target_tid ~= 0 and target_tid ~= self_tid
+					if attached then ffi.C.AttachThreadInput(self_tid, target_tid, 1) end
+					ffi.C.ReleaseCapture()
+					ffi.C.PostMessageW(hwnd, 0x0112, 0xF012, 0) -- WM_SYSCOMMAND, SC_MOVE | HTCAPTION
+					if attached then ffi.C.AttachThreadInput(self_tid, target_tid, 0) end
+					return
+				end
+			end
+			mp.command('begin-vo-dragging')
+		end
+	else
+		begin_native_drag = function() mp.command('begin-vo-dragging') end
+	end
+end
+
 ---@alias TopBarButtonProps {icon: string; hover_fg?: string; hover_bg?: string; command: (fun():string)}
 
 ---@class TopBar : Element
@@ -286,6 +338,7 @@ function TopBar:render()
 	end
 
 	-- Window title
+	local drag_ax, drag_bx = ax, bx
 	local main_title, alt_title = self.render_titles.main, self.render_titles.alt
 	if main_title or state.has_playlist then
 		local padding = round(self.font_size / 2)
@@ -320,6 +373,7 @@ function TopBar:render()
 			-- Click action
 			cursor:zone('primary_click', rect, function() mp.command('script-binding uosc/playlist') end)
 		end
+		drag_ax, drag_bx = title_ax, title_bx
 
 		-- Skip rendering titles if there's not enough horizontal space
 		if title_bx - title_ax > self.font_size * 3 and options.top_bar_title ~= 'no' then
@@ -439,6 +493,11 @@ function TopBar:render()
 		self.title_by = title_ay - 1
 	else
 		self.title_by = ay
+	end
+
+	if not state.fullscreen and drag_bx > drag_ax and options.top_bar_alt_title_place ~= 'toggle' then
+		local drag_rect = {ax = drag_ax, ay = ay, bx = drag_bx, by = by}
+		cursor:zone('primary_down', drag_rect, begin_native_drag)
 	end
 
 	return ass

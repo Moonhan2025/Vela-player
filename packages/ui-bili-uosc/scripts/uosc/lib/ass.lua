@@ -90,7 +90,8 @@ function ass_mt:tooltip(element, value, opts)
 	if value == '' then return end
 	opts = opts or {}
 	opts.size = opts.size or round(16 * state.scale)
-	opts.border = options.text_border * state.scale
+	opts.border = opts.border ~= nil and opts.border or 0.9
+	opts.shadow = 0
 	opts.border_color = opts.invert_colors and fg or bg
 	opts.margin = opts.margin or round(10 * state.scale)
 	opts.lines = opts.lines or 1
@@ -129,13 +130,38 @@ function ass_mt:tooltip(element, value, opts)
 	end
 
 	-- Draw on deferred tooltip layer when active so tooltips never get covered by Timeline/Controls
+	local anim = 1
+	if element._hover_since then
+		local now = (state and state.render_last_time) or mp.get_time()
+		local elapsed = now - (element._hover_since + (opts.delay or 0.4))
+		local p = clamp(0, elapsed / 0.16, 1)
+		if p < 1 then request_render() end
+		anim = 1 - (1 - p) ^ 3
+	end
+	if align == 8 then
+		y = y + round((1 - anim) * 5 * state.scale)
+	elseif align == 2 then
+		y = y - round((1 - anim) * 5 * state.scale)
+	elseif align == 6 then
+		x = x - round((1 - anim) * 5 * state.scale)
+	elseif align == 4 then
+		x = x + round((1 - anim) * 5 * state.scale)
+	end
+
 	local target = (state and state.tooltip_ass) or self
 	local ax, ay, bx, by = round(x - width_half), round(y - height_half), round(x + width_half), round(y + height_half)
 	target:rect(ax, ay, bx, by, {
-		color = opts.invert_colors and fg or bg, opacity = config.opacity.tooltip, radius = state.radius
+		color = opts.invert_colors and fg or bg, opacity = config.opacity.tooltip * anim, radius = state.radius
 	})
+	local orig_opacity = opts.opacity
+	if type(orig_opacity) == 'number' then
+		opts.opacity = orig_opacity * anim
+	elseif orig_opacity == nil then
+		opts.opacity = anim
+	end
 	local func = opts.timestamp and target.timestamp or target.txt
 	func(target, x, y, 5, tostring(value), opts)
+	opts.opacity = orig_opacity
 	return {ax = element.ax, ay = ay, bx = element.bx, by = by}
 end
 

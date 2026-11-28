@@ -1,9 +1,19 @@
 [CmdletBinding()]
 param(
-    [string]$DanmuApiDir = $PSScriptRoot
+    [string]$DanmuApiDir
 )
 
 $ErrorActionPreference = 'Stop'
+
+if ([string]::IsNullOrWhiteSpace($DanmuApiDir)) {
+    $DanmuApiDir = if ($PSScriptRoot) {
+        $PSScriptRoot
+    } elseif ($MyInvocation.MyCommand.Path) {
+        Split-Path -Parent $MyInvocation.MyCommand.Path
+    } else {
+        (Get-Location).Path
+    }
+}
 
 $resolvedDir = (Resolve-Path -LiteralPath $DanmuApiDir).Path
 $serverEntry = Join-Path $resolvedDir 'danmu_api\server.js'
