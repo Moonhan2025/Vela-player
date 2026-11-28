@@ -135,6 +135,20 @@ class DiagnosticsDrawer extends StatelessWidget {
                           .join(', '),
                       maxLines: 6,
                     ),
+                  _kv(
+                    '弹幕渲染',
+                    controller.usesMpvDanmaku
+                        ? 'mpv OSD · uosc_danmaku'
+                        : 'Flutter 叠加层',
+                  ),
+                  if (controller.usesMpvDanmaku)
+                    _kv(
+                      'mpv 弹幕数',
+                      controller.mpvDanmakuScriptReady
+                          ? '${controller.mpvDanmakuCount} 条'
+                          : '脚本未就绪',
+                      highlight: !controller.mpvDanmakuScriptReady,
+                    ),
                   _kv('vf', telemetry.vf.isEmpty ? '(empty)' : telemetry.vf, maxLines: 3),
                 ],
               ),

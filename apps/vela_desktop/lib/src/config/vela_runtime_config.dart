@@ -14,6 +14,8 @@ class VelaRuntimeConfig {
     required this.defaultMediaDir,
     required this.danmuApiEndpoint,
     required this.danmuApiLauncherPath,
+    this.danmakuRenderer = defaultDanmakuRenderer,
+    this.mpvLogFile = '',
     this.sourcePath,
   });
 
@@ -22,6 +24,8 @@ class VelaRuntimeConfig {
       'profiles/win-rtx-tensorrt/animejanai.conf';
   static const String defaultDanmuApiEndpoint =
       'http://127.0.0.1:9321/87654321';
+  static const String defaultDanmakuRenderer = 'flutter';
+  static const String mpvDanmakuRenderer = 'mpv';
 
   final String ajiRuntimeRoot;
   final String animejanaiConfPath;
@@ -29,9 +33,19 @@ class VelaRuntimeConfig {
   final String defaultMediaDir;
   final String danmuApiEndpoint;
   final String danmuApiLauncherPath;
+
+  /// `flutter` (default) draws danmaku on the transparent Flutter overlay;
+  /// `mpv` hands rendering to the vendored `uosc_danmaku` mpv script.
+  /// Applied at startup, so changing it requires an app restart.
+  final String danmakuRenderer;
   final String? sourcePath;
 
+  /// Optional machine-local mpv log mirror for diagnostics/evidence.
+  final String mpvLogFile;
+
   bool get hasRuntimeRoot => ajiRuntimeRoot.trim().isNotEmpty;
+
+  bool get usesMpvDanmaku => danmakuRenderer == mpvDanmakuRenderer;
 
   String get ajiDllPath =>
       hasRuntimeRoot ? normalizePath(p.join(ajiRuntimeRoot, 'animejanai/inference/aji.dll')) : '';
@@ -161,8 +175,33 @@ class VelaRuntimeConfig {
           ]) ??
           defaultDanmuApiEndpoint,
       danmuApiLauncherPath: resolvedLauncher,
+      danmakuRenderer: _resolveDanmakuRenderer(
+        _firstNonEmpty(<String?>[
+          json['danmakuRenderer'] as String?,
+          Platform.environment['VELA_DANMAKU_RENDERER'],
+        ]),
+      ),
+      mpvLogFile: _resolveOptionalPath(
+        _firstNonEmpty(<String?>[
+          json['mpvLogFile'] as String?,
+          Platform.environment['VELA_MPV_LOG_FILE'],
+        ]),
+        confBaseDir,
+      ),
       sourcePath: source,
     );
+  }
+
+  static String _resolveOptionalPath(String? raw, String? baseDir) {
+    if (raw == null || raw.trim().isEmpty) return '';
+    return _resolveRelativePath(raw.trim(), baseDir);
+  }
+
+  static String _resolveDanmakuRenderer(String? raw) {
+    if (raw != null && raw.trim().toLowerCase() == mpvDanmakuRenderer) {
+      return mpvDanmakuRenderer;
+    }
+    return defaultDanmakuRenderer;
   }
 
   static String normalizePath(String input) {

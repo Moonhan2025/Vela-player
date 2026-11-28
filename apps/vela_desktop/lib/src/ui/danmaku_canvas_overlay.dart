@@ -106,7 +106,8 @@ class _DanmakuPainter extends CustomPainter {
     _widthCache.clear();
   }
 
-  static const double _baseFontSize = 21.0;
+  static const double _baseFontSize = 26.0;
+  static const String _fontFamily = 'Microsoft YaHei';
 
   // TextPainter caches keyed by text + color + fontSize + opacity.
   final Map<String, TextPainter> _strokeCache = <String, TextPainter>{};
@@ -262,7 +263,8 @@ class _DanmakuPainter extends CustomPainter {
           text: text,
           style: TextStyle(
             fontSize: fontSize,
-            fontWeight: FontWeight.w600,
+            fontFamily: _fontFamily,
+            fontWeight: FontWeight.w700,
             height: 1.2,
           ),
         ),
@@ -334,7 +336,7 @@ class _DanmakuPainter extends CustomPainter {
       style: baseStyle,
       children: <InlineSpan>[
         TextSpan(text: item.comment.text),
-        TextSpan(text: ' x${item.mergeCount}', style: countStyle),
+        TextSpan(text: 'x${item.mergeCount}', style: countStyle),
       ],
     );
   }
@@ -344,18 +346,26 @@ class _DanmakuPainter extends CustomPainter {
         '${item.displayText}|${item.comment.colorArgb}|${item.fontSize.toStringAsFixed(1)}|${opacity.toStringAsFixed(2)}';
     return _fillCache.putIfAbsent(key, () {
       final baseColor = Color(item.comment.colorArgb).withValues(alpha: opacity);
+      final shadow = Shadow(
+        color: Colors.black.withValues(alpha: opacity * 0.6),
+        offset: const Offset(1, 1),
+      );
       final baseStyle = TextStyle(
         color: baseColor,
         fontSize: item.fontSize,
-        fontWeight: FontWeight.w600,
+        fontFamily: _fontFamily,
+        fontWeight: FontWeight.w700,
         height: 1.2,
+        shadows: <Shadow>[shadow],
       );
       final countStyle = TextStyle(
         color: baseColor,
         fontSize: item.fontSize,
+        fontFamily: _fontFamily,
         fontWeight: FontWeight.w800,
         fontStyle: FontStyle.italic,
         height: 1.2,
+        shadows: <Shadow>[shadow],
       );
       final tp = TextPainter(
         text: _buildSpan(item, baseStyle: baseStyle, countStyle: countStyle),
@@ -372,16 +382,18 @@ class _DanmakuPainter extends CustomPainter {
     return _strokeCache.putIfAbsent(key, () {
       final strokePaint = Paint()
         ..style = PaintingStyle.stroke
-        ..strokeWidth = 2.6
-        ..color = Colors.black.withValues(alpha: opacity * 0.85);
+        ..strokeWidth = 1.6
+        ..color = Colors.black.withValues(alpha: opacity * 0.9);
       final baseStyle = TextStyle(
         fontSize: item.fontSize,
-        fontWeight: FontWeight.w600,
+        fontFamily: _fontFamily,
+        fontWeight: FontWeight.w700,
         height: 1.2,
         foreground: strokePaint,
       );
       final countStyle = TextStyle(
         fontSize: item.fontSize,
+        fontFamily: _fontFamily,
         fontWeight: FontWeight.w800,
         fontStyle: FontStyle.italic,
         height: 1.2,

@@ -352,7 +352,7 @@ class _VelaShellPageState extends State<VelaShellPage>
                   repaintListenable: _frameClock,
                   pipeline: ctrl.danmakuPipeline,
                   positionProvider: () => ctrl.interpolatedPosition,
-                  visible: ctrl.danmakuVisible,
+                  visible: ctrl.danmakuVisible && !ctrl.usesMpvDanmaku,
                   opacity: ctrl.danmakuOpacity,
                   displayAreaFraction: ctrl.danmakuDisplayArea,
                   maxVisibleLanes: ctrl.danmakuPipeline is VelaDanmakuPipeline

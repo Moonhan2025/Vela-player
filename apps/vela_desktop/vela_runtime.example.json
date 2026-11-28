@@ -1,8 +1,11 @@
 {
+  "_danmakuRendererNote": "flutter = Flutter transparent overlay (default); mpv = classic uosc_danmaku ASS renderer inside the Plan B video host. Read at startup: restart Vela after changing it.",
+  "danmakuRenderer": "flutter",
   "ajiRuntimeRoot": "C:/Apps/mpv-AnimeJaNai",
   "animejanaiConfPath": "../../profiles/win-rtx-tensorrt/animejanai.conf",
   "defaultHwdec": "nvdec",
   "defaultMediaDir": "",
   "danmuApiEndpoint": "http://127.0.0.1:9321/87654321",
-  "danmuApiLauncherPath": ""
+  "danmuApiLauncherPath": "",
+  "mpvLogFile": ""
 }

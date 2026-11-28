@@ -39,6 +39,8 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
   List<DanmakuComment> _mergedComments = const <DanmakuComment>[];
   Map<String, int> _mergeCountsById = const <String, int>{};
   List<DanmakuDensityBucket> _densityBuckets = const <DanmakuDensityBucket>[];
+  int? _lastMatchedEpisodeId;
+  String _lastMatchedLabel = '';
   Duration _mediaDuration = Duration.zero;
   int _heatmapSegments = 120;
   int _timelineRevision = 0;
@@ -82,6 +84,12 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
 
   int get totalMergedCount => _mergedComments.length;
 
+  /// Episode id resolved by the last automatic sidecar match, if any. Used to
+  /// drive the classic mpv-OSD renderer with an already-verified identity.
+  int? get lastMatchedEpisodeId => _lastMatchedEpisodeId;
+
+  String get lastMatchedLabel => _lastMatchedLabel;
+
   void updateMediaDuration(Duration duration) {
     if (duration <= Duration.zero || duration == _mediaDuration) return;
     _mediaDuration = duration;
@@ -103,6 +111,8 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
   }) async {
     _sources.clear();
     _heatmapSegments = heatmapSegments;
+    _lastMatchedEpisodeId = null;
+    _lastMatchedLabel = '';
     if (mediaDuration != null && mediaDuration > Duration.zero) {
       _mediaDuration = mediaDuration;
     }
@@ -134,6 +144,8 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
           fallbackEpisodeNumber: episodeNumber,
         );
         if (matched != null && matched.comments.isNotEmpty) {
+          _lastMatchedEpisodeId = matched.episodeId;
+          _lastMatchedLabel = matched.label;
           _sources['danmu_api'] = _DanmakuSourceBucket(
             info: DanmakuSourceInfo(
               sourceId: 'danmu_api',
@@ -195,6 +207,8 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
         sourceId: 'danmu_api',
       );
       if (comments.isNotEmpty) {
+        _lastMatchedEpisodeId = episodeId;
+        _lastMatchedLabel = label;
         _sources['danmu_api'] = _DanmakuSourceBucket(
           info: DanmakuSourceInfo(
             sourceId: 'danmu_api',
@@ -547,6 +561,8 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
     _mergedComments = const <DanmakuComment>[];
     _mergeCountsById = const <String, int>{};
     _densityBuckets = const <DanmakuDensityBucket>[];
+    _lastMatchedEpisodeId = null;
+    _lastMatchedLabel = '';
     _timelineRevision++;
     _emitSources();
   }

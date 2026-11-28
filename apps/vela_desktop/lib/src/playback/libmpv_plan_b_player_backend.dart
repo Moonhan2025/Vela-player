@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:media_kit/media_kit.dart' as mk;
+import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
 
 /// [PlayerBackend] implementation powered by `libmpv` via `package:media_kit`
@@ -8,11 +10,22 @@ import 'package:vela_core/vela_core.dart';
 class LibmpvPlanBPlayerBackend implements PlayerBackend {
   LibmpvPlanBPlayerBackend({
     required this.surfaceHost,
+    this.mpvDanmakuEnabled = false,
+    this.danmuApiEndpoint = '',
+    this.mpvLogFile = '',
     this._telemetryInterval = const Duration(milliseconds: 500),
   });
 
   @override
   final NativeVideoSurfaceHost surfaceHost;
+
+  /// When true, the vendored `uosc_danmaku` mpv script renders danmaku into
+  /// the Plan B Vulkan video host instead of the Flutter canvas overlay.
+  final bool mpvDanmakuEnabled;
+  final String danmuApiEndpoint;
+
+  /// Optional local `mpv` log path (machine-local `vela_runtime.json` only).
+  final String mpvLogFile;
 
   /// Safe subtitle defaults preventing GPU ASS rasterization VRAM spikes
   /// (+3.7GB on RTX GPUs) and frame-deadline subtitle drops.
@@ -63,9 +76,43 @@ class LibmpvPlanBPlayerBackend implements PlayerBackend {
   bool _initialized = false;
   bool _polling = false;
   bool _disposed = false;
+  bool _classicDanmakuReady = false;
+  bool _mpvDanmakuScriptReady = false;
+  int _mpvDanmakuCount = 0;
 
   Map<String, String> get appliedSubtitleGuardOptions =>
       _appliedSubtitleGuardOptions;
+
+  /// True once the classic mpv-OSD danmaku script was injected successfully.
+  bool get classicDanmakuActive => _classicDanmakuReady;
+
+  /// True once `user-data/uosc_danmaku/danmaku-count` is readable.
+  bool get mpvDanmakuScriptReady => _mpvDanmakuScriptReady;
+
+  /// Comments currently held by the `uosc_danmaku` script (post-merge).
+  int get mpvDanmakuCount => _mpvDanmakuCount;
+
+  /// Style/behaviour options mirrored from `uosc_danmaku.conf` (opacity, font,
+  /// scroll time, xN merging) so classic mode matches the mpv.net reference.
+  static const Map<String, String> classicDanmakuOptions = <String, String>{
+    'auto_load': 'no',
+    'auto_fallback_search': 'no',
+    'autoload_local_danmaku': 'yes',
+    'autoload_for_url': 'yes',
+    'vf_fps': 'no',
+    'merge_tolerance': '1',
+    'max_screen_danmaku': '28',
+    'chConvert': '1',
+    'fontname': 'Microsoft YaHei',
+    'fontsize': '66',
+    'bold': 'yes',
+    'outline': '1',
+    'shadow': '0.6',
+    'opacity': '0.38',
+    'displayarea': '0.55',
+    'scrolltime': '12',
+    'fixtime': '5',
+  };
 
   mk.NativePlayer get _native {
     final player = _player;
@@ -157,10 +204,22 @@ class LibmpvPlanBPlayerBackend implements PlayerBackend {
     // Keep external subtitle discovery and ASS styling responsive.
     await _native.setProperty('sub-auto', 'fuzzy');
 
+    if (mpvLogFile.trim().isNotEmpty) {
+      try {
+        await _native.setProperty('log-file', _normalizePath(mpvLogFile));
+      } catch (_) {
+        // Non-fatal: diagnostics log mirroring is best-effort.
+      }
+    }
+
     // The first VO created at media load drops libass subtitle compositions on
     // Plan B (vo=gpu-next into a foreign wid). Pre-create it in idle and rebuild
     // once so playback starts on a healthy video output.
     await _hardenInitialVideoOutput();
+
+    if (mpvDanmakuEnabled) {
+      await _setupClassicDanmaku();
+    }
 
     _initialized = true;
     _emitState(_state.copyWith(status: PlaybackStatus.idle));
@@ -390,6 +449,112 @@ class LibmpvPlanBPlayerBackend implements PlayerBackend {
     }
   }
 
+  /// Injects the vendored `uosc_danmaku` script into libmpv.
+  ///
+  /// libmpv ignores `MPV_HOME`/`portable_config` auto-loading (verified via a
+  /// standalone libmpv probe), so the script is loaded explicitly by directory
+  /// and configured through the runtime `script-opts` property. Both the script
+  /// and its options live under the build output's `portable_config`, which is
+  /// produced from repository sources by `inject_runtime.ps1`.
+  Future<void> _setupClassicDanmaku() async {
+    try {
+      final exeDir = File(Platform.resolvedExecutable).parent.path;
+      final configDir = p.join(exeDir, 'portable_config');
+      final scriptDir = p.join(configDir, 'scripts', 'uosc_danmaku');
+      if (!Directory(scriptDir).existsSync()) {
+        _reportWarn(
+          'classic danmaku script missing: ${_normalizePath(scriptDir)} '
+          '(run inject_runtime.ps1)',
+        );
+        return;
+      }
+
+      final options = <String, String>{
+        ...classicDanmakuOptions,
+        if (danmuApiEndpoint.trim().isNotEmpty)
+          'api_server': '${danmuApiEndpoint.trim()}|VelaSidecar',
+        'history_path': _normalizePath(
+          p.join(configDir, 'danmaku-history.json'),
+        ),
+        'search_history_path': _normalizePath(
+          p.join(configDir, 'danmaku-search-history.json'),
+        ),
+      };
+      final scriptOpts = options.entries
+          .map((entry) => 'uosc_danmaku-${entry.key}=${entry.value}')
+          .join(',');
+
+      await _native.setProperty('script-opts', scriptOpts);
+      await _native.command(<String>[
+        'load-script',
+        _normalizePath(scriptDir),
+      ]);
+      _classicDanmakuReady = true;
+
+      final raw = await _readProp('user-data/uosc_danmaku/danmaku-count');
+      _mpvDanmakuScriptReady = raw.trim().isNotEmpty;
+    } catch (error) {
+      _classicDanmakuReady = false;
+      _reportWarn('classic danmaku script load failed: $error');
+    }
+  }
+
+  /// Pushes an explicitly matched sidecar episode into `uosc_danmaku`.
+  ///
+  /// Flutter remains the authority for identity matching (full filename +
+  /// 16MB hash); the mpv script only renders and times the ASS events.
+  Future<void> loadMpvDanmaku({
+    required int episodeId,
+    required String animeTitle,
+    required String episodeTitle,
+  }) async {
+    if (!_classicDanmakuReady) return;
+    try {
+      await _native.command(<String>[
+        'script-message-to',
+        'uosc_danmaku',
+        'load-danmaku',
+        animeTitle,
+        episodeTitle,
+        '$episodeId',
+      ]);
+    } catch (error) {
+      _reportWarn('classic danmaku load-danmaku failed: $error');
+    }
+  }
+
+  /// Mirrors the Flutter danmaku visibility toggle into the mpv script.
+  Future<void> setMpvDanmakuVisible(bool visible) async {
+    if (!_classicDanmakuReady) return;
+    try {
+      await _native.command(<String>[
+        'script-message-to',
+        'uosc_danmaku',
+        'set',
+        'show_danmaku',
+        visible ? 'on' : 'off',
+      ]);
+    } catch (_) {
+      // Non-fatal: script may still be initialising.
+    }
+  }
+
+  void _reportWarn(String message) {
+    if (!_logController.isClosed) {
+      _logController.add(
+        BackendLogEntry(
+          level: BackendLogLevel.warn,
+          prefix: 'vela-danmaku',
+          message: message,
+          timestamp: DateTime.now(),
+        ),
+      );
+    }
+  }
+
+  static String _normalizePath(String input) =>
+      input.trim().replaceAll('\\', '/');
+
   @override
   Future<void> play() async {
     await _ensureReady().play();
@@ -538,6 +703,15 @@ class LibmpvPlanBPlayerBackend implements PlayerBackend {
       final decDropsRaw = await _readProp('decoder-frame-drop-count');
       final wRaw = await _readProp('video-out-params/w');
       final hRaw = await _readProp('video-out-params/h');
+      if (_classicDanmakuReady) {
+        final countRaw = await _readProp(
+          'user-data/uosc_danmaku/danmaku-count',
+        );
+        if (countRaw.trim().isNotEmpty) {
+          _mpvDanmakuScriptReady = true;
+          _mpvDanmakuCount = int.tryParse(countRaw.trim()) ?? 0;
+        }
+      }
 
       final telemetry = PlaybackTelemetry(
         vo: vo,

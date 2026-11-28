@@ -64,7 +64,7 @@ class VelaPlayerController extends ChangeNotifier {
   bool _busy = false;
   bool _mediaVisible = false;
   bool _danmakuVisible = true;
-  double _danmakuOpacity = 0.85;
+  double _danmakuOpacity = 0.38;
   double _danmakuDisplayArea = 0.55;
   bool _diagnosticsOpen = false;
   String _statusMessage = '正在初始化 Plan B 引擎…';
@@ -89,6 +89,20 @@ class VelaPlayerController extends ChangeNotifier {
   bool get busy => _busy;
   bool get mediaVisible => _mediaVisible;
   bool get danmakuVisible => _danmakuVisible;
+  bool get usesMpvDanmaku => runtimeConfig.usesMpvDanmaku;
+
+  bool get mpvDanmakuScriptReady {
+    final backend = playerBackend;
+    return backend is LibmpvPlanBPlayerBackend &&
+        backend.mpvDanmakuScriptReady;
+  }
+
+  int get mpvDanmakuCount {
+    final backend = playerBackend;
+    return backend is LibmpvPlanBPlayerBackend
+        ? backend.mpvDanmakuCount
+        : 0;
+  }
   double get danmakuOpacity => _danmakuOpacity;
   double get danmakuDisplayArea => _danmakuDisplayArea;
   bool get diagnosticsOpen => _diagnosticsOpen;
@@ -324,6 +338,7 @@ class VelaPlayerController extends ChangeNotifier {
     _danmakuSources = res.sources;
     _densityBuckets = res.densityBuckets;
     if (res.totalMergedCount > 0) {
+      unawaited(_pushClassicDanmaku(episodeId, label));
       pushToast(
         '弹幕绑定成功（共 ${res.totalMergedCount} 条）',
         subtitle: label,
@@ -547,6 +562,13 @@ class VelaPlayerController extends ChangeNotifier {
       _danmakuSources = res.sources;
       _densityBuckets = res.densityBuckets;
 
+      final matchedEpisodeId = pipeline.lastMatchedEpisodeId;
+      if (matchedEpisodeId != null) {
+        unawaited(
+          _pushClassicDanmaku(matchedEpisodeId, pipeline.lastMatchedLabel),
+        );
+      }
+
       final matchedSources = res.sources
           .where((s) => s.sourceId != 'user_local' && s.commentCount > 0)
           .toList(growable: false);
@@ -576,6 +598,24 @@ class VelaPlayerController extends ChangeNotifier {
       _densityBuckets = res.densityBuckets;
     }
     if (!_disposed) notifyListeners();
+  }
+
+  /// Hands an already matched sidecar episode to the classic mpv renderer so
+  /// the ASS overlay shows the same comments the Flutter path would draw.
+  Future<void> _pushClassicDanmaku(int episodeId, String label) async {
+    if (!usesMpvDanmaku) return;
+    final backend = playerBackend;
+    if (backend is! LibmpvPlanBPlayerBackend ||
+        !backend.classicDanmakuActive) {
+      return;
+    }
+    final title =
+        _currentIdentity?.series.title ?? _currentItem?.displayTitle ?? '';
+    await backend.loadMpvDanmaku(
+      episodeId: episodeId,
+      animeTitle: title,
+      episodeTitle: label,
+    );
   }
 
   Future<void> _refreshRecommendation() async {
@@ -678,6 +718,11 @@ class VelaPlayerController extends ChangeNotifier {
 
   void toggleDanmakuVisible() {
     _danmakuVisible = !_danmakuVisible;
+    final backend = playerBackend;
+    if (backend is LibmpvPlanBPlayerBackend &&
+        backend.classicDanmakuActive) {
+      unawaited(backend.setMpvDanmakuVisible(_danmakuVisible));
+    }
     notifyListeners();
   }
 
@@ -797,6 +842,11 @@ class VelaPlayerController extends ChangeNotifier {
       ..writeln(
         'subtitleGuard = ${playerBackend is LibmpvPlanBPlayerBackend ? (playerBackend as LibmpvPlanBPlayerBackend).appliedSubtitleGuardOptions : "n/a"}',
       )
+      ..writeln(
+        'danmakuRenderer = ${usesMpvDanmaku ? "mpv (uosc_danmaku OSD)" : "flutter overlay"}',
+      )
+      ..writeln('mpvDanmakuScriptReady = $mpvDanmakuScriptReady')
+      ..writeln('mpvDanmakuCount = $mpvDanmakuCount')
       ..writeln('vf = ${_telemetry.vf}')
       ..writeln('--- logs (${_logs.length}) ---');
     for (final entry in _logs) {
@@ -824,7 +874,12 @@ class VelaPlayerController extends ChangeNotifier {
 /// Convenience helper for building production Windows controller dependencies.
 VelaPlayerController createDesktopVelaController(VelaRuntimeConfig config) {
   final surfaceHost = Win32PlanBSurfaceHost();
-  final backend = LibmpvPlanBPlayerBackend(surfaceHost: surfaceHost);
+  final backend = LibmpvPlanBPlayerBackend(
+    surfaceHost: surfaceHost,
+    mpvDanmakuEnabled: config.usesMpvDanmaku,
+    danmuApiEndpoint: config.danmuApiEndpoint,
+    mpvLogFile: config.mpvLogFile,
+  );
   final quality = AnimeJaNaiQualityEngine(backend: backend);
   final history = LocalWatchHistoryStore();
   final media = LocalFileMediaSourceProvider(

@@ -7,6 +7,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
+import 'package:vela_desktop/src/config/vela_runtime_config.dart';
 import 'package:vela_desktop/src/danmaku/danmaku_layout_engine.dart';
 import 'package:vela_desktop/src/danmaku/danmaku_parser.dart';
 import 'package:vela_desktop/src/danmaku/danmu_api_sidecar_client.dart';
@@ -338,7 +339,7 @@ chain_1_rife=no
       expect(loaded.totalMergedCount, 1);
       final rep = pipeline.mergedComments.single;
       expect(pipeline.mergeCountFor(rep.id), 3);
-      expect(DanmakuLayoutEngine.formatMergedText(rep.text, 3), '名场面 x3');
+      expect(DanmakuLayoutEngine.formatMergedText(rep.text, 3), '名场面x3');
     });
 
     test('DanmuApiSidecarClient searches anime and fetches bangumi episodes', () async {
@@ -389,6 +390,32 @@ chain_1_rife=no
       );
       expect(comments, hasLength(1));
       expect(comments.single.text, '神回');
+    });
+  });
+
+  group('VelaRuntimeConfig danmaku renderer', () {
+    test('defaults to Flutter overlay and exposes classic mpv mode', () {
+      const flutter = VelaRuntimeConfig(
+        ajiRuntimeRoot: '',
+        animejanaiConfPath: '',
+        defaultHwdec: 'nvdec',
+        defaultMediaDir: '',
+        danmuApiEndpoint: '',
+        danmuApiLauncherPath: '',
+      );
+      expect(flutter.danmakuRenderer, 'flutter');
+      expect(flutter.usesMpvDanmaku, isFalse);
+
+      const classic = VelaRuntimeConfig(
+        ajiRuntimeRoot: '',
+        animejanaiConfPath: '',
+        defaultHwdec: 'nvdec',
+        defaultMediaDir: '',
+        danmuApiEndpoint: '',
+        danmuApiLauncherPath: '',
+        danmakuRenderer: 'mpv',
+      );
+      expect(classic.usesMpvDanmaku, isTrue);
     });
   });
 }

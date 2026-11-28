@@ -78,25 +78,26 @@ class _PendingItem {
 class DanmakuLayoutEngine {
   const DanmakuLayoutEngine._();
 
-  static const Duration defaultScrollDuration = Duration(seconds: 11);
-  static const Duration defaultFixedDuration = Duration(seconds: 4);
+  static const Duration defaultScrollDuration = Duration(seconds: 12);
+  static const Duration defaultFixedDuration = Duration(seconds: 5);
 
   /// Stage 0 logarithmic font growth for merged duplicate comments.
   static double mergedFontSize(
     double baseSize,
     int mergeCount, {
-    double growth = 4.0,
-    double maxSize = 36.0,
+    double growth = 8.0,
+    double maxSize = 100.0,
   }) {
     if (mergeCount <= 1) return baseSize;
     final scaled = baseSize + (growth * math.log(mergeCount)).roundToDouble();
     return math.min(math.max(baseSize, maxSize), scaled);
   }
 
-  /// Formats display text with ` xN` suffix when duplicates were merged.
+  /// Formats display text with an `xN` suffix when duplicates were merged,
+  /// matching `uosc_danmaku`'s ASS text (no separating space).
   static String formatMergedText(String rawText, int mergeCount) {
     if (mergeCount <= 1) return rawText;
-    return '$rawText x$mergeCount';
+    return '${rawText}x$mergeCount';
   }
 
   /// Velocity-aware collision test ported from `rolling_danmaku_collides`.
@@ -139,10 +140,10 @@ class DanmakuLayoutEngine {
     double displayAreaFraction = 0.55,
     int maxVisibleLanes = 12,
     int maxScreenDanmaku = 28,
-    double baseFontSize = 21.0,
-    double laneHeight = 30.0,
+    double baseFontSize = 26.0,
+    double laneHeight = 34.0,
     double topPadding = 16.0,
-    double bottomPadding = 28.0,
+    double bottomPadding = 32.0,
     double horizontalGap = 24.0,
     Duration scrollDuration = defaultScrollDuration,
     Duration fixedDuration = defaultFixedDuration,

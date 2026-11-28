@@ -48,6 +48,44 @@ if (Test-Path -LiteralPath $configFile) {
     Copy-Item -LiteralPath $configFile -Destination (Join-Path $runnerDir 'vela_runtime.json') -Force
 }
 
+# Vendored uosc_danmaku (MIT) for the optional classic mpv-OSD renderer.
+# libmpv does not auto-load portable_config, so the app injects this directory
+# explicitly via the load-script command; the files live only in gitignored
+# build output and are copied from repository sources.
+$repoRoot = (Resolve-Path -LiteralPath (Join-Path $appRoot '..\..')).Path
+$danmakuScriptSrc = Join-Path $repoRoot 'packages\danmaku-engine\scripts\uosc_danmaku'
+$danmakuConfSrc = Join-Path $repoRoot 'packages\danmaku-engine\script-opts\uosc_danmaku.conf'
+$portableDir = Join-Path $runnerDir 'portable_config'
+$scriptDst = Join-Path $portableDir 'scripts\uosc_danmaku'
+$confDstDir = Join-Path $portableDir 'script-opts'
+New-Item -ItemType Directory -Path $confDstDir -Force | Out-Null
+if (-not (Test-Path -LiteralPath $danmakuScriptSrc)) {
+    throw "Vendored uosc_danmaku script not found: $danmakuScriptSrc"
+}
+if (-not (Test-Path -LiteralPath $danmakuConfSrc)) {
+    throw "Vendored uosc_danmaku.conf not found: $danmakuConfSrc"
+}
+Copy-Item -LiteralPath $danmakuScriptSrc -Destination $scriptDst -Recurse -Force
+Copy-Item -LiteralPath $danmakuConfSrc -Destination (Join-Path $confDstDir 'uosc_danmaku.conf') -Force
+
+# uosc_danmaku only auto-loads when its history says show_danmaku=true. Seed
+# the build-local history once; later user toggles are preserved.
+$historyPath = Join-Path $portableDir 'danmaku-history.json'
+if (-not (Test-Path -LiteralPath $historyPath)) {
+    Set-Content -LiteralPath $historyPath -Value '{"show_danmaku":true}' -Encoding Ascii -NoNewline
+} else {
+    try {
+        $history = Get-Content -LiteralPath $historyPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        if (-not $history.PSObject.Properties['show_danmaku']) {
+            $history | Add-Member -NotePropertyName show_danmaku -NotePropertyValue $true
+            $history | ConvertTo-Json -Compress | Set-Content -LiteralPath $historyPath -Encoding Ascii -NoNewline
+        }
+    } catch {
+        Set-Content -LiteralPath $historyPath -Value '{"show_danmaku":true}' -Encoding Ascii -NoNewline
+    }
+}
+Write-Output "Injected uosc_danmaku -> $scriptDst (classic danmakuRenderer=mpv)"
+
 $item = Get-Item -LiteralPath $dstDll
 $hash = (Get-FileHash -LiteralPath $dstDll -Algorithm SHA256).Hash
 $mb = [math]::Round($item.Length / 1MB, 2)
