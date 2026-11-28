@@ -1,0 +1,244 @@
+// ignore: deprecated_member_use
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+import '../app/vela_player_controller.dart';
+import '../playback/libmpv_plan_b_player_backend.dart';
+import 'vela_toast.dart';
+
+/// Collapsible right-hand Plan B Vulkan & AnimeJaNai diagnostics drawer.
+class DiagnosticsDrawer extends StatelessWidget {
+  const DiagnosticsDrawer({
+    super.key,
+    required this.controller,
+    required this.uiFpsListenable,
+  });
+
+  final VelaPlayerController controller;
+  final ValueNotifier<double> uiFpsListenable;
+
+  @override
+  Widget build(BuildContext context) {
+    final telemetry = controller.telemetry;
+    final libmpvPath = controller.runtimeConfig.resolveLibmpvPath();
+    final logs = controller.recentLogs;
+
+    return Container(
+      width: 340,
+      decoration: const BoxDecoration(
+        color: Color(0xFF14161D),
+        border: Border(left: BorderSide(color: Color(0x22FFFFFF))),
+      ),
+      padding: const EdgeInsets.all(14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              const Icon(
+                Icons.analytics_outlined,
+                size: 17,
+                color: Color(0xFF00AEEC),
+              ),
+              const SizedBox(width: 8),
+              const Expanded(
+                child: Text(
+                  'Plan B 实时诊断抽屉',
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+              IconButton(
+                tooltip: '收起',
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                onPressed: controller.toggleDiagnosticsDrawer,
+                icon: const Icon(Icons.close, size: 16, color: Colors.white60),
+              ),
+            ],
+          ),
+          const Divider(color: Colors.white12, height: 16),
+          Expanded(
+            flex: 3,
+            child: SingleChildScrollView(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  ValueListenableBuilder<double>(
+                    valueListenable: uiFpsListenable,
+                    builder: (context, fps, _) {
+                      return _kv('UI 叠加层 FPS', '${fps.toStringAsFixed(1)} Hz');
+                    },
+                  ),
+                  _kv('Plan B wid', '${controller.nativeWid ?? 'n/a'}'),
+                  _kv(
+                    '活动槽位',
+                    'S${controller.activeSlot} · ${controller.activeSlotSpec.name}',
+                  ),
+                  _kv(
+                    '热切耗时',
+                    controller.lastSwitchMs == null
+                        ? 'n/a'
+                        : '${controller.lastSwitchMs} ms',
+                  ),
+                  _kv(
+                    '滤镜状态',
+                    controller.qualityEngine.isFilterFailed
+                        ? 'FAILED (待重建)'
+                        : (controller.qualityEngine.isFilterAttached
+                            ? 'Attached'
+                            : 'Detached'),
+                    highlight: controller.qualityEngine.isFilterFailed,
+                  ),
+                  _kv(
+                    'libmpv-2.dll',
+                    libmpvPath ?? '未找到（请执行 inject_runtime.ps1）',
+                    highlight: libmpvPath == null,
+                    maxLines: 2,
+                  ),
+                  const Divider(color: Colors.white12, height: 14),
+                  _kv('vo / current-vo', '${telemetry.vo} / ${telemetry.currentVo}'),
+                  _kv('gpu-api', telemetry.gpuApi),
+                  _kv(
+                    'hwdec / current',
+                    '${telemetry.hwdec} / ${telemetry.hwdecCurrent}',
+                  ),
+                  _kv(
+                    'video-sync / interp',
+                    '${telemetry.videoSync} / ${telemetry.interpolation}',
+                  ),
+                  _kv(
+                    'estimated-vf-fps',
+                    telemetry.estimatedVfFps?.toStringAsFixed(3) ?? 'n/a',
+                  ),
+                  _kv(
+                    '掉帧 (render/dec)',
+                    '${telemetry.frameDropCount} / ${telemetry.decoderFrameDropCount}',
+                    highlight: telemetry.frameDropCount > 5,
+                  ),
+                  _kv(
+                    '输出分辨率',
+                    telemetry.outputWidth > 0
+                        ? '${telemetry.outputWidth}x${telemetry.outputHeight}'
+                        : 'n/a',
+                  ),
+                  if (controller.playerBackend is LibmpvPlanBPlayerBackend)
+                    _kv(
+                      'ASS 显存防线',
+                      (controller.playerBackend as LibmpvPlanBPlayerBackend)
+                          .appliedSubtitleGuardOptions
+                          .entries
+                          .map((e) => '${e.key}=${e.value}')
+                          .join(', '),
+                      maxLines: 3,
+                    ),
+                  _kv('vf', telemetry.vf.isEmpty ? '(empty)' : telemetry.vf, maxLines: 3),
+                ],
+              ),
+            ),
+          ),
+          const Divider(color: Colors.white12, height: 14),
+          Text(
+            'mpv warn/error 日志（${logs.length} 条）',
+            style: const TextStyle(color: Colors.white70, fontSize: 11.5),
+          ),
+          const SizedBox(height: 6),
+          Expanded(
+            flex: 2,
+            child: Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(8),
+              decoration: BoxDecoration(
+                color: const Color(0xFF0A0B0F),
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: Colors.white12),
+              ),
+              child: logs.isEmpty
+                  ? const Text(
+                      '(暂无 warn/error 日志)',
+                      style: TextStyle(color: Colors.white24, fontSize: 11),
+                    )
+                  : ListView.builder(
+                      reverse: true,
+                      itemCount: logs.length,
+                      itemBuilder: (context, idx) {
+                        final entry = logs[logs.length - 1 - idx];
+                        return Text(
+                          '[${entry.level.name}] ${entry.prefix}: ${entry.message}',
+                          style: const TextStyle(
+                            color: Colors.amberAccent,
+                            fontSize: 10.5,
+                            fontFamily: 'Consolas',
+                          ),
+                        );
+                      },
+                    ),
+            ),
+          ),
+          const SizedBox(height: 10),
+          SizedBox(
+            width: double.infinity,
+            child: FilledButton.icon(
+              style: FilledButton.styleFrom(
+                backgroundColor: const Color(0xFF00AEEC),
+                foregroundColor: Colors.white,
+              ),
+              onPressed: () async {
+                final text = controller.formatDiagnosticsReport(
+                  uiFpsListenable.value,
+                );
+                await Clipboard.setData(ClipboardData(text: text));
+                if (!context.mounted) return;
+                controller.pushToast(
+                  '已复制 Plan B 诊断与遥测报告',
+                  subtitle: '可直接粘贴排查日志',
+                  kind: VelaToastKind.success,
+                );
+              },
+              icon: const Icon(Icons.copy_rounded, size: 15),
+              label: const Text('复制诊断报告'),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _kv(
+    String label,
+    String value, {
+    bool highlight = false,
+    int? maxLines,
+  }) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 4),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          SizedBox(
+            width: 118,
+            child: Text(
+              label,
+              style: const TextStyle(color: Colors.white38, fontSize: 11),
+            ),
+          ),
+          Expanded(
+            child: Text(
+              value.isEmpty ? 'n/a' : value,
+              maxLines: maxLines,
+              overflow: maxLines == null ? null : TextOverflow.ellipsis,
+              style: TextStyle(
+                color: highlight ? Colors.redAccent : Colors.white,
+                fontSize: 11,
+                fontFamily: 'Consolas',
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}

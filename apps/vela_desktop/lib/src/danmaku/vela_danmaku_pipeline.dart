@@ -1,0 +1,561 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:path/path.dart' as p;
+import 'package:vela_core/vela_core.dart';
+
+import 'danmaku_parser.dart';
+import 'danmu_api_sidecar_client.dart';
+
+class _DanmakuSourceBucket {
+  _DanmakuSourceBucket({
+    required this.info,
+    required this.rawComments,
+  });
+
+  DanmakuSourceInfo info;
+  final List<DanmakuComment> rawComments;
+}
+
+/// Contract 3 implementation: multi-source danmaku aggregator, deduplicator,
+/// per-source offset manager, 120Hz binary-search `queryWindow` provider, and
+/// `user-danmaku` persistence store.
+class VelaDanmakuPipeline implements DanmakuPipeline {
+  VelaDanmakuPipeline({
+    this._sidecarClient,
+    String? userDanmakuDir,
+  }) : _userDanmakuDir = userDanmakuDir ?? defaultUserDanmakuDir();
+
+  final DanmuApiSidecarClient? _sidecarClient;
+  final String _userDanmakuDir;
+  final StreamController<List<DanmakuSourceInfo>> _sourcesController =
+      StreamController<List<DanmakuSourceInfo>>.broadcast();
+
+  final Map<String, _DanmakuSourceBucket> _sources =
+      <String, _DanmakuSourceBucket>{};
+
+  DanmakuFilterConfig _filterConfig = const DanmakuFilterConfig();
+  List<DanmakuComment> _mergedComments = const <DanmakuComment>[];
+  Map<String, int> _mergeCountsById = const <String, int>{};
+  List<DanmakuDensityBucket> _densityBuckets = const <DanmakuDensityBucket>[];
+  Duration _mediaDuration = Duration.zero;
+  int _heatmapSegments = 120;
+  int _timelineRevision = 0;
+  bool _disposed = false;
+
+  static String defaultUserDanmakuDir() {
+    final localAppData = Platform.environment['LOCALAPPDATA'];
+    if (localAppData != null && localAppData.isNotEmpty) {
+      return p.join(localAppData, 'Vela', 'user-danmaku');
+    }
+    return p.join(Directory.systemTemp.path, 'Vela', 'user-danmaku');
+  }
+
+  @override
+  Stream<List<DanmakuSourceInfo>> get sourcesStream => _sourcesController.stream;
+
+  List<DanmakuSourceInfo> get currentSources => _sources.values
+      .map((b) => b.info)
+      .toList(growable: false);
+
+  List<DanmakuDensityBucket> get currentDensityBuckets => _densityBuckets;
+
+  DanmakuFilterConfig get filterConfig => _filterConfig;
+
+  int get timelineRevision => _timelineRevision;
+
+  List<DanmakuComment> get mergedComments =>
+      List<DanmakuComment>.unmodifiable(_mergedComments);
+
+  int mergeCountFor(String commentId) => _mergeCountsById[commentId] ?? 1;
+
+  bool get hasSidecarClient =>
+      _sidecarClient != null && _sidecarClient.isConfigured;
+
+  bool get hasMatchedExternalSource => _sources.entries.any(
+        (entry) =>
+            entry.key != 'user_local' &&
+            entry.value.info.enabled &&
+            entry.value.rawComments.isNotEmpty,
+      );
+
+  int get totalMergedCount => _mergedComments.length;
+
+  void updateMediaDuration(Duration duration) {
+    if (duration <= Duration.zero || duration == _mediaDuration) return;
+    _mediaDuration = duration;
+    _recomputeHeatmap();
+  }
+
+  @override
+  Future<DanmakuLoadResult> loadForEpisode({
+    required String episodeKey,
+    String? localSidecarPath,
+    String? mediaTitle,
+    int? episodeNumber,
+    int heatmapSegments = 120,
+    String? fileNameForMatch,
+    String? fileHash16Mb,
+    int fileSizeBytes = 0,
+    Duration? mediaDuration,
+    bool querySidecarApi = true,
+  }) async {
+    _sources.clear();
+    _heatmapSegments = heatmapSegments;
+    if (mediaDuration != null && mediaDuration > Duration.zero) {
+      _mediaDuration = mediaDuration;
+    }
+
+    // 1. Always restore local user-sent comments for this episodeKey first.
+    await _loadUserDanmakuFile(episodeKey);
+
+    // 2. Load adjacent `.xml` / `.json` sidecar if present.
+    if (localSidecarPath != null && localSidecarPath.isNotEmpty) {
+      await _loadLocalFileSource(
+        localSidecarPath,
+        sourceId: 'local_sidecar',
+        providerName: '本地弹幕文件',
+      );
+    }
+
+    // 3. Query out-of-process `danmu_api` HTTP sidecar (if running / configured).
+    final client = _sidecarClient;
+    if (querySidecarApi && client != null && client.isConfigured) {
+      final ok = await client.ensureSidecarAvailable();
+      if (ok) {
+        final matched = await client.matchAndFetch(
+          sourceId: 'danmu_api',
+          fileName: fileNameForMatch ?? mediaTitle ?? episodeKey,
+          fileHash16Mb: fileHash16Mb,
+          fileSizeBytes: fileSizeBytes,
+          videoDurationSeconds: _mediaDuration.inSeconds,
+          fallbackTitle: mediaTitle,
+          fallbackEpisodeNumber: episodeNumber,
+        );
+        if (matched != null && matched.comments.isNotEmpty) {
+          _sources['danmu_api'] = _DanmakuSourceBucket(
+            info: DanmakuSourceInfo(
+              sourceId: 'danmu_api',
+              providerName: 'danmu_api',
+              label: matched.label,
+              commentCount: matched.comments.length,
+            ),
+            rawComments: matched.comments,
+          );
+        }
+      }
+    }
+
+    _rebuildMergedTimeline();
+    _emitSources();
+
+    return DanmakuLoadResult(
+      episodeKey: episodeKey,
+      sources: currentSources,
+      totalMergedCount: _mergedComments.length,
+      densityBuckets: _densityBuckets,
+    );
+  }
+
+  /// Searches anime candidates from the configured `danmu_api` sidecar.
+  Future<List<DanmuAnimeSearchResult>> searchSidecarAnime(String keyword) async {
+    final client = _sidecarClient;
+    if (client == null || !client.isConfigured) {
+      return const <DanmuAnimeSearchResult>[];
+    }
+    final ok = await client.ensureSidecarAvailable();
+    if (!ok) return const <DanmuAnimeSearchResult>[];
+    return client.searchAnime(keyword);
+  }
+
+  /// Fetches episodes for [bangumiId] from the configured `danmu_api` sidecar.
+  Future<List<DanmuEpisodeInfo>> fetchSidecarEpisodes(String bangumiId) async {
+    final client = _sidecarClient;
+    if (client == null || !client.isConfigured) {
+      return const <DanmuEpisodeInfo>[];
+    }
+    return client.fetchBangumiEpisodes(bangumiId);
+  }
+
+  /// Fetches and binds a manually selected episode from `danmu_api`.
+  Future<DanmakuLoadResult> bindSidecarEpisode({
+    required String episodeKey,
+    required int episodeId,
+    required String label,
+    Duration? mediaDuration,
+  }) async {
+    if (mediaDuration != null && mediaDuration > Duration.zero) {
+      _mediaDuration = mediaDuration;
+    }
+    final client = _sidecarClient;
+    if (client != null && client.isConfigured) {
+      final comments = await client.fetchCommentsByEpisodeId(
+        episodeId,
+        sourceId: 'danmu_api',
+      );
+      if (comments.isNotEmpty) {
+        _sources['danmu_api'] = _DanmakuSourceBucket(
+          info: DanmakuSourceInfo(
+            sourceId: 'danmu_api',
+            providerName: 'danmu_api',
+            label: label,
+            commentCount: comments.length,
+          ),
+          rawComments: comments,
+        );
+        _rebuildMergedTimeline();
+        _emitSources();
+      }
+    }
+    return DanmakuLoadResult(
+      episodeKey: episodeKey,
+      sources: currentSources,
+      totalMergedCount: _mergedComments.length,
+      densityBuckets: _densityBuckets,
+    );
+  }
+
+  /// Attaches an arbitrary local `.xml` or `.json` danmaku file on top of
+  /// currently loaded sources (e.g. via drag-and-drop or manual import).
+  Future<DanmakuSourceInfo?> attachLocalDanmakuFile(String filePath) async {
+    final sourceId = 'file_${p.basename(filePath)}_${filePath.hashCode.abs()}';
+    await _loadLocalFileSource(
+      filePath,
+      sourceId: sourceId,
+      providerName: '导入弹幕',
+    );
+    _rebuildMergedTimeline();
+    _emitSources();
+    return _sources[sourceId]?.info;
+  }
+
+  Future<void> _loadLocalFileSource(
+    String filePath, {
+    required String sourceId,
+    required String providerName,
+  }) async {
+    final file = File(filePath);
+    if (!await file.exists()) return;
+    try {
+      final raw = await file.readAsString();
+      final ext = p.extension(filePath).toLowerCase();
+      final parsed = ext == '.json'
+          ? DanmakuParser.parseJson(raw, sourceId: sourceId)
+          : DanmakuParser.parseXml(raw, sourceId: sourceId);
+      if (parsed.isEmpty) return;
+
+      _sources[sourceId] = _DanmakuSourceBucket(
+        info: DanmakuSourceInfo(
+          sourceId: sourceId,
+          providerName: providerName,
+          label: p.basename(filePath),
+          commentCount: parsed.length,
+        ),
+        rawComments: parsed,
+      );
+    } catch (_) {
+      // Ignore malformed external danmaku file without crashing playback.
+    }
+  }
+
+  Future<void> _loadUserDanmakuFile(String episodeKey) async {
+    final file = _userDanmakuFileFor(episodeKey);
+    if (!await file.exists()) return;
+    try {
+      final raw = await file.readAsString();
+      final parsed = DanmakuParser.parseJson(
+        raw,
+        sourceId: 'user_local',
+        isSelfDefault: true,
+      );
+      if (parsed.isEmpty) return;
+      _sources['user_local'] = _DanmakuSourceBucket(
+        info: DanmakuSourceInfo(
+          sourceId: 'user_local',
+          providerName: '本地发送记录',
+          label: '我的弹幕 (${parsed.length})',
+          commentCount: parsed.length,
+        ),
+        rawComments: parsed,
+      );
+    } catch (_) {}
+  }
+
+  @override
+  List<DanmakuComment> queryWindow(
+    Duration position, {
+    Duration lookbehind = const Duration(seconds: 8),
+    Duration lookahead = const Duration(milliseconds: 500),
+  }) {
+    if (_mergedComments.isEmpty) return const <DanmakuComment>[];
+
+    final minTime = position - lookbehind;
+    final maxTime = position + lookahead;
+
+    final startIdx = _lowerBound(_mergedComments, minTime);
+    final endIdx = _upperBound(_mergedComments, maxTime);
+    if (startIdx >= endIdx) return const <DanmakuComment>[];
+    return _mergedComments.sublist(startIdx, endIdx);
+  }
+
+  @override
+  Future<void> setSourceOffset(String sourceId, Duration offset) async {
+    final bucket = _sources[sourceId];
+    if (bucket == null) return;
+    bucket.info = DanmakuSourceInfo(
+      sourceId: bucket.info.sourceId,
+      providerName: bucket.info.providerName,
+      label: bucket.info.label,
+      commentCount: bucket.info.commentCount,
+      offset: offset,
+      enabled: bucket.info.enabled,
+    );
+    _rebuildMergedTimeline();
+    _emitSources();
+  }
+
+  @override
+  Future<void> setSourceEnabled(String sourceId, bool enabled) async {
+    final bucket = _sources[sourceId];
+    if (bucket == null) return;
+    bucket.info = DanmakuSourceInfo(
+      sourceId: bucket.info.sourceId,
+      providerName: bucket.info.providerName,
+      label: bucket.info.label,
+      commentCount: bucket.info.commentCount,
+      offset: bucket.info.offset,
+      enabled: enabled,
+    );
+    _rebuildMergedTimeline();
+    _emitSources();
+  }
+
+  @override
+  Future<void> updateFilter(DanmakuFilterConfig config) async {
+    _filterConfig = config;
+    _rebuildMergedTimeline();
+  }
+
+  @override
+  Future<DanmakuSendResult> sendComment(DanmakuSendRequest request) async {
+    final comment = DanmakuComment(
+      id: 'self-${DateTime.now().microsecondsSinceEpoch}',
+      sourceId: 'user_local',
+      timestamp: request.timestamp < Duration.zero
+          ? Duration.zero
+          : request.timestamp,
+      text: request.text.trim(),
+      mode: request.mode,
+      colorArgb: request.colorArgb,
+      isSelf: true,
+    );
+
+    final existingBucket = _sources['user_local'];
+    if (existingBucket != null) {
+      existingBucket.rawComments.add(comment);
+      existingBucket.info = DanmakuSourceInfo(
+        sourceId: 'user_local',
+        providerName: '本地发送记录',
+        label: '我的弹幕 (${existingBucket.rawComments.length})',
+        commentCount: existingBucket.rawComments.length,
+        offset: existingBucket.info.offset,
+        enabled: existingBucket.info.enabled,
+      );
+    } else {
+      _sources['user_local'] = _DanmakuSourceBucket(
+        info: const DanmakuSourceInfo(
+          sourceId: 'user_local',
+          providerName: '本地发送记录',
+          label: '我的弹幕 (1)',
+          commentCount: 1,
+        ),
+        rawComments: <DanmakuComment>[comment],
+      );
+    }
+
+    final persisted = await _persistUserDanmaku(request.episodeKey);
+    _rebuildMergedTimeline();
+    _emitSources();
+
+    return DanmakuSendResult(
+      comment: comment,
+      persistedLocally: persisted,
+      syncedUpstream: false,
+      upstreamError: request.syncUpstream
+          ? 'Stage 1 仅支持本地持久化回显，上游写回将在后续账号阶段接入'
+          : null,
+    );
+  }
+
+  Future<bool> _persistUserDanmaku(String episodeKey) async {
+    final bucket = _sources['user_local'];
+    if (bucket == null) return false;
+    try {
+      final file = _userDanmakuFileFor(episodeKey);
+      await file.parent.create(recursive: true);
+      final encoded = bucket.rawComments
+          .map(
+            (c) => <String, Object?>{
+              'id': c.id,
+              'timestampMs': c.timestamp.inMilliseconds,
+              'mode': c.mode.name,
+              'colorArgb': c.colorArgb,
+              'text': c.text,
+              'isSelf': true,
+            },
+          )
+          .toList(growable: false);
+      await file.writeAsString(jsonEncode(encoded));
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  File _userDanmakuFileFor(String episodeKey) {
+    final safeName = episodeKey.replaceAll(RegExp(r'[^a-zA-Z0-9._-]'), '_');
+    return File(p.join(_userDanmakuDir, '$safeName.json'));
+  }
+
+  void _rebuildMergedTimeline() {
+    final combined = <DanmakuComment>[];
+    final blocked = _filterConfig.blockedKeywords
+        .map((k) => k.trim().toLowerCase())
+        .where((k) => k.isNotEmpty)
+        .toList(growable: false);
+
+    for (final bucket in _sources.values) {
+      if (!bucket.info.enabled) continue;
+      final offset = bucket.info.offset;
+      for (final c in bucket.rawComments) {
+        if (!_isModeAllowed(c.mode)) continue;
+        if (blocked.isNotEmpty) {
+          final lower = c.text.toLowerCase();
+          if (blocked.any(lower.contains)) continue;
+        }
+        final shifted = c.timestamp + offset;
+        if (shifted < Duration.zero) continue;
+        combined.add(
+          offset == Duration.zero
+              ? c
+              : DanmakuComment(
+                  id: c.id,
+                  sourceId: c.sourceId,
+                  timestamp: shifted,
+                  text: c.text,
+                  mode: c.mode,
+                  colorArgb: c.colorArgb,
+                  fontSize: c.fontSize,
+                  isSelf: c.isSelf,
+                ),
+        );
+      }
+    }
+
+    combined.sort((a, b) => a.timestamp.compareTo(b.timestamp));
+
+    if (_filterConfig.deduplicate && combined.length > 1) {
+      const tolerance = Duration(milliseconds: 1500);
+      final activeClusters = <String, ({DanmakuComment rep, int count})>{};
+      final deduped = <DanmakuComment>[];
+      final countsById = <String, int>{};
+
+      for (final c in combined) {
+        if (c.isSelf) {
+          deduped.add(c);
+          continue;
+        }
+        final normalizedText = c.text.trim();
+        final key = '${c.mode.index}:$normalizedText';
+        final existing = activeClusters[key];
+        if (existing != null &&
+            (c.timestamp - existing.rep.timestamp) <= tolerance) {
+          final nextCount = existing.count + 1;
+          activeClusters[key] = (rep: existing.rep, count: nextCount);
+          countsById[existing.rep.id] = nextCount;
+        } else {
+          activeClusters[key] = (rep: c, count: 1);
+          deduped.add(c);
+        }
+      }
+      _mergedComments = deduped;
+      _mergeCountsById = countsById;
+    } else {
+      _mergedComments = combined;
+      _mergeCountsById = const <String, int>{};
+    }
+
+    _timelineRevision++;
+    _recomputeHeatmap();
+  }
+
+  void _recomputeHeatmap() {
+    _densityBuckets = DanmakuParser.computeHeatmapBuckets(
+      _mergedComments,
+      duration: _mediaDuration,
+      segments: _heatmapSegments,
+    );
+  }
+
+  bool _isModeAllowed(DanmakuMode mode) {
+    return switch (mode) {
+      DanmakuMode.topFixed => _filterConfig.showTop,
+      DanmakuMode.bottomFixed => _filterConfig.showBottom,
+      DanmakuMode.scrollRtl || DanmakuMode.reverseScrollLtr =>
+        _filterConfig.showScroll,
+    };
+  }
+
+  static int _lowerBound(List<DanmakuComment> list, Duration target) {
+    var lo = 0;
+    var hi = list.length;
+    while (lo < hi) {
+      final mid = (lo + hi) >> 1;
+      if (list[mid].timestamp < target) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    return lo;
+  }
+
+  static int _upperBound(List<DanmakuComment> list, Duration target) {
+    var lo = 0;
+    var hi = list.length;
+    while (lo < hi) {
+      final mid = (lo + hi) >> 1;
+      if (list[mid].timestamp <= target) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    return lo;
+  }
+
+  void _emitSources() {
+    if (!_sourcesController.isClosed) {
+      _sourcesController.add(currentSources);
+    }
+  }
+
+  @override
+  Future<void> clear() async {
+    _sources.clear();
+    _mergedComments = const <DanmakuComment>[];
+    _mergeCountsById = const <String, int>{};
+    _densityBuckets = const <DanmakuDensityBucket>[];
+    _timelineRevision++;
+    _emitSources();
+  }
+
+  @override
+  Future<void> dispose() async {
+    if (_disposed) return;
+    _disposed = true;
+    _sidecarClient?.dispose();
+    await _sourcesController.close();
+  }
+}

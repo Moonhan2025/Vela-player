@@ -1,0 +1,8 @@
+{
+  "ajiRuntimeRoot": "C:/Apps/mpv-AnimeJaNai",
+  "animejanaiConfPath": "../../profiles/win-rtx-tensorrt/animejanai.conf",
+  "defaultHwdec": "nvdec",
+  "defaultMediaDir": "",
+  "danmuApiEndpoint": "http://127.0.0.1:9321/87654321",
+  "danmuApiLauncherPath": ""
+}

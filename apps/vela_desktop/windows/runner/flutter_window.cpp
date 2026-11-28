@@ -1,0 +1,607 @@
+#include "flutter_window.h"
+
+#include <dwmapi.h>
+#include <flutter/standard_method_codec.h>
+
+#include <algorithm>
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "flutter/generated_plugin_registrant.h"
+
+namespace {
+
+constexpr const wchar_t kFlutterWindowProp[] = L"VELA_FLUTTER_WINDOW_PTR";
+
+int ReadIntArg(const flutter::EncodableMap& args,
+               const char* key,
+               int fallback) {
+  auto it = args.find(flutter::EncodableValue(key));
+  if (it == args.end()) {
+    return fallback;
+  }
+  if (const auto* val = std::get_if<int32_t>(&it->second)) {
+    return *val;
+  }
+  if (const auto* val64 = std::get_if<int64_t>(&it->second)) {
+    return static_cast<int>(*val64);
+  }
+  if (const auto* dbl = std::get_if<double>(&it->second)) {
+    return static_cast<int>(*dbl);
+  }
+  return fallback;
+}
+
+bool ReadBoolArg(const flutter::EncodableMap& args,
+                 const char* key,
+                 bool fallback) {
+  auto it = args.find(flutter::EncodableValue(key));
+  if (it == args.end()) {
+    return fallback;
+  }
+  if (const auto* val = std::get_if<bool>(&it->second)) {
+    return *val;
+  }
+  return fallback;
+}
+
+std::string WideToUtf8(const std::wstring& wide) {
+  if (wide.empty()) {
+    return {};
+  }
+  const int size = WideCharToMultiByte(
+      CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()),
+      nullptr, 0, nullptr, nullptr);
+  if (size <= 0) {
+    return {};
+  }
+  std::string out(static_cast<size_t>(size), '\0');
+  WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()),
+                      out.data(), size, nullptr, nullptr);
+  return out;
+}
+
+}  // namespace
+
+FlutterWindow::FlutterWindow(const flutter::DartProject& project)
+    : project_(project) {}
+
+FlutterWindow::~FlutterWindow() {}
+
+bool FlutterWindow::OnCreate() {
+  if (!Win32Window::OnCreate()) {
+    return false;
+  }
+
+  EnableTransparentBackdrop();
+  if (!video_host_.Create()) {
+    return false;
+  }
+
+  if (HWND hwnd = GetHandle()) {
+    DragAcceptFiles(hwnd, TRUE);
+  }
+
+  RECT frame = GetClientArea();
+  flutter_controller_ = std::make_unique<flutter::FlutterViewController>(
+      frame.right - frame.left, frame.bottom - frame.top, project_);
+  if (!flutter_controller_->engine() || !flutter_controller_->view()) {
+    return false;
+  }
+  RegisterPlugins(flutter_controller_->engine());
+  SetupSurfaceChannel();
+  SetChildContent(flutter_controller_->view()->GetNativeWindow());
+  SubclassChildContent();
+
+  flutter_controller_->engine()->SetNextFrameCallback([this]() {
+    this->Show();
+    // Commit frame changes first, then enable DWM per-pixel alpha compositing
+    // with a zero-area blur region so Win11 honors alpha=0 pixels in windowed mode.
+    if (HWND hwnd = this->GetHandle()) {
+      SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
+                   SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER |
+                       SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+    }
+    this->EnableTransparentBackdrop();
+    this->SyncVideoHost();
+    this->EmitWindowStateIfChanged(true);
+  });
+
+  flutter_controller_->ForceRedraw();
+  return true;
+}
+
+void FlutterWindow::EnableTransparentBackdrop() {
+  HWND hwnd = GetHandle();
+  if (hwnd == nullptr) {
+    return;
+  }
+  // Opt into DWM per-pixel alpha compositing without blurring or drawing
+  // an opaque frame material behind the client area.
+  HRGN region = CreateRectRgn(0, 0, -1, -1);
+  DWM_BLURBEHIND bb{};
+  bb.dwFlags = DWM_BB_ENABLE | DWM_BB_BLURREGION;
+  bb.fEnable = TRUE;
+  bb.hRgnBlur = region;
+  DwmEnableBlurBehindWindow(hwnd, &bb);
+  if (region != nullptr) {
+    DeleteObject(region);
+  }
+}
+
+void FlutterWindow::SetupSurfaceChannel() {
+  surface_channel_ =
+      std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
+          flutter_controller_->engine()->messenger(),
+          "vela/plan_b_surface",
+          &flutter::StandardMethodCodec::GetInstance());
+
+  surface_channel_->SetMethodCallHandler(
+      [this](const flutter::MethodCall<flutter::EncodableValue>& call,
+             std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>
+                 result) {
+        if (call.method_name() == "getWid") {
+          const auto wid = static_cast<int64_t>(
+              reinterpret_cast<intptr_t>(video_host_.GetHandle()));
+          result->Success(flutter::EncodableValue(wid));
+          return;
+        }
+        if (call.method_name() == "getWindowState") {
+          result->Success(flutter::EncodableValue(BuildWindowStateMap()));
+          return;
+        }
+        if (call.method_name() == "setStageRect") {
+          const auto* args =
+              std::get_if<flutter::EncodableMap>(call.arguments());
+          if (args == nullptr) {
+            result->Error("INVALID_ARGS", "Expected map for setStageRect");
+            return;
+          }
+          stage_left_ = ReadIntArg(*args, "left", 0);
+          stage_top_ = ReadIntArg(*args, "top", 0);
+          stage_width_ = ReadIntArg(*args, "width", 0);
+          stage_height_ = ReadIntArg(*args, "height", 0);
+          stage_visible_ = ReadBoolArg(*args, "visible", true);
+          SyncVideoHost();
+          EmitWindowStateIfChanged();
+          result->Success();
+          return;
+        }
+        if (call.method_name() == "toggleFullscreen") {
+          result->Success(flutter::EncodableValue(ToggleFullscreen()));
+          return;
+        }
+        if (call.method_name() == "beginDrag") {
+          HWND hwnd = GetHandle();
+          result->Success();
+          if (hwnd != nullptr && !is_fullscreen_) {
+            const bool swapped = GetSystemMetrics(SM_SWAPBUTTON) != 0;
+            const int primary_btn = swapped ? VK_RBUTTON : VK_LBUTTON;
+            // Never enter SC_MOVE if the primary mouse button already released
+            // before this async MethodChannel message reached the Win32 thread.
+            if ((GetAsyncKeyState(primary_btn) & 0x8000) == 0) {
+              ReleaseCapture();
+              SynthesizeChildPointerRelease();
+              return;
+            }
+
+            if (IsZoomed(hwnd)) {
+              POINT cursor{};
+              GetCursorPos(&cursor);
+              HMONITOR monitor =
+                  MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST);
+              MONITORINFO mi{sizeof(MONITORINFO)};
+              WINDOWPLACEMENT wp{sizeof(WINDOWPLACEMENT)};
+              if (GetMonitorInfoW(monitor, &mi) &&
+                  GetWindowPlacement(hwnd, &wp)) {
+                const int normal_w = std::max<int>(
+                    640, wp.rcNormalPosition.right - wp.rcNormalPosition.left);
+                const int normal_h = std::max<int>(
+                    400, wp.rcNormalPosition.bottom - wp.rcNormalPosition.top);
+                const int work_w =
+                    std::max<int>(1, mi.rcWork.right - mi.rcWork.left);
+                const double ratio = std::clamp(
+                    static_cast<double>(cursor.x - mi.rcWork.left) / work_w,
+                    0.15, 0.85);
+                const int new_left =
+                    static_cast<int>(cursor.x - normal_w * ratio);
+                const int new_top =
+                    std::max<int>(mi.rcWork.top, cursor.y - 18);
+                ShowWindow(hwnd, SW_RESTORE);
+                SetWindowPos(hwnd, nullptr, new_left, new_top, normal_w,
+                             normal_h,
+                             SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+                SyncVideoHost();
+                EmitWindowStateIfChanged();
+              }
+            }
+
+            ReleaseCapture();
+            is_window_dragging_ = true;
+            PostMessageW(hwnd, WM_SYSCOMMAND, SC_MOVE | HTCAPTION, 0);
+          }
+          return;
+        }
+        if (call.method_name() == "minimize") {
+          if (HWND hwnd = GetHandle()) {
+            ShowWindow(hwnd, SW_MINIMIZE);
+            EmitWindowStateIfChanged();
+          }
+          result->Success();
+          return;
+        }
+        if (call.method_name() == "maximize") {
+          bool maximized = false;
+          if (HWND hwnd = GetHandle()) {
+            if (is_fullscreen_) {
+              ToggleFullscreen();
+            }
+            if (IsZoomed(hwnd)) {
+              ShowWindow(hwnd, SW_RESTORE);
+              maximized = false;
+            } else {
+              ShowWindow(hwnd, SW_MAXIMIZE);
+              maximized = true;
+            }
+            EmitWindowStateIfChanged();
+          }
+          result->Success(flutter::EncodableValue(maximized));
+          return;
+        }
+        if (call.method_name() == "close") {
+          if (HWND hwnd = GetHandle()) {
+            PostMessage(hwnd, WM_CLOSE, 0, 0);
+          }
+          result->Success();
+          return;
+        }
+        result->NotImplemented();
+      });
+}
+
+void FlutterWindow::SubclassChildContent() {
+  if (!flutter_controller_ || !flutter_controller_->view()) {
+    return;
+  }
+  HWND child = flutter_controller_->view()->GetNativeWindow();
+  if (child == nullptr || child == child_hwnd_) {
+    return;
+  }
+  child_hwnd_ = child;
+  DragAcceptFiles(child_hwnd_, TRUE);
+  SetPropW(child_hwnd_, kFlutterWindowProp, this);
+  original_child_proc_ = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(
+      child_hwnd_, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(ChildWndProc)));
+}
+
+void FlutterWindow::UnsubclassChildContent() {
+  if (child_hwnd_ == nullptr) {
+    return;
+  }
+  if (original_child_proc_ != nullptr) {
+    SetWindowLongPtrW(child_hwnd_, GWLP_WNDPROC,
+                      reinterpret_cast<LONG_PTR>(original_child_proc_));
+    original_child_proc_ = nullptr;
+  }
+  RemovePropW(child_hwnd_, kFlutterWindowProp);
+  child_hwnd_ = nullptr;
+}
+
+LRESULT FlutterWindow::HitTestBorder(HWND hwnd, LPARAM lparam) const {
+  if (hwnd == nullptr || is_fullscreen_ || IsZoomed(hwnd)) {
+    return HTNOWHERE;
+  }
+  RECT rect{};
+  if (!GetWindowRect(hwnd, &rect)) {
+    return HTNOWHERE;
+  }
+  const int x = static_cast<int>(static_cast<short>(LOWORD(lparam)));
+  const int y = static_cast<int>(static_cast<short>(HIWORD(lparam)));
+  const UINT dpi = FlutterDesktopGetDpiForHWND(hwnd);
+  const int border = static_cast<int>(5.0 * (dpi / 96.0));
+
+  const bool on_left = x >= rect.left && x < rect.left + border;
+  const bool on_right = x < rect.right && x >= rect.right - border;
+  const bool on_top = y >= rect.top && y < rect.top + border;
+  const bool on_bottom = y < rect.bottom && y >= rect.bottom - border;
+
+  if (on_top && on_left) return HTTOPLEFT;
+  if (on_top && on_right) return HTTOPRIGHT;
+  if (on_bottom && on_left) return HTBOTTOMLEFT;
+  if (on_bottom && on_right) return HTBOTTOMRIGHT;
+  if (on_left) return HTLEFT;
+  if (on_right) return HTRIGHT;
+  if (on_top) return HTTOP;
+  if (on_bottom) return HTBOTTOM;
+  return HTNOWHERE;
+}
+
+// static
+LRESULT CALLBACK FlutterWindow::ChildWndProc(HWND hwnd,
+                                             UINT message,
+                                             WPARAM wparam,
+                                             LPARAM lparam) noexcept {
+  auto* self =
+      reinterpret_cast<FlutterWindow*>(GetPropW(hwnd, kFlutterWindowProp));
+  if (self != nullptr) {
+    if (message == WM_NCHITTEST) {
+      if (HWND parent = self->GetHandle()) {
+        if (self->HitTestBorder(parent, lparam) != HTNOWHERE) {
+          return HTTRANSPARENT;
+        }
+      }
+    } else if (message == WM_DROPFILES) {
+      self->HandleDropFiles(reinterpret_cast<HDROP>(wparam));
+      return 0;
+    } else if (message == WM_NCDESTROY) {
+      WNDPROC orig = self->original_child_proc_;
+      self->UnsubclassChildContent();
+      if (orig != nullptr) {
+        return CallWindowProcW(orig, hwnd, message, wparam, lparam);
+      }
+    }
+    if (self->original_child_proc_ != nullptr) {
+      return CallWindowProcW(self->original_child_proc_, hwnd, message, wparam,
+                             lparam);
+    }
+  }
+  return DefWindowProcW(hwnd, message, wparam, lparam);
+}
+
+void FlutterWindow::SynthesizeChildPointerRelease() {
+  if (child_hwnd_ == nullptr) {
+    return;
+  }
+  const bool swapped = GetSystemMetrics(SM_SWAPBUTTON) != 0;
+  const int primary_btn = swapped ? VK_RBUTTON : VK_LBUTTON;
+  if ((GetAsyncKeyState(primary_btn) & 0x8000) == 0) {
+    POINT pt{};
+    GetCursorPos(&pt);
+    ScreenToClient(child_hwnd_, &pt);
+    PostMessageW(child_hwnd_, swapped ? WM_RBUTTONUP : WM_LBUTTONUP, 0,
+                 MAKELPARAM(pt.x, pt.y));
+  }
+}
+
+void FlutterWindow::SyncVideoHost() {
+  video_host_.SyncToOwner(GetHandle(), stage_left_, stage_top_, stage_width_,
+                          stage_height_, stage_visible_);
+}
+
+flutter::EncodableMap FlutterWindow::BuildWindowStateMap() const {
+  HWND hwnd = GetHandle();
+  const bool is_maximized =
+      hwnd != nullptr && !is_fullscreen_ && (IsZoomed(hwnd) != FALSE);
+  const bool is_minimized = hwnd != nullptr && (IsIconic(hwnd) != FALSE);
+  const bool stage_effective =
+      stage_visible_ && stage_width_ > 0 && stage_height_ > 0;
+  return flutter::EncodableMap{
+      {flutter::EncodableValue("isFullscreen"),
+       flutter::EncodableValue(is_fullscreen_)},
+      {flutter::EncodableValue("isMaximized"),
+       flutter::EncodableValue(is_maximized)},
+      {flutter::EncodableValue("isMinimized"),
+       flutter::EncodableValue(is_minimized)},
+      {flutter::EncodableValue("isStageVisible"),
+       flutter::EncodableValue(stage_effective)},
+  };
+}
+
+void FlutterWindow::EmitWindowStateIfChanged(bool force) {
+  if (!surface_channel_) {
+    return;
+  }
+  HWND hwnd = GetHandle();
+  const bool is_maximized =
+      hwnd != nullptr && !is_fullscreen_ && (IsZoomed(hwnd) != FALSE);
+  const bool is_minimized = hwnd != nullptr && (IsIconic(hwnd) != FALSE);
+  const bool stage_effective =
+      stage_visible_ && stage_width_ > 0 && stage_height_ > 0;
+
+  if (!force && has_emitted_state_ &&
+      is_fullscreen_ == last_emitted_fullscreen_ &&
+      is_maximized == last_emitted_maximized_ &&
+      is_minimized == last_emitted_minimized_ &&
+      stage_effective == last_emitted_stage_visible_) {
+    return;
+  }
+
+  has_emitted_state_ = true;
+  last_emitted_fullscreen_ = is_fullscreen_;
+  last_emitted_maximized_ = is_maximized;
+  last_emitted_minimized_ = is_minimized;
+  last_emitted_stage_visible_ = stage_effective;
+
+  surface_channel_->InvokeMethod(
+      "onWindowStateChanged",
+      std::make_unique<flutter::EncodableValue>(BuildWindowStateMap()));
+}
+
+void FlutterWindow::HandleDropFiles(HDROP drop) {
+  if (drop == nullptr) {
+    return;
+  }
+  const UINT count = DragQueryFileW(drop, 0xFFFFFFFF, nullptr, 0);
+  flutter::EncodableList paths;
+  paths.reserve(count);
+  for (UINT i = 0; i < count; ++i) {
+    const UINT length = DragQueryFileW(drop, i, nullptr, 0);
+    if (length == 0) {
+      continue;
+    }
+    std::wstring wide(static_cast<size_t>(length) + 1, L'\0');
+    if (DragQueryFileW(drop, i, wide.data(), length + 1) > 0) {
+      wide.resize(length);
+      const std::string utf8 = WideToUtf8(wide);
+      if (!utf8.empty()) {
+        paths.emplace_back(utf8);
+      }
+    }
+  }
+  DragFinish(drop);
+
+  if (!paths.empty() && surface_channel_) {
+    surface_channel_->InvokeMethod(
+        "onFilesDropped",
+        std::make_unique<flutter::EncodableValue>(std::move(paths)));
+  }
+}
+
+bool FlutterWindow::ToggleFullscreen() {
+  HWND hwnd = GetHandle();
+  if (hwnd == nullptr) {
+    return is_fullscreen_;
+  }
+
+  if (!is_fullscreen_) {
+    saved_style_ = GetWindowLongPtr(hwnd, GWL_STYLE);
+    saved_placement_.length = sizeof(WINDOWPLACEMENT);
+    GetWindowPlacement(hwnd, &saved_placement_);
+
+    MONITORINFO mi{sizeof(MONITORINFO)};
+    if (GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST),
+                        &mi)) {
+      is_fullscreen_ = true;
+      SetWindowLongPtr(
+          hwnd, GWL_STYLE,
+          saved_style_ & ~(WS_OVERLAPPEDWINDOW | WS_MAXIMIZE));
+      SetWindowPos(hwnd,
+                   HWND_TOP,
+                   mi.rcMonitor.left,
+                   mi.rcMonitor.top,
+                   mi.rcMonitor.right - mi.rcMonitor.left,
+                   mi.rcMonitor.bottom - mi.rcMonitor.top,
+                   SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+    }
+  } else {
+    is_fullscreen_ = false;
+    SetWindowLongPtr(hwnd, GWL_STYLE, saved_style_);
+    SetWindowPlacement(hwnd, &saved_placement_);
+    SetWindowPos(hwnd,
+                 nullptr,
+                 0,
+                 0,
+                 0,
+                 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER |
+                     SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+  }
+
+  EnableTransparentBackdrop();
+  SyncVideoHost();
+  EmitWindowStateIfChanged();
+  return is_fullscreen_;
+}
+
+void FlutterWindow::OnDestroy() {
+  surface_channel_.reset();
+  video_host_.Destroy();
+  UnsubclassChildContent();
+  if (flutter_controller_) {
+    flutter_controller_ = nullptr;
+  }
+
+  Win32Window::OnDestroy();
+}
+
+LRESULT
+FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
+                              WPARAM const wparam,
+                              LPARAM const lparam) noexcept {
+  if (flutter_controller_) {
+    std::optional<LRESULT> result =
+        flutter_controller_->HandleTopLevelWindowProc(hwnd, message, wparam,
+                                                      lparam);
+    if (result) {
+      return *result;
+    }
+  }
+
+  switch (message) {
+    case WM_DROPFILES:
+      HandleDropFiles(reinterpret_cast<HDROP>(wparam));
+      return 0;
+    case WM_NCCALCSIZE: {
+      if (wparam == TRUE) {
+        if (!is_fullscreen_ && IsZoomed(hwnd)) {
+          auto* params = reinterpret_cast<NCCALCSIZE_PARAMS*>(lparam);
+          HMONITOR monitor =
+              MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+          MONITORINFO mi{sizeof(MONITORINFO)};
+          if (GetMonitorInfoW(monitor, &mi)) {
+            params->rgrc[0] = mi.rcWork;
+            if (EqualRect(&mi.rcWork, &mi.rcMonitor)) {
+              params->rgrc[0].bottom -= 1;
+            }
+          }
+        }
+        return 0;
+      }
+      break;
+    }
+    case WM_GETMINMAXINFO: {
+      auto* mmi = reinterpret_cast<MINMAXINFO*>(lparam);
+      const UINT dpi = FlutterDesktopGetDpiForHWND(hwnd);
+      const double scale = dpi / 96.0;
+      mmi->ptMinTrackSize.x = static_cast<LONG>(640 * scale);
+      mmi->ptMinTrackSize.y = static_cast<LONG>(400 * scale);
+      if (!is_fullscreen_) {
+        HMONITOR monitor =
+            MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        MONITORINFO mi{sizeof(MONITORINFO)};
+        if (GetMonitorInfoW(monitor, &mi)) {
+          mmi->ptMaxPosition.x = mi.rcWork.left - mi.rcMonitor.left;
+          mmi->ptMaxPosition.y = mi.rcWork.top - mi.rcMonitor.top;
+          mmi->ptMaxSize.x = mi.rcWork.right - mi.rcWork.left;
+          mmi->ptMaxSize.y = mi.rcWork.bottom - mi.rcWork.top;
+        }
+      }
+      return 0;
+    }
+    case WM_NCHITTEST: {
+      const LRESULT hit = HitTestBorder(hwnd, lparam);
+      if (hit != HTNOWHERE) {
+        return hit;
+      }
+      break;
+    }
+    case WM_DWMCOMPOSITIONCHANGED:
+      EnableTransparentBackdrop();
+      break;
+    case WM_EXITSIZEMOVE:
+      if (is_window_dragging_) {
+        is_window_dragging_ = false;
+        SynthesizeChildPointerRelease();
+      }
+      SyncVideoHost();
+      EmitWindowStateIfChanged();
+      break;
+    case WM_ACTIVATE:
+      if (LOWORD(wparam) == WA_INACTIVE && is_window_dragging_) {
+        is_window_dragging_ = false;
+        SynthesizeChildPointerRelease();
+      }
+      break;
+    case WM_FONTCHANGE:
+      flutter_controller_->engine()->ReloadSystemFonts();
+      break;
+  }
+
+  const LRESULT base_result =
+      Win32Window::MessageHandler(hwnd, message, wparam, lparam);
+
+  switch (message) {
+    case WM_MOVE:
+    case WM_SIZE:
+    case WM_WINDOWPOSCHANGED:
+    case WM_ACTIVATE:
+    case WM_SHOWWINDOW:
+      SyncVideoHost();
+      EmitWindowStateIfChanged();
+      break;
+  }
+
+  return base_result;
+}

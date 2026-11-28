@@ -1,0 +1,408 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:vela_core/vela_core.dart';
+
+/// [QualityProfileEngine] implementation managing AnimeJaNai TensorRT / RIFE
+/// slots, zero-rebuild `vf-command aji slot <N>` switching, `vf` failure
+/// self-healing, and [RifeSyncPolicy] coupling.
+class AnimeJaNaiQualityEngine implements QualityProfileEngine {
+  AnimeJaNaiQualityEngine({
+    required this._backend,
+  }) {
+    _logSub = _backend.logStream.listen(_onBackendLog);
+    _telemetrySub = _backend.telemetryStream.listen((t) {
+      _latestTelemetry = t;
+    });
+  }
+
+  final PlayerBackend _backend;
+  final StreamController<int> _activeSlotController =
+      StreamController<int>.broadcast();
+
+  StreamSubscription<BackendLogEntry>? _logSub;
+  StreamSubscription<PlaybackTelemetry>? _telemetrySub;
+  PlaybackTelemetry? _latestTelemetry;
+  QualityRuntimeConfig? _runtimeConfig;
+  List<QualitySlotSpec> _slots = <QualitySlotSpec>[passthroughSlot];
+  int _activeSlot = 0;
+  bool _filterAttached = false;
+  bool _filterFailed = false;
+  bool _disposed = false;
+
+  static const QualitySlotSpec passthroughSlot = QualitySlotSpec(
+    slotIndex: 0,
+    name: '直通（关闭超分/补帧）',
+    tier: QualityTier.passthrough,
+    backend: QualityBackendKind.passthrough,
+  );
+
+  @override
+  List<QualitySlotSpec> get availableSlots => List<QualitySlotSpec>.unmodifiable(_slots);
+
+  @override
+  int get activeSlot => _activeSlot;
+
+  @override
+  bool get isFilterAttached => _filterAttached;
+
+  @override
+  bool get isFilterFailed => _filterFailed;
+
+  @override
+  Stream<int> get activeSlotStream => _activeSlotController.stream;
+
+  QualitySlotSpec? slotByIndex(int slotIndex) {
+    for (final slot in _slots) {
+      if (slot.slotIndex == slotIndex) return slot;
+    }
+    return null;
+  }
+
+  @override
+  Future<List<QualitySlotSpec>> loadProfile(QualityRuntimeConfig config) async {
+    _runtimeConfig = config;
+    final parsed = <QualitySlotSpec>[passthroughSlot];
+    final file = File(config.animejanaiConfPath);
+    if (await file.exists()) {
+      final raw = await file.readAsString();
+      parsed.addAll(parseAnimeJaNaiConf(raw));
+    }
+    _slots = parsed;
+    return availableSlots;
+  }
+
+  /// Attaches `@aji:animejanai` at [initialSlot] (defaults to `0` passthrough)
+  /// without disturbing an active slot if already mounted.
+  Future<void> attachInitialFilter({int initialSlot = 0}) async {
+    if (_runtimeConfig == null) return;
+    await _attachFilter(initialSlot);
+    _activeSlot = initialSlot;
+    await _applyRifeSync(initialSlot);
+    _emitSlot(initialSlot);
+  }
+
+  /// Reasserts the active slot and [RifeSyncPolicy] after opening a new file.
+  Future<void> reassertAfterMediaOpen() async {
+    if (_runtimeConfig == null) return;
+    final currentVf = await _backend.getEngineProperty('vf') ?? '';
+    if (!currentVf.contains('@aji') || _filterFailed) {
+      await rebuildFilterChain(_activeSlot);
+      return;
+    }
+    await _backend.sendEngineCommand(<String>[
+      'vf-command',
+      'aji',
+      'slot',
+      '$_activeSlot',
+    ]);
+    await _applyRifeSync(_activeSlot);
+  }
+
+  @override
+  Future<QualitySwitchResult> switchSlot(int slotIndex) async {
+    final stopwatch = Stopwatch()..start();
+    if (_disposed) {
+      return QualitySwitchResult(
+        targetSlot: slotIndex,
+        succeeded: false,
+        elapsedMs: stopwatch.elapsedMilliseconds,
+        errorMessage: 'QualityProfileEngine is disposed.',
+      );
+    }
+
+    final config = _runtimeConfig;
+    if (config == null || !File(config.ajiDllPath).existsSync()) {
+      // Allow passthrough slot 0 cleanly even when AnimeJaNai DLL is absent.
+      if (slotIndex == 0) {
+        _activeSlot = 0;
+        await _applyRifeSync(0);
+        _emitSlot(0);
+        return QualitySwitchResult(
+          targetSlot: 0,
+          succeeded: true,
+          elapsedMs: stopwatch.elapsedMilliseconds,
+          appliedRifeSync: true,
+        );
+      }
+      return QualitySwitchResult(
+        targetSlot: slotIndex,
+        succeeded: false,
+        elapsedMs: stopwatch.elapsedMilliseconds,
+        errorMessage: 'AnimeJaNai runtime (aji.dll) not configured or missing.',
+      );
+    }
+
+    var rebuilt = false;
+    try {
+      if (!_filterAttached) {
+        await _attachFilter(slotIndex);
+        _filterFailed = false;
+        rebuilt = true;
+      } else if (_filterFailed) {
+        await _backend.setEngineProperty('vf', '');
+        await _attachFilter(slotIndex);
+        _filterFailed = false;
+        rebuilt = true;
+      } else {
+        await _backend.sendEngineCommand(<String>[
+          'vf-command',
+          'aji',
+          'slot',
+          '$slotIndex',
+        ]);
+      }
+
+      await _applyRifeSync(slotIndex);
+      _activeSlot = slotIndex;
+      _emitSlot(slotIndex);
+
+      if (!_backend.currentState.isPlaying && _backend.currentState.hasMedia) {
+        await _backend.sendEngineCommand(<String>['no-osd', 'seek', '0', 'exact']);
+      }
+
+      return QualitySwitchResult(
+        targetSlot: slotIndex,
+        succeeded: true,
+        elapsedMs: stopwatch.elapsedMilliseconds,
+        rebuiltFilterChain: rebuilt,
+        appliedRifeSync: true,
+      );
+    } catch (error) {
+      return QualitySwitchResult(
+        targetSlot: slotIndex,
+        succeeded: false,
+        elapsedMs: stopwatch.elapsedMilliseconds,
+        rebuiltFilterChain: rebuilt,
+        errorMessage: error.toString(),
+      );
+    }
+  }
+
+  @override
+  Future<QualitySwitchResult> rebuildFilterChain(int slotIndex) async {
+    final stopwatch = Stopwatch()..start();
+    if (_runtimeConfig == null || !File(_runtimeConfig!.ajiDllPath).existsSync()) {
+      return QualitySwitchResult(
+        targetSlot: slotIndex,
+        succeeded: slotIndex == 0,
+        elapsedMs: stopwatch.elapsedMilliseconds,
+        errorMessage: slotIndex == 0 ? null : 'AnimeJaNai runtime not configured.',
+      );
+    }
+    try {
+      await _backend.setEngineProperty('vf', '');
+      await _attachFilter(slotIndex);
+      _filterFailed = false;
+      await _applyRifeSync(slotIndex);
+      _activeSlot = slotIndex;
+      _emitSlot(slotIndex);
+      return QualitySwitchResult(
+        targetSlot: slotIndex,
+        succeeded: true,
+        elapsedMs: stopwatch.elapsedMilliseconds,
+        rebuiltFilterChain: true,
+        appliedRifeSync: true,
+      );
+    } catch (error) {
+      return QualitySwitchResult(
+        targetSlot: slotIndex,
+        succeeded: false,
+        elapsedMs: stopwatch.elapsedMilliseconds,
+        rebuiltFilterChain: true,
+        errorMessage: error.toString(),
+      );
+    }
+  }
+
+  @override
+  void markFilterFailed() {
+    _filterFailed = true;
+    _filterAttached = false;
+  }
+
+  @override
+  Future<AutoTuneRecommendation?> recommendSlotForDevice({
+    required int sourceWidth,
+    required int sourceHeight,
+    required double sourceFps,
+    double targetOverlayFps = 120.0,
+  }) async {
+    if (_slots.isEmpty) return null;
+    final drops = _latestTelemetry?.frameDropCount ?? 0;
+    final decDrops = _latestTelemetry?.decoderFrameDropCount ?? 0;
+
+    // Conservative heuristic until Stage 2 frame-time Auto-Tuner benchmark:
+    // If drops are climbing, drop down from flagship (RIFE) to upscale-only or passthrough.
+    if (drops > 8 || decDrops > 2) {
+      final upscale = _slots.where((s) => s.tier == QualityTier.upscaleOnly).firstOrNull;
+      if (upscale != null && _activeSlot != upscale.slotIndex) {
+        return AutoTuneRecommendation(
+          recommendedSlot: upscale.slotIndex,
+          tier: upscale.tier,
+          reason: '检测到掉帧（frameDrops=$drops），建议切换纯超分保留 ${targetOverlayFps.toInt()}Hz 弹幕余量',
+          estimatedHeadroomMs: 4.5,
+        );
+      }
+      return const AutoTuneRecommendation(
+        recommendedSlot: 0,
+        tier: QualityTier.passthrough,
+        reason: '检测到持续掉帧，建议切回直通档位',
+        estimatedHeadroomMs: 8.0,
+      );
+    }
+
+    if (sourceWidth <= 1920 && sourceHeight <= 1080 && sourceFps <= 31.0) {
+      final flagship = _slots.where((s) => s.tier == QualityTier.flagship).firstOrNull;
+      if (flagship != null) {
+        return AutoTuneRecommendation(
+          recommendedSlot: flagship.slotIndex,
+          tier: flagship.tier,
+          reason: '1080p ≤30fps 番剧片源可开启超分 + RIFE 2x 补帧',
+          estimatedHeadroomMs: 3.2,
+        );
+      }
+    }
+
+    final upscale = _slots.where((s) => s.tier == QualityTier.upscaleOnly).firstOrNull;
+    if (upscale != null) {
+      return AutoTuneRecommendation(
+        recommendedSlot: upscale.slotIndex,
+        tier: upscale.tier,
+        reason: '高分辨率或高帧率片源优先使用纯超分保证零掉帧',
+        estimatedHeadroomMs: 4.0,
+      );
+    }
+    return null;
+  }
+
+  Future<void> _attachFilter(int slotIndex) async {
+    final config = _runtimeConfig;
+    if (config == null) return;
+    final vfSpec = MpvOptionCodec.buildAnimeJaNaiVfSpec(config, slot: slotIndex);
+    await _backend.setEngineProperty('vf', vfSpec);
+    _filterAttached = true;
+  }
+
+  Future<void> _applyRifeSync(int slotIndex) async {
+    final spec = slotByIndex(slotIndex);
+    final isRife = spec?.usesRife ?? false;
+    final props = RifeSyncPolicy.propertiesFor(isRifeEnabled: isRife);
+    for (final entry in props.entries) {
+      await _backend.setEngineProperty(entry.key, entry.value);
+    }
+  }
+
+  void _onBackendLog(BackendLogEntry entry) {
+    if (entry.prefix == 'vf' &&
+        entry.message.startsWith('Disabling filter aji because it has failed')) {
+      markFilterFailed();
+    }
+  }
+
+  void _emitSlot(int slot) {
+    if (!_activeSlotController.isClosed) {
+      _activeSlotController.add(slot);
+    }
+  }
+
+  /// Pure parser for `animejanai.conf` (`config_version=3`).
+  static List<QualitySlotSpec> parseAnimeJaNaiConf(String rawContent) {
+    final sections = <String, Map<String, String>>{};
+    String? currentSection;
+
+    for (final rawLine in rawContent.split(RegExp(r'\r?\n'))) {
+      final line = rawLine.trim();
+      if (line.isEmpty || line.startsWith('#') || line.startsWith(';')) {
+        continue;
+      }
+      if (line.startsWith('[') && line.endsWith(']')) {
+        currentSection = line.substring(1, line.length - 1).trim();
+        sections.putIfAbsent(currentSection, () => <String, String>{});
+        continue;
+      }
+      final eq = line.indexOf('=');
+      if (eq <= 0 || currentSection == null) continue;
+      final key = line.substring(0, eq).trim();
+      final value = line.substring(eq + 1).trim();
+      sections[currentSection]![key] = value;
+    }
+
+    final globalBackendRaw =
+        (sections['global']?['backend'] ?? 'tensorrt').toLowerCase();
+    final defaultBackend = switch (globalBackendRaw) {
+      'directml' || 'dml' => QualityBackendKind.directMl,
+      'glsl' => QualityBackendKind.glsl,
+      _ => QualityBackendKind.tensorRt,
+    };
+
+    final slotHeaderPattern = RegExp(r'^slot_(\d+)$');
+    final specs = <QualitySlotSpec>[];
+
+    for (final entry in sections.entries) {
+      final match = slotHeaderPattern.firstMatch(entry.key);
+      if (match == null) continue;
+      final slotIndex = int.parse(match.group(1)!);
+      final map = entry.value;
+
+      final usesUpscale = _isYes(map['chain_1_upscale']);
+      final usesRife = _isYes(map['chain_1_rife']);
+      final modelName = (map['chain_1_model_1_name'] ?? '').trim();
+      final rawName = (map['profile_name'] ?? '').trim();
+
+      // Skip unconfigured placeholder slots such as `profile_name=New Profile`
+      // that define neither an upscale model nor RIFE interpolation.
+      if (!usesUpscale && !usesRife && modelName.isEmpty) {
+        continue;
+      }
+
+      final num = double.tryParse(map['chain_1_rife_factor_numerator'] ?? '') ?? 2.0;
+      final den = double.tryParse(map['chain_1_rife_factor_denominator'] ?? '') ?? 1.0;
+      final rifeFactor = usesRife && den > 0 ? num / den : 1.0;
+
+      final tier = switch ((usesUpscale, usesRife)) {
+        (true, true) => QualityTier.flagship,
+        (true, false) => QualityTier.upscaleOnly,
+        (false, true) => QualityTier.interpolationOnly,
+        (false, false) => QualityTier.custom,
+      };
+
+      specs.add(
+        QualitySlotSpec(
+          slotIndex: slotIndex,
+          name: rawName.isEmpty ? '槽位 $slotIndex' : rawName,
+          tier: tier,
+          backend: defaultBackend,
+          usesUpscale: usesUpscale,
+          usesRife: usesRife,
+          rifeFactor: rifeFactor,
+          minResolution: _nonEmptyOrNull(map['chain_1_min_resolution']),
+          maxResolution: _nonEmptyOrNull(map['chain_1_max_resolution']),
+        ),
+      );
+    }
+
+    specs.sort((a, b) => a.slotIndex.compareTo(b.slotIndex));
+    return specs;
+  }
+
+  static bool _isYes(String? raw) {
+    final norm = raw?.trim().toLowerCase();
+    return norm == 'yes' || norm == 'true' || norm == '1';
+  }
+
+  static String? _nonEmptyOrNull(String? raw) {
+    final trimmed = raw?.trim();
+    if (trimmed == null || trimmed.isEmpty) return null;
+    return trimmed;
+  }
+
+  @override
+  Future<void> dispose() async {
+    if (_disposed) return;
+    _disposed = true;
+    await _logSub?.cancel();
+    await _telemetrySub?.cancel();
+    await _activeSlotController.close();
+  }
+}

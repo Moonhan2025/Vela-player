@@ -1,0 +1,647 @@
+import 'dart:async';
+
+import 'package:media_kit/media_kit.dart' as mk;
+import 'package:vela_core/vela_core.dart';
+
+/// [PlayerBackend] implementation powered by `libmpv` via `package:media_kit`
+/// running in Windows Plan B (`vo=gpu-next`, `gpu-api=vulkan`, `wid`).
+class LibmpvPlanBPlayerBackend implements PlayerBackend {
+  LibmpvPlanBPlayerBackend({
+    required this.surfaceHost,
+    this._telemetryInterval = const Duration(milliseconds: 500),
+  });
+
+  @override
+  final NativeVideoSurfaceHost surfaceHost;
+
+  /// Safe subtitle defaults preventing GPU ASS rasterization VRAM spikes
+  /// (+3.7GB on RTX GPUs) and frame-deadline subtitle drops.
+  static const Map<String, String> vramSafeSubtitleOptions = <String, String>{
+    'sub-gpu-raster': 'no',
+    'sub-render-ahead-frames': '0',
+    'sub-ass-render-threads': '1',
+    'sub-present-guard-ms': '0',
+  };
+
+  /// Probes each option before setting it so builds lacking experimental
+  /// libmpv options skip cleanly without emitting `mpv` error logs.
+  static Future<Map<String, String>> applyOptionalOptions({
+    required Map<String, String> options,
+    required Future<bool> Function(String name) supportsOption,
+    required Future<void> Function(String name, String value) applyOption,
+  }) async {
+    final applied = <String, String>{};
+    for (final entry in options.entries) {
+      try {
+        if (await supportsOption(entry.key)) {
+          await applyOption(entry.key, entry.value);
+          applied[entry.key] = entry.value;
+        }
+      } catch (_) {
+        // Non-fatal: skip unsupported or read-only options quietly.
+      }
+    }
+    return Map<String, String>.unmodifiable(applied);
+  }
+
+  final Duration _telemetryInterval;
+  final StreamController<PlaybackState> _stateController =
+      StreamController<PlaybackState>.broadcast();
+  final StreamController<PlaybackTelemetry> _telemetryController =
+      StreamController<PlaybackTelemetry>.broadcast();
+  final StreamController<BackendLogEntry> _logController =
+      StreamController<BackendLogEntry>.broadcast();
+
+  final List<StreamSubscription<dynamic>> _subscriptions =
+      <StreamSubscription<dynamic>>[];
+
+  mk.Player? _player;
+  Timer? _telemetryTimer;
+  PlaybackState _state = const PlaybackState();
+  Map<String, String> _appliedSubtitleGuardOptions = const <String, String>{};
+  String _vo = 'gpu-next';
+  bool _initialized = false;
+  bool _polling = false;
+  bool _disposed = false;
+
+  Map<String, String> get appliedSubtitleGuardOptions =>
+      _appliedSubtitleGuardOptions;
+
+  mk.NativePlayer get _native {
+    final player = _player;
+    if (player == null) {
+      throw StateError('LibmpvPlanBPlayerBackend has not been initialized.');
+    }
+    return player.platform as mk.NativePlayer;
+  }
+
+  @override
+  PlaybackState get currentState => _state;
+
+  @override
+  Stream<PlaybackState> get stateStream => _stateController.stream;
+
+  @override
+  Stream<PlaybackTelemetry> get telemetryStream => _telemetryController.stream;
+
+  @override
+  Stream<BackendLogEntry> get logStream => _logController.stream;
+
+  @override
+  Future<void> initialize(PlayerBackendConfig config) async {
+    if (_disposed) {
+      throw StateError('Cannot initialize a disposed PlayerBackend.');
+    }
+    if (_initialized) return;
+    _vo = config.vo;
+
+    mk.MediaKit.ensureInitialized(libmpv: config.libmpvPath);
+
+    final wid = await surfaceHost.acquireNativeHandle();
+    if (surfaceHost.mode == VideoSurfaceMode.nativeWindowHost &&
+        (wid == null || wid == 0)) {
+      throw StateError('Plan B NativeVideoSurfaceHost returned wid=0.');
+    }
+
+    final player = mk.Player(
+      configuration: mk.PlayerConfiguration(
+        vo: config.vo,
+        osc: false,
+        libass: true,
+        logLevel: _mapLogLevel(config.logLevel),
+      ),
+    );
+    _player = player;
+
+    _attachStreamListeners(player);
+
+    await player.handle;
+    if (wid != null && wid > 0) {
+      await _native.setProperty('wid', '$wid');
+    }
+    await _native.setProperty('vo', config.vo);
+    await _native.setProperty('gpu-api', config.gpuApi);
+    await _native.setProperty('vulkan-queue-count', '${config.vulkanQueueCount}');
+    await _native.setProperty('hwdec', config.hwdec);
+    await _native.setProperty('vid', 'auto');
+    await _native.setProperty('ao', config.audioOutput);
+    await _native.setProperty(
+      'audio-exclusive',
+      config.audioExclusive ? 'yes' : 'no',
+    );
+    await _native.setProperty(
+      'audio-buffer',
+      config.audioBufferSeconds.toStringAsFixed(2),
+    );
+    await _native.setProperty(
+      'blend-subtitles',
+      config.blendSubtitles ? 'yes' : 'no',
+    );
+    await _native.setProperty('cache-on-disk', 'no');
+    await _native.setProperty('window-dragging', 'no');
+    // Keep ASS subtitle rendering on single-threaded CPU libass to prevent
+    // VRAM spikes on RTX GPUs; probe first so older libmpv builds stay log-clean.
+    final supportedProps = await _readSupportedProperties();
+    _appliedSubtitleGuardOptions = await applyOptionalOptions(
+      options: vramSafeSubtitleOptions,
+      supportsOption: (name) async {
+        if (supportedProps.contains(name) ||
+            supportedProps.contains('options/$name')) {
+          return true;
+        }
+        final optType = await _readProp('option-info/$name/type');
+        return optType.isNotEmpty;
+      },
+      applyOption: (name, value) => _native.setProperty(name, value),
+    );
+    // Keep external subtitle discovery and ASS styling responsive.
+    await _native.setProperty('sub-auto', 'fuzzy');
+
+    // The first VO created at media load drops libass subtitle compositions on
+    // Plan B (vo=gpu-next into a foreign wid). Pre-create it in idle and rebuild
+    // once so playback starts on a healthy video output.
+    await _hardenInitialVideoOutput();
+
+    _initialized = true;
+    _emitState(_state.copyWith(status: PlaybackStatus.idle));
+
+    _telemetryTimer = Timer.periodic(_telemetryInterval, (_) {
+      unawaited(pollTelemetry());
+    });
+    await pollTelemetry();
+  }
+
+  void _attachStreamListeners(mk.Player player) {
+    _subscriptions.add(
+      player.stream.playing.listen((playing) {
+        if (_disposed) return;
+        final status = _state.currentUri == null
+            ? PlaybackStatus.idle
+            : (playing ? PlaybackStatus.playing : PlaybackStatus.paused);
+        _emitState(_state.copyWith(status: status));
+      }),
+    );
+
+    _subscriptions.add(
+      player.stream.buffering.listen((buffering) {
+        if (_disposed || _state.currentUri == null) return;
+        if (buffering) {
+          _emitState(_state.copyWith(status: PlaybackStatus.buffering));
+        } else {
+          final status = player.state.playing
+              ? PlaybackStatus.playing
+              : PlaybackStatus.paused;
+          _emitState(_state.copyWith(status: status));
+        }
+      }),
+    );
+
+    _subscriptions.add(
+      player.stream.completed.listen((completed) {
+        if (_disposed || !completed) return;
+        _emitState(_state.copyWith(status: PlaybackStatus.completed));
+      }),
+    );
+
+    _subscriptions.add(
+      player.stream.position.listen((position) {
+        if (_disposed) return;
+        _emitState(_state.copyWith(position: position));
+      }),
+    );
+
+    _subscriptions.add(
+      player.stream.duration.listen((duration) {
+        if (_disposed) return;
+        _emitState(_state.copyWith(duration: duration));
+      }),
+    );
+
+    _subscriptions.add(
+      player.stream.buffer.listen((buffered) {
+        if (_disposed) return;
+        _emitState(_state.copyWith(buffered: buffered));
+      }),
+    );
+
+    _subscriptions.add(
+      player.stream.rate.listen((rate) {
+        if (_disposed) return;
+        _emitState(_state.copyWith(rate: rate));
+      }),
+    );
+
+    _subscriptions.add(
+      player.stream.volume.listen((volume) {
+        if (_disposed) return;
+        _emitState(
+          _state.copyWith(
+            volume: volume,
+            isMuted: volume <= 0.001,
+          ),
+        );
+      }),
+    );
+
+    _subscriptions.add(
+      player.stream.tracks.listen((tracks) {
+        if (_disposed) return;
+        _syncTracks(tracks, player.state.track);
+      }),
+    );
+
+    _subscriptions.add(
+      player.stream.track.listen((selected) {
+        if (_disposed) return;
+        _syncTracks(player.state.tracks, selected);
+      }),
+    );
+
+    _subscriptions.add(
+      player.stream.log.listen((log) {
+        if (_disposed) return;
+        final entry = BackendLogEntry(
+          level: _parseLogLevel(log.level),
+          prefix: log.prefix,
+          message: log.text,
+          timestamp: DateTime.now(),
+        );
+        if (!_logController.isClosed) {
+          _logController.add(entry);
+        }
+      }),
+    );
+
+    _subscriptions.add(
+      player.stream.error.listen((errorText) {
+        if (_disposed || errorText.trim().isEmpty) return;
+        _emitState(
+          _state.copyWith(
+            status: PlaybackStatus.error,
+            errorMessage: errorText,
+          ),
+        );
+      }),
+    );
+  }
+
+  void _syncTracks(mk.Tracks tracks, mk.Track selected) {
+    final mapped = <TrackInfo>[
+      for (final v in tracks.video)
+        if (v.id != 'auto' && v.id != 'no')
+          TrackInfo(
+            id: v.id,
+            type: TrackType.video,
+            title: v.title,
+            language: v.language,
+            codec: v.codec,
+            isDefault: v.isDefault ?? false,
+            isSelected: v.id == selected.video.id,
+          ),
+      for (final a in tracks.audio)
+        if (a.id != 'auto' && a.id != 'no')
+          TrackInfo(
+            id: a.id,
+            type: TrackType.audio,
+            title: a.title,
+            language: a.language,
+            codec: a.codec,
+            isDefault: a.isDefault ?? false,
+            isSelected: a.id == selected.audio.id,
+            isExternal: a.uri,
+          ),
+      for (final s in tracks.subtitle)
+        if (s.id != 'auto' && s.id != 'no')
+          TrackInfo(
+            id: s.id,
+            type: TrackType.subtitle,
+            title: s.title,
+            language: s.language,
+            codec: s.codec,
+            isDefault: s.isDefault ?? false,
+            isSelected: s.id == selected.subtitle.id,
+            isExternal: s.uri || s.data,
+          ),
+    ];
+    _emitState(_state.copyWith(tracks: mapped));
+  }
+
+  @override
+  Future<void> open(MediaOpenRequest request) async {
+    final player = _ensureReady();
+    _emitState(
+      PlaybackState(
+        status: PlaybackStatus.opening,
+        currentUri: request.uri,
+        position: request.startPosition,
+        duration: Duration.zero,
+        buffered: Duration.zero,
+        rate: _state.rate,
+        volume: _state.volume,
+        isMuted: _state.isMuted,
+        tracks: const <TrackInfo>[],
+      ),
+    );
+
+    await player.open(
+      mk.Media(
+        request.uri,
+        httpHeaders: request.headers.isEmpty ? null : request.headers,
+        start: request.startPosition > Duration.zero
+            ? request.startPosition
+            : null,
+      ),
+      play: request.autoPlay,
+    );
+
+    // Wait briefly for initial decoded video parameters so callers can sync
+    // filter chains immediately once dimensions settle.
+    try {
+      await player.stream.videoParams
+          .firstWhere((params) => (params.w ?? 0) > 0)
+          .timeout(const Duration(seconds: 10));
+    } catch (_) {
+      // Non-fatal: audio-only or slow network streams still emit properties.
+    }
+
+    for (final subPath in request.externalSubtitles) {
+      if (subPath.trim().isNotEmpty) {
+        await sendEngineCommand(<String>['sub-add', subPath, 'select']);
+      }
+    }
+
+    _emitState(
+      _state.copyWith(
+        status: request.autoPlay ? PlaybackStatus.playing : PlaybackStatus.paused,
+      ),
+    );
+    await pollTelemetry();
+  }
+
+  Future<void> _hardenInitialVideoOutput() async {
+    try {
+      await _native.setProperty('force-window', 'yes');
+      await Future<void>.delayed(const Duration(milliseconds: 250));
+      await _native.setProperty('vo', 'null');
+      await Future<void>.delayed(const Duration(milliseconds: 130));
+      await _native.setProperty('vo', _vo);
+    } catch (_) {
+      // Non-fatal: idle VO pre-creation is best-effort.
+    }
+  }
+
+  @override
+  Future<void> play() async {
+    await _ensureReady().play();
+  }
+
+  @override
+  Future<void> pause() async {
+    await _ensureReady().pause();
+  }
+
+  @override
+  Future<void> togglePlayPause() async {
+    if (!_state.hasMedia) return;
+    await _ensureReady().playOrPause();
+  }
+
+  @override
+  Future<void> seek(Duration position, {bool exact = false}) async {
+    final player = _ensureReady();
+    final clamped = position < Duration.zero ? Duration.zero : position;
+    if (exact) {
+      await _native.command(<String>[
+        'seek',
+        (clamped.inMilliseconds / 1000.0).toStringAsFixed(4),
+        'absolute+exact',
+      ]);
+      _emitState(_state.copyWith(position: clamped));
+    } else {
+      await player.seek(clamped);
+    }
+  }
+
+  @override
+  Future<void> setRate(double rate) async {
+    await _ensureReady().setRate(rate);
+  }
+
+  @override
+  Future<void> setVolume(double volume) async {
+    await _ensureReady().setVolume(volume.clamp(0.0, 150.0));
+  }
+
+  @override
+  Future<void> setMuted(bool muted) async {
+    await _native.setProperty('mute', muted ? 'yes' : 'no');
+    _emitState(_state.copyWith(isMuted: muted));
+  }
+
+  @override
+  Future<void> selectTrack(TrackType type, String trackId) async {
+    final player = _ensureReady();
+    switch (type) {
+      case TrackType.video:
+        if (trackId == 'no') {
+          await player.setVideoTrack(mk.VideoTrack.no());
+        } else if (trackId == 'auto') {
+          await player.setVideoTrack(mk.VideoTrack.auto());
+        } else {
+          final match = player.state.tracks.video
+              .where((t) => t.id == trackId)
+              .firstOrNull;
+          await player.setVideoTrack(match ?? mk.VideoTrack(trackId, null, null));
+        }
+      case TrackType.audio:
+        if (trackId == 'no') {
+          await player.setAudioTrack(mk.AudioTrack.no());
+        } else if (trackId == 'auto') {
+          await player.setAudioTrack(mk.AudioTrack.auto());
+        } else {
+          final match = player.state.tracks.audio
+              .where((t) => t.id == trackId)
+              .firstOrNull;
+          await player.setAudioTrack(match ?? mk.AudioTrack(trackId, null, null));
+        }
+      case TrackType.subtitle:
+        if (trackId == 'no') {
+          await player.setSubtitleTrack(mk.SubtitleTrack.no());
+        } else if (trackId == 'auto') {
+          await player.setSubtitleTrack(mk.SubtitleTrack.auto());
+        } else if (trackId.startsWith('uri:')) {
+          await player.setSubtitleTrack(
+            mk.SubtitleTrack.uri(trackId.substring(4)),
+          );
+        } else {
+          final match = player.state.tracks.subtitle
+              .where((t) => t.id == trackId)
+              .firstOrNull;
+          await player.setSubtitleTrack(
+            match ?? mk.SubtitleTrack(trackId, null, null),
+          );
+        }
+    }
+  }
+
+  @override
+  Future<void> stop() async {
+    if (!_initialized || _disposed) return;
+    await _player?.stop();
+    _emitState(
+      PlaybackState(
+        status: PlaybackStatus.idle,
+        rate: _state.rate,
+        volume: _state.volume,
+        isMuted: _state.isMuted,
+      ),
+    );
+  }
+
+  @override
+  Future<void> setEngineProperty(String name, String value) async {
+    if (_disposed) return;
+    await _native.setProperty(name, value);
+  }
+
+  @override
+  Future<String?> getEngineProperty(String name) async {
+    if (_disposed || !_initialized) return null;
+    try {
+      return await _native.getProperty(name);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  @override
+  Future<void> sendEngineCommand(List<String> command) async {
+    if (_disposed) return;
+    await _native.command(command);
+  }
+
+  /// Polls live `libmpv` properties into [telemetryStream].
+  Future<PlaybackTelemetry?> pollTelemetry() async {
+    if (_disposed || !_initialized || _polling) return null;
+    _polling = true;
+    try {
+      final vo = await _readProp('vo');
+      final currentVo = await _readProp('current-vo');
+      final gpuApi = await _readProp('gpu-api');
+      final hwdec = await _readProp('hwdec');
+      final hwdecCurrent = await _readProp('hwdec-current');
+      final vf = await _readProp('vf');
+      final videoSync = await _readProp('video-sync');
+      final interp = await _readProp('interpolation');
+      final fpsRaw = await _readProp('estimated-vf-fps');
+      final dropsRaw = await _readProp('frame-drop-count');
+      final decDropsRaw = await _readProp('decoder-frame-drop-count');
+      final wRaw = await _readProp('video-out-params/w');
+      final hRaw = await _readProp('video-out-params/h');
+
+      final telemetry = PlaybackTelemetry(
+        vo: vo,
+        currentVo: currentVo,
+        gpuApi: gpuApi,
+        hwdec: hwdec,
+        hwdecCurrent: hwdecCurrent,
+        vf: vf,
+        videoSync: videoSync,
+        interpolation: interp == 'yes' || interp == 'true',
+        estimatedVfFps: double.tryParse(fpsRaw),
+        frameDropCount: int.tryParse(dropsRaw) ?? 0,
+        decoderFrameDropCount: int.tryParse(decDropsRaw) ?? 0,
+        outputWidth: int.tryParse(wRaw) ?? 0,
+        outputHeight: int.tryParse(hRaw) ?? 0,
+      );
+      if (!_telemetryController.isClosed) {
+        _telemetryController.add(telemetry);
+      }
+      return telemetry;
+    } finally {
+      _polling = false;
+    }
+  }
+
+  Future<Set<String>> _readSupportedProperties() async {
+    final raw = await _readProp('property-list');
+    if (raw.trim().isEmpty) return const <String>{};
+    return raw
+        .split(',')
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .toSet();
+  }
+
+  Future<String> _readProp(String key) async {
+    try {
+      return await _native.getProperty(key);
+    } catch (_) {
+      return '';
+    }
+  }
+
+  mk.Player _ensureReady() {
+    if (_disposed) {
+      throw StateError('LibmpvPlanBPlayerBackend is disposed.');
+    }
+    final player = _player;
+    if (player == null || !_initialized) {
+      throw StateError('LibmpvPlanBPlayerBackend is not initialized.');
+    }
+    return player;
+  }
+
+  void _emitState(PlaybackState next) {
+    _state = next;
+    if (!_stateController.isClosed) {
+      _stateController.add(next);
+    }
+  }
+
+  static mk.MPVLogLevel _mapLogLevel(BackendLogLevel level) {
+    return switch (level) {
+      BackendLogLevel.trace => mk.MPVLogLevel.trace,
+      BackendLogLevel.debug => mk.MPVLogLevel.debug,
+      BackendLogLevel.info => mk.MPVLogLevel.info,
+      BackendLogLevel.warn => mk.MPVLogLevel.warn,
+      BackendLogLevel.error => mk.MPVLogLevel.error,
+      BackendLogLevel.fatal => mk.MPVLogLevel.error,
+    };
+  }
+
+  static BackendLogLevel _parseLogLevel(String raw) {
+    return switch (raw.trim().toLowerCase()) {
+      'trace' => BackendLogLevel.trace,
+      'debug' || 'v' => BackendLogLevel.debug,
+      'info' => BackendLogLevel.info,
+      'warn' => BackendLogLevel.warn,
+      'error' => BackendLogLevel.error,
+      'fatal' => BackendLogLevel.fatal,
+      _ => BackendLogLevel.info,
+    };
+  }
+
+  @override
+  Future<void> dispose() async {
+    if (_disposed) return;
+    _disposed = true;
+    _telemetryTimer?.cancel();
+    for (final sub in _subscriptions) {
+      await sub.cancel();
+    }
+    _subscriptions.clear();
+
+    final player = _player;
+    if (player != null) {
+      try {
+        await (player.platform as mk.NativePlayer).command(<String>['quit']);
+      } catch (_) {}
+      await player.dispose();
+    }
+    await surfaceHost.dispose();
+    await _stateController.close();
+    await _telemetryController.close();
+    await _logController.close();
+  }
+}

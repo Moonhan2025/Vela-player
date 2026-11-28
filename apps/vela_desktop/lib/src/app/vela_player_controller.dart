@@ -1,0 +1,850 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/painting.dart';
+import 'package:path/path.dart' as p;
+import 'package:vela_core/vela_core.dart';
+
+import '../config/vela_runtime_config.dart';
+import '../danmaku/danmu_api_sidecar_client.dart';
+import '../danmaku/vela_danmaku_pipeline.dart';
+import '../media/local_file_media_source_provider.dart';
+import '../playback/libmpv_plan_b_player_backend.dart';
+import '../playback/win32_plan_b_surface_host.dart';
+import '../quality/animejanai_quality_engine.dart';
+import '../ui/vela_toast.dart';
+
+/// Top-level application coordinator sitting strictly on top of `vela_core`
+/// contracts. Keeps all widgets free of `MethodChannel`, `HWND`, or `libmpv`.
+class VelaPlayerController extends ChangeNotifier {
+  VelaPlayerController({
+    required this.runtimeConfig,
+    required this.playerBackend,
+    required this.qualityEngine,
+    required this.danmakuPipeline,
+    required this.mediaProvider,
+    required this.identityResolver,
+    required this.historyStore,
+    Stream<List<String>>? droppedFilesStream,
+  }) : _droppedFilesStream = droppedFilesStream; // ignore: prefer_initializing_formals
+
+  final VelaRuntimeConfig runtimeConfig;
+  final PlayerBackend playerBackend;
+  final QualityProfileEngine qualityEngine;
+  final DanmakuPipeline danmakuPipeline;
+  final MediaSourceProvider mediaProvider;
+  final MediaIdentityResolver identityResolver;
+  final LocalWatchHistoryStore historyStore;
+  final Stream<List<String>>? _droppedFilesStream;
+
+  final Stopwatch _uptime = Stopwatch()..start();
+  final List<BackendLogEntry> _logs = <BackendLogEntry>[];
+
+  final List<StreamSubscription<dynamic>> _subs =
+      <StreamSubscription<dynamic>>[];
+
+  int? _nativeWid;
+  PlaybackState _playbackState = const PlaybackState();
+  PlaybackTelemetry _telemetry = const PlaybackTelemetry();
+  WindowStateSnapshot _windowState = const WindowStateSnapshot();
+  List<QualitySlotSpec> _slots = <QualitySlotSpec>[
+    AnimeJaNaiQualityEngine.passthroughSlot,
+  ];
+  int _activeSlot = 0;
+  int? _lastSwitchMs;
+  AutoTuneRecommendation? _recommendation;
+
+  MediaItem? _currentItem;
+  MediaEpisodeIdentity? _currentIdentity;
+  List<DanmakuSourceInfo> _danmakuSources = const <DanmakuSourceInfo>[];
+  List<DanmakuDensityBucket> _densityBuckets = const <DanmakuDensityBucket>[];
+
+  bool _initialized = false;
+  bool _busy = false;
+  bool _mediaVisible = false;
+  bool _danmakuVisible = true;
+  double _danmakuOpacity = 0.85;
+  double _danmakuDisplayArea = 0.55;
+  bool _diagnosticsOpen = false;
+  String _statusMessage = '正在初始化 Plan B 引擎…';
+  VelaToastMessage? _activeToast;
+  int _toastSequence = 0;
+  int _danmakuSearchPromptVersion = 0;
+  String _suggestedSearchKeyword = '';
+  bool _lastSearchPromptAuto = false;
+  String? _initError;
+  bool _disposed = false;
+
+  Rect? _lastStageRect;
+  double? _lastStageDpr;
+  DateTime _lastHistoryPersistAt = DateTime.fromMillisecondsSinceEpoch(0);
+  Future<void>? _pendingDanmakuLoad;
+
+  // Clock anchor for silky 120Hz+ danmaku interpolation between libmpv updates.
+  Duration _clockAnchorPos = Duration.zero;
+  DateTime _clockAnchorWall = DateTime.now();
+
+  bool get initialized => _initialized;
+  bool get busy => _busy;
+  bool get mediaVisible => _mediaVisible;
+  bool get danmakuVisible => _danmakuVisible;
+  double get danmakuOpacity => _danmakuOpacity;
+  double get danmakuDisplayArea => _danmakuDisplayArea;
+  bool get diagnosticsOpen => _diagnosticsOpen;
+  String get statusMessage => _statusMessage;
+  VelaToastMessage? get activeToast => _activeToast;
+  int get danmakuSearchPromptVersion => _danmakuSearchPromptVersion;
+  String get suggestedSearchKeyword => _suggestedSearchKeyword;
+  bool get lastSearchPromptAuto => _lastSearchPromptAuto;
+  String? get initError => _initError;
+
+  int? get nativeWid => _nativeWid;
+  PlaybackState get playbackState => _playbackState;
+  PlaybackTelemetry get telemetry => _telemetry;
+  WindowStateSnapshot get windowState => _windowState;
+  List<QualitySlotSpec> get qualitySlots => _slots;
+  int get activeSlot => _activeSlot;
+  int? get lastSwitchMs => _lastSwitchMs;
+  AutoTuneRecommendation? get recommendation => _recommendation;
+  MediaItem? get currentItem => _currentItem;
+  MediaEpisodeIdentity? get currentIdentity => _currentIdentity;
+  List<DanmakuSourceInfo> get danmakuSources => _danmakuSources;
+  List<DanmakuDensityBucket> get densityBuckets => _densityBuckets;
+  List<BackendLogEntry> get recentLogs => List<BackendLogEntry>.unmodifiable(_logs);
+  List<RecentWatchEntry> get recentWatch => historyStore.entries;
+
+  QualitySlotSpec get activeSlotSpec {
+    for (final s in _slots) {
+      if (s.slotIndex == _activeSlot) return s;
+    }
+    return AnimeJaNaiQualityEngine.passthroughSlot;
+  }
+
+  /// Computes smooth current playback position at display refresh rate.
+  Duration get interpolatedPosition {
+    if (!_playbackState.isPlaying) {
+      return _playbackState.position;
+    }
+    final elapsedUs = DateTime.now().difference(_clockAnchorWall).inMicroseconds;
+    final scaledUs = (elapsedUs * _playbackState.rate).round();
+    final estimated = _clockAnchorPos + Duration(microseconds: scaledUs);
+    if (_playbackState.duration > Duration.zero &&
+        estimated > _playbackState.duration) {
+      return _playbackState.duration;
+    }
+    return estimated < Duration.zero ? Duration.zero : estimated;
+  }
+
+  Future<void> initialize({List<String> startupArgs = const <String>[]}) async {
+    if (_initialized || _disposed) return;
+
+    await historyStore.load();
+
+    _subs.add(
+      playerBackend.surfaceHost.windowStateStream.listen((ws) {
+        if (_disposed) return;
+        _windowState = ws;
+        notifyListeners();
+      }),
+    );
+
+    _subs.add(
+      playerBackend.stateStream.listen((state) {
+        if (_disposed) return;
+        final posChanged = state.position != _playbackState.position ||
+            state.status != _playbackState.status ||
+            state.rate != _playbackState.rate;
+        _playbackState = state;
+        if (posChanged) {
+          _clockAnchorPos = state.position;
+          _clockAnchorWall = DateTime.now();
+        }
+        final pipeline = danmakuPipeline;
+        if (pipeline is VelaDanmakuPipeline && state.duration > Duration.zero) {
+          pipeline.updateMediaDuration(state.duration);
+          _densityBuckets = pipeline.currentDensityBuckets;
+        }
+        _maybePersistProgress();
+        notifyListeners();
+      }),
+    );
+
+    _subs.add(
+      playerBackend.telemetryStream.listen((t) {
+        if (_disposed) return;
+        _telemetry = t;
+        notifyListeners();
+      }),
+    );
+
+    _subs.add(
+      playerBackend.logStream.listen((entry) {
+        if (_disposed) return;
+        if (entry.level == BackendLogLevel.warn ||
+            entry.level == BackendLogLevel.error ||
+            entry.level == BackendLogLevel.fatal) {
+          _logs.add(entry);
+          if (_logs.length > 300) {
+            _logs.removeRange(0, _logs.length - 300);
+          }
+          notifyListeners();
+        }
+      }),
+    );
+
+    _subs.add(
+      qualityEngine.activeSlotStream.listen((slot) {
+        if (_disposed) return;
+        _activeSlot = slot;
+        notifyListeners();
+      }),
+    );
+
+    _subs.add(
+      danmakuPipeline.sourcesStream.listen((sources) {
+        if (_disposed) return;
+        _danmakuSources = sources;
+        final pipeline = danmakuPipeline;
+        if (pipeline is VelaDanmakuPipeline) {
+          _densityBuckets = pipeline.currentDensityBuckets;
+        }
+        notifyListeners();
+      }),
+    );
+
+    if (_droppedFilesStream != null) {
+      _subs.add(
+        _droppedFilesStream.listen((paths) {
+          unawaited(handleDroppedPaths(paths));
+        }),
+      );
+    }
+
+    try {
+      final libmpvPath = runtimeConfig.resolveLibmpvPath();
+      final backendConfig = PlayerBackendConfig.windowsPlanB(
+        libmpvPath: libmpvPath,
+        hwdec: runtimeConfig.defaultHwdec,
+      );
+
+      await playerBackend.initialize(backendConfig);
+      _nativeWid = await playerBackend.surfaceHost.acquireNativeHandle();
+      _windowState = playerBackend.surfaceHost.currentWindowState;
+
+      final qualityConfig = runtimeConfig.toQualityRuntimeConfig();
+      if (qualityConfig != null) {
+        _slots = await qualityEngine.loadProfile(qualityConfig);
+        final engine = qualityEngine;
+        if (engine is AnimeJaNaiQualityEngine && runtimeConfig.ajiDllExists) {
+          await engine.attachInitialFilter(initialSlot: 0);
+        }
+      }
+
+      _initialized = true;
+      _statusMessage = 'Plan B 就绪 · Vulkan wid=${_nativeWid ?? 0}';
+      notifyListeners();
+
+      if (startupArgs.isNotEmpty) {
+        await handleDroppedPaths(startupArgs);
+      }
+    } catch (error) {
+      _initError = '$error';
+      _statusMessage = '初始化异常：$error';
+      notifyListeners();
+    }
+  }
+
+  void pushToast(
+    String title, {
+    String? subtitle,
+    VelaToastKind kind = VelaToastKind.info,
+    Duration duration = const Duration(milliseconds: 2800),
+  }) {
+    if (_disposed) return;
+    _statusMessage =
+        subtitle != null && subtitle.trim().isNotEmpty ? '$title · $subtitle' : title;
+    _activeToast = VelaToastMessage(
+      id: ++_toastSequence,
+      title: title,
+      subtitle: subtitle,
+      kind: kind,
+      duration: duration,
+    );
+    notifyListeners();
+  }
+
+  /// Opens the manual danmaku search-and-bind modal pre-filled with the
+  /// parsed series title of the active media.
+  void openManualDanmakuSearch({bool automatic = false}) {
+    if (_disposed) return;
+    final item = _currentItem;
+    var keyword = _currentIdentity?.series.title ?? '';
+    if (keyword.trim().isEmpty && item != null) {
+      keyword = LocalFileMediaSourceProvider.parseTitleAndEpisode(
+        p.basenameWithoutExtension(item.locator),
+      ).title;
+    }
+    _suggestedSearchKeyword = keyword.trim();
+    _lastSearchPromptAuto = automatic;
+    _danmakuSearchPromptVersion++;
+    notifyListeners();
+  }
+
+  Future<List<DanmuAnimeSearchResult>> searchDanmakuAnime(String keyword) async {
+    final pipeline = danmakuPipeline;
+    if (pipeline is VelaDanmakuPipeline) {
+      return pipeline.searchSidecarAnime(keyword);
+    }
+    return const <DanmuAnimeSearchResult>[];
+  }
+
+  Future<List<DanmuEpisodeInfo>> fetchDanmakuEpisodes(String bangumiId) async {
+    final pipeline = danmakuPipeline;
+    if (pipeline is VelaDanmakuPipeline) {
+      return pipeline.fetchSidecarEpisodes(bangumiId);
+    }
+    return const <DanmuEpisodeInfo>[];
+  }
+
+  Future<bool> bindDanmakuEpisode({
+    required int episodeId,
+    required String label,
+  }) async {
+    final pipeline = danmakuPipeline;
+    if (pipeline is! VelaDanmakuPipeline) return false;
+    final item = _currentItem;
+    final episodeKey = _currentIdentity?.episodeKey ?? item?.id ?? 'default-session';
+    final res = await pipeline.bindSidecarEpisode(
+      episodeKey: episodeKey,
+      episodeId: episodeId,
+      label: label,
+      mediaDuration: _playbackState.duration,
+    );
+    _danmakuSources = res.sources;
+    _densityBuckets = res.densityBuckets;
+    if (res.totalMergedCount > 0) {
+      pushToast(
+        '弹幕绑定成功（共 ${res.totalMergedCount} 条）',
+        subtitle: label,
+        kind: VelaToastKind.success,
+      );
+      return true;
+    }
+    pushToast(
+      '该分集暂无可用弹幕',
+      subtitle: label,
+      kind: VelaToastKind.warning,
+    );
+    return false;
+  }
+  /// Syncs the Flutter stage hole rectangle to the Plan B Win32 video host.
+  Future<void> syncStageBounds(Rect logicalRect, double devicePixelRatio) async {
+    if (_disposed) return;
+    _lastStageRect = logicalRect;
+    _lastStageDpr = devicePixelRatio;
+    await playerBackend.surfaceHost.syncStageRect(
+      SurfaceRect(
+        left: logicalRect.left,
+        top: logicalRect.top,
+        width: logicalRect.width,
+        height: logicalRect.height,
+      ),
+      devicePixelRatio,
+      visible: _mediaVisible,
+    );
+  }
+
+  /// Opens a video via native OS file picker.
+  Future<void> pickAndOpenLocalVideo() async {
+    if (_disposed || _busy) return;
+    final provider = mediaProvider;
+    if (provider is LocalFileMediaSourceProvider) {
+      final picked = await provider.pickLocalVideo();
+      if (picked != null) {
+        await openMediaItem(picked);
+      }
+    }
+  }
+
+  /// Handles files dropped onto the window or passed via CLI arguments.
+  Future<void> handleDroppedPaths(List<String> rawPaths) async {
+    if (_disposed || rawPaths.isEmpty) return;
+    String? firstVideo;
+    final danmakuPaths = <String>[];
+    final subtitlePaths = <String>[];
+
+    for (final raw in rawPaths) {
+      final cleaned = raw.trim();
+      if (cleaned.isEmpty) continue;
+      if (LocalFileMediaSourceProvider.isSupportedVideoPath(cleaned)) {
+        firstVideo ??= cleaned;
+      } else if (LocalFileMediaSourceProvider.isSupportedDanmakuPath(cleaned)) {
+        danmakuPaths.add(cleaned);
+      } else {
+        final ext = p.extension(cleaned).toLowerCase();
+        if (LocalFileMediaSourceProvider.subtitleExtensions.contains(ext)) {
+          subtitlePaths.add(cleaned);
+        }
+      }
+    }
+
+    if (firstVideo != null) {
+      final provider = mediaProvider;
+      final item = provider is LocalFileMediaSourceProvider
+          ? await provider.createMediaItemFromPath(firstVideo)
+          : MediaItem(
+              id: firstVideo,
+              providerId: mediaProvider.providerId,
+              kind: MediaSourceKind.localFile,
+              displayTitle: p.basename(firstVideo),
+              locator: firstVideo,
+            );
+      await openMediaItem(item);
+    }
+
+    if (danmakuPaths.isNotEmpty) {
+      await _pendingDanmakuLoad;
+      final pipeline = danmakuPipeline;
+      if (pipeline is VelaDanmakuPipeline) {
+        for (final dmPath in danmakuPaths) {
+          await pipeline.attachLocalDanmakuFile(dmPath);
+        }
+        pushToast(
+          '已挂载本地弹幕（${danmakuPaths.length} 个文件）',
+          subtitle: p.basename(danmakuPaths.first),
+          kind: VelaToastKind.success,
+        );
+      }
+    }
+
+    if (subtitlePaths.isNotEmpty && _playbackState.hasMedia) {
+      for (final sub in subtitlePaths) {
+        await playerBackend.sendEngineCommand(<String>['sub-add', sub, 'select']);
+      }
+      pushToast(
+        '已加载外挂字幕',
+        subtitle: p.basename(subtitlePaths.first),
+        kind: VelaToastKind.success,
+      );
+    }
+  }
+
+  /// Opens a [RecentWatchEntry] from the empty-home card list.
+  Future<void> openRecentEntry(RecentWatchEntry entry) async {
+    if (!File(entry.locator).existsSync()) {
+      pushToast(
+        '文件不存在或已移动',
+        subtitle: entry.locator,
+        kind: VelaToastKind.error,
+      );
+      return;
+    }
+    final provider = mediaProvider;
+    final item = provider is LocalFileMediaSourceProvider
+        ? await provider.createMediaItemFromPath(entry.locator)
+        : MediaItem(
+            id: entry.episodeKey,
+            providerId: mediaProvider.providerId,
+            kind: MediaSourceKind.localFile,
+            displayTitle: entry.displayTitle,
+            locator: entry.locator,
+          );
+    await openMediaItem(item, preferredSlot: entry.lastSlot);
+  }
+
+  Future<void> removeRecentEntry(String locator) async {
+    await historyStore.remove(locator);
+    notifyListeners();
+  }
+
+  /// Opens a [MediaItem]:
+  /// 1) Reveals Plan B host surface & clears `#0D0D0D` mask BEFORE calling `open`.
+  /// 2) Calls `playerBackend.open(request)`.
+  /// 3) Reasserts AnimeJaNai slot / RifeSyncPolicy.
+  /// 4) Loads local + `danmu_api` sidecar danmaku asynchronously.
+  Future<void> openMediaItem(MediaItem item, {int? preferredSlot}) async {
+    if (_disposed || _busy) return;
+    _busy = true;
+    _currentItem = item;
+    _statusMessage = '正在打开 ${item.displayTitle}…';
+    notifyListeners();
+
+    try {
+      // ADR-001 empty-state guard: surface host MUST become visible before open.
+      _mediaVisible = true;
+      notifyListeners();
+      if (_lastStageRect != null && _lastStageDpr != null) {
+        await syncStageBounds(_lastStageRect!, _lastStageDpr!);
+      }
+
+      final request = await mediaProvider.resolvePlayable(item);
+      await playerBackend.open(request);
+
+      if (preferredSlot != null && preferredSlot != _activeSlot) {
+        await qualityEngine.switchSlot(preferredSlot);
+      } else {
+        final engine = qualityEngine;
+        if (engine is AnimeJaNaiQualityEngine) {
+          await engine.reassertAfterMediaOpen();
+        }
+      }
+
+      _currentIdentity = await identityResolver.resolveFromItem(item);
+      pushToast(
+        '正在播放',
+        subtitle: item.displayTitle,
+        kind: VelaToastKind.info,
+      );
+      await _persistCurrentWatchProgress(force: true);
+
+      // Load danmaku in background without delaying first video frame.
+      _pendingDanmakuLoad = _loadDanmakuForCurrent(item);
+      unawaited(_pendingDanmakuLoad);
+      unawaited(_refreshRecommendation());
+    } catch (error) {
+      pushToast(
+        '打开媒体失败',
+        subtitle: '$error',
+        kind: VelaToastKind.error,
+      );
+    } finally {
+      _busy = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> _loadDanmakuForCurrent(MediaItem item) async {
+    final identity = _currentIdentity;
+    final episodeKey = identity?.episodeKey ?? item.id;
+    String? sidecarPath;
+    int fileSize = 0;
+
+    final provider = mediaProvider;
+    if (provider is LocalFileMediaSourceProvider) {
+      sidecarPath = await provider.findSiblingDanmakuSidecar(item.locator);
+    }
+    try {
+      final f = File(item.locator);
+      if (f.existsSync()) {
+        fileSize = f.lengthSync();
+      }
+    } catch (_) {}
+
+    final pipeline = danmakuPipeline;
+    if (pipeline is VelaDanmakuPipeline) {
+      final res = await pipeline.loadForEpisode(
+        episodeKey: episodeKey,
+        localSidecarPath: sidecarPath,
+        mediaTitle: identity?.series.title ?? item.displayTitle,
+        episodeNumber: identity?.episodeIndex,
+        fileNameForMatch: p.basenameWithoutExtension(item.locator),
+        fileHash16Mb: identity?.partialFileHash16Mb,
+        fileSizeBytes: fileSize,
+        mediaDuration: _playbackState.duration,
+      );
+      if (_disposed || _currentItem?.locator != item.locator) return;
+      _danmakuSources = res.sources;
+      _densityBuckets = res.densityBuckets;
+
+      final matchedSources = res.sources
+          .where((s) => s.sourceId != 'user_local' && s.commentCount > 0)
+          .toList(growable: false);
+      if (matchedSources.isNotEmpty) {
+        pushToast(
+          '弹幕加载成功 · 共 ${res.totalMergedCount} 条',
+          subtitle: matchedSources.first.label,
+          kind: VelaToastKind.success,
+        );
+      } else if (pipeline.hasSidecarClient) {
+        pushToast(
+          '未自动匹配到弹幕',
+          subtitle: '请通过本地 danmu_api 手动搜索绑定',
+          kind: VelaToastKind.warning,
+        );
+        openManualDanmakuSearch(automatic: true);
+      }
+    } else {
+      final res = await danmakuPipeline.loadForEpisode(
+        episodeKey: episodeKey,
+        localSidecarPath: sidecarPath,
+        mediaTitle: identity?.series.title ?? item.displayTitle,
+        episodeNumber: identity?.episodeIndex,
+      );
+      if (_disposed || _currentItem?.locator != item.locator) return;
+      _danmakuSources = res.sources;
+      _densityBuckets = res.densityBuckets;
+    }
+    if (!_disposed) notifyListeners();
+  }
+
+  Future<void> _refreshRecommendation() async {
+    final w = _telemetry.outputWidth > 0 ? _telemetry.outputWidth : 1920;
+    final h = _telemetry.outputHeight > 0 ? _telemetry.outputHeight : 1080;
+    _recommendation = await qualityEngine.recommendSlotForDevice(
+      sourceWidth: w,
+      sourceHeight: h,
+      sourceFps: 23.976,
+    );
+    if (!_disposed) notifyListeners();
+  }
+
+  /// Returns to the opaque empty home state and hides Plan B `VideoHostWindow`.
+  Future<void> closeCurrentMedia() async {
+    if (_disposed) return;
+    await _persistCurrentWatchProgress(force: true);
+    await playerBackend.stop();
+    await danmakuPipeline.clear();
+    _mediaVisible = false;
+    _currentItem = null;
+    _currentIdentity = null;
+    _danmakuSources = const <DanmakuSourceInfo>[];
+    _densityBuckets = const <DanmakuDensityBucket>[];
+    _statusMessage = '已回到主页';
+    notifyListeners();
+    if (_lastStageRect != null && _lastStageDpr != null) {
+      await syncStageBounds(_lastStageRect!, _lastStageDpr!);
+    }
+  }
+
+  Future<void> switchQualitySlot(int slotIndex) async {
+    if (_disposed || _busy) return;
+    _busy = true;
+    _statusMessage = '正在切换画质槽位 $slotIndex…';
+    notifyListeners();
+    try {
+      final result = await qualityEngine.switchSlot(slotIndex);
+      _lastSwitchMs = result.elapsedMs;
+      if (result.succeeded) {
+        _activeSlot = result.targetSlot;
+        final spec = activeSlotSpec;
+        pushToast(
+          '已切换到 S$slotIndex · ${spec.name}',
+          subtitle: '${result.elapsedMs} ms${spec.usesRife ? " · RIFE 2x (video-sync=audio)" : ""}${result.rebuiltFilterChain ? " · 已自愈重建" : ""}',
+          kind: VelaToastKind.success,
+        );
+        await _persistCurrentWatchProgress(force: true);
+      } else {
+        pushToast(
+          '画质槽位切换失败',
+          subtitle: result.errorMessage ?? '未知错误',
+          kind: VelaToastKind.error,
+        );
+      }
+      final backend = playerBackend;
+      if (backend is LibmpvPlanBPlayerBackend) {
+        await backend.pollTelemetry();
+      }
+    } finally {
+      _busy = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> togglePlayPause() => playerBackend.togglePlayPause();
+
+  Future<void> seekTo(Duration pos, {bool exact = false}) =>
+      playerBackend.seek(pos, exact: exact);
+
+  Future<void> seekBy(Duration delta) =>
+      playerBackend.seek(_playbackState.position + delta);
+
+  Future<void> setRate(double rate) => playerBackend.setRate(rate);
+
+  Future<void> setVolume(double volume) => playerBackend.setVolume(volume);
+
+  Future<void> toggleMute() =>
+      playerBackend.setMuted(!_playbackState.isMuted);
+
+  Future<void> selectTrack(TrackType type, String id) =>
+      playerBackend.selectTrack(type, id);
+
+  Future<void> toggleFullscreen() =>
+      playerBackend.surfaceHost.toggleFullscreen();
+
+  Future<void> beginWindowDrag() =>
+      playerBackend.surfaceHost.beginWindowDrag();
+
+  Future<void> minimizeWindow() =>
+      playerBackend.surfaceHost.minimizeWindow();
+
+  Future<void> toggleMaximizeWindow() =>
+      playerBackend.surfaceHost.toggleMaximizeWindow();
+
+  Future<void> closeWindow() async {
+    await _persistCurrentWatchProgress(force: true);
+    await playerBackend.surfaceHost.closeWindow();
+  }
+
+  void toggleDanmakuVisible() {
+    _danmakuVisible = !_danmakuVisible;
+    notifyListeners();
+  }
+
+  void setDanmakuOpacity(double opacity) {
+    _danmakuOpacity = opacity.clamp(0.15, 1.0);
+    notifyListeners();
+  }
+
+  void setDanmakuDisplayArea(double area) {
+    _danmakuDisplayArea = area.clamp(0.25, 1.0);
+    notifyListeners();
+  }
+
+  void toggleDiagnosticsDrawer() {
+    _diagnosticsOpen = !_diagnosticsOpen;
+    notifyListeners();
+  }
+
+  Future<void> sendDanmaku({
+    required String text,
+    DanmakuMode mode = DanmakuMode.scrollRtl,
+    int colorArgb = 0xFFFFFFFF,
+  }) async {
+    final trimmed = text.trim();
+    if (trimmed.isEmpty) return;
+    final episodeKey =
+        _currentIdentity?.episodeKey ?? _currentItem?.id ?? 'default-session';
+    final res = await danmakuPipeline.sendComment(
+      DanmakuSendRequest(
+        episodeKey: episodeKey,
+        timestamp: interpolatedPosition,
+        text: trimmed,
+        mode: mode,
+        colorArgb: colorArgb,
+      ),
+    );
+    pushToast(
+      res.persistedLocally ? '弹幕已发送（本地已保存）' : '弹幕已发送',
+      subtitle: trimmed,
+      kind: VelaToastKind.success,
+    );
+  }
+
+  Future<void> adjustSourceOffset(String sourceId, Duration delta) async {
+    final source = _danmakuSources.where((s) => s.sourceId == sourceId).firstOrNull;
+    if (source == null) return;
+    await danmakuPipeline.setSourceOffset(sourceId, source.offset + delta);
+  }
+
+  Future<void> toggleSourceEnabled(String sourceId, bool enabled) =>
+      danmakuPipeline.setSourceEnabled(sourceId, enabled);
+
+  void _maybePersistProgress() {
+    if (!_mediaVisible || _currentItem == null) return;
+    final now = DateTime.now();
+    if (now.difference(_lastHistoryPersistAt) < const Duration(seconds: 5)) {
+      return;
+    }
+    unawaited(_persistCurrentWatchProgress(force: false));
+  }
+
+  Future<void> _persistCurrentWatchProgress({required bool force}) async {
+    final item = _currentItem;
+    if (item == null) return;
+    final now = DateTime.now();
+    if (!force &&
+        now.difference(_lastHistoryPersistAt) < const Duration(seconds: 5)) {
+      return;
+    }
+    _lastHistoryPersistAt = now;
+    await historyStore.upsert(
+      RecentWatchEntry(
+        locator: item.locator,
+        displayTitle: item.displayTitle,
+        episodeKey: _currentIdentity?.episodeKey ?? item.id,
+        lastPosition: _playbackState.position,
+        duration: _playbackState.duration,
+        lastOpenedAt: now,
+        lastSlot: _activeSlot,
+        partialHash16Mb: _currentIdentity?.partialFileHash16Mb,
+      ),
+    );
+  }
+
+  String formatDiagnosticsReport(double uiFps) {
+    final buf = StringBuffer()
+      ..writeln('=== Vela Stage 1 M2 · Plan B Vulkan wid + Flutter ===')
+      ..writeln('time: ${DateTime.now().toIso8601String()}')
+      ..writeln('uptime: ${_uptime.elapsed.inSeconds}s')
+      ..writeln('wid: ${_nativeWid ?? 'null'}')
+      ..writeln('uiTickerFps: ${uiFps.toStringAsFixed(1)}')
+      ..writeln('activeSlot: $_activeSlot (${activeSlotSpec.name})')
+      ..writeln('lastSwitchMs: ${_lastSwitchMs ?? 'n/a'}')
+      ..writeln('filterAttached: ${qualityEngine.isFilterAttached}')
+      ..writeln('filterFailed: ${qualityEngine.isFilterFailed}')
+      ..writeln('libmpv: ${runtimeConfig.resolveLibmpvPath() ?? 'NOT FOUND'}')
+      ..writeln(
+        'animejanai.conf: ${runtimeConfig.animejanaiConfPath} '
+        '(exists=${runtimeConfig.confExists})',
+      )
+      ..writeln('--- telemetry ---')
+      ..writeln('vo = ${_telemetry.vo}')
+      ..writeln('current-vo = ${_telemetry.currentVo}')
+      ..writeln('gpu-api = ${_telemetry.gpuApi}')
+      ..writeln('hwdec = ${_telemetry.hwdec}')
+      ..writeln('hwdec-current = ${_telemetry.hwdecCurrent}')
+      ..writeln('video-sync = ${_telemetry.videoSync}')
+      ..writeln('interpolation = ${_telemetry.interpolation}')
+      ..writeln(
+        'estimated-vf-fps = ${_telemetry.estimatedVfFps?.toStringAsFixed(3) ?? 'n/a'}',
+      )
+      ..writeln('frame-drop-count = ${_telemetry.frameDropCount}')
+      ..writeln('decoder-frame-drop-count = ${_telemetry.decoderFrameDropCount}')
+      ..writeln(
+        'output = ${_telemetry.outputWidth}x${_telemetry.outputHeight}',
+      )
+      ..writeln(
+        'subtitleGuard = ${playerBackend is LibmpvPlanBPlayerBackend ? (playerBackend as LibmpvPlanBPlayerBackend).appliedSubtitleGuardOptions : "n/a"}',
+      )
+      ..writeln('vf = ${_telemetry.vf}')
+      ..writeln('--- logs (${_logs.length}) ---');
+    for (final entry in _logs) {
+      buf.writeln('[${entry.level.name}] ${entry.prefix}: ${entry.message}');
+    }
+    return buf.toString();
+  }
+
+  @override
+  void dispose() {
+    if (_disposed) return;
+    _disposed = true;
+    unawaited(_persistCurrentWatchProgress(force: true));
+    for (final sub in _subs) {
+      unawaited(sub.cancel());
+    }
+    _subs.clear();
+    unawaited(qualityEngine.dispose());
+    unawaited(danmakuPipeline.dispose());
+    unawaited(playerBackend.dispose());
+    super.dispose();
+  }
+}
+
+/// Convenience helper for building production Windows controller dependencies.
+VelaPlayerController createDesktopVelaController(VelaRuntimeConfig config) {
+  final surfaceHost = Win32PlanBSurfaceHost();
+  final backend = LibmpvPlanBPlayerBackend(surfaceHost: surfaceHost);
+  final quality = AnimeJaNaiQualityEngine(backend: backend);
+  final history = LocalWatchHistoryStore();
+  final media = LocalFileMediaSourceProvider(
+    historyStore: history,
+    defaultDirectory: config.defaultMediaDir,
+  );
+  final danmaku = VelaDanmakuPipeline(
+    sidecarClient: DanmuApiSidecarClient(
+      baseEndpoint: config.danmuApiEndpoint,
+      launcherPath: config.danmuApiLauncherPath,
+    ),
+  );
+  return VelaPlayerController(
+    runtimeConfig: config,
+    playerBackend: backend,
+    qualityEngine: quality,
+    danmakuPipeline: danmaku,
+    mediaProvider: media,
+    identityResolver: media,
+    historyStore: history,
+    droppedFilesStream: surfaceHost.droppedFilesStream,
+  );
+}

@@ -1,0 +1,209 @@
+import 'dart:async';
+import 'dart:ui';
+
+// ignore: deprecated_member_use
+import 'package:flutter/material.dart';
+
+/// Semantic status tone driving the left vertical accent bar of [VelaLeftSlideToast].
+enum VelaToastKind {
+  success,
+  info,
+  warning,
+  error,
+}
+
+/// Immutable toast notification payload emitted by [VelaPlayerController].
+@immutable
+class VelaToastMessage {
+  const VelaToastMessage({
+    required this.id,
+    required this.title,
+    this.subtitle,
+    this.kind = VelaToastKind.info,
+    this.duration = const Duration(milliseconds: 2800),
+  });
+
+  final int id;
+  final String title;
+  final String? subtitle;
+  final VelaToastKind kind;
+  final Duration duration;
+}
+
+/// Stage 0 (`uosc_danmaku/modules/render.lua`) style left-sliding translucent
+/// toast card placed cleanly below the 36dp custom title bar.
+class VelaLeftSlideToast extends StatefulWidget {
+  const VelaLeftSlideToast({
+    super.key,
+    required this.toast,
+  });
+
+  final VelaToastMessage? toast;
+
+  @override
+  State<VelaLeftSlideToast> createState() => _VelaLeftSlideToastState();
+}
+
+class _VelaLeftSlideToastState extends State<VelaLeftSlideToast>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _anim = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 240),
+    reverseDuration: const Duration(milliseconds: 200),
+  );
+
+  VelaToastMessage? _displayed;
+  Timer? _hideTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.toast != null) {
+      _showToast(widget.toast!);
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant VelaLeftSlideToast oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final next = widget.toast;
+    if (next != null && next.id != oldWidget.toast?.id) {
+      _showToast(next);
+    }
+  }
+
+  void _showToast(VelaToastMessage message) {
+    _hideTimer?.cancel();
+    setState(() => _displayed = message);
+    _anim.forward(from: 0.0);
+    _hideTimer = Timer(message.duration, () {
+      if (!mounted) return;
+      unawaited(_anim.reverse());
+    });
+  }
+
+  @override
+  void dispose() {
+    _hideTimer?.cancel();
+    _anim.dispose();
+    super.dispose();
+  }
+
+  static Color _accentColor(VelaToastKind kind) {
+    return switch (kind) {
+      VelaToastKind.success => const Color(0xFFA5E075),
+      VelaToastKind.info => const Color(0xFFFB7299),
+      VelaToastKind.warning => const Color(0xFFFFCA58),
+      VelaToastKind.error => const Color(0xFFFF616E),
+    };
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final msg = _displayed;
+    if (msg == null) return const SizedBox.shrink();
+
+    final slide = Tween<Offset>(
+      begin: const Offset(-1.12, 0.0),
+      end: Offset.zero,
+    ).animate(
+      CurvedAnimation(
+        parent: _anim,
+        curve: Curves.easeOutCubic,
+        reverseCurve: Curves.easeInCubic,
+      ),
+    );
+    final fade = CurvedAnimation(
+      parent: _anim,
+      curve: const Interval(0.0, 0.72, curve: Curves.easeOut),
+      reverseCurve: Curves.easeIn,
+    );
+
+    final accent = _accentColor(msg.kind);
+
+    return IgnorePointer(
+      child: AnimatedBuilder(
+        animation: _anim,
+        builder: (context, child) {
+          if (_anim.isDismissed) return const SizedBox.shrink();
+          return SlideTransition(
+            position: slide,
+            child: FadeTransition(
+              opacity: fade,
+              child: child,
+            ),
+          );
+        },
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minWidth: 200, maxWidth: 480),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(12),
+            child: BackdropFilter(
+              filter: ImageFilter.blur(sigmaX: 14, sigmaY: 14),
+              child: Container(
+                padding: const EdgeInsets.fromLTRB(12, 10, 16, 10),
+                decoration: BoxDecoration(
+                  color: const Color(0xAD18191C),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(
+                    color: const Color(0x453A3E48),
+                    width: 1.0,
+                  ),
+                ),
+                child: IntrinsicHeight(
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: <Widget>[
+                      Container(
+                        width: 4.5,
+                        decoration: BoxDecoration(
+                          color: accent,
+                          borderRadius: BorderRadius.circular(99),
+                        ),
+                      ),
+                      const SizedBox(width: 11),
+                      Flexible(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: <Widget>[
+                            Text(
+                              msg.title,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w700,
+                                height: 1.25,
+                              ),
+                            ),
+                            if (msg.subtitle != null &&
+                                msg.subtitle!.trim().isNotEmpty) ...<Widget>[
+                              const SizedBox(height: 2),
+                              Text(
+                                msg.subtitle!,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  color: Color(0xFFDCE0E8),
+                                  fontSize: 11.5,
+                                  height: 1.25,
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
