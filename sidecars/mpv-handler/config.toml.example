@@ -1,0 +1,8 @@
+# Copy to <MPV_DIR>/mpv-handler/config.toml and replace <MPV_DIR> with your actual player path
+# using forward slashes (for example: "D:/Apps/mpv-AnimeJaNai/mpvnet.exe").
+
+mpv = "<MPV_DIR>/mpvnet.exe"
+ytdl = "<MPV_DIR>/yt-dlp.exe"
+
+# Optional proxy for overseas streaming sites (leave commented or remove for direct connection):
+# proxy = "http://127.0.0.1:7897"

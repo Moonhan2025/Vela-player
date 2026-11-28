@@ -1,0 +1,5 @@
+# Copy to script-opts/vela_danmu.conf to customize or disable local danmu_api autostart.
+
+# enabled=yes
+# endpoint=http://127.0.0.1:9321/87654321/api/v2/favorite/list
+# launcher=~~/../danmu_api/start_hidden.vbs

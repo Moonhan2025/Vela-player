@@ -1,0 +1,37 @@
+# Machine-local overrides & secrets
+*.local.conf
+vela.local.conf
+cookies.txt
+.env
+.env.local
+
+# Player runtime state, history & caches
+danmaku-history.json
+danmaku-search-history.json
+saved-props.json
+settings.xml
+user-danmaku/
+watch_later/
+cache/
+screenshots/
+logs/
+*.log
+.vela-backup/
+
+# Binaries, native runtimes & AI models (never commit large blobs)
+*.exe
+*.dll
+*.pdb
+*.so
+*.dylib
+*.onnx
+*.engine
+*.trt
+node_modules/
+packages/ui-bili-uosc/scripts/uosc/bin/
+
+# OS & editor junk
+.DS_Store
+Thumbs.db
+*.swp
+*.tmp

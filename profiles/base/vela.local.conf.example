@@ -1,0 +1,7 @@
+# Copy to portable_config/vela.local.conf for machine-specific mpv overrides (gitignored).
+#
+# Example: force a local proxy for yt-dlp (vela_bootstrap.lua preserves this and still attaches cookies.txt):
+# ytdl-raw-options-append=proxy=http://127.0.0.1:7897
+#
+# Example: custom screenshot folder:
+# screenshot-directory=D:/Screenshots/Vela

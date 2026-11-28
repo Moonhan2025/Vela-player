@@ -1,0 +1,5 @@
+# Copy to script-opts/vela_bootstrap.conf if you need custom yt-dlp options.
+# By default, Vela uses direct connection (no proxy) and auto-attaches ~~/cookies.txt if present.
+
+# cookies=~~/cookies.txt
+# proxy=http://127.0.0.1:7897
