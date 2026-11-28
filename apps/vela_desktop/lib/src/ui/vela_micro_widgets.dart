@@ -4,11 +4,11 @@ import 'dart:math' as math;
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
-/// Stage 0 (`uosc/lib/ass.lua`) style tooltip:
-/// - 400ms hover delay before reveal
-/// - 160ms cubic ease-out fade + 5px upward float
-/// - zero drop-shadow, crisp 0.9px border, dark translucent fill
-class VelaTooltip extends StatefulWidget {
+/// Hover tooltip styled like Stage 0's uosc (dark card, thin border), built on
+/// Material's [Tooltip] so the overlay is always a small intrinsic-size box.
+/// The previous custom OverlayPortal implementation could paint a huge dark
+/// veil over half the window on hover in some environments.
+class VelaTooltip extends StatelessWidget {
   const VelaTooltip({
     super.key,
     required this.message,
@@ -23,131 +23,23 @@ class VelaTooltip extends StatefulWidget {
   final Duration waitDuration;
 
   @override
-  State<VelaTooltip> createState() => _VelaTooltipState();
-}
-
-class _VelaTooltipState extends State<VelaTooltip>
-    with SingleTickerProviderStateMixin {
-  final LayerLink _link = LayerLink();
-  final OverlayPortalController _portal = OverlayPortalController();
-  late final AnimationController _anim = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 160),
-    reverseDuration: const Duration(milliseconds: 110),
-  );
-
-  Timer? _delayTimer;
-  bool _hovered = false;
-
-  @override
-  void dispose() {
-    _delayTimer?.cancel();
-    _anim.dispose();
-    super.dispose();
-  }
-
-  void _onEnter() {
-    if (_hovered || widget.message.trim().isEmpty) return;
-    _hovered = true;
-    _delayTimer?.cancel();
-    _delayTimer = Timer(widget.waitDuration, () {
-      if (!mounted || !_hovered) return;
-      if (Overlay.maybeOf(context) == null) return;
-      if (!_portal.isShowing) {
-        _portal.show();
-      }
-      _anim.forward(from: 0.0);
-    });
-  }
-
-  void _hideImmediately() {
-    _hovered = false;
-    _delayTimer?.cancel();
-    if (_portal.isShowing) {
-      unawaited(
-        _anim.reverse().whenComplete(() {
-          if (mounted && !_hovered && _portal.isShowing) {
-            _portal.hide();
-          }
-        }),
-      );
-    }
-  }
-
-  @override
   Widget build(BuildContext context) {
-    final targetAnchor =
-        widget.preferBelow ? Alignment.bottomCenter : Alignment.topCenter;
-    final followerAnchor =
-        widget.preferBelow ? Alignment.topCenter : Alignment.bottomCenter;
-    final baseOffset =
-        widget.preferBelow ? const Offset(0, 6) : const Offset(0, -6);
-
-    return Semantics(
-      tooltip: widget.message,
-      child: CompositedTransformTarget(
-        link: _link,
-        child: MouseRegion(
-          onEnter: (_) => _onEnter(),
-          onExit: (_) => _hideImmediately(),
-          child: Listener(
-            onPointerDown: (_) => _hideImmediately(),
-            child: OverlayPortal(
-              controller: _portal,
-              overlayChildBuilder: (context) {
-                return IgnorePointer(
-                  child: CompositedTransformFollower(
-                    link: _link,
-                    showWhenUnlinked: false,
-                    targetAnchor: targetAnchor,
-                    followerAnchor: followerAnchor,
-                    offset: baseOffset,
-                    child: AnimatedBuilder(
-                      animation: _anim,
-                      builder: (context, child) {
-                        final t = Curves.easeOutCubic.transform(_anim.value);
-                        final dy = (1.0 - t) * (widget.preferBelow ? -5.0 : 5.0);
-                        return Opacity(
-                          opacity: t.clamp(0.0, 1.0),
-                          child: Transform.translate(
-                            offset: Offset(0, dy),
-                            child: child,
-                          ),
-                        );
-                      },
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 9,
-                          vertical: 5,
-                        ),
-                        decoration: BoxDecoration(
-                          color: const Color(0xEC14161D),
-                          borderRadius: BorderRadius.circular(6),
-                          border: Border.all(
-                            color: const Color(0x36FFFFFF),
-                            width: 0.9,
-                          ),
-                        ),
-                        child: Text(
-                          widget.message,
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 11.5,
-                            fontWeight: FontWeight.w500,
-                            decoration: TextDecoration.none,
-                            height: 1.2,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                );
-              },
-              child: widget.child,
-            ),
-          ),
-        ),
+    return Tooltip(
+      message: message,
+      preferBelow: preferBelow,
+      waitDuration: waitDuration,
+      decoration: BoxDecoration(
+        color: const Color(0xEC14161D),
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(color: const Color(0x36FFFFFF), width: 0.9),
       ),
+      textStyle: const TextStyle(
+        color: Colors.white,
+        fontSize: 11.5,
+        fontWeight: FontWeight.w500,
+        height: 1.2,
+      ),
+      child: child,
     );
   }
 }
