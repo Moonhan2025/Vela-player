@@ -12,6 +12,10 @@
 #include "flutter/generated_plugin_registrant.h"
 
 namespace {
+constexpr UINT_PTR kVideoRepaintTimerId = 0xB17;
+}  // namespace
+
+namespace {
 
 constexpr const wchar_t kFlutterWindowProp[] = L"VELA_FLUTTER_WINDOW_PTR";
 
@@ -384,6 +388,18 @@ void FlutterWindow::SyncVideoHost() {
     // the window surface so the alpha=0 stage hole is recomposited.
     RedrawWindow(hwnd, nullptr, nullptr,
                  RDW_INVALIDATE | RDW_ALLCHILDREN);
+    // While video is visible, keep a slow full-recompose heartbeat: NVIDIA's
+    // multiplane-overlay path can leave a region of the video plane stale
+    // (a hard vertical seam with an older frame) until any repaint happens.
+    const bool want_timer = stage_visible_ && stage_width_ > 0 &&
+                            stage_height_ > 0;
+    if (want_timer && !repaint_timer_active_) {
+      SetTimer(hwnd, kVideoRepaintTimerId, 1000, nullptr);
+      repaint_timer_active_ = true;
+    } else if (!want_timer && repaint_timer_active_) {
+      KillTimer(hwnd, kVideoRepaintTimerId);
+      repaint_timer_active_ = false;
+    }
   }
 }
 
@@ -513,6 +529,12 @@ bool FlutterWindow::ToggleFullscreen() {
 }
 
 void FlutterWindow::OnDestroy() {
+  if (repaint_timer_active_) {
+    if (HWND hwnd = GetHandle()) {
+      KillTimer(hwnd, kVideoRepaintTimerId);
+    }
+    repaint_timer_active_ = false;
+  }
   surface_channel_.reset();
   video_host_.Destroy();
   UnsubclassChildContent();
@@ -537,6 +559,16 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   }
 
   switch (message) {
+    case WM_TIMER:
+      if (wparam == kVideoRepaintTimerId) {
+        if (hwnd != nullptr && stage_visible_) {
+          RedrawWindow(hwnd, nullptr, nullptr,
+                       RDW_INVALIDATE | RDW_ALLCHILDREN);
+          DwmFlush();
+        }
+        return 0;
+      }
+      break;
     case WM_DROPFILES:
       HandleDropFiles(reinterpret_cast<HDROP>(wparam));
       return 0;
