@@ -163,9 +163,9 @@ class _DanmakuPainter extends CustomPainter {
   // independent of the chosen baseline font size.
   static const double _outlineRatioBase = 66.0;
 
-  // Lane pitch in multiples of the font size; 1.8 leaves a wide, clearly
+  // Lane pitch in multiples of the font size; 2.0 leaves a wide, clearly
   // readable gap between lines even in burst scenes.
-  static const double _lanePitch = 1.8;
+  static const double _lanePitch = 2.0;
 
   // Pre-composited sprites: outline + fill are rasterized opaquely once, then
   // drawn with group opacity. This matches libass `\alpha` semantics and keeps
@@ -240,7 +240,7 @@ class _DanmakuPainter extends CustomPainter {
         '${fontScale.toStringAsFixed(2)}|${scrollSpeed.toStringAsFixed(2)}|$scaleWithScreen|$avoidSubtitles';
     final referenceFont = scaleWithScreen
         ? _referenceFontSize * size.height / _referenceCanvasHeight
-        : 28.0;
+        : 24.0;
     final baseFontSize = math.max(10.0, referenceFont * fontScale);
     final scale = baseFontSize / _referenceFontSize;
     final scrollDuration = Duration(

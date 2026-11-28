@@ -250,7 +250,7 @@ class DanmakuLayoutEngine {
       final c = item.comment;
       final width = math.max(1.0, measureWidth(item.displayText, item.fontSize));
       // Lanes reserve the pitch plus extra room for merged (larger) fonts.
-      final itemHeight = math.max(laneHeight, item.fontSize * 1.45);
+      final itemHeight = math.max(laneHeight, item.fontSize * 1.5);
 
       if (c.mode == DanmakuMode.topFixed) {
         topFixedEntries.removeWhere((e) => e.endTime <= item.startTime);

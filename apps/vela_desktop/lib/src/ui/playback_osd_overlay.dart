@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'dart:ui';
 
 import 'package:file_selector/file_selector.dart';
@@ -45,6 +46,12 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
   _OsdPopover _openPopover = _OsdPopover.none;
   int _selectedColorArgb = 0xFFFFFFFF;
   bool _hoveredOsd = false;
+  final Map<_OsdPopover, GlobalKey> _anchorKeys = <_OsdPopover, GlobalKey>{
+    _OsdPopover.danmaku: GlobalKey(),
+    _OsdPopover.quality: GlobalKey(),
+    _OsdPopover.tracksAndSpeed: GlobalKey(),
+  };
+  double _popoverDx = 0;
 
   static const List<int> _danmakuPalette = <int>[
     0xFFFFFFFF,
@@ -88,10 +95,34 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
 
   void _togglePopover(_OsdPopover target) {
     widget.onUserInteraction();
-    setState(() {
-      _openPopover = _openPopover == target ? _OsdPopover.none : target;
-    });
+    final next = _openPopover == target ? _OsdPopover.none : target;
+    setState(() => _openPopover = next);
+    if (next != _OsdPopover.none) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _recomputePopoverAnchor(next);
+      });
+    }
     _syncAutoHideLock();
+  }
+
+  /// Centers the card above the button that opened it (Bilibili style) and
+  /// clamps it so the 340px card never leaves the window edges.
+  void _recomputePopoverAnchor(_OsdPopover target) {
+    final anchorBox =
+        _anchorKeys[target]?.currentContext?.findRenderObject() as RenderBox?;
+    final overlayBox = context.findRenderObject() as RenderBox?;
+    if (anchorBox == null || overlayBox == null) return;
+    if (!anchorBox.hasSize || !overlayBox.hasSize) return;
+    final center = overlayBox.globalToLocal(
+      anchorBox.localToGlobal(anchorBox.size.center(Offset.zero)),
+    );
+    final half = overlayBox.size.width / 2;
+    const halfCard = 170.0;
+    final maxDx = math.max(0.0, half - halfCard - 8);
+    final dx = (center.dx - half).clamp(-maxDx, maxDx);
+    if ((dx - _popoverDx).abs() > 0.5) {
+      setState(() => _popoverDx = dx);
+    }
   }
 
   void _submitDanmaku() {
@@ -150,19 +181,22 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
                       )
                     : Align(
                         key: ValueKey<String>('popover-${_openPopover.name}'),
-                        alignment: Alignment.bottomRight,
+                        alignment: Alignment.bottomCenter,
                         child: Padding(
-                          padding: const EdgeInsets.only(right: 16, bottom: 8),
-                          child: MouseRegion(
-                            onEnter: (_) {
-                              _hoveredOsd = true;
-                              _syncAutoHideLock();
-                            },
-                            onExit: (_) {
-                              _hoveredOsd = false;
-                              _syncAutoHideLock();
-                            },
-                            child: _buildPopoverCard(ctrl),
+                          padding: const EdgeInsets.only(bottom: 8),
+                          child: Transform.translate(
+                            offset: Offset(_popoverDx, 0),
+                            child: MouseRegion(
+                              onEnter: (_) {
+                                _hoveredOsd = true;
+                                _syncAutoHideLock();
+                              },
+                              onExit: (_) {
+                                _hoveredOsd = false;
+                                _syncAutoHideLock();
+                              },
+                              child: _buildPopoverCard(ctrl),
+                            ),
                           ),
                         ),
                       ),
@@ -242,12 +276,15 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
                               ctrl.toggleDanmakuVisible();
                             },
                           ),
-                          _OsdIconButton(
-                            tooltip: '弹幕设置',
-                            icon: Icons.tune_rounded,
-                            active: _openPopover == _OsdPopover.danmaku,
-                            onTap: () =>
-                                _togglePopover(_OsdPopover.danmaku),
+                          KeyedSubtree(
+                            key: _anchorKeys[_OsdPopover.danmaku],
+                            child: _OsdIconButton(
+                              tooltip: '弹幕设置',
+                              icon: Icons.tune_rounded,
+                              active: _openPopover == _OsdPopover.danmaku,
+                              onTap: () =>
+                                  _togglePopover(_OsdPopover.danmaku),
+                            ),
                           ),
                           const SizedBox(width: 10),
                           Expanded(
@@ -273,65 +310,35 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
                             ),
                           ),
                           const SizedBox(width: 10),
-                          _OsdPillButton(
-                            label: _slotChipText(ctrl.activeSlotSpec),
-                            active: _openPopover == _OsdPopover.quality ||
-                                ctrl.activeSlot > 0,
-                            accent: const Color(0xFFFB7299),
-                            tooltip: '画质增强与 RIFE 补帧设置',
-                            leadingIcon: Icons.settings_rounded,
-                            rotateIconOnHoverDegrees: -45.0,
-                            onTap: () => _togglePopover(_OsdPopover.quality),
+                          KeyedSubtree(
+                            key: _anchorKeys[_OsdPopover.quality],
+                            child: _OsdPillButton(
+                              label: _slotChipText(ctrl.activeSlotSpec),
+                              active: _openPopover == _OsdPopover.quality ||
+                                  ctrl.activeSlot > 0,
+                              accent: const Color(0xFFFB7299),
+                              tooltip: '画质增强与 RIFE 补帧设置',
+                              leadingIcon: Icons.settings_rounded,
+                              rotateIconOnHoverDegrees: -45.0,
+                              onTap: () => _togglePopover(_OsdPopover.quality),
+                            ),
                           ),
                           const SizedBox(width: 4),
-                          _OsdPillButton(
-                            label:
-                                '${state.rate.toStringAsFixed(state.rate == state.rate.roundToDouble() ? 1 : 2)}x',
-                            active: _openPopover == _OsdPopover.tracksAndSpeed,
-                            accent: const Color(0xFF00AEEC),
-                            onTap: () =>
-                                _togglePopover(_OsdPopover.tracksAndSpeed),
+                          KeyedSubtree(
+                            key: _anchorKeys[_OsdPopover.tracksAndSpeed],
+                            child: _OsdPillButton(
+                              label:
+                                  '${state.rate.toStringAsFixed(state.rate == state.rate.roundToDouble() ? 1 : 2)}x',
+                              active: _openPopover == _OsdPopover.tracksAndSpeed,
+                              accent: const Color(0xFF00AEEC),
+                              onTap: () =>
+                                  _togglePopover(_OsdPopover.tracksAndSpeed),
+                            ),
                           ),
                           const SizedBox(width: 6),
-                          _OsdIconButton(
-                            tooltip: state.isMuted ? '取消静音' : '静音',
-                            icon: state.isMuted || state.volume <= 0.1
-                                ? Icons.volume_off_rounded
-                                : (state.volume < 50
-                                    ? Icons.volume_down_rounded
-                                    : Icons.volume_up_rounded),
-                            onTap: () {
-                              widget.onUserInteraction();
-                              unawaited(ctrl.toggleMute());
-                            },
-                          ),
-                          SizedBox(
-                            width: 76,
-                            child: SliderTheme(
-                              data: SliderTheme.of(context).copyWith(
-                                trackHeight: 2.5,
-                                thumbShape: const RoundSliderThumbShape(
-                                  enabledThumbRadius: 5,
-                                ),
-                                overlayShape:
-                                    SliderComponentShape.noOverlay,
-                              ),
-                              child: Slider(
-                                value: state.isMuted
-                                    ? 0.0
-                                    : state.volume.clamp(0.0, 100.0),
-                                max: 100.0,
-                                activeColor: const Color(0xFF00AEEC),
-                                inactiveColor: Colors.white24,
-                                onChanged: (v) {
-                                  widget.onUserInteraction();
-                                  if (state.isMuted && v > 0) {
-                                    unawaited(ctrl.toggleMute());
-                                  }
-                                  unawaited(ctrl.setVolume(v));
-                                },
-                              ),
-                            ),
+                          _VolumeControl(
+                            controller: ctrl,
+                            onInteraction: widget.onUserInteraction,
                           ),
                           const SizedBox(width: 4),
                           _OsdIconButton(
@@ -1481,6 +1488,123 @@ class _DanmakuSettingsPopoverState extends State<_DanmakuSettingsPopover> {
                   ],
                 ),
               ),
+        ],
+      ),
+    );
+  }
+}
+
+class _VolumeControl extends StatefulWidget {
+  const _VolumeControl({
+    required this.controller,
+    required this.onInteraction,
+  });
+
+  final VelaPlayerController controller;
+  final VoidCallback onInteraction;
+
+  @override
+  State<_VolumeControl> createState() => _VolumeControlState();
+}
+
+/// Bilibili-style volume control: tapping the speaker pops a vertical slider
+/// card above the icon with the numeric level on top.
+class _VolumeControlState extends State<_VolumeControl> {
+  bool _open = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final state = widget.controller.playbackState;
+    return SizedBox(
+      width: 40,
+      height: 40,
+      child: Stack(
+        clipBehavior: Clip.none,
+        alignment: Alignment.center,
+        children: <Widget>[
+          _OsdIconButton(
+            tooltip: state.isMuted ? '取消静音' : '音量',
+            icon: state.isMuted || state.volume <= 0.1
+                ? Icons.volume_off_rounded
+                : (state.volume < 50
+                    ? Icons.volume_down_rounded
+                    : Icons.volume_up_rounded),
+            onTap: () {
+              widget.onInteraction();
+              setState(() => _open = !_open);
+            },
+          ),
+          if (_open)
+            Positioned(
+              bottom: 44,
+              child: MouseRegion(
+                onEnter: (_) => widget.onInteraction(),
+                child: Container(
+                  width: 40,
+                  padding: const EdgeInsets.symmetric(vertical: 10),
+                  decoration: BoxDecoration(
+                    color: const Color(0xE6111319),
+                    borderRadius: BorderRadius.circular(20),
+                    border: Border.all(color: const Color(0x2EFFFFFF)),
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      Text(
+                        '${state.isMuted ? 0 : state.volume.round()}',
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          fontFeatures: <FontFeature>[
+                            FontFeature.tabularFigures(),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      SizedBox(
+                        width: 40,
+                        height: 116,
+                        child: RotatedBox(
+                          quarterTurns: 3,
+                          child: SizedBox(
+                            width: 116,
+                            child: SliderTheme(
+                              data: SliderTheme.of(context).copyWith(
+                                trackHeight: 3,
+                                thumbShape: const RoundSliderThumbShape(
+                                  enabledThumbRadius: 6,
+                                ),
+                                overlayShape:
+                                    SliderComponentShape.noOverlay,
+                                activeTrackColor: const Color(0xFF00AEEC),
+                                inactiveTrackColor: const Color(0x33FFFFFF),
+                                thumbColor: const Color(0xFF00AEEC),
+                              ),
+                              child: Slider(
+                                value: state.isMuted
+                                    ? 0.0
+                                    : state.volume.clamp(0.0, 100.0),
+                                max: 100.0,
+                                onChanged: (v) {
+                                  widget.onInteraction();
+                                  if (state.isMuted && v > 0) {
+                                    unawaited(
+                                      widget.controller.toggleMute(),
+                                    );
+                                  }
+                                  unawaited(widget.controller.setVolume(v));
+                                },
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
         ],
       ),
     );
