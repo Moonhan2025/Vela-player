@@ -68,7 +68,7 @@ class VelaPlayerController extends ChangeNotifier {
   double _danmakuDisplayArea = 0.55;
   double _danmakuFontScale = 1.0;
   double _danmakuScrollSpeed = 1.0;
-  bool _danmakuScaleWithScreen = true;
+  bool _danmakuScaleWithScreen = false;
   bool _danmakuAvoidSubtitles = false;
   bool _diagnosticsOpen = false;
   String _statusMessage = '正在初始化 Plan B 引擎…';

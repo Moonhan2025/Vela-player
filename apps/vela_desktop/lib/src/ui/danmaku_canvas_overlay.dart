@@ -240,7 +240,7 @@ class _DanmakuPainter extends CustomPainter {
         '${fontScale.toStringAsFixed(2)}|${scrollSpeed.toStringAsFixed(2)}|$scaleWithScreen|$avoidSubtitles';
     final referenceFont = scaleWithScreen
         ? _referenceFontSize * size.height / _referenceCanvasHeight
-        : 26.0;
+        : 28.0;
     final baseFontSize = math.max(10.0, referenceFont * fontScale);
     final scale = baseFontSize / _referenceFontSize;
     final scrollDuration = Duration(

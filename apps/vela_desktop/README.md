@@ -46,12 +46,11 @@ injected `script-opts/uosc_danmaku.conf` (dandanplay-compatible proxy first, loc
   (e.g. Koori no Jouheki 20 → 「冰之城墙 第二季 · 第6话 文化祭」, 1807 comments
   after merge, identical to the mpv.net reference).
 
-The Flutter overlay draws on the same 1920x1080 reference canvas model as
-`uosc_danmaku`, but with a calmer 36px baseline (the script's 66px reads
-logo-sized on 4K fullscreen); outline 1 and logarithmic merge growth are kept,
-and the classic script uses the same 36px fontsize so both renderers stay
-consistent. Font size, lane pitch and stroke weight track the video window like
-the ASS renderer.
+The Flutter overlay uses a fixed logical font size by default (28px at 100%,
+so windowed and fullscreen stay visually consistent); enable the
+「弹幕随屏幕缩放」 switch to scale with the stage height like the ASS renderer.
+Outline 1 and logarithmic merge growth are kept, and the classic script uses a
+36px fontsize at 1080p for a comparable look.
 Outlines use four-direction offset glyphs instead of stroked text painters:
 stroke text re-rasterizes glyph paths every frame and dropped dense scenes to
 ~45 FPS, while offset glyphs keep the overlay at display refresh rate (160 Hz

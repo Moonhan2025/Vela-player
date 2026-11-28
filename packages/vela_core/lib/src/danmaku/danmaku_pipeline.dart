@@ -76,7 +76,7 @@ class DanmakuFilterConfig {
   const DanmakuFilterConfig({
     this.deduplicate = true,
     this.blockedKeywords = const <String>[],
-    this.maxVisibleLanes = 12,
+    this.maxVisibleLanes = 10,
     this.showTop = true,
     this.showBottom = true,
     this.showScroll = true,
