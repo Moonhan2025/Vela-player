@@ -53,6 +53,8 @@ class _VelaShellPageState extends State<VelaShellPage>
   bool _lastIsPlaying = false;
   int _handledSearchPromptVersion = 0;
   bool _searchDialogOpen = false;
+  bool _speedBoosting = false;
+  double _preBoostRate = 1.0;
   Rect? _lastScheduledRect;
   double? _lastScheduledDpr;
   bool? _lastScheduledVisible;
@@ -275,7 +277,7 @@ class _VelaShellPageState extends State<VelaShellPage>
       builder: (context, _) {
         _scheduleStageSync();
         final isFullscreen = ctrl.windowState.isFullscreen;
-        final showTitleBar = !isFullscreen || !ctrl.mediaVisible || _osdVisible;
+        final showTitleBar = !isFullscreen;
 
         return Focus(
           focusNode: _shellFocusNode,
@@ -285,11 +287,17 @@ class _VelaShellPageState extends State<VelaShellPage>
             backgroundColor: Colors.transparent,
             body: Column(
               children: <Widget>[
-                if (showTitleBar)
-                  CustomTitleBar(
-                    controller: ctrl,
-                    uiFpsListenable: _uiFps,
-                  ),
+                AnimatedSize(
+                  duration: const Duration(milliseconds: 180),
+                  curve: Curves.easeOutCubic,
+                  alignment: Alignment.topCenter,
+                  child: showTitleBar
+                      ? CustomTitleBar(
+                          controller: ctrl,
+                          uiFpsListenable: _uiFps,
+                        )
+                      : const SizedBox(width: double.infinity),
+                ),
                 Expanded(
                   child: Row(
                     children: <Widget>[
@@ -344,6 +352,26 @@ class _VelaShellPageState extends State<VelaShellPage>
                     unawaited(ctrl.toggleFullscreen());
                     _bumpOsdVisibility();
                   },
+                  onLongPressStart: (_) {
+                    if (_danmakuFocusNode.hasFocus) return;
+                    _shellFocusNode.requestFocus();
+                    _preBoostRate = ctrl.playbackState.rate;
+                    if (_preBoostRate < 1.99) {
+                      unawaited(ctrl.setRate(2.0));
+                    }
+                    setState(() => _speedBoosting = true);
+                    _bumpOsdVisibility();
+                  },
+                  onLongPressEnd: (_) {
+                    if (!_speedBoosting) return;
+                    unawaited(ctrl.setRate(_preBoostRate));
+                    setState(() => _speedBoosting = false);
+                  },
+                  onLongPressCancel: () {
+                    if (!_speedBoosting) return;
+                    unawaited(ctrl.setRate(_preBoostRate));
+                    setState(() => _speedBoosting = false);
+                  },
                   child: const SizedBox.expand(),
                 ),
               ),
@@ -355,6 +383,10 @@ class _VelaShellPageState extends State<VelaShellPage>
                   visible: ctrl.danmakuVisible && !ctrl.usesMpvDanmaku,
                   opacity: ctrl.danmakuOpacity,
                   displayAreaFraction: ctrl.danmakuDisplayArea,
+                  fontScale: ctrl.danmakuFontScale,
+                  scrollSpeed: ctrl.danmakuScrollSpeed,
+                  scaleWithScreen: ctrl.danmakuScaleWithScreen,
+                  avoidSubtitles: ctrl.danmakuAvoidSubtitles,
                   maxVisibleLanes: ctrl.danmakuPipeline is VelaDanmakuPipeline
                       ? (ctrl.danmakuPipeline as VelaDanmakuPipeline)
                           .filterConfig
@@ -385,6 +417,13 @@ class _VelaShellPageState extends State<VelaShellPage>
                 left: 18,
                 child: VelaLeftSlideToast(toast: ctrl.activeToast),
               ),
+              if (_speedBoosting)
+                const Positioned(
+                  top: 18,
+                  left: 0,
+                  right: 0,
+                  child: IgnorePointer(child: Center(child: _SpeedBoostBadge())),
+                ),
               Align(
                 alignment: Alignment.bottomCenter,
                 child: PlaybackOsdOverlay(
@@ -402,6 +441,52 @@ class _VelaShellPageState extends State<VelaShellPage>
           ),
         );
       },
+    );
+  }
+}
+
+class _SpeedBoostBadge extends StatelessWidget {
+  const _SpeedBoostBadge();
+
+  @override
+  Widget build(BuildContext context) {
+    return TweenAnimationBuilder<double>(
+      tween: Tween<double>(begin: 0.0, end: 1.0),
+      duration: const Duration(milliseconds: 160),
+      curve: Curves.easeOutCubic,
+      builder: (context, t, child) {
+        return Opacity(
+          opacity: t,
+          child: Transform.scale(scale: 0.9 + 0.1 * t, child: child),
+        );
+      },
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        decoration: BoxDecoration(
+          color: const Color(0xCC101218),
+          borderRadius: BorderRadius.circular(999),
+          border: Border.all(color: const Color(0x33FFFFFF)),
+        ),
+        child: const Row(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            Icon(
+              Icons.keyboard_double_arrow_right_rounded,
+              size: 16,
+              color: Color(0xFF00AEEC),
+            ),
+            SizedBox(width: 4),
+            Text(
+              '2x 快进中',
+              style: TextStyle(
+                color: Colors.white,
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

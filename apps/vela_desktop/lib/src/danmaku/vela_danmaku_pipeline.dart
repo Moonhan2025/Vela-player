@@ -465,6 +465,7 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
       final offset = bucket.info.offset;
       for (final c in bucket.rawComments) {
         if (!_isModeAllowed(c.mode)) continue;
+        if (!_filterConfig.showColored && c.colorArgb != 0xFFFFFFFF) continue;
         if (blocked.isNotEmpty) {
           final lower = c.text.toLowerCase();
           if (blocked.any(lower.contains)) continue;

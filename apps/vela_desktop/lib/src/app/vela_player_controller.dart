@@ -66,6 +66,10 @@ class VelaPlayerController extends ChangeNotifier {
   bool _danmakuVisible = true;
   double _danmakuOpacity = 0.38;
   double _danmakuDisplayArea = 0.55;
+  double _danmakuFontScale = 1.0;
+  double _danmakuScrollSpeed = 1.0;
+  bool _danmakuScaleWithScreen = true;
+  bool _danmakuAvoidSubtitles = false;
   bool _diagnosticsOpen = false;
   String _statusMessage = '正在初始化 Plan B 引擎…';
   VelaToastMessage? _activeToast;
@@ -105,6 +109,15 @@ class VelaPlayerController extends ChangeNotifier {
   }
   double get danmakuOpacity => _danmakuOpacity;
   double get danmakuDisplayArea => _danmakuDisplayArea;
+  double get danmakuFontScale => _danmakuFontScale;
+  double get danmakuScrollSpeed => _danmakuScrollSpeed;
+  bool get danmakuScaleWithScreen => _danmakuScaleWithScreen;
+  bool get danmakuAvoidSubtitles => _danmakuAvoidSubtitles;
+
+  DanmakuFilterConfig get danmakuFilterConfig =>
+      danmakuPipeline is VelaDanmakuPipeline
+          ? (danmakuPipeline as VelaDanmakuPipeline).filterConfig
+          : const DanmakuFilterConfig();
   bool get diagnosticsOpen => _diagnosticsOpen;
   String get statusMessage => _statusMessage;
   VelaToastMessage? get activeToast => _activeToast;
@@ -765,6 +778,35 @@ class VelaPlayerController extends ChangeNotifier {
     notifyListeners();
   }
 
+  void setDanmakuFontScale(double scale) {
+    _danmakuFontScale = scale.clamp(0.6, 2.0);
+    notifyListeners();
+  }
+
+  void setDanmakuScrollSpeed(double speed) {
+    _danmakuScrollSpeed = speed.clamp(0.5, 2.0);
+    notifyListeners();
+  }
+
+  void setDanmakuScaleWithScreen(bool value) {
+    _danmakuScaleWithScreen = value;
+    notifyListeners();
+  }
+
+  void setDanmakuAvoidSubtitles(bool value) {
+    _danmakuAvoidSubtitles = value;
+    notifyListeners();
+  }
+
+  Future<void> updateDanmakuFilter(
+    DanmakuFilterConfig Function(DanmakuFilterConfig current) mutate,
+  ) async {
+    final pipeline = danmakuPipeline;
+    if (pipeline is! VelaDanmakuPipeline) return;
+    await pipeline.updateFilter(mutate(pipeline.filterConfig));
+    notifyListeners();
+  }
+
   void toggleDiagnosticsDrawer() {
     _diagnosticsOpen = !_diagnosticsOpen;
     notifyListeners();
@@ -876,6 +918,9 @@ class VelaPlayerController extends ChangeNotifier {
       )
       ..writeln('mpvDanmakuScriptReady = $mpvDanmakuScriptReady')
       ..writeln('mpvDanmakuCount = $mpvDanmakuCount')
+      ..writeln(
+        'danmakuStyle = ${_danmakuScaleWithScreen ? "screen-scaled" : "fixed"} · font=${(_danmakuFontScale * 100).round()}% · speed=${_danmakuScrollSpeed.toStringAsFixed(2)}x · avoidSubs=$_danmakuAvoidSubtitles · colored=${danmakuFilterConfig.showColored}',
+      )
       ..writeln(
         'danmuServers = ${runtimeConfig.danmuServers.map((s) => s.url).join(', ')}',
       )

@@ -47,12 +47,29 @@ injected `script-opts/uosc_danmaku.conf` (dandanplay-compatible proxy first, loc
   after merge, identical to the mpv.net reference).
 
 The Flutter overlay draws on the same 1920x1080 reference canvas as
-`uosc_danmaku` (fontsize 66, outline 1, shadow 0.6, logarithmic merge growth), so
-font size, lane pitch and stroke weight track the video window like the ASS
-renderer. Outlines use four-direction offset glyphs instead of stroked text
-painters: stroke text re-rasterizes glyph paths every frame and dropped dense
-scenes to ~45 FPS, while offset glyphs keep the overlay at display refresh rate
-(160 Hz measured in Profile).
+`uosc_danmaku` (fontsize 66, outline 1, logarithmic merge growth), so font size,
+lane pitch and stroke weight track the video window like the ASS renderer.
+Outlines use four-direction offset glyphs instead of stroked text painters:
+stroke text re-rasterizes glyph paths every frame and dropped dense scenes to
+~45 FPS, while offset glyphs keep the overlay at display refresh rate (160 Hz
+measured in Profile). Danmaku shadows are disabled in both renderers.
+
+Comment fetches use `chConvert=1`, i.e. all Traditional Chinese danmaku are
+converted to Simplified by the API layer (the classic script already sets the
+same option).
+
+## Danmaku settings, gestures and fullscreen
+
+- The in-player `弹幕` popover mirrors the 弹弹play panel: type filters
+  (滚动 / 固定 / 彩色 / 高级 placeholder), 显示区域, 不透明度, 弹幕字号,
+  弹幕速度, 弹幕随屏幕缩放, 防挡字幕, blocked keywords (comma separated) and
+  the mounted-source list with per-source offsets. Settings apply live and the
+  popover animates in/out.
+- Hold the left mouse button on the video for ~0.5 s to play at 2x (a
+  `» 2x 快进中` badge appears); release restores the previous rate.
+- Fullscreen is one click (OSD button, F11/F or double-click on the stage):
+  the custom title bar hides immediately and the window covers `rcMonitor`;
+  F11/Escape toggles back.
 
 ## Build
 

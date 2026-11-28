@@ -728,7 +728,7 @@ class DanmuApiSidecarClient {
         : _primary;
     try {
       final uri = Uri.parse(
-        '$base/api/v2/comment/$episodeId?withRelated=true&chConvert=0',
+        '$base/api/v2/comment/$episodeId?withRelated=true&chConvert=1',
       );
       final resp = await _client
           .get(

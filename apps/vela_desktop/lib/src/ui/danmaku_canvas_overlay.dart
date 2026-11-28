@@ -23,6 +23,10 @@ class DanmakuCanvasOverlay extends StatefulWidget {
     required this.displayAreaFraction,
     this.maxVisibleLanes = 12,
     this.maxScreenDanmaku = 28,
+    this.fontScale = 1.0,
+    this.scrollSpeed = 1.0,
+    this.scaleWithScreen = true,
+    this.avoidSubtitles = false,
   });
 
   final Listenable repaintListenable;
@@ -33,6 +37,10 @@ class DanmakuCanvasOverlay extends StatefulWidget {
   final double displayAreaFraction;
   final int maxVisibleLanes;
   final int maxScreenDanmaku;
+  final double fontScale;
+  final double scrollSpeed;
+  final bool scaleWithScreen;
+  final bool avoidSubtitles;
 
   @override
   State<DanmakuCanvasOverlay> createState() => _DanmakuCanvasOverlayState();
@@ -50,6 +58,10 @@ class _DanmakuCanvasOverlayState extends State<DanmakuCanvasOverlay> {
     displayAreaFraction: widget.displayAreaFraction,
     maxVisibleLanes: widget.maxVisibleLanes,
     maxScreenDanmaku: widget.maxScreenDanmaku,
+    fontScale: widget.fontScale,
+    scrollSpeed: widget.scrollSpeed,
+    scaleWithScreen: widget.scaleWithScreen,
+    avoidSubtitles: widget.avoidSubtitles,
   );
 
   void _syncPainter() {
@@ -63,6 +75,10 @@ class _DanmakuCanvasOverlayState extends State<DanmakuCanvasOverlay> {
     painter.displayAreaFraction = widget.displayAreaFraction;
     painter.maxVisibleLanes = widget.maxVisibleLanes;
     painter.maxScreenDanmaku = widget.maxScreenDanmaku;
+    painter.fontScale = widget.fontScale;
+    painter.scrollSpeed = widget.scrollSpeed;
+    painter.scaleWithScreen = widget.scaleWithScreen;
+    painter.avoidSubtitles = widget.avoidSubtitles;
   }
 
   @override
@@ -89,6 +105,10 @@ class _DanmakuPainter extends CustomPainter {
     required this.displayAreaFraction,
     required this.maxVisibleLanes,
     required this.maxScreenDanmaku,
+    required this.fontScale,
+    required this.scrollSpeed,
+    required this.scaleWithScreen,
+    required this.avoidSubtitles,
   }) : super(repaint: repaint);
 
   DanmakuPipeline pipeline;
@@ -97,6 +117,10 @@ class _DanmakuPainter extends CustomPainter {
   double displayAreaFraction;
   int maxVisibleLanes;
   int maxScreenDanmaku;
+  double fontScale;
+  double scrollSpeed;
+  bool scaleWithScreen;
+  bool avoidSubtitles;
 
   void clearCaches() {
     _cachedLayout = const <DanmakuLayoutItem>[];
@@ -114,11 +138,6 @@ class _DanmakuPainter extends CustomPainter {
   static const double _referenceCanvasHeight = 1080.0;
   static const double _referenceFontSize = 66.0;
 
-  double _baseFontSizeFor(Size size) => math.max(
-        12.0,
-        _referenceFontSize * size.height / _referenceCanvasHeight,
-      );
-
   // TextPainter caches keyed by text + color + fontSize + opacity.
   final Map<String, TextPainter> _strokeCache = <String, TextPainter>{};
   final Map<String, TextPainter> _fillCache = <String, TextPainter>{};
@@ -132,6 +151,7 @@ class _DanmakuPainter extends CustomPainter {
   double _cachedArea = -1.0;
   int _cachedMaxLanes = -1;
   String _cachedFallbackSignature = '';
+  String _cachedStyleSignature = '';
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -188,8 +208,20 @@ class _DanmakuPainter extends CustomPainter {
   List<DanmakuLayoutItem> _ensureLayout(Size size, Duration now) {
     final w = size.width.round();
     final h = size.height.round();
-    final baseFontSize = _baseFontSizeFor(size);
+    final styleSignature =
+        '${fontScale.toStringAsFixed(2)}|${scrollSpeed.toStringAsFixed(2)}|$scaleWithScreen|$avoidSubtitles';
+    final referenceFont = scaleWithScreen
+        ? _referenceFontSize * size.height / _referenceCanvasHeight
+        : 26.0;
+    final baseFontSize = math.max(10.0, referenceFont * fontScale);
     final scale = baseFontSize / _referenceFontSize;
+    final scrollDuration = Duration(
+      microseconds:
+          math.max(1, (12.0 / math.max(0.1, scrollSpeed)) * 1000000).round(),
+    );
+    final bottomPadding = avoidSubtitles
+        ? math.max(40.0, size.height * 0.15)
+        : 32.0 * scale;
 
     final pipe = pipeline;
     if (pipe is VelaDanmakuPipeline) {
@@ -200,7 +232,8 @@ class _DanmakuPainter extends CustomPainter {
           _cachedWidth == w &&
           _cachedHeight == h &&
           (_cachedArea - displayAreaFraction).abs() < 0.001 &&
-          _cachedMaxLanes == effectiveLanes) {
+          _cachedMaxLanes == effectiveLanes &&
+          _cachedStyleSignature == styleSignature) {
         return _cachedLayout;
       }
 
@@ -225,14 +258,16 @@ class _DanmakuPainter extends CustomPainter {
         baseFontSize: baseFontSize,
         laneHeight: baseFontSize,
         topPadding: 0,
-        bottomPadding: 32.0 * scale,
+        bottomPadding: bottomPadding,
         horizontalGap: 12.0 * scale,
+        scrollDuration: scrollDuration,
       );
       _cachedRevision = rev;
       _cachedWidth = w;
       _cachedHeight = h;
       _cachedArea = displayAreaFraction;
       _cachedMaxLanes = effectiveLanes;
+      _cachedStyleSignature = styleSignature;
       return _cachedLayout;
     }
 
@@ -249,7 +284,8 @@ class _DanmakuPainter extends CustomPainter {
         _cachedWidth == w &&
         _cachedHeight == h &&
         (_cachedArea - displayAreaFraction).abs() < 0.001 &&
-        _cachedMaxLanes == maxVisibleLanes) {
+        _cachedMaxLanes == maxVisibleLanes &&
+        _cachedStyleSignature == styleSignature) {
       return _cachedLayout;
     }
 
@@ -264,14 +300,16 @@ class _DanmakuPainter extends CustomPainter {
       baseFontSize: baseFontSize,
       laneHeight: baseFontSize,
       topPadding: 0,
-      bottomPadding: 32.0 * scale,
+      bottomPadding: bottomPadding,
       horizontalGap: 12.0 * scale,
+      scrollDuration: scrollDuration,
     );
     _cachedFallbackSignature = signature;
     _cachedWidth = w;
     _cachedHeight = h;
     _cachedArea = displayAreaFraction;
     _cachedMaxLanes = maxVisibleLanes;
+    _cachedStyleSignature = styleSignature;
     return _cachedLayout;
   }
 
@@ -373,18 +411,12 @@ class _DanmakuPainter extends CustomPainter {
         '${item.displayText}|${item.comment.colorArgb}|${item.fontSize.toStringAsFixed(1)}|${opacity.toStringAsFixed(2)}';
     return _fillCache.putIfAbsent(key, () {
       final baseColor = Color(item.comment.colorArgb).withValues(alpha: opacity);
-      final shadowScale = item.fontSize / _referenceFontSize;
-      final shadow = Shadow(
-        color: Colors.black.withValues(alpha: opacity),
-        offset: Offset(0.6 * shadowScale, 0.6 * shadowScale),
-      );
       final baseStyle = TextStyle(
         color: baseColor,
         fontSize: item.fontSize,
         fontFamily: _fontFamily,
         fontWeight: FontWeight.w700,
         height: 1.2,
-        shadows: <Shadow>[shadow],
       );
       final countStyle = TextStyle(
         color: baseColor,
@@ -393,7 +425,6 @@ class _DanmakuPainter extends CustomPainter {
         fontWeight: FontWeight.w700,
         fontStyle: FontStyle.italic,
         height: 1.2,
-        shadows: <Shadow>[shadow],
       );
       final tp = TextPainter(
         text: _buildSpan(item, baseStyle: baseStyle, countStyle: countStyle),
@@ -439,6 +470,10 @@ class _DanmakuPainter extends CustomPainter {
         oldDelegate.displayAreaFraction != displayAreaFraction ||
         oldDelegate.maxVisibleLanes != maxVisibleLanes ||
         oldDelegate.maxScreenDanmaku != maxScreenDanmaku ||
+        oldDelegate.fontScale != fontScale ||
+        oldDelegate.scrollSpeed != scrollSpeed ||
+        oldDelegate.scaleWithScreen != scaleWithScreen ||
+        oldDelegate.avoidSubtitles != avoidSubtitles ||
         oldDelegate.pipeline != pipeline;
   }
 }

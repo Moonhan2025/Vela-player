@@ -80,6 +80,7 @@ class DanmakuFilterConfig {
     this.showTop = true,
     this.showBottom = true,
     this.showScroll = true,
+    this.showColored = true,
   });
 
   final bool deduplicate;
@@ -88,6 +89,27 @@ class DanmakuFilterConfig {
   final bool showTop;
   final bool showBottom;
   final bool showScroll;
+  final bool showColored;
+
+  DanmakuFilterConfig copyWith({
+    bool? deduplicate,
+    List<String>? blockedKeywords,
+    int? maxVisibleLanes,
+    bool? showTop,
+    bool? showBottom,
+    bool? showScroll,
+    bool? showColored,
+  }) {
+    return DanmakuFilterConfig(
+      deduplicate: deduplicate ?? this.deduplicate,
+      blockedKeywords: blockedKeywords ?? this.blockedKeywords,
+      maxVisibleLanes: maxVisibleLanes ?? this.maxVisibleLanes,
+      showTop: showTop ?? this.showTop,
+      showBottom: showBottom ?? this.showBottom,
+      showScroll: showScroll ?? this.showScroll,
+      showColored: showColored ?? this.showColored,
+    );
+  }
 }
 
 /// Result returned when loading and merging comments for a media episode.

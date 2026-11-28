@@ -113,7 +113,7 @@ class LibmpvPlanBPlayerBackend implements PlayerBackend {
     'fontsize': '66',
     'bold': 'yes',
     'outline': '1',
-    'shadow': '0.6',
+    'shadow': '0',
     'opacity': '0.38',
     'displayarea': '0.55',
     'scrolltime': '12',

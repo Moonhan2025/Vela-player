@@ -127,24 +127,44 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
             mainAxisAlignment: MainAxisAlignment.end,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: <Widget>[
-              if (_openPopover != _OsdPopover.none)
-                Align(
-                  alignment: Alignment.bottomRight,
-                  child: Padding(
-                    padding: const EdgeInsets.only(bottom: 10),
-                    child: MouseRegion(
-                      onEnter: (_) {
-                        _hoveredOsd = true;
-                        _syncAutoHideLock();
-                      },
-                      onExit: (_) {
-                        _hoveredOsd = false;
-                        _syncAutoHideLock();
-                      },
-                      child: _buildPopoverCard(ctrl),
+              AnimatedSwitcher(
+                duration: const Duration(milliseconds: 180),
+                switchInCurve: Curves.easeOutCubic,
+                switchOutCurve: Curves.easeInCubic,
+                transitionBuilder: (child, animation) {
+                  return FadeTransition(
+                    opacity: animation,
+                    child: ScaleTransition(
+                      scale: Tween<double>(begin: 0.94, end: 1.0)
+                          .animate(animation),
+                      alignment: Alignment.bottomRight,
+                      child: child,
                     ),
-                  ),
-                ),
+                  );
+                },
+                child: _openPopover == _OsdPopover.none
+                    ? const SizedBox.shrink(
+                        key: ValueKey<String>('popover-none'),
+                      )
+                    : Align(
+                        key: ValueKey<String>('popover-${_openPopover.name}'),
+                        alignment: Alignment.bottomRight,
+                        child: Padding(
+                          padding: const EdgeInsets.only(bottom: 10),
+                          child: MouseRegion(
+                            onEnter: (_) {
+                              _hoveredOsd = true;
+                              _syncAutoHideLock();
+                            },
+                            onExit: (_) {
+                              _hoveredOsd = false;
+                              _syncAutoHideLock();
+                            },
+                            child: _buildPopoverCard(ctrl),
+                          ),
+                        ),
+                      ),
+              ),
               MouseRegion(
                 onEnter: (_) {
                   _hoveredOsd = true;
@@ -1079,13 +1099,135 @@ class _TrackOptionTile extends StatelessWidget {
   }
 }
 
-class _DanmakuSettingsPopover extends StatelessWidget {
+class _DanmakuSettingsPopover extends StatefulWidget {
   const _DanmakuSettingsPopover({required this.controller});
 
   final VelaPlayerController controller;
 
   @override
+  State<_DanmakuSettingsPopover> createState() =>
+      _DanmakuSettingsPopoverState();
+}
+
+class _DanmakuSettingsPopoverState extends State<_DanmakuSettingsPopover> {
+  late final TextEditingController _blockedCtrl = TextEditingController(
+    text: widget.controller.danmakuFilterConfig.blockedKeywords.join(', '),
+  );
+
+  VelaPlayerController get _ctrl => widget.controller;
+
+  @override
+  void dispose() {
+    _blockedCtrl.dispose();
+    super.dispose();
+  }
+
+  void _toggleFilter(
+    DanmakuFilterConfig Function(DanmakuFilterConfig current) mutate,
+  ) {
+    unawaited(_ctrl.updateDanmakuFilter(mutate));
+    setState(() {});
+  }
+
+  void _applyBlockedKeywords(String raw) {
+    final keywords = raw
+        .split(RegExp(r'[,，;\s]+'))
+        .map((value) => value.trim())
+        .where((value) => value.isNotEmpty)
+        .toList(growable: false);
+    _toggleFilter((config) => config.copyWith(blockedKeywords: keywords));
+  }
+
+  static String _speedLabel(double speed) {
+    if (speed < 0.85) return '慢';
+    if (speed > 1.2) return '快';
+    return '适中';
+  }
+
+  Widget _sliderRow(
+    String label,
+    double value,
+    double min,
+    double max,
+    String valueText,
+    ValueChanged<double> onChanged,
+    Color accent,
+  ) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        Row(
+          children: <Widget>[
+            Text(
+              label,
+              style: const TextStyle(color: Colors.white70, fontSize: 11.5),
+            ),
+            const Spacer(),
+            Text(
+              valueText,
+              style: TextStyle(
+                color: accent,
+                fontSize: 11.5,
+                fontWeight: FontWeight.w600,
+                fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
+              ),
+            ),
+          ],
+        ),
+        SizedBox(
+          height: 28,
+          child: SliderTheme(
+            data: SliderThemeData(
+              trackHeight: 3,
+              thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
+              overlayShape: SliderComponentShape.noOverlay,
+              activeTrackColor: accent,
+              inactiveTrackColor: const Color(0x33FFFFFF),
+              thumbColor: Colors.white,
+            ),
+            child: Slider(
+              value: value.clamp(min, max),
+              min: min,
+              max: max,
+              onChanged: onChanged,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _switchRow(
+    String label,
+    bool value,
+    ValueChanged<bool> onChanged,
+  ) {
+    return SizedBox(
+      height: 32,
+      child: Row(
+        children: <Widget>[
+          Expanded(
+            child: Text(
+              label,
+              style: const TextStyle(color: Colors.white70, fontSize: 12),
+            ),
+          ),
+          Transform.scale(
+            scale: 0.72,
+            child: Switch(
+              value: value,
+              activeThumbColor: const Color(0xFF00AEEC),
+              onChanged: onChanged,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final filter = _ctrl.danmakuFilterConfig;
     return SingleChildScrollView(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1095,7 +1237,7 @@ class _DanmakuSettingsPopover extends StatelessWidget {
             children: <Widget>[
               const Expanded(
                 child: Text(
-                  '弹幕管线与样式',
+                  '弹幕样式与过滤',
                   style: TextStyle(
                     color: Colors.white,
                     fontSize: 13.5,
@@ -1104,7 +1246,7 @@ class _DanmakuSettingsPopover extends StatelessWidget {
                 ),
               ),
               TextButton(
-                onPressed: controller.openManualDanmakuSearch,
+                onPressed: _ctrl.openManualDanmakuSearch,
                 child: const Text('搜索绑定', style: TextStyle(fontSize: 11.5)),
               ),
               TextButton(
@@ -1118,38 +1260,137 @@ class _DanmakuSettingsPopover extends StatelessWidget {
                     ],
                   );
                   if (picked != null) {
-                    final pipeline = controller.danmakuPipeline;
+                    final pipeline = _ctrl.danmakuPipeline;
                     if (pipeline is VelaDanmakuPipeline) {
                       await pipeline.attachLocalDanmakuFile(picked.path);
                     }
                   }
                 },
-                child: const Text('导入 XML/JSON', style: TextStyle(fontSize: 11.5)),
+                child:
+                    const Text('导入 XML/JSON', style: TextStyle(fontSize: 11.5)),
               ),
             ],
           ),
+          const Text(
+            '按类型过滤',
+            style: TextStyle(color: Colors.white38, fontSize: 11),
+          ),
           const SizedBox(height: 6),
-          Text(
-            '不透明度 ${(controller.danmakuOpacity * 100).round()}%',
-            style: const TextStyle(color: Colors.white70, fontSize: 11.5),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: <Widget>[
+              _DanmakuFilterChip(
+                icon: Icons.swap_horiz_rounded,
+                label: '滚动',
+                active: filter.showScroll,
+                onTap: () => _toggleFilter(
+                  (config) => config.copyWith(showScroll: !config.showScroll),
+                ),
+              ),
+              _DanmakuFilterChip(
+                icon: Icons.push_pin_outlined,
+                label: '固定',
+                active: filter.showTop || filter.showBottom,
+                onTap: () {
+                  final next = !(filter.showTop || filter.showBottom);
+                  _toggleFilter(
+                    (config) =>
+                        config.copyWith(showTop: next, showBottom: next),
+                  );
+                },
+              ),
+              _DanmakuFilterChip(
+                icon: Icons.palette_outlined,
+                label: '彩色',
+                active: filter.showColored,
+                onTap: () => _toggleFilter(
+                  (config) =>
+                      config.copyWith(showColored: !config.showColored),
+                ),
+              ),
+              const _DanmakuFilterChip(
+                icon: Icons.auto_awesome_outlined,
+                label: '高级',
+                active: false,
+                enabled: false,
+              ),
+            ],
           ),
-          Slider(
-            value: controller.danmakuOpacity,
-            min: 0.15,
-            max: 1.0,
-            activeColor: const Color(0xFF00AEEC),
-            onChanged: controller.setDanmakuOpacity,
+          const SizedBox(height: 4),
+          _sliderRow(
+            '显示区域',
+            _ctrl.danmakuDisplayArea,
+            0.25,
+            0.85,
+            '${(_ctrl.danmakuDisplayArea * 100).round()}%',
+            _ctrl.setDanmakuDisplayArea,
+            const Color(0xFFFB7299),
           ),
-          Text(
-            '显示区域 ${(controller.danmakuDisplayArea * 100).round()}%',
-            style: const TextStyle(color: Colors.white70, fontSize: 11.5),
+          _sliderRow(
+            '不透明度',
+            _ctrl.danmakuOpacity,
+            0.15,
+            1.0,
+            '${(_ctrl.danmakuOpacity * 100).round()}%',
+            _ctrl.setDanmakuOpacity,
+            const Color(0xFF00AEEC),
           ),
-          Slider(
-            value: controller.danmakuDisplayArea,
-            min: 0.25,
-            max: 1.0,
-            activeColor: const Color(0xFFFB7299),
-            onChanged: controller.setDanmakuDisplayArea,
+          _sliderRow(
+            '弹幕字号',
+            _ctrl.danmakuFontScale,
+            0.6,
+            2.0,
+            '${(_ctrl.danmakuFontScale * 100).round()}%',
+            _ctrl.setDanmakuFontScale,
+            const Color(0xFF00AEEC),
+          ),
+          _sliderRow(
+            '弹幕速度',
+            _ctrl.danmakuScrollSpeed,
+            0.5,
+            2.0,
+            _speedLabel(_ctrl.danmakuScrollSpeed),
+            _ctrl.setDanmakuScrollSpeed,
+            const Color(0xFFFB7299),
+          ),
+          _switchRow(
+            '弹幕随屏幕缩放',
+            _ctrl.danmakuScaleWithScreen,
+            _ctrl.setDanmakuScaleWithScreen,
+          ),
+          _switchRow(
+            '防挡字幕',
+            _ctrl.danmakuAvoidSubtitles,
+            _ctrl.setDanmakuAvoidSubtitles,
+          ),
+          const SizedBox(height: 4),
+          TextField(
+            controller: _blockedCtrl,
+            style: const TextStyle(color: Colors.white, fontSize: 12),
+            textInputAction: TextInputAction.done,
+            onSubmitted: _applyBlockedKeywords,
+            decoration: InputDecoration(
+              isDense: true,
+              filled: true,
+              fillColor: const Color(0xFF0D0F14),
+              hintText: '屏蔽词（逗号分隔，回车生效）',
+              hintStyle: const TextStyle(color: Colors.white38, fontSize: 11.5),
+              contentPadding:
+                  const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(8),
+                borderSide: const BorderSide(color: Color(0x22FFFFFF)),
+              ),
+              enabledBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(8),
+                borderSide: const BorderSide(color: Color(0x22FFFFFF)),
+              ),
+              focusedBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(8),
+                borderSide: const BorderSide(color: Color(0xFF00AEEC)),
+              ),
+            ),
           ),
           const Divider(color: Colors.white12, height: 14),
           const Text(
@@ -1157,13 +1398,13 @@ class _DanmakuSettingsPopover extends StatelessWidget {
             style: TextStyle(color: Colors.white70, fontSize: 12),
           ),
           const SizedBox(height: 6),
-          if (controller.danmakuSources.isEmpty)
+          if (_ctrl.danmakuSources.isEmpty)
             const Text(
               '暂无已挂载弹幕（发送或拖拽 .xml/.json 即可叠加）',
               style: TextStyle(color: Colors.white38, fontSize: 11),
             )
           else
-            for (final source in controller.danmakuSources)
+            for (final source in _ctrl.danmakuSources)
               Container(
                 margin: const EdgeInsets.only(bottom: 6),
                 padding: const EdgeInsets.all(8),
@@ -1177,7 +1418,7 @@ class _DanmakuSettingsPopover extends StatelessWidget {
                       value: source.enabled,
                       activeColor: const Color(0xFF00AEEC),
                       onChanged: (v) => unawaited(
-                        controller.toggleSourceEnabled(
+                        _ctrl.toggleSourceEnabled(
                           source.sourceId,
                           v ?? true,
                         ),
@@ -1203,7 +1444,7 @@ class _DanmakuSettingsPopover extends StatelessWidget {
                     IconButton(
                       icon: const Icon(Icons.remove, size: 14, color: Colors.white70),
                       onPressed: () => unawaited(
-                        controller.adjustSourceOffset(
+                        _ctrl.adjustSourceOffset(
                           source.sourceId,
                           const Duration(milliseconds: -500),
                         ),
@@ -1212,7 +1453,7 @@ class _DanmakuSettingsPopover extends StatelessWidget {
                     IconButton(
                       icon: const Icon(Icons.add, size: 14, color: Colors.white70),
                       onPressed: () => unawaited(
-                        controller.adjustSourceOffset(
+                        _ctrl.adjustSourceOffset(
                           source.sourceId,
                           const Duration(milliseconds: 500),
                         ),
@@ -1223,6 +1464,67 @@ class _DanmakuSettingsPopover extends StatelessWidget {
               ),
         ],
       ),
+    );
+  }
+}
+
+class _DanmakuFilterChip extends StatelessWidget {
+  const _DanmakuFilterChip({
+    required this.icon,
+    required this.label,
+    required this.active,
+    this.enabled = true,
+    this.onTap,
+  });
+
+  final IconData icon;
+  final String label;
+  final bool active;
+  final bool enabled;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final chip = InkWell(
+      borderRadius: BorderRadius.circular(10),
+      onTap: enabled ? onTap : null,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 160),
+        curve: Curves.easeOutCubic,
+        width: 64,
+        padding: const EdgeInsets.symmetric(vertical: 7),
+        decoration: BoxDecoration(
+          color: active ? const Color(0x2EFB7299) : const Color(0x14FFFFFF),
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(
+            color: active ? const Color(0xAAFB7299) : const Color(0x18FFFFFF),
+          ),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            Icon(
+              icon,
+              size: 17,
+              color: active ? const Color(0xFFFB7299) : Colors.white60,
+            ),
+            const SizedBox(height: 3),
+            Text(
+              label,
+              style: TextStyle(
+                color: active ? Colors.white : Colors.white60,
+                fontSize: 10.5,
+                fontWeight: active ? FontWeight.w600 : FontWeight.w400,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (enabled) return chip;
+    return Opacity(
+      opacity: 0.38,
+      child: Tooltip(message: '暂不支持高级弹幕', child: chip),
     );
   }
 }
