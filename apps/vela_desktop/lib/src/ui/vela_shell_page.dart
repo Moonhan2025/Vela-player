@@ -129,7 +129,9 @@ class _VelaShellPageState extends State<VelaShellPage>
     try {
       await showDialog<bool>(
         context: context,
-        barrierColor: const Color(0x66000000),
+        // Keep the scrim very light: a stuck modal barrier used to black out
+        // the whole window (title bar included) if its transition froze.
+        barrierColor: const Color(0x26000000),
         builder: (ctx) => DanmakuSearchDialog(
           controller: widget.controller,
           initialKeyword: widget.controller.suggestedSearchKeyword,
