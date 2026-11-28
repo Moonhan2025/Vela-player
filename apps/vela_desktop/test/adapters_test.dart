@@ -391,6 +391,119 @@ chain_1_rife=no
       expect(comments, hasLength(1));
       expect(comments.single.text, '神回');
     });
+
+    test('DanmuApiSidecarClient prefers the richest pool across servers and maps absolute episodes', () async {
+      http.Response jsonUtf8(String body) => http.Response.bytes(
+            utf8.encode(body),
+            200,
+            headers: const <String, String>{
+              'content-type': 'application/json; charset=utf-8',
+            },
+          );
+
+      String bangumiJson(int firstId, int firstNumber, int count) {
+        final episodes = List<String>.generate(
+          count,
+          (i) =>
+              '{"episodeId":${firstId + i},"episodeNumber":"${firstNumber + i}","episodeTitle":"第${firstNumber + i}话"}',
+        ).join(',');
+        return '{"bangumi":{"episodes":[$episodes]}}';
+      }
+
+      const local = 'http://127.0.0.1:9321/87654321';
+      const proxy = 'https://danmaku.example.test';
+
+      final mockHttp = MockClient((request) async {
+        final path = request.url.path;
+        final host = request.url.host;
+        if (path.endsWith('/api/v2/match')) {
+          return jsonUtf8('{"isMatched":false,"matches":[]}');
+        }
+        if (path.endsWith('/api/v2/search/anime')) {
+          final keyword = request.url.queryParameters['keyword'] ?? '';
+          if (!keyword.toLowerCase().contains('koori')) {
+            return jsonUtf8('{"animes":[]}');
+          }
+          if (host == '127.0.0.1') {
+            return jsonUtf8(
+              '{"animes":['
+              '{"bangumiId":"535669","animeTitle":"冰之城墙(2026)【TV动画】from animeko","aliases":["Koori no Jouheki"],"episodeCount":14,"source":"animeko"},'
+              '{"bangumiId":"665390","animeTitle":"冰之城墙 第二季(2026)【TV动画】from animeko","aliases":["Koori no Jouheki 2nd Season"],"episodeCount":13,"source":"animeko"}'
+              ']}',
+            );
+          }
+          return jsonUtf8(
+            '{"animes":['
+            '{"bangumiId":"19139","animeTitle":"冰之城墙","episodeCount":14},'
+            '{"bangumiId":"20168","animeTitle":"冰之城墙 第二季","episodeCount":13}'
+            ']}',
+          );
+        }
+        if (path.endsWith('/api/v2/bangumi/535669')) {
+          // SP/OVA entries inflate the array; official episodeCount stays 14.
+          return jsonUtf8(bangumiJson(100000001, 1, 16));
+        }
+        if (path.endsWith('/api/v2/bangumi/665390')) {
+          // animeko keeps absolute numbering in season 2 (15..27).
+          return jsonUtf8(bangumiJson(200000015, 15, 13));
+        }
+        if (path.endsWith('/api/v2/bangumi/19139')) {
+          return jsonUtf8(bangumiJson(300000001, 1, 14));
+        }
+        if (path.endsWith('/api/v2/bangumi/20168')) {
+          return jsonUtf8(bangumiJson(201680001, 1, 13));
+        }
+        if (path.endsWith('/api/v2/comment/200000020')) {
+          return jsonUtf8(
+            '{"comments":[{"p":"1,1,16777215","m":"weak-match"}]}',
+          );
+        }
+        if (path.endsWith('/api/v2/comment/201680006')) {
+          final comments = List<String>.generate(
+            25,
+            (i) => '{"p":"${i + 1}.5,1,16777215","m":"rich-$i"}',
+          ).join(',');
+          return jsonUtf8('{"comments":[$comments]}');
+        }
+        if (path.endsWith('/api/v2/comment/201680004')) {
+          // Wrong-episode pool (absolute 20 mis-mapped to local 4); must lose
+          // against the number-verified season-2 episode 6 even if richer.
+          final comments = List<String>.generate(
+            40,
+            (i) => '{"p":"${i + 1}.5,1,16777215","m":"wrong-ep-$i"}',
+          ).join(',');
+          return jsonUtf8('{"comments":[$comments]}');
+        }
+        return jsonUtf8('{"comments":[]}');
+      });
+
+      final client = DanmuApiSidecarClient(
+        baseEndpoint: local,
+        serverEndpoints: const <DanmuServer>[
+          (url: proxy, label: '弹弹play'),
+        ],
+        httpClient: mockHttp,
+      );
+      addTearDown(client.dispose);
+
+      final result = await client.matchAndFetch(
+        sourceId: 'danmu_api',
+        fileName:
+            '[SweetSub&LoliHouse] Koori no Jouheki - 20 [WebRip 1080p].mkv',
+        fileHash16Mb: 'aa',
+        fileSizeBytes: 123,
+        videoDurationSeconds: 1420,
+        fallbackTitle: 'Koori no Jouheki',
+        fallbackEpisodeNumber: 20,
+      );
+
+      expect(result, isNotNull);
+      // Absolute 20 = season 2 episode 6 on the dandanplay server; its pool
+      // (25) must beat the animeko absolute-20 entry (1).
+      expect(result!.episodeId, 201680006);
+      expect(result.comments, hasLength(25));
+      expect(result.serverUrl, proxy);
+    });
   });
 
   group('VelaRuntimeConfig danmaku renderer', () {

@@ -1,6 +1,8 @@
 {
   "_danmakuRendererNote": "flutter = Flutter transparent overlay (default); mpv = classic uosc_danmaku ASS renderer inside the Plan B video host. Read at startup: restart Vela after changing it.",
+  "_danmuApiServersNote": "Optional machine-local override for the danmaku server list, e.g. \"https://your-proxy.example|弹弹play,http://127.0.0.1:9321/TOKEN|全网聚合\". When empty, the api_server list from the injected uosc_danmaku.conf is used for both renderers.",
   "danmakuRenderer": "flutter",
+  "danmuApiServers": "",
   "ajiRuntimeRoot": "C:/Apps/mpv-AnimeJaNai",
   "animejanaiConfPath": "../../profiles/win-rtx-tensorrt/animejanai.conf",
   "defaultHwdec": "nvdec",

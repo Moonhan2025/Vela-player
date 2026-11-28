@@ -106,8 +106,18 @@ class _DanmakuPainter extends CustomPainter {
     _widthCache.clear();
   }
 
-  static const double _baseFontSize = 26.0;
   static const String _fontFamily = 'Microsoft YaHei';
+
+  // uosc_danmaku lays out ASS events on a fixed 1920x1080 canvas with
+  // fontsize 66; mirror that reference so on-screen proportions match the
+  // mpv.net classic renderer instead of using a fixed logical font size.
+  static const double _referenceCanvasHeight = 1080.0;
+  static const double _referenceFontSize = 66.0;
+
+  double _baseFontSizeFor(Size size) => math.max(
+        12.0,
+        _referenceFontSize * size.height / _referenceCanvasHeight,
+      );
 
   // TextPainter caches keyed by text + color + fontSize + opacity.
   final Map<String, TextPainter> _strokeCache = <String, TextPainter>{};
@@ -162,8 +172,8 @@ class _DanmakuPainter extends CustomPainter {
       if (x + item.width < -16 || x > size.width + 16) continue;
 
       final fill = _obtainFillPainter(item);
-      final stroke = _obtainStrokePainter(item);
-      _paintComment(canvas, item, fill, stroke, Offset(x, item.y));
+      final outline = _obtainOutlinePainter(item);
+      _paintComment(canvas, item, fill, outline, Offset(x, item.y));
     }
 
     if (_fillCache.length > 1200) {
@@ -178,6 +188,8 @@ class _DanmakuPainter extends CustomPainter {
   List<DanmakuLayoutItem> _ensureLayout(Size size, Duration now) {
     final w = size.width.round();
     final h = size.height.round();
+    final baseFontSize = _baseFontSizeFor(size);
+    final scale = baseFontSize / _referenceFontSize;
 
     final pipe = pipeline;
     if (pipe is VelaDanmakuPipeline) {
@@ -210,7 +222,11 @@ class _DanmakuPainter extends CustomPainter {
         displayAreaFraction: displayAreaFraction,
         maxVisibleLanes: effectiveLanes,
         maxScreenDanmaku: maxScreenDanmaku,
-        baseFontSize: _baseFontSize,
+        baseFontSize: baseFontSize,
+        laneHeight: baseFontSize,
+        topPadding: 0,
+        bottomPadding: 32.0 * scale,
+        horizontalGap: 12.0 * scale,
       );
       _cachedRevision = rev;
       _cachedWidth = w;
@@ -245,7 +261,11 @@ class _DanmakuPainter extends CustomPainter {
       displayAreaFraction: displayAreaFraction,
       maxVisibleLanes: maxVisibleLanes,
       maxScreenDanmaku: maxScreenDanmaku,
-      baseFontSize: _baseFontSize,
+      baseFontSize: baseFontSize,
+      laneHeight: baseFontSize,
+      topPadding: 0,
+      bottomPadding: 32.0 * scale,
+      horizontalGap: 12.0 * scale,
     );
     _cachedFallbackSignature = signature;
     _cachedWidth = w;
@@ -293,7 +313,7 @@ class _DanmakuPainter extends CustomPainter {
     Canvas canvas,
     DanmakuLayoutItem item,
     TextPainter fill,
-    TextPainter stroke,
+    TextPainter outline,
     Offset offset,
   ) {
     if (item.comment.isSelf) {
@@ -320,7 +340,14 @@ class _DanmakuPainter extends CustomPainter {
           ..strokeWidth = 1.2,
       );
     }
-    stroke.paint(canvas, offset);
+    // Four-direction offset fill instead of a stroked TextPainter: stroke text
+    // re-rasterizes glyph paths every frame and collapses dense 4K overlays to
+    // ~45 FPS, while offset glyph draws stay on the raster cache.
+    final outlineRadius = math.max(0.8, item.fontSize / _referenceFontSize);
+    outline.paint(canvas, offset + Offset(-outlineRadius, 0));
+    outline.paint(canvas, offset + Offset(outlineRadius, 0));
+    outline.paint(canvas, offset + Offset(0, -outlineRadius));
+    outline.paint(canvas, offset + Offset(0, outlineRadius));
     fill.paint(canvas, offset);
   }
 
@@ -346,9 +373,10 @@ class _DanmakuPainter extends CustomPainter {
         '${item.displayText}|${item.comment.colorArgb}|${item.fontSize.toStringAsFixed(1)}|${opacity.toStringAsFixed(2)}';
     return _fillCache.putIfAbsent(key, () {
       final baseColor = Color(item.comment.colorArgb).withValues(alpha: opacity);
+      final shadowScale = item.fontSize / _referenceFontSize;
       final shadow = Shadow(
-        color: Colors.black.withValues(alpha: opacity * 0.6),
-        offset: const Offset(1, 1),
+        color: Colors.black.withValues(alpha: opacity),
+        offset: Offset(0.6 * shadowScale, 0.6 * shadowScale),
       );
       final baseStyle = TextStyle(
         color: baseColor,
@@ -362,7 +390,7 @@ class _DanmakuPainter extends CustomPainter {
         color: baseColor,
         fontSize: item.fontSize,
         fontFamily: _fontFamily,
-        fontWeight: FontWeight.w800,
+        fontWeight: FontWeight.w700,
         fontStyle: FontStyle.italic,
         height: 1.2,
         shadows: <Shadow>[shadow],
@@ -376,28 +404,25 @@ class _DanmakuPainter extends CustomPainter {
     });
   }
 
-  TextPainter _obtainStrokePainter(DanmakuLayoutItem item) {
+  TextPainter _obtainOutlinePainter(DanmakuLayoutItem item) {
     final key =
         '${item.displayText}|${item.fontSize.toStringAsFixed(1)}|${opacity.toStringAsFixed(2)}';
     return _strokeCache.putIfAbsent(key, () {
-      final strokePaint = Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 1.6
-        ..color = Colors.black.withValues(alpha: opacity * 0.9);
+      final outlineColor = Colors.black.withValues(alpha: opacity);
       final baseStyle = TextStyle(
+        color: outlineColor,
         fontSize: item.fontSize,
         fontFamily: _fontFamily,
         fontWeight: FontWeight.w700,
         height: 1.2,
-        foreground: strokePaint,
       );
       final countStyle = TextStyle(
+        color: outlineColor,
         fontSize: item.fontSize,
         fontFamily: _fontFamily,
-        fontWeight: FontWeight.w800,
+        fontWeight: FontWeight.w700,
         fontStyle: FontStyle.italic,
         height: 1.2,
-        foreground: strokePaint,
       );
       final tp = TextPainter(
         text: _buildSpan(item, baseStyle: baseStyle, countStyle: countStyle),

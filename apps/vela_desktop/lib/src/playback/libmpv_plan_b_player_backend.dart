@@ -12,6 +12,7 @@ class LibmpvPlanBPlayerBackend implements PlayerBackend {
     required this.surfaceHost,
     this.mpvDanmakuEnabled = false,
     this.danmuApiEndpoint = '',
+    this.danmuApiServersSpec = '',
     this.mpvLogFile = '',
     this._telemetryInterval = const Duration(milliseconds: 500),
   });
@@ -23,6 +24,11 @@ class LibmpvPlanBPlayerBackend implements PlayerBackend {
   /// the Plan B Vulkan video host instead of the Flutter canvas overlay.
   final bool mpvDanmakuEnabled;
   final String danmuApiEndpoint;
+
+  /// `url|label,url|label` spec written to the classic script `api_server`
+  /// option (弹弹play proxy first, local sidecar second) so the script can
+  /// fetch the same rich pools as the Flutter overlay.
+  final String danmuApiServersSpec;
 
   /// Optional local `mpv` log path (machine-local `vela_runtime.json` only).
   final String mpvLogFile;
@@ -469,10 +475,14 @@ class LibmpvPlanBPlayerBackend implements PlayerBackend {
         return;
       }
 
+      final apiServers = danmuApiServersSpec.trim().isNotEmpty
+          ? danmuApiServersSpec.trim()
+          : (danmuApiEndpoint.trim().isNotEmpty
+              ? '${danmuApiEndpoint.trim()}|VelaSidecar'
+              : '');
       final options = <String, String>{
         ...classicDanmakuOptions,
-        if (danmuApiEndpoint.trim().isNotEmpty)
-          'api_server': '${danmuApiEndpoint.trim()}|VelaSidecar',
+        if (apiServers.isNotEmpty) 'api_server': apiServers,
         'history_path': _normalizePath(
           p.join(configDir, 'danmaku-history.json'),
         ),
@@ -507,6 +517,7 @@ class LibmpvPlanBPlayerBackend implements PlayerBackend {
     required int episodeId,
     required String animeTitle,
     required String episodeTitle,
+    String apiServer = '',
   }) async {
     if (!_classicDanmakuReady) return;
     try {
@@ -517,6 +528,7 @@ class LibmpvPlanBPlayerBackend implements PlayerBackend {
         animeTitle,
         episodeTitle,
         '$episodeId',
+        if (apiServer.trim().isNotEmpty) apiServer.trim(),
       ]);
     } catch (error) {
       _reportWarn('classic danmaku load-danmaku failed: $error');

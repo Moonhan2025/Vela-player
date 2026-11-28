@@ -16,6 +16,7 @@ class VelaRuntimeConfig {
     required this.danmuApiLauncherPath,
     this.danmakuRenderer = defaultDanmakuRenderer,
     this.mpvLogFile = '',
+    this.danmuServers = const <({String url, String label})>[],
     this.sourcePath,
   });
 
@@ -34,6 +35,11 @@ class VelaRuntimeConfig {
   final String danmuApiEndpoint;
   final String danmuApiLauncherPath;
 
+  /// Ordered danmaku API endpoints (local sidecar first). Populated from the
+  /// optional `danmuApiServers` json override, else from the injected
+  /// `uosc_danmaku.conf` `api_server` list, else just [danmuApiEndpoint].
+  final List<({String url, String label})> danmuServers;
+
   /// `flutter` (default) draws danmaku on the transparent Flutter overlay;
   /// `mpv` hands rendering to the vendored `uosc_danmaku` mpv script.
   /// Applied at startup, so changing it requires an app restart.
@@ -46,6 +52,12 @@ class VelaRuntimeConfig {
   bool get hasRuntimeRoot => ajiRuntimeRoot.trim().isNotEmpty;
 
   bool get usesMpvDanmaku => danmakuRenderer == mpvDanmakuRenderer;
+
+  /// `url|label,url|label` spec mirrored into the classic script `api_server`.
+  String get danmuApiServersSpec => danmuServers
+      .map((server) =>
+          server.label.isEmpty ? server.url : '${server.url}|${server.label}')
+      .join(',');
 
   String get ajiDllPath =>
       hasRuntimeRoot ? normalizePath(p.join(ajiRuntimeRoot, 'animejanai/inference/aji.dll')) : '';
@@ -159,6 +171,12 @@ class VelaRuntimeConfig {
             ? normalizePath(p.join(runtimeRoot, 'danmu_api/start_hidden.vbs'))
             : '');
 
+    final resolvedEndpoint = _firstNonEmpty(<String?>[
+          json['danmuApiEndpoint'] as String?,
+          Platform.environment['VELA_DANMU_API_ENDPOINT'],
+        ]) ??
+        defaultDanmuApiEndpoint;
+
     return VelaRuntimeConfig(
       ajiRuntimeRoot: normalizePath(runtimeRoot),
       animejanaiConfPath: resolvedConf,
@@ -169,11 +187,8 @@ class VelaRuntimeConfig {
           'nvdec',
       defaultMediaDir:
           _firstNonEmpty(<String?>[json['defaultMediaDir'] as String?]) ?? '',
-      danmuApiEndpoint: _firstNonEmpty(<String?>[
-            json['danmuApiEndpoint'] as String?,
-            Platform.environment['VELA_DANMU_API_ENDPOINT'],
-          ]) ??
-          defaultDanmuApiEndpoint,
+      danmuApiEndpoint: resolvedEndpoint,
+      danmuServers: _resolveDanmuServers(json, resolvedEndpoint),
       danmuApiLauncherPath: resolvedLauncher,
       danmakuRenderer: _resolveDanmakuRenderer(
         _firstNonEmpty(<String?>[
@@ -262,6 +277,88 @@ class VelaRuntimeConfig {
       dir = parent;
     }
     return null;
+  }
+
+  static List<({String url, String label})> _resolveDanmuServers(
+    Map<String, dynamic> json,
+    String primaryEndpoint,
+  ) {
+    var specs = _parseServerSpec(json['danmuApiServers']);
+    if (specs.isEmpty) {
+      specs = _parseUoscApiServerLine();
+    }
+    final out = <({String url, String label})>[];
+    final seen = <String>{};
+
+    void add(String rawUrl, String rawLabel) {
+      final url = normalizePath(rawUrl.trim()).replaceAll(RegExp(r'/+$'), '');
+      if (url.isEmpty || !url.toLowerCase().startsWith('http')) return;
+      if (!seen.add(url.toLowerCase())) return;
+      out.add((
+        url: url,
+        label: rawLabel.trim().isEmpty ? 'danmu_api' : rawLabel.trim(),
+      ));
+    }
+
+    add(primaryEndpoint, 'danmu_api');
+    for (final spec in specs) {
+      add(spec.url, spec.label);
+    }
+    return out;
+  }
+
+  static List<({String url, String label})> _parseServerSpec(Object? raw) {
+    final entries = <String>[];
+    if (raw is String) {
+      entries.addAll(raw.split(','));
+    } else if (raw is List<Object?>) {
+      entries.addAll(raw.map((value) => '$value'));
+    }
+    final out = <({String url, String label})>[];
+    for (final entry in entries) {
+      final trimmed = entry.trim();
+      if (trimmed.isEmpty) continue;
+      final parts = trimmed.split('|');
+      out.add((
+        url: parts.first.trim(),
+        label: parts.length > 1 ? parts[1].trim() : '',
+      ));
+    }
+    return out;
+  }
+
+  /// Reads `api_server=url|label,url|label` from the injected uosc_danmaku
+  /// config so both renderers share one server list (弹弹play proxy first,
+  /// local sidecar second, exactly like the mpv.net reference).
+  static List<({String url, String label})> _parseUoscApiServerLine() {
+    final candidates = <String>[];
+    try {
+      final exeDir = File(Platform.resolvedExecutable).parent.path;
+      candidates.add(
+        p.join(exeDir, 'portable_config', 'script-opts', 'uosc_danmaku.conf'),
+      );
+    } catch (_) {
+      // resolvedExecutable is unavailable in widget tests.
+    }
+    final repo = _findRepoFile(
+      'packages/danmaku-engine/script-opts/uosc_danmaku.conf',
+      Directory.current.path,
+    );
+    if (repo != null) candidates.add(repo);
+    for (final path in candidates) {
+      try {
+        final file = File(path);
+        if (!file.existsSync()) continue;
+        for (final line in file.readAsLinesSync()) {
+          final trimmed = line.trim();
+          if (!trimmed.startsWith('api_server=')) continue;
+          return _parseServerSpec(trimmed.substring('api_server='.length));
+        }
+      } catch (_) {
+        // Ignore malformed local overlays.
+      }
+    }
+    return const <({String url, String label})>[];
   }
 
   static String? _firstNonEmpty(List<String?> values) {

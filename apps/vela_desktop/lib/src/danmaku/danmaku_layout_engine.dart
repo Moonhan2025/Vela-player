@@ -156,6 +156,9 @@ class DanmakuLayoutEngine {
     final fixedSec = math.max(0.5, fixedDuration.inMicroseconds / 1000000.0);
 
     // 1. Build pending items with merged `xN` labels & logarithmic font sizes.
+    // uosc_danmaku grows merged fonts by 8pt per log(n) at a 66pt base, max 100.
+    final mergeGrowth = baseFontSize * (8.0 / 66.0);
+    final mergeMaxSize = baseFontSize * (100.0 / 66.0);
     final pending = <_PendingItem>[];
     for (final c in comments) {
       final count = c.isSelf ? 1 : (mergeCounts[c.id] ?? 1);
@@ -163,7 +166,12 @@ class DanmakuLayoutEngine {
       final isFixed = c.mode == DanmakuMode.topFixed ||
           c.mode == DanmakuMode.bottomFixed;
       final durSec = isFixed ? fixedSec : scrollSec;
-      final fs = mergedFontSize(baseFontSize, count);
+      final fs = mergedFontSize(
+        baseFontSize,
+        count,
+        growth: mergeGrowth,
+        maxSize: mergeMaxSize,
+      );
       pending.add(
         _PendingItem(
           comment: c,
@@ -241,7 +249,8 @@ class DanmakuLayoutEngine {
       if (item.dropped) continue;
       final c = item.comment;
       final width = math.max(1.0, measureWidth(item.displayText, item.fontSize));
-      final itemHeight = math.max(laneHeight, item.fontSize * 1.25 + 4.0);
+      // ASS lane pitch equals the event font size; merged fonts claim more.
+      final itemHeight = math.max(laneHeight, item.fontSize * 1.05);
 
       if (c.mode == DanmakuMode.topFixed) {
         topFixedEntries.removeWhere((e) => e.endTime <= item.startTime);

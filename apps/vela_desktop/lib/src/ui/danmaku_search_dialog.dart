@@ -89,7 +89,10 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
       _episodes = const <DanmuEpisodeInfo>[];
     });
     try {
-      final eps = await widget.controller.fetchDanmakuEpisodes(anime.bangumiId);
+      final eps = await widget.controller.fetchDanmakuEpisodes(
+        anime.bangumiId,
+        serverUrl: anime.serverUrl,
+      );
       if (!mounted) return;
       setState(() {
         _episodes = eps;
@@ -119,6 +122,8 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
     final ok = await widget.controller.bindDanmakuEpisode(
       episodeId: episode.episodeId,
       label: label,
+      serverUrl: anime.serverUrl,
+      serverLabel: anime.serverLabel,
     );
     if (!mounted) return;
     if (ok) {
@@ -375,6 +380,7 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
           if (anime.typeDescription.isNotEmpty) anime.typeDescription,
           if (anime.episodeCount > 0) '${anime.episodeCount} 集',
           if (anime.source.isNotEmpty) anime.source,
+          if (anime.serverLabel.isNotEmpty) anime.serverLabel,
         ];
         return InkWell(
           borderRadius: BorderRadius.circular(10),

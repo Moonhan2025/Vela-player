@@ -41,6 +41,8 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
   List<DanmakuDensityBucket> _densityBuckets = const <DanmakuDensityBucket>[];
   int? _lastMatchedEpisodeId;
   String _lastMatchedLabel = '';
+  String _lastMatchedServerUrl = '';
+  String _lastMatchedServerLabel = '';
   Duration _mediaDuration = Duration.zero;
   int _heatmapSegments = 120;
   int _timelineRevision = 0;
@@ -90,6 +92,12 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
 
   String get lastMatchedLabel => _lastMatchedLabel;
 
+  /// Endpoint that owns [lastMatchedEpisodeId]; required to re-fetch or to
+  /// drive the classic mpv renderer.
+  String get lastMatchedServerUrl => _lastMatchedServerUrl;
+
+  String get lastMatchedServerLabel => _lastMatchedServerLabel;
+
   void updateMediaDuration(Duration duration) {
     if (duration <= Duration.zero || duration == _mediaDuration) return;
     _mediaDuration = duration;
@@ -113,6 +121,8 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
     _heatmapSegments = heatmapSegments;
     _lastMatchedEpisodeId = null;
     _lastMatchedLabel = '';
+    _lastMatchedServerUrl = '';
+    _lastMatchedServerLabel = '';
     if (mediaDuration != null && mediaDuration > Duration.zero) {
       _mediaDuration = mediaDuration;
     }
@@ -146,6 +156,8 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
         if (matched != null && matched.comments.isNotEmpty) {
           _lastMatchedEpisodeId = matched.episodeId;
           _lastMatchedLabel = matched.label;
+          _lastMatchedServerUrl = matched.serverUrl;
+          _lastMatchedServerLabel = matched.serverLabel;
           _sources['danmu_api'] = _DanmakuSourceBucket(
             info: DanmakuSourceInfo(
               sourceId: 'danmu_api',
@@ -181,13 +193,17 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
     return client.searchAnime(keyword);
   }
 
-  /// Fetches episodes for [bangumiId] from the configured `danmu_api` sidecar.
-  Future<List<DanmuEpisodeInfo>> fetchSidecarEpisodes(String bangumiId) async {
+  /// Fetches episodes for [bangumiId] from the endpoint that produced the
+  /// search result (falls back to the primary sidecar).
+  Future<List<DanmuEpisodeInfo>> fetchSidecarEpisodes(
+    String bangumiId, {
+    String? serverUrl,
+  }) async {
     final client = _sidecarClient;
     if (client == null || !client.isConfigured) {
       return const <DanmuEpisodeInfo>[];
     }
-    return client.fetchBangumiEpisodes(bangumiId);
+    return client.fetchBangumiEpisodes(bangumiId, server: serverUrl);
   }
 
   /// Fetches and binds a manually selected episode from `danmu_api`.
@@ -195,6 +211,8 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
     required String episodeKey,
     required int episodeId,
     required String label,
+    String? serverUrl,
+    String? serverLabel,
     Duration? mediaDuration,
   }) async {
     if (mediaDuration != null && mediaDuration > Duration.zero) {
@@ -205,10 +223,13 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
       final comments = await client.fetchCommentsByEpisodeId(
         episodeId,
         sourceId: 'danmu_api',
+        server: serverUrl,
       );
       if (comments.isNotEmpty) {
         _lastMatchedEpisodeId = episodeId;
         _lastMatchedLabel = label;
+        _lastMatchedServerUrl = serverUrl ?? '';
+        _lastMatchedServerLabel = serverLabel ?? '';
         _sources['danmu_api'] = _DanmakuSourceBucket(
           info: DanmakuSourceInfo(
             sourceId: 'danmu_api',
@@ -563,6 +584,8 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
     _densityBuckets = const <DanmakuDensityBucket>[];
     _lastMatchedEpisodeId = null;
     _lastMatchedLabel = '';
+    _lastMatchedServerUrl = '';
+    _lastMatchedServerLabel = '';
     _timelineRevision++;
     _emitSources();
   }

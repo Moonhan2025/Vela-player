@@ -313,10 +313,13 @@ class VelaPlayerController extends ChangeNotifier {
     return const <DanmuAnimeSearchResult>[];
   }
 
-  Future<List<DanmuEpisodeInfo>> fetchDanmakuEpisodes(String bangumiId) async {
+  Future<List<DanmuEpisodeInfo>> fetchDanmakuEpisodes(
+    String bangumiId, {
+    String? serverUrl,
+  }) async {
     final pipeline = danmakuPipeline;
     if (pipeline is VelaDanmakuPipeline) {
-      return pipeline.fetchSidecarEpisodes(bangumiId);
+      return pipeline.fetchSidecarEpisodes(bangumiId, serverUrl: serverUrl);
     }
     return const <DanmuEpisodeInfo>[];
   }
@@ -324,6 +327,8 @@ class VelaPlayerController extends ChangeNotifier {
   Future<bool> bindDanmakuEpisode({
     required int episodeId,
     required String label,
+    String? serverUrl,
+    String? serverLabel,
   }) async {
     final pipeline = danmakuPipeline;
     if (pipeline is! VelaDanmakuPipeline) return false;
@@ -333,12 +338,20 @@ class VelaPlayerController extends ChangeNotifier {
       episodeKey: episodeKey,
       episodeId: episodeId,
       label: label,
+      serverUrl: serverUrl,
+      serverLabel: serverLabel,
       mediaDuration: _playbackState.duration,
     );
     _danmakuSources = res.sources;
     _densityBuckets = res.densityBuckets;
     if (res.totalMergedCount > 0) {
-      unawaited(_pushClassicDanmaku(episodeId, label));
+      unawaited(
+        _pushClassicDanmaku(
+          episodeId,
+          label,
+          serverUrl: pipeline.lastMatchedServerUrl,
+        ),
+      );
       pushToast(
         '弹幕绑定成功（共 ${res.totalMergedCount} 条）',
         subtitle: label,
@@ -546,13 +559,20 @@ class VelaPlayerController extends ChangeNotifier {
       }
     } catch (_) {}
 
+    // Identity resolution can still be in flight when the first media opens;
+    // fall back to filename parsing so the danmaku match always receives the
+    // absolute episode number (season mapping depends on it).
+    final parsedName = LocalFileMediaSourceProvider.parseTitleAndEpisode(
+      p.basenameWithoutExtension(item.locator),
+    );
+
     final pipeline = danmakuPipeline;
     if (pipeline is VelaDanmakuPipeline) {
       final res = await pipeline.loadForEpisode(
         episodeKey: episodeKey,
         localSidecarPath: sidecarPath,
-        mediaTitle: identity?.series.title ?? item.displayTitle,
-        episodeNumber: identity?.episodeIndex,
+        mediaTitle: identity?.series.title ?? parsedName.title,
+        episodeNumber: identity?.episodeIndex ?? parsedName.episodeNumber,
         fileNameForMatch: p.basenameWithoutExtension(item.locator),
         fileHash16Mb: identity?.partialFileHash16Mb,
         fileSizeBytes: fileSize,
@@ -565,7 +585,11 @@ class VelaPlayerController extends ChangeNotifier {
       final matchedEpisodeId = pipeline.lastMatchedEpisodeId;
       if (matchedEpisodeId != null) {
         unawaited(
-          _pushClassicDanmaku(matchedEpisodeId, pipeline.lastMatchedLabel),
+          _pushClassicDanmaku(
+            matchedEpisodeId,
+            pipeline.lastMatchedLabel,
+            serverUrl: pipeline.lastMatchedServerUrl,
+          ),
         );
       }
 
@@ -602,7 +626,11 @@ class VelaPlayerController extends ChangeNotifier {
 
   /// Hands an already matched sidecar episode to the classic mpv renderer so
   /// the ASS overlay shows the same comments the Flutter path would draw.
-  Future<void> _pushClassicDanmaku(int episodeId, String label) async {
+  Future<void> _pushClassicDanmaku(
+    int episodeId,
+    String label, {
+    String serverUrl = '',
+  }) async {
     if (!usesMpvDanmaku) return;
     final backend = playerBackend;
     if (backend is! LibmpvPlanBPlayerBackend ||
@@ -615,6 +643,7 @@ class VelaPlayerController extends ChangeNotifier {
       episodeId: episodeId,
       animeTitle: title,
       episodeTitle: label,
+      apiServer: serverUrl,
     );
   }
 
@@ -847,6 +876,15 @@ class VelaPlayerController extends ChangeNotifier {
       )
       ..writeln('mpvDanmakuScriptReady = $mpvDanmakuScriptReady')
       ..writeln('mpvDanmakuCount = $mpvDanmakuCount')
+      ..writeln(
+        'danmuServers = ${runtimeConfig.danmuServers.map((s) => s.url).join(', ')}',
+      )
+      ..writeln(
+        'danmuLastServer = ${danmakuPipeline is VelaDanmakuPipeline ? (danmakuPipeline as VelaDanmakuPipeline).lastMatchedServerUrl : "n/a"}',
+      )
+      ..writeln(
+        'danmuLastLabel = ${danmakuPipeline is VelaDanmakuPipeline ? (danmakuPipeline as VelaDanmakuPipeline).lastMatchedLabel : "n/a"}',
+      )
       ..writeln('vf = ${_telemetry.vf}')
       ..writeln('--- logs (${_logs.length}) ---');
     for (final entry in _logs) {
@@ -878,6 +916,7 @@ VelaPlayerController createDesktopVelaController(VelaRuntimeConfig config) {
     surfaceHost: surfaceHost,
     mpvDanmakuEnabled: config.usesMpvDanmaku,
     danmuApiEndpoint: config.danmuApiEndpoint,
+    danmuApiServersSpec: config.danmuApiServersSpec,
     mpvLogFile: config.mpvLogFile,
   );
   final quality = AnimeJaNaiQualityEngine(backend: backend);
@@ -890,6 +929,7 @@ VelaPlayerController createDesktopVelaController(VelaRuntimeConfig config) {
     sidecarClient: DanmuApiSidecarClient(
       baseEndpoint: config.danmuApiEndpoint,
       launcherPath: config.danmuApiLauncherPath,
+      serverEndpoints: config.danmuServers,
     ),
   );
   return VelaPlayerController(

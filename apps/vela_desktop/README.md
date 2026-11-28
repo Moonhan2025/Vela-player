@@ -28,10 +28,36 @@ input, so `uosc_danmaku`'s own hotkeys and right-click search menus are unavaila
 Use Vela's Flutter `Ctrl+D` search/bind dialog instead; the matched episode id is
 forwarded to the mpv script via `script-message`. The uosc control bar is not ported.
 
+## Danmaku sources & style parity
+
+Both renderers share one server list: the optional `danmuApiServers` override in
+`vela_runtime.json` (machine-local), otherwise the `api_server` line from the
+injected `script-opts/uosc_danmaku.conf` (dandanplay-compatible proxy first, local
+`danmu_api` sidecar second). The Flutter pipeline mirrors the script's matching:
+
+- 16MB MD5 + filename match per server, then a season-aware search fallback that
+  maps absolute episode numbers onto season-local ones (S1 = 14 episodes, so
+  absolute 20 → season 2 episode 6) using the official `episodeCount`, not the
+  bangumi episode array length (which includes SP/OVA and shifts the mapping).
+- Among episode-number-verified candidates the richest comment pool wins;
+  server-side hash/filename "matches" are only used when no episode number is
+  available (movies). The winning server URL is forwarded to the classic script
+  as the 4th `load-danmaku` argument so both renderers bind the same episode
+  (e.g. Koori no Jouheki 20 → 「冰之城墙 第二季 · 第6话 文化祭」, 1807 comments
+  after merge, identical to the mpv.net reference).
+
+The Flutter overlay draws on the same 1920x1080 reference canvas as
+`uosc_danmaku` (fontsize 66, outline 1, shadow 0.6, logarithmic merge growth), so
+font size, lane pitch and stroke weight track the video window like the ASS
+renderer. Outlines use four-direction offset glyphs instead of stroked text
+painters: stroke text re-rasterizes glyph paths every frame and dropped dense
+scenes to ~45 FPS, while offset glyphs keep the overlay at display refresh rate
+(160 Hz measured in Profile).
+
 ## Build
 
 ```powershell
-apps/vela_desktop/scripts/build_windows.ps1 -Config Debug -Offline -FlutterBin "H:\Tools\flutter\bin\flutter.bat"
+apps/vela_desktop/scripts/build_windows.ps1 -Config Debug -Offline -FlutterBin "<flutter-root>\bin\flutter.bat"
 ```
 
 The script stops a running `vela_desktop.exe` first (LNK1168), injects the local
