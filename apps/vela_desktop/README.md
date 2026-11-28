@@ -70,6 +70,13 @@ same option).
 - Fullscreen is one click (OSD button, F11/F or double-click on the stage):
   the custom title bar hides immediately and the window covers `rcMonitor`;
   F11/Escape toggles back.
+- Vela is single-instance: launching it again restores and focuses the
+  existing window instead of spawning a second Plan B video host.
+- Danmaku sprites are composited opaquely once and drawn at the configured
+  opacity as a group (libass `\alpha` semantics), so the fill stays bright
+  while the outline only rims the glyph. The transparent stage hole carries
+  alpha=1 and the runner invalidates the window after host syncs, which
+  clears stale DWM black patches on Win11 24H2.
 
 ## Build
 

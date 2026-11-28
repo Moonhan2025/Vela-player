@@ -368,6 +368,14 @@ void FlutterWindow::SynthesizeChildPointerRelease() {
 void FlutterWindow::SyncVideoHost() {
   video_host_.SyncToOwner(GetHandle(), stage_left_, stage_top_, stage_width_,
                           stage_height_, stage_visible_);
+  HWND hwnd = GetHandle();
+  if (hwnd != nullptr) {
+    // Win11 24H2 DWM occasionally keeps a stale black sub-rectangle over the
+    // transparent client area after the active video rect changes; invalidate
+    // the window surface so the alpha=0 stage hole is recomposited.
+    RedrawWindow(hwnd, nullptr, nullptr,
+                 RDW_INVALIDATE | RDW_ALLCHILDREN);
+  }
 }
 
 flutter::EncodableMap FlutterWindow::BuildWindowStateMap() const {

@@ -372,7 +372,7 @@ class _VelaShellPageState extends State<VelaShellPage>
                     unawaited(ctrl.setRate(_preBoostRate));
                     setState(() => _speedBoosting = false);
                   },
-                  child: const SizedBox.expand(),
+                  child: const ColoredBox(color: Color(0x01000000)),
                 ),
               ),
               IgnorePointer(

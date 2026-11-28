@@ -215,7 +215,7 @@ class _VelaInteractiveIconButtonState extends State<VelaInteractiveIconButton> {
         : 0.0;
     final bgColor = widget.active
         ? widget.activeColor.withValues(alpha: _hovered ? 0.26 : 0.14)
-        : (_hovered ? const Color(0x2EFFFFFF) : Colors.transparent);
+        : (_hovered ? const Color(0x14FFFFFF) : Colors.transparent);
 
     return VelaTooltip(
       message: widget.tooltip,
@@ -323,10 +323,10 @@ class _VelaInteractivePillButtonState extends State<VelaInteractivePillButton> {
         : 0.0;
     final bgColor = widget.active
         ? widget.accent.withValues(alpha: _hovered ? 0.30 : 0.22)
-        : (_hovered ? const Color(0x28FFFFFF) : const Color(0x18FFFFFF));
+        : (_hovered ? const Color(0x1AFFFFFF) : const Color(0x10FFFFFF));
     final borderColor = widget.active
         ? widget.accent.withValues(alpha: _hovered ? 0.9 : 0.7)
-        : (_hovered ? const Color(0x44FFFFFF) : const Color(0x22FFFFFF));
+        : (_hovered ? const Color(0x30FFFFFF) : const Color(0x1AFFFFFF));
 
     final button = MouseRegion(
       cursor: SystemMouseCursors.click,

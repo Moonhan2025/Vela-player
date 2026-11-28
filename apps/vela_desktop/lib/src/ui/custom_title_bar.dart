@@ -170,7 +170,7 @@ class _TitleBarAction extends StatefulWidget {
     required this.icon,
     required this.onTap,
     this.iconSize = 15,
-    this.hoverColor = const Color(0xFF272B36),
+    this.hoverColor = const Color(0x1AFFFFFF),
     this.active = false,
   });
 

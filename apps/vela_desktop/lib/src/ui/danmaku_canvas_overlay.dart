@@ -1,4 +1,5 @@
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
@@ -70,6 +71,10 @@ class _DanmakuCanvasOverlayState extends State<DanmakuCanvasOverlay> {
       painter.pipeline = widget.pipeline;
       painter.clearCaches();
     }
+    if ((painter.opacity - widget.opacity).abs() > 0.001) {
+      painter.opacity = widget.opacity;
+      painter._disposeSprites();
+    }
     painter.positionProvider = widget.positionProvider;
     painter.opacity = widget.opacity;
     painter.displayAreaFraction = widget.displayAreaFraction;
@@ -87,6 +92,11 @@ class _DanmakuCanvasOverlayState extends State<DanmakuCanvasOverlay> {
       return const SizedBox.shrink();
     }
     _syncPainter();
+    final dpr = MediaQuery.devicePixelRatioOf(context);
+    if ((_painter.dpr - dpr).abs() > 0.01) {
+      _painter.dpr = dpr;
+      _painter.clearCaches();
+    }
     return RepaintBoundary(
       child: CustomPaint(
         painter: _painter,
@@ -121,13 +131,21 @@ class _DanmakuPainter extends CustomPainter {
   double scrollSpeed;
   bool scaleWithScreen;
   bool avoidSubtitles;
+  double dpr = 1.0;
 
   void clearCaches() {
     _cachedLayout = const <DanmakuLayoutItem>[];
     _cachedRevision = -1;
-    _fillCache.clear();
-    _strokeCache.clear();
+    _cachedStyleSignature = '';
+    _disposeSprites();
     _widthCache.clear();
+  }
+
+  void _disposeSprites() {
+    for (final sprite in _spriteCache.values) {
+      sprite.image.dispose();
+    }
+    _spriteCache.clear();
   }
 
   static const String _fontFamily = 'Microsoft YaHei';
@@ -138,9 +156,10 @@ class _DanmakuPainter extends CustomPainter {
   static const double _referenceCanvasHeight = 1080.0;
   static const double _referenceFontSize = 66.0;
 
-  // TextPainter caches keyed by text + color + fontSize + opacity.
-  final Map<String, TextPainter> _strokeCache = <String, TextPainter>{};
-  final Map<String, TextPainter> _fillCache = <String, TextPainter>{};
+  // Pre-composited sprites: outline + fill are rasterized opaquely once, then
+  // drawn with group opacity. This matches libass `\alpha` semantics and keeps
+  // the fill bright (tinting the fill itself would darken it under the outline).
+  final Map<String, _DanmakuSprite> _spriteCache = <String, _DanmakuSprite>{};
   final Map<String, double> _widthCache = <String, double>{};
 
   // Cached deterministic DanmakuArray layout.
@@ -191,14 +210,12 @@ class _DanmakuPainter extends CustomPainter {
 
       if (x + item.width < -16 || x > size.width + 16) continue;
 
-      final fill = _obtainFillPainter(item);
-      final outline = _obtainOutlinePainter(item);
-      _paintComment(canvas, item, fill, outline, Offset(x, item.y));
+      final sprite = _obtainSprite(item);
+      _paintComment(canvas, item, sprite, Offset(x, item.y));
     }
 
-    if (_fillCache.length > 1200) {
-      _fillCache.clear();
-      _strokeCache.clear();
+    if (_spriteCache.length > 320) {
+      _disposeSprites();
     }
     if (_widthCache.length > 2400) {
       _widthCache.clear();
@@ -350,43 +367,32 @@ class _DanmakuPainter extends CustomPainter {
   void _paintComment(
     Canvas canvas,
     DanmakuLayoutItem item,
-    TextPainter fill,
-    TextPainter outline,
+    _DanmakuSprite sprite,
     Offset offset,
   ) {
     if (item.comment.isSelf) {
+      final textW = sprite.width - sprite.pad * 2;
+      final textH = sprite.height - sprite.pad * 2;
       final pill = RRect.fromRectAndRadius(
-        Rect.fromLTWH(
-          offset.dx - 8,
-          offset.dy - 3,
-          fill.width + 16,
-          fill.height + 6,
-        ),
+        Rect.fromLTWH(offset.dx - 6, offset.dy - 2, textW + 12, textH + 4),
         const Radius.circular(6),
       );
       canvas.drawRRect(
         pill,
         Paint()
-          ..color = const Color(0x6600AEEC)
+          ..color = const Color(0x6612B5F5)
           ..style = PaintingStyle.fill,
       );
       canvas.drawRRect(
         pill,
         Paint()
-          ..color = const Color(0xCC00AEEC)
+          ..color = const Color(0xCC12B5F5)
           ..style = PaintingStyle.stroke
           ..strokeWidth = 1.2,
       );
     }
-    // Four-direction offset fill instead of a stroked TextPainter: stroke text
-    // re-rasterizes glyph paths every frame and collapses dense 4K overlays to
-    // ~45 FPS, while offset glyph draws stay on the raster cache.
-    final outlineRadius = math.max(0.8, item.fontSize / _referenceFontSize);
-    outline.paint(canvas, offset + Offset(-outlineRadius, 0));
-    outline.paint(canvas, offset + Offset(outlineRadius, 0));
-    outline.paint(canvas, offset + Offset(0, -outlineRadius));
-    outline.paint(canvas, offset + Offset(0, outlineRadius));
-    fill.paint(canvas, offset);
+    final paint = Paint()..filterQuality = FilterQuality.medium;
+    canvas.drawImage(sprite.image, offset - Offset(sprite.pad, sprite.pad), paint);
   }
 
   TextSpan _buildSpan(
@@ -406,62 +412,85 @@ class _DanmakuPainter extends CustomPainter {
     );
   }
 
-  TextPainter _obtainFillPainter(DanmakuLayoutItem item) {
+  _DanmakuSprite _obtainSprite(DanmakuLayoutItem item) {
     final key =
-        '${item.displayText}|${item.comment.colorArgb}|${item.fontSize.toStringAsFixed(1)}|${opacity.toStringAsFixed(2)}';
-    return _fillCache.putIfAbsent(key, () {
-      final baseColor = Color(item.comment.colorArgb).withValues(alpha: opacity);
-      final baseStyle = TextStyle(
-        color: baseColor,
-        fontSize: item.fontSize,
-        fontFamily: _fontFamily,
-        fontWeight: FontWeight.w700,
-        height: 1.2,
-      );
-      final countStyle = TextStyle(
-        color: baseColor,
-        fontSize: item.fontSize,
-        fontFamily: _fontFamily,
-        fontWeight: FontWeight.w700,
-        fontStyle: FontStyle.italic,
-        height: 1.2,
-      );
-      final tp = TextPainter(
-        text: _buildSpan(item, baseStyle: baseStyle, countStyle: countStyle),
-        textDirection: TextDirection.ltr,
-        maxLines: 1,
-      )..layout();
-      return tp;
-    });
-  }
+        '${item.displayText}|${item.comment.colorArgb}|${item.fontSize.toStringAsFixed(1)}|${item.mergeCount}|${opacity.toStringAsFixed(2)}|${dpr.toStringAsFixed(2)}';
+    final cached = _spriteCache[key];
+    if (cached != null) return cached;
 
-  TextPainter _obtainOutlinePainter(DanmakuLayoutItem item) {
-    final key =
-        '${item.displayText}|${item.fontSize.toStringAsFixed(1)}|${opacity.toStringAsFixed(2)}';
-    return _strokeCache.putIfAbsent(key, () {
-      final outlineColor = Colors.black.withValues(alpha: opacity);
-      final baseStyle = TextStyle(
-        color: outlineColor,
-        fontSize: item.fontSize,
-        fontFamily: _fontFamily,
-        fontWeight: FontWeight.w700,
-        height: 1.2,
-      );
-      final countStyle = TextStyle(
-        color: outlineColor,
-        fontSize: item.fontSize,
-        fontFamily: _fontFamily,
-        fontWeight: FontWeight.w700,
-        fontStyle: FontStyle.italic,
-        height: 1.2,
-      );
-      final tp = TextPainter(
-        text: _buildSpan(item, baseStyle: baseStyle, countStyle: countStyle),
-        textDirection: TextDirection.ltr,
-        maxLines: 1,
-      )..layout();
-      return tp;
-    });
+    final outlineRadius = math.max(0.8, item.fontSize / _referenceFontSize);
+    final pad = outlineRadius + 1.0;
+
+    final fillColor = Color(item.comment.colorArgb);
+    final fillBase = TextStyle(
+      color: fillColor,
+      fontSize: item.fontSize,
+      fontFamily: _fontFamily,
+      fontWeight: FontWeight.w700,
+      height: 1.2,
+    );
+    final fillCount = TextStyle(
+      color: fillColor,
+      fontSize: item.fontSize,
+      fontFamily: _fontFamily,
+      fontWeight: FontWeight.w700,
+      fontStyle: FontStyle.italic,
+      height: 1.2,
+    );
+    final fill = TextPainter(
+      text: _buildSpan(item, baseStyle: fillBase, countStyle: fillCount),
+      textDirection: TextDirection.ltr,
+      maxLines: 1,
+    )..layout();
+
+    const outlineColor = Color(0xFF000000);
+    final outline = TextPainter(
+      text: _buildSpan(
+        item,
+        baseStyle: fillBase.copyWith(color: outlineColor),
+        countStyle: fillCount.copyWith(color: outlineColor),
+      ),
+      textDirection: TextDirection.ltr,
+      maxLines: 1,
+    )..layout();
+
+    final width = fill.width + pad * 2;
+    final height = fill.height + pad * 2;
+
+    final recorder = ui.PictureRecorder();
+    final recording = Canvas(recorder);
+    recording.scale(dpr);
+    // Group alpha baked at rasterization time (libass `\alpha` semantics):
+    // the opaque fill stays bright and the whole sprite is composited at the
+    // user opacity, avoiding both dark fill underlays and per-frame layers.
+    recording.saveLayer(
+      Rect.fromLTWH(0, 0, width, height),
+      Paint()..color = Color.fromRGBO(0, 0, 0, opacity),
+    );
+    final base = Offset(pad, pad);
+    outline.paint(recording, base + Offset(-outlineRadius, 0));
+    outline.paint(recording, base + Offset(outlineRadius, 0));
+    outline.paint(recording, base + Offset(0, -outlineRadius));
+    outline.paint(recording, base + Offset(0, outlineRadius));
+    fill.paint(recording, base);
+    recording.restore();
+    final picture = recorder.endRecording();
+    final image = picture.toImageSync(
+      (width * dpr).ceil(),
+      (height * dpr).ceil(),
+    );
+    picture.dispose();
+    fill.dispose();
+    outline.dispose();
+
+    final sprite = _DanmakuSprite(
+      image: image,
+      width: width,
+      height: height,
+      pad: pad,
+    );
+    _spriteCache[key] = sprite;
+    return sprite;
   }
 
   @override
@@ -476,4 +505,18 @@ class _DanmakuPainter extends CustomPainter {
         oldDelegate.avoidSubtitles != avoidSubtitles ||
         oldDelegate.pipeline != pipeline;
   }
+}
+
+class _DanmakuSprite {
+  const _DanmakuSprite({
+    required this.image,
+    required this.width,
+    required this.height,
+    required this.pad,
+  });
+
+  final ui.Image image;
+  final double width;
+  final double height;
+  final double pad;
 }
