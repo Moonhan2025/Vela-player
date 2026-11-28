@@ -153,12 +153,19 @@ class _DanmakuPainter extends CustomPainter {
   // uosc_danmaku lays out ASS events on a fixed 1920x1080 canvas with
   // fontsize 66; mirror that reference so on-screen proportions match the
   // mpv.net classic renderer instead of using a fixed logical font size.
+  // Reference font size for a 1080p-tall stage. The ASS script's 66px reads far
+// too large on 4K fullscreen (logo-sized glyphs), so the Flutter overlay uses
+// a calmer 36px baseline while the slider still scales it 30%-200%.
   static const double _referenceCanvasHeight = 1080.0;
-  static const double _referenceFontSize = 66.0;
+  static const double _referenceFontSize = 36.0;
 
-  // Lane pitch in multiples of the font size; 1.24 keeps the lines airy
-  // instead of stacking glyphs edge-to-edge like the raw ASS lane height.
-  static const double _lanePitch = 1.24;
+  // Outline thickness stays proportional to the glyph (ASS \bord≈1 at 66px)
+  // independent of the chosen baseline font size.
+  static const double _outlineRatioBase = 66.0;
+
+  // Lane pitch in multiples of the font size; 1.5 leaves a clear gap between
+  // lines so semi-transparent glyph outlines never fuse with their neighbours.
+  static const double _lanePitch = 1.5;
 
   // Pre-composited sprites: outline + fill are rasterized opaquely once, then
   // drawn with group opacity. This matches libass `\alpha` semantics and keeps
@@ -422,7 +429,7 @@ class _DanmakuPainter extends CustomPainter {
     final cached = _spriteCache[key];
     if (cached != null) return cached;
 
-    final outlineRadius = math.max(0.8, item.fontSize / _referenceFontSize);
+    final outlineRadius = math.max(0.8, item.fontSize / _outlineRatioBase);
     final pad = outlineRadius + 1.0;
 
     final fillColor = Color(item.comment.colorArgb);

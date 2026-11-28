@@ -110,7 +110,7 @@ class LibmpvPlanBPlayerBackend implements PlayerBackend {
     'max_screen_danmaku': '28',
     'chConvert': '1',
     'fontname': 'Microsoft YaHei',
-    'fontsize': '66',
+    'fontsize': '36',
     'bold': 'yes',
     'outline': '1',
     'shadow': '0',
