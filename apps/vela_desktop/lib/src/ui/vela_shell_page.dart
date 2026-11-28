@@ -55,6 +55,7 @@ class _VelaShellPageState extends State<VelaShellPage>
   bool _searchDialogOpen = false;
   bool _speedBoosting = false;
   double _preBoostRate = 1.0;
+  DateTime? _arrowRightDownAt;
   Rect? _lastScheduledRect;
   double? _lastScheduledDpr;
   bool? _lastScheduledVisible;
@@ -82,6 +83,12 @@ class _VelaShellPageState extends State<VelaShellPage>
   void _onControllerChanged() {
     final mediaVisible = widget.controller.mediaVisible;
     final isPlaying = widget.controller.playbackState.isPlaying;
+    if (!mediaVisible && _speedBoosting) {
+      _arrowRightDownAt = null;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _endSpeedBoost();
+      });
+    }
     if (mediaVisible != _lastMediaVisible || isPlaying != _lastIsPlaying) {
       _lastMediaVisible = mediaVisible;
       _lastIsPlaying = isPlaying;
@@ -168,6 +175,21 @@ class _VelaShellPageState extends State<VelaShellPage>
     });
   }
 
+  void _startSpeedBoost() {
+    if (_speedBoosting) return;
+    _preBoostRate = widget.controller.playbackState.rate;
+    if (_preBoostRate < 1.99) {
+      unawaited(widget.controller.setRate(2.0));
+    }
+    setState(() => _speedBoosting = true);
+  }
+
+  void _endSpeedBoost() {
+    if (!_speedBoosting) return;
+    unawaited(widget.controller.setRate(_preBoostRate));
+    setState(() => _speedBoosting = false);
+  }
+
   void _scheduleStageSync() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
@@ -190,6 +212,21 @@ class _VelaShellPageState extends State<VelaShellPage>
   }
 
   KeyEventResult _handleKeyEvent(FocusNode node, KeyEvent event) {
+    final ctrl = widget.controller;
+    if (event is KeyUpEvent) {
+      if (event.logicalKey == LogicalKeyboardKey.arrowRight &&
+          _arrowRightDownAt != null) {
+        final held = DateTime.now().difference(_arrowRightDownAt!);
+        _arrowRightDownAt = null;
+        _endSpeedBoost();
+        if (held < const Duration(milliseconds: 250) && ctrl.mediaVisible) {
+          unawaited(ctrl.seekBy(const Duration(seconds: 5)));
+          _bumpOsdVisibility();
+        }
+        return KeyEventResult.handled;
+      }
+      return KeyEventResult.ignored;
+    }
     if (event is! KeyDownEvent) return KeyEventResult.ignored;
     if (_danmakuFocusNode.hasFocus) {
       if (event.logicalKey == LogicalKeyboardKey.escape) {
@@ -200,7 +237,6 @@ class _VelaShellPageState extends State<VelaShellPage>
       return KeyEventResult.ignored;
     }
 
-    final ctrl = widget.controller;
     final key = event.logicalKey;
 
     if (key == LogicalKeyboardKey.space || key == LogicalKeyboardKey.keyK) {
@@ -217,7 +253,11 @@ class _VelaShellPageState extends State<VelaShellPage>
       }
     } else if (key == LogicalKeyboardKey.arrowRight) {
       if (ctrl.mediaVisible) {
-        unawaited(ctrl.seekBy(const Duration(seconds: 5)));
+        // Hold right arrow for 2x fast-forward; a short tap still seeks +5s.
+        if (_arrowRightDownAt == null) {
+          _arrowRightDownAt = DateTime.now();
+          _startSpeedBoost();
+        }
         _bumpOsdVisibility();
         return KeyEventResult.handled;
       }
@@ -355,23 +395,11 @@ class _VelaShellPageState extends State<VelaShellPage>
                   onLongPressStart: (_) {
                     if (_danmakuFocusNode.hasFocus) return;
                     _shellFocusNode.requestFocus();
-                    _preBoostRate = ctrl.playbackState.rate;
-                    if (_preBoostRate < 1.99) {
-                      unawaited(ctrl.setRate(2.0));
-                    }
-                    setState(() => _speedBoosting = true);
+                    _startSpeedBoost();
                     _bumpOsdVisibility();
                   },
-                  onLongPressEnd: (_) {
-                    if (!_speedBoosting) return;
-                    unawaited(ctrl.setRate(_preBoostRate));
-                    setState(() => _speedBoosting = false);
-                  },
-                  onLongPressCancel: () {
-                    if (!_speedBoosting) return;
-                    unawaited(ctrl.setRate(_preBoostRate));
-                    setState(() => _speedBoosting = false);
-                  },
+                  onLongPressEnd: (_) => _endSpeedBoost(),
+                  onLongPressCancel: _endSpeedBoost,
                   child: const ColoredBox(color: Color(0x01000000)),
                 ),
               ),

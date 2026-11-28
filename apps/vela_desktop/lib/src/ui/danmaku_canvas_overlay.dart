@@ -156,6 +156,10 @@ class _DanmakuPainter extends CustomPainter {
   static const double _referenceCanvasHeight = 1080.0;
   static const double _referenceFontSize = 66.0;
 
+  // Lane pitch in multiples of the font size; 1.24 keeps the lines airy
+  // instead of stacking glyphs edge-to-edge like the raw ASS lane height.
+  static const double _lanePitch = 1.24;
+
   // Pre-composited sprites: outline + fill are rasterized opaquely once, then
   // drawn with group opacity. This matches libass `\alpha` semantics and keeps
   // the fill bright (tinting the fill itself would darken it under the outline).
@@ -273,7 +277,7 @@ class _DanmakuPainter extends CustomPainter {
         maxVisibleLanes: effectiveLanes,
         maxScreenDanmaku: maxScreenDanmaku,
         baseFontSize: baseFontSize,
-        laneHeight: baseFontSize,
+        laneHeight: baseFontSize * _lanePitch,
         topPadding: 0,
         bottomPadding: bottomPadding,
         horizontalGap: 12.0 * scale,
@@ -315,7 +319,7 @@ class _DanmakuPainter extends CustomPainter {
       maxVisibleLanes: maxVisibleLanes,
       maxScreenDanmaku: maxScreenDanmaku,
       baseFontSize: baseFontSize,
-      laneHeight: baseFontSize,
+      laneHeight: baseFontSize * _lanePitch,
       topPadding: 0,
       bottomPadding: bottomPadding,
       horizontalGap: 12.0 * scale,

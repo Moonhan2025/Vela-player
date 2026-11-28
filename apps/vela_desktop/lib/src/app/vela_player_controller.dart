@@ -779,7 +779,7 @@ class VelaPlayerController extends ChangeNotifier {
   }
 
   void setDanmakuFontScale(double scale) {
-    _danmakuFontScale = scale.clamp(0.6, 2.0);
+    _danmakuFontScale = scale.clamp(0.3, 2.0);
     notifyListeners();
   }
 

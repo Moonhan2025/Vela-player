@@ -1339,7 +1339,7 @@ class _DanmakuSettingsPopoverState extends State<_DanmakuSettingsPopover> {
           _sliderRow(
             '弹幕字号',
             _ctrl.danmakuFontScale,
-            0.6,
+            0.3,
             2.0,
             '${(_ctrl.danmakuFontScale * 100).round()}%',
             _ctrl.setDanmakuFontScale,

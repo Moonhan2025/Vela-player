@@ -249,8 +249,8 @@ class DanmakuLayoutEngine {
       if (item.dropped) continue;
       final c = item.comment;
       final width = math.max(1.0, measureWidth(item.displayText, item.fontSize));
-      // ASS lane pitch equals the event font size; merged fonts claim more.
-      final itemHeight = math.max(laneHeight, item.fontSize * 1.05);
+      // Lanes reserve the pitch plus extra room for merged (larger) fonts.
+      final itemHeight = math.max(laneHeight, item.fontSize * 1.12);
 
       if (c.mode == DanmakuMode.topFixed) {
         topFixedEntries.removeWhere((e) => e.endTime <= item.startTime);

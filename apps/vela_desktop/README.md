@@ -65,8 +65,10 @@ same option).
   弹幕速度, 弹幕随屏幕缩放, 防挡字幕, blocked keywords (comma separated) and
   the mounted-source list with per-source offsets. Settings apply live and the
   popover animates in/out.
-- Hold the left mouse button on the video for ~0.5 s to play at 2x (a
-  `» 2x 快进中` badge appears); release restores the previous rate.
+- Hold the left mouse button on the video, or hold the Right arrow key, to
+  play at 2x (a `» 2x 快进中` badge appears); release restores the previous
+  rate. A short Right-arrow tap seeks +5 s. Danmaku font size is adjustable
+  from 30% to 200%, and lanes keep a 1.24x font pitch for airy spacing.
 - Fullscreen is one click (OSD button, F11/F or double-click on the stage):
   the custom title bar hides immediately and the window covers `rcMonitor`;
   F11/Escape toggles back.
