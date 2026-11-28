@@ -41,8 +41,16 @@ class Win32PlanBSurfaceHost implements NativeVideoSurfaceHost {
   /// Emits file paths dropped onto the native Win32 window (`WM_DROPFILES`).
   Stream<List<String>> get droppedFilesStream => _droppedFilesController.stream;
 
+  /// Invoked when the native window finished an interactive move/resize so
+  /// the stage rect can be re-sent (channel messages can race the final move).
+  void Function()? onGeometrySettled;
+
   Future<dynamic> _handleNativeCall(MethodCall call) async {
     if (_disposed) return null;
+    if (call.method == 'onWindowGeometrySettled') {
+      onGeometrySettled?.call();
+      return null;
+    }
     if (call.method == 'onWindowStateChanged') {
       final raw = call.arguments;
       if (raw is Map<Object?, Object?>) {

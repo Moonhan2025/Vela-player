@@ -52,6 +52,8 @@ class FlutterWindow : public Win32Window {
 
   int stage_left_ = 0;
   int stage_top_ = 0;
+  int stage_offset_x_ = 0;
+  int stage_offset_y_ = 0;
   int stage_width_ = 0;
   int stage_height_ = 0;
   bool stage_visible_ = false;

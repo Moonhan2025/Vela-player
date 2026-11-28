@@ -48,6 +48,7 @@ class VelaPlayerController extends ChangeNotifier {
   PlaybackState _playbackState = const PlaybackState();
   PlaybackTelemetry _telemetry = const PlaybackTelemetry();
   WindowStateSnapshot _windowState = const WindowStateSnapshot();
+  int _windowGeometryRevision = 0;
   List<QualitySlotSpec> _slots = <QualitySlotSpec>[
     AnimeJaNaiQualityEngine.passthroughSlot,
   ];
@@ -130,6 +131,11 @@ class VelaPlayerController extends ChangeNotifier {
   PlaybackState get playbackState => _playbackState;
   PlaybackTelemetry get telemetry => _telemetry;
   WindowStateSnapshot get windowState => _windowState;
+
+  /// Bumped whenever the native window settled a move/resize; the shell uses
+  /// it to force one fresh stage-rect sync (channel races can leave a stale
+  /// offset even when the logical rect looks unchanged).
+  int get windowGeometryRevision => _windowGeometryRevision;
   List<QualitySlotSpec> get qualitySlots => _slots;
   int get activeSlot => _activeSlot;
   int? get lastSwitchMs => _lastSwitchMs;
@@ -167,6 +173,15 @@ class VelaPlayerController extends ChangeNotifier {
     if (_initialized || _disposed) return;
 
     await historyStore.load();
+
+    final host = playerBackend.surfaceHost;
+    if (host is Win32PlanBSurfaceHost) {
+      host.onGeometrySettled = () {
+        if (_disposed) return;
+        _windowGeometryRevision++;
+        notifyListeners();
+      };
+    }
 
     _subs.add(
       playerBackend.surfaceHost.windowStateStream.listen((ws) {

@@ -52,6 +52,7 @@ class _VelaShellPageState extends State<VelaShellPage>
   bool _lastMediaVisible = false;
   bool _lastIsPlaying = false;
   int _handledSearchPromptVersion = 0;
+  int _handledGeometryRevision = 0;
   bool _searchDialogOpen = false;
   bool _speedBoosting = false;
   double _preBoostRate = 1.0;
@@ -107,6 +108,13 @@ class _VelaShellPageState extends State<VelaShellPage>
           unawaited(_openDanmakuSearchDialog());
         }
       });
+    }
+
+    final geometryRevision = widget.controller.windowGeometryRevision;
+    if (geometryRevision != _handledGeometryRevision) {
+      _handledGeometryRevision = geometryRevision;
+      _lastScheduledRect = null;
+      _scheduleStageSync();
     }
   }
 

@@ -164,6 +164,12 @@ void FlutterWindow::SetupSurfaceChannel() {
           stage_width_ = ReadIntArg(*args, "width", 0);
           stage_height_ = ReadIntArg(*args, "height", 0);
           stage_visible_ = ReadBoolArg(*args, "visible", true);
+          // Flutter global coordinates are relative to the view (client
+          // area), so the stage rect is view-relative physical pixels. Store
+          // it as-is and add the client origin on each sync; this keeps the
+          // video host glued to the stage through moves and resizes.
+          stage_offset_x_ = stage_left_;
+          stage_offset_y_ = stage_top_;
           SyncVideoHost();
           EmitWindowStateIfChanged();
           result->Success();
@@ -366,8 +372,11 @@ void FlutterWindow::SynthesizeChildPointerRelease() {
 }
 
 void FlutterWindow::SyncVideoHost() {
-  video_host_.SyncToOwner(GetHandle(), stage_left_, stage_top_, stage_width_,
-                          stage_height_, stage_visible_);
+  // SyncToOwner expects view-relative pixels and anchors them to the current
+  // client origin internally, so moving/resizing the window keeps the host
+  // glued to the stage without waiting for another Flutter frame.
+  video_host_.SyncToOwner(GetHandle(), stage_offset_x_, stage_offset_y_,
+                          stage_width_, stage_height_, stage_visible_);
   HWND hwnd = GetHandle();
   if (hwnd != nullptr) {
     // Win11 24H2 DWM occasionally keeps a stale black sub-rectangle over the
@@ -585,6 +594,11 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
       }
       SyncVideoHost();
       EmitWindowStateIfChanged();
+      // Ask Flutter for one fresh stage rect after the move/resize settles;
+      // channel messages can race the final WM_MOVE and leave a stale offset.
+      if (surface_channel_) {
+        surface_channel_->InvokeMethod("onWindowGeometrySettled", nullptr);
+      }
       break;
     case WM_ACTIVATE:
       if (LOWORD(wparam) == WA_INACTIVE && is_window_dragging_) {
