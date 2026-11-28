@@ -562,6 +562,11 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     case WM_TIMER:
       if (wparam == kVideoRepaintTimerId) {
         if (hwnd != nullptr && stage_visible_) {
+          // Reapply the blur-behind trigger so DWM rebuilds the cached
+          // backdrop behind the transparent stage; a stale cached region
+          // otherwise keeps showing an older video frame (the hard vertical
+          // seam users see as "half the screen went dark").
+          EnableTransparentBackdrop();
           RedrawWindow(hwnd, nullptr, nullptr,
                        RDW_INVALIDATE | RDW_ALLCHILDREN);
           DwmFlush();
