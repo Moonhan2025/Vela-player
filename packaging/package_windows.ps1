@@ -40,6 +40,11 @@
 .PARAMETER NodeExe
   node.exe to bundle as danmu_api/node.exe. Falls back to VELA_NODE_BIN, PATH.
 
+.PARAMETER SidecarEnvPath
+  Optional explicit sidecar config to copy as danmu_api/config/.env. When omitted,
+  the local checkout's .env is never bundled; the staged .env is generated from
+  the upstream .env.example (default loopback token) instead.
+
 .PARAMETER Makensis
   makensis.exe. Falls back to MAKENSIS, PATH, then the default NSIS install dirs.
 
@@ -69,6 +74,7 @@ param(
     [string]$AjiRuntimeRoot,
     [string]$DanmuApiRoot,
     [string]$NodeExe,
+    [string]$SidecarEnvPath,
     [string]$Makensis,
     [string]$OutputDir,
 
@@ -324,6 +330,14 @@ if (-not [string]::IsNullOrWhiteSpace($danmuCandidate)) {
 $nodePath = Resolve-ToolPath -Explicit $NodeExe -EnvName 'VELA_NODE_BIN' `
     -CandidateNames @('node.exe', 'node')
 
+$sidecarEnv = $null
+if (-not [string]::IsNullOrWhiteSpace($SidecarEnvPath)) {
+    $envCandidate = [System.Environment]::ExpandEnvironmentVariables($SidecarEnvPath)
+    if (Test-Path -LiteralPath $envCandidate -PathType Leaf) {
+        $sidecarEnv = (Resolve-Path -LiteralPath $envCandidate).Path
+    }
+}
+
 $makensisCandidates = @()
 foreach ($base in @(${env:ProgramFiles(x86)}, $env:ProgramFiles)) {
     if (-not [string]::IsNullOrWhiteSpace($base)) {
@@ -353,6 +367,9 @@ if (-not $danmuRoot) {
 }
 if (-not $nodePath) {
     $missing.Add('-NodeExe / VELA_NODE_BIN pointing at node.exe')
+}
+if (-not [string]::IsNullOrWhiteSpace($SidecarEnvPath) -and -not $sidecarEnv) {
+    $missing.Add('-SidecarEnvPath pointing at an existing .env file')
 }
 if (-not $makensisPath) {
     $missing.Add('-Makensis / MAKENSIS / NSIS install dir (makensis.exe)')
@@ -550,6 +567,25 @@ foreach ($required in @('danmu_api/server.js', 'LICENSE', 'start_hidden.vbs', 's
     }
 }
 
+# Never ship the developer's machine-local sidecar secrets. The local .env may
+# carry a proxy URL/token; an explicit sanitized file can be supplied instead.
+$stagedConfigDir = Join-Path $sidecarDir 'config'
+$stagedEnv = Join-Path $stagedConfigDir '.env'
+if (Test-Path -LiteralPath $stagedEnv) {
+    Remove-Item -LiteralPath $stagedEnv -Force
+    Write-Step 'excluded local danmu_api/config/.env from the payload'
+}
+if ($sidecarEnv) {
+    New-Item -ItemType Directory -Path $stagedConfigDir -Force | Out-Null
+    Copy-Item -LiteralPath $sidecarEnv -Destination $stagedEnv -Force
+    Write-Step 'bundled explicit -SidecarEnvPath (review its contents before publishing)'
+} elseif (Test-Path -LiteralPath (Join-Path $stagedConfigDir '.env.example')) {
+    Copy-Item -LiteralPath (Join-Path $stagedConfigDir '.env.example') -Destination $stagedEnv -Force
+    Write-Step 'created config/.env from upstream .env.example (default loopback token, no local secrets)'
+} else {
+    Write-Step 'no sidecar config/.env bundled; upstream defaults apply'
+}
+
 Copy-Item -LiteralPath $nodePath -Destination (Join-Path $sidecarDir 'node.exe') -Force
 Write-Step "bundled node.exe -> danmu_api/node.exe ($([math]::Round((Get-Item -LiteralPath $nodePath).Length / 1MB, 2)) MB)"
 
@@ -600,10 +636,6 @@ $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 [System.IO.File]::WriteAllText((Join-Path $sidecarDir 'VELA-MODIFICATIONS.md'), $modifications, $utf8NoBom)
 [System.IO.File]::WriteAllText((Join-Path $sidecarDir 'VELA-AGPL-NOTICE.txt'), $agplNotice, $utf8NoBom)
 Write-Step 'wrote danmu_api/VELA-MODIFICATIONS.md + VELA-AGPL-NOTICE.txt'
-
-if (Test-Path -LiteralPath (Join-Path $sidecarDir 'config/.env')) {
-    Write-Host '  ! danmu_api/config/.env from the local checkout was bundled - review its token/proxy values before publishing.' -ForegroundColor Yellow
-}
 
 $nodeVersion = (& (Join-Path $sidecarDir 'node.exe') --version) 2>&1
 Write-Step "bundled node --version: $nodeVersion"
