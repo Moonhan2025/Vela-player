@@ -26,7 +26,7 @@ The GitHub Release installer and portable zip redistribute the following binarie
 
 | Component | Version | License | Notice / Source |
 | :--- | :--- | :--- | :--- |
-| **libmpv-2.dll** (mpv / AnimeJaNai build) | `v0.42.0-dev-g41868e175` | **GPL-2.0** | [LICENSES/libmpv-FFmpeg-NOTICE.txt](LICENSES/libmpv-FFmpeg-NOTICE.txt), [GPL-2.0.txt](LICENSES/GPL-2.0.txt); `https://github.com/mpv-player/mpv`, `https://github.com/the-database/mpv-AnimeJaNai` |
+| **libmpv-2.dll** (mpv / AnimeJaNai build) | `v0.42.0-dev-g41868e175` | **GPL-2.0** | [LICENSES/libmpv-FFmpeg-NOTICE.txt](LICENSES/libmpv-FFmpeg-NOTICE.txt), [GPL-2.0.txt](LICENSES/GPL-2.0.txt); source: `https://github.com/the-database/mpv/tree/41868e1757bea768b07b0e020aa11b9654772c22`; build: `https://github.com/the-database/mpv-winbuild` |
 | **FFmpeg** (inside libmpv) | `N-128915-g3d16b774d` | **GPL-2.0** for this AnimeJaNai build (upstream may be LGPL-2.1+/GPL-2.0+ by flags) | [LICENSES/libmpv-FFmpeg-NOTICE.txt](LICENSES/libmpv-FFmpeg-NOTICE.txt); `https://ffmpeg.org/legal.html` |
 | **libplacebo** (inside libmpv) | `v7.392.0` | **LGPL-2.1-or-later** | [LICENSES/libmpv-FFmpeg-NOTICE.txt](LICENSES/libmpv-FFmpeg-NOTICE.txt), [LGPL-2.1.txt](LICENSES/LGPL-2.1.txt); `https://github.com/haasn/libplacebo` |
 | **node.exe** | `22.23.5` | **MIT** | [LICENSES/Node.LICENSE](LICENSES/Node.LICENSE); `https://nodejs.org/` |
@@ -34,4 +34,4 @@ The GitHub Release installer and portable zip redistribute the following binarie
 | **Flutter / Dart packages** | build-dependent | **BSD-3-Clause / per package** | `data/flutter_assets/NOTICES.Z` in the installed app |
 | **danmu_api** | package snapshot | **AGPL-3.0** | `danmu_api/LICENSE` (source included in the package) |
 
-The exact libmpv-2.dll is a custom AnimeJaNai build. Upstream source is available at the links above; for the corresponding source/build configuration of this exact binary, contact the Vela maintainer via the repository Issues. AnimeJaNai models, TensorRT, CUDA and NVIDIA runtime packs are **not** bundled.
+The bundled libmpv-2.dll corresponds to the public `the-database/mpv` fork at commit `41868e1757bea768b07b0e020aa11b9654772c22` (version `v0.42.0-dev-g41868e175`); Windows build scripts are in `the-database/mpv-winbuild`. No local-only modifications are required to rebuild it. AnimeJaNai models, TensorRT, CUDA and NVIDIA runtime packs are **not** bundled.

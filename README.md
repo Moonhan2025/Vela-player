@@ -91,6 +91,7 @@ flutter analyze && flutter test
 - [Roadmap](https://github.com/Moonhan2025/Vela-player/blob/feat/stage1-m2-shell/docs/ROADMAP.md) · [Stage 1 M1 契约](https://github.com/Moonhan2025/Vela-player/blob/feat/stage1-m2-shell/docs/architecture/stage1-m1-contracts.md)
 - [Third-Party Licenses](https://github.com/Moonhan2025/Vela-player/blob/feat/stage1-m2-shell/THIRD_PARTY_LICENSES.md) · [Upstream](https://github.com/Moonhan2025/Vela-player/blob/feat/stage1-m2-shell/UPSTREAM.md)
 - [Bundled Licenses](https://github.com/Moonhan2025/Vela-player/tree/feat/stage1-m2-shell/LICENSES) · [libmpv / FFmpeg notice](https://github.com/Moonhan2025/Vela-player/blob/feat/stage1-m2-shell/LICENSES/libmpv-FFmpeg-NOTICE.txt)
+- 随包 libmpv 对应源码：[the-database/mpv @41868e175](https://github.com/the-database/mpv/tree/41868e1757bea768b07b0e020aa11b9654772c22) · [mpv-winbuild 构建脚本](https://github.com/the-database/mpv-winbuild)
 - 本仓库代码采用 **MIT**；`danmu_api` 为独立的 **AGPL-3.0** 侧车进程；随包 `libmpv-2.dll` / `node.exe` 的许可与源码说明见 `LICENSES/`。项目不内置盗版或灰区站点抓取规则。
 
 ## 致谢
