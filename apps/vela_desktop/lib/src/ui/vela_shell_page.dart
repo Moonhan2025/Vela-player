@@ -16,6 +16,7 @@ import 'empty_stage_home.dart';
 import 'episode_queue_drawer.dart';
 import 'playback_end_overlay.dart';
 import 'playback_osd_overlay.dart';
+import 'settings_drawer.dart';
 import 'vela_micro_widgets.dart';
 import 'vela_toast.dart';
 
@@ -59,6 +60,7 @@ class _VelaShellPageState extends State<VelaShellPage>
   int _handledGeometryRevision = 0;
   bool _searchDialogOpen = false;
   bool _queueDrawerOpen = false;
+  bool _settingsOpen = false;
   bool _autoHideLockedBeforeQueue = false;
   String? _autoAdvancedCompletionKey;
   bool _speedBoosting = false;
@@ -111,6 +113,9 @@ class _VelaShellPageState extends State<VelaShellPage>
     if (!mediaVisible && _queueDrawerOpen) {
       _queueDrawerOpen = false;
       _autoHideLocked = _autoHideLockedBeforeQueue;
+    }
+    if (widget.controller.diagnosticsOpen && _settingsOpen) {
+      _settingsOpen = false;
     }
 
     final playbackStatus = widget.controller.playbackState.status;
@@ -199,6 +204,15 @@ class _VelaShellPageState extends State<VelaShellPage>
       _bumpOsdVisibility();
       _shellFocusNode.requestFocus();
     }
+  }
+
+  void _toggleSettings() {
+    final willOpen = !_settingsOpen;
+    setState(() => _settingsOpen = willOpen);
+    if (willOpen && widget.controller.diagnosticsOpen) {
+      widget.controller.toggleDiagnosticsDrawer();
+    }
+    _bumpOsdVisibility();
   }
 
   void _onTick(Duration elapsed) {
@@ -418,7 +432,12 @@ class _VelaShellPageState extends State<VelaShellPage>
                     ],
                   ),
                 ),
-                if (ctrl.diagnosticsOpen)
+                if (_settingsOpen)
+                  SettingsDrawer(
+                    controller: ctrl,
+                    onClose: () => setState(() => _settingsOpen = false),
+                  )
+                else if (ctrl.diagnosticsOpen)
                   DiagnosticsDrawer(
                     controller: ctrl,
                     uiFpsListenable: _uiFps,
@@ -555,6 +574,8 @@ class _VelaShellPageState extends State<VelaShellPage>
                   onUserInteraction: _bumpOsdVisibility,
                   onOpenEpisodeQueue: _openEpisodeQueue,
                   queueDrawerOpen: _queueDrawerOpen,
+                  onOpenSettings: _toggleSettings,
+                  settingsDrawerOpen: _settingsOpen,
                   onLockAutoHideChanged: (locked) {
                     _autoHideLocked = locked;
                     if (!locked) _bumpOsdVisibility();

@@ -35,6 +35,8 @@ class PlaybackOsdOverlay extends StatefulWidget {
     required this.onLockAutoHideChanged,
     this.onOpenEpisodeQueue,
     this.queueDrawerOpen = false,
+    this.onOpenSettings,
+    this.settingsDrawerOpen = false,
   });
 
   final VelaPlayerController controller;
@@ -47,6 +49,10 @@ class PlaybackOsdOverlay extends StatefulWidget {
   /// UI mounted.
   final VoidCallback? onOpenEpisodeQueue;
   final bool queueDrawerOpen;
+
+  /// Opens the player settings drawer (separate from diagnostics).
+  final VoidCallback? onOpenSettings;
+  final bool settingsDrawerOpen;
 
   @override
   State<PlaybackOsdOverlay> createState() => _PlaybackOsdOverlayState();
@@ -416,13 +422,13 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
                           const SizedBox(width: 4),
                           if (!compact)
                             _OsdIconButton(
-                              tooltip: '设置与实时诊断',
+                              tooltip: '播放设置',
                               icon: Icons.settings_rounded,
                               rotateOnHoverDegrees: -45.0,
-                              active: ctrl.diagnosticsOpen,
+                              active: widget.settingsDrawerOpen,
                               onTap: () {
                                 widget.onUserInteraction();
-                                ctrl.toggleDiagnosticsDrawer();
+                                widget.onOpenSettings?.call();
                               },
                             ),
                           if (!compact && !ctrl.windowState.isFullscreen)

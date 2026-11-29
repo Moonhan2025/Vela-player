@@ -1,0 +1,102 @@
+import 'dart:async';
+
+// ignore: deprecated_member_use
+import 'package:flutter/material.dart';
+
+import '../app/vela_player_controller.dart';
+
+/// Player settings drawer, intentionally separate from the diagnostics panel.
+class SettingsDrawer extends StatelessWidget {
+  const SettingsDrawer({
+    super.key,
+    required this.controller,
+    required this.onClose,
+  });
+
+  final VelaPlayerController controller;
+  final VoidCallback onClose;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: 380,
+      decoration: const BoxDecoration(
+        color: Color(0xFF14161D),
+        border: Border(left: BorderSide(color: Color(0x22FFFFFF))),
+      ),
+      padding: const EdgeInsets.all(14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              const Icon(
+                Icons.settings_rounded,
+                size: 17,
+                color: Color(0xFFFB7299),
+              ),
+              const SizedBox(width: 8),
+              const Expanded(
+                child: Text(
+                  '播放设置',
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+              IconButton(
+                tooltip: '收起',
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                onPressed: onClose,
+                icon: const Icon(Icons.close, size: 16, color: Colors.white60),
+              ),
+            ],
+          ),
+          const Divider(color: Colors.white12, height: 16),
+          Container(
+            padding: const EdgeInsets.fromLTRB(10, 8, 8, 8),
+            decoration: BoxDecoration(
+              color: const Color(0xFF0F1117),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: const Color(0x1FFFFFFF)),
+            ),
+            child: Row(
+              children: <Widget>[
+                const Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Text(
+                        '自动连播下一集',
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      SizedBox(height: 3),
+                      Text(
+                        '片尾无提示直接切换，默认开启',
+                        style: TextStyle(color: Colors.white38, fontSize: 10.5),
+                      ),
+                    ],
+                  ),
+                ),
+                Switch(
+                  value: controller.autoNextEnabled,
+                  activeThumbColor: const Color(0xFFFB7299),
+                  activeTrackColor: const Color(0x66FB7299),
+                  onChanged: (value) =>
+                      unawaited(controller.setAutoNextEnabled(value)),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
