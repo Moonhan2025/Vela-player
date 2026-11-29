@@ -55,6 +55,7 @@ class VelaPlayerController extends ChangeNotifier {
   List<GpuAdapterInfo> _gpuAdapters = const <GpuAdapterInfo>[];
   String _effectiveHwdec = '';
   PlaybackState _playbackState = const PlaybackState();
+  bool _completionLatched = false;
   PlaybackTelemetry _telemetry = const PlaybackTelemetry();
   WindowStateSnapshot _windowState = const WindowStateSnapshot();
   int _windowGeometryRevision = 0;
@@ -287,12 +288,27 @@ class VelaPlayerController extends ChangeNotifier {
     _subs.add(
       playerBackend.stateStream.listen((state) {
         if (_disposed) return;
-        final posChanged = state.position != _playbackState.position ||
-            state.status != _playbackState.status ||
-            state.rate != _playbackState.rate;
-        _playbackState = state;
+        // media_kit emits completed=true, then buffering=false; the backend
+        // maps that trailing event to paused and would erase the end state.
+        // Latch completed until a new open/play/idle/error transition.
+        if (state.status == PlaybackStatus.completed) {
+          _completionLatched = true;
+        } else if (state.status == PlaybackStatus.opening ||
+            state.status == PlaybackStatus.idle ||
+            state.status == PlaybackStatus.playing ||
+            state.status == PlaybackStatus.error) {
+          _completionLatched = false;
+        }
+        final effectiveState =
+            _completionLatched && state.status != PlaybackStatus.completed
+                ? state.copyWith(status: PlaybackStatus.completed)
+                : state;
+        final posChanged = effectiveState.position != _playbackState.position ||
+            effectiveState.status != _playbackState.status ||
+            effectiveState.rate != _playbackState.rate;
+        _playbackState = effectiveState;
         if (posChanged) {
-          _clockAnchorPos = state.position;
+          _clockAnchorPos = effectiveState.position;
           _clockAnchorWall = DateTime.now();
         }
         final pipeline = danmakuPipeline;
@@ -632,6 +648,7 @@ class VelaPlayerController extends ChangeNotifier {
   Future<void> openMediaItem(MediaItem item, {int? preferredSlot}) async {
     if (_disposed || _busy) return;
     _busy = true;
+    _completionLatched = false;
     _currentItem = item;
     await _refreshLocalPlaylist(item);
     _statusMessage = '正在打开 ${item.displayTitle}…';
@@ -741,6 +758,7 @@ class VelaPlayerController extends ChangeNotifier {
   /// back to zero, then resume only when the engine is no longer playing.
   Future<void> replayCurrentMedia() async {
     if (_disposed || !_mediaVisible || _currentItem == null) return;
+    _completionLatched = false;
     await playerBackend.seek(Duration.zero, exact: true);
     if (!_playbackState.isPlaying) {
       await playerBackend.play();
@@ -881,6 +899,7 @@ class VelaPlayerController extends ChangeNotifier {
   /// Returns to the opaque empty home state and hides Plan B `VideoHostWindow`.
   Future<void> closeCurrentMedia() async {
     if (_disposed) return;
+    _completionLatched = false;
     await _persistCurrentWatchProgress(force: true);
     await playerBackend.stop();
     await danmakuPipeline.clear();

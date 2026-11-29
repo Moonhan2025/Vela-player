@@ -160,6 +160,52 @@ void main() {
     },
   );
 
+  testWidgets(
+    'completed state survives a trailing buffering/paused event',
+    (WidgetTester tester) async {
+      final history = LocalWatchHistoryStore(persistToDisk: false);
+      final provider = _FakeMediaSourceProvider();
+      final backend = _FakePlayerBackend();
+      final controller = _buildController(
+        backend: backend,
+        mediaProvider: provider,
+        historyStore: history,
+      );
+      addTearDown(controller.dispose);
+
+      await tester.runAsync(() async {
+        await controller.initialize();
+        await controller.openMediaItem(
+          const MediaItem(
+            id: 'latch-ep',
+            providerId: 'fake',
+            kind: MediaSourceKind.localFile,
+            displayTitle: 'Latch Episode.mkv',
+            locator: 'C:/videos/Latch Episode.mkv',
+          ),
+        );
+      });
+
+      backend.emitCompleted();
+      await tester.pump(const Duration(milliseconds: 20));
+      expect(controller.playbackEndState, isNotNull);
+
+      // media_kit follows completed=true with buffering=false; the backend
+      // maps that to paused. The end page/card must not disappear.
+      backend.emitStatus(PlaybackStatus.paused);
+      await tester.pump(const Duration(milliseconds: 20));
+      expect(
+        controller.playbackEndState,
+        isNotNull,
+        reason: 'terminal completed state must be latched',
+      );
+
+      backend.emitStatus(PlaybackStatus.playing);
+      await tester.pump(const Duration(milliseconds: 20));
+      expect(controller.playbackEndState, isNull);
+    },
+  );
+
   test('auto-next preference persists in a separate settings JSON', () async {
     final dir = await Directory.systemTemp.createTemp('vela_settings_');
     addTearDown(() => dir.delete(recursive: true));
@@ -656,6 +702,11 @@ class _FakePlayerBackend implements PlayerBackend {
       status: PlaybackStatus.completed,
       position: _state.duration,
     );
+    _stateController.add(_state);
+  }
+
+  void emitStatus(PlaybackStatus status) {
+    _state = _state.copyWith(status: status);
     _stateController.add(_state);
   }
 
