@@ -32,7 +32,7 @@ SetCompressor /SOLID lzma
 !endif
 
 !define APP_NAME "Vela"
-!define APP_VERSION "0.5.0"
+!define APP_VERSION "0.5.1"
 !define APP_PUBLISHER "Moonhan2025"
 !define APP_EXE "vela_desktop.exe"
 !define UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Vela"
@@ -45,7 +45,7 @@ InstallDirRegKey HKCU "${UNINST_KEY}" "InstallLocation"
 ShowInstDetails show
 ShowUninstDetails show
 
-VIProductVersion "0.5.0.0"
+VIProductVersion "0.5.1.0"
 VIAddVersionKey "ProductName" "${APP_NAME}"
 VIAddVersionKey "CompanyName" "${APP_PUBLISHER}"
 VIAddVersionKey "FileDescription" "Vela 安装程序"

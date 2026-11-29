@@ -2,7 +2,7 @@ name: vela_desktop
 description: "Vela Stage 1 M2 desktop player shell (Plan B Vulkan wid + Flutter transparent overlay)."
 publish_to: 'none'
 
-version: 0.5.0+1
+version: 0.5.1+2
 
 environment:
   sdk: ^3.14.0
