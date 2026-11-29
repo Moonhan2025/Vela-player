@@ -123,6 +123,174 @@ void main() {
       expect(openReq.uri, 'D:/anime/ep01.mkv');
     });
   });
+
+  group('PlaybackQueue & PlaybackEndState contracts', () {
+    PlaybackQueueEntry entry(
+      String id, {
+      Duration? duration,
+      String? localPath,
+      String? partialFileHash16Mb,
+    }) {
+      return PlaybackQueueEntry(
+        item: MediaItem(
+          id: id,
+          providerId: 'local',
+          kind: MediaSourceKind.localFile,
+          displayTitle: 'Episode $id',
+          locator: 'D:/anime/$id.mkv',
+        ),
+        duration: duration,
+        localPath: localPath,
+        partialFileHash16Mb: partialFileHash16Mb,
+      );
+    }
+
+    test('empty queue exposes no current/next/previous and rejects selection', () {
+      const queue = PlaybackQueue.empty();
+      expect(queue.isEmpty, isTrue);
+      expect(queue.isNotEmpty, isFalse);
+      expect(queue.length, 0);
+      expect(queue.currentIndex, -1);
+      expect(queue.hasCurrent, isFalse);
+      expect(queue.current, isNull);
+      expect(queue.hasNext, isFalse);
+      expect(queue.next, isNull);
+      expect(queue.hasPrevious, isFalse);
+      expect(queue.previous, isNull);
+      expect(queue.entries, isEmpty);
+      expect(() => queue.jumpTo(0), throwsRangeError);
+    });
+
+    test('first, middle and last indexes resolve current/next/previous', () {
+      final entries = <PlaybackQueueEntry>[
+        entry('ep1'),
+        entry('ep2'),
+        entry('ep3'),
+      ];
+
+      final first = PlaybackQueue(entries: entries, currentIndex: 0);
+      expect(first.current!.item.id, 'ep1');
+      expect(first.hasPrevious, isFalse);
+      expect(first.previous, isNull);
+      expect(first.hasNext, isTrue);
+      expect(first.next!.item.id, 'ep2');
+
+      final middle = first.jumpTo(1);
+      expect(first.currentIndex, 0, reason: 'snapshots must not mutate');
+      expect(middle.current!.item.id, 'ep2');
+      expect(middle.hasPrevious, isTrue);
+      expect(middle.previous!.item.id, 'ep1');
+      expect(middle.hasNext, isTrue);
+      expect(middle.next!.item.id, 'ep3');
+
+      final last = middle.jumpTo(2);
+      expect(last.current!.item.id, 'ep3');
+      expect(last.hasPrevious, isTrue);
+      expect(last.previous!.item.id, 'ep2');
+      expect(last.hasNext, isFalse);
+      expect(last.next, isNull);
+
+      expect(() => last.jumpTo(3), throwsRangeError);
+      expect(() => last.jumpTo(-1), throwsRangeError);
+    });
+
+    test('not-started queue keeps entries but has no active position', () {
+      final queue = PlaybackQueue(
+        entries: <PlaybackQueueEntry>[entry('ep1'), entry('ep2')],
+      );
+      expect(queue.currentIndex, -1);
+      expect(queue.hasCurrent, isFalse);
+      expect(queue.current, isNull);
+      expect(queue.hasNext, isFalse);
+      expect(queue.hasPrevious, isFalse);
+      expect(queue.jumpTo(0).current!.item.id, 'ep1');
+    });
+
+    test('entries are defensively copied into an unmodifiable list', () {
+      final source = <PlaybackQueueEntry>[entry('ep1')];
+      final queue = PlaybackQueue(entries: source, currentIndex: 0);
+
+      source.add(entry('ep2'));
+      expect(queue.length, 1);
+      expect(queue.current!.item.id, 'ep1');
+      expect(() => queue.entries.add(entry('ep3')), throwsUnsupportedError);
+    });
+
+    test('entry reuses MediaItem and carries Stage 2 seed fields', () {
+      final item = MediaItem(
+        id: 'ep1',
+        providerId: 'local',
+        kind: MediaSourceKind.localFile,
+        displayTitle: 'Episode 1',
+        locator: 'D:/anime/ep1.mkv',
+        duration: const Duration(minutes: 24),
+      );
+      final seeded = PlaybackQueueEntry(
+        item: item,
+        localPath: 'D:/anime/ep1.mkv',
+        partialFileHash16Mb: 'aa11bb22',
+        duration: const Duration(minutes: 23, seconds: 40),
+      );
+      expect(seeded.item, same(item));
+      expect(seeded.localPath, 'D:/anime/ep1.mkv');
+      expect(seeded.partialFileHash16Mb, 'aa11bb22');
+      expect(seeded.effectiveDuration, const Duration(minutes: 23, seconds: 40));
+
+      final fallback = PlaybackQueueEntry(item: item);
+      expect(fallback.localPath, isNull);
+      expect(fallback.partialFileHash16Mb, isNull);
+      expect(fallback.effectiveDuration, const Duration(minutes: 24));
+    });
+
+    test('completed end state derives canAutoAdvance and next', () {
+      final entries = <PlaybackQueueEntry>[
+        entry('ep1'),
+        entry('ep2'),
+        entry('ep3'),
+      ];
+
+      final middle = PlaybackEndState.completed(
+        queue: PlaybackQueue(entries: entries, currentIndex: 0),
+      );
+      expect(middle.reason, PlaybackEndReason.completed);
+      expect(middle.canAutoAdvance, isTrue);
+      expect(middle.next!.item.id, 'ep2');
+      expect(middle.message, isEmpty);
+
+      final last = PlaybackEndState.completed(
+        queue: PlaybackQueue(entries: entries, currentIndex: 2),
+      );
+      expect(last.canAutoAdvance, isFalse);
+      expect(last.next, isNull);
+
+      final empty = PlaybackEndState.completed(queue: const PlaybackQueue.empty());
+      expect(empty.canAutoAdvance, isFalse);
+      expect(empty.next, isNull);
+    });
+
+    test('error and stopped end states do not auto advance by default', () {
+      final failed = PlaybackEndState.error(message: 'decoder failed');
+      expect(failed.reason, PlaybackEndReason.error);
+      expect(failed.canAutoAdvance, isFalse);
+      expect(failed.next, isNull);
+      expect(failed.message, 'decoder failed');
+
+      final stopped = PlaybackEndState.stopped();
+      expect(stopped.reason, PlaybackEndReason.stopped);
+      expect(stopped.canAutoAdvance, isFalse);
+      expect(stopped.next, isNull);
+      expect(stopped.message, isEmpty);
+
+      // A custom terminal policy may still point at the next entry without
+      // granting automatic advancement.
+      final custom = PlaybackEndState(
+        reason: PlaybackEndReason.error,
+        next: entry('ep2'),
+      );
+      expect(custom.canAutoAdvance, isFalse);
+      expect(custom.next!.item.id, 'ep2');
+    });
+  });
 }
 
 class _FakeSurfaceHost implements NativeVideoSurfaceHost {
