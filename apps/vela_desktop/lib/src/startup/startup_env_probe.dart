@@ -5,6 +5,7 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 
+import '../app/app_version.dart';
 import '../config/vela_runtime_config.dart';
 import '../playback/gpu_compat.dart';
 
@@ -14,14 +15,6 @@ const String velaStartupChannelName = 'vela/plan_b_surface';
 /// Runner-side startup pre-flight method. Read-only: it never creates a
 /// surface, swapchain or mpv object.
 const String velaStartupProbeMethod = 'getStartupEnvironment';
-
-/// App version shown in the diagnostics summary. Mirrors `pubspec.yaml`
-/// (`0.6.0-dev.1+3`) and can be overridden at build time with
-/// `--dart-define=VELA_APP_VERSION=...`.
-const String velaAppVersion = String.fromEnvironment(
-  'VELA_APP_VERSION',
-  defaultValue: '0.6.0-dev.1+3',
-);
 
 /// Startup verdict produced by the pre-flight gate.
 ///
@@ -541,7 +534,7 @@ class StartupDiagnosticsSummary {
   /// Composes the human-readable summary (not yet redacted).
   static String compose({
     required StartupEnvironmentSnapshot snapshot,
-    String appVersion = velaAppVersion,
+    String appVersion = kAppVersion,
     String libmpvHash = '',
     String planBLogTail = '',
     String danmuApiLogTail = '',
@@ -636,7 +629,7 @@ class StartupDiagnosticsSummary {
   /// diagnostics drawer.
   static Future<String> buildFor(
     StartupEnvironmentSnapshot snapshot, {
-    String appVersion = velaAppVersion,
+    String appVersion = kAppVersion,
   }) async {
     final tails = readDefaultLogTails();
     final libmpvHash = snapshot.libmpvPresent
