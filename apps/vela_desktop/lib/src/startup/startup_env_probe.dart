@@ -241,6 +241,58 @@ StartupStatus classifyStartupEnvironment({
   return StartupStatus.ready;
 }
 
+/// Literal, deliberately narrow vocabulary for remote-streaming / casting
+/// virtual displays. Measured on the school machine: an Oray/Bigmax virtual
+/// adapter reserved ~214 MB of the Vulkan heap and starved Plan B into a black
+/// screen (`VK_ERROR_OUT_OF_DEVICE_MEMORY`). A broad "virtual" match would flag
+/// legitimate paravirtualized GPUs, so only these names are matched.
+const List<String> _virtualDisplayKeywords = <String>[
+  'oray',
+  'sunlogin',
+  '向日葵',
+  'bigmax',
+  'virtual monitor',
+  'idddriver',
+];
+
+/// Statuses where a virtual display can plausibly explain the Vulkan failure.
+const Set<StartupStatus> _virtualDisplayHintStatuses = <StartupStatus>{
+  StartupStatus.vulkanDriverMissing,
+  StartupStatus.vulkanInstanceFailed,
+  StartupStatus.vulkanNoDevice,
+};
+
+/// Pure scan of the enumerated adapters for known virtual-display drivers.
+///
+/// Matching is case-insensitive over `description + deviceIdString` and keeps
+/// the input order. The result never blocks startup; it only feeds the hint and
+/// the diagnostics summary.
+List<GpuAdapterInfo> detectVirtualDisplayAdapters(
+  List<GpuAdapterInfo> adapters,
+) {
+  final detected = <GpuAdapterInfo>[];
+  for (final adapter in adapters) {
+    final haystack = '${adapter.description} ${adapter.deviceIdString}'
+        .toLowerCase();
+    if (_virtualDisplayKeywords.any((keyword) => haystack.contains(keyword))) {
+      detected.add(adapter);
+    }
+  }
+  return detected;
+}
+
+String _virtualDisplayName(GpuAdapterInfo adapter) {
+  final description = adapter.description.trim();
+  if (description.isNotEmpty) {
+    return description;
+  }
+  final deviceId = adapter.deviceIdString.trim();
+  return deviceId.isEmpty ? '未知适配器' : deviceId;
+}
+
+String _formatVirtualDisplayNames(List<GpuAdapterInfo> adapters) =>
+    adapters.map(_virtualDisplayName).join('、');
+
 /// Pure copy table for [StartupStatus]; kept separate so it can be unit tested
 /// without a widget tree or a native channel.
 StartupCopy startupCopyFor(StartupStatus status) {
@@ -349,6 +401,10 @@ class StartupEnvironmentSnapshot {
 
   bool get libmpvPresent => (libmpvPath ?? '').isNotEmpty;
 
+  /// Remote-streaming / casting virtual displays among [gpuAdapters].
+  List<GpuAdapterInfo> get virtualDisplayAdapters =>
+      detectVirtualDisplayAdapters(gpuAdapters);
+
   StartupCopy get copy => startupCopyFor(status);
 
   String get title => copy.title;
@@ -363,11 +419,23 @@ class StartupEnvironmentSnapshot {
 
   List<String> get hints {
     final base = copy.hints;
-    if (status != StartupStatus.vulkanInstanceFailed ||
-        vulkan.vkResultName.isEmpty) {
-      return base;
+    final withProbe =
+        (status != StartupStatus.vulkanInstanceFailed ||
+            vulkan.vkResultName.isEmpty)
+        ? base
+        : <String>['探测结果：${vulkan.resultLabel}', ...base];
+    final virtualAdapters = virtualDisplayAdapters;
+    if (!_virtualDisplayHintStatuses.contains(status) ||
+        virtualAdapters.isEmpty) {
+      return withProbe;
     }
-    return <String>['探测结果：${vulkan.resultLabel}', ...base];
+    return <String>[
+      ...withProbe,
+      '检测到疑似虚拟显示适配器：${_formatVirtualDisplayNames(virtualAdapters)}。'
+          '远程串流/投屏类虚拟显示器（Oray/向日葵/Bigmax 等）可能占用 Vulkan 显存，'
+          '导致黑屏或 VK_ERROR_OUT_OF_DEVICE_MEMORY；'
+          '如不使用，请在设备管理器禁用该显示设备后重启。',
+    ];
   }
 
   factory StartupEnvironmentSnapshot.fromNative(
@@ -553,7 +621,14 @@ class StartupDiagnosticsSummary {
       ..writeln('检测结果: ${snapshot.status.name} · ${snapshot.title}')
       ..writeln(
         'GPU: ${snapshot.gpuAdapters.isEmpty ? '未枚举到显示适配器' : snapshot.gpuAdapters.map((a) => a.label).join(' | ')}',
-      )
+      );
+    final virtualAdapters = snapshot.virtualDisplayAdapters;
+    if (virtualAdapters.isNotEmpty) {
+      buffer.writeln(
+        '虚拟显示驱动: 疑似 ${_formatVirtualDisplayNames(virtualAdapters)}（可能占用 Vulkan 显存）',
+      );
+    }
+    buffer
       ..writeln('libmpv-2.dll: $libmpvLine')
       ..writeln(
         'Vulkan loader: ${snapshot.vulkan.loaderFound ? '已找到 · ${snapshot.vulkan.loaderPath}' : '未找到 vulkan-1.dll'}'
