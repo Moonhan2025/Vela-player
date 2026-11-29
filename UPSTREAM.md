@@ -55,3 +55,37 @@ This document tracks the exact upstream versions and file-level modifications ma
 
 - `animejanai_uosc_menu.lua` — AnimeJaNai uosc slot menu integration; syncs live active profile label to `user-data/aji/profile` for `TextButton` / `aji_btn` display and adds `[slot_3]` (`V3.1Sharp1 Balanced`) support.
 - `animejanai_rife_sync.lua` — Original Vela MIT script; automatically switches `video-sync=audio` & `interpolation=no` when a RIFE frame-interpolation slot is active, and restores `display-resample` + `interpolation=yes` + `tscale=oversample` on non-RIFE slots.
+
+---
+
+## 5. `danmu_api` (`sidecars/danmu-api/` launchers + packaged `danmu_api/` tree)
+
+- **Upstream**: `https://github.com/huangxd-/danmu_api`
+- **License**: **AGPL-3.0** ([LICENSES/AGPL-3.0.txt](LICENSES/AGPL-3.0.txt); the packaged copy also ships `danmu_api/LICENSE`)
+- **Baseline Snapshot**: upstream source of **2026-11** — **no commit hash pinned** (see below)
+- **Modification Record**: `sidecars/danmu-api/apply_portable_hardening.ps1` (idempotent, anchor-based)
+
+### Snapshot provenance and version pinning
+
+This repository does not vendor the sidecar source. The portable package is
+built from a local source archive that carries **no git metadata** (no `.git`
+directory), so no commit, tag or branch can be recorded here. The snapshot is
+pinned by month plus upstream URL only; re-validating or rebuilding it means:
+
+1. obtaining the then-current `huangxd-/danmu_api` source,
+2. running `apply_portable_hardening.ps1` against it — the script aborts when a
+   patch anchor is missing or ambiguous, which is the signal that upstream has
+   moved and the snapshot needs re-review,
+3. keeping `LICENSES/AGPL-3.0.txt` and the packaged `danmu_api/LICENSE`
+   compatible with the upstream `LICENSE`.
+
+A commit hash can be added above once the snapshot is fetched with `git clone`
+(or the upstream release tag is captured at download time).
+
+### Modified Upstream Files (portable hardening)
+
+- `danmu_api/utils/server-listen-util.js` — binds `127.0.0.1` by default (`DANMU_API_HOST` can still opt into `::` / `0.0.0.0`)
+- `danmu_api/server.js` — the unauthenticated 5321 URL forwarder only starts when `PROXY_URL` or `DANMU_API_ENABLE_PROXY=1` is set
+- `danmu_api/apis/dandan-api.js` — per-source 6s deadline (`DANMU_API_SOURCE_TIMEOUT_MS`) and a 10 minute breaker after two consecutive failures
+- `danmu_api/apis/dandan-api.js` — `/api/v2/search/anime` without `keyword` returns HTTP 400 instead of a server error
+- Build pruning — dev-only packages (`esbuild`, `drizzle-orm`, `@electric-sql/pglite`) and deploy manifests are dropped from the packaged copy
