@@ -1,0 +1,768 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:crypto/crypto.dart';
+import 'package:flutter/services.dart';
+import 'package:path/path.dart' as p;
+
+import '../config/vela_runtime_config.dart';
+import '../playback/gpu_compat.dart';
+
+/// MethodChannel shared with the native runner (`vela/plan_b_surface`).
+const String velaStartupChannelName = 'vela/plan_b_surface';
+
+/// Runner-side startup pre-flight method. Read-only: it never creates a
+/// surface, swapchain or mpv object.
+const String velaStartupProbeMethod = 'getStartupEnvironment';
+
+/// App version shown in the diagnostics summary. Mirrors `pubspec.yaml`
+/// (`0.6.0-dev.1+3`) and can be overridden at build time with
+/// `--dart-define=VELA_APP_VERSION=...`.
+const String velaAppVersion = String.fromEnvironment(
+  'VELA_APP_VERSION',
+  defaultValue: '0.6.0-dev.1+3',
+);
+
+/// Startup verdict produced by the pre-flight gate.
+///
+/// `ready` is the only state that may construct the player shell; every other
+/// state renders an actionable Chinese error page instead so
+/// `controller.initialize()` (libmpv load + empty-state VO warm-up) never runs
+/// on a machine that cannot support Plan B.
+enum StartupStatus {
+  ready,
+  libmpvMissing,
+  vulkanLoaderMissing,
+  vulkanDriverMissing,
+  vulkanInstanceFailed,
+  vulkanNoDevice,
+  nativeBridgeUnavailable,
+  probeFailed,
+}
+
+/// One Vulkan Installable Client Driver registered under
+/// `SOFTWARE\Khronos\Vulkan\Drivers`.
+class VulkanIcdEntry {
+  const VulkanIcdEntry({required this.name, this.jsonPath = ''});
+
+  final String name;
+  final String jsonPath;
+
+  factory VulkanIcdEntry.fromMap(Map<Object?, Object?> raw) {
+    return VulkanIcdEntry(
+      name: '${raw['name'] ?? ''}'.trim(),
+      jsonPath: '${raw['jsonPath'] ?? ''}'.trim(),
+    );
+  }
+
+  String get label => name.isEmpty ? '未知 ICD' : name;
+}
+
+/// Result of the native Vulkan pre-flight (loader, ICD registry, instance and
+/// physical-device count).
+class VulkanProbeResult {
+  const VulkanProbeResult({
+    this.loaderFound = false,
+    this.loaderPath = '',
+    this.loaderApiVersion = '',
+    this.icds = const <VulkanIcdEntry>[],
+    this.instanceCreated = false,
+    this.vkResult = 0,
+    this.vkResultName = '',
+    this.deviceEnumerationOk = false,
+    this.physicalDeviceCount = 0,
+    this.error = '',
+    this.elapsedMs = 0,
+  });
+
+  final bool loaderFound;
+  final String loaderPath;
+  final String loaderApiVersion;
+  final List<VulkanIcdEntry> icds;
+  final bool instanceCreated;
+  final int vkResult;
+  final String vkResultName;
+  final bool deviceEnumerationOk;
+  final int physicalDeviceCount;
+
+  /// Runner-side probe failure (missing export, malformed loader, ...).
+  final String error;
+  final int elapsedMs;
+
+  factory VulkanProbeResult.fromMap(Map<Object?, Object?> raw) {
+    final icds = <VulkanIcdEntry>[];
+    final rawIcds = raw['icds'];
+    if (rawIcds is List<Object?>) {
+      for (final item in rawIcds) {
+        final map = _asStringKeyedMap(item);
+        if (map != null) {
+          icds.add(VulkanIcdEntry.fromMap(map));
+        }
+      }
+    }
+    return VulkanProbeResult(
+      loaderFound: raw['loaderFound'] == true,
+      loaderPath: '${raw['loaderPath'] ?? ''}'.trim(),
+      loaderApiVersion: '${raw['loaderApiVersion'] ?? ''}'.trim(),
+      icds: List<VulkanIcdEntry>.unmodifiable(icds),
+      instanceCreated: raw['instanceCreated'] == true,
+      vkResult: (raw['vkResult'] as num?)?.toInt() ?? 0,
+      vkResultName: '${raw['vkResultName'] ?? ''}'.trim(),
+      deviceEnumerationOk: raw['deviceEnumerationOk'] == true,
+      physicalDeviceCount: (raw['physicalDeviceCount'] as num?)?.toInt() ?? 0,
+      error: '${raw['error'] ?? ''}'.trim(),
+      elapsedMs: (raw['elapsedMs'] as num?)?.toInt() ?? 0,
+    );
+  }
+
+  String get resultLabel {
+    final name = vkResultName.isEmpty ? 'VkResult $vkResult' : vkResultName;
+    return '$name ($vkResult)';
+  }
+
+  String get icdSummary {
+    if (icds.isEmpty) {
+      // Modern drivers may skip the Khronos registry and be discovered by the
+      // loader directly; never present this as "no Vulkan driver" on its own.
+      return '注册表未登记（loader 可能通过驱动包自动发现）';
+    }
+    return '${icds.length} 个 (${icds.map((e) => e.label).join(', ')})';
+  }
+}
+
+/// Windows version/build reported by the runner (`RtlGetVersion` + registry).
+class StartupOsInfo {
+  const StartupOsInfo({
+    this.productName = '',
+    this.displayVersion = '',
+    this.major = 0,
+    this.minor = 0,
+    this.build = 0,
+    this.ubr = 0,
+    this.architecture = '',
+  });
+
+  final String productName;
+  final String displayVersion;
+  final int major;
+  final int minor;
+  final int build;
+  final int ubr;
+  final String architecture;
+
+  factory StartupOsInfo.fromMap(Map<Object?, Object?> raw) {
+    return StartupOsInfo(
+      productName: '${raw['productName'] ?? ''}'.trim(),
+      displayVersion: '${raw['displayVersion'] ?? ''}'.trim(),
+      major: (raw['major'] as num?)?.toInt() ?? 0,
+      minor: (raw['minor'] as num?)?.toInt() ?? 0,
+      build: (raw['build'] as num?)?.toInt() ?? 0,
+      ubr: (raw['ubr'] as num?)?.toInt() ?? 0,
+      architecture: '${raw['architecture'] ?? ''}'.trim(),
+    );
+  }
+
+  /// `Windows 11 24H2 (build 26100.2314, x64)` style label.
+  String get label {
+    final family = _familyLabel();
+    final parts = <String>[
+      if (family.isNotEmpty) family,
+      if (displayVersion.isNotEmpty) displayVersion,
+      if (build > 0) 'build $build${ubr > 0 ? '.$ubr' : ''}',
+      if (architecture.isNotEmpty) architecture,
+    ];
+    return parts.isEmpty ? '未知系统' : parts.join(' ');
+  }
+
+  String _familyLabel() {
+    // The registry `ProductName` still says "Windows 10" on Windows 11; the
+    // build number is the only reliable discriminator.
+    if (major == 10 && build >= 22000) {
+      return 'Windows 11';
+    }
+    if (productName.isNotEmpty) {
+      return productName;
+    }
+    if (major > 0) {
+      return 'Windows $major.$minor';
+    }
+    return '';
+  }
+
+  Map<String, Object?> toMap() => <String, Object?>{
+        'productName': productName,
+        'displayVersion': displayVersion,
+        'major': major,
+        'minor': minor,
+        'build': build,
+        'ubr': ubr,
+        'architecture': architecture,
+      };
+}
+
+/// Actionable Chinese copy for one startup verdict.
+class StartupCopy {
+  const StartupCopy({
+    required this.title,
+    required this.detail,
+    this.hints = const <String>[],
+  });
+
+  final String title;
+  final String detail;
+  final List<String> hints;
+}
+
+/// Pure verdict mapping: the first failing check wins.
+///
+/// The physical-device count from `vkEnumeratePhysicalDevices` is the ground
+/// truth, not the registry ICD list: recent NVIDIA/AMD drivers on Windows can
+/// work through loader-side driver discovery while leaving
+/// `SOFTWARE\Khronos\Vulkan\Drivers` empty (measured on a working RTX 4070
+/// SUPER machine: `icds=0`, `devices=1`). An empty ICD list is therefore only
+/// reported as [StartupStatus.vulkanDriverMissing] when the loader also fails
+/// to produce an instance or any device.
+StartupStatus classifyStartupEnvironment({
+  required bool libmpvPresent,
+  required bool vulkanLoaderFound,
+  required int icdCount,
+  required bool instanceCreated,
+  required int physicalDeviceCount,
+}) {
+  if (!vulkanLoaderFound) {
+    return StartupStatus.vulkanLoaderMissing;
+  }
+  if (!instanceCreated) {
+    return icdCount <= 0
+        ? StartupStatus.vulkanDriverMissing
+        : StartupStatus.vulkanInstanceFailed;
+  }
+  if (physicalDeviceCount <= 0) {
+    return icdCount <= 0
+        ? StartupStatus.vulkanDriverMissing
+        : StartupStatus.vulkanNoDevice;
+  }
+  if (!libmpvPresent) {
+    return StartupStatus.libmpvMissing;
+  }
+  return StartupStatus.ready;
+}
+
+/// Pure copy table for [StartupStatus]; kept separate so it can be unit tested
+/// without a widget tree or a native channel.
+StartupCopy startupCopyFor(StartupStatus status) {
+  switch (status) {
+    case StartupStatus.ready:
+      return const StartupCopy(
+        title: '运行环境检查通过',
+        detail: 'Plan B（Vulkan + libmpv）启动条件已满足。',
+      );
+    case StartupStatus.libmpvMissing:
+      return const StartupCopy(
+        title: '缺少 libmpv-2.dll',
+        detail: '播放内核 libmpv-2.dll 不在程序目录，Plan B 无法初始化。',
+        hints: <String>[
+          '请使用完整的 Vela 便携包，不要把 exe 单独拷贝出来',
+          '或运行 apps/vela_desktop/scripts/inject_runtime.ps1 注入运行时',
+          '确认 libmpv-2.dll 与 vela_desktop.exe 位于同一目录',
+        ],
+      );
+    case StartupStatus.vulkanLoaderMissing:
+      return const StartupCopy(
+        title: '缺少 Vulkan 运行库（vulkan-1.dll）',
+        detail: '系统中找不到 vulkan-1.dll：libmpv 静态依赖它，gpu-next 也无法创建 Vulkan 设备。',
+        hints: <String>[
+          '安装/更新显卡驱动（NVIDIA、AMD、Intel 官方驱动自带 Vulkan 运行库）',
+          '不要从其他程序目录手工拷贝 vulkan-1.dll',
+          '若使用精简版系统，请安装完整版 Windows 运行库',
+        ],
+      );
+    case StartupStatus.vulkanDriverMissing:
+      return const StartupCopy(
+        title: '未检测到显卡 Vulkan 驱动',
+        detail: '已找到 vulkan-1.dll，但既没有登记 Vulkan ICD，也没有枚举到任何显卡。',
+        hints: <String>[
+          '更新显卡驱动到官方最新版本后重试',
+          '虚拟机、远程桌面、无独立显卡的云主机通常不提供 Vulkan',
+          '核显机器请确认已安装 Intel/AMD 官方驱动，而不是系统自带基础显示驱动',
+        ],
+      );
+    case StartupStatus.vulkanInstanceFailed:
+      return const StartupCopy(
+        title: 'Vulkan 初始化失败',
+        detail: 'vkCreateInstance 未能创建 Vulkan 实例，Plan B 无法启动。',
+        hints: <String>[
+          '关闭显卡覆盖层（Discord/Steam/MSI Afterburner 等）后重试',
+          '更新或重装显卡驱动（建议清洁安装）',
+          '笔记本双显卡请确认独立显卡未被禁用',
+        ],
+      );
+    case StartupStatus.vulkanNoDevice:
+      return const StartupCopy(
+        title: 'Vulkan 未发现可用显卡',
+        detail: 'Vulkan 实例创建成功，但物理设备数为 0，没有可用于 Plan B 的 GPU。',
+        hints: <String>[
+          '确认显示器/渲染显卡不是被远程桌面或虚拟机接管的虚拟适配器',
+          '尝试在显卡控制面板中把 vela_desktop.exe 指定给独立显卡',
+          '更新显卡驱动后重试',
+        ],
+      );
+    case StartupStatus.nativeBridgeUnavailable:
+      return const StartupCopy(
+        title: '无法连接原生启动检测',
+        detail: '原生检测通道（vela/plan_b_surface）不可用，可能运行在非 Windows 桌面环境或原生 runner 未加载。',
+        hints: <String>[
+          '请使用 Windows 版 vela_desktop.exe 启动',
+          '若从压缩包解压，请确认整个程序目录完整',
+          '重新解压便携包后重试',
+        ],
+      );
+    case StartupStatus.probeFailed:
+      return const StartupCopy(
+        title: '启动检测异常',
+        detail: '原生启动检测返回了无法解析的结果，Plan B 状态未知。',
+        hints: <String>[
+          '点击“重新检测”再试一次',
+          '如反复失败，请复制诊断摘要并在 issue 中反馈',
+        ],
+      );
+  }
+}
+
+/// Immutable startup pre-flight snapshot used by the gate, the error page and
+/// the diagnostics summary.
+class StartupEnvironmentSnapshot {
+  const StartupEnvironmentSnapshot({
+    required this.status,
+    this.os = const StartupOsInfo(),
+    this.vulkan = const VulkanProbeResult(),
+    this.gpuAdapters = const <GpuAdapterInfo>[],
+    this.libmpvPath,
+    this.libmpvBytes = 0,
+    this.nativeError = '',
+  });
+
+  final StartupStatus status;
+  final StartupOsInfo os;
+  final VulkanProbeResult vulkan;
+  final List<GpuAdapterInfo> gpuAdapters;
+  final String? libmpvPath;
+  final int libmpvBytes;
+
+  /// Extra runner/channel failure detail (empty when not applicable).
+  final String nativeError;
+
+  bool get ready => status == StartupStatus.ready;
+
+  bool get libmpvPresent => (libmpvPath ?? '').isNotEmpty;
+
+  StartupCopy get copy => startupCopyFor(status);
+
+  String get title => copy.title;
+
+  String get detail {
+    final base = copy.detail;
+    if (nativeError.isEmpty) {
+      return base;
+    }
+    return '$base\n原生探测：$nativeError';
+  }
+
+  List<String> get hints {
+    final base = copy.hints;
+    if (status != StartupStatus.vulkanInstanceFailed ||
+        vulkan.vkResultName.isEmpty) {
+      return base;
+    }
+    return <String>['探测结果：${vulkan.resultLabel}', ...base];
+  }
+
+  factory StartupEnvironmentSnapshot.fromNative(
+    Map<Object?, Object?> raw, {
+    String? libmpvPath,
+    int libmpvBytes = 0,
+  }) {
+    final os = StartupOsInfo.fromMap(_asStringKeyedMap(raw['os']) ??
+        const <Object?, Object?>{});
+    final vulkanMap = _asStringKeyedMap(raw['vulkan']);
+    if (vulkanMap == null) {
+      return StartupEnvironmentSnapshot(
+        status: StartupStatus.probeFailed,
+        os: os,
+        libmpvPath: libmpvPath,
+        libmpvBytes: libmpvBytes,
+        nativeError: '原生检测未返回 Vulkan 结果',
+      );
+    }
+    final vulkan = VulkanProbeResult.fromMap(vulkanMap);
+    final adapters = <GpuAdapterInfo>[];
+    final rawAdapters = raw['gpuAdapters'];
+    if (rawAdapters is List<Object?>) {
+      for (final item in rawAdapters) {
+        final map = _asStringKeyedMap(item);
+        if (map != null) {
+          adapters.add(GpuAdapterInfo.fromMap(map));
+        }
+      }
+    }
+    final present = (libmpvPath ?? '').isNotEmpty;
+    final status = classifyStartupEnvironment(
+      libmpvPresent: present,
+      vulkanLoaderFound: vulkan.loaderFound,
+      icdCount: vulkan.icds.length,
+      instanceCreated: vulkan.instanceCreated,
+      physicalDeviceCount: vulkan.physicalDeviceCount,
+    );
+    return StartupEnvironmentSnapshot(
+      status: status,
+      os: os,
+      vulkan: vulkan,
+      gpuAdapters: List<GpuAdapterInfo>.unmodifiable(adapters),
+      libmpvPath: libmpvPath,
+      libmpvBytes: libmpvBytes,
+      nativeError: status == StartupStatus.ready ? '' : vulkan.error,
+    );
+  }
+
+  factory StartupEnvironmentSnapshot.bridgeUnavailable(
+    String reason, {
+    String? libmpvPath,
+    int libmpvBytes = 0,
+  }) {
+    return StartupEnvironmentSnapshot(
+      status: StartupStatus.nativeBridgeUnavailable,
+      libmpvPath: libmpvPath,
+      libmpvBytes: libmpvBytes,
+      nativeError: reason,
+    );
+  }
+
+  factory StartupEnvironmentSnapshot.probeUnavailable(
+    String reason, {
+    String? libmpvPath,
+    int libmpvBytes = 0,
+  }) {
+    return StartupEnvironmentSnapshot(
+      status: StartupStatus.probeFailed,
+      libmpvPath: libmpvPath,
+      libmpvBytes: libmpvBytes,
+      nativeError: reason,
+    );
+  }
+}
+
+/// Thin MethodChannel client. Never throws: every transport failure becomes a
+/// snapshot with an explicit (actionable) status so the gate can show a page
+/// instead of crashing during boot.
+class StartupEnvironmentProbe {
+  const StartupEnvironmentProbe({
+    this.channel = const MethodChannel(velaStartupChannelName),
+  });
+
+  final MethodChannel channel;
+
+  Future<StartupEnvironmentSnapshot> probe({
+    VelaRuntimeConfig? runtimeConfig,
+  }) async {
+    final libmpvPath = _resolveLibmpvPath(runtimeConfig);
+    final libmpvBytes = _libmpvBytes(libmpvPath);
+    try {
+      final raw = await channel
+          .invokeMethod<Map<Object?, Object?>>(velaStartupProbeMethod);
+      if (raw == null) {
+        return StartupEnvironmentSnapshot.probeUnavailable(
+          '原生检测返回空结果',
+          libmpvPath: libmpvPath,
+          libmpvBytes: libmpvBytes,
+        );
+      }
+      return StartupEnvironmentSnapshot.fromNative(
+        raw,
+        libmpvPath: libmpvPath,
+        libmpvBytes: libmpvBytes,
+      );
+    } on MissingPluginException {
+      return StartupEnvironmentSnapshot.bridgeUnavailable(
+        '未找到 $velaStartupChannelName 通道（当前平台没有原生 runner）',
+        libmpvPath: libmpvPath,
+        libmpvBytes: libmpvBytes,
+      );
+    } on PlatformException catch (error) {
+      return StartupEnvironmentSnapshot.probeUnavailable(
+        '${error.code}: ${error.message ?? '原生检测失败'}',
+        libmpvPath: libmpvPath,
+        libmpvBytes: libmpvBytes,
+      );
+    } catch (error) {
+      return StartupEnvironmentSnapshot.probeUnavailable(
+        '启动检测异常：$error',
+        libmpvPath: libmpvPath,
+        libmpvBytes: libmpvBytes,
+      );
+    }
+  }
+
+  static String? _resolveLibmpvPath(VelaRuntimeConfig? runtimeConfig) {
+    if (runtimeConfig == null) {
+      return null;
+    }
+    try {
+      return runtimeConfig.resolveLibmpvPath();
+    } catch (_) {
+      // resolvedExecutable is unavailable in plain unit tests.
+      return null;
+    }
+  }
+
+  static int _libmpvBytes(String? path) {
+    if (path == null || path.isEmpty) {
+      return 0;
+    }
+    try {
+      final file = File(path);
+      return file.existsSync() ? file.lengthSync() : 0;
+    } catch (_) {
+      return 0;
+    }
+  }
+}
+
+/// Redacted, support-ready diagnostics summary.
+///
+/// Every string is passed through [redact] before it leaves the app so the
+/// clipboard/file never carries drive-letter paths, user names, proxy URLs or
+/// tokens.
+class StartupDiagnosticsSummary {
+  const StartupDiagnosticsSummary._();
+
+  static const int defaultTailLines = 60;
+  static const int defaultTailBytes = 24 * 1024;
+
+  /// Composes the human-readable summary (not yet redacted).
+  static String compose({
+    required StartupEnvironmentSnapshot snapshot,
+    String appVersion = velaAppVersion,
+    String libmpvHash = '',
+    String planBLogTail = '',
+    String danmuApiLogTail = '',
+    DateTime? generatedAt,
+  }) {
+    final now = generatedAt ?? DateTime.now();
+    final libmpvLine = snapshot.libmpvPresent
+        ? '存在 (${formatBytes(snapshot.libmpvBytes)})'
+            '${libmpvHash.isEmpty ? '' : ' · sha256=$libmpvHash'}'
+        : '未找到（请确认与 vela_desktop.exe 同目录）';
+    final buffer = StringBuffer()
+      ..writeln('=== Vela 启动诊断摘要 ===')
+      ..writeln('时间: ${now.toIso8601String()}')
+      ..writeln('应用版本: $appVersion')
+      ..writeln('操作系统: ${snapshot.os.label}')
+      ..writeln('检测结果: ${snapshot.status.name} · ${snapshot.title}')
+      ..writeln(
+        'GPU: ${snapshot.gpuAdapters.isEmpty ? '未枚举到显示适配器' : snapshot.gpuAdapters.map((a) => a.label).join(' | ')}',
+      )
+      ..writeln('libmpv-2.dll: $libmpvLine')
+      ..writeln(
+        'Vulkan loader: ${snapshot.vulkan.loaderFound ? '已找到 · ${snapshot.vulkan.loaderPath}' : '未找到 vulkan-1.dll'}'
+        '${snapshot.vulkan.loaderApiVersion.isEmpty ? '' : ' · API ${snapshot.vulkan.loaderApiVersion}'}',
+      )
+      ..writeln('Vulkan ICD: ${snapshot.vulkan.icdSummary}')
+      ..writeln(
+        'Vulkan 探测: vkCreateInstance=${snapshot.vulkan.resultLabel}, '
+        '物理设备=${snapshot.vulkan.physicalDeviceCount}, '
+        '耗时=${snapshot.vulkan.elapsedMs} ms',
+      );
+    if (snapshot.nativeError.isNotEmpty) {
+      buffer.writeln('原生错误: ${snapshot.nativeError}');
+    }
+    buffer
+      ..writeln(
+        '--- vela_planb.log 尾部（最后 $defaultTailLines 行）---',
+      )
+      ..writeln(planBLogTail.isEmpty ? '(无日志)' : planBLogTail)
+      ..writeln(
+        '--- vela_danmu_api.log 尾部（最后 $defaultTailLines 行）---',
+      )
+      ..writeln(danmuApiLogTail.isEmpty ? '(无日志)' : danmuApiLogTail);
+    return buffer.toString();
+  }
+
+  /// Reads the last [maxLines]/[maxBytes] of a log file; empty on any error.
+  static String readLogTail(
+    String path, {
+    int maxLines = defaultTailLines,
+    int maxBytes = defaultTailBytes,
+  }) {
+    try {
+      final file = File(path);
+      if (!file.existsSync()) {
+        return '';
+      }
+      final length = file.lengthSync();
+      final start = length > maxBytes ? length - maxBytes : 0;
+      final reader = file.openSync();
+      try {
+        reader.setPositionSync(start);
+        final bytes = reader.readSync(length - start);
+        final text = utf8.decode(bytes, allowMalformed: true);
+        final lines = const LineSplitter().convert(text);
+        final tail = lines.length > maxLines
+            ? lines.sublist(lines.length - maxLines)
+            : lines;
+        return tail.join('\n');
+      } finally {
+        reader.closeSync();
+      }
+    } catch (_) {
+      return '';
+    }
+  }
+
+  /// Convenience: both `%TEMP%` logs used by the Plan B evidence trail.
+  static ({String planB, String danmuApi}) readDefaultLogTails() {
+    String temp;
+    try {
+      temp = Directory.systemTemp.path;
+    } catch (_) {
+      return (planB: '', danmuApi: '');
+    }
+    return (
+      planB: readLogTail(p.join(temp, 'vela_planb.log')),
+      danmuApi: readLogTail(p.join(temp, 'vela_danmu_api.log')),
+    );
+  }
+
+  /// Launcher-independent summary builder used by the error page and the
+  /// diagnostics drawer.
+  static Future<String> buildFor(
+    StartupEnvironmentSnapshot snapshot, {
+    String appVersion = velaAppVersion,
+  }) async {
+    final tails = readDefaultLogTails();
+    final libmpvHash = snapshot.libmpvPresent
+        ? await hashFile(snapshot.libmpvPath!)
+        : '';
+    return redact(
+      compose(
+        snapshot: snapshot,
+        appVersion: appVersion,
+        libmpvHash: libmpvHash,
+        planBLogTail: tails.planB,
+        danmuApiLogTail: tails.danmuApi,
+      ),
+    );
+  }
+
+  /// Streaming SHA-256 of a local file (`''` on any error). Used to identify
+  /// the exact libmpv build without exposing a machine-local path.
+  static Future<String> hashFile(String path) async {
+    try {
+      final file = File(path);
+      if (!file.existsSync()) {
+        return '';
+      }
+      final digest = await sha256.bind(file.openRead()).first;
+      return digest.toString();
+    } catch (_) {
+      return '';
+    }
+  }
+
+  /// Strips paths, user names, proxy endpoints, tokens and cookies.
+  static String redact(String input) {
+    var text = input;
+
+    // 1. Authorization headers and bearer tokens.
+    text = text.replaceAll(
+      RegExp(
+        r'\bBearer\s+[A-Za-z0-9._\-+/=]{8,}',
+        caseSensitive: false,
+      ),
+      'Bearer <redacted>',
+    );
+    // 2. key=value / key: value secrets (token, cookie, api key, password...).
+    text = text.replaceAllMapped(
+      RegExp(
+        r'''\b(access[_-]?token|refresh[_-]?token|token|api[_-]?key|apikey|secret|password|passwd|pwd|cookie|authorization|session[_-]?id|sign)\s*[:=]\s*("[^"]*"|'[^']*'|(?!Bearer\b)[^\s,;&]+)''',
+        caseSensitive: false,
+      ),
+      (match) => '${match.group(1)}=<redacted>',
+    );
+    // 3. Proxy / endpoint URLs. Loopback endpoints stay readable (they are the
+    //    local sidecar and carry no user identity), everything else is masked.
+    text = text.replaceAllMapped(
+      RegExp(
+        r'''\b(?:socks5h?|socks4a?|https?|ftp)://[^\s"'<>]+''',
+        caseSensitive: false,
+      ),
+      (match) {
+        final url = match.group(0)!;
+        final loopback = RegExp(
+          r'^(?:[a-z0-9]+)://(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:/|$)',
+          caseSensitive: false,
+        ).hasMatch(url);
+        if (loopback && !url.contains('@')) {
+          return url;
+        }
+        return '<url>';
+      },
+    );
+    // 4. Windows drive-letter absolute paths (with or without quotes).
+    text = text.replaceAllMapped(
+      RegExp(
+        r'''(^|[^A-Za-z0-9])[A-Za-z]:(?:\\|/)[^\s"'<>,;|]*''',
+        multiLine: true,
+      ),
+      (match) => '${match.group(1)}<path>',
+    );
+    // 5. UNC paths.
+    text = text.replaceAll(
+      RegExp(r'''\\\\[^\s"'<>]+'''),
+      '<unc-path>',
+    );
+    // 6. POSIX home directories.
+    text = text.replaceAllMapped(
+      RegExp(r'''(/(?:home|Users)/)([^/\s"'<>]+)'''),
+      (match) => '${match.group(1)}<user>',
+    );
+    // 7. Absolute POSIX paths outside /home (URLs were masked in step 3).
+    text = text.replaceAllMapped(
+      RegExp(
+        r'''(^|[^\w:/])(?:/(?:tmp|var|opt|etc|root|mnt|media|srv)/[^\s"'<>]*)''',
+        multiLine: true,
+      ),
+      (match) => '${match.group(1)}<path>',
+    );
+    // 8. E-mail addresses.
+    text = text.replaceAll(
+      RegExp(r'[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}'),
+      '<email>',
+    );
+    return text;
+  }
+
+  static String formatBytes(int bytes) {
+    if (bytes <= 0) {
+      return '0 B';
+    }
+    const units = <String>['B', 'KB', 'MB', 'GB'];
+    var value = bytes.toDouble();
+    var unit = 0;
+    while (value >= 1024 && unit < units.length - 1) {
+      value /= 1024;
+      unit++;
+    }
+    final digits = unit == 0 ? 0 : 1;
+    return '${value.toStringAsFixed(digits)} ${units[unit]}';
+  }
+}
+
+Map<Object?, Object?>? _asStringKeyedMap(Object? raw) {
+  if (raw is Map<Object?, Object?>) {
+    return raw;
+  }
+  if (raw is Map) {
+    return raw.cast<Object?, Object?>();
+  }
+  return null;
+}

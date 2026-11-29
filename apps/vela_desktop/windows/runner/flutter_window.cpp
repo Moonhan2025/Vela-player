@@ -13,6 +13,7 @@
 
 #include "flutter/generated_plugin_registrant.h"
 #include "utils.h"
+#include "vulkan_probe.h"
 
 namespace {
 constexpr UINT_PTR kVideoRepaintTimerId = 0xB17;
@@ -298,6 +299,15 @@ void FlutterWindow::SetupSurfaceChannel() {
           const flutter::EncodableList adapters = BuildGpuDiagnostics();
           PlanBLog(L"gpu adapters=%zu", adapters.size());
           result->Success(flutter::EncodableValue(adapters));
+          return;
+        }
+        if (call.method_name() == "getStartupEnvironment") {
+          // Read-only startup pre-flight: OS build, GPU adapters and Vulkan
+          // loader/ICD/instance/device checks. Runs before the Dart shell is
+          // built, so a failing machine never reaches libmpv or the VO path.
+          const flutter::EncodableList adapters = BuildGpuDiagnostics();
+          result->Success(flutter::EncodableValue(
+              vela::BuildStartupEnvironmentMap(adapters)));
           return;
         }
         if (call.method_name() == "toggleFullscreen") {
