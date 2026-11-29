@@ -30,9 +30,10 @@ logs/
 node_modules/
 packages/ui-bili-uosc/scripts/uosc/bin/
 
-# Local build outputs & archived experiment islands
+# Local build outputs, archived experiment islands & agent worktrees
 packages/vela_core/build/
 experiments/
+.qoder/
 
 # Packaging artifacts (installer, portable zip, staging payload, checksums)
 dist/
