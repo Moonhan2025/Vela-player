@@ -1,91 +1,104 @@
-# Vela (`vela-player`)
+# Vela (vela-player)
 
-> **Stage 0 (`v0.1`)**：围绕 `mpv` / `mpv-AnimeJaNai` 构建的模块化看番体验基石——包含 **B站桌面端风格 `uosc` UI**、**120Hz 高能聚合弹幕与双向发送**、**多显卡画质预设** 与 **零隐私泄露的可移植部署脚本**。
->
-> 更多关于从插件演进到跨平台现代播放器的规划，请查看 [docs/ROADMAP.md](docs/ROADMAP.md)。
+以「剧集身份」为中心的现代 Windows 看番播放器：**片源无关 × 弹幕永存 × 画质越级**。
 
----
+当前为 **Stage 1 · M2（v0.5.0+1）**：Flutter 透明壳、原生 Plan B 视频宿主、libmpv、AnimeJaNai / RIFE 与独立弹幕侧车。
 
-## 当前包含能力（v0.1）
+**[Release 页面](https://github.com/Moonhan2025/Vela-player/releases/tag/m2-portable-r2) · [安装器下载](https://github.com/Moonhan2025/Vela-player/releases/download/m2-portable-r2/Vela-Setup-M2-r2.exe) · [便携包下载](https://github.com/Moonhan2025/Vela-player/releases/download/m2-portable-r2/Vela-m2-portable-r2.zip)**
 
-- **B站桌面端风格 `uosc` 界面（`packages/ui-bili-uosc`）**
-  - 底部悬浮控制栏、`above_controls` 进度条 + B站粉 `#FB7299` / B站蓝 `#00AEEC` 双色体系；
-  - 原创交互元件：`TimeDisplay.lua`（左下角时长切换）、`DanmakuPill.lua`（居中弹幕发送胶囊）、`TextButton.lua`（超分档位 / 倍速滚轮菜单 / 字幕 / 选集）、`VolumeButton.lua`（悬停上滑音量条）、小电视角标暂停提示、220ms 阻尼动画与防遮挡 Tooltip；
-  - 配合 `thumbfast` 紧凑缩略图与无厚灰边预览。
-- **全网弹幕引擎与双向互动（`packages/danmaku-engine`）**
-  - `120Hz` 平滑弹幕重绘、多源按序聚合、120 分段动态高能弹幕密度热力条与 B站风滑入 Toast 提示；
-  - 本地即时上屏并持久化，播放 B站链接且携带登录态 `cookies.txt` 时支持同步回写 B站弹幕池。
-- **超分与补帧桥接（`packages/aji-bridge` & `profiles/`）**
-  - 实时同步当前档位至 `user-data/aji/profile`，并通过 `animejanai_rife_sync.lua` 在 RIFE 补帧档位自动切换 `video-sync=audio` + `interpolation=no` 防止掉帧；
-  - 预设三档硬件配置模板：`win-rtx-tensorrt`（含 `HD Upscale + RIFE 2x`、`SVFI V2 Compact 2x` 与 `V3.1Sharp1 Balanced` 对比槽）、`win-gpu-directml`、`portable-glsl`。
-- **可移植运行胶水与侧车模板（`packages/mpv-bootstrap` & `sidecars/`）**
-  - `vela_bootstrap.lua`：启动期动态解析 `~~/cookies.txt` 与可选代理，彻底告别盘符与本地端口硬编码；
-  - `danmu_api_autostart.lua` + `sidecars/danmu-api/`：用标准 Node.js 便携启动器替代临时宿主绑定；
-  - `sidecars/mpv-handler/`：`mpv-handler://` 浏览器拉起配置模板与 `cookies.txt` 三路硬链接维护指南。
+> Windows 10 / 11 x64 · 显卡驱动需支持 **Vulkan** · 安装器免管理员、未签名（SmartScreen 的“未知发布者”提示属正常）
 
 ---
 
-## 仓库目录结构
+## 下载与安装
+
+| 文件 | 大小 | SHA256 |
+| :--- | :--- | :--- |
+| `Vela-Setup-M2-r2.exe`（推荐） | 78,298,321 bytes | `2776f60f59dfdf612ea6f52a6512423c5bbd07cdab463c9d94795086f12cef73` |
+| `Vela-m2-portable-r2.zip`（便携） | 141,817,201 bytes | `27f37d7fce98ceb20644fd64c018d1f7dd62355645a8bc55436938b04fc6424b` |
+
+- 安装器：双击 → SmartScreen 选择“更多信息 → 仍要运行” → 一路下一步，默认装到 `%LOCALAPPDATA%\Programs\Vela`，无需管理员；桌面/开始菜单会创建快捷方式，卸载入口在系统“应用”列表。
+- 便携包：解压后运行 `vela_desktop.exe`，不写注册表（历史仍保存在 `%LOCALAPPDATA%\Vela`）。
+- 卸载会保留观看记录与用户弹幕（`%LOCALAPPDATA%\Vela`）。
+- 本包不含 AnimeJaNai / RIFE 模型与运行库，默认原画直通；便携环境请先确认显卡驱动包含 Vulkan（安装器会预检）。
+
+## 当前能力
+
+- **B 站式桌面外壳（`apps/vela_desktop`）**：居中底栏、嵌入画面的透明顶栏、3 秒 OSD、暂停水印、竖向音量卡、弹幕/画质/倍速面板、原生画中画与小窗紧凑布局。
+- **Plan B 原生视频宿主**：独立 Win32 窗口承接 `libmpv`（`vo=gpu-next` + `gpu-api=vulkan`），Flutter 只绘制透明 UI 叠层；ADR-001 下避开 ANGLE 纹理共享与 AnimeJaNai TensorRT 的 CUDA 上下文冲突。
+- **画质引擎**：`animejanai.conf` 槽位热切、Auto-Tuner 档位推荐、RIFE 启用时自动 `video-sync=audio` / `interpolation=no`；在 RTX + AJI 运行时下已验证 4K / RIFE 2x 路径。
+- **弹幕管线**：多源聚合、去重、单源时间轴偏移、120Hz 时间窗口查询、高能密度热力条、自发弹幕持久化；支持 Flutter 透明叠层与经典 mpv `uosc_danmaku` 双渲染。
+- **本地媒体**：自然序同目录连播、16MB 局部哈希媒体身份、观看历史续播、本地弹幕/字幕侧车文件。
+- **独立侧车**：AGPL-3.0 `danmu_api` 以独立 Node 进程运行，HTTP 隔离；便携包内自带 Node，只监听 `127.0.0.1`，默认不启用 5321 转发代理。
+- **可移植分发**：单文件 NSIS 安装器、回环侧车、Vulkan 预检、失败日志（`%TEMP%\vela_planb.log`、`%TEMP%\vela_danmu_api.log`）。
+
+## 架构
 
 ```text
-vela-player/
-├── docs/                        # 演进蓝图与技术规范
-├── packages/
-│   ├── ui-bili-uosc/            # B站风 uosc 皮肤、新增元素、字体与 uosc.conf
-│   ├── danmaku-engine/          # 定制版 uosc_danmaku 与默认去代理配置
-│   ├── aji-bridge/              # AnimeJaNai 档位菜单与状态桥接脚本
-│   └── mpv-bootstrap/           # 动态 cookies/代理注入、thumbfast 与侧车自启胶水
-├── profiles/
-│   ├── base/                    # 基础 mpv.conf / mpvnet.conf / 用户键位与 local 示例
-│   ├── win-rtx-tensorrt/        # RTX 显卡 TensorRT + RIFE 2x + V3.1Sharp1 预设
-│   ├── win-gpu-directml/        # AMD / Intel / 老 N 卡 DirectML 轻量预设
-│   └── portable-glsl/           # 无 AnimeJaNai 运行时的纯 mpv 跨机保底预设
-├── sidecars/                    # 外部可选侧车（danmu_api / mpv-handler）模板与说明
-├── scripts/
-│   └── sync-to-runtime.ps1      # 非破坏性同步脚本（支持 Copy 与 Link/Junction 实时开发）
-├── UPSTREAM.md                  # 上游基线版本与逐文件改动清单
-└── THIRD_PARTY_LICENSES.md      # 第三方开源组件与外部侧车协议说明
+Flutter UI（透明叠层 / B 站式外壳）
+        │  packages/vela_core 四大契约
+        ▼
+PlayerBackend ── NativeVideoSurfaceHost（Windows Plan B 原生 wid）
+        │              └─ libmpv: vo=gpu-next, gpu-api=vulkan, hwdec=nvdec
+        ├─ QualityEngine（AnimeJaNai / RIFE / Auto-Tuner）
+        ├─ DanmakuPipeline ── danmu_api（AGPL 侧车，HTTP 隔离）
+        └─ MediaSource / MediaIdentity
 ```
 
----
+`packages/vela_core` 是纯 Dart 领域契约，不依赖 Flutter、libmpv 或 FFI。Windows 播放路径遵循 [ADR-001 / AGENTS.md](https://github.com/Moonhan2025/Vela-player/blob/feat/stage1-m2-shell/AGENTS.md)；Vulkan 是 Plan B 的硬要求，无 Vulkan 的机器无法播放。
 
-## 快速使用（将仓库装配到已有运行时目录）
+## 仓库结构
 
-> 本仓库遵循 **Zero-Binary / Zero-Secrets** 原则，不含 `mpvnet.exe`、`libmpv`、`ziggy-*`、AI 模型或个人 `cookies.txt`。请先准备基础播放器目录（如 `mpv-AnimeJaNai`）。
+```text
+apps/vela_desktop/     Flutter 桌面壳、Plan B 宿主桥接与 UI
+packages/vela_core/    纯 Dart 契约：播放/画质/弹幕/媒体源
+packaging/             NSIS 免管理员安装器脚本
+sidecars/danmu-api/    AGPL 侧车启动器与便携硬化脚本
+docs/ROADMAP.md        Stage 0 → Stage 1 → Stage 2 演进蓝图
+```
 
-### 1. 先做一次 DryRun 演练（零改动预览）
+Stage 1 源码位于 **`feat/stage1-m2-shell`** 分支（本页链接均指向该分支）。`main` 仍保留 Stage 0 的 uosc / Lua 插件栈（`packages/ui-bili-uosc`、`danmaku-engine`、`aji-bridge`、`mpv-bootstrap`、`profiles/`），作为历史与运行参考。
+
+## 构建与门禁
+
+需要 Flutter Windows 桌面工具链、Visual Studio C++ 桌面负载，以及本机的 `libmpv-2.dll` / AnimeJaNai 运行时。二进制、模型和本机配置均不进入 Git。
 
 ```powershell
-pwsh -NoProfile -File .\scripts\sync-to-runtime.ps1 -Target "D:\Apps\mpv-AnimeJaNai" -DryRun
+# 构建（Config 可选 Debug / Release）
+pwsh -NoProfile -File apps/vela_desktop/scripts/build_windows.ps1 -Config Debug -Offline -FlutterBin <flutter.bat>
+
+# 门禁
+cd packages/vela_core
+dart analyze && dart test
+cd ../../apps/vela_desktop
+flutter analyze && flutter test
 ```
 
-### 2. 日常部署或开发联动
+`vela_runtime.json`（gitignored）负责本机的 `libmpv`、AnimeJaNai 路径和侧车启动器；字段说明见代码与 [AGENTS.md](https://github.com/Moonhan2025/Vela-player/blob/feat/stage1-m2-shell/AGENTS.md)。
 
-- **安全快照复制模式（推荐一般用户）**：
-  ```powershell
-  pwsh -NoProfile -File .\scripts\sync-to-runtime.ps1 -Target "D:\Apps\mpv-AnimeJaNai" -Mode Copy -Profile win-rtx-tensorrt
-  ```
-- **开发者实时联动模式（推荐，利用 NTFS Junction，改仓库即实时生效）**：
-  ```powershell
-  pwsh -NoProfile -File .\scripts\sync-to-runtime.ps1 -Target "D:\Apps\mpv-AnimeJaNai" -Mode Link -Profile win-rtx-tensorrt
-  ```
-- 如需同时覆写目标目录的 `animejanai/animejanai.conf`（例如启用 `[slot_3]` `V3.1Sharp1`），请显式追加 `-SyncAnimeJaNaiConf`。
+安装器脚本：[`packaging/vela_installer.nsi`](https://github.com/Moonhan2025/Vela-player/blob/feat/stage1-m2-shell/packaging/vela_installer.nsi)。Git Bash 下调用 `makensis` 需设置 `MSYS2_ARG_CONV_EXCL='*'`，否则 `/S`、`/D=` 会被路径转换。
 
-同步脚本会自动备份将被覆盖的文件到 `portable_config/.vela-backup/`，并**严格保护以下文件不被触碰**：
-- `portable_config/cookies.txt`、`portable_config/vela.local.conf`
-- `portable_config/user-danmaku/`、`watch_later/`、`cache/`、`*-history.json`、`settings.xml`
-- `portable_config/mpv-animejanai.conf` 与 AnimeJaNai 官方托管脚本
-- `portable_config/scripts/uosc/bin/`（如 `ziggy-windows.exe`）
+## 已知限制
 
-### 3. 本机代理或私有配置（不入 Git）
+- 必须支持 Vulkan；仅有 Microsoft Basic Display 的虚拟机/老机器无法播放。
+- 未签名安装器会触发 SmartScreen；属于预期行为。
+- 便携包不包含 AnimeJaNai / RIFE 模型与 TensorRT/CUDA 运行库。
+- 弹幕源可用性取决于网络；自动匹配只保证命中集号，不保证弹幕数量。
+- 当前无自动更新，升级需重新下载安装包。
 
-如需在特定网络环境下启用 `yt-dlp` 代理或自定义参数，请参考模板：
-- `profiles/base/vela.local.conf.example` → 复制到运行时 `portable_config/vela.local.conf`
-- `packages/mpv-bootstrap/script-opts/vela_bootstrap.conf.example` → 复制到运行时 `portable_config/script-opts/vela_bootstrap.conf`
+## 文档与许可
 
----
+- [Roadmap](https://github.com/Moonhan2025/Vela-player/blob/feat/stage1-m2-shell/docs/ROADMAP.md) · [Stage 1 M1 契约](https://github.com/Moonhan2025/Vela-player/blob/feat/stage1-m2-shell/docs/architecture/stage1-m1-contracts.md)
+- [Third-Party Licenses](https://github.com/Moonhan2025/Vela-player/blob/feat/stage1-m2-shell/THIRD_PARTY_LICENSES.md) · [Upstream](https://github.com/Moonhan2025/Vela-player/blob/feat/stage1-m2-shell/UPSTREAM.md)
+- 本仓库代码采用 **MIT**；`danmu_api` 为独立的 **AGPL-3.0** 侧车进程；mpv / AnimeJaNai 运行时为外部组件。项目不内置盗版或灰区站点抓取规则。
 
-## 开源协议与声明
+## 反馈
 
-- Vela 原创脚本、配置模板与同步工具采用 **MIT License**（见 [LICENSE](LICENSE)）。
-- 所集成或配套的第三方开源组件与外部侧车分别受其各自协议约束，详见 [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) 与 [UPSTREAM.md](UPSTREAM.md)。
+遇到问题时请附：Windows 版本、CPU/显卡/驱动版本、安装或播放截图，以及退出后的两份日志：
+
+```text
+%TEMP%\vela_planb.log
+%TEMP%\vela_danmu_api.log
+```
+
+也可以在 [Issues](https://github.com/Moonhan2025/Vela-player/issues) 中反馈。
