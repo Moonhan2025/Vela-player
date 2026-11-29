@@ -16,6 +16,7 @@ import '../playback/libmpv_plan_b_player_backend.dart';
 import '../playback/win32_plan_b_surface_host.dart';
 import '../quality/animejanai_quality_engine.dart';
 import '../ui/vela_toast.dart';
+import 'app_settings_store.dart';
 
 /// Top-level application coordinator sitting strictly on top of `vela_core`
 /// contracts. Keeps all widgets free of `MethodChannel`, `HWND`, or `libmpv`.
@@ -28,8 +29,11 @@ class VelaPlayerController extends ChangeNotifier {
     required this.mediaProvider,
     required this.identityResolver,
     required this.historyStore,
+    AppSettingsStore? settingsStore,
     Stream<List<String>>? droppedFilesStream,
-  }) : _droppedFilesStream = droppedFilesStream; // ignore: prefer_initializing_formals
+  }) : _settingsStore = settingsStore ?? AppSettingsStore(persistToDisk: false),
+       // ignore: prefer_initializing_formals
+       _droppedFilesStream = droppedFilesStream;
 
   final VelaRuntimeConfig runtimeConfig;
   final PlayerBackend playerBackend;
@@ -38,6 +42,7 @@ class VelaPlayerController extends ChangeNotifier {
   final MediaSourceProvider mediaProvider;
   final MediaIdentityResolver identityResolver;
   final LocalWatchHistoryStore historyStore;
+  final AppSettingsStore _settingsStore;
   final Stream<List<String>>? _droppedFilesStream;
 
   final Stopwatch _uptime = Stopwatch()..start();
@@ -80,6 +85,7 @@ class VelaPlayerController extends ChangeNotifier {
   DanmakuStrokeStyle _danmakuStrokeStyle = DanmakuStrokeStyle.outline;
   List<String> _localPlaylist = const <String>[];
   int _localPlaylistIndex = -1;
+  bool _autoNextEnabled = true;
   bool _diagnosticsOpen = false;
   String _statusMessage = '正在初始化 Plan B 引擎…';
   VelaToastMessage? _activeToast;
@@ -175,6 +181,64 @@ class VelaPlayerController extends ChangeNotifier {
   List<DanmakuDensityBucket> get densityBuckets => _densityBuckets;
   List<BackendLogEntry> get recentLogs => List<BackendLogEntry>.unmodifiable(_logs);
   List<RecentWatchEntry> get recentWatch => historyStore.entries;
+
+  /// Read-only snapshot of the same-folder natural-order queue built by
+  /// [_refreshLocalPlaylist]. The drawer reuses this snapshot so there is no
+  /// second queue state in the UI layer.
+  PlaybackQueue localQueueSnapshot() {
+    if (_localPlaylist.isEmpty) {
+      return const PlaybackQueue.empty();
+    }
+    final entries = <PlaybackQueueEntry>[
+      for (final path in _localPlaylist)
+        PlaybackQueueEntry(
+          item: MediaItem(
+            id: path,
+            providerId: mediaProvider.providerId,
+            kind: mediaProvider.kind,
+            displayTitle: p.basename(path),
+            locator: path,
+          ),
+          localPath: path,
+          duration: historyStore.findByLocator(path)?.duration,
+        ),
+    ];
+    final index = _localPlaylistIndex >= 0 &&
+            _localPlaylistIndex < entries.length
+        ? _localPlaylistIndex
+        : -1;
+    return PlaybackQueue(entries: entries, currentIndex: index);
+  }
+
+  /// Resume/progress lookup for a queue locator (delegates to history).
+  RecentWatchEntry? recentEntryForLocator(String locator) =>
+      historyStore.findByLocator(locator);
+
+  /// Terminal state for the active entry, `null` while playback is running.
+  PlaybackEndState? get playbackEndState {
+    if (!_mediaVisible || _playbackState.status != PlaybackStatus.completed) {
+      return null;
+    }
+    return PlaybackEndState.completed(queue: localQueueSnapshot());
+  }
+
+  bool get autoNextEnabled => _autoNextEnabled;
+
+  /// Loads UI preferences. Deliberately separate from [initialize] so the
+  /// Plan B surface/VO startup order stays unchanged.
+  Future<void> loadPlaybackUiSettings() async {
+    await _settingsStore.load();
+    if (_disposed) return;
+    _autoNextEnabled = _settingsStore.autoNextEpisode;
+    notifyListeners();
+  }
+
+  Future<void> setAutoNextEnabled(bool enabled) async {
+    if (_disposed || _autoNextEnabled == enabled) return;
+    _autoNextEnabled = enabled;
+    notifyListeners();
+    await _settingsStore.setAutoNextEpisode(enabled);
+  }
 
   QualitySlotSpec get activeSlotSpec {
     for (final s in _slots) {
@@ -656,6 +720,33 @@ class VelaPlayerController extends ChangeNotifier {
   Future<void> playPreviousLocalEpisode() => _playLocalPlaylistOffset(-1);
 
   Future<void> playNextLocalEpisode() => _playLocalPlaylistOffset(1);
+
+  /// Opens one entry of the same-folder queue snapshot by index. Reuses the
+  /// existing `openMediaItem` path instead of introducing a second queue.
+  Future<void> playLocalQueueIndex(int index) async {
+    if (_busy ||
+        index < 0 ||
+        index >= _localPlaylist.length ||
+        index == _localPlaylistIndex) {
+      return;
+    }
+    final provider = mediaProvider;
+    if (provider is! LocalFileMediaSourceProvider) return;
+    await _persistCurrentWatchProgress(force: true);
+    final item = await provider.createMediaItemFromPath(_localPlaylist[index]);
+    await openMediaItem(item);
+  }
+
+  /// Replays the current episode without tearing down the Plan B host: seek
+  /// back to zero, then resume only when the engine is no longer playing.
+  Future<void> replayCurrentMedia() async {
+    if (_disposed || !_mediaVisible || _currentItem == null) return;
+    await playerBackend.seek(Duration.zero, exact: true);
+    if (!_playbackState.isPlaying) {
+      await playerBackend.play();
+    }
+    notifyListeners();
+  }
 
   Future<void> _playLocalPlaylistOffset(int delta) async {
     if (_busy || _localPlaylist.isEmpty) return;
@@ -1152,6 +1243,7 @@ VelaPlayerController createDesktopVelaController(VelaRuntimeConfig config) {
     mediaProvider: media,
     identityResolver: media,
     historyStore: history,
+    settingsStore: AppSettingsStore(),
     droppedFilesStream: surfaceHost.droppedFilesStream,
   );
 }

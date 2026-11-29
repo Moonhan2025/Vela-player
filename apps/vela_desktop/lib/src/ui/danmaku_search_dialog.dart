@@ -72,7 +72,8 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
           final sidecarError = widget.controller.danmakuSidecarError;
           _errorText = sidecarError.trim().isNotEmpty
               ? 'danmu_api 侧车不可用：$sidecarError'
-              : '未搜到相关番剧，请尝试精简或更换中文/日文关键词';
+              : '未搜到相关番剧；中文关键词无结果时可尝试罗马音或英文别名'
+                    '（如 Bocchi the Rock、Sousou no Frieren）';
         }
       });
     } catch (err) {
@@ -221,7 +222,7 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
                           isDense: true,
                           filled: true,
                           fillColor: const Color(0xFF0D0F14),
-                          hintText: '输入番剧名称关键词（如 Ave Mujica、孤独摇滚）…',
+                          hintText: '输入番剧名称（中文 / 罗马音 / 英文别名）…',
                           hintStyle: const TextStyle(
                             color: Colors.white38,
                             fontSize: 12.5,
@@ -305,6 +306,8 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
                       ],
                     ),
                   ),
+                if (_selectedAnime != null)
+                  _buildEpisodeCalibrationHint(_selectedAnime!),
                 if (_errorText != null)
                   Container(
                     margin: const EdgeInsets.only(bottom: 8),
@@ -357,6 +360,60 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
             ),
           ),
         ),
+      ),
+    );
+  }
+
+  /// Guides the user to align the local file with the official episode list.
+  ///
+  /// The sidecar `episodeCount` covers regular episodes only; SP/OVA extras are
+  /// not counted, so a local episode number can legitimately run past it.
+  Widget _buildEpisodeCalibrationHint(DanmuAnimeSearchResult anime) {
+    final guessed = widget.guessedEpisodeNumber;
+    if (anime.episodeCount <= 0 && guessed == null) {
+      return const SizedBox.shrink();
+    }
+    final parts = <String>[
+      if (anime.episodeCount > 0) '官方共 ${anime.episodeCount} 集',
+      if (guessed != null) '当前片源识别为第 $guessed 集',
+    ];
+    final outOfRange = anime.episodeCount > 0 &&
+        guessed != null &&
+        guessed > anime.episodeCount;
+    final text = outOfRange
+        ? '集号可能错位：${parts.join('；')}。SP/OVA 等番外不计入官方集数，请按实际剧情手动选择分集。'
+        : '${parts.join('；')}。SP/OVA 等番外不计入官方集数；若集号对不上，请按实际剧情手动选择分集。';
+    final accent =
+        outOfRange ? const Color(0xFFFFCA58) : const Color(0xFF7FD4FF);
+    return Container(
+      key: const ValueKey<String>('danmaku-episode-calibration'),
+      margin: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        color: outOfRange ? const Color(0x28FFCA58) : const Color(0x1A00AEEC),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(
+          color: outOfRange ? const Color(0x66FFCA58) : const Color(0x4D00AEEC),
+        ),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Icon(
+            outOfRange
+                ? Icons.warning_amber_rounded
+                : Icons.info_outline_rounded,
+            size: 14,
+            color: accent,
+          ),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Text(
+              text,
+              style: TextStyle(color: accent, fontSize: 11.5, height: 1.35),
+            ),
+          ),
+        ],
       ),
     );
   }
