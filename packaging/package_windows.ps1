@@ -116,7 +116,9 @@ $script:TextExtensions = @(
     '.ps1', '.vbs', '.nsi', '.dart', '.lua', '.cmake', '.gitignore'
 )
 $script:DriveLetterPattern = '(?<![A-Za-z])[A-Za-z]:[\\/]'
-$script:UrlPattern = '\b[A-Za-z][A-Za-z0-9+.-]*://\S*'
+# URLs legitimately contain "scheme://host"; file URLs still embed machine
+# paths, so they are deliberately left in place for the drive-letter check.
+$script:UrlPattern = '\b(?!file:)[A-Za-z][A-Za-z0-9+.-]*://\S*'
 
 function Write-Section {
     param([string]$Text)
@@ -355,15 +357,24 @@ $missing = New-Object System.Collections.Generic.List[string]
 if (-not $SkipBuild -and -not $flutterExe) {
     $missing.Add('Flutter CLI (-FlutterBin / FLUTTER_BIN / FLUTTER_ROOT / PATH)')
 }
+if ($SkipBuild -and -not (Test-Path -LiteralPath $runnerDir -PathType Container)) {
+    $missing.Add("$runnerDir ($Config runner output required by -SkipBuild)")
+} elseif ($SkipBuild -and -not (Test-Path -LiteralPath (Join-Path $runnerDir 'libmpv-2.dll') -PathType Leaf)) {
+    $missing.Add("$runnerDir/libmpv-2.dll (-SkipBuild does not re-run inject_runtime.ps1)")
+}
 if (-not $libmpvSource) {
     $missing.Add('-AjiRuntimeRoot / VELA_AJI_ROOT containing libmpv-2.dll')
 }
 if (-not $danmuRoot) {
     $missing.Add('-DanmuApiRoot / VELA_DANMU_API_ROOT (danmu_api checkout)')
-} elseif (-not (Test-Path -LiteralPath (Join-Path $danmuRoot 'danmu_api/server.js'))) {
-    $missing.Add("$danmuRoot/danmu_api/server.js (danmu_api checkout)")
-} elseif (-not (Test-Path -LiteralPath (Join-Path $danmuRoot 'LICENSE'))) {
-    $missing.Add("$danmuRoot/LICENSE (AGPL-3.0 text of danmu_api)")
+} else {
+    # The launchers and AGPL text are checked again after staging, but a
+    # missing one must fail before the 20+ minute Flutter build, not after it.
+    foreach ($required in @('danmu_api/server.js', 'LICENSE', 'start_hidden.vbs', 'start_danmu_api.ps1')) {
+        if (-not (Test-Path -LiteralPath (Join-Path $danmuRoot $required) -PathType Leaf)) {
+            $missing.Add("$danmuRoot/$required (danmu_api checkout)")
+        }
+    }
 }
 if (-not $nodePath) {
     $missing.Add('-NodeExe / VELA_NODE_BIN pointing at node.exe')
@@ -375,10 +386,72 @@ if (-not $makensisPath) {
     $missing.Add('-Makensis / MAKENSIS / NSIS install dir (makensis.exe)')
 }
 
+# Static payload inputs that the build never produces: fail (and report) here
+# so PlanOnly covers the whole pipeline instead of only the toolchain.
+foreach ($notice in @('LICENSE', 'THIRD_PARTY_LICENSES.md', 'UPSTREAM.md')) {
+    if (-not (Test-Path -LiteralPath (Join-Path $repoRoot $notice) -PathType Leaf)) {
+        $missing.Add("$notice (notice file copied into the payload)")
+    }
+}
+$licensesDir = Join-Path $repoRoot 'LICENSES'
+$licenseCount = 0
+if (-not (Test-Path -LiteralPath $licensesDir -PathType Container)) {
+    $missing.Add('LICENSES/ (bundled runtime license texts)')
+} else {
+    $licenseCount = (Get-ChildItem -LiteralPath $licensesDir -File).Count
+    foreach ($license in @('Node.LICENSE', 'NSIS.LICENSE', 'GPL-2.0.txt', 'LGPL-2.1.txt', 'libmpv-FFmpeg-NOTICE.txt')) {
+        if (-not (Test-Path -LiteralPath (Join-Path $licensesDir $license) -PathType Leaf)) {
+            $missing.Add("LICENSES/$license")
+        }
+    }
+}
+
+$nodeVersion = $null
+if ($nodePath) {
+    try {
+        $nodeVersion = (& $nodePath --version 2>$null | Select-Object -First 1)
+    } catch {
+        $nodeVersion = $null
+    }
+    if ($nodeVersion -match '^v(?<major>\d+)\.') {
+        # danmu_api requires Node.js 20 or newer (sidecars/danmu-api/README.md).
+        if ([int]$Matches['major'] -lt 20) {
+            $missing.Add("Node.js >= 20 for the danmu_api sidecar (found $nodeVersion)")
+        }
+    } else {
+        $missing.Add("$nodePath --version (unreadable node runtime)")
+    }
+}
+
+$libmpvSourceHash = $null
+if ($libmpvSource) {
+    $libmpvSourceHash = (Get-FileHash -LiteralPath $libmpvSource -Algorithm SHA256).Hash.ToLowerInvariant()
+}
+
+$localSidecarEnv = $danmuRoot -and (Test-Path -LiteralPath (Join-Path $danmuRoot 'config/.env') -PathType Leaf)
+$hasSidecarEnvExample = $danmuRoot -and (Test-Path -LiteralPath (Join-Path $danmuRoot 'config/.env.example') -PathType Leaf)
+if ($sidecarEnv) {
+    $sidecarEnvPlan = "explicit -SidecarEnvPath ($sidecarEnv)"
+} elseif (-not $danmuRoot) {
+    $sidecarEnvPlan = 'unknown (danmu_api checkout missing)'
+} elseif ($hasSidecarEnvExample) {
+    $sidecarEnvPlan = if ($localSidecarEnv) {
+        'checkout config/.env excluded; generated from config/.env.example'
+    } else {
+        'generated from config/.env.example (no checkout .env present)'
+    }
+} else {
+    $sidecarEnvPlan = 'none bundled (upstream defaults; no config/.env)'
+}
+
 Write-Step ("flutter         : {0}" -f ($flutterExe ?? '<missing>'))
 Write-Step ("libmpv source   : {0}" -f ($libmpvSource ?? '<missing>'))
+Write-Step ("libmpv sha256   : {0}" -f ($libmpvSourceHash ?? '<missing>'))
 Write-Step ("danmu_api root  : {0}" -f ($danmuRoot ?? '<missing>'))
+Write-Step ("sidecar .env    : $sidecarEnvPlan")
 Write-Step ("node.exe        : {0}" -f ($nodePath ?? '<missing>'))
+Write-Step ("node version    : {0}" -f ($nodeVersion ?? '<unknown>'))
+Write-Step ("licenses        : {0}" -f $(if ($licenseCount -gt 0) { "$licenseCount files in LICENSES/" } else { '<missing>' }))
 Write-Step ("makensis        : {0}" -f ($makensisPath ?? '<missing>'))
 Write-Step ("installer       : $setupPath")
 Write-Step ("portable zip    : $zipPath")
@@ -389,14 +462,18 @@ if (-not $SkipBuild -and -not (Test-Path -LiteralPath (Join-Path $appRoot 'windo
 
 if ($PlanOnly) {
     Write-Section 'Plan'
-    Write-Step '1. stop running vela_desktop.exe (LNK1168 guard)'
-    Write-Step '2. flutter pub get -> link_plugins.ps1 -> flutter analyze -> flutter test'
-    Write-Step "3. flutter build windows --$($Config.ToLowerInvariant())"
-    Write-Step '4. inject_runtime.ps1 -SkipRuntimeConfig (libmpv + uosc_danmaku assets)'
+    if ($SkipBuild) {
+        Write-Step "1-4. skipped (-SkipBuild): reuse $runnerDir"
+    } else {
+        Write-Step '1. stop running vela_desktop.exe (LNK1168 guard)'
+        Write-Step '2. flutter pub get -> link_plugins.ps1 -> flutter analyze -> flutter test'
+        Write-Step "3. flutter build windows --$($Config.ToLowerInvariant())"
+        Write-Step '4. inject_runtime.ps1 -SkipRuntimeConfig (libmpv + uosc_danmaku assets)'
+    }
     Write-Step "5. stage runner output -> $stagingDir"
     Write-Step '6. remove vulkan-1.dll / vk_swiftshader.dll / *.pdb, refuse cookies, *.local.conf, models'
     Write-Step '7. write staging vela_runtime.json from packaging/portable_runtime.json'
-    Write-Step '8. copy danmu_api sidecar, harden the staged copy, bundle node.exe, AGPL notice'
+    Write-Step "8. copy danmu_api sidecar (.env: $sidecarEnvPlan), harden the staged copy, bundle node.exe, AGPL notice"
     Write-Step '9. copy LICENSE, LICENSES/, THIRD_PARTY_LICENSES.md, UPSTREAM.md'
     Write-Step '10. makensis /DPAYLOAD_DIR /DOUTPUT_FILE /DPAYLOAD_SIZE_KB /DAPP_VERSION /DAPP_VERSION_QUAD'
     Write-Step '11. Compress-Archive portable zip + SHA256SUMS.txt'
@@ -584,6 +661,18 @@ if ($sidecarEnv) {
     Write-Step 'created config/.env from upstream .env.example (default loopback token, no local secrets)'
 } else {
     Write-Step 'no sidecar config/.env bundled; upstream defaults apply'
+}
+
+# A hand-supplied -SidecarEnvPath is Vela-owned, so it must not carry machine
+# paths either (the vendored checkout tree itself is excluded from the scan).
+if (Test-Path -LiteralPath $stagedEnv -PathType Leaf) {
+    $envHits = Get-DriveLetterHits -Paths @($stagedEnv)
+    if ($envHits.Count -gt 0) {
+        foreach ($hit in $envHits) {
+            Write-Host "  ! $(Format-Hit -Hit $hit -Root $sidecarDir)" -ForegroundColor Red
+        }
+        throw "danmu_api/config/.env contains $($envHits.Count) drive-letter path(s)."
+    }
 }
 
 Copy-Item -LiteralPath $nodePath -Destination (Join-Path $sidecarDir 'node.exe') -Force
