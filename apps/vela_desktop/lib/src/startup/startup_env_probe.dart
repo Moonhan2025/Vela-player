@@ -242,10 +242,10 @@ StartupStatus classifyStartupEnvironment({
 }
 
 /// Literal, deliberately narrow vocabulary for remote-streaming / casting
-/// virtual displays. Measured on the school machine: an Oray/Bigmax virtual
-/// adapter reserved ~214 MB of the Vulkan heap and starved Plan B into a black
-/// screen (`VK_ERROR_OUT_OF_DEVICE_MEMORY`). A broad "virtual" match would flag
-/// legitimate paravirtualized GPUs, so only these names are matched.
+/// virtual displays. Measured on an RTX 4070 SUPER machine: an Oray/Bigmax
+/// virtual adapter reserved ~214 MB of the Vulkan heap and starved Plan B into
+/// a black screen (`VK_ERROR_OUT_OF_DEVICE_MEMORY`). A broad "virtual" match
+/// would flag legitimate paravirtualized GPUs, so only these names are matched.
 const List<String> _virtualDisplayKeywords = <String>[
   'oray',
   'sunlogin',

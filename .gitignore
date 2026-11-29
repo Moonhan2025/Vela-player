@@ -43,3 +43,7 @@ dist/
 Thumbs.db
 *.swp
 *.tmp
+
+# Root-level machine artifacts
+/NVIDIA Corporation/
+/vela_state.json
