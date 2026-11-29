@@ -18,6 +18,23 @@ import '../quality/animejanai_quality_engine.dart';
 import '../ui/vela_toast.dart';
 import 'app_settings_store.dart';
 
+/// Whether [VelaPlayerController.openRecentEntry] must toast that an
+/// experimental slot was skipped during resume.
+///
+/// [resolveResumeSlot] returns null for experimental profiles; the resume path
+/// then keeps whatever slot is currently active. Staying silent is correct
+/// when the recorded slot is the one the user hand-picked this session, so
+/// only a genuine skip (the active slot differs from the recorded one) is
+/// announced.
+bool shouldAnnounceExperimentalResumeFallback({
+  required int? resolvedSlot,
+  required int requestedSlot,
+  required int activeSlot,
+}) {
+  if (resolvedSlot != null) return false;
+  return activeSlot != requestedSlot;
+}
+
 /// Top-level application coordinator sitting strictly on top of `vela_core`
 /// contracts. Keeps all widgets free of `MethodChannel`, `HWND`, or `libmpv`.
 class VelaPlayerController extends ChangeNotifier {
@@ -632,14 +649,19 @@ class VelaPlayerController extends ChangeNotifier {
             displayTitle: entry.displayTitle,
             locator: entry.locator,
           );
+    final requestedSlot = entry.lastSlot;
     final resumeSlot = resolveResumeSlot(
-      entry.lastSlot,
+      requestedSlot,
       qualityEngine.availableSlots,
     );
-    if (resumeSlot == null) {
+    if (shouldAnnounceExperimentalResumeFallback(
+      resolvedSlot: resumeSlot,
+      requestedSlot: requestedSlot,
+      activeSlot: qualityEngine.activeSlot,
+    )) {
       pushToast(
         '实验槽位不会自动恢复',
-        subtitle: '已回退到默认画质档位',
+        subtitle: '保持当前画质档位',
         kind: VelaToastKind.info,
       );
     }
