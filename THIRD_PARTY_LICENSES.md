@@ -17,7 +17,7 @@ This repository includes modified/unmodified source files from several third-par
 | Component | Upstream / Origin | License | Integration Boundary |
 | :--- | :--- | :--- | :--- |
 | **mpv-AnimeJaNai / mpv.net (AJN)** | AnimeJaNai & `422415/mpv.net` | **GPL-2.0** (plus proprietary NVIDIA CUDA / TensorRT runtime packs in upstream releases) | Target runtime host; binaries, models, and managed scripts stay outside this repo. The portable installer bundles libmpv only; see section 3. |
-| **danmu_api** | `https://github.com/huangxd-/danmu_api` | **AGPL-3.0** | Optional external HTTP sidecar; portable launcher templates live in `sidecars/danmu-api/`; the portable package includes its source and LICENSE. |
+| **danmu_api** | `https://github.com/huangxd-/danmu_api` | **AGPL-3.0** | Optional external HTTP sidecar; portable launcher templates live in `sidecars/danmu-api/`; the portable package includes its source and LICENSE, and the repo mirrors the text in [AGPL-3.0.txt](LICENSES/AGPL-3.0.txt). |
 | **mpv-handler** | `https://github.com/akiirui/mpv-handler` | **MIT** | Optional browser URL protocol helper; only config templates live in `sidecars/mpv-handler/` |
 
 ## 3. Bundled Runtime Binaries (Portable Installer)
@@ -32,6 +32,15 @@ The GitHub Release installer and portable zip redistribute the following binarie
 | **node.exe** | `22.23.5` | **MIT** | [LICENSES/Node.LICENSE](LICENSES/Node.LICENSE); `https://nodejs.org/` |
 | **NSIS installer stub** | `3.10` | **zlib/libpng** (plus bundled compression notices) | [LICENSES/NSIS.LICENSE](LICENSES/NSIS.LICENSE); `https://nsis.sourceforge.io/` |
 | **Flutter / Dart packages** | build-dependent | **BSD-3-Clause / per package** | `data/flutter_assets/NOTICES.Z` in the installed app |
-| **danmu_api** | package snapshot | **AGPL-3.0** | `danmu_api/LICENSE` (source included in the package) |
+| **danmu_api** | package snapshot of the 2026-11 upstream source (commit not pinned — see [UPSTREAM.md](UPSTREAM.md)) | **AGPL-3.0** | `danmu_api/LICENSE` (source included in the package), [AGPL-3.0.txt](LICENSES/AGPL-3.0.txt) |
+
+### Not bundled: the ANGLE Vulkan loader
+
+Flutter's Windows runner output carries an older ANGLE `vulkan-1.dll` plus
+`vk_swiftshader.dll`. `packaging/package_windows.ps1` removes both from every
+payload before the installer or portable zip is produced, so they are not
+redistributed with Vela and carry no notice here: `gpu-api=vulkan` must load the
+GPU vendor's system ICD (required by `hwdec=nvdec` and the AnimeJaNai TensorRT
+path, see ADR-001), and a bundled loader would shadow it.
 
 The bundled libmpv-2.dll corresponds to the public `the-database/mpv` fork at commit `41868e1757bea768b07b0e020aa11b9654772c22` (version `v0.42.0-dev-g41868e175`); Windows build scripts are in `the-database/mpv-winbuild`. No local-only modifications are required to rebuild it. AnimeJaNai models, TensorRT, CUDA and NVIDIA runtime packs are **not** bundled.
