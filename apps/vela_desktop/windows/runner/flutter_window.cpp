@@ -737,6 +737,14 @@ bool FlutterWindow::ToggleFullscreen() {
                  0,
                  SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER |
                      SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+    if (IsZoomed(hwnd)) {
+      // Restoring a maximized placement straight from the fullscreen rect can
+      // leave the client at the full monitor height (the taskbar strip stays
+      // painted below the video). Re-run the maximize path so WM_NCCALCSIZE
+      // snaps the client back to rcWork.
+      ShowWindow(hwnd, SW_RESTORE);
+      ShowWindow(hwnd, SW_MAXIMIZE);
+    }
   }
 
   EnableTransparentBackdrop();
