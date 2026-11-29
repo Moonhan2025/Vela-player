@@ -34,6 +34,9 @@ packages/ui-bili-uosc/scripts/uosc/bin/
 packages/vela_core/build/
 experiments/
 
+# Packaging artifacts (installer, portable zip, staging payload, checksums)
+dist/
+
 # OS & editor junk
 .DS_Store
 Thumbs.db

@@ -1,0 +1,755 @@
+#Requires -Version 7.0
+<#
+.SYNOPSIS
+  Reproducible one-shot Windows packaging for Vela (NSIS installer + portable zip).
+
+.DESCRIPTION
+  Pipeline (each step aborts the run on failure):
+    1. gate        stop a running vela_desktop.exe, flutter pub get, link_plugins.ps1,
+                   flutter analyze, flutter test
+    2. build       flutter build windows --release, inject_runtime.ps1 (libmpv +
+                   vendored uosc_danmaku; no machine-local vela_runtime.json)
+    3. stage       dist/staging/Vela from the runner output
+    4. hygiene     remove bundled Vulkan loaders / symbols, refuse secrets & models,
+                   refuse drive-letter paths in payload text files
+    5. runtime     write dist/staging/Vela/vela_runtime.json from
+                   packaging/portable_runtime.json (relative sidecar launcher only)
+    6. sidecar     copy the AGPL danmu_api tree, harden the staged copy, bundle node.exe,
+                   write VELA-MODIFICATIONS + AGPL notice, keep danmu_api/LICENSE
+    7. licenses    root LICENSE, LICENSES/, THIRD_PARTY_LICENSES.md, UPSTREAM.md
+    8. installer   makensis with /D PAYLOAD_DIR, OUTPUT_FILE, PAYLOAD_SIZE_KB,
+                   APP_VERSION, APP_VERSION_QUAD
+    9. artifacts   Compress-Archive portable zip + SHA256SUMS.txt
+
+  No drive letters, user names or machine paths are hardcoded: every input is a
+  parameter or a VELA_*/MAKENSIS environment variable.
+
+.PARAMETER Config
+  Flutter build configuration. Default: Release.
+
+.PARAMETER FlutterBin
+  flutter.bat (or flutter) to use. Falls back to FLUTTER_BIN, FLUTTER_ROOT, PATH.
+
+.PARAMETER AjiRuntimeRoot
+  Folder that contains libmpv-2.dll. Falls back to VELA_AJI_ROOT.
+
+.PARAMETER DanmuApiRoot
+  danmu_api checkout (folder with danmu_api/server.js and LICENSE).
+  Falls back to VELA_DANMU_API_ROOT.
+
+.PARAMETER NodeExe
+  node.exe to bundle as danmu_api/node.exe. Falls back to VELA_NODE_BIN, PATH.
+
+.PARAMETER Makensis
+  makensis.exe. Falls back to MAKENSIS, PATH, then the default NSIS install dirs.
+
+.PARAMETER OutputDir
+  Artifact folder. Default: <repo>/dist (gitignored).
+
+.PARAMETER PlanOnly
+  Validate inputs and print the plan; never builds, stages, or packs.
+
+.PARAMETER SkipBuild
+  Reuse the existing Release runner output (skips steps 1-2).
+
+.EXAMPLE
+  pwsh -NoProfile -File packaging/package_windows.ps1 -PlanOnly
+
+.EXAMPLE
+  pwsh -NoProfile -File packaging/package_windows.ps1 `
+    -FlutterBin <flutter>/bin/flutter.bat -AjiRuntimeRoot <runtime> `
+    -DanmuApiRoot <runtime>/danmu_api -NodeExe <node>/node.exe -Makensis <nsis>/makensis.exe
+#>
+[CmdletBinding()]
+param(
+    [ValidateSet('Debug', 'Profile', 'Release')]
+    [string]$Config = 'Release',
+
+    [string]$FlutterBin,
+    [string]$AjiRuntimeRoot,
+    [string]$DanmuApiRoot,
+    [string]$NodeExe,
+    [string]$Makensis,
+    [string]$OutputDir,
+
+    [switch]$PlanOnly,
+    [switch]$SkipBuild
+)
+
+$ErrorActionPreference = 'Stop'
+
+# Release channel label used in artifact names (m3-dev / 0.6.0-dev.1).
+$channel = 'm3-dev'
+
+$repoRoot = (Resolve-Path -LiteralPath (Split-Path -Parent $PSScriptRoot)).Path
+$appRoot = Join-Path $repoRoot 'apps/vela_desktop'
+$pubspecPath = Join-Path $appRoot 'pubspec.yaml'
+$installerScript = Join-Path $PSScriptRoot 'vela_installer.nsi'
+$portableConfigTemplate = Join-Path $PSScriptRoot 'portable_runtime.json'
+$linkPluginsScript = Join-Path $appRoot 'scripts/link_plugins.ps1'
+$injectRuntimeScript = Join-Path $appRoot 'scripts/inject_runtime.ps1'
+$sidecarHardeningScript = Join-Path $repoRoot 'sidecars/danmu-api/apply_portable_hardening.ps1'
+$runnerDir = Join-Path $appRoot "build/windows/x64/runner/$Config"
+
+if ([string]::IsNullOrWhiteSpace($OutputDir)) {
+    $distRoot = Join-Path $repoRoot 'dist'
+} elseif ([System.IO.Path]::IsPathRooted($OutputDir)) {
+    $distRoot = $OutputDir
+} else {
+    $distRoot = Join-Path $repoRoot $OutputDir
+}
+$stagingRoot = Join-Path $distRoot 'staging'
+$stagingDir = Join-Path $stagingRoot 'Vela'
+$setupPath = Join-Path $distRoot "Vela-Setup-$channel.exe"
+$zipPath = Join-Path $distRoot "Vela-$channel-portable.zip"
+$sumsPath = Join-Path $distRoot 'SHA256SUMS.txt'
+
+# Text files worth scanning for leaked drive-letter paths.
+$script:TextExtensions = @(
+    '.json', '.md', '.txt', '.conf', '.yml', '.yaml', '.ini',
+    '.ps1', '.vbs', '.nsi', '.dart', '.lua', '.cmake', '.gitignore'
+)
+$script:DriveLetterPattern = '(?<![A-Za-z])[A-Za-z]:[\\/]'
+$script:UrlPattern = '\b[A-Za-z][A-Za-z0-9+.-]*://\S*'
+
+function Write-Section {
+    param([string]$Text)
+    Write-Host ''
+    Write-Host "=== $Text ===" -ForegroundColor Cyan
+}
+
+function Write-Step {
+    param([string]$Text)
+    Write-Host "  - $Text"
+}
+
+function Resolve-ToolPath {
+    param(
+        [string]$Explicit,
+        [string]$EnvName,
+        [string[]]$CandidateNames = @(),
+        [string[]]$ExtraPaths = @()
+    )
+    $candidates = New-Object System.Collections.Generic.List[string]
+    if (-not [string]::IsNullOrWhiteSpace($Explicit)) {
+        $candidates.Add($Explicit)
+    }
+    if ($EnvName) {
+        $fromEnv = [System.Environment]::GetEnvironmentVariable($EnvName)
+        if (-not [string]::IsNullOrWhiteSpace($fromEnv)) {
+            $candidates.Add($fromEnv)
+        }
+    }
+    foreach ($extra in $ExtraPaths) {
+        if (-not [string]::IsNullOrWhiteSpace($extra)) {
+            $candidates.Add($extra)
+        }
+    }
+    foreach ($name in $CandidateNames) {
+        $command = Get-Command $name -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($command) {
+            $candidates.Add($command.Source)
+        }
+    }
+    foreach ($candidate in $candidates) {
+        $expanded = [System.Environment]::ExpandEnvironmentVariables($candidate)
+        if (Test-Path -LiteralPath $expanded -PathType Leaf) {
+            return (Resolve-Path -LiteralPath $expanded).Path
+        }
+    }
+    return $null
+}
+
+function Get-AppVersion {
+    param([string]$Path)
+    $line = Get-Content -LiteralPath $Path -Encoding utf8 |
+        Where-Object { $_ -match '^\s*version:\s*\S' } |
+        Select-Object -First 1
+    if (-not $line) {
+        throw "No version: line in $Path"
+    }
+    $raw = ($line -replace '^\s*version:\s*', '').Trim()
+    $semver = ($raw -split '\+')[0].Trim()
+    if ($semver -notmatch '^(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?$') {
+        throw "pubspec version '$semver' is not SemVer (X.Y.Z or X.Y.Z-pre)"
+    }
+    return [pscustomobject]@{
+        Version = $semver
+        Quad    = "$($Matches[1]).$($Matches[2]).$($Matches[3]).0"
+        Raw     = $raw
+    }
+}
+
+function Test-IsTextFile {
+    param([System.IO.FileInfo]$File)
+    if ($File.Name -like '*.example*') { return $false }
+    return ($script:TextExtensions -contains $File.Extension.ToLowerInvariant()) -or
+        ($File.Name -eq '.gitignore')
+}
+
+function Get-DriveLetterHits {
+    param([string[]]$Paths)
+    $hits = New-Object System.Collections.Generic.List[object]
+    foreach ($path in $Paths) {
+        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { continue }
+        $lineNumber = 0
+        foreach ($line in [System.IO.File]::ReadAllLines($path)) {
+            $lineNumber++
+            # URLs legitimately contain "scheme://host"; drop them before the check.
+            $scrubbed = [regex]::Replace($line, $script:UrlPattern, '')
+            if ([regex]::IsMatch($scrubbed, $script:DriveLetterPattern)) {
+                $hits.Add([pscustomobject]@{
+                        Path       = $path
+                        LineNumber = $lineNumber
+                        Text       = $line.Trim()
+                    })
+            }
+        }
+    }
+    return $hits
+}
+
+function Format-Hit {
+    param($Hit, [string]$Root)
+    $relative = [System.IO.Path]::GetRelativePath($Root, $Hit.Path) -replace '\\', '/'
+    return "$relative`:$($Hit.LineNumber): $($Hit.Text)"
+}
+
+# Vendored third-party trees ship upstream documentation and defaults that
+# mention drive letters (uosc_danmaku README/options.lua, danmu_api docs). They
+# are distributed verbatim, so the drive-letter gate must not rewrite or reject
+# them; Vela-owned config next to them stays in scope.
+$script:VendoredPayloadPrefixes = @(
+    'danmu_api/',
+    'portable_config/scripts/uosc_danmaku/'
+)
+
+function Test-IsVendoredPayloadPath {
+    param([string]$Root, [string]$Path)
+    $relative = [System.IO.Path]::GetRelativePath($Root, $Path) -replace '\\', '/'
+    foreach ($prefix in $script:VendoredPayloadPrefixes) {
+        if ($relative.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+            return $true
+        }
+    }
+    return $false
+}
+
+function Invoke-Native {
+    param(
+        [string]$FilePath,
+        [string[]]$Arguments,
+        [string]$WorkingDirectory = $repoRoot
+    )
+    Push-Location -LiteralPath $WorkingDirectory
+    try {
+        & $FilePath @Arguments
+        $exitCode = $LASTEXITCODE
+    } finally {
+        Pop-Location
+    }
+    if ($exitCode -ne 0) {
+        throw "'$([System.IO.Path]::GetFileName($FilePath)) $($Arguments -join ' ')' failed (exit $exitCode)"
+    }
+}
+
+# ---------------------------------------------------------------------------
+# Input resolution
+# ---------------------------------------------------------------------------
+Write-Section 'Inputs'
+
+if (-not (Test-Path -LiteralPath $pubspecPath)) {
+    throw "pubspec.yaml not found: $pubspecPath"
+}
+if (-not (Test-Path -LiteralPath $installerScript)) {
+    throw "NSIS script not found: $installerScript"
+}
+if (-not (Test-Path -LiteralPath $portableConfigTemplate)) {
+    throw "Portable runtime template not found: $portableConfigTemplate"
+}
+if (-not (Test-Path -LiteralPath $sidecarHardeningScript)) {
+    throw "Sidecar hardening script not found: $sidecarHardeningScript"
+}
+
+$appVersion = Get-AppVersion -Path $pubspecPath
+Write-Step "repo root       : $repoRoot"
+Write-Step "config          : $Config"
+Write-Step "app version     : $($appVersion.Version) (VIProductVersion $($appVersion.Quad))"
+Write-Step "output dir      : $distRoot"
+
+$flutterExe = $null
+if (-not $SkipBuild) {
+    $flutterExtra = @()
+    if ($env:FLUTTER_ROOT) {
+        $flutterExtra += (Join-Path $env:FLUTTER_ROOT 'bin\flutter.bat')
+    }
+    $flutterExe = Resolve-ToolPath -Explicit $FlutterBin -EnvName 'FLUTTER_BIN' `
+        -CandidateNames @('flutter.bat', 'flutter') `
+        -ExtraPaths $flutterExtra
+}
+
+$ajiRoot = $null
+$libmpvSource = $null
+$ajiCandidate = $AjiRuntimeRoot
+if ([string]::IsNullOrWhiteSpace($ajiCandidate)) {
+    $ajiCandidate = [System.Environment]::GetEnvironmentVariable('VELA_AJI_ROOT')
+}
+if (-not [string]::IsNullOrWhiteSpace($ajiCandidate)) {
+    $ajiRoot = [System.Environment]::ExpandEnvironmentVariables($ajiCandidate)
+    if (Test-Path -LiteralPath $ajiRoot -PathType Container) {
+        $ajiRoot = (Resolve-Path -LiteralPath $ajiRoot).Path
+        $libmpvCandidate = Join-Path $ajiRoot 'libmpv-2.dll'
+        if (Test-Path -LiteralPath $libmpvCandidate -PathType Leaf) {
+            $libmpvSource = $libmpvCandidate
+        }
+    } else {
+        $ajiRoot = $null
+    }
+}
+
+$danmuRoot = $null
+$danmuCandidate = $DanmuApiRoot
+if ([string]::IsNullOrWhiteSpace($danmuCandidate)) {
+    $danmuCandidate = [System.Environment]::GetEnvironmentVariable('VELA_DANMU_API_ROOT')
+}
+if (-not [string]::IsNullOrWhiteSpace($danmuCandidate)) {
+    $danmuRoot = [System.Environment]::ExpandEnvironmentVariables($danmuCandidate)
+    if (-not (Test-Path -LiteralPath $danmuRoot -PathType Container)) {
+        $danmuRoot = $null
+    } else {
+        $danmuRoot = (Resolve-Path -LiteralPath $danmuRoot).Path
+    }
+}
+
+$nodePath = Resolve-ToolPath -Explicit $NodeExe -EnvName 'VELA_NODE_BIN' `
+    -CandidateNames @('node.exe', 'node')
+
+$makensisCandidates = @()
+foreach ($base in @(${env:ProgramFiles(x86)}, $env:ProgramFiles)) {
+    if (-not [string]::IsNullOrWhiteSpace($base)) {
+        $makensisCandidates += (Join-Path $base 'NSIS\makensis.exe')
+    }
+}
+$makensisPath = Resolve-ToolPath -Explicit $Makensis -EnvName 'MAKENSIS' `
+    -CandidateNames @('makensis.exe', 'makensis') `
+    -ExtraPaths $makensisCandidates
+
+# Re-invoke PowerShell 7 without profile for the sibling scripts.
+$pwshExe = (Get-Process -Id $PID).Path
+
+$missing = New-Object System.Collections.Generic.List[string]
+if (-not $SkipBuild -and -not $flutterExe) {
+    $missing.Add('Flutter CLI (-FlutterBin / FLUTTER_BIN / FLUTTER_ROOT / PATH)')
+}
+if (-not $libmpvSource) {
+    $missing.Add('-AjiRuntimeRoot / VELA_AJI_ROOT containing libmpv-2.dll')
+}
+if (-not $danmuRoot) {
+    $missing.Add('-DanmuApiRoot / VELA_DANMU_API_ROOT (danmu_api checkout)')
+} elseif (-not (Test-Path -LiteralPath (Join-Path $danmuRoot 'danmu_api/server.js'))) {
+    $missing.Add("$danmuRoot/danmu_api/server.js (danmu_api checkout)")
+} elseif (-not (Test-Path -LiteralPath (Join-Path $danmuRoot 'LICENSE'))) {
+    $missing.Add("$danmuRoot/LICENSE (AGPL-3.0 text of danmu_api)")
+}
+if (-not $nodePath) {
+    $missing.Add('-NodeExe / VELA_NODE_BIN pointing at node.exe')
+}
+if (-not $makensisPath) {
+    $missing.Add('-Makensis / MAKENSIS / NSIS install dir (makensis.exe)')
+}
+
+Write-Step ("flutter         : {0}" -f ($flutterExe ?? '<missing>'))
+Write-Step ("libmpv source   : {0}" -f ($libmpvSource ?? '<missing>'))
+Write-Step ("danmu_api root  : {0}" -f ($danmuRoot ?? '<missing>'))
+Write-Step ("node.exe        : {0}" -f ($nodePath ?? '<missing>'))
+Write-Step ("makensis        : {0}" -f ($makensisPath ?? '<missing>'))
+Write-Step ("installer       : $setupPath")
+Write-Step ("portable zip    : $zipPath")
+
+if (-not $SkipBuild -and -not (Test-Path -LiteralPath (Join-Path $appRoot 'windows'))) {
+    throw "Flutter Windows runner is missing: $appRoot/windows"
+}
+
+if ($PlanOnly) {
+    Write-Section 'Plan'
+    Write-Step '1. stop running vela_desktop.exe (LNK1168 guard)'
+    Write-Step '2. flutter pub get -> link_plugins.ps1 -> flutter analyze -> flutter test'
+    Write-Step "3. flutter build windows --$($Config.ToLowerInvariant())"
+    Write-Step '4. inject_runtime.ps1 -SkipRuntimeConfig (libmpv + uosc_danmaku assets)'
+    Write-Step "5. stage runner output -> $stagingDir"
+    Write-Step '6. remove vulkan-1.dll / vk_swiftshader.dll / *.pdb, refuse cookies, *.local.conf, models'
+    Write-Step '7. write staging vela_runtime.json from packaging/portable_runtime.json'
+    Write-Step '8. copy danmu_api sidecar, harden the staged copy, bundle node.exe, AGPL notice'
+    Write-Step '9. copy LICENSE, LICENSES/, THIRD_PARTY_LICENSES.md, UPSTREAM.md'
+    Write-Step '10. makensis /DPAYLOAD_DIR /DOUTPUT_FILE /DPAYLOAD_SIZE_KB /DAPP_VERSION /DAPP_VERSION_QUAD'
+    Write-Step '11. Compress-Archive portable zip + SHA256SUMS.txt'
+    Write-Host ''
+    if ($missing.Count -gt 0) {
+        Write-Host "PlanOnly: $($missing.Count) input(s) missing on this machine; the full run is blocked until they are provided:" -ForegroundColor Yellow
+        foreach ($item in $missing) {
+            Write-Host "  ! $item" -ForegroundColor Yellow
+        }
+    } else {
+        Write-Host 'PlanOnly: all inputs resolved; ready to build.' -ForegroundColor Green
+    }
+    return
+}
+
+if ($missing.Count -gt 0) {
+    foreach ($item in $missing) {
+        Write-Host "  ! missing input: $item" -ForegroundColor Yellow
+    }
+    throw "Packaging input(s) missing ($($missing.Count)). Run with -PlanOnly for the checklist."
+}
+
+New-Item -ItemType Directory -Path $distRoot -Force | Out-Null
+
+# ---------------------------------------------------------------------------
+# Gate + build
+# ---------------------------------------------------------------------------
+if (-not $SkipBuild) {
+    Write-Section 'Gate'
+    Get-Process -Name 'vela_desktop' -ErrorAction SilentlyContinue | ForEach-Object {
+        Write-Step "stopping vela_desktop.exe (PID=$($_.Id)) before build"
+        Stop-Process -Id $_.Id -Force
+    }
+
+    Invoke-Native -FilePath $flutterExe -Arguments @('pub', 'get') -WorkingDirectory $appRoot
+    Invoke-Native -FilePath $pwshExe -Arguments @(
+        '-NoProfile', '-File', $linkPluginsScript, '-ProjectRoot', $appRoot
+    )
+    Invoke-Native -FilePath $flutterExe -Arguments @('analyze') -WorkingDirectory $appRoot
+    Invoke-Native -FilePath $flutterExe -Arguments @('test') -WorkingDirectory $appRoot
+
+    Write-Section 'Build'
+    Invoke-Native -FilePath $flutterExe `
+        -Arguments @('build', 'windows', "--$($Config.ToLowerInvariant())") `
+        -WorkingDirectory $appRoot
+
+    Invoke-Native -FilePath $pwshExe -Arguments @(
+        '-NoProfile', '-File', $injectRuntimeScript,
+        '-Config', $Config,
+        '-RuntimeRoot', $ajiRoot,
+        '-SkipRuntimeConfig'
+    )
+}
+
+if (-not (Test-Path -LiteralPath $runnerDir -PathType Container)) {
+    throw "Runner output not found: $runnerDir. Run without -SkipBuild first."
+}
+
+# ---------------------------------------------------------------------------
+# Stage
+# ---------------------------------------------------------------------------
+Write-Section 'Stage'
+if (Test-Path -LiteralPath $stagingRoot) {
+    $resolvedStaging = (Resolve-Path -LiteralPath $stagingRoot).Path
+    if (-not $resolvedStaging.StartsWith($distRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
+        throw "Refusing to clean a staging folder outside $distRoot : $resolvedStaging"
+    }
+    Remove-Item -LiteralPath $stagingRoot -Recurse -Force
+}
+New-Item -ItemType Directory -Path $stagingDir -Force | Out-Null
+Copy-Item -Path (Join-Path $runnerDir '*') -Destination $stagingDir -Recurse -Force
+Write-Step "copied $runnerDir -> $stagingDir"
+
+foreach ($required in @('vela_desktop.exe', 'libmpv-2.dll', 'data')) {
+    if (-not (Test-Path -LiteralPath (Join-Path $stagingDir $required))) {
+        throw "Staged payload is missing $required (build/inject step failed?)"
+    }
+}
+
+# ---------------------------------------------------------------------------
+# Payload hygiene
+# ---------------------------------------------------------------------------
+Write-Section 'Payload hygiene'
+
+# ADR-001: never ship the ANGLE Vulkan loader or SwiftShader, or the system GPU
+# driver ICD is bypassed. Symbols and local secrets never belong in a payload.
+$removablePatterns = @('vulkan-1.dll', 'vk_swiftshader.dll', '*.pdb')
+$blockingPatterns = @('cookies.txt', '*.local.conf', '*.onnx', '*.engine', '*.trt')
+
+foreach ($pattern in $removablePatterns) {
+    Get-ChildItem -LiteralPath $stagingDir -Recurse -File -Force -Filter $pattern -ErrorAction SilentlyContinue |
+        ForEach-Object {
+            Write-Step "removed $($_.FullName.Substring($stagingDir.Length).TrimStart('\'))"
+            Remove-Item -LiteralPath $_.FullName -Force
+        }
+}
+
+$blocked = New-Object System.Collections.Generic.List[string]
+foreach ($pattern in $blockingPatterns) {
+    Get-ChildItem -LiteralPath $stagingDir -Recurse -File -Force -Filter $pattern -ErrorAction SilentlyContinue |
+        ForEach-Object { $blocked.Add($_.FullName.Substring($stagingDir.Length).TrimStart('\')) }
+}
+if ($blocked.Count -gt 0) {
+    throw "Payload contains files that must never ship: $($blocked -join ', ')"
+}
+Write-Step 'no cookies.txt / *.local.conf / model files in payload'
+
+$stagingTextFiles = Get-ChildItem -LiteralPath $stagingDir -Recurse -File -Force |
+    Where-Object {
+        (Test-IsTextFile -File $_) -and
+        (-not (Test-IsVendoredPayloadPath -Root $stagingDir -Path $_.FullName))
+    } |
+    ForEach-Object { $_.FullName }
+$stagingHits = Get-DriveLetterHits -Paths $stagingTextFiles
+if ($stagingHits.Count -gt 0) {
+    foreach ($hit in $stagingHits) {
+        Write-Host "  ! $(Format-Hit -Hit $hit -Root $stagingDir)" -ForegroundColor Red
+    }
+    throw "Payload contains $($stagingHits.Count) drive-letter path(s); fix packaging/portable_runtime.json or the injected assets."
+}
+Write-Step 'payload text files free of drive-letter paths (vendored danmu_api / uosc_danmaku trees excluded)'
+
+# ---------------------------------------------------------------------------
+# Portable runtime config
+# ---------------------------------------------------------------------------
+Write-Section 'Portable runtime config'
+$portableConfig = Get-Content -LiteralPath $portableConfigTemplate -Raw -Encoding utf8 | ConvertFrom-Json
+if ([string]$portableConfig.danmuApiLauncherPath -ne 'danmu_api/start_hidden.vbs') {
+    throw "portable_runtime.json must point danmuApiLauncherPath at danmu_api/start_hidden.vbs (found '$($portableConfig.danmuApiLauncherPath)')"
+}
+foreach ($field in @('ajiRuntimeRoot', 'animejanaiConfPath', 'defaultMediaDir', 'mpvLogFile')) {
+    $value = [string]$portableConfig.$field
+    if ($value -and [regex]::IsMatch($value, $script:DriveLetterPattern)) {
+        throw "portable_runtime.json field $field must stay empty or relative (found '$value')"
+    }
+}
+$runtimeConfigPath = Join-Path $stagingDir 'vela_runtime.json'
+$portableJson = $portableConfig | ConvertTo-Json -Depth 6
+[System.IO.File]::WriteAllText(
+    $runtimeConfigPath,
+    $portableJson + [Environment]::NewLine,
+    (New-Object System.Text.UTF8Encoding($false))
+)
+Write-Step "wrote vela_runtime.json (launcher: danmu_api/start_hidden.vbs)"
+
+# ---------------------------------------------------------------------------
+# danmu_api sidecar (AGPL-3.0, isolated process)
+# ---------------------------------------------------------------------------
+Write-Section 'danmu_api sidecar'
+$sidecarDir = Join-Path $stagingDir 'danmu_api'
+New-Item -ItemType Directory -Path $sidecarDir -Force | Out-Null
+
+# robocopy keeps pnpm node_modules depth working; exit codes below 8 mean success.
+& robocopy $danmuRoot $sidecarDir /E /NFL /NDL /NJH /NJS /R:1 /W:1 | Out-Null
+if ($LASTEXITCODE -ge 8) {
+    throw "robocopy failed while copying danmu_api ($LASTEXITCODE)"
+}
+Write-Step "copied danmu_api source tree -> $sidecarDir"
+
+# Harden the staged copy only; the source checkout stays untouched.
+Invoke-Native -FilePath $pwshExe -Arguments @(
+    '-NoProfile', '-File', $sidecarHardeningScript, '-SidecarRoot', $sidecarDir
+)
+
+foreach ($required in @('danmu_api/server.js', 'LICENSE', 'start_hidden.vbs', 'start_danmu_api.ps1')) {
+    if (-not (Test-Path -LiteralPath (Join-Path $sidecarDir $required))) {
+        throw "danmu_api payload is missing $required (launcher contract: start_hidden.vbs + danmu_api/server.js + LICENSE)"
+    }
+}
+
+Copy-Item -LiteralPath $nodePath -Destination (Join-Path $sidecarDir 'node.exe') -Force
+Write-Step "bundled node.exe -> danmu_api/node.exe ($([math]::Round((Get-Item -LiteralPath $nodePath).Length / 1MB, 2)) MB)"
+
+$modifications = @'
+# VELA-MODIFICATIONS (danmu_api)
+
+This folder ships a modified copy of the AGPL-3.0 licensed `danmu_api`
+(https://github.com/huangxd-/danmu_api). Vela's own code is MIT; the sidecar runs
+as a separate process behind an HTTP boundary and is never linked into Vela.
+
+Modifications applied by `sidecars/danmu-api/apply_portable_hardening.ps1`
+(idempotent, anchored on the upstream 2026-11 source):
+
+1. `danmu_api/utils/server-listen-util.js` - bind to 127.0.0.1 by default
+   (`DANMU_API_HOST` can still opt into `::` / `0.0.0.0`).
+2. `danmu_api/server.js` - the unauthenticated 5321 URL forwarder only starts
+   when `PROXY_URL` or `DANMU_API_ENABLE_PROXY=1` is set.
+3. `danmu_api/apis/dandan-api.js` - per-source 6s deadline
+   (`DANMU_API_SOURCE_TIMEOUT_MS`) plus a 10 minute breaker after two
+   consecutive failures.
+4. `danmu_api/apis/dandan-api.js` - `/api/v2/search/anime` without `keyword`
+   returns HTTP 400 instead of a server error.
+5. Dev-only packages (esbuild, drizzle-orm, @electric-sql/pglite) and deploy
+   manifests are pruned from this copy.
+
+Per AGPL-3.0 section 5, the complete corresponding source of this modified
+sidecar is included in this folder; the license text is `danmu_api/LICENSE`.
+The matching unmodified upstream release and the patch script are recorded in
+Vela's `UPSTREAM.md` / `THIRD_PARTY_LICENSES.md`.
+'@
+
+$agplNotice = @'
+VELA / danmu_api - AGPL-3.0 notice
+
+The danmu_api sidecar bundled in this folder is a separate Node.js process
+fork of the AGPL-3.0 project https://github.com/huangxd-/danmu_api.
+
+- License: GNU Affero General Public License v3.0 (see LICENSE in this folder).
+- Source: this folder contains the modified source tree, the bundled node.exe
+  runtime (MIT, see <Vela>/LICENSES/Node.LICENSE) and VELA-MODIFICATIONS.md.
+- Isolation: Vela talks to the sidecar over HTTP on 127.0.0.1 only. No danmu_api
+  code is linked into the Flutter application, which stays MIT licensed.
+- Privacy: the sidecar is started on demand by the player; it never listens on
+  a public interface unless the user explicitly sets DANMU_API_HOST.
+'@
+
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+[System.IO.File]::WriteAllText((Join-Path $sidecarDir 'VELA-MODIFICATIONS.md'), $modifications, $utf8NoBom)
+[System.IO.File]::WriteAllText((Join-Path $sidecarDir 'VELA-AGPL-NOTICE.txt'), $agplNotice, $utf8NoBom)
+Write-Step 'wrote danmu_api/VELA-MODIFICATIONS.md + VELA-AGPL-NOTICE.txt'
+
+if (Test-Path -LiteralPath (Join-Path $sidecarDir 'config/.env')) {
+    Write-Host '  ! danmu_api/config/.env from the local checkout was bundled - review its token/proxy values before publishing.' -ForegroundColor Yellow
+}
+
+$nodeVersion = (& (Join-Path $sidecarDir 'node.exe') --version) 2>&1
+Write-Step "bundled node --version: $nodeVersion"
+Write-Step 'reminder: keep LICENSES/Node.LICENSE in sync with the bundled node.exe version above'
+
+# ---------------------------------------------------------------------------
+# Licenses
+# ---------------------------------------------------------------------------
+Write-Section 'Licenses'
+$licenseItems = @('LICENSE', 'THIRD_PARTY_LICENSES.md', 'UPSTREAM.md')
+foreach ($item in $licenseItems) {
+    $source = Join-Path $repoRoot $item
+    if (-not (Test-Path -LiteralPath $source -PathType Leaf)) {
+        throw "Required notice file missing: $source"
+    }
+    Copy-Item -LiteralPath $source -Destination (Join-Path $stagingDir $item) -Force
+}
+$licensesDir = Join-Path $repoRoot 'LICENSES'
+if (-not (Test-Path -LiteralPath $licensesDir -PathType Container)) {
+    throw "LICENSES/ directory missing: $licensesDir"
+}
+Copy-Item -LiteralPath $licensesDir -Destination (Join-Path $stagingDir 'LICENSES') -Recurse -Force
+$licenseCount = (Get-ChildItem -LiteralPath (Join-Path $stagingDir 'LICENSES') -File).Count
+Write-Step "copied LICENSE, THIRD_PARTY_LICENSES.md, UPSTREAM.md and $licenseCount LICENSES/ files"
+
+# ---------------------------------------------------------------------------
+# Repository hygiene (drive-letter paths must not be hardcoded)
+# ---------------------------------------------------------------------------
+Write-Section 'Repository hygiene'
+$ownedRoots = @(
+    (Join-Path $PSScriptRoot ''),
+    (Join-Path $appRoot 'scripts'),
+    (Join-Path $appRoot 'lib/src/app'),
+    (Join-Path $appRoot 'lib/src/ui')
+)
+$ownedFiles = New-Object System.Collections.Generic.List[string]
+foreach ($root in $ownedRoots) {
+    Get-ChildItem -LiteralPath $root -Recurse -File -Force -ErrorAction SilentlyContinue |
+        Where-Object { Test-IsTextFile -File $_ } |
+        ForEach-Object { $ownedFiles.Add($_.FullName) }
+}
+$gitignore = Join-Path $repoRoot '.gitignore'
+if (Test-Path -LiteralPath $gitignore) { $ownedFiles.Add($gitignore) }
+
+$ownedHits = Get-DriveLetterHits -Paths $ownedFiles
+if ($ownedHits.Count -gt 0) {
+    foreach ($hit in $ownedHits) {
+        Write-Host "  ! $(Format-Hit -Hit $hit -Root $repoRoot)" -ForegroundColor Red
+    }
+    throw "Packaging sources hardcode $($ownedHits.Count) drive-letter path(s)."
+}
+Write-Step "packaging/, scripts/, lib/src/app, lib/src/ui: no drive-letter paths"
+
+$trackedFiles = New-Object System.Collections.Generic.List[string]
+try {
+    $tracked = & git -C $repoRoot ls-files 2>$null
+    foreach ($relative in $tracked) {
+        if ($relative -match '^experiments/') { continue }
+        $full = Join-Path $repoRoot $relative
+        if (Test-Path -LiteralPath $full -PathType Leaf) {
+            $item = Get-Item -LiteralPath $full
+            if (Test-IsTextFile -File $item) { $trackedFiles.Add($full) }
+        }
+    }
+} catch {
+    Write-Step 'git ls-files unavailable; skipped the repository-wide informational scan'
+}
+if ($trackedFiles.Count -gt 0) {
+    $ownedSet = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($owned in $ownedFiles) { [void]$ownedSet.Add($owned) }
+    $trackedHits = Get-DriveLetterHits -Paths $trackedFiles |
+        Where-Object { -not $ownedSet.Contains($_.Path) }
+    if ($trackedHits.Count -gt 0) {
+        Write-Host "  warning: $($trackedHits.Count) pre-existing drive-letter reference(s) outside the packaging surface (documentation examples and test fixtures, none of them shipped):" -ForegroundColor Yellow
+        $shown = 0
+        foreach ($hit in $trackedHits) {
+            if ($shown -ge 8) {
+                Write-Host "    ... and $($trackedHits.Count - $shown) more" -ForegroundColor Yellow
+                break
+            }
+            Write-Host "    $(Format-Hit -Hit $hit -Root $repoRoot)" -ForegroundColor Yellow
+            $shown++
+        }
+    } else {
+        Write-Step 'repository-wide scan: clean'
+    }
+}
+
+# ---------------------------------------------------------------------------
+# Payload summary
+# ---------------------------------------------------------------------------
+Write-Section 'Payload'
+$libmpvPath = Join-Path $stagingDir 'libmpv-2.dll'
+$libmpvItem = Get-Item -LiteralPath $libmpvPath
+$libmpvHash = (Get-FileHash -LiteralPath $libmpvPath -Algorithm SHA256).Hash.ToLowerInvariant()
+Write-Step "libmpv-2.dll: $([math]::Round($libmpvItem.Length / 1MB, 2)) MB / $($libmpvItem.Length) bytes"
+Write-Step "libmpv-2.dll SHA256: $libmpvHash"
+
+$payloadBytes = (Get-ChildItem -LiteralPath $stagingDir -Recurse -File -Force |
+    Measure-Object -Property Length -Sum).Sum
+$payloadSizeKb = [int][math]::Ceiling($payloadBytes / 1KB)
+Write-Step "payload size: $payloadSizeKb KB ($([math]::Round($payloadBytes / 1MB, 2)) MB)"
+
+# ---------------------------------------------------------------------------
+# Installer
+# ---------------------------------------------------------------------------
+Write-Section 'Installer'
+if (Test-Path -LiteralPath $setupPath) { Remove-Item -LiteralPath $setupPath -Force }
+$makensisArgs = @(
+    '/V3',
+    '/INPUTCHARSET', 'UTF8',
+    "/DPAYLOAD_DIR=$stagingDir",
+    "/DOUTPUT_FILE=$setupPath",
+    "/DPAYLOAD_SIZE_KB=$payloadSizeKb",
+    "/DAPP_VERSION=$($appVersion.Version)",
+    "/DAPP_VERSION_QUAD=$($appVersion.Quad)",
+    $installerScript
+)
+& $makensisPath @makensisArgs
+if ($LASTEXITCODE -ne 0) {
+    throw "makensis failed (exit $LASTEXITCODE)"
+}
+if (-not (Test-Path -LiteralPath $setupPath -PathType Leaf)) {
+    throw "makensis reported success but $setupPath does not exist"
+}
+Write-Step "installer -> $setupPath ($([math]::Round((Get-Item -LiteralPath $setupPath).Length / 1MB, 2)) MB)"
+
+# ---------------------------------------------------------------------------
+# Portable zip + checksums
+# ---------------------------------------------------------------------------
+Write-Section 'Artifacts'
+if (Test-Path -LiteralPath $zipPath) { Remove-Item -LiteralPath $zipPath -Force }
+Compress-Archive -Path (Join-Path $stagingDir '*') -DestinationPath $zipPath -CompressionLevel Optimal -Force
+Write-Step "portable zip -> $zipPath ($([math]::Round((Get-Item -LiteralPath $zipPath).Length / 1MB, 2)) MB)"
+
+$sums = New-Object System.Collections.Generic.List[string]
+foreach ($artifact in @($setupPath, $zipPath)) {
+    $hash = (Get-FileHash -LiteralPath $artifact -Algorithm SHA256).Hash.ToLowerInvariant()
+    $sums.Add("$hash  $([System.IO.Path]::GetFileName($artifact))")
+}
+[System.IO.File]::WriteAllText($sumsPath, ($sums -join [Environment]::NewLine) + [Environment]::NewLine, $utf8NoBom)
+Write-Step "checksums -> $sumsPath"
+
+Write-Section 'Done'
+foreach ($line in $sums) {
+    Write-Host "  $line"
+}
+Write-Host ''
+Write-Host "Artifacts in $distRoot (gitignored; never commit dist/)." -ForegroundColor Green
