@@ -4,6 +4,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
+import 'package:vela_core/vela_core.dart' show PlaybackStatus;
 
 import '../app/vela_player_controller.dart';
 import '../danmaku/vela_danmaku_pipeline.dart';
@@ -12,6 +13,8 @@ import 'danmaku_canvas_overlay.dart';
 import 'danmaku_search_dialog.dart';
 import 'diagnostics_drawer.dart';
 import 'empty_stage_home.dart';
+import 'episode_queue_drawer.dart';
+import 'playback_end_overlay.dart';
 import 'playback_osd_overlay.dart';
 import 'vela_micro_widgets.dart';
 import 'vela_toast.dart';
@@ -55,6 +58,9 @@ class _VelaShellPageState extends State<VelaShellPage>
   int _handledSearchPromptVersion = 0;
   int _handledGeometryRevision = 0;
   bool _searchDialogOpen = false;
+  bool _queueDrawerOpen = false;
+  bool _autoHideLockedBeforeQueue = false;
+  String? _autoNextDismissedCompletionKey;
   bool _speedBoosting = false;
   double _preBoostRate = 1.0;
   DateTime? _arrowRightDownAt;
@@ -67,6 +73,7 @@ class _VelaShellPageState extends State<VelaShellPage>
     super.initState();
     _ticker = createTicker(_onTick)..start();
     widget.controller.addListener(_onControllerChanged);
+    unawaited(widget.controller.loadPlaybackUiSettings());
     unawaited(widget.controller.initialize(startupArgs: widget.startupArgs));
   }
 
@@ -99,6 +106,17 @@ class _VelaShellPageState extends State<VelaShellPage>
           if (mounted) _bumpOsdVisibility();
         });
       }
+    }
+
+    if (!mediaVisible) {
+      _autoNextDismissedCompletionKey = null;
+      if (_queueDrawerOpen) {
+        _queueDrawerOpen = false;
+        _autoHideLocked = _autoHideLockedBeforeQueue;
+      }
+    }
+    if (widget.controller.playbackState.status != PlaybackStatus.completed) {
+      _autoNextDismissedCompletionKey = null;
     }
 
     final promptVersion = widget.controller.danmakuSearchPromptVersion;
@@ -147,6 +165,29 @@ class _VelaShellPageState extends State<VelaShellPage>
         _bumpOsdVisibility();
         _shellFocusNode.requestFocus();
       }
+    }
+  }
+
+  void _openEpisodeQueue() {
+    if (!widget.controller.mediaVisible || _queueDrawerOpen) return;
+    _danmakuFocusNode.unfocus();
+    _shellFocusNode.requestFocus();
+    _autoHideLockedBeforeQueue = _autoHideLocked;
+    _autoHideLocked = true;
+    _osdHideTimer?.cancel();
+    setState(() {
+      _queueDrawerOpen = true;
+      _osdVisible = true;
+    });
+  }
+
+  void _closeEpisodeQueue() {
+    if (!_queueDrawerOpen) return;
+    setState(() => _queueDrawerOpen = false);
+    _autoHideLocked = _autoHideLockedBeforeQueue;
+    if (mounted) {
+      _bumpOsdVisibility();
+      _shellFocusNode.requestFocus();
     }
   }
 
@@ -247,6 +288,11 @@ class _VelaShellPageState extends State<VelaShellPage>
     }
 
     final key = event.logicalKey;
+
+    if (_queueDrawerOpen && key == LogicalKeyboardKey.escape) {
+      _closeEpisodeQueue();
+      return KeyEventResult.handled;
+    }
 
     if (key == LogicalKeyboardKey.space || key == LogicalKeyboardKey.keyK) {
       if (ctrl.mediaVisible) {
@@ -384,6 +430,17 @@ class _VelaShellPageState extends State<VelaShellPage>
           return EmptyStageHome(controller: ctrl);
         }
 
+        final state = ctrl.playbackState;
+        final endState = ctrl.playbackEndState;
+        final completed = endState != null;
+        final hasNextEpisode = endState?.canAutoAdvance ?? false;
+        final completionKey =
+            state.currentUri ?? ctrl.currentItem?.locator ?? '';
+        final showEndPage = completed;
+        final showAutoNext = completed &&
+            hasNextEpisode &&
+            _autoNextDismissedCompletionKey != completionKey;
+
         return MouseRegion(
           onHover: (_) => _bumpOsdVisibility(),
           child: Stack(
@@ -474,6 +531,15 @@ class _VelaShellPageState extends State<VelaShellPage>
                   right: 0,
                   child: IgnorePointer(child: Center(child: _SpeedBoostBadge())),
                 ),
+              if (showEndPage)
+                Positioned.fill(
+                  child: PlaybackEndOverlay(
+                    currentTitle: ctrl.currentItem?.displayTitle ?? '当前视频',
+                    onReplay: () => unawaited(ctrl.replayCurrentMedia()),
+                    onOpenQueue: _openEpisodeQueue,
+                    onHome: () => unawaited(ctrl.closeCurrentMedia()),
+                  ),
+                ),
               Align(
                 alignment: Alignment.bottomCenter,
                 child: PlaybackOsdOverlay(
@@ -481,15 +547,39 @@ class _VelaShellPageState extends State<VelaShellPage>
                   visible: _osdVisible,
                   danmakuFocusNode: _danmakuFocusNode,
                   onUserInteraction: _bumpOsdVisibility,
+                  onOpenEpisodeQueue: _openEpisodeQueue,
+                  queueDrawerOpen: _queueDrawerOpen,
                   onLockAutoHideChanged: (locked) {
                     _autoHideLocked = locked;
                     if (!locked) _bumpOsdVisibility();
                   },
                 ),
               ),
+              if (showAutoNext)
+                Positioned(
+                  right: 24,
+                  bottom: _osdVisible ? 112 : 32,
+                  child: AutoNextEpisodeCard(
+                    key: ValueKey<String>('auto-next-$completionKey'),
+                    nextTitle: ctrl.nextLocalEpisodeTitle ?? '',
+                    autoNextEnabled: ctrl.autoNextEnabled,
+                    onToggleAutoNext: (value) =>
+                        unawaited(ctrl.setAutoNextEnabled(value)),
+                    onPlayNext: () {
+                      _bumpOsdVisibility();
+                      unawaited(ctrl.playNextLocalEpisode());
+                    },
+                    onCancel: () => setState(
+                      () => _autoNextDismissedCompletionKey = completionKey,
+                    ),
+                  ),
+                ),
               // Bilibili-style pause watermark: floats just above the right end of the
               // bar while the OSD is visible, then settles into the corner.
-              if (ctrl.mediaVisible && !ctrl.playbackState.isPlaying)
+              if (ctrl.mediaVisible &&
+                  !state.isPlaying &&
+                  !showAutoNext &&
+                  !showEndPage)
                 AnimatedPositioned(
                   duration: const Duration(milliseconds: 200),
                   curve: Curves.easeOutCubic,
@@ -500,6 +590,13 @@ class _VelaShellPageState extends State<VelaShellPage>
                       _bumpOsdVisibility();
                       unawaited(ctrl.togglePlayPause());
                     },
+                  ),
+                ),
+              if (_queueDrawerOpen)
+                Positioned.fill(
+                  child: EpisodeQueueDrawer(
+                    controller: ctrl,
+                    onClose: _closeEpisodeQueue,
                   ),
                 ),
             ],

@@ -33,6 +33,8 @@ class PlaybackOsdOverlay extends StatefulWidget {
     required this.danmakuFocusNode,
     required this.onUserInteraction,
     required this.onLockAutoHideChanged,
+    this.onOpenEpisodeQueue,
+    this.queueDrawerOpen = false,
   });
 
   final VelaPlayerController controller;
@@ -40,6 +42,11 @@ class PlaybackOsdOverlay extends StatefulWidget {
   final FocusNode danmakuFocusNode;
   final VoidCallback onUserInteraction;
   final ValueChanged<bool> onLockAutoHideChanged;
+
+  /// Opens the shell-owned episode drawer; hidden when the shell has no queue
+  /// UI mounted.
+  final VoidCallback? onOpenEpisodeQueue;
+  final bool queueDrawerOpen;
 
   @override
   State<PlaybackOsdOverlay> createState() => _PlaybackOsdOverlayState();
@@ -330,6 +337,16 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
                               ctrl.toggleDanmakuVisible();
                             },
                           ),
+                          if (widget.onOpenEpisodeQueue != null)
+                            _OsdIconButton(
+                              tooltip: '选集',
+                              icon: Icons.playlist_play_rounded,
+                              active: widget.queueDrawerOpen,
+                              onTap: () {
+                                widget.onUserInteraction();
+                                widget.onOpenEpisodeQueue!();
+                              },
+                            ),
                           if (!compact)
                             KeyedSubtree(
                               key: _anchorKeys[_OsdPopover.danmaku],
