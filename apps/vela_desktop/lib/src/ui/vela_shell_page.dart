@@ -501,7 +501,12 @@ class _VelaShellPageState extends State<VelaShellPage>
                   },
                   onLongPressEnd: (_) => _endSpeedBoost(),
                   onLongPressCancel: _endSpeedBoost,
-                  child: const ColoredBox(color: Color(0x01000000)),
+                  // Alpha=1 cutout; must stay transparent on every fullscreen
+                  // transition, otherwise the native Vulkan host is covered.
+                  child: const ColoredBox(
+                    key: ValueKey<String>('plan-b-stage-cutout'),
+                    color: Color(0x01000000),
+                  ),
                 ),
               ),
               IgnorePointer(
