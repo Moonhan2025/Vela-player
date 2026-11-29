@@ -987,9 +987,21 @@ class DanmuApiSidecarClient {
   /// different servers stays distinct so binding can target the richer pool).
   /// The whole fan-out is bounded by [searchDeadline]; a slow or wedged
   /// endpoint can no longer add its own timeout on top of the others.
+  ///
+  /// [onPartialResults] is invoked once for each endpoint that produces
+  /// results, as soon as that endpoint settles, so a fast local sidecar can be
+  /// rendered without waiting for a wedged peer. Batches arrive in completion
+  /// order (not configured order), so consumers must merge by
+  /// `serverUrl` + `bangumiId` rather than index-align them. Each result is
+  /// emitted at most once across batches and is also present exactly once in
+  /// the returned list, whose order stays the configured endpoint order.
+  /// Failed, skipped (circuit-open) and deadline-expired endpoints emit
+  /// nothing. The callback runs synchronously on the event loop and must stay
+  /// cheap; its exceptions are contained so UI errors cannot abort the fan-out.
   Future<List<DanmuAnimeSearchResult>> searchAnime(
     String keyword, {
     String? server,
+    void Function(List<DanmuAnimeSearchResult> batch)? onPartialResults,
   }) async {
     final trimmed = keyword.trim();
     if (!isConfigured || trimmed.isEmpty) {
@@ -1002,17 +1014,19 @@ class DanmuApiSidecarClient {
         : _servers;
     final watch = Stopwatch()..start();
     final outcomes = await Future.wait(
-      targets.map((target) {
+      targets.map((target) async {
         final budget = _remainingBudget(
           watch,
           searchDeadline,
           searchRequestTimeout,
         );
-        return _guarded(
+        final outcome = await _guarded(
           target,
           budget,
           (timeout) => _searchAnimeOn(target, trimmed, timeout: timeout),
         );
+        _emitBatch(target, outcome.value, onPartialResults);
+        return outcome;
       }),
     );
     final out = <DanmuAnimeSearchResult>[];
@@ -1025,6 +1039,29 @@ class DanmuApiSidecarClient {
       }
     }
     return out;
+  }
+
+  /// Emits one endpoint's deduped batch to [onBatch], if any.
+  ///
+  /// Kept next to [searchAnime] because the caller-owned callback must never
+  /// be able to reject the fan-out future.
+  void _emitBatch(
+    DanmuServer server,
+    List<DanmuAnimeSearchResult>? results,
+    void Function(List<DanmuAnimeSearchResult> batch)? onBatch,
+  ) {
+    if (onBatch == null || results == null || results.isEmpty) return;
+    final batch = <DanmuAnimeSearchResult>[];
+    final seen = <String>{};
+    for (final result in results) {
+      if (seen.add('${server.url}|${result.bangumiId}')) batch.add(result);
+    }
+    if (batch.isEmpty) return;
+    try {
+      onBatch(List<DanmuAnimeSearchResult>.unmodifiable(batch));
+    } catch (_) {
+      // A broken UI callback must not cancel or fail the underlying search.
+    }
   }
 
   Future<List<DanmuAnimeSearchResult>> _searchAnimeOn(
