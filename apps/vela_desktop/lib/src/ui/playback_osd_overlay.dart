@@ -343,16 +343,7 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
                               ctrl.toggleDanmakuVisible();
                             },
                           ),
-                          if (widget.onOpenEpisodeQueue != null)
-                            _OsdIconButton(
-                              tooltip: '选集',
-                              icon: Icons.playlist_play_rounded,
-                              active: widget.queueDrawerOpen,
-                              onTap: () {
-                                widget.onUserInteraction();
-                                widget.onOpenEpisodeQueue!();
-                              },
-                            ),
+                          
                           if (!compact)
                             KeyedSubtree(
                               key: _anchorKeys[_OsdPopover.danmaku],
@@ -431,13 +422,14 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
                                 widget.onOpenSettings?.call();
                               },
                             ),
-                          if (!compact && !ctrl.windowState.isFullscreen)
+                          if (!compact && widget.onOpenEpisodeQueue != null)
                             _OsdIconButton(
-                              tooltip: '返回主页',
-                              icon: Icons.home_outlined,
+                              tooltip: '选集',
+                              icon: Icons.playlist_play_rounded,
+                              active: widget.queueDrawerOpen,
                               onTap: () {
                                 widget.onUserInteraction();
-                                unawaited(ctrl.closeCurrentMedia());
+                                widget.onOpenEpisodeQueue!();
                               },
                             ),
                           _OsdIconButton(
