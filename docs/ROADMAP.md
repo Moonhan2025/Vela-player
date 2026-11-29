@@ -2,7 +2,7 @@
 
 > **核心愿景**：以「作品（剧集）」为中心，打破片源、弹幕与画质引擎的绑定——打造「片源无关 × 弹幕永存 × 画质越级」的 `mpv` 内核多平台看番平台。
 
-> **当前状态（2026-11-29）**：Stage 1 · M2（v0.5.0+1）已交付并发布 [m2-portable-r2](https://github.com/Moonhan2025/Vela-player/releases/tag/m2-portable-r2)，学校与同学实机复测进行中；Stage 2 尚未开始。
+> **当前状态（2026-11-29）**：Stage 1 · M2（v0.5.1+2）已交付并发布 [m2-portable-r4](https://github.com/Moonhan2025/Vela-player/releases/tag/m2-portable-r4)，同学 r2 复测 A–F 全部通过，学校 Intel 机待复测；Stage 2 尚未开始。
 
 ---
 

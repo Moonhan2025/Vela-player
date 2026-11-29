@@ -2,9 +2,9 @@
 
 以「剧集身份」为中心的现代 Windows 看番播放器：**片源无关 × 弹幕永存 × 画质越级**。
 
-当前为 **Stage 1 · M2（v0.5.0+1）**：Flutter 透明壳、原生 Plan B 视频宿主、libmpv、AnimeJaNai / RIFE 与独立弹幕侧车。
+当前为 **Stage 1 · M2（v0.5.1+2）**：Flutter 透明壳、原生 Plan B 视频宿主、libmpv、AnimeJaNai / RIFE 与独立弹幕侧车。
 
-**[Release 页面](https://github.com/Moonhan2025/Vela-player/releases/tag/m2-portable-r2) · [安装器下载](https://github.com/Moonhan2025/Vela-player/releases/download/m2-portable-r2/Vela-Setup-M2-r2.exe) · [便携包下载](https://github.com/Moonhan2025/Vela-player/releases/download/m2-portable-r2/Vela-m2-portable-r2.zip)**
+**[Release 页面](https://github.com/Moonhan2025/Vela-player/releases/tag/m2-portable-r4) · [安装器下载](https://github.com/Moonhan2025/Vela-player/releases/download/m2-portable-r4/Vela-Setup-M2-r4.exe) · [便携包下载](https://github.com/Moonhan2025/Vela-player/releases/download/m2-portable-r4/Vela-m2-portable-r4.zip)**
 
 > Windows 10 / 11 x64 · 显卡驱动需支持 **Vulkan** · 安装器免管理员、未签名（SmartScreen 的“未知发布者”提示属正常）
 
@@ -14,8 +14,8 @@
 
 | 文件 | 大小 | SHA256 |
 | :--- | :--- | :--- |
-| `Vela-Setup-M2-r2.exe`（推荐） | 78,298,321 bytes | `2776f60f59dfdf612ea6f52a6512423c5bbd07cdab463c9d94795086f12cef73` |
-| `Vela-m2-portable-r2.zip`（便携） | 141,817,201 bytes | `27f37d7fce98ceb20644fd64c018d1f7dd62355645a8bc55436938b04fc6424b` |
+| `Vela-Setup-M2-r4.exe`（推荐） | 78,340,577 bytes | `a41631583fa87f2322adf136963afa8b0ada2bd6715eca23ec9e059d0d8e73ca` |
+| `Vela-m2-portable-r4.zip`（便携） | 139,832,507 bytes | `7d4966be6a251c58300857f24c99a9308a7f15e0ea86fe96acda949b0575fcee` |
 
 - 安装器：双击 → SmartScreen 选择“更多信息 → 仍要运行” → 一路下一步，默认装到 `%LOCALAPPDATA%\Programs\Vela`，无需管理员；桌面/开始菜单会创建快捷方式，卸载入口在系统“应用”列表。
 - 便携包：解压后运行 `vela_desktop.exe`，不写注册表（历史仍保存在 `%LOCALAPPDATA%\Vela`）。
