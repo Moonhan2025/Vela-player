@@ -69,7 +69,10 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
         _animes = results;
         _loading = false;
         if (results.isEmpty) {
-          _errorText = '未搜到相关番剧，请尝试精简或更换中文/日文关键词';
+          final sidecarError = widget.controller.danmakuSidecarError;
+          _errorText = sidecarError.trim().isNotEmpty
+              ? 'danmu_api 侧车不可用：$sidecarError'
+              : '未搜到相关番剧，请尝试精简或更换中文/日文关键词';
         }
       });
     } catch (err) {

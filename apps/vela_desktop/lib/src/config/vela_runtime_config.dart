@@ -4,6 +4,20 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
 
+/// Parses an optional `mpvLogLevel` runtime override (json or
+/// `VELA_MPV_LOG_LEVEL`). Unknown values fall back to `warn`.
+BackendLogLevel parseMpvLogLevelValue(String? raw) {
+  return switch ((raw ?? '').trim().toLowerCase()) {
+    'trace' => BackendLogLevel.trace,
+    'debug' || 'v' || 'verbose' => BackendLogLevel.debug,
+    'info' => BackendLogLevel.info,
+    'warn' || 'warning' => BackendLogLevel.warn,
+    'error' => BackendLogLevel.error,
+    'fatal' => BackendLogLevel.fatal,
+    _ => BackendLogLevel.warn,
+  };
+}
+
 /// Machine-local runtime configuration loaded from `vela_runtime.json` and
 /// environment variables without hardcoding user-specific drive paths in Git.
 class VelaRuntimeConfig {
@@ -16,6 +30,7 @@ class VelaRuntimeConfig {
     required this.danmuApiLauncherPath,
     this.danmakuRenderer = defaultDanmakuRenderer,
     this.mpvLogFile = '',
+    this.mpvLogLevel = BackendLogLevel.warn,
     this.danmuServers = const <({String url, String label})>[],
     this.sourcePath,
   });
@@ -48,6 +63,10 @@ class VelaRuntimeConfig {
 
   /// Optional machine-local mpv log mirror for diagnostics/evidence.
   final String mpvLogFile;
+
+  /// Minimum mpv log severity mirrored into the in-app diagnostics and the
+  /// media_kit log stream. The `log-file` mirror itself is always verbose.
+  final BackendLogLevel mpvLogLevel;
 
   bool get hasRuntimeRoot => ajiRuntimeRoot.trim().isNotEmpty;
 
@@ -203,6 +222,10 @@ class VelaRuntimeConfig {
         ]),
         confBaseDir,
       ),
+      mpvLogLevel: parseMpvLogLevelValue(_firstNonEmpty(<String?>[
+        json['mpvLogLevel'] as String?,
+        Platform.environment['VELA_MPV_LOG_LEVEL'],
+      ])),
       sourcePath: source,
     );
   }

@@ -24,6 +24,12 @@ void main() {
       expect(config.hwdec, 'nvdec');
       expect(config.vulkanQueueCount, 3);
       expect(config.blendSubtitles, isFalse);
+      expect(config.logLevel, BackendLogLevel.warn);
+
+      final verbose = PlayerBackendConfig.windowsPlanB(
+        logLevel: BackendLogLevel.info,
+      );
+      expect(verbose.logLevel, BackendLogLevel.info);
     });
   });
 

@@ -9,14 +9,44 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
                       _In_ wchar_t *command_line, _In_ int show_command) {
   // Single-instance guard: a second Vela process would spawn a second Plan B
   // video-host popup window that leaks a stale black patch over the desktop.
+  // The mutex stays session-local on purpose: an agent/service session must
+  // not block the interactive user's instance.
   HANDLE instance_mutex =
       ::CreateMutexW(nullptr, TRUE, L"VelaDesktopSingleInstanceMutex");
-  if (instance_mutex != nullptr &&
-      ::GetLastError() == ERROR_ALREADY_EXISTS) {
-    HWND existing = ::FindWindowW(nullptr, L"Vela");
+  if (instance_mutex == nullptr) {
+    PlanBLog(L"single-instance: CreateMutex failed err=%lu", ::GetLastError());
+  } else if (::GetLastError() == ERROR_ALREADY_EXISTS) {
+    HWND existing = ::FindWindowW(L"VELA_RUNNER_WIN32_WINDOW", nullptr);
+    const bool hung = existing != nullptr && ::IsHungAppWindow(existing);
+    PlanBLog(L"single-instance: duplicate launch, existing=%p hung=%d",
+             existing, hung ? 1 : 0);
     if (existing != nullptr) {
-      ::ShowWindow(existing, SW_RESTORE);
-      ::SetForegroundWindow(existing);
+      if (hung) {
+        ::MessageBoxW(
+            nullptr,
+            L"Vela is already running but is not responding.\n"
+            L"Please end vela_desktop.exe in Task Manager and try again.",
+            L"Vela", MB_OK | MB_ICONWARNING | MB_SETFOREGROUND);
+      } else {
+        if (::IsIconic(existing)) {
+          ::ShowWindow(existing, SW_RESTORE);
+        }
+        ::SetForegroundWindow(existing);
+        ::FlashWindow(existing, TRUE);
+      }
+    } else {
+      // The first instance may still be creating its window; give it a moment
+      // before giving up, but do not block the user's launch with a dialog.
+      for (int attempt = 0; attempt < 40 && existing == nullptr; ++attempt) {
+        ::Sleep(50);
+        existing = ::FindWindowW(L"VELA_RUNNER_WIN32_WINDOW", nullptr);
+      }
+      if (existing != nullptr && !::IsHungAppWindow(existing)) {
+        if (::IsIconic(existing)) {
+          ::ShowWindow(existing, SW_RESTORE);
+        }
+        ::SetForegroundWindow(existing);
+      }
     }
     ::CloseHandle(instance_mutex);
     return EXIT_SUCCESS;

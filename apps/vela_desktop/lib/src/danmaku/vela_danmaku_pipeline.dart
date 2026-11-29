@@ -182,6 +182,12 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
     );
   }
 
+  /// Last sidecar launch/probe error (empty when healthy).
+  String get sidecarLastError => _sidecarClient?.lastError ?? '';
+
+  /// Path of the sidecar stdout/stderr mirror, when the client spawned it.
+  String get sidecarLogPath => _sidecarClient?.sidecarLogPath ?? '';
+
   /// Searches anime candidates from the configured `danmu_api` sidecar.
   Future<List<DanmuAnimeSearchResult>> searchSidecarAnime(String keyword) async {
     final client = _sidecarClient;

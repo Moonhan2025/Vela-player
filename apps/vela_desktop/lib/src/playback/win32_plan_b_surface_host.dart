@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:vela_core/vela_core.dart';
 
+import 'gpu_compat.dart';
+
 /// Windows Plan B [NativeVideoSurfaceHost] backed by `vela/plan_b_surface`.
 ///
 /// Coordinates the independent `WS_POPUP` Win32 Vulkan video host window
@@ -150,6 +152,39 @@ class Win32PlanBSurfaceHost implements NativeVideoSurfaceHost {
       });
     } on MissingPluginException {
       // Ignored in headless widget tests.
+    }
+  }
+
+  /// Forces one native size change on the video host after a media open.
+  ///
+  /// Some drivers keep mpv's Vulkan swapchain at the extent it was born with
+  /// (the startup 1x1 placeholder) and ignore earlier resizes until a real
+  /// WM_SIZE arrives. Called once per open; invisible 1px nudge.
+  Future<void> reassertStageRect() async {
+    if (_disposed) return;
+    try {
+      await _channel.invokeMethod<void>('reassertStageRect');
+    } on MissingPluginException {
+      // Ignored in headless widget tests.
+    }
+  }
+
+  /// Reads display adapters (name, vendor/device ids, driver version) from the
+  /// native runner. Used for the legacy-driver hwdec guard and diagnostics.
+  Future<List<GpuAdapterInfo>> queryGpuAdapters() async {
+    if (_disposed) return const <GpuAdapterInfo>[];
+    try {
+      final raw =
+          await _channel.invokeMethod<List<Object?>>('getGpuDiagnostics');
+      if (raw == null) return const <GpuAdapterInfo>[];
+      return raw
+          .whereType<Map<Object?, Object?>>()
+          .map(GpuAdapterInfo.fromMap)
+          .toList(growable: false);
+    } on MissingPluginException {
+      return const <GpuAdapterInfo>[];
+    } catch (_) {
+      return const <GpuAdapterInfo>[];
     }
   }
 

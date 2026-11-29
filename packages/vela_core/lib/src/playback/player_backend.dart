@@ -200,6 +200,7 @@ class PlayerBackendConfig {
   factory PlayerBackendConfig.windowsPlanB({
     String? libmpvPath,
     String hwdec = 'nvdec',
+    BackendLogLevel logLevel = BackendLogLevel.warn,
   }) {
     return PlayerBackendConfig(
       libmpvPath: libmpvPath,
@@ -211,7 +212,7 @@ class PlayerBackendConfig {
       audioExclusive: false,
       audioBufferSeconds: 0.6,
       blendSubtitles: false,
-      logLevel: BackendLogLevel.warn,
+      logLevel: logLevel,
     );
   }
 

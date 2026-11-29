@@ -13,7 +13,7 @@ class VideoHostWindow {
   VideoHostWindow(const VideoHostWindow&) = delete;
   VideoHostWindow& operator=(const VideoHostWindow&) = delete;
 
-  bool Create();
+  bool Create(int initial_width_px, int initial_height_px);
   void Destroy();
   void Hide();
   void SyncToOwner(HWND flutter_hwnd,
@@ -22,6 +22,9 @@ class VideoHostWindow {
                    int width_px,
                    int height_px,
                    bool visible);
+  // Forces one real WM_SIZE pair on the host surface. Some drivers keep the
+  // swapchain at its creation extent until they observe an explicit resize.
+  void NudgeSize();
 
   HWND GetHandle() const { return hwnd_; }
   static LRESULT CALLBACK WndProc(HWND hwnd,
@@ -31,6 +34,12 @@ class VideoHostWindow {
 
  private:
   HWND hwnd_ = nullptr;
+  bool has_last_log_ = false;
+  int last_log_left_ = 0;
+  int last_log_top_ = 0;
+  int last_log_width_ = 0;
+  int last_log_height_ = 0;
+  bool last_log_visible_ = false;
 };
 
 #endif  // RUNNER_VIDEO_HOST_WINDOW_H_

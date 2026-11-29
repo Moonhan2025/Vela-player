@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:http/http.dart' as http;
+import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
 
 import 'danmaku_parser.dart';
@@ -106,11 +107,25 @@ class DanmuApiSidecarClient {
   final http.Client _client;
   final List<DanmuServer> _servers;
 
+  Process? _spawnedProcess;
+  Future<bool>? _launchFuture;
+  IOSink? _logSink;
+  bool _spawnExited = false;
+  int? _spawnExitCode;
+  String _lastError = '';
+  String _sidecarLogPath = '';
+
   List<DanmuServer> get servers => List<DanmuServer>.unmodifiable(_servers);
 
   String get _primary => _servers.isEmpty ? '' : _servers.first.url;
 
   bool get isConfigured => _servers.isNotEmpty;
+
+  /// Human-readable reason the sidecar could not be started, empty if none.
+  String get lastError => _lastError;
+
+  /// Where the direct node stdout/stderr mirror is written.
+  String get sidecarLogPath => _sidecarLogPath;
 
   static List<DanmuServer> _normalizeServers(
     List<DanmuServer>? input,
@@ -136,40 +151,169 @@ class DanmuApiSidecarClient {
     return out;
   }
 
-  /// Checks sidecar health and optionally launches the external VBS/PowerShell
-  /// sidecar starter if configured locally.
+  /// Ensures the sidecar is listening, starting it directly from the bundled
+  /// node runtime when needed.
+  ///
+  /// The old VBS -> PowerShell -> node chain discarded all diagnostics and
+  /// probed once after 900 ms, so a slow cold start looked exactly like "no
+  /// danmaku found". This path keeps stdout/stderr mirrored, polls the TCP
+  /// port for up to 15 s and surfaces the failure reason to the UI.
   Future<bool> ensureSidecarAvailable() async {
     if (!isConfigured) return false;
-    if (await _probeHealth()) return true;
+    if (await _probeHealth()) {
+      _lastError = '';
+      return true;
+    }
+    if (await _probeTcp()) {
+      _lastError = '';
+      return true;
+    }
+    final pending = _launchFuture;
+    if (pending != null) return pending;
+    final future = _launchAndWait();
+    _launchFuture = future;
+    try {
+      return await future;
+    } finally {
+      _launchFuture = null;
+    }
+  }
 
-    if (launcherPath.isNotEmpty && await File(launcherPath).exists()) {
+  Future<bool> _launchAndWait() async {
+    _lastError = '';
+    _spawnExited = false;
+    _spawnExitCode = null;
+    if (!await _spawnSidecar()) {
+      return false;
+    }
+    const attempts = 38; // 38 x 400 ms = 15 s
+    for (var i = 0; i < attempts; i++) {
+      if (await _probeTcp()) {
+        _lastError = '';
+        return true;
+      }
+      if (_spawnExited) {
+        break;
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+    }
+    final exitSuffix =
+        _spawnExitCode == null ? '' : '（进程已退出，code=$_spawnExitCode）';
+    _lastError = 'danmu_api 未在 15 秒内监听 $_probeHost:$_sidecarPort$exitSuffix';
+    _appendLog('[vela] $_lastError');
+    return false;
+  }
+
+  Future<bool> _spawnSidecar() async {
+    final launcher = launcherPath.trim();
+    if (launcher.isEmpty || !await File(launcher).exists()) {
+      _lastError = '未找到侧车启动器：${launcher.isEmpty ? '(未配置)' : launcher}';
+      return false;
+    }
+    final sidecarDir = p.dirname(launcher);
+    final serverEntry = p.join(sidecarDir, 'danmu_api', 'server.js');
+    if (!await File(serverEntry).exists()) {
+      _lastError = '未找到 danmu_api/server.js：$serverEntry';
+      return _spawnLegacyLauncher(launcher);
+    }
+    final envNode = (Platform.environment['VELA_NODE_BIN'] ?? '').trim();
+    final candidates = <String>[
+      p.join(sidecarDir, 'node.exe'),
+      if (envNode.isNotEmpty) envNode,
+      'node.exe',
+    ];
+    final failures = <String>[];
+    for (final candidate in candidates) {
+      if (p.isAbsolute(candidate) && !await File(candidate).exists()) {
+        continue;
+      }
       try {
-        if (launcherPath.toLowerCase().endsWith('.vbs')) {
-          await Process.start(
-            'wscript.exe',
-            <String>['//B', launcherPath],
-            mode: ProcessStartMode.detached,
-          );
-        } else if (launcherPath.toLowerCase().endsWith('.ps1')) {
-          await Process.start(
-            'powershell.exe',
-            <String>[
-              '-NoProfile',
-              '-WindowStyle',
-              'Hidden',
-              '-File',
-              launcherPath,
-            ],
-            mode: ProcessStartMode.detached,
-          );
-        }
-        await Future<void>.delayed(const Duration(milliseconds: 900));
-        return await _probeHealth();
-      } catch (_) {
-        return false;
+        final process = await Process.start(
+          candidate,
+          <String>[serverEntry],
+          workingDirectory: sidecarDir,
+          runInShell: false,
+        );
+        _spawnedProcess = process;
+        _attachProcess(process);
+        _appendLog(
+          '[vela] spawned "$candidate" "$serverEntry" '
+          '(pid=${process.pid}, cwd=$sidecarDir)',
+        );
+        return true;
+      } catch (error) {
+        failures.add('$candidate: $error');
       }
     }
+    _lastError = failures.isEmpty
+        ? '未找到 Node 运行时（可设置 VELA_NODE_BIN 或随包放置 node.exe）'
+        : 'Node 启动失败：${failures.join('; ')}';
+    _appendLog('[vela] $_lastError');
     return false;
+  }
+
+  Future<bool> _spawnLegacyLauncher(String launcher) async {
+    try {
+      if (launcher.toLowerCase().endsWith('.vbs')) {
+        await Process.start(
+          'wscript.exe',
+          <String>['//B', launcher],
+          mode: ProcessStartMode.detached,
+        );
+      } else if (launcher.toLowerCase().endsWith('.ps1')) {
+        await Process.start(
+          'powershell.exe',
+          <String>['-NoProfile', '-WindowStyle', 'Hidden', '-File', launcher],
+          mode: ProcessStartMode.detached,
+        );
+      } else {
+        _lastError = '不支持的侧车启动器：$launcher';
+        return false;
+      }
+      _appendLog('[vela] fallback launcher "$launcher"');
+      return true;
+    } catch (error) {
+      _lastError = '侧车启动失败：$error';
+      return false;
+    }
+  }
+
+  void _attachProcess(Process process) {
+    _sidecarLogPath = p.join(Directory.systemTemp.path, 'vela_danmu_api.log');
+    try {
+      _logSink ??= File(_sidecarLogPath).openWrite(mode: FileMode.append);
+      _logSink!
+          .writeln('[vela] sidecar started ${DateTime.now().toIso8601String()}');
+      unawaited(_logSink!.flush());
+    } catch (_) {
+      _logSink = null;
+    }
+    process.stdout
+        .transform(utf8.decoder)
+        .transform(const LineSplitter())
+        .listen((line) => _appendLog('[out] $line'));
+    process.stderr
+        .transform(utf8.decoder)
+        .transform(const LineSplitter())
+        .listen((line) => _appendLog('[err] $line'));
+    unawaited(
+      process.exitCode.then((code) {
+        _spawnExited = true;
+        _spawnExitCode = code;
+        _appendLog('[vela] sidecar exited code=$code');
+      }),
+    );
+  }
+
+  void _appendLog(String line) {
+    final sink = _logSink;
+    if (sink == null) return;
+    try {
+      sink.writeln(line);
+      unawaited(sink.flush());
+    } catch (_) {
+      // Log mirroring is best-effort.
+    }
   }
 
   Future<bool> _probeHealth() async {
@@ -181,6 +325,30 @@ class DanmuApiSidecarClient {
     } catch (_) {
       return false;
     }
+  }
+
+  Future<bool> _probeTcp() async {
+    try {
+      final socket = await Socket.connect(
+        _probeHost,
+        _sidecarPort,
+        timeout: const Duration(milliseconds: 600),
+      );
+      socket.destroy();
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  String get _probeHost {
+    final uri = Uri.tryParse(_primary);
+    return (uri != null && uri.host.isNotEmpty) ? uri.host : '127.0.0.1';
+  }
+
+  int get _sidecarPort {
+    final uri = Uri.tryParse(_primary);
+    return uri != null && uri.hasPort ? uri.port : 9321;
   }
 
   /// Resolves the best (richest) comment pool for [fileNameForMatch] across
@@ -751,5 +919,19 @@ class DanmuApiSidecarClient {
 
   void dispose() {
     _client.close();
+    final process = _spawnedProcess;
+    _spawnedProcess = null;
+    if (process != null && !_spawnExited) {
+      try {
+        process.kill();
+      } catch (_) {
+        // Best-effort shutdown; the next launch reuses or restarts the port.
+      }
+    }
+    final sink = _logSink;
+    _logSink = null;
+    if (sink != null) {
+      unawaited(sink.close());
+    }
   }
 }

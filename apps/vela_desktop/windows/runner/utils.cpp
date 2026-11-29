@@ -5,7 +5,80 @@
 #include <stdio.h>
 #include <windows.h>
 
+#include <cstdarg>
+#include <cwchar>
 #include <iostream>
+
+namespace {
+
+constexpr ULONGLONG kPlanBLogMaxBytes = 4ull * 1024ull * 1024ull;
+
+std::wstring PlanBLogPath() {
+  wchar_t temp_path[MAX_PATH + 1] = {};
+  const DWORD length = ::GetTempPathW(MAX_PATH, temp_path);
+  if (length == 0 || length >= MAX_PATH) {
+    return L"vela_planb.log";
+  }
+  std::wstring path(temp_path, length);
+  if (!path.empty() && path.back() != L'\\') {
+    path.push_back(L'\\');
+  }
+  path += L"vela_planb.log";
+  return path;
+}
+
+void TruncatePlanBLogIfNeeded(const std::wstring& path) {
+  WIN32_FILE_ATTRIBUTE_DATA attributes{};
+  if (!::GetFileAttributesExW(path.c_str(), GetFileExInfoStandard,
+                              &attributes)) {
+    return;
+  }
+  const ULONGLONG size = (static_cast<ULONGLONG>(attributes.nFileSizeHigh) << 32) |
+                         attributes.nFileSizeLow;
+  if (size > kPlanBLogMaxBytes) {
+    ::DeleteFileW(path.c_str());
+  }
+}
+
+}  // namespace
+
+void PlanBLog(const wchar_t* format, ...) {
+  if (format == nullptr) {
+    return;
+  }
+  wchar_t message[2048] = {};
+  va_list args;
+  va_start(args, format);
+  _vsnwprintf_s(message, _TRUNCATE, format, args);
+  va_end(args);
+
+  SYSTEMTIME local_time{};
+  ::GetLocalTime(&local_time);
+  wchar_t line[2200] = {};
+  _snwprintf_s(line, _TRUNCATE, L"[%02u:%02u:%02u.%03u] %s\r\n",
+               local_time.wHour, local_time.wMinute, local_time.wSecond,
+               local_time.wMilliseconds, message);
+
+  const std::wstring path = PlanBLogPath();
+  TruncatePlanBLogIfNeeded(path);
+  const std::string utf8 = Utf8FromUtf16(line);
+  if (utf8.empty()) {
+    return;
+  }
+  // Share read/write/delete so the log stays readable while Vela runs (the
+  // school agent and the diagnostics workflow read it live).
+  HANDLE file = ::CreateFileW(
+      path.c_str(), FILE_APPEND_DATA,
+      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+      OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (file == INVALID_HANDLE_VALUE) {
+    return;
+  }
+  DWORD written = 0;
+  ::WriteFile(file, utf8.data(), static_cast<DWORD>(utf8.size()), &written,
+              nullptr);
+  ::CloseHandle(file);
+}
 
 void CreateAndAttachConsole() {
   if (::AllocConsole()) {

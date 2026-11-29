@@ -11,6 +11,7 @@ import '../danmaku/danmu_api_sidecar_client.dart';
 import '../danmaku/danmaku_style.dart';
 import '../danmaku/vela_danmaku_pipeline.dart';
 import '../media/local_file_media_source_provider.dart';
+import '../playback/gpu_compat.dart';
 import '../playback/libmpv_plan_b_player_backend.dart';
 import '../playback/win32_plan_b_surface_host.dart';
 import '../quality/animejanai_quality_engine.dart';
@@ -46,6 +47,8 @@ class VelaPlayerController extends ChangeNotifier {
       <StreamSubscription<dynamic>>[];
 
   int? _nativeWid;
+  List<GpuAdapterInfo> _gpuAdapters = const <GpuAdapterInfo>[];
+  String _effectiveHwdec = '';
   PlaybackState _playbackState = const PlaybackState();
   PlaybackTelemetry _telemetry = const PlaybackTelemetry();
   WindowStateSnapshot _windowState = const WindowStateSnapshot();
@@ -99,6 +102,12 @@ class VelaPlayerController extends ChangeNotifier {
   bool get initialized => _initialized;
   bool get busy => _busy;
   bool get mediaVisible => _mediaVisible;
+
+  /// Last danmu_api sidecar launch/probe error, empty when healthy.
+  String get danmakuSidecarError {
+    final pipeline = danmakuPipeline;
+    return pipeline is VelaDanmakuPipeline ? pipeline.sidecarLastError : '';
+  }
   bool get danmakuVisible => _danmakuVisible;
   bool get usesMpvDanmaku => runtimeConfig.usesMpvDanmaku;
 
@@ -243,9 +252,7 @@ class VelaPlayerController extends ChangeNotifier {
     _subs.add(
       playerBackend.logStream.listen((entry) {
         if (_disposed) return;
-        if (entry.level == BackendLogLevel.warn ||
-            entry.level == BackendLogLevel.error ||
-            entry.level == BackendLogLevel.fatal) {
+        if (entry.level.index >= runtimeConfig.mpvLogLevel.index) {
           _logs.add(entry);
           if (_logs.length > 300) {
             _logs.removeRange(0, _logs.length - 300);
@@ -285,9 +292,28 @@ class VelaPlayerController extends ChangeNotifier {
 
     try {
       final libmpvPath = runtimeConfig.resolveLibmpvPath();
+      var hwdec = runtimeConfig.defaultHwdec;
+      if (host is Win32PlanBSurfaceHost) {
+        final adapters = await host.queryGpuAdapters();
+        if (adapters.isNotEmpty) {
+          _gpuAdapters = adapters;
+        }
+        final decision = resolveHwdecForAdapters(hwdec, _gpuAdapters);
+        hwdec = decision.hwdec;
+        if (decision.changed) {
+          pushToast(
+            '已启用软件解码',
+            subtitle: decision.fallbackReason,
+            kind: VelaToastKind.warning,
+            duration: const Duration(seconds: 7),
+          );
+        }
+      }
+      _effectiveHwdec = hwdec;
       final backendConfig = PlayerBackendConfig.windowsPlanB(
         libmpvPath: libmpvPath,
-        hwdec: runtimeConfig.defaultHwdec,
+        hwdec: hwdec,
+        logLevel: runtimeConfig.mpvLogLevel,
       );
 
       await playerBackend.initialize(backendConfig);
@@ -558,6 +584,22 @@ class VelaPlayerController extends ChangeNotifier {
       final request = await mediaProvider.resolvePlayable(item);
       await playerBackend.open(request);
 
+      // The VO may be (re)created while mpv starts decoding; on some drivers
+      // it then keeps the surface extent from before this open. Reassert the
+      // host geometry once now (after first video params) and once after the
+      // first frame window settles.
+      final host = playerBackend.surfaceHost;
+      if (host is Win32PlanBSurfaceHost) {
+        await host.reassertStageRect();
+        unawaited(
+          Future<void>.delayed(const Duration(milliseconds: 350), () {
+            if (!_disposed) {
+              unawaited(host.reassertStageRect());
+            }
+          }),
+        );
+      }
+
       if (preferredSlot != null && preferredSlot != _activeSlot) {
         await qualityEngine.switchSlot(preferredSlot);
       } else {
@@ -687,9 +729,12 @@ class VelaPlayerController extends ChangeNotifier {
           kind: VelaToastKind.success,
         );
       } else if (pipeline.hasSidecarClient) {
+        final sidecarError = pipeline.sidecarLastError;
         pushToast(
           '未自动匹配到弹幕',
-          subtitle: '请通过本地 danmu_api 手动搜索绑定',
+          subtitle: sidecarError.trim().isNotEmpty
+              ? sidecarError
+              : '请通过本地 danmu_api 手动搜索绑定',
           kind: VelaToastKind.warning,
         );
         openManualDanmakuSearch(automatic: true);
@@ -1001,6 +1046,14 @@ class VelaPlayerController extends ChangeNotifier {
       ..writeln('filterFailed: ${qualityEngine.isFilterFailed}')
       ..writeln('libmpv: ${runtimeConfig.resolveLibmpvPath() ?? 'NOT FOUND'}')
       ..writeln(
+        'gpuAdapters: ${_gpuAdapters.isEmpty ? 'n/a' : _gpuAdapters.map((a) => a.label).join(' | ')}',
+      )
+      ..writeln(
+        'effectiveHwdec: ${_effectiveHwdec.isEmpty ? runtimeConfig.defaultHwdec : _effectiveHwdec}',
+      )
+      ..writeln('planBLog: ${p.join(Directory.systemTemp.path, 'vela_planb.log')}')
+      ..writeln('mpvLogLevel: ${runtimeConfig.mpvLogLevel.name}')
+      ..writeln(
         'animejanai.conf: ${runtimeConfig.animejanaiConfPath} '
         '(exists=${runtimeConfig.confExists})',
       )
@@ -1040,6 +1093,10 @@ class VelaPlayerController extends ChangeNotifier {
       ..writeln(
         'danmuLastLabel = ${danmakuPipeline is VelaDanmakuPipeline ? (danmakuPipeline as VelaDanmakuPipeline).lastMatchedLabel : "n/a"}',
       )
+      ..writeln(
+        'danmuSidecarLog = ${danmakuPipeline is VelaDanmakuPipeline ? (danmakuPipeline as VelaDanmakuPipeline).sidecarLogPath : "n/a"}',
+      )
+      ..writeln('danmuSidecarError = $danmakuSidecarError')
       ..writeln('vf = ${_telemetry.vf}')
       ..writeln('--- logs (${_logs.length}) ---');
     for (final entry in _logs) {

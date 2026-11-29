@@ -16,4 +16,9 @@ std::string Utf8FromUtf16(const wchar_t* utf16_string);
 // encoded in UTF-8. Returns an empty std::vector<std::string> on failure.
 std::vector<std::string> GetCommandLineArguments();
 
+// Appends a timestamped diagnostic line to %TEMP%\vela_planb.log (best effort).
+// Used by the native runner to trace Plan B video-host geometry on machines
+// where the embedded Vulkan surface misbehaves after startup.
+void PlanBLog(const wchar_t* format, ...);
+
 #endif  // RUNNER_UTILS_H_

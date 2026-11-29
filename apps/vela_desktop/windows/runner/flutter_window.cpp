@@ -5,11 +5,14 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdlib>
+#include <cwchar>
 #include <optional>
 #include <string>
 #include <vector>
 
 #include "flutter/generated_plugin_registrant.h"
+#include "utils.h"
 
 namespace {
 constexpr UINT_PTR kVideoRepaintTimerId = 0xB17;
@@ -67,6 +70,105 @@ std::string WideToUtf8(const std::wstring& wide) {
   return out;
 }
 
+std::wstring ReadRegistryString(HKEY root,
+                                const std::wstring& subkey,
+                                const wchar_t* value_name) {
+  DWORD type = 0;
+  DWORD size = 0;
+  if (::RegGetValueW(root, subkey.c_str(), value_name, RRF_RT_REG_SZ, &type,
+                     nullptr, &size) != ERROR_SUCCESS ||
+      size < sizeof(wchar_t)) {
+    return {};
+  }
+  std::wstring value(size / sizeof(wchar_t), L'\0');
+  if (::RegGetValueW(root, subkey.c_str(), value_name, RRF_RT_REG_SZ, &type,
+                     value.data(), &size) != ERROR_SUCCESS) {
+    return {};
+  }
+  value.resize(std::wcslen(value.c_str()));
+  return value;
+}
+
+std::wstring ToRelativeMachineKey(const std::wstring& device_key) {
+  constexpr const wchar_t kMachinePrefix[] = L"\\Registry\\Machine\\";
+  const size_t prefix_length = std::wcslen(kMachinePrefix);
+  if (device_key.size() > prefix_length &&
+      _wcsnicmp(device_key.c_str(), kMachinePrefix, prefix_length) == 0) {
+    return device_key.substr(prefix_length);
+  }
+  return device_key;
+}
+
+unsigned ParseHexToken(const std::wstring& text, const wchar_t* token) {
+  const size_t position = text.find(token);
+  if (position == std::wstring::npos) {
+    return 0;
+  }
+  return static_cast<unsigned>(
+      std::wcstoul(text.c_str() + position + std::wcslen(token), nullptr, 16));
+}
+
+flutter::EncodableList BuildGpuDiagnostics() {
+  flutter::EncodableList adapters;
+  std::vector<std::wstring> seen;
+  for (DWORD index = 0;; ++index) {
+    DISPLAY_DEVICEW device{};
+    device.cb = sizeof(device);
+    if (::EnumDisplayDevicesW(nullptr, index, &device, 0) == FALSE) {
+      break;
+    }
+    if ((device.StateFlags & DISPLAY_DEVICE_MIRRORING_DRIVER) != 0) {
+      continue;
+    }
+    const std::wstring device_id(device.DeviceID);
+    if (!device_id.empty() &&
+        std::find(seen.begin(), seen.end(), device_id) != seen.end()) {
+      continue;
+    }
+    if (!device_id.empty()) {
+      seen.push_back(device_id);
+    }
+    const std::wstring driver_key =
+        ToRelativeMachineKey(std::wstring(device.DeviceKey));
+    const std::wstring driver_version =
+        driver_key.empty()
+            ? std::wstring()
+            : ReadRegistryString(HKEY_LOCAL_MACHINE, driver_key,
+                                 L"DriverVersion");
+    const std::wstring driver_date =
+        driver_key.empty()
+            ? std::wstring()
+            : ReadRegistryString(HKEY_LOCAL_MACHINE, driver_key, L"DriverDate");
+
+    const unsigned vendor_id = ParseHexToken(device_id, L"VEN_");
+    const unsigned video_device_id = ParseHexToken(device_id, L"DEV_");
+    const bool active = (device.StateFlags & DISPLAY_DEVICE_ACTIVE) != 0;
+    PlanBLog(L"gpu[%lu] \"%s\" vendor=%04x device=%04x driver=\"%s\" "
+             L"date=\"%s\" active=%d",
+             static_cast<unsigned long>(index), device.DeviceString, vendor_id,
+             video_device_id, driver_version.c_str(), driver_date.c_str(),
+             active ? 1 : 0);
+
+    adapters.emplace_back(flutter::EncodableMap{
+        {flutter::EncodableValue("description"),
+         flutter::EncodableValue(Utf8FromUtf16(device.DeviceString))},
+        {flutter::EncodableValue("deviceIdString"),
+         flutter::EncodableValue(Utf8FromUtf16(device_id.c_str()))},
+        {flutter::EncodableValue("vendorId"),
+         flutter::EncodableValue(static_cast<int>(vendor_id))},
+        {flutter::EncodableValue("deviceId"),
+         flutter::EncodableValue(static_cast<int>(video_device_id))},
+        {flutter::EncodableValue("driverVersion"),
+         flutter::EncodableValue(Utf8FromUtf16(driver_version.c_str()))},
+        {flutter::EncodableValue("driverDate"),
+         flutter::EncodableValue(Utf8FromUtf16(driver_date.c_str()))},
+        {flutter::EncodableValue("active"),
+         flutter::EncodableValue(active)},
+    });
+  }
+  return adapters;
+}
+
 }  // namespace
 
 FlutterWindow::FlutterWindow(const flutter::DartProject& project)
@@ -80,15 +182,17 @@ bool FlutterWindow::OnCreate() {
   }
 
   EnableTransparentBackdrop();
-  if (!video_host_.Create()) {
+  RECT frame = GetClientArea();
+  const int initial_width = frame.right - frame.left;
+  const int initial_height = frame.bottom - frame.top;
+  PlanBLog(L"window create client=%dx%d", initial_width, initial_height);
+  if (!video_host_.Create(initial_width, initial_height)) {
     return false;
   }
 
   if (HWND hwnd = GetHandle()) {
     DragAcceptFiles(hwnd, TRUE);
   }
-
-  RECT frame = GetClientArea();
   flutter_controller_ = std::make_unique<flutter::FlutterViewController>(
       frame.right - frame.left, frame.bottom - frame.top, project_);
   if (!flutter_controller_->engine() || !flutter_controller_->view()) {
@@ -174,9 +278,26 @@ void FlutterWindow::SetupSurfaceChannel() {
           // video host glued to the stage through moves and resizes.
           stage_offset_x_ = stage_left_;
           stage_offset_y_ = stage_top_;
+          PlanBLog(L"setStageRect rect=(%d,%d %dx%d) visible=%d", stage_left_,
+                   stage_top_, stage_width_, stage_height_,
+                   stage_visible_ ? 1 : 0);
           SyncVideoHost();
           EmitWindowStateIfChanged();
           result->Success();
+          return;
+        }
+        if (call.method_name() == "reassertStageRect") {
+          PlanBLog(L"reassertStageRect stage=%dx%d visible=%d", stage_width_,
+                   stage_height_, stage_visible_ ? 1 : 0);
+          SyncVideoHost();
+          video_host_.NudgeSize();
+          result->Success();
+          return;
+        }
+        if (call.method_name() == "getGpuDiagnostics") {
+          const flutter::EncodableList adapters = BuildGpuDiagnostics();
+          PlanBLog(L"gpu adapters=%zu", adapters.size());
+          result->Success(flutter::EncodableValue(adapters));
           return;
         }
         if (call.method_name() == "toggleFullscreen") {
