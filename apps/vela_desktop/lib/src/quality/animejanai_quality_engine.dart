@@ -378,6 +378,8 @@ class AnimeJaNaiQualityEngine implements QualityProfileEngine {
           rifeFactor: rifeFactor,
           minResolution: _nonEmptyOrNull(map['chain_1_min_resolution']),
           maxResolution: _nonEmptyOrNull(map['chain_1_max_resolution']),
+          isExperimental:
+              _isTestOnlyName(modelName) || _isTestOnlyName(rawName),
         ),
       );
     }
@@ -389,6 +391,11 @@ class AnimeJaNaiQualityEngine implements QualityProfileEngine {
   static bool _isYes(String? raw) {
     final norm = raw?.trim().toLowerCase();
     return norm == 'yes' || norm == 'true' || norm == '1';
+  }
+
+  static bool _isTestOnlyName(String raw) {
+    final norm = raw.toLowerCase();
+    return norm.contains('test_only') || norm.contains('test-only');
   }
 
   static String? _nonEmptyOrNull(String? raw) {

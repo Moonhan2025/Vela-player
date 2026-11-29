@@ -632,7 +632,18 @@ class VelaPlayerController extends ChangeNotifier {
             displayTitle: entry.displayTitle,
             locator: entry.locator,
           );
-    await openMediaItem(item, preferredSlot: entry.lastSlot);
+    final resumeSlot = resolveResumeSlot(
+      entry.lastSlot,
+      qualityEngine.availableSlots,
+    );
+    if (resumeSlot == null) {
+      pushToast(
+        '实验槽位不会自动恢复',
+        subtitle: '已回退到默认画质档位',
+        kind: VelaToastKind.info,
+      );
+    }
+    await openMediaItem(item, preferredSlot: resumeSlot);
   }
 
   Future<void> removeRecentEntry(String locator) async {

@@ -54,6 +54,28 @@ profile_name=New Profile
       expect(slots[1].usesRife, isFalse);
     });
 
+    test('flags test-only models as experimental', () {
+      const conf = '''
+[global]
+config_version=3
+backend=TensorRT
+
+[slot_1]
+profile_name=HD Upscale
+chain_1_upscale=yes
+chain_1_model_1_name=2x_AnimeJaNai_HD_V3.1_Balanced
+
+[slot_2]
+profile_name=SVFI V2 Compact 2x
+chain_1_upscale=yes
+chain_1_model_1_name=AnimeJaNai_V2_Compact_2x_nc_test_only
+''';
+      final slots = AnimeJaNaiQualityEngine.parseAnimeJaNaiConf(conf);
+      expect(slots, hasLength(2));
+      expect(slots[0].isExperimental, isFalse);
+      expect(slots[1].isExperimental, isTrue);
+    });
+
     test('hot-switches slots, binds RIFE sync policy, and self-heals on vf failure', () async {
       final tempDir = await Directory.systemTemp.createTemp('vela_aji_test_');
       addTearDown(() => tempDir.delete(recursive: true));

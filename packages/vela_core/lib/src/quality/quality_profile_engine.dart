@@ -33,6 +33,7 @@ class QualitySlotSpec {
     this.rifeFactor = 1.0,
     this.minResolution,
     this.maxResolution,
+    this.isExperimental = false,
   });
 
   final int slotIndex;
@@ -44,6 +45,20 @@ class QualitySlotSpec {
   final double rifeFactor;
   final String? minResolution;
   final String? maxResolution;
+
+  /// Test-only/experimental profile; never auto-restored on resume.
+  final bool isExperimental;
+}
+
+/// Returns [lastSlot] unless it points at an experimental profile, which must
+/// not be restored silently when the user resumes a recent episode.
+int? resolveResumeSlot(int lastSlot, List<QualitySlotSpec> slots) {
+  for (final slot in slots) {
+    if (slot.slotIndex == lastSlot) {
+      return slot.isExperimental ? null : lastSlot;
+    }
+  }
+  return lastSlot;
 }
 
 /// Runtime paths required to mount and control `@aji:animejanai`.
