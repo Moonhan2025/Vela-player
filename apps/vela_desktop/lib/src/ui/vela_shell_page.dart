@@ -60,7 +60,7 @@ class _VelaShellPageState extends State<VelaShellPage>
   bool _searchDialogOpen = false;
   bool _queueDrawerOpen = false;
   bool _autoHideLockedBeforeQueue = false;
-  String? _autoNextDismissedCompletionKey;
+  String? _autoAdvancedCompletionKey;
   bool _speedBoosting = false;
   double _preBoostRate = 1.0;
   DateTime? _arrowRightDownAt;
@@ -108,15 +108,25 @@ class _VelaShellPageState extends State<VelaShellPage>
       }
     }
 
-    if (!mediaVisible) {
-      _autoNextDismissedCompletionKey = null;
-      if (_queueDrawerOpen) {
-        _queueDrawerOpen = false;
-        _autoHideLocked = _autoHideLockedBeforeQueue;
-      }
+    if (!mediaVisible && _queueDrawerOpen) {
+      _queueDrawerOpen = false;
+      _autoHideLocked = _autoHideLockedBeforeQueue;
     }
-    if (widget.controller.playbackState.status != PlaybackStatus.completed) {
-      _autoNextDismissedCompletionKey = null;
+
+    final playbackStatus = widget.controller.playbackState.status;
+    if (playbackStatus == PlaybackStatus.completed &&
+        widget.controller.autoNextEnabled &&
+        widget.controller.hasNextLocalEpisode) {
+      final completionKey = widget.controller.playbackState.currentUri ??
+          widget.controller.currentItem?.locator ??
+          '';
+      if (_autoAdvancedCompletionKey != completionKey) {
+        _autoAdvancedCompletionKey = completionKey;
+        unawaited(widget.controller.playNextLocalEpisode(silent: true));
+      }
+    } else if (playbackStatus != PlaybackStatus.completed ||
+        !widget.controller.autoNextEnabled) {
+      _autoAdvancedCompletionKey = null;
     }
 
     final promptVersion = widget.controller.danmakuSearchPromptVersion;
@@ -434,12 +444,8 @@ class _VelaShellPageState extends State<VelaShellPage>
         final endState = ctrl.playbackEndState;
         final completed = endState != null;
         final hasNextEpisode = endState?.canAutoAdvance ?? false;
-        final completionKey =
-            state.currentUri ?? ctrl.currentItem?.locator ?? '';
-        final showEndPage = completed;
-        final showAutoNext = completed &&
-            hasNextEpisode &&
-            _autoNextDismissedCompletionKey != completionKey;
+        final autoAdvance = ctrl.autoNextEnabled && hasNextEpisode;
+        final showEndPage = completed && !autoAdvance;
 
         return MouseRegion(
           onHover: (_) => _bumpOsdVisibility(),
@@ -555,30 +561,11 @@ class _VelaShellPageState extends State<VelaShellPage>
                   },
                 ),
               ),
-              if (showAutoNext)
-                Positioned(
-                  right: 24,
-                  bottom: _osdVisible ? 112 : 32,
-                  child: AutoNextEpisodeCard(
-                    key: ValueKey<String>('auto-next-$completionKey'),
-                    nextTitle: ctrl.nextLocalEpisodeTitle ?? '',
-                    autoNextEnabled: ctrl.autoNextEnabled,
-                    onToggleAutoNext: (value) =>
-                        unawaited(ctrl.setAutoNextEnabled(value)),
-                    onPlayNext: () {
-                      _bumpOsdVisibility();
-                      unawaited(ctrl.playNextLocalEpisode());
-                    },
-                    onCancel: () => setState(
-                      () => _autoNextDismissedCompletionKey = completionKey,
-                    ),
-                  ),
-                ),
               // Bilibili-style pause watermark: floats just above the right end of the
               // bar while the OSD is visible, then settles into the corner.
               if (ctrl.mediaVisible &&
                   !state.isPlaying &&
-                  !showAutoNext &&
+                  !autoAdvance &&
                   !showEndPage)
                 AnimatedPositioned(
                   duration: const Duration(milliseconds: 200),

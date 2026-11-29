@@ -372,7 +372,7 @@ void main() {
   });
 
   testWidgets(
-    'auto-next card only appears when a same-folder next episode exists',
+    'auto-next switches immediately without a card or end page',
     (WidgetTester tester) async {
       await tester.binding.setSurfaceSize(const Size(1280, 720));
       addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -401,6 +401,9 @@ void main() {
       );
       addTearDown(controller.dispose);
 
+      await tester.runAsync(() async {
+        await controller.initialize();
+      });
       await tester.pumpWidget(VelaDesktopApp(controller: controller));
       await tester.pump(const Duration(milliseconds: 100));
       await tester.runAsync(() async {
@@ -411,32 +414,26 @@ void main() {
       expect(controller.hasNextLocalEpisode, isTrue);
 
       backend.emitCompleted();
+      await tester.pump(const Duration(milliseconds: 220));
+      // Let the real local-file provider finish its async sibling scan/open.
+      await tester.runAsync(() async {
+        await Future<void>.delayed(const Duration(milliseconds: 250));
+      });
       await tester.pump(const Duration(milliseconds: 80));
 
-      expect(
-        find.byKey(const ValueKey<String>('auto-next-card')),
-        findsOneWidget,
-      );
-      expect(find.text('Show EP02'), findsOneWidget);
-      expect(
-        find.byKey(const ValueKey<String>('playback-end-overlay')),
-        findsOneWidget,
-      );
-
-      await tester.tap(find.byKey(const ValueKey<String>('auto-next-cancel')));
-      await tester.pump(const Duration(milliseconds: 80));
+      // Auto-next is immediate: no countdown card and no end page.
       expect(
         find.byKey(const ValueKey<String>('auto-next-card')),
         findsNothing,
       );
-      // Cancel only hides the card; the lightweight end page stays and the
-      // Plan B host keeps playing the last frame.
       expect(
         find.byKey(const ValueKey<String>('playback-end-overlay')),
-        findsOneWidget,
+        findsNothing,
       );
       expect(controller.mediaVisible, isTrue);
       expect(backend.stopCount, 0);
+      expect(controller.currentItem?.locator, endsWith('Show EP02.mkv'));
+      expect(backend.openedUris.last, endsWith('Show EP02.mkv'));
     },
   );
 

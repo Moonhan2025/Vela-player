@@ -76,7 +76,7 @@ void main() {
       // 3. Toggle diagnostics drawer and verify Plan B telemetry fields render.
       await tester.tap(find.byIcon(Icons.analytics_outlined));
       await tester.pump(const Duration(milliseconds: 100));
-      expect(find.text('Plan B 实时诊断抽屉'), findsOneWidget);
+      expect(find.text('设置与实时诊断'), findsOneWidget);
       expect(find.text('4067078'), findsOneWidget);
       expect(find.text('gpu-next / gpu-next'), findsOneWidget);
 

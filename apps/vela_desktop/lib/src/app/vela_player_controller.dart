@@ -645,7 +645,11 @@ class VelaPlayerController extends ChangeNotifier {
   /// 2) Calls `playerBackend.open(request)`.
   /// 3) Reasserts AnimeJaNai slot / RifeSyncPolicy.
   /// 4) Loads local + `danmu_api` sidecar danmaku asynchronously.
-  Future<void> openMediaItem(MediaItem item, {int? preferredSlot}) async {
+  Future<void> openMediaItem(
+    MediaItem item, {
+    int? preferredSlot,
+    bool showToast = true,
+  }) async {
     if (_disposed || _busy) return;
     _busy = true;
     _completionLatched = false;
@@ -691,11 +695,13 @@ class VelaPlayerController extends ChangeNotifier {
       }
 
       _currentIdentity = await identityResolver.resolveFromItem(item);
-      pushToast(
-        '正在播放',
-        subtitle: item.displayTitle,
-        kind: VelaToastKind.info,
-      );
+      if (showToast) {
+        pushToast(
+          '正在播放',
+          subtitle: item.displayTitle,
+          kind: VelaToastKind.info,
+        );
+      }
       await _persistCurrentWatchProgress(force: true);
 
       // Load danmaku in background without delaying first video frame.
@@ -736,7 +742,8 @@ class VelaPlayerController extends ChangeNotifier {
 
   Future<void> playPreviousLocalEpisode() => _playLocalPlaylistOffset(-1);
 
-  Future<void> playNextLocalEpisode() => _playLocalPlaylistOffset(1);
+  Future<void> playNextLocalEpisode({bool silent = false}) =>
+      _playLocalPlaylistOffset(1, silent: silent);
 
   /// Opens one entry of the same-folder queue snapshot by index. Reuses the
   /// existing `openMediaItem` path instead of introducing a second queue.
@@ -766,7 +773,7 @@ class VelaPlayerController extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> _playLocalPlaylistOffset(int delta) async {
+  Future<void> _playLocalPlaylistOffset(int delta, {bool silent = false}) async {
     if (_busy || _localPlaylist.isEmpty) return;
     final target = _localPlaylistIndex + delta;
     if (target < 0 || target >= _localPlaylist.length) return;
@@ -774,7 +781,7 @@ class VelaPlayerController extends ChangeNotifier {
     if (provider is! LocalFileMediaSourceProvider) return;
     await _persistCurrentWatchProgress(force: true);
     final item = await provider.createMediaItemFromPath(_localPlaylist[target]);
-    await openMediaItem(item);
+    await openMediaItem(item, showToast: !silent);
   }
 
   Future<void> _loadDanmakuForCurrent(MediaItem item) async {

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:file_selector/file_selector.dart';
@@ -47,7 +48,7 @@ class DiagnosticsDrawer extends StatelessWidget {
               const SizedBox(width: 8),
               const Expanded(
                 child: Text(
-                  'Plan B 实时诊断抽屉',
+                  '设置与实时诊断',
                   style: TextStyle(
                     color: Colors.white,
                     fontSize: 13.5,
@@ -65,6 +66,46 @@ class DiagnosticsDrawer extends StatelessWidget {
             ],
           ),
           const Divider(color: Colors.white12, height: 16),
+          Container(
+            padding: const EdgeInsets.fromLTRB(10, 8, 8, 8),
+            decoration: BoxDecoration(
+              color: const Color(0xFF0F1117),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: const Color(0x1FFFFFFF)),
+            ),
+            child: Row(
+              children: <Widget>[
+                const Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Text(
+                        '自动连播下一集',
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      SizedBox(height: 3),
+                      Text(
+                        '片尾无提示直接切换，默认开启',
+                        style: TextStyle(color: Colors.white38, fontSize: 10.5),
+                      ),
+                    ],
+                  ),
+                ),
+                Switch(
+                  value: controller.autoNextEnabled,
+                  activeThumbColor: const Color(0xFFFB7299),
+                  activeTrackColor: const Color(0x66FB7299),
+                  onChanged: (value) =>
+                      unawaited(controller.setAutoNextEnabled(value)),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 10),
           Expanded(
             flex: 3,
             child: SingleChildScrollView(
