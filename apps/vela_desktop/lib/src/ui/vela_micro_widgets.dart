@@ -298,7 +298,7 @@ class _VelaInteractivePillButtonState extends State<VelaInteractivePillButton> {
           child: AnimatedContainer(
             duration: const Duration(milliseconds: 140),
             curve: Curves.easeOutCubic,
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
             decoration: BoxDecoration(
               color: bgColor,
               borderRadius: BorderRadius.circular(10),
@@ -327,7 +327,7 @@ class _VelaInteractivePillButtonState extends State<VelaInteractivePillButton> {
                   widget.label,
                   style: TextStyle(
                     color: widget.active ? widget.accent : Colors.white,
-                    fontSize: 12,
+                    fontSize: 13,
                     fontWeight: FontWeight.w600,
                   ),
                 ),

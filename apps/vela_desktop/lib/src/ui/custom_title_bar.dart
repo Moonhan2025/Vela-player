@@ -71,7 +71,7 @@ class _CustomTitleBarState extends State<CustomTitleBar> {
     final release = _release;
     final compact = MediaQuery.sizeOf(context).width < 800;
     return Container(
-      height: 40,
+      height: 48,
       decoration: const BoxDecoration(
         gradient: LinearGradient(
           begin: Alignment.topCenter,
@@ -90,7 +90,7 @@ class _CustomTitleBarState extends State<CustomTitleBar> {
           _TitleBarAction(
             tooltip: '返回主页',
             icon: Icons.arrow_back_ios_new_rounded,
-            iconSize: 15,
+            iconSize: 17,
             enabled: controller.mediaVisible,
             onTap: () => unawaited(controller.closeCurrentMedia()),
           ),
@@ -109,7 +109,7 @@ class _CustomTitleBarState extends State<CustomTitleBar> {
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
                       color: Colors.white,
-                      fontSize: 13,
+                      fontSize: 15,
                       fontWeight: FontWeight.w500,
                     ),
                   ),
@@ -167,7 +167,7 @@ class _TitleBarAction extends StatefulWidget {
     required this.tooltip,
     required this.icon,
     required this.onTap,
-    this.iconSize = 15,
+    this.iconSize = 16,
     this.hoverColor = const Color(0x1AFFFFFF),
     this.active = false,
     this.enabled = true,
@@ -238,8 +238,8 @@ class _TitleBarActionState extends State<_TitleBarAction> {
           child: AnimatedContainer(
             duration: const Duration(milliseconds: 120),
             curve: Curves.easeOutCubic,
-            width: 44,
-            height: 40,
+            width: 46,
+            height: 48,
             color: _hovered
                 ? widget.hoverColor
                 : (widget.active

@@ -248,7 +248,7 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
                       stops: <double>[0.0, 0.45, 1.0],
                     ),
                   ),
-                  padding: const EdgeInsets.fromLTRB(16, 14, 16, 8),
+                  padding: const EdgeInsets.fromLTRB(20, 16, 20, 10),
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: <Widget>[
@@ -278,7 +278,7 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
                                   icon: state.isPlaying
                                       ? Icons.pause_rounded
                                       : Icons.play_arrow_rounded,
-                                  iconSize: 26,
+                                  iconSize: 30,
                                   onTap: () {
                                     widget.onUserInteraction();
                                     unawaited(ctrl.togglePlayPause());
@@ -289,7 +289,7 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
                                   '${_fmt(state.position)} / ${_fmt(state.duration)}',
                                   style: const TextStyle(
                                     color: Colors.white,
-                                    fontSize: 12.5,
+                                    fontSize: 14,
                                     fontWeight: FontWeight.w600,
                                     fontFeatures: <FontFeature>[
                                       FontFeature.tabularFigures(),
@@ -310,19 +310,19 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
                             icon: state.isPlaying
                                 ? Icons.pause_rounded
                                 : Icons.play_arrow_rounded,
-                            iconSize: 26,
+                            iconSize: 30,
                             onTap: () {
                               widget.onUserInteraction();
                               unawaited(ctrl.togglePlayPause());
                             },
                           ),
                           _skipEpisodeButton(previous: false),
-                          const SizedBox(width: 4),
+                          const SizedBox(width: 6),
                           Text(
                             '${_fmt(state.position)} / ${_fmt(state.duration)}',
                             style: const TextStyle(
                               color: Colors.white,
-                              fontSize: 12.5,
+                              fontSize: 14,
                               fontWeight: FontWeight.w600,
                               fontFeatures: <FontFeature>[
                                 FontFeature.tabularFigures(),
@@ -520,7 +520,7 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
     return VelaInteractiveIconButton(
       tooltip: title == null ? label : '$label（$title）',
       icon: previous ? Icons.skip_previous_rounded : Icons.skip_next_rounded,
-      iconSize: 20,
+      iconSize: 24,
       color: enabled ? Colors.white : Colors.white24,
       enabled: enabled,
       onTap: () {
@@ -2344,7 +2344,7 @@ class _OsdIconButton extends StatelessWidget {
     required this.tooltip,
     required this.icon,
     required this.onTap,
-    this.iconSize = 20,
+    this.iconSize = 24,
     this.active = false,
     this.rotateOnHoverDegrees = 0.0,
   });
