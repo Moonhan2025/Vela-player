@@ -413,7 +413,7 @@ VulkanProbeResult ProbeVulkan() {
 
   if (create_result != kVkSuccess || instance == nullptr) {
     probe.error = L"vkCreateInstance failed";
-    PlanBLog(L"vulkan-probe: vkCreateInstance=%s (%d) icds=%zu", 
+    PlanBLog(L"vulkan-probe: vkCreateInstance=%s (%d) icds=%zu",
              probe.vk_result_name.c_str(), create_result, probe.icds.size());
     ::FreeLibrary(loader);
     probe.elapsed_ms = static_cast<int>(::GetTickCount64() - started_at);
