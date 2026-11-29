@@ -399,7 +399,7 @@ if (-not (Test-Path -LiteralPath $licensesDir -PathType Container)) {
     $missing.Add('LICENSES/ (bundled runtime license texts)')
 } else {
     $licenseCount = (Get-ChildItem -LiteralPath $licensesDir -File).Count
-    foreach ($license in @('Node.LICENSE', 'NSIS.LICENSE', 'GPL-2.0.txt', 'LGPL-2.1.txt', 'libmpv-FFmpeg-NOTICE.txt')) {
+    foreach ($license in @('Node.LICENSE', 'NSIS.LICENSE', 'GPL-2.0.txt', 'LGPL-2.1.txt', 'AGPL-3.0.txt', 'libmpv-FFmpeg-NOTICE.txt')) {
         if (-not (Test-Path -LiteralPath (Join-Path $licensesDir $license) -PathType Leaf)) {
             $missing.Add("LICENSES/$license")
         }
