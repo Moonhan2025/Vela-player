@@ -98,3 +98,19 @@
 2. **防文件锁 (`LNK1168`)**：执行 `flutter build windows` 前须确认目标可执行进程已完全退出。
 3. **工作区隔离**：`experiments/poc_aji_flutter/` 为 M0/M0.5 历史验证孤岛（归档在 `poc/flutter-aji-spike`）；`main` 及 M1+ 正式产品代码禁止回流引用 `experiments/` 下任何文件。
 4. **提交门禁**：每次提交前必须在对应包/工程执行 `analyze` 与 `test`，确保 0 error / 0 warning 且所有单元测试全绿。
+
+---
+
+## 六、Windows Shell 执行铁律（Git Bash 优先，PowerShell 必用 `pwsh`）
+
+> 背景：命令里的 `powershell` 命中的永远是系统自带的 Windows PowerShell 5.1（`powershell.exe`）；安装 PowerShell 7 只新增 `pwsh`，不会替换它。在 Git Bash 中再套一层 `powershell -Command "..."` 会形成双层 shell：`$?` / `$LASTEXITCODE` 先被 Bash 展开、引号被吞、PS 5.1 的中文输出按 GBK 解码成乱码，最终表现为命令莫名失败并反复重试。
+
+1. **Git Bash 优先**：Agent 的 Bash 工具运行于 Git Bash；文件操作、Git、Flutter/Dart 与进程查看一律先用 Bash 原生命令，禁止无必要地外包给 PowerShell。
+2. **调用 `.bat`**：使用 `cmd //c "<script>.bat" <args>`（Git Bash 下 `/c` 必须写成 `//c` 防止路径转换），禁止 `powershell -Command "& '<script>.bat'"`。
+3. **必须使用 PowerShell 时**：
+   - 一律使用 `pwsh -NoProfile`（PowerShell 7），禁止裸 `powershell`（5.1）；
+   - 整个脚本用**单引号**包裹（`pwsh -NoProfile -Command '...'`），防止 Bash 预先展开 `$?`、`$LASTEXITCODE`、`$_` 等变量；
+   - 执行 `.ps1` 脚本用 `pwsh -NoProfile -File <script.ps1> <args>`，禁止把整段脚本内联进命令行；
+   - 不得依赖 PS 5.1 的 profile 修编码（`-NoProfile` 会绕过）。
+4. **中文与编码**：禁止把中文文本直接拼进 PowerShell 命令行；需要中文输出时先 `chcp 65001` 或写入 UTF-8 文件后再读取，禁止解析 PS 5.1 的中文标准输出。
+5. **禁止套娃与伪装**：禁止 `powershell` → `bash -c` → `pwsh` 多层嵌套；禁止通过 PATH 别名或垫片把 `powershell` 指向 `pwsh` 来绕过本规则。
