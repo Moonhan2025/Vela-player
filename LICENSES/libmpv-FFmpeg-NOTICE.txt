@@ -34,7 +34,15 @@ Licenses and upstream projects
 Corresponding source
 --------------------
 
-Upstream source and build instructions are available at the links above.
-The exact libmpv-2.dll is a custom AnimeJaNai build; the Vela maintainer can
-provide the corresponding source/build configuration on request. Please open
-an issue at https://github.com/Moonhan2025/Vela-player/issues.
+The bundled libmpv corresponds to the public the-database/mpv fork at:
+
+  https://github.com/the-database/mpv/tree/41868e1757bea768b07b0e020aa11b9654772c22
+  commit 41868e1757bea768b07b0e020aa11b9654772c22
+  version string v0.42.0-dev-g41868e175
+
+This commit contains vf_animejanai and the sub-* options used by Vela. The
+Windows build scripts and dependency pins are public at:
+
+  https://github.com/the-database/mpv-winbuild
+
+No local-only modifications are required to rebuild the bundled runtime.
