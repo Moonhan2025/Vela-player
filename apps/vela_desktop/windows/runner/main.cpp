@@ -80,5 +80,9 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   }
 
   ::CoUninitialize();
+  // The danmu_api sidecar is spawned as a child of this process; Windows does
+  // not reap children when the parent exits. Terminate it on normal shutdown so
+  // it cannot keep port 9321 or lock files during an uninstall/update.
+  TerminateChildProcesses();
   return EXIT_SUCCESS;
 }

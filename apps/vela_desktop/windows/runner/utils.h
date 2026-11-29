@@ -21,4 +21,8 @@ std::vector<std::string> GetCommandLineArguments();
 // where the embedded Vulkan surface misbehaves after startup.
 void PlanBLog(const wchar_t* format, ...);
 
+// Terminates direct child processes (the bundled danmu_api sidecar) on normal
+// shutdown so the node process does not keep port 9321 or lock the install dir.
+void TerminateChildProcesses();
+
 #endif  // RUNNER_UTILS_H_
