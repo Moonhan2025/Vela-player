@@ -17,3 +17,20 @@
 - 可在 NAS / 云服务器上以 Docker 部署 `danmu_api`；
 - 将 `portable_config/script-opts/uosc_danmaku.conf` 的 `api_server` 指向你的远端 HTTPS 地址；
 - 若不需要本地自动拉起，可创建 `portable_config/script-opts/vela_danmu.conf` 并设置 `enabled=no`。
+
+## 便携包硬化脚本（Vela 专用）
+
+[`apply_portable_hardening.ps1`](apply_portable_hardening.ps1) 对随包的上游源码做幂等修改，供打包时使用：
+
+```powershell
+pwsh -NoProfile -File sidecars/danmu-api/apply_portable_hardening.ps1 `
+  -SidecarRoot "C:\path\to\Vela\danmu_api"
+```
+
+- **默认只监听 `127.0.0.1`**；需要局域网/远程部署时设置 `DANMU_API_HOST`（如 `::`、`0.0.0.0`）。
+- **默认不启动 5321 转发代理**（无鉴权的任意 URL 转发）；只有配置 `PROXY_URL` 或 `DANMU_API_ENABLE_PROXY=1` 时才监听，且同样只绑回环。
+- 每个搜索源有 **6 秒硬超时**（`DANMU_API_SOURCE_TIMEOUT_MS` 可调）与连续失败 2 次后的 **10 分钟熔断**，避免单源拖死整次搜索。
+- `/api/v2/search/anime` 缺失 `keyword` 时返回 **400**，不再 500。
+- 可选裁剪 `esbuild`、`drizzle-orm`、`@electric-sql/pglite` 与部署文件（`-SkipPrune` 可保留）。
+
+> 该脚本只修改随包副本；`H:\mpv-AnimeJaNai` 等已验真运行时仍保持只读。
