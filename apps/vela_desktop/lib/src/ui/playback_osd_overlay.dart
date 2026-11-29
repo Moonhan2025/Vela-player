@@ -412,37 +412,48 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
                           ),
                           const SizedBox(width: 4),
                           if (!compact)
-                            _OsdIconButton(
-                              tooltip: '播放设置',
-                              icon: Icons.settings_rounded,
-                              rotateOnHoverDegrees: -45.0,
-                              active: widget.settingsDrawerOpen,
-                              onTap: () {
-                                widget.onUserInteraction();
-                                widget.onOpenSettings?.call();
-                              },
+                            KeyedSubtree(
+                              key: const ValueKey<String>('osd-settings'),
+                              child: _OsdIconButton(
+                                tooltip: '播放设置',
+                                icon: Icons.settings_rounded,
+                                rotateOnHoverDegrees: -45.0,
+                                active: widget.settingsDrawerOpen,
+                                onTap: () {
+                                  widget.onUserInteraction();
+                                  widget.onOpenSettings?.call();
+                                },
+                              ),
                             ),
                           if (!compact && widget.onOpenEpisodeQueue != null)
-                            _OsdIconButton(
-                              tooltip: '选集',
-                              icon: Icons.playlist_play_rounded,
-                              active: widget.queueDrawerOpen,
+                            KeyedSubtree(
+                              key: const ValueKey<String>(
+                                'osd-episode-queue',
+                              ),
+                              child: _OsdIconButton(
+                                tooltip: '选集',
+                                icon: Icons.playlist_play_rounded,
+                                active: widget.queueDrawerOpen,
+                                onTap: () {
+                                  widget.onUserInteraction();
+                                  widget.onOpenEpisodeQueue!();
+                                },
+                              ),
+                            ),
+                          KeyedSubtree(
+                            key: const ValueKey<String>('osd-fullscreen'),
+                            child: _OsdIconButton(
+                              tooltip: ctrl.windowState.isFullscreen
+                                  ? '退出全屏 (F11)'
+                                  : '全屏 (F11)',
+                              icon: ctrl.windowState.isFullscreen
+                                  ? Icons.fullscreen_exit_rounded
+                                  : Icons.fullscreen_rounded,
                               onTap: () {
                                 widget.onUserInteraction();
-                                widget.onOpenEpisodeQueue!();
+                                unawaited(ctrl.toggleFullscreen());
                               },
                             ),
-                          _OsdIconButton(
-                            tooltip: ctrl.windowState.isFullscreen
-                                ? '退出全屏 (F11)'
-                                : '全屏 (F11)',
-                            icon: ctrl.windowState.isFullscreen
-                                ? Icons.fullscreen_exit_rounded
-                                : Icons.fullscreen_rounded,
-                            onTap: () {
-                              widget.onUserInteraction();
-                              unawaited(ctrl.toggleFullscreen());
-                            },
                           ),
                         ],
                           );

@@ -18,8 +18,11 @@ import 'package:vela_desktop/src/danmaku/danmu_api_sidecar_client.dart';
 import 'package:vela_desktop/src/danmaku/vela_danmaku_pipeline.dart';
 import 'package:vela_desktop/src/media/local_file_media_source_provider.dart';
 import 'package:vela_desktop/src/ui/danmaku_search_dialog.dart';
+import 'package:vela_desktop/src/ui/diagnostics_drawer.dart';
+import 'package:vela_desktop/src/ui/empty_stage_home.dart';
 import 'package:vela_desktop/src/ui/episode_queue_drawer.dart';
-import 'package:vela_desktop/src/ui/playback_end_overlay.dart';
+import 'package:vela_desktop/src/ui/playback_osd_overlay.dart';
+import 'package:vela_desktop/src/ui/settings_drawer.dart';
 
 void main() {
   testWidgets(
@@ -266,10 +269,9 @@ void main() {
       );
       expect(backend.stopCount, 0);
       expect(controller.mediaVisible, isTrue);
-      expect(
-        find.byKey(const ValueKey<String>('auto-next-card')),
-        findsNothing,
-      );
+      // Auto-next is immediate now; no countdown card exists any more.
+      expect(find.textContaining('秒后自动播放'), findsNothing);
+      expect(find.textContaining('即将播放下一集'), findsNothing);
 
       await tester.tap(find.byKey(const ValueKey<String>('end-queue')));
       await tester.pump(const Duration(milliseconds: 260));
@@ -304,75 +306,8 @@ void main() {
     },
   );
 
-  testWidgets('auto-next card counts down, toggles and cancels', (
-    WidgetTester tester,
-  ) async {
-    var played = 0;
-    var cancelled = 0;
-    bool? toggled;
-
-    await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          body: Center(
-            child: AutoNextEpisodeCard(
-              nextTitle: 'Show EP02',
-              autoNextEnabled: true,
-              countdownSeconds: 3,
-              onToggleAutoNext: (value) => toggled = value,
-              onPlayNext: () => played++,
-              onCancel: () => cancelled++,
-            ),
-          ),
-        ),
-      ),
-    );
-    expect(find.text('Show EP02'), findsOneWidget);
-    expect(find.text('3 秒后自动播放'), findsOneWidget);
-
-    await tester.tap(find.byKey(const ValueKey<String>('auto-next-switch')));
-    await tester.pump();
-    expect(toggled, isFalse);
-
-    await tester.tap(find.byKey(const ValueKey<String>('auto-next-cancel')));
-    await tester.pump();
-    expect(cancelled, 1);
-
-    await tester.pump(const Duration(seconds: 1));
-    expect(find.text('2 秒后自动播放'), findsOneWidget);
-    await tester.pump(const Duration(seconds: 2));
-    expect(played, 1);
-  });
-
-  testWidgets('auto-next card stays idle when the switch is off', (
-    WidgetTester tester,
-  ) async {
-    var played = 0;
-    await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          body: Center(
-            child: AutoNextEpisodeCard(
-              nextTitle: 'Show EP02',
-              autoNextEnabled: false,
-              countdownSeconds: 2,
-              onToggleAutoNext: (_) {},
-              onPlayNext: () => played++,
-              onCancel: () {},
-            ),
-          ),
-        ),
-      ),
-    );
-
-    expect(find.text('自动下一集已关闭，等待手动操作'), findsOneWidget);
-    await tester.pump(const Duration(seconds: 5));
-    expect(played, 0);
-    expect(find.text('自动下一集已关闭，等待手动操作'), findsOneWidget);
-  });
-
   testWidgets(
-    'auto-next switches immediately without a card or end page',
+    'auto-next hands off immediately without an intermediate surface',
     (WidgetTester tester) async {
       await tester.binding.setSurfaceSize(const Size(1280, 720));
       addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -414,6 +349,18 @@ void main() {
       expect(controller.hasNextLocalEpisode, isTrue);
 
       backend.emitCompleted();
+      // First frame after completion: the handoff must never flash an end
+      // page, a countdown card or a blocking dialog.
+      await tester.pump();
+      expect(
+        find.byKey(const ValueKey<String>('playback-end-overlay')),
+        findsNothing,
+      );
+      expect(find.textContaining('秒后自动播放'), findsNothing);
+      expect(find.textContaining('即将播放下一集'), findsNothing);
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(controller.mediaVisible, isTrue);
+
       await tester.pump(const Duration(milliseconds: 220));
       // Let the real local-file provider finish its async sibling scan/open.
       await tester.runAsync(() async {
@@ -421,11 +368,8 @@ void main() {
       });
       await tester.pump(const Duration(milliseconds: 80));
 
-      // Auto-next is immediate: no countdown card and no end page.
-      expect(
-        find.byKey(const ValueKey<String>('auto-next-card')),
-        findsNothing,
-      );
+      // Auto-next is immediate and seamless: the next episode is already open
+      // and no intermediate surface was ever mounted.
       expect(
         find.byKey(const ValueKey<String>('playback-end-overlay')),
         findsNothing,
@@ -434,6 +378,333 @@ void main() {
       expect(backend.stopCount, 0);
       expect(controller.currentItem?.locator, endsWith('Show EP02.mkv'));
       expect(backend.openedUris.last, endsWith('Show EP02.mkv'));
+    },
+  );
+
+  testWidgets(
+    'auto-next off keeps the end page instead of advancing',
+    (WidgetTester tester) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 720));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final createdDir = await tester.runAsync<Directory>(() async {
+        final created = await Directory.systemTemp.createTemp(
+          'vela_auto_next_off_',
+        );
+        await File(p.join(created.path, 'Show EP01.mkv'))
+            .writeAsBytes(const <int>[0]);
+        await File(p.join(created.path, 'Show EP02.mkv'))
+            .writeAsBytes(const <int>[0]);
+        return created;
+      });
+      final dir = createdDir!;
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final ep1 = p.join(dir.path, 'Show EP01.mkv').replaceAll('\\', '/');
+
+      final history = LocalWatchHistoryStore(persistToDisk: false);
+      final provider = LocalFileMediaSourceProvider(historyStore: history);
+      final backend = _FakePlayerBackend();
+      final controller = _buildController(
+        backend: backend,
+        mediaProvider: provider,
+        historyStore: history,
+      );
+      addTearDown(controller.dispose);
+
+      await tester.runAsync(() async {
+        await controller.initialize();
+        // In-memory settings store: the preference never touches disk here.
+        await controller.setAutoNextEnabled(false);
+        final item = await provider.createMediaItemFromPath(ep1);
+        await controller.openMediaItem(item);
+      });
+      await tester.pumpWidget(VelaDesktopApp(controller: controller));
+      await tester.pump(const Duration(milliseconds: 120));
+      expect(controller.hasNextLocalEpisode, isTrue);
+      expect(controller.autoNextEnabled, isFalse);
+
+      backend.emitCompleted();
+      await tester.pump(const Duration(milliseconds: 300));
+
+      // With the switch off the shell must fall back to the end page and never
+      // open the next episode behind the user's back.
+      expect(
+        find.byKey(const ValueKey<String>('playback-end-overlay')),
+        findsOneWidget,
+      );
+      expect(find.text('本集播放结束'), findsOneWidget);
+      expect(controller.currentItem?.locator, endsWith('Show EP01.mkv'));
+      expect(backend.openedUris, hasLength(1));
+      expect(backend.stopCount, 0);
+      expect(find.textContaining('秒后自动播放'), findsNothing);
+      expect(find.byType(AlertDialog), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'player settings and diagnostics stay in separate drawers',
+    (WidgetTester tester) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 720));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final backend = _FakePlayerBackend();
+      final controller = _buildController(
+        backend: backend,
+        mediaProvider: _FakeMediaSourceProvider(),
+        historyStore: LocalWatchHistoryStore(persistToDisk: false),
+      );
+      addTearDown(controller.dispose);
+
+      await tester.pumpWidget(VelaDesktopApp(controller: controller));
+      await tester.pump(const Duration(milliseconds: 100));
+      await controller.openMediaItem(
+        const MediaItem(
+          id: 'settings-ep',
+          providerId: 'fake',
+          kind: MediaSourceKind.localFile,
+          displayTitle: 'Settings Episode.mkv',
+          locator: 'C:/videos/Settings Episode.mkv',
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+
+      // The player settings entry lives in the bottom OSD action cluster.
+      expect(
+        find.byKey(const ValueKey<String>('osd-settings')),
+        findsOneWidget,
+      );
+      await tester.tap(find.byKey(const ValueKey<String>('osd-settings')));
+      await tester.pump(const Duration(milliseconds: 120));
+
+      expect(find.byType(SettingsDrawer), findsOneWidget);
+      expect(find.text('播放设置'), findsOneWidget);
+      expect(find.text('自动连播下一集'), findsOneWidget);
+      expect(find.textContaining('片尾无提示直接切换'), findsOneWidget);
+      // No diagnostics telemetry may leak into the settings panel.
+      expect(find.byType(DiagnosticsDrawer), findsNothing);
+      expect(find.text('实时诊断'), findsNothing);
+      expect(find.text('Plan B wid'), findsNothing);
+
+      // The auto-next switch is the only switch and it writes the preference.
+      final autoNextSwitch = find.descendant(
+        of: find.byType(SettingsDrawer),
+        matching: find.byType(Switch),
+      );
+      expect(autoNextSwitch, findsOneWidget);
+      expect(tester.widget<Switch>(autoNextSwitch).value, isTrue);
+      await tester.tap(autoNextSwitch);
+      await tester.pump(const Duration(milliseconds: 80));
+      expect(controller.autoNextEnabled, isFalse);
+      expect(tester.widget<Switch>(autoNextSwitch).value, isFalse);
+
+      // Diagnostics stays a top-bar entry and opening it closes settings.
+      await tester.tap(find.byIcon(Icons.analytics_outlined));
+      await tester.pump(const Duration(milliseconds: 120));
+      expect(find.byType(DiagnosticsDrawer), findsOneWidget);
+      expect(find.text('实时诊断'), findsOneWidget);
+      expect(find.byType(SettingsDrawer), findsNothing);
+      expect(find.text('自动连播下一集'), findsNothing);
+      expect(
+        find.descendant(
+          of: find.byType(DiagnosticsDrawer),
+          matching: find.byType(Switch),
+        ),
+        findsNothing,
+      );
+
+      // Re-opening settings closes diagnostics again (mutual exclusion).
+      await tester.tap(find.byKey(const ValueKey<String>('osd-settings')));
+      await tester.pump(const Duration(milliseconds: 120));
+      expect(find.byType(SettingsDrawer), findsOneWidget);
+      expect(find.byType(DiagnosticsDrawer), findsNothing);
+      expect(find.text('实时诊断'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'episode queue button sits in the bottom action cluster and opens the drawer',
+    (WidgetTester tester) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 720));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final createdDir = await tester.runAsync<Directory>(() async {
+        final created = await Directory.systemTemp.createTemp(
+          'vela_queue_button_',
+        );
+        for (final name in <String>[
+          'Show EP01.mkv',
+          'Show EP02.mkv',
+          'Show EP03.mkv',
+        ]) {
+          await File(p.join(created.path, name))
+              .writeAsBytes(const <int>[0, 1, 2]);
+        }
+        return created;
+      });
+      final dir = createdDir!;
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final ep2 = p.join(dir.path, 'Show EP02.mkv').replaceAll('\\', '/');
+
+      final history = LocalWatchHistoryStore(persistToDisk: false);
+      final provider = LocalFileMediaSourceProvider(historyStore: history);
+      final backend = _FakePlayerBackend();
+      final controller = _buildController(
+        backend: backend,
+        mediaProvider: provider,
+        historyStore: history,
+      );
+      addTearDown(controller.dispose);
+
+      await tester.runAsync(() async {
+        await controller.initialize();
+        final item = await provider.createMediaItemFromPath(ep2);
+        await controller.openMediaItem(item);
+      });
+      await tester.pumpWidget(VelaDesktopApp(controller: controller));
+      await tester.pump(const Duration(milliseconds: 120));
+
+      final queueButton = find.byKey(
+        const ValueKey<String>('osd-episode-queue'),
+      );
+      expect(queueButton, findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byType(PlaybackOsdOverlay),
+          matching: queueButton,
+        ),
+        findsOneWidget,
+        reason: 'the queue entry belongs to the bottom OSD, not the title bar',
+      );
+      // Bottom action cluster: below the seekbar band, near the window bottom.
+      expect(tester.getCenter(queueButton).dy, greaterThan(720 * 0.65));
+
+      await tester.tap(queueButton);
+      await tester.pump(const Duration(milliseconds: 260));
+      expect(
+        find.byKey(const ValueKey<String>('episode-queue-drawer')),
+        findsOneWidget,
+      );
+      expect(find.textContaining('共 3 个视频'), findsOneWidget);
+      expect(backend.stopCount, 0);
+
+      await tester.tapAt(const Offset(20, 300));
+      await tester.pump(const Duration(milliseconds: 260));
+      expect(
+        find.byKey(const ValueKey<String>('episode-queue-drawer')),
+        findsNothing,
+      );
+
+      // Bilibili compact bars drop the queue entry instead of overflowing.
+      await tester.binding.setSurfaceSize(const Size(640, 720));
+      await tester.pump(const Duration(milliseconds: 120));
+      expect(queueButton, findsNothing);
+    },
+  );
+
+  testWidgets(
+    'fullscreen enter/exit keeps the transparent Plan B cutout',
+    (WidgetTester tester) async {
+      // DWM ghosting after leaving fullscreen is a Win32/DWM residue that a
+      // widget test cannot observe; only the Flutter-side guard is covered
+      // here (the stage cutout must stay alpha=1 and no overlay may cover
+      // the native Vulkan host). Real-device recheck is still required.
+      await tester.binding.setSurfaceSize(const Size(1280, 720));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final backend = _FakePlayerBackend();
+      final controller = _buildController(
+        backend: backend,
+        mediaProvider: _FakeMediaSourceProvider(),
+        historyStore: LocalWatchHistoryStore(persistToDisk: false),
+      );
+      addTearDown(controller.dispose);
+
+      await tester.pumpWidget(VelaDesktopApp(controller: controller));
+      await tester.pump(const Duration(milliseconds: 100));
+      await controller.openMediaItem(
+        const MediaItem(
+          id: 'fullscreen-ep',
+          providerId: 'fake',
+          kind: MediaSourceKind.localFile,
+          displayTitle: 'Fullscreen Episode.mkv',
+          locator: 'C:/videos/Fullscreen Episode.mkv',
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+
+      ColoredBox cutout() => tester.widget<ColoredBox>(
+        find.byKey(const ValueKey<String>('plan-b-stage-cutout')),
+      );
+      expect(cutout().color, const Color(0x01000000));
+
+      await tester.tap(find.byKey(const ValueKey<String>('osd-fullscreen')));
+      await tester.pump(const Duration(milliseconds: 120));
+      expect(controller.windowState.isFullscreen, isTrue);
+      expect(find.byIcon(Icons.fullscreen_exit_rounded), findsOneWidget);
+      expect(find.byIcon(Icons.close), findsNothing);
+      expect(cutout().color, const Color(0x01000000));
+      expect(find.byType(EmptyStageHome), findsNothing);
+      expect(backend.openedUris, hasLength(1));
+      expect(backend.stopCount, 0);
+
+      await tester.tap(find.byKey(const ValueKey<String>('osd-fullscreen')));
+      await tester.pump(const Duration(milliseconds: 120));
+      expect(controller.windowState.isFullscreen, isFalse);
+      expect(find.byIcon(Icons.close), findsOneWidget);
+      expect(cutout().color, const Color(0x01000000));
+      expect(backend.openedUris, hasLength(1));
+      expect(backend.stopCount, 0);
+      expect(controller.mediaVisible, isTrue);
+    },
+  );
+
+  testWidgets(
+    'empty home stays an opaque mask across fullscreen toggles',
+    (WidgetTester tester) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 720));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final backend = _FakePlayerBackend();
+      final controller = _buildController(
+        backend: backend,
+        mediaProvider: _FakeMediaSourceProvider(),
+        historyStore: LocalWatchHistoryStore(persistToDisk: false),
+      );
+      addTearDown(controller.dispose);
+
+      await tester.pumpWidget(VelaDesktopApp(controller: controller));
+      await tester.pump(const Duration(milliseconds: 120));
+      expect(find.byType(EmptyStageHome), findsOneWidget);
+
+      ColoredBox mask() => tester.widget<ColoredBox>(
+        find.byKey(const ValueKey<String>('empty-stage-mask')),
+      );
+      expect(mask().color, const Color(0xFF0D0D0D));
+
+      await controller.toggleFullscreen();
+      await tester.pump(const Duration(milliseconds: 120));
+      expect(controller.windowState.isFullscreen, isTrue);
+      expect(find.byType(EmptyStageHome), findsOneWidget);
+      expect(mask().color, const Color(0xFF0D0D0D));
+      // The empty state must never expose the hidden Plan B host/desktop.
+      expect(
+        backend.surfaceHost.currentWindowState.isStageVisible,
+        isFalse,
+      );
+      expect(
+        find.byKey(const ValueKey<String>('plan-b-stage-cutout')),
+        findsNothing,
+      );
+
+      await controller.toggleFullscreen();
+      await tester.pump(const Duration(milliseconds: 120));
+      expect(controller.windowState.isFullscreen, isFalse);
+      expect(mask().color, const Color(0xFF0D0D0D));
+      expect(find.byType(EmptyStageHome), findsOneWidget);
+      expect(
+        backend.surfaceHost.currentWindowState.isStageVisible,
+        isFalse,
+      );
     },
   );
 
@@ -624,7 +895,11 @@ class _FakeSurfaceHost implements NativeVideoSurfaceHost {
   }
 
   @override
-  Future<bool> toggleFullscreen() async => false;
+  Future<bool> toggleFullscreen() async {
+    _state = _state.copyWith(isFullscreen: !_state.isFullscreen);
+    if (!_controller.isClosed) _controller.add(_state);
+    return _state.isFullscreen;
+  }
 
   @override
   Future<bool> togglePictureInPicture() async => false;
