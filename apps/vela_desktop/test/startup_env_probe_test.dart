@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:vela_desktop/src/config/vela_runtime_config.dart';
+import 'package:vela_desktop/src/playback/gpu_compat.dart';
 import 'package:vela_desktop/src/startup/startup_env_probe.dart';
 
 void main() {
@@ -113,6 +114,48 @@ void main() {
     });
   });
 
+  group('detectVirtualDisplayAdapters', () {
+    test('flags Oray, Sunlogin, 向日葵, Bigmax and IDD adapters', () {
+      final adapters = <GpuAdapterInfo>[
+        _adapter('Oray Virtual Display'),
+        _adapter('NVIDIA GeForce RTX 4070 SUPER'),
+        _adapter('Sunlogin Virtual Display'),
+        _adapter('向日葵虚拟显示器'),
+        _adapter('Bigmax Virtual Monitor'),
+        _adapter('IDDDriver Device'),
+      ];
+
+      final detected = detectVirtualDisplayAdapters(adapters);
+
+      expect(detected.map((adapter) => adapter.description), <String>[
+        'Oray Virtual Display',
+        'Sunlogin Virtual Display',
+        '向日葵虚拟显示器',
+        'Bigmax Virtual Monitor',
+        'IDDDriver Device',
+      ]);
+    });
+
+    test('matches a virtual driver embedded in deviceIdString', () {
+      final adapters = <GpuAdapterInfo>[
+        _adapter('通用显示适配器', deviceIdString: r'ROOT\DISPLAY\IDDDRIVER\0000'),
+      ];
+
+      expect(detectVirtualDisplayAdapters(adapters), hasLength(1));
+    });
+
+    test('keeps ordinary hardware GPUs out of the list', () {
+      final adapters = <GpuAdapterInfo>[
+        _adapter('NVIDIA GeForce RTX 4070 SUPER'),
+        _adapter('Intel(R) UHD Graphics 630'),
+        _adapter('AMD Radeon RX 7800 XT'),
+      ];
+
+      expect(detectVirtualDisplayAdapters(adapters), isEmpty);
+      expect(detectVirtualDisplayAdapters(const <GpuAdapterInfo>[]), isEmpty);
+    });
+  });
+
   group('startupCopyFor', () {
     test('every failure state has an actionable Chinese message', () {
       for (final status in StartupStatus.values) {
@@ -175,6 +218,76 @@ void main() {
       );
       expect(snapshot.status, StartupStatus.probeFailed);
       expect(snapshot.detail, contains('未返回 Vulkan 结果'));
+    });
+  });
+
+  group('StartupEnvironmentSnapshot virtual display hints', () {
+    test('appends a non-blocking hint behind Vulkan failures', () {
+      for (final status in <StartupStatus>[
+        StartupStatus.vulkanDriverMissing,
+        StartupStatus.vulkanInstanceFailed,
+        StartupStatus.vulkanNoDevice,
+      ]) {
+        final hints = _snapshot(
+          status: status,
+          adapters: <GpuAdapterInfo>[
+            _adapter('NVIDIA GeForce RTX 4070 SUPER'),
+            _adapter('Oray Virtual Display'),
+          ],
+        ).hints;
+
+        expect(
+          hints.length,
+          startupCopyFor(status).hints.length + 1,
+          reason: '$status',
+        );
+        expect(hints.last, contains('检测到疑似虚拟显示适配器'));
+        expect(hints.last, contains('Oray Virtual Display'));
+        expect(hints.last, contains('VK_ERROR_OUT_OF_DEVICE_MEMORY'));
+        expect(hints.last, contains('禁用该显示设备后重启'));
+      }
+    });
+
+    test('keeps the probe result line when appending the hint', () {
+      final hints = _snapshot(
+        status: StartupStatus.vulkanInstanceFailed,
+        adapters: <GpuAdapterInfo>[_adapter('Sunlogin Virtual Display')],
+        vulkan: const VulkanProbeResult(
+          vkResult: -2,
+          vkResultName: 'VK_ERROR_OUT_OF_DEVICE_MEMORY',
+        ),
+      ).hints;
+
+      expect(hints.first, contains('VK_ERROR_OUT_OF_DEVICE_MEMORY (-2)'));
+      expect(hints.last, contains('Sunlogin Virtual Display'));
+    });
+
+    test('does not append the hint for ready or non-Vulkan statuses', () {
+      for (final status in <StartupStatus>[
+        StartupStatus.ready,
+        StartupStatus.libmpvMissing,
+        StartupStatus.vulkanLoaderMissing,
+      ]) {
+        final hints = _snapshot(
+          status: status,
+          adapters: <GpuAdapterInfo>[_adapter('Oray Virtual Display')],
+        ).hints;
+
+        expect(hints, startupCopyFor(status).hints, reason: '$status');
+      }
+    });
+
+    test('does not append the hint when no virtual adapter is present', () {
+      final hints = _snapshot(
+        status: StartupStatus.vulkanNoDevice,
+        adapters: <GpuAdapterInfo>[
+          _adapter('NVIDIA GeForce RTX 4070 SUPER'),
+          _adapter('Intel(R) UHD Graphics 630'),
+        ],
+      ).hints;
+
+      expect(hints, startupCopyFor(StartupStatus.vulkanNoDevice).hints);
+      expect(hints.join(' '), isNot(contains('虚拟显示')));
     });
   });
 
@@ -355,6 +468,39 @@ void main() {
     });
   });
 
+  group('StartupDiagnosticsSummary.compose virtual display line', () {
+    test('adds the virtual display line right after the GPU line', () {
+      final text = StartupDiagnosticsSummary.compose(
+        snapshot: _snapshot(
+          status: StartupStatus.vulkanNoDevice,
+          adapters: <GpuAdapterInfo>[
+            _adapter('Oray Virtual Display'),
+            _adapter('NVIDIA GeForce RTX 4070 SUPER'),
+          ],
+        ),
+        appVersion: '9.9.9-test',
+        generatedAt: DateTime.utc(2026, 11, 29, 8, 30),
+      );
+
+      expect(text, contains('虚拟显示驱动: 疑似 Oray Virtual Display（可能占用 Vulkan 显存）'));
+      expect(text.indexOf('GPU:'), lessThan(text.indexOf('虚拟显示驱动: 疑似')));
+      expect(
+        text.indexOf('虚拟显示驱动: 疑似'),
+        lessThan(text.indexOf('libmpv-2.dll:')),
+      );
+    });
+
+    test('omits the virtual display line for hardware-only adapters', () {
+      final text = StartupDiagnosticsSummary.compose(
+        snapshot: StartupEnvironmentSnapshot.fromNative(_healthyPayload()),
+        appVersion: '9.9.9-test',
+        generatedAt: DateTime.utc(2026, 11, 29, 8, 30),
+      );
+
+      expect(text, isNot(contains('虚拟显示驱动')));
+    });
+  });
+
   group('StartupDiagnosticsSummary.readLogTail', () {
     test('reads only the requested tail and handles missing files', () {
       final dir = Directory.systemTemp.createTempSync('vela_m3_tail_');
@@ -432,6 +578,30 @@ void main() {
       expect(config.resolveLibmpvPath(), contains(libmpv.path.split(p.separator).last));
     });
   });
+}
+
+StartupEnvironmentSnapshot _snapshot({
+  required StartupStatus status,
+  List<GpuAdapterInfo> adapters = const <GpuAdapterInfo>[],
+  VulkanProbeResult vulkan = const VulkanProbeResult(),
+}) {
+  return StartupEnvironmentSnapshot(
+    status: status,
+    vulkan: vulkan,
+    gpuAdapters: adapters,
+  );
+}
+
+GpuAdapterInfo _adapter(String description, {String deviceIdString = ''}) {
+  return GpuAdapterInfo(
+    description: description,
+    vendorId: 0x1414,
+    deviceId: 0x008C,
+    deviceIdString: deviceIdString,
+    driverVersion: '10.0.26100.1',
+    driverDate: '2026-01-01',
+    active: false,
+  );
 }
 
 Map<String, Object?> _healthyPayload() {
