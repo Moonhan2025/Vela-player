@@ -24,7 +24,7 @@
 
 ```powershell
 pwsh -NoProfile -File sidecars/danmu-api/apply_portable_hardening.ps1 `
-  -SidecarRoot "C:\path\to\Vela\danmu_api"
+  -SidecarRoot "<RUNTIME_DIR>\danmu_api"
 ```
 
 - **默认只监听 `127.0.0.1`**；需要局域网/远程部署时设置 `DANMU_API_HOST`（如 `::`、`0.0.0.0`）。
@@ -33,4 +33,4 @@ pwsh -NoProfile -File sidecars/danmu-api/apply_portable_hardening.ps1 `
 - `/api/v2/search/anime` 缺失 `keyword` 时返回 **400**，不再 500。
 - 可选裁剪 `esbuild`、`drizzle-orm`、`@electric-sql/pglite` 与部署文件（`-SkipPrune` 可保留）。
 
-> 该脚本只修改随包副本；`H:\mpv-AnimeJaNai` 等已验真运行时仍保持只读。
+> 该脚本只修改随包副本；`<RUNTIME_DIR>` 下的已验真运行时（如本机 AnimeJaNai 目录）仍保持只读。
