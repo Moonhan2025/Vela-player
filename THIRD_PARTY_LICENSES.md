@@ -2,7 +2,7 @@
 
 Vela's original scripts, configuration templates, and synchronization tooling are licensed under the **MIT License** (see [LICENSE](LICENSE)).
 
-This repository includes modified/unmodified source files from several third-party open-source projects, and integrates with external runtime components that are **not bundled** in this repository.
+This repository includes modified/unmodified source files from several third-party open-source projects, and integrates with external runtime components. The repository itself stays binary-free; the **Windows portable installer/zip** redistributes the runtime binaries listed in section 3 with their notices.
 
 ## 1. Included Open-Source Components
 
@@ -16,6 +16,22 @@ This repository includes modified/unmodified source files from several third-par
 
 | Component | Upstream / Origin | License | Integration Boundary |
 | :--- | :--- | :--- | :--- |
-| **mpv-AnimeJaNai / mpv.net (AJN)** | AnimeJaNai & `422415/mpv.net` | **GPL-2.0** (plus proprietary NVIDIA CUDA / TensorRT runtime packs in upstream releases) | Target runtime host; binaries, models, and managed scripts stay outside this repo |
-| **danmu_api** | `https://github.com/huangxd-/danmu_api` | **AGPL-3.0** | Optional external HTTP sidecar; only portable launcher templates live in `sidecars/danmu-api/` |
+| **mpv-AnimeJaNai / mpv.net (AJN)** | AnimeJaNai & `422415/mpv.net` | **GPL-2.0** (plus proprietary NVIDIA CUDA / TensorRT runtime packs in upstream releases) | Target runtime host; binaries, models, and managed scripts stay outside this repo. The portable installer bundles libmpv only; see section 3. |
+| **danmu_api** | `https://github.com/huangxd-/danmu_api` | **AGPL-3.0** | Optional external HTTP sidecar; portable launcher templates live in `sidecars/danmu-api/`; the portable package includes its source and LICENSE. |
 | **mpv-handler** | `https://github.com/akiirui/mpv-handler` | **MIT** | Optional browser URL protocol helper; only config templates live in `sidecars/mpv-handler/` |
+
+## 3. Bundled Runtime Binaries (Portable Installer)
+
+The GitHub Release installer and portable zip redistribute the following binaries. The repository itself does not commit them.
+
+| Component | Version | License | Notice / Source |
+| :--- | :--- | :--- | :--- |
+| **libmpv-2.dll** (mpv / AnimeJaNai build) | `v0.42.0-dev-g41868e175` | **GPL-2.0** | [LICENSES/libmpv-FFmpeg-NOTICE.txt](LICENSES/libmpv-FFmpeg-NOTICE.txt), [GPL-2.0.txt](LICENSES/GPL-2.0.txt); `https://github.com/mpv-player/mpv`, `https://github.com/the-database/mpv-AnimeJaNai` |
+| **FFmpeg** (inside libmpv) | `N-128915-g3d16b774d` | **GPL-2.0** for this AnimeJaNai build (upstream may be LGPL-2.1+/GPL-2.0+ by flags) | [LICENSES/libmpv-FFmpeg-NOTICE.txt](LICENSES/libmpv-FFmpeg-NOTICE.txt); `https://ffmpeg.org/legal.html` |
+| **libplacebo** (inside libmpv) | `v7.392.0` | **LGPL-2.1-or-later** | [LICENSES/libmpv-FFmpeg-NOTICE.txt](LICENSES/libmpv-FFmpeg-NOTICE.txt), [LGPL-2.1.txt](LICENSES/LGPL-2.1.txt); `https://github.com/haasn/libplacebo` |
+| **node.exe** | `22.23.5` | **MIT** | [LICENSES/Node.LICENSE](LICENSES/Node.LICENSE); `https://nodejs.org/` |
+| **NSIS installer stub** | `3.10` | **zlib/libpng** (plus bundled compression notices) | [LICENSES/NSIS.LICENSE](LICENSES/NSIS.LICENSE); `https://nsis.sourceforge.io/` |
+| **Flutter / Dart packages** | build-dependent | **BSD-3-Clause / per package** | `data/flutter_assets/NOTICES.Z` in the installed app |
+| **danmu_api** | package snapshot | **AGPL-3.0** | `danmu_api/LICENSE` (source included in the package) |
+
+The exact libmpv-2.dll is a custom AnimeJaNai build. Upstream source is available at the links above; for the corresponding source/build configuration of this exact binary, contact the Vela maintainer via the repository Issues. AnimeJaNai models, TensorRT, CUDA and NVIDIA runtime packs are **not** bundled.

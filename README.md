@@ -90,15 +90,16 @@ flutter analyze && flutter test
 
 - [Roadmap](https://github.com/Moonhan2025/Vela-player/blob/feat/stage1-m2-shell/docs/ROADMAP.md) · [Stage 1 M1 契约](https://github.com/Moonhan2025/Vela-player/blob/feat/stage1-m2-shell/docs/architecture/stage1-m1-contracts.md)
 - [Third-Party Licenses](https://github.com/Moonhan2025/Vela-player/blob/feat/stage1-m2-shell/THIRD_PARTY_LICENSES.md) · [Upstream](https://github.com/Moonhan2025/Vela-player/blob/feat/stage1-m2-shell/UPSTREAM.md)
-- 本仓库代码采用 **MIT**；`danmu_api` 为独立的 **AGPL-3.0** 侧车进程；mpv / AnimeJaNai 运行时为外部组件。项目不内置盗版或灰区站点抓取规则。
+- [Bundled Licenses](https://github.com/Moonhan2025/Vela-player/tree/feat/stage1-m2-shell/LICENSES) · [libmpv / FFmpeg notice](https://github.com/Moonhan2025/Vela-player/blob/feat/stage1-m2-shell/LICENSES/libmpv-FFmpeg-NOTICE.txt)
+- 本仓库代码采用 **MIT**；`danmu_api` 为独立的 **AGPL-3.0** 侧车进程；随包 `libmpv-2.dll` / `node.exe` 的许可与源码说明见 `LICENSES/`。项目不内置盗版或灰区站点抓取规则。
 
 ## 致谢
 
-- **mpv / libmpv / libplacebo / FFmpeg**：播放与渲染内核；AnimeJaNai 运行时在此基础上提供超分与补帧。
-- **AnimeJaNai / RIFE / NVIDIA TensorRT & CUDA**：超分与补帧能力（外部运行时，不随仓库分发）。
-- **media_kit**：Flutter 的 libmpv 绑定；**Flutter / Dart**：跨平台 UI 与应用框架。
-- **uosc / uosc_danmaku / thumbfast**：Stage 0 的 B 站风 UI 与经典弹幕渲染；**mpv.net / mpv-AnimeJaNai**：交互与运行时参考。
-- **danmu_api（AGPL-3.0）及弹弹play、Bangumi、animeko、renren 等上游源/API**：弹幕与元数据聚合；它们在独立侧车中运行。
+- **[mpv](https://github.com/mpv-player/mpv) / libmpv / [libplacebo](https://github.com/haasn/libplacebo) / [FFmpeg](https://ffmpeg.org/)**：播放与渲染内核；AnimeJaNai 运行时在此基础上提供超分与补帧。
+- **[AnimeJaNai](https://github.com/the-database/mpv-AnimeJaNai) / [RIFE](https://github.com/hzwer/ECCV2022-RIFE) / NVIDIA [TensorRT](https://developer.nvidia.com/tensorrt) & [CUDA](https://developer.nvidia.com/cuda-toolkit)**：超分与补帧能力（外部运行时，不随仓库分发）。
+- **[media_kit](https://github.com/media-kit/media-kit)**：Flutter 的 libmpv 绑定；**[Flutter](https://flutter.dev/) / [Dart](https://dart.dev/)**：跨平台 UI 与应用框架。
+- **[uosc](https://github.com/tomasklaen/uosc) / [uosc_danmaku](https://github.com/Tony15246/uosc_danmaku) / [thumbfast](https://github.com/po5/thumbfast)**：Stage 0 的 B 站风 UI 与经典弹幕渲染；**[mpv.net](https://github.com/stax76/mpv.net)**：交互参考。
+- **[danmu_api](https://github.com/huangxd-/danmu_api)（AGPL-3.0）及[弹弹play](https://www.dandanplay.com/)、[Bangumi](https://bgm.tv/)、[animeko](https://github.com/open-ani/animeko) 等上游源/API**：弹幕与元数据聚合；它们在独立侧车中运行。
 - **参与实机测试与反馈的同学、学校环境与社区贡献者**：让这些问题能被看见并修掉。
 
 > 致谢不替代许可。完整许可、修改清单与源码边界见 [THIRD_PARTY_LICENSES.md](https://github.com/Moonhan2025/Vela-player/blob/feat/stage1-m2-shell/THIRD_PARTY_LICENSES.md)、[UPSTREAM.md](https://github.com/Moonhan2025/Vela-player/blob/feat/stage1-m2-shell/UPSTREAM.md)；Flutter 构建产物中的 `data/flutter_assets/NOTICES.Z` 汇总了 Dart 依赖许可。

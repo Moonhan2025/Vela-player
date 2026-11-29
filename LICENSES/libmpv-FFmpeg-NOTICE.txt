@@ -1,0 +1,40 @@
+Vela portable runtime - libmpv / FFmpeg / libplacebo notice
+============================================================
+
+The Windows portable installer bundles libmpv-2.dll from the AnimeJaNai/mpv
+runtime. Observed versions in the M2 r2 build:
+
+- libmpv: v0.42.0-dev-g41868e175 (built 2026-11-15)
+- libplacebo: v7.392.0 (v7.387.0-66-g58dfee7-dirty, API v392)
+- FFmpeg: N-128915-g3d16b774d
+  (libavcodec 63.28.100, libavformat 63.20.101, libavutil 61.21.100,
+   libavfilter 12.12.100, libswscale 10.6.100, libswresample 7.7.100,
+   libavdevice 63.6.100)
+- Build features include: vulkan d3d11 d3d-hwaccel egl-angle gl-dxinterop
+  libplacebo shaderc spirv-cross vapoursynth
+
+Licenses and upstream projects
+------------------------------
+
+- mpv / libmpv: GPL-2.0 (see GPL-2.0.txt)
+  https://github.com/mpv-player/mpv
+- AnimeJaNai runtime: https://github.com/the-database/mpv-AnimeJaNai
+  AnimeJaNai models, TensorRT, CUDA and NVIDIA runtime packs are NOT bundled.
+- FFmpeg: this AnimeJaNai build is distributed under GPL-2.0 (see
+  GPL-2.0.txt). Upstream FFmpeg components may be LGPL-2.1-or-later or
+  GPL-2.0-or-later depending on build flags; see https://ffmpeg.org/legal.html
+- libplacebo: LGPL-2.1-or-later (see LGPL-2.1.txt)
+  https://github.com/haasn/libplacebo
+- Flutter / Dart packages: license texts are aggregated by the Flutter build
+  at data/flutter_assets/NOTICES.Z in the installed application.
+- Node.js 22.23.5: MIT (see Node.LICENSE); https://nodejs.org/
+- NSIS 3.10 (installer stub): see NSIS.LICENSE; https://nsis.sourceforge.io/
+- danmu_api: AGPL-3.0; source and LICENSE are included in danmu_api/.
+
+Corresponding source
+--------------------
+
+Upstream source and build instructions are available at the links above.
+The exact libmpv-2.dll is a custom AnimeJaNai build; the Vela maintainer can
+provide the corresponding source/build configuration on request. Please open
+an issue at https://github.com/Moonhan2025/Vela-player/issues.
