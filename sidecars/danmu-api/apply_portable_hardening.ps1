@@ -12,8 +12,10 @@
 #      DANMU_API_SOURCE_TIMEOUT_MS overrides) and a 10 minute breaker after
 #      two consecutive failures.
 #   4. Return HTTP 400 instead of crashing when /search/anime lacks keyword.
-#   5. Prune dev-only packages (esbuild, drizzle, pglite) and deploy files so
-#      the portable bundle stays small. Pass -SkipPrune to keep them.
+#   5. Prune packages that no loaded code path uses (esbuild, drizzle-orm,
+#      @electric-sql/pglite) and deploy files so the portable bundle stays
+#      small. The dan-any package itself is a runtime dependency and is kept.
+#      Pass -SkipPrune to keep the pruned payload.
 #
 # The patched danmu_api source (AGPL-3.0) is redistributed inside the portable
 # package together with its LICENSE; this script is the modification record.
@@ -327,13 +329,20 @@ Patch-JsFile -RelativePath 'danmu_api/apis/dandan-api.js' `
 '@
 
 if (-not $SkipPrune) {
-    Write-Host "Pruning dev-only payload"
+    Write-Host "Pruning unused payload"
+    # danmu_api imports only @dan-uni/dan-any/core/main/pure and
+    # @dan-uni/dan-any/adapters; those entry chunks never load drizzle-orm or
+    # pglite (only the unused ./core/main/drizzle entry does). pnpm links both
+    # into dan-any's store folder, and robocopy expands those links into real
+    # ~53 MB copies when the sidecar is staged, so prune them there too.
     $packagePatterns = @(
         'node_modules/.pnpm/esbuild@*',
         'node_modules/.pnpm/@esbuild+*',
         'node_modules/.pnpm/drizzle-orm@*',
         'node_modules/.pnpm/@electric-sql+pglite@*',
-        'node_modules/.pnpm/@electric-sql+pglite-tools@*'
+        'node_modules/.pnpm/@electric-sql+pglite-tools@*',
+        'node_modules/.pnpm/@dan-uni+dan-any@*/node_modules/drizzle-orm',
+        'node_modules/.pnpm/@dan-uni+dan-any@*/node_modules/@electric-sql'
     )
     foreach ($pattern in $packagePatterns) {
         Get-ChildItem -Path (Join-Path $root $pattern) -ErrorAction SilentlyContinue |

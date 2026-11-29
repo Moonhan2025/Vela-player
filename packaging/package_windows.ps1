@@ -697,8 +697,11 @@ Modifications applied by `sidecars/danmu-api/apply_portable_hardening.ps1`
    consecutive failures.
 4. `danmu_api/apis/dandan-api.js` - `/api/v2/search/anime` without `keyword`
    returns HTTP 400 instead of a server error.
-5. Dev-only packages (esbuild, drizzle-orm, @electric-sql/pglite) and deploy
-   manifests are pruned from this copy.
+5. Packages that no loaded code path uses (esbuild, plus drizzle-orm and
+   @electric-sql/pglite, including the copies nested under dan-any's pnpm store
+   folder) and deploy manifests are pruned from this copy. The @dan-uni/dan-any
+   runtime dependency (LGPL-3.0) is kept: danmu_api imports its `pure` and
+   `adapters` entry points directly.
 
 Per AGPL-3.0 section 5, the complete corresponding source of this modified
 sidecar is included in this folder; the license text is `danmu_api/LICENSE`.
