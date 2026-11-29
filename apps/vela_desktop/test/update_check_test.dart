@@ -1,0 +1,245 @@
+import 'dart:convert';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:vela_desktop/src/app/release_update_check.dart';
+
+const String _htmlUrl =
+    'https://github.com/Moonhan2025/Vela-player/releases/tag/v0.6.1';
+
+Map<String, Object?> _release(
+  String tag, {
+  bool draft = false,
+  String url = _htmlUrl,
+}) {
+  return <String, Object?>{
+    'tag_name': tag,
+    'name': tag,
+    'draft': draft,
+    'prerelease': tag.contains('-'),
+    'html_url': url,
+  };
+}
+
+ReleaseUpdateChecker _checker(
+  Object? payload, {
+  int statusCode = 200,
+  String currentVersion = '0.6.0-dev.1',
+}) {
+  final client = MockClient((http.Request request) async {
+    expect(request.url.host, 'api.github.com');
+    expect(request.url.path, '/repos/Moonhan2025/Vela-player/releases');
+    expect(request.url.queryParameters['per_page'], '10');
+    final body = payload is String ? payload : jsonEncode(payload);
+    return http.Response(
+      body,
+      statusCode,
+      headers: <String, String>{
+        'content-type': 'application/json; charset=utf-8',
+      },
+    );
+  });
+  addTearDown(client.close);
+  return ReleaseUpdateChecker(client: client, currentVersion: currentVersion);
+}
+
+void main() {
+  test(
+    'reports the newest SemVer release newer than the current build',
+    () async {
+      final release = await _checker(<Object?>[
+        _release('v0.5.1'),
+        _release('v0.6.1'),
+        _release('v0.7.0'),
+      ]).checkForUpdate();
+
+      expect(release, isNotNull);
+      expect(release!.tagName, 'v0.7.0');
+      expect(release.htmlUrl, _htmlUrl);
+      expect(release.version.toString(), '0.7.0');
+    },
+  );
+
+  test('ignores legacy m2-portable-* tags and non SemVer tags', () async {
+    final release = await _checker(<Object?>[
+      _release('m2-portable-r4'),
+      _release('m2-portable-r2'),
+      _release('nightly-build'),
+      _release('v0.7.0'),
+    ]).checkForUpdate();
+
+    expect(release, isNotNull);
+    expect(release!.tagName, 'v0.7.0');
+  });
+
+  test('returns null for legacy tags only', () async {
+    final release = await _checker(<Object?>[
+      _release('m2-portable-r4'),
+      _release('release-notes'),
+    ]).checkForUpdate();
+
+    expect(release, isNull);
+  });
+
+  test('skips drafts even when they are newer', () async {
+    final release = await _checker(<Object?>[
+      _release('v0.9.0', draft: true),
+      _release('v0.6.2'),
+    ]).checkForUpdate();
+
+    expect(release, isNotNull);
+    expect(release!.tagName, 'v0.6.2');
+  });
+
+  test('returns null for the same version', () async {
+    final release = await _checker(<Object?>[
+      _release('v0.6.1'),
+    ], currentVersion: '0.6.1').checkForUpdate();
+
+    expect(release, isNull);
+  });
+
+  test('returns null for older versions', () async {
+    final release = await _checker(<Object?>[
+      _release('v0.5.1'),
+      _release('v0.6.0-dev.0'),
+    ]).checkForUpdate();
+
+    expect(release, isNull);
+  });
+
+  test('a prerelease build may upgrade to a newer prerelease', () async {
+    final release = await _checker(<Object?>[
+      _release('v0.6.0-rc.1'),
+      _release('v0.6.0'),
+    ]).checkForUpdate();
+
+    expect(release, isNotNull);
+    expect(release!.tagName, 'v0.6.0');
+    expect(release.version.isPrerelease, isFalse);
+  });
+
+  test('a stable build ignores prerelease tags', () async {
+    final release = await _checker(<Object?>[
+      _release('v0.6.2-rc.1'),
+      _release('v0.6.1-beta.3'),
+    ], currentVersion: '0.6.0').checkForUpdate();
+
+    expect(release, isNull);
+  });
+
+  test(
+    'a prerelease tag outranks the same stable version only when newer',
+    () async {
+      // 0.6.0-rc.1 < 0.6.0, so a build already on 0.6.0 sees no update.
+      final release = await _checker(<Object?>[
+        _release('v0.6.0-rc.1'),
+      ], currentVersion: '0.6.0').checkForUpdate();
+      expect(release, isNull);
+
+      // A build on 0.6.0-dev.1 does see the rc.
+      final fromDev = await _checker(<Object?>[_release('v0.6.0-rc.1')])
+          .checkForUpdate();
+      expect(fromDev?.tagName, 'v0.6.0-rc.1');
+    },
+  );
+
+  test('network failures are silent', () async {
+    final client = MockClient((http.Request request) async {
+      throw http.ClientException('offline');
+    });
+    addTearDown(client.close);
+    final checker = ReleaseUpdateChecker(client: client);
+
+    expect(await checker.checkForUpdate(), isNull);
+  });
+
+  test('403 rate limiting is silent', () async {
+    final release = await _checker(<String, Object?>{
+      'message': 'API rate limit exceeded',
+    }, statusCode: 403).checkForUpdate();
+
+    expect(release, isNull);
+  });
+
+  test('malformed JSON is silent', () async {
+    final release = await _checker('{"tag_name": ').checkForUpdate();
+    expect(release, isNull);
+  });
+
+  test('non-list JSON payload is silent', () async {
+    final release = await _checker(<String, Object?>{'message': 'Not Found'})
+        .checkForUpdate();
+    expect(release, isNull);
+  });
+
+  test('entries with untrusted html_url are ignored', () async {
+    final release = await _checker(<Object?>[
+      _release(
+        'v0.7.0',
+        url: 'http://github.com/Moonhan2025/Vela-player/releases/tag/v0.7.0',
+      ),
+      _release(
+        'v0.7.0',
+        url: 'https://evil.example/Moonhan2025/Vela-player/releases',
+      ),
+      _release(
+        'v0.6.5',
+        url: 'https://github.com/Moonhan2025/Vela-player/releases/tag/v0.6.5',
+      ),
+    ]).checkForUpdate();
+
+    expect(release, isNotNull);
+    expect(release!.tagName, 'v0.6.5');
+  });
+
+  test('trusted release URL validation rejects foreign hosts and schemes', () {
+    expect(isTrustedReleaseUrl(_htmlUrl), isTrue);
+    expect(
+      isTrustedReleaseUrl(
+        'https://github.com/Moonhan2025/Vela-player/releases',
+      ),
+      isTrue,
+    );
+    expect(
+      isTrustedReleaseUrl(
+        'http://github.com/Moonhan2025/Vela-player/releases/tag/v1',
+      ),
+      isFalse,
+    );
+    expect(
+      isTrustedReleaseUrl('https://github.com/other/repo/releases/tag/v1'),
+      isFalse,
+    );
+    expect(isTrustedReleaseUrl('https://github.com.evil.example/x'), isFalse);
+    expect(isTrustedReleaseUrl('not a url'), isFalse);
+  });
+
+  test('launch guard rejects shell metacharacters', () {
+    expect(isLaunchableReleaseUrl(_htmlUrl), isTrue);
+    expect(
+      isLaunchableReleaseUrl(
+        'https://github.com/Moonhan2025/Vela-player/releases/tag/v1&calc',
+      ),
+      isFalse,
+    );
+    expect(
+      isLaunchableReleaseUrl(
+        'https://github.com/Moonhan2025/Vela-player/releases/tag/v1|calc',
+      ),
+      isFalse,
+    );
+  });
+
+  test('semantic version ordering follows SemVer precedence', () {
+    SemanticVersion parse(String raw) => SemanticVersion.tryParse(raw)!;
+
+    expect(parse('0.6.0-dev.1').compareTo(parse('0.6.0-rc.1')), lessThan(0));
+    expect(parse('0.6.0-rc.1').compareTo(parse('0.6.0')), lessThan(0));
+    expect(parse('0.6.0').compareTo(parse('0.6.0-rc.1')), greaterThan(0));
+    expect(parse('0.10.0').compareTo(parse('0.9.9')), greaterThan(0));
+    expect(parse('v1.0.0+3').compareTo(parse('1.0.0+7')), 0);
+    expect(SemanticVersion.tryParse('m2-portable-r4'), isNull);
+  });
+}

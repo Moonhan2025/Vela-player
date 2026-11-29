@@ -3,29 +3,72 @@ import 'dart:async';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
+import '../app/release_update_check.dart';
 import '../app/vela_player_controller.dart';
+import 'update_notice.dart';
 import 'vela_micro_widgets.dart';
 
 /// Bilibili-style frameless title bar: back arrow + episode title on the left,
 /// compact action cluster (diagnostics, window controls) on the right.
-class CustomTitleBar extends StatelessWidget {
+class CustomTitleBar extends StatefulWidget {
   const CustomTitleBar({
     super.key,
     required this.controller,
+    this.updateChecker,
   });
 
   final VelaPlayerController controller;
 
+  /// Injectable for tests; defaults to the real GitHub release lookup.
+  final ReleaseUpdateChecker? updateChecker;
+
+  @override
+  State<CustomTitleBar> createState() => _CustomTitleBarState();
+}
+
+class _CustomTitleBarState extends State<CustomTitleBar> {
+  ReleaseUpdateChecker? _ownedChecker;
+  VelaReleaseInfo? _release;
+  bool _noticeShown = false;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_checkForUpdate());
+  }
+
+  @override
+  void dispose() {
+    _ownedChecker?.close();
+    super.dispose();
+  }
+
+  /// Non-blocking: startup continues while the single HTTPS request runs.
+  Future<void> _checkForUpdate() async {
+    final checker =
+        widget.updateChecker ?? (_ownedChecker = ReleaseUpdateChecker());
+    final release = await checker.checkForUpdate();
+    if (!mounted || release == null) return;
+    setState(() => _release = release);
+    if (_noticeShown || widget.controller.mediaVisible) return;
+    _noticeShown = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) unawaited(showUpdateNoticeDialog(context, release));
+    });
+  }
+
   String _title() {
-    final identity = controller.currentIdentity;
+    final identity = widget.controller.currentIdentity;
     if (identity != null) {
       return '${identity.series.title}【第${identity.episodeIndex}集】';
     }
-    return controller.currentItem?.displayTitle ?? 'Vela';
+    return widget.controller.currentItem?.displayTitle ?? 'Vela';
   }
 
   @override
   Widget build(BuildContext context) {
+    final controller = widget.controller;
+    final release = _release;
     final compact = MediaQuery.sizeOf(context).width < 800;
     return Container(
       height: 40,
@@ -74,6 +117,11 @@ class CustomTitleBar extends StatelessWidget {
               ),
             ),
           ),
+          if (release != null)
+            UpdateNoticeBadge(
+              release: release,
+              onTap: () => unawaited(showUpdateNoticeDialog(context, release)),
+            ),
           if (!controller.windowState.isPip && !compact)
             _TitleBarAction(
               tooltip: controller.diagnosticsOpen ? '收起诊断面板' : '展开诊断面板',

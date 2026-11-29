@@ -1,16 +1,22 @@
-; Vela Stage 1 M2 单文件安装器（NSIS 3.10，免管理员，中文界面）
+; Vela Stage 1 M3 单文件安装器（NSIS 3.10，免管理员，中文界面）
 ;
-; 构建（Git Bash 下必须禁用 MSYS 路径转换）：
+; 构建（Git Bash 下必须禁用 MSYS 路径转换；推荐直接运行
+; packaging/package_windows.ps1，由它注入全部 /D 参数）：
 ;   MSYS2_ARG_CONV_EXCL='*' makensis.exe /V3 /INPUTCHARSET UTF8 \
-;     /DPAYLOAD_DIR="C:\...\Vela-m2-r4\Vela" \
-;     /DOUTPUT_FILE="C:\...\Vela-Setup-M2-r4.exe" \
-;     /DPAYLOAD_SIZE_KB=389663 packaging\vela_installer.nsi
+;     /DPAYLOAD_DIR="<staging/Vela>" \
+;     /DOUTPUT_FILE="<output-dir>/Vela-Setup-m3-dev.exe" \
+;     /DPAYLOAD_SIZE_KB=<kb> \
+;     /DAPP_VERSION=0.6.0-dev.1 \
+;     /DAPP_VERSION_QUAD=0.6.0.0 \
+;     packaging/vela_installer.nsi
 ;
 ; 约束：
 ; - 仅按当前用户安装到 $LOCALAPPDATA\Programs\Vela，不触发 UAC。
 ; - 卸载只删除安装目录、快捷方式与卸载登记项；
 ;   %LOCALAPPDATA%\Vela（观看记录与用户弹幕）永远保留。
 ; - 静默安装预检失败时不弹窗，退出码 2 并写入 %TEMP%\vela_setup_precheck.log。
+; - APP_VERSION / APP_VERSION_QUAD / OUTPUT_FILE 均可由 /D 覆盖；
+;   APP_VERSION_QUAD 必须是四段纯数字（NSIS VIProductVersion 限制）。
 
 Unicode true
 RequestExecutionLevel user
@@ -25,14 +31,19 @@ SetCompressor /SOLID lzma
   !error "缺少 /DPAYLOAD_DIR=<staging 目录>"
 !endif
 !ifndef OUTPUT_FILE
-  !define OUTPUT_FILE "Vela-Setup-M2-r4.exe"
+  !define OUTPUT_FILE "Vela-Setup.exe"
 !endif
 !ifndef PAYLOAD_SIZE_KB
   !define PAYLOAD_SIZE_KB 0
 !endif
+!ifndef APP_VERSION
+  !define APP_VERSION "0.6.0-dev.1"
+!endif
+!ifndef APP_VERSION_QUAD
+  !define APP_VERSION_QUAD "0.6.0.0"
+!endif
 
 !define APP_NAME "Vela"
-!define APP_VERSION "0.5.1"
 !define APP_PUBLISHER "Moonhan2025"
 !define APP_EXE "vela_desktop.exe"
 !define UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Vela"
@@ -45,7 +56,7 @@ InstallDirRegKey HKCU "${UNINST_KEY}" "InstallLocation"
 ShowInstDetails show
 ShowUninstDetails show
 
-VIProductVersion "0.5.1.0"
+VIProductVersion "${APP_VERSION_QUAD}"
 VIAddVersionKey "ProductName" "${APP_NAME}"
 VIAddVersionKey "CompanyName" "${APP_PUBLISHER}"
 VIAddVersionKey "FileDescription" "Vela 安装程序"
