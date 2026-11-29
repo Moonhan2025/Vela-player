@@ -30,6 +30,10 @@ logs/
 node_modules/
 packages/ui-bili-uosc/scripts/uosc/bin/
 
+# Local build outputs & archived experiment islands
+packages/vela_core/build/
+experiments/
+
 # OS & editor junk
 .DS_Store
 Thumbs.db

@@ -2,9 +2,9 @@
 ;
 ; 构建（Git Bash 下必须禁用 MSYS 路径转换）：
 ;   MSYS2_ARG_CONV_EXCL='*' makensis.exe /V3 /INPUTCHARSET UTF8 \
-;     /DPAYLOAD_DIR="C:\...\Vela-m2-r2\Vela" \
-;     /DOUTPUT_FILE="C:\...\Vela-Setup-M2-r2.exe" \
-;     /DPAYLOAD_SIZE_KB=389452 packaging\vela_installer.nsi
+;     /DPAYLOAD_DIR="C:\...\Vela-m2-r4\Vela" \
+;     /DOUTPUT_FILE="C:\...\Vela-Setup-M2-r4.exe" \
+;     /DPAYLOAD_SIZE_KB=389663 packaging\vela_installer.nsi
 ;
 ; 约束：
 ; - 仅按当前用户安装到 $LOCALAPPDATA\Programs\Vela，不触发 UAC。
@@ -22,10 +22,10 @@ SetCompressor /SOLID lzma
 !include "WinVer.nsh"
 
 !ifndef PAYLOAD_DIR
-  !error "缺少 /DPAYLOAD_DIR=<r2 staging 目录>"
+  !error "缺少 /DPAYLOAD_DIR=<staging 目录>"
 !endif
 !ifndef OUTPUT_FILE
-  !define OUTPUT_FILE "Vela-Setup-M2-r2.exe"
+  !define OUTPUT_FILE "Vela-Setup-M2-r4.exe"
 !endif
 !ifndef PAYLOAD_SIZE_KB
   !define PAYLOAD_SIZE_KB 0
