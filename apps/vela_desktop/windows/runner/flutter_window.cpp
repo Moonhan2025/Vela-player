@@ -703,6 +703,7 @@ bool FlutterWindow::ToggleFullscreen() {
   if (is_pip_) {
     ExitPipIfActive();
   }
+  const bool was_fullscreen = is_fullscreen_;
 
   if (!is_fullscreen_) {
     saved_style_ = GetWindowLongPtr(hwnd, GWL_STYLE);
@@ -740,6 +741,15 @@ bool FlutterWindow::ToggleFullscreen() {
 
   EnableTransparentBackdrop();
   SyncVideoHost();
+  if (was_fullscreen && !is_fullscreen_) {
+    // DWM can retain the fullscreen-sized redirection surface after the window
+    // shrinks back to maximized; the stale OSD strip then floats over the
+    // taskbar and is not hit-testable. Force a complete recompose.
+    RedrawWindow(hwnd, nullptr, nullptr,
+                 RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN |
+                     RDW_UPDATENOW);
+    DwmFlush();
+  }
   EmitWindowStateIfChanged();
   return is_fullscreen_;
 }
