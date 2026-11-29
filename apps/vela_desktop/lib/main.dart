@@ -3,13 +3,39 @@ import 'package:flutter/material.dart';
 
 import 'src/app/vela_player_controller.dart';
 import 'src/config/vela_runtime_config.dart';
+import 'src/startup/startup_gate.dart';
 import 'src/ui/vela_shell_page.dart';
 
 void main(List<String> args) {
   WidgetsFlutterBinding.ensureInitialized();
   final runtimeConfig = VelaRuntimeConfig.load();
   final controller = createDesktopVelaController(runtimeConfig);
-  runApp(VelaDesktopApp(controller: controller, startupArgs: args));
+  // The gate runs the Vulkan/libmpv pre-flight before the shell (and therefore
+  // `controller.initialize()`) is ever constructed. A failed machine gets an
+  // opaque Chinese diagnosis page; the desktop app is built only on success.
+  runApp(
+    StartupGate(
+      controller: controller,
+      theme: velaDesktopTheme(),
+      readyBuilder: (context) => VelaDesktopApp(
+        controller: controller,
+        startupArgs: args,
+      ),
+    ),
+  );
+}
+
+/// Shared dark theme for the desktop shell and the boot gate screens.
+ThemeData velaDesktopTheme() {
+  return ThemeData(
+    brightness: Brightness.dark,
+    scaffoldBackgroundColor: Colors.transparent,
+    colorScheme: ColorScheme.fromSeed(
+      seedColor: const Color(0xFFFB7299),
+      brightness: Brightness.dark,
+    ),
+    useMaterial3: true,
+  );
 }
 
 /// Root Flutter widget for Vela Desktop (Stage 1 M2 Plan B shell).
@@ -39,15 +65,7 @@ class _VelaDesktopAppState extends State<VelaDesktopApp> {
     return MaterialApp(
       title: 'Vela',
       debugShowCheckedModeBanner: false,
-      theme: ThemeData(
-        brightness: Brightness.dark,
-        scaffoldBackgroundColor: Colors.transparent,
-        colorScheme: ColorScheme.fromSeed(
-          seedColor: const Color(0xFFFB7299),
-          brightness: Brightness.dark,
-        ),
-        useMaterial3: true,
-      ),
+      theme: velaDesktopTheme(),
       home: VelaShellPage(
         controller: widget.controller,
         startupArgs: widget.startupArgs,

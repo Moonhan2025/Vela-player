@@ -1,9 +1,13 @@
+import 'dart:convert';
+
+import 'package:file_selector/file_selector.dart';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../app/vela_player_controller.dart';
 import '../playback/libmpv_plan_b_player_backend.dart';
+import '../startup/startup_env_probe.dart';
 import 'vela_toast.dart';
 
 /// Collapsible right-hand Plan B Vulkan & AnimeJaNai diagnostics drawer.
@@ -193,6 +197,35 @@ class DiagnosticsDrawer extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 10),
+          Row(
+            children: <Widget>[
+              Expanded(
+                child: FilledButton.tonalIcon(
+                  style: FilledButton.styleFrom(
+                    foregroundColor: const Color(0xFF00AEEC),
+                    padding: const EdgeInsets.symmetric(vertical: 8),
+                  ),
+                  onPressed: () => _copyStartupSummary(context),
+                  icon: const Icon(Icons.content_copy_rounded, size: 15),
+                  label: const Text('复制摘要', style: TextStyle(fontSize: 12)),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: Colors.white70,
+                    side: const BorderSide(color: Colors.white24),
+                    padding: const EdgeInsets.symmetric(vertical: 8),
+                  ),
+                  onPressed: () => _exportStartupSummary(context),
+                  icon: const Icon(Icons.save_alt_rounded, size: 15),
+                  label: const Text('导出摘要', style: TextStyle(fontSize: 12)),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
           SizedBox(
             width: double.infinity,
             child: FilledButton.icon(
@@ -219,6 +252,68 @@ class DiagnosticsDrawer extends StatelessWidget {
         ],
       ),
     );
+  }
+
+  /// Re-runs the read-only native pre-flight and builds the redacted summary
+  /// (OS/build, GPU, Vulkan loader/ICD/probe, libmpv, `%TEMP%` log tails).
+  Future<String> _buildSummaryText() async {
+    final snapshot = await const StartupEnvironmentProbe().probe(
+      runtimeConfig: controller.runtimeConfig,
+    );
+    return StartupDiagnosticsSummary.buildFor(snapshot);
+  }
+
+  Future<void> _copyStartupSummary(BuildContext context) async {
+    try {
+      final text = await _buildSummaryText();
+      await Clipboard.setData(ClipboardData(text: text));
+      if (!context.mounted) return;
+      controller.pushToast(
+        '已复制脱敏启动诊断摘要',
+        subtitle: '盘符路径 / 用户名 / 代理地址 / token 已自动剥离',
+        kind: VelaToastKind.success,
+      );
+    } catch (error) {
+      if (!context.mounted) return;
+      controller.pushToast(
+        '复制摘要失败',
+        subtitle: '$error',
+        kind: VelaToastKind.warning,
+      );
+    }
+  }
+
+  Future<void> _exportStartupSummary(BuildContext context) async {
+    try {
+      final text = await _buildSummaryText();
+      final location = await getSaveLocation(
+        suggestedName: 'vela-diagnostics.txt',
+        acceptedTypeGroups: const <XTypeGroup>[
+          XTypeGroup(label: '文本文件', extensions: <String>['txt']),
+        ],
+      );
+      if (location == null) {
+        return;
+      }
+      await XFile.fromData(
+        utf8.encode(text),
+        mimeType: 'text/plain',
+        name: 'vela-diagnostics.txt',
+      ).saveTo(location.path);
+      if (!context.mounted) return;
+      controller.pushToast(
+        '诊断摘要已导出',
+        subtitle: '已保存为脱敏文本文件',
+        kind: VelaToastKind.success,
+      );
+    } catch (error) {
+      if (!context.mounted) return;
+      controller.pushToast(
+        '导出摘要失败',
+        subtitle: '$error',
+        kind: VelaToastKind.warning,
+      );
+    }
   }
 
   Widget _kv(
