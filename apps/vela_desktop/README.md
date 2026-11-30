@@ -1,6 +1,6 @@
 # vela_desktop
 
-Vela desktop shell (Stage 1 M2 Plan B: native Vulkan `wid` video host + transparent Flutter HUD).
+Vela desktop shell (Stage 1 M3 Plan B: native Vulkan `wid` video host + transparent Flutter HUD).
 
 ## Danmaku renderer (Flutter vs classic mpv OSD)
 
