@@ -1,12 +1,13 @@
-// Controlled local-only deadline / fan-out / circuit-breaker coverage for
-// DanmuApiSidecarClient. Every endpoint is a 127.0.0.1 HttpServer; no real
-// proxy or internet access is involved. The manual default-timeout measurement
-// is skipped unless VELA_SIDECAR_TIMING=1 is set.
+// Controlled deadline / fan-out / circuit-breaker coverage for
+// DanmuApiSidecarClient. The fan-out tests use 127.0.0.1 HttpServers; the
+// default-budget (15 s) test runs entirely on a virtual clock with an injected
+// BaseClient stub, so no real socket and no real waiting is involved anywhere.
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
 import 'package:vela_desktop/src/danmaku/danmu_api_sidecar_client.dart';
 
 void main() {
@@ -406,67 +407,303 @@ void main() {
     },
   );
 
-  // Manual default-timeout measurement (15 s hard deadline). Kept out of the
-  // normal suite so `flutter test` stays fast; run with:
-  //   VELA_SIDECAR_TIMING=1 flutter test test/sidecar_search_deadline_test.dart
+  // Deterministic default-budget (15 s) coverage.
+  //
+  // No real socket, no `VELA_SIDECAR_TIMING` opt-in and no `fake_async`
+  // dependency: a `ZoneSpecification` intercepts every `Timer`/periodic timer
+  // created inside the zone, so the client's own `.timeout(...)` calls are
+  // driven by a virtual clock. The injected `http.BaseClient` stub answers two
+  // endpoints not at all and one instantly, exactly like the wedged-proxy
+  // scenario the deadline exists for. Wall-clock cost is asserted below 100 ms.
   test(
-    'MANUAL default-timeout fan-out timings with 2 hanging + 1 fast server',
+    'default 15s search/match deadlines settle deterministically under a virtual clock',
     () async {
-      final hangA = await _startServer((request) {});
-      final hangB = await _startServer((request) {});
-      final fast = await _startServer((request) {
-        if (request.uri.path.endsWith('/api/v2/search/anime')) {
-          _json(request, '{"animes":[]}');
-          return;
-        }
-        _json(request, '{}', status: 404);
-      });
-      addTearDown(() async {
-        await hangA.close();
-        await hangB.close();
-        await fast.close();
-      });
+      final clock = _VirtualClock();
+      final wall = Stopwatch()..start();
+      var fastBatches = 0;
+      var firstBatchAt = Duration.zero;
+      var searchSettledAt = Duration.zero;
+      var matchSettledAt = Duration.zero;
+      var searchSettled = false;
+      var matchSettled = false;
 
-      final client = DanmuApiSidecarClient(
-        baseEndpoint: hangA.endpoint,
-        serverEndpoints: <DanmuServer>[
-          (url: hangB.endpoint, label: 'hang-b'),
-          (url: fast.endpoint, label: 'fast'),
-        ],
-      );
-      addTearDown(client.dispose);
+      await runZoned(
+        () async {
+          final stub = _DeterministicSidecarClient();
+          final client = DanmuApiSidecarClient(
+            baseEndpoint: '$_hangHostA:9321',
+            serverEndpoints: <DanmuServer>[
+              (url: '$_hangHostB:9321', label: 'hang-b'),
+              (url: '$_fastHost:9321', label: 'fast'),
+            ],
+            httpClient: stub,
+            clock: () => clock.now,
+          );
+          addTearDown(client.dispose);
+          addTearDown(stub.close);
 
-      final searchWatch = Stopwatch()..start();
-      final results = await client.searchAnime('Koori');
-      searchWatch.stop();
-      // ignore: avoid_print
-      print(
-        'TIMING searchAnime elapsed=${searchWatch.elapsedMilliseconds}ms '
-        'results=${results.length}',
+          final searchFuture = client.searchAnime(
+            'Koori',
+            onPartialResults: (batch) {
+              fastBatches++;
+              if (fastBatches == 1) {
+                firstBatchAt = clock.now.difference(clock.startedAt);
+              }
+            },
+          );
+          unawaited(
+            searchFuture.then((_) {
+              searchSettled = true;
+              searchSettledAt = clock.now.difference(clock.startedAt);
+            }),
+          );
+
+          // The fast endpoint must surface through onPartialResults at t=0,
+          // long before the aggregate future is allowed to settle.
+          await _flushMicrotasks();
+          expect(fastBatches, 1, reason: 'fast endpoint must stream at t=0');
+          expect(firstBatchAt, Duration.zero);
+          expect(searchSettled, isFalse);
+
+          await clock.elapse(const Duration(milliseconds: 14999));
+          expect(
+            searchSettled,
+            isFalse,
+            reason: '14.999s is still inside the 15s searchDeadline',
+          );
+
+          await clock.elapse(const Duration(milliseconds: 1));
+          await _flushMicrotasks();
+          expect(searchSettled, isTrue, reason: '15s must unblock the fan-out');
+          expect(searchSettledAt, const Duration(milliseconds: 15000));
+          final results = await searchFuture;
+          expect(results, hasLength(1));
+          expect(results.single.bangumiId, 'fast-1');
+
+          // The match flow reuses the same wedged endpoints. Discovery resolves
+          // from the fast endpoint instantly, then the winning comment fetch is
+          // held to the very end of the same 15s hard deadline.
+          final matchStartedAt = clock.now;
+          final matchFuture = client.matchAndFetch(
+            sourceId: 'danmu_api',
+            fileName: 'Koori.mkv',
+            fallbackTitle: 'Koori',
+            fallbackEpisodeNumber: 2,
+          );
+          unawaited(
+            matchFuture.then((_) {
+              matchSettled = true;
+              matchSettledAt = clock.now.difference(matchStartedAt);
+            }),
+          );
+
+          await clock.elapse(const Duration(milliseconds: 14999));
+          expect(
+            matchSettled,
+            isFalse,
+            reason: '14.999s is still inside the 15s matchDeadline',
+          );
+
+          await clock.elapse(const Duration(milliseconds: 1));
+          await _flushMicrotasks();
+          expect(matchSettled, isTrue);
+          expect(matchSettledAt, const Duration(milliseconds: 15000));
+          expect(await matchFuture, isNull);
+
+          // Nothing may leak: every budget timer is either fired or cancelled.
+          expect(clock.activeTimerCount, 0);
+        },
+        zoneSpecification: ZoneSpecification(
+          createTimer: (self, parent, zone, duration, onFire) =>
+              clock.createTimer(duration, onFire),
+          createPeriodicTimer: (self, parent, zone, period, onFire) =>
+              clock.createPeriodicTimer(period, onFire),
+        ),
       );
 
-      final matchWatch = Stopwatch()..start();
-      final match = await client.matchAndFetch(
-        sourceId: 'danmu_api',
-        fileName: 'Koori.mkv',
-        fallbackTitle: 'Koori',
-        fallbackEpisodeNumber: 2,
+      wall.stop();
+      expect(
+        wall.elapsedMilliseconds,
+        lessThan(100),
+        reason: 'virtual clock must not burn real wall time',
       );
-      matchWatch.stop();
-      // ignore: avoid_print
-      print(
-        'TIMING matchAndFetch elapsed=${matchWatch.elapsedMilliseconds}ms '
-        'result=${match == null ? 'null' : match.episodeId}',
-      );
-
-      expect(results, isEmpty);
-      expect(match, isNull);
     },
-    skip: Platform.environment['VELA_SIDECAR_TIMING'] == '1'
-        ? false
-        : 'manual timing harness; set VELA_SIDECAR_TIMING=1',
-    timeout: const Timeout(Duration(minutes: 3)),
   );
+}
+
+const String _hangHostA = 'http://hang-a.invalid';
+const String _hangHostB = 'http://hang-b.invalid';
+const String _fastHost = 'http://fast.invalid';
+
+/// Pumps pending microtasks without creating a real (or virtual) timer.
+Future<void> _flushMicrotasks() async {
+  for (var i = 0; i < 32; i++) {
+    await Future<void>.microtask(() {});
+  }
+}
+
+class _VirtualTimer implements Timer {
+  _VirtualTimer(
+    this._clock,
+    this.dueAt,
+    this._onFire, {
+    this.period,
+  });
+
+  final _VirtualClock _clock;
+  final void Function() _onFire;
+  final Duration? period;
+  DateTime dueAt;
+  bool _active = true;
+  int _tick = 0;
+
+  @override
+  bool get isActive => _active;
+
+  @override
+  int get tick => _tick;
+
+  @override
+  void cancel() {
+    if (!_active) return;
+    _active = false;
+    _clock._timers.remove(this);
+  }
+
+  void fire() {
+    if (!_active) return;
+    _tick++;
+    final period = this.period;
+    if (period != null) {
+      dueAt = dueAt.add(period);
+    } else {
+      _active = false;
+      _clock._timers.remove(this);
+    }
+    _onFire();
+  }
+}
+
+/// Minimal virtual wall clock that owns every timer created inside the zone.
+class _VirtualClock {
+  _VirtualClock()
+      : now = DateTime.utc(2026, 1, 1, 12),
+        startedAt = DateTime.utc(2026, 1, 1, 12);
+
+  DateTime now;
+  final DateTime startedAt;
+  final List<_VirtualTimer> _timers = <_VirtualTimer>[];
+
+  int get activeTimerCount => _timers.where((t) => t.isActive).length;
+
+  Timer createTimer(Duration duration, void Function() onFire) {
+    final timer = _VirtualTimer(this, now.add(duration), onFire);
+    _timers.add(timer);
+    return timer;
+  }
+
+  Timer createPeriodicTimer(Duration period, void Function(Timer) onFire) {
+    late final _VirtualTimer timer;
+    timer = _VirtualTimer(
+      this,
+      now.add(period),
+      () => onFire(timer),
+      period: period,
+    );
+    _timers.add(timer);
+    return timer;
+  }
+
+  /// Advances virtual time, firing every due timer in due order and letting the
+  /// resulting async continuations settle before the next one.
+  Future<void> elapse(Duration delta) async {
+    final target = now.add(delta);
+    while (true) {
+      await _flushMicrotasks();
+      _VirtualTimer? next;
+      for (final timer in _timers) {
+        if (!timer.isActive || timer.dueAt.isAfter(target)) continue;
+        if (next == null || timer.dueAt.isBefore(next.dueAt)) {
+          next = timer;
+        }
+      }
+      if (next == null) break;
+      now = next.dueAt;
+      next.fire();
+    }
+    now = target;
+    await _flushMicrotasks();
+  }
+}
+
+/// `http.BaseClient` stub: two endpoints never answer, one answers discovery
+/// instantly but deliberately holds its comment endpoint so the 15s match
+/// deadline is exercised end to end.
+class _DeterministicSidecarClient extends http.BaseClient {
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) {
+    final host = request.url.host;
+    if (host == 'hang-a.invalid' || host == 'hang-b.invalid') {
+      return Completer<http.StreamedResponse>().future;
+    }
+    final path = request.url.path;
+    if (path.endsWith('/api/v2/search/anime')) {
+      return Future<http.StreamedResponse>.value(
+        _streamed(request, <String, Object?>{
+          'animes': <Object?>[
+            <String, Object?>{
+              'bangumiId': 'fast-1',
+              'animeTitle': 'Koori',
+              'episodeCount': 12,
+            },
+          ],
+        }),
+      );
+    }
+    if (path.startsWith('/api/v2/bangumi/')) {
+      return Future<http.StreamedResponse>.value(
+        _streamed(request, <String, Object?>{
+          'bangumi': <String, Object?>{
+            'episodes': <Object?>[
+              <String, Object?>{
+                'episodeId': 1001,
+                'episodeNumber': '1',
+                'episodeTitle': '第1话',
+              },
+              <String, Object?>{
+                'episodeId': 1002,
+                'episodeNumber': '2',
+                'episodeTitle': '第2话',
+              },
+            ],
+          },
+        }),
+      );
+    }
+    if (path.startsWith('/api/v2/comment/')) {
+      return Completer<http.StreamedResponse>().future;
+    }
+    return Future<http.StreamedResponse>.value(
+      _streamed(request, const <String, Object?>{}, status: 404),
+    );
+  }
+
+  static http.StreamedResponse _streamed(
+    http.BaseRequest request,
+    Object? json, {
+    int status = 200,
+  }) {
+    final bytes = utf8.encode(jsonEncode(json));
+    return http.StreamedResponse(
+      Stream<List<int>>.value(bytes),
+      status,
+      contentLength: bytes.length,
+      request: request,
+      headers: const <String, String>{
+        'content-type': 'application/json; charset=utf-8',
+      },
+    );
+  }
 }
 
 int _arrivalGapMs(_TestServer a, _TestServer b) {
