@@ -4,8 +4,9 @@
 //    manual rename must still refresh the UI when the raw path was never
 //    primed under that key.
 //  * Major 2 — phase 2 must merge the remote pool exactly once, and the
-//    automatic manual-search prompt is only allowed when a sidecar is really
-//    configured.
+//    automatic manual-search prompt is only allowed when a sidecar is both
+//    configured and actually reachable (launcher missing / cold start that never
+//    listened must stay silent).
 //
 // Deliberately self-contained (own fakes) so it never collides with
 // `display_info_controller_test.dart` or `danmaku_auto_load_wiring_test.dart`.
@@ -20,6 +21,7 @@ import 'package:vela_desktop/src/config/vela_runtime_config.dart';
 import 'package:vela_desktop/src/danmaku/danmu_api_sidecar_client.dart';
 import 'package:vela_desktop/src/danmaku/vela_danmaku_pipeline.dart';
 import 'package:vela_desktop/src/media/local_file_media_source_provider.dart';
+import 'package:vela_desktop/src/ui/vela_toast.dart';
 
 const _runtimeConfig = VelaRuntimeConfig(
   ajiRuntimeRoot: '',
@@ -218,6 +220,64 @@ void main() {
       expect(pipeline.applyRemoteCalls, 0);
       expect(controller.lastSearchPromptAuto, isTrue);
     });
+
+    test('a configured but unreachable sidecar never opens the search prompt',
+        () async {
+      // Real-machine Major (4.2): the launcher was missing, yet the dialog
+      // auto-opened after ~6 s. `canQuerySidecar` is configuration-only, so the
+      // prompt must be gated on the launcher error / reachability instead.
+      final pipeline = _StubPipeline(
+        userDanmakuDir: p.join(tempDir.path, 'user-danmaku'),
+        sidecarConfigured: true,
+        sidecarReachable: false,
+        sidecarError: '未找到侧车启动器：H:/vela/tools/danmu-api/launch.cmd',
+      );
+      addTearDown(pipeline.dispose);
+      final controller = buildController(pipeline: pipeline);
+      addTearDown(controller.dispose);
+      await controller.initialize();
+
+      await controller.openMediaItem(_item, showToast: false);
+      await _waitFor(
+        () => controller.activeToast?.title == '未自动匹配到弹幕',
+      );
+      await pumpEventQueue();
+
+      expect(controller.danmakuSearchPromptVersion, 0,
+          reason: 'a configured but dead sidecar must never pop the dialog');
+      expect(controller.lastSearchPromptAuto, isFalse);
+      expect(pipeline.applyRemoteCalls, 0);
+      // The launch failure stays visible as a warning instead of a dialog.
+      expect(controller.activeToast?.kind, VelaToastKind.warning);
+      expect(controller.activeToast?.subtitle, contains('未找到侧车启动器'));
+    });
+
+    test('a sidecar that never became reachable is not prompted', () async {
+      // Cold start in progress: `lastError` is still empty because the launcher
+      // cleared it before polling, so only the confirming ensure probe can tell
+      // that the process never listened.
+      final pipeline = _StubPipeline(
+        userDanmakuDir: p.join(tempDir.path, 'user-danmaku'),
+        sidecarConfigured: true,
+        sidecarReachable: false,
+      );
+      addTearDown(pipeline.dispose);
+      final controller = buildController(pipeline: pipeline);
+      addTearDown(controller.dispose);
+      await controller.initialize();
+
+      await controller.openMediaItem(_item, showToast: false);
+      await _waitFor(
+        () => controller.activeToast?.title == '未自动匹配到弹幕',
+      );
+      await pumpEventQueue();
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+
+      expect(controller.danmakuSearchPromptVersion, 0,
+          reason: 'an unreachable sidecar must never pop the search dialog');
+      expect(controller.lastSearchPromptAuto, isFalse);
+      expect(controller.activeToast?.subtitle, isNull);
+    });
   });
 }
 
@@ -263,9 +323,20 @@ class _StubPipeline extends VelaDanmakuPipeline {
   _StubPipeline({
     required String userDanmakuDir,
     required this.sidecarConfigured,
+    this.sidecarReachable = true,
+    this.sidecarError = '',
   }) : super(userDanmakuDir: userDanmakuDir);
 
   final bool sidecarConfigured;
+
+  /// Whether [ensureSidecarAvailable] reports a reachable process. Kept apart
+  /// from [sidecarConfigured] so a configured-but-dead sidecar can be modelled.
+  final bool sidecarReachable;
+
+  /// Mirrors the real client's `_lastError`, which the launcher writes when it
+  /// cannot spawn the process.
+  final String sidecarError;
+
   int applyRemoteCalls = 0;
   DanmuMatchFetchResult? matchResult;
 
@@ -273,7 +344,10 @@ class _StubPipeline extends VelaDanmakuPipeline {
   bool get canQuerySidecar => sidecarConfigured;
 
   @override
-  Future<bool> ensureSidecarAvailable() async => sidecarConfigured;
+  String get sidecarLastError => sidecarError;
+
+  @override
+  Future<bool> ensureSidecarAvailable() async => sidecarReachable;
 
   @override
   Future<List<DanmakuComment>> fetchSidecarComments(

@@ -1384,19 +1384,18 @@ class VelaPlayerController extends ChangeNotifier {
           } else if (localReportedEmpty &&
               remoteReportedEmpty &&
               pipeline.canQuerySidecar) {
-            // Both phases came back with nothing AND a sidecar was actually
-            // reachable: this is the only case that earns an automatic
-            // manual-search prompt. A missing/unconfigured sidecar must never
-            // pop the dialog.
-            final sidecarError = pipeline.sidecarLastError;
-            pushToast(
-              '未自动匹配到弹幕',
-              subtitle: sidecarError.trim().isNotEmpty
-                  ? sidecarError
-                  : '请通过本地 danmu_api 手动搜索绑定',
-              kind: VelaToastKind.warning,
+            // Both phases came back with nothing. `canQuerySidecar` only proves
+            // an endpoint is *configured*, so reachability still has to be
+            // confirmed asynchronously before the prompt may open; a missing
+            // launcher (or a cold start that never listened) must never pop the
+            // manual-search dialog.
+            unawaited(
+              _promptManualDanmakuSearchWhenSidecarReady(
+                pipeline: pipeline,
+                item: item,
+                generation: update.generation,
+              ),
             );
-            openManualDanmakuSearch(automatic: true);
           }
           notifyListeners();
       }
@@ -1457,6 +1456,51 @@ class VelaPlayerController extends ChangeNotifier {
       onUpdate: onUpdate,
     );
     await handle.completed;
+  }
+
+  /// Opens the automatic manual-search prompt for the current episode only when
+  /// the `danmu_api` sidecar really answered.
+  ///
+  /// [VelaDanmakuPipeline.canQuerySidecar] is a *configuration* check: it stays
+  /// true when the launcher is missing or the cold start never listened. The
+  /// authoritative signal is [VelaDanmakuPipeline.sidecarLastError], which every
+  /// `ensureSidecarAvailable` attempt refreshes, plus one final single-flight
+  /// `ensureSidecarAvailable` probe (the same call the remote phase and the
+  /// manual search already use, so it never spawns a second process). A
+  /// configured-but-unreachable sidecar surfaces the launch error in a toast and
+  /// deliberately keeps the dialog closed.
+  Future<void> _promptManualDanmakuSearchWhenSidecarReady({
+    required VelaDanmakuPipeline pipeline,
+    required MediaItem item,
+    required int generation,
+  }) async {
+    // Fast path: the launch/probe already failed earlier in this load, so the
+    // dialog must stay closed and no extra network work is needed.
+    var sidecarError = pipeline.sidecarLastError.trim();
+    var reachable = sidecarError.isEmpty;
+    if (reachable) {
+      reachable = await pipeline.ensureSidecarAvailable();
+      sidecarError = pipeline.sidecarLastError.trim();
+    }
+
+    if (_disposed || _currentItem?.locator != item.locator) return;
+    if (generation != _danmakuAutoLoad.currentGeneration) return;
+
+    if (!reachable) {
+      pushToast(
+        '未自动匹配到弹幕',
+        subtitle: sidecarError.isEmpty ? null : sidecarError,
+        kind: VelaToastKind.warning,
+      );
+      return;
+    }
+
+    pushToast(
+      '未自动匹配到弹幕',
+      subtitle: '请通过本地 danmu_api 手动搜索绑定',
+      kind: VelaToastKind.warning,
+    );
+    openManualDanmakuSearch(automatic: true);
   }
 
   /// Merges a phase-2 remote pool into the already-published timeline.
