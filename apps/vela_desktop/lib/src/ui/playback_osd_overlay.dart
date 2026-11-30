@@ -11,14 +11,8 @@ import 'package:vela_core/vela_core.dart';
 import '../app/vela_player_controller.dart';
 import '../danmaku/danmaku_style.dart';
 import '../danmaku/vela_danmaku_pipeline.dart';
+import 'slot_labels.dart';
 import 'vela_micro_widgets.dart';
-
-/// Tier suffix derived from the parsed chain flags (never from slot index).
-String _slotTierSuffix(QualitySlotSpec spec) {
-  if (spec.usesUpscale && spec.usesRife) return '超分+RIFE';
-  if (spec.usesRife) return 'RIFE 补帧';
-  return '超分';
-}
 
 enum _OsdPopover {
   none,
@@ -615,12 +609,14 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
     if (spec.slotIndex == 0) return '原画直通';
     // Show the conf `profile_name` plus the real tier suffix so e.g. an
     // upscale-only S2 is never mislabelled as RIFE. Long names are truncated
-    // to keep the pill row layout intact.
+    // by code points (runes) so surrogate pairs (emoji) are never split;
+    // the result stays within 20 code points including the ellipsis.
     var name = spec.name;
-    if (name.length > 20) {
-      name = '${name.substring(0, 19)}…';
+    final runes = name.runes;
+    if (runes.length > 20) {
+      name = '${String.fromCharCodes(runes.take(19))}…';
     }
-    return 'S${spec.slotIndex} $name · ${_slotTierSuffix(spec)}';
+    return 'S${spec.slotIndex} $name · ${slotTierSuffix(spec)}';
   }
 
   static String _fmt(Duration d) {

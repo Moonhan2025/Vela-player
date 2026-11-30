@@ -152,6 +152,70 @@ void main() {
     });
   });
 
+  group('stateStream read-back gate', () {
+    test('external >1x read-back converges silently while locked', () async {
+      await controller.switchQualitySlot(1);
+      final toastIdBefore = controller.activeToast?.id;
+      // Simulates an external rate change (mpv IPC / script) that bypasses
+      // controller.setRate: only the state stream reports the new rate.
+      backend.emitState(const PlaybackState(
+        status: PlaybackStatus.playing,
+        currentUri: 'ep1.mkv',
+        rate: 2.0,
+      ));
+      await pumpEventQueue();
+      expect(backend.rates.last, 1.0);
+      // Silent convergence: no new toast on top of the switch toast.
+      expect(controller.activeToast?.id, toastIdBefore);
+    });
+
+    test('converged 1.0x read-back never re-triggers the gate', () async {
+      await controller.switchQualitySlot(1);
+      backend.emitState(const PlaybackState(
+        status: PlaybackStatus.playing,
+        currentUri: 'ep1.mkv',
+        rate: 2.0,
+      ));
+      await pumpEventQueue();
+      final rateWrites = backend.rates.length;
+      backend.emitState(const PlaybackState(
+        status: PlaybackStatus.playing,
+        currentUri: 'ep1.mkv',
+        rate: 1.0,
+      ));
+      await pumpEventQueue();
+      expect(backend.rates.length, rateWrites);
+      expect(backend.rates.last, 1.0);
+    });
+
+    test('slower external read-back stays untouched while locked', () async {
+      await controller.switchQualitySlot(1);
+      final rateWrites = backend.rates.length;
+      backend.emitState(const PlaybackState(
+        status: PlaybackStatus.playing,
+        currentUri: 'ep1.mkv',
+        rate: 0.5,
+      ));
+      await pumpEventQueue();
+      expect(backend.rates.length, rateWrites);
+      expect(controller.playbackState.rate, 0.5);
+    });
+
+    test('unlocked enhancement passes external >1x read-back through', () async {
+      await controller.setAllowSpeedWithEnhancement(true);
+      await controller.switchQualitySlot(1);
+      final rateWrites = backend.rates.length;
+      backend.emitState(const PlaybackState(
+        status: PlaybackStatus.playing,
+        currentUri: 'ep1.mkv',
+        rate: 2.0,
+      ));
+      await pumpEventQueue();
+      expect(backend.rates.length, rateWrites);
+      expect(controller.playbackState.rate, 2.0);
+    });
+  });
+
   group('settings wiring', () {
     test('loadPlaybackUiSettings loads the persisted allow flag', () async {
       await store.setAllowSpeedWithEnhancement(true);

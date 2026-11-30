@@ -405,6 +405,13 @@ class VelaPlayerController extends ChangeNotifier {
           _clockAnchorPos = effectiveState.position;
           _clockAnchorWall = DateTime.now();
         }
+        // Defensive read-back gate: external rate changes (mpv IPC / scripts)
+        // bypass [setRate], so converge silently through the same lock gate
+        // whenever a locked read-back reports >1.0x. Once the backend reports
+        // 1.0x again the guard no longer fires — no setRate/stateStream loop.
+        if (speedLocked && effectiveState.rate > 1.0) {
+          _enforceSpeedLock();
+        }
         final pipeline = danmakuPipeline;
         if (pipeline is VelaDanmakuPipeline && state.duration > Duration.zero) {
           pipeline.updateMediaDuration(state.duration);

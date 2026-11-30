@@ -612,6 +612,73 @@ void main() {
   );
 
   testWidgets(
+    'OSD quality pill truncates long emoji slot names by code points',
+    (WidgetTester tester) async {
+      // 1920px so the wide emoji pill fits the control row without overflow.
+      await tester.binding.setSurfaceSize(const Size(1920, 1080));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      // A real (empty) conf file makes toQualityRuntimeConfig() non-null so
+      // initialize() loads the fake engine's emoji slot into the controller.
+      final createdDir = await tester.runAsync<Directory>(() async {
+        final created =
+            await Directory.systemTemp.createTemp('vela_emoji_slot_');
+        await File(p.join(created.path, 'animejanai.conf')).writeAsString('');
+        return created;
+      });
+      final dir = createdDir!;
+      addTearDown(() => dir.deleteSync(recursive: true));
+
+      final backend = _FakePlayerBackend();
+      final controller = VelaPlayerController(
+        runtimeConfig: VelaRuntimeConfig(
+          ajiRuntimeRoot: dir.path.replaceAll('\\', '/'),
+          animejanaiConfPath:
+              p.join(dir.path, 'animejanai.conf').replaceAll('\\', '/'),
+          defaultHwdec: 'nvdec',
+          defaultMediaDir: '',
+          danmuApiEndpoint: '',
+          danmuApiLauncherPath: '',
+        ),
+        playerBackend: backend,
+        qualityEngine: _EmojiSlotQualityEngine(),
+        danmakuPipeline: _FakeDanmakuPipeline(),
+        mediaProvider: _FakeMediaSourceProvider(),
+        identityResolver: _FakeMediaSourceProvider(),
+        historyStore: LocalWatchHistoryStore(persistToDisk: false),
+      );
+      addTearDown(controller.dispose);
+
+      await tester.runAsync(() async {
+        await controller.initialize();
+      });
+      await tester.pumpWidget(VelaDesktopApp(controller: controller));
+      await tester.pump(const Duration(milliseconds: 100));
+      await controller.openMediaItem(
+        const MediaItem(
+          id: 'emoji-ep',
+          providerId: 'fake',
+          kind: MediaSourceKind.localFile,
+          displayTitle: 'Emoji Episode.mkv',
+          locator: 'C:/videos/Emoji Episode.mkv',
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+      await controller.switchQualitySlot(1);
+      await tester.pump(const Duration(milliseconds: 100));
+
+      final name = _EmojiSlotQualityEngine.longName;
+      expect(name.runes.length, 25);
+      // 25 astral code points (50 UTF-16 units): a UTF-16 substring(0, 19)
+      // would split the 10th surrogate pair; runes must keep pairs intact.
+      final expectedName = '${String.fromCharCodes(name.runes.take(19))}…';
+      expect(expectedName.runes.length, 20);
+      expect(find.text('S1 $expectedName · 超分'), findsOneWidget);
+      expect(find.text('S1 $name · 超分'), findsNothing);
+    },
+  );
+
+  testWidgets(
     'fullscreen enter/exit keeps the transparent Plan B cutout',
     (WidgetTester tester) async {
       // DWM ghosting after leaving fullscreen is a Win32/DWM residue that a
@@ -1110,6 +1177,29 @@ class _FakeQualityEngine implements QualityProfileEngine {
   Future<void> dispose() async {
     await _slotController.close();
   }
+}
+
+/// Exposes an upscale slot whose conf name is 25 astral code points (emoji),
+/// exercising the OSD pill's rune-safe truncation.
+class _EmojiSlotQualityEngine extends _FakeQualityEngine {
+  static final String longName = List.filled(25, '🌸').join();
+
+  @override
+  List<QualitySlotSpec> get availableSlots => <QualitySlotSpec>[
+    const QualitySlotSpec(
+      slotIndex: 0,
+      name: '直通',
+      tier: QualityTier.passthrough,
+      backend: QualityBackendKind.passthrough,
+    ),
+    QualitySlotSpec(
+      slotIndex: 1,
+      name: longName,
+      tier: QualityTier.upscaleOnly,
+      backend: QualityBackendKind.tensorRt,
+      usesUpscale: true,
+    ),
+  ];
 }
 
 class _FakeDanmakuPipeline implements DanmakuPipeline {
