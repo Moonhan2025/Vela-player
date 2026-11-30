@@ -1500,6 +1500,78 @@ class _DanmakuSettingsPopoverState extends State<_DanmakuSettingsPopover> {
     );
   }
 
+  /// Three-way dedup aggressiveness for the pipeline's exact / near-duplicate /
+  /// cross-source layers. Tapping routes through
+  /// [VelaPlayerController.setDanmakuDedupStrength] so the legacy
+  /// `deduplicate` flag and `dedupStrength` stay consistent.
+  void _setDedupStrength(DanmakuDedupStrength strength) {
+    if (_ctrl.danmakuDedupStrength == strength) return;
+    unawaited(_ctrl.setDanmakuDedupStrength(strength));
+    setState(() {});
+  }
+
+  Widget _dedupStrengthPresets() {
+    final active = _ctrl.danmakuDedupStrength;
+    Widget chip(String label, DanmakuDedupStrength value) {
+      final isActive = active == value;
+      return Expanded(
+        child: GestureDetector(
+          key: ValueKey<String>('danmaku-dedup-${value.name}'),
+          behavior: HitTestBehavior.opaque,
+          onTap: () => _setDedupStrength(value),
+          child: Container(
+            height: 28,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: isActive
+                  ? const Color(0xFFFB7299)
+                  : const Color(0xFF2A2C33),
+              borderRadius: BorderRadius.circular(6),
+            ),
+            child: Text(
+              label,
+              style: TextStyle(
+                color: isActive ? Colors.white : Colors.white70,
+                fontSize: 11.5,
+                fontWeight: isActive ? FontWeight.w600 : FontWeight.w400,
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Column(
+      key: const ValueKey<String>('danmaku-dedup-strength'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        const Row(
+          children: <Widget>[
+            Text(
+              '去重强度',
+              style: TextStyle(color: Colors.white70, fontSize: 11.5),
+            ),
+            Spacer(),
+            Text(
+              '精确 · 近重复 · 跨源合并',
+              style: TextStyle(color: Colors.white38, fontSize: 10.5),
+            ),
+          ],
+        ),
+        const SizedBox(height: 5),
+        Row(
+          children: <Widget>[
+            chip('关闭', DanmakuDedupStrength.off),
+            const SizedBox(width: 6),
+            chip('标准', DanmakuDedupStrength.standard),
+            const SizedBox(width: 6),
+            chip('强力', DanmakuDedupStrength.aggressive),
+          ],
+        ),
+      ],
+    );
+  }
+
   Widget _switchRow(
     String label,
     bool value,
@@ -1598,7 +1670,9 @@ class _DanmakuSettingsPopoverState extends State<_DanmakuSettingsPopover> {
               ),
             ],
           ),
-          const SizedBox(height: 4),
+          const SizedBox(height: 10),
+          _dedupStrengthPresets(),
+          const SizedBox(height: 2),
           _sliderRow(
             '显示区域',
             _ctrl.danmakuDisplayArea,
