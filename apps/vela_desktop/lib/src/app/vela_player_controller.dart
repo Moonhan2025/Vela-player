@@ -306,6 +306,27 @@ class VelaPlayerController extends ChangeNotifier {
     return _normalizeDisplayLocator(rawPath);
   }
 
+  /// Resolves the raw local path behind [identityKey] when the open-time
+  /// priming map has no entry: first the currently open item (its resolved
+  /// episodeKey or its display key), then persisted watch history.
+  String? _lookupRawPathForIdentityKey(String identityKey) {
+    final item = _currentItem;
+    if (item != null) {
+      final locator = item.locator.trim();
+      if (locator.isNotEmpty &&
+          (_currentIdentity?.episodeKey == identityKey ||
+              displayIdentityKeyFor(locator) == identityKey)) {
+        return locator;
+      }
+    }
+    for (final entry in historyStore.entries) {
+      if (entry.episodeKey == identityKey && entry.locator.trim().isNotEmpty) {
+        return entry.locator.trim();
+      }
+    }
+    return null;
+  }
+
   /// Persists (null/empty = restore default) a user manual display title and
   /// refreshes [displayInfoListenable] without rebuilding the stage tree.
   Future<void> setManualMediaDisplayTitle(
@@ -313,13 +334,19 @@ class VelaPlayerController extends ChangeNotifier {
     String? customTitle,
   ) async {
     if (_disposed || identityKey.isEmpty) return;
-    final rawPath = _displayRawPaths[identityKey];
+    var rawPath = _displayRawPaths[identityKey];
+    // Not primed under this key yet (rename issued right after an episodeKey
+    // was learned, a drawer entry, or a resumed session): recover the raw
+    // path from the open item / persisted history so the rename refreshes the
+    // UI immediately instead of only persisting for the next open.
+    rawPath ??= _lookupRawPathForIdentityKey(identityKey);
     if (rawPath == null) {
       // Item neither opened nor visible yet: persist only; the override
       // applies the next time the item is resolved.
       await historyStore.setManualTitle(identityKey, customTitle);
       return;
     }
+    _displayRawPaths[identityKey] = rawPath;
     final folderKey = _seriesFolderKeyFor(rawPath);
     final info = await _titleMatcher.setManualTitle(
       identityKey: identityKey,
@@ -388,10 +415,12 @@ class VelaPlayerController extends ChangeNotifier {
 
   /// Synchronous filename/manual/cached snapshot (never blocks open), then an
   /// unawaited serial Bangumi backfill for plain filename fallbacks only.
-  void _primeDisplayInfo(String rawPath, {MediaEpisodeIdentity? identity}) {
-    if (_disposed) return;
+  ///
+  /// Returns the display key that was primed, or null when nothing was primed.
+  String? _primeDisplayInfo(String rawPath, {MediaEpisodeIdentity? identity}) {
+    if (_disposed) return null;
     final trimmed = rawPath.trim();
-    if (trimmed.isEmpty) return;
+    if (trimmed.isEmpty) return null;
     final key = identity?.episodeKey ?? displayIdentityKeyFor(trimmed);
     _displayRawPaths[key] = trimmed;
     final folderKey = _seriesFolderKeyFor(trimmed);
@@ -406,6 +435,57 @@ class VelaPlayerController extends ChangeNotifier {
         _displayResolveRequested.add(key)) {
       unawaited(_backfillDisplayInfo(key, trimmed, folderKey));
     }
+    return key;
+  }
+
+  /// Re-keys display metadata once `episodeIdentity` became known.
+  ///
+  /// [openMediaItem] can only prime the normalized locator key before identity
+  /// resolution finishes, while the queue drawer, rename dialog and danmaku
+  /// binding all read `episodeIdentity.episodeKey`. Re-priming under the
+  /// resolved key keeps one entry per episode; when the locator key already
+  /// resolved a real (non-fallback) title, that result is migrated instead of
+  /// being requested from Bangumi again.
+  void _alignDisplayInfoToResolvedIdentity(MediaItem item, String? initialKey) {
+    if (_disposed) return;
+    final identity = _currentIdentity;
+    if (identity == null) return;
+    final episodeKey = identity.episodeKey.trim();
+    if (episodeKey.isEmpty || episodeKey == initialKey) return;
+
+    final previous = initialKey == null ? null : _displayInfo.value[initialKey];
+    if (previous != null &&
+        previous.source != DisplayTitleSource.filenameFallback) {
+      _displayRawPaths[episodeKey] = item.locator.trim();
+      _displayResolveRequested.add(episodeKey);
+      _putDisplayInfo(
+        MediaDisplayInfo(
+          identityKey: episodeKey,
+          primaryTitle: previous.primaryTitle,
+          originalFileName: previous.originalFileName,
+          source: previous.source,
+          seriesFolderKey: previous.seriesFolderKey,
+          bangumiSubjectId: previous.bangumiSubjectId,
+          confidence: previous.confidence,
+          episodeNumber: previous.episodeNumber,
+          isSpecialOrExtra: previous.isSpecialOrExtra,
+          claims: previous.claims,
+        ),
+      );
+      if (initialKey != null) {
+        _displayRawPaths.remove(initialKey);
+        _removeDisplayInfo(initialKey);
+      }
+      return;
+    }
+    _primeDisplayInfo(item.locator, identity: identity);
+  }
+
+  void _removeDisplayInfo(String identityKey) {
+    if (_disposed || !_displayInfo.value.containsKey(identityKey)) return;
+    final next = Map<String, MediaDisplayInfo>.of(_displayInfo.value)
+      ..remove(identityKey);
+    _displayInfo.value = Map<String, MediaDisplayInfo>.unmodifiable(next);
   }
 
   Future<void> _backfillDisplayInfo(
@@ -1056,7 +1136,8 @@ class VelaPlayerController extends ChangeNotifier {
     // Display metadata: synchronous filename fallback first (never blocks
     // open), async Bangumi backfill rides the matcher's serial queue.
     _resetDisplayInfos();
-    _primeDisplayInfo(item.locator, identity: item.episodeIdentity);
+    final initialDisplayKey =
+        _primeDisplayInfo(item.locator, identity: item.episodeIdentity);
     await _refreshLocalPlaylist(item);
     _statusMessage = '正在打开 ${item.displayTitle}…';
     notifyListeners();
@@ -1112,6 +1193,10 @@ class VelaPlayerController extends ChangeNotifier {
         );
       }
       await _persistCurrentWatchProgress(force: true);
+
+      // `episodeKey` only exists now: re-key display metadata before the
+      // danmaku load so drawer / rename / binding all share one key.
+      _alignDisplayInfoToResolvedIdentity(item, initialDisplayKey);
 
       // Load danmaku in background without delaying first video frame.
       _localDanmakuHintShown = false;
@@ -1271,10 +1356,8 @@ class VelaPlayerController extends ChangeNotifier {
           notifyListeners();
 
         case DanmakuAutoLoadPhase.completed:
-          final remote = update.remoteSnapshot;
-          if (remote != null) {
-            unawaited(_applyRemoteDanmaku(item, remote));
-          }
+          // The remote pool is merged exactly once, in `remoteSupplemented`;
+          // re-applying it here would rebuild the timeline a second time.
           if (!update.hasAnyExternalSource) remoteReportedEmpty = true;
           final matchedEpisodeId = pipeline.lastMatchedEpisodeId;
           if (matchedEpisodeId != null) {
@@ -1298,9 +1381,13 @@ class VelaPlayerController extends ChangeNotifier {
                 kind: VelaToastKind.success,
               );
             }
-          } else if (localReportedEmpty && remoteReportedEmpty) {
-            // Both phases came back with nothing: this is the only case that
-            // earns an automatic manual-search prompt.
+          } else if (localReportedEmpty &&
+              remoteReportedEmpty &&
+              pipeline.canQuerySidecar) {
+            // Both phases came back with nothing AND a sidecar was actually
+            // reachable: this is the only case that earns an automatic
+            // manual-search prompt. A missing/unconfigured sidecar must never
+            // pop the dialog.
             final sidecarError = pipeline.sidecarLastError;
             pushToast(
               '未自动匹配到弹幕',

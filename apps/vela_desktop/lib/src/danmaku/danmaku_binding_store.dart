@@ -87,7 +87,14 @@ class DiskDanmakuBindingStore implements DanmakuBindingCacheStore {
                 if (binding.isExpired(now)) continue;
                 parsed.add(binding);
               }
-              _memory.importAll(parsed);
+              // A `put` can land while this read is in flight. Snapshot the
+              // in-memory bindings first and replay them after the import so
+              // the disk snapshot can never clobber a cold-start write.
+              final inFlightWrites = _memory.exportAll();
+              _memory.importAll(<DanmakuEpisodeBinding>[
+                ...parsed,
+                ...inFlightWrites,
+              ]);
             }
           }
         }
