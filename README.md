@@ -20,6 +20,10 @@
 
 </div>
 
+<p align="center">
+  <img src="docs/assets/playback.jpg" alt="Vela 播放界面：满屏弹幕 + B 站式底栏 + 透明顶栏" width="100%">
+</p>
+
 ---
 
 > [!NOTE]
