@@ -327,6 +327,10 @@ class _EpisodeQueueTileState extends State<_EpisodeQueueTile> {
                         final identityKey = widget.controller
                             .displayIdentityKeyFor(_rawPath);
                         final info = infos[identityKey];
+                        // Filename fallback keeps the original stem-only title
+                        // (no extension); only resolved titles take over.
+                        final resolved = info != null &&
+                            info.source != DisplayTitleSource.filenameFallback;
                         final subtitle =
                             info != null && info.hasDistinctSubtitle
                                 ? info.originalFileName
@@ -335,7 +339,7 @@ class _EpisodeQueueTileState extends State<_EpisodeQueueTile> {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: <Widget>[
                             Text(
-                              info?.primaryTitle ?? fallbackTitle,
+                              resolved ? info.primaryTitle : fallbackTitle,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(

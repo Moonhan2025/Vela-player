@@ -363,7 +363,8 @@ class _VelaShellPageState extends State<VelaShellPage>
     final statsOpen = _statsOverlayMode.value != MediaStatsOverlayMode.hidden;
     if (statsOpen &&
         (key == LogicalKeyboardKey.pageUp ||
-            key == LogicalKeyboardKey.pageDown)) {
+            key == LogicalKeyboardKey.pageDown) &&
+        !_isTextInputFocused()) {
       _statsOverlayKey.currentState
           ?.cyclePage(key == LogicalKeyboardKey.pageDown ? 1 : -1);
       return KeyEventResult.handled;

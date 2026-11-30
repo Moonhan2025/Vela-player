@@ -2,7 +2,8 @@ import 'dart:async';
 
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
-import 'package:vela_core/vela_core.dart' show MediaDisplayInfo;
+import 'package:vela_core/vela_core.dart'
+    show DisplayTitleSource, MediaDisplayInfo;
 
 import '../app/release_update_check.dart';
 import '../app/vela_player_controller.dart';
@@ -121,6 +122,10 @@ class _CustomTitleBarState extends State<CustomTitleBar> {
                     valueListenable: controller.displayInfoListenable,
                     builder: (context, infos, _) {
                       final info = _displayInfoFor(infos);
+                      // Filename fallback keeps the existing display title;
+                      // only Bangumi/manual titles replace it.
+                      final resolved = info != null &&
+                          info.source != DisplayTitleSource.filenameFallback;
                       final subtitle =
                           info != null && info.hasDistinctSubtitle
                               ? info.originalFileName
@@ -130,7 +135,7 @@ class _CustomTitleBarState extends State<CustomTitleBar> {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: <Widget>[
                           Text(
-                            info?.primaryTitle ?? _title(),
+                            resolved ? info.primaryTitle : _title(),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(

@@ -11,6 +11,7 @@ import 'package:vela_desktop/main.dart';
 import 'package:vela_desktop/src/app/vela_player_controller.dart';
 import 'package:vela_desktop/src/config/vela_runtime_config.dart';
 import 'package:vela_desktop/src/media/local_file_media_source_provider.dart';
+import 'package:vela_desktop/src/ui/custom_title_bar.dart';
 import 'package:vela_desktop/src/ui/danmaku_canvas_overlay.dart';
 import 'package:vela_desktop/src/ui/media_stats_overlay.dart';
 
@@ -32,7 +33,7 @@ const _item = MediaItem(
 );
 
 const _frierenItem = MediaItem(
-  id: 'frieren-ep',
+  id: 'c:/videos/[ani] frieren - 01 [1080p].mkv',
   providerId: 'fake',
   kind: MediaSourceKind.localFile,
   displayTitle: '[ANi] Frieren - 01 [1080p].mkv',
@@ -301,6 +302,9 @@ void main() {
       await tester.tap(
         find.byKey(const ValueKey<String>('osd-episode-queue')),
       );
+      // First pump starts the slide-in animation; the second settles it so the
+      // tile is inside the viewport before the long-press hit test.
+      await tester.pump();
       await tester.pump(const Duration(milliseconds: 260));
       expect(
         find.byKey(const ValueKey<String>('episode-queue-drawer')),
@@ -328,6 +332,9 @@ void main() {
       await tester.tap(
         find.byKey(const ValueKey<String>('display-rename-save')),
       );
+      // First pump starts the dialog pop transition; the second removes the
+      // faded-out EditableText from the tree.
+      await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
 
       final key = controller.displayIdentityKeyFor(ep1);
@@ -335,7 +342,20 @@ void main() {
       expect(info?.primaryTitle, '我的显示名');
       expect(info?.source, DisplayTitleSource.manualOverride);
       // Title bar and queue tile both pick the manual name up.
-      expect(find.text('我的显示名'), findsNWidgets(2));
+      expect(
+        find.descendant(
+          of: find.byType(CustomTitleBar),
+          matching: find.text('我的显示名'),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey<String>('episode-queue-drawer')),
+          matching: find.text('我的显示名'),
+        ),
+        findsOneWidget,
+      );
     },
   );
 
@@ -671,16 +691,17 @@ class _FakeQualityEngine implements QualityProfileEngine {
     QualitySlotSpec(
       slotIndex: 2,
       name: '超分+补帧',
-      tier: QualityTier.upscaleAndInterpolate,
+      tier: QualityTier.flagship,
       backend: QualityBackendKind.tensorRt,
       usesUpscale: true,
-      usesInterpolation: true,
+      usesRife: true,
     ),
     QualitySlotSpec(
       slotIndex: 3,
       name: '实验',
-      tier: QualityTier.experimental,
+      tier: QualityTier.custom,
       backend: QualityBackendKind.tensorRt,
+      isExperimental: true,
     ),
   ];
 
