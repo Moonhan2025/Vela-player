@@ -1,13 +1,13 @@
-; Vela Stage 1 M3 单文件安装器（NSIS 3.10，免管理员，中文界面）
+; Vela Stage 1 M4 单文件安装器（NSIS 3.10，免管理员，中文界面）
 ;
 ; 构建（Git Bash 下必须禁用 MSYS 路径转换；推荐直接运行
 ; packaging/package_windows.ps1，由它注入全部 /D 参数）：
 ;   MSYS2_ARG_CONV_EXCL='*' makensis.exe /V3 /INPUTCHARSET UTF8 \
 ;     /DPAYLOAD_DIR="<staging/Vela>" \
-;     /DOUTPUT_FILE="<output-dir>/Vela-Setup-m3.exe" \
+;     /DOUTPUT_FILE="<output-dir>/Vela-Setup-m4.exe" \
 ;     /DPAYLOAD_SIZE_KB=<kb> \
-;     /DAPP_VERSION=0.6.0 \
-;     /DAPP_VERSION_QUAD=0.6.0.0 \
+;     /DAPP_VERSION=0.7.0 \
+;     /DAPP_VERSION_QUAD=0.7.0.0 \
 ;     packaging/vela_installer.nsi
 ;
 ; 约束：
@@ -37,10 +37,10 @@ SetCompressor /SOLID lzma
   !define PAYLOAD_SIZE_KB 0
 !endif
 !ifndef APP_VERSION
-  !define APP_VERSION "0.6.0"
+  !define APP_VERSION "0.7.0"
 !endif
 !ifndef APP_VERSION_QUAD
-  !define APP_VERSION_QUAD "0.6.0.0"
+  !define APP_VERSION_QUAD "0.7.0.0"
 !endif
 
 !define APP_NAME "Vela"
