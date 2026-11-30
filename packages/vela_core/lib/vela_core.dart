@@ -2,6 +2,8 @@
 library;
 
 export 'src/danmaku/danmaku_pipeline.dart';
+export 'src/media/bangumi_title_matcher.dart';
+export 'src/media/media_display_info.dart';
 export 'src/media/media_source.dart';
 export 'src/media/playback_queue.dart';
 export 'src/playback/player_backend.dart';

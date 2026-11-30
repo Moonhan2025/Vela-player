@@ -1,0 +1,532 @@
+import 'package:meta/meta.dart';
+
+/// Origin of the display title shown in OSD / episode queue.
+///
+/// Strictly decoupled from [MediaIdentity.canonicalId] and
+/// [MediaEpisodeIdentity.episodeKey]: changing display metadata must never
+/// alter playback history keys, queue identity, or danmaku binding keys.
+enum DisplayTitleSource {
+  /// Original filename (basename) fallback when unmatched, low-confidence,
+  /// or special/OVA content.
+  filenameFallback,
+
+  /// High-confidence Chinese title (`name_cn`) resolved from Bangumi.
+  bangumiMatched,
+
+  /// User-edited display title persisted locally (highest priority).
+  manualOverride,
+}
+
+/// Structured claims extracted purely from a filename stem (never full path).
+///
+/// Reused by both Bangumi query sanitization and the `i/T` panel to contrast
+/// "filename claimed" specs against live `mpv` measured properties.
+@immutable
+class FilenameMediaClaims {
+  const FilenameMediaClaims({
+    required this.rawFileName,
+    required this.cleanSeriesTitle,
+    this.seasonNumber,
+    this.episodeNumber,
+    this.isSpecialOrExtra = false,
+    this.claimedResolution,
+    this.claimedVideoCodec,
+    this.claimedBitDepth,
+    this.claimedHdr,
+    this.claimedAudioCodec,
+    this.claimedSource,
+  });
+
+  /// Basename without any directory component (e.g. `[ANi] Frieren - 01.mkv`).
+  final String rawFileName;
+
+  /// Path-free, tag-stripped title safe for network metadata queries.
+  final String cleanSeriesTitle;
+
+  final int? seasonNumber;
+  final int? episodeNumber;
+  final bool isSpecialOrExtra;
+
+  final String? claimedResolution;
+  final String? claimedVideoCodec;
+  final String? claimedBitDepth;
+  final String? claimedHdr;
+  final String? claimedAudioCodec;
+  final String? claimedSource;
+
+  /// Human-readable one-line summary for the `i/T` stats panel.
+  String formatClaimSummary() {
+    final parts = <String>[
+      if (claimedSource != null) claimedSource!,
+      if (claimedResolution != null) claimedResolution!,
+      if (claimedVideoCodec != null) claimedVideoCodec!,
+      if (claimedBitDepth != null) claimedBitDepth!,
+      if (claimedHdr != null) claimedHdr!,
+      if (claimedAudioCodec != null) claimedAudioCodec!,
+    ];
+    return parts.isEmpty ? '文件名未声称规格' : parts.join(' · ');
+  }
+}
+
+/// Presentation-only metadata bound to a media item by [identityKey].
+@immutable
+class MediaDisplayInfo {
+  const MediaDisplayInfo({
+    required this.identityKey,
+    required this.primaryTitle,
+    required this.originalFileName,
+    required this.source,
+    this.seriesFolderKey,
+    this.bangumiSubjectId,
+    this.confidence = 0.0,
+    this.episodeNumber,
+    this.isSpecialOrExtra = false,
+    this.claims,
+  });
+
+  factory MediaDisplayInfo.filenameFallback({
+    required String identityKey,
+    required String rawPathOrFileName,
+    String? seriesFolderKey,
+    FilenameMediaClaims? claims,
+  }) {
+    final parsed = claims ?? MediaTitleSanitizer.parseFilename(rawPathOrFileName);
+    return MediaDisplayInfo(
+      identityKey: identityKey,
+      seriesFolderKey: seriesFolderKey,
+      primaryTitle: parsed.rawFileName,
+      originalFileName: parsed.rawFileName,
+      source: DisplayTitleSource.filenameFallback,
+      confidence: 0.0,
+      episodeNumber: parsed.episodeNumber,
+      isSpecialOrExtra: parsed.isSpecialOrExtra,
+      claims: parsed,
+    );
+  }
+
+  /// Stable reference key (typically `episodeIdentity.episodeKey` or normalized
+  /// locator). Read-only link; never written back into `MediaIdentity`.
+  final String identityKey;
+
+  /// Opaque local folder identifier used only for same-folder caching.
+  /// Never transmitted over the network.
+  final String? seriesFolderKey;
+
+  /// Main title displayed in OSD / queue (manual > Bangumi `name_cn` > file).
+  final String primaryTitle;
+
+  /// Original basename shown as secondary subtitle when [hasDistinctSubtitle].
+  final String originalFileName;
+
+  final DisplayTitleSource source;
+  final int? bangumiSubjectId;
+  final double confidence;
+  final int? episodeNumber;
+  final bool isSpecialOrExtra;
+  final FilenameMediaClaims? claims;
+
+  /// True when the UI should render [originalFileName] as a subtitle beneath
+  /// [primaryTitle].
+  bool get hasDistinctSubtitle {
+    if (source == DisplayTitleSource.filenameFallback) return false;
+    final p = primaryTitle.trim().toLowerCase();
+    final o = originalFileName.trim().toLowerCase();
+    return p.isNotEmpty && o.isNotEmpty && p != o;
+  }
+
+  MediaDisplayInfo copyWith({
+    String? primaryTitle,
+    DisplayTitleSource? source,
+    int? bangumiSubjectId,
+    bool clearBangumiSubjectId = false,
+    double? confidence,
+  }) {
+    return MediaDisplayInfo(
+      identityKey: identityKey,
+      seriesFolderKey: seriesFolderKey,
+      primaryTitle: primaryTitle ?? this.primaryTitle,
+      originalFileName: originalFileName,
+      source: source ?? this.source,
+      bangumiSubjectId: clearBangumiSubjectId
+          ? null
+          : (bangumiSubjectId ?? this.bangumiSubjectId),
+      confidence: confidence ?? this.confidence,
+      episodeNumber: episodeNumber,
+      isSpecialOrExtra: isSpecialOrExtra,
+      claims: claims,
+    );
+  }
+
+  Map<String, Object?> toJson() => <String, Object?>{
+        'identityKey': identityKey,
+        'primaryTitle': primaryTitle,
+        'originalFileName': originalFileName,
+        'source': source.name,
+        if (bangumiSubjectId != null) 'bangumiSubjectId': bangumiSubjectId,
+        'confidence': confidence,
+        if (episodeNumber != null) 'episodeNumber': episodeNumber,
+        'isSpecialOrExtra': isSpecialOrExtra,
+      };
+
+  static MediaDisplayInfo? fromJson(Object? raw) {
+    if (raw is! Map<Object?, Object?>) return null;
+    final identityKey = raw['identityKey'] as String?;
+    final primaryTitle = raw['primaryTitle'] as String?;
+    final originalFileName = raw['originalFileName'] as String?;
+    if (identityKey == null ||
+        identityKey.isEmpty ||
+        primaryTitle == null ||
+        primaryTitle.isEmpty ||
+        originalFileName == null ||
+        originalFileName.isEmpty) {
+      return null;
+    }
+    final sourceName = raw['source'] as String?;
+    final source = DisplayTitleSource.values.firstWhere(
+      (e) => e.name == sourceName,
+      orElse: () => DisplayTitleSource.filenameFallback,
+    );
+    return MediaDisplayInfo(
+      identityKey: identityKey,
+      primaryTitle: primaryTitle,
+      originalFileName: originalFileName,
+      source: source,
+      bangumiSubjectId: (raw['bangumiSubjectId'] as num?)?.toInt(),
+      confidence: (raw['confidence'] as num?)?.toDouble() ?? 0.0,
+      episodeNumber: (raw['episodeNumber'] as num?)?.toInt(),
+      isSpecialOrExtra: raw['isSpecialOrExtra'] == true,
+    );
+  }
+}
+
+/// Pure-Dart filename sanitizer and claimed-spec extractor.
+///
+/// Guarantees that directory segments, drive letters, and release-group noise
+/// are stripped before any title leaves the local machine.
+abstract final class MediaTitleSanitizer {
+  static const Set<String> _videoExtensions = <String>{
+    '.mkv',
+    '.mp4',
+    '.mov',
+    '.avi',
+    '.webm',
+    '.m2ts',
+    '.ts',
+    '.flv',
+    '.m4v',
+  };
+
+  static final RegExp _specialTokenRegex = RegExp(
+    r'(?:^|[\s\[\(\-_【（\.])'
+    r'(?:SP\d*|OVA\d*|OAD\d*|Special\d*|NCOP\d*|NCED\d*|PV\d*|CM\d*|Menu\d*|'
+    r'Preview\d*|Recap\d*|Bonus\d*|Extra\d*|特典|映像特典|番外|总集篇|總集篇|剧场版特典)'
+    r'(?:$|[\s\]\)\-_】）\.])',
+    caseSensitive: false,
+  );
+
+  static final RegExp _trailingTechNoiseRegex = RegExp(
+    r'(?:^|[\s\._\-])(?:'
+    r'2160p|1440p|1080p|1080i|720p|576p|480p|4K|UHD|FHD|'
+    r'HEVC|AVC|AV1|VP9|H\.?265|H\.?264|x265|x264|'
+    r'10bit|8bit|Hi10P?|HDR10\+?|HDR|HLG|DoVi|'
+    r'BDRip|Blu-?Ray|BDMV|BDRemux|WEB-?DL|WEBRip|TVRip|HDTV|DVDRip|'
+    r'FLAC|AAC|AC3|EAC3|DDP|DTS(?:-HD)?|TrueHD|Opus|'
+    r'Baha|B-Global|CR|AMZN|NF|CHS|CHT|BIG5|GB|JP|JPN|ASS|SRT|'
+    r'简日双语|繁日双语|简繁日内封|简日内嵌|繁日内嵌|内封字幕|内嵌字幕'
+    r')(?=$|[\s\._\-])',
+    caseSensitive: false,
+  );
+
+  /// Strips any POSIX or Windows directory prefix and returns basename only.
+  static String stripDirectory(String rawPathOrName) {
+    final trimmed = rawPathOrName.trim();
+    if (trimmed.isEmpty) return '';
+    final parts = trimmed.split(RegExp(r'[/\\]+'));
+    for (var i = parts.length - 1; i >= 0; i--) {
+      if (parts[i].trim().isNotEmpty) {
+        return parts[i].trim();
+      }
+    }
+    return trimmed;
+  }
+
+  /// Strips a trailing known video extension from a basename.
+  static String stripVideoExtension(String fileName) {
+    final dot = fileName.lastIndexOf('.');
+    if (dot <= 0) return fileName;
+    final ext = fileName.substring(dot).toLowerCase();
+    if (_videoExtensions.contains(ext)) {
+      return fileName.substring(0, dot);
+    }
+    return fileName;
+  }
+
+  /// Parses a local file path or basename into clean query + claimed specs.
+  static FilenameMediaClaims parseFilename(String rawPathOrName) {
+    final baseName = stripDirectory(rawPathOrName);
+    final stem = stripVideoExtension(baseName);
+    final normalized = stem.replaceAll('_', ' ').trim();
+
+    final isSpecial = _specialTokenRegex.hasMatch(normalized);
+    final resolution = _matchResolution(normalized);
+    final videoCodec = _matchVideoCodec(normalized);
+    final bitDepth = _matchBitDepth(normalized);
+    final hdr = _matchHdr(normalized);
+    final audioCodec = _matchAudioCodec(normalized);
+    final source = _matchSource(normalized);
+
+    int? season;
+    int? episode;
+    var work = normalized;
+
+    final sxe = RegExp(r'[Ss](\d{1,2})\s*[Ee](\d{1,4})').firstMatch(work);
+    if (sxe != null) {
+      season = int.tryParse(sxe.group(1)!);
+      episode = int.tryParse(sxe.group(2)!);
+      work = work.substring(0, sxe.start);
+    } else {
+      final bracketEp = RegExp(
+        r'\[(\d{1,3})(?:v\d+)?\](?=\s*(?:\[|\(|$))',
+        caseSensitive: false,
+      ).firstMatch(work);
+      if (bracketEp != null) {
+        final parsedNum = int.tryParse(bracketEp.group(1)!);
+        if (parsedNum != null && parsedNum > 0 && parsedNum < 1000) {
+          episode = parsedNum;
+          work = work.substring(0, bracketEp.start);
+        }
+      }
+    }
+
+    var cleaned = work
+        .replaceAll(RegExp(r'\[[^\]]*\]'), ' ')
+        .replaceAll(RegExp(r'【[^】]*】'), ' ')
+        .replaceAll(
+          RegExp(
+            r'\([^\)]*(1080p|2160p|720p|4K|HEVC|AVC|AV1|x264|x265|FLAC|AAC|WEB|BDRip|Baha|MP4|MKV|10bit|CHS|CHT)[^\)]*\)',
+            caseSensitive: false,
+          ),
+          ' ',
+        )
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+
+    if (episode == null) {
+      final epPattern = RegExp(
+        r'(?:^|\s|[-_])(?:EP?|第)\s*(\d{1,4})(?:[话集話回])?(?:\s|$|v\d)',
+        caseSensitive: false,
+      ).firstMatch(cleaned);
+      if (epPattern != null) {
+        episode = int.tryParse(epPattern.group(1)!);
+        cleaned = cleaned.substring(0, epPattern.start).trim();
+      } else {
+        final trailingNum =
+            RegExp(r'\s[-#]\s*(\d{1,4})(?:\s|v\d|$)').firstMatch(cleaned);
+        if (trailingNum != null) {
+          episode = int.tryParse(trailingNum.group(1)!);
+          cleaned = cleaned.substring(0, trailingNum.start).trim();
+        }
+      }
+    }
+
+    cleaned = cleaned.replaceAll(_trailingTechNoiseRegex, ' ');
+    cleaned = sanitizeForNetworkQuery(cleaned);
+    if (cleaned.isEmpty) {
+      cleaned = sanitizeForNetworkQuery(stem);
+    }
+
+    season ??= extractSeasonHint(cleaned);
+
+    return FilenameMediaClaims(
+      rawFileName: baseName,
+      cleanSeriesTitle: cleaned,
+      seasonNumber: season,
+      episodeNumber: episode,
+      isSpecialOrExtra: isSpecial,
+      claimedResolution: resolution,
+      claimedVideoCodec: videoCodec,
+      claimedBitDepth: bitDepth,
+      claimedHdr: hdr,
+      claimedAudioCodec: audioCodec,
+      claimedSource: source,
+    );
+  }
+
+  /// Final privacy guard before any string can be dispatched to Bangumi.
+  static String sanitizeForNetworkQuery(String raw) {
+    var s = raw
+        .replaceAll(RegExp(r'[A-Za-z]:\\'), ' ')
+        .replaceAll(RegExp(r'[/\\]+'), ' ')
+        .replaceAll(RegExp(r'[-.\s]+$'), '')
+        .replaceAll(RegExp(r'^[-.\s]+'), '')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+    if (s.length > 80) {
+      s = s.substring(0, 80).trim();
+    }
+    return s;
+  }
+
+  /// Extracts an explicit season number (>= 2) from a title string if present.
+  static int? extractSeasonHint(String title) {
+    final sDigit = RegExp(
+      r'(?:season\s*|s)(\d{1,2})(?=$|[\s\W])',
+      caseSensitive: false,
+    ).firstMatch(title);
+    if (sDigit != null) {
+      return int.tryParse(sDigit.group(1)!);
+    }
+    final ordinal = RegExp(
+      r'(\d)(?:nd|rd|th)\s+season',
+      caseSensitive: false,
+    ).firstMatch(title);
+    if (ordinal != null) {
+      return int.tryParse(ordinal.group(1)!);
+    }
+    final zhNum = RegExp(r'第\s*([2-9]|[二三四五六七八九])\s*[季期部]').firstMatch(title);
+    if (zhNum != null) {
+      return _parseSmallZhNumber(zhNum.group(1)!);
+    }
+    return null;
+  }
+
+  static int? _parseSmallZhNumber(String token) {
+    return switch (token) {
+      '2' || '二' => 2,
+      '3' || '三' => 3,
+      '4' || '四' => 4,
+      '5' || '五' => 5,
+      '6' || '六' => 6,
+      '7' || '七' => 7,
+      '8' || '八' => 8,
+      '9' || '九' => 9,
+      _ => int.tryParse(token),
+    };
+  }
+
+  static String? _matchResolution(String s) {
+    if (RegExp(r'(?:^|[\W_])(2160p|4K|UHD)(?:$|[\W_])', caseSensitive: false)
+        .hasMatch(s)) {
+      return '2160p';
+    }
+    if (RegExp(r'(?:^|[\W_])(1440p|2K)(?:$|[\W_])', caseSensitive: false)
+        .hasMatch(s)) {
+      return '1440p';
+    }
+    if (RegExp(r'(?:^|[\W_])(1080p|1080i|FHD)(?:$|[\W_])', caseSensitive: false)
+        .hasMatch(s)) {
+      return '1080p';
+    }
+    if (RegExp(r'(?:^|[\W_])720p(?:$|[\W_])', caseSensitive: false).hasMatch(s)) {
+      return '720p';
+    }
+    if (RegExp(r'(?:^|[\W_])(480p|576p)(?:$|[\W_])', caseSensitive: false)
+        .hasMatch(s)) {
+      return '480p';
+    }
+    return null;
+  }
+
+  static String? _matchVideoCodec(String s) {
+    if (RegExp(r'(?:^|[\W_])AV1(?:$|[\W_])', caseSensitive: false).hasMatch(s)) {
+      return 'AV1';
+    }
+    if (RegExp(r'(?:^|[\W_])(HEVC|H\.?265|x265)(?:$|[\W_])',
+            caseSensitive: false)
+        .hasMatch(s)) {
+      return 'HEVC';
+    }
+    if (RegExp(r'(?:^|[\W_])(AVC|H\.?264|x264)(?:$|[\W_])',
+            caseSensitive: false)
+        .hasMatch(s)) {
+      return 'AVC';
+    }
+    if (RegExp(r'(?:^|[\W_])VP9(?:$|[\W_])', caseSensitive: false).hasMatch(s)) {
+      return 'VP9';
+    }
+    return null;
+  }
+
+  static String? _matchBitDepth(String s) {
+    if (RegExp(r'(?:^|[\W_])(10[-_\s]?bit|Hi10P?)(?:$|[\W_])',
+            caseSensitive: false)
+        .hasMatch(s)) {
+      return '10bit';
+    }
+    if (RegExp(r'(?:^|[\W_])8[-_\s]?bit(?:$|[\W_])', caseSensitive: false)
+        .hasMatch(s)) {
+      return '8bit';
+    }
+    return null;
+  }
+
+  static String? _matchHdr(String s) {
+    if (RegExp(r'(?:^|[\W_])(DoVi|Dolby[\s._-]?Vision|DV)(?:$|[\W_])',
+            caseSensitive: false)
+        .hasMatch(s)) {
+      return 'DV';
+    }
+    if (RegExp(r'(?:^|[\W_])HDR10\+(?:$|[\W_])', caseSensitive: false)
+        .hasMatch(s)) {
+      return 'HDR10+';
+    }
+    if (RegExp(r'(?:^|[\W_])HDR10(?:$|[\W_])', caseSensitive: false)
+        .hasMatch(s)) {
+      return 'HDR10';
+    }
+    if (RegExp(r'(?:^|[\W_])HLG(?:$|[\W_])', caseSensitive: false).hasMatch(s)) {
+      return 'HLG';
+    }
+    return null;
+  }
+
+  static String? _matchAudioCodec(String s) {
+    if (RegExp(r'(?:^|[\W_])FLAC(?:$|[\W_])', caseSensitive: false).hasMatch(s)) {
+      return 'FLAC';
+    }
+    if (RegExp(r'(?:^|[\W_])TrueHD(?:$|[\W_])', caseSensitive: false)
+        .hasMatch(s)) {
+      return 'TrueHD';
+    }
+    if (RegExp(r'(?:^|[\W_])DTS(?:-HD)?(?:$|[\W_])', caseSensitive: false)
+        .hasMatch(s)) {
+      return 'DTS';
+    }
+    if (RegExp(r'(?:^|[\W_])(EAC3|DDP)(?:$|[\W_])', caseSensitive: false)
+        .hasMatch(s)) {
+      return 'EAC3';
+    }
+    if (RegExp(r'(?:^|[\W_])AC3(?:$|[\W_])', caseSensitive: false).hasMatch(s)) {
+      return 'AC3';
+    }
+    if (RegExp(r'(?:^|[\W_])Opus(?:$|[\W_])', caseSensitive: false).hasMatch(s)) {
+      return 'Opus';
+    }
+    if (RegExp(r'(?:^|[\W_])AAC(?:$|[\W_])', caseSensitive: false).hasMatch(s)) {
+      return 'AAC';
+    }
+    return null;
+  }
+
+  static String? _matchSource(String s) {
+    if (RegExp(r'(?:^|[\W_])(BDRemux|BDMV)(?:$|[\W_])', caseSensitive: false)
+        .hasMatch(s)) {
+      return 'BDRemux';
+    }
+    if (RegExp(r'(?:^|[\W_])(BDRip|Blu-?Ray)(?:$|[\W_])', caseSensitive: false)
+        .hasMatch(s)) {
+      return 'BDRip';
+    }
+    if (RegExp(r'(?:^|[\W_])(WEB-?DL|WEBRip|Baha|B-Global)(?:$|[\W_])',
+            caseSensitive: false)
+        .hasMatch(s)) {
+      return 'WEB';
+    }
+    if (RegExp(r'(?:^|[\W_])(TVRip|HDTV)(?:$|[\W_])', caseSensitive: false)
+        .hasMatch(s)) {
+      return 'TVRip';
+    }
+    return null;
+  }
+}
+
