@@ -38,7 +38,7 @@ ThemeData velaDesktopTheme() {
   );
 }
 
-/// Root Flutter widget for Vela Desktop (Stage 1 M2 Plan B shell).
+/// Root Flutter widget for Vela Desktop (Stage 1 M3 Plan B shell).
 class VelaDesktopApp extends StatefulWidget {
   const VelaDesktopApp({
     super.key,

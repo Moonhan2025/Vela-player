@@ -4,9 +4,9 @@
 ; packaging/package_windows.ps1，由它注入全部 /D 参数）：
 ;   MSYS2_ARG_CONV_EXCL='*' makensis.exe /V3 /INPUTCHARSET UTF8 \
 ;     /DPAYLOAD_DIR="<staging/Vela>" \
-;     /DOUTPUT_FILE="<output-dir>/Vela-Setup-m3-rc1.exe" \
+;     /DOUTPUT_FILE="<output-dir>/Vela-Setup-m3.exe" \
 ;     /DPAYLOAD_SIZE_KB=<kb> \
-;     /DAPP_VERSION=0.6.0-rc.1 \
+;     /DAPP_VERSION=0.6.0 \
 ;     /DAPP_VERSION_QUAD=0.6.0.0 \
 ;     packaging/vela_installer.nsi
 ;
@@ -37,7 +37,7 @@ SetCompressor /SOLID lzma
   !define PAYLOAD_SIZE_KB 0
 !endif
 !ifndef APP_VERSION
-  !define APP_VERSION "0.6.0-rc.1"
+  !define APP_VERSION "0.6.0"
 !endif
 !ifndef APP_VERSION_QUAD
   !define APP_VERSION_QUAD "0.6.0.0"

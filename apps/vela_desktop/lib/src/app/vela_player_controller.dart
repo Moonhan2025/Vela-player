@@ -1185,7 +1185,7 @@ class VelaPlayerController extends ChangeNotifier {
 
   String formatDiagnosticsReport(double uiFps) {
     final buf = StringBuffer()
-      ..writeln('=== Vela Stage 1 M2 · Plan B Vulkan wid + Flutter ===')
+      ..writeln('=== Vela Stage 1 M3 · Plan B Vulkan wid + Flutter ===')
       ..writeln('time: ${DateTime.now().toIso8601String()}')
       ..writeln('uptime: ${_uptime.elapsed.inSeconds}s')
       ..writeln('wid: ${_nativeWid ?? 'null'}')
