@@ -118,7 +118,8 @@ $script:TextExtensions = @(
 $script:DriveLetterPattern = '(?<![A-Za-z])[A-Za-z]:[\\/]'
 # URLs legitimately contain "scheme://host"; file URLs still embed machine
 # paths, so they are deliberately left in place for the drive-letter check.
-$script:UrlPattern = '\b(?!file:)[A-Za-z][A-Za-z0-9+.-]*://\S*'
+# (?i) keeps the file: exclusion case-insensitive so FILE:// cannot bypass it.
+$script:UrlPattern = '(?i)\b(?!file:)[A-Za-z][A-Za-z0-9+.-]*://\S*'
 
 function Write-Section {
     param([string]$Text)
