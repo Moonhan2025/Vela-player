@@ -71,11 +71,24 @@ class DanmakuDensityBucket {
   final double normalizedIntensity;
 }
 
+/// Configurable aggressiveness for three-layer danmaku deduplication.
+enum DanmakuDedupStrength {
+  /// Disables all deduplication layers.
+  off,
+
+  /// Balanced exact + near-duplicate + cross-source merging (default).
+  standard,
+
+  /// Wider time windows and looser near-duplicate threshold for dense pools.
+  aggressive,
+}
+
 /// Filter, deduplication, and lane density settings for [DanmakuPipeline].
 @immutable
 class DanmakuFilterConfig {
   const DanmakuFilterConfig({
     this.deduplicate = true,
+    this.dedupStrength = DanmakuDedupStrength.standard,
     this.blockedKeywords = const <String>[],
     this.maxVisibleLanes = 10,
     this.showTop = true,
@@ -86,6 +99,7 @@ class DanmakuFilterConfig {
   });
 
   final bool deduplicate;
+  final DanmakuDedupStrength dedupStrength;
   final List<String> blockedKeywords;
   final int maxVisibleLanes;
   final bool showTop;
@@ -94,8 +108,14 @@ class DanmakuFilterConfig {
   final bool showColored;
   final bool showAdvanced;
 
+  /// Effective strength honoring both the legacy [deduplicate] boolean and
+  /// [dedupStrength].
+  DanmakuDedupStrength get effectiveDedupStrength =>
+      deduplicate ? dedupStrength : DanmakuDedupStrength.off;
+
   DanmakuFilterConfig copyWith({
     bool? deduplicate,
+    DanmakuDedupStrength? dedupStrength,
     List<String>? blockedKeywords,
     int? maxVisibleLanes,
     bool? showTop,
@@ -104,8 +124,20 @@ class DanmakuFilterConfig {
     bool? showColored,
     bool? showAdvanced,
   }) {
+    var nextDedup = deduplicate ?? this.deduplicate;
+    var nextStrength = dedupStrength ?? this.dedupStrength;
+    if (dedupStrength != null && deduplicate == null) {
+      nextDedup = dedupStrength != DanmakuDedupStrength.off;
+    } else if (deduplicate == true &&
+        dedupStrength == null &&
+        nextStrength == DanmakuDedupStrength.off) {
+      nextStrength = DanmakuDedupStrength.standard;
+    } else if (deduplicate == false && dedupStrength == null) {
+      nextStrength = DanmakuDedupStrength.off;
+    }
     return DanmakuFilterConfig(
-      deduplicate: deduplicate ?? this.deduplicate,
+      deduplicate: nextDedup,
+      dedupStrength: nextStrength,
       blockedKeywords: blockedKeywords ?? this.blockedKeywords,
       maxVisibleLanes: maxVisibleLanes ?? this.maxVisibleLanes,
       showTop: showTop ?? this.showTop,
