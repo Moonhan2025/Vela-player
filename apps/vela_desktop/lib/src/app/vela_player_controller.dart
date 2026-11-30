@@ -8,6 +8,7 @@ import 'package:vela_core/vela_core.dart';
 
 import '../config/vela_runtime_config.dart';
 import '../danmaku/danmu_api_sidecar_client.dart';
+import '../danmaku/danmaku_binding_store.dart';
 import '../danmaku/danmaku_style.dart';
 import '../danmaku/vela_danmaku_pipeline.dart';
 import '../media/bangumi_search_client.dart';
@@ -65,6 +66,8 @@ class VelaPlayerController extends ChangeNotifier {
     Stream<List<String>>? droppedFilesStream,
     BangumiSearchClient? bangumiSearchClient,
     BangumiTitleMatcher? titleMatcher,
+    DanmakuBindingCacheStore? danmakuBindingCache,
+    DanmakuAutoLoadCoordinator? danmakuAutoLoad,
   }) : _settingsStore = settingsStore ?? AppSettingsStore(persistToDisk: false),
        // ignore: prefer_initializing_formals
        _droppedFilesStream = droppedFilesStream,
@@ -73,7 +76,21 @@ class VelaPlayerController extends ChangeNotifier {
            BangumiTitleMatcher(
              client: bangumiSearchClient ?? const _SilentBangumiSearchClient(),
              overrideStore: historyStore,
-           );
+           ),
+       _danmakuBindingCache =
+           danmakuBindingCache ?? InMemoryDanmakuBindingCacheStore() {
+    _danmakuAutoLoad = danmakuAutoLoad ??
+        DanmakuAutoLoadCoordinator(bindingCache: _danmakuBindingCache);
+  }
+
+  /// Two-phase (local 2.5 s / remote 5.5 s) progressive danmaku loader with
+  /// episode-generation fencing and a `(MediaIdentity, episodeKey)` binding
+  /// cache fast path.
+  late final DanmakuAutoLoadCoordinator _danmakuAutoLoad;
+
+  /// `(MediaIdentity, episodeKey)` bindings, hot path for already-resolved
+  /// episodes. Disk-backed in production, in-memory in tests.
+  final DanmakuBindingCacheStore _danmakuBindingCache;
 
   final VelaRuntimeConfig runtimeConfig;
   final PlayerBackend playerBackend;
@@ -153,6 +170,7 @@ class VelaPlayerController extends ChangeNotifier {
   int _danmakuSearchPromptVersion = 0;
   String _suggestedSearchKeyword = '';
   bool _lastSearchPromptAuto = false;
+  bool _localDanmakuHintShown = false;
   String? _initError;
   bool _disposed = false;
 
@@ -524,6 +542,15 @@ class VelaPlayerController extends ChangeNotifier {
 
     await historyStore.load();
 
+    // Warm the cached danmaku episode bindings without blocking startup: the
+    // read is file I/O, and `initialize()` must stay free of awaits that a
+    // `flutter_test` fake-async zone cannot pump. Bindings only save a
+    // discovery round-trip, so a cold miss is harmless.
+    final bindingCache = _danmakuBindingCache;
+    if (bindingCache is DiskDanmakuBindingStore) {
+      bindingCache.warmUp();
+    }
+
     final host = playerBackend.surfaceHost;
     if (host is Win32PlanBSurfaceHost) {
       host.onGeometrySettled = () {
@@ -723,10 +750,23 @@ class VelaPlayerController extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<List<DanmuAnimeSearchResult>> searchDanmakuAnime(String keyword) async {
+  /// Streams anime search candidates from the sidecar.
+  ///
+  /// [onPartialResults] receives one batch per endpoint as soon as that
+  /// endpoint settles. It is forwarded untouched and deliberately never calls
+  /// [`notifyListeners`]: streaming state belongs to the search dialog's own
+  /// `setState`, and notifying here would rebuild the whole stage (including
+  /// the Plan B host sync) once per endpoint.
+  Future<List<DanmuAnimeSearchResult>> searchDanmakuAnime(
+    String keyword, {
+    void Function(List<DanmuAnimeSearchResult> batch)? onPartialResults,
+  }) async {
     final pipeline = danmakuPipeline;
     if (pipeline is VelaDanmakuPipeline) {
-      return pipeline.searchSidecarAnime(keyword);
+      return pipeline.searchSidecarAnime(
+        keyword,
+        onPartialResults: onPartialResults,
+      );
     }
     return const <DanmuAnimeSearchResult>[];
   }
@@ -763,6 +803,18 @@ class VelaPlayerController extends ChangeNotifier {
     _danmakuSources = res.sources;
     _densityBuckets = res.densityBuckets;
     if (res.totalMergedCount > 0) {
+      // A manual pick must survive the next auto-load even when the automatic
+      // hash/filename match would resolve to a different episode. Persistence is
+      // fire-and-forget: a slow disk must never delay closing the dialog or the
+      // success toast.
+      unawaited(
+        _rememberManualDanmakuBinding(
+          episodeId: episodeId,
+          label: label,
+          serverUrl: serverUrl ?? pipeline.lastMatchedServerUrl,
+          serverLabel: serverLabel ?? pipeline.lastMatchedServerLabel,
+        ),
+      );
       unawaited(
         _pushClassicDanmaku(
           episodeId,
@@ -784,6 +836,62 @@ class VelaPlayerController extends ChangeNotifier {
     );
     return false;
   }
+
+  /// Persists an explicit user binding as `isManual: true` so it outranks (and
+  /// is never overwritten by) an automatically matched binding for the same
+  /// episode.
+  Future<void> _rememberManualDanmakuBinding({
+    required int episodeId,
+    required String label,
+    required String serverUrl,
+    required String serverLabel,
+  }) async {
+    final item = _currentItem;
+    final identity = _currentIdentity;
+    if (item == null) return;
+    final key = DanmakuBindingKey(
+      mediaCanonicalId: identity?.series.canonicalId ?? item.id,
+      episodeKey: identity?.episodeKey ?? item.id,
+    );
+    if (!key.isValid) return;
+    try {
+      await _danmakuBindingCache.put(
+        DanmakuEpisodeBinding(
+          mediaCanonicalId: key.mediaCanonicalId,
+          episodeKey: key.episodeKey,
+          episodeId: episodeId,
+          label: label,
+          serverUrl: serverUrl,
+          serverLabel: serverLabel,
+          updatedAt: DateTime.now(),
+          isManual: true,
+        ),
+      );
+    } catch (_) {
+      // Losing the cache write must never fail an otherwise successful bind.
+    }
+  }
+
+  /// Denoising aggressiveness for the three-layer danmaku deduplicator.
+  ///
+  /// This is the frozen entry point for the settings UI: it routes through
+  /// [updateDanmakuFilter] so `DanmakuFilterConfig.deduplicate` and
+  /// `dedupStrength` stay in sync via `copyWith`.
+  Future<void> setDanmakuDedupStrength(DanmakuDedupStrength strength) async {
+    if (_disposed) return;
+    final pipeline = danmakuPipeline;
+    if (pipeline is! VelaDanmakuPipeline) return;
+    await pipeline.updateFilter(
+      pipeline.filterConfig.copyWith(dedupStrength: strength),
+    );
+    _danmakuSources = pipeline.currentSources;
+    _densityBuckets = pipeline.currentDensityBuckets;
+    notifyListeners();
+  }
+
+  /// Currently effective deduplication aggressiveness.
+  DanmakuDedupStrength get danmakuDedupStrength =>
+      danmakuFilterConfig.effectiveDedupStrength;
   /// Syncs the Flutter stage hole rectangle to the Plan B Win32 video host.
   Future<void> syncStageBounds(Rect logicalRect, double devicePixelRatio) async {
     if (_disposed) return;
@@ -1006,6 +1114,10 @@ class VelaPlayerController extends ChangeNotifier {
       await _persistCurrentWatchProgress(force: true);
 
       // Load danmaku in background without delaying first video frame.
+      _localDanmakuHintShown = false;
+      // Fence any in-flight danmaku load from the previous episode before the
+      // new one starts: a late remote batch must never pollute this timeline.
+      _danmakuAutoLoad.cancelActive();
       _pendingDanmakuLoad = _loadDanmakuForCurrent(item);
       unawaited(_pendingDanmakuLoad);
       unawaited(_refreshRecommendation());
@@ -1110,53 +1222,7 @@ class VelaPlayerController extends ChangeNotifier {
     );
 
     final pipeline = danmakuPipeline;
-    if (pipeline is VelaDanmakuPipeline) {
-      final res = await pipeline.loadForEpisode(
-        episodeKey: episodeKey,
-        localSidecarPath: sidecarPath,
-        mediaTitle: identity?.series.title ?? parsedName.title,
-        episodeNumber: identity?.episodeIndex ?? parsedName.episodeNumber,
-        fileNameForMatch: p.basenameWithoutExtension(item.locator),
-        fileHash16Mb: identity?.partialFileHash16Mb,
-        fileSizeBytes: fileSize,
-        mediaDuration: _playbackState.duration,
-      );
-      if (_disposed || _currentItem?.locator != item.locator) return;
-      _danmakuSources = res.sources;
-      _densityBuckets = res.densityBuckets;
-
-      final matchedEpisodeId = pipeline.lastMatchedEpisodeId;
-      if (matchedEpisodeId != null) {
-        unawaited(
-          _pushClassicDanmaku(
-            matchedEpisodeId,
-            pipeline.lastMatchedLabel,
-            serverUrl: pipeline.lastMatchedServerUrl,
-          ),
-        );
-      }
-
-      final matchedSources = res.sources
-          .where((s) => s.sourceId != 'user_local' && s.commentCount > 0)
-          .toList(growable: false);
-      if (matchedSources.isNotEmpty) {
-        pushToast(
-          '弹幕加载成功 · 共 ${res.totalMergedCount} 条',
-          subtitle: matchedSources.first.label,
-          kind: VelaToastKind.success,
-        );
-      } else if (pipeline.hasSidecarClient) {
-        final sidecarError = pipeline.sidecarLastError;
-        pushToast(
-          '未自动匹配到弹幕',
-          subtitle: sidecarError.trim().isNotEmpty
-              ? sidecarError
-              : '请通过本地 danmu_api 手动搜索绑定',
-          kind: VelaToastKind.warning,
-        );
-        openManualDanmakuSearch(automatic: true);
-      }
-    } else {
+    if (pipeline is! VelaDanmakuPipeline) {
       final res = await danmakuPipeline.loadForEpisode(
         episodeKey: episodeKey,
         localSidecarPath: sidecarPath,
@@ -1166,8 +1232,168 @@ class VelaPlayerController extends ChangeNotifier {
       if (_disposed || _currentItem?.locator != item.locator) return;
       _danmakuSources = res.sources;
       _densityBuckets = res.densityBuckets;
+      if (!_disposed) notifyListeners();
+      return;
     }
-    if (!_disposed) notifyListeners();
+
+    final mediaTitle = identity?.series.title ?? parsedName.title;
+    final episodeNumber = identity?.episodeIndex ?? parsedName.episodeNumber;
+    final fileName = p.basenameWithoutExtension(item.locator);
+    final bindingKey = DanmakuBindingKey(
+      mediaCanonicalId: identity?.series.canonicalId ?? item.id,
+      episodeKey: episodeKey,
+    );
+
+    // Warm the sidecar process while phase 1 reads local files so a cold start
+    // overlaps with disk I/O instead of eating the remote budget.
+    unawaited(pipeline.ensureSidecarAvailable());
+
+    var localReportedEmpty = false;
+    var remoteReportedEmpty = false;
+
+    void onUpdate(DanmakuAutoLoadUpdate update) {
+      if (_disposed || _currentItem?.locator != item.locator) return;
+      if (update.generation != _danmakuAutoLoad.currentGeneration) return;
+
+      switch (update.phase) {
+        case DanmakuAutoLoadPhase.localReady:
+          // Phase 1 published local user + file sidecar danmaku: refresh the
+          // exposed source list immediately, never waiting on the network.
+          _danmakuSources = pipeline.currentSources;
+          _densityBuckets = pipeline.currentDensityBuckets;
+          if (!update.hasAnyExternalSource) localReportedEmpty = true;
+          notifyListeners();
+
+        case DanmakuAutoLoadPhase.remoteSupplemented:
+          final remote = update.remoteSnapshot;
+          if (remote == null) return;
+          unawaited(_applyRemoteDanmaku(item, remote));
+          notifyListeners();
+
+        case DanmakuAutoLoadPhase.completed:
+          final remote = update.remoteSnapshot;
+          if (remote != null) {
+            unawaited(_applyRemoteDanmaku(item, remote));
+          }
+          if (!update.hasAnyExternalSource) remoteReportedEmpty = true;
+          final matchedEpisodeId = pipeline.lastMatchedEpisodeId;
+          if (matchedEpisodeId != null) {
+            unawaited(
+              _pushClassicDanmaku(
+                matchedEpisodeId,
+                pipeline.lastMatchedLabel,
+                serverUrl: pipeline.lastMatchedServerUrl,
+              ),
+            );
+          }
+          if (pipeline.totalMergedCount > 0) {
+            if (!_localDanmakuHintShown) {
+              _localDanmakuHintShown = true;
+              final sources = pipeline.currentSources
+                  .where((s) => s.sourceId != 'user_local' && s.commentCount > 0)
+                  .toList(growable: false);
+              pushToast(
+                '弹幕加载成功 · 共 ${pipeline.totalMergedCount} 条',
+                subtitle: sources.isEmpty ? null : sources.first.label,
+                kind: VelaToastKind.success,
+              );
+            }
+          } else if (localReportedEmpty && remoteReportedEmpty) {
+            // Both phases came back with nothing: this is the only case that
+            // earns an automatic manual-search prompt.
+            final sidecarError = pipeline.sidecarLastError;
+            pushToast(
+              '未自动匹配到弹幕',
+              subtitle: sidecarError.trim().isNotEmpty
+                  ? sidecarError
+                  : '请通过本地 danmu_api 手动搜索绑定',
+              kind: VelaToastKind.warning,
+            );
+            openManualDanmakuSearch(automatic: true);
+          }
+          notifyListeners();
+      }
+    }
+
+    final handle = _danmakuAutoLoad.startLoad(
+      bindingKey: bindingKey,
+      loadLocal: () async {
+        final res = await pipeline.loadLocalOnly(
+          episodeKey: episodeKey,
+          localSidecarPath: sidecarPath,
+          mediaDuration: _playbackState.duration,
+        );
+        return DanmakuLocalLoadSnapshot(
+          hasExternalSidecar: pipeline.hasLocalFileSidecar,
+          totalMergedCount: res.totalMergedCount,
+        );
+      },
+      queryRemote: pipeline.canQuerySidecar,
+      fetchBoundRemote: (binding, remainingBudget) async {
+        final ok = await pipeline.ensureSidecarAvailable();
+        if (!ok) return null;
+        final comments = await pipeline.fetchSidecarComments(
+          binding.episodeId,
+          serverUrl: binding.serverUrl,
+          timeoutOverride: remainingBudget,
+        );
+        if (comments.isEmpty) return null;
+        return DanmakuRemoteFetchSnapshot(
+          episodeId: binding.episodeId,
+          label: binding.label,
+          serverUrl: binding.serverUrl,
+          serverLabel: binding.serverLabel,
+          comments: comments,
+          fromBindingCache: true,
+        );
+      },
+      autoMatchRemote: (remainingBudget) async {
+        final ok = await pipeline.ensureSidecarAvailable();
+        if (!ok) return null;
+        final matched = await pipeline.matchSidecarEpisode(
+          fileName: fileName,
+          fileHash16Mb: identity?.partialFileHash16Mb,
+          fileSizeBytes: fileSize,
+          fallbackTitle: mediaTitle,
+          fallbackEpisodeNumber: episodeNumber,
+          deadlineOverride: remainingBudget,
+        );
+        if (matched == null || matched.comments.isEmpty) return null;
+        return DanmakuRemoteFetchSnapshot(
+          episodeId: matched.episodeId,
+          label: matched.label,
+          serverUrl: matched.serverUrl,
+          serverLabel: matched.serverLabel,
+          comments: matched.comments,
+        );
+      },
+      onUpdate: onUpdate,
+    );
+    await handle.completed;
+  }
+
+  /// Merges a phase-2 remote pool into the already-published timeline.
+  Future<void> _applyRemoteDanmaku(
+    MediaItem item,
+    DanmakuRemoteFetchSnapshot remote,
+  ) async {
+    final pipeline = danmakuPipeline;
+    if (pipeline is! VelaDanmakuPipeline) return;
+    await pipeline.applyRemoteComments(
+      episodeKey: _currentIdentity?.episodeKey ?? item.id,
+      comments: remote.comments,
+      label: remote.label,
+      serverUrl: remote.serverUrl,
+      serverLabel: remote.serverLabel,
+      episodeId: remote.episodeId,
+    );
+    if (_disposed || _currentItem?.locator != item.locator) return;
+    _danmakuSources = pipeline.currentSources;
+    _densityBuckets = pipeline.currentDensityBuckets;
+    // The coordinator emits `completed` synchronously right after
+    // `remoteSupplemented`, so the merged source list is published here rather
+    // than relying on the `completed` notify alone.
+    notifyListeners();
   }
 
   /// Hands an already matched sidecar episode to the classic mpv renderer so
@@ -1208,6 +1434,8 @@ class VelaPlayerController extends ChangeNotifier {
   Future<void> closeCurrentMedia() async {
     if (_disposed) return;
     _completionLatched = false;
+    _danmakuAutoLoad.cancelActive();
+    _localDanmakuHintShown = false;
     await _persistCurrentWatchProgress(force: true);
     await playerBackend.stop();
     await danmakuPipeline.clear();
@@ -1548,6 +1776,7 @@ class VelaPlayerController extends ChangeNotifier {
   void dispose() {
     if (_disposed) return;
     _disposed = true;
+    _danmakuAutoLoad.dispose();
     unawaited(_persistCurrentWatchProgress(force: true));
     for (final sub in _subs) {
       unawaited(sub.cancel());
@@ -1598,6 +1827,7 @@ VelaPlayerController createDesktopVelaController(VelaRuntimeConfig config) {
     identityResolver: media,
     historyStore: history,
     settingsStore: AppSettingsStore(),
+    danmakuBindingCache: DiskDanmakuBindingStore(),
     droppedFilesStream: surfaceHost.droppedFilesStream,
     bangumiSearchClient: HttpBangumiSearchClient(),
   );

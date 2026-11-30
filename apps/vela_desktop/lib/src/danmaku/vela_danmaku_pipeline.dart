@@ -84,6 +84,17 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
             entry.value.rawComments.isNotEmpty,
       );
 
+  /// Whether phase 1 local loading attached a non-user danmaku file (the
+  /// adjacent `.xml` / `.json` sidecar). Drives the C2 coordinator's
+  /// `hasExternalSidecar` flag so a local hit suppresses the manual-search
+  /// prompt even if the remote phase times out.
+  bool get hasLocalFileSidecar => _sources.entries.any(
+        (entry) =>
+            entry.key == 'local_sidecar' &&
+            entry.value.info.enabled &&
+            entry.value.rawComments.isNotEmpty,
+      );
+
   int get totalMergedCount => _mergedComments.length;
 
   /// Episode id resolved by the last automatic sidecar match, if any. Used to
@@ -182,21 +193,174 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
     );
   }
 
+  /// Phase 1 of progressive loading: restores local user comments plus the
+  /// adjacent `.xml` / `.json` sidecar only, with no network I/O.
+  ///
+  /// Split out of [loadForEpisode] so [DanmakuAutoLoadCoordinator] can show
+  /// local danmaku within its 2.5 s budget while the remote phase keeps
+  /// running in the background.
+  Future<DanmakuLoadResult> loadLocalOnly({
+    required String episodeKey,
+    String? localSidecarPath,
+    int heatmapSegments = 120,
+    Duration? mediaDuration,
+  }) async {
+    _sources.clear();
+    _heatmapSegments = heatmapSegments;
+    _lastMatchedEpisodeId = null;
+    _lastMatchedLabel = '';
+    _lastMatchedServerUrl = '';
+    _lastMatchedServerLabel = '';
+    if (mediaDuration != null && mediaDuration > Duration.zero) {
+      _mediaDuration = mediaDuration;
+    }
+
+    // 1. Always restore local user-sent comments for this episodeKey first.
+    await _loadUserDanmakuFile(episodeKey);
+
+    // 2. Load adjacent `.xml` / `.json` sidecar if present.
+    if (localSidecarPath != null && localSidecarPath.isNotEmpty) {
+      await _loadLocalFileSource(
+        localSidecarPath,
+        sourceId: 'local_sidecar',
+        providerName: '本地弹幕文件',
+      );
+    }
+
+    _rebuildMergedTimeline();
+    _emitSources();
+
+    return DanmakuLoadResult(
+      episodeKey: episodeKey,
+      sources: currentSources,
+      totalMergedCount: _mergedComments.length,
+      densityBuckets: _densityBuckets,
+    );
+  }
+
+  /// Phase 2 of progressive loading: merges a remote comment pool into the
+  /// timeline that phase 1 already published.
+  ///
+  /// Only the `danmu_api` source bucket is replaced; local sources stay
+  /// untouched. `timelineRevision` still increments exactly once through
+  /// [_rebuildMergedTimeline], which is what `DanmakuCanvasOverlay` relies on
+  /// to sync incrementally instead of rebuilding its painter.
+  Future<DanmakuLoadResult> applyRemoteComments({
+    required String episodeKey,
+    required List<DanmakuComment> comments,
+    required String label,
+    required String serverUrl,
+    required String serverLabel,
+    int? episodeId,
+    String sourceId = 'danmu_api',
+  }) async {
+    if (comments.isEmpty) {
+      return DanmakuLoadResult(
+        episodeKey: episodeKey,
+        sources: currentSources,
+        totalMergedCount: _mergedComments.length,
+        densityBuckets: _densityBuckets,
+      );
+    }
+    _lastMatchedEpisodeId = episodeId;
+    _lastMatchedLabel = label;
+    _lastMatchedServerUrl = serverUrl;
+    _lastMatchedServerLabel = serverLabel;
+    _sources[sourceId] = _DanmakuSourceBucket(
+      info: DanmakuSourceInfo(
+        sourceId: sourceId,
+        providerName: 'danmu_api',
+        label: label,
+        commentCount: comments.length,
+      ),
+      rawComments: List<DanmakuComment>.of(comments),
+    );
+    _rebuildMergedTimeline();
+    _emitSources();
+    return DanmakuLoadResult(
+      episodeKey: episodeKey,
+      sources: currentSources,
+      totalMergedCount: _mergedComments.length,
+      densityBuckets: _densityBuckets,
+    );
+  }
+
   /// Last sidecar launch/probe error (empty when healthy).
   String get sidecarLastError => _sidecarClient?.lastError ?? '';
 
   /// Path of the sidecar stdout/stderr mirror, when the client spawned it.
   String get sidecarLogPath => _sidecarClient?.sidecarLogPath ?? '';
 
+  /// Whether a `danmu_api` HTTP sidecar is configured at all.
+  bool get canQuerySidecar =>
+      _sidecarClient != null && _sidecarClient.isConfigured;
+
+  /// Starts (or reuses) the local sidecar process. Returns false when it never
+  /// became reachable, so the C2 coordinator can skip its remote phase.
+  Future<bool> ensureSidecarAvailable() async {
+    final client = _sidecarClient;
+    if (client == null || !client.isConfigured) return false;
+    return client.ensureSidecarAvailable();
+  }
+
+  /// Fetches one already-bound episode id, capped by [timeoutOverride] (the
+  /// caller's remaining C2 budget).
+  Future<List<DanmakuComment>> fetchSidecarComments(
+    int episodeId, {
+    String? serverUrl,
+    Duration? timeoutOverride,
+  }) async {
+    final client = _sidecarClient;
+    if (client == null || !client.isConfigured) {
+      return const <DanmakuComment>[];
+    }
+    return client.fetchCommentsByEpisodeId(
+      episodeId,
+      sourceId: 'danmu_api',
+      server: serverUrl,
+      timeoutOverride: timeoutOverride,
+    );
+  }
+
+  /// Runs the automatic hash/filename match, capped by [deadlineOverride].
+  Future<DanmuMatchFetchResult?> matchSidecarEpisode({
+    required String fileName,
+    String? fileHash16Mb,
+    int fileSizeBytes = 0,
+    String? fallbackTitle,
+    int? fallbackEpisodeNumber,
+    Duration? deadlineOverride,
+  }) async {
+    final client = _sidecarClient;
+    if (client == null || !client.isConfigured) return null;
+    return client.matchAndFetch(
+      sourceId: 'danmu_api',
+      fileName: fileName,
+      fileHash16Mb: fileHash16Mb,
+      fileSizeBytes: fileSizeBytes,
+      videoDurationSeconds: _mediaDuration.inSeconds,
+      fallbackTitle: fallbackTitle,
+      fallbackEpisodeNumber: fallbackEpisodeNumber,
+      deadlineOverride: deadlineOverride,
+    );
+  }
+
   /// Searches anime candidates from the configured `danmu_api` sidecar.
-  Future<List<DanmuAnimeSearchResult>> searchSidecarAnime(String keyword) async {
+  ///
+  /// [onPartialResults] is forwarded verbatim to
+  /// [DanmuApiSidecarClient.searchAnime], which emits one batch per endpoint as
+  /// soon as that endpoint settles.
+  Future<List<DanmuAnimeSearchResult>> searchSidecarAnime(
+    String keyword, {
+    void Function(List<DanmuAnimeSearchResult> batch)? onPartialResults,
+  }) async {
     final client = _sidecarClient;
     if (client == null || !client.isConfigured) {
       return const <DanmuAnimeSearchResult>[];
     }
     final ok = await client.ensureSidecarAvailable();
     if (!ok) return const <DanmuAnimeSearchResult>[];
-    return client.searchAnime(keyword);
+    return client.searchAnime(keyword, onPartialResults: onPartialResults);
   }
 
   /// Fetches episodes for [bangumiId] from the endpoint that produced the
@@ -232,21 +396,14 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
         server: serverUrl,
       );
       if (comments.isNotEmpty) {
-        _lastMatchedEpisodeId = episodeId;
-        _lastMatchedLabel = label;
-        _lastMatchedServerUrl = serverUrl ?? '';
-        _lastMatchedServerLabel = serverLabel ?? '';
-        _sources['danmu_api'] = _DanmakuSourceBucket(
-          info: DanmakuSourceInfo(
-            sourceId: 'danmu_api',
-            providerName: 'danmu_api',
-            label: label,
-            commentCount: comments.length,
-          ),
-          rawComments: comments,
+        return applyRemoteComments(
+          episodeKey: episodeKey,
+          comments: comments,
+          label: label,
+          serverUrl: serverUrl ?? '',
+          serverLabel: serverLabel ?? '',
+          episodeId: episodeId,
         );
-        _rebuildMergedTimeline();
-        _emitSources();
       }
     }
     return DanmakuLoadResult(
@@ -499,36 +656,16 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
 
     combined.sort((a, b) => a.timestamp.compareTo(b.timestamp));
 
-    if (_filterConfig.deduplicate && combined.length > 1) {
-      const tolerance = Duration(milliseconds: 1500);
-      final activeClusters = <String, ({DanmakuComment rep, int count})>{};
-      final deduped = <DanmakuComment>[];
-      final countsById = <String, int>{};
-
-      for (final c in combined) {
-        if (c.isSelf) {
-          deduped.add(c);
-          continue;
-        }
-        final normalizedText = c.text.trim();
-        final key = '${c.mode.index}:$normalizedText';
-        final existing = activeClusters[key];
-        if (existing != null &&
-            (c.timestamp - existing.rep.timestamp) <= tolerance) {
-          final nextCount = existing.count + 1;
-          activeClusters[key] = (rep: existing.rep, count: nextCount);
-          countsById[existing.rep.id] = nextCount;
-        } else {
-          activeClusters[key] = (rep: c, count: 1);
-          deduped.add(c);
-        }
-      }
-      _mergedComments = deduped;
-      _mergeCountsById = countsById;
-    } else {
-      _mergedComments = combined;
-      _mergeCountsById = const <String, int>{};
-    }
+    // Three-layer dedup (exact / near / cross-source) replaces the previous
+    // single-pass `mode.index:text` + 1500 ms clustering. `mergeCountsById`
+    // keeps pointing at representative ids so the renderer's merge badge is
+    // unchanged, and self-sent comments stay 100% exempt inside the engine.
+    final deduped = DanmakuDeduplicator.deduplicate(
+      combined,
+      strength: _filterConfig.effectiveDedupStrength,
+    );
+    _mergedComments = deduped.comments;
+    _mergeCountsById = deduped.mergeCountsById;
 
     _timelineRevision++;
     _recomputeHeatmap();

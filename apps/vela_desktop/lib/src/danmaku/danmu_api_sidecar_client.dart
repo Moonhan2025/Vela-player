@@ -108,10 +108,15 @@ class _ServerOutcome<T> {
 /// endpoint means one wedged proxy cannot slow down or poison the healthy
 /// local sidecar.
 class _ServerBreaker {
-  _ServerBreaker({required this.failureThreshold, required this.cooldown});
+  _ServerBreaker({
+    required this.failureThreshold,
+    required this.cooldown,
+    required this.clock,
+  });
 
   final int failureThreshold;
   final Duration cooldown;
+  final DateTime Function() clock;
 
   int _consecutiveFailures = 0;
   DateTime? _openedAt;
@@ -123,7 +128,7 @@ class _ServerBreaker {
     final openedAt = _openedAt;
     if (openedAt == null) return true;
     if (_probeInFlight) return false;
-    if (DateTime.now().difference(openedAt) < cooldown) return false;
+    if (clock().difference(openedAt) < cooldown) return false;
     _probeInFlight = true;
     return true;
   }
@@ -138,7 +143,7 @@ class _ServerBreaker {
     _probeInFlight = false;
     _consecutiveFailures++;
     if (_consecutiveFailures >= failureThreshold) {
-      _openedAt = DateTime.now();
+      _openedAt = clock();
     }
   }
 
@@ -175,13 +180,19 @@ class DanmuApiSidecarClient {
     this.commentRequestTimeout = const Duration(seconds: 20),
     this.circuitFailureThreshold = 3,
     this.circuitCooldown = const Duration(seconds: 30),
+    DateTime Function()? clock,
   })  : _client = httpClient ?? http.Client(),
-        _servers = _normalizeServers(serverEndpoints, baseEndpoint);
+        _servers = _normalizeServers(serverEndpoints, baseEndpoint),
+        _clock = clock ?? DateTime.now;
 
   final String baseEndpoint;
   final String launcherPath;
   final http.Client _client;
   final List<DanmuServer> _servers;
+
+  /// Injectable wall clock so deterministic tests can drive the deadline and
+  /// circuit-breaker budgets without real waiting.
+  final DateTime Function() _clock;
 
   /// Per-endpoint timeout for a single anime search request.
   final Duration searchRequestTimeout;
@@ -280,6 +291,7 @@ class DanmuApiSidecarClient {
         () => _ServerBreaker(
           failureThreshold: circuitFailureThreshold,
           cooldown: circuitCooldown,
+          clock: _clock,
         ),
       );
 
@@ -290,12 +302,12 @@ class DanmuApiSidecarClient {
       _breakers[_normalizeUrl(serverUrl).toLowerCase()]?.isOpen ?? false;
 
   /// Remaining wall-clock budget, capped by the per-request timeout.
-  static Duration _remainingBudget(
-    Stopwatch watch,
+  Duration _remainingBudget(
+    DateTime startedAt,
     Duration deadline,
     Duration cap,
   ) {
-    final remaining = deadline - watch.elapsed;
+    final remaining = deadline - _clock().difference(startedAt);
     if (remaining <= Duration.zero) return Duration.zero;
     return remaining < cap ? remaining : cap;
   }
@@ -529,6 +541,9 @@ class DanmuApiSidecarClient {
 
   /// Resolves the best (richest) comment pool for [fileNameForMatch] across
   /// all configured servers.
+  /// [deadlineOverride] lets a caller that already owns a larger budget (for
+  /// example the C2 auto-load coordinator's remaining 5.5 s) shrink or extend
+  /// this flow so the two budgets never stack.
   Future<DanmuMatchFetchResult?> matchAndFetch({
     required String sourceId,
     required String fileName,
@@ -537,12 +552,17 @@ class DanmuApiSidecarClient {
     int videoDurationSeconds = 0,
     String? fallbackTitle,
     int? fallbackEpisodeNumber,
+    Duration? deadlineOverride,
   }) async {
     if (!isConfigured) return null;
 
     // One wall-clock budget covers search, hash fallback and the comment fetch
     // so a wedged proxy can never stack the old 15 s + 10 s + 20 s worst case.
-    final watch = Stopwatch()..start();
+    final effectiveDeadline = deadlineOverride ?? matchDeadline;
+    final effectiveDiscoveryDeadline = effectiveDeadline <= Duration.zero
+        ? Duration.zero
+        : effectiveDeadline - effectiveDeadline ~/ 4;
+    final startedAt = _clock();
     final candidates = <_EpisodeCandidate>[];
     final title = (fallbackTitle ?? '').trim();
     if (fallbackEpisodeNumber != null) {
@@ -554,9 +574,9 @@ class DanmuApiSidecarClient {
         await _resolveViaSearch(
           titles: _searchTitles(title, fileName),
           episodeNumber: fallbackEpisodeNumber,
-          watch: watch,
-          deadline: matchDiscoveryDeadline,
-          episodeDeadline: matchDeadline,
+          startedAt: startedAt,
+          deadline: effectiveDiscoveryDeadline,
+          episodeDeadline: effectiveDeadline,
         ),
       );
     }
@@ -567,8 +587,8 @@ class DanmuApiSidecarClient {
           fileHash16Mb: fileHash16Mb,
           fileSizeBytes: fileSizeBytes,
           videoDurationSeconds: videoDurationSeconds,
-          watch: watch,
-          deadline: matchDiscoveryDeadline,
+          startedAt: startedAt,
+          deadline: effectiveDiscoveryDeadline,
         ),
       );
     }
@@ -579,8 +599,8 @@ class DanmuApiSidecarClient {
     final fetched = await Future.wait(
       limited.map((candidate) async {
         final budget = _remainingBudget(
-          watch,
-          matchDeadline,
+          startedAt,
+          effectiveDeadline,
           commentRequestTimeout,
         );
         final outcome = await _guarded(
@@ -625,7 +645,7 @@ class DanmuApiSidecarClient {
     String? fileHash16Mb,
     int fileSizeBytes = 0,
     int videoDurationSeconds = 0,
-    required Stopwatch watch,
+    required DateTime startedAt,
     required Duration deadline,
   }) async {
     final body = <String, Object?>{
@@ -638,7 +658,7 @@ class DanmuApiSidecarClient {
     final outcomes = await Future.wait(
       _servers.map((server) {
         final budget = _remainingBudget(
-          watch,
+          startedAt,
           deadline,
           matchRequestTimeout,
         );
@@ -735,7 +755,7 @@ class DanmuApiSidecarClient {
   Future<List<_EpisodeCandidate>> _resolveViaSearch({
     required List<String> titles,
     required int episodeNumber,
-    required Stopwatch watch,
+    required DateTime startedAt,
     required Duration deadline,
     required Duration episodeDeadline,
   }) async {
@@ -748,7 +768,7 @@ class DanmuApiSidecarClient {
     final searchOutcomes = await Future.wait(
       queries.map((query) {
         final budget = _remainingBudget(
-          watch,
+          startedAt,
           deadline,
           searchRequestTimeout,
         );
@@ -811,7 +831,7 @@ class DanmuApiSidecarClient {
     final episodeOutcomes = await Future.wait(
       pool.map((entry) {
         final budget =
-            _remainingBudget(watch, episodeDeadline, episodeRequestTimeout);
+            _remainingBudget(startedAt, episodeDeadline, episodeRequestTimeout);
         return _guarded(
           entry.server,
           budget,
@@ -1012,11 +1032,11 @@ class DanmuApiSidecarClient {
             (url: _normalizeUrl(server), label: ''),
           ]
         : _servers;
-    final watch = Stopwatch()..start();
+    final startedAt = _clock();
     final outcomes = await Future.wait(
       targets.map((target) async {
         final budget = _remainingBudget(
-          watch,
+          startedAt,
           searchDeadline,
           searchRequestTimeout,
         );
@@ -1188,18 +1208,27 @@ class DanmuApiSidecarClient {
     return list;
   }
 
+  /// [timeoutOverride] lets a caller with an outer deadline (the C2 auto-load
+/// coordinator) cap a single fetch below [commentRequestTimeout]; a null value
+/// keeps the existing behaviour exactly.
   Future<List<DanmakuComment>> fetchCommentsByEpisodeId(
     int episodeId, {
     required String sourceId,
     String? server,
+    Duration? timeoutOverride,
   }) async {
     if (!isConfigured) return const <DanmakuComment>[];
     final target = (url: (server != null && server.trim().isNotEmpty)
         ? _normalizeUrl(server)
         : _primary, label: '');
+    final budget = (timeoutOverride != null &&
+            timeoutOverride > Duration.zero &&
+            timeoutOverride < commentRequestTimeout)
+        ? timeoutOverride
+        : commentRequestTimeout;
     final outcome = await _guarded(
       target,
-      commentRequestTimeout,
+      budget,
       (timeout) => _fetchCommentsOn(
         target,
         episodeId,
