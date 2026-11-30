@@ -372,12 +372,14 @@ class DanmakuAutoLoadCoordinator {
                 if (matched != null && matched.comments.isNotEmpty) {
                   result = matched;
                   // Persist auto binding without overwriting an explicit manual
-                  // user override for this episode.
+                  // user override for this episode. Re-read the cache now: a
+                  // manual binding saved while this match was in flight must
+                  // win, so the pre-flight snapshot alone is not enough.
                   if (cache != null &&
                       bindingKey.isValid &&
                       _isCurrent(gen) &&
                       !remoteSettled &&
-                      !(cached != null && cached.isManual)) {
+                      cache.get(bindingKey)?.isManual != true) {
                     await cache.put(
                       DanmakuEpisodeBinding(
                         mediaCanonicalId: bindingKey.mediaCanonicalId,
