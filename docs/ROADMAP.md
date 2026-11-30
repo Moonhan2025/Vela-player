@@ -2,7 +2,7 @@
 
 > **核心愿景**：以「作品（剧集）」为中心，打破片源、弹幕与画质引擎的绑定——打造「片源无关 × 弹幕永存 × 画质越级」的 `mpv` 内核多平台看番平台。
 
-> **当前状态（2026-11-30）**：Stage 1 · M3 正式版 **v0.6.0** 已发布（rc.1 预发布同日先行发布，tag `v0.6.0-rc.1`）。M3.4 学校 Intel 机验收已完成：**12 PASS / 0 缺陷**；本机自测 D3 无缝连播与 A2/G2 脱敏导出均通过。上一公开发布为 M2 [m2-portable-r4](https://github.com/Moonhan2025/Vela-player/releases/tag/m2-portable-r4)，同学 r2 复测 A–F 全部通过。Stage 2 尚未开始。
+> **当前状态（2026-12-01）**：Stage 1 · M4 正式版 **v0.7.0** 已发布（tag `v0.7.0`）。弹幕 C2 渐进加载与三层去重、弹幕绑定缓存、Bangumi 中文名回填、i/T 媒体信息面板与诊断入口收敛、增强槽位多链解析与增强时倍速锁定均已落地；本机实机验收全 PASS（含 1 项 Major 修复复测），desktop 218 测试 0 skip。上一公开发布为 M3 [v0.6.0](https://github.com/Moonhan2025/Vela-player/releases/tag/v0.6.0)（学校 Intel 机验收 12 PASS / 0 缺陷）；Stage 2 尚未开始。
 
 ---
 
@@ -20,7 +20,7 @@
 
 ---
 
-## Stage 1：Vela v0.5 — Flutter 现代薄壳破局（当前阶段；M3 已发布正式版 v0.6.0）
+## Stage 1：Vela v0.5 — Flutter 现代薄壳破局（当前阶段；M4 已发布正式版 v0.7.0）
 
 **为什么跳出 ASS/uosc？** `uosc` 在视频字幕层（`libass`）绘制界面，天然缺少现代 GPU 动画引擎、真毛玻璃、原生中文输入法（IME）和引导式多页面体验。
 

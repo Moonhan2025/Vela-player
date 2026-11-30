@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 300" width="1280" height="300">
+  <title>Vela</title>
+  <polyline fill="none" stroke="#7CC4D4" stroke-opacity="0.07" stroke-width="1.5" stroke-linejoin="round" points="0,268 80,264 160,266 220,258 280,262 340,250 400,256 460,244 520,252 580,236 620,248 680,240 740,254 800,246 860,258 920,232 960,250 1020,258 1080,252 1140,262 1200,260 1280,266"/>
+  <g transform="translate(-12 0)">
+    <g transform="translate(397 88) scale(0.58) translate(-58 -28)">
+      <rect x="58" y="28" width="10" height="200" rx="5" fill="#E8ECF2"/>
+      <path fill="#E8ECF2" fill-rule="evenodd" d="M80 40 Q176 70 216 140 Q150 168 80 216 Z M124 96 H162 A4 4 0 0 1 162 104 H124 A4 4 0 0 1 124 96 Z M104 122 H188 A4 4 0 0 1 188 130 H104 A4 4 0 0 1 104 122 Z M144 148 H160 A4 4 0 0 1 160 156 H144 A4 4 0 0 1 144 148 Z"/>
+      <path fill="none" stroke="#E8ECF2" stroke-width="8" stroke-linejoin="round" d="M80 40 Q176 70 216 140 Q150 168 80 216 Z"/>
+      <path fill="none" stroke="#7CC4D4" stroke-width="4" stroke-linecap="round" d="M220 126 H240"/>
+    </g>
+    <g fill="none" stroke="#E8ECF2" stroke-width="14" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M555 96 L597 200 L639 96"/>
+      <path d="M675 162 H751 A38 38 0 1 0 742.1 186.4"/>
+      <path d="M787 92 V200"/>
+      <circle cx="861" cy="162" r="38"/>
+      <path d="M899 124 V200"/>
+    </g>
+  </g>
+</svg>

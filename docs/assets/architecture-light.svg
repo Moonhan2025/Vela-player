@@ -1,0 +1,83 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 660" width="1200" height="660" font-family="Segoe UI, PingFang SC, Microsoft YaHei, Noto Sans CJK SC, Noto Sans SC, sans-serif">
+  <title>Vela 架构：Flutter 透明 UI 叠层、vela_core 纯 Dart 契约、Win32 原生 libmpv 宿主与独立 HTTP 侧车</title>
+
+  <!-- registration ticks -->
+  <g fill="none" stroke="#D0D7DE" stroke-width="1">
+    <path d="M16 28 V16 H28"/><path d="M1172 16 H1184 V28"/><path d="M16 632 V644 H28"/><path d="M1172 644 H1184 V632"/>
+  </g>
+  <text x="40" y="38" font-family="Cascadia Mono, SF Mono, Consolas, Menlo, monospace" font-size="12" letter-spacing="2" fill="#656D76">VELA · STAGE 1 · ARCHITECTURE</text>
+
+  <!-- 01 UI -->
+  <rect x="40.5" y="60.5" width="1119" height="96" fill="none" stroke="#D0D7DE" stroke-width="1"/>
+  <text x="64" y="90" font-family="Cascadia Mono, SF Mono, Consolas, Menlo, monospace" font-size="12" letter-spacing="1.5" fill="#656D76">01 / UI</text>
+  <text x="64" y="128" font-size="22" font-weight="600" fill="#1F2328">Flutter 透明 UI 叠层</text>
+  <text x="1136" y="128" text-anchor="end" font-size="15" fill="#656D76">apps/vela_desktop · 外壳 / HUD / 弹幕叠层</text>
+
+  <!-- 01 -> 02 -->
+  <path d="M600.5 157 V199" fill="none" stroke="#656D76" stroke-width="1"/>
+  <path d="M595.5 192 L600.5 199 L605.5 192" fill="none" stroke="#656D76" stroke-width="1"/>
+  <text x="614" y="183" font-size="13" fill="#656D76">只依赖契约与不可变模型</text>
+
+  <!-- 02 CORE -->
+  <rect x="40.5" y="200.5" width="1119" height="134" fill="none" stroke="#D0D7DE" stroke-width="1"/>
+  <text x="64" y="230" font-family="Cascadia Mono, SF Mono, Consolas, Menlo, monospace" font-size="12" letter-spacing="1.5" fill="#656D76">02 / CORE</text>
+  <text x="64" y="260" font-size="22" font-weight="600" fill="#1F2328">packages/vela_core · 纯 Dart 契约</text>
+  <text x="1136" y="260" text-anchor="end" font-size="15" fill="#656D76">不依赖 Flutter、libmpv 或 FFI</text>
+  <g fill="none" stroke="#D0D7DE" stroke-width="1">
+    <rect x="64.5" y="280.5" width="204" height="38"/>
+    <rect x="281.5" y="280.5" width="204" height="38"/>
+    <rect x="498.5" y="280.5" width="204" height="38"/>
+    <rect x="715.5" y="280.5" width="204" height="38"/>
+    <rect x="932.5" y="280.5" width="204" height="38"/>
+  </g>
+  <g font-family="Cascadia Mono, SF Mono, Consolas, Menlo, monospace" font-size="13" fill="#1F2328" text-anchor="middle">
+    <text x="166.5" y="304">PlayerBackend</text>
+    <text x="383.5" y="304">NativeVideoSurfaceHost</text>
+    <text x="600.5" y="304">QualityProfileEngine</text>
+    <text x="817.5" y="304">DanmakuPipeline</text>
+    <text x="1034.5" y="304">MediaSource · Identity</text>
+  </g>
+
+  <!-- 02 -> 03 (in-process) -->
+  <path d="M300.5 335 V387" fill="none" stroke="#656D76" stroke-width="1"/>
+  <path d="M295.5 380 L300.5 387 L305.5 380" fill="none" stroke="#656D76" stroke-width="1"/>
+  <text x="314" y="366" font-size="13" fill="#656D76">wid · libmpv 客户端</text>
+
+  <!-- 02 -> 04 (HTTP) -->
+  <path d="M900.5 335 V387" fill="none" stroke="#2F7F92" stroke-width="1" stroke-dasharray="4 4"/>
+  <path d="M895.5 380 L900.5 387 L905.5 380" fill="none" stroke="#2F7F92" stroke-width="1"/>
+  <text x="914" y="366" font-size="13" fill="#656D76">HTTP · 127.0.0.1</text>
+
+  <!-- 03 RENDER -->
+  <rect x="40.5" y="388.5" width="539" height="214" fill="none" stroke="#D0D7DE" stroke-width="1"/>
+  <text x="64" y="418" font-family="Cascadia Mono, SF Mono, Consolas, Menlo, monospace" font-size="12" letter-spacing="1.5" fill="#656D76">03 / RENDER</text>
+  <text x="64" y="448" font-size="22" font-weight="600" fill="#1F2328">Win32 原生 libmpv 宿主</text>
+  <text x="556" y="448" text-anchor="end" font-size="15" fill="#656D76">Plan B · Vulkan</text>
+  <g font-family="Cascadia Mono, SF Mono, Consolas, Menlo, monospace" font-size="15" fill="#1F2328" xml:space="preserve">
+    <text x="64" y="484">vo      = gpu-next</text>
+    <text x="64" y="508">gpu-api = vulkan</text>
+    <text x="64" y="532">hwdec   = nvdec</text>
+  </g>
+  <text x="64" y="564" font-size="14" fill="#656D76">独立 Win32 窗口，紧贴 Flutter 窗口正后方</text>
+  <text x="64" y="588" font-size="14" fill="#656D76">可选 AnimeJaNai / RIFE（外部运行时，不随包分发）</text>
+
+  <!-- 04 SIDECAR -->
+  <rect x="620.5" y="388.5" width="539" height="214" fill="none" stroke="#2F7F92" stroke-width="1" stroke-dasharray="4 4"/>
+  <text x="644" y="418" font-family="Cascadia Mono, SF Mono, Consolas, Menlo, monospace" font-size="12" letter-spacing="1.5" fill="#656D76">04 / SIDECAR</text>
+  <text x="644" y="448" font-size="22" font-weight="600" fill="#1F2328">独立 HTTP 隔离侧车</text>
+  <text x="1136" y="448" text-anchor="end" font-size="15" fill="#656D76">danmu_api · AGPL-3.0</text>
+  <g font-size="15" fill="#1F2328" xml:space="preserve">
+    <text x="644" y="484">独立 Node 进程，仅监听 127.0.0.1</text>
+    <text x="644" y="508">不与主程序静态或动态链接</text>
+    <text x="644" y="532">默认不启用 5321 转发代理</text>
+  </g>
+  <text x="644" y="564" font-size="14" fill="#656D76">多源弹幕搜索与聚合，上游源在侧车内访问</text>
+
+  <!-- legend -->
+  <g font-size="13" fill="#656D76">
+    <path d="M40.5 626.5 H72" stroke="#656D76" stroke-width="1"/>
+    <text x="82" y="631">进程内调用</text>
+    <path d="M190.5 626.5 H222" stroke="#2F7F92" stroke-width="1" stroke-dasharray="4 4"/>
+    <text x="232" y="631">进程边界（HTTP）</text>
+  </g>
+</svg>
