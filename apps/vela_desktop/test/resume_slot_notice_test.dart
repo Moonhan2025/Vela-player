@@ -47,4 +47,50 @@ void main() {
       );
     });
   });
+
+  group('shouldAnnounceUnknownResumeFallback', () {
+    test('announces convergence to S0 when the active slot really changes', () {
+      expect(
+        shouldAnnounceUnknownResumeFallback(
+          resolvedSlot: 0,
+          requestedSlot: 9,
+          activeSlot: 1,
+        ),
+        isTrue,
+      );
+    });
+
+    test('stays silent when already on the converged slot', () {
+      expect(
+        shouldAnnounceUnknownResumeFallback(
+          resolvedSlot: 0,
+          requestedSlot: 9,
+          activeSlot: 0,
+        ),
+        isFalse,
+      );
+    });
+
+    test('stays silent when the recorded slot is restorable', () {
+      expect(
+        shouldAnnounceUnknownResumeFallback(
+          resolvedSlot: 2,
+          requestedSlot: 2,
+          activeSlot: 0,
+        ),
+        isFalse,
+      );
+    });
+
+    test('stays silent for experimental skips (handled by the other rule)', () {
+      expect(
+        shouldAnnounceUnknownResumeFallback(
+          resolvedSlot: null,
+          requestedSlot: 2,
+          activeSlot: 0,
+        ),
+        isFalse,
+      );
+    });
+  });
 }

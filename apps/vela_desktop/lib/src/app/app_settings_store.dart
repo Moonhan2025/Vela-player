@@ -17,10 +17,15 @@ class AppSettingsStore {
   final bool persistToDisk;
 
   bool _autoNextEpisode = true;
+  bool _allowSpeedWithEnhancement = false;
 
   /// Whether reaching the end of an episode should count down into the next
   /// same-folder episode.
   bool get autoNextEpisode => _autoNextEpisode;
+
+  /// Whether playback speed above 1.0x stays unlocked while an AnimeJaNai
+  /// enhancement slot (any slot != 0) is active. Defaults to locked.
+  bool get allowSpeedWithEnhancement => _allowSpeedWithEnhancement;
 
   static String defaultStateFilePath() {
     final localAppData = Platform.environment['LOCALAPPDATA'];
@@ -43,6 +48,10 @@ class AppSettingsStore {
           if (value is bool) {
             _autoNextEpisode = value;
           }
+          final allowSpeed = playback['allowSpeedWithEnhancement'];
+          if (allowSpeed is bool) {
+            _allowSpeedWithEnhancement = allowSpeed;
+          }
         }
       }
     } catch (_) {
@@ -52,6 +61,17 @@ class AppSettingsStore {
 
   Future<void> setAutoNextEpisode(bool value) async {
     _autoNextEpisode = value;
+    await _persist();
+  }
+
+  Future<void> setAllowSpeedWithEnhancement(bool value) async {
+    _allowSpeedWithEnhancement = value;
+    await _persist();
+  }
+
+  /// Rewrites the whole settings map; every persisted key MUST be included
+  /// here or it would be silently dropped on the next write.
+  Future<void> _persist() async {
     if (!persistToDisk) return;
     try {
       final file = File(_stateFilePath);
@@ -59,7 +79,10 @@ class AppSettingsStore {
       await file.writeAsString(
         const JsonEncoder.withIndent('  ').convert(<String, Object?>{
           'version': 1,
-          'playback': <String, Object?>{'autoNextEpisode': _autoNextEpisode},
+          'playback': <String, Object?>{
+            'autoNextEpisode': _autoNextEpisode,
+            'allowSpeedWithEnhancement': _allowSpeedWithEnhancement,
+          },
         }),
       );
     } catch (_) {

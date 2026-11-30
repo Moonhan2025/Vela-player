@@ -35,6 +35,20 @@ bool shouldAnnounceExperimentalResumeFallback({
   return activeSlot != requestedSlot;
 }
 
+/// Whether [VelaPlayerController.openRecentEntry] must toast that a persisted
+/// slot no longer exists in the loaded profile and resume converged to S0.
+///
+/// Mirrors the experimental-fallback rule (dd2dd06): only a genuine change of
+/// the active slot is announced; staying on the resolved slot is silent.
+bool shouldAnnounceUnknownResumeFallback({
+  required int? resolvedSlot,
+  required int requestedSlot,
+  required int activeSlot,
+}) {
+  if (resolvedSlot == null || resolvedSlot == requestedSlot) return false;
+  return activeSlot != resolvedSlot;
+}
+
 /// Top-level application coordinator sitting strictly on top of `vela_core`
 /// contracts. Keeps all widgets free of `MethodChannel`, `HWND`, or `libmpv`.
 class VelaPlayerController extends ChangeNotifier {
@@ -104,6 +118,8 @@ class VelaPlayerController extends ChangeNotifier {
   List<String> _localPlaylist = const <String>[];
   int _localPlaylistIndex = -1;
   bool _autoNextEnabled = true;
+  bool _allowSpeedWithEnhancement = false;
+  bool _speedDropWarningShown = false;
   bool _diagnosticsOpen = false;
   String _statusMessage = '正在初始化 Plan B 引擎…';
   VelaToastMessage? _activeToast;
@@ -242,12 +258,24 @@ class VelaPlayerController extends ChangeNotifier {
 
   bool get autoNextEnabled => _autoNextEnabled;
 
+  /// Whether >1.0x playback stays unlocked while an enhancement slot is
+  /// active. Persisted in `vela_settings.json`, defaults to locked.
+  bool get allowSpeedWithEnhancement => _allowSpeedWithEnhancement;
+
+  /// Single source of truth for the speed lock: any active slot != 0 counts
+  /// as enhancement (first version, no per-tier distinction).
+  bool get speedLocked => SpeedLockPolicy.isLocked(
+        activeSlot: _activeSlot,
+        allowSpeedWithEnhancement: _allowSpeedWithEnhancement,
+      );
+
   /// Loads UI preferences. Deliberately separate from [initialize] so the
   /// Plan B surface/VO startup order stays unchanged.
   Future<void> loadPlaybackUiSettings() async {
     await _settingsStore.load();
     if (_disposed) return;
     _autoNextEnabled = _settingsStore.autoNextEpisode;
+    _allowSpeedWithEnhancement = _settingsStore.allowSpeedWithEnhancement;
     notifyListeners();
   }
 
@@ -256,6 +284,55 @@ class VelaPlayerController extends ChangeNotifier {
     _autoNextEnabled = enabled;
     notifyListeners();
     await _settingsStore.setAutoNextEpisode(enabled);
+  }
+
+  Future<void> setAllowSpeedWithEnhancement(bool enabled) async {
+    if (_disposed || _allowSpeedWithEnhancement == enabled) return;
+    _allowSpeedWithEnhancement = enabled;
+    notifyListeners();
+    // Turning the permission off while >1x is running is an explicit user
+    // action: converge immediately and announce once.
+    _enforceSpeedLock(announce: true);
+    await _settingsStore.setAllowSpeedWithEnhancement(enabled);
+  }
+
+  /// Single synchronous gate converging playback to 1.0x while the speed lock
+  /// is engaged. [announce] is only true for explicit user actions; silent
+  /// auto-next / queue paths must never toast (seamless playback red line).
+  void _enforceSpeedLock({bool announce = false}) {
+    if (_disposed || !speedLocked) return;
+    final rate = _playbackState.rate;
+    if ((rate - 1.0).abs() < 0.001) return;
+    unawaited(playerBackend.setRate(1.0));
+    if (announce) {
+      pushToast(
+        '增强模式下倍速已锁定 1.0x',
+        subtitle: '可在播放设置中允许增强时倍速',
+        kind: VelaToastKind.info,
+      );
+    }
+  }
+
+  /// Once-per-session conservative drop warning when the user allowed speed
+  /// with enhancement and telemetry crosses the threshold at >1x.
+  void _maybeWarnSpeedDrops(PlaybackTelemetry t) {
+    if (!SpeedLockPolicy.shouldWarnSpeedDrops(
+      activeSlot: _activeSlot,
+      allowSpeedWithEnhancement: _allowSpeedWithEnhancement,
+      rate: _playbackState.rate,
+      frameDropCount: t.frameDropCount,
+      decoderFrameDropCount: t.decoderFrameDropCount,
+      alreadyWarned: _speedDropWarningShown,
+    )) {
+      return;
+    }
+    _speedDropWarningShown = true;
+    pushToast(
+      '倍速 + 增强出现掉帧',
+      subtitle: '建议降低倍速或切回纯超分/直通档位',
+      kind: VelaToastKind.warning,
+      duration: const Duration(seconds: 6),
+    );
   }
 
   QualitySlotSpec get activeSlotSpec {
@@ -342,6 +419,7 @@ class VelaPlayerController extends ChangeNotifier {
       playerBackend.telemetryStream.listen((t) {
         if (_disposed) return;
         _telemetry = t;
+        _maybeWarnSpeedDrops(t);
         notifyListeners();
       }),
     );
@@ -665,6 +743,17 @@ class VelaPlayerController extends ChangeNotifier {
         kind: VelaToastKind.info,
       );
     }
+    if (shouldAnnounceUnknownResumeFallback(
+      resolvedSlot: resumeSlot,
+      requestedSlot: requestedSlot,
+      activeSlot: qualityEngine.activeSlot,
+    )) {
+      pushToast(
+        '记录的画质槽位不可用',
+        subtitle: '已回落 S0 原画直通',
+        kind: VelaToastKind.info,
+      );
+    }
     await openMediaItem(item, preferredSlot: resumeSlot);
   }
 
@@ -719,13 +808,19 @@ class VelaPlayerController extends ChangeNotifier {
       }
 
       if (preferredSlot != null && preferredSlot != _activeSlot) {
-        await qualityEngine.switchSlot(preferredSlot);
+        final result = await qualityEngine.switchSlot(preferredSlot);
+        if (result.succeeded) {
+          _activeSlot = result.targetSlot;
+        }
       } else {
         final engine = qualityEngine;
         if (engine is AnimeJaNaiQualityEngine) {
           await engine.reassertAfterMediaOpen();
         }
       }
+      // Speed-lock gate after the slot settled. Silent on every open path
+      // (including silent auto-next / queue advance): no toast red line.
+      _enforceSpeedLock();
 
       _currentIdentity = await identityResolver.resolveFromItem(item);
       if (showToast) {
@@ -973,6 +1068,9 @@ class VelaPlayerController extends ChangeNotifier {
           subtitle: '${result.elapsedMs} ms${spec.usesRife ? " · RIFE 2x (video-sync=audio)" : ""}${result.rebuiltFilterChain ? " · 已自愈重建" : ""}',
           kind: VelaToastKind.success,
         );
+        // Explicit user switch: converge to 1.0x if the new slot locks speed
+        // and announce once (the lock toast supersedes the switch toast).
+        _enforceSpeedLock(announce: true);
         await _persistCurrentWatchProgress(force: true);
       } else {
         pushToast(
@@ -999,7 +1097,24 @@ class VelaPlayerController extends ChangeNotifier {
   Future<void> seekBy(Duration delta) =>
       playerBackend.seek(_playbackState.position + delta);
 
-  Future<void> setRate(double rate) => playerBackend.setRate(rate);
+  /// Public rate write path. While the speed lock is engaged, requests above
+  /// 1.0x are clamped to 1.0x with one light toast (explicit user action);
+  /// this also guards the long-press boost restore (`_preBoostRate`).
+  Future<void> setRate(double rate) async {
+    final clamped = SpeedLockPolicy.clampRate(
+      rate,
+      activeSlot: _activeSlot,
+      allowSpeedWithEnhancement: _allowSpeedWithEnhancement,
+    );
+    if (clamped != rate) {
+      pushToast(
+        '增强模式下倍速已锁定 1.0x',
+        subtitle: '可在播放设置中允许增强时倍速',
+        kind: VelaToastKind.info,
+      );
+    }
+    await playerBackend.setRate(clamped);
+  }
 
   Future<void> setVolume(double volume) => playerBackend.setVolume(volume);
 

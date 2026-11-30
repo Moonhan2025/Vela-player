@@ -95,6 +95,46 @@ class SettingsDrawer extends StatelessWidget {
               ],
             ),
           ),
+          const SizedBox(height: 10),
+          Container(
+            padding: const EdgeInsets.fromLTRB(10, 8, 8, 8),
+            decoration: BoxDecoration(
+              color: const Color(0xFF0F1117),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: const Color(0x1FFFFFFF)),
+            ),
+            child: Row(
+              children: <Widget>[
+                const Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Text(
+                        '允许增强时倍速',
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      SizedBox(height: 3),
+                      Text(
+                        '超分/补帧激活时仍可调倍速，默认锁定 1.0x 防掉帧',
+                        style: TextStyle(color: Colors.white38, fontSize: 10.5),
+                      ),
+                    ],
+                  ),
+                ),
+                Switch(
+                  value: controller.allowSpeedWithEnhancement,
+                  activeThumbColor: const Color(0xFFFB7299),
+                  activeTrackColor: const Color(0x66FB7299),
+                  onChanged: (value) =>
+                      unawaited(controller.setAllowSpeedWithEnhancement(value)),
+                ),
+              ],
+            ),
+          ),
         ],
       ),
     );

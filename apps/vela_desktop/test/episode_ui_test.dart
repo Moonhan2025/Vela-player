@@ -480,22 +480,32 @@ void main() {
       expect(find.text('播放设置'), findsOneWidget);
       expect(find.text('自动连播下一集'), findsOneWidget);
       expect(find.textContaining('片尾无提示直接切换'), findsOneWidget);
+      expect(find.text('允许增强时倍速'), findsOneWidget);
       // No diagnostics telemetry may leak into the settings panel.
       expect(find.byType(DiagnosticsDrawer), findsNothing);
       expect(find.text('实时诊断'), findsNothing);
       expect(find.text('Plan B wid'), findsNothing);
 
-      // The auto-next switch is the only switch and it writes the preference.
-      final autoNextSwitch = find.descendant(
+      // Two switches: auto-next first, speed-lock permission second.
+      final drawerSwitches = find.descendant(
         of: find.byType(SettingsDrawer),
         matching: find.byType(Switch),
       );
-      expect(autoNextSwitch, findsOneWidget);
+      expect(drawerSwitches, findsNWidgets(2));
+      final autoNextSwitch = drawerSwitches.first;
       expect(tester.widget<Switch>(autoNextSwitch).value, isTrue);
       await tester.tap(autoNextSwitch);
       await tester.pump(const Duration(milliseconds: 80));
       expect(controller.autoNextEnabled, isFalse);
       expect(tester.widget<Switch>(autoNextSwitch).value, isFalse);
+
+      // The speed-lock permission defaults to off and writes through.
+      final allowSpeedSwitch = drawerSwitches.last;
+      expect(tester.widget<Switch>(allowSpeedSwitch).value, isFalse);
+      await tester.tap(allowSpeedSwitch);
+      await tester.pump(const Duration(milliseconds: 80));
+      expect(controller.allowSpeedWithEnhancement, isTrue);
+      expect(tester.widget<Switch>(allowSpeedSwitch).value, isTrue);
 
       // Diagnostics stays a top-bar entry and opening it closes settings.
       await tester.tap(find.byIcon(Icons.analytics_outlined));

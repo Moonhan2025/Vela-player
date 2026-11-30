@@ -258,6 +258,13 @@ class _StatusChip extends StatelessWidget {
   }
 }
 
+/// Tier suffix derived from the parsed chain flags (never from slot index).
+String _slotTierSuffix(QualitySlotSpec spec) {
+  if (spec.usesUpscale && spec.usesRife) return '超分+RIFE';
+  if (spec.usesRife) return 'RIFE 补帧';
+  return '超分';
+}
+
 class _SlotPreviewStrip extends StatelessWidget {
   const _SlotPreviewStrip({required this.slots});
 
@@ -309,7 +316,7 @@ class _SlotPreviewStrip extends StatelessWidget {
                         ),
                         child: Text(
                           'S${slot.slotIndex} · ${slot.name}'
-                          '${slot.usesRife ? " (RIFE)" : ""}',
+                          '${slot.slotIndex == 0 ? "" : "（${_slotTierSuffix(slot)}）"}',
                           style: const TextStyle(
                             color: Colors.white70,
                             fontSize: 11.5,

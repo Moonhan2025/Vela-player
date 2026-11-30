@@ -13,6 +13,13 @@ import '../danmaku/danmaku_style.dart';
 import '../danmaku/vela_danmaku_pipeline.dart';
 import 'vela_micro_widgets.dart';
 
+/// Tier suffix derived from the parsed chain flags (never from slot index).
+String _slotTierSuffix(QualitySlotSpec spec) {
+  if (spec.usesUpscale && spec.usesRife) return '超分+RIFE';
+  if (spec.usesRife) return 'RIFE 补帧';
+  return '超分';
+}
+
 enum _OsdPopover {
   none,
   quality,
@@ -567,8 +574,16 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
           ),
           child: switch (_openPopover) {
             _OsdPopover.quality => _QualitySlotPopover(controller: ctrl),
-            _OsdPopover.tracksAndSpeed =>
-              _TracksAndSpeedPopover(controller: ctrl),
+            _OsdPopover.tracksAndSpeed => _TracksAndSpeedPopover(
+              controller: ctrl,
+              onOpenSettings: widget.onOpenSettings == null
+                  ? null
+                  : () {
+                      setState(() => _openPopover = _OsdPopover.none);
+                      _syncAutoHideLock();
+                      widget.onOpenSettings!();
+                    },
+            ),
             _OsdPopover.danmaku => _DanmakuSettingsPopover(controller: ctrl),
             _OsdPopover.sendStyle => _SendStylePopover(
               fontSize: _sendFontSize,
@@ -598,7 +613,14 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
 
   static String _slotChipText(QualitySlotSpec spec) {
     if (spec.slotIndex == 0) return '原画直通';
-    return spec.usesRife ? 'S${spec.slotIndex} 超分+RIFE' : 'S${spec.slotIndex} 超分';
+    // Show the conf `profile_name` plus the real tier suffix so e.g. an
+    // upscale-only S2 is never mislabelled as RIFE. Long names are truncated
+    // to keep the pill row layout intact.
+    var name = spec.name;
+    if (name.length > 20) {
+      name = '${name.substring(0, 19)}…';
+    }
+    return 'S${spec.slotIndex} $name · ${_slotTierSuffix(spec)}';
   }
 
   static String _fmt(Duration d) {
@@ -1115,9 +1137,15 @@ class _QualitySlotPopover extends StatelessWidget {
 }
 
 class _TracksAndSpeedPopover extends StatelessWidget {
-  const _TracksAndSpeedPopover({required this.controller});
+  const _TracksAndSpeedPopover({
+    required this.controller,
+    this.onOpenSettings,
+  });
 
   final VelaPlayerController controller;
+
+  /// Opens the settings drawer so the user can unlock speed with enhancement.
+  final VoidCallback? onOpenSettings;
 
   static const List<double> _speeds = <double>[
     0.5,
@@ -1131,6 +1159,7 @@ class _TracksAndSpeedPopover extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final state = controller.playbackState;
+    final speedLocked = controller.speedLocked;
     final audioTracks =
         state.tracks.where((t) => t.type == TrackType.audio).toList();
     final subTracks =
@@ -1156,13 +1185,54 @@ class _TracksAndSpeedPopover extends StatelessWidget {
             children: <Widget>[
               for (final speed in _speeds)
                 ChoiceChip(
-                  label: Text('${speed}x'),
+                  label: speedLocked && speed > 1.0
+                      ? Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: <Widget>[
+                            Text('${speed}x'),
+                            const SizedBox(width: 3),
+                            const Icon(
+                              Icons.lock_rounded,
+                              size: 11,
+                              color: Colors.white38,
+                            ),
+                          ],
+                        )
+                      : Text('${speed}x'),
                   selected: (state.rate - speed).abs() < 0.02,
                   selectedColor: const Color(0xFF00AEEC),
-                  onSelected: (_) => unawaited(controller.setRate(speed)),
+                  onSelected: (_) {
+                    if (speedLocked && speed > 1.0) {
+                      // Locked speeds route to the settings drawer instead of
+                      // silently clamping behind the user's back.
+                      onOpenSettings?.call();
+                      return;
+                    }
+                    unawaited(controller.setRate(speed));
+                  },
                 ),
             ],
           ),
+          if (speedLocked) ...<Widget>[
+            const SizedBox(height: 6),
+            Row(
+              children: <Widget>[
+                const Icon(Icons.lock_rounded, size: 12, color: Colors.white38),
+                const SizedBox(width: 4),
+                const Expanded(
+                  child: Text(
+                    '增强模式下倍速锁定 1.0x',
+                    style: TextStyle(color: Colors.white38, fontSize: 10.5),
+                  ),
+                ),
+                if (onOpenSettings != null)
+                  TextButton(
+                    onPressed: onOpenSettings,
+                    child: const Text('去设置', style: TextStyle(fontSize: 10.5)),
+                  ),
+              ],
+            ),
+          ],
           const Divider(color: Colors.white12, height: 18),
           const Text(
             '音轨',

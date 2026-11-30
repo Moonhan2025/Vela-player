@@ -251,6 +251,9 @@ class _VelaShellPageState extends State<VelaShellPage>
 
   void _startSpeedBoost() {
     if (_speedBoosting) return;
+    // Speed lock engaged (enhancement active, not allowed): long-press 2x
+    // boost must not take effect at all.
+    if (widget.controller.speedLocked) return;
     _preBoostRate = widget.controller.playbackState.rate;
     if (_preBoostRate < 1.99) {
       unawaited(widget.controller.setRate(2.0));
@@ -260,6 +263,8 @@ class _VelaShellPageState extends State<VelaShellPage>
 
   void _endSpeedBoost() {
     if (!_speedBoosting) return;
+    // controller.setRate clamps through the speed-lock gate, so a stale
+    // `_preBoostRate > 1x` can never be poured back while locked.
     unawaited(widget.controller.setRate(_preBoostRate));
     setState(() => _speedBoosting = false);
   }
