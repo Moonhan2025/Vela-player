@@ -1,0 +1,117 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:http/http.dart' as http;
+import 'package:vela_core/vela_core.dart';
+
+import '../app/app_version.dart';
+
+/// Thin HTTP adapter for the official Bangumi subject search API.
+///
+/// Reuse audit (AGENTS.md §7): `package:http` is already a dependency and the
+/// injectable-client + `.timeout()` + silent-failure pattern mirrors
+/// `ReleaseUpdateChecker` (`src/app/release_update_check.dart`). The
+/// `DanmuApiSidecarClient` request chain targets local danmu_api sidecar
+/// servers for danmaku binding and cannot be reused for official `api.bgm.tv`
+/// title lookups.
+///
+/// Privacy: only the path-free `cleanKeyword` produced by
+/// [BangumiTitleMatcher] / `MediaTitleSanitizer` is ever transmitted; this
+/// adapter never inspects or concatenates local file paths.
+class HttpBangumiSearchClient implements BangumiSearchClient {
+  HttpBangumiSearchClient({
+    http.Client? client,
+    this.baseUrl = 'https://api.bgm.tv',
+    this.timeout = const Duration(seconds: 5),
+  })  : _client = client ?? http.Client(),
+        _ownsClient = client == null;
+
+  final http.Client _client;
+  final bool _ownsClient;
+
+  /// API root, overridable for tests.
+  final String baseUrl;
+
+  /// Hard upper bound for the single request (contract: <= 5s).
+  final Duration timeout;
+
+  /// Descriptive User-Agent as required by the Bangumi API usage policy.
+  static const String userAgent =
+      'VelaPlayer/$kAppVersion (https://github.com/Moonhan2025/Vela-player)';
+
+  /// The exact endpoint queried; exposed so tests can assert the contract.
+  Uri get searchUri => Uri.parse('$baseUrl/v0/search/subjects?limit=10');
+
+  @override
+  Future<List<BangumiSubjectCandidate>> searchAnime(String cleanKeyword) async {
+    final keyword = cleanKeyword.trim();
+    if (keyword.isEmpty) return const <BangumiSubjectCandidate>[];
+
+    final http.Response response;
+    try {
+      response = await _client
+          .post(
+            searchUri,
+            headers: const <String, String>{
+              'User-Agent': userAgent,
+              'Accept': 'application/json',
+              'Content-Type': 'application/json',
+            },
+            body: jsonEncode(<String, Object?>{
+              'keyword': keyword,
+              'filter': <String, Object?>{
+                'type': <int>[2], // 2 = Anime
+              },
+            }),
+          )
+          .timeout(timeout);
+    } catch (_) {
+      // Offline, DNS failure, TLS error, timeout: degrade silently.
+      return const <BangumiSubjectCandidate>[];
+    }
+    if (response.statusCode != 200) return const <BangumiSubjectCandidate>[];
+
+    final Object? decoded;
+    try {
+      decoded = jsonDecode(utf8.decode(response.bodyBytes, allowMalformed: true));
+    } catch (_) {
+      return const <BangumiSubjectCandidate>[];
+    }
+    if (decoded is! Map<Object?, Object?>) {
+      return const <BangumiSubjectCandidate>[];
+    }
+    final data = decoded['data'];
+    if (data is! List<Object?>) return const <BangumiSubjectCandidate>[];
+
+    final candidates = <BangumiSubjectCandidate>[];
+    for (final entry in data) {
+      final candidate = _parseCandidate(entry);
+      if (candidate != null) candidates.add(candidate);
+    }
+    return candidates;
+  }
+
+  BangumiSubjectCandidate? _parseCandidate(Object? raw) {
+    if (raw is! Map<Object?, Object?>) return null;
+    final id = (raw['id'] as num?)?.toInt();
+    final name = raw['name'] as String?;
+    if (id == null || id <= 0 || name == null) return null;
+    final nameCn = (raw['name_cn'] as String?)?.trim() ?? '';
+    final aliasesRaw = raw['aliases'];
+    final aliases = aliasesRaw is List<Object?>
+        ? aliasesRaw.whereType<String>().toList(growable: false)
+        : const <String>[];
+    return BangumiSubjectCandidate(
+      id: id,
+      name: name,
+      nameCn: nameCn,
+      type: (raw['type'] as num?)?.toInt() ?? 2,
+      aliases: aliases,
+    );
+  }
+
+  /// Releases the client owned by this adapter (no-op for injected clients).
+  void close() {
+    if (_ownsClient) _client.close();
+  }
+}

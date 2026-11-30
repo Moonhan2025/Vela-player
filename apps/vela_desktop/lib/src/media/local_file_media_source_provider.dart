@@ -71,8 +71,10 @@ class RecentWatchEntry {
   }
 }
 
-/// Persistent store for recent watched items and preferred quality slot.
-class LocalWatchHistoryStore {
+/// Persistent store for recent watched items, preferred quality slot, and
+/// user manual display-title overrides (`displayOverrides` top-level key in
+/// `vela_state.json`). Presentation-only: overrides never touch identity keys.
+class LocalWatchHistoryStore implements ManualTitleOverrideStore {
   LocalWatchHistoryStore({
     String? stateFilePath,
     this.persistToDisk = true,
@@ -81,8 +83,29 @@ class LocalWatchHistoryStore {
   final String _stateFilePath;
   final bool persistToDisk;
   final List<RecentWatchEntry> _entries = <RecentWatchEntry>[];
+  final Map<String, String> _displayOverrides = <String, String>{};
 
   List<RecentWatchEntry> get entries => List<RecentWatchEntry>.unmodifiable(_entries);
+
+  /// Read-only snapshot of persisted manual display titles keyed by identityKey.
+  Map<String, String> get displayOverrides =>
+      Map<String, String>.unmodifiable(_displayOverrides);
+
+  @override
+  String? getManualTitle(String identityKey) => _displayOverrides[identityKey];
+
+  @override
+  Future<void> setManualTitle(String identityKey, String? customTitle) async {
+    if (identityKey.isEmpty) return;
+    final trimmed = customTitle?.trim();
+    if (trimmed == null || trimmed.isEmpty) {
+      if (_displayOverrides.remove(identityKey) == null) return;
+    } else {
+      if (_displayOverrides[identityKey] == trimmed) return;
+      _displayOverrides[identityKey] = trimmed;
+    }
+    await _save();
+  }
 
   static String defaultStateFilePath() {
     final localAppData = Platform.environment['LOCALAPPDATA'];
@@ -94,6 +117,7 @@ class LocalWatchHistoryStore {
 
   Future<void> load() async {
     _entries.clear();
+    _displayOverrides.clear();
     if (!persistToDisk) return;
     final file = File(_stateFilePath);
     if (!await file.exists()) return;
@@ -108,6 +132,19 @@ class LocalWatchHistoryStore {
         }
       }
       _entries.sort((a, b) => b.lastOpenedAt.compareTo(a.lastOpenedAt));
+      if (decoded is Map<String, Object?>) {
+        final overrides = decoded['displayOverrides'];
+        if (overrides is Map<Object?, Object?>) {
+          overrides.forEach((key, value) {
+            if (key is String &&
+                key.isNotEmpty &&
+                value is String &&
+                value.trim().isNotEmpty) {
+              _displayOverrides[key] = value.trim();
+            }
+          });
+        }
+      }
     } catch (_) {
       // Ignore corrupted local history; never block player startup.
     }
@@ -147,6 +184,7 @@ class LocalWatchHistoryStore {
       final payload = <String, Object?>{
         'version': 1,
         'recent': _entries.map((e) => e.toJson()).toList(growable: false),
+        'displayOverrides': Map<String, String>.of(_displayOverrides),
       };
       await file.writeAsString(
         const JsonEncoder.withIndent('  ').convert(payload),

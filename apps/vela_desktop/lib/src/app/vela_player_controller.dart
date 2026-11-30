@@ -10,6 +10,7 @@ import '../config/vela_runtime_config.dart';
 import '../danmaku/danmu_api_sidecar_client.dart';
 import '../danmaku/danmaku_style.dart';
 import '../danmaku/vela_danmaku_pipeline.dart';
+import '../media/bangumi_search_client.dart';
 import '../media/local_file_media_source_provider.dart';
 import '../playback/gpu_compat.dart';
 import '../playback/libmpv_plan_b_player_backend.dart';
@@ -62,9 +63,17 @@ class VelaPlayerController extends ChangeNotifier {
     required this.historyStore,
     AppSettingsStore? settingsStore,
     Stream<List<String>>? droppedFilesStream,
+    BangumiSearchClient? bangumiSearchClient,
+    BangumiTitleMatcher? titleMatcher,
   }) : _settingsStore = settingsStore ?? AppSettingsStore(persistToDisk: false),
        // ignore: prefer_initializing_formals
-       _droppedFilesStream = droppedFilesStream;
+       _droppedFilesStream = droppedFilesStream,
+       _bangumiSearchClient = bangumiSearchClient,
+       _titleMatcher = titleMatcher ??
+           BangumiTitleMatcher(
+             client: bangumiSearchClient ?? const _SilentBangumiSearchClient(),
+             overrideStore: historyStore,
+           );
 
   final VelaRuntimeConfig runtimeConfig;
   final PlayerBackend playerBackend;
@@ -75,6 +84,23 @@ class VelaPlayerController extends ChangeNotifier {
   final LocalWatchHistoryStore historyStore;
   final AppSettingsStore _settingsStore;
   final Stream<List<String>>? _droppedFilesStream;
+  final BangumiSearchClient? _bangumiSearchClient;
+  final BangumiTitleMatcher _titleMatcher;
+
+  /// Presentation-only display metadata keyed by identityKey. Deliberately a
+  /// standalone [ValueNotifier]: display backfills and manual renames must
+  /// never call [notifyListeners] (the whole stage tree, including the Plan B
+  /// host sync, lives inside `ListenableBuilder(controller)`).
+  final ValueNotifier<Map<String, MediaDisplayInfo>> _displayInfo =
+      ValueNotifier<Map<String, MediaDisplayInfo>>(
+    const <String, MediaDisplayInfo>{},
+  );
+
+  /// identityKey -> raw local path, registered when an item is opened or a
+  /// queue entry becomes visible. Used by manual rename and as a staleness
+  /// guard for in-flight lookups after close.
+  final Map<String, String> _displayRawPaths = <String, String>{};
+  final Set<String> _displayResolveRequested = <String>{};
 
   final Stopwatch _uptime = Stopwatch()..start();
   final List<BackendLogEntry> _logs = <BackendLogEntry>[];
@@ -247,6 +273,142 @@ class VelaPlayerController extends ChangeNotifier {
   /// Resume/progress lookup for a queue locator (delegates to history).
   RecentWatchEntry? recentEntryForLocator(String locator) =>
       historyStore.findByLocator(locator);
+
+  /// Immutable display-metadata map keyed by identityKey. Updated exclusively
+  /// through this listenable (never through [notifyListeners]).
+  ValueListenable<Map<String, MediaDisplayInfo>> get displayInfoListenable =>
+      _displayInfo;
+
+  /// Stable display key for a raw local path: persisted episodeKey when the
+  /// history knows the file, otherwise the normalized locator.
+  String displayIdentityKeyFor(String rawPath) {
+    final recent = historyStore.findByLocator(rawPath);
+    final key = recent?.episodeKey;
+    if (key != null && key.isNotEmpty) return key;
+    return _normalizeDisplayLocator(rawPath);
+  }
+
+  /// Persists (null/empty = restore default) a user manual display title and
+  /// refreshes [displayInfoListenable] without rebuilding the stage tree.
+  Future<void> setManualMediaDisplayTitle(
+    String identityKey,
+    String? customTitle,
+  ) async {
+    if (_disposed || identityKey.isEmpty) return;
+    final rawPath = _displayRawPaths[identityKey];
+    if (rawPath == null) {
+      // Item neither opened nor visible yet: persist only; the override
+      // applies the next time the item is resolved.
+      await historyStore.setManualTitle(identityKey, customTitle);
+      return;
+    }
+    final folderKey = _seriesFolderKeyFor(rawPath);
+    final info = await _titleMatcher.setManualTitle(
+      identityKey: identityKey,
+      rawPathOrFileName: rawPath,
+      customTitle: customTitle,
+      seriesFolderKey: folderKey,
+    );
+    if (_disposed || !_displayRawPaths.containsKey(identityKey)) return;
+    _putDisplayInfo(info);
+    final cleared = customTitle == null || customTitle.trim().isEmpty;
+    if (cleared &&
+        info.source == DisplayTitleSource.filenameFallback &&
+        !info.isSpecialOrExtra) {
+      // Restored default may still resolve to a Bangumi title in background.
+      unawaited(_backfillDisplayInfo(identityKey, rawPath, folderKey));
+    }
+  }
+
+  /// Read-only passthrough to the engine property reader (i/T panel).
+  Future<String> readEngineProperty(String name) async {
+    return await playerBackend.getEngineProperty(name) ?? '';
+  }
+
+  /// Low-frequency on-demand resolution for the episode drawer: only paths
+  /// actually visible to the user are primed, once per media session. Pure
+  /// filename parsing + the matcher's serial Bangumi queue; never probes
+  /// unplayed queue files.
+  void requestDisplayInfoForPaths(List<String> rawPaths) {
+    if (_disposed) return;
+    for (final raw in rawPaths) {
+      final trimmed = raw.trim();
+      if (trimmed.isEmpty) continue;
+      final key = displayIdentityKeyFor(trimmed);
+      if (_displayRawPaths.containsKey(key)) continue;
+      _primeDisplayInfo(trimmed);
+    }
+  }
+
+  static String _normalizeDisplayLocator(String rawPath) =>
+      rawPath.trim().replaceAll('\\', '/').toLowerCase();
+
+  /// Opaque same-folder cache key (normalized parent directory, lowercased).
+  /// Local paths only; never transmitted over the network.
+  static String? _seriesFolderKeyFor(String rawPath) {
+    final normalized = rawPath.trim().replaceAll('\\', '/');
+    if (normalized.isEmpty || normalized.contains('://')) return null;
+    final dir = p.dirname(normalized);
+    if (dir.isEmpty || dir == '.' || dir == normalized) return null;
+    return dir.toLowerCase();
+  }
+
+  void _putDisplayInfo(MediaDisplayInfo info) {
+    if (_disposed) return;
+    final next = Map<String, MediaDisplayInfo>.of(_displayInfo.value);
+    next[info.identityKey] = info;
+    _displayInfo.value = Map<String, MediaDisplayInfo>.unmodifiable(next);
+  }
+
+  void _resetDisplayInfos() {
+    _displayRawPaths.clear();
+    _displayResolveRequested.clear();
+    if (_displayInfo.value.isNotEmpty) {
+      _displayInfo.value = const <String, MediaDisplayInfo>{};
+    }
+  }
+
+  /// Synchronous filename/manual/cached snapshot (never blocks open), then an
+  /// unawaited serial Bangumi backfill for plain filename fallbacks only.
+  void _primeDisplayInfo(String rawPath, {MediaEpisodeIdentity? identity}) {
+    if (_disposed) return;
+    final trimmed = rawPath.trim();
+    if (trimmed.isEmpty) return;
+    final key = identity?.episodeKey ?? displayIdentityKeyFor(trimmed);
+    _displayRawPaths[key] = trimmed;
+    final folderKey = _seriesFolderKeyFor(trimmed);
+    final immediate = _titleMatcher.resolveImmediate(
+      identityKey: key,
+      rawPathOrFileName: trimmed,
+      seriesFolderKey: folderKey,
+    );
+    _putDisplayInfo(immediate);
+    if (immediate.source == DisplayTitleSource.filenameFallback &&
+        !immediate.isSpecialOrExtra &&
+        _displayResolveRequested.add(key)) {
+      unawaited(_backfillDisplayInfo(key, trimmed, folderKey));
+    }
+  }
+
+  Future<void> _backfillDisplayInfo(
+    String identityKey,
+    String rawPath,
+    String? folderKey,
+  ) async {
+    final info = await _titleMatcher.resolve(
+      identityKey: identityKey,
+      rawPathOrFileName: rawPath,
+      seriesFolderKey: folderKey,
+    );
+    if (_disposed || !_displayRawPaths.containsKey(identityKey)) return;
+    final current = _displayInfo.value[identityKey];
+    if (current?.source == DisplayTitleSource.manualOverride &&
+        info.source != DisplayTitleSource.manualOverride) {
+      // A newer manual rename landed while the lookup ran: never clobber it.
+      return;
+    }
+    _putDisplayInfo(info);
+  }
 
   /// Terminal state for the active entry, `null` while playback is running.
   PlaybackEndState? get playbackEndState {
@@ -783,6 +945,10 @@ class VelaPlayerController extends ChangeNotifier {
     _busy = true;
     _completionLatched = false;
     _currentItem = item;
+    // Display metadata: synchronous filename fallback first (never blocks
+    // open), async Bangumi backfill rides the matcher's serial queue.
+    _resetDisplayInfos();
+    _primeDisplayInfo(item.locator, identity: item.episodeIdentity);
     await _refreshLocalPlaylist(item);
     _statusMessage = '正在打开 ${item.displayTitle}…';
     notifyListeners();
@@ -1047,6 +1213,7 @@ class VelaPlayerController extends ChangeNotifier {
     await danmakuPipeline.clear();
     _mediaVisible = false;
     _currentItem = null;
+    _resetDisplayInfos();
     _localPlaylist = const <String>[];
     _localPlaylistIndex = -1;
     _currentIdentity = null;
@@ -1386,6 +1553,12 @@ class VelaPlayerController extends ChangeNotifier {
       unawaited(sub.cancel());
     }
     _subs.clear();
+    _titleMatcher.dispose();
+    final searchClient = _bangumiSearchClient;
+    if (searchClient is HttpBangumiSearchClient) {
+      searchClient.close();
+    }
+    _displayInfo.dispose();
     unawaited(qualityEngine.dispose());
     unawaited(danmakuPipeline.dispose());
     unawaited(playerBackend.dispose());
@@ -1426,5 +1599,16 @@ VelaPlayerController createDesktopVelaController(VelaRuntimeConfig config) {
     historyStore: history,
     settingsStore: AppSettingsStore(),
     droppedFilesStream: surfaceHost.droppedFilesStream,
+    bangumiSearchClient: HttpBangumiSearchClient(),
   );
+}
+
+/// Offline default: display metadata still works (manual overrides + filename
+/// fallback) when no network adapter was injected.
+class _SilentBangumiSearchClient implements BangumiSearchClient {
+  const _SilentBangumiSearchClient();
+
+  @override
+  Future<List<BangumiSubjectCandidate>> searchAnime(String cleanKeyword) async =>
+      const <BangumiSubjectCandidate>[];
 }
