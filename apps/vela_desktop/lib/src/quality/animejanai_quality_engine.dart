@@ -337,6 +337,7 @@ class AnimeJaNaiQualityEngine implements QualityProfileEngine {
     };
 
     final slotHeaderPattern = RegExp(r'^slot_(\d+)$');
+    final chainKeyPattern = RegExp(r'^chain_(\d+)_');
     final specs = <QualitySlotSpec>[];
 
     for (final entry in sections.entries) {
@@ -345,19 +346,73 @@ class AnimeJaNaiQualityEngine implements QualityProfileEngine {
       final slotIndex = int.parse(match.group(1)!);
       final map = entry.value;
 
-      final usesUpscale = _isYes(map['chain_1_upscale']);
-      final usesRife = _isYes(map['chain_1_rife']);
-      final modelName = (map['chain_1_model_1_name'] ?? '').trim();
+      // Enumerate every chain index present in this slot (chain_1, chain_2,
+      // chain_7, ...), mirroring `animejanai_rife_sync.lua` which matches
+      // `^chain_%d+_rife=` for any chain number.
+      final chainNumbers = <int>{};
+      for (final key in map.keys) {
+        final chainMatch = chainKeyPattern.firstMatch(key);
+        if (chainMatch != null) {
+          chainNumbers.add(int.parse(chainMatch.group(1)!));
+        }
+      }
+      final orderedChains = chainNumbers.toList()..sort();
+
+      var usesUpscale = false;
+      var usesRife = false;
+      var anyModelName = false;
+      var experimentalModel = false;
+      int? rifeChain;
+      String? minResolution;
+      String? maxResolution;
+      var minArea = -1;
+      var maxArea = -1;
+
+      for (final chain in orderedChains) {
+        final prefix = 'chain_${chain}_';
+        final chainUpscale = _isYes(map['${prefix}upscale']);
+        final chainRife = _isYes(map['${prefix}rife']);
+        final modelName = (map['${prefix}model_1_name'] ?? '').trim();
+        usesUpscale = usesUpscale || chainUpscale;
+        usesRife = usesRife || chainRife;
+        anyModelName = anyModelName || modelName.isNotEmpty;
+        experimentalModel = experimentalModel || _isTestOnlyName(modelName);
+        // RIFE factor comes from the first chain that actually enables RIFE.
+        if (chainRife && rifeChain == null) rifeChain = chain;
+
+        // Cross-chain resolution aggregation keeps the raw `WxH` strings:
+        // the smallest declared lower bound and the largest declared upper
+        // bound win (missing/`0x0` bounds sort last). Single-chain slots keep
+        // the exact same values as before.
+        final minRaw = _nonEmptyOrNull(map['${prefix}min_resolution']);
+        final maxRaw = _nonEmptyOrNull(map['${prefix}max_resolution']);
+        final chainMinArea = _resolutionArea(minRaw);
+        final chainMaxArea = _resolutionArea(maxRaw);
+        if (minRaw != null && (minResolution == null || chainMinArea < minArea)) {
+          minResolution = minRaw;
+          minArea = chainMinArea;
+        }
+        if (maxRaw != null && (maxResolution == null || chainMaxArea > maxArea)) {
+          maxResolution = maxRaw;
+          maxArea = chainMaxArea;
+        }
+      }
+
       final rawName = (map['profile_name'] ?? '').trim();
 
       // Skip unconfigured placeholder slots such as `profile_name=New Profile`
-      // that define neither an upscale model nor RIFE interpolation.
-      if (!usesUpscale && !usesRife && modelName.isEmpty) {
+      // that define no chain at all, or neither an upscale model nor RIFE.
+      if (orderedChains.isEmpty ||
+          (!usesUpscale && !usesRife && !anyModelName)) {
         continue;
       }
 
-      final num = double.tryParse(map['chain_1_rife_factor_numerator'] ?? '') ?? 2.0;
-      final den = double.tryParse(map['chain_1_rife_factor_denominator'] ?? '') ?? 1.0;
+      final rifePrefix = rifeChain == null ? '' : 'chain_${rifeChain}_';
+      final num =
+          double.tryParse(map['${rifePrefix}rife_factor_numerator'] ?? '') ?? 2.0;
+      final den =
+          double.tryParse(map['${rifePrefix}rife_factor_denominator'] ?? '') ??
+              1.0;
       final rifeFactor = usesRife && den > 0 ? num / den : 1.0;
 
       final tier = switch ((usesUpscale, usesRife)) {
@@ -376,16 +431,28 @@ class AnimeJaNaiQualityEngine implements QualityProfileEngine {
           usesUpscale: usesUpscale,
           usesRife: usesRife,
           rifeFactor: rifeFactor,
-          minResolution: _nonEmptyOrNull(map['chain_1_min_resolution']),
-          maxResolution: _nonEmptyOrNull(map['chain_1_max_resolution']),
-          isExperimental:
-              _isTestOnlyName(modelName) || _isTestOnlyName(rawName),
+          minResolution: minResolution,
+          maxResolution: maxResolution,
+          isExperimental: experimentalModel || _isTestOnlyName(rawName),
         ),
       );
     }
 
     specs.sort((a, b) => a.slotIndex.compareTo(b.slotIndex));
     return specs;
+  }
+
+  /// Pixel area of a `WxH` constraint; missing, malformed, or `0x0` bounds
+  /// return a sentinel that sorts after every real bound for min-aggregation
+  /// and before every real bound for max-aggregation.
+  static int _resolutionArea(String? raw) {
+    if (raw == null) return 1 << 62;
+    final match = RegExp(r'^(\d+)x(\d+)$').firstMatch(raw);
+    if (match == null) return 1 << 62;
+    final w = int.parse(match.group(1)!);
+    final h = int.parse(match.group(2)!);
+    if (w == 0 || h == 0) return 1 << 62;
+    return w * h;
   }
 
   static bool _isYes(String? raw) {

@@ -50,15 +50,21 @@ class QualitySlotSpec {
   final bool isExperimental;
 }
 
-/// Returns [lastSlot] unless it points at an experimental profile, which must
-/// not be restored silently when the user resumes a recent episode.
+/// Resolves the slot to restore when resuming a recent episode.
+///
+/// Order of rules:
+/// 1. Experimental profiles are never restored silently (`null` keeps the
+///    currently active slot).
+/// 2. A persisted slot that no longer exists in the loaded profile converges
+///    to slot `0` (passthrough safe state) instead of failing open — sending
+///    `vf-command aji slot <unknown>` would make `mpv` disable `@aji`.
 int? resolveResumeSlot(int lastSlot, List<QualitySlotSpec> slots) {
   for (final slot in slots) {
     if (slot.slotIndex == lastSlot) {
       return slot.isExperimental ? null : lastSlot;
     }
   }
-  return lastSlot;
+  return 0;
 }
 
 /// Runtime paths required to mount and control `@aji:animejanai`.
@@ -158,6 +164,66 @@ abstract final class RifeSyncPolicy {
       'interpolation': 'yes',
       'tscale': 'oversample',
     };
+  }
+}
+
+/// Pure speed-lock policy shared by the controller gate and the UI.
+///
+/// First-version semantics: any active slot other than `0` counts as
+/// "enhancement active" (no per-tier distinction). While locked, playback
+/// faster than `1.0x` is clamped back to `1.0x`; slower rates stay allowed.
+abstract final class SpeedLockPolicy {
+  /// Conservative cumulative drop thresholds for the once-per-session
+  /// "speed + enhancement may drop frames" warning (M3 steady-state red line
+  /// is `frame-drop-count <= 2` over 157s, so 30/10 is far beyond normal).
+  static const int frameDropWarningThreshold = 30;
+  static const int decoderFrameDropWarningThreshold = 10;
+
+  /// Whether faster-than-realtime playback is currently locked.
+  static bool isLocked({
+    required int activeSlot,
+    required bool allowSpeedWithEnhancement,
+  }) {
+    return activeSlot != 0 && !allowSpeedWithEnhancement;
+  }
+
+  /// Clamps a user-requested [rate] to `1.0` when the lock is engaged and the
+  /// request is faster than realtime; other rates pass through untouched.
+  static double clampRate(
+    double rate, {
+    required int activeSlot,
+    required bool allowSpeedWithEnhancement,
+  }) {
+    if (isLocked(
+          activeSlot: activeSlot,
+          allowSpeedWithEnhancement: allowSpeedWithEnhancement,
+        ) &&
+        rate > 1.0) {
+      return 1.0;
+    }
+    return rate;
+  }
+
+  /// Whether the once-per-session drop warning should fire now: the user
+  /// explicitly allowed speed with enhancement, an enhancement slot is
+  /// active, playback is actually faster than `1.0x`, telemetry crossed a
+  /// conservative threshold, and no warning was shown yet this session.
+  static bool shouldWarnSpeedDrops({
+    required int activeSlot,
+    required bool allowSpeedWithEnhancement,
+    required double rate,
+    required int frameDropCount,
+    required int decoderFrameDropCount,
+    required bool alreadyWarned,
+  }) {
+    if (alreadyWarned ||
+        !allowSpeedWithEnhancement ||
+        activeSlot == 0 ||
+        rate <= 1.0) {
+      return false;
+    }
+    return frameDropCount >= frameDropWarningThreshold ||
+        decoderFrameDropCount >= decoderFrameDropWarningThreshold;
   }
 }
 
