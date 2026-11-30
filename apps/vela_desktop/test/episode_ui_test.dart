@@ -507,8 +507,13 @@ void main() {
       expect(controller.allowSpeedWithEnhancement, isTrue);
       expect(tester.widget<Switch>(allowSpeedSwitch).value, isTrue);
 
-      // Diagnostics stays a top-bar entry and opening it closes settings.
-      await tester.tap(find.byIcon(Icons.analytics_outlined));
+      // The title bar no longer carries a diagnostics icon; the entry row
+      // lives inside this drawer and opening it collapses settings.
+      expect(find.byIcon(Icons.analytics_outlined), findsNothing);
+      expect(find.text('诊断信息'), findsOneWidget);
+      await tester.tap(
+        find.byKey(const ValueKey<String>('settings-diagnostics-entry')),
+      );
       await tester.pump(const Duration(milliseconds: 120));
       expect(find.byType(DiagnosticsDrawer), findsOneWidget);
       expect(find.text('实时诊断'), findsOneWidget);
@@ -528,6 +533,70 @@ void main() {
       expect(find.byType(SettingsDrawer), findsOneWidget);
       expect(find.byType(DiagnosticsDrawer), findsNothing);
       expect(find.text('实时诊断'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'Ctrl+Shift+D toggles diagnostics but never fires while typing',
+    (WidgetTester tester) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 720));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final backend = _FakePlayerBackend();
+      final controller = _buildController(
+        backend: backend,
+        mediaProvider: _FakeMediaSourceProvider(),
+        historyStore: LocalWatchHistoryStore(persistToDisk: false),
+      );
+      addTearDown(controller.dispose);
+
+      await tester.pumpWidget(VelaDesktopApp(controller: controller));
+      await tester.pump(const Duration(milliseconds: 100));
+      await controller.openMediaItem(
+        const MediaItem(
+          id: 'shortcut-ep',
+          providerId: 'fake',
+          kind: MediaSourceKind.localFile,
+          displayTitle: 'Shortcut Episode.mkv',
+          locator: 'C:/videos/Shortcut Episode.mkv',
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+
+      Future<void> pressCtrlShiftD() async {
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.keyD);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.keyD);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+        await tester.pump(const Duration(milliseconds: 120));
+      }
+
+      // While a text input (the danmaku capsule) has focus the shortcut must
+      // be ignored entirely.
+      await tester.enterText(find.byType(TextField), '正在输入');
+      await tester.pump();
+      await pressCtrlShiftD();
+      expect(controller.diagnosticsOpen, isFalse);
+      expect(find.byType(DiagnosticsDrawer), findsNothing);
+
+      // Esc unfocuses the capsule; the shortcut now toggles diagnostics.
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pump();
+      await pressCtrlShiftD();
+      expect(controller.diagnosticsOpen, isTrue);
+      expect(find.byType(DiagnosticsDrawer), findsOneWidget);
+      await pressCtrlShiftD();
+      expect(controller.diagnosticsOpen, isFalse);
+      expect(find.byType(DiagnosticsDrawer), findsNothing);
+
+      // Bare D keeps its existing danmaku-visibility semantics.
+      final danmakuBefore = controller.danmakuVisible;
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyD);
+      await tester.pump(const Duration(milliseconds: 80));
+      expect(controller.danmakuVisible, !danmakuBefore);
+      expect(controller.diagnosticsOpen, isFalse);
     },
   );
 

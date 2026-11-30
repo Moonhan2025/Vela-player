@@ -9,7 +9,8 @@ import 'update_notice.dart';
 import 'vela_micro_widgets.dart';
 
 /// Bilibili-style frameless title bar: back arrow + episode title on the left,
-/// compact action cluster (diagnostics, window controls) on the right.
+/// compact action cluster (PiP, window controls) on the right. Diagnostics
+/// lives in the playback settings drawer, not in the title bar.
 class CustomTitleBar extends StatefulWidget {
   const CustomTitleBar({
     super.key,
@@ -69,7 +70,6 @@ class _CustomTitleBarState extends State<CustomTitleBar> {
   Widget build(BuildContext context) {
     final controller = widget.controller;
     final release = _release;
-    final compact = MediaQuery.sizeOf(context).width < 800;
     return Container(
       height: 48,
       decoration: const BoxDecoration(
@@ -121,13 +121,6 @@ class _CustomTitleBarState extends State<CustomTitleBar> {
             UpdateNoticeBadge(
               release: release,
               onTap: () => unawaited(showUpdateNoticeDialog(context, release)),
-            ),
-          if (!controller.windowState.isPip && !compact)
-            _TitleBarAction(
-              tooltip: controller.diagnosticsOpen ? '收起诊断面板' : '展开诊断面板',
-              icon: Icons.analytics_outlined,
-              active: controller.diagnosticsOpen,
-              onTap: controller.toggleDiagnosticsDrawer,
             ),
           _TitleBarAction(
             tooltip: controller.windowState.isPip ? '退出画中画' : '画中画',

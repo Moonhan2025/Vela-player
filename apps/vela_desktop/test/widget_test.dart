@@ -73,8 +73,15 @@ void main() {
       expect(find.text('Test Anime EP01.mkv'), findsAtLeastNWidgets(1));
       expect(find.byType(VelaLeftSlideToast), findsOneWidget);
 
-      // 3. Toggle diagnostics drawer and verify Plan B telemetry fields render.
-      await tester.tap(find.byIcon(Icons.analytics_outlined));
+      // 3. Diagnostics now lives inside the playback settings drawer (the
+      // title bar icon is gone): open settings, tap the entry, and verify
+      // Plan B telemetry fields render.
+      expect(find.byIcon(Icons.analytics_outlined), findsNothing);
+      await tester.tap(find.byKey(const ValueKey<String>('osd-settings')));
+      await tester.pump(const Duration(milliseconds: 120));
+      await tester.tap(
+        find.byKey(const ValueKey<String>('settings-diagnostics-entry')),
+      );
       await tester.pump(const Duration(milliseconds: 100));
       expect(find.text('实时诊断'), findsOneWidget);
       expect(find.text('4067078'), findsOneWidget);

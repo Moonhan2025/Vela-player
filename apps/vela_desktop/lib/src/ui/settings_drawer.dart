@@ -135,6 +135,57 @@ class SettingsDrawer extends StatelessWidget {
               ],
             ),
           ),
+          const SizedBox(height: 10),
+          // Diagnostics entry: same card style as the switches above, with a
+          // chevron instead of a toggle. The shell already collapses settings
+          // whenever diagnostics opens (mutual exclusion), so a plain toggle
+          // call is enough here.
+          MouseRegion(
+            cursor: SystemMouseCursors.click,
+            child: GestureDetector(
+              key: const ValueKey<String>('settings-diagnostics-entry'),
+              behavior: HitTestBehavior.opaque,
+              onTap: controller.toggleDiagnosticsDrawer,
+              child: Container(
+                padding: const EdgeInsets.fromLTRB(10, 10, 8, 10),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF0F1117),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: const Color(0x1FFFFFFF)),
+                ),
+                child: const Row(
+                  children: <Widget>[
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          Text(
+                            '诊断信息',
+                            style: TextStyle(
+                              color: Colors.white,
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          SizedBox(height: 3),
+                          Text(
+                            '实时遥测、渲染与滤镜状态',
+                            style:
+                                TextStyle(color: Colors.white38, fontSize: 10.5),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Icon(
+                      Icons.chevron_right_rounded,
+                      size: 18,
+                      color: Colors.white38,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
         ],
       ),
     );

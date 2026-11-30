@@ -290,6 +290,24 @@ class _VelaShellPageState extends State<VelaShellPage>
     });
   }
 
+  /// Generic text-input guard: true when the primary focus belongs to any
+  /// EditableText (the focus node may sit on the EditableText itself or on a
+  /// descendant inside its subtree), not just the danmaku capsule.
+  bool _isTextInputFocused() {
+    final focusContext = FocusManager.instance.primaryFocus?.context;
+    if (focusContext == null) return false;
+    if (focusContext.widget is EditableText) return true;
+    var insideEditable = false;
+    focusContext.visitAncestorElements((element) {
+      if (element.widget is EditableText) {
+        insideEditable = true;
+        return false;
+      }
+      return true;
+    });
+    return insideEditable;
+  }
+
   KeyEventResult _handleKeyEvent(FocusNode node, KeyEvent event) {
     final ctrl = widget.controller;
     if (event is KeyUpEvent) {
@@ -367,8 +385,18 @@ class _VelaShellPageState extends State<VelaShellPage>
         return KeyEventResult.handled;
       }
     } else if (key == LogicalKeyboardKey.keyD) {
+      final ctrlPressed = HardwareKeyboard.instance.isControlPressed;
+      // Ctrl+Shift+D toggles diagnostics from anywhere (even the empty home);
+      // bare D (danmaku visibility) and Ctrl+D (manual search) keep their
+      // existing semantics below.
+      if (ctrlPressed && HardwareKeyboard.instance.isShiftPressed) {
+        if (_isTextInputFocused()) return KeyEventResult.ignored;
+        ctrl.toggleDiagnosticsDrawer();
+        _bumpOsdVisibility();
+        return KeyEventResult.handled;
+      }
       if (ctrl.mediaVisible) {
-        if (HardwareKeyboard.instance.isControlPressed) {
+        if (ctrlPressed) {
           ctrl.openManualDanmakuSearch();
         } else {
           ctrl.toggleDanmakuVisible();
