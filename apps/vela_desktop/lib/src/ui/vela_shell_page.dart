@@ -14,6 +14,7 @@ import 'danmaku_search_dialog.dart';
 import 'diagnostics_drawer.dart';
 import 'empty_stage_home.dart';
 import 'episode_queue_drawer.dart';
+import 'media_stats_overlay.dart';
 import 'playback_end_overlay.dart';
 import 'playback_osd_overlay.dart';
 import 'settings_drawer.dart';
@@ -45,6 +46,15 @@ class _VelaShellPageState extends State<VelaShellPage>
 
   final ValueNotifier<double> _uiFps = ValueNotifier<double>(0.0);
   final ValueNotifier<int> _frameClock = ValueNotifier<int>(0);
+
+  /// i/T media stats panel lifecycle. Deliberately a standalone
+  /// [ValueNotifier]: toggling the panel only writes `.value` and must never
+  /// call `setState` (the whole stage tree lives inside
+  /// `ListenableBuilder(controller)` and the danmaku painter must survive).
+  final ValueNotifier<MediaStatsOverlayMode> _statsOverlayMode =
+      ValueNotifier<MediaStatsOverlayMode>(MediaStatsOverlayMode.hidden);
+  final GlobalKey<MediaStatsOverlayState> _statsOverlayKey =
+      GlobalKey<MediaStatsOverlayState>();
 
   late final Ticker _ticker;
   Duration _lastTick = Duration.zero;
@@ -86,6 +96,7 @@ class _VelaShellPageState extends State<VelaShellPage>
     _ticker.dispose();
     _uiFps.dispose();
     _frameClock.dispose();
+    _statsOverlayMode.dispose();
     _shellFocusNode.dispose();
     _danmakuFocusNode.dispose();
     super.dispose();
@@ -94,6 +105,10 @@ class _VelaShellPageState extends State<VelaShellPage>
   void _onControllerChanged() {
     final mediaVisible = widget.controller.mediaVisible;
     final isPlaying = widget.controller.playbackState.isPlaying;
+    if (!mediaVisible &&
+        _statsOverlayMode.value != MediaStatsOverlayMode.hidden) {
+      _statsOverlayMode.value = MediaStatsOverlayMode.hidden;
+    }
     if (!mediaVisible && _speedBoosting) {
       _arrowRightDownAt = null;
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -341,6 +356,40 @@ class _VelaShellPageState extends State<VelaShellPage>
       return KeyEventResult.handled;
     }
 
+    // i/T media stats panel. Guarded by the generic text-input check (covers
+    // the danmaku capsule and any dialog EditableText) and never hijacks
+    // Ctrl/Alt/Meta combos. Mode flips only write the ValueNotifier — no
+    // setState, so the stage tree and danmaku painter are untouched.
+    final statsOpen = _statsOverlayMode.value != MediaStatsOverlayMode.hidden;
+    if (statsOpen &&
+        (key == LogicalKeyboardKey.pageUp ||
+            key == LogicalKeyboardKey.pageDown)) {
+      _statsOverlayKey.currentState
+          ?.cyclePage(key == LogicalKeyboardKey.pageDown ? 1 : -1);
+      return KeyEventResult.handled;
+    }
+    if ((key == LogicalKeyboardKey.keyI || key == LogicalKeyboardKey.keyT) &&
+        ctrl.mediaVisible &&
+        !HardwareKeyboard.instance.isControlPressed &&
+        !HardwareKeyboard.instance.isAltPressed &&
+        !HardwareKeyboard.instance.isMetaPressed &&
+        !_isTextInputFocused()) {
+      if (key == LogicalKeyboardKey.keyI) {
+        // i: hidden -> temporary; temporary/pinned -> close.
+        _statsOverlayMode.value =
+            _statsOverlayMode.value == MediaStatsOverlayMode.hidden
+                ? MediaStatsOverlayMode.temporary
+                : MediaStatsOverlayMode.hidden;
+      } else {
+        // T: hidden/temporary -> pinned; pinned -> close.
+        _statsOverlayMode.value =
+            _statsOverlayMode.value == MediaStatsOverlayMode.pinned
+                ? MediaStatsOverlayMode.hidden
+                : MediaStatsOverlayMode.pinned;
+      }
+      return KeyEventResult.handled;
+    }
+
     if (key == LogicalKeyboardKey.space || key == LogicalKeyboardKey.keyK) {
       if (ctrl.mediaVisible) {
         unawaited(ctrl.togglePlayPause());
@@ -380,6 +429,12 @@ class _VelaShellPageState extends State<VelaShellPage>
       _bumpOsdVisibility();
       return KeyEventResult.handled;
     } else if (key == LogicalKeyboardKey.escape) {
+      // With the queue drawer closed, Escape dismisses the stats panel first
+      // and only then falls through to the original fullscreen exit.
+      if (_statsOverlayMode.value != MediaStatsOverlayMode.hidden) {
+        _statsOverlayMode.value = MediaStatsOverlayMode.hidden;
+        return KeyEventResult.handled;
+      }
       if (ctrl.windowState.isFullscreen) {
         unawaited(ctrl.toggleFullscreen());
         return KeyEventResult.handled;
@@ -562,6 +617,28 @@ class _VelaShellPageState extends State<VelaShellPage>
                           .filterConfig
                           .maxVisibleLanes
                       : 12,
+                ),
+              ),
+              // i/T media stats panel: isolated RepaintBoundary + standalone
+              // ValueListenableBuilder so mode flips never rebuild the stage
+              // cutout or the DanmakuCanvasOverlay above.
+              Positioned(
+                top: 60,
+                left: 18,
+                child: RepaintBoundary(
+                  child: ValueListenableBuilder<MediaStatsOverlayMode>(
+                    valueListenable: _statsOverlayMode,
+                    builder: (context, mode, _) {
+                      return MediaStatsOverlay(
+                        key: _statsOverlayKey,
+                        controller: ctrl,
+                        mode: mode,
+                        uiFpsListenable: _uiFps,
+                        onClose: () => _statsOverlayMode.value =
+                            MediaStatsOverlayMode.hidden,
+                      );
+                    },
+                  ),
                 ),
               ),
               if (ctrl.busy)

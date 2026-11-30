@@ -2,6 +2,7 @@ import 'dart:async';
 
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:vela_core/vela_core.dart' show MediaDisplayInfo;
 
 import '../app/release_update_check.dart';
 import '../app/vela_player_controller.dart';
@@ -66,6 +67,16 @@ class _CustomTitleBarState extends State<CustomTitleBar> {
     return widget.controller.currentItem?.displayTitle ?? 'Vela';
   }
 
+  /// Presentation-only lookup; never feeds back into playback identity.
+  MediaDisplayInfo? _displayInfoFor(Map<String, MediaDisplayInfo> infos) {
+    final controller = widget.controller;
+    final item = controller.currentItem;
+    final key = controller.currentIdentity?.episodeKey ??
+        (item != null ? controller.displayIdentityKeyFor(item.locator) : null);
+    if (key == null) return null;
+    return infos[key];
+  }
+
   @override
   Widget build(BuildContext context) {
     final controller = widget.controller;
@@ -103,15 +114,44 @@ class _CustomTitleBarState extends State<CustomTitleBar> {
                 padding: const EdgeInsets.symmetric(horizontal: 6),
                 child: Align(
                   alignment: Alignment.centerLeft,
-                  child: Text(
-                    _title(),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 15,
-                      fontWeight: FontWeight.w500,
-                    ),
+                  // Only this title text node subscribes to the standalone
+                  // displayInfoListenable; backfills/renames refresh it without
+                  // rebuilding the bar layout or the stage tree.
+                  child: ValueListenableBuilder<Map<String, MediaDisplayInfo>>(
+                    valueListenable: controller.displayInfoListenable,
+                    builder: (context, infos, _) {
+                      final info = _displayInfoFor(infos);
+                      final subtitle =
+                          info != null && info.hasDistinctSubtitle
+                              ? info.originalFileName
+                              : null;
+                      return Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          Text(
+                            info?.primaryTitle ?? _title(),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 15,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                          if (subtitle != null)
+                            Text(
+                              subtitle,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: Colors.white38,
+                                fontSize: 10,
+                              ),
+                            ),
+                        ],
+                      );
+                    },
                   ),
                 ),
               ),

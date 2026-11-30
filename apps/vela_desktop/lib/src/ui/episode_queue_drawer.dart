@@ -104,6 +104,7 @@ class EpisodeQueueDrawer extends StatelessWidget {
                                       key: ValueKey<String>(
                                         'queue-entry-$index',
                                       ),
+                                      controller: controller,
                                       index: index,
                                       entry: entry,
                                       isCurrent: index == queue.currentIndex,
@@ -195,6 +196,7 @@ class EpisodeQueueDrawer extends StatelessWidget {
 class _EpisodeQueueTile extends StatefulWidget {
   const _EpisodeQueueTile({
     super.key,
+    required this.controller,
     required this.index,
     required this.entry,
     required this.isCurrent,
@@ -202,6 +204,7 @@ class _EpisodeQueueTile extends StatefulWidget {
     required this.onTap,
   });
 
+  final VelaPlayerController controller;
   final int index;
   final PlaybackQueueEntry entry;
   final bool isCurrent;
@@ -215,15 +218,43 @@ class _EpisodeQueueTile extends StatefulWidget {
 class _EpisodeQueueTileState extends State<_EpisodeQueueTile> {
   bool _hovered = false;
 
+  String get _rawPath =>
+      widget.entry.localPath ?? widget.entry.item.locator;
+
+  @override
+  void initState() {
+    super.initState();
+    // Only tiles actually built by the lazy ListView (i.e. visible to the
+    // user) prime their display info, once per media session. Deferred to
+    // post-frame so the ValueNotifier write never lands mid-build.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        widget.controller.requestDisplayInfoForPaths(<String>[_rawPath]);
+      }
+    });
+  }
+
+  Future<void> _openRenameDialog() async {
+    final controller = widget.controller;
+    final identityKey = controller.displayIdentityKeyFor(_rawPath);
+    final current = controller.displayInfoListenable.value[identityKey];
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => _RenameDisplayTitleDialog(
+        controller: controller,
+        identityKey: identityKey,
+        initialTitle: current?.primaryTitle ??
+            p.basenameWithoutExtension(_rawPath),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    final entry = widget.entry;
     final recent = widget.recent;
     final progress = recent?.progress ?? 0.0;
     final percent = (progress * 100).round();
-    final title = p.basenameWithoutExtension(
-      entry.localPath ?? entry.item.locator,
-    );
+    final fallbackTitle = p.basenameWithoutExtension(_rawPath);
     final current = widget.isCurrent;
 
     final status = current
@@ -241,6 +272,7 @@ class _EpisodeQueueTileState extends State<_EpisodeQueueTile> {
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: widget.onTap,
+        onLongPress: () => unawaited(_openRenameDialog()),
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 140),
           margin: const EdgeInsets.only(bottom: 6),
@@ -285,15 +317,52 @@ class _EpisodeQueueTileState extends State<_EpisodeQueueTile> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
-                    Text(
-                      title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: current ? const Color(0xFFFB7299) : Colors.white,
-                        fontSize: 12.5,
-                        fontWeight: current ? FontWeight.w700 : FontWeight.w500,
-                      ),
+                    // Only the title text node subscribes to the standalone
+                    // displayInfoListenable (backfills never notify the
+                    // controller, so the stage tree stays untouched).
+                    ValueListenableBuilder<Map<String, MediaDisplayInfo>>(
+                      valueListenable:
+                          widget.controller.displayInfoListenable,
+                      builder: (context, infos, _) {
+                        final identityKey = widget.controller
+                            .displayIdentityKeyFor(_rawPath);
+                        final info = infos[identityKey];
+                        final subtitle =
+                            info != null && info.hasDistinctSubtitle
+                                ? info.originalFileName
+                                : null;
+                        return Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: <Widget>[
+                            Text(
+                              info?.primaryTitle ?? fallbackTitle,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: current
+                                    ? const Color(0xFFFB7299)
+                                    : Colors.white,
+                                fontSize: 12.5,
+                                fontWeight: current
+                                    ? FontWeight.w700
+                                    : FontWeight.w500,
+                              ),
+                            ),
+                            if (subtitle != null) ...<Widget>[
+                              const SizedBox(height: 2),
+                              Text(
+                                subtitle,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  color: Colors.white38,
+                                  fontSize: 10,
+                                ),
+                              ),
+                            ],
+                          ],
+                        );
+                      },
                     ),
                     const SizedBox(height: 4),
                     Text(
@@ -361,6 +430,120 @@ class _EmptyQueueHint extends StatelessWidget {
           style: TextStyle(color: Colors.white38, fontSize: 12),
         ),
       ),
+    );
+  }
+}
+
+/// Lightweight "rename display title" dialog (episode tile long-press).
+/// Presentation-only: saves through `setManualMediaDisplayTitle`, which
+/// refreshes `displayInfoListenable` without notifying the controller.
+/// While its TextField has focus the shell's generic `_isTextInputFocused`
+/// guard shields the i/T shortcuts.
+class _RenameDisplayTitleDialog extends StatefulWidget {
+  const _RenameDisplayTitleDialog({
+    required this.controller,
+    required this.identityKey,
+    required this.initialTitle,
+  });
+
+  final VelaPlayerController controller;
+  final String identityKey;
+  final String initialTitle;
+
+  @override
+  State<_RenameDisplayTitleDialog> createState() =>
+      _RenameDisplayTitleDialogState();
+}
+
+class _RenameDisplayTitleDialogState extends State<_RenameDisplayTitleDialog> {
+  late final TextEditingController _textController =
+      TextEditingController(text: widget.initialTitle);
+
+  @override
+  void dispose() {
+    _textController.dispose();
+    super.dispose();
+  }
+
+  void _save(String? customTitle) {
+    unawaited(
+      widget.controller.setManualMediaDisplayTitle(
+        widget.identityKey,
+        customTitle,
+      ),
+    );
+    Navigator.of(context).pop();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      backgroundColor: const Color(0xF014161D),
+      title: const Text(
+        '重命名显示标题',
+        style: TextStyle(
+          color: Colors.white,
+          fontSize: 15,
+          fontWeight: FontWeight.w700,
+        ),
+      ),
+      content: SizedBox(
+        width: 320,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            TextField(
+              key: const ValueKey<String>('display-rename-field'),
+              controller: _textController,
+              autofocus: true,
+              style: const TextStyle(color: Colors.white, fontSize: 13),
+              decoration: const InputDecoration(
+                hintText: '留空保存即恢复默认',
+                hintStyle: TextStyle(color: Colors.white24, fontSize: 12),
+                enabledBorder: UnderlineInputBorder(
+                  borderSide: BorderSide(color: Colors.white24),
+                ),
+                focusedBorder: UnderlineInputBorder(
+                  borderSide: BorderSide(color: Color(0xFFFB7299)),
+                ),
+              ),
+              onSubmitted: (value) => _save(value.trim()),
+            ),
+            const SizedBox(height: 8),
+            const Text(
+              '仅修改显示名，不影响播放记录、队列与弹幕绑定',
+              style: TextStyle(color: Colors.white38, fontSize: 11),
+            ),
+          ],
+        ),
+      ),
+      actions: <Widget>[
+        TextButton(
+          key: const ValueKey<String>('display-rename-reset'),
+          onPressed: () => _save(null),
+          child: const Text(
+            '恢复默认',
+            style: TextStyle(color: Colors.white54, fontSize: 12.5),
+          ),
+        ),
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text(
+            '取消',
+            style: TextStyle(color: Colors.white54, fontSize: 12.5),
+          ),
+        ),
+        FilledButton(
+          key: const ValueKey<String>('display-rename-save'),
+          style: FilledButton.styleFrom(
+            backgroundColor: const Color(0xFFFB7299),
+            foregroundColor: Colors.white,
+          ),
+          onPressed: () => _save(_textController.text.trim()),
+          child: const Text('保存', style: TextStyle(fontSize: 12.5)),
+        ),
+      ],
     );
   }
 }
