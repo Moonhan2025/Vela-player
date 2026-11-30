@@ -952,6 +952,281 @@ void main() {
       expect(find.textContaining('集号可能错位'), findsOneWidget);
     },
   );
+
+  testWidgets(
+    'danmaku search paints the first batch and folds slow sources at the tail',
+    (WidgetTester tester) async {
+      await tester.binding.setSurfaceSize(const Size(1000, 900));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      // A gated slow endpoint keeps the second batch off-screen until the test
+      // releases it, so "first batch closed the spinner" is deterministic.
+      final slowGate = Completer<void>();
+      final client = DanmuApiSidecarClient(
+        baseEndpoint: 'http://127.0.0.1:9321/fast',
+        serverEndpoints: <DanmuServer>[
+          (url: 'http://127.0.0.1:9321/slow', label: 'slow'),
+        ],
+        httpClient: MockClient((request) async {
+          final path = request.url.path;
+          if (path.endsWith('/api/v2/favorite/list')) {
+            return _jsonUtf8('{"success":true}');
+          }
+          if (path.startsWith('/fast/api/v2/search/anime')) {
+            return _jsonUtf8(
+              '{"animes":[{"bangumiId":"101","animeTitle":"Fast Show",'
+              '"episodeCount":12}]}',
+            );
+          }
+          if (path.startsWith('/slow/api/v2/search/anime')) {
+            await slowGate.future;
+            return _jsonUtf8(
+              '{"animes":[{"bangumiId":"202","animeTitle":"Slow Show",'
+              '"episodeCount":24}]}',
+            );
+          }
+          return http.Response('{}', 404);
+        }),
+      );
+      addTearDown(client.dispose);
+      final controller = _buildSearchControllerFrom(client);
+      addTearDown(controller.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: DanmakuSearchDialog(
+              controller: controller,
+              initialKeyword: 'Show',
+            ),
+          ),
+        ),
+      );
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 40)),
+      );
+      await tester.pump();
+
+      // First non-empty batch: painted at once, no full-area spinner left.
+      expect(find.text('Fast Show'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey<String>('danmaku-anime-results')),
+        findsOneWidget,
+      );
+      expect(find.text('正在查询 danmu_api 侧车…'), findsNothing);
+      expect(find.text('正在检索其余源…'), findsOneWidget);
+      final dialogRect = tester.getRect(find.byType(Dialog));
+      // Sanity: the modal really is laid out (not a zero-size match), so the
+      // equality checks below are meaningful.
+      expect(dialogRect.height, greaterThan(300));
+
+      slowGate.complete();
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 40)),
+      );
+      await tester.pump();
+
+      // The late batch is parked behind the folded bar, never prepended.
+      expect(find.text('Slow Show'), findsNothing);
+      expect(find.textContaining('慢速源新返回 1 条结果'), findsOneWidget);
+      expect(find.text('正在检索其余源…'), findsNothing);
+      // Fixed-height viewport: one row and two deferred rows cannot resize the
+      // dialog, so the modal top edge (and the first row) never jumps.
+      expect(tester.getRect(find.byType(Dialog)), dialogRect);
+
+      final firstRowTop = tester.getTopLeft(find.text('Fast Show')).dy;
+      await tester.tap(
+        find.byKey(const ValueKey<String>('danmaku-deferred-results')),
+      );
+      await tester.pump();
+
+      expect(find.text('Slow Show'), findsOneWidget);
+      expect(find.textContaining('慢速源新返回'), findsNothing);
+      expect(tester.getRect(find.byType(Dialog)), dialogRect);
+      // Appending must not scroll or shift the row the user is reading.
+      expect(tester.getTopLeft(find.text('Fast Show')).dy, firstRowTop);
+      expect(
+        tester.getTopLeft(find.text('Fast Show')).dy,
+        lessThan(tester.getTopLeft(find.text('Slow Show')).dy),
+      );
+    },
+  );
+
+  testWidgets(
+    'rapid second danmaku search discards the superseded batch',
+    (WidgetTester tester) async {
+      await tester.binding.setSurfaceSize(const Size(1000, 900));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final slowGate = Completer<void>();
+      final client = DanmuApiSidecarClient(
+        baseEndpoint: 'http://127.0.0.1:9321/fast',
+        serverEndpoints: <DanmuServer>[
+          (url: 'http://127.0.0.1:9321/slow', label: 'slow'),
+        ],
+        httpClient: MockClient((request) async {
+          final path = request.url.path;
+          if (path.endsWith('/api/v2/favorite/list')) {
+            return _jsonUtf8('{"success":true}');
+          }
+          if (path.startsWith('/fast/api/v2/search/anime')) {
+            final isSecond =
+                request.url.queryParameters['keyword'] == 'Second';
+            final bangumiId = isSecond ? 302 : 301;
+            final title = isSecond ? 'Second Show' : 'Fast Show';
+            return _jsonUtf8(
+              '{"animes":[{"bangumiId":"$bangumiId","animeTitle":"$title",'
+              '"episodeCount":12}]}',
+            );
+          }
+          if (path.startsWith('/slow/api/v2/search/anime')) {
+            await slowGate.future;
+            final keyword = request.url.queryParameters['keyword'];
+            if (keyword == 'Second') {
+              return _jsonUtf8('{"animes":[]}');
+            }
+            return _jsonUtf8(
+              '{"animes":[{"bangumiId":"401","animeTitle":"Stale Slow Show",'
+              '"episodeCount":12}]}',
+            );
+          }
+          return http.Response('{}', 404);
+        }),
+      );
+      addTearDown(client.dispose);
+      final controller = _buildSearchControllerFrom(client);
+      addTearDown(controller.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: DanmakuSearchDialog(
+              controller: controller,
+              initialKeyword: 'First',
+            ),
+          ),
+        ),
+      );
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 40)),
+      );
+      await tester.pump();
+      expect(find.text('Fast Show'), findsOneWidget);
+
+      await tester.enterText(find.byType(TextField), 'Second');
+      await tester.tap(find.text('搜索'));
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 40)),
+      );
+      await tester.pump();
+
+      expect(find.text('Second Show'), findsOneWidget);
+      expect(find.text('Fast Show'), findsNothing);
+      expect(
+        find.byKey(const ValueKey<String>('danmaku-anime-results')),
+        findsOneWidget,
+      );
+
+      // Release the first query's slow endpoint: its batch must be discarded by
+      // the generation fence, not deferred onto the second query's list.
+      slowGate.complete();
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 40)),
+      );
+      await tester.pump();
+
+      expect(find.text('Stale Slow Show'), findsNothing);
+      expect(find.textContaining('慢速源新返回'), findsNothing);
+      expect(find.text('Second Show'), findsOneWidget);
+      expect(find.text('正在检索其余源…'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'danmaku dedup strength presets bind to the pipeline filter',
+    (WidgetTester tester) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 900));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final pipeline = VelaDanmakuPipeline();
+      final controller = VelaPlayerController(
+        runtimeConfig: const VelaRuntimeConfig(
+          ajiRuntimeRoot: '',
+          animejanaiConfPath: '',
+          defaultHwdec: 'nvdec',
+          defaultMediaDir: '',
+          danmuApiEndpoint: '',
+          danmuApiLauncherPath: '',
+        ),
+        playerBackend: _FakePlayerBackend(),
+        qualityEngine: _FakeQualityEngine(),
+        danmakuPipeline: pipeline,
+        mediaProvider: _FakeMediaSourceProvider(),
+        identityResolver: _FakeMediaSourceProvider(),
+        historyStore: LocalWatchHistoryStore(persistToDisk: false),
+      );
+      addTearDown(controller.dispose);
+      final focusNode = FocusNode();
+      addTearDown(focusNode.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Stack(
+              children: <Widget>[
+                Positioned.fill(
+                  child: PlaybackOsdOverlay(
+                    controller: controller,
+                    visible: true,
+                    danmakuFocusNode: focusNode,
+                    onUserInteraction: () {},
+                    onLockAutoHideChanged: (_) {},
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      await tester.tap(find.byIcon(Icons.tune_rounded));
+      await tester.pump(const Duration(milliseconds: 220));
+
+      expect(
+        find.byKey(const ValueKey<String>('danmaku-dedup-strength')),
+        findsOneWidget,
+      );
+      // The OSD defaults to the pipeline's standard strength.
+      expect(controller.danmakuDedupStrength, DanmakuDedupStrength.standard);
+      expect(pipeline.filterConfig.deduplicate, isTrue);
+
+      await tester.tap(
+        find.byKey(const ValueKey<String>('danmaku-dedup-aggressive')),
+      );
+      await tester.pump();
+      expect(controller.danmakuDedupStrength, DanmakuDedupStrength.aggressive);
+      expect(
+        pipeline.filterConfig.dedupStrength,
+        DanmakuDedupStrength.aggressive,
+      );
+      expect(controller.danmakuFilterConfig.deduplicate, isTrue);
+
+      await tester.tap(
+        find.byKey(const ValueKey<String>('danmaku-dedup-off')),
+      );
+      await tester.pump();
+      expect(controller.danmakuDedupStrength, DanmakuDedupStrength.off);
+      expect(pipeline.filterConfig.deduplicate, isFalse);
+
+      await tester.tap(
+        find.byKey(const ValueKey<String>('danmaku-dedup-standard')),
+      );
+      await tester.pump();
+      expect(controller.danmakuDedupStrength, DanmakuDedupStrength.standard);
+      expect(pipeline.filterConfig.deduplicate, isTrue);
+    },
+  );
 }
 
 VelaPlayerController _buildController({
@@ -980,6 +1255,17 @@ VelaPlayerController _buildController({
 }
 
 VelaPlayerController _buildSearchController(MockClient client) {
+  return _buildSearchControllerFrom(
+    DanmuApiSidecarClient(
+      baseEndpoint: 'http://127.0.0.1:9321/87654321',
+      httpClient: client,
+    ),
+  );
+}
+
+VelaPlayerController _buildSearchControllerFrom(
+  DanmuApiSidecarClient client,
+) {
   final history = LocalWatchHistoryStore(persistToDisk: false);
   return VelaPlayerController(
     runtimeConfig: const VelaRuntimeConfig(
@@ -992,12 +1278,7 @@ VelaPlayerController _buildSearchController(MockClient client) {
     ),
     playerBackend: _FakePlayerBackend(),
     qualityEngine: _FakeQualityEngine(),
-    danmakuPipeline: VelaDanmakuPipeline(
-      sidecarClient: DanmuApiSidecarClient(
-        baseEndpoint: 'http://127.0.0.1:9321/87654321',
-        httpClient: client,
-      ),
-    ),
+    danmakuPipeline: VelaDanmakuPipeline(sidecarClient: client),
     mediaProvider: _FakeMediaSourceProvider(),
     identityResolver: _FakeMediaSourceProvider(),
     historyStore: history,
