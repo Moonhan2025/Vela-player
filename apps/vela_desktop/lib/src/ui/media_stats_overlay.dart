@@ -51,6 +51,7 @@ class MediaStatsOverlayState extends State<MediaStatsOverlay> {
     'video-params/w',
     'video-params/h',
     'video-params/pixelformat',
+    'video-params/hw-pixelformat',
     'video-params/primaries',
     'container-fps',
     'audio-codec',
@@ -181,6 +182,16 @@ class MediaStatsOverlayState extends State<MediaStatsOverlay> {
     return '${w}x$h';
   }
 
+  /// NVDEC decodes into a hardware surface, so `video-params/pixelformat`
+  /// reports the opaque wrapper (`cuda`) while `video-params/hw-pixelformat`
+  /// carries the real decoded layout (`p010`). Prefer the hardware format and
+  /// fall back to the software one when the engine has not published it.
+  String _measuredPixelFormat() {
+    final hw = _props['video-params/hw-pixelformat'] ?? '';
+    if (hw.isNotEmpty) return hw;
+    return _prop('video-params/pixelformat');
+  }
+
   int _loadedDanmakuCount() {
     final ctrl = widget.controller;
     if (ctrl.usesMpvDanmaku) return ctrl.mpvDanmakuCount;
@@ -226,6 +237,10 @@ class MediaStatsOverlayState extends State<MediaStatsOverlay> {
     final w = props['video-params/w'] ?? '';
     final h = props['video-params/h'] ?? '';
     final resolution = w.isEmpty || h.isEmpty ? 'n/a' : '${w}x$h';
+    final hwPixelFormat = props['video-params/hw-pixelformat'] ?? '';
+    final pixelFormat = hwPixelFormat.isNotEmpty
+        ? hwPixelFormat
+        : p('video-params/pixelformat');
     String claim(String? value) => value == null || value.isEmpty ? '—' : value;
 
     final buffer = StringBuffer()
@@ -236,7 +251,7 @@ class MediaStatsOverlayState extends State<MediaStatsOverlay> {
       ..writeln('文件名声称: ${claims?.formatClaimSummary() ?? '文件名未声称规格'}')
       ..writeln('分辨率: 声称=${claim(claims?.claimedResolution)} 实测=$resolution')
       ..writeln('视频编码: 声称=${claim(claims?.claimedVideoCodec)} 实测=${p('video-codec')}')
-      ..writeln('位深: 声称=${claim(claims?.claimedBitDepth)} 实测=${p('video-params/pixelformat')}')
+      ..writeln('位深: 声称=${claim(claims?.claimedBitDepth)} 实测=$pixelFormat')
       ..writeln('HDR/色域: 声称=${claim(claims?.claimedHdr)} 实测=${p('video-params/primaries')}')
       ..writeln('帧率: 实测=${p('container-fps')}')
       ..writeln('音频编码: 声称=${claim(claims?.claimedAudioCodec)} 实测=${p('audio-codec')}')
@@ -450,7 +465,7 @@ class MediaStatsOverlayState extends State<MediaStatsOverlay> {
         ),
         _contrastRow('分辨率', claim(claims?.claimedResolution), _measuredResolution()),
         _contrastRow('视频编码', claim(claims?.claimedVideoCodec), _prop('video-codec')),
-        _contrastRow('位深', claim(claims?.claimedBitDepth), _prop('video-params/pixelformat')),
+        _contrastRow('位深', claim(claims?.claimedBitDepth), _measuredPixelFormat()),
         _contrastRow('HDR/色域', claim(claims?.claimedHdr), _prop('video-params/primaries')),
         _contrastRow('帧率', '—', _prop('container-fps')),
         _contrastRow('音频编码', claim(claims?.claimedAudioCodec), _prop('audio-codec')),

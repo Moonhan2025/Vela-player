@@ -247,6 +247,84 @@ void main() {
   );
 
   testWidgets(
+    'page 1 and the copy report prefer video-params/hw-pixelformat',
+    (WidgetTester tester) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 720));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final backend = _FakePlayerBackend();
+      backend.properties.addAll(<String, String>{
+        // NVDEC publishes the opaque `cuda` wrapper plus the real layout.
+        'video-params/pixelformat': 'cuda',
+        'video-params/hw-pixelformat': 'p010',
+      });
+      final controller = _buildController(backend: backend);
+      addTearDown(controller.dispose);
+
+      String? copied;
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        (MethodCall call) async {
+          if (call.method == 'Clipboard.setData') {
+            copied = (call.arguments as Map<Object?, Object?>)['text']
+                as String?;
+          }
+          return null;
+        },
+      );
+      addTearDown(() {
+        tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          SystemChannels.platform,
+          null,
+        );
+      });
+
+      await tester.pumpWidget(VelaDesktopApp(controller: controller));
+      await tester.pump(const Duration(milliseconds: 100));
+      await controller.openMediaItem(_item, showToast: false);
+      await tester.pump(const Duration(milliseconds: 100));
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyT);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 20));
+      expect(find.text('p010'), findsOneWidget);
+      expect(find.text('cuda'), findsNothing);
+
+      await tester.tap(
+        find.byKey(const ValueKey<String>('media-stats-copy')),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(copied, isNotNull);
+      expect(copied, contains('实测=p010'));
+      expect(copied, isNot(contains('实测=cuda')));
+    },
+  );
+
+  testWidgets(
+    'page 1 falls back to video-params/pixelformat without hw-pixelformat',
+    (WidgetTester tester) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 720));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final backend = _FakePlayerBackend();
+      backend.properties['video-params/pixelformat'] = 'yuv420p10';
+      final controller = _buildController(backend: backend);
+      addTearDown(controller.dispose);
+
+      await tester.pumpWidget(VelaDesktopApp(controller: controller));
+      await tester.pump(const Duration(milliseconds: 100));
+      await controller.openMediaItem(_item, showToast: false);
+      await tester.pump(const Duration(milliseconds: 100));
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyT);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 20));
+      expect(find.text('yuv420p10'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
     'i/T stay shielded while typing, including inside the rename dialog',
     (WidgetTester tester) async {
       await tester.binding.setSurfaceSize(const Size(1280, 720));

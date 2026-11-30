@@ -73,6 +73,58 @@ void main() {
         isFalse,
       );
     });
+
+    test('extracts bare space separated trailing episode numbers', () {
+      const samples = <String, ({int episode, String title})>{
+        'Nisemonogatari 02': (episode: 2, title: 'Nisemonogatari'),
+        'Nisemonogatari 02 [1080p]': (episode: 2, title: 'Nisemonogatari'),
+        'Frieren 01': (episode: 1, title: 'Frieren'),
+        '冰之城墙 08': (episode: 8, title: '冰之城墙'),
+        'Some Anime 23': (episode: 23, title: 'Some Anime'),
+        'Show 07 v2': (episode: 7, title: 'Show'),
+      };
+      samples.forEach((stem, expected) {
+        final claims = MediaTitleSanitizer.parseFilename('$stem.mkv');
+        expect(claims.episodeNumber, expected.episode, reason: stem);
+        expect(claims.cleanSeriesTitle, expected.title, reason: stem);
+        expect(
+          claims.cleanSeriesTitle.contains(RegExp(r'[0-9]')),
+          isFalse,
+          reason: '$stem query must not leak the episode number',
+        );
+      });
+    });
+
+    test('keeps ambiguous title numbers instead of reading an episode', () {
+      const samples = <String, String>{
+        'Steins;Gate 0': 'Steins;Gate 0',
+        'Persona 5': 'Persona 5',
+        'Mob Psycho 100': 'Mob Psycho 100',
+        '86': '86',
+        'LOST 2024': 'LOST 2024',
+        'Gundam 00': 'Gundam 00',
+      };
+      samples.forEach((stem, expectedTitle) {
+        final claims = MediaTitleSanitizer.parseFilename('$stem.mkv');
+        expect(claims.episodeNumber, isNull, reason: stem);
+        expect(claims.cleanSeriesTitle, expectedTitle, reason: stem);
+      });
+    });
+
+    test('keeps SxxExx, [01] and "- 23" ahead of bare numbers', () {
+      final sxe = MediaTitleSanitizer.parseFilename('Show 05 S01E07.mkv');
+      expect(sxe.episodeNumber, 7);
+      expect(sxe.cleanSeriesTitle, 'Show 05');
+
+      final bracketed =
+          MediaTitleSanitizer.parseFilename('Frieren 04 [05][1080p].mkv');
+      expect(bracketed.episodeNumber, 5);
+      expect(bracketed.cleanSeriesTitle, 'Frieren 04');
+
+      final dashed = MediaTitleSanitizer.parseFilename('Show 12 - 03.mkv');
+      expect(dashed.episodeNumber, 3);
+      expect(dashed.cleanSeriesTitle, 'Show 12');
+    });
   });
 
   group('BangumiTitleMatcher', () {

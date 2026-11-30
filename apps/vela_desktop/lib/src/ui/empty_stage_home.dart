@@ -267,61 +267,61 @@ class _SlotPreviewStrip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
+      key: const ValueKey<String>('empty-slot-strip'),
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
       decoration: BoxDecoration(
         color: const Color(0xFF12141A),
         borderRadius: BorderRadius.circular(14),
         border: Border.all(color: const Color(0x16FFFFFF)),
       ),
-      child: Row(
+      // `Wrap` instead of a horizontal scroll view: opening the diagnostics /
+      // settings drawer shrinks the empty stage to roughly half its width, and
+      // the old `Expanded(SingleChildScrollView)` row silently clipped the tail
+      // chips with no wheel affordance (a mouse wheel cannot scroll sideways).
+      // Wrapping keeps every slot chip fully visible at any width and never
+      // raises RenderFlex overflow.
+      child: Wrap(
+        spacing: 8,
+        runSpacing: 8,
+        crossAxisAlignment: WrapCrossAlignment.center,
         children: <Widget>[
-          const Icon(
-            Icons.auto_fix_high_rounded,
-            size: 16,
-            color: Color(0xFFFB7299),
+          const Row(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              Icon(
+                Icons.auto_fix_high_rounded,
+                size: 16,
+                color: Color(0xFFFB7299),
+              ),
+              SizedBox(width: 8),
+              Text(
+                '预设画质槽位',
+                style: TextStyle(
+                  color: Colors.white70,
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
           ),
-          const SizedBox(width: 8),
-          const Text(
-            '预设画质槽位',
-            style: TextStyle(
-              color: Colors.white70,
-              fontSize: 12.5,
-              fontWeight: FontWeight.w600,
-            ),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: Row(
-                children: <Widget>[
-                  for (final slot in slots)
-                    Padding(
-                      padding: const EdgeInsets.only(right: 8),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 5,
-                        ),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFF1B1F29),
-                          borderRadius: BorderRadius.circular(8),
-                          border: Border.all(color: const Color(0x18FFFFFF)),
-                        ),
-                        child: Text(
-                          'S${slot.slotIndex} · ${slot.name}'
-                          '${slot.slotIndex == 0 ? "" : "（${slotTierSuffix(slot)}）"}',
-                          style: const TextStyle(
-                            color: Colors.white70,
-                            fontSize: 11.5,
-                          ),
-                        ),
-                      ),
-                    ),
-                ],
+          for (final slot in slots)
+            Container(
+              key: ValueKey<String>('empty-slot-chip-${slot.slotIndex}'),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+              decoration: BoxDecoration(
+                color: const Color(0xFF1B1F29),
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: const Color(0x18FFFFFF)),
+              ),
+              child: Text(
+                'S${slot.slotIndex} · ${slot.name}'
+                '${slot.slotIndex == 0 ? "" : "（${slotTierSuffix(slot)}）"}',
+                style: const TextStyle(
+                  color: Colors.white70,
+                  fontSize: 11.5,
+                ),
               ),
             ),
-          ),
         ],
       ),
     );

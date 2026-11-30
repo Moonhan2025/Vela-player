@@ -325,6 +325,14 @@ abstract final class MediaTitleSanitizer {
         if (trailingNum != null) {
           episode = int.tryParse(trailingNum.group(1)!);
           cleaned = cleaned.substring(0, trailingNum.start).trim();
+        } else {
+          // Bare space separated tail (`Nisemonogatari 02`) only after every
+          // explicit separator rule above has missed.
+          final spacedEp = _matchSpaceSeparatedEpisode(cleaned);
+          if (spacedEp != null) {
+            episode = spacedEp.episode;
+            cleaned = cleaned.substring(0, spacedEp.titleEnd).trim();
+          }
         }
       }
     }
@@ -350,6 +358,38 @@ abstract final class MediaTitleSanitizer {
       claimedAudioCodec: audioCodec,
       claimedSource: source,
     );
+  }
+
+  /// One Latin/CJK letter must survive in the title prefix of a bare space
+  /// separated episode tail, so pure numbers (`86`, `2024 01`) stay titles.
+  static final RegExp _titlePrefixLetterRegex = RegExp(
+    r'[A-Za-z\u00C0-\u024F\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF]',
+  );
+
+  /// `Title 02`, `Title 23`, `Title 07 v2`: a trailing episode number separated
+  /// by plain whitespace instead of `-`/`#`. Only whitespace, a `vN` revision
+  /// suffix, the end of the stem, or an existing bracket/parenthesis container
+  /// may follow the digits. Group 1 is the title prefix, so its length is the
+  /// exclusive end offset of the cleaned title.
+  static final RegExp _spaceSeparatedEpisodeRegex = RegExp(
+    r'^(.*[^ \t])[ \t]+([0-9]{2,3})(?:[ \t]*[vV][0-9]+)?[ \t]*(?:$|[\[\(（【])',
+  );
+
+  /// Extracts a bare space separated trailing episode number, if unambiguous.
+  ///
+  /// Accepted values are `1..99` written either with a 2-3 digit leading zero
+  /// (`01`, `07`, `099`) or as a plain two digit number (`10`-`99`). Single
+  /// digits without a leading zero (`Steins;Gate 0`, `Persona 5`), `00`
+  /// (`Gundam 00`), `100`/`n*100` (`Mob Psycho 100`) and 4-digit years
+  /// (`LOST 2024`) are rejected, so the title keeps its number untouched.
+  static ({int episode, int titleEnd})? _matchSpaceSeparatedEpisode(String s) {
+    final match = _spaceSeparatedEpisodeRegex.firstMatch(s);
+    if (match == null) return null;
+    final prefix = match.group(1)!;
+    if (!_titlePrefixLetterRegex.hasMatch(prefix)) return null;
+    final value = int.tryParse(match.group(2)!);
+    if (value == null || value < 1 || value > 99) return null;
+    return (episode: value, titleEnd: prefix.length);
   }
 
   /// Final privacy guard before any string can be dispatched to Bangumi.
