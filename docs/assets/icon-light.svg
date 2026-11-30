@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <title>Vela</title>
+  <g transform="translate(128 128) scale(0.9) translate(-150 -128)">
+    <rect x="58" y="28" width="10" height="200" rx="5" fill="#141826"/>
+    <path fill="#141826" fill-rule="evenodd" d="M80 40 Q176 70 216 140 Q150 168 80 216 Z M124 96 H162 A4 4 0 0 1 162 104 H124 A4 4 0 0 1 124 96 Z M104 122 H188 A4 4 0 0 1 188 130 H104 A4 4 0 0 1 104 122 Z M144 148 H160 A4 4 0 0 1 160 156 H144 A4 4 0 0 1 144 148 Z"/>
+    <path fill="none" stroke="#141826" stroke-width="8" stroke-linejoin="round" d="M80 40 Q176 70 216 140 Q150 168 80 216 Z"/>
+    <path fill="none" stroke="#2F7F92" stroke-width="4" stroke-linecap="round" d="M220 126 H240"/>
+  </g>
+</svg>
