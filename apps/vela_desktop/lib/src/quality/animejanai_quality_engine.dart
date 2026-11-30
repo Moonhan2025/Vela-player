@@ -382,8 +382,10 @@ class AnimeJaNaiQualityEngine implements QualityProfileEngine {
 
         // Cross-chain resolution aggregation keeps the raw `WxH` strings:
         // the smallest declared lower bound and the largest declared upper
-        // bound win (missing/`0x0` bounds sort last). Single-chain slots keep
-        // the exact same values as before.
+        // bound win. Missing/empty bounds never participate; on the max side
+        // malformed or `0x0` upper bounds count as unset too, so an unset
+        // chain can never beat a real bound. Single-chain slots with real
+        // bounds keep the exact same values as before.
         final minRaw = _nonEmptyOrNull(map['${prefix}min_resolution']);
         final maxRaw = _nonEmptyOrNull(map['${prefix}max_resolution']);
         final chainMinArea = _resolutionArea(minRaw);
@@ -392,7 +394,9 @@ class AnimeJaNaiQualityEngine implements QualityProfileEngine {
           minResolution = minRaw;
           minArea = chainMinArea;
         }
-        if (maxRaw != null && (maxResolution == null || chainMaxArea > maxArea)) {
+        if (maxRaw != null &&
+            chainMaxArea != _unsetResolutionArea &&
+            (maxResolution == null || chainMaxArea > maxArea)) {
           maxResolution = maxRaw;
           maxArea = chainMaxArea;
         }
@@ -442,22 +446,29 @@ class AnimeJaNaiQualityEngine implements QualityProfileEngine {
     return specs;
   }
 
+  /// Sentinel area for missing, malformed, or `0x0` bounds. It sorts after
+  /// every real bound so min-aggregation never picks it over a real lower
+  /// bound; max-aggregation skips sentinel areas entirely (an unset upper
+  /// bound does not participate, mirroring how min skips missing bounds).
+  static const int _unsetResolutionArea = 1 << 62;
+
   /// Pixel area of a `WxH` constraint; missing, malformed, or `0x0` bounds
-  /// return a sentinel that sorts after every real bound for min-aggregation
-  /// and before every real bound for max-aggregation.
+  /// return the [_unsetResolutionArea] sentinel.
   static int _resolutionArea(String? raw) {
-    if (raw == null) return 1 << 62;
+    if (raw == null) return _unsetResolutionArea;
     final match = RegExp(r'^(\d+)x(\d+)$').firstMatch(raw);
-    if (match == null) return 1 << 62;
+    if (match == null) return _unsetResolutionArea;
     final w = int.parse(match.group(1)!);
     final h = int.parse(match.group(2)!);
-    if (w == 0 || h == 0) return 1 << 62;
+    if (w == 0 || h == 0) return _unsetResolutionArea;
     return w * h;
   }
 
+  /// Mirrors `animejanai_rife_sync.lua`: only `yes`/`true` (case-insensitive)
+  /// enable a chain flag; `1` is deliberately not accepted.
   static bool _isYes(String? raw) {
     final norm = raw?.trim().toLowerCase();
-    return norm == 'yes' || norm == 'true' || norm == '1';
+    return norm == 'yes' || norm == 'true';
   }
 
   static bool _isTestOnlyName(String raw) {

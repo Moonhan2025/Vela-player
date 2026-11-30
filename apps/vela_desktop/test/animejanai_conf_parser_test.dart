@@ -74,6 +74,87 @@ chain_2_max_resolution=3840x2160
       expect(slots[0].maxResolution, '3840x2160');
     });
 
+    test('max aggregation skips unset 0x0 upper bounds in either order', () {
+      const unsetFirst = '''
+[slot_1]
+profile_name=Unset First
+chain_1_upscale=yes
+chain_1_model_1_name=2x_Model
+chain_1_max_resolution=0x0
+chain_2_max_resolution=1920x1080
+''';
+      const unsetLast = '''
+[slot_1]
+profile_name=Unset Last
+chain_1_upscale=yes
+chain_1_model_1_name=2x_Model
+chain_1_max_resolution=1920x1080
+chain_2_max_resolution=0x0
+''';
+      const malformedLast = '''
+[slot_1]
+profile_name=Malformed Last
+chain_1_upscale=yes
+chain_1_model_1_name=2x_Model
+chain_1_max_resolution=1920x1080
+chain_2_max_resolution=not_a_size
+''';
+      for (final conf in <String>[unsetFirst, unsetLast, malformedLast]) {
+        final slots = AnimeJaNaiQualityEngine.parseAnimeJaNaiConf(conf);
+        expect(slots, hasLength(1));
+        // An unset/malformed upper bound must never beat a real one,
+        // regardless of chain order (no `≤0x0` OSD regression).
+        expect(slots[0].maxResolution, '1920x1080');
+      }
+    });
+
+    test('max stays unset when every chain leaves the upper bound unset', () {
+      const conf = '''
+[slot_1]
+profile_name=All Unset
+chain_1_upscale=yes
+chain_1_model_1_name=2x_Model
+chain_1_max_resolution=0x0
+chain_2_max_resolution=0x0
+''';
+      final slots = AnimeJaNaiQualityEngine.parseAnimeJaNaiConf(conf);
+      expect(slots, hasLength(1));
+      expect(slots[0].maxResolution, isNull);
+    });
+
+    test('chain flags accept only yes/true, matching the lua sync script', () {
+      const conf = '''
+[slot_1]
+profile_name=Numeric Flags
+chain_1_upscale=1
+chain_1_model_1_name=2x_Model
+chain_1_rife=1
+''';
+      final slots = AnimeJaNaiQualityEngine.parseAnimeJaNaiConf(conf);
+      expect(slots, hasLength(1));
+      // `1` is not a yes value in animejanai_rife_sync.lua; the Dart parser
+      // must not enable RIFE (and the audio-sync coupling) behind its back.
+      expect(slots[0].usesUpscale, isFalse);
+      expect(slots[0].usesRife, isFalse);
+      expect(slots[0].tier, QualityTier.custom);
+      expect(slots[0].rifeFactor, 1.0);
+    });
+
+    test('YES/True stay accepted case-insensitively', () {
+      const conf = '''
+[slot_1]
+profile_name=Mixed Case
+chain_1_upscale=YES
+chain_1_model_1_name=2x_Model
+chain_1_rife=True
+''';
+      final slots = AnimeJaNaiQualityEngine.parseAnimeJaNaiConf(conf);
+      expect(slots, hasLength(1));
+      expect(slots[0].usesUpscale, isTrue);
+      expect(slots[0].usesRife, isTrue);
+      expect(slots[0].tier, QualityTier.flagship);
+    });
+
     test('unknown chain numbers such as chain_7 are parsed like any chain', () {
       const conf = '''
 [slot_3]
