@@ -74,10 +74,6 @@ class DiskDanmakuBindingStore implements DanmakuBindingCacheStore {
   Future<void> _loadFromDisk() async {
     if (persistToDisk) {
       _sweepOrphanedTempFile();
-      // A `put` issued during a cold start lives only in memory until the
-      // import below runs. Snapshot those bindings before the read so the
-      // corrupt-document path can restore them instead of dropping them.
-      final inFlightWrites = _memory.exportAll();
       final file = File(_filePath);
       try {
         if (await file.exists()) {
@@ -105,17 +101,11 @@ class DiskDanmakuBindingStore implements DanmakuBindingCacheStore {
           }
         }
       } catch (_) {
-        // A corrupt bindings document must never block danmaku auto-load, but
-        // it must not wipe the cache either: bindings written since `warmUp()`
-        // exist only in memory, and `importAll` (the sole map replacement) is
-        // never reached on this path. Re-import the union of the pre-read
-        // snapshot and the entries that landed during the read, so a
-        // concurrent `put` survives whether it raced ahead of or behind the
-        // snapshot.
-        _memory.importAll(<DanmakuEpisodeBinding>[
-          ...inFlightWrites,
-          ..._memory.exportAll(),
-        ]);
+        // A corrupt bindings document must never block danmaku auto-load, and
+        // it must not wipe the cache either: nothing writes to `_memory`
+        // before `importAll`, so a concurrent `put` / `remove` that landed
+        // during the read survives untouched (an old snapshot must never
+        // resurrect an entry the caller just removed).
       }
     }
     _loaded = true;
@@ -175,7 +165,9 @@ class DiskDanmakuBindingStore implements DanmakuBindingCacheStore {
     final previous = _pendingWrite;
     final next = (previous ?? Future<void>.value()).then((_) => _writeOnce());
     _pendingWrite = next;
-    await next;
+    await next.whenComplete(() {
+      if (identical(_pendingWrite, next)) _pendingWrite = null;
+    });
   }
 
   Future<void> _writeOnce() async {
