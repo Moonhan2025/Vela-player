@@ -558,7 +558,6 @@ void main() {
       await tester.sendKeyEvent(LogicalKeyboardKey.escape);
       await tester.pump(const Duration(milliseconds: 120));
       expect(find.byType(ControlCenterOverlay), findsNothing);
-      expect(controller.diagnosticsOpen, isFalse);
     },
   );
 
@@ -621,8 +620,6 @@ void main() {
       await pressCtrlShiftD();
       expect(find.byType(ControlCenterOverlay), findsNothing);
       expect(diagnosticsPane(), findsNothing);
-      // The legacy drawer state is never touched by the UI.
-      expect(controller.diagnosticsOpen, isFalse);
 
       // Bare D keeps its existing danmaku-visibility semantics.
       final danmakuBefore = controller.danmakuVisible;

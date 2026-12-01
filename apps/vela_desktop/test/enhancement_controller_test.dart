@@ -290,6 +290,12 @@ void main() {
       );
       expect(controller.activeSlot, 1);
 
+      ctx.backend.properties['width'] = '1920';
+      ctx.backend.properties['height'] = '1080';
+      ctx.backend.properties['container-fps'] = '23.976';
+      await controller.openMediaItem(_item, showToast: false);
+      expect(controller.activeSlot, 1);
+
       ctx.backend.emitLog(
         BackendLogEntry(
           level: BackendLogLevel.warn,
@@ -309,6 +315,54 @@ void main() {
         contains('No Chains Activated'),
       );
       expect(controller.activeSlot, 0);
+    });
+
+    test('600ms range retry is fenced by closeCurrentMedia', () async {
+      final ctx = await createContext();
+      addTearDown(ctx.controller.dispose);
+      final controller = ctx.controller;
+
+      await controller.importEnhancementRuntime();
+      await controller.setEnhancementEnabled(true);
+      await controller.setEnhancementPreset(
+        EnhancementPreset.s1UpscaleRife,
+      );
+      expect(controller.activeSlot, 1);
+
+      // Unknown metadata keeps S1 active and schedules the 600 ms retry.
+      await controller.openMediaItem(_item, showToast: false);
+      expect(
+        controller.enhancementStatus.value.activation,
+        EnhancementActivation.active,
+      );
+
+      // Hold the retry's width probe and seed out-of-range stale values.
+      ctx.backend.widthReadGate = Completer<String?>();
+      ctx.backend.properties['height'] = '2160';
+      ctx.backend.properties['container-fps'] = '60';
+      await Future<void>.delayed(const Duration(milliseconds: 700));
+      // Initial probe + the retry probe suspended on the gate.
+      expect(ctx.backend.widthReads, greaterThanOrEqualTo(2));
+
+      await controller.closeCurrentMedia();
+      final statusAfterClose = controller.enhancementStatus.value;
+      final callsAfterClose = List<int>.of(ctx.engine.switchCalls);
+      // Closing only parks the session; the stale retry is what would have
+      // switched the engine to S0 for the old out-of-range probe.
+      expect(ctx.engine.activeSlot, 1);
+
+      ctx.backend.widthReadGate!.complete('3840');
+      ctx.backend.widthReadGate = null;
+      await pumpEventQueue();
+
+      // The stale probe must not bypass/activate or switch after close.
+      expect(
+        identical(controller.enhancementStatus.value, statusAfterClose),
+        isTrue,
+      );
+      expect(controller.enhancementStatus.value.isBypassed, isFalse);
+      expect(ctx.engine.activeSlot, 1);
+      expect(ctx.engine.switchCalls, callsAfterClose);
     });
 
     test('refreshEnhancementPreflight updates status without notifyListeners',
@@ -427,6 +481,13 @@ class _FakePlayerBackend implements PlayerBackend {
   final Map<String, String> properties = <String, String>{};
   int playPauseToggles = 0;
 
+  /// Test seam: when set, `width` reads stay in flight until completed,
+  /// letting a test interleave `closeCurrentMedia()` with the 600 ms retry.
+  Completer<String?>? widthReadGate;
+
+  /// Number of `width` reads issued (initial probe + retry probes).
+  int widthReads = 0;
+
   @override
   PlaybackState get currentState => _state;
 
@@ -494,7 +555,14 @@ class _FakePlayerBackend implements PlayerBackend {
   }
 
   @override
-  Future<String?> getEngineProperty(String name) async => properties[name];
+  Future<String?> getEngineProperty(String name) async {
+    if (name == 'width') {
+      widthReads++;
+      final gate = widthReadGate;
+      if (gate != null) return gate.future;
+    }
+    return properties[name];
+  }
 
   @override
   Future<void> sendEngineCommand(List<String> command) async {}

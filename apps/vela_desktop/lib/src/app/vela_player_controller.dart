@@ -123,6 +123,11 @@ class VelaPlayerController extends ChangeNotifier {
   late final ValueNotifier<EnhancementStatus> _enhancementStatus;
   Timer? _enhancementRangeRetry;
 
+  /// Monotonic media-session fence. Bumped by `openMediaItem` and
+  /// `closeCurrentMedia`; async enhancement probes compare their captured
+  /// token so a late range read can never write into a newer session.
+  int _mediaSessionGeneration = 0;
+
   /// Presentation-only display metadata keyed by identityKey. Deliberately a
   /// standalone [ValueNotifier]: display backfills and manual renames must
   /// never call [notifyListeners] (the whole stage tree, including the Plan B
@@ -182,7 +187,6 @@ class VelaPlayerController extends ChangeNotifier {
   bool _autoNextEnabled = true;
   bool _allowSpeedWithEnhancement = false;
   bool _speedDropWarningShown = false;
-  bool _diagnosticsOpen = false;
   String _statusMessage = '正在初始化 Plan B 引擎…';
   VelaToastMessage? _activeToast;
   int _toastSequence = 0;
@@ -251,8 +255,6 @@ class VelaPlayerController extends ChangeNotifier {
       danmakuPipeline is VelaDanmakuPipeline
           ? (danmakuPipeline as VelaDanmakuPipeline).filterConfig
           : const DanmakuFilterConfig();
-  bool get diagnosticsOpen => _diagnosticsOpen;
-
   /// Live M5a enhancement status for the capsule / control center / i-T page.
   /// Updated through `.value` only; never triggers [notifyListeners].
   ValueNotifier<EnhancementStatus> get enhancementStatus => _enhancementStatus;
@@ -1187,6 +1189,8 @@ class VelaPlayerController extends ChangeNotifier {
   }) async {
     if (_disposed || _busy) return;
     _busy = true;
+    _mediaSessionGeneration++;
+    _enhancementRangeRetry?.cancel();
     _completionLatched = false;
     _currentItem = item;
     // Display metadata: synchronous filename fallback first (never blocks
@@ -1625,6 +1629,8 @@ class VelaPlayerController extends ChangeNotifier {
   /// Returns to the opaque empty home state and hides Plan B `VideoHostWindow`.
   Future<void> closeCurrentMedia() async {
     if (_disposed) return;
+    _mediaSessionGeneration++;
+    _enhancementRangeRetry?.cancel();
     _completionLatched = false;
     _danmakuAutoLoad.cancelActive();
     _localDanmakuHintShown = false;
@@ -1639,7 +1645,6 @@ class VelaPlayerController extends ChangeNotifier {
     _currentIdentity = null;
     _danmakuSources = const <DanmakuSourceInfo>[];
     _densityBuckets = const <DanmakuDensityBucket>[];
-    _enhancementRangeRetry?.cancel();
     if (_enhancementService != null) {
       // Awaited so a fast close→open sequence cannot let the closed-state
       // status overwrite the freshly opened media envelope.
@@ -1834,14 +1839,17 @@ class VelaPlayerController extends ChangeNotifier {
   Future<void> _applyEnhancementAfterOpen() async {
     final service = _enhancementService;
     if (service == null || _disposed) return;
+    final generation = _mediaSessionGeneration;
+    final item = _currentItem;
+    if (item == null) return;
     final range = await _readSourceRange();
-    if (_disposed) return;
+    if (_isStaleEnhancementProbe(generation, item)) return;
     final status = await service.handleMediaOpened(
       width: range.width,
       height: range.height,
       fps: range.fps,
     );
-    if (_disposed) return;
+    if (_isStaleEnhancementProbe(generation, item)) return;
     _publishEnhancementStatus(status);
     _syncQualityStateFromEngine();
     _enforceSpeedLock();
@@ -1850,6 +1858,12 @@ class VelaPlayerController extends ChangeNotifier {
         service.preferences.preset.requiresRuntime) {
       _scheduleEnhancementRangeRetry();
     }
+  }
+
+  bool _isStaleEnhancementProbe(int generation, MediaItem item) {
+    return _disposed ||
+        generation != _mediaSessionGeneration ||
+        !identical(_currentItem, item);
   }
 
   void _scheduleEnhancementRangeRetry() {
@@ -1864,15 +1878,19 @@ class VelaPlayerController extends ChangeNotifier {
 
   Future<void> _retryEnhancementRange() async {
     final service = _enhancementService;
-    if (service == null || _disposed || _currentItem == null) return;
+    if (service == null || _disposed) return;
+    final item = _currentItem;
+    if (item == null) return;
+    final generation = _mediaSessionGeneration;
     final range = await _readSourceRange();
-    if (_disposed || range.unknown) return;
+    if (_isStaleEnhancementProbe(generation, item)) return;
+    if (range.unknown) return;
     final status = await service.handleMediaOpened(
       width: range.width,
       height: range.height,
       fps: range.fps,
     );
-    if (_disposed) return;
+    if (_isStaleEnhancementProbe(generation, item)) return;
     _publishEnhancementStatus(status);
     _syncQualityStateFromEngine();
     _enforceSpeedLock();
@@ -1885,6 +1903,7 @@ class VelaPlayerController extends ChangeNotifier {
     if (_disposed) return;
     _publishEnhancementStatus(status);
     _syncQualityStateFromEngine();
+    _enforceSpeedLock();
   }
 
   Future<void> _handleEnhancementMediaClosed() async {
@@ -2076,11 +2095,6 @@ class VelaPlayerController extends ChangeNotifier {
     final pipeline = danmakuPipeline;
     if (pipeline is! VelaDanmakuPipeline) return;
     await pipeline.updateFilter(mutate(pipeline.filterConfig));
-    notifyListeners();
-  }
-
-  void toggleDiagnosticsDrawer() {
-    _diagnosticsOpen = !_diagnosticsOpen;
     notifyListeners();
   }
 
