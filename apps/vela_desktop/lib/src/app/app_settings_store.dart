@@ -1,7 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:path/path.dart' as p;
+import '../config/vela_data_dir.dart';
 
 /// Minimal machine-local preference store for playback UI switches.
 ///
@@ -28,11 +28,7 @@ class AppSettingsStore {
   bool get allowSpeedWithEnhancement => _allowSpeedWithEnhancement;
 
   static String defaultStateFilePath() {
-    final localAppData = Platform.environment['LOCALAPPDATA'];
-    if (localAppData != null && localAppData.isNotEmpty) {
-      return p.join(localAppData, 'Vela', 'vela_settings.json');
-    }
-    return p.join(Directory.systemTemp.path, 'Vela', 'vela_settings.json');
+    return VelaDataDir.current().child('vela_settings.json');
   }
 
   Future<void> load() async {

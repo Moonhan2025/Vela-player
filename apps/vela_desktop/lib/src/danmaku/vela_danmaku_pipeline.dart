@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
 
+import '../config/vela_data_dir.dart';
 import 'danmaku_parser.dart';
 import 'danmu_api_sidecar_client.dart';
 
@@ -49,11 +50,7 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
   bool _disposed = false;
 
   static String defaultUserDanmakuDir() {
-    final localAppData = Platform.environment['LOCALAPPDATA'];
-    if (localAppData != null && localAppData.isNotEmpty) {
-      return p.join(localAppData, 'Vela', 'user-danmaku');
-    }
-    return p.join(Directory.systemTemp.path, 'Vela', 'user-danmaku');
+    return VelaDataDir.current().child('user-danmaku');
   }
 
   @override

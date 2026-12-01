@@ -103,6 +103,7 @@ class DiagnosticsDrawer extends StatelessWidget {
                     highlight: libmpvPath == null,
                     maxLines: 2,
                   ),
+                  _kv('数据目录', controller.dataDirDisplay, maxLines: 2),
                   const Divider(color: Colors.white12, height: 14),
                   _kv('vo / current-vo', '${telemetry.vo} / ${telemetry.currentVo}'),
                   _kv('gpu-api', telemetry.gpuApi),
@@ -255,12 +256,18 @@ class DiagnosticsDrawer extends StatelessWidget {
   }
 
   /// Re-runs the read-only native pre-flight and builds the redacted summary
-  /// (OS/build, GPU, Vulkan loader/ICD/probe, libmpv, `%TEMP%` log tails).
+  /// (OS/build, GPU, Vulkan loader/ICD/probe, libmpv, `%TEMP%` log tails plus
+  /// the redacted Vela data root).
   Future<String> _buildSummaryText() async {
     final snapshot = await const StartupEnvironmentProbe().probe(
       runtimeConfig: controller.runtimeConfig,
     );
-    return StartupDiagnosticsSummary.buildFor(snapshot);
+    final summary = StartupDiagnosticsSummary.buildFor(snapshot);
+    // `StartupDiagnosticsSummary` does not know the app data root; append the
+    // already-redacted `%VAR%\Vela` label so copied/exported summaries keep
+    // answering "which directory is this session using?" without leaking the
+    // user profile path.
+    return '$summary数据目录: ${controller.dataDirDisplay}\n';
   }
 
   Future<void> _copyStartupSummary(BuildContext context) async {

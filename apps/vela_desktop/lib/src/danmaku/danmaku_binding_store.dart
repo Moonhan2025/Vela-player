@@ -2,8 +2,9 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
+
+import '../config/vela_data_dir.dart';
 
 /// Disk-backed [DanmakuBindingCacheStore] for `(MediaIdentity, episodeKey)`
 /// episode bindings.
@@ -47,15 +48,7 @@ class DiskDanmakuBindingStore implements DanmakuBindingCacheStore {
   static const int schemaVersion = 1;
 
   static String defaultFilePath() {
-    final localAppData = Platform.environment['LOCALAPPDATA'];
-    if (localAppData != null && localAppData.isNotEmpty) {
-      return p.join(localAppData, 'Vela', 'vela_danmaku_bindings.json');
-    }
-    return p.join(
-      Directory.systemTemp.path,
-      'Vela',
-      'vela_danmaku_bindings.json',
-    );
+    return VelaDataDir.current().child('vela_danmaku_bindings.json');
   }
 
   /// Loads the persisted document once. Safe to call repeatedly and safe to
@@ -72,6 +65,7 @@ class DiskDanmakuBindingStore implements DanmakuBindingCacheStore {
 
   Future<void> _loadFromDisk() async {
     if (persistToDisk) {
+      _sweepOrphanedTempFile();
       final file = File(_filePath);
       try {
         if (await file.exists()) {
@@ -104,6 +98,25 @@ class DiskDanmakuBindingStore implements DanmakuBindingCacheStore {
       }
     }
     _loaded = true;
+  }
+
+  /// Removes `$_filePath.tmp` left behind when the process died between the
+  /// temp write and the rename in [_writeOnce].
+  ///
+  /// Runs synchronously as the first step of the load phase, so a cold-start
+  /// `put` (which is scheduled behind the load's first `await`) can never race
+  /// the sweep within this single store instance. Any failure is swallowed so
+  /// a stuck temp file can never block danmaku auto-load; the main document is
+  /// never touched.
+  void _sweepOrphanedTempFile() {
+    try {
+      final temp = File('$_filePath.tmp');
+      if (temp.existsSync()) {
+        temp.deleteSync();
+      }
+    } catch (_) {
+      // Best-effort cleanup only.
+    }
   }
 
   @override

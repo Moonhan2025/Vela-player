@@ -6,6 +6,7 @@ import 'package:flutter/painting.dart';
 import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
 
+import '../config/vela_data_dir.dart';
 import '../config/vela_runtime_config.dart';
 import '../danmaku/danmu_api_sidecar_client.dart';
 import '../danmaku/danmaku_binding_store.dart';
@@ -233,6 +234,10 @@ class VelaPlayerController extends ChangeNotifier {
           ? (danmakuPipeline as VelaDanmakuPipeline).filterConfig
           : const DanmakuFilterConfig();
   bool get diagnosticsOpen => _diagnosticsOpen;
+
+  /// Redacted `%LOCALAPPDATA%\Vela`-style data root for the diagnostics report
+  /// and drawer. Never exposes the user profile path or user name.
+  String get dataDirDisplay => VelaDataDir.current().displayPath;
   String get statusMessage => _statusMessage;
   VelaToastMessage? get activeToast => _activeToast;
   int get danmakuSearchPromptVersion => _danmakuSearchPromptVersion;
@@ -1836,6 +1841,7 @@ class VelaPlayerController extends ChangeNotifier {
       ..writeln('=== Vela Stage 1 M3 · Plan B Vulkan wid + Flutter ===')
       ..writeln('time: ${DateTime.now().toIso8601String()}')
       ..writeln('uptime: ${_uptime.elapsed.inSeconds}s')
+      ..writeln('数据目录: $dataDirDisplay')
       ..writeln('wid: ${_nativeWid ?? 'null'}')
       ..writeln('uiTickerFps: ${uiFps.toStringAsFixed(1)}')
       ..writeln('activeSlot: $_activeSlot (${activeSlotSpec.name})')

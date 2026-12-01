@@ -8,6 +8,8 @@ import 'package:file_selector/file_selector.dart';
 import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
 
+import '../config/vela_data_dir.dart';
+
 /// Recent watch entry stored locally for resume playback and empty-home cards.
 class RecentWatchEntry {
   const RecentWatchEntry({
@@ -108,11 +110,7 @@ class LocalWatchHistoryStore implements ManualTitleOverrideStore {
   }
 
   static String defaultStateFilePath() {
-    final localAppData = Platform.environment['LOCALAPPDATA'];
-    if (localAppData != null && localAppData.isNotEmpty) {
-      return p.join(localAppData, 'Vela', 'vela_state.json');
-    }
-    return p.join(Directory.systemTemp.path, 'Vela', 'vela_state.json');
+    return VelaDataDir.current().child('vela_state.json');
   }
 
   Future<void> load() async {
