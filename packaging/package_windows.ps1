@@ -18,7 +18,7 @@
                    write VELA-MODIFICATIONS + AGPL notice, keep danmu_api/LICENSE
     7. licenses    root LICENSE, LICENSES/, THIRD_PARTY_LICENSES.md, UPSTREAM.md
     8. installer   makensis with /D PAYLOAD_DIR, OUTPUT_FILE, PAYLOAD_SIZE_KB,
-                   APP_VERSION, APP_VERSION_QUAD
+                   APP_VERSION, APP_VERSION_QUAD, ICON_FILE
     9. artifacts   Compress-Archive portable zip + SHA256SUMS.txt
 
   No drive letters, user names or machine paths are hardcoded: every input is a
@@ -84,13 +84,14 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-# Release channel label used in artifact names (m4 / 0.7.1).
+# Release channel label used in artifact names (m4 / 0.7.2).
 $channel = 'm4'
 
 $repoRoot = (Resolve-Path -LiteralPath (Split-Path -Parent $PSScriptRoot)).Path
 $appRoot = Join-Path $repoRoot 'apps/vela_desktop'
 $pubspecPath = Join-Path $appRoot 'pubspec.yaml'
 $installerScript = Join-Path $PSScriptRoot 'vela_installer.nsi'
+$appIcon = Join-Path $appRoot 'windows/runner/resources/app_icon.ico'
 $portableConfigTemplate = Join-Path $PSScriptRoot 'portable_runtime.json'
 $linkPluginsScript = Join-Path $appRoot 'scripts/link_plugins.ps1'
 $injectRuntimeScript = Join-Path $appRoot 'scripts/inject_runtime.ps1'
@@ -276,6 +277,9 @@ if (-not (Test-Path -LiteralPath $installerScript)) {
 if (-not (Test-Path -LiteralPath $portableConfigTemplate)) {
     throw "Portable runtime template not found: $portableConfigTemplate"
 }
+if (-not (Test-Path -LiteralPath $appIcon -PathType Leaf)) {
+    throw "App icon not found: $appIcon (NSIS MUI_ICON/MUI_UNICON and the runner both use it)"
+}
 if (-not (Test-Path -LiteralPath $sidecarHardeningScript)) {
     throw "Sidecar hardening script not found: $sidecarHardeningScript"
 }
@@ -454,6 +458,7 @@ Write-Step ("node.exe        : {0}" -f ($nodePath ?? '<missing>'))
 Write-Step ("node version    : {0}" -f ($nodeVersion ?? '<unknown>'))
 Write-Step ("licenses        : {0}" -f $(if ($licenseCount -gt 0) { "$licenseCount files in LICENSES/" } else { '<missing>' }))
 Write-Step ("makensis        : {0}" -f ($makensisPath ?? '<missing>'))
+Write-Step ("app icon        : $appIcon")
 Write-Step ("installer       : $setupPath")
 Write-Step ("portable zip    : $zipPath")
 
@@ -476,7 +481,7 @@ if ($PlanOnly) {
     Write-Step '7. write staging vela_runtime.json from packaging/portable_runtime.json'
     Write-Step "8. copy danmu_api sidecar (.env: $sidecarEnvPlan), harden the staged copy, bundle node.exe, AGPL notice"
     Write-Step '9. copy LICENSE, LICENSES/, THIRD_PARTY_LICENSES.md, UPSTREAM.md'
-    Write-Step '10. makensis /DPAYLOAD_DIR /DOUTPUT_FILE /DPAYLOAD_SIZE_KB /DAPP_VERSION /DAPP_VERSION_QUAD'
+    Write-Step '10. makensis /DPAYLOAD_DIR /DOUTPUT_FILE /DPAYLOAD_SIZE_KB /DAPP_VERSION /DAPP_VERSION_QUAD /DICON_FILE'
     Write-Step '11. Compress-Archive portable zip + SHA256SUMS.txt'
     Write-Host ''
     if ($missing.Count -gt 0) {
@@ -845,6 +850,7 @@ $makensisArgs = @(
     "/DPAYLOAD_SIZE_KB=$payloadSizeKb",
     "/DAPP_VERSION=$($appVersion.Version)",
     "/DAPP_VERSION_QUAD=$($appVersion.Quad)",
+    "/DICON_FILE=$appIcon",
     $installerScript
 )
 & $makensisPath @makensisArgs

@@ -6,8 +6,8 @@
 ;     /DPAYLOAD_DIR="<staging/Vela>" \
 ;     /DOUTPUT_FILE="<output-dir>/Vela-Setup-m4.exe" \
 ;     /DPAYLOAD_SIZE_KB=<kb> \
-;     /DAPP_VERSION=0.7.1 \
-;     /DAPP_VERSION_QUAD=0.7.1.0 \
+;     /DAPP_VERSION=0.7.2 \
+;     /DAPP_VERSION_QUAD=0.7.2.0 \
 ;     packaging/vela_installer.nsi
 ;
 ; 约束：
@@ -17,6 +17,8 @@
 ; - 静默安装预检失败时不弹窗，退出码 2 并写入 %TEMP%\vela_setup_precheck.log。
 ; - APP_VERSION / APP_VERSION_QUAD / OUTPUT_FILE 均可由 /D 覆盖；
 ;   APP_VERSION_QUAD 必须是四段纯数字（NSIS VIProductVersion 限制）。
+; - ICON_FILE 默认指向 Flutter runner 的应用图标（相对本脚本目录）；
+;   package_windows.ps1 会传入绝对路径。安装器/卸载器 exe 与欢迎页统一用它。
 
 Unicode true
 RequestExecutionLevel user
@@ -37,10 +39,13 @@ SetCompressor /SOLID lzma
   !define PAYLOAD_SIZE_KB 0
 !endif
 !ifndef APP_VERSION
-  !define APP_VERSION "0.7.1"
+  !define APP_VERSION "0.7.2"
 !endif
 !ifndef APP_VERSION_QUAD
-  !define APP_VERSION_QUAD "0.7.1.0"
+  !define APP_VERSION_QUAD "0.7.2.0"
+!endif
+!ifndef ICON_FILE
+  !define ICON_FILE "..\apps\vela_desktop\windows\runner\resources\app_icon.ico"
 !endif
 
 !define APP_NAME "Vela"
@@ -65,6 +70,10 @@ VIAddVersionKey "ProductVersion" "${APP_VERSION}"
 VIAddVersionKey "LegalCopyright" "MIT License"
 
 !define MUI_ABORTWARNING
+; v0.7.2: installer/uninstaller exe + welcome page use the shipped app icon
+; instead of the NSIS default. Both must resolve to the same multi-size ICO.
+!define MUI_ICON "${ICON_FILE}"
+!define MUI_UNICON "${ICON_FILE}"
 !define MUI_WELCOMEPAGE_TITLE "欢迎安装 Vela ${APP_VERSION}"
 !define MUI_WELCOMEPAGE_TEXT "Vela 是片源无关、弹幕永存、支持 AnimeJaNai 超分与 RIFE 补帧的看番播放器。$\r$\n$\r$\n安装到当前用户目录，无需管理员权限。观看记录与用户弹幕保存在 %LOCALAPPDATA%\Vela，卸载时不会删除。"
 !define MUI_FINISHPAGE_RUN "$INSTDIR\${APP_EXE}"
