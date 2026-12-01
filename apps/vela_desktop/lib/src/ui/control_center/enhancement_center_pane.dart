@@ -153,7 +153,7 @@ class _EnhancementCenterPaneState extends State<EnhancementCenterPane> {
                         _MiniFact(
                           icon: Icons.layers_outlined,
                           text:
-                              '当前生效 ${status.effectivePreset.displayName} · 槽位 S${status.resolvedSlot ?? '—'}',
+                              '当前生效 ${status.effectivePreset.displayName} · 槽位 S${status.isActive ? (status.resolvedSlot ?? '—') : 0}',
                         ),
                       ],
                     ),

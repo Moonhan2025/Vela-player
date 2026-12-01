@@ -406,6 +406,12 @@ void main() {
         find.text(EnhancementStatus.sourceOutOfRangeMessage),
         findsWidgets,
       );
+      // Bypassed is never active: the effective slot must read S0 even though
+      // the requested preset's slot was resolved.
+      expect(
+        find.text('当前生效 S0 原画直通 · 槽位 S0'),
+        findsOneWidget,
+      );
     });
 
     testWidgets('lists blocking and warning findings distinctly', (
@@ -578,6 +584,10 @@ void main() {
         findsOneWidget,
       );
       expect(find.textContaining('SHA-256'), findsNothing);
+      // License unresolved is a license-level fact (TRT + RIFE), not a digest
+      // count: both must be reported even though all 3 digests are verified.
+      expect(find.textContaining('2 项 unresolved'), findsOneWidget);
+      expect(find.textContaining('0 项 unresolved'), findsNothing);
 
       final copy = find.byKey(
         const ValueKey<String>('diagnostics-copy-summary'),

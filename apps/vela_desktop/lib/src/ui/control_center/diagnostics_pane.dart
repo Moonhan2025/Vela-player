@@ -68,7 +68,7 @@ class _DiagnosticsPaneState extends State<DiagnosticsPane> {
       ..writeln(
         '请求档位: ${status.requestedPreset.displayName} · '
         '生效档位: ${status.effectivePreset.displayName} · '
-        '槽位: S${status.resolvedSlot ?? '—'}',
+        '槽位: S${status.isActive ? (status.resolvedSlot ?? '—') : 0}',
       )
       ..writeln('GPU: ${status.gpuLabel} · tier=${status.gpuTier.name}')
       ..writeln(
@@ -393,7 +393,7 @@ class _DiagnosticsPaneState extends State<DiagnosticsPane> {
                             '${manifest.components.where((c) => c.isVerified).length}'
                             '/${manifest.components.length} verified · '
                             'license: overlay GPL-2.0 · '
-                            '${manifest.unresolvedComponents.length} 项 unresolved',
+                            '${manifest.components.where((c) => c.license == 'unresolved').length} 项 unresolved',
                       ),
                       const ControlCenterKeyValue(
                         label: '原生优先',
