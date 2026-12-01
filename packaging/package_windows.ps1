@@ -40,6 +40,11 @@
 .PARAMETER NodeExe
   node.exe to bundle as danmu_api/node.exe. Falls back to VELA_NODE_BIN, PATH.
 
+.PARAMETER SevenZrExe
+  Scheme 1A 7zr.exe (LZMA SDK 26.06 x64) to bundle as tools/7zr.exe for the
+  managed enhancement runtime. Falls back to VELA_7ZR_BIN, PATH. The pinned
+  SHA-256 and byte size are verified before the file enters the payload.
+
 .PARAMETER SidecarEnvPath
   Optional explicit sidecar config to copy as danmu_api/config/.env. When omitted,
   the local checkout's .env is never bundled; the staged .env is generated from
@@ -74,6 +79,7 @@ param(
     [string]$AjiRuntimeRoot,
     [string]$DanmuApiRoot,
     [string]$NodeExe,
+    [string]$SevenZrExe,
     [string]$SidecarEnvPath,
     [string]$Makensis,
     [string]$OutputDir,
@@ -84,8 +90,15 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-# Release channel label used in artifact names (m5 / 0.8.0).
+# Release channel label used in artifact names (m5 / 0.9.0).
 $channel = 'm5'
+
+# Scheme 1A extractor lock: 7-Zip (r) 26.06 (x64), official LZMA SDK
+# lzma2606.7z -> bin/x64/7zr.exe. Both values are verified before the binary is
+# copied into the payload (see the "7zr extractor" step) so a tampered or
+# swapped 7zr.exe can never ship inside Vela.
+$sevenZrSha256 = 'fe66e92b57b88a80585d50e194572b33edde4a4af8a0d33e83801f9fa37e8a4e'
+$sevenZrSizeBytes = 931328
 
 $repoRoot = (Resolve-Path -LiteralPath (Split-Path -Parent $PSScriptRoot)).Path
 $appRoot = Join-Path $repoRoot 'apps/vela_desktop'
@@ -337,6 +350,9 @@ if (-not [string]::IsNullOrWhiteSpace($danmuCandidate)) {
 $nodePath = Resolve-ToolPath -Explicit $NodeExe -EnvName 'VELA_NODE_BIN' `
     -CandidateNames @('node.exe', 'node')
 
+$sevenZrPath = Resolve-ToolPath -Explicit $SevenZrExe -EnvName 'VELA_7ZR_BIN' `
+    -CandidateNames @('7zr.exe', '7zr')
+
 $sidecarEnv = $null
 if (-not [string]::IsNullOrWhiteSpace($SidecarEnvPath)) {
     $envCandidate = [System.Environment]::ExpandEnvironmentVariables($SidecarEnvPath)
@@ -384,6 +400,9 @@ if (-not $danmuRoot) {
 if (-not $nodePath) {
     $missing.Add('-NodeExe / VELA_NODE_BIN pointing at node.exe')
 }
+if (-not $sevenZrPath) {
+    $missing.Add('-SevenZrExe / VELA_7ZR_BIN pointing at 7zr.exe (Scheme 1A extractor)')
+}
 if (-not [string]::IsNullOrWhiteSpace($SidecarEnvPath) -and -not $sidecarEnv) {
     $missing.Add('-SidecarEnvPath pointing at an existing .env file')
 }
@@ -404,7 +423,7 @@ if (-not (Test-Path -LiteralPath $licensesDir -PathType Container)) {
     $missing.Add('LICENSES/ (bundled runtime license texts)')
 } else {
     $licenseCount = (Get-ChildItem -LiteralPath $licensesDir -File).Count
-    foreach ($license in @('Node.LICENSE', 'NSIS.LICENSE', 'GPL-2.0.txt', 'LGPL-2.1.txt', 'AGPL-3.0.txt', 'libmpv-FFmpeg-NOTICE.txt')) {
+    foreach ($license in @('Node.LICENSE', 'NSIS.LICENSE', '7zr-LZMA-SDK.NOTICE.txt', 'GPL-2.0.txt', 'LGPL-2.1.txt', 'AGPL-3.0.txt', 'libmpv-FFmpeg-NOTICE.txt')) {
         if (-not (Test-Path -LiteralPath (Join-Path $licensesDir $license) -PathType Leaf)) {
             $missing.Add("LICENSES/$license")
         }
@@ -431,6 +450,16 @@ if ($nodePath) {
 $libmpvSourceHash = $null
 if ($libmpvSource) {
     $libmpvSourceHash = (Get-FileHash -LiteralPath $libmpvSource -Algorithm SHA256).Hash.ToLowerInvariant()
+}
+
+$sevenZrSourceHash = $null
+$sevenZrSourceBytes = $null
+$sevenZrInputVerified = $null
+if ($sevenZrPath) {
+    $sevenZrSourceBytes = (Get-Item -LiteralPath $sevenZrPath).Length
+    $sevenZrSourceHash = (Get-FileHash -LiteralPath $sevenZrPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    $sevenZrInputVerified = ($sevenZrSourceHash -eq $sevenZrSha256) -and
+        ($sevenZrSourceBytes -eq $sevenZrSizeBytes)
 }
 
 $localSidecarEnv = $danmuRoot -and (Test-Path -LiteralPath (Join-Path $danmuRoot 'config/.env') -PathType Leaf)
@@ -477,13 +506,24 @@ if ($PlanOnly) {
         Write-Step '4. inject_runtime.ps1 -SkipRuntimeConfig (libmpv + uosc_danmaku assets)'
     }
     Write-Step "5. stage runner output -> $stagingDir"
-    Write-Step '6. remove vulkan-1.dll / vk_swiftshader.dll / *.pdb, refuse cookies, *.local.conf, models'
+    Write-Step '6. remove vulkan-1.dll / vk_swiftshader.dll / *.pdb, refuse cookies, *.local.conf, *.7z, models, TensorRT DLLs'
     Write-Step '7. write staging vela_runtime.json from packaging/portable_runtime.json'
     Write-Step "8. copy danmu_api sidecar (.env: $sidecarEnvPlan), harden the staged copy, bundle node.exe, AGPL notice"
     Write-Step '9. copy LICENSE, LICENSES/, THIRD_PARTY_LICENSES.md, UPSTREAM.md'
     Write-Step '10. makensis /DPAYLOAD_DIR /DOUTPUT_FILE /DPAYLOAD_SIZE_KB /DAPP_VERSION /DAPP_VERSION_QUAD /DICON_FILE'
     Write-Step '11. Compress-Archive portable zip + SHA256SUMS.txt'
     Write-Host ''
+    # Scheme 1A extractor lock: the pinned 7zr.exe is the only binary Vela lets
+    # itself ship for managed enhancements, so report its state here and refuse a
+    # tampered or swapped copy before the (long) Flutter build even starts.
+    if (-not $sevenZrPath) {
+        Write-Host 'PlanOnly: 7zr.exe -> missing (pass -SevenZrExe / VELA_7ZR_BIN)' -ForegroundColor Yellow
+    } elseif ($sevenZrInputVerified -eq $true) {
+        Write-Host "PlanOnly: 7zr.exe -> $sevenZrPath (verified: sha256 $sevenZrSha256, $sevenZrSizeBytes bytes)" -ForegroundColor Green
+    } else {
+        Write-Host "PlanOnly: 7zr.exe -> $sevenZrPath (MISMATCH: sha256 $sevenZrSourceHash, $sevenZrSourceBytes bytes; expected sha256 $sevenZrSha256, $sevenZrSizeBytes bytes)" -ForegroundColor Red
+        throw '7zr.exe failed the Scheme 1A lock (SHA-256 / byte size mismatch); refusing to package.'
+    }
     if ($missing.Count -gt 0) {
         Write-Host "PlanOnly: $($missing.Count) input(s) missing on this machine; the full run is blocked until they are provided:" -ForegroundColor Yellow
         foreach ($item in $missing) {
@@ -567,7 +607,10 @@ Write-Section 'Payload hygiene'
 # ADR-001: never ship the ANGLE Vulkan loader or SwiftShader, or the system GPU
 # driver ICD is bypassed. Symbols and local secrets never belong in a payload.
 $removablePatterns = @('vulkan-1.dll', 'vk_swiftshader.dll', '*.pdb')
-$blockingPatterns = @('cookies.txt', '*.local.conf', '*.onnx', '*.engine', '*.trt')
+$blockingPatterns = @(
+    'cookies.txt', '*.local.conf', '*.onnx', '*.engine', '*.trt', '*.7z',
+    'aji*.dll', 'nvinfer_*.dll'
+)
 
 foreach ($pattern in $removablePatterns) {
     Get-ChildItem -LiteralPath $stagingDir -Recurse -File -Force -Filter $pattern -ErrorAction SilentlyContinue |
@@ -585,7 +628,7 @@ foreach ($pattern in $blockingPatterns) {
 if ($blocked.Count -gt 0) {
     throw "Payload contains files that must never ship: $($blocked -join ', ')"
 }
-Write-Step 'no cookies.txt / *.local.conf / model files in payload'
+Write-Step 'no cookies.txt / *.local.conf / *.7z / model+TensorRT files in payload'
 
 $stagingTextFiles = Get-ChildItem -LiteralPath $stagingDir -Recurse -File -Force |
     Where-Object {
@@ -738,6 +781,26 @@ Write-Step 'wrote danmu_api/VELA-MODIFICATIONS.md + VELA-AGPL-NOTICE.txt'
 $nodeVersion = (& (Join-Path $sidecarDir 'node.exe') --version) 2>&1
 Write-Step "bundled node --version: $nodeVersion"
 Write-Step 'reminder: keep LICENSES/Node.LICENSE in sync with the bundled node.exe version above'
+
+# ---------------------------------------------------------------------------
+# 7zr extractor (Scheme 1A managed enhancement runtime)
+# ---------------------------------------------------------------------------
+Write-Section '7zr extractor'
+if (-not $sevenZrPath) {
+    throw 'Scheme 1A extractor missing: pass -SevenZrExe / VELA_7ZR_BIN pointing at 7zr.exe.'
+}
+if ($sevenZrInputVerified -ne $true) {
+    throw "7zr.exe failed the Scheme 1A lock: got sha256 $sevenZrSourceHash / $sevenZrSourceBytes bytes, expected sha256 $sevenZrSha256 / $sevenZrSizeBytes bytes ($sevenZrPath)."
+}
+$sevenZrToolsDir = Join-Path $stagingDir 'tools'
+New-Item -ItemType Directory -Path $sevenZrToolsDir -Force | Out-Null
+$sevenZrTarget = Join-Path $sevenZrToolsDir '7zr.exe'
+Copy-Item -LiteralPath $sevenZrPath -Destination $sevenZrTarget -Force
+$sevenZrStagedHash = (Get-FileHash -LiteralPath $sevenZrTarget -Algorithm SHA256).Hash.ToLowerInvariant()
+if ($sevenZrStagedHash -ne $sevenZrSha256) {
+    throw "Staged tools/7zr.exe hash $sevenZrStagedHash does not match the pinned $sevenZrSha256."
+}
+Write-Step "bundled tools/7zr.exe ($sevenZrSizeBytes bytes, sha256 verified)"
 
 # ---------------------------------------------------------------------------
 # Licenses
