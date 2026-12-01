@@ -91,7 +91,9 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
   }
 
   KeyEventResult _handleKey(FocusNode node, KeyEvent event) {
-    if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+    // Only the initial key-down may close: OS key-repeat (e.g. a held
+    // Ctrl+Shift+D) must not immediately re-toggle the centre.
+    if (event is! KeyDownEvent) {
       return KeyEventResult.ignored;
     }
     final key = event.logicalKey;

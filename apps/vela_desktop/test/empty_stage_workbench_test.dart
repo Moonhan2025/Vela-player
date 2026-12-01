@@ -56,6 +56,9 @@ void main() {
       find.byKey(const ValueKey<String>('enhancement-status-capsule-ready')),
       findsOneWidget,
     );
+    // The legacy conf-based chip must not contradict the capsule.
+    expect(find.textContaining('未配置超分运行时'), findsNothing);
+    expect(find.textContaining('AnimeJaNai TensorRT 就绪'), findsNothing);
 
     await tester.tap(
       find.byKey(const ValueKey<String>('empty-open-control-center')),
@@ -80,6 +83,7 @@ void main() {
       findsOneWidget,
     );
     expect(find.textContaining('已启用'), findsOneWidget);
+    expect(find.textContaining('未配置超分运行时'), findsNothing);
     expect(tester.takeException(), isNull);
 
     // Narrow empty stage must stay overflow-free.
@@ -108,6 +112,45 @@ void main() {
       find.byKey(const ValueKey<String>('empty-open-control-center')),
       findsNothing,
     );
+    // Without the capsule the legacy chip keeps its original wording.
+    expect(find.text('未配置超分运行时（直通可用）'), findsOneWidget);
+  });
+
+  testWidgets('notConfigured capsule suppresses the legacy Aji chip', (
+    WidgetTester tester,
+  ) async {
+    final controller = createControlCenterTestController();
+    addTearDown(controller.dispose);
+    final status = ValueNotifier<EnhancementStatus>(
+      testEnhancementStatus(
+        activation: EnhancementActivation.notConfigured,
+        enabled: true,
+        runtimeRoot: '',
+      ),
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: EmptyStageHome(
+            controller: controller,
+            enhancementStatus: status,
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    expect(
+      find.byKey(
+        const ValueKey<String>('enhancement-status-capsule-notConfigured'),
+      ),
+      findsOneWidget,
+    );
+    expect(find.text('未配置增强运行时'), findsOneWidget);
+    expect(find.textContaining('未配置超分运行时'), findsNothing);
+    expect(find.textContaining('AnimeJaNai TensorRT 就绪'), findsNothing);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('i/T render page shows the exact out-of-range passthrough copy', (

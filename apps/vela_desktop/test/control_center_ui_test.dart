@@ -226,6 +226,53 @@ void main() {
       expect(closed, 2);
     });
 
+    testWidgets('KeyRepeatEvent is ignored; KeyDownEvent still closes', (
+      WidgetTester tester,
+    ) async {
+      final controller = createControlCenterTestController();
+      addTearDown(controller.dispose);
+      final status = ValueNotifier<EnhancementStatus>(testEnhancementStatus());
+      var closed = 0;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: ControlCenterOverlay(
+              controller: controller,
+              enhancementStatus: status,
+              initialSection: ControlCenterSection.enhancement,
+              onClose: () => closed++,
+              onImportRuntime: () async {},
+              onRemoveRuntime: () async {},
+              onSetEnhancementEnabled: (_) async {},
+              onSelectEnhancementPreset: (_) async {},
+              onRefreshPreflight: () async {},
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      // OS key-repeat of Escape must not close the centre.
+      await simulateKeyRepeatEvent(LogicalKeyboardKey.escape);
+      await tester.pump();
+      expect(closed, 0);
+
+      // OS key-repeat of a held Ctrl+Shift+D must not re-toggle.
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await simulateKeyRepeatEvent(LogicalKeyboardKey.keyD);
+      await tester.pump();
+      expect(closed, 0);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+
+      // A real key-down still closes exactly once.
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pump();
+      expect(closed, 1);
+    });
+
     testWidgets('900x600 and narrower windows render every pane without overflow', (
       WidgetTester tester,
     ) async {

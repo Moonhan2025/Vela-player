@@ -231,11 +231,19 @@ class _HeroDropCard extends StatelessWidget {
                 label: libmpvReady ? 'Plan B Vulkan 就绪' : '缺少 libmpv-2.dll',
                 ok: libmpvReady,
               ),
-              _StatusChip(
-                icon: Icons.auto_awesome_rounded,
-                label: ajiReady ? 'AnimeJaNai TensorRT 就绪' : '未配置超分运行时（直通可用）',
-                ok: ajiReady,
-              ),
+              // With the BYOR enhancement capsule present, the legacy
+              // "AnimeJaNai TensorRT 就绪 / 未配置超分运行时" chip is dropped:
+              // its static conf-based wording contradicts the live S0–S3 state
+              // (e.g. "未配置超分运行时" next to "S1 已启用"). Without the
+              // capsule the legacy chip keeps its original behaviour.
+              if (enhancementStatus == null)
+                _StatusChip(
+                  icon: Icons.auto_awesome_rounded,
+                  label: ajiReady
+                      ? 'AnimeJaNai TensorRT 就绪'
+                      : '未配置超分运行时（直通可用）',
+                  ok: ajiReady,
+                ),
               _StatusChip(
                 icon: Icons.subtitles_rounded,
                 label: controller.runtimeConfig.danmuApiEndpoint.isNotEmpty
