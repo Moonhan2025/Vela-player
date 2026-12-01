@@ -6,6 +6,7 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
+import 'package:vela_desktop/src/quality/animejanai_quality_engine.dart';
 import 'package:vela_desktop/src/quality/disk_space_probe.dart';
 import 'package:vela_desktop/src/quality/enhancement_downloader.dart';
 import 'package:vela_desktop/src/quality/enhancement_installer_service.dart';
@@ -817,6 +818,76 @@ void main() {
       expect(await _snapshotTree(byorRoot), byorBefore);
       expect(store.index.activeInstallId, isEmpty);
       expect(await _listDir(store.releasesRootDir), isEmpty);
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // 6. M5b hotfix regressions: managed conf ladder + local proxy redaction
+  // ---------------------------------------------------------------------------
+  group('managed conf ladder and local proxy redaction', () {
+    test('defaultManagedAnimeJaNaiConf parses and resolves to S1=1, S2=2, '
+        'S3=3 with the 3.12.5 model syntax', () {
+      final conf = EnhancementDownloadPolicy.defaultManagedAnimeJaNaiConf();
+      final slots = AnimeJaNaiQualityEngine.parseAnimeJaNaiConf(conf);
+
+      // All three managed slots survive the real parser (no placeholder drop).
+      expect(slots.map((slot) => slot.slotIndex), <int>[1, 2, 3]);
+      expect(
+        EnhancementPresetResolver.resolveSlot(
+          preset: EnhancementPreset.s1UpscaleRife,
+          slots: slots,
+        ),
+        1,
+      );
+      expect(
+        EnhancementPresetResolver.resolveSlot(
+          preset: EnhancementPreset.s2AjiBalanced,
+          slots: slots,
+        ),
+        2,
+      );
+      expect(
+        EnhancementPresetResolver.resolveSlot(
+          preset: EnhancementPreset.s3RifeOnly,
+          slots: slots,
+        ),
+        3,
+      );
+
+      // 3.12.5 resolves the upscale model id against `<model-dir>` and takes a
+      // numeric RIFE selector: a `.onnx` suffix makes the chain fail to load.
+      expect(conf, isNot(contains('.onnx')));
+      expect(
+        conf,
+        contains(
+          'chain_1_model_1_name='
+          '2x_AnimeJaNai_HD_V3.1_Balanced_SPANF3_b8f64_unshuffle_fp16',
+        ),
+      );
+      expect(conf, contains('chain_1_rife_model=426'));
+    });
+
+    test('redact masks bare loopback user proxies, keeps the sidecar and '
+        'reports the redacted proxy mode in the copied summary', () async {
+      final out = StartupDiagnosticsSummary.redact(
+        'env HTTPS_PROXY=127.0.0.1:7897 '
+        'clash=localhost:10809 v2ray=[::1]:7890 '
+        'sidecar=http://127.0.0.1:9321/87654321',
+      );
+      expect(out, isNot(contains('7897')));
+      expect(out, isNot(contains('10809')));
+      expect(out, isNot(contains('7890')));
+      expect(RegExp('<local-proxy>').allMatches(out), hasLength(3));
+      // The documented local sidecar stays readable.
+      expect(out, contains('http://127.0.0.1:9321/87654321'));
+
+      // Exactly the base payload `DiagnosticsPane` puts on the clipboard.
+      final copied = await StartupDiagnosticsSummary.buildFor(
+        const StartupEnvironmentSnapshot(status: StartupStatus.ready),
+        enhancementProxyMode: DiagnosticProxyMode.custom,
+      );
+      expect(copied, contains('下载代理模式: custom'));
+      expect(copied, isNot(contains('PROXY ')));
     });
   });
 }

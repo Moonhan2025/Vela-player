@@ -596,19 +596,15 @@ void main() {
     test('defaultManagedAnimeJaNaiConf emits native-first global and 3 verified slots', () {
       final conf = EnhancementDownloadPolicy.defaultManagedAnimeJaNaiConf();
       expect(conf, contains('[global]'));
+      expect(conf, contains('config_version=3'));
       expect(conf, contains('backend=TensorRT'));
       expect(conf, contains('native=on'));
       expect(conf, contains('backend_auto_fallback=no'));
+      expect(conf, contains('logging=yes'));
+      expect(conf, contains('reuse_held_frames=yes'));
 
       expect(conf, contains('[slot_1]'));
       expect(conf, contains('profile_name=AnimeJaNai V3.1 Balanced + RIFE 4.26'));
-      expect(
-        conf,
-        contains(
-          'chain_1_model_1_name=2x_AnimeJaNai_HD_V3.1_Balanced_SPANF3_b8f64_unshuffle_fp16.onnx',
-        ),
-      );
-      expect(conf, contains('chain_1_rife_model=rife_v4.26.onnx'));
 
       expect(conf, contains('[slot_2]'));
       expect(conf, contains('profile_name=AnimeJaNai V3.1 Balanced'));
@@ -616,6 +612,82 @@ void main() {
       expect(conf, contains('[slot_3]'));
       expect(conf, contains('profile_name=RIFE 4.26 Only'));
     });
+
+    test(
+      'defaultManagedAnimeJaNaiConf uses upstream 3.12.5 chain syntax '
+      '(bare model id, numeric RIFE selector, scene detect/ensemble/before-upscale)',
+      () {
+        final conf = EnhancementDownloadPolicy.defaultManagedAnimeJaNaiConf();
+
+        // Every upscale chain names the bare model id: the runtime appends the
+        // extension, so a `.onnx` suffix makes the chain fail to load.
+        expect(
+          conf,
+          isNot(contains('.onnx')),
+          reason: '3.12.5 resolves bare model ids, never file names',
+        );
+        expect(
+          RegExp(r'^chain_1_model_1_name=2x_AnimeJaNai_HD_V3\.1_Balanced_SPANF3_b8f64_unshuffle_fp16$', multiLine: true)
+              .allMatches(conf)
+              .length,
+          2,
+          reason: 'S1 and S2 both upscale with the V3.1 Balanced model',
+        );
+
+        // RIFE selector is the numeric `426`, exactly as upstream ships it.
+        expect(
+          RegExp(r'^chain_1_rife_model=426$', multiLine: true)
+              .allMatches(conf)
+              .length,
+          2,
+          reason: 'S1 and S3 both run RIFE 4.26',
+        );
+        expect(conf, isNot(contains('rife_v4.26.onnx')));
+
+        // Required 3.12.5 chain keys for all three slots.
+        for (final kv in <String>[
+          'chain_1_min_resolution=960x540',
+          'chain_1_max_resolution=1920x1080',
+          'chain_1_min_fps=0',
+          'chain_1_max_fps=31',
+          'chain_1_rife_factor_numerator=2',
+          'chain_1_rife_factor_denominator=1',
+          'chain_1_rife_scene_detect_threshold=0.150',
+          'chain_1_rife_ensemble=no',
+          'chain_1_rife_before_upscale=yes',
+        ]) {
+          expect(
+            RegExp('^${RegExp.escape(kv)}\$', multiLine: true).allMatches(conf).length,
+            3,
+            reason: '$kv must appear in S1, S2 and S3',
+          );
+        }
+
+        // Slot-2 is upscale-only: RIFE off and an empty model selector.
+        final slot2 = conf.substring(
+          conf.indexOf('[slot_2]'),
+          conf.indexOf('[slot_3]'),
+        );
+        expect(slot2, contains('chain_1_upscale=yes'));
+        expect(slot2, contains('chain_1_rife=no'));
+        expect(slot2, contains('chain_1_rife_model='));
+        expect(slot2, isNot(contains('chain_1_rife_model=426')));
+
+        // Slot-3 is interpolation-only: no upscale, no model.
+        final slot3 = conf.substring(conf.indexOf('[slot_3]'));
+        expect(slot3, contains('chain_1_upscale=no'));
+        expect(slot3, contains('chain_1_rife=yes'));
+        expect(slot3, isNot(contains('chain_1_model_1_name')));
+
+        // Slot-1 is the flagship: upscale + RIFE.
+        final slot1 = conf.substring(
+          conf.indexOf('[slot_1]'),
+          conf.indexOf('[slot_2]'),
+        );
+        expect(slot1, contains('chain_1_upscale=yes'));
+        expect(slot1, contains('chain_1_rife=yes'));
+      },
+    );
   });
 
   group('Managed preflight and session guidance', () {

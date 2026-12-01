@@ -783,8 +783,9 @@ class StartupDiagnosticsSummary {
       ),
       (match) => '${match.group(1)}=<redacted>',
     );
-    // 3. Proxy / endpoint URLs. Loopback endpoints stay readable (they are the
-    //    local sidecar and carry no user identity), everything else is masked.
+    // 3. Proxy / endpoint URLs. The documented local sidecar endpoint stays
+    //    readable; every other loopback port is a user proxy (Clash `7890`,
+    //    v2ray `10808`) and is masked like a remote one.
     text = text.replaceAllMapped(
       RegExp(
         r'''\b(?:socks5h?|socks4a?|https?|ftp)://[^\s"'<>]+''',
@@ -797,10 +798,20 @@ class StartupDiagnosticsSummary {
           caseSensitive: false,
         ).hasMatch(url);
         if (loopback && !url.contains('@')) {
-          return url;
+          return _isLocalSidecarEndpoint(url) ? url : '<local-proxy>';
         }
         return '<url>';
       },
+    );
+    // 3b. Bare loopback endpoints (`connect ECONNREFUSED 127.0.0.1:7897`,
+    //     `localhost:10809`, `[::1]:7890`) without a scheme.
+    text = text.replaceAllMapped(
+      RegExp(
+        r'''(?<![\w.:/\[])(?:127\.0\.0\.1|localhost|\[::1\]):\d+''',
+        caseSensitive: false,
+      ),
+      (match) =>
+          _isLocalSidecarEndpoint(match.group(0)!) ? match.group(0)! : '<local-proxy>',
     );
     // 4. Windows drive-letter absolute paths (with or without quotes).
     text = text.replaceAllMapped(
@@ -834,6 +845,19 @@ class StartupDiagnosticsSummary {
       '<email>',
     );
     return text;
+  }
+
+  /// Port of Vela's documented local sidecar (`danmu_api`) endpoint. This is
+  /// the only loopback endpoint a diagnostics summary may quote verbatim.
+  static const int localSidecarPort = 9321;
+
+  /// Whether [endpoint] is exactly the local sidecar (loopback host on
+  /// [localSidecarPort]).
+  static bool _isLocalSidecarEndpoint(String endpoint) {
+    return RegExp(
+      r'^(?:[a-z0-9]+://)?(?:127\.0\.0\.1|localhost|\[::1\]):9321(?:[/?#]|$)',
+      caseSensitive: false,
+    ).hasMatch(endpoint);
   }
 
   static String formatBytes(int bytes) {

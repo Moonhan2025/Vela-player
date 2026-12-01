@@ -22,6 +22,7 @@ import '../quality/animejanai_quality_engine.dart';
 import '../quality/enhancement_installer_service.dart';
 import '../quality/enhancement_service.dart';
 import '../quality/managed_runtime_store.dart';
+import '../quality/windows_proxy_resolver.dart';
 import '../ui/vela_toast.dart';
 import 'app_settings_store.dart';
 
@@ -294,6 +295,12 @@ class VelaPlayerController extends ChangeNotifier {
   /// Live M5b managed runtime snapshot; updated via `.value` only.
   ValueNotifier<ManagedRuntimeSnapshot> get managedRuntimeState =>
       _managedRuntimeState;
+
+  /// Redacted download-proxy mode the M5b installer resolved last, or `null`
+  /// when no managed installer exists (BYOR-only / legacy setups). The value
+  /// never carries a proxy host or port, only the `direct|system|custom` kind.
+  DiagnosticProxyMode? get enhancementProxyMode =>
+      _enhancementInstaller?.lastResolvedProxyMode;
 
   /// Exposed for tests and diagnostics wiring; `null` in legacy setups.
   VelaEnhancementService? get enhancementService => _enhancementService;

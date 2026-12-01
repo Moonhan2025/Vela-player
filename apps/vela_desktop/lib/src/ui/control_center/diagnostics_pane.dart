@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:vela_core/vela_core.dart';
 
 import '../../app/vela_player_controller.dart';
+import '../../quality/windows_proxy_resolver.dart';
 import '../../startup/startup_env_probe.dart';
 import '../enhancement_status_capsule.dart';
 import 'control_center_widgets.dart';
@@ -58,7 +59,15 @@ class _DiagnosticsPaneState extends State<DiagnosticsPane> {
 
   Future<String> _buildSummaryText(EnhancementStatus status) async {
     final snapshot = await _loadSnapshot();
-    final base = await StartupDiagnosticsSummary.buildFor(snapshot);
+    final base = await StartupDiagnosticsSummary.buildFor(
+      snapshot,
+      // Redacted kind only: never a proxy host/port. A controller without a
+      // managed installer still reports the effective `direct` baseline.
+      enhancementProxyMode:
+          widget.controller.enhancementProxyMode ?? DiagnosticProxyMode.direct,
+      managedRuntimeDisplay:
+          widget.controller.managedRuntimeState.value.managedRootDisplay,
+    );
     final extra = StringBuffer()
       ..writeln()
       ..writeln('--- 增强状态（NVIDIA AI 增强 · AJI 原生加速）---')

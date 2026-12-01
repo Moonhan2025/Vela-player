@@ -533,8 +533,21 @@ abstract final class EnhancementDownloadPolicy {
         : ManagedRuntimeStateKind.installedBaseOnly;
   }
 
+  /// Upstream-verified upscale model id (AnimeJaNai 3.12.5).
+  ///
+  /// The runtime resolves `chain_<n>_model_<m>_name` against `<model-dir>`, so
+  /// the bare identifier is correct and a `.onnx` suffix makes the chain fail
+  /// to load on the real BYOR layout.
+  static const String _upscaleModelName =
+      '2x_AnimeJaNai_HD_V3.1_Balanced_SPANF3_b8f64_unshuffle_fp16';
+
+  /// RIFE model selector understood by AnimeJaNai 3.12.5 (numeric, not a file).
+  static const String _rifeModelSelector = '426';
+
   /// Generates the canonical MIT-licensed default `animejanai.conf` aligned
-  /// with `AnimeJaNaiQualityEngine.parseAnimeJaNaiConf` and
+  /// with the verified upstream AnimeJaNai 3.12.5 syntax (the shape of a real
+  /// BYOR `animejanai.conf` that runs S1 at ~47.6 fps on 4K output) and with
+  /// `AnimeJaNaiQualityEngine.parseAnimeJaNaiConf` /
   /// `EnhancementPresetResolver.resolveSlot`.
   static String defaultManagedAnimeJaNaiConf() {
     return '''[global]
@@ -542,38 +555,55 @@ config_version=3
 backend=${EnhancementNativeFirst.backend}
 native=${EnhancementNativeFirst.native}
 backend_auto_fallback=${EnhancementNativeFirst.backendAutoFallback}
+logging=yes
+reuse_held_frames=yes
 
 [slot_1]
 profile_name=AnimeJaNai V3.1 Balanced + RIFE 4.26
 chain_1_min_resolution=960x540
 chain_1_max_resolution=1920x1080
+chain_1_min_fps=0
 chain_1_max_fps=31
 chain_1_upscale=yes
-chain_1_model_1_name=2x_AnimeJaNai_HD_V3.1_Balanced_SPANF3_b8f64_unshuffle_fp16.onnx
+chain_1_model_1_name=$_upscaleModelName
 chain_1_rife=yes
-chain_1_rife_model=rife_v4.26.onnx
+chain_1_rife_model=$_rifeModelSelector
 chain_1_rife_factor_numerator=2
 chain_1_rife_factor_denominator=1
+chain_1_rife_scene_detect_threshold=0.150
+chain_1_rife_ensemble=no
+chain_1_rife_before_upscale=yes
 
 [slot_2]
 profile_name=AnimeJaNai V3.1 Balanced
 chain_1_min_resolution=960x540
 chain_1_max_resolution=1920x1080
+chain_1_min_fps=0
 chain_1_max_fps=31
 chain_1_upscale=yes
-chain_1_model_1_name=2x_AnimeJaNai_HD_V3.1_Balanced_SPANF3_b8f64_unshuffle_fp16.onnx
+chain_1_model_1_name=$_upscaleModelName
 chain_1_rife=no
+chain_1_rife_model=
+chain_1_rife_factor_numerator=2
+chain_1_rife_factor_denominator=1
+chain_1_rife_scene_detect_threshold=0.150
+chain_1_rife_ensemble=no
+chain_1_rife_before_upscale=yes
 
 [slot_3]
 profile_name=RIFE 4.26 Only
 chain_1_min_resolution=960x540
 chain_1_max_resolution=1920x1080
+chain_1_min_fps=0
 chain_1_max_fps=31
 chain_1_upscale=no
 chain_1_rife=yes
-chain_1_rife_model=rife_v4.26.onnx
+chain_1_rife_model=$_rifeModelSelector
 chain_1_rife_factor_numerator=2
 chain_1_rife_factor_denominator=1
+chain_1_rife_scene_detect_threshold=0.150
+chain_1_rife_ensemble=no
+chain_1_rife_before_upscale=yes
 ''';
   }
 }

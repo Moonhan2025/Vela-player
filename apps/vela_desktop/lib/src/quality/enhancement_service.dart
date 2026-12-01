@@ -30,6 +30,7 @@ class VelaEnhancementService {
     VelaEnhancementStore? store,
     ManagedRuntimeStore? managedStore,
     String? overlayPath,
+    String? statsLogPath,
     EnhancementDirectoryPicker? directoryPicker,
     this.persistToDisk = true,
     this.refreshBarrier,
@@ -39,6 +40,10 @@ class VelaEnhancementService {
        _overlayPath =
            overlayPath ??
            VelaDataDir.current().child('vela_enhancement.conf'),
+       // `aji.dll` appends to `stats=` on every inference; pointing it at the
+       // BYOR tree would make a read-only / immutable runtime directory dirty.
+       _statsLogPath =
+           statsLogPath ?? VelaDataDir.current().child('vela_aji_stats.log'),
        // ignore: prefer_initializing_formals
        _directoryPicker = directoryPicker;
 
@@ -46,6 +51,7 @@ class VelaEnhancementService {
   final VelaEnhancementStore _store;
   final ManagedRuntimeStore? _managedStore;
   final String _overlayPath;
+  final String _statsLogPath;
   final EnhancementDirectoryPicker? _directoryPicker;
 
   /// `false` keeps JSON/overlay writes in memory (tests, headless wiring).
@@ -746,7 +752,10 @@ class VelaEnhancementService {
       animejanaiConfPath: normalizeRuntimePath(overlayPath),
       modelDir: inspection.resolvedModelDir,
       rifeModelDir: inspection.resolvedRifeModelDir,
-      statsLogPath: inspection.resolvedStatsLogPath,
+      // Always Vela-owned: never `inspection.resolvedStatsLogPath`, which lives
+      // inside the (possibly read-only) BYOR tree or an immutable
+      // `releases/<installId>/` directory.
+      statsLogPath: normalizeRuntimePath(_statsLogPath),
     );
   }
 

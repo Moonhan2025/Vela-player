@@ -296,7 +296,10 @@ void main() {
       expect(config.ajiDllPath, endsWith('/animejanai/inference/aji.dll'));
       expect(config.modelDir, endsWith('/animejanai/onnx'));
       expect(config.rifeModelDir, endsWith('/animejanai/rife'));
-      expect(config.statsLogPath, endsWith('currentanimejanai.log'));
+      // Stats log is Vela-owned: aji.dll appends to `stats=` on every
+      // inference, so it must never dirty the (read-only) BYOR tree.
+      expect(config.statsLogPath, endsWith('/vela_aji_stats.log'));
+      expect(config.statsLogPath, isNot(contains('/animejanai/')));
 
       // Overlay enforces native-first while the BYOR conf stays byte-identical.
       final overlay = File(ctx.overlayPath).readAsStringSync();
