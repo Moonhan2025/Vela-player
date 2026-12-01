@@ -15,6 +15,57 @@ void main() {
       expect(SurfaceRect.zero.isEmpty, isTrue);
     });
 
+    test('SurfaceRect.toPhysical handles non-positive DPR, negative size, and max clamp', () {
+      const rect = SurfaceRect(left: 10.6, top: -3.4, width: 100.4, height: 200.6);
+      const expectedFallback = PhysicalSurfaceRect(
+        left: 11,
+        top: -3,
+        width: 100,
+        height: 201,
+      );
+      expect(rect.toPhysical(0.0), expectedFallback);
+      expect(rect.toPhysical(-2.0), expectedFallback);
+
+      const negativeSize = SurfaceRect(
+        left: 5.0,
+        top: 6.0,
+        width: -10.0,
+        height: -0.6,
+      );
+      expect(negativeSize.isEmpty, isTrue);
+      final negativePhysical = negativeSize.toPhysical(2.0);
+      expect(
+        negativePhysical,
+        const PhysicalSurfaceRect(left: 10, top: 12, width: 0, height: 0),
+      );
+      expect(negativePhysical.isEmpty, isTrue);
+
+      const singleAxisNegative = SurfaceRect(
+        left: 0.0,
+        top: 0.0,
+        width: -1.0,
+        height: 50.0,
+      );
+      expect(singleAxisNegative.isEmpty, isTrue);
+      expect(singleAxisNegative.toPhysical(1.5).isEmpty, isTrue);
+
+      const oversized = SurfaceRect(
+        left: 0.0,
+        top: 0.0,
+        width: 2000000.0,
+        height: 600000.0,
+      );
+      expect(
+        oversized.toPhysical(2.0),
+        const PhysicalSurfaceRect(
+          left: 0,
+          top: 0,
+          width: 1 << 20,
+          height: 1 << 20,
+        ),
+      );
+    });
+
     test('PlayerBackendConfig.windowsPlanB locks Vulkan gpu-next baseline', () {
       final config = PlayerBackendConfig.windowsPlanB(
         libmpvPath: 'C:/Apps/mpv-AnimeJaNai/libmpv-2.dll',
@@ -46,6 +97,18 @@ void main() {
       expect(
         MpvOptionCodec.escapeLengthPrefixedPath(utf8Path),
         '%19%D:/番剧/test.conf',
+      );
+    });
+
+    test('MpvOptionCodec handles empty paths, special chars, and 4-byte UTF-8 emojis', () {
+      expect(MpvOptionCodec.escapeLengthPrefixedPath(''), '%0%');
+
+      // 'C:/clips/ep:1 100%/🎬.conf': 19 ASCII + 4-byte UTF-8 emoji (UTF-16 length 2) + 5 ASCII = 28 bytes.
+      const specialAndEmojiPath = r'C:\clips\ep:1 100%\🎬.conf';
+      expect(specialAndEmojiPath.length, 26);
+      expect(
+        MpvOptionCodec.escapeLengthPrefixedPath(specialAndEmojiPath),
+        '%28%C:/clips/ep:1 100%/🎬.conf',
       );
     });
 
