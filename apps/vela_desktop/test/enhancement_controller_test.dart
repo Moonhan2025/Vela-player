@@ -1,0 +1,678 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
+import 'package:vela_core/vela_core.dart';
+import 'package:vela_desktop/src/app/vela_player_controller.dart';
+import 'package:vela_desktop/src/config/vela_runtime_config.dart';
+import 'package:vela_desktop/src/media/local_file_media_source_provider.dart';
+import 'package:vela_desktop/src/playback/gpu_compat.dart';
+import 'package:vela_desktop/src/quality/animejanai_quality_engine.dart';
+import 'package:vela_desktop/src/quality/enhancement_service.dart';
+import 'package:vela_desktop/src/quality/vela_enhancement_store.dart';
+
+const String _sampleConf = '''
+[global]
+config_version=3
+backend=TensorRT
+backend_auto_fallback=yes
+native=on
+[slot_1]
+profile_name=HD Upscale + RIFE 2x
+chain_1_upscale=yes
+chain_1_model_1_name=2x_AnimeJaNai_HD_V3.1_Balanced_SPANF3_b8f64_unshuffle_fp16
+chain_1_rife=yes
+chain_1_rife_model=426
+[slot_3]
+profile_name=V3.1Sharp1 Balanced
+chain_1_upscale=yes
+[slot_5]
+profile_name=RIFE 4.26 only
+chain_1_rife=yes
+''';
+
+const VelaRuntimeConfig _runtimeConfig = VelaRuntimeConfig(
+  ajiRuntimeRoot: '',
+  animejanaiConfPath: '',
+  defaultHwdec: 'nvdec',
+  defaultMediaDir: '',
+  danmuApiEndpoint: '',
+  danmuApiLauncherPath: '',
+);
+
+const MediaItem _item = MediaItem(
+  id: 'enhancement-ep',
+  providerId: 'fake',
+  kind: MediaSourceKind.localFile,
+  displayTitle: 'Enhancement EP01.mkv',
+  locator: 'C:/videos/Enhancement EP01.mkv',
+);
+
+const List<GpuAdapterInfo> _gpuAdapters = <GpuAdapterInfo>[
+  GpuAdapterInfo(
+    description: 'NVIDIA GeForce RTX 4070 SUPER',
+    vendorId: 0x10DE,
+    deviceId: 0,
+    driverVersion: '31.0.15.5222',
+    driverDate: '2025-01-01',
+    active: true,
+  ),
+];
+
+typedef _EnhancementContext = ({
+  VelaPlayerController controller,
+  _FakePlayerBackend backend,
+  _RecordingQualityEngine engine,
+  VelaEnhancementService service,
+  Directory byor,
+  Directory data,
+});
+
+void main() {
+  final createdDirs = <Directory>[];
+
+  tearDown(() async {
+    for (final dir in createdDirs) {
+      if (await dir.exists()) {
+        await dir.delete(recursive: true);
+      }
+    }
+    createdDirs.clear();
+  });
+
+  Future<Directory> createByorTree() async {
+    final root = await Directory.systemTemp.createTemp('vela_ctrl_byor_');
+    createdDirs.add(root);
+    final animejanai = Directory(p.join(root.path, 'animejanai'))
+      ..createSync(recursive: true);
+    final inference = Directory(p.join(animejanai.path, 'inference'))
+      ..createSync(recursive: true);
+    File(p.join(animejanai.path, 'animejanai.conf'))
+        .writeAsStringSync(_sampleConf);
+    File(p.join(inference.path, 'aji.dll')).writeAsBytesSync(<int>[1]);
+    final runtime = Directory(p.join(animejanai.path, 'runtime', 'trt'))
+      ..createSync(recursive: true);
+    File(p.join(runtime.path, 'nvinfer_11.dll')).writeAsBytesSync(<int>[0]);
+    final onnx = Directory(p.join(animejanai.path, 'onnx'))
+      ..createSync(recursive: true);
+    File(p.join(onnx.path, 'model.onnx')).writeAsBytesSync(<int>[0]);
+    final rife = Directory(p.join(animejanai.path, 'rife'))
+      ..createSync(recursive: true);
+    File(p.join(rife.path, 'rife_v4.26.onnx')).writeAsBytesSync(<int>[0]);
+    return root;
+  }
+
+  Future<_EnhancementContext> createContext() async {
+    final byor = await createByorTree();
+    final data = await Directory.systemTemp.createTemp('vela_ctrl_data_');
+    createdDirs.add(data);
+    final backend = _FakePlayerBackend();
+    final engine = _RecordingQualityEngine(
+      slots: <QualitySlotSpec>[
+        AnimeJaNaiQualityEngine.passthroughSlot,
+        ...AnimeJaNaiQualityEngine.parseAnimeJaNaiConf(_sampleConf),
+      ],
+    );
+    final service = VelaEnhancementService(
+      qualityEngine: engine,
+      store: VelaEnhancementStore(
+        filePath: p.join(data.path, 'vela_enhancement.json'),
+      ),
+      overlayPath: p.join(data.path, 'vela_enhancement.conf'),
+      directoryPicker: () async => byor.path,
+    )..updateGpuAdapters(_gpuAdapters);
+    final media = _FakeMediaSourceProvider();
+    final controller = VelaPlayerController(
+      runtimeConfig: _runtimeConfig,
+      playerBackend: backend,
+      qualityEngine: engine,
+      danmakuPipeline: _FakeDanmakuPipeline(),
+      mediaProvider: media,
+      identityResolver: media,
+      historyStore: LocalWatchHistoryStore(persistToDisk: false),
+      enhancementService: service,
+    );
+    await controller.initialize();
+    await controller.refreshEnhancementPreflight();
+    return (
+      controller: controller,
+      backend: backend,
+      engine: engine,
+      service: service,
+      byor: byor,
+      data: data,
+    );
+  }
+
+  group('controller enhancement API without a service', () {
+    test('legacy controller stays inert and backward compatible', () async {
+      final backend = _FakePlayerBackend();
+      final engine = _RecordingQualityEngine(
+        slots: const <QualitySlotSpec>[
+          AnimeJaNaiQualityEngine.passthroughSlot,
+        ],
+      );
+      final media = _FakeMediaSourceProvider();
+      final controller = VelaPlayerController(
+        runtimeConfig: _runtimeConfig,
+        playerBackend: backend,
+        qualityEngine: engine,
+        danmakuPipeline: _FakeDanmakuPipeline(),
+        mediaProvider: media,
+        identityResolver: media,
+        historyStore: LocalWatchHistoryStore(persistToDisk: false),
+      );
+      addTearDown(controller.dispose);
+      await controller.initialize();
+
+      expect(
+        controller.enhancementStatus.value.activation,
+        EnhancementActivation.disabled,
+      );
+      final preflight = await controller.refreshEnhancementPreflight();
+      expect(preflight.ready, isTrue);
+
+      await controller.setEnhancementEnabled(true);
+      await controller.setEnhancementPreset(
+        EnhancementPreset.s1UpscaleRife,
+      );
+      await controller.removeEnhancementRuntime();
+
+      expect(controller.enhancementStatus.value.enabled, isFalse);
+      expect(controller.activeSlot, 0);
+      expect(backend.playPauseToggles, 0);
+    });
+  });
+
+  group('controller enhancement wiring', () {
+    test('import → enable → S1 activates and locks speed at 1.0x', () async {
+      final ctx = await createContext();
+      addTearDown(ctx.controller.dispose);
+      final controller = ctx.controller;
+
+      await controller.importEnhancementRuntime();
+      expect(
+        ctx.service.preferences.byorRoot,
+        ctx.byor.path.replaceAll('\\', '/'),
+      );
+
+      await controller.setEnhancementEnabled(true);
+      expect(
+        controller.enhancementStatus.value.activation,
+        EnhancementActivation.ready,
+      );
+
+      await controller.setEnhancementPreset(
+        EnhancementPreset.s1UpscaleRife,
+      );
+      expect(
+        controller.enhancementStatus.value.activation,
+        EnhancementActivation.active,
+      );
+      expect(
+        controller.enhancementStatus.value.effectivePreset,
+        EnhancementPreset.s1UpscaleRife,
+      );
+      expect(controller.activeSlot, 1);
+      expect(ctx.engine.switchCalls.last, 1);
+      expect(controller.speedLocked, isTrue);
+      expect(File(p.join(ctx.data.path, 'vela_enhancement.conf')).existsSync(),
+          isTrue);
+    });
+
+    test('4K / 60 fps media open auto-bypasses to S0 with the exact message',
+        () async {
+      final ctx = await createContext();
+      addTearDown(ctx.controller.dispose);
+      final controller = ctx.controller;
+
+      await controller.importEnhancementRuntime();
+      await controller.setEnhancementEnabled(true);
+      await controller.setEnhancementPreset(
+        EnhancementPreset.s1UpscaleRife,
+      );
+      expect(controller.activeSlot, 1);
+
+      ctx.backend.properties['width'] = '3840';
+      ctx.backend.properties['height'] = '2160';
+      ctx.backend.properties['container-fps'] = '60';
+
+      await controller.openMediaItem(_item, showToast: false);
+
+      expect(
+        controller.enhancementStatus.value.activation,
+        EnhancementActivation.bypassed,
+      );
+      expect(
+        controller.enhancementStatus.value.detail,
+        EnhancementStatus.sourceOutOfRangeMessage,
+      );
+      expect(controller.enhancementStatus.value.isBypassed, isTrue);
+      expect(controller.activeSlot, 0);
+      expect(controller.speedLocked, isFalse);
+    });
+
+    test('within-range media open hot-mounts the requested preset', () async {
+      final ctx = await createContext();
+      addTearDown(ctx.controller.dispose);
+      final controller = ctx.controller;
+
+      await controller.importEnhancementRuntime();
+      await controller.setEnhancementEnabled(true);
+      await controller.setEnhancementPreset(
+        EnhancementPreset.s1UpscaleRife,
+      );
+
+      ctx.backend.properties['width'] = '1920';
+      ctx.backend.properties['height'] = '1080';
+      ctx.backend.properties['container-fps'] = '23.976';
+
+      await controller.openMediaItem(_item, showToast: false);
+
+      expect(
+        controller.enhancementStatus.value.activation,
+        EnhancementActivation.active,
+      );
+      expect(controller.activeSlot, 1);
+    });
+
+    test('No Chains Activated log fails open through the status stream',
+        () async {
+      final ctx = await createContext();
+      addTearDown(ctx.controller.dispose);
+      final controller = ctx.controller;
+
+      await controller.importEnhancementRuntime();
+      await controller.setEnhancementEnabled(true);
+      await controller.setEnhancementPreset(
+        EnhancementPreset.s1UpscaleRife,
+      );
+      expect(controller.activeSlot, 1);
+
+      ctx.backend.emitLog(
+        BackendLogEntry(
+          level: BackendLogLevel.warn,
+          prefix: 'aji',
+          message: '[aji] No Chains Activated (slot 1)',
+          timestamp: DateTime.now(),
+        ),
+      );
+      await pumpEventQueue();
+
+      expect(
+        controller.enhancementStatus.value.activation,
+        EnhancementActivation.blocked,
+      );
+      expect(
+        controller.enhancementStatus.value.lastError,
+        contains('No Chains Activated'),
+      );
+      expect(controller.activeSlot, 0);
+    });
+
+    test('refreshEnhancementPreflight updates status without notifyListeners',
+        () async {
+      final ctx = await createContext();
+      addTearDown(ctx.controller.dispose);
+      final controller = ctx.controller;
+
+      var notifications = 0;
+      controller.addListener(() => notifications++);
+
+      final report = await controller.refreshEnhancementPreflight();
+      // Disabled S0: the engine already sits on slot 0, so this refresh is a
+      // pure status write and must not rebuild the playback stage.
+      expect(notifications, 0);
+      expect(report.ready, isTrue);
+      expect(
+        controller.enhancementStatus.value.activation,
+        EnhancementActivation.disabled,
+      );
+    });
+
+    test('removing the runtime restores S0 and redacted diagnostics', () async {
+      final ctx = await createContext();
+      addTearDown(ctx.controller.dispose);
+      final controller = ctx.controller;
+
+      await controller.importEnhancementRuntime();
+      await controller.setEnhancementEnabled(true);
+      await controller.setEnhancementPreset(
+        EnhancementPreset.s1UpscaleRife,
+      );
+
+      final report = controller.formatDiagnosticsReport(0);
+      expect(report, contains('<BYOR>'));
+      expect(
+        report.toLowerCase(),
+        isNot(contains(ctx.byor.path.toLowerCase())),
+      );
+
+      await controller.removeEnhancementRuntime();
+      expect(
+        controller.enhancementStatus.value.effectivePreset,
+        EnhancementPreset.s0Passthrough,
+      );
+      expect(controller.activeSlot, 0);
+      expect(ctx.service.preferences.byorRoot, isEmpty);
+    });
+  });
+}
+
+class _FakeSurfaceHost implements NativeVideoSurfaceHost {
+  final StreamController<WindowStateSnapshot> _controller =
+      StreamController<WindowStateSnapshot>.broadcast();
+  WindowStateSnapshot _state = const WindowStateSnapshot();
+
+  @override
+  VideoSurfaceMode get mode => VideoSurfaceMode.nativeWindowHost;
+
+  @override
+  WindowStateSnapshot get currentWindowState => _state;
+
+  @override
+  Stream<WindowStateSnapshot> get windowStateStream => _controller.stream;
+
+  @override
+  Future<int?> acquireNativeHandle() async => 1234;
+
+  @override
+  Future<void> syncStageRect(
+    SurfaceRect logicalRect,
+    double devicePixelRatio, {
+    required bool visible,
+  }) async {
+    _state = _state.copyWith(isStageVisible: visible);
+    if (!_controller.isClosed) _controller.add(_state);
+  }
+
+  @override
+  Future<bool> toggleFullscreen() async => false;
+
+  @override
+  Future<bool> togglePictureInPicture() async => false;
+
+  @override
+  Future<void> beginWindowDrag() async {}
+
+  @override
+  Future<void> minimizeWindow() async {}
+
+  @override
+  Future<bool> toggleMaximizeWindow() async => false;
+
+  @override
+  Future<void> closeWindow() async {}
+
+  @override
+  Future<void> dispose() async {
+    await _controller.close();
+  }
+}
+
+class _FakePlayerBackend implements PlayerBackend {
+  _FakePlayerBackend() : surfaceHost = _FakeSurfaceHost();
+
+  @override
+  final NativeVideoSurfaceHost surfaceHost;
+  final StreamController<PlaybackState> _stateController =
+      StreamController<PlaybackState>.broadcast();
+  final StreamController<PlaybackTelemetry> _telemetryController =
+      StreamController<PlaybackTelemetry>.broadcast();
+  final StreamController<BackendLogEntry> _logController =
+      StreamController<BackendLogEntry>.broadcast();
+
+  PlaybackState _state = const PlaybackState(status: PlaybackStatus.idle);
+  final Map<String, String> properties = <String, String>{};
+  int playPauseToggles = 0;
+
+  @override
+  PlaybackState get currentState => _state;
+
+  @override
+  Stream<PlaybackState> get stateStream => _stateController.stream;
+
+  @override
+  Stream<PlaybackTelemetry> get telemetryStream => _telemetryController.stream;
+
+  @override
+  Stream<BackendLogEntry> get logStream => _logController.stream;
+
+  void emitLog(BackendLogEntry entry) {
+    if (!_logController.isClosed) _logController.add(entry);
+  }
+
+  @override
+  Future<void> initialize(PlayerBackendConfig config) async {}
+
+  @override
+  Future<void> open(MediaOpenRequest request) async {
+    _state = _state.copyWith(
+      status: PlaybackStatus.playing,
+      currentUri: request.uri,
+      duration: const Duration(minutes: 24),
+    );
+    _stateController.add(_state);
+  }
+
+  @override
+  Future<void> play() async {}
+
+  @override
+  Future<void> pause() async {}
+
+  @override
+  Future<void> togglePlayPause() async {
+    playPauseToggles++;
+  }
+
+  @override
+  Future<void> seek(Duration position, {bool exact = false}) async {}
+
+  @override
+  Future<void> setRate(double rate) async {}
+
+  @override
+  Future<void> setVolume(double volume) async {}
+
+  @override
+  Future<void> setMuted(bool muted) async {}
+
+  @override
+  Future<void> selectTrack(TrackType type, String trackId) async {}
+
+  @override
+  Future<void> stop() async {
+    _state = const PlaybackState(status: PlaybackStatus.idle);
+    _stateController.add(_state);
+  }
+
+  @override
+  Future<void> setEngineProperty(String name, String value) async {
+    properties[name] = value;
+  }
+
+  @override
+  Future<String?> getEngineProperty(String name) async => properties[name];
+
+  @override
+  Future<void> sendEngineCommand(List<String> command) async {}
+
+  @override
+  Future<void> dispose() async {
+    await surfaceHost.dispose();
+    await _stateController.close();
+    await _telemetryController.close();
+    await _logController.close();
+  }
+}
+
+class _RecordingQualityEngine implements QualityProfileEngine {
+  _RecordingQualityEngine({required this.slots});
+
+  final List<QualitySlotSpec> slots;
+  final List<int> switchCalls = <int>[];
+  final StreamController<int> _slotController =
+      StreamController<int>.broadcast();
+  int _activeSlot = 0;
+
+  @override
+  List<QualitySlotSpec> get availableSlots => slots;
+
+  @override
+  int get activeSlot => _activeSlot;
+
+  @override
+  bool get isFilterAttached => true;
+
+  @override
+  bool get isFilterFailed => false;
+
+  @override
+  Stream<int> get activeSlotStream => _slotController.stream;
+
+  @override
+  Future<List<QualitySlotSpec>> loadProfile(QualityRuntimeConfig config) async =>
+      slots;
+
+  @override
+  Future<QualitySwitchResult> switchSlot(int slotIndex) async {
+    switchCalls.add(slotIndex);
+    if (_activeSlot != slotIndex) {
+      _activeSlot = slotIndex;
+      _slotController.add(slotIndex);
+    }
+    return QualitySwitchResult(
+      targetSlot: slotIndex,
+      succeeded: true,
+      elapsedMs: 1,
+    );
+  }
+
+  @override
+  Future<QualitySwitchResult> rebuildFilterChain(int slotIndex) =>
+      switchSlot(slotIndex);
+
+  @override
+  void markFilterFailed() {}
+
+  @override
+  Future<AutoTuneRecommendation?> recommendSlotForDevice({
+    required int sourceWidth,
+    required int sourceHeight,
+    required double sourceFps,
+    double targetOverlayFps = 120.0,
+  }) async => null;
+
+  @override
+  Future<void> dispose() async {
+    await _slotController.close();
+  }
+}
+
+class _FakeDanmakuPipeline implements DanmakuPipeline {
+  final StreamController<List<DanmakuSourceInfo>> _sourcesController =
+      StreamController<List<DanmakuSourceInfo>>.broadcast();
+
+  @override
+  Stream<List<DanmakuSourceInfo>> get sourcesStream =>
+      _sourcesController.stream;
+
+  @override
+  Future<DanmakuLoadResult> loadForEpisode({
+    required String episodeKey,
+    String? localSidecarPath,
+    String? mediaTitle,
+    int? episodeNumber,
+    int heatmapSegments = 120,
+  }) async {
+    return DanmakuLoadResult(
+      episodeKey: episodeKey,
+      sources: const <DanmakuSourceInfo>[],
+      totalMergedCount: 0,
+      densityBuckets: const <DanmakuDensityBucket>[],
+    );
+  }
+
+  @override
+  List<DanmakuComment> queryWindow(
+    Duration position, {
+    Duration lookbehind = const Duration(seconds: 8),
+    Duration lookahead = const Duration(milliseconds: 500),
+  }) => const <DanmakuComment>[];
+
+  @override
+  Future<void> setSourceOffset(String sourceId, Duration offset) async {}
+
+  @override
+  Future<void> setSourceEnabled(String sourceId, bool enabled) async {}
+
+  @override
+  Future<void> updateFilter(DanmakuFilterConfig config) async {}
+
+  @override
+  Future<DanmakuSendResult> sendComment(DanmakuSendRequest request) async {
+    return DanmakuSendResult(
+      comment: DanmakuComment(
+        id: 'self',
+        sourceId: 'user_local',
+        timestamp: request.timestamp,
+        text: request.text,
+        mode: request.mode,
+        colorArgb: request.colorArgb,
+        isSelf: true,
+      ),
+      persistedLocally: true,
+      syncedUpstream: false,
+    );
+  }
+
+  @override
+  Future<void> clear() async {}
+
+  @override
+  Future<void> dispose() async {
+    await _sourcesController.close();
+  }
+}
+
+class _FakeMediaSourceProvider
+    implements MediaSourceProvider, MediaIdentityResolver {
+  @override
+  String get providerId => 'fake';
+
+  @override
+  String get displayName => 'Fake';
+
+  @override
+  MediaSourceKind get kind => MediaSourceKind.localFile;
+
+  @override
+  bool get supportsSearch => false;
+
+  @override
+  Future<MediaCatalogPage> browse({
+    String? folderId,
+    String? cursor,
+    int limit = 50,
+  }) async => const MediaCatalogPage(items: <MediaItem>[]);
+
+  @override
+  Future<MediaCatalogPage> search(
+    String query, {
+    String? cursor,
+    int limit = 50,
+  }) async => const MediaCatalogPage(items: <MediaItem>[]);
+
+  @override
+  Future<MediaOpenRequest> resolvePlayable(MediaItem item) async =>
+      MediaOpenRequest(uri: item.locator);
+
+  @override
+  Future<MediaEpisodeIdentity?> resolveFromLocalFile(String filePath) async =>
+      null;
+
+  @override
+  Future<MediaEpisodeIdentity?> resolveFromItem(MediaItem item) async => null;
+}

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -18,6 +19,7 @@ import '../playback/gpu_compat.dart';
 import '../playback/libmpv_plan_b_player_backend.dart';
 import '../playback/win32_plan_b_surface_host.dart';
 import '../quality/animejanai_quality_engine.dart';
+import '../quality/enhancement_service.dart';
 import '../ui/vela_toast.dart';
 import 'app_settings_store.dart';
 
@@ -69,10 +71,13 @@ class VelaPlayerController extends ChangeNotifier {
     BangumiTitleMatcher? titleMatcher,
     DanmakuBindingCacheStore? danmakuBindingCache,
     DanmakuAutoLoadCoordinator? danmakuAutoLoad,
+    VelaEnhancementService? enhancementService,
   }) : _settingsStore = settingsStore ?? AppSettingsStore(persistToDisk: false),
        // ignore: prefer_initializing_formals
        _droppedFilesStream = droppedFilesStream,
        _bangumiSearchClient = bangumiSearchClient,
+       // ignore: prefer_initializing_formals
+       _enhancementService = enhancementService,
        _titleMatcher = titleMatcher ??
            BangumiTitleMatcher(
              client: bangumiSearchClient ?? const _SilentBangumiSearchClient(),
@@ -82,6 +87,9 @@ class VelaPlayerController extends ChangeNotifier {
            danmakuBindingCache ?? InMemoryDanmakuBindingCacheStore() {
     _danmakuAutoLoad = danmakuAutoLoad ??
         DanmakuAutoLoadCoordinator(bindingCache: _danmakuBindingCache);
+    _enhancementStatus = ValueNotifier<EnhancementStatus>(
+      _enhancementService?.status ?? EnhancementStatus.initial,
+    );
   }
 
   /// Two-phase (local 2.5 s / remote 5.5 s) progressive danmaku loader with
@@ -104,6 +112,16 @@ class VelaPlayerController extends ChangeNotifier {
   final Stream<List<String>>? _droppedFilesStream;
   final BangumiSearchClient? _bangumiSearchClient;
   final BangumiTitleMatcher _titleMatcher;
+
+  /// Optional M5a enhancement runtime service. When absent (legacy tests and
+  /// headless wiring) every enhancement method is a safe no-op.
+  final VelaEnhancementService? _enhancementService;
+
+  /// Live enhancement status. Deliberately a standalone [ValueNotifier]:
+  /// status flips must never call [notifyListeners] or the whole playback
+  /// stage (and the Plan B host sync) would rebuild.
+  late final ValueNotifier<EnhancementStatus> _enhancementStatus;
+  Timer? _enhancementRangeRetry;
 
   /// Presentation-only display metadata keyed by identityKey. Deliberately a
   /// standalone [ValueNotifier]: display backfills and manual renames must
@@ -234,6 +252,13 @@ class VelaPlayerController extends ChangeNotifier {
           ? (danmakuPipeline as VelaDanmakuPipeline).filterConfig
           : const DanmakuFilterConfig();
   bool get diagnosticsOpen => _diagnosticsOpen;
+
+  /// Live M5a enhancement status for the capsule / control center / i-T page.
+  /// Updated through `.value` only; never triggers [notifyListeners].
+  ValueNotifier<EnhancementStatus> get enhancementStatus => _enhancementStatus;
+
+  /// Exposed for tests and diagnostics wiring; `null` in legacy setups.
+  VelaEnhancementService? get enhancementService => _enhancementService;
 
   /// Redacted `%LOCALAPPDATA%\Vela`-style data root for the diagnostics report
   /// and drawer. Never exposes the user profile path or user name.
@@ -708,6 +733,11 @@ class VelaPlayerController extends ChangeNotifier {
     _subs.add(
       playerBackend.logStream.listen((entry) {
         if (_disposed) return;
+        if (_enhancementService != null &&
+            (entry.message.contains('No Chains Activated') ||
+                entry.message.toLowerCase().contains('no chains activated'))) {
+          unawaited(_handleEnhancementLog(entry));
+        }
         if (entry.level.index >= runtimeConfig.mpvLogLevel.index) {
           _logs.add(entry);
           if (_logs.length > 300) {
@@ -776,13 +806,34 @@ class VelaPlayerController extends ChangeNotifier {
       _nativeWid = await playerBackend.surfaceHost.acquireNativeHandle();
       _windowState = playerBackend.surfaceHost.currentWindowState;
 
-      final qualityConfig = runtimeConfig.toQualityRuntimeConfig();
+      final enhancement = _enhancementService;
+      QualityRuntimeConfig? qualityConfig;
+      if (enhancement != null) {
+        await enhancement.load();
+        // `queryGpuAdapters` only exists on the real Win32 host; keep any
+        // adapter list injected before `initialize` (tests / headless).
+        if (_gpuAdapters.isNotEmpty) {
+          enhancement.updateGpuAdapters(_gpuAdapters);
+        }
+        // BYOR-bound runtime wins over the legacy `vela_runtime.json` root;
+        // the old config stays untouched and keeps serving danmu_api.
+        qualityConfig = await enhancement.prepareRuntimeConfig();
+      }
+      qualityConfig ??= runtimeConfig.toQualityRuntimeConfig();
       if (qualityConfig != null) {
         _slots = await qualityEngine.loadProfile(qualityConfig);
         final engine = qualityEngine;
-        if (engine is AnimeJaNaiQualityEngine && runtimeConfig.ajiDllExists) {
+        if (engine is AnimeJaNaiQualityEngine &&
+            qualityConfig.ajiDllPath.isNotEmpty &&
+            File(qualityConfig.ajiDllPath).existsSync()) {
           await engine.attachInitialFilter(initialSlot: 0);
         }
+      }
+      if (enhancement != null) {
+        await enhancement.refreshPreflight();
+        _publishEnhancementStatus(enhancement.status);
+        _slots = qualityEngine.availableSlots;
+        _activeSlot = qualityEngine.activeSlot;
       }
 
       _initialized = true;
@@ -1189,6 +1240,11 @@ class VelaPlayerController extends ChangeNotifier {
       // (including silent auto-next / queue advance): no toast red line.
       _enforceSpeedLock();
 
+      // M5a: apply the source envelope (out-of-range sources auto-bypass to
+      // S0) and hot-mount the requested preset when the source still fits.
+      await _applyEnhancementAfterOpen();
+      _enforceSpeedLock();
+
       _currentIdentity = await identityResolver.resolveFromItem(item);
       if (showToast) {
         pushToast(
@@ -1583,6 +1639,12 @@ class VelaPlayerController extends ChangeNotifier {
     _currentIdentity = null;
     _danmakuSources = const <DanmakuSourceInfo>[];
     _densityBuckets = const <DanmakuDensityBucket>[];
+    _enhancementRangeRetry?.cancel();
+    if (_enhancementService != null) {
+      // Awaited so a fast close→open sequence cannot let the closed-state
+      // status overwrite the freshly opened media envelope.
+      await _handleEnhancementMediaClosed();
+    }
     _statusMessage = '已回到主页';
     notifyListeners();
     if (_lastStageRect != null && _lastStageDpr != null) {
@@ -1625,6 +1687,260 @@ class VelaPlayerController extends ChangeNotifier {
       _busy = false;
       notifyListeners();
     }
+  }
+
+  // ---------------------------------------------------------------------------
+  // M5a enhancement runtime (BYOR / NVIDIA native-first)
+  // ---------------------------------------------------------------------------
+
+  /// Toggles enhancement. Disabling always converges the engine to S0.
+  Future<void> setEnhancementEnabled(bool enabled) async {
+    final service = _enhancementService;
+    if (_disposed || _busy || service == null) return;
+    _busy = true;
+    notifyListeners();
+    try {
+      final status = await service.setEnabled(enabled);
+      if (_disposed) return;
+      _publishEnhancementStatus(status);
+      _syncQualityStateFromEngine();
+      _statusMessage = enabled ? status.headline : '增强已关闭 · 原画直通';
+      _enforceSpeedLock(announce: status.isActive);
+    } finally {
+      if (!_disposed) {
+        _busy = false;
+        notifyListeners();
+      }
+    }
+  }
+
+  /// Selects S0–S3 and hot-switches through the quality engine.
+  Future<void> setEnhancementPreset(EnhancementPreset preset) async {
+    final service = _enhancementService;
+    if (_disposed || _busy || service == null) return;
+    _busy = true;
+    notifyListeners();
+    try {
+      final status = await service.setPreset(preset);
+      if (_disposed) return;
+      _publishEnhancementStatus(status);
+      _syncQualityStateFromEngine();
+      if (status.isActive) {
+        pushToast(
+          '${preset.displayName} 已启用',
+          subtitle: status.detail,
+          kind: VelaToastKind.success,
+        );
+      } else if (status.isBypassed || status.needsSetup) {
+        pushToast(
+          status.headline,
+          subtitle: status.detail,
+          kind: VelaToastKind.warning,
+          duration: const Duration(seconds: 6),
+        );
+      }
+      _enforceSpeedLock(announce: status.isActive);
+    } finally {
+      if (!_disposed) {
+        _busy = false;
+        notifyListeners();
+      }
+    }
+  }
+
+  /// Opens the BYOR directory picker, binds the runtime and re-runs preflight.
+  Future<void> importEnhancementRuntime() async {
+    final service = _enhancementService;
+    if (_disposed || _busy || service == null) return;
+    _busy = true;
+    notifyListeners();
+    try {
+      final status = await service.pickAndImportRuntime();
+      if (_disposed || status == null) return;
+      _publishEnhancementStatus(status);
+      _syncQualityStateFromEngine();
+      if (status.preflight.blockingItems.isEmpty) {
+        pushToast(
+          '增强运行时已导入',
+          subtitle: status.runtimeRootDisplay,
+          kind: VelaToastKind.success,
+        );
+      } else {
+        pushToast(
+          '增强运行时已绑定，但仍有缺件',
+          subtitle: status.detail,
+          kind: VelaToastKind.warning,
+          duration: const Duration(seconds: 6),
+        );
+      }
+    } finally {
+      if (!_disposed) {
+        _busy = false;
+        notifyListeners();
+      }
+    }
+  }
+
+  /// Removes the BYOR binding and restores S0 passthrough.
+  Future<void> removeEnhancementRuntime() async {
+    final service = _enhancementService;
+    if (_disposed || _busy || service == null) return;
+    _busy = true;
+    notifyListeners();
+    try {
+      final status = await service.removeRuntime();
+      if (_disposed) return;
+      _publishEnhancementStatus(status);
+      _syncQualityStateFromEngine();
+      pushToast(
+        '已移除增强运行时绑定',
+        subtitle: '已恢复 S0 原画直通',
+        kind: VelaToastKind.info,
+      );
+    } finally {
+      if (!_disposed) {
+        _busy = false;
+        notifyListeners();
+      }
+    }
+  }
+
+  /// 「一键重新检测」: re-inspects the BYOR runtime and returns the structured
+  /// preflight report. Deliberately never calls [notifyListeners] — the status
+  /// ValueNotifier alone updates the capsule / i-T page.
+  Future<EnhancementPreflightResult> refreshEnhancementPreflight() async {
+    final service = _enhancementService;
+    if (service == null) return EnhancementStatus.initial.preflight;
+    final result = await service.refreshPreflight();
+    if (_disposed) return result;
+    _publishEnhancementStatus(service.status);
+    _syncQualityStateFromEngine();
+    return result;
+  }
+
+  void _publishEnhancementStatus(EnhancementStatus status) {
+    if (_disposed) return;
+    _enhancementStatus.value = status;
+  }
+
+  void _syncQualityStateFromEngine() {
+    _slots = qualityEngine.availableSlots;
+    _activeSlot = qualityEngine.activeSlot;
+  }
+
+  /// Applies the source envelope right after `open` and hot-mounts the
+  /// requested preset when the source fits. Silent: no toasts on any open
+  /// path, and status flips only touch the enhancement ValueNotifier.
+  Future<void> _applyEnhancementAfterOpen() async {
+    final service = _enhancementService;
+    if (service == null || _disposed) return;
+    final range = await _readSourceRange();
+    if (_disposed) return;
+    final status = await service.handleMediaOpened(
+      width: range.width,
+      height: range.height,
+      fps: range.fps,
+    );
+    if (_disposed) return;
+    _publishEnhancementStatus(status);
+    _syncQualityStateFromEngine();
+    _enforceSpeedLock();
+    if (range.unknown &&
+        service.preferences.enabled &&
+        service.preferences.preset.requiresRuntime) {
+      _scheduleEnhancementRangeRetry();
+    }
+  }
+
+  void _scheduleEnhancementRangeRetry() {
+    _enhancementRangeRetry?.cancel();
+    _enhancementRangeRetry = Timer(const Duration(milliseconds: 600), () {
+      _enhancementRangeRetry = null;
+      if (!_disposed && _currentItem != null) {
+        unawaited(_retryEnhancementRange());
+      }
+    });
+  }
+
+  Future<void> _retryEnhancementRange() async {
+    final service = _enhancementService;
+    if (service == null || _disposed || _currentItem == null) return;
+    final range = await _readSourceRange();
+    if (_disposed || range.unknown) return;
+    final status = await service.handleMediaOpened(
+      width: range.width,
+      height: range.height,
+      fps: range.fps,
+    );
+    if (_disposed) return;
+    _publishEnhancementStatus(status);
+    _syncQualityStateFromEngine();
+    _enforceSpeedLock();
+  }
+
+  Future<void> _handleEnhancementLog(BackendLogEntry entry) async {
+    final service = _enhancementService;
+    if (service == null || _disposed) return;
+    final status = await service.handleBackendLog(entry);
+    if (_disposed) return;
+    _publishEnhancementStatus(status);
+    _syncQualityStateFromEngine();
+  }
+
+  Future<void> _handleEnhancementMediaClosed() async {
+    final service = _enhancementService;
+    if (service == null || _disposed) return;
+    final status = await service.handleMediaClosed();
+    if (_disposed) return;
+    _publishEnhancementStatus(status);
+  }
+
+  /// Reads the source envelope from mpv: `width` / `height` / `container-fps`
+  /// first, then the `video-params` JSON object as a fallback. Returns
+  /// `unknown: true` when the metadata is not available yet.
+  Future<({int width, int height, double fps, bool unknown})>
+  _readSourceRange() async {
+    int parseInt(String? raw) => int.tryParse((raw ?? '').trim()) ?? 0;
+    double parseDouble(String? raw) =>
+        double.tryParse((raw ?? '').trim()) ?? 0;
+
+    var width = parseInt(await playerBackend.getEngineProperty('width'));
+    var height = parseInt(await playerBackend.getEngineProperty('height'));
+    var fps = parseDouble(
+      await playerBackend.getEngineProperty('container-fps'),
+    );
+
+    if (width <= 0 || height <= 0 || fps <= 0) {
+      final raw = await playerBackend.getEngineProperty('video-params');
+      if (raw != null && raw.trim().isNotEmpty) {
+        try {
+          final decoded = jsonDecode(raw);
+          if (decoded is Map<String, dynamic>) {
+            if (width <= 0) width = _jsonNumber(decoded['w']).toInt();
+            if (height <= 0) height = _jsonNumber(decoded['h']).toInt();
+            if (fps <= 0) {
+              fps = _jsonNumber(decoded['container-fps']);
+              if (fps <= 0) fps = _jsonNumber(decoded['fps']);
+            }
+          }
+        } catch (_) {
+          // Malformed video-params: treat as unknown below.
+        }
+      }
+    }
+
+    return (
+      width: width,
+      height: height,
+      fps: fps,
+      unknown: width <= 0 || height <= 0 || fps <= 0,
+    );
+  }
+
+  static double _jsonNumber(Object? value) {
+    if (value is num) return value.toDouble();
+    if (value is String) return double.tryParse(value.trim()) ?? 0;
+    return 0;
   }
 
   Future<void> togglePlayPause() => playerBackend.togglePlayPause();
@@ -1836,6 +2152,47 @@ class VelaPlayerController extends ChangeNotifier {
     );
   }
 
+  String _redactEnhancementText(String raw) {
+    final service = _enhancementService;
+    if (service == null) return raw;
+    return service.sanitizeForDiagnostics(raw);
+  }
+
+  String _enhancementDiagnosticsBlock() {
+    final status = _enhancementStatus.value;
+    final service = _enhancementService;
+    final overlay = service == null
+        ? 'n/a'
+        : '${VelaDataDir.current().displayPath}/vela_enhancement.conf';
+    final buf = StringBuffer()
+      ..writeln('enhancementEnabled: ${status.enabled}')
+      ..writeln(
+        'enhancementPreset: ${status.requestedPreset.name} '
+        '(${status.requestedPreset.shortLabel})',
+      )
+      ..writeln('enhancementActivation: ${status.activation.name}')
+      ..writeln(
+        'enhancementEffective: ${status.effectivePreset.shortLabel} · '
+        'slot=${status.resolvedSlot ?? 'n/a'}',
+      )
+      ..writeln(
+        'enhancementGpu: '
+        '${status.gpuLabel.isEmpty ? 'n/a' : status.gpuLabel} · '
+        'tier=${status.gpuTier.name}',
+      )
+      ..writeln(
+        'enhancementRuntime: '
+        '${status.runtimeRootDisplay.isEmpty ? '未绑定' : status.runtimeRootDisplay}',
+      )
+      ..writeln('enhancementOverlay: $overlay')
+      ..writeln(
+        'enhancementPreflight: '
+        '${_redactEnhancementText(status.preflight.summary)}',
+      )
+      ..writeln('enhancementDetail: ${_redactEnhancementText(status.detail)}');
+    return buf.toString();
+  }
+
   String formatDiagnosticsReport(double uiFps) {
     final buf = StringBuffer()
       ..writeln('=== Vela Stage 1 M3 · Plan B Vulkan wid + Flutter ===')
@@ -1846,6 +2203,7 @@ class VelaPlayerController extends ChangeNotifier {
       ..writeln('uiTickerFps: ${uiFps.toStringAsFixed(1)}')
       ..writeln('activeSlot: $_activeSlot (${activeSlotSpec.name})')
       ..writeln('lastSwitchMs: ${_lastSwitchMs ?? 'n/a'}')
+      ..write(_enhancementDiagnosticsBlock())
       ..writeln('filterAttached: ${qualityEngine.isFilterAttached}')
       ..writeln('filterFailed: ${qualityEngine.isFilterFailed}')
       ..writeln('libmpv: ${runtimeConfig.resolveLibmpvPath() ?? 'NOT FOUND'}')
@@ -1858,7 +2216,7 @@ class VelaPlayerController extends ChangeNotifier {
       ..writeln('planBLog: ${p.join(Directory.systemTemp.path, 'vela_planb.log')}')
       ..writeln('mpvLogLevel: ${runtimeConfig.mpvLogLevel.name}')
       ..writeln(
-        'animejanai.conf: ${runtimeConfig.animejanaiConfPath} '
+        'animejanai.conf: ${_redactEnhancementText(runtimeConfig.animejanaiConfPath)} '
         '(exists=${runtimeConfig.confExists})',
       )
       ..writeln('--- telemetry ---')
@@ -1901,10 +2259,14 @@ class VelaPlayerController extends ChangeNotifier {
         'danmuSidecarLog = ${danmakuPipeline is VelaDanmakuPipeline ? (danmakuPipeline as VelaDanmakuPipeline).sidecarLogPath : "n/a"}',
       )
       ..writeln('danmuSidecarError = $danmakuSidecarError')
-      ..writeln('vf = ${_telemetry.vf}')
+      ..writeln('vf = ${_redactEnhancementText(_telemetry.vf)}')
       ..writeln('--- logs (${_logs.length}) ---');
     for (final entry in _logs) {
-      buf.writeln('[${entry.level.name}] ${entry.prefix}: ${entry.message}');
+      buf.writeln(
+        _redactEnhancementText(
+          '[${entry.level.name}] ${entry.prefix}: ${entry.message}',
+        ),
+      );
     }
     return buf.toString();
   }
@@ -1925,6 +2287,8 @@ class VelaPlayerController extends ChangeNotifier {
       searchClient.close();
     }
     _displayInfo.dispose();
+    _enhancementRangeRetry?.cancel();
+    _enhancementStatus.dispose();
     unawaited(qualityEngine.dispose());
     unawaited(danmakuPipeline.dispose());
     unawaited(playerBackend.dispose());
@@ -1943,6 +2307,7 @@ VelaPlayerController createDesktopVelaController(VelaRuntimeConfig config) {
     mpvLogFile: config.mpvLogFile,
   );
   final quality = AnimeJaNaiQualityEngine(backend: backend);
+  final enhancement = VelaEnhancementService(qualityEngine: quality);
   final history = LocalWatchHistoryStore();
   final media = LocalFileMediaSourceProvider(
     historyStore: history,
@@ -1967,6 +2332,7 @@ VelaPlayerController createDesktopVelaController(VelaRuntimeConfig config) {
     danmakuBindingCache: DiskDanmakuBindingStore(),
     droppedFilesStream: surfaceHost.droppedFilesStream,
     bangumiSearchClient: HttpBangumiSearchClient(),
+    enhancementService: enhancement,
   );
 }
 
