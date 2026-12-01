@@ -84,7 +84,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-# Release channel label used in artifact names (m4 / 0.7.0).
+# Release channel label used in artifact names (m4 / 0.7.1).
 $channel = 'm4'
 
 $repoRoot = (Resolve-Path -LiteralPath (Split-Path -Parent $PSScriptRoot)).Path

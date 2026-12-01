@@ -6,8 +6,8 @@
 ;     /DPAYLOAD_DIR="<staging/Vela>" \
 ;     /DOUTPUT_FILE="<output-dir>/Vela-Setup-m4.exe" \
 ;     /DPAYLOAD_SIZE_KB=<kb> \
-;     /DAPP_VERSION=0.7.0 \
-;     /DAPP_VERSION_QUAD=0.7.0.0 \
+;     /DAPP_VERSION=0.7.1 \
+;     /DAPP_VERSION_QUAD=0.7.1.0 \
 ;     packaging/vela_installer.nsi
 ;
 ; 约束：
@@ -37,10 +37,10 @@ SetCompressor /SOLID lzma
   !define PAYLOAD_SIZE_KB 0
 !endif
 !ifndef APP_VERSION
-  !define APP_VERSION "0.7.0"
+  !define APP_VERSION "0.7.1"
 !endif
 !ifndef APP_VERSION_QUAD
-  !define APP_VERSION_QUAD "0.7.0.0"
+  !define APP_VERSION_QUAD "0.7.1.0"
 !endif
 
 !define APP_NAME "Vela"

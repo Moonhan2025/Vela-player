@@ -7,6 +7,24 @@
 
 （暂无）
 
+## [0.7.1] - 2026-12-01
+
+> **M4 补丁版**：只修 v0.7.0 校园验收暴露的两项问题与验收文档，不含新功能。
+> 渠道保持 `m4`（产物名 `Vela-Setup-m4.exe`、`Vela-m4-portable.zip`）。
+
+### 修复
+
+- **S-01 OSD 弹层关闭**：画质/倍速/弹幕样式等弹层支持 `Esc` 与点击外部关闭；关闭动作不再误触播放/暂停；`Esc` 顺序为「弹层 → 选集抽屉 → i/T 面板 → 退全屏」。
+- **S-06 数据目录统一**：`vela_state.json`、`vela_danmaku_bindings.json`、`user-danmaku/`、`vela_settings.json` 共用 `LOCALAPPDATA → USERPROFILE\AppData\Local → TEMP` 解析；常规启动路径不变；诊断摘要/抽屉显示脱敏「数据目录」；启动时清扫孤立 `.tmp`。
+
+### 文档
+
+- 修正 v0.7.0 校园验收 B2（PiP 在标题栏、双击画面切全屏）、弹幕源配置路径与真键盘前置；新增 `docs/testing/v0.7.1-retest.md` 定向复测清单。
+
+### 工程
+
+- 版本线 `0.7.0+6` → `0.7.1+7`；双包 analyze 零告警，desktop 242 测试 / vela_core 50 测试，0 skip；`vela_core` 保持纯 Dart 零 Flutter/FFI。
+
 ## [0.7.0] - 2026-12-01
 
 > **M4 正式版**：弹幕 C2 渐进加载、三层去重与绑定缓存落地；Bangumi 中文名回填；
