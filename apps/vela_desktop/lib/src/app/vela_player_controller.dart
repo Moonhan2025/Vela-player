@@ -2176,6 +2176,11 @@ class VelaPlayerController extends ChangeNotifier {
       playerBackend.surfaceHost.toggleMaximizeWindow();
 
   Future<void> closeWindow() async {
+    try {
+      await _enhancementInstaller?.cancel();
+    } catch (_) {
+      // Never block window close if installer cancellation throws.
+    }
     await _persistCurrentWatchProgress(force: true);
     await playerBackend.surfaceHost.closeWindow();
   }
@@ -2479,6 +2484,7 @@ class VelaPlayerController extends ChangeNotifier {
     _enhancementInstaller?.runtimeState.removeListener(
       _syncManagedRuntimeState,
     );
+    _enhancementInstaller?.dispose();
     _enhancementDownloadState.dispose();
     _managedRuntimeState.dispose();
     unawaited(qualityEngine.dispose());

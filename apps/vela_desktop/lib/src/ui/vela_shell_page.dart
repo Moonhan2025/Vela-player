@@ -394,10 +394,17 @@ class _VelaShellPageState extends State<VelaShellPage>
     // bubbled key events.
     if (_controlCenterOpen) {
       final keys = HardwareKeyboard.instance;
-      if (key == LogicalKeyboardKey.escape ||
-          (key == LogicalKeyboardKey.keyD &&
-              keys.isControlPressed &&
-              keys.isShiftPressed)) {
+      if (key == LogicalKeyboardKey.escape) {
+        if (_isTextInputFocused()) {
+          FocusManager.instance.primaryFocus?.unfocus();
+          return KeyEventResult.handled;
+        }
+        _closeControlCenter();
+        return KeyEventResult.handled;
+      }
+      if (key == LogicalKeyboardKey.keyD &&
+          keys.isControlPressed &&
+          keys.isShiftPressed) {
         _closeControlCenter();
         return KeyEventResult.handled;
       }
@@ -615,6 +622,17 @@ class _VelaShellPageState extends State<VelaShellPage>
                       onSelectEnhancementPreset: ctrl.setEnhancementPreset,
                       onRefreshPreflight: ctrl.refreshEnhancementPreflight,
                       uiFps: _uiFps,
+                      managedRuntimeState: ctrl.managedRuntimeState,
+                      enhancementDownloadState: ctrl.enhancementDownloadState,
+                      onStartManagedInstall: ctrl.startManagedRuntimeInstall,
+                      onInstallRifeAddon: ctrl.installManagedRifeAddon,
+                      onPauseManagedDownload: ctrl.pauseManagedRuntimeDownload,
+                      onResumeManagedDownload: ctrl.resumeManagedRuntimeDownload,
+                      onCancelManagedDownload: ctrl.cancelManagedRuntimeDownload,
+                      onSwitchRuntimeSource: ctrl.switchEnhancementRuntimeSource,
+                      onUninstallManagedRuntime: ctrl.uninstallManagedRuntime,
+                      onClearDownloadCache: ctrl.clearEnhancementDownloadCache,
+                      onSetProxyOverride: ctrl.setEnhancementProxyOverride,
                     ),
                   ),
               ],

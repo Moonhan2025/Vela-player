@@ -7,7 +7,10 @@ import 'package:vela_core/vela_core.dart';
 import 'package:vela_desktop/main.dart';
 import 'package:vela_desktop/src/app/vela_player_controller.dart';
 import 'package:vela_desktop/src/media/local_file_media_source_provider.dart';
+import 'package:vela_desktop/src/quality/enhancement_installer_service.dart';
+import 'package:vela_desktop/src/quality/managed_runtime_store.dart';
 import 'package:vela_desktop/src/ui/control_center/control_center.dart';
+import 'package:vela_desktop/src/ui/custom_title_bar.dart';
 import 'package:vela_desktop/src/ui/danmaku_search_dialog.dart';
 import 'package:vela_desktop/src/ui/empty_stage_home.dart';
 import 'package:vela_desktop/src/ui/media_stats_overlay.dart';
@@ -372,6 +375,250 @@ testWidgets(
       await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
     },
   );
+
+  testWidgets(
+    'M5b wiring surfaces managed states, invokes callbacks, and keeps live progress across close/reopen',
+    (WidgetTester tester) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 720));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final installer = _FakeEnhancementInstallerService();
+      final controller = VelaPlayerController(
+        runtimeConfig: kTestRuntimeConfig,
+        playerBackend: ControlCenterFakePlayerBackend(),
+        qualityEngine: ControlCenterFakeQualityEngine(),
+        danmakuPipeline: ControlCenterFakeDanmakuPipeline(),
+        mediaProvider: ControlCenterFakeMediaProvider(),
+        identityResolver: ControlCenterFakeMediaProvider(),
+        historyStore: LocalWatchHistoryStore(persistToDisk: false),
+        enhancementInstaller: installer,
+      );
+      addTearDown(controller.dispose);
+
+      await tester.pumpWidget(_app(controller));
+      await tester.pump(const Duration(milliseconds: 100));
+
+      await tester.tap(
+        find.byKey(const ValueKey<String>('empty-open-control-center')),
+      );
+      await tester.pump(const Duration(milliseconds: 160));
+
+      expect(find.byType(ControlCenterOverlay), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey<String>('managed-runtime-card')),
+        findsOneWidget,
+      );
+      await tester.ensureVisible(
+        find.byKey(const ValueKey<String>('managed-install-button')),
+      );
+      await tester.tap(
+        find.byKey(const ValueKey<String>('managed-install-button')),
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(installer.startInstallCalls, 1);
+
+      installer.emitDownloading(receivedBytes: 500, totalBytes: 1000);
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(
+        find.byKey(const ValueKey<String>('managed-download-progress-card')),
+        findsOneWidget,
+      );
+      expect(find.textContaining('500 B / 1000 B'), findsOneWidget);
+      expect(
+        tester
+            .widget<LinearProgressIndicator>(
+              find.byType(LinearProgressIndicator),
+            )
+            .value,
+        closeTo(0.5, 0.001),
+      );
+
+      await tester.ensureVisible(
+        find.byKey(const ValueKey<String>('managed-download-pause')),
+      );
+      await tester.tap(
+        find.byKey(const ValueKey<String>('managed-download-pause')),
+      );
+      await tester.pump();
+      expect(installer.pauseCalls, 1);
+
+      // Close control center while download continues in background.
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pump(const Duration(milliseconds: 160));
+      expect(find.byType(ControlCenterOverlay), findsNothing);
+
+      installer.emitDownloading(receivedBytes: 750, totalBytes: 1000);
+      await tester.pump();
+      expect(controller.enhancementDownloadState.value.receivedBytes, 750);
+
+      // Re-open control center and verify live progress is immediately shown.
+      await tester.tap(
+        find.byKey(const ValueKey<String>('empty-open-control-center')),
+      );
+      await tester.pump(const Duration(milliseconds: 160));
+      expect(find.textContaining('750 B / 1000 B'), findsOneWidget);
+      expect(
+        tester
+            .widget<LinearProgressIndicator>(
+              find.byType(LinearProgressIndicator),
+            )
+            .value,
+        closeTo(0.75, 0.001),
+      );
+
+      await tester.ensureVisible(
+        find.byKey(const ValueKey<String>('managed-download-cancel')),
+      );
+      await tester.tap(
+        find.byKey(const ValueKey<String>('managed-download-cancel')),
+      );
+      await tester.pump();
+      expect(installer.cancelCalls, 1);
+    },
+  );
+
+  testWidgets(
+    'mutating enhancementDownloadState 20 times causes zero stage/video host rebuilds',
+    (WidgetTester tester) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 720));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final installer = _FakeEnhancementInstallerService();
+      final controller = VelaPlayerController(
+        runtimeConfig: kTestRuntimeConfig,
+        playerBackend: ControlCenterFakePlayerBackend(),
+        qualityEngine: ControlCenterFakeQualityEngine(),
+        danmakuPipeline: ControlCenterFakeDanmakuPipeline(),
+        mediaProvider: ControlCenterFakeMediaProvider(),
+        identityResolver: ControlCenterFakeMediaProvider(),
+        historyStore: LocalWatchHistoryStore(persistToDisk: false),
+        enhancementInstaller: installer,
+      );
+      addTearDown(controller.dispose);
+
+      await tester.pumpWidget(_app(controller));
+      await tester.pump(const Duration(milliseconds: 100));
+      await _openMedia(tester, controller);
+      await tester.pump(const Duration(milliseconds: 200));
+
+      var stageRebuilds = 0;
+      final prevCallback = debugOnRebuildDirtyWidget;
+      addTearDown(() => debugOnRebuildDirtyWidget = prevCallback);
+      debugOnRebuildDirtyWidget = (Element e, bool builtOnce) {
+        if (e.widget is CustomTitleBar ||
+            e.widget is EmptyStageHome ||
+            e.widget.runtimeType.toString() == 'VelaShellPage') {
+          stageRebuilds++;
+        }
+      };
+
+      for (var i = 1; i <= 20; i++) {
+        installer.emitDownloading(receivedBytes: i * 50, totalBytes: 1000);
+        await tester.pump();
+      }
+      expect(stageRebuilds, 0);
+    },
+  );
+
+  testWidgets(
+    'two-layer Esc guard: 1st Esc unfocuses proxy input, 2nd Esc closes center without penetrating i/T, 3rd Esc closes i/T',
+    (WidgetTester tester) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 720));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final installer = _FakeEnhancementInstallerService();
+      final controller = VelaPlayerController(
+        runtimeConfig: kTestRuntimeConfig,
+        playerBackend: ControlCenterFakePlayerBackend(),
+        qualityEngine: ControlCenterFakeQualityEngine(),
+        danmakuPipeline: ControlCenterFakeDanmakuPipeline(),
+        mediaProvider: ControlCenterFakeMediaProvider(),
+        identityResolver: ControlCenterFakeMediaProvider(),
+        historyStore: LocalWatchHistoryStore(persistToDisk: false),
+        enhancementInstaller: installer,
+      );
+      addTearDown(controller.dispose);
+
+      await tester.pumpWidget(_app(controller));
+      await tester.pump(const Duration(milliseconds: 100));
+      await _openMedia(tester, controller);
+
+      MediaStatsOverlayMode statsMode() => tester
+          .widget<MediaStatsOverlay>(find.byType(MediaStatsOverlay))
+          .mode;
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyI);
+      await tester.pump();
+      expect(statsMode(), MediaStatsOverlayMode.temporary);
+
+      await tester.tap(
+        find.byKey(const ValueKey<String>('enhancement-status-capsule-disabled')),
+      );
+      await tester.pump(const Duration(milliseconds: 160));
+      expect(find.byType(ControlCenterOverlay), findsOneWidget);
+
+      final proxyInput = find.byKey(const ValueKey<String>('managed-proxy-input'));
+      await tester.ensureVisible(proxyInput);
+      await tester.tap(proxyInput);
+      await tester.pump();
+      expect(
+        FocusManager.instance.primaryFocus?.context
+            ?.findAncestorStateOfType<EditableTextState>(),
+        isNotNull,
+      );
+
+      // 1st Escape: unfocuses proxy input only; control center & i/T stay open.
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pump(const Duration(milliseconds: 160));
+      expect(find.byType(ControlCenterOverlay), findsOneWidget);
+      expect(
+        FocusManager.instance.primaryFocus?.context
+            ?.findAncestorStateOfType<EditableTextState>(),
+        isNull,
+      );
+      expect(statsMode(), MediaStatsOverlayMode.temporary);
+
+      // 2nd Escape: closes control center; i/T survives without penetration.
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pump(const Duration(milliseconds: 160));
+      expect(find.byType(ControlCenterOverlay), findsNothing);
+      expect(statsMode(), MediaStatsOverlayMode.temporary);
+
+      // 3rd Escape: closes i/T stats panel.
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pump(const Duration(milliseconds: 160));
+      expect(statsMode(), MediaStatsOverlayMode.hidden);
+    },
+  );
+
+  testWidgets(
+    'closeWindow cancels active installer download and dispose disposes installer cleanly',
+    (WidgetTester tester) async {
+      final installer = _FakeEnhancementInstallerService();
+      final backend = _CountingCloseBackend();
+      final controller = VelaPlayerController(
+        runtimeConfig: kTestRuntimeConfig,
+        playerBackend: backend,
+        qualityEngine: ControlCenterFakeQualityEngine(),
+        danmakuPipeline: ControlCenterFakeDanmakuPipeline(),
+        mediaProvider: ControlCenterFakeMediaProvider(),
+        identityResolver: ControlCenterFakeMediaProvider(),
+        historyStore: LocalWatchHistoryStore(persistToDisk: false),
+        enhancementInstaller: installer,
+      );
+
+      installer.emitDownloading(receivedBytes: 250, totalBytes: 1000);
+      await controller.closeWindow();
+
+      expect(installer.cancelCalls, 1);
+      expect(backend.countingHost.closeWindowCalls, 1);
+
+      controller.dispose();
+      expect(installer.disposeCalls, 1);
+      // Idempotent second dispose does not throw.
+      installer.dispose();
+    },
+  );
 }
 
 class _CountingPlaybackBackend extends ControlCenterFakePlayerBackend {
@@ -380,5 +627,109 @@ class _CountingPlaybackBackend extends ControlCenterFakePlayerBackend {
   @override
   Future<void> togglePlayPause() async {
     togglePlayPauseCalls++;
+  }
+}
+
+class _CountingCloseSurfaceHost extends ControlCenterFakeSurfaceHost {
+  int closeWindowCalls = 0;
+
+  @override
+  Future<void> closeWindow() async {
+    closeWindowCalls++;
+  }
+}
+
+class _CountingCloseBackend extends ControlCenterFakePlayerBackend {
+  final _CountingCloseSurfaceHost countingHost = _CountingCloseSurfaceHost();
+
+  @override
+  NativeVideoSurfaceHost get surfaceHost => countingHost;
+}
+
+class _FakeEnhancementInstallerService extends EnhancementInstallerService {
+  _FakeEnhancementInstallerService()
+      : super(
+          store: ManagedRuntimeStore(
+            persistToDisk: false,
+            rootDir: 'test_managed_runtime',
+          ),
+        ) {
+    runtimeState.value = const ManagedRuntimeSnapshot(
+      kind: ManagedRuntimeStateKind.notInstalled,
+      activeSource: EnhancementRuntimeSource.none,
+      installedBundleVersion: '',
+      targetBundleVersion: '2026.02',
+      installedComponentIds: <String>[],
+      hasBase: false,
+      hasRife: false,
+      hasPendingCleanup: false,
+      managedRootDisplay: '<managed>',
+      byorBound: false,
+      proxyOverride: '',
+      extractorAvailable: true,
+      extractorLabel: 'bundled 7zr.exe',
+    );
+  }
+
+  int startInstallCalls = 0;
+  int pauseCalls = 0;
+  int cancelCalls = 0;
+  int disposeCalls = 0;
+
+  @override
+  Future<void> initialize() async {}
+
+  @override
+  Future<ManagedRuntimeSnapshot> refreshState({String? lastMessage}) async =>
+      runtimeState.value;
+
+  @override
+  Future<void> startInstall({required bool includeRife}) async {
+    startInstallCalls++;
+  }
+
+  @override
+  Future<void> pause() async {
+    pauseCalls++;
+  }
+
+  @override
+  Future<void> cancel() async {
+    cancelCalls++;
+  }
+
+  @override
+  void dispose() {
+    disposeCalls++;
+    super.dispose();
+  }
+
+  void emitDownloading({
+    required int receivedBytes,
+    required int totalBytes,
+  }) {
+    downloadState.value = EnhancementDownloadTaskState(
+      phase: EnhancementDownloadPhase.downloading,
+      profile: EnhancementInstallProfile.fullWithRife,
+      components: <EnhancementComponentProgress>[
+        EnhancementComponentProgress(
+          componentId: 'base',
+          fileName: 'base.7z',
+          phase: EnhancementDownloadPhase.downloading,
+          receivedBytes: receivedBytes,
+          totalBytes: totalBytes,
+        ),
+      ],
+      activeComponentId: 'base',
+      receivedBytes: receivedBytes,
+      totalBytes: totalBytes,
+      speedBytesPerSec: 1024 * 1024,
+      extractFraction: 0.0,
+      requiredDiskBytes: 2048,
+      availableDiskBytes: 10240,
+      errorCode: EnhancementDownloadErrorCode.none,
+      errorMessage: null,
+      proxyDisplay: '直连',
+    );
   }
 }
