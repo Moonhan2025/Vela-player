@@ -185,9 +185,13 @@ Future<EnhancementRuntimeInspection> inspectEnhancementRuntime(
   final nvinfer = await _findFirstFile(
     Directory(p.join(animejanaiDir.path, 'runtime')),
     'nvinfer_11.dll',
+    // Official runtime packs nest as
+    // runtime/packs/trt-runtime/<version>/nvinfer_11.dll (three hops below
+    // `runtime`), so the default depth must be widened here only.
+    maxDepth: 4,
   );
-  final nvinferFallback =
-      nvinfer ?? await _findFirstFile(inferenceDir, 'nvinfer_11.dll');
+  final nvinferFallback = nvinfer ??
+      await _findFirstFile(inferenceDir, 'nvinfer_11.dll', maxDepth: 4);
 
   final modelDir = Directory(p.join(animejanaiDir.path, 'onnx'));
   final onnxFiles = await _listFilesBounded(modelDir, maxDepth: 2);

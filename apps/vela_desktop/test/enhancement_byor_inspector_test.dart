@@ -58,6 +58,7 @@ void main() {
     bool ajiTrt = false,
     bool nvinfer = true,
     bool nvinferUnderInference = false,
+    bool nvinferInOfficialPack = false,
     bool conf = true,
     bool onnx = true,
     bool rife426 = true,
@@ -83,7 +84,17 @@ void main() {
     }
     if (nvinfer) {
       final Directory location;
-      if (nvinferUnderInference) {
+      if (nvinferInOfficialPack) {
+        location = Directory(
+          p.join(
+            animejanai.path,
+            'runtime',
+            'packs',
+            'trt-runtime',
+            '11.4.0.106-cuda13.4',
+          ),
+        );
+      } else if (nvinferUnderInference) {
         location = Directory(p.join(inference.path, 'cuda'));
       } else {
         location = Directory(p.join(animejanai.path, 'runtime', 'trt'));
@@ -138,6 +149,24 @@ void main() {
       expect(inspection.nvinferPresent, isTrue);
       expect(inspection.nvinferPath, isNotNull);
       expect(inspection.nvinferPath, contains('inference'));
+    });
+
+    test('finds nvinfer_11.dll in the official runtime pack layout', () async {
+      final dir = await createRuntime(nvinferInOfficialPack: true);
+      final inspection = await inspectEnhancementRuntime(dir.path);
+
+      expect(inspection.nvinferPresent, isTrue);
+      expect(inspection.files.nvinferPresent, isTrue);
+      final path = inspection.nvinferPath;
+      expect(path, isNotNull);
+      expect(path, isNot(contains('\\')));
+      expect(
+        path,
+        endsWith(
+          '/animejanai/runtime/packs/trt-runtime/'
+          '11.4.0.106-cuda13.4/nvinfer_11.dll',
+        ),
+      );
     });
 
     test('missing aji.dll yields ajiDllMissing and lowers verified', () async {
