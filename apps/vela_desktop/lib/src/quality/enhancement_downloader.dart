@@ -1,0 +1,760 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:crypto/crypto.dart';
+import 'package:path/path.dart' as p;
+import 'package:vela_core/vela_core.dart';
+
+import 'download_cancel_token.dart';
+import 'windows_proxy_resolver.dart';
+
+export 'download_cancel_token.dart';
+
+/// Progress callback emitted by [EnhancementDownloader].
+typedef ComponentDownloadProgressCallback =
+    void Function({
+      required int receivedBytes,
+      required int totalBytes,
+      required int speedBytesPerSec,
+      required bool resumed,
+    });
+
+/// Resumable HTTP downloader for official AnimeJaNai components.
+///
+/// Features:
+/// - Cache files `<componentId>-<sha8>.7z.part` / `.7z` + `.meta.json`
+/// - Manual redirect following (`followRedirects = false`, up to 8 hops) that
+///   re-attaches `Range: bytes=<offset>-` and strips cross-host auth headers
+/// - `Range` resume with `ETag` / `Content-Range` consistency checks and clean
+///   fallback to offset 0 on `200`, `416`, or `ETag` mismatch
+/// - 15s connect timeout, 30s read-idle timeout, up to 3 exponential-backoff
+///   retries on transient network/5xx errors
+/// - Streaming SHA-256 verification via `package:crypto`
+class EnhancementDownloader {
+  EnhancementDownloader({
+    required this.cacheDir,
+    HttpClient Function()? httpClientFactory,
+    this.connectTimeout = const Duration(seconds: 15),
+    this.readIdleTimeout = const Duration(seconds: 30),
+    this.maxRedirects = 8,
+    this.maxRetries = 3,
+    this.retryBaseDelay = const Duration(milliseconds: 500),
+    this.progressInterval = const Duration(milliseconds: 100),
+    this.progressMinBytes = 256 * 1024,
+  }) : _httpClientFactory = httpClientFactory ?? HttpClient.new;
+
+  final String cacheDir;
+  final HttpClient Function() _httpClientFactory;
+  final Duration connectTimeout;
+  final Duration readIdleTimeout;
+  final int maxRedirects;
+  final int maxRetries;
+  final Duration retryBaseDelay;
+  final Duration progressInterval;
+  final int progressMinBytes;
+
+  static const Set<int> _redirectCodes = <int>{301, 302, 303, 307, 308};
+
+  String archiveFileName(EnhancementComponent component) {
+    final sha = (component.sha256 ?? '').trim().toLowerCase();
+    final sha8 = sha.length >= 8 ? sha.substring(0, 8) : 'nosha256';
+    return '${component.id}-$sha8.7z';
+  }
+
+  String finalArchivePath(EnhancementComponent component) =>
+      p.join(cacheDir, archiveFileName(component));
+
+  String partArchivePath(EnhancementComponent component) =>
+      p.join(cacheDir, '${archiveFileName(component)}.part');
+
+  String metaPath(EnhancementComponent component) =>
+      p.join(cacheDir, '${archiveFileName(component)}.meta.json');
+
+  /// Returns the cached intact `.part` byte length (for disk space pre-flight).
+  Future<int> existingCachedBytes(EnhancementComponent component) async {
+    final expectedSize = component.sizeBytes;
+    if (expectedSize == null || expectedSize <= 0) {
+      return 0;
+    }
+    final finalFile = File(finalArchivePath(component));
+    try {
+      if (await finalFile.exists()) {
+        final len = await finalFile.length();
+        if (len == expectedSize) {
+          return len;
+        }
+      }
+    } catch (_) {}
+
+    final partFile = File(partArchivePath(component));
+    try {
+      if (await partFile.exists()) {
+        final len = await partFile.length();
+        if (len > 0 && len <= expectedSize) {
+          return len;
+        }
+      }
+    } catch (_) {}
+    return 0;
+  }
+
+  /// Downloads and verifies [component], returning the verified `.7z` path.
+  Future<String> downloadComponent(
+    EnhancementComponent component, {
+    required ResolvedProxy proxy,
+    required DownloadCancelToken cancelToken,
+    required ComponentDownloadProgressCallback onProgress,
+    void Function()? onVerifying,
+  }) async {
+    if (proxy.hasError) {
+      throw EnhancementInstallerException(
+        EnhancementDownloadErrorCode.proxyError,
+        proxy.validationError ?? '代理配置无效',
+      );
+    }
+
+    final urlText = component.downloadUrl.trim();
+    final expectedSize = component.sizeBytes;
+    final expectedSha = component.sha256?.trim().toLowerCase();
+    final initialUri = Uri.tryParse(urlText);
+    if (!component.isVerified ||
+        !component.hasDownloadUrl ||
+        initialUri == null ||
+        (initialUri.scheme != 'http' && initialUri.scheme != 'https') ||
+        expectedSize == null ||
+        expectedSize <= 0 ||
+        expectedSha == null ||
+        expectedSha.length != 64) {
+      throw EnhancementInstallerException(
+        EnhancementDownloadErrorCode.manifestIncomplete,
+        '组件 ${component.id} 清单信息不完整，无法下载或校验',
+      );
+    }
+
+    await Directory(cacheDir).create(recursive: true);
+
+    final finalFile = File(finalArchivePath(component));
+    final partFile = File(partArchivePath(component));
+    final metadataFile = File(metaPath(component));
+
+    // Fast path: already downloaded and verified in cache.
+    if (await finalFile.exists()) {
+      final existingLen = await finalFile.length();
+      if (existingLen == expectedSize) {
+        onVerifying?.call();
+        if (await _verifySha256(finalFile, expectedSha)) {
+          onProgress(
+            receivedBytes: expectedSize,
+            totalBytes: expectedSize,
+            speedBytesPerSec: 0,
+            resumed: true,
+          );
+          return finalFile.path;
+        }
+      }
+      await _deleteIfExists(finalFile);
+    }
+
+    // Fast path: a complete `.part` already exists on disk.
+    if (await partFile.exists()) {
+      final partLen = await partFile.length();
+      if (partLen > expectedSize) {
+        await _deletePartAndMeta(partFile, metadataFile);
+      } else if (partLen == expectedSize) {
+        onVerifying?.call();
+        if (await _verifySha256(partFile, expectedSha)) {
+          await _deleteIfExists(metadataFile);
+          await partFile.rename(finalFile.path);
+          onProgress(
+            receivedBytes: expectedSize,
+            totalBytes: expectedSize,
+            speedBytesPerSec: 0,
+            resumed: true,
+          );
+          return finalFile.path;
+        }
+        await _deletePartAndMeta(partFile, metadataFile);
+      }
+    }
+
+    var attempt = 0;
+    while (true) {
+      if (cancelToken.isInterrupted) {
+        throw EnhancementInstallerException(
+          EnhancementDownloadErrorCode.cancelled,
+          cancelToken.isPaused ? '下载已暂停' : '下载已取消',
+          isPause: cancelToken.isPaused,
+        );
+      }
+
+      try {
+        await _transferWithRangeResets(
+          initialUri: initialUri,
+          partFile: partFile,
+          metadataFile: metadataFile,
+          expectedSize: expectedSize,
+          proxy: proxy,
+          cancelToken: cancelToken,
+          onProgress: onProgress,
+        );
+        break;
+      } on EnhancementInstallerException catch (error) {
+        if (error.isPause ||
+            error.errorCode == EnhancementDownloadErrorCode.cancelled ||
+            error.errorCode == EnhancementDownloadErrorCode.proxyError ||
+            error.errorCode == EnhancementDownloadErrorCode.rangeMismatch ||
+            error.errorCode == EnhancementDownloadErrorCode.sizeMismatch ||
+            error.errorCode == EnhancementDownloadErrorCode.digestMismatch ||
+            error.errorCode == EnhancementDownloadErrorCode.manifestIncomplete) {
+          rethrow;
+        }
+        // Only transient network/timeout/5xx errors reach here when marked
+        // retryable via `_RetryableTransferException`; non-retryable 4xx also
+        // throw `EnhancementInstallerException`.
+        rethrow;
+      } on _RetryableTransferException catch (transient) {
+        if (cancelToken.isInterrupted) {
+          throw EnhancementInstallerException(
+            EnhancementDownloadErrorCode.cancelled,
+            cancelToken.isPaused ? '下载已暂停' : '下载已取消',
+            isPause: cancelToken.isPaused,
+          );
+        }
+        if (attempt >= maxRetries) {
+          throw EnhancementInstallerException(
+            transient.errorCode,
+            transient.message,
+          );
+        }
+        final delay = retryBaseDelay * (1 << attempt);
+        attempt++;
+        await _cancellableDelay(delay, cancelToken);
+      }
+    }
+
+    if (cancelToken.isInterrupted) {
+      throw EnhancementInstallerException(
+        EnhancementDownloadErrorCode.cancelled,
+        cancelToken.isPaused ? '下载已暂停' : '下载已取消',
+        isPause: cancelToken.isPaused,
+      );
+    }
+
+    onVerifying?.call();
+
+    final actualSize = await partFile.length();
+    if (actualSize != expectedSize) {
+      await _deletePartAndMeta(partFile, metadataFile);
+      throw EnhancementInstallerException(
+        EnhancementDownloadErrorCode.sizeMismatch,
+        '文件大小不匹配：期望 $expectedSize 字节，实际 $actualSize 字节',
+      );
+    }
+
+    final digestOk = await _verifySha256(partFile, expectedSha);
+    if (!digestOk) {
+      await _deletePartAndMeta(partFile, metadataFile);
+      throw EnhancementInstallerException(
+        EnhancementDownloadErrorCode.digestMismatch,
+        'SHA-256 校验失败，已清理损坏的缓存文件',
+      );
+    }
+
+    await _deleteIfExists(metadataFile);
+    await partFile.rename(finalFile.path);
+    return finalFile.path;
+  }
+
+  Future<void> _transferWithRangeResets({
+    required Uri initialUri,
+    required File partFile,
+    required File metadataFile,
+    required int expectedSize,
+    required ResolvedProxy proxy,
+    required DownloadCancelToken cancelToken,
+    required ComponentDownloadProgressCallback onProgress,
+  }) async {
+    var rangeResetCount = 0;
+    while (true) {
+      final offset = await partFile.exists() ? await partFile.length() : 0;
+      final meta = offset > 0 ? await _readMeta(metadataFile) : null;
+      final outcome = await _executeSingleTransfer(
+        initialUri: initialUri,
+        offset: offset,
+        recordedEtag: meta?.etag,
+        partFile: partFile,
+        metadataFile: metadataFile,
+        expectedSize: expectedSize,
+        proxy: proxy,
+        cancelToken: cancelToken,
+        onProgress: onProgress,
+      );
+      if (outcome == _TransferOutcome.completed) {
+        return;
+      }
+      // Restart from 0 cleanly (416 / ETag mismatch / bad Content-Range).
+      rangeResetCount++;
+      if (rangeResetCount > 2) {
+        throw const EnhancementInstallerException(
+          EnhancementDownloadErrorCode.rangeMismatch,
+          '服务器断点续传响应异常，已停止重试',
+        );
+      }
+      await _deletePartAndMeta(partFile, metadataFile);
+    }
+  }
+
+  Future<_TransferOutcome> _executeSingleTransfer({
+    required Uri initialUri,
+    required int offset,
+    required String? recordedEtag,
+    required File partFile,
+    required File metadataFile,
+    required int expectedSize,
+    required ResolvedProxy proxy,
+    required DownloadCancelToken cancelToken,
+    required ComponentDownloadProgressCallback onProgress,
+  }) async {
+    final client = _httpClientFactory();
+    client.connectionTimeout = connectTimeout;
+    client.findProxy = proxy.findProxyString;
+    final proxyUri = proxy.proxyUri;
+    if (proxyUri != null && proxyUri.userInfo.isNotEmpty) {
+      final colon = proxyUri.userInfo.indexOf(':');
+      final user = colon >= 0
+          ? Uri.decodeComponent(proxyUri.userInfo.substring(0, colon))
+          : Uri.decodeComponent(proxyUri.userInfo);
+      final pass = colon >= 0
+          ? Uri.decodeComponent(proxyUri.userInfo.substring(colon + 1))
+          : '';
+      final port = proxyUri.hasPort
+          ? proxyUri.port
+          : (proxyUri.scheme == 'https' ? 443 : 80);
+      client.addProxyCredentials(
+        proxyUri.host,
+        port,
+        '',
+        HttpClientBasicCredentials(user, pass),
+      );
+    }
+
+    void abortClient() {
+      try {
+        client.close(force: true);
+      } catch (_) {}
+    }
+
+    cancelToken.addListener(abortClient);
+
+    try {
+      final response = await _sendWithManualRedirects(
+        client: client,
+        initialUri: initialUri,
+        offset: offset,
+        cancelToken: cancelToken,
+      );
+
+      final status = response.statusCode;
+      if (status == HttpStatus.requestedRangeNotSatisfiable) {
+        await response.drain<void>();
+        if (offset == 0) {
+          throw const EnhancementInstallerException(
+            EnhancementDownloadErrorCode.rangeMismatch,
+            '服务器返回 416 Range Not Satisfiable',
+          );
+        }
+        return _TransferOutcome.restartFromZero;
+      }
+
+      if (status >= 500) {
+        await response.drain<void>();
+        throw _RetryableTransferException(
+          EnhancementDownloadErrorCode.networkError,
+          '服务器错误 (HTTP $status)',
+        );
+      }
+
+      if (status >= 400) {
+        await response.drain<void>();
+        throw EnhancementInstallerException(
+          EnhancementDownloadErrorCode.networkError,
+          '下载失败 (HTTP $status)',
+        );
+      }
+
+      final responseEtag = response.headers.value(HttpHeaders.etagHeader)?.trim();
+      final responseLastModified =
+          response.headers.value(HttpHeaders.lastModifiedHeader)?.trim();
+
+      var writeOffset = 0;
+      var appendMode = false;
+      var resumed = false;
+
+      if (offset > 0 && status == HttpStatus.partialContent) {
+        if (recordedEtag != null &&
+            recordedEtag.isNotEmpty &&
+            responseEtag != null &&
+            responseEtag.isNotEmpty &&
+            recordedEtag != responseEtag) {
+          await response.drain<void>();
+          return _TransferOutcome.restartFromZero;
+        }
+        final contentRange = response.headers.value(HttpHeaders.contentRangeHeader);
+        if (!_isValidContentRange(
+          contentRange,
+          expectedStart: offset,
+          expectedTotal: expectedSize,
+        )) {
+          await response.drain<void>();
+          return _TransferOutcome.restartFromZero;
+        }
+        writeOffset = offset;
+        appendMode = true;
+        resumed = true;
+      } else if (status == HttpStatus.ok) {
+        // Server does not support Range (or offset was 0): start fresh from 0.
+        writeOffset = 0;
+        appendMode = false;
+        resumed = false;
+      } else if (status == HttpStatus.partialContent && offset == 0) {
+        writeOffset = 0;
+        appendMode = false;
+        resumed = false;
+      } else {
+        await response.drain<void>();
+        throw _RetryableTransferException(
+          EnhancementDownloadErrorCode.networkError,
+          '意外的 HTTP 状态码: $status',
+        );
+      }
+
+      await _writeMeta(
+        metadataFile,
+        _DownloadMeta(
+          etag: responseEtag ?? '',
+          lastModified: responseLastModified ?? '',
+        ),
+      );
+
+      await _streamResponseToPart(
+        response: response,
+        partFile: partFile,
+        writeOffset: writeOffset,
+        expectedSize: expectedSize,
+        appendMode: appendMode,
+        resumed: resumed,
+        cancelToken: cancelToken,
+        onProgress: onProgress,
+      );
+      return _TransferOutcome.completed;
+    } on TimeoutException catch (e) {
+      throw _RetryableTransferException(
+        EnhancementDownloadErrorCode.timeout,
+        '网络读取超时: ${e.message ?? ''}'.trim(),
+      );
+    } on SocketException catch (e) {
+      if (cancelToken.isInterrupted) {
+        throw EnhancementInstallerException(
+          EnhancementDownloadErrorCode.cancelled,
+          cancelToken.isPaused ? '下载已暂停' : '下载已取消',
+          isPause: cancelToken.isPaused,
+        );
+      }
+      throw _RetryableTransferException(
+        EnhancementDownloadErrorCode.networkError,
+        '网络连接异常: ${e.message}',
+      );
+    } on HttpException catch (e) {
+      if (cancelToken.isInterrupted) {
+        throw EnhancementInstallerException(
+          EnhancementDownloadErrorCode.cancelled,
+          cancelToken.isPaused ? '下载已暂停' : '下载已取消',
+          isPause: cancelToken.isPaused,
+        );
+      }
+      throw _RetryableTransferException(
+        EnhancementDownloadErrorCode.networkError,
+        'HTTP 传输异常: ${e.message}',
+      );
+    } finally {
+      cancelToken.removeListener(abortClient);
+      try {
+        client.close(force: true);
+      } catch (_) {}
+    }
+  }
+
+  Future<HttpClientResponse> _sendWithManualRedirects({
+    required HttpClient client,
+    required Uri initialUri,
+    required int offset,
+    required DownloadCancelToken cancelToken,
+  }) async {
+    var currentUri = initialUri;
+    final visited = <String>{};
+
+    for (var hop = 0; hop <= maxRedirects; hop++) {
+      if (cancelToken.isInterrupted) {
+        throw EnhancementInstallerException(
+          EnhancementDownloadErrorCode.cancelled,
+          cancelToken.isPaused ? '下载已暂停' : '下载已取消',
+          isPause: cancelToken.isPaused,
+        );
+      }
+
+      final canonical = currentUri.toString();
+      if (!visited.add(canonical)) {
+        throw const EnhancementInstallerException(
+          EnhancementDownloadErrorCode.networkError,
+          '检测到 HTTP 重定向循环',
+        );
+      }
+
+      final request = await client
+          .getUrl(currentUri)
+          .timeout(connectTimeout);
+      request.followRedirects = false;
+      request.headers.set(HttpHeaders.userAgentHeader, 'VelaPlayer/0.9');
+      request.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
+      if (offset > 0) {
+        request.headers.set(HttpHeaders.rangeHeader, 'bytes=$offset-');
+      }
+
+      final response = await request.close().timeout(connectTimeout);
+      if (!_redirectCodes.contains(response.statusCode)) {
+        return response;
+      }
+
+      final location = response.headers.value(HttpHeaders.locationHeader);
+      await response.drain<void>();
+      if (location == null || location.trim().isEmpty) {
+        throw EnhancementInstallerException(
+          EnhancementDownloadErrorCode.networkError,
+          '重定向响应 (${response.statusCode}) 缺少 Location 头',
+        );
+      }
+
+      final nextUri = currentUri.resolve(location.trim());
+      final scheme = nextUri.scheme.toLowerCase();
+      if (scheme != 'http' && scheme != 'https') {
+        throw EnhancementInstallerException(
+          EnhancementDownloadErrorCode.networkError,
+          '不支持的重定向协议: $scheme',
+        );
+      }
+      // Cross-host redirect hygiene: never leak credentials embedded in URL.
+      currentUri = nextUri.host.toLowerCase() != currentUri.host.toLowerCase()
+          ? nextUri.replace(userInfo: '')
+          : nextUri;
+    }
+
+    throw EnhancementInstallerException(
+      EnhancementDownloadErrorCode.networkError,
+      'HTTP 重定向次数超过上限 ($maxRedirects)',
+    );
+  }
+
+  Future<void> _streamResponseToPart({
+    required HttpClientResponse response,
+    required File partFile,
+    required int writeOffset,
+    required int expectedSize,
+    required bool appendMode,
+    required bool resumed,
+    required DownloadCancelToken cancelToken,
+    required ComponentDownloadProgressCallback onProgress,
+  }) async {
+    final raf = await partFile.open(
+      mode: appendMode ? FileMode.append : FileMode.write,
+    );
+    final stopwatch = Stopwatch()..start();
+    var received = writeOffset;
+    var sessionBytes = 0;
+    var bytesSinceEmit = 0;
+    var lastEmitElapsedMs = 0;
+
+    onProgress(
+      receivedBytes: received,
+      totalBytes: expectedSize,
+      speedBytesPerSec: 0,
+      resumed: resumed,
+    );
+
+    final iterator = StreamIterator<List<int>>(
+      response.timeout(readIdleTimeout),
+    );
+    try {
+      while (true) {
+        if (cancelToken.isInterrupted) {
+          throw EnhancementInstallerException(
+            EnhancementDownloadErrorCode.cancelled,
+            cancelToken.isPaused ? '下载已暂停' : '下载已取消',
+            isPause: cancelToken.isPaused,
+          );
+        }
+        final hasNext = await iterator.moveNext();
+        if (!hasNext) break;
+        final chunk = iterator.current;
+        if (chunk.isEmpty) continue;
+        await raf.writeFrom(chunk);
+        received += chunk.length;
+        sessionBytes += chunk.length;
+        bytesSinceEmit += chunk.length;
+
+        final nowMs = stopwatch.elapsedMilliseconds;
+        final elapsedIntervalMs = nowMs - lastEmitElapsedMs;
+        if (elapsedIntervalMs >= progressInterval.inMilliseconds ||
+            bytesSinceEmit >= progressMinBytes) {
+          final speed = nowMs > 0 ? ((sessionBytes * 1000) ~/ nowMs) : 0;
+          onProgress(
+            receivedBytes: received,
+            totalBytes: expectedSize,
+            speedBytesPerSec: speed,
+            resumed: resumed,
+          );
+          bytesSinceEmit = 0;
+          lastEmitElapsedMs = nowMs;
+        }
+      }
+      await raf.flush();
+      final totalMs = stopwatch.elapsedMilliseconds;
+      final finalSpeed = totalMs > 0 ? ((sessionBytes * 1000) ~/ totalMs) : 0;
+      onProgress(
+        receivedBytes: received,
+        totalBytes: expectedSize,
+        speedBytesPerSec: finalSpeed,
+        resumed: resumed,
+      );
+    } finally {
+      try {
+        await iterator.cancel();
+      } catch (_) {}
+      try {
+        await raf.close();
+      } catch (_) {}
+    }
+  }
+
+  static bool _isValidContentRange(
+    String? header, {
+    required int expectedStart,
+    required int expectedTotal,
+  }) {
+    if (header == null || header.trim().isEmpty) {
+      return false;
+    }
+    final match = RegExp(
+      r'^bytes\s+(\d+)-(\d+)/(\d+|\*)$',
+      caseSensitive: false,
+    ).firstMatch(header.trim());
+    if (match == null) {
+      return false;
+    }
+    final start = int.tryParse(match.group(1)!);
+    final end = int.tryParse(match.group(2)!);
+    final totalRaw = match.group(3)!;
+    if (start == null || end == null || start != expectedStart || end < start) {
+      return false;
+    }
+    if (totalRaw != '*') {
+      final total = int.tryParse(totalRaw);
+      if (total == null || total != expectedTotal) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  static Future<bool> _verifySha256(File file, String expectedLowerHex) async {
+    final digest = await sha256.bind(file.openRead()).first;
+    return digest.toString().toLowerCase() == expectedLowerHex;
+  }
+
+  Future<void> _cancellableDelay(
+    Duration delay,
+    DownloadCancelToken cancelToken,
+  ) async {
+    if (delay <= Duration.zero) return;
+    final completer = Completer<void>();
+    final timer = Timer(delay, () {
+      if (!completer.isCompleted) completer.complete();
+    });
+    void onStop() {
+      if (!completer.isCompleted) completer.complete();
+    }
+
+    cancelToken.addListener(onStop);
+    try {
+      await completer.future;
+    } finally {
+      timer.cancel();
+      cancelToken.removeListener(onStop);
+    }
+    if (cancelToken.isInterrupted) {
+      throw EnhancementInstallerException(
+        EnhancementDownloadErrorCode.cancelled,
+        cancelToken.isPaused ? '下载已暂停' : '下载已取消',
+        isPause: cancelToken.isPaused,
+      );
+    }
+  }
+
+  static Future<_DownloadMeta?> _readMeta(File file) async {
+    try {
+      if (!await file.exists()) return null;
+      final decoded = jsonDecode(await file.readAsString());
+      if (decoded is! Map) return null;
+      return _DownloadMeta(
+        etag: '${decoded['etag'] ?? ''}'.trim(),
+        lastModified: '${decoded['lastModified'] ?? ''}'.trim(),
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<void> _writeMeta(File file, _DownloadMeta meta) async {
+    try {
+      final tmp = File('${file.path}.tmp');
+      await tmp.writeAsString(
+        jsonEncode(<String, String>{
+          'etag': meta.etag,
+          'lastModified': meta.lastModified,
+        }),
+      );
+      await tmp.rename(file.path);
+    } catch (_) {
+      // Metadata is an optimization for ETag validation; never fail transfer.
+    }
+  }
+
+  static Future<void> _deletePartAndMeta(File partFile, File metaFile) async {
+    await _deleteIfExists(partFile);
+    await _deleteIfExists(metaFile);
+  }
+
+  static Future<void> _deleteIfExists(File file) async {
+    try {
+      if (await file.exists()) {
+        await file.delete();
+      }
+    } catch (_) {}
+  }
+}
+
+enum _TransferOutcome { completed, restartFromZero }
+
+class _DownloadMeta {
+  const _DownloadMeta({required this.etag, required this.lastModified});
+
+  final String etag;
+  final String lastModified;
+}
+
+class _RetryableTransferException implements Exception {
+  const _RetryableTransferException(this.errorCode, this.message);
+
+  final EnhancementDownloadErrorCode errorCode;
+  final String message;
+}
