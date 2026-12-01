@@ -1,0 +1,321 @@
+import 'dart:io';
+
+import 'package:path/path.dart' as p;
+import 'package:vela_core/vela_core.dart';
+
+import '../playback/gpu_compat.dart';
+
+/// Normalizes a user-picked runtime path to the forward-slash form used by
+/// `mpv` filter options and by [QualityRuntimeConfig].
+String normalizeRuntimePath(String input) =>
+    input.trim().replaceAll('\\', '/');
+
+/// Read-only inventory of a user-supplied (BYOR) AnimeJaNai runtime directory.
+///
+/// The canonical layout parsed here mirrors the official `3.12.5` Windows
+/// overlay:
+/// ```
+/// <root>/animejanai/animejanai.conf
+/// <root>/animejanai/inference/aji.dll
+/// <root>/animejanai/runtime/**/nvinfer_11.dll
+/// <root>/animejanai/onnx/*.onnx
+/// <root>/animejanai/rife/rife_v4.26.onnx
+/// <root>/animejanai/currentanimejanai.log   (created by aji at runtime)
+/// ```
+/// Nothing under [rootPath] is ever created, modified or deleted; the scan is
+/// strictly read-only and bounded (no full-disk walks).
+class EnhancementRuntimeInspection {
+  const EnhancementRuntimeInspection({
+    required this.rootPath,
+    this.error,
+    this.confPresent = false,
+    this.confReadError,
+    this.confContent,
+    this.ajiDllPresent = false,
+    this.ajiDllPath,
+    this.ajiTrtDllPresent = false,
+    this.nvinferPresent = false,
+    this.nvinferPath,
+    this.upscaleModelPresent = false,
+    this.onnxModelCount = 0,
+    this.modelDir,
+    this.rifeModelDirPresent = false,
+    this.rife426ModelPresent = false,
+    this.rife426Path,
+    this.statsLogPresent = false,
+    this.statsLogPath,
+  });
+
+  /// Normalized runtime root as bound by the user.
+  final String rootPath;
+
+  /// Non-null when the root itself is missing/unreadable.
+  final String? error;
+
+  final bool confPresent;
+  final String? confReadError;
+
+  /// Raw `animejanai.conf` text when readable; reused for slot resolution so
+  /// the file is only read once per inspection.
+  final String? confContent;
+
+  final bool ajiDllPresent;
+  final String? ajiDllPath;
+
+  /// `aji_trt.dll` is a diagnostic hint only and never the primary path.
+  final bool ajiTrtDllPresent;
+
+  final bool nvinferPresent;
+  final String? nvinferPath;
+
+  final bool upscaleModelPresent;
+  final int onnxModelCount;
+  final String? modelDir;
+
+  final bool rifeModelDirPresent;
+  final bool rife426ModelPresent;
+  final String? rife426Path;
+
+  final bool statsLogPresent;
+  final String? statsLogPath;
+
+  /// Canonical paths (forward slashes) for [QualityRuntimeConfig].
+  String get confPath => normalizeRuntimePath(
+    p.join(rootPath, 'animejanai', 'animejanai.conf'),
+  );
+
+  String get resolvedAjiDllPath =>
+      ajiDllPath ??
+      normalizeRuntimePath(p.join(rootPath, 'animejanai', 'inference', 'aji.dll'));
+
+  String get resolvedModelDir =>
+      modelDir ?? normalizeRuntimePath(p.join(rootPath, 'animejanai', 'onnx'));
+
+  String get resolvedRifeModelDir => normalizeRuntimePath(
+    p.join(rootPath, 'animejanai', 'rife'),
+  );
+
+  String get resolvedStatsLogPath =>
+      statsLogPath ??
+      normalizeRuntimePath(
+        p.join(rootPath, 'animejanai', 'currentanimejanai.log'),
+      );
+
+  /// Canonical view consumed by [evaluateEnhancementPreflight].
+  EnhancementRuntimeFiles get files => EnhancementRuntimeFiles(
+    ajiDllPresent: ajiDllPresent,
+    nvinferPresent: nvinferPresent,
+    confPresent: confPresent,
+    upscaleModelPresent: upscaleModelPresent,
+    rifeModelDirPresent: rifeModelDirPresent,
+    rife426ModelPresent: rife426ModelPresent,
+  );
+
+  /// A structurally complete runtime. `byorVerified` is a preflight warning
+  /// (never blocking): a partial directory can still be inspected and reported.
+  bool get verified =>
+      error == null &&
+      ajiDllPresent &&
+      nvinferPresent &&
+      confPresent &&
+      upscaleModelPresent &&
+      rife426ModelPresent;
+
+  /// Human-readable diagnostics hints (never blocking).
+  List<String> get warnings => <String>[
+    if (error != null) '运行时目录不可用：$error',
+    if (confReadError != null) '无法读取 animejanai.conf：$confReadError',
+    if (ajiTrtDllPresent && !ajiDllPresent)
+      '检测到 aji_trt.dll：它仅作诊断提示，主运行时仍需要 inference/aji.dll。',
+    if (!statsLogPresent)
+      '尚未发现 currentanimejanai.log（由 aji 在首次推理时创建）。',
+  ];
+}
+
+/// Scans [rootPath] for the AnimeJaNai runtime layout. Never throws.
+Future<EnhancementRuntimeInspection> inspectEnhancementRuntime(
+  String rootPath,
+) async {
+  final root = normalizeRuntimePath(rootPath);
+  if (root.isEmpty) {
+    return const EnhancementRuntimeInspection(
+      rootPath: '',
+      error: '未选择运行时目录',
+    );
+  }
+
+  final rootDir = Directory(root);
+  bool rootExists;
+  try {
+    rootExists = await rootDir.exists();
+  } catch (error) {
+    return EnhancementRuntimeInspection(rootPath: root, error: '$error');
+  }
+  if (!rootExists) {
+    return EnhancementRuntimeInspection(rootPath: root, error: '目录不存在');
+  }
+
+  final animejanaiDir = Directory(p.join(root, 'animejanai'));
+  final inferenceDir = Directory(p.join(animejanaiDir.path, 'inference'));
+
+  final confFile = File(p.join(animejanaiDir.path, 'animejanai.conf'));
+  var confPresent = false;
+  String? confReadError;
+  String? confContent;
+  try {
+    if (await confFile.exists()) {
+      confContent = await confFile.readAsString();
+      confPresent = true;
+    }
+  } catch (error) {
+    confReadError = '$error';
+  }
+
+  final ajiFile = File(p.join(inferenceDir.path, 'aji.dll'));
+  var ajiDllPresent = false;
+  try {
+    ajiDllPresent = await ajiFile.exists();
+  } catch (_) {}
+  final ajiTrtFile = File(p.join(inferenceDir.path, 'aji_trt.dll'));
+  var ajiTrtDllPresent = false;
+  try {
+    ajiTrtDllPresent = await ajiTrtFile.exists();
+  } catch (_) {}
+
+  final nvinfer = await _findFirstFile(
+    Directory(p.join(animejanaiDir.path, 'runtime')),
+    'nvinfer_11.dll',
+  );
+  final nvinferFallback =
+      nvinfer ?? await _findFirstFile(inferenceDir, 'nvinfer_11.dll');
+
+  final modelDir = Directory(p.join(animejanaiDir.path, 'onnx'));
+  final onnxFiles = await _listFilesBounded(modelDir, maxDepth: 2);
+  final onnxCount = onnxFiles
+      .where((file) => file.path.toLowerCase().endsWith('.onnx'))
+      .length;
+
+  final rifeDir = Directory(p.join(animejanaiDir.path, 'rife'));
+  var rifeModelDirPresent = false;
+  try {
+    rifeModelDirPresent = await rifeDir.exists();
+  } catch (_) {}
+  final rife426File = File(p.join(rifeDir.path, 'rife_v4.26.onnx'));
+  var rife426ModelPresent = false;
+  try {
+    rife426ModelPresent = await rife426File.exists();
+  } catch (_) {}
+
+  final statsFile = File(
+    p.join(animejanaiDir.path, 'currentanimejanai.log'),
+  );
+  var statsLogPresent = false;
+  try {
+    statsLogPresent = await statsFile.exists();
+  } catch (_) {}
+
+  return EnhancementRuntimeInspection(
+    rootPath: root,
+    confPresent: confPresent,
+    confReadError: confReadError,
+    confContent: confContent,
+    ajiDllPresent: ajiDllPresent,
+    ajiDllPath:
+        ajiDllPresent ? normalizeRuntimePath(ajiFile.path) : null,
+    ajiTrtDllPresent: ajiTrtDllPresent,
+    nvinferPresent: nvinferFallback != null,
+    nvinferPath:
+        nvinferFallback == null ? null : normalizeRuntimePath(nvinferFallback),
+    upscaleModelPresent: onnxCount > 0,
+    onnxModelCount: onnxCount,
+    modelDir: normalizeRuntimePath(modelDir.path),
+    rifeModelDirPresent: rifeModelDirPresent,
+    rife426ModelPresent: rife426ModelPresent,
+    rife426Path:
+        rife426ModelPresent ? normalizeRuntimePath(rife426File.path) : null,
+    statsLogPresent: statsLogPresent,
+    statsLogPath:
+        statsLogPresent ? normalizeRuntimePath(statsFile.path) : null,
+  );
+}
+
+/// Picks the adapter that represents the enhancement device: an active NVIDIA
+/// adapter wins, otherwise the first NVIDIA adapter, otherwise the active
+/// adapter, otherwise the first one. Returns `null` for an empty list.
+GpuAdapterInfo? selectEnhancementAdapter(List<GpuAdapterInfo> adapters) {
+  if (adapters.isEmpty) return null;
+  final nvidia = adapters.where((adapter) => adapter.isNvidia).toList();
+  if (nvidia.isNotEmpty) {
+    return nvidia.firstWhere(
+      (adapter) => adapter.active,
+      orElse: () => nvidia.first,
+    );
+  }
+  return adapters.firstWhere(
+    (adapter) => adapter.active,
+    orElse: () => adapters.first,
+  );
+}
+
+/// Converts a native adapter record into the pure preflight model.
+EnhancementGpuInfo toEnhancementGpuInfo(GpuAdapterInfo adapter) {
+  final name = adapter.description.trim().isEmpty
+      ? adapter.deviceIdString.trim()
+      : adapter.description.trim();
+  return EnhancementGpuInfo(
+    vendorId: adapter.vendorId,
+    name: name,
+    driverVersion: adapter.driverVersion,
+  );
+}
+
+/// Fallback GPU record when the native runner reported no adapters at all.
+EnhancementGpuInfo get unknownEnhancementGpu =>
+    const EnhancementGpuInfo(vendorId: 0, name: '', driverVersion: '');
+
+Future<String?> _findFirstFile(
+  Directory dir,
+  String fileName, {
+  int maxDepth = 2,
+}) async {
+  final files = await _listFilesBounded(dir, maxDepth: maxDepth);
+  final normalized = fileName.toLowerCase();
+  for (final file in files) {
+    if (p.basename(file.path).toLowerCase() == normalized) {
+      return file.path;
+    }
+  }
+  return null;
+}
+
+/// Bounded breadth-first file listing used by the read-only inspector.
+///
+/// [maxDepth] counts directory hops below [dir]; [maxEntries] and
+/// [_maxDirectories] cap pathological trees so a wrongly bound drive root can
+/// never stall startup.
+Future<List<File>> _listFilesBounded(
+  Directory dir, {
+  required int maxDepth,
+  int maxEntries = 4000,
+}) async {
+  final results = <File>[];
+  var directoryBudget = 512;
+  final queue = <({Directory dir, int depth})>[(dir: dir, depth: 0)];
+  while (queue.isNotEmpty && results.length < maxEntries) {
+    final current = queue.removeAt(0);
+    if (directoryBudget-- <= 0) break;
+    try {
+      await for (final entity in current.dir.list(followLinks: false)) {
+        if (entity is File) {
+          results.add(entity);
+          if (results.length >= maxEntries) break;
+        } else if (entity is Directory && current.depth < maxDepth) {
+          queue.add((dir: entity, depth: current.depth + 1));
+        }
+      }
+    } catch (_) {
+      // Unreadable subdirectory: skip it, keep the rest of the scan alive.
+    }
+  }
+  return results;
+}

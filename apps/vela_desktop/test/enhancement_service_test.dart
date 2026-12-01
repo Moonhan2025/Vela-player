@@ -1,0 +1,613 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
+import 'package:vela_core/vela_core.dart';
+import 'package:vela_desktop/src/playback/gpu_compat.dart';
+import 'package:vela_desktop/src/quality/animejanai_quality_engine.dart';
+import 'package:vela_desktop/src/quality/enhancement_service.dart';
+import 'package:vela_desktop/src/quality/vela_enhancement_store.dart';
+
+const String _sampleConf = '''
+[global]
+config_version=3
+backend=TensorRT
+backend_auto_fallback=yes
+native=on
+logging=yes
+[slot_1]
+profile_name=HD Upscale + RIFE 2x
+chain_1_upscale=yes
+chain_1_model_1_name=2x_AnimeJaNai_HD_V3.1_Balanced_SPANF3_b8f64_unshuffle_fp16
+chain_1_rife=yes
+chain_1_rife_model=426
+[slot_3]
+profile_name=V3.1Sharp1 Balanced
+chain_1_upscale=yes
+chain_1_model_1_name=2x_AnimeJaNai_HD_V3.1Sharp1_Balanced_SPANF3_b8f64_unshuffle_fp16
+[slot_5]
+profile_name=RIFE 4.26 only
+chain_1_rife=yes
+chain_1_rife_model=426
+''';
+
+const String _confWithoutBalanced = '''
+[global]
+config_version=3
+backend=TensorRT
+backend_auto_fallback=yes
+native=on
+[slot_1]
+profile_name=HD Upscale + RIFE 2x
+chain_1_upscale=yes
+chain_1_rife=yes
+''';
+
+const GpuAdapterInfo _rtx4070 = GpuAdapterInfo(
+  description: 'NVIDIA GeForce RTX 4070 SUPER',
+  vendorId: 0x10DE,
+  deviceId: 0,
+  driverVersion: '31.0.15.5222',
+  driverDate: '2025-01-01',
+  active: true,
+);
+
+class _RecordingQualityEngine implements QualityProfileEngine {
+  _RecordingQualityEngine({required this.slots});
+
+  final List<QualitySlotSpec> slots;
+  final List<int> switchCalls = <int>[];
+  final List<QualityRuntimeConfig> loadedConfigs = <QualityRuntimeConfig>[];
+  final StreamController<int> _slotController =
+      StreamController<int>.broadcast();
+  int _activeSlot = 0;
+
+  /// When set, switching to this slot fails (fail-open test).
+  int? failOnSlot;
+
+  @override
+  List<QualitySlotSpec> get availableSlots => slots;
+
+  @override
+  int get activeSlot => _activeSlot;
+
+  @override
+  bool get isFilterAttached => true;
+
+  @override
+  bool get isFilterFailed => false;
+
+  @override
+  Stream<int> get activeSlotStream => _slotController.stream;
+
+  @override
+  Future<List<QualitySlotSpec>> loadProfile(QualityRuntimeConfig config) async {
+    loadedConfigs.add(config);
+    return slots;
+  }
+
+  @override
+  Future<QualitySwitchResult> switchSlot(int slotIndex) async {
+    switchCalls.add(slotIndex);
+    if (failOnSlot != null && slotIndex == failOnSlot) {
+      return QualitySwitchResult(
+        targetSlot: slotIndex,
+        succeeded: false,
+        elapsedMs: 1,
+        errorMessage: 'boom: simulated slot failure',
+      );
+    }
+    _activeSlot = slotIndex;
+    _slotController.add(slotIndex);
+    return QualitySwitchResult(
+      targetSlot: slotIndex,
+      succeeded: true,
+      elapsedMs: 1,
+    );
+  }
+
+  @override
+  Future<QualitySwitchResult> rebuildFilterChain(int slotIndex) =>
+      switchSlot(slotIndex);
+
+  @override
+  void markFilterFailed() {}
+
+  @override
+  Future<AutoTuneRecommendation?> recommendSlotForDevice({
+    required int sourceWidth,
+    required int sourceHeight,
+    required double sourceFps,
+    double targetOverlayFps = 120.0,
+  }) async => null;
+
+  @override
+  Future<void> dispose() async {
+    await _slotController.close();
+  }
+}
+
+void main() {
+  final createdDirs = <Directory>[];
+
+  tearDown(() async {
+    for (final dir in createdDirs) {
+      if (await dir.exists()) {
+        await dir.delete(recursive: true);
+      }
+    }
+    createdDirs.clear();
+  });
+
+  Future<Directory> createByorTree({
+    bool nvinfer = true,
+    String conf = _sampleConf,
+  }) async {
+    final root = await Directory.systemTemp.createTemp('vela_service_byor_');
+    createdDirs.add(root);
+    final animejanai = Directory(p.join(root.path, 'animejanai'))
+      ..createSync(recursive: true);
+    final inference = Directory(p.join(animejanai.path, 'inference'))
+      ..createSync(recursive: true);
+    File(p.join(animejanai.path, 'animejanai.conf')).writeAsStringSync(conf);
+    File(p.join(inference.path, 'aji.dll')).writeAsBytesSync(<int>[1, 2, 3]);
+    if (nvinfer) {
+      final runtime = Directory(p.join(animejanai.path, 'runtime', 'trt'))
+        ..createSync(recursive: true);
+      File(p.join(runtime.path, 'nvinfer_11.dll'))
+          .writeAsBytesSync(<int>[0]);
+    }
+    final onnx = Directory(p.join(animejanai.path, 'onnx'))
+      ..createSync(recursive: true);
+    File(p.join(onnx.path, 'model.onnx')).writeAsBytesSync(<int>[0]);
+    final rife = Directory(p.join(animejanai.path, 'rife'))
+      ..createSync(recursive: true);
+    File(p.join(rife.path, 'rife_v4.26.onnx')).writeAsBytesSync(<int>[0]);
+    return root;
+  }
+
+  ({
+    VelaEnhancementService service,
+    _RecordingQualityEngine engine,
+    Directory dataDir,
+    String overlayPath,
+    String storePath,
+  })
+  buildService({
+    required Directory byorRoot,
+    bool persistToDisk = true,
+  }) {
+    final dataDir = Directory(p.join(byorRoot.parent.path, 'vela_data_'))
+      ..createSync(recursive: true);
+    createdDirs.add(dataDir);
+    final engine = _RecordingQualityEngine(
+      slots: <QualitySlotSpec>[
+        AnimeJaNaiQualityEngine.passthroughSlot,
+        ...AnimeJaNaiQualityEngine.parseAnimeJaNaiConf(_sampleConf),
+      ],
+    );
+    final storePath = p.join(dataDir.path, 'vela_enhancement.json');
+    final overlayPath = p.join(dataDir.path, 'vela_enhancement.conf');
+    final service = VelaEnhancementService(
+      qualityEngine: engine,
+      store: VelaEnhancementStore(
+        filePath: storePath,
+        persistToDisk: persistToDisk,
+      ),
+      overlayPath: overlayPath,
+      persistToDisk: persistToDisk,
+    )..updateGpuAdapters(<GpuAdapterInfo>[_rtx4070]);
+    return (
+      service: service,
+      engine: engine,
+      dataDir: dataDir,
+      overlayPath: overlayPath,
+      storePath: storePath,
+    );
+  }
+
+  group('VelaEnhancementService · preflight and activation', () {
+    test('defaults are disabled S0 with no runtime bound', () async {
+      final byor = await createByorTree();
+      final ctx = buildService(byorRoot: byor);
+      await ctx.service.load();
+
+      expect(ctx.service.preferences.enabled, isFalse);
+      expect(
+        ctx.service.preferences.preset,
+        EnhancementPreset.s0Passthrough,
+      );
+      expect(ctx.service.status.activation, EnhancementActivation.disabled);
+      expect(ctx.service.status.runtimeRootDisplay, isEmpty);
+    });
+
+    test('import survives a process restart', () async {
+      final byor = await createByorTree();
+      final ctx = buildService(byorRoot: byor);
+      await ctx.service.load();
+      await ctx.service.importRuntime(byor.path);
+      await ctx.service.setEnabled(true);
+      await ctx.service.setPreset(EnhancementPreset.s1UpscaleRife);
+
+      final reloaded = VelaEnhancementStore(filePath: ctx.storePath);
+      await reloaded.load();
+      expect(reloaded.preferences.enabled, isTrue);
+      expect(reloaded.preferences.preset, EnhancementPreset.s1UpscaleRife);
+      expect(
+        reloaded.preferences.byorRoot,
+        byor.path.replaceAll('\\', '/'),
+      );
+    });
+
+    test('valid runtime + S1 activates the resolved flagship slot', () async {
+      final byor = await createByorTree();
+      final ctx = buildService(byorRoot: byor);
+      await ctx.service.load();
+      await ctx.service.importRuntime(byor.path);
+
+      final enabled = await ctx.service.setEnabled(true);
+      expect(enabled.activation, EnhancementActivation.ready);
+
+      final active = await ctx.service.setPreset(
+        EnhancementPreset.s1UpscaleRife,
+      );
+      expect(active.activation, EnhancementActivation.active);
+      expect(active.effectivePreset, EnhancementPreset.s1UpscaleRife);
+      expect(active.resolvedSlot, 1);
+      expect(active.runtimeRootDisplay, '<BYOR>');
+      expect(ctx.engine.activeSlot, 1);
+      expect(ctx.engine.loadedConfigs, isNotEmpty);
+
+      final config = ctx.service.activeRuntimeConfig!;
+      expect(config.animejanaiConfPath, ctx.overlayPath);
+      expect(config.ajiDllPath, endsWith('/animejanai/inference/aji.dll'));
+      expect(config.modelDir, endsWith('/animejanai/onnx'));
+      expect(config.rifeModelDir, endsWith('/animejanai/rife'));
+      expect(config.statsLogPath, endsWith('currentanimejanai.log'));
+
+      // Overlay enforces native-first while the BYOR conf stays byte-identical.
+      final overlay = File(ctx.overlayPath).readAsStringSync();
+      expect(overlay, contains('backend=TensorRT'));
+      expect(overlay, contains('native=on'));
+      expect(overlay, contains('backend_auto_fallback=no'));
+      expect(
+        File(p.join(byor.path, 'animejanai', 'animejanai.conf'))
+            .readAsStringSync(),
+        _sampleConf,
+      );
+    });
+
+    test('prepareRuntimeConfig returns null until a runtime is bound', () async {
+      final byor = await createByorTree();
+      final ctx = buildService(byorRoot: byor);
+      await ctx.service.load();
+      expect(await ctx.service.prepareRuntimeConfig(), isNull);
+
+      await ctx.service.importRuntime(byor.path);
+      final config = await ctx.service.prepareRuntimeConfig();
+      expect(config, isNotNull);
+      expect(config!.animejanaiConfPath, ctx.overlayPath);
+    });
+
+    test('missing nvinfer_11.dll fails open to S0 with a structured item',
+        () async {
+      final byor = await createByorTree(nvinfer: false);
+      final ctx = buildService(byorRoot: byor);
+      await ctx.service.load();
+      await ctx.service.importRuntime(byor.path);
+      await ctx.service.setPreset(EnhancementPreset.s1UpscaleRife);
+      final status = await ctx.service.setEnabled(true);
+
+      expect(status.activation, EnhancementActivation.blocked);
+      expect(status.effectivePreset, EnhancementPreset.s0Passthrough);
+      expect(
+        status.preflight.blockingItems.map((item) => item.id),
+        contains(EnhancementCheckId.nvinferMissing),
+      );
+      expect(ctx.engine.switchCalls.last, 0);
+      expect(ctx.engine.activeSlot, 0);
+    });
+
+    test('a failed slot switch fails open to S0 and keeps lastError', () async {
+      final byor = await createByorTree();
+      final ctx = buildService(byorRoot: byor);
+      ctx.engine.failOnSlot = 1;
+      await ctx.service.load();
+      await ctx.service.importRuntime(byor.path);
+      await ctx.service.setEnabled(true);
+
+      final status = await ctx.service.setPreset(
+        EnhancementPreset.s1UpscaleRife,
+      );
+      expect(status.activation, EnhancementActivation.blocked);
+      expect(status.effectivePreset, EnhancementPreset.s0Passthrough);
+      expect(status.lastError, contains('boom'));
+      expect(ctx.engine.switchCalls, containsAllInOrder(<int>[1, 0]));
+      expect(ctx.engine.activeSlot, 0);
+    });
+
+    test('missing S2 balanced slot blocks with presetSlotMissing', () async {
+      final byor = await createByorTree(conf: _confWithoutBalanced);
+      final ctx = buildService(byorRoot: byor);
+      await ctx.service.load();
+      await ctx.service.importRuntime(byor.path);
+      await ctx.service.setEnabled(true);
+
+      final status = await ctx.service.setPreset(
+        EnhancementPreset.s2AjiBalanced,
+      );
+      expect(status.activation, EnhancementActivation.blocked);
+      expect(
+        status.preflight.blockingItems.map((item) => item.id),
+        contains(EnhancementCheckId.presetSlotMissing),
+      );
+      expect(ctx.engine.activeSlot, 0);
+    });
+
+    test('removeRuntime clears the binding and restores S0', () async {
+      final byor = await createByorTree();
+      final ctx = buildService(byorRoot: byor);
+      await ctx.service.load();
+      await ctx.service.importRuntime(byor.path);
+      await ctx.service.setEnabled(true);
+      await ctx.service.setPreset(EnhancementPreset.s1UpscaleRife);
+      expect(ctx.engine.activeSlot, 1);
+
+      final removed = await ctx.service.removeRuntime();
+      expect(ctx.service.preferences.byorRoot, isEmpty);
+      expect(
+        ctx.service.preferences.preset,
+        EnhancementPreset.s0Passthrough,
+      );
+      expect(removed.effectivePreset, EnhancementPreset.s0Passthrough);
+      expect(removed.activation, EnhancementActivation.ready);
+      expect(ctx.engine.activeSlot, 0);
+      expect(File(ctx.overlayPath).existsSync(), isFalse);
+      expect(
+        File(p.join(byor.path, 'animejanai', 'animejanai.conf')).existsSync(),
+        isTrue,
+      );
+    });
+
+    test('disabling enhancement converges to S0', () async {
+      final byor = await createByorTree();
+      final ctx = buildService(byorRoot: byor);
+      await ctx.service.load();
+      await ctx.service.importRuntime(byor.path);
+      await ctx.service.setEnabled(true);
+      await ctx.service.setPreset(EnhancementPreset.s1UpscaleRife);
+      expect(ctx.engine.activeSlot, 1);
+
+      final disabled = await ctx.service.setEnabled(false);
+      expect(disabled.activation, EnhancementActivation.disabled);
+      expect(disabled.effectivePreset, EnhancementPreset.s0Passthrough);
+      expect(ctx.engine.activeSlot, 0);
+    });
+
+    test('persistToDisk=false keeps everything in memory', () async {
+      final byor = await createByorTree();
+      final ctx = buildService(byorRoot: byor, persistToDisk: false);
+      await ctx.service.load();
+      await ctx.service.importRuntime(byor.path);
+      await ctx.service.setEnabled(true);
+      final status = await ctx.service.setPreset(
+        EnhancementPreset.s1UpscaleRife,
+      );
+
+      expect(status.activation, EnhancementActivation.active);
+      expect(ctx.service.preferences.byorRoot, isNotEmpty);
+      expect(File(ctx.overlayPath).existsSync(), isFalse);
+      expect(File(ctx.storePath).existsSync(), isFalse);
+    });
+  });
+
+  group('VelaEnhancementService · source envelope', () {
+    test('4K / 60 fps bypasses to S0 with the exact passthrough message',
+        () async {
+      final byor = await createByorTree();
+      final ctx = buildService(byorRoot: byor);
+      await ctx.service.load();
+      await ctx.service.importRuntime(byor.path);
+      await ctx.service.setEnabled(true);
+      await ctx.service.setPreset(EnhancementPreset.s1UpscaleRife);
+
+      final bypassed = await ctx.service.handleMediaOpened(
+        width: 3840,
+        height: 2160,
+        fps: 60,
+      );
+      expect(bypassed.activation, EnhancementActivation.bypassed);
+      expect(bypassed.bypassReason, EnhancementBypassReason.sourceOutOfRange);
+      expect(bypassed.effectivePreset, EnhancementPreset.s0Passthrough);
+      expect(bypassed.detail, EnhancementStatus.sourceOutOfRangeMessage);
+      expect(bypassed.headline, EnhancementStatus.sourceOutOfRangeMessage);
+      expect(ctx.engine.activeSlot, 0);
+    });
+
+    test('541p–1080p at 31.0 fps stays active, 31.1 fps bypasses', () async {
+      final byor = await createByorTree();
+      final ctx = buildService(byorRoot: byor);
+      await ctx.service.load();
+      await ctx.service.importRuntime(byor.path);
+      await ctx.service.setEnabled(true);
+      await ctx.service.setPreset(EnhancementPreset.s1UpscaleRife);
+
+      final boundary = await ctx.service.handleMediaOpened(
+        width: 960,
+        height: 540,
+        fps: 31,
+      );
+      expect(boundary.activation, EnhancementActivation.active);
+      expect(ctx.engine.activeSlot, 1);
+
+      final overFps = await ctx.service.handleMediaOpened(
+        width: 960,
+        height: 540,
+        fps: 31.1,
+      );
+      expect(overFps.activation, EnhancementActivation.bypassed);
+      expect(ctx.engine.activeSlot, 0);
+    });
+
+    test('out-of-range episode re-activates on the next in-range source',
+        () async {
+      final byor = await createByorTree();
+      final ctx = buildService(byorRoot: byor);
+      await ctx.service.load();
+      await ctx.service.importRuntime(byor.path);
+      await ctx.service.setEnabled(true);
+      await ctx.service.setPreset(EnhancementPreset.s1UpscaleRife);
+
+      await ctx.service.handleMediaOpened(
+        width: 3840,
+        height: 2160,
+        fps: 60,
+      );
+      final back = await ctx.service.handleMediaOpened(
+        width: 1920,
+        height: 1080,
+        fps: 23.976,
+      );
+      expect(back.activation, EnhancementActivation.active);
+      expect(ctx.engine.activeSlot, 1);
+    });
+
+    test('unknown metadata never bypasses early', () async {
+      final byor = await createByorTree();
+      final ctx = buildService(byorRoot: byor);
+      await ctx.service.load();
+      await ctx.service.importRuntime(byor.path);
+      await ctx.service.setEnabled(true);
+      await ctx.service.setPreset(EnhancementPreset.s1UpscaleRife);
+
+      final unknown = await ctx.service.handleMediaOpened(
+        width: 0,
+        height: 0,
+        fps: 0,
+      );
+      expect(unknown.activation, isNot(EnhancementActivation.bypassed));
+      expect(unknown.activation, EnhancementActivation.active);
+      expect(ctx.engine.activeSlot, 1);
+    });
+
+    test('handleMediaClosed clears the bypass envelope', () async {
+      final byor = await createByorTree();
+      final ctx = buildService(byorRoot: byor);
+      await ctx.service.load();
+      await ctx.service.importRuntime(byor.path);
+      await ctx.service.setEnabled(true);
+      await ctx.service.setPreset(EnhancementPreset.s1UpscaleRife);
+      await ctx.service.handleMediaOpened(
+        width: 3840,
+        height: 2160,
+        fps: 60,
+      );
+
+      final closed = await ctx.service.handleMediaClosed();
+      expect(closed.isBypassed, isFalse);
+      expect(closed.activation, EnhancementActivation.active);
+      // The engine stays parked on S0 until the next open re-activates S1.
+      expect(ctx.engine.activeSlot, 0);
+    });
+  });
+
+  group('VelaEnhancementService · log fail-open and redaction', () {
+    test('No Chains Activated logs fail open to S0 exactly once', () async {
+      final byor = await createByorTree();
+      final ctx = buildService(byorRoot: byor);
+      await ctx.service.load();
+      await ctx.service.importRuntime(byor.path);
+      await ctx.service.setEnabled(true);
+      await ctx.service.setPreset(EnhancementPreset.s1UpscaleRife);
+      final callsBefore = ctx.engine.switchCalls.length;
+
+      final entry = BackendLogEntry(
+        level: BackendLogLevel.warn,
+        prefix: 'aji',
+        message: '[aji] No Chains Activated (slot 1)',
+        timestamp: DateTime.now(),
+      );
+      final status = await ctx.service.handleBackendLog(entry);
+      expect(status.activation, EnhancementActivation.blocked);
+      expect(status.effectivePreset, EnhancementPreset.s0Passthrough);
+      expect(status.lastError, contains('No Chains Activated'));
+      expect(ctx.engine.activeSlot, 0);
+      expect(ctx.engine.switchCalls.length, callsBefore + 1);
+
+      await ctx.service.handleBackendLog(entry);
+      expect(ctx.engine.switchCalls.length, callsBefore + 1);
+    });
+
+    test('unrelated logs never change the enhancement state', () async {
+      final byor = await createByorTree();
+      final ctx = buildService(byorRoot: byor);
+      await ctx.service.load();
+      await ctx.service.importRuntime(byor.path);
+      await ctx.service.setEnabled(true);
+      await ctx.service.setPreset(EnhancementPreset.s1UpscaleRife);
+      final before = ctx.service.status;
+
+      final status = await ctx.service.handleBackendLog(
+        BackendLogEntry(
+          level: BackendLogLevel.info,
+          prefix: 'vf',
+          message: 'Disabling filter aji because it has failed',
+          timestamp: DateTime.now(),
+        ),
+      );
+      expect(status.activation, before.activation);
+    });
+
+    test('sanitizeForDiagnostics hides the BYOR root in both separators',
+        () async {
+      final byor = await createByorTree();
+      final ctx = buildService(byorRoot: byor);
+      await ctx.service.load();
+      await ctx.service.importRuntime(byor.path);
+
+      final raw = ctx.service.preferences.byorRoot;
+      final forward = ctx.service.sanitizeForDiagnostics(
+        'vf=@aji:lib=$raw/animejanai/inference/aji.dll',
+      );
+      final backslash = ctx.service.sanitizeForDiagnostics(
+        r'path=' + raw.replaceAll('/', r'\') + r'\animejanai\onnx',
+      );
+
+      expect(forward, contains('<BYOR>'));
+      expect(forward.toLowerCase(), isNot(contains(raw.toLowerCase())));
+      expect(backslash, contains('<BYOR>'));
+      expect(
+        backslash.toLowerCase(),
+        isNot(contains(raw.replaceAll('/', r'\').toLowerCase())),
+      );
+    });
+
+    test('full activation keeps the BYOR tree byte-identical', () async {
+      final byor = await createByorTree();
+      Map<String, List<int>> snapshot() {
+        final map = <String, List<int>>{};
+        for (final entity in byor.listSync(recursive: true)) {
+          if (entity is File) {
+            map[entity.path] = entity.readAsBytesSync();
+          }
+        }
+        return map;
+      }
+
+      final before = snapshot();
+      final ctx = buildService(byorRoot: byor);
+      await ctx.service.load();
+      await ctx.service.importRuntime(byor.path);
+      await ctx.service.setEnabled(true);
+      await ctx.service.setPreset(EnhancementPreset.s1UpscaleRife);
+      expect(ctx.service.status.activation, EnhancementActivation.active);
+      final after = snapshot();
+
+      expect(after.keys.toSet(), before.keys.toSet());
+      for (final entry in before.entries) {
+        expect(after[entry.key], entry.value);
+      }
+    });
+  });
+}

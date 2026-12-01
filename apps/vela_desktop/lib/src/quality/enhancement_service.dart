@@ -1,0 +1,469 @@
+import 'dart:io';
+
+import 'package:file_selector/file_selector.dart';
+import 'package:vela_core/vela_core.dart';
+
+import '../config/vela_data_dir.dart';
+import '../playback/gpu_compat.dart';
+import 'animejanai_quality_engine.dart';
+import 'enhancement_conf_overlay.dart';
+import 'enhancement_runtime_inspector.dart';
+import 'vela_enhancement_store.dart';
+
+/// Directory picker seam for the BYOR import flow (overridden in tests).
+typedef EnhancementDirectoryPicker = Future<String?> Function();
+
+/// Production directory picker backed by the OS folder dialog.
+Future<String?> pickEnhancementRuntimeDirectory() => getDirectoryPath();
+
+/// App-layer enhancement runtime service for M5a.
+///
+/// Owns the `vela_enhancement.json` preferences, the read-only BYOR inspection,
+/// the native-first conf overlay in `VelaDataDir`, and the hot-switch wiring
+/// into [QualityProfileEngine]. Everything here fails open to S0: a missing
+/// file, broken conf, unsupported GPU or failed slot switch never interrupts
+/// playback.
+class VelaEnhancementService {
+  VelaEnhancementService({
+    required this.qualityEngine,
+    VelaEnhancementStore? store,
+    String? overlayPath,
+    EnhancementDirectoryPicker? directoryPicker,
+    this.persistToDisk = true,
+  }) : _store = store ?? VelaEnhancementStore(persistToDisk: persistToDisk),
+       _overlayPath =
+           overlayPath ??
+           VelaDataDir.current().child('vela_enhancement.conf'),
+       // ignore: prefer_initializing_formals
+       _directoryPicker = directoryPicker;
+
+  final QualityProfileEngine qualityEngine;
+  final VelaEnhancementStore _store;
+  final String _overlayPath;
+  final EnhancementDirectoryPicker? _directoryPicker;
+
+  /// `false` keeps JSON/overlay writes in memory (tests, headless wiring).
+  final bool persistToDisk;
+
+  EnhancementPreferences _preferences = EnhancementPreferences.defaults;
+  EnhancementRuntimeInspection? _inspection;
+  List<GpuAdapterInfo> _gpuAdapters = const <GpuAdapterInfo>[];
+  EnhancementStatus _status = EnhancementStatus.initial;
+  EnhancementRangeStatus _rangeStatus = EnhancementRangeStatus.unknown;
+  QualityRuntimeConfig? _activeRuntimeConfig;
+  String? _lastError;
+  bool _mediaOpen = false;
+  bool _noChainsLatch = false;
+  bool _loaded = false;
+
+  /// Latest immutable status (also mirrored into the controller's
+  /// `ValueNotifier`; this service never notifies anyone itself).
+  EnhancementStatus get status => _status;
+
+  EnhancementPreferences get preferences => _preferences;
+
+  EnhancementRuntimeInspection? get inspection => _inspection;
+
+  /// Sanitized `<BYOR>` label for UI / diagnostics.
+  String get runtimeRootDisplay => _preferences.hasByorRoot ? '<BYOR>' : '';
+
+  /// Generated native-first overlay path inside `VelaDataDir`.
+  String get overlayConfPath => _overlayPath;
+
+  /// Runtime config used by the last activation attempt (BYOR read-only paths
+  /// plus the overlay conf).
+  QualityRuntimeConfig? get activeRuntimeConfig => _activeRuntimeConfig;
+
+  /// Loads the persisted preferences once. Never throws on corrupt files.
+  Future<void> load() async {
+    if (_loaded) return;
+    await _store.load();
+    _preferences = _store.preferences;
+    _loaded = true;
+    _status = _computeStatus();
+  }
+
+  Future<void> _ensureLoaded() async {
+    if (!_loaded) {
+      await load();
+    }
+  }
+
+  /// Refreshes the native adapter list used for GPU tiering.
+  EnhancementStatus updateGpuAdapters(List<GpuAdapterInfo> adapters) {
+    _gpuAdapters = List<GpuAdapterInfo>.unmodifiable(adapters);
+    _status = _computeStatus();
+    return _status;
+  }
+
+  /// Builds the native-first overlay config for controller startup.
+  ///
+  /// Returns `null` when no BYOR runtime is bound or its conf is unreadable;
+  /// the controller then keeps the legacy `vela_runtime.json` config path.
+  Future<QualityRuntimeConfig?> prepareRuntimeConfig() async {
+    await _ensureLoaded();
+    if (!_preferences.hasByorRoot) return null;
+    await _inspect();
+    final inspection = _inspection;
+    if (inspection == null ||
+        !inspection.confPresent ||
+        inspection.confContent == null) {
+      return null;
+    }
+    try {
+      final overlay = await EnhancementConfOverlay.build(
+        sourceConfPath: inspection.confPath,
+        overlayPath: _overlayPath,
+        persistToDisk: persistToDisk,
+      );
+      _activeRuntimeConfig = _runtimeConfigFor(inspection, overlay.overlayPath);
+      return _activeRuntimeConfig;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Re-runs the full preflight and returns the structured report
+  /// (「一键重新检测」). May hot-switch when the runtime became ready.
+  Future<EnhancementPreflightResult> refreshPreflight() async {
+    await _ensureLoaded();
+    final status = await _refreshStatus();
+    return status.preflight;
+  }
+
+  /// Opens the folder picker and binds the picked directory.
+  ///
+  /// Returns `null` when the user cancelled the dialog.
+  Future<EnhancementStatus?> pickAndImportRuntime() async {
+    final picker = _directoryPicker ?? pickEnhancementRuntimeDirectory;
+    final picked = await picker();
+    if (picked == null || picked.trim().isEmpty) return null;
+    return importRuntime(picked);
+  }
+
+  /// Binds [rawPath] as the BYOR runtime root and persists it.
+  Future<EnhancementStatus> importRuntime(String rawPath) async {
+    await _ensureLoaded();
+    final normalized = normalizeRuntimePath(rawPath);
+    _preferences = EnhancementPreferences(
+      enabled: _preferences.enabled,
+      preset: _preferences.preset,
+      byorRoot: normalized,
+    );
+    await _store.save(_preferences);
+    _noChainsLatch = false;
+    _inspection = await inspectEnhancementRuntime(normalized);
+    if (_preferences.enabled && _preferences.preset.requiresRuntime) {
+      return _refreshStatus();
+    }
+    _status = _computeStatus();
+    return _status;
+  }
+
+  /// Removes the BYOR binding and restores S0 passthrough.
+  Future<EnhancementStatus> removeRuntime() async {
+    await _ensureLoaded();
+    _preferences = EnhancementPreferences(
+      enabled: _preferences.enabled,
+      preset: EnhancementPreset.s0Passthrough,
+      byorRoot: '',
+    );
+    await _store.save(_preferences);
+    _inspection = null;
+    _activeRuntimeConfig = null;
+    _lastError = null;
+    _noChainsLatch = false;
+    try {
+      final overlay = File(_overlayPath);
+      if (await overlay.exists()) {
+        await overlay.delete();
+      }
+    } catch (_) {
+      // Best-effort cleanup of our own generated file only.
+    }
+    await _safeSwitchTo(0);
+    _status = _computeStatus();
+    return _status;
+  }
+
+  /// Enables or disables enhancement. Disabling always converges to S0.
+  Future<EnhancementStatus> setEnabled(bool enabled) async {
+    await _ensureLoaded();
+    if (_preferences.enabled == enabled) return _status;
+    _preferences = EnhancementPreferences(
+      enabled: enabled,
+      preset: _preferences.preset,
+      byorRoot: _preferences.byorRoot,
+    );
+    await _store.save(_preferences);
+    _noChainsLatch = false;
+    if (!enabled) {
+      _lastError = null;
+      await _safeSwitchTo(0);
+      _status = _computeStatus();
+      return _status;
+    }
+    return _refreshStatus();
+  }
+
+  /// Selects S0–S3. S0 / disabled always converges to the passthrough slot.
+  Future<EnhancementStatus> setPreset(EnhancementPreset preset) async {
+    await _ensureLoaded();
+    _preferences = EnhancementPreferences(
+      enabled: _preferences.enabled,
+      preset: preset,
+      byorRoot: _preferences.byorRoot,
+    );
+    await _store.save(_preferences);
+    _noChainsLatch = false;
+    if (preset == EnhancementPreset.s0Passthrough || !_preferences.enabled) {
+      _lastError = null;
+      await _safeSwitchTo(0);
+      _status = _computeStatus();
+      return _status;
+    }
+    return _refreshStatus();
+  }
+
+  /// Applies the source envelope after a media open.
+  ///
+  /// Out-of-range sources (short side < 540 / > 1080 or > 31 fps) hot-switch
+  /// back to S0 and report [EnhancementStatus.sourceOutOfRangeMessage]; an
+  /// `unknown` probe never bypasses early and is retried by the controller.
+  Future<EnhancementStatus> handleMediaOpened({
+    required int width,
+    required int height,
+    required double fps,
+  }) async {
+    await _ensureLoaded();
+    _mediaOpen = true;
+    _rangeStatus = EnhancementRangePolicy.evaluate(
+      width: width,
+      height: height,
+      fps: fps,
+    );
+    _noChainsLatch = false;
+    return _refreshStatus();
+  }
+
+  /// Clears the media envelope when returning to the empty home state.
+  Future<EnhancementStatus> handleMediaClosed() async {
+    await _ensureLoaded();
+    _mediaOpen = false;
+    _rangeStatus = EnhancementRangeStatus.unknown;
+    _noChainsLatch = false;
+    _status = _computeStatus();
+    return _status;
+  }
+
+  /// Reacts to mpv/aji logs. `No Chains Activated` means the mounted profile
+  /// has no chain matching the source; the safe reaction is a visible
+  /// fail-open to S0 that flows through [status] to the capsule / i-T page /
+  /// diagnostics summary.
+  Future<EnhancementStatus> handleBackendLog(BackendLogEntry entry) async {
+    if (!_isNoChainsLog(entry.message)) return _status;
+    if (!_preferences.enabled ||
+        !_preferences.preset.requiresRuntime ||
+        _noChainsLatch) {
+      return _status;
+    }
+    _noChainsLatch = true;
+    await _safeSwitchTo(0);
+    _lastError =
+        'AnimeJaNai：No Chains Activated（当前档位未命中推理链，已回退原画直通）';
+    _status = _computeStatus();
+    return _status;
+  }
+
+  /// Replaces BYOR absolute paths with `<BYOR>` for diagnostics copies.
+  String sanitizeForDiagnostics(String value) {
+    final root = _preferences.byorRoot.trim();
+    if (root.isEmpty || value.isEmpty) return value;
+    final variants = <String>{
+      root,
+      root.replaceAll('/', '\\'),
+      root.replaceAll('\\', '/'),
+    }.where((variant) => variant.isNotEmpty).toList(growable: false);
+    if (variants.isEmpty) return value;
+    final pattern = RegExp(
+      variants.map(RegExp.escape).join('|'),
+      caseSensitive: false,
+    );
+    return value.replaceAll(pattern, '<BYOR>');
+  }
+
+  Future<EnhancementStatus> _refreshStatus() async {
+    await _inspect();
+    final enabled = _preferences.enabled;
+    final preset = _preferences.preset;
+
+    if (!enabled || preset == EnhancementPreset.s0Passthrough) {
+      _lastError = null;
+      await _safeSwitchTo(0);
+      _status = _computeStatus();
+      return _status;
+    }
+
+    if (_isBypassedByRange()) {
+      _lastError = null;
+      await _safeSwitchTo(0);
+      _status = _computeStatus();
+      return _status;
+    }
+
+    final preflight = evaluateEnhancementPreflight(_preflightInput(preset));
+    if (!preflight.ready) {
+      // Missing files / unsupported GPU / missing slot: 100% fail-open S0
+      // with the structured missing list carried by the status.
+      _lastError = null;
+      await _safeSwitchTo(0);
+      _status = _computeStatus();
+      return _status;
+    }
+
+    await _activate(preset);
+    _status = _computeStatus();
+    return _status;
+  }
+
+  Future<void> _activate(EnhancementPreset preset) async {
+    _lastError = null;
+    final inspection = _inspection;
+    if (inspection == null ||
+        !inspection.confPresent ||
+        inspection.confContent == null) {
+      _lastError = '未找到可读取的 animejanai.conf';
+      await _safeSwitchTo(0);
+      return;
+    }
+
+    QualityRuntimeConfig config;
+    try {
+      final overlay = await EnhancementConfOverlay.build(
+        sourceConfPath: inspection.confPath,
+        overlayPath: _overlayPath,
+        persistToDisk: persistToDisk,
+      );
+      config = _runtimeConfigFor(inspection, overlay.overlayPath);
+    } catch (error) {
+      _lastError = '无法生成 native-first 配置：$error';
+      await _safeSwitchTo(0);
+      return;
+    }
+    _activeRuntimeConfig = config;
+
+    List<QualitySlotSpec> slots;
+    try {
+      slots = await qualityEngine.loadProfile(config);
+    } catch (error) {
+      _lastError = '加载增强配置失败：$error';
+      await _safeSwitchTo(0);
+      return;
+    }
+
+    final slot = EnhancementPresetResolver.resolveSlot(
+      preset: preset,
+      slots: slots,
+    );
+    if (slot == null) {
+      // preflight-ready guarantees a slot from the conf text; a mismatch here
+      // means the engine parsed a different profile. Fail open.
+      await _safeSwitchTo(0);
+      return;
+    }
+
+    final result = await qualityEngine.switchSlot(slot);
+    if (!result.succeeded) {
+      _lastError = result.errorMessage ?? '增强槽位热切失败';
+      await _safeSwitchTo(0);
+    }
+  }
+
+  bool _isBypassedByRange() =>
+      _mediaOpen && _rangeStatus == EnhancementRangeStatus.outOfRange;
+
+  Future<void> _safeSwitchTo(int slot) async {
+    try {
+      await qualityEngine.switchSlot(slot);
+    } catch (_) {
+      // Fail-open must never throw into the playback path.
+    }
+  }
+
+  Future<void> _inspect() async {
+    if (!_preferences.hasByorRoot) {
+      _inspection = null;
+      return;
+    }
+    _inspection = await inspectEnhancementRuntime(_preferences.byorRoot);
+  }
+
+  int? _resolveSlot(EnhancementPreset preset) {
+    if (preset == EnhancementPreset.s0Passthrough) return 0;
+    final raw = _inspection?.confContent;
+    if (raw == null) return null;
+    final slots = AnimeJaNaiQualityEngine.parseAnimeJaNaiConf(raw);
+    return EnhancementPresetResolver.resolveSlot(preset: preset, slots: slots);
+  }
+
+  EnhancementPreflightInput _preflightInput(EnhancementPreset preset) {
+    final resolved = _resolveSlot(preset);
+    return EnhancementPreflightInput(
+      gpu: _gpuInfo(),
+      files: _inspection?.files ?? EnhancementRuntimeFiles.none,
+      preset: preset,
+      byorBound: _preferences.hasByorRoot,
+      byorVerified: _inspection?.verified ?? false,
+      // Without a bound runtime there is no conf to inspect, so "slot missing"
+      // must not be claimed on top of the byorNotBound blocker.
+      presetSlotAvailable: preset == EnhancementPreset.s0Passthrough ||
+          !_preferences.hasByorRoot ||
+          resolved != null,
+    );
+  }
+
+  EnhancementStatus _computeStatus() {
+    final preset = _preferences.preset;
+    return resolveEnhancementStatus(
+      EnhancementSessionInput(
+        enabled: _preferences.enabled,
+        requestedPreset: preset,
+        gpu: _gpuInfo(),
+        files: _inspection?.files ?? EnhancementRuntimeFiles.none,
+        byorBound: _preferences.hasByorRoot,
+        byorVerified: _inspection?.verified ?? false,
+        resolvedSlot: _resolveSlot(preset),
+        rangeStatus: _mediaOpen
+            ? _rangeStatus
+            : EnhancementRangeStatus.unknown,
+        gpuLabel: _gpuInfo().name,
+        runtimeRootDisplay: runtimeRootDisplay,
+        lastError: _lastError,
+      ),
+    );
+  }
+
+  EnhancementGpuInfo _gpuInfo() {
+    final adapter = selectEnhancementAdapter(_gpuAdapters);
+    return adapter == null ? unknownEnhancementGpu : toEnhancementGpuInfo(adapter);
+  }
+
+  QualityRuntimeConfig _runtimeConfigFor(
+    EnhancementRuntimeInspection inspection,
+    String overlayPath,
+  ) {
+    return QualityRuntimeConfig(
+      ajiDllPath: inspection.resolvedAjiDllPath,
+      animejanaiConfPath: overlayPath,
+      modelDir: inspection.resolvedModelDir,
+      rifeModelDir: inspection.resolvedRifeModelDir,
+      statsLogPath: inspection.resolvedStatsLogPath,
+    );
+  }
+
+  static bool _isNoChainsLog(String message) {
+    if (message.isEmpty) return false;
+    return message.contains('No Chains Activated') ||
+        message.toLowerCase().contains('no chains activated');
+  }
+}
