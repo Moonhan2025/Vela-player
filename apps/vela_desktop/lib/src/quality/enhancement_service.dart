@@ -74,6 +74,18 @@ class VelaEnhancementService {
   /// after an enhancement session actually existed.
   bool _hasActivatedEnhancement = false;
 
+  /// Signature of the runtime config + overlay content that the engine's
+  /// `@aji` filter chain is currently mounted with. `null` means the mounted
+  /// chain is unknown (legacy `vela_runtime.json` startup, failed mount or
+  /// removed binding), so the next activation must rebuild instead of only
+  /// sending `vf-command aji slot`.
+  String? _mountedRuntimeSignature;
+
+  /// Signature produced by [prepareRuntimeConfig] at startup. When it matches
+  /// the activation signature and the filter is already attached, the engine
+  /// is known to hold this exact config and a plain slot switch is enough.
+  String? _preparedRuntimeSignature;
+
   /// Latest immutable status (also mirrored into the controller's
   /// `ValueNotifier`; this service never notifies anyone itself).
   EnhancementStatus get status => _status;
@@ -134,8 +146,10 @@ class VelaEnhancementService {
         overlayPath: _overlayPath,
         persistToDisk: persistToDisk,
       );
-      _activeRuntimeConfig = _runtimeConfigFor(inspection, overlay.overlayPath);
-      return _activeRuntimeConfig;
+      final config = _runtimeConfigFor(inspection, overlay.overlayPath);
+      _activeRuntimeConfig = config;
+      _preparedRuntimeSignature = _runtimeSignature(config, overlay.content);
+      return config;
     } catch (_) {
       return null;
     }
@@ -198,6 +212,8 @@ class VelaEnhancementService {
     if (_isStale(generation)) return _status;
     _inspection = null;
     _activeRuntimeConfig = null;
+    _mountedRuntimeSignature = null;
+    _preparedRuntimeSignature = null;
     _lastError = null;
     _noChainsLatch = false;
     _hasActivatedEnhancement = false;
@@ -410,6 +426,7 @@ class VelaEnhancementService {
     }
 
     QualityRuntimeConfig config;
+    var overlayContent = '';
     try {
       final overlay = await EnhancementConfOverlay.build(
         sourceConfPath: inspection.confPath,
@@ -417,6 +434,7 @@ class VelaEnhancementService {
         persistToDisk: persistToDisk,
       );
       if (_isStale(generation)) return;
+      overlayContent = overlay.content;
       config = _runtimeConfigFor(inspection, overlay.overlayPath);
     } catch (error) {
       if (_isStale(generation)) return;
@@ -451,14 +469,52 @@ class VelaEnhancementService {
     }
     if (_isStale(generation)) return;
 
-    final result = await qualityEngine.switchSlot(slot);
+    final signature = _runtimeSignature(config, overlayContent);
+    final engine = qualityEngine;
+    final preparedSameConfig =
+        _mountedRuntimeSignature == null &&
+        engine.isFilterAttached &&
+        _preparedRuntimeSignature == signature;
+    // A different (or unknown) config is already mounted on the shared `@aji`
+    // chain: sending `vf-command aji slot` would keep the stale lib/conf/model
+    // paths, so rebuild from the latest `_runtimeConfig` instead.
+    final needsRebuild = !preparedSameConfig &&
+        engine.isFilterAttached &&
+        signature != _mountedRuntimeSignature;
+
+    final QualitySwitchResult result;
+    if (needsRebuild) {
+      result = await engine.rebuildFilterChain(slot);
+    } else {
+      result = await engine.switchSlot(slot);
+    }
     if (_isStale(generation)) return;
     if (!result.succeeded) {
       _lastError = result.errorMessage ?? '增强槽位热切失败';
+      _mountedRuntimeSignature = null;
       await _safeSwitchTo(0);
-    } else if (slot != 0) {
-      _hasActivatedEnhancement = true;
+    } else {
+      _mountedRuntimeSignature = signature;
+      if (slot != 0) {
+        _hasActivatedEnhancement = true;
+      }
     }
+  }
+
+  /// Stable identity of a mounted enhancement runtime: every path that ends up
+  /// in the `@aji:animejanai` filter spec plus the generated overlay text.
+  static String _runtimeSignature(
+    QualityRuntimeConfig config,
+    String overlayContent,
+  ) {
+    return <String>[
+      config.ajiDllPath,
+      config.animejanaiConfPath,
+      config.modelDir,
+      config.rifeModelDir,
+      config.statsLogPath,
+      overlayContent,
+    ].join('\u0000');
   }
 
   bool _isStale(int generation) => generation != _opGeneration;

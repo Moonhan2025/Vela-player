@@ -59,10 +59,12 @@ class _RecordingQualityEngine implements QualityProfileEngine {
 
   final List<QualitySlotSpec> slots;
   final List<int> switchCalls = <int>[];
+  final List<int> rebuildCalls = <int>[];
   final List<QualityRuntimeConfig> loadedConfigs = <QualityRuntimeConfig>[];
   final StreamController<int> _slotController =
       StreamController<int>.broadcast();
   int _activeSlot = 0;
+  bool _filterAttached = true;
 
   /// When set, switching to this slot fails (fail-open test).
   int? failOnSlot;
@@ -73,6 +75,11 @@ class _RecordingQualityEngine implements QualityProfileEngine {
     _activeSlot = slot;
   }
 
+  /// Seeds the mounted-filter state without touching the call logs.
+  void seedFilterAttached(bool attached) {
+    _filterAttached = attached;
+  }
+
   @override
   List<QualitySlotSpec> get availableSlots => slots;
 
@@ -80,7 +87,7 @@ class _RecordingQualityEngine implements QualityProfileEngine {
   int get activeSlot => _activeSlot;
 
   @override
-  bool get isFilterAttached => true;
+  bool get isFilterAttached => _filterAttached;
 
   @override
   bool get isFilterFailed => false;
@@ -95,28 +102,41 @@ class _RecordingQualityEngine implements QualityProfileEngine {
   }
 
   @override
-  Future<QualitySwitchResult> switchSlot(int slotIndex) async {
-    switchCalls.add(slotIndex);
+  Future<QualitySwitchResult> switchSlot(int slotIndex) =>
+      _runSlot(slotIndex, rebuilt: false);
+
+  @override
+  Future<QualitySwitchResult> rebuildFilterChain(int slotIndex) =>
+      _runSlot(slotIndex, rebuilt: true);
+
+  Future<QualitySwitchResult> _runSlot(
+    int slotIndex, {
+    required bool rebuilt,
+  }) async {
+    if (rebuilt) {
+      rebuildCalls.add(slotIndex);
+    } else {
+      switchCalls.add(slotIndex);
+    }
     if (failOnSlot != null && slotIndex == failOnSlot) {
       return QualitySwitchResult(
         targetSlot: slotIndex,
         succeeded: false,
         elapsedMs: 1,
+        rebuiltFilterChain: rebuilt,
         errorMessage: 'boom: simulated slot failure',
       );
     }
     _activeSlot = slotIndex;
+    _filterAttached = true;
     _slotController.add(slotIndex);
     return QualitySwitchResult(
       targetSlot: slotIndex,
       succeeded: true,
       elapsedMs: 1,
+      rebuiltFilterChain: rebuilt,
     );
   }
-
-  @override
-  Future<QualitySwitchResult> rebuildFilterChain(int slotIndex) =>
-      switchSlot(slotIndex);
 
   @override
   void markFilterFailed() {}
@@ -338,7 +358,8 @@ void main() {
       expect(status.activation, EnhancementActivation.blocked);
       expect(status.effectivePreset, EnhancementPreset.s0Passthrough);
       expect(status.lastError, contains('boom'));
-      expect(ctx.engine.switchCalls, containsAllInOrder(<int>[1, 0]));
+      expect(ctx.engine.rebuildCalls, contains(1));
+      expect(ctx.engine.switchCalls.last, 0);
       expect(ctx.engine.activeSlot, 0);
     });
 
@@ -768,6 +789,84 @@ void main() {
       expect(afterClose.activation, isNot(EnhancementActivation.blocked));
       expect(afterClose.lastError, isNull);
       expect(ctx.engine.switchCalls, callsAfterClose);
+    });
+  });
+
+  group('VelaEnhancementService · runtime signature rebuild', () {
+    test('legacy mounted filter rebuilds once, then slot switches reuse it',
+        () async {
+      final byor = await createByorTree();
+      final ctx = buildService(byorRoot: byor);
+      // Startup mounted the legacy `vela_runtime.json` chain: attached, but
+      // this service never prepared nor mounted its own config.
+      expect(ctx.engine.isFilterAttached, isTrue);
+      await ctx.service.load();
+      await ctx.service.importRuntime(byor.path);
+      await ctx.service.setEnabled(true);
+
+      final first = await ctx.service.setPreset(
+        EnhancementPreset.s1UpscaleRife,
+      );
+      expect(first.activation, EnhancementActivation.active);
+      expect(ctx.engine.rebuildCalls, <int>[1]);
+      expect(ctx.engine.switchCalls.last, 0); // explicit enable → S0
+      expect(ctx.engine.activeSlot, 1);
+
+      final second = await ctx.service.setPreset(
+        EnhancementPreset.s2AjiBalanced,
+      );
+      expect(second.activation, EnhancementActivation.active);
+      // Same runtime signature: a plain slot command is enough.
+      expect(ctx.engine.rebuildCalls, <int>[1]);
+      expect(ctx.engine.switchCalls.last, 3);
+      expect(ctx.engine.activeSlot, 3);
+    });
+
+    test('second BYOR and re-import after remove both rebuild the chain',
+        () async {
+      final byorA = await createByorTree();
+      final byorB = await createByorTree();
+      final ctx = buildService(byorRoot: byorA);
+      await ctx.service.load();
+      await ctx.service.importRuntime(byorA.path);
+      await ctx.service.setEnabled(true);
+      await ctx.service.setPreset(EnhancementPreset.s1UpscaleRife);
+      expect(ctx.engine.rebuildCalls, <int>[1]);
+
+      // Switching to a different BYOR root changes every config path.
+      await ctx.service.importRuntime(byorB.path);
+      expect(ctx.engine.rebuildCalls, <int>[1, 1]);
+      expect(ctx.engine.activeSlot, 1);
+
+      // Remove clears the mounted/prepared signatures; a later re-import must
+      // rebuild instead of trusting the stale chain.
+      await ctx.service.removeRuntime();
+      expect(ctx.engine.activeSlot, 0);
+      await ctx.service.importRuntime(byorA.path);
+      await ctx.service.setPreset(EnhancementPreset.s1UpscaleRife);
+      expect(ctx.engine.rebuildCalls, <int>[1, 1, 1]);
+      expect(ctx.engine.activeSlot, 1);
+    });
+
+    test('prepared startup config activates with a plain slot switch',
+        () async {
+      final byor = await createByorTree();
+      final ctx = buildService(byorRoot: byor);
+      await ctx.service.load();
+      await ctx.service.importRuntime(byor.path);
+      final prepared = await ctx.service.prepareRuntimeConfig();
+      expect(prepared, isNotNull);
+      expect(ctx.engine.isFilterAttached, isTrue);
+
+      await ctx.service.setEnabled(true);
+      final status = await ctx.service.setPreset(
+        EnhancementPreset.s1UpscaleRife,
+      );
+      expect(status.activation, EnhancementActivation.active);
+      // The engine already holds this exact prepared config: no rebuild.
+      expect(ctx.engine.rebuildCalls, isEmpty);
+      expect(ctx.engine.switchCalls.last, 1);
+      expect(ctx.engine.activeSlot, 1);
     });
   });
 }
