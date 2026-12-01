@@ -1,10 +1,10 @@
 /// User-visible Vela version.
 ///
 /// Keep this in sync with `version:` in `apps/vela_desktop/pubspec.yaml`
-/// (`0.7.2+8`); [kAppVersion] is the SemVer part without the `+build`
+/// (`0.8.0+9`); [kAppVersion] is the SemVer part without the `+build`
 /// metadata, because that is what release tags and the update check compare.
 /// `test/app_version_test.dart` guards the pair.
-const String kAppVersion = '0.7.2';
+const String kAppVersion = '0.8.0';
 
-/// Release channel label used by packaging output names (`m4`).
-const String kAppReleaseChannel = 'm4';
+/// Release channel label used by packaging output names (`m5`).
+const String kAppReleaseChannel = 'm5';

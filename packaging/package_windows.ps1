@@ -84,8 +84,8 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-# Release channel label used in artifact names (m4 / 0.7.2).
-$channel = 'm4'
+# Release channel label used in artifact names (m5 / 0.8.0).
+$channel = 'm5'
 
 $repoRoot = (Resolve-Path -LiteralPath (Split-Path -Parent $PSScriptRoot)).Path
 $appRoot = Join-Path $repoRoot 'apps/vela_desktop'

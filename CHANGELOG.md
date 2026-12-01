@@ -5,7 +5,26 @@
 
 ## [Unreleased]
 
-（暂无）
+> **M5a（v0.8.0 开发中）**：应用中控基座 + NVIDIA AI 增强（AJI 原生加速）合规运行时管理。
+> 版本线 `0.8.0+9`，渠道 `m5`（产物名 `Vela-Setup-m5.exe`、`Vela-m5-portable.zip`）。
+
+### 新增
+
+- **Vela 控制中心**：居中分栏薄壳 + 左栏 5 个独立无壳面板（画质增强中控 / 播放与字幕 / 弹幕 / 常规与更新 / 诊断与关于），整体替换旧右侧设置抽屉与诊断抽屉；`Ctrl+Shift+D` 直达「诊断与关于」，`Esc` 沿「OSD 浮层 → 选集抽屉 → 控制中心 → `i/T` → 全屏」阶梯关闭，控制中心打开时播放快捷键与 `Ctrl+D` 搜索不再误触。
+- **空载工作台**：拖放/打开视频、最近观看续播、增强状态胶囊与控制中心入口。
+- **NVIDIA AI 增强（AJI 原生加速）**：`vela_enhancement.json` 隔离存储（`.tmp` 原子写 + 串行写 + 损坏恢复），BYOR 自备运行时只读预检（`aji*.dll` / `nvinfer_11.dll` / 模型 / conf），S0–S3 档位解析与 native-first 参数（TensorRT / native / 关闭自动回退），预检缺件或损坏时 100% fail-open 回 S0 并列出缺件。
+- **超边界自动直通**：S1/S2/S3 下片源超出 540p–1080p 或 >31fps 时自动原画直通，并在播放器、增强胶囊、`i/T` 信息页与诊断摘要显式提示。
+
+### 变更
+
+- 诊断内容并入控制中心「诊断与关于」页，继续使用 `StartupDiagnosticsSummary` 单源脱敏与一键复制；旧 `settings_drawer.dart` / `diagnostics_drawer.dart` 下线，不保留双入口。
+- 应用图标、安装器与卸载器保持一致；`vela_runtime.json` 的零盘符与 `danmu_api` 相对启动契约不变。
+- 版本线 `0.7.2+8` → `0.8.0+9`；安装器 `APP_VERSION` / `VIProductVersion` 为 `0.8.0` / `0.8.0.0`。
+
+### 合规
+
+- 官方 Manifest 锁定上游 AnimeJaNai 3.12.5，仅记录元信息；3 个组件的文件名、字节数与 SHA-256 均已核实（3/3）。
+- TensorRT Runtime 与 RIFE 组件的许可证字段仍为显式 `unresolved`（许可待核），不随包携带任何二进制/模型（零 rehost）。
 
 ## [0.7.2] - 2026-12-01
 
