@@ -1,0 +1,579 @@
+import 'dart:math' as math;
+
+import 'package:meta/meta.dart';
+
+import 'enhancement_manifest.dart';
+import 'enhancement_preferences.dart';
+
+/// Profile of managed components requested for download/installation.
+enum EnhancementInstallProfile { baseOnly, fullWithRife, rifeAddonOnly }
+
+/// Fine-grained phase of a managed enhancement download/install task.
+enum EnhancementDownloadPhase {
+  idle,
+  preflightSpace,
+  downloading,
+  paused,
+  verifying,
+  extracting,
+  inspecting,
+  activating,
+  completed,
+  cancelled,
+  failed,
+}
+
+/// Structured error code emitted by managed runtime download and extraction.
+enum EnhancementDownloadErrorCode {
+  none,
+  manifestIncomplete,
+  networkError,
+  proxyError,
+  timeout,
+  insufficientDiskSpace,
+  rangeMismatch,
+  sizeMismatch,
+  digestMismatch,
+  extractorMissing,
+  unsafeArchivePath,
+  extractionFailed,
+  layoutInvalid,
+  fileLockedDeferred,
+  cancelled,
+  unknown,
+}
+
+/// Overall health and install state of the managed enhancement runtime.
+enum ManagedRuntimeStateKind {
+  notInstalled,
+  installedBaseOnly,
+  installedFull,
+  updateAvailable,
+  corrupted,
+}
+
+/// Per-component download and extraction progress snapshot.
+@immutable
+class EnhancementComponentProgress {
+  const EnhancementComponentProgress({
+    required this.componentId,
+    required this.fileName,
+    required this.phase,
+    this.receivedBytes = 0,
+    this.totalBytes = 0,
+    this.extractFraction = 0.0,
+    this.resumed = false,
+    this.errorCode = EnhancementDownloadErrorCode.none,
+    this.errorMessage,
+  });
+
+  final String componentId;
+  final String fileName;
+  final EnhancementDownloadPhase phase;
+  final int receivedBytes;
+  final int totalBytes;
+  final double extractFraction;
+  final bool resumed;
+  final EnhancementDownloadErrorCode errorCode;
+  final String? errorMessage;
+
+  double get downloadFraction {
+    if (totalBytes <= 0) {
+      return 0.0;
+    }
+    return (receivedBytes / totalBytes).clamp(0.0, 1.0);
+  }
+}
+
+/// Immutable overall progress and state for a managed download/install task.
+@immutable
+class EnhancementDownloadTaskState {
+  const EnhancementDownloadTaskState({
+    this.phase = EnhancementDownloadPhase.idle,
+    this.profile = EnhancementInstallProfile.baseOnly,
+    this.components = const <EnhancementComponentProgress>[],
+    this.activeComponentId,
+    this.receivedBytes = 0,
+    this.totalBytes = 0,
+    this.speedBytesPerSec = 0,
+    this.extractFraction = 0.0,
+    this.requiredDiskBytes = 0,
+    this.availableDiskBytes,
+    this.errorCode = EnhancementDownloadErrorCode.none,
+    this.errorMessage,
+    this.proxyDisplay = '',
+  });
+
+  static const EnhancementDownloadTaskState idle =
+      EnhancementDownloadTaskState(phase: EnhancementDownloadPhase.idle);
+
+  final EnhancementDownloadPhase phase;
+  final EnhancementInstallProfile profile;
+  final List<EnhancementComponentProgress> components;
+  final String? activeComponentId;
+  final int receivedBytes;
+  final int totalBytes;
+  final int speedBytesPerSec;
+  final double extractFraction;
+  final int requiredDiskBytes;
+  final int? availableDiskBytes;
+  final EnhancementDownloadErrorCode errorCode;
+  final String? errorMessage;
+  final String proxyDisplay;
+
+  bool get isRunning =>
+      phase == EnhancementDownloadPhase.preflightSpace ||
+      phase == EnhancementDownloadPhase.downloading ||
+      phase == EnhancementDownloadPhase.verifying ||
+      phase == EnhancementDownloadPhase.extracting ||
+      phase == EnhancementDownloadPhase.inspecting ||
+      phase == EnhancementDownloadPhase.activating;
+
+  bool get canPause => phase == EnhancementDownloadPhase.downloading;
+
+  bool get canResume => phase == EnhancementDownloadPhase.paused;
+
+  bool get canCancel => isRunning || phase == EnhancementDownloadPhase.paused;
+
+  double get overallDownloadFraction {
+    if (totalBytes <= 0) {
+      return 0.0;
+    }
+    return (receivedBytes / totalBytes).clamp(0.0, 1.0);
+  }
+}
+
+/// One materialized release slot recorded inside [ManagedRuntimeIndex].
+@immutable
+class ManagedRuntimeReleaseRecord {
+  const ManagedRuntimeReleaseRecord({
+    required this.installId,
+    required this.bundleVersion,
+    required this.componentIds,
+    required this.componentSha256s,
+    required this.installedAtIso,
+  });
+
+  final String installId;
+  final String bundleVersion;
+  final List<String> componentIds;
+  final Map<String, String> componentSha256s;
+  final String installedAtIso;
+
+  bool get hasBase =>
+      componentIds.contains(EnhancementComponentIds.overlay) &&
+      componentIds.contains(EnhancementComponentIds.trtRuntime);
+
+  bool get hasRife => componentIds.contains(EnhancementComponentIds.rife);
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'installId': installId,
+    'bundleVersion': bundleVersion,
+    'componentIds': componentIds,
+    'componentSha256s': componentSha256s,
+    'installedAtIso': installedAtIso,
+  };
+
+  static ManagedRuntimeReleaseRecord? fromJson(Object? raw) {
+    if (raw is! Map) {
+      return null;
+    }
+
+    final Object? rawInstallId = raw['installId'];
+    if (rawInstallId is! String || rawInstallId.trim().isEmpty) {
+      return null;
+    }
+
+    final Object? rawBundleVersion = raw['bundleVersion'];
+    final Object? rawInstalledAtIso = raw['installedAtIso'];
+    final Object? rawComponentIds = raw['componentIds'];
+    final Object? rawSha256s = raw['componentSha256s'];
+
+    final componentIds = <String>[];
+    if (rawComponentIds is List) {
+      for (final item in rawComponentIds) {
+        if (item is String && item.trim().isNotEmpty) {
+          componentIds.add(item.trim());
+        }
+      }
+    }
+
+    final componentSha256s = <String, String>{};
+    if (rawSha256s is Map) {
+      for (final entry in rawSha256s.entries) {
+        final key = entry.key;
+        final value = entry.value;
+        if (key is String &&
+            key.trim().isNotEmpty &&
+            value is String &&
+            value.trim().isNotEmpty) {
+          componentSha256s[key.trim()] = value.trim();
+        }
+      }
+    }
+
+    return ManagedRuntimeReleaseRecord(
+      installId: rawInstallId.trim(),
+      bundleVersion:
+          rawBundleVersion is String ? rawBundleVersion.trim() : '',
+      componentIds: List<String>.unmodifiable(componentIds),
+      componentSha256s: Map<String, String>.unmodifiable(componentSha256s),
+      installedAtIso:
+          rawInstalledAtIso is String ? rawInstalledAtIso.trim() : '',
+    );
+  }
+}
+
+/// Persisted index of managed enhancement releases and deferred cleanups.
+@immutable
+class ManagedRuntimeIndex {
+  const ManagedRuntimeIndex({
+    this.schemaVersion = currentSchemaVersion,
+    this.activeInstallId = '',
+    this.releases = const <ManagedRuntimeReleaseRecord>[],
+    this.pendingCleanupIds = const <String>[],
+  });
+
+  static const int currentSchemaVersion = 1;
+
+  static const ManagedRuntimeIndex empty = ManagedRuntimeIndex(
+    schemaVersion: currentSchemaVersion,
+  );
+
+  final int schemaVersion;
+  final String activeInstallId;
+  final List<ManagedRuntimeReleaseRecord> releases;
+  final List<String> pendingCleanupIds;
+
+  ManagedRuntimeReleaseRecord? get activeRelease {
+    final targetId = activeInstallId.trim();
+    if (targetId.isEmpty) {
+      return null;
+    }
+    for (final release in releases) {
+      if (release.installId == targetId) {
+        return release;
+      }
+    }
+    return null;
+  }
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'schemaVersion': schemaVersion,
+    'activeInstallId': activeInstallId,
+    'releases': releases
+        .map((release) => release.toJson())
+        .toList(growable: false),
+    'pendingCleanupIds': pendingCleanupIds,
+  };
+
+  static ManagedRuntimeIndex fromJson(Object? raw) {
+    if (raw is! Map) {
+      return empty;
+    }
+
+    final Object? rawVersion = raw['schemaVersion'];
+    final Object? rawActiveId = raw['activeInstallId'];
+    final Object? rawReleases = raw['releases'];
+    final Object? rawPending = raw['pendingCleanupIds'];
+
+    final releases = <ManagedRuntimeReleaseRecord>[];
+    if (rawReleases is List) {
+      for (final item in rawReleases) {
+        final parsed = ManagedRuntimeReleaseRecord.fromJson(item);
+        if (parsed != null) {
+          releases.add(parsed);
+        }
+      }
+    }
+
+    final pending = <String>[];
+    if (rawPending is List) {
+      for (final item in rawPending) {
+        if (item is String && item.trim().isNotEmpty) {
+          pending.add(item.trim());
+        }
+      }
+    }
+
+    return ManagedRuntimeIndex(
+      schemaVersion:
+          rawVersion is int ? rawVersion : currentSchemaVersion,
+      activeInstallId: rawActiveId is String ? rawActiveId.trim() : '',
+      releases: List<ManagedRuntimeReleaseRecord>.unmodifiable(releases),
+      pendingCleanupIds: List<String>.unmodifiable(pending),
+    );
+  }
+}
+
+/// UI-facing snapshot of the managed runtime state and environment facts.
+@immutable
+class ManagedRuntimeSnapshot {
+  const ManagedRuntimeSnapshot({
+    this.kind = ManagedRuntimeStateKind.notInstalled,
+    this.activeSource = EnhancementRuntimeSource.none,
+    this.installedBundleVersion = '',
+    this.targetBundleVersion = EnhancementManifest.upstreamVersion,
+    this.installedComponentIds = const <String>[],
+    this.hasBase = false,
+    this.hasRife = false,
+    this.hasPendingCleanup = false,
+    this.managedRootDisplay = '',
+    this.byorBound = false,
+    this.proxyOverride = '',
+    this.extractorAvailable = true,
+    this.extractorLabel = '',
+    this.lastMessage,
+  });
+
+  static const ManagedRuntimeSnapshot initial = ManagedRuntimeSnapshot(
+    kind: ManagedRuntimeStateKind.notInstalled,
+    activeSource: EnhancementRuntimeSource.none,
+  );
+
+  final ManagedRuntimeStateKind kind;
+  final EnhancementRuntimeSource activeSource;
+  final String installedBundleVersion;
+  final String targetBundleVersion;
+  final List<String> installedComponentIds;
+  final bool hasBase;
+  final bool hasRife;
+  final bool hasPendingCleanup;
+  final String managedRootDisplay;
+  final bool byorBound;
+  final String proxyOverride;
+  final bool extractorAvailable;
+  final String extractorLabel;
+  final String? lastMessage;
+
+  bool get isInstalled =>
+      kind == ManagedRuntimeStateKind.installedBaseOnly ||
+      kind == ManagedRuntimeStateKind.installedFull ||
+      kind == ManagedRuntimeStateKind.updateAvailable;
+
+  bool get canInstallRifeAddon =>
+      (kind == ManagedRuntimeStateKind.installedBaseOnly ||
+          (isInstalled && hasBase)) &&
+      !hasRife;
+
+  bool get hasUpdate {
+    if (kind == ManagedRuntimeStateKind.updateAvailable) {
+      return true;
+    }
+    if (!isInstalled) {
+      return false;
+    }
+    final installed = installedBundleVersion.trim();
+    final target = targetBundleVersion.trim();
+    return installed.isNotEmpty && target.isNotEmpty && installed != target;
+  }
+}
+
+/// Pure domain policy helpers for managed runtime download, validation and
+/// canonical MIT default configuration generation.
+abstract final class EnhancementDownloadPolicy {
+  static const int extractionMultiplier = 4;
+  static const int safetyMarginBytes = 512 * 1024 * 1024;
+
+  static const Set<String> _windowsReservedNames = <String>{
+    'CON',
+    'PRN',
+    'AUX',
+    'NUL',
+    'COM1',
+    'COM2',
+    'COM3',
+    'COM4',
+    'COM5',
+    'COM6',
+    'COM7',
+    'COM8',
+    'COM9',
+    'LPT1',
+    'LPT2',
+    'LPT3',
+    'LPT4',
+    'LPT5',
+    'LPT6',
+    'LPT7',
+    'LPT8',
+    'LPT9',
+  };
+
+  /// Selects the ordered manifest components needed for [profile].
+  static List<EnhancementComponent> selectComponents({
+    required EnhancementManifest manifest,
+    required EnhancementInstallProfile profile,
+  }) {
+    final ids = switch (profile) {
+      EnhancementInstallProfile.baseOnly => const <String>[
+        EnhancementComponentIds.overlay,
+        EnhancementComponentIds.trtRuntime,
+      ],
+      EnhancementInstallProfile.fullWithRife => const <String>[
+        EnhancementComponentIds.overlay,
+        EnhancementComponentIds.trtRuntime,
+        EnhancementComponentIds.rife,
+      ],
+      EnhancementInstallProfile.rifeAddonOnly => const <String>[
+        EnhancementComponentIds.rife,
+      ],
+    };
+
+    final selected = <EnhancementComponent>[];
+    for (final id in ids) {
+      final component = manifest.componentById(id);
+      if (component != null) {
+        selected.add(component);
+      }
+    }
+    return List<EnhancementComponent>.unmodifiable(selected);
+  }
+
+  /// Estimates required free bytes for downloading and unpacking [components].
+  static int estimateRequiredDiskBytes(
+    List<EnhancementComponent> components, {
+    Map<String, int> existingPartBytes = const <String, int>{},
+    int baseReleaseCopyBytes = 0,
+  }) {
+    var total = math.max(0, baseReleaseCopyBytes) + safetyMarginBytes;
+    for (final component in components) {
+      final archiveBytes = math.max(0, component.sizeBytes ?? 0);
+      final existingPart = math.max(0, existingPartBytes[component.id] ?? 0);
+      final remainingDownload = math.max(0, archiveBytes - existingPart);
+
+      final installedBytes = component.installedBytes;
+      final unpackedBytes = (installedBytes != null && installedBytes > 0)
+          ? installedBytes
+          : archiveBytes * extractionMultiplier;
+
+      total += remainingDownload + unpackedBytes;
+    }
+    return math.max(0, total);
+  }
+
+  /// Validates that an archive entry path is strictly relative and safe on
+  /// Windows (rejects traversal, drive prefixes, UNC paths, NUL bytes, and
+  /// Windows reserved device names).
+  static bool isSafeArchiveRelativePath(String rawPath) {
+    if (rawPath.trim().isEmpty || rawPath.contains('\x00')) {
+      return false;
+    }
+
+    final normalized = rawPath.replaceAll('\\', '/');
+    if (normalized.startsWith('/')) {
+      return false;
+    }
+    if (RegExp(r'^[A-Za-z]:').hasMatch(normalized)) {
+      return false;
+    }
+
+    final trimmedTrailing = normalized.endsWith('/')
+        ? normalized.substring(0, normalized.length - 1)
+        : normalized;
+    if (trimmedTrailing.isEmpty) {
+      return false;
+    }
+
+    final segments = trimmedTrailing.split('/');
+    for (final segment in segments) {
+      if (segment.isEmpty || segment == '.' || segment == '..') {
+        return false;
+      }
+      final dotIndex = segment.indexOf('.');
+      final stem = (dotIndex >= 0 ? segment.substring(0, dotIndex) : segment)
+          .trimRight()
+          .toUpperCase();
+      if (_windowsReservedNames.contains(stem)) {
+        return false;
+      }
+    }
+
+    return true;
+  }
+
+  /// Evaluates the managed runtime install state from persisted [index], target
+  /// [manifest], and verified on-disk file checks.
+  static ManagedRuntimeStateKind evaluateManagedState({
+    required ManagedRuntimeIndex index,
+    required EnhancementManifest manifest,
+    required bool baseFilesVerified,
+    required bool rifeFileVerified,
+  }) {
+    if (index.activeInstallId.trim().isEmpty) {
+      return ManagedRuntimeStateKind.notInstalled;
+    }
+
+    final active = index.activeRelease;
+    if (active == null || !active.hasBase || !baseFilesVerified) {
+      return ManagedRuntimeStateKind.corrupted;
+    }
+    if (active.hasRife && !rifeFileVerified) {
+      return ManagedRuntimeStateKind.corrupted;
+    }
+
+    if (active.bundleVersion.trim() != manifest.upstreamVersion.trim()) {
+      return ManagedRuntimeStateKind.updateAvailable;
+    }
+
+    for (final componentId in active.componentIds) {
+      final recordedSha = active.componentSha256s[componentId];
+      final targetSha = manifest.componentById(componentId)?.sha256;
+      if (recordedSha != null &&
+          recordedSha.trim().isNotEmpty &&
+          targetSha != null &&
+          targetSha.trim().isNotEmpty &&
+          recordedSha.trim().toLowerCase() != targetSha.trim().toLowerCase()) {
+        return ManagedRuntimeStateKind.updateAvailable;
+      }
+    }
+
+    return active.hasRife
+        ? ManagedRuntimeStateKind.installedFull
+        : ManagedRuntimeStateKind.installedBaseOnly;
+  }
+
+  /// Generates the canonical MIT-licensed default `animejanai.conf` aligned
+  /// with `AnimeJaNaiQualityEngine.parseAnimeJaNaiConf` and
+  /// `EnhancementPresetResolver.resolveSlot`.
+  static String defaultManagedAnimeJaNaiConf() {
+    return '''[global]
+config_version=3
+backend=${EnhancementNativeFirst.backend}
+native=${EnhancementNativeFirst.native}
+backend_auto_fallback=${EnhancementNativeFirst.backendAutoFallback}
+
+[slot_1]
+profile_name=AnimeJaNai V3.1 Balanced + RIFE 4.26
+chain_1_min_resolution=960x540
+chain_1_max_resolution=1920x1080
+chain_1_max_fps=31
+chain_1_upscale=yes
+chain_1_model_1_name=2x_AnimeJaNai_HD_V3.1_Balanced_SPANF3_b8f64_unshuffle_fp16.onnx
+chain_1_rife=yes
+chain_1_rife_model=rife_v4.26.onnx
+chain_1_rife_factor_numerator=2
+chain_1_rife_factor_denominator=1
+
+[slot_2]
+profile_name=AnimeJaNai V3.1 Balanced
+chain_1_min_resolution=960x540
+chain_1_max_resolution=1920x1080
+chain_1_max_fps=31
+chain_1_upscale=yes
+chain_1_model_1_name=2x_AnimeJaNai_HD_V3.1_Balanced_SPANF3_b8f64_unshuffle_fp16.onnx
+chain_1_rife=no
+
+[slot_3]
+profile_name=RIFE 4.26 Only
+chain_1_min_resolution=960x540
+chain_1_max_resolution=1920x1080
+chain_1_max_fps=31
+chain_1_upscale=no
+chain_1_rife=yes
+chain_1_rife_model=rife_v4.26.onnx
+chain_1_rife_factor_numerator=2
+chain_1_rife_factor_denominator=1
+''';
+  }
+}

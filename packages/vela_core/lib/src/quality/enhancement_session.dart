@@ -1,5 +1,6 @@
 import 'package:meta/meta.dart';
 
+import 'enhancement_preferences.dart';
 import 'enhancement_preflight.dart';
 import 'enhancement_preset.dart';
 
@@ -59,6 +60,7 @@ class EnhancementSessionInput {
     required this.byorVerified,
     required this.resolvedSlot,
     required this.rangeStatus,
+    this.runtimeSource = EnhancementRuntimeSource.none,
     this.gpuLabel = '',
     this.runtimeRootDisplay = '',
     this.lastError,
@@ -72,6 +74,7 @@ class EnhancementSessionInput {
   final bool byorVerified;
   final int? resolvedSlot;
   final EnhancementRangeStatus rangeStatus;
+  final EnhancementRuntimeSource runtimeSource;
   final String gpuLabel;
   final String runtimeRootDisplay;
   final String? lastError;
@@ -87,6 +90,7 @@ class EnhancementStatus {
     required this.activation,
     required this.gpuTier,
     required this.preflight,
+    this.runtimeSource = EnhancementRuntimeSource.none,
     this.gpuLabel = '',
     this.runtimeRootDisplay = '',
     this.resolvedSlot,
@@ -117,6 +121,7 @@ class EnhancementStatus {
   final EnhancementPreset effectivePreset;
   final EnhancementActivation activation;
   final EnhancementGpuTier gpuTier;
+  final EnhancementRuntimeSource runtimeSource;
   final String gpuLabel;
 
   /// Sanitized runtime root for diagnostics (never a raw absolute path).
@@ -155,7 +160,7 @@ class EnhancementStatus {
         }
         return preflight.blockingItems.isNotEmpty
             ? preflight.blockingItems.first.hint
-            : '导入自备（BYOR）AnimeJaNai 运行时后可启用增强。';
+            : '请在控制中心一键下载托管运行时，或导入自备（BYOR）AnimeJaNai 运行时后可启用增强。';
       case EnhancementActivation.blocked:
         final error = lastError;
         if (error != null && error.trim().isNotEmpty) {
@@ -192,6 +197,7 @@ EnhancementStatus resolveEnhancementStatus(EnhancementSessionInput input) {
       byorBound: input.byorBound,
       byorVerified: input.byorVerified,
       presetSlotAvailable: input.resolvedSlot != null,
+      runtimeSource: input.runtimeSource,
     ),
   );
 
@@ -230,6 +236,7 @@ EnhancementStatus resolveEnhancementStatus(EnhancementSessionInput input) {
         isActive ? input.requestedPreset : EnhancementPreset.s0Passthrough,
     activation: activation,
     gpuTier: preflight.gpuTier,
+    runtimeSource: input.runtimeSource,
     gpuLabel: input.gpuLabel,
     runtimeRootDisplay: input.runtimeRootDisplay,
     resolvedSlot: input.resolvedSlot,

@@ -1,5 +1,6 @@
 import 'package:meta/meta.dart';
 
+import 'enhancement_preferences.dart';
 import 'enhancement_preset.dart';
 
 /// Hardware tier for the NVIDIA TensorRT enhancement runtime.
@@ -134,6 +135,7 @@ class EnhancementPreflightInput {
     required this.byorBound,
     required this.byorVerified,
     required this.presetSlotAvailable,
+    this.runtimeSource = EnhancementRuntimeSource.none,
   });
 
   final EnhancementGpuInfo gpu;
@@ -142,6 +144,7 @@ class EnhancementPreflightInput {
   final bool byorBound;
   final bool byorVerified;
   final bool presetSlotAvailable;
+  final EnhancementRuntimeSource runtimeSource;
 }
 
 /// Pure preflight verdict.
@@ -199,7 +202,13 @@ EnhancementPreflightResult evaluateEnhancementPreflight(
 
   final items = <EnhancementMissingItem>[];
   void add(EnhancementCheckId id, {required bool blocking}) {
-    items.add(_missingItem(id, blocking: blocking));
+    items.add(
+      _missingItem(
+        id,
+        blocking: blocking,
+        runtimeSource: input.runtimeSource,
+      ),
+    );
   }
 
   switch (tier) {
@@ -250,6 +259,7 @@ EnhancementPreflightResult evaluateEnhancementPreflight(
 EnhancementMissingItem _missingItem(
   EnhancementCheckId id, {
   required bool blocking,
+  required EnhancementRuntimeSource runtimeSource,
 }) {
   return switch (id) {
     EnhancementCheckId.gpuUnsupported => EnhancementMissingItem(
@@ -279,7 +289,7 @@ EnhancementMissingItem _missingItem(
     EnhancementCheckId.nvinferMissing => EnhancementMissingItem(
       id: id,
       label: '缺少 nvinfer_11.dll',
-      hint: '需要 TensorRT 11.4 运行时；请导入完整的自备运行时目录。',
+      hint: '需要 TensorRT 11.4 运行时；请下载托管运行时或导入完整的自备运行时目录。',
       blocking: blocking,
     ),
     EnhancementCheckId.confMissing => EnhancementMissingItem(
@@ -297,19 +307,25 @@ EnhancementMissingItem _missingItem(
     EnhancementCheckId.rifeModelMissing => EnhancementMissingItem(
       id: id,
       label: '缺少 RIFE 4.26 模型',
-      hint: '运行时 rife 目录中未找到 rife_v4.26.onnx。',
+      hint: runtimeSource == EnhancementRuntimeSource.managed
+          ? '当前仅安装基础超分组件；如需 S1/S3 补帧，请在控制中心安装可选 RIFE 4.26 扩展包（rife_v4.26.onnx）。'
+          : '运行时 rife 目录中未找到 rife_v4.26.onnx。',
       blocking: blocking,
     ),
     EnhancementCheckId.byorNotBound => EnhancementMissingItem(
       id: id,
       label: '未绑定增强运行时',
-      hint: '请在控制中心导入自备（BYOR）AnimeJaNai 运行时目录。',
+      hint: runtimeSource == EnhancementRuntimeSource.managed
+          ? '托管增强运行时尚未就绪，请在控制中心下载托管运行时，或导入自备（BYOR）AnimeJaNai 运行时目录。'
+          : '请在控制中心一键下载托管运行时，或导入自备（BYOR）AnimeJaNai 运行时目录。',
       blocking: blocking,
     ),
     EnhancementCheckId.byorNotVerified => EnhancementMissingItem(
       id: id,
       label: '运行时代码未校验',
-      hint: '尚未完成 BYOR 校验，增强可能不可用。',
+      hint: runtimeSource == EnhancementRuntimeSource.managed
+          ? '尚未完成托管运行时校验，增强可能不可用。'
+          : '尚未完成 BYOR 校验，增强可能不可用。',
       blocking: blocking,
     ),
     EnhancementCheckId.presetSlotMissing => EnhancementMissingItem(

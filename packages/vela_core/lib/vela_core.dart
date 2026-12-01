@@ -11,6 +11,7 @@ export 'src/media/media_source.dart';
 export 'src/media/playback_queue.dart';
 export 'src/playback/player_backend.dart';
 export 'src/playback/surface_host.dart';
+export 'src/quality/enhancement_download.dart';
 export 'src/quality/enhancement_manifest.dart';
 export 'src/quality/enhancement_preferences.dart';
 export 'src/quality/enhancement_preflight.dart';

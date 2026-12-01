@@ -9,6 +9,20 @@ import 'package:meta/meta.dart';
 /// being guessed.
 enum EnhancementDigestStatus { verified, unresolved }
 
+/// Archive extraction target metadata for an [EnhancementComponent].
+@immutable
+class EnhancementArchiveLayout {
+  const EnhancementArchiveLayout({
+    this.targetSubdir = '',
+    this.stripLeadingPrefix = '',
+    this.verified = false,
+  });
+
+  final String targetSubdir;
+  final String stripLeadingPrefix;
+  final bool verified;
+}
+
 /// Metadata-only description of one piece of the official AnimeJaNai
 /// enhancement runtime.
 ///
@@ -27,6 +41,10 @@ class EnhancementComponent {
     required this.license,
     required this.metadataUrl,
     required this.contentsNote,
+    this.downloadUrl = '',
+    this.installedBytes,
+    this.requiredForBase = false,
+    this.archiveLayout = const EnhancementArchiveLayout(),
   });
 
   final String id;
@@ -55,9 +73,23 @@ class EnhancementComponent {
   /// Human-readable description of what the archive contains.
   final String contentsNote;
 
+  /// Direct upstream archive download URL when available.
+  final String downloadUrl;
+
+  /// Verified unpacked byte size on disk when known, otherwise `null`.
+  final int? installedBytes;
+
+  /// Whether this component is part of the base upscale-capable install.
+  final bool requiredForBase;
+
+  /// Verified extraction layout relative to the managed release root.
+  final EnhancementArchiveLayout archiveLayout;
+
   bool get isVerified => digestStatus == EnhancementDigestStatus.verified;
 
   bool get isUnresolved => digestStatus == EnhancementDigestStatus.unresolved;
+
+  bool get hasDownloadUrl => downloadUrl.trim().isNotEmpty;
 }
 
 /// Stable identifiers for the three official components.
@@ -105,6 +137,15 @@ class EnhancementManifest {
             'https://github.com/the-database/mpv-AnimeJaNai/releases/tag/3.12.5',
         contentsNote:
             'AnimeJaNai 3.12.5 Windows overlay：aji 推理运行时、onnx 模型目录与配置模板（不含 TensorRT 运行时）',
+        downloadUrl:
+            'https://github.com/the-database/mpv-AnimeJaNai/releases/download/3.12.5/mpv-upscale-2x_animejanai-overlay-3.12.5.7z',
+        installedBytes: null,
+        requiredForBase: true,
+        archiveLayout: EnhancementArchiveLayout(
+          targetSubdir: '',
+          stripLeadingPrefix: '',
+          verified: true,
+        ),
       ),
       const EnhancementComponent(
         id: EnhancementComponentIds.trtRuntime,
@@ -120,6 +161,16 @@ class EnhancementManifest {
             'https://github.com/the-database/animejanai-inference/releases/tag/runtime-2',
         contentsNote:
             'TensorRT 11.4.0.106 / CUDA 13.4 运行时（nvinfer_11.dll、nvinfer_plugin_11.dll 等）',
+        downloadUrl:
+            'https://github.com/the-database/animejanai-inference/releases/download/runtime-2/trt-runtime-windows-x64.7z',
+        installedBytes: 444617063,
+        requiredForBase: true,
+        archiveLayout: EnhancementArchiveLayout(
+          targetSubdir:
+              'animejanai/runtime/packs/trt-runtime/11.4.0.106-cuda13.4',
+          stripLeadingPrefix: '',
+          verified: true,
+        ),
       ),
       const EnhancementComponent(
         id: EnhancementComponentIds.rife,
@@ -133,7 +184,16 @@ class EnhancementManifest {
         license: 'unresolved',
         metadataUrl:
             'https://github.com/the-database/mpv-AnimeJaNai/releases/tag/3.12.5',
-        contentsNote: '仅 rife_v4.26.onnx',
+        contentsNote: 'RIFE 4.7–4.26 FP16 ONNX 模型包（含 rife_v4.26.onnx）',
+        downloadUrl:
+            'https://github.com/the-database/mpv-AnimeJaNai/releases/download/3.12.5/component-rife.7z',
+        installedBytes: 506592135,
+        requiredForBase: false,
+        archiveLayout: EnhancementArchiveLayout(
+          targetSubdir: '',
+          stripLeadingPrefix: '',
+          verified: true,
+        ),
       ),
     ],
   );

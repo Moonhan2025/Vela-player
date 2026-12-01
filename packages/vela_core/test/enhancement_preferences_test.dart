@@ -7,11 +7,13 @@ void main() {
   group('EnhancementPreferences', () {
     test('defaults are disabled S0 with no BYOR root', () {
       const defaults = EnhancementPreferences.defaults;
-      expect(EnhancementPreferences.schemaVersion, 1);
+      expect(EnhancementPreferences.schemaVersion, 2);
       expect(defaults.enabled, isFalse);
       expect(defaults.preset, EnhancementPreset.s0Passthrough);
       expect(defaults.byorRoot, '');
       expect(defaults.hasByorRoot, isFalse);
+      expect(defaults.runtimeSource, EnhancementRuntimeSource.none);
+      expect(defaults.proxyOverride, '');
     });
 
     test('toJson writes the frozen schema', () {
@@ -21,10 +23,12 @@ void main() {
         byorRoot: 'D:/VelaRuntime',
       );
       expect(prefs.toJson(), <String, Object?>{
-        'schemaVersion': 1,
+        'schemaVersion': 2,
         'enabled': true,
         'preset': 's2AjiBalanced',
         'byorRoot': 'D:/VelaRuntime',
+        'runtimeSource': 'byor',
+        'proxyOverride': '',
       });
     });
 

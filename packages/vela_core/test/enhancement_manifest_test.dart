@@ -33,7 +33,10 @@ void main() {
       expect(overlay.fileName, 'mpv-upscale-2x_animejanai-overlay-3.12.5.7z');
       expect(trt.fileName, 'trt-runtime-windows-x64.7z');
       expect(rife.fileName, 'component-rife.7z');
-      expect(rife.contentsNote, '仅 rife_v4.26.onnx');
+      expect(
+        rife.contentsNote,
+        'RIFE 4.7–4.26 FP16 ONNX 模型包（含 rife_v4.26.onnx）',
+      );
       for (final component in manifest.components) {
         expect(component.bundleVersion, '3.12.5');
       }
