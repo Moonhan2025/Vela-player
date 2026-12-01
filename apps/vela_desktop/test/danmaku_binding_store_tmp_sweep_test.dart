@@ -3,6 +3,7 @@
 // temp write and rename cannot leave a stale file behind.
 //
 // Self-contained so it never collides with the cold-start / wiring tests.
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -117,5 +118,52 @@ void main() {
     await store.load();
     expect(await File(bindingFile).exists(), isTrue);
     expect(store.length, 1);
+  });
+
+  test('a write in flight keeps its live .tmp through the load sweep',
+      () async {
+    final barrier = Completer<void>();
+    final store = DiskDanmakuBindingStore(
+      filePath: bindingFile,
+      writeBarrier: barrier.future,
+    );
+    // The temp file a live write owns; sweeping it would corrupt the rename.
+    await File(tempFile).writeAsString('{"version": 1, "bindings": [');
+
+    final pendingPut = store.put(
+      binding(episodeKey: 'ep-fresh', episodeId: 2002),
+    );
+    // Never leave the write parked if an assertion fails mid-test: the
+    // scratch directory teardown must not race a running write.
+    addTearDown(() async {
+      if (!barrier.isCompleted) {
+        barrier.complete();
+      }
+      await pendingPut;
+    });
+    // Let `put` reach `_writeOnce` and park on the barrier so `_pendingWrite`
+    // is non-null before the load starts.
+    await Future<void>.delayed(Duration.zero);
+
+    await store.load();
+
+    expect(store.isLoaded, isTrue);
+    expect(
+      await File(tempFile).exists(),
+      isTrue,
+      reason: 'the load sweep must not delete a temp file owned by a live write',
+    );
+
+    barrier.complete();
+    await pendingPut;
+
+    expect(
+      await File(tempFile).exists(),
+      isFalse,
+      reason: 'the write still renames its temp file onto the document',
+    );
+    final reopened = DiskDanmakuBindingStore(filePath: bindingFile);
+    await reopened.load();
+    expect(reopened.length, 1);
   });
 }

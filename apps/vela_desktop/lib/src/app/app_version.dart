@@ -6,5 +6,5 @@
 /// `test/app_version_test.dart` guards the pair.
 const String kAppVersion = '0.7.1';
 
-/// Release channel label used by packaging output names (`m3`).
-const String kAppReleaseChannel = 'm3';
+/// Release channel label used by packaging output names (`m4`).
+const String kAppReleaseChannel = 'm4';

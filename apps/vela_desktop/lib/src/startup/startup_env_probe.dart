@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 
 import '../app/app_version.dart';
+import '../config/vela_data_dir.dart';
 import '../config/vela_runtime_config.dart';
 import '../playback/gpu_compat.dart';
 
@@ -600,15 +601,24 @@ class StartupDiagnosticsSummary {
   static const int defaultTailBytes = 24 * 1024;
 
   /// Composes the human-readable summary (not yet redacted).
+  ///
+  /// The session's data root is part of the summary body itself (see
+  /// [dataDirDisplay]) so the startup error page and the diagnostics drawer
+  /// both report it exactly once, without either caller appending its own
+  /// line.
   static String compose({
     required StartupEnvironmentSnapshot snapshot,
     String appVersion = kAppVersion,
+    String? dataDirDisplay,
     String libmpvHash = '',
     String planBLogTail = '',
     String danmuApiLogTail = '',
     DateTime? generatedAt,
   }) {
     final now = generatedAt ?? DateTime.now();
+    // [VelaDataDir] labels are already redacted (`%VAR%\Vela`); never a drive
+    // letter or user name.
+    final dataDir = dataDirDisplay ?? VelaDataDir.current().displayPath;
     final libmpvLine = snapshot.libmpvPresent
         ? '存在 (${formatBytes(snapshot.libmpvBytes)})'
             '${libmpvHash.isEmpty ? '' : ' · sha256=$libmpvHash'}'
@@ -617,6 +627,7 @@ class StartupDiagnosticsSummary {
       ..writeln('=== Vela 启动诊断摘要 ===')
       ..writeln('时间: ${now.toIso8601String()}')
       ..writeln('应用版本: $appVersion')
+      ..writeln('数据目录: $dataDir')
       ..writeln('操作系统: ${snapshot.os.label}')
       ..writeln('检测结果: ${snapshot.status.name} · ${snapshot.title}')
       ..writeln(
@@ -701,7 +712,9 @@ class StartupDiagnosticsSummary {
   }
 
   /// Launcher-independent summary builder used by the error page and the
-  /// diagnostics drawer.
+  /// diagnostics drawer. Always `await` it: it returns the finished, redacted
+  /// text (including the `数据目录` line and both `%TEMP%` log tails), never a
+  /// future to interpolate.
   static Future<String> buildFor(
     StartupEnvironmentSnapshot snapshot, {
     String appVersion = kAppVersion,

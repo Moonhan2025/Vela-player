@@ -1,6 +1,9 @@
-// S-06 regression: the diagnostics report copied from the Plan B drawer must
-// disclose which data root this session is using, and that line must stay
-// redacted (no user name, no `C:\Users\...` path).
+// S-06 / v0.7.2 regression: the diagnostics output must disclose which data
+// root this session is using exactly once, and that line must stay redacted
+// (no user name, no `C:\Users\...` path).
+//
+// v0.7.2 moved the 数据目录 line into `StartupDiagnosticsSummary` itself; the
+// drawer must not append a second copy.
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -9,7 +12,7 @@ import 'package:vela_desktop/src/app/vela_player_controller.dart';
 import 'package:vela_desktop/src/config/vela_data_dir.dart';
 import 'package:vela_desktop/src/config/vela_runtime_config.dart';
 import 'package:vela_desktop/src/media/local_file_media_source_provider.dart';
-import 'package:vela_desktop/src/ui/diagnostics_drawer.dart';
+import 'package:vela_desktop/src/startup/startup_env_probe.dart';
 
 const _runtimeConfig = VelaRuntimeConfig(
   ajiRuntimeRoot: '',
@@ -19,6 +22,15 @@ const _runtimeConfig = VelaRuntimeConfig(
   danmuApiEndpoint: '',
   danmuApiLauncherPath: '',
 );
+
+const _dataDirPattern = r'^数据目录: %(LOCALAPPDATA|USERPROFILE|TEMP)%';
+
+const _failedSnapshot = StartupEnvironmentSnapshot(
+  status: StartupStatus.probeFailed,
+);
+
+Iterable<String> _dataDirLines(String text) =>
+    text.split('\n').where((line) => line.startsWith('数据目录:'));
 
 void main() {
   test('diagnostics report carries a redacted 数据目录 line', () {
@@ -38,11 +50,9 @@ void main() {
         .split('\n')
         .firstWhere((line) => line.startsWith('数据目录:'));
 
+    expect(_dataDirLines(report), hasLength(1));
     expect(dataDirLine, '数据目录: ${VelaDataDir.current().displayPath}');
-    expect(
-      dataDirLine,
-      matches(RegExp(r'^数据目录: %(LOCALAPPDATA|USERPROFILE|TEMP)%')),
-    );
+    expect(dataDirLine, matches(RegExp(_dataDirPattern)));
     expect(dataDirLine, isNot(contains(r'C:\Users\')));
     final userName = Platform.environment['USERNAME'];
     if (userName != null && userName.isNotEmpty) {
@@ -54,30 +64,64 @@ void main() {
     }
   });
 
-  test(
-    'composeStartupSummaryText awaits the summary before appending 数据目录',
-    () async {
-      const summary = '=== Vela 启动诊断摘要 ===\n应用版本: 0.7.1\n';
-      final text = await composeStartupSummaryText(
-        () => Future<String>.value(summary),
-        r'%LOCALAPPDATA%\Vela',
-      );
+  test('startup summary body embeds exactly one redacted 数据目录 line', () {
+    final text = StartupDiagnosticsSummary.compose(
+      snapshot: _failedSnapshot,
+      appVersion: '9.9.9-test',
+      planBLogTail: r'[12:00:00.001] gpu="C:\Users\alice\Vela\log.txt"',
+      danmuApiLogTail: '',
+      generatedAt: DateTime.utc(2026, 12, 1, 8, 0),
+    );
 
-      // a) The summary body must survive composition.
-      expect(text, contains('=== Vela 启动诊断摘要 ==='));
-      expect(text, contains('应用版本: 0.7.1'));
-      // b) A missing `await` would interpolate the Future object itself.
-      expect(text, isNot(contains('Future<String>')));
-      expect(text, isNot(contains("Instance of 'Future<String>'")));
-      // c) `数据目录:` is its own trailing line, right after the summary.
-      expect(text, contains('\n数据目录: %LOCALAPPDATA%\\Vela\n'));
-      expect(
-        text.split('\n').elementAt(2),
-        '数据目录: %LOCALAPPDATA%\\Vela',
-      );
-      expect(text.endsWith('\n'), isTrue);
-    },
-  );
+    final lines = _dataDirLines(text).toList();
+    expect(lines, hasLength(1));
+    expect(lines.single, '数据目录: ${VelaDataDir.current().displayPath}');
+    expect(lines.single, matches(RegExp(_dataDirPattern)));
+    // The line belongs to the summary body, before the log tail sections, so
+    // the drawer no longer has to append anything.
+    expect(
+      text.indexOf('数据目录:'),
+      lessThan(text.indexOf('--- vela_planb.log')),
+    );
+
+    final redacted = StartupDiagnosticsSummary.redact(text);
+    expect(redacted, isNot(contains('alice')));
+    expect(redacted, isNot(contains(r'C:\Users\')));
+    expect(_dataDirLines(redacted), hasLength(1));
+  });
+
+  test('buildFor awaits the summary and keeps exactly one 数据目录 line',
+      () async {
+    final text = await StartupDiagnosticsSummary.buildFor(_failedSnapshot);
+
+    // A missing `await` would interpolate the Future object itself.
+    expect(text, isNot(contains('Future<String>')));
+    expect(text, isNot(contains("Instance of 'Future<String>'")));
+
+    final lines = _dataDirLines(text).toList();
+    expect(lines, hasLength(1));
+    final dataDirLine = lines.single;
+    expect(dataDirLine, '数据目录: ${VelaDataDir.current().displayPath}');
+    expect(dataDirLine, matches(RegExp(_dataDirPattern)));
+    expect(dataDirLine, isNot(contains(r'C:\Users\')));
+
+    final userName = Platform.environment['USERNAME'];
+    if (userName != null && userName.isNotEmpty) {
+      expect(dataDirLine, isNot(contains(userName)));
+    }
+    final userProfile = Platform.environment['USERPROFILE'];
+    if (userProfile != null && userProfile.isNotEmpty) {
+      expect(dataDirLine, isNot(contains(userProfile)));
+    }
+
+    // No trailing append: the summary must not end with a second data dir
+    // line similar to the v0.7.1 `composeStartupSummaryText` helper.
+    expect(
+      text.trimRight().endsWith('数据目录: ${VelaDataDir.current().displayPath}'),
+      isFalse,
+      reason: 'the data dir line belongs to the body, not to a trailing append',
+    );
+  });
 }
 
 /// Minimal stubs: the report path only type-checks the backend/pipeline and

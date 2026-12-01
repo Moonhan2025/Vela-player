@@ -87,4 +87,38 @@ void main() {
       reason: 'a cold-start write must never be wiped by the disk import',
     );
   });
+
+  test('a corrupt document never wipes a write issued during the load',
+      () async {
+    // A truncated document is the realistic post-crash state.
+    const corrupt = '{ "version": 1, "bindings": [';
+    await File(bindingFile).writeAsString(corrupt);
+    // Force persistence to fail deterministically (a directory squatting on
+    // the temp path), so the corrupt document cannot be rewritten between the
+    // read and the catch: only the memory ordering is under test.
+    await Directory('$bindingFile.tmp').create(recursive: true);
+
+    final store = DiskDanmakuBindingStore(filePath: bindingFile);
+    store.warmUp();
+    // Lands while the disk read is in flight, i.e. after the pre-read
+    // snapshot and before the catch restores it.
+    await store.put(binding(episodeKey: 'ep-fresh', episodeId: 2002));
+
+    await store.load();
+
+    expect(store.isLoaded, isTrue);
+    expect(store.length, 1, reason: 'the corrupt-read path must not clear');
+    expect(
+      store.get(
+        const DanmakuBindingKey(
+          mediaCanonicalId: 'frieren',
+          episodeKey: 'ep-fresh',
+        ),
+      )?.episodeId,
+      2002,
+      reason: 'a corrupt document must never drop a concurrent cold-start write',
+    );
+    // The corrupt document itself is tolerated as-is, never rewritten.
+    expect(await File(bindingFile).readAsString(), corrupt);
+  });
 }

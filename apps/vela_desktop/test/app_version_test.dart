@@ -35,6 +35,6 @@ void main() {
   });
 
   test('release channel label is the packaging output tag', () {
-    expect(kAppReleaseChannel, 'm3');
+    expect(kAppReleaseChannel, 'm4');
   });
 }

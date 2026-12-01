@@ -256,20 +256,16 @@ class DiagnosticsDrawer extends StatelessWidget {
   }
 
   /// Re-runs the read-only native pre-flight and builds the redacted summary
-  /// (OS/build, GPU, Vulkan loader/ICD/probe, libmpv, `%TEMP%` log tails plus
-  /// the redacted Vela data root).
+  /// (OS/build, GPU, Vulkan loader/ICD/probe, libmpv, the redacted Vela data
+  /// root and both `%TEMP%` log tails).
+  ///
+  /// The 数据目录 line is part of [StartupDiagnosticsSummary] itself, so this
+  /// drawer must not append a second copy.
   Future<String> _buildSummaryText() async {
     final snapshot = await const StartupEnvironmentProbe().probe(
       runtimeConfig: controller.runtimeConfig,
     );
-    // `StartupDiagnosticsSummary` does not know the app data root; append the
-    // already-redacted `%VAR%\Vela` label so copied/exported summaries keep
-    // answering "which directory is this session using?" without leaking the
-    // user profile path.
-    return composeStartupSummaryText(
-      () => StartupDiagnosticsSummary.buildFor(snapshot),
-      controller.dataDirDisplay,
-    );
+    return StartupDiagnosticsSummary.buildFor(snapshot);
   }
 
   Future<void> _copyStartupSummary(BuildContext context) async {
@@ -359,18 +355,4 @@ class DiagnosticsDrawer extends StatelessWidget {
       ),
     );
   }
-}
-
-/// Builds the copied/exported startup summary text: awaits [buildSummary]
-/// (which ends with a newline) and appends the redacted `数据目录:` line as its
-/// own trailing line.
-///
-/// Extracted from the drawer so the "Future must be awaited before string
-/// interpolation" contract is covered by a plain unit test.
-Future<String> composeStartupSummaryText(
-  Future<String> Function() buildSummary,
-  String dataDirDisplay,
-) async {
-  final summary = await buildSummary();
-  return '$summary数据目录: $dataDirDisplay\n';
 }
