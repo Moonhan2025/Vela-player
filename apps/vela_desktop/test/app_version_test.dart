@@ -32,9 +32,9 @@ void main() {
     );
     expect(semver, kAppVersion);
     expect(SemanticVersion.tryParse(kAppVersion), isNotNull);
-    expect(kAppVersion, '0.8.0');
-    // M5a bumps the Flutter build number to 0.8.0+9.
-    expect(raw, '0.8.0+9');
+    expect(kAppVersion, '0.9.0');
+    // M5b bumps the Flutter build number to 0.9.0+10.
+    expect(raw, '0.9.0+10');
   });
 
   test('release channel label is the packaging output tag', () {

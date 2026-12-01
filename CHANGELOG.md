@@ -6,14 +6,27 @@
 ## [Unreleased]
 
 > **M5b（v0.9.0 开发中）**：官方源受管运行时下载器、断点续传、`7z` 合规解包与组件校验。
-> 渠道沿用 `m5`（产物名 `Vela-Setup-m5.exe`、`Vela-m5-portable.zip`）。
+> 版本线 `0.9.0+10`，渠道沿用 `m5`（产物名 `Vela-Setup-m5.exe`、`Vela-m5-portable.zip`）。
 
-### 建设中
+### 新增
 
-- **官方源受管运行时下载器**：基础超分包必选 + RIFE 4.26 可勾选，支持增量补装缺失组件。
-- **下载韧性**：Windows 代理兼容、HTTP 302 跳转与断点续传。
-- **合规解包**：方案 1A（仅 `7zr.exe`），版本化目录切换以规避 DLL 文件锁。
-- **空间预检与缓存回收**，以及组件 SHA-256 校验与更新流程。
+- **官方源受管运行时下载器**：基础超分包（S2 就绪）必选、RIFE 4.26（S1/S3 补帧）可勾选，支持增量补装缺失组件、不重复下载既有文件；`vela_core` 新增下载与发布契约（`enhancement_download.dart`：组件进度、任务状态、`ManagedRuntimeReleaseRecord` / `ManagedRuntimeIndex`、`EnhancementDownloadPolicy.selectComponents` 与磁盘预估）。
+- **下载韧性**：`WindowsProxyResolver` 读取 Windows 系统代理（注册表 + 绕过列表）并在无代理时直连；支持 HTTP 302 跳转与 `Range` 断点续传——中断/重试后按已落盘字节续传，校验失败则整件重下。
+- **空间预检与缓存回收**：`DiskSpaceProbe` 下载前预检目标磁盘余量，不足即明确拒绝并给出所需空间；`ManagedRuntimeStore` 提供陈旧版本运行时目录清扫（`sweepSupersededReleases`）、下载缓存清理与总占用统计。
+- **受管增强面板**：控制中心「画质增强中控」新增受管运行时面板（组件勾选、下载/取消、进度、失败重试、缓存回收），与既有 BYOR 导入并列；面板仍走 Controller / `ValueNotifier` 单源状态。
+
+### 变更
+
+- **统一安装管线（方案 1A）**：`EnhancementInstallerService` 串起「预检 → 下载 → 逐组件 SHA-256 校验 → `7zr.exe` 解包 → 版本化目录入库」，BYOR 导入与官方源下载共用同一校验与 fail-open 口径；`SevenZipArchiveExtractor` 仅调用 `tools/7zr.exe`，不引入额外解压依赖，解包目标按版本化目录切换以规避运行中 `aji*.dll` / `nvinfer_11.dll` 的 DLL 文件锁。
+- **下载器接线**：`EnhancementDownloader` 负责落盘、校验与续传，播放器 Controller 暴露下载/取消/重试入口，诊断摘要补齐受管运行时状态。
+- **打包脚本**：`packaging/package_windows.ps1` 新增 `-SevenZrExe` / `VELA_7ZR_BIN`，`tools/7zr.exe` 必须同时通过 SHA-256 与字节数锁定才入包（`-PlanOnly` 输出 verified / mismatch / missing，mismatch 直接预检失败）；payload 卫生新增阻断 `*.7z`、`aji*.dll`、`nvinfer_*.dll`。
+- **版本线**：`0.8.0+9` → `0.9.0+10`；安装器 `APP_VERSION` / `VIProductVersion` 为 `0.9.0` / `0.9.0.0`；打包渠道常量仍为 `m5`。
+
+### 合规
+
+- 随包新增 `tools/7zr.exe`（`7-Zip (r) 26.06 (x64)`，**Public Domain / LZMA SDK**）：通知见 `LICENSES/7zr-LZMA-SDK.NOTICE.txt`，`THIRD_PARTY_LICENSES.md` 第 3 节登记版本、来源与固定 SHA-256（`fe66e92b…8a4e`，`931328` 字节）；仓库本体仍不提交任何二进制。
+- 官方 Manifest 仍锁定上游 AnimeJaNai 3.12.5 且仅记录元信息；组件逐项 SHA-256 校验通过后才入库，版本升降与回滚共用同一校验管线。
+- TensorRT Runtime 与 RIFE 组件的许可证字段仍为显式 `unresolved`，继续**零 rehost**：官方 `.7z` 包在运行时按需下载，不进入仓库、安装器或便携包。
 
 ## [0.8.0] - 2026-12-01
 
