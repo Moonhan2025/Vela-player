@@ -160,7 +160,7 @@ void main() {
     test('vela_runtime.json sentinel bytes stay untouched', () async {
       final sentinel = File(p.join(tempDir.path, 'vela_runtime.json'))
         ..writeAsStringSync(
-          '{"ajiRuntimeRoot":"H:/mpv-AnimeJaNai","danmuApiEndpoint":"http://127.0.0.1:9321/87654321"}',
+          '{"ajiRuntimeRoot":"X:/runtime-root","danmuApiEndpoint":"http://127.0.0.1:9321/87654321"}',
         );
       final before = sentinel.readAsBytesSync();
 
