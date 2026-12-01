@@ -64,6 +64,12 @@ class _VelaShellPageState extends State<VelaShellPage>
   Timer? _osdHideTimer;
   bool _osdVisible = true;
   bool _autoHideLocked = false;
+
+  /// Mirrors the OSD overlay's popover state so shell-level Escape routing,
+  /// title-bar clicks and drawer opening can dismiss it. Deliberately a plain
+  /// handshake without listeners: a popover open/close must never rebuild the
+  /// shell stage tree or the danmaku painter.
+  final OsdPopoverController _osdPopover = OsdPopoverController();
   bool _lastMediaVisible = false;
   bool _lastIsPlaying = false;
   int _handledSearchPromptVersion = 0;
@@ -200,6 +206,9 @@ class _VelaShellPageState extends State<VelaShellPage>
 
   void _openEpisodeQueue() {
     if (!widget.controller.mediaVisible || _queueDrawerOpen) return;
+    // S-01: the drawer owns Escape through its own autofocus scope, so an open
+    // OSD popover must be collapsed first instead of stacking two layers.
+    _osdPopover.close();
     _danmakuFocusNode.unfocus();
     _shellFocusNode.requestFocus();
     _autoHideLockedBeforeQueue = _autoHideLocked;
@@ -223,6 +232,8 @@ class _VelaShellPageState extends State<VelaShellPage>
 
   void _toggleSettings() {
     final willOpen = !_settingsOpen;
+    // S-01: never leave a floating OSD card open behind the side drawer.
+    if (willOpen) _osdPopover.close();
     setState(() => _settingsOpen = willOpen);
     if (willOpen && widget.controller.diagnosticsOpen) {
       widget.controller.toggleDiagnosticsDrawer();
@@ -340,6 +351,17 @@ class _VelaShellPageState extends State<VelaShellPage>
       return KeyEventResult.ignored;
     }
     if (event is! KeyDownEvent) return KeyEventResult.ignored;
+
+    // S-01 dismiss order: OSD popover -> episode drawer -> i/T stats panel ->
+    // fullscreen. The popover is the innermost layer and wins the first Escape
+    // even while the danmaku capsule still owns the focus (a mouse click on the
+    // style toggle does not blur the input) or when the drawer/stats panel was
+    // opened later.
+    if (event.logicalKey == LogicalKeyboardKey.escape && _osdPopover.isOpen) {
+      _osdPopover.close();
+      return KeyEventResult.handled;
+    }
+
     if (_danmakuFocusNode.hasFocus) {
       if (event.logicalKey == LogicalKeyboardKey.escape) {
         _danmakuFocusNode.unfocus();
@@ -513,7 +535,13 @@ class _VelaShellPageState extends State<VelaShellPage>
                               opacity: _osdVisible ? 1.0 : 0.0,
                               duration: const Duration(milliseconds: 180),
                               curve: Curves.easeOutCubic,
-                              child: CustomTitleBar(controller: ctrl),
+                              child: CustomTitleBar(
+                                controller: ctrl,
+                                // A click on the empty title strip dismisses an
+                                // open OSD popover; drag/double-click still
+                                // belong to the window gestures underneath.
+                                onBlankTap: () => _osdPopover.close(),
+                              ),
                             ),
                           ),
                         ),
@@ -692,6 +720,7 @@ class _VelaShellPageState extends State<VelaShellPage>
                   queueDrawerOpen: _queueDrawerOpen,
                   onOpenSettings: _toggleSettings,
                   settingsDrawerOpen: _settingsOpen,
+                  popoverController: _osdPopover,
                   onLockAutoHideChanged: (locked) {
                     _autoHideLocked = locked;
                     if (!locked) _bumpOsdVisibility();

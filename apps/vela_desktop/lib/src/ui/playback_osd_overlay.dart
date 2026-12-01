@@ -23,6 +23,38 @@ enum _OsdPopover {
   sendStyle,
 }
 
+/// Shell-facing handle for the currently open OSD popover (S-01).
+///
+/// The overlay's [_PlaybackOsdOverlayState._openPopover] field stays the single
+/// source of truth; this object only mirrors "a popover is open" for the shell
+/// (Escape ordering, title-bar / drawer dismissal) and forwards close requests
+/// back to the overlay. It deliberately has no listeners, so opening or closing
+/// a popover never rebuilds the shell stage tree or the danmaku painter.
+class OsdPopoverController {
+  VoidCallback? _closeHandler;
+  bool _open = false;
+
+  /// Whether any popover (quality / tracks & speed / danmaku settings / send
+  /// style / volume card) is currently visible.
+  bool get isOpen => _open;
+
+  /// Closes the open popover through the overlay's own state. Returns whether a
+  /// popover was open; safe to call when none is.
+  bool close() {
+    if (!_open) return false;
+    _closeHandler?.call();
+    return true;
+  }
+
+  void _attach(VoidCallback handler) => _closeHandler = handler;
+
+  void _detach(VoidCallback handler) {
+    if (identical(_closeHandler, handler)) _closeHandler = null;
+  }
+
+  void _syncOpen(bool open) => _open = open;
+}
+
 /// Bilibili-accented frosted floating playback OSD with 120-segment heatmap
 /// seekbar, AnimeJaNai slot switcher, track/speed menus, and native IME
 /// danmaku send capsule.
@@ -38,6 +70,7 @@ class PlaybackOsdOverlay extends StatefulWidget {
     this.queueDrawerOpen = false,
     this.onOpenSettings,
     this.settingsDrawerOpen = false,
+    this.popoverController,
   });
 
   final VelaPlayerController controller;
@@ -54,6 +87,11 @@ class PlaybackOsdOverlay extends StatefulWidget {
   /// Opens the player settings drawer (separate from diagnostics).
   final VoidCallback? onOpenSettings;
   final bool settingsDrawerOpen;
+
+  /// Optional shell handshake: mirrors the open/closed popover state and lets
+  /// the shell dismiss the popover (Escape, title-bar click, drawer opening)
+  /// without listening to or rebuilding the overlay.
+  final OsdPopoverController? popoverController;
 
   @override
   State<PlaybackOsdOverlay> createState() => _PlaybackOsdOverlayState();
@@ -77,6 +115,10 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
   DanmakuMode _sendMode = DanmakuMode.scrollRtl;
   double _sendFontSize = 25.0;
 
+  /// Stable tear-off handed to [OsdPopoverController] so attach/detach always
+  /// compare the same callable.
+  late final VoidCallback _closePopoverHandler = _requestClosePopover;
+
   // Distance from the overlay bottom to the floating cards' bottom edge;
   // keeps them just above the control row instead of above the seekbar band.
   static const double _popoverBottomInset = 54;
@@ -85,6 +127,7 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
   void initState() {
     super.initState();
     widget.danmakuFocusNode.addListener(_syncAutoHideLock);
+    widget.popoverController?._attach(_closePopoverHandler);
   }
 
   @override
@@ -94,10 +137,18 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
       oldWidget.danmakuFocusNode.removeListener(_syncAutoHideLock);
       widget.danmakuFocusNode.addListener(_syncAutoHideLock);
     }
+    if (oldWidget.popoverController != widget.popoverController) {
+      oldWidget.popoverController?._detach(_closePopoverHandler);
+      widget.popoverController?._attach(_closePopoverHandler);
+      widget.popoverController?._syncOpen(
+        _openPopover != _OsdPopover.none,
+      );
+    }
     if (!widget.visible && _openPopover != _OsdPopover.none && !_hoveredOsd) {
       _openPopover = _OsdPopover.none;
       _volumeHovered = false;
       _volumeCloseTimer?.cancel();
+      widget.popoverController?._syncOpen(false);
     }
   }
 
@@ -105,6 +156,10 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
   void dispose() {
     _volumeCloseTimer?.cancel();
     widget.danmakuFocusNode.removeListener(_syncAutoHideLock);
+    widget.popoverController?._detach(_closePopoverHandler);
+    // The shell must never believe a popover is open after this state is gone
+    // (e.g. the media closed and the whole stage was replaced).
+    widget.popoverController?._syncOpen(false);
     _danmakuInput.dispose();
     super.dispose();
   }
@@ -119,13 +174,28 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
   void _togglePopover(_OsdPopover target) {
     widget.onUserInteraction();
     final next = _openPopover == target ? _OsdPopover.none : target;
-    setState(() => _openPopover = next);
+    _setOpenPopover(next);
     if (next != _OsdPopover.none) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _recomputePopoverAnchor(next);
       });
     }
+  }
+
+  /// Single write path for `_openPopover`: keeps the auto-hide lock and the
+  /// shell's [OsdPopoverController] mirror in sync with the state itself.
+  void _setOpenPopover(_OsdPopover next) {
+    if (_openPopover == next) return;
+    setState(() => _openPopover = next);
+    widget.popoverController?._syncOpen(next != _OsdPopover.none);
     _syncAutoHideLock();
+  }
+
+  /// Closes the current popover (outside click, Escape, title-bar click, or a
+  /// drawer taking over). No-op when none is open.
+  void _requestClosePopover() {
+    if (_openPopover == _OsdPopover.none) return;
+    _setOpenPopover(_OsdPopover.none);
   }
 
   /// Hovering the speaker opens the vertical volume card (Bilibili style) and
@@ -136,11 +206,10 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
       _volumeHovered = true;
       _volumeCloseTimer?.cancel();
       if (_openPopover == _OsdPopover.none) {
-        setState(() => _openPopover = _OsdPopover.volume);
+        _setOpenPopover(_OsdPopover.volume);
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (mounted) _recomputePopoverAnchor(_OsdPopover.volume);
         });
-        _syncAutoHideLock();
       }
       return;
     }
@@ -162,8 +231,7 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
     _volumeCloseTimer = Timer(const Duration(milliseconds: 250), () {
       if (!mounted || _volumeHovered) return;
       if (_openPopover != _OsdPopover.volume) return;
-      setState(() => _openPopover = _OsdPopover.none);
-      _syncAutoHideLock();
+      _setOpenPopover(_OsdPopover.none);
     });
   }
 
@@ -223,6 +291,20 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
           child: Stack(
             fit: StackFit.expand,
             children: <Widget>[
+              // Outside-click scrim (S-01): while a popover is open it covers
+              // the whole stage so a click on the picture / any empty stage
+              // area dismisses the card instead of falling through to the
+              // stage's play-pause gesture. It sits below the control bar and
+              // the card itself, which keep pointer priority.
+              if (_openPopover != _OsdPopover.none)
+                Positioned.fill(
+                  key: const ValueKey<String>('osd-popover-scrim'),
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: _requestClosePopover,
+                    child: const ColoredBox(color: Color(0x00000000)),
+                  ),
+                ),
               Positioned(
                 left: 0,
                 right: 0,
@@ -573,8 +655,7 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
               onOpenSettings: widget.onOpenSettings == null
                   ? null
                   : () {
-                      setState(() => _openPopover = _OsdPopover.none);
-                      _syncAutoHideLock();
+                      _setOpenPopover(_OsdPopover.none);
                       widget.onOpenSettings!();
                     },
             ),

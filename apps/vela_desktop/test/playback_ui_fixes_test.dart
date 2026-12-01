@@ -3,6 +3,8 @@ import 'dart:io';
 
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:flutter/gestures.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
@@ -10,8 +12,12 @@ import 'package:vela_desktop/main.dart';
 import 'package:vela_desktop/src/app/vela_player_controller.dart';
 import 'package:vela_desktop/src/config/vela_runtime_config.dart';
 import 'package:vela_desktop/src/media/local_file_media_source_provider.dart';
+import 'package:vela_desktop/src/ui/custom_title_bar.dart';
 import 'package:vela_desktop/src/ui/diagnostics_drawer.dart';
 import 'package:vela_desktop/src/ui/empty_stage_home.dart';
+import 'package:vela_desktop/src/ui/episode_queue_drawer.dart';
+import 'package:vela_desktop/src/ui/media_stats_overlay.dart';
+import 'package:vela_desktop/src/ui/settings_drawer.dart';
 
 const _runtimeConfig = VelaRuntimeConfig(
   ajiRuntimeRoot: '',
@@ -229,6 +235,310 @@ void main() {
       },
     );
   });
+
+  group('OSD popover dismissal (S-01)', () {
+    testWidgets(
+      'clicking the stage dismisses the popover and never toggles playback',
+      (WidgetTester tester) async {
+        final harness = await _pumpPlaybackShell(tester);
+        await _openQualityPopover(tester);
+
+        await tester.tapAt(const Offset(640, 200));
+        await _settlePopover(tester);
+
+        expect(find.text('AnimeJaNai 画质与补帧'), findsNothing);
+        expect(
+          find.byKey(const ValueKey<String>('osd-popover-scrim')),
+          findsNothing,
+        );
+        expect(
+          harness.backend.playPauseToggles,
+          0,
+          reason: 'the dismissal click must not reach the stage gesture',
+        );
+      },
+    );
+
+    testWidgets(
+      'clicking the empty title strip dismisses the popover',
+      (WidgetTester tester) async {
+        final harness = await _pumpPlaybackShell(tester);
+        await _openQualityPopover(tester);
+
+        // Title strip is above the stage; the popover scrim cannot cover it.
+        await tester.tapAt(const Offset(420, 24));
+        // Single tap resolves only after the double-tap window (maximize).
+        await tester.pump(const Duration(milliseconds: 350));
+        await tester.pump(const Duration(milliseconds: 240));
+
+        expect(find.text('AnimeJaNai 画质与补帧'), findsNothing);
+
+        // Title-bar window gestures keep working after the added tap handler.
+        await tester.drag(
+          find.byType(CustomTitleBar),
+          const Offset(40, 0),
+        );
+        await tester.pump();
+        expect(harness.surfaceHost.dragStarts, 1);
+
+        await tester.tapAt(const Offset(420, 24));
+        await tester.pump(const Duration(milliseconds: 60));
+        await tester.tapAt(const Offset(420, 24));
+        await tester.pump(const Duration(milliseconds: 350));
+        expect(harness.surfaceHost.maximizeToggles, 1);
+      },
+    );
+
+    testWidgets(
+      'Escape closes the popover without touching playback',
+      (WidgetTester tester) async {
+        final harness = await _pumpPlaybackShell(tester);
+        await _openQualityPopover(tester);
+
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await _settlePopover(tester);
+
+        expect(find.text('AnimeJaNai 画质与补帧'), findsNothing);
+        expect(
+          harness.backend.playPauseToggles,
+          0,
+          reason: 'Escape must never fall through to the Space/K handler',
+        );
+      },
+    );
+
+    testWidgets(
+      'trigger pill still toggles and a second trigger switches in one tap',
+      (WidgetTester tester) async {
+        await _pumpPlaybackShell(tester);
+
+        await _openQualityPopover(tester);
+        await tester.tap(find.text('原画直通'));
+        await _settlePopover(tester);
+        expect(find.text('AnimeJaNai 画质与补帧'), findsNothing);
+
+        await _openQualityPopover(tester);
+        await tester.tap(find.text('1.0x'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 240));
+        expect(find.text('AnimeJaNai 画质与补帧'), findsNothing);
+        expect(find.text('倍速'), findsOneWidget);
+        expect(find.text('音轨'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'opening the episode queue or the settings drawer dismisses the popover',
+      (WidgetTester tester) async {
+        await _pumpPlaybackShell(tester);
+
+        await _openQualityPopover(tester);
+        await tester.tap(
+          find.byKey(const ValueKey<String>('osd-episode-queue')),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 240));
+        expect(find.byType(EpisodeQueueDrawer), findsOneWidget);
+        expect(find.text('AnimeJaNai 画质与补帧'), findsNothing);
+
+        // Drawer priority: its autofocus scope owns the first Escape.
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pump(const Duration(milliseconds: 240));
+        expect(find.byType(EpisodeQueueDrawer), findsNothing);
+
+        await _openQualityPopover(tester);
+        await tester.tap(find.byKey(const ValueKey<String>('osd-settings')));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 240));
+        expect(find.byType(SettingsDrawer), findsOneWidget);
+        expect(find.text('AnimeJaNai 画质与补帧'), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'Escape order: popover, then the i/T stats panel, then fullscreen',
+      (WidgetTester tester) async {
+        final harness = await _pumpPlaybackShell(tester);
+
+        MediaStatsOverlayMode statsMode() => tester
+            .widget<MediaStatsOverlay>(find.byType(MediaStatsOverlay))
+            .mode;
+
+        await tester.sendKeyEvent(LogicalKeyboardKey.keyI);
+        await tester.pump();
+        expect(statsMode(), MediaStatsOverlayMode.temporary);
+
+        await _openQualityPopover(tester);
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await _settlePopover(tester);
+        expect(find.text('AnimeJaNai 画质与补帧'), findsNothing);
+        expect(
+          statsMode(),
+          MediaStatsOverlayMode.temporary,
+          reason: 'the popover must win the first Escape',
+        );
+
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pump();
+        expect(statsMode(), MediaStatsOverlayMode.hidden);
+
+        await harness.controller.toggleFullscreen();
+        await tester.pump();
+        expect(harness.controller.windowState.isFullscreen, isTrue);
+
+        await _openQualityPopover(tester);
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await _settlePopover(tester);
+        expect(find.text('AnimeJaNai 画质与补帧'), findsNothing);
+        expect(harness.controller.windowState.isFullscreen, isTrue);
+
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pump();
+        expect(
+          harness.controller.windowState.isFullscreen,
+          isFalse,
+          reason: 'the second Escape keeps the original fullscreen exit',
+        );
+      },
+    );
+
+    testWidgets(
+      'Escape closes an open card before the focused capsule consumes it',
+      (WidgetTester tester) async {
+        await _pumpPlaybackShell(tester);
+
+        await tester.enterText(find.byType(TextField), '测试弹幕');
+        await tester.pump();
+        final capsuleFocus = tester
+            .widget<TextField>(find.byType(TextField))
+            .focusNode!;
+        expect(capsuleFocus.hasFocus, isTrue);
+
+        // Hovering the speaker does not blur a focused capsule, so the volume
+        // card and the input focus genuinely coexist.
+        final mouse = await tester.createGesture(
+          kind: PointerDeviceKind.mouse,
+        );
+        await mouse.addPointer(location: Offset.zero);
+        addTearDown(mouse.removePointer);
+        await mouse.moveTo(
+          tester.getCenter(find.byIcon(Icons.volume_up_rounded)),
+        );
+        await tester.pump(const Duration(milliseconds: 60));
+        expect(find.byType(Slider), findsOneWidget);
+        expect(capsuleFocus.hasFocus, isTrue);
+
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 220));
+        expect(find.byType(Slider), findsNothing);
+        expect(
+          capsuleFocus.hasFocus,
+          isTrue,
+          reason: 'the first Escape must only close the card',
+        );
+
+        // The original input-focus Escape behavior is untouched once no card
+        // is open.
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pump();
+        expect(capsuleFocus.hasFocus, isFalse);
+      },
+    );
+
+    testWidgets(
+      'volume card keeps hover open / 250ms close, and closes on Escape or '
+      'an outside click',
+      (WidgetTester tester) async {
+        final harness = await _pumpPlaybackShell(tester);
+
+        final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+        await mouse.addPointer(location: Offset.zero);
+        addTearDown(mouse.removePointer);
+
+        final volumeIcon = find.byIcon(Icons.volume_up_rounded);
+        expect(volumeIcon, findsOneWidget);
+
+        await mouse.moveTo(tester.getCenter(volumeIcon));
+        await tester.pump(const Duration(milliseconds: 60));
+        expect(find.byType(Slider), findsOneWidget);
+
+        // Leaving both the speaker and the card keeps the 250ms grace.
+        await mouse.moveTo(const Offset(640, 200));
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(find.byType(Slider), findsOneWidget);
+        // 250ms close timer + the 180ms AnimatedSwitcher fade-out.
+        await tester.pump(const Duration(milliseconds: 220));
+        await tester.pump(const Duration(milliseconds: 220));
+        expect(find.byType(Slider), findsNothing);
+
+        // Hover re-opens, Escape closes the card without playback changes.
+        await mouse.moveTo(tester.getCenter(volumeIcon));
+        await tester.pump(const Duration(milliseconds: 60));
+        expect(find.byType(Slider), findsOneWidget);
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 220));
+        expect(find.byType(Slider), findsNothing);
+        expect(harness.backend.playPauseToggles, 0);
+
+        // Hover re-opens again, an outside click closes it as well.
+        await mouse.moveTo(const Offset(640, 200));
+        await tester.pump(const Duration(milliseconds: 300));
+        await mouse.moveTo(tester.getCenter(volumeIcon));
+        await tester.pump(const Duration(milliseconds: 60));
+        expect(find.byType(Slider), findsOneWidget);
+
+        await tester.tapAt(const Offset(640, 200));
+        await _settlePopover(tester);
+        expect(find.byType(Slider), findsNothing);
+        expect(harness.backend.playPauseToggles, 0);
+      },
+    );
+  });
+}
+
+/// Pumps the real shell with a playing fake episode and returns the fakes the
+/// dismissal tests need to observe side effects.
+Future<
+    ({
+      _FakePlayerBackend backend,
+      _FakeSurfaceHost surfaceHost,
+      VelaPlayerController controller,
+    })> _pumpPlaybackShell(WidgetTester tester) async {
+  await tester.binding.setSurfaceSize(const Size(1280, 720));
+  addTearDown(() => tester.binding.setSurfaceSize(null));
+
+  final backend = _FakePlayerBackend();
+  final controller = _buildController(backend: backend);
+  addTearDown(controller.dispose);
+  await tester.runAsync(() => controller.initialize());
+  await tester.pumpWidget(VelaDesktopApp(controller: controller));
+  await tester.pump(const Duration(milliseconds: 120));
+  await controller.openMediaItem(_item, showToast: false);
+  await tester.pump(const Duration(milliseconds: 120));
+  return (
+    backend: backend,
+    surfaceHost: backend.surfaceHost as _FakeSurfaceHost,
+    controller: controller,
+  );
+}
+
+Future<void> _openQualityPopover(WidgetTester tester) async {
+  await tester.tap(find.text('原画直通'));
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 220));
+  expect(find.text('AnimeJaNai 画质与补帧'), findsOneWidget);
+  expect(
+    find.byKey(const ValueKey<String>('osd-popover-scrim')),
+    findsOneWidget,
+  );
+}
+
+/// Taps are followed by the 180ms AnimatedSwitcher fade-out.
+Future<void> _settlePopover(WidgetTester tester) async {
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 240));
 }
 
 /// Reads the check state of a track tile by its stable key.
@@ -263,6 +573,10 @@ class _FakeSurfaceHost implements NativeVideoSurfaceHost {
   final _controller = StreamController<WindowStateSnapshot>.broadcast();
   WindowStateSnapshot _state = const WindowStateSnapshot();
 
+  /// Window-gesture counters used by the S-01 title-bar regression test.
+  int dragStarts = 0;
+  int maximizeToggles = 0;
+
   @override
   VideoSurfaceMode get mode => VideoSurfaceMode.nativeWindowHost;
 
@@ -296,13 +610,18 @@ class _FakeSurfaceHost implements NativeVideoSurfaceHost {
   Future<bool> togglePictureInPicture() async => false;
 
   @override
-  Future<void> beginWindowDrag() async {}
+  Future<void> beginWindowDrag() async {
+    dragStarts++;
+  }
 
   @override
   Future<void> minimizeWindow() async {}
 
   @override
-  Future<bool> toggleMaximizeWindow() async => false;
+  Future<bool> toggleMaximizeWindow() async {
+    maximizeToggles++;
+    return false;
+  }
 
   @override
   Future<void> closeWindow() async {}
@@ -328,6 +647,9 @@ class _FakePlayerBackend implements PlayerBackend {
 
   /// `selectTrack` calls in `type:id` form, in order.
   final List<String> selectedTracks = <String>[];
+
+  /// Stage clicks / Space reach this; dismissal tests assert it stays 0.
+  int playPauseToggles = 0;
 
   List<TrackInfo> _allTracks = const <TrackInfo>[];
 
@@ -392,7 +714,9 @@ class _FakePlayerBackend implements PlayerBackend {
   Future<void> pause() async {}
 
   @override
-  Future<void> togglePlayPause() async {}
+  Future<void> togglePlayPause() async {
+    playPauseToggles++;
+  }
 
   @override
   Future<void> seek(Duration position, {bool exact = false}) async {}

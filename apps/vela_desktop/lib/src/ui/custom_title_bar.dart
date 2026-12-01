@@ -18,12 +18,17 @@ class CustomTitleBar extends StatefulWidget {
     super.key,
     required this.controller,
     this.updateChecker,
+    this.onBlankTap,
   });
 
   final VelaPlayerController controller;
 
   /// Injectable for tests; defaults to the real GitHub release lookup.
   final ReleaseUpdateChecker? updateChecker;
+
+  /// Invoked when the empty part of the title strip is clicked (not a button,
+  /// not a drag, not a double-click). Used to dismiss an open OSD popover.
+  final VoidCallback? onBlankTap;
 
   @override
   State<CustomTitleBar> createState() => _CustomTitleBarState();
@@ -109,6 +114,7 @@ class _CustomTitleBarState extends State<CustomTitleBar> {
           Expanded(
             child: GestureDetector(
               behavior: HitTestBehavior.opaque,
+              onTap: widget.onBlankTap,
               onPanStart: (_) => unawaited(controller.beginWindowDrag()),
               onDoubleTap: () => unawaited(controller.toggleMaximizeWindow()),
               child: Padding(
