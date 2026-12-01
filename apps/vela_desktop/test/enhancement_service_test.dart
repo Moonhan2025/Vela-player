@@ -6,6 +6,7 @@ import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
 import 'package:vela_desktop/src/playback/gpu_compat.dart';
 import 'package:vela_desktop/src/quality/animejanai_quality_engine.dart';
+import 'package:vela_desktop/src/quality/enhancement_runtime_inspector.dart';
 import 'package:vela_desktop/src/quality/enhancement_service.dart';
 import 'package:vela_desktop/src/quality/vela_enhancement_store.dart';
 
@@ -65,6 +66,12 @@ class _RecordingQualityEngine implements QualityProfileEngine {
 
   /// When set, switching to this slot fails (fail-open test).
   int? failOnSlot;
+
+  /// Seeds the active slot without recording a switch call (simulates a
+  /// legacy `vela_runtime.json` resume or an OSD hand-picked slot).
+  void seedActiveSlot(int slot) {
+    _activeSlot = slot;
+  }
 
   @override
   List<QualitySlotSpec> get availableSlots => slots;
@@ -177,6 +184,7 @@ void main() {
   buildService({
     required Directory byorRoot,
     bool persistToDisk = true,
+    Future<void> Function()? refreshBarrier,
   }) {
     final dataDir = Directory(p.join(byorRoot.parent.path, 'vela_data_'))
       ..createSync(recursive: true);
@@ -197,6 +205,7 @@ void main() {
       ),
       overlayPath: overlayPath,
       persistToDisk: persistToDisk,
+      refreshBarrier: refreshBarrier,
     )..updateGpuAdapters(<GpuAdapterInfo>[_rtx4070]);
     return (
       service: service,
@@ -260,7 +269,10 @@ void main() {
       expect(ctx.engine.loadedConfigs, isNotEmpty);
 
       final config = ctx.service.activeRuntimeConfig!;
-      expect(config.animejanaiConfPath, ctx.overlayPath);
+      expect(
+        config.animejanaiConfPath,
+        normalizeRuntimePath(ctx.overlayPath),
+      );
       expect(config.ajiDllPath, endsWith('/animejanai/inference/aji.dll'));
       expect(config.modelDir, endsWith('/animejanai/onnx'));
       expect(config.rifeModelDir, endsWith('/animejanai/rife'));
@@ -287,7 +299,10 @@ void main() {
       await ctx.service.importRuntime(byor.path);
       final config = await ctx.service.prepareRuntimeConfig();
       expect(config, isNotNull);
-      expect(config!.animejanaiConfPath, ctx.overlayPath);
+      expect(
+        config!.animejanaiConfPath,
+        normalizeRuntimePath(ctx.overlayPath),
+      );
     });
 
     test('missing nvinfer_11.dll fails open to S0 with a structured item',
@@ -520,6 +535,11 @@ void main() {
       await ctx.service.importRuntime(byor.path);
       await ctx.service.setEnabled(true);
       await ctx.service.setPreset(EnhancementPreset.s1UpscaleRife);
+      await ctx.service.handleMediaOpened(
+        width: 1920,
+        height: 1080,
+        fps: 23.976,
+      );
       final callsBefore = ctx.engine.switchCalls.length;
 
       final entry = BackendLogEntry(
@@ -546,6 +566,11 @@ void main() {
       await ctx.service.importRuntime(byor.path);
       await ctx.service.setEnabled(true);
       await ctx.service.setPreset(EnhancementPreset.s1UpscaleRife);
+      await ctx.service.handleMediaOpened(
+        width: 1920,
+        height: 1080,
+        fps: 23.976,
+      );
       final before = ctx.service.status;
 
       final status = await ctx.service.handleBackendLog(
@@ -608,6 +633,141 @@ void main() {
       for (final entry in before.entries) {
         expect(after[entry.key], entry.value);
       }
+    });
+  });
+
+  group('VelaEnhancementService · fencing and passive refresh', () {
+    test('stale refresh after removeRuntime cannot rewrite overlay or switch',
+        () async {
+      final byor = await createByorTree();
+      final barrier = Completer<void>();
+      final ctx = buildService(
+        byorRoot: byor,
+        refreshBarrier: () => barrier.future,
+      );
+      await ctx.service.load();
+      await ctx.service.importRuntime(byor.path);
+      await ctx.service.setEnabled(true);
+      await ctx.service.setPreset(EnhancementPreset.s1UpscaleRife);
+      expect(File(ctx.overlayPath).existsSync(), isTrue);
+      expect(ctx.engine.activeSlot, 1);
+
+      // Hold a refresh in flight before it can inspect/write anything.
+      final refreshFuture = ctx.service.refreshPreflight();
+      await Future<void>.delayed(Duration.zero);
+      final removed = await ctx.service.removeRuntime();
+      expect(removed.effectivePreset, EnhancementPreset.s0Passthrough);
+      expect(ctx.service.preferences.byorRoot, isEmpty);
+      expect(File(ctx.overlayPath).existsSync(), isFalse);
+      expect(ctx.engine.activeSlot, 0);
+      final callsAfterRemove = List<int>.of(ctx.engine.switchCalls);
+
+      barrier.complete();
+      final report = await refreshFuture;
+
+      // The stale refresh must neither recreate the overlay nor switch back.
+      expect(File(ctx.overlayPath).existsSync(), isFalse);
+      expect(ctx.engine.switchCalls, callsAfterRemove);
+      expect(ctx.engine.activeSlot, 0);
+      expect(ctx.service.status.isActive, isFalse);
+      expect(report.ready, isTrue);
+    });
+
+    test('passive refresh never resets a legacy slot while disabled', () async {
+      final byor = await createByorTree();
+      final ctx = buildService(byorRoot: byor);
+      // Simulate a legacy `vela_runtime.json` resume / OSD-picked slot.
+      ctx.engine.seedActiveSlot(1);
+      await ctx.service.load();
+
+      final opened = await ctx.service.handleMediaOpened(
+        width: 1920,
+        height: 1080,
+        fps: 23.976,
+      );
+      expect(opened.activation, EnhancementActivation.disabled);
+      expect(ctx.engine.activeSlot, 1);
+      expect(ctx.engine.switchCalls, isEmpty);
+
+      final report = await ctx.service.refreshPreflight();
+      expect(report.ready, isTrue);
+      expect(ctx.engine.activeSlot, 1);
+      expect(ctx.engine.switchCalls, isEmpty);
+    });
+
+    test('overlay path is normalized to forward slashes', () async {
+      final byor = await createByorTree();
+      final ctx = buildService(byorRoot: byor);
+      final windowsStyleOverlay = p.join(
+        ctx.dataDir.path,
+        'native',
+        'vela_enhancement.conf',
+      );
+      expect(
+        windowsStyleOverlay.contains('\\'),
+        isTrue,
+        reason: 'Windows p.join must produce a backslash path for this test',
+      );
+      final engine = _RecordingQualityEngine(
+        slots: <QualitySlotSpec>[
+          AnimeJaNaiQualityEngine.passthroughSlot,
+          ...AnimeJaNaiQualityEngine.parseAnimeJaNaiConf(_sampleConf),
+        ],
+      );
+      final service = VelaEnhancementService(
+        qualityEngine: engine,
+        store: VelaEnhancementStore(
+          filePath: p.join(ctx.dataDir.path, 'explicit-overlay.json'),
+        ),
+        overlayPath: windowsStyleOverlay,
+      )..updateGpuAdapters(<GpuAdapterInfo>[_rtx4070]);
+
+      await service.load();
+      await service.importRuntime(byor.path);
+      await service.setEnabled(true);
+      final status = await service.setPreset(
+        EnhancementPreset.s1UpscaleRife,
+      );
+
+      expect(status.activation, EnhancementActivation.active);
+      final confPath = service.activeRuntimeConfig!.animejanaiConfPath;
+      expect(confPath.contains('\\'), isFalse);
+      expect(confPath, normalizeRuntimePath(windowsStyleOverlay));
+      expect(File(windowsStyleOverlay).existsSync(), isTrue);
+    });
+
+    test('late No Chains Activated after bypass or close is ignored', () async {
+      final byor = await createByorTree();
+      final ctx = buildService(byorRoot: byor);
+      await ctx.service.load();
+      await ctx.service.importRuntime(byor.path);
+      await ctx.service.setEnabled(true);
+      await ctx.service.setPreset(EnhancementPreset.s1UpscaleRife);
+      final entry = BackendLogEntry(
+        level: BackendLogLevel.warn,
+        prefix: 'aji',
+        message: '[aji] No Chains Activated (slot 1)',
+        timestamp: DateTime.now(),
+      );
+
+      final bypassed = await ctx.service.handleMediaOpened(
+        width: 3840,
+        height: 2160,
+        fps: 60,
+      );
+      expect(bypassed.isBypassed, isTrue);
+      final callsAfterBypass = List<int>.of(ctx.engine.switchCalls);
+      final afterBypass = await ctx.service.handleBackendLog(entry);
+      expect(afterBypass.isBypassed, isTrue);
+      expect(afterBypass.activation, EnhancementActivation.bypassed);
+      expect(ctx.engine.switchCalls, callsAfterBypass);
+
+      await ctx.service.handleMediaClosed();
+      final callsAfterClose = List<int>.of(ctx.engine.switchCalls);
+      final afterClose = await ctx.service.handleBackendLog(entry);
+      expect(afterClose.activation, isNot(EnhancementActivation.blocked));
+      expect(afterClose.lastError, isNull);
+      expect(ctx.engine.switchCalls, callsAfterClose);
     });
   });
 }

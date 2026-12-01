@@ -176,6 +176,34 @@ void main() {
       expect(storePath(), isNot(contains('vela_runtime.json')));
     });
 
+    test('save before load wins over the stale on-disk document', () async {
+      final oldPrefs = EnhancementPreferences(
+        enabled: false,
+        preset: EnhancementPreset.s0Passthrough,
+        byorRoot: 'D:/old-root',
+      );
+      File(storePath()).writeAsStringSync(jsonEncode(oldPrefs.toJson()));
+
+      final barrier = Completer<void>();
+      final store = VelaEnhancementStore(
+        filePath: storePath(),
+        writeBarrier: barrier.future,
+      );
+      final saveFuture = store.save(prefs(byorRoot: 'D:/new-root'));
+      // The cold-start read observes the old document while the write is
+      // still held; it must not clobber the newer in-memory snapshot.
+      await store.load();
+      expect(store.preferences.byorRoot, 'D:/new-root');
+
+      barrier.complete();
+      await saveFuture;
+      await store.flush();
+
+      final reloaded = VelaEnhancementStore(filePath: storePath());
+      await reloaded.load();
+      expect(reloaded.preferences.byorRoot, 'D:/new-root');
+    });
+
     test('persistToDisk=false never touches the filesystem', () async {
       final store = VelaEnhancementStore(
         filePath: storePath(),

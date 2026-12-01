@@ -30,6 +30,7 @@ class VelaEnhancementService {
     String? overlayPath,
     EnhancementDirectoryPicker? directoryPicker,
     this.persistToDisk = true,
+    this.refreshBarrier,
   }) : _store = store ?? VelaEnhancementStore(persistToDisk: persistToDisk),
        _overlayPath =
            overlayPath ??
@@ -45,6 +46,11 @@ class VelaEnhancementService {
   /// `false` keeps JSON/overlay writes in memory (tests, headless wiring).
   final bool persistToDisk;
 
+  /// Test seam only: awaited at the start of a passive `_refreshStatus` so a
+  /// unit test can hold a refresh in flight while a newer operation lands.
+  /// Production code always leaves this `null`.
+  final Future<void> Function()? refreshBarrier;
+
   EnhancementPreferences _preferences = EnhancementPreferences.defaults;
   EnhancementRuntimeInspection? _inspection;
   List<GpuAdapterInfo> _gpuAdapters = const <GpuAdapterInfo>[];
@@ -55,6 +61,18 @@ class VelaEnhancementService {
   bool _mediaOpen = false;
   bool _noChainsLatch = false;
   bool _loaded = false;
+
+  /// Monotonic operation fence. Every public entry advances it; each await
+  /// inside `_refreshStatus` / `_activate` compares its captured token and
+  /// bails out when a newer operation superseded it. This keeps a slow
+  /// preflight from overwriting a fresher overlay, slot switch or removal.
+  int _opGeneration = 0;
+
+  /// True once this service successfully switched to a non-zero enhancement
+  /// slot. Passive refreshes (media open / one-click re-check) only force S0
+  /// away from a legacy `vela_runtime.json` resume slot or an OSD-picked slot
+  /// after an enhancement session actually existed.
+  bool _hasActivatedEnhancement = false;
 
   /// Latest immutable status (also mirrored into the controller's
   /// `ValueNotifier`; this service never notifies anyone itself).
@@ -127,8 +145,12 @@ class VelaEnhancementService {
   /// (「一键重新检测」). May hot-switch when the runtime became ready.
   Future<EnhancementPreflightResult> refreshPreflight() async {
     await _ensureLoaded();
-    final status = await _refreshStatus();
-    return status.preflight;
+    final generation = ++_opGeneration;
+    final status = await _refreshStatus(
+      generation: generation,
+      passiveRefresh: true,
+    );
+    return _isStale(generation) ? _status.preflight : status.preflight;
   }
 
   /// Opens the folder picker and binds the picked directory.
@@ -144,6 +166,7 @@ class VelaEnhancementService {
   /// Binds [rawPath] as the BYOR runtime root and persists it.
   Future<EnhancementStatus> importRuntime(String rawPath) async {
     await _ensureLoaded();
+    final generation = ++_opGeneration;
     final normalized = normalizeRuntimePath(rawPath);
     _preferences = EnhancementPreferences(
       enabled: _preferences.enabled,
@@ -151,10 +174,12 @@ class VelaEnhancementService {
       byorRoot: normalized,
     );
     await _store.save(_preferences);
+    if (_isStale(generation)) return _status;
     _noChainsLatch = false;
     _inspection = await inspectEnhancementRuntime(normalized);
+    if (_isStale(generation)) return _status;
     if (_preferences.enabled && _preferences.preset.requiresRuntime) {
-      return _refreshStatus();
+      return _refreshStatus(generation: generation, passiveRefresh: false);
     }
     _status = _computeStatus();
     return _status;
@@ -163,25 +188,32 @@ class VelaEnhancementService {
   /// Removes the BYOR binding and restores S0 passthrough.
   Future<EnhancementStatus> removeRuntime() async {
     await _ensureLoaded();
+    final generation = ++_opGeneration;
     _preferences = EnhancementPreferences(
       enabled: _preferences.enabled,
       preset: EnhancementPreset.s0Passthrough,
       byorRoot: '',
     );
     await _store.save(_preferences);
+    if (_isStale(generation)) return _status;
     _inspection = null;
     _activeRuntimeConfig = null;
     _lastError = null;
     _noChainsLatch = false;
+    _hasActivatedEnhancement = false;
     try {
       final overlay = File(_overlayPath);
-      if (await overlay.exists()) {
+      final exists = await overlay.exists();
+      if (_isStale(generation)) return _status;
+      if (exists) {
         await overlay.delete();
       }
     } catch (_) {
       // Best-effort cleanup of our own generated file only.
     }
+    if (_isStale(generation)) return _status;
     await _safeSwitchTo(0);
+    if (_isStale(generation)) return _status;
     _status = _computeStatus();
     return _status;
   }
@@ -189,6 +221,7 @@ class VelaEnhancementService {
   /// Enables or disables enhancement. Disabling always converges to S0.
   Future<EnhancementStatus> setEnabled(bool enabled) async {
     await _ensureLoaded();
+    final generation = ++_opGeneration;
     if (_preferences.enabled == enabled) return _status;
     _preferences = EnhancementPreferences(
       enabled: enabled,
@@ -196,33 +229,40 @@ class VelaEnhancementService {
       byorRoot: _preferences.byorRoot,
     );
     await _store.save(_preferences);
+    if (_isStale(generation)) return _status;
     _noChainsLatch = false;
     if (!enabled) {
       _lastError = null;
+      _hasActivatedEnhancement = false;
       await _safeSwitchTo(0);
+      if (_isStale(generation)) return _status;
       _status = _computeStatus();
       return _status;
     }
-    return _refreshStatus();
+    return _refreshStatus(generation: generation, passiveRefresh: false);
   }
 
   /// Selects S0–S3. S0 / disabled always converges to the passthrough slot.
   Future<EnhancementStatus> setPreset(EnhancementPreset preset) async {
     await _ensureLoaded();
+    final generation = ++_opGeneration;
     _preferences = EnhancementPreferences(
       enabled: _preferences.enabled,
       preset: preset,
       byorRoot: _preferences.byorRoot,
     );
     await _store.save(_preferences);
+    if (_isStale(generation)) return _status;
     _noChainsLatch = false;
     if (preset == EnhancementPreset.s0Passthrough || !_preferences.enabled) {
       _lastError = null;
+      _hasActivatedEnhancement = false;
       await _safeSwitchTo(0);
+      if (_isStale(generation)) return _status;
       _status = _computeStatus();
       return _status;
     }
-    return _refreshStatus();
+    return _refreshStatus(generation: generation, passiveRefresh: false);
   }
 
   /// Applies the source envelope after a media open.
@@ -236,6 +276,7 @@ class VelaEnhancementService {
     required double fps,
   }) async {
     await _ensureLoaded();
+    final generation = ++_opGeneration;
     _mediaOpen = true;
     _rangeStatus = EnhancementRangePolicy.evaluate(
       width: width,
@@ -243,12 +284,13 @@ class VelaEnhancementService {
       fps: fps,
     );
     _noChainsLatch = false;
-    return _refreshStatus();
+    return _refreshStatus(generation: generation, passiveRefresh: true);
   }
 
   /// Clears the media envelope when returning to the empty home state.
   Future<EnhancementStatus> handleMediaClosed() async {
     await _ensureLoaded();
+    ++_opGeneration;
     _mediaOpen = false;
     _rangeStatus = EnhancementRangeStatus.unknown;
     _noChainsLatch = false;
@@ -261,14 +303,19 @@ class VelaEnhancementService {
   /// fail-open to S0 that flows through [status] to the capsule / i-T page /
   /// diagnostics summary.
   Future<EnhancementStatus> handleBackendLog(BackendLogEntry entry) async {
+    // A late aji line must never flip a closed session or an already
+    // bypassed source into `blocked`.
+    if (!_mediaOpen || _isBypassedByRange()) return _status;
     if (!_isNoChainsLog(entry.message)) return _status;
     if (!_preferences.enabled ||
         !_preferences.preset.requiresRuntime ||
         _noChainsLatch) {
       return _status;
     }
+    final generation = ++_opGeneration;
     _noChainsLatch = true;
     await _safeSwitchTo(0);
+    if (_isStale(generation)) return _status;
     _lastError =
         'AnimeJaNai：No Chains Activated（当前档位未命中推理链，已回退原画直通）';
     _status = _computeStatus();
@@ -292,14 +339,31 @@ class VelaEnhancementService {
     return value.replaceAll(pattern, '<BYOR>');
   }
 
-  Future<EnhancementStatus> _refreshStatus() async {
+  Future<EnhancementStatus> _refreshStatus({
+    required int generation,
+    required bool passiveRefresh,
+  }) async {
+    final barrier = passiveRefresh ? refreshBarrier : null;
+    if (barrier != null) {
+      await barrier();
+      if (_isStale(generation)) return _status;
+    }
     await _inspect();
+    if (_isStale(generation)) return _status;
     final enabled = _preferences.enabled;
     final preset = _preferences.preset;
 
     if (!enabled || preset == EnhancementPreset.s0Passthrough) {
       _lastError = null;
-      await _safeSwitchTo(0);
+      // Passive probes (media open / one-click re-check) must not clobber the
+      // legacy `vela_runtime.json` resume slot or a hand-picked OSD slot when
+      // this service never mounted an enhancement session.
+      final mustConverge =
+          !passiveRefresh || _hasActivatedEnhancement || enabled;
+      if (mustConverge) {
+        await _safeSwitchTo(0);
+        if (_isStale(generation)) return _status;
+      }
       _status = _computeStatus();
       return _status;
     }
@@ -307,6 +371,7 @@ class VelaEnhancementService {
     if (_isBypassedByRange()) {
       _lastError = null;
       await _safeSwitchTo(0);
+      if (_isStale(generation)) return _status;
       _status = _computeStatus();
       return _status;
     }
@@ -317,22 +382,29 @@ class VelaEnhancementService {
       // with the structured missing list carried by the status.
       _lastError = null;
       await _safeSwitchTo(0);
+      if (_isStale(generation)) return _status;
       _status = _computeStatus();
       return _status;
     }
 
-    await _activate(preset);
+    await _activate(preset: preset, generation: generation);
+    if (_isStale(generation)) return _status;
     _status = _computeStatus();
     return _status;
   }
 
-  Future<void> _activate(EnhancementPreset preset) async {
+  Future<void> _activate({
+    required EnhancementPreset preset,
+    required int generation,
+  }) async {
+    if (_isStale(generation)) return;
     _lastError = null;
     final inspection = _inspection;
     if (inspection == null ||
         !inspection.confPresent ||
         inspection.confContent == null) {
       _lastError = '未找到可读取的 animejanai.conf';
+      if (_isStale(generation)) return;
       await _safeSwitchTo(0);
       return;
     }
@@ -344,22 +416,27 @@ class VelaEnhancementService {
         overlayPath: _overlayPath,
         persistToDisk: persistToDisk,
       );
+      if (_isStale(generation)) return;
       config = _runtimeConfigFor(inspection, overlay.overlayPath);
     } catch (error) {
+      if (_isStale(generation)) return;
       _lastError = '无法生成 native-first 配置：$error';
       await _safeSwitchTo(0);
       return;
     }
+    if (_isStale(generation)) return;
     _activeRuntimeConfig = config;
 
     List<QualitySlotSpec> slots;
     try {
       slots = await qualityEngine.loadProfile(config);
     } catch (error) {
+      if (_isStale(generation)) return;
       _lastError = '加载增强配置失败：$error';
       await _safeSwitchTo(0);
       return;
     }
+    if (_isStale(generation)) return;
 
     final slot = EnhancementPresetResolver.resolveSlot(
       preset: preset,
@@ -368,16 +445,23 @@ class VelaEnhancementService {
     if (slot == null) {
       // preflight-ready guarantees a slot from the conf text; a mismatch here
       // means the engine parsed a different profile. Fail open.
+      if (_isStale(generation)) return;
       await _safeSwitchTo(0);
       return;
     }
+    if (_isStale(generation)) return;
 
     final result = await qualityEngine.switchSlot(slot);
+    if (_isStale(generation)) return;
     if (!result.succeeded) {
       _lastError = result.errorMessage ?? '增强槽位热切失败';
       await _safeSwitchTo(0);
+    } else if (slot != 0) {
+      _hasActivatedEnhancement = true;
     }
   }
+
+  bool _isStale(int generation) => generation != _opGeneration;
 
   bool _isBypassedByRange() =>
       _mediaOpen && _rangeStatus == EnhancementRangeStatus.outOfRange;
@@ -454,7 +538,7 @@ class VelaEnhancementService {
   ) {
     return QualityRuntimeConfig(
       ajiDllPath: inspection.resolvedAjiDllPath,
-      animejanaiConfPath: overlayPath,
+      animejanaiConfPath: normalizeRuntimePath(overlayPath),
       modelDir: inspection.resolvedModelDir,
       rifeModelDir: inspection.resolvedRifeModelDir,
       statsLogPath: inspection.resolvedStatsLogPath,

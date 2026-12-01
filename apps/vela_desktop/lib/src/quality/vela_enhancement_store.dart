@@ -54,6 +54,11 @@ class VelaEnhancementStore {
   Future<void>? _pendingWrite;
   bool _loaded = false;
 
+  /// True once [save] updated the in-memory snapshot. A load that started
+  /// earlier (cold start racing the first user action) must not overwrite the
+  /// newer value with the stale on-disk document.
+  bool _hasLocalWrite = false;
+
   /// Last known preferences (defaults until [load] completes).
   EnhancementPreferences get preferences => _preferences;
 
@@ -78,14 +83,17 @@ class VelaEnhancementStore {
         if (await file.exists()) {
           final decoded = jsonDecode(await file.readAsString());
           final parsed = EnhancementPreferences.fromJson(decoded);
-          if (parsed != null) {
+          if (parsed != null && !_hasLocalWrite) {
             _preferences = parsed;
           }
         }
       } catch (_) {
-        // Corrupt JSON / unreadable file: fall back to defaults. The bad file
-        // is deliberately not deleted so the user can inspect it.
-        _preferences = EnhancementPreferences.defaults;
+        // Corrupt JSON / unreadable file: fall back to defaults unless a
+        // local save already produced a newer snapshot. The bad file is
+        // deliberately not deleted so the user can inspect it.
+        if (!_hasLocalWrite) {
+          _preferences = EnhancementPreferences.defaults;
+        }
       }
     }
     _loaded = true;
@@ -113,6 +121,7 @@ class VelaEnhancementStore {
 
   /// Persists [preferences] (memory update first, then the serialized write).
   Future<void> save(EnhancementPreferences preferences) async {
+    _hasLocalWrite = true;
     _preferences = preferences;
     if (!persistToDisk) return;
     await _persist();
