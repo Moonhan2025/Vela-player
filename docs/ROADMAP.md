@@ -2,7 +2,7 @@
 
 > **核心愿景**：以「作品（剧集）」为中心，打破片源、弹幕与画质引擎的绑定——打造「片源无关 × 弹幕永存 × 画质越级」的 `mpv` 内核多平台看番平台。
 
-> **当前状态（2026-12-01）**：Stage 1 · M4 正式版 **v0.7.2** 已发布（tag `v0.7.2`；v0.7.0 校园复测后的第二个补丁版）。弹幕 C2 渐进加载与三层去重、弹幕绑定缓存、Bangumi 中文名回填、i/T 媒体信息面板与诊断入口收敛、增强槽位多链解析与增强时倍速锁定均已落地；本机实机验收与 v0.7.2 定向复测全 PASS（S-01 / S-06），desktop 252 测试 0 skip。上一公开发布为 M3 [v0.6.0](https://github.com/Moonhan2025/Vela-player/releases/tag/v0.6.0)（学校 Intel 机验收 12 PASS / 0 缺陷）；Stage 2 尚未开始。
+> **当前状态（2026-12-01）**：Stage 1 · M5a **v0.8.0** 已发布（tag `v0.8.0`）；上一正式版 M4 **v0.7.2** 已发布（tag `v0.7.2`；v0.7.0 校园复测后的第二个补丁版）。M5a 交付居中分栏控制中心、空载工作台与 NVIDIA AI 增强（AJI 原生加速）BYOR/native-first 运行时管理；真机 A–D 全 PASS，desktop 350 / core 120 测试 0 skip。弹幕 C2 渐进加载与三层去重、弹幕绑定缓存、Bangumi 中文名回填、i/T 媒体信息面板与诊断入口收敛、增强槽位多链解析与增强时倍速锁定均已落地。上一公开发布为 M3 [v0.6.0](https://github.com/Moonhan2025/Vela-player/releases/tag/v0.6.0)（学校 Intel 机验收 12 PASS / 0 缺陷）；Stage 2 尚未开始。
 
 ---
 
@@ -20,7 +20,7 @@
 
 ---
 
-## Stage 1：Vela v0.5 — Flutter 现代薄壳破局（当前阶段；M4 已发布正式版 v0.7.2）
+## Stage 1：Vela v0.5 — Flutter 现代薄壳破局（当前阶段；M4 v0.7.2、M5a v0.8.0 已发布）
 
 **为什么跳出 ASS/uosc？** `uosc` 在视频字幕层（`libass`）绘制界面，天然缺少现代 GPU 动画引擎、真毛玻璃、原生中文输入法（IME）和引导式多页面体验。
 
@@ -57,6 +57,23 @@
 - **发布收尾**：rc.1 预发布与 0.6.0 正式版均已发布（2026-11-30），README 下载入口已切换至 v0.6.0；代码签名仍待办。
 - **弹幕体验**：罗马音/别名匹配、更多可用源与部分失败时的可见性。
 - **UI 候选**：进度悬停预览（播放结束页已随 0.6.0 交付）。
+
+### M5（v0.8.x）：应用中控基座 + NVIDIA AJI 原生加速合规运行时（v0.8.0 已发布）
+
+**M5a 底座（v0.8.0）**
+
+- **空载工作台 + 居中分栏「Vela 控制中心」**：整体替换旧右侧播放设置抽屉；5 个独立无壳面板（画质增强中控 / 播放与字幕 / 弹幕 / 常规与更新 / 诊断与关于）。薄外壳 + 独立面板、业务状态只进 Controller/ValueNotifier、面板以 `ConstrainedBox` 流式排版的 3 条 Stage 2 解耦护栏从 M5a 起强制执行。
+- **NVIDIA AI 增强（AJI 原生加速）合规运行时底座**：
+  - 官方 Manifest 锁定 upstream 3.12.5，仅记录元信息（URL / 版本 / 文件名 / 字节数 / SHA-256 / 许可），零二进制、零 rehost；无法复核的摘要显式标记 `unresolved`，不得编造。
+  - 完整软硬件预检：RTX 40（sm89）为官方验证基线；RTX 20/30（sm75–sm86）放行试跑；非 NVIDIA 显卡拦截并保持原画直通；同时检查驱动、`aji*.dll` / `nvinfer_11.dll` / 模型 / `animejanai.conf` 齐备度与 BYOR 校验态。
+  - BYOR（Bring Your Own Runtime）目录导入与只读校验；`vela_enhancement.json` 落 VelaDataDir 隔离存储，不写安装目录、不覆写 `%LOCALAPPDATA%\Vela\vela_runtime.json`。
+  - native-first 参数固定 `backend=TensorRT` / `native=on` / `backend_auto_fallback=no`；缺件、损坏或预检失败 100% fail-open 至 S0 并给出结构化缺件清单。
+- **S0–S3 与直通可观测性**：S0 原画直通 / S1 超分 + RIFE 4.26 / S2 AnimeJaNai V3.1 Balanced / S3 纯 RIFE 4.26；严禁 `nc_test_only` 档。S1–S3 下片源超出 540p–1080p 或 >31fps 时自动原画直通，并在播放器、增强状态胶囊、i/T 信息页与诊断摘要同步提示「当前片源超出增强范围，已自动原画直通」。
+- **倍速策略**：增强默认锁 1.0x，`allowSpeedWithEnhancement` 放开规则沿用。
+
+**M5b（后续）**：官方源下载器（断点续传 / 7z 解包）、组件校验与更新流程；真 engine 构建与 builder pack 排入 M5.1+。
+
+**M5a 非目标**：不 rehost / 随包携带任何 `aji*.dll`、`nvinfer_11.dll`、`.onnx`、`.engine`；不做非 NVIDIA 增强（GLSL / DirectML / NCNN）、真 engine 构建、builder pack、下载器 / 7z、自适应降档、常驻侧边栏多页壳、Win32 HWND 切页、媒体库 / 海报墙与第三方扩源；不改 `docs/assets/*.svg` 与 README 整体版式。
 
 ---
 
