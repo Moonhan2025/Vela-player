@@ -1,4 +1,4 @@
-<div align="center">
+﻿<div align="center">
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/wordmark-dark.svg">
@@ -8,9 +8,9 @@
 
 以剧集为中心的 Windows 看番播放器。原生 mpv 渲染，进度与弹幕跟着这一集走，而不是跟着文件名。
 
-**[安装器](https://github.com/Moonhan2025/Vela-player/releases/download/v0.8.0/Vela-Setup-m5.exe)** &nbsp;·&nbsp; **[便携包](https://github.com/Moonhan2025/Vela-player/releases/download/v0.8.0/Vela-m5-portable.zip)** &nbsp;·&nbsp; [Release v0.8.0](https://github.com/Moonhan2025/Vela-player/releases/tag/v0.8.0) &nbsp;·&nbsp; [License](https://github.com/Moonhan2025/Vela-player/blob/feat/stage1-m5/LICENSE)
+**[安装器](https://github.com/Moonhan2025/Vela-player/releases/download/v0.9.0/Vela-Setup-m5.exe)** &nbsp;·&nbsp; **[便携包](https://github.com/Moonhan2025/Vela-player/releases/download/v0.9.0/Vela-m5-portable.zip)** &nbsp;·&nbsp; [Release v0.9.0](https://github.com/Moonhan2025/Vela-player/releases/tag/v0.9.0) &nbsp;·&nbsp; [License](https://github.com/Moonhan2025/Vela-player/blob/feat/stage1-m5b/LICENSE)
 
-<sub>v0.8.0 &nbsp;·&nbsp; Windows 10 / 11 x64 &nbsp;·&nbsp; 需要 Vulkan 显卡驱动 &nbsp;·&nbsp; 免管理员安装</sub>
+<sub>v0.9.0 &nbsp;·&nbsp; Windows 10 / 11 x64 &nbsp;·&nbsp; 需要 Vulkan 显卡驱动 &nbsp;·&nbsp; 免管理员安装</sub>
 
 </div>
 
@@ -52,7 +52,7 @@ Vela 取文件前 16 MiB 计算内容哈希（与弹弹play 同方案），作�
 
 ## 演进路线
 
-**Stage 1 · v0.x（当前 v0.8.0）** —— 把本地播放器的基本功打透：原生渲染、剧集身份、弹幕管线与画质引擎。M3 版本已在低配核显机（Win10 1909 / Intel HD 530）通过 12 项实机验收；v0.8.0 补齐居中分栏控制中心、空载工作台与 NVIDIA AI 增强（AJI 原生加速）BYOR/native-first 运行时管理。
+**Stage 1 · v0.x（当前 v0.9.0）** —— 把本地播放器的基本功打透：原生渲染、剧集身份、弹幕管线与画质引擎。M3 版本已在低配核显机（Win10 1909 / Intel HD 530）通过 12 项实机验收；v0.8.0 补齐居中分栏控制中心、空载工作台与 BYOR 底座；v0.9.0 新增官方源受管运行时下载器、断点续传、`7zr.exe` 合规解包与版本化防 DLL 锁切换。
 
 **Stage 2 · v1.0+（尚未开始）** —— 在同一底座上扩展片源层（私有云 / NAS：WebDAV、SMB、Emby、Jellyfin；正版直链；开放的社区规则源）、Bangumi / TMDB / 弹弹play 元数据枢纽与跨端弹幕同步、自适应画质调优，并逐步覆盖 macOS、Linux 与移动端。
 
@@ -62,8 +62,8 @@ Vela 取文件前 16 MiB 计算内容哈希（与弹弹play 同方案），作�
 
 | 文件 | 大小 | 说明 |
 | :--- | ---: | :--- |
-| [`Vela-Setup-m5.exe`](https://github.com/Moonhan2025/Vela-player/releases/download/v0.8.0/Vela-Setup-m5.exe) | 68.5 MB | 推荐。免管理员，装到当前用户 |
-| [`Vela-m5-portable.zip`](https://github.com/Moonhan2025/Vela-player/releases/download/v0.8.0/Vela-m5-portable.zip) | 126.2 MB | 便携版，解压即用，不写注册表 |
+| [`Vela-Setup-m5.exe`](https://github.com/Moonhan2025/Vela-player/releases/download/v0.9.0/Vela-Setup-m5.exe) | 68.9 MB | 推荐。免管理员，装到当前用户 |
+| [`Vela-m5-portable.zip`](https://github.com/Moonhan2025/Vela-player/releases/download/v0.9.0/Vela-m5-portable.zip) | 126.8 MB | 便携版，解压即用，不写注册表 |
 
 | 系统要求 | |
 | :--- | :--- |
@@ -182,7 +182,7 @@ Vela 主仓库代码以 **MIT** 授权。`danmu_api` 以 **AGPL-3.0** 独立侧�
 | :--- | :--- |
 | 设计文档 | [Roadmap](https://github.com/Moonhan2025/Vela-player/blob/feat/stage1-m5/docs/ROADMAP.md) · [Stage 1 M1 契约](https://github.com/Moonhan2025/Vela-player/blob/feat/stage1-m5/docs/architecture/stage1-m1-contracts.md) · [Changelog](https://github.com/Moonhan2025/Vela-player/blob/feat/stage1-m5/CHANGELOG.md) |
 | 第三方许可 | [Third-Party Licenses](https://github.com/Moonhan2025/Vela-player/blob/feat/stage1-m5/THIRD_PARTY_LICENSES.md) · [Upstream](https://github.com/Moonhan2025/Vela-player/blob/feat/stage1-m5/UPSTREAM.md) |
-| 随包许可 | [Bundled Licenses](https://github.com/Moonhan2025/Vela-player/tree/feat/stage1-m5/LICENSES) · [libmpv / FFmpeg notice](https://github.com/Moonhan2025/Vela-player/blob/feat/stage1-m5/LICENSES/libmpv-FFmpeg-NOTICE.txt) |
+| 随包许可 | [Bundled Licenses](https://github.com/Moonhan2025/Vela-player/tree/feat/stage1-m5/LICENSES) · [libmpv / FFmpeg notice](https://github.com/Moonhan2025/Vela-player/blob/feat/stage1-m5b/LICENSES/libmpv-FFmpeg-NOTICE.txt) |
 | libmpv 源码 | [the-database/mpv @41868e175](https://github.com/the-database/mpv/tree/41868e1757bea768b07b0e020aa11b9654772c22) · [mpv-winbuild 构建脚本](https://github.com/the-database/mpv-winbuild) |
 
 Flutter 构建产物中的 `data/flutter_assets/NOTICES.Z` 汇总了 Dart 依赖许可。
