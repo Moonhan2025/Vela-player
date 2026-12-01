@@ -168,7 +168,9 @@ void main() {
     });
 
     test('unbound BYOR becomes notConfigured with setup guidance', () {
-      final status = resolveEnhancementStatus(_input(byorBound: false));
+      final status = resolveEnhancementStatus(
+        _input(byorBound: false, files: EnhancementRuntimeFiles.none),
+      );
       expect(status.activation, EnhancementActivation.notConfigured);
       expect(status.effectivePreset, EnhancementPreset.s0Passthrough);
       expect(status.needsSetup, isTrue);
@@ -176,6 +178,7 @@ void main() {
         status.preflight.blockingItems.map((item) => item.id),
         contains(EnhancementCheckId.byorNotBound),
       );
+      expect(status.detail, contains('导入自备（BYOR）AnimeJaNai 运行时目录'));
     });
 
     test('preflight blocking becomes blocked and falls back to S0', () {

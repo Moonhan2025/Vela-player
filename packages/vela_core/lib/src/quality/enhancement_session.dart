@@ -148,6 +148,11 @@ class EnhancementStatus {
       case EnhancementActivation.disabled:
         return '当前仅播放原画。';
       case EnhancementActivation.notConfigured:
+        for (final item in preflight.blockingItems) {
+          if (item.id == EnhancementCheckId.byorNotBound) {
+            return item.hint;
+          }
+        }
         return preflight.blockingItems.isNotEmpty
             ? preflight.blockingItems.first.hint
             : '导入自备（BYOR）AnimeJaNai 运行时后可启用增强。';
