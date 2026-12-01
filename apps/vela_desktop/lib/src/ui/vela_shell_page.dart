@@ -4,26 +4,27 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
-import 'package:vela_core/vela_core.dart' show PlaybackStatus;
+import 'package:vela_core/vela_core.dart'
+    show EnhancementStatus, PlaybackStatus;
 
 import '../app/vela_player_controller.dart';
 import '../danmaku/vela_danmaku_pipeline.dart';
+import 'control_center/control_center.dart';
 import 'custom_title_bar.dart';
 import 'danmaku_canvas_overlay.dart';
 import 'danmaku_search_dialog.dart';
-import 'diagnostics_drawer.dart';
 import 'empty_stage_home.dart';
 import 'episode_queue_drawer.dart';
 import 'media_stats_overlay.dart';
 import 'playback_end_overlay.dart';
 import 'playback_osd_overlay.dart';
-import 'settings_drawer.dart';
 import 'vela_micro_widgets.dart';
 import 'vela_toast.dart';
 
-/// Main Stage 1 v0.5 desktop player shell hosting the Plan B transparent stage,
-/// opaque `#0D0D0D` empty home, 120Hz+ danmaku canvas, frosted OSD, and
-/// collapsible diagnostics drawer.
+/// Main Stage 1 desktop player shell hosting the Plan B transparent stage,
+/// opaque `#0D0D0D` empty home, 120Hz+ danmaku canvas, frosted OSD, and the
+/// centered split "Vela 控制中心" overlay (M5a) that replaced the old
+/// right-hand settings/diagnostics drawers.
 class VelaShellPage extends StatefulWidget {
   const VelaShellPage({
     super.key,
@@ -76,7 +77,8 @@ class _VelaShellPageState extends State<VelaShellPage>
   int _handledGeometryRevision = 0;
   bool _searchDialogOpen = false;
   bool _queueDrawerOpen = false;
-  bool _settingsOpen = false;
+  bool _controlCenterOpen = false;
+  ControlCenterSection _controlCenterSection = ControlCenterSection.enhancement;
   bool _autoHideLockedBeforeQueue = false;
   String? _autoAdvancedCompletionKey;
   bool _speedBoosting = false;
@@ -134,9 +136,6 @@ class _VelaShellPageState extends State<VelaShellPage>
     if (!mediaVisible && _queueDrawerOpen) {
       _queueDrawerOpen = false;
       _autoHideLocked = _autoHideLockedBeforeQueue;
-    }
-    if (widget.controller.diagnosticsOpen && _settingsOpen) {
-      _settingsOpen = false;
     }
 
     final playbackStatus = widget.controller.playbackState.status;
@@ -230,35 +229,48 @@ class _VelaShellPageState extends State<VelaShellPage>
     }
   }
 
-  void _toggleSettings() {
-    if (_settingsOpen) {
-      _closeSettings();
-      return;
-    }
-    // S-01: never leave a floating OSD card open behind the side drawer.
+  /// Opens the centered "Vela 控制中心" on [section].
+  ///
+  /// Mirrors the old drawer handshake: the floating OSD card and the episode
+  /// queue are single-modal layers, so they collapse before the centre mounts;
+  /// the danmaku capsule releases focus (and its IME session) instead of eating
+  /// the first Escape. Only the centre's own autofocus scope takes the keyboard
+  /// afterwards; the shell keeps [FocusNode] in the ancestor chain but
+  /// [_handleKeyEvent] swallows playback shortcuts while it is open.
+  void _openControlCenter(ControlCenterSection section) {
     _osdPopover.close();
-    // Mirrors the episode drawer: the settings scope owns the keyboard while
-    // it is mounted, so a focused danmaku capsule releases focus (and its IME
-    // session) instead of eating the first Escape.
     _danmakuFocusNode.unfocus();
-    _shellFocusNode.requestFocus();
-    setState(() => _settingsOpen = true);
-    if (widget.controller.diagnosticsOpen) {
-      widget.controller.toggleDiagnosticsDrawer();
+    _osdHideTimer?.cancel();
+    if (_queueDrawerOpen) {
+      _queueDrawerOpen = false;
+      _autoHideLocked = _autoHideLockedBeforeQueue;
     }
-    _bumpOsdVisibility();
+    setState(() {
+      _controlCenterOpen = true;
+      _controlCenterSection = section;
+      _osdVisible = true;
+    });
   }
 
-  /// Escape / close-button path for the playback settings drawer, mirroring
-  /// [_closeEpisodeQueue]: keep the S-01 dismissal ladder (popover -> drawer ->
-  /// i/T stats panel -> fullscreen) and hand the keyboard back to the shell.
-  void _closeSettings() {
-    if (!_settingsOpen) return;
-    setState(() => _settingsOpen = false);
+  /// Closes the control centre and hands the keyboard back to the shell so the
+  /// next Space / arrow key reaches the player again.
+  void _closeControlCenter() {
+    if (!_controlCenterOpen) return;
+    setState(() => _controlCenterOpen = false);
     if (mounted) {
       _bumpOsdVisibility();
       _shellFocusNode.requestFocus();
     }
+  }
+
+  /// Ctrl+Shift+D: open the diagnostics section, or close the centre if it is
+  /// already showing (the old "toggle" habit, now with a single entry point).
+  void _toggleDiagnosticsCenter() {
+    if (_controlCenterOpen) {
+      _closeControlCenter();
+      return;
+    }
+    _openControlCenter(ControlCenterSection.diagnostics);
   }
 
   void _onTick(Duration elapsed) {
@@ -372,18 +384,38 @@ class _VelaShellPageState extends State<VelaShellPage>
     }
     if (event is! KeyDownEvent) return KeyEventResult.ignored;
 
-    // S-01 dismiss order: OSD popover -> episode drawer -> i/T stats panel ->
-    // fullscreen. The popover is the innermost layer and wins the first Escape
-    // even while the danmaku capsule still owns the focus (a mouse click on the
-    // style toggle does not blur the input) or when the drawer/stats panel was
-    // opened later.
-    if (event.logicalKey == LogicalKeyboardKey.escape && _osdPopover.isOpen) {
+    final key = event.logicalKey;
+
+    // While the control centre is open it owns the keyboard. Only Esc and
+    // Ctrl+Shift+D may close it; every playback shortcut (Space/K, arrows,
+    // I/T, 1-4, Ctrl+D search) is swallowed so the overlay can never toggle
+    // playback, raise the search modal or switch slots. Text fields inside the
+    // panes keep receiving input through the IME; this guard only eats the
+    // bubbled key events.
+    if (_controlCenterOpen) {
+      final keys = HardwareKeyboard.instance;
+      if (key == LogicalKeyboardKey.escape ||
+          (key == LogicalKeyboardKey.keyD &&
+              keys.isControlPressed &&
+              keys.isShiftPressed)) {
+        _closeControlCenter();
+        return KeyEventResult.handled;
+      }
+      return KeyEventResult.ignored;
+    }
+
+    // S-01 dismiss order: OSD popover -> episode queue -> control centre ->
+    // i/T stats panel -> fullscreen. The popover is the innermost layer and
+    // wins the first Escape even while the danmaku capsule still owns the
+    // focus (a mouse click on the style toggle does not blur the input) or
+    // when the drawer/stats panel was opened later.
+    if (key == LogicalKeyboardKey.escape && _osdPopover.isOpen) {
       _osdPopover.close();
       return KeyEventResult.handled;
     }
 
     if (_danmakuFocusNode.hasFocus) {
-      if (event.logicalKey == LogicalKeyboardKey.escape) {
+      if (key == LogicalKeyboardKey.escape) {
         _danmakuFocusNode.unfocus();
         _shellFocusNode.requestFocus();
         return KeyEventResult.handled;
@@ -391,18 +423,8 @@ class _VelaShellPageState extends State<VelaShellPage>
       return KeyEventResult.ignored;
     }
 
-    final key = event.logicalKey;
-
     if (_queueDrawerOpen && key == LogicalKeyboardKey.escape) {
       _closeEpisodeQueue();
-      return KeyEventResult.handled;
-    }
-
-    if (_settingsOpen && key == LogicalKeyboardKey.escape) {
-      // Settings drawer sits between the OSD popover and the i/T panel in the
-      // dismissal ladder; it never handles Escape locally so a floating card
-      // opened afterwards still wins the first Escape.
-      _closeSettings();
       return KeyEventResult.handled;
     }
 
@@ -497,12 +519,10 @@ class _VelaShellPageState extends State<VelaShellPage>
       // existing semantics below.
       if (ctrlPressed && HardwareKeyboard.instance.isShiftPressed) {
         if (_isTextInputFocused()) return KeyEventResult.ignored;
-        // Opening the diagnostics drawer must not stack on top of a floating
-        // OSD card: collapse the card first (D5 input-focus shield above is
-        // unchanged, so a focused editor still swallows the shortcut wholly).
-        if (!ctrl.diagnosticsOpen) _osdPopover.close();
-        ctrl.toggleDiagnosticsDrawer();
-        _bumpOsdVisibility();
+        // Ctrl+Shift+D goes straight to the control centre's diagnostics
+        // section (it replaced the old right-hand diagnostics drawer). A
+        // floating OSD card collapses first so the two never stack.
+        _toggleDiagnosticsCenter();
         return KeyEventResult.handled;
       }
       if (ctrl.mediaVisible) {
@@ -548,51 +568,54 @@ class _VelaShellPageState extends State<VelaShellPage>
           onKeyEvent: _handleKeyEvent,
           child: Scaffold(
             backgroundColor: Colors.transparent,
-            body: Row(
+            body: Stack(
+              fit: StackFit.expand,
               children: <Widget>[
-                Expanded(
-                  child: Stack(
-                    children: <Widget>[
-                      Positioned.fill(child: _buildStage(ctrl)),
-                      Positioned(
-                        top: 0,
-                        left: 0,
-                        right: 0,
-                        child: IgnorePointer(
-                          ignoring: !_osdVisible,
-                          child: AnimatedSlide(
-                            offset: _osdVisible
-                                ? Offset.zero
-                                : const Offset(0, -1.1),
-                            duration: const Duration(milliseconds: 220),
-                            curve: Curves.easeOutCubic,
-                            child: AnimatedOpacity(
-                              opacity: _osdVisible ? 1.0 : 0.0,
-                              duration: const Duration(milliseconds: 180),
-                              curve: Curves.easeOutCubic,
-                              child: CustomTitleBar(
-                                controller: ctrl,
-                                // A click on the empty title strip dismisses an
-                                // open OSD popover; drag/double-click still
-                                // belong to the window gestures underneath.
-                                onBlankTap: () => _osdPopover.close(),
-                              ),
-                            ),
-                          ),
+                Positioned.fill(child: _buildStage(ctrl)),
+                Positioned(
+                  top: 0,
+                  left: 0,
+                  right: 0,
+                  child: IgnorePointer(
+                    ignoring: !_osdVisible,
+                    child: AnimatedSlide(
+                      offset: _osdVisible
+                          ? Offset.zero
+                          : const Offset(0, -1.1),
+                      duration: const Duration(milliseconds: 220),
+                      curve: Curves.easeOutCubic,
+                      child: AnimatedOpacity(
+                        opacity: _osdVisible ? 1.0 : 0.0,
+                        duration: const Duration(milliseconds: 180),
+                        curve: Curves.easeOutCubic,
+                        child: CustomTitleBar(
+                          controller: ctrl,
+                          // A click on the empty title strip dismisses an
+                          // open OSD popover; drag/double-click still
+                          // belong to the window gestures underneath.
+                          onBlankTap: () => _osdPopover.close(),
                         ),
                       ),
-                    ],
+                    ),
                   ),
                 ),
-                if (_settingsOpen)
-                  SettingsDrawer(
-                    controller: ctrl,
-                    onClose: _closeSettings,
-                  )
-                else if (ctrl.diagnosticsOpen)
-                  DiagnosticsDrawer(
-                    controller: ctrl,
-                    uiFpsListenable: _uiFps,
+                // Centered split control centre (M5a). Mounted above the whole
+                // stage/title bar instead of the old right-hand drawers; it
+                // owns its own focus scope and is the single settings entry.
+                if (_controlCenterOpen)
+                  Positioned.fill(
+                    child: ControlCenterOverlay(
+                      controller: ctrl,
+                      enhancementStatus: ctrl.enhancementStatus,
+                      initialSection: _controlCenterSection,
+                      onClose: _closeControlCenter,
+                      onImportRuntime: ctrl.importEnhancementRuntime,
+                      onRemoveRuntime: ctrl.removeEnhancementRuntime,
+                      onSetEnhancementEnabled: ctrl.setEnhancementEnabled,
+                      onSelectEnhancementPreset: ctrl.setEnhancementPreset,
+                      onRefreshPreflight: ctrl.refreshEnhancementPreflight,
+                      uiFps: _uiFps,
+                    ),
                   ),
               ],
             ),
@@ -608,7 +631,12 @@ class _VelaShellPageState extends State<VelaShellPage>
       builder: (context, constraints) {
         _scheduleStageSync();
         if (!ctrl.mediaVisible) {
-          return EmptyStageHome(controller: ctrl);
+          return EmptyStageHome(
+            controller: ctrl,
+            enhancementStatus: ctrl.enhancementStatus,
+            onOpenControlCenter: () =>
+                _openControlCenter(ControlCenterSection.enhancement),
+          );
         }
 
         final state = ctrl.playbackState;
@@ -698,10 +726,30 @@ class _VelaShellPageState extends State<VelaShellPage>
                         controller: ctrl,
                         mode: mode,
                         uiFpsListenable: _uiFps,
+                        enhancementStatus: ctrl.enhancementStatus,
                         onClose: () => _statsOverlayMode.value =
                             MediaStatsOverlayMode.hidden,
                       );
                     },
+                  ),
+                ),
+              ),
+              // Player-side enhancement capsule: only exists on the playback
+              // stage (the empty home already carries its own capsule), sits
+              // under the title bar and opens the control centre. The
+              // ValueListenableBuilder keeps enhancement updates away from the
+              // stage cutout and the danmaku painter.
+              Positioned(
+                top: 62,
+                right: 18,
+                child: RepaintBoundary(
+                  child: ValueListenableBuilder<EnhancementStatus>(
+                    valueListenable: ctrl.enhancementStatus,
+                    builder: (context, status, _) => EnhancementStatusCapsule(
+                      status: status,
+                      onTap: () =>
+                          _openControlCenter(ControlCenterSection.enhancement),
+                    ),
                   ),
                 ),
               ),
@@ -753,8 +801,9 @@ class _VelaShellPageState extends State<VelaShellPage>
                   onUserInteraction: _bumpOsdVisibility,
                   onOpenEpisodeQueue: _openEpisodeQueue,
                   queueDrawerOpen: _queueDrawerOpen,
-                  onOpenSettings: _toggleSettings,
-                  settingsDrawerOpen: _settingsOpen,
+                  onOpenSettings: () =>
+                      _openControlCenter(ControlCenterSection.playback),
+                  settingsDrawerOpen: _controlCenterOpen,
                   popoverController: _osdPopover,
                   onLockAutoHideChanged: (locked) {
                     _autoHideLocked = locked;

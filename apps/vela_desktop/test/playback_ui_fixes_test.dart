@@ -12,12 +12,11 @@ import 'package:vela_desktop/main.dart';
 import 'package:vela_desktop/src/app/vela_player_controller.dart';
 import 'package:vela_desktop/src/config/vela_runtime_config.dart';
 import 'package:vela_desktop/src/media/local_file_media_source_provider.dart';
+import 'package:vela_desktop/src/ui/control_center/control_center.dart';
 import 'package:vela_desktop/src/ui/custom_title_bar.dart';
-import 'package:vela_desktop/src/ui/diagnostics_drawer.dart';
 import 'package:vela_desktop/src/ui/empty_stage_home.dart';
 import 'package:vela_desktop/src/ui/episode_queue_drawer.dart';
 import 'package:vela_desktop/src/ui/media_stats_overlay.dart';
-import 'package:vela_desktop/src/ui/settings_drawer.dart';
 
 const _runtimeConfig = VelaRuntimeConfig(
   ajiRuntimeRoot: '',
@@ -76,18 +75,13 @@ void main() {
         expect(find.byType(EmptyStageHome), findsOneWidget);
         expect(controller.qualitySlots, hasLength(5));
 
-        // The right-side diagnostics drawer takes 380 logical px away from the
-        // stage, which is exactly the width that used to clip the tail chips of
-        // the old horizontal `SingleChildScrollView`.
-        controller.toggleDiagnosticsDrawer();
-        await tester.pump(const Duration(milliseconds: 200));
-        expect(find.byType(DiagnosticsDrawer), findsOneWidget);
-        expect(tester.takeException(), isNull);
-
+        // The empty stage now always spans the full window: the old right-side
+        // diagnostics drawer (which stole 380 logical px) is gone, so the strip
+        // keeps its 840 px cap and every chip must stay inside it.
         final stripRect = tester.getRect(
           find.byKey(const ValueKey<String>('empty-slot-strip')),
         );
-        expect(stripRect.width, lessThan(840));
+        expect(stripRect.width, lessThanOrEqualTo(840));
         for (final slot in controller.qualitySlots) {
           final chipFinder = find.byKey(
             ValueKey<String>('empty-slot-chip-${slot.slotIndex}'),
@@ -478,7 +472,11 @@ void main() {
         await tester.tap(find.byKey(const ValueKey<String>('osd-settings')));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 240));
-        expect(find.byType(SettingsDrawer), findsOneWidget);
+        expect(find.byType(ControlCenterOverlay), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey<String>('control-center-playback-pane')),
+          findsOneWidget,
+        );
         expect(find.text('AnimeJaNai 画质与补帧'), findsNothing);
       },
     );
@@ -983,7 +981,7 @@ class _FakeQualityEngine implements QualityProfileEngine {
 }
 
 /// Five realistic slot names so the strip genuinely needs more than one row
-/// once the diagnostics drawer narrows the empty stage.
+/// at the workbench's 840 px cap.
 class _MultiSlotQualityEngine extends _FakeQualityEngine {
   _MultiSlotQualityEngine() {
     _slots = const <QualitySlotSpec>[

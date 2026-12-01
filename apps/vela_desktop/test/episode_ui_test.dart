@@ -17,13 +17,12 @@ import 'package:vela_desktop/src/config/vela_runtime_config.dart';
 import 'package:vela_desktop/src/danmaku/danmu_api_sidecar_client.dart';
 import 'package:vela_desktop/src/danmaku/vela_danmaku_pipeline.dart';
 import 'package:vela_desktop/src/media/local_file_media_source_provider.dart';
+import 'package:vela_desktop/src/ui/control_center/control_center.dart';
 import 'package:vela_desktop/src/ui/danmaku_search_dialog.dart';
-import 'package:vela_desktop/src/ui/diagnostics_drawer.dart';
 import 'package:vela_desktop/src/ui/empty_stage_home.dart';
 import 'package:vela_desktop/src/ui/episode_queue_drawer.dart';
 import 'package:vela_desktop/src/ui/media_stats_overlay.dart';
 import 'package:vela_desktop/src/ui/playback_osd_overlay.dart';
-import 'package:vela_desktop/src/ui/settings_drawer.dart';
 
 void main() {
   testWidgets(
@@ -443,7 +442,7 @@ void main() {
   );
 
   testWidgets(
-    'player settings and diagnostics stay in separate drawers',
+    'control center hosts playback settings and diagnostics in one shell',
     (WidgetTester tester) async {
       await tester.binding.setSurfaceSize(const Size(1280, 720));
       addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -469,7 +468,8 @@ void main() {
       );
       await tester.pump(const Duration(milliseconds: 100));
 
-      // The player settings entry lives in the bottom OSD action cluster.
+      // The player settings entry lives in the bottom OSD action cluster and
+      // now opens the control centre on the playback section.
       expect(
         find.byKey(const ValueKey<String>('osd-settings')),
         findsOneWidget,
@@ -477,23 +477,30 @@ void main() {
       await tester.tap(find.byKey(const ValueKey<String>('osd-settings')));
       await tester.pump(const Duration(milliseconds: 120));
 
-      expect(find.byType(SettingsDrawer), findsOneWidget);
-      expect(find.text('播放设置'), findsOneWidget);
+      expect(find.byType(ControlCenterOverlay), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey<String>('control-center-playback-pane')),
+        findsOneWidget,
+      );
+      expect(find.text('播放与字幕'), findsWidgets);
       expect(find.text('自动连播下一集'), findsOneWidget);
       expect(find.textContaining('片尾无提示直接切换'), findsOneWidget);
       expect(find.text('允许增强时倍速'), findsOneWidget);
-      // No diagnostics telemetry may leak into the settings panel.
-      expect(find.byType(DiagnosticsDrawer), findsNothing);
-      expect(find.text('实时诊断'), findsNothing);
+      // No diagnostics telemetry may leak into the playback pane.
+      expect(
+        find.byKey(const ValueKey<String>('control-center-diagnostics-pane')),
+        findsNothing,
+      );
+      expect(find.text('实时遥测'), findsNothing);
       expect(find.text('Plan B wid'), findsNothing);
 
       // Two switches: auto-next first, speed-lock permission second.
-      final drawerSwitches = find.descendant(
-        of: find.byType(SettingsDrawer),
-        matching: find.byType(Switch),
+      final autoNextSwitch = find.byKey(
+        const ValueKey<String>('playback-auto-next-switch'),
       );
-      expect(drawerSwitches, findsNWidgets(2));
-      final autoNextSwitch = drawerSwitches.first;
+      final allowSpeedSwitch = find.byKey(
+        const ValueKey<String>('playback-allow-speed-switch'),
+      );
       expect(tester.widget<Switch>(autoNextSwitch).value, isTrue);
       await tester.tap(autoNextSwitch);
       await tester.pump(const Duration(milliseconds: 80));
@@ -501,44 +508,62 @@ void main() {
       expect(tester.widget<Switch>(autoNextSwitch).value, isFalse);
 
       // The speed-lock permission defaults to off and writes through.
-      final allowSpeedSwitch = drawerSwitches.last;
       expect(tester.widget<Switch>(allowSpeedSwitch).value, isFalse);
       await tester.tap(allowSpeedSwitch);
       await tester.pump(const Duration(milliseconds: 80));
       expect(controller.allowSpeedWithEnhancement, isTrue);
       expect(tester.widget<Switch>(allowSpeedSwitch).value, isTrue);
 
-      // The title bar no longer carries a diagnostics icon; the entry row
-      // lives inside this drawer and opening it collapses settings.
-      expect(find.byIcon(Icons.analytics_outlined), findsNothing);
-      expect(find.text('诊断信息'), findsOneWidget);
+      // The left rail is the only navigation: diagnostics is a sibling pane,
+      // not a second drawer stacked on top of the settings one.
       await tester.tap(
-        find.byKey(const ValueKey<String>('settings-diagnostics-entry')),
+        find.byKey(const ValueKey<String>('control-center-nav-diagnostics')),
       );
-      await tester.pump(const Duration(milliseconds: 120));
-      expect(find.byType(DiagnosticsDrawer), findsOneWidget);
-      expect(find.text('实时诊断'), findsOneWidget);
-      expect(find.byType(SettingsDrawer), findsNothing);
+      await tester.pump(const Duration(milliseconds: 80));
+      expect(
+        find.byKey(const ValueKey<String>('control-center-diagnostics-pane')),
+        findsOneWidget,
+      );
+      expect(find.text('实时遥测'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey<String>('control-center-playback-pane')),
+        findsNothing,
+      );
       expect(find.text('自动连播下一集'), findsNothing);
       expect(
         find.descendant(
-          of: find.byType(DiagnosticsDrawer),
+          of: find.byKey(
+            const ValueKey<String>('control-center-diagnostics-pane'),
+          ),
           matching: find.byType(Switch),
         ),
         findsNothing,
       );
 
-      // Re-opening settings closes diagnostics again (mutual exclusion).
-      await tester.tap(find.byKey(const ValueKey<String>('osd-settings')));
+      // Switching back on the rail does not close the centre or stack layers.
+      await tester.tap(
+        find.byKey(const ValueKey<String>('control-center-nav-playback')),
+      );
+      await tester.pump(const Duration(milliseconds: 80));
+      expect(
+        find.byKey(const ValueKey<String>('control-center-playback-pane')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey<String>('control-center-diagnostics-pane')),
+        findsNothing,
+      );
+
+      // Esc closes the single overlay; the old drawers no longer exist.
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
       await tester.pump(const Duration(milliseconds: 120));
-      expect(find.byType(SettingsDrawer), findsOneWidget);
-      expect(find.byType(DiagnosticsDrawer), findsNothing);
-      expect(find.text('实时诊断'), findsNothing);
+      expect(find.byType(ControlCenterOverlay), findsNothing);
+      expect(controller.diagnosticsOpen, isFalse);
     },
   );
 
   testWidgets(
-    'Ctrl+Shift+D toggles diagnostics but never fires while typing',
+    'Ctrl+Shift+D opens diagnostics center but never fires while typing',
     (WidgetTester tester) async {
       await tester.binding.setSurfaceSize(const Size(1280, 720));
       addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -574,30 +599,37 @@ void main() {
         await tester.pump(const Duration(milliseconds: 120));
       }
 
+      Finder diagnosticsPane() => find.byKey(
+        const ValueKey<String>('control-center-diagnostics-pane'),
+      );
+
       // While a text input (the danmaku capsule) has focus the shortcut must
-      // be ignored entirely.
+      // be ignored entirely — IME input keeps working.
       await tester.enterText(find.byType(TextField), '正在输入');
       await tester.pump();
       await pressCtrlShiftD();
-      expect(controller.diagnosticsOpen, isFalse);
-      expect(find.byType(DiagnosticsDrawer), findsNothing);
+      expect(find.byType(ControlCenterOverlay), findsNothing);
 
-      // Esc unfocuses the capsule; the shortcut now toggles diagnostics.
+      // Esc unfocuses the capsule; the shortcut now opens the control centre
+      // straight on the diagnostics section.
       await tester.sendKeyEvent(LogicalKeyboardKey.escape);
       await tester.pump();
       await pressCtrlShiftD();
-      expect(controller.diagnosticsOpen, isTrue);
-      expect(find.byType(DiagnosticsDrawer), findsOneWidget);
+      expect(find.byType(ControlCenterOverlay), findsOneWidget);
+      expect(diagnosticsPane(), findsOneWidget);
+      // A second press closes it again (single-entry toggle habit).
       await pressCtrlShiftD();
+      expect(find.byType(ControlCenterOverlay), findsNothing);
+      expect(diagnosticsPane(), findsNothing);
+      // The legacy drawer state is never touched by the UI.
       expect(controller.diagnosticsOpen, isFalse);
-      expect(find.byType(DiagnosticsDrawer), findsNothing);
 
       // Bare D keeps its existing danmaku-visibility semantics.
       final danmakuBefore = controller.danmakuVisible;
       await tester.sendKeyEvent(LogicalKeyboardKey.keyD);
       await tester.pump(const Duration(milliseconds: 80));
       expect(controller.danmakuVisible, !danmakuBefore);
-      expect(controller.diagnosticsOpen, isFalse);
+      expect(find.byType(ControlCenterOverlay), findsNothing);
     },
   );
 
@@ -646,8 +678,11 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 240));
 
-      expect(controller.diagnosticsOpen, isTrue);
-      expect(find.byType(DiagnosticsDrawer), findsOneWidget);
+      expect(find.byType(ControlCenterOverlay), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey<String>('control-center-diagnostics-pane')),
+        findsOneWidget,
+      );
       expect(find.text('AnimeJaNai 画质与补帧'), findsNothing);
       expect(
         find.byKey(const ValueKey<String>('osd-popover-scrim')),
@@ -712,7 +747,7 @@ void main() {
   );
 
   testWidgets(
-    'Escape closes the settings drawer while the S-01 ladder order holds',
+    'Escape closes the control center while the S-01 ladder order holds',
     (WidgetTester tester) async {
       await tester.binding.setSurfaceSize(const Size(1280, 720));
       addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -741,23 +776,33 @@ void main() {
       MediaStatsOverlayMode statsMode() => tester
           .widget<MediaStatsOverlay>(find.byType(MediaStatsOverlay))
           .mode;
+      final playbackBefore = controller.playbackState.isPlaying;
 
       await tester.tap(find.byKey(const ValueKey<String>('osd-settings')));
       await tester.pump(const Duration(milliseconds: 120));
-      expect(find.byType(SettingsDrawer), findsOneWidget);
+      expect(find.byType(ControlCenterOverlay), findsOneWidget);
 
-      // i/T keeps working while the drawer owns the keyboard.
+      // Playback shortcuts are swallowed while the centre owns the keyboard:
+      // T must not raise the i/T panel, Space must not pause.
       await tester.sendKeyEvent(LogicalKeyboardKey.keyT);
       await tester.pump();
-      expect(statsMode(), MediaStatsOverlayMode.pinned);
+      expect(statsMode(), MediaStatsOverlayMode.hidden);
+      await tester.sendKeyEvent(LogicalKeyboardKey.space);
+      await tester.pump();
+      expect(controller.playbackState.isPlaying, playbackBefore);
+      expect(find.byType(ControlCenterOverlay), findsOneWidget);
 
-      // Ladder: the drawer closes before the i/T panel.
+      // Ladder: the control centre closes before the i/T panel.
       await tester.sendKeyEvent(LogicalKeyboardKey.escape);
       await tester.pump(const Duration(milliseconds: 120));
-      expect(find.byType(SettingsDrawer), findsNothing);
-      expect(statsMode(), MediaStatsOverlayMode.pinned);
+      expect(find.byType(ControlCenterOverlay), findsNothing);
+      expect(statsMode(), MediaStatsOverlayMode.hidden);
 
-      // The next Escape still belongs to the stats panel ...
+      // The shell has the keyboard back: i opens the stats panel, the next
+      // Escape still belongs to it ...
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyI);
+      await tester.pump();
+      expect(statsMode(), MediaStatsOverlayMode.temporary);
       await tester.sendKeyEvent(LogicalKeyboardKey.escape);
       await tester.pump();
       expect(statsMode(), MediaStatsOverlayMode.hidden);

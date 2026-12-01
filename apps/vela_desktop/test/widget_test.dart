@@ -3,6 +3,7 @@ import 'dart:convert';
 
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -73,19 +74,26 @@ void main() {
       expect(find.text('Test Anime EP01.mkv'), findsAtLeastNWidgets(1));
       expect(find.byType(VelaLeftSlideToast), findsOneWidget);
 
-      // 3. Diagnostics now lives inside the playback settings drawer (the
-      // title bar icon is gone): open settings, tap the entry, and verify
-      // Plan B telemetry fields render.
+      // 3. Diagnostics now lives in the control centre (the title bar icon is
+      // gone): open settings, switch to the diagnostics rail section, and
+      // verify Plan B telemetry fields render.
       expect(find.byIcon(Icons.analytics_outlined), findsNothing);
       await tester.tap(find.byKey(const ValueKey<String>('osd-settings')));
       await tester.pump(const Duration(milliseconds: 120));
       await tester.tap(
-        find.byKey(const ValueKey<String>('settings-diagnostics-entry')),
+        find.byKey(const ValueKey<String>('control-center-nav-diagnostics')),
       );
       await tester.pump(const Duration(milliseconds: 100));
-      expect(find.text('实时诊断'), findsOneWidget);
+      expect(find.text('实时遥测'), findsOneWidget);
       expect(find.text('4067078'), findsOneWidget);
       expect(find.text('gpu-next / gpu-next'), findsOneWidget);
+
+      // Close the centred overlay so the OSD (and its danmaku capsule) is
+      // reachable again.
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pump(const Duration(milliseconds: 160));
+      expect(find.byKey(const ValueKey<String>('control-center-overlay')),
+          findsNothing);
 
       // 4. Send a danmaku comment via the IME capsule & verify left slide-in Toast.
       await tester.enterText(find.byType(TextField), '测试弹幕 120Hz');
