@@ -356,3 +356,10 @@ String formatControlCenterBytes(int? bytes) {
       : size.toStringAsFixed(1);
   return '$text ${units[unit]}';
 }
+
+/// Human byte size used by live download/disk progress (`0 B` when zero).
+String formatTransferBytes(int? bytes) {
+  if (bytes == null || bytes < 0) return '未知';
+  if (bytes == 0) return '0 B';
+  return formatControlCenterBytes(bytes);
+}

@@ -61,6 +61,17 @@ class ControlCenterOverlay extends StatefulWidget {
     required this.onSelectEnhancementPreset,
     required this.onRefreshPreflight,
     this.uiFps,
+    this.managedRuntimeState,
+    this.enhancementDownloadState,
+    this.onStartManagedInstall,
+    this.onInstallRifeAddon,
+    this.onPauseManagedDownload,
+    this.onResumeManagedDownload,
+    this.onCancelManagedDownload,
+    this.onSwitchRuntimeSource,
+    this.onUninstallManagedRuntime,
+    this.onClearDownloadCache,
+    this.onSetProxyOverride,
   });
 
   final VelaPlayerController controller;
@@ -75,12 +86,28 @@ class ControlCenterOverlay extends StatefulWidget {
   final Future<void> Function() onRefreshPreflight;
   final ValueListenable<double>? uiFps;
 
+  final ValueListenable<ManagedRuntimeSnapshot>? managedRuntimeState;
+  final ValueListenable<EnhancementDownloadTaskState>? enhancementDownloadState;
+  final Future<void> Function({required bool includeRife})? onStartManagedInstall;
+  final Future<void> Function()? onInstallRifeAddon;
+  final Future<void> Function()? onPauseManagedDownload;
+  final Future<void> Function()? onResumeManagedDownload;
+  final Future<void> Function()? onCancelManagedDownload;
+  final Future<void> Function(EnhancementRuntimeSource source)?
+      onSwitchRuntimeSource;
+  final Future<void> Function()? onUninstallManagedRuntime;
+  final Future<void> Function()? onClearDownloadCache;
+  final Future<void> Function(String proxy)? onSetProxyOverride;
+
   @override
   State<ControlCenterOverlay> createState() => _ControlCenterOverlayState();
 }
 
 class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
   late ControlCenterSection _section = widget.initialSection;
+  final FocusNode _overlayFocusNode = FocusNode(
+    debugLabel: 'control-center-overlay',
+  );
 
   @override
   void didUpdateWidget(ControlCenterOverlay oldWidget) {
@@ -88,6 +115,19 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
     if (oldWidget.initialSection != widget.initialSection) {
       _section = widget.initialSection;
     }
+  }
+
+  @override
+  void dispose() {
+    _overlayFocusNode.dispose();
+    super.dispose();
+  }
+
+  bool _isTextInputFocused(FocusNode? primary) {
+    final primaryContext = primary?.context;
+    if (primaryContext == null) return false;
+    if (primaryContext.widget is EditableText) return true;
+    return primaryContext.findAncestorStateOfType<EditableTextState>() != null;
   }
 
   KeyEventResult _handleKey(FocusNode node, KeyEvent event) {
@@ -98,6 +138,14 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
     }
     final key = event.logicalKey;
     if (key == LogicalKeyboardKey.escape) {
+      final primary = FocusManager.instance.primaryFocus;
+      if (primary != null &&
+          primary != _overlayFocusNode &&
+          _isTextInputFocused(primary)) {
+        primary.unfocus();
+        _overlayFocusNode.requestFocus();
+        return KeyEventResult.handled;
+      }
       widget.onClose();
       return KeyEventResult.handled;
     }
@@ -115,6 +163,7 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
   @override
   Widget build(BuildContext context) {
     return Focus(
+      focusNode: _overlayFocusNode,
       autofocus: true,
       onKeyEvent: _handleKey,
       child: LayoutBuilder(
@@ -206,13 +255,38 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
     return switch (_section) {
       ControlCenterSection.enhancement => ValueListenableBuilder<EnhancementStatus>(
         valueListenable: widget.enhancementStatus,
-        builder: (context, status, _) => EnhancementCenterPane(
-          status: status,
-          onImportRuntime: widget.onImportRuntime,
-          onRemoveRuntime: widget.onRemoveRuntime,
-          onSetEnabled: widget.onSetEnhancementEnabled,
-          onSelectPreset: widget.onSelectEnhancementPreset,
-          onRefreshPreflight: widget.onRefreshPreflight,
+        builder: (context, status, _) =>
+            ValueListenableBuilder<ManagedRuntimeSnapshot>(
+          valueListenable: widget.managedRuntimeState ??
+              const _ConstantValueListenable<ManagedRuntimeSnapshot>(
+                ManagedRuntimeSnapshot.initial,
+              ),
+          builder: (context, managedRuntime, _) =>
+              ValueListenableBuilder<EnhancementDownloadTaskState>(
+            valueListenable: widget.enhancementDownloadState ??
+                const _ConstantValueListenable<EnhancementDownloadTaskState>(
+                  EnhancementDownloadTaskState.idle,
+                ),
+            builder: (context, downloadState, _) => EnhancementCenterPane(
+              status: status,
+              onImportRuntime: widget.onImportRuntime,
+              onRemoveRuntime: widget.onRemoveRuntime,
+              onSetEnabled: widget.onSetEnhancementEnabled,
+              onSelectPreset: widget.onSelectEnhancementPreset,
+              onRefreshPreflight: widget.onRefreshPreflight,
+              managedRuntime: managedRuntime,
+              downloadState: downloadState,
+              onStartManagedInstall: widget.onStartManagedInstall,
+              onInstallRifeAddon: widget.onInstallRifeAddon,
+              onPauseManagedDownload: widget.onPauseManagedDownload,
+              onResumeManagedDownload: widget.onResumeManagedDownload,
+              onCancelManagedDownload: widget.onCancelManagedDownload,
+              onSwitchRuntimeSource: widget.onSwitchRuntimeSource,
+              onUninstallManagedRuntime: widget.onUninstallManagedRuntime,
+              onClearDownloadCache: widget.onClearDownloadCache,
+              onSetProxyOverride: widget.onSetProxyOverride,
+            ),
+          ),
         ),
       ),
       ControlCenterSection.playback => PlaybackSettingsPane(
@@ -463,4 +537,19 @@ class _ContentHeader extends StatelessWidget {
       ),
     );
   }
+}
+
+class _ConstantValueListenable<T> implements ValueListenable<T> {
+  const _ConstantValueListenable(this._value);
+
+  final T _value;
+
+  @override
+  T get value => _value;
+
+  @override
+  void addListener(VoidCallback listener) {}
+
+  @override
+  void removeListener(VoidCallback listener) {}
 }

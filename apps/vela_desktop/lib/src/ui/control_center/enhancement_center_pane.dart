@@ -7,14 +7,17 @@ import 'package:vela_core/vela_core.dart';
 
 import '../enhancement_status_capsule.dart';
 import 'control_center_widgets.dart';
+import 'managed_enhancement_widgets.dart';
 
 /// Shell-less enhancement centre pane ("NVIDIA AI 增强（AJI 原生加速）").
 ///
 /// Decoupling contract:
-/// - receives the immutable [status] snapshot from the overlay's single
-///   `ValueListenable<EnhancementStatus>`; it never copies enabled / preset /
-///   BYOR / preflight state into local fields;
-/// - only the busy flag for an in-flight injected callback lives in State;
+/// - receives immutable [status], [managedRuntime], and [downloadState]
+///   snapshots from the overlay's localized `ValueListenableBuilder`s; it
+///   never copies business state into local fields;
+/// - only the busy flag for in-flight injected callbacks and pure UI state
+///   (`_includeRife`, `_confirmUninstall`, `_proxyCollapsed`, proxy input focus/
+///   controller) live in State;
 /// - never dismisses a dialog, never opens a route, never calls the
 ///   controller directly — every cross-boundary action is an injected
 ///   callback.
@@ -27,6 +30,17 @@ class EnhancementCenterPane extends StatefulWidget {
     required this.onSetEnabled,
     required this.onSelectPreset,
     required this.onRefreshPreflight,
+    this.managedRuntime = ManagedRuntimeSnapshot.initial,
+    this.downloadState = EnhancementDownloadTaskState.idle,
+    this.onStartManagedInstall,
+    this.onInstallRifeAddon,
+    this.onPauseManagedDownload,
+    this.onResumeManagedDownload,
+    this.onCancelManagedDownload,
+    this.onSwitchRuntimeSource,
+    this.onUninstallManagedRuntime,
+    this.onClearDownloadCache,
+    this.onSetProxyOverride,
   });
 
   final EnhancementStatus status;
@@ -36,12 +50,62 @@ class EnhancementCenterPane extends StatefulWidget {
   final Future<void> Function(EnhancementPreset preset) onSelectPreset;
   final Future<void> Function() onRefreshPreflight;
 
+  final ManagedRuntimeSnapshot managedRuntime;
+  final EnhancementDownloadTaskState downloadState;
+  final Future<void> Function({required bool includeRife})? onStartManagedInstall;
+  final Future<void> Function()? onInstallRifeAddon;
+  final Future<void> Function()? onPauseManagedDownload;
+  final Future<void> Function()? onResumeManagedDownload;
+  final Future<void> Function()? onCancelManagedDownload;
+  final Future<void> Function(EnhancementRuntimeSource source)?
+      onSwitchRuntimeSource;
+  final Future<void> Function()? onUninstallManagedRuntime;
+  final Future<void> Function()? onClearDownloadCache;
+  final Future<void> Function(String proxy)? onSetProxyOverride;
+
   @override
   State<EnhancementCenterPane> createState() => _EnhancementCenterPaneState();
 }
 
 class _EnhancementCenterPaneState extends State<EnhancementCenterPane> {
   bool _busy = false;
+  bool _includeRife = false;
+  bool _confirmUninstall = false;
+  bool _proxyCollapsed = false;
+  late final TextEditingController _proxyController;
+  late final FocusNode _proxyFocusNode;
+
+  @override
+  void initState() {
+    super.initState();
+    _proxyController = TextEditingController(
+      text: widget.managedRuntime.proxyOverride,
+    );
+    _proxyFocusNode = FocusNode(debugLabel: 'enhancement-proxy-input');
+  }
+
+  @override
+  void didUpdateWidget(EnhancementCenterPane oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.managedRuntime.proxyOverride !=
+            oldWidget.managedRuntime.proxyOverride &&
+        !_proxyFocusNode.hasFocus &&
+        _proxyController.text != widget.managedRuntime.proxyOverride) {
+      _proxyController.text = widget.managedRuntime.proxyOverride;
+    }
+    if (!widget.managedRuntime.isInstalled &&
+        widget.managedRuntime.kind != ManagedRuntimeStateKind.corrupted &&
+        _confirmUninstall) {
+      _confirmUninstall = false;
+    }
+  }
+
+  @override
+  void dispose() {
+    _proxyController.dispose();
+    _proxyFocusNode.dispose();
+    super.dispose();
+  }
 
   Future<void> _run(Future<void> Function() action) async {
     if (_busy) return;
@@ -51,6 +115,35 @@ class _EnhancementCenterPaneState extends State<EnhancementCenterPane> {
     } finally {
       if (mounted) setState(() => _busy = false);
     }
+  }
+
+  Future<void> _retryDownload() {
+    final profile = widget.downloadState.profile;
+    if (profile == EnhancementInstallProfile.rifeAddonOnly) {
+      final action = widget.onInstallRifeAddon;
+      if (action == null) return Future<void>.value();
+      return _run(action);
+    }
+    final action = widget.onStartManagedInstall;
+    if (action == null) return Future<void>.value();
+    return _run(
+      () => action(
+        includeRife: profile == EnhancementInstallProfile.fullWithRife,
+      ),
+    );
+  }
+
+  Future<void> _applyProxy() async {
+    final action = widget.onSetProxyOverride;
+    if (action == null) return;
+    await _run(() => action(_proxyController.text.trim()));
+  }
+
+  Future<void> _clearProxy() async {
+    _proxyController.clear();
+    final action = widget.onSetProxyOverride;
+    if (action == null) return;
+    await _run(() => action(''));
   }
 
   String _gpuTierLabel(EnhancementGpuTier tier) {
@@ -193,6 +286,83 @@ class _EnhancementCenterPaneState extends State<EnhancementCenterPane> {
                     unawaited(_run(() => widget.onSelectPreset(preset))),
               ),
           ],
+        ),
+        const SizedBox(height: 14),
+        const ControlCenterSectionTitle(title: '运行时来源'),
+        RuntimeSourceSwitcherCard(
+          managedRuntime: widget.managedRuntime,
+          busy: _busy,
+          onSwitchSource: widget.onSwitchRuntimeSource == null
+              ? null
+              : (source) => _run(() => widget.onSwitchRuntimeSource!(source)),
+        ),
+        if (widget.downloadState.phase !=
+            EnhancementDownloadPhase.idle) ...<Widget>[
+          const SizedBox(height: 14),
+          const ControlCenterSectionTitle(title: '受管运行时下载与安装进度'),
+          DownloadProgressCard(
+            downloadState: widget.downloadState,
+            onPause: widget.onPauseManagedDownload,
+            onResume: widget.onResumeManagedDownload,
+            onCancel: widget.onCancelManagedDownload,
+            onRetry: (widget.downloadState.profile ==
+                            EnhancementInstallProfile.rifeAddonOnly
+                        ? widget.onInstallRifeAddon
+                        : widget.onStartManagedInstall) ==
+                    null
+                ? null
+                : _retryDownload,
+          ),
+        ],
+        const SizedBox(height: 14),
+        const ControlCenterSectionTitle(title: '官方受管运行时（VelaDataDir）'),
+        ManagedRuntimeCard(
+          managedRuntime: widget.managedRuntime,
+          downloadState: widget.downloadState,
+          includeRife: _includeRife,
+          confirmUninstall: _confirmUninstall,
+          busy: _busy,
+          onToggleIncludeRife: (value) =>
+              setState(() => _includeRife = value),
+          onStartManagedInstall: widget.onStartManagedInstall == null
+              ? null
+              : ({required bool includeRife}) => _run(
+                    () => widget.onStartManagedInstall!(
+                      includeRife: includeRife,
+                    ),
+                  ),
+          onInstallRifeAddon: widget.onInstallRifeAddon == null
+              ? null
+              : () => _run(widget.onInstallRifeAddon!),
+          onClearDownloadCache: widget.onClearDownloadCache == null
+              ? null
+              : () => _run(widget.onClearDownloadCache!),
+          onRequestUninstall: widget.onUninstallManagedRuntime == null
+              ? null
+              : () => setState(() => _confirmUninstall = true),
+          onCancelUninstall: () => setState(() => _confirmUninstall = false),
+          onConfirmUninstall: () {
+            final action = widget.onUninstallManagedRuntime;
+            setState(() => _confirmUninstall = false);
+            if (action != null) {
+              unawaited(_run(action));
+            }
+          },
+        ),
+        const SizedBox(height: 10),
+        ProxyOverrideCard(
+          controller: _proxyController,
+          focusNode: _proxyFocusNode,
+          collapsed: _proxyCollapsed,
+          busy: _busy,
+          onToggleCollapsed: () =>
+              setState(() => _proxyCollapsed = !_proxyCollapsed),
+          onApply: widget.onSetProxyOverride == null
+              ? null
+              : () => unawaited(_applyProxy()),
+          onClear: widget.onSetProxyOverride == null
+              ? null
+              : () => unawaited(_clearProxy()),
         ),
         const SizedBox(height: 14),
         const ControlCenterSectionTitle(title: 'BYOR 自备运行时'),

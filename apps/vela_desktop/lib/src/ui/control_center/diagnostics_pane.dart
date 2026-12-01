@@ -71,6 +71,7 @@ class _DiagnosticsPaneState extends State<DiagnosticsPane> {
         '槽位: S${status.isActive ? (status.resolvedSlot ?? '—') : 0}',
       )
       ..writeln('GPU: ${status.gpuLabel} · tier=${status.gpuTier.name}')
+      ..writeln('运行时来源: ${_runtimeSourceLabel(status.runtimeSource)}')
       ..writeln(
         '运行时: ${status.runtimeRootDisplay.isEmpty ? '未绑定' : status.runtimeRootDisplay}',
       )
@@ -124,6 +125,14 @@ class _DiagnosticsPaneState extends State<DiagnosticsPane> {
     final raw = status.runtimeRootDisplay.trim();
     if (raw.isEmpty) return '未绑定';
     return StartupDiagnosticsSummary.redact(raw);
+  }
+
+  String _runtimeSourceLabel(EnhancementRuntimeSource source) {
+    return switch (source) {
+      EnhancementRuntimeSource.managed => '受管运行时',
+      EnhancementRuntimeSource.byor => 'BYOR',
+      EnhancementRuntimeSource.none => '未配置',
+    };
   }
 
   @override
@@ -349,6 +358,10 @@ class _DiagnosticsPaneState extends State<DiagnosticsPane> {
                       ControlCenterKeyValue(
                         label: 'GPU 分级',
                         value: '${status.gpuLabel} · ${status.gpuTier.name}',
+                      ),
+                      ControlCenterKeyValue(
+                        label: '运行时来源',
+                        value: _runtimeSourceLabel(status.runtimeSource),
                       ),
                       ControlCenterKeyValue(
                         label: '运行时',
