@@ -16,6 +16,7 @@
 
 - **S-01 OSD 弹层关闭**：画质/倍速/弹幕样式等弹层支持 `Esc` 与点击外部关闭；关闭动作不再误触播放/暂停；`Esc` 顺序为「弹层 → 选集抽屉 → i/T 面板 → 退全屏」。
 - **S-06 数据目录统一**：`vela_state.json`、`vela_danmaku_bindings.json`、`user-danmaku/`、`vela_settings.json` 共用 `LOCALAPPDATA → USERPROFILE\AppData\Local → TEMP` 解析；常规启动路径不变；诊断摘要/抽屉显示脱敏「数据目录」；启动时清扫孤立 `.tmp`。
+- 修复『复制启动诊断摘要』误输出 `Instance of 'Future<String>'`，摘要本体恢复且 `数据目录:` 行独立成行。
 
 ### 文档
 
@@ -23,7 +24,7 @@
 
 ### 工程
 
-- 版本线 `0.7.0+6` → `0.7.1+7`；双包 analyze 零告警，desktop 242 测试 / vela_core 50 测试，0 skip；`vela_core` 保持纯 Dart 零 Flutter/FFI。
+- 版本线 `0.7.0+6` → `0.7.1+7`；双包 analyze 零告警，desktop 243 测试 / vela_core 50 测试，0 skip；`vela_core` 保持纯 Dart 零 Flutter/FFI。
 
 ## [0.7.0] - 2026-12-01
 

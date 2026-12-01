@@ -9,6 +9,7 @@ import 'package:vela_desktop/src/app/vela_player_controller.dart';
 import 'package:vela_desktop/src/config/vela_data_dir.dart';
 import 'package:vela_desktop/src/config/vela_runtime_config.dart';
 import 'package:vela_desktop/src/media/local_file_media_source_provider.dart';
+import 'package:vela_desktop/src/ui/diagnostics_drawer.dart';
 
 const _runtimeConfig = VelaRuntimeConfig(
   ajiRuntimeRoot: '',
@@ -52,6 +53,31 @@ void main() {
       expect(dataDirLine, isNot(contains(userProfile)));
     }
   });
+
+  test(
+    'composeStartupSummaryText awaits the summary before appending 数据目录',
+    () async {
+      const summary = '=== Vela 启动诊断摘要 ===\n应用版本: 0.7.1\n';
+      final text = await composeStartupSummaryText(
+        () => Future<String>.value(summary),
+        r'%LOCALAPPDATA%\Vela',
+      );
+
+      // a) The summary body must survive composition.
+      expect(text, contains('=== Vela 启动诊断摘要 ==='));
+      expect(text, contains('应用版本: 0.7.1'));
+      // b) A missing `await` would interpolate the Future object itself.
+      expect(text, isNot(contains('Future<String>')));
+      expect(text, isNot(contains("Instance of 'Future<String>'")));
+      // c) `数据目录:` is its own trailing line, right after the summary.
+      expect(text, contains('\n数据目录: %LOCALAPPDATA%\\Vela\n'));
+      expect(
+        text.split('\n').elementAt(2),
+        '数据目录: %LOCALAPPDATA%\\Vela',
+      );
+      expect(text.endsWith('\n'), isTrue);
+    },
+  );
 }
 
 /// Minimal stubs: the report path only type-checks the backend/pipeline and

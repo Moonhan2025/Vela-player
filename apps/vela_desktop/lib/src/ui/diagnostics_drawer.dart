@@ -262,12 +262,14 @@ class DiagnosticsDrawer extends StatelessWidget {
     final snapshot = await const StartupEnvironmentProbe().probe(
       runtimeConfig: controller.runtimeConfig,
     );
-    final summary = StartupDiagnosticsSummary.buildFor(snapshot);
     // `StartupDiagnosticsSummary` does not know the app data root; append the
     // already-redacted `%VAR%\Vela` label so copied/exported summaries keep
     // answering "which directory is this session using?" without leaking the
     // user profile path.
-    return '$summary数据目录: ${controller.dataDirDisplay}\n';
+    return composeStartupSummaryText(
+      () => StartupDiagnosticsSummary.buildFor(snapshot),
+      controller.dataDirDisplay,
+    );
   }
 
   Future<void> _copyStartupSummary(BuildContext context) async {
@@ -357,4 +359,18 @@ class DiagnosticsDrawer extends StatelessWidget {
       ),
     );
   }
+}
+
+/// Builds the copied/exported startup summary text: awaits [buildSummary]
+/// (which ends with a newline) and appends the redacted `数据目录:` line as its
+/// own trailing line.
+///
+/// Extracted from the drawer so the "Future must be awaited before string
+/// interpolation" contract is covered by a plain unit test.
+Future<String> composeStartupSummaryText(
+  Future<String> Function() buildSummary,
+  String dataDirDisplay,
+) async {
+  final summary = await buildSummary();
+  return '$summary数据目录: $dataDirDisplay\n';
 }
