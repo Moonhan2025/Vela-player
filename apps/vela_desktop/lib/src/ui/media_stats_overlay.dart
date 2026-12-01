@@ -5,7 +5,7 @@ import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:vela_core/vela_core.dart'
-    show MediaDisplayInfo, MediaTitleSanitizer;
+    show EnhancementStatus, MediaDisplayInfo, MediaTitleSanitizer;
 
 import '../app/vela_player_controller.dart';
 import 'vela_toast.dart';
@@ -31,12 +31,18 @@ class MediaStatsOverlay extends StatefulWidget {
     required this.mode,
     required this.uiFpsListenable,
     required this.onClose,
+    this.enhancementStatus,
   });
 
   final VelaPlayerController controller;
   final MediaStatsOverlayMode mode;
   final ValueListenable<double> uiFpsListenable;
   final VoidCallback onClose;
+
+  /// Optional enhancement state. Only the dedicated row below subscribes to
+  /// it (a local `ValueListenableBuilder`), so i/T refreshes never rebuild the
+  /// stage cutout or the danmaku painter.
+  final ValueListenable<EnhancementStatus>? enhancementStatus;
 
   @override
   MediaStatsOverlayState createState() => MediaStatsOverlayState();
@@ -277,6 +283,14 @@ class MediaStatsOverlayState extends State<MediaStatsOverlay> {
       ..writeln('hwdec-current = ${telemetry.hwdecCurrent.isEmpty ? 'n/a' : telemetry.hwdecCurrent}')
       ..writeln('vf = ${telemetry.vf.isEmpty ? '(empty)' : telemetry.vf}')
       ..writeln('增强槽位 = S${ctrl.activeSlot} · ${ctrl.activeSlotSpec.name}')
+      ..writeln(
+        '增强状态 = ${switch (widget.enhancementStatus?.value) {
+          null => 'n/a',
+          final status when status.isBypassed =>
+            EnhancementStatus.sourceOutOfRangeMessage,
+          final status => status.headline,
+        }}',
+      )
       ..writeln('倍速锁 = ${ctrl.speedLocked ? '锁定 1.0x' : '未锁定'}')
       ..writeln('estimated-vf-fps = ${telemetry.estimatedVfFps?.toStringAsFixed(3) ?? 'n/a'}')
       ..writeln('display-fps = ${p('display-fps')}')
@@ -499,6 +513,20 @@ class MediaStatsOverlayState extends State<MediaStatsOverlay> {
         _kv('hwdec / current', '${telemetry.hwdec} / ${telemetry.hwdecCurrent}'),
         _kv('vf', telemetry.vf.isEmpty ? '(empty)' : telemetry.vf, maxLines: 3),
         _kv('增强槽位', 'S${ctrl.activeSlot} · ${ctrl.activeSlotSpec.name}'),
+        if (widget.enhancementStatus != null)
+          ValueListenableBuilder<EnhancementStatus>(
+            valueListenable: widget.enhancementStatus!,
+            builder: (context, status, _) {
+              final bypassed = status.isBypassed;
+              return _kv(
+                '增强状态',
+                bypassed
+                    ? EnhancementStatus.sourceOutOfRangeMessage
+                    : status.headline,
+                highlight: bypassed,
+              );
+            },
+          ),
         _kv(
           '倍速锁',
           ctrl.speedLocked ? '锁定 1.0x' : '未锁定',

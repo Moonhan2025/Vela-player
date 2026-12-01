@@ -1,24 +1,37 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show ValueListenable;
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:vela_core/vela_core.dart';
 
 import '../app/vela_player_controller.dart';
 import '../media/local_file_media_source_provider.dart';
+import 'enhancement_status_capsule.dart';
 import 'slot_labels.dart';
 
 /// Opaque `#0D0D0D` empty home page obeying ADR-001's zero-bleed-through guard.
 ///
 /// Offers file opening, native drag-and-drop guidance, runtime readiness pills,
-/// AnimeJaNai slot previews, and persistent Recent Watch cards.
+/// an enhancement-status capsule, a control-centre entry, AnimeJaNai slot
+/// previews, and persistent Recent Watch cards.
 class EmptyStageHome extends StatelessWidget {
   const EmptyStageHome({
     super.key,
     required this.controller,
+    this.enhancementStatus,
+    this.onOpenControlCenter,
   });
 
   final VelaPlayerController controller;
+
+  /// Optional external enhancement state. When supplied, only the capsule
+  /// subtree refreshes through a `ValueListenableBuilder`; the rest of the
+  /// workbench never rebuilds on enhancement changes.
+  final ValueListenable<EnhancementStatus>? enhancementStatus;
+
+  /// Opens the centred control centre. Injected by the shell (T4).
+  final VoidCallback? onOpenControlCenter;
 
   @override
   Widget build(BuildContext context) {
@@ -65,6 +78,8 @@ class EmptyStageHome extends StatelessWidget {
                       controller: controller,
                       libmpvReady: libmpvReady,
                       ajiReady: ajiReady,
+                      enhancementStatus: enhancementStatus,
+                      onOpenControlCenter: onOpenControlCenter,
                     ),
                     const SizedBox(height: 22),
                     _SlotPreviewStrip(slots: controller.qualitySlots),
@@ -91,11 +106,15 @@ class _HeroDropCard extends StatelessWidget {
     required this.controller,
     required this.libmpvReady,
     required this.ajiReady,
+    this.enhancementStatus,
+    this.onOpenControlCenter,
   });
 
   final VelaPlayerController controller;
   final bool libmpvReady;
   final bool ajiReady;
+  final ValueListenable<EnhancementStatus>? enhancementStatus;
+  final VoidCallback? onOpenControlCenter;
 
   @override
   Widget build(BuildContext context) {
@@ -183,6 +202,30 @@ class _HeroDropCard extends StatelessWidget {
                   style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
                 ),
               ),
+              if (onOpenControlCenter != null)
+                OutlinedButton.icon(
+                  key: const ValueKey<String>('empty-open-control-center'),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: Colors.white70,
+                    side: const BorderSide(color: Color(0x33FFFFFF)),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 18,
+                      vertical: 14,
+                    ),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                  ),
+                  onPressed: onOpenControlCenter,
+                  icon: const Icon(Icons.tune_rounded, size: 18),
+                  label: const Text(
+                    '打开控制中心',
+                    style: TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
               _StatusChip(
                 icon: Icons.memory_rounded,
                 label: libmpvReady ? 'Plan B Vulkan 就绪' : '缺少 libmpv-2.dll',
@@ -200,6 +243,14 @@ class _HeroDropCard extends StatelessWidget {
                     : '本地弹幕模式',
                 ok: true,
               ),
+              if (enhancementStatus != null)
+                ValueListenableBuilder<EnhancementStatus>(
+                  valueListenable: enhancementStatus!,
+                  builder: (context, status, _) => EnhancementStatusCapsule(
+                    status: status,
+                    onTap: onOpenControlCenter,
+                  ),
+                ),
             ],
           ),
           if (controller.initError != null) ...<Widget>[
