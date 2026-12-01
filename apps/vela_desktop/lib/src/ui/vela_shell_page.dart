@@ -736,19 +736,34 @@ class _VelaShellPageState extends State<VelaShellPage>
               ),
               // Player-side enhancement capsule: only exists on the playback
               // stage (the empty home already carries its own capsule), sits
-              // under the title bar and opens the control centre. The
+              // under the title bar and opens the control centre. It follows
+              // the OSD show/hide cycle: when the OSD auto-hides for fullscreen
+              // viewing the capsule fades out and stops accepting taps instead
+              // of permanently covering the picture. The
               // ValueListenableBuilder keeps enhancement updates away from the
               // stage cutout and the danmaku painter.
               Positioned(
                 top: 62,
                 right: 18,
-                child: RepaintBoundary(
-                  child: ValueListenableBuilder<EnhancementStatus>(
-                    valueListenable: ctrl.enhancementStatus,
-                    builder: (context, status, _) => EnhancementStatusCapsule(
-                      status: status,
-                      onTap: () =>
-                          _openControlCenter(ControlCenterSection.enhancement),
+                child: IgnorePointer(
+                  key: const ValueKey<String>('player-enhancement-capsule-hit'),
+                  ignoring: !_osdVisible,
+                  child: AnimatedOpacity(
+                    key: const ValueKey<String>('player-enhancement-capsule-fade'),
+                    opacity: _osdVisible ? 1.0 : 0.0,
+                    duration: const Duration(milliseconds: 180),
+                    curve: Curves.easeOutCubic,
+                    child: RepaintBoundary(
+                      child: ValueListenableBuilder<EnhancementStatus>(
+                        valueListenable: ctrl.enhancementStatus,
+                        builder: (context, status, _) =>
+                            EnhancementStatusCapsule(
+                          status: status,
+                          onTap: () => _openControlCenter(
+                            ControlCenterSection.enhancement,
+                          ),
+                        ),
+                      ),
                     ),
                   ),
                 ),

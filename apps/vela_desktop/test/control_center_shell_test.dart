@@ -260,6 +260,118 @@ void main() {
     await tester.pump();
     expect(backend.togglePlayPauseCalls, 1);
   });
+testWidgets(
+    'player capsule fades with the OSD and ignores taps while hidden',
+    (WidgetTester tester) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 720));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final controller = createControlCenterTestController();
+      addTearDown(controller.dispose);
+
+      await tester.pumpWidget(_app(controller));
+      await tester.pump(const Duration(milliseconds: 100));
+      await _openMedia(tester, controller);
+
+      final capsule = find.byKey(
+        const ValueKey<String>('enhancement-status-capsule-disabled'),
+      );
+      expect(capsule, findsOneWidget);
+      final capsuleOpacity = find.byKey(
+        const ValueKey<String>('player-enhancement-capsule-fade'),
+      );
+      final capsuleIgnorePointer = find.byKey(
+        const ValueKey<String>('player-enhancement-capsule-hit'),
+      );
+      expect(
+        tester.widget<AnimatedOpacity>(capsuleOpacity).opacity,
+        1.0,
+      );
+      expect(
+        tester.widget<IgnorePointer>(capsuleIgnorePointer).ignoring,
+        isFalse,
+      );
+
+      final capsuleCenter = tester.getCenter(capsule);
+
+      // The fake backend reports a playing state, so the 3 s OSD auto-hide
+      // timer runs and the capsule must follow it instead of covering the
+      // picture forever.
+      await tester.pump(const Duration(seconds: 4));
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(
+        tester.widget<AnimatedOpacity>(capsuleOpacity).opacity,
+        0.0,
+      );
+      expect(
+        tester.widget<IgnorePointer>(capsuleIgnorePointer).ignoring,
+        isTrue,
+      );
+
+      // A tap on the old capsule spot must fall through to the stage and must not
+      // open the control centre.
+      await tester.tapAt(capsuleCenter);
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(find.byType(ControlCenterOverlay), findsNothing);
+
+      // Any OSD interaction brings the bar back: the capsule becomes visible
+      // and clickable again.
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(
+        tester.widget<AnimatedOpacity>(capsuleOpacity).opacity,
+        1.0,
+      );
+      expect(
+        tester.widget<IgnorePointer>(capsuleIgnorePointer).ignoring,
+        isFalse,
+      );
+      await tester.tap(capsule);
+      await tester.pump(const Duration(milliseconds: 160));
+      expect(find.byType(ControlCenterOverlay), findsOneWidget);
+      expect(_pane('enhancement'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'shell fallback ignores Ctrl+Shift+D key repeats while the center is open',
+    (WidgetTester tester) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 720));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final controller = createControlCenterTestController();
+      addTearDown(controller.dispose);
+
+      await tester.pumpWidget(_app(controller));
+      await tester.pump(const Duration(milliseconds: 100));
+      await _openMedia(tester, controller);
+
+      await _pressCtrlShiftD(tester);
+      expect(find.byType(ControlCenterOverlay), findsOneWidget);
+      expect(_pane('diagnostics'), findsOneWidget);
+
+      // Route the key events through the shell focus chain (the OSD input is
+      // a sibling of the overlay). The overlay's own T3-owned KeyDown-only
+      // handler is covered by the control centre widget tests; this pins the
+      // shell fallback so a held shortcut can never close the centre twice.
+      await tester.showKeyboard(find.byType(TextField));
+      await tester.pump();
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyRepeatEvent(LogicalKeyboardKey.keyD);
+      await tester.pump(const Duration(milliseconds: 120));
+      expect(find.byType(ControlCenterOverlay), findsOneWidget);
+
+      // A genuine key-down still closes it.
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.keyD);
+      await tester.pump(const Duration(milliseconds: 160));
+      expect(find.byType(ControlCenterOverlay), findsNothing);
+
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.keyD);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    },
+  );
 }
 
 class _CountingPlaybackBackend extends ControlCenterFakePlayerBackend {
