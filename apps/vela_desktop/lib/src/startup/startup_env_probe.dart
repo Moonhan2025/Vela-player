@@ -9,6 +9,7 @@ import '../app/app_version.dart';
 import '../config/vela_data_dir.dart';
 import '../config/vela_runtime_config.dart';
 import '../playback/gpu_compat.dart';
+import '../quality/windows_proxy_resolver.dart';
 
 /// MethodChannel shared with the native runner (`vela/plan_b_surface`).
 const String velaStartupChannelName = 'vela/plan_b_surface';
@@ -613,6 +614,8 @@ class StartupDiagnosticsSummary {
     String libmpvHash = '',
     String planBLogTail = '',
     String danmuApiLogTail = '',
+    DiagnosticProxyMode? enhancementProxyMode,
+    String? managedRuntimeDisplay,
     DateTime? generatedAt,
   }) {
     final now = generatedAt ?? DateTime.now();
@@ -638,6 +641,13 @@ class StartupDiagnosticsSummary {
       buffer.writeln(
         '虚拟显示驱动: 疑似 ${_formatVirtualDisplayNames(virtualAdapters)}（可能占用 Vulkan 显存）',
       );
+    }
+    if (enhancementProxyMode != null) {
+      buffer.writeln('下载代理模式: ${enhancementProxyMode.name}');
+    }
+    if (managedRuntimeDisplay != null &&
+        managedRuntimeDisplay.trim().isNotEmpty) {
+      buffer.writeln('托管增强运行时: ${managedRuntimeDisplay.trim()}');
     }
     buffer
       ..writeln('libmpv-2.dll: $libmpvLine')
@@ -718,6 +728,8 @@ class StartupDiagnosticsSummary {
   static Future<String> buildFor(
     StartupEnvironmentSnapshot snapshot, {
     String appVersion = kAppVersion,
+    DiagnosticProxyMode? enhancementProxyMode,
+    String? managedRuntimeDisplay,
   }) async {
     final tails = readDefaultLogTails();
     final libmpvHash = snapshot.libmpvPresent
@@ -730,6 +742,8 @@ class StartupDiagnosticsSummary {
         libmpvHash: libmpvHash,
         planBLogTail: tails.planB,
         danmuApiLogTail: tails.danmuApi,
+        enhancementProxyMode: enhancementProxyMode,
+        managedRuntimeDisplay: managedRuntimeDisplay,
       ),
     );
   }

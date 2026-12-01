@@ -19,7 +19,9 @@ import '../playback/gpu_compat.dart';
 import '../playback/libmpv_plan_b_player_backend.dart';
 import '../playback/win32_plan_b_surface_host.dart';
 import '../quality/animejanai_quality_engine.dart';
+import '../quality/enhancement_installer_service.dart';
 import '../quality/enhancement_service.dart';
+import '../quality/managed_runtime_store.dart';
 import '../ui/vela_toast.dart';
 import 'app_settings_store.dart';
 
@@ -72,12 +74,15 @@ class VelaPlayerController extends ChangeNotifier {
     DanmakuBindingCacheStore? danmakuBindingCache,
     DanmakuAutoLoadCoordinator? danmakuAutoLoad,
     VelaEnhancementService? enhancementService,
+    EnhancementInstallerService? enhancementInstaller,
   }) : _settingsStore = settingsStore ?? AppSettingsStore(persistToDisk: false),
        // ignore: prefer_initializing_formals
        _droppedFilesStream = droppedFilesStream,
        _bangumiSearchClient = bangumiSearchClient,
        // ignore: prefer_initializing_formals
        _enhancementService = enhancementService,
+       // ignore: prefer_initializing_formals
+       _enhancementInstaller = enhancementInstaller,
        _titleMatcher = titleMatcher ??
            BangumiTitleMatcher(
              client: bangumiSearchClient ?? const _SilentBangumiSearchClient(),
@@ -89,6 +94,20 @@ class VelaPlayerController extends ChangeNotifier {
         DanmakuAutoLoadCoordinator(bindingCache: _danmakuBindingCache);
     _enhancementStatus = ValueNotifier<EnhancementStatus>(
       _enhancementService?.status ?? EnhancementStatus.initial,
+    );
+    _enhancementDownloadState = ValueNotifier<EnhancementDownloadTaskState>(
+      _enhancementInstaller?.downloadState.value ??
+          EnhancementDownloadTaskState.idle,
+    );
+    _managedRuntimeState = ValueNotifier<ManagedRuntimeSnapshot>(
+      _enhancementInstaller?.runtimeState.value ??
+          ManagedRuntimeSnapshot.initial,
+    );
+    _enhancementInstaller?.downloadState.addListener(
+      _syncEnhancementDownloadState,
+    );
+    _enhancementInstaller?.runtimeState.addListener(
+      _syncManagedRuntimeState,
     );
   }
 
@@ -117,10 +136,19 @@ class VelaPlayerController extends ChangeNotifier {
   /// headless wiring) every enhancement method is a safe no-op.
   final VelaEnhancementService? _enhancementService;
 
+  /// Optional M5b managed runtime download & release installer service.
+  final EnhancementInstallerService? _enhancementInstaller;
+
   /// Live enhancement status. Deliberately a standalone [ValueNotifier]:
   /// status flips must never call [notifyListeners] or the whole playback
   /// stage (and the Plan B host sync) would rebuild.
   late final ValueNotifier<EnhancementStatus> _enhancementStatus;
+
+  /// Live managed download progress and runtime snapshot. Updated via `.value`
+  /// only; never calls [notifyListeners].
+  late final ValueNotifier<EnhancementDownloadTaskState>
+  _enhancementDownloadState;
+  late final ValueNotifier<ManagedRuntimeSnapshot> _managedRuntimeState;
   Timer? _enhancementRangeRetry;
 
   /// Monotonic media-session fence. Bumped by `openMediaItem` and
@@ -258,6 +286,14 @@ class VelaPlayerController extends ChangeNotifier {
   /// Live M5a enhancement status for the capsule / control center / i-T page.
   /// Updated through `.value` only; never triggers [notifyListeners].
   ValueNotifier<EnhancementStatus> get enhancementStatus => _enhancementStatus;
+
+  /// Live M5b managed download task progress; updated via `.value` only.
+  ValueNotifier<EnhancementDownloadTaskState> get enhancementDownloadState =>
+      _enhancementDownloadState;
+
+  /// Live M5b managed runtime snapshot; updated via `.value` only.
+  ValueNotifier<ManagedRuntimeSnapshot> get managedRuntimeState =>
+      _managedRuntimeState;
 
   /// Exposed for tests and diagnostics wiring; `null` in legacy setups.
   VelaEnhancementService? get enhancementService => _enhancementService;
@@ -836,6 +872,12 @@ class VelaPlayerController extends ChangeNotifier {
         _publishEnhancementStatus(enhancement.status);
         _slots = qualityEngine.availableSlots;
         _activeSlot = qualityEngine.activeSlot;
+      }
+      final installer = _enhancementInstaller;
+      if (installer != null) {
+        await installer.initialize();
+        _syncEnhancementDownloadState();
+        _syncManagedRuntimeState();
       }
 
       _initialized = true;
@@ -1764,6 +1806,8 @@ class VelaPlayerController extends ChangeNotifier {
       if (_disposed || status == null) return;
       _publishEnhancementStatus(status);
       _syncQualityStateFromEngine();
+      await _enhancementInstaller?.refreshState();
+      if (_disposed) return;
       if (status.preflight.blockingItems.isEmpty) {
         pushToast(
           '增强运行时已导入',
@@ -1797,6 +1841,8 @@ class VelaPlayerController extends ChangeNotifier {
       if (_disposed) return;
       _publishEnhancementStatus(status);
       _syncQualityStateFromEngine();
+      await _enhancementInstaller?.refreshState();
+      if (_disposed) return;
       pushToast(
         '已移除增强运行时绑定',
         subtitle: '已恢复 S0 原画直通',
@@ -1821,6 +1867,119 @@ class VelaPlayerController extends ChangeNotifier {
     _publishEnhancementStatus(service.status);
     _syncQualityStateFromEngine();
     return result;
+  }
+
+  // ---------------------------------------------------------------------------
+  // M5b managed runtime download, versioned store & source switching
+  // ---------------------------------------------------------------------------
+
+  Future<void> startManagedRuntimeInstall({required bool includeRife}) async {
+    final installer = _enhancementInstaller;
+    if (_disposed || installer == null) return;
+    await installer.startInstall(includeRife: includeRife);
+    await _syncAfterManagedMutation(installer);
+  }
+
+  Future<void> installManagedRifeAddon() async {
+    final installer = _enhancementInstaller;
+    if (_disposed || installer == null) return;
+    await installer.installRifeAddon();
+    await _syncAfterManagedMutation(installer);
+  }
+
+  Future<void> pauseManagedRuntimeDownload() async {
+    final installer = _enhancementInstaller;
+    if (_disposed || installer == null) return;
+    await installer.pause();
+  }
+
+  Future<void> resumeManagedRuntimeDownload() async {
+    final installer = _enhancementInstaller;
+    if (_disposed || installer == null) return;
+    await installer.resume();
+    await _syncAfterManagedMutation(installer);
+  }
+
+  Future<void> cancelManagedRuntimeDownload() async {
+    final installer = _enhancementInstaller;
+    if (_disposed || installer == null) return;
+    await installer.cancel();
+  }
+
+  Future<void> switchEnhancementRuntimeSource(
+    EnhancementRuntimeSource source,
+  ) async {
+    final service = _enhancementService;
+    if (_disposed || service == null) return;
+    final status = await service.switchRuntimeSource(source);
+    if (_disposed) return;
+    _publishEnhancementStatus(status);
+    _syncQualityStateFromEngine();
+    _enforceSpeedLock(announce: status.isActive);
+    await _enhancementInstaller?.refreshState();
+  }
+
+  Future<void> uninstallManagedRuntime() async {
+    final installer = _enhancementInstaller;
+    if (_disposed || installer == null) return;
+    if (installer.onBeforeUninstall == null) {
+      await _enhancementService?.prepareForManagedUninstall();
+    }
+    await installer.uninstall();
+    if (_disposed) return;
+    final service = _enhancementService;
+    if (service != null) {
+      _publishEnhancementStatus(service.status);
+      _syncQualityStateFromEngine();
+    }
+  }
+
+  Future<void> clearEnhancementDownloadCache() async {
+    final installer = _enhancementInstaller;
+    if (_disposed || installer == null) return;
+    await installer.clearCache();
+  }
+
+  Future<void> setEnhancementProxyOverride(String rawProxy) async {
+    final service = _enhancementService;
+    if (_disposed || service == null) return;
+    final status = await service.setProxyOverride(rawProxy);
+    if (_disposed) return;
+    _publishEnhancementStatus(status);
+    await _enhancementInstaller?.refreshState();
+  }
+
+  Future<void> _syncAfterManagedMutation(
+    EnhancementInstallerService installer,
+  ) async {
+    if (_disposed) return;
+    final service = _enhancementService;
+    if (service == null) return;
+    if (installer.downloadState.value.phase ==
+            EnhancementDownloadPhase.completed &&
+        installer.onInstallActivated == null) {
+      await service.refreshAfterManagedInstall();
+    }
+    if (_disposed) return;
+    _publishEnhancementStatus(service.status);
+    _syncQualityStateFromEngine();
+    await installer.refreshState();
+  }
+
+  void _syncEnhancementDownloadState() {
+    if (_disposed) return;
+    final installer = _enhancementInstaller;
+    if (installer != null) {
+      _enhancementDownloadState.value = installer.downloadState.value;
+    }
+  }
+
+  void _syncManagedRuntimeState() {
+    if (_disposed) return;
+    final installer = _enhancementInstaller;
+    if (installer != null) {
+      _managedRuntimeState.value = installer.runtimeState.value;
+    }
   }
 
   void _publishEnhancementStatus(EnhancementStatus status) {
@@ -2198,12 +2357,23 @@ class VelaPlayerController extends ChangeNotifier {
         'enhancementRuntime: '
         '${status.runtimeRootDisplay.isEmpty ? '未绑定' : status.runtimeRootDisplay}',
       )
+      ..writeln('enhancementSource: ${status.runtimeSource.name}')
       ..writeln('enhancementOverlay: $overlay')
       ..writeln(
         'enhancementPreflight: '
         '${_redactEnhancementText(status.preflight.summary)}',
       )
       ..writeln('enhancementDetail: ${_redactEnhancementText(status.detail)}');
+    final installer = _enhancementInstaller;
+    if (installer != null) {
+      buf
+        ..writeln(
+          'enhancementProxyMode: ${installer.lastResolvedProxyMode.name}',
+        )
+        ..writeln(
+          'managedRuntimeKind: ${_managedRuntimeState.value.kind.name}',
+        );
+    }
     return buf.toString();
   }
 
@@ -2303,6 +2473,14 @@ class VelaPlayerController extends ChangeNotifier {
     _displayInfo.dispose();
     _enhancementRangeRetry?.cancel();
     _enhancementStatus.dispose();
+    _enhancementInstaller?.downloadState.removeListener(
+      _syncEnhancementDownloadState,
+    );
+    _enhancementInstaller?.runtimeState.removeListener(
+      _syncManagedRuntimeState,
+    );
+    _enhancementDownloadState.dispose();
+    _managedRuntimeState.dispose();
     unawaited(qualityEngine.dispose());
     unawaited(danmakuPipeline.dispose());
     unawaited(playerBackend.dispose());
@@ -2321,7 +2499,23 @@ VelaPlayerController createDesktopVelaController(VelaRuntimeConfig config) {
     mpvLogFile: config.mpvLogFile,
   );
   final quality = AnimeJaNaiQualityEngine(backend: backend);
-  final enhancement = VelaEnhancementService(qualityEngine: quality);
+  final managedStore = ManagedRuntimeStore();
+  final enhancement = VelaEnhancementService(
+    qualityEngine: quality,
+    managedStore: managedStore,
+  );
+  final enhancementInstaller = EnhancementInstallerService(
+    store: managedStore,
+    readActiveSource: () => enhancement.preferences.runtimeSource,
+    readByorBound: () => enhancement.preferences.hasByorRoot,
+    readProxyOverride: () => enhancement.preferences.proxyOverride,
+    onInstallActivated: () async {
+      await enhancement.refreshAfterManagedInstall();
+    },
+    onBeforeUninstall: () async {
+      await enhancement.prepareForManagedUninstall();
+    },
+  );
   final history = LocalWatchHistoryStore();
   final media = LocalFileMediaSourceProvider(
     historyStore: history,
@@ -2347,6 +2541,7 @@ VelaPlayerController createDesktopVelaController(VelaRuntimeConfig config) {
     droppedFilesStream: surfaceHost.droppedFilesStream,
     bangumiSearchClient: HttpBangumiSearchClient(),
     enhancementService: enhancement,
+    enhancementInstaller: enhancementInstaller,
   );
 }
 

@@ -8,6 +8,7 @@ import '../playback/gpu_compat.dart';
 import 'animejanai_quality_engine.dart';
 import 'enhancement_conf_overlay.dart';
 import 'enhancement_runtime_inspector.dart';
+import 'managed_runtime_store.dart';
 import 'vela_enhancement_store.dart';
 
 /// Directory picker seam for the BYOR import flow (overridden in tests).
@@ -16,22 +17,25 @@ typedef EnhancementDirectoryPicker = Future<String?> Function();
 /// Production directory picker backed by the OS folder dialog.
 Future<String?> pickEnhancementRuntimeDirectory() => getDirectoryPath();
 
-/// App-layer enhancement runtime service for M5a.
+/// App-layer enhancement runtime service for M5a / M5b.
 ///
-/// Owns the `vela_enhancement.json` preferences, the read-only BYOR inspection,
-/// the native-first conf overlay in `VelaDataDir`, and the hot-switch wiring
-/// into [QualityProfileEngine]. Everything here fails open to S0: a missing
-/// file, broken conf, unsupported GPU or failed slot switch never interrupts
-/// playback.
+/// Owns the `vela_enhancement.json` preferences, the read-only BYOR and
+/// managed-release inspection, the native-first conf overlay in `VelaDataDir`,
+/// and the hot-switch wiring into [QualityProfileEngine]. Everything here fails
+/// open to S0: a missing file, broken conf, unsupported GPU or failed slot
+/// switch never interrupts playback.
 class VelaEnhancementService {
   VelaEnhancementService({
     required this.qualityEngine,
     VelaEnhancementStore? store,
+    ManagedRuntimeStore? managedStore,
     String? overlayPath,
     EnhancementDirectoryPicker? directoryPicker,
     this.persistToDisk = true,
     this.refreshBarrier,
   }) : _store = store ?? VelaEnhancementStore(persistToDisk: persistToDisk),
+       // ignore: prefer_initializing_formals
+       _managedStore = managedStore,
        _overlayPath =
            overlayPath ??
            VelaDataDir.current().child('vela_enhancement.conf'),
@@ -40,6 +44,7 @@ class VelaEnhancementService {
 
   final QualityProfileEngine qualityEngine;
   final VelaEnhancementStore _store;
+  final ManagedRuntimeStore? _managedStore;
   final String _overlayPath;
   final EnhancementDirectoryPicker? _directoryPicker;
 
@@ -94,20 +99,39 @@ class VelaEnhancementService {
 
   EnhancementRuntimeInspection? get inspection => _inspection;
 
-  /// Sanitized `<BYOR>` label for UI / diagnostics.
-  String get runtimeRootDisplay => _preferences.hasByorRoot ? '<BYOR>' : '';
+  /// Sanitized runtime label for UI / diagnostics.
+  String get runtimeRootDisplay => switch (_preferences.runtimeSource) {
+    EnhancementRuntimeSource.managed =>
+      _isRuntimeBound
+          ? '${VelaDataDir.current().displayPath}\\enhancement_runtime'
+          : '',
+    EnhancementRuntimeSource.byor => _preferences.hasByorRoot ? '<BYOR>' : '',
+    EnhancementRuntimeSource.none => '',
+  };
+
+  ManagedRuntimeStore? get managedStore => _managedStore;
+
+  String get _activeRuntimeRoot => switch (_preferences.runtimeSource) {
+    EnhancementRuntimeSource.managed =>
+      _managedStore?.activeReleasePath?.trim() ?? '',
+    EnhancementRuntimeSource.byor => _preferences.byorRoot.trim(),
+    EnhancementRuntimeSource.none => '',
+  };
+
+  bool get _isRuntimeBound => _activeRuntimeRoot.isNotEmpty;
 
   /// Generated native-first overlay path inside `VelaDataDir`.
   String get overlayConfPath => _overlayPath;
 
-  /// Runtime config used by the last activation attempt (BYOR read-only paths
-  /// plus the overlay conf).
+  /// Runtime config used by the last activation attempt (read-only runtime
+  /// paths plus the overlay conf).
   QualityRuntimeConfig? get activeRuntimeConfig => _activeRuntimeConfig;
 
   /// Loads the persisted preferences once. Never throws on corrupt files.
   Future<void> load() async {
     if (_loaded) return;
     await _store.load();
+    await _managedStore?.load();
     _preferences = _store.preferences;
     _loaded = true;
     _status = _computeStatus();
@@ -128,11 +152,11 @@ class VelaEnhancementService {
 
   /// Builds the native-first overlay config for controller startup.
   ///
-  /// Returns `null` when no BYOR runtime is bound or its conf is unreadable;
+  /// Returns `null` when no runtime is bound or its conf is unreadable;
   /// the controller then keeps the legacy `vela_runtime.json` config path.
   Future<QualityRuntimeConfig?> prepareRuntimeConfig() async {
     await _ensureLoaded();
-    if (!_preferences.hasByorRoot) return null;
+    if (!_isRuntimeBound) return null;
     await _inspect();
     final inspection = _inspection;
     if (inspection == null ||
@@ -182,14 +206,14 @@ class VelaEnhancementService {
     await _ensureLoaded();
     final generation = ++_opGeneration;
     final normalized = normalizeRuntimePath(rawPath);
-    _preferences = EnhancementPreferences(
-      enabled: _preferences.enabled,
-      preset: _preferences.preset,
+    _preferences = _preferences.copyWith(
       byorRoot: normalized,
+      runtimeSource: EnhancementRuntimeSource.byor,
     );
     await _store.save(_preferences);
     if (_isStale(generation)) return _status;
     _noChainsLatch = false;
+    _preparedRuntimeSignature = null;
     _inspection = await inspectEnhancementRuntime(normalized);
     if (_isStale(generation)) return _status;
     if (_preferences.enabled && _preferences.preset.requiresRuntime) {
@@ -203,10 +227,14 @@ class VelaEnhancementService {
   Future<EnhancementStatus> removeRuntime() async {
     await _ensureLoaded();
     final generation = ++_opGeneration;
-    _preferences = EnhancementPreferences(
-      enabled: _preferences.enabled,
+    final nextSource =
+        _preferences.runtimeSource == EnhancementRuntimeSource.byor
+            ? EnhancementRuntimeSource.none
+            : _preferences.runtimeSource;
+    _preferences = _preferences.copyWith(
       preset: EnhancementPreset.s0Passthrough,
       byorRoot: '',
+      runtimeSource: nextSource,
     );
     await _store.save(_preferences);
     if (_isStale(generation)) return _status;
@@ -234,16 +262,115 @@ class VelaEnhancementService {
     return _status;
   }
 
+  /// Switches the active enhancement runtime source (`managed` / `byor` /
+  /// `none`), re-inspects, and triggers `@aji` rebuild when the mounted
+  /// signature changes.
+  Future<EnhancementStatus> switchRuntimeSource(
+    EnhancementRuntimeSource source,
+  ) async {
+    await _ensureLoaded();
+    final generation = ++_opGeneration;
+    if (_preferences.runtimeSource == source) {
+      await _inspect();
+      if (_isStale(generation)) return _status;
+      _status = _computeStatus();
+      return _status;
+    }
+    _preferences = _preferences.copyWith(runtimeSource: source);
+    await _store.save(_preferences);
+    if (_isStale(generation)) return _status;
+    _lastError = null;
+    _noChainsLatch = false;
+    _preparedRuntimeSignature = null;
+    if (source == EnhancementRuntimeSource.none) {
+      _inspection = null;
+      _activeRuntimeConfig = null;
+      _mountedRuntimeSignature = null;
+      _hasActivatedEnhancement = false;
+      await _safeSwitchTo(0);
+      if (_isStale(generation)) return _status;
+      _status = _computeStatus();
+      return _status;
+    }
+    if (_preferences.enabled && _preferences.preset.requiresRuntime) {
+      return _refreshStatus(generation: generation, passiveRefresh: false);
+    }
+    await _inspect();
+    if (_isStale(generation)) return _status;
+    _status = _computeStatus();
+    return _status;
+  }
+
+  /// Activates the managed source after a new managed release is committed
+  /// and triggers `@aji` rebuild if enhancement is currently enabled.
+  Future<EnhancementStatus> refreshAfterManagedInstall() async {
+    await _ensureLoaded();
+    await _managedStore?.load();
+    final generation = ++_opGeneration;
+    if (_preferences.runtimeSource != EnhancementRuntimeSource.managed) {
+      _preferences = _preferences.copyWith(
+        runtimeSource: EnhancementRuntimeSource.managed,
+      );
+      await _store.save(_preferences);
+      if (_isStale(generation)) return _status;
+    }
+    _lastError = null;
+    _noChainsLatch = false;
+    _preparedRuntimeSignature = null;
+    if (_preferences.enabled && _preferences.preset.requiresRuntime) {
+      return _refreshStatus(generation: generation, passiveRefresh: false);
+    }
+    await _inspect();
+    if (_isStale(generation)) return _status;
+    _status = _computeStatus();
+    return _status;
+  }
+
+  /// Switches back to S0 and detaches managed runtime references before an
+  /// uninstall removes release directories.
+  Future<EnhancementStatus> prepareForManagedUninstall() async {
+    await _ensureLoaded();
+    final generation = ++_opGeneration;
+    if (_preferences.runtimeSource == EnhancementRuntimeSource.managed) {
+      _preferences = _preferences.copyWith(
+        preset: EnhancementPreset.s0Passthrough,
+        runtimeSource: EnhancementRuntimeSource.none,
+      );
+      await _store.save(_preferences);
+      if (_isStale(generation)) return _status;
+      _inspection = null;
+      _activeRuntimeConfig = null;
+      _mountedRuntimeSignature = null;
+      _preparedRuntimeSignature = null;
+      _lastError = null;
+      _noChainsLatch = false;
+      _hasActivatedEnhancement = false;
+      await _safeSwitchTo(0);
+      if (_isStale(generation)) return _status;
+    }
+    _status = _computeStatus();
+    return _status;
+  }
+
+  /// Persists the explicit download proxy override (`''` clears).
+  Future<EnhancementStatus> setProxyOverride(String rawProxy) async {
+    await _ensureLoaded();
+    final generation = ++_opGeneration;
+    final trimmed = rawProxy.trim();
+    if (_preferences.proxyOverride == trimmed) return _status;
+    _preferences = _preferences.copyWith(proxyOverride: trimmed);
+    await _store.save(_preferences);
+    if (_isStale(generation)) return _status;
+    _status = _computeStatus();
+    return _status;
+  }
+
   /// Enables or disables enhancement. Disabling always converges to S0.
   Future<EnhancementStatus> setEnabled(bool enabled) async {
     await _ensureLoaded();
     final generation = ++_opGeneration;
     if (_preferences.enabled == enabled) return _status;
-    _preferences = EnhancementPreferences(
-      enabled: enabled,
-      preset: _preferences.preset,
-      byorRoot: _preferences.byorRoot,
-    );
+    _preferences = _preferences.copyWith(enabled: enabled);
     await _store.save(_preferences);
     if (_isStale(generation)) return _status;
     _noChainsLatch = false;
@@ -262,11 +389,7 @@ class VelaEnhancementService {
   Future<EnhancementStatus> setPreset(EnhancementPreset preset) async {
     await _ensureLoaded();
     final generation = ++_opGeneration;
-    _preferences = EnhancementPreferences(
-      enabled: _preferences.enabled,
-      preset: preset,
-      byorRoot: _preferences.byorRoot,
-    );
+    _preferences = _preferences.copyWith(preset: preset);
     await _store.save(_preferences);
     if (_isStale(generation)) return _status;
     _noChainsLatch = false;
@@ -338,21 +461,43 @@ class VelaEnhancementService {
     return _status;
   }
 
-  /// Replaces BYOR absolute paths with `<BYOR>` for diagnostics copies.
+  /// Replaces BYOR and managed absolute paths with redacted placeholders for
+  /// diagnostics copies.
   String sanitizeForDiagnostics(String value) {
-    final root = _preferences.byorRoot.trim();
-    if (root.isEmpty || value.isEmpty) return value;
+    if (value.isEmpty) return value;
+    var out = value;
+    final byorRoot = _preferences.byorRoot.trim();
+    if (byorRoot.isNotEmpty) {
+      out = _replacePathVariants(out, byorRoot, '<BYOR>');
+    }
+    final managedDisplay = '${VelaDataDir.current().displayPath}\\enhancement_runtime';
+    final managedActive = _managedStore?.activeReleasePath?.trim() ?? '';
+    if (managedActive.isNotEmpty) {
+      out = _replacePathVariants(out, managedActive, managedDisplay);
+    }
+    final managedRoot = _managedStore?.rootDir.trim() ?? '';
+    if (managedRoot.isNotEmpty) {
+      out = _replacePathVariants(out, managedRoot, managedDisplay);
+    }
+    return out;
+  }
+
+  static String _replacePathVariants(
+    String input,
+    String rawPath,
+    String replacement,
+  ) {
     final variants = <String>{
-      root,
-      root.replaceAll('/', '\\'),
-      root.replaceAll('\\', '/'),
+      rawPath,
+      rawPath.replaceAll('/', '\\'),
+      rawPath.replaceAll('\\', '/'),
     }.where((variant) => variant.isNotEmpty).toList(growable: false);
-    if (variants.isEmpty) return value;
+    if (variants.isEmpty) return input;
     final pattern = RegExp(
       variants.map(RegExp.escape).join('|'),
       caseSensitive: false,
     );
-    return value.replaceAll(pattern, '<BYOR>');
+    return input.replaceAll(pattern, replacement);
   }
 
   Future<EnhancementStatus> _refreshStatus({
@@ -531,11 +676,12 @@ class VelaEnhancementService {
   }
 
   Future<void> _inspect() async {
-    if (!_preferences.hasByorRoot) {
+    final activeRoot = _activeRuntimeRoot;
+    if (activeRoot.isEmpty) {
       _inspection = null;
       return;
     }
-    _inspection = await inspectEnhancementRuntime(_preferences.byorRoot);
+    _inspection = await inspectEnhancementRuntime(activeRoot);
   }
 
   int? _resolveSlot(EnhancementPreset preset) {
@@ -548,17 +694,19 @@ class VelaEnhancementService {
 
   EnhancementPreflightInput _preflightInput(EnhancementPreset preset) {
     final resolved = _resolveSlot(preset);
+    final bound = _isRuntimeBound;
     return EnhancementPreflightInput(
       gpu: _gpuInfo(),
       files: _inspection?.files ?? EnhancementRuntimeFiles.none,
       preset: preset,
-      byorBound: _preferences.hasByorRoot,
+      byorBound: bound,
       byorVerified: _inspection?.verified ?? false,
       // Without a bound runtime there is no conf to inspect, so "slot missing"
       // must not be claimed on top of the byorNotBound blocker.
       presetSlotAvailable: preset == EnhancementPreset.s0Passthrough ||
-          !_preferences.hasByorRoot ||
+          !bound ||
           resolved != null,
+      runtimeSource: _preferences.runtimeSource,
     );
   }
 
@@ -570,12 +718,13 @@ class VelaEnhancementService {
         requestedPreset: preset,
         gpu: _gpuInfo(),
         files: _inspection?.files ?? EnhancementRuntimeFiles.none,
-        byorBound: _preferences.hasByorRoot,
+        byorBound: _isRuntimeBound,
         byorVerified: _inspection?.verified ?? false,
         resolvedSlot: _resolveSlot(preset),
         rangeStatus: _mediaOpen
             ? _rangeStatus
             : EnhancementRangeStatus.unknown,
+        runtimeSource: _preferences.runtimeSource,
         gpuLabel: _gpuInfo().name,
         runtimeRootDisplay: runtimeRootDisplay,
         lastError: _lastError,
