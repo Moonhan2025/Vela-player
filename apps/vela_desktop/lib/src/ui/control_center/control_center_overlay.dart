@@ -1,0 +1,464 @@
+// ignore: deprecated_member_use
+import 'package:flutter/foundation.dart' show ValueListenable;
+// ignore: deprecated_member_use
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:vela_core/vela_core.dart';
+
+import '../../app/app_version.dart';
+import '../../app/vela_player_controller.dart';
+import 'control_center_widgets.dart';
+import 'danmaku_settings_pane.dart';
+import 'diagnostics_pane.dart';
+import 'enhancement_center_pane.dart';
+import 'general_update_pane.dart';
+import 'playback_settings_pane.dart';
+
+/// The five left-rail destinations of the Vela control centre.
+enum ControlCenterSection { enhancement, playback, danmaku, general, diagnostics }
+
+extension ControlCenterSectionInfo on ControlCenterSection {
+  String get label => switch (this) {
+    ControlCenterSection.enhancement => '画质增强中控',
+    ControlCenterSection.playback => '播放与字幕',
+    ControlCenterSection.danmaku => '弹幕',
+    ControlCenterSection.general => '常规与更新',
+    ControlCenterSection.diagnostics => '诊断与关于',
+  };
+
+  IconData get icon => switch (this) {
+    ControlCenterSection.enhancement => Icons.auto_awesome_rounded,
+    ControlCenterSection.playback => Icons.play_circle_outline_rounded,
+    ControlCenterSection.danmaku => Icons.subtitles_rounded,
+    ControlCenterSection.general => Icons.system_update_alt_rounded,
+    ControlCenterSection.diagnostics => Icons.analytics_outlined,
+  };
+}
+
+/// Centered split "Vela 控制中心" thin shell.
+///
+/// Responsibilities (deliberately minimal):
+/// - scrim + centered split card;
+/// - left rail with the five sections;
+/// - close button, Escape and Ctrl+Shift+D (toggle-off prototype);
+/// - mounting one shell-less pane at a time.
+///
+/// It does **not** own business state: enhancement state is read from the
+/// injected `ValueListenable<EnhancementStatus>`, and every cross-boundary
+/// action (import / remove / enable / preset / refresh / close) is an injected
+/// callback. Escaping the dialog is routed through [onClose]; T4 remains the
+/// owner of the global Esc ladder when this overlay is wired into the shell.
+class ControlCenterOverlay extends StatefulWidget {
+  const ControlCenterOverlay({
+    super.key,
+    required this.controller,
+    required this.enhancementStatus,
+    required this.initialSection,
+    required this.onClose,
+    required this.onImportRuntime,
+    required this.onRemoveRuntime,
+    required this.onSetEnhancementEnabled,
+    required this.onSelectEnhancementPreset,
+    required this.onRefreshPreflight,
+    this.uiFps,
+  });
+
+  final VelaPlayerController controller;
+  final ValueListenable<EnhancementStatus> enhancementStatus;
+  final ControlCenterSection initialSection;
+  final VoidCallback onClose;
+  final Future<void> Function() onImportRuntime;
+  final Future<void> Function() onRemoveRuntime;
+  final Future<void> Function(bool enabled) onSetEnhancementEnabled;
+  final Future<void> Function(EnhancementPreset preset)
+      onSelectEnhancementPreset;
+  final Future<void> Function() onRefreshPreflight;
+  final ValueListenable<double>? uiFps;
+
+  @override
+  State<ControlCenterOverlay> createState() => _ControlCenterOverlayState();
+}
+
+class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
+  late ControlCenterSection _section = widget.initialSection;
+
+  @override
+  void didUpdateWidget(ControlCenterOverlay oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.initialSection != widget.initialSection) {
+      _section = widget.initialSection;
+    }
+  }
+
+  KeyEventResult _handleKey(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+      return KeyEventResult.ignored;
+    }
+    final key = event.logicalKey;
+    if (key == LogicalKeyboardKey.escape) {
+      widget.onClose();
+      return KeyEventResult.handled;
+    }
+    final keys = HardwareKeyboard.instance;
+    if (key == LogicalKeyboardKey.keyD &&
+        keys.isControlPressed &&
+        keys.isShiftPressed) {
+      // Toggle-off prototype: opening the centre stays the shell's job.
+      widget.onClose();
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Focus(
+      autofocus: true,
+      onKeyEvent: _handleKey,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final panelWidth =
+              (constraints.maxWidth - 32).clamp(0.0, 1040.0).toDouble();
+          final panelHeight =
+              (constraints.maxHeight - 32).clamp(0.0, 720.0).toDouble();
+          final narrow = constraints.maxWidth < 760;
+          final navWidth = narrow ? 136.0 : 200.0;
+          return Stack(
+            key: const ValueKey<String>('control-center-overlay'),
+            fit: StackFit.expand,
+            children: <Widget>[
+              GestureDetector(
+                key: const ValueKey<String>('control-center-scrim'),
+                behavior: HitTestBehavior.opaque,
+                onTap: widget.onClose,
+                child: const ColoredBox(color: Color(0x99000000)),
+              ),
+              Center(
+                child: SizedBox(
+                  width: panelWidth,
+                  height: panelHeight,
+                  child: Material(
+                    color: kControlCenterSurface,
+                    elevation: 24,
+                    borderRadius: BorderRadius.circular(18),
+                    clipBehavior: Clip.antiAlias,
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(18),
+                        border: Border.all(color: const Color(0x26FFFFFF)),
+                      ),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: <Widget>[
+                          _ControlCenterNav(
+                            width: navWidth,
+                            compact: narrow,
+                            section: _section,
+                            onSelect: (section) =>
+                                setState(() => _section = section),
+                            onClose: widget.onClose,
+                          ),
+                          const VerticalDivider(
+                            width: 1,
+                            thickness: 1,
+                            color: Color(0x1FFFFFFF),
+                          ),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: <Widget>[
+                                _ContentHeader(
+                                  section: _section,
+                                  onClose: widget.onClose,
+                                ),
+                                const Divider(
+                                  height: 1,
+                                  thickness: 1,
+                                  color: Color(0x1AFFFFFF),
+                                ),
+                                Expanded(
+                                  child: KeyedSubtree(
+                                    key: ValueKey<String>(
+                                      'control-center-content-${_section.name}',
+                                    ),
+                                    child: _buildSection(),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildSection() {
+    return switch (_section) {
+      ControlCenterSection.enhancement => ValueListenableBuilder<EnhancementStatus>(
+        valueListenable: widget.enhancementStatus,
+        builder: (context, status, _) => EnhancementCenterPane(
+          status: status,
+          onImportRuntime: widget.onImportRuntime,
+          onRemoveRuntime: widget.onRemoveRuntime,
+          onSetEnabled: widget.onSetEnhancementEnabled,
+          onSelectPreset: widget.onSelectEnhancementPreset,
+          onRefreshPreflight: widget.onRefreshPreflight,
+        ),
+      ),
+      ControlCenterSection.playback => PlaybackSettingsPane(
+        controller: widget.controller,
+      ),
+      ControlCenterSection.danmaku => DanmakuSettingsPane(
+        controller: widget.controller,
+      ),
+      ControlCenterSection.general => GeneralUpdatePane(
+        currentVersion: kAppVersion,
+        channel: kAppReleaseChannel,
+      ),
+      ControlCenterSection.diagnostics => DiagnosticsPane(
+        controller: widget.controller,
+        enhancementStatus: widget.enhancementStatus,
+        uiFps: widget.uiFps,
+      ),
+    };
+  }
+}
+
+class _ControlCenterNav extends StatelessWidget {
+  const _ControlCenterNav({
+    required this.width,
+    required this.compact,
+    required this.section,
+    required this.onSelect,
+    required this.onClose,
+  });
+
+  final double width;
+  final bool compact;
+  final ControlCenterSection section;
+  final ValueChanged<ControlCenterSection> onSelect;
+  final VoidCallback onClose;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: width,
+      color: const Color(0xFF101218),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Padding(
+            padding: const EdgeInsets.fromLTRB(14, 16, 12, 10),
+            child: Row(
+              children: <Widget>[
+                Container(
+                  width: 30,
+                  height: 30,
+                  decoration: BoxDecoration(
+                    gradient: const LinearGradient(
+                      colors: <Color>[Color(0xFFFB7299), Color(0xFF00AEEC)],
+                    ),
+                    borderRadius: BorderRadius.circular(9),
+                  ),
+                  child: const Icon(
+                    Icons.tune_rounded,
+                    size: 17,
+                    color: Colors.white,
+                  ),
+                ),
+                if (!compact) ...<Widget>[
+                  const SizedBox(width: 9),
+                  const Expanded(
+                    child: Text(
+                      'Vela 控制中心',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          const Divider(height: 1, color: Color(0x14FFFFFF)),
+          Expanded(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.symmetric(vertical: 8),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  for (final item in ControlCenterSection.values)
+                    _NavItem(
+                      section: item,
+                      compact: compact,
+                      active: section == item,
+                      onTap: () => onSelect(item),
+                    ),
+                ],
+              ),
+            ),
+          ),
+          const Divider(height: 1, color: Color(0x14FFFFFF)),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(10, 8, 10, 12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                if (!compact)
+                  const Padding(
+                    padding: EdgeInsets.only(bottom: 8),
+                    child: Text(
+                      '版本 $kAppVersion · 渠道 $kAppReleaseChannel',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(color: Colors.white38, fontSize: 10),
+                    ),
+                  ),
+                OutlinedButton.icon(
+                  key: const ValueKey<String>('control-center-close'),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: Colors.white70,
+                    side: const BorderSide(color: Colors.white24),
+                    padding: const EdgeInsets.symmetric(vertical: 8),
+                  ),
+                  onPressed: onClose,
+                  icon: const Icon(Icons.close_rounded, size: 15),
+                  label: const Text(
+                    '关闭 (Esc)',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 11.5),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _NavItem extends StatelessWidget {
+  const _NavItem({
+    required this.section,
+    required this.compact,
+    required this.active,
+    required this.onTap,
+  });
+
+  final ControlCenterSection section;
+  final bool compact;
+  final bool active;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        child: GestureDetector(
+          key: ValueKey<String>('control-center-nav-${section.name}'),
+          behavior: HitTestBehavior.opaque,
+          onTap: onTap,
+          child: Container(
+            padding: EdgeInsets.symmetric(
+              horizontal: compact ? 9 : 11,
+              vertical: 9,
+            ),
+            decoration: BoxDecoration(
+              color: active
+                  ? kControlCenterAccent.withValues(alpha: 0.16)
+                  : Colors.transparent,
+              borderRadius: BorderRadius.circular(9),
+              border: Border.all(
+                color: active
+                    ? kControlCenterAccent.withValues(alpha: 0.55)
+                    : Colors.transparent,
+              ),
+            ),
+            child: Row(
+              children: <Widget>[
+                Icon(
+                  section.icon,
+                  size: 16,
+                  color: active ? kControlCenterAccent : Colors.white54,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    section.label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: active ? Colors.white : Colors.white60,
+                      fontSize: compact ? 11 : 12,
+                      fontWeight:
+                          active ? FontWeight.w700 : FontWeight.w500,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ContentHeader extends StatelessWidget {
+  const _ContentHeader({required this.section, required this.onClose});
+
+  final ControlCenterSection section;
+  final VoidCallback onClose;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(18, 8, 8, 8),
+      child: Row(
+        children: <Widget>[
+          Icon(section.icon, size: 15, color: kControlCenterAccent),
+          const SizedBox(width: 7),
+          Expanded(
+            child: Text(
+              section.label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 12.5,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+          IconButton(
+            tooltip: '关闭 (Esc)',
+            padding: EdgeInsets.zero,
+            constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
+            onPressed: onClose,
+            icon: const Icon(
+              Icons.close_rounded,
+              size: 17,
+              color: Colors.white54,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
