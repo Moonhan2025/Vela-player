@@ -1261,6 +1261,12 @@ class _TracksAndSpeedPopoverState extends State<_TracksAndSpeedPopover> {
   Future<void> _syncSubtitleSelection() async {
     final raw = await _controller.readEngineProperty('sid');
     if (!mounted) return;
+    // The round-trip may outlive the selection it was meant to describe: a
+    // quick episode switch or a click on a subtitle tile records a fresher
+    // optimistic value while this read was in flight. Re-checking
+    // [_sidResolved] after the await keeps that stale sid from clobbering the
+    // newer pick (first real resolve still wins when nothing raced it).
+    if (_sidResolved) return;
     setState(() {
       _engineSid = raw.trim().toLowerCase();
       _sidResolved = true;
@@ -1424,6 +1430,10 @@ class _TracksAndSpeedPopoverState extends State<_TracksAndSpeedPopover> {
                     ],
                   );
                   if (picked != null) {
+                    // The native picker outlives the card: the popover may
+                    // already be gone (Escape / outside click) when it
+                    // returns, and writing state then would throw.
+                    if (!mounted) return;
                     // No listed track id can match the injected `uri:` track, so
                     // drop back to the backend snapshot instead of faking a sid.
                     _rememberSubtitleSelection(null);

@@ -4,7 +4,8 @@ import 'package:flutter/foundation.dart' show ValueListenable;
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:vela_core/vela_core.dart' show MediaDisplayInfo;
+import 'package:vela_core/vela_core.dart'
+    show MediaDisplayInfo, MediaTitleSanitizer;
 
 import '../app/vela_player_controller.dart';
 import 'vela_toast.dart';
@@ -175,6 +176,17 @@ class MediaStatsOverlayState extends State<MediaStatsOverlay> {
     return value == null || value.isEmpty ? 'n/a' : value;
   }
 
+  /// Presentation-only main title for page 3: strips a trailing video
+  /// extension (`EP01.mkv` -> `EP01`) through the shared filename sanitizer
+  /// so the panel matches the title bar's stem-only wording. Never written
+  /// back into [MediaDisplayInfo] / `displayOverrides`; `MediaIdentity` and
+  /// the identity keys stay untouched.
+  String _displayPrimaryTitle(MediaDisplayInfo? info) {
+    final raw = info?.primaryTitle.trim() ?? '';
+    if (raw.isEmpty) return 'n/a';
+    return MediaTitleSanitizer.stripVideoExtension(raw);
+  }
+
   String _measuredResolution() {
     final w = _props['video-params/w'] ?? '';
     final h = _props['video-params/h'] ?? '';
@@ -275,7 +287,7 @@ class MediaStatsOverlayState extends State<MediaStatsOverlay> {
       ..writeln('[第 3 页 · 标题识别 / 队列 / 弹幕]')
       ..writeln('canonicalId = ${identity?.series.canonicalId ?? '未解析'}')
       ..writeln('episodeKey = ${identity?.episodeKey ?? '未解析'}')
-      ..writeln('primaryTitle = ${info?.primaryTitle ?? 'n/a'}')
+      ..writeln('primaryTitle = ${_displayPrimaryTitle(info)}')
       ..writeln('originalFileName = ${info?.originalFileName ?? 'n/a'}')
       ..writeln('显示名来源 = ${info?.source.name ?? 'n/a'}')
       ..writeln('置信度 = ${info?.confidence.toStringAsFixed(2) ?? 'n/a'}')
@@ -533,7 +545,7 @@ class MediaStatsOverlayState extends State<MediaStatsOverlay> {
           style: TextStyle(color: Colors.white38, fontSize: 10.5),
         ),
         const SizedBox(height: 4),
-        _kv('主标题', info?.primaryTitle ?? 'n/a', maxLines: 2),
+        _kv('主标题', _displayPrimaryTitle(info), maxLines: 2),
         _kv('原始文件名', info?.originalFileName ?? 'n/a', maxLines: 2),
         _kv('显示名来源', info?.source.name ?? 'n/a'),
         _kv('置信度', info?.confidence.toStringAsFixed(2) ?? 'n/a'),

@@ -234,6 +234,134 @@ void main() {
         }
       },
     );
+
+    testWidgets(
+      'a slow sid read never overwrites a pick made after a quick switch',
+      (WidgetTester tester) async {
+        await tester.binding.setSurfaceSize(const Size(1280, 720));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final backend = _FakePlayerBackend();
+        final controller = _buildController(backend: backend);
+        addTearDown(controller.dispose);
+        await tester.runAsync(() => controller.initialize());
+
+        List<TrackInfo> tracks() => <TrackInfo>[
+              const TrackInfo(
+                id: '2',
+                type: TrackType.subtitle,
+                title: '简体中文',
+                language: 'zh',
+              ),
+              const TrackInfo(
+                id: '3',
+                type: TrackType.subtitle,
+                title: 'English',
+                language: 'en',
+              ),
+            ];
+        backend.seedTracks(subtitleTracks: tracks(), sid: '2');
+
+        await tester.pumpWidget(VelaDesktopApp(controller: controller));
+        await tester.pump(const Duration(milliseconds: 120));
+        await controller.openMediaItem(_item, showToast: false);
+        await tester.pump(const Duration(milliseconds: 120));
+
+        // Freeze the popover's opening `sid` read so it resolves only after the
+        // user's next pick.
+        final gate = Completer<String?>();
+        backend.sidReadGate = gate;
+
+        await tester.tap(find.text('1.0x'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 220));
+        expect(find.text('关闭字幕'), findsOneWidget);
+
+        // Quick episode switch while the read is still in flight: the next
+        // episode ships a fresh, still all-false track snapshot.
+        backend.seedTracks(subtitleTracks: tracks(), sid: '3');
+        await tester.pump();
+
+        // The user immediately picks the new episode's English track.
+        final english =
+            find.byKey(const ValueKey<String>('osd-subtitle-track-3'));
+        await tester.ensureVisible(english);
+        await tester.tap(english);
+        await tester.pump();
+        expect(_checked(tester, 'osd-subtitle-track-3'), isTrue);
+
+        // The stale read from before the switch finally lands.
+        gate.complete('2');
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 20));
+
+        expect(
+          _checked(tester, 'osd-subtitle-track-3'),
+          isTrue,
+          reason: 'the optimistic pick must beat the stale sid write-back',
+        );
+        expect(_checked(tester, 'osd-subtitle-track-2'), isFalse);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'closing the tracks popover drops the in-flight sid write-back',
+      (WidgetTester tester) async {
+        await tester.binding.setSurfaceSize(const Size(1280, 720));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final backend = _FakePlayerBackend();
+        final controller = _buildController(backend: backend);
+        addTearDown(controller.dispose);
+        await tester.runAsync(() => controller.initialize());
+
+        backend.seedTracks(
+          subtitleTracks: <TrackInfo>[
+            const TrackInfo(
+              id: '2',
+              type: TrackType.subtitle,
+              title: '简体中文',
+              language: 'zh',
+            ),
+          ],
+          sid: '2',
+        );
+
+        await tester.pumpWidget(VelaDesktopApp(controller: controller));
+        await tester.pump(const Duration(milliseconds: 120));
+        await controller.openMediaItem(_item, showToast: false);
+        await tester.pump(const Duration(milliseconds: 120));
+
+        final gate = Completer<String?>();
+        backend.sidReadGate = gate;
+
+        await tester.tap(find.text('1.0x'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 220));
+        expect(find.text('音轨'), findsOneWidget);
+
+        // Close the card (outside click) before the sid read resolves.
+        await tester.tapAt(const Offset(640, 200));
+        await _settlePopover(tester);
+        expect(find.text('音轨'), findsNothing);
+
+        // The late resolution must be dropped and must never write through a
+        // disposed State.
+        gate.complete('2');
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 20));
+        expect(tester.takeException(), isNull);
+
+        // Reopening performs a fresh read and reflects the active track again.
+        backend.sidReadGate = null;
+        await tester.tap(find.text('1.0x'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 220));
+        expect(_checked(tester, 'osd-subtitle-track-2'), isTrue);
+        expect(_checked(tester, 'osd-subtitle-off'), isFalse);
+      },
+    );
   });
 
   group('OSD popover dismissal (S-01)', () {
@@ -651,6 +779,10 @@ class _FakePlayerBackend implements PlayerBackend {
   /// Stage clicks / Space reach this; dismissal tests assert it stays 0.
   int playPauseToggles = 0;
 
+  /// When set, `sid` reads stay in flight until the test completes it,
+  /// simulating a slow engine round-trip racing a click / popover close.
+  Completer<String?>? sidReadGate;
+
   List<TrackInfo> _allTracks = const <TrackInfo>[];
 
   @override
@@ -768,7 +900,11 @@ class _FakePlayerBackend implements PlayerBackend {
   }
 
   @override
-  Future<String?> getEngineProperty(String name) async => properties[name];
+  Future<String?> getEngineProperty(String name) async {
+    final gate = sidReadGate;
+    if (name == 'sid' && gate != null) return gate.future;
+    return properties[name];
+  }
 
   @override
   Future<void> sendEngineCommand(List<String> command) async {}

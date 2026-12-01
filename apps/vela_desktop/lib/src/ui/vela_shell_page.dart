@@ -231,14 +231,34 @@ class _VelaShellPageState extends State<VelaShellPage>
   }
 
   void _toggleSettings() {
-    final willOpen = !_settingsOpen;
+    if (_settingsOpen) {
+      _closeSettings();
+      return;
+    }
     // S-01: never leave a floating OSD card open behind the side drawer.
-    if (willOpen) _osdPopover.close();
-    setState(() => _settingsOpen = willOpen);
-    if (willOpen && widget.controller.diagnosticsOpen) {
+    _osdPopover.close();
+    // Mirrors the episode drawer: the settings scope owns the keyboard while
+    // it is mounted, so a focused danmaku capsule releases focus (and its IME
+    // session) instead of eating the first Escape.
+    _danmakuFocusNode.unfocus();
+    _shellFocusNode.requestFocus();
+    setState(() => _settingsOpen = true);
+    if (widget.controller.diagnosticsOpen) {
       widget.controller.toggleDiagnosticsDrawer();
     }
     _bumpOsdVisibility();
+  }
+
+  /// Escape / close-button path for the playback settings drawer, mirroring
+  /// [_closeEpisodeQueue]: keep the S-01 dismissal ladder (popover -> drawer ->
+  /// i/T stats panel -> fullscreen) and hand the keyboard back to the shell.
+  void _closeSettings() {
+    if (!_settingsOpen) return;
+    setState(() => _settingsOpen = false);
+    if (mounted) {
+      _bumpOsdVisibility();
+      _shellFocusNode.requestFocus();
+    }
   }
 
   void _onTick(Duration elapsed) {
@@ -378,6 +398,14 @@ class _VelaShellPageState extends State<VelaShellPage>
       return KeyEventResult.handled;
     }
 
+    if (_settingsOpen && key == LogicalKeyboardKey.escape) {
+      // Settings drawer sits between the OSD popover and the i/T panel in the
+      // dismissal ladder; it never handles Escape locally so a floating card
+      // opened afterwards still wins the first Escape.
+      _closeSettings();
+      return KeyEventResult.handled;
+    }
+
     // i/T media stats panel. Guarded by the generic text-input check (covers
     // the danmaku capsule and any dialog EditableText) and never hijacks
     // Ctrl/Alt/Meta combos. Mode flips only write the ValueNotifier — no
@@ -469,12 +497,19 @@ class _VelaShellPageState extends State<VelaShellPage>
       // existing semantics below.
       if (ctrlPressed && HardwareKeyboard.instance.isShiftPressed) {
         if (_isTextInputFocused()) return KeyEventResult.ignored;
+        // Opening the diagnostics drawer must not stack on top of a floating
+        // OSD card: collapse the card first (D5 input-focus shield above is
+        // unchanged, so a focused editor still swallows the shortcut wholly).
+        if (!ctrl.diagnosticsOpen) _osdPopover.close();
         ctrl.toggleDiagnosticsDrawer();
         _bumpOsdVisibility();
         return KeyEventResult.handled;
       }
       if (ctrl.mediaVisible) {
         if (ctrlPressed) {
+          // Ctrl+D raises the manual search modal over the stage; the open OSD
+          // card has to yield first instead of staying visible behind it.
+          _osdPopover.close();
           ctrl.openManualDanmakuSearch();
         } else {
           ctrl.toggleDanmakuVisible();
@@ -552,7 +587,7 @@ class _VelaShellPageState extends State<VelaShellPage>
                 if (_settingsOpen)
                   SettingsDrawer(
                     controller: ctrl,
-                    onClose: () => setState(() => _settingsOpen = false),
+                    onClose: _closeSettings,
                   )
                 else if (ctrl.diagnosticsOpen)
                   DiagnosticsDrawer(

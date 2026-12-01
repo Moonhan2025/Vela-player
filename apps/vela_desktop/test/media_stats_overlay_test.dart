@@ -247,6 +247,85 @@ void main() {
   );
 
   testWidgets(
+    'page 3 shows a stem-only primary title and keeps the raw filename',
+    (WidgetTester tester) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 720));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final controller = _buildController(backend: _FakePlayerBackend());
+      addTearDown(controller.dispose);
+
+      String? copied;
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        (MethodCall call) async {
+          if (call.method == 'Clipboard.setData') {
+            copied = (call.arguments as Map<Object?, Object?>)['text']
+                as String?;
+          }
+          return null;
+        },
+      );
+      addTearDown(() {
+        tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          SystemChannels.platform,
+          null,
+        );
+      });
+
+      await tester.pumpWidget(VelaDesktopApp(controller: controller));
+      await tester.pump(const Duration(milliseconds: 100));
+      // Explicit episode identity keeps the display-info key stable across the
+      // open-time history upsert (same key the title bar resolves).
+      const item = MediaItem(
+        id: 'stats-ep',
+        providerId: 'fake',
+        kind: MediaSourceKind.localFile,
+        displayTitle: 'Stats Episode.mkv',
+        locator: 'C:/videos/Stats Episode.mkv',
+        episodeIdentity: MediaEpisodeIdentity(
+          episodeKey: 'stats-ep',
+          series: MediaIdentity(canonicalId: 'stats', title: 'Stats'),
+          episodeIndex: 1,
+        ),
+      );
+      await controller.openMediaItem(item, showToast: false);
+      await tester.pump(const Duration(milliseconds: 120));
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyT);
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.pageDown);
+      await tester.sendKeyEvent(LogicalKeyboardKey.pageDown);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 20));
+
+      final overlay =
+          find.byKey(const ValueKey<String>('media-stats-overlay'));
+      expect(overlay, findsOneWidget);
+      // Filename fallback (`Stats Episode.mkv`): 主标题 renders the stem only,
+      // matching the title bar wording, while 原始文件名 keeps the raw name.
+      expect(
+        find.descendant(of: overlay, matching: find.text('Stats Episode')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: overlay, matching: find.text('Stats Episode.mkv')),
+        findsOneWidget,
+        reason: 'the raw filename row must stay untouched',
+      );
+
+      // The copied report mirrors page 3 instead of leaking the extension.
+      await tester.tap(find.byKey(const ValueKey<String>('media-stats-copy')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(copied, isNotNull);
+      expect(copied, contains('primaryTitle = Stats Episode\n'));
+      expect(copied, isNot(contains('primaryTitle = Stats Episode.mkv')));
+      expect(copied, contains('originalFileName = Stats Episode.mkv'));
+    },
+  );
+
+  testWidgets(
     'page 1 and the copy report prefer video-params/hw-pixelformat',
     (WidgetTester tester) async {
       await tester.binding.setSurfaceSize(const Size(1280, 720));

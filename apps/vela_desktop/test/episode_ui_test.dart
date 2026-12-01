@@ -21,6 +21,7 @@ import 'package:vela_desktop/src/ui/danmaku_search_dialog.dart';
 import 'package:vela_desktop/src/ui/diagnostics_drawer.dart';
 import 'package:vela_desktop/src/ui/empty_stage_home.dart';
 import 'package:vela_desktop/src/ui/episode_queue_drawer.dart';
+import 'package:vela_desktop/src/ui/media_stats_overlay.dart';
 import 'package:vela_desktop/src/ui/playback_osd_overlay.dart';
 import 'package:vela_desktop/src/ui/settings_drawer.dart';
 
@@ -597,6 +598,177 @@ void main() {
       await tester.pump(const Duration(milliseconds: 80));
       expect(controller.danmakuVisible, !danmakuBefore);
       expect(controller.diagnosticsOpen, isFalse);
+    },
+  );
+
+  testWidgets(
+    'Ctrl+Shift+D collapses an open OSD popover before diagnostics opens',
+    (WidgetTester tester) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 720));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final controller = _buildController(
+        backend: _FakePlayerBackend(),
+        mediaProvider: _FakeMediaSourceProvider(),
+        historyStore: LocalWatchHistoryStore(persistToDisk: false),
+      );
+      addTearDown(controller.dispose);
+
+      await tester.pumpWidget(VelaDesktopApp(controller: controller));
+      await tester.pump(const Duration(milliseconds: 100));
+      await controller.openMediaItem(
+        const MediaItem(
+          id: 'shortcut-popover-ep',
+          providerId: 'fake',
+          kind: MediaSourceKind.localFile,
+          displayTitle: 'Shortcut Popover Episode.mkv',
+          locator: 'C:/videos/Shortcut Popover Episode.mkv',
+        ),
+        showToast: false,
+      );
+      await tester.pump(const Duration(milliseconds: 120));
+
+      await tester.tap(find.text('原画直通'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 220));
+      expect(find.text('AnimeJaNai 画质与补帧'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey<String>('osd-popover-scrim')),
+        findsOneWidget,
+      );
+
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.keyD);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.keyD);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 240));
+
+      expect(controller.diagnosticsOpen, isTrue);
+      expect(find.byType(DiagnosticsDrawer), findsOneWidget);
+      expect(find.text('AnimeJaNai 画质与补帧'), findsNothing);
+      expect(
+        find.byKey(const ValueKey<String>('osd-popover-scrim')),
+        findsNothing,
+        reason: 'the card must collapse instead of staying behind the drawer',
+      );
+    },
+  );
+
+  testWidgets(
+    'Ctrl+D collapses an open OSD popover before the search modal opens',
+    (WidgetTester tester) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 720));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final controller = _buildController(
+        backend: _FakePlayerBackend(),
+        mediaProvider: _FakeMediaSourceProvider(),
+        historyStore: LocalWatchHistoryStore(persistToDisk: false),
+      );
+      addTearDown(controller.dispose);
+
+      await tester.pumpWidget(VelaDesktopApp(controller: controller));
+      await tester.pump(const Duration(milliseconds: 100));
+      await controller.openMediaItem(
+        const MediaItem(
+          id: 'shortcut-search-ep',
+          providerId: 'fake',
+          kind: MediaSourceKind.localFile,
+          displayTitle: 'Shortcut Search Episode.mkv',
+          locator: 'C:/videos/Shortcut Search Episode.mkv',
+        ),
+        showToast: false,
+      );
+      await tester.pump(const Duration(milliseconds: 120));
+
+      await tester.tap(find.text('原画直通'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 220));
+      expect(find.text('AnimeJaNai 画质与补帧'), findsOneWidget);
+
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.keyD);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.keyD);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 240));
+
+      expect(find.byType(DanmakuSearchDialog), findsOneWidget);
+      expect(find.text('AnimeJaNai 画质与补帧'), findsNothing);
+      expect(
+        find.byKey(const ValueKey<String>('osd-popover-scrim')),
+        findsNothing,
+        reason: 'the card must collapse instead of stacking under the modal',
+      );
+
+      // Transparent barrier dismisses the modal and gives the shell focus back.
+      await tester.tapAt(const Offset(4, 4));
+      await tester.pump(const Duration(milliseconds: 240));
+      expect(find.byType(DanmakuSearchDialog), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'Escape closes the settings drawer while the S-01 ladder order holds',
+    (WidgetTester tester) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 720));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final controller = _buildController(
+        backend: _FakePlayerBackend(),
+        mediaProvider: _FakeMediaSourceProvider(),
+        historyStore: LocalWatchHistoryStore(persistToDisk: false),
+      );
+      addTearDown(controller.dispose);
+
+      await tester.pumpWidget(VelaDesktopApp(controller: controller));
+      await tester.pump(const Duration(milliseconds: 100));
+      await controller.openMediaItem(
+        const MediaItem(
+          id: 'settings-esc-ep',
+          providerId: 'fake',
+          kind: MediaSourceKind.localFile,
+          displayTitle: 'Settings Esc Episode.mkv',
+          locator: 'C:/videos/Settings Esc Episode.mkv',
+        ),
+        showToast: false,
+      );
+      await tester.pump(const Duration(milliseconds: 120));
+
+      MediaStatsOverlayMode statsMode() => tester
+          .widget<MediaStatsOverlay>(find.byType(MediaStatsOverlay))
+          .mode;
+
+      await tester.tap(find.byKey(const ValueKey<String>('osd-settings')));
+      await tester.pump(const Duration(milliseconds: 120));
+      expect(find.byType(SettingsDrawer), findsOneWidget);
+
+      // i/T keeps working while the drawer owns the keyboard.
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyT);
+      await tester.pump();
+      expect(statsMode(), MediaStatsOverlayMode.pinned);
+
+      // Ladder: the drawer closes before the i/T panel.
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pump(const Duration(milliseconds: 120));
+      expect(find.byType(SettingsDrawer), findsNothing);
+      expect(statsMode(), MediaStatsOverlayMode.pinned);
+
+      // The next Escape still belongs to the stats panel ...
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pump();
+      expect(statsMode(), MediaStatsOverlayMode.hidden);
+
+      // ... and fullscreen exit keeps its original slot afterwards.
+      await controller.toggleFullscreen();
+      await tester.pump();
+      expect(controller.windowState.isFullscreen, isTrue);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pump();
+      expect(controller.windowState.isFullscreen, isFalse);
     },
   );
 
