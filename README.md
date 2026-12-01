@@ -8,9 +8,9 @@
 
 以剧集为中心的 Windows 看番播放器。原生 mpv 渲染，进度与弹幕跟着这一集走，而不是跟着文件名。
 
-**[安装器](https://github.com/Moonhan2025/Vela-player/releases/download/v0.7.0/Vela-Setup-m4.exe)** &nbsp;·&nbsp; **[便携包](https://github.com/Moonhan2025/Vela-player/releases/download/v0.7.0/Vela-m4-portable.zip)** &nbsp;·&nbsp; [Release v0.7.0](https://github.com/Moonhan2025/Vela-player/releases/tag/v0.7.0) &nbsp;·&nbsp; [License](https://github.com/Moonhan2025/Vela-player/blob/feat/stage1-m4/LICENSE)
+**[安装器](https://github.com/Moonhan2025/Vela-player/releases/download/v0.7.1/Vela-Setup-m4.exe)** &nbsp;·&nbsp; **[便携包](https://github.com/Moonhan2025/Vela-player/releases/download/v0.7.1/Vela-m4-portable.zip)** &nbsp;·&nbsp; [Release v0.7.1](https://github.com/Moonhan2025/Vela-player/releases/tag/v0.7.1) &nbsp;·&nbsp; [License](https://github.com/Moonhan2025/Vela-player/blob/feat/stage1-m4/LICENSE)
 
-<sub>v0.7.0 &nbsp;·&nbsp; Windows 10 / 11 x64 &nbsp;·&nbsp; 需要 Vulkan 显卡驱动 &nbsp;·&nbsp; 免管理员安装</sub>
+<sub>v0.7.1 &nbsp;·&nbsp; Windows 10 / 11 x64 &nbsp;·&nbsp; 需要 Vulkan 显卡驱动 &nbsp;·&nbsp; 免管理员安装</sub>
 
 </div>
 
@@ -52,7 +52,7 @@ Vela 取文件前 16 MiB 计算内容哈希（与弹弹play 同方案），作�
 
 ## 演进路线
 
-**Stage 1 · v0.x（当前 v0.7.0）** —— 把本地播放器的基本功打透：原生渲染、剧集身份、弹幕管线与画质引擎。M3 版本已在低配核显机（Win10 1909 / Intel HD 530）通过 12 项实机验收；v0.7.0 补齐了弹幕渐进加载、三层去重、绑定缓存与 Bangumi 中文名。
+**Stage 1 · v0.x（当前 v0.7.1）** —— 把本地播放器的基本功打透：原生渲染、剧集身份、弹幕管线与画质引擎。M3 版本已在低配核显机（Win10 1909 / Intel HD 530）通过 12 项实机验收；v0.7.0 补齐了弹幕渐进加载、三层去重、绑定缓存与 Bangumi 中文名。
 
 **Stage 2 · v1.0+（尚未开始）** —— 在同一底座上扩展片源层（私有云 / NAS：WebDAV、SMB、Emby、Jellyfin；正版直链；开放的社区规则源）、Bangumi / TMDB / 弹弹play 元数据枢纽与跨端弹幕同步、自适应画质调优，并逐步覆盖 macOS、Linux 与移动端。
 
@@ -62,8 +62,8 @@ Vela 取文件前 16 MiB 计算内容哈希（与弹弹play 同方案），作�
 
 | 文件 | 大小 | 说明 |
 | :--- | ---: | :--- |
-| [`Vela-Setup-m4.exe`](https://github.com/Moonhan2025/Vela-player/releases/download/v0.7.0/Vela-Setup-m4.exe) | 68.4 MB | 推荐。免管理员，装到当前用户 |
-| [`Vela-m4-portable.zip`](https://github.com/Moonhan2025/Vela-player/releases/download/v0.7.0/Vela-m4-portable.zip) | 126.2 MB | 便携版，解压即用，不写注册表 |
+| [`Vela-Setup-m4.exe`](https://github.com/Moonhan2025/Vela-player/releases/download/v0.7.1/Vela-Setup-m4.exe) | 68.4 MB | 推荐。免管理员，装到当前用户 |
+| [`Vela-m4-portable.zip`](https://github.com/Moonhan2025/Vela-player/releases/download/v0.7.1/Vela-m4-portable.zip) | 126.2 MB | 便携版，解压即用，不写注册表 |
 
 | 系统要求 | |
 | :--- | :--- |
@@ -84,8 +84,8 @@ Vela 取文件前 16 MiB 计算内容哈希（与弹弹play 同方案），作�
 **SHA256**
 
 ```text
-e05b9b6a93563083baebc7f66953209756ac9fbe0cacb2672b72fc37c1dffac6  Vela-Setup-m4.exe     71,678,930 bytes
-e1f2f4e728b594484a8f88fb071179219d253c3e152381d0c080531cc50f7751  Vela-m4-portable.zip  132,281,599 bytes
+a2df1c9883fc8536634c1b9bdeb3c409feb66379dd659dd75ececc96ca2b71a3  Vela-Setup-m4.exe     71,687,907 bytes
+5bf3a4d4c6a17d7df007888c5b2b5cb75a6d347dc25646c6d5a6157c2f31a6c9  Vela-m4-portable.zip  132,289,296 bytes
 ```
 
 可用 `Get-FileHash .\Vela-Setup-m4.exe -Algorithm SHA256` 校验，或对照 Release 附带的 `SHA256SUMS.txt`。
