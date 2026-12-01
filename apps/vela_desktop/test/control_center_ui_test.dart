@@ -34,17 +34,25 @@ EnhancementStatus testEnhancementStatus({
   List<EnhancementMissingItem> items = const <EnhancementMissingItem>[],
   int? resolvedSlot = 1,
   String runtimeRoot = '<BYOR>',
+  EnhancementRuntimeSource? runtimeSource,
   String gpuLabel = 'NVIDIA GeForce RTX 4070 SUPER',
   String? lastError,
 }) {
   final effective =
       activation == EnhancementActivation.active ? requested : EnhancementPreset.s0Passthrough;
+  final inferredSource = runtimeSource ??
+      (runtimeRoot.contains('managed')
+          ? EnhancementRuntimeSource.managed
+          : (runtimeRoot.contains('BYOR')
+              ? EnhancementRuntimeSource.byor
+              : EnhancementRuntimeSource.none));
   return EnhancementStatus(
     enabled: enabled && activation != EnhancementActivation.disabled,
     requestedPreset: requested,
     effectivePreset: effective,
     activation: activation,
     gpuTier: tier,
+    runtimeSource: inferredSource,
     gpuLabel: gpuLabel,
     runtimeRootDisplay: runtimeRoot,
     resolvedSlot: resolvedSlot,
@@ -525,11 +533,675 @@ void main() {
             'backend_auto_fallback=no'),
         findsOneWidget,
       );
-      expect(
-        find.textContaining('官方验证基线 RTX 40（sm89）'),
-        findsWidgets,
-      );
+      expect(find.textContaining('官方验证基线 RTX 40（sm89）'), findsWidgets);
     });
+
+    testWidgets(
+      'uninstalled managed state: base mandatory, RIFE toggle, unresolved license notice & extractor warning',
+      (WidgetTester tester) async {
+        final calls = <bool>[];
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: EnhancementCenterPane(
+                status: testEnhancementStatus(
+                  activation: EnhancementActivation.notConfigured,
+                ),
+                onImportRuntime: () async {},
+                onRemoveRuntime: () async {},
+                onSetEnabled: (_) async {},
+                onSelectPreset: (_) async {},
+                onRefreshPreflight: () async {},
+                managedRuntime: ManagedRuntimeSnapshot.initial,
+                onStartManagedInstall: ({required bool includeRife}) async {
+                  calls.add(includeRife);
+                },
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        expect(find.textContaining('基础超分包（必选）'), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey<String>('managed-license-notice')),
+          findsOneWidget,
+        );
+        expect(find.textContaining('trt_runtime_windows_x64'), findsWidgets);
+        expect(find.textContaining('component_rife'), findsWidgets);
+        expect(find.textContaining('unresolved'), findsWidgets);
+
+        final installBtn = find.byKey(
+          const ValueKey<String>('managed-install-button'),
+        );
+        await tester.ensureVisible(installBtn);
+        await tester.tap(installBtn);
+        await tester.pump();
+        expect(calls, <bool>[false]);
+
+        final rifeCheckbox = find.byKey(
+          const ValueKey<String>('managed-include-rife-checkbox'),
+        );
+        await tester.ensureVisible(rifeCheckbox);
+        await tester.tap(rifeCheckbox);
+        await tester.pump();
+
+        await tester.ensureVisible(installBtn);
+        await tester.tap(installBtn);
+        await tester.pump();
+        expect(calls, <bool>[false, true]);
+
+        // When 7zr.exe is missing, show warning and disable install button.
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: EnhancementCenterPane(
+                status: testEnhancementStatus(
+                  activation: EnhancementActivation.notConfigured,
+                ),
+                onImportRuntime: () async {},
+                onRemoveRuntime: () async {},
+                onSetEnabled: (_) async {},
+                onSelectPreset: (_) async {},
+                onRefreshPreflight: () async {},
+                managedRuntime: const ManagedRuntimeSnapshot(
+                  kind: ManagedRuntimeStateKind.notInstalled,
+                  extractorAvailable: false,
+                  extractorLabel: '7zr.exe 未找到',
+                ),
+                onStartManagedInstall: ({required bool includeRife}) async {
+                  calls.add(includeRife);
+                },
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(
+          find.byKey(const ValueKey<String>('managed-extractor-missing-warning')),
+          findsOneWidget,
+        );
+        expect(find.textContaining('BYOR'), findsWidgets);
+        final disabledBtn = tester.widget<ButtonStyleButton>(installBtn);
+        expect(disabledBtn.onPressed, isNull);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'download progress card renders downloading / paused / verifying / extracting / failed / cancelled & actions',
+      (WidgetTester tester) async {
+        var pauses = 0;
+        var resumes = 0;
+        var cancels = 0;
+        var rifeRetries = 0;
+        final installRetries = <bool>[];
+
+        Future<void> pumpDownload(EnhancementDownloadTaskState state) async {
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: EnhancementCenterPane(
+                  status: testEnhancementStatus(
+                    activation: EnhancementActivation.notConfigured,
+                  ),
+                  onImportRuntime: () async {},
+                  onRemoveRuntime: () async {},
+                  onSetEnabled: (_) async {},
+                  onSelectPreset: (_) async {},
+                  onRefreshPreflight: () async {},
+                  downloadState: state,
+                  onStartManagedInstall: ({required bool includeRife}) async {
+                    installRetries.add(includeRife);
+                  },
+                  onInstallRifeAddon: () async => rifeRetries++,
+                  onPauseManagedDownload: () async => pauses++,
+                  onResumeManagedDownload: () async => resumes++,
+                  onCancelManagedDownload: () async => cancels++,
+                ),
+              ),
+            ),
+          );
+          await tester.pump();
+        }
+
+        // Downloading
+        await pumpDownload(
+          const EnhancementDownloadTaskState(
+            phase: EnhancementDownloadPhase.downloading,
+            profile: EnhancementInstallProfile.fullWithRife,
+            activeComponentId: EnhancementComponentIds.trtRuntime,
+            receivedBytes: 50 * 1024 * 1024,
+            totalBytes: 250 * 1024 * 1024,
+            speedBytesPerSec: 12 * 1024 * 1024,
+            proxyDisplay: '系统代理',
+            components: <EnhancementComponentProgress>[
+              EnhancementComponentProgress(
+                componentId: EnhancementComponentIds.trtRuntime,
+                fileName: 'trt-runtime-windows-x64.7z',
+                phase: EnhancementDownloadPhase.downloading,
+                receivedBytes: 50 * 1024 * 1024,
+                totalBytes: 160 * 1024 * 1024,
+                resumed: true,
+              ),
+            ],
+          ),
+        );
+        expect(find.text('下载中'), findsOneWidget);
+        expect(find.textContaining('trt-runtime-windows-x64.7z'), findsWidgets);
+        expect(find.textContaining('12.0 MiB/s'), findsOneWidget);
+        expect(find.textContaining('系统代理'), findsWidgets);
+        expect(find.textContaining('断点续传'), findsOneWidget);
+
+        await tester.ensureVisible(
+          find.byKey(const ValueKey<String>('managed-download-pause')),
+        );
+        await tester.tap(
+          find.byKey(const ValueKey<String>('managed-download-pause')),
+        );
+        await tester.pump();
+        expect(pauses, 1);
+
+        await tester.ensureVisible(
+          find.byKey(const ValueKey<String>('managed-download-cancel')),
+        );
+        await tester.tap(
+          find.byKey(const ValueKey<String>('managed-download-cancel')),
+        );
+        await tester.pump();
+        expect(cancels, 1);
+
+        // Paused
+        await pumpDownload(
+          const EnhancementDownloadTaskState(
+            phase: EnhancementDownloadPhase.paused,
+            profile: EnhancementInstallProfile.baseOnly,
+            activeComponentId: EnhancementComponentIds.overlay,
+            receivedBytes: 20 * 1024 * 1024,
+            totalBytes: 90 * 1024 * 1024,
+          ),
+        );
+        expect(find.text('已暂停'), findsOneWidget);
+        await tester.ensureVisible(
+          find.byKey(const ValueKey<String>('managed-download-resume')),
+        );
+        await tester.tap(
+          find.byKey(const ValueKey<String>('managed-download-resume')),
+        );
+        await tester.pump();
+        expect(resumes, 1);
+        await tester.ensureVisible(
+          find.byKey(const ValueKey<String>('managed-download-cancel')),
+        );
+        await tester.tap(
+          find.byKey(const ValueKey<String>('managed-download-cancel')),
+        );
+        await tester.pump();
+        expect(cancels, 2);
+
+        // Verifying
+        await pumpDownload(
+          const EnhancementDownloadTaskState(
+            phase: EnhancementDownloadPhase.verifying,
+            profile: EnhancementInstallProfile.baseOnly,
+            activeComponentId: EnhancementComponentIds.overlay,
+          ),
+        );
+        expect(find.text('校验 SHA-256'), findsOneWidget);
+
+        // Extracting
+        await pumpDownload(
+          const EnhancementDownloadTaskState(
+            phase: EnhancementDownloadPhase.extracting,
+            profile: EnhancementInstallProfile.baseOnly,
+            activeComponentId: EnhancementComponentIds.trtRuntime,
+            extractFraction: 0.64,
+          ),
+        );
+        expect(find.text('7z 解压中'), findsOneWidget);
+        expect(find.textContaining('64%'), findsOneWidget);
+
+        // Failed (insufficientDiskSpace) with fullWithRife -> retry with includeRife: true
+        await pumpDownload(
+          const EnhancementDownloadTaskState(
+            phase: EnhancementDownloadPhase.failed,
+            profile: EnhancementInstallProfile.fullWithRife,
+            errorCode: EnhancementDownloadErrorCode.insufficientDiskSpace,
+            errorMessage: '目标盘可用空间不足',
+            requiredDiskBytes: 2 * 1024 * 1024 * 1024,
+            availableDiskBytes: 512 * 1024 * 1024,
+          ),
+        );
+        expect(
+          find.byKey(const ValueKey<String>('managed-download-error-banner')),
+          findsOneWidget,
+        );
+        expect(find.textContaining('磁盘空间不足'), findsOneWidget);
+        expect(find.textContaining('2.0 GiB'), findsOneWidget);
+        expect(find.textContaining('512 MiB'), findsOneWidget);
+
+        await tester.ensureVisible(
+          find.byKey(const ValueKey<String>('managed-download-retry')),
+        );
+        await tester.tap(
+          find.byKey(const ValueKey<String>('managed-download-retry')),
+        );
+        await tester.pump();
+        expect(installRetries, <bool>[true]);
+
+        // Cancelled with rifeAddonOnly -> retry invokes onInstallRifeAddon
+        await pumpDownload(
+          const EnhancementDownloadTaskState(
+            phase: EnhancementDownloadPhase.cancelled,
+            profile: EnhancementInstallProfile.rifeAddonOnly,
+          ),
+        );
+        expect(find.text('已取消'), findsOneWidget);
+        await tester.ensureVisible(
+          find.byKey(const ValueKey<String>('managed-download-retry')),
+        );
+        await tester.tap(
+          find.byKey(const ValueKey<String>('managed-download-retry')),
+        );
+        await tester.pump();
+        expect(rifeRetries, 1);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'installed base-only RIFE addon CTA, update prompt, source switcher, cache clear, two-step uninstall, and proxy override',
+      (WidgetTester tester) async {
+        var rifeAddons = 0;
+        var uninstalls = 0;
+        var cacheClears = 0;
+        final switchedSources = <EnhancementRuntimeSource>[];
+        final proxyChanges = <String>[];
+        final updateCalls = <bool>[];
+
+        Widget buildPane(ManagedRuntimeSnapshot snapshot) => MaterialApp(
+          home: Scaffold(
+            body: EnhancementCenterPane(
+              status: testEnhancementStatus(
+                activation: EnhancementActivation.active,
+                requested: EnhancementPreset.s2AjiBalanced,
+                resolvedSlot: 2,
+                runtimeRoot: '<VelaDataDir>/enhancement/managed',
+              ),
+              onImportRuntime: () async {},
+              onRemoveRuntime: () async {},
+              onSetEnabled: (_) async {},
+              onSelectPreset: (_) async {},
+              onRefreshPreflight: () async {},
+              managedRuntime: snapshot,
+              onStartManagedInstall: ({required bool includeRife}) async {
+                updateCalls.add(includeRife);
+              },
+              onInstallRifeAddon: () async => rifeAddons++,
+              onSwitchRuntimeSource: (source) async =>
+                  switchedSources.add(source),
+              onUninstallManagedRuntime: () async => uninstalls++,
+              onClearDownloadCache: () async => cacheClears++,
+              onSetProxyOverride: (proxy) async => proxyChanges.add(proxy),
+            ),
+          ),
+        );
+
+        await tester.pumpWidget(
+          buildPane(
+            const ManagedRuntimeSnapshot(
+              kind: ManagedRuntimeStateKind.installedBaseOnly,
+              activeSource: EnhancementRuntimeSource.managed,
+              installedBundleVersion: '3.12.5',
+              targetBundleVersion: '3.12.5',
+              hasBase: true,
+              hasRife: false,
+              byorBound: true,
+              managedRootDisplay: '<VelaDataDir>/enhancement/managed',
+            ),
+          ),
+        );
+        await tester.pump();
+
+        expect(
+          find.byKey(const ValueKey<String>('enhancement-source-both-note')),
+          findsOneWidget,
+        );
+        expect(
+          find.textContaining('已安装基础超分包（S2 可用；S1/S3 需补装 RIFE 4.26）'),
+          findsOneWidget,
+        );
+
+        final rifeAddonBtn = find.byKey(
+          const ValueKey<String>('managed-install-rife-addon'),
+        );
+        await tester.ensureVisible(rifeAddonBtn);
+        await tester.tap(rifeAddonBtn);
+        await tester.pump();
+        expect(rifeAddons, 1);
+
+        // Source switcher managed <-> byor
+        await tester.ensureVisible(
+          find.byKey(const ValueKey<String>('enhancement-source-byor')),
+        );
+        await tester.tap(
+          find.byKey(const ValueKey<String>('enhancement-source-byor')),
+        );
+        await tester.pump();
+        await tester.tap(
+          find.byKey(const ValueKey<String>('enhancement-source-managed')),
+        );
+        await tester.pump();
+        expect(switchedSources, <EnhancementRuntimeSource>[
+          EnhancementRuntimeSource.byor,
+          EnhancementRuntimeSource.managed,
+        ]);
+
+        // Clear cache
+        final clearCacheBtn = find.byKey(
+          const ValueKey<String>('managed-clear-cache'),
+        );
+        await tester.ensureVisible(clearCacheBtn);
+        await tester.tap(clearCacheBtn);
+        await tester.pump();
+        expect(cacheClears, 1);
+
+        // Two-step uninstall confirmation: first click shows confirm bar only
+        final uninstallBtn = find.byKey(
+          const ValueKey<String>('managed-uninstall-button'),
+        );
+        await tester.ensureVisible(uninstallBtn);
+        await tester.tap(uninstallBtn);
+        await tester.pump();
+        expect(uninstalls, 0);
+        expect(
+          find.byKey(const ValueKey<String>('managed-uninstall-confirm-bar')),
+          findsOneWidget,
+        );
+
+        // Cancel hides bar without uninstalling
+        await tester.ensureVisible(
+          find.byKey(const ValueKey<String>('managed-uninstall-cancel')),
+        );
+        await tester.tap(
+          find.byKey(const ValueKey<String>('managed-uninstall-cancel')),
+        );
+        await tester.pump();
+        expect(uninstalls, 0);
+        expect(
+          find.byKey(const ValueKey<String>('managed-uninstall-confirm-bar')),
+          findsNothing,
+        );
+
+        // Re-open and confirm uninstall
+        await tester.ensureVisible(uninstallBtn);
+        await tester.tap(uninstallBtn);
+        await tester.pump();
+        await tester.ensureVisible(
+          find.byKey(const ValueKey<String>('managed-uninstall-confirm')),
+        );
+        await tester.tap(
+          find.byKey(const ValueKey<String>('managed-uninstall-confirm')),
+        );
+        await tester.pump();
+        expect(uninstalls, 1);
+
+        // Proxy override apply & clear (placeholder must never hardcode a port)
+        expect(
+          find.text('留空跟随系统代理 / 直连，例如 http://127.0.0.1:端口'),
+          findsOneWidget,
+        );
+        final proxyInput = find.byKey(
+          const ValueKey<String>('managed-proxy-input'),
+        );
+        await tester.ensureVisible(proxyInput);
+        await tester.enterText(proxyInput, 'http://proxy.example.invalid:3128');
+        await tester.pump();
+        final applyBtn = find.byKey(
+          const ValueKey<String>('managed-proxy-apply'),
+        );
+        await tester.ensureVisible(applyBtn);
+        await tester.tap(applyBtn);
+        await tester.pump();
+        expect(proxyChanges, <String>['http://proxy.example.invalid:3128']);
+
+        final clearBtn = find.byKey(
+          const ValueKey<String>('managed-proxy-clear'),
+        );
+        await tester.ensureVisible(clearBtn);
+        await tester.tap(clearBtn);
+        await tester.pump();
+        expect(proxyChanges, <String>['http://proxy.example.invalid:3128', '']);
+
+        // Update available card
+        await tester.pumpWidget(
+          buildPane(
+            const ManagedRuntimeSnapshot(
+              kind: ManagedRuntimeStateKind.updateAvailable,
+              activeSource: EnhancementRuntimeSource.managed,
+              installedBundleVersion: '3.12.4',
+              targetBundleVersion: '3.12.5',
+              hasBase: true,
+              hasRife: true,
+            ),
+          ),
+        );
+        await tester.pump();
+        final updateBtn = find.byKey(
+          const ValueKey<String>('managed-update-button'),
+        );
+        await tester.ensureVisible(updateBtn);
+        await tester.tap(updateBtn);
+        await tester.pump();
+        expect(updateCalls, <bool>[true]);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'Escape unfocuses proxy TextField first without closing ControlCenterOverlay, second Escape closes',
+      (WidgetTester tester) async {
+        final controller = createControlCenterTestController();
+        addTearDown(controller.dispose);
+        final status = ValueNotifier<EnhancementStatus>(testEnhancementStatus());
+        final managed = ValueNotifier<ManagedRuntimeSnapshot>(
+          ManagedRuntimeSnapshot.initial,
+        );
+        final download = ValueNotifier<EnhancementDownloadTaskState>(
+          EnhancementDownloadTaskState.idle,
+        );
+        addTearDown(() {
+          status.dispose();
+          managed.dispose();
+          download.dispose();
+        });
+        var closed = 0;
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: ControlCenterOverlay(
+                controller: controller,
+                enhancementStatus: status,
+                initialSection: ControlCenterSection.enhancement,
+                onClose: () => closed++,
+                onImportRuntime: () async {},
+                onRemoveRuntime: () async {},
+                onSetEnhancementEnabled: (_) async {},
+                onSelectEnhancementPreset: (_) async {},
+                onRefreshPreflight: () async {},
+                managedRuntimeState: managed,
+                enhancementDownloadState: download,
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        final proxyInput = find.byKey(
+          const ValueKey<String>('managed-proxy-input'),
+        );
+        await tester.ensureVisible(proxyInput);
+        await tester.tap(proxyInput);
+        await tester.pump();
+        expect(FocusManager.instance.primaryFocus, isNotNull);
+
+        // First Escape unfocuses input and does NOT close overlay.
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pump();
+        expect(closed, 0);
+
+        // Second Escape closes the overlay.
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pump();
+        expect(closed, 1);
+      },
+    );
+
+    testWidgets(
+      'responsive overflow check at 900x600 and 600x600 across downloading / installed / uninstall confirm states',
+      (WidgetTester tester) async {
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        final controller = createControlCenterTestController();
+        addTearDown(controller.dispose);
+        final status = ValueNotifier<EnhancementStatus>(
+          testEnhancementStatus(
+            activation: EnhancementActivation.active,
+            runtimeRoot: '<VelaDataDir>/enhancement/managed',
+          ),
+        );
+        final managed = ValueNotifier<ManagedRuntimeSnapshot>(
+          const ManagedRuntimeSnapshot(
+            kind: ManagedRuntimeStateKind.installedBaseOnly,
+            activeSource: EnhancementRuntimeSource.managed,
+            installedBundleVersion: '3.12.5',
+            targetBundleVersion: '3.12.5',
+            hasBase: true,
+            hasRife: false,
+            byorBound: true,
+            managedRootDisplay: '<VelaDataDir>/enhancement/managed',
+            extractorAvailable: false,
+          ),
+        );
+        final download = ValueNotifier<EnhancementDownloadTaskState>(
+          const EnhancementDownloadTaskState(
+            phase: EnhancementDownloadPhase.downloading,
+            profile: EnhancementInstallProfile.fullWithRife,
+            activeComponentId: EnhancementComponentIds.rife,
+            receivedBytes: 128 * 1024 * 1024,
+            totalBytes: 441 * 1024 * 1024,
+            speedBytesPerSec: 8 * 1024 * 1024,
+            proxyDisplay: '系统代理',
+            components: <EnhancementComponentProgress>[
+              EnhancementComponentProgress(
+                componentId: EnhancementComponentIds.rife,
+                fileName: 'component-rife.7z',
+                phase: EnhancementDownloadPhase.downloading,
+                resumed: true,
+              ),
+            ],
+          ),
+        );
+        addTearDown(() {
+          status.dispose();
+          managed.dispose();
+          download.dispose();
+        });
+
+        for (final size in const <Size>[Size(900, 600), Size(600, 600)]) {
+          await tester.binding.setSurfaceSize(size);
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: ControlCenterOverlay(
+                  controller: controller,
+                  enhancementStatus: status,
+                  initialSection: ControlCenterSection.enhancement,
+                  onClose: () {},
+                  onImportRuntime: () async {},
+                  onRemoveRuntime: () async {},
+                  onSetEnhancementEnabled: (_) async {},
+                  onSelectEnhancementPreset: (_) async {},
+                  onRefreshPreflight: () async {},
+                  managedRuntimeState: managed,
+                  enhancementDownloadState: download,
+                  onUninstallManagedRuntime: () async {},
+                ),
+              ),
+            ),
+          );
+          await tester.pump();
+          expect(
+            tester.takeException(),
+            isNull,
+            reason: 'must render without overflow at ${size.width}x${size.height}',
+          );
+
+          // Open two-step uninstall confirm bar at this viewport too.
+          final uninstallBtn = find.byKey(
+            const ValueKey<String>('managed-uninstall-button'),
+          );
+          await tester.ensureVisible(uninstallBtn);
+          await tester.tap(uninstallBtn);
+          await tester.pump();
+          expect(
+            tester.takeException(),
+            isNull,
+            reason:
+                'uninstall confirm bar must not overflow at ${size.width}x${size.height}',
+          );
+        }
+      },
+    );
+
+    testWidgets(
+      'proxy input syncs from managedRuntime when unfocused and preserves text when focused',
+      (WidgetTester tester) async {
+        Widget buildPane(String proxy) => MaterialApp(
+          home: Scaffold(
+            body: EnhancementCenterPane(
+              status: testEnhancementStatus(),
+              onImportRuntime: () async {},
+              onRemoveRuntime: () async {},
+              onSetEnabled: (_) async {},
+              onSelectPreset: (_) async {},
+              onRefreshPreflight: () async {},
+              managedRuntime: ManagedRuntimeSnapshot(proxyOverride: proxy),
+            ),
+          ),
+        );
+
+        await tester.pumpWidget(buildPane('http://first.example.invalid:3128'));
+        await tester.pump();
+        final inputFinder = find.byKey(
+          const ValueKey<String>('managed-proxy-input'),
+        );
+        expect(
+          tester.widget<TextField>(inputFinder).controller?.text,
+          'http://first.example.invalid:3128',
+        );
+
+        // Update while unfocused -> text syncs.
+        await tester.pumpWidget(buildPane('http://second.example.invalid:3128'));
+        await tester.pump();
+        expect(
+          tester.widget<TextField>(inputFinder).controller?.text,
+          'http://second.example.invalid:3128',
+        );
+
+        // Focus and type -> external update while focused must not clobber.
+        await tester.ensureVisible(inputFinder);
+        await tester.tap(inputFinder);
+        await tester.enterText(inputFinder, 'http://typing.example.invalid:3128');
+        await tester.pump();
+        await tester.pumpWidget(buildPane('http://external.example.invalid:3128'));
+        await tester.pump();
+        expect(
+          tester.widget<TextField>(inputFinder).controller?.text,
+          'http://typing.example.invalid:3128',
+        );
+      },
+    );
   });
 
   group('DiagnosticsPane', () {
@@ -542,6 +1214,7 @@ void main() {
         testEnhancementStatus(
           activation: EnhancementActivation.active,
           runtimeRoot: r'C:\Users\redaction-sentinel-user\BYOR-runtime',
+          runtimeSource: EnhancementRuntimeSource.byor,
         ),
       );
 
@@ -579,6 +1252,7 @@ void main() {
       await tester.pump();
 
       expect(find.text('n/a'), findsWidgets);
+      expect(find.text('BYOR'), findsOneWidget);
       expect(
         find.text('AJI Native CUDA + TensorRT Runtime'),
         findsOneWidget,
@@ -601,6 +1275,7 @@ void main() {
       expect(copied, isNotNull);
       expect(copied, contains('=== Vela 启动诊断摘要 ==='));
       expect(copied, contains('--- 增强状态'));
+      expect(copied, contains('运行时来源: BYOR'));
       expect(copied, contains('AJI Native CUDA + TensorRT Runtime'));
       expect(copied, isNot(contains('redaction-sentinel-user')));
       expect(copied, isNot(contains(r'C:\Users')));
@@ -609,6 +1284,38 @@ void main() {
         find.byKey(const ValueKey<String>('diagnostics-copy-status')),
         findsOneWidget,
       );
+    });
+
+    testWidgets('shows managed runtime source label in DiagnosticsPane', (
+      WidgetTester tester,
+    ) async {
+      final controller = createControlCenterTestController();
+      addTearDown(controller.dispose);
+      final status = ValueNotifier<EnhancementStatus>(
+        testEnhancementStatus(
+          activation: EnhancementActivation.active,
+          runtimeRoot: '<VelaDataDir>/enhancement/managed',
+        ),
+      );
+      addTearDown(status.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: DiagnosticsPane(
+              controller: controller,
+              enhancementStatus: status,
+              snapshotLoader: () async => const StartupEnvironmentSnapshot(
+                status: StartupStatus.ready,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(find.text('受管运行时'), findsOneWidget);
+      expect(find.text('<VelaDataDir>/enhancement/managed'), findsOneWidget);
+      expect(tester.takeException(), isNull);
     });
   });
 group('PlaybackSettingsPane (standalone)', () {
