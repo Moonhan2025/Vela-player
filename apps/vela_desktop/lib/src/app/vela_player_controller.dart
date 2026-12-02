@@ -23,6 +23,7 @@ import '../quality/enhancement_installer_service.dart';
 import '../quality/enhancement_service.dart';
 import '../quality/managed_runtime_store.dart';
 import '../quality/windows_proxy_resolver.dart';
+import '../ui/slot_labels.dart';
 import '../ui/vela_toast.dart';
 import 'app_settings_store.dart';
 
@@ -2283,16 +2284,73 @@ class VelaPlayerController extends ChangeNotifier {
     _statusMessage = '正在切换画质槽位 $slotIndex…';
     notifyListeners();
     try {
+      if (slotIndex != 0) {
+        final range = await _readSourceRange();
+        if (!range.unknown) {
+          final rangeStatus = EnhancementRangePolicy.evaluate(
+            width: range.width,
+            height: range.height,
+            fps: range.fps,
+          );
+          if (rangeStatus == EnhancementRangeStatus.outOfRange) {
+            await qualityEngine.switchSlot(0);
+            _activeSlot = 0;
+            final requestedPreset = _presetForSlotSpec(
+              _slots.firstWhere(
+                (s) => s.slotIndex == slotIndex,
+                orElse: () => activeSlotSpec,
+              ),
+            );
+            _enhancementStatus.value = _buildUpdatedEnhancementStatus(
+              activation: EnhancementActivation.bypassed,
+              requestedPreset: requestedPreset,
+              effectivePreset: EnhancementPreset.s0Passthrough,
+              resolvedSlot: 0,
+              bypassReason: EnhancementBypassReason.sourceOutOfRange,
+            );
+            pushToast(
+              EnhancementStatus.sourceOutOfRangeMessage,
+              subtitle:
+                  '${range.width}×${range.height} @ ${range.fps.toStringAsFixed(1)} fps（支持短边 540–1080 且 ≤31 fps）',
+              kind: VelaToastKind.warning,
+            );
+            _enforceSpeedLock();
+            final bypassBackend = playerBackend;
+            if (bypassBackend is LibmpvPlanBPlayerBackend) {
+              await bypassBackend.pollTelemetry();
+            }
+            return;
+          }
+        }
+      }
       final result = await qualityEngine.switchSlot(slotIndex);
       _lastSwitchMs = result.elapsedMs;
       if (result.succeeded) {
         _activeSlot = result.targetSlot;
         final spec = activeSlotSpec;
+        final primaryLabel = qualitySlotPrimaryLabel(spec);
         pushToast(
-          '已切换到 S$slotIndex · ${spec.name}',
-          subtitle: '${result.elapsedMs} ms${spec.usesRife ? " · RIFE 2x (video-sync=audio)" : ""}${result.rebuiltFilterChain ? " · 已自愈重建" : ""}',
+          '已切换画质：$primaryLabel',
+          subtitle:
+              '${result.elapsedMs} ms${result.rebuiltFilterChain ? " · 已自愈重建" : ""}',
           kind: VelaToastKind.success,
         );
+        if (_activeSlot != 0) {
+          final preset = _presetForSlotSpec(spec);
+          _enhancementStatus.value = _buildUpdatedEnhancementStatus(
+            activation: EnhancementActivation.active,
+            requestedPreset: preset,
+            effectivePreset: preset,
+            resolvedSlot: _activeSlot,
+          );
+        } else {
+          _enhancementStatus.value = _buildUpdatedEnhancementStatus(
+            activation: EnhancementActivation.ready,
+            requestedPreset: EnhancementPreset.s0Passthrough,
+            effectivePreset: EnhancementPreset.s0Passthrough,
+            resolvedSlot: 0,
+          );
+        }
         // Explicit user switch: converge to 1.0x if the new slot locks speed
         // and announce once (the lock toast supersedes the switch toast).
         _enforceSpeedLock(announce: true);
@@ -2570,6 +2628,60 @@ class VelaPlayerController extends ChangeNotifier {
     _activeSlot = qualityEngine.activeSlot;
   }
 
+  /// Maps a slot's capabilities to the equivalent [EnhancementPreset].
+  EnhancementPreset _presetForSlotSpec(QualitySlotSpec spec) {
+    if (spec.slotIndex == 0 || (!spec.usesUpscale && !spec.usesRife)) {
+      return EnhancementPreset.s0Passthrough;
+    }
+    if (spec.usesUpscale && spec.usesRife) {
+      return EnhancementPreset.s1UpscaleRife;
+    }
+    if (spec.usesRife) {
+      return EnhancementPreset.s3RifeOnly;
+    }
+    return EnhancementPreset.s2AjiBalanced;
+  }
+
+  /// Builds an updated [EnhancementStatus] preserving the runtime/preflight
+  /// facts of the current status while overriding the activation outcome.
+  EnhancementStatus _buildUpdatedEnhancementStatus({
+    required EnhancementActivation activation,
+    required EnhancementPreset requestedPreset,
+    required EnhancementPreset effectivePreset,
+    required int resolvedSlot,
+    EnhancementBypassReason? bypassReason,
+  }) {
+    final current = _enhancementStatus.value;
+    return EnhancementStatus(
+      enabled: activation != EnhancementActivation.disabled,
+      requestedPreset: requestedPreset,
+      effectivePreset: effectivePreset,
+      activation: activation,
+      gpuTier: current.gpuTier,
+      runtimeSource: current.runtimeSource,
+      gpuLabel: current.gpuLabel,
+      runtimeRootDisplay: current.runtimeRootDisplay,
+      preflight: current.preflight,
+      resolvedSlot: resolvedSlot,
+      bypassReason: bypassReason,
+    );
+  }
+
+  /// Converges the engine to S0 and publishes a bypassed status when an active
+  /// enhancement slot cannot be supported by an out-of-range source.
+  Future<void> _bypassOutOfRangeEnhancement() async {
+    final requestedPreset = _presetForSlotSpec(activeSlotSpec);
+    await qualityEngine.switchSlot(0);
+    _activeSlot = 0;
+    _enhancementStatus.value = _buildUpdatedEnhancementStatus(
+      activation: EnhancementActivation.bypassed,
+      requestedPreset: requestedPreset,
+      effectivePreset: EnhancementPreset.s0Passthrough,
+      resolvedSlot: 0,
+      bypassReason: EnhancementBypassReason.sourceOutOfRange,
+    );
+  }
+
   /// Applies the source envelope right after `open` and hot-mounts the
   /// requested preset when the source fits. Silent: no toasts on any open
   /// path, and status flips only touch the enhancement ValueNotifier.
@@ -2589,6 +2701,16 @@ class VelaPlayerController extends ChangeNotifier {
     if (_isStaleEnhancementProbe(generation, item)) return;
     _publishEnhancementStatus(status);
     _syncQualityStateFromEngine();
+    if (_activeSlot != 0 &&
+        !range.unknown &&
+        EnhancementRangePolicy.evaluate(
+              width: range.width,
+              height: range.height,
+              fps: range.fps,
+            ) ==
+            EnhancementRangeStatus.outOfRange) {
+      await _bypassOutOfRangeEnhancement();
+    }
     _enforceSpeedLock();
     if (range.unknown &&
         service.preferences.enabled &&
@@ -2630,17 +2752,37 @@ class VelaPlayerController extends ChangeNotifier {
     if (_isStaleEnhancementProbe(generation, item)) return;
     _publishEnhancementStatus(status);
     _syncQualityStateFromEngine();
+    if (_activeSlot != 0 &&
+        EnhancementRangePolicy.evaluate(
+              width: range.width,
+              height: range.height,
+              fps: range.fps,
+            ) ==
+            EnhancementRangeStatus.outOfRange) {
+      await _bypassOutOfRangeEnhancement();
+    }
     _enforceSpeedLock();
   }
 
   Future<void> _handleEnhancementLog(BackendLogEntry entry) async {
     final service = _enhancementService;
-    if (service == null || _disposed) return;
-    final status = await service.handleBackendLog(entry);
     if (_disposed) return;
-    _publishEnhancementStatus(status);
-    _syncQualityStateFromEngine();
+    if (service != null) {
+      final status = await service.handleBackendLog(entry);
+      if (_disposed) return;
+      _publishEnhancementStatus(status);
+      _syncQualityStateFromEngine();
+    }
+    if (_activeSlot != 0 && !_enhancementStatus.value.isBypassed) {
+      await _bypassOutOfRangeEnhancement();
+      pushToast(
+        EnhancementStatus.sourceOutOfRangeMessage,
+        subtitle: '检测到超分滤镜未激活链，已安全回落原画',
+        kind: VelaToastKind.warning,
+      );
+    }
     _enforceSpeedLock();
+    notifyListeners();
   }
 
   Future<void> _handleEnhancementMediaClosed() async {

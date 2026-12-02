@@ -832,7 +832,10 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
                       widget.onOpenSettings!();
                     },
             ),
-            _OsdPopover.danmaku => _DanmakuSettingsPopover(controller: ctrl),
+            _OsdPopover.danmaku => _DanmakuSettingsPopover(
+              controller: ctrl,
+              onClosePopover: _requestClosePopover,
+            ),
             _OsdPopover.sendStyle => _SendStylePopover(
               fontSize: _sendFontSize,
               mode: _sendMode,
@@ -2045,9 +2048,13 @@ class _TrackOptionTile extends StatelessWidget {
 }
 
 class _DanmakuSettingsPopover extends StatefulWidget {
-  const _DanmakuSettingsPopover({required this.controller});
+  const _DanmakuSettingsPopover({
+    required this.controller,
+    this.onClosePopover,
+  });
 
   final VelaPlayerController controller;
+  final VoidCallback? onClosePopover;
 
   @override
   State<_DanmakuSettingsPopover> createState() =>
@@ -2614,7 +2621,10 @@ class _DanmakuSettingsPopoverState extends State<_DanmakuSettingsPopover> {
         Row(
           children: <Widget>[
             TextButton(
-              onPressed: _ctrl.openManualDanmakuSearch,
+              onPressed: () {
+                widget.onClosePopover?.call();
+                _ctrl.openManualDanmakuSearch();
+              },
               child: const Text('搜索绑定', style: TextStyle(fontSize: 11.5)),
             ),
             TextButton(

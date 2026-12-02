@@ -1,10 +1,13 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:http/http.dart' as http;
+import 'package:http/io_client.dart';
 import 'package:vela_core/vela_core.dart';
 
 import '../app/app_version.dart';
+import '../quality/windows_proxy_resolver.dart';
 
 /// Thin HTTP adapter for the official Bangumi subject search API.
 ///
@@ -23,11 +26,12 @@ class HttpBangumiSearchClient implements BangumiSearchClient {
     http.Client? client,
     this.baseUrl = 'https://api.bgm.tv',
     this.timeout = const Duration(seconds: 5),
-  })  : _client = client ?? http.Client(),
+  })  : _client = client,
         _ownsClient = client == null;
 
-  final http.Client _client;
+  http.Client? _client;
   final bool _ownsClient;
+  Future<http.Client>? _clientFuture;
 
   /// API root, overridable for tests.
   final String baseUrl;
@@ -42,14 +46,43 @@ class HttpBangumiSearchClient implements BangumiSearchClient {
   /// The exact endpoint queried; exposed so tests can assert the contract.
   Uri get searchUri => Uri.parse('$baseUrl/v0/search/subjects?limit=10');
 
+  /// Lazily resolves the owned client once. On Windows the system proxy is
+  /// honoured (fail-open to a plain client on any error or non-Windows).
+  Future<http.Client> _ensureClient() {
+    final existing = _client;
+    if (existing != null) return Future<http.Client>.value(existing);
+    return _clientFuture ??= _createClient();
+  }
+
+  Future<http.Client> _createClient() async {
+    if (!Platform.isWindows) {
+      final client = http.Client();
+      _client = client;
+      return client;
+    }
+    try {
+      final resolved = await WindowsProxyResolver().resolve();
+      final client = IOClient(
+        HttpClient()..findProxy = resolved.findProxyString,
+      );
+      _client = client;
+      return client;
+    } catch (_) {
+      final client = http.Client();
+      _client = client;
+      return client;
+    }
+  }
+
   @override
   Future<List<BangumiSubjectCandidate>> searchAnime(String cleanKeyword) async {
     final keyword = cleanKeyword.trim();
     if (keyword.isEmpty) return const <BangumiSubjectCandidate>[];
 
+    final client = await _ensureClient();
     final http.Response response;
     try {
-      response = await _client
+      response = await client
           .post(
             searchUri,
             headers: const <String, String>{
@@ -112,6 +145,6 @@ class HttpBangumiSearchClient implements BangumiSearchClient {
 
   /// Releases the client owned by this adapter (no-op for injected clients).
   void close() {
-    if (_ownsClient) _client.close();
+    if (_ownsClient) _client?.close();
   }
 }

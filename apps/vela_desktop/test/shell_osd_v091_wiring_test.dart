@@ -22,6 +22,7 @@ import 'package:vela_desktop/src/ui/media_stats_overlay.dart';
 import 'package:vela_desktop/src/ui/playback_osd_overlay.dart';
 import 'package:vela_desktop/src/ui/vela_micro_widgets.dart';
 import 'package:vela_desktop/src/ui/vela_shell_page.dart';
+import 'package:vela_desktop/src/ui/vela_toast.dart';
 
 const _runtimeConfig = VelaRuntimeConfig(
   ajiRuntimeRoot: '',
@@ -610,7 +611,7 @@ void main() {
 
   group('VelaStartupSplash shell integration', () {
     testWidgets(
-      'mounts over shell on cold launch and unmounts after 480ms without blocking startup',
+      'mounts over shell on cold launch and unmounts after settle+animation without blocking startup',
       (WidgetTester tester) async {
         await tester.binding.setSurfaceSize(const Size(1280, 720));
         addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -626,7 +627,10 @@ void main() {
           findsOneWidget,
         );
 
-        await tester.pump(const Duration(milliseconds: 520));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 200));
+        await tester.pump(const Duration(milliseconds: 700));
+        await tester.pump();
         expect(
           find.byKey(const ValueKey<String>('vela-startup-splash')),
           findsNothing,
@@ -656,6 +660,68 @@ void main() {
         );
       },
     );
+  });
+
+  group('switchQualitySlot source-range guard', () {
+    test('4K out-of-range source bypasses to S0 with a warning toast', () async {
+      final backend = _RangePlayerBackend(<String, String>{
+        'width': '3840',
+        'height': '2160',
+        'container-fps': '23.976',
+      });
+      final engine = _FakeQualityEngine();
+      final controller = _buildController(backend: backend, engine: engine);
+      addTearDown(controller.dispose);
+
+      await controller.initialize();
+      await controller.switchQualitySlot(1);
+
+      expect(engine.activeSlot, 0);
+      expect(controller.activeSlot, 0);
+      expect(controller.enhancementStatus.value.isBypassed, isTrue);
+      expect(
+        controller.activeToast?.title,
+        EnhancementStatus.sourceOutOfRangeMessage,
+      );
+      expect(controller.activeToast?.kind, VelaToastKind.warning);
+    });
+
+    test('1080p60 out-of-range source stays at S0 and is bypassed', () async {
+      final backend = _RangePlayerBackend(<String, String>{
+        'width': '1920',
+        'height': '1080',
+        'container-fps': '60',
+      });
+      final engine = _FakeQualityEngine();
+      final controller = _buildController(backend: backend, engine: engine);
+      addTearDown(controller.dispose);
+
+      await controller.initialize();
+      await controller.switchQualitySlot(1);
+
+      expect(engine.activeSlot, 0);
+      expect(controller.activeSlot, 0);
+      expect(controller.enhancementStatus.value.isBypassed, isTrue);
+    });
+
+    test('1080p24 in-range source activates the enhancement slot', () async {
+      final backend = _RangePlayerBackend(<String, String>{
+        'width': '1920',
+        'height': '1080',
+        'container-fps': '24',
+      });
+      final engine = _FakeQualityEngine();
+      final controller = _buildController(backend: backend, engine: engine);
+      addTearDown(controller.dispose);
+
+      await controller.initialize();
+      await controller.switchQualitySlot(1);
+
+      expect(engine.activeSlot, 1);
+      expect(controller.activeSlot, 1);
+      expect(controller.enhancementStatus.value.isActive, isTrue);
+      expect(controller.activeToast?.title, contains('已切换画质'));
+    });
   });
 }
 
@@ -900,6 +966,16 @@ class _FakePlayerBackend implements PlayerBackend {
     await _telemetryController.close();
     await _logController.close();
   }
+}
+
+class _RangePlayerBackend extends _FakePlayerBackend {
+  _RangePlayerBackend(this._properties);
+
+  final Map<String, String> _properties;
+
+  @override
+  Future<String?> getEngineProperty(String name) async =>
+      _properties[name] ?? '';
 }
 
 class _FakeQualityEngine implements QualityProfileEngine {
