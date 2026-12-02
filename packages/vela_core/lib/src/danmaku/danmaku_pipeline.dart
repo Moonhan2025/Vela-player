@@ -1,5 +1,8 @@
 import 'package:meta/meta.dart';
 
+import '../json_fields.dart';
+import 'danmaku_text_converter.dart';
+
 /// Visual scroll or anchor behavior of a danmaku comment.
 enum DanmakuMode {
   scrollRtl,
@@ -83,7 +86,7 @@ enum DanmakuDedupStrength {
   aggressive,
 }
 
-/// Filter, deduplication, and lane density settings for [DanmakuPipeline].
+/// Filter, style, and processing settings for [DanmakuPipeline].
 @immutable
 class DanmakuFilterConfig {
   const DanmakuFilterConfig({
@@ -96,7 +99,22 @@ class DanmakuFilterConfig {
     this.showScroll = true,
     this.showColored = true,
     this.showAdvanced = true,
+    this.scriptMode = DanmakuScriptMode.toSimplified,
+    this.displayArea = 0.55,
+    this.durationSeconds = 8.0,
+    this.lineHeightScale = 1.25,
+    this.followPlaybackSpeed = true,
+    this.strokeEnabled = true,
+    this.strokeWidth = 2.0,
+    this.monochromeWhite = false,
+    this.fontScale = 1.0,
+    this.fontWeightIndex = 2,
+    this.opacity = 0.38,
+    this.burstClusterEnabled = true,
+    this.autoAlignEnabled = true,
   });
+
+  static const defaults = DanmakuFilterConfig();
 
   final bool deduplicate;
   final DanmakuDedupStrength dedupStrength;
@@ -107,6 +125,22 @@ class DanmakuFilterConfig {
   final bool showScroll;
   final bool showColored;
   final bool showAdvanced;
+  final DanmakuScriptMode scriptMode;
+  final double displayArea;
+  final double durationSeconds;
+  final double lineHeightScale;
+  final bool followPlaybackSpeed;
+  final bool strokeEnabled;
+  final double strokeWidth;
+  final bool monochromeWhite;
+  final double fontScale;
+
+  /// 0 for regular, 1 for medium, and 2 for bold.
+  final int fontWeightIndex;
+
+  final double opacity;
+  final bool burstClusterEnabled;
+  final bool autoAlignEnabled;
 
   /// Effective strength honoring both the legacy [deduplicate] boolean and
   /// [dedupStrength].
@@ -123,6 +157,19 @@ class DanmakuFilterConfig {
     bool? showScroll,
     bool? showColored,
     bool? showAdvanced,
+    DanmakuScriptMode? scriptMode,
+    double? displayArea,
+    double? durationSeconds,
+    double? lineHeightScale,
+    bool? followPlaybackSpeed,
+    bool? strokeEnabled,
+    double? strokeWidth,
+    bool? monochromeWhite,
+    double? fontScale,
+    int? fontWeightIndex,
+    double? opacity,
+    bool? burstClusterEnabled,
+    bool? autoAlignEnabled,
   }) {
     var nextDedup = deduplicate ?? this.deduplicate;
     var nextStrength = dedupStrength ?? this.dedupStrength;
@@ -145,6 +192,82 @@ class DanmakuFilterConfig {
       showScroll: showScroll ?? this.showScroll,
       showColored: showColored ?? this.showColored,
       showAdvanced: showAdvanced ?? this.showAdvanced,
+      scriptMode: scriptMode ?? this.scriptMode,
+      displayArea: displayArea ?? this.displayArea,
+      durationSeconds: durationSeconds ?? this.durationSeconds,
+      lineHeightScale: lineHeightScale ?? this.lineHeightScale,
+      followPlaybackSpeed: followPlaybackSpeed ?? this.followPlaybackSpeed,
+      strokeEnabled: strokeEnabled ?? this.strokeEnabled,
+      strokeWidth: strokeWidth ?? this.strokeWidth,
+      monochromeWhite: monochromeWhite ?? this.monochromeWhite,
+      fontScale: fontScale ?? this.fontScale,
+      fontWeightIndex: fontWeightIndex ?? this.fontWeightIndex,
+      opacity: opacity ?? this.opacity,
+      burstClusterEnabled: burstClusterEnabled ?? this.burstClusterEnabled,
+      autoAlignEnabled: autoAlignEnabled ?? this.autoAlignEnabled,
+    );
+  }
+
+  Map<String, Object?> toJson() => {
+    'deduplicate': deduplicate,
+    'dedupStrength': dedupStrength.name,
+    'blockedKeywords': List<String>.of(blockedKeywords),
+    'maxVisibleLanes': maxVisibleLanes,
+    'showTop': showTop,
+    'showBottom': showBottom,
+    'showScroll': showScroll,
+    'showColored': showColored,
+    'showAdvanced': showAdvanced,
+    'scriptMode': scriptMode.name,
+    'displayArea': displayArea,
+    'durationSeconds': durationSeconds,
+    'lineHeightScale': lineHeightScale,
+    'followPlaybackSpeed': followPlaybackSpeed,
+    'strokeEnabled': strokeEnabled,
+    'strokeWidth': strokeWidth,
+    'monochromeWhite': monochromeWhite,
+    'fontScale': fontScale,
+    'fontWeightIndex': fontWeightIndex,
+    'opacity': opacity,
+    'burstClusterEnabled': burstClusterEnabled,
+    'autoAlignEnabled': autoAlignEnabled,
+  };
+
+  factory DanmakuFilterConfig.fromJson(Map<String, Object?> json) {
+    final legacyBold = jsonBool(json['bold']);
+    final strength = jsonEnum(json['dedupStrength'], DanmakuDedupStrength.values);
+    return DanmakuFilterConfig(
+      deduplicate: jsonBool(json['deduplicate']) ??
+          (strength != DanmakuDedupStrength.off),
+      dedupStrength: strength ?? defaults.dedupStrength,
+      blockedKeywords: jsonStrings(json['blockedKeywords']),
+      maxVisibleLanes: jsonInt(json['maxVisibleLanes'], minimum: 1) ??
+          defaults.maxVisibleLanes,
+      showTop: jsonBool(json['showTop']) ?? defaults.showTop,
+      showBottom: jsonBool(json['showBottom']) ?? defaults.showBottom,
+      showScroll: jsonBool(json['showScroll']) ??
+          jsonBool(json['showScrolling']) ?? defaults.showScroll,
+      showColored: jsonBool(json['showColored']) ?? defaults.showColored,
+      showAdvanced: jsonBool(json['showAdvanced']) ?? defaults.showAdvanced,
+      scriptMode: jsonEnum(json['scriptMode'], DanmakuScriptMode.values) ??
+          defaults.scriptMode,
+      displayArea: jsonDouble(json['displayArea'], 0.15, 1.0) ?? defaults.displayArea,
+      durationSeconds: jsonDouble(json['durationSeconds'], 3.0, 18.0) ??
+          defaults.durationSeconds,
+      lineHeightScale: jsonDouble(json['lineHeightScale'], 1.0, 2.0) ??
+          defaults.lineHeightScale,
+      followPlaybackSpeed: jsonBool(json['followPlaybackSpeed']) ??
+          defaults.followPlaybackSpeed,
+      strokeEnabled: jsonBool(json['strokeEnabled']) ?? defaults.strokeEnabled,
+      strokeWidth: jsonDouble(json['strokeWidth'], 0.5, 4.0) ?? defaults.strokeWidth,
+      monochromeWhite: jsonBool(json['monochromeWhite']) ?? defaults.monochromeWhite,
+      fontScale: jsonDouble(json['fontScale'], 0.3, 2.0) ?? defaults.fontScale,
+      fontWeightIndex: jsonInt(json['fontWeightIndex'], minimum: 0, maximum: 2) ??
+          (legacyBold == false ? 0 : defaults.fontWeightIndex),
+      opacity: jsonDouble(json['opacity'], 0.1, 1.0) ?? defaults.opacity,
+      burstClusterEnabled: jsonBool(json['burstClusterEnabled']) ??
+          defaults.burstClusterEnabled,
+      autoAlignEnabled: jsonBool(json['autoAlignEnabled']) ?? defaults.autoAlignEnabled,
     );
   }
 }

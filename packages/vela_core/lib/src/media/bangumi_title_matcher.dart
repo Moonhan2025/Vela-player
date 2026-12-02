@@ -1,8 +1,8 @@
 import 'dart:async';
-import 'dart:math' as math;
 
 import 'package:meta/meta.dart';
 
+import '../text/text_similarity.dart';
 import 'media_display_info.dart';
 
 /// Candidate subject returned by Bangumi search API (`/v0/search/subjects` or
@@ -473,26 +473,7 @@ class BangumiTitleMatcher {
       return 0.0;
     }
 
-    final bigramsA = _bigrams(a);
-    final bigramsB = _bigrams(b);
-    var intersection = 0;
-    for (final entry in bigramsA.entries) {
-      final other = bigramsB[entry.key];
-      if (other != null) {
-        intersection += math.min(entry.value, other);
-      }
-    }
-    final total = (a.length - 1) + (b.length - 1);
-    return total == 0 ? 0.0 : (2.0 * intersection) / total;
-  }
-
-  static Map<String, int> _bigrams(String s) {
-    final map = <String, int>{};
-    for (var i = 0; i < s.length - 1; i++) {
-      final bg = s.substring(i, i + 2);
-      map[bg] = (map[bg] ?? 0) + 1;
-    }
-    return map;
+    return bigramDice(textBigrams(a), a.length - 1, textBigrams(b), b.length - 1);
   }
 
   void dispose() {
