@@ -17,7 +17,7 @@ import 'slot_labels.dart';
 import 'vela_micro_widgets.dart';
 
 /// Fixed 16:9 card dimensions for the seekbar hover thumbnail preview.
-const Size kSeekbarThumbnailPreviewSize = Size(224, 126);
+const Size kSeekbarThumbnailPreviewSize = Size(168, 94);
 
 enum _OsdPopover {
   none,
@@ -1082,13 +1082,19 @@ class _HeatmapSeekBarState extends State<_HeatmapSeekBar> {
     }
   }
 
-  int _quantizeBucket(Duration position, ThumbnailPreviewService service) {
-    final step = service is DefaultThumbnailPreviewService
-        ? service.bucketSeconds
-        : (widget.duration > Duration.zero &&
-                widget.duration < const Duration(minutes: 10)
-            ? 1
-            : 2);
+  int _quantizeBucket(
+    Duration position,
+    ThumbnailPreviewService service, {
+    bool scrubbing = false,
+  }) {
+    final step = scrubbing && service is DefaultThumbnailPreviewService
+        ? service.scrubBucketSeconds
+        : (service is DefaultThumbnailPreviewService
+            ? service.bucketSeconds
+            : (widget.duration > Duration.zero &&
+                    widget.duration < const Duration(minutes: 10)
+                ? 1
+                : 2));
     final safeStep = step < 1 ? 1 : step;
     final clampedSeconds = position.inSeconds < 0 ? 0 : position.inSeconds;
     return (clampedSeconds ~/ safeStep) * safeStep;
@@ -1134,7 +1140,7 @@ class _HeatmapSeekBarState extends State<_HeatmapSeekBar> {
 
     _pendingScrubFraction = null;
     final scrubPos = Duration(milliseconds: (totalMs * fraction).round());
-    final bucket = _quantizeBucket(scrubPos, service);
+    final bucket = _quantizeBucket(scrubPos, service, scrubbing: true);
     if (_previewBucketSeconds == bucket && _previewImage != null) {
       return;
     }
@@ -1327,7 +1333,7 @@ class _HeatmapSeekBarState extends State<_HeatmapSeekBar> {
                               double.infinity,
                             ),
                           ),
-                      top: -(kSeekbarThumbnailPreviewSize.height + 10),
+                      top: -(kSeekbarThumbnailPreviewSize.height + 2),
                       child: IgnorePointer(
                         child: Container(
                           key: const ValueKey<String>(

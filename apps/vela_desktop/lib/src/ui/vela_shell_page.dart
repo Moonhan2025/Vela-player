@@ -1273,6 +1273,7 @@ class _VelaShellPageState extends State<VelaShellPage>
                   fontFamily: ctrl.danmakuFontFamily,
                   bold: ctrl.danmakuBold,
                   strokeStyle: ctrl.danmakuStrokeStyle,
+                  topPadding: ctrl.windowState.isFullscreen ? 24.0 : 54.0,
                   maxVisibleLanes: ctrl.danmakuPipeline is VelaDanmakuPipeline
                       ? (ctrl.danmakuPipeline as VelaDanmakuPipeline)
                           .filterConfig

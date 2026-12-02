@@ -566,7 +566,8 @@ void main() {
         await mouse.addPointer(location: Offset.zero);
         addTearDown(mouse.removePointer);
 
-        // Hover over seekbar -> decodes thumbnail and shows 224x126 card.
+        // Hover over seekbar -> decodes thumbnail and shows 168x94 card
+        // positioned tightly above the seekbar (2px gap).
         await mouse.moveTo(seekRect.center);
         await tester.runAsync(() async {
           await Future<void>.delayed(const Duration(milliseconds: 30));
@@ -579,7 +580,9 @@ void main() {
         );
         expect(cardFinder, findsOneWidget);
         final cardRect = tester.getRect(cardFinder);
+        expect(kSeekbarThumbnailPreviewSize, const Size(168, 94));
         expect(cardRect.size, kSeekbarThumbnailPreviewSize);
+        expect(seekRect.top - cardRect.bottom, closeTo(2.0, 0.5));
         expect(cardRect.left, greaterThanOrEqualTo(0.0));
         expect(cardRect.right, lessThanOrEqualTo(1280.0));
 
@@ -682,10 +685,18 @@ void main() {
         expect(cardFinder, findsOneWidget);
         expect(decodeCalls, 1);
 
-        // Drag scrub to another bucket and verify preview card updates cleanly.
-        final dragStart = seekRect.centerLeft + Offset(seekRect.width * 0.2, 0);
-        final drag = await tester.startGesture(dragStart);
+        // Drag scrub to another bucket and verify previous frame stays visible
+        // (never clears to blank) while moving smoothly with cursor.
+        final drag = await tester.startGesture(seekRect.center);
+        await tester.pump();
+        expect(cardFinder, findsOneWidget);
+        final startCardLeft = tester.getRect(cardFinder).left;
         await drag.moveBy(Offset(seekRect.width * 0.25, 0));
+        await tester.pump();
+        // Even before the new scrub frame finishes decoding, the preview card
+        // remains mounted and tracks the pointer horizontally.
+        expect(cardFinder, findsOneWidget);
+        expect(tester.getRect(cardFinder).left, greaterThan(startCardLeft));
         await tester.pump(const Duration(milliseconds: 20));
         await tester.runAsync(() async {
           await Future<void>.delayed(const Duration(milliseconds: 20));
@@ -985,8 +996,8 @@ class _FakeThumbnailPreviewService implements ThumbnailPreviewService {
   Future<ThumbnailPreviewResult?> requestThumbnail(Duration position) async {
     requestCount++;
     if (returnNull) return null;
-    const w = 224;
-    const h = 126;
+    const w = 168;
+    const h = 94;
     final bytes = Uint8List(w * h * 4);
     for (var i = 0; i < bytes.length; i += 4) {
       bytes[i] = 251;

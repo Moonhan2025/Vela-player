@@ -29,6 +29,7 @@ class DanmakuCanvasOverlay extends StatefulWidget {
     this.fontFamily = 'Microsoft YaHei UI',
     this.bold = true,
     this.strokeStyle = DanmakuStrokeStyle.outline,
+    this.topPadding = 54.0,
   });
 
   final Listenable repaintListenable;
@@ -46,6 +47,7 @@ class DanmakuCanvasOverlay extends StatefulWidget {
   final String fontFamily;
   final bool bold;
   final DanmakuStrokeStyle strokeStyle;
+  final double topPadding;
 
   @override
   State<DanmakuCanvasOverlay> createState() => _DanmakuCanvasOverlayState();
@@ -59,6 +61,8 @@ abstract interface class DanmakuCanvasOverlayDebugHandle {
   int get rasterCacheBytes;
   int get rasterizedLastFrame;
   double get maxItemLifetimeSec;
+  double? get activeTopPadding;
+  double? get firstActiveItemY;
 }
 
 class _DanmakuCanvasOverlayState extends State<DanmakuCanvasOverlay>
@@ -122,6 +126,12 @@ class _DanmakuCanvasOverlayState extends State<DanmakuCanvasOverlay>
   double get maxItemLifetimeSec => _painter.layout?.maxItemLifetimeSec ?? 0;
 
   @override
+  double? get activeTopPadding => _painter.layout?.topPadding;
+
+  @override
+  double? get firstActiveItemY => _painter.firstActiveItemY;
+
+  @override
   void dispose() {
     _velaPipeline(widget)?.timelineChanges.removeListener(_clearAndRepaint);
     _painter.clear();
@@ -157,10 +167,11 @@ class _DanmakuPainter extends CustomPainter {
   DanmakuLayoutEngine? layout;
   Size? _layoutSize;
   int? _lastSeek;
+  double? firstActiveItemY;
   late DanmakuCanvasOverlay _widget;
   ({double area, int lanes, int active, double font, bool scaled, bool avoidSubs,
     String family, int weight, DanmakuStrokeStyle stroke, double strokeWidth,
-    bool white, double dpr, double scrollSpeed})? _style;
+    bool white, double dpr, double scrollSpeed, double topPadding})? _style;
   double? _opacity;
 
   void invalidateTimeline(DanmakuCanvasOverlay widget) {
@@ -195,6 +206,7 @@ class _DanmakuPainter extends CustomPainter {
       white: config.monochromeWhite,
       dpr: dpr,
       scrollSpeed: legacy?.scrollSpeed ?? widget.scrollSpeed,
+      topPadding: widget.topPadding,
     );
     final opacity = configured ? config.opacity : widget.opacity;
     final changed = _style != style || _opacity != opacity;
@@ -255,7 +267,7 @@ class _DanmakuPainter extends CustomPainter {
       baseFontSize: baseFont,
       laneHeight: baseFont * config.lineHeightScale,
       lineHeightScale: config.lineHeightScale,
-      topPadding: 0,
+      topPadding: style.topPadding,
       bottomPadding: style.avoidSubs
           ? math.max(40.0, size.height * 0.15)
           : 0,
@@ -281,6 +293,7 @@ class _DanmakuPainter extends CustomPainter {
       rate: pipeline?.playbackRate ?? 1,
     );
     _lastSeek = seek;
+    firstActiveItemY = items.isEmpty ? null : items.first.y;
     rasterizedLastFrame = 0;
     final rate = pipeline?.playbackRate ?? 1;
     final prewarmUntil = now + _prewarm * rate;

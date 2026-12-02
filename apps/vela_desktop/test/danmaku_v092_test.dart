@@ -411,6 +411,59 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     expect(remaining.debugDisposed, isTrue);
   });
+
+  testWidgets(
+      'topPadding > 0 keeps top scroll and top-fixed danmaku lanes below title bar',
+      (WidgetTester tester) async {
+    final pipeline = VelaDanmakuPipeline();
+    addTearDown(pipeline.dispose);
+    await _apply(pipeline, 'remote', <DanmakuComment>[
+      _comment(
+        'top-fixed-1',
+        2000,
+        '顶部固定测试弹幕',
+        mode: DanmakuMode.topFixed,
+      ),
+      _comment(
+        'scroll-1',
+        2000,
+        '顶部滚动测试弹幕',
+        mode: DanmakuMode.scrollRtl,
+      ),
+    ]);
+
+    final position = ValueNotifier<Duration>(const Duration(seconds: 3));
+    addTearDown(position.dispose);
+
+    await tester.pumpWidget(
+      Directionality(
+        textDirection: TextDirection.ltr,
+        child: MediaQuery(
+          data: const MediaQueryData(devicePixelRatio: 1),
+          child: SizedBox(
+            width: 1280,
+            height: 720,
+            child: DanmakuCanvasOverlay(
+              repaintListenable: position,
+              pipeline: pipeline,
+              positionProvider: () => position.value,
+              visible: true,
+              opacity: 1.0,
+              displayAreaFraction: 0.55,
+              scaleWithScreen: false,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    final handle = _debug(tester);
+    expect(handle.activeTopPadding, isNotNull);
+    expect(handle.activeTopPadding!, greaterThan(48.0));
+    expect(handle.firstActiveItemY, isNotNull);
+    expect(handle.firstActiveItemY!, greaterThanOrEqualTo(handle.activeTopPadding!));
+  });
 }
 
 Widget _overlay(

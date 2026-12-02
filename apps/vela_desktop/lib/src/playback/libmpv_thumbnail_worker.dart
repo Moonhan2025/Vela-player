@@ -21,6 +21,7 @@ const int _mpvRenderUpdateFrame = 1;
 const int _mpvEventNone = 0;
 const int _mpvEventEndFile = 7;
 const int _mpvEventFileLoaded = 8;
+const int _mpvEventSeek = 20;
 const int _mpvEventPlaybackRestart = 21;
 
 const int _heapZeroMemory = 0x00000008;
@@ -679,6 +680,9 @@ final class _OffscreenMpvWorker {
     'pause': 'yes',
     'keep-open': 'yes',
     'hr-seek': 'no',
+    'vd-lavc-fast': 'yes',
+    'vd-lavc-skiploopfilter': 'all',
+    'vd-lavc-threads': '4',
     'cache': 'yes',
     'demuxer-max-bytes': '8MiB',
     'demuxer-max-back-bytes': '0',
@@ -848,14 +852,15 @@ final class _OffscreenMpvWorker {
     }
 
     try {
-      // Drain stale queued events before issuing a new seek so an earlier
-      // MPV_EVENT_PLAYBACK_RESTART cannot satisfy this seek handshake.
+      // Drain stale queued events and clear any pending render-update bit
+      // before issuing a new seek so an earlier frame cannot satisfy this seek.
       while (true) {
         final ev = bindings.mpvWaitEvent(h, 0.0);
         if (ev == nullptr || ev.ref.eventId == _mpvEventNone) {
           break;
         }
       }
+      bindings.mpvRenderContextUpdate(ctx);
 
       final safeMs = positionMs < 0 ? 0 : positionMs;
       final secondsString = (safeMs / 1000.0).toStringAsFixed(3);
@@ -868,19 +873,31 @@ final class _OffscreenMpvWorker {
         return null;
       }
 
+      var sawSeek = false;
       var restarted = false;
       var frameReady = false;
       final seekWatch = Stopwatch()..start();
       while (seekWatch.elapsedMilliseconds < 3000) {
-        final updateFlags = bindings.mpvRenderContextUpdate(ctx);
-        if ((updateFlags & _mpvRenderUpdateFrame) != 0) {
+        if (sawSeek &&
+            (bindings.mpvRenderContextUpdate(ctx) & _mpvRenderUpdateFrame) !=
+                0) {
           frameReady = true;
+          break;
         }
-        final ev = bindings.mpvWaitEvent(h, 0.02);
+        final ev = bindings.mpvWaitEvent(h, 0.005);
         if (ev == nullptr) {
           continue;
         }
         final eventId = ev.ref.eventId;
+        if (eventId == _mpvEventSeek) {
+          sawSeek = true;
+          if ((bindings.mpvRenderContextUpdate(ctx) & _mpvRenderUpdateFrame) !=
+              0) {
+            frameReady = true;
+            break;
+          }
+          continue;
+        }
         if (eventId == _mpvEventPlaybackRestart) {
           restarted = true;
           if ((bindings.mpvRenderContextUpdate(ctx) & _mpvRenderUpdateFrame) !=
@@ -893,20 +910,22 @@ final class _OffscreenMpvWorker {
           return null;
         }
       }
-      if (!restarted) {
+      if (!frameReady && !restarted) {
         return null;
       }
 
       if (!frameReady) {
         final renderWatch = Stopwatch()..start();
-        while (renderWatch.elapsedMilliseconds < 800) {
+        while (renderWatch.elapsedMilliseconds < 50) {
           final updateFlags = bindings.mpvRenderContextUpdate(ctx);
           if ((updateFlags & _mpvRenderUpdateFrame) != 0) {
             frameReady = true;
             break;
           }
-          bindings.mpvWaitEvent(h, 0.005);
-          sleep(const Duration(milliseconds: 5));
+          final ev = bindings.mpvWaitEvent(h, 0.005);
+          if (ev == nullptr) {
+            sleep(const Duration(milliseconds: 2));
+          }
         }
       }
       // After MPV_EVENT_PLAYBACK_RESTART, vo_libmpv may already hold the

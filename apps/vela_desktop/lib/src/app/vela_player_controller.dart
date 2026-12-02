@@ -180,6 +180,7 @@ class VelaPlayerController extends ChangeNotifier {
   _enhancementDownloadState;
   late final ValueNotifier<ManagedRuntimeSnapshot> _managedRuntimeState;
   Timer? _enhancementRangeRetry;
+  int _enhancementRangeRetryAttempt = 0;
 
   /// Monotonic media-session fence. Bumped by `openMediaItem` and
   /// `closeCurrentMedia`; async enhancement probes compare their captured
@@ -1131,10 +1132,16 @@ class VelaPlayerController extends ChangeNotifier {
     _subs.add(
       playerBackend.logStream.listen((entry) {
         if (_disposed) return;
-        if (_enhancementService != null &&
-            (entry.message.contains('No Chains Activated') ||
-                entry.message.toLowerCase().contains('no chains activated'))) {
-          unawaited(_handleEnhancementLog(entry));
+        if (_enhancementService != null) {
+          if (entry.message.contains('No Chains Activated') ||
+              entry.message.toLowerCase().contains('no chains activated')) {
+            unawaited(_handleEnhancementLog(entry));
+          } else if (entry.prefix == 'vf' &&
+              entry.message.startsWith(
+                'Disabling filter aji because it has failed',
+              )) {
+            unawaited(_handleAjiFilterDisabled());
+          }
         }
         if (entry.level.index >= runtimeConfig.mpvLogLevel.index) {
           _logs.add(entry);
@@ -1722,6 +1729,7 @@ class VelaPlayerController extends ChangeNotifier {
       phaseLabel: '正在打开',
     );
     _enhancementRangeRetry?.cancel();
+    _enhancementRangeRetryAttempt = 0;
     _danmakuAutoLoad.cancelActive();
     _pendingDanmakuLoad = null;
 
@@ -1811,6 +1819,19 @@ class VelaPlayerController extends ChangeNotifier {
           isPlaying: false,
           duration: Duration.zero,
         );
+        final enhancementService = _enhancementService;
+        final enhancementControlled =
+            enhancementService != null &&
+            _mayActivateEnhancement(enhancementService);
+        if (enhancementControlled && qualityEngine.activeSlot != 0) {
+          final park = await _withEnhancementHwdec(
+            false,
+            () => qualityEngine.switchSlot(0),
+          );
+          if (!_isCurrentMediaSession(generation)) return;
+          if (park.succeeded) _activeSlot = park.targetSlot;
+        }
+
         _backendOpeningGeneration = generation;
         _backendOpeningUri = request.uri;
         _backendOpeningError = null;
@@ -1835,19 +1856,65 @@ class VelaPlayerController extends ChangeNotifier {
           if (!_isCurrentMediaSession(generation)) return;
         }
 
-        if (slot != null && slot != _activeSlot) {
-          final result = await _withEnhancementHwdec(
-            slot != 0,
-            () => qualityEngine.switchSlot(slot),
-          );
-          if (!_isCurrentMediaSession(generation)) return;
-          if (result.succeeded) _activeSlot = result.targetSlot;
-        } else {
-          final engine = qualityEngine;
-          if (engine is AnimeJaNaiQualityEngine) {
-            await engine.reassertAfterMediaOpen();
+        if (!enhancementControlled) {
+          if (slot != null && slot != _activeSlot) {
+            var blockedByRange = false;
+            if (slot != 0) {
+              final range = await _readSourceRange();
+              if (!_isCurrentMediaSession(generation)) return;
+              if (!range.unknown &&
+                  EnhancementRangePolicy.evaluate(
+                        width: range.width,
+                        height: range.height,
+                        fps: range.fps,
+                      ) ==
+                      EnhancementRangeStatus.outOfRange) {
+                blockedByRange = true;
+                final requestedPreset = _presetForSlotSpec(
+                  _slots.firstWhere(
+                    (s) => s.slotIndex == slot,
+                    orElse: () => activeSlotSpec,
+                  ),
+                );
+                await _bypassOutOfRangeEnhancement(
+                  requestedPreset: requestedPreset,
+                );
+                if (!_isCurrentMediaSession(generation)) return;
+              }
+            }
+            if (!blockedByRange) {
+              final result = await _withEnhancementHwdec(
+                slot != 0,
+                () => qualityEngine.switchSlot(slot),
+              );
+              if (!_isCurrentMediaSession(generation)) return;
+              if (result.succeeded) _activeSlot = result.targetSlot;
+            }
+          } else {
+            var blockedByRange = false;
+            if (_activeSlot != 0) {
+              final range = await _readSourceRange();
+              if (!_isCurrentMediaSession(generation)) return;
+              if (!range.unknown &&
+                  EnhancementRangePolicy.evaluate(
+                        width: range.width,
+                        height: range.height,
+                        fps: range.fps,
+                      ) ==
+                      EnhancementRangeStatus.outOfRange) {
+                blockedByRange = true;
+                await _bypassOutOfRangeEnhancement();
+                if (!_isCurrentMediaSession(generation)) return;
+              }
+            }
+            if (!blockedByRange) {
+              final engine = qualityEngine;
+              if (engine is AnimeJaNaiQualityEngine) {
+                await engine.reassertAfterMediaOpen();
+              }
+              if (!_isCurrentMediaSession(generation)) return;
+            }
           }
-          if (!_isCurrentMediaSession(generation)) return;
         }
         _enforceSpeedLock();
         await _applyEnhancementAfterOpen();
@@ -2729,6 +2796,7 @@ class VelaPlayerController extends ChangeNotifier {
   Future<void> _closeCurrentMedia(int generation) async {
     if (!_isCurrentMediaSession(generation)) return;
     _enhancementRangeRetry?.cancel();
+    _enhancementRangeRetryAttempt = 0;
     _completionLatched = false;
     _danmakuLoadStartedForCurrentItem = false;
     _danmakuAutoLoad.cancelActive();
@@ -2787,21 +2855,13 @@ class VelaPlayerController extends ChangeNotifier {
             fps: range.fps,
           );
           if (rangeStatus == EnhancementRangeStatus.outOfRange) {
-            await _withEnhancementHwdec(false, () => qualityEngine.switchSlot(0));
-            _activeSlot = 0;
             final requestedPreset = _presetForSlotSpec(
               _slots.firstWhere(
                 (s) => s.slotIndex == slotIndex,
                 orElse: () => activeSlotSpec,
               ),
             );
-            _enhancementStatus.value = _buildUpdatedEnhancementStatus(
-              activation: EnhancementActivation.bypassed,
-              requestedPreset: requestedPreset,
-              effectivePreset: EnhancementPreset.s0Passthrough,
-              resolvedSlot: 0,
-              bypassReason: EnhancementBypassReason.sourceOutOfRange,
-            );
+            await _bypassOutOfRangeEnhancement(requestedPreset: requestedPreset);
             pushToast(
               EnhancementStatus.sourceOutOfRangeMessage,
               subtitle:
@@ -2880,8 +2940,24 @@ class VelaPlayerController extends ChangeNotifier {
     _busy = true;
     notifyListeners();
     try {
+      if (enabled &&
+          _mediaVisible &&
+          service.rangeStatus == EnhancementRangeStatus.unknown) {
+        final range = await _readSourceRange();
+        if (_disposed) return;
+        if (!range.unknown) {
+          await service.handleMediaOpened(
+            width: range.width,
+            height: range.height,
+            fps: range.fps,
+          );
+          if (_disposed) return;
+        }
+      }
       final status = await _withEnhancementHwdec(
-        enabled && service.preferences.preset.requiresRuntime,
+        enabled &&
+            service.preferences.preset.requiresRuntime &&
+            service.rangeStatus != EnhancementRangeStatus.outOfRange,
         () => service.setEnabled(enabled),
       );
       if (_disposed) return;
@@ -2904,8 +2980,25 @@ class VelaPlayerController extends ChangeNotifier {
     _busy = true;
     notifyListeners();
     try {
+      if (service.preferences.enabled &&
+          preset.requiresRuntime &&
+          _mediaVisible &&
+          service.rangeStatus == EnhancementRangeStatus.unknown) {
+        final range = await _readSourceRange();
+        if (_disposed) return;
+        if (!range.unknown) {
+          await service.handleMediaOpened(
+            width: range.width,
+            height: range.height,
+            fps: range.fps,
+          );
+          if (_disposed) return;
+        }
+      }
       final status = await _withEnhancementHwdec(
-        service.preferences.enabled && preset.requiresRuntime,
+        service.preferences.enabled &&
+            preset.requiresRuntime &&
+            service.rangeStatus != EnhancementRangeStatus.outOfRange,
         () => service.setPreset(preset),
       );
       if (_disposed) return;
@@ -3209,13 +3302,27 @@ class VelaPlayerController extends ChangeNotifier {
 
   /// Converges the engine to S0 and publishes a bypassed status when an active
   /// enhancement slot cannot be supported by an out-of-range source.
-  Future<void> _bypassOutOfRangeEnhancement() async {
-    final requestedPreset = _presetForSlotSpec(activeSlotSpec);
+  Future<void> _bypassOutOfRangeEnhancement({
+    EnhancementPreset? requestedPreset,
+  }) async {
+    final service = _enhancementService;
+    if (service != null && _mayActivateEnhancement(service)) {
+      final status = await _withEnhancementHwdec(
+        false,
+        service.bypassOutOfRange,
+      );
+      if (_disposed) return;
+      _publishEnhancementStatus(status);
+      _syncQualityStateFromEngine();
+      return;
+    }
+    final preset = requestedPreset ?? _presetForSlotSpec(activeSlotSpec);
     await _withEnhancementHwdec(false, () => qualityEngine.switchSlot(0));
+    if (_disposed) return;
     _activeSlot = 0;
     _enhancementStatus.value = _buildUpdatedEnhancementStatus(
       activation: EnhancementActivation.bypassed,
-      requestedPreset: requestedPreset,
+      requestedPreset: preset,
       effectivePreset: EnhancementPreset.s0Passthrough,
       resolvedSlot: 0,
       bypassReason: EnhancementBypassReason.sourceOutOfRange,
@@ -3233,8 +3340,16 @@ class VelaPlayerController extends ChangeNotifier {
     if (item == null) return;
     final range = await _readSourceRange();
     if (_isStaleEnhancementProbe(generation, item)) return;
+    final evaluatedRange = EnhancementRangePolicy.evaluate(
+      width: range.width,
+      height: range.height,
+      fps: range.fps,
+    );
+    final mayActivate =
+        _mayActivateEnhancement(service) &&
+        evaluatedRange != EnhancementRangeStatus.outOfRange;
     final status = await _withEnhancementHwdec(
-      _mayActivateEnhancement(service),
+      mayActivate,
       () => service.handleMediaOpened(
         width: range.width,
         height: range.height,
@@ -3244,20 +3359,12 @@ class VelaPlayerController extends ChangeNotifier {
     if (_isStaleEnhancementProbe(generation, item)) return;
     _publishEnhancementStatus(status);
     _syncQualityStateFromEngine();
-    if (_activeSlot != 0 &&
-        !range.unknown &&
-        EnhancementRangePolicy.evaluate(
-              width: range.width,
-              height: range.height,
-              fps: range.fps,
-            ) ==
-            EnhancementRangeStatus.outOfRange) {
+    if (evaluatedRange == EnhancementRangeStatus.outOfRange &&
+        (_activeSlot != 0 || !status.isBypassed)) {
       await _bypassOutOfRangeEnhancement();
     }
     _enforceSpeedLock();
-    if (range.unknown &&
-        service.preferences.enabled &&
-        service.preferences.preset.requiresRuntime) {
+    if (range.unknown) {
       _scheduleEnhancementRangeRetry();
     }
   }
@@ -3268,9 +3375,13 @@ class VelaPlayerController extends ChangeNotifier {
         !identical(_currentItem, item);
   }
 
+  static const List<int> _rangeRetryDelaysMs = <int>[600, 800, 1000, 1500];
+
   void _scheduleEnhancementRangeRetry() {
     _enhancementRangeRetry?.cancel();
-    _enhancementRangeRetry = Timer(const Duration(milliseconds: 600), () {
+    if (_enhancementRangeRetryAttempt >= _rangeRetryDelaysMs.length) return;
+    final delayMs = _rangeRetryDelaysMs[_enhancementRangeRetryAttempt++];
+    _enhancementRangeRetry = Timer(Duration(milliseconds: delayMs), () {
       _enhancementRangeRetry = null;
       if (!_disposed && _currentItem != null) {
         unawaited(_retryEnhancementRange());
@@ -3286,9 +3397,20 @@ class VelaPlayerController extends ChangeNotifier {
     final generation = _mediaSessionGeneration;
     final range = await _readSourceRange();
     if (_isStaleEnhancementProbe(generation, item)) return;
-    if (range.unknown) return;
+    if (range.unknown) {
+      _scheduleEnhancementRangeRetry();
+      return;
+    }
+    final evaluatedRange = EnhancementRangePolicy.evaluate(
+      width: range.width,
+      height: range.height,
+      fps: range.fps,
+    );
+    final mayActivate =
+        _mayActivateEnhancement(service) &&
+        evaluatedRange != EnhancementRangeStatus.outOfRange;
     final status = await _withEnhancementHwdec(
-      _mayActivateEnhancement(service),
+      mayActivate,
       () => service.handleMediaOpened(
         width: range.width,
         height: range.height,
@@ -3296,9 +3418,28 @@ class VelaPlayerController extends ChangeNotifier {
       ),
     );
     if (_isStaleEnhancementProbe(generation, item)) return;
+    final previousSlot = _activeSlot;
     _publishEnhancementStatus(status);
     _syncQualityStateFromEngine();
-    if (_activeSlot != 0 &&
+    if (evaluatedRange == EnhancementRangeStatus.outOfRange &&
+        (_activeSlot != 0 || !status.isBypassed)) {
+      await _bypassOutOfRangeEnhancement();
+    }
+    _enforceSpeedLock();
+    if (_activeSlot != previousSlot) {
+      notifyListeners();
+    }
+  }
+
+  Future<void> _handleAjiFilterDisabled() async {
+    final service = _enhancementService;
+    if (_disposed || !_mediaVisible || service == null) return;
+    final item = _currentItem;
+    if (item == null) return;
+    final generation = _mediaSessionGeneration;
+    final range = await _readSourceRange();
+    if (_isStaleEnhancementProbe(generation, item)) return;
+    if (!range.unknown &&
         EnhancementRangePolicy.evaluate(
               width: range.width,
               height: range.height,
@@ -3306,8 +3447,10 @@ class VelaPlayerController extends ChangeNotifier {
             ) ==
             EnhancementRangeStatus.outOfRange) {
       await _bypassOutOfRangeEnhancement();
+      if (_isStaleEnhancementProbe(generation, item)) return;
+      _enforceSpeedLock();
+      notifyListeners();
     }
-    _enforceSpeedLock();
   }
 
   Future<void> _handleEnhancementLog(BackendLogEntry entry) async {
@@ -3340,8 +3483,8 @@ class VelaPlayerController extends ChangeNotifier {
   }
 
   /// Reads the source envelope from mpv: `width` / `height` / `container-fps`
-  /// first, then the `video-params` JSON object as a fallback. Returns
-  /// `unknown: true` when the metadata is not available yet.
+  /// first, then `video-params/*` / `video-params` JSON / `fps` as fallbacks.
+  /// Returns `unknown: true` when the metadata is not available yet.
   Future<({int width, int height, double fps, bool unknown})>
   _readSourceRange() async {
     int parseInt(String? raw) => int.tryParse((raw ?? '').trim()) ?? 0;
@@ -3353,6 +3496,13 @@ class VelaPlayerController extends ChangeNotifier {
     var fps = parseDouble(
       await playerBackend.getEngineProperty('container-fps'),
     );
+
+    if (width <= 0) {
+      width = parseInt(await playerBackend.getEngineProperty('video-params/w'));
+    }
+    if (height <= 0) {
+      height = parseInt(await playerBackend.getEngineProperty('video-params/h'));
+    }
 
     if (width <= 0 || height <= 0 || fps <= 0) {
       final raw = await playerBackend.getEngineProperty('video-params');
@@ -3371,6 +3521,15 @@ class VelaPlayerController extends ChangeNotifier {
           // Malformed video-params: treat as unknown below.
         }
       }
+    }
+
+    if (fps <= 0) {
+      fps = parseDouble(await playerBackend.getEngineProperty('fps'));
+    }
+    if (fps <= 0 && qualityEngine.activeSlot == 0) {
+      fps = parseDouble(
+        await playerBackend.getEngineProperty('estimated-vf-fps'),
+      );
     }
 
     return (

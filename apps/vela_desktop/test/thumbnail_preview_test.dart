@@ -250,15 +250,25 @@ void main() {
       );
       expect(shortRes?.bucketSeconds, 15);
 
+      final defaultService = DefaultThumbnailPreviewService(decoder: decoder);
+      addTearDown(defaultService.dispose);
+      expect(defaultService.width, 168);
+      expect(defaultService.height, 94);
+
       await service.setMediaSource(
         r'C:\videos\ep01.mkv',
         duration: const Duration(minutes: 24),
       );
       expect(service.bucketSeconds, 2);
+      expect(service.scrubBucketSeconds, 1);
       final longRes = await service.requestThumbnail(
         const Duration(seconds: 15),
       );
       expect(longRes?.bucketSeconds, 14);
+      final scrubRes = await service.requestScrubThumbnail(
+        const Duration(seconds: 15),
+      );
+      expect(scrubRes?.bucketSeconds, 15);
     });
 
     test(
@@ -611,8 +621,8 @@ void main() {
       expect(
         await decoder.decodeFrameAt(
           const Duration(seconds: 5),
-          width: 224,
-          height: 126,
+          width: 168,
+          height: 94,
         ),
         isNull,
       );

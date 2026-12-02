@@ -75,8 +75,8 @@ class DefaultThumbnailPreviewService implements ThumbnailPreviewService {
   DefaultThumbnailPreviewService({
     ThumbnailFrameDecoder? decoder,
     String? libmpvPath,
-    this.width = 224,
-    this.height = 126,
+    this.width = 168,
+    this.height = 94,
     this.debounceDuration = const Duration(milliseconds: 70),
     int? bucketSeconds,
     this.maxCacheEntries = 60,
@@ -117,7 +117,7 @@ class DefaultThumbnailPreviewService implements ThumbnailPreviewService {
   int? _inFlightBucket;
   Completer<ThumbnailPreviewResult?>? _inFlightCompleter;
 
-  /// Effective quantization bucket step in seconds for the current media.
+  /// Effective quantization bucket step in seconds for hover previews.
   int get bucketSeconds {
     final configured = _configuredBucketSeconds;
     if (configured != null) {
@@ -130,6 +130,16 @@ class DefaultThumbnailPreviewService implements ThumbnailPreviewService {
       return 1;
     }
     return 2;
+  }
+
+  /// Quantization bucket step in seconds while actively dragging the seekbar.
+  /// Uses crisp 1s granularity unless an explicit [bucketSeconds] was configured.
+  int get scrubBucketSeconds {
+    final configured = _configuredBucketSeconds;
+    if (configured != null) {
+      return configured < 1 ? 1 : configured;
+    }
+    return 1;
   }
 
   void setEnabled(bool enabled) {
@@ -178,14 +188,20 @@ class DefaultThumbnailPreviewService implements ThumbnailPreviewService {
   Future<ThumbnailPreviewResult?> requestThumbnail(Duration position) =>
       _requestThumbnail(position, debounceDuration);
 
-  /// Dragging already coalesces at the seek bar while a frame is in flight.
+  /// Dragging already coalesces at the seek bar while a frame is in flight
+  /// and uses 1s bucket granularity for responsive scrubbing.
   Future<ThumbnailPreviewResult?> requestScrubThumbnail(Duration position) =>
-      _requestThumbnail(position, Duration.zero);
+      _requestThumbnail(
+        position,
+        Duration.zero,
+        stepOverride: scrubBucketSeconds,
+      );
 
   Future<ThumbnailPreviewResult?> _requestThumbnail(
     Duration position,
-    Duration delay,
-  ) async {
+    Duration delay, {
+    int? stepOverride,
+  }) async {
     if (_disposed ||
         !_enabled ||
         _activeLocator == null ||
@@ -195,7 +211,7 @@ class DefaultThumbnailPreviewService implements ThumbnailPreviewService {
     }
 
     final clamped = _clampPosition(position);
-    final step = bucketSeconds;
+    final step = stepOverride ?? bucketSeconds;
     final bucket = (clamped.inSeconds ~/ step) * step;
 
     final cached = _cache.remove(bucket);
@@ -222,7 +238,7 @@ class DefaultThumbnailPreviewService implements ThumbnailPreviewService {
         existingPending.bucketSeconds == bucket &&
         existingPending.generation == _generation &&
         !existingPending.completer.isCompleted) {
-      if (delay == Duration.zero && !existingPending.readyToDecode) {
+      if (delay <= Duration.zero && !existingPending.readyToDecode) {
         _debounceTimer?.cancel();
         _onDebounceFired(existingPending);
       }
@@ -240,7 +256,11 @@ class DefaultThumbnailPreviewService implements ThumbnailPreviewService {
       completer: Completer<ThumbnailPreviewResult?>(),
     );
     _pendingSlot = req;
-    _debounceTimer = Timer(delay, () => _onDebounceFired(req));
+    if (delay <= Duration.zero) {
+      _onDebounceFired(req);
+    } else {
+      _debounceTimer = Timer(delay, () => _onDebounceFired(req));
+    }
     return req.completer.future;
   }
 

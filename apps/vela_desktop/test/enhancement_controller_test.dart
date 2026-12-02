@@ -245,12 +245,86 @@ void main() {
         EnhancementActivation.bypassed,
       );
       expect(
+        controller.enhancementStatus.value.resolvedSlot,
+        0,
+      );
+      expect(
         controller.enhancementStatus.value.detail,
         EnhancementStatus.sourceOutOfRangeMessage,
       );
       expect(controller.enhancementStatus.value.isBypassed, isTrue);
       expect(controller.activeSlot, 0);
       expect(controller.speedLocked, isFalse);
+    });
+
+    test(
+        'D2 preset=超分 → open 1080p60 bypasses before mounting @aji with 100% synced state → open 1080p24 auto-restores 超分',
+        () async {
+      final ctx = await createContext();
+      addTearDown(ctx.controller.dispose);
+      final controller = ctx.controller;
+
+      await controller.importEnhancementRuntime();
+      await controller.setEnhancementEnabled(true);
+      await controller.setEnhancementPreset(
+        EnhancementPreset.s2AjiBalanced,
+      );
+      expect(controller.activeSlot, 3);
+      expect(
+        controller.enhancementStatus.value.activation,
+        EnhancementActivation.active,
+      );
+      expect(controller.speedLocked, isTrue);
+
+      // Record engine calls specifically during 1080p60 open.
+      final callsBefore1080p60 = ctx.engine.switchCalls.length;
+      ctx.backend.properties['width'] = '1920';
+      ctx.backend.properties['height'] = '1080';
+      ctx.backend.properties['container-fps'] = '60';
+
+      await controller.openMediaItem(_item, showToast: false);
+
+      // Must evaluate EnhancementRangePolicy before mounting any non-zero slot:
+      // only park/bypass to slot 0, never mount slot 3 on 1080p60.
+      final callsDuring1080p60 =
+          ctx.engine.switchCalls.sublist(callsBefore1080p60);
+      expect(callsDuring1080p60.every((slot) => slot == 0), isTrue);
+
+      // Single-source-of-truth parity across service, controller status, engine, and speed lock.
+      final bypassed = controller.enhancementStatus.value;
+      expect(bypassed.activation, EnhancementActivation.bypassed);
+      expect(bypassed.requestedPreset, EnhancementPreset.s2AjiBalanced);
+      expect(bypassed.effectivePreset, EnhancementPreset.s0Passthrough);
+      expect(bypassed.resolvedSlot, 0);
+      expect(bypassed.bypassReason, EnhancementBypassReason.sourceOutOfRange);
+      expect(ctx.service.status.activation, EnhancementActivation.bypassed);
+      expect(
+        ctx.service.status.effectivePreset,
+        EnhancementPreset.s0Passthrough,
+      );
+      expect(ctx.service.status.resolvedSlot, 0);
+      expect(controller.activeSlot, 0);
+      expect(ctx.engine.activeSlot, 0);
+      expect(controller.speedLocked, isFalse);
+
+      // Switch back to in-range 1080p24 -> automatically restores 超分 (slot 3).
+      ctx.backend.properties['width'] = '1920';
+      ctx.backend.properties['height'] = '1080';
+      ctx.backend.properties['container-fps'] = '23.976';
+
+      await controller.openMediaItem(_item, showToast: false);
+
+      final restored = controller.enhancementStatus.value;
+      expect(restored.activation, EnhancementActivation.active);
+      expect(restored.requestedPreset, EnhancementPreset.s2AjiBalanced);
+      expect(restored.effectivePreset, EnhancementPreset.s2AjiBalanced);
+      expect(restored.resolvedSlot, 3);
+      expect(restored.bypassReason, isNull);
+      expect(ctx.service.status.activation, EnhancementActivation.active);
+      expect(ctx.service.status.resolvedSlot, 3);
+      expect(controller.activeSlot, 3);
+      expect(ctx.engine.activeSlot, 3);
+      expect(controller.speedLocked, isTrue);
     });
 
     test('within-range media open hot-mounts the requested preset', () async {

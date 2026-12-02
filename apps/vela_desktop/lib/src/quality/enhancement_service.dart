@@ -106,6 +106,10 @@ class VelaEnhancementService {
   /// Latest immutable status, also mirrored into the controller's notifier.
   EnhancementStatus get status => _status;
 
+  /// Current evaluated source range for the open media, or `unknown` when idle.
+  EnhancementRangeStatus get rangeStatus =>
+      _mediaOpen ? _rangeStatus : EnhancementRangeStatus.unknown;
+
   EnhancementPreferences get preferences => _preferences;
 
   ValueListenable<List<EnhancementChainOption>>
@@ -486,6 +490,17 @@ class VelaEnhancementService {
     _noChainsLatch = false;
     _status = _computeStatus();
     return _status;
+  }
+
+  /// Marks the active open media as out-of-range, converges the engine to S0,
+  /// and recomputes [status] from the single source of truth.
+  Future<EnhancementStatus> bypassOutOfRange() async {
+    await _ensureLoaded();
+    final generation = ++_opGeneration;
+    _mediaOpen = true;
+    _rangeStatus = EnhancementRangeStatus.outOfRange;
+    _noChainsLatch = false;
+    return _refreshStatus(generation: generation, passiveRefresh: true);
   }
 
   /// Reacts to mpv/aji logs. `No Chains Activated` means the mounted profile
@@ -917,6 +932,13 @@ class VelaEnhancementService {
 
   EnhancementStatus _computeStatus() {
     final preset = _preferences.preset;
+    final slot = _resolveSlot(preset);
+    final hasError = _lastError != null && _lastError!.trim().isNotEmpty;
+    final effectiveResolvedSlot =
+        (_isBypassedByRange() || !_preferences.enabled || hasError) &&
+                slot != null
+            ? 0
+            : slot;
     return resolveEnhancementStatus(
       EnhancementSessionInput(
         enabled: _preferences.enabled,
@@ -925,7 +947,7 @@ class VelaEnhancementService {
         files: _filesForPreset(preset),
         byorBound: _isRuntimeBound,
         byorVerified: _inspection?.verified ?? false,
-        resolvedSlot: _resolveSlot(preset),
+        resolvedSlot: effectiveResolvedSlot,
         rangeStatus: _mediaOpen
             ? _rangeStatus
             : EnhancementRangeStatus.unknown,

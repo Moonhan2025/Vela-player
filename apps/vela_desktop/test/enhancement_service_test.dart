@@ -459,6 +459,7 @@ void main() {
       expect(bypassed.activation, EnhancementActivation.bypassed);
       expect(bypassed.bypassReason, EnhancementBypassReason.sourceOutOfRange);
       expect(bypassed.effectivePreset, EnhancementPreset.s0Passthrough);
+      expect(bypassed.resolvedSlot, 0);
       expect(bypassed.detail, EnhancementStatus.sourceOutOfRangeMessage);
       expect(bypassed.headline, EnhancementStatus.sourceOutOfRangeMessage);
       expect(ctx.engine.activeSlot, 0);
