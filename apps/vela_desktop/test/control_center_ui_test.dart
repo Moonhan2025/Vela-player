@@ -1219,6 +1219,7 @@ void main() {
       );
 
       String? copied;
+      final startupSnapshot = Completer<StartupEnvironmentSnapshot>();
       tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
         SystemChannels.platform,
         (MethodCall call) async {
@@ -1242,13 +1243,15 @@ void main() {
             body: DiagnosticsPane(
               controller: controller,
               enhancementStatus: status,
-              snapshotLoader: () async => const StartupEnvironmentSnapshot(
-                status: StartupStatus.ready,
-              ),
+              snapshotLoader: () => startupSnapshot.future,
             ),
           ),
         ),
       );
+      expect(find.text('正在计算…'), findsOneWidget);
+      startupSnapshot.complete(const StartupEnvironmentSnapshot(
+        status: StartupStatus.ready,
+      ));
       await tester.pump();
 
       expect(find.text('n/a'), findsWidgets);
@@ -1257,7 +1260,8 @@ void main() {
         find.text('AJI Native CUDA + TensorRT Runtime'),
         findsOneWidget,
       );
-      expect(find.textContaining('SHA-256'), findsNothing);
+      expect(find.text('libmpv SHA-256'), findsOneWidget);
+      expect(find.text('不可用'), findsOneWidget);
       // License unresolved is a license-level fact (TRT + RIFE), not a digest
       // count: both must be reported even though all 3 digests are verified.
       expect(find.textContaining('2 项 unresolved'), findsOneWidget);

@@ -22,6 +22,8 @@ class EmptyStageHome extends StatelessWidget {
     required this.controller,
     this.enhancementStatus,
     this.onOpenControlCenter,
+    this.brandMarkKey,
+    this.hideBrandMark = false,
   });
 
   final VelaPlayerController controller;
@@ -33,6 +35,8 @@ class EmptyStageHome extends StatelessWidget {
 
   /// Opens the centred control centre. Injected by the shell (T4).
   final VoidCallback? onOpenControlCenter;
+  final GlobalKey? brandMarkKey;
+  final bool hideBrandMark;
 
   @override
   Widget build(BuildContext context) {
@@ -81,6 +85,8 @@ class EmptyStageHome extends StatelessWidget {
                       ajiReady: ajiReady,
                       enhancementStatus: enhancementStatus,
                       onOpenControlCenter: onOpenControlCenter,
+                      brandMarkKey: brandMarkKey,
+                      hideBrandMark: hideBrandMark,
                     ),
                     const SizedBox(height: 22),
                     _SlotPreviewStrip(slots: controller.qualitySlots),
@@ -108,6 +114,8 @@ class _HeroDropCard extends StatelessWidget {
     required this.controller,
     required this.libmpvReady,
     required this.ajiReady,
+    required this.brandMarkKey,
+    required this.hideBrandMark,
     this.enhancementStatus,
     this.onOpenControlCenter,
   });
@@ -117,6 +125,8 @@ class _HeroDropCard extends StatelessWidget {
   final bool ajiReady;
   final ValueListenable<EnhancementStatus>? enhancementStatus;
   final VoidCallback? onOpenControlCenter;
+  final GlobalKey? brandMarkKey;
+  final bool hideBrandMark;
 
   @override
   Widget build(BuildContext context) {
@@ -139,7 +149,10 @@ class _HeroDropCard extends StatelessWidget {
         children: <Widget>[
           Row(
             children: <Widget>[
-              const VelaBrandMark(showAmbientGlow: true),
+              Opacity(
+                opacity: hideBrandMark ? 0 : 1,
+                child: VelaBrandMark(key: brandMarkKey, showAmbientGlow: true),
+              ),
               const SizedBox(width: 14),
               const Expanded(
                 child: Column(

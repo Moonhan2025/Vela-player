@@ -9,17 +9,19 @@ import 'vela_brand_mark.dart';
 ///
 /// Renders [VelaBrandMark] on an opaque `#0D0D0D` backdrop (obeying ADR-001's
 /// zero desktop bleed-through rule), plays a ~650 ms spring scale + diagonal
-/// pink-cyan sheen sweep + `Vela` wordmark fade-in + quick clean fade-out, then
-/// stops its ticker and invokes [onFinished] once.
+/// pink-cyan sheen sweep, then lands the mark in the empty home's brand slot.
+/// The splash fades out when the slot is unavailable or moves during flight.
 class VelaStartupSplash extends StatefulWidget {
   const VelaStartupSplash({
     super.key,
     required this.onFinished,
     this.skip = false,
+    this.destinationKey,
   });
 
   final VoidCallback onFinished;
   final bool skip;
+  final GlobalKey? destinationKey;
 
   @override
   State<VelaStartupSplash> createState() => _VelaStartupSplashState();
@@ -29,6 +31,19 @@ class _VelaStartupSplashState extends State<VelaStartupSplash>
     with SingleTickerProviderStateMixin {
   static const Duration _totalDuration = Duration(milliseconds: 650);
   static const double _markSize = 72;
+  static const double _flightStart = 0.62;
+  static const _flightCurve = Interval(
+    _flightStart,
+    1,
+    curve: Curves.easeInOutCubicEmphasized,
+  );
+
+  final GlobalKey _overlayKey = GlobalKey();
+  final GlobalKey _markKey = GlobalKey();
+  Rect? _flightFrom;
+  Rect? _flightTo;
+  Size? _flightViewport;
+  double? _fallbackStart;
 
   AnimationController? _controller;
   Timer? _settleTimer;
@@ -70,7 +85,7 @@ class _VelaStartupSplashState extends State<VelaStartupSplash>
     );
     _sheenAnim = CurvedAnimation(
       parent: controller,
-      curve: const Interval(0.16, 0.72, curve: Curves.easeInOutCubic),
+      curve: const Interval(0.16, _flightStart, curve: Curves.easeInOutCubic),
     );
     _wordmarkOpacity = Tween<double>(begin: 0.0, end: 1.0).animate(
       CurvedAnimation(
@@ -87,7 +102,7 @@ class _VelaStartupSplashState extends State<VelaStartupSplash>
     _fadeOutOpacity = Tween<double>(begin: 1.0, end: 0.0).animate(
       CurvedAnimation(
         parent: controller,
-        curve: const Interval(0.76, 1.0, curve: Curves.easeInCubic),
+        curve: const Interval(_flightStart, 1.0, curve: Curves.easeInCubic),
       ),
     );
     controller.addStatusListener(_onAnimationStatus);
@@ -148,6 +163,51 @@ class _VelaStartupSplashState extends State<VelaStartupSplash>
     super.dispose();
   }
 
+  Rect? _measureInOverlay(GlobalKey key, RenderBox overlay) {
+    final box = key.currentContext?.findRenderObject();
+    if (box is! RenderBox || !box.attached || !box.hasSize) return null;
+    final topLeft = overlay.globalToLocal(box.localToGlobal(Offset.zero));
+    final bottomRight = overlay.globalToLocal(
+      box.localToGlobal(box.size.bottomRight(Offset.zero)),
+    );
+    final rect = Rect.fromPoints(topLeft, bottomRight);
+    final viewport = Offset.zero & overlay.size;
+    return rect.isFinite && !rect.isEmpty && viewport.intersect(rect) == rect
+        ? rect
+        : null;
+  }
+
+  void _trackFlightGeometry(double progress, Rect? paintedRect) {
+    if (!mounted || _finished || widget.skip || _fallbackStart != null) return;
+    final destinationKey = widget.destinationKey;
+    final overlay = _overlayKey.currentContext?.findRenderObject();
+    if (destinationKey == null ||
+        overlay is! RenderBox || !overlay.attached || !overlay.hasSize) {
+      _fallbackStart = progress;
+      return;
+    }
+    final destination = _measureInOverlay(destinationKey, overlay);
+    if (_flightTo == null) {
+      final source = _measureInOverlay(_markKey, overlay);
+      if (source == null || destination == null) {
+        _fallbackStart = progress;
+        return;
+      }
+      setState(() {
+        _flightFrom = source;
+        _flightTo = destination;
+        _flightViewport = overlay.size;
+      });
+    } else if (destination != _flightTo || overlay.size != _flightViewport) {
+      // Fade at the last painted position if the target layout changes.
+      setState(() {
+        _flightFrom = paintedRect;
+        _flightTo = null;
+        _fallbackStart = progress;
+      });
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     if (widget.skip) {
@@ -158,63 +218,94 @@ class _VelaStartupSplashState extends State<VelaStartupSplash>
     return AnimatedBuilder(
       animation: controller,
       builder: (context, _) {
-        return Opacity(
-          opacity: _fadeOutOpacity.value,
-          child: ColoredBox(
-            key: const ValueKey<String>('vela-startup-splash'),
-            color: const Color(0xFF0D0D0D),
-            child: Center(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: <Widget>[
-                  Opacity(
-                    opacity: _markOpacity.value.clamp(0.0, 1.0),
-                    child: Transform.scale(
-                      scale: _scaleAnim.value,
-                      child: SizedBox.square(
+        final progress = controller.value;
+        final markRect = _flightTo == null
+            ? _flightFrom
+            : Rect.lerp(_flightFrom, _flightTo, _flightCurve.transform(progress));
+        if (widget.destinationKey != null &&
+            progress >= _flightStart && _fallbackStart == null) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            _trackFlightGeometry(progress, markRect);
+          });
+        }
+        return Stack(
+          key: _overlayKey,
+          fit: StackFit.expand,
+          children: <Widget>[
+            Opacity(
+              opacity: _fadeOutOpacity.value,
+              child: ColoredBox(
+                key: const ValueKey<String>('vela-startup-splash'),
+                color: const Color(0xFF0D0D0D),
+                child: Center(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      SizedBox.square(
+                        key: _markKey,
                         dimension: _markSize,
-                        child: Stack(
-                          fit: StackFit.expand,
-                          children: <Widget>[
-                            const VelaBrandMark(
-                              size: _markSize,
-                              showAmbientGlow: true,
-                            ),
-                            ClipRRect(
-                              borderRadius: BorderRadius.circular(radius),
-                              child: IgnorePointer(
-                                child: CustomPaint(
-                                  painter: _StarlightSheenPainter(
-                                    progress: _sheenAnim.value,
+                        child: markRect == null
+                            ? Opacity(
+                                opacity: _markOpacity.value,
+                                child: Transform.scale(
+                                  scale: _scaleAnim.value,
+                                  child: Stack(
+                                    fit: StackFit.expand,
+                                    children: <Widget>[
+                                      const VelaBrandMark(
+                                        size: _markSize,
+                                        showAmbientGlow: true,
+                                      ),
+                                      ClipRRect(
+                                        borderRadius: BorderRadius.circular(radius),
+                                        child: CustomPaint(
+                                          painter: _StarlightSheenPainter(
+                                            progress: _sheenAnim.value,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
                                   ),
                                 ),
-                              ),
+                              )
+                            : null,
+                      ),
+                      const SizedBox(height: 16),
+                      Opacity(
+                        opacity: _wordmarkOpacity.value,
+                        child: Transform.translate(
+                          offset: Offset(0, _wordmarkOffsetY.value),
+                          child: const Text(
+                            'Vela',
+                            style: TextStyle(
+                              color: Color(0xFFE8ECF2),
+                              fontSize: 20,
+                              fontWeight: FontWeight.w700,
+                              letterSpacing: 2.2,
                             ),
-                          ],
+                          ),
                         ),
                       ),
-                    ),
+                    ],
                   ),
-                  const SizedBox(height: 16),
-                  Opacity(
-                    opacity: _wordmarkOpacity.value.clamp(0.0, 1.0),
-                    child: Transform.translate(
-                      offset: Offset(0, _wordmarkOffsetY.value),
-                      child: const Text(
-                        'Vela',
-                        style: TextStyle(
-                          color: Color(0xFFE8ECF2),
-                          fontSize: 20,
-                          fontWeight: FontWeight.w700,
-                          letterSpacing: 2.2,
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
+                ),
               ),
             ),
-          ),
+            if (markRect != null)
+              Positioned.fromRect(
+                rect: markRect,
+                child: Opacity(
+                  opacity: _fallbackStart == null
+                      ? 1
+                      : 1 - Interval(_fallbackStart!, 1).transform(progress),
+                  child: VelaBrandMark(
+                    key: const ValueKey<String>('vela-startup-flying-mark'),
+                    size: markRect.width,
+                    showAmbientGlow: true,
+                  ),
+                ),
+              ),
+          ],
         );
       },
     );

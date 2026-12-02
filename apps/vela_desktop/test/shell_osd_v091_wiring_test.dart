@@ -17,9 +17,11 @@ import 'package:vela_desktop/src/playback/thumbnail_preview_service.dart';
 import 'package:vela_desktop/src/playback/win32_ime_guard.dart';
 import 'package:vela_desktop/src/ui/control_center/control_center.dart';
 import 'package:vela_desktop/src/ui/custom_title_bar.dart';
+import 'package:vela_desktop/src/ui/empty_stage_home.dart';
 import 'package:vela_desktop/src/ui/episode_queue_drawer.dart';
 import 'package:vela_desktop/src/ui/media_stats_overlay.dart';
 import 'package:vela_desktop/src/ui/playback_osd_overlay.dart';
+import 'package:vela_desktop/src/ui/vela_brand_mark.dart';
 import 'package:vela_desktop/src/ui/vela_micro_widgets.dart';
 import 'package:vela_desktop/src/ui/vela_shell_page.dart';
 import 'package:vela_desktop/src/ui/vela_toast.dart';
@@ -611,12 +613,13 @@ void main() {
 
   group('VelaStartupSplash shell integration', () {
     testWidgets(
-      'mounts over shell on cold launch and unmounts after settle+animation without blocking startup',
+      'lands in the home slot before warm-up and keeps the empty host hidden',
       (WidgetTester tester) async {
         await tester.binding.setSurfaceSize(const Size(1280, 720));
         addTearDown(() => tester.binding.setSurfaceSize(null));
 
-        final controller = _buildController();
+        final backend = _FakePlayerBackend();
+        final controller = _buildController(backend: backend);
         addTearDown(controller.dispose);
 
         await tester.pumpWidget(VelaDesktopApp(controller: controller));
@@ -626,25 +629,141 @@ void main() {
           find.byKey(const ValueKey<String>('vela-startup-splash')),
           findsOneWidget,
         );
+        final titleBar = find.byType(CustomTitleBar);
+        expect(
+          find.descendant(of: titleBar, matching: find.text('Vela')),
+          findsNothing,
+        );
+        final homeMark = find.descendant(
+          of: find.byType(EmptyStageHome),
+          matching: find.byType(VelaBrandMark),
+        );
+        double homeMarkOpacity() => tester
+            .widget<Opacity>(
+              find.ancestor(of: homeMark, matching: find.byType(Opacity)).first,
+            )
+            .opacity;
+        final start = tester.getCenter(find.byType(VelaBrandMark).last);
+        final target = tester.getCenter(homeMark);
+        expect(homeMarkOpacity(), 0);
+        expect(backend.initializeCalls, 0);
 
-        await tester.pump();
         await tester.pump(const Duration(milliseconds: 200));
-        await tester.pump(const Duration(milliseconds: 700));
+        await tester.pump(const Duration(milliseconds: 410));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 100));
+        final flyingMark = find.byKey(
+          const ValueKey<String>('vela-startup-flying-mark'),
+        );
+        expect(flyingMark, findsOneWidget);
+        expect(
+          (tester.getCenter(flyingMark) - target).distance,
+          lessThan((start - target).distance),
+        );
+        expect(tester.getSize(flyingMark).width, inExclusiveRange(44, 72));
+        expect(homeMarkOpacity(), 0);
+        expect(backend.initializeCalls, 0);
+        expect(backend.surfaceHost.currentWindowState.isStageVisible, isFalse);
+        expect(
+          tester.widget<ColoredBox>(
+            find.byKey(const ValueKey<String>('empty-stage-mask')),
+          ).color,
+          const Color(0xFF0D0D0D),
+        );
+
+        await tester.pump(const Duration(milliseconds: 150));
         await tester.pump();
         expect(
           find.byKey(const ValueKey<String>('vela-startup-splash')),
           findsNothing,
         );
+        expect(homeMarkOpacity(), 1);
+        expect(tester.getCenter(homeMark), target);
+        expect(backend.initializeCalls, 1);
+        expect(backend.surfaceHost.currentWindowState.isStageVisible, isFalse);
+        expect(tester.takeException(), isNull);
       },
     );
 
+    testWidgets('resizing during flight fades the mark at its last position', (
+      WidgetTester tester,
+    ) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 720));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final controller = _buildController();
+      addTearDown(controller.dispose);
+      await tester.pumpWidget(VelaDesktopApp(controller: controller));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      await tester.pump(const Duration(milliseconds: 410));
+      await tester.pump(const Duration(milliseconds: 80));
+
+      final mark = find.byKey(const ValueKey<String>('vela-startup-flying-mark'));
+      await tester.binding.setSurfaceSize(const Size(1200, 680));
+      await tester.pump();
+      final lastPosition = tester.getRect(mark);
+      await tester.pump(const Duration(milliseconds: 60));
+      expect(tester.getRect(mark), lastPosition);
+      expect(
+        tester.widget<Opacity>(find.ancestor(of: mark, matching: find.byType(Opacity)).first).opacity,
+        lessThan(1),
+      );
+      expect(controller.initialized, isFalse);
+
+      await tester.pump(const Duration(milliseconds: 150));
+      await tester.pump();
+      expect(mark, findsNothing);
+      expect(find.byType(VelaBrandMark), findsOneWidget);
+      expect(controller.initialized, isTrue);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('an early drop dismisses the splash and joins one warm-up', (
+      WidgetTester tester,
+    ) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 720));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final backend = _FakePlayerBackend()..initializeGate = Completer<void>();
+      final drops = StreamController<List<String>>();
+      addTearDown(drops.close);
+      final controller = _buildController(
+        backend: backend,
+        droppedFiles: drops.stream,
+      );
+      addTearDown(controller.dispose);
+      final splash = find.byKey(const ValueKey<String>('vela-startup-splash'));
+
+      await tester.pumpWidget(VelaDesktopApp(controller: controller));
+      expect(splash, findsOneWidget);
+      expect(backend.initializeCalls, 0);
+      drops.add(<String>[_item.locator]);
+      await tester.idle();
+      final warmup = controller.ensureBackendWarmedUp();
+      expect(controller.ensureBackendWarmedUp(), same(warmup));
+
+      await tester.pump();
+      expect(splash, findsNothing);
+      expect(backend.initializeCalls, 1);
+      expect(backend.openCalls, 0);
+      expect(backend.surfaceHost.currentWindowState.isStageVisible, isFalse);
+      expect(controller.ensureBackendWarmedUp(), same(warmup));
+
+      backend.initializeGate!.complete();
+      await tester.pump();
+      await warmup;
+      expect(backend.openCalls, 1);
+      expect(backend.stageVisibleOnOpen, isTrue);
+      expect(tester.takeException(), isNull);
+    });
+
     testWidgets(
-      'skips immediately when startupArgs is non-empty',
+      'launch media skips the splash and initializes playback immediately',
       (WidgetTester tester) async {
         await tester.binding.setSurfaceSize(const Size(1280, 720));
         addTearDown(() => tester.binding.setSurfaceSize(null));
 
-        final controller = _buildController();
+        final backend = _FakePlayerBackend();
+        final controller = _buildController(backend: backend);
         addTearDown(controller.dispose);
 
         await tester.pumpWidget(
@@ -658,6 +777,8 @@ void main() {
           find.byKey(const ValueKey<String>('vela-startup-splash')),
           findsNothing,
         );
+        expect(backend.initializeCalls, 1);
+        expect(backend.openCalls, 1);
       },
     );
   });
@@ -729,6 +850,7 @@ VelaPlayerController _buildController({
   _FakePlayerBackend? backend,
   _FakeQualityEngine? engine,
   VelaRuntimeConfig runtimeConfig = _runtimeConfig,
+  Stream<List<String>>? droppedFiles,
 }) {
   final media = _FakeMediaSourceProvider();
   return VelaPlayerController(
@@ -739,6 +861,7 @@ VelaPlayerController _buildController({
     mediaProvider: media,
     identityResolver: media,
     historyStore: LocalWatchHistoryStore(persistToDisk: false),
+    droppedFilesStream: droppedFiles,
   );
 }
 
@@ -867,6 +990,10 @@ class _FakePlayerBackend implements PlayerBackend {
 
   PlaybackState _state = const PlaybackState(status: PlaybackStatus.idle);
   int playPauseToggles = 0;
+  int initializeCalls = 0;
+  int openCalls = 0;
+  bool? stageVisibleOnOpen;
+  Completer<void>? initializeGate;
 
   void emitStatus(PlaybackStatus status) {
     _state = _state.copyWith(status: status);
@@ -896,6 +1023,8 @@ class _FakePlayerBackend implements PlayerBackend {
 
   @override
   Future<void> initialize(PlayerBackendConfig config) async {
+    initializeCalls++;
+    await initializeGate?.future;
     _telemetryController.add(
       const PlaybackTelemetry(vo: 'gpu-next', currentVo: 'gpu-next'),
     );
@@ -903,6 +1032,8 @@ class _FakePlayerBackend implements PlayerBackend {
 
   @override
   Future<void> open(MediaOpenRequest request) async {
+    openCalls++;
+    stageVisibleOnOpen = surfaceHost.currentWindowState.isStageVisible;
     _state = _state.copyWith(
       status: PlaybackStatus.playing,
       currentUri: request.uri,

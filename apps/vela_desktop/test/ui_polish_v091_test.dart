@@ -324,13 +324,14 @@ void main() {
   });
 
   group('CustomTitleBar', () {
-    testWidgets('hides back & PiP buttons in empty state; aligns back flush left in playback', (
+    testWidgets('empty strip stays draggable and playing media shows its title', (
       WidgetTester tester,
     ) async {
       await tester.binding.setSurfaceSize(const Size(1280, 720));
       addTearDown(() => tester.binding.setSurfaceSize(null));
 
-      final controller = _createTestController();
+      final surfaceHost = _RecordingSurfaceHost();
+      final controller = _createTestController(surfaceHost: surfaceHost);
       addTearDown(controller.dispose);
       final checker = _NoOpReleaseUpdateChecker();
       addTearDown(checker.close);
@@ -350,8 +351,13 @@ void main() {
 
       expect(find.byIcon(Icons.arrow_back_ios_new_rounded), findsNothing);
       expect(find.byIcon(Icons.picture_in_picture_alt_rounded), findsNothing);
-      expect(find.text('Vela'), findsOneWidget);
+      expect(find.text('Vela'), findsNothing);
+      expect(find.byIcon(Icons.remove), findsOneWidget);
+      expect(find.byIcon(Icons.crop_square), findsOneWidget);
       expect(find.byIcon(Icons.close), findsOneWidget);
+      await tester.dragFrom(const Offset(25, 24), const Offset(70, 0));
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(surfaceHost.dragCalls, 1);
 
       await controller.openMediaItem(
         const MediaItem(
@@ -380,6 +386,7 @@ void main() {
       final pipIconFinder = find.byIcon(Icons.picture_in_picture_alt_rounded);
       expect(backIconFinder, findsOneWidget);
       expect(pipIconFinder, findsOneWidget);
+      expect(find.text('TitleBar Test.mkv'), findsOneWidget);
 
       final backActionRect = tester.getRect(
         find.ancestor(

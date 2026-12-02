@@ -129,6 +129,7 @@ class _CustomTitleBarState extends State<CustomTitleBar> {
                   child: ValueListenableBuilder<Map<String, MediaDisplayInfo>>(
                     valueListenable: controller.displayInfoListenable,
                     builder: (context, infos, _) {
+                      if (!controller.mediaVisible) return const SizedBox.shrink();
                       final info = _displayInfoFor(infos);
                       // Filename fallback keeps the existing display title;
                       // only Bangumi/manual titles replace it.

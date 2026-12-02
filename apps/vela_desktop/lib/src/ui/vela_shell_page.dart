@@ -50,6 +50,7 @@ class VelaShellPage extends StatefulWidget {
 class _VelaShellPageState extends State<VelaShellPage>
     with TickerProviderStateMixin, WidgetsBindingObserver {
   final GlobalKey _stageKey = GlobalKey();
+  final GlobalKey _homeBrandMarkKey = GlobalKey();
   final FocusNode _shellFocusNode = FocusNode();
   final FocusNode _danmakuFocusNode = FocusNode();
 
@@ -114,11 +115,27 @@ class _VelaShellPageState extends State<VelaShellPage>
     _ticker = createTicker(_onTick)..start();
     widget.controller.addListener(_onControllerChanged);
     unawaited(widget.controller.loadPlaybackUiSettings());
-    unawaited(widget.controller.initialize(startupArgs: widget.startupArgs));
+    unawaited(widget.controller.initialize(
+      startupArgs: widget.startupArgs,
+      dismissEmptyStartup: _dismissStartupSplash,
+    ));
     _syncThumbnailMediaSource();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _syncImeWithFocus();
     });
+  }
+
+  bool _dismissStartupSplash() {
+    if (!mounted || _splashDone) return false;
+    setState(() => _splashDone = true);
+    return true;
+  }
+
+  Future<void> _finishStartupSplash() async {
+    if (!_dismissStartupSplash()) return;
+    // Let the destination paint before libmpv can do synchronous native work.
+    await WidgetsBinding.instance.endOfFrame;
+    if (mounted) await widget.controller.ensureBackendWarmedUp();
   }
 
   void _initImeGuard() {
@@ -902,11 +919,8 @@ class _VelaShellPageState extends State<VelaShellPage>
                     child: IgnorePointer(
                       child: VelaStartupSplash(
                         skip: widget.startupArgs.isNotEmpty || ctrl.mediaVisible,
-                        onFinished: () {
-                          if (mounted && !_splashDone) {
-                            setState(() => _splashDone = true);
-                          }
-                        },
+                        destinationKey: _homeBrandMarkKey,
+                        onFinished: () => unawaited(_finishStartupSplash()),
                       ),
                     ),
                   ),
@@ -927,6 +941,8 @@ class _VelaShellPageState extends State<VelaShellPage>
           return EmptyStageHome(
             controller: ctrl,
             enhancementStatus: ctrl.enhancementStatus,
+            brandMarkKey: _homeBrandMarkKey,
+            hideBrandMark: !_splashDone,
             onOpenControlCenter: () =>
                 _openControlCenter(ControlCenterSection.enhancement),
           );
