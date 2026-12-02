@@ -1,5 +1,6 @@
 import 'package:meta/meta.dart';
 
+import '../json_fields.dart';
 import 'player_backend.dart';
 
 /// Hardware decoders offered for the Plan B gpu-next output.
@@ -241,6 +242,9 @@ final class PlaybackPreferences {
     this.autoResumeLastPosition = true,
     this.autoPlayNextEpisode = true,
     this.pauseOnMinimize = false,
+    this._holdBoostRate = 2.0,
+    this.autoSkipOpEd = false,
+    this.screenshotIncludeSubtitles = true,
   });
 
   static const PlaybackPreferences defaults = PlaybackPreferences();
@@ -255,6 +259,11 @@ final class PlaybackPreferences {
   final bool autoResumeLastPosition;
   final bool autoPlayNextEpisode;
   final bool pauseOnMinimize;
+  final double _holdBoostRate;
+  final bool autoSkipOpEd;
+  final bool screenshotIncludeSubtitles;
+
+  double get holdBoostRate => jsonDouble(_holdBoostRate, 1.25, 4.0) ?? 2.0;
 
   PlaybackPreferences copyWith({
     bool? hwdecEnabled,
@@ -267,6 +276,9 @@ final class PlaybackPreferences {
     bool? autoResumeLastPosition,
     bool? autoPlayNextEpisode,
     bool? pauseOnMinimize,
+    double? holdBoostRate,
+    bool? autoSkipOpEd,
+    bool? screenshotIncludeSubtitles,
   }) {
     return PlaybackPreferences(
       hwdecEnabled: hwdecEnabled ?? this.hwdecEnabled,
@@ -285,6 +297,10 @@ final class PlaybackPreferences {
           autoResumeLastPosition ?? this.autoResumeLastPosition,
       autoPlayNextEpisode: autoPlayNextEpisode ?? this.autoPlayNextEpisode,
       pauseOnMinimize: pauseOnMinimize ?? this.pauseOnMinimize,
+      holdBoostRate: holdBoostRate ?? this.holdBoostRate,
+      autoSkipOpEd: autoSkipOpEd ?? this.autoSkipOpEd,
+      screenshotIncludeSubtitles:
+          screenshotIncludeSubtitles ?? this.screenshotIncludeSubtitles,
     );
   }
 
@@ -299,6 +315,9 @@ final class PlaybackPreferences {
     'autoResumeLastPosition': autoResumeLastPosition,
     'autoPlayNextEpisode': autoPlayNextEpisode,
     'pauseOnMinimize': pauseOnMinimize,
+    'holdBoostRate': holdBoostRate,
+    'autoSkipOpEd': autoSkipOpEd,
+    'screenshotIncludeSubtitles': screenshotIncludeSubtitles,
   };
 
   factory PlaybackPreferences.fromJson(Object? raw) {
@@ -331,7 +350,61 @@ final class PlaybackPreferences {
           defaults.autoPlayNextEpisode,
       pauseOnMinimize:
           _readBool(raw['pauseOnMinimize']) ?? defaults.pauseOnMinimize,
+      holdBoostRate:
+          jsonDouble(raw['holdBoostRate'], 1.25, 4.0) ?? defaults.holdBoostRate,
+      autoSkipOpEd: _readBool(raw['autoSkipOpEd']) ?? defaults.autoSkipOpEd,
+      screenshotIncludeSubtitles:
+          _readBool(raw['screenshotIncludeSubtitles']) ??
+          defaults.screenshotIncludeSubtitles,
     );
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is PlaybackPreferences &&
+      hwdecEnabled == other.hwdecEnabled &&
+      hwdecMode == other.hwdecMode &&
+      defaultAspectPreset == other.defaultAspectPreset &&
+      fontConfig.preset == other.fontConfig.preset &&
+      fontConfig.customFamilyName == other.fontConfig.customFamilyName &&
+      seekThumbnailPreviewEnabled == other.seekThumbnailPreviewEnabled &&
+      _sameLanguages(preferredAudioLanguages, other.preferredAudioLanguages) &&
+      _sameLanguages(
+        preferredSubtitleLanguages,
+        other.preferredSubtitleLanguages,
+      ) &&
+      autoResumeLastPosition == other.autoResumeLastPosition &&
+      autoPlayNextEpisode == other.autoPlayNextEpisode &&
+      pauseOnMinimize == other.pauseOnMinimize &&
+      holdBoostRate == other.holdBoostRate &&
+      autoSkipOpEd == other.autoSkipOpEd &&
+      screenshotIncludeSubtitles == other.screenshotIncludeSubtitles;
+
+  @override
+  int get hashCode => Object.hash(
+    hwdecEnabled,
+    hwdecMode,
+    defaultAspectPreset,
+    fontConfig.preset,
+    fontConfig.customFamilyName,
+    seekThumbnailPreviewEnabled,
+    Object.hashAll(preferredAudioLanguages),
+    Object.hashAll(preferredSubtitleLanguages),
+    autoResumeLastPosition,
+    autoPlayNextEpisode,
+    pauseOnMinimize,
+    holdBoostRate,
+    autoSkipOpEd,
+    screenshotIncludeSubtitles,
+  );
+
+  static bool _sameLanguages(List<String> a, List<String> b) {
+    if (identical(a, b)) return true;
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
   }
 
   static bool? _readBool(Object? value) => value is bool ? value : null;

@@ -213,6 +213,9 @@ void main() {
         'autoResumeLastPosition': true,
         'autoPlayNextEpisode': true,
         'pauseOnMinimize': false,
+        'holdBoostRate': 2.0,
+        'autoSkipOpEd': false,
+        'screenshotIncludeSubtitles': true,
       });
       expect(PlaybackPreferences.fromJson(null), same(defaults));
       expect(

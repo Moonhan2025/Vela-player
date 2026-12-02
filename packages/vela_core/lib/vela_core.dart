@@ -1,6 +1,8 @@
 /// Pure Dart core contracts and shared domain utilities for Vela Player.
 library;
 
+export 'src/appearance/visual_tokens.dart';
+export 'src/config/versioned_json_envelope.dart';
 export 'src/danmaku/danmaku_auto_load_coordinator.dart';
 export 'src/danmaku/danmaku_binding_cache.dart';
 export 'src/danmaku/danmaku_burst_clusterer.dart';
@@ -9,11 +11,14 @@ export 'src/danmaku/danmaku_deduplicator.dart';
 export 'src/danmaku/danmaku_match_scorer.dart';
 export 'src/danmaku/danmaku_pipeline.dart';
 export 'src/danmaku/danmaku_text_converter.dart';
+export 'src/input/shortcut_config.dart';
 export 'src/media/bangumi_title_matcher.dart';
 export 'src/media/media_display_info.dart';
 export 'src/media/media_source.dart';
 export 'src/media/playback_queue.dart';
 export 'src/media/recent_watch_dedup.dart';
+export 'src/playback/chapter_model.dart';
+export 'src/playback/hold_compare_policy.dart';
 export 'src/playback/playback_clock_pll.dart';
 export 'src/playback/playback_preferences.dart';
 export 'src/playback/player_backend.dart';

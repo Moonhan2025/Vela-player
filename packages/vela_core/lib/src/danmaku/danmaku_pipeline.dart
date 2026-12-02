@@ -112,6 +112,7 @@ class DanmakuFilterConfig {
     this.opacity = 0.38,
     this.burstClusterEnabled = true,
     this.autoAlignEnabled = true,
+    this._bottomSafeMarginPx = 0.0,
   });
 
   static const defaults = DanmakuFilterConfig();
@@ -141,6 +142,11 @@ class DanmakuFilterConfig {
   final double opacity;
   final bool burstClusterEnabled;
   final bool autoAlignEnabled;
+  final double _bottomSafeMarginPx;
+
+  /// Logical pixels reserved for subtitles below bottom-fixed messages.
+  double get bottomSafeMarginPx =>
+      jsonDouble(_bottomSafeMarginPx, 0.0, 240.0) ?? 0.0;
 
   /// Effective strength honoring both the legacy [deduplicate] boolean and
   /// [dedupStrength].
@@ -170,6 +176,7 @@ class DanmakuFilterConfig {
     double? opacity,
     bool? burstClusterEnabled,
     bool? autoAlignEnabled,
+    double? bottomSafeMarginPx,
   }) {
     var nextDedup = deduplicate ?? this.deduplicate;
     var nextStrength = dedupStrength ?? this.dedupStrength;
@@ -205,6 +212,7 @@ class DanmakuFilterConfig {
       opacity: opacity ?? this.opacity,
       burstClusterEnabled: burstClusterEnabled ?? this.burstClusterEnabled,
       autoAlignEnabled: autoAlignEnabled ?? this.autoAlignEnabled,
+      bottomSafeMarginPx: bottomSafeMarginPx ?? this.bottomSafeMarginPx,
     );
   }
 
@@ -231,6 +239,7 @@ class DanmakuFilterConfig {
     'opacity': opacity,
     'burstClusterEnabled': burstClusterEnabled,
     'autoAlignEnabled': autoAlignEnabled,
+    'bottomSafeMarginPx': bottomSafeMarginPx,
   };
 
   factory DanmakuFilterConfig.fromJson(Map<String, Object?> json) {
@@ -268,6 +277,9 @@ class DanmakuFilterConfig {
       burstClusterEnabled: jsonBool(json['burstClusterEnabled']) ??
           defaults.burstClusterEnabled,
       autoAlignEnabled: jsonBool(json['autoAlignEnabled']) ?? defaults.autoAlignEnabled,
+      bottomSafeMarginPx:
+          jsonDouble(json['bottomSafeMarginPx'], 0.0, 240.0) ??
+          defaults.bottomSafeMarginPx,
     );
   }
 }
