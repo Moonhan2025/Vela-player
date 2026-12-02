@@ -1086,6 +1086,9 @@ class _VelaShellPageState extends State<VelaShellPage>
                       onUninstallManagedRuntime: ctrl.uninstallManagedRuntime,
                       onClearDownloadCache: ctrl.clearEnhancementDownloadCache,
                       onSetProxyOverride: ctrl.setEnhancementProxyOverride,
+                      availableChainOptions: ctrl.availableChainOptionsNotifier,
+                      slotBindings: ctrl.slotBindingsNotifier,
+                      onBindSlot: ctrl.setSlotBinding,
                     ),
                   ),
                 if (!_splashDone)

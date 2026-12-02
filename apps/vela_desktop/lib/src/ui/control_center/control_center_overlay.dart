@@ -83,6 +83,9 @@ class ControlCenterOverlay extends StatefulWidget {
     this.onUninstallManagedRuntime,
     this.onClearDownloadCache,
     this.onSetProxyOverride,
+    this.availableChainOptions,
+    this.slotBindings,
+    this.onBindSlot,
     this.onCheckUpdates,
     this.onOpenProjectLink,
   });
@@ -114,6 +117,12 @@ class ControlCenterOverlay extends StatefulWidget {
   final Future<void> Function()? onUninstallManagedRuntime;
   final Future<void> Function()? onClearDownloadCache;
   final Future<void> Function(String proxy)? onSetProxyOverride;
+  final ValueListenable<List<EnhancementChainOption>>? availableChainOptions;
+  final ValueListenable<EnhancementSlotBindings>? slotBindings;
+  final Future<void> Function(
+    EnhancementConfigurableSlot slot,
+    String? optionId,
+  )? onBindSlot;
 
   @override
   State<ControlCenterOverlay> createState() => _ControlCenterOverlayState();
@@ -175,8 +184,8 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
       builder: (context) => AlertDialog(
         title: const Text('Vela 更新日志'),
         content: const Text(
-          'v0.9.2\n'
-          '启动提速、弹幕引擎 v2、离线简繁转换，以及 Windows 应用内更新。\n\n'
+          'v$kAppVersion\n'
+          '启动与封面预加载提速、可控三卡槽增强（双擎 / 超分 / 补帧）、基本与外观控制中心重构，以及新增关于页。\n\n'
           '完整更新日志包含其余改动与历次版本记录。',
         ),
         actions: [
@@ -379,24 +388,41 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
                 const _ConstantValueListenable<EnhancementDownloadTaskState>(
                   EnhancementDownloadTaskState.idle,
                 ),
-            builder: (context, downloadState, _) => EnhancementCenterPane(
-              status: status,
-              onImportRuntime: widget.onImportRuntime,
-              onRemoveRuntime: widget.onRemoveRuntime,
-              onSetEnabled: widget.onSetEnhancementEnabled,
-              onSelectPreset: widget.onSelectEnhancementPreset,
-              onRefreshPreflight: widget.onRefreshPreflight,
-              managedRuntime: managedRuntime,
-              downloadState: downloadState,
-              onStartManagedInstall: widget.onStartManagedInstall,
-              onInstallRifeAddon: widget.onInstallRifeAddon,
-              onPauseManagedDownload: widget.onPauseManagedDownload,
-              onResumeManagedDownload: widget.onResumeManagedDownload,
-              onCancelManagedDownload: widget.onCancelManagedDownload,
-              onSwitchRuntimeSource: widget.onSwitchRuntimeSource,
-              onUninstallManagedRuntime: widget.onUninstallManagedRuntime,
-              onClearDownloadCache: widget.onClearDownloadCache,
-              onSetProxyOverride: widget.onSetProxyOverride,
+            builder: (context, downloadState, _) =>
+                ValueListenableBuilder<List<EnhancementChainOption>>(
+              valueListenable: widget.availableChainOptions ??
+                  const _ConstantValueListenable<List<EnhancementChainOption>>(
+                    <EnhancementChainOption>[],
+                  ),
+              builder: (context, availableChainOptions, _) =>
+                  ValueListenableBuilder<EnhancementSlotBindings>(
+                valueListenable: widget.slotBindings ??
+                    const _ConstantValueListenable<EnhancementSlotBindings>(
+                      EnhancementSlotBindings.defaults,
+                    ),
+                builder: (context, slotBindings, _) => EnhancementCenterPane(
+                  status: status,
+                  onImportRuntime: widget.onImportRuntime,
+                  onRemoveRuntime: widget.onRemoveRuntime,
+                  onSetEnabled: widget.onSetEnhancementEnabled,
+                  onSelectPreset: widget.onSelectEnhancementPreset,
+                  onRefreshPreflight: widget.onRefreshPreflight,
+                  managedRuntime: managedRuntime,
+                  downloadState: downloadState,
+                  onStartManagedInstall: widget.onStartManagedInstall,
+                  onInstallRifeAddon: widget.onInstallRifeAddon,
+                  onPauseManagedDownload: widget.onPauseManagedDownload,
+                  onResumeManagedDownload: widget.onResumeManagedDownload,
+                  onCancelManagedDownload: widget.onCancelManagedDownload,
+                  onSwitchRuntimeSource: widget.onSwitchRuntimeSource,
+                  onUninstallManagedRuntime: widget.onUninstallManagedRuntime,
+                  onClearDownloadCache: widget.onClearDownloadCache,
+                  onSetProxyOverride: widget.onSetProxyOverride,
+                  availableChainOptions: availableChainOptions,
+                  slotBindings: slotBindings,
+                  onBindSlot: widget.onBindSlot,
+                ),
+              ),
             ),
           ),
         ),

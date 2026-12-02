@@ -5,6 +5,33 @@
 
 ## [Unreleased]
 
+## [0.9.3] - 2026-12-02（待真机 A–D 验收）
+
+> **M5.3 启动与封面预加载提速、可控三卡槽增强（`双擎 / 超分 / 补帧`）、控制中心「基本与播放」重构与「关于 Vela」版**（版本线 `0.9.3+13`，渠道沿用 `m5`）。
+> **当前状态**：已完成 `v0.9.3` 全部 4 大支柱代码集成与双包自动化单测门禁，**待真机 A–D 验收**（尚未打 tag 或正式发布）。
+
+### 新增
+
+- **支柱一 · 启动、加载与主页封面预加载提速**：
+  - 16MB 局部 MD5 计算与 BYOR 运行时预检探测/哈希下沉后台 Isolate（`Isolate.run`），消除开片与预检时的 UI 线程阻塞；
+  - 新增 `PlaybackLoadingOverlay` 非阻塞加载指示器与 `0ms` 舞台直进机制，叠加于原生视频孔洞上方展示当前打开阶段与标题；
+  - Windows 窗口坐标、尺寸与最大化状态持久化及跨显示器安全边界回退（`WindowRectBounds`、`vela_settings.json`），支持居中启动；
+  - 简化空态主页，新增按系列归并最近观看记录（`recent_watch_dedup.dart`）与离屏 `libmpv` 封面缩略图预加载缓存（`RecentThumbCache`）；弹幕默认滚动时长调整为 `12s` 并支持 OSD 弹幕控件即时联动。
+- **支柱二 · 可控三卡槽增强（`双擎 / 超分 / 补帧`）与语义化**：
+  - `vela_core` 新增 `EnhancementConfigurableSlot`（`upscale` / `interpolate` / `dualEngine`）、`EnhancementChainOption`、`EnhancementSlotBindings` 与 `QualityTierLabels`（全站统一为 `原画 / 超分 / 补帧 / 双擎`，清理 UI 与测试断言中的 `超分+补帧` 残余）；
+  - `EnhancementRuntimeInspector` 与 `AnimeJaNaiQualityEngine` 扫描受管/BYOR 运行时可用链并校验引用模型文件；`EnhancementConfOverlay` 按三卡槽绑定生成独立 `vela_enhancement.conf` 覆写层，并比对挂载签名按需重建 `@aji` 滤镜链；
+  - 控制中心「画质增强」接入三卡槽绑定卡片，经 `VelaPlayerController` → `VelaShellPage` → `ControlCenterOverlay` → `EnhancementCenterPane` 通过 `ValueListenableBuilder` 局部刷新，不触发播放舞台或弹幕整树重建；跨语义绑链后 OSD 维持语义档位显示，RIFE 音画同步仍取实际挂载链的 `usesRife` 能力。
+- **支柱三 · 控制中心「基本与播放」重构与全局字体/画面比例/解码策略**：
+  - `vela_core` 新增 `PlaybackPreferences`、`PlanBHwdecMode`、`ResolvedHwdecPolicy`、`VideoAspectPreset`、`AppFontPreset` 与 `AppFontConfig`，由 `AppSettingsStore` 原子持久化；
+  - 控制中心「基本与播放」新增自动续播、最小化自动暂停、进度条缩略图预览开关、硬件解码开关与解码器选择（AI 增强激活时自动锁定 `nvdec` 防显存冲突，切回原画后自动恢复）、默认画面比例（同步接入 OSD 画面比例切换卡）及全局字体预设/自定义字体实时生效。
+- **支柱四 · 控制中心「关于 Vela」与版本对齐**：
+  - 新增 `AboutVelaPane`（展示 `VelaBrandMark`、版本号 `0.9.3`、检查更新、更新日志弹窗，以及项目主页/源代码/问题反馈/MIT 许可/第三方许可/致谢链接与诊断摘要直达入口）；
+  - `app_version.dart` 与 `pubspec.yaml` 版本线对齐至 `0.9.3+13`（打包渠道常量保持 `m5`）。
+
+### 合规
+
+- 继续严守零 Rehost、零新增第三方二进制与透明合成基线；官方 Manifest 仍锁定 AnimeJaNai 3.12.5（3/3 组件 SHA-256 已核实，**TensorRT Runtime 与 RIFE 许可证字段仍保持显式 `unresolved`**）。
+
 ## [0.9.2] - 2026-12-02
 
 > **M5.2 启动提速、Vela 自研弹幕引擎 v2、离线简繁与进阶样式、原地自更新与打包瘦身版**（tag `v0.9.2`）：空态冷启提速与居中 `VelaBrandMark` 共享元素平移、弹幕引擎 v2（互相关对齐 / 复读爆发聚类 / 万条 `< 2 ms` 分片窗 / `24 MB` 显存 LRU / 离线三档简繁）、Windows 应用内与本地 `.exe`/`.zip` 原地自更新、`danmu_api/node_modules` 瘦身（`-92%` 文件 / `-80%` 体积）与预算哨兵。

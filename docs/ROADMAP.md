@@ -3,8 +3,9 @@
 > **核心愿景**：以「作品（剧集）」为中心，打破片源、弹幕与画质引擎的绑定——打造「片源无关 × 弹幕永存 × 画质越级」的 `mpv` 内核多平台看番平台。
 
 > **当前状态（2026-12-02）**：
-> - **最新已发布版本**：Stage 1 · M5.2 **v0.9.2 已发布**（tag `v0.9.2`；安装器与便携包已挂 `main` README）。已交付 4 大支柱：启动提速（空态延迟单飞预热 `libmpv`、诊断 SHA-256 懒算）与居中 `VelaBrandMark` 共享元素落位；`package_windows.ps1` `danmu_api/node_modules` 深度瘦身（`19,450 → 1,607` 文件 / `106.8 → 20.9 MiB`）与预算哨兵；Vela 自研弹幕引擎 v2（互相关高能对齐 / 同义复读 `×N` 聚类 / 多维置信度打分 / 分片时间窗 `< 2 ms` / `24 MB` LRU / 离线三档简繁与精细样式设置）；Windows 应用内与本地 `.exe`/`.zip` 原地自更新（Pre-release 通道、强制 `SHA256SUMS.txt` 校验、便携版同卷原子交接回滚）。
-> - **合规与边界**：新增 `OpenCC`（Apache-2.0，来源 `BYVoid/OpenCC v1.4.2` 字符映射表，`packages/vela_core/LICENSE-OpenCC`）登记；官方 Manifest 仍锁定上游 AnimeJaNai 3.12.5 且仅记录元信息，3 个组件摘要已核实（3/3），TensorRT Runtime 与 RIFE 组件许可仍为显式 `unresolved`，零 rehost，零新增第三方二进制。上一正式版 M5.1 **v0.9.1**（tag `v0.9.1`）、M5b **v0.9.0**（tag `v0.9.0`）、M5a **v0.8.0**（tag `v0.8.0` / `009a61e`）与 M4 **v0.7.2**（tag `v0.7.2`）均已发布；`v0.9.3`（控制中心基本/外观/改键重构与真 `.engine` 构建规划）、`v0.10.0` 及 Stage 2（`v1.0.0+`）尚未开始。
+> - **最新已发布正式版本**：Stage 1 · M5.2 **v0.9.2 已发布**（tag `v0.9.2`；安装器与便携包已挂 `main` README）。
+> - **当前集成候选版本（待真机 A–D 验收）**：Stage 1 · M5.3 **v0.9.3**（版本线 `0.9.3+13`，尚未正式发布）已完成 4 大支柱代码集成与双包自动化单测门禁，**待真机 A–D 验收**：① 启动/预检 Isolate 下沉、`PlaybackLoadingOverlay` 0ms 舞台直进、窗口坐标持久化与主页系列归并封面预加载；② 可控三卡槽增强（`双擎 / 超分 / 补帧`）与语义化；③ 控制中心「基本与播放」重构（硬解策略、画面比例、全局字体、自动续播/缩略图开关）；④ 新增控制中心「关于 Vela」页与 `0.9.3` 版本对齐。
+> - **合规与边界**：新增 `OpenCC`（Apache-2.0，来源 `BYVoid/OpenCC v1.4.2` 字符映射表，`packages/vela_core/LICENSE-OpenCC`）登记；官方 Manifest 仍锁定上游 AnimeJaNai 3.12.5 且仅记录元信息，3 个组件摘要已核实（3/3），**TensorRT Runtime 与 RIFE 组件许可仍为显式 `unresolved`**，零 rehost，零新增第三方二进制。上一正式版 M5.1 **v0.9.1**（tag `v0.9.1`）、M5b **v0.9.0**（tag `v0.9.0`）、M5a **v0.8.0**（tag `v0.8.0` / `009a61e`）与 M4 **v0.7.2**（tag `v0.7.2`）均已发布；真 `.engine` 构建、builder pack、`v0.10.0` 及 Stage 2（`v1.0.0+`）尚未开始。
 
 ---
 
@@ -93,6 +94,13 @@
 - **打包瘦身与预算哨兵**：`packaging/package_windows.ps1` `danmu_api/node_modules` 深度瘦身（`19,450 → 1,607` 文件 / `106.8 → 20.9 MiB`）与体积/文件数预算哨兵。
 - **Vela 自研弹幕引擎 v2**：跨源高能波形互相关自动对齐、同义复读爆发聚类（`×N`）、多维匹配置信度打分；桌面渲染分片/滑动时间窗（万条 `< 2 ms`）、`150ms` 预热与帧光栅配额、`24 MB` 显存字节上限 LRU；离线三档简繁转换（`OpenCC v1.4.2` Apache-2.0）与精细弹幕样式设置。
 - **Windows 原地自更新**：应用内自动更新与本地 `.exe`/`.zip` 原地升级、Pre-release 实验版通道、强制 `SHA256SUMS.txt` 校验、安装版覆盖升级与便携版防 DLL 锁同卷原子交接回滚（100% 保护 `VelaDataDir` 与受管运行时）。
+
+**M5.3 集成（v0.9.3 / 0.9.3+13 · 待真机 A–D 验收）**
+
+- **启动、加载与主页封面预加载提速**：16MB 局部 MD5 与 BYOR 预检探测/哈希下沉后台 Isolate；0ms 秒进播放舞台叠加非阻塞 `PlaybackLoadingOverlay`；窗口坐标与最大化状态持久化及跨显示器安全边界回退（`WindowRectBounds` / `vela_settings.json`）；空态主页按系列归并最近观看并预加载有界封面缓存（`RecentThumbCache`），弹幕默认滚动时长调至 `12s`。
+- **可控三卡槽增强（`双擎 / 超分 / 补帧`）与语义化**：`EnhancementConfigurableSlot` / `EnhancementSlotBindings` / `QualityTierLabels` 全站统一语义命名（清理 `超分+补帧` 残余）；`EnhancementConfOverlay` 独立覆写三卡槽并按签名重建 `@aji`；控制中心三卡槽通过 `ValueListenableBuilder` 局部刷新接入 `EnhancementService`，跨语义绑链后 OSD 保持语义档位、RIFE 同步遵循实际链能力。
+- **控制中心「基本与播放」重构**：新增自动续播、最小化自动暂停、缩略图预览开关、硬件解码模式与 AI 增强 `nvdec` 自动锁定、默认画面比例（联动 OSD 画面比例切换卡）及全局字体预设/自定义实时生效。
+- **控制中心「关于 Vela」与版本对齐**：新增 `AboutVelaPane`（版本、检查更新、更新日志、项目/许可/致谢与诊断入口）并对齐 `0.9.3+13`；官方 Manifest 仍锁定 AnimeJaNai 3.12.5（TensorRT Runtime 与 RIFE 许可保持 `unresolved`），待真机 A–D 验收后发布。
 
 **M5a 非目标**：不 rehost / 随包携带任何 `aji*.dll`、`nvinfer_11.dll`、`.onnx`、`.engine`；不做非 NVIDIA 增强（GLSL / DirectML / NCNN）、真 engine 构建、builder pack、下载器 / 7z、自适应降档、常驻侧边栏多页壳、Win32 HWND 切页、媒体库 / 海报墙与第三方扩源；不改 `docs/assets/*.svg` 与 README 整体版式。
 

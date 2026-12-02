@@ -368,6 +368,27 @@ class VelaPlayerController extends ChangeNotifier {
   ValueNotifier<ManagedRuntimeSnapshot> get managedRuntimeState =>
       _managedRuntimeState;
 
+  static const ValueListenable<List<EnhancementChainOption>>
+      _emptyChainOptions =
+      _ControllerConstantValueListenable<List<EnhancementChainOption>>(
+    <EnhancementChainOption>[],
+  );
+  static const ValueListenable<EnhancementSlotBindings> _defaultSlotBindings =
+      _ControllerConstantValueListenable<EnhancementSlotBindings>(
+    EnhancementSlotBindings.defaults,
+  );
+
+  /// Available AnimeJaNai chains across managed and BYOR runtimes; updates
+  /// via `ValueNotifier` without rebuilding the stage.
+  ValueListenable<List<EnhancementChainOption>>
+      get availableChainOptionsNotifier =>
+          _enhancementService?.availableChainOptionsNotifier ??
+          _emptyChainOptions;
+
+  /// Persisted chain bindings for the three configurable enhancement cards.
+  ValueListenable<EnhancementSlotBindings> get slotBindingsNotifier =>
+      _enhancementService?.slotBindingsNotifier ?? _defaultSlotBindings;
+
   /// Redacted download-proxy mode the M5b installer resolved last, or `null`
   /// when no managed installer exists (BYOR-only / legacy setups). The value
   /// never carries a proxy host or port, only the `direct|system|custom` kind.
@@ -1128,11 +1149,12 @@ class VelaPlayerController extends ChangeNotifier {
     _subs.add(
       qualityEngine.activeSlotStream.listen((slot) {
         if (_disposed) return;
+        final changed = _activeSlot != slot;
         _activeSlot = slot;
         if (_qualityTransitions == 0) {
           unawaited(_applyHwdecPolicyIfAvailable());
+          if (changed) notifyListeners();
         }
-        notifyListeners();
       }),
     );
 
@@ -3075,6 +3097,25 @@ class VelaPlayerController extends ChangeNotifier {
     await _enhancementInstaller?.refreshState();
   }
 
+  /// Binds a configurable enhancement card ([slot]) to [optionId] (`null`
+  /// restores the runtime default) without rebuilding the playback stage.
+  Future<void> setSlotBinding(
+    EnhancementConfigurableSlot slot,
+    String? optionId,
+  ) async {
+    final service = _enhancementService;
+    if (_disposed || service == null) return;
+    await _withEnhancementHwdec(
+      _mayActivateEnhancement(service),
+      () => service.setSlotBinding(slot, optionId),
+    );
+    if (_disposed) return;
+    _syncQualityStateFromEngine();
+    final status = service.status;
+    _publishEnhancementStatus(status);
+    _enforceSpeedLock(announce: status.isActive);
+  }
+
   Future<void> _syncAfterManagedMutation(
     EnhancementInstallerService installer,
   ) async {
@@ -3124,18 +3165,21 @@ class VelaPlayerController extends ChangeNotifier {
   bool _mayActivateEnhancement(VelaEnhancementService service) =>
       service.preferences.enabled && service.preferences.preset.requiresRuntime;
 
-  /// Maps a slot's capabilities to the equivalent [EnhancementPreset].
+  /// Maps a slot's semantic tier (falling back to capability flags for custom
+  /// slots) to the equivalent [EnhancementPreset].
   EnhancementPreset _presetForSlotSpec(QualitySlotSpec spec) {
     if (spec.slotIndex == 0 || (!spec.usesUpscale && !spec.usesRife)) {
       return EnhancementPreset.s0Passthrough;
     }
-    if (spec.usesUpscale && spec.usesRife) {
-      return EnhancementPreset.s1UpscaleRife;
-    }
-    if (spec.usesRife) {
-      return EnhancementPreset.s3RifeOnly;
-    }
-    return EnhancementPreset.s2AjiBalanced;
+    return switch (spec.tier) {
+      QualityTier.flagship => EnhancementPreset.s1UpscaleRife,
+      QualityTier.upscaleOnly => EnhancementPreset.s2AjiBalanced,
+      QualityTier.interpolationOnly => EnhancementPreset.s3RifeOnly,
+      _ when spec.usesUpscale && spec.usesRife =>
+        EnhancementPreset.s1UpscaleRife,
+      _ when spec.usesRife => EnhancementPreset.s3RifeOnly,
+      _ => EnhancementPreset.s2AjiBalanced,
+    };
   }
 
   /// Builds an updated [EnhancementStatus] preserving the runtime/preflight
@@ -4056,4 +4100,19 @@ class _SilentBangumiSearchClient implements BangumiSearchClient {
   @override
   Future<List<BangumiSubjectCandidate>> searchAnime(String cleanKeyword) async =>
       const <BangumiSubjectCandidate>[];
+}
+
+class _ControllerConstantValueListenable<T> implements ValueListenable<T> {
+  const _ControllerConstantValueListenable(this._value);
+
+  final T _value;
+
+  @override
+  T get value => _value;
+
+  @override
+  void addListener(VoidCallback listener) {}
+
+  @override
+  void removeListener(VoidCallback listener) {}
 }
