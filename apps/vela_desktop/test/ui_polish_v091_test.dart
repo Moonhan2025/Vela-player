@@ -210,13 +210,16 @@ void main() {
       expect(qualitySlotModelSubtitle(duplicateLabel), isNull);
     });
 
-    testWidgets('EmptyStageHome renders VelaBrandMark and plain-language slot/recent labels', (
+    testWidgets('EmptyStageHome renders VelaBrandMark and recent progress', (
       WidgetTester tester,
     ) async {
       await tester.binding.setSurfaceSize(const Size(1280, 720));
       addTearDown(() => tester.binding.setSurfaceSize(null));
 
       final history = LocalWatchHistoryStore(persistToDisk: false);
+      final controller = _createTestController(historyStore: history);
+      addTearDown(controller.dispose);
+      await tester.runAsync(() => controller.initialize());
       await history.upsert(
         RecentWatchEntry(
           locator: 'C:/anime/ep01.mkv',
@@ -228,10 +231,6 @@ void main() {
           lastSlot: 0,
         ),
       );
-      final controller = _createTestController(historyStore: history);
-      addTearDown(controller.dispose);
-      await tester.runAsync(() => controller.initialize());
-
       await tester.pumpWidget(
         MaterialApp(
           theme: velaDesktopTheme(),
@@ -241,7 +240,9 @@ void main() {
       await tester.pump();
 
       expect(find.byType(VelaBrandMark), findsOneWidget);
-      expect(find.text('原画'), findsWidgets);
+      expect(find.text('Test Anime'), findsOneWidget);
+      expect(find.text('第 1 集 · 04:12 / 24:00'), findsOneWidget);
+      expect(find.text('预设画质'), findsNothing);
       expect(find.textContaining('槽位 0'), findsNothing);
       expect(find.textContaining('display-resample'), findsNothing);
       expect(find.textContaining('tscale=oversample'), findsNothing);

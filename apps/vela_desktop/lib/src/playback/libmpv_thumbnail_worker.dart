@@ -176,6 +176,30 @@ class LibmpvThumbnailFrameDecoder implements ThumbnailFrameDecoder {
 
   final String? libmpvPath;
 
+  /// A one-shot offscreen session, independent of the hover seek queue.
+  /// [temporaryPath] is allocated by the caller under the thumbnail cache.
+  static Future<bool> writeRecentCoverJpeg({
+    required String libmpvPath,
+    required String locator,
+    required Duration position,
+    required String temporaryPath,
+  }) async {
+    if (!Platform.isWindows) return false;
+    try {
+      return await Isolate.run(() {
+        final session = _OffscreenMpvWorker(libmpvPath);
+        try {
+          return session.open(_normalizeLocalFilePath(locator), jpegCover: true)
+              && session.writeCoverJpeg(position.inMilliseconds, temporaryPath);
+        } finally {
+          session.close();
+        }
+      }, debugName: 'vela_recent_cover');
+    } catch (_) {
+      return false;
+    }
+  }
+
   ReceivePort? _receivePort;
   ReceivePort? _exitPort;
   ReceivePort? _errorPort;
@@ -650,7 +674,7 @@ final class _OffscreenMpvWorker {
   Pointer<Void> _renderCtx = nullptr;
   bool _hasVideo = false;
 
-  bool open(String locator) {
+  bool open(String locator, {bool jpegCover = false}) {
     close();
     final trimmed = locator.trim();
     if (trimmed.isEmpty) {
@@ -678,6 +702,19 @@ final class _OffscreenMpvWorker {
     try {
       for (final entry in _offscreenOptions.entries) {
         _setOptionString(bindings, h, entry.key, entry.value);
+      }
+      if (jpegCover) {
+        const options = {
+          'screenshot-format': 'jpg',
+          'screenshot-jpeg-quality': '75',
+          'screenshot-sw': 'yes',
+          'vf': 'lavfi=[scale=320:180:force_original_aspect_ratio=decrease:'
+              'force_divisible_by=2,pad=320:180:(ow-iw)/2:(oh-ih)/2,'
+              'setsar=1,format=yuv420p]',
+        };
+        for (final entry in options.entries) {
+          _setOptionString(bindings, h, entry.key, entry.value);
+        }
       }
 
       if (bindings.mpvInitialize(h) < 0) {
@@ -755,6 +792,20 @@ final class _OffscreenMpvWorker {
       close();
       return false;
     }
+  }
+
+  bool writeCoverJpeg(int positionMs, String temporaryPath) {
+    final frame = decodeFrameAt(
+      positionMs: positionMs,
+      width: 320,
+      height: 180,
+    );
+    if (frame == null) return false;
+    return _runCommand(_bindings!, _mpvHandle, [
+      'screenshot-to-file',
+      temporaryPath,
+      'video',
+    ]) >= 0;
   }
 
   TransferableTypedData? decodeFrameAt({

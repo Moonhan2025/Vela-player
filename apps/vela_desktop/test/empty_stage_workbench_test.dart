@@ -9,148 +9,45 @@ import 'package:vela_desktop/src/ui/media_stats_overlay.dart';
 import 'control_center_ui_test.dart';
 
 void main() {
-  testWidgets('empty workbench exposes the capsule and control-centre entry', (
+  testWidgets('home keeps two actions and the opaque mask at narrow widths', (
     WidgetTester tester,
   ) async {
-    await tester.binding.setSurfaceSize(const Size(1280, 720));
-    addTearDown(() => tester.binding.setSurfaceSize(null));
-
     final controller = createControlCenterTestController();
     addTearDown(controller.dispose);
-    final status = ValueNotifier<EnhancementStatus>(
-      testEnhancementStatus(
-        activation: EnhancementActivation.ready,
-        requested: EnhancementPreset.s0Passthrough,
-        resolvedSlot: 0,
-      ),
-    );
+    addTearDown(() => tester.binding.setSurfaceSize(null));
     var opened = 0;
 
-    await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          body: EmptyStageHome(
-            controller: controller,
-            enhancementStatus: status,
-            onOpenControlCenter: () => opened++,
+    for (final size in [const Size(900, 600), const Size(600, 480)]) {
+      await tester.binding.setSurfaceSize(size);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: EmptyStageHome(
+              controller: controller,
+              onOpenControlCenter: () => opened++,
+            ),
           ),
         ),
-      ),
-    );
-    await tester.pump();
+      );
+      final mask = tester.widget<ColoredBox>(
+        find.byKey(const ValueKey<String>('empty-stage-mask')),
+      );
+      expect(mask.color, const Color(0xFF0D0D0D));
+      expect(find.text('打开本地视频'), findsOneWidget);
+      expect(find.text('控制中心'), findsOneWidget);
+      expect(find.byType(FilledButton), findsOneWidget);
+      expect(find.byType(OutlinedButton), findsOneWidget);
+      expect(find.byType(EnhancementStatusCapsule), findsNothing);
+      expect(find.byKey(const ValueKey<String>('empty-slot-strip')), findsNothing);
+      expect(find.text('预设画质'), findsNothing);
+      expect(find.textContaining('Plan B Vulkan'), findsNothing);
+      expect(find.textContaining('danmu_api'), findsNothing);
+      expect(find.textContaining('未配置超分运行时'), findsNothing);
+      expect(tester.takeException(), isNull);
+    }
 
-    // Existing workbench keys are preserved.
-    expect(
-      find.byKey(const ValueKey<String>('empty-stage-mask')),
-      findsOneWidget,
-    );
-    expect(
-      find.byKey(const ValueKey<String>('empty-slot-strip')),
-      findsOneWidget,
-    );
-    expect(
-      find.byKey(const ValueKey<String>('empty-open-control-center')),
-      findsOneWidget,
-    );
-    expect(
-      find.byKey(const ValueKey<String>('enhancement-status-capsule-ready')),
-      findsOneWidget,
-    );
-    // The legacy conf-based chip must not contradict the capsule.
-    expect(find.textContaining('未配置超分运行时'), findsNothing);
-    expect(find.textContaining('AnimeJaNai TensorRT 就绪'), findsNothing);
-
-    await tester.tap(
-      find.byKey(const ValueKey<String>('empty-open-control-center')),
-    );
-    await tester.pump();
+    await tester.tap(find.byKey(const ValueKey<String>('empty-open-control-center')));
     expect(opened, 1);
-
-    // The capsule is a second entry to the same callback.
-    await tester.tap(
-      find.byKey(const ValueKey<String>('enhancement-status-capsule-ready')),
-    );
-    await tester.pump();
-    expect(opened, 2);
-
-    // External status flips refresh only the capsule subtree.
-    status.value = testEnhancementStatus(
-      activation: EnhancementActivation.active,
-    );
-    await tester.pump();
-    expect(
-      find.byKey(const ValueKey<String>('enhancement-status-capsule-active')),
-      findsOneWidget,
-    );
-    expect(find.textContaining('已启用'), findsOneWidget);
-    expect(find.textContaining('未配置超分运行时'), findsNothing);
-    expect(tester.takeException(), isNull);
-
-    // Narrow empty stage must stay overflow-free.
-    await tester.binding.setSurfaceSize(const Size(640, 480));
-    await tester.pump();
-    expect(tester.takeException(), isNull);
-  });
-
-  testWidgets('legacy constructor calls keep working without new params', (
-    WidgetTester tester,
-  ) async {
-    final controller = createControlCenterTestController();
-    addTearDown(controller.dispose);
-    await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(body: EmptyStageHome(controller: controller)),
-      ),
-    );
-    await tester.pump();
-    expect(
-      find.byKey(const ValueKey<String>('empty-stage-mask')),
-      findsOneWidget,
-    );
-    expect(find.byType(EnhancementStatusCapsule), findsNothing);
-    expect(
-      find.byKey(const ValueKey<String>('empty-open-control-center')),
-      findsNothing,
-    );
-    // Without the capsule the legacy chip keeps its original wording.
-    expect(find.text('未配置超分运行时（直通可用）'), findsOneWidget);
-  });
-
-  testWidgets('notConfigured capsule suppresses the legacy Aji chip', (
-    WidgetTester tester,
-  ) async {
-    final controller = createControlCenterTestController();
-    addTearDown(controller.dispose);
-    final status = ValueNotifier<EnhancementStatus>(
-      testEnhancementStatus(
-        activation: EnhancementActivation.notConfigured,
-        enabled: true,
-        runtimeRoot: '',
-      ),
-    );
-
-    await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          body: EmptyStageHome(
-            controller: controller,
-            enhancementStatus: status,
-          ),
-        ),
-      ),
-    );
-    await tester.pump();
-
-    expect(
-      find.byKey(
-        const ValueKey<String>('enhancement-status-capsule-notConfigured'),
-      ),
-      findsOneWidget,
-    );
-    expect(find.text('未配置增强运行时'), findsOneWidget);
-    expect(find.textContaining('未配置超分运行时'), findsNothing);
-    expect(find.textContaining('AnimeJaNai TensorRT 就绪'), findsNothing);
-    expect(tester.takeException(), isNull);
   });
 
   testWidgets('i/T render page shows the exact out-of-range passthrough copy', (

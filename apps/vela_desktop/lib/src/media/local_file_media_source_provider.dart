@@ -21,6 +21,9 @@ class RecentWatchEntry {
     required this.lastOpenedAt,
     this.lastSlot = 0,
     this.partialHash16Mb,
+    this.bangumiSubjectId,
+    this.bangumiChineseTitle,
+    this.thumbnailKey,
   });
 
   final String locator;
@@ -31,6 +34,42 @@ class RecentWatchEntry {
   final DateTime lastOpenedAt;
   final int lastSlot;
   final String? partialHash16Mb;
+  final int? bangumiSubjectId;
+  final String? bangumiChineseTitle;
+  final String? thumbnailKey;
+
+  FilenameMediaClaims get titleClaims =>
+      MediaTitleSanitizer.parseFilename(displayTitle);
+
+  String get homeTitle {
+    final chinese = bangumiChineseTitle?.trim();
+    if (chinese != null && chinese.isNotEmpty) return chinese;
+    final claims = titleClaims;
+    return claims.cleanSeriesTitle.isEmpty ? claims.rawFileName : claims.cleanSeriesTitle;
+  }
+
+  String get thumbnailSourceKey => deriveThumbnailCacheKey(
+    '${partialHash16Mb ?? ''}\n${LocalWatchHistoryStore._normalizeLocator(locator)}',
+  );
+
+  RecentWatchEntry _withMetadata({
+    int? subjectId,
+    String? chineseTitle,
+    String? coverKey,
+    String? partialHash,
+  }) => RecentWatchEntry(
+    locator: locator,
+    displayTitle: displayTitle,
+    episodeKey: episodeKey,
+    lastPosition: lastPosition,
+    duration: duration,
+    lastOpenedAt: lastOpenedAt,
+    lastSlot: lastSlot,
+    partialHash16Mb: partialHash16Mb ?? partialHash,
+    bangumiSubjectId: subjectId ?? bangumiSubjectId,
+    bangumiChineseTitle: chineseTitle ?? bangumiChineseTitle,
+    thumbnailKey: coverKey ?? thumbnailKey,
+  );
 
   double get progress {
     if (duration <= Duration.zero) return 0.0;
@@ -46,6 +85,9 @@ class RecentWatchEntry {
         'lastOpenedAt': lastOpenedAt.toIso8601String(),
         'lastSlot': lastSlot,
         if (partialHash16Mb != null) 'partialHash16Mb': partialHash16Mb,
+        if (bangumiSubjectId != null) 'bangumiSubjectId': bangumiSubjectId,
+        if (bangumiChineseTitle != null) 'bangumiChineseTitle': bangumiChineseTitle,
+        if (thumbnailKey != null) 'thumbnailKey': thumbnailKey,
       };
 
   static RecentWatchEntry? fromJson(Object? raw) {
@@ -60,6 +102,9 @@ class RecentWatchEntry {
     final openedRaw = raw['lastOpenedAt'] as String?;
     final openedAt =
         openedRaw != null ? DateTime.tryParse(openedRaw) ?? DateTime.now() : DateTime.now();
+    final subjectId = raw['bangumiSubjectId'];
+    final chineseTitle = raw['bangumiChineseTitle'];
+    final coverKey = raw['thumbnailKey'];
     return RecentWatchEntry(
       locator: locator,
       displayTitle: displayTitle,
@@ -69,6 +114,9 @@ class RecentWatchEntry {
       lastOpenedAt: openedAt,
       lastSlot: (raw['lastSlot'] as num?)?.toInt() ?? 0,
       partialHash16Mb: raw['partialHash16Mb'] as String?,
+      bangumiSubjectId: subjectId is int && subjectId > 0 ? subjectId : null,
+      bangumiChineseTitle: chineseTitle is String ? chineseTitle : null,
+      thumbnailKey: coverKey is String ? coverKey : null,
     );
   }
 }
@@ -86,8 +134,28 @@ class LocalWatchHistoryStore implements ManualTitleOverrideStore {
   final bool persistToDisk;
   final List<RecentWatchEntry> _entries = <RecentWatchEntry>[];
   final Map<String, String> _displayOverrides = <String, String>{};
+  Future<void> _saveTail = Future<void>.value();
 
   List<RecentWatchEntry> get entries => List<RecentWatchEntry>.unmodifiable(_entries);
+
+  /// The home view groups series while locator lookups retain episode progress.
+  List<RecentWatchEntry> get seriesEntries => deduplicateRecentWatch(
+    _entries,
+    series: (entry) {
+      final claims = entry.titleClaims;
+      final season = claims.seasonNumber;
+      final title = claims.cleanSeriesTitle;
+      return (
+        subjectId: entry.bangumiSubjectId,
+        chineseTitle: entry.bangumiChineseTitle,
+        fallbackTitle: season != null &&
+                MediaTitleSanitizer.extractSeasonHint(title) == null
+            ? '$title S$season'
+            : title,
+      );
+    },
+    lastOpenedAt: (entry) => entry.lastOpenedAt,
+  );
 
   /// Read-only snapshot of persisted manual display titles keyed by identityKey.
   Map<String, String> get displayOverrides =>
@@ -159,6 +227,18 @@ class LocalWatchHistoryStore implements ManualTitleOverrideStore {
   }
 
   Future<void> upsert(RecentWatchEntry entry) async {
+    final previous = findByLocator(entry.locator);
+    if (previous != null &&
+        (previous.partialHash16Mb == null ||
+            entry.partialHash16Mb == null ||
+            previous.partialHash16Mb == entry.partialHash16Mb)) {
+      entry = entry._withMetadata(
+        subjectId: entry.bangumiSubjectId ?? previous.bangumiSubjectId,
+        chineseTitle: entry.bangumiChineseTitle ?? previous.bangumiChineseTitle,
+        coverKey: entry.thumbnailKey ?? previous.thumbnailKey,
+        partialHash: previous.partialHash16Mb,
+      );
+    }
     final normalized = _normalizeLocator(entry.locator);
     _entries.removeWhere((e) => _normalizeLocator(e.locator) == normalized);
     _entries.insert(0, entry);
@@ -168,14 +248,47 @@ class LocalWatchHistoryStore implements ManualTitleOverrideStore {
     await _save();
   }
 
+  /// Patches async match/capture results without changing progress or order.
+  Future<void> updateRecentMetadata(
+    String locator, {
+    String? expectedThumbnailSourceKey,
+    int? bangumiSubjectId,
+    String? bangumiChineseTitle,
+    String? thumbnailKey,
+  }) async {
+    final normalized = _normalizeLocator(locator);
+    final index = _entries.indexWhere((e) => _normalizeLocator(e.locator) == normalized);
+    if (index < 0) return;
+    final entry = _entries[index];
+    if (expectedThumbnailSourceKey != null &&
+        entry.thumbnailSourceKey != expectedThumbnailSourceKey) {
+      return;
+    }
+    if ((bangumiSubjectId == null || bangumiSubjectId == entry.bangumiSubjectId) &&
+        (bangumiChineseTitle == null || bangumiChineseTitle == entry.bangumiChineseTitle) &&
+        (thumbnailKey == null || thumbnailKey == entry.thumbnailKey)) {
+      return;
+    }
+    _entries[index] = entry._withMetadata(
+      subjectId: bangumiSubjectId,
+      chineseTitle: bangumiChineseTitle,
+      coverKey: thumbnailKey,
+    );
+    await _save();
+  }
+
   Future<void> remove(String locator) async {
     final normalized = _normalizeLocator(locator);
     _entries.removeWhere((e) => _normalizeLocator(e.locator) == normalized);
     await _save();
   }
 
-  Future<void> _save() async {
-    if (!persistToDisk) return;
+  Future<void> _save() {
+    if (!persistToDisk) return Future<void>.value();
+    return _saveTail = _saveTail.then((_) => _writeState());
+  }
+
+  Future<void> _writeState() async {
     try {
       final file = File(_stateFilePath);
       await file.parent.create(recursive: true);

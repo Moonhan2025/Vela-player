@@ -13,6 +13,7 @@ export 'src/media/bangumi_title_matcher.dart';
 export 'src/media/media_display_info.dart';
 export 'src/media/media_source.dart';
 export 'src/media/playback_queue.dart';
+export 'src/media/recent_watch_dedup.dart';
 export 'src/playback/playback_clock_pll.dart';
 export 'src/playback/player_backend.dart';
 export 'src/playback/surface_host.dart';

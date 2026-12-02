@@ -36,9 +36,9 @@ const _item = MediaItem(
 );
 
 void main() {
-  group('empty-stage slot preview strip', () {
+  group('empty-stage home', () {
     testWidgets(
-      'every slot chip stays fully inside the strip at the drawer-narrowed width',
+      'configured quality slots stay out of the home page',
       (WidgetTester tester) async {
         await tester.binding.setSurfaceSize(const Size(1280, 720));
         addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -74,41 +74,12 @@ void main() {
 
         expect(find.byType(EmptyStageHome), findsOneWidget);
         expect(controller.qualitySlots, hasLength(5));
-
-        // The empty stage now always spans the full window: the old right-side
-        // diagnostics drawer (which stole 380 logical px) is gone, so the strip
-        // keeps its 840 px cap and every chip must stay inside it.
-        final stripRect = tester.getRect(
+        expect(
           find.byKey(const ValueKey<String>('empty-slot-strip')),
+          findsNothing,
         );
-        expect(stripRect.width, lessThanOrEqualTo(840));
-        for (final slot in controller.qualitySlots) {
-          final chipFinder = find.byKey(
-            ValueKey<String>('empty-slot-chip-${slot.slotIndex}'),
-          );
-          expect(chipFinder, findsOneWidget);
-          final chipRect = tester.getRect(chipFinder);
-          expect(
-            chipRect.left,
-            greaterThanOrEqualTo(stripRect.left - 0.5),
-            reason: 'S${slot.slotIndex} clipped on the left',
-          );
-          expect(
-            chipRect.right,
-            lessThanOrEqualTo(stripRect.right + 0.5),
-            reason: 'S${slot.slotIndex} clipped on the right',
-          );
-          expect(
-            chipRect.top,
-            greaterThanOrEqualTo(stripRect.top - 0.5),
-            reason: 'S${slot.slotIndex} clipped on the top',
-          );
-          expect(
-            chipRect.bottom,
-            lessThanOrEqualTo(stripRect.bottom + 0.5),
-            reason: 'S${slot.slotIndex} clipped on the bottom',
-          );
-        }
+        expect(find.text('预设画质'), findsNothing);
+        expect(tester.takeException(), isNull);
         // No RenderFlex overflow / unbounded constraint error was reported.
         expect(tester.takeException(), isNull);
       },

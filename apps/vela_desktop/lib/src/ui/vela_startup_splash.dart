@@ -17,11 +17,13 @@ class VelaStartupSplash extends StatefulWidget {
     required this.onFinished,
     this.skip = false,
     this.destinationKey,
+    this.prepareHome,
   });
 
   final VoidCallback onFinished;
   final bool skip;
   final GlobalKey? destinationKey;
+  final Future<void> Function(BuildContext)? prepareHome;
 
   @override
   State<VelaStartupSplash> createState() => _VelaStartupSplashState();
@@ -54,6 +56,8 @@ class _VelaStartupSplashState extends State<VelaStartupSplash>
   late final Animation<double> _wordmarkOffsetY;
   late final Animation<double> _fadeOutOpacity;
   bool _finished = false;
+  bool _homeReady = false;
+  bool _preparationStarted = false;
 
   @override
   void initState() {
@@ -63,6 +67,30 @@ class _VelaStartupSplashState extends State<VelaStartupSplash>
       return;
     }
     _initAndStartAnimation();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_preparationStarted || widget.skip) return;
+    _preparationStarted = true;
+    final prepare = widget.prepareHome;
+    if (prepare == null) {
+      _homeReady = true;
+    } else {
+      unawaited(_prepareHome(prepare));
+    }
+  }
+
+  Future<void> _prepareHome(Future<void> Function(BuildContext) prepare) async {
+    try {
+      await prepare(context);
+    } catch (_) {
+      // Artwork is optional. Keep the splash usable on cache failures.
+    }
+    if (!mounted || _finished) return;
+    setState(() => _homeReady = true);
+    if (_controller?.isCompleted ?? false) _finishOnce();
   }
 
   void _initAndStartAnimation() {
@@ -132,7 +160,7 @@ class _VelaStartupSplashState extends State<VelaStartupSplash>
   void _onAnimationStatus(AnimationStatus status) {
     if (status == AnimationStatus.completed) {
       _controller?.stop();
-      _finishOnce();
+      if (_homeReady) _finishOnce();
     }
   }
 
@@ -233,7 +261,7 @@ class _VelaStartupSplashState extends State<VelaStartupSplash>
           fit: StackFit.expand,
           children: <Widget>[
             Opacity(
-              opacity: _fadeOutOpacity.value,
+              opacity: _homeReady ? _fadeOutOpacity.value : 1,
               child: ColoredBox(
                 key: const ValueKey<String>('vela-startup-splash'),
                 color: const Color(0xFF0D0D0D),

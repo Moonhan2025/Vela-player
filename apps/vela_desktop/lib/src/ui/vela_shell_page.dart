@@ -1,15 +1,18 @@
 import 'dart:async';
-import 'dart:io' show Platform;
+import 'dart:io' show File, Platform;
 
 import 'package:flutter/foundation.dart' show kIsWeb;
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
-import 'package:vela_core/vela_core.dart' show PlaybackStatus;
+import 'package:vela_core/vela_core.dart'
+    show DisplayTitleSource, MediaItem, MediaSourceKind, PlaybackStatus;
 
 import '../app/vela_player_controller.dart';
 import '../danmaku/vela_danmaku_pipeline.dart';
+import '../media/local_file_media_source_provider.dart';
+import '../media/recent_thumb_cache.dart';
 import '../playback/libmpv_thumbnail_worker.dart';
 import '../playback/thumbnail_preview_service.dart';
 import '../playback/win32_ime_guard.dart';
@@ -36,12 +39,14 @@ class VelaShellPage extends StatefulWidget {
     this.startupArgs = const <String>[],
     this.imeGuard,
     this.thumbnailService,
+    this.recentThumbCache,
   });
 
   final VelaPlayerController controller;
   final List<String> startupArgs;
   final PlatformImeGuard? imeGuard;
   final ThumbnailPreviewService? thumbnailService;
+  final RecentThumbCache? recentThumbCache;
 
   @override
   State<VelaShellPage> createState() => _VelaShellPageState();
@@ -104,6 +109,18 @@ class _VelaShellPageState extends State<VelaShellPage>
   String? _lastSyncedThumbLocator;
   Duration _lastSyncedThumbDuration = Duration.zero;
   late bool _splashDone = widget.startupArgs.isNotEmpty;
+  late final Future<void> _startupSetup;
+  late final _recentThumbCache = widget.recentThumbCache ?? RecentThumbCache();
+  late final _thumbnailLibmpvPath =
+      widget.controller.runtimeConfig.resolveLibmpvPath();
+  Map<String, File> _homeThumbnails = const {};
+  final _preparedThumbnails = <String, File>{};
+  Future<void> _coverJobs = Future<void>.value();
+  MediaItem? _coverItem;
+  RecentWatchEntry? _coverEntry;
+  Duration _coverPosition = Duration.zero;
+  String? _coverRequestedKey;
+  bool _coverFailed = false;
 
   @override
   void initState() {
@@ -114,15 +131,34 @@ class _VelaShellPageState extends State<VelaShellPage>
     FocusManager.instance.addListener(_syncImeWithFocus);
     _ticker = createTicker(_onTick)..start();
     widget.controller.addListener(_onControllerChanged);
+    widget.controller.displayInfoListenable.addListener(_persistRecentTitle);
     unawaited(widget.controller.loadPlaybackUiSettings());
-    unawaited(widget.controller.initialize(
+    _startupSetup = widget.controller.initialize(
       startupArgs: widget.startupArgs,
       dismissEmptyStartup: _dismissStartupSplash,
-    ));
+    );
+    unawaited(_startupSetup);
     _syncThumbnailMediaSource();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _syncImeWithFocus();
     });
+  }
+
+  Future<void> _prepareStartupCovers(BuildContext splashContext) async {
+    const budget = Duration(milliseconds: 450);
+    final watch = Stopwatch()..start();
+    final historyReady = await _startupSetup
+        .then((_) => true)
+        .timeout(budget, onTimeout: () => false);
+    if (!historyReady || !splashContext.mounted || _splashDone) return;
+    final covers = await _recentThumbCache.precacheTopEntries(
+      splashContext,
+      widget.controller.historyStore.seriesEntries,
+      timeout: budget - watch.elapsed,
+    );
+    if (!mounted || _splashDone) return;
+    _preparedThumbnails.addAll(covers);
+    setState(() => _homeThumbnails = covers);
   }
 
   bool _dismissStartupSplash() {
@@ -158,7 +194,7 @@ class _VelaShellPageState extends State<VelaShellPage>
     } else {
       _thumbnailService = DefaultThumbnailPreviewService(
         decoder: LibmpvThumbnailFrameDecoder(
-          libmpvPath: widget.controller.runtimeConfig.resolveLibmpvPath(),
+          libmpvPath: _thumbnailLibmpvPath,
         ),
       );
       _ownsThumbnailService = true;
@@ -204,6 +240,7 @@ class _VelaShellPageState extends State<VelaShellPage>
     WidgetsBinding.instance.removeObserver(this);
     FocusManager.instance.removeListener(_syncImeWithFocus);
     widget.controller.removeListener(_onControllerChanged);
+    widget.controller.displayInfoListenable.removeListener(_persistRecentTitle);
     _osdHideTimer?.cancel();
     _ticker.dispose();
     _uiFps.dispose();
@@ -223,6 +260,7 @@ class _VelaShellPageState extends State<VelaShellPage>
   void _onControllerChanged() {
     final mediaVisible = widget.controller.mediaVisible;
     final isPlaying = widget.controller.playbackState.isPlaying;
+    _syncRecentCover();
     if (!mediaVisible &&
         _statsOverlayMode.value != MediaStatsOverlayMode.hidden) {
       _statsOverlayMode.value = MediaStatsOverlayMode.hidden;
@@ -294,6 +332,127 @@ class _VelaShellPageState extends State<VelaShellPage>
     }
 
     _syncThumbnailMediaSource();
+  }
+
+  void _persistRecentTitle() {
+    final ctrl = widget.controller;
+    final item = ctrl.currentItem;
+    if (!ctrl.mediaVisible || item == null) return;
+    final entry = ctrl.recentEntryForLocator(item.locator);
+    if (entry == null) return;
+    final info = ctrl.displayInfoListenable.value;
+    final display = info[entry.episodeKey] ??
+        info[item.locator.trim().replaceAll('\\', '/').toLowerCase()];
+    if (display?.source != DisplayTitleSource.bangumiMatched) return;
+    unawaited(ctrl.historyStore.updateRecentMetadata(
+      item.locator,
+      bangumiSubjectId: display!.bangumiSubjectId,
+      bangumiChineseTitle: display.primaryTitle,
+    ));
+  }
+
+  void _syncRecentCover() {
+    final ctrl = widget.controller;
+    final item = ctrl.mediaVisible ? ctrl.currentItem : null;
+    if (!identical(_coverItem, item)) {
+      final previous = _coverEntry;
+      if (previous != null) {
+        _requestRecentCover(previous, _coverPosition, onExit: true);
+      }
+      _coverItem = item;
+      _coverEntry = null;
+      _coverRequestedKey = null;
+      _coverFailed = false;
+      if (item == null) {
+        _homeThumbnails = Map.unmodifiable(_preparedThumbnails);
+      } else if (!_lastMediaVisible) {
+        unawaited(_preparePlaybackCovers());
+      }
+    }
+    if (item == null || item.kind != MediaSourceKind.localFile) return;
+
+    _persistRecentTitle();
+    final state = ctrl.playbackState;
+    if (state.currentUri != item.locator ||
+        state.duration <= Duration.zero ||
+        (state.status != PlaybackStatus.playing &&
+            state.status != PlaybackStatus.paused &&
+            state.status != PlaybackStatus.completed)) {
+      return;
+    }
+    final entry = ctrl.recentEntryForLocator(item.locator);
+    if (entry == null) return;
+
+    // Keep a safe position for close or episode switches, when the backend may
+    // already have moved on. Avoid very late frames and seek-before-EOF races.
+    final safeEnd = state.duration ~/ 2;
+    const coverLimit = Duration(seconds: 30);
+    final limit = safeEnd < coverLimit ? safeEnd : coverLimit;
+    final position = state.position > limit ? limit : state.position;
+    if (_coverEntry?.partialHash16Mb != entry.partialHash16Mb) {
+      _coverRequestedKey = null;
+      _coverFailed = false;
+    }
+    _coverEntry = entry;
+    _coverPosition = position == Duration.zero && safeEnd > const Duration(seconds: 1)
+        ? const Duration(seconds: 1)
+        : position;
+    if (_coverRequestedKey == null &&
+        state.isPlaying && state.position > const Duration(seconds: 3)) {
+      _requestRecentCover(entry, _coverPosition);
+    }
+  }
+
+  Future<void> _preparePlaybackCovers() async {
+    final covers = await _recentThumbCache.precacheTopEntries(
+      context,
+      widget.controller.historyStore.seriesEntries,
+    );
+    if (mounted) _preparedThumbnails.addAll(covers);
+  }
+
+  void _requestRecentCover(
+    RecentWatchEntry entry,
+    Duration position, {
+    bool onExit = false,
+  }) {
+    final key = entry.thumbnailKey ?? entry.thumbnailSourceKey;
+    if (_coverRequestedKey == key && !(onExit && _coverFailed)) return;
+    _coverRequestedKey = key;
+    final ctrl = widget.controller;
+    final libmpvPath = _thumbnailLibmpvPath;
+    if (libmpvPath == null) return;
+    _coverJobs = _coverJobs.then((_) async {
+      final file = await _recentThumbCache.store(
+        key,
+        (path) => LibmpvThumbnailFrameDecoder.writeRecentCoverJpeg(
+          libmpvPath: libmpvPath,
+          locator: entry.locator,
+          position: position,
+          temporaryPath: path,
+        ),
+      );
+      if (file == null) {
+        if (_coverEntry?.locator == entry.locator && _coverRequestedKey == key) {
+          _coverFailed = true;
+        }
+        return;
+      }
+      await ctrl.historyStore.updateRecentMetadata(
+        entry.locator,
+        expectedThumbnailSourceKey: entry.thumbnailSourceKey,
+        thumbnailKey: key,
+      );
+      if (!mounted) return;
+      final latest = ctrl.recentEntryForLocator(entry.locator);
+      if (latest?.thumbnailKey != key) return;
+      final covers = await _recentThumbCache.precacheTopEntries(context, [latest!]);
+      if (!mounted) return;
+      _preparedThumbnails.addAll(covers);
+      if (_preparedThumbnails.length > _recentThumbCache.maxEntries) {
+        _preparedThumbnails.remove(_preparedThumbnails.keys.first);
+      }
+    });
   }
 
   void _syncThumbnailMediaSource() {
@@ -920,6 +1079,7 @@ class _VelaShellPageState extends State<VelaShellPage>
                       child: VelaStartupSplash(
                         skip: widget.startupArgs.isNotEmpty || ctrl.mediaVisible,
                         destinationKey: _homeBrandMarkKey,
+                        prepareHome: _prepareStartupCovers,
                         onFinished: () => unawaited(_finishStartupSplash()),
                       ),
                     ),
@@ -940,7 +1100,7 @@ class _VelaShellPageState extends State<VelaShellPage>
         if (!ctrl.mediaVisible) {
           return EmptyStageHome(
             controller: ctrl,
-            enhancementStatus: ctrl.enhancementStatus,
+            thumbnails: _homeThumbnails,
             brandMarkKey: _homeBrandMarkKey,
             hideBrandMark: !_splashDone,
             onOpenControlCenter: () =>
