@@ -21,10 +21,12 @@ class AppSettingsStore {
   bool _autoNextEpisode = true;
   bool _allowSpeedWithEnhancement = false;
   UpdateChannel _updateChannel = UpdateChannel.stable;
+  WindowRectBounds? _windowBounds;
   Future<void>? _loadFuture;
   Future<void>? _lastWrite;
 
   UpdateChannel get updateChannel => _updateChannel;
+  WindowRectBounds? get windowBounds => _windowBounds;
 
   /// Whether reaching the end of an episode should count down into the next
   /// same-folder episode.
@@ -48,6 +50,14 @@ class AppSettingsStore {
       if (!await file.exists()) return;
       final decoded = jsonDecode(await file.readAsString());
       if (decoded is Map<String, Object?>) {
+        try {
+          final bounds = WindowRectBounds.fromJson(decoded['windowBounds']);
+          _windowBounds = bounds.width >= 900 && bounds.height >= 600
+              ? bounds
+              : null;
+        } on FormatException {
+          _windowBounds = null;
+        }
         final updates = decoded['updates'];
         if (updates is Map && updates['channel'] == UpdateChannel.prerelease.name) {
           _updateChannel = UpdateChannel.prerelease;
@@ -84,17 +94,27 @@ class AppSettingsStore {
   Future<void> setUpdateChannel(UpdateChannel value) =>
       _persist(updateChannel: value);
 
+  Future<void> setWindowBounds(WindowRectBounds value) =>
+      _persist(windowBounds: value);
+
   // Playback and update settings share one atomic file and one writer.
-  Future<void> _persist({UpdateChannel? updateChannel}) async {
+  Future<void> _persist({
+    UpdateChannel? updateChannel,
+    WindowRectBounds? windowBounds,
+  }) async {
     if (!persistToDisk) {
       if (updateChannel != null) _updateChannel = updateChannel;
+      if (windowBounds != null) _windowBounds = windowBounds;
       return;
     }
     await load();
     Future<void> writeSettings() async {
+      if (windowBounds != null && windowBounds == _windowBounds) return;
       final channel = updateChannel ?? _updateChannel;
-      await _writeSettings(channel);
+      final bounds = windowBounds ?? _windowBounds;
+      await _writeSettings(channel, bounds);
       _updateChannel = channel;
+      _windowBounds = bounds;
     }
     final write = _lastWrite?.then((_) => writeSettings()) ?? writeSettings();
     final settled = _lastWrite = write.then<void>((_) {}, onError: (Object _) {});
@@ -105,7 +125,10 @@ class AppSettingsStore {
     }
   }
 
-  Future<void> _writeSettings(UpdateChannel channel) async {
+  Future<void> _writeSettings(
+    UpdateChannel channel,
+    WindowRectBounds? bounds,
+  ) async {
     final file = File(_stateFilePath);
     final temp = File('${file.path}.tmp');
     await file.parent.create(recursive: true);
@@ -117,6 +140,7 @@ class AppSettingsStore {
           'allowSpeedWithEnhancement': _allowSpeedWithEnhancement,
         },
         'updates': <String, Object?>{'channel': channel.name},
+        if (bounds != null) 'windowBounds': bounds.toJson(),
       }),
       flush: true,
     );

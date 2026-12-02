@@ -8,15 +8,27 @@
 #include <shellapi.h>
 
 #include <memory>
+#include <optional>
+#include <vector>
 
 #include "video_host_window.h"
 #include "win32_window.h"
+
+struct StoredWindowBounds {
+  RECT rect;
+  bool maximized;
+};
+
+std::vector<RECT> GetMonitorWorkAreas();
+bool CanRestoreWindowBounds(const RECT& rect);
 
 // Hosts the transparent Flutter overlay window and coordinates the backing
 // Plan B Win32 video host window underneath it.
 class FlutterWindow : public Win32Window {
  public:
-  explicit FlutterWindow(const flutter::DartProject& project);
+  explicit FlutterWindow(
+      const flutter::DartProject& project,
+      std::optional<StoredWindowBounds> initial_bounds = std::nullopt);
   virtual ~FlutterWindow();
 
  protected:
@@ -26,6 +38,9 @@ class FlutterWindow : public Win32Window {
                          LPARAM const lparam) noexcept override;
 
  private:
+  bool Show();
+  std::optional<StoredWindowBounds> GetWindowBounds() const;
+  bool SetWindowBounds(const StoredWindowBounds& bounds);
   void EnableTransparentBackdrop();
   void SetupSurfaceChannel();
   void SubclassChildContent();
@@ -35,7 +50,7 @@ class FlutterWindow : public Win32Window {
                                        UINT message,
                                        WPARAM wparam,
                                        LPARAM lparam) noexcept;
-  void SyncVideoHost();
+  void SyncVideoHost(bool check_z_order = false);
   void EmitWindowStateIfChanged(bool force = false);
   flutter::EncodableMap BuildWindowStateMap() const;
   void HandleDropFiles(HDROP drop);
@@ -45,6 +60,7 @@ class FlutterWindow : public Win32Window {
   void SynthesizeChildPointerRelease();
 
   flutter::DartProject project_;
+  std::optional<StoredWindowBounds> initial_bounds_;
   std::unique_ptr<flutter::FlutterViewController> flutter_controller_;
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
       surface_channel_;
@@ -60,10 +76,16 @@ class FlutterWindow : public Win32Window {
   int stage_width_ = 0;
   int stage_height_ = 0;
   bool stage_visible_ = false;
+  bool video_host_visible_ = false;
+  RECT last_host_screen_rect_{};
+  RECT last_host_client_rect_{};
+  bool window_close_requested_ = false;
+  bool window_close_allowed_ = false;
 
   bool is_fullscreen_ = false;
   bool is_pip_ = false;
   bool is_window_dragging_ = false;
+  bool in_size_move_ = false;
   bool last_emitted_fullscreen_ = false;
   bool last_emitted_maximized_ = false;
   bool last_emitted_minimized_ = false;

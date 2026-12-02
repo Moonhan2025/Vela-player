@@ -1,12 +1,14 @@
 #include "flutter_window.h"
 
 #include <dwmapi.h>
+#include <flutter/method_result_functions.h>
 #include <flutter/standard_method_codec.h>
 
 #include <algorithm>
 #include <cstdint>
 #include <cstdlib>
 #include <cwchar>
+#include <limits>
 #include <optional>
 #include <string>
 #include <vector>
@@ -17,6 +19,7 @@
 
 namespace {
 constexpr UINT_PTR kVideoRepaintTimerId = 0xB17;
+constexpr UINT_PTR kWindowGeometryTimerId = 0xB18;
 }  // namespace
 
 namespace {
@@ -53,6 +56,33 @@ bool ReadBoolArg(const flutter::EncodableMap& args,
     return *val;
   }
   return fallback;
+}
+
+std::optional<int64_t> ReadWindowCoordinate(
+    const flutter::EncodableMap& args, const char* key) {
+  const auto it = args.find(flutter::EncodableValue(key));
+  if (it == args.end()) return std::nullopt;
+  if (const auto* value = std::get_if<int32_t>(&it->second)) return *value;
+  if (const auto* value = std::get_if<int64_t>(&it->second)) return *value;
+  return std::nullopt;
+}
+
+flutter::EncodableMap EncodeWindowRect(const RECT& rect) {
+  return {
+      {flutter::EncodableValue("left"), flutter::EncodableValue(static_cast<int32_t>(rect.left))},
+      {flutter::EncodableValue("top"), flutter::EncodableValue(static_cast<int32_t>(rect.top))},
+      {flutter::EncodableValue("width"), flutter::EncodableValue(static_cast<int32_t>(rect.right - rect.left))},
+      {flutter::EncodableValue("height"), flutter::EncodableValue(static_cast<int32_t>(rect.bottom - rect.top))},
+  };
+}
+
+BOOL CALLBACK CollectMonitorWorkArea(HMONITOR monitor, HDC, LPRECT,
+                                     LPARAM data) {
+  MONITORINFO info{sizeof(MONITORINFO)};
+  if (GetMonitorInfoW(monitor, &info)) {
+    reinterpret_cast<std::vector<RECT>*>(data)->push_back(info.rcWork);
+  }
+  return TRUE;
 }
 
 std::string WideToUtf8(const std::wstring& wide) {
@@ -172,14 +202,99 @@ flutter::EncodableList BuildGpuDiagnostics() {
 
 }  // namespace
 
-FlutterWindow::FlutterWindow(const flutter::DartProject& project)
-    : project_(project) {}
+std::vector<RECT> GetMonitorWorkAreas() {
+  std::vector<RECT> areas;
+  EnumDisplayMonitors(nullptr, nullptr, CollectMonitorWorkArea,
+                      reinterpret_cast<LPARAM>(&areas));
+  return areas;
+}
+
+bool CanRestoreWindowBounds(const RECT& rect) {
+  const auto width = static_cast<int64_t>(rect.right) - rect.left;
+  const auto height = static_cast<int64_t>(rect.bottom) - rect.top;
+  if (width < 900 || height < 600 ||
+      width > std::numeric_limits<LONG>::max() ||
+      height > std::numeric_limits<LONG>::max()) return false;
+  // Match resolveRestorableWindowBounds in vela_core.
+  for (const RECT& area : GetMonitorWorkAreas()) {
+    const auto left = std::max(rect.left, area.left);
+    const auto right = std::min(rect.right - 144, area.right);
+    if (rect.top >= area.top && static_cast<int64_t>(rect.top) + 32 <= area.bottom &&
+        static_cast<int64_t>(right) - left >= 96) return true;
+  }
+  return false;
+}
+
+FlutterWindow::FlutterWindow(
+    const flutter::DartProject& project,
+    std::optional<StoredWindowBounds> initial_bounds)
+    : project_(project), initial_bounds_(initial_bounds) {}
 
 FlutterWindow::~FlutterWindow() {}
+
+bool FlutterWindow::Show() {
+  if (initial_bounds_ && initial_bounds_->maximized) {
+    return ShowWindow(GetHandle(), SW_SHOWMAXIMIZED) != FALSE;
+  }
+  return Win32Window::Show();
+}
+
+std::optional<StoredWindowBounds> FlutterWindow::GetWindowBounds() const {
+  const HWND hwnd = GetHandle();
+  WINDOWPLACEMENT placement{sizeof(WINDOWPLACEMENT)};
+  if (hwnd == nullptr || !GetWindowPlacement(hwnd, &placement)) {
+    return std::nullopt;
+  }
+  if (is_fullscreen_) placement = saved_placement_;
+  if (is_pip_) placement = pip_saved_placement_;
+  RECT rect = placement.rcNormalPosition;
+  const HMONITOR monitor = is_fullscreen_ || is_pip_
+      ? MonitorFromRect(&rect, MONITOR_DEFAULTTONEAREST)
+      : MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+  MONITORINFO info{sizeof(MONITORINFO)};
+  if (!GetMonitorInfoW(monitor, &info)) return std::nullopt;
+  // Non-tool-window placement is in workspace coordinates. Persist the
+  // corresponding screen coordinates for negative origins and edge taskbars.
+  OffsetRect(&rect, info.rcWork.left - info.rcMonitor.left,
+             info.rcWork.top - info.rcMonitor.top);
+  return StoredWindowBounds{
+      rect, placement.showCmd == SW_SHOWMAXIMIZED ||
+                (placement.flags & WPF_RESTORETOMAXIMIZED) != 0};
+}
+
+bool FlutterWindow::SetWindowBounds(const StoredWindowBounds& bounds) {
+  const HWND hwnd = GetHandle();
+  if (hwnd == nullptr || is_fullscreen_ || is_pip_ ||
+      !CanRestoreWindowBounds(bounds.rect)) return false;
+  if (IsZoomed(hwnd) || IsIconic(hwnd)) ShowWindow(hwnd, SW_RESTORE);
+  const RECT& rect = bounds.rect;
+  if (!SetWindowPos(hwnd, nullptr, rect.left, rect.top,
+                    rect.right - rect.left, rect.bottom - rect.top,
+                    SWP_NOZORDER | SWP_NOACTIVATE)) return false;
+  if (bounds.maximized) ShowWindow(hwnd, SW_MAXIMIZE);
+  return true;
+}
 
 bool FlutterWindow::OnCreate() {
   if (!Win32Window::OnCreate()) {
     return false;
+  }
+
+  // Win32Window::Create accepts unsigned DPI-scaled coordinates. Set exact
+  // signed physical placement while hidden, before either surface is created.
+  if (initial_bounds_) {
+    const RECT& rect = initial_bounds_->rect;
+    const HWND hwnd = GetHandle();
+    const auto position = [&] {
+      return SetWindowPos(hwnd, nullptr, rect.left, rect.top,
+                          rect.right - rect.left, rect.bottom - rect.top,
+                          SWP_NOZORDER | SWP_NOACTIVATE);
+    };
+    RECT applied{};
+    if (!position() || !GetWindowRect(hwnd, &applied) ||
+        (!EqualRect(&applied, &rect) && !position())) {
+      initial_bounds_.reset();
+    }
   }
 
   EnableTransparentBackdrop();
@@ -259,6 +374,52 @@ void FlutterWindow::SetupSurfaceChannel() {
         }
         if (call.method_name() == "getWindowState") {
           result->Success(flutter::EncodableValue(BuildWindowStateMap()));
+          return;
+        }
+        if (call.method_name() == "getWindowBounds") {
+          const auto bounds = GetWindowBounds();
+          if (!bounds) {
+            result->Success();
+          } else {
+            auto map = EncodeWindowRect(bounds->rect);
+            map[flutter::EncodableValue("maximized")] =
+                flutter::EncodableValue(bounds->maximized);
+            result->Success(flutter::EncodableValue(std::move(map)));
+          }
+          return;
+        }
+        if (call.method_name() == "getMonitorWorkAreas") {
+          flutter::EncodableList encoded;
+          for (const RECT& area : GetMonitorWorkAreas()) {
+            encoded.emplace_back(EncodeWindowRect(area));
+          }
+          result->Success(flutter::EncodableValue(std::move(encoded)));
+          return;
+        }
+        if (call.method_name() == "setWindowBounds") {
+          const auto* args = std::get_if<flutter::EncodableMap>(call.arguments());
+          bool applied = false;
+          if (args != nullptr) {
+            const auto left = ReadWindowCoordinate(*args, "left");
+            const auto top = ReadWindowCoordinate(*args, "top");
+            const auto width = ReadWindowCoordinate(*args, "width");
+            const auto height = ReadWindowCoordinate(*args, "height");
+            constexpr auto min = std::numeric_limits<LONG>::min();
+            constexpr auto max = std::numeric_limits<LONG>::max();
+            if (left && top && width && height &&
+                *left >= min && *left <= max && *top >= min && *top <= max &&
+                *width >= 900 && *width <= max &&
+                *height >= 600 && *height <= max &&
+                *left + *width <= max && *top + *height <= max) {
+              applied = SetWindowBounds({
+                  {static_cast<LONG>(*left), static_cast<LONG>(*top),
+                   static_cast<LONG>(*left + *width),
+                   static_cast<LONG>(*top + *height)},
+                  ReadBoolArg(*args, "maximized", false),
+              });
+            }
+          }
+          result->Success(flutter::EncodableValue(applied));
           return;
         }
         if (call.method_name() == "setStageRect") {
@@ -400,6 +561,7 @@ void FlutterWindow::SetupSurfaceChannel() {
         }
         if (call.method_name() == "close") {
           if (HWND hwnd = GetHandle()) {
+            window_close_allowed_ = true;
             PostMessage(hwnd, WM_CLOSE, 0, 0);
           }
           result->Success();
@@ -513,31 +675,52 @@ void FlutterWindow::SynthesizeChildPointerRelease() {
   }
 }
 
-void FlutterWindow::SyncVideoHost() {
-  // SyncToOwner expects view-relative pixels and anchors them to the current
-  // client origin internally, so moving/resizing the window keeps the host
-  // glued to the stage without waiting for another Flutter frame.
-  video_host_.SyncToOwner(GetHandle(), stage_offset_x_, stage_offset_y_,
-                          stage_width_, stage_height_, stage_visible_);
-  HWND hwnd = GetHandle();
-  if (hwnd != nullptr) {
+void FlutterWindow::SyncVideoHost(bool check_z_order) {
+  const HWND hwnd = GetHandle();
+  const HWND host = video_host_.GetHandle();
+  if (hwnd == nullptr || host == nullptr) return;
+
+  POINT origin{stage_offset_x_, stage_offset_y_};
+  const bool show = stage_visible_ && stage_width_ > 0 && stage_height_ > 0 &&
+                    !IsIconic(hwnd) && IsWindowVisible(hwnd) &&
+                    ClientToScreen(hwnd, &origin);
+  if (!show && !video_host_visible_) return;
+  const RECT screen_rect{origin.x, origin.y, origin.x + stage_width_,
+                         origin.y + stage_height_};
+  const RECT client_rect{stage_offset_x_, stage_offset_y_,
+                         stage_offset_x_ + stage_width_,
+                         stage_offset_y_ + stage_height_};
+  const bool stage_changed = show != video_host_visible_ ||
+      !EqualRect(&client_rect, &last_host_client_rect_);
+  const bool restack = show && check_z_order &&
+      GetWindow(hwnd, GW_HWNDNEXT) != host;
+  if (stage_changed || restack ||
+      !EqualRect(&screen_rect, &last_host_screen_rect_)) {
+    video_host_visible_ = show;
+    last_host_screen_rect_ = screen_rect;
+    last_host_client_rect_ = client_rect;
+    if (show) {
+      video_host_.SyncToOwner(hwnd, stage_offset_x_, stage_offset_y_,
+                             stage_width_, stage_height_, true);
+    } else {
+      video_host_.Hide();
+    }
+  }
+
+  if (stage_changed) {
     // Win11 24H2 DWM occasionally keeps a stale black sub-rectangle over the
     // transparent client area after the active video rect changes; invalidate
     // the window surface so the alpha=0 stage hole is recomposited.
     RedrawWindow(hwnd, nullptr, nullptr,
                  RDW_INVALIDATE | RDW_ALLCHILDREN);
-    // While video is visible, keep a slow full-recompose heartbeat: NVIDIA's
-    // multiplane-overlay path can leave a region of the video plane stale
-    // (a hard vertical seam with an older frame) until any repaint happens.
-    const bool want_timer = stage_visible_ && stage_width_ > 0 &&
-                            stage_height_ > 0;
-    if (want_timer && !repaint_timer_active_) {
-      SetTimer(hwnd, kVideoRepaintTimerId, 1000, nullptr);
-      repaint_timer_active_ = true;
-    } else if (!want_timer && repaint_timer_active_) {
-      KillTimer(hwnd, kVideoRepaintTimerId);
-      repaint_timer_active_ = false;
-    }
+  }
+  // Keep the existing full-recompose heartbeat while the video is visible.
+  if (show && !repaint_timer_active_) {
+    SetTimer(hwnd, kVideoRepaintTimerId, 1000, nullptr);
+    repaint_timer_active_ = true;
+  } else if (!show && repaint_timer_active_) {
+    KillTimer(hwnd, kVideoRepaintTimerId);
+    repaint_timer_active_ = false;
   }
 }
 
@@ -794,6 +977,13 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
 
   switch (message) {
     case WM_TIMER:
+      if (wparam == kWindowGeometryTimerId) {
+        KillTimer(hwnd, kWindowGeometryTimerId);
+        if (surface_channel_ && !in_size_move_) {
+          surface_channel_->InvokeMethod("onWindowGeometrySettled", nullptr);
+        }
+        return 0;
+      }
       if (wparam == kVideoRepaintTimerId) {
         if (hwnd != nullptr && stage_visible_) {
           // Reapply the blur-behind trigger so DWM rebuilds the cached
@@ -811,6 +1001,30 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     case WM_DROPFILES:
       HandleDropFiles(reinterpret_cast<HDROP>(wparam));
       return 0;
+    case WM_CLOSE:
+      if (surface_channel_ && !window_close_allowed_) {
+        if (!window_close_requested_) {
+          window_close_requested_ = true;
+          // The startup error page may have no Dart surface host.
+          const auto close_without_settings = [this, hwnd]() {
+            if (hwnd != GetHandle()) return;
+            window_close_allowed_ = true;
+            PostMessage(hwnd, WM_CLOSE, 0, 0);
+          };
+          surface_channel_->InvokeMethod(
+              "onWindowCloseRequested", nullptr,
+              std::make_unique<flutter::MethodResultFunctions<>>(
+                  nullptr,
+                  [close_without_settings](const std::string&,
+                                           const std::string&,
+                                           const flutter::EncodableValue*) {
+                    close_without_settings();
+                  },
+                  close_without_settings));
+        }
+        return 0;
+      }
+      break;
     case WM_NCCALCSIZE: {
       if (wparam == TRUE) {
         if (!is_fullscreen_ && IsZoomed(hwnd)) {
@@ -859,7 +1073,12 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     case WM_DWMCOMPOSITIONCHANGED:
       EnableTransparentBackdrop();
       break;
+    case WM_ENTERSIZEMOVE:
+      in_size_move_ = true;
+      KillTimer(hwnd, kWindowGeometryTimerId);
+      break;
     case WM_EXITSIZEMOVE:
+      in_size_move_ = false;
       if (is_window_dragging_) {
         is_window_dragging_ = false;
         SynthesizeChildPointerRelease();
@@ -886,13 +1105,22 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   const LRESULT base_result =
       Win32Window::MessageHandler(hwnd, message, wparam, lparam);
 
+  if (message == WM_WINDOWPOSCHANGED && surface_channel_ && !in_size_move_ &&
+      !is_fullscreen_ && !is_pip_ && IsWindowVisible(hwnd) && !IsIconic(hwnd)) {
+    const auto* pos = reinterpret_cast<const WINDOWPOS*>(lparam);
+    constexpr UINT no_geometry_change = SWP_NOMOVE | SWP_NOSIZE;
+    if (pos != nullptr && (pos->flags & no_geometry_change) != no_geometry_change) {
+      SetTimer(hwnd, kWindowGeometryTimerId, 250, nullptr);
+    }
+  }
+
   switch (message) {
     case WM_MOVE:
     case WM_SIZE:
     case WM_WINDOWPOSCHANGED:
     case WM_ACTIVATE:
     case WM_SHOWWINDOW:
-      SyncVideoHost();
+      SyncVideoHost(message == WM_ACTIVATE || message == WM_WINDOWPOSCHANGED);
       EmitWindowStateIfChanged();
       break;
   }
