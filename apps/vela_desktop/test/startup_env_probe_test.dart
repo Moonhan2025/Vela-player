@@ -323,6 +323,38 @@ void main() {
       expect(snapshot.libmpvPath, isNull);
     });
 
+    test('uses only DLL metadata until diagnostics requests one cached hash', () async {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (_) async => _healthyPayload());
+      final dir = await Directory.systemTemp.createTemp('vela_lazy_hash_');
+      addTearDown(() => dir.delete(recursive: true));
+      final dll = await File(p.join(dir.path, 'libmpv-2.dll')).writeAsString('abc');
+      final config = VelaRuntimeConfig(
+        ajiRuntimeRoot: dir.path,
+        animejanaiConfPath: '',
+        defaultHwdec: 'nvdec',
+        defaultMediaDir: '',
+        danmuApiEndpoint: '',
+        danmuApiLauncherPath: '',
+      );
+
+      const probe = StartupEnvironmentProbe();
+      final snapshot = await probe.probe(runtimeConfig: config);
+      expect(snapshot.libmpvBytes, 3);
+      // Change the contents without changing the size after pre-flight.
+      await dll.writeAsString('xyz');
+      final expected = await StartupDiagnosticsSummary.hashFile(dll.path);
+      final first = StartupDiagnosticsSummary.libmpvHashFor(snapshot);
+      final laterSnapshot = await probe.probe(runtimeConfig: config);
+      expect(StartupDiagnosticsSummary.libmpvHashFor(laterSnapshot), same(first));
+      expect(await first, expected);
+
+      await dll.delete();
+      expect(StartupDiagnosticsSummary.libmpvHashFor(laterSnapshot), same(first));
+      final summary = await StartupDiagnosticsSummary.buildFor(laterSnapshot);
+      expect(summary, contains('sha256=$expected'));
+    });
+
     test('a null payload is a probe failure rather than a crash', () async {
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockMethodCallHandler(channel, (call) async => null);

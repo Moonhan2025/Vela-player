@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/painting.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
 
@@ -205,6 +206,11 @@ class VelaPlayerController extends ChangeNotifier {
   List<DanmakuDensityBucket> _densityBuckets = const <DanmakuDensityBucket>[];
 
   bool _initialized = false;
+  bool _startupPrepared = false;
+  Future<void>? _startupSetup;
+  Future<void>? _backendWarmup;
+  Future<void>? _startupOpen;
+  bool Function()? _dismissEmptyStartup;
   bool _busy = false;
   bool _mediaVisible = false;
   bool _danmakuVisible = true;
@@ -731,11 +737,52 @@ class VelaPlayerController extends ChangeNotifier {
     return position;
   }
 
-  Future<void> initialize({List<String> startupArgs = const <String>[]}) async {
-    if (_initialized || _disposed) return;
+  /// [dismissEmptyStartup] defers native initialization for an empty shell.
+  /// It returns true if it removed a startup overlay that was still visible.
+  Future<void> initialize({
+    List<String> startupArgs = const <String>[],
+    bool Function()? dismissEmptyStartup,
+  }) {
+    if (_disposed) return Future<void>.value();
+    if (startupArgs.isNotEmpty) {
+      return _startupOpen ??= _openStartupPaths(startupArgs);
+    }
+    if (dismissEmptyStartup != null && _backendWarmup == null) {
+      _dismissEmptyStartup = dismissEmptyStartup;
+      return _startupSetup ??= _prepareStartup();
+    }
+    return ensureBackendWarmedUp();
+  }
 
-    await historyStore.load();
+  /// Shares backend and initial filter setup between idle warm-up and opens.
+  Future<void> ensureBackendWarmedUp() {
+    if (_disposed) return Future<void>.value();
+    return _backendWarmup ??= _warmUpBackend();
+  }
 
+  Future<void> _openStartupPaths(List<String> paths) async {
+    await ensureBackendWarmedUp();
+    if (_disposed || !_initialized) return;
+    try {
+      await handleDroppedPaths(paths);
+    } catch (error) {
+      _reportInitializationError(error);
+    }
+  }
+
+  Future<void> _prepareStartup() async {
+    try {
+      _subscribeForStartup();
+      await historyStore.load();
+      if (!_disposed) notifyListeners();
+    } catch (error) {
+      _reportInitializationError(error);
+    } finally {
+      _startupPrepared = true;
+    }
+  }
+
+  void _subscribeForStartup() {
     // Warm the cached danmaku episode bindings without blocking startup: the
     // read is file I/O, and `initialize()` must stay free of awaits that a
     // `flutter_test` fake-async zone cannot pump. Bindings only save a
@@ -882,12 +929,32 @@ class VelaPlayerController extends ChangeNotifier {
         }),
       );
     }
+  }
 
+  Future<void> _warmUpBackend() async {
+    final dismissEmptyStartup = _dismissEmptyStartup;
+    _dismissEmptyStartup = null;
+    final host = playerBackend.surfaceHost;
     try {
+      if (dismissEmptyStartup?.call() == true && host is Win32PlanBSurfaceHost) {
+        // An early open interrupted the animation. Present that change before
+        // the native backend can begin synchronous work on the UI isolate.
+        await SchedulerBinding.instance.endOfFrame;
+      }
+    } catch (error) {
+      _reportInitializationError(error);
+    }
+
+    var backendReady = false;
+    try {
+      if (!_startupPrepared) await (_startupSetup ??= _prepareStartup());
+      if (_disposed) return;
+
       final libmpvPath = runtimeConfig.resolveLibmpvPath();
       var hwdec = runtimeConfig.defaultHwdec;
       if (host is Win32PlanBSurfaceHost) {
         final adapters = await host.queryGpuAdapters();
+        if (_disposed) return;
         if (adapters.isNotEmpty) {
           _gpuAdapters = adapters;
         }
@@ -910,13 +977,17 @@ class VelaPlayerController extends ChangeNotifier {
       );
 
       await playerBackend.initialize(backendConfig);
-      _nativeWid = await playerBackend.surfaceHost.acquireNativeHandle();
-      _windowState = playerBackend.surfaceHost.currentWindowState;
+      if (_disposed) return;
+      backendReady = true;
+      _nativeWid = await host.acquireNativeHandle();
+      if (_disposed) return;
+      _windowState = host.currentWindowState;
 
       final enhancement = _enhancementService;
       QualityRuntimeConfig? qualityConfig;
       if (enhancement != null) {
         await enhancement.load();
+        if (_disposed) return;
         // `queryGpuAdapters` only exists on the real Win32 host; keep any
         // adapter list injected before `initialize` (tests / headless).
         if (_gpuAdapters.isNotEmpty) {
@@ -925,19 +996,23 @@ class VelaPlayerController extends ChangeNotifier {
         // BYOR-bound runtime wins over the legacy `vela_runtime.json` root;
         // the old config stays untouched and keeps serving danmu_api.
         qualityConfig = await enhancement.prepareRuntimeConfig();
+        if (_disposed) return;
       }
       qualityConfig ??= runtimeConfig.toQualityRuntimeConfig();
       if (qualityConfig != null) {
         _slots = await qualityEngine.loadProfile(qualityConfig);
+        if (_disposed) return;
         final engine = qualityEngine;
         if (engine is AnimeJaNaiQualityEngine &&
             qualityConfig.ajiDllPath.isNotEmpty &&
             File(qualityConfig.ajiDllPath).existsSync()) {
           await engine.attachInitialFilter(initialSlot: 0);
+          if (_disposed) return;
         }
       }
       if (enhancement != null) {
         await enhancement.refreshPreflight();
+        if (_disposed) return;
         _publishEnhancementStatus(enhancement.status);
         _slots = qualityEngine.availableSlots;
         _activeSlot = qualityEngine.activeSlot;
@@ -945,6 +1020,7 @@ class VelaPlayerController extends ChangeNotifier {
       final installer = _enhancementInstaller;
       if (installer != null) {
         await installer.initialize();
+        if (_disposed) return;
         _syncEnhancementDownloadState();
         _syncManagedRuntimeState();
       }
@@ -952,15 +1028,18 @@ class VelaPlayerController extends ChangeNotifier {
       _initialized = true;
       _statusMessage = 'Plan B 就绪 · Vulkan wid=${_nativeWid ?? 0}';
       notifyListeners();
-
-      if (startupArgs.isNotEmpty) {
-        await handleDroppedPaths(startupArgs);
-      }
     } catch (error) {
-      _initError = '$error';
-      _statusMessage = '初始化异常：$error';
-      notifyListeners();
+      // Optional quality setup can fail after libmpv is ready to play at S0.
+      _initialized = backendReady && !_disposed;
+      _reportInitializationError(error);
     }
+  }
+
+  void _reportInitializationError(Object error) {
+    if (_disposed) return;
+    _initError = '$error';
+    _statusMessage = '初始化异常：$error';
+    notifyListeners();
   }
 
   void pushToast(
@@ -1279,6 +1358,8 @@ class VelaPlayerController extends ChangeNotifier {
       );
       return;
     }
+    if (!_initialized) await ensureBackendWarmedUp();
+    if (_disposed || !_initialized) return;
     final provider = mediaProvider;
     final item = provider is LocalFileMediaSourceProvider
         ? await provider.createMediaItemFromPath(entry.locator)
@@ -1336,6 +1417,11 @@ class VelaPlayerController extends ChangeNotifier {
   }) async {
     if (_disposed || _busy) return;
     _busy = true;
+    if (!_initialized) await ensureBackendWarmedUp();
+    if (_disposed || !_initialized) {
+      _busy = false;
+      return;
+    }
     _mediaSessionGeneration++;
     _enhancementRangeRetry?.cancel();
     _completionLatched = false;
@@ -1359,10 +1445,16 @@ class VelaPlayerController extends ChangeNotifier {
 
     try {
       // ADR-001 empty-state guard: surface host MUST become visible before open.
+      final revealingStage = !_mediaVisible;
+      final host = playerBackend.surfaceHost;
       _mediaVisible = true;
       notifyListeners();
       if (_lastStageRect != null && _lastStageDpr != null) {
         await syncStageBounds(_lastStageRect!, _lastStageDpr!);
+      }
+      if (revealingStage && host is Win32PlanBSurfaceHost) {
+        await SchedulerBinding.instance.endOfFrame;
+        if (_disposed) return;
       }
 
       _clockPll.hardSync(
@@ -1379,7 +1471,6 @@ class VelaPlayerController extends ChangeNotifier {
       // it then keeps the surface extent from before this open. Reassert the
       // host geometry once now (after first video params) and once after the
       // first frame window settles.
-      final host = playerBackend.surfaceHost;
       if (host is Win32PlanBSurfaceHost) {
         await host.reassertStageRect();
         unawaited(
@@ -1441,7 +1532,7 @@ class VelaPlayerController extends ChangeNotifier {
       );
     } finally {
       _busy = false;
-      notifyListeners();
+      if (!_disposed) notifyListeners();
     }
   }
 
@@ -3199,6 +3290,7 @@ class VelaPlayerController extends ChangeNotifier {
   void dispose() {
     if (_disposed) return;
     _disposed = true;
+    _dismissEmptyStartup = null;
     _danmakuAutoLoad.dispose();
     unawaited(_persistCurrentWatchProgress(force: true));
     for (final sub in _subs) {
@@ -3224,9 +3316,19 @@ class VelaPlayerController extends ChangeNotifier {
     _enhancementInstaller?.dispose();
     _enhancementDownloadState.dispose();
     _managedRuntimeState.dispose();
-    unawaited(qualityEngine.dispose());
     unawaited(danmakuPipeline.dispose());
-    unawaited(playerBackend.dispose());
+    // A backend being initialized may still acquire its native resources.
+    // Release them after that attempt has left the initialization path.
+    void disposeBackend() {
+      unawaited(qualityEngine.dispose());
+      unawaited(playerBackend.dispose());
+    }
+    final warmup = _backendWarmup;
+    if (warmup == null || _initialized) {
+      disposeBackend();
+    } else {
+      unawaited(warmup.whenComplete(disposeBackend));
+    }
     super.dispose();
   }
 }

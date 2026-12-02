@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart' show compute;
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 
@@ -600,6 +601,7 @@ class StartupDiagnosticsSummary {
 
   static const int defaultTailLines = 60;
   static const int defaultTailBytes = 24 * 1024;
+  static final _libmpvHashes = <String, Future<String>>{};
 
   /// Composes the human-readable summary (not yet redacted).
   ///
@@ -732,9 +734,7 @@ class StartupDiagnosticsSummary {
     String? managedRuntimeDisplay,
   }) async {
     final tails = readDefaultLogTails();
-    final libmpvHash = snapshot.libmpvPresent
-        ? await hashFile(snapshot.libmpvPath!)
-        : '';
+    final libmpvHash = await libmpvHashFor(snapshot);
     return redact(
       compose(
         snapshot: snapshot,
@@ -746,6 +746,21 @@ class StartupDiagnosticsSummary {
         managedRuntimeDisplay: managedRuntimeDisplay,
       ),
     );
+  }
+
+  /// Only diagnostics consumers request the digest. The pre-flight probe
+  /// checks file metadata, and the hash runs off the UI isolate on demand.
+  static Future<String> libmpvHashFor(StartupEnvironmentSnapshot snapshot) {
+    if (!snapshot.libmpvPresent) return Future<String>.value('');
+    final path = p.normalize(p.absolute(snapshot.libmpvPath!));
+    final key = Platform.isWindows ? path.toLowerCase() : path;
+    return _libmpvHashes.putIfAbsent(key, () async {
+      try {
+        return await compute(hashFile, path, debugLabel: 'libmpv SHA-256');
+      } catch (_) {
+        return '';
+      }
+    });
   }
 
   /// Streaming SHA-256 of a local file (`''` on any error). Used to identify

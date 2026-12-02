@@ -50,6 +50,9 @@ class DiagnosticsPane extends StatefulWidget {
 class _DiagnosticsPaneState extends State<DiagnosticsPane> {
   bool _copying = false;
   String? _copyMessage;
+  late final Future<StartupEnvironmentSnapshot> _snapshot = _loadSnapshot();
+  late final Future<String> _libmpvHash =
+      _snapshot.then(StartupDiagnosticsSummary.libmpvHashFor);
 
   Future<StartupEnvironmentSnapshot> _loadSnapshot() {
     final loader = widget.snapshotLoader;
@@ -60,7 +63,7 @@ class _DiagnosticsPaneState extends State<DiagnosticsPane> {
   }
 
   Future<String> _buildSummaryText(EnhancementStatus status) async {
-    final snapshot = await _loadSnapshot();
+    final snapshot = await _snapshot;
     final base = await StartupDiagnosticsSummary.buildFor(
       snapshot,
       // Redacted kind only: never a proxy host/port. A controller without a
@@ -484,6 +487,19 @@ class _DiagnosticsPaneState extends State<DiagnosticsPane> {
                 ),
               ),
               const SizedBox(height: 10),
+              FutureBuilder<String>(
+                future: _libmpvHash,
+                builder: (context, snapshot) {
+                  final hash = snapshot.data ?? '';
+                  return ControlCenterKeyValue(
+                    label: 'libmpv SHA-256',
+                    value: snapshot.connectionState != ConnectionState.done
+                        ? '正在计算…'
+                        : hash.isEmpty ? '不可用' : hash,
+                    monospace: true,
+                  );
+                },
+              ),
               Align(
                 alignment: Alignment.centerLeft,
                 child: FilledButton.icon(

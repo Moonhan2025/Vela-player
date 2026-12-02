@@ -324,6 +324,7 @@ class _RecordingController extends VelaPlayerController {
   @override
   Future<void> initialize({
     List<String> startupArgs = const <String>[],
+    bool Function()? dismissEmptyStartup,
   }) async {
     initializeCalls++;
   }
