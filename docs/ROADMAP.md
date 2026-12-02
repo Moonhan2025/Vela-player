@@ -3,9 +3,8 @@
 > **核心愿景**：以「作品（剧集）」为中心，打破片源、弹幕与画质引擎的绑定——打造「片源无关 × 弹幕永存 × 画质越级」的 `mpv` 内核多平台看番平台。
 
 > **当前状态（2026-12-02）**：
-> - **最新已发布版本**：Stage 1 · M5.1 **v0.9.1 已发布**（tag `v0.9.1`；安装器与便携包已挂 `main` README）。
-> - **当前研发基线**：Stage 1 · M5.2 **v0.9.2 代码与双包单测闭环完成，待真机 A–D 验收签发（尚未发版）**。已完成 4 大支柱合入：启动提速（空态延迟单飞预热 `libmpv`、诊断 SHA-256 懒算）与居中 `VelaBrandMark` 共享元素落位；`package_windows.ps1` `danmu_api/node_modules` 深度瘦身（`19,450 → 1,607` 文件 / `106.8 → 20.9 MiB`）与预算哨兵；Vela 自研弹幕引擎 v2（互相关高能对齐 / 同义复读 `×N` 聚类 / 多维置信度打分 / 分片时间窗 `< 2 ms` / `24 MB` LRU / 离线三档简繁与精细样式设置）；Windows 应用内与本地 `.exe`/`.zip` 原地自更新（Pre-release 通道、强制 `SHA256SUMS.txt` 校验、便携版同卷原子交接回滚）。
-> - **合规与边界**：新增 `OpenCC`（Apache-2.0，来源 `BYVoid/OpenCC v1.4.2` 字符映射表，`packages/vela_core/LICENSE-OpenCC`）登记；官方 Manifest 仍锁定上游 AnimeJaNai 3.12.5 且仅记录元信息，3 个组件摘要已核实（3/3），TensorRT Runtime 与 RIFE 组件许可仍为显式 `unresolved`，零 rehost，零新增第三方二进制。上一正式版 M5b **v0.9.0**（tag `v0.9.0`）、M5a **v0.8.0**（tag `v0.8.0` / `009a61e`）与 M4 **v0.7.2**（tag `v0.7.2`）均已发布；`v0.9.3`（真 `.engine` 构建与 builder pack 规划）、`v0.10.0` 及 Stage 2（`v1.0.0+`）尚未开始。
+> - **最新已发布版本**：Stage 1 · M5.2 **v0.9.2 已发布**（tag `v0.9.2`；安装器与便携包已挂 `main` README）。已交付 4 大支柱：启动提速（空态延迟单飞预热 `libmpv`、诊断 SHA-256 懒算）与居中 `VelaBrandMark` 共享元素落位；`package_windows.ps1` `danmu_api/node_modules` 深度瘦身（`19,450 → 1,607` 文件 / `106.8 → 20.9 MiB`）与预算哨兵；Vela 自研弹幕引擎 v2（互相关高能对齐 / 同义复读 `×N` 聚类 / 多维置信度打分 / 分片时间窗 `< 2 ms` / `24 MB` LRU / 离线三档简繁与精细样式设置）；Windows 应用内与本地 `.exe`/`.zip` 原地自更新（Pre-release 通道、强制 `SHA256SUMS.txt` 校验、便携版同卷原子交接回滚）。
+> - **合规与边界**：新增 `OpenCC`（Apache-2.0，来源 `BYVoid/OpenCC v1.4.2` 字符映射表，`packages/vela_core/LICENSE-OpenCC`）登记；官方 Manifest 仍锁定上游 AnimeJaNai 3.12.5 且仅记录元信息，3 个组件摘要已核实（3/3），TensorRT Runtime 与 RIFE 组件许可仍为显式 `unresolved`，零 rehost，零新增第三方二进制。上一正式版 M5.1 **v0.9.1**（tag `v0.9.1`）、M5b **v0.9.0**（tag `v0.9.0`）、M5a **v0.8.0**（tag `v0.8.0` / `009a61e`）与 M4 **v0.7.2**（tag `v0.7.2`）均已发布；`v0.9.3`（控制中心基本/外观/改键重构与真 `.engine` 构建规划）、`v0.10.0` 及 Stage 2（`v1.0.0+`）尚未开始。
 
 ---
 
@@ -23,7 +22,7 @@
 
 ---
 
-## Stage 1：Vela v0.5 — Flutter 现代薄壳破局（当前阶段；M5a v0.8.0、M5b v0.9.0、M5.1 v0.9.1 已发布；M5.2 v0.9.2 待验收）
+## Stage 1：Vela v0.5 — Flutter 现代薄壳破局（当前阶段；M5a v0.8.0、M5b v0.9.0、M5.1 v0.9.1、M5.2 v0.9.2 已发布）
 
 **为什么跳出 ASS/uosc？** `uosc` 在视频字幕层（`libass`）绘制界面，天然缺少现代 GPU 动画引擎、真毛玻璃、原生中文输入法（IME）和引导式多页面体验。
 
@@ -61,7 +60,7 @@
 - **弹幕体验**：罗马音/别名匹配、更多可用源与部分失败时的可见性。
 - **UI 候选**：进度悬停预览（播放结束页已随 0.6.0 交付）。
 
-### M5（v0.8.x–v0.9.x）：应用中控基座 + NVIDIA AJI 原生加速合规运行时（M5a v0.8.0、M5b v0.9.0、M5.1 v0.9.1 已发布；M5.2 v0.9.2 待真机 A–D 验收）
+### M5（v0.8.x–v0.9.x）：应用中控基座 + NVIDIA AJI 原生加速合规运行时（M5a v0.8.0、M5b v0.9.0、M5.1 v0.9.1、M5.2 v0.9.2 已发布）
 
 **M5a 底座（v0.8.0 已发布 / tag `v0.8.0` @ `009a61e`）**
 
@@ -88,7 +87,7 @@
 
 - Windows 中文 IME 单键热键根治（零改 `windows/runner`）、160Hz 弹幕流畅度四联优化、Bangumi 系统代理中文名联动与同系列绑定顺延、纯 CPU 软解进度条缩略图预览，以及纯矢量 `VelaBrandMark` / 星芒启动动画 / 全站画质简白化等 12 项体验精修。
 
-**M5.2 进度（v0.9.2 代码与双包单测闭环完成，待真机 A–D 验收签发，尚未发版）**
+**M5.2 交付（v0.9.2 已发布 / tag `v0.9.2`）**
 
 - **启动提速与品牌过渡**：空态延迟单飞预热 `libmpv`、诊断 `libmpv-2.dll` SHA-256 懒算；居中 `VelaBrandMark` 共享元素平滑落位空态主页 Hero，空态顶栏去重复 `Vela`。
 - **打包瘦身与预算哨兵**：`packaging/package_windows.ps1` `danmu_api/node_modules` 深度瘦身（`19,450 → 1,607` 文件 / `106.8 → 20.9 MiB`）与体积/文件数预算哨兵。

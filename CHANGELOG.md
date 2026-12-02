@@ -5,10 +5,10 @@
 
 ## [Unreleased]
 
-## [0.9.2] - 未发布（待真机 A–D 验收签发）
+## [0.9.2] - 2026-12-02
 
-> **Stage 1 · M5.2 候选版（代码与双包单测闭环完成，待真机 A–D 验收签发 / 尚未发版）**
-> 聚焦启动首帧提速与品牌飞行、自研弹幕引擎 v2、离线简繁与精细弹幕设置、Windows 原地自更新与打包体积预算哨兵。版本号 `pubspec.yaml` 仍维持 `0.9.1+11`，待真机 A–D 全部 PASS 并获二次授权后再行 bump 与发版。
+> **M5.2 启动提速、Vela 自研弹幕引擎 v2、离线简繁与进阶样式、原地自更新与打包瘦身版**（tag `v0.9.2`）：空态冷启提速与居中 `VelaBrandMark` 共享元素平移、弹幕引擎 v2（互相关对齐 / 复读爆发聚类 / 万条 `< 2 ms` 分片窗 / `24 MB` 显存 LRU / 离线三档简繁）、Windows 应用内与本地 `.exe`/`.zip` 原地自更新、`danmu_api/node_modules` 瘦身（`-92%` 文件 / `-80%` 体积）与预算哨兵。
+> 版本线 `0.9.2+12`，渠道沿用 `m5`（产物名 `Vela-Setup-m5.exe`、`Vela-m5-portable.zip`）。
 
 ### 新增
 
@@ -35,6 +35,7 @@
 ### 合规
 
 - 新增 `OpenCC`（**Apache-2.0**）字符映射数据登记（来源 `BYVoid/OpenCC v1.4.2` `STCharacters.txt` / `TSCharacters.txt`，许可文本位于 `packages/vela_core/LICENSE-OpenCC`，已在 `THIRD_PARTY_LICENSES.md` 登记）。
+- 诊断一键复制脱敏摘要（`StartupDiagnosticsSummary` 单源输出）同步包含官方增强清单的动态 `unresolved` 许可计数。
 - 继续严守零 Rehost、零新增第三方二进制与 `windows/runner` 透明合成零改动；官方 Manifest 仍锁定 AnimeJaNai 3.12.5（3/3 组件 SHA-256 已核实，TensorRT Runtime 与 RIFE 许可证字段仍为显式 `unresolved`）。
 
 ## [0.9.1] - 2026-12-02
