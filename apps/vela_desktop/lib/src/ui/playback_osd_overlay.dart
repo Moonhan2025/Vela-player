@@ -449,32 +449,31 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
                             timeReadout,
                           ];
 
-                          final rightCluster = <Widget>[
-                            _OsdIconButton(
-                              tooltip:
-                                  ctrl.danmakuVisible ? '关闭弹幕 (D)' : '显示弹幕 (D)',
-                              icon: ctrl.danmakuVisible
-                                  ? Icons.subtitles_rounded
-                                  : Icons.subtitles_off_rounded,
-                              active: ctrl.danmakuVisible,
-                              onTap: () {
-                                widget.onUserInteraction();
-                                ctrl.toggleDanmakuVisible();
-                              },
+                          final danmakuToggleButton = _OsdIconButton(
+                            tooltip: ctrl.danmakuVisible
+                                ? '关闭弹幕 (D)'
+                                : '显示弹幕 (D)',
+                            icon: ctrl.danmakuVisible
+                                ? Icons.subtitles_rounded
+                                : Icons.subtitles_off_rounded,
+                            active: ctrl.danmakuVisible,
+                            onTap: () {
+                              widget.onUserInteraction();
+                              ctrl.toggleDanmakuVisible();
+                            },
+                          );
+                          final danmakuSettingsButton = KeyedSubtree(
+                            key: _anchorKeys[_OsdPopover.danmaku],
+                            child: _OsdIconButton(
+                              tooltip: '弹幕设置',
+                              icon: Icons.tune_rounded,
+                              active: _openPopover == _OsdPopover.danmaku,
+                              onTap: () => _togglePopover(_OsdPopover.danmaku),
                             ),
-                            if (!compact)
-                              KeyedSubtree(
-                                key: _anchorKeys[_OsdPopover.danmaku],
-                                child: _OsdIconButton(
-                                  tooltip: '弹幕设置',
-                                  icon: Icons.tune_rounded,
-                                  active: _openPopover == _OsdPopover.danmaku,
-                                  onTap: () =>
-                                      _togglePopover(_OsdPopover.danmaku),
-                                ),
-                              ),
+                          );
+
+                          final rightCluster = <Widget>[
                             if (!compact) ...<Widget>[
-                              const SizedBox(width: 8),
                               KeyedSubtree(
                                 key: _anchorKeys[_OsdPopover.quality],
                                 child: ValueListenableBuilder<EnhancementStatus>(
@@ -630,6 +629,7 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
                             ),
                           );
 
+                          const double danmakuLeftControlsWidth = 80.0;
                           final estimatedLeftWidth =
                               (ctrl.hasPreviousLocalEpisode ? 38.0 : 0.0) +
                               42.0 +
@@ -638,9 +638,6 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
                               (state.duration.inHours > 0 ? 132.0 : 96.0) +
                               12.0;
                           final estimatedRightWidth =
-                              36.0 +
-                              36.0 +
-                              8.0 +
                               104.0 +
                               4.0 +
                               58.0 +
@@ -653,15 +650,20 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
                               16.0;
                           final halfWidth = maxWidth / 2;
                           final maxCenteredHalf = math.min(
-                            halfWidth - estimatedLeftWidth,
+                            halfWidth -
+                                estimatedLeftWidth -
+                                danmakuLeftControlsWidth,
                             halfWidth - estimatedRightWidth,
                           );
                           final canCenterCapsule =
-                              !compact && maxCenteredHalf >= 90.0;
+                              !compact && maxCenteredHalf >= 125.0;
 
                           if (canCenterCapsule) {
                             final centeredWidth =
-                                (maxCenteredHalf * 2).clamp(180.0, 300.0);
+                                (maxCenteredHalf * 2).clamp(250.0, 300.0);
+                            final groupLeft =
+                                (maxWidth - centeredWidth) / 2 -
+                                danmakuLeftControlsWidth;
                             return Stack(
                               alignment: Alignment.center,
                               children: <Widget>[
@@ -672,12 +674,36 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
                                     ...rightCluster,
                                   ],
                                 ),
-                                SizedBox(
-                                  key: const ValueKey<String>(
-                                    'osd-danmaku-capsule-centered',
+                                Positioned(
+                                  left: groupLeft,
+                                  top: 0,
+                                  bottom: 0,
+                                  child: Center(
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: <Widget>[
+                                        SizedBox(
+                                          width: danmakuLeftControlsWidth,
+                                          child: Row(
+                                            mainAxisAlignment:
+                                                MainAxisAlignment.end,
+                                            children: <Widget>[
+                                              danmakuToggleButton,
+                                              danmakuSettingsButton,
+                                              const SizedBox(width: 8),
+                                            ],
+                                          ),
+                                        ),
+                                        SizedBox(
+                                          key: const ValueKey<String>(
+                                            'osd-danmaku-capsule-centered',
+                                          ),
+                                          width: centeredWidth,
+                                          child: capsuleWidget,
+                                        ),
+                                      ],
+                                    ),
                                   ),
-                                  width: centeredWidth,
-                                  child: capsuleWidget,
                                 ),
                               ],
                             );
@@ -687,7 +713,10 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
                             children: <Widget>[
                               ...leftCluster,
                               const SizedBox(width: 8),
-                              if (maxWidth >= 460)
+                              if (maxWidth >= 460) ...<Widget>[
+                                danmakuToggleButton,
+                                if (!compact) danmakuSettingsButton,
+                                const SizedBox(width: 6),
                                 Expanded(
                                   child: Align(
                                     alignment: Alignment.center,
@@ -698,9 +727,11 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
                                       child: capsuleWidget,
                                     ),
                                   ),
-                                )
-                              else
+                                ),
+                              ] else ...<Widget>[
                                 const Spacer(),
+                                danmakuToggleButton,
+                              ],
                               const SizedBox(width: 8),
                               ...rightCluster,
                             ],
