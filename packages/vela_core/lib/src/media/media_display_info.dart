@@ -78,6 +78,8 @@ class MediaDisplayInfo {
     required this.source,
     this.seriesFolderKey,
     this.bangumiSubjectId,
+    this.originalTitle,
+    this.alternateTitles = const <String>[],
     this.confidence = 0.0,
     this.episodeNumber,
     this.isSpecialOrExtra = false,
@@ -120,6 +122,8 @@ class MediaDisplayInfo {
 
   final DisplayTitleSource source;
   final int? bangumiSubjectId;
+  final String? originalTitle;
+  final List<String> alternateTitles;
   final double confidence;
   final int? episodeNumber;
   final bool isSpecialOrExtra;
@@ -139,6 +143,8 @@ class MediaDisplayInfo {
     DisplayTitleSource? source,
     int? bangumiSubjectId,
     bool clearBangumiSubjectId = false,
+    String? originalTitle,
+    List<String>? alternateTitles,
     double? confidence,
   }) {
     return MediaDisplayInfo(
@@ -150,6 +156,8 @@ class MediaDisplayInfo {
       bangumiSubjectId: clearBangumiSubjectId
           ? null
           : (bangumiSubjectId ?? this.bangumiSubjectId),
+      originalTitle: originalTitle ?? this.originalTitle,
+      alternateTitles: alternateTitles ?? this.alternateTitles,
       confidence: confidence ?? this.confidence,
       episodeNumber: episodeNumber,
       isSpecialOrExtra: isSpecialOrExtra,
@@ -163,6 +171,9 @@ class MediaDisplayInfo {
         'originalFileName': originalFileName,
         'source': source.name,
         if (bangumiSubjectId != null) 'bangumiSubjectId': bangumiSubjectId,
+        if (originalTitle != null && originalTitle!.isNotEmpty)
+          'originalTitle': originalTitle,
+        if (alternateTitles.isNotEmpty) 'alternateTitles': alternateTitles,
         'confidence': confidence,
         if (episodeNumber != null) 'episodeNumber': episodeNumber,
         'isSpecialOrExtra': isSpecialOrExtra,
@@ -186,12 +197,28 @@ class MediaDisplayInfo {
       (e) => e.name == sourceName,
       orElse: () => DisplayTitleSource.filenameFallback,
     );
+    final rawOriginalTitle = raw['originalTitle'];
+    final originalTitle =
+        rawOriginalTitle is String && rawOriginalTitle.trim().isNotEmpty
+            ? rawOriginalTitle.trim()
+            : null;
+    final rawAlternateTitles = raw['alternateTitles'];
+    final alternateTitles = rawAlternateTitles is List<Object?>
+        ? List<String>.unmodifiable(
+            rawAlternateTitles
+                .whereType<String>()
+                .map((s) => s.trim())
+                .where((s) => s.isNotEmpty),
+          )
+        : const <String>[];
     return MediaDisplayInfo(
       identityKey: identityKey,
       primaryTitle: primaryTitle,
       originalFileName: originalFileName,
       source: source,
       bangumiSubjectId: (raw['bangumiSubjectId'] as num?)?.toInt(),
+      originalTitle: originalTitle,
+      alternateTitles: alternateTitles,
       confidence: (raw['confidence'] as num?)?.toDouble() ?? 0.0,
       episodeNumber: (raw['episodeNumber'] as num?)?.toInt(),
       isSpecialOrExtra: raw['isSpecialOrExtra'] == true,
@@ -265,7 +292,8 @@ abstract final class MediaTitleSanitizer {
   static FilenameMediaClaims parseFilename(String rawPathOrName) {
     final baseName = stripDirectory(rawPathOrName);
     final stem = stripVideoExtension(baseName);
-    final normalized = stem.replaceAll('_', ' ').trim();
+    final normalized =
+        _normalizeFullwidthDigits(stem).replaceAll('_', ' ').trim();
 
     final isSpecial = _specialTokenRegex.hasMatch(normalized);
     final resolution = _matchResolution(normalized);
@@ -285,15 +313,24 @@ abstract final class MediaTitleSanitizer {
       episode = int.tryParse(sxe.group(2)!);
       work = work.substring(0, sxe.start);
     } else {
-      final bracketEp = RegExp(
-        r'\[(\d{1,3})(?:v\d+)?\](?=\s*(?:\[|\(|$))',
-        caseSensitive: false,
+      final nxee = RegExp(
+        r'(?:^|[\s.\-_\[（(])(\d{1,2})[xX×](\d{2,3})(?=$|[\s.\-_\]）)vV])',
       ).firstMatch(work);
-      if (bracketEp != null) {
-        final parsedNum = int.tryParse(bracketEp.group(1)!);
-        if (parsedNum != null && parsedNum > 0 && parsedNum < 1000) {
-          episode = parsedNum;
-          work = work.substring(0, bracketEp.start);
+      if (nxee != null) {
+        season = int.tryParse(nxee.group(1)!);
+        episode = int.tryParse(nxee.group(2)!);
+        work = work.substring(0, nxee.start);
+      } else {
+        final bracketEp = RegExp(
+          r'\[(\d{1,3})(?:v\d+)?\](?=\s*(?:\[|\(|$))',
+          caseSensitive: false,
+        ).firstMatch(work);
+        if (bracketEp != null) {
+          final parsedNum = int.tryParse(bracketEp.group(1)!);
+          if (parsedNum != null && parsedNum > 0 && parsedNum < 1000) {
+            episode = parsedNum;
+            work = work.substring(0, bracketEp.start);
+          }
         }
       }
     }
@@ -320,6 +357,18 @@ abstract final class MediaTitleSanitizer {
         episode = int.tryParse(epPattern.group(1)!);
         cleaned = cleaned.substring(0, epPattern.start).trim();
       } else {
+        final zhEpPattern = RegExp(
+          r'(?:^|\s|[-_])第\s*([零〇一二三四五六七八九十百兩两]+)\s*[话集話回](?=\s|$|[vV]\d|[:：])',
+        ).firstMatch(cleaned);
+        if (zhEpPattern != null) {
+          final parsedZh = _parseChineseNumber(zhEpPattern.group(1)!);
+          if (parsedZh != null && parsedZh > 0) {
+            episode = parsedZh;
+            cleaned = cleaned.substring(0, zhEpPattern.start).trim();
+          }
+        }
+      }
+      if (episode == null) {
         final trailingNum =
             RegExp(r'\s[-#]\s*(\d{1,4})(?:\s|v\d|$)').firstMatch(cleaned);
         if (trailingNum != null) {
@@ -358,6 +407,267 @@ abstract final class MediaTitleSanitizer {
       claimedAudioCodec: audioCodec,
       claimedSource: source,
     );
+  }
+
+  /// Parses an episode number from a metadata label (e.g. `danmu_api`
+  /// `episodeNumber` field) with optional fallback to [episodeTitle].
+  ///
+  /// Handles fullwidth digits (`０-９`), Chinese numerals (`第十二话`), and
+  /// season+episode tokens (`S02E06`, `1x06`, `2-6`), while rejecting zeroes
+  /// (`0`/`00`), half-episodes (`12.5`), specials (`SP1`), and merged/ambiguous
+  /// episode ranges (`第1-2话`, `1~2`, `01-02`).
+  static int? parseEpisodeNumberFromLabel(
+    String rawNumber, {
+    String? episodeTitle,
+  }) {
+    final normalizedNumber = _normalizeFullwidthDigits(rawNumber).trim();
+    if (normalizedNumber.isNotEmpty) {
+      final parsed = _parseLabelToken(normalizedNumber, allowBareNumber: true);
+      if (parsed.isExplicitRejection) return null;
+      if (parsed.episode != null) return parsed.episode;
+    }
+
+    final normalizedTitle = episodeTitle == null
+        ? ''
+        : _normalizeFullwidthDigits(episodeTitle).trim();
+    if (normalizedTitle.isEmpty) return null;
+    final fromTitle = _parseLabelToken(normalizedTitle, allowBareNumber: false);
+    return fromTitle.episode;
+  }
+
+  static final RegExp _labelSpecialTokenRegex = RegExp(
+    r'(?:^|[\s\[\(\-_【（\.])'
+    r'(?:SP\d*|OVA\d*|OAD\d*|Special\d*|NCOP\d*|NCED\d*|OP\d*|ED\d*|PV\d*|CM\d*|Menu\d*|'
+    r'Preview\d*|Recap\d*|Bonus\d*|Extra\d*|特典|映像特典|番外|总集篇|總集篇|剧场版特典)'
+    r'(?:$|[\s\]\)\-_】）\.])',
+    caseSensitive: false,
+  );
+
+  static ({int? episode, bool isExplicitRejection}) _parseLabelToken(
+    String text, {
+    required bool allowBareNumber,
+  }) {
+    // 1. Reject decimal half-episodes (e.g. `12.5`, `第12.5话`).
+    final hasDecimal = allowBareNumber
+        ? RegExp(r'\d+\.\d+').hasMatch(text)
+        : RegExp(
+            r'(?:^|[\s\-_第EP])\d+\.\d+(?:$|\s|[话集話回])',
+            caseSensitive: false,
+          ).hasMatch(text);
+    if (hasDecimal) {
+      return (episode: null, isExplicitRejection: true);
+    }
+
+    // 2. Reject merged/ambiguous episode ranges (`1~2`, `第1-2话`, `EP1-2`, etc.).
+    if (RegExp(r'\d+\s*[~～]\s*\d+').hasMatch(text) ||
+        RegExp(r'(?:第|EP?)\s*\d+\s*[-~～]\s*\d+', caseSensitive: false)
+            .hasMatch(text) ||
+        RegExp(r'\d+\s*[-~～]\s*\d+\s*[话集話回]').hasMatch(text) ||
+        RegExp(r'[零〇一二三四五六七八九十百兩两]+\s*[-~～到至]\s*[零〇一二三四五六七八九十百兩两]+')
+            .hasMatch(text)) {
+      return (episode: null, isExplicitRejection: true);
+    }
+
+    // 3. Reject specials/extras (`SP1`, `OVA`, `NCOP`, `特典`, etc.).
+    if (_labelSpecialTokenRegex.hasMatch(text)) {
+      return (episode: null, isExplicitRejection: true);
+    }
+
+    // 4. Season+Episode tokens (`S02E06`, `1x06`, `2-6`).
+    final sxe = RegExp(
+      r'(?:^|[\s\[（(])S\d{1,2}\s*E(\d{1,4})(?=$|[\s\]）)vV])',
+      caseSensitive: false,
+    ).firstMatch(text);
+    if (sxe != null) {
+      final ep = int.tryParse(sxe.group(1)!);
+      return (
+        episode: (ep != null && ep > 0) ? ep : null,
+        isExplicitRejection: ep == null || ep <= 0,
+      );
+    }
+
+    final nxee = RegExp(
+      r'(?:^|[\s\[（(])\d{1,2}\s*[xX×]\s*(\d{1,4})(?=$|[\s\]）)vV])',
+    ).firstMatch(text);
+    if (nxee != null) {
+      final ep = int.tryParse(nxee.group(1)!);
+      return (
+        episode: (ep != null && ep > 0) ? ep : null,
+        isExplicitRejection: ep == null || ep <= 0,
+      );
+    }
+
+    if (allowBareNumber) {
+      final seasonHyphen = RegExp(r'^(\d+)\s*-\s*(\d+)$').firstMatch(text);
+      if (seasonHyphen != null) {
+        final seasonRaw = seasonHyphen.group(1)!;
+        final epRaw = seasonHyphen.group(2)!;
+        final season = int.tryParse(seasonRaw);
+        final ep = int.tryParse(epRaw);
+        // Zero-padded first numbers (`01-02`), large left-hand numbers
+        // (`10-12`), and consecutive pairs (`1-2`, `2-3`) indicate merged
+        // episode ranges rather than `<season>-<episode>` (`2-6`).
+        if (seasonRaw.startsWith('0') ||
+            season == null ||
+            ep == null ||
+            season <= 0 ||
+            season > 9 ||
+            ep <= 0 ||
+            ep == season + 1) {
+          return (episode: null, isExplicitRejection: true);
+        }
+        return (episode: ep, isExplicitRejection: false);
+      }
+    }
+
+    // 5. Explicit episode markers (`第12话`, `EP12`, `12话`, `第十二话`).
+    final explicitDigit = RegExp(
+      r'(?:^|[\s\[\(（【\-_])(?:EP?|第)\s*(\d{1,4})\s*(?:[话集話回])?(?=$|[\s\]\)）】\-_:：vV])',
+      caseSensitive: false,
+    ).firstMatch(text);
+    if (explicitDigit != null) {
+      final ep = int.tryParse(explicitDigit.group(1)!);
+      return (
+        episode: (ep != null && ep > 0) ? ep : null,
+        isExplicitRejection: ep == null || ep <= 0,
+      );
+    }
+
+    final unitDigit = RegExp(
+      r'(?:^|[\s\[\(（【\-_])(\d{1,4})\s*[话集話回](?=$|[\s\]\)）】\-_:：vV])',
+    ).firstMatch(text);
+    if (unitDigit != null) {
+      final ep = int.tryParse(unitDigit.group(1)!);
+      return (
+        episode: (ep != null && ep > 0) ? ep : null,
+        isExplicitRejection: ep == null || ep <= 0,
+      );
+    }
+
+    final explicitZh = RegExp(
+      r'(?:^|[\s\[\(（【\-_])第\s*([零〇一二三四五六七八九十百兩两]+)\s*[话集話回](?=$|[\s\]\)）】\-_:：vV])',
+    ).firstMatch(text);
+    if (explicitZh != null) {
+      final ep = _parseChineseNumber(explicitZh.group(1)!);
+      return (
+        episode: (ep != null && ep > 0) ? ep : null,
+        isExplicitRejection: ep == null || ep <= 0,
+      );
+    }
+
+    // 6. Bare tokens (`rawNumber` only, or leading number in `episodeTitle`).
+    if (allowBareNumber) {
+      final bareZh = RegExp(
+        r'^([零〇一二三四五六七八九十百兩两]+)(?:\s*[话集話回])?$',
+      ).firstMatch(text);
+      if (bareZh != null) {
+        final ep = _parseChineseNumber(bareZh.group(1)!);
+        return (
+          episode: (ep != null && ep > 0) ? ep : null,
+          isExplicitRejection: ep == null || ep <= 0,
+        );
+      }
+
+      final bareDigits =
+          RegExp(r'^(\d{1,4})(?=$|[\s\.\-_\[（(vV])').firstMatch(text);
+      if (bareDigits != null) {
+        final ep = int.tryParse(bareDigits.group(1)!);
+        return (
+          episode: (ep != null && ep > 0) ? ep : null,
+          isExplicitRejection: ep == null || ep <= 0,
+        );
+      }
+    } else {
+      final leadingDigits =
+          RegExp(r'^(\d{1,4})(?=$|[\s\.\-_:：、])').firstMatch(text);
+      if (leadingDigits != null) {
+        final ep = int.tryParse(leadingDigits.group(1)!);
+        return (
+          episode: (ep != null && ep > 0) ? ep : null,
+          isExplicitRejection: ep == null || ep <= 0,
+        );
+      }
+    }
+
+    return (episode: null, isExplicitRejection: false);
+  }
+
+  static String _normalizeFullwidthDigits(String input) {
+    if (input.isEmpty) return input;
+    final buffer = StringBuffer();
+    for (final unit in input.codeUnits) {
+      if (unit >= 0xFF10 && unit <= 0xFF19) {
+        buffer.writeCharCode(unit - 0xFF10 + 0x30);
+      } else {
+        buffer.writeCharCode(unit);
+      }
+    }
+    return buffer.toString();
+  }
+
+  static int? _parseChineseNumber(String rawToken) {
+    final token = rawToken.trim();
+    if (token.isEmpty) return null;
+    const digits = <String, int>{
+      '零': 0,
+      '〇': 0,
+      '一': 1,
+      '二': 2,
+      '兩': 2,
+      '两': 2,
+      '三': 3,
+      '四': 4,
+      '五': 5,
+      '六': 6,
+      '七': 7,
+      '八': 8,
+      '九': 9,
+    };
+    if (token.length == 1) {
+      if (token == '十') return 10;
+      if (token == '百') return 100;
+      return digits[token];
+    }
+
+    var total = 0;
+    var currentDigit = 0;
+    var hasDigit = false;
+    var seenHundred = false;
+    var seenTen = false;
+
+    for (var i = 0; i < token.length; i++) {
+      final ch = token[i];
+      if (ch == '百') {
+        if (seenHundred || seenTen) return null;
+        final hundreds = hasDigit ? currentDigit : 1;
+        if (hundreds <= 0) return null;
+        total += hundreds * 100;
+        currentDigit = 0;
+        hasDigit = false;
+        seenHundred = true;
+      } else if (ch == '十') {
+        if (seenTen) return null;
+        final tens = hasDigit ? currentDigit : 1;
+        total += tens * 10;
+        currentDigit = 0;
+        hasDigit = false;
+        seenTen = true;
+      } else {
+        final d = digits[ch];
+        if (d == null) return null;
+        if (d == 0) {
+          if (hasDigit) return null;
+          continue;
+        }
+        if (hasDigit) return null;
+        currentDigit = d;
+        hasDigit = true;
+      }
+    }
+    if (hasDigit) {
+      total += currentDigit;
+    }
+    return total;
   }
 
   /// One Latin/CJK letter must survive in the title prefix of a bare space

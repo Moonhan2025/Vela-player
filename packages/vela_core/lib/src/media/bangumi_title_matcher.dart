@@ -63,6 +63,8 @@ class _SeriesMatchResult {
   const _SeriesMatchResult({
     this.subjectId,
     this.nameCn,
+    this.originalTitle,
+    this.aliases = const <String>[],
     this.confidence = 0.0,
   });
 
@@ -70,6 +72,8 @@ class _SeriesMatchResult {
 
   final int? subjectId;
   final String? nameCn;
+  final String? originalTitle;
+  final List<String> aliases;
   final double confidence;
 
   bool get isMatched =>
@@ -385,6 +389,14 @@ class BangumiTitleMatcher {
                 ? _SeriesMatchResult(
                     subjectId: bestCandidate.id,
                     nameCn: bestCandidate.nameCn.trim(),
+                    originalTitle: bestCandidate.name.trim().isEmpty
+                        ? null
+                        : bestCandidate.name.trim(),
+                    aliases: List<String>.unmodifiable(
+                      bestCandidate.aliases
+                          .map((alias) => alias.trim())
+                          .where((alias) => alias.isNotEmpty),
+                    ),
                     confidence: bestScore,
                   )
                 : _SeriesMatchResult.miss;
@@ -416,6 +428,8 @@ class BangumiTitleMatcher {
       originalFileName: claims.rawFileName,
       source: DisplayTitleSource.bangumiMatched,
       bangumiSubjectId: match.subjectId,
+      originalTitle: match.originalTitle,
+      alternateTitles: match.aliases,
       confidence: match.confidence,
       episodeNumber: claims.episodeNumber,
       isSpecialOrExtra: claims.isSpecialOrExtra,

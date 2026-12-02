@@ -10,7 +10,7 @@ import 'danmaku_pipeline.dart';
 class DanmakuLoadBudgetConfig {
   const DanmakuLoadBudgetConfig({
     this.localSidecarBudget = const Duration(milliseconds: 2500),
-    this.totalRemoteBudget = const Duration(milliseconds: 5500),
+    this.totalRemoteBudget = const Duration(milliseconds: 12000),
   });
 
   /// Maximum wait before Phase 1 (local user + sidecar) returns immediately.

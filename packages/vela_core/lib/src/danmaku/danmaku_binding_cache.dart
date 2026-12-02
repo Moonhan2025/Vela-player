@@ -105,6 +105,77 @@ class DanmakuEpisodeBinding {
   }
 }
 
+/// Cached remote series-level bangumi binding for a normalized series key.
+@immutable
+class DanmakuSeriesBinding {
+  const DanmakuSeriesBinding({
+    required this.seriesKey,
+    required this.bangumiId,
+    required this.bangumiTitle,
+    required this.serverUrl,
+    required this.serverLabel,
+    required this.updatedAt,
+    this.isManual = false,
+  });
+
+  final String seriesKey;
+  final int bangumiId;
+  final String bangumiTitle;
+  final String serverUrl;
+  final String serverLabel;
+  final DateTime updatedAt;
+  final bool isManual;
+
+  bool isExpired(
+    DateTime now, {
+    Duration autoTtl = const Duration(days: 30),
+    Duration manualTtl = const Duration(days: 180),
+  }) {
+    final ttl = isManual ? manualTtl : autoTtl;
+    return now.difference(updatedAt) > ttl;
+  }
+
+  Map<String, Object?> toJson() => <String, Object?>{
+        'seriesKey': seriesKey,
+        'bangumiId': bangumiId,
+        'bangumiTitle': bangumiTitle,
+        'serverUrl': serverUrl,
+        'serverLabel': serverLabel,
+        'updatedAt': updatedAt.toUtc().toIso8601String(),
+        'isManual': isManual,
+      };
+
+  static DanmakuSeriesBinding? fromJson(Object? raw) {
+    if (raw is! Map<Object?, Object?>) return null;
+    final rawSeriesKey = raw['seriesKey'];
+    final seriesKey = rawSeriesKey is String ? rawSeriesKey.trim() : '';
+    final rawBangumiId = raw['bangumiId'];
+    final bangumiId = rawBangumiId is num ? rawBangumiId.toInt() : null;
+    final rawBangumiTitle = raw['bangumiTitle'];
+    final bangumiTitle =
+        rawBangumiTitle is String ? rawBangumiTitle.trim() : '';
+    final rawServerUrl = raw['serverUrl'];
+    final serverUrl = rawServerUrl is String ? rawServerUrl.trim() : '';
+    final rawServerLabel = raw['serverLabel'];
+    final serverLabel = rawServerLabel is String ? rawServerLabel.trim() : '';
+    final updatedRaw = raw['updatedAt'];
+    final updatedAt =
+        updatedRaw is String ? DateTime.tryParse(updatedRaw) : null;
+    if (seriesKey.isEmpty || bangumiId == null || updatedAt == null) {
+      return null;
+    }
+    return DanmakuSeriesBinding(
+      seriesKey: seriesKey,
+      bangumiId: bangumiId,
+      bangumiTitle: bangumiTitle,
+      serverUrl: serverUrl,
+      serverLabel: serverLabel,
+      updatedAt: updatedAt,
+      isManual: raw['isManual'] == true,
+    );
+  }
+}
+
 /// Pluggable persistence contract for `(MediaIdentity, episodeKey)` bindings.
 abstract interface class DanmakuBindingCacheStore {
   DanmakuEpisodeBinding? get(DanmakuBindingKey key);
@@ -116,16 +187,33 @@ abstract interface class DanmakuBindingCacheStore {
   Future<void> clear();
 }
 
+/// Pluggable persistence contract for series-level danmaku bangumi bindings.
+abstract interface class DanmakuSeriesBindingStore {
+  DanmakuSeriesBinding? getSeries(String seriesKey);
+
+  Future<void> putSeries(DanmakuSeriesBinding binding);
+
+  Future<void> removeSeries(String seriesKey);
+}
+
 /// Pure-Dart LRU in-memory binding cache (used directly in tests or wrapped by
 /// a disk-backed JSON store in `apps/vela_desktop`).
-class InMemoryDanmakuBindingCacheStore implements DanmakuBindingCacheStore {
-  InMemoryDanmakuBindingCacheStore({this.maxEntries = 256});
+class InMemoryDanmakuBindingCacheStore
+    implements DanmakuBindingCacheStore, DanmakuSeriesBindingStore {
+  InMemoryDanmakuBindingCacheStore({
+    this.maxEntries = 256,
+    this.maxSeriesEntries = 128,
+  });
 
   final int maxEntries;
+  final int maxSeriesEntries;
   final Map<String, DanmakuEpisodeBinding> _entries =
       <String, DanmakuEpisodeBinding>{};
+  final Map<String, DanmakuSeriesBinding> _seriesEntries =
+      <String, DanmakuSeriesBinding>{};
 
   int get length => _entries.length;
+  int get seriesLength => _seriesEntries.length;
 
   @override
   DanmakuEpisodeBinding? get(DanmakuBindingKey key) {
@@ -145,9 +233,7 @@ class InMemoryDanmakuBindingCacheStore implements DanmakuBindingCacheStore {
     final storageKey = key.storageKey;
     _entries.remove(storageKey);
     _entries[storageKey] = binding;
-    while (_entries.length > maxEntries) {
-      _entries.remove(_entries.keys.first);
-    }
+    _evictIfNeeded(_entries, maxEntries);
   }
 
   @override
@@ -156,8 +242,35 @@ class InMemoryDanmakuBindingCacheStore implements DanmakuBindingCacheStore {
   }
 
   @override
+  DanmakuSeriesBinding? getSeries(String seriesKey) {
+    final norm = _normalizeSeriesKey(seriesKey);
+    if (norm.isEmpty) return null;
+    final existing = _seriesEntries.remove(norm);
+    if (existing == null) return null;
+    _seriesEntries[norm] = existing;
+    return existing;
+  }
+
+  @override
+  Future<void> putSeries(DanmakuSeriesBinding binding) async {
+    final norm = _normalizeSeriesKey(binding.seriesKey);
+    if (norm.isEmpty) return;
+    _seriesEntries.remove(norm);
+    _seriesEntries[norm] = binding;
+    _evictIfNeeded(_seriesEntries, maxSeriesEntries);
+  }
+
+  @override
+  Future<void> removeSeries(String seriesKey) async {
+    final norm = _normalizeSeriesKey(seriesKey);
+    if (norm.isEmpty) return;
+    _seriesEntries.remove(norm);
+  }
+
+  @override
   Future<void> clear() async {
     _entries.clear();
+    _seriesEntries.clear();
   }
 
   List<DanmakuEpisodeBinding> exportAll() =>
@@ -167,10 +280,37 @@ class InMemoryDanmakuBindingCacheStore implements DanmakuBindingCacheStore {
     _entries.clear();
     for (final b in bindings) {
       if (!b.key.isValid) continue;
-      _entries[b.key.storageKey] = b;
+      final storageKey = b.key.storageKey;
+      _entries.remove(storageKey);
+      _entries[storageKey] = b;
     }
-    while (_entries.length > maxEntries) {
-      _entries.remove(_entries.keys.first);
+    _evictIfNeeded(_entries, maxEntries);
+  }
+
+  List<DanmakuSeriesBinding> exportAllSeries() =>
+      List<DanmakuSeriesBinding>.unmodifiable(_seriesEntries.values);
+
+  void importAllSeries(Iterable<DanmakuSeriesBinding> bindings) {
+    _seriesEntries.clear();
+    for (final b in bindings) {
+      final norm = _normalizeSeriesKey(b.seriesKey);
+      if (norm.isEmpty) continue;
+      _seriesEntries.remove(norm);
+      _seriesEntries[norm] = b;
+    }
+    _evictIfNeeded(_seriesEntries, maxSeriesEntries);
+  }
+
+  static String _normalizeSeriesKey(String seriesKey) =>
+      seriesKey.trim().toLowerCase();
+
+  static void _evictIfNeeded<T>(Map<String, T> map, int limit) {
+    if (limit <= 0) {
+      map.clear();
+      return;
+    }
+    while (map.length > limit) {
+      map.remove(map.keys.first);
     }
   }
 }

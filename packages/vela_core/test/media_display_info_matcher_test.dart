@@ -125,6 +125,90 @@ void main() {
       expect(dashed.episodeNumber, 3);
       expect(dashed.cleanSeriesTitle, 'Show 12');
     });
+
+    test('parses 1x06, fullwidth digits, Chinese numerals, and preserves dash titles', () {
+      final nxee = MediaTitleSanitizer.parseFilename('Show 1x06.mkv');
+      expect(nxee.seasonNumber, 1);
+      expect(nxee.episodeNumber, 6);
+      expect(nxee.cleanSeriesTitle, 'Show');
+
+      final nxeeTagged =
+          MediaTitleSanitizer.parseFilename('[Sub] My Show - 02x12 [1080p].mkv');
+      expect(nxeeTagged.seasonNumber, 2);
+      expect(nxeeTagged.episodeNumber, 12);
+      expect(nxeeTagged.cleanSeriesTitle, 'My Show');
+
+      final eyes = MediaTitleSanitizer.parseFilename('3x3 Eyes - 01.mkv');
+      expect(eyes.episodeNumber, 1);
+      expect(eyes.cleanSeriesTitle, '3x3 Eyes');
+
+      final res = MediaTitleSanitizer.parseFilename('Show 1920x1080 - 04.mkv');
+      expect(res.episodeNumber, 4);
+
+      final fullwidthDash = MediaTitleSanitizer.parseFilename(
+        '[ANi] 葬送的芙莉莲 - ０１ [1080p].mkv',
+      );
+      expect(fullwidthDash.episodeNumber, 1);
+      expect(fullwidthDash.cleanSeriesTitle, '葬送的芙莉莲');
+
+      final fullwidthZh =
+          MediaTitleSanitizer.parseFilename('葬送的芙莉莲 第１２话.mkv');
+      expect(fullwidthZh.episodeNumber, 12);
+      expect(fullwidthZh.cleanSeriesTitle, '葬送的芙莉莲');
+
+      final chineseEp =
+          MediaTitleSanitizer.parseFilename('葬送的芙莉莲 第十二话.mkv');
+      expect(chineseEp.episodeNumber, 12);
+      expect(chineseEp.cleanSeriesTitle, '葬送的芙莉莲');
+
+      final mob = MediaTitleSanitizer.parseFilename('Mob Psycho 100 - 05.mkv');
+      expect(mob.episodeNumber, 5);
+      expect(mob.cleanSeriesTitle, 'Mob Psycho 100');
+
+      final frieren =
+          MediaTitleSanitizer.parseFilename('Sousou no Frieren - 01.mkv');
+      expect(frieren.episodeNumber, 1);
+      expect(frieren.cleanSeriesTitle, 'Sousou no Frieren');
+    });
+
+    test('parseEpisodeNumberFromLabel handles numerals, season-ep, fallback, and rejects specials/ranges', () {
+      expect(MediaTitleSanitizer.parseEpisodeNumberFromLabel('S02E06'), 6);
+      expect(MediaTitleSanitizer.parseEpisodeNumberFromLabel('1x06'), 6);
+      expect(MediaTitleSanitizer.parseEpisodeNumberFromLabel('2-6'), 6);
+      expect(MediaTitleSanitizer.parseEpisodeNumberFromLabel('2-1'), 1);
+      expect(MediaTitleSanitizer.parseEpisodeNumberFromLabel('2-06'), 6);
+      expect(
+        MediaTitleSanitizer.parseEpisodeNumberFromLabel(
+          '',
+          episodeTitle: '第12话 苍月',
+        ),
+        12,
+      );
+      expect(
+        MediaTitleSanitizer.parseEpisodeNumberFromLabel(
+          '?',
+          episodeTitle: '第十二话 苍月',
+        ),
+        12,
+      );
+      expect(MediaTitleSanitizer.parseEpisodeNumberFromLabel('第１２话'), 12);
+      expect(MediaTitleSanitizer.parseEpisodeNumberFromLabel('第十二话'), 12);
+      expect(MediaTitleSanitizer.parseEpisodeNumberFromLabel('第二十四集'), 24);
+      expect(MediaTitleSanitizer.parseEpisodeNumberFromLabel('第十话'), 10);
+      expect(MediaTitleSanitizer.parseEpisodeNumberFromLabel('第三话'), 3);
+      expect(MediaTitleSanitizer.parseEpisodeNumberFromLabel('第一百零一话'), 101);
+
+      expect(MediaTitleSanitizer.parseEpisodeNumberFromLabel('0'), isNull);
+      expect(MediaTitleSanitizer.parseEpisodeNumberFromLabel('00'), isNull);
+      expect(MediaTitleSanitizer.parseEpisodeNumberFromLabel('12.5'), isNull);
+      expect(MediaTitleSanitizer.parseEpisodeNumberFromLabel('第12.5话'), isNull);
+      expect(MediaTitleSanitizer.parseEpisodeNumberFromLabel('第1-2话'), isNull);
+      expect(MediaTitleSanitizer.parseEpisodeNumberFromLabel('1~2'), isNull);
+      expect(MediaTitleSanitizer.parseEpisodeNumberFromLabel('01-02'), isNull);
+      expect(MediaTitleSanitizer.parseEpisodeNumberFromLabel('1-2'), isNull);
+      expect(MediaTitleSanitizer.parseEpisodeNumberFromLabel('SP1'), isNull);
+      expect(MediaTitleSanitizer.parseEpisodeNumberFromLabel('OVA02'), isNull);
+    });
   });
 
   group('BangumiTitleMatcher', () {
@@ -166,11 +250,27 @@ void main() {
       );
       expect(matched.source, DisplayTitleSource.bangumiMatched);
       expect(matched.primaryTitle, '葬送的芙莉莲');
+      expect(matched.originalTitle, '葬送のフリーレン');
+      expect(matched.alternateTitles, <String>['Sousou no Frieren']);
       expect(matched.originalFileName,
           '[SubsPlease] Sousou no Frieren - 01 (1080p).mkv');
       expect(matched.hasDistinctSubtitle, isTrue);
       expect(matched.bangumiSubjectId, 400602);
       expect(matched.identityKey, 'md5-ep1');
+
+      // JSON roundtrip & immediate cache hit retain originalTitle & alternateTitles.
+      final roundtrip = MediaDisplayInfo.fromJson(matched.toJson());
+      expect(roundtrip?.originalTitle, '葬送のフリーレン');
+      expect(roundtrip?.alternateTitles, <String>['Sousou no Frieren']);
+
+      final immediate = matcher.resolveImmediate(
+        identityKey: 'md5-ep2',
+        rawPathOrFileName:
+            r'D:\SecretDir\Frieren\[SubsPlease] Sousou no Frieren - 02 (1080p).mkv',
+        seriesFolderKey: 'folder-frieren',
+      );
+      expect(immediate.originalTitle, '葬送のフリーレン');
+      expect(immediate.alternateTitles, <String>['Sousou no Frieren']);
 
       final lowConf = await matcher.resolve(
         identityKey: 'md5-other',

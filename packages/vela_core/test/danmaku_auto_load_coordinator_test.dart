@@ -88,7 +88,20 @@ DanmakuRemoteFetchSnapshot _remoteSnap(int epId, String text) {
 
 void main() {
   group('DanmakuAutoLoadCoordinator (C2)', () {
-    test('returns local sidecar immediately and supplements remote within 5.5s', () async {
+    test('uses 2.5s local and 12s remote default budgets with override support', () {
+      const defaults = DanmakuLoadBudgetConfig();
+      expect(defaults.localSidecarBudget, const Duration(milliseconds: 2500));
+      expect(defaults.totalRemoteBudget, const Duration(milliseconds: 12000));
+
+      const custom = DanmakuLoadBudgetConfig(
+        localSidecarBudget: Duration(milliseconds: 1000),
+        totalRemoteBudget: Duration(milliseconds: 5500),
+      );
+      expect(custom.localSidecarBudget, const Duration(milliseconds: 1000));
+      expect(custom.totalRemoteBudget, const Duration(milliseconds: 5500));
+    });
+
+    test('returns local sidecar immediately and supplements remote within 12s', () async {
       final hub = _FakeTimerHub();
       final cache = InMemoryDanmakuBindingCacheStore();
       final coordinator = DanmakuAutoLoadCoordinator(
@@ -130,7 +143,7 @@ void main() {
       ]);
       expect(updates.single.hasAnyExternalSource, isTrue);
 
-      // Remote completes at 4.0s (< 5.5s budget) and supplements in background.
+      // Remote completes at 4.0s (< 12s budget) and supplements in background.
       await hub.advance(const Duration(milliseconds: 3900));
       remoteDone.complete(_remoteSnap(1001, 'remote-hi'));
       await handle.completed;
@@ -144,7 +157,7 @@ void main() {
       expect(hub.activeTimerCount, 0);
     });
 
-    test('cuts off hung remote at 5.5s and drops late arrival without timer leak', () async {
+    test('cuts off hung remote at 12s and drops late arrival without timer leak', () async {
       final hub = _FakeTimerHub();
       final coordinator = DanmakuAutoLoadCoordinator(
         clock: () => hub.now,
@@ -170,7 +183,7 @@ void main() {
       );
 
       await handle.localReady;
-      await hub.advance(const Duration(milliseconds: 5499));
+      await hub.advance(const Duration(milliseconds: 11999));
       expect(updates.length, 1);
 
       await hub.advance(const Duration(milliseconds: 1));
@@ -181,7 +194,7 @@ void main() {
       // Local sidecar already succeeded -> must NOT report missing danmaku.
       expect(updates.last.hasAnyExternalSource, isTrue);
 
-      // Late remote arrival at 8s is silently discarded.
+      // Late remote arrival at 15s is silently discarded.
       await hub.advance(const Duration(seconds: 3));
       remoteHang.complete(_remoteSnap(999, 'stale-late'));
       await hub.advance(Duration.zero);
