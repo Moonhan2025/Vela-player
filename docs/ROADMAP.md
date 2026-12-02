@@ -2,7 +2,7 @@
 
 > **核心愿景**：以「作品（剧集）」为中心，打破片源、弹幕与画质引擎的绑定——打造「片源无关 × 弹幕永存 × 画质越级」的 `mpv` 内核多平台看番平台。
 
-> **当前状态（2026-12-01）**：Stage 1 · M5b **v0.9.0 已发布**（tag `v0.9.0`；安装器与便携包已挂 `main` README），交付官方源受管运行时下载器、断点续传、`7zr.exe`（方案 1A）合规解包、版本化目录防 DLL 锁切换、空间预检与缓存回收，并保留 M5a 应用内「Vela 控制中心」与 BYOR 字节级只读能力；合规口径不变：官方 Manifest 锁定上游 AnimeJaNai 3.12.5 且仅记录元信息，3 个组件摘要已核实（3/3），TensorRT Runtime 与 RIFE 组件许可仍为显式 `unresolved`，零 rehost，仅随包合法分发 `tools/7zr.exe`（LZMA SDK Public Domain）。上一正式版 M5a **v0.8.0**（tag `v0.8.0` / `009a61e`）与 M4 **v0.7.2**（tag `v0.7.2`）均已发布；Stage 2 尚未开始。
+> **当前状态（2026-12-02）**：Stage 1 · M5.1 **v0.9.1 已发布**（tag `v0.9.1`；安装器与便携包已挂 `main` README），在 M5b **v0.9.0** 受管运行时下载器底座之上，进一步交付 Windows 中文 IME 单键热键根治（零改 `windows/runner`）、160Hz 弹幕流畅度四联优化（单调 PLL / 真 LRU / 高频 `ValueNotifier` 隔离）、Bangumi 系统代理中文名联动与同系列绑定顺延、复用随包 `libmpv-2.dll` 的纯 CPU 软解进度条缩略图预览，以及纯矢量品牌徽标/星芒启动动画/全站画质简白化/中文字体统一等 12 项体验精修；合规口径不变：官方 Manifest 锁定上游 AnimeJaNai 3.12.5 且仅记录元信息，3 个组件摘要已核实（3/3），TensorRT Runtime 与 RIFE 组件许可仍为显式 `unresolved`，零 rehost，零新增第三方二进制。上一正式版 M5b **v0.9.0**（tag `v0.9.0`）、M5a **v0.8.0**（tag `v0.8.0` / `009a61e`）与 M4 **v0.7.2**（tag `v0.7.2`）均已发布；Stage 2 尚未开始。
 
 ---
 
