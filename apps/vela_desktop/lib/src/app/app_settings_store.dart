@@ -1,9 +1,9 @@
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:vela_core/vela_core.dart';
 
 import '../config/vela_data_dir.dart';
+import '../config/versioned_file_store.dart';
 
 /// Minimal machine-local preference store for playback UI switches.
 ///
@@ -13,9 +13,15 @@ import '../config/vela_data_dir.dart';
 /// never grows playback-UI flags.
 class AppSettingsStore {
   AppSettingsStore({String? stateFilePath, this.persistToDisk = true})
-    : _stateFilePath = stateFilePath ?? defaultStateFilePath();
+    : _fileStore = VersionedFileStore(
+        file: File(stateFilePath ?? defaultStateFilePath()),
+        fileName: 'vela_settings.json',
+        schemaVersion: 1,
+        // Preserve the existing top-level settings format for older releases.
+        writeEnvelope: false,
+      );
 
-  final String _stateFilePath;
+  final VersionedFileStore _fileStore;
   final bool persistToDisk;
 
   PlaybackPreferences _playbackPreferences = PlaybackPreferences.defaults;
@@ -49,11 +55,9 @@ class AppSettingsStore {
   }
 
   Future<void> _load() async {
-    final file = File(_stateFilePath);
     try {
-      if (!await file.exists()) return;
-      final decoded = jsonDecode(await file.readAsString());
-      if (decoded is Map<String, Object?>) {
+      final decoded = await _fileStore.read();
+      if (decoded != null) {
         try {
           final bounds = WindowRectBounds.fromJson(decoded['windowBounds']);
           _windowBounds = bounds.width >= 900 && bounds.height >= 600
@@ -100,16 +104,18 @@ class AppSettingsStore {
     }
   }
 
-  Future<void> setAutoNextEpisode(bool value) async {
-    if (persistToDisk) await load();
-    await setPlaybackPreferences(
-      _playbackPreferences.copyWith(autoPlayNextEpisode: value),
-    );
-  }
+  Future<void> setAutoNextEpisode(bool value) => updatePlaybackPreferences(
+    (current) => current.copyWith(autoPlayNextEpisode: value),
+  );
 
-  Future<void> setPlaybackPreferences(PlaybackPreferences value) async {
+  Future<void> setPlaybackPreferences(PlaybackPreferences value) =>
+      updatePlaybackPreferences((_) => value);
+
+  Future<void> updatePlaybackPreferences(
+    PlaybackPreferences Function(PlaybackPreferences current) apply,
+  ) async {
     if (persistToDisk) await load();
-    _playbackPreferences = value;
+    _playbackPreferences = apply(_playbackPreferences);
     await _persist();
   }
 
@@ -184,25 +190,18 @@ class AppSettingsStore {
     UpdateChannel channel,
     WindowRectBounds? bounds,
   ) async {
-    final file = File(_stateFilePath);
-    final temp = File('${file.path}.tmp');
-    await file.parent.create(recursive: true);
-    await temp.writeAsString(
-      const JsonEncoder.withIndent('  ').convert(<String, Object?>{
-        'version': 1,
-        'playback': <String, Object?>{
-          ..._playbackPreferences.toJson(),
-          'autoNextEpisode': autoNextEpisode,
-          'allowSpeedWithEnhancement': _allowSpeedWithEnhancement,
-        },
-        'seriesTrackMemory': [
-          for (final entry in _seriesTrackMemory) entry.toJson(),
-        ],
-        'updates': <String, Object?>{'channel': channel.name},
-        if (bounds != null) 'windowBounds': bounds.toJson(),
-      }),
-      flush: true,
-    );
-    await temp.rename(file.path);
+    await _fileStore.write(<String, Object?>{
+      'version': 1,
+      'playback': <String, Object?>{
+        ..._playbackPreferences.toJson(),
+        'autoNextEpisode': autoNextEpisode,
+        'allowSpeedWithEnhancement': _allowSpeedWithEnhancement,
+      },
+      'seriesTrackMemory': [
+        for (final entry in _seriesTrackMemory) entry.toJson(),
+      ],
+      'updates': <String, Object?>{'channel': channel.name},
+      if (bounds != null) 'windowBounds': bounds.toJson(),
+    });
   }
 }

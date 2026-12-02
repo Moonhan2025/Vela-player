@@ -6,6 +6,7 @@ import 'dart:isolate';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/painting.dart';
 import 'package:flutter/scheduler.dart';
+import 'package:flutter/widgets.dart' show AppLifecycleListener;
 import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
 
@@ -97,6 +98,8 @@ class VelaPlayerController extends ChangeNotifier {
     DanmakuAutoLoadCoordinator? danmakuAutoLoad,
     VelaEnhancementService? enhancementService,
     EnhancementInstallerService? enhancementInstaller,
+    this._screenshotDirectory,
+    this._screenshotFallbackDirectory,
   }) : _settingsStore = settingsStore ?? AppSettingsStore(persistToDisk: false),
        // ignore: prefer_initializing_formals
        _droppedFilesStream = droppedFilesStream,
@@ -265,6 +268,26 @@ class VelaPlayerController extends ChangeNotifier {
   List<String> _localPlaylist = const <String>[];
   int _localPlaylistIndex = -1;
   final _playbackPreferences = ValueNotifier(PlaybackPreferences.defaults);
+  final _chapters = ValueNotifier<List<MediaChapter>>(const []);
+  final _activeChapter = ValueNotifier<MediaChapter?>(null);
+  final _skipSuggestion = ValueNotifier<ChapterSkipSuggestion?>(null);
+  final _dismissedChapterIndices = <int>{};
+  final _autoSkippedChapterIndices = <int>{};
+  Timer? _chapterRetry;
+  String? _chapterJson;
+  Duration? _chapterDuration;
+
+  static const _holdComparePolicy = HoldCompareStateMachine();
+  final _holdCompare = ValueNotifier(HoldCompareState.initial);
+  Timer? _holdCompareTimer;
+  AppLifecycleListener? _holdCompareLifecycle;
+  Future<void>? _holdCompareTransition;
+  bool _holdCompareApplied = false;
+
+  final _subDelaySeconds = ValueNotifier(0.0);
+  final _audioDelaySeconds = ValueNotifier(0.0);
+  final Directory? _screenshotDirectory;
+  final Directory? _screenshotFallbackDirectory;
   final _aspectPreset = ValueNotifier(VideoAspectPreset.original);
   final _hwdecPolicy = ValueNotifier(resolvePlanBHwdecPolicy(
     hwdecEnabled: true,
@@ -281,7 +304,7 @@ class VelaPlayerController extends ChangeNotifier {
   bool _allowSpeedWithEnhancement = false;
   bool _speedDropWarningShown = false;
   String _statusMessage = '正在初始化 Plan B 引擎…';
-  VelaToastMessage? _activeToast;
+  final _toast = ValueNotifier<VelaToastMessage?>(null);
   int _toastSequence = 0;
   int _danmakuSearchPromptVersion = 0;
   String _suggestedSearchKeyword = '';
@@ -403,7 +426,8 @@ class VelaPlayerController extends ChangeNotifier {
   /// and drawer. Never exposes the user profile path or user name.
   String get dataDirDisplay => VelaDataDir.current().displayPath;
   String get statusMessage => _statusMessage;
-  VelaToastMessage? get activeToast => _activeToast;
+  VelaToastMessage? get activeToast => _toast.value;
+  ValueListenable<VelaToastMessage?> get toastListenable => _toast;
   int get danmakuSearchPromptVersion => _danmakuSearchPromptVersion;
   String get suggestedSearchKeyword => _suggestedSearchKeyword;
   bool get lastSearchPromptAuto => _lastSearchPromptAuto;
@@ -729,6 +753,14 @@ class VelaPlayerController extends ChangeNotifier {
 
   ValueListenable<PlaybackPreferences> get playbackPreferencesNotifier =>
       _playbackPreferences;
+  ValueListenable<List<MediaChapter>> get chaptersListenable => _chapters;
+  ValueListenable<MediaChapter?> get activeChapterListenable => _activeChapter;
+  ValueListenable<ChapterSkipSuggestion?> get skipSuggestionListenable =>
+      _skipSuggestion;
+  ValueListenable<HoldCompareState> get holdCompareListenable => _holdCompare;
+  ValueListenable<double> get subDelaySecondsListenable => _subDelaySeconds;
+  ValueListenable<double> get audioDelaySecondsListenable => _audioDelaySeconds;
+
   ValueListenable<VideoAspectPreset> get videoAspectPresetNotifier =>
       _aspectPreset;
   ValueListenable<ResolvedHwdecPolicy> get hwdecPolicyNotifier => _hwdecPolicy;
@@ -776,6 +808,36 @@ class VelaPlayerController extends ChangeNotifier {
       if (!_disposed) pushToast('无法应用硬件解码设置', kind: VelaToastKind.error);
     }
     await save;
+  }
+
+  Future<void> setHoldBoostRate(double rate) => _updatePlaybackPreference(
+    (current) => current.copyWith(
+      holdBoostRate: rate.isFinite ? rate.clamp(1.25, 4.0) : current.holdBoostRate,
+    ),
+  );
+
+  Future<void> setAutoSkipOpEd(bool enabled) async {
+    await _updatePlaybackPreference(
+      (current) => current.copyWith(autoSkipOpEd: enabled),
+    );
+    if (!_disposed && enabled) _updateChapterSelection(_playbackState);
+  }
+
+  Future<void> setScreenshotIncludeSubtitles(bool include) =>
+      _updatePlaybackPreference(
+        (current) => current.copyWith(screenshotIncludeSubtitles: include),
+      );
+
+  Future<void> _updatePlaybackPreference(
+    PlaybackPreferences Function(PlaybackPreferences current) update,
+  ) async {
+    if (_disposed) return;
+    await _settingsStore.updatePlaybackPreferences((current) {
+      if (_disposed) return current;
+      final next = update(current);
+      _playbackPreferences.value = next;
+      return next;
+    });
   }
 
   bool get _preferNvdecForAuto =>
@@ -835,8 +897,9 @@ class VelaPlayerController extends ChangeNotifier {
   // Lock before a slot command or filter rebuild can start using CUDA.
   Future<T> _withEnhancementHwdec<T>(
     bool mayActivate,
-    Future<T> Function() action,
-  ) async {
+    Future<T> Function() action, {
+    bool publishGlobally = true,
+  }) async {
     _qualityTransitions++;
     if (mayActivate) _enhancementHwdecLocks++;
     try {
@@ -844,16 +907,20 @@ class VelaPlayerController extends ChangeNotifier {
       return await action();
     } finally {
       if (mayActivate) _enhancementHwdecLocks--;
-      await _applyHwdecPolicyIfAvailable();
+      await _applyHwdecPolicyIfAvailable(publishGlobally: publishGlobally);
       _qualityTransitions--;
     }
   }
 
-  Future<void> _applyHwdecPolicyIfAvailable() async {
+  Future<void> _applyHwdecPolicyIfAvailable({bool publishGlobally = true}) async {
     try {
       await _applyHwdecPolicy();
     } catch (_) {
-      if (!_disposed) pushToast('无法恢复硬件解码设置', kind: VelaToastKind.error);
+      _publishToast(
+        '无法恢复硬件解码设置',
+        kind: VelaToastKind.error,
+        publishGlobally: publishGlobally,
+      );
     }
   }
 
@@ -895,18 +962,12 @@ class VelaPlayerController extends ChangeNotifier {
   /// Single synchronous gate converging playback to 1.0x while the speed lock
   /// is engaged. [announce] is only true for explicit user actions; silent
   /// auto-next / queue paths must never toast (seamless playback red line).
-  void _enforceSpeedLock({bool announce = false}) {
+  void _enforceSpeedLock({bool announce = false, bool publishGlobally = true}) {
     if (_disposed || !speedLocked) return;
     final rate = _playbackState.rate;
     if ((rate - 1.0).abs() < 0.001) return;
     unawaited(playerBackend.setRate(1.0));
-    if (announce) {
-      pushToast(
-        '增强模式下倍速已锁定 1.0x',
-        subtitle: '可在播放设置中允许增强时倍速',
-        kind: VelaToastKind.info,
-      );
-    }
+    if (announce) _announceSpeedLock(publishGlobally: publishGlobally);
   }
 
   /// Once-per-session conservative drop warning when the user allowed speed
@@ -1039,6 +1100,7 @@ class VelaPlayerController extends ChangeNotifier {
         if (_disposed) return;
         final wasMaximized = _windowState.isMaximized;
         _windowState = ws;
+        if (ws.isMinimized) cancelHoldCompare();
         _pauseIfMinimized();
         if (wasMaximized != ws.isMaximized) _scheduleWindowBoundsSave();
         notifyListeners();
@@ -1089,6 +1151,19 @@ class VelaPlayerController extends ChangeNotifier {
             isPlaying: effectiveState.isPlaying,
             duration: effectiveState.duration,
           );
+        }
+        if (_currentItemIsOpen &&
+            _backendOpeningGeneration == _mediaSessionGeneration) {
+          if (state.status == PlaybackStatus.idle ||
+              state.status == PlaybackStatus.error) {
+            cancelHoldCompare();
+            _resetChapterState();
+          } else if (state.currentUri == _backendOpeningUri && clockChanged) {
+            if (_chapterJson != null && state.duration != _chapterDuration) {
+              _publishChapters(_chapterJson, state.duration);
+            }
+            _updateChapterSelection(effectiveState);
+          }
         }
         // Defensive read-back gate: external rate changes (mpv IPC / scripts)
         // bypass [setRate], so converge silently through the same lock gate
@@ -1322,18 +1397,29 @@ class VelaPlayerController extends ChangeNotifier {
     String? subtitle,
     VelaToastKind kind = VelaToastKind.info,
     Duration duration = const Duration(milliseconds: 2800),
+  }) => _publishToast(
+    title, subtitle: subtitle, kind: kind, duration: duration,
+    publishGlobally: true,
+  );
+
+  void _publishToast(
+    String title, {
+    String? subtitle,
+    VelaToastKind kind = VelaToastKind.info,
+    Duration duration = const Duration(milliseconds: 2800),
+    bool publishGlobally = false,
   }) {
     if (_disposed) return;
     _statusMessage =
         subtitle != null && subtitle.trim().isNotEmpty ? '$title · $subtitle' : title;
-    _activeToast = VelaToastMessage(
+    _toast.value = VelaToastMessage(
       id: ++_toastSequence,
       title: title,
       subtitle: subtitle,
       kind: kind,
       duration: duration,
     );
-    notifyListeners();
+    if (publishGlobally) notifyListeners();
   }
 
   /// Opens the manual danmaku search-and-bind modal pre-filled with the
@@ -1556,12 +1642,17 @@ class VelaPlayerController extends ChangeNotifier {
     }
   }
 
+  static const _externalAudioExtensions = {
+    '.flac', '.mka', '.aac', '.mp3', '.ogg', '.opus', '.wav',
+  };
+
   /// Handles files dropped onto the window or passed via CLI arguments.
   Future<void> handleDroppedPaths(List<String> rawPaths) async {
     if (_disposed || rawPaths.isEmpty) return;
     String? firstVideo;
     final danmakuPaths = <String>[];
     final subtitlePaths = <String>[];
+    final audioPaths = <String>[];
 
     for (final raw in rawPaths) {
       final cleaned = raw.trim();
@@ -1574,6 +1665,8 @@ class VelaPlayerController extends ChangeNotifier {
         final ext = p.extension(cleaned).toLowerCase();
         if (LocalFileMediaSourceProvider.subtitleExtensions.contains(ext)) {
           subtitlePaths.add(cleaned);
+        } else if (_externalAudioExtensions.contains(ext)) {
+          audioPaths.add(p.normalize(cleaned).replaceAll('\\', '/'));
         }
       }
     }
@@ -1581,8 +1674,11 @@ class VelaPlayerController extends ChangeNotifier {
     var generation = _mediaSessionGeneration;
     if (firstVideo != null) {
       final pending = openMediaItem(_localPlaybackItem(firstVideo));
-      generation = _mediaSessionGeneration;
+      final openedGeneration = _mediaSessionGeneration;
       await pending;
+      // A busy controller can decline the video open without changing media.
+      if (openedGeneration == generation) return;
+      generation = openedGeneration;
     }
     if (!_isCurrentMediaSession(generation)) return;
 
@@ -1604,15 +1700,41 @@ class VelaPlayerController extends ChangeNotifier {
       }
     }
 
-    if (subtitlePaths.isNotEmpty && _playbackState.hasMedia) {
-      await _serializeMediaTransition(() => _attachSubtitles(subtitlePaths, generation));
-      if (!_isCurrentMediaSession(generation)) return;
-      pushToast(
-        '已加载外挂字幕',
-        subtitle: p.basename(subtitlePaths.first),
-        kind: VelaToastKind.success,
-      );
-    }
+    if (subtitlePaths.isEmpty && audioPaths.isEmpty) return;
+    await _serializeMediaTransition(() async {
+      if (!_hasCurrentMedia(generation)) return;
+      for (final path in subtitlePaths) {
+        if (!_hasCurrentMedia(generation)) return;
+        try {
+          await _attachSubtitles([path], generation);
+          if (!_hasCurrentMedia(generation)) return;
+          pushToast(
+            '已加载外挂字幕',
+            subtitle: p.basename(path),
+            kind: VelaToastKind.success,
+          );
+        } catch (_) {
+          if (!_hasCurrentMedia(generation)) return;
+          _publishToast('无法加载外挂字幕', kind: VelaToastKind.error);
+        }
+      }
+      for (final path in audioPaths) {
+        if (!_hasCurrentMedia(generation)) return;
+        _manuallySelectedTracks.add(TrackType.audio);
+        try {
+          await playerBackend.sendEngineCommand(['audio-add', path, 'select']);
+          if (!_isCurrentMediaSession(generation)) return;
+          _publishToast(
+            '已加载外挂音轨',
+            subtitle: p.basename(path),
+            kind: VelaToastKind.success,
+          );
+        } catch (_) {
+          if (!_isCurrentMediaSession(generation)) return;
+          _publishToast('无法加载外挂音轨', kind: VelaToastKind.error);
+        }
+      }
+    });
   }
 
   MediaItem _localPlaybackItem(String path, {RecentWatchEntry? recent}) {
@@ -1678,6 +1800,13 @@ class VelaPlayerController extends ChangeNotifier {
   bool _isCurrentMediaSession(int generation) =>
       !_disposed && generation == _mediaSessionGeneration;
 
+  bool _hasCurrentMedia(int generation) =>
+      _isCurrentMediaSession(generation) &&
+      _currentItemIsOpen &&
+      _backendOpeningGeneration == generation &&
+      _playbackState.status != PlaybackStatus.idle &&
+      _playbackState.status != PlaybackStatus.error;
+
   void _finishOpening() {
     if (_openingMediaNotifier.value.isOpening) {
       _openingMediaNotifier.value = const MediaOpeningState();
@@ -1728,6 +1857,7 @@ class VelaPlayerController extends ChangeNotifier {
     if (_disposed || _busy || _updateShutdown != null || _windowClose != null) {
       return;
     }
+    cancelHoldCompare();
     final generation = ++_mediaSessionGeneration;
     _openingMediaNotifier.value = MediaOpeningState(
       isOpening: true,
@@ -1765,6 +1895,7 @@ class VelaPlayerController extends ChangeNotifier {
         _danmakuLoadStartedForCurrentItem = false;
         _currentItem = item;
         _currentItemIsOpen = false;
+        _resetChapterState();
         _manuallySelectedTracks.clear();
         _appliedTrackMemory.clear();
         _currentIdentity = item.episodeIdentity;
@@ -1844,12 +1975,15 @@ class VelaPlayerController extends ChangeNotifier {
         _backendOpeningUri = request.uri;
         _backendOpeningError = null;
         _backendStartPosition = request.startPosition;
+        await _resetEngineDelays(generation);
+        if (!_isCurrentMediaSession(generation)) return;
         await playerBackend.open(request);
         if (!_isCurrentMediaSession(generation)) return;
         final playbackError = _backendOpeningError;
         if (playbackError != null) throw StateError(playbackError);
         opened = true;
         _currentItemIsOpen = true;
+        unawaited(_loadChapters(generation, retryIfEmpty: true));
         _finishOpening();
         await _restoreSeriesTracks(generation);
         if (!_isCurrentMediaSession(generation)) return;
@@ -2794,7 +2928,11 @@ class VelaPlayerController extends ChangeNotifier {
   /// Returns to the opaque empty home state and hides Plan B `VideoHostWindow`.
   Future<void> closeCurrentMedia() {
     if (_disposed) return Future<void>.value();
+    cancelHoldCompare();
     final generation = ++_mediaSessionGeneration;
+    _resetChapterState();
+    _subDelaySeconds.value = 0;
+    _audioDelaySeconds.value = 0;
     _finishOpening();
     _danmakuAutoLoad.cancelActive();
     return _serializeMediaTransition(() => _closeCurrentMedia(generation));
@@ -2847,12 +2985,21 @@ class VelaPlayerController extends ChangeNotifier {
     }
   }
 
-  Future<void> switchQualitySlot(int slotIndex) async {
+  Future<void> switchQualitySlot(int slotIndex) =>
+      _switchQualitySlot(slotIndex, publishGlobally: true);
+
+  Future<void> _switchQualitySlot(
+    int slotIndex, {
+    required bool publishGlobally,
+  }) async {
     if (_disposed || _busy) return;
     _busy = true;
     _statusMessage = '正在切换画质槽位 $slotIndex…';
-    notifyListeners();
+    if (publishGlobally) notifyListeners();
     try {
+      cancelHoldCompare();
+      await _holdCompareTransition;
+      if (_disposed) return;
       if (slotIndex != 0) {
         final range = await _readSourceRange();
         if (!range.unknown) {
@@ -2868,12 +3015,16 @@ class VelaPlayerController extends ChangeNotifier {
                 orElse: () => activeSlotSpec,
               ),
             );
-            await _bypassOutOfRangeEnhancement(requestedPreset: requestedPreset);
-            pushToast(
+            await _bypassOutOfRangeEnhancement(
+              requestedPreset: requestedPreset,
+              publishGlobally: publishGlobally,
+            );
+            _publishToast(
               EnhancementStatus.sourceOutOfRangeMessage,
               subtitle:
                   '${range.width}×${range.height} @ ${range.fps.toStringAsFixed(1)} fps（支持短边 540–1080 且 ≤31 fps）',
               kind: VelaToastKind.warning,
+              publishGlobally: publishGlobally,
             );
             _enforceSpeedLock();
             final bypassBackend = playerBackend;
@@ -2887,17 +3038,20 @@ class VelaPlayerController extends ChangeNotifier {
       final result = await _withEnhancementHwdec(
         slotIndex != 0,
         () => qualityEngine.switchSlot(slotIndex),
+        publishGlobally: publishGlobally,
       );
+      if (_disposed) return;
       _lastSwitchMs = result.elapsedMs;
       if (result.succeeded) {
         _activeSlot = result.targetSlot;
         final spec = activeSlotSpec;
         final primaryLabel = qualitySlotPrimaryLabel(spec);
-        pushToast(
+        _publishToast(
           '已切换画质：$primaryLabel',
           subtitle:
               '${result.elapsedMs} ms${result.rebuiltFilterChain ? " · 已自愈重建" : ""}',
           kind: VelaToastKind.success,
+          publishGlobally: publishGlobally,
         );
         if (_activeSlot != 0) {
           final preset = _presetForSlotSpec(spec);
@@ -2917,13 +3071,14 @@ class VelaPlayerController extends ChangeNotifier {
         }
         // Explicit user switch: converge to 1.0x if the new slot locks speed
         // and announce once (the lock toast supersedes the switch toast).
-        _enforceSpeedLock(announce: true);
+        _enforceSpeedLock(announce: true, publishGlobally: publishGlobally);
         await _persistCurrentWatchProgress(force: true);
       } else {
-        pushToast(
+        _publishToast(
           '画质槽位切换失败',
           subtitle: result.errorMessage ?? '未知错误',
           kind: VelaToastKind.error,
+          publishGlobally: publishGlobally,
         );
       }
       final backend = playerBackend;
@@ -2932,7 +3087,7 @@ class VelaPlayerController extends ChangeNotifier {
       }
     } finally {
       _busy = false;
-      notifyListeners();
+      if (!_disposed && publishGlobally) notifyListeners();
     }
   }
 
@@ -3311,12 +3466,14 @@ class VelaPlayerController extends ChangeNotifier {
   /// enhancement slot cannot be supported by an out-of-range source.
   Future<void> _bypassOutOfRangeEnhancement({
     EnhancementPreset? requestedPreset,
+    bool publishGlobally = true,
   }) async {
     final service = _enhancementService;
     if (service != null && _mayActivateEnhancement(service)) {
       final status = await _withEnhancementHwdec(
         false,
         service.bypassOutOfRange,
+        publishGlobally: publishGlobally,
       );
       if (_disposed) return;
       _publishEnhancementStatus(status);
@@ -3324,7 +3481,11 @@ class VelaPlayerController extends ChangeNotifier {
       return;
     }
     final preset = requestedPreset ?? _presetForSlotSpec(activeSlotSpec);
-    await _withEnhancementHwdec(false, () => qualityEngine.switchSlot(0));
+    await _withEnhancementHwdec(
+      false,
+      () => qualityEngine.switchSlot(0),
+      publishGlobally: publishGlobally,
+    );
     if (_disposed) return;
     _activeSlot = 0;
     _enhancementStatus.value = _buildUpdatedEnhancementStatus(
@@ -3553,6 +3714,395 @@ class VelaPlayerController extends ChangeNotifier {
     return 0;
   }
 
+  Future<void> _loadChapters(int generation, {required bool retryIfEmpty}) async {
+    String? raw;
+    try {
+      raw = await playerBackend.getEngineProperty('chapter-list');
+    } catch (_) {
+      // Some sources or alternate backends do not expose chapters.
+    }
+    if (!_hasCurrentMedia(generation)) return;
+    final state = playerBackend.currentState;
+    if (state.status == PlaybackStatus.idle ||
+        state.status == PlaybackStatus.error) {
+      return;
+    }
+    _publishChapters(raw, state.duration);
+    _updateChapterSelection(state);
+    if (_chapters.value.isEmpty && retryIfEmpty) {
+      _chapterRetry = Timer(const Duration(milliseconds: 150), () {
+        if (_hasCurrentMedia(generation)) {
+          unawaited(_loadChapters(generation, retryIfEmpty: false));
+        }
+      });
+    }
+  }
+
+  void _publishChapters(String? raw, Duration duration) {
+    _chapterJson = raw;
+    _chapterDuration = duration;
+    final chapters = parseMpvChapterList(raw, mediaDuration: duration);
+    if (!listEquals(_chapters.value, chapters)) _chapters.value = chapters;
+  }
+
+  void _updateChapterSelection(PlaybackState state) {
+    final chapters = _chapters.value;
+    if (chapters.isEmpty || state.currentUri != _backendOpeningUri) return;
+    final chapter = findActiveChapter(chapters, state.position);
+    _activeChapter.value = chapter;
+    final target = chapter?.end;
+    if (chapter == null ||
+        chapter.kind == ChapterSegmentKind.regular ||
+        target == null ||
+        _dismissedChapterIndices.contains(chapter.index)) {
+      _skipSuggestion.value = null;
+      return;
+    }
+    final previous = _skipSuggestion.value;
+    final suggestion = previous?.chapter == chapter &&
+            previous?.targetPosition == target
+        ? previous!
+        : ChapterSkipSuggestion(chapter: chapter, targetPosition: target);
+    _skipSuggestion.value = suggestion;
+    if (state.isPlaying &&
+        _playbackPreferences.value.autoSkipOpEd &&
+        _autoSkippedChapterIndices.add(chapter.index)) {
+      final generation = _mediaSessionGeneration;
+      unawaited(_autoSkipChapter(generation, suggestion));
+    }
+  }
+
+  Future<void> _autoSkipChapter(
+    int generation,
+    ChapterSkipSuggestion suggestion,
+  ) async {
+    try {
+      await _serializeMediaTransition(() async {
+        if (!_hasCurrentMedia(generation)) return;
+        if (_skipSuggestion.value != suggestion ||
+            !_playbackPreferences.value.autoSkipOpEd ||
+            !_playbackState.isPlaying) {
+          _autoSkippedChapterIndices.remove(suggestion.chapter.index);
+          return;
+        }
+        await seekTo(suggestion.targetPosition, exact: true);
+        if (_hasCurrentMedia(generation)) {
+          _publishToast('已自动${suggestion.label}', kind: VelaToastKind.success);
+        }
+      });
+    } catch (_) {
+      if (_hasCurrentMedia(generation)) {
+        _publishToast('无法${suggestion.label}', kind: VelaToastKind.error);
+      }
+    }
+  }
+
+  void _resetChapterState() {
+    _chapterRetry?.cancel();
+    _chapterJson = null;
+    _chapterDuration = null;
+    _dismissedChapterIndices.clear();
+    _autoSkippedChapterIndices.clear();
+    if (_chapters.value.isNotEmpty) _chapters.value = const [];
+    _activeChapter.value = null;
+    _skipSuggestion.value = null;
+  }
+
+  Future<void> jumpToChapter(int chapterIndex) async {
+    for (final chapter in _chapters.value) {
+      if (chapter.index == chapterIndex) {
+        await _seekInCurrentMedia(chapter.start);
+        return;
+      }
+    }
+  }
+
+  Future<void> previousChapter() async {
+    final from = _activeChapter.value?.start ?? _playbackState.position;
+    for (final chapter in _chapters.value.reversed) {
+      if (chapter.start < from) {
+        await _seekInCurrentMedia(chapter.start);
+        return;
+      }
+    }
+  }
+
+  Future<void> nextChapter() async {
+    final from = _playbackState.position;
+    for (final chapter in _chapters.value) {
+      if (chapter.start > from) {
+        await _seekInCurrentMedia(chapter.start);
+        return;
+      }
+    }
+  }
+
+  Future<void> skipCurrentChapterSegment() async {
+    final suggestion = _skipSuggestion.value;
+    if (suggestion != null) {
+      await _seekInCurrentMedia(suggestion.targetPosition);
+    }
+  }
+
+  void dismissCurrentSkipSuggestion() {
+    final suggestion = _skipSuggestion.value;
+    if (suggestion == null) return;
+    _dismissedChapterIndices.add(suggestion.chapter.index);
+    _skipSuggestion.value = null;
+  }
+
+  Future<void> _seekInCurrentMedia(Duration position) {
+    final generation = _mediaSessionGeneration;
+    return _serializeMediaTransition(() async {
+      if (_hasCurrentMedia(generation)) await seekTo(position, exact: true);
+    });
+  }
+
+  void handleHoldCompareKeyDown() {
+    if (_disposed || busy || !_hasCurrentMedia(_mediaSessionGeneration)) return;
+    if (_windowState.isMinimized) return;
+    _holdCompareLifecycle ??= AppLifecycleListener(
+      onStateChange: (state) {
+        if (state != AppLifecycleState.resumed) cancelHoldCompare();
+      },
+    );
+    _applyHoldCompareStep(_holdComparePolicy.onKeyDown(
+      _holdCompare.value,
+      activeSlotIndex: _activeSlot,
+      now: DateTime.now(),
+    ));
+  }
+
+  void handleHoldCompareKeyUp() {
+    if (_disposed) return;
+    _applyHoldCompareStep(_holdComparePolicy.onKeyUp(
+      _holdCompare.value,
+      now: DateTime.now(),
+    ));
+  }
+
+  void cancelHoldCompare() {
+    if (_disposed) return;
+    _applyHoldCompareStep(_holdComparePolicy.onForceCancel(_holdCompare.value));
+  }
+
+  void _applyHoldCompareStep(HoldCompareStepResult step) {
+    final delay = step.scheduleTimerDelay;
+    if (identical(_holdCompare.value, step.state) && delay == null) return;
+    _holdCompareTimer?.cancel();
+    _holdCompare.value = step.state;
+    if (delay != null) {
+      final deadline = DateTime.now().add(delay);
+      _holdCompareTimer = Timer(delay, () {
+        _applyHoldCompareStep(_holdComparePolicy.onTimerFired(
+          _holdCompare.value,
+          now: deadline,
+        ));
+      });
+    }
+
+    final target = step.targetSlotIndex;
+    if (target == null) return;
+    final generation = _mediaSessionGeneration;
+    // Queue the restore ahead of a subsequent media open or stop.
+    final transition = _serializeMediaTransition(() async {
+      if (_disposed) return;
+      if (step.command == HoldCompareCommand.switchToOriginal) {
+        if (!_hasCurrentMedia(generation) || !_holdCompare.value.isComparing) {
+          return;
+        }
+      } else if (!_holdCompareApplied) {
+        return;
+      }
+      try {
+        final result = await _withEnhancementHwdec(
+          target != 0,
+          () => qualityEngine.switchSlot(target),
+          publishGlobally: false,
+        );
+        if (_disposed) return;
+        if (result.succeeded) {
+          _activeSlot = result.targetSlot;
+          _holdCompareApplied = target == 0;
+          _enforceSpeedLock();
+        }
+      } catch (_) {
+        // The quality engine owns filter recovery and convergence to S0.
+      }
+    });
+    _holdCompareTransition = transition;
+    unawaited(transition.whenComplete(() {
+      if (identical(_holdCompareTransition, transition)) {
+        _holdCompareTransition = null;
+      }
+    }));
+  }
+
+  Future<void> _resetEngineDelays(int generation) async {
+    _subDelaySeconds.value = 0;
+    _audioDelaySeconds.value = 0;
+    for (final property in const ['sub-delay', 'audio-delay']) {
+      if (!_isCurrentMediaSession(generation)) return;
+      try {
+        await playerBackend.setEngineProperty(property, '0');
+      } catch (_) {
+        // Delay overrides are optional on alternate backends.
+      }
+    }
+  }
+
+  Future<void> adjustSubDelay(double deltaSeconds) => _adjustDelay(
+    deltaSeconds,
+    seconds: _subDelaySeconds,
+    limit: 30,
+    property: 'sub-delay',
+    label: '字幕延迟',
+  );
+
+  Future<void> adjustAudioDelay(double deltaSeconds) => _adjustDelay(
+    deltaSeconds,
+    seconds: _audioDelaySeconds,
+    limit: 10,
+    property: 'audio-delay',
+    label: '音轨延迟',
+  );
+
+  Future<void> _adjustDelay(
+    double delta, {
+    required ValueNotifier<double> seconds,
+    required double limit,
+    required String property,
+    required String label,
+  }) async {
+    final generation = _mediaSessionGeneration;
+    if (!delta.isFinite || !_hasCurrentMedia(generation)) return;
+    await _serializeMediaTransition(() async {
+      if (!_hasCurrentMedia(generation)) return;
+      final next = (seconds.value + delta).clamp(-limit, limit);
+      try {
+        await playerBackend.setEngineProperty(property, next.toString());
+      } catch (_) {
+        if (_hasCurrentMedia(generation)) {
+          _publishToast('无法调整$label', kind: VelaToastKind.error);
+        }
+        return;
+      }
+      if (!_hasCurrentMedia(generation)) return;
+      seconds.value = next;
+      final sign = next > 0 ? '+' : '';
+      _publishToast('$label $sign${next.toStringAsFixed(2)} s');
+    });
+  }
+
+  Future<String?> captureScreenshot() async {
+    final generation = _mediaSessionGeneration;
+    if (!_hasCurrentMedia(generation)) return null;
+    final profile = Platform.environment['USERPROFILE']?.trim();
+    final primary = _screenshotDirectory ??
+        (profile == null || profile.isEmpty
+            ? null
+            : Directory(p.join(profile, 'Pictures', VelaDataDir.appFolderName)));
+    final fallback = _screenshotFallbackDirectory ??
+        Directory(VelaDataDir.current().child('screenshots'));
+    final mode = _playbackPreferences.value.screenshotIncludeSubtitles
+        ? 'subtitles'
+        : 'video';
+    String? savedPath;
+    await _serializeMediaTransition(() async {
+      for (final directory in {if (primary != null) primary.path, fallback.path}) {
+        if (!_hasCurrentMedia(generation)) return;
+        try {
+          await Directory(directory).create(recursive: true);
+          var timestamp = DateTime.now();
+          var file = _screenshotFile(directory, timestamp);
+          while (await file.exists()) {
+            timestamp = timestamp.add(const Duration(milliseconds: 1));
+            file = _screenshotFile(directory, timestamp);
+          }
+          if (!_hasCurrentMedia(generation)) return;
+          await playerBackend.sendEngineCommand([
+            'screenshot-to-file', file.path, mode,
+          ]);
+          if (await file.exists() && await file.length() > 0) {
+            savedPath = file.path;
+            _publishToast(
+              '截图已保存',
+              subtitle: p.basename(file.path),
+              kind: VelaToastKind.success,
+            );
+            return;
+          }
+        } catch (_) {
+          // Directory creation and the engine write can each fail.
+        }
+      }
+      if (_hasCurrentMedia(generation)) {
+        _publishToast('截图保存失败', kind: VelaToastKind.error);
+      }
+    });
+    return savedPath;
+  }
+
+  File _screenshotFile(String directory, DateTime time) {
+    String pad(int value, int width) => value.toString().padLeft(width, '0');
+    final date = '${pad(time.year, 4)}${pad(time.month, 2)}${pad(time.day, 2)}';
+    final clock = '${pad(time.hour, 2)}${pad(time.minute, 2)}${pad(time.second, 2)}';
+    return File(p.join(directory, 'vela_${date}_${clock}_${pad(time.millisecond, 3)}.png'));
+  }
+
+  Future<void> cycleQualitySlot() async {
+    final slots = qualityEngine.availableSlots.map((slot) => slot.slotIndex).toList()
+      ..sort();
+    if (slots.isEmpty) return;
+    final active = _holdCompare.value.savedSlotIndex ?? _activeSlot;
+    final next = slots.firstWhere((slot) => slot > active, orElse: () => slots.first);
+    if (next != active) {
+      await _switchQualitySlot(next, publishGlobally: false);
+    }
+  }
+
+  Future<void> stepFrame({required bool forward}) {
+    final generation = _mediaSessionGeneration;
+    return _serializeMediaTransition(() async {
+      if (_hasCurrentMedia(generation)) {
+        await playerBackend.sendEngineCommand([
+          forward ? 'frame-step' : 'frame-back-step',
+        ]);
+      }
+    });
+  }
+
+  Future<void> stepSpeed({required bool faster}) {
+    if (_disposed) return Future<void>.value();
+    final rate = _playbackState.rate + (faster ? 0.25 : -0.25);
+    return _setRate(rate.clamp(0.25, 4.0), publishGlobally: false);
+  }
+
+  Future<void> resetSpeed() => _disposed
+      ? Future<void>.value()
+      : _setRate(1.0, publishGlobally: false);
+
+  Future<void> cycleAudioTrack() => _cycleTrack(TrackType.audio);
+
+  Future<void> cycleSubtitleTrack() => _cycleTrack(TrackType.subtitle);
+
+  Future<void> _cycleTrack(TrackType type) {
+    final generation = _mediaSessionGeneration;
+    return _serializeMediaTransition(() async {
+      if (!_hasCurrentMedia(generation)) return;
+      final tracks = playerBackend.currentState.tracks
+          .where((track) => track.type == type && track.id != 'no' && track.id != 'auto')
+          .toList();
+      if (tracks.isEmpty) return;
+      final selected = tracks.indexWhere((track) => track.isSelected);
+      final next = selected + 1;
+      final id = next == tracks.length && type == TrackType.subtitle
+          ? 'no'
+          : tracks[next % tracks.length].id;
+      await selectTrack(type, id);
+    });
+  }
+
   Future<void> togglePlayPause() => playerBackend.togglePlayPause();
 
   Future<void> seekTo(Duration pos, {bool exact = false}) async {
@@ -3574,18 +4124,16 @@ class VelaPlayerController extends ChangeNotifier {
   /// Public rate write path. While the speed lock is engaged, requests above
   /// 1.0x are clamped to 1.0x with one light toast (explicit user action);
   /// this also guards the long-press boost restore (`_preBoostRate`).
-  Future<void> setRate(double rate) async {
+  Future<void> setRate(double rate) => _setRate(rate, publishGlobally: true);
+
+  Future<void> _setRate(double rate, {required bool publishGlobally}) async {
     final clamped = SpeedLockPolicy.clampRate(
       rate,
       activeSlot: _activeSlot,
       allowSpeedWithEnhancement: _allowSpeedWithEnhancement,
     );
     if (clamped != rate) {
-      pushToast(
-        '增强模式下倍速已锁定 1.0x',
-        subtitle: '可在播放设置中允许增强时倍速',
-        kind: VelaToastKind.info,
-      );
+      _announceSpeedLock(publishGlobally: publishGlobally);
     }
     await playerBackend.setRate(clamped);
     final pipeline = danmakuPipeline;
@@ -3596,6 +4144,14 @@ class VelaPlayerController extends ChangeNotifier {
       rate: clamped,
       isPlaying: _playbackState.isPlaying,
       duration: _playbackState.duration,
+    );
+  }
+
+  void _announceSpeedLock({required bool publishGlobally}) {
+    _publishToast(
+      '增强模式下倍速已锁定 1.0x',
+      subtitle: '可在播放设置中允许增强时倍速',
+      publishGlobally: publishGlobally,
     );
   }
 
@@ -3733,7 +4289,9 @@ class VelaPlayerController extends ChangeNotifier {
 
   Future<void> _closeWindow() async {
     _windowBoundsDebounce?.cancel();
+    cancelHoldCompare();
     ++_mediaSessionGeneration;
+    await _holdCompareTransition;
     _danmakuAutoLoad.cancelActive();
     _finishOpening();
     await _saveWindowBounds();
@@ -3769,6 +4327,8 @@ class VelaPlayerController extends ChangeNotifier {
   }
 
   Future<void> _releasePlaybackForUpdate() async {
+    cancelHoldCompare();
+    _resetChapterState();
     await _backendWarmup;
     await _mediaTransition;
     await _enhancementInstaller?.cancel();
@@ -4151,6 +4711,16 @@ class VelaPlayerController extends ChangeNotifier {
     _playbackPreferences.dispose();
     _hwdecPolicy.dispose();
     _aspectPreset.dispose();
+    _chapterRetry?.cancel();
+    _chapters.dispose();
+    _activeChapter.dispose();
+    _skipSuggestion.dispose();
+    _holdCompareTimer?.cancel();
+    _holdCompareLifecycle?.dispose();
+    _holdCompare.dispose();
+    _subDelaySeconds.dispose();
+    _audioDelaySeconds.dispose();
+    _toast.dispose();
     unawaited(_persistCurrentWatchProgress(force: true));
     for (final sub in _subs) {
       unawaited(sub.cancel());
