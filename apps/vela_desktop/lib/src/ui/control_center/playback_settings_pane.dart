@@ -4,6 +4,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../../app/vela_player_controller.dart';
+import '../slot_labels.dart';
 import 'control_center_widgets.dart';
 
 /// Shell-less playback & subtitle settings pane.
@@ -61,12 +62,14 @@ class PlaybackSettingsPane extends StatelessWidget {
                 children: <Widget>[
                   ControlCenterKeyValue(
                     label: '槽位',
-                    value: 'S${controller.activeSlot} · ${slot.name}',
+                    value: qualitySlotPrimaryLabel(slot),
                     highlight: true,
                   ),
                   ControlCenterKeyValue(
-                    label: '档位类型',
-                    value: slot.tier.name,
+                    label: '画质方案',
+                    // Never surface the developer tier enum
+                    // (`passthrough` / `flagship` / …): plain Chinese only.
+                    value: qualitySlotModelSubtitle(slot) ?? '原画直通',
                   ),
                   ControlCenterKeyValue(
                     label: '超分 / 补帧',

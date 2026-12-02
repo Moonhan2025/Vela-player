@@ -1332,7 +1332,11 @@ group('PlaybackSettingsPane (standalone)', () {
       await tester.pump();
 
       expect(find.text('播放与字幕'), findsOneWidget);
-      expect(find.textContaining('S0 · 直通'), findsOneWidget);
+      // Plain-language quality labels only: never `S0 · 直通` / tier enums.
+      expect(find.text('原画'), findsOneWidget);
+      expect(find.text('原画直通'), findsOneWidget);
+      expect(find.textContaining('S0 ·'), findsNothing);
+      expect(find.textContaining('passthrough'), findsNothing);
       expect(controller.autoNextEnabled, isTrue);
 
       await tester.tap(

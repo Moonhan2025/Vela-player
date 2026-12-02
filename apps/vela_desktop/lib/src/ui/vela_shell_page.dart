@@ -234,6 +234,14 @@ class _VelaShellPageState extends State<VelaShellPage>
       _queueDrawerOpen = false;
       _autoHideLocked = _autoHideLockedBeforeQueue;
     }
+    if (!mediaVisible) {
+      // Returning home must never carry an auto-hide lock into the next
+      // episode. Any lock still held here was taken by a surface that is gone
+      // with the stage (OSD hover / popover / search modal), so clearing it is
+      // always safe — otherwise the next episode's OSD would stay pinned open.
+      _autoHideLocked = false;
+      _autoHideLockedBeforeQueue = false;
+    }
 
     final playbackStatus = widget.controller.playbackState.status;
     if (playbackStatus == PlaybackStatus.completed &&
@@ -288,6 +296,9 @@ class _VelaShellPageState extends State<VelaShellPage>
   Future<void> _openDanmakuSearchDialog() async {
     if (!mounted || _searchDialogOpen || !widget.controller.mediaVisible) return;
     _searchDialogOpen = true;
+    // The modal only borrows the lock: whatever held it before (OSD hover or
+    // popover) must get it back untouched when the dialog closes.
+    final prevAutoHideLocked = _autoHideLocked;
     _autoHideLocked = true;
     _osdHideTimer?.cancel();
     if (!_osdVisible) {
@@ -308,7 +319,13 @@ class _VelaShellPageState extends State<VelaShellPage>
       );
     } finally {
       _searchDialogOpen = false;
-      _autoHideLocked = false;
+      // Restore the previous holder instead of blindly unlocking, so the queue
+      // drawer (another lock holder) is never clobbered; a media close during
+      // the modal still ends up unlocked.
+      if (!_queueDrawerOpen) {
+        _autoHideLocked =
+            widget.controller.mediaVisible ? prevAutoHideLocked : false;
+      }
       if (mounted) {
         _bumpOsdVisibility();
         _shellFocusNode.requestFocus();

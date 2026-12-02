@@ -157,11 +157,29 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
         _openPopover != _OsdPopover.none,
       );
     }
-    if (!widget.visible && _openPopover != _OsdPopover.none && !_hoveredOsd) {
-      _openPopover = _OsdPopover.none;
-      _volumeHovered = false;
-      _volumeCloseTimer?.cancel();
-      widget.popoverController?._syncOpen(false);
+    if (!widget.visible) {
+      // The shell hid the whole OSD (auto-hide, queue drawer, control centre or
+      // media close). Hover / popover state must not survive invisibly or it
+      // would keep the shell's auto-hide lock stuck for the next episode.
+      var autoHideLockDirty = false;
+      if (_hoveredOsd) {
+        _hoveredOsd = false;
+        autoHideLockDirty = true;
+      }
+      if (_openPopover != _OsdPopover.none) {
+        _openPopover = _OsdPopover.none;
+        _volumeHovered = false;
+        _volumeCloseTimer?.cancel();
+        widget.popoverController?._syncOpen(false);
+        autoHideLockDirty = true;
+      }
+      if (autoHideLockDirty) {
+        // Deferred: the shell reacts by bumping its own OSD visibility, which
+        // must never call setState while this build pass is still running.
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _syncAutoHideLock();
+        });
+      }
     }
   }
 

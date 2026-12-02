@@ -299,6 +299,63 @@ void main() {
     );
   });
 
+  group('OSD auto-hide lock lifecycle', () {
+    testWidgets(
+      'closing media while an OSD popover is open clears the lock so the next episode auto-hides',
+      (WidgetTester tester) async {
+        await tester.binding.setSurfaceSize(const Size(1280, 720));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final backend = _FakePlayerBackend();
+        final controller = _buildController(backend: backend);
+        addTearDown(controller.dispose);
+
+        await tester.pumpWidget(
+          VelaDesktopApp(
+            controller: controller,
+            startupArgs: const <String>['skip'],
+          ),
+        );
+        await tester.pump(const Duration(milliseconds: 520));
+
+        await controller.openMediaItem(_item, showToast: false);
+        await tester.pump(const Duration(milliseconds: 120));
+
+        // Open the quality popover: it holds the shell's auto-hide lock.
+        await tester.tap(find.text('原画'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 220));
+        expect(find.text('AnimeJaNai 画质与补帧'), findsOneWidget);
+
+        // Close media while the popover is still open (the sticky-lock case).
+        await controller.closeCurrentMedia();
+        await tester.pump(const Duration(milliseconds: 240));
+        expect(find.text('AnimeJaNai 画质与补帧'), findsNothing);
+
+        // Next episode: the OSD must auto-hide again after the 3s timer.
+        await controller.openMediaItem(_item2, showToast: false);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 120));
+        expect(
+          tester
+              .widget<PlaybackOsdOverlay>(find.byType(PlaybackOsdOverlay))
+              .visible,
+          isTrue,
+        );
+
+        await tester.pump(const Duration(seconds: 4));
+        await tester.pump(const Duration(milliseconds: 240));
+        expect(
+          tester
+              .widget<PlaybackOsdOverlay>(find.byType(PlaybackOsdOverlay))
+              .visible,
+          isFalse,
+          reason: 'media close must release the popover auto-hide lock',
+        );
+      },
+    );
+  });
+
   group('Quality pill plain labels, fallback banner & centered capsule', () {
     testWidgets(
       'quality pill shows plain-language labels, fallback dot/banner, and opens enhancement center',

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
@@ -241,6 +242,81 @@ void main() {
     });
   });
 
+  group('PlaybackSettingsPane plain quality labels', () {
+    testWidgets(
+      'shows 原画 / 超分 / 补帧 / 超分+补帧 without tier enums or S-numbers',
+      (WidgetTester tester) async {
+        await tester.binding.setSurfaceSize(const Size(1280, 720));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final tempDir = Directory.systemTemp.createTempSync('vela_ui_polish_');
+        addTearDown(() => tempDir.deleteSync(recursive: true));
+        final confFile = File('${tempDir.path}/animejanai.conf')
+          ..writeAsStringSync('[global]\n');
+
+        final engine = _SwitchableQualityEngine();
+        final controller = _createTestController(
+          qualityEngine: engine,
+          runtimeConfig: VelaRuntimeConfig(
+            ajiRuntimeRoot: tempDir.path,
+            animejanaiConfPath: confFile.path,
+            defaultHwdec: 'nvdec',
+            defaultMediaDir: '',
+            danmuApiEndpoint: '',
+            danmuApiLauncherPath: '',
+          ),
+        );
+        addTearDown(controller.dispose);
+        await tester.runAsync(() => controller.initialize());
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: velaDesktopTheme(),
+            home: Scaffold(body: PlaybackSettingsPane(controller: controller)),
+          ),
+        );
+        await tester.pump();
+
+        // S0 passthrough: plain label + plain passthrough description.
+        expect(find.text('原画'), findsOneWidget);
+        expect(find.text('原画直通'), findsOneWidget);
+        expect(find.textContaining('passthrough'), findsNothing);
+        expect(find.textContaining('S0 ·'), findsNothing);
+
+        Future<void> expectSlot(
+          int slot,
+          String primary,
+          String model,
+        ) async {
+          await tester.runAsync(() => controller.switchQualitySlot(slot));
+          await tester.pump();
+
+          expect(find.text(primary), findsOneWidget);
+          expect(find.text(model), findsOneWidget);
+          for (final forbidden in <String>[
+            'passthrough',
+            'flagship',
+            'energySaving',
+            'upscaleOnly',
+            'interpolationOnly',
+            'S3 · Vela',
+          ]) {
+            expect(
+              find.textContaining(forbidden),
+              findsNothing,
+              reason: 'user-facing pane must never render "$forbidden"',
+            );
+          }
+          expect(tester.takeException(), isNull);
+        }
+
+        await expectSlot(1, '超分', 'Video2X 超分');
+        await expectSlot(2, '补帧', 'RIFE 4.26 补帧');
+        await expectSlot(3, '超分+补帧', '超分+RIFE');
+      },
+    );
+  });
+
   group('CustomTitleBar', () {
     testWidgets('hides back & PiP buttons in empty state; aligns back flush left in playback', (
       WidgetTester tester,
@@ -461,13 +537,15 @@ void main() {
 VelaPlayerController _createTestController({
   _RecordingSurfaceHost? surfaceHost,
   LocalWatchHistoryStore? historyStore,
+  QualityProfileEngine? qualityEngine,
+  VelaRuntimeConfig? runtimeConfig,
 }) {
   final host = surfaceHost ?? _RecordingSurfaceHost();
   final media = _EmptyFakeMediaProvider();
   return VelaPlayerController(
-    runtimeConfig: _kTestRuntimeConfig,
+    runtimeConfig: runtimeConfig ?? _kTestRuntimeConfig,
     playerBackend: _FakePlayerBackend(host),
-    qualityEngine: _FakeQualityEngine(),
+    qualityEngine: qualityEngine ?? _FakeQualityEngine(),
     danmakuPipeline: _FakeDanmakuPipeline(),
     mediaProvider: media,
     identityResolver: media,
@@ -690,6 +768,60 @@ class _FakeQualityEngine implements QualityProfileEngine {
   @override
   Future<void> dispose() async {
     await _slotController.close();
+  }
+}
+
+class _SwitchableQualityEngine extends _FakeQualityEngine {
+  int _slot = 0;
+
+  @override
+  List<QualitySlotSpec> get availableSlots => const <QualitySlotSpec>[
+    QualitySlotSpec(
+      slotIndex: 0,
+      name: '直通（关闭超分/补帧）',
+      tier: QualityTier.passthrough,
+      backend: QualityBackendKind.passthrough,
+    ),
+    QualitySlotSpec(
+      slotIndex: 1,
+      name: 'S1 · Video2X 超分',
+      tier: QualityTier.upscaleOnly,
+      backend: QualityBackendKind.tensorRt,
+      usesUpscale: true,
+    ),
+    QualitySlotSpec(
+      slotIndex: 2,
+      name: 'S2 · RIFE 4.26 补帧',
+      tier: QualityTier.interpolationOnly,
+      backend: QualityBackendKind.tensorRt,
+      usesRife: true,
+    ),
+    QualitySlotSpec(
+      slotIndex: 3,
+      name: 'S3 · Vela S2 · 超分+RIFE',
+      tier: QualityTier.flagship,
+      backend: QualityBackendKind.tensorRt,
+      usesUpscale: true,
+      usesRife: true,
+    ),
+  ];
+
+  @override
+  Future<List<QualitySlotSpec>> loadProfile(QualityRuntimeConfig config) async =>
+      availableSlots;
+
+  @override
+  int get activeSlot => _slot;
+
+  @override
+  Future<QualitySwitchResult> switchSlot(int slotIndex) async {
+    _slot = slotIndex;
+    _slotController.add(slotIndex);
+    return QualitySwitchResult(
+      targetSlot: slotIndex,
+      succeeded: true,
+      elapsedMs: 8,
+    );
   }
 }
 
