@@ -404,9 +404,15 @@ class LocalFileMediaSourceProvider
 
   /// Opens the native OS file picker and wraps the chosen video as a [MediaItem].
   Future<MediaItem?> pickLocalVideo({String? initialDirectory}) async {
+    final path = await pickLocalVideoPath(initialDirectory: initialDirectory);
+    return path == null ? null : createMediaItemFromPath(path);
+  }
+
+  /// Returns the selected path as soon as the picker closes.
+  Future<String?> pickLocalVideoPath({String? initialDirectory}) async {
     final dirCandidate = initialDirectory ?? defaultDirectory;
     final validDir =
-        dirCandidate.isNotEmpty && Directory(dirCandidate).existsSync()
+        dirCandidate.isNotEmpty && await Directory(dirCandidate).exists()
             ? dirCandidate
             : null;
 
@@ -421,14 +427,22 @@ class LocalFileMediaSourceProvider
       ],
       initialDirectory: validDir,
     );
-    if (picked == null) return null;
-    return createMediaItemFromPath(picked.path);
+    return picked?.path;
   }
 
   /// Builds a [MediaItem] for a local file path or dropped path.
   Future<MediaItem> createMediaItemFromPath(String filePath) async {
     final normalized = filePath.trim().replaceAll('\\', '/');
     final identity = await resolveFromLocalFile(normalized);
+    return createLocalPlaybackItem(normalized, identity: identity);
+  }
+
+  /// Builds the filename-based item without waiting for media identification.
+  MediaItem createLocalPlaybackItem(
+    String filePath, {
+    MediaEpisodeIdentity? identity,
+  }) {
+    final normalized = filePath.trim().replaceAll('\\', '/');
     final recent = _historyStore.findByLocator(normalized);
 
     return MediaItem(
@@ -520,6 +534,17 @@ class LocalFileMediaSourceProvider
 
   @override
   Future<MediaOpenRequest> resolvePlayable(MediaItem item) async {
+    final request = resolveLocalPlaybackStart(item);
+    return MediaOpenRequest(
+      uri: request.uri,
+      startPosition: request.startPosition,
+      autoPlay: request.autoPlay,
+      externalSubtitles: await findSiblingSubtitles(item.locator),
+    );
+  }
+
+  /// The player can open immediately and attach discovered subtitles later.
+  MediaOpenRequest resolveLocalPlaybackStart(MediaItem item) {
     final recent = _historyStore.findByLocator(item.locator);
     var resumeAt = recent?.lastPosition ?? Duration.zero;
     if (recent != null &&
@@ -529,12 +554,9 @@ class LocalFileMediaSourceProvider
       resumeAt = Duration.zero;
     }
 
-    final externalSubs = await findSiblingSubtitles(item.locator);
     return MediaOpenRequest(
       uri: item.locator,
       startPosition: resumeAt,
-      autoPlay: true,
-      externalSubtitles: externalSubs,
     );
   }
 
@@ -574,7 +596,13 @@ class LocalFileMediaSourceProvider
   }
 
   @override
-  Future<MediaEpisodeIdentity?> resolveFromLocalFile(String filePath) async {
+  Future<MediaEpisodeIdentity?> resolveFromLocalFile(String filePath) =>
+      resolveLocalFileIdentity(filePath);
+
+  /// Path-only worker entry point for the desktop playback isolate.
+  static Future<MediaEpisodeIdentity?> resolveLocalFileIdentity(
+    String filePath,
+  ) async {
     final normalized = filePath.trim().replaceAll('\\', '/');
     if (normalized.isEmpty) return null;
 
@@ -609,8 +637,8 @@ class LocalFileMediaSourceProvider
   /// Computes the 16MB head MD5 hash used by DanDanPlay / `uosc_danmaku`.
   static Future<String?> computePartial16MbMd5(String filePath) async {
     final file = File(filePath);
-    if (!await file.exists()) return null;
     try {
+      if (!await file.exists()) return null;
       final length = await file.length();
       if (length <= 0) return null;
       final limit = length < partialHashByteLimit ? length : partialHashByteLimit;

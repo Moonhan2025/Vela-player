@@ -11,6 +11,110 @@ enum VideoSurfaceMode {
   texture,
 }
 
+/// Normal window placement in signed physical desktop coordinates.
+@immutable
+final class WindowRectBounds {
+  const WindowRectBounds({
+    required this.left,
+    required this.top,
+    required this.width,
+    required this.height,
+    this.maximized = false,
+  });
+
+  factory WindowRectBounds.fromJson(Object? raw) {
+    if (raw is! Map) throw const FormatException('Invalid window bounds');
+    final left = raw['left'];
+    final top = raw['top'];
+    final width = raw['width'];
+    final height = raw['height'];
+    final maximized = raw['maximized'];
+    if (left is! int || top is! int || width is! int || height is! int ||
+        maximized is! bool) {
+      throw const FormatException('Invalid window bounds');
+    }
+    final bounds = WindowRectBounds(
+      left: left, top: top, width: width, height: height, maximized: maximized,
+    );
+    if (!bounds._hasValidCoordinates) {
+      throw const FormatException('Invalid window bounds');
+    }
+    return bounds;
+  }
+
+  final int left;
+  final int top;
+  final int width;
+  final int height;
+  final bool maximized;
+
+  bool get _hasValidCoordinates {
+    const min = -0x80000000;
+    const max = 0x7fffffff;
+    return left >= min && left <= max && top >= min && top <= max &&
+        width > 0 && width <= max && height > 0 && height <= max &&
+        left + width <= max && top + height <= max;
+  }
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'left': left,
+    'top': top,
+    'width': width,
+    'height': height,
+    'maximized': maximized,
+  };
+
+  @override
+  bool operator ==(Object other) =>
+      other is WindowRectBounds && left == other.left && top == other.top &&
+      width == other.width && height == other.height &&
+      maximized == other.maximized;
+
+  @override
+  int get hashCode => Object.hash(left, top, width, height, maximized);
+}
+
+/// An active display's work area in physical desktop coordinates.
+@immutable
+final class MonitorWorkArea {
+  const MonitorWorkArea({
+    required this.left,
+    required this.top,
+    required this.width,
+    required this.height,
+  });
+
+  final int left;
+  final int top;
+  final int width;
+  final int height;
+}
+
+/// Requires a 96×32 px title-bar grip on a single active display.
+/// The rightmost 144 px are reserved for the window controls.
+WindowRectBounds? resolveRestorableWindowBounds({
+  required WindowRectBounds? saved,
+  required List<MonitorWorkArea> activeWorkAreas,
+  int minWidth = 900,
+  int minHeight = 600,
+}) {
+  if (saved == null || !saved._hasValidCoordinates ||
+      saved.width < minWidth || saved.height < minHeight) {
+    return null;
+  }
+  final gripRight = saved.left + saved.width - 144;
+  for (final area in activeWorkAreas) {
+    final overlapLeft = saved.left > area.left ? saved.left : area.left;
+    final areaRight = area.left + area.width;
+    final overlapRight = gripRight < areaRight ? gripRight : areaRight;
+    if (saved.top >= area.top && saved.top + 32 <= area.top + area.height &&
+        overlapRight - overlapLeft >= 96) {
+      return saved;
+    }
+  }
+  return null;
+}
+
 /// Logical rectangle in Flutter logical pixels describing the video stage box.
 @immutable
 class SurfaceRect {
@@ -181,4 +285,29 @@ abstract interface class NativeVideoSurfaceHost {
   Future<void> closeWindow();
 
   Future<void> dispose();
+}
+
+/// Optional desktop window placement capability.
+abstract interface class NativeWindowGeometry {
+  Future<WindowRectBounds?> getWindowBounds();
+  Future<List<MonitorWorkArea>> getMonitorWorkAreas();
+  Future<bool> setWindowBounds(WindowRectBounds bounds);
+}
+
+/// Safe defaults for hosts that have no desktop window placement capability.
+extension NativeVideoSurfaceHostGeometry on NativeVideoSurfaceHost {
+  NativeWindowGeometry? get _geometry {
+    final host = this;
+    return host is NativeWindowGeometry ? host as NativeWindowGeometry : null;
+  }
+
+  Future<WindowRectBounds?> getWindowBounds() =>
+      _geometry?.getWindowBounds() ?? Future<WindowRectBounds?>.value();
+
+  Future<List<MonitorWorkArea>> getMonitorWorkAreas() =>
+      _geometry?.getMonitorWorkAreas() ??
+      Future<List<MonitorWorkArea>>.value(const <MonitorWorkArea>[]);
+
+  Future<bool> setWindowBounds(WindowRectBounds bounds) =>
+      _geometry?.setWindowBounds(bounds) ?? Future<bool>.value(false);
 }

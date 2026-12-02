@@ -10,7 +10,8 @@ import 'gpu_compat.dart';
 /// Coordinates the independent `WS_POPUP` Win32 Vulkan video host window
 /// (`VELA_PLAN_B_VIDEO_HOST`) directly behind the DWM-transparent Flutter window
 /// and forwards native file drop (`WM_DROPFILES`) events.
-class Win32PlanBSurfaceHost implements NativeVideoSurfaceHost {
+class Win32PlanBSurfaceHost
+    implements NativeVideoSurfaceHost, NativeWindowGeometry {
   Win32PlanBSurfaceHost({
     this._channel = const MethodChannel('vela/plan_b_surface'),
   }) {
@@ -24,9 +25,8 @@ class Win32PlanBSurfaceHost implements NativeVideoSurfaceHost {
       StreamController<List<String>>.broadcast();
 
   WindowStateSnapshot _windowState = const WindowStateSnapshot();
-  SurfaceRect? _lastRect;
-  double? _lastDpr;
-  bool? _lastVisible;
+  PhysicalSurfaceRect? _pendingStageRect;
+  Future<void>? _stageSync;
   int? _cachedWid;
   bool _disposed = false;
 
@@ -46,9 +46,14 @@ class Win32PlanBSurfaceHost implements NativeVideoSurfaceHost {
   /// Invoked when the native window finished an interactive move/resize so
   /// the stage rect can be re-sent (channel messages can race the final move).
   void Function()? onGeometrySettled;
+  Future<void> Function()? onCloseRequested;
 
   Future<dynamic> _handleNativeCall(MethodCall call) async {
     if (_disposed) return null;
+    if (call.method == 'onWindowCloseRequested') {
+      await (onCloseRequested ?? closeWindow)();
+      return null;
+    }
     if (call.method == 'onWindowGeometrySettled') {
       onGeometrySettled?.call();
       return null;
@@ -128,18 +133,28 @@ class Win32PlanBSurfaceHost implements NativeVideoSurfaceHost {
     required bool visible,
   }) async {
     if (_disposed) return;
-    if (_lastRect == logicalRect &&
-        _lastDpr == devicePixelRatio &&
-        _lastVisible == visible) {
-      return;
-    }
-    _lastRect = logicalRect;
-    _lastDpr = devicePixelRatio;
-    _lastVisible = visible;
-
     final physical = logicalRect.toPhysical(devicePixelRatio);
     final effectiveVisible = visible && !physical.isEmpty;
+    final target = effectiveVisible
+        ? physical
+        : const PhysicalSurfaceRect(left: 0, top: 0, width: 0, height: 0);
+    if (target == _pendingStageRect) {
+      await _stageSync;
+      return;
+    }
+    _pendingStageRect = target;
+    final sync = _sendStageRect(target);
+    _stageSync = sync;
+    try {
+      await sync;
+    } catch (_) {
+      if (identical(_stageSync, sync)) _pendingStageRect = null;
+      rethrow;
+    }
+  }
 
+  Future<void> _sendStageRect(PhysicalSurfaceRect physical) async {
+    final effectiveVisible = !physical.isEmpty;
     _updateWindowState(_windowState.copyWith(isStageVisible: effectiveVisible));
 
     try {
@@ -152,6 +167,62 @@ class Win32PlanBSurfaceHost implements NativeVideoSurfaceHost {
       });
     } on MissingPluginException {
       // Ignored in headless widget tests.
+    }
+  }
+
+  @override
+  Future<WindowRectBounds?> getWindowBounds() async {
+    if (_disposed) return null;
+    try {
+      final map = await _channel.invokeMethod<Object?>('getWindowBounds');
+      return map == null ? null : WindowRectBounds.fromJson(map);
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
+    } on FormatException {
+      return null;
+    }
+  }
+
+  @override
+  Future<List<MonitorWorkArea>> getMonitorWorkAreas() async {
+    if (_disposed) return const <MonitorWorkArea>[];
+    try {
+      final maps = await _channel.invokeListMethod<Object?>('getMonitorWorkAreas');
+      return [
+        for (final map in maps ?? const <Object?>[])
+          if (map case {
+            'left': final int left,
+            'top': final int top,
+            'width': final int width,
+            'height': final int height,
+          } when width > 0 && height > 0)
+            MonitorWorkArea(left: left, top: top, width: width, height: height),
+      ];
+    } on MissingPluginException {
+      return const <MonitorWorkArea>[];
+    } on PlatformException {
+      return const <MonitorWorkArea>[];
+    }
+  }
+
+  @override
+  Future<bool> setWindowBounds(WindowRectBounds bounds) async {
+    if (_disposed ||
+        resolveRestorableWindowBounds(
+          saved: bounds,
+          activeWorkAreas: await getMonitorWorkAreas(),
+        ) == null) {
+      return false;
+    }
+    try {
+      return await _channel.invokeMethod<bool>('setWindowBounds', bounds.toJson()) ??
+          false;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
+      return false;
     }
   }
 

@@ -1,9 +1,11 @@
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
 
 import '../playback/gpu_compat.dart';
+import 'animejanai_quality_engine.dart';
 
 /// Normalizes a user-picked runtime path to the forward-slash form used by
 /// `mpv` filter options and by [QualityRuntimeConfig].
@@ -31,6 +33,7 @@ class EnhancementRuntimeInspection {
     this.confPresent = false,
     this.confReadError,
     this.confContent,
+    this.slots = const <QualitySlotSpec>[],
     this.ajiDllPresent = false,
     this.ajiDllPath,
     this.ajiTrtDllPresent = false,
@@ -58,6 +61,7 @@ class EnhancementRuntimeInspection {
   /// Raw `animejanai.conf` text when readable; reused for slot resolution so
   /// the file is only read once per inspection.
   final String? confContent;
+  final List<QualitySlotSpec> slots;
 
   final bool ajiDllPresent;
   final String? ajiDllPath;
@@ -135,6 +139,10 @@ class EnhancementRuntimeInspection {
 /// Scans [rootPath] for the AnimeJaNai runtime layout. Never throws.
 Future<EnhancementRuntimeInspection> inspectEnhancementRuntime(
   String rootPath,
+) => Isolate.run(() => _inspectEnhancementRuntime(rootPath));
+
+Future<EnhancementRuntimeInspection> _inspectEnhancementRuntime(
+  String rootPath,
 ) async {
   final root = normalizeRuntimePath(rootPath);
   if (root.isEmpty) {
@@ -162,10 +170,14 @@ Future<EnhancementRuntimeInspection> inspectEnhancementRuntime(
   var confPresent = false;
   String? confReadError;
   String? confContent;
+  var slots = const <QualitySlotSpec>[];
   try {
     if (await confFile.exists()) {
       confContent = await confFile.readAsString();
       confPresent = true;
+      slots = List.unmodifiable(
+        AnimeJaNaiQualityEngine.parseAnimeJaNaiConf(confContent),
+      );
     }
   } catch (error) {
     confReadError = '$error';
@@ -223,6 +235,7 @@ Future<EnhancementRuntimeInspection> inspectEnhancementRuntime(
     confPresent: confPresent,
     confReadError: confReadError,
     confContent: confContent,
+    slots: slots,
     ajiDllPresent: ajiDllPresent,
     ajiDllPath:
         ajiDllPresent ? normalizeRuntimePath(ajiFile.path) : null,

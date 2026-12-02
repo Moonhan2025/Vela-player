@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/painting.dart';
@@ -29,6 +30,22 @@ import '../ui/vela_toast.dart';
 import '../update/vela_self_update_controller.dart';
 import '../update/windows_update_handoff.dart';
 import 'app_settings_store.dart';
+
+@immutable
+class MediaOpeningState {
+  const MediaOpeningState({
+    this.isOpening = false,
+    this.displayTitle = '',
+    this.phaseLabel = '',
+  });
+
+  final bool isOpening;
+  final String displayTitle;
+  final String phaseLabel;
+}
+
+Future<MediaEpisodeIdentity?> _identifyLocalMedia(String path) =>
+    Isolate.run(() => LocalFileMediaSourceProvider.resolveLocalFileIdentity(path));
 
 /// Whether [VelaPlayerController.openRecentEntry] must toast that an
 /// experimental slot was skipped during resume.
@@ -168,6 +185,22 @@ class VelaPlayerController extends ChangeNotifier {
   /// `closeCurrentMedia`; async enhancement probes compare their captured
   /// token so a late range read can never write into a newer session.
   int _mediaSessionGeneration = 0;
+  Future<void>? _mediaTransition;
+  int? _stageOpeningGeneration;
+  int? _backendOpeningGeneration;
+  String? _backendOpeningUri;
+  String? _backendOpeningError;
+  Duration _backendStartPosition = Duration.zero;
+  bool _currentItemIsOpen = false;
+  Timer? _windowBoundsDebounce;
+  Win32PlanBSurfaceHost? _startupSurfaceHost;
+  int _windowBoundsSaveRevision = 0;
+  Future<void>? _windowClose;
+  final ValueNotifier<MediaOpeningState> _openingMediaNotifier =
+      ValueNotifier<MediaOpeningState>(const MediaOpeningState());
+
+  ValueListenable<MediaOpeningState> get openingMediaNotifier =>
+      _openingMediaNotifier;
 
   /// Presentation-only display metadata keyed by identityKey. Deliberately a
   /// standalone [ValueNotifier]: display backfills and manual renames must
@@ -255,7 +288,7 @@ class VelaPlayerController extends ChangeNotifier {
   final PlaybackClockPll _clockPll = PlaybackClockPll();
 
   bool get initialized => _initialized;
-  bool get busy => _busy;
+  bool get busy => _busy || _openingMediaNotifier.value.isOpening;
   bool get mediaVisible => _mediaVisible;
 
   /// Last danmu_api sidecar launch/probe error, empty when healthy.
@@ -775,8 +808,6 @@ class VelaPlayerController extends ChangeNotifier {
   }
 
   Future<void> _openStartupPaths(List<String> paths) async {
-    await ensureBackendWarmedUp();
-    if (_disposed || !_initialized) return;
     try {
       await handleDroppedPaths(paths);
     } catch (error) {
@@ -811,14 +842,19 @@ class VelaPlayerController extends ChangeNotifier {
       host.onGeometrySettled = () {
         if (_disposed) return;
         _windowGeometryRevision++;
+        _scheduleWindowBoundsSave();
         notifyListeners();
       };
+      host.onCloseRequested = closeWindow;
+      _startupSurfaceHost = host;
     }
 
     _subs.add(
       playerBackend.surfaceHost.windowStateStream.listen((ws) {
         if (_disposed) return;
+        final wasMaximized = _windowState.isMaximized;
         _windowState = ws;
+        if (wasMaximized != ws.isMaximized) _scheduleWindowBoundsSave();
         notifyListeners();
       }),
     );
@@ -844,6 +880,15 @@ class VelaPlayerController extends ChangeNotifier {
                 : state;
         _playbackState = effectiveState;
         _playbackPositionNotifier.value = effectiveState;
+        if (_backendOpeningGeneration == _mediaSessionGeneration &&
+            state.currentUri == _backendOpeningUri) {
+          if (state.status == PlaybackStatus.error) {
+            _backendOpeningError = state.errorMessage ?? '播放引擎无法打开媒体';
+            _finishOpening();
+          } else if (state.isPlaying && state.position > _backendStartPosition) {
+            _finishOpening();
+          }
+        }
 
         final clockChanged = effectiveState.position != prev.position ||
             effectiveState.status != prev.status ||
@@ -1279,7 +1324,8 @@ class VelaPlayerController extends ChangeNotifier {
         height: logicalRect.height,
       ),
       devicePixelRatio,
-      visible: _mediaVisible,
+      visible: _mediaVisible ||
+          _stageOpeningGeneration == _mediaSessionGeneration,
     );
   }
 
@@ -1288,9 +1334,10 @@ class VelaPlayerController extends ChangeNotifier {
     if (_disposed || _busy) return;
     final provider = mediaProvider;
     if (provider is LocalFileMediaSourceProvider) {
-      final picked = await provider.pickLocalVideo();
-      if (picked != null) {
-        await openMediaItem(picked);
+      final generation = _mediaSessionGeneration;
+      final path = await provider.pickLocalVideoPath();
+      if (path != null && _isCurrentMediaSession(generation)) {
+        await openMediaItem(provider.createLocalPlaybackItem(path));
       }
     }
   }
@@ -1317,27 +1364,24 @@ class VelaPlayerController extends ChangeNotifier {
       }
     }
 
+    var generation = _mediaSessionGeneration;
     if (firstVideo != null) {
-      final provider = mediaProvider;
-      final item = provider is LocalFileMediaSourceProvider
-          ? await provider.createMediaItemFromPath(firstVideo)
-          : MediaItem(
-              id: firstVideo,
-              providerId: mediaProvider.providerId,
-              kind: MediaSourceKind.localFile,
-              displayTitle: p.basename(firstVideo),
-              locator: firstVideo,
-            );
-      await openMediaItem(item);
+      final pending = openMediaItem(_localPlaybackItem(firstVideo));
+      generation = _mediaSessionGeneration;
+      await pending;
     }
+    if (!_isCurrentMediaSession(generation)) return;
 
     if (danmakuPaths.isNotEmpty) {
       await _pendingDanmakuLoad;
+      if (!_isCurrentMediaSession(generation)) return;
       final pipeline = danmakuPipeline;
       if (pipeline is VelaDanmakuPipeline) {
         for (final dmPath in danmakuPaths) {
+          if (!_isCurrentMediaSession(generation)) return;
           await pipeline.attachLocalDanmakuFile(dmPath);
         }
+        if (!_isCurrentMediaSession(generation)) return;
         pushToast(
           '已挂载本地弹幕（${danmakuPaths.length} 个文件）',
           subtitle: p.basename(danmakuPaths.first),
@@ -1347,9 +1391,8 @@ class VelaPlayerController extends ChangeNotifier {
     }
 
     if (subtitlePaths.isNotEmpty && _playbackState.hasMedia) {
-      for (final sub in subtitlePaths) {
-        await playerBackend.sendEngineCommand(<String>['sub-add', sub, 'select']);
-      }
+      await _serializeMediaTransition(() => _attachSubtitles(subtitlePaths, generation));
+      if (!_isCurrentMediaSession(generation)) return;
       pushToast(
         '已加载外挂字幕',
         subtitle: p.basename(subtitlePaths.first),
@@ -1358,28 +1401,25 @@ class VelaPlayerController extends ChangeNotifier {
     }
   }
 
-  /// Opens a [RecentWatchEntry] from the empty-home card list.
-  Future<void> openRecentEntry(RecentWatchEntry entry) async {
-    if (!File(entry.locator).existsSync()) {
-      pushToast(
-        '文件不存在或已移动',
-        subtitle: entry.locator,
-        kind: VelaToastKind.error,
-      );
-      return;
-    }
-    if (!_initialized) await ensureBackendWarmedUp();
-    if (_disposed || !_initialized) return;
+  MediaItem _localPlaybackItem(String path, {RecentWatchEntry? recent}) {
     final provider = mediaProvider;
-    final item = provider is LocalFileMediaSourceProvider
-        ? await provider.createMediaItemFromPath(entry.locator)
-        : MediaItem(
-            id: entry.episodeKey,
-            providerId: mediaProvider.providerId,
-            kind: MediaSourceKind.localFile,
-            displayTitle: entry.displayTitle,
-            locator: entry.locator,
-          );
+    if (provider is LocalFileMediaSourceProvider) {
+      return provider.createLocalPlaybackItem(path);
+    }
+    return MediaItem(
+      id: recent?.episodeKey ?? path,
+      providerId: provider.providerId,
+      kind: MediaSourceKind.localFile,
+      displayTitle: recent?.displayTitle ?? p.basename(path),
+      locator: path,
+    );
+  }
+
+  /// Opens a [RecentWatchEntry] from the empty-home card list.
+  Future<void> openRecentEntry(RecentWatchEntry entry) =>
+      _openMediaItem(_localPlaybackItem(entry.locator, recent: entry), recent: entry);
+
+  int? _resumeSlotFor(RecentWatchEntry entry) {
     final requestedSlot = entry.lastSlot;
     final resumeSlot = resolveResumeSlot(
       requestedSlot,
@@ -1407,7 +1447,7 @@ class VelaPlayerController extends ChangeNotifier {
         kind: VelaToastKind.info,
       );
     }
-    await openMediaItem(item, preferredSlot: resumeSlot);
+    return resumeSlot;
   }
 
   Future<void> removeRecentEntry(String locator) async {
@@ -1415,154 +1455,259 @@ class VelaPlayerController extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Opens a [MediaItem]:
-  /// 1) Reveals Plan B host surface & clears `#0D0D0D` mask BEFORE calling `open`.
-  /// 2) Calls `playerBackend.open(request)`.
-  /// 3) Reasserts AnimeJaNai slot / RifeSyncPolicy.
-  /// 4) Loads local + `danmu_api` sidecar danmaku asynchronously.
   Future<void> openMediaItem(
     MediaItem item, {
     int? preferredSlot,
     bool showToast = true,
-  }) async {
-    if (_disposed || _busy || _updateShutdown != null) return;
-    _busy = true;
-    if (!_initialized) await ensureBackendWarmedUp();
-    if (_disposed || !_initialized) {
-      _busy = false;
-      return;
-    }
-    _mediaSessionGeneration++;
-    _enhancementRangeRetry?.cancel();
-    _completionLatched = false;
-    _danmakuLoadStartedForCurrentItem = false;
-    _currentItem = item;
-    final warmupPipeline = danmakuPipeline;
-    if (warmupPipeline is VelaDanmakuPipeline &&
-        warmupPipeline.canQuerySidecar) {
-      // Start sidecar warmup immediately so cold-start overlaps with mpv open
-      // and 16MB partial hashing rather than consuming the 12s danmaku budget.
-      unawaited(warmupPipeline.ensureSidecarAvailable());
-    }
-    // Display metadata: synchronous filename fallback first (never blocks
-    // open), async Bangumi backfill rides the matcher's serial queue.
-    _resetDisplayInfos();
-    final initialDisplayKey =
-        _primeDisplayInfo(item.locator, identity: item.episodeIdentity);
-    await _refreshLocalPlaylist(item);
-    _statusMessage = '正在打开 ${item.displayTitle}…';
-    notifyListeners();
+  }) => _openMediaItem(item, preferredSlot: preferredSlot, showToast: showToast);
 
-    try {
-      // ADR-001 empty-state guard: surface host MUST become visible before open.
-      final revealingStage = !_mediaVisible;
-      final host = playerBackend.surfaceHost;
-      _mediaVisible = true;
-      notifyListeners();
-      if (_lastStageRect != null && _lastStageDpr != null) {
-        await syncStageBounds(_lastStageRect!, _lastStageDpr!);
-      }
-      if (revealingStage && host is Win32PlanBSurfaceHost) {
-        await SchedulerBinding.instance.endOfFrame;
-        if (_disposed) return;
-      }
+  bool _isCurrentMediaSession(int generation) =>
+      !_disposed && generation == _mediaSessionGeneration;
 
-      _clockPll.hardSync(
-        position: Duration.zero,
-        monotonicElapsedUs: _playbackStopwatch.elapsedMicroseconds,
-        rate: _playbackState.rate,
-        isPlaying: false,
-        duration: Duration.zero,
-      );
-      final request = await mediaProvider.resolvePlayable(item);
-      await playerBackend.open(request);
-
-      // The VO may be (re)created while mpv starts decoding; on some drivers
-      // it then keeps the surface extent from before this open. Reassert the
-      // host geometry once now (after first video params) and once after the
-      // first frame window settles.
-      if (host is Win32PlanBSurfaceHost) {
-        await host.reassertStageRect();
-        unawaited(
-          Future<void>.delayed(const Duration(milliseconds: 350), () {
-            if (!_disposed) {
-              unawaited(host.reassertStageRect());
-            }
-          }),
-        );
-      }
-
-      if (preferredSlot != null && preferredSlot != _activeSlot) {
-        final result = await qualityEngine.switchSlot(preferredSlot);
-        if (result.succeeded) {
-          _activeSlot = result.targetSlot;
-        }
-      } else {
-        final engine = qualityEngine;
-        if (engine is AnimeJaNaiQualityEngine) {
-          await engine.reassertAfterMediaOpen();
-        }
-      }
-      // Speed-lock gate after the slot settled. Silent on every open path
-      // (including silent auto-next / queue advance): no toast red line.
-      _enforceSpeedLock();
-
-      // M5a: apply the source envelope (out-of-range sources auto-bypass to
-      // S0) and hot-mount the requested preset when the source still fits.
-      await _applyEnhancementAfterOpen();
-      _enforceSpeedLock();
-
-      _currentIdentity = await identityResolver.resolveFromItem(item);
-      if (showToast) {
-        pushToast(
-          '正在播放',
-          subtitle: item.displayTitle,
-          kind: VelaToastKind.info,
-        );
-      }
-      await _persistCurrentWatchProgress(force: true);
-
-      // `episodeKey` only exists now: re-key display metadata before the
-      // danmaku load so drawer / rename / binding all share one key.
-      _alignDisplayInfoToResolvedIdentity(item, initialDisplayKey);
-
-      // Load danmaku in background without delaying first video frame.
-      _localDanmakuHintShown = false;
-      // Fence any in-flight danmaku load from the previous episode before the
-      // new one starts: a late remote batch must never pollute this timeline.
-      _danmakuAutoLoad.cancelActive();
-      _pendingDanmakuLoad = _loadDanmakuForCurrent(item);
-      unawaited(_pendingDanmakuLoad);
-      unawaited(_refreshRecommendation());
-    } catch (error) {
-      pushToast(
-        '打开媒体失败',
-        subtitle: '$error',
-        kind: VelaToastKind.error,
-      );
-    } finally {
-      _busy = false;
-      if (!_disposed) notifyListeners();
+  void _finishOpening() {
+    if (_openingMediaNotifier.value.isOpening) {
+      _openingMediaNotifier.value = const MediaOpeningState();
     }
   }
 
-  /// Builds a PotPlayer-style sibling playlist for local files and tracks the
-  /// index of the currently opened episode.
-  Future<void> _refreshLocalPlaylist(MediaItem item) async {
-    final provider = mediaProvider;
-    final locator = item.locator.replaceAll('\\', '/');
-    if (provider is! LocalFileMediaSourceProvider ||
-        !LocalFileMediaSourceProvider.isSupportedVideoPath(locator) ||
-        !File(locator).existsSync()) {
-      _localPlaylist = const <String>[];
-      _localPlaylistIndex = -1;
+  Future<void> _serializeMediaTransition(Future<void> Function() operation) {
+    final previous = _mediaTransition;
+    final next = previous == null ? operation() : previous.then((_) => operation());
+    _mediaTransition = next.then<void>((_) {}, onError: (Object _) {});
+    return next;
+  }
+
+  Future<void> _revealPlaybackStage(int generation) async {
+    if (_mediaVisible) return;
+    final host = playerBackend.surfaceHost;
+    if (host is Win32PlanBSurfaceHost &&
+        (_lastStageRect == null || _lastStageRect!.isEmpty)) {
+      await SchedulerBinding.instance.endOfFrame;
+      if (!_isCurrentMediaSession(generation)) return;
+      if (_lastStageRect == null || _lastStageRect!.isEmpty) {
+        throw StateError('播放舞台尚未就绪');
+      }
+    }
+    final rect = _lastStageRect;
+    final dpr = _lastStageDpr;
+    _stageOpeningGeneration = generation;
+    try {
+      if (rect != null && dpr != null) await syncStageBounds(rect, dpr);
+      if (!_isCurrentMediaSession(generation)) return;
+      // The existing opaque home stays in place until the native host is ready.
+      _mediaVisible = true;
+      notifyListeners();
+      if (host is Win32PlanBSurfaceHost) {
+        await SchedulerBinding.instance.endOfFrame;
+      }
+    } finally {
+      _stageOpeningGeneration = null;
+    }
+  }
+
+  Future<void> _openMediaItem(
+    MediaItem item, {
+    int? preferredSlot,
+    bool showToast = true,
+    RecentWatchEntry? recent,
+  }) async {
+    if (_disposed || _busy || _updateShutdown != null || _windowClose != null) {
       return;
     }
-    final paths = await provider.listSiblingVideoPaths(locator);
-    _localPlaylist = paths;
-    _localPlaylistIndex = paths.indexOf(locator);
-    if (_localPlaylistIndex < 0) {
-      _localPlaylist = const <String>[];
+    final generation = ++_mediaSessionGeneration;
+    _openingMediaNotifier.value = MediaOpeningState(
+      isOpening: true,
+      displayTitle: item.displayTitle,
+      phaseLabel: '正在打开',
+    );
+    _enhancementRangeRetry?.cancel();
+    _danmakuAutoLoad.cancelActive();
+    _pendingDanmakuLoad = null;
+
+    final provider = mediaProvider;
+    final localProvider = provider is LocalFileMediaSourceProvider &&
+            item.kind == MediaSourceKind.localFile
+        ? provider
+        : null;
+    Future<MediaEpisodeIdentity?>? identity;
+    Future<List<String>>? playlist;
+    String? initialDisplayKey;
+    var opened = false;
+
+    try {
+      await _serializeMediaTransition(() async {
+        if (!_isCurrentMediaSession(generation)) return;
+        if (recent != null && !await File(item.locator).exists()) {
+          if (!_isCurrentMediaSession(generation)) return;
+          pushToast('文件不存在或已移动', subtitle: item.locator, kind: VelaToastKind.error);
+          return;
+        }
+        if (!_isCurrentMediaSession(generation)) return;
+
+        await _persistCurrentWatchProgress(force: true);
+        if (!_isCurrentMediaSession(generation)) return;
+        _completionLatched = false;
+        _danmakuLoadStartedForCurrentItem = false;
+        _currentItem = item;
+        _currentItemIsOpen = false;
+        _currentIdentity = item.episodeIdentity;
+        _resetDisplayInfos();
+        initialDisplayKey = _primeDisplayInfo(item.locator, identity: item.episodeIdentity);
+        _statusMessage = '正在打开 ${item.displayTitle}…';
+
+        identity = _resolveOpeningIdentity(item).then<MediaEpisodeIdentity?>(
+          (value) => value, onError: (Object _) => null,
+        );
+        playlist = _findLocalPlaylist(item, localProvider);
+        if (localProvider != null) {
+          unawaited(_discoverOpeningSubtitles(localProvider, item.locator, generation));
+        }
+        final pipeline = danmakuPipeline;
+        if (pipeline is VelaDanmakuPipeline && pipeline.canQuerySidecar) {
+          unawaited(pipeline.ensureSidecarAvailable());
+        }
+
+        final host = playerBackend.surfaceHost;
+        if (host is Win32PlanBSurfaceHost) {
+          await _revealPlaybackStage(generation);
+        }
+        if (!_isCurrentMediaSession(generation)) return;
+        if (!_initialized) await ensureBackendWarmedUp();
+        if (!_isCurrentMediaSession(generation)) return;
+        if (!_initialized) throw StateError(_initError ?? '播放器初始化失败');
+        if (host is! Win32PlanBSurfaceHost) {
+          await _revealPlaybackStage(generation);
+          if (!_isCurrentMediaSession(generation)) return;
+        }
+
+        final slot = recent != null ? _resumeSlotFor(recent) : preferredSlot;
+        final request = localProvider?.resolveLocalPlaybackStart(item) ??
+            await provider.resolvePlayable(item);
+        if (!_isCurrentMediaSession(generation)) return;
+
+        _clockPll.hardSync(
+          position: Duration.zero,
+          monotonicElapsedUs: _playbackStopwatch.elapsedMicroseconds,
+          rate: _playbackState.rate,
+          isPlaying: false,
+          duration: Duration.zero,
+        );
+        _backendOpeningGeneration = generation;
+        _backendOpeningUri = request.uri;
+        _backendOpeningError = null;
+        _backendStartPosition = request.startPosition;
+        await playerBackend.open(request);
+        if (!_isCurrentMediaSession(generation)) return;
+        final playbackError = _backendOpeningError;
+        if (playbackError != null) throw StateError(playbackError);
+        opened = true;
+        _currentItemIsOpen = true;
+        _finishOpening();
+
+        if (host is Win32PlanBSurfaceHost) {
+          await host.reassertStageRect();
+          unawaited(Future<void>.delayed(const Duration(milliseconds: 350), () {
+            if (_isCurrentMediaSession(generation)) {
+              unawaited(host.reassertStageRect());
+            }
+          }));
+          if (!_isCurrentMediaSession(generation)) return;
+        }
+
+        if (slot != null && slot != _activeSlot) {
+          final result = await qualityEngine.switchSlot(slot);
+          if (!_isCurrentMediaSession(generation)) return;
+          if (result.succeeded) _activeSlot = result.targetSlot;
+        } else {
+          final engine = qualityEngine;
+          if (engine is AnimeJaNaiQualityEngine) {
+            await engine.reassertAfterMediaOpen();
+          }
+          if (!_isCurrentMediaSession(generation)) return;
+        }
+        _enforceSpeedLock();
+        await _applyEnhancementAfterOpen();
+        if (_isCurrentMediaSession(generation)) _enforceSpeedLock();
+      });
+
+      if (!opened || !_isCurrentMediaSession(generation)) return;
+      if (showToast) {
+        pushToast('正在播放', subtitle: item.displayTitle, kind: VelaToastKind.info);
+      }
+      final resolvedIdentity = await identity;
+      final paths = await playlist;
+      if (!_isCurrentMediaSession(generation)) return;
+      _currentIdentity = resolvedIdentity;
+      _localPlaylistIndex = paths?.indexOf(item.locator.replaceAll('\\', '/')) ?? -1;
+      _localPlaylist = _localPlaylistIndex < 0 ? const <String>[] : paths!;
+      _alignDisplayInfoToResolvedIdentity(item, initialDisplayKey!);
+      await _persistCurrentWatchProgress(force: true);
+      if (!_isCurrentMediaSession(generation)) return;
+
+      _localDanmakuHintShown = false;
+      _pendingDanmakuLoad = _loadDanmakuForCurrent(item, generation);
+      unawaited(_pendingDanmakuLoad);
+      unawaited(_refreshRecommendation());
+      notifyListeners();
+    } catch (error) {
+      if (!_isCurrentMediaSession(generation)) return;
+      _finishOpening();
+      if (!opened && identical(_currentItem, item)) {
+        await closeCurrentMedia();
+        if (!_isCurrentMediaSession(generation + 1)) return;
+      }
+      pushToast('打开媒体失败', subtitle: '$error', kind: VelaToastKind.error);
+    } finally {
+      if (_isCurrentMediaSession(generation)) _finishOpening();
+    }
+  }
+
+  Future<MediaEpisodeIdentity?> _resolveOpeningIdentity(MediaItem item) {
+    final identity = item.episodeIdentity;
+    if (identity != null) return Future.value(identity);
+    if (item.kind == MediaSourceKind.localFile &&
+        identityResolver is LocalFileMediaSourceProvider) {
+      return _identifyLocalMedia(item.locator);
+    }
+    return identityResolver.resolveFromItem(item);
+  }
+
+  Future<List<String>> _findLocalPlaylist(
+    MediaItem item,
+    LocalFileMediaSourceProvider? provider,
+  ) async {
+    if (provider == null ||
+        !LocalFileMediaSourceProvider.isSupportedVideoPath(item.locator) ||
+        !await File(item.locator).exists()) {
+      return const <String>[];
+    }
+    return provider.listSiblingVideoPaths(item.locator);
+  }
+
+  Future<void> _discoverOpeningSubtitles(
+    LocalFileMediaSourceProvider provider,
+    String path,
+    int generation,
+  ) async {
+    try {
+      final subtitles = await provider.findSiblingSubtitles(path);
+      if (subtitles.isEmpty || !_isCurrentMediaSession(generation)) return;
+      await _serializeMediaTransition(() async {
+        if (_backendOpeningGeneration != generation ||
+            _backendOpeningError != null || !_currentItemIsOpen) {
+          return;
+        }
+        await _attachSubtitles(subtitles, generation);
+      });
+    } catch (_) {
+      // Unreadable sibling files must never prevent playback.
+    }
+  }
+
+  Future<void> _attachSubtitles(List<String> paths, int generation) async {
+    for (final path in paths) {
+      if (!_isCurrentMediaSession(generation)) return;
+      await playerBackend.sendEngineCommand(<String>['sub-add', path, 'select']);
     }
   }
 
@@ -1582,9 +1727,7 @@ class VelaPlayerController extends ChangeNotifier {
     }
     final provider = mediaProvider;
     if (provider is! LocalFileMediaSourceProvider) return;
-    await _persistCurrentWatchProgress(force: true);
-    final item = await provider.createMediaItemFromPath(_localPlaylist[index]);
-    await openMediaItem(item);
+    await openMediaItem(provider.createLocalPlaybackItem(_localPlaylist[index]));
   }
 
   /// Replays the current episode without tearing down the Plan B host: seek
@@ -1612,9 +1755,10 @@ class VelaPlayerController extends ChangeNotifier {
     if (target < 0 || target >= _localPlaylist.length) return;
     final provider = mediaProvider;
     if (provider is! LocalFileMediaSourceProvider) return;
-    await _persistCurrentWatchProgress(force: true);
-    final item = await provider.createMediaItemFromPath(_localPlaylist[target]);
-    await openMediaItem(item, showToast: !silent);
+    await openMediaItem(
+      provider.createLocalPlaybackItem(_localPlaylist[target]),
+      showToast: !silent,
+    );
   }
 
   DanmakuSeriesBindingStore? get _seriesBindingStore {
@@ -1793,7 +1937,7 @@ class VelaPlayerController extends ChangeNotifier {
     return matched;
   }
 
-  Future<void> _loadDanmakuForCurrent(MediaItem item) async {
+  Future<void> _loadDanmakuForCurrent(MediaItem item, int generation) async {
     _danmakuLoadStartedForCurrentItem = true;
     final identity = _currentIdentity;
     final episodeKey = identity?.episodeKey ?? item.id;
@@ -1804,6 +1948,7 @@ class VelaPlayerController extends ChangeNotifier {
     if (provider is LocalFileMediaSourceProvider) {
       sidecarPath = await provider.findSiblingDanmakuSidecar(item.locator);
     }
+    if (!_isCurrentMediaSession(generation)) return;
 
     // Identity resolution can still be in flight when the first media opens;
     // fall back to filename parsing so the danmaku match always receives the
@@ -1820,7 +1965,7 @@ class VelaPlayerController extends ChangeNotifier {
         mediaTitle: identity?.series.title ?? item.displayTitle,
         episodeNumber: identity?.episodeIndex,
       );
-      if (_disposed || _currentItem?.locator != item.locator) return;
+      if (!_isCurrentMediaSession(generation)) return;
       _danmakuSources = res.sources;
       _densityBuckets = res.densityBuckets;
       if (!_disposed) notifyListeners();
@@ -1853,7 +1998,7 @@ class VelaPlayerController extends ChangeNotifier {
     DanmuMatchFetchResult? autoMatchedResult;
 
     void onUpdate(DanmakuAutoLoadUpdate update) {
-      if (_disposed || _currentItem?.locator != item.locator) return;
+      if (!_isCurrentMediaSession(generation)) return;
       if (update.generation != _danmakuAutoLoad.currentGeneration) return;
 
       switch (update.phase) {
@@ -1898,6 +2043,7 @@ class VelaPlayerController extends ChangeNotifier {
             _applyRemoteDanmaku(
               item,
               remote,
+              generation: generation,
               bangumiId: matchedMeta?.bangumiId,
               bangumiTitle: matchedMeta?.bangumiTitle,
             ),
@@ -2282,6 +2428,7 @@ class VelaPlayerController extends ChangeNotifier {
   Future<void> _applyRemoteDanmaku(
     MediaItem item,
     DanmakuRemoteFetchSnapshot remote, {
+    required int generation,
     int? bangumiId,
     String? bangumiTitle,
   }) async {
@@ -2297,7 +2444,7 @@ class VelaPlayerController extends ChangeNotifier {
       bangumiId: bangumiId,
       bangumiTitle: bangumiTitle,
     );
-    if (_disposed || _currentItem?.locator != item.locator) return;
+    if (!_isCurrentMediaSession(generation)) return;
     _danmakuSources = pipeline.currentSources;
     _densityBuckets = pipeline.currentDensityBuckets;
     // The coordinator emits `completed` synchronously right after
@@ -2341,16 +2488,25 @@ class VelaPlayerController extends ChangeNotifier {
   }
 
   /// Returns to the opaque empty home state and hides Plan B `VideoHostWindow`.
-  Future<void> closeCurrentMedia() async {
-    if (_disposed) return;
-    _mediaSessionGeneration++;
+  Future<void> closeCurrentMedia() {
+    if (_disposed) return Future<void>.value();
+    final generation = ++_mediaSessionGeneration;
+    _finishOpening();
+    _danmakuAutoLoad.cancelActive();
+    return _serializeMediaTransition(() => _closeCurrentMedia(generation));
+  }
+
+  Future<void> _closeCurrentMedia(int generation) async {
+    if (!_isCurrentMediaSession(generation)) return;
     _enhancementRangeRetry?.cancel();
     _completionLatched = false;
     _danmakuLoadStartedForCurrentItem = false;
     _danmakuAutoLoad.cancelActive();
     _localDanmakuHintShown = false;
     await _persistCurrentWatchProgress(force: true);
-    await playerBackend.stop();
+    if (!_isCurrentMediaSession(generation)) return;
+    if (_initialized) await playerBackend.stop();
+    if (!_isCurrentMediaSession(generation)) return;
     _clockPll.hardSync(
       position: Duration.zero,
       monotonicElapsedUs: _playbackStopwatch.elapsedMicroseconds,
@@ -2359,8 +2515,10 @@ class VelaPlayerController extends ChangeNotifier {
       duration: Duration.zero,
     );
     await danmakuPipeline.clear();
+    if (!_isCurrentMediaSession(generation)) return;
     _mediaVisible = false;
     _currentItem = null;
+    _currentItemIsOpen = false;
     _resetDisplayInfos();
     _localPlaylist = const <String>[];
     _localPlaylistIndex = -1;
@@ -2372,9 +2530,14 @@ class VelaPlayerController extends ChangeNotifier {
       // status overwrite the freshly opened media envelope.
       await _handleEnhancementMediaClosed();
     }
+    if (!_isCurrentMediaSession(generation)) return;
     _statusMessage = '已回到主页';
     notifyListeners();
-    if (_lastStageRect != null && _lastStageDpr != null) {
+    if (playerBackend.surfaceHost is Win32PlanBSurfaceHost) {
+      await SchedulerBinding.instance.endOfFrame;
+    }
+    if (_isCurrentMediaSession(generation) &&
+        _lastStageRect != null && _lastStageDpr != null) {
       await syncStageBounds(_lastStageRect!, _lastStageDpr!);
     }
   }
@@ -3015,7 +3178,37 @@ class VelaPlayerController extends ChangeNotifier {
   Future<void> toggleMaximizeWindow() =>
       playerBackend.surfaceHost.toggleMaximizeWindow();
 
-  Future<void> closeWindow() async {
+  void _scheduleWindowBoundsSave() {
+    if (!_settingsStore.persistToDisk || _windowClose != null) return;
+    _windowBoundsDebounce?.cancel();
+    _windowBoundsDebounce = Timer(const Duration(milliseconds: 300), () {
+      unawaited(_saveWindowBounds());
+    });
+  }
+
+  Future<void> _saveWindowBounds() async {
+    if (!_settingsStore.persistToDisk) return;
+    final revision = ++_windowBoundsSaveRevision;
+    final host = playerBackend.surfaceHost;
+    final saved = await host.getWindowBounds();
+    if (saved == null) return;
+    final bounds = resolveRestorableWindowBounds(
+      saved: saved,
+      activeWorkAreas: await host.getMonitorWorkAreas(),
+    );
+    if (bounds != null && !_disposed && revision == _windowBoundsSaveRevision) {
+      await _settingsStore.setWindowBounds(bounds);
+    }
+  }
+
+  Future<void> closeWindow() => _windowClose ??= _closeWindow();
+
+  Future<void> _closeWindow() async {
+    _windowBoundsDebounce?.cancel();
+    ++_mediaSessionGeneration;
+    _danmakuAutoLoad.cancelActive();
+    _finishOpening();
+    await _saveWindowBounds();
     try {
       await _enhancementInstaller?.cancel();
     } catch (_) {
@@ -3041,7 +3234,7 @@ class VelaPlayerController extends ChangeNotifier {
   Future<void> _shutdownPlaybackForUpdate() {
     final pending = _updateShutdown;
     if (pending != null) return pending;
-    if (_disposed || _busy) {
+    if (_disposed || busy) {
       throw const FormatException('播放器正在切换媒体或画质，请稍后重试');
     }
     return _updateShutdown = _releasePlaybackForUpdate();
@@ -3049,6 +3242,7 @@ class VelaPlayerController extends ChangeNotifier {
 
   Future<void> _releasePlaybackForUpdate() async {
     await _backendWarmup;
+    await _mediaTransition;
     await _enhancementInstaller?.cancel();
     await _persistCurrentWatchProgress(force: true);
     await playerBackend.stop();
@@ -3265,23 +3459,25 @@ class VelaPlayerController extends ChangeNotifier {
 
   Future<void> _persistCurrentWatchProgress({required bool force}) async {
     final item = _currentItem;
-    if (item == null) return;
+    if (item == null || !_currentItemIsOpen) return;
     final now = DateTime.now();
     if (!force &&
         now.difference(_lastHistoryPersistAt) < const Duration(seconds: 5)) {
       return;
     }
     _lastHistoryPersistAt = now;
+    final previous = historyStore.findByLocator(item.locator);
     await historyStore.upsert(
       RecentWatchEntry(
         locator: item.locator,
         displayTitle: item.displayTitle,
-        episodeKey: _currentIdentity?.episodeKey ?? item.id,
+        episodeKey: _currentIdentity?.episodeKey ?? previous?.episodeKey ?? item.id,
         lastPosition: _playbackState.position,
         duration: _playbackState.duration,
         lastOpenedAt: now,
         lastSlot: _activeSlot,
-        partialHash16Mb: _currentIdentity?.partialFileHash16Mb,
+        partialHash16Mb: _currentIdentity?.partialFileHash16Mb ??
+            previous?.partialHash16Mb,
       ),
     );
   }
@@ -3437,6 +3633,10 @@ class VelaPlayerController extends ChangeNotifier {
     _displayInfo.dispose();
     _playbackPositionNotifier.dispose();
     _telemetryNotifier.dispose();
+    _openingMediaNotifier.dispose();
+    _windowBoundsDebounce?.cancel();
+    _startupSurfaceHost?.onGeometrySettled = null;
+    _startupSurfaceHost?.onCloseRequested = null;
     _enhancementRangeRetry?.cancel();
     _enhancementStatus.dispose();
     _enhancementInstaller?.downloadState.removeListener(

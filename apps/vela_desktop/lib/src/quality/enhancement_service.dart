@@ -5,7 +5,6 @@ import 'package:vela_core/vela_core.dart';
 
 import '../config/vela_data_dir.dart';
 import '../playback/gpu_compat.dart';
-import 'animejanai_quality_engine.dart';
 import 'enhancement_conf_overlay.dart';
 import 'enhancement_runtime_inspector.dart';
 import 'managed_runtime_store.dart';
@@ -682,19 +681,20 @@ class VelaEnhancementService {
   }
 
   Future<void> _inspect() async {
+    final generation = _opGeneration;
     final activeRoot = _activeRuntimeRoot;
     if (activeRoot.isEmpty) {
       _inspection = null;
       return;
     }
-    _inspection = await inspectEnhancementRuntime(activeRoot);
+    final inspection = await inspectEnhancementRuntime(activeRoot);
+    if (!_isStale(generation)) _inspection = inspection;
   }
 
   int? _resolveSlot(EnhancementPreset preset) {
     if (preset == EnhancementPreset.s0Passthrough) return 0;
-    final raw = _inspection?.confContent;
-    if (raw == null) return null;
-    final slots = AnimeJaNaiQualityEngine.parseAnimeJaNaiConf(raw);
+    final slots = _inspection?.slots;
+    if (slots == null) return null;
     return EnhancementPresetResolver.resolveSlot(preset: preset, slots: slots);
   }
 
