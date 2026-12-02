@@ -12,20 +12,39 @@ final class _FakeThumbnailFrameDecoder implements ThumbnailFrameDecoder {
   int disposeCount = 0;
 
   bool throwOnOpen = false;
+  bool returnFalseOnOpen = false;
+  int failOpenCount = 0;
   bool throwOnDecode = false;
   bool throwOnClose = false;
   bool throwOnDispose = false;
   bool returnNullFrame = false;
+  bool simulateWorkerExitOnDecode = false;
   int? overrideFrameLength;
+  bool _open = false;
 
   Future<void> Function(Duration position)? onDecodeHook;
 
   @override
-  Future<void> open(String locator) async {
+  bool get isOpen => _open;
+
+  @override
+  Future<bool> open(String locator) async {
     openedLocators.add(locator);
     if (throwOnOpen) {
+      _open = false;
       throw StateError('simulated open error');
     }
+    if (failOpenCount > 0) {
+      failOpenCount--;
+      _open = false;
+      return false;
+    }
+    if (returnFalseOnOpen) {
+      _open = false;
+      return false;
+    }
+    _open = true;
+    return true;
   }
 
   @override
@@ -38,6 +57,11 @@ final class _FakeThumbnailFrameDecoder implements ThumbnailFrameDecoder {
     final hook = onDecodeHook;
     if (hook != null) {
       await hook(position);
+    }
+    if (simulateWorkerExitOnDecode) {
+      simulateWorkerExitOnDecode = false;
+      _open = false;
+      return null;
     }
     if (throwOnDecode) {
       throw StateError('simulated decode error');
@@ -59,6 +83,7 @@ final class _FakeThumbnailFrameDecoder implements ThumbnailFrameDecoder {
 
   @override
   Future<void> close() async {
+    _open = false;
     closeCount++;
     if (throwOnClose) {
       throw StateError('simulated close error');
@@ -67,6 +92,7 @@ final class _FakeThumbnailFrameDecoder implements ThumbnailFrameDecoder {
 
   @override
   Future<void> dispose() async {
+    _open = false;
     disposeCount++;
     if (throwOnDispose) {
       throw StateError('simulated dispose error');
@@ -438,6 +464,142 @@ void main() {
       );
       service.cancelPending();
     });
+
+    test(
+      'retries open automatically after initial open failure and backs off repeated failures',
+      () async {
+        final decoder = _FakeThumbnailFrameDecoder()..failOpenCount = 1;
+        final service = DefaultThumbnailPreviewService(
+          decoder: decoder,
+          width: 8,
+          height: 8,
+          debounceDuration: const Duration(milliseconds: 10),
+          bucketSeconds: 2,
+          openRetryBackoff: const Duration(milliseconds: 80),
+        );
+        addTearDown(service.dispose);
+
+        await service.setMediaSource(r'C:\videos\ep01.mkv');
+        expect(
+          await service.requestThumbnail(const Duration(seconds: 2)),
+          isNull,
+        );
+        expect(decoder.openedLocators, hasLength(1));
+
+        // Second request must re-attempt open instead of staying poisoned.
+        final recovered = await service.requestThumbnail(
+          const Duration(seconds: 4),
+        );
+        expect(recovered, isNotNull);
+        expect(recovered!.bucketSeconds, 4);
+        expect(decoder.openedLocators, hasLength(2));
+
+        // Two consecutive open failures engage backoff to prevent storms,
+        // then allow retry once the backoff window elapses.
+        decoder.returnFalseOnOpen = true;
+        await service.setMediaSource(r'C:\videos\ep02.mkv');
+        expect(
+          await service.requestScrubThumbnail(const Duration(seconds: 2)),
+          isNull,
+        );
+        expect(
+          await service.requestScrubThumbnail(const Duration(seconds: 4)),
+          isNull,
+        );
+        final opensBeforeBackoff = decoder.openedLocators.length;
+        expect(
+          await service.requestScrubThumbnail(const Duration(seconds: 6)),
+          isNull,
+        );
+        expect(decoder.openedLocators.length, opensBeforeBackoff);
+
+        decoder.returnFalseOnOpen = false;
+        await Future<void>.delayed(const Duration(milliseconds: 95));
+        final afterBackoff = await service.requestScrubThumbnail(
+          const Duration(seconds: 6),
+        );
+        expect(afterBackoff, isNotNull);
+        expect(decoder.openedLocators.length, opensBeforeBackoff + 1);
+      },
+    );
+
+    test(
+      'same-bucket hover micro-jitter does not cancel in-flight decode',
+      () async {
+        final decoder = _FakeThumbnailFrameDecoder();
+        final gate = Completer<void>();
+        decoder.onDecodeHook = (_) => gate.future;
+
+        final service = DefaultThumbnailPreviewService(
+          decoder: decoder,
+          width: 8,
+          height: 8,
+          debounceDuration: const Duration(milliseconds: 15),
+          bucketSeconds: 2,
+        );
+        addTearDown(service.dispose);
+
+        await service.setMediaSource(r'C:\videos\ep01.mkv');
+
+        final f1 = service.requestThumbnail(
+          const Duration(seconds: 10, milliseconds: 100),
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+        expect(decoder.decodedPositions, <Duration>[
+          const Duration(seconds: 10),
+        ]);
+
+        // Pointer jitters within the same 2s bucket [10s..12s) while decoding.
+        final f2 = service.requestThumbnail(
+          const Duration(seconds: 11, milliseconds: 700),
+        );
+        // Duration metadata updating on the same file with same bucket also preserves decode.
+        await service.setMediaSource(
+          r'C:\videos\ep01.mkv',
+          duration: const Duration(minutes: 24),
+        );
+
+        gate.complete();
+        final r1 = await f1;
+        final r2 = await f2;
+        expect(r1, isNotNull);
+        expect(r2, isNotNull);
+        expect(r1!.bucketSeconds, 10);
+        expect(r2!.bucketSeconds, 10);
+        expect(decoder.decodedPositions, <Duration>[
+          const Duration(seconds: 10),
+        ]);
+      },
+    );
+
+    test(
+      'self-heals when worker exits mid-session and re-opens cleanly',
+      () async {
+        final decoder = _FakeThumbnailFrameDecoder()
+          ..simulateWorkerExitOnDecode = true;
+        final service = DefaultThumbnailPreviewService(
+          decoder: decoder,
+          width: 8,
+          height: 8,
+          debounceDuration: const Duration(milliseconds: 10),
+          bucketSeconds: 2,
+        );
+        addTearDown(service.dispose);
+
+        await service.setMediaSource(r'C:\videos\ep01.mkv');
+        final res = await service.requestThumbnail(const Duration(seconds: 8));
+        expect(res, isNotNull);
+        expect(res!.bucketSeconds, 8);
+        expect(decoder.openedLocators, <String>[
+          r'C:\videos\ep01.mkv',
+          r'C:\videos\ep01.mkv',
+        ]);
+        expect(decoder.decodedPositions, <Duration>[
+          const Duration(seconds: 8),
+          const Duration(seconds: 8),
+        ]);
+      },
+    );
   });
 
   group('LibmpvThumbnailFrameDecoder', () {

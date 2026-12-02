@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
+import 'package:vela_desktop/src/app/vela_player_controller.dart';
 import 'package:vela_desktop/src/config/vela_data_dir.dart';
 import 'package:vela_desktop/src/media/local_file_media_source_provider.dart';
 import 'package:vela_desktop/src/media/recent_thumb_cache.dart';
@@ -225,6 +226,130 @@ void main() {
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox());
   });
+
+  testWidgets(
+    'persists Bangumi Chinese title even when displayInfo resolves before history entry exists',
+    (tester) async {
+      final historyStore = _CountingHistoryStore();
+      final mediaPath = p.join('videos', 'Koori no Jouheki - 17.mkv');
+      final controller = VelaPlayerController(
+        runtimeConfig: kTestRuntimeConfig,
+        playerBackend: ControlCenterFakePlayerBackend(),
+        qualityEngine: ControlCenterFakeQualityEngine(),
+        danmakuPipeline: ControlCenterFakeDanmakuPipeline(),
+        mediaProvider: ControlCenterFakeMediaProvider(),
+        identityResolver: ControlCenterFakeMediaProvider(),
+        historyStore: historyStore,
+      );
+      addTearDown(controller.dispose);
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      await tester.binding.setSurfaceSize(const Size(900, 600));
+      await tester.pumpWidget(
+        MaterialApp(
+          home: VelaShellPage(
+            controller: controller,
+            startupArgs: const <String>['skip'],
+            recentThumbCache: RecentThumbCache(dataDir: dataDir),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      await controller.openMediaItem(
+        MediaItem(
+          id: mediaPath,
+          providerId: 'fake',
+          kind: MediaSourceKind.localFile,
+          displayTitle: 'Koori no Jouheki - 17.mkv',
+          locator: mediaPath,
+        ),
+        showToast: false,
+      );
+      await tester.pump(const Duration(milliseconds: 50));
+
+      // Remove the history entry so we reproduce displayInfo arriving before
+      // historyStore has persisted the entry, then re-insert and notify/close.
+      await historyStore.remove(mediaPath);
+      expect(controller.recentEntryForLocator(mediaPath), isNull);
+
+      final normalizedKey = mediaPath.replaceAll('\\', '/').toLowerCase();
+      final infoNotifier =
+          controller.displayInfoListenable
+              as ValueNotifier<Map<String, MediaDisplayInfo>>;
+      infoNotifier.value = <String, MediaDisplayInfo>{
+        ...infoNotifier.value,
+        normalizedKey: const MediaDisplayInfo(
+          identityKey: 'koori|17',
+          primaryTitle: '冰之城墙',
+          originalFileName: 'Koori no Jouheki - 17.mkv',
+          source: DisplayTitleSource.bangumiMatched,
+          bangumiSubjectId: 512345,
+        ),
+      };
+      await tester.pump();
+      expect(historyStore.metadataUpdateCalls, 0);
+
+      // Now historyStore receives the entry and playback closes (notifies shell).
+      await historyStore.upsert(
+        RecentWatchEntry(
+          locator: mediaPath,
+          displayTitle: 'Koori no Jouheki - 17.mkv',
+          episodeKey: 'koori|17',
+          lastPosition: const Duration(seconds: 15),
+          duration: const Duration(minutes: 24),
+          lastOpenedAt: DateTime.utc(2026, 12, 2),
+        ),
+      );
+      await controller.closeCurrentMedia();
+      await tester.pump();
+
+      final savedEntry = controller.recentEntryForLocator(mediaPath);
+      expect(savedEntry?.bangumiChineseTitle, '冰之城墙');
+      expect(savedEntry?.bangumiSubjectId, 512345);
+      expect(historyStore.metadataUpdateCalls, 1);
+
+      // Repeated notifications when metadata already matches skip extra writes.
+      infoNotifier.value = <String, MediaDisplayInfo>{
+        ...infoNotifier.value,
+        'koori|17': const MediaDisplayInfo(
+          identityKey: 'koori|17',
+          primaryTitle: '冰之城墙',
+          originalFileName: 'Koori no Jouheki - 17.mkv',
+          source: DisplayTitleSource.bangumiMatched,
+          bangumiSubjectId: 512345,
+        ),
+      };
+      await tester.pump();
+      expect(historyStore.metadataUpdateCalls, 1);
+
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+}
+
+class _CountingHistoryStore extends LocalWatchHistoryStore {
+  _CountingHistoryStore() : super(persistToDisk: false);
+
+  int metadataUpdateCalls = 0;
+
+  @override
+  Future<void> updateRecentMetadata(
+    String locator, {
+    String? expectedThumbnailSourceKey,
+    int? bangumiSubjectId,
+    String? bangumiChineseTitle,
+    String? thumbnailKey,
+  }) {
+    metadataUpdateCalls++;
+    return super.updateRecentMetadata(
+      locator,
+      expectedThumbnailSourceKey: expectedThumbnailSourceKey,
+      bangumiSubjectId: bangumiSubjectId,
+      bangumiChineseTitle: bangumiChineseTitle,
+      thumbnailKey: thumbnailKey,
+    );
+  }
 }
 
 class _RecordingCache extends RecentThumbCache {

@@ -609,6 +609,95 @@ void main() {
         expect(thumbService.disposeCalls, 0);
       },
     );
+
+    testWidgets(
+      'seekbar hover micro-jitter and drag scrubbing render preview card with DefaultThumbnailPreviewService',
+      (WidgetTester tester) async {
+        await tester.binding.setSurfaceSize(const Size(1280, 720));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final gate = Completer<void>();
+        var decodeCalls = 0;
+        final decoder = _RecordingShellFrameDecoder(
+          onDecode: (_) async {
+            decodeCalls++;
+            if (decodeCalls == 1) {
+              await gate.future;
+            }
+          },
+        );
+        final thumbService = DefaultThumbnailPreviewService(
+          decoder: decoder,
+          debounceDuration: const Duration(milliseconds: 10),
+          bucketSeconds: 2,
+        );
+        addTearDown(thumbService.dispose);
+
+        final controller = _buildController();
+        addTearDown(controller.dispose);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: velaDesktopTheme(),
+            home: VelaShellPage(
+              controller: controller,
+              startupArgs: const <String>['skip'],
+              imeGuard: const NoopImeGuard(),
+              thumbnailService: thumbService,
+            ),
+          ),
+        );
+        await tester.pump();
+        await controller.openMediaItem(_item, showToast: false);
+        await tester.pump(const Duration(milliseconds: 120));
+
+        final seekbarFinder = find.byKey(const ValueKey('osd-seekbar'));
+        final seekRect = tester.getRect(seekbarFinder);
+
+        final mouse = await tester.createGesture(
+          kind: PointerDeviceKind.mouse,
+        );
+        await mouse.addPointer(location: Offset.zero);
+        addTearDown(mouse.removePointer);
+
+        // Hover at center (bucket 720s) and let debounce fire into decode.
+        await mouse.moveTo(seekRect.center);
+        await tester.pump(const Duration(milliseconds: 25));
+        expect(decodeCalls, 1);
+
+        // Micro-jitter 1px within the same 2s bucket while decode is still running.
+        await mouse.moveTo(seekRect.center + const Offset(1, 0));
+        await tester.pump();
+
+        // Release decode; card must render without being cancelled by jitter.
+        gate.complete();
+        await tester.runAsync(() async {
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+        });
+        await tester.pump();
+
+        final cardFinder = find.byKey(
+          const ValueKey<String>('seekbar-thumbnail-preview-card'),
+        );
+        expect(cardFinder, findsOneWidget);
+        expect(decodeCalls, 1);
+
+        // Drag scrub to another bucket and verify preview card updates cleanly.
+        final dragStart = seekRect.centerLeft + Offset(seekRect.width * 0.2, 0);
+        final drag = await tester.startGesture(dragStart);
+        await drag.moveBy(Offset(seekRect.width * 0.25, 0));
+        await tester.pump(const Duration(milliseconds: 20));
+        await tester.runAsync(() async {
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+        });
+        await tester.pump();
+        expect(cardFinder, findsOneWidget);
+        expect(decodeCalls, greaterThanOrEqualTo(2));
+        await drag.up();
+        await tester.pump();
+        expect(cardFinder, findsNothing);
+      },
+    );
   });
 
   group('VelaStartupSplash shell integration', () {
@@ -921,6 +1010,49 @@ class _FakeThumbnailPreviewService implements ThumbnailPreviewService {
   @override
   Future<void> dispose() async {
     disposeCalls++;
+  }
+}
+
+class _RecordingShellFrameDecoder implements ThumbnailFrameDecoder {
+  _RecordingShellFrameDecoder({this.onDecode});
+
+  final Future<void> Function(Duration position)? onDecode;
+  bool _open = false;
+
+  @override
+  bool get isOpen => _open;
+
+  @override
+  Future<bool> open(String locator) async {
+    _open = true;
+    return true;
+  }
+
+  @override
+  Future<Uint8List?> decodeFrameAt(
+    Duration position, {
+    required int width,
+    required int height,
+  }) async {
+    await onDecode?.call(position);
+    final bytes = Uint8List(width * height * 4);
+    for (var i = 0; i < bytes.length; i += 4) {
+      bytes[i] = 0xFB;
+      bytes[i + 1] = 0x72;
+      bytes[i + 2] = 0x99;
+      bytes[i + 3] = 0xFF;
+    }
+    return bytes;
+  }
+
+  @override
+  Future<void> close() async {
+    _open = false;
+  }
+
+  @override
+  Future<void> dispose() async {
+    _open = false;
   }
 }
 

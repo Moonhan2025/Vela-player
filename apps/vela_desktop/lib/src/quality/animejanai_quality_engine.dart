@@ -101,13 +101,14 @@ class AnimeJaNaiQualityEngine implements QualityProfileEngine {
       _serializeEngine(_reassertAfterMediaOpen);
 
   Future<void> _reassertAfterMediaOpen() async {
-    if (_runtimeConfig == null) return;
+    if (_runtimeConfig == null || !_backend.currentState.hasMedia) return;
     if (_filterFailed && _activeSlot == 0) {
       await _switchSlot(0);
       return;
     }
     final currentVf = await _backend.getEngineProperty('vf') ?? '';
     if (!currentVf.contains('@aji') ||
+        !_filterAttached ||
         _filterFailed ||
         _attachedSignature != _profileSignature) {
       await _rebuildFilterChain(_activeSlot);
@@ -162,7 +163,7 @@ class AnimeJaNaiQualityEngine implements QualityProfileEngine {
         if (_attachedSignature != null || _filterFailed) await _clearFilter();
         await _attachFilter(slotIndex);
         rebuilt = true;
-      } else {
+      } else if (_backend.currentState.hasMedia) {
         await _backend.sendEngineCommand(<String>[
           'vf-command',
           'aji',

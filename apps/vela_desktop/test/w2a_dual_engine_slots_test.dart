@@ -175,6 +175,7 @@ void main() {
   });
 
   Future<void> activateByorUpscale() async {
+    await backend.open(const MediaOpenRequest(uri: 'test.mkv'));
     await service.importRuntime(byor);
     service.updateGpuAdapters([_rtx]);
     await service.setPreset(EnhancementPreset.s2AjiBalanced);

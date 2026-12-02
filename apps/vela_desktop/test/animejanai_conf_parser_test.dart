@@ -302,6 +302,55 @@ chain_2_rife=yes
       expect(backend.properties['interpolation'], 'yes');
       expect(backend.properties['tscale'], 'oversample');
     });
+
+    test(
+      'suppresses vf-command when no media is loaded and applies on reassertAfterMediaOpen',
+      () async {
+        final tempDir = await Directory.systemTemp.createTemp('vela_aji_idle_');
+        addTearDown(() => tempDir.delete(recursive: true));
+        final dllFile = File(p.join(tempDir.path, 'aji.dll'))
+          ..writeAsStringSync('stub');
+        final confFile = File(p.join(tempDir.path, 'animejanai.conf'))
+          ..writeAsStringSync('''
+[global]
+backend=TensorRT
+[slot_2]
+profile_name=Balanced
+chain_1_upscale=yes
+chain_1_model_1_name=2x_Model
+chain_1_rife=no
+''');
+
+        final backend = _FakeChainPlayerBackend()..hasMedia = false;
+        final engine = AnimeJaNaiQualityEngine(backend: backend);
+        addTearDown(engine.dispose);
+
+        await engine.loadProfile(
+          QualityRuntimeConfig(
+            ajiDllPath: dllFile.path,
+            animejanaiConfPath: confFile.path,
+            modelDir: tempDir.path,
+            rifeModelDir: tempDir.path,
+            statsLogPath: p.join(tempDir.path, 'stats.log'),
+          ),
+        );
+        await engine.attachInitialFilter(initialSlot: 0);
+        final res = await engine.switchSlot(2);
+        expect(res.succeeded, isTrue);
+        expect(engine.activeSlot, 2);
+        expect(backend.commands, isEmpty);
+
+        // Once media opens, reassertAfterMediaOpen sends vf-command cleanly.
+        backend.hasMedia = true;
+        await engine.reassertAfterMediaOpen();
+        expect(backend.commands.single, <String>[
+          'vf-command',
+          'aji',
+          'slot',
+          '2',
+        ]);
+      },
+    );
   });
 }
 
@@ -312,13 +361,15 @@ class _FakeChainPlayerBackend implements PlayerBackend {
 
   final Map<String, String> properties = <String, String>{};
   final List<List<String>> commands = <List<String>>[];
+  bool hasMedia = true;
 
   @override
   NativeVideoSurfaceHost get surfaceHost => throw UnimplementedError();
 
   @override
-  PlaybackState get currentState =>
-      const PlaybackState(status: PlaybackStatus.playing, currentUri: 'test.mkv');
+  PlaybackState get currentState => hasMedia
+      ? const PlaybackState(status: PlaybackStatus.playing, currentUri: 'test.mkv')
+      : const PlaybackState(status: PlaybackStatus.idle);
 
   @override
   Stream<PlaybackState> get stateStream => _stateController.stream;

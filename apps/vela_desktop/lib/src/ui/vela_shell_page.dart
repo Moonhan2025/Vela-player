@@ -123,6 +123,8 @@ class _VelaShellPageState extends State<VelaShellPage>
   Duration _coverPosition = Duration.zero;
   String? _coverRequestedKey;
   bool _coverFailed = false;
+  ({String normalizedLocator, int? subjectId, String chineseTitle})?
+      _matchedRecentTitle;
 
   @override
   void initState() {
@@ -263,6 +265,7 @@ class _VelaShellPageState extends State<VelaShellPage>
     final mediaVisible = widget.controller.mediaVisible;
     final isPlaying = widget.controller.playbackState.isPlaying;
     _syncRecentCover();
+    _persistRecentTitle();
     if (!mediaVisible &&
         _statsOverlayMode.value != MediaStatsOverlayMode.hidden) {
       _statsOverlayMode.value = MediaStatsOverlayMode.hidden;
@@ -336,20 +339,74 @@ class _VelaShellPageState extends State<VelaShellPage>
     _syncThumbnailMediaSource();
   }
 
-  void _persistRecentTitle() {
-    final ctrl = widget.controller;
-    final item = ctrl.currentItem;
-    if (!ctrl.mediaVisible || item == null) return;
-    final entry = ctrl.recentEntryForLocator(item.locator);
-    if (entry == null) return;
+  static String _normalizeTitleLocator(String locator) =>
+      locator.trim().replaceAll('\\', '/').toLowerCase();
+
+  ({int? subjectId, String chineseTitle})? _resolveMatchedRecentTitle(
+    VelaPlayerController ctrl,
+    String locator, {
+    String? episodeKey,
+  }) {
+    final normalized = _normalizeTitleLocator(locator);
     final info = ctrl.displayInfoListenable.value;
-    final display = info[entry.episodeKey] ??
-        info[item.locator.trim().replaceAll('\\', '/').toLowerCase()];
-    if (display?.source != DisplayTitleSource.bangumiMatched) return;
+    final currentLocator = ctrl.currentItem?.locator;
+    final isCurrentItem = currentLocator != null &&
+        _normalizeTitleLocator(currentLocator) == normalized;
+
+    final candidates = <String?>[
+      if (episodeKey != null && episodeKey.isNotEmpty) episodeKey,
+      if (isCurrentItem) ctrl.currentIdentity?.episodeKey,
+      ctrl.displayIdentityKeyFor(locator),
+      normalized,
+    ];
+
+    for (final key in candidates) {
+      if (key == null || key.isEmpty) continue;
+      final display = info[key];
+      if (display != null &&
+          display.source == DisplayTitleSource.bangumiMatched &&
+          display.primaryTitle.trim().isNotEmpty) {
+        _matchedRecentTitle = (
+          normalizedLocator: normalized,
+          subjectId: display.bangumiSubjectId,
+          chineseTitle: display.primaryTitle,
+        );
+        return (
+          subjectId: display.bangumiSubjectId,
+          chineseTitle: display.primaryTitle,
+        );
+      }
+    }
+
+    final cached = _matchedRecentTitle;
+    if (cached != null && cached.normalizedLocator == normalized) {
+      return (subjectId: cached.subjectId, chineseTitle: cached.chineseTitle);
+    }
+    return null;
+  }
+
+  void _persistRecentTitle({String? locator, String? episodeKey}) {
+    final ctrl = widget.controller;
+    final targetLocator =
+        locator ?? (ctrl.mediaVisible ? ctrl.currentItem?.locator : null);
+    if (targetLocator == null || targetLocator.trim().isEmpty) return;
+    final entry = ctrl.recentEntryForLocator(targetLocator);
+    // Capture any active Bangumi match even before historyStore inserts the
+    // entry so closing/switching episodes never drops a fast match.
+    final matched = _resolveMatchedRecentTitle(
+      ctrl,
+      targetLocator,
+      episodeKey: episodeKey ?? entry?.episodeKey,
+    );
+    if (entry == null || matched == null) return;
+    if (entry.bangumiSubjectId == matched.subjectId &&
+        entry.bangumiChineseTitle == matched.chineseTitle) {
+      return;
+    }
     unawaited(ctrl.historyStore.updateRecentMetadata(
-      item.locator,
-      bangumiSubjectId: display!.bangumiSubjectId,
-      bangumiChineseTitle: display.primaryTitle,
+      targetLocator,
+      bangumiSubjectId: matched.subjectId,
+      bangumiChineseTitle: matched.chineseTitle,
     ));
   }
 
@@ -358,8 +415,21 @@ class _VelaShellPageState extends State<VelaShellPage>
     final item = ctrl.mediaVisible ? ctrl.currentItem : null;
     if (!identical(_coverItem, item)) {
       final previous = _coverEntry;
+      final previousItem = _coverItem;
+      if (previousItem != null) {
+        _persistRecentTitle(
+          locator: previousItem.locator,
+          episodeKey: previous?.episodeKey,
+        );
+      }
       if (previous != null) {
         _requestRecentCover(previous, _coverPosition, onExit: true);
+      }
+      if (item == null ||
+          (previousItem != null &&
+              _normalizeTitleLocator(previousItem.locator) !=
+                  _normalizeTitleLocator(item.locator))) {
+        _matchedRecentTitle = null;
       }
       _coverItem = item;
       _coverEntry = null;
@@ -373,7 +443,7 @@ class _VelaShellPageState extends State<VelaShellPage>
     }
     if (item == null || item.kind != MediaSourceKind.localFile) return;
 
-    _persistRecentTitle();
+    _persistRecentTitle(locator: item.locator);
     final state = ctrl.playbackState;
     if (state.currentUri != item.locator ||
         state.duration <= Duration.zero ||
@@ -422,6 +492,12 @@ class _VelaShellPageState extends State<VelaShellPage>
     if (_coverRequestedKey == key && !(onExit && _coverFailed)) return;
     _coverRequestedKey = key;
     final ctrl = widget.controller;
+    final matchedTitle = _resolveMatchedRecentTitle(
+      ctrl,
+      entry.locator,
+      episodeKey: entry.episodeKey,
+    );
+    _persistRecentTitle(locator: entry.locator, episodeKey: entry.episodeKey);
     final libmpvPath = _thumbnailLibmpvPath;
     if (libmpvPath == null) return;
     _coverJobs = _coverJobs.then((_) async {
@@ -440,10 +516,15 @@ class _VelaShellPageState extends State<VelaShellPage>
         }
         return;
       }
+      final currentEntry = ctrl.recentEntryForLocator(entry.locator);
       await ctrl.historyStore.updateRecentMetadata(
         entry.locator,
         expectedThumbnailSourceKey: entry.thumbnailSourceKey,
         thumbnailKey: key,
+        bangumiSubjectId:
+            currentEntry?.bangumiSubjectId ?? matchedTitle?.subjectId,
+        bangumiChineseTitle:
+            currentEntry?.bangumiChineseTitle ?? matchedTitle?.chineseTitle,
       );
       if (!mounted) return;
       final latest = ctrl.recentEntryForLocator(entry.locator);

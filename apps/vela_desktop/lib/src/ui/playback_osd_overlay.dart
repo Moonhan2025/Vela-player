@@ -1031,6 +1031,7 @@ class _HeatmapSeekBarState extends State<_HeatmapSeekBar> {
   double? _dragFraction;
   ui.Image? _previewImage;
   int? _previewBucketSeconds;
+  int? _activeRequestBucket;
   int _requestGeneration = 0;
   bool _scrubRequestInFlight = false;
   double? _pendingScrubFraction;
@@ -1063,6 +1064,7 @@ class _HeatmapSeekBarState extends State<_HeatmapSeekBar> {
 
   void _clearPreview({bool cancelPending = true}) {
     _requestGeneration++;
+    _activeRequestBucket = null;
     _scrubRequestInFlight = false;
     _pendingScrubFraction = null;
     if (cancelPending) {
@@ -1080,6 +1082,18 @@ class _HeatmapSeekBarState extends State<_HeatmapSeekBar> {
     }
   }
 
+  int _quantizeBucket(Duration position, ThumbnailPreviewService service) {
+    final step = service is DefaultThumbnailPreviewService
+        ? service.bucketSeconds
+        : (widget.duration > Duration.zero &&
+                widget.duration < const Duration(minutes: 10)
+            ? 1
+            : 2);
+    final safeStep = step < 1 ? 1 : step;
+    final clampedSeconds = position.inSeconds < 0 ? 0 : position.inSeconds;
+    return (clampedSeconds ~/ safeStep) * safeStep;
+  }
+
   void _onHoverMoved(double fraction) {
     if (_dragFraction != null) return;
     setState(() {
@@ -1091,8 +1105,16 @@ class _HeatmapSeekBarState extends State<_HeatmapSeekBar> {
       return;
     }
     final hoverPos = Duration(milliseconds: (totalMs * fraction).round());
+    final bucket = _quantizeBucket(hoverPos, service);
+    if (_previewBucketSeconds == bucket && _previewImage != null) {
+      return;
+    }
+    if (_activeRequestBucket == bucket) {
+      return;
+    }
+    _activeRequestBucket = bucket;
     final gen = ++_requestGeneration;
-    unawaited(_fetchAndDecodeThumbnail(service, hoverPos, gen));
+    unawaited(_fetchAndDecodeThumbnail(service, hoverPos, gen, bucket: bucket));
   }
 
   void _onDragMoved(double fraction) {
@@ -1111,16 +1133,28 @@ class _HeatmapSeekBarState extends State<_HeatmapSeekBar> {
     }
 
     _pendingScrubFraction = null;
+    final scrubPos = Duration(milliseconds: (totalMs * fraction).round());
+    final bucket = _quantizeBucket(scrubPos, service);
+    if (_previewBucketSeconds == bucket && _previewImage != null) {
+      return;
+    }
     _scrubRequestInFlight = true;
     final generation = ++_requestGeneration;
-    await _fetchAndDecodeThumbnail(
-      service,
-      Duration(milliseconds: (totalMs * fraction).round()),
-      generation,
-      scrubbing: true,
-    );
+    _activeRequestBucket = bucket;
+    try {
+      await _fetchAndDecodeThumbnail(
+        service,
+        scrubPos,
+        generation,
+        bucket: bucket,
+        scrubbing: true,
+      );
+    } finally {
+      if (mounted && generation == _requestGeneration) {
+        _scrubRequestInFlight = false;
+      }
+    }
     if (!mounted || generation != _requestGeneration) return;
-    _scrubRequestInFlight = false;
     if (_pendingScrubFraction != null) unawaited(_requestScrubPreview());
   }
 
@@ -1128,6 +1162,7 @@ class _HeatmapSeekBarState extends State<_HeatmapSeekBar> {
     ThumbnailPreviewService service,
     Duration hoverPos,
     int gen, {
+    required int bucket,
     bool scrubbing = false,
   }) async {
     ThumbnailPreviewResult? result;
@@ -1137,11 +1172,19 @@ class _HeatmapSeekBarState extends State<_HeatmapSeekBar> {
           : await service.requestThumbnail(hoverPos);
     } catch (_) {
       result = null;
+    } finally {
+      if (!_disposed &&
+          gen == _requestGeneration &&
+          _activeRequestBucket == bucket) {
+        _activeRequestBucket = null;
+      }
     }
     if (_disposed ||
         !mounted ||
         gen != _requestGeneration ||
-        (scrubbing ? _dragFraction == null : _hoverFraction == null)) {
+        (scrubbing
+            ? _dragFraction == null
+            : (_hoverFraction == null && _dragFraction == null))) {
       return;
     }
     if (result == null ||
@@ -1176,7 +1219,9 @@ class _HeatmapSeekBarState extends State<_HeatmapSeekBar> {
     if (_disposed ||
         !mounted ||
         gen != _requestGeneration ||
-        (scrubbing ? _dragFraction == null : _hoverFraction == null)) {
+        (scrubbing
+            ? _dragFraction == null
+            : (_hoverFraction == null && _dragFraction == null))) {
       decoded.dispose();
       return;
     }
@@ -1228,7 +1273,8 @@ class _HeatmapSeekBarState extends State<_HeatmapSeekBar> {
               widget.onSeek(Duration(milliseconds: (totalMs * f).round()));
             },
             onHorizontalDragStart: (details) {
-              _clearPreview();
+              _scrubRequestInFlight = false;
+              _pendingScrubFraction = null;
               widget.onScrubbingChanged(true);
               _onDragMoved((details.localPosition.dx / width).clamp(0.0, 1.0));
             },

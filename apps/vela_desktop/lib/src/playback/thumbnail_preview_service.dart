@@ -24,7 +24,12 @@ class ThumbnailPreviewResult {
 
 /// Low-level frame decoder contract used by [ThumbnailPreviewService].
 abstract interface class ThumbnailFrameDecoder {
-  Future<void> open(String locator);
+  /// Whether the decoder currently holds an open media session ready to decode.
+  bool get isOpen;
+
+  /// Opens [locator] for frame extraction. Returns `true` only when the worker
+  /// successfully initialized and verified a decodable video stream.
+  Future<bool> open(String locator);
 
   Future<Uint8List?> decodeFrameAt(
     Duration position, {
@@ -76,6 +81,7 @@ class DefaultThumbnailPreviewService implements ThumbnailPreviewService {
     int? bucketSeconds,
     this.maxCacheEntries = 60,
     this.idleTimeout = const Duration(seconds: 120),
+    this.openRetryBackoff = const Duration(milliseconds: 350),
   }) : _decoder =
            decoder ?? LibmpvThumbnailFrameDecoder(libmpvPath: libmpvPath),
        _configuredBucketSeconds = bucketSeconds;
@@ -87,6 +93,7 @@ class DefaultThumbnailPreviewService implements ThumbnailPreviewService {
   final int? _configuredBucketSeconds;
   final int maxCacheEntries;
   final Duration idleTimeout;
+  final Duration openRetryBackoff;
 
   // Dart map literals are LinkedHashMap instances preserving insertion order,
   // allowing O(1) LRU refresh/eviction without extra dependencies.
@@ -101,10 +108,13 @@ class DefaultThumbnailPreviewService implements ThumbnailPreviewService {
   bool _decoding = false;
   bool _disposed = false;
   bool _enabled = true;
+  int _consecutiveOpenFailures = 0;
+  DateTime? _nextOpenRetryAt;
 
   Timer? _debounceTimer;
   Timer? _idleTimer;
   _PendingThumbnailRequest? _pendingSlot;
+  int? _inFlightBucket;
   Completer<ThumbnailPreviewResult?>? _inFlightCompleter;
 
   /// Effective quantization bucket step in seconds for the current media.
@@ -137,11 +147,6 @@ class DefaultThumbnailPreviewService implements ThumbnailPreviewService {
     final previousLocator = _activeLocator;
     final previousBucket = bucketSeconds;
 
-    _generation++;
-    _cancelPendingInternal();
-    _idleTimer?.cancel();
-    _idleTimer = null;
-
     _activeLocator = normalized;
     _mediaDuration = duration;
 
@@ -150,9 +155,17 @@ class DefaultThumbnailPreviewService implements ThumbnailPreviewService {
         normalized == previousLocator &&
         previousBucket == bucketSeconds;
 
-    if (!sameActiveFile) {
-      _cache.clear();
+    if (sameActiveFile) {
+      return;
     }
+
+    _generation++;
+    _cancelPendingInternal();
+    _idleTimer?.cancel();
+    _idleTimer = null;
+    _consecutiveOpenFailures = 0;
+    _nextOpenRetryAt = null;
+    _cache.clear();
 
     if (normalized == null || normalized != _openedLocator) {
       if (_decoderOpened || _openedLocator != null || _decoding) {
@@ -191,6 +204,30 @@ class DefaultThumbnailPreviewService implements ThumbnailPreviewService {
       _cache[bucket] = cached;
       _touchIdleTimer();
       return cached;
+    }
+
+    // Do not kill an active decode or pending debounce for the exact same
+    // bucket when the pointer moves a few pixels inside it.
+    final inFlight = _inFlightCompleter;
+    if (inFlight != null &&
+        !inFlight.isCompleted &&
+        _inFlightBucket == bucket) {
+      _cancelPendingQueueOnly();
+      _touchIdleTimer();
+      return inFlight.future;
+    }
+
+    final existingPending = _pendingSlot;
+    if (existingPending != null &&
+        existingPending.bucketSeconds == bucket &&
+        existingPending.generation == _generation &&
+        !existingPending.completer.isCompleted) {
+      if (delay == Duration.zero && !existingPending.readyToDecode) {
+        _debounceTimer?.cancel();
+        _onDebounceFired(existingPending);
+      }
+      _touchIdleTimer();
+      return existingPending.completer.future;
     }
 
     _cancelPendingInternal();
@@ -247,7 +284,7 @@ class DefaultThumbnailPreviewService implements ThumbnailPreviewService {
     return clamped;
   }
 
-  void _cancelPendingInternal() {
+  void _cancelPendingQueueOnly() {
     _debounceTimer?.cancel();
     _debounceTimer = null;
 
@@ -256,9 +293,14 @@ class DefaultThumbnailPreviewService implements ThumbnailPreviewService {
     if (pending != null) {
       _completeNull(pending.completer);
     }
+  }
+
+  void _cancelPendingInternal() {
+    _cancelPendingQueueOnly();
 
     final inFlight = _inFlightCompleter;
     _inFlightCompleter = null;
+    _inFlightBucket = null;
     if (inFlight != null) {
       _completeNull(inFlight);
     }
@@ -309,32 +351,20 @@ class DefaultThumbnailPreviewService implements ThumbnailPreviewService {
 
         final locator = _activeLocator!;
         final gen = req.generation;
+        _inFlightBucket = req.bucketSeconds;
         _inFlightCompleter = req.completer;
 
         try {
-          if (!_decoderOpened || _openedLocator != locator) {
-            if (_decoderOpened || _openedLocator != null) {
-              await _closeDecoderSafely();
-            }
-            if (_disposed ||
-                gen != _generation ||
-                _activeLocator != locator) {
-              _completeNull(req.completer);
-              continue;
-            }
-            await _decoder.open(locator);
-            if (_disposed ||
-                gen != _generation ||
-                _activeLocator != locator) {
-              await _closeDecoderSafely();
-              _completeNull(req.completer);
-              continue;
-            }
-            _decoderOpened = true;
-            _openedLocator = locator;
+          final ready = await _ensureDecoderOpen(locator, gen);
+          if (!ready ||
+              _disposed ||
+              gen != _generation ||
+              _activeLocator != locator) {
+            _completeNull(req.completer);
+            continue;
           }
 
-          final bytes = await _decoder.decodeFrameAt(
+          var bytes = await _decoder.decodeFrameAt(
             req.position,
             width: width,
             height: height,
@@ -347,8 +377,36 @@ class DefaultThumbnailPreviewService implements ThumbnailPreviewService {
             continue;
           }
 
+          // If the worker crashed or timed out mid-decode, clear stale open
+          // state and retry opening once so the next frame self-heals.
+          if (bytes == null && !_decoder.isOpen) {
+            await _closeDecoderSafely();
+            final reopened = await _ensureDecoderOpen(locator, gen);
+            if (reopened &&
+                !_disposed &&
+                gen == _generation &&
+                _activeLocator == locator) {
+              bytes = await _decoder.decodeFrameAt(
+                req.position,
+                width: width,
+                height: height,
+              );
+            }
+          }
+
+          if (_disposed ||
+              gen != _generation ||
+              _activeLocator != locator) {
+            _completeNull(req.completer);
+            continue;
+          }
+
           final expectedLength = width * height * 4;
           if (bytes == null || bytes.length != expectedLength) {
+            if (!_decoder.isOpen) {
+              _decoderOpened = false;
+              _openedLocator = null;
+            }
             _completeNull(req.completer);
             continue;
           }
@@ -362,10 +420,15 @@ class DefaultThumbnailPreviewService implements ThumbnailPreviewService {
           _putCache(req.bucketSeconds, result);
           _completeValue(req.completer, result);
         } catch (_) {
+          if (!_decoder.isOpen) {
+            _decoderOpened = false;
+            _openedLocator = null;
+          }
           _completeNull(req.completer);
         } finally {
           if (identical(_inFlightCompleter, req.completer)) {
             _inFlightCompleter = null;
+            _inFlightBucket = null;
           }
         }
       }
@@ -373,6 +436,47 @@ class DefaultThumbnailPreviewService implements ThumbnailPreviewService {
       _decoding = false;
       _touchIdleTimer();
     }
+  }
+
+  Future<bool> _ensureDecoderOpen(String locator, int gen) async {
+    if (_decoderOpened && _openedLocator == locator && _decoder.isOpen) {
+      return true;
+    }
+    if (_decoderOpened || _openedLocator != null) {
+      await _closeDecoderSafely();
+    }
+    if (_disposed || gen != _generation || _activeLocator != locator) {
+      return false;
+    }
+    final retryAt = _nextOpenRetryAt;
+    if (retryAt != null && DateTime.now().isBefore(retryAt)) {
+      return false;
+    }
+
+    bool opened = false;
+    try {
+      opened = await _decoder.open(locator);
+    } catch (_) {
+      opened = false;
+    }
+    if (_disposed || gen != _generation || _activeLocator != locator) {
+      await _closeDecoderSafely();
+      return false;
+    }
+    if (!opened) {
+      await _closeDecoderSafely();
+      _consecutiveOpenFailures++;
+      if (_consecutiveOpenFailures >= 2 && openRetryBackoff > Duration.zero) {
+        _nextOpenRetryAt = DateTime.now().add(openRetryBackoff);
+      }
+      return false;
+    }
+
+    _decoderOpened = true;
+    _openedLocator = locator;
+    _consecutiveOpenFailures = 0;
+    _nextOpenRetryAt = null;
+    return true;
   }
 
   void _putCache(int bucket, ThumbnailPreviewResult result) {
