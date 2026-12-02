@@ -42,63 +42,69 @@ void main() {
     expect(await File('$path.tmp').exists(), isFalse);
   });
 
-  test('verified online download reuses streaming downloader and reports each phase', () async {
-    final sandbox = await _sandbox();
-    final server = await _releaseServer('$_digest  $_assetName');
-    final controller = await _controller(sandbox, release: _release(server.base));
-    final phases = <UpdatePhase>[];
-    controller.progress.addListener(() => phases.add(controller.progress.value.phase));
-
-    await controller.check();
-    await controller.download();
-
-    expect(server.requests, ['/sums', '/package']);
-    expect(phases, containsAllInOrder([
-      UpdatePhase.checking, UpdatePhase.available, UpdatePhase.downloading,
-      UpdatePhase.verifying, UpdatePhase.readyToApply,
-    ]));
-    final state = controller.progress.value;
-    expect(state.expectedSha256, _digest);
-    expect(state.actualSha256, _digest);
-    expect(state.receivedBytes, _package.length);
-    expect(state.installMode, UpdateInstallMode.installer);
-    final candidate = (await sandbox.list(recursive: true).toList())
-        .whereType<File>().singleWhere((file) => p.basename(file.path) == 'update.exe');
-    expect(await candidate.readAsBytes(), _package);
-  });
-
-  test('a missing or non-matching manifest blocks the asset request', () async {
-    for (final manifest in [null, '$_digest  different.exe']) {
+  test('verified online download reuses streaming downloader and reports each phase', () =>
+    HttpOverrides.runWithHttpOverrides(() async {
       final sandbox = await _sandbox();
-      final server = await _releaseServer(manifest ?? '');
-      final controller = await _controller(
-        sandbox, release: _release(server.base, hasManifest: manifest != null),
-      );
+      final server = await _releaseServer('$_digest  $_assetName');
+      final controller = await _controller(sandbox, release: _release(server.base));
+      final phases = <UpdatePhase>[];
+      controller.progress.addListener(() => phases.add(controller.progress.value.phase));
+
+      await controller.check();
+      await controller.download();
+
+      expect(server.requests, ['/sums', '/package']);
+      expect(phases, containsAllInOrder([
+        UpdatePhase.checking, UpdatePhase.available, UpdatePhase.downloading,
+        UpdatePhase.verifying, UpdatePhase.readyToApply,
+      ]));
+      final state = controller.progress.value;
+      expect(state.expectedSha256, _digest);
+      expect(state.actualSha256, _digest);
+      expect(state.receivedBytes, _package.length);
+      expect(state.installMode, UpdateInstallMode.installer);
+      final candidate = (await sandbox.list(recursive: true).toList())
+          .whereType<File>().singleWhere((file) => p.basename(file.path) == 'update.exe');
+      expect(await candidate.readAsBytes(), _package);
+    }, _DirectHttpOverrides()),
+  );
+
+  test('a missing or non-matching manifest blocks the asset request', () =>
+    HttpOverrides.runWithHttpOverrides(() async {
+      for (final manifest in [null, '$_digest  different.exe']) {
+        final sandbox = await _sandbox();
+        final server = await _releaseServer(manifest ?? '');
+        final controller = await _controller(
+          sandbox, release: _release(server.base, hasManifest: manifest != null),
+        );
+        await controller.check();
+        await controller.download();
+
+        expect(controller.progress.value.phase, UpdatePhase.failed);
+        expect(controller.progress.value.errorCode,
+            manifest == null ? 'missingChecksums' : 'missingDigest');
+        expect(server.requests, manifest == null ? isEmpty : ['/sums']);
+        expect(await _downloadArtifacts(sandbox), isEmpty);
+      }
+    }, _DirectHttpOverrides()),
+  );
+
+  test('a wrong remote digest deletes the completed part and metadata', () =>
+    HttpOverrides.runWithHttpOverrides(() async {
+      final sandbox = await _sandbox();
+      final server = await _releaseServer('$_wrongDigest  $_assetName');
+      final controller = await _controller(sandbox, release: _release(server.base));
       await controller.check();
       await controller.download();
 
       expect(controller.progress.value.phase, UpdatePhase.failed);
-      expect(controller.progress.value.errorCode,
-          manifest == null ? 'missingChecksums' : 'missingDigest');
-      expect(server.requests, manifest == null ? isEmpty : ['/sums']);
+      expect(controller.progress.value.errorCode, 'digestMismatch');
+      expect(controller.progress.value.canRetry, isTrue);
       expect(await _downloadArtifacts(sandbox), isEmpty);
-    }
-  });
-
-  test('a wrong remote digest deletes the completed part and metadata', () async {
-    final sandbox = await _sandbox();
-    final server = await _releaseServer('$_wrongDigest  $_assetName');
-    final controller = await _controller(sandbox, release: _release(server.base));
-    await controller.check();
-    await controller.download();
-
-    expect(controller.progress.value.phase, UpdatePhase.failed);
-    expect(controller.progress.value.errorCode, 'digestMismatch');
-    expect(controller.progress.value.canRetry, isTrue);
-    expect(await _downloadArtifacts(sandbox), isEmpty);
-    expect(await Directory(p.join(sandbox.path, 'VelaData', 'updates'))
-        .list().any((entry) => p.basename(entry.path).startsWith('work-')), isFalse);
-  });
+      expect(await Directory(p.join(sandbox.path, 'VelaData', 'updates'))
+          .list().any((entry) => p.basename(entry.path).startsWith('work-')), isFalse);
+    }, _DirectHttpOverrides()),
+  );
 
   test('local import enforces mode and any matching sidecar digest', () async {
     final sandbox = await _sandbox();
@@ -194,11 +200,8 @@ void main() {
     final retry = find.byKey(const ValueKey('general-retry-update'));
     final apply = find.byKey(const ValueKey('general-apply-update'));
     await tester.ensureVisible(download);
-    await tester.runAsync(() async {
-      await tester.tap(download);
-      await downloader.started.future.timeout(const Duration(seconds: 5));
-    });
-    await tester.pump();
+    await tester.tap(download);
+    await _pumpUntil(tester, () => downloader.started.isCompleted);
     final bar = tester.widget<LinearProgressIndicator>(
       find.byKey(const ValueKey('general-update-progress')),
     );
@@ -208,18 +211,12 @@ void main() {
     expect(apply, findsNothing);
 
     await tester.ensureVisible(cancel);
-    await tester.runAsync(() async {
-      await tester.tap(cancel);
-      await _waitForPhase(controller, UpdatePhase.failed);
-    });
-    await tester.pump();
+    await tester.tap(cancel);
+    await _pumpUntil(tester, () => controller.progress.value.phase == UpdatePhase.failed);
     expect(find.textContaining('已取消'), findsOneWidget);
     await tester.ensureVisible(retry);
-    await tester.runAsync(() async {
-      await tester.tap(retry);
-      await _waitForPhase(controller, UpdatePhase.readyToApply);
-    });
-    await tester.pump();
+    await tester.tap(retry);
+    await _pumpUntil(tester, () => controller.progress.value.phase == UpdatePhase.readyToApply);
     expect(find.text('SHA-256 校验通过'), findsOneWidget);
     expect(tester.widget<FilledButton>(apply).onPressed, isNotNull);
     expect(tester.takeException(), isNull);
@@ -357,12 +354,19 @@ class _ControlledDownloader extends EnhancementDownloader {
   }
 }
 
-Future<void> _waitForPhase(VelaSelfUpdateController controller, UpdatePhase phase) async {
+Future<void> _pumpUntil(
+  WidgetTester tester,
+  bool Function() condition, {
+  Duration timeout = const Duration(seconds: 5),
+}) async {
   final elapsed = Stopwatch()..start();
-  while (controller.progress.value.phase != phase) {
-    if (elapsed.elapsed > const Duration(seconds: 5)) {
-      fail('Expected $phase, observed ${controller.progress.value.toJson()}');
+  while (!condition()) {
+    if (elapsed.elapsed > timeout) {
+      fail('Timed out waiting for widget condition');
     }
-    await Future<void>.delayed(const Duration(milliseconds: 15));
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 15)));
+    await tester.pump();
   }
 }
+
+class _DirectHttpOverrides extends HttpOverrides {}

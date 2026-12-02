@@ -135,14 +135,17 @@ class _GeneralUpdatePaneState extends State<GeneralUpdatePane> {
                 ControlCenterKeyValue(
                   label: '发布渠道', value: widget.channel, monospace: true,
                 ),
-                SwitchListTile(
-                  key: const ValueKey('general-prerelease-channel'),
-                  contentPadding: EdgeInsets.zero,
-                  dense: true,
-                  title: const Text('接收实验性版本（Pre-release / RC / Beta）'),
-                  value: channel == UpdateChannel.prerelease,
-                  onChanged: busy ? null : (enabled) => unawaited(
-                    _update.setChannel(enabled ? UpdateChannel.prerelease : UpdateChannel.stable),
+                Material(
+                  type: MaterialType.transparency,
+                  child: SwitchListTile(
+                    key: const ValueKey('general-prerelease-channel'),
+                    contentPadding: EdgeInsets.zero,
+                    dense: true,
+                    title: const Text('接收实验性版本（Pre-release / RC / Beta）'),
+                    value: channel == UpdateChannel.prerelease,
+                    onChanged: busy ? null : (enabled) => unawaited(
+                      _update.setChannel(enabled ? UpdateChannel.prerelease : UpdateChannel.stable),
+                    ),
                   ),
                 ),
                 Wrap(
