@@ -1,0 +1,382 @@
+import 'package:meta/meta.dart';
+
+import 'player_backend.dart';
+
+/// Hardware decoders offered for the Plan B gpu-next output.
+enum PlanBHwdecMode {
+  auto('auto', '自动推荐'),
+  nvdec('nvdec', 'nvdec'),
+  nvdecCopy('nvdec-copy', 'nvdec-copy'),
+  d3d11va('d3d11va', 'd3d11va'),
+  d3d11vaCopy('d3d11va-copy', 'd3d11va-copy'),
+  vulkan('vulkan', 'vulkan');
+
+  const PlanBHwdecMode(this.mpvValue, this.displayLabel);
+
+  final String mpvValue;
+  final String displayLabel;
+
+  static PlanBHwdecMode fromStorage(Object? raw) {
+    for (final mode in values) {
+      if (mode.mpvValue == raw) return mode;
+    }
+    return auto;
+  }
+}
+
+@immutable
+final class ResolvedHwdecPolicy {
+  const ResolvedHwdecPolicy({
+    required this.effectiveMpvHwdec,
+    required this.forcedByEnhancement,
+  });
+
+  final String effectiveMpvHwdec;
+  final bool forcedByEnhancement;
+}
+
+/// Resolves the decoder to use without changing the stored user preference.
+ResolvedHwdecPolicy resolvePlanBHwdecPolicy({
+  required bool hwdecEnabled,
+  required PlanBHwdecMode preferredMode,
+  required bool enhancementActive,
+}) {
+  if (enhancementActive) {
+    return const ResolvedHwdecPolicy(
+      effectiveMpvHwdec: 'nvdec',
+      forcedByEnhancement: true,
+    );
+  }
+
+  final effectiveMpvHwdec = switch ((hwdecEnabled, preferredMode)) {
+    (false, _) => 'no',
+    (true, PlanBHwdecMode.auto) => 'auto-safe',
+    (true, final mode) => mode.mpvValue,
+  };
+  return ResolvedHwdecPolicy(
+    effectiveMpvHwdec: effectiveMpvHwdec,
+    forcedByEnhancement: false,
+  );
+}
+
+/// Each preset provides all three mpv values so switching resets prior modes.
+enum VideoAspectPreset {
+  original('original', '原始比例', 'no'),
+  ratio16x9('16:9', '16:9', '16:9'),
+  ratio4x3('4:3', '4:3', '4:3'),
+  ratio21x9('21:9', '21:9', '21:9'),
+  fillCrop('fill_crop', '铺满裁剪', 'no', mpvPanscan: 1.0),
+  stretchFill('stretch_fill', '拉伸铺满', 'no', mpvKeepAspect: false);
+
+  const VideoAspectPreset(
+    this.storageKey,
+    this.displayLabel,
+    this.mpvAspectOverride, {
+    this.mpvPanscan = 0.0,
+    this.mpvKeepAspect = true,
+  });
+
+  final String storageKey;
+  final String displayLabel;
+  final String mpvAspectOverride;
+  final double mpvPanscan;
+  final bool mpvKeepAspect;
+
+  static VideoAspectPreset fromStorage(Object? raw) {
+    for (final preset in values) {
+      if (preset.storageKey == raw) return preset;
+    }
+    return original;
+  }
+}
+
+enum AppFontPreset {
+  microsoftYaHeiUi('ms_yahei_ui', '微软雅黑 UI', 'Microsoft YaHei UI'),
+  microsoftYaHei('ms_yahei', '微软雅黑', 'Microsoft YaHei'),
+  sourceHanSans('source_han_sans', '思源黑体', 'Source Han Sans SC'),
+  harmonyOsSans('harmony_os_sans', 'HarmonyOS Sans', 'HarmonyOS Sans SC'),
+  custom('custom', '自定义字体', '');
+
+  const AppFontPreset(this.storageKey, this.displayLabel, this.primaryFamily);
+
+  final String storageKey;
+  final String displayLabel;
+  final String primaryFamily;
+
+  static AppFontPreset fromStorage(Object? raw) {
+    for (final preset in values) {
+      if (preset.storageKey == raw) return preset;
+    }
+    return microsoftYaHeiUi;
+  }
+}
+
+@immutable
+final class AppFontConfig {
+  const AppFontConfig({
+    this.preset = AppFontPreset.microsoftYaHeiUi,
+    this.customFamilyName = '',
+  });
+
+  static const AppFontConfig defaults = AppFontConfig();
+  static const _safeFallbacks = <String>[
+    'Microsoft YaHei UI',
+    'Microsoft YaHei',
+    'Noto Sans CJK SC',
+    'PingFang SC',
+    'sans-serif',
+  ];
+
+  final AppFontPreset preset;
+  final String customFamilyName;
+
+  String get effectivePrimaryFamily {
+    if (preset != AppFontPreset.custom) return preset.primaryFamily;
+    return _nonEmptyString(customFamilyName) ?? defaults.preset.primaryFamily;
+  }
+
+  /// The effective family and the fixed sans-serif fallback suffix.
+  List<String> get fallbackChain {
+    final primary = effectivePrimaryFamily;
+    final normalizedPrimary = primary.toLowerCase();
+    if (_safeFallbacks.any(
+      (family) => family.toLowerCase() == normalizedPrimary,
+    )) {
+      return _safeFallbacks;
+    }
+    return List<String>.unmodifiable(<String>[primary, ..._safeFallbacks]);
+  }
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'preset': preset.storageKey,
+    'customFamilyName': customFamilyName,
+  };
+
+  factory AppFontConfig.fromJson(Object? raw) {
+    if (raw is! Map<Object?, Object?>) return defaults;
+    return AppFontConfig(
+      preset: AppFontPreset.fromStorage(raw['preset']),
+      customFamilyName: _nonEmptyString(raw['customFamilyName']) ?? '',
+    );
+  }
+}
+
+/// One series' remembered manual track choices.
+@immutable
+final class SeriesTrackMemoryEntry {
+  const SeriesTrackMemoryEntry({
+    required this.seriesKey,
+    this.audioTrackHint,
+    this.subtitleTrackHint,
+    required this.updatedAtEpochMs,
+  });
+
+  final String seriesKey;
+  final String? audioTrackHint;
+  final String? subtitleTrackHint;
+  final int updatedAtEpochMs;
+
+  /// Omit a hint to retain it, or pass a blank string to clear it.
+  SeriesTrackMemoryEntry copyWith({
+    String? seriesKey,
+    String? audioTrackHint,
+    String? subtitleTrackHint,
+    int? updatedAtEpochMs,
+  }) {
+    return SeriesTrackMemoryEntry(
+      seriesKey: seriesKey ?? this.seriesKey,
+      audioTrackHint: audioTrackHint == null
+          ? this.audioTrackHint
+          : _nonEmptyString(audioTrackHint),
+      subtitleTrackHint: subtitleTrackHint == null
+          ? this.subtitleTrackHint
+          : _nonEmptyString(subtitleTrackHint),
+      updatedAtEpochMs: updatedAtEpochMs ?? this.updatedAtEpochMs,
+    );
+  }
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'seriesKey': seriesKey,
+    'audioTrackHint': audioTrackHint,
+    'subtitleTrackHint': subtitleTrackHint,
+    'updatedAtEpochMs': updatedAtEpochMs,
+  };
+
+  /// Malformed identity or timestamp fields fall back to empty and zero.
+  factory SeriesTrackMemoryEntry.fromJson(Object? raw) {
+    if (raw is! Map<Object?, Object?>) {
+      return const SeriesTrackMemoryEntry(seriesKey: '', updatedAtEpochMs: 0);
+    }
+    final timestamp = raw['updatedAtEpochMs'];
+    return SeriesTrackMemoryEntry(
+      seriesKey: _nonEmptyString(raw['seriesKey']) ?? '',
+      audioTrackHint: _nonEmptyString(raw['audioTrackHint']),
+      subtitleTrackHint: _nonEmptyString(raw['subtitleTrackHint']),
+      updatedAtEpochMs: timestamp is int && timestamp >= 0 ? timestamp : 0,
+    );
+  }
+}
+
+/// Playback settings persisted by the desktop settings store.
+///
+/// Pass immutable language lists to the const constructor. JSON decoding and
+/// [copyWith] take unmodifiable snapshots of language preferences.
+@immutable
+final class PlaybackPreferences {
+  const PlaybackPreferences({
+    this.hwdecEnabled = true,
+    this.hwdecMode = PlanBHwdecMode.auto,
+    this.defaultAspectPreset = VideoAspectPreset.original,
+    this.fontConfig = AppFontConfig.defaults,
+    this.seekThumbnailPreviewEnabled = true,
+    this.preferredAudioLanguages = const <String>['jpn', 'ja', 'zho', 'zh'],
+    this.preferredSubtitleLanguages = const <String>[
+      'chs',
+      'zh-Hans',
+      'sc',
+      'zho',
+      'zh',
+    ],
+    this.autoResumeLastPosition = true,
+    this.autoPlayNextEpisode = true,
+    this.pauseOnMinimize = false,
+  });
+
+  static const PlaybackPreferences defaults = PlaybackPreferences();
+
+  final bool hwdecEnabled;
+  final PlanBHwdecMode hwdecMode;
+  final VideoAspectPreset defaultAspectPreset;
+  final AppFontConfig fontConfig;
+  final bool seekThumbnailPreviewEnabled;
+  final List<String> preferredAudioLanguages;
+  final List<String> preferredSubtitleLanguages;
+  final bool autoResumeLastPosition;
+  final bool autoPlayNextEpisode;
+  final bool pauseOnMinimize;
+
+  PlaybackPreferences copyWith({
+    bool? hwdecEnabled,
+    PlanBHwdecMode? hwdecMode,
+    VideoAspectPreset? defaultAspectPreset,
+    AppFontConfig? fontConfig,
+    bool? seekThumbnailPreviewEnabled,
+    List<String>? preferredAudioLanguages,
+    List<String>? preferredSubtitleLanguages,
+    bool? autoResumeLastPosition,
+    bool? autoPlayNextEpisode,
+    bool? pauseOnMinimize,
+  }) {
+    return PlaybackPreferences(
+      hwdecEnabled: hwdecEnabled ?? this.hwdecEnabled,
+      hwdecMode: hwdecMode ?? this.hwdecMode,
+      defaultAspectPreset: defaultAspectPreset ?? this.defaultAspectPreset,
+      fontConfig: fontConfig ?? this.fontConfig,
+      seekThumbnailPreviewEnabled:
+          seekThumbnailPreviewEnabled ?? this.seekThumbnailPreviewEnabled,
+      preferredAudioLanguages: List<String>.unmodifiable(
+        preferredAudioLanguages ?? this.preferredAudioLanguages,
+      ),
+      preferredSubtitleLanguages: List<String>.unmodifiable(
+        preferredSubtitleLanguages ?? this.preferredSubtitleLanguages,
+      ),
+      autoResumeLastPosition:
+          autoResumeLastPosition ?? this.autoResumeLastPosition,
+      autoPlayNextEpisode: autoPlayNextEpisode ?? this.autoPlayNextEpisode,
+      pauseOnMinimize: pauseOnMinimize ?? this.pauseOnMinimize,
+    );
+  }
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'hwdecEnabled': hwdecEnabled,
+    'hwdecMode': hwdecMode.mpvValue,
+    'defaultAspectPreset': defaultAspectPreset.storageKey,
+    'fontConfig': fontConfig.toJson(),
+    'seekThumbnailPreviewEnabled': seekThumbnailPreviewEnabled,
+    'preferredAudioLanguages': <String>[...preferredAudioLanguages],
+    'preferredSubtitleLanguages': <String>[...preferredSubtitleLanguages],
+    'autoResumeLastPosition': autoResumeLastPosition,
+    'autoPlayNextEpisode': autoPlayNextEpisode,
+    'pauseOnMinimize': pauseOnMinimize,
+  };
+
+  factory PlaybackPreferences.fromJson(Object? raw) {
+    if (raw is! Map<Object?, Object?>) return defaults;
+    return PlaybackPreferences(
+      hwdecEnabled: _readBool(raw['hwdecEnabled']) ?? defaults.hwdecEnabled,
+      hwdecMode: PlanBHwdecMode.fromStorage(raw['hwdecMode']),
+      defaultAspectPreset: VideoAspectPreset.fromStorage(
+        raw['defaultAspectPreset'],
+      ),
+      fontConfig: AppFontConfig.fromJson(raw['fontConfig']),
+      seekThumbnailPreviewEnabled:
+          _readBool(raw['seekThumbnailPreviewEnabled']) ??
+          defaults.seekThumbnailPreviewEnabled,
+      preferredAudioLanguages: _readLanguages(
+        raw['preferredAudioLanguages'],
+        defaults.preferredAudioLanguages,
+      ),
+      preferredSubtitleLanguages: _readLanguages(
+        raw['preferredSubtitleLanguages'],
+        defaults.preferredSubtitleLanguages,
+      ),
+      autoResumeLastPosition:
+          _readBool(raw['autoResumeLastPosition']) ??
+          defaults.autoResumeLastPosition,
+      // Older desktop settings used autoNextEpisode for the same preference.
+      autoPlayNextEpisode:
+          _readBool(raw['autoPlayNextEpisode']) ??
+          _readBool(raw['autoNextEpisode']) ??
+          defaults.autoPlayNextEpisode,
+      pauseOnMinimize:
+          _readBool(raw['pauseOnMinimize']) ?? defaults.pauseOnMinimize,
+    );
+  }
+
+  static bool? _readBool(Object? value) => value is bool ? value : null;
+
+  static List<String> _readLanguages(Object? raw, List<String> fallback) {
+    if (raw is! List<Object?>) return fallback;
+    if (raw.isEmpty) return const <String>[];
+
+    final languages = <String>[
+      for (final value in raw) ?_nonEmptyString(value),
+    ];
+    return languages.isEmpty ? fallback : List<String>.unmodifiable(languages);
+  }
+}
+
+String? _nonEmptyString(Object? raw) {
+  if (raw is! String) return null;
+  final value = raw.trim();
+  return value.isEmpty ? null : value;
+}
+
+/// Matches mpv's current `aid` to an audio track in the current snapshot.
+///
+/// When `aid` is automatic or unavailable, an explicit `track-list` selected
+/// flag can identify the track. A disabled or unmatched numeric ID clears it.
+String? resolveActiveAudioTrackId({
+  required Object? aid,
+  required Iterable<TrackInfo> tracks,
+}) {
+  final value = aid is String ? aid.trim() : aid;
+  if (value == 'no') return null;
+
+  final mpvId = switch (value) {
+    int() => value,
+    String() => int.tryParse(value, radix: 10),
+    _ => null,
+  };
+  if (mpvId != null && mpvId <= 0) return null;
+
+  for (final track in tracks) {
+    if (track.type != TrackType.audio) continue;
+    final trackId = int.tryParse(track.id, radix: 10);
+    if (trackId == null || trackId <= 0) continue;
+    if (mpvId == null ? track.isSelected : trackId == mpvId) {
+      return track.id;
+    }
+  }
+  return null;
+}

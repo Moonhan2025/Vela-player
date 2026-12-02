@@ -5,6 +5,107 @@ import 'enhancement_preset.dart';
 /// Active source of the AnimeJaNai enhancement runtime.
 enum EnhancementRuntimeSource { none, byor, managed }
 
+/// Shared display labels for the four enhancement tiers.
+abstract final class QualityTierLabels {
+  static const String passthrough = '原画';
+  static const String dualEngine = '双擎';
+  static const String upscale = '超分';
+  static const String interpolate = '补帧';
+}
+
+/// Semantic slots that can be bound to an enhancement chain.
+enum EnhancementConfigurableSlot { upscale, interpolate, dualEngine }
+
+enum EnhancementChainOrigin { managed, byor }
+
+/// A chain discovered in a managed or BYOR runtime.
+@immutable
+final class EnhancementChainOption {
+  const EnhancementChainOption({
+    required this.id,
+    required this.sourceSlot,
+    required this.chainKey,
+    required this.label,
+    required this.slotCategory,
+    required this.origin,
+    required this.usesRife,
+    this.modelSummary = '',
+  });
+
+  /// Composite `origin:s<sourceSlot>:chainKey`, e.g. `managed:s2:chain_1`.
+  final String id;
+  final int sourceSlot;
+  final String chainKey;
+  final String label;
+  final EnhancementConfigurableSlot slotCategory;
+  final EnhancementChainOrigin origin;
+  final bool usesRife;
+  final String modelSummary;
+}
+
+/// Optional chain overrides. A null binding uses the slot's default chain.
+@immutable
+final class EnhancementSlotBindings {
+  const EnhancementSlotBindings({
+    this.upscaleOptionId,
+    this.interpolateOptionId,
+    this.dualEngineOptionId,
+  });
+
+  static const EnhancementSlotBindings defaults = EnhancementSlotBindings();
+
+  static final _optionIdPattern = RegExp(r'^(managed|byor):s[0-9]+:[^\s:]+$');
+
+  final String? upscaleOptionId;
+  final String? interpolateOptionId;
+  final String? dualEngineOptionId;
+
+  String? optionIdFor(EnhancementConfigurableSlot slot) => switch (slot) {
+    EnhancementConfigurableSlot.upscale => upscaleOptionId,
+    EnhancementConfigurableSlot.interpolate => interpolateOptionId,
+    EnhancementConfigurableSlot.dualEngine => dualEngineOptionId,
+  };
+
+  EnhancementSlotBindings withBinding(
+    EnhancementConfigurableSlot slot,
+    String? optionId,
+  ) {
+    final id = _readOptionId(optionId);
+    return EnhancementSlotBindings(
+      upscaleOptionId: slot == EnhancementConfigurableSlot.upscale
+          ? id
+          : upscaleOptionId,
+      interpolateOptionId: slot == EnhancementConfigurableSlot.interpolate
+          ? id
+          : interpolateOptionId,
+      dualEngineOptionId: slot == EnhancementConfigurableSlot.dualEngine
+          ? id
+          : dualEngineOptionId,
+    );
+  }
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'upscaleOptionId': upscaleOptionId,
+    'interpolateOptionId': interpolateOptionId,
+    'dualEngineOptionId': dualEngineOptionId,
+  };
+
+  factory EnhancementSlotBindings.fromJson(Object? raw) {
+    if (raw is! Map<Object?, Object?>) return defaults;
+    return EnhancementSlotBindings(
+      upscaleOptionId: _readOptionId(raw['upscaleOptionId']),
+      interpolateOptionId: _readOptionId(raw['interpolateOptionId']),
+      dualEngineOptionId: _readOptionId(raw['dualEngineOptionId']),
+    );
+  }
+
+  static String? _readOptionId(Object? raw) {
+    if (raw is! String) return null;
+    final id = raw.trim();
+    return _optionIdPattern.hasMatch(id) ? id : null;
+  }
+}
+
 /// Persisted enhancement preferences (`vela_enhancement.json`).
 ///
 /// This is a pure data contract: the app layer owns atomic writes, serial
@@ -18,6 +119,7 @@ class EnhancementPreferences {
     required this.byorRoot,
     this._runtimeSource,
     this.proxyOverride = '',
+    this.slotBindings = EnhancementSlotBindings.defaults,
   });
 
   static const int schemaVersion = 2;
@@ -39,6 +141,8 @@ class EnhancementPreferences {
   /// Optional user-specified proxy URL override; empty uses system proxy.
   final String proxyOverride;
 
+  final EnhancementSlotBindings slotBindings;
+
   bool get hasByorRoot => byorRoot.trim().isNotEmpty;
 
   /// Effective runtime source, inferring `byor` vs `none` for M5a/v1 payloads
@@ -55,6 +159,7 @@ class EnhancementPreferences {
     String? byorRoot,
     EnhancementRuntimeSource? runtimeSource,
     String? proxyOverride,
+    EnhancementSlotBindings? slotBindings,
   }) {
     return EnhancementPreferences(
       enabled: enabled ?? this.enabled,
@@ -62,6 +167,7 @@ class EnhancementPreferences {
       byorRoot: byorRoot ?? this.byorRoot,
       runtimeSource: runtimeSource ?? _runtimeSource,
       proxyOverride: proxyOverride ?? this.proxyOverride,
+      slotBindings: slotBindings ?? this.slotBindings,
     );
   }
 
@@ -72,6 +178,7 @@ class EnhancementPreferences {
     'byorRoot': byorRoot,
     'runtimeSource': runtimeSource.name,
     'proxyOverride': proxyOverride,
+    'slotBindings': slotBindings.toJson(),
   };
 
   /// Returns `null` when [raw] is absent (`null`), otherwise a tolerant
@@ -121,6 +228,7 @@ class EnhancementPreferences {
       byorRoot: byorRoot,
       runtimeSource: runtimeSource,
       proxyOverride: proxyOverride,
+      slotBindings: EnhancementSlotBindings.fromJson(raw['slotBindings']),
     );
   }
 }

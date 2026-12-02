@@ -241,7 +241,7 @@ void main() {
       expect(status.bypassReason, isNull);
       expect(status.detail, contains('RTX 4070 SUPER'));
       expect(status.detail, contains('BYOR 运行时'));
-      expect(status.headline, contains('S1'));
+      expect(status.headline, '双擎 已启用');
     });
 
     test('unverified BYOR warns but still activates', () {

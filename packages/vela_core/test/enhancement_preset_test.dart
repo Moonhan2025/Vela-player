@@ -34,13 +34,14 @@ void main() {
     });
 
     test('display names match the frozen Chinese labels', () {
-      expect(EnhancementPreset.s0Passthrough.displayName, 'S0 原画直通');
-      expect(EnhancementPreset.s1UpscaleRife.displayName, 'S1 超分 + RIFE 4.26');
       expect(
-        EnhancementPreset.s2AjiBalanced.displayName,
-        'S2 AnimeJaNai V3.1 Balanced',
+        EnhancementPreset.values.map((preset) => preset.displayName),
+        <String>['原画', '双擎', '超分', '补帧'],
       );
-      expect(EnhancementPreset.s3RifeOnly.displayName, 'S3 纯 RIFE 4.26');
+      expect(QualityTierLabels.passthrough, '原画');
+      expect(QualityTierLabels.dualEngine, '双擎');
+      expect(QualityTierLabels.upscale, '超分');
+      expect(QualityTierLabels.interpolate, '补帧');
     });
 
     test('runtime/upscale/RIFE requirements', () {

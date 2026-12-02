@@ -14,6 +14,7 @@ void main() {
       expect(defaults.hasByorRoot, isFalse);
       expect(defaults.runtimeSource, EnhancementRuntimeSource.none);
       expect(defaults.proxyOverride, '');
+      expect(defaults.slotBindings, same(EnhancementSlotBindings.defaults));
     });
 
     test('toJson writes the frozen schema', () {
@@ -29,6 +30,11 @@ void main() {
         'byorRoot': 'D:/VelaRuntime',
         'runtimeSource': 'byor',
         'proxyOverride': '',
+        'slotBindings': <String, Object?>{
+          'upscaleOptionId': null,
+          'interpolateOptionId': null,
+          'dualEngineOptionId': null,
+        },
       });
     });
 
@@ -37,6 +43,9 @@ void main() {
         enabled: true,
         preset: EnhancementPreset.s3RifeOnly,
         byorRoot: 'E:/BYOR/aji',
+        slotBindings: EnhancementSlotBindings(
+          interpolateOptionId: 'byor:s7:chain_2',
+        ),
       );
       final decoded = jsonDecode(jsonEncode(prefs.toJson()));
       final restored = EnhancementPreferences.fromJson(decoded);
@@ -45,6 +54,17 @@ void main() {
       expect(restored!.enabled, isTrue);
       expect(restored.preset, EnhancementPreset.s3RifeOnly);
       expect(restored.byorRoot, 'E:/BYOR/aji');
+      expect(restored.slotBindings.toJson(), prefs.slotBindings.toJson());
+      expect(
+        restored.copyWith(enabled: false).slotBindings,
+        same(restored.slotBindings),
+      );
+      expect(
+        restored
+            .copyWith(slotBindings: EnhancementSlotBindings.defaults)
+            .slotBindings,
+        same(EnhancementSlotBindings.defaults),
+      );
     });
 
     test('fromJson(null) reports an absent preference file', () {
@@ -88,6 +108,7 @@ void main() {
       expect(restored.preset, EnhancementPreset.s1UpscaleRife);
       expect(restored.byorRoot, 'D:/VelaRuntime');
       expect(restored.hasByorRoot, isTrue);
+      expect(restored.slotBindings, same(EnhancementSlotBindings.defaults));
     });
 
     test('unknown/newer schema versions are tolerated', () {
@@ -100,6 +121,68 @@ void main() {
       expect(restored!.enabled, isTrue);
       expect(restored.preset, EnhancementPreset.s3RifeOnly);
       expect(restored.byorRoot, 'D:/BYOR');
+    });
+  });
+
+  group('EnhancementSlotBindings', () {
+    test('separates chain IDs from different source slots and runtimes', () {
+      const chain = EnhancementChainOption(
+        id: 'managed:s2:chain_1',
+        sourceSlot: 2,
+        chainKey: 'chain_1',
+        label: 'AnimeJaNai Balanced',
+        slotCategory: EnhancementConfigurableSlot.upscale,
+        origin: EnhancementChainOrigin.managed,
+        usesRife: false,
+      );
+      final bindings = EnhancementSlotBindings.defaults
+          .withBinding(chain.slotCategory, chain.id)
+          .withBinding(EnhancementConfigurableSlot.interpolate, 'byor:s2:chain_1')
+          .withBinding(
+            EnhancementConfigurableSlot.dualEngine,
+            'managed:s1:chain_1',
+          );
+      final decoded = EnhancementSlotBindings.fromJson(bindings.toJson());
+      expect(decoded.toJson(), <String, Object?>{
+        'upscaleOptionId': 'managed:s2:chain_1',
+        'interpolateOptionId': 'byor:s2:chain_1',
+        'dualEngineOptionId': 'managed:s1:chain_1',
+      });
+      expect(decoded.optionIdFor(chain.slotCategory), chain.id);
+      expect(chain.modelSummary, isEmpty);
+
+      final updated = decoded.withBinding(chain.slotCategory, null);
+      expect(updated.optionIdFor(chain.slotCategory), isNull);
+      expect(updated.interpolateOptionId, 'byor:s2:chain_1');
+      expect(updated.dualEngineOptionId, 'managed:s1:chain_1');
+      expect(decoded.upscaleOptionId, chain.id);
+    });
+
+    test('trims valid IDs and normalizes malformed IDs', () {
+      final bindings = EnhancementSlotBindings.fromJson(<Object?, Object?>{
+        'upscaleOptionId': 1,
+        'interpolateOptionId': '  byor:s13:chain_2  ',
+        'dualEngineOptionId': 'managed:chain_1',
+      });
+      expect(bindings.upscaleOptionId, isNull);
+      expect(bindings.interpolateOptionId, 'byor:s13:chain_2');
+      expect(bindings.dualEngineOptionId, isNull);
+      for (final invalid in <String>[
+        ' ',
+        'other:s2:chain_1',
+        'byor:s-1:chain_1',
+      ]) {
+        expect(
+          bindings
+              .withBinding(EnhancementConfigurableSlot.interpolate, invalid)
+              .interpolateOptionId,
+          isNull,
+        );
+      }
+      expect(
+        EnhancementSlotBindings.fromJson('corrupt'),
+        same(EnhancementSlotBindings.defaults),
+      );
     });
   });
 

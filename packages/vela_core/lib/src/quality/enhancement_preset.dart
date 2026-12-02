@@ -1,9 +1,10 @@
+import 'enhancement_preferences.dart' show QualityTierLabels;
 import 'quality_profile_engine.dart';
 
-/// User-facing enhancement preset ladder for v0.8.0 (M5a).
+/// User-facing enhancement preset ladder.
 ///
 /// `S0` is always available and never touches the enhancement runtime.
-/// `S1`–`S3` require a bound BYOR runtime; upstream `nc_test_only` /
+/// `S1`–`S3` require a bound runtime; upstream `nc_test_only` /
 /// test-only slots are never part of this ladder.
 enum EnhancementPreset { s0Passthrough, s1UpscaleRife, s2AjiBalanced, s3RifeOnly }
 
@@ -18,10 +19,10 @@ extension EnhancementPresetInfo on EnhancementPreset {
   };
 
   String get displayName => switch (this) {
-    EnhancementPreset.s0Passthrough => 'S0 原画直通',
-    EnhancementPreset.s1UpscaleRife => 'S1 超分 + RIFE 4.26',
-    EnhancementPreset.s2AjiBalanced => 'S2 AnimeJaNai V3.1 Balanced',
-    EnhancementPreset.s3RifeOnly => 'S3 纯 RIFE 4.26',
+    EnhancementPreset.s0Passthrough => QualityTierLabels.passthrough,
+    EnhancementPreset.s1UpscaleRife => QualityTierLabels.dualEngine,
+    EnhancementPreset.s2AjiBalanced => QualityTierLabels.upscale,
+    EnhancementPreset.s3RifeOnly => QualityTierLabels.interpolate,
   };
 
   /// Whether this preset needs a mounted AnimeJaNai / TensorRT runtime.
