@@ -10,13 +10,14 @@
     2. build       flutter build windows --release, inject_runtime.ps1 (libmpv +
                    vendored uosc_danmaku; no machine-local vela_runtime.json)
     3. stage       dist/staging/Vela from the runner output
-    4. hygiene     remove bundled Vulkan loaders / symbols, refuse secrets & models,
-                   refuse drive-letter paths in payload text files
-    5. runtime     write dist/staging/Vela/vela_runtime.json from
-                   packaging/portable_runtime.json (relative sidecar launcher only)
-    6. sidecar     copy the AGPL danmu_api tree, harden the staged copy, bundle node.exe,
+    4. sidecar     copy AGPL danmu_api source and pruned production dependencies, harden
+                   the staged copy, check the sidecar budget and bundle node.exe,
                    write VELA-MODIFICATIONS + AGPL notice, keep danmu_api/LICENSE
-    7. licenses    root LICENSE, LICENSES/, THIRD_PARTY_LICENSES.md, UPSTREAM.md
+    5. licenses    root LICENSE, LICENSES/, THIRD_PARTY_LICENSES.md, UPSTREAM.md
+    6. hygiene     remove bundled Vulkan loaders / symbols, refuse secrets & models,
+                   refuse drive-letter paths in payload text files
+    7. runtime     write dist/staging/Vela/vela_runtime.json from
+                   packaging/portable_runtime.json (relative sidecar launcher only)
     8. installer   makensis with /D PAYLOAD_DIR, OUTPUT_FILE, PAYLOAD_SIZE_KB,
                    APP_VERSION, APP_VERSION_QUAD, ICON_FILE
     9. artifacts   Compress-Archive portable zip + SHA256SUMS.txt
@@ -59,6 +60,12 @@
 .PARAMETER PlanOnly
   Validate inputs and print the plan; never builds, stages, or packs.
 
+.PARAMETER MaxDanmuApiFiles
+  Maximum staged sidecar files, excluding the bundled Node executable.
+
+.PARAMETER MaxDanmuApiSizeMB
+  Maximum staged sidecar size in MiB, excluding the bundled Node executable.
+
 .PARAMETER SkipBuild
   Reuse the existing Release runner output (skips steps 1-2).
 
@@ -83,6 +90,11 @@ param(
     [string]$SidecarEnvPath,
     [string]$Makensis,
     [string]$OutputDir,
+
+    [ValidateRange(1, [int]::MaxValue)]
+    [int]$MaxDanmuApiFiles = 1650,
+    [ValidateRange(0.001, [int]::MaxValue)]
+    [double]$MaxDanmuApiSizeMB = 25,
 
     [switch]$PlanOnly,
     [switch]$SkipBuild
@@ -276,6 +288,310 @@ function Invoke-Native {
     }
 }
 
+function Get-DanmuProductionPackages {
+    param([string]$Root)
+
+    $root = (Get-Item -LiteralPath $Root).FullName
+    $modulePrefix = (Join-Path $root 'node_modules') + [IO.Path]::DirectorySeparatorChar
+    # These exclusions match the existing portable hardening. esbuild is for
+    # the widget build. dan-any's pure/adapters entry points skip its SQL stack.
+    $unusedDependencies = @{
+        '.' = @('esbuild')
+        '@dan-uni/dan-any' = @('drizzle-orm', '@electric-sql/pglite', '@electric-sql/pglite-tools')
+    }
+    $packages = @{}
+    $pending = [System.Collections.Generic.Queue[object]]::new()
+    $pending.Enqueue(@{ Name = '.'; Path = $root })
+    while ($pending.Count) {
+        $package = $pending.Dequeue()
+        $manifest = Get-Content -LiteralPath (Join-Path $package.Path 'package.json') -Raw |
+            ConvertFrom-Json -AsHashtable
+        $dependencies = @{}
+        foreach ($name in $manifest.dependencies.Keys) { $dependencies[$name] = $false }
+        foreach ($name in $manifest.optionalDependencies.Keys) { $dependencies[$name] = $true }
+        foreach ($name in $manifest.peerDependencies.Keys) {
+            if (-not $dependencies.ContainsKey($name)) {
+                $dependencies[$name] = $manifest.peerDependenciesMeta -and
+                    $manifest.peerDependenciesMeta[$name].optional -eq $true
+            }
+        }
+        foreach ($name in $dependencies.Keys) {
+            if ($name -in $unusedDependencies[$package.Name]) { continue }
+            if ($name -notmatch '^(?:@[a-z0-9_~][a-z0-9_.~-]*/)?[a-z0-9_~][a-z0-9_.~-]*$') {
+                throw "Invalid dependency name '$name' in $($package.Name)."
+            }
+
+            # Search from the physical package directory, as Node does after
+            # resolving pnpm junctions. This includes pnpm's adjacent links.
+            $dependency = $null
+            $search = [IO.DirectoryInfo]::new($package.Path)
+            while ($search -and $search.FullName.StartsWith($root, [StringComparison]::OrdinalIgnoreCase)) {
+                if ($search.Name -ne 'node_modules') {
+                    $candidate = Join-Path $search.FullName "node_modules/$name"
+                    if (Test-Path -LiteralPath (Join-Path $candidate 'package.json') -PathType Leaf) {
+                        $dependency = Get-Item -LiteralPath $candidate
+                        if ($dependency.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                            $dependency = $dependency.ResolveLinkTarget($true)
+                        }
+                        break
+                    }
+                }
+                if ($search.FullName -eq $root) { break }
+                $search = $search.Parent
+            }
+            if (-not $dependency) {
+                if ($dependencies[$name]) { continue }
+                throw "Missing installed dependency '$name' required by $($package.Name)."
+            }
+            if (-not $dependency.FullName.StartsWith($modulePrefix, [StringComparison]::OrdinalIgnoreCase)) {
+                throw "Dependency '$name' resolves outside the sidecar's node_modules."
+            }
+            if ($packages.ContainsKey($name)) {
+                if ($packages[$name] -ne $dependency.FullName) {
+                    throw "Dependency '$name' has multiple installed locations. Review the dependency graph before flattening it."
+                }
+                continue
+            }
+            $packages[$name] = $dependency.FullName
+            $pending.Enqueue(@{ Name = $name; Path = $dependency.FullName })
+        }
+    }
+    return $packages
+}
+
+function Get-DanmuCopyFiles {
+    param([string]$Root, [switch]$Dependency)
+
+    $directories = [System.Collections.Generic.Stack[IO.DirectoryInfo]]::new()
+    $directories.Push((Get-Item -LiteralPath $Root))
+    while ($directories.Count) {
+        $directory = $directories.Pop()
+        foreach ($entry in Get-ChildItem -LiteralPath $directory.FullName -Force) {
+            if ($entry.Name -in @('.git', '.env', '.env.local')) { continue }
+            if ($entry.PSIsContainer -and $entry.Name -eq 'node_modules') { continue }
+            $relative = [IO.Path]::GetRelativePath($Root, $entry.FullName)
+            if (-not $Dependency -and $relative -eq 'node.exe') { continue }
+            if ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                throw "Unexpected link in sidecar copy: $($entry.FullName)"
+            }
+            if ($entry.PSIsContainer) {
+                $directories.Push($entry)
+                continue
+            }
+            if ($Dependency -and $entry.Name -notmatch '^(?:LICENSE|LICENCE|NOTICE|COPYING)|^package\.json$') {
+                $runtime = $entry.Extension -in @('.js', '.cjs', '.mjs', '.json', '.node')
+                if ($entry.Name -match '\.(?:map|[cm]?ts|md)$') { continue }
+                if (-not $runtime -and $entry.Name -match '^(?:README|CHANGELOG|HISTORY)') { continue }
+                # These directories occasionally contain published runtime
+                # assets. Keep those and discard explicitly named JS tests.
+                if ($relative -match '(^|[/\\])(?:tests?|__tests__|docs?|examples?|benchmarks?|\.github)[/\\]' -and
+                    (-not $runtime -or $entry.Name -match '\.(?:test|spec)\.[cm]?js$')) { continue }
+            }
+            [pscustomobject]@{ Source = $entry; Relative = $relative }
+        }
+    }
+}
+
+function Get-DanmuDependencyFiles {
+    param([string]$Root)
+
+    $packages = Get-DanmuProductionPackages -Root $Root
+    foreach ($name in $packages.Keys | Sort-Object) {
+        foreach ($file in Get-DanmuCopyFiles -Root $packages[$name] -Dependency) {
+            $file.Relative = Join-Path "node_modules/$name" $file.Relative
+            $file
+        }
+    }
+}
+
+function Copy-DanmuFiles {
+    param([object[]]$Files, [string]$Destination)
+
+    foreach ($file in $Files) {
+        $target = Join-Path $Destination $file.Relative
+        [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($target))
+        [IO.File]::Copy($file.Source.FullName, $target)
+    }
+}
+
+function Write-DanmuBudget {
+    param([string]$Label, [int]$Files, [long]$Bytes)
+
+    Write-Step ('{0}: {1} files / {2:F3} MiB (budget: {3} files / {4} MiB, excludes node.exe)' -f
+        $Label, $Files, ($Bytes / 1MB), $MaxDanmuApiFiles, $MaxDanmuApiSizeMB)
+    if ($Files -gt $MaxDanmuApiFiles -or $Bytes -gt ($MaxDanmuApiSizeMB * 1MB)) {
+        throw "$Label exceeds the danmu_api packaging budget."
+    }
+}
+
+function Stage-DanmuSidecar {
+    param(
+        [object[]]$SourceFiles,
+        [object[]]$DependencyFiles,
+        [string]$SidecarDir,
+        [string]$SidecarEnv,
+        [string]$PwshExe
+    )
+
+    if (Test-Path -LiteralPath $sidecarDir) {
+        throw "Expected a fresh danmu_api staging directory: $sidecarDir"
+    }
+    Copy-DanmuFiles -Files $SourceFiles -Destination $sidecarDir
+
+    # Apply source hardening before copying the resolved production packages.
+    Invoke-Native -FilePath $pwshExe -Arguments @(
+        '-NoProfile', '-File', $sidecarHardeningScript, '-SidecarRoot', $sidecarDir
+    )
+    Copy-DanmuFiles -Files $DependencyFiles -Destination $sidecarDir
+    Write-Step "copied danmu_api source and flattened production dependencies -> $sidecarDir"
+
+    foreach ($required in @('danmu_api/server.js', 'LICENSE', 'start_hidden.vbs', 'start_danmu_api.ps1')) {
+        if (-not (Test-Path -LiteralPath (Join-Path $sidecarDir $required))) {
+            throw "danmu_api payload is missing $required (launcher contract: start_hidden.vbs + danmu_api/server.js + LICENSE)"
+        }
+    }
+
+    # Never ship the developer's machine-local sidecar secrets. The local .env may
+    # carry a proxy URL/token; an explicit sanitized file can be supplied instead.
+    $stagedConfigDir = Join-Path $sidecarDir 'config'
+    $stagedEnv = Join-Path $stagedConfigDir '.env'
+    if ($sidecarEnv) {
+        New-Item -ItemType Directory -Path $stagedConfigDir -Force | Out-Null
+        Copy-Item -LiteralPath $sidecarEnv -Destination $stagedEnv -Force
+        Write-Step 'bundled explicit -SidecarEnvPath (review its contents before publishing)'
+    } elseif (Test-Path -LiteralPath (Join-Path $stagedConfigDir '.env.example')) {
+        Copy-Item -LiteralPath (Join-Path $stagedConfigDir '.env.example') -Destination $stagedEnv -Force
+        Write-Step 'created config/.env from upstream .env.example (default loopback token, no local secrets)'
+    } else {
+        Write-Step 'no sidecar config/.env bundled; upstream defaults apply'
+    }
+
+    # A hand-supplied -SidecarEnvPath is Vela-owned, so it must not carry machine
+    # paths either (the vendored checkout tree itself is excluded from the scan).
+    if (Test-Path -LiteralPath $stagedEnv -PathType Leaf) {
+        $envHits = Get-DriveLetterHits -Paths @($stagedEnv)
+        if ($envHits.Count -gt 0) {
+            foreach ($hit in $envHits) {
+                Write-Host "  ! $(Format-Hit -Hit $hit -Root $sidecarDir)" -ForegroundColor Red
+            }
+            throw "danmu_api/config/.env contains $($envHits.Count) drive-letter path(s)."
+        }
+    }
+
+    $modifications = @'
+# VELA-MODIFICATIONS (danmu_api)
+
+This folder ships a modified copy of the AGPL-3.0 licensed `danmu_api`
+(https://github.com/huangxd-/danmu_api). Vela's own code is MIT; the sidecar runs
+as a separate process behind an HTTP boundary and is never linked into Vela.
+
+Modifications applied by `sidecars/danmu-api/apply_portable_hardening.ps1`
+(idempotent, anchored on the upstream 2026-11 source):
+
+1. `danmu_api/utils/server-listen-util.js` - bind to 127.0.0.1 by default
+   (`DANMU_API_HOST` can still opt into `::` / `0.0.0.0`).
+2. `danmu_api/server.js` - the unauthenticated 5321 URL forwarder only starts
+   when `PROXY_URL` or `DANMU_API_ENABLE_PROXY=1` is set.
+3. `danmu_api/apis/dandan-api.js` - per-source 6s deadline
+   (`DANMU_API_SOURCE_TIMEOUT_MS`) plus a 10 minute breaker after two
+   consecutive failures.
+4. `danmu_api/apis/dandan-api.js` - `/api/v2/search/anime` without `keyword`
+   returns HTTP 400 instead of a server error.
+5. Deploy manifests are pruned. The installed production dependency tree is
+   flattened without the pnpm store or non-production dependency files.
+   esbuild is used for the forward-widget build. @dan-uni/dan-any (LGPL-3.0)
+   is retained for its `pure` and `adapters` entry points, which skip its
+   drizzle-orm and @electric-sql/pglite database stack.
+
+Per AGPL-3.0 section 5, the complete corresponding source of this modified
+sidecar is included in this folder; the license text is `danmu_api/LICENSE`.
+The matching unmodified upstream release and the patch script are recorded in
+Vela's `UPSTREAM.md` / `THIRD_PARTY_LICENSES.md`.
+'@
+
+    $agplNotice = @'
+VELA / danmu_api - AGPL-3.0 notice
+
+The danmu_api sidecar bundled in this folder is a separate Node.js process
+fork of the AGPL-3.0 project https://github.com/huangxd-/danmu_api.
+
+- License: GNU Affero General Public License v3.0 (see LICENSE in this folder).
+- Source: this folder contains the modified source tree, the bundled node.exe
+  runtime (MIT, see <Vela>/LICENSES/Node.LICENSE) and VELA-MODIFICATIONS.md.
+- Isolation: Vela talks to the sidecar over HTTP on 127.0.0.1 only. No danmu_api
+  code is linked into the Flutter application, which stays MIT licensed.
+- Privacy: the sidecar is started on demand by the player; it never listens on
+  a public interface unless the user explicitly sets DANMU_API_HOST.
+'@
+
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    [System.IO.File]::WriteAllText((Join-Path $sidecarDir 'VELA-MODIFICATIONS.md'), $modifications, $utf8NoBom)
+    [System.IO.File]::WriteAllText((Join-Path $sidecarDir 'VELA-AGPL-NOTICE.txt'), $agplNotice, $utf8NoBom)
+    Write-Step 'wrote danmu_api/VELA-MODIFICATIONS.md + VELA-AGPL-NOTICE.txt'
+}
+
+function Invoke-PayloadHygiene {
+    param([string]$Root)
+
+    Write-Section 'Payload hygiene'
+
+    # ADR-001: never ship the ANGLE Vulkan loader or SwiftShader, or the system GPU
+    # driver ICD is bypassed. Symbols and local secrets never belong in a payload.
+    $removablePatterns = @('vulkan-1.dll', 'vk_swiftshader.dll', '*.pdb')
+    $blockingPatterns = @(
+        'cookies.txt', '*.local.conf', '*.onnx', '*.engine', '*.trt', '*.7z',
+        'aji*.dll', 'nvinfer_*.dll'
+    )
+
+    foreach ($pattern in $removablePatterns) {
+        Get-ChildItem -LiteralPath $Root -Recurse -File -Force -Filter $pattern -ErrorAction SilentlyContinue |
+            ForEach-Object {
+                Write-Step "removed $($_.FullName.Substring($Root.Length).TrimStart('\'))"
+                Remove-Item -LiteralPath $_.FullName -Force
+            }
+    }
+
+    $blocked = New-Object System.Collections.Generic.List[string]
+    Get-ChildItem -LiteralPath $Root -Recurse -Force |
+        Where-Object { $_.Name -in @('.qoder', 'vela_runtime.json') } |
+        ForEach-Object { $blocked.Add([IO.Path]::GetRelativePath($Root, $_.FullName)) }
+    foreach ($pattern in $blockingPatterns) {
+        Get-ChildItem -LiteralPath $Root -Recurse -File -Force -Filter $pattern -ErrorAction SilentlyContinue |
+            ForEach-Object { $blocked.Add($_.FullName.Substring($Root.Length).TrimStart('\')) }
+    }
+    if ($blocked.Count -gt 0) {
+        throw "Payload contains files that must never ship: $($blocked -join ', ')"
+    }
+    Write-Step 'zero-Rehost and local-file checks passed'
+
+    $stagingTextFiles = Get-ChildItem -LiteralPath $Root -Recurse -File -Force |
+        Where-Object {
+            (Test-IsTextFile -File $_) -and
+            (-not (Test-IsVendoredPayloadPath -Root $Root -Path $_.FullName))
+        } |
+        ForEach-Object { $_.FullName }
+    $stagingHits = Get-DriveLetterHits -Paths $stagingTextFiles
+    if ($stagingHits.Count -gt 0) {
+        foreach ($hit in $stagingHits) {
+            Write-Host "  ! $(Format-Hit -Hit $hit -Root $Root)" -ForegroundColor Red
+        }
+        throw "Payload contains $($stagingHits.Count) drive-letter path(s); fix packaging/portable_runtime.json or the injected assets."
+    }
+    Write-Step 'payload text files free of drive-letter paths (vendored danmu_api / uosc_danmaku trees excluded)'
+}
+
+function Assert-StagedDanmuBudget {
+    param([string]$Root)
+
+    $nodeTarget = Join-Path $Root 'node.exe'
+    $sidecarStats = Get-ChildItem -LiteralPath $Root -Recurse -File -Force |
+        Where-Object { $_.FullName -ne $nodeTarget } | Measure-Object -Property Length -Sum
+    Write-DanmuBudget -Label 'staged danmu_api' -Files $sidecarStats.Count -Bytes $sidecarStats.Sum
+}
+
+# Loaded by the standalone prune test without invoking the release pipeline.
+if ($MyInvocation.InvocationName -eq '.') { return }
+
 # ---------------------------------------------------------------------------
 # Input resolution
 # ---------------------------------------------------------------------------
@@ -289,6 +605,16 @@ if (-not (Test-Path -LiteralPath $installerScript)) {
 }
 if (-not (Test-Path -LiteralPath $portableConfigTemplate)) {
     throw "Portable runtime template not found: $portableConfigTemplate"
+}
+$portableConfig = Get-Content -LiteralPath $portableConfigTemplate -Raw -Encoding utf8 | ConvertFrom-Json
+if ([string]$portableConfig.danmuApiLauncherPath -cne 'danmu_api/start_hidden.vbs') {
+    throw "portable_runtime.json must point danmuApiLauncherPath at danmu_api/start_hidden.vbs"
+}
+foreach ($field in @('ajiRuntimeRoot', 'animejanaiConfPath', 'defaultMediaDir', 'mpvLogFile')) {
+    $value = [string]$portableConfig.$field
+    if ($value -and ([IO.Path]::IsPathRooted($value) -or [regex]::IsMatch($value, $script:DriveLetterPattern))) {
+        throw "portable_runtime.json field $field must stay empty or relative"
+    }
 }
 if (-not (Test-Path -LiteralPath $appIcon -PathType Leaf)) {
     throw "App icon not found: $appIcon (NSIS MUI_ICON/MUI_UNICON and the runner both use it)"
@@ -495,6 +821,23 @@ if (-not $SkipBuild -and -not (Test-Path -LiteralPath (Join-Path $appRoot 'windo
     throw "Flutter Windows runner is missing: $appRoot/windows"
 }
 
+$sidecarFiles = @()
+$dependencyFiles = @()
+if ($danmuRoot -and (Test-Path -LiteralPath (Join-Path $danmuRoot 'package.json') -PathType Leaf)) {
+    $sidecarFiles = @(Get-DanmuCopyFiles -Root $danmuRoot)
+    $dependencyFiles = @(Get-DanmuDependencyFiles -Root $danmuRoot)
+    $dependencyStats = $dependencyFiles.Source | Measure-Object -Property Length -Sum
+    Write-DanmuBudget -Label 'danmu_api production dependencies' -Files $dependencyStats.Count -Bytes $dependencyStats.Sum
+    if ($PlanOnly) {
+        $plannedStats = ($sidecarFiles + $dependencyFiles).Source | Measure-Object -Property Length -Sum
+        Write-Step ('danmu_api copy inventory before portable hardening and generated files: {0} files / {1:F3} MiB (excludes node.exe)' -f
+            $plannedStats.Count, ($plannedStats.Sum / 1MB))
+    }
+} else {
+    if ($danmuRoot) { $missing.Add('danmu_api checkout package.json') }
+    Write-Step "danmu_api budget: $MaxDanmuApiFiles files / $MaxDanmuApiSizeMB MiB (excludes node.exe, measurements require an installed checkout)"
+}
+
 if ($PlanOnly) {
     Write-Section 'Plan'
     if ($SkipBuild) {
@@ -506,10 +849,10 @@ if ($PlanOnly) {
         Write-Step '4. inject_runtime.ps1 -SkipRuntimeConfig (libmpv + uosc_danmaku assets)'
     }
     Write-Step "5. stage runner output -> $stagingDir"
-    Write-Step '6. remove vulkan-1.dll / vk_swiftshader.dll / *.pdb, refuse cookies, *.local.conf, *.7z, models, TensorRT DLLs'
-    Write-Step '7. write staging vela_runtime.json from packaging/portable_runtime.json'
-    Write-Step "8. copy danmu_api sidecar (.env: $sidecarEnvPlan), harden the staged copy, bundle node.exe, AGPL notice"
-    Write-Step '9. copy LICENSE, LICENSES/, THIRD_PARTY_LICENSES.md, UPSTREAM.md'
+    Write-Step "6. copy pruned danmu_api sidecar (.env: $sidecarEnvPlan), harden the staged copy, bundle node.exe and AGPL notice"
+    Write-Step '7. copy LICENSE, LICENSES/, THIRD_PARTY_LICENSES.md, UPSTREAM.md'
+    Write-Step '8. remove vulkan-1.dll / vk_swiftshader.dll / *.pdb, run zero-Rehost and drive-letter scans, enforce the sidecar budget'
+    Write-Step '9. write staging vela_runtime.json from packaging/portable_runtime.json'
     Write-Step '10. makensis /DPAYLOAD_DIR /DOUTPUT_FILE /DPAYLOAD_SIZE_KB /DAPP_VERSION /DAPP_VERSION_QUAD /DICON_FILE'
     Write-Step '11. Compress-Archive portable zip + SHA256SUMS.txt'
     Write-Host ''
@@ -600,183 +943,15 @@ foreach ($required in @('vela_desktop.exe', 'libmpv-2.dll', 'data')) {
 }
 
 # ---------------------------------------------------------------------------
-# Payload hygiene
-# ---------------------------------------------------------------------------
-Write-Section 'Payload hygiene'
-
-# ADR-001: never ship the ANGLE Vulkan loader or SwiftShader, or the system GPU
-# driver ICD is bypassed. Symbols and local secrets never belong in a payload.
-$removablePatterns = @('vulkan-1.dll', 'vk_swiftshader.dll', '*.pdb')
-$blockingPatterns = @(
-    'cookies.txt', '*.local.conf', '*.onnx', '*.engine', '*.trt', '*.7z',
-    'aji*.dll', 'nvinfer_*.dll'
-)
-
-foreach ($pattern in $removablePatterns) {
-    Get-ChildItem -LiteralPath $stagingDir -Recurse -File -Force -Filter $pattern -ErrorAction SilentlyContinue |
-        ForEach-Object {
-            Write-Step "removed $($_.FullName.Substring($stagingDir.Length).TrimStart('\'))"
-            Remove-Item -LiteralPath $_.FullName -Force
-        }
-}
-
-$blocked = New-Object System.Collections.Generic.List[string]
-foreach ($pattern in $blockingPatterns) {
-    Get-ChildItem -LiteralPath $stagingDir -Recurse -File -Force -Filter $pattern -ErrorAction SilentlyContinue |
-        ForEach-Object { $blocked.Add($_.FullName.Substring($stagingDir.Length).TrimStart('\')) }
-}
-if ($blocked.Count -gt 0) {
-    throw "Payload contains files that must never ship: $($blocked -join ', ')"
-}
-Write-Step 'no cookies.txt / *.local.conf / *.7z / model+TensorRT files in payload'
-
-$stagingTextFiles = Get-ChildItem -LiteralPath $stagingDir -Recurse -File -Force |
-    Where-Object {
-        (Test-IsTextFile -File $_) -and
-        (-not (Test-IsVendoredPayloadPath -Root $stagingDir -Path $_.FullName))
-    } |
-    ForEach-Object { $_.FullName }
-$stagingHits = Get-DriveLetterHits -Paths $stagingTextFiles
-if ($stagingHits.Count -gt 0) {
-    foreach ($hit in $stagingHits) {
-        Write-Host "  ! $(Format-Hit -Hit $hit -Root $stagingDir)" -ForegroundColor Red
-    }
-    throw "Payload contains $($stagingHits.Count) drive-letter path(s); fix packaging/portable_runtime.json or the injected assets."
-}
-Write-Step 'payload text files free of drive-letter paths (vendored danmu_api / uosc_danmaku trees excluded)'
-
-# ---------------------------------------------------------------------------
-# Portable runtime config
-# ---------------------------------------------------------------------------
-Write-Section 'Portable runtime config'
-$portableConfig = Get-Content -LiteralPath $portableConfigTemplate -Raw -Encoding utf8 | ConvertFrom-Json
-if ([string]$portableConfig.danmuApiLauncherPath -ne 'danmu_api/start_hidden.vbs') {
-    throw "portable_runtime.json must point danmuApiLauncherPath at danmu_api/start_hidden.vbs (found '$($portableConfig.danmuApiLauncherPath)')"
-}
-foreach ($field in @('ajiRuntimeRoot', 'animejanaiConfPath', 'defaultMediaDir', 'mpvLogFile')) {
-    $value = [string]$portableConfig.$field
-    if ($value -and [regex]::IsMatch($value, $script:DriveLetterPattern)) {
-        throw "portable_runtime.json field $field must stay empty or relative (found '$value')"
-    }
-}
-$runtimeConfigPath = Join-Path $stagingDir 'vela_runtime.json'
-$portableJson = $portableConfig | ConvertTo-Json -Depth 6
-[System.IO.File]::WriteAllText(
-    $runtimeConfigPath,
-    $portableJson + [Environment]::NewLine,
-    (New-Object System.Text.UTF8Encoding($false))
-)
-Write-Step "wrote vela_runtime.json (launcher: danmu_api/start_hidden.vbs)"
-
-# ---------------------------------------------------------------------------
 # danmu_api sidecar (AGPL-3.0, isolated process)
 # ---------------------------------------------------------------------------
 Write-Section 'danmu_api sidecar'
 $sidecarDir = Join-Path $stagingDir 'danmu_api'
-New-Item -ItemType Directory -Path $sidecarDir -Force | Out-Null
-
-# robocopy keeps pnpm node_modules depth working; exit codes below 8 mean success.
-& robocopy $danmuRoot $sidecarDir /E /NFL /NDL /NJH /NJS /R:1 /W:1 | Out-Null
-if ($LASTEXITCODE -ge 8) {
-    throw "robocopy failed while copying danmu_api ($LASTEXITCODE)"
-}
-Write-Step "copied danmu_api source tree -> $sidecarDir"
-
-# Harden the staged copy only; the source checkout stays untouched.
-Invoke-Native -FilePath $pwshExe -Arguments @(
-    '-NoProfile', '-File', $sidecarHardeningScript, '-SidecarRoot', $sidecarDir
-)
-
-foreach ($required in @('danmu_api/server.js', 'LICENSE', 'start_hidden.vbs', 'start_danmu_api.ps1')) {
-    if (-not (Test-Path -LiteralPath (Join-Path $sidecarDir $required))) {
-        throw "danmu_api payload is missing $required (launcher contract: start_hidden.vbs + danmu_api/server.js + LICENSE)"
-    }
-}
-
-# Never ship the developer's machine-local sidecar secrets. The local .env may
-# carry a proxy URL/token; an explicit sanitized file can be supplied instead.
-$stagedConfigDir = Join-Path $sidecarDir 'config'
-$stagedEnv = Join-Path $stagedConfigDir '.env'
-if (Test-Path -LiteralPath $stagedEnv) {
-    Remove-Item -LiteralPath $stagedEnv -Force
-    Write-Step 'excluded local danmu_api/config/.env from the payload'
-}
-if ($sidecarEnv) {
-    New-Item -ItemType Directory -Path $stagedConfigDir -Force | Out-Null
-    Copy-Item -LiteralPath $sidecarEnv -Destination $stagedEnv -Force
-    Write-Step 'bundled explicit -SidecarEnvPath (review its contents before publishing)'
-} elseif (Test-Path -LiteralPath (Join-Path $stagedConfigDir '.env.example')) {
-    Copy-Item -LiteralPath (Join-Path $stagedConfigDir '.env.example') -Destination $stagedEnv -Force
-    Write-Step 'created config/.env from upstream .env.example (default loopback token, no local secrets)'
-} else {
-    Write-Step 'no sidecar config/.env bundled; upstream defaults apply'
-}
-
-# A hand-supplied -SidecarEnvPath is Vela-owned, so it must not carry machine
-# paths either (the vendored checkout tree itself is excluded from the scan).
-if (Test-Path -LiteralPath $stagedEnv -PathType Leaf) {
-    $envHits = Get-DriveLetterHits -Paths @($stagedEnv)
-    if ($envHits.Count -gt 0) {
-        foreach ($hit in $envHits) {
-            Write-Host "  ! $(Format-Hit -Hit $hit -Root $sidecarDir)" -ForegroundColor Red
-        }
-        throw "danmu_api/config/.env contains $($envHits.Count) drive-letter path(s)."
-    }
-}
+Stage-DanmuSidecar -SourceFiles $sidecarFiles -DependencyFiles $dependencyFiles `
+    -SidecarDir $sidecarDir -SidecarEnv $sidecarEnv -PwshExe $pwshExe
 
 Copy-Item -LiteralPath $nodePath -Destination (Join-Path $sidecarDir 'node.exe') -Force
 Write-Step "bundled node.exe -> danmu_api/node.exe ($([math]::Round((Get-Item -LiteralPath $nodePath).Length / 1MB, 2)) MB)"
-
-$modifications = @'
-# VELA-MODIFICATIONS (danmu_api)
-
-This folder ships a modified copy of the AGPL-3.0 licensed `danmu_api`
-(https://github.com/huangxd-/danmu_api). Vela's own code is MIT; the sidecar runs
-as a separate process behind an HTTP boundary and is never linked into Vela.
-
-Modifications applied by `sidecars/danmu-api/apply_portable_hardening.ps1`
-(idempotent, anchored on the upstream 2026-11 source):
-
-1. `danmu_api/utils/server-listen-util.js` - bind to 127.0.0.1 by default
-   (`DANMU_API_HOST` can still opt into `::` / `0.0.0.0`).
-2. `danmu_api/server.js` - the unauthenticated 5321 URL forwarder only starts
-   when `PROXY_URL` or `DANMU_API_ENABLE_PROXY=1` is set.
-3. `danmu_api/apis/dandan-api.js` - per-source 6s deadline
-   (`DANMU_API_SOURCE_TIMEOUT_MS`) plus a 10 minute breaker after two
-   consecutive failures.
-4. `danmu_api/apis/dandan-api.js` - `/api/v2/search/anime` without `keyword`
-   returns HTTP 400 instead of a server error.
-5. Packages that no loaded code path uses (esbuild, plus drizzle-orm and
-   @electric-sql/pglite, including the copies nested under dan-any's pnpm store
-   folder) and deploy manifests are pruned from this copy. The @dan-uni/dan-any
-   runtime dependency (LGPL-3.0) is kept: danmu_api imports its `pure` and
-   `adapters` entry points directly.
-
-Per AGPL-3.0 section 5, the complete corresponding source of this modified
-sidecar is included in this folder; the license text is `danmu_api/LICENSE`.
-The matching unmodified upstream release and the patch script are recorded in
-Vela's `UPSTREAM.md` / `THIRD_PARTY_LICENSES.md`.
-'@
-
-$agplNotice = @'
-VELA / danmu_api - AGPL-3.0 notice
-
-The danmu_api sidecar bundled in this folder is a separate Node.js process
-fork of the AGPL-3.0 project https://github.com/huangxd-/danmu_api.
-
-- License: GNU Affero General Public License v3.0 (see LICENSE in this folder).
-- Source: this folder contains the modified source tree, the bundled node.exe
-  runtime (MIT, see <Vela>/LICENSES/Node.LICENSE) and VELA-MODIFICATIONS.md.
-- Isolation: Vela talks to the sidecar over HTTP on 127.0.0.1 only. No danmu_api
-  code is linked into the Flutter application, which stays MIT licensed.
-- Privacy: the sidecar is started on demand by the player; it never listens on
-  a public interface unless the user explicitly sets DANMU_API_HOST.
-'@
-
-$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-[System.IO.File]::WriteAllText((Join-Path $sidecarDir 'VELA-MODIFICATIONS.md'), $modifications, $utf8NoBom)
-[System.IO.File]::WriteAllText((Join-Path $sidecarDir 'VELA-AGPL-NOTICE.txt'), $agplNotice, $utf8NoBom)
-Write-Step 'wrote danmu_api/VELA-MODIFICATIONS.md + VELA-AGPL-NOTICE.txt'
 
 $nodeVersion = (& (Join-Path $sidecarDir 'node.exe') --version) 2>&1
 Write-Step "bundled node --version: $nodeVersion"
@@ -821,6 +996,25 @@ if (-not (Test-Path -LiteralPath $licensesDir -PathType Container)) {
 Copy-Item -LiteralPath $licensesDir -Destination (Join-Path $stagingDir 'LICENSES') -Recurse -Force
 $licenseCount = (Get-ChildItem -LiteralPath (Join-Path $stagingDir 'LICENSES') -File).Count
 Write-Step "copied LICENSE, THIRD_PARTY_LICENSES.md, UPSTREAM.md and $licenseCount LICENSES/ files"
+
+# ---------------------------------------------------------------------------
+# Payload hygiene
+# ---------------------------------------------------------------------------
+Invoke-PayloadHygiene -Root $stagingDir
+Assert-StagedDanmuBudget -Root $sidecarDir
+
+# ---------------------------------------------------------------------------
+# Portable runtime config
+# ---------------------------------------------------------------------------
+Write-Section 'Portable runtime config'
+$runtimeConfigPath = Join-Path $stagingDir 'vela_runtime.json'
+$portableJson = $portableConfig | ConvertTo-Json -Depth 6
+[System.IO.File]::WriteAllText(
+    $runtimeConfigPath,
+    $portableJson + [Environment]::NewLine,
+    (New-Object System.Text.UTF8Encoding($false))
+)
+Write-Step "wrote vela_runtime.json (launcher: danmu_api/start_hidden.vbs)"
 
 # ---------------------------------------------------------------------------
 # Repository hygiene (drive-letter paths must not be hardcoded)
@@ -938,6 +1132,7 @@ foreach ($artifact in @($setupPath, $zipPath)) {
     $hash = (Get-FileHash -LiteralPath $artifact -Algorithm SHA256).Hash.ToLowerInvariant()
     $sums.Add("$hash  $([System.IO.Path]::GetFileName($artifact))")
 }
+$utf8NoBom = [System.Text.UTF8Encoding]::new($false)
 [System.IO.File]::WriteAllText($sumsPath, ($sums -join [Environment]::NewLine) + [Environment]::NewLine, $utf8NoBom)
 Write-Step "checksums -> $sumsPath"
 
