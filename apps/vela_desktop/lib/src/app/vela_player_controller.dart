@@ -214,15 +214,10 @@ class VelaPlayerController extends ChangeNotifier {
   bool _busy = false;
   bool _mediaVisible = false;
   bool _danmakuVisible = true;
-  double _danmakuOpacity = 0.38;
-  double _danmakuDisplayArea = 0.55;
-  double _danmakuFontScale = 1.0;
-  double _danmakuScrollSpeed = 1.0;
-  bool _danmakuScaleWithScreen = true;
-  bool _danmakuAvoidSubtitles = false;
-  String _danmakuFontFamily = 'Microsoft YaHei';
-  bool _danmakuBold = true;
-  DanmakuStrokeStyle _danmakuStrokeStyle = DanmakuStrokeStyle.outline;
+  DanmakuPresentationStyle _danmakuStyle = defaultDanmakuPresentationStyle;
+  DanmakuFilterConfig _fallbackDanmakuFilter = DanmakuFilterConfig.defaults;
+  final _danmakuSettingsChanges = ValueNotifier<int>(0);
+  Future<void>? _danmakuPreferencesLoad;
   List<String> _localPlaylist = const <String>[];
   int _localPlaylistIndex = -1;
   bool _autoNextEnabled = true;
@@ -273,15 +268,22 @@ class VelaPlayerController extends ChangeNotifier {
         ? backend.mpvDanmakuCount
         : 0;
   }
-  double get danmakuOpacity => _danmakuOpacity;
-  double get danmakuDisplayArea => _danmakuDisplayArea;
-  double get danmakuFontScale => _danmakuFontScale;
-  double get danmakuScrollSpeed => _danmakuScrollSpeed;
-  bool get danmakuScaleWithScreen => _danmakuScaleWithScreen;
-  bool get danmakuAvoidSubtitles => _danmakuAvoidSubtitles;
-  String get danmakuFontFamily => _danmakuFontFamily;
-  bool get danmakuBold => _danmakuBold;
-  DanmakuStrokeStyle get danmakuStrokeStyle => _danmakuStrokeStyle;
+  double get danmakuOpacity => danmakuFilterConfig.opacity;
+  double get danmakuDisplayArea => danmakuFilterConfig.displayArea;
+  double get danmakuFontScale => danmakuFilterConfig.fontScale;
+  double get danmakuScrollSpeed => _danmakuStyle.scrollSpeed;
+  bool get danmakuScaleWithScreen => _danmakuStyle.scaleWithScreen;
+  bool get danmakuAvoidSubtitles => _danmakuStyle.avoidSubtitles;
+  String get danmakuFontFamily => _danmakuStyle.fontFamily;
+  bool get danmakuBold => danmakuFilterConfig.fontWeightIndex == 2;
+  DanmakuStrokeStyle get danmakuStrokeStyle => danmakuFilterConfig.strokeEnabled
+      ? _danmakuStyle.strokeStyle
+      : DanmakuStrokeStyle.none;
+  Listenable get danmakuSettingsChanges => _danmakuSettingsChanges;
+  Map<String, DanmakuAlignmentResult> get danmakuAlignmentResults {
+    final pipeline = danmakuPipeline;
+    return pipeline is VelaDanmakuPipeline ? pipeline.alignmentResults : const {};
+  }
 
   bool get hasPreviousLocalEpisode => _localPlaylistIndex > 0;
   bool get hasNextLocalEpisode =>
@@ -297,7 +299,7 @@ class VelaPlayerController extends ChangeNotifier {
   DanmakuFilterConfig get danmakuFilterConfig =>
       danmakuPipeline is VelaDanmakuPipeline
           ? (danmakuPipeline as VelaDanmakuPipeline).filterConfig
-          : const DanmakuFilterConfig();
+          : _fallbackDanmakuFilter;
   /// Live M5a enhancement status for the capsule / control center / i-T page.
   /// Updated through `.value` only; never triggers [notifyListeners].
   ValueNotifier<EnhancementStatus> get enhancementStatus => _enhancementStatus;
@@ -636,11 +638,13 @@ class VelaPlayerController extends ChangeNotifier {
   /// Loads UI preferences. Deliberately separate from [initialize] so the
   /// Plan B surface/VO startup order stays unchanged.
   Future<void> loadPlaybackUiSettings() async {
+    final danmakuLoad = _danmakuPreferencesLoad ??= _loadDanmakuPreferences();
     await _settingsStore.load();
     if (_disposed) return;
     _autoNextEnabled = _settingsStore.autoNextEpisode;
     _allowSpeedWithEnhancement = _settingsStore.allowSpeedWithEnhancement;
     notifyListeners();
+    await danmakuLoad;
   }
 
   Future<void> setAutoNextEnabled(bool enabled) async {
@@ -853,7 +857,8 @@ class VelaPlayerController extends ChangeNotifier {
         }
         final previousBuckets = _densityBuckets;
         final pipeline = danmakuPipeline;
-        if (pipeline is VelaDanmakuPipeline && state.duration > Duration.zero) {
+        if (pipeline is VelaDanmakuPipeline) {
+          pipeline.setPlaybackRate(effectiveState.rate);
           pipeline.updateMediaDuration(state.duration);
           _densityBuckets = pipeline.currentDensityBuckets;
         }
@@ -918,6 +923,7 @@ class VelaPlayerController extends ChangeNotifier {
         if (pipeline is VelaDanmakuPipeline) {
           _densityBuckets = pipeline.currentDensityBuckets;
         }
+        _danmakuSettingsChanges.value++;
         notifyListeners();
       }),
     );
@@ -1242,15 +1248,9 @@ class VelaPlayerController extends ChangeNotifier {
   /// [updateDanmakuFilter] so `DanmakuFilterConfig.deduplicate` and
   /// `dedupStrength` stay in sync via `copyWith`.
   Future<void> setDanmakuDedupStrength(DanmakuDedupStrength strength) async {
-    if (_disposed) return;
-    final pipeline = danmakuPipeline;
-    if (pipeline is! VelaDanmakuPipeline) return;
-    await pipeline.updateFilter(
-      pipeline.filterConfig.copyWith(dedupStrength: strength),
+    await updateDanmakuFilter(
+      (config) => config.copyWith(dedupStrength: strength),
     );
-    _danmakuSources = pipeline.currentSources;
-    _densityBuckets = pipeline.currentDensityBuckets;
-    notifyListeners();
   }
 
   /// Currently effective deduplication aggressiveness.
@@ -2935,6 +2935,8 @@ class VelaPlayerController extends ChangeNotifier {
   Future<void> togglePlayPause() => playerBackend.togglePlayPause();
 
   Future<void> seekTo(Duration pos, {bool exact = false}) async {
+    final pipeline = danmakuPipeline;
+    if (pipeline is VelaDanmakuPipeline) pipeline.markPlaybackSeek();
     _clockPll.hardSync(
       position: _clampClockPosition(pos),
       monotonicElapsedUs: _playbackStopwatch.elapsedMicroseconds,
@@ -2965,6 +2967,8 @@ class VelaPlayerController extends ChangeNotifier {
       );
     }
     await playerBackend.setRate(clamped);
+    final pipeline = danmakuPipeline;
+    if (pipeline is VelaDanmakuPipeline) pipeline.setPlaybackRate(clamped);
     _clockPll.hardSync(
       position: interpolatedPosition,
       monotonicElapsedUs: _playbackStopwatch.elapsedMicroseconds,
@@ -3018,74 +3022,158 @@ class VelaPlayerController extends ChangeNotifier {
         backend.classicDanmakuActive) {
       unawaited(backend.setMpvDanmakuVisible(_danmakuVisible));
     }
+    _danmakuSettingsChanges.value++;
     notifyListeners();
   }
 
   void setDanmakuOpacity(double opacity) {
-    _danmakuOpacity = opacity.clamp(0.15, 1.0);
-    notifyListeners();
+    unawaited(updateDanmakuFilter(
+      (config) => config.copyWith(opacity: opacity.clamp(0.1, 1.0)),
+    ));
   }
 
   void setDanmakuDisplayArea(double area) {
-    _danmakuDisplayArea = area.clamp(0.25, 1.0);
-    notifyListeners();
+    unawaited(updateDanmakuFilter(
+      (config) => config.copyWith(displayArea: area.clamp(0.15, 1.0)),
+    ));
   }
 
   void setDanmakuFontScale(double scale) {
-    _danmakuFontScale = scale.clamp(0.3, 2.0);
-    notifyListeners();
+    unawaited(updateDanmakuFilter(
+      (config) => config.copyWith(fontScale: scale.clamp(0.3, 2.0)),
+    ));
   }
 
-  void setDanmakuScrollSpeed(double speed) {
-    _danmakuScrollSpeed = speed.clamp(0.5, 2.0);
-    notifyListeners();
-  }
+  void setDanmakuScrollSpeed(double speed) =>
+      _setDanmakuStyle(scrollSpeed: speed.clamp(0.5, 2.0));
 
-  void setDanmakuScaleWithScreen(bool value) {
-    _danmakuScaleWithScreen = value;
-    notifyListeners();
-  }
+  void setDanmakuScaleWithScreen(bool value) =>
+      _setDanmakuStyle(scaleWithScreen: value);
 
-  void setDanmakuAvoidSubtitles(bool value) {
-    _danmakuAvoidSubtitles = value;
-    notifyListeners();
-  }
+  void setDanmakuAvoidSubtitles(bool value) =>
+      _setDanmakuStyle(avoidSubtitles: value);
 
-  void setDanmakuFontFamily(String family) {
-    _danmakuFontFamily = family;
-    notifyListeners();
-  }
+  void setDanmakuFontFamily(String family) => _setDanmakuStyle(fontFamily: family);
 
   void setDanmakuBold(bool value) {
-    _danmakuBold = value;
-    notifyListeners();
+    unawaited(updateDanmakuFilter(
+      (config) => config.copyWith(fontWeightIndex: value ? 2 : 0),
+    ));
   }
 
   void setDanmakuStrokeStyle(DanmakuStrokeStyle style) {
-    _danmakuStrokeStyle = style;
-    notifyListeners();
+    if (style != DanmakuStrokeStyle.none) {
+      _setDanmakuStyle(strokeStyle: style, publish: false);
+    }
+    unawaited(updateDanmakuFilter((config) => config.copyWith(
+      strokeEnabled: style != DanmakuStrokeStyle.none,
+      strokeWidth: switch (style) {
+        DanmakuStrokeStyle.heavy => 3.5,
+        DanmakuStrokeStyle.outline => DanmakuFilterConfig.defaults.strokeWidth,
+        _ => config.strokeWidth,
+      },
+    )));
   }
 
   void resetDanmakuStyleDefaults() {
-    _danmakuOpacity = 0.38;
-    _danmakuDisplayArea = 0.55;
-    _danmakuFontScale = 1.0;
-    _danmakuScrollSpeed = 1.0;
-    _danmakuScaleWithScreen = true;
-    _danmakuAvoidSubtitles = false;
-    _danmakuFontFamily = 'Microsoft YaHei';
-    _danmakuBold = true;
-    _danmakuStrokeStyle = DanmakuStrokeStyle.outline;
-    notifyListeners();
+    _danmakuStyle = defaultDanmakuPresentationStyle;
+    unawaited(updateDanmakuFilter((_) => DanmakuFilterConfig.defaults));
   }
 
   Future<void> updateDanmakuFilter(
     DanmakuFilterConfig Function(DanmakuFilterConfig current) mutate,
   ) async {
+    if (_disposed) return;
+    await _applyDanmakuPreferences(mutate(danmakuFilterConfig), persist: true);
+  }
+
+  void _setDanmakuStyle({
+    double? scrollSpeed,
+    bool? scaleWithScreen,
+    bool? avoidSubtitles,
+    String? fontFamily,
+    DanmakuStrokeStyle? strokeStyle,
+    bool publish = true,
+  }) {
+    if (_disposed) return;
+    _danmakuStyle = (
+      scrollSpeed: scrollSpeed ?? _danmakuStyle.scrollSpeed,
+      scaleWithScreen: scaleWithScreen ?? _danmakuStyle.scaleWithScreen,
+      avoidSubtitles: avoidSubtitles ?? _danmakuStyle.avoidSubtitles,
+      fontFamily: fontFamily ?? _danmakuStyle.fontFamily,
+      strokeStyle: strokeStyle ?? _danmakuStyle.strokeStyle,
+    );
+    if (publish) unawaited(updateDanmakuFilter((config) => config));
+  }
+
+  Future<void> _loadDanmakuPreferences() async {
+    final store = _danmakuBindingCache;
+    if (store is! DiskDanmakuBindingStore) return;
+    final initialFilter = danmakuFilterConfig;
+    final initialStyle = _danmakuStyle;
+    await store.load();
+    if (_disposed || !identical(initialFilter, danmakuFilterConfig) ||
+        initialStyle != _danmakuStyle) {
+      return;
+    }
+    final saved = store.danmakuPreferences;
+    if (saved == null) return;
+    final speed = saved['scrollSpeed'];
+    final family = saved['fontFamily'];
+    final style = DanmakuStrokeStyle.values
+        .where((value) => value.name == saved['strokeStyle'])
+        .firstOrNull;
+    _setDanmakuStyle(
+      scrollSpeed: speed is num && speed.isFinite
+          ? speed.toDouble().clamp(0.5, 2.0)
+          : null,
+      scaleWithScreen: saved['scaleWithScreen'] is bool
+          ? saved['scaleWithScreen'] as bool
+          : null,
+      avoidSubtitles: saved['avoidSubtitles'] is bool
+          ? saved['avoidSubtitles'] as bool
+          : null,
+      fontFamily: family is String && family.isNotEmpty ? family : null,
+      strokeStyle: style == DanmakuStrokeStyle.none ? null : style,
+      publish: false,
+    );
+    final config = DanmakuFilterConfig.fromJson(saved);
+    await _applyDanmakuPreferences(
+      style == DanmakuStrokeStyle.none && !saved.containsKey('strokeEnabled')
+          ? config.copyWith(strokeEnabled: false)
+          : config,
+      persist: false,
+    );
+  }
+
+  Future<void> _applyDanmakuPreferences(
+    DanmakuFilterConfig config, {
+    required bool persist,
+  }) async {
     final pipeline = danmakuPipeline;
-    if (pipeline is! VelaDanmakuPipeline) return;
-    await pipeline.updateFilter(mutate(pipeline.filterConfig));
-    notifyListeners();
+    final Future<void> applied;
+    if (pipeline is VelaDanmakuPipeline) {
+      applied = pipeline.updateFilter(config, presentationStyle: _danmakuStyle);
+      _danmakuSources = pipeline.currentSources;
+      _densityBuckets = pipeline.currentDensityBuckets;
+    } else {
+      _fallbackDanmakuFilter = config;
+      applied = pipeline.updateFilter(config);
+    }
+    final store = _danmakuBindingCache;
+    final saved = persist && store is DiskDanmakuBindingStore
+        ? store.saveDanmakuPreferences({
+            ...config.toJson(),
+            'scrollSpeed': _danmakuStyle.scrollSpeed,
+            'scaleWithScreen': _danmakuStyle.scaleWithScreen,
+            'avoidSubtitles': _danmakuStyle.avoidSubtitles,
+            'fontFamily': _danmakuStyle.fontFamily,
+            'strokeStyle': _danmakuStyle.strokeStyle.name,
+          })
+        : null;
+    _danmakuSettingsChanges.value++;
+    await applied;
+    await saved;
   }
 
   Future<void> sendDanmaku({
@@ -3259,7 +3347,7 @@ class VelaPlayerController extends ChangeNotifier {
       ..writeln('mpvDanmakuScriptReady = $mpvDanmakuScriptReady')
       ..writeln('mpvDanmakuCount = $mpvDanmakuCount')
       ..writeln(
-        'danmakuStyle = ${_danmakuScaleWithScreen ? "screen-scaled" : "fixed"} · font=${(_danmakuFontScale * 100).round()}% · speed=${_danmakuScrollSpeed.toStringAsFixed(2)}x · avoidSubs=$_danmakuAvoidSubtitles · colored=${danmakuFilterConfig.showColored}',
+        'danmakuStyle = ${danmakuScaleWithScreen ? "screen-scaled" : "fixed"} · font=${(danmakuFontScale * 100).round()}% · speed=${danmakuScrollSpeed.toStringAsFixed(2)}x · avoidSubs=$danmakuAvoidSubtitles · colored=${danmakuFilterConfig.showColored}',
       )
       ..writeln(
         'danmuServers = ${runtimeConfig.danmuServers.map((s) => s.url).join(', ')}',
@@ -3292,6 +3380,7 @@ class VelaPlayerController extends ChangeNotifier {
     _disposed = true;
     _dismissEmptyStartup = null;
     _danmakuAutoLoad.dispose();
+    _danmakuSettingsChanges.dispose();
     unawaited(_persistCurrentWatchProgress(force: true));
     for (final sub in _subs) {
       unawaited(sub.cancel());

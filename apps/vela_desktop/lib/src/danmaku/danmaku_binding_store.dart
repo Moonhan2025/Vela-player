@@ -7,7 +7,7 @@ import 'package:vela_core/vela_core.dart';
 import '../config/vela_data_dir.dart';
 
 /// Disk-backed [DanmakuBindingCacheStore] for `(MediaIdentity, episodeKey)`
-/// episode bindings.
+/// episode bindings and the optional desktop danmaku preferences.
 ///
 /// Deliberately owns its own file
 /// (`%LOCALAPPDATA%\Vela\vela_danmaku_bindings.json`) instead of sharing
@@ -48,6 +48,14 @@ class DiskDanmakuBindingStore
   Future<void>? _loadFuture;
   Future<void>? _pendingWrite;
   bool _loaded = false;
+  Map<String, Object?>? _danmakuPreferences;
+
+  Map<String, Object?>? get danmakuPreferences => _danmakuPreferences;
+
+  Future<void> saveDanmakuPreferences(Map<String, Object?> preferences) async {
+    _danmakuPreferences = Map.unmodifiable(preferences);
+    await _persist();
+  }
 
   /// Path of the JSON document backing this store.
   String get filePath => _filePath;
@@ -87,6 +95,10 @@ class DiskDanmakuBindingStore
         if (await file.exists()) {
           final decoded = jsonDecode(await file.readAsString());
           if (decoded is Map<Object?, Object?>) {
+            final preferences = decoded['danmakuPreferences'];
+            if (preferences is Map<String, Object?>) {
+              _danmakuPreferences ??= Map.unmodifiable(preferences);
+            }
             final now = DateTime.now();
             final rawBindings = decoded['bindings'];
             if (rawBindings is List<Object?>) {
@@ -171,12 +183,14 @@ class DiskDanmakuBindingStore
 
   @override
   Future<void> remove(DanmakuBindingKey key) async {
+    if (!_loaded) await load();
     await _memory.remove(key);
     await _persist();
   }
 
   @override
   Future<void> clear() async {
+    if (!_loaded) await load();
     await _memory.clear();
     await _persist();
   }
@@ -195,6 +209,7 @@ class DiskDanmakuBindingStore
 
   @override
   Future<void> removeSeries(String seriesKey) async {
+    if (!_loaded) await load();
     await _memory.removeSeries(seriesKey);
     await _persist();
   }
@@ -213,6 +228,7 @@ class DiskDanmakuBindingStore
 
   Future<void> _writeOnce() async {
     try {
+      await load();
       final barrier = writeBarrier;
       if (barrier != null) {
         await barrier;
@@ -221,6 +237,7 @@ class DiskDanmakuBindingStore
       await file.parent.create(recursive: true);
       final payload = <String, Object?>{
         'version': schemaVersion,
+        'danmakuPreferences': ?_danmakuPreferences,
         'bindings': _memory
             .exportAll()
             .map((binding) => binding.toJson())

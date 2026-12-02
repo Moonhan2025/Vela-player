@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
@@ -8,10 +9,13 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
 import 'package:vela_desktop/src/app/release_update_check.dart';
 import 'package:vela_desktop/src/app/vela_player_controller.dart';
 import 'package:vela_desktop/src/config/vela_runtime_config.dart';
+import 'package:vela_desktop/src/danmaku/danmaku_binding_store.dart';
+import 'package:vela_desktop/src/danmaku/vela_danmaku_pipeline.dart';
 import 'package:vela_desktop/src/media/local_file_media_source_provider.dart';
 import 'package:vela_desktop/src/startup/startup_env_probe.dart';
 import 'package:vela_desktop/src/ui/control_center/control_center.dart';
@@ -1359,6 +1363,137 @@ group('PlaybackSettingsPane (standalone)', () {
   });
 
   group('DanmakuSettingsPane (standalone)', () {
+    testWidgets('600px supports script, independent modes, advanced styles and reset',
+        (tester) async {
+      await tester.binding.setSurfaceSize(const Size(600, 600));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final controller = createControlCenterTestController(
+        danmakuPipeline: VelaDanmakuPipeline(),
+      );
+      addTearDown(controller.dispose);
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(body: DanmakuSettingsPane(controller: controller)),
+      ));
+      var wholeStageNotifications = 0;
+      controller.addListener(() => wholeStageNotifications++);
+
+      Future<void> tap(Finder finder) async {
+        await tester.ensureVisible(finder);
+        await tester.tap(finder);
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+      }
+
+      Future<void> tapKey(String key) => tap(find.byKey(ValueKey<String>(key)));
+      Future<void> slide(String key, double value) async {
+        final finder = find.byKey(ValueKey<String>(key));
+        await tester.ensureVisible(finder);
+        tester.widget<Slider>(finder).onChanged!(value);
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+      }
+
+      await tap(find.text('保持原文'));
+      expect(controller.danmakuFilterConfig.scriptMode, DanmakuScriptMode.original);
+      await tap(find.text('转为简体（默认）'));
+      expect(controller.danmakuFilterConfig.scriptMode, DanmakuScriptMode.toSimplified);
+      await tap(find.text('转为繁体'));
+      await tapKey('danmaku-auto-align-switch');
+      await tapKey('danmaku-burst-switch');
+      await slide('danmaku-display-area-slider', 0.2);
+      await slide('danmaku-duration-slider', 12);
+      await slide('danmaku-line-height-slider', 1.75);
+      await tapKey('danmaku-follow-speed-switch');
+      await tapKey('danmaku-filter-top');
+      expect(controller.danmakuFilterConfig.showBottom, isTrue);
+      await tapKey('danmaku-filter-bottom');
+      await tapKey('danmaku-filter-scroll');
+      expect(controller.danmakuFilterConfig.showScroll, isFalse);
+      await slide('danmaku-opacity-slider', 0.3);
+      await slide('danmaku-font-scale-slider', 1.5);
+      await slide('danmaku-stroke-width-slider', 3.5);
+      await tapKey('danmaku-stroke-enabled-switch');
+      expect(find.byKey(const ValueKey<String>('danmaku-stroke-width-slider')), findsNothing);
+      await tapKey('danmaku-monochrome-switch');
+      await tapKey('danmaku-font-weight-1');
+
+      final expected = DanmakuFilterConfig.defaults.copyWith(
+        scriptMode: DanmakuScriptMode.toTraditional,
+        autoAlignEnabled: false,
+        burstClusterEnabled: false,
+        displayArea: 0.2,
+        durationSeconds: 12,
+        lineHeightScale: 1.75,
+        followPlaybackSpeed: false,
+        showScroll: false,
+        showTop: false,
+        showBottom: false,
+        opacity: 0.3,
+        fontScale: 1.5,
+        strokeWidth: 3.5,
+        strokeEnabled: false,
+        monochromeWhite: true,
+        fontWeightIndex: 1,
+      );
+      expect(controller.danmakuFilterConfig.toJson(), expected.toJson());
+      expect(wholeStageNotifications, 0);
+      await tapKey('danmaku-reset-defaults');
+      expect(controller.danmakuFilterConfig.toJson(), DanmakuFilterConfig.defaults.toJson());
+      expect(wholeStageNotifications, 0);
+    });
+
+    test('legacy JSON upgrades and advanced preferences survive a controller restart', () async {
+      final directory = await Directory.systemTemp.createTemp('vela_danmaku_prefs_');
+      addTearDown(() => directory.delete(recursive: true));
+      final path = p.join(directory.path, 'bindings.json');
+      VelaPlayerController create() {
+        final controller = createControlCenterTestController(
+          danmakuPipeline: VelaDanmakuPipeline(),
+          danmakuBindingCache: DiskDanmakuBindingStore(filePath: path),
+        );
+        addTearDown(controller.dispose);
+        return controller;
+      }
+
+      await File(path).writeAsString(jsonEncode({
+        'version': 1,
+        'danmakuPreferences': {'bold': false, 'showScrolling': false, 'fontScale': 1.25},
+      }));
+      final controller = create();
+      await controller.loadPlaybackUiSettings();
+      expect(controller.danmakuFilterConfig.fontWeightIndex, 0);
+      expect(controller.danmakuFilterConfig.showScroll, isFalse);
+      expect(controller.danmakuFontScale, 1.25);
+      expect(controller.danmakuFilterConfig.durationSeconds, 8);
+
+      final expected = DanmakuFilterConfig.defaults.copyWith(
+        scriptMode: DanmakuScriptMode.toTraditional,
+        autoAlignEnabled: false,
+        burstClusterEnabled: false,
+        displayArea: 0.2,
+        durationSeconds: 12,
+        lineHeightScale: 1.75,
+        followPlaybackSpeed: false,
+        showScroll: false,
+        showTop: false,
+        showBottom: false,
+        opacity: 0.3,
+        fontScale: 1.5,
+        strokeWidth: 3.5,
+        strokeEnabled: false,
+        monochromeWhite: true,
+        fontWeightIndex: 1,
+      );
+      await Future.wait([
+        controller.updateDanmakuFilter((config) => config.copyWith(opacity: 0.9)),
+        controller.updateDanmakuFilter((_) => expected),
+      ]);
+      expect(await File('$path.tmp').exists(), isFalse);
+      final restarted = create();
+      await restarted.loadPlaybackUiSettings();
+      expect(restarted.danmakuFilterConfig.toJson(), expected.toJson());
+    });
+
     testWidgets('reuses controller setters and reset defaults', (
       WidgetTester tester,
     ) async {
@@ -1488,12 +1623,15 @@ group('PlaybackSettingsPane (standalone)', () {
 
 VelaPlayerController createControlCenterTestController({
   QualityProfileEngine? qualityEngine,
+  DanmakuPipeline? danmakuPipeline,
+  DanmakuBindingCacheStore? danmakuBindingCache,
 }) {
   return VelaPlayerController(
     runtimeConfig: kTestRuntimeConfig,
     playerBackend: ControlCenterFakePlayerBackend(),
     qualityEngine: qualityEngine ?? ControlCenterFakeQualityEngine(),
-    danmakuPipeline: ControlCenterFakeDanmakuPipeline(),
+    danmakuPipeline: danmakuPipeline ?? ControlCenterFakeDanmakuPipeline(),
+    danmakuBindingCache: danmakuBindingCache,
     mediaProvider: ControlCenterFakeMediaProvider(),
     identityResolver: ControlCenterFakeMediaProvider(),
     historyStore: LocalWatchHistoryStore(persistToDisk: false),

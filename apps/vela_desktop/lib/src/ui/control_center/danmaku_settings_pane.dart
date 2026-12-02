@@ -3,7 +3,7 @@ import 'dart:async';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:vela_core/vela_core.dart'
-    show DanmakuDedupStrength, DanmakuFilterConfig;
+    show DanmakuDedupStrength, DanmakuFilterConfig, DanmakuScriptMode;
 
 import '../../app/vela_player_controller.dart';
 import '../../danmaku/danmaku_style.dart';
@@ -13,8 +13,7 @@ import 'control_center_widgets.dart';
 ///
 /// Reuses the same controller getters/setters as the playback OSD; no danmaku
 /// pipeline, painter or persistence is re-implemented here. Body rebuilds via
-/// [ListenableBuilder] on the controller only (a standalone subtree, never the
-/// stage / painter).
+/// [ListenableBuilder] on the controller's danmaku settings signal.
 class DanmakuSettingsPane extends StatelessWidget {
   const DanmakuSettingsPane({super.key, required this.controller});
 
@@ -36,7 +35,7 @@ class DanmakuSettingsPane extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: controller,
+      listenable: controller.danmakuSettingsChanges,
       builder: (context, _) {
         final filter = controller.danmakuFilterConfig;
         final fontValue = _fontOptions.containsValue(controller.danmakuFontFamily)
@@ -48,7 +47,7 @@ class DanmakuSettingsPane extends StatelessWidget {
             const ControlCenterPaneHeader(
               icon: Icons.subtitles_rounded,
               title: '弹幕设置',
-              subtitle: '与播放 OSD 共用同一套控制器状态；本页不重复实现弹幕管线与绘制。',
+              subtitle: '调整弹幕文字、时间轴和显示样式。',
               iconColor: kControlCenterAccent,
             ),
             const SizedBox(height: 14),
@@ -60,12 +59,73 @@ class DanmakuSettingsPane extends StatelessWidget {
               onChanged: (_) => controller.toggleDanmakuVisible(),
             ),
             const SizedBox(height: 14),
+            const ControlCenterSectionTitle(title: '文字与时间轴'),
+            ControlCenterCard(
+              child: LayoutBuilder(
+                builder: (context, constraints) => SegmentedButton<DanmakuScriptMode>(
+                  direction: constraints.maxWidth < 330 ? Axis.vertical : Axis.horizontal,
+                  showSelectedIcon: false,
+                  segments: const [
+                    ButtonSegment(
+                      value: DanmakuScriptMode.toSimplified,
+                      label: Text('转为简体（默认）'),
+                    ),
+                    ButtonSegment(
+                      value: DanmakuScriptMode.original,
+                      label: Text('保持原文'),
+                    ),
+                    ButtonSegment(
+                      value: DanmakuScriptMode.toTraditional,
+                      label: Text('转为繁体'),
+                    ),
+                  ],
+                  selected: {filter.scriptMode},
+                  onSelectionChanged: (selection) => _toggleFilter(
+                    (config) => config.copyWith(scriptMode: selection.single),
+                  ),
+                ),
+              ),
+            ),
+            ControlCenterSwitchRow(
+              label: '自动时间轴对齐',
+              switchKey: const ValueKey<String>('danmaku-auto-align-switch'),
+              value: filter.autoAlignEnabled,
+              onChanged: (value) => _toggleFilter(
+                (config) => config.copyWith(autoAlignEnabled: value),
+              ),
+            ),
+            if (controller.danmakuAlignmentResults.length > 1)
+              ControlCenterCard(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    for (final source in controller.danmakuSources)
+                      if (controller.danmakuAlignmentResults[source.sourceId]
+                          case final result?)
+                        Text(
+                          '${source.label} · ${result.appliedOffsetMs} ms'
+                          '${result.manualOverride ? '（手动）' : result.autoApplied
+                              ? '（自动，置信度 ${(result.confidence * 100).round()}%）' : ''}',
+                          style: const TextStyle(color: Colors.white70, fontSize: 12),
+                        ),
+                  ],
+                ),
+              ),
+            ControlCenterSwitchRow(
+              label: '复读爆发合并（×N）',
+              switchKey: const ValueKey<String>('danmaku-burst-switch'),
+              value: filter.burstClusterEnabled,
+              onChanged: (value) => _toggleFilter(
+                (config) => config.copyWith(burstClusterEnabled: value),
+              ),
+            ),
+            const SizedBox(height: 14),
             const ControlCenterSectionTitle(title: '显示与排版'),
             ControlCenterSliderRow(
               label: '显示区域',
               value: controller.danmakuDisplayArea,
-              min: 0.25,
-              max: 0.85,
+              min: 0.15,
+              max: 1.0,
               displayValue:
                   '${(controller.danmakuDisplayArea * 100).round()}%',
               sliderKey: const ValueKey<String>('danmaku-display-area-slider'),
@@ -75,11 +135,41 @@ class DanmakuSettingsPane extends StatelessWidget {
             ControlCenterSliderRow(
               label: '不透明度',
               value: controller.danmakuOpacity,
-              min: 0.15,
+              min: 0.1,
               max: 1.0,
               displayValue: '${(controller.danmakuOpacity * 100).round()}%',
               sliderKey: const ValueKey<String>('danmaku-opacity-slider'),
               onChanged: controller.setDanmakuOpacity,
+            ),
+            ControlCenterSliderRow(
+              label: '持续时间',
+              value: filter.durationSeconds,
+              min: 3,
+              max: 18,
+              displayValue: '${filter.durationSeconds.toStringAsFixed(1)} 秒',
+              sliderKey: const ValueKey<String>('danmaku-duration-slider'),
+              onChanged: (value) => _toggleFilter(
+                (config) => config.copyWith(durationSeconds: value),
+              ),
+            ),
+            ControlCenterSliderRow(
+              label: '行高',
+              value: filter.lineHeightScale,
+              min: 1,
+              max: 2,
+              displayValue: '${filter.lineHeightScale.toStringAsFixed(2)}×',
+              sliderKey: const ValueKey<String>('danmaku-line-height-slider'),
+              onChanged: (value) => _toggleFilter(
+                (config) => config.copyWith(lineHeightScale: value),
+              ),
+            ),
+            ControlCenterSwitchRow(
+              label: '跟随视频倍速',
+              switchKey: const ValueKey<String>('danmaku-follow-speed-switch'),
+              value: filter.followPlaybackSpeed,
+              onChanged: (value) => _toggleFilter(
+                (config) => config.copyWith(followPlaybackSpeed: value),
+              ),
             ),
             ControlCenterSliderRow(
               label: '弹幕字号',
@@ -135,18 +225,20 @@ class DanmakuSettingsPane extends StatelessWidget {
                         ),
                       ),
                       _FilterChip(
-                        key: const ValueKey<String>('danmaku-filter-pinned'),
-                        label: '固定',
-                        active: filter.showTop || filter.showBottom,
-                        onTap: () {
-                          final next = !(filter.showTop || filter.showBottom);
-                          _toggleFilter(
-                            (config) => config.copyWith(
-                              showTop: next,
-                              showBottom: next,
-                            ),
-                          );
-                        },
+                        key: const ValueKey<String>('danmaku-filter-top'),
+                        label: '顶部',
+                        active: filter.showTop,
+                        onTap: () => _toggleFilter(
+                          (config) => config.copyWith(showTop: !config.showTop),
+                        ),
+                      ),
+                      _FilterChip(
+                        key: const ValueKey<String>('danmaku-filter-bottom'),
+                        label: '底部',
+                        active: filter.showBottom,
+                        onTap: () => _toggleFilter(
+                          (config) => config.copyWith(showBottom: !config.showBottom),
+                        ),
                       ),
                       _FilterChip(
                         key: const ValueKey<String>('danmaku-filter-colored'),
@@ -201,6 +293,34 @@ class DanmakuSettingsPane extends StatelessWidget {
             ),
             const SizedBox(height: 14),
             const ControlCenterSectionTitle(title: '字体与描边'),
+            ControlCenterSwitchRow(
+              label: '纯白护眼',
+              switchKey: const ValueKey<String>('danmaku-monochrome-switch'),
+              value: filter.monochromeWhite,
+              onChanged: (value) => _toggleFilter(
+                (config) => config.copyWith(monochromeWhite: value),
+              ),
+            ),
+            ControlCenterSwitchRow(
+              label: '描边',
+              switchKey: const ValueKey<String>('danmaku-stroke-enabled-switch'),
+              value: filter.strokeEnabled,
+              onChanged: (value) => _toggleFilter(
+                (config) => config.copyWith(strokeEnabled: value),
+              ),
+            ),
+            if (filter.strokeEnabled)
+              ControlCenterSliderRow(
+                label: '描边粗细',
+                value: filter.strokeWidth,
+                min: 0.5,
+                max: 4,
+                displayValue: '${filter.strokeWidth.toStringAsFixed(1)} px',
+                sliderKey: const ValueKey<String>('danmaku-stroke-width-slider'),
+                onChanged: (value) => _toggleFilter(
+                  (config) => config.copyWith(strokeWidth: value),
+                ),
+              ),
             ControlCenterCard(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -249,21 +369,22 @@ class DanmakuSettingsPane extends StatelessWidget {
                           ),
                         ),
                       ),
-                      const SizedBox(width: 8),
-                      Checkbox(
-                        key: const ValueKey<String>('danmaku-bold-checkbox'),
-                        value: controller.danmakuBold,
-                        activeColor: kControlCenterAccent,
-                        visualDensity: VisualDensity.compact,
-                        materialTapTargetSize:
-                            MaterialTapTargetSize.shrinkWrap,
-                        onChanged: (value) =>
-                            controller.setDanmakuBold(value ?? true),
-                      ),
-                      const Text(
-                        '粗体',
-                        style: TextStyle(color: Colors.white70, fontSize: 12),
-                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      for (final (index, label) in ['常规', '中等', '粗体'].indexed)
+                        _FilterChip(
+                          key: ValueKey<String>('danmaku-font-weight-$index'),
+                          label: label,
+                          active: filter.fontWeightIndex == index,
+                          onTap: () => _toggleFilter(
+                            (config) => config.copyWith(fontWeightIndex: index),
+                          ),
+                        ),
                     ],
                   ),
                   const SizedBox(height: 10),
@@ -304,7 +425,7 @@ class DanmakuSettingsPane extends StatelessWidget {
                       onPressed: controller.resetDanmakuStyleDefaults,
                       icon: const Icon(Icons.restart_alt_rounded, size: 16),
                       label: const Text(
-                        '恢复默认设置',
+                        '一键恢复默认',
                         style: TextStyle(fontSize: 12),
                       ),
                     ),
@@ -316,8 +437,7 @@ class DanmakuSettingsPane extends StatelessWidget {
             const ControlCenterCard(
               color: Color(0xFF101822),
               child: Text(
-                '弹幕源搜索绑定、导入 XML/JSON 与屏蔽词仍保留在播放 OSD → 弹幕设置 → 高级设置中；'
-                '控制中心只做状态读写入口，不新建第二套弹幕管线。',
+                '搜索或导入弹幕、管理屏蔽词，请打开播放控制栏的弹幕高级设置。',
                 style: TextStyle(
                   color: Colors.white54,
                   fontSize: 11,

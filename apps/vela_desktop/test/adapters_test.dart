@@ -361,7 +361,9 @@ chain_1_rife=no
       expect(loaded.totalMergedCount, 1);
       final rep = pipeline.mergedComments.single;
       expect(pipeline.mergeCountFor(rep.id), 3);
-      expect(DanmakuLayoutEngine.formatMergedText(rep.text, 3), '名场面x3');
+      expect(rep.text, '名场面 ×3');
+      expect(pipeline.hasFormattedBurst(rep.id), isTrue);
+      expect(DanmakuLayoutEngine.formatMergedText('名场面', 3), '名场面x3');
     });
 
     test('DanmuApiSidecarClient searches anime and fetches bangumi episodes', () async {

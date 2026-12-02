@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:vela_core/vela_core.dart';
@@ -9,11 +10,7 @@ import '../danmaku/danmaku_layout_engine.dart';
 import '../danmaku/danmaku_style.dart';
 import '../danmaku/vela_danmaku_pipeline.dart';
 
-/// 120Hz+ high-refresh transparent danmaku overlay rendered directly on the
-/// Flutter overlay window above Plan B Vulkan video.
-///
-/// Uses Stage 0 `DanmakuArray` velocity-aware lane assignment so dense scenes
-/// (e.g. Ave Mujica) never overlap, jump lanes mid-flight, or obscure faces.
+/// Repaints the transparent danmaku layer independently of the video stage.
 class DanmakuCanvasOverlay extends StatefulWidget {
   const DanmakuCanvasOverlay({
     super.key,
@@ -58,404 +55,371 @@ class DanmakuCanvasOverlay extends StatefulWidget {
 abstract interface class DanmakuCanvasOverlayDebugHandle {
   int get spriteCacheLength;
   List<String> get spriteCacheKeys;
+  List<ui.Image> get cachedImages;
+  int get rasterCacheBytes;
+  int get rasterizedLastFrame;
   double get maxItemLifetimeSec;
 }
 
 class _DanmakuCanvasOverlayState extends State<DanmakuCanvasOverlay>
     implements DanmakuCanvasOverlayDebugHandle {
-  // The painter (and its expensive layout/text caches) must survive parent
-  // rebuilds; recreating it per build re-lays out the whole danmaku timeline
-  // and collapses the overlay to single-digit FPS on dense episodes.
-  late final _DanmakuPainter _painter = _DanmakuPainter(
-    repaint: widget.repaintListenable,
-    pipeline: widget.pipeline,
-    positionProvider: widget.positionProvider,
-    opacity: widget.opacity,
-    displayAreaFraction: widget.displayAreaFraction,
-    maxVisibleLanes: widget.maxVisibleLanes,
-    maxScreenDanmaku: widget.maxScreenDanmaku,
-    fontScale: widget.fontScale,
-    scrollSpeed: widget.scrollSpeed,
-    scaleWithScreen: widget.scaleWithScreen,
-    avoidSubtitles: widget.avoidSubtitles,
-    fontFamily: widget.fontFamily,
-    bold: widget.bold,
-    strokeStyle: widget.strokeStyle,
-  );
+  final _repaint = ValueNotifier<int>(0);
+  late _DanmakuPainter _painter;
 
-  void _syncPainter() {
-    final painter = _painter;
-    if (!identical(painter.pipeline, widget.pipeline)) {
-      painter.pipeline = widget.pipeline;
-      painter.clearCaches();
-    }
-    if (painter.fontFamily != widget.fontFamily || painter.bold != widget.bold) {
-      painter.fontFamily = widget.fontFamily;
-      painter.bold = widget.bold;
-      painter.clearCaches();
-    }
-    if (painter.strokeStyle != widget.strokeStyle) {
-      painter.strokeStyle = widget.strokeStyle;
-      painter._disposeSprites();
-    }
-    painter.positionProvider = widget.positionProvider;
-    painter.opacity = widget.opacity;
-    painter.displayAreaFraction = widget.displayAreaFraction;
-    painter.maxVisibleLanes = widget.maxVisibleLanes;
-    painter.maxScreenDanmaku = widget.maxScreenDanmaku;
-    painter.fontScale = widget.fontScale;
-    painter.scrollSpeed = widget.scrollSpeed;
-    painter.scaleWithScreen = widget.scaleWithScreen;
-    painter.avoidSubtitles = widget.avoidSubtitles;
+  VelaDanmakuPipeline? _velaPipeline(DanmakuCanvasOverlay overlay) {
+    final pipeline = overlay.pipeline;
+    return pipeline is VelaDanmakuPipeline ? pipeline : null;
+  }
+
+  void _createPainter() {
+    _painter = _DanmakuPainter(Listenable.merge([widget.repaintListenable, _repaint]));
   }
 
   @override
-  int get spriteCacheLength => _painter._spriteCache.length;
+  void initState() {
+    super.initState();
+    _createPainter();
+    _velaPipeline(widget)?.timelineChanges.addListener(_clearAndRepaint);
+  }
 
   @override
-  List<String> get spriteCacheKeys =>
-      List<String>.unmodifiable(_painter._spriteCache.keys);
+  void didUpdateWidget(covariant DanmakuCanvasOverlay oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(widget.pipeline, oldWidget.pipeline)) {
+      _velaPipeline(oldWidget)?.timelineChanges.removeListener(_clearAndRepaint);
+      _velaPipeline(widget)?.timelineChanges.addListener(_clearAndRepaint);
+      _clearAndRepaint();
+    }
+    if (!identical(widget.repaintListenable, oldWidget.repaintListenable)) {
+      _painter.clear();
+      _createPainter();
+    }
+    if (widget.visible != oldWidget.visible && !widget.visible) _painter.clear();
+  }
+
+  void _clearAndRepaint() {
+    _painter.invalidateTimeline(widget);
+    _repaint.value++;
+  }
 
   @override
-  double get maxItemLifetimeSec => _painter._maxItemLifetimeSec;
+  int get spriteCacheLength => _painter.sprites.length;
+
+  @override
+  List<String> get spriteCacheKeys => List.unmodifiable(_painter.sprites.keys);
+
+  @override
+  List<ui.Image> get cachedImages =>
+      List.unmodifiable(_painter.sprites.values.map((sprite) => sprite.image));
+
+  @override
+  int get rasterCacheBytes => _painter.spriteBytes;
+
+  @override
+  int get rasterizedLastFrame => _painter.rasterizedLastFrame;
+
+  @override
+  double get maxItemLifetimeSec => _painter.layout?.maxItemLifetimeSec ?? 0;
 
   @override
   void dispose() {
-    _painter.clearCaches();
+    _velaPipeline(widget)?.timelineChanges.removeListener(_clearAndRepaint);
+    _painter.clear();
+    _repaint.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    if (!widget.visible) {
-      return const SizedBox.shrink();
-    }
-    _syncPainter();
+    if (!widget.visible) return const SizedBox.shrink();
     final dpr = MediaQuery.devicePixelRatioOf(context);
-    if ((_painter.dpr - dpr).abs() > 0.01) {
-      _painter.dpr = dpr;
-      _painter.clearCaches();
-    }
+    if (_painter.configure(widget, dpr)) _repaint.value++;
     return RepaintBoundary(
-      child: CustomPaint(
-        painter: _painter,
-        size: Size.infinite,
-      ),
+      child: CustomPaint(painter: _painter, size: Size.infinite),
     );
   }
 }
 
 class _DanmakuPainter extends CustomPainter {
-  _DanmakuPainter({
-    required Listenable repaint,
-    required this.pipeline,
-    required this.positionProvider,
-    required this.opacity,
-    required this.displayAreaFraction,
-    required this.maxVisibleLanes,
-    required this.maxScreenDanmaku,
-    required this.fontScale,
-    required this.scrollSpeed,
-    required this.scaleWithScreen,
-    required this.avoidSubtitles,
-    required this.fontFamily,
-    required this.bold,
-    required this.strokeStyle,
-  }) : super(repaint: repaint);
+  _DanmakuPainter(Listenable repaint) : super(repaint: repaint);
 
-  DanmakuPipeline pipeline;
-  Duration Function() positionProvider;
-  double opacity;
-  double displayAreaFraction;
-  int maxVisibleLanes;
-  int maxScreenDanmaku;
-  double fontScale;
-  double scrollSpeed;
-  bool scaleWithScreen;
-  bool avoidSubtitles;
-  String fontFamily;
-  bool bold;
-  DanmakuStrokeStyle strokeStyle;
-  double dpr = 1.0;
+  static const _maxRasterBytes = 24 * 1024 * 1024;
+  static const _rasterQuota = 10;
+  static const _prewarm = Duration(milliseconds: 150);
+  static const _fontFallback = ['Microsoft YaHei UI', 'sans-serif'];
 
-  void clearCaches() {
-    _cachedLayout = const <DanmakuLayoutItem>[];
-    _cachedRevision = -1;
-    _cachedStyleSignature = '';
-    _maxItemLifetimeSec = 16.0;
-    _disposeSprites();
-    _widthCache.clear();
+  final sprites = <String, _DanmakuSprite>{};
+  final _widths = <(String, double), double>{};
+  final _imagePaint = Paint()..filterQuality = FilterQuality.low;
+  int spriteBytes = 0;
+  int rasterizedLastFrame = 0;
+
+  DanmakuLayoutEngine? layout;
+  Size? _layoutSize;
+  int? _lastSeek;
+  late DanmakuCanvasOverlay _widget;
+  ({double area, int lanes, int active, double font, bool scaled, bool avoidSubs,
+    String family, int weight, DanmakuStrokeStyle stroke, double strokeWidth,
+    bool white, double dpr, double scrollSpeed})? _style;
+  double? _opacity;
+
+  void invalidateTimeline(DanmakuCanvasOverlay widget) {
+    final dpr = _style?.dpr;
+    if (dpr != null) configure(widget, dpr, invalidate: true);
   }
 
-  void _disposeSprites() {
-    for (final sprite in _spriteCache.values) {
+  bool configure(
+    DanmakuCanvasOverlay widget,
+    double dpr, {
+    bool invalidate = false,
+  }) {
+    _widget = widget;
+    final pipeline = widget.pipeline;
+    final vela = pipeline is VelaDanmakuPipeline ? pipeline : null;
+    final config = vela?.filterConfig ?? DanmakuFilterConfig.defaults;
+    final legacy = vela?.presentationStyle;
+    final configured = legacy != null || vela?.hasPresentationPreferences == true;
+    final style = (
+      area: configured ? config.displayArea : widget.displayAreaFraction,
+      lanes: configured ? config.maxVisibleLanes : widget.maxVisibleLanes,
+      active: widget.maxScreenDanmaku,
+      font: configured ? config.fontScale : widget.fontScale,
+      scaled: legacy?.scaleWithScreen ?? widget.scaleWithScreen,
+      avoidSubs: legacy?.avoidSubtitles ?? widget.avoidSubtitles,
+      family: legacy?.fontFamily ?? widget.fontFamily,
+      weight: configured ? config.fontWeightIndex : (widget.bold ? 2 : 0),
+      stroke: config.strokeEnabled
+          ? legacy?.strokeStyle ?? widget.strokeStyle
+          : DanmakuStrokeStyle.none,
+      strokeWidth: config.strokeWidth,
+      white: config.monochromeWhite,
+      dpr: dpr,
+      scrollSpeed: legacy?.scrollSpeed ?? widget.scrollSpeed,
+    );
+    final opacity = configured ? config.opacity : widget.opacity;
+    final changed = _style != style || _opacity != opacity;
+    if (invalidate || _style != style) clear();
+    _style = style;
+    _opacity = opacity;
+    return changed;
+  }
+
+  void clear() {
+    layout = null;
+    _layoutSize = null;
+    _widths.clear();
+    for (final sprite in sprites.values) {
       sprite.image.dispose();
     }
-    _spriteCache.clear();
+    sprites.clear();
+    spriteBytes = 0;
   }
 
-  static const double _referenceCanvasHeight = 1080.0;
-  static const double _referenceFontSize = 38.0;
-  static const double _nonScaledReferenceFontSize = 32.0;
-  static const List<String> _fontFamilyFallback = <String>[
-    'Microsoft YaHei UI',
-    'sans-serif',
-  ];
-
-  // Lane pitch in multiples of the font size; matches Bilibili's tighter rows.
-  static const double _lanePitch = 1.5;
-
-  // Pre-composited sprites: outline + fill are rasterized opaquely once, then
-  // drawn with group opacity. This matches libass `\alpha` semantics and keeps
-  // the fill bright (tinting the fill itself would darken it under the outline).
-  final Map<String, _DanmakuSprite> _spriteCache = <String, _DanmakuSprite>{};
-  final Map<String, double> _widthCache = <String, double>{};
-  final Set<String> _inFrameKeys = <String>{};
-  final Paint _imagePaint = Paint()..filterQuality = FilterQuality.low;
-
-  // Cached deterministic DanmakuArray layout.
-  List<DanmakuLayoutItem> _cachedLayout = const <DanmakuLayoutItem>[];
-  int _cachedRevision = -1;
-  int _cachedWidth = -1;
-  int _cachedHeight = -1;
-  double _cachedArea = -1.0;
-  int _cachedMaxLanes = -1;
-  double _maxItemLifetimeSec = 16.0;
-  String _cachedFallbackSignature = '';
-  String _cachedStyleSignature = '';
+  DanmakuLayoutEngine _ensureLayout(
+    Size size,
+    Duration now,
+    VelaDanmakuPipeline? pipeline,
+  ) {
+    final config = pipeline?.filterConfig ?? DanmakuFilterConfig.defaults;
+    final style = _style!;
+    final scroll = Duration(
+      microseconds: (config.durationSeconds / style.scrollSpeed * 1000000).round(),
+    );
+    final fixed = Duration(microseconds: (config.durationSeconds * 1000000).round());
+    final currentLayout = layout;
+    if (pipeline != null && currentLayout != null && _layoutSize == size) {
+      return currentLayout;
+    }
+    final comments = pipeline?.mergedComments ?? _widget.pipeline.queryWindow(
+      now,
+      lookbehind: scroll > fixed ? scroll : fixed,
+      lookahead: _prewarm,
+    );
+    if (currentLayout != null && _layoutSize == size &&
+        listEquals(currentLayout.comments, comments)) {
+      return currentLayout;
+    }
+    final referenceFont = style.scaled ? 38 * size.height / 1080 : 32.0;
+    final baseFont = math.max(10.0, referenceFont * style.font);
+    _layoutSize = size;
+    return layout = DanmakuLayoutEngine(
+      comments: comments,
+      canvasWidth: size.width,
+      canvasHeight: size.height,
+      measureWidth: _measureTextWidth,
+      mergeCountFor: pipeline?.mergeCountFor,
+      hasFormattedBurst: pipeline?.hasFormattedBurst,
+      displayAreaFraction: style.area,
+      maxVisibleLanes: style.lanes,
+      maxScreenDanmaku: style.active,
+      baseFontSize: baseFont,
+      laneHeight: baseFont * config.lineHeightScale,
+      lineHeightScale: config.lineHeightScale,
+      topPadding: 0,
+      bottomPadding: style.avoidSubs
+          ? math.max(40.0, size.height * 0.15)
+          : 0,
+      horizontalGap: baseFont * (12 / 38),
+      scrollDuration: scroll,
+      fixedDuration: fixed,
+      followPlaybackSpeed: config.followPlaybackSpeed,
+    );
+  }
 
   @override
   void paint(Canvas canvas, Size size) {
     if (size.isEmpty) return;
 
-    final now = positionProvider();
-    final nowSec = now.inMicroseconds / 1000000.0;
-    final items = _ensureLayout(size, now);
-    if (items.isEmpty) return;
+    final now = _widget.positionProvider();
+    final pipe = _widget.pipeline;
+    final pipeline = pipe is VelaDanmakuPipeline ? pipe : null;
+    final engine = _ensureLayout(size, now, pipeline);
+    final seek = pipeline?.seekRevision;
+    final items = engine.advance(
+      now,
+      seek: _lastSeek != seek,
+      rate: pipeline?.playbackRate ?? 1,
+    );
+    _lastSeek = seek;
+    rasterizedLastFrame = 0;
+    final rate = pipeline?.playbackRate ?? 1;
+    final prewarmUntil = now + _prewarm * rate;
+    _prewarmSprites(engine, prewarmUntil, items.isEmpty ? _rasterQuota : 3);
 
-    final minStartSec = nowSec - _maxItemLifetimeSec;
-
-    // Binary search first item whose startTimeSec >= minStartSec, then walk
-    // backwards slightly to catch fixed/long-duration overlap cleanly.
-    var idx = _lowerBoundStart(items, minStartSec);
-    if (idx > 0) idx--;
-
-    _inFrameKeys.clear();
-    _imagePaint.color =
-        Color.fromRGBO(255, 255, 255, opacity.clamp(0.0, 1.0));
-
-    for (var i = idx; i < items.length; i++) {
-      final item = items[i];
-      if (item.startTimeSec > nowSec) break;
-
-      // Scrolling comments are culled purely by geometry below, so a stale or
-      // mismatched lifetime can never erase them before they exit the canvas.
-      // Fixed comments still end on their scheduled lifetime.
-      final isFixed = item.comment.mode == DanmakuMode.topFixed ||
-          item.comment.mode == DanmakuMode.bottomFixed;
-      if (isFixed && item.endTimeSec < nowSec) continue;
-
-      final comment = item.comment;
-      final elapsed = nowSec - item.startTimeSec;
-
-      if (isFixed) {
-        // Center on the rasterized glyph width instead of the layout estimate
-        // so merged `xN` labels sit exactly in the middle of the stage.
-        final sprite = _obtainSprite(item);
-        _inFrameKeys.add(sprite.key);
-        final fillWidth = sprite.width - sprite.pad * 2;
-        final x = (size.width - fillWidth) * 0.5;
-        _paintComment(canvas, item, sprite, Offset(x, item.y));
-        continue;
-      }
-
-      final x = comment.mode == DanmakuMode.reverseScrollLtr
-          ? -item.width + elapsed * item.velocity
-          : size.width - elapsed * item.velocity;
-      if (x + item.width < -16 || x > size.width + 16) continue;
-
-      final sprite = _obtainSprite(item);
-      _inFrameKeys.add(sprite.key);
+    _imagePaint.color = Colors.white.withValues(alpha: _opacity!.clamp(0, 1));
+    canvas.save();
+    canvas.clipRect(Offset.zero & size);
+    for (final item in items) {
+      final elapsed = engine.animationTimeSec - item.startTimeSec;
+      final x = switch (item.comment.mode) {
+        DanmakuMode.topFixed || DanmakuMode.bottomFixed => (size.width - item.width) / 2,
+        DanmakuMode.reverseScrollLtr => -item.width + elapsed * item.velocity,
+        _ => size.width - elapsed * item.velocity,
+      };
+      final sprite = _obtainSprite(item.displayText, item.fontSize, item.comment.colorArgb);
+      if (sprite == null) continue;
       _paintComment(canvas, item, sprite, Offset(x, item.y));
     }
+    canvas.restore();
 
-    while (_spriteCache.length > 320) {
-      String? victimKey;
-      for (final candidateKey in _spriteCache.keys) {
-        if (!_inFrameKeys.contains(candidateKey)) {
-          victimKey = candidateKey;
-          break;
-        }
-      }
-      if (victimKey == null) break;
-      _spriteCache.remove(victimKey)?.image.dispose();
-    }
-    _inFrameKeys.clear();
-    if (_widthCache.length > 2400) {
-      _widthCache.clear();
+    _prewarmSprites(engine, prewarmUntil, _rasterQuota);
+  }
+
+  void _prewarmSprites(DanmakuLayoutEngine engine, Duration until, int limit) {
+    if (rasterizedLastFrame >= limit) return;
+    for (final comment in engine.upcoming(until).take(2 * _rasterQuota)) {
+      final description = engine.describe(comment);
+      _obtainSprite(description.text, description.fontSize, comment.colorArgb);
+      if (rasterizedLastFrame >= limit) break;
     }
   }
 
-  List<DanmakuLayoutItem> _ensureLayout(Size size, Duration now) {
-    final w = size.width.round();
-    final h = size.height.round();
-    final styleSignature =
-        '${fontScale.toStringAsFixed(2)}|${scrollSpeed.toStringAsFixed(2)}|$scaleWithScreen|$avoidSubtitles|$fontFamily|${bold ? 1 : 0}|${strokeStyle.name}';
-    final referenceFont = scaleWithScreen
-        ? _referenceFontSize * size.height / _referenceCanvasHeight
-        : _nonScaledReferenceFontSize;
-    final baseFontSize = math.max(10.0, referenceFont * fontScale);
-    final scale = baseFontSize / _referenceFontSize;
-    final baseScrollSec =
-        DanmakuLayoutEngine.defaultScrollDuration.inMicroseconds / 1000000.0;
-    // Constant pixel speed across window sizes: a 1920-wide stage keeps the
-    // 14s baseline, smaller stages (e.g. the 640-wide PiP) complete sooner so
-    // glyphs do not crawl relative to the normal window.
-    final scrollDuration = Duration(
-      microseconds: math.max(
-        1,
-        (baseScrollSec * (w / 1920.0) / math.max(0.1, scrollSpeed)) * 1000000,
-      ).round(),
-    );
-    final bottomPadding = avoidSubtitles
-        ? math.max(40.0, size.height * 0.15)
-        : 32.0 * scale;
-
-    final pipe = pipeline;
-    if (pipe is VelaDanmakuPipeline) {
-      final rev = pipe.timelineRevision;
-      final effectiveLanes =
-          math.min(maxVisibleLanes, pipe.filterConfig.maxVisibleLanes);
-      if (_cachedRevision == rev &&
-          _cachedWidth == w &&
-          _cachedHeight == h &&
-          (_cachedArea - displayAreaFraction).abs() < 0.001 &&
-          _cachedMaxLanes == effectiveLanes &&
-          _cachedStyleSignature == styleSignature) {
-        return _cachedLayout;
-      }
-
-      final comments = pipe.mergedComments;
-      final mergeCounts = <String, int>{};
-      for (final c in comments) {
-        final count = pipe.mergeCountFor(c.id);
-        if (count > 1) {
-          mergeCounts[c.id] = count;
-        }
-      }
-
-      _cachedLayout = DanmakuLayoutEngine.layout(
-        comments: comments,
-        mergeCounts: mergeCounts,
-        canvasWidth: size.width,
-        canvasHeight: size.height,
-        measureWidth: _measureTextWidth,
-        displayAreaFraction: displayAreaFraction,
-        maxVisibleLanes: effectiveLanes,
-        maxScreenDanmaku: maxScreenDanmaku,
-        baseFontSize: baseFontSize,
-        laneHeight: baseFontSize * _lanePitch,
-        topPadding: 0,
-        bottomPadding: bottomPadding,
-        horizontalGap: 12.0 * scale,
-        scrollDuration: scrollDuration,
-      );
-      _cachedRevision = rev;
-      _cachedWidth = w;
-      _cachedHeight = h;
-      _cachedArea = displayAreaFraction;
-      _cachedMaxLanes = effectiveLanes;
-      _cachedStyleSignature = styleSignature;
-      _updateMaxItemLifetime(_cachedLayout);
-      return _cachedLayout;
-    }
-
-    // Fallback for generic/fake DanmakuPipeline implementations (e.g. widget tests).
-    final window = pipe.queryWindow(
-      now,
-      lookbehind: DanmakuLayoutEngine.defaultScrollDuration,
-      lookahead: const Duration(milliseconds: 150),
-    );
-    final signature = window.isEmpty
-        ? ''
-        : '${window.length}:${window.first.id}:${window.last.id}';
-    if (_cachedFallbackSignature == signature &&
-        _cachedWidth == w &&
-        _cachedHeight == h &&
-        (_cachedArea - displayAreaFraction).abs() < 0.001 &&
-        _cachedMaxLanes == maxVisibleLanes &&
-        _cachedStyleSignature == styleSignature) {
-      return _cachedLayout;
-    }
-
-    _cachedLayout = DanmakuLayoutEngine.layout(
-      comments: window,
-      canvasWidth: size.width,
-      canvasHeight: size.height,
-      measureWidth: _measureTextWidth,
-      displayAreaFraction: displayAreaFraction,
-      maxVisibleLanes: maxVisibleLanes,
-      maxScreenDanmaku: maxScreenDanmaku,
-      baseFontSize: baseFontSize,
-      laneHeight: baseFontSize * _lanePitch,
-      topPadding: 0,
-      bottomPadding: bottomPadding,
-      horizontalGap: 12.0 * scale,
-      scrollDuration: scrollDuration,
-    );
-    _cachedFallbackSignature = signature;
-    _cachedWidth = w;
-    _cachedHeight = h;
-    _cachedArea = displayAreaFraction;
-    _cachedMaxLanes = maxVisibleLanes;
-    _cachedStyleSignature = styleSignature;
-    _updateMaxItemLifetime(_cachedLayout);
-    return _cachedLayout;
+  TextPainter _textPainter(
+    String text,
+    double fontSize, {
+    Color? color,
+    Paint? foreground,
+  }) {
+    final style = _style!;
+    return TextPainter(
+      text: TextSpan(
+        text: text,
+        style: TextStyle(
+          color: color,
+          foreground: foreground,
+          fontSize: fontSize,
+          fontFamily: style.family,
+          fontFamilyFallback: _fontFallback,
+          fontWeight: const [FontWeight.w400, FontWeight.w500, FontWeight.w700][style.weight],
+          height: 1.0,
+        ),
+      ),
+      textDirection: TextDirection.ltr,
+      maxLines: 1,
+      ellipsis: '…',
+    )..layout(maxWidth: math.max(1, 4090 / style.dpr - 2 * _padding));
   }
 
-  void _updateMaxItemLifetime(List<DanmakuLayoutItem> items) {
-    var maxLife = 0.0;
-    for (final item in items) {
-      final life = item.endTimeSec - item.startTimeSec;
-      if (life > maxLife) maxLife = life;
-    }
-    _maxItemLifetimeSec = (maxLife + 2.0).clamp(8.0, 120.0);
-  }
+  double get _padding => _style!.stroke == DanmakuStrokeStyle.none
+      ? 2
+      : _style!.strokeWidth * 1.5 + 2;
 
   double _measureTextWidth(String text, double fontSize) {
-    final key =
-        '$text|${fontSize.toStringAsFixed(1)}|$fontFamily|${bold ? 1 : 0}';
-    return _widthCache.putIfAbsent(key, () {
-      final tp = TextPainter(
-        text: TextSpan(
-          text: text,
-          style: TextStyle(
-            fontSize: fontSize,
-            fontFamily: fontFamily,
-            fontFamilyFallback: _fontFamilyFallback,
-            fontWeight: bold ? FontWeight.w700 : FontWeight.w400,
-            height: 1.2,
-          ),
-        ),
-        textDirection: TextDirection.ltr,
-        maxLines: 1,
-      )..layout();
-      return tp.width;
-    });
+    final key = (text, fontSize);
+    final cached = _widths[key];
+    if (cached != null) return cached;
+    final painter = _textPainter(text, fontSize);
+    final width = painter.width;
+    painter.dispose();
+    _rememberWidth(key, width);
+    return width;
   }
 
-  static int _lowerBoundStart(List<DanmakuLayoutItem> list, double targetSec) {
-    var lo = 0;
-    var hi = list.length;
-    while (lo < hi) {
-      final mid = (lo + hi) >> 1;
-      if (list[mid].startTimeSec < targetSec) {
-        lo = mid + 1;
-      } else {
-        hi = mid;
-      }
+  void _rememberWidth((String, double) key, double width) {
+    if (_widths.length >= 2400) _widths.remove(_widths.keys.first);
+    _widths[key] = width;
+  }
+
+  _DanmakuSprite? _obtainSprite(String text, double fontSize, int colorArgb) {
+    final style = _style!;
+    final color = style.white ? Colors.white : Color(colorArgb);
+    final key = '$text|${color.toARGB32()}|$fontSize';
+    final cached = sprites.remove(key);
+    if (cached != null) {
+      sprites[key] = cached;
+      return cached;
     }
-    return lo;
+    if (rasterizedLastFrame >= _rasterQuota) return null;
+
+    final fill = _textPainter(text, fontSize, color: color);
+    _rememberWidth((text, fontSize), fill.width);
+    final pad = _padding;
+    final widthPx = ((fill.width + 2 * pad) * style.dpr).ceil();
+    final heightPx = ((fill.height + 2 * pad) * style.dpr).ceil();
+    final bytes = widthPx * heightPx * 4;
+    if (bytes > _maxRasterBytes) {
+      fill.dispose();
+      return null;
+    }
+    while (spriteBytes + bytes > _maxRasterBytes) {
+      final victim = sprites.remove(sprites.keys.first)!;
+      spriteBytes -= victim.bytes;
+      victim.image.dispose();
+    }
+
+    final recorder = ui.PictureRecorder();
+    final recording = Canvas(recorder)..scale(style.dpr);
+    final origin = Offset(pad, pad);
+    if (style.stroke != DanmakuStrokeStyle.none) {
+      final shadow = style.stroke == DanmakuStrokeStyle.shadow45;
+      final outline = _textPainter(
+        text,
+        fontSize,
+        foreground: Paint()
+          ..color = Colors.black
+          ..style = shadow ? PaintingStyle.fill : PaintingStyle.stroke
+          ..strokeJoin = StrokeJoin.round
+          ..strokeWidth = style.strokeWidth,
+      );
+      outline.paint(
+        recording,
+        shadow ? origin + Offset(style.strokeWidth, style.strokeWidth) : origin,
+      );
+      outline.dispose();
+    }
+    fill.paint(recording, origin);
+    final picture = recorder.endRecording();
+    try {
+      final image = picture.toImageSync(widthPx, heightPx);
+      final sprite = _DanmakuSprite(image, style.dpr, pad, fill.height);
+      sprites[key] = sprite;
+      spriteBytes += sprite.bytes;
+      rasterizedLastFrame++;
+      return sprite;
+    } finally {
+      picture.dispose();
+      fill.dispose();
+    }
   }
 
   void _paintComment(
@@ -465,18 +429,11 @@ class _DanmakuPainter extends CustomPainter {
     Offset offset,
   ) {
     if (item.comment.isSelf) {
-      final textW = sprite.width - sprite.pad * 2;
-      final textH = sprite.height - sprite.pad * 2;
       final pill = RRect.fromRectAndRadius(
-        Rect.fromLTWH(offset.dx - 6, offset.dy - 2, textW + 12, textH + 4),
+        Rect.fromLTWH(offset.dx - 6, offset.dy - 2, item.width + 12, sprite.textHeight + 4),
         const Radius.circular(6),
       );
-      canvas.drawRRect(
-        pill,
-        Paint()
-          ..color = const Color(0x6612B5F5)
-          ..style = PaintingStyle.fill,
-      );
+      canvas.drawRRect(pill, Paint()..color = const Color(0x6612B5F5));
       canvas.drawRRect(
         pill,
         Paint()
@@ -485,186 +442,32 @@ class _DanmakuPainter extends CustomPainter {
           ..strokeWidth = 1.2,
       );
     }
-    // Sprites are rasterized at dpr resolution; draw them into their logical
-    // bounds with group alpha via `_imagePaint` so the opaque fill stays bright
-    // (libass `\alpha` semantics) without per-sprite saveLayer overhead.
+    final width = sprite.image.width.toDouble();
+    final height = sprite.image.height.toDouble();
     canvas.drawImageRect(
       sprite.image,
-      Rect.fromLTWH(
-        0,
-        0,
-        sprite.image.width.toDouble(),
-        sprite.image.height.toDouble(),
-      ),
+      Rect.fromLTWH(0, 0, width, height),
       Rect.fromLTWH(
         offset.dx - sprite.pad,
         offset.dy - sprite.pad,
-        sprite.width,
-        sprite.height,
+        width / sprite.dpr,
+        height / sprite.dpr,
       ),
       _imagePaint,
     );
   }
 
-  TextSpan _buildSpan(
-    DanmakuLayoutItem item, {
-    required TextStyle baseStyle,
-    required TextStyle countStyle,
-  }) {
-    if (item.mergeCount <= 1) {
-      return TextSpan(text: item.comment.text, style: baseStyle);
-    }
-    return TextSpan(
-      style: baseStyle,
-      children: <InlineSpan>[
-        TextSpan(text: item.comment.text),
-        TextSpan(text: 'x${item.mergeCount}', style: countStyle),
-      ],
-    );
-  }
-
-  _DanmakuSprite _obtainSprite(DanmakuLayoutItem item) {
-    final key =
-        '${item.displayText}|${item.comment.colorArgb}|${item.fontSize.toStringAsFixed(1)}|${item.mergeCount}|${dpr.toStringAsFixed(2)}|$fontFamily|${bold ? 1 : 0}|${strokeStyle.name}';
-    final cached = _spriteCache.remove(key);
-    if (cached != null) {
-      _spriteCache[key] = cached;
-      return cached;
-    }
-
-    final double outlineRadius;
-    final double shadowOffset;
-    switch (strokeStyle) {
-      case DanmakuStrokeStyle.heavy:
-        outlineRadius = (item.fontSize / 12).clamp(1.8, 3.6);
-        shadowOffset = 0;
-      case DanmakuStrokeStyle.outline:
-        // 1.5x the classic thin outline for clearer edges on bright scenes.
-        outlineRadius = math.max(1.2, item.fontSize / 44.0);
-        shadowOffset = 0;
-      case DanmakuStrokeStyle.shadow45:
-        outlineRadius = 0;
-        shadowOffset = math.max(1.4, item.fontSize * 0.05);
-      case DanmakuStrokeStyle.none:
-        outlineRadius = 0;
-        shadowOffset = 0;
-    }
-    final pad = math.max(outlineRadius, shadowOffset) + 1.0;
-    final weight = bold ? FontWeight.w700 : FontWeight.w400;
-
-    final fillColor = Color(item.comment.colorArgb);
-    final fillBase = TextStyle(
-      color: fillColor,
-      fontSize: item.fontSize,
-      fontFamily: fontFamily,
-      fontFamilyFallback: _fontFamilyFallback,
-      fontWeight: weight,
-      height: 1.2,
-    );
-    final fillCount = TextStyle(
-      color: fillColor,
-      fontSize: item.fontSize,
-      fontFamily: fontFamily,
-      fontFamilyFallback: _fontFamilyFallback,
-      fontWeight: weight,
-      fontStyle: FontStyle.italic,
-      height: 1.2,
-    );
-    final fill = TextPainter(
-      text: _buildSpan(item, baseStyle: fillBase, countStyle: fillCount),
-      textDirection: TextDirection.ltr,
-      maxLines: 1,
-    )..layout();
-
-    const outlineColor = Color(0xFF000000);
-    final outline = TextPainter(
-      text: _buildSpan(
-        item,
-        baseStyle: fillBase.copyWith(color: outlineColor),
-        countStyle: fillCount.copyWith(color: outlineColor),
-      ),
-      textDirection: TextDirection.ltr,
-      maxLines: 1,
-    )..layout();
-
-    final width = fill.width + pad * 2;
-    final height = fill.height + pad * 2;
-
-    final recorder = ui.PictureRecorder();
-    final recording = Canvas(recorder);
-    recording.scale(dpr);
-    final base = Offset(pad, pad);
-    switch (strokeStyle) {
-      case DanmakuStrokeStyle.heavy:
-        final diagonal = outlineRadius * 0.7071;
-        outline.paint(recording, base + Offset(-outlineRadius, 0));
-        outline.paint(recording, base + Offset(outlineRadius, 0));
-        outline.paint(recording, base + Offset(0, -outlineRadius));
-        outline.paint(recording, base + Offset(0, outlineRadius));
-        outline.paint(recording, base + Offset(-diagonal, -diagonal));
-        outline.paint(recording, base + Offset(diagonal, -diagonal));
-        outline.paint(recording, base + Offset(-diagonal, diagonal));
-        outline.paint(recording, base + Offset(diagonal, diagonal));
-      case DanmakuStrokeStyle.outline:
-        outline.paint(recording, base + Offset(-outlineRadius, 0));
-        outline.paint(recording, base + Offset(outlineRadius, 0));
-        outline.paint(recording, base + Offset(0, -outlineRadius));
-        outline.paint(recording, base + Offset(0, outlineRadius));
-      case DanmakuStrokeStyle.shadow45:
-        outline.paint(recording, base + Offset(shadowOffset, shadowOffset));
-      case DanmakuStrokeStyle.none:
-        break;
-    }
-    fill.paint(recording, base);
-    final picture = recorder.endRecording();
-    final image = picture.toImageSync(
-      (width * dpr).ceil(),
-      (height * dpr).ceil(),
-    );
-    picture.dispose();
-    fill.dispose();
-    outline.dispose();
-
-    final sprite = _DanmakuSprite(
-      key: key,
-      image: image,
-      width: width,
-      height: height,
-      pad: pad,
-    );
-    _spriteCache[key] = sprite;
-    return sprite;
-  }
-
   @override
-  bool shouldRepaint(covariant _DanmakuPainter oldDelegate) {
-    return oldDelegate.opacity != opacity ||
-        oldDelegate.displayAreaFraction != displayAreaFraction ||
-        oldDelegate.maxVisibleLanes != maxVisibleLanes ||
-        oldDelegate.maxScreenDanmaku != maxScreenDanmaku ||
-        oldDelegate.fontScale != fontScale ||
-        oldDelegate.scrollSpeed != scrollSpeed ||
-        oldDelegate.scaleWithScreen != scaleWithScreen ||
-        oldDelegate.avoidSubtitles != avoidSubtitles ||
-        oldDelegate.fontFamily != fontFamily ||
-        oldDelegate.bold != bold ||
-        oldDelegate.strokeStyle != strokeStyle ||
-        oldDelegate.pipeline != pipeline;
-  }
+  bool shouldRepaint(covariant _DanmakuPainter oldDelegate) => true;
 }
 
 class _DanmakuSprite {
-  const _DanmakuSprite({
-    required this.key,
-    required this.image,
-    required this.width,
-    required this.height,
-    required this.pad,
-  });
+  const _DanmakuSprite(this.image, this.dpr, this.pad, this.textHeight);
 
-  final String key;
   final ui.Image image;
-  final double width;
-  final double height;
+  final double dpr;
   final double pad;
+  final double textHeight;
+
+  int get bytes => image.width * image.height * 4;
 }

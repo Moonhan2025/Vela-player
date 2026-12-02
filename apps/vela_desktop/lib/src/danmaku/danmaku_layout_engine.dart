@@ -2,8 +2,7 @@ import 'dart:math' as math;
 
 import 'package:vela_core/vela_core.dart';
 
-/// Positioned danmaku item produced deterministically by [DanmakuLayoutEngine]
-/// so comments never jump lanes mid-flight or collide in dense scenes.
+/// Positioned danmaku item. Times belong to the animation clock.
 class DanmakuLayoutItem {
   const DanmakuLayoutItem({
     required this.comment,
@@ -30,83 +29,77 @@ class DanmakuLayoutItem {
   final double velocity;
 }
 
-class _ActiveLaneEntry {
-  const _ActiveLaneEntry({
-    required this.y,
-    required this.height,
-    required this.startTime,
-    required this.endTime,
-    required this.length,
-    required this.velocity,
-  });
-
-  final double y;
-  final double height;
-  final double startTime;
-  final double endTime;
-  final double length;
-  final double velocity;
-}
-
-class _PendingItem {
-  _PendingItem({
-    required this.comment,
-    required this.mergeCount,
-    required this.displayText,
-    required this.startTime,
-    required this.endTime,
-    required this.fontSize,
-    required this.width,
-  });
-
-  final DanmakuComment comment;
-  final int mergeCount;
-  final String displayText;
-  final double startTime;
-  final double endTime;
-  final double fontSize;
-  final double width;
-  bool dropped = false;
-}
-
-/// Deterministic danmaku layout engine ported from Stage 0 `uosc_danmaku`'s
-/// `DanmakuArray` (`modules/parse.lua`).
-///
-/// Enforces:
-/// 1) Logarithmic font scaling and `xN` suffix formatting for merged repeats.
-/// 2) Per-screen active comment limit ([maxScreenDanmaku]) preserving `isSelf`.
-/// 3) Velocity-aware catch-up collision checks (`rollingDanmakuCollides`).
-/// 4) Strict [maxVisibleLanes] and [displayAreaFraction] bounds.
+/// Advances through an immutable, timestamp-sorted timeline once during
+/// ordinary playback. Seeks binary-search the earliest potentially live item.
 class DanmakuLayoutEngine {
-  const DanmakuLayoutEngine._();
+  DanmakuLayoutEngine({
+    required this.comments,
+    required this.canvasWidth,
+    required this.canvasHeight,
+    required this.measureWidth,
+    this.mergeCountFor,
+    this.hasFormattedBurst,
+    this.displayAreaFraction = 0.55,
+    this.maxVisibleLanes = 12,
+    this.maxScreenDanmaku = 28,
+    this.baseFontSize = 26,
+    this.laneHeight = 34,
+    this.lineHeightScale = 1.2,
+    this.topPadding = 16,
+    this.bottomPadding = 32,
+    this.horizontalGap = 24,
+    this.scrollDuration = defaultScrollDuration,
+    this.fixedDuration = defaultFixedDuration,
+    this.followPlaybackSpeed = true,
+  });
 
-  static const Duration defaultScrollDuration = Duration(seconds: 14);
-  static const Duration defaultFixedDuration = Duration(seconds: 5);
+  static const defaultScrollDuration = Duration(seconds: 14);
+  static const defaultFixedDuration = Duration(seconds: 5);
 
-  /// Stage 0 logarithmic font growth for merged duplicate comments.
+  final List<DanmakuComment> comments;
+  final double canvasWidth;
+  final double canvasHeight;
+  final double Function(String text, double fontSize) measureWidth;
+  final int Function(String id)? mergeCountFor;
+  final bool Function(String id)? hasFormattedBurst;
+  final double displayAreaFraction;
+  final int maxVisibleLanes;
+  final int maxScreenDanmaku;
+  final double baseFontSize;
+  final double laneHeight;
+  final double lineHeightScale;
+  final double topPadding;
+  final double bottomPadding;
+  final double horizontalGap;
+  final Duration scrollDuration;
+  final Duration fixedDuration;
+  final bool followPlaybackSpeed;
+
+  final _active = <DanmakuLayoutItem>[];
+  int _nextIndex = 0;
+  int _prewarmIndex = 0;
+  Duration? _lastPosition;
+  double _animationTimeSec = 0;
+
+  double get animationTimeSec => _animationTimeSec;
+  double get maxItemLifetimeSec =>
+      math.max(scrollDuration.inMicroseconds, fixedDuration.inMicroseconds) /
+      Duration.microsecondsPerSecond;
+
   static double mergedFontSize(
     double baseSize,
     int mergeCount, {
-    double growth = 8.0,
-    double maxSize = 100.0,
+    double growth = 8,
+    double maxSize = 100,
   }) {
     if (mergeCount <= 1) return baseSize;
     final scaled = baseSize + (growth * math.log(mergeCount)).roundToDouble();
     return math.min(math.max(baseSize, maxSize), scaled);
   }
 
-  /// Formats display text with an `xN` suffix when duplicates were merged,
-  /// matching `uosc_danmaku`'s ASS text (no separating space).
-  static String formatMergedText(String rawText, int mergeCount) {
-    if (mergeCount <= 1) return rawText;
-    return '${rawText}x$mergeCount';
-  }
+  static String formatMergedText(String rawText, int mergeCount) =>
+      mergeCount <= 1 ? rawText : '${rawText}x$mergeCount';
 
-  /// Velocity-aware collision test ported from `rolling_danmaku_collides`.
-  ///
-  /// Returns `true` if placing a new comment with [startTime] and [velocity]
-  /// on the same lane as [previous] would overlap at entry or catch up before
-  /// [previous] clears the opposite edge of the screen.
   static bool rollingDanmakuCollides({
     required double previousStartTime,
     required double previousEndTime,
@@ -114,25 +107,188 @@ class DanmakuLayoutEngine {
     required double previousVelocity,
     required double startTime,
     required double velocity,
-    double horizontalGap = 24.0,
+    double horizontalGap = 24,
     double safetyMarginSec = 0.05,
   }) {
     final effectiveLength = previousLength + horizontalGap;
     final deltaX = (startTime - previousStartTime) * previousVelocity - effectiveLength;
-    if (deltaX < 0) {
-      return true;
-    }
+    if (deltaX < 0) return true;
 
     final deltaVelocity = velocity - previousVelocity;
-    if (deltaVelocity <= 0) {
-      return false;
-    }
-
+    if (deltaVelocity <= 0) return false;
     final catchUpTime = deltaX / deltaVelocity;
     final remainingTime = previousEndTime - startTime;
     return catchUpTime < remainingTime + safetyMarginSec;
   }
 
+  ({String text, double fontSize, int mergeCount}) describe(
+    DanmakuComment comment,
+  ) {
+    final count = comment.isSelf ? 1 : (mergeCountFor?.call(comment.id) ?? 1);
+    final selfScale =
+        comment.isSelf ? (comment.fontSize / 25).clamp(0.5, 2.0) : 1.0;
+    return (
+      text: hasFormattedBurst?.call(comment.id) == true
+          ? comment.text
+          : formatMergedText(comment.text, count),
+      fontSize: mergedFontSize(
+        baseFontSize * selfScale,
+        count,
+        growth: baseFontSize * (8 / 66),
+        maxSize: baseFontSize * (100 / 66),
+      ),
+      mergeCount: count,
+    );
+  }
+
+  /// Valid until the next [advance] call. [rate] converts media-clock
+  /// deltas to elapsed presentation time for constant-speed comments.
+  List<DanmakuLayoutItem> advance(
+    Duration position, {
+    double rate = 1,
+    bool seek = false,
+    int maxCandidates = 48,
+  }) {
+    final previous = _lastPosition;
+    final speed = followPlaybackSpeed || !rate.isFinite || rate <= 0 ? 1.0 : rate;
+    final maxWindow = Duration(
+      microseconds: (maxItemLifetimeSec * speed * Duration.microsecondsPerSecond).ceil(),
+    );
+    final delta = previous == null ? Duration.zero : position - previous;
+    if (previous == null || seek || delta < Duration.zero || delta > maxWindow) {
+      _active.clear();
+      _nextIndex = _lowerBound(position - maxWindow);
+      _prewarmIndex = _nextIndex;
+      _animationTimeSec = _seconds(position) / speed;
+    } else {
+      _animationTimeSec += _seconds(delta) / speed;
+    }
+    _lastPosition = position;
+
+    if (_nextIndex < comments.length &&
+        comments[_nextIndex].timestamp < position - maxWindow) {
+      _nextIndex = _lowerBound(position - maxWindow);
+    }
+    final end = math.min(comments.length, _nextIndex + maxCandidates);
+    while (_nextIndex < end) {
+      final comment = comments[_nextIndex];
+      if (comment.timestamp > position) break;
+      _nextIndex++;
+      final start = _animationTimeSec - _seconds(position - comment.timestamp) / speed;
+      _expire(start);
+      _place(comment, start);
+    }
+    _expire(_animationTimeSec);
+    return _active;
+  }
+
+  /// Entries ahead of the layout cursor, in deadline order.
+  Iterable<DanmakuComment> upcoming(Duration until) sync* {
+    _prewarmIndex = math.max(_prewarmIndex, _nextIndex);
+    final position = _lastPosition;
+    if (position != null && _prewarmIndex < comments.length &&
+        comments[_prewarmIndex].timestamp <= position) {
+      _prewarmIndex = _lowerBound(position + const Duration(microseconds: 1));
+    }
+    while (_prewarmIndex < comments.length) {
+      final comment = comments[_prewarmIndex];
+      if (comment.timestamp > until) break;
+      _prewarmIndex++;
+      yield comment;
+    }
+  }
+
+  int _lowerBound(Duration time) {
+    var low = 0;
+    var high = comments.length;
+    while (low < high) {
+      final mid = (low + high) >> 1;
+      if (comments[mid].timestamp < time) {
+        low = mid + 1;
+      } else {
+        high = mid;
+      }
+    }
+    return low;
+  }
+
+  static double _seconds(Duration duration) =>
+      duration.inMicroseconds / Duration.microsecondsPerSecond;
+
+  void _expire(double time) {
+    _active.removeWhere((item) => item.endTimeSec <= time);
+  }
+
+  void _place(
+    DanmakuComment comment,
+    double start, {
+    List<DanmakuLayoutItem>? output,
+  }) {
+    if (!comment.isSelf && maxScreenDanmaku > 0 && _active.length >= maxScreenDanmaku &&
+        _active.where((item) => !item.comment.isSelf).length >= maxScreenDanmaku) {
+      return;
+    }
+    final description = describe(comment);
+    final height = math.max(laneHeight, description.fontSize * lineHeightScale);
+    final bottom = comment.mode == DanmakuMode.bottomFixed;
+    final fixed = bottom || comment.mode == DanmakuMode.topFixed;
+    final drawableHeight = math.max(0.0, canvasHeight - topPadding - bottomPadding);
+    final areaHeight = math.min(
+      drawableHeight * displayAreaFraction.clamp(0.15, 1.0),
+      maxVisibleLanes * laneHeight,
+    );
+    if (height > areaHeight || canvasWidth <= 0) return;
+
+    final width = math.max(1.0, measureWidth(description.text, description.fontSize));
+    final duration = _seconds(fixed ? fixedDuration : scrollDuration);
+    final velocity = fixed ? 0.0 : (canvasWidth + width) / duration;
+    final minY = bottom ? canvasHeight - bottomPadding - areaHeight : topPadding;
+    final maxY = bottom ? canvasHeight - bottomPadding : topPadding + areaHeight;
+    final firstY = bottom ? maxY - height : minY;
+    double? y = firstY;
+    while (y != null) {
+      double? nextY;
+      for (final item in _active) {
+        if (y >= item.y + item.height || item.y >= y + height) continue;
+        if (!fixed && item.comment.mode == comment.mode &&
+            !rollingDanmakuCollides(
+              previousStartTime: item.startTimeSec,
+              previousEndTime: item.endTimeSec,
+              previousLength: item.width,
+              previousVelocity: item.velocity,
+              startTime: start,
+              velocity: velocity,
+              horizontalGap: horizontalGap,
+            )) {
+          continue;
+        }
+        final adjacent = bottom ? item.y - height : item.y + item.height;
+        nextY = nextY == null
+            ? adjacent
+            : (bottom ? math.min(nextY, adjacent) : math.max(nextY, adjacent));
+      }
+      if (nextY == null) break;
+      y = nextY >= minY && nextY + height <= maxY ? nextY : null;
+    }
+    if (y == null && !comment.isSelf) return;
+
+    final item = DanmakuLayoutItem(
+      comment: comment,
+      mergeCount: description.mergeCount,
+      displayText: description.text,
+      startTimeSec: start,
+      endTimeSec: start + duration,
+      y: y ?? firstY,
+      width: width,
+      height: height,
+      fontSize: description.fontSize,
+      velocity: velocity,
+    );
+    _active.add(item);
+    output?.add(item);
+  }
+
+  /// Batch entry point for consumers that need the full schedule.
   static List<DanmakuLayoutItem> layout({
     required List<DanmakuComment> comments,
     required double canvasWidth,
@@ -142,364 +298,37 @@ class DanmakuLayoutEngine {
     double displayAreaFraction = 0.55,
     int maxVisibleLanes = 12,
     int maxScreenDanmaku = 28,
-    double baseFontSize = 26.0,
-    double laneHeight = 34.0,
-    double topPadding = 16.0,
-    double bottomPadding = 32.0,
-    double horizontalGap = 24.0,
+    double baseFontSize = 26,
+    double laneHeight = 34,
+    double topPadding = 16,
+    double bottomPadding = 32,
+    double horizontalGap = 24,
     Duration scrollDuration = defaultScrollDuration,
     Duration fixedDuration = defaultFixedDuration,
   }) {
-    if (comments.isEmpty || canvasWidth <= 0 || canvasHeight <= 0) {
-      return const <DanmakuLayoutItem>[];
-    }
-
-    final scrollSec = math.max(1.0, scrollDuration.inMicroseconds / 1000000.0);
-    final fixedSec = math.max(0.5, fixedDuration.inMicroseconds / 1000000.0);
-    // Constant scroll speed: longer comments keep travelling for longer
-    // instead of speeding up to finish in the same time window.
-    final scrollVelocity = canvasWidth / scrollSec;
-
-    // 1. Build pending items with merged `xN` labels & logarithmic font sizes.
-    // uosc_danmaku grows merged fonts by 8pt per log(n) at a 66pt base, max 100.
-    final mergeGrowth = baseFontSize * (8.0 / 66.0);
-    final mergeMaxSize = baseFontSize * (100.0 / 66.0);
-    final pending = <_PendingItem>[];
-    for (final c in comments) {
-      final count = c.isSelf ? 1 : (mergeCounts[c.id] ?? 1);
-      final startSec = c.timestamp.inMicroseconds / 1000000.0;
-      final isFixed = c.mode == DanmakuMode.topFixed ||
-          c.mode == DanmakuMode.bottomFixed;
-      final selfScale =
-          c.isSelf ? (c.fontSize / 25.0).clamp(0.5, 2.0) : 1.0;
-      final fs = mergedFontSize(
-        baseFontSize * selfScale,
-        count,
-        growth: mergeGrowth,
-        maxSize: mergeMaxSize,
-      );
-      final displayText = formatMergedText(c.text, count);
-      final width = math.max(1.0, measureWidth(displayText, fs));
-      final endSec = isFixed
-          ? startSec + fixedSec
-          : startSec + (canvasWidth + width) / scrollVelocity;
-      pending.add(
-        _PendingItem(
-          comment: c,
-          mergeCount: count,
-          displayText: displayText,
-          startTime: startSec,
-          endTime: endSec,
-          fontSize: fs,
-          width: width,
-        ),
-      );
-    }
-
-    // 2. Enforce maxScreenDanmaku cap (Stage 0 `limit_danmaku`), never dropping `isSelf`.
-    if (maxScreenDanmaku > 0 && pending.length > maxScreenDanmaku) {
-      final activeWindow = <_PendingItem>[];
-      for (final item in pending) {
-        activeWindow.removeWhere((w) => w.endTime <= item.startTime);
-        if (item.comment.isSelf) {
-          activeWindow.add(item);
-          continue;
-        }
-        final nonSelfCount =
-            activeWindow.where((w) => !w.comment.isSelf).length;
-        if (nonSelfCount < maxScreenDanmaku) {
-          activeWindow.add(item);
-          continue;
-        }
-
-        _PendingItem? latestEnding;
-        var latestIdx = -1;
-        for (var i = 0; i < activeWindow.length; i++) {
-          final candidate = activeWindow[i];
-          if (candidate.comment.isSelf) continue;
-          if (latestEnding == null ||
-              candidate.endTime > latestEnding.endTime) {
-            latestEnding = candidate;
-            latestIdx = i;
-          }
-        }
-        if (latestEnding != null && latestEnding.endTime > item.endTime) {
-          latestEnding.dropped = true;
-          activeWindow[latestIdx] = item;
-        } else {
-          item.dropped = true;
-        }
-      }
-    }
-
-    // 3. Enforce both `displayAreaFraction` and `maxVisibleLanes`.
-    final clampedArea = displayAreaFraction.clamp(0.25, 1.0);
-    final areaHeight = math.max(laneHeight, canvasHeight * clampedArea);
-    final effectiveLaneCap = math.max(1, maxVisibleLanes);
-    final allowedScrollLanes = math.min(
-      effectiveLaneCap,
-      math.max(1, ((areaHeight - topPadding) / laneHeight).floor()),
+    final engine = DanmakuLayoutEngine(
+      comments: comments,
+      canvasWidth: canvasWidth,
+      canvasHeight: canvasHeight,
+      measureWidth: measureWidth,
+      mergeCountFor: (id) => mergeCounts[id] ?? 1,
+      displayAreaFraction: displayAreaFraction,
+      maxVisibleLanes: maxVisibleLanes,
+      maxScreenDanmaku: maxScreenDanmaku,
+      baseFontSize: baseFontSize,
+      laneHeight: laneHeight,
+      topPadding: topPadding,
+      bottomPadding: bottomPadding,
+      horizontalGap: horizontalGap,
+      scrollDuration: scrollDuration,
+      fixedDuration: fixedDuration,
     );
-    final maxRollBottom = topPadding + allowedScrollLanes * laneHeight;
-
-    final maxFixedLanes = math.min(
-      math.max(2, (effectiveLaneCap / 2).ceil()),
-      math.max(1, ((canvasHeight * 0.30) / laneHeight).floor()),
-    );
-    final maxTopFixedBottom = topPadding + maxFixedLanes * laneHeight;
-    final minBottomFixedTop =
-        math.max(topPadding, canvasHeight - bottomPadding - maxFixedLanes * laneHeight);
-
-    final rtlEntries = <_ActiveLaneEntry>[];
-    final ltrEntries = <_ActiveLaneEntry>[];
-    final topFixedEntries = <_ActiveLaneEntry>[];
-    final bottomFixedEntries = <_ActiveLaneEntry>[];
-
-    final laidOut = <DanmakuLayoutItem>[];
-
-    for (final item in pending) {
-      if (item.dropped) continue;
-      final c = item.comment;
-      final width = item.width;
-      // Lanes reserve the pitch plus extra room for merged (larger) fonts.
-      final itemHeight = math.max(laneHeight, item.fontSize * 1.5);
-
-      if (c.mode == DanmakuMode.topFixed) {
-        topFixedEntries.removeWhere((e) => e.endTime <= item.startTime);
-        var y = _findTopY(
-          topFixedEntries,
-          startY: topPadding,
-          maxBottom: maxTopFixedBottom,
-          height: itemHeight,
-          collides: (_) => true,
-        );
-        if (y == null && c.isSelf) {
-          y = topPadding;
-        }
-        if (y == null) continue;
-        topFixedEntries.add(
-          _ActiveLaneEntry(
-            y: y,
-            height: itemHeight,
-            startTime: item.startTime,
-            endTime: item.endTime,
-            length: width,
-            velocity: 0,
-          ),
-        );
-        // Fixed comments hold their lane for their whole lifetime; scrolling
-        // comments must not be scheduled across them.
-        final fixedBlocker = _ActiveLaneEntry(
-          y: y,
-          height: itemHeight,
-          startTime: item.startTime,
-          endTime: item.endTime,
-          length: width,
-          velocity: 0,
-        );
-        rtlEntries.add(fixedBlocker);
-        ltrEntries.add(fixedBlocker);
-        laidOut.add(
-          DanmakuLayoutItem(
-            comment: c,
-            mergeCount: item.mergeCount,
-            displayText: item.displayText,
-            startTimeSec: item.startTime,
-            endTimeSec: item.endTime,
-            y: y,
-            width: width,
-            height: itemHeight,
-            fontSize: item.fontSize,
-            velocity: 0,
-          ),
-        );
-      } else if (c.mode == DanmakuMode.bottomFixed) {
-        bottomFixedEntries.removeWhere((e) => e.endTime <= item.startTime);
-        final bottomLimit = canvasHeight - bottomPadding;
-        var y = _findBottomY(
-          bottomFixedEntries,
-          bottomEdge: bottomLimit,
-          minTop: minBottomFixedTop,
-          height: itemHeight,
-        );
-        if (y == null && c.isSelf) {
-          y = math.max(topPadding, bottomLimit - itemHeight);
-        }
-        if (y == null) continue;
-        bottomFixedEntries.add(
-          _ActiveLaneEntry(
-            y: y,
-            height: itemHeight,
-            startTime: item.startTime,
-            endTime: item.endTime,
-            length: width,
-            velocity: 0,
-          ),
-        );
-        laidOut.add(
-          DanmakuLayoutItem(
-            comment: c,
-            mergeCount: item.mergeCount,
-            displayText: item.displayText,
-            startTimeSec: item.startTime,
-            endTimeSec: item.endTime,
-            y: y,
-            width: width,
-            height: itemHeight,
-            fontSize: item.fontSize,
-            velocity: 0,
-          ),
-        );
-      } else if (c.mode == DanmakuMode.reverseScrollLtr) {
-        ltrEntries.removeWhere((e) => e.endTime <= item.startTime);
-        final velocity = scrollVelocity;
-        var y = _findTopY(
-          ltrEntries,
-          startY: topPadding,
-          maxBottom: maxRollBottom,
-          height: itemHeight,
-          collides: (prev) => rollingDanmakuCollides(
-            previousStartTime: prev.startTime,
-            previousEndTime: prev.endTime,
-            previousLength: prev.length,
-            previousVelocity: prev.velocity,
-            startTime: item.startTime,
-            velocity: velocity,
-            horizontalGap: horizontalGap,
-          ),
-        );
-        if (y == null && c.isSelf) {
-          y = topPadding;
-        }
-        if (y == null) continue;
-        ltrEntries.add(
-          _ActiveLaneEntry(
-            y: y,
-            height: itemHeight,
-            startTime: item.startTime,
-            endTime: item.endTime,
-            length: width,
-            velocity: velocity,
-          ),
-        );
-        laidOut.add(
-          DanmakuLayoutItem(
-            comment: c,
-            mergeCount: item.mergeCount,
-            displayText: item.displayText,
-            startTimeSec: item.startTime,
-            endTimeSec: item.endTime,
-            y: y,
-            width: width,
-            height: itemHeight,
-            fontSize: item.fontSize,
-            velocity: velocity,
-          ),
-        );
-      } else {
-        rtlEntries.removeWhere((e) => e.endTime <= item.startTime);
-        final velocity = scrollVelocity;
-        var y = _findTopY(
-          rtlEntries,
-          startY: topPadding,
-          maxBottom: maxRollBottom,
-          height: itemHeight,
-          collides: (prev) => rollingDanmakuCollides(
-            previousStartTime: prev.startTime,
-            previousEndTime: prev.endTime,
-            previousLength: prev.length,
-            previousVelocity: prev.velocity,
-            startTime: item.startTime,
-            velocity: velocity,
-            horizontalGap: horizontalGap,
-          ),
-        );
-        if (y == null && c.isSelf) {
-          y = topPadding;
-        }
-        if (y == null) continue;
-        rtlEntries.add(
-          _ActiveLaneEntry(
-            y: y,
-            height: itemHeight,
-            startTime: item.startTime,
-            endTime: item.endTime,
-            length: width,
-            velocity: velocity,
-          ),
-        );
-        laidOut.add(
-          DanmakuLayoutItem(
-            comment: c,
-            mergeCount: item.mergeCount,
-            displayText: item.displayText,
-            startTimeSec: item.startTime,
-            endTimeSec: item.endTime,
-            y: y,
-            width: width,
-            height: itemHeight,
-            fontSize: item.fontSize,
-            velocity: velocity,
-          ),
-        );
-      }
+    final output = <DanmakuLayoutItem>[];
+    for (final comment in comments) {
+      final start = _seconds(comment.timestamp);
+      engine._expire(start);
+      engine._place(comment, start, output: output);
     }
-
-    return laidOut;
-  }
-
-  static bool _yIntersects(double y1, double h1, double y2, double h2) {
-    return y1 < y2 + h2 - 0.5 && y2 < y1 + h1 - 0.5;
-  }
-
-  static double? _findTopY(
-    List<_ActiveLaneEntry> active, {
-    required double startY,
-    required double maxBottom,
-    required double height,
-    required bool Function(_ActiveLaneEntry entry) collides,
-  }) {
-    var y = startY;
-    while (y + height <= maxBottom + 0.5) {
-      double? nextY;
-      for (final entry in active) {
-        if (_yIntersects(y, height, entry.y, entry.height) && collides(entry)) {
-          final below = entry.y + entry.height;
-          nextY = nextY == null ? below : math.max(nextY, below);
-        }
-      }
-      if (nextY == null) return y;
-      if (nextY <= y) {
-        y += height;
-      } else {
-        y = nextY;
-      }
-    }
-    return null;
-  }
-
-  static double? _findBottomY(
-    List<_ActiveLaneEntry> active, {
-    required double bottomEdge,
-    required double minTop,
-    required double height,
-  }) {
-    var y = bottomEdge - height;
-    while (y >= minTop - 0.5) {
-      double? nextY;
-      for (final entry in active) {
-        if (_yIntersects(y, height, entry.y, entry.height)) {
-          final above = entry.y - height;
-          nextY = nextY == null ? above : math.min(nextY, above);
-        }
-      }
-      if (nextY == null) return y;
-      if (nextY >= y) {
-        y -= height;
-      } else {
-        y = nextY;
-      }
-    }
-    return null;
+    return output;
   }
 }

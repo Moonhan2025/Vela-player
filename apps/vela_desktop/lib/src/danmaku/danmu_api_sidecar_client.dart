@@ -44,12 +44,14 @@ class DanmuEpisodeInfo {
     required this.episodeTitle,
     required this.episodeNumber,
     this.parsedEpisodeNumber,
+    this.durationMs,
   });
 
   final int episodeId;
   final String episodeTitle;
   final String episodeNumber;
   final int? parsedEpisodeNumber;
+  final int? durationMs;
 }
 
 /// Resolved episode plus the server that owns its episode id.
@@ -78,6 +80,8 @@ typedef _ServerMatch = ({
   String animeTitle,
   String episodeTitle,
   int? bangumiId,
+  int? durationMs,
+  bool hasHashMatch,
 });
 
 class _EpisodeCandidate {
@@ -87,6 +91,10 @@ class _EpisodeCandidate {
     required this.label,
     this.bangumiId,
     this.bangumiTitle,
+    this.aliases = const [],
+    this.episodeNumber,
+    this.durationMs,
+    this.hasHashMatch = false,
   });
 
   final DanmuServer server;
@@ -94,6 +102,10 @@ class _EpisodeCandidate {
   final String label;
   final int? bangumiId;
   final String? bangumiTitle;
+  final List<String> aliases;
+  final int? episodeNumber;
+  final int? durationMs;
+  final bool hasHashMatch;
 }
 
 /// Outcome of one endpoint call inside a parallel fan-out. A null [value]
@@ -618,9 +630,24 @@ class DanmuApiSidecarClient {
 
     if (candidates.isEmpty) return null;
 
-    final limited = candidates.take(6).toList(growable: false);
+    final queryTitles = _searchTitles(title, fileName, extraTitles);
+    final scores = <_EpisodeCandidate, double>{
+      for (final candidate in candidates)
+        candidate: _scoreCandidate(
+          candidate,
+          queryTitles,
+          fallbackEpisodeNumber,
+          videoDurationSeconds,
+        ),
+    };
+    final ranked = candidates.indexed.toList()
+      ..sort((a, b) {
+        final scoreOrder = scores[b.$2]!.compareTo(scores[a.$2]!);
+        return scoreOrder == 0 ? a.$1.compareTo(b.$1) : scoreOrder;
+      });
     final fetched = await Future.wait(
-      limited.map((candidate) async {
+      ranked.take(6).map((entry) async {
+        final candidate = entry.$2;
         final budget = _remainingBudget(
           startedAt,
           effectiveDeadline,
@@ -646,7 +673,10 @@ class DanmuApiSidecarClient {
     _EpisodeCandidate? best;
     List<DanmakuComment>? bestComments;
     for (final entry in fetched) {
-      if (best == null || entry.comments.length > bestComments!.length) {
+      if (entry.comments.isEmpty) continue;
+      if (best == null ||
+          (scores[best] == scores[entry.candidate] &&
+              entry.comments.length > bestComments!.length)) {
         best = entry.candidate;
         bestComments = entry.comments;
       }
@@ -663,6 +693,30 @@ class DanmuApiSidecarClient {
       bangumiId: best.bangumiId,
       bangumiTitle: best.bangumiTitle,
     );
+  }
+
+  static double _scoreCandidate(
+    _EpisodeCandidate candidate,
+    List<String> queries,
+    int? episodeNumber,
+    int durationSeconds,
+  ) {
+    var best = 0.0;
+    for (final query in queries.isEmpty ? [''] : queries) {
+      for (final title in [candidate.bangumiTitle ?? '', ...candidate.aliases]) {
+        final score = DanmakuMatchScorer.score(DanmakuMatchScoreInput(
+          queryTitle: query,
+          candidateTitle: _cleanProviderTitle(title),
+          queryEpisode: episodeNumber,
+          candidateEpisode: candidate.episodeNumber,
+          mediaDurationMs: durationSeconds * 1000,
+          candidateDurationMs: candidate.durationMs,
+          hasHashMatch: candidate.hasHashMatch,
+        ));
+        if (score.totalScore > best) best = score.totalScore;
+      }
+    }
+    return best;
   }
 
   /// Fetches danmaku directly for a known `(serverUrl, bangumiId, episodeNumber)`
@@ -804,6 +858,12 @@ class DanmuApiSidecarClient {
             bangumiId: match.bangumiId,
             bangumiTitle:
                 match.animeTitle.isEmpty ? null : match.animeTitle,
+            episodeNumber: MediaTitleSanitizer.parseEpisodeNumberFromLabel(
+              '',
+              episodeTitle: match.episodeTitle,
+            ),
+            durationMs: match.durationMs,
+            hasHashMatch: match.hasHashMatch,
           ),
         );
       }
@@ -842,6 +902,9 @@ class DanmuApiSidecarClient {
           animeTitle: (raw['animeTitle'] as String? ?? '').trim(),
           episodeTitle: (raw['episodeTitle'] as String? ?? '').trim(),
           bangumiId: _parseBangumiId(raw['bangumiId'] ?? raw['animeId']),
+          durationMs: _parseBangumiId(raw['durationMs']),
+          hasHashMatch: body['matchMode'] == 'hashAndFileName' &&
+              (raw['hasHashMatch'] == true || raw['matchType'] == 'hash'),
         ),
       );
     }
@@ -955,6 +1018,13 @@ class DanmuApiSidecarClient {
     final pool = clustered.isNotEmpty
         ? clustered
         : (directlyMatched.isNotEmpty ? directlyMatched : found);
+    // A localized alias found on one endpoint also identifies the same
+    // season on peers that only return the canonical title.
+    final aliasesByTitle = <String, Set<String>>{};
+    for (final entry in pool) {
+      final title = _cleanProviderTitle(entry.anime.animeTitle).toLowerCase();
+      (aliasesByTitle[title] ??= {}).addAll(entry.anime.aliases);
+    }
 
     final episodeOutcomes = await Future.wait(
       pool.map((entry) {
@@ -1034,6 +1104,11 @@ class DanmuApiSidecarClient {
             label: '${pool[i].anime.animeTitle} · ${ep.episodeTitle}',
             bangumiId: _parseBangumiId(pool[i].anime.bangumiId),
             bangumiTitle: pool[i].anime.animeTitle,
+            aliases: aliasesByTitle[
+              _cleanProviderTitle(pool[i].anime.animeTitle).toLowerCase()
+            ]!.toList(growable: false),
+            episodeNumber: episodeNumber,
+            durationMs: ep.durationMs,
           ),
         );
       }
@@ -1041,7 +1116,7 @@ class DanmuApiSidecarClient {
     return out;
   }
 
-  static String _baseTitleOf(String raw) {
+  static String _cleanProviderTitle(String raw) {
     var value = raw.trim();
     value = value.replaceAll(RegExp(r'【[^】]*】'), ' ');
     value = value.replaceAll(RegExp(r'（[^）]*）'), ' ');
@@ -1050,6 +1125,11 @@ class DanmuApiSidecarClient {
       RegExp(r'\bfrom\s+\S+', caseSensitive: false),
       ' ',
     );
+    return value.trim();
+  }
+
+  static String _baseTitleOf(String raw) {
+    var value = _cleanProviderTitle(raw);
     value = value.replaceAll(
       RegExp(r'第\s*[一二三四五六七八九十百\d]+\s*[季部]\s*$'),
       ' ',
@@ -1333,6 +1413,7 @@ class DanmuApiSidecarClient {
               : epTitle,
           episodeNumber: epNumRaw,
           parsedEpisodeNumber: parsedNum,
+          durationMs: _parseBangumiId(ep['durationMs']),
         ),
       );
     }

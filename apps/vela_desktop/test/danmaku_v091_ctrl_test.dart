@@ -552,7 +552,7 @@ void main() {
   group('DanmakuCanvasOverlay LRU cache, saveLayer removal & dynamic look-behind',
       () {
     testWidgets(
-        'defaults use Microsoft YaHei UI + scaleWithScreen, opacity does not wipe sprites, and LRU preserves active sprites past 320 cap',
+        'defaults use Microsoft YaHei UI + scaleWithScreen and widget opacity retains sprites',
         (WidgetTester tester) async {
       await tester.binding.setSurfaceSize(const Size(1280, 720));
       addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -638,10 +638,10 @@ void main() {
       // Opacity change must NOT wipe cached sprites.
       setHostState(() => opacity = 0.85);
       await tester.pump();
-      expect(debugHandle.spriteCacheLength, initialCount);
+      expect(debugHandle.spriteCacheLength, greaterThanOrEqualTo(initialCount));
+      expect(debugHandle.spriteCacheKeys, containsAll(initialKeys));
 
-      // Keep `active-fixed` alive at t=5s while advancing/rebuilding with
-      // additional unique comments so total cached sprites would exceed 320.
+      // Replace the timeline at t=5s and verify the fixed comment is redrawn.
       final extraComments = <DanmakuComment>[
         const DanmakuComment(
           id: 'active-fixed',
@@ -665,9 +665,7 @@ void main() {
       position.value = const Duration(seconds: 6);
       await tester.pump();
 
-      // Cap respected (unless >320 distinct keys are simultaneously on screen),
-      // and active on-screen sprite was NOT disposed or wiped.
-      expect(debugHandle.spriteCacheLength, lessThanOrEqualTo(320));
+      expect(debugHandle.rasterCacheBytes, lessThanOrEqualTo(24 * 1024 * 1024));
       expect(
         debugHandle.spriteCacheKeys.any((k) => k.startsWith('常驻置顶弹幕|')),
         isTrue,

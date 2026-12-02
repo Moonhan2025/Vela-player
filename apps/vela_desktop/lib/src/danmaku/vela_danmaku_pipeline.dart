@@ -2,11 +2,13 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
 
 import '../config/vela_data_dir.dart';
 import 'danmaku_parser.dart';
+import 'danmaku_style.dart';
 import 'danmu_api_sidecar_client.dart';
 
 class _DanmakuSourceBucket {
@@ -17,6 +19,18 @@ class _DanmakuSourceBucket {
 
   DanmakuSourceInfo info;
   final List<DanmakuComment> rawComments;
+  int? manualOffsetMs;
+
+  void setInfo({Duration? offset, bool? enabled, int? commentCount, String? label}) {
+    info = DanmakuSourceInfo(
+      sourceId: info.sourceId,
+      providerName: info.providerName,
+      label: label ?? info.label,
+      commentCount: commentCount ?? info.commentCount,
+      offset: offset ?? info.offset,
+      enabled: enabled ?? info.enabled,
+    );
+  }
 }
 
 /// Contract 3 implementation: multi-source danmaku aggregator, deduplicator,
@@ -37,8 +51,11 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
       <String, _DanmakuSourceBucket>{};
 
   DanmakuFilterConfig _filterConfig = const DanmakuFilterConfig();
+  bool _hasPresentationPreferences = false;
   List<DanmakuComment> _mergedComments = const <DanmakuComment>[];
   Map<String, int> _mergeCountsById = const <String, int>{};
+  Set<String> _formattedBurstIds = const <String>{};
+  Map<String, DanmakuAlignmentResult> _alignmentResults = const {};
   List<DanmakuDensityBucket> _densityBuckets = const <DanmakuDensityBucket>[];
   int? _lastMatchedEpisodeId;
   String _lastMatchedLabel = '';
@@ -49,6 +66,10 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
   Duration _mediaDuration = Duration.zero;
   int _heatmapSegments = 120;
   int _timelineRevision = 0;
+  final _timelineChanges = ValueNotifier<int>(0);
+  int _seekRevision = 0;
+  double _playbackRate = 1;
+  DanmakuPresentationStyle? _presentationStyle;
   bool _disposed = false;
 
   static String defaultUserDanmakuDir() {
@@ -67,11 +88,23 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
   DanmakuFilterConfig get filterConfig => _filterConfig;
 
   int get timelineRevision => _timelineRevision;
+  Listenable get timelineChanges => _timelineChanges;
+  bool get hasPresentationPreferences => _hasPresentationPreferences;
+  Map<String, DanmakuAlignmentResult> get alignmentResults => _alignmentResults;
+  int get seekRevision => _seekRevision;
+  double get playbackRate => _playbackRate;
+  DanmakuPresentationStyle? get presentationStyle => _presentationStyle;
 
-  List<DanmakuComment> get mergedComments =>
-      List<DanmakuComment>.unmodifiable(_mergedComments);
+  List<DanmakuComment> get mergedComments => _mergedComments;
 
   int mergeCountFor(String commentId) => _mergeCountsById[commentId] ?? 1;
+  bool hasFormattedBurst(String commentId) => _formattedBurstIds.contains(commentId);
+
+  void markPlaybackSeek() => _seekRevision++;
+
+  void setPlaybackRate(double rate) {
+    if (rate.isFinite && rate > 0) _playbackRate = rate;
+  }
 
   bool get hasSidecarClient =>
       _sidecarClient != null && _sidecarClient.isConfigured;
@@ -279,15 +312,17 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
     _lastMatchedServerLabel = serverLabel;
     _lastMatchedBangumiId = bangumiId;
     _lastMatchedBangumiTitle = bangumiTitle;
+    final previous = _sources[sourceId];
     _sources[sourceId] = _DanmakuSourceBucket(
       info: DanmakuSourceInfo(
         sourceId: sourceId,
         providerName: 'danmu_api',
         label: label,
         commentCount: comments.length,
+        enabled: previous?.info.enabled ?? true,
       ),
       rawComments: List<DanmakuComment>.of(comments),
-    );
+    )..manualOffsetMs = previous?.manualOffsetMs;
     _rebuildMergedTimeline();
     _emitSources();
     return DanmakuLoadResult(
@@ -543,14 +578,7 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
   Future<void> setSourceOffset(String sourceId, Duration offset) async {
     final bucket = _sources[sourceId];
     if (bucket == null) return;
-    bucket.info = DanmakuSourceInfo(
-      sourceId: bucket.info.sourceId,
-      providerName: bucket.info.providerName,
-      label: bucket.info.label,
-      commentCount: bucket.info.commentCount,
-      offset: offset,
-      enabled: bucket.info.enabled,
-    );
+    bucket.manualOffsetMs = offset.inMilliseconds;
     _rebuildMergedTimeline();
     _emitSources();
   }
@@ -559,22 +587,36 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
   Future<void> setSourceEnabled(String sourceId, bool enabled) async {
     final bucket = _sources[sourceId];
     if (bucket == null) return;
-    bucket.info = DanmakuSourceInfo(
-      sourceId: bucket.info.sourceId,
-      providerName: bucket.info.providerName,
-      label: bucket.info.label,
-      commentCount: bucket.info.commentCount,
-      offset: bucket.info.offset,
-      enabled: enabled,
-    );
+    bucket.setInfo(enabled: enabled);
     _rebuildMergedTimeline();
     _emitSources();
   }
 
   @override
-  Future<void> updateFilter(DanmakuFilterConfig config) async {
+  Future<void> updateFilter(
+    DanmakuFilterConfig config, {
+    DanmakuPresentationStyle? presentationStyle,
+  }) async {
+    final previous = _filterConfig;
     _filterConfig = config;
-    _rebuildMergedTimeline();
+    _presentationStyle = presentationStyle ?? _presentationStyle;
+    _hasPresentationPreferences = true;
+    if (previous.scriptMode != config.scriptMode ||
+        previous.burstClusterEnabled != config.burstClusterEnabled ||
+        previous.autoAlignEnabled != config.autoAlignEnabled ||
+        previous.effectiveDedupStrength != config.effectiveDedupStrength ||
+        previous.showScroll != config.showScroll ||
+        previous.showTop != config.showTop ||
+        previous.showBottom != config.showBottom ||
+        previous.showAdvanced != config.showAdvanced ||
+        previous.showColored != config.showColored ||
+        !listEquals(previous.blockedKeywords, config.blockedKeywords)) {
+      _rebuildMergedTimeline(
+        alignSources: previous.autoAlignEnabled != config.autoAlignEnabled,
+      );
+    } else {
+      _bumpTimelineRevision();
+    }
   }
 
   @override
@@ -595,13 +637,9 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
     final existingBucket = _sources['user_local'];
     if (existingBucket != null) {
       existingBucket.rawComments.add(comment);
-      existingBucket.info = DanmakuSourceInfo(
-        sourceId: 'user_local',
-        providerName: '本地发送记录',
+      existingBucket.setInfo(
         label: '我的弹幕 (${existingBucket.rawComments.length})',
         commentCount: existingBucket.rawComments.length,
-        offset: existingBucket.info.offset,
-        enabled: existingBucket.info.enabled,
       );
     } else {
       _sources['user_local'] = _DanmakuSourceBucket(
@@ -616,7 +654,7 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
     }
 
     final persisted = await _persistUserDanmaku(request.episodeKey);
-    _rebuildMergedTimeline();
+    _rebuildMergedTimeline(alignSources: false);
     _emitSources();
 
     return DanmakuSendResult(
@@ -660,8 +698,59 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
     return File(p.join(_userDanmakuDir, '$safeName.json'));
   }
 
-  void _rebuildMergedTimeline() {
+  void _updateSourceAlignment() {
+    // Self-sent comments are already on the media clock.
+    _DanmakuSourceBucket? reference;
+    if (_filterConfig.autoAlignEnabled) {
+      for (final bucket in _sources.values) {
+        if (!bucket.info.enabled || bucket.info.sourceId == 'user_local') {
+          continue;
+        }
+        if (reference == null ||
+            bucket.rawComments.length > reference.rawComments.length) {
+          reference = bucket;
+        }
+      }
+    }
+    List<int>? referenceTimes;
+    final results = <String, DanmakuAlignmentResult>{};
+    for (final bucket in _sources.values) {
+      final sourceId = bucket.info.sourceId;
+      final manual = bucket.manualOffsetMs;
+      final canAlign = reference != null && !identical(reference, bucket) &&
+          bucket.info.enabled && sourceId != 'user_local';
+      final result = canAlign
+          ? DanmakuCrossSourceAligner.align(
+              sourceId: sourceId,
+              referenceTimestampsMs: referenceTimes ??= [
+                for (final comment in reference.rawComments)
+                  comment.timestamp.inMilliseconds,
+              ],
+              targetTimestampsMs: [
+                for (final comment in bucket.rawComments)
+                  comment.timestamp.inMilliseconds,
+              ],
+              manualOffsetMs: manual,
+            )
+          : DanmakuAlignmentResult(
+              sourceId: sourceId,
+              suggestedOffsetMs: 0,
+              appliedOffsetMs: manual ?? 0,
+              confidence: 0,
+              autoApplied: false,
+              manualOverride: manual != null,
+              reason: identical(reference, bucket) ? 'reference' : null,
+            );
+      results[sourceId] = result;
+      bucket.setInfo(offset: Duration(milliseconds: result.appliedOffsetMs));
+    }
+    _alignmentResults = Map.unmodifiable(results);
+  }
+
+  void _rebuildMergedTimeline({bool alignSources = true}) {
+    if (alignSources) _updateSourceAlignment();
     final combined = <DanmakuComment>[];
+    final convertedText = <String, String>{};
     final blocked = _filterConfig.blockedKeywords
         .map((k) => k.trim().toLowerCase())
         .where((k) => k.isNotEmpty)
@@ -673,20 +762,29 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
       for (final c in bucket.rawComments) {
         if (!_isModeAllowed(c.mode)) continue;
         if (!_filterConfig.showColored && c.colorArgb != 0xFFFFFFFF) continue;
+        final text = _filterConfig.scriptMode == DanmakuScriptMode.original
+            ? c.text
+            : convertedText.putIfAbsent(
+                c.text,
+                () => DanmakuTextConverter.convert(c.text, _filterConfig.scriptMode),
+              );
         if (blocked.isNotEmpty) {
           final lower = c.text.toLowerCase();
-          if (blocked.any(lower.contains)) continue;
+          final display = text.toLowerCase();
+          if (blocked.any((keyword) => lower.contains(keyword) || display.contains(keyword))) {
+            continue;
+          }
         }
         final shifted = c.timestamp + offset;
         if (shifted < Duration.zero) continue;
         combined.add(
-          offset == Duration.zero
+          offset == Duration.zero && text == c.text
               ? c
               : DanmakuComment(
                   id: c.id,
                   sourceId: c.sourceId,
                   timestamp: shifted,
-                  text: c.text,
+                  text: text,
                   mode: c.mode,
                   colorArgb: c.colorArgb,
                   fontSize: c.fontSize,
@@ -696,21 +794,66 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
       }
     }
 
-    combined.sort((a, b) => a.timestamp.compareTo(b.timestamp));
+    final burstCounts = <String, int>{};
+    final display = _filterConfig.burstClusterEnabled
+        ? _clusterBursts(combined, burstCounts)
+        : combined;
+    display.sort((a, b) => a.timestamp.compareTo(b.timestamp));
 
-    // Three-layer dedup (exact / near / cross-source) replaces the previous
-    // single-pass `mode.index:text` + 1500 ms clustering. `mergeCountsById`
-    // keeps pointing at representative ids so the renderer's merge badge is
-    // unchanged, and self-sent comments stay 100% exempt inside the engine.
     final deduped = DanmakuDeduplicator.deduplicate(
-      combined,
+      display,
       strength: _filterConfig.effectiveDedupStrength,
     );
-    _mergedComments = deduped.comments;
-    _mergeCountsById = deduped.mergeCountsById;
-
-    _timelineRevision++;
+    _mergedComments = List.unmodifiable(deduped.comments);
+    _mergeCountsById = {...deduped.mergeCountsById, ...burstCounts};
+    _formattedBurstIds = burstCounts.keys.toSet();
     _recomputeHeatmap();
+    _bumpTimelineRevision();
+  }
+
+  List<DanmakuComment> _clusterBursts(
+    List<DanmakuComment> comments,
+    Map<String, int> counts,
+  ) {
+    final out = <DanmakuComment>[];
+    final byMode = <DanmakuMode, List<DanmakuBurstSourceEntry>>{};
+    for (var i = 0; i < comments.length; i++) {
+      final comment = comments[i];
+      if (comment.isSelf) {
+        out.add(comment);
+      } else {
+        (byMode[comment.mode] ??= []).add(DanmakuBurstSourceEntry(
+          id: '$i',
+          text: comment.text,
+          timestampMs: comment.timestamp.inMilliseconds,
+        ));
+      }
+    }
+    for (final items in byMode.values) {
+      for (final burst in DanmakuBurstClusterer.cluster(items: items)) {
+        final representative = comments[int.parse(burst.sourceItemIds.first)];
+        if (burst.repeatCount == 1) {
+          out.add(representative);
+          continue;
+        }
+        counts[representative.id] = burst.repeatCount;
+        out.add(DanmakuComment(
+          id: representative.id,
+          sourceId: representative.sourceId,
+          timestamp: representative.timestamp,
+          text: burst.displayText,
+          mode: representative.mode,
+          colorArgb: representative.colorArgb,
+          fontSize: representative.fontSize,
+        ));
+      }
+    }
+    return out;
+  }
+
+  void _bumpTimelineRevision() {
+    _timelineRevision++;
+    if (!_disposed) _timelineChanges.value = _timelineRevision;
   }
 
   void _recomputeHeatmap() {
@@ -770,6 +913,8 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
     _sources.clear();
     _mergedComments = const <DanmakuComment>[];
     _mergeCountsById = const <String, int>{};
+    _formattedBurstIds = const {};
+    _alignmentResults = const {};
     _densityBuckets = const <DanmakuDensityBucket>[];
     _lastMatchedEpisodeId = null;
     _lastMatchedLabel = '';
@@ -777,7 +922,7 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
     _lastMatchedServerLabel = '';
     _lastMatchedBangumiId = null;
     _lastMatchedBangumiTitle = null;
-    _timelineRevision++;
+    _bumpTimelineRevision();
     _emitSources();
   }
 
@@ -785,6 +930,7 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
   Future<void> dispose() async {
     if (_disposed) return;
     _disposed = true;
+    _timelineChanges.dispose();
     _sidecarClient?.dispose();
     await _sourcesController.close();
   }

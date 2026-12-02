@@ -461,7 +461,10 @@ void main() {
         localSidecarPath: sidecarPath,
       );
       await pipeline.updateFilter(
-        pipeline.filterConfig.copyWith(dedupStrength: DanmakuDedupStrength.off),
+        pipeline.filterConfig.copyWith(
+          dedupStrength: DanmakuDedupStrength.off,
+          burstClusterEnabled: false,
+        ),
       );
       expect(pipeline.totalMergedCount, 6, reason: 'off keeps everything');
 
