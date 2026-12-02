@@ -171,7 +171,8 @@ class _DanmakuPainter extends CustomPainter {
   late DanmakuCanvasOverlay _widget;
   ({double area, int lanes, int active, double font, bool scaled, bool avoidSubs,
     String family, int weight, DanmakuStrokeStyle stroke, double strokeWidth,
-    bool white, double dpr, double scrollSpeed, double topPadding})? _style;
+    bool white, double dpr, double scrollSpeed, double topPadding,
+    double bottomSafeMarginPx})? _style;
   double? _opacity;
 
   void invalidateTimeline(DanmakuCanvasOverlay widget) {
@@ -207,6 +208,7 @@ class _DanmakuPainter extends CustomPainter {
       dpr: dpr,
       scrollSpeed: legacy?.scrollSpeed ?? widget.scrollSpeed,
       topPadding: widget.topPadding,
+      bottomSafeMarginPx: config.bottomSafeMarginPx,
     );
     final opacity = configured ? config.opacity : widget.opacity;
     final changed = _style != style || _opacity != opacity;
@@ -271,6 +273,7 @@ class _DanmakuPainter extends CustomPainter {
       bottomPadding: style.avoidSubs
           ? math.max(40.0, size.height * 0.15)
           : 0,
+      bottomSafeMarginPx: style.bottomSafeMarginPx,
       horizontalGap: baseFont * (12 / 38),
       scrollDuration: scroll,
       fixedDuration: fixed,

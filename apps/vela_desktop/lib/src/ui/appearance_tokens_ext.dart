@@ -1,0 +1,32 @@
+import 'package:flutter/widgets.dart';
+import 'package:vela_core/vela_core.dart';
+
+extension VelaVisualTokensFlutterX on VelaVisualTokens {
+  Color get accentColor => Color(accentArgb);
+  Color get accentSoftColor => Color(accentSoftArgb);
+  Color get stageMaskColor => Color(stageMaskArgb);
+  Color get surfaceColor => Color(surfaceArgb);
+  Color get insetSurfaceColor => Color(insetSurfaceArgb);
+  Color get hairlineBorderColor => Color(hairlineBorderArgb);
+
+  Duration effectiveDuration(Duration normal) =>
+      reduceMotion ? Duration.zero : normal;
+}
+
+class VelaAppearanceScope extends InheritedWidget {
+  const VelaAppearanceScope({super.key, required this.tokens, required super.child});
+
+  static final _defaults = VelaVisualTokens.fromPreferences(
+    AppearancePreferences.defaults,
+  );
+
+  final VelaVisualTokens tokens;
+
+  static VelaVisualTokens of(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<VelaAppearanceScope>()?.tokens ??
+      _defaults;
+
+  @override
+  bool updateShouldNotify(VelaAppearanceScope oldWidget) =>
+      tokens != oldWidget.tokens;
+}

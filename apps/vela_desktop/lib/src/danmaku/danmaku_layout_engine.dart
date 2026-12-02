@@ -46,12 +46,15 @@ class DanmakuLayoutEngine {
     this.laneHeight = 34,
     this.lineHeightScale = 1.2,
     this.topPadding = 16,
-    this.bottomPadding = 32,
+    double bottomPadding = 32,
+    double bottomSafeMarginPx = 0,
     this.horizontalGap = 24,
     this.scrollDuration = defaultScrollDuration,
     this.fixedDuration = defaultFixedDuration,
     this.followPlaybackSpeed = true,
-  });
+  }) : bottomPadding = bottomSafeMarginPx == 0
+           ? bottomPadding
+           : math.max(bottomPadding, bottomSafeMarginPx);
 
   static const defaultScrollDuration = Duration(seconds: 12);
   static const defaultFixedDuration = Duration(seconds: 5);
