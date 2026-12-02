@@ -778,12 +778,16 @@ class VelaPlayerController extends ChangeNotifier {
     await save;
   }
 
+  bool get _preferNvdecForAuto =>
+      _gpuAdapters.any((adapter) => adapter.active && adapter.isNvidia);
+
   ResolvedHwdecPolicy _resolveHwdecPolicy() {
     final prefs = _playbackPreferences.value;
     final policy = resolvePlanBHwdecPolicy(
       hwdecEnabled: prefs.hwdecEnabled,
       preferredMode: prefs.hwdecMode,
       enhancementActive: _enhancementHwdecLocks > 0 || qualityEngine.activeSlot != 0,
+      preferNvdecForAuto: _preferNvdecForAuto,
     );
     if (policy.forcedByEnhancement) return policy;
     final decision = resolveHwdecForAdapters(policy.effectiveMpvHwdec, _gpuAdapters);
@@ -798,12 +802,13 @@ class VelaPlayerController extends ChangeNotifier {
       if (_disposed) return;
       final policy = _resolveHwdecPolicy();
       final value = policy.effectiveMpvHwdec;
-      if (_effectiveHwdec.isNotEmpty &&
-          (_effectiveHwdec != value ||
-              (policy.forcedByEnhancement && !_hwdecPolicy.value.forcedByEnhancement))) {
+      if (_effectiveHwdec.isNotEmpty && _effectiveHwdec != value) {
         final backend = playerBackend;
         if (backend is LibmpvPlanBPlayerBackend) {
-          await backend.setHwdec(value);
+          await backend.setHwdec(
+            value,
+            waitForDecoder: policy.forcedByEnhancement,
+          );
         } else {
           await backend.setEngineProperty('hwdec', value);
         }
@@ -1221,6 +1226,7 @@ class VelaPlayerController extends ChangeNotifier {
           hwdecEnabled: preference.hwdecEnabled,
           preferredMode: preference.hwdecMode,
           enhancementActive: false,
+          preferNvdecForAuto: _preferNvdecForAuto,
         );
         final decision = resolveHwdecForAdapters(policy.effectiveMpvHwdec, _gpuAdapters);
         if (decision.changed) {
@@ -1832,6 +1838,8 @@ class VelaPlayerController extends ChangeNotifier {
           if (park.succeeded) _activeSlot = park.targetSlot;
         }
 
+        final engine = qualityEngine;
+        if (engine is AnimeJaNaiQualityEngine) engine.clearFilterFailure();
         _backendOpeningGeneration = generation;
         _backendOpeningUri = request.uri;
         _backendOpeningError = null;
@@ -1908,7 +1916,6 @@ class VelaPlayerController extends ChangeNotifier {
               }
             }
             if (!blockedByRange) {
-              final engine = qualityEngine;
               if (engine is AnimeJaNaiQualityEngine) {
                 await engine.reassertAfterMediaOpen();
               }

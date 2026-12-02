@@ -17,6 +17,8 @@ import 'package:vela_desktop/src/media/local_file_media_source_provider.dart';
 import 'package:vela_desktop/src/playback/libmpv_plan_b_player_backend.dart';
 import 'package:vela_desktop/src/playback/thumbnail_preview_service.dart';
 import 'package:vela_desktop/src/playback/win32_ime_guard.dart';
+import 'package:vela_desktop/src/playback/win32_plan_b_surface_host.dart';
+import 'package:vela_desktop/src/quality/animejanai_quality_engine.dart';
 import 'package:vela_desktop/src/ui/control_center/control_center.dart';
 import 'package:vela_desktop/src/ui/playback_loading_overlay.dart';
 import 'package:vela_desktop/src/ui/vela_shell_page.dart';
@@ -46,6 +48,8 @@ const _otherSeries = MediaItem(
 );
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
   test('settings migrate legacy auto-next and persist preferences with 200 LRU entries', () async {
     final dir = await Directory.systemTemp.createTemp('vela-w2b-settings-');
     addTearDown(() => dir.delete(recursive: true));
@@ -141,6 +145,131 @@ void main() {
     expect(quality.hwdecAtSwitch, ['nvdec', 'nvdec']);
     expect(backend.properties['hwdec'], 'no');
     expect(controller.hwdecPolicyNotifier.value.forcedByEnhancement, isFalse);
+  });
+
+  for (final (vendorId, active, expected) in [
+    (0x10de, true, 'nvdec'),
+    (0x1002, true, 'auto-safe'),
+    (0x10de, false, 'auto-safe'),
+  ]) {
+    test('auto selects $expected for GPU $vendorId with active=$active', () async {
+      const channel = MethodChannel('test/vela/gpu_diagnostics');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        return switch (call.method) {
+          'getGpuDiagnostics' => [
+            {'vendorId': vendorId, 'active': active},
+          ],
+          'getWid' => 4222,
+          _ => null,
+        };
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      final backend = _PlaybackBackend(
+        surfaceHost: Win32PlanBSurfaceHost(channel: channel),
+      );
+      final quality = _RecordingQuality(backend);
+      final controller = _controller(backend, quality: quality);
+      addTearDown(controller.dispose);
+
+      await controller.initialize();
+      expect(backend.properties['hwdec'], expected);
+      expect(controller.hwdecPolicyNotifier.value.effectiveMpvHwdec, expected);
+      expect(controller.hwdecPolicyNotifier.value.forcedByEnhancement, isFalse);
+
+      await controller.switchQualitySlot(1);
+      expect(quality.hwdecAtSwitch, ['nvdec']);
+      expect(controller.hwdecPolicyNotifier.value.forcedByEnhancement, isTrue);
+      await controller.switchQualitySlot(0);
+      expect(backend.properties['hwdec'], expected);
+      expect(controller.hwdecPolicyNotifier.value.forcedByEnhancement, isFalse);
+      expect(
+        backend.hwdecWrites,
+        expected == 'nvdec' ? <String>[] : ['nvdec', expected],
+      );
+    });
+  }
+
+  test('waits for nvdec and playback restart before activating enhancement', () async {
+    final backend = _PlaybackBackend();
+    final quality = _RecordingQuality(backend);
+    final controller = _controller(backend, quality: quality);
+    addTearDown(controller.dispose);
+    await controller.initialize();
+    await controller.setPlaybackPreferences(const PlaybackPreferences(
+      hwdecMode: PlanBHwdecMode.d3d11va,
+    ));
+    await controller.openMediaItem(_episode, showToast: false);
+
+    final waitingForSeek = Completer<void>();
+    final seekDone = Completer<String>();
+    var decoderReads = 0;
+    backend.readProperty = (name) {
+      if (name == 'hwdec-current') {
+        return ++decoderReads == 1 ? 'd3d11va' : 'nvdec';
+      }
+      if (name == 'seeking') {
+        waitingForSeek.complete();
+        return seekDone.future;
+      }
+      return backend.properties[name];
+    };
+
+    final switching = controller.switchQualitySlot(1);
+    await waitingForSeek.future.timeout(const Duration(seconds: 2));
+    expect(backend.properties['hwdec'], 'nvdec');
+    expect(decoderReads, 2);
+    expect(quality.hwdecAtSwitch, isEmpty);
+    seekDone.complete('no');
+    await switching;
+    expect(quality.hwdecAtSwitch, ['nvdec']);
+    expect(controller.activeSlot, 1);
+  });
+
+  test('continues activation when decoder readiness cannot be confirmed', () async {
+    final backend = _PlaybackBackend();
+    final quality = _RecordingQuality(backend);
+    final controller = _controller(backend, quality: quality);
+    addTearDown(controller.dispose);
+    await controller.initialize();
+    await controller.setPlaybackPreferences(const PlaybackPreferences(
+      hwdecEnabled: false,
+    ));
+    await controller.openMediaItem(_episode, showToast: false);
+
+    final decoder = Completer<String>();
+    backend.readProperty = (name) => name == 'hwdec-current'
+        ? decoder.future
+        : backend.properties[name];
+    await controller.switchQualitySlot(1).timeout(const Duration(seconds: 2));
+    expect(quality.hwdecAtSwitch, ['nvdec']);
+    expect(controller.activeSlot, 1);
+    decoder.complete('no');
+  });
+
+  test('opening at S0 clears the previous failure and preserves a new one', () async {
+    final backend = _PlaybackBackend();
+    final quality = AnimeJaNaiQualityEngine(backend: backend);
+    final controller = _controller(backend, quality: quality);
+    addTearDown(controller.dispose);
+    await controller.initialize();
+    await controller.openMediaItem(_episode, showToast: false);
+    quality.markFilterFailed();
+    expect(quality.isFilterFailed, isTrue);
+
+    await controller.openMediaItem(_nextEpisode, showToast: false);
+    expect(quality.isFilterFailed, isFalse);
+
+    quality.markFilterFailed();
+    var failedAtOpen = true;
+    backend.onOpen = () {
+      failedAtOpen = quality.isFilterFailed;
+      quality.markFilterFailed();
+    };
+    await controller.openMediaItem(_otherSeries, showToast: false);
+    expect(failedAtOpen, isFalse);
+    expect(quality.isFilterFailed, isTrue);
   });
 
   test('opening applies defaults, same-series track memory wins, and minimize pauses', () async {
@@ -434,11 +563,15 @@ class _MinimizingSurface extends ControlCenterFakeSurfaceHost {
 }
 
 class _PlaybackBackend extends LibmpvPlanBPlayerBackend {
-  _PlaybackBackend() : super(surfaceHost: _MinimizingSurface());
+  _PlaybackBackend({NativeVideoSurfaceHost? surfaceHost})
+    : super(surfaceHost: surfaceHost ?? _MinimizingSurface());
 
   final _states = StreamController<PlaybackState>.broadcast();
   final properties = <String, String>{};
+  final hwdecWrites = <String>[];
   final selected = <(TrackType, String)>[];
+  FutureOr<String?> Function(String)? readProperty;
+  void Function()? onOpen;
   List<TrackInfo> tracks = const [];
   Map<String, String> propertiesAtOpen = const {};
   MediaOpenRequest? lastRequest;
@@ -460,6 +593,7 @@ class _PlaybackBackend extends LibmpvPlanBPlayerBackend {
 
   @override
   Future<void> open(MediaOpenRequest request) async {
+    onOpen?.call();
     lastRequest = request;
     propertiesAtOpen = Map.of(properties);
     await openGate?.future;
@@ -481,10 +615,14 @@ class _PlaybackBackend extends LibmpvPlanBPlayerBackend {
   @override
   Future<void> setEngineProperty(String name, String value) async {
     properties[name] = value;
+    if (name == 'hwdec') hwdecWrites.add(value);
   }
 
   @override
-  Future<String?> getEngineProperty(String name) async => properties[name];
+  Future<String?> getEngineProperty(String name) async {
+    final read = readProperty;
+    return read == null ? properties[name] : read(name);
+  }
 
   @override
   Future<void> seek(Duration position, {bool exact = false}) async {

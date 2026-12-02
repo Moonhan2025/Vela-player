@@ -731,11 +731,33 @@ class LibmpvPlanBPlayerBackend implements PlayerBackend {
     );
   }
 
-  Future<void> setHwdec(String value) async {
+  Future<void> setHwdec(String value, {bool waitForDecoder = false}) async {
+    final mediaGeneration = _trackMediaGeneration;
     await setEngineProperty('hwdec', value);
     if (!_disposed && await getEngineProperty('hwdec') != value) {
       throw StateError('libmpv did not apply hwdec=$value');
     }
+    if (!waitForDecoder || _disposed || !currentState.hasMedia) return;
+
+    // mpv refreshes playback after changing hwdec. Let that seek drain old
+    // frames before the caller activates the AnimeJaNai filter.
+    var waiting = true;
+    Future<void> waitForDecoderRestart() async {
+      while (waiting && !_disposed && mediaGeneration == _trackMediaGeneration) {
+        final decoder = await getEngineProperty('hwdec-current');
+        if (decoder == value && await getEngineProperty('seeking') == 'no') {
+          return;
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 15));
+      }
+    }
+
+    await waitForDecoderRestart().timeout(
+      const Duration(milliseconds: 250),
+      onTimeout: () {
+        waiting = false;
+      },
+    );
   }
 
   Future<void> setVideoAspectPreset(VideoAspectPreset preset) async {

@@ -40,6 +40,7 @@ ResolvedHwdecPolicy resolvePlanBHwdecPolicy({
   required bool hwdecEnabled,
   required PlanBHwdecMode preferredMode,
   required bool enhancementActive,
+  bool preferNvdecForAuto = false,
 }) {
   if (enhancementActive) {
     return const ResolvedHwdecPolicy(
@@ -50,7 +51,7 @@ ResolvedHwdecPolicy resolvePlanBHwdecPolicy({
 
   final effectiveMpvHwdec = switch ((hwdecEnabled, preferredMode)) {
     (false, _) => 'no',
-    (true, PlanBHwdecMode.auto) => 'auto-safe',
+    (true, PlanBHwdecMode.auto) => preferNvdecForAuto ? 'nvdec' : 'auto-safe',
     (true, final mode) => mode.mpvValue,
   };
   return ResolvedHwdecPolicy(

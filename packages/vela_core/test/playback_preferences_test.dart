@@ -47,6 +47,23 @@ void main() {
         }
       });
     }
+
+    test('auto uses nvdec only when hardware decoding is enabled and preferred', () {
+      for (final (enabled, preferNvdec, expected) in [
+        (true, true, 'nvdec'),
+        (true, false, 'auto-safe'),
+        (false, true, 'no'),
+      ]) {
+        final policy = resolvePlanBHwdecPolicy(
+          hwdecEnabled: enabled,
+          preferredMode: PlanBHwdecMode.auto,
+          enhancementActive: false,
+          preferNvdecForAuto: preferNvdec,
+        );
+        expect(policy.effectiveMpvHwdec, expected);
+        expect(policy.forcedByEnhancement, isFalse);
+      }
+    });
   });
 
   test('aspect presets set and reset the complete mpv property tuple', () {

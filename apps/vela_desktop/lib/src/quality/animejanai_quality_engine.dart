@@ -252,6 +252,11 @@ class AnimeJaNaiQualityEngine implements QualityProfileEngine {
     _filterAttached = false;
   }
 
+  /// Clears the previous media's warning when a new session starts at S0.
+  void clearFilterFailure() {
+    if (_activeSlot == 0) _filterFailed = false;
+  }
+
   @override
   Future<AutoTuneRecommendation?> recommendSlotForDevice({
     required int sourceWidth,
