@@ -61,7 +61,7 @@ void main() {
       expect(defaults.fontWeightIndex, 2);
       expect(defaults.opacity, 0.38);
       expect(defaults.scriptMode, DanmakuScriptMode.toSimplified);
-      expect(defaults.durationSeconds, 8.0);
+      expect(defaults.durationSeconds, 12.0);
       expect(defaults.lineHeightScale, 1.25);
       expect(defaults.followPlaybackSpeed, isTrue);
       expect(defaults.strokeEnabled, isTrue);
@@ -87,6 +87,11 @@ void main() {
       expect(legacy.fontWeightIndex, 0);
       expect(legacy.blockedKeywords, ['test']);
       expect(legacy.effectiveDedupStrength, DanmakuDedupStrength.off);
+      expect(legacy.durationSeconds, 12.0);
+      expect(
+        DanmakuFilterConfig.fromJson({'durationSeconds': 8.0}).durationSeconds,
+        8.0,
+      );
       expect(DanmakuFilterConfig.fromJson({'bold': true}).fontWeightIndex, 2);
       expect(DanmakuFilterConfig.fromJson({'showScroll': 'bad', 'showScrolling': false})
           .showScroll, isFalse);
@@ -141,7 +146,7 @@ void main() {
       });
       expect(bounded.scriptMode, DanmakuScriptMode.toSimplified);
       expect(bounded.displayArea, 0.15);
-      expect(bounded.durationSeconds, 18);
+      expect(bounded.durationSeconds, 20);
       expect(bounded.lineHeightScale, 1);
       expect(bounded.followPlaybackSpeed, isTrue);
       expect(bounded.strokeEnabled, isTrue);

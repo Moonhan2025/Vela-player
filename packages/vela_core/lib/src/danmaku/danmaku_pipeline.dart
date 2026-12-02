@@ -101,7 +101,7 @@ class DanmakuFilterConfig {
     this.showAdvanced = true,
     this.scriptMode = DanmakuScriptMode.toSimplified,
     this.displayArea = 0.55,
-    this.durationSeconds = 8.0,
+    this.durationSeconds = 12.0,
     this.lineHeightScale = 1.25,
     this.followPlaybackSpeed = true,
     this.strokeEnabled = true,
@@ -252,7 +252,7 @@ class DanmakuFilterConfig {
       scriptMode: jsonEnum(json['scriptMode'], DanmakuScriptMode.values) ??
           defaults.scriptMode,
       displayArea: jsonDouble(json['displayArea'], 0.15, 1.0) ?? defaults.displayArea,
-      durationSeconds: jsonDouble(json['durationSeconds'], 3.0, 18.0) ??
+      durationSeconds: jsonDouble(json['durationSeconds'], 3.0, 20.0) ??
           defaults.durationSeconds,
       lineHeightScale: jsonDouble(json['lineHeightScale'], 1.0, 2.0) ??
           defaults.lineHeightScale,

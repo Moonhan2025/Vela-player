@@ -1444,6 +1444,117 @@ void main() {
       expect(pipeline.filterConfig.deduplicate, isTrue);
     },
   );
+
+  testWidgets(
+    'OSD danmaku style popover sliders and switches update reactively without whole-stage rebuild',
+    (WidgetTester tester) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 900));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final pipeline = VelaDanmakuPipeline();
+      final controller = VelaPlayerController(
+        runtimeConfig: const VelaRuntimeConfig(
+          ajiRuntimeRoot: '',
+          animejanaiConfPath: '',
+          defaultHwdec: 'nvdec',
+          defaultMediaDir: '',
+          danmuApiEndpoint: '',
+          danmuApiLauncherPath: '',
+        ),
+        playerBackend: _FakePlayerBackend(),
+        qualityEngine: _FakeQualityEngine(),
+        danmakuPipeline: pipeline,
+        mediaProvider: _FakeMediaSourceProvider(),
+        identityResolver: _FakeMediaSourceProvider(),
+        historyStore: LocalWatchHistoryStore(persistToDisk: false),
+      );
+      addTearDown(controller.dispose);
+      var stageNotifications = 0;
+      controller.addListener(() => stageNotifications++);
+      final focusNode = FocusNode();
+      addTearDown(focusNode.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Stack(
+              children: <Widget>[
+                Positioned.fill(
+                  child: PlaybackOsdOverlay(
+                    controller: controller,
+                    visible: true,
+                    danmakuFocusNode: focusNode,
+                    onUserInteraction: () {},
+                    onLockAutoHideChanged: (_) {},
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      await tester.tap(find.byIcon(Icons.tune_rounded));
+      await tester.pump(const Duration(milliseconds: 220));
+
+      expect(find.text('弹幕样式与过滤'), findsOneWidget);
+      expect(find.text('55%'), findsOneWidget);
+      expect(find.text('38%'), findsOneWidget);
+      expect(find.text('100%'), findsOneWidget);
+      expect(find.text('适中'), findsOneWidget);
+
+      final areaSlider = find.byType(Slider).at(0);
+      final opacitySlider = find.byType(Slider).at(1);
+      final fontSlider = find.byType(Slider).at(2);
+      final speedSlider = find.byType(Slider).at(3);
+
+      tester.widget<Slider>(areaSlider).onChanged!(0.8);
+      await tester.pump();
+      expect(tester.widget<Slider>(areaSlider).value, closeTo(0.8, 0.001));
+      expect(find.text('80%'), findsOneWidget);
+
+      tester.widget<Slider>(opacitySlider).onChanged!(0.75);
+      await tester.pump();
+      expect(tester.widget<Slider>(opacitySlider).value, closeTo(0.75, 0.001));
+      expect(find.text('75%'), findsOneWidget);
+
+      tester.widget<Slider>(fontSlider).onChanged!(1.5);
+      await tester.pump();
+      expect(tester.widget<Slider>(fontSlider).value, closeTo(1.5, 0.001));
+      expect(find.text('150%'), findsOneWidget);
+
+      tester.widget<Slider>(speedSlider).onChanged!(1.6);
+      await tester.pump();
+      expect(tester.widget<Slider>(speedSlider).value, closeTo(1.6, 0.001));
+      expect(find.text('快'), findsOneWidget);
+
+      // Switches update immediately as well.
+      final scaleSwitch = find.byType(Switch).at(0);
+      final avoidSwitch = find.byType(Switch).at(1);
+      final initialScale = tester.widget<Switch>(scaleSwitch).value;
+      final initialAvoid = tester.widget<Switch>(avoidSwitch).value;
+      await tester.ensureVisible(scaleSwitch);
+      await tester.pump();
+      await tester.tap(scaleSwitch);
+      await tester.pump();
+      await tester.ensureVisible(avoidSwitch);
+      await tester.pump();
+      await tester.tap(avoidSwitch);
+      await tester.pump();
+      expect(tester.widget<Switch>(scaleSwitch).value, !initialScale);
+      expect(tester.widget<Switch>(avoidSwitch).value, !initialAvoid);
+
+      // External updates (e.g. from Control Center) sync back into the OSD.
+      controller.setDanmakuScrollSpeed(0.6);
+      await tester.pump();
+      expect(tester.widget<Slider>(speedSlider).value, closeTo(0.6, 0.001));
+      expect(find.text('慢'), findsOneWidget);
+
+      // Must not trigger whole-stage controller.notifyListeners().
+      expect(stageNotifications, 0);
+    },
+  );
 }
 
 VelaPlayerController _buildController({

@@ -143,9 +143,9 @@ class DanmakuSettingsPane extends StatelessWidget {
             ),
             ControlCenterSliderRow(
               label: '持续时间',
-              value: filter.durationSeconds,
+              value: filter.durationSeconds.clamp(3.0, 20.0),
               min: 3,
-              max: 18,
+              max: 20,
               displayValue: '${filter.durationSeconds.toStringAsFixed(1)} 秒',
               sliderKey: const ValueKey<String>('danmaku-duration-slider'),
               onChanged: (value) => _toggleFilter(

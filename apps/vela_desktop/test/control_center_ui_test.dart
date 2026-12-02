@@ -1475,7 +1475,7 @@ group('PlaybackSettingsPane (standalone)', () {
       expect(controller.danmakuFilterConfig.fontWeightIndex, 0);
       expect(controller.danmakuFilterConfig.showScroll, isFalse);
       expect(controller.danmakuFontScale, 1.25);
-      expect(controller.danmakuFilterConfig.durationSeconds, 8);
+      expect(controller.danmakuFilterConfig.durationSeconds, 12);
 
       final expected = DanmakuFilterConfig.defaults.copyWith(
         scriptMode: DanmakuScriptMode.toTraditional,

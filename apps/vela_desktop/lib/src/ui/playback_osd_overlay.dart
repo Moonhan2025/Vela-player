@@ -2117,7 +2117,6 @@ class _DanmakuSettingsPopoverState extends State<_DanmakuSettingsPopover> {
     DanmakuFilterConfig Function(DanmakuFilterConfig current) mutate,
   ) {
     unawaited(_ctrl.updateDanmakuFilter(mutate));
-    setState(() {});
   }
 
   void _applyBlockedKeywords(String raw) {
@@ -2237,7 +2236,6 @@ class _DanmakuSettingsPopoverState extends State<_DanmakuSettingsPopover> {
   void _setDedupStrength(DanmakuDedupStrength strength) {
     if (_ctrl.danmakuDedupStrength == strength) return;
     unawaited(_ctrl.setDanmakuDedupStrength(strength));
-    setState(() {});
   }
 
   Widget _dedupStrengthPresets() {
@@ -2332,8 +2330,13 @@ class _DanmakuSettingsPopoverState extends State<_DanmakuSettingsPopover> {
 
   @override
   Widget build(BuildContext context) {
-    return SingleChildScrollView(
-      child: _showAdvanced ? _buildAdvancedPage() : _buildMainPage(),
+    return ListenableBuilder(
+      listenable: _ctrl.danmakuSettingsChanges,
+      builder: (context, _) {
+        return SingleChildScrollView(
+          child: _showAdvanced ? _buildAdvancedPage() : _buildMainPage(),
+        );
+      },
     );
   }
 

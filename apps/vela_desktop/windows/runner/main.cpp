@@ -66,8 +66,35 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   project.set_dart_entrypoint_arguments(std::move(command_line_arguments));
 
   FlutterWindow window(project);
-  Win32Window::Point origin(10, 10);
-  Win32Window::Size size(1280, 720);
+  const Win32Window::Size size(1280, 720);
+  HMONITOR monitor = ::MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
+  RECT work_area{0, 0, static_cast<LONG>(size.width),
+                 static_cast<LONG>(size.height)};
+  MONITORINFO mi{};
+  mi.cbSize = sizeof(mi);
+  if (monitor != nullptr && ::GetMonitorInfoW(monitor, &mi)) {
+    work_area = mi.rcWork;
+  } else {
+    ::SystemParametersInfoW(SPI_GETWORKAREA, 0, &work_area, 0);
+  }
+  const UINT dpi =
+      monitor != nullptr ? ::FlutterDesktopGetDpiForMonitor(monitor) : 96;
+  const double scale_factor = dpi > 0 ? (dpi / 96.0) : 1.0;
+  const long work_w = work_area.right - work_area.left;
+  const long work_h = work_area.bottom - work_area.top;
+  const long win_w = static_cast<long>(size.width * scale_factor);
+  const long win_h = static_cast<long>(size.height * scale_factor);
+  long phys_x = work_area.left + (work_w - win_w) / 2;
+  long phys_y = work_area.top + (work_h - win_h) / 2;
+  if (phys_x < work_area.left) phys_x = work_area.left;
+  if (phys_y < work_area.top) phys_y = work_area.top;
+  const long logical_x_raw = static_cast<long>(phys_x / scale_factor);
+  const long logical_y_raw = static_cast<long>(phys_y / scale_factor);
+  const unsigned int logical_x =
+      logical_x_raw > 0 ? static_cast<unsigned int>(logical_x_raw) : 0u;
+  const unsigned int logical_y =
+      logical_y_raw > 0 ? static_cast<unsigned int>(logical_y_raw) : 0u;
+  Win32Window::Point origin(logical_x, logical_y);
   if (!window.Create(L"Vela", origin, size)) {
     return EXIT_FAILURE;
   }

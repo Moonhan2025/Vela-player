@@ -53,7 +53,7 @@ class DanmakuLayoutEngine {
     this.followPlaybackSpeed = true,
   });
 
-  static const defaultScrollDuration = Duration(seconds: 14);
+  static const defaultScrollDuration = Duration(seconds: 12);
   static const defaultFixedDuration = Duration(seconds: 5);
 
   final List<DanmakuComment> comments;
