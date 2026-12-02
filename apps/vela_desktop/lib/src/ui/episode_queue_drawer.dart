@@ -42,48 +42,52 @@ class EpisodeQueueDrawer extends StatelessWidget {
           onTap: onClose,
           child: const ColoredBox(color: Color(0x73000000)),
         ),
-        Align(
-          alignment: Alignment.centerRight,
-          child: LayoutBuilder(
-            builder: (context, constraints) {
-              final width = math.min(_panelWidth, constraints.maxWidth * 0.86);
-              return TweenAnimationBuilder<double>(
-                tween: Tween<double>(begin: 1.0, end: 0.0),
-                duration: const Duration(milliseconds: 200),
-                curve: Curves.easeOutCubic,
-                builder: (context, t, child) {
-                  return Transform.translate(
-                    offset: Offset(width * t, 0),
-                    child: child,
-                  );
-                },
-                child: Focus(
-                  autofocus: true,
-                  onKeyEvent: (node, event) {
-                    if (event is KeyDownEvent &&
-                        event.logicalKey == LogicalKeyboardKey.escape) {
-                      onClose();
-                      return KeyEventResult.handled;
-                    }
-                    return KeyEventResult.ignored;
-                  },
-                  child: Container(
-                    key: const ValueKey<String>('episode-queue-drawer'),
-                    width: width,
-                    height: double.infinity,
-                    decoration: const BoxDecoration(
-                      color: Color(0xE814161D),
-                      border: Border(
-                        left: BorderSide(color: Color(0x26FFFFFF)),
-                      ),
-                      boxShadow: <BoxShadow>[
-                        BoxShadow(
-                          color: Color(0x66000000),
-                          blurRadius: 24,
-                          offset: Offset(-8, 0),
+        Positioned.fill(
+          child: Padding(
+            padding: const EdgeInsets.only(top: 52, right: 10, bottom: 12),
+            child: Align(
+              alignment: Alignment.centerRight,
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  final width =
+                      math.min(_panelWidth, constraints.maxWidth * 0.86);
+                  return TweenAnimationBuilder<double>(
+                    tween: Tween<double>(begin: 1.0, end: 0.0),
+                    duration: const Duration(milliseconds: 200),
+                    curve: Curves.easeOutCubic,
+                    builder: (context, t, child) {
+                      return Transform.translate(
+                        offset: Offset((width + 10) * t, 0),
+                        child: child,
+                      );
+                    },
+                    child: Focus(
+                      autofocus: true,
+                      onKeyEvent: (node, event) {
+                        if (event is KeyDownEvent &&
+                            event.logicalKey == LogicalKeyboardKey.escape) {
+                          onClose();
+                          return KeyEventResult.handled;
+                        }
+                        return KeyEventResult.ignored;
+                      },
+                      child: Container(
+                        key: const ValueKey<String>('episode-queue-drawer'),
+                        width: width,
+                        height: double.infinity,
+                        clipBehavior: Clip.antiAlias,
+                        decoration: BoxDecoration(
+                          color: const Color(0xE814161D),
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(color: const Color(0x26FFFFFF)),
+                          boxShadow: const <BoxShadow>[
+                            BoxShadow(
+                              color: Color(0x66000000),
+                              blurRadius: 24,
+                              offset: Offset(-8, 4),
+                            ),
+                          ],
                         ),
-                      ],
-                    ),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: <Widget>[
@@ -131,6 +135,8 @@ class EpisodeQueueDrawer extends StatelessWidget {
                 ),
               );
             },
+          ),
+        ),
           ),
         ),
       ],

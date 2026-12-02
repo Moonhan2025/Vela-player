@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:vela_core/vela_core.dart';
 
 import '../enhancement_status_capsule.dart';
+import '../slot_labels.dart';
 import 'control_center_widgets.dart';
 import 'managed_enhancement_widgets.dart';
 
@@ -156,10 +157,10 @@ class _EnhancementCenterPaneState extends State<EnhancementCenterPane> {
 
   String _presetSecondary(EnhancementPreset preset) {
     return switch (preset) {
-      EnhancementPreset.s0Passthrough => '不挂载增强运行时，始终可用',
-      EnhancementPreset.s1UpscaleRife => '超分 + RIFE 4.26 补帧',
-      EnhancementPreset.s2AjiBalanced => 'AnimeJaNai V3.1 Balanced 超分',
-      EnhancementPreset.s3RifeOnly => '仅 RIFE 4.26 补帧',
+      EnhancementPreset.s0Passthrough => '原画直通，不启用增强',
+      EnhancementPreset.s1UpscaleRife => '画质超分 + 流畅补帧',
+      EnhancementPreset.s2AjiBalanced => 'AnimeJaNai V3.1 均衡超分',
+      EnhancementPreset.s3RifeOnly => '仅 RIFE 4.26 流畅补帧',
     };
   }
 
@@ -610,10 +611,7 @@ class _PresetTile extends StatelessWidget {
                   const SizedBox(width: 6),
                   Expanded(
                     child: Text(
-                      preset.displayName.replaceFirst(
-                        '${preset.shortLabel} ',
-                        '',
-                      ),
+                      enhancementPresetPrimaryLabel(preset),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
@@ -769,6 +767,10 @@ class _ManifestComponentRow extends StatelessWidget {
                     color: Colors.white,
                     fontSize: 11.5,
                     fontFamily: 'Consolas',
+                    fontFamilyFallback: <String>[
+                      'Microsoft YaHei UI',
+                      'sans-serif',
+                    ],
                   ),
                 ),
               ),
@@ -788,6 +790,10 @@ class _ManifestComponentRow extends StatelessWidget {
                 color: Colors.white38,
                 fontSize: 9.5,
                 fontFamily: 'Consolas',
+                fontFamilyFallback: <String>[
+                  'Microsoft YaHei UI',
+                  'sans-serif',
+                ],
               ),
             ),
           ],
@@ -825,6 +831,10 @@ class _ManifestLinkRow extends StatelessWidget {
               color: kControlCenterBlue,
               fontSize: 9.5,
               fontFamily: 'Consolas',
+              fontFamilyFallback: <String>[
+                'Microsoft YaHei UI',
+                'sans-serif',
+              ],
             ),
           ),
         ),

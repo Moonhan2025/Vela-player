@@ -9,6 +9,7 @@ import '../app/vela_player_controller.dart';
 import '../media/local_file_media_source_provider.dart';
 import 'enhancement_status_capsule.dart';
 import 'slot_labels.dart';
+import 'vela_brand_mark.dart';
 
 /// Opaque `#0D0D0D` empty home page obeying ADR-001's zero-bleed-through guard.
 ///
@@ -86,6 +87,7 @@ class EmptyStageHome extends StatelessWidget {
                     const SizedBox(height: 24),
                     _RecentWatchSection(
                       entries: recent,
+                      slots: controller.qualitySlots,
                       onOpen: (e) => unawaited(controller.openRecentEntry(e)),
                       onRemove: (e) =>
                           unawaited(controller.removeRecentEntry(e.locator)),
@@ -137,21 +139,7 @@ class _HeroDropCard extends StatelessWidget {
         children: <Widget>[
           Row(
             children: <Widget>[
-              Container(
-                width: 44,
-                height: 44,
-                decoration: BoxDecoration(
-                  gradient: const LinearGradient(
-                    colors: <Color>[Color(0xFFFB7299), Color(0xFF00AEEC)],
-                  ),
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: const Icon(
-                  Icons.movie_filter_rounded,
-                  color: Colors.white,
-                  size: 24,
-                ),
-              ),
+              const VelaBrandMark(showAmbientGlow: true),
               const SizedBox(width: 14),
               const Expanded(
                 child: Column(
@@ -354,7 +342,7 @@ class _SlotPreviewStrip extends StatelessWidget {
               ),
               SizedBox(width: 8),
               Text(
-                '预设画质槽位',
+                '预设画质',
                 style: TextStyle(
                   color: Colors.white70,
                   fontSize: 12.5,
@@ -364,22 +352,31 @@ class _SlotPreviewStrip extends StatelessWidget {
             ],
           ),
           for (final slot in slots)
-            Container(
-              key: ValueKey<String>('empty-slot-chip-${slot.slotIndex}'),
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-              decoration: BoxDecoration(
-                color: const Color(0xFF1B1F29),
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: const Color(0x18FFFFFF)),
-              ),
-              child: Text(
-                'S${slot.slotIndex} · ${slot.name}'
-                '${slot.slotIndex == 0 ? "" : "（${slotTierSuffix(slot)}）"}',
-                style: const TextStyle(
-                  color: Colors.white70,
-                  fontSize: 11.5,
-                ),
-              ),
+            Builder(
+              builder: (context) {
+                final primary = qualitySlotPrimaryLabel(slot);
+                final subtitle = qualitySlotModelSubtitle(slot);
+                final label = subtitle == null ? primary : '$primary · $subtitle';
+                return Container(
+                  key: ValueKey<String>('empty-slot-chip-${slot.slotIndex}'),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 5,
+                  ),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF1B1F29),
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: const Color(0x18FFFFFF)),
+                  ),
+                  child: Text(
+                    label,
+                    style: const TextStyle(
+                      color: Colors.white70,
+                      fontSize: 11.5,
+                    ),
+                  ),
+                );
+              },
             ),
         ],
       ),
@@ -390,11 +387,13 @@ class _SlotPreviewStrip extends StatelessWidget {
 class _RecentWatchSection extends StatelessWidget {
   const _RecentWatchSection({
     required this.entries,
+    required this.slots,
     required this.onOpen,
     required this.onRemove,
   });
 
   final List<RecentWatchEntry> entries;
+  final List<QualitySlotSpec> slots;
   final ValueChanged<RecentWatchEntry> onOpen;
   final ValueChanged<RecentWatchEntry> onRemove;
 
@@ -445,6 +444,7 @@ class _RecentWatchSection extends StatelessWidget {
               for (final entry in entries.take(6))
                 _RecentCard(
                   entry: entry,
+                  slotLabel: qualitySlotLabelForIndex(entry.lastSlot, slots),
                   onTap: () => onOpen(entry),
                   onDelete: () => onRemove(entry),
                 ),
@@ -458,11 +458,13 @@ class _RecentWatchSection extends StatelessWidget {
 class _RecentCard extends StatefulWidget {
   const _RecentCard({
     required this.entry,
+    required this.slotLabel,
     required this.onTap,
     required this.onDelete,
   });
 
   final RecentWatchEntry entry;
+  final String slotLabel;
   final VoidCallback onTap;
   final VoidCallback onDelete;
 
@@ -525,7 +527,7 @@ class _RecentCardState extends State<_RecentCard> {
               const SizedBox(height: 6),
               Text(
                 '${_formatClock(entry.lastPosition)} / ${_formatClock(entry.duration)}'
-                ' · 槽位 ${entry.lastSlot}',
+                ' · ${widget.slotLabel}',
                 style: const TextStyle(color: Colors.white54, fontSize: 11.5),
               ),
               const SizedBox(height: 10),

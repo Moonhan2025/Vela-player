@@ -7,10 +7,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:vela_core/vela_core.dart';
 
+import '../../app/app_version.dart';
 import '../../app/vela_player_controller.dart';
 import '../../quality/windows_proxy_resolver.dart';
 import '../../startup/startup_env_probe.dart';
 import '../enhancement_status_capsule.dart';
+import '../vela_brand_mark.dart';
 import 'control_center_widgets.dart';
 
 /// Shell-less diagnostics & about pane.
@@ -157,6 +159,39 @@ class _DiagnosticsPaneState extends State<DiagnosticsPane> {
           subtitle: 'Plan B Vulkan 遥测、增强运行时状态与脱敏启动摘要；'
               '复制内容始终经过 StartupDiagnosticsSummary 单源脱敏。',
           iconColor: kControlCenterBlue,
+        ),
+        const SizedBox(height: 12),
+        const ControlCenterCard(
+          child: Row(
+            children: <Widget>[
+              VelaBrandMark(size: 40, showAmbientGlow: true),
+              SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Text(
+                      'Vela · 片源无关 × 弹幕永存 × 画质越级',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    SizedBox(height: 3),
+                    Text(
+                      '版本 $kAppVersion · 渠道 $kAppReleaseChannel · MIT License',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(color: Colors.white54, fontSize: 11),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
         ),
         const SizedBox(height: 14),
         ListenableBuilder(
@@ -306,6 +341,10 @@ class _DiagnosticsPaneState extends State<DiagnosticsPane> {
                                   color: Colors.amberAccent,
                                   fontSize: 10,
                                   fontFamily: 'Consolas',
+                                  fontFamilyFallback: <String>[
+                                    'Microsoft YaHei UI',
+                                    'sans-serif',
+                                  ],
                                   height: 1.35,
                                 ),
                               ),

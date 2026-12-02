@@ -103,14 +103,13 @@ class _CustomTitleBarState extends State<CustomTitleBar> {
       ),
       child: Row(
         children: <Widget>[
-          const SizedBox(width: 4),
-          _TitleBarAction(
-            tooltip: '返回主页',
-            icon: Icons.arrow_back_ios_new_rounded,
-            iconSize: 17,
-            enabled: controller.mediaVisible,
-            onTap: () => unawaited(controller.closeCurrentMedia()),
-          ),
+          if (controller.mediaVisible)
+            _TitleBarAction(
+              tooltip: '返回主页',
+              icon: Icons.arrow_back_ios_new_rounded,
+              iconSize: 17,
+              onTap: () => unawaited(controller.closeCurrentMedia()),
+            ),
           Expanded(
             child: GestureDetector(
               behavior: HitTestBehavior.opaque,
@@ -118,7 +117,10 @@ class _CustomTitleBarState extends State<CustomTitleBar> {
               onPanStart: (_) => unawaited(controller.beginWindowDrag()),
               onDoubleTap: () => unawaited(controller.toggleMaximizeWindow()),
               child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 6),
+                padding: EdgeInsets.only(
+                  left: controller.mediaVisible ? 6 : 16,
+                  right: 6,
+                ),
                 child: Align(
                   alignment: Alignment.centerLeft,
                   // Only this title text node subscribes to the standalone
@@ -173,12 +175,13 @@ class _CustomTitleBarState extends State<CustomTitleBar> {
               release: release,
               onTap: () => unawaited(showUpdateNoticeDialog(context, release)),
             ),
-          _TitleBarAction(
-            tooltip: controller.windowState.isPip ? '退出画中画' : '画中画',
-            icon: Icons.picture_in_picture_alt_rounded,
-            active: controller.windowState.isPip,
-            onTap: () => unawaited(controller.togglePictureInPicture()),
-          ),
+          if (controller.mediaVisible)
+            _TitleBarAction(
+              tooltip: controller.windowState.isPip ? '退出画中画' : '画中画',
+              icon: Icons.picture_in_picture_alt_rounded,
+              active: controller.windowState.isPip,
+              onTap: () => unawaited(controller.togglePictureInPicture()),
+            ),
           if (!controller.windowState.isFullscreen) ...<Widget>[
             _TitleBarAction(
               tooltip: '最小化',
@@ -214,7 +217,6 @@ class _TitleBarAction extends StatefulWidget {
     this.iconSize = 16,
     this.hoverColor = const Color(0x1AFFFFFF),
     this.active = false,
-    this.enabled = true,
   });
 
   final String tooltip;
@@ -223,7 +225,6 @@ class _TitleBarAction extends StatefulWidget {
   final double iconSize;
   final Color hoverColor;
   final bool active;
-  final bool enabled;
 
   @override
   State<_TitleBarAction> createState() => _TitleBarActionState();
@@ -242,22 +243,15 @@ class _TitleBarActionState extends State<_TitleBarAction> {
 
   @override
   Widget build(BuildContext context) {
-    final targetScale = !widget.enabled
-        ? 1.0
-        : (_pressed ? 0.90 : (_hovered ? 1.10 : 1.0));
+    final targetScale = _pressed ? 0.90 : (_hovered ? 1.10 : 1.0);
     return VelaTooltip(
       message: widget.tooltip,
       preferBelow: true,
       waitDuration: const Duration(milliseconds: 400),
       child: MouseRegion(
-        cursor: widget.enabled
-            ? SystemMouseCursors.click
-            : SystemMouseCursors.basic,
-        onEnter: (_) {
-          if (widget.enabled) setState(() => _hovered = true);
-        },
+        cursor: SystemMouseCursors.click,
+        onEnter: (_) => setState(() => _hovered = true),
         onExit: (_) {
-          if (!widget.enabled) return;
           setState(() {
             _hovered = false;
             _pressed = false;
@@ -265,20 +259,16 @@ class _TitleBarActionState extends State<_TitleBarAction> {
         },
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
-          onTapDown:
-              widget.enabled ? (_) => setState(() => _pressed = true) : null,
-          onTapCancel:
-              widget.enabled ? () => setState(() => _pressed = false) : null,
-          onTap: widget.enabled
-              ? () {
-                  _recoilTimer?.cancel();
-                  setState(() => _pressed = true);
-                  _recoilTimer = Timer(const Duration(milliseconds: 90), () {
-                    if (mounted) setState(() => _pressed = false);
-                  });
-                  widget.onTap();
-                }
-              : null,
+          onTapDown: (_) => setState(() => _pressed = true),
+          onTapCancel: () => setState(() => _pressed = false),
+          onTap: () {
+            _recoilTimer?.cancel();
+            setState(() => _pressed = true);
+            _recoilTimer = Timer(const Duration(milliseconds: 90), () {
+              if (mounted) setState(() => _pressed = false);
+            });
+            widget.onTap();
+          },
           child: AnimatedContainer(
             duration: const Duration(milliseconds: 120),
             curve: Curves.easeOutCubic,
@@ -300,11 +290,9 @@ class _TitleBarActionState extends State<_TitleBarAction> {
               child: Icon(
                 widget.icon,
                 size: widget.iconSize,
-                color: !widget.enabled
-                    ? Colors.white24
-                    : (widget.active
-                        ? const Color(0xFF00AEEC)
-                        : Colors.white70),
+                color: widget.active
+                    ? const Color(0xFF00AEEC)
+                    : Colors.white70,
               ),
             ),
           ),

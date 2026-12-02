@@ -367,6 +367,10 @@ class _StartupErrorPageState extends State<StartupErrorPage> {
                 color: Colors.white,
                 fontSize: 11,
                 fontFamily: 'Consolas',
+                fontFamilyFallback: <String>[
+                  'Microsoft YaHei UI',
+                  'sans-serif',
+                ],
               ),
             ),
           ),

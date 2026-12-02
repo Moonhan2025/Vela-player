@@ -207,6 +207,10 @@ class _GeneralUpdatePaneState extends State<GeneralUpdatePane> {
                           color: kControlCenterBlue,
                           fontSize: 10.5,
                           fontFamily: 'Consolas',
+                          fontFamilyFallback: <String>[
+                            'Microsoft YaHei UI',
+                            'sans-serif',
+                          ],
                         ),
                       ),
                     ),

@@ -709,6 +709,10 @@ class DownloadProgressCard extends StatelessWidget {
                 color: Colors.white,
                 fontSize: 11,
                 fontFamily: 'Consolas',
+                fontFamilyFallback: <String>[
+                  'Microsoft YaHei UI',
+                  'sans-serif',
+                ],
               ),
             ),
           ],
@@ -733,6 +737,10 @@ class DownloadProgressCard extends StatelessWidget {
                   color: Colors.white70,
                   fontSize: 10.5,
                   fontFamily: 'Consolas',
+                  fontFamilyFallback: <String>[
+                    'Microsoft YaHei UI',
+                    'sans-serif',
+                  ],
                 ),
               ),
               if (downloadState.proxyDisplay.trim().isNotEmpty)
@@ -766,6 +774,10 @@ class DownloadProgressCard extends StatelessWidget {
                         color: Colors.white54,
                         fontSize: 9.5,
                         fontFamily: 'Consolas',
+                        fontFamilyFallback: <String>[
+                          'Microsoft YaHei UI',
+                          'sans-serif',
+                        ],
                       ),
                     ),
                   ),
@@ -1052,6 +1064,10 @@ class ProxyOverrideCard extends StatelessWidget {
                     color: Colors.white,
                     fontSize: 11.5,
                     fontFamily: 'Consolas',
+                    fontFamilyFallback: <String>[
+                      'Microsoft YaHei UI',
+                      'sans-serif',
+                    ],
                   ),
                   decoration: InputDecoration(
                     isDense: true,

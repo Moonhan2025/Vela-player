@@ -30,6 +30,13 @@ ThemeData velaDesktopTheme() {
   return ThemeData(
     brightness: Brightness.dark,
     scaffoldBackgroundColor: Colors.transparent,
+    fontFamily: 'Microsoft YaHei UI',
+    fontFamilyFallback: const <String>[
+      'Segoe UI',
+      'Microsoft YaHei',
+      'Noto Sans CJK SC',
+      'sans-serif',
+    ],
     colorScheme: ColorScheme.fromSeed(
       seedColor: const Color(0xFFFB7299),
       brightness: Brightness.dark,

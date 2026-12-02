@@ -1,3 +1,5 @@
+import 'dart:async';
+
 // ignore: deprecated_member_use
 import 'package:flutter/foundation.dart' show ValueListenable;
 // ignore: deprecated_member_use
@@ -7,6 +9,7 @@ import 'package:vela_core/vela_core.dart';
 
 import '../../app/app_version.dart';
 import '../../app/vela_player_controller.dart';
+import '../vela_brand_mark.dart';
 import 'control_center_widgets.dart';
 import 'danmaku_settings_pane.dart';
 import 'diagnostics_pane.dart';
@@ -184,6 +187,20 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
                 onTap: widget.onClose,
                 child: const ColoredBox(color: Color(0x99000000)),
               ),
+              Positioned(
+                top: 0,
+                left: 0,
+                right: 0,
+                height: 48,
+                child: GestureDetector(
+                  key: const ValueKey<String>('control-center-top-scrim-drag'),
+                  behavior: HitTestBehavior.opaque,
+                  onPanStart: (_) =>
+                      unawaited(widget.controller.beginWindowDrag()),
+                  onDoubleTap: () =>
+                      unawaited(widget.controller.toggleMaximizeWindow()),
+                ),
+              ),
               Center(
                 child: SizedBox(
                   width: panelWidth,
@@ -208,6 +225,11 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
                             onSelect: (section) =>
                                 setState(() => _section = section),
                             onClose: widget.onClose,
+                            onBeginDrag: () =>
+                                unawaited(widget.controller.beginWindowDrag()),
+                            onToggleMaximize: () => unawaited(
+                              widget.controller.toggleMaximizeWindow(),
+                            ),
                           ),
                           const VerticalDivider(
                             width: 1,
@@ -221,6 +243,12 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
                                 _ContentHeader(
                                   section: _section,
                                   onClose: widget.onClose,
+                                  onBeginDrag: () => unawaited(
+                                    widget.controller.beginWindowDrag(),
+                                  ),
+                                  onToggleMaximize: () => unawaited(
+                                    widget.controller.toggleMaximizeWindow(),
+                                  ),
                                 ),
                                 const Divider(
                                   height: 1,
@@ -315,6 +343,8 @@ class _ControlCenterNav extends StatelessWidget {
     required this.section,
     required this.onSelect,
     required this.onClose,
+    required this.onBeginDrag,
+    required this.onToggleMaximize,
   });
 
   final double width;
@@ -322,6 +352,8 @@ class _ControlCenterNav extends StatelessWidget {
   final ControlCenterSection section;
   final ValueChanged<ControlCenterSection> onSelect;
   final VoidCallback onClose;
+  final VoidCallback onBeginDrag;
+  final VoidCallback onToggleMaximize;
 
   @override
   Widget build(BuildContext context) {
@@ -331,41 +363,33 @@ class _ControlCenterNav extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
-          Padding(
-            padding: const EdgeInsets.fromLTRB(14, 16, 12, 10),
-            child: Row(
-              children: <Widget>[
-                Container(
-                  width: 30,
-                  height: 30,
-                  decoration: BoxDecoration(
-                    gradient: const LinearGradient(
-                      colors: <Color>[Color(0xFFFB7299), Color(0xFF00AEEC)],
-                    ),
-                    borderRadius: BorderRadius.circular(9),
-                  ),
-                  child: const Icon(
-                    Icons.tune_rounded,
-                    size: 17,
-                    color: Colors.white,
-                  ),
-                ),
-                if (!compact) ...<Widget>[
-                  const SizedBox(width: 9),
-                  const Expanded(
-                    child: Text(
-                      'Vela 控制中心',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: Colors.white,
-                        fontSize: 13.5,
-                        fontWeight: FontWeight.w700,
+          GestureDetector(
+            key: const ValueKey<String>('control-center-nav-header-drag'),
+            behavior: HitTestBehavior.opaque,
+            onPanStart: (_) => onBeginDrag(),
+            onDoubleTap: onToggleMaximize,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(14, 16, 12, 10),
+              child: Row(
+                children: <Widget>[
+                  const VelaBrandMark(size: 30, borderRadius: 9),
+                  if (!compact) ...<Widget>[
+                    const SizedBox(width: 9),
+                    const Expanded(
+                      child: Text(
+                        'Vela 控制中心',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w700,
+                        ),
                       ),
                     ),
-                  ),
+                  ],
                 ],
-              ],
+              ),
             ),
           ),
           const Divider(height: 1, color: Color(0x14FFFFFF)),
@@ -497,32 +521,54 @@ class _NavItem extends StatelessWidget {
 }
 
 class _ContentHeader extends StatelessWidget {
-  const _ContentHeader({required this.section, required this.onClose});
+  const _ContentHeader({
+    required this.section,
+    required this.onClose,
+    required this.onBeginDrag,
+    required this.onToggleMaximize,
+  });
 
   final ControlCenterSection section;
   final VoidCallback onClose;
+  final VoidCallback onBeginDrag;
+  final VoidCallback onToggleMaximize;
 
   @override
   Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(18, 8, 8, 8),
-      child: Row(
-        children: <Widget>[
-          Icon(section.icon, size: 15, color: kControlCenterAccent),
-          const SizedBox(width: 7),
-          Expanded(
-            child: Text(
-              section.label,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(
-                color: Colors.white,
-                fontSize: 12.5,
-                fontWeight: FontWeight.w600,
+    return Row(
+      children: <Widget>[
+        Expanded(
+          child: GestureDetector(
+            key: const ValueKey<String>('control-center-header-drag'),
+            behavior: HitTestBehavior.opaque,
+            onPanStart: (_) => onBeginDrag(),
+            onDoubleTap: onToggleMaximize,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(18, 12, 8, 12),
+              child: Row(
+                children: <Widget>[
+                  Icon(section.icon, size: 15, color: kControlCenterAccent),
+                  const SizedBox(width: 7),
+                  Expanded(
+                    child: Text(
+                      section.label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ),
           ),
-          IconButton(
+        ),
+        Padding(
+          padding: const EdgeInsets.only(right: 8),
+          child: IconButton(
             tooltip: '关闭 (Esc)',
             padding: EdgeInsets.zero,
             constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
@@ -533,8 +579,8 @@ class _ContentHeader extends StatelessWidget {
               color: Colors.white54,
             ),
           ),
-        ],
-      ),
+        ),
+      ],
     );
   }
 }

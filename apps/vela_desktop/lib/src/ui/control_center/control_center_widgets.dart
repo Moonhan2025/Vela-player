@@ -332,6 +332,9 @@ class ControlCenterKeyValue extends StatelessWidget {
                 fontSize: 11,
                 height: 1.4,
                 fontFamily: monospace ? 'Consolas' : null,
+                fontFamilyFallback: monospace
+                    ? const <String>['Microsoft YaHei UI', 'sans-serif']
+                    : null,
               ),
             ),
           ),
