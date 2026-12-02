@@ -84,8 +84,8 @@ Vela 取文件前 16 MiB 计算内容哈希（与弹弹play 同方案），作�
 **SHA256**
 
 ```text
-7388179d48034cf787fe6346d9251ba122ee822f13e30bcee239d620f55e70d8  Vela-Setup-m5.exe     71,345,396 bytes
-920c5c95ce940d80768d8ab42491375db4285aa7277f96f28d6f8f6ae595bb30  Vela-m5-portable.zip  105,764,539 bytes
+55ad4b7adab8ebe7adf87f71e67b7c6b2cb81da2547e7da5de57fc19db0ac93f  Vela-Setup-m5.exe     71,345,426 bytes
+91b1d95fff47a7eeb4d1230caa680f61dcc2a5b87f2ef331a4f621eafbdd86f9  Vela-m5-portable.zip  105,764,760 bytes
 ```
 
 可用 `Get-FileHash .\Vela-Setup-m5.exe -Algorithm SHA256` 校验，或对照 Release 附带的 `SHA256SUMS.txt`。
