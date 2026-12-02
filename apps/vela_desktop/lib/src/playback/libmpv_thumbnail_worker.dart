@@ -1,0 +1,1082 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:ffi';
+import 'dart:io';
+import 'dart:isolate';
+import 'dart:typed_data';
+
+import 'thumbnail_preview_service.dart';
+
+// ---------------------------------------------------------------------------
+// Verified libmpv C ABI constants (do not alter).
+// ---------------------------------------------------------------------------
+const int _mpvRenderParamInvalid = 0;
+const int _mpvRenderParamApiType = 1;
+const int _mpvRenderParamSwSize = 17;
+const int _mpvRenderParamSwFormat = 18;
+const int _mpvRenderParamSwStride = 19;
+const int _mpvRenderParamSwPointer = 20;
+const int _mpvRenderUpdateFrame = 1;
+
+const int _mpvEventNone = 0;
+const int _mpvEventEndFile = 7;
+const int _mpvEventFileLoaded = 8;
+const int _mpvEventPlaybackRestart = 21;
+
+const int _heapZeroMemory = 0x00000008;
+
+final class _MpvRenderParam extends Struct {
+  @UnsignedInt()
+  external int type;
+
+  external Pointer<Void> data;
+}
+
+final class _MpvEvent extends Struct {
+  @Int32()
+  external int eventId;
+
+  @Int32()
+  external int error;
+
+  @Uint64()
+  external int replyUserdata;
+
+  external Pointer<Void> data;
+}
+
+// ---------------------------------------------------------------------------
+// Kernel32 ProcessHeap FFI typedefs (zero-dependency pattern).
+// ---------------------------------------------------------------------------
+typedef _GetProcessHeapNative = Pointer<Void> Function();
+typedef _GetProcessHeapDart = Pointer<Void> Function();
+
+typedef _HeapAllocNative =
+    Pointer<Void> Function(Pointer<Void> hHeap, Uint32 dwFlags, IntPtr dwBytes);
+typedef _HeapAllocDart =
+    Pointer<Void> Function(Pointer<Void> hHeap, int dwFlags, int dwBytes);
+
+typedef _HeapFreeNative =
+    Int32 Function(Pointer<Void> hHeap, Uint32 dwFlags, Pointer<Void> lpMem);
+typedef _HeapFreeDart =
+    int Function(Pointer<Void> hHeap, int dwFlags, Pointer<Void> lpMem);
+
+// ---------------------------------------------------------------------------
+// libmpv C API typedefs.
+// ---------------------------------------------------------------------------
+typedef _MpvCreateNative = Pointer<Void> Function();
+typedef _MpvCreateDart = Pointer<Void> Function();
+
+typedef _MpvSetOptionStringNative =
+    Int32 Function(
+      Pointer<Void> ctx,
+      Pointer<Uint8> name,
+      Pointer<Uint8> data,
+    );
+typedef _MpvSetOptionStringDart =
+    int Function(Pointer<Void> ctx, Pointer<Uint8> name, Pointer<Uint8> data);
+
+typedef _MpvInitializeNative = Int32 Function(Pointer<Void> ctx);
+typedef _MpvInitializeDart = int Function(Pointer<Void> ctx);
+
+typedef _MpvCommandNative =
+    Int32 Function(Pointer<Void> ctx, Pointer<Pointer<Uint8>> args);
+typedef _MpvCommandDart =
+    int Function(Pointer<Void> ctx, Pointer<Pointer<Uint8>> args);
+
+typedef _MpvWaitEventNative =
+    Pointer<_MpvEvent> Function(Pointer<Void> ctx, Double timeout);
+typedef _MpvWaitEventDart =
+    Pointer<_MpvEvent> Function(Pointer<Void> ctx, double timeout);
+
+typedef _MpvGetPropertyStringNative =
+    Pointer<Uint8> Function(Pointer<Void> ctx, Pointer<Uint8> name);
+typedef _MpvGetPropertyStringDart =
+    Pointer<Uint8> Function(Pointer<Void> ctx, Pointer<Uint8> name);
+
+typedef _MpvFreeNative = Void Function(Pointer<Void> data);
+typedef _MpvFreeDart = void Function(Pointer<Void> data);
+
+typedef _MpvTerminateDestroyNative = Void Function(Pointer<Void> ctx);
+typedef _MpvTerminateDestroyDart = void Function(Pointer<Void> ctx);
+
+typedef _MpvRenderContextCreateNative =
+    Int32 Function(
+      Pointer<Pointer<Void>> res,
+      Pointer<Void> mpv,
+      Pointer<_MpvRenderParam> params,
+    );
+typedef _MpvRenderContextCreateDart =
+    int Function(
+      Pointer<Pointer<Void>> res,
+      Pointer<Void> mpv,
+      Pointer<_MpvRenderParam> params,
+    );
+
+typedef _MpvRenderContextUpdateNative = Uint64 Function(Pointer<Void> ctx);
+typedef _MpvRenderContextUpdateDart = int Function(Pointer<Void> ctx);
+
+typedef _MpvRenderContextRenderNative =
+    Int32 Function(Pointer<Void> ctx, Pointer<_MpvRenderParam> params);
+typedef _MpvRenderContextRenderDart =
+    int Function(Pointer<Void> ctx, Pointer<_MpvRenderParam> params);
+
+typedef _MpvRenderContextFreeNative = Void Function(Pointer<Void> ctx);
+typedef _MpvRenderContextFreeDart = void Function(Pointer<Void> ctx);
+
+// ---------------------------------------------------------------------------
+// Isolate message protocol.
+// ---------------------------------------------------------------------------
+enum _WorkerCommand { open, decode, close, dispose }
+
+final class _WorkerHandshake {
+  const _WorkerHandshake(this.commandPort);
+  final SendPort commandPort;
+}
+
+final class _WorkerInit {
+  const _WorkerInit(this.replyPort, this.libmpvPath);
+  final SendPort replyPort;
+  final String libmpvPath;
+}
+
+final class _WorkerRequest {
+  const _WorkerRequest({
+    required this.id,
+    required this.command,
+    this.locator,
+    this.positionMs = 0,
+    this.width = 0,
+    this.height = 0,
+  });
+
+  final int id;
+  final _WorkerCommand command;
+  final String? locator;
+  final int positionMs;
+  final int width;
+  final int height;
+}
+
+final class _WorkerResponse {
+  const _WorkerResponse({required this.id, this.ok = false, this.frame});
+  final int id;
+  final bool ok;
+  final TransferableTypedData? frame;
+}
+
+/// Pure-CPU, offscreen `libmpv` [ThumbnailFrameDecoder] running in an isolated
+/// background Dart [Isolate] via zero-dependency `dart:ffi` + `kernel32.dll`.
+///
+/// Strictly isolated from the Plan B Vulkan/NVDEC main player (`vo=libmpv`,
+/// `hwdec=no`, `audio=no`, `ao=null`) and 100% fail-open on non-Windows hosts,
+/// missing DLLs, invalid files, or decode errors.
+class LibmpvThumbnailFrameDecoder implements ThumbnailFrameDecoder {
+  LibmpvThumbnailFrameDecoder({this.libmpvPath});
+
+  final String? libmpvPath;
+
+  ReceivePort? _receivePort;
+  ReceivePort? _exitPort;
+  ReceivePort? _errorPort;
+  SendPort? _workerPort;
+  Isolate? _isolate;
+  Future<SendPort?>? _spawning;
+
+  final Map<int, Completer<_WorkerResponse>> _pending =
+      <int, Completer<_WorkerResponse>>{};
+  int _nextId = 1;
+  bool _opened = false;
+  bool _disposed = false;
+
+  @override
+  Future<void> open(String locator) async {
+    if (_disposed || !Platform.isWindows) {
+      _opened = false;
+      return;
+    }
+    final dllPath = libmpvPath?.trim();
+    if (dllPath == null || dllPath.isEmpty) {
+      _opened = false;
+      return;
+    }
+    try {
+      if (!File(dllPath).existsSync()) {
+        _opened = false;
+        return;
+      }
+    } catch (_) {
+      _opened = false;
+      return;
+    }
+
+    final port = await _ensureWorker(dllPath);
+    if (port == null || _disposed) {
+      _opened = false;
+      return;
+    }
+
+    final response = await _sendRequest(
+      port,
+      _WorkerRequest(
+        id: _nextId++,
+        command: _WorkerCommand.open,
+        locator: _normalizeLocalFilePath(locator),
+      ),
+    );
+    _opened = !_disposed && (response?.ok ?? false);
+  }
+
+  @override
+  Future<Uint8List?> decodeFrameAt(
+    Duration position, {
+    required int width,
+    required int height,
+  }) async {
+    if (_disposed ||
+        !_opened ||
+        !Platform.isWindows ||
+        width <= 0 ||
+        height <= 0) {
+      return null;
+    }
+    final port = _workerPort;
+    if (port == null) {
+      return null;
+    }
+
+    final response = await _sendRequest(
+      port,
+      _WorkerRequest(
+        id: _nextId++,
+        command: _WorkerCommand.decode,
+        positionMs: position < Duration.zero ? 0 : position.inMilliseconds,
+        width: width,
+        height: height,
+      ),
+    );
+
+    if (_disposed || response == null || response.frame == null) {
+      return null;
+    }
+    try {
+      final buffer = response.frame!.materialize();
+      final expectedBytes = width * height * 4;
+      if (buffer.lengthInBytes < expectedBytes) {
+        return null;
+      }
+      return buffer.asUint8List(0, expectedBytes);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  @override
+  Future<void> close() async {
+    _opened = false;
+    final port = _workerPort;
+    if (_disposed || port == null) {
+      return;
+    }
+    await _sendRequest(
+      port,
+      _WorkerRequest(id: _nextId++, command: _WorkerCommand.close),
+    );
+  }
+
+  @override
+  Future<void> dispose() async {
+    if (_disposed) {
+      return;
+    }
+    _disposed = true;
+    _opened = false;
+
+    final pendingSpawn = _spawning;
+    if (pendingSpawn != null) {
+      try {
+        await pendingSpawn;
+      } catch (_) {}
+    }
+
+    final port = _workerPort;
+    if (port != null) {
+      try {
+        await _sendRequest(
+          port,
+          _WorkerRequest(id: _nextId++, command: _WorkerCommand.dispose),
+          timeout: const Duration(seconds: 2),
+        );
+      } catch (_) {}
+    }
+
+    _cleanupHostPorts();
+  }
+
+  Future<SendPort?> _ensureWorker(String dllPath) {
+    if (_disposed) {
+      return Future<SendPort?>.value(null);
+    }
+    if (_workerPort != null) {
+      return Future<SendPort?>.value(_workerPort);
+    }
+    if (_spawning != null) {
+      return _spawning!;
+    }
+    final future = _spawnWorker(dllPath);
+    _spawning = future;
+    return future.whenComplete(() {
+      if (identical(_spawning, future)) {
+        _spawning = null;
+      }
+    });
+  }
+
+  Future<SendPort?> _spawnWorker(String dllPath) async {
+    final receivePort = ReceivePort();
+    final exitPort = ReceivePort();
+    final errorPort = ReceivePort();
+    final handshake = Completer<SendPort?>();
+
+    _receivePort = receivePort;
+    _exitPort = exitPort;
+    _errorPort = errorPort;
+
+    receivePort.listen((Object? message) {
+      if (message is _WorkerHandshake) {
+        if (!handshake.isCompleted) {
+          handshake.complete(message.commandPort);
+        }
+        return;
+      }
+      if (message is _WorkerResponse) {
+        final completer = _pending.remove(message.id);
+        if (completer != null && !completer.isCompleted) {
+          completer.complete(message);
+        }
+      }
+    });
+
+    exitPort.listen((Object? _) {
+      if (!handshake.isCompleted) {
+        handshake.complete(null);
+      }
+      _failAllPending();
+      _workerPort = null;
+      _opened = false;
+    });
+
+    errorPort.listen((Object? _) {
+      if (!handshake.isCompleted) {
+        handshake.complete(null);
+      }
+      _failAllPending();
+      _workerPort = null;
+      _opened = false;
+    });
+
+    try {
+      _isolate = await Isolate.spawn<_WorkerInit>(
+        _workerMain,
+        _WorkerInit(receivePort.sendPort, dllPath),
+        onExit: exitPort.sendPort,
+        onError: errorPort.sendPort,
+        errorsAreFatal: true,
+        debugName: 'vela_libmpv_thumb_worker',
+      );
+
+      final port = await handshake.future.timeout(
+        const Duration(seconds: 5),
+        onTimeout: () => null,
+      );
+      if (port == null || _disposed) {
+        _cleanupHostPorts();
+        return null;
+      }
+      _workerPort = port;
+      return port;
+    } catch (_) {
+      _cleanupHostPorts();
+      return null;
+    }
+  }
+
+  Future<_WorkerResponse?> _sendRequest(
+    SendPort port,
+    _WorkerRequest request, {
+    Duration timeout = const Duration(seconds: 6),
+  }) async {
+    final completer = Completer<_WorkerResponse>();
+    _pending[request.id] = completer;
+    try {
+      port.send(request);
+      return await completer.future.timeout(
+        timeout,
+        onTimeout: () {
+          _pending.remove(request.id);
+          return _WorkerResponse(id: request.id);
+        },
+      );
+    } catch (_) {
+      _pending.remove(request.id);
+      return null;
+    }
+  }
+
+  void _failAllPending() {
+    if (_pending.isEmpty) {
+      return;
+    }
+    final entries = _pending.entries.toList(growable: false);
+    _pending.clear();
+    for (final entry in entries) {
+      if (!entry.value.isCompleted) {
+        entry.value.complete(_WorkerResponse(id: entry.key));
+      }
+    }
+  }
+
+  void _cleanupHostPorts() {
+    _failAllPending();
+    _workerPort = null;
+    _receivePort?.close();
+    _receivePort = null;
+    _exitPort?.close();
+    _exitPort = null;
+    _errorPort?.close();
+    _errorPort = null;
+    _isolate?.kill(priority: Isolate.immediate);
+    _isolate = null;
+  }
+
+  static String _normalizeLocalFilePath(String locator) {
+    final trimmed = locator.trim();
+    final uri = Uri.tryParse(trimmed);
+    if (uri != null && uri.hasScheme && uri.scheme.toLowerCase() == 'file') {
+      try {
+        return uri.toFilePath(windows: Platform.isWindows);
+      } catch (_) {
+        return trimmed;
+      }
+    }
+    return trimmed;
+  }
+
+  static void _workerMain(_WorkerInit init) {
+    final commandPort = ReceivePort();
+    final session = _OffscreenMpvWorker(init.libmpvPath);
+    init.replyPort.send(_WorkerHandshake(commandPort.sendPort));
+
+    Future<void> chain = Future<void>.value();
+    commandPort.listen((Object? message) {
+      if (message is! _WorkerRequest) {
+        return;
+      }
+      chain = chain.then((_) {
+        switch (message.command) {
+          case _WorkerCommand.open:
+            final locator = message.locator;
+            final ok = locator != null && session.open(locator);
+            init.replyPort.send(_WorkerResponse(id: message.id, ok: ok));
+          case _WorkerCommand.decode:
+            final frame = session.decodeFrameAt(
+              positionMs: message.positionMs,
+              width: message.width,
+              height: message.height,
+            );
+            init.replyPort.send(
+              _WorkerResponse(id: message.id, frame: frame),
+            );
+          case _WorkerCommand.close:
+            session.close();
+            init.replyPort.send(_WorkerResponse(id: message.id));
+          case _WorkerCommand.dispose:
+            session.close();
+            init.replyPort.send(_WorkerResponse(id: message.id));
+            commandPort.close();
+            Isolate.exit();
+        }
+      });
+    });
+  }
+}
+
+final class _MpvNativeBindings {
+  _MpvNativeBindings._({
+    required this.heap,
+    required this.heapAlloc,
+    required this.heapFree,
+    required this.mpvCreate,
+    required this.mpvSetOptionString,
+    required this.mpvInitialize,
+    required this.mpvCommand,
+    required this.mpvWaitEvent,
+    required this.mpvGetPropertyString,
+    required this.mpvFree,
+    required this.mpvTerminateDestroy,
+    required this.mpvRenderContextCreate,
+    required this.mpvRenderContextUpdate,
+    required this.mpvRenderContextRender,
+    required this.mpvRenderContextFree,
+  });
+
+  final Pointer<Void> heap;
+  final _HeapAllocDart heapAlloc;
+  final _HeapFreeDart heapFree;
+
+  final _MpvCreateDart mpvCreate;
+  final _MpvSetOptionStringDart mpvSetOptionString;
+  final _MpvInitializeDart mpvInitialize;
+  final _MpvCommandDart mpvCommand;
+  final _MpvWaitEventDart mpvWaitEvent;
+  final _MpvGetPropertyStringDart mpvGetPropertyString;
+  final _MpvFreeDart mpvFree;
+  final _MpvTerminateDestroyDart mpvTerminateDestroy;
+  final _MpvRenderContextCreateDart mpvRenderContextCreate;
+  final _MpvRenderContextUpdateDart mpvRenderContextUpdate;
+  final _MpvRenderContextRenderDart mpvRenderContextRender;
+  final _MpvRenderContextFreeDart mpvRenderContextFree;
+
+  static _MpvNativeBindings? tryLoad(String libmpvPath) {
+    if (!Platform.isWindows) {
+      return null;
+    }
+    try {
+      final kernel32 = DynamicLibrary.open('kernel32.dll');
+      final getProcessHeap = kernel32
+          .lookupFunction<_GetProcessHeapNative, _GetProcessHeapDart>(
+            'GetProcessHeap',
+          );
+      final heap = getProcessHeap();
+      if (heap == nullptr) {
+        return null;
+      }
+      final heapAlloc = kernel32
+          .lookupFunction<_HeapAllocNative, _HeapAllocDart>('HeapAlloc');
+      final heapFree = kernel32
+          .lookupFunction<_HeapFreeNative, _HeapFreeDart>('HeapFree');
+
+      final mpv = DynamicLibrary.open(libmpvPath);
+      return _MpvNativeBindings._(
+        heap: heap,
+        heapAlloc: heapAlloc,
+        heapFree: heapFree,
+        mpvCreate: mpv.lookupFunction<_MpvCreateNative, _MpvCreateDart>(
+          'mpv_create',
+        ),
+        mpvSetOptionString: mpv
+            .lookupFunction<
+              _MpvSetOptionStringNative,
+              _MpvSetOptionStringDart
+            >('mpv_set_option_string'),
+        mpvInitialize: mpv
+            .lookupFunction<_MpvInitializeNative, _MpvInitializeDart>(
+              'mpv_initialize',
+            ),
+        mpvCommand: mpv.lookupFunction<_MpvCommandNative, _MpvCommandDart>(
+          'mpv_command',
+        ),
+        mpvWaitEvent: mpv.lookupFunction<_MpvWaitEventNative, _MpvWaitEventDart>(
+          'mpv_wait_event',
+        ),
+        mpvGetPropertyString: mpv
+            .lookupFunction<
+              _MpvGetPropertyStringNative,
+              _MpvGetPropertyStringDart
+            >('mpv_get_property_string'),
+        mpvFree: mpv.lookupFunction<_MpvFreeNative, _MpvFreeDart>('mpv_free'),
+        mpvTerminateDestroy: mpv
+            .lookupFunction<
+              _MpvTerminateDestroyNative,
+              _MpvTerminateDestroyDart
+            >('mpv_terminate_destroy'),
+        mpvRenderContextCreate: mpv
+            .lookupFunction<
+              _MpvRenderContextCreateNative,
+              _MpvRenderContextCreateDart
+            >('mpv_render_context_create'),
+        mpvRenderContextUpdate: mpv
+            .lookupFunction<
+              _MpvRenderContextUpdateNative,
+              _MpvRenderContextUpdateDart
+            >('mpv_render_context_update'),
+        mpvRenderContextRender: mpv
+            .lookupFunction<
+              _MpvRenderContextRenderNative,
+              _MpvRenderContextRenderDart
+            >('mpv_render_context_render'),
+        mpvRenderContextFree: mpv
+            .lookupFunction<
+              _MpvRenderContextFreeNative,
+              _MpvRenderContextFreeDart
+            >('mpv_render_context_free'),
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+}
+
+final class _OffscreenMpvWorker {
+  _OffscreenMpvWorker(this._libmpvPath);
+
+  static const Map<String, String> _offscreenOptions = <String, String>{
+    'vo': 'libmpv',
+    'hwdec': 'no',
+    'audio': 'no',
+    'ao': 'null',
+    'sid': 'no',
+    'sub': 'no',
+    'osc': 'no',
+    'osd-level': '0',
+    'config': 'no',
+    'load-scripts': 'no',
+    'input-default-bindings': 'no',
+    'input-vo-keyboard': 'no',
+    'terminal': 'no',
+    'msg-level': 'all=no',
+    'pause': 'yes',
+    'keep-open': 'yes',
+    'hr-seek': 'no',
+    'cache': 'yes',
+    'demuxer-max-bytes': '8MiB',
+    'demuxer-max-back-bytes': '0',
+    'demuxer-readahead-secs': '0',
+  };
+
+  final String _libmpvPath;
+  _MpvNativeBindings? _bindings;
+  Pointer<Void> _mpvHandle = nullptr;
+  Pointer<Void> _renderCtx = nullptr;
+  bool _hasVideo = false;
+
+  bool open(String locator) {
+    close();
+    final trimmed = locator.trim();
+    if (trimmed.isEmpty) {
+      return false;
+    }
+    try {
+      if (!File(trimmed).existsSync()) {
+        return false;
+      }
+    } catch (_) {
+      return false;
+    }
+
+    final bindings = _bindings ??= _MpvNativeBindings.tryLoad(_libmpvPath);
+    if (bindings == null) {
+      return false;
+    }
+
+    final h = bindings.mpvCreate();
+    if (h == nullptr) {
+      return false;
+    }
+    _mpvHandle = h;
+
+    try {
+      for (final entry in _offscreenOptions.entries) {
+        _setOptionString(bindings, h, entry.key, entry.value);
+      }
+
+      if (bindings.mpvInitialize(h) < 0) {
+        close();
+        return false;
+      }
+
+      final ctx = _createSwRenderContext(bindings, h);
+      if (ctx == nullptr) {
+        close();
+        return false;
+      }
+      _renderCtx = ctx;
+
+      if (_runCommand(bindings, h, <String>['loadfile', trimmed, 'replace']) <
+          0) {
+        close();
+        return false;
+      }
+
+      var fileLoaded = false;
+      var sawRestart = false;
+      final loadWatch = Stopwatch()..start();
+      while (loadWatch.elapsedMilliseconds < 3000) {
+        final ev = bindings.mpvWaitEvent(h, 0.05);
+        if (ev == nullptr) {
+          continue;
+        }
+        final eventId = ev.ref.eventId;
+        if (eventId == _mpvEventFileLoaded) {
+          fileLoaded = true;
+          break;
+        }
+        if (eventId == _mpvEventPlaybackRestart) {
+          sawRestart = true;
+        }
+        if (eventId == _mpvEventEndFile) {
+          break;
+        }
+      }
+
+      if (!fileLoaded) {
+        close();
+        return false;
+      }
+
+      var videoWidth = _getPropertyString(bindings, h, 'video-params/w');
+      if ((videoWidth == null || videoWidth.trim().isEmpty) && !sawRestart) {
+        final probeWatch = Stopwatch()..start();
+        while (probeWatch.elapsedMilliseconds < 200) {
+          final ev = bindings.mpvWaitEvent(h, 0.02);
+          if (ev == nullptr) {
+            continue;
+          }
+          final eventId = ev.ref.eventId;
+          if (eventId == _mpvEventPlaybackRestart) {
+            break;
+          }
+          if (eventId == _mpvEventEndFile) {
+            close();
+            return false;
+          }
+        }
+        videoWidth = _getPropertyString(bindings, h, 'video-params/w');
+      }
+
+      final parsedWidth = int.tryParse((videoWidth ?? '').trim());
+      if (parsedWidth == null || parsedWidth <= 0) {
+        close();
+        return false;
+      }
+      _hasVideo = true;
+      return true;
+    } catch (_) {
+      close();
+      return false;
+    }
+  }
+
+  TransferableTypedData? decodeFrameAt({
+    required int positionMs,
+    required int width,
+    required int height,
+  }) {
+    final bindings = _bindings;
+    final h = _mpvHandle;
+    final ctx = _renderCtx;
+    if (bindings == null ||
+        h == nullptr ||
+        ctx == nullptr ||
+        !_hasVideo ||
+        width <= 0 ||
+        height <= 0) {
+      return null;
+    }
+
+    try {
+      // Drain stale queued events before issuing a new seek so an earlier
+      // MPV_EVENT_PLAYBACK_RESTART cannot satisfy this seek handshake.
+      while (true) {
+        final ev = bindings.mpvWaitEvent(h, 0.0);
+        if (ev == nullptr || ev.ref.eventId == _mpvEventNone) {
+          break;
+        }
+      }
+
+      final safeMs = positionMs < 0 ? 0 : positionMs;
+      final secondsString = (safeMs / 1000.0).toStringAsFixed(3);
+      if (_runCommand(bindings, h, <String>[
+            'seek',
+            secondsString,
+            'absolute+keyframes',
+          ]) <
+          0) {
+        return null;
+      }
+
+      var restarted = false;
+      final seekWatch = Stopwatch()..start();
+      while (seekWatch.elapsedMilliseconds < 1500) {
+        final ev = bindings.mpvWaitEvent(h, 0.02);
+        if (ev == nullptr) {
+          continue;
+        }
+        final eventId = ev.ref.eventId;
+        if (eventId == _mpvEventPlaybackRestart) {
+          restarted = true;
+          break;
+        }
+        if (eventId == _mpvEventEndFile) {
+          return null;
+        }
+      }
+      if (!restarted) {
+        return null;
+      }
+
+      var frameReady = false;
+      final renderWatch = Stopwatch()..start();
+      while (renderWatch.elapsedMilliseconds < 250) {
+        final updateFlags = bindings.mpvRenderContextUpdate(ctx);
+        if ((updateFlags & _mpvRenderUpdateFrame) != 0) {
+          frameReady = true;
+          break;
+        }
+        bindings.mpvWaitEvent(h, 0.005);
+        sleep(const Duration(milliseconds: 5));
+      }
+      if (!frameReady) {
+        return null;
+      }
+
+      final bytes = _renderFrameSw(bindings, ctx, width: width, height: height);
+      if (bytes == null) {
+        return null;
+      }
+      return TransferableTypedData.fromList(<Uint8List>[bytes]);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  void close() {
+    _hasVideo = false;
+    final bindings = _bindings;
+    final ctx = _renderCtx;
+    if (ctx != nullptr) {
+      _renderCtx = nullptr;
+      bindings?.mpvRenderContextFree(ctx);
+    }
+    final h = _mpvHandle;
+    if (h != nullptr) {
+      _mpvHandle = nullptr;
+      bindings?.mpvTerminateDestroy(h);
+    }
+  }
+
+  Pointer<Uint8> _allocUtf8(_MpvNativeBindings bindings, String value) {
+    final encoded = utf8.encode(value);
+    final raw = bindings.heapAlloc(
+      bindings.heap,
+      _heapZeroMemory,
+      encoded.length + 1,
+    );
+    if (raw == nullptr) {
+      throw StateError('HeapAlloc failed for UTF-8 buffer');
+    }
+    final ptr = raw.cast<Uint8>();
+    if (encoded.isNotEmpty) {
+      ptr.asTypedList(encoded.length).setAll(0, encoded);
+    }
+    ptr[encoded.length] = 0;
+    return ptr;
+  }
+
+  void _freeHeap(_MpvNativeBindings bindings, Pointer<Void> ptr) {
+    if (ptr != nullptr) {
+      bindings.heapFree(bindings.heap, 0, ptr);
+    }
+  }
+
+  void _setOptionString(
+    _MpvNativeBindings bindings,
+    Pointer<Void> h,
+    String name,
+    String value,
+  ) {
+    Pointer<Uint8> namePtr = nullptr;
+    Pointer<Uint8> valuePtr = nullptr;
+    try {
+      namePtr = _allocUtf8(bindings, name);
+      valuePtr = _allocUtf8(bindings, value);
+      bindings.mpvSetOptionString(h, namePtr, valuePtr);
+    } finally {
+      _freeHeap(bindings, namePtr.cast<Void>());
+      _freeHeap(bindings, valuePtr.cast<Void>());
+    }
+  }
+
+  int _runCommand(
+    _MpvNativeBindings bindings,
+    Pointer<Void> h,
+    List<String> args,
+  ) {
+    final argPtrs = <Pointer<Uint8>>[];
+    Pointer<Pointer<Uint8>> argv = nullptr;
+    try {
+      argv = bindings
+          .heapAlloc(
+            bindings.heap,
+            _heapZeroMemory,
+            (args.length + 1) * sizeOf<Pointer<Void>>(),
+          )
+          .cast<Pointer<Uint8>>();
+      if (argv == nullptr) {
+        return -1;
+      }
+      for (var i = 0; i < args.length; i++) {
+        final argPtr = _allocUtf8(bindings, args[i]);
+        argPtrs.add(argPtr);
+        argv[i] = argPtr;
+      }
+      argv[args.length] = nullptr;
+      return bindings.mpvCommand(h, argv);
+    } finally {
+      for (final ptr in argPtrs) {
+        _freeHeap(bindings, ptr.cast<Void>());
+      }
+      _freeHeap(bindings, argv.cast<Void>());
+    }
+  }
+
+  String? _getPropertyString(
+    _MpvNativeBindings bindings,
+    Pointer<Void> h,
+    String name,
+  ) {
+    Pointer<Uint8> namePtr = nullptr;
+    Pointer<Uint8> resultPtr = nullptr;
+    try {
+      namePtr = _allocUtf8(bindings, name);
+      resultPtr = bindings.mpvGetPropertyString(h, namePtr);
+      if (resultPtr == nullptr) {
+        return null;
+      }
+      var length = 0;
+      while (resultPtr[length] != 0 && length < 65536) {
+        length++;
+      }
+      if (length == 0) {
+        return '';
+      }
+      return utf8.decode(resultPtr.asTypedList(length), allowMalformed: true);
+    } finally {
+      if (resultPtr != nullptr) {
+        bindings.mpvFree(resultPtr.cast<Void>());
+      }
+      _freeHeap(bindings, namePtr.cast<Void>());
+    }
+  }
+
+  Pointer<Void> _createSwRenderContext(
+    _MpvNativeBindings bindings,
+    Pointer<Void> h,
+  ) {
+    Pointer<Pointer<Void>> ctxOutPtr = nullptr;
+    Pointer<Uint8> apiTypePtr = nullptr;
+    Pointer<_MpvRenderParam> params = nullptr;
+    try {
+      ctxOutPtr = bindings
+          .heapAlloc(bindings.heap, _heapZeroMemory, sizeOf<Pointer<Void>>())
+          .cast<Pointer<Void>>();
+      if (ctxOutPtr == nullptr) {
+        return nullptr;
+      }
+      apiTypePtr = _allocUtf8(bindings, 'sw');
+      params = bindings
+          .heapAlloc(
+            bindings.heap,
+            _heapZeroMemory,
+            2 * sizeOf<_MpvRenderParam>(),
+          )
+          .cast<_MpvRenderParam>();
+      if (params == nullptr) {
+        return nullptr;
+      }
+
+      params[0].type = _mpvRenderParamApiType;
+      params[0].data = apiTypePtr.cast<Void>();
+      params[1].type = _mpvRenderParamInvalid;
+      params[1].data = nullptr;
+
+      final rc = bindings.mpvRenderContextCreate(ctxOutPtr, h, params);
+      if (rc < 0) {
+        return nullptr;
+      }
+      return ctxOutPtr.value;
+    } finally {
+      _freeHeap(bindings, ctxOutPtr.cast<Void>());
+      _freeHeap(bindings, apiTypePtr.cast<Void>());
+      _freeHeap(bindings, params.cast<Void>());
+    }
+  }
+
+  Uint8List? _renderFrameSw(
+    _MpvNativeBindings bindings,
+    Pointer<Void> ctx, {
+    required int width,
+    required int height,
+  }) {
+    final byteCount = width * height * 4;
+    final stride = width * 4;
+    Pointer<Int32> sizePtr = nullptr;
+    Pointer<Uint8> formatPtr = nullptr;
+    Pointer<Size> stridePtr = nullptr;
+    Pointer<Void> pixelBuffer = nullptr;
+    Pointer<_MpvRenderParam> params = nullptr;
+
+    try {
+      sizePtr = bindings
+          .heapAlloc(bindings.heap, _heapZeroMemory, 2 * sizeOf<Int32>())
+          .cast<Int32>();
+      formatPtr = _allocUtf8(bindings, 'rgb0');
+      stridePtr = bindings
+          .heapAlloc(bindings.heap, _heapZeroMemory, sizeOf<Size>())
+          .cast<Size>();
+      pixelBuffer = bindings.heapAlloc(
+        bindings.heap,
+        _heapZeroMemory,
+        byteCount,
+      );
+      params = bindings
+          .heapAlloc(
+            bindings.heap,
+            _heapZeroMemory,
+            5 * sizeOf<_MpvRenderParam>(),
+          )
+          .cast<_MpvRenderParam>();
+
+      if (sizePtr == nullptr ||
+          stridePtr == nullptr ||
+          pixelBuffer == nullptr ||
+          params == nullptr) {
+        return null;
+      }
+
+      sizePtr[0] = width;
+      sizePtr[1] = height;
+      stridePtr.value = stride;
+
+      params[0].type = _mpvRenderParamSwSize;
+      params[0].data = sizePtr.cast<Void>();
+      params[1].type = _mpvRenderParamSwFormat;
+      params[1].data = formatPtr.cast<Void>();
+      params[2].type = _mpvRenderParamSwStride;
+      params[2].data = stridePtr.cast<Void>();
+      params[3].type = _mpvRenderParamSwPointer;
+      params[3].data = pixelBuffer;
+      params[4].type = _mpvRenderParamInvalid;
+      params[4].data = nullptr;
+
+      final rc = bindings.mpvRenderContextRender(ctx, params);
+      if (rc < 0) {
+        return null;
+      }
+
+      final bytes = Uint8List.fromList(
+        pixelBuffer.cast<Uint8>().asTypedList(byteCount),
+      );
+      for (var i = 3; i < byteCount; i += 4) {
+        bytes[i] = 0xFF;
+      }
+      return bytes;
+    } finally {
+      _freeHeap(bindings, sizePtr.cast<Void>());
+      _freeHeap(bindings, formatPtr.cast<Void>());
+      _freeHeap(bindings, stridePtr.cast<Void>());
+      _freeHeap(bindings, pixelBuffer);
+      _freeHeap(bindings, params.cast<Void>());
+    }
+  }
+}
