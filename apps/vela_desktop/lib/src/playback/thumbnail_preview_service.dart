@@ -100,6 +100,7 @@ class DefaultThumbnailPreviewService implements ThumbnailPreviewService {
   bool _decoderOpened = false;
   bool _decoding = false;
   bool _disposed = false;
+  bool _enabled = true;
 
   Timer? _debounceTimer;
   Timer? _idleTimer;
@@ -119,6 +120,12 @@ class DefaultThumbnailPreviewService implements ThumbnailPreviewService {
       return 1;
     }
     return 2;
+  }
+
+  void setEnabled(bool enabled) {
+    if (_enabled == enabled || _disposed) return;
+    _enabled = enabled;
+    if (!enabled) cancelPending();
   }
 
   @override
@@ -155,8 +162,19 @@ class DefaultThumbnailPreviewService implements ThumbnailPreviewService {
   }
 
   @override
-  Future<ThumbnailPreviewResult?> requestThumbnail(Duration position) async {
+  Future<ThumbnailPreviewResult?> requestThumbnail(Duration position) =>
+      _requestThumbnail(position, debounceDuration);
+
+  /// Dragging already coalesces at the seek bar while a frame is in flight.
+  Future<ThumbnailPreviewResult?> requestScrubThumbnail(Duration position) =>
+      _requestThumbnail(position, Duration.zero);
+
+  Future<ThumbnailPreviewResult?> _requestThumbnail(
+    Duration position,
+    Duration delay,
+  ) async {
     if (_disposed ||
+        !_enabled ||
         _activeLocator == null ||
         width <= 0 ||
         height <= 0) {
@@ -185,7 +203,7 @@ class DefaultThumbnailPreviewService implements ThumbnailPreviewService {
       completer: Completer<ThumbnailPreviewResult?>(),
     );
     _pendingSlot = req;
-    _debounceTimer = Timer(debounceDuration, () => _onDebounceFired(req));
+    _debounceTimer = Timer(delay, () => _onDebounceFired(req));
     return req.completer.future;
   }
 

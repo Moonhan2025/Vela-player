@@ -2,18 +2,13 @@ import 'dart:async';
 
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:vela_core/vela_core.dart';
 
 import '../../app/vela_player_controller.dart';
 import '../slot_labels.dart';
 import 'control_center_widgets.dart';
 
-/// Shell-less playback & subtitle settings pane.
-///
-/// Reads the existing controller getters and calls the existing setters only;
-/// no new controller API is introduced. The whole body is wrapped in a
-/// [ListenableBuilder] on the controller so it reflects auto-next / speed-lock
-/// changes, but it is a standalone widget outside the Plan B stage cutout and
-/// outside the danmaku painter.
+/// Shell-less playback settings pane backed by controller preferences.
 class PlaybackSettingsPane extends StatelessWidget {
   const PlaybackSettingsPane({super.key, required this.controller});
 
@@ -22,19 +17,21 @@ class PlaybackSettingsPane extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: controller,
+      listenable: Listenable.merge([
+        controller,
+        controller.playbackPreferencesNotifier,
+        controller.hwdecPolicyNotifier,
+      ]),
       builder: (context, _) {
         final slot = controller.activeSlotSpec;
+        final prefs = controller.playbackPreferencesNotifier.value;
+        final hwdec = controller.hwdecPolicyNotifier.value;
+        void save(PlaybackPreferences value) {
+          unawaited(controller.setPlaybackPreferences(value));
+        }
         return ControlCenterPanelBody(
           key: const ValueKey<String>('control-center-playback-pane'),
           children: <Widget>[
-            const ControlCenterPaneHeader(
-              icon: Icons.play_circle_outline_rounded,
-              title: '播放与字幕',
-              subtitle: '自动连播、增强时的倍速策略与当前活动槽位；字幕/音轨切换仍在播放 OSD 内完成。',
-              iconColor: kControlCenterBlue,
-            ),
-            const SizedBox(height: 14),
             const ControlCenterSectionTitle(title: '播放行为'),
             ControlCenterSwitchRow(
               label: '自动连播下一集',
@@ -47,14 +44,123 @@ class PlaybackSettingsPane extends StatelessWidget {
             const SizedBox(height: 10),
             ControlCenterSwitchRow(
               label: '允许增强时倍速',
-              description: '超分/补帧激活时仍可调倍速，默认锁定 1.0x 防掉帧。',
+              description: '超分或补帧激活时仍可调倍速，默认锁定 1.0x。',
               value: controller.allowSpeedWithEnhancement,
               switchKey: const ValueKey<String>('playback-allow-speed-switch'),
               onChanged: (value) => unawaited(
                 controller.setAllowSpeedWithEnhancement(value),
               ),
             ),
+            const SizedBox(height: 10),
+            ControlCenterSwitchRow(
+              label: '自动续播上次位置',
+              value: prefs.autoResumeLastPosition,
+              switchKey: const ValueKey('playback-auto-resume-switch'),
+              onChanged: (value) => save(prefs.copyWith(autoResumeLastPosition: value)),
+            ),
+            const SizedBox(height: 10),
+            ControlCenterSwitchRow(
+              label: '窗口最小化时自动暂停',
+              value: prefs.pauseOnMinimize,
+              switchKey: const ValueKey('playback-pause-on-minimize-switch'),
+              onChanged: (value) => save(prefs.copyWith(pauseOnMinimize: value)),
+            ),
+            const SizedBox(height: 10),
+            ControlCenterSwitchRow(
+              label: '进度条缩略图预览',
+              description: '悬停或拖动进度条时显示预览画面。',
+              value: prefs.seekThumbnailPreviewEnabled,
+              switchKey: const ValueKey('playback-thumbnail-preview-switch'),
+              onChanged: (value) => save(prefs.copyWith(seekThumbnailPreviewEnabled: value)),
+            ),
             const SizedBox(height: 14),
+            const ControlCenterSectionTitle(title: '视频'),
+            ControlCenterSwitchRow(
+              label: '硬件解码',
+              value: prefs.hwdecEnabled,
+              switchKey: const ValueKey('playback-hwdec-switch'),
+              onChanged: (value) => save(prefs.copyWith(hwdecEnabled: value)),
+            ),
+            const SizedBox(height: 10),
+            _PlaybackChoice<PlanBHwdecMode>(
+              label: '解码器',
+              value: prefs.hwdecMode,
+              values: PlanBHwdecMode.values,
+              displayLabel: (mode) => mode.displayLabel,
+              onChanged: prefs.hwdecEnabled
+                  ? (mode) => save(prefs.copyWith(hwdecMode: mode))
+                  : null,
+            ),
+            if (hwdec.forcedByEnhancement && controller.activeSlot != 0)
+              const Padding(
+                padding: EdgeInsets.only(top: 8),
+                child: Text(
+                  'AI 增强运行中，已自动锁定 nvdec 防显存冲突；切回原画自动恢复',
+                  key: ValueKey('playback-hwdec-r1'),
+                  style: TextStyle(color: kControlCenterWarning, fontSize: 12),
+                ),
+              ),
+            const SizedBox(height: 10),
+            _PlaybackChoice<VideoAspectPreset>(
+              label: '默认视频画面比例',
+              value: prefs.defaultAspectPreset,
+              values: VideoAspectPreset.values,
+              displayLabel: (preset) => preset.displayLabel,
+              onChanged: (preset) => save(prefs.copyWith(defaultAspectPreset: preset)),
+            ),
+            const SizedBox(height: 14),
+            const ControlCenterSectionTitle(title: '界面字体'),
+            _PlaybackChoice<AppFontPreset>(
+              label: '全局字体',
+              value: prefs.fontConfig.preset,
+              values: AppFontPreset.values,
+              displayLabel: (preset) => preset == AppFontPreset.microsoftYaHeiUi
+                  ? '${preset.displayLabel}（默认）'
+                  : preset.displayLabel,
+              onChanged: (preset) => save(prefs.copyWith(fontConfig: AppFontConfig(
+                preset: preset,
+                customFamilyName: prefs.fontConfig.customFamilyName,
+              ))),
+            ),
+            if (prefs.fontConfig.preset == AppFontPreset.custom) ...[
+              const SizedBox(height: 10),
+              _PlaybackTextSetting(
+                key: const ValueKey('playback-custom-font'),
+                label: '本机字体名',
+                initialValue: prefs.fontConfig.customFamilyName,
+                onApply: (family) => save(prefs.copyWith(fontConfig: AppFontConfig(
+                  preset: AppFontPreset.custom,
+                  customFamilyName: family.trim(),
+                ))),
+              ),
+            ],
+            const SizedBox(height: 14),
+            const ControlCenterSectionTitle(title: '音轨与字幕'),
+            _PlaybackTextSetting(
+              key: const ValueKey('playback-audio-languages'),
+              label: '默认音轨语言',
+              hint: 'jpn, zh, en',
+              initialValue: prefs.preferredAudioLanguages.join(', '),
+              onApply: (value) => save(prefs.copyWith(
+                preferredAudioLanguages: _parseLanguages(value),
+              )),
+            ),
+            const SizedBox(height: 10),
+            _PlaybackTextSetting(
+              key: const ValueKey('playback-subtitle-languages'),
+              label: '默认字幕语言',
+              hint: 'zh-Hans, zh-Hant, en',
+              initialValue: prefs.preferredSubtitleLanguages.join(', '),
+              onApply: (value) => save(prefs.copyWith(
+                preferredSubtitleLanguages: _parseLanguages(value),
+              )),
+            ),
+            const SizedBox(height: 8),
+            const Text(
+              '按优先级输入语言代码，用逗号分隔。下次开片时应用，同系列手动选择优先。',
+              style: TextStyle(color: Colors.white54, fontSize: 12),
+            ),
+            const SizedBox(height: 10),
             const ControlCenterSectionTitle(title: '当前活动槽位'),
             ControlCenterCard(
               child: Column(
@@ -96,35 +202,94 @@ class PlaybackSettingsPane extends StatelessWidget {
                 ],
               ),
             ),
-            const SizedBox(height: 14),
-            ControlCenterCard(
-              color: const Color(0xFF101822),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  const Icon(
-                    Icons.subtitles_outlined,
-                    size: 16,
-                    color: kControlCenterBlue,
-                  ),
-                  const SizedBox(width: 8),
-                  const Expanded(
-                    child: Text(
-                      '字幕 / 音轨切换：请在播放 OSD 中操作（底部控制栏 → 字幕 / 音轨）。'
-                      '本页不重复实现轨道列表，避免与播放链路产生第二套状态。',
-                      style: TextStyle(
-                        color: Colors.white54,
-                        fontSize: 11,
-                        height: 1.5,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
           ],
         );
       },
     );
   }
+
+  static List<String> _parseLanguages(String value) => value
+      .split(RegExp(r'[,，\s]+'))
+      .where((tag) => RegExp(r'^[a-zA-Z0-9]+(-[a-zA-Z0-9]+)*$').hasMatch(tag))
+      .toSet()
+      .toList();
+}
+
+class _PlaybackChoice<T> extends StatelessWidget {
+  const _PlaybackChoice({
+    required this.label,
+    required this.value,
+    required this.values,
+    required this.displayLabel,
+    required this.onChanged,
+  });
+
+  final String label;
+  final T value;
+  final List<T> values;
+  final String Function(T) displayLabel;
+  final ValueChanged<T>? onChanged;
+
+  @override
+  Widget build(BuildContext context) => InputDecorator(
+    decoration: InputDecoration(labelText: label, border: const OutlineInputBorder()),
+    child: DropdownButtonHideUnderline(
+      child: DropdownButton<T>(
+        isExpanded: true,
+        isDense: true,
+        value: value,
+        items: [
+          for (final option in values)
+            DropdownMenuItem(value: option, child: Text(displayLabel(option))),
+        ],
+        onChanged: onChanged == null ? null : (option) {
+          if (option != null) onChanged!(option);
+        },
+      ),
+    ),
+  );
+}
+
+class _PlaybackTextSetting extends StatefulWidget {
+  const _PlaybackTextSetting({
+    super.key,
+    required this.label,
+    required this.initialValue,
+    required this.onApply,
+    this.hint,
+  });
+
+  final String label;
+  final String initialValue;
+  final String? hint;
+  final ValueChanged<String> onApply;
+
+  @override
+  State<_PlaybackTextSetting> createState() => _PlaybackTextSettingState();
+}
+
+class _PlaybackTextSettingState extends State<_PlaybackTextSetting> {
+  late final _text = TextEditingController(text: widget.initialValue);
+
+  @override
+  void dispose() {
+    _text.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => TextField(
+    controller: _text,
+    decoration: InputDecoration(
+      labelText: widget.label,
+      hintText: widget.hint,
+      border: const OutlineInputBorder(),
+      suffixIcon: IconButton(
+        tooltip: '应用${widget.label}',
+        icon: const Icon(Icons.check_rounded),
+        onPressed: () => widget.onApply(_text.text),
+      ),
+    ),
+    onSubmitted: widget.onApply,
+  );
 }

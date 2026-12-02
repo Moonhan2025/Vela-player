@@ -65,7 +65,7 @@ Finder _removedDrawerType(String typeName) => find.byWidgetPredicate(
 );
 
 void main() {
-  testWidgets('empty workbench entry opens the enhancement section', (
+  testWidgets('empty workbench entry opens the playback section', (
     WidgetTester tester,
   ) async {
     await tester.binding.setSurfaceSize(const Size(1280, 720));
@@ -88,8 +88,8 @@ void main() {
     await tester.pump(const Duration(milliseconds: 120));
 
     expect(find.byType(ControlCenterOverlay), findsOneWidget);
-    expect(_pane('enhancement'), findsOneWidget);
-    expect(find.text('NVIDIA AI 增强（AJI 原生加速）'), findsOneWidget);
+    expect(_pane('playback'), findsOneWidget);
+    expect(find.text('自动连播下一集'), findsOneWidget);
     expect(_removedDrawerType('SettingsDrawer'), findsNothing);
     expect(_removedDrawerType('DiagnosticsDrawer'), findsNothing);
   });
@@ -388,6 +388,10 @@ void main() {
       await tester.pump(const Duration(milliseconds: 160));
 
       expect(find.byType(ControlCenterOverlay), findsOneWidget);
+      await tester.tap(
+        find.byKey(const ValueKey<String>('control-center-nav-enhancement')),
+      );
+      await tester.pump();
       expect(
         find.byKey(const ValueKey<String>('managed-runtime-card')),
         findsOneWidget,
@@ -440,6 +444,10 @@ void main() {
         find.byKey(const ValueKey<String>('empty-open-control-center')),
       );
       await tester.pump(const Duration(milliseconds: 160));
+      await tester.tap(
+        find.byKey(const ValueKey<String>('control-center-nav-enhancement')),
+      );
+      await tester.pump();
       expect(find.textContaining('750 B / 1000 B'), findsOneWidget);
       expect(
         tester

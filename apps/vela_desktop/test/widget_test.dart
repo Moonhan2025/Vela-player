@@ -81,7 +81,7 @@ void main() {
       await tester.tap(find.byKey(const ValueKey<String>('osd-settings')));
       await tester.pump(const Duration(milliseconds: 120));
       await tester.tap(
-        find.byKey(const ValueKey<String>('control-center-nav-diagnostics')),
+        find.byKey(const ValueKey<String>('control-center-nav-updatesAndDiagnostics')),
       );
       await tester.pump(const Duration(milliseconds: 100));
       expect(find.text('实时遥测'), findsOneWidget);

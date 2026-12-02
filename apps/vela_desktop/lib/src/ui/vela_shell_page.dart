@@ -24,6 +24,7 @@ import 'empty_stage_home.dart';
 import 'episode_queue_drawer.dart';
 import 'media_stats_overlay.dart';
 import 'playback_end_overlay.dart';
+import 'playback_loading_overlay.dart';
 import 'playback_osd_overlay.dart';
 import 'vela_startup_splash.dart';
 import 'vela_toast.dart';
@@ -92,7 +93,8 @@ class _VelaShellPageState extends State<VelaShellPage>
   bool _searchDialogOpen = false;
   bool _queueDrawerOpen = false;
   bool _controlCenterOpen = false;
-  ControlCenterSection _controlCenterSection = ControlCenterSection.enhancement;
+  ControlCenterSection _controlCenterSection = ControlCenterSection.playback;
+  bool _showControlCenterDiagnostics = false;
   bool _autoHideLockedBeforeQueue = false;
   String? _autoAdvancedCompletionKey;
   bool _speedBoosting = false;
@@ -457,9 +459,12 @@ class _VelaShellPageState extends State<VelaShellPage>
 
   void _syncThumbnailMediaSource() {
     final ctrl = widget.controller;
-    final locator = ctrl.mediaVisible ? ctrl.currentItem?.locator : null;
+    final enabled = ctrl.playbackPreferencesNotifier.value.seekThumbnailPreviewEnabled;
+    final service = _thumbnailService;
+    if (service is DefaultThumbnailPreviewService) service.setEnabled(enabled);
+    final locator = enabled && ctrl.mediaVisible ? ctrl.currentItem?.locator : null;
     final duration =
-        ctrl.mediaVisible ? ctrl.playbackState.duration : Duration.zero;
+        locator != null ? ctrl.playbackState.duration : Duration.zero;
     if (_lastSyncedThumbLocator == locator &&
         _lastSyncedThumbDuration == duration) {
       return;
@@ -542,7 +547,10 @@ class _VelaShellPageState extends State<VelaShellPage>
   /// the first Escape. Only the centre's own autofocus scope takes the keyboard
   /// afterwards; the shell keeps [FocusNode] in the ancestor chain but
   /// [_handleKeyEvent] swallows playback shortcuts while it is open.
-  void _openControlCenter(ControlCenterSection section) {
+  void _openControlCenter(
+    ControlCenterSection section, {
+    bool showDiagnostics = false,
+  }) {
     _osdPopover.close();
     if (_isTextInputFocused() || _danmakuFocusNode.hasFocus) {
       _dismissTextInput();
@@ -555,6 +563,7 @@ class _VelaShellPageState extends State<VelaShellPage>
     setState(() {
       _controlCenterOpen = true;
       _controlCenterSection = section;
+      _showControlCenterDiagnostics = showDiagnostics;
       _osdVisible = true;
     });
   }
@@ -577,7 +586,7 @@ class _VelaShellPageState extends State<VelaShellPage>
       _closeControlCenter();
       return;
     }
-    _openControlCenter(ControlCenterSection.diagnostics);
+    _openControlCenter(ControlCenterSection.updatesAndDiagnostics, showDiagnostics: true);
   }
 
   void _onTick(Duration elapsed) {
@@ -1015,6 +1024,11 @@ class _VelaShellPageState extends State<VelaShellPage>
               fit: StackFit.expand,
               children: <Widget>[
                 Positioned.fill(child: _buildStage(ctrl)),
+                Positioned.fill(
+                  child: PlaybackLoadingOverlay(
+                    openingMediaNotifier: ctrl.openingMediaNotifier,
+                  ),
+                ),
                 Positioned(
                   top: 0,
                   left: 0,
@@ -1053,6 +1067,7 @@ class _VelaShellPageState extends State<VelaShellPage>
                       controller: ctrl,
                       enhancementStatus: ctrl.enhancementStatus,
                       initialSection: _controlCenterSection,
+                      initialShowDiagnostics: _showControlCenterDiagnostics,
                       onClose: _closeControlCenter,
                       onImportRuntime: ctrl.importEnhancementRuntime,
                       onRemoveRuntime: ctrl.removeEnhancementRuntime,
@@ -1104,7 +1119,7 @@ class _VelaShellPageState extends State<VelaShellPage>
             brandMarkKey: _homeBrandMarkKey,
             hideBrandMark: !_splashDone,
             onOpenControlCenter: () =>
-                _openControlCenter(ControlCenterSection.enhancement),
+                _openControlCenter(ControlCenterSection.playback),
           );
         }
 

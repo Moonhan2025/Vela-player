@@ -18,7 +18,9 @@ class AppSettingsStore {
   final String _stateFilePath;
   final bool persistToDisk;
 
-  bool _autoNextEpisode = true;
+  PlaybackPreferences _playbackPreferences = PlaybackPreferences.defaults;
+  List<SeriesTrackMemoryEntry> _seriesTrackMemory = const [];
+  static const _seriesTrackMemoryLimit = 200;
   bool _allowSpeedWithEnhancement = false;
   UpdateChannel _updateChannel = UpdateChannel.stable;
   WindowRectBounds? _windowBounds;
@@ -27,10 +29,12 @@ class AppSettingsStore {
 
   UpdateChannel get updateChannel => _updateChannel;
   WindowRectBounds? get windowBounds => _windowBounds;
+  PlaybackPreferences get playbackPreferences => _playbackPreferences;
+  List<SeriesTrackMemoryEntry> get seriesTrackMemory => _seriesTrackMemory;
 
   /// Whether reaching the end of an episode should count down into the next
   /// same-folder episode.
-  bool get autoNextEpisode => _autoNextEpisode;
+  bool get autoNextEpisode => _playbackPreferences.autoPlayNextEpisode;
 
   /// Whether playback speed above 1.0x stays unlocked while an AnimeJaNai
   /// enhancement slot (any slot != 0) is active. Defaults to locked.
@@ -63,15 +67,32 @@ class AppSettingsStore {
           _updateChannel = UpdateChannel.prerelease;
         }
         final playback = decoded['playback'];
+        _playbackPreferences = PlaybackPreferences.fromJson(playback);
         if (playback is Map<String, Object?>) {
-          final value = playback['autoNextEpisode'];
-          if (value is bool) {
-            _autoNextEpisode = value;
-          }
           final allowSpeed = playback['allowSpeedWithEnhancement'];
           if (allowSpeed is bool) {
             _allowSpeedWithEnhancement = allowSpeed;
           }
+        }
+        final memory = decoded['seriesTrackMemory'];
+        if (memory is List) {
+          final byKey = <String, SeriesTrackMemoryEntry>{};
+          for (final raw in memory) {
+            final entry = SeriesTrackMemoryEntry.fromJson(raw);
+            if (entry.seriesKey.isEmpty) continue;
+            final previous = byKey[entry.seriesKey];
+            if (previous == null ||
+                previous.updatedAtEpochMs < entry.updatedAtEpochMs) {
+              byKey[entry.seriesKey] = entry;
+            }
+          }
+          final entries = byKey.values.indexed.toList()..sort((a, b) {
+            final byTime = b.$2.updatedAtEpochMs.compareTo(a.$2.updatedAtEpochMs);
+            return byTime == 0 ? a.$1.compareTo(b.$1) : byTime;
+          });
+          _seriesTrackMemory = List.unmodifiable(
+            entries.take(_seriesTrackMemoryLimit).map((entry) => entry.$2),
+          );
         }
       }
     } catch (_) {
@@ -81,7 +102,41 @@ class AppSettingsStore {
 
   Future<void> setAutoNextEpisode(bool value) async {
     if (persistToDisk) await load();
-    _autoNextEpisode = value;
+    await setPlaybackPreferences(
+      _playbackPreferences.copyWith(autoPlayNextEpisode: value),
+    );
+  }
+
+  Future<void> setPlaybackPreferences(PlaybackPreferences value) async {
+    if (persistToDisk) await load();
+    _playbackPreferences = value;
+    await _persist();
+  }
+
+  Future<void> rememberSeriesTracks(
+    String seriesKey, {
+    String? audioTrackHint,
+    String? subtitleTrackHint,
+  }) async {
+    if (seriesKey.isEmpty) return;
+    if (persistToDisk) await load();
+    final previous = _seriesTrackMemory
+        .where((entry) => entry.seriesKey == seriesKey)
+        .firstOrNull;
+    final entry = (previous ?? SeriesTrackMemoryEntry(
+      seriesKey: seriesKey,
+      updatedAtEpochMs: 0,
+    )).copyWith(
+      audioTrackHint: audioTrackHint,
+      subtitleTrackHint: subtitleTrackHint,
+      updatedAtEpochMs: DateTime.now().millisecondsSinceEpoch,
+    );
+    _seriesTrackMemory = List.unmodifiable([
+      if (entry.audioTrackHint != null || entry.subtitleTrackHint != null) entry,
+      ..._seriesTrackMemory
+          .where((previous) => previous.seriesKey != seriesKey)
+          .take(_seriesTrackMemoryLimit - 1),
+    ]);
     await _persist();
   }
 
@@ -136,9 +191,13 @@ class AppSettingsStore {
       const JsonEncoder.withIndent('  ').convert(<String, Object?>{
         'version': 1,
         'playback': <String, Object?>{
-          'autoNextEpisode': _autoNextEpisode,
+          ..._playbackPreferences.toJson(),
+          'autoNextEpisode': autoNextEpisode,
           'allowSpeedWithEnhancement': _allowSpeedWithEnhancement,
         },
+        'seriesTrackMemory': [
+          for (final entry in _seriesTrackMemory) entry.toJson(),
+        ],
         'updates': <String, Object?>{'channel': channel.name},
         if (bounds != null) 'windowBounds': bounds.toJson(),
       }),

@@ -21,24 +21,28 @@ class ControlCenterPanelBody extends StatelessWidget {
     super.key,
     required this.children,
     this.maxWidth = 760,
+    this.embedded = false,
   });
 
   final List<Widget> children;
   final double maxWidth;
+  final bool embedded;
 
   @override
   Widget build(BuildContext context) {
+    final content = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: children,
+    );
+    if (embedded) return content;
     return SingleChildScrollView(
       padding: const EdgeInsets.fromLTRB(22, 18, 22, 26),
       child: Align(
         alignment: Alignment.topCenter,
         child: ConstrainedBox(
           constraints: BoxConstraints(maxWidth: maxWidth),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            mainAxisSize: MainAxisSize.min,
-            children: children,
-          ),
+          child: content,
         ),
       ),
     );

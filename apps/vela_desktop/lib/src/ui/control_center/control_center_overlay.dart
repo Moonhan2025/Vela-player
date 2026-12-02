@@ -10,6 +10,7 @@ import 'package:vela_core/vela_core.dart';
 import '../../app/app_version.dart';
 import '../../app/vela_player_controller.dart';
 import '../vela_brand_mark.dart';
+import 'about_vela_pane.dart';
 import 'control_center_widgets.dart';
 import 'danmaku_settings_pane.dart';
 import 'diagnostics_pane.dart';
@@ -18,23 +19,29 @@ import 'general_update_pane.dart';
 import 'playback_settings_pane.dart';
 
 /// The five left-rail destinations of the Vela control centre.
-enum ControlCenterSection { enhancement, playback, danmaku, general, diagnostics }
+enum ControlCenterSection {
+  playback,
+  enhancement,
+  danmaku,
+  updatesAndDiagnostics,
+  about,
+}
 
 extension ControlCenterSectionInfo on ControlCenterSection {
   String get label => switch (this) {
-    ControlCenterSection.enhancement => '画质增强中控',
-    ControlCenterSection.playback => '播放与字幕',
+    ControlCenterSection.enhancement => '画质增强',
+    ControlCenterSection.playback => '基本与播放',
     ControlCenterSection.danmaku => '弹幕',
-    ControlCenterSection.general => '常规与更新',
-    ControlCenterSection.diagnostics => '诊断与关于',
+    ControlCenterSection.updatesAndDiagnostics => '更新与诊断',
+    ControlCenterSection.about => '关于',
   };
 
   IconData get icon => switch (this) {
     ControlCenterSection.enhancement => Icons.auto_awesome_rounded,
     ControlCenterSection.playback => Icons.play_circle_outline_rounded,
     ControlCenterSection.danmaku => Icons.subtitles_rounded,
-    ControlCenterSection.general => Icons.system_update_alt_rounded,
-    ControlCenterSection.diagnostics => Icons.analytics_outlined,
+    ControlCenterSection.updatesAndDiagnostics => Icons.system_update_alt_rounded,
+    ControlCenterSection.about => Icons.info_outline_rounded,
   };
 }
 
@@ -56,7 +63,8 @@ class ControlCenterOverlay extends StatefulWidget {
     super.key,
     required this.controller,
     required this.enhancementStatus,
-    required this.initialSection,
+    this.initialSection = ControlCenterSection.playback,
+    this.initialShowDiagnostics = false,
     required this.onClose,
     required this.onImportRuntime,
     required this.onRemoveRuntime,
@@ -75,11 +83,14 @@ class ControlCenterOverlay extends StatefulWidget {
     this.onUninstallManagedRuntime,
     this.onClearDownloadCache,
     this.onSetProxyOverride,
+    this.onCheckUpdates,
+    this.onOpenProjectLink,
   });
 
   final VelaPlayerController controller;
   final ValueListenable<EnhancementStatus> enhancementStatus;
   final ControlCenterSection initialSection;
+  final bool initialShowDiagnostics;
   final VoidCallback onClose;
   final Future<void> Function() onImportRuntime;
   final Future<void> Function() onRemoveRuntime;
@@ -88,6 +99,8 @@ class ControlCenterOverlay extends StatefulWidget {
       onSelectEnhancementPreset;
   final Future<void> Function() onRefreshPreflight;
   final ValueListenable<double>? uiFps;
+  final Future<void> Function()? onCheckUpdates;
+  final Future<void> Function(Uri)? onOpenProjectLink;
 
   final ValueListenable<ManagedRuntimeSnapshot>? managedRuntimeState;
   final ValueListenable<EnhancementDownloadTaskState>? enhancementDownloadState;
@@ -108,9 +121,16 @@ class ControlCenterOverlay extends StatefulWidget {
 
 class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
   late ControlCenterSection _section = widget.initialSection;
+  final _diagnosticsAnchor = GlobalKey();
   final FocusNode _overlayFocusNode = FocusNode(
     debugLabel: 'control-center-overlay',
   );
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.initialShowDiagnostics) _revealDiagnostics();
+  }
 
   @override
   void didUpdateWidget(ControlCenterOverlay oldWidget) {
@@ -118,6 +138,67 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
     if (oldWidget.initialSection != widget.initialSection) {
       _section = widget.initialSection;
     }
+    if (widget.initialShowDiagnostics &&
+        (!oldWidget.initialShowDiagnostics ||
+            oldWidget.initialSection != widget.initialSection)) {
+      _revealDiagnostics();
+    }
+  }
+
+  void _revealDiagnostics() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final context = _diagnosticsAnchor.currentContext;
+      if (!mounted || context == null) return;
+      unawaited(Scrollable.ensureVisible(context));
+    });
+  }
+
+  void _showUpdates({bool diagnostics = false}) {
+    setState(() => _section = ControlCenterSection.updatesAndDiagnostics);
+    if (diagnostics) _revealDiagnostics();
+  }
+
+  void _checkUpdates() {
+    _showUpdates();
+    final check = widget.onCheckUpdates ?? widget.controller.selfUpdate.check;
+    unawaited(check());
+  }
+
+  void _openProjectLink(Uri uri) {
+    final open = widget.onOpenProjectLink ?? widget.controller.openProjectLink;
+    unawaited(open(uri));
+  }
+
+  void _showChangelog() {
+    unawaited(showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Vela 更新日志'),
+        content: const Text(
+          'v0.9.2\n'
+          '启动提速、弹幕引擎 v2、离线简繁转换，以及 Windows 应用内更新。\n\n'
+          '完整更新日志包含其余改动与历次版本记录。',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('关闭'),
+          ),
+          TextButton(
+            onPressed: () => _openProjectLink(Uri.parse(
+              'https://github.com/Moonhan2025/Vela-player/releases/tag/v$kAppVersion',
+            )),
+            child: const Text('当前版本发布说明'),
+          ),
+          FilledButton(
+            onPressed: () => _openProjectLink(Uri.parse(
+              'https://github.com/Moonhan2025/Vela-player/blob/v$kAppVersion/CHANGELOG.md',
+            )),
+            child: const Text('打开完整更新日志'),
+          ),
+        ],
+      ),
+    ));
   }
 
   @override
@@ -156,6 +237,9 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
     if (key == LogicalKeyboardKey.keyD &&
         keys.isControlPressed &&
         keys.isShiftPressed) {
+      if (_isTextInputFocused(FocusManager.instance.primaryFocus)) {
+        return KeyEventResult.handled;
+      }
       // Toggle-off prototype: opening the centre stays the shell's job.
       widget.onClose();
       return KeyEventResult.handled;
@@ -323,15 +407,33 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
       ControlCenterSection.danmaku => DanmakuSettingsPane(
         controller: widget.controller,
       ),
-      ControlCenterSection.general => GeneralUpdatePane(
-        controller: widget.controller.selfUpdate,
-        currentVersion: kAppVersion,
-        channel: kAppReleaseChannel,
+      ControlCenterSection.updatesAndDiagnostics => ControlCenterPanelBody(
+        children: [
+          GeneralUpdatePane(
+            embedded: true,
+            controller: widget.controller.selfUpdate,
+          ),
+          const SizedBox(height: 24),
+          Align(
+            // A zero-height anchor aligns the diagnostics heading with the
+            // viewport even when the diagnostics pane is taller than it.
+            key: _diagnosticsAnchor,
+            child: const SizedBox.shrink(),
+          ),
+          DiagnosticsPane(
+            embedded: true,
+            controller: widget.controller,
+            enhancementStatus: widget.enhancementStatus,
+            uiFps: widget.uiFps,
+          ),
+        ],
       ),
-      ControlCenterSection.diagnostics => DiagnosticsPane(
-        controller: widget.controller,
-        enhancementStatus: widget.enhancementStatus,
-        uiFps: widget.uiFps,
+      ControlCenterSection.about => AboutVelaPane(
+        onCheckUpdates: _checkUpdates,
+        onShowChangelog: _showChangelog,
+        onOpenUpdateSettings: _showUpdates,
+        onOpenDiagnostics: () => _showUpdates(diagnostics: true),
+        onOpenLink: _openProjectLink,
       ),
     };
   }
