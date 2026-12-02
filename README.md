@@ -8,9 +8,9 @@
 
 以剧集为中心的 Windows 看番播放器。原生 mpv 渲染，进度与弹幕跟着这一集走，而不是跟着文件名。
 
-**[安装器](https://github.com/Moonhan2025/Vela-player/releases/download/v0.9.1/Vela-Setup-m5.exe)** &nbsp;·&nbsp; **[便携包](https://github.com/Moonhan2025/Vela-player/releases/download/v0.9.1/Vela-m5-portable.zip)** &nbsp;·&nbsp; [Release v0.9.1](https://github.com/Moonhan2025/Vela-player/releases/tag/v0.9.1) &nbsp;·&nbsp; [License](https://github.com/Moonhan2025/Vela-player/blob/feat/stage1-v091/LICENSE)
+**[安装器](https://github.com/Moonhan2025/Vela-player/releases/download/v0.9.2/Vela-Setup-m5.exe)** &nbsp;·&nbsp; **[便携包](https://github.com/Moonhan2025/Vela-player/releases/download/v0.9.2/Vela-m5-portable.zip)** &nbsp;·&nbsp; [Release v0.9.2](https://github.com/Moonhan2025/Vela-player/releases/tag/v0.9.2) &nbsp;·&nbsp; [License](https://github.com/Moonhan2025/Vela-player/blob/feat/stage1-v092/LICENSE)
 
-<sub>v0.9.1 &nbsp;·&nbsp; Windows 10 / 11 x64 &nbsp;·&nbsp; 需要 Vulkan 显卡驱动 &nbsp;·&nbsp; 免管理员安装</sub>
+<sub>v0.9.2 &nbsp;·&nbsp; Windows 10 / 11 x64 &nbsp;·&nbsp; 需要 Vulkan 显卡驱动 &nbsp;·&nbsp; 免管理员安装</sub>
 
 </div>
 
@@ -52,18 +52,18 @@ Vela 取文件前 16 MiB 计算内容哈希（与弹弹play 同方案），作�
 
 ## 演进路线
 
-**Stage 1 · v0.x（当前 v0.9.1）** —— 把本地播放器的基本功打透：原生渲染、剧集身份、弹幕管线与画质引擎。M3 版本已在低配核显机（Win10 1909 / Intel HD 530）通过 12 项实机验收；v0.8.0 补齐居中分栏控制中心、空载工作台与 BYOR 底座；v0.9.0 新增官方源受管运行时下载器、断点续传、`7zr.exe` 合规解包与版本化防 DLL 锁切换；v0.9.1 根治中文 IME 单键热键并升级 160Hz 弹幕流畅度、Bangumi 中文名与系列顺延匹配、纯 CPU 软解进度条缩略图预览及全站视觉精修。
+**Stage 1 · v0.x（当前 v0.9.2）** —— 把本地播放器的基本功打透：原生渲染、剧集身份、弹幕管线与画质引擎。M3 版本已在低配核显机（Win10 1909 / Intel HD 530）通过 12 项实机验收；v0.8.0 补齐居中分栏控制中心、空载工作台与 BYOR 底座；v0.9.0 新增官方源受管运行时下载器、断点续传、`7zr.exe` 合规解包与版本化防 DLL 锁切换；v0.9.1 根治中文 IME 单键热键并升级 160Hz 弹幕流畅度、Bangumi 中文名与系列顺延匹配、纯 CPU 软解进度条缩略图预览及全站视觉精修；v0.9.2 带来空态冷启提速与居中图标共享元素平移、自研弹幕引擎 v2（互相关对齐 / 复读聚类 `×N` / 万条 `< 2 ms` 分片窗 / `24 MB` 显存 LRU / 离线三档简繁）、Windows 原地自更新与本地包升级，以及 `danmu_api` 打包瘦身（`-92%` 文件 / `-80%` 体积）。
 
 **Stage 2 · v1.0+（尚未开始）** —— 在同一底座上扩展片源层（私有云 / NAS：WebDAV、SMB、Emby、Jellyfin；正版直链；开放的社区规则源）、Bangumi / TMDB / 弹弹play 元数据枢纽与跨端弹幕同步、自适应画质调优，并逐步覆盖 macOS、Linux 与移动端。
 
-完整蓝图见 [docs/ROADMAP.md](https://github.com/Moonhan2025/Vela-player/blob/feat/stage1-m5/docs/ROADMAP.md)。
+完整蓝图见 [docs/ROADMAP.md](https://github.com/Moonhan2025/Vela-player/blob/feat/stage1-v092/docs/ROADMAP.md)。
 
 ## 下载与上手
 
 | 文件 | 大小 | 说明 |
 | :--- | ---: | :--- |
-| [`Vela-Setup-m5.exe`](https://github.com/Moonhan2025/Vela-player/releases/download/v0.9.1/Vela-Setup-m5.exe) | 69.0 MB | 推荐。免管理员，装到当前用户 |
-| [`Vela-m5-portable.zip`](https://github.com/Moonhan2025/Vela-player/releases/download/v0.9.1/Vela-m5-portable.zip) | 126.8 MB | 便携版，解压即用，不写注册表 |
+| [`Vela-Setup-m5.exe`](https://github.com/Moonhan2025/Vela-player/releases/download/v0.9.2/Vela-Setup-m5.exe) | 68.0 MB | 推荐。免管理员，装到当前用户 |
+| [`Vela-m5-portable.zip`](https://github.com/Moonhan2025/Vela-player/releases/download/v0.9.2/Vela-m5-portable.zip) | 100.9 MB | 便携版，解压即用，不写注册表 |
 
 | 系统要求 | |
 | :--- | :--- |
@@ -84,8 +84,8 @@ Vela 取文件前 16 MiB 计算内容哈希（与弹弹play 同方案），作�
 **SHA256**
 
 ```text
-cf645a3313600be3736367b53a871bfb3c88ffeae9a211735bee5e90f7dcec2a  Vela-Setup-m5.exe     71,838,127 bytes
-95e1e44f9e658d8ab80bc95f8701864874c515524bc478c93ff7b02f4ccce94c  Vela-m5-portable.zip  132,367,712 bytes
+7388179d48034cf787fe6346d9251ba122ee822f13e30bcee239d620f55e70d8  Vela-Setup-m5.exe     71,345,396 bytes
+920c5c95ce940d80768d8ab42491375db4285aa7277f96f28d6f8f6ae595bb30  Vela-m5-portable.zip  105,764,539 bytes
 ```
 
 可用 `Get-FileHash .\Vela-Setup-m5.exe -Algorithm SHA256` 校验，或对照 Release 附带的 `SHA256SUMS.txt`。
@@ -101,7 +101,7 @@ cf645a3313600be3736367b53a871bfb3c88ffeae9a211735bee5e90f7dcec2a  Vela-Setup-m5.
 - 仅有 Microsoft Basic Display 的虚拟机或老机器没有 Vulkan，无法播放。
 - 弹幕源可用性取决于网络；自动匹配只保证命中集号，不保证弹幕数量。
 - 文件无法读取时，身份识别退回按路径匹配，此时改名或移动会丢失进度绑定。
-- 内置轻量更新检查（对照 GitHub Release）；升级仍需手动下载新安装包。
+- 内置应用内自更新与本地 `.exe`/`.zip` 原地升级（强制 `SHA256SUMS.txt` 校验，便携版采用独立脚本同卷原子替换并支持失败回滚），另可选开启实验版（Pre-release）通道。
 - 弹幕输入框或中文 IME 仍聚焦时，`i`/`T` 会进入输入法/输入框，不触发播放器 i/T 面板；按 `Esc` 让输入框失焦后恢复（文本输入焦点保护）。
 
 </details>
