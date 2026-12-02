@@ -324,6 +324,7 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
         controller: widget.controller,
       ),
       ControlCenterSection.general => GeneralUpdatePane(
+        controller: widget.controller.selfUpdate,
         currentVersion: kAppVersion,
         channel: kAppReleaseChannel,
       ),
