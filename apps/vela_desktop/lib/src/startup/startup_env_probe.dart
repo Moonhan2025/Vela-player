@@ -5,6 +5,7 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart' show compute;
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
+import 'package:vela_core/vela_core.dart';
 
 import '../app/app_version.dart';
 import '../config/vela_data_dir.dart';
@@ -603,6 +604,22 @@ class StartupDiagnosticsSummary {
   static const int defaultTailBytes = 24 * 1024;
   static final _libmpvHashes = <String, Future<String>>{};
 
+  /// Single-source formatter for official enhancement manifest verification and
+  /// license status counts (`verified` + `unresolved`).
+  static String formatManifestSummary([EnhancementManifest? manifest]) {
+    final target = manifest ?? EnhancementManifest.official;
+    final verifiedCount =
+        target.components.where((c) => c.isVerified).length;
+    final unresolvedLicenseCount =
+        target.components.where((c) => c.license == 'unresolved').length;
+    final overlayLicense =
+        target.componentById(EnhancementComponentIds.overlay)?.license ??
+            'GPL-2.0';
+    return '$verifiedCount/${target.components.length} verified · '
+        'license: overlay $overlayLicense · '
+        '$unresolvedLicenseCount 项 unresolved';
+  }
+
   /// Composes the human-readable summary (not yet redacted).
   ///
   /// The session's data root is part of the summary body itself (see
@@ -618,6 +635,7 @@ class StartupDiagnosticsSummary {
     String danmuApiLogTail = '',
     DiagnosticProxyMode? enhancementProxyMode,
     String? managedRuntimeDisplay,
+    EnhancementManifest? enhancementManifest,
     DateTime? generatedAt,
   }) {
     final now = generatedAt ?? DateTime.now();
@@ -666,6 +684,12 @@ class StartupDiagnosticsSummary {
     if (snapshot.nativeError.isNotEmpty) {
       buffer.writeln('原生错误: ${snapshot.nativeError}');
     }
+    final manifestTarget = enhancementManifest ?? EnhancementManifest.official;
+    buffer.writeln(
+      '官方清单: AnimeJaNai ${manifestTarget.upstreamVersion} · '
+      '${manifestTarget.components.length} 组件 · '
+      '摘要 ${formatManifestSummary(manifestTarget)}',
+    );
     buffer
       ..writeln(
         '--- vela_planb.log 尾部（最后 $defaultTailLines 行）---',

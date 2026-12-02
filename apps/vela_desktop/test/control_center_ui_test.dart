@@ -1281,10 +1281,21 @@ void main() {
       await tester.pump(const Duration(milliseconds: 50));
 
       expect(copied, isNotNull);
+      final manifest = EnhancementManifest.official;
+      final expectedVerified =
+          manifest.components.where((c) => c.isVerified).length;
+      final expectedUnresolved =
+          manifest.components.where((c) => c.license == 'unresolved').length;
       expect(copied, contains('=== Vela 启动诊断摘要 ==='));
       expect(copied, contains('--- 增强状态'));
       expect(copied, contains('运行时来源: BYOR'));
       expect(copied, contains('AJI Native CUDA + TensorRT Runtime'));
+      expect(
+        copied,
+        contains('$expectedVerified/${manifest.components.length} verified'),
+      );
+      expect(copied, contains('$expectedUnresolved 项 unresolved'));
+      expect(copied, isNot(contains('<DATA_DIR>')));
       expect(copied, isNot(contains('redaction-sentinel-user')));
       expect(copied, isNot(contains(r'C:\Users')));
       expect(copied, isNot(contains('BYOR-runtime')));

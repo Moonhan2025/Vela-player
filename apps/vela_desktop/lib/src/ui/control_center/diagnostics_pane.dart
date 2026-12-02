@@ -101,12 +101,6 @@ class _DiagnosticsPaneState extends State<DiagnosticsPane> {
         '原生优先: backend=${EnhancementNativeFirst.backend} · '
         'native=${EnhancementNativeFirst.native} · '
         'backend_auto_fallback=${EnhancementNativeFirst.backendAutoFallback}',
-      )
-      ..writeln(
-        '官方清单: AnimeJaNai ${EnhancementManifest.upstreamVersion} · '
-        '${EnhancementManifest.official.components.length} 组件 · '
-        '摘要 ${EnhancementManifest.official.components.where((c) => c.isVerified).length}'
-        '/${EnhancementManifest.official.components.length} verified',
       );
     // Additional lines are redacted even though the base summary already is.
     return '$base\n${StartupDiagnosticsSummary.redact(extra.toString())}';
@@ -453,11 +447,9 @@ class _DiagnosticsPaneState extends State<DiagnosticsPane> {
                       ),
                       ControlCenterKeyValue(
                         label: '组件摘要',
-                        value:
-                            '${manifest.components.where((c) => c.isVerified).length}'
-                            '/${manifest.components.length} verified · '
-                            'license: overlay GPL-2.0 · '
-                            '${manifest.components.where((c) => c.license == 'unresolved').length} 项 unresolved',
+                        value: StartupDiagnosticsSummary.formatManifestSummary(
+                          manifest,
+                        ),
                       ),
                       const ControlCenterKeyValue(
                         label: '原生优先',

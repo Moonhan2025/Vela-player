@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
+import 'package:vela_core/vela_core.dart';
 import 'package:vela_desktop/src/config/vela_runtime_config.dart';
 import 'package:vela_desktop/src/playback/gpu_compat.dart';
 import 'package:vela_desktop/src/startup/startup_env_probe.dart';
@@ -498,6 +499,46 @@ void main() {
       expect(text, contains('<path>'));
       expect(text, contains('libmpv-2.dll: 存在'));
     });
+
+    test(
+      'includes dynamically computed official manifest unresolved license count without drive letters or <DATA_DIR>',
+      () async {
+        final manifest = EnhancementManifest.official;
+        final expectedVerified =
+            manifest.components.where((c) => c.isVerified).length;
+        final expectedUnresolved =
+            manifest.components.where((c) => c.license == 'unresolved').length;
+
+        final summary = await StartupDiagnosticsSummary.buildFor(
+          StartupEnvironmentSnapshot.fromNative(_healthyPayload()),
+        );
+        expect(
+          summary,
+          contains(
+            '官方清单: AnimeJaNai ${EnhancementManifest.upstreamVersion} · '
+            '${manifest.components.length} 组件 · '
+            '摘要 $expectedVerified/${manifest.components.length} verified · '
+            'license: overlay GPL-2.0 · '
+            '$expectedUnresolved 项 unresolved',
+          ),
+        );
+        expect(summary, isNot(contains('<DATA_DIR>')));
+        expect(summary, isNot(matches(RegExp(r'[A-Za-z]:\\'))));
+
+        final customManifest = EnhancementManifest(
+          components: <EnhancementComponent>[
+            manifest.components.first,
+          ],
+        );
+        final customText = StartupDiagnosticsSummary.compose(
+          snapshot: StartupEnvironmentSnapshot.fromNative(_healthyPayload()),
+          enhancementManifest: customManifest,
+          generatedAt: DateTime.utc(2026, 12, 2, 11, 0),
+        );
+        expect(customText, contains('1/1 verified'));
+        expect(customText, contains('0 项 unresolved'));
+      },
+    );
   });
 
   group('StartupDiagnosticsSummary.compose virtual display line', () {
