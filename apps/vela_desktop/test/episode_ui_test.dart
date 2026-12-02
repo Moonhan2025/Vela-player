@@ -482,7 +482,7 @@ void main() {
         find.byKey(const ValueKey<String>('control-center-playback-pane')),
         findsOneWidget,
       );
-      expect(find.text('播放与字幕'), findsWidgets);
+      expect(find.text('基本与播放'), findsWidgets);
       expect(find.text('自动连播下一集'), findsOneWidget);
       expect(find.textContaining('片尾无提示直接切换'), findsOneWidget);
       expect(find.text('允许增强时倍速'), findsOneWidget);
@@ -494,7 +494,7 @@ void main() {
       expect(find.text('实时遥测'), findsNothing);
       expect(find.text('Plan B wid'), findsNothing);
 
-      // Two switches: auto-next first, speed-lock permission second.
+      // Auto-next first, speed-lock permission second.
       final autoNextSwitch = find.byKey(
         const ValueKey<String>('playback-auto-next-switch'),
       );
@@ -517,7 +517,7 @@ void main() {
       // The left rail is the only navigation: diagnostics is a sibling pane,
       // not a second drawer stacked on top of the settings one.
       await tester.tap(
-        find.byKey(const ValueKey<String>('control-center-nav-diagnostics')),
+        find.byKey(const ValueKey<String>('control-center-nav-updatesAndDiagnostics')),
       );
       await tester.pump(const Duration(milliseconds: 80));
       expect(

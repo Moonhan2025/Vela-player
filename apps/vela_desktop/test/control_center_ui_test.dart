@@ -98,7 +98,6 @@ void main() {
             body: ControlCenterOverlay(
               controller: controller,
               enhancementStatus: status,
-              initialSection: ControlCenterSection.enhancement,
               onClose: () => closed++,
               onImportRuntime: () async {},
               onRemoveRuntime: () async {},
@@ -119,17 +118,15 @@ void main() {
         );
       }
       expect(
-        find.byKey(const ValueKey<String>('control-center-enhancement-pane')),
+        find.byKey(const ValueKey<String>('control-center-playback-pane')),
         findsOneWidget,
       );
-      expect(find.text('NVIDIA AI 增强（AJI 原生加速）'), findsOneWidget);
-
       await tester.tap(
-        find.byKey(const ValueKey<String>('control-center-nav-playback')),
+        find.byKey(const ValueKey<String>('control-center-nav-enhancement')),
       );
       await tester.pump();
       expect(
-        find.byKey(const ValueKey<String>('control-center-playback-pane')),
+        find.byKey(const ValueKey<String>('control-center-enhancement-pane')),
         findsOneWidget,
       );
 
@@ -143,20 +140,24 @@ void main() {
       );
 
       await tester.tap(
-        find.byKey(const ValueKey<String>('control-center-nav-general')),
+        find.byKey(const ValueKey<String>('control-center-nav-updatesAndDiagnostics')),
       );
       await tester.pump();
       expect(
         find.byKey(const ValueKey<String>('control-center-general-pane')),
         findsOneWidget,
       );
+      expect(
+        find.byKey(const ValueKey<String>('control-center-diagnostics-pane')),
+        findsOneWidget,
+      );
 
       await tester.tap(
-        find.byKey(const ValueKey<String>('control-center-nav-diagnostics')),
+        find.byKey(const ValueKey<String>('control-center-nav-about')),
       );
       await tester.pump();
       expect(
-        find.byKey(const ValueKey<String>('control-center-diagnostics-pane')),
+        find.byKey(const ValueKey<String>('control-center-about-pane')),
         findsOneWidget,
       );
 
@@ -179,7 +180,8 @@ void main() {
             body: ControlCenterOverlay(
               controller: controller,
               enhancementStatus: status,
-              initialSection: ControlCenterSection.diagnostics,
+              initialSection: ControlCenterSection.updatesAndDiagnostics,
+              initialShowDiagnostics: true,
               onClose: () {},
               onImportRuntime: () async {},
               onRemoveRuntime: () async {},
@@ -1349,7 +1351,7 @@ group('PlaybackSettingsPane (standalone)', () {
       );
       await tester.pump();
 
-      expect(find.text('播放与字幕'), findsOneWidget);
+      expect(find.text('播放行为'), findsOneWidget);
       // Plain-language quality labels only: never `S0 · 直通` / tier enums.
       expect(find.text('原画'), findsOneWidget);
       expect(find.text('原画直通'), findsOneWidget);

@@ -35,7 +35,7 @@ void main() {
       expect(
         theme.textTheme.bodyMedium?.fontFamilyFallback,
         containsAllInOrder(const <String>[
-          'Segoe UI',
+          'Microsoft YaHei UI',
           'Microsoft YaHei',
           'Noto Sans CJK SC',
           'sans-serif',
@@ -445,7 +445,7 @@ void main() {
             body: ControlCenterOverlay(
               controller: controller,
               enhancementStatus: status,
-              initialSection: ControlCenterSection.diagnostics,
+              initialSection: ControlCenterSection.about,
               onClose: () => closed++,
               onImportRuntime: () async {},
               onRemoveRuntime: () async {},
@@ -458,7 +458,7 @@ void main() {
       );
       await tester.pump();
 
-      // VelaBrandMark integrated into nav header and diagnostics about card.
+      // VelaBrandMark integrated into the nav header and About pane.
       expect(find.byType(VelaBrandMark), findsNWidgets(2));
 
       // Top header blank area drag + double-tap.

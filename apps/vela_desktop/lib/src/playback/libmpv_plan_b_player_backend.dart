@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:media_kit/media_kit.dart' as mk;
 import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
@@ -82,6 +83,9 @@ class LibmpvPlanBPlayerBackend implements PlayerBackend {
   bool _initialized = false;
   bool _polling = false;
   bool _disposed = false;
+  int _trackMediaGeneration = 0;
+  int _trackReadRevision = 0;
+  bool _trackMediaReady = false;
   bool _classicDanmakuReady = false;
   bool _mpvDanmakuScriptReady = false;
   int _mpvDanmakuCount = 0;
@@ -228,6 +232,14 @@ class LibmpvPlanBPlayerBackend implements PlayerBackend {
     }
 
     _initialized = true;
+    for (final property in [
+      'aid',
+      'sid',
+      'current-tracks/audio/id',
+      'current-tracks/sub/id',
+    ]) {
+      await _native.observeProperty(property, (_) => _refreshTracks());
+    }
     _emitState(_state.copyWith(status: PlaybackStatus.idle));
 
     _telemetryTimer = Timer.periodic(_telemetryInterval, (_) {
@@ -309,17 +321,11 @@ class LibmpvPlanBPlayerBackend implements PlayerBackend {
     );
 
     _subscriptions.add(
-      player.stream.tracks.listen((tracks) {
-        if (_disposed) return;
-        _syncTracks(tracks, player.state.track);
-      }),
+      player.stream.tracks.listen((_) => unawaited(_refreshTracks())),
     );
 
     _subscriptions.add(
-      player.stream.track.listen((selected) {
-        if (_disposed) return;
-        _syncTracks(player.state.tracks, selected);
-      }),
+      player.stream.track.listen((_) => unawaited(_refreshTracks())),
     );
 
     _subscriptions.add(
@@ -350,8 +356,45 @@ class LibmpvPlanBPlayerBackend implements PlayerBackend {
     );
   }
 
-  void _syncTracks(mk.Tracks tracks, mk.Track selected) {
-    final mapped = <TrackInfo>[
+  Future<void> _refreshTracks() async {
+    if (_disposed || !_trackMediaReady) return;
+    final revision = ++_trackReadRevision;
+    final generation = _trackMediaGeneration;
+    final player = _ensureReady();
+    bool isCurrent() => !_disposed &&
+        _trackMediaReady &&
+        revision == _trackReadRevision &&
+        generation == _trackMediaGeneration;
+    final tracks = await readSelectedTracks(
+      player.state.tracks,
+      videoId: player.state.track.video.id,
+      readProperty: getEngineProperty,
+      isCurrent: isCurrent,
+    );
+    if (tracks != null && isCurrent()) {
+      _emitState(_state.copyWith(tracks: tracks));
+    }
+  }
+
+  @visibleForTesting
+  static Future<List<TrackInfo>?> readSelectedTracks(
+    mk.Tracks tracks, {
+    required String videoId,
+    required Future<String?> Function(String) readProperty,
+    required bool Function() isCurrent,
+  }) async {
+    Future<String?> readId(String property, String type) async {
+      final id = (await readProperty(property))?.trim();
+      if (!isCurrent() || id == 'no') return null;
+      if (int.tryParse(id ?? '') != null) return id;
+      // current-tracks redirects to the selected entry in mpv's track-list.
+      return (await readProperty('current-tracks/$type/id'))?.trim();
+    }
+
+    final ids = await Future.wait([readId('aid', 'audio'), readId('sid', 'sub')]);
+    if (!isCurrent()) return null;
+    final [audioId, subtitleId] = ids;
+    return <TrackInfo>[
       for (final v in tracks.video)
         if (v.id != 'auto' && v.id != 'no')
           TrackInfo(
@@ -361,7 +404,7 @@ class LibmpvPlanBPlayerBackend implements PlayerBackend {
             language: v.language,
             codec: v.codec,
             isDefault: v.isDefault ?? false,
-            isSelected: v.id == selected.video.id,
+            isSelected: v.id == videoId,
           ),
       for (final a in tracks.audio)
         if (a.id != 'auto' && a.id != 'no')
@@ -372,7 +415,7 @@ class LibmpvPlanBPlayerBackend implements PlayerBackend {
             language: a.language,
             codec: a.codec,
             isDefault: a.isDefault ?? false,
-            isSelected: a.id == selected.audio.id,
+            isSelected: a.id == audioId,
             isExternal: a.uri,
           ),
       for (final s in tracks.subtitle)
@@ -384,16 +427,17 @@ class LibmpvPlanBPlayerBackend implements PlayerBackend {
             language: s.language,
             codec: s.codec,
             isDefault: s.isDefault ?? false,
-            isSelected: s.id == selected.subtitle.id,
+            isSelected: s.id == subtitleId,
             isExternal: s.uri || s.data,
           ),
     ];
-    _emitState(_state.copyWith(tracks: mapped));
   }
 
   @override
   Future<void> open(MediaOpenRequest request) async {
     final player = _ensureReady();
+    final generation = ++_trackMediaGeneration;
+    _trackMediaReady = false;
     _emitState(
       PlaybackState(
         status: PlaybackStatus.opening,
@@ -408,6 +452,11 @@ class LibmpvPlanBPlayerBackend implements PlayerBackend {
       ),
     );
 
+    // A manual numeric selection can otherwise outlive a file with a similar
+    // track list. Each new file starts with mpv selection before series memory.
+    await _native.setProperty('aid', 'auto');
+    await _native.setProperty('sid', 'auto');
+    if (_disposed || generation != _trackMediaGeneration) return;
     await player.open(
       mk.Media(
         request.uri,
@@ -418,6 +467,9 @@ class LibmpvPlanBPlayerBackend implements PlayerBackend {
       ),
       play: request.autoPlay,
     );
+    if (_disposed || generation != _trackMediaGeneration) return;
+    _trackMediaReady = true;
+    await _refreshTracks();
 
     // Wait briefly for initial decoded video parameters so callers can sync
     // filter chains immediately once dimensions settle.
@@ -428,10 +480,12 @@ class LibmpvPlanBPlayerBackend implements PlayerBackend {
     } catch (_) {
       // Non-fatal: audio-only or slow network streams still emit properties.
     }
+    if (_disposed || generation != _trackMediaGeneration) return;
 
     for (final subPath in request.externalSubtitles) {
       if (subPath.trim().isNotEmpty) {
-        await sendEngineCommand(<String>['sub-add', subPath, 'select']);
+        await sendEngineCommand(<String>['sub-add', subPath, 'auto']);
+        if (_disposed || generation != _trackMediaGeneration) return;
       }
     }
 
@@ -664,6 +718,8 @@ class LibmpvPlanBPlayerBackend implements PlayerBackend {
   @override
   Future<void> stop() async {
     if (!_initialized || _disposed) return;
+    _trackMediaGeneration++;
+    _trackMediaReady = false;
     await _player?.stop();
     _emitState(
       PlaybackState(
@@ -672,6 +728,30 @@ class LibmpvPlanBPlayerBackend implements PlayerBackend {
         volume: _state.volume,
         isMuted: _state.isMuted,
       ),
+    );
+  }
+
+  Future<void> setHwdec(String value) async {
+    await setEngineProperty('hwdec', value);
+    if (!_disposed && await getEngineProperty('hwdec') != value) {
+      throw StateError('libmpv did not apply hwdec=$value');
+    }
+  }
+
+  Future<void> setVideoAspectPreset(VideoAspectPreset preset) async {
+    await setEngineProperty('video-aspect-override', preset.mpvAspectOverride);
+    await setEngineProperty('panscan', preset.mpvPanscan.toString());
+    await setEngineProperty('keepaspect', preset.mpvKeepAspect ? 'yes' : 'no');
+  }
+
+  Future<void> setPreferredTrackLanguages(PlaybackPreferences preferences) async {
+    await setEngineProperty(
+      'alang',
+      preferences.preferredAudioLanguages.join(','),
+    );
+    await setEngineProperty(
+      'slang',
+      preferences.preferredSubtitleLanguages.join(','),
     );
   }
 

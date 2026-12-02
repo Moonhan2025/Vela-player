@@ -23,6 +23,7 @@ enum _OsdPopover {
   none,
   quality,
   tracksAndSpeed,
+  aspect,
   danmaku,
   volume,
   sendStyle,
@@ -119,10 +120,12 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
     _OsdPopover.danmaku: GlobalKey(),
     _OsdPopover.quality: GlobalKey(),
     _OsdPopover.tracksAndSpeed: GlobalKey(),
+    _OsdPopover.aspect: GlobalKey(),
     _OsdPopover.volume: GlobalKey(),
     _OsdPopover.sendStyle: GlobalKey(),
   };
   double _popoverDx = 0;
+  bool _scrubbing = false;
   bool _volumeHovered = false;
   Timer? _volumeCloseTimer;
   DanmakuMode _sendMode = DanmakuMode.scrollRtl;
@@ -166,6 +169,10 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
         _hoveredOsd = false;
         autoHideLockDirty = true;
       }
+      if (_scrubbing) {
+        _scrubbing = false;
+        autoHideLockDirty = true;
+      }
       if (_openPopover != _OsdPopover.none) {
         _openPopover = _OsdPopover.none;
         _volumeHovered = false;
@@ -197,6 +204,7 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
 
   void _syncAutoHideLock() {
     final locked = _hoveredOsd ||
+        _scrubbing ||
         _openPopover != _OsdPopover.none ||
         widget.danmakuFocusNode.hasFocus;
     widget.onLockAutoHideChanged(locked);
@@ -366,17 +374,27 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: <Widget>[
-                      ValueListenableBuilder<PlaybackState>(
-                        valueListenable: ctrl.playbackPositionListenable,
-                        builder: (context, posState, _) {
+                      ListenableBuilder(
+                        listenable: Listenable.merge([
+                          ctrl.playbackPositionListenable,
+                          ctrl.playbackPreferencesNotifier,
+                        ]),
+                        builder: (context, _) {
+                          final posState = ctrl.playbackPositionListenable.value;
                           return _HeatmapSeekBar(
                             position: posState.position,
                             duration: posState.duration,
                             buffered: posState.buffered,
                             buckets: ctrl.densityBuckets,
                             thumbnailService: widget.thumbnailService,
+                            previewEnabled: ctrl.playbackPreferencesNotifier
+                                .value.seekThumbnailPreviewEnabled,
                             mediaKey: ctrl.currentItem?.locator,
                             osdVisible: showControls,
+                            onScrubbingChanged: (active) {
+                              _scrubbing = active;
+                              _syncAutoHideLock();
+                            },
                             onSeek: (target) {
                               widget.onUserInteraction();
                               unawaited(ctrl.seekTo(target));
@@ -560,6 +578,15 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
                                 ),
                               ),
                             ],
+                            KeyedSubtree(
+                              key: _anchorKeys[_OsdPopover.aspect],
+                              child: _OsdIconButton(
+                                tooltip: '画面比例',
+                                icon: Icons.aspect_ratio_rounded,
+                                active: _openPopover == _OsdPopover.aspect,
+                                onTap: () => _togglePopover(_OsdPopover.aspect),
+                              ),
+                            ),
                             const SizedBox(width: 6),
                             KeyedSubtree(
                               key: _anchorKeys[_OsdPopover.volume],
@@ -645,6 +672,7 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
                               40.0 +
                               4.0 +
                               36.0 +
+                              36.0 +
                               (widget.onOpenEpisodeQueue != null ? 36.0 : 0.0) +
                               36.0 +
                               16.0;
@@ -705,6 +733,37 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
                                     ),
                                   ),
                                 ),
+                              ],
+                            );
+                          }
+
+                          // Keep the full set of controls at intermediate
+                          // widths where the send capsule needs its own row.
+                          if ((!compact && maxWidth < 870) ||
+                              (maxWidth >= 460 && maxWidth < 510)) {
+                            return Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    danmakuToggleButton,
+                                    if (!compact) danmakuSettingsButton,
+                                    const SizedBox(width: 8),
+                                    Flexible(
+                                      child: ConstrainedBox(
+                                        constraints: const BoxConstraints(maxWidth: 300),
+                                        child: capsuleWidget,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 4),
+                                Row(children: [
+                                  ...leftCluster,
+                                  const Spacer(),
+                                  ...rightCluster,
+                                ]),
                               ],
                             );
                           }
@@ -867,6 +926,26 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
               controller: ctrl,
               onClosePopover: _requestClosePopover,
             ),
+            _OsdPopover.aspect => ValueListenableBuilder<VideoAspectPreset>(
+              valueListenable: ctrl.videoAspectPresetNotifier,
+              builder: (context, current, _) => SingleChildScrollView(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    const Text('画面比例'),
+                    for (final preset in VideoAspectPreset.values)
+                      _TrackOptionTile(
+                        title: preset.displayLabel,
+                        selected: preset == current,
+                        onTap: () {
+                          _requestClosePopover();
+                          unawaited(ctrl.setVideoAspectPreset(preset));
+                        },
+                      ),
+                  ],
+                ),
+              ),
+            ),
             _OsdPopover.sendStyle => _SendStylePopover(
               fontSize: _sendFontSize,
               mode: _sendMode,
@@ -925,7 +1004,9 @@ class _HeatmapSeekBar extends StatefulWidget {
     required this.buffered,
     required this.buckets,
     required this.onSeek,
+    required this.onScrubbingChanged,
     this.thumbnailService,
+    required this.previewEnabled,
     this.mediaKey,
     this.osdVisible = true,
   });
@@ -935,7 +1016,9 @@ class _HeatmapSeekBar extends StatefulWidget {
   final Duration buffered;
   final List<DanmakuDensityBucket> buckets;
   final ValueChanged<Duration> onSeek;
+  final ValueChanged<bool> onScrubbingChanged;
   final ThumbnailPreviewService? thumbnailService;
+  final bool previewEnabled;
   final String? mediaKey;
   final bool osdVisible;
 
@@ -949,6 +1032,8 @@ class _HeatmapSeekBarState extends State<_HeatmapSeekBar> {
   ui.Image? _previewImage;
   int? _previewBucketSeconds;
   int _requestGeneration = 0;
+  bool _scrubRequestInFlight = false;
+  double? _pendingScrubFraction;
   bool _disposed = false;
 
   @override
@@ -956,10 +1041,15 @@ class _HeatmapSeekBarState extends State<_HeatmapSeekBar> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.mediaKey != widget.mediaKey ||
         oldWidget.thumbnailService != widget.thumbnailService) {
+      oldWidget.thumbnailService?.cancelPending();
+      _hoverFraction = null;
+      _dragFraction = null;
       _clearPreview(cancelPending: true);
     } else if (oldWidget.osdVisible && !widget.osdVisible) {
       _hoverFraction = null;
       _dragFraction = null;
+      _clearPreview(cancelPending: true);
+    } else if (oldWidget.previewEnabled && !widget.previewEnabled) {
       _clearPreview(cancelPending: true);
     }
   }
@@ -973,6 +1063,8 @@ class _HeatmapSeekBarState extends State<_HeatmapSeekBar> {
 
   void _clearPreview({bool cancelPending = true}) {
     _requestGeneration++;
+    _scrubRequestInFlight = false;
+    _pendingScrubFraction = null;
     if (cancelPending) {
       widget.thumbnailService?.cancelPending();
     }
@@ -989,12 +1081,13 @@ class _HeatmapSeekBarState extends State<_HeatmapSeekBar> {
   }
 
   void _onHoverMoved(double fraction) {
+    if (_dragFraction != null) return;
     setState(() {
       _hoverFraction = fraction;
     });
     final service = widget.thumbnailService;
     final totalMs = widget.duration.inMilliseconds;
-    if (service == null || totalMs <= 0) {
+    if (!widget.previewEnabled || service == null || totalMs <= 0) {
       return;
     }
     final hoverPos = Duration(milliseconds: (totalMs * fraction).round());
@@ -1002,21 +1095,53 @@ class _HeatmapSeekBarState extends State<_HeatmapSeekBar> {
     unawaited(_fetchAndDecodeThumbnail(service, hoverPos, gen));
   }
 
+  void _onDragMoved(double fraction) {
+    setState(() => _dragFraction = fraction);
+    _pendingScrubFraction = fraction;
+    if (!_scrubRequestInFlight) unawaited(_requestScrubPreview());
+  }
+
+  Future<void> _requestScrubPreview() async {
+    final fraction = _pendingScrubFraction;
+    final service = widget.thumbnailService;
+    final totalMs = widget.duration.inMilliseconds;
+    if (!widget.previewEnabled || fraction == null || service == null ||
+        _dragFraction == null || totalMs <= 0) {
+      return;
+    }
+
+    _pendingScrubFraction = null;
+    _scrubRequestInFlight = true;
+    final generation = ++_requestGeneration;
+    await _fetchAndDecodeThumbnail(
+      service,
+      Duration(milliseconds: (totalMs * fraction).round()),
+      generation,
+      scrubbing: true,
+    );
+    if (!mounted || generation != _requestGeneration) return;
+    _scrubRequestInFlight = false;
+    if (_pendingScrubFraction != null) unawaited(_requestScrubPreview());
+  }
+
   Future<void> _fetchAndDecodeThumbnail(
     ThumbnailPreviewService service,
     Duration hoverPos,
-    int gen,
-  ) async {
+    int gen, {
+    bool scrubbing = false,
+  }) async {
     ThumbnailPreviewResult? result;
     try {
-      result = await service.requestThumbnail(hoverPos);
+      result = scrubbing && service is DefaultThumbnailPreviewService
+          ? await service.requestScrubThumbnail(hoverPos)
+          : await service.requestThumbnail(hoverPos);
     } catch (_) {
       result = null;
     }
     if (_disposed ||
         !mounted ||
         gen != _requestGeneration ||
-        _hoverFraction == null) {
+        (scrubbing ? _dragFraction == null : _hoverFraction == null)) {
       return;
     }
     if (result == null ||
@@ -1051,7 +1176,7 @@ class _HeatmapSeekBarState extends State<_HeatmapSeekBar> {
     if (_disposed ||
         !mounted ||
         gen != _requestGeneration ||
-        _hoverFraction == null) {
+        (scrubbing ? _dragFraction == null : _hoverFraction == null)) {
       decoded.dispose();
       return;
     }
@@ -1076,9 +1201,10 @@ class _HeatmapSeekBarState extends State<_HeatmapSeekBar> {
       builder: (context, constraints) {
         final width = constraints.maxWidth <= 0 ? 1.0 : constraints.maxWidth;
         final hoverFraction = _hoverFraction;
-        final hoverLabel = hoverFraction != null && totalMs > 0
+        final previewFraction = _dragFraction ?? hoverFraction;
+        final hoverLabel = previewFraction != null && totalMs > 0
             ? _PlaybackOsdOverlayState._fmt(
-                Duration(milliseconds: (totalMs * hoverFraction).round()),
+                Duration(milliseconds: (totalMs * previewFraction).round()),
               )
             : null;
         final previewImage = _previewImage;
@@ -1091,27 +1217,23 @@ class _HeatmapSeekBarState extends State<_HeatmapSeekBar> {
           onExit: (_) {
             setState(() {
               _hoverFraction = null;
-              _clearPreview(cancelPending: true);
+              if (_dragFraction == null) _clearPreview(cancelPending: true);
             });
           },
           child: GestureDetector(
             behavior: HitTestBehavior.opaque,
-            onTapDown: (details) {
+            onTapUp: (details) {
               if (totalMs <= 0) return;
               final f = (details.localPosition.dx / width).clamp(0.0, 1.0);
               widget.onSeek(Duration(milliseconds: (totalMs * f).round()));
             },
             onHorizontalDragStart: (details) {
-              setState(() {
-                _dragFraction =
-                    (details.localPosition.dx / width).clamp(0.0, 1.0);
-              });
+              _clearPreview();
+              widget.onScrubbingChanged(true);
+              _onDragMoved((details.localPosition.dx / width).clamp(0.0, 1.0));
             },
             onHorizontalDragUpdate: (details) {
-              setState(() {
-                _dragFraction =
-                    (details.localPosition.dx / width).clamp(0.0, 1.0);
-              });
+              _onDragMoved((details.localPosition.dx / width).clamp(0.0, 1.0));
             },
             onHorizontalDragEnd: (_) {
               final f = _dragFraction;
@@ -1119,6 +1241,7 @@ class _HeatmapSeekBarState extends State<_HeatmapSeekBar> {
                 _dragFraction = null;
                 _clearPreview(cancelPending: true);
               });
+              widget.onScrubbingChanged(false);
               if (f != null && totalMs > 0) {
                 widget.onSeek(Duration(milliseconds: (totalMs * f).round()));
               }
@@ -1128,8 +1251,10 @@ class _HeatmapSeekBarState extends State<_HeatmapSeekBar> {
                 _dragFraction = null;
                 _clearPreview(cancelPending: true);
               });
+              widget.onScrubbingChanged(false);
             },
             child: SizedBox(
+              key: const ValueKey('osd-seekbar'),
               height: 30,
               child: Stack(
                 clipBehavior: Clip.none,
@@ -1147,7 +1272,7 @@ class _HeatmapSeekBarState extends State<_HeatmapSeekBar> {
                   ),
                   if (hoverLabel != null && previewImage != null)
                     Positioned(
-                      left: (hoverFraction! * width -
+                      left: (previewFraction! * width -
                               kSeekbarThumbnailPreviewSize.width / 2)
                           .clamp(
                             0.0,
@@ -1228,7 +1353,7 @@ class _HeatmapSeekBarState extends State<_HeatmapSeekBar> {
                     )
                   else if (hoverLabel != null)
                     Positioned(
-                      left: (hoverFraction! * width - 26)
+                      left: (previewFraction! * width - 26)
                           .clamp(0.0, (width - 52).clamp(0.0, double.infinity)),
                       top: -22,
                       child: IgnorePointer(
@@ -1816,8 +1941,8 @@ class _TracksAndSpeedPopoverState extends State<_TracksAndSpeedPopover> {
   }
 
   Future<void> _syncSubtitleSelection() async {
-    final raw = await _controller.readEngineProperty('sid');
-    if (!mounted) return;
+    final raw = await _controller.readSubtitleSelection();
+    if (!mounted || raw == null) return;
     // The round-trip may outlive the selection it was meant to describe: a
     // quick episode switch or a click on a subtitle tile records a fresher
     // optimistic value while this read was in flight. Re-checking

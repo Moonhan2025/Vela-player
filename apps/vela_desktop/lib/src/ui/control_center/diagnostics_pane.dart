@@ -7,15 +7,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:vela_core/vela_core.dart';
 
-import '../../app/app_version.dart';
 import '../../app/vela_player_controller.dart';
 import '../../quality/windows_proxy_resolver.dart';
 import '../../startup/startup_env_probe.dart';
 import '../enhancement_status_capsule.dart';
-import '../vela_brand_mark.dart';
 import 'control_center_widgets.dart';
 
-/// Shell-less diagnostics & about pane.
+/// Shell-less runtime diagnostics pane.
 ///
 /// Anti-rebuild contract: live telemetry reads through a local
 /// [ListenableBuilder] on the controller; the enhancement block listens only to
@@ -33,11 +31,13 @@ class DiagnosticsPane extends StatefulWidget {
     required this.enhancementStatus,
     this.uiFps,
     this.snapshotLoader,
+    this.embedded = false,
   });
 
   final VelaPlayerController controller;
   final ValueListenable<EnhancementStatus> enhancementStatus;
   final ValueListenable<double>? uiFps;
+  final bool embedded;
 
   /// Test seam; production uses [StartupEnvironmentProbe] with the controller's
   /// runtime config.
@@ -149,47 +149,10 @@ class _DiagnosticsPaneState extends State<DiagnosticsPane> {
     final manifest = EnhancementManifest.official;
     return ControlCenterPanelBody(
       key: const ValueKey<String>('control-center-diagnostics-pane'),
+      embedded: widget.embedded,
       children: <Widget>[
-        const ControlCenterPaneHeader(
-          icon: Icons.analytics_outlined,
-          title: '诊断与关于',
-          subtitle: 'Plan B Vulkan 遥测、增强运行时状态与脱敏启动摘要；'
-              '复制内容始终经过 StartupDiagnosticsSummary 单源脱敏。',
-          iconColor: kControlCenterBlue,
-        ),
-        const SizedBox(height: 12),
-        const ControlCenterCard(
-          child: Row(
-            children: <Widget>[
-              VelaBrandMark(size: 40, showAmbientGlow: true),
-              SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
-                    Text(
-                      'Vela · 片源无关 × 弹幕永存 × 画质越级',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: Colors.white,
-                        fontSize: 13,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                    SizedBox(height: 3),
-                    Text(
-                      '版本 $kAppVersion · 渠道 $kAppReleaseChannel · MIT License',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(color: Colors.white54, fontSize: 11),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        ),
+        const ControlCenterSectionTitle(title: '运行诊断摘要'),
+        _buildSummaryCard(),
         const SizedBox(height: 14),
         ListenableBuilder(
           listenable: ctrl,
@@ -464,14 +427,16 @@ class _DiagnosticsPaneState extends State<DiagnosticsPane> {
             );
           },
         ),
-        const SizedBox(height: 14),
-        ControlCenterCard(
+      ],
+    );
+  }
+
+  Widget _buildSummaryCard() => ControlCenterCard(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
               const Text(
-                '一键复制走 StartupDiagnosticsSummary 单源：OS / GPU / Vulkan / libmpv / '
-                '脱敏数据目录 / 日志尾部，附加增强状态行同样经 redact。',
+                '复制 OS、GPU、Vulkan、libmpv 和增强状态摘要。复制前会隐藏个人路径和敏感日志内容。',
                 style: TextStyle(
                   color: Colors.white54,
                   fontSize: 11,
@@ -520,8 +485,5 @@ class _DiagnosticsPaneState extends State<DiagnosticsPane> {
                 ),
             ],
           ),
-        ),
-      ],
-    );
-  }
+        );
 }

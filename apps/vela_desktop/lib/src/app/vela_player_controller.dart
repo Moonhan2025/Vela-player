@@ -263,7 +263,20 @@ class VelaPlayerController extends ChangeNotifier {
   Future<void>? _danmakuPreferencesLoad;
   List<String> _localPlaylist = const <String>[];
   int _localPlaylistIndex = -1;
-  bool _autoNextEnabled = true;
+  final _playbackPreferences = ValueNotifier(PlaybackPreferences.defaults);
+  final _aspectPreset = ValueNotifier(VideoAspectPreset.original);
+  final _hwdecPolicy = ValueNotifier(resolvePlanBHwdecPolicy(
+    hwdecEnabled: true,
+    preferredMode: PlanBHwdecMode.auto,
+    enhancementActive: false,
+  ));
+  Future<void>? _hwdecWrite;
+  Future<void>? _aspectWrite;
+  int _enhancementHwdecLocks = 0;
+  int _qualityTransitions = 0;
+  bool _pausingForMinimize = false;
+  final _manuallySelectedTracks = <TrackType>{};
+  final _appliedTrackMemory = <TrackType>{};
   bool _allowSpeedWithEnhancement = false;
   bool _speedDropWarningShown = false;
   String _statusMessage = '正在初始化 Plan B 引擎…';
@@ -508,6 +521,33 @@ class VelaPlayerController extends ChangeNotifier {
     return await playerBackend.getEngineProperty(name) ?? '';
   }
 
+  /// Compatibility read for alternate backends that do not publish live sid
+  /// changes in their track snapshots.
+  Future<String?> readSubtitleSelection() async {
+    if (playerBackend is LibmpvPlanBPlayerBackend) return null;
+    return readEngineProperty('sid');
+  }
+
+  Future<void> openProjectLink(Uri uri) async {
+    const projectPath = '/Moonhan2025/Vela-player';
+    if (uri.scheme != 'https' || uri.authority != 'github.com' ||
+        (uri.path != projectPath && !uri.path.startsWith('$projectPath/'))) {
+      return;
+    }
+    final url = uri.toString();
+    try {
+      if (Platform.isWindows) {
+        await Process.start('rundll32.exe', ['url.dll,FileProtocolHandler', url]);
+      } else if (Platform.isMacOS) {
+        await Process.start('open', [url]);
+      } else if (Platform.isLinux) {
+        await Process.start('xdg-open', [url]);
+      }
+    } on ProcessException {
+      if (!_disposed) pushToast('无法打开项目链接', kind: VelaToastKind.error);
+    }
+  }
+
   /// Low-frequency on-demand resolution for the episode drawer: only paths
   /// actually visible to the user are primed, once per media session. Pure
   /// filename parsing + the matcher's serial Bangumi queue; never probes
@@ -665,7 +705,13 @@ class VelaPlayerController extends ChangeNotifier {
     return PlaybackEndState.completed(queue: localQueueSnapshot());
   }
 
-  bool get autoNextEnabled => _autoNextEnabled;
+  ValueListenable<PlaybackPreferences> get playbackPreferencesNotifier =>
+      _playbackPreferences;
+  ValueListenable<VideoAspectPreset> get videoAspectPresetNotifier =>
+      _aspectPreset;
+  ValueListenable<ResolvedHwdecPolicy> get hwdecPolicyNotifier => _hwdecPolicy;
+
+  bool get autoNextEnabled => _playbackPreferences.value.autoPlayNextEpisode;
 
   /// Whether >1.0x playback stays unlocked while an enhancement slot is
   /// active. Persisted in `vela_settings.json`, defaults to locked.
@@ -684,17 +730,129 @@ class VelaPlayerController extends ChangeNotifier {
     final danmakuLoad = _danmakuPreferencesLoad ??= _loadDanmakuPreferences();
     await _settingsStore.load();
     if (_disposed) return;
-    _autoNextEnabled = _settingsStore.autoNextEpisode;
+    _playbackPreferences.value = _settingsStore.playbackPreferences;
     _allowSpeedWithEnhancement = _settingsStore.allowSpeedWithEnhancement;
+    await _applyHwdecPolicyIfAvailable();
+    if (_disposed) return;
     notifyListeners();
     await danmakuLoad;
   }
 
-  Future<void> setAutoNextEnabled(bool enabled) async {
-    if (_disposed || _autoNextEnabled == enabled) return;
-    _autoNextEnabled = enabled;
+  Future<void> setAutoNextEnabled(bool enabled) => setPlaybackPreferences(
+    _playbackPreferences.value.copyWith(autoPlayNextEpisode: enabled),
+  );
+
+  Future<void> setPlaybackPreferences(PlaybackPreferences preferences) async {
+    if (_disposed) return;
+    _playbackPreferences.value = preferences;
     notifyListeners();
-    await _settingsStore.setAutoNextEpisode(enabled);
+    _pauseIfMinimized();
+    final save = _settingsStore.setPlaybackPreferences(preferences);
+    try {
+      await _applyHwdecPolicy();
+    } catch (_) {
+      if (!_disposed) pushToast('无法应用硬件解码设置', kind: VelaToastKind.error);
+    }
+    await save;
+  }
+
+  ResolvedHwdecPolicy _resolveHwdecPolicy() {
+    final prefs = _playbackPreferences.value;
+    final policy = resolvePlanBHwdecPolicy(
+      hwdecEnabled: prefs.hwdecEnabled,
+      preferredMode: prefs.hwdecMode,
+      enhancementActive: _enhancementHwdecLocks > 0 || qualityEngine.activeSlot != 0,
+    );
+    if (policy.forcedByEnhancement) return policy;
+    final decision = resolveHwdecForAdapters(policy.effectiveMpvHwdec, _gpuAdapters);
+    return ResolvedHwdecPolicy(
+      effectiveMpvHwdec: decision.hwdec,
+      forcedByEnhancement: false,
+    );
+  }
+
+  Future<void> _applyHwdecPolicy() {
+    Future<void> apply() async {
+      if (_disposed) return;
+      final policy = _resolveHwdecPolicy();
+      final value = policy.effectiveMpvHwdec;
+      if (_effectiveHwdec.isNotEmpty &&
+          (_effectiveHwdec != value ||
+              (policy.forcedByEnhancement && !_hwdecPolicy.value.forcedByEnhancement))) {
+        final backend = playerBackend;
+        if (backend is LibmpvPlanBPlayerBackend) {
+          await backend.setHwdec(value);
+        } else {
+          await backend.setEngineProperty('hwdec', value);
+        }
+        _effectiveHwdec = value;
+      }
+      if (!_disposed &&
+          (_hwdecPolicy.value.effectiveMpvHwdec != value ||
+          _hwdecPolicy.value.forcedByEnhancement != policy.forcedByEnhancement)) {
+        _hwdecPolicy.value = policy;
+      }
+    }
+
+    final previous = _hwdecWrite;
+    final write = previous == null ? apply() : previous.then((_) => apply());
+    late final Future<void> settled;
+    void clearWrite() {
+      if (identical(_hwdecWrite, settled)) _hwdecWrite = null;
+    }
+    settled = write.then<void>((_) => clearWrite(), onError: (Object _) => clearWrite());
+    _hwdecWrite = settled;
+    return write;
+  }
+
+  // Lock before a slot command or filter rebuild can start using CUDA.
+  Future<T> _withEnhancementHwdec<T>(
+    bool mayActivate,
+    Future<T> Function() action,
+  ) async {
+    _qualityTransitions++;
+    if (mayActivate) _enhancementHwdecLocks++;
+    try {
+      if (mayActivate) await _applyHwdecPolicy();
+      return await action();
+    } finally {
+      if (mayActivate) _enhancementHwdecLocks--;
+      await _applyHwdecPolicyIfAvailable();
+      _qualityTransitions--;
+    }
+  }
+
+  Future<void> _applyHwdecPolicyIfAvailable() async {
+    try {
+      await _applyHwdecPolicy();
+    } catch (_) {
+      if (!_disposed) pushToast('无法恢复硬件解码设置', kind: VelaToastKind.error);
+    }
+  }
+
+  Future<void> setVideoAspectPreset(VideoAspectPreset preset) {
+    final write = (_aspectWrite ?? Future<void>.value()).then((_) async {
+      if (_disposed || !_initialized) return;
+      final backend = playerBackend;
+      if (backend is LibmpvPlanBPlayerBackend) {
+        await backend.setVideoAspectPreset(preset);
+      }
+      if (!_disposed) _aspectPreset.value = preset;
+    });
+    _aspectWrite = write.then<void>((_) {}, onError: (Object _) {});
+    return write;
+  }
+
+  void _pauseIfMinimized() {
+    if (!_windowState.isMinimized || !_playbackPreferences.value.pauseOnMinimize ||
+        !_playbackState.isPlaying || _pausingForMinimize) {
+      return;
+    }
+    _pausingForMinimize = true;
+    unawaited(playerBackend.pause().then<void>(
+      (_) => _pausingForMinimize = false,
+      onError: (Object _) { _pausingForMinimize = false; },
+    ));
   }
 
   Future<void> setAllowSpeedWithEnhancement(bool enabled) async {
@@ -854,6 +1012,7 @@ class VelaPlayerController extends ChangeNotifier {
         if (_disposed) return;
         final wasMaximized = _windowState.isMaximized;
         _windowState = ws;
+        _pauseIfMinimized();
         if (wasMaximized != ws.isMaximized) _scheduleWindowBoundsSave();
         notifyListeners();
       }),
@@ -879,6 +1038,7 @@ class VelaPlayerController extends ChangeNotifier {
                 ? state.copyWith(status: PlaybackStatus.completed)
                 : state;
         _playbackState = effectiveState;
+        if (effectiveState.isPlaying && !prev.isPlaying) _pauseIfMinimized();
         _playbackPositionNotifier.value = effectiveState;
         if (_backendOpeningGeneration == _mediaSessionGeneration &&
             state.currentUri == _backendOpeningUri) {
@@ -930,6 +1090,9 @@ class VelaPlayerController extends ChangeNotifier {
             !_tracksEqual(effectiveState.tracks, prev.tracks) ||
             bucketsChanged;
         if (structuralChanged) {
+          if (_currentItemIsOpen && !_tracksEqual(effectiveState.tracks, prev.tracks)) {
+            unawaited(_restoreSeriesTracks(_mediaSessionGeneration));
+          }
           notifyListeners();
         }
       }),
@@ -966,6 +1129,9 @@ class VelaPlayerController extends ChangeNotifier {
       qualityEngine.activeSlotStream.listen((slot) {
         if (_disposed) return;
         _activeSlot = slot;
+        if (_qualityTransitions == 0) {
+          unawaited(_applyHwdecPolicyIfAvailable());
+        }
         notifyListeners();
       }),
     );
@@ -1011,16 +1177,23 @@ class VelaPlayerController extends ChangeNotifier {
       if (!_startupPrepared) await (_startupSetup ??= _prepareStartup());
       if (_disposed) return;
 
+      await _settingsStore.load();
+      if (_disposed) return;
+      _playbackPreferences.value = _settingsStore.playbackPreferences;
       final libmpvPath = runtimeConfig.resolveLibmpvPath();
-      var hwdec = runtimeConfig.defaultHwdec;
       if (host is Win32PlanBSurfaceHost) {
         final adapters = await host.queryGpuAdapters();
         if (_disposed) return;
         if (adapters.isNotEmpty) {
           _gpuAdapters = adapters;
         }
-        final decision = resolveHwdecForAdapters(hwdec, _gpuAdapters);
-        hwdec = decision.hwdec;
+        final preference = _playbackPreferences.value;
+        final policy = resolvePlanBHwdecPolicy(
+          hwdecEnabled: preference.hwdecEnabled,
+          preferredMode: preference.hwdecMode,
+          enhancementActive: false,
+        );
+        final decision = resolveHwdecForAdapters(policy.effectiveMpvHwdec, _gpuAdapters);
         if (decision.changed) {
           pushToast(
             '已启用软件解码',
@@ -1030,7 +1203,7 @@ class VelaPlayerController extends ChangeNotifier {
           );
         }
       }
-      _effectiveHwdec = hwdec;
+      final hwdec = _resolveHwdecPolicy().effectiveMpvHwdec;
       final backendConfig = PlayerBackendConfig.windowsPlanB(
         libmpvPath: libmpvPath,
         hwdec: hwdec,
@@ -1039,6 +1212,7 @@ class VelaPlayerController extends ChangeNotifier {
 
       await playerBackend.initialize(backendConfig);
       if (_disposed) return;
+      _effectiveHwdec = hwdec;
       backendReady = true;
       _nativeWid = await host.acquireNativeHandle();
       if (_disposed) return;
@@ -1072,7 +1246,10 @@ class VelaPlayerController extends ChangeNotifier {
         }
       }
       if (enhancement != null) {
-        await enhancement.refreshPreflight();
+        await _withEnhancementHwdec(
+          _mayActivateEnhancement(enhancement),
+          enhancement.refreshPreflight,
+        );
         if (_disposed) return;
         _publishEnhancementStatus(enhancement.status);
         _slots = qualityEngine.availableSlots;
@@ -1087,6 +1264,8 @@ class VelaPlayerController extends ChangeNotifier {
       }
 
       _initialized = true;
+      await _applyHwdecPolicyIfAvailable();
+      if (_disposed) return;
       _statusMessage = 'Plan B 就绪 · Vulkan wid=${_nativeWid ?? 0}';
       notifyListeners();
     } catch (error) {
@@ -1550,6 +1729,8 @@ class VelaPlayerController extends ChangeNotifier {
         _danmakuLoadStartedForCurrentItem = false;
         _currentItem = item;
         _currentItemIsOpen = false;
+        _manuallySelectedTracks.clear();
+        _appliedTrackMemory.clear();
         _currentIdentity = item.episodeIdentity;
         _resetDisplayInfos();
         initialDisplayKey = _primeDisplayInfo(item.locator, identity: item.episodeIdentity);
@@ -1581,8 +1762,24 @@ class VelaPlayerController extends ChangeNotifier {
         }
 
         final slot = recent != null ? _resumeSlotFor(recent) : preferredSlot;
-        final request = localProvider?.resolveLocalPlaybackStart(item) ??
+        final resolved = localProvider?.resolveLocalPlaybackStart(item) ??
             await provider.resolvePlayable(item);
+        if (!_isCurrentMediaSession(generation)) return;
+        final preferences = _playbackPreferences.value;
+        final request = item.kind == MediaSourceKind.localFile &&
+                !preferences.autoResumeLastPosition
+            ? MediaOpenRequest(
+                uri: resolved.uri,
+                headers: resolved.headers,
+                autoPlay: resolved.autoPlay,
+                externalSubtitles: resolved.externalSubtitles,
+              )
+            : resolved;
+        await setVideoAspectPreset(preferences.defaultAspectPreset);
+        final backend = playerBackend;
+        if (backend is LibmpvPlanBPlayerBackend) {
+          await backend.setPreferredTrackLanguages(preferences);
+        }
         if (!_isCurrentMediaSession(generation)) return;
 
         _clockPll.hardSync(
@@ -1603,6 +1800,8 @@ class VelaPlayerController extends ChangeNotifier {
         opened = true;
         _currentItemIsOpen = true;
         _finishOpening();
+        await _restoreSeriesTracks(generation);
+        if (!_isCurrentMediaSession(generation)) return;
 
         if (host is Win32PlanBSurfaceHost) {
           await host.reassertStageRect();
@@ -1615,7 +1814,10 @@ class VelaPlayerController extends ChangeNotifier {
         }
 
         if (slot != null && slot != _activeSlot) {
-          final result = await qualityEngine.switchSlot(slot);
+          final result = await _withEnhancementHwdec(
+            slot != 0,
+            () => qualityEngine.switchSlot(slot),
+          );
           if (!_isCurrentMediaSession(generation)) return;
           if (result.succeeded) _activeSlot = result.targetSlot;
         } else {
@@ -1697,17 +1899,23 @@ class VelaPlayerController extends ChangeNotifier {
             _backendOpeningError != null || !_currentItemIsOpen) {
           return;
         }
-        await _attachSubtitles(subtitles, generation);
+        await _attachSubtitles(subtitles, generation, select: false);
       });
     } catch (_) {
       // Unreadable sibling files must never prevent playback.
     }
   }
 
-  Future<void> _attachSubtitles(List<String> paths, int generation) async {
+  Future<void> _attachSubtitles(
+    List<String> paths,
+    int generation, {
+    bool select = true,
+  }) async {
     for (final path in paths) {
       if (!_isCurrentMediaSession(generation)) return;
-      await playerBackend.sendEngineCommand(<String>['sub-add', path, 'select']);
+      await playerBackend.sendEngineCommand([
+        'sub-add', path, select ? 'select' : 'auto',
+      ]);
     }
   }
 
@@ -2557,7 +2765,7 @@ class VelaPlayerController extends ChangeNotifier {
             fps: range.fps,
           );
           if (rangeStatus == EnhancementRangeStatus.outOfRange) {
-            await qualityEngine.switchSlot(0);
+            await _withEnhancementHwdec(false, () => qualityEngine.switchSlot(0));
             _activeSlot = 0;
             final requestedPreset = _presetForSlotSpec(
               _slots.firstWhere(
@@ -2587,7 +2795,10 @@ class VelaPlayerController extends ChangeNotifier {
           }
         }
       }
-      final result = await qualityEngine.switchSlot(slotIndex);
+      final result = await _withEnhancementHwdec(
+        slotIndex != 0,
+        () => qualityEngine.switchSlot(slotIndex),
+      );
       _lastSwitchMs = result.elapsedMs;
       if (result.succeeded) {
         _activeSlot = result.targetSlot;
@@ -2647,7 +2858,10 @@ class VelaPlayerController extends ChangeNotifier {
     _busy = true;
     notifyListeners();
     try {
-      final status = await service.setEnabled(enabled);
+      final status = await _withEnhancementHwdec(
+        enabled && service.preferences.preset.requiresRuntime,
+        () => service.setEnabled(enabled),
+      );
       if (_disposed) return;
       _publishEnhancementStatus(status);
       _syncQualityStateFromEngine();
@@ -2668,7 +2882,10 @@ class VelaPlayerController extends ChangeNotifier {
     _busy = true;
     notifyListeners();
     try {
-      final status = await service.setPreset(preset);
+      final status = await _withEnhancementHwdec(
+        service.preferences.enabled && preset.requiresRuntime,
+        () => service.setPreset(preset),
+      );
       if (_disposed) return;
       _publishEnhancementStatus(status);
       _syncQualityStateFromEngine();
@@ -2702,7 +2919,10 @@ class VelaPlayerController extends ChangeNotifier {
     _busy = true;
     notifyListeners();
     try {
-      final status = await service.pickAndImportRuntime();
+      final status = await _withEnhancementHwdec(
+        _mayActivateEnhancement(service),
+        service.pickAndImportRuntime,
+      );
       if (_disposed || status == null) return;
       _publishEnhancementStatus(status);
       _syncQualityStateFromEngine();
@@ -2762,7 +2982,10 @@ class VelaPlayerController extends ChangeNotifier {
   Future<EnhancementPreflightResult> refreshEnhancementPreflight() async {
     final service = _enhancementService;
     if (service == null) return EnhancementStatus.initial.preflight;
-    final result = await service.refreshPreflight();
+    final result = await _withEnhancementHwdec(
+      _mayActivateEnhancement(service),
+      service.refreshPreflight,
+    );
     if (_disposed) return result;
     _publishEnhancementStatus(service.status);
     _syncQualityStateFromEngine();
@@ -2811,7 +3034,10 @@ class VelaPlayerController extends ChangeNotifier {
   ) async {
     final service = _enhancementService;
     if (_disposed || service == null) return;
-    final status = await service.switchRuntimeSource(source);
+    final status = await _withEnhancementHwdec(
+      _mayActivateEnhancement(service),
+      () => service.switchRuntimeSource(source),
+    );
     if (_disposed) return;
     _publishEnhancementStatus(status);
     _syncQualityStateFromEngine();
@@ -2858,7 +3084,10 @@ class VelaPlayerController extends ChangeNotifier {
     if (installer.downloadState.value.phase ==
             EnhancementDownloadPhase.completed &&
         installer.onInstallActivated == null) {
-      await service.refreshAfterManagedInstall();
+      await _withEnhancementHwdec(
+        _mayActivateEnhancement(service),
+        service.refreshAfterManagedInstall,
+      );
     }
     if (_disposed) return;
     _publishEnhancementStatus(service.status);
@@ -2891,6 +3120,9 @@ class VelaPlayerController extends ChangeNotifier {
     _slots = qualityEngine.availableSlots;
     _activeSlot = qualityEngine.activeSlot;
   }
+
+  bool _mayActivateEnhancement(VelaEnhancementService service) =>
+      service.preferences.enabled && service.preferences.preset.requiresRuntime;
 
   /// Maps a slot's capabilities to the equivalent [EnhancementPreset].
   EnhancementPreset _presetForSlotSpec(QualitySlotSpec spec) {
@@ -2935,7 +3167,7 @@ class VelaPlayerController extends ChangeNotifier {
   /// enhancement slot cannot be supported by an out-of-range source.
   Future<void> _bypassOutOfRangeEnhancement() async {
     final requestedPreset = _presetForSlotSpec(activeSlotSpec);
-    await qualityEngine.switchSlot(0);
+    await _withEnhancementHwdec(false, () => qualityEngine.switchSlot(0));
     _activeSlot = 0;
     _enhancementStatus.value = _buildUpdatedEnhancementStatus(
       activation: EnhancementActivation.bypassed,
@@ -2957,10 +3189,13 @@ class VelaPlayerController extends ChangeNotifier {
     if (item == null) return;
     final range = await _readSourceRange();
     if (_isStaleEnhancementProbe(generation, item)) return;
-    final status = await service.handleMediaOpened(
-      width: range.width,
-      height: range.height,
-      fps: range.fps,
+    final status = await _withEnhancementHwdec(
+      _mayActivateEnhancement(service),
+      () => service.handleMediaOpened(
+        width: range.width,
+        height: range.height,
+        fps: range.fps,
+      ),
     );
     if (_isStaleEnhancementProbe(generation, item)) return;
     _publishEnhancementStatus(status);
@@ -3008,10 +3243,13 @@ class VelaPlayerController extends ChangeNotifier {
     final range = await _readSourceRange();
     if (_isStaleEnhancementProbe(generation, item)) return;
     if (range.unknown) return;
-    final status = await service.handleMediaOpened(
-      width: range.width,
-      height: range.height,
-      fps: range.fps,
+    final status = await _withEnhancementHwdec(
+      _mayActivateEnhancement(service),
+      () => service.handleMediaOpened(
+        width: range.width,
+        height: range.height,
+        fps: range.fps,
+      ),
     );
     if (_isStaleEnhancementProbe(generation, item)) return;
     _publishEnhancementStatus(status);
@@ -3156,8 +3394,88 @@ class VelaPlayerController extends ChangeNotifier {
   Future<void> toggleMute() =>
       playerBackend.setMuted(!_playbackState.isMuted);
 
-  Future<void> selectTrack(TrackType type, String id) =>
-      playerBackend.selectTrack(type, id);
+  String _trackSeriesKey(MediaItem item) {
+    // Use the same filename parser as the background identity resolver so
+    // track memory is available before the local file hash has finished.
+    final title = item.kind == MediaSourceKind.localFile
+        ? LocalFileMediaSourceProvider.parseTitleAndEpisode(
+            p.basenameWithoutExtension(item.locator),
+          ).title
+        : item.metadata['seriesTitle'];
+    return _resolveSeriesKey(item, item.episodeIdentity, fallbackTitle: title);
+  }
+
+  static String _trackHint(TrackInfo track) {
+    final metadata = [track.language, track.title, track.codec]
+        .map((value) => value?.trim().toLowerCase() ?? '')
+        .toList();
+    if (metadata[0].isEmpty && metadata[1].isEmpty) return 'id:${track.id}';
+    return jsonEncode([...metadata, track.isExternal]);
+  }
+
+  Future<void> _restoreSeriesTracks(int generation) async {
+    final item = _currentItem;
+    if (item == null || !_isCurrentMediaSession(generation)) return;
+    final key = _trackSeriesKey(item);
+    final memory = _settingsStore.seriesTrackMemory
+        .where((entry) => entry.seriesKey == key)
+        .firstOrNull;
+    if (memory == null) return;
+
+    var usedMemory = false;
+    for (final type in [TrackType.audio, TrackType.subtitle]) {
+      if (!_isCurrentMediaSession(generation)) break;
+      if (_manuallySelectedTracks.contains(type) || _appliedTrackMemory.contains(type)) {
+        continue;
+      }
+      final hint = type == TrackType.audio
+          ? memory.audioTrackHint
+          : memory.subtitleTrackHint;
+      if (hint == null) continue;
+      final tracks = playerBackend.currentState.tracks;
+      final match = tracks.where((track) =>
+          track.type == type && _trackHint(track) == hint).firstOrNull;
+      final id = hint == 'no' ? 'no' : match?.id;
+      if (id == null || tracks.isEmpty) continue;
+      _appliedTrackMemory.add(type);
+      try {
+        if (match?.isSelected != true) await playerBackend.selectTrack(type, id);
+        usedMemory = true;
+      } catch (_) {
+        // mpv's automatic language/default selection remains available.
+      }
+    }
+    if (usedMemory && _isCurrentMediaSession(generation)) {
+      await _settingsStore.rememberSeriesTracks(key);
+    }
+  }
+
+  Future<void> selectTrack(TrackType type, String id) async {
+    final item = _currentItem;
+    final generation = _mediaSessionGeneration;
+    if (item != null &&
+        (!_currentItemIsOpen || _backendOpeningGeneration != generation)) {
+      return;
+    }
+    final remember = item != null && type != TrackType.video;
+    final track = _playbackState.tracks
+        .where((track) => track.type == type && track.id == id)
+        .firstOrNull;
+    if (remember) _manuallySelectedTracks.add(type);
+    await playerBackend.selectTrack(type, id);
+    if (!remember || !_isCurrentMediaSession(generation)) return;
+    final hint = switch (id) {
+      'auto' => '',
+      'no' => 'no',
+      _ => track == null ? null : _trackHint(track),
+    };
+    if (hint == null) return;
+    await _settingsStore.rememberSeriesTracks(
+      _trackSeriesKey(item),
+      audioTrackHint: type == TrackType.audio ? hint : null,
+      subtitleTrackHint: type == TrackType.subtitle ? hint : null,
+    );
+  }
 
   Future<void> toggleFullscreen() =>
       playerBackend.surfaceHost.toggleFullscreen();
@@ -3620,6 +3938,9 @@ class VelaPlayerController extends ChangeNotifier {
     _dismissEmptyStartup = null;
     _danmakuAutoLoad.dispose();
     _danmakuSettingsChanges.dispose();
+    _playbackPreferences.dispose();
+    _hwdecPolicy.dispose();
+    _aspectPreset.dispose();
     unawaited(_persistCurrentWatchProgress(force: true));
     for (final sub in _subs) {
       unawaited(sub.cancel());
@@ -3681,13 +4002,17 @@ VelaPlayerController createDesktopVelaController(VelaRuntimeConfig config) {
     qualityEngine: quality,
     managedStore: managedStore,
   );
+  late final VelaPlayerController controller;
   final enhancementInstaller = EnhancementInstallerService(
     store: managedStore,
     readActiveSource: () => enhancement.preferences.runtimeSource,
     readByorBound: () => enhancement.preferences.hasByorRoot,
     readProxyOverride: () => enhancement.preferences.proxyOverride,
     onInstallActivated: () async {
-      await enhancement.refreshAfterManagedInstall();
+      await controller._withEnhancementHwdec(
+        controller._mayActivateEnhancement(enhancement),
+        enhancement.refreshAfterManagedInstall,
+      );
     },
     onBeforeUninstall: () async {
       await enhancement.prepareForManagedUninstall();
@@ -3705,7 +4030,7 @@ VelaPlayerController createDesktopVelaController(VelaRuntimeConfig config) {
       serverEndpoints: config.danmuServers,
     ),
   );
-  return VelaPlayerController(
+  controller = VelaPlayerController(
     runtimeConfig: config,
     playerBackend: backend,
     qualityEngine: quality,
@@ -3720,6 +4045,7 @@ VelaPlayerController createDesktopVelaController(VelaRuntimeConfig config) {
     enhancementService: enhancement,
     enhancementInstaller: enhancementInstaller,
   );
+  return controller;
 }
 
 /// Offline default: display metadata still works (manual overrides + filename

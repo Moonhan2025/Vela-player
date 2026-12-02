@@ -20,6 +20,7 @@ class GeneralUpdatePane extends StatefulWidget {
     this.pickPackage,
     this.currentVersion = kAppVersion,
     this.channel = kAppReleaseChannel,
+    this.embedded = false,
   });
 
   final VelaSelfUpdateController? controller;
@@ -27,6 +28,7 @@ class GeneralUpdatePane extends StatefulWidget {
   final Future<String?> Function()? pickPackage;
   final String currentVersion;
   final String channel;
+  final bool embedded;
 
   @override
   State<GeneralUpdatePane> createState() => _GeneralUpdatePaneState();
@@ -115,15 +117,9 @@ class _GeneralUpdatePaneState extends State<GeneralUpdatePane> {
       };
       return ControlCenterPanelBody(
         key: const ValueKey<String>('control-center-general-pane'),
+        embedded: widget.embedded,
         children: [
-          const ControlCenterPaneHeader(
-            icon: Icons.system_update_alt_rounded,
-            title: '常规与更新',
-            subtitle: '检查发布版本，或导入本地安装包。',
-            iconColor: kControlCenterBlue,
-          ),
-          const SizedBox(height: 14),
-          const ControlCenterSectionTitle(title: '版本'),
+          const ControlCenterSectionTitle(title: '更新设置'),
           ControlCenterCard(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -241,17 +237,6 @@ class _GeneralUpdatePaneState extends State<GeneralUpdatePane> {
               ),
             ),
           ],
-          const SizedBox(height: 14),
-          const ControlCenterSectionTitle(title: '关于'),
-          const ControlCenterCard(
-            child: Text(
-              'Vela · 片源无关 × 弹幕永存 × 画质越级\n'
-              'v0.8.0 起引入「NVIDIA AI 增强（AJI 原生加速）」控制中心基座：'
-              'BYOR 自备运行时导入、软硬件预检与 S0–S3 档位；'
-              '下载器与真 engine 构建留待后续里程碑。',
-              style: TextStyle(color: Colors.white54, fontSize: 11, height: 1.6),
-            ),
-          ),
         ],
       );
     },
