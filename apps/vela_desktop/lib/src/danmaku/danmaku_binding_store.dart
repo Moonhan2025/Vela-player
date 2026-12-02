@@ -22,14 +22,19 @@ import '../config/vela_data_dir.dart';
 /// were written while the load was in flight (it never wipes the cache) and
 /// individually malformed or expired records are dropped rather than failing
 /// the load.
-class DiskDanmakuBindingStore implements DanmakuBindingCacheStore {
+class DiskDanmakuBindingStore
+    implements DanmakuBindingCacheStore, DanmakuSeriesBindingStore {
   DiskDanmakuBindingStore({
     String? filePath,
     this.persistToDisk = true,
     int maxEntries = 256,
+    int maxSeriesEntries = 128,
     this.writeBarrier,
   })  : _filePath = filePath ?? defaultFilePath(),
-        _memory = InMemoryDanmakuBindingCacheStore(maxEntries: maxEntries);
+        _memory = InMemoryDanmakuBindingCacheStore(
+          maxEntries: maxEntries,
+          maxSeriesEntries: maxSeriesEntries,
+        );
 
   final String _filePath;
   final bool persistToDisk;
@@ -47,8 +52,11 @@ class DiskDanmakuBindingStore implements DanmakuBindingCacheStore {
   /// Path of the JSON document backing this store.
   String get filePath => _filePath;
 
-  /// Number of currently cached bindings.
+  /// Number of currently cached episode bindings.
   int get length => _memory.length;
+
+  /// Number of currently cached series bindings.
+  int get seriesLength => _memory.seriesLength;
 
   /// Whether the one-shot disk read has completed.
   bool get isLoaded => _loaded;
@@ -79,10 +87,10 @@ class DiskDanmakuBindingStore implements DanmakuBindingCacheStore {
         if (await file.exists()) {
           final decoded = jsonDecode(await file.readAsString());
           if (decoded is Map<Object?, Object?>) {
+            final now = DateTime.now();
             final rawBindings = decoded['bindings'];
             if (rawBindings is List<Object?>) {
               final parsed = <DanmakuEpisodeBinding>[];
-              final now = DateTime.now();
               for (final raw in rawBindings) {
                 final binding = DanmakuEpisodeBinding.fromJson(raw);
                 if (binding == null) continue;
@@ -96,6 +104,21 @@ class DiskDanmakuBindingStore implements DanmakuBindingCacheStore {
               _memory.importAll(<DanmakuEpisodeBinding>[
                 ...parsed,
                 ...currentWrites,
+              ]);
+            }
+            final rawSeriesBindings = decoded['seriesBindings'];
+            if (rawSeriesBindings is List<Object?>) {
+              final parsedSeries = <DanmakuSeriesBinding>[];
+              for (final raw in rawSeriesBindings) {
+                final seriesBinding = DanmakuSeriesBinding.fromJson(raw);
+                if (seriesBinding == null) continue;
+                if (seriesBinding.isExpired(now)) continue;
+                parsedSeries.add(seriesBinding);
+              }
+              final currentSeriesWrites = _memory.exportAllSeries();
+              _memory.importAllSeries(<DanmakuSeriesBinding>[
+                ...parsedSeries,
+                ...currentSeriesWrites,
               ]);
             }
           }
@@ -158,6 +181,24 @@ class DiskDanmakuBindingStore implements DanmakuBindingCacheStore {
     await _persist();
   }
 
+  @override
+  DanmakuSeriesBinding? getSeries(String seriesKey) {
+    if (!_loaded) warmUp();
+    return _memory.getSeries(seriesKey);
+  }
+
+  @override
+  Future<void> putSeries(DanmakuSeriesBinding binding) async {
+    await _memory.putSeries(binding);
+    await _persist();
+  }
+
+  @override
+  Future<void> removeSeries(String seriesKey) async {
+    await _memory.removeSeries(seriesKey);
+    await _persist();
+  }
+
   /// Serializes writes so a fast episode switch cannot interleave two
   /// half-written documents.
   Future<void> _persist() async {
@@ -182,6 +223,10 @@ class DiskDanmakuBindingStore implements DanmakuBindingCacheStore {
         'version': schemaVersion,
         'bindings': _memory
             .exportAll()
+            .map((binding) => binding.toJson())
+            .toList(growable: false),
+        'seriesBindings': _memory
+            .exportAllSeries()
             .map((binding) => binding.toJson())
             .toList(growable: false),
       };

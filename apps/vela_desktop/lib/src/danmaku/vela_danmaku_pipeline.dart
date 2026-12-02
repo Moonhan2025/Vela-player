@@ -44,6 +44,8 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
   String _lastMatchedLabel = '';
   String _lastMatchedServerUrl = '';
   String _lastMatchedServerLabel = '';
+  int? _lastMatchedBangumiId;
+  String? _lastMatchedBangumiTitle;
   Duration _mediaDuration = Duration.zero;
   int _heatmapSegments = 120;
   int _timelineRevision = 0;
@@ -106,6 +108,10 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
 
   String get lastMatchedServerLabel => _lastMatchedServerLabel;
 
+  int? get lastMatchedBangumiId => _lastMatchedBangumiId;
+
+  String? get lastMatchedBangumiTitle => _lastMatchedBangumiTitle;
+
   void updateMediaDuration(Duration duration) {
     if (duration <= Duration.zero || duration == _mediaDuration) return;
     _mediaDuration = duration;
@@ -131,6 +137,8 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
     _lastMatchedLabel = '';
     _lastMatchedServerUrl = '';
     _lastMatchedServerLabel = '';
+    _lastMatchedBangumiId = null;
+    _lastMatchedBangumiTitle = null;
     if (mediaDuration != null && mediaDuration > Duration.zero) {
       _mediaDuration = mediaDuration;
     }
@@ -166,6 +174,8 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
           _lastMatchedLabel = matched.label;
           _lastMatchedServerUrl = matched.serverUrl;
           _lastMatchedServerLabel = matched.serverLabel;
+          _lastMatchedBangumiId = matched.bangumiId;
+          _lastMatchedBangumiTitle = matched.bangumiTitle;
           _sources['danmu_api'] = _DanmakuSourceBucket(
             info: DanmakuSourceInfo(
               sourceId: 'danmu_api',
@@ -208,6 +218,8 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
     _lastMatchedLabel = '';
     _lastMatchedServerUrl = '';
     _lastMatchedServerLabel = '';
+    _lastMatchedBangumiId = null;
+    _lastMatchedBangumiTitle = null;
     if (mediaDuration != null && mediaDuration > Duration.zero) {
       _mediaDuration = mediaDuration;
     }
@@ -249,6 +261,8 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
     required String serverUrl,
     required String serverLabel,
     int? episodeId,
+    int? bangumiId,
+    String? bangumiTitle,
     String sourceId = 'danmu_api',
   }) async {
     if (comments.isEmpty) {
@@ -263,6 +277,8 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
     _lastMatchedLabel = label;
     _lastMatchedServerUrl = serverUrl;
     _lastMatchedServerLabel = serverLabel;
+    _lastMatchedBangumiId = bangumiId;
+    _lastMatchedBangumiTitle = bangumiTitle;
     _sources[sourceId] = _DanmakuSourceBucket(
       info: DanmakuSourceInfo(
         sourceId: sourceId,
@@ -326,6 +342,7 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
     int fileSizeBytes = 0,
     String? fallbackTitle,
     int? fallbackEpisodeNumber,
+    List<String> extraTitles = const <String>[],
     Duration? deadlineOverride,
   }) async {
     final client = _sidecarClient;
@@ -338,6 +355,30 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
       videoDurationSeconds: _mediaDuration.inSeconds,
       fallbackTitle: fallbackTitle,
       fallbackEpisodeNumber: fallbackEpisodeNumber,
+      extraTitles: extraTitles,
+      deadlineOverride: deadlineOverride,
+    );
+  }
+
+  /// Fetches episode danmaku directly for a series-bound bangumi without
+  /// running anime search.
+  Future<DanmuMatchFetchResult?> fetchSeriesBoundSidecarEpisode({
+    required int bangumiId,
+    required int episodeNumber,
+    String? bangumiTitle,
+    String? serverUrl,
+    String? serverLabel,
+    Duration? deadlineOverride,
+  }) async {
+    final client = _sidecarClient;
+    if (client == null || !client.isConfigured) return null;
+    return client.fetchEpisodeByBangumiId(
+      sourceId: 'danmu_api',
+      bangumiId: bangumiId,
+      episodeNumber: episodeNumber,
+      bangumiTitle: bangumiTitle,
+      serverUrl: serverUrl,
+      serverLabel: serverLabel,
       deadlineOverride: deadlineOverride,
     );
   }
@@ -380,6 +421,8 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
     required String label,
     String? serverUrl,
     String? serverLabel,
+    int? bangumiId,
+    String? bangumiTitle,
     Duration? mediaDuration,
   }) async {
     if (mediaDuration != null && mediaDuration > Duration.zero) {
@@ -400,6 +443,8 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
           serverUrl: serverUrl ?? '',
           serverLabel: serverLabel ?? '',
           episodeId: episodeId,
+          bangumiId: bangumiId,
+          bangumiTitle: bangumiTitle,
         );
       }
     }
@@ -730,6 +775,8 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
     _lastMatchedLabel = '';
     _lastMatchedServerUrl = '';
     _lastMatchedServerLabel = '';
+    _lastMatchedBangumiId = null;
+    _lastMatchedBangumiTitle = null;
     _timelineRevision++;
     _emitSources();
   }

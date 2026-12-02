@@ -178,6 +178,11 @@ class VelaPlayerController extends ChangeNotifier {
   final List<StreamSubscription<dynamic>> _subs =
       <StreamSubscription<dynamic>>[];
 
+  final ValueNotifier<PlaybackState> _playbackPositionNotifier =
+      ValueNotifier<PlaybackState>(const PlaybackState());
+  final ValueNotifier<PlaybackTelemetry> _telemetryNotifier =
+      ValueNotifier<PlaybackTelemetry>(const PlaybackTelemetry());
+
   int? _nativeWid;
   List<GpuAdapterInfo> _gpuAdapters = const <GpuAdapterInfo>[];
   String _effectiveHwdec = '';
@@ -206,7 +211,7 @@ class VelaPlayerController extends ChangeNotifier {
   double _danmakuDisplayArea = 0.55;
   double _danmakuFontScale = 1.0;
   double _danmakuScrollSpeed = 1.0;
-  bool _danmakuScaleWithScreen = false;
+  bool _danmakuScaleWithScreen = true;
   bool _danmakuAvoidSubtitles = false;
   String _danmakuFontFamily = 'Microsoft YaHei';
   bool _danmakuBold = true;
@@ -223,6 +228,8 @@ class VelaPlayerController extends ChangeNotifier {
   String _suggestedSearchKeyword = '';
   bool _lastSearchPromptAuto = false;
   bool _localDanmakuHintShown = false;
+  bool _danmakuLoadStartedForCurrentItem = false;
+  int _danmakuBangumiRetryGeneration = -1;
   String? _initError;
   bool _disposed = false;
 
@@ -231,9 +238,9 @@ class VelaPlayerController extends ChangeNotifier {
   DateTime _lastHistoryPersistAt = DateTime.fromMillisecondsSinceEpoch(0);
   Future<void>? _pendingDanmakuLoad;
 
-  // Clock anchor for silky 120Hz+ danmaku interpolation between libmpv updates.
-  Duration _clockAnchorPos = Duration.zero;
-  DateTime _clockAnchorWall = DateTime.now();
+  // Monotonic phase-locked clock for silky 120Hz+ danmaku interpolation.
+  final Stopwatch _playbackStopwatch = Stopwatch()..start();
+  final PlaybackClockPll _clockPll = PlaybackClockPll();
 
   bool get initialized => _initialized;
   bool get busy => _busy;
@@ -317,7 +324,11 @@ class VelaPlayerController extends ChangeNotifier {
 
   int? get nativeWid => _nativeWid;
   PlaybackState get playbackState => _playbackState;
+  ValueListenable<PlaybackState> get playbackPositionListenable =>
+      _playbackPositionNotifier;
   PlaybackTelemetry get telemetry => _telemetry;
+  ValueListenable<PlaybackTelemetry> get telemetryListenable =>
+      _telemetryNotifier;
   WindowStateSnapshot get windowState => _windowState;
 
   /// Bumped whenever the native window settled a move/resize; the shell uses
@@ -541,6 +552,8 @@ class VelaPlayerController extends ChangeNotifier {
           source: previous.source,
           seriesFolderKey: previous.seriesFolderKey,
           bangumiSubjectId: previous.bangumiSubjectId,
+          originalTitle: previous.originalTitle,
+          alternateTitles: previous.alternateTitles,
           confidence: previous.confidence,
           episodeNumber: previous.episodeNumber,
           isSpecialOrExtra: previous.isSpecialOrExtra,
@@ -581,6 +594,15 @@ class VelaPlayerController extends ChangeNotifier {
       return;
     }
     _putDisplayInfo(info);
+    if (info.source == DisplayTitleSource.bangumiMatched ||
+        info.source == DisplayTitleSource.manualOverride) {
+      unawaited(
+        _maybeRetryDanmakuWithDisplayInfo(
+          info: info,
+          rawPath: rawPath,
+        ),
+      );
+    }
   }
 
   /// Terminal state for the active entry, `null` while playback is running.
@@ -678,18 +700,34 @@ class VelaPlayerController extends ChangeNotifier {
   }
 
   /// Computes smooth current playback position at display refresh rate.
-  Duration get interpolatedPosition {
-    if (!_playbackState.isPlaying) {
-      return _playbackState.position;
+  Duration get interpolatedPosition =>
+      _clockPll.positionAt(_playbackStopwatch.elapsedMicroseconds);
+
+  static bool _tracksEqual(List<TrackInfo> a, List<TrackInfo> b) {
+    if (identical(a, b)) return true;
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      final x = a[i];
+      final y = b[i];
+      if (x.id != y.id ||
+          x.type != y.type ||
+          x.title != y.title ||
+          x.language != y.language ||
+          x.codec != y.codec ||
+          x.isDefault != y.isDefault ||
+          x.isSelected != y.isSelected ||
+          x.isExternal != y.isExternal) {
+        return false;
+      }
     }
-    final elapsedUs = DateTime.now().difference(_clockAnchorWall).inMicroseconds;
-    final scaledUs = (elapsedUs * _playbackState.rate).round();
-    final estimated = _clockAnchorPos + Duration(microseconds: scaledUs);
-    if (_playbackState.duration > Duration.zero &&
-        estimated > _playbackState.duration) {
-      return _playbackState.duration;
-    }
-    return estimated < Duration.zero ? Duration.zero : estimated;
+    return true;
+  }
+
+  Duration _clampClockPosition(Duration position) {
+    if (position < Duration.zero) return Duration.zero;
+    final duration = _playbackState.duration;
+    if (duration > Duration.zero && position > duration) return duration;
+    return position;
   }
 
   Future<void> initialize({List<String> startupArgs = const <String>[]}) async {
@@ -737,17 +775,26 @@ class VelaPlayerController extends ChangeNotifier {
             state.status == PlaybackStatus.error) {
           _completionLatched = false;
         }
+        final prev = _playbackState;
         final effectiveState =
             _completionLatched && state.status != PlaybackStatus.completed
                 ? state.copyWith(status: PlaybackStatus.completed)
                 : state;
-        final posChanged = effectiveState.position != _playbackState.position ||
-            effectiveState.status != _playbackState.status ||
-            effectiveState.rate != _playbackState.rate;
         _playbackState = effectiveState;
-        if (posChanged) {
-          _clockAnchorPos = effectiveState.position;
-          _clockAnchorWall = DateTime.now();
+        _playbackPositionNotifier.value = effectiveState;
+
+        final clockChanged = effectiveState.position != prev.position ||
+            effectiveState.status != prev.status ||
+            effectiveState.rate != prev.rate ||
+            effectiveState.duration != prev.duration;
+        if (clockChanged) {
+          _clockPll.updateSample(
+            samplePosition: effectiveState.position,
+            monotonicElapsedUs: _playbackStopwatch.elapsedMicroseconds,
+            rate: effectiveState.rate,
+            isPlaying: effectiveState.isPlaying,
+            duration: effectiveState.duration,
+          );
         }
         // Defensive read-back gate: external rate changes (mpv IPC / scripts)
         // bypass [setRate], so converge silently through the same lock gate
@@ -756,13 +803,27 @@ class VelaPlayerController extends ChangeNotifier {
         if (speedLocked && effectiveState.rate > 1.0) {
           _enforceSpeedLock();
         }
+        final previousBuckets = _densityBuckets;
         final pipeline = danmakuPipeline;
         if (pipeline is VelaDanmakuPipeline && state.duration > Duration.zero) {
           pipeline.updateMediaDuration(state.duration);
           _densityBuckets = pipeline.currentDensityBuckets;
         }
+        final bucketsChanged = !identical(previousBuckets, _densityBuckets);
         _maybePersistProgress();
-        notifyListeners();
+
+        final structuralChanged = effectiveState.status != prev.status ||
+            effectiveState.currentUri != prev.currentUri ||
+            effectiveState.duration != prev.duration ||
+            effectiveState.rate != prev.rate ||
+            effectiveState.volume != prev.volume ||
+            effectiveState.isMuted != prev.isMuted ||
+            effectiveState.errorMessage != prev.errorMessage ||
+            !_tracksEqual(effectiveState.tracks, prev.tracks) ||
+            bucketsChanged;
+        if (structuralChanged) {
+          notifyListeners();
+        }
       }),
     );
 
@@ -770,8 +831,8 @@ class VelaPlayerController extends ChangeNotifier {
       playerBackend.telemetryStream.listen((t) {
         if (_disposed) return;
         _telemetry = t;
+        _telemetryNotifier.value = t;
         _maybeWarnSpeedDrops(t);
-        notifyListeners();
       }),
     );
 
@@ -974,6 +1035,8 @@ class VelaPlayerController extends ChangeNotifier {
     required String label,
     String? serverUrl,
     String? serverLabel,
+    int? bangumiId,
+    String? bangumiTitle,
   }) async {
     final pipeline = danmakuPipeline;
     if (pipeline is! VelaDanmakuPipeline) return false;
@@ -985,6 +1048,8 @@ class VelaPlayerController extends ChangeNotifier {
       label: label,
       serverUrl: serverUrl,
       serverLabel: serverLabel,
+      bangumiId: bangumiId,
+      bangumiTitle: bangumiTitle,
       mediaDuration: _playbackState.duration,
     );
     _danmakuSources = res.sources;
@@ -1000,6 +1065,8 @@ class VelaPlayerController extends ChangeNotifier {
           label: label,
           serverUrl: serverUrl ?? pipeline.lastMatchedServerUrl,
           serverLabel: serverLabel ?? pipeline.lastMatchedServerLabel,
+          bangumiId: bangumiId,
+          bangumiTitle: bangumiTitle,
         ),
       );
       unawaited(
@@ -1032,6 +1099,8 @@ class VelaPlayerController extends ChangeNotifier {
     required String label,
     required String serverUrl,
     required String serverLabel,
+    int? bangumiId,
+    String? bangumiTitle,
   }) async {
     final item = _currentItem;
     final identity = _currentIdentity;
@@ -1041,6 +1110,7 @@ class VelaPlayerController extends ChangeNotifier {
       episodeKey: identity?.episodeKey ?? item.id,
     );
     if (!key.isValid) return;
+    final now = DateTime.now();
     try {
       await _danmakuBindingCache.put(
         DanmakuEpisodeBinding(
@@ -1050,10 +1120,37 @@ class VelaPlayerController extends ChangeNotifier {
           label: label,
           serverUrl: serverUrl,
           serverLabel: serverLabel,
-          updatedAt: DateTime.now(),
+          updatedAt: now,
           isManual: true,
         ),
       );
+      final seriesStore = _seriesBindingStore;
+      if (bangumiId != null && bangumiId > 0 && seriesStore != null) {
+        final parsedName = LocalFileMediaSourceProvider.parseTitleAndEpisode(
+          p.basenameWithoutExtension(item.locator),
+        );
+        final seriesKey = _resolveSeriesKey(
+          item,
+          identity,
+          fallbackTitle: parsedName.title,
+        );
+        if (seriesKey.isNotEmpty) {
+          final resolvedBangumiTitle = (bangumiTitle ?? '').trim();
+          await seriesStore.putSeries(
+            DanmakuSeriesBinding(
+              seriesKey: seriesKey,
+              bangumiId: bangumiId,
+              bangumiTitle: resolvedBangumiTitle.isNotEmpty
+                  ? resolvedBangumiTitle
+                  : label,
+              serverUrl: serverUrl,
+              serverLabel: serverLabel,
+              updatedAt: now,
+              isManual: true,
+            ),
+          );
+        }
+      }
     } catch (_) {
       // Losing the cache write must never fail an otherwise successful bind.
     }
@@ -1241,7 +1338,15 @@ class VelaPlayerController extends ChangeNotifier {
     _mediaSessionGeneration++;
     _enhancementRangeRetry?.cancel();
     _completionLatched = false;
+    _danmakuLoadStartedForCurrentItem = false;
     _currentItem = item;
+    final warmupPipeline = danmakuPipeline;
+    if (warmupPipeline is VelaDanmakuPipeline &&
+        warmupPipeline.canQuerySidecar) {
+      // Start sidecar warmup immediately so cold-start overlaps with mpv open
+      // and 16MB partial hashing rather than consuming the 12s danmaku budget.
+      unawaited(warmupPipeline.ensureSidecarAvailable());
+    }
     // Display metadata: synchronous filename fallback first (never blocks
     // open), async Bangumi backfill rides the matcher's serial queue.
     _resetDisplayInfos();
@@ -1259,6 +1364,13 @@ class VelaPlayerController extends ChangeNotifier {
         await syncStageBounds(_lastStageRect!, _lastStageDpr!);
       }
 
+      _clockPll.hardSync(
+        position: Duration.zero,
+        monotonicElapsedUs: _playbackStopwatch.elapsedMicroseconds,
+        rate: _playbackState.rate,
+        isPlaying: false,
+        duration: Duration.zero,
+      );
       final request = await mediaProvider.resolvePlayable(item);
       await playerBackend.open(request);
 
@@ -1378,6 +1490,13 @@ class VelaPlayerController extends ChangeNotifier {
   Future<void> replayCurrentMedia() async {
     if (_disposed || !_mediaVisible || _currentItem == null) return;
     _completionLatched = false;
+    _clockPll.hardSync(
+      position: Duration.zero,
+      monotonicElapsedUs: _playbackStopwatch.elapsedMicroseconds,
+      rate: _playbackState.rate,
+      isPlaying: _playbackState.isPlaying,
+      duration: _playbackState.duration,
+    );
     await playerBackend.seek(Duration.zero, exact: true);
     if (!_playbackState.isPlaying) {
       await playerBackend.play();
@@ -1396,22 +1515,193 @@ class VelaPlayerController extends ChangeNotifier {
     await openMediaItem(item, showToast: !silent);
   }
 
+  DanmakuSeriesBindingStore? get _seriesBindingStore {
+    final store = _danmakuBindingCache;
+    if (store case final DanmakuSeriesBindingStore seriesStore) {
+      return seriesStore;
+    }
+    return null;
+  }
+
+  static int _safeFileLengthSync(String path) {
+    try {
+      final f = File(path);
+      if (f.existsSync()) {
+        return f.lengthSync();
+      }
+    } catch (_) {}
+    return 0;
+  }
+
+  static String _resolveSeriesKey(
+    MediaItem item,
+    MediaEpisodeIdentity? identity, {
+    String? fallbackTitle,
+  }) {
+    final canonical = identity?.series.canonicalId.trim() ?? '';
+    if (canonical.isNotEmpty) return canonical.toLowerCase();
+    final title = (fallbackTitle ?? '').trim().toLowerCase();
+    if (title.isNotEmpty) return title;
+    final folder = _seriesFolderKeyFor(item.locator);
+    if (folder != null && folder.isNotEmpty) return folder;
+    return item.id.trim().toLowerCase();
+  }
+
+  static List<String> _extraTitlesFromDisplayInfo(MediaDisplayInfo? info) {
+    if (info == null) return const <String>[];
+    if (info.source == DisplayTitleSource.filenameFallback) {
+      return const <String>[];
+    }
+    return <String>[
+      info.primaryTitle,
+      if (info.originalTitle != null && info.originalTitle!.trim().isNotEmpty)
+        info.originalTitle!.trim(),
+      ...info.alternateTitles,
+    ];
+  }
+
+  MediaDisplayInfo? _displayInfoForItem(
+    MediaItem item,
+    MediaEpisodeIdentity? identity,
+  ) {
+    final map = _displayInfo.value;
+    final episodeKey = identity?.episodeKey;
+    if (episodeKey != null && map.containsKey(episodeKey)) {
+      return map[episodeKey];
+    }
+    final displayKey = displayIdentityKeyFor(item.locator);
+    if (map.containsKey(displayKey)) {
+      return map[displayKey];
+    }
+    return map[_normalizeDisplayLocator(item.locator)];
+  }
+
+  static bool _hasMatchedRemoteDanmaku(VelaDanmakuPipeline pipeline) {
+    if (pipeline.lastMatchedEpisodeId != null) return true;
+    return pipeline.currentSources.any(
+      (s) => s.sourceId == 'danmu_api' && s.commentCount > 0,
+    );
+  }
+
+  Future<void> _persistAutoDanmakuBindings({
+    required MediaItem item,
+    required MediaEpisodeIdentity? identity,
+    required DanmakuBindingKey bindingKey,
+    required String fallbackTitle,
+    required DanmuMatchFetchResult matched,
+    required int generation,
+  }) async {
+    if (_disposed ||
+        _currentItem?.locator != item.locator ||
+        generation != _danmakuAutoLoad.currentGeneration) {
+      return;
+    }
+    final now = DateTime.now();
+    try {
+      if (bindingKey.isValid &&
+          _danmakuBindingCache.get(bindingKey)?.isManual != true) {
+        await _danmakuBindingCache.put(
+          DanmakuEpisodeBinding(
+            mediaCanonicalId: bindingKey.mediaCanonicalId,
+            episodeKey: bindingKey.episodeKey,
+            episodeId: matched.episodeId,
+            label: matched.label,
+            serverUrl: matched.serverUrl,
+            serverLabel: matched.serverLabel,
+            updatedAt: now,
+            isManual: false,
+          ),
+        );
+      }
+      final seriesStore = _seriesBindingStore;
+      final bangumiId = matched.bangumiId;
+      if (bangumiId != null && bangumiId > 0 && seriesStore != null) {
+        final seriesKey = _resolveSeriesKey(
+          item,
+          identity,
+          fallbackTitle: fallbackTitle,
+        );
+        if (seriesKey.isNotEmpty &&
+            seriesStore.getSeries(seriesKey)?.isManual != true) {
+          final resolvedTitle = (matched.bangumiTitle ?? '').trim();
+          await seriesStore.putSeries(
+            DanmakuSeriesBinding(
+              seriesKey: seriesKey,
+              bangumiId: bangumiId,
+              bangumiTitle:
+                  resolvedTitle.isNotEmpty ? resolvedTitle : matched.label,
+              serverUrl: matched.serverUrl,
+              serverLabel: matched.serverLabel,
+              updatedAt: now,
+              isManual: false,
+            ),
+          );
+        }
+      }
+    } catch (_) {
+      // Cache persistence is best-effort.
+    }
+  }
+
+  Future<DanmuMatchFetchResult?> _runSeriesOrTitleDanmakuMatch({
+    required VelaDanmakuPipeline pipeline,
+    required String seriesKey,
+    required String fileName,
+    required String? fileHash16Mb,
+    required int fileSizeBytes,
+    required String mediaTitle,
+    required int? episodeNumber,
+    required List<String> extraTitles,
+    required Duration budget,
+  }) async {
+    final startedAt = DateTime.now();
+    DanmuMatchFetchResult? matched;
+    final bindingStore = _seriesBindingStore;
+    if (episodeNumber != null &&
+        episodeNumber > 0 &&
+        bindingStore != null &&
+        seriesKey.isNotEmpty) {
+      final seriesBinding = bindingStore.getSeries(seriesKey);
+      if (seriesBinding != null && !seriesBinding.isExpired(DateTime.now())) {
+        matched = await pipeline.fetchSeriesBoundSidecarEpisode(
+          bangumiId: seriesBinding.bangumiId,
+          episodeNumber: episodeNumber,
+          bangumiTitle: seriesBinding.bangumiTitle,
+          serverUrl: seriesBinding.serverUrl,
+          serverLabel: seriesBinding.serverLabel,
+          deadlineOverride: budget,
+        );
+      }
+    }
+    if (matched == null || matched.comments.isEmpty) {
+      final elapsed = DateTime.now().difference(startedAt);
+      final remaining = budget - elapsed;
+      if (remaining > Duration.zero) {
+        matched = await pipeline.matchSidecarEpisode(
+          fileName: fileName,
+          fileHash16Mb: fileHash16Mb,
+          fileSizeBytes: fileSizeBytes,
+          fallbackTitle: mediaTitle,
+          fallbackEpisodeNumber: episodeNumber,
+          extraTitles: extraTitles,
+          deadlineOverride: remaining,
+        );
+      }
+    }
+    return matched;
+  }
+
   Future<void> _loadDanmakuForCurrent(MediaItem item) async {
+    _danmakuLoadStartedForCurrentItem = true;
     final identity = _currentIdentity;
     final episodeKey = identity?.episodeKey ?? item.id;
     String? sidecarPath;
-    int fileSize = 0;
+    final fileSize = _safeFileLengthSync(item.locator);
 
     final provider = mediaProvider;
     if (provider is LocalFileMediaSourceProvider) {
       sidecarPath = await provider.findSiblingDanmakuSidecar(item.locator);
     }
-    try {
-      final f = File(item.locator);
-      if (f.existsSync()) {
-        fileSize = f.lengthSync();
-      }
-    } catch (_) {}
 
     // Identity resolution can still be in flight when the first media opens;
     // fall back to filename parsing so the danmaku match always receives the
@@ -1442,6 +1732,13 @@ class VelaPlayerController extends ChangeNotifier {
       mediaCanonicalId: identity?.series.canonicalId ?? item.id,
       episodeKey: episodeKey,
     );
+    final seriesKey = _resolveSeriesKey(
+      item,
+      identity,
+      fallbackTitle: parsedName.title,
+    );
+    final extraTitles =
+        _extraTitlesFromDisplayInfo(_displayInfoForItem(item, identity));
 
     // Warm the sidecar process while phase 1 reads local files so a cold start
     // overlaps with disk I/O instead of eating the remote budget.
@@ -1449,6 +1746,9 @@ class VelaPlayerController extends ChangeNotifier {
 
     var localReportedEmpty = false;
     var remoteReportedEmpty = false;
+    var warmupSettled = false;
+    var warmupElapsed = Duration.zero;
+    DanmuMatchFetchResult? autoMatchedResult;
 
     void onUpdate(DanmakuAutoLoadUpdate update) {
       if (_disposed || _currentItem?.locator != item.locator) return;
@@ -1466,7 +1766,40 @@ class VelaPlayerController extends ChangeNotifier {
         case DanmakuAutoLoadPhase.remoteSupplemented:
           final remote = update.remoteSnapshot;
           if (remote == null) return;
-          unawaited(_applyRemoteDanmaku(item, remote));
+          final matchedMeta = remote.fromBindingCache ? null : autoMatchedResult;
+          if (matchedMeta != null &&
+              matchedMeta.bangumiId != null &&
+              matchedMeta.bangumiId! > 0) {
+            final seriesStore = _seriesBindingStore;
+            if (seriesStore != null &&
+                seriesKey.isNotEmpty &&
+                seriesStore.getSeries(seriesKey)?.isManual != true) {
+              final resolvedTitle = (matchedMeta.bangumiTitle ?? '').trim();
+              unawaited(
+                seriesStore.putSeries(
+                  DanmakuSeriesBinding(
+                    seriesKey: seriesKey,
+                    bangumiId: matchedMeta.bangumiId!,
+                    bangumiTitle: resolvedTitle.isNotEmpty
+                        ? resolvedTitle
+                        : matchedMeta.label,
+                    serverUrl: matchedMeta.serverUrl,
+                    serverLabel: matchedMeta.serverLabel,
+                    updatedAt: DateTime.now(),
+                    isManual: false,
+                  ),
+                ),
+              );
+            }
+          }
+          unawaited(
+            _applyRemoteDanmaku(
+              item,
+              remote,
+              bangumiId: matchedMeta?.bangumiId,
+              bangumiTitle: matchedMeta?.bangumiTitle,
+            ),
+          );
           notifyListeners();
 
         case DanmakuAutoLoadPhase.completed:
@@ -1503,11 +1836,22 @@ class VelaPlayerController extends ChangeNotifier {
             // confirmed asynchronously before the prompt may open; a missing
             // launcher (or a cold start that never listened) must never pop the
             // manual-search dialog.
+            final starvedByWarmup = update.remoteTimedOut &&
+                (!warmupSettled || warmupElapsed >= const Duration(seconds: 6));
             unawaited(
               _promptManualDanmakuSearchWhenSidecarReady(
                 pipeline: pipeline,
                 item: item,
                 generation: update.generation,
+                canRecoverFromWarmupTimeout: starvedByWarmup,
+                seriesKey: seriesKey,
+                bindingKey: bindingKey,
+                fileName: fileName,
+                fileHash16Mb: identity?.partialFileHash16Mb,
+                fileSizeBytes: fileSize,
+                mediaTitle: mediaTitle,
+                episodeNumber: episodeNumber,
+                parsedTitle: parsedName.title,
               ),
             );
           }
@@ -1530,7 +1874,10 @@ class VelaPlayerController extends ChangeNotifier {
       },
       queryRemote: pipeline.canQuerySidecar,
       fetchBoundRemote: (binding, remainingBudget) async {
+        final warmupStart = DateTime.now();
         final ok = await pipeline.ensureSidecarAvailable();
+        warmupElapsed = DateTime.now().difference(warmupStart);
+        warmupSettled = true;
         if (!ok) return null;
         final comments = await pipeline.fetchSidecarComments(
           binding.episodeId,
@@ -1548,17 +1895,27 @@ class VelaPlayerController extends ChangeNotifier {
         );
       },
       autoMatchRemote: (remainingBudget) async {
+        final warmupStart = DateTime.now();
         final ok = await pipeline.ensureSidecarAvailable();
+        warmupElapsed = DateTime.now().difference(warmupStart);
+        warmupSettled = true;
         if (!ok) return null;
-        final matched = await pipeline.matchSidecarEpisode(
+        final currentExtra = _extraTitlesFromDisplayInfo(
+          _displayInfoForItem(item, identity),
+        );
+        final matched = await _runSeriesOrTitleDanmakuMatch(
+          pipeline: pipeline,
+          seriesKey: seriesKey,
           fileName: fileName,
           fileHash16Mb: identity?.partialFileHash16Mb,
           fileSizeBytes: fileSize,
-          fallbackTitle: mediaTitle,
-          fallbackEpisodeNumber: episodeNumber,
-          deadlineOverride: remainingBudget,
+          mediaTitle: mediaTitle,
+          episodeNumber: episodeNumber,
+          extraTitles: currentExtra.isNotEmpty ? currentExtra : extraTitles,
+          budget: remainingBudget,
         );
         if (matched == null || matched.comments.isEmpty) return null;
+        autoMatchedResult = matched;
         return DanmakuRemoteFetchSnapshot(
           episodeId: matched.episodeId,
           label: matched.label,
@@ -1587,6 +1944,15 @@ class VelaPlayerController extends ChangeNotifier {
     required VelaDanmakuPipeline pipeline,
     required MediaItem item,
     required int generation,
+    bool canRecoverFromWarmupTimeout = false,
+    String seriesKey = '',
+    DanmakuBindingKey? bindingKey,
+    String fileName = '',
+    String? fileHash16Mb,
+    int fileSizeBytes = 0,
+    String mediaTitle = '',
+    int? episodeNumber,
+    String parsedTitle = '',
   }) async {
     // Fast path: the launch/probe already failed earlier in this load, so the
     // dialog must stay closed and no extra network work is needed.
@@ -1609,6 +1975,45 @@ class VelaPlayerController extends ChangeNotifier {
       return;
     }
 
+    if (canRecoverFromWarmupTimeout && !_hasMatchedRemoteDanmaku(pipeline)) {
+      final extraTitles = _extraTitlesFromDisplayInfo(
+        _displayInfoForItem(item, _currentIdentity),
+      );
+      final recovered = await _runSeriesOrTitleDanmakuMatch(
+        pipeline: pipeline,
+        seriesKey: seriesKey,
+        fileName: fileName,
+        fileHash16Mb: fileHash16Mb,
+        fileSizeBytes: fileSizeBytes,
+        mediaTitle: mediaTitle,
+        episodeNumber: episodeNumber,
+        extraTitles: extraTitles,
+        budget: _danmakuAutoLoad.budgets.totalRemoteBudget,
+      );
+      if (_disposed ||
+          _currentItem?.locator != item.locator ||
+          generation != _danmakuAutoLoad.currentGeneration) {
+        return;
+      }
+      if (recovered != null && recovered.comments.isNotEmpty) {
+        final effectiveKey = bindingKey ??
+            DanmakuBindingKey(
+              mediaCanonicalId: _currentIdentity?.series.canonicalId ?? item.id,
+              episodeKey: _currentIdentity?.episodeKey ?? item.id,
+            );
+        await _applyRecoveredRemoteDanmaku(
+          pipeline: pipeline,
+          item: item,
+          identity: _currentIdentity,
+          bindingKey: effectiveKey,
+          fallbackTitle: parsedTitle,
+          matched: recovered,
+          generation: generation,
+        );
+        return;
+      }
+    }
+
     pushToast(
       '未自动匹配到弹幕',
       subtitle: '请通过本地 danmu_api 手动搜索绑定',
@@ -1617,11 +2022,167 @@ class VelaPlayerController extends ChangeNotifier {
     openManualDanmakuSearch(automatic: true);
   }
 
+  Future<void> _maybeRetryDanmakuWithDisplayInfo({
+    required MediaDisplayInfo info,
+    required String rawPath,
+  }) async {
+    if (_disposed) return;
+    final item = _currentItem;
+    if (item == null ||
+        _normalizeDisplayLocator(item.locator) !=
+            _normalizeDisplayLocator(rawPath)) {
+      return;
+    }
+    if (!_danmakuLoadStartedForCurrentItem) {
+      // `_loadDanmakuForCurrent` has not started yet and will include the
+      // resolved Bangumi/manual titles directly in its initial match.
+      return;
+    }
+
+    final gen = _danmakuAutoLoad.currentGeneration;
+    await _pendingDanmakuLoad;
+    if (_disposed ||
+        _currentItem?.locator != item.locator ||
+        gen != _danmakuAutoLoad.currentGeneration) {
+      return;
+    }
+    if (_danmakuBangumiRetryGeneration == gen) return;
+
+    final pipeline = danmakuPipeline;
+    if (pipeline is! VelaDanmakuPipeline || !pipeline.canQuerySidecar) return;
+    if (_hasMatchedRemoteDanmaku(pipeline)) return;
+
+    final identity = _currentIdentity;
+    final episodeKey = identity?.episodeKey ?? item.id;
+    final bindingKey = DanmakuBindingKey(
+      mediaCanonicalId: identity?.series.canonicalId ?? item.id,
+      episodeKey: episodeKey,
+    );
+    if (bindingKey.isValid &&
+        _danmakuBindingCache.get(bindingKey)?.isManual == true) {
+      return;
+    }
+
+    final extraTitles = _extraTitlesFromDisplayInfo(info);
+    if (extraTitles.isEmpty) return;
+
+    _danmakuBangumiRetryGeneration = gen;
+    final ok = await pipeline.ensureSidecarAvailable();
+    if (!ok ||
+        _disposed ||
+        _currentItem?.locator != item.locator ||
+        gen != _danmakuAutoLoad.currentGeneration) {
+      return;
+    }
+    if (_hasMatchedRemoteDanmaku(pipeline)) return;
+    if (bindingKey.isValid &&
+        _danmakuBindingCache.get(bindingKey)?.isManual == true) {
+      return;
+    }
+
+    final parsedName = LocalFileMediaSourceProvider.parseTitleAndEpisode(
+      p.basenameWithoutExtension(item.locator),
+    );
+    final episodeNumber = identity?.episodeIndex ?? parsedName.episodeNumber;
+    final fileName = p.basenameWithoutExtension(item.locator);
+    final fileSize = _safeFileLengthSync(item.locator);
+
+    final matched = await pipeline.matchSidecarEpisode(
+      fileName: fileName,
+      fileHash16Mb: identity?.partialFileHash16Mb,
+      fileSizeBytes: fileSize,
+      fallbackTitle: info.primaryTitle,
+      fallbackEpisodeNumber: episodeNumber,
+      extraTitles: extraTitles,
+      deadlineOverride: _danmakuAutoLoad.budgets.totalRemoteBudget,
+    );
+    if (_disposed ||
+        _currentItem?.locator != item.locator ||
+        gen != _danmakuAutoLoad.currentGeneration ||
+        matched == null ||
+        matched.comments.isEmpty) {
+      return;
+    }
+    if (_hasMatchedRemoteDanmaku(pipeline)) return;
+    if (bindingKey.isValid &&
+        _danmakuBindingCache.get(bindingKey)?.isManual == true) {
+      return;
+    }
+
+    await _applyRecoveredRemoteDanmaku(
+      pipeline: pipeline,
+      item: item,
+      identity: identity,
+      bindingKey: bindingKey,
+      fallbackTitle: parsedName.title,
+      matched: matched,
+      generation: gen,
+    );
+  }
+
+  /// Applies a late/recovered remote match under generation fencing, persists
+  /// auto bindings, syncs classic mpv danmaku, and shows at most one toast.
+  Future<void> _applyRecoveredRemoteDanmaku({
+    required VelaDanmakuPipeline pipeline,
+    required MediaItem item,
+    required MediaEpisodeIdentity? identity,
+    required DanmakuBindingKey bindingKey,
+    required String fallbackTitle,
+    required DanmuMatchFetchResult matched,
+    required int generation,
+  }) async {
+    await pipeline.applyRemoteComments(
+      episodeKey: bindingKey.episodeKey,
+      comments: matched.comments,
+      label: matched.label,
+      serverUrl: matched.serverUrl,
+      serverLabel: matched.serverLabel,
+      episodeId: matched.episodeId,
+      bangumiId: matched.bangumiId,
+      bangumiTitle: matched.bangumiTitle,
+    );
+    if (_disposed ||
+        _currentItem?.locator != item.locator ||
+        generation != _danmakuAutoLoad.currentGeneration) {
+      return;
+    }
+    _danmakuSources = pipeline.currentSources;
+    _densityBuckets = pipeline.currentDensityBuckets;
+
+    await _persistAutoDanmakuBindings(
+      item: item,
+      identity: identity,
+      bindingKey: bindingKey,
+      fallbackTitle: fallbackTitle,
+      matched: matched,
+      generation: generation,
+    );
+    unawaited(
+      _pushClassicDanmaku(
+        matched.episodeId,
+        matched.label,
+        serverUrl: matched.serverUrl,
+      ),
+    );
+    if (!_localDanmakuHintShown && pipeline.totalMergedCount > 0) {
+      _localDanmakuHintShown = true;
+      pushToast(
+        '弹幕加载成功 · 共 ${pipeline.totalMergedCount} 条',
+        subtitle: matched.label,
+        kind: VelaToastKind.success,
+      );
+    } else {
+      notifyListeners();
+    }
+  }
+
   /// Merges a phase-2 remote pool into the already-published timeline.
   Future<void> _applyRemoteDanmaku(
     MediaItem item,
-    DanmakuRemoteFetchSnapshot remote,
-  ) async {
+    DanmakuRemoteFetchSnapshot remote, {
+    int? bangumiId,
+    String? bangumiTitle,
+  }) async {
     final pipeline = danmakuPipeline;
     if (pipeline is! VelaDanmakuPipeline) return;
     await pipeline.applyRemoteComments(
@@ -1631,6 +2192,8 @@ class VelaPlayerController extends ChangeNotifier {
       serverUrl: remote.serverUrl,
       serverLabel: remote.serverLabel,
       episodeId: remote.episodeId,
+      bangumiId: bangumiId,
+      bangumiTitle: bangumiTitle,
     );
     if (_disposed || _currentItem?.locator != item.locator) return;
     _danmakuSources = pipeline.currentSources;
@@ -1681,10 +2244,18 @@ class VelaPlayerController extends ChangeNotifier {
     _mediaSessionGeneration++;
     _enhancementRangeRetry?.cancel();
     _completionLatched = false;
+    _danmakuLoadStartedForCurrentItem = false;
     _danmakuAutoLoad.cancelActive();
     _localDanmakuHintShown = false;
     await _persistCurrentWatchProgress(force: true);
     await playerBackend.stop();
+    _clockPll.hardSync(
+      position: Duration.zero,
+      monotonicElapsedUs: _playbackStopwatch.elapsedMicroseconds,
+      rate: _playbackState.rate,
+      isPlaying: false,
+      duration: Duration.zero,
+    );
     await danmakuPipeline.clear();
     _mediaVisible = false;
     _currentItem = null;
@@ -2130,11 +2701,19 @@ class VelaPlayerController extends ChangeNotifier {
 
   Future<void> togglePlayPause() => playerBackend.togglePlayPause();
 
-  Future<void> seekTo(Duration pos, {bool exact = false}) =>
-      playerBackend.seek(pos, exact: exact);
+  Future<void> seekTo(Duration pos, {bool exact = false}) async {
+    _clockPll.hardSync(
+      position: _clampClockPosition(pos),
+      monotonicElapsedUs: _playbackStopwatch.elapsedMicroseconds,
+      rate: _playbackState.rate,
+      isPlaying: _playbackState.isPlaying,
+      duration: _playbackState.duration,
+    );
+    await playerBackend.seek(pos, exact: exact);
+  }
 
   Future<void> seekBy(Duration delta) =>
-      playerBackend.seek(_playbackState.position + delta);
+      seekTo(_playbackState.position + delta);
 
   /// Public rate write path. While the speed lock is engaged, requests above
   /// 1.0x are clamped to 1.0x with one light toast (explicit user action);
@@ -2153,6 +2732,13 @@ class VelaPlayerController extends ChangeNotifier {
       );
     }
     await playerBackend.setRate(clamped);
+    _clockPll.hardSync(
+      position: interpolatedPosition,
+      monotonicElapsedUs: _playbackStopwatch.elapsedMicroseconds,
+      rate: clamped,
+      isPlaying: _playbackState.isPlaying,
+      duration: _playbackState.duration,
+    );
   }
 
   Future<void> setVolume(double volume) => playerBackend.setVolume(volume);
@@ -2252,7 +2838,7 @@ class VelaPlayerController extends ChangeNotifier {
     _danmakuDisplayArea = 0.55;
     _danmakuFontScale = 1.0;
     _danmakuScrollSpeed = 1.0;
-    _danmakuScaleWithScreen = false;
+    _danmakuScaleWithScreen = true;
     _danmakuAvoidSubtitles = false;
     _danmakuFontFamily = 'Microsoft YaHei';
     _danmakuBold = true;
@@ -2483,6 +3069,8 @@ class VelaPlayerController extends ChangeNotifier {
       searchClient.close();
     }
     _displayInfo.dispose();
+    _playbackPositionNotifier.dispose();
+    _telemetryNotifier.dispose();
     _enhancementRangeRetry?.cancel();
     _enhancementStatus.dispose();
     _enhancementInstaller?.downloadState.removeListener(

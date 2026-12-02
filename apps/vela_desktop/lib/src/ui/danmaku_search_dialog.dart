@@ -250,6 +250,8 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
       label: label,
       serverUrl: anime.serverUrl,
       serverLabel: anime.serverLabel,
+      bangumiId: int.tryParse(anime.bangumiId),
+      bangumiTitle: anime.animeTitle,
     );
     if (!mounted || generation != _searchGeneration) return;
     if (ok) {

@@ -29,7 +29,7 @@ class DanmakuCanvasOverlay extends StatefulWidget {
     this.scrollSpeed = 1.0,
     this.scaleWithScreen = true,
     this.avoidSubtitles = false,
-    this.fontFamily = 'Microsoft YaHei',
+    this.fontFamily = 'Microsoft YaHei UI',
     this.bold = true,
     this.strokeStyle = DanmakuStrokeStyle.outline,
   });
@@ -54,7 +54,15 @@ class DanmakuCanvasOverlay extends StatefulWidget {
   State<DanmakuCanvasOverlay> createState() => _DanmakuCanvasOverlayState();
 }
 
-class _DanmakuCanvasOverlayState extends State<DanmakuCanvasOverlay> {
+@visibleForTesting
+abstract interface class DanmakuCanvasOverlayDebugHandle {
+  int get spriteCacheLength;
+  List<String> get spriteCacheKeys;
+  double get maxItemLifetimeSec;
+}
+
+class _DanmakuCanvasOverlayState extends State<DanmakuCanvasOverlay>
+    implements DanmakuCanvasOverlayDebugHandle {
   // The painter (and its expensive layout/text caches) must survive parent
   // rebuilds; recreating it per build re-lays out the whole danmaku timeline
   // and collapses the overlay to single-digit FPS on dense episodes.
@@ -90,10 +98,6 @@ class _DanmakuCanvasOverlayState extends State<DanmakuCanvasOverlay> {
       painter.strokeStyle = widget.strokeStyle;
       painter._disposeSprites();
     }
-    if ((painter.opacity - widget.opacity).abs() > 0.001) {
-      painter.opacity = widget.opacity;
-      painter._disposeSprites();
-    }
     painter.positionProvider = widget.positionProvider;
     painter.opacity = widget.opacity;
     painter.displayAreaFraction = widget.displayAreaFraction;
@@ -103,6 +107,22 @@ class _DanmakuCanvasOverlayState extends State<DanmakuCanvasOverlay> {
     painter.scrollSpeed = widget.scrollSpeed;
     painter.scaleWithScreen = widget.scaleWithScreen;
     painter.avoidSubtitles = widget.avoidSubtitles;
+  }
+
+  @override
+  int get spriteCacheLength => _painter._spriteCache.length;
+
+  @override
+  List<String> get spriteCacheKeys =>
+      List<String>.unmodifiable(_painter._spriteCache.keys);
+
+  @override
+  double get maxItemLifetimeSec => _painter._maxItemLifetimeSec;
+
+  @override
+  void dispose() {
+    _painter.clearCaches();
+    super.dispose();
   }
 
   @override
@@ -162,6 +182,7 @@ class _DanmakuPainter extends CustomPainter {
     _cachedLayout = const <DanmakuLayoutItem>[];
     _cachedRevision = -1;
     _cachedStyleSignature = '';
+    _maxItemLifetimeSec = 16.0;
     _disposeSprites();
     _widthCache.clear();
   }
@@ -173,14 +194,13 @@ class _DanmakuPainter extends CustomPainter {
     _spriteCache.clear();
   }
 
-  // uosc_danmaku lays out ASS events on a fixed 1920x1080 canvas with
-  // fontsize 66; mirror that reference so on-screen proportions match the
-  // mpv.net classic renderer instead of using a fixed logical font size.
-  // Reference font size for a 1080p-tall stage. The ASS script's 66px reads far
-// too large on 4K fullscreen (logo-sized glyphs), so the Flutter overlay uses
-// a calmer fixed 30px logical baseline while the slider still scales 30%-200%.
   static const double _referenceCanvasHeight = 1080.0;
-  static const double _referenceFontSize = 36.0;
+  static const double _referenceFontSize = 38.0;
+  static const double _nonScaledReferenceFontSize = 32.0;
+  static const List<String> _fontFamilyFallback = <String>[
+    'Microsoft YaHei UI',
+    'sans-serif',
+  ];
 
   // Lane pitch in multiples of the font size; matches Bilibili's tighter rows.
   static const double _lanePitch = 1.5;
@@ -190,6 +210,8 @@ class _DanmakuPainter extends CustomPainter {
   // the fill bright (tinting the fill itself would darken it under the outline).
   final Map<String, _DanmakuSprite> _spriteCache = <String, _DanmakuSprite>{};
   final Map<String, double> _widthCache = <String, double>{};
+  final Set<String> _inFrameKeys = <String>{};
+  final Paint _imagePaint = Paint()..filterQuality = FilterQuality.low;
 
   // Cached deterministic DanmakuArray layout.
   List<DanmakuLayoutItem> _cachedLayout = const <DanmakuLayoutItem>[];
@@ -198,6 +220,7 @@ class _DanmakuPainter extends CustomPainter {
   int _cachedHeight = -1;
   double _cachedArea = -1.0;
   int _cachedMaxLanes = -1;
+  double _maxItemLifetimeSec = 16.0;
   String _cachedFallbackSignature = '';
   String _cachedStyleSignature = '';
 
@@ -210,16 +233,16 @@ class _DanmakuPainter extends CustomPainter {
     final items = _ensureLayout(size, now);
     if (items.isEmpty) return;
 
-    // A generous fixed look-behind costs little (a few hundred items at
-    // typical densities) and makes the time window incapable of dropping a
-    // scrolling comment before its geometry leaves the canvas, regardless of
-    // speed or comment length.
-    final minStartSec = nowSec - 120.0;
+    final minStartSec = nowSec - _maxItemLifetimeSec;
 
     // Binary search first item whose startTimeSec >= minStartSec, then walk
     // backwards slightly to catch fixed/long-duration overlap cleanly.
     var idx = _lowerBoundStart(items, minStartSec);
     if (idx > 0) idx--;
+
+    _inFrameKeys.clear();
+    _imagePaint.color =
+        Color.fromRGBO(255, 255, 255, opacity.clamp(0.0, 1.0));
 
     for (var i = idx; i < items.length; i++) {
       final item = items[i];
@@ -239,6 +262,7 @@ class _DanmakuPainter extends CustomPainter {
         // Center on the rasterized glyph width instead of the layout estimate
         // so merged `xN` labels sit exactly in the middle of the stage.
         final sprite = _obtainSprite(item);
+        _inFrameKeys.add(sprite.key);
         final fillWidth = sprite.width - sprite.pad * 2;
         final x = (size.width - fillWidth) * 0.5;
         _paintComment(canvas, item, sprite, Offset(x, item.y));
@@ -251,12 +275,22 @@ class _DanmakuPainter extends CustomPainter {
       if (x + item.width < -16 || x > size.width + 16) continue;
 
       final sprite = _obtainSprite(item);
+      _inFrameKeys.add(sprite.key);
       _paintComment(canvas, item, sprite, Offset(x, item.y));
     }
 
-    if (_spriteCache.length > 320) {
-      _disposeSprites();
+    while (_spriteCache.length > 320) {
+      String? victimKey;
+      for (final candidateKey in _spriteCache.keys) {
+        if (!_inFrameKeys.contains(candidateKey)) {
+          victimKey = candidateKey;
+          break;
+        }
+      }
+      if (victimKey == null) break;
+      _spriteCache.remove(victimKey)?.image.dispose();
     }
+    _inFrameKeys.clear();
     if (_widthCache.length > 2400) {
       _widthCache.clear();
     }
@@ -269,7 +303,7 @@ class _DanmakuPainter extends CustomPainter {
         '${fontScale.toStringAsFixed(2)}|${scrollSpeed.toStringAsFixed(2)}|$scaleWithScreen|$avoidSubtitles|$fontFamily|${bold ? 1 : 0}|${strokeStyle.name}';
     final referenceFont = scaleWithScreen
         ? _referenceFontSize * size.height / _referenceCanvasHeight
-        : 30.0;
+        : _nonScaledReferenceFontSize;
     final baseFontSize = math.max(10.0, referenceFont * fontScale);
     final scale = baseFontSize / _referenceFontSize;
     final baseScrollSec =
@@ -332,6 +366,7 @@ class _DanmakuPainter extends CustomPainter {
       _cachedArea = displayAreaFraction;
       _cachedMaxLanes = effectiveLanes;
       _cachedStyleSignature = styleSignature;
+      _updateMaxItemLifetime(_cachedLayout);
       return _cachedLayout;
     }
 
@@ -374,7 +409,17 @@ class _DanmakuPainter extends CustomPainter {
     _cachedArea = displayAreaFraction;
     _cachedMaxLanes = maxVisibleLanes;
     _cachedStyleSignature = styleSignature;
+    _updateMaxItemLifetime(_cachedLayout);
     return _cachedLayout;
+  }
+
+  void _updateMaxItemLifetime(List<DanmakuLayoutItem> items) {
+    var maxLife = 0.0;
+    for (final item in items) {
+      final life = item.endTimeSec - item.startTimeSec;
+      if (life > maxLife) maxLife = life;
+    }
+    _maxItemLifetimeSec = (maxLife + 2.0).clamp(8.0, 120.0);
   }
 
   double _measureTextWidth(String text, double fontSize) {
@@ -387,6 +432,7 @@ class _DanmakuPainter extends CustomPainter {
           style: TextStyle(
             fontSize: fontSize,
             fontFamily: fontFamily,
+            fontFamilyFallback: _fontFamilyFallback,
             fontWeight: bold ? FontWeight.w700 : FontWeight.w400,
             height: 1.2,
           ),
@@ -439,10 +485,9 @@ class _DanmakuPainter extends CustomPainter {
           ..strokeWidth = 1.2,
       );
     }
-    final paint = Paint()..filterQuality = FilterQuality.medium;
     // Sprites are rasterized at dpr resolution; draw them into their logical
-    // bounds so glyphs keep the configured size and the layout/culling math
-    // (which is in logical units) matches what is actually on screen.
+    // bounds with group alpha via `_imagePaint` so the opaque fill stays bright
+    // (libass `\alpha` semantics) without per-sprite saveLayer overhead.
     canvas.drawImageRect(
       sprite.image,
       Rect.fromLTWH(
@@ -457,7 +502,7 @@ class _DanmakuPainter extends CustomPainter {
         sprite.width,
         sprite.height,
       ),
-      paint,
+      _imagePaint,
     );
   }
 
@@ -480,9 +525,12 @@ class _DanmakuPainter extends CustomPainter {
 
   _DanmakuSprite _obtainSprite(DanmakuLayoutItem item) {
     final key =
-        '${item.displayText}|${item.comment.colorArgb}|${item.fontSize.toStringAsFixed(1)}|${item.mergeCount}|${opacity.toStringAsFixed(2)}|${dpr.toStringAsFixed(2)}|$fontFamily|${bold ? 1 : 0}|${strokeStyle.name}';
-    final cached = _spriteCache[key];
-    if (cached != null) return cached;
+        '${item.displayText}|${item.comment.colorArgb}|${item.fontSize.toStringAsFixed(1)}|${item.mergeCount}|${dpr.toStringAsFixed(2)}|$fontFamily|${bold ? 1 : 0}|${strokeStyle.name}';
+    final cached = _spriteCache.remove(key);
+    if (cached != null) {
+      _spriteCache[key] = cached;
+      return cached;
+    }
 
     final double outlineRadius;
     final double shadowOffset;
@@ -509,6 +557,7 @@ class _DanmakuPainter extends CustomPainter {
       color: fillColor,
       fontSize: item.fontSize,
       fontFamily: fontFamily,
+      fontFamilyFallback: _fontFamilyFallback,
       fontWeight: weight,
       height: 1.2,
     );
@@ -516,6 +565,7 @@ class _DanmakuPainter extends CustomPainter {
       color: fillColor,
       fontSize: item.fontSize,
       fontFamily: fontFamily,
+      fontFamilyFallback: _fontFamilyFallback,
       fontWeight: weight,
       fontStyle: FontStyle.italic,
       height: 1.2,
@@ -543,13 +593,6 @@ class _DanmakuPainter extends CustomPainter {
     final recorder = ui.PictureRecorder();
     final recording = Canvas(recorder);
     recording.scale(dpr);
-    // Group alpha baked at rasterization time (libass `\alpha` semantics):
-    // the opaque fill stays bright and the whole sprite is composited at the
-    // user opacity, avoiding both dark fill underlays and per-frame layers.
-    recording.saveLayer(
-      Rect.fromLTWH(0, 0, width, height),
-      Paint()..color = Color.fromRGBO(0, 0, 0, opacity),
-    );
     final base = Offset(pad, pad);
     switch (strokeStyle) {
       case DanmakuStrokeStyle.heavy:
@@ -573,7 +616,6 @@ class _DanmakuPainter extends CustomPainter {
         break;
     }
     fill.paint(recording, base);
-    recording.restore();
     final picture = recorder.endRecording();
     final image = picture.toImageSync(
       (width * dpr).ceil(),
@@ -584,6 +626,7 @@ class _DanmakuPainter extends CustomPainter {
     outline.dispose();
 
     final sprite = _DanmakuSprite(
+      key: key,
       image: image,
       width: width,
       height: height,
@@ -612,12 +655,14 @@ class _DanmakuPainter extends CustomPainter {
 
 class _DanmakuSprite {
   const _DanmakuSprite({
+    required this.key,
     required this.image,
     required this.width,
     required this.height,
     required this.pad,
   });
 
+  final String key;
   final ui.Image image;
   final double width;
   final double height;

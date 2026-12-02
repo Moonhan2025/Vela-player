@@ -190,6 +190,81 @@ void main() {
       expect(store.length, 1);
       expect(File(bindingFile).existsSync(), isFalse);
     });
+
+    test('persists series bindings roundtrip and stays backward compatible with v1 JSON',
+        () async {
+      final now = DateTime.now();
+      // 1. Existing v1 document without `seriesBindings` must load cleanly.
+      await File(bindingFile).writeAsString(
+        jsonEncode(<String, Object?>{
+          'version': 1,
+          'bindings': <Object?>[
+            binding(episodeKey: 'ep-v1', episodeId: 9001, updatedAt: now)
+                .toJson(),
+          ],
+        }),
+      );
+      final store = DiskDanmakuBindingStore(
+        filePath: bindingFile,
+        maxSeriesEntries: 2,
+      );
+      await store.load();
+      expect(store.length, 1);
+      expect(store.seriesLength, 0);
+      expect(store.getSeries('frieren'), isNull);
+
+      // 2. Write series bindings and verify roundtrip + LRU cap.
+      await store.putSeries(
+        DanmakuSeriesBinding(
+          seriesKey: 'frieren',
+          bangumiId: 400602,
+          bangumiTitle: '葬送的芙莉莲',
+          serverUrl: 'http://127.0.0.1:9321',
+          serverLabel: 'danmu_api',
+          updatedAt: now,
+          isManual: true,
+        ),
+      );
+      await store.putSeries(
+        DanmakuSeriesBinding(
+          seriesKey: 'bocchi',
+          bangumiId: 328609,
+          bangumiTitle: '孤独摇滚！',
+          serverUrl: 'http://127.0.0.1:9321',
+          serverLabel: 'danmu_api',
+          updatedAt: now,
+        ),
+      );
+      await store.putSeries(
+        DanmakuSeriesBinding(
+          seriesKey: 'ave-mujica',
+          bangumiId: 454684,
+          bangumiTitle: 'Ave Mujica',
+          serverUrl: 'http://127.0.0.1:9321',
+          serverLabel: 'danmu_api',
+          updatedAt: now,
+        ),
+      );
+      expect(store.seriesLength, 2);
+      expect(store.getSeries('frieren'), isNull);
+
+      final reopened = DiskDanmakuBindingStore(
+        filePath: bindingFile,
+        maxSeriesEntries: 2,
+      );
+      await reopened.load();
+      expect(reopened.length, 1);
+      expect(reopened.seriesLength, 2);
+      expect(reopened.getSeries('bocchi')?.bangumiId, 328609);
+      expect(reopened.getSeries('ave-mujica')?.bangumiTitle, 'Ave Mujica');
+
+      await reopened.removeSeries('bocchi');
+      final afterRemove = DiskDanmakuBindingStore(filePath: bindingFile);
+      await afterRemove.load();
+      expect(afterRemove.seriesLength, 1);
+      expect(afterRemove.getSeries('bocchi'), isNull);
+      expect(afterRemove.getSeries('ave-mujica')?.bangumiId, 454684);
+    });
   });
 
   group('VelaDanmakuPipeline progressive phases', () {

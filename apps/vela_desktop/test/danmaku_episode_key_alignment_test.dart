@@ -364,6 +364,7 @@ class _StubPipeline extends VelaDanmakuPipeline {
     int fileSizeBytes = 0,
     String? fallbackTitle,
     int? fallbackEpisodeNumber,
+    List<String> extraTitles = const <String>[],
     Duration? deadlineOverride,
   }) async =>
       matchResult;
@@ -376,6 +377,8 @@ class _StubPipeline extends VelaDanmakuPipeline {
     required String serverUrl,
     required String serverLabel,
     int? episodeId,
+    int? bangumiId,
+    String? bangumiTitle,
     String sourceId = 'danmu_api',
   }) {
     applyRemoteCalls++;
@@ -386,6 +389,8 @@ class _StubPipeline extends VelaDanmakuPipeline {
       serverUrl: serverUrl,
       serverLabel: serverLabel,
       episodeId: episodeId,
+      bangumiId: bangumiId,
+      bangumiTitle: bangumiTitle,
       sourceId: sourceId,
     );
   }

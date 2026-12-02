@@ -60,6 +60,8 @@ class DanmuMatchFetchResult {
     required this.comments,
     required this.serverUrl,
     required this.serverLabel,
+    this.bangumiId,
+    this.bangumiTitle,
   });
 
   final String label;
@@ -67,12 +69,15 @@ class DanmuMatchFetchResult {
   final List<DanmakuComment> comments;
   final String serverUrl;
   final String serverLabel;
+  final int? bangumiId;
+  final String? bangumiTitle;
 }
 
 typedef _ServerMatch = ({
   int episodeId,
   String animeTitle,
   String episodeTitle,
+  int? bangumiId,
 });
 
 class _EpisodeCandidate {
@@ -80,11 +85,15 @@ class _EpisodeCandidate {
     required this.server,
     required this.episodeId,
     required this.label,
+    this.bangumiId,
+    this.bangumiTitle,
   });
 
   final DanmuServer server;
   final int episodeId;
   final String label;
+  final int? bangumiId;
+  final String? bangumiTitle;
 }
 
 /// Outcome of one endpoint call inside a parallel fan-out. A null [value]
@@ -230,6 +239,7 @@ class DanmuApiSidecarClient {
   final Map<String, _ServerBreaker> _breakers = <String, _ServerBreaker>{};
 
   Process? _spawnedProcess;
+  Future<bool>? _ensureFuture;
   Future<bool>? _launchFuture;
   IOSink? _logSink;
   bool _spawnExited = false;
@@ -341,8 +351,20 @@ class DanmuApiSidecarClient {
   /// probed once after 900 ms, so a slow cold start looked exactly like "no
   /// danmaku found". This path keeps stdout/stderr mirrored, polls the TCP
   /// port for up to 15 s and surfaces the failure reason to the UI.
-  Future<bool> ensureSidecarAvailable() async {
-    if (!isConfigured) return false;
+  Future<bool> ensureSidecarAvailable() {
+    if (!isConfigured) return Future<bool>.value(false);
+    final inFlight = _ensureFuture;
+    if (inFlight != null) return inFlight;
+    final future = _ensureSidecarAvailableImpl();
+    _ensureFuture = future;
+    return future.whenComplete(() {
+      if (identical(_ensureFuture, future)) {
+        _ensureFuture = null;
+      }
+    });
+  }
+
+  Future<bool> _ensureSidecarAvailableImpl() async {
     if (await _probeHealth()) {
       _lastError = '';
       // A healthy local sidecar must never stay permanently circuit-opened
@@ -373,7 +395,7 @@ class DanmuApiSidecarClient {
     if (!await _spawnSidecar()) {
       return false;
     }
-    const attempts = 38; // 38 x 400 ms = 15 s
+    const attempts = 75; // 75 x 200 ms = 15 s
     for (var i = 0; i < attempts; i++) {
       if (await _probeTcp()) {
         _lastError = '';
@@ -383,7 +405,7 @@ class DanmuApiSidecarClient {
       if (_spawnExited) {
         break;
       }
-      await Future<void>.delayed(const Duration(milliseconds: 400));
+      await Future<void>.delayed(const Duration(milliseconds: 200));
     }
     final exitSuffix =
         _spawnExitCode == null ? '' : '（进程已退出，code=$_spawnExitCode）';
@@ -552,6 +574,7 @@ class DanmuApiSidecarClient {
     int videoDurationSeconds = 0,
     String? fallbackTitle,
     int? fallbackEpisodeNumber,
+    List<String> extraTitles = const <String>[],
     Duration? deadlineOverride,
   }) async {
     if (!isConfigured) return null;
@@ -572,7 +595,7 @@ class DanmuApiSidecarClient {
       // 4 vs the correct season-2 episode 6 for absolute 20).
       candidates.addAll(
         await _resolveViaSearch(
-          titles: _searchTitles(title, fileName),
+          titles: _searchTitles(title, fileName, extraTitles),
           episodeNumber: fallbackEpisodeNumber,
           startedAt: startedAt,
           deadline: effectiveDiscoveryDeadline,
@@ -637,7 +660,101 @@ class DanmuApiSidecarClient {
       comments: bestComments,
       serverUrl: best.server.url,
       serverLabel: best.server.label,
+      bangumiId: best.bangumiId,
+      bangumiTitle: best.bangumiTitle,
     );
+  }
+
+  /// Fetches danmaku directly for a known `(serverUrl, bangumiId, episodeNumber)`
+  /// without running anime search.
+  Future<DanmuMatchFetchResult?> fetchEpisodeByBangumiId({
+    required String sourceId,
+    required int bangumiId,
+    required int episodeNumber,
+    String? bangumiTitle,
+    String? serverUrl,
+    String? serverLabel,
+    Duration? deadlineOverride,
+  }) async {
+    if (!isConfigured || bangumiId <= 0 || episodeNumber <= 0) return null;
+    final target = _resolveTargetServer(serverUrl, fallbackLabel: serverLabel);
+    final effectiveDeadline = deadlineOverride ?? matchDeadline;
+    final startedAt = _clock();
+
+    final episodesBudget = _remainingBudget(
+      startedAt,
+      effectiveDeadline,
+      episodeRequestTimeout,
+    );
+    final episodesOutcome = await _guarded(
+      target,
+      episodesBudget,
+      (timeout) => _fetchEpisodesOn(target, '$bangumiId', timeout: timeout),
+    );
+    final episodes = episodesOutcome.value ?? const <DanmuEpisodeInfo>[];
+    if (episodes.isEmpty) return null;
+
+    DanmuEpisodeInfo? matchedEpisode;
+    for (final ep in episodes) {
+      if (ep.parsedEpisodeNumber == episodeNumber) {
+        matchedEpisode = ep;
+        break;
+      }
+    }
+    if (matchedEpisode == null) return null;
+
+    final commentsBudget = _remainingBudget(
+      startedAt,
+      effectiveDeadline,
+      commentRequestTimeout,
+    );
+    final commentsOutcome = await _guarded(
+      target,
+      commentsBudget,
+      (timeout) => _fetchCommentsOn(
+        target,
+        matchedEpisode!.episodeId,
+        sourceId: sourceId,
+        timeout: timeout,
+      ),
+    );
+    final comments = commentsOutcome.value ?? const <DanmakuComment>[];
+    if (comments.isEmpty) return null;
+
+    final title = (bangumiTitle ?? '').trim();
+    final label = title.isEmpty
+        ? matchedEpisode.episodeTitle
+        : '$title · ${matchedEpisode.episodeTitle}';
+    return DanmuMatchFetchResult(
+      label: label,
+      episodeId: matchedEpisode.episodeId,
+      comments: comments,
+      serverUrl: target.url,
+      serverLabel: target.label,
+      bangumiId: bangumiId,
+      bangumiTitle: title.isEmpty ? null : title,
+    );
+  }
+
+  DanmuServer _resolveTargetServer(String? serverUrl, {String? fallbackLabel}) {
+    final normalized = serverUrl != null ? _normalizeUrl(serverUrl) : '';
+    if (normalized.isEmpty) return _servers.first;
+    for (final server in _servers) {
+      if (server.url.toLowerCase() == normalized.toLowerCase()) {
+        return server;
+      }
+    }
+    final label = (fallbackLabel ?? '').trim();
+    return (
+      url: normalized,
+      label: label.isEmpty ? normalized : label,
+    );
+  }
+
+  static int? _parseBangumiId(Object? raw) {
+    if (raw is num) return raw.toInt();
+    if (raw is String) return int.tryParse(raw.trim());
+    return null;
   }
 
   Future<List<_EpisodeCandidate>> _matchAcrossServers({
@@ -684,6 +801,9 @@ class DanmuApiSidecarClient {
             server: server,
             episodeId: match.episodeId,
             label: label,
+            bangumiId: match.bangumiId,
+            bangumiTitle:
+                match.animeTitle.isEmpty ? null : match.animeTitle,
           ),
         );
       }
@@ -721,13 +841,18 @@ class DanmuApiSidecarClient {
           episodeId: episodeId,
           animeTitle: (raw['animeTitle'] as String? ?? '').trim(),
           episodeTitle: (raw['episodeTitle'] as String? ?? '').trim(),
+          bangumiId: _parseBangumiId(raw['bangumiId'] ?? raw['animeId']),
         ),
       );
     }
     return out;
   }
 
-  List<String> _searchTitles(String primary, String fileName) {
+  List<String> _searchTitles(
+    String primary,
+    String fileName, [
+    List<String> extraTitles = const <String>[],
+  ]) {
     final titles = <String>[];
     void add(String? value) {
       final trimmed = (value ?? '').trim();
@@ -738,6 +863,9 @@ class DanmuApiSidecarClient {
     }
 
     add(primary);
+    for (final extra in extraTitles) {
+      add(extra);
+    }
     add(_titleFromFileName(fileName));
     return titles;
   }
@@ -904,6 +1032,8 @@ class DanmuApiSidecarClient {
             server: pool[i].server,
             episodeId: ep.episodeId,
             label: '${pool[i].anime.animeTitle} · ${ep.episodeTitle}',
+            bangumiId: _parseBangumiId(pool[i].anime.bangumiId),
+            bangumiTitle: pool[i].anime.animeTitle,
           ),
         );
       }
@@ -1190,10 +1320,11 @@ class DanmuApiSidecarClient {
       final epId = (ep['episodeId'] as num?)?.toInt();
       if (epId == null) continue;
       final epNumRaw = '${ep['episodeNumber'] ?? ''}'.trim();
-      final epNumMatch = RegExp(r'\d+').firstMatch(epNumRaw);
-      final parsedNum =
-          epNumMatch != null ? int.tryParse(epNumMatch.group(0)!) : null;
       final epTitle = (ep['episodeTitle'] as String? ?? '').trim();
+      final parsedNum = MediaTitleSanitizer.parseEpisodeNumberFromLabel(
+        epNumRaw,
+        episodeTitle: epTitle,
+      );
       list.add(
         DanmuEpisodeInfo(
           episodeId: epId,
