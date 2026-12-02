@@ -5,6 +5,29 @@
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-02
+
+> **M5.1 体验精修、弹幕引擎升级与缩略图预览版**（tag `v0.9.1`）：中文 IME 单键热键根治、弹幕 160Hz 丝滑度四联优化、弹幕自动匹配升级、独立纯 CPU 软解进度条缩略图预览与 12 项 UI/视觉打磨。
+> 版本线 `0.9.1+11`，渠道沿用 `m5`（产物名 `Vela-Setup-m5.exe`、`Vela-m5-portable.zip`）。
+
+### 新增
+
+- **进度条悬停缩略图预览（零新增二进制 / 零干扰 CUDA）**：复用随包 `libmpv-2.dll` 在独立后台 Isolate 运行纯 CPU 软解离屏关键帧取帧器（`vo=libmpv` + `MPV_RENDER_API_TYPE_SW`、`hwdec=no`、`ao=null`、`sid=no`、`hr-seek=no`），配合 60–80ms 防抖、桶化内存 LRU、切集/关片自动取消释放与 `224×126` 16:9 贴边预览气泡，取帧中或不支持流 100% Fail-Open 回退时间气泡。
+- **纯矢量品牌徽标与「星芒·极简扫光」启动动画**：基于 `docs/assets/icon.svg` 实现纯 Flutter `CustomPainter` `VelaBrandMark` 并统一应用于空态主页、控制中心与诊断/关于页；新增 `VelaStartupSplash` 纯矢量启动扫光（铺于不透明 `#0D0D0D` 底、窗口首帧可见后播放、并行初始化不拖慢冷启、带片源参数直开自动跳过、播完即销毁 `AnimationController`）。
+- **Windows 非编辑态中文 IME 保护（零改 `windows/runner`）**：新增零依赖 `dart:ffi` `Win32ImeGuard`（`imm32.dll` `ImmAssociateContextEx`），由 `VelaShellPage` 监听全局 `FocusManager` 与应用恢复生命周期，在非编辑态自动取消残留组字并解绑 IME、进入任意 `TextField` 即时恢复中文输入，叠加 `PhysicalKeyboardKey` 与全单键 `!_isTextInputFocused()` 门卫，彻底解决微软拼音/搜狗拼音下按 `i`/`T`/`F`/`K`/`D`/`Space` 失效并弹候选框的问题。
+- **弹幕系列级绑定与 Bangumi 联动自动匹配**：新增 `DanmakuSeriesBinding`（向后兼容持久化于 `vela_danmaku_bindings.json`），手动绑定同目录任意一集后切集自动复用 `bangumiId` 按集号拉取弹幕；`HttpBangumiSearchClient` 复用 `WindowsProxyResolver` 支持系统代理，Bangumi 命中回填中文名/原名/别名后静默补跑一轮匹配；后台远端总预算放宽至 12s，并加固 `MediaTitleSanitizer.parseEpisodeNumberFromLabel` 对 `S02E06`、`1x06`、`2-6`、全角与中文数字及合并集/特典的解析。
+
+### 变更
+
+- **弹幕流畅度四联优化**：`vela_core` 新增单调锁相时钟 `PlaybackClockPll`（`Stopwatch` 驱动，正常前向播放绝不回跳）；`DanmakuCanvasOverlay` 改为真 LRU 精灵淘汰（绝不误清在屏弹幕）、移除 `saveLayer` 并切 `FilterQuality.low`、按实际生命周期动态裁剪回看窗；`VelaPlayerController` 将高频进度与遥测拆至独立 `ValueNotifier`，消除播放期间顶层整树 Rebuild。
+- **全站画质简白化与 R4 超边界一致性**：扩展 `slot_labels.dart` 单源输出 `原画` / `超分` / `补帧` / `超分+补帧`（覆盖底栏、画质卡、空态主页与控制中心「播放与字幕」页，底栏 Tooltip 精简为「画质增强」，画质卡新增「画质增强中控」直达入口）；移除播放舞台右上角冗余状态胶囊，由左侧警告 Toast + 底栏微角标 + 画质卡顶部紧凑提示条 + `i/T` + 诊断摘要一致承接；`switchQualitySlot` 统一接入 `EnhancementRangePolicy` 并在超边界时拒绝假成功、自动收敛 S0。
+- **UI 布局与交互打磨**：底栏弹幕发送框宽窗绝对居中、窄窗平滑回退无溢出，「弹幕开关」与「弹幕样式设置」紧贴移至发送框左侧；选集抽屉改为顶栏下方悬浮圆角面板并同步隐藏底栏 OSD 与暂停水印；暂停 TV 水印去 Tooltip 并右移至 `right: 25`；空态顶栏常驻且隐藏返回/画中画按钮；播放态返回按钮左缘贴齐；控制中心顶部空白与顶部遮罩支持拖窗与双击最大化；`danmakuScaleWithScreen` 默认改为 `true` 且基准字号 +2px；全站中文字体统一 `Microsoft YaHei UI`（等宽区补中文回退）。
+- **版本线**：`0.9.0+10` → `0.9.1+11`；打包渠道常量仍为 `m5`。
+
+### 合规
+
+- 继续严守零 Rehost、零新增第三方二进制（不引入 `ffmpeg.exe` 等外部工具）与 `windows/runner` 透明合成零改动；官方 Manifest 仍锁定 AnimeJaNai 3.12.5（3/3 组件 SHA-256 已核实，TensorRT Runtime 与 RIFE 许可证字段仍为显式 `unresolved`）。
+
 ## [0.9.0] - 2026-12-01
 
 > **M5b 正式版**（tag `v0.9.0`）：官方源受管运行时下载器、断点续传、`7z` 合规解包与组件校验。
