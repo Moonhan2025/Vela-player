@@ -87,7 +87,7 @@ void main() {
     );
     await tester.pump();
     expect(find.text('增强状态'), findsOneWidget);
-    expect(find.text('S1 超分 + RIFE 4.26 已启用'), findsOneWidget);
+    expect(find.text('双擎 已启用'), findsOneWidget);
 
     status.value = testEnhancementStatus(
       activation: EnhancementActivation.bypassed,

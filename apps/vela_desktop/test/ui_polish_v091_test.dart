@@ -176,12 +176,12 @@ void main() {
       );
 
       expect(qualitySlotPrimaryLabel(s0), '原画');
-      expect(qualitySlotPrimaryLabel(s1), '超分+补帧');
+      expect(qualitySlotPrimaryLabel(s1), '双擎');
       expect(qualitySlotPrimaryLabel(s2), '超分');
       expect(qualitySlotPrimaryLabel(s3), '补帧');
 
       expect(slotTierSuffix(s0), '原画');
-      expect(slotTierSuffix(s1), '超分+补帧');
+      expect(slotTierSuffix(s1), '双擎');
       expect(slotTierSuffix(s2), '超分');
       expect(slotTierSuffix(s3), '补帧');
 
@@ -251,7 +251,7 @@ void main() {
 
   group('PlaybackSettingsPane plain quality labels', () {
     testWidgets(
-      'shows 原画 / 超分 / 补帧 / 超分+补帧 without tier enums or S-numbers',
+      'shows 原画 / 超分 / 补帧 / 双擎 without tier enums or S-numbers',
       (WidgetTester tester) async {
         await tester.binding.setSurfaceSize(const Size(1280, 720));
         addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -319,7 +319,7 @@ void main() {
 
         await expectSlot(1, '超分', 'Video2X 超分');
         await expectSlot(2, '补帧', 'RIFE 4.26 补帧');
-        await expectSlot(3, '超分+补帧', '超分+RIFE');
+        await expectSlot(3, '双擎', '超分+RIFE');
       },
     );
   });

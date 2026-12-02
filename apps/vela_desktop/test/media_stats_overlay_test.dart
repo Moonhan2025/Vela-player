@@ -847,7 +847,7 @@ class _FakeQualityEngine implements QualityProfileEngine {
     ),
     QualitySlotSpec(
       slotIndex: 2,
-      name: '超分+补帧',
+      name: '双擎',
       tier: QualityTier.flagship,
       backend: QualityBackendKind.tensorRt,
       usesUpscale: true,

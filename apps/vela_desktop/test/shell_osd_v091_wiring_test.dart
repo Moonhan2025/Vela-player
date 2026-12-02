@@ -427,7 +427,7 @@ void main() {
           find.text(EnhancementStatus.sourceOutOfRangeMessage),
           findsWidgets,
         );
-        expect(find.text('超分+补帧'), findsOneWidget);
+        expect(find.text('双擎'), findsOneWidget);
         expect(find.text('AnimeJaNai V3.1 Balanced'), findsOneWidget);
         expect(find.textContaining('display-resample'), findsNothing);
         expect(find.textContaining('S2 ·'), findsNothing);

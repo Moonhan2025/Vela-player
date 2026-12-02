@@ -6,6 +6,7 @@ import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
 
 import '../config/vela_data_dir.dart';
+import 'enhancement_runtime_inspector.dart';
 
 /// Directory deletion seam for unit-testing Windows DLL file-lock (`FileSystemException`)
 /// deferred cleanup behavior without needing an external locking process.
@@ -57,6 +58,16 @@ class ManagedRuntimeStore {
       return null;
     }
     return releaseDirFor(active.installId);
+  }
+
+  /// Reads the current release's inventory without modifying the release.
+  Future<EnhancementRuntimeInspection?> inspectActiveRelease() async {
+    final path = activeReleasePath;
+    if (path == null) return null;
+    return inspectEnhancementRuntime(
+      path,
+      origin: EnhancementChainOrigin.managed,
+    );
   }
 
   String stagingDirFor(String installId) {

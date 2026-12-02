@@ -24,15 +24,18 @@ class AnimeJaNaiQualityEngine implements QualityProfileEngine {
   StreamSubscription<PlaybackTelemetry>? _telemetrySub;
   PlaybackTelemetry? _latestTelemetry;
   QualityRuntimeConfig? _runtimeConfig;
+  String? _profileSignature;
+  String? _attachedSignature;
   List<QualitySlotSpec> _slots = <QualitySlotSpec>[passthroughSlot];
   int _activeSlot = 0;
   bool _filterAttached = false;
   bool _filterFailed = false;
   bool _disposed = false;
+  Future<void> _pendingEngineWork = Future<void>.value();
 
   static const QualitySlotSpec passthroughSlot = QualitySlotSpec(
     slotIndex: 0,
-    name: '直通（关闭超分/补帧）',
+    name: QualityTierLabels.passthrough,
     tier: QualityTier.passthrough,
     backend: QualityBackendKind.passthrough,
   );
@@ -60,21 +63,32 @@ class AnimeJaNaiQualityEngine implements QualityProfileEngine {
   }
 
   @override
-  Future<List<QualitySlotSpec>> loadProfile(QualityRuntimeConfig config) async {
-    _runtimeConfig = config;
+  Future<List<QualitySlotSpec>> loadProfile(QualityRuntimeConfig config) =>
+      _serializeEngine(() => _loadProfile(config));
+
+  Future<List<QualitySlotSpec>> _loadProfile(QualityRuntimeConfig config) async {
     final parsed = <QualitySlotSpec>[passthroughSlot];
     final file = File(config.animejanaiConfPath);
+    var raw = '';
     if (await file.exists()) {
-      final raw = await file.readAsString();
+      raw = await file.readAsString();
       parsed.addAll(parseAnimeJaNaiConf(raw));
     }
+    _runtimeConfig = config;
+    _profileSignature = profileSignature(config, raw);
     _slots = parsed;
     return availableSlots;
   }
 
+  static String profileSignature(QualityRuntimeConfig config, String content) =>
+      '${MpvOptionCodec.buildAnimeJaNaiVfSpec(config, slot: 0)}\u0000$content';
+
   /// Attaches `@aji:animejanai` at [initialSlot] (defaults to `0` passthrough)
   /// without disturbing an active slot if already mounted.
-  Future<void> attachInitialFilter({int initialSlot = 0}) async {
+  Future<void> attachInitialFilter({int initialSlot = 0}) =>
+      _serializeEngine(() => _attachInitialFilter(initialSlot));
+
+  Future<void> _attachInitialFilter(int initialSlot) async {
     if (_runtimeConfig == null) return;
     await _attachFilter(initialSlot);
     _activeSlot = initialSlot;
@@ -83,11 +97,20 @@ class AnimeJaNaiQualityEngine implements QualityProfileEngine {
   }
 
   /// Reasserts the active slot and [RifeSyncPolicy] after opening a new file.
-  Future<void> reassertAfterMediaOpen() async {
+  Future<void> reassertAfterMediaOpen() =>
+      _serializeEngine(_reassertAfterMediaOpen);
+
+  Future<void> _reassertAfterMediaOpen() async {
     if (_runtimeConfig == null) return;
+    if (_filterFailed && _activeSlot == 0) {
+      await _switchSlot(0);
+      return;
+    }
     final currentVf = await _backend.getEngineProperty('vf') ?? '';
-    if (!currentVf.contains('@aji') || _filterFailed) {
-      await rebuildFilterChain(_activeSlot);
+    if (!currentVf.contains('@aji') ||
+        _filterFailed ||
+        _attachedSignature != _profileSignature) {
+      await _rebuildFilterChain(_activeSlot);
       return;
     }
     await _backend.sendEngineCommand(<String>[
@@ -100,7 +123,10 @@ class AnimeJaNaiQualityEngine implements QualityProfileEngine {
   }
 
   @override
-  Future<QualitySwitchResult> switchSlot(int slotIndex) async {
+  Future<QualitySwitchResult> switchSlot(int slotIndex) =>
+      _serializeEngine(() => _switchSlot(slotIndex));
+
+  Future<QualitySwitchResult> _switchSlot(int slotIndex) async {
     final stopwatch = Stopwatch()..start();
     if (_disposed) {
       return QualitySwitchResult(
@@ -112,19 +138,9 @@ class AnimeJaNaiQualityEngine implements QualityProfileEngine {
     }
 
     final config = _runtimeConfig;
-    if (config == null || !File(config.ajiDllPath).existsSync()) {
-      // Allow passthrough slot 0 cleanly even when AnimeJaNai DLL is absent.
-      if (slotIndex == 0) {
-        _activeSlot = 0;
-        await _applyRifeSync(0);
-        _emitSlot(0);
-        return QualitySwitchResult(
-          targetSlot: 0,
-          succeeded: true,
-          elapsedMs: stopwatch.elapsedMilliseconds,
-          appliedRifeSync: true,
-        );
-      }
+    final runtimeAvailable =
+        config != null && await File(config.ajiDllPath).exists();
+    if (!runtimeAvailable && slotIndex != 0) {
       return QualitySwitchResult(
         targetSlot: slotIndex,
         succeeded: false,
@@ -135,14 +151,16 @@ class AnimeJaNaiQualityEngine implements QualityProfileEngine {
 
     var rebuilt = false;
     try {
-      if (!_filterAttached) {
+      // Allow passthrough slot 0 cleanly even when AnimeJaNai DLL is absent.
+      if (slotIndex == 0 &&
+          (!runtimeAvailable || _filterFailed ||
+              (_filterAttached && _attachedSignature != _profileSignature))) {
+        if (_attachedSignature != null) await _clearFilter();
+      } else if (!_filterAttached ||
+          _filterFailed ||
+          _attachedSignature != _profileSignature) {
+        if (_attachedSignature != null || _filterFailed) await _clearFilter();
         await _attachFilter(slotIndex);
-        _filterFailed = false;
-        rebuilt = true;
-      } else if (_filterFailed) {
-        await _backend.setEngineProperty('vf', '');
-        await _attachFilter(slotIndex);
-        _filterFailed = false;
         rebuilt = true;
       } else {
         await _backend.sendEngineCommand(<String>[
@@ -154,6 +172,9 @@ class AnimeJaNaiQualityEngine implements QualityProfileEngine {
       }
 
       await _applyRifeSync(slotIndex);
+      if (slotIndex != 0 && _filterFailed) {
+        throw StateError('AnimeJaNai filter failed while switching slots.');
+      }
       _activeSlot = slotIndex;
       _emitSlot(slotIndex);
 
@@ -169,6 +190,7 @@ class AnimeJaNaiQualityEngine implements QualityProfileEngine {
         appliedRifeSync: true,
       );
     } catch (error) {
+      if (slotIndex != 0) markFilterFailed();
       return QualitySwitchResult(
         targetSlot: slotIndex,
         succeeded: false,
@@ -180,21 +202,28 @@ class AnimeJaNaiQualityEngine implements QualityProfileEngine {
   }
 
   @override
-  Future<QualitySwitchResult> rebuildFilterChain(int slotIndex) async {
+  Future<QualitySwitchResult> rebuildFilterChain(int slotIndex) =>
+      _serializeEngine(() => _rebuildFilterChain(slotIndex));
+
+  Future<QualitySwitchResult> _rebuildFilterChain(int slotIndex) async {
     final stopwatch = Stopwatch()..start();
-    if (_runtimeConfig == null || !File(_runtimeConfig!.ajiDllPath).existsSync()) {
+    final config = _runtimeConfig;
+    if (config == null || !await File(config.ajiDllPath).exists()) {
+      if (slotIndex == 0) return _switchSlot(0);
       return QualitySwitchResult(
         targetSlot: slotIndex,
-        succeeded: slotIndex == 0,
+        succeeded: false,
         elapsedMs: stopwatch.elapsedMilliseconds,
-        errorMessage: slotIndex == 0 ? null : 'AnimeJaNai runtime not configured.',
+        errorMessage: 'AnimeJaNai runtime not configured.',
       );
     }
     try {
-      await _backend.setEngineProperty('vf', '');
+      await _clearFilter();
       await _attachFilter(slotIndex);
-      _filterFailed = false;
       await _applyRifeSync(slotIndex);
+      if (slotIndex != 0 && _filterFailed) {
+        throw StateError('AnimeJaNai filter failed after reattachment.');
+      }
       _activeSlot = slotIndex;
       _emitSlot(slotIndex);
       return QualitySwitchResult(
@@ -205,6 +234,7 @@ class AnimeJaNaiQualityEngine implements QualityProfileEngine {
         appliedRifeSync: true,
       );
     } catch (error) {
+      if (slotIndex != 0) markFilterFailed();
       return QualitySwitchResult(
         targetSlot: slotIndex,
         succeeded: false,
@@ -280,8 +310,17 @@ class AnimeJaNaiQualityEngine implements QualityProfileEngine {
     final config = _runtimeConfig;
     if (config == null) return;
     final vfSpec = MpvOptionCodec.buildAnimeJaNaiVfSpec(config, slot: slotIndex);
+    _attachedSignature = _profileSignature;
+    _filterFailed = false;
     await _backend.setEngineProperty('vf', vfSpec);
+    if (_filterFailed) throw StateError('AnimeJaNai filter failed to attach.');
     _filterAttached = true;
+  }
+
+  Future<void> _clearFilter() async {
+    await _backend.setEngineProperty('vf', '');
+    _filterAttached = false;
+    _attachedSignature = null;
   }
 
   Future<void> _applyRifeSync(int slotIndex) async {
@@ -297,7 +336,18 @@ class AnimeJaNaiQualityEngine implements QualityProfileEngine {
     if (entry.prefix == 'vf' &&
         entry.message.startsWith('Disabling filter aji because it has failed')) {
       markFilterFailed();
+      unawaited(_serializeEngine(() async {
+        if (_filterFailed && _activeSlot != 0 && !_disposed) {
+          await _switchSlot(0);
+        }
+      }));
     }
+  }
+
+  Future<T> _serializeEngine<T>(Future<T> Function() action) {
+    final work = _pendingEngineWork.then((_) => action());
+    _pendingEngineWork = work.then<void>((_) {}, onError: (Object _) {});
+    return work;
   }
 
   void _emitSlot(int slot) {
@@ -306,13 +356,21 @@ class AnimeJaNaiQualityEngine implements QualityProfileEngine {
     }
   }
 
-  /// Pure parser for `animejanai.conf` (`config_version=3`).
-  static List<QualitySlotSpec> parseAnimeJaNaiConf(String rawContent) {
+  static final slotHeaderPattern = RegExp(r'^slot_(\d+)$');
+  static final chainKeyPattern = RegExp(r'^(chain_\d+)_');
+  static const semanticSlotComment = '# vela_slot=';
+
+  /// Shared INI reader for engine slots and the read-only chain inventory.
+  static Map<String, Map<String, String>> readConfSections(String rawContent) {
     final sections = <String, Map<String, String>>{};
     String? currentSection;
 
     for (final rawLine in rawContent.split(RegExp(r'\r?\n'))) {
       final line = rawLine.trim();
+      if (currentSection != null && line.startsWith(semanticSlotComment)) {
+        sections[currentSection]![semanticSlotComment] =
+            line.substring(semanticSlotComment.length);
+      }
       if (line.isEmpty || line.startsWith('#') || line.startsWith(';')) {
         continue;
       }
@@ -327,7 +385,12 @@ class AnimeJaNaiQualityEngine implements QualityProfileEngine {
       final value = line.substring(eq + 1).trim();
       sections[currentSection]![key] = value;
     }
+    return sections;
+  }
 
+  /// Pure parser for `animejanai.conf` (`config_version=3`).
+  static List<QualitySlotSpec> parseAnimeJaNaiConf(String rawContent) {
+    final sections = readConfSections(rawContent);
     final globalBackendRaw =
         (sections['global']?['backend'] ?? 'tensorrt').toLowerCase();
     final defaultBackend = switch (globalBackendRaw) {
@@ -336,8 +399,6 @@ class AnimeJaNaiQualityEngine implements QualityProfileEngine {
       _ => QualityBackendKind.tensorRt,
     };
 
-    final slotHeaderPattern = RegExp(r'^slot_(\d+)$');
-    final chainKeyPattern = RegExp(r'^chain_(\d+)_');
     final specs = <QualitySlotSpec>[];
 
     for (final entry in sections.entries) {
@@ -353,7 +414,7 @@ class AnimeJaNaiQualityEngine implements QualityProfileEngine {
       for (final key in map.keys) {
         final chainMatch = chainKeyPattern.firstMatch(key);
         if (chainMatch != null) {
-          chainNumbers.add(int.parse(chainMatch.group(1)!));
+          chainNumbers.add(int.parse(chainMatch.group(1)!.substring(6)));
         }
       }
       final orderedChains = chainNumbers.toList()..sort();
@@ -419,11 +480,16 @@ class AnimeJaNaiQualityEngine implements QualityProfileEngine {
               1.0;
       final rifeFactor = usesRife && den > 0 ? num / den : 1.0;
 
-      final tier = switch ((usesUpscale, usesRife)) {
-        (true, true) => QualityTier.flagship,
-        (true, false) => QualityTier.upscaleOnly,
-        (false, true) => QualityTier.interpolationOnly,
-        (false, false) => QualityTier.custom,
+      final tier = switch (map[semanticSlotComment]) {
+        'dualEngine' => QualityTier.flagship,
+        'upscale' => QualityTier.upscaleOnly,
+        'interpolate' => QualityTier.interpolationOnly,
+        _ => switch ((usesUpscale, usesRife)) {
+          (true, true) => QualityTier.flagship,
+          (true, false) => QualityTier.upscaleOnly,
+          (false, true) => QualityTier.interpolationOnly,
+          (false, false) => QualityTier.custom,
+        },
       };
 
       specs.add(
@@ -488,6 +554,7 @@ class AnimeJaNaiQualityEngine implements QualityProfileEngine {
     _disposed = true;
     await _logSub?.cancel();
     await _telemetrySub?.cancel();
+    await _pendingEngineWork;
     await _activeSlotController.close();
   }
 }

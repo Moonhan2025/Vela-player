@@ -42,6 +42,9 @@ class EnhancementCenterPane extends StatefulWidget {
     this.onUninstallManagedRuntime,
     this.onClearDownloadCache,
     this.onSetProxyOverride,
+    this.availableChainOptions = const [],
+    this.slotBindings = EnhancementSlotBindings.defaults,
+    this.onBindSlot,
   });
 
   final EnhancementStatus status;
@@ -63,6 +66,10 @@ class EnhancementCenterPane extends StatefulWidget {
   final Future<void> Function()? onUninstallManagedRuntime;
   final Future<void> Function()? onClearDownloadCache;
   final Future<void> Function(String proxy)? onSetProxyOverride;
+  final List<EnhancementChainOption> availableChainOptions;
+  final EnhancementSlotBindings slotBindings;
+  final Future<void> Function(EnhancementConfigurableSlot slot, String? optionId)?
+      onBindSlot;
 
   @override
   State<EnhancementCenterPane> createState() => _EnhancementCenterPaneState();
@@ -155,18 +162,14 @@ class _EnhancementCenterPaneState extends State<EnhancementCenterPane> {
     };
   }
 
-  String _presetSecondary(EnhancementPreset preset) {
-    return switch (preset) {
-      EnhancementPreset.s0Passthrough => '原画直通，不启用增强',
-      EnhancementPreset.s1UpscaleRife => '画质超分 + 流畅补帧',
-      EnhancementPreset.s2AjiBalanced => 'AnimeJaNai V3.1 均衡超分',
-      EnhancementPreset.s3RifeOnly => '仅 RIFE 4.26 流畅补帧',
-    };
-  }
-
   @override
   Widget build(BuildContext context) {
     final status = widget.status;
+    final activeOrigin = switch (status.runtimeSource) {
+      EnhancementRuntimeSource.managed => EnhancementChainOrigin.managed,
+      EnhancementRuntimeSource.byor => EnhancementChainOrigin.byor,
+      EnhancementRuntimeSource.none => null,
+    };
     final accent = enhancementActivationColor(status.activation);
     final manifest = EnhancementManifest.official;
     final unresolvedLicenses = manifest.components
@@ -206,7 +209,7 @@ class _EnhancementCenterPaneState extends State<EnhancementCenterPane> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
                     Text(
-                      status.headline,
+                      enhancementStatusLabel(status),
                       key: const ValueKey<String>('enhancement-status-headline'),
                       style: TextStyle(
                         color: accent,
@@ -216,7 +219,9 @@ class _EnhancementCenterPaneState extends State<EnhancementCenterPane> {
                     ),
                     const SizedBox(height: 4),
                     Text(
-                      status.detail,
+                      status.activation == EnhancementActivation.ready
+                          ? '${QualityTierLabels.passthrough}直通，无需增强运行时。'
+                          : status.detail,
                       style: const TextStyle(
                         color: Colors.white70,
                         fontSize: 11.5,
@@ -246,8 +251,7 @@ class _EnhancementCenterPaneState extends State<EnhancementCenterPane> {
                         ),
                         _MiniFact(
                           icon: Icons.layers_outlined,
-                          text:
-                              '当前生效 ${status.effectivePreset.displayName} · 槽位 S${status.isActive ? (status.resolvedSlot ?? '—') : 0}',
+                          text: '当前生效 ${enhancementPresetPrimaryLabel(status.effectivePreset)}',
                         ),
                       ],
                     ),
@@ -261,7 +265,7 @@ class _EnhancementCenterPaneState extends State<EnhancementCenterPane> {
         ControlCenterSwitchRow(
           label: '启用 NVIDIA AI 增强',
           description:
-              '关闭后立即回到 S0 原画直通；播放中切换失败会自动安全回退。',
+              '关闭后立即回到${QualityTierLabels.passthrough}；播放中切换失败会自动回退。',
           value: status.enabled,
           switchKey: const ValueKey<String>('enhancement-enabled-switch'),
           enabled: !_busy,
@@ -269,7 +273,7 @@ class _EnhancementCenterPaneState extends State<EnhancementCenterPane> {
               unawaited(_run(() => widget.onSetEnabled(value))),
         ),
         const SizedBox(height: 12),
-        const ControlCenterSectionTitle(title: '档位（S0–S3）'),
+        const ControlCenterSectionTitle(title: '画质档位'),
         Wrap(
           spacing: 8,
           runSpacing: 8,
@@ -280,7 +284,6 @@ class _EnhancementCenterPaneState extends State<EnhancementCenterPane> {
                   'enhancement-preset-${preset.shortLabel.toLowerCase()}',
                 ),
                 preset: preset,
-                secondary: _presetSecondary(preset),
                 selected: status.requestedPreset == preset,
                 enabled: !_busy,
                 onTap: () =>
@@ -289,6 +292,21 @@ class _EnhancementCenterPaneState extends State<EnhancementCenterPane> {
           ],
         ),
         const SizedBox(height: 14),
+        const ControlCenterSectionTitle(title: '增强链配置'),
+        for (final slot in EnhancementConfigurableSlot.values)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: EnhancementSlotBindingCard(
+              slot: slot,
+              activeOrigin: activeOrigin,
+              options: widget.availableChainOptions,
+              optionId: widget.slotBindings.optionIdFor(slot),
+              onChanged: _busy || widget.onBindSlot == null
+                  ? null
+                  : (id) => unawaited(_run(() => widget.onBindSlot!(slot, id))),
+            ),
+          ),
+        const SizedBox(height: 6),
         const ControlCenterSectionTitle(title: '运行时来源'),
         RuntimeSourceSwitcherCard(
           managedRuntime: widget.managedRuntime,
@@ -565,14 +583,12 @@ class _PresetTile extends StatelessWidget {
   const _PresetTile({
     super.key,
     required this.preset,
-    required this.secondary,
     required this.selected,
     required this.enabled,
     required this.onTap,
   });
 
   final EnhancementPreset preset;
-  final String secondary;
   final bool selected;
   final bool enabled;
   final VoidCallback onTap;
@@ -586,8 +602,7 @@ class _PresetTile extends StatelessWidget {
         behavior: HitTestBehavior.opaque,
         onTap: enabled ? onTap : null,
         child: Container(
-          width: 218,
-          padding: const EdgeInsets.all(10),
+          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
           decoration: BoxDecoration(
             color: selected
                 ? kControlCenterAccent.withValues(alpha: 0.12)
@@ -595,44 +610,13 @@ class _PresetTile extends StatelessWidget {
             borderRadius: BorderRadius.circular(10),
             border: Border.all(color: color),
           ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              Row(
-                children: <Widget>[
-                  Text(
-                    preset.shortLabel,
-                    style: TextStyle(
-                      color: selected ? kControlCenterAccent : Colors.white70,
-                      fontSize: 12,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
-                      enhancementPresetPrimaryLabel(preset),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: selected ? Colors.white : Colors.white70,
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 3),
-              Text(
-                secondary,
-                style: const TextStyle(
-                  color: Colors.white38,
-                  fontSize: 10,
-                  height: 1.35,
-                ),
-              ),
-            ],
+          child: Text(
+            enhancementPresetPrimaryLabel(preset),
+            style: TextStyle(
+              color: selected ? kControlCenterAccent : Colors.white70,
+              fontSize: 12,
+              fontWeight: FontWeight.w700,
+            ),
           ),
         ),
       ),
@@ -652,7 +636,7 @@ class _PreflightList extends StatelessWidget {
       return ControlCenterCard(
         child: Text(
           status.requestedPreset == EnhancementPreset.s0Passthrough
-              ? 'S0 原画直通不依赖增强运行时，无需预检。'
+              ? '${QualityTierLabels.passthrough}直通无需预检。'
               : '未发现缺件项。',
           style: const TextStyle(
             color: Colors.white54,

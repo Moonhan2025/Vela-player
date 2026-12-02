@@ -6,6 +6,146 @@ import 'package:vela_core/vela_core.dart';
 
 import 'control_center_widgets.dart';
 
+/// A fixed semantic slot that can use any verified chain in the current runtime.
+class EnhancementSlotBindingCard extends StatelessWidget {
+  const EnhancementSlotBindingCard({
+    super.key,
+    required this.slot,
+    required this.activeOrigin,
+    required this.options,
+    required this.optionId,
+    required this.onChanged,
+  });
+
+  final EnhancementConfigurableSlot slot;
+  final EnhancementChainOrigin? activeOrigin;
+  final List<EnhancementChainOption> options;
+  final String? optionId;
+  final ValueChanged<String?>? onChanged;
+
+  static String _originLabel(EnhancementChainOrigin origin) =>
+      origin == EnhancementChainOrigin.managed ? '受管' : 'BYOR';
+
+  @override
+  Widget build(BuildContext context) {
+    final title = switch (slot) {
+      EnhancementConfigurableSlot.upscale => QualityTierLabels.upscale,
+      EnhancementConfigurableSlot.interpolate => QualityTierLabels.interpolate,
+      EnhancementConfigurableSlot.dualEngine => QualityTierLabels.dualEngine,
+    };
+    final selected = options.where((option) => option.id == optionId).firstOrNull;
+    final current = selected?.origin == activeOrigin ? selected : null;
+    final missing = optionId != null && current == null;
+    final usesRife = current?.usesRife ??
+        (!missing && slot != EnhancementConfigurableSlot.upscale);
+    final origin = current?.origin ?? activeOrigin;
+    final summary = current?.modelSummary ?? '';
+    final color = missing ? kControlCenterWarning : Colors.white70;
+    final canChoose = onChanged != null && (options.isNotEmpty || optionId != null);
+
+    return ControlCenterCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Text(
+            title,
+            style: const TextStyle(
+              color: Colors.white,
+              fontSize: 13,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          const SizedBox(height: 5),
+          if (missing)
+            Text('所选链不可用，使用${QualityTierLabels.passthrough}', style: TextStyle(color: color)),
+          if (summary.isNotEmpty)
+            Tooltip(
+              message: summary,
+              child: Text(
+                summary,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(color: color, fontSize: 11),
+              ),
+            ),
+          if (!missing && origin != null)
+            Wrap(
+              spacing: 6,
+              runSpacing: 4,
+              children: <Widget>[
+                _SlotBadge(label: _originLabel(origin)),
+                _SlotBadge(label: usesRife ? 'RIFE 已启用' : 'RIFE 已关闭'),
+              ],
+            ),
+          DropdownButton<String>(
+            key: ValueKey<String>('enhancement-chain-${slot.name}'),
+            isExpanded: true,
+            dropdownColor: kControlCenterSurface,
+            style: const TextStyle(color: Colors.white, fontSize: 12),
+            value: missing ? null : optionId ?? '',
+            hint: Text(missing ? '选择可用链' : '运行时默认链'),
+            disabledHint: Text(missing ? '所选链不可用' : '运行时默认链'),
+            selectedItemBuilder: (context) => <Widget>[
+              const Align(
+                alignment: Alignment.centerLeft,
+                child: Text('运行时默认链'),
+              ),
+              for (final option in options)
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: Text(option.label, overflow: TextOverflow.ellipsis),
+                ),
+            ],
+            items: <DropdownMenuItem<String>>[
+              const DropdownMenuItem<String>(value: '', child: Text('恢复默认')),
+              for (final option in options)
+                DropdownMenuItem<String>(
+                  value: option.id,
+                  enabled: option.origin == activeOrigin,
+                  child: Text(
+                    '${option.label} · ${_originLabel(option.origin)}'
+                    '${option.origin == activeOrigin ? '' : '（需切换来源）'}',
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: option.origin == activeOrigin
+                          ? Colors.white
+                          : Colors.white38,
+                    ),
+                  ),
+                ),
+            ],
+            onChanged: canChoose
+                ? (value) {
+                    if (value != null) onChanged!(value.isEmpty ? null : value);
+                  }
+                : null,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _SlotBadge extends StatelessWidget {
+  const _SlotBadge({required this.label});
+
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: Colors.white10,
+        borderRadius: BorderRadius.circular(4),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+        child: Text(label, style: const TextStyle(color: Colors.white70, fontSize: 10)),
+      ),
+    );
+  }
+}
+
 /// Switcher between Official Managed Runtime (`VelaDataDir`) and BYOR.
 class RuntimeSourceSwitcherCard extends StatelessWidget {
   const RuntimeSourceSwitcherCard({
@@ -293,7 +433,7 @@ class ManagedRuntimeCard extends StatelessWidget {
           ],
           if (!managedRuntime.isInstalled) ...<Widget>[
             Text(
-              '基础超分包（必选）：animejanai_overlay + trt_runtime_windows_x64（约 $baseSizeText，支持 S2 超分）。',
+              '基础超分包（必选）：animejanai_overlay + trt_runtime_windows_x64（约 $baseSizeText，支持${QualityTierLabels.upscale}）。',
               style: const TextStyle(
                 color: Colors.white,
                 fontSize: 11.5,
@@ -345,7 +485,7 @@ class ManagedRuntimeCard extends StatelessWidget {
                             ),
                             const SizedBox(height: 2),
                             const Text(
-                              '勾选后可使用 S1（超分 + 补帧）与 S3（纯补帧）；不勾选则仅安装基础超分（S2 可用），之后也可增量补装。',
+                              '安装后可使用${QualityTierLabels.dualEngine}与${QualityTierLabels.interpolate}的默认链，也可稍后补装。',
                               style: TextStyle(
                                 color: Colors.white54,
                                 fontSize: 10.5,
@@ -462,7 +602,7 @@ class ManagedRuntimeCard extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
                     const Text(
-                      '已安装基础超分包（S2 可用；S1/S3 需补装 RIFE 4.26）',
+                      '已安装基础超分包（${QualityTierLabels.upscale}可用，${QualityTierLabels.dualEngine}与${QualityTierLabels.interpolate}默认链需 RIFE 4.26）',
                       style: TextStyle(
                         color: Colors.white,
                         fontSize: 11.5,

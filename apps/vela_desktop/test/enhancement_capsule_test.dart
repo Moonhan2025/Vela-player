@@ -15,7 +15,7 @@ void main() {
         (EnhancementActivation.disabled, '增强已关闭'),
         (EnhancementActivation.notConfigured, '未配置增强运行时'),
         (EnhancementActivation.blocked, '增强已回退原画直通'),
-        (EnhancementActivation.active, 'S1 超分 + RIFE 4.26 已启用'),
+        (EnhancementActivation.active, '双擎 已启用'),
         (
           EnhancementActivation.bypassed,
           EnhancementStatus.sourceOutOfRangeMessage,

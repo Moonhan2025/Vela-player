@@ -13,6 +13,7 @@ import 'package:vela_core/vela_core.dart'
         PlaybackTelemetry;
 
 import '../app/vela_player_controller.dart';
+import 'slot_labels.dart';
 import 'vela_toast.dart';
 
 /// Visibility lifecycle of the `i`/`T` media stats panel.
@@ -287,14 +288,11 @@ class MediaStatsOverlayState extends State<MediaStatsOverlay> {
       ..writeln('gpu-api = ${telemetry.gpuApi.isEmpty ? 'n/a' : telemetry.gpuApi}')
       ..writeln('hwdec-current = ${telemetry.hwdecCurrent.isEmpty ? 'n/a' : telemetry.hwdecCurrent}')
       ..writeln('vf = ${telemetry.vf.isEmpty ? '(empty)' : telemetry.vf}')
-      ..writeln('增强槽位 = S${ctrl.activeSlot} · ${ctrl.activeSlotSpec.name}')
+      ..writeln('增强槽位 = ${qualitySlotLabelWithModel(ctrl.activeSlotSpec)}')
       ..writeln(
-        '增强状态 = ${switch (widget.enhancementStatus?.value) {
-          null => 'n/a',
-          final status when status.isBypassed =>
-            EnhancementStatus.sourceOutOfRangeMessage,
-          final status => status.headline,
-        }}',
+        '增强状态 = ${widget.enhancementStatus == null
+            ? 'n/a'
+            : enhancementStatusLabel(widget.enhancementStatus!.value)}',
       )
       ..writeln('倍速锁 = ${ctrl.speedLocked ? '锁定 1.0x' : '未锁定'}')
       ..writeln('estimated-vf-fps = ${telemetry.estimatedVfFps?.toStringAsFixed(3) ?? 'n/a'}')
@@ -519,7 +517,7 @@ class MediaStatsOverlayState extends State<MediaStatsOverlay> {
             _kv('gpu-api', telemetry.gpuApi),
             _kv('hwdec / current', '${telemetry.hwdec} / ${telemetry.hwdecCurrent}'),
             _kv('vf', telemetry.vf.isEmpty ? '(empty)' : telemetry.vf, maxLines: 3),
-            _kv('增强槽位', 'S${ctrl.activeSlot} · ${ctrl.activeSlotSpec.name}'),
+            _kv('增强槽位', qualitySlotLabelWithModel(ctrl.activeSlotSpec)),
             if (widget.enhancementStatus != null)
               ValueListenableBuilder<EnhancementStatus>(
                 valueListenable: widget.enhancementStatus!,
@@ -527,9 +525,7 @@ class MediaStatsOverlayState extends State<MediaStatsOverlay> {
                   final bypassed = status.isBypassed;
                   return _kv(
                     '增强状态',
-                    bypassed
-                        ? EnhancementStatus.sourceOutOfRangeMessage
-                        : status.headline,
+                    enhancementStatusLabel(status),
                     highlight: bypassed,
                   );
                 },

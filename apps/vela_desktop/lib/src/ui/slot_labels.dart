@@ -2,25 +2,37 @@ import 'package:vela_core/vela_core.dart';
 
 /// Plain-language primary label for a quality slot (single source of truth).
 ///
-/// Maps technical slot capabilities directly to user-facing terms:
-/// `'原画'`, `'超分'`, `'补帧'`, or `'超分+补帧'`.
+/// A Vela slot keeps its semantic label when the user replaces its chain.
 String qualitySlotPrimaryLabel(QualitySlotSpec spec) {
   if (spec.slotIndex == 0 || (!spec.usesUpscale && !spec.usesRife)) {
-    return '原画';
+    return QualityTierLabels.passthrough;
   }
-  if (spec.usesUpscale && spec.usesRife) return '超分+补帧';
-  if (spec.usesRife) return '补帧';
-  return '超分';
+  return switch (spec.tier) {
+    QualityTier.flagship => QualityTierLabels.dualEngine,
+    QualityTier.upscaleOnly => QualityTierLabels.upscale,
+    QualityTier.interpolationOnly => QualityTierLabels.interpolate,
+    _ when spec.usesUpscale && spec.usesRife => QualityTierLabels.dualEngine,
+    _ when spec.usesRife => QualityTierLabels.interpolate,
+    _ => QualityTierLabels.upscale,
+  };
 }
 
 /// Plain-language primary label for an [EnhancementPreset].
-String enhancementPresetPrimaryLabel(EnhancementPreset preset) {
-  return switch (preset) {
-    EnhancementPreset.s0Passthrough => '原画',
-    EnhancementPreset.s1UpscaleRife => '超分+补帧',
-    EnhancementPreset.s2AjiBalanced => '超分',
-    EnhancementPreset.s3RifeOnly => '补帧',
-  };
+String enhancementPresetPrimaryLabel(EnhancementPreset preset) =>
+    preset.displayName;
+
+String enhancementStatusLabel(EnhancementStatus status) =>
+    switch (status.activation) {
+      EnhancementActivation.active =>
+        '${enhancementPresetPrimaryLabel(status.effectivePreset)} 已启用',
+      EnhancementActivation.ready => '${QualityTierLabels.passthrough}直通',
+      _ => status.headline,
+    };
+
+String qualitySlotLabelWithModel(QualitySlotSpec spec) {
+  final primary = qualitySlotPrimaryLabel(spec);
+  final model = qualitySlotModelSubtitle(spec);
+  return model == null ? primary : '$primary · $model';
 }
 
 /// Resolves a plain-language label for a persisted slot index on home cards.
@@ -30,7 +42,7 @@ String qualitySlotLabelForIndex(int slotIndex, List<QualitySlotSpec> slots) {
       return qualitySlotPrimaryLabel(slot);
     }
   }
-  return slotIndex == 0 ? '原画' : '画质档位 $slotIndex';
+  return slotIndex == 0 ? QualityTierLabels.passthrough : '画质档位 $slotIndex';
 }
 
 final RegExp _slotNumberTokenPattern = RegExp(
@@ -64,6 +76,7 @@ String? qualitySlotModelSubtitle(QualitySlotSpec spec) {
   if (cleaned.isEmpty) return null;
 
   cleaned = cleaned
+      .replaceAll(RegExp(r'超分\s*\+\s*补帧'), QualityTierLabels.dualEngine)
       .replaceAll(_jargonAssignmentPattern, ' ')
       .replaceAll(_jargonKeywordPattern, ' ')
       .replaceAll(_slotNumberTokenPattern, ' ')
@@ -84,13 +97,12 @@ String? qualitySlotModelSubtitle(QualitySlotSpec spec) {
   if (parts.isEmpty) return null;
   final result = parts.join(' · ');
   final primary = qualitySlotPrimaryLabel(spec);
-  if (result == primary || result == '原画' || result == '原画直通' || result == '直通') {
+  if (result == primary || result == QualityTierLabels.passthrough ||
+      result == '${QualityTierLabels.passthrough}直通' || result == '直通') {
     return null;
   }
   return result;
 }
 
-/// Tier suffix derived from the parsed chain flags (never from slot index).
-/// Shared by the playback OSD quality pill and other slot surfaces so labels
-/// stay consistent.
+/// Shared by the playback OSD quality pill and other slot surfaces.
 String slotTierSuffix(QualitySlotSpec spec) => qualitySlotPrimaryLabel(spec);

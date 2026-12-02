@@ -2,6 +2,8 @@
 import 'package:flutter/material.dart';
 import 'package:vela_core/vela_core.dart';
 
+import 'slot_labels.dart';
+
 /// Stable accent colour for one [EnhancementActivation] value.
 ///
 /// Kept in one place so the empty-stage capsule, the i/T row and the control
@@ -58,7 +60,7 @@ class EnhancementStatusCapsule extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final color = enhancementActivationColor(status.activation);
-    final label = status.headline;
+    final label = enhancementStatusLabel(status);
     return Semantics(
       label: '增强状态：$label',
       button: onTap != null,

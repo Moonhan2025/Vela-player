@@ -34,6 +34,7 @@ class EnhancementRuntimeInspection {
     this.confReadError,
     this.confContent,
     this.slots = const <QualitySlotSpec>[],
+    this.chainOptions = const <EnhancementChainOption>[],
     this.ajiDllPresent = false,
     this.ajiDllPath,
     this.ajiTrtDllPresent = false,
@@ -62,6 +63,7 @@ class EnhancementRuntimeInspection {
   /// the file is only read once per inspection.
   final String? confContent;
   final List<QualitySlotSpec> slots;
+  final List<EnhancementChainOption> chainOptions;
 
   final bool ajiDllPresent;
   final String? ajiDllPath;
@@ -138,11 +140,13 @@ class EnhancementRuntimeInspection {
 
 /// Scans [rootPath] for the AnimeJaNai runtime layout. Never throws.
 Future<EnhancementRuntimeInspection> inspectEnhancementRuntime(
-  String rootPath,
-) => Isolate.run(() => _inspectEnhancementRuntime(rootPath));
+  String rootPath, {
+  EnhancementChainOrigin origin = EnhancementChainOrigin.byor,
+}) => Isolate.run(() => _inspectEnhancementRuntime(rootPath, origin));
 
 Future<EnhancementRuntimeInspection> _inspectEnhancementRuntime(
   String rootPath,
+  EnhancementChainOrigin origin,
 ) async {
   final root = normalizeRuntimePath(rootPath);
   if (root.isEmpty) {
@@ -206,8 +210,8 @@ Future<EnhancementRuntimeInspection> _inspectEnhancementRuntime(
       await _findFirstFile(inferenceDir, 'nvinfer_11.dll', maxDepth: 4);
 
   final modelDir = Directory(p.join(animejanaiDir.path, 'onnx'));
-  final onnxFiles = await _listFilesBounded(modelDir, maxDepth: 2);
-  final onnxCount = onnxFiles
+  final modelFiles = await _listFilesBounded(modelDir, maxDepth: 2);
+  final onnxCount = modelFiles
       .where((file) => file.path.toLowerCase().endsWith('.onnx'))
       .length;
 
@@ -221,6 +225,14 @@ Future<EnhancementRuntimeInspection> _inspectEnhancementRuntime(
   try {
     rife426ModelPresent = await rife426File.exists();
   } catch (_) {}
+  final chainOptions = confContent == null
+      ? const <EnhancementChainOption>[]
+      : await _readChainOptions(
+          confContent,
+          origin,
+          modelFiles,
+          await _listFilesBounded(rifeDir, maxDepth: 0),
+        );
 
   final statsFile = File(
     p.join(animejanaiDir.path, 'currentanimejanai.log'),
@@ -236,6 +248,7 @@ Future<EnhancementRuntimeInspection> _inspectEnhancementRuntime(
     confReadError: confReadError,
     confContent: confContent,
     slots: slots,
+    chainOptions: chainOptions,
     ajiDllPresent: ajiDllPresent,
     ajiDllPath:
         ajiDllPresent ? normalizeRuntimePath(ajiFile.path) : null,
@@ -254,6 +267,138 @@ Future<EnhancementRuntimeInspection> _inspectEnhancementRuntime(
     statsLogPath:
         statsLogPresent ? normalizeRuntimePath(statsFile.path) : null,
   );
+}
+
+Future<List<EnhancementChainOption>> _readChainOptions(
+  String content,
+  EnhancementChainOrigin origin,
+  List<File> modelFiles,
+  List<File> rifeFiles,
+) async {
+  final models = _indexModels(modelFiles);
+  final rifeModels = _indexModels(rifeFiles);
+  final availability = <String, bool>{};
+
+  Future<bool> hasModel(Map<String, List<File>> inventory, String name) async {
+    for (final file in inventory[name.toLowerCase()] ?? const <File>[]) {
+      final cached = availability[file.path];
+      if (cached ?? await _hasModelBytes(file)) {
+        availability[file.path] = true;
+        return true;
+      }
+      availability[file.path] = false;
+    }
+    return false;
+  }
+
+  final options = <EnhancementChainOption>[];
+  final sections = AnimeJaNaiQualityEngine.readConfSections(content);
+  for (final section in sections.entries) {
+    final match = AnimeJaNaiQualityEngine.slotHeaderPattern.firstMatch(section.key);
+    final slot = int.tryParse(match?.group(1) ?? '');
+    if (slot == null || slot == 0 || section.key != 'slot_$slot') continue;
+
+    final chains = <String, Map<String, String>>{};
+    for (final entry in section.value.entries) {
+      final match = AnimeJaNaiQualityEngine.chainKeyPattern.firstMatch(entry.key);
+      if (match == null) continue;
+      final chain = chains.putIfAbsent(match.group(1)!, () => <String, String>{});
+      chain[entry.key.substring(match.end)] = entry.value;
+    }
+    for (final entry in chains.entries) {
+      final chain = entry.value;
+      final usesUpscale = chain['upscale']?.toLowerCase() == 'yes';
+      final usesRife = chain['rife']?.toLowerCase() == 'yes';
+      if (!usesUpscale && !usesRife) continue;
+
+      final modelNames = <String>[
+        if (usesUpscale)
+          for (final field in chain.entries)
+            if (RegExp(r'^model_\d+_name$').hasMatch(field.key) &&
+                field.value.isNotEmpty)
+              field.value,
+      ];
+      if (usesUpscale &&
+          (chain['model_1_name']?.isNotEmpty != true ||
+              !(await Future.wait(modelNames.map((name) => hasModel(models, name))))
+                  .every((available) => available))) {
+        continue;
+      }
+      final rifeVersion = _rifeVersion(chain['rife_model']);
+      if (usesRife &&
+          (rifeVersion == null ||
+              !await hasModel(rifeModels, 'rife_v$rifeVersion'))) {
+        continue;
+      }
+
+      final summary = <String>[
+        for (final model in modelNames)
+          if (_safeDisplayName(model) case final String name) name,
+        if (usesRife) 'RIFE $rifeVersion',
+      ].join(' · ');
+      final profileName = _safeDisplayName(section.value['profile_name']);
+      options.add(EnhancementChainOption(
+        id: '${origin.name}:s$slot:${entry.key}',
+        sourceSlot: slot,
+        chainKey: entry.key,
+        label: profileName == null || chains.length == 1
+            ? profileName ?? '槽位 $slot · 链 ${entry.key.substring(6)}'
+            : '$profileName · 链 ${entry.key.substring(6)}',
+        slotCategory: switch ((usesUpscale, usesRife)) {
+          (true, true) => EnhancementConfigurableSlot.dualEngine,
+          (true, false) => EnhancementConfigurableSlot.upscale,
+          _ => EnhancementConfigurableSlot.interpolate,
+        },
+        origin: origin,
+        usesRife: usesRife,
+        modelSummary: summary,
+      ));
+    }
+  }
+  options.sort((a, b) {
+    final bySlot = a.sourceSlot.compareTo(b.sourceSlot);
+    return bySlot == 0 ? a.chainKey.compareTo(b.chainKey) : bySlot;
+  });
+  return List<EnhancementChainOption>.unmodifiable(options);
+}
+
+Map<String, List<File>> _indexModels(List<File> files) {
+  final models = <String, List<File>>{};
+  for (final file in files) {
+    final ext = p.extension(file.path).toLowerCase();
+    if (!const <String>{'.onnx', '.engine', '.trt'}.contains(ext)) continue;
+    final basename = p.basename(file.path).toLowerCase();
+    for (final key in <String>[basename, p.basenameWithoutExtension(basename)]) {
+      models.putIfAbsent(key, () => <File>[]).add(file);
+    }
+  }
+  return models;
+}
+
+Future<bool> _hasModelBytes(File file) async {
+  try {
+    return await file.length() > 0;
+  } on FileSystemException {
+    return false;
+  }
+}
+
+String? _rifeVersion(String? model) {
+  // The config v3 selector uses values such as 426 for rife_v4.26.onnx.
+  final selector = model == null || model.isEmpty ? '426' : model;
+  if (RegExp(r'^\d{2,3}$').hasMatch(selector)) {
+    return '${selector[0]}.${selector.substring(1)}';
+  }
+  final version = RegExp(r'^(?:rife_v)?(\d+\.\d+)(?:\.onnx)?$')
+      .firstMatch(selector.toLowerCase());
+  return version?.group(1);
+}
+
+String? _safeDisplayName(String? raw) {
+  if (raw == null || raw.isEmpty || RegExp(r'[:/\\\x00-\x1f]').hasMatch(raw)) {
+    return null;
+  }
+  return raw.length > 120 ? '${raw.substring(0, 120)}…' : raw;
 }
 
 /// Picks the adapter that represents the enhancement device: an active NVIDIA

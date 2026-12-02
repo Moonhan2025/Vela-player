@@ -10,7 +10,7 @@ import '../config/vela_data_dir.dart';
 ///
 /// The document lives next to the other machine-local state files under
 /// `%LOCALAPPDATA%\Vela` and records only enhancement preferences (enabled
-/// flag, preset ladder position and the user-bound BYOR runtime root).
+/// flag, preset, runtime source, proxy override and semantic slot bindings).
 ///
 /// Design constraints (M5a):
 /// - Atomic writes: serialize to a sibling `$filePath.tmp` first, then rename
@@ -152,8 +152,9 @@ class VelaEnhancementStore {
       }
       final file = File(filePath);
       await file.parent.create(recursive: true);
-      final payload =
-          const JsonEncoder.withIndent('  ').convert(_preferences.toJson());
+      final payload = const JsonEncoder.withIndent('  ').convert(
+        _preferences.toJson(),
+      );
       final temp = File('$filePath.tmp');
       await temp.writeAsString(payload);
       await temp.rename(filePath);

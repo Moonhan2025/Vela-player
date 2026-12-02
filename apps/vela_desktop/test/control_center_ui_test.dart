@@ -389,7 +389,7 @@ void main() {
         ),
         (
           testEnhancementStatus(activation: EnhancementActivation.active),
-          'S1 超分 + RIFE 4.26 已启用',
+          '双擎 已启用',
         ),
         (
           testEnhancementStatus(activation: EnhancementActivation.bypassed),
@@ -418,10 +418,9 @@ void main() {
         find.text(EnhancementStatus.sourceOutOfRangeMessage),
         findsWidgets,
       );
-      // Bypassed is never active: the effective slot must read S0 even though
-      // the requested preset's slot was resolved.
+      // A bypassed preset displays the effective passthrough tier.
       expect(
-        find.text('当前生效 S0 原画直通 · 槽位 S0'),
+        find.text('当前生效 原画'),
         findsOneWidget,
       );
     });
@@ -872,7 +871,7 @@ void main() {
           findsOneWidget,
         );
         expect(
-          find.textContaining('已安装基础超分包（S2 可用；S1/S3 需补装 RIFE 4.26）'),
+          find.textContaining('已安装基础超分包（超分可用，双擎与补帧默认链需 RIFE 4.26）'),
           findsOneWidget,
         );
 
