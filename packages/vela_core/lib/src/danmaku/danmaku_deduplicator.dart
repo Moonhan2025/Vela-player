@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'package:meta/meta.dart';
 
+import '../text/text_similarity.dart';
 import 'danmaku_pipeline.dart';
 
 /// Tuning parameters for a given [DanmakuDedupStrength].
@@ -261,7 +262,7 @@ abstract final class DanmakuDeduplicator {
       final numericSig = _extractNumericSignature(nearKey);
       Map<String, int>? bigrams;
       if (nearKey.length >= options.minFuzzyLength) {
-        bigrams = _extractBigrams(nearKey);
+        bigrams = textBigrams(nearKey);
         final modeIndex = fuzzyIndex[c.mode];
         if (modeIndex != null && bigrams.isNotEmpty) {
           visitStamp++;
@@ -301,7 +302,7 @@ abstract final class DanmakuDeduplicator {
                 continue;
               }
 
-              final score = _bigramDice(
+              final score = bigramDice(
                 bigrams,
                 nearKey.length - 1,
                 candidate.bigrams,
@@ -378,7 +379,7 @@ abstract final class DanmakuDeduplicator {
   /// symbols, normalize anime slang (`2333+` -> `233`, `6666+` -> `666`), and
   /// collapse 3+ repeated non-digit characters to 2 (`哈哈哈哈哈` -> `哈哈`).
   static String normalizeNear(String raw) {
-    final halfWidth = _toHalfWidth(raw).toLowerCase();
+    final halfWidth = toHalfWidth(raw).toLowerCase();
     final stripped = halfWidth.replaceAll(_nonWordUnicodeRegex, '');
     if (stripped.isEmpty) return '';
 
@@ -428,58 +429,15 @@ abstract final class DanmakuDeduplicator {
       ..sort((a, b) => a.timestamp.compareTo(b.timestamp));
   }
 
-  static String _toHalfWidth(String input) {
-    final buf = StringBuffer();
-    for (final code in input.codeUnits) {
-      if (code == 0x3000) {
-        buf.writeCharCode(0x20);
-      } else if (code >= 0xFF01 && code <= 0xFF5E) {
-        buf.writeCharCode(code - 0xFEE0);
-      } else {
-        buf.writeCharCode(code);
-      }
-    }
-    return buf.toString();
-  }
-
   static String _extractNumericSignature(String normalized) {
     final matches = _digitsRegex.allMatches(normalized);
     if (matches.isEmpty) return '';
     return matches.map((m) => m.group(0)!).join(',');
   }
 
-  static Map<String, int> _extractBigrams(String s) {
-    final map = <String, int>{};
-    for (var i = 0; i < s.length - 1; i++) {
-      final bg = s.substring(i, i + 2);
-      map[bg] = (map[bg] ?? 0) + 1;
-    }
-    return map;
-  }
-
   static Iterable<String> _selectIndexKeys(Map<String, int> bigrams) {
     if (bigrams.length <= 8) return bigrams.keys;
     return bigrams.keys.take(8);
-  }
-
-  static double _bigramDice(
-    Map<String, int> a,
-    int totalA,
-    Map<String, int> b,
-    int totalB,
-  ) {
-    final denom = totalA + totalB;
-    if (denom <= 0) return 0.0;
-    final smaller = a.length <= b.length ? a : b;
-    final larger = a.length <= b.length ? b : a;
-    var intersection = 0;
-    for (final entry in smaller.entries) {
-      final other = larger[entry.key];
-      if (other != null) {
-        intersection += math.min(entry.value, other);
-      }
-    }
-    return (2.0 * intersection) / denom;
   }
 }
 
