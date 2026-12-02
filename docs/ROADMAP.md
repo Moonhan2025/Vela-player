@@ -2,10 +2,9 @@
 
 > **核心愿景**：以「作品（剧集）」为中心，打破片源、弹幕与画质引擎的绑定——打造「片源无关 × 弹幕永存 × 画质越级」的 `mpv` 内核多平台看番平台。
 
-> **当前状态（2026-12-02）**：
-> - **最新已发布正式版本**：Stage 1 · M5.2 **v0.9.2 已发布**（tag `v0.9.2`；安装器与便携包已挂 `main` README）。
-> - **当前集成候选版本（待真机 A–D 验收）**：Stage 1 · M5.3 **v0.9.3**（版本线 `0.9.3+13`，尚未正式发布）已完成 4 大支柱代码集成与双包自动化单测门禁，**待真机 A–D 验收**：① 启动/预检 Isolate 下沉、`PlaybackLoadingOverlay` 0ms 舞台直进、窗口坐标持久化与主页系列归并封面预加载；② 可控三卡槽增强（`双擎 / 超分 / 补帧`）与语义化；③ 控制中心「基本与播放」重构（硬解策略、画面比例、全局字体、自动续播/缩略图开关）；④ 新增控制中心「关于 Vela」页与 `0.9.3` 版本对齐。
-> - **合规与边界**：新增 `OpenCC`（Apache-2.0，来源 `BYVoid/OpenCC v1.4.2` 字符映射表，`packages/vela_core/LICENSE-OpenCC`）登记；官方 Manifest 仍锁定上游 AnimeJaNai 3.12.5 且仅记录元信息，3 个组件摘要已核实（3/3），**TensorRT Runtime 与 RIFE 组件许可仍为显式 `unresolved`**，零 rehost，零新增第三方二进制。上一正式版 M5.1 **v0.9.1**（tag `v0.9.1`）、M5b **v0.9.0**（tag `v0.9.0`）、M5a **v0.8.0**（tag `v0.8.0` / `009a61e`）与 M4 **v0.7.2**（tag `v0.7.2`）均已发布；真 `.engine` 构建、builder pack、`v0.10.0` 及 Stage 2（`v1.0.0+`）尚未开始。
+> **当前状态（2026-12-03）**：
+> - **最新已发布正式版本**：Stage 1 · M5.3 **v0.9.3 已发布**（tag `v0.9.3`，版本线 `0.9.3+13`；已完成双包 732/732 门禁与真机 A–D 全项验收，安装器与便携包同步 `main` README）：① 主页极简去工程胶囊与最近观看零闪现微封面、16MB MD5/预检 Isolate 化、0ms 载入过渡与窗口记忆；② 全站四档统一 `原画 / 超分 / 补帧 / 双擎` 与三语义卡槽自由装模（BYOR 只读）；③ 控制中心默认首屏「基本与播放」（硬解含 N 卡自动 `nvdec` 与 R1 护栏、画面比例、安全中文回退字体、13–36ms 实时缩略图与开关、默认音轨勾选修复与同系列记轨、顶部弹幕下调避让顶栏）；④ 独立「关于 Vela」双列卡片页。
+> - **合规与边界**：新增 `OpenCC`（Apache-2.0，来源 `BYVoid/OpenCC v1.4.2` 字符映射表，`packages/vela_core/LICENSE-OpenCC`）登记；官方 Manifest 仍锁定上游 AnimeJaNai 3.12.5 且仅记录元信息，3 个组件摘要已核实（3/3），**TensorRT Runtime 与 RIFE 组件许可仍为显式 `unresolved`**，零 rehost，零新增第三方二进制。此前正式版 M5.2 **v0.9.2**（tag `v0.9.2`）、M5.1 **v0.9.1**（tag `v0.9.1`）、M5b **v0.9.0**（tag `v0.9.0`）、M5a **v0.8.0**（tag `v0.8.0` / `009a61e`）与 M4 **v0.7.2**（tag `v0.7.2`）均已发布；真 `.engine` 构建、builder pack、`v0.10.0` 及 Stage 2（`v1.0.0+`）尚未开始。
 
 ---
 
@@ -95,12 +94,12 @@
 - **Vela 自研弹幕引擎 v2**：跨源高能波形互相关自动对齐、同义复读爆发聚类（`×N`）、多维匹配置信度打分；桌面渲染分片/滑动时间窗（万条 `< 2 ms`）、`150ms` 预热与帧光栅配额、`24 MB` 显存字节上限 LRU；离线三档简繁转换（`OpenCC v1.4.2` Apache-2.0）与精细弹幕样式设置。
 - **Windows 原地自更新**：应用内自动更新与本地 `.exe`/`.zip` 原地升级、Pre-release 实验版通道、强制 `SHA256SUMS.txt` 校验、安装版覆盖升级与便携版防 DLL 锁同卷原子交接回滚（100% 保护 `VelaDataDir` 与受管运行时）。
 
-**M5.3 集成（v0.9.3 / 0.9.3+13 · 待真机 A–D 验收）**
+**M5.3 交付（v0.9.3 已发布 / tag `v0.9.3` · 0.9.3+13）**
 
-- **启动、加载与主页封面预加载提速**：16MB 局部 MD5 与 BYOR 预检探测/哈希下沉后台 Isolate；0ms 秒进播放舞台叠加非阻塞 `PlaybackLoadingOverlay`；窗口坐标与最大化状态持久化及跨显示器安全边界回退（`WindowRectBounds` / `vela_settings.json`）；空态主页按系列归并最近观看并预加载有界封面缓存（`RecentThumbCache`），弹幕默认滚动时长调至 `12s`。
-- **可控三卡槽增强（`双擎 / 超分 / 补帧`）与语义化**：`EnhancementConfigurableSlot` / `EnhancementSlotBindings` / `QualityTierLabels` 全站统一语义命名（清理 `超分+补帧` 残余）；`EnhancementConfOverlay` 独立覆写三卡槽并按签名重建 `@aji`；控制中心三卡槽通过 `ValueListenableBuilder` 局部刷新接入 `EnhancementService`，跨语义绑链后 OSD 保持语义档位、RIFE 同步遵循实际链能力。
-- **控制中心「基本与播放」重构**：新增自动续播、最小化自动暂停、缩略图预览开关、硬件解码模式与 AI 增强 `nvdec` 自动锁定、默认画面比例（联动 OSD 画面比例切换卡）及全局字体预设/自定义实时生效。
-- **控制中心「关于 Vela」与版本对齐**：新增 `AboutVelaPane`（版本、检查更新、更新日志、项目/许可/致谢与诊断入口）并对齐 `0.9.3+13`；官方 Manifest 仍锁定 AnimeJaNai 3.12.5（TensorRT Runtime 与 RIFE 许可保持 `unresolved`），待真机 A–D 验收后发布。
+- **主页极简、启动与封面零闪现**：16MB 局部 MD5 与 BYOR 预检探测/哈希下沉后台 Isolate；0ms 秒进播放舞台叠加非阻塞 `PlaybackLoadingOverlay`；窗口坐标与最大化状态持久化及跨显示器安全边界回退（`WindowRectBounds` / `vela_settings.json`）；空态主页去工程胶囊与只读画质栏，按系列归并最近观看并预加载有界封面缓存（`RecentThumbCache`），弹幕默认滚动时长调至 `12s`，顶部弹幕下调避让 `48px` 顶栏。
+- **可控三卡槽增强（`双擎 / 超分 / 补帧`）与语义化**：`EnhancementConfigurableSlot` / `EnhancementSlotBindings` / `QualityTierLabels` 全站统一语义命名（清理 `超分+补帧` 残余）；`EnhancementConfOverlay` 独立覆写三卡槽并按签名重建 `@aji`；控制中心三卡槽通过 `ValueListenableBuilder` 局部刷新接入 `EnhancementService`，跨语义绑链后 OSD 保持语义档位、RIFE 同步遵循实际链能力；预设路径超边界自动旁路三处状态单源同步。
+- **控制中心「基本与播放」重构**：新增自动续播、最小化自动暂停、缩略图预览开关与 13–36ms 实时跟手 `168×94` 预览、硬件解码模式（N 卡自动 `nvdec` + AI 增强 R1 强锁防撞）、默认画面比例（联动 OSD 快捷切换）、默认音轨勾选修复与同系列记轨、全局字体预设/自定义安全中文回退。
+- **控制中心「关于 Vela」与版本对齐**：新增 `AboutVelaPane`（版本、检查更新、更新日志、项目/许可/致谢与诊断入口）并对齐 `0.9.3+13`；官方 Manifest 仍锁定 AnimeJaNai 3.12.5（TensorRT Runtime 与 RIFE 许可保持显式 `unresolved`），已完成双包 732/732 门禁与真机 A–D 验收。
 
 **M5a 非目标**：不 rehost / 随包携带任何 `aji*.dll`、`nvinfer_11.dll`、`.onnx`、`.engine`；不做非 NVIDIA 增强（GLSL / DirectML / NCNN）、真 engine 构建、builder pack、下载器 / 7z、自适应降档、常驻侧边栏多页壳、Win32 HWND 切页、媒体库 / 海报墙与第三方扩源；不改 `docs/assets/*.svg` 与 README 整体版式。
 
