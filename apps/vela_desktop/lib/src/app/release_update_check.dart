@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:http/http.dart' as http;
+import 'package:vela_core/vela_core.dart';
 
 import 'app_version.dart';
 
@@ -29,8 +30,11 @@ class SemanticVersion implements Comparable<SemanticVersion> {
   final String? prerelease;
 
   static final RegExp _pattern = RegExp(
-    r'^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z][0-9A-Za-z.-]*))?(?:\+[0-9A-Za-z.-]+)?$',
+    r'^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)'
+    r'(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?'
+    r'(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$',
   );
+  static final RegExp _numericIdentifier = RegExp(r'^\d+$');
 
   /// Returns `null` for tags such as `m2-portable-r4`, which must be ignored
   /// by the update check.
@@ -41,11 +45,17 @@ class SemanticVersion implements Comparable<SemanticVersion> {
     final minor = int.tryParse(match.group(2) ?? '');
     final patch = int.tryParse(match.group(3) ?? '');
     if (major == null || minor == null || patch == null) return null;
+    final prerelease = match.group(4);
+    if (prerelease != null && prerelease.split('.').any(
+      (id) => id.length > 1 && id.startsWith('0') && _numericIdentifier.hasMatch(id),
+    )) {
+      return null;
+    }
     return SemanticVersion(
       major: major,
       minor: minor,
       patch: patch,
-      prerelease: match.group(4),
+      prerelease: prerelease,
     );
   }
 
@@ -72,15 +82,13 @@ class SemanticVersion implements Comparable<SemanticVersion> {
     for (var i = 0; i < length; i++) {
       final a = leftIds[i];
       final b = rightIds[i];
-      final aNumber = int.tryParse(a);
-      final bNumber = int.tryParse(b);
-      if (aNumber != null && bNumber != null) {
-        if (aNumber != bNumber) return aNumber.compareTo(bNumber);
-        continue;
+      final aNumeric = _numericIdentifier.hasMatch(a);
+      final bNumeric = _numericIdentifier.hasMatch(b);
+      if (aNumeric && bNumeric && a.length != b.length) {
+        return a.length.compareTo(b.length);
       }
       // Numeric identifiers always have lower precedence than alphanumeric.
-      if (aNumber != null) return -1;
-      if (bNumber != null) return 1;
+      if (aNumeric != bNumeric) return aNumeric ? -1 : 1;
       final result = a.compareTo(b);
       if (result != 0) return result;
     }
@@ -105,6 +113,10 @@ class VelaReleaseInfo {
     required this.tagName,
     required this.version,
     required this.htmlUrl,
+    this.installer,
+    this.portable,
+    this.checksums,
+    this.isPrerelease = false,
   });
 
   final String tagName;
@@ -112,9 +124,24 @@ class VelaReleaseInfo {
 
   /// Validated `https://github.com/Moonhan2025/Vela-player/releases/...` page.
   final String htmlUrl;
+  final VelaReleaseAsset? installer;
+  final VelaReleaseAsset? portable;
+  final VelaReleaseAsset? checksums;
+  final bool isPrerelease;
+
+  VelaReleaseAsset? packageFor(UpdateInstallMode mode) =>
+      mode == UpdateInstallMode.installer ? installer : portable;
 
   @override
   String toString() => 'VelaReleaseInfo($tagName, $htmlUrl)';
+}
+
+class VelaReleaseAsset {
+  const VelaReleaseAsset(this.name, this.url, this.size);
+
+  final String name;
+  final Uri url;
+  final int size;
 }
 
 /// Only GitHub release pages of this repository may be handed to the browser.
@@ -136,16 +163,7 @@ bool isLaunchableReleaseUrl(String raw) {
       .hasMatch(raw.trim());
 }
 
-/// Read-only release lookup.
-///
-/// Design constraints (ADR: no silent updates):
-/// - one unauthenticated GitHub API request, 10 newest releases;
-/// - only `v?X.Y.Z(-pre)` tags are considered, so `m2-portable-*` tags are
-///   ignored by construction;
-/// - [draft] releases and (for a stable build) prereleases are skipped;
-/// - network errors, 403s and malformed JSON resolve to `null` silently;
-/// - nothing is ever downloaded or installed: the caller only opens the
-///   release page in the system browser after the user asks for it.
+/// GitHub release metadata lookup for the title bar and update settings.
 class ReleaseUpdateChecker {
   ReleaseUpdateChecker({
     http.Client? client,
@@ -176,40 +194,60 @@ class ReleaseUpdateChecker {
   Future<VelaReleaseInfo?> checkForUpdate() async {
     final current = SemanticVersion.tryParse(currentVersion);
     if (current == null) return null;
-
-    final http.Response response;
     try {
-      response = await _client
-          .get(
-            releasesUri,
-            headers: const <String, String>{
-              'Accept': 'application/vnd.github+json',
-            },
-          )
-          .timeout(timeout);
-    } catch (_) {
-      // Offline, DNS failure, TLS error, timeout: stay silent.
-      return null;
-    }
-    if (response.statusCode != 200) return null;
-
-    final Object? decoded;
-    try {
-      decoded = jsonDecode(utf8.decode(response.bodyBytes));
+      return await _findNewest(current, null).timeout(timeout);
     } catch (_) {
       return null;
     }
-    if (decoded is! List<Object?>) return null;
+  }
 
+  /// The settings check reports lookup failures and uses the selected channel.
+  Future<VelaReleaseInfo?> checkChannel(UpdateChannel channel) {
+    final current = SemanticVersion.tryParse(currentVersion);
+    if (current == null) throw const FormatException('当前版本号无效');
+    return _findNewest(current, channel);
+  }
+
+  Future<VelaReleaseInfo?> _findNewest(
+    SemanticVersion current,
+    UpdateChannel? channel,
+  ) async {
+    final stopwatch = Stopwatch()..start();
+    final acceptsPrereleases = channel == null
+        ? current.isPrerelease
+        : channel == UpdateChannel.prerelease;
     VelaReleaseInfo? newest;
-    for (final entry in decoded) {
-      final candidate = _parseEntry(entry, current);
-      if (candidate == null) continue;
-      if (newest == null || candidate.version.compareTo(newest.version) > 0) {
-        newest = candidate;
+    for (var page = 1; ; page++) {
+      final remaining = timeout - stopwatch.elapsed;
+      if (remaining <= Duration.zero) throw TimeoutException('GitHub Releases');
+      final uri = channel == null
+          ? releasesUri
+          : releasesUri.replace(queryParameters: {
+              'per_page': '100',
+              'page': '$page',
+            });
+      final response = await _client.get(uri, headers: const {
+        'Accept': 'application/vnd.github+json',
+      }).timeout(remaining);
+      if (response.statusCode != 200) {
+        throw http.ClientException('GitHub Releases HTTP ${response.statusCode}');
+      }
+      final decoded = jsonDecode(utf8.decode(response.bodyBytes));
+      if (decoded is! List<Object?>) {
+        throw const FormatException('无效的 GitHub Releases 响应');
+      }
+      for (final entry in decoded) {
+        final candidate = _parseEntry(entry, current, acceptsPrereleases);
+        if (candidate == null) continue;
+        if (newest == null || candidate.version.compareTo(newest.version) > 0) {
+          newest = candidate;
+        }
+      }
+      if (channel == null ||
+          !(response.headers['link'] ?? '').contains('rel="next"')) {
+        return newest;
       }
     }
-    return newest;
   }
 
   /// Releases the client owned by this checker (no-op for injected clients).
@@ -217,7 +255,11 @@ class ReleaseUpdateChecker {
     if (_ownsClient) _client.close();
   }
 
-  VelaReleaseInfo? _parseEntry(Object? entry, SemanticVersion current) {
+  VelaReleaseInfo? _parseEntry(
+    Object? entry,
+    SemanticVersion current,
+    bool acceptsPrereleases,
+  ) {
     if (entry is! Map<Object?, Object?>) return null;
     if (entry['draft'] == true) return null;
 
@@ -226,17 +268,60 @@ class ReleaseUpdateChecker {
     final version = SemanticVersion.tryParse(tag);
     if (version == null) return null;
 
-    // Stable builds only look at stable releases.
-    if (!current.isPrerelease && version.isPrerelease) return null;
+    final prerelease = entry['prerelease'] == true || version.isPrerelease;
+    if (prerelease && !acceptsPrereleases) return null;
     if (version.compareTo(current) <= 0) return null;
 
     final htmlUrl = entry['html_url'];
     if (htmlUrl is! String || !isTrustedReleaseUrl(htmlUrl)) return null;
 
+    final assets = entry['assets'];
+    final parsed = assets is List
+        ? assets.map(_parseAsset).nonNulls.toList()
+        : const <VelaReleaseAsset>[];
     return VelaReleaseInfo(
       tagName: tag.trim(),
       version: version,
       htmlUrl: htmlUrl.trim(),
+      isPrerelease: prerelease,
+      installer: _selectAsset(parsed, '.exe', 'setup'),
+      portable: _selectAsset(parsed, '.zip', 'portable'),
+      checksums: parsed.where(
+        (asset) => asset.name.toLowerCase() == 'sha256sums.txt',
+      ).firstOrNull,
     );
+  }
+
+  VelaReleaseAsset? _parseAsset(Object? entry) {
+    if (entry is! Map) return null;
+    final name = entry['name'];
+    final url = entry['browser_download_url'];
+    final size = entry['size'];
+    if (name is! String || !RegExp(r'^[A-Za-z0-9][A-Za-z0-9._-]*$').hasMatch(name) ||
+        url is! String || size is! int || size <= 0) {
+      return null;
+    }
+    final uri = Uri.tryParse(url);
+    if (uri == null || !isTrustedReleaseUrl(url) || uri.userInfo.isNotEmpty ||
+        uri.port != 443 || uri.pathSegments.length != 6 ||
+        uri.pathSegments[3] != 'download' || uri.pathSegments.last != name) {
+      return null;
+    }
+    return VelaReleaseAsset(name, uri, size);
+  }
+
+  VelaReleaseAsset? _selectAsset(
+    List<VelaReleaseAsset> assets,
+    String extension,
+    String preferred,
+  ) {
+    final candidates = assets.where(
+      (asset) => asset.name.toLowerCase().endsWith(extension),
+    ).toList();
+    if (candidates.length == 1) return candidates.single;
+    final matches = candidates.where(
+      (asset) => asset.name.toLowerCase().contains(preferred),
+    ).toList();
+    return matches.length == 1 ? matches.single : null;
   }
 }

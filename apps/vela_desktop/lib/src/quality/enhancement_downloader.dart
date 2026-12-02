@@ -107,43 +107,69 @@ class EnhancementDownloader {
     required ComponentDownloadProgressCallback onProgress,
     void Function()? onVerifying,
   }) async {
-    if (proxy.hasError) {
-      throw EnhancementInstallerException(
-        EnhancementDownloadErrorCode.proxyError,
-        proxy.validationError ?? '代理配置无效',
-      );
-    }
-
-    final urlText = component.downloadUrl.trim();
+    final uri = Uri.tryParse(component.downloadUrl.trim());
     final expectedSize = component.sizeBytes;
-    final expectedSha = component.sha256?.trim().toLowerCase();
-    final initialUri = Uri.tryParse(urlText);
+    final expectedSha = component.sha256;
     if (!component.isVerified ||
         !component.hasDownloadUrl ||
-        initialUri == null ||
-        (initialUri.scheme != 'http' && initialUri.scheme != 'https') ||
+        uri == null ||
         expectedSize == null ||
-        expectedSize <= 0 ||
-        expectedSha == null ||
-        expectedSha.length != 64) {
+        expectedSha == null) {
       throw EnhancementInstallerException(
         EnhancementDownloadErrorCode.manifestIncomplete,
         '组件 ${component.id} 清单信息不完整，无法下载或校验',
       );
     }
+    return downloadFile(
+      uri: uri,
+      fileName: archiveFileName(component),
+      sizeBytes: expectedSize,
+      sha256Hex: expectedSha,
+      proxy: proxy,
+      cancelToken: cancelToken,
+      onProgress: onProgress,
+      onVerifying: onVerifying,
+    );
+  }
 
+  /// Same resumable, verified transfer for a caller-owned cache and file name.
+  Future<String> downloadFile({
+    required Uri uri,
+    required String fileName,
+    required int sizeBytes,
+    required String sha256Hex,
+    required ResolvedProxy proxy,
+    required DownloadCancelToken cancelToken,
+    required ComponentDownloadProgressCallback onProgress,
+    void Function()? onVerifying,
+  }) async {
+    _validateProxy(proxy);
+    final expectedSize = sizeBytes;
+    final expectedSha = sha256Hex.trim().toLowerCase();
+    if ((uri.scheme != 'http' && uri.scheme != 'https') ||
+        uri.host.isEmpty ||
+        p.basename(fileName) != fileName ||
+        fileName == '.' || fileName == '..' ||
+        expectedSize <= 0 ||
+        !RegExp(r'^[a-f0-9]{64}$').hasMatch(expectedSha)) {
+      throw const EnhancementInstallerException(
+        EnhancementDownloadErrorCode.manifestIncomplete,
+        '下载清单信息不完整，无法下载或校验',
+      );
+    }
+    _checkCancelled(cancelToken);
     await Directory(cacheDir).create(recursive: true);
 
-    final finalFile = File(finalArchivePath(component));
-    final partFile = File(partArchivePath(component));
-    final metadataFile = File(metaPath(component));
+    final finalFile = File(p.join(cacheDir, fileName));
+    final partFile = File('${finalFile.path}.part');
+    final metadataFile = File('${finalFile.path}.meta.json');
 
     // Fast path: already downloaded and verified in cache.
     if (await finalFile.exists()) {
       final existingLen = await finalFile.length();
       if (existingLen == expectedSize) {
         onVerifying?.call();
-        if (await _verifySha256(finalFile, expectedSha)) {
+        if (await _verifySha256(finalFile, expectedSha, cancelToken)) {
           onProgress(
             receivedBytes: expectedSize,
             totalBytes: expectedSize,
@@ -163,7 +189,7 @@ class EnhancementDownloader {
         await _deletePartAndMeta(partFile, metadataFile);
       } else if (partLen == expectedSize) {
         onVerifying?.call();
-        if (await _verifySha256(partFile, expectedSha)) {
+        if (await _verifySha256(partFile, expectedSha, cancelToken)) {
           await _deleteIfExists(metadataFile);
           await partFile.rename(finalFile.path);
           onProgress(
@@ -190,7 +216,7 @@ class EnhancementDownloader {
 
       try {
         await _transferWithRangeResets(
-          initialUri: initialUri,
+          initialUri: uri,
           partFile: partFile,
           metadataFile: metadataFile,
           expectedSize: expectedSize,
@@ -252,7 +278,7 @@ class EnhancementDownloader {
       );
     }
 
-    final digestOk = await _verifySha256(partFile, expectedSha);
+    final digestOk = await _verifySha256(partFile, expectedSha, cancelToken);
     if (!digestOk) {
       await _deletePartAndMeta(partFile, metadataFile);
       throw EnhancementInstallerException(
@@ -305,17 +331,53 @@ class EnhancementDownloader {
     }
   }
 
-  Future<_TransferOutcome> _executeSingleTransfer({
-    required Uri initialUri,
-    required int offset,
-    required String? recordedEtag,
-    required File partFile,
-    required File metadataFile,
-    required int expectedSize,
+  /// A bounded metadata read shares the download client's proxy and redirects.
+  Future<String> readSmallText(
+    Uri uri, {
     required ResolvedProxy proxy,
     required DownloadCancelToken cancelToken,
-    required ComponentDownloadProgressCallback onProgress,
+    int maxBytes = 256 * 1024,
   }) async {
+    _checkCancelled(cancelToken);
+    final client = _createClient(proxy);
+    void abort() => client.close(force: true);
+    cancelToken.addListener(abort);
+    try {
+      final response = await _sendWithManualRedirects(
+        client: client,
+        initialUri: uri,
+        offset: 0,
+        cancelToken: cancelToken,
+      );
+      if (response.statusCode != HttpStatus.ok) {
+        throw HttpException('HTTP ${response.statusCode}', uri: uri);
+      }
+      final bytes = <int>[];
+      await for (final chunk in response.timeout(readIdleTimeout)) {
+        _checkCancelled(cancelToken);
+        if (chunk.length > maxBytes - bytes.length) {
+          throw const FormatException('SHA256SUMS.txt 体积超过限制');
+        }
+        bytes.addAll(chunk);
+      }
+      return utf8.decode(bytes);
+    } finally {
+      cancelToken.removeListener(abort);
+      abort();
+    }
+  }
+
+  static void _validateProxy(ResolvedProxy proxy) {
+    if (proxy.hasError) {
+      throw EnhancementInstallerException(
+        EnhancementDownloadErrorCode.proxyError,
+        proxy.validationError ?? '代理配置无效',
+      );
+    }
+  }
+
+  HttpClient _createClient(ResolvedProxy proxy) {
+    _validateProxy(proxy);
     final client = _httpClientFactory();
     client.connectionTimeout = connectTimeout;
     client.findProxy = proxy.findProxyString;
@@ -339,6 +401,21 @@ class EnhancementDownloader {
       );
     }
 
+    return client;
+  }
+
+  Future<_TransferOutcome> _executeSingleTransfer({
+    required Uri initialUri,
+    required int offset,
+    required String? recordedEtag,
+    required File partFile,
+    required File metadataFile,
+    required int expectedSize,
+    required ResolvedProxy proxy,
+    required DownloadCancelToken cancelToken,
+    required ComponentDownloadProgressCallback onProgress,
+  }) async {
+    final client = _createClient(proxy);
     void abortClient() {
       try {
         client.close(force: true);
@@ -527,7 +604,7 @@ class EnhancementDownloader {
       }
 
       final location = response.headers.value(HttpHeaders.locationHeader);
-      await response.drain<void>();
+      await response.timeout(readIdleTimeout).drain<void>();
       if (location == null || location.trim().isEmpty) {
         throw EnhancementInstallerException(
           EnhancementDownloadErrorCode.networkError,
@@ -537,7 +614,9 @@ class EnhancementDownloader {
 
       final nextUri = currentUri.resolve(location.trim());
       final scheme = nextUri.scheme.toLowerCase();
-      if (scheme != 'http' && scheme != 'https') {
+      if ((scheme != 'http' && scheme != 'https') ||
+          (currentUri.scheme == 'https' && scheme != 'https') ||
+          nextUri.host.isEmpty) {
         throw EnhancementInstallerException(
           EnhancementDownloadErrorCode.networkError,
           '不支持的重定向协议: $scheme',
@@ -666,9 +745,26 @@ class EnhancementDownloader {
     return true;
   }
 
-  static Future<bool> _verifySha256(File file, String expectedLowerHex) async {
-    final digest = await sha256.bind(file.openRead()).first;
+  static Future<bool> _verifySha256(
+    File file,
+    String expectedLowerHex,
+    DownloadCancelToken cancelToken,
+  ) async {
+    final digest = await sha256.bind(file.openRead().map((chunk) {
+      _checkCancelled(cancelToken);
+      return chunk;
+    })).first;
+    _checkCancelled(cancelToken);
     return digest.toString().toLowerCase() == expectedLowerHex;
+  }
+
+  static void _checkCancelled(DownloadCancelToken cancelToken) {
+    if (!cancelToken.isInterrupted) return;
+    throw EnhancementInstallerException(
+      EnhancementDownloadErrorCode.cancelled,
+      cancelToken.isPaused ? '下载已暂停' : '下载已取消',
+      isPause: cancelToken.isPaused,
+    );
   }
 
   Future<void> _cancellableDelay(

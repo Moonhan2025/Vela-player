@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:vela_core/vela_core.dart';
+
 import '../config/vela_data_dir.dart';
 
 /// Minimal machine-local preference store for playback UI switches.
@@ -18,6 +20,11 @@ class AppSettingsStore {
 
   bool _autoNextEpisode = true;
   bool _allowSpeedWithEnhancement = false;
+  UpdateChannel _updateChannel = UpdateChannel.stable;
+  Future<void>? _loadFuture;
+  Future<void>? _lastWrite;
+
+  UpdateChannel get updateChannel => _updateChannel;
 
   /// Whether reaching the end of an episode should count down into the next
   /// same-folder episode.
@@ -32,12 +39,19 @@ class AppSettingsStore {
   }
 
   Future<void> load() async {
-    if (!persistToDisk) return;
+    if (persistToDisk) await (_loadFuture ??= _load());
+  }
+
+  Future<void> _load() async {
     final file = File(_stateFilePath);
-    if (!await file.exists()) return;
     try {
+      if (!await file.exists()) return;
       final decoded = jsonDecode(await file.readAsString());
       if (decoded is Map<String, Object?>) {
+        final updates = decoded['updates'];
+        if (updates is Map && updates['channel'] == UpdateChannel.prerelease.name) {
+          _updateChannel = UpdateChannel.prerelease;
+        }
         final playback = decoded['playback'];
         if (playback is Map<String, Object?>) {
           final value = playback['autoNextEpisode'];
@@ -56,33 +70,56 @@ class AppSettingsStore {
   }
 
   Future<void> setAutoNextEpisode(bool value) async {
+    if (persistToDisk) await load();
     _autoNextEpisode = value;
     await _persist();
   }
 
   Future<void> setAllowSpeedWithEnhancement(bool value) async {
+    if (persistToDisk) await load();
     _allowSpeedWithEnhancement = value;
     await _persist();
   }
 
-  /// Rewrites the whole settings map; every persisted key MUST be included
-  /// here or it would be silently dropped on the next write.
-  Future<void> _persist() async {
-    if (!persistToDisk) return;
-    try {
-      final file = File(_stateFilePath);
-      await file.parent.create(recursive: true);
-      await file.writeAsString(
-        const JsonEncoder.withIndent('  ').convert(<String, Object?>{
-          'version': 1,
-          'playback': <String, Object?>{
-            'autoNextEpisode': _autoNextEpisode,
-            'allowSpeedWithEnhancement': _allowSpeedWithEnhancement,
-          },
-        }),
-      );
-    } catch (_) {
-      // Non-fatal persistence failure.
+  Future<void> setUpdateChannel(UpdateChannel value) =>
+      _persist(updateChannel: value);
+
+  // Playback and update settings share one atomic file and one writer.
+  Future<void> _persist({UpdateChannel? updateChannel}) async {
+    if (!persistToDisk) {
+      if (updateChannel != null) _updateChannel = updateChannel;
+      return;
     }
+    await load();
+    Future<void> writeSettings() async {
+      final channel = updateChannel ?? _updateChannel;
+      await _writeSettings(channel);
+      _updateChannel = channel;
+    }
+    final write = _lastWrite?.then((_) => writeSettings()) ?? writeSettings();
+    final settled = _lastWrite = write.then<void>((_) {}, onError: (Object _) {});
+    if (updateChannel != null) {
+      await write;
+    } else {
+      await settled;
+    }
+  }
+
+  Future<void> _writeSettings(UpdateChannel channel) async {
+    final file = File(_stateFilePath);
+    final temp = File('${file.path}.tmp');
+    await file.parent.create(recursive: true);
+    await temp.writeAsString(
+      const JsonEncoder.withIndent('  ').convert(<String, Object?>{
+        'version': 1,
+        'playback': <String, Object?>{
+          'autoNextEpisode': _autoNextEpisode,
+          'allowSpeedWithEnhancement': _allowSpeedWithEnhancement,
+        },
+        'updates': <String, Object?>{'channel': channel.name},
+      }),
+      flush: true,
+    );
+    await temp.rename(file.path);
   }
 }

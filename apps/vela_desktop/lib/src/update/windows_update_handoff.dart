@@ -1,0 +1,262 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:path/path.dart' as p;
+import 'package:vela_core/vela_core.dart';
+
+import '../config/vela_data_dir.dart';
+import '../config/vela_runtime_config.dart';
+import 'windows_update_scripts.dart';
+
+const _applicationName = 'vela_desktop.exe';
+const _uninstallKey = r'HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Vela';
+
+/// Either installed evidence on its own is ambiguous. Never choose the
+/// portable destructive path when the registry or the uninstaller disagrees.
+UpdateInstallMode detectWindowsInstallMode({
+  required String executableDirectory,
+  required Iterable<String> registeredDirectories,
+  required bool hasUninstaller,
+}) {
+  String normalize(String path) {
+    final absolute = p.windows.normalize(path.trim());
+    return absolute.replaceFirst(RegExp(r'[\\/]+$'), '').toLowerCase();
+  }
+  final current = normalize(executableDirectory);
+  final registered = registeredDirectories.any(
+    (path) => p.windows.isAbsolute(path.trim()) && normalize(path) == current,
+  );
+  if (registered != hasUninstaller) {
+    throw const FormatException('安装登记与卸载程序不一致，无法安全识别当前安装形态');
+  }
+  return registered ? UpdateInstallMode.installer : UpdateInstallMode.portable;
+}
+
+typedef WindowsUpdatePlan = ({String script, String path});
+
+class WindowsUpdateHandoff {
+  WindowsUpdateHandoff({
+    String? dataRoot,
+    String? executablePath,
+    int? ownerPid,
+    this.powerShell = 'pwsh.exe',
+    this.waitTimeout = const Duration(seconds: 25),
+    Future<List<String>> Function()? readInstallLocations,
+    this._readProtectedPaths,
+  }) : dataRoot = dataRoot ?? VelaDataDir.current().rootPath,
+       executablePath = executablePath ?? Platform.resolvedExecutable,
+       ownerPid = ownerPid ?? pid,
+       _readInstallLocations = readInstallLocations ?? _queryInstallLocations;
+
+  final String dataRoot;
+  final String executablePath;
+  final int ownerPid;
+  final String powerShell;
+  final Duration waitTimeout;
+  final Future<List<String>> Function() _readInstallLocations;
+  final Future<List<String>> Function()? _readProtectedPaths;
+
+  Directory get updates => Directory(p.join(dataRoot, 'updates'));
+
+  Future<UpdateInstallMode> detectMode() async {
+    final target = await _applicationDirectory();
+    final data = await _canonical(dataRoot);
+    if (p.equals(target, data) || p.isWithin(target, data) || p.isWithin(data, target)) {
+      throw const FormatException('应用目录与 VelaDataDir 重叠，无法执行应用内更新');
+    }
+    final uninstaller = await Directory(target).list(followLinks: false).any(
+      (entry) => entry is File &&
+          RegExp(r'^(?:uninstall.*|uninst)\.exe$', caseSensitive: false)
+              .hasMatch(p.basename(entry.path)),
+    );
+    final locations = await _readInstallLocations();
+    return detectWindowsInstallMode(
+      executableDirectory: target,
+      registeredDirectories: <String>[
+        for (final location in locations)
+          if (p.isAbsolute(location.trim())) await _canonical(location),
+      ],
+      hasUninstaller: uninstaller,
+    );
+  }
+
+  Future<Directory> openWorkspaceRoot() async {
+    final data = await _canonical(dataRoot);
+    final path = await _canonical(updates.path);
+    if (!p.equals(path, p.join(data, 'updates'))) {
+      throw const FormatException('更新目录必须位于 VelaDataDir 内');
+    }
+    return Directory(path).create(recursive: true);
+  }
+
+  Future<String> _applicationDirectory() async {
+    if (!Platform.isWindows || p.basename(executablePath).toLowerCase() != _applicationName) {
+      throw const FormatException('应用内安装仅支持打包的 Windows 版 Vela');
+    }
+    final resolved = await File(executablePath).resolveSymbolicLinks();
+    if (p.basename(resolved).toLowerCase() != _applicationName) {
+      throw const FormatException('无法确认 Vela 可执行文件的位置');
+    }
+    return p.dirname(resolved);
+  }
+
+  /// Extraction processes an archive only inside its private workspace.
+  Future<Directory> stageZip(File zip, Directory work) async {
+    final staging = await Directory(p.join(work.path, 'stage')).create();
+    final script = await File(p.join(work.path, 'extract.ps1'))
+        .writeAsString(extractUpdateZipScript, flush: true);
+    await _runChecked(script.path, [
+      '-Archive', zip.absolute.path,
+      '-Destination', staging.absolute.path,
+    ], '便携包解压失败', timeout: const Duration(minutes: 5));
+    final entries = await staging.list(followLinks: false).toList();
+    final root = entries.length == 1 && entries.single is Directory
+        ? entries.single as Directory
+        : staging;
+    final config = File(p.join(root.path, VelaRuntimeConfig.fileName));
+    if (!await File(p.join(root.path, _applicationName)).exists() ||
+        !await config.exists()) {
+      throw const FormatException('便携包缺少 vela_desktop.exe 或 vela_runtime.json');
+    }
+    final settings = jsonDecode(await config.readAsString());
+    if (settings is! Map<String, Object?>) {
+      throw const FormatException('vela_runtime.json 必须是 JSON 对象');
+    }
+    for (final key in [
+      'ajiRuntimeRoot', 'animejanaiConfPath', 'defaultMediaDir',
+      'danmuApiLauncherPath', 'mpvLogFile',
+    ]) {
+      final value = settings[key];
+      if (value == null) continue;
+      if (value is! String || !_isRelativeRuntimePath(value)) {
+        throw FormatException('vela_runtime.json 的 $key 必须使用包内相对路径');
+      }
+    }
+    return root;
+  }
+
+  static bool _isRelativeRuntimePath(String raw) {
+    final path = raw.trim().replaceAll(r'\', '/');
+    return !path.startsWith('/') && !path.contains(':') &&
+        !path.contains('\x00') && !path.contains('%') &&
+        !path.split('/').contains('..');
+  }
+
+  /// Checks the final target again before any playback resources are closed.
+  Future<WindowsUpdatePlan> prepare({
+    required UpdateInstallMode mode,
+    required Directory work,
+    required String payloadPath,
+  }) async {
+    if (await detectMode() != mode) {
+      throw const FormatException('当前安装形态已变更，请重新选择更新包');
+    }
+    final target = await _applicationDirectory();
+    final data = await _canonical(dataRoot);
+    final protected = await _readProtectedPaths?.call() ?? const <String>[];
+    final plan = await File(p.join(work.path, 'handoff.json')).writeAsString(
+      jsonEncode({
+        'mode': mode.name,
+        'target': target,
+        'data': data,
+        'work': await work.resolveSymbolicLinks(),
+        'log': p.join(data, 'updates', 'handoff.log'),
+        'payload': await _canonical(payloadPath),
+        'ownerPid': ownerPid,
+        'waitMs': waitTimeout.inMilliseconds,
+        'protected': <String>{
+          data,
+          for (final path in protected)
+            if (path.trim().isNotEmpty) await _canonical(path),
+        }.toList(),
+      }),
+      flush: true,
+    );
+    final script = await File(p.join(work.path, 'handoff.ps1'))
+        .writeAsString(windowsUpdateHandoffScript, flush: true);
+    final prepared = (
+      script: await script.resolveSymbolicLinks(),
+      path: await plan.resolveSymbolicLinks(),
+    );
+    await _runChecked(prepared.script, ['-Plan', prepared.path, '-Validate'],
+        '更新交接预检失败', timeout: const Duration(seconds: 30));
+    return prepared;
+  }
+
+  Future<void> waitForSidecar(WindowsUpdatePlan plan) => _runChecked(
+    plan.script, ['-Plan', plan.path, '-WaitForSidecar'], '等待侧车退出失败',
+    timeout: waitTimeout + const Duration(seconds: 10),
+  );
+
+  Future<Process> start(
+    WindowsUpdatePlan plan, {
+    ProcessStartMode mode = ProcessStartMode.detached,
+  }) => _start(plan.script, ['-Plan', plan.path], mode: mode);
+
+  Future<void> _runChecked(
+    String script,
+    List<String> arguments,
+    String message, {
+    required Duration timeout,
+  }) async {
+    final process = await _start(script, arguments);
+    final stdout = process.stdout.drain<void>();
+    final stderr = const Utf8Decoder(allowMalformed: true).bind(process.stderr).join();
+    final exitCode = await process.exitCode.timeout(timeout, onTimeout: () async {
+      process.kill();
+      await process.exitCode;
+      throw FormatException('$message（超时）');
+    });
+    await stdout;
+    final error = (await stderr).trim();
+    if (exitCode != 0) throw FormatException('$message（$error）');
+  }
+
+  Future<Process> _start(
+    String script,
+    List<String> arguments, {
+    ProcessStartMode mode = ProcessStartMode.normal,
+  }) async {
+    try {
+      return await Process.start(
+        powerShell,
+        [
+          '-NoLogo', '-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden',
+          '-ExecutionPolicy', 'Bypass', '-File', script, ...arguments,
+        ],
+        // The helper must not inherit a cwd inside the directory it renames.
+        workingDirectory: updates.absolute.path,
+        mode: mode,
+      );
+    } on ProcessException {
+      throw const FormatException('无法启动更新助手，请确认已安装 PowerShell 7（pwsh）');
+    }
+  }
+
+  static Future<String> _canonical(String raw) async {
+    final absolute = p.normalize(p.absolute(raw.trim()));
+    try {
+      return await File(absolute).resolveSymbolicLinks();
+    } on FileSystemException {
+      // A missing protected child still needs its existing parent resolved.
+      final parent = p.dirname(absolute);
+      if (parent == absolute || parent == '.') return absolute;
+      return p.join(await _canonical(parent), p.basename(absolute));
+    }
+  }
+
+  static Future<List<String>> _queryInstallLocations() async {
+    final results = await Future.wait([
+      for (final view in ['64', '32'])
+        Process.run('reg.exe', ['query', _uninstallKey, '/v', 'InstallLocation', '/reg:$view']),
+    ]);
+    final pattern = RegExp(r'^\s*InstallLocation\s+REG_(?:EXPAND_)?SZ\s+(.+)$',
+        multiLine: true, caseSensitive: false);
+    return [
+      for (final result in results)
+        if (result.exitCode == 0)
+          for (final match in pattern.allMatches(result.stdout as String))
+            match.group(1)!.trim(),
+    ];
+  }
+}

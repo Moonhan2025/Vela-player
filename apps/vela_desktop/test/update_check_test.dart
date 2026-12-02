@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:vela_core/vela_core.dart';
 import 'package:vela_desktop/src/app/release_update_check.dart';
 
 const String _htmlUrl =
@@ -11,14 +12,17 @@ const String _htmlUrl =
 Map<String, Object?> _release(
   String tag, {
   bool draft = false,
+  bool? prerelease,
+  List<Map<String, Object?>> assets = const [],
   String url = _htmlUrl,
 }) {
   return <String, Object?>{
     'tag_name': tag,
     'name': tag,
     'draft': draft,
-    'prerelease': tag.contains('-'),
+    'prerelease': prerelease ?? tag.contains('-'),
     'html_url': url,
+    'assets': assets,
   };
 }
 
@@ -45,6 +49,57 @@ ReleaseUpdateChecker _checker(
 }
 
 void main() {
+  test('explicit stable channel ignores flagged releases and SemVer prereleases', () async {
+    final checker = ReleaseUpdateChecker(
+      currentVersion: '0.9.0-beta.1',
+      client: MockClient((_) async => http.Response(jsonEncode([
+        _release('v1.0.0-rc.1'),
+        _release('v1.0.0', prerelease: true),
+        _release('v2.0.0', draft: true),
+        _release('v0.9.3'),
+      ]), 200)),
+    );
+    expect((await checker.checkChannel(UpdateChannel.stable))?.tagName, 'v0.9.3');
+  });
+
+  test('preview channel paginates and exposes only trusted release assets', () async {
+    Map<String, Object?> asset(String name, {String? url}) => {
+      'name': name, 'size': 123,
+      'browser_download_url': url ??
+          'https://github.com/Moonhan2025/Vela-player/releases/download/v1.0.0-rc.10/$name',
+    };
+    final pages = <String>[];
+    final checker = ReleaseUpdateChecker(
+      currentVersion: '0.9.0',
+      client: MockClient((request) async {
+        final page = request.url.queryParameters['page']!;
+        pages.add(page);
+        return http.Response(
+          jsonEncode(page == '1'
+              ? [_release('v1.0.0-beta.9'), _release('v1.0.0-rc.2')]
+              : [
+                  _release('v1.0.0-rc.10', assets: [
+                    asset('Vela-Setup-rc.exe'),
+                    asset('Vela-rc-portable.zip'),
+                    asset('SHA256SUMS.txt'),
+                    asset('foreign-portable.zip', url: 'https://example.test/foreign-portable.zip'),
+                  ]),
+                  _release('v1.0.0', draft: true),
+                ]),
+          200,
+          headers: page == '1' ? {'link': '<https://unused.test>; rel="next"'} : {},
+        );
+      }),
+    );
+    final release = (await checker.checkChannel(UpdateChannel.prerelease))!;
+    expect(pages, ['1', '2']);
+    expect(release.tagName, 'v1.0.0-rc.10');
+    expect(release.isPrerelease, isTrue);
+    expect(release.installer?.name, 'Vela-Setup-rc.exe');
+    expect(release.portable?.name, 'Vela-rc-portable.zip');
+    expect(release.checksums?.url.pathSegments.last, 'SHA256SUMS.txt');
+  });
+
   test(
     'reports the newest SemVer release newer than the current build',
     () async {

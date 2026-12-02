@@ -1455,7 +1455,7 @@ group('PlaybackSettingsPane (standalone)', () {
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('offline check degrades to a silent "no update" row', (
+    testWidgets('an explicit offline check reports a retryable error', (
       WidgetTester tester,
     ) async {
       final checker = ReleaseUpdateChecker(
@@ -1474,7 +1474,7 @@ group('PlaybackSettingsPane (standalone)', () {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 50));
       expect(
-        find.byKey(const ValueKey<String>('general-update-none')),
+        find.byKey(const ValueKey<String>('general-update-error')),
         findsOneWidget,
       );
       expect(tester.takeException(), isNull);

@@ -1,0 +1,372 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart';
+import 'package:path/path.dart' as p;
+import 'package:vela_core/vela_core.dart';
+
+import '../app/app_settings_store.dart';
+import '../app/release_update_check.dart';
+import '../quality/enhancement_downloader.dart';
+import '../quality/windows_proxy_resolver.dart';
+import 'windows_update_handoff.dart';
+
+/// Runs only on explicit settings actions. Its listeners belong to the
+/// settings pane and live independently of the player and video stage.
+class VelaSelfUpdateController {
+  VelaSelfUpdateController({
+    required this._settings,
+    ReleaseUpdateChecker? checker,
+    WindowsUpdateHandoff? windows,
+    WindowsProxyResolver? proxyResolver,
+    EnhancementDownloader Function(String cacheDir)? downloader,
+    this._shutdownPlayback,
+    void Function()? exitApplication,
+  }) : _checker = checker ?? ReleaseUpdateChecker(),
+       _ownsChecker = checker == null,
+       _windows = windows ?? WindowsUpdateHandoff(),
+       _proxyResolver = proxyResolver ?? WindowsProxyResolver(),
+       _downloader = downloader ?? ((path) => EnhancementDownloader(cacheDir: path)),
+       _exitApplication = exitApplication ?? (() => exit(0));
+
+  final AppSettingsStore _settings;
+  final ReleaseUpdateChecker _checker;
+  final bool _ownsChecker;
+  final WindowsUpdateHandoff _windows;
+  final WindowsProxyResolver _proxyResolver;
+  final EnhancementDownloader Function(String cacheDir) _downloader;
+  final Future<void> Function()? _shutdownPlayback;
+  final void Function() _exitApplication;
+
+  final _channel = ValueNotifier(UpdateChannel.stable);
+  final _progress = ValueNotifier(
+    const UpdateProgressSnapshot(phase: UpdatePhase.idle),
+  );
+  ValueListenable<UpdateChannel> get channel => _channel;
+  ValueListenable<UpdateProgressSnapshot> get progress => _progress;
+
+  VelaReleaseInfo? _release;
+  VelaReleaseInfo? get release => _release;
+
+  Directory? _work;
+  String? _payloadPath;
+  DownloadCancelToken? _cancelToken;
+  Future<void> Function()? _retry;
+  Future<void>? _loading;
+  bool _running = false;
+  bool _disposed = false;
+  bool _handedOff = false;
+
+  bool get needsLocalConfirmation =>
+      _progress.value.origin == UpdatePackageOrigin.localImport &&
+      _progress.value.actualSha256 != null &&
+      _progress.value.expectedSha256 == null;
+
+  Future<void> load() => _loading ??= _load();
+
+  Future<void> _load() async {
+    await _settings.load();
+    if (!_disposed) _channel.value = _settings.updateChannel;
+  }
+
+  Future<void> setChannel(UpdateChannel value) => _run(
+    retry: () => setChannel(value),
+    action: () async {
+      await load();
+      await _settings.setUpdateChannel(value);
+      if (_disposed) return;
+      _channel.value = value;
+      _release = null;
+      await _releaseWorkspace();
+      _emit(const UpdateProgressSnapshot(phase: UpdatePhase.idle));
+    },
+  );
+
+  Future<void> check() => _run(
+    retry: check,
+    action: () async {
+      _emit(const UpdateProgressSnapshot(phase: UpdatePhase.checking));
+      _release = null;
+      await _releaseWorkspace();
+      await load();
+      _release = await _checker.checkChannel(_channel.value);
+      _emit(UpdateProgressSnapshot(
+        phase: _release == null ? UpdatePhase.upToDate : UpdatePhase.available,
+        targetVersion: _release?.tagName,
+        origin: _release == null ? null : UpdatePackageOrigin.remoteRelease,
+      ));
+    },
+  );
+
+  Future<void> download() {
+    final selected = _release;
+    if (selected == null) return Future<void>.value();
+    return _run(
+      retry: download,
+      action: () => _downloadRelease(selected),
+    );
+  }
+
+  Future<void> _downloadRelease(VelaReleaseInfo selected) async {
+    _emit(UpdateProgressSnapshot(
+      phase: UpdatePhase.downloading,
+      targetVersion: selected.tagName,
+      origin: UpdatePackageOrigin.remoteRelease,
+    ));
+    final token = _cancelToken = DownloadCancelToken();
+    await _releaseWorkspace();
+    final mode = await _windows.detectMode();
+    final manifest = selected.checksums;
+    if (manifest == null) {
+      throw const _UpdateFailure('missingChecksums', '发布版本缺少 SHA256SUMS.txt');
+    }
+    final asset = selected.packageFor(mode);
+    if (asset == null) {
+      throw _UpdateFailure(
+        'missingPackage',
+        mode == UpdateInstallMode.installer
+            ? '发布版本缺少 .exe 安装包'
+            : '发布版本缺少 .zip 便携包',
+      );
+    }
+    _emit(_progress.value.copyWith(installMode: mode, totalBytes: asset.size));
+    final proxy = await _proxyResolver.resolve();
+    final checksumText = await _downloader(_windows.updates.path).readSmallText(
+      manifest.url, proxy: proxy, cancelToken: token,
+    );
+    final expected = Sha256SumsParser.lookup(
+      Sha256SumsParser.parse(checksumText), asset.name,
+    );
+    if (expected == null) {
+      throw _UpdateFailure('missingDigest', 'SHA256SUMS.txt 未包含 ${asset.name}');
+    }
+    _emit(_progress.value.copyWith(expectedSha256: expected));
+    final work = await _newWorkspace();
+    final cache = await Directory(p.join(work.parent.path, 'downloads', expected))
+        .create(recursive: true);
+    final name = mode == UpdateInstallMode.installer ? 'update.exe' : 'update.zip';
+    final lock = await File(p.join(cache.path, 'download.lock')).open(mode: FileMode.append);
+    final String payload;
+    try {
+      await lock.lock();
+      _checkCancelled(token);
+      final verified = await _downloader(cache.path).downloadFile(
+        uri: asset.url,
+        fileName: name,
+        sizeBytes: asset.size,
+        sha256Hex: expected,
+        proxy: proxy,
+        cancelToken: token,
+        onProgress: ({required receivedBytes, required totalBytes, required speedBytesPerSec, required resumed}) {
+          _emit(_progress.value.copyWith(receivedBytes: receivedBytes, totalBytes: totalBytes));
+        },
+        onVerifying: () => _phase(UpdatePhase.verifying),
+      );
+      _checkCancelled(token);
+      payload = (await File(verified).rename(p.join(work.path, name))).path;
+    } finally {
+      await lock.close();
+    }
+    _emit(_progress.value.copyWith(actualSha256: expected));
+    await _preparePayload(File(payload), work, mode, token);
+  }
+
+  Future<void> importPackage(String sourcePath) => _run(
+    retry: () => importPackage(sourcePath),
+    action: () async {
+      _emit(const UpdateProgressSnapshot(
+        phase: UpdatePhase.verifying, origin: UpdatePackageOrigin.localImport,
+      ));
+      final token = _cancelToken = DownloadCancelToken();
+      await _releaseWorkspace();
+      final mode = switch (p.extension(sourcePath).toLowerCase()) {
+        '.exe' => UpdateInstallMode.installer,
+        '.zip' => UpdateInstallMode.portable,
+        _ => throw const _UpdateFailure('packageType', '请选择 .exe 安装包或 .zip 便携包'),
+      };
+      if (await _windows.detectMode() != mode) {
+        throw const _UpdateFailure(
+          'modeMismatch', '更新包与当前运行形态不符。安装版使用 .exe，便携版使用 .zip。',
+        );
+      }
+      final source = File(sourcePath);
+      final sums = File(p.join(source.parent.path, 'SHA256SUMS.txt'));
+      final expected = await sums.exists()
+          ? Sha256SumsParser.lookup(
+              Sha256SumsParser.parse(await _readLocalChecksums(sums)),
+              p.basename(source.path),
+            )
+          : null;
+      final size = await source.length();
+      if (size == 0) throw const FormatException('更新包为空');
+      _emit(_progress.value.copyWith(
+        installMode: mode, expectedSha256: expected, totalBytes: size,
+      ));
+      final work = await _newWorkspace();
+      final payload = File(p.join(work.path, 'update${p.extension(sourcePath).toLowerCase()}'));
+      final out = await payload.open(mode: FileMode.write);
+      final Digest digest;
+      try {
+        digest = await sha256.bind(source.openRead().asyncMap((chunk) async {
+          _checkCancelled(token);
+          await out.writeFrom(chunk);
+          return chunk;
+        })).first;
+        await out.flush();
+      } finally {
+        await out.close();
+      }
+      _checkCancelled(token);
+      final actual = digest.toString();
+      _emit(_progress.value.copyWith(
+        receivedBytes: await payload.length(), actualSha256: actual,
+      ));
+      if (expected != null && actual != expected) {
+        throw const _UpdateFailure('digestMismatch', '本地包 SHA-256 与旁侧校验清单不一致');
+      }
+      await _preparePayload(payload, work, mode, token);
+    },
+  );
+
+  Future<String> _readLocalChecksums(File file) async {
+    const limit = 256 * 1024;
+    final bytes = <int>[];
+    await for (final chunk in file.openRead()) {
+      if (chunk.length > limit - bytes.length) {
+        throw const FormatException('SHA256SUMS.txt 体积超过限制');
+      }
+      bytes.addAll(chunk);
+    }
+    return utf8.decode(bytes);
+  }
+
+  Future<void> _preparePayload(
+    File payload,
+    Directory work,
+    UpdateInstallMode mode,
+    DownloadCancelToken token,
+  ) async {
+    _checkCancelled(token);
+    _cancelToken = null;
+    if (mode == UpdateInstallMode.portable) {
+      _phase(UpdatePhase.staging);
+      _payloadPath = (await _windows.stageZip(payload, work)).path;
+      await payload.delete();
+    } else {
+      _payloadPath = payload.path;
+    }
+    _phase(UpdatePhase.readyToApply);
+  }
+
+  void cancel() => _cancelToken?.cancel();
+  Future<void> retry() => _retry?.call() ?? Future<void>.value();
+
+  Future<void> apply({String? confirmedSha256}) {
+    final work = _work;
+    final payload = _payloadPath;
+    final snapshot = _progress.value;
+    final shutdown = _shutdownPlayback;
+    if (work == null || payload == null ||
+        (needsLocalConfirmation && confirmedSha256 != snapshot.actualSha256)) {
+      return Future<void>.value();
+    }
+    return _run(
+      retry: () => apply(confirmedSha256: confirmedSha256),
+      action: () async {
+        if (shutdown == null) {
+          throw const _UpdateFailure('unavailable', '当前会话无法执行应用内安装');
+        }
+        _phase(UpdatePhase.applying);
+        final plan = await _windows.prepare(
+          mode: snapshot.installMode!, work: work, payloadPath: payload,
+        );
+        if (_disposed) return;
+        await shutdown().timeout(const Duration(seconds: 25));
+        if (_disposed) return;
+        await _windows.waitForSidecar(plan);
+        if (_disposed) return;
+        await _windows.start(plan);
+        _handedOff = true;
+        _exitApplication();
+      },
+    );
+  }
+
+  Future<void> _run({
+    required Future<void> Function() action,
+    required Future<void> Function() retry,
+  }) async {
+    if (_running || _disposed || _handedOff) return;
+    _running = true;
+    _retry = retry;
+    try {
+      await action();
+    } catch (error) {
+      if (_payloadPath == null) await _releaseWorkspace();
+      final cancelled = _cancelToken?.isCancelled ?? false;
+      final (code, message) = switch (error) {
+        _UpdateFailure() => (error.code, error.message),
+        EnhancementInstallerException() => (error.errorCode.name, error.message),
+        FormatException() => ('invalidUpdate', error.message),
+        TimeoutException() => ('timeout', '更新操作超时'),
+        _ => ('updateFailed', '$error'),
+      };
+      _emit(_progress.value.copyWith(
+        phase: UpdatePhase.failed,
+        errorCode: cancelled ? 'cancelled' : code,
+        errorMessage: cancelled ? '下载或校验已取消，可以重试' : message,
+        canRetry: true,
+      ));
+    } finally {
+      _cancelToken = null;
+      _running = false;
+      if (_disposed && !_handedOff) await _releaseWorkspace();
+    }
+  }
+
+  Future<Directory> _newWorkspace() async {
+    final updates = await _windows.openWorkspaceRoot();
+    return _work = await updates.createTemp('work-');
+  }
+
+  Future<void> _releaseWorkspace() async {
+    final work = _work;
+    _work = null;
+    _payloadPath = null;
+    if (work == null) return;
+    try {
+      await work.delete(recursive: true);
+    } on FileSystemException {
+      // A Windows file lock can leave a private scratch directory behind.
+    }
+  }
+
+  static void _checkCancelled(DownloadCancelToken token) {
+    if (token.isCancelled) throw const _UpdateFailure('cancelled', '更新已取消');
+  }
+
+  void _phase(UpdatePhase phase) => _emit(_progress.value.copyWith(
+    phase: phase, errorCode: null, errorMessage: null, canRetry: false,
+  ));
+
+  void _emit(UpdateProgressSnapshot value) {
+    if (!_disposed) _progress.value = value;
+  }
+
+  void dispose() {
+    _disposed = true;
+    _cancelToken?.cancel();
+    if (!_running && !_handedOff) unawaited(_releaseWorkspace());
+    if (_ownsChecker) _checker.close();
+    _channel.dispose();
+    _progress.dispose();
+  }
+}
+
+class _UpdateFailure implements Exception {
+  const _UpdateFailure(this.code, this.message);
+  final String code;
+  final String message;
+}

@@ -26,6 +26,8 @@ import '../quality/managed_runtime_store.dart';
 import '../quality/windows_proxy_resolver.dart';
 import '../ui/slot_labels.dart';
 import '../ui/vela_toast.dart';
+import '../update/vela_self_update_controller.dart';
+import '../update/windows_update_handoff.dart';
 import 'app_settings_store.dart';
 
 /// Whether [VelaPlayerController.openRecentEntry] must toast that an
@@ -131,6 +133,14 @@ class VelaPlayerController extends ChangeNotifier {
   final MediaIdentityResolver identityResolver;
   final LocalWatchHistoryStore historyStore;
   final AppSettingsStore _settingsStore;
+  VelaSelfUpdateController? _selfUpdate;
+  Future<void>? _updateShutdown;
+
+  VelaSelfUpdateController get selfUpdate => _selfUpdate ??= VelaSelfUpdateController(
+    settings: _settingsStore,
+    windows: WindowsUpdateHandoff(readProtectedPaths: _updateProtectedPaths),
+    shutdownPlayback: _shutdownPlaybackForUpdate,
+  );
   final Stream<List<String>>? _droppedFilesStream;
   final BangumiSearchClient? _bangumiSearchClient;
   final BangumiTitleMatcher _titleMatcher;
@@ -756,7 +766,7 @@ class VelaPlayerController extends ChangeNotifier {
 
   /// Shares backend and initial filter setup between idle warm-up and opens.
   Future<void> ensureBackendWarmedUp() {
-    if (_disposed) return Future<void>.value();
+    if (_disposed || _updateShutdown != null) return Future<void>.value();
     return _backendWarmup ??= _warmUpBackend();
   }
 
@@ -1415,7 +1425,7 @@ class VelaPlayerController extends ChangeNotifier {
     int? preferredSlot,
     bool showToast = true,
   }) async {
-    if (_disposed || _busy) return;
+    if (_disposed || _busy || _updateShutdown != null) return;
     _busy = true;
     if (!_initialized) await ensureBackendWarmedUp();
     if (_disposed || !_initialized) {
@@ -3011,6 +3021,38 @@ class VelaPlayerController extends ChangeNotifier {
     await playerBackend.surfaceHost.closeWindow();
   }
 
+  Future<List<String>> _updateProtectedPaths() async {
+    final enhancement = _enhancementService;
+    await enhancement?.load();
+    return [
+      runtimeConfig.ajiRuntimeRoot,
+      runtimeConfig.animejanaiConfPath,
+      runtimeConfig.defaultMediaDir,
+      runtimeConfig.mpvLogFile,
+      if (enhancement != null) enhancement.preferences.byorRoot,
+      if (enhancement?.managedStore case final store?) store.rootDir,
+    ];
+  }
+
+  Future<void> _shutdownPlaybackForUpdate() {
+    final pending = _updateShutdown;
+    if (pending != null) return pending;
+    if (_disposed || _busy) {
+      throw const FormatException('播放器正在切换媒体或画质，请稍后重试');
+    }
+    return _updateShutdown = _releasePlaybackForUpdate();
+  }
+
+  Future<void> _releasePlaybackForUpdate() async {
+    await _backendWarmup;
+    await _enhancementInstaller?.cancel();
+    await _persistCurrentWatchProgress(force: true);
+    await playerBackend.stop();
+    await danmakuPipeline.dispose();
+    await qualityEngine.dispose();
+    await playerBackend.dispose();
+  }
+
   void toggleDanmakuVisible() {
     _danmakuVisible = !_danmakuVisible;
     final backend = playerBackend;
@@ -3290,6 +3332,7 @@ class VelaPlayerController extends ChangeNotifier {
   void dispose() {
     if (_disposed) return;
     _disposed = true;
+    _selfUpdate?.dispose();
     _dismissEmptyStartup = null;
     _danmakuAutoLoad.dispose();
     unawaited(_persistCurrentWatchProgress(force: true));
