@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'dart:math' as math;
-import 'dart:ui';
+import 'dart:ui' as ui;
 
 import 'package:file_selector/file_selector.dart';
 // ignore: deprecated_member_use
@@ -11,8 +11,13 @@ import 'package:vela_core/vela_core.dart';
 import '../app/vela_player_controller.dart';
 import '../danmaku/danmaku_style.dart';
 import '../danmaku/vela_danmaku_pipeline.dart';
+import '../playback/thumbnail_preview_service.dart';
+import 'enhancement_status_capsule.dart';
 import 'slot_labels.dart';
 import 'vela_micro_widgets.dart';
+
+/// Fixed 16:9 card dimensions for the seekbar hover thumbnail preview.
+const Size kSeekbarThumbnailPreviewSize = Size(224, 126);
 
 enum _OsdPopover {
   none,
@@ -70,6 +75,8 @@ class PlaybackOsdOverlay extends StatefulWidget {
     this.queueDrawerOpen = false,
     this.onOpenSettings,
     this.settingsDrawerOpen = false,
+    this.onOpenEnhancementCenter,
+    this.thumbnailService,
     this.popoverController,
   });
 
@@ -87,6 +94,12 @@ class PlaybackOsdOverlay extends StatefulWidget {
   /// Opens the player settings drawer (separate from diagnostics).
   final VoidCallback? onOpenSettings;
   final bool settingsDrawerOpen;
+
+  /// Opens the control center directly to the enhancement section.
+  final VoidCallback? onOpenEnhancementCenter;
+
+  /// Optional seekbar hover thumbnail preview service (fail-open when null).
+  final ThumbnailPreviewService? thumbnailService;
 
   /// Optional shell handshake: mirrors the open/closed popover state and lets
   /// the shell dismiss the popover (Escape, title-bar click, drawer opening)
@@ -335,22 +348,45 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: <Widget>[
-                      _HeatmapSeekBar(
-                        position: state.position,
-                        duration: state.duration,
-                        buffered: state.buffered,
-                        buckets: ctrl.densityBuckets,
-                        onSeek: (target) {
-                          widget.onUserInteraction();
-                          unawaited(ctrl.seekTo(target));
+                      ValueListenableBuilder<PlaybackState>(
+                        valueListenable: ctrl.playbackPositionListenable,
+                        builder: (context, posState, _) {
+                          return _HeatmapSeekBar(
+                            position: posState.position,
+                            duration: posState.duration,
+                            buffered: posState.buffered,
+                            buckets: ctrl.densityBuckets,
+                            thumbnailService: widget.thumbnailService,
+                            mediaKey: ctrl.currentItem?.locator,
+                            osdVisible: showControls,
+                            onSeek: (target) {
+                              widget.onUserInteraction();
+                              unawaited(ctrl.seekTo(target));
+                            },
+                          );
                         },
                       ),
                       const SizedBox(height: 2),
                       LayoutBuilder(
                         builder: (context, constraints) {
-                          final capsuleWidth =
-                              (constraints.maxWidth - 700).clamp(0.0, 300.0);
-                          final compact = constraints.maxWidth < 720;
+                          final maxWidth = constraints.maxWidth;
+                          final compact = maxWidth < 720;
+                          final timeReadout = ValueListenableBuilder<PlaybackState>(
+                            valueListenable: ctrl.playbackPositionListenable,
+                            builder: (context, posState, _) {
+                              return Text(
+                                '${_fmt(posState.position)} / ${_fmt(posState.duration)}',
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w600,
+                                  fontFeatures: <ui.FontFeature>[
+                                    ui.FontFeature.tabularFigures(),
+                                  ],
+                                ),
+                              );
+                            },
+                          );
                           if (ctrl.windowState.isPip) {
                             return Row(
                               children: <Widget>[
@@ -368,177 +404,288 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
                                   },
                                 ),
                                 const Spacer(),
-                                Text(
-                                  '${_fmt(state.position)} / ${_fmt(state.duration)}',
-                                  style: const TextStyle(
-                                    color: Colors.white,
-                                    fontSize: 14,
-                                    fontWeight: FontWeight.w600,
-                                    fontFeatures: <FontFeature>[
-                                      FontFeature.tabularFigures(),
-                                    ],
+                                timeReadout,
+                              ],
+                            );
+                          }
+
+                          final leftCluster = <Widget>[
+                            if (ctrl.hasPreviousLocalEpisode) ...<Widget>[
+                              _skipEpisodeButton(previous: true),
+                              const SizedBox(width: 2),
+                            ],
+                            _OsdIconButton(
+                              tooltip:
+                                  state.isPlaying ? '暂停 (Space)' : '播放 (Space)',
+                              icon: state.isPlaying
+                                  ? Icons.pause_rounded
+                                  : Icons.play_arrow_rounded,
+                              iconSize: 30,
+                              onTap: () {
+                                widget.onUserInteraction();
+                                unawaited(ctrl.togglePlayPause());
+                              },
+                            ),
+                            _skipEpisodeButton(previous: false),
+                            const SizedBox(width: 6),
+                            timeReadout,
+                          ];
+
+                          final rightCluster = <Widget>[
+                            _OsdIconButton(
+                              tooltip:
+                                  ctrl.danmakuVisible ? '关闭弹幕 (D)' : '显示弹幕 (D)',
+                              icon: ctrl.danmakuVisible
+                                  ? Icons.subtitles_rounded
+                                  : Icons.subtitles_off_rounded,
+                              active: ctrl.danmakuVisible,
+                              onTap: () {
+                                widget.onUserInteraction();
+                                ctrl.toggleDanmakuVisible();
+                              },
+                            ),
+                            if (!compact)
+                              KeyedSubtree(
+                                key: _anchorKeys[_OsdPopover.danmaku],
+                                child: _OsdIconButton(
+                                  tooltip: '弹幕设置',
+                                  icon: Icons.tune_rounded,
+                                  active: _openPopover == _OsdPopover.danmaku,
+                                  onTap: () =>
+                                      _togglePopover(_OsdPopover.danmaku),
+                                ),
+                              ),
+                            if (!compact) ...<Widget>[
+                              const SizedBox(width: 8),
+                              KeyedSubtree(
+                                key: _anchorKeys[_OsdPopover.quality],
+                                child: ValueListenableBuilder<EnhancementStatus>(
+                                  valueListenable: ctrl.enhancementStatus,
+                                  builder: (context, status, _) {
+                                    final hasFallbackWarning =
+                                        _hasEnhancementFallbackWarning(
+                                      ctrl,
+                                      status,
+                                    );
+                                    final badgeColor =
+                                        ctrl.qualityEngine.isFilterFailed &&
+                                                !_hasEnhancementStatusWarning(
+                                                  status,
+                                                )
+                                            ? const Color(0xFFFFB74D)
+                                            : enhancementActivationColor(
+                                                status.activation,
+                                              );
+                                    return Stack(
+                                      clipBehavior: Clip.none,
+                                      children: <Widget>[
+                                        _OsdPillButton(
+                                          key: const ValueKey<String>(
+                                            'osd-quality-pill',
+                                          ),
+                                          label: qualitySlotPrimaryLabel(
+                                            ctrl.activeSlotSpec,
+                                          ),
+                                          active:
+                                              _openPopover ==
+                                                  _OsdPopover.quality ||
+                                              ctrl.activeSlot > 0,
+                                          accent: const Color(0xFFFB7299),
+                                          tooltip: '画质增强',
+                                          leadingIcon: Icons.settings_rounded,
+                                          rotateIconOnHoverDegrees: -45.0,
+                                          onTap: () => _togglePopover(
+                                            _OsdPopover.quality,
+                                          ),
+                                        ),
+                                        if (hasFallbackWarning)
+                                          Positioned(
+                                            top: 3,
+                                            right: 3,
+                                            child: IgnorePointer(
+                                              child: Container(
+                                                key: const ValueKey<String>(
+                                                  'osd-quality-fallback-dot',
+                                                ),
+                                                width: 7,
+                                                height: 7,
+                                                decoration: BoxDecoration(
+                                                  color: badgeColor,
+                                                  shape: BoxShape.circle,
+                                                  border: Border.all(
+                                                    color: const Color(
+                                                      0xFF151821,
+                                                    ),
+                                                    width: 1,
+                                                  ),
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                      ],
+                                    );
+                                  },
+                                ),
+                              ),
+                              const SizedBox(width: 4),
+                              KeyedSubtree(
+                                key: _anchorKeys[_OsdPopover.tracksAndSpeed],
+                                child: _OsdPillButton(
+                                  label:
+                                      '${state.rate.toStringAsFixed(state.rate == state.rate.roundToDouble() ? 1 : 2)}x',
+                                  active:
+                                      _openPopover ==
+                                      _OsdPopover.tracksAndSpeed,
+                                  accent: const Color(0xFF00AEEC),
+                                  onTap: () => _togglePopover(
+                                    _OsdPopover.tracksAndSpeed,
                                   ),
+                                ),
+                              ),
+                            ],
+                            const SizedBox(width: 6),
+                            KeyedSubtree(
+                              key: _anchorKeys[_OsdPopover.volume],
+                              child: _VolumeControl(
+                                controller: ctrl,
+                                onInteraction: widget.onUserInteraction,
+                                onHoverChanged: _handleVolumeHover,
+                              ),
+                            ),
+                            const SizedBox(width: 4),
+                            if (!compact)
+                              KeyedSubtree(
+                                key: const ValueKey<String>('osd-settings'),
+                                child: _OsdIconButton(
+                                  tooltip: '播放设置',
+                                  icon: Icons.settings_rounded,
+                                  rotateOnHoverDegrees: -45.0,
+                                  active: widget.settingsDrawerOpen,
+                                  onTap: () {
+                                    widget.onUserInteraction();
+                                    widget.onOpenSettings?.call();
+                                  },
+                                ),
+                              ),
+                            if (!compact && widget.onOpenEpisodeQueue != null)
+                              KeyedSubtree(
+                                key: const ValueKey<String>(
+                                  'osd-episode-queue',
+                                ),
+                                child: _OsdIconButton(
+                                  tooltip: '选集',
+                                  icon: Icons.playlist_play_rounded,
+                                  active: widget.queueDrawerOpen,
+                                  onTap: () {
+                                    widget.onUserInteraction();
+                                    widget.onOpenEpisodeQueue!();
+                                  },
+                                ),
+                              ),
+                            KeyedSubtree(
+                              key: const ValueKey<String>('osd-fullscreen'),
+                              child: _OsdIconButton(
+                                tooltip: ctrl.windowState.isFullscreen
+                                    ? '退出全屏 (F11)'
+                                    : '全屏 (F11)',
+                                icon: ctrl.windowState.isFullscreen
+                                    ? Icons.fullscreen_exit_rounded
+                                    : Icons.fullscreen_rounded,
+                                onTap: () {
+                                  widget.onUserInteraction();
+                                  unawaited(ctrl.toggleFullscreen());
+                                },
+                              ),
+                            ),
+                          ];
+
+                          final capsuleWidget = KeyedSubtree(
+                            key: _anchorKeys[_OsdPopover.sendStyle],
+                            child: _DanmakuSendCapsule(
+                              focusNode: widget.danmakuFocusNode,
+                              textController: _danmakuInput,
+                              styleActive:
+                                  _openPopover == _OsdPopover.sendStyle,
+                              onOpenStyle: () =>
+                                  _togglePopover(_OsdPopover.sendStyle),
+                              onSubmit: _submitDanmaku,
+                            ),
+                          );
+
+                          final estimatedLeftWidth =
+                              (ctrl.hasPreviousLocalEpisode ? 38.0 : 0.0) +
+                              42.0 +
+                              36.0 +
+                              6.0 +
+                              (state.duration.inHours > 0 ? 132.0 : 96.0) +
+                              12.0;
+                          final estimatedRightWidth =
+                              36.0 +
+                              36.0 +
+                              8.0 +
+                              104.0 +
+                              4.0 +
+                              58.0 +
+                              6.0 +
+                              40.0 +
+                              4.0 +
+                              36.0 +
+                              (widget.onOpenEpisodeQueue != null ? 36.0 : 0.0) +
+                              36.0 +
+                              16.0;
+                          final halfWidth = maxWidth / 2;
+                          final maxCenteredHalf = math.min(
+                            halfWidth - estimatedLeftWidth,
+                            halfWidth - estimatedRightWidth,
+                          );
+                          final canCenterCapsule =
+                              !compact && maxCenteredHalf >= 90.0;
+
+                          if (canCenterCapsule) {
+                            final centeredWidth =
+                                (maxCenteredHalf * 2).clamp(180.0, 300.0);
+                            return Stack(
+                              alignment: Alignment.center,
+                              children: <Widget>[
+                                Row(
+                                  children: <Widget>[
+                                    ...leftCluster,
+                                    const Spacer(),
+                                    ...rightCluster,
+                                  ],
+                                ),
+                                SizedBox(
+                                  key: const ValueKey<String>(
+                                    'osd-danmaku-capsule-centered',
+                                  ),
+                                  width: centeredWidth,
+                                  child: capsuleWidget,
                                 ),
                               ],
                             );
                           }
+
                           return Row(
-                        children: <Widget>[
-                          if (ctrl.hasPreviousLocalEpisode) ...<Widget>[
-                            _skipEpisodeButton(previous: true),
-                            const SizedBox(width: 2),
-                          ],
-                          _OsdIconButton(
-                            tooltip: state.isPlaying ? '暂停 (Space)' : '播放 (Space)',
-                            icon: state.isPlaying
-                                ? Icons.pause_rounded
-                                : Icons.play_arrow_rounded,
-                            iconSize: 30,
-                            onTap: () {
-                              widget.onUserInteraction();
-                              unawaited(ctrl.togglePlayPause());
-                            },
-                          ),
-                          _skipEpisodeButton(previous: false),
-                          const SizedBox(width: 6),
-                          Text(
-                            '${_fmt(state.position)} / ${_fmt(state.duration)}',
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: 14,
-                              fontWeight: FontWeight.w600,
-                              fontFeatures: <FontFeature>[
-                                FontFeature.tabularFigures(),
-                              ],
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          const Spacer(),
-                          _OsdIconButton(
-                            tooltip:
-                                ctrl.danmakuVisible ? '关闭弹幕 (D)' : '显示弹幕 (D)',
-                            icon: ctrl.danmakuVisible
-                                ? Icons.subtitles_rounded
-                                : Icons.subtitles_off_rounded,
-                            active: ctrl.danmakuVisible,
-                            onTap: () {
-                              widget.onUserInteraction();
-                              ctrl.toggleDanmakuVisible();
-                            },
-                          ),
-                          
-                          if (!compact)
-                            KeyedSubtree(
-                              key: _anchorKeys[_OsdPopover.danmaku],
-                              child: _OsdIconButton(
-                                tooltip: '弹幕设置',
-                                icon: Icons.tune_rounded,
-                                active: _openPopover == _OsdPopover.danmaku,
-                                onTap: () =>
-                                    _togglePopover(_OsdPopover.danmaku),
-                              ),
-                            ),
-                          const SizedBox(width: 8),
-                          if (!compact && capsuleWidth >= 160)
-                            KeyedSubtree(
-                              key: _anchorKeys[_OsdPopover.sendStyle],
-                              child: SizedBox(
-                                width: capsuleWidth,
-                                child: _DanmakuSendCapsule(
-                                  focusNode: widget.danmakuFocusNode,
-                                  textController: _danmakuInput,
-                                  styleActive:
-                                      _openPopover == _OsdPopover.sendStyle,
-                                  onOpenStyle: () =>
-                                      _togglePopover(_OsdPopover.sendStyle),
-                                  onSubmit: _submitDanmaku,
-                                ),
-                              ),
-                            ),
-                          if (!compact) const Spacer(),
-                          if (!compact)
-                            KeyedSubtree(
-                              key: _anchorKeys[_OsdPopover.quality],
-                              child: _OsdPillButton(
-                                label: _slotChipText(ctrl.activeSlotSpec),
-                                active: _openPopover == _OsdPopover.quality ||
-                                    ctrl.activeSlot > 0,
-                                accent: const Color(0xFFFB7299),
-                                tooltip: '画质增强与 RIFE 补帧设置',
-                                leadingIcon: Icons.settings_rounded,
-                                rotateIconOnHoverDegrees: -45.0,
-                                onTap: () => _togglePopover(_OsdPopover.quality),
-                              ),
-                            ),
-                          if (!compact) const SizedBox(width: 4),
-                          if (!compact)
-                            KeyedSubtree(
-                              key: _anchorKeys[_OsdPopover.tracksAndSpeed],
-                              child: _OsdPillButton(
-                                label:
-                                    '${state.rate.toStringAsFixed(state.rate == state.rate.roundToDouble() ? 1 : 2)}x',
-                                active: _openPopover ==
-                                    _OsdPopover.tracksAndSpeed,
-                                accent: const Color(0xFF00AEEC),
-                                onTap: () =>
-                                    _togglePopover(_OsdPopover.tracksAndSpeed),
-                              ),
-                            ),
-                          const SizedBox(width: 6),
-                          KeyedSubtree(
-                            key: _anchorKeys[_OsdPopover.volume],
-                            child: _VolumeControl(
-                              controller: ctrl,
-                              onInteraction: widget.onUserInteraction,
-                              onHoverChanged: _handleVolumeHover,
-                            ),
-                          ),
-                          const SizedBox(width: 4),
-                          if (!compact)
-                            KeyedSubtree(
-                              key: const ValueKey<String>('osd-settings'),
-                              child: _OsdIconButton(
-                                tooltip: '播放设置',
-                                icon: Icons.settings_rounded,
-                                rotateOnHoverDegrees: -45.0,
-                                active: widget.settingsDrawerOpen,
-                                onTap: () {
-                                  widget.onUserInteraction();
-                                  widget.onOpenSettings?.call();
-                                },
-                              ),
-                            ),
-                          if (!compact && widget.onOpenEpisodeQueue != null)
-                            KeyedSubtree(
-                              key: const ValueKey<String>(
-                                'osd-episode-queue',
-                              ),
-                              child: _OsdIconButton(
-                                tooltip: '选集',
-                                icon: Icons.playlist_play_rounded,
-                                active: widget.queueDrawerOpen,
-                                onTap: () {
-                                  widget.onUserInteraction();
-                                  widget.onOpenEpisodeQueue!();
-                                },
-                              ),
-                            ),
-                          KeyedSubtree(
-                            key: const ValueKey<String>('osd-fullscreen'),
-                            child: _OsdIconButton(
-                              tooltip: ctrl.windowState.isFullscreen
-                                  ? '退出全屏 (F11)'
-                                  : '全屏 (F11)',
-                              icon: ctrl.windowState.isFullscreen
-                                  ? Icons.fullscreen_exit_rounded
-                                  : Icons.fullscreen_rounded,
-                              onTap: () {
-                                widget.onUserInteraction();
-                                unawaited(ctrl.toggleFullscreen());
-                              },
-                            ),
-                          ),
-                        ],
+                            children: <Widget>[
+                              ...leftCluster,
+                              const SizedBox(width: 8),
+                              if (maxWidth >= 460)
+                                Expanded(
+                                  child: Align(
+                                    alignment: Alignment.center,
+                                    child: ConstrainedBox(
+                                      constraints: const BoxConstraints(
+                                        maxWidth: 300,
+                                      ),
+                                      child: capsuleWidget,
+                                    ),
+                                  ),
+                                )
+                              else
+                                const Spacer(),
+                              const SizedBox(width: 8),
+                              ...rightCluster,
+                            ],
                           );
                         },
                       ),
@@ -638,7 +785,7 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
     return ClipRRect(
       borderRadius: BorderRadius.circular(14),
       child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+        filter: ui.ImageFilter.blur(sigmaX: 18, sigmaY: 18),
         child: Container(
           width: 340,
           constraints: const BoxConstraints(maxHeight: 340),
@@ -649,7 +796,15 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
             border: Border.all(color: const Color(0x26FFFFFF)),
           ),
           child: switch (_openPopover) {
-            _OsdPopover.quality => _QualitySlotPopover(controller: ctrl),
+            _OsdPopover.quality => _QualitySlotPopover(
+              controller: ctrl,
+              onOpenEnhancementCenter: widget.onOpenEnhancementCenter == null
+                  ? null
+                  : () {
+                      _setOpenPopover(_OsdPopover.none);
+                      widget.onOpenEnhancementCenter!();
+                    },
+            ),
             _OsdPopover.tracksAndSpeed => _TracksAndSpeedPopover(
               controller: ctrl,
               onOpenSettings: widget.onOpenSettings == null
@@ -686,19 +841,17 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
     );
   }
 
-  static String _slotChipText(QualitySlotSpec spec) {
-    if (spec.slotIndex == 0) return '原画直通';
-    // Show the conf `profile_name` plus the real tier suffix so e.g. an
-    // upscale-only S2 is never mislabelled as RIFE. Long names are truncated
-    // by code points (runes) so surrogate pairs (emoji) are never split;
-    // the result stays within 20 code points including the ellipsis.
-    var name = spec.name;
-    final runes = name.runes;
-    if (runes.length > 20) {
-      name = '${String.fromCharCodes(runes.take(19))}…';
-    }
-    return 'S${spec.slotIndex} $name · ${slotTierSuffix(spec)}';
-  }
+  static bool _hasEnhancementStatusWarning(EnhancementStatus status) =>
+      status.isBypassed ||
+      status.activation == EnhancementActivation.blocked ||
+      status.activation == EnhancementActivation.notConfigured;
+
+  static bool _hasEnhancementFallbackWarning(
+    VelaPlayerController ctrl,
+    EnhancementStatus status,
+  ) =>
+      _hasEnhancementStatusWarning(status) ||
+      ctrl.qualityEngine.isFilterFailed;
 
   static String _fmt(Duration d) {
     if (d <= Duration.zero) return '00:00';
@@ -720,6 +873,9 @@ class _HeatmapSeekBar extends StatefulWidget {
     required this.buffered,
     required this.buckets,
     required this.onSeek,
+    this.thumbnailService,
+    this.mediaKey,
+    this.osdVisible = true,
   });
 
   final Duration position;
@@ -727,6 +883,9 @@ class _HeatmapSeekBar extends StatefulWidget {
   final Duration buffered;
   final List<DanmakuDensityBucket> buckets;
   final ValueChanged<Duration> onSeek;
+  final ThumbnailPreviewService? thumbnailService;
+  final String? mediaKey;
+  final bool osdVisible;
 
   @override
   State<_HeatmapSeekBar> createState() => _HeatmapSeekBarState();
@@ -735,6 +894,120 @@ class _HeatmapSeekBar extends StatefulWidget {
 class _HeatmapSeekBarState extends State<_HeatmapSeekBar> {
   double? _hoverFraction;
   double? _dragFraction;
+  ui.Image? _previewImage;
+  int? _previewBucketSeconds;
+  int _requestGeneration = 0;
+  bool _disposed = false;
+
+  @override
+  void didUpdateWidget(covariant _HeatmapSeekBar oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.mediaKey != widget.mediaKey ||
+        oldWidget.thumbnailService != widget.thumbnailService) {
+      _clearPreview(cancelPending: true);
+    } else if (oldWidget.osdVisible && !widget.osdVisible) {
+      _hoverFraction = null;
+      _dragFraction = null;
+      _clearPreview(cancelPending: true);
+    }
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _clearPreview(cancelPending: true);
+    super.dispose();
+  }
+
+  void _clearPreview({bool cancelPending = true}) {
+    _requestGeneration++;
+    if (cancelPending) {
+      widget.thumbnailService?.cancelPending();
+    }
+    _previewBucketSeconds = null;
+    _replacePreviewImage(null);
+  }
+
+  void _replacePreviewImage(ui.Image? next) {
+    final prev = _previewImage;
+    _previewImage = next;
+    if (prev != null && !identical(prev, next)) {
+      prev.dispose();
+    }
+  }
+
+  void _onHoverMoved(double fraction) {
+    setState(() {
+      _hoverFraction = fraction;
+    });
+    final service = widget.thumbnailService;
+    final totalMs = widget.duration.inMilliseconds;
+    if (service == null || totalMs <= 0) {
+      return;
+    }
+    final hoverPos = Duration(milliseconds: (totalMs * fraction).round());
+    final gen = ++_requestGeneration;
+    unawaited(_fetchAndDecodeThumbnail(service, hoverPos, gen));
+  }
+
+  Future<void> _fetchAndDecodeThumbnail(
+    ThumbnailPreviewService service,
+    Duration hoverPos,
+    int gen,
+  ) async {
+    ThumbnailPreviewResult? result;
+    try {
+      result = await service.requestThumbnail(hoverPos);
+    } catch (_) {
+      result = null;
+    }
+    if (_disposed ||
+        !mounted ||
+        gen != _requestGeneration ||
+        _hoverFraction == null) {
+      return;
+    }
+    if (result == null ||
+        result.width <= 0 ||
+        result.height <= 0 ||
+        result.rgbaBytes.length < result.width * result.height * 4) {
+      return;
+    }
+    if (_previewBucketSeconds == result.bucketSeconds && _previewImage != null) {
+      return;
+    }
+    final completer = Completer<ui.Image?>();
+    try {
+      ui.decodeImageFromPixels(
+        result.rgbaBytes,
+        result.width,
+        result.height,
+        ui.PixelFormat.rgba8888,
+        (ui.Image image) {
+          if (!completer.isCompleted) {
+            completer.complete(image);
+          }
+        },
+      );
+    } catch (_) {
+      if (!completer.isCompleted) {
+        completer.complete(null);
+      }
+    }
+    final decoded = await completer.future;
+    if (decoded == null) return;
+    if (_disposed ||
+        !mounted ||
+        gen != _requestGeneration ||
+        _hoverFraction == null) {
+      decoded.dispose();
+      return;
+    }
+    setState(() {
+      _previewBucketSeconds = result!.bucketSeconds;
+      _replacePreviewImage(decoded);
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -750,13 +1023,25 @@ class _HeatmapSeekBarState extends State<_HeatmapSeekBar> {
     return LayoutBuilder(
       builder: (context, constraints) {
         final width = constraints.maxWidth <= 0 ? 1.0 : constraints.maxWidth;
+        final hoverFraction = _hoverFraction;
+        final hoverLabel = hoverFraction != null && totalMs > 0
+            ? _PlaybackOsdOverlayState._fmt(
+                Duration(milliseconds: (totalMs * hoverFraction).round()),
+              )
+            : null;
+        final previewImage = _previewImage;
+
         return MouseRegion(
           onHover: (event) {
+            final f = (event.localPosition.dx / width).clamp(0.0, 1.0);
+            _onHoverMoved(f);
+          },
+          onExit: (_) {
             setState(() {
-              _hoverFraction = (event.localPosition.dx / width).clamp(0.0, 1.0);
+              _hoverFraction = null;
+              _clearPreview(cancelPending: true);
             });
           },
-          onExit: (_) => setState(() => _hoverFraction = null),
           child: GestureDetector(
             behavior: HitTestBehavior.opaque,
             onTapDown: (details) {
@@ -766,20 +1051,31 @@ class _HeatmapSeekBarState extends State<_HeatmapSeekBar> {
             },
             onHorizontalDragStart: (details) {
               setState(() {
-                _dragFraction = (details.localPosition.dx / width).clamp(0.0, 1.0);
+                _dragFraction =
+                    (details.localPosition.dx / width).clamp(0.0, 1.0);
               });
             },
             onHorizontalDragUpdate: (details) {
               setState(() {
-                _dragFraction = (details.localPosition.dx / width).clamp(0.0, 1.0);
+                _dragFraction =
+                    (details.localPosition.dx / width).clamp(0.0, 1.0);
               });
             },
             onHorizontalDragEnd: (_) {
               final f = _dragFraction;
-              setState(() => _dragFraction = null);
+              setState(() {
+                _dragFraction = null;
+                _clearPreview(cancelPending: true);
+              });
               if (f != null && totalMs > 0) {
                 widget.onSeek(Duration(milliseconds: (totalMs * f).round()));
               }
+            },
+            onHorizontalDragCancel: () {
+              setState(() {
+                _dragFraction = null;
+                _clearPreview(cancelPending: true);
+              });
             },
             child: SizedBox(
               height: 30,
@@ -791,15 +1087,96 @@ class _HeatmapSeekBarState extends State<_HeatmapSeekBar> {
                       painter: _SeekBarPainter(
                         progress: activeFraction,
                         buffered: bufferedFraction,
-                        hoverFraction: _hoverFraction,
+                        hoverFraction: hoverFraction,
                         buckets: widget.buckets,
                       ),
                       size: Size(width, 30),
                     ),
                   ),
-                  if (_hoverFraction != null && totalMs > 0)
+                  if (hoverLabel != null && previewImage != null)
                     Positioned(
-                      left: (_hoverFraction! * width - 26)
+                      left: (hoverFraction! * width -
+                              kSeekbarThumbnailPreviewSize.width / 2)
+                          .clamp(
+                            0.0,
+                            (width - kSeekbarThumbnailPreviewSize.width).clamp(
+                              0.0,
+                              double.infinity,
+                            ),
+                          ),
+                      top: -(kSeekbarThumbnailPreviewSize.height + 10),
+                      child: IgnorePointer(
+                        child: Container(
+                          key: const ValueKey<String>(
+                            'seekbar-thumbnail-preview-card',
+                          ),
+                          width: kSeekbarThumbnailPreviewSize.width,
+                          height: kSeekbarThumbnailPreviewSize.height,
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF0E1016),
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(
+                              color: const Color(0x40FFFFFF),
+                              width: 1,
+                            ),
+                            boxShadow: const <BoxShadow>[
+                              BoxShadow(
+                                color: Color(0x88000000),
+                                blurRadius: 16,
+                                offset: Offset(0, 6),
+                              ),
+                            ],
+                          ),
+                          child: ClipRRect(
+                            borderRadius: BorderRadius.circular(9),
+                            child: Stack(
+                              fit: StackFit.expand,
+                              children: <Widget>[
+                                RawImage(
+                                  image: previewImage,
+                                  fit: BoxFit.cover,
+                                ),
+                                Align(
+                                  alignment: Alignment.bottomCenter,
+                                  child: Container(
+                                    width: double.infinity,
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 8,
+                                      vertical: 4,
+                                    ),
+                                    decoration: const BoxDecoration(
+                                      gradient: LinearGradient(
+                                        begin: Alignment.topCenter,
+                                        end: Alignment.bottomCenter,
+                                        colors: <Color>[
+                                          Color(0x00000000),
+                                          Color(0xCC000000),
+                                        ],
+                                      ),
+                                    ),
+                                    child: Text(
+                                      hoverLabel,
+                                      textAlign: TextAlign.center,
+                                      style: const TextStyle(
+                                        color: Colors.white,
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w600,
+                                        fontFeatures: <ui.FontFeature>[
+                                          ui.FontFeature.tabularFigures(),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    )
+                  else if (hoverLabel != null)
+                    Positioned(
+                      left: (hoverFraction! * width - 26)
                           .clamp(0.0, (width - 52).clamp(0.0, double.infinity)),
                       top: -22,
                       child: IgnorePointer(
@@ -817,17 +1194,13 @@ class _HeatmapSeekBarState extends State<_HeatmapSeekBar> {
                             ),
                           ),
                           child: Text(
-                            _PlaybackOsdOverlayState._fmt(
-                              Duration(
-                                milliseconds: (totalMs * _hoverFraction!).round(),
-                              ),
-                            ),
+                            hoverLabel,
                             style: const TextStyle(
                               color: Colors.white,
                               fontSize: 10.5,
                               fontWeight: FontWeight.w600,
-                              fontFeatures: <FontFeature>[
-                                FontFeature.tabularFigures(),
+                              fontFeatures: <ui.FontFeature>[
+                                ui.FontFeature.tabularFigures(),
                               ],
                             ),
                           ),
@@ -1081,133 +1454,265 @@ class _DanmakuSendCapsule extends StatelessWidget {
 }
 
 class _QualitySlotPopover extends StatelessWidget {
-  const _QualitySlotPopover({required this.controller});
+  const _QualitySlotPopover({
+    required this.controller,
+    this.onOpenEnhancementCenter,
+  });
 
   final VelaPlayerController controller;
+  final VoidCallback? onOpenEnhancementCenter;
 
   @override
   Widget build(BuildContext context) {
     final rec = controller.recommendation;
-    return SingleChildScrollView(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisSize: MainAxisSize.min,
-        children: <Widget>[
-          Row(
-            children: <Widget>[
-              const Icon(
-                Icons.auto_fix_high_rounded,
-                size: 16,
-                color: Color(0xFFFB7299),
-              ),
-              const SizedBox(width: 6),
-              const Expanded(
-                child: Text(
-                  'AnimeJaNai 画质与补帧',
-                  style: TextStyle(
-                    color: Colors.white,
-                    fontSize: 13.5,
-                    fontWeight: FontWeight.w700,
-                  ),
+    return ValueListenableBuilder<EnhancementStatus>(
+      valueListenable: controller.enhancementStatus,
+      builder: (context, status, _) {
+        final statusWarning =
+            _PlaybackOsdOverlayState._hasEnhancementStatusWarning(status);
+        final hasFallbackWarning =
+            _PlaybackOsdOverlayState._hasEnhancementFallbackWarning(
+          controller,
+          status,
+        );
+        final bannerColor = statusWarning
+            ? enhancementActivationColor(status.activation)
+            : const Color(0xFFFFB74D);
+        final bannerIcon = statusWarning
+            ? enhancementActivationIcon(status.activation)
+            : Icons.warning_amber_rounded;
+        final bannerHeadline =
+            statusWarning ? status.headline : '画质增强滤镜失效，已回退原画';
+        final bannerDetail = statusWarning
+            ? status.detail
+            : '检测到 @aji 滤镜异常，请重建滤镜链或检查运行时配置。';
+
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            Row(
+              children: <Widget>[
+                const Icon(
+                  Icons.auto_fix_high_rounded,
+                  size: 16,
+                  color: Color(0xFFFB7299),
                 ),
-              ),
-              if (controller.lastSwitchMs != null)
-                Text(
-                  '${controller.lastSwitchMs} ms',
-                  style: const TextStyle(
-                    color: Color(0xFF00AEEC),
-                    fontSize: 11.5,
-                  ),
-                ),
-            ],
-          ),
-          const SizedBox(height: 10),
-          for (final slot in controller.qualitySlots)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 6),
-              child: InkWell(
-                borderRadius: BorderRadius.circular(10),
-                onTap: controller.busy
-                    ? null
-                    : () => unawaited(controller.switchQualitySlot(slot.slotIndex)),
-                child: Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 8,
-                  ),
-                  decoration: BoxDecoration(
-                    color: slot.slotIndex == controller.activeSlot
-                        ? const Color(0x28FB7299)
-                        : const Color(0x14FFFFFF),
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(
-                      color: slot.slotIndex == controller.activeSlot
-                          ? const Color(0xAAFB7299)
-                          : Colors.transparent,
+                const SizedBox(width: 6),
+                const Expanded(
+                  child: Text(
+                    'AnimeJaNai 画质与补帧',
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w700,
                     ),
                   ),
+                ),
+                if (controller.lastSwitchMs != null)
+                  Text(
+                    '${controller.lastSwitchMs} ms',
+                    style: const TextStyle(
+                      color: Color(0xFF00AEEC),
+                      fontSize: 11.5,
+                    ),
+                  ),
+              ],
+            ),
+            if (hasFallbackWarning) ...<Widget>[
+              const SizedBox(height: 8),
+              Container(
+                key: const ValueKey<String>('quality-popover-status-banner'),
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 8,
+                ),
+                decoration: BoxDecoration(
+                  color: bannerColor.withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: bannerColor.withValues(alpha: 0.42),
+                  ),
+                ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Padding(
+                      padding: const EdgeInsets.only(top: 1),
+                      child: Icon(
+                        bannerIcon,
+                        size: 14,
+                        color: bannerColor,
+                      ),
+                    ),
+                    const SizedBox(width: 7),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          Text(
+                            bannerHeadline,
+                            style: TextStyle(
+                              color: bannerColor,
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          if (bannerDetail.isNotEmpty &&
+                              bannerDetail != bannerHeadline) ...<Widget>[
+                            const SizedBox(height: 2),
+                            Text(
+                              bannerDetail,
+                              style: const TextStyle(
+                                color: Colors.white70,
+                                fontSize: 10.5,
+                                height: 1.3,
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+            const SizedBox(height: 10),
+            Flexible(
+              child: SingleChildScrollView(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    for (final slot in controller.qualitySlots)
+                      _buildSlotTile(slot),
+                    if (rec != null) ...<Widget>[
+                      const Divider(color: Colors.white12, height: 14),
+                      Text(
+                        'Auto-Tuner 建议：${qualitySlotLabelForIndex(rec.recommendedSlot, controller.qualitySlots)} · ${rec.reason}',
+                        style: const TextStyle(
+                          color: Colors.white60,
+                          fontSize: 11,
+                        ),
+                      ),
+                    ],
+                    if (controller.qualityEngine.isFilterFailed) ...<Widget>[
+                      const SizedBox(height: 8),
+                      SizedBox(
+                        width: double.infinity,
+                        child: OutlinedButton.icon(
+                          onPressed: () => unawaited(
+                            controller.switchQualitySlot(controller.activeSlot),
+                          ),
+                          icon: const Icon(Icons.refresh_rounded, size: 15),
+                          label: const Text('检测到 @aji 失效 · 立即重建滤镜链'),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+            if (onOpenEnhancementCenter != null) ...<Widget>[
+              const Divider(color: Colors.white12, height: 14),
+              InkWell(
+                key: const ValueKey<String>(
+                  'quality-open-enhancement-center',
+                ),
+                borderRadius: BorderRadius.circular(8),
+                onTap: onOpenEnhancementCenter,
+                child: const Padding(
+                  padding: EdgeInsets.symmetric(horizontal: 6, vertical: 6),
                   child: Row(
                     children: <Widget>[
                       Icon(
-                        slot.slotIndex == controller.activeSlot
-                            ? Icons.radio_button_checked
-                            : Icons.radio_button_off,
+                        Icons.auto_awesome_rounded,
                         size: 15,
-                        color: slot.slotIndex == controller.activeSlot
-                            ? const Color(0xFFFB7299)
-                            : Colors.white54,
+                        color: Color(0xFF00AEEC),
                       ),
-                      const SizedBox(width: 8),
+                      SizedBox(width: 8),
                       Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: <Widget>[
-                            Text(
-                              'S${slot.slotIndex} · ${slot.name}',
-                              style: const TextStyle(
-                                color: Colors.white,
-                                fontSize: 12.5,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                            if (slot.usesRife || slot.maxResolution != null)
-                              Text(
-                                '${slot.usesRife ? "RIFE 2x (video-sync=audio)" : "display-resample"}'
-                                '${slot.maxResolution != null ? " · ≤${slot.maxResolution}" : ""}',
-                                style: const TextStyle(
-                                  color: Colors.white54,
-                                  fontSize: 10.5,
-                                ),
-                              ),
-                          ],
+                        child: Text(
+                          '画质增强中控',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                          ),
                         ),
+                      ),
+                      Icon(
+                        Icons.chevron_right_rounded,
+                        size: 17,
+                        color: Colors.white54,
                       ),
                     ],
                   ),
                 ),
               ),
-            ),
-          if (rec != null) ...<Widget>[
-            const Divider(color: Colors.white12, height: 14),
-            Text(
-              'Auto-Tuner 建议：槽位 ${rec.recommendedSlot} · ${rec.reason}',
-              style: const TextStyle(color: Colors.white60, fontSize: 11),
-            ),
+            ],
           ],
-          if (controller.qualityEngine.isFilterFailed) ...<Widget>[
-            const SizedBox(height: 8),
-            SizedBox(
-              width: double.infinity,
-              child: OutlinedButton.icon(
-                onPressed: () => unawaited(
-                  controller.switchQualitySlot(controller.activeSlot),
-                ),
-                icon: const Icon(Icons.refresh_rounded, size: 15),
-                label: const Text('检测到 @aji 失效 · 立即重建滤镜链'),
+        );
+      },
+    );
+  }
+
+  Widget _buildSlotTile(QualitySlotSpec slot) {
+    final active = slot.slotIndex == controller.activeSlot;
+    final primaryLabel = qualitySlotPrimaryLabel(slot);
+    final subtitle = qualitySlotModelSubtitle(slot);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 6),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(10),
+        onTap: controller.busy
+            ? null
+            : () => unawaited(controller.switchQualitySlot(slot.slotIndex)),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+          decoration: BoxDecoration(
+            color: active ? const Color(0x28FB7299) : const Color(0x14FFFFFF),
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(
+              color: active ? const Color(0xAAFB7299) : Colors.transparent,
+            ),
+          ),
+          child: Row(
+            children: <Widget>[
+              Icon(
+                active ? Icons.radio_button_checked : Icons.radio_button_off,
+                size: 15,
+                color: active ? const Color(0xFFFB7299) : Colors.white54,
               ),
-            ),
-          ],
-        ],
+              const SizedBox(width: 8),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Text(
+                      primaryLabel,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    if (subtitle != null)
+                      Text(
+                        subtitle,
+                        style: const TextStyle(
+                          color: Colors.white54,
+                          fontSize: 10.5,
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -1639,7 +2144,9 @@ class _DanmakuSettingsPopoverState extends State<_DanmakuSettingsPopover> {
                 color: accent,
                 fontSize: 11.5,
                 fontWeight: FontWeight.w600,
-                fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
+                fontFeatures: const <ui.FontFeature>[
+                  ui.FontFeature.tabularFigures(),
+                ],
               ),
             ),
           ],
@@ -2009,13 +2516,15 @@ class _DanmakuSettingsPopoverState extends State<_DanmakuSettingsPopover> {
                     style: const TextStyle(
                       color: Colors.white,
                       fontSize: 12,
-                      fontFamily: 'Microsoft YaHei',
                     ),
                     items: _fontOptions.entries
                         .map(
                           (entry) => DropdownMenuItem<String>(
                             value: entry.value,
-                            child: Text(entry.key),
+                            child: Text(
+                              entry.key,
+                              style: TextStyle(fontFamily: entry.value),
+                            ),
                           ),
                         )
                         .toList(growable: false),
@@ -2558,8 +3067,8 @@ class _VolumeCard extends StatelessWidget {
               color: Colors.white,
               fontSize: 12,
               fontWeight: FontWeight.w600,
-              fontFeatures: <FontFeature>[
-                FontFeature.tabularFigures(),
+              fontFeatures: <ui.FontFeature>[
+                ui.FontFeature.tabularFigures(),
               ],
             ),
           ),
@@ -2689,6 +3198,7 @@ class _OsdIconButton extends StatelessWidget {
 
 class _OsdPillButton extends StatelessWidget {
   const _OsdPillButton({
+    super.key,
     required this.label,
     required this.active,
     required this.accent,

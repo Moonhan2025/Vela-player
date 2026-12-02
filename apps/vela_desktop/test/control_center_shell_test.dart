@@ -141,31 +141,43 @@ void main() {
     expect(_pane('diagnostics'), findsNothing);
   });
 
-  testWidgets('player capsule is visible with media and opens enhancement', (
-    WidgetTester tester,
-  ) async {
-    await tester.binding.setSurfaceSize(const Size(1280, 720));
-    addTearDown(() => tester.binding.setSurfaceSize(null));
+  testWidgets(
+    'redundant playback top-right capsule is removed and quality popover opens enhancement',
+    (WidgetTester tester) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 720));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
 
-    final controller = createControlCenterTestController();
-    addTearDown(controller.dispose);
+      final controller = createControlCenterTestController();
+      addTearDown(controller.dispose);
 
-    await tester.pumpWidget(_app(controller));
-    await tester.pump(const Duration(milliseconds: 100));
-    await _openMedia(tester, controller);
+      await tester.pumpWidget(_app(controller));
+      await tester.pump(const Duration(milliseconds: 100));
+      await _openMedia(tester, controller);
 
-    // No service injected: the initial status is the disabled capsule.
-    final capsule = find.byKey(
-      const ValueKey<String>('enhancement-status-capsule-disabled'),
-    );
-    expect(capsule, findsOneWidget);
+      // Playback stage no longer mounts the redundant top-right capsule.
+      expect(
+        find.byKey(const ValueKey<String>('player-enhancement-capsule-hit')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey<String>('enhancement-status-capsule-disabled')),
+        findsNothing,
+      );
 
-    await tester.tap(capsule);
-    await tester.pump(const Duration(milliseconds: 160));
+      // Bottom OSD quality pill -> 画质增强中控 opens ControlCenter enhancement pane.
+      await tester.tap(find.text('原画'));
+      await tester.pump(const Duration(milliseconds: 220));
+      await tester.tap(
+        find.byKey(const ValueKey<String>('quality-open-enhancement-center')),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 220));
 
-    expect(find.byType(ControlCenterOverlay), findsOneWidget);
-    expect(_pane('enhancement'), findsOneWidget);
-  });
+      expect(find.byType(ControlCenterOverlay), findsOneWidget);
+      expect(_pane('enhancement'), findsOneWidget);
+      expect(find.text('AnimeJaNai 画质与补帧'), findsNothing);
+    },
+  );
 
   testWidgets(
     'open center blocks playback shortcuts; Esc ladder keeps playing',
@@ -263,8 +275,8 @@ void main() {
     await tester.pump();
     expect(backend.togglePlayPauseCalls, 1);
   });
-testWidgets(
-    'player capsule fades with the OSD and ignores taps while hidden',
+  testWidgets(
+    'OSD quality pill fades with the OSD and ignores taps while hidden',
     (WidgetTester tester) async {
       await tester.binding.setSurfaceSize(const Size(1280, 720));
       addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -276,61 +288,33 @@ testWidgets(
       await tester.pump(const Duration(milliseconds: 100));
       await _openMedia(tester, controller);
 
-      final capsule = find.byKey(
-        const ValueKey<String>('enhancement-status-capsule-disabled'),
-      );
-      expect(capsule, findsOneWidget);
-      final capsuleOpacity = find.byKey(
-        const ValueKey<String>('player-enhancement-capsule-fade'),
-      );
-      final capsuleIgnorePointer = find.byKey(
-        const ValueKey<String>('player-enhancement-capsule-hit'),
-      );
-      expect(
-        tester.widget<AnimatedOpacity>(capsuleOpacity).opacity,
-        1.0,
-      );
-      expect(
-        tester.widget<IgnorePointer>(capsuleIgnorePointer).ignoring,
-        isFalse,
-      );
-
-      final capsuleCenter = tester.getCenter(capsule);
+      final pill = find.text('原画');
+      expect(pill, findsOneWidget);
+      final pillCenter = tester.getCenter(pill);
 
       // The fake backend reports a playing state, so the 3 s OSD auto-hide
-      // timer runs and the capsule must follow it instead of covering the
-      // picture forever.
+      // timer runs and the OSD fades out and stops accepting taps.
       await tester.pump(const Duration(seconds: 4));
-      await tester.pump(const Duration(milliseconds: 200));
-      expect(
-        tester.widget<AnimatedOpacity>(capsuleOpacity).opacity,
-        0.0,
-      );
-      expect(
-        tester.widget<IgnorePointer>(capsuleIgnorePointer).ignoring,
-        isTrue,
-      );
+      await tester.pump(const Duration(milliseconds: 220));
 
-      // A tap on the old capsule spot must fall through to the stage and must not
-      // open the control centre.
-      await tester.tapAt(capsuleCenter);
-      await tester.pump(const Duration(milliseconds: 200));
-      expect(find.byType(ControlCenterOverlay), findsNothing);
+      await tester.tapAt(pillCenter);
+      await tester.pump(const Duration(milliseconds: 220));
+      expect(find.text('AnimeJaNai 画质与补帧'), findsNothing);
 
-      // Any OSD interaction brings the bar back: the capsule becomes visible
-      // and clickable again.
+      // Any OSD interaction brings the bar back: the quality pill is clickable again.
       await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+      await tester.pump();
       await tester.pump(const Duration(milliseconds: 250));
-      expect(
-        tester.widget<AnimatedOpacity>(capsuleOpacity).opacity,
-        1.0,
+      await tester.tap(pill);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 220));
+      expect(find.text('AnimeJaNai 画质与补帧'), findsOneWidget);
+
+      await tester.tap(
+        find.byKey(const ValueKey<String>('quality-open-enhancement-center')),
       );
-      expect(
-        tester.widget<IgnorePointer>(capsuleIgnorePointer).ignoring,
-        isFalse,
-      );
-      await tester.tap(capsule);
-      await tester.pump(const Duration(milliseconds: 160));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 220));
       expect(find.byType(ControlCenterOverlay), findsOneWidget);
       expect(_pane('enhancement'), findsOneWidget);
     },
@@ -551,8 +535,10 @@ testWidgets(
       await tester.pump();
       expect(statsMode(), MediaStatsOverlayMode.temporary);
 
+      await tester.tap(find.text('原画'));
+      await tester.pump(const Duration(milliseconds: 220));
       await tester.tap(
-        find.byKey(const ValueKey<String>('enhancement-status-capsule-disabled')),
+        find.byKey(const ValueKey<String>('quality-open-enhancement-center')),
       );
       await tester.pump(const Duration(milliseconds: 160));
       expect(find.byType(ControlCenterOverlay), findsOneWidget);

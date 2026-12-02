@@ -657,7 +657,7 @@ void main() {
       );
       await tester.pump(const Duration(milliseconds: 120));
 
-      await tester.tap(find.text('原画直通'));
+      await tester.tap(find.text('原画'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 220));
       expect(find.text('AnimeJaNai 画质与补帧'), findsOneWidget);
@@ -716,7 +716,7 @@ void main() {
       );
       await tester.pump(const Duration(milliseconds: 120));
 
-      await tester.tap(find.text('原画直通'));
+      await tester.tap(find.text('原画'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 220));
       expect(find.text('AnimeJaNai 画质与补帧'), findsOneWidget);
@@ -895,9 +895,9 @@ void main() {
   );
 
   testWidgets(
-    'OSD quality pill truncates long emoji slot names by code points',
+    'OSD quality pill uses plain-language label and renders emoji model subtitle safely',
     (WidgetTester tester) async {
-      // 1920px so the wide emoji pill fits the control row without overflow.
+      // 1920px so the control row renders full pills without compact collapse.
       await tester.binding.setSurfaceSize(const Size(1920, 1080));
       addTearDown(() => tester.binding.setSurfaceSize(null));
 
@@ -952,12 +952,15 @@ void main() {
 
       final name = _EmojiSlotQualityEngine.longName;
       expect(name.runes.length, 25);
-      // 25 astral code points (50 UTF-16 units): a UTF-16 substring(0, 19)
-      // would split the 10th surrogate pair; runes must keep pairs intact.
-      final expectedName = '${String.fromCharCodes(name.runes.take(19))}…';
-      expect(expectedName.runes.length, 20);
-      expect(find.text('S1 $expectedName · 超分'), findsOneWidget);
+      // Plain-language quality pill shows capability term without S-number clutter.
+      expect(find.text('超分'), findsOneWidget);
       expect(find.text('S1 $name · 超分'), findsNothing);
+
+      await tester.tap(find.text('超分'));
+      await tester.pump(const Duration(milliseconds: 220));
+      expect(find.text('AnimeJaNai 画质与补帧'), findsOneWidget);
+      expect(find.text(name), findsOneWidget);
+      expect(tester.takeException(), isNull);
     },
   );
 

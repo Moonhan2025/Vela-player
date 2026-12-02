@@ -5,7 +5,12 @@ import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:vela_core/vela_core.dart'
-    show EnhancementStatus, MediaDisplayInfo, MediaTitleSanitizer;
+    show
+        EnhancementStatus,
+        MediaDisplayInfo,
+        MediaTitleSanitizer,
+        PlaybackState,
+        PlaybackTelemetry;
 
 import '../app/vela_player_controller.dart';
 import 'vela_toast.dart';
@@ -504,54 +509,79 @@ class MediaStatsOverlayState extends State<MediaStatsOverlay> {
 
   Widget _buildRenderPage() {
     final ctrl = widget.controller;
-    final telemetry = ctrl.telemetry;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: <Widget>[
-        _kv('current-vo', telemetry.currentVo),
-        _kv('gpu-api', telemetry.gpuApi),
-        _kv('hwdec / current', '${telemetry.hwdec} / ${telemetry.hwdecCurrent}'),
-        _kv('vf', telemetry.vf.isEmpty ? '(empty)' : telemetry.vf, maxLines: 3),
-        _kv('增强槽位', 'S${ctrl.activeSlot} · ${ctrl.activeSlotSpec.name}'),
-        if (widget.enhancementStatus != null)
-          ValueListenableBuilder<EnhancementStatus>(
-            valueListenable: widget.enhancementStatus!,
-            builder: (context, status, _) {
-              final bypassed = status.isBypassed;
-              return _kv(
-                '增强状态',
-                bypassed
-                    ? EnhancementStatus.sourceOutOfRangeMessage
-                    : status.headline,
-                highlight: bypassed,
-              );
-            },
-          ),
-        _kv(
-          '倍速锁',
-          ctrl.speedLocked ? '锁定 1.0x' : '未锁定',
-          highlight: ctrl.speedLocked,
-        ),
-        const Divider(color: Colors.white12, height: 14),
-        _kv(
-          'estimated-vf-fps',
-          telemetry.estimatedVfFps?.toStringAsFixed(3) ?? 'n/a',
-        ),
-        _kv('display-fps', _prop('display-fps')),
-        _kv(
-          'frame-drop-count',
-          '${telemetry.frameDropCount}',
-          highlight: telemetry.frameDropCount > 5,
-        ),
-        _kv('decoder-frame-drop-count', '${telemetry.decoderFrameDropCount}'),
-        ValueListenableBuilder<double>(
-          valueListenable: widget.uiFpsListenable,
-          builder: (context, fps, _) {
-            return _kv('UI 叠加层 FPS', '${fps.toStringAsFixed(1)} Hz');
-          },
-        ),
-      ],
+    return ValueListenableBuilder<PlaybackTelemetry>(
+      valueListenable: ctrl.telemetryListenable,
+      builder: (context, telemetry, _) {
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            _kv('current-vo', telemetry.currentVo),
+            _kv('gpu-api', telemetry.gpuApi),
+            _kv('hwdec / current', '${telemetry.hwdec} / ${telemetry.hwdecCurrent}'),
+            _kv('vf', telemetry.vf.isEmpty ? '(empty)' : telemetry.vf, maxLines: 3),
+            _kv('增强槽位', 'S${ctrl.activeSlot} · ${ctrl.activeSlotSpec.name}'),
+            if (widget.enhancementStatus != null)
+              ValueListenableBuilder<EnhancementStatus>(
+                valueListenable: widget.enhancementStatus!,
+                builder: (context, status, _) {
+                  final bypassed = status.isBypassed;
+                  return _kv(
+                    '增强状态',
+                    bypassed
+                        ? EnhancementStatus.sourceOutOfRangeMessage
+                        : status.headline,
+                    highlight: bypassed,
+                  );
+                },
+              ),
+            _kv(
+              '倍速锁',
+              ctrl.speedLocked ? '锁定 1.0x' : '未锁定',
+              highlight: ctrl.speedLocked,
+            ),
+            ValueListenableBuilder<PlaybackState>(
+              valueListenable: ctrl.playbackPositionListenable,
+              builder: (context, posState, _) {
+                return _kv(
+                  '播放进度',
+                  '${_formatDuration(posState.position)} / ${_formatDuration(posState.duration)}',
+                );
+              },
+            ),
+            const Divider(color: Colors.white12, height: 14),
+            _kv(
+              'estimated-vf-fps',
+              telemetry.estimatedVfFps?.toStringAsFixed(3) ?? 'n/a',
+            ),
+            _kv('display-fps', _prop('display-fps')),
+            _kv(
+              'frame-drop-count',
+              '${telemetry.frameDropCount}',
+              highlight: telemetry.frameDropCount > 5,
+            ),
+            _kv('decoder-frame-drop-count', '${telemetry.decoderFrameDropCount}'),
+            ValueListenableBuilder<double>(
+              valueListenable: widget.uiFpsListenable,
+              builder: (context, fps, _) {
+                return _kv('UI 叠加层 FPS', '${fps.toStringAsFixed(1)} Hz');
+              },
+            ),
+          ],
+        );
+      },
     );
+  }
+
+  static String _formatDuration(Duration d) {
+    if (d <= Duration.zero) return '00:00';
+    final s = d.inSeconds;
+    final h = s ~/ 3600;
+    final m = (s % 3600) ~/ 60;
+    final sec = s % 60;
+    if (h > 0) {
+      return '$h:${m.toString().padLeft(2, '0')}:${sec.toString().padLeft(2, '0')}';
+    }
+    return '${m.toString().padLeft(2, '0')}:${sec.toString().padLeft(2, '0')}';
   }
 
   Widget _buildIdentityPage(MediaDisplayInfo? info) {
@@ -615,6 +645,7 @@ class MediaStatsOverlayState extends State<MediaStatsOverlay> {
                 color: Colors.white,
                 fontSize: 11,
                 fontFamily: 'Consolas',
+                fontFamilyFallback: <String>['Microsoft YaHei UI', 'sans-serif'],
               ),
             ),
           ),
@@ -650,6 +681,10 @@ class MediaStatsOverlayState extends State<MediaStatsOverlay> {
                 color: highlight ? const Color(0xFFFB7299) : Colors.white,
                 fontSize: 11,
                 fontFamily: 'Consolas',
+                fontFamilyFallback: const <String>[
+                  'Microsoft YaHei UI',
+                  'sans-serif',
+                ],
               ),
             ),
           ),

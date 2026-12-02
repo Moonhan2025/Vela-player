@@ -1,0 +1,1048 @@
+import 'dart:async';
+import 'dart:io';
+
+// ignore: deprecated_member_use
+import 'package:flutter/gestures.dart';
+// ignore: deprecated_member_use
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
+import 'package:vela_core/vela_core.dart';
+import 'package:vela_desktop/main.dart';
+import 'package:vela_desktop/src/app/vela_player_controller.dart';
+import 'package:vela_desktop/src/config/vela_runtime_config.dart';
+import 'package:vela_desktop/src/media/local_file_media_source_provider.dart';
+import 'package:vela_desktop/src/playback/thumbnail_preview_service.dart';
+import 'package:vela_desktop/src/playback/win32_ime_guard.dart';
+import 'package:vela_desktop/src/ui/control_center/control_center.dart';
+import 'package:vela_desktop/src/ui/custom_title_bar.dart';
+import 'package:vela_desktop/src/ui/episode_queue_drawer.dart';
+import 'package:vela_desktop/src/ui/media_stats_overlay.dart';
+import 'package:vela_desktop/src/ui/playback_osd_overlay.dart';
+import 'package:vela_desktop/src/ui/vela_micro_widgets.dart';
+import 'package:vela_desktop/src/ui/vela_shell_page.dart';
+
+const _runtimeConfig = VelaRuntimeConfig(
+  ajiRuntimeRoot: '',
+  animejanaiConfPath: '',
+  defaultHwdec: 'nvdec',
+  defaultMediaDir: '',
+  danmuApiEndpoint: '',
+  danmuApiLauncherPath: '',
+);
+
+const _item = MediaItem(
+  id: 'v091-ep1',
+  providerId: 'fake',
+  kind: MediaSourceKind.localFile,
+  displayTitle: 'V091 Test EP01.mkv',
+  locator: 'C:/videos/V091 Test EP01.mkv',
+);
+
+const _item2 = MediaItem(
+  id: 'v091-ep2',
+  providerId: 'fake',
+  kind: MediaSourceKind.localFile,
+  displayTitle: 'V091 Test EP02.mkv',
+  locator: 'C:/videos/V091 Test EP02.mkv',
+);
+
+void main() {
+  group('Win32ImeGuard & focus-driven IME dual guard', () {
+    test('Win32ImeGuard setImeEnabled/dispose are fail-open', () {
+      final guard = Win32ImeGuard();
+      guard.setImeEnabled(false);
+      guard.setImeEnabled(true);
+      guard.dispose();
+      // Idempotent second dispose is safe.
+      guard.dispose();
+    });
+
+    testWidgets(
+      'cold launch detaches IME; entering/leaving any TextField syncs IME; lifecycle resume re-syncs',
+      (WidgetTester tester) async {
+        await tester.binding.setSurfaceSize(const Size(1280, 720));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final imeGuard = _RecordingImeGuard();
+        final backend = _FakePlayerBackend();
+        final controller = _buildController(backend: backend);
+        addTearDown(controller.dispose);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: velaDesktopTheme(),
+            home: VelaShellPage(
+              controller: controller,
+              startupArgs: const <String>['skip'],
+              imeGuard: imeGuard,
+            ),
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+
+        // Cold launch with no focused EditableText detaches IME right away.
+        expect(imeGuard.calls, isNotEmpty);
+        expect(imeGuard.calls.last, isFalse);
+
+        await controller.openMediaItem(_item, showToast: false);
+        await tester.pump(const Duration(milliseconds: 120));
+
+        // Focus danmaku capsule -> IME enabled.
+        await tester.tap(find.byType(TextField).first);
+        await tester.pump();
+        expect(imeGuard.calls.last, isTrue);
+
+        // Tap stage while text input is focused -> _dismissTextInput() blurs,
+        // detaches IME, and does NOT toggle play/pause (wait past double-tap
+        // disambiguation window for onTap to fire).
+        await tester.tapAt(const Offset(640, 200));
+        await tester.pump(const Duration(milliseconds: 350));
+        expect(imeGuard.calls.last, isFalse);
+        expect(backend.playPauseToggles, 0);
+
+        // Open danmaku settings popover and focus blocked-keywords TextField.
+        await tester.tap(find.byIcon(Icons.tune_rounded));
+        await tester.pump(const Duration(milliseconds: 220));
+        final blockedField = find.byWidgetPredicate(
+          (w) =>
+              w is TextField &&
+              (w.decoration?.hintText?.contains('屏蔽词') ?? false),
+        );
+        expect(blockedField, findsOneWidget);
+        await tester.ensureVisible(blockedField);
+        await tester.tap(blockedField);
+        await tester.pump();
+        expect(imeGuard.calls.last, isTrue);
+
+        // Esc dismisses focused text input and detaches IME.
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pump();
+        expect(imeGuard.calls.last, isFalse);
+
+        // Lifecycle resume re-syncs IME state.
+        final callsBeforeResume = imeGuard.calls.length;
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        await tester.pump();
+        expect(imeGuard.calls.length, greaterThan(callsBeforeResume));
+        expect(imeGuard.calls.last, isFalse);
+      },
+    );
+
+    testWidgets(
+      'physical-key fallback triggers hotkeys on VK_PROCESSKEY when idle, and text focus shields all bare hotkeys',
+      (WidgetTester tester) async {
+        await tester.binding.setSurfaceSize(const Size(1280, 720));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final backend = _FakePlayerBackend();
+        final engine = _FakeQualityEngine();
+        final controller = _buildController(backend: backend, engine: engine);
+        addTearDown(controller.dispose);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: velaDesktopTheme(),
+            home: VelaShellPage(
+              controller: controller,
+              startupArgs: const <String>['skip'],
+              imeGuard: _RecordingImeGuard(),
+            ),
+          ),
+        );
+        await tester.pump();
+        await controller.openMediaItem(_item, showToast: false);
+        await tester.pump(const Duration(milliseconds: 120));
+
+        // Simulate an IME-intercepted key where logicalKey is non-matching
+        // while physicalKey still carries the real scan code.
+        Future<void> sendProcessKey(PhysicalKeyboardKey physical) async {
+          await tester.sendKeyDownEvent(
+            LogicalKeyboardKey.f12,
+            physicalKey: physical,
+          );
+          await tester.sendKeyUpEvent(
+            LogicalKeyboardKey.f12,
+            physicalKey: physical,
+          );
+          await tester.pump();
+        }
+
+        await sendProcessKey(PhysicalKeyboardKey.keyI);
+        expect(
+          tester
+              .widget<MediaStatsOverlay>(find.byType(MediaStatsOverlay))
+              .mode,
+          MediaStatsOverlayMode.temporary,
+        );
+
+        await sendProcessKey(PhysicalKeyboardKey.space);
+        expect(backend.playPauseToggles, 1);
+
+        await sendProcessKey(PhysicalKeyboardKey.keyK);
+        expect(backend.playPauseToggles, 2);
+
+        await sendProcessKey(PhysicalKeyboardKey.keyD);
+        expect(controller.danmakuVisible, isFalse);
+
+        await sendProcessKey(PhysicalKeyboardKey.digit2);
+        expect(engine.activeSlot, 1);
+
+        // Now focus the danmaku TextField: bare single-key shortcuts must be
+        // completely ignored so IME typing never triggers playback hotkeys.
+        await tester.tap(find.byType(TextField).first);
+        await tester.pump();
+
+        await sendProcessKey(PhysicalKeyboardKey.space);
+        await sendProcessKey(PhysicalKeyboardKey.keyK);
+        await sendProcessKey(PhysicalKeyboardKey.keyD);
+        await sendProcessKey(PhysicalKeyboardKey.keyT);
+        await sendProcessKey(PhysicalKeyboardKey.digit1);
+        expect(backend.playPauseToggles, 2);
+        expect(controller.danmakuVisible, isFalse);
+        expect(engine.activeSlot, 1);
+      },
+    );
+  });
+
+  group('Empty titlebar, queue drawer OSD/watermark & pause badge', () {
+    testWidgets(
+      'empty-state titlebar stays visible after returning home; queue drawer hides OSD and pause watermark',
+      (WidgetTester tester) async {
+        await tester.binding.setSurfaceSize(const Size(1280, 720));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final backend = _FakePlayerBackend();
+        final controller = _buildController(backend: backend);
+        addTearDown(controller.dispose);
+
+        await tester.pumpWidget(VelaDesktopApp(controller: controller));
+        await tester.pump(const Duration(milliseconds: 520));
+
+        // Empty state: titlebar is visible & interactive.
+        expect(find.byType(CustomTitleBar), findsOneWidget);
+        final titleOpacityFinder = find.byKey(
+          const ValueKey<String>('shell-title-bar-opacity'),
+        );
+        expect(tester.widget<AnimatedOpacity>(titleOpacityFinder).opacity, 1.0);
+
+        await controller.openMediaItem(_item, showToast: false);
+        await tester.pump(const Duration(milliseconds: 120));
+
+        // Let OSD auto-hide after 3s during playback, then close media back to home.
+        await tester.pump(const Duration(seconds: 4));
+        await tester.pump(const Duration(milliseconds: 240));
+        await controller.closeCurrentMedia();
+        await tester.pump(const Duration(milliseconds: 240));
+
+        // Back on empty home: titlebar is permanently visible & draggable.
+        expect(tester.widget<AnimatedOpacity>(titleOpacityFinder).opacity, 1.0);
+        final titleIgnore = tester.widget<IgnorePointer>(
+          find.byKey(const ValueKey<String>('shell-title-bar-hit')),
+        );
+        expect(titleIgnore.ignoring, isFalse);
+
+        // Open media and pause to reveal _PausedBadge.
+        await controller.openMediaItem(_item, showToast: false);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 240));
+        backend.emitStatus(PlaybackStatus.paused);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 240));
+
+        final pausedBadge = find.byKey(
+          const ValueKey<String>('stage-paused-badge'),
+        );
+        expect(pausedBadge, findsOneWidget);
+        // Right edge shifted to 25 (1280 - 25 = 1255).
+        expect(tester.getRect(pausedBadge).right, closeTo(1255.0, 0.5));
+        // No '继续播放' tooltip on the pause watermark.
+        expect(
+          find.descendant(
+            of: pausedBadge,
+            matching: find.byType(VelaTooltip),
+          ),
+          findsNothing,
+        );
+
+        // Open episode queue drawer -> hides bottom OSD and pause watermark.
+        await tester.tap(
+          find.byKey(const ValueKey<String>('osd-episode-queue')),
+        );
+        await tester.pump(const Duration(milliseconds: 240));
+        expect(find.byType(EpisodeQueueDrawer), findsOneWidget);
+        expect(pausedBadge, findsNothing);
+        expect(
+          tester
+              .widget<PlaybackOsdOverlay>(find.byType(PlaybackOsdOverlay))
+              .visible,
+          isFalse,
+        );
+
+        // Close queue drawer -> pause watermark and OSD return.
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 240));
+        expect(find.byType(EpisodeQueueDrawer), findsNothing);
+        expect(pausedBadge, findsOneWidget);
+
+        // Open ControlCenter -> pause watermark hides.
+        await tester.tap(find.byKey(const ValueKey<String>('osd-settings')));
+        await tester.pump(const Duration(milliseconds: 200));
+        expect(find.byType(ControlCenterOverlay), findsOneWidget);
+        expect(pausedBadge, findsNothing);
+      },
+    );
+  });
+
+  group('Quality pill plain labels, fallback banner & centered capsule', () {
+    testWidgets(
+      'quality pill shows plain-language labels, fallback dot/banner, and opens enhancement center',
+      (WidgetTester tester) async {
+        await tester.binding.setSurfaceSize(const Size(1280, 720));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final createdDir = await tester.runAsync<Directory>(() async {
+          final created =
+              await Directory.systemTemp.createTemp('vela_quality_v091_');
+          await File(p.join(created.path, 'animejanai.conf')).writeAsString('');
+          return created;
+        });
+        final dir = createdDir!;
+        addTearDown(() => dir.deleteSync(recursive: true));
+
+        final engine = _MixedSlotsQualityEngine();
+        final controller = _buildController(
+          engine: engine,
+          runtimeConfig: VelaRuntimeConfig(
+            ajiRuntimeRoot: dir.path.replaceAll('\\', '/'),
+            animejanaiConfPath:
+                p.join(dir.path, 'animejanai.conf').replaceAll('\\', '/'),
+            defaultHwdec: 'nvdec',
+            defaultMediaDir: '',
+            danmuApiEndpoint: '',
+            danmuApiLauncherPath: '',
+          ),
+        );
+        addTearDown(controller.dispose);
+        await tester.runAsync(() => controller.initialize());
+
+        await tester.pumpWidget(VelaDesktopApp(controller: controller));
+        await tester.pump(const Duration(milliseconds: 100));
+        await controller.openMediaItem(_item, showToast: false);
+        controller.enhancementStatus.value = const EnhancementStatus(
+          enabled: true,
+          requestedPreset: EnhancementPreset.s1UpscaleRife,
+          effectivePreset: EnhancementPreset.s0Passthrough,
+          activation: EnhancementActivation.bypassed,
+          gpuTier: EnhancementGpuTier.officialSm89,
+          bypassReason: EnhancementBypassReason.sourceOutOfRange,
+          preflight: EnhancementPreflightResult(
+            gpuTier: EnhancementGpuTier.officialSm89,
+            items: <EnhancementMissingItem>[],
+          ),
+        );
+        await tester.pump(const Duration(milliseconds: 120));
+
+        // Fallback dot is shown when bypassed.
+        expect(
+          find.byKey(const ValueKey<String>('osd-quality-fallback-dot')),
+          findsOneWidget,
+        );
+        expect(find.text('原画'), findsOneWidget);
+
+        // Open quality popover: fallback banner + clean plain labels.
+        await tester.tap(find.text('原画'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 220));
+        expect(
+          find.byKey(const ValueKey<String>('quality-popover-status-banner')),
+          findsOneWidget,
+        );
+        expect(
+          find.text(EnhancementStatus.sourceOutOfRangeMessage),
+          findsWidgets,
+        );
+        expect(find.text('超分+补帧'), findsOneWidget);
+        expect(find.text('AnimeJaNai V3.1 Balanced'), findsOneWidget);
+        expect(find.textContaining('display-resample'), findsNothing);
+        expect(find.textContaining('S2 ·'), findsNothing);
+
+        // Action row opens ControlCenter directly on enhancement section.
+        await tester.tap(
+          find.byKey(const ValueKey<String>('quality-open-enhancement-center')),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 220));
+        expect(
+          find.byKey(const ValueKey<String>('control-center-enhancement-pane')),
+          findsOneWidget,
+        );
+      },
+    );
+
+    testWidgets(
+      'danmaku capsule centers on wide window and falls back cleanly at 900x600 and 600x600 without overflow',
+      (WidgetTester tester) async {
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final controller = _buildController();
+        addTearDown(controller.dispose);
+
+        await tester.binding.setSurfaceSize(const Size(1280, 720));
+        await tester.pumpWidget(VelaDesktopApp(controller: controller));
+        await tester.pump(const Duration(milliseconds: 100));
+        await controller.openMediaItem(_item, showToast: false);
+        await tester.pump(const Duration(milliseconds: 120));
+
+        final centeredCapsule = find.byKey(
+          const ValueKey<String>('osd-danmaku-capsule-centered'),
+        );
+        expect(centeredCapsule, findsOneWidget);
+        expect(tester.getCenter(centeredCapsule).dx, closeTo(640.0, 0.5));
+        expect(tester.takeException(), isNull);
+
+        // 900x600 falls back to Row + Expanded without overlap/overflow.
+        await tester.binding.setSurfaceSize(const Size(900, 600));
+        await tester.pump(const Duration(milliseconds: 120));
+        expect(centeredCapsule, findsNothing);
+        expect(find.byType(TextField), findsOneWidget);
+        expect(tester.takeException(), isNull);
+
+        // 600x600 compact mode also renders without overflow.
+        await tester.binding.setSurfaceSize(const Size(600, 600));
+        await tester.pump(const Duration(milliseconds: 120));
+        expect(centeredCapsule, findsNothing);
+        expect(find.byType(TextField), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      },
+    );
+  });
+
+  group('High-frequency ValueNotifier subscriptions & thumbnail preview', () {
+    testWidgets(
+      'position and telemetry updates refresh OSD seekbar & i/T without controller notifications',
+      (WidgetTester tester) async {
+        await tester.binding.setSurfaceSize(const Size(1280, 720));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final backend = _FakePlayerBackend();
+        final controller = _buildController(backend: backend);
+        addTearDown(controller.dispose);
+
+        await tester.pumpWidget(VelaDesktopApp(controller: controller));
+        await tester.pump(const Duration(milliseconds: 100));
+        await controller.openMediaItem(_item, showToast: false);
+        await tester.pump(const Duration(milliseconds: 120));
+
+        await tester.sendKeyEvent(LogicalKeyboardKey.keyT);
+        await tester.pump();
+        await tester.sendKeyEvent(LogicalKeyboardKey.pageDown);
+        await tester.pump();
+
+        var controllerNotifications = 0;
+        controller.addListener(() => controllerNotifications++);
+
+        backend.emitPosition(const Duration(minutes: 1, seconds: 23));
+        backend.emitTelemetry(
+          const PlaybackTelemetry(
+            vo: 'gpu-next',
+            currentVo: 'gpu-next',
+            estimatedVfFps: 47.952,
+          ),
+        );
+        await tester.pump();
+
+        expect(controllerNotifications, 0);
+        expect(find.text('01:23 / 24:00'), findsWidgets);
+        expect(find.text('47.952'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'seekbar hover requests thumbnail, decodes RGBA preview card, cancels on exit, and fails open on null',
+      (WidgetTester tester) async {
+        await tester.binding.setSurfaceSize(const Size(1280, 720));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final thumbService = _FakeThumbnailPreviewService();
+        final controller = _buildController();
+        addTearDown(controller.dispose);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: velaDesktopTheme(),
+            home: VelaShellPage(
+              controller: controller,
+              startupArgs: const <String>['skip'],
+              imeGuard: const NoopImeGuard(),
+              thumbnailService: thumbService,
+            ),
+          ),
+        );
+        await tester.pump();
+        await controller.openMediaItem(_item, showToast: false);
+        await tester.pump(const Duration(milliseconds: 120));
+
+        expect(thumbService.setMediaCalls, contains(_item.locator));
+
+        final seekbarPainter = find.descendant(
+          of: find.byType(PlaybackOsdOverlay),
+          matching: find.byWidgetPredicate(
+            (w) =>
+                w is CustomPaint &&
+                w.painter.runtimeType.toString() == '_SeekBarPainter',
+          ),
+        );
+        final seekRect = tester.getRect(seekbarPainter);
+
+        final mouse = await tester.createGesture(
+          kind: PointerDeviceKind.mouse,
+        );
+        await mouse.addPointer(location: Offset.zero);
+        addTearDown(mouse.removePointer);
+
+        // Hover over seekbar -> decodes thumbnail and shows 224x126 card.
+        await mouse.moveTo(seekRect.center);
+        await tester.runAsync(() async {
+          await Future<void>.delayed(const Duration(milliseconds: 30));
+        });
+        await tester.pump();
+
+        expect(thumbService.requestCount, greaterThanOrEqualTo(1));
+        final cardFinder = find.byKey(
+          const ValueKey<String>('seekbar-thumbnail-preview-card'),
+        );
+        expect(cardFinder, findsOneWidget);
+        final cardRect = tester.getRect(cardFinder);
+        expect(cardRect.size, kSeekbarThumbnailPreviewSize);
+        expect(cardRect.left, greaterThanOrEqualTo(0.0));
+        expect(cardRect.right, lessThanOrEqualTo(1280.0));
+
+        // Pointer exit -> cancels pending and removes card.
+        await mouse.moveTo(const Offset(100, 100));
+        await tester.pump();
+        expect(thumbService.cancelCount, greaterThanOrEqualTo(1));
+        expect(cardFinder, findsNothing);
+
+        // Fail-open when service returns null: compact bubble renders cleanly.
+        thumbService.returnNull = true;
+        await mouse.moveTo(seekRect.center);
+        await tester.runAsync(() async {
+          await Future<void>.delayed(const Duration(milliseconds: 30));
+        });
+        await tester.pump();
+        expect(cardFinder, findsNothing);
+        expect(find.text('12:00'), findsOneWidget);
+
+        // Media change syncs setMediaSource.
+        await controller.openMediaItem(_item2, showToast: false);
+        await tester.pump(const Duration(milliseconds: 120));
+        expect(thumbService.setMediaCalls.last, _item2.locator);
+
+        // Injected service is NOT disposed by shell.
+        await tester.pumpWidget(const SizedBox.shrink());
+        expect(thumbService.disposeCalls, 0);
+      },
+    );
+  });
+
+  group('VelaStartupSplash shell integration', () {
+    testWidgets(
+      'mounts over shell on cold launch and unmounts after 480ms without blocking startup',
+      (WidgetTester tester) async {
+        await tester.binding.setSurfaceSize(const Size(1280, 720));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final controller = _buildController();
+        addTearDown(controller.dispose);
+
+        await tester.pumpWidget(VelaDesktopApp(controller: controller));
+        await tester.pump();
+
+        expect(
+          find.byKey(const ValueKey<String>('vela-startup-splash')),
+          findsOneWidget,
+        );
+
+        await tester.pump(const Duration(milliseconds: 520));
+        expect(
+          find.byKey(const ValueKey<String>('vela-startup-splash')),
+          findsNothing,
+        );
+      },
+    );
+
+    testWidgets(
+      'skips immediately when startupArgs is non-empty',
+      (WidgetTester tester) async {
+        await tester.binding.setSurfaceSize(const Size(1280, 720));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final controller = _buildController();
+        addTearDown(controller.dispose);
+
+        await tester.pumpWidget(
+          VelaDesktopApp(
+            controller: controller,
+            startupArgs: const <String>['C:/videos/ep01.mkv'],
+          ),
+        );
+        await tester.pump();
+        expect(
+          find.byKey(const ValueKey<String>('vela-startup-splash')),
+          findsNothing,
+        );
+      },
+    );
+  });
+}
+
+VelaPlayerController _buildController({
+  _FakePlayerBackend? backend,
+  _FakeQualityEngine? engine,
+  VelaRuntimeConfig runtimeConfig = _runtimeConfig,
+}) {
+  final media = _FakeMediaSourceProvider();
+  return VelaPlayerController(
+    runtimeConfig: runtimeConfig,
+    playerBackend: backend ?? _FakePlayerBackend(),
+    qualityEngine: engine ?? _FakeQualityEngine(),
+    danmakuPipeline: _FakeDanmakuPipeline(),
+    mediaProvider: media,
+    identityResolver: media,
+    historyStore: LocalWatchHistoryStore(persistToDisk: false),
+  );
+}
+
+class _RecordingImeGuard implements PlatformImeGuard {
+  final List<bool> calls = <bool>[];
+  int disposeCalls = 0;
+
+  @override
+  void setImeEnabled(bool enabled) {
+    calls.add(enabled);
+  }
+
+  @override
+  void dispose() {
+    disposeCalls++;
+  }
+}
+
+class _FakeThumbnailPreviewService implements ThumbnailPreviewService {
+  final List<String?> setMediaCalls = <String?>[];
+  int requestCount = 0;
+  int cancelCount = 0;
+  int disposeCalls = 0;
+  bool returnNull = false;
+
+  @override
+  Future<void> setMediaSource(String? locator, {Duration? duration}) async {
+    setMediaCalls.add(locator);
+  }
+
+  @override
+  Future<ThumbnailPreviewResult?> requestThumbnail(Duration position) async {
+    requestCount++;
+    if (returnNull) return null;
+    const w = 224;
+    const h = 126;
+    final bytes = Uint8List(w * h * 4);
+    for (var i = 0; i < bytes.length; i += 4) {
+      bytes[i] = 251;
+      bytes[i + 1] = 114;
+      bytes[i + 2] = 153;
+      bytes[i + 3] = 255;
+    }
+    return ThumbnailPreviewResult(
+      bucketSeconds: (position.inSeconds ~/ 2) * 2,
+      width: w,
+      height: h,
+      rgbaBytes: bytes,
+    );
+  }
+
+  @override
+  void cancelPending() {
+    cancelCount++;
+  }
+
+  @override
+  Future<void> dispose() async {
+    disposeCalls++;
+  }
+}
+
+class _FakeSurfaceHost implements NativeVideoSurfaceHost {
+  final _controller = StreamController<WindowStateSnapshot>.broadcast();
+  WindowStateSnapshot _state = const WindowStateSnapshot();
+
+  @override
+  VideoSurfaceMode get mode => VideoSurfaceMode.nativeWindowHost;
+
+  @override
+  WindowStateSnapshot get currentWindowState => _state;
+
+  @override
+  Stream<WindowStateSnapshot> get windowStateStream => _controller.stream;
+
+  @override
+  Future<int?> acquireNativeHandle() async => 4067078;
+
+  @override
+  Future<void> syncStageRect(
+    SurfaceRect logicalRect,
+    double devicePixelRatio, {
+    required bool visible,
+  }) async {
+    _state = _state.copyWith(isStageVisible: visible && !logicalRect.isEmpty);
+    if (!_controller.isClosed) _controller.add(_state);
+  }
+
+  @override
+  Future<bool> toggleFullscreen() async {
+    _state = _state.copyWith(isFullscreen: !_state.isFullscreen);
+    if (!_controller.isClosed) _controller.add(_state);
+    return _state.isFullscreen;
+  }
+
+  @override
+  Future<bool> togglePictureInPicture() async => false;
+
+  @override
+  Future<void> beginWindowDrag() async {}
+
+  @override
+  Future<void> minimizeWindow() async {}
+
+  @override
+  Future<bool> toggleMaximizeWindow() async => false;
+
+  @override
+  Future<void> closeWindow() async {}
+
+  @override
+  Future<void> dispose() async {
+    await _controller.close();
+  }
+}
+
+class _FakePlayerBackend implements PlayerBackend {
+  _FakePlayerBackend() : surfaceHost = _FakeSurfaceHost();
+
+  @override
+  final NativeVideoSurfaceHost surfaceHost;
+
+  final _stateController = StreamController<PlaybackState>.broadcast();
+  final _telemetryController = StreamController<PlaybackTelemetry>.broadcast();
+  final _logController = StreamController<BackendLogEntry>.broadcast();
+
+  PlaybackState _state = const PlaybackState(status: PlaybackStatus.idle);
+  int playPauseToggles = 0;
+
+  void emitStatus(PlaybackStatus status) {
+    _state = _state.copyWith(status: status);
+    _stateController.add(_state);
+  }
+
+  void emitPosition(Duration position) {
+    _state = _state.copyWith(position: position);
+    _stateController.add(_state);
+  }
+
+  void emitTelemetry(PlaybackTelemetry telemetry) {
+    _telemetryController.add(telemetry);
+  }
+
+  @override
+  PlaybackState get currentState => _state;
+
+  @override
+  Stream<PlaybackState> get stateStream => _stateController.stream;
+
+  @override
+  Stream<PlaybackTelemetry> get telemetryStream => _telemetryController.stream;
+
+  @override
+  Stream<BackendLogEntry> get logStream => _logController.stream;
+
+  @override
+  Future<void> initialize(PlayerBackendConfig config) async {
+    _telemetryController.add(
+      const PlaybackTelemetry(vo: 'gpu-next', currentVo: 'gpu-next'),
+    );
+  }
+
+  @override
+  Future<void> open(MediaOpenRequest request) async {
+    _state = _state.copyWith(
+      status: PlaybackStatus.playing,
+      currentUri: request.uri,
+      duration: const Duration(minutes: 24),
+      position: const Duration(seconds: 12),
+    );
+    _stateController.add(_state);
+  }
+
+  @override
+  Future<void> play() async {
+    emitStatus(PlaybackStatus.playing);
+  }
+
+  @override
+  Future<void> pause() async {
+    emitStatus(PlaybackStatus.paused);
+  }
+
+  @override
+  Future<void> togglePlayPause() async {
+    playPauseToggles++;
+  }
+
+  @override
+  Future<void> seek(Duration position, {bool exact = false}) async {
+    emitPosition(position);
+  }
+
+  @override
+  Future<void> setRate(double rate) async {}
+
+  @override
+  Future<void> setVolume(double volume) async {}
+
+  @override
+  Future<void> setMuted(bool muted) async {}
+
+  @override
+  Future<void> selectTrack(TrackType type, String trackId) async {}
+
+  @override
+  Future<void> stop() async {
+    _state = const PlaybackState(status: PlaybackStatus.idle);
+    _stateController.add(_state);
+  }
+
+  @override
+  Future<void> setEngineProperty(String name, String value) async {}
+
+  @override
+  Future<String?> getEngineProperty(String name) async => '';
+
+  @override
+  Future<void> sendEngineCommand(List<String> command) async {}
+
+  @override
+  Future<void> dispose() async {
+    await surfaceHost.dispose();
+    await _stateController.close();
+    await _telemetryController.close();
+    await _logController.close();
+  }
+}
+
+class _FakeQualityEngine implements QualityProfileEngine {
+  final _slotController = StreamController<int>.broadcast();
+  int _slot = 0;
+
+  @override
+  List<QualitySlotSpec> get availableSlots => const <QualitySlotSpec>[
+    QualitySlotSpec(
+      slotIndex: 0,
+      name: '直通',
+      tier: QualityTier.passthrough,
+      backend: QualityBackendKind.passthrough,
+    ),
+    QualitySlotSpec(
+      slotIndex: 1,
+      name: '超分',
+      tier: QualityTier.upscaleOnly,
+      backend: QualityBackendKind.tensorRt,
+      usesUpscale: true,
+    ),
+  ];
+
+  @override
+  int get activeSlot => _slot;
+
+  @override
+  bool get isFilterAttached => true;
+
+  @override
+  bool get isFilterFailed => false;
+
+  @override
+  Stream<int> get activeSlotStream => _slotController.stream;
+
+  @override
+  Future<List<QualitySlotSpec>> loadProfile(QualityRuntimeConfig config) async =>
+      availableSlots;
+
+  @override
+  Future<QualitySwitchResult> switchSlot(int slotIndex) async {
+    _slot = slotIndex;
+    _slotController.add(slotIndex);
+    return QualitySwitchResult(
+      targetSlot: slotIndex,
+      succeeded: true,
+      elapsedMs: 12,
+    );
+  }
+
+  @override
+  Future<QualitySwitchResult> rebuildFilterChain(int slotIndex) =>
+      switchSlot(slotIndex);
+
+  @override
+  void markFilterFailed() {}
+
+  @override
+  Future<AutoTuneRecommendation?> recommendSlotForDevice({
+    required int sourceWidth,
+    required int sourceHeight,
+    required double sourceFps,
+    double targetOverlayFps = 120.0,
+  }) async => null;
+
+  @override
+  Future<void> dispose() async {
+    await _slotController.close();
+  }
+}
+
+class _MixedSlotsQualityEngine extends _FakeQualityEngine {
+  @override
+  List<QualitySlotSpec> get availableSlots => const <QualitySlotSpec>[
+    QualitySlotSpec(
+      slotIndex: 0,
+      name: '直通',
+      tier: QualityTier.passthrough,
+      backend: QualityBackendKind.passthrough,
+    ),
+    QualitySlotSpec(
+      slotIndex: 1,
+      name: 'S1 · Vela S1 · 超分+RIFE',
+      tier: QualityTier.flagship,
+      backend: QualityBackendKind.tensorRt,
+      usesUpscale: true,
+      usesRife: true,
+    ),
+    QualitySlotSpec(
+      slotIndex: 2,
+      name: 'S3 · Vela S2 · display-resample · AnimeJaNai V3.1 Balanced',
+      tier: QualityTier.upscaleOnly,
+      backend: QualityBackendKind.tensorRt,
+      usesUpscale: true,
+    ),
+  ];
+}
+
+class _FakeDanmakuPipeline implements DanmakuPipeline {
+  final _sourcesController =
+      StreamController<List<DanmakuSourceInfo>>.broadcast();
+
+  @override
+  Stream<List<DanmakuSourceInfo>> get sourcesStream =>
+      _sourcesController.stream;
+
+  @override
+  Future<DanmakuLoadResult> loadForEpisode({
+    required String episodeKey,
+    String? localSidecarPath,
+    String? mediaTitle,
+    int? episodeNumber,
+    int heatmapSegments = 120,
+  }) async {
+    return DanmakuLoadResult(
+      episodeKey: episodeKey,
+      sources: const <DanmakuSourceInfo>[],
+      totalMergedCount: 0,
+      densityBuckets: const <DanmakuDensityBucket>[],
+    );
+  }
+
+  @override
+  List<DanmakuComment> queryWindow(
+    Duration position, {
+    Duration lookbehind = const Duration(seconds: 8),
+    Duration lookahead = const Duration(milliseconds: 500),
+  }) => const <DanmakuComment>[];
+
+  @override
+  Future<void> setSourceOffset(String sourceId, Duration offset) async {}
+
+  @override
+  Future<void> setSourceEnabled(String sourceId, bool enabled) async {}
+
+  @override
+  Future<void> updateFilter(DanmakuFilterConfig config) async {}
+
+  @override
+  Future<DanmakuSendResult> sendComment(DanmakuSendRequest request) async {
+    return DanmakuSendResult(
+      comment: DanmakuComment(
+        id: 'self',
+        sourceId: 'user_local',
+        timestamp: request.timestamp,
+        text: request.text,
+        mode: request.mode,
+        colorArgb: request.colorArgb,
+        isSelf: true,
+      ),
+      persistedLocally: true,
+      syncedUpstream: false,
+    );
+  }
+
+  @override
+  Future<void> clear() async {}
+
+  @override
+  Future<void> dispose() async {
+    await _sourcesController.close();
+  }
+}
+
+class _FakeMediaSourceProvider
+    implements MediaSourceProvider, MediaIdentityResolver {
+  @override
+  String get providerId => 'fake';
+
+  @override
+  String get displayName => 'Fake';
+
+  @override
+  MediaSourceKind get kind => MediaSourceKind.localFile;
+
+  @override
+  bool get supportsSearch => false;
+
+  @override
+  Future<MediaCatalogPage> browse({
+    String? folderId,
+    String? cursor,
+    int limit = 50,
+  }) async => const MediaCatalogPage(items: <MediaItem>[]);
+
+  @override
+  Future<MediaCatalogPage> search(
+    String query, {
+    String? cursor,
+    int limit = 50,
+  }) async => const MediaCatalogPage(items: <MediaItem>[]);
+
+  @override
+  Future<MediaOpenRequest> resolvePlayable(MediaItem item) async =>
+      MediaOpenRequest(uri: item.locator);
+
+  @override
+  Future<MediaEpisodeIdentity?> resolveFromLocalFile(String filePath) async =>
+      null;
+
+  @override
+  Future<MediaEpisodeIdentity?> resolveFromItem(MediaItem item) async => null;
+}

@@ -1,14 +1,18 @@
 import 'dart:async';
+import 'dart:io' show Platform;
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
-import 'package:vela_core/vela_core.dart'
-    show EnhancementStatus, PlaybackStatus;
+import 'package:vela_core/vela_core.dart' show PlaybackStatus;
 
 import '../app/vela_player_controller.dart';
 import '../danmaku/vela_danmaku_pipeline.dart';
+import '../playback/libmpv_thumbnail_worker.dart';
+import '../playback/thumbnail_preview_service.dart';
+import '../playback/win32_ime_guard.dart';
 import 'control_center/control_center.dart';
 import 'custom_title_bar.dart';
 import 'danmaku_canvas_overlay.dart';
@@ -18,7 +22,7 @@ import 'episode_queue_drawer.dart';
 import 'media_stats_overlay.dart';
 import 'playback_end_overlay.dart';
 import 'playback_osd_overlay.dart';
-import 'vela_micro_widgets.dart';
+import 'vela_startup_splash.dart';
 import 'vela_toast.dart';
 
 /// Main Stage 1 desktop player shell hosting the Plan B transparent stage,
@@ -30,17 +34,21 @@ class VelaShellPage extends StatefulWidget {
     super.key,
     required this.controller,
     this.startupArgs = const <String>[],
+    this.imeGuard,
+    this.thumbnailService,
   });
 
   final VelaPlayerController controller;
   final List<String> startupArgs;
+  final PlatformImeGuard? imeGuard;
+  final ThumbnailPreviewService? thumbnailService;
 
   @override
   State<VelaShellPage> createState() => _VelaShellPageState();
 }
 
 class _VelaShellPageState extends State<VelaShellPage>
-    with TickerProviderStateMixin {
+    with TickerProviderStateMixin, WidgetsBindingObserver {
   final GlobalKey _stageKey = GlobalKey();
   final FocusNode _shellFocusNode = FocusNode();
   final FocusNode _danmakuFocusNode = FocusNode();
@@ -88,17 +96,96 @@ class _VelaShellPageState extends State<VelaShellPage>
   double? _lastScheduledDpr;
   bool? _lastScheduledVisible;
 
+  late PlatformImeGuard _imeGuard;
+  bool _ownsImeGuard = false;
+  late ThumbnailPreviewService _thumbnailService;
+  bool _ownsThumbnailService = false;
+  String? _lastSyncedThumbLocator;
+  Duration _lastSyncedThumbDuration = Duration.zero;
+  late bool _splashDone = widget.startupArgs.isNotEmpty;
+
   @override
   void initState() {
     super.initState();
+    _initImeGuard();
+    _initThumbnailService();
+    WidgetsBinding.instance.addObserver(this);
+    FocusManager.instance.addListener(_syncImeWithFocus);
     _ticker = createTicker(_onTick)..start();
     widget.controller.addListener(_onControllerChanged);
     unawaited(widget.controller.loadPlaybackUiSettings());
     unawaited(widget.controller.initialize(startupArgs: widget.startupArgs));
+    _syncThumbnailMediaSource();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _syncImeWithFocus();
+    });
+  }
+
+  void _initImeGuard() {
+    if (widget.imeGuard != null) {
+      _imeGuard = widget.imeGuard!;
+      _ownsImeGuard = false;
+    } else {
+      final useWin32 = !kIsWeb &&
+          Platform.isWindows &&
+          !Platform.environment.containsKey('FLUTTER_TEST');
+      _imeGuard = useWin32 ? Win32ImeGuard() : const NoopImeGuard();
+      _ownsImeGuard = true;
+    }
+  }
+
+  void _initThumbnailService() {
+    if (widget.thumbnailService != null) {
+      _thumbnailService = widget.thumbnailService!;
+      _ownsThumbnailService = false;
+    } else {
+      _thumbnailService = DefaultThumbnailPreviewService(
+        decoder: LibmpvThumbnailFrameDecoder(
+          libmpvPath: widget.controller.runtimeConfig.resolveLibmpvPath(),
+        ),
+      );
+      _ownsThumbnailService = true;
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant VelaShellPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.imeGuard != widget.imeGuard) {
+      if (_ownsImeGuard) {
+        _imeGuard.dispose();
+      }
+      _initImeGuard();
+      _syncImeWithFocus();
+    }
+    if (oldWidget.thumbnailService != widget.thumbnailService) {
+      if (_ownsThumbnailService) {
+        unawaited(_thumbnailService.dispose());
+      }
+      _initThumbnailService();
+      _lastSyncedThumbLocator = null;
+      _lastSyncedThumbDuration = Duration.zero;
+      _syncThumbnailMediaSource();
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && mounted) {
+      final textFocused = _isTextInputFocused();
+      final guard = _imeGuard;
+      if (guard is Win32ImeGuard) {
+        guard.setImeEnabled(textFocused, force: true);
+      } else {
+        guard.setImeEnabled(textFocused);
+      }
+    }
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    FocusManager.instance.removeListener(_syncImeWithFocus);
     widget.controller.removeListener(_onControllerChanged);
     _osdHideTimer?.cancel();
     _ticker.dispose();
@@ -107,6 +194,12 @@ class _VelaShellPageState extends State<VelaShellPage>
     _statsOverlayMode.dispose();
     _shellFocusNode.dispose();
     _danmakuFocusNode.dispose();
+    if (_ownsImeGuard) {
+      _imeGuard.dispose();
+    }
+    if (_ownsThumbnailService) {
+      unawaited(_thumbnailService.dispose());
+    }
     super.dispose();
   }
 
@@ -133,6 +226,10 @@ class _VelaShellPageState extends State<VelaShellPage>
       }
     }
 
+    if (!mediaVisible && !_osdVisible) {
+      _osdHideTimer?.cancel();
+      _osdVisible = true;
+    }
     if (!mediaVisible && _queueDrawerOpen) {
       _queueDrawerOpen = false;
       _autoHideLocked = _autoHideLockedBeforeQueue;
@@ -170,6 +267,22 @@ class _VelaShellPageState extends State<VelaShellPage>
       _lastScheduledRect = null;
       _scheduleStageSync();
     }
+
+    _syncThumbnailMediaSource();
+  }
+
+  void _syncThumbnailMediaSource() {
+    final ctrl = widget.controller;
+    final locator = ctrl.mediaVisible ? ctrl.currentItem?.locator : null;
+    final duration =
+        ctrl.mediaVisible ? ctrl.playbackState.duration : Duration.zero;
+    if (_lastSyncedThumbLocator == locator &&
+        _lastSyncedThumbDuration == duration) {
+      return;
+    }
+    _lastSyncedThumbLocator = locator;
+    _lastSyncedThumbDuration = duration;
+    unawaited(_thumbnailService.setMediaSource(locator, duration: duration));
   }
 
   Future<void> _openDanmakuSearchDialog() async {
@@ -208,8 +321,7 @@ class _VelaShellPageState extends State<VelaShellPage>
     // S-01: the drawer owns Escape through its own autofocus scope, so an open
     // OSD popover must be collapsed first instead of stacking two layers.
     _osdPopover.close();
-    _danmakuFocusNode.unfocus();
-    _shellFocusNode.requestFocus();
+    _dismissTextInput();
     _autoHideLockedBeforeQueue = _autoHideLocked;
     _autoHideLocked = true;
     _osdHideTimer?.cancel();
@@ -239,7 +351,9 @@ class _VelaShellPageState extends State<VelaShellPage>
   /// [_handleKeyEvent] swallows playback shortcuts while it is open.
   void _openControlCenter(ControlCenterSection section) {
     _osdPopover.close();
-    _danmakuFocusNode.unfocus();
+    if (_isTextInputFocused() || _danmakuFocusNode.hasFocus) {
+      _dismissTextInput();
+    }
     _osdHideTimer?.cancel();
     if (_queueDrawerOpen) {
       _queueDrawerOpen = false;
@@ -366,10 +480,38 @@ class _VelaShellPageState extends State<VelaShellPage>
     return insideEditable;
   }
 
+  void _syncImeWithFocus() {
+    if (!mounted) return;
+    _imeGuard.setImeEnabled(_isTextInputFocused());
+  }
+
+  void _dismissTextInput() {
+    final primary = FocusManager.instance.primaryFocus;
+    if (primary != null && _isTextInputFocused()) {
+      primary.unfocus();
+    } else if (_danmakuFocusNode.hasFocus) {
+      _danmakuFocusNode.unfocus();
+    }
+    unawaited(SystemChannels.textInput.invokeMethod<void>('TextInput.hide'));
+    _imeGuard.setImeEnabled(false);
+    _shellFocusNode.requestFocus();
+  }
+
+  static bool _matchesKey(
+    KeyEvent event,
+    LogicalKeyboardKey logical,
+    PhysicalKeyboardKey physical,
+  ) =>
+      event.logicalKey == logical || event.physicalKey == physical;
+
   KeyEventResult _handleKeyEvent(FocusNode node, KeyEvent event) {
     final ctrl = widget.controller;
     if (event is KeyUpEvent) {
-      if (event.logicalKey == LogicalKeyboardKey.arrowRight &&
+      if (_matchesKey(
+            event,
+            LogicalKeyboardKey.arrowRight,
+            PhysicalKeyboardKey.arrowRight,
+          ) &&
           _arrowRightDownAt != null) {
         final held = DateTime.now().difference(_arrowRightDownAt!);
         _arrowRightDownAt = null;
@@ -384,7 +526,20 @@ class _VelaShellPageState extends State<VelaShellPage>
     }
     if (event is! KeyDownEvent) return KeyEventResult.ignored;
 
-    final key = event.logicalKey;
+    final keys = HardwareKeyboard.instance;
+    final hasCtrlAltMeta =
+        keys.isControlPressed || keys.isAltPressed || keys.isMetaPressed;
+    final textInputFocused = _isTextInputFocused();
+    final isEscape = _matchesKey(
+      event,
+      LogicalKeyboardKey.escape,
+      PhysicalKeyboardKey.escape,
+    );
+    final isKeyD = _matchesKey(
+      event,
+      LogicalKeyboardKey.keyD,
+      PhysicalKeyboardKey.keyD,
+    );
 
     // While the control centre is open it owns the keyboard. Only Esc and
     // Ctrl+Shift+D may close it; every playback shortcut (Space/K, arrows,
@@ -393,18 +548,23 @@ class _VelaShellPageState extends State<VelaShellPage>
     // panes keep receiving input through the IME; this guard only eats the
     // bubbled key events.
     if (_controlCenterOpen) {
-      final keys = HardwareKeyboard.instance;
-      if (key == LogicalKeyboardKey.escape) {
-        if (_isTextInputFocused()) {
+      if (isEscape) {
+        if (textInputFocused) {
           FocusManager.instance.primaryFocus?.unfocus();
+          unawaited(
+            SystemChannels.textInput.invokeMethod<void>('TextInput.hide'),
+          );
+          _imeGuard.setImeEnabled(false);
           return KeyEventResult.handled;
         }
         _closeControlCenter();
         return KeyEventResult.handled;
       }
-      if (key == LogicalKeyboardKey.keyD &&
+      if (isKeyD &&
           keys.isControlPressed &&
-          keys.isShiftPressed) {
+          keys.isShiftPressed &&
+          !keys.isAltPressed &&
+          !keys.isMetaPressed) {
         _closeControlCenter();
         return KeyEventResult.handled;
       }
@@ -416,21 +576,23 @@ class _VelaShellPageState extends State<VelaShellPage>
     // wins the first Escape even while the danmaku capsule still owns the
     // focus (a mouse click on the style toggle does not blur the input) or
     // when the drawer/stats panel was opened later.
-    if (key == LogicalKeyboardKey.escape && _osdPopover.isOpen) {
+    if (isEscape && _osdPopover.isOpen) {
       _osdPopover.close();
+      if (textInputFocused && !_danmakuFocusNode.hasFocus) {
+        _dismissTextInput();
+      }
       return KeyEventResult.handled;
     }
 
-    if (_danmakuFocusNode.hasFocus) {
-      if (key == LogicalKeyboardKey.escape) {
-        _danmakuFocusNode.unfocus();
-        _shellFocusNode.requestFocus();
+    if (_danmakuFocusNode.hasFocus || textInputFocused) {
+      if (isEscape) {
+        _dismissTextInput();
         return KeyEventResult.handled;
       }
       return KeyEventResult.ignored;
     }
 
-    if (_queueDrawerOpen && key == LogicalKeyboardKey.escape) {
+    if (_queueDrawerOpen && isEscape) {
       _closeEpisodeQueue();
       return KeyEventResult.handled;
     }
@@ -441,20 +603,38 @@ class _VelaShellPageState extends State<VelaShellPage>
     // setState, so the stage tree and danmaku painter are untouched.
     final statsOpen = _statsOverlayMode.value != MediaStatsOverlayMode.hidden;
     if (statsOpen &&
-        (key == LogicalKeyboardKey.pageUp ||
-            key == LogicalKeyboardKey.pageDown) &&
-        !_isTextInputFocused()) {
-      _statsOverlayKey.currentState
-          ?.cyclePage(key == LogicalKeyboardKey.pageDown ? 1 : -1);
+        !hasCtrlAltMeta &&
+        (_matchesKey(
+              event,
+              LogicalKeyboardKey.pageUp,
+              PhysicalKeyboardKey.pageUp,
+            ) ||
+            _matchesKey(
+              event,
+              LogicalKeyboardKey.pageDown,
+              PhysicalKeyboardKey.pageDown,
+            ))) {
+      final isPageDown = _matchesKey(
+        event,
+        LogicalKeyboardKey.pageDown,
+        PhysicalKeyboardKey.pageDown,
+      );
+      _statsOverlayKey.currentState?.cyclePage(isPageDown ? 1 : -1);
       return KeyEventResult.handled;
     }
-    if ((key == LogicalKeyboardKey.keyI || key == LogicalKeyboardKey.keyT) &&
-        ctrl.mediaVisible &&
-        !HardwareKeyboard.instance.isControlPressed &&
-        !HardwareKeyboard.instance.isAltPressed &&
-        !HardwareKeyboard.instance.isMetaPressed &&
-        !_isTextInputFocused()) {
-      if (key == LogicalKeyboardKey.keyI) {
+
+    final isKeyI = _matchesKey(
+      event,
+      LogicalKeyboardKey.keyI,
+      PhysicalKeyboardKey.keyI,
+    );
+    final isKeyT = _matchesKey(
+      event,
+      LogicalKeyboardKey.keyT,
+      PhysicalKeyboardKey.keyT,
+    );
+    if ((isKeyI || isKeyT) && ctrl.mediaVisible && !hasCtrlAltMeta) {
+      if (isKeyI) {
         // i: hidden -> temporary; temporary/pinned -> close.
         _statsOverlayMode.value =
             _statsOverlayMode.value == MediaStatsOverlayMode.hidden
@@ -470,19 +650,39 @@ class _VelaShellPageState extends State<VelaShellPage>
       return KeyEventResult.handled;
     }
 
-    if (key == LogicalKeyboardKey.space || key == LogicalKeyboardKey.keyK) {
+    if (!hasCtrlAltMeta &&
+        (_matchesKey(
+              event,
+              LogicalKeyboardKey.space,
+              PhysicalKeyboardKey.space,
+            ) ||
+            _matchesKey(
+              event,
+              LogicalKeyboardKey.keyK,
+              PhysicalKeyboardKey.keyK,
+            ))) {
       if (ctrl.mediaVisible) {
         unawaited(ctrl.togglePlayPause());
         _bumpOsdVisibility();
         return KeyEventResult.handled;
       }
-    } else if (key == LogicalKeyboardKey.arrowLeft) {
+    } else if (!hasCtrlAltMeta &&
+        _matchesKey(
+          event,
+          LogicalKeyboardKey.arrowLeft,
+          PhysicalKeyboardKey.arrowLeft,
+        )) {
       if (ctrl.mediaVisible) {
         unawaited(ctrl.seekBy(const Duration(seconds: -5)));
         _bumpOsdVisibility();
         return KeyEventResult.handled;
       }
-    } else if (key == LogicalKeyboardKey.arrowRight) {
+    } else if (!hasCtrlAltMeta &&
+        _matchesKey(
+          event,
+          LogicalKeyboardKey.arrowRight,
+          PhysicalKeyboardKey.arrowRight,
+        )) {
       if (ctrl.mediaVisible) {
         // Hold right arrow for 2x fast-forward; a short tap still seeks +5s.
         if (_arrowRightDownAt == null) {
@@ -492,23 +692,43 @@ class _VelaShellPageState extends State<VelaShellPage>
         _bumpOsdVisibility();
         return KeyEventResult.handled;
       }
-    } else if (key == LogicalKeyboardKey.arrowUp) {
+    } else if (!hasCtrlAltMeta &&
+        _matchesKey(
+          event,
+          LogicalKeyboardKey.arrowUp,
+          PhysicalKeyboardKey.arrowUp,
+        )) {
       if (ctrl.mediaVisible) {
         unawaited(ctrl.setVolume(ctrl.playbackState.volume + 5));
         _bumpOsdVisibility();
         return KeyEventResult.handled;
       }
-    } else if (key == LogicalKeyboardKey.arrowDown) {
+    } else if (!hasCtrlAltMeta &&
+        _matchesKey(
+          event,
+          LogicalKeyboardKey.arrowDown,
+          PhysicalKeyboardKey.arrowDown,
+        )) {
       if (ctrl.mediaVisible) {
         unawaited(ctrl.setVolume(ctrl.playbackState.volume - 5));
         _bumpOsdVisibility();
         return KeyEventResult.handled;
       }
-    } else if (key == LogicalKeyboardKey.f11 || key == LogicalKeyboardKey.keyF) {
+    } else if (!hasCtrlAltMeta &&
+        (_matchesKey(
+              event,
+              LogicalKeyboardKey.f11,
+              PhysicalKeyboardKey.f11,
+            ) ||
+            _matchesKey(
+              event,
+              LogicalKeyboardKey.keyF,
+              PhysicalKeyboardKey.keyF,
+            ))) {
       unawaited(ctrl.toggleFullscreen());
       _bumpOsdVisibility();
       return KeyEventResult.handled;
-    } else if (key == LogicalKeyboardKey.escape) {
+    } else if (isEscape) {
       // With the queue drawer closed, Escape dismisses the stats panel first
       // and only then falls through to the original fullscreen exit.
       if (_statsOverlayMode.value != MediaStatsOverlayMode.hidden) {
@@ -519,41 +739,63 @@ class _VelaShellPageState extends State<VelaShellPage>
         unawaited(ctrl.toggleFullscreen());
         return KeyEventResult.handled;
       }
-    } else if (key == LogicalKeyboardKey.keyD) {
-      final ctrlPressed = HardwareKeyboard.instance.isControlPressed;
+    } else if (isKeyD) {
       // Ctrl+Shift+D toggles diagnostics from anywhere (even the empty home);
       // bare D (danmaku visibility) and Ctrl+D (manual search) keep their
       // existing semantics below.
-      if (ctrlPressed && HardwareKeyboard.instance.isShiftPressed) {
-        if (_isTextInputFocused()) return KeyEventResult.ignored;
-        // Ctrl+Shift+D goes straight to the control centre's diagnostics
-        // section (it replaced the old right-hand diagnostics drawer). A
-        // floating OSD card collapses first so the two never stack.
+      if (keys.isControlPressed &&
+          keys.isShiftPressed &&
+          !keys.isAltPressed &&
+          !keys.isMetaPressed) {
         _toggleDiagnosticsCenter();
         return KeyEventResult.handled;
       }
       if (ctrl.mediaVisible) {
-        if (ctrlPressed) {
+        if (keys.isControlPressed &&
+            !keys.isShiftPressed &&
+            !keys.isAltPressed &&
+            !keys.isMetaPressed) {
           // Ctrl+D raises the manual search modal over the stage; the open OSD
           // card has to yield first instead of staying visible behind it.
           _osdPopover.close();
           ctrl.openManualDanmakuSearch();
-        } else {
+          return KeyEventResult.handled;
+        } else if (!hasCtrlAltMeta) {
           ctrl.toggleDanmakuVisible();
           _bumpOsdVisibility();
+          return KeyEventResult.handled;
         }
-        return KeyEventResult.handled;
       }
-    } else if (key == LogicalKeyboardKey.digit1) {
+    } else if (!hasCtrlAltMeta &&
+        _matchesKey(
+          event,
+          LogicalKeyboardKey.digit1,
+          PhysicalKeyboardKey.digit1,
+        )) {
       unawaited(ctrl.switchQualitySlot(0));
       return KeyEventResult.handled;
-    } else if (key == LogicalKeyboardKey.digit2) {
+    } else if (!hasCtrlAltMeta &&
+        _matchesKey(
+          event,
+          LogicalKeyboardKey.digit2,
+          PhysicalKeyboardKey.digit2,
+        )) {
       unawaited(ctrl.switchQualitySlot(1));
       return KeyEventResult.handled;
-    } else if (key == LogicalKeyboardKey.digit3) {
+    } else if (!hasCtrlAltMeta &&
+        _matchesKey(
+          event,
+          LogicalKeyboardKey.digit3,
+          PhysicalKeyboardKey.digit3,
+        )) {
       unawaited(ctrl.switchQualitySlot(2));
       return KeyEventResult.handled;
-    } else if (key == LogicalKeyboardKey.digit4) {
+    } else if (!hasCtrlAltMeta &&
+        _matchesKey(
+          event,
+          LogicalKeyboardKey.digit4,
+          PhysicalKeyboardKey.digit4,
+        )) {
       unawaited(ctrl.switchQualitySlot(3));
       return KeyEventResult.handled;
     }
@@ -568,6 +810,7 @@ class _VelaShellPageState extends State<VelaShellPage>
       listenable: ctrl,
       builder: (context, _) {
         _scheduleStageSync();
+        final titleBarVisible = !ctrl.mediaVisible || _osdVisible;
 
         return Focus(
           focusNode: _shellFocusNode,
@@ -584,15 +827,17 @@ class _VelaShellPageState extends State<VelaShellPage>
                   left: 0,
                   right: 0,
                   child: IgnorePointer(
-                    ignoring: !_osdVisible,
+                    key: const ValueKey<String>('shell-title-bar-hit'),
+                    ignoring: !titleBarVisible,
                     child: AnimatedSlide(
-                      offset: _osdVisible
+                      offset: titleBarVisible
                           ? Offset.zero
                           : const Offset(0, -1.1),
                       duration: const Duration(milliseconds: 220),
                       curve: Curves.easeOutCubic,
                       child: AnimatedOpacity(
-                        opacity: _osdVisible ? 1.0 : 0.0,
+                        key: const ValueKey<String>('shell-title-bar-opacity'),
+                        opacity: titleBarVisible ? 1.0 : 0.0,
                         duration: const Duration(milliseconds: 180),
                         curve: Curves.easeOutCubic,
                         child: CustomTitleBar(
@@ -635,6 +880,19 @@ class _VelaShellPageState extends State<VelaShellPage>
                       onSetProxyOverride: ctrl.setEnhancementProxyOverride,
                     ),
                   ),
+                if (!_splashDone)
+                  Positioned.fill(
+                    child: IgnorePointer(
+                      child: VelaStartupSplash(
+                        skip: widget.startupArgs.isNotEmpty || ctrl.mediaVisible,
+                        onFinished: () {
+                          if (mounted && !_splashDone) {
+                            setState(() => _splashDone = true);
+                          }
+                        },
+                      ),
+                    ),
+                  ),
               ],
             ),
           ),
@@ -674,9 +932,8 @@ class _VelaShellPageState extends State<VelaShellPage>
                 child: GestureDetector(
                   behavior: HitTestBehavior.translucent,
                   onTap: () {
-                    if (_danmakuFocusNode.hasFocus) {
-                      _danmakuFocusNode.unfocus();
-                      _shellFocusNode.requestFocus();
+                    if (_isTextInputFocused() || _danmakuFocusNode.hasFocus) {
+                      _dismissTextInput();
                       return;
                     }
                     _shellFocusNode.requestFocus();
@@ -692,7 +949,9 @@ class _VelaShellPageState extends State<VelaShellPage>
                     _bumpOsdVisibility();
                   },
                   onLongPressStart: (_) {
-                    if (_danmakuFocusNode.hasFocus) return;
+                    if (_isTextInputFocused() || _danmakuFocusNode.hasFocus) {
+                      return;
+                    }
                     _shellFocusNode.requestFocus();
                     _startSpeedBoost();
                     _bumpOsdVisibility();
@@ -752,40 +1011,6 @@ class _VelaShellPageState extends State<VelaShellPage>
                   ),
                 ),
               ),
-              // Player-side enhancement capsule: only exists on the playback
-              // stage (the empty home already carries its own capsule), sits
-              // under the title bar and opens the control centre. It follows
-              // the OSD show/hide cycle: when the OSD auto-hides for fullscreen
-              // viewing the capsule fades out and stops accepting taps instead
-              // of permanently covering the picture. The
-              // ValueListenableBuilder keeps enhancement updates away from the
-              // stage cutout and the danmaku painter.
-              Positioned(
-                top: 62,
-                right: 18,
-                child: IgnorePointer(
-                  key: const ValueKey<String>('player-enhancement-capsule-hit'),
-                  ignoring: !_osdVisible,
-                  child: AnimatedOpacity(
-                    key: const ValueKey<String>('player-enhancement-capsule-fade'),
-                    opacity: _osdVisible ? 1.0 : 0.0,
-                    duration: const Duration(milliseconds: 180),
-                    curve: Curves.easeOutCubic,
-                    child: RepaintBoundary(
-                      child: ValueListenableBuilder<EnhancementStatus>(
-                        valueListenable: ctrl.enhancementStatus,
-                        builder: (context, status, _) =>
-                            EnhancementStatusCapsule(
-                          status: status,
-                          onTap: () => _openControlCenter(
-                            ControlCenterSection.enhancement,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
               if (ctrl.busy)
                 const IgnorePointer(
                   child: Center(
@@ -829,7 +1054,7 @@ class _VelaShellPageState extends State<VelaShellPage>
                 alignment: Alignment.bottomCenter,
                 child: PlaybackOsdOverlay(
                   controller: ctrl,
-                  visible: _osdVisible,
+                  visible: _osdVisible && !_queueDrawerOpen,
                   danmakuFocusNode: _danmakuFocusNode,
                   onUserInteraction: _bumpOsdVisibility,
                   onOpenEpisodeQueue: _openEpisodeQueue,
@@ -837,6 +1062,9 @@ class _VelaShellPageState extends State<VelaShellPage>
                   onOpenSettings: () =>
                       _openControlCenter(ControlCenterSection.playback),
                   settingsDrawerOpen: _controlCenterOpen,
+                  onOpenEnhancementCenter: () =>
+                      _openControlCenter(ControlCenterSection.enhancement),
+                  thumbnailService: _thumbnailService,
                   popoverController: _osdPopover,
                   onLockAutoHideChanged: (locked) {
                     _autoHideLocked = locked;
@@ -849,13 +1077,16 @@ class _VelaShellPageState extends State<VelaShellPage>
               if (ctrl.mediaVisible &&
                   !state.isPlaying &&
                   !autoAdvance &&
-                  !showEndPage)
+                  !showEndPage &&
+                  !_queueDrawerOpen &&
+                  !_controlCenterOpen)
                 AnimatedPositioned(
                   duration: const Duration(milliseconds: 200),
                   curve: Curves.easeOutCubic,
-                  right: 44,
+                  right: 25,
                   bottom: _osdVisible ? 94 : 12,
                   child: _PausedBadge(
+                    key: const ValueKey<String>('stage-paused-badge'),
                     onTap: () {
                       _bumpOsdVisibility();
                       unawaited(ctrl.togglePlayPause());
@@ -877,10 +1108,17 @@ class _VelaShellPageState extends State<VelaShellPage>
   }
 }
 
-class _PausedBadge extends StatelessWidget {
-  const _PausedBadge({required this.onTap});
+class _PausedBadge extends StatefulWidget {
+  const _PausedBadge({super.key, required this.onTap});
 
   final VoidCallback onTap;
+
+  @override
+  State<_PausedBadge> createState() => _PausedBadgeState();
+}
+
+class _PausedBadgeState extends State<_PausedBadge> {
+  bool _hovered = false;
 
   @override
   Widget build(BuildContext context) {
@@ -894,15 +1132,26 @@ class _PausedBadge extends StatelessWidget {
           child: Transform.scale(scale: 0.85 + 0.15 * t, child: child),
         );
       },
-      child: VelaTooltip(
-        message: '继续播放',
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        onEnter: (_) => setState(() => _hovered = true),
+        onExit: (_) => setState(() => _hovered = false),
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
-          onTap: onTap,
-          child: const SizedBox(
-            width: 58,
-            height: 56,
-            child: CustomPaint(painter: _PauseTvWatermarkPainter()),
+          onTap: widget.onTap,
+          child: AnimatedScale(
+            scale: _hovered ? 1.05 : 1.0,
+            duration: const Duration(milliseconds: 140),
+            curve: Curves.easeOutCubic,
+            child: AnimatedOpacity(
+              opacity: _hovered ? 1.0 : 0.9,
+              duration: const Duration(milliseconds: 140),
+              child: const SizedBox(
+                width: 58,
+                height: 56,
+                child: CustomPaint(painter: _PauseTvWatermarkPainter()),
+              ),
+            ),
           ),
         ),
       ),

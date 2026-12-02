@@ -435,7 +435,9 @@ void main() {
         await _pumpPlaybackShell(tester);
 
         await _openQualityPopover(tester);
-        await tester.tap(find.text('原画直通'));
+        await tester.tap(
+          find.byKey(const ValueKey<String>('osd-quality-pill')),
+        );
         await _settlePopover(tester);
         expect(find.text('AnimeJaNai 画质与补帧'), findsNothing);
 
@@ -465,6 +467,7 @@ void main() {
 
         // Drawer priority: its autofocus scope owns the first Escape.
         await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pump();
         await tester.pump(const Duration(milliseconds: 240));
         expect(find.byType(EpisodeQueueDrawer), findsNothing);
 
@@ -651,7 +654,7 @@ Future<
 }
 
 Future<void> _openQualityPopover(WidgetTester tester) async {
-  await tester.tap(find.text('原画直通'));
+  await tester.tap(find.text('原画'));
   await tester.pump();
   await tester.pump(const Duration(milliseconds: 220));
   expect(find.text('AnimeJaNai 画质与补帧'), findsOneWidget);
