@@ -1263,12 +1263,10 @@ class _VelaShellPageState extends State<VelaShellPage>
                   right: 0,
                   child: ValueListenableBuilder<bool>(
                     valueListenable: _osdVisible,
-                    child: MouseRegion(
-                      onHover: (_) => _bumpOsdVisibility(),
-                      child: CustomTitleBar(
-                        controller: ctrl,
-                        onBlankTap: () => _osdPopover.close(),
-                      ),
+                    child: CustomTitleBar(
+                      controller: ctrl,
+                      onBlankTap: () => _osdPopover.close(),
+                      onBarHover: _bumpOsdVisibility,
                     ),
                     builder: (context, visible, titleBar) {
                       final show = visible || !ctrl.mediaVisible;

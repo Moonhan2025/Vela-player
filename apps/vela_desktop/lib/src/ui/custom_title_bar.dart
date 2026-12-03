@@ -19,6 +19,7 @@ class CustomTitleBar extends StatefulWidget {
     required this.controller,
     this.updateChecker,
     this.onBlankTap,
+    this.onBarHover,
   });
 
   final VelaPlayerController controller;
@@ -29,6 +30,9 @@ class CustomTitleBar extends StatefulWidget {
   /// Invoked when the empty part of the title strip is clicked (not a button,
   /// not a drag, not a double-click). Used to dismiss an open OSD popover.
   final VoidCallback? onBlankTap;
+
+  /// Invoked when the pointer hovers over the interactive 48 px title strip.
+  final VoidCallback? onBarHover;
 
   @override
   State<CustomTitleBar> createState() => _CustomTitleBarState();
@@ -83,158 +87,211 @@ class _CustomTitleBarState extends State<CustomTitleBar> {
     return infos[key];
   }
 
+  static const double _barHeight = 48;
+  static const double _playbackScrimHeight = 72;
+
+  static const LinearGradient _idleScrimGradient = LinearGradient(
+    begin: Alignment.topCenter,
+    end: Alignment.bottomCenter,
+    colors: <Color>[
+      Color(0xB3000000),
+      Color(0x59000000),
+      Color(0x00000000),
+    ],
+    stops: <double>[0.0, 0.55, 1.0],
+  );
+
+  // Stronger, taller top scrim during playback so the title and subtitle stay
+  // clearly legible above top-lane danmaku while the lower 24 px tail stays
+  // click-through to the video stage.
+  static const LinearGradient _playbackScrimGradient = LinearGradient(
+    begin: Alignment.topCenter,
+    end: Alignment.bottomCenter,
+    colors: <Color>[
+      Color(0xF5000000),
+      Color(0xEB000000),
+      Color(0xCC000000),
+      Color(0x00000000),
+    ],
+    stops: <double>[0.0, 0.50, 0.67, 1.0],
+  );
+
+  static const List<Shadow> _titleShadows = <Shadow>[
+    Shadow(
+      color: Color(0xCC000000),
+      blurRadius: 4,
+      offset: Offset(0, 1),
+    ),
+  ];
+
   @override
   Widget build(BuildContext context) {
     final controller = widget.controller;
     final release = _release;
-    return Container(
-      height: 48,
-      decoration: const BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: <Color>[
-            Color(0xB3000000),
-            Color(0x59000000),
-            Color(0x00000000),
-          ],
-          stops: <double>[0.0, 0.55, 1.0],
-        ),
-      ),
-      child: Row(
+    final playing = controller.mediaVisible;
+    return SizedBox(
+      height: playing ? _playbackScrimHeight : _barHeight,
+      child: Stack(
         children: <Widget>[
-          if (controller.mediaVisible)
-            _TitleBarAction(
-              tooltip: '返回主页',
-              icon: Icons.arrow_back_ios_new_rounded,
-              iconSize: 17,
-              onTap: () => unawaited(controller.closeCurrentMedia()),
-            ),
-          Expanded(
-            child: GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTap: widget.onBlankTap,
-              onPanStart: (_) => unawaited(controller.beginWindowDrag()),
-              onDoubleTap: () => unawaited(controller.toggleMaximizeWindow()),
-              child: Padding(
-                padding: EdgeInsets.only(
-                  left: controller.mediaVisible ? 6 : 16,
-                  right: 6,
-                ),
-                child: Align(
-                  alignment: Alignment.centerLeft,
-                  // Only this title text node subscribes to the standalone
-                  // displayInfoListenable; backfills/renames refresh it without
-                  // rebuilding the bar layout or the stage tree.
-                  child: ValueListenableBuilder<Map<String, MediaDisplayInfo>>(
-                    valueListenable: controller.displayInfoListenable,
-                    builder: (context, infos, _) {
-                      if (!controller.mediaVisible) return const SizedBox.shrink();
-                      final info = _displayInfoFor(infos);
-                      // Filename fallback keeps the existing display title;
-                      // only Bangumi/manual titles replace it.
-                      final resolved = info != null &&
-                          info.source != DisplayTitleSource.filenameFallback;
-                      final subtitle =
-                          info != null && info.hasDistinctSubtitle
-                              ? info.originalFileName
-                              : null;
-                      return Column(
-                        mainAxisSize: MainAxisSize.min,
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: <Widget>[
-                          Text(
-                            resolved ? info.primaryTitle : _title(),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: 15,
-                              fontWeight: FontWeight.w500,
-                            ),
-                          ),
-                          if (subtitle != null)
-                            Text(
-                              subtitle,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                color: Colors.white38,
-                                fontSize: 10,
-                              ),
-                            ),
-                        ],
-                      );
-                    },
-                  ),
+          Positioned.fill(
+            child: IgnorePointer(
+              child: DecoratedBox(
+                key: const ValueKey<String>('custom-title-bar-scrim'),
+                decoration: BoxDecoration(
+                  gradient: playing ? _playbackScrimGradient : _idleScrimGradient,
                 ),
               ),
             ),
           ),
-          if (release != null)
-            UpdateNoticeBadge(
-              release: release,
-              onTap: () => unawaited(showUpdateNoticeDialog(context, release)),
-            ),
-          ValueListenableBuilder<ChapterSkipSuggestion?>(
-            valueListenable: controller.skipSuggestionListenable,
-            builder: (context, suggestion, _) {
-              if (!controller.mediaVisible || suggestion == null) {
-                return const SizedBox.shrink();
-              }
-              final accent = Theme.of(context).colorScheme.primary;
-              return GestureDetector(
-                onSecondaryTap: controller.dismissCurrentSkipSuggestion,
-                child: TextButton.icon(
-                  style: TextButton.styleFrom(
-                    foregroundColor: Colors.white,
-                    backgroundColor: const Color(0xB314161D),
-                    overlayColor: accent,
-                    side: const BorderSide(color: Colors.white24),
-                    minimumSize: const Size(0, 28),
-                    padding: const EdgeInsets.symmetric(horizontal: 10),
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    visualDensity: VisualDensity.standard,
-                    shape: const StadiumBorder(),
-                    textStyle: const TextStyle(fontSize: 12),
-                    iconSize: 16,
+          Align(
+            alignment: Alignment.topCenter,
+            child: MouseRegion(
+              onHover: widget.onBarHover == null
+                  ? null
+                  : (_) => widget.onBarHover!(),
+              child: SizedBox(
+                height: _barHeight,
+                child: Row(
+                children: <Widget>[
+                  if (playing)
+                    _TitleBarAction(
+                      tooltip: '返回主页',
+                      icon: Icons.arrow_back_ios_new_rounded,
+                      iconSize: 17,
+                      onTap: () => unawaited(controller.closeCurrentMedia()),
+                    ),
+                  Expanded(
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: widget.onBlankTap,
+                      onPanStart: (_) => unawaited(controller.beginWindowDrag()),
+                      onDoubleTap: () => unawaited(controller.toggleMaximizeWindow()),
+                      child: Padding(
+                        padding: EdgeInsets.only(
+                          left: playing ? 6 : 16,
+                          right: 6,
+                        ),
+                        child: Align(
+                          alignment: Alignment.centerLeft,
+                          // Only this title text node subscribes to the standalone
+                          // displayInfoListenable; backfills/renames refresh it without
+                          // rebuilding the bar layout or the stage tree.
+                          child: ValueListenableBuilder<Map<String, MediaDisplayInfo>>(
+                            valueListenable: controller.displayInfoListenable,
+                            builder: (context, infos, _) {
+                              if (!controller.mediaVisible) return const SizedBox.shrink();
+                              final info = _displayInfoFor(infos);
+                              // Filename fallback keeps the existing display title;
+                              // only Bangumi/manual titles replace it.
+                              final resolved = info != null &&
+                                  info.source != DisplayTitleSource.filenameFallback;
+                              final subtitle =
+                                  info != null && info.hasDistinctSubtitle
+                                      ? info.originalFileName
+                                      : null;
+                              return Column(
+                                mainAxisSize: MainAxisSize.min,
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: <Widget>[
+                                  Text(
+                                    resolved ? info.primaryTitle : _title(),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 15,
+                                      fontWeight: FontWeight.w500,
+                                      shadows: _titleShadows,
+                                    ),
+                                  ),
+                                  if (subtitle != null)
+                                    Text(
+                                      subtitle,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        color: Color(0xB8FFFFFF),
+                                        fontSize: 10,
+                                        shadows: _titleShadows,
+                                      ),
+                                    ),
+                                ],
+                              );
+                            },
+                          ),
+                        ),
+                      ),
+                    ),
                   ),
-                  onPressed: () =>
-                      unawaited(controller.skipCurrentChapterSegment()),
-                  icon: const Icon(Icons.skip_next_rounded),
-                  label: Text(suggestion.label),
-                ),
-              );
-            },
+                  if (release != null)
+                    UpdateNoticeBadge(
+                      release: release,
+                      onTap: () => unawaited(showUpdateNoticeDialog(context, release)),
+                    ),
+                  ValueListenableBuilder<ChapterSkipSuggestion?>(
+                    valueListenable: controller.skipSuggestionListenable,
+                    builder: (context, suggestion, _) {
+                      if (!controller.mediaVisible || suggestion == null) {
+                        return const SizedBox.shrink();
+                      }
+                      final accent = Theme.of(context).colorScheme.primary;
+                      return GestureDetector(
+                        onSecondaryTap: controller.dismissCurrentSkipSuggestion,
+                        child: TextButton.icon(
+                          style: TextButton.styleFrom(
+                            foregroundColor: Colors.white,
+                            backgroundColor: const Color(0xB314161D),
+                            overlayColor: accent,
+                            side: const BorderSide(color: Colors.white24),
+                            minimumSize: const Size(0, 28),
+                            padding: const EdgeInsets.symmetric(horizontal: 10),
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            visualDensity: VisualDensity.standard,
+                            shape: const StadiumBorder(),
+                            textStyle: const TextStyle(fontSize: 12),
+                            iconSize: 16,
+                          ),
+                          onPressed: () =>
+                              unawaited(controller.skipCurrentChapterSegment()),
+                          icon: const Icon(Icons.skip_next_rounded),
+                          label: Text(suggestion.label),
+                        ),
+                      );
+                    },
+                  ),
+                  if (playing)
+                    _TitleBarAction(
+                      tooltip: controller.windowState.isPip ? '退出画中画' : '画中画',
+                      icon: Icons.picture_in_picture_alt_rounded,
+                      active: controller.windowState.isPip,
+                      onTap: () => unawaited(controller.togglePictureInPicture()),
+                    ),
+                  if (!controller.windowState.isFullscreen) ...<Widget>[
+                    _TitleBarAction(
+                      tooltip: '最小化',
+                      icon: Icons.remove,
+                      onTap: () => unawaited(controller.minimizeWindow()),
+                    ),
+                    _TitleBarAction(
+                      tooltip: controller.windowState.isMaximized ? '还原' : '最大化',
+                      icon: controller.windowState.isMaximized
+                          ? Icons.filter_none
+                          : Icons.crop_square,
+                      iconSize: 13,
+                      onTap: () => unawaited(controller.toggleMaximizeWindow()),
+                    ),
+                    _TitleBarAction(
+                      tooltip: '关闭',
+                      icon: Icons.close,
+                      hoverColor: const Color(0xFFC42B1C),
+                      onTap: () => unawaited(controller.closeWindow()),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            ),
           ),
-          if (controller.mediaVisible)
-            _TitleBarAction(
-              tooltip: controller.windowState.isPip ? '退出画中画' : '画中画',
-              icon: Icons.picture_in_picture_alt_rounded,
-              active: controller.windowState.isPip,
-              onTap: () => unawaited(controller.togglePictureInPicture()),
-            ),
-          if (!controller.windowState.isFullscreen) ...<Widget>[
-            _TitleBarAction(
-              tooltip: '最小化',
-              icon: Icons.remove,
-              onTap: () => unawaited(controller.minimizeWindow()),
-            ),
-            _TitleBarAction(
-              tooltip: controller.windowState.isMaximized ? '还原' : '最大化',
-              icon: controller.windowState.isMaximized
-                  ? Icons.filter_none
-                  : Icons.crop_square,
-              iconSize: 13,
-              onTap: () => unawaited(controller.toggleMaximizeWindow()),
-            ),
-            _TitleBarAction(
-              tooltip: '关闭',
-              icon: Icons.close,
-              hoverColor: const Color(0xFFC42B1C),
-              onTap: () => unawaited(controller.closeWindow()),
-            ),
-          ],
         ],
       ),
     );

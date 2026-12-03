@@ -422,6 +422,63 @@ chain_1_rife=yes
     await tester.pump();
     expect(debug.firstActiveItemY, originalY);
   });
+
+  testWidgets(
+    'playback title bar paints above danmaku with dense top scrim and click-through tail',
+    (tester) async {
+      final backend = _RecordingBackend();
+      final controller = _controller(backend);
+      await _mount(tester, controller);
+
+      final scrimFinder = find.byKey(const ValueKey<String>('custom-title-bar-scrim'));
+      expect(tester.getSize(scrimFinder).height, 48.0);
+
+      await _open(tester, controller);
+      expect(tester.getSize(scrimFinder).height, 72.0);
+
+      final scrimBox = tester.widget<DecoratedBox>(scrimFinder).decoration as BoxDecoration;
+      final gradient = scrimBox.gradient! as LinearGradient;
+      expect(gradient.colors.first.a, greaterThanOrEqualTo(0.95));
+      expect(gradient.colors[1].a, greaterThanOrEqualTo(0.90));
+      expect(gradient.colors.last.a, 0.0);
+
+      final shellStack = tester.widget<Stack>(
+        find.descendant(of: find.byType(Scaffold), matching: find.byType(Stack)).first,
+      );
+      final stageIndex = shellStack.children.indexWhere(
+        (child) =>
+            find
+                .descendant(
+                  of: find.byWidget(child),
+                  matching: find.byType(DanmakuCanvasOverlay),
+                )
+                .evaluate()
+                .isNotEmpty,
+      );
+      final titleBarIndex = shellStack.children.indexWhere(
+        (child) =>
+            find
+                .descendant(
+                  of: find.byWidget(child),
+                  matching: find.byType(CustomTitleBar),
+                )
+                .evaluate()
+                .isNotEmpty,
+      );
+      expect(stageIndex, greaterThanOrEqualTo(0));
+      expect(titleBarIndex, greaterThan(stageIndex));
+
+      // Tapping inside the 48 px title strip does not toggle playback, whereas
+      // tapping the lower 24 px gradient tail passes through to the video stage.
+      await tester.tapAt(const Offset(420, 24));
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(backend.playPauseCalls, 0);
+
+      await tester.tapAt(const Offset(420, 60));
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(backend.playPauseCalls, 1);
+    },
+  );
 }
 
 Directory _temporaryDirectory() {
@@ -513,8 +570,17 @@ class _RecordingBackend extends ControlCenterFakePlayerBackend {
   final properties = <String, String>{};
   final propertyWrites = <(String, String)>[];
   final seeks = <(Duration, bool)>[];
+  int playPauseCalls = 0;
   final _playback = StreamController<PlaybackState>.broadcast();
   PlaybackState _state = const PlaybackState();
+
+  @override
+  Future<void> togglePlayPause() async {
+    playPauseCalls++;
+    _emit(_state.copyWith(
+      status: _state.isPlaying ? PlaybackStatus.paused : PlaybackStatus.playing,
+    ));
+  }
 
   @override
   PlaybackState get currentState => _state;
