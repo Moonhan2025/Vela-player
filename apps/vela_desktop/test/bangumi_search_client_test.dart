@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:vela_core/vela_core.dart';
 import 'package:vela_desktop/src/media/bangumi_search_client.dart';
 
 http.Response _jsonUtf8(String body) => http.Response.bytes(
@@ -13,6 +14,93 @@ http.Response _jsonUtf8(String body) => http.Response.bytes(
 
 void main() {
   group('HttpBangumiSearchClient', () {
+    // Relevant fields from POST /v0/search/subjects, with other hits omitted.
+    const witchHat = '''
+      {"id":377130,"type":2,"name":"とんがり帽子のアトリエ","name_cn":"尖帽子的魔法工房",
+       "images":{"common":"https://lain.bgm.tv/r/400/pic/cover/l/27/ff/377130_wDU1x.jpg"},
+       "infobox":[{"key":"中文名","value":"尖帽子的魔法工房"},
+         {"key":"别名","value":[{"v":"魔法帽的工作室"},{"v":"Atelier of Witch Hat"},
+           {"v":"Witch Hat Atelier"},{"v":"Tongari Boushi no Atelier"}]}]}
+    ''';
+    const witchHunter = '''
+      {"id":1951,"type":2,"name":"Witch Hunter ROBIN","name_cn":"魔女猎人罗宾",
+       "images":{"common":"https://lain.bgm.tv/r/400/pic/cover/l/6a/50/1951_CIE4I.jpg"}}
+    ''';
+    const iceWall = '''
+      {"id":535669,"type":2,"name":"氷の城壁","name_cn":"冰之城墙",
+       "images":{"common":"https://lain.bgm.tv/r/400/pic/cover/l/93/8f/535669_4zoHG.jpg"},
+       "infobox":[{"key":"别名","value":[{"v":"Koori no Jouheki"},{"v":"The Ramparts of Ice"}]}]}
+    ''';
+    const maskedRider = '''
+      {"id":542203,"type":2,"name":"東島丹三郎は仮面ライダーになりたい","name_cn":"东岛丹三郎想成为假面骑士",
+       "images":{"common":"https://lain.bgm.tv/r/400/pic/cover/l/58/51/542203_YYfsF.jpg"},
+       "infobox":[{"key":"别名","value":[{"v":"東島ライダー"},
+         {"v":"Toujima Tanzaburou wa Kamen Rider ni Naritai"},
+         {"v":"Tojima Tanzaburo Wants to Be a Masked Rider"}]}]}
+    ''';
+    const rezero = '''
+      {"id":547888,"type":2,"name":"Re:ゼロから始める異世界生活 4th season 喪失編",
+       "name_cn":"Re：从零开始的异世界生活 第四季 丧失篇",
+       "images":{"common":"https://lain.bgm.tv/r/400/pic/cover/l/8e/70/547888_46dnk.jpg"},
+       "infobox":[{"key":"别名","value":[{"v":"Re:Zero kara Hajimeru Isekai Seikatsu 4th Season"},
+         {"v":"Re:ZERO -Starting Life in Another World- Season 4"}]}]}
+    ''';
+
+    for (final (file, subject, id) in [
+      ('Witch Hat Atelier 01.mkv', witchHat, 377130),
+      ('Koori no Jouheki 01.mkv', iceWall, 535669),
+      ('Toujima Tanzaburou wa Kamen Rider ni Naritai 01.mkv', maskedRider, 542203),
+      ('ReZERO Starting Life in Another World S04E09.mkv', rezero, 547888),
+    ]) {
+      test('matches $file via Bangumi infobox and returns its cover', () async {
+        final matcher = BangumiTitleMatcher(
+          client: HttpBangumiSearchClient(
+            client: MockClient((_) async =>
+                _jsonUtf8('{"data":[$witchHunter,$subject]}')),
+          ),
+        );
+        final result = await matcher.resolve(identityKey: file, rawPathOrFileName: file);
+        expect(result.bangumiSubjectId, id);
+        expect(result.confidence, greaterThanOrEqualTo(0.78));
+        final raw = jsonDecode(subject) as Map<String, dynamic>;
+        expect(result.coverUrl, raw['images']['common']);
+      });
+    }
+
+    test('rejects Witch Hunter ROBIN and ReZERO from a different season', () async {
+      final matcher = BangumiTitleMatcher(
+        client: HttpBangumiSearchClient(
+          client: MockClient((_) async => _jsonUtf8('{"data":[$witchHunter,$rezero]}')),
+        ),
+        minRequestInterval: Duration.zero,
+      );
+      for (final file in [
+        'Witch Hat Atelier 01.mkv',
+        'ReZERO Starting Life in Another World S01E09.mkv',
+        'ReZERO Starting Life in Another World S03E09.mkv',
+      ]) {
+        final result = await matcher.resolve(identityKey: file, rawPathOrFileName: file);
+        expect(result.source, DisplayTitleSource.filenameFallback);
+        expect(result.coverUrl, isNull);
+      }
+    });
+
+    test('merges supported infobox values and legacy aliases in order', () async {
+      final client = HttpBangumiSearchClient(
+        client: MockClient((_) async => _jsonUtf8('''
+          {"data":[{"id":1,"name":"Anime","name_cn":"动画",
+           "aliases":[" Old title ",null,"Old title",""],
+           "infobox":[null,{"key":" 英文名 ","value":" English title "},
+             {"key":"中文名","value":"中文译名"},
+             {"key":"别名","value":["ignored",{},{"v":8},{"v":" "},
+               {"v":"Old title"},{"v":"Romanized title"},{"v":"English title"}]},
+             {"key":"官方网站","value":"ignored"}]}]}
+        ''')),
+      );
+      final result = (await client.searchAnime('Anime')).single;
+      expect(result.aliases, ['Old title', 'English title', '中文译名', 'Romanized title']);
+    });
+
     test('chooses the first valid cover in common, medium, large, grid order', () async {
       final images = [
         {'common': 'https://images.example/common.jpg', 'medium': 'https://images.example/medium.jpg'},

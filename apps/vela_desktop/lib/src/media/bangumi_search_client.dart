@@ -126,10 +126,35 @@ class HttpBangumiSearchClient implements BangumiSearchClient {
     final name = raw['name'] as String?;
     if (id == null || id <= 0 || name == null) return null;
     final nameCn = (raw['name_cn'] as String?)?.trim() ?? '';
-    final aliasesRaw = raw['aliases'];
-    final aliases = aliasesRaw is List<Object?>
-        ? aliasesRaw.whereType<String>().toList(growable: false)
-        : const <String>[];
+    final aliases = <String>{};
+    void addAlias(Object? value) {
+      if (value is! String) return;
+      final alias = value.trim();
+      if (alias.isNotEmpty) aliases.add(alias);
+    }
+
+    final legacyAliases = raw['aliases'];
+    if (legacyAliases is List<Object?>) {
+      legacyAliases.forEach(addAlias);
+    }
+    final infobox = raw['infobox'];
+    if (infobox is List<Object?>) {
+      for (final field in infobox.whereType<Map<Object?, Object?>>()) {
+        final key = field['key'];
+        if (key is! String ||
+            !const {'别名', '英文名', '中文名'}.contains(key.trim())) {
+          continue;
+        }
+        final value = field['value'];
+        if (value is List<Object?>) {
+          for (final item in value.whereType<Map<Object?, Object?>>()) {
+            addAlias(item['v']);
+          }
+        } else {
+          addAlias(value);
+        }
+      }
+    }
     final images = raw['images'];
     String? coverUrl;
     if (images is Map<Object?, Object?>) {
@@ -143,7 +168,7 @@ class HttpBangumiSearchClient implements BangumiSearchClient {
       name: name,
       nameCn: nameCn,
       type: (raw['type'] as num?)?.toInt() ?? 2,
-      aliases: aliases,
+      aliases: List<String>.unmodifiable(aliases),
       coverUrl: coverUrl,
     );
   }

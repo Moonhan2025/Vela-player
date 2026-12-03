@@ -108,9 +108,8 @@ class BangumiTitleMatcher {
   final DateTime Function() _clock;
   final Future<void> Function(Duration) _sleeper;
 
-  /// Keyed by `(seriesFolderKey, normalizedCleanTitle)` so episodes in the same
-  /// series folder share one lookup without cross-contaminating a mixed folder
-  /// such as `Downloads/`.
+  /// Keyed by folder, normalized title, season and fallback query so episodes
+  /// can share a lookup while mixed folders keep distinct matches.
   final Map<String, _SeriesMatchResult> _seriesCache =
       <String, _SeriesMatchResult>{};
   final Map<String, Future<_SeriesMatchResult>> _inFlight =
@@ -155,6 +154,8 @@ class BangumiTitleMatcher {
     final cacheKey = _buildSeriesCacheKey(
       seriesFolderKey: seriesFolderKey,
       cleanTitle: claims.cleanSeriesTitle,
+      seasonNumber: claims.seasonNumber,
+      folderQuery: _folderFallbackQuery(rawPathOrFileName, claims.cleanSeriesTitle),
     );
     final cached = _seriesCache[cacheKey];
     if (cached != null && cached.isMatched) {
@@ -221,9 +222,12 @@ class BangumiTitleMatcher {
       );
     }
 
+    final folderQuery = _folderFallbackQuery(rawPathOrFileName, cleanQuery);
     final cacheKey = _buildSeriesCacheKey(
       seriesFolderKey: seriesFolderKey,
       cleanTitle: cleanQuery,
+      seasonNumber: claims.seasonNumber,
+      folderQuery: folderQuery,
     );
 
     final cached = _seriesCache[cacheKey];
@@ -249,6 +253,7 @@ class BangumiTitleMatcher {
         cacheKey: cacheKey,
         cleanQuery: cleanQuery,
         seasonNumber: claims.seasonNumber,
+        folderQuery: folderQuery,
       ),
     );
 
@@ -323,18 +328,22 @@ class BangumiTitleMatcher {
     ];
 
     var best = 0.0;
+    int? cSeason;
     for (final rawName in names) {
-      final cNorm = _normalizeForCompare(rawName);
-      if (cNorm.isEmpty) continue;
-      final s = _stringSimilarity(qNorm, cNorm);
-      if (s > best) best = s;
+      final name = rawName.trim().replaceAllMapped(
+        RegExp(r'[０-９]'),
+        (digit) => String.fromCharCode(digit[0]!.codeUnitAt(0) - 0xfee0),
+      );
+      cSeason ??= MediaTitleSanitizer.extractSeasonHint(name);
+      final baseName = name.replaceFirst(_seasonSuffix, '');
+      for (final title in {rawName, baseName}) {
+        final score = _stringSimilarity(qNorm, _normalizeForCompare(title));
+        if (score > best) best = score;
+      }
     }
 
     final qSeason =
         querySeasonNumber ?? MediaTitleSanitizer.extractSeasonHint(cleanQuery);
-    final cSeason = MediaTitleSanitizer.extractSeasonHint(cn) ??
-        MediaTitleSanitizer.extractSeasonHint(candidate.name);
-
     if (qSeason != null && qSeason >= 2) {
       if (cSeason == null || cSeason != qSeason) {
         best -= 0.35;
@@ -350,64 +359,18 @@ class BangumiTitleMatcher {
     required String cacheKey,
     required String cleanQuery,
     required int? seasonNumber,
+    required String? folderQuery,
   }) {
     final completer = Completer<_SeriesMatchResult>();
     _serialTail = _serialTail.then((_) async {
       try {
-        if (_disposed) {
-          completer.complete(_SeriesMatchResult.miss);
-          return;
+        var result = await _lookupQuery(cleanQuery, seasonNumber);
+        if (!result.isMatched && folderQuery != null && !_disposed) {
+          // Keep a stage/season inferred from the filename when using the
+          // directory as an alternate spelling of the series title.
+          result = await _lookupQuery(folderQuery, seasonNumber ?? 1);
         }
-        if (_lastRequestFinishedAt != null &&
-            minRequestInterval > Duration.zero) {
-          final elapsed = _clock().difference(_lastRequestFinishedAt!);
-          if (elapsed < minRequestInterval) {
-            await _sleeper(minRequestInterval - elapsed);
-          }
-        }
-        if (_disposed) {
-          completer.complete(_SeriesMatchResult.miss);
-          return;
-        }
-
-        final candidates = await _client.searchAnime(cleanQuery);
-        _lastRequestFinishedAt = _clock();
-
-        BangumiSubjectCandidate? bestCandidate;
-        var bestScore = 0.0;
-        for (final candidate in candidates) {
-          final score = scoreCandidate(
-            cleanQuery: cleanQuery,
-            candidate: candidate,
-            querySeasonNumber: seasonNumber,
-          );
-          if (score > bestScore) {
-            bestScore = score;
-            bestCandidate = candidate;
-          }
-        }
-
-        final result =
-            (bestCandidate != null && bestScore >= confidenceThreshold)
-                ? _SeriesMatchResult(
-                    subjectId: bestCandidate.id,
-                    coverUrl: MediaDisplayInfo.normalizeCoverUrl(
-                      bestCandidate.coverUrl,
-                    ),
-                    nameCn: bestCandidate.nameCn.trim(),
-                    originalTitle: bestCandidate.name.trim().isEmpty
-                        ? null
-                        : bestCandidate.name.trim(),
-                    aliases: List<String>.unmodifiable(
-                      bestCandidate.aliases
-                          .map((alias) => alias.trim())
-                          .where((alias) => alias.isNotEmpty),
-                    ),
-                    confidence: bestScore,
-                  )
-                : _SeriesMatchResult.miss;
-
-        _seriesCache[cacheKey] = result;
+        if (!_disposed) _seriesCache[cacheKey] = result;
         completer.complete(result);
       } catch (_) {
         // Network/parse errors degrade silently to filename fallback without
@@ -419,6 +382,49 @@ class BangumiTitleMatcher {
       }
     });
     return completer.future;
+  }
+
+  Future<_SeriesMatchResult> _lookupQuery(String query, int? seasonNumber) async {
+    if (_disposed) return _SeriesMatchResult.miss;
+    final lastRequest = _lastRequestFinishedAt;
+    if (lastRequest != null && minRequestInterval > Duration.zero) {
+      final remaining = minRequestInterval - _clock().difference(lastRequest);
+      if (remaining > Duration.zero) await _sleeper(remaining);
+    }
+    if (_disposed) return _SeriesMatchResult.miss;
+
+    final candidates = await _client.searchAnime(query);
+    _lastRequestFinishedAt = _clock();
+    BangumiSubjectCandidate? bestCandidate;
+    var bestScore = 0.0;
+    for (final candidate in candidates) {
+      final score = scoreCandidate(
+        cleanQuery: query,
+        candidate: candidate,
+        querySeasonNumber: seasonNumber,
+      );
+      if (score > bestScore) {
+        bestScore = score;
+        bestCandidate = candidate;
+      }
+    }
+    if (bestCandidate == null || bestScore < confidenceThreshold) {
+      return _SeriesMatchResult.miss;
+    }
+
+    final originalTitle = bestCandidate.name.trim();
+    return _SeriesMatchResult(
+      subjectId: bestCandidate.id,
+      coverUrl: MediaDisplayInfo.normalizeCoverUrl(bestCandidate.coverUrl),
+      nameCn: bestCandidate.nameCn.trim(),
+      originalTitle: originalTitle.isEmpty ? null : originalTitle,
+      aliases: List<String>.unmodifiable(
+        bestCandidate.aliases
+            .map((alias) => alias.trim())
+            .where((alias) => alias.isNotEmpty),
+      ),
+      confidence: bestScore,
+    );
   }
 
   MediaDisplayInfo _buildBangumiInfo({
@@ -447,14 +453,39 @@ class BangumiTitleMatcher {
   static String _buildSeriesCacheKey({
     required String? seriesFolderKey,
     required String cleanTitle,
+    required int? seasonNumber,
+    required String? folderQuery,
   }) {
     final normalizedTitle = _normalizeForCompare(cleanTitle);
     final folder = seriesFolderKey?.trim().toLowerCase() ?? '';
-    if (folder.isEmpty) {
-      return 'q:$normalizedTitle';
-    }
-    return 'f:$folder|q:$normalizedTitle';
+    return 'f:$folder|q:$normalizedTitle|s:${seasonNumber ?? 1}'
+        '|a:${_normalizeForCompare(folderQuery ?? '')}';
   }
+
+  static String? _folderFallbackQuery(String locator, String cleanQuery) {
+    final path = locator.trim().replaceAll('\\', '/');
+    final separator = path.lastIndexOf('/');
+    if (separator <= 0 || path.contains('://')) return null;
+    final parent = MediaTitleSanitizer.stripDirectory(path.substring(0, separator));
+    if (parent.contains(':')) return null;
+    final query = MediaTitleSanitizer.sanitizeForNetworkQuery(parent);
+    final normalized = _normalizeForCompare(query);
+    if (normalized.runes.length < 2 ||
+        normalized == _normalizeForCompare(cleanQuery) ||
+        const {
+          'download', 'downloads', 'video', 'videos', 'anime', 'animation',
+          'media', 'tv', 'movies', 'desktop', '动漫', '动画', '新番', '番剧', '视频',
+        }.contains(normalized)) {
+      return null;
+    }
+    return query;
+  }
+
+  static final _seasonSuffix = RegExp(
+    r'(?:(?:[\s_\-]+(?:season\s*[2-9]|[2-9](?:nd|rd|th)\s+season|part\s*[12]))'
+    r'|(?:\s*第\s*[1-9一二三四五六七八九]\s*[季期部]))+[\s.!！。]*$',
+    caseSensitive: false,
+  );
 
   static String _normalizeForCompare(String input) {
     return input

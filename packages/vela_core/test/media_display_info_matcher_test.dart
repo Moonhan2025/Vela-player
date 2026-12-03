@@ -247,6 +247,96 @@ void main() {
   });
 
   group('BangumiTitleMatcher', () {
+    test('scores base titles and identifies seasons carried only by aliases', () {
+      for (final (alias, season) in [
+        ('ReZERO Season 4', 4),
+        ('ReZERO 4th Season', 4),
+        ('ReZERO 2nd Season', 2),
+        ('ReZERO第四季', 4),
+        ('ReZERO第４期', 4),
+      ]) {
+        final candidate = BangumiSubjectCandidate(
+          id: 1, name: '原名', nameCn: '译名', aliases: [alias],
+        );
+        expect(BangumiTitleMatcher.scoreCandidate(
+          cleanQuery: 'ReZERO', candidate: candidate, querySeasonNumber: season,
+        ), greaterThanOrEqualTo(0.78), reason: alias);
+        expect(BangumiTitleMatcher.scoreCandidate(
+          cleanQuery: 'ReZERO', candidate: candidate, querySeasonNumber: 1,
+        ), lessThan(0.78), reason: alias);
+      }
+      for (final part in [1, 2]) {
+        expect(BangumiTitleMatcher.scoreCandidate(
+          cleanQuery: 'ReZERO',
+          querySeasonNumber: 4,
+          candidate: BangumiSubjectCandidate(
+            id: 1, name: '原名', nameCn: '译名 第四季',
+            aliases: ['ReZERO Season 4 Part $part'],
+          ),
+        ), greaterThanOrEqualTo(0.78));
+      }
+    });
+
+    test('keeps different seasons in the same folder out of each other’s cache', () async {
+      final client = _FakeBangumiClient((_) async => const [
+        BangumiSubjectCandidate(id: 1, name: 'ReZERO', nameCn: '译名'),
+        BangumiSubjectCandidate(id: 4, name: 'ReZERO Season 4', nameCn: '译名 第四季'),
+      ]);
+      final matcher = BangumiTitleMatcher(client: client, minRequestInterval: Duration.zero);
+      const first = 'ReZERO S01E01.mkv';
+      const fourth = 'ReZERO S04E09.mkv';
+      final results = await Future.wait([
+        matcher.resolve(identityKey: 'first', rawPathOrFileName: first, seriesFolderKey: 'shared'),
+        matcher.resolve(identityKey: 'fourth', rawPathOrFileName: fourth, seriesFolderKey: 'shared'),
+      ]);
+      expect(results.map((result) => result.bangumiSubjectId), [1, 4]);
+      expect(matcher.resolveImmediate(
+        identityKey: 'fourth', rawPathOrFileName: fourth, seriesFolderKey: 'shared',
+      ).bangumiSubjectId, 4);
+    });
+
+    test('retries with only the direct parent and keeps the filename season', () async {
+      final client = _FakeBangumiClient((keyword) async => keyword == '本地番名'
+          ? const [
+              BangumiSubjectCandidate(id: 1, name: 'Anime', nameCn: '本地番名'),
+              BangumiSubjectCandidate(
+                id: 4, name: 'Anime Season 4', nameCn: '本地番名 第四季',
+                coverUrl: 'https://images.example/season4.jpg',
+              ),
+            ]
+          : const []);
+      final matcher = BangumiTitleMatcher(client: client, minRequestInterval: Duration.zero);
+      final result = await matcher.resolve(
+        identityKey: 'episode',
+        rawPathOrFileName: r'C:\PrivateParent\本地番名\Unknown Anime S04E09.mkv',
+      );
+      expect(client.queries, ['Unknown Anime', '本地番名']);
+      expect(result.bangumiSubjectId, 4);
+      expect(result.coverUrl, 'https://images.example/season4.jpg');
+      expect(result.episodeNumber, 9);
+      expect(result.originalFileName, 'Unknown Anime S04E09.mkv');
+    });
+
+    test('skips generic, duplicate, and nonlocal folder queries', () async {
+      final client = _FakeBangumiClient((_) async => const []);
+      final matcher = BangumiTitleMatcher(client: client, minRequestInterval: Duration.zero);
+      for (final file in [
+        '/parent/Downloads/Anime A 01.mkv',
+        '/parent/Videos/Anime B 01.mkv',
+        '/parent/Anime/Anime C 01.mkv',
+        '/parent/动漫/Anime D 01.mkv',
+        '/parent/新番/Anime Echo 01.mkv',
+        '/parent/anime-f/Anime F 01.mkv',
+        'https://example.test/Other Show/Anime G 01.mkv',
+        r'C:\Anime H 01.mkv',
+      ]) {
+        await matcher.resolve(identityKey: file, rawPathOrFileName: file);
+      }
+      expect(client.queries, [
+        'Anime A', 'Anime B', 'Anime C', 'Anime D', 'Anime Echo', 'Anime F', 'Anime G', 'Anime H',
+      ]);
+    });
+
     test('never leaks local path and replaces only on high confidence',
         () async {
       final client = _FakeBangumiClient((keyword) async {
