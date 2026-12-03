@@ -26,11 +26,11 @@ import '../quality/enhancement_installer_service.dart';
 import '../quality/enhancement_service.dart';
 import '../quality/managed_runtime_store.dart';
 import '../quality/windows_proxy_resolver.dart';
-import '../ui/slot_labels.dart';
 import '../ui/vela_toast.dart';
 import '../update/vela_self_update_controller.dart';
 import '../update/windows_update_handoff.dart';
 import 'app_settings_store.dart';
+import 'enhancement_coordinator.dart';
 
 @immutable
 class MediaOpeningState {
@@ -85,7 +85,7 @@ class VelaPlayerController extends ChangeNotifier {
   VelaPlayerController({
     required this.runtimeConfig,
     required this.playerBackend,
-    required this.qualityEngine,
+    required QualityProfileEngine qualityEngine,
     required this.danmakuPipeline,
     required this.mediaProvider,
     required this.identityResolver,
@@ -105,10 +105,6 @@ class VelaPlayerController extends ChangeNotifier {
        _droppedFilesStream = droppedFilesStream,
        _bangumiSearchClient = bangumiSearchClient,
        _canSearchBangumi = bangumiSearchClient != null || titleMatcher != null,
-       // ignore: prefer_initializing_formals
-       _enhancementService = enhancementService,
-       // ignore: prefer_initializing_formals
-       _enhancementInstaller = enhancementInstaller,
        _titleMatcher = titleMatcher ??
            BangumiTitleMatcher(
              client: bangumiSearchClient ?? const _SilentBangumiSearchClient(),
@@ -118,22 +114,27 @@ class VelaPlayerController extends ChangeNotifier {
            danmakuBindingCache ?? InMemoryDanmakuBindingCacheStore() {
     _danmakuAutoLoad = danmakuAutoLoad ??
         DanmakuAutoLoadCoordinator(bindingCache: _danmakuBindingCache);
-    _enhancementStatus = ValueNotifier<EnhancementStatus>(
-      _enhancementService?.status ?? EnhancementStatus.initial,
-    );
-    _enhancementDownloadState = ValueNotifier<EnhancementDownloadTaskState>(
-      _enhancementInstaller?.downloadState.value ??
-          EnhancementDownloadTaskState.idle,
-    );
-    _managedRuntimeState = ValueNotifier<ManagedRuntimeSnapshot>(
-      _enhancementInstaller?.runtimeState.value ??
-          ManagedRuntimeSnapshot.initial,
-    );
-    _enhancementInstaller?.downloadState.addListener(
-      _syncEnhancementDownloadState,
-    );
-    _enhancementInstaller?.runtimeState.addListener(
-      _syncManagedRuntimeState,
+    _enhancementCoordinator = EnhancementCoordinator(
+      qualityEngine: qualityEngine,
+      playerBackend: playerBackend,
+      enhancementService: enhancementService,
+      enhancementInstaller: enhancementInstaller,
+      readMediaSession: () => (
+        generation: _mediaSessionGeneration,
+        item: _currentItem,
+        visible: _mediaVisible,
+      ),
+      applyHwdecPolicy: _applyHwdecPolicy,
+      restoreHwdecPolicy: () => _applyHwdecPolicyIfAvailable(publishGlobally: false),
+      prepareManualSwitch: () async {
+        cancelHoldCompare();
+        await _holdCompareTransition;
+      },
+      persistWatchProgress: () => _persistCurrentWatchProgress(force: true),
+      enforceSpeedLock: ({bool announce = false}) =>
+          _enforceSpeedLock(announce: announce, publishGlobally: false),
+      setStatusMessage: (message) => _statusMessage = message,
+      publishToast: _publishToast,
     );
   }
 
@@ -148,7 +149,7 @@ class VelaPlayerController extends ChangeNotifier {
 
   final VelaRuntimeConfig runtimeConfig;
   final PlayerBackend playerBackend;
-  final QualityProfileEngine qualityEngine;
+  QualityProfileEngine get qualityEngine => enhancementCoordinator.qualityEngine;
   final DanmakuPipeline danmakuPipeline;
   final MediaSourceProvider mediaProvider;
   final MediaIdentityResolver identityResolver;
@@ -167,25 +168,9 @@ class VelaPlayerController extends ChangeNotifier {
   final bool _canSearchBangumi;
   final BangumiTitleMatcher _titleMatcher;
 
-  /// Optional M5a enhancement runtime service. When absent (legacy tests and
-  /// headless wiring) every enhancement method is a safe no-op.
-  final VelaEnhancementService? _enhancementService;
+  late final EnhancementCoordinator _enhancementCoordinator;
 
-  /// Optional M5b managed runtime download & release installer service.
-  final EnhancementInstallerService? _enhancementInstaller;
-
-  /// Live enhancement status. Deliberately a standalone [ValueNotifier]:
-  /// status flips must never call [notifyListeners] or the whole playback
-  /// stage (and the Plan B host sync) would rebuild.
-  late final ValueNotifier<EnhancementStatus> _enhancementStatus;
-
-  /// Live managed download progress and runtime snapshot. Updated via `.value`
-  /// only; never calls [notifyListeners].
-  late final ValueNotifier<EnhancementDownloadTaskState>
-  _enhancementDownloadState;
-  late final ValueNotifier<ManagedRuntimeSnapshot> _managedRuntimeState;
-  Timer? _enhancementRangeRetry;
-  int _enhancementRangeRetryAttempt = 0;
+  EnhancementCoordinator get enhancementCoordinator => _enhancementCoordinator;
 
   /// Monotonic media-session fence. Bumped by `openMediaItem` and
   /// `closeCurrentMedia`; async enhancement probes compare their captured
@@ -242,12 +227,6 @@ class VelaPlayerController extends ChangeNotifier {
   PlaybackTelemetry _telemetry = const PlaybackTelemetry();
   WindowStateSnapshot _windowState = const WindowStateSnapshot();
   int _windowGeometryRevision = 0;
-  List<QualitySlotSpec> _slots = <QualitySlotSpec>[
-    AnimeJaNaiQualityEngine.passthroughSlot,
-  ];
-  int _activeSlot = 0;
-  int? _lastSwitchMs;
-  AutoTuneRecommendation? _recommendation;
 
   MediaItem? _currentItem;
   MediaEpisodeIdentity? _currentIdentity;
@@ -260,7 +239,6 @@ class VelaPlayerController extends ChangeNotifier {
   Future<void>? _backendWarmup;
   Future<void>? _startupOpen;
   bool Function()? _dismissEmptyStartup;
-  bool _busy = false;
   bool _mediaVisible = false;
   bool _danmakuVisible = true;
   DanmakuPresentationStyle _danmakuStyle = defaultDanmakuPresentationStyle;
@@ -298,8 +276,6 @@ class VelaPlayerController extends ChangeNotifier {
   ));
   Future<void>? _hwdecWrite;
   Future<void>? _aspectWrite;
-  int _enhancementHwdecLocks = 0;
-  int _qualityTransitions = 0;
   bool _pausingForMinimize = false;
   final _manuallySelectedTracks = <TrackType>{};
   final _appliedTrackMemory = <TrackType>{};
@@ -327,7 +303,7 @@ class VelaPlayerController extends ChangeNotifier {
   final PlaybackClockPll _clockPll = PlaybackClockPll();
 
   bool get initialized => _initialized;
-  bool get busy => _busy || _openingMediaNotifier.value.isOpening;
+  bool get busy => enhancementCoordinator.busy || _openingMediaNotifier.value.isOpening;
   bool get mediaVisible => _mediaVisible;
 
   /// Last danmu_api sidecar launch/probe error, empty when healthy.
@@ -382,47 +358,26 @@ class VelaPlayerController extends ChangeNotifier {
       danmakuPipeline is VelaDanmakuPipeline
           ? (danmakuPipeline as VelaDanmakuPipeline).filterConfig
           : _fallbackDanmakuFilter;
-  /// Live M5a enhancement status for the capsule / control center / i-T page.
-  /// Updated through `.value` only; never triggers [notifyListeners].
-  ValueNotifier<EnhancementStatus> get enhancementStatus => _enhancementStatus;
+  /// Live enhancement state is published separately from the playback stage.
+  ValueNotifier<EnhancementStatus> get enhancementStatus =>
+      enhancementCoordinator.statusNotifier;
 
-  /// Live M5b managed download task progress; updated via `.value` only.
   ValueNotifier<EnhancementDownloadTaskState> get enhancementDownloadState =>
-      _enhancementDownloadState;
+      enhancementCoordinator.downloadStateNotifier;
 
-  /// Live M5b managed runtime snapshot; updated via `.value` only.
   ValueNotifier<ManagedRuntimeSnapshot> get managedRuntimeState =>
-      _managedRuntimeState;
+      enhancementCoordinator.managedRuntimeNotifier;
 
-  static const ValueListenable<List<EnhancementChainOption>>
-      _emptyChainOptions =
-      _ControllerConstantValueListenable<List<EnhancementChainOption>>(
-    <EnhancementChainOption>[],
-  );
-  static const ValueListenable<EnhancementSlotBindings> _defaultSlotBindings =
-      _ControllerConstantValueListenable<EnhancementSlotBindings>(
-    EnhancementSlotBindings.defaults,
-  );
+  ValueListenable<List<EnhancementChainOption>> get availableChainOptionsNotifier =>
+      enhancementCoordinator.availableChainOptionsNotifier;
 
-  /// Available AnimeJaNai chains across managed and BYOR runtimes; updates
-  /// via `ValueNotifier` without rebuilding the stage.
-  ValueListenable<List<EnhancementChainOption>>
-      get availableChainOptionsNotifier =>
-          _enhancementService?.availableChainOptionsNotifier ??
-          _emptyChainOptions;
-
-  /// Persisted chain bindings for the three configurable enhancement cards.
   ValueListenable<EnhancementSlotBindings> get slotBindingsNotifier =>
-      _enhancementService?.slotBindingsNotifier ?? _defaultSlotBindings;
+      enhancementCoordinator.slotBindingsNotifier;
 
-  /// Redacted download-proxy mode the M5b installer resolved last, or `null`
-  /// when no managed installer exists (BYOR-only / legacy setups). The value
-  /// never carries a proxy host or port, only the `direct|system|custom` kind.
-  DiagnosticProxyMode? get enhancementProxyMode =>
-      _enhancementInstaller?.lastResolvedProxyMode;
+  DiagnosticProxyMode? get enhancementProxyMode => enhancementCoordinator.proxyMode;
 
-  /// Exposed for tests and diagnostics wiring; `null` in legacy setups.
-  VelaEnhancementService? get enhancementService => _enhancementService;
+  VelaEnhancementService? get enhancementService =>
+      enhancementCoordinator.enhancementService;
 
   /// Redacted `%LOCALAPPDATA%\Vela`-style data root for the diagnostics report
   /// and drawer. Never exposes the user profile path or user name.
@@ -448,10 +403,10 @@ class VelaPlayerController extends ChangeNotifier {
   /// it to force one fresh stage-rect sync (channel races can leave a stale
   /// offset even when the logical rect looks unchanged).
   int get windowGeometryRevision => _windowGeometryRevision;
-  List<QualitySlotSpec> get qualitySlots => _slots;
-  int get activeSlot => _activeSlot;
-  int? get lastSwitchMs => _lastSwitchMs;
-  AutoTuneRecommendation? get recommendation => _recommendation;
+  List<QualitySlotSpec> get qualitySlots => enhancementCoordinator.qualitySlots;
+  int get activeSlot => enhancementCoordinator.activeSlot;
+  int? get lastSwitchMs => enhancementCoordinator.lastSwitchMs;
+  AutoTuneRecommendation? get recommendation => enhancementCoordinator.recommendation;
   MediaItem? get currentItem => _currentItem;
   MediaEpisodeIdentity? get currentIdentity => _currentIdentity;
   List<DanmakuSourceInfo> get danmakuSources => _danmakuSources;
@@ -776,7 +731,14 @@ class VelaPlayerController extends ChangeNotifier {
 
   ValueListenable<VideoAspectPreset> get videoAspectPresetNotifier =>
       _aspectPreset;
-  ValueListenable<ResolvedHwdecPolicy> get hwdecPolicyNotifier => _hwdecPolicy;
+  // The playback settings pane also reads the slot behind the decoder policy.
+  // Forward slot updates to that pane even when the effective decoder matches.
+  late final ValueListenable<ResolvedHwdecPolicy> hwdecPolicyNotifier =
+      _PlaybackHwdecListenable(
+        _hwdecPolicy,
+        enhancementCoordinator.activeSlotNotifier,
+        enhancementCoordinator.qualitySlotsNotifier,
+      );
 
   bool get autoNextEnabled => _playbackPreferences.value.autoPlayNextEpisode;
 
@@ -787,7 +749,7 @@ class VelaPlayerController extends ChangeNotifier {
   /// Single source of truth for the speed lock: any active slot != 0 counts
   /// as enhancement (first version, no per-tier distinction).
   bool get speedLocked => SpeedLockPolicy.isLocked(
-        activeSlot: _activeSlot,
+        activeSlot: activeSlot,
         allowSpeedWithEnhancement: _allowSpeedWithEnhancement,
       );
 
@@ -861,7 +823,7 @@ class VelaPlayerController extends ChangeNotifier {
     final policy = resolvePlanBHwdecPolicy(
       hwdecEnabled: prefs.hwdecEnabled,
       preferredMode: prefs.hwdecMode,
-      enhancementActive: _enhancementHwdecLocks > 0 || qualityEngine.activeSlot != 0,
+      enhancementActive: enhancementCoordinator.requiresHwdecLock,
       preferNvdecForAuto: _preferNvdecForAuto,
     );
     if (policy.forcedByEnhancement) return policy;
@@ -905,24 +867,6 @@ class VelaPlayerController extends ChangeNotifier {
     settled = write.then<void>((_) => clearWrite(), onError: (Object _) => clearWrite());
     _hwdecWrite = settled;
     return write;
-  }
-
-  // Lock before a slot command or filter rebuild can start using CUDA.
-  Future<T> _withEnhancementHwdec<T>(
-    bool mayActivate,
-    Future<T> Function() action, {
-    bool publishGlobally = true,
-  }) async {
-    _qualityTransitions++;
-    if (mayActivate) _enhancementHwdecLocks++;
-    try {
-      if (mayActivate) await _applyHwdecPolicy();
-      return await action();
-    } finally {
-      if (mayActivate) _enhancementHwdecLocks--;
-      await _applyHwdecPolicyIfAvailable(publishGlobally: publishGlobally);
-      _qualityTransitions--;
-    }
   }
 
   Future<void> _applyHwdecPolicyIfAvailable({bool publishGlobally = true}) async {
@@ -987,7 +931,7 @@ class VelaPlayerController extends ChangeNotifier {
   /// with enhancement and telemetry crosses the threshold at >1x.
   void _maybeWarnSpeedDrops(PlaybackTelemetry t) {
     if (!SpeedLockPolicy.shouldWarnSpeedDrops(
-      activeSlot: _activeSlot,
+      activeSlot: activeSlot,
       allowSpeedWithEnhancement: _allowSpeedWithEnhancement,
       rate: _playbackState.rate,
       frameDropCount: t.frameDropCount,
@@ -1005,12 +949,7 @@ class VelaPlayerController extends ChangeNotifier {
     );
   }
 
-  QualitySlotSpec get activeSlotSpec {
-    for (final s in _slots) {
-      if (s.slotIndex == _activeSlot) return s;
-    }
-    return AnimeJaNaiQualityEngine.passthroughSlot;
-  }
+  QualitySlotSpec get activeSlotSpec => enhancementCoordinator.activeSlotSpec;
 
   /// Computes smooth current playback position at display refresh rate.
   Duration get interpolatedPosition =>
@@ -1222,38 +1161,17 @@ class VelaPlayerController extends ChangeNotifier {
       }),
     );
 
+    enhancementCoordinator.attach();
     _subs.add(
       playerBackend.logStream.listen((entry) {
         if (_disposed) return;
-        if (_enhancementService != null) {
-          if (entry.message.contains('No Chains Activated') ||
-              entry.message.toLowerCase().contains('no chains activated')) {
-            unawaited(_handleEnhancementLog(entry));
-          } else if (entry.prefix == 'vf' &&
-              entry.message.startsWith(
-                'Disabling filter aji because it has failed',
-              )) {
-            unawaited(_handleAjiFilterDisabled());
-          }
-        }
+        final isEnhancementLog = enhancementCoordinator.handleBackendLog(entry);
         if (entry.level.index >= runtimeConfig.mpvLogLevel.index) {
           _logs.add(entry);
           if (_logs.length > 300) {
             _logs.removeRange(0, _logs.length - 300);
           }
-          notifyListeners();
-        }
-      }),
-    );
-
-    _subs.add(
-      qualityEngine.activeSlotStream.listen((slot) {
-        if (_disposed) return;
-        final changed = _activeSlot != slot;
-        _activeSlot = slot;
-        if (_qualityTransitions == 0) {
-          unawaited(_applyHwdecPolicyIfAvailable());
-          if (changed) notifyListeners();
+          if (!isEnhancementLog) notifyListeners();
         }
       }),
     );
@@ -1341,50 +1259,11 @@ class VelaPlayerController extends ChangeNotifier {
       if (_disposed) return;
       _windowState = host.currentWindowState;
 
-      final enhancement = _enhancementService;
-      QualityRuntimeConfig? qualityConfig;
-      if (enhancement != null) {
-        await enhancement.load();
-        if (_disposed) return;
-        // `queryGpuAdapters` only exists on the real Win32 host; keep any
-        // adapter list injected before `initialize` (tests / headless).
-        if (_gpuAdapters.isNotEmpty) {
-          enhancement.updateGpuAdapters(_gpuAdapters);
-        }
-        // BYOR-bound runtime wins over the legacy `vela_runtime.json` root;
-        // the old config stays untouched and keeps serving danmu_api.
-        qualityConfig = await enhancement.prepareRuntimeConfig();
-        if (_disposed) return;
-      }
-      qualityConfig ??= runtimeConfig.toQualityRuntimeConfig();
-      if (qualityConfig != null) {
-        _slots = await qualityEngine.loadProfile(qualityConfig);
-        if (_disposed) return;
-        final engine = qualityEngine;
-        if (engine is AnimeJaNaiQualityEngine &&
-            qualityConfig.ajiDllPath.isNotEmpty &&
-            File(qualityConfig.ajiDllPath).existsSync()) {
-          await engine.attachInitialFilter(initialSlot: 0);
-          if (_disposed) return;
-        }
-      }
-      if (enhancement != null) {
-        await _withEnhancementHwdec(
-          _mayActivateEnhancement(enhancement),
-          enhancement.refreshPreflight,
-        );
-        if (_disposed) return;
-        _publishEnhancementStatus(enhancement.status);
-        _slots = qualityEngine.availableSlots;
-        _activeSlot = qualityEngine.activeSlot;
-      }
-      final installer = _enhancementInstaller;
-      if (installer != null) {
-        await installer.initialize();
-        if (_disposed) return;
-        _syncEnhancementDownloadState();
-        _syncManagedRuntimeState();
-      }
+      await enhancementCoordinator.initialize(
+        runtimeConfig.toQualityRuntimeConfig(),
+        _gpuAdapters,
+      );
+      if (_disposed) return;
 
       _initialized = true;
       await _applyHwdecPolicyIfAvailable();
@@ -1644,7 +1523,7 @@ class VelaPlayerController extends ChangeNotifier {
 
   /// Opens a video via native OS file picker.
   Future<void> pickAndOpenLocalVideo() async {
-    if (_disposed || _busy) return;
+    if (_disposed || enhancementCoordinator.busy) return;
     final provider = mediaProvider;
     if (provider is LocalFileMediaSourceProvider) {
       final generation = _mediaSessionGeneration;
@@ -1867,7 +1746,7 @@ class VelaPlayerController extends ChangeNotifier {
     bool showToast = true,
     RecentWatchEntry? recent,
   }) async {
-    if (_disposed || _busy || _updateShutdown != null || _windowClose != null) {
+    if (_disposed || enhancementCoordinator.busy || _updateShutdown != null || _windowClose != null) {
       return;
     }
     cancelHoldCompare();
@@ -1877,8 +1756,7 @@ class VelaPlayerController extends ChangeNotifier {
       displayTitle: item.displayTitle,
       phaseLabel: '正在打开',
     );
-    _enhancementRangeRetry?.cancel();
-    _enhancementRangeRetryAttempt = 0;
+    enhancementCoordinator.resetRangeRetry();
     _danmakuAutoLoad.cancelActive();
     _pendingDanmakuLoad = null;
 
@@ -1969,21 +1847,16 @@ class VelaPlayerController extends ChangeNotifier {
           isPlaying: false,
           duration: Duration.zero,
         );
-        final enhancementService = _enhancementService;
-        final enhancementControlled =
-            enhancementService != null &&
-            _mayActivateEnhancement(enhancementService);
+        final enhancementControlled = enhancementCoordinator.controlsMediaOpen;
         if (enhancementControlled && qualityEngine.activeSlot != 0) {
-          final park = await _withEnhancementHwdec(
-            false,
-            () => qualityEngine.switchSlot(0),
+          await enhancementCoordinator.switchEngineSlot(
+            0,
+            isCurrent: () => _isCurrentMediaSession(generation),
           );
           if (!_isCurrentMediaSession(generation)) return;
-          if (park.succeeded) _activeSlot = park.targetSlot;
         }
 
-        final engine = qualityEngine;
-        if (engine is AnimeJaNaiQualityEngine) engine.clearFilterFailure();
+        enhancementCoordinator.clearFilterFailure();
         _backendOpeningGeneration = generation;
         _backendOpeningUri = request.uri;
         _backendOpeningError = null;
@@ -2012,66 +1885,11 @@ class VelaPlayerController extends ChangeNotifier {
         }
 
         if (!enhancementControlled) {
-          if (slot != null && slot != _activeSlot) {
-            var blockedByRange = false;
-            if (slot != 0) {
-              final range = await _readSourceRange();
-              if (!_isCurrentMediaSession(generation)) return;
-              if (!range.unknown &&
-                  EnhancementRangePolicy.evaluate(
-                        width: range.width,
-                        height: range.height,
-                        fps: range.fps,
-                      ) ==
-                      EnhancementRangeStatus.outOfRange) {
-                blockedByRange = true;
-                final requestedPreset = _presetForSlotSpec(
-                  _slots.firstWhere(
-                    (s) => s.slotIndex == slot,
-                    orElse: () => activeSlotSpec,
-                  ),
-                );
-                await _bypassOutOfRangeEnhancement(
-                  requestedPreset: requestedPreset,
-                );
-                if (!_isCurrentMediaSession(generation)) return;
-              }
-            }
-            if (!blockedByRange) {
-              final result = await _withEnhancementHwdec(
-                slot != 0,
-                () => qualityEngine.switchSlot(slot),
-              );
-              if (!_isCurrentMediaSession(generation)) return;
-              if (result.succeeded) _activeSlot = result.targetSlot;
-            }
-          } else {
-            var blockedByRange = false;
-            if (_activeSlot != 0) {
-              final range = await _readSourceRange();
-              if (!_isCurrentMediaSession(generation)) return;
-              if (!range.unknown &&
-                  EnhancementRangePolicy.evaluate(
-                        width: range.width,
-                        height: range.height,
-                        fps: range.fps,
-                      ) ==
-                      EnhancementRangeStatus.outOfRange) {
-                blockedByRange = true;
-                await _bypassOutOfRangeEnhancement();
-                if (!_isCurrentMediaSession(generation)) return;
-              }
-            }
-            if (!blockedByRange) {
-              if (engine is AnimeJaNaiQualityEngine) {
-                await engine.reassertAfterMediaOpen();
-              }
-              if (!_isCurrentMediaSession(generation)) return;
-            }
-          }
+          await enhancementCoordinator.restoreLegacySlotAfterOpen(slot, generation);
+          if (!_isCurrentMediaSession(generation)) return;
         }
         _enforceSpeedLock();
-        await _applyEnhancementAfterOpen();
+        await enhancementCoordinator.applyAfterOpen();
         if (_isCurrentMediaSession(generation)) _enforceSpeedLock();
       });
 
@@ -2170,7 +1988,7 @@ class VelaPlayerController extends ChangeNotifier {
   /// Opens one entry of the same-folder queue snapshot by index. Reuses the
   /// existing `openMediaItem` path instead of introducing a second queue.
   Future<void> playLocalQueueIndex(int index) async {
-    if (_busy ||
+    if (enhancementCoordinator.busy ||
         index < 0 ||
         index >= _localPlaylist.length ||
         index == _localPlaylistIndex) {
@@ -2201,7 +2019,7 @@ class VelaPlayerController extends ChangeNotifier {
   }
 
   Future<void> _playLocalPlaylistOffset(int delta, {bool silent = false}) async {
-    if (_busy || _localPlaylist.isEmpty) return;
+    if (enhancementCoordinator.busy || _localPlaylist.isEmpty) return;
     final target = _localPlaylistIndex + delta;
     if (target < 0 || target >= _localPlaylist.length) return;
     final provider = mediaProvider;
@@ -2926,17 +2744,8 @@ class VelaPlayerController extends ChangeNotifier {
       apiServer: serverUrl,
     );
   }
-
-  Future<void> _refreshRecommendation() async {
-    final w = _telemetry.outputWidth > 0 ? _telemetry.outputWidth : 1920;
-    final h = _telemetry.outputHeight > 0 ? _telemetry.outputHeight : 1080;
-    _recommendation = await qualityEngine.recommendSlotForDevice(
-      sourceWidth: w,
-      sourceHeight: h,
-      sourceFps: 23.976,
-    );
-    if (!_disposed) notifyListeners();
-  }
+  Future<void> _refreshRecommendation() =>
+      enhancementCoordinator.refreshRecommendation(_telemetry);
 
   /// Returns to the opaque empty home state and hides Plan B `VideoHostWindow`.
   Future<void> closeCurrentMedia() {
@@ -2953,8 +2762,7 @@ class VelaPlayerController extends ChangeNotifier {
 
   Future<void> _closeCurrentMedia(int generation) async {
     if (!_isCurrentMediaSession(generation)) return;
-    _enhancementRangeRetry?.cancel();
-    _enhancementRangeRetryAttempt = 0;
+    enhancementCoordinator.resetRangeRetry();
     _completionLatched = false;
     _danmakuLoadStartedForCurrentItem = false;
     _danmakuAutoLoad.cancelActive();
@@ -2981,11 +2789,8 @@ class VelaPlayerController extends ChangeNotifier {
     _currentIdentity = null;
     _danmakuSources = const <DanmakuSourceInfo>[];
     _densityBuckets = const <DanmakuDensityBucket>[];
-    if (_enhancementService != null) {
-      // Awaited so a fast close→open sequence cannot let the closed-state
-      // status overwrite the freshly opened media envelope.
-      await _handleEnhancementMediaClosed();
-    }
+    // Awaited so a fast close→open sequence preserves the new envelope.
+    await enhancementCoordinator.handleMediaClosed();
     if (!_isCurrentMediaSession(generation)) return;
     _statusMessage = '已回到主页';
     notifyListeners();
@@ -2999,733 +2804,52 @@ class VelaPlayerController extends ChangeNotifier {
   }
 
   Future<void> switchQualitySlot(int slotIndex) =>
-      _switchQualitySlot(slotIndex, publishGlobally: true);
+      enhancementCoordinator.switchQualitySlot(slotIndex);
 
-  Future<void> _switchQualitySlot(
-    int slotIndex, {
-    required bool publishGlobally,
-  }) async {
-    if (_disposed || _busy) return;
-    _busy = true;
-    _statusMessage = '正在切换画质槽位 $slotIndex…';
-    if (publishGlobally) notifyListeners();
-    try {
-      cancelHoldCompare();
-      await _holdCompareTransition;
-      if (_disposed) return;
-      if (slotIndex != 0) {
-        final range = await _readSourceRange();
-        if (!range.unknown) {
-          final rangeStatus = EnhancementRangePolicy.evaluate(
-            width: range.width,
-            height: range.height,
-            fps: range.fps,
-          );
-          if (rangeStatus == EnhancementRangeStatus.outOfRange) {
-            final requestedPreset = _presetForSlotSpec(
-              _slots.firstWhere(
-                (s) => s.slotIndex == slotIndex,
-                orElse: () => activeSlotSpec,
-              ),
-            );
-            await _bypassOutOfRangeEnhancement(
-              requestedPreset: requestedPreset,
-              publishGlobally: publishGlobally,
-            );
-            _publishToast(
-              EnhancementStatus.sourceOutOfRangeMessage,
-              subtitle:
-                  '${range.width}×${range.height} @ ${range.fps.toStringAsFixed(1)} fps（支持短边 540–1080 且 ≤31 fps）',
-              kind: VelaToastKind.warning,
-              publishGlobally: publishGlobally,
-            );
-            _enforceSpeedLock();
-            final bypassBackend = playerBackend;
-            if (bypassBackend is LibmpvPlanBPlayerBackend) {
-              await bypassBackend.pollTelemetry();
-            }
-            return;
-          }
-        }
-      }
-      final result = await _withEnhancementHwdec(
-        slotIndex != 0,
-        () => qualityEngine.switchSlot(slotIndex),
-        publishGlobally: publishGlobally,
-      );
-      if (_disposed) return;
-      _lastSwitchMs = result.elapsedMs;
-      if (result.succeeded) {
-        _activeSlot = result.targetSlot;
-        final spec = activeSlotSpec;
-        final primaryLabel = qualitySlotPrimaryLabel(spec);
-        _publishToast(
-          '已切换画质：$primaryLabel',
-          subtitle:
-              '${result.elapsedMs} ms${result.rebuiltFilterChain ? " · 已自愈重建" : ""}',
-          kind: VelaToastKind.success,
-          publishGlobally: publishGlobally,
-        );
-        if (_activeSlot != 0) {
-          final preset = _presetForSlotSpec(spec);
-          _enhancementStatus.value = _buildUpdatedEnhancementStatus(
-            activation: EnhancementActivation.active,
-            requestedPreset: preset,
-            effectivePreset: preset,
-            resolvedSlot: _activeSlot,
-          );
-        } else {
-          _enhancementStatus.value = _buildUpdatedEnhancementStatus(
-            activation: EnhancementActivation.ready,
-            requestedPreset: EnhancementPreset.s0Passthrough,
-            effectivePreset: EnhancementPreset.s0Passthrough,
-            resolvedSlot: 0,
-          );
-        }
-        // Explicit user switch: converge to 1.0x if the new slot locks speed
-        // and announce once (the lock toast supersedes the switch toast).
-        _enforceSpeedLock(announce: true, publishGlobally: publishGlobally);
-        await _persistCurrentWatchProgress(force: true);
-      } else {
-        _publishToast(
-          '画质槽位切换失败',
-          subtitle: result.errorMessage ?? '未知错误',
-          kind: VelaToastKind.error,
-          publishGlobally: publishGlobally,
-        );
-      }
-      final backend = playerBackend;
-      if (backend is LibmpvPlanBPlayerBackend) {
-        await backend.pollTelemetry();
-      }
-    } finally {
-      _busy = false;
-      if (!_disposed && publishGlobally) notifyListeners();
-    }
-  }
+  Future<void> setEnhancementEnabled(bool enabled) =>
+      enhancementCoordinator.setEnhancementEnabled(enabled);
 
-  // ---------------------------------------------------------------------------
-  // M5a enhancement runtime (BYOR / NVIDIA native-first)
-  // ---------------------------------------------------------------------------
+  Future<void> setEnhancementPreset(EnhancementPreset preset) =>
+      enhancementCoordinator.setEnhancementPreset(preset);
 
-  /// Toggles enhancement. Disabling always converges the engine to S0.
-  Future<void> setEnhancementEnabled(bool enabled) async {
-    final service = _enhancementService;
-    if (_disposed || _busy || service == null) return;
-    _busy = true;
-    notifyListeners();
-    try {
-      if (enabled &&
-          _mediaVisible &&
-          service.rangeStatus == EnhancementRangeStatus.unknown) {
-        final range = await _readSourceRange();
-        if (_disposed) return;
-        if (!range.unknown) {
-          await service.handleMediaOpened(
-            width: range.width,
-            height: range.height,
-            fps: range.fps,
-          );
-          if (_disposed) return;
-        }
-      }
-      final status = await _withEnhancementHwdec(
-        enabled &&
-            service.preferences.preset.requiresRuntime &&
-            service.rangeStatus != EnhancementRangeStatus.outOfRange,
-        () => service.setEnabled(enabled),
-      );
-      if (_disposed) return;
-      _publishEnhancementStatus(status);
-      _syncQualityStateFromEngine();
-      _statusMessage = enabled ? status.headline : '增强已关闭 · 原画直通';
-      _enforceSpeedLock(announce: status.isActive);
-    } finally {
-      if (!_disposed) {
-        _busy = false;
-        notifyListeners();
-      }
-    }
-  }
+  Future<void> importEnhancementRuntime() =>
+      enhancementCoordinator.importEnhancementRuntime();
 
-  /// Selects S0–S3 and hot-switches through the quality engine.
-  Future<void> setEnhancementPreset(EnhancementPreset preset) async {
-    final service = _enhancementService;
-    if (_disposed || _busy || service == null) return;
-    _busy = true;
-    notifyListeners();
-    try {
-      if (service.preferences.enabled &&
-          preset.requiresRuntime &&
-          _mediaVisible &&
-          service.rangeStatus == EnhancementRangeStatus.unknown) {
-        final range = await _readSourceRange();
-        if (_disposed) return;
-        if (!range.unknown) {
-          await service.handleMediaOpened(
-            width: range.width,
-            height: range.height,
-            fps: range.fps,
-          );
-          if (_disposed) return;
-        }
-      }
-      final status = await _withEnhancementHwdec(
-        service.preferences.enabled &&
-            preset.requiresRuntime &&
-            service.rangeStatus != EnhancementRangeStatus.outOfRange,
-        () => service.setPreset(preset),
-      );
-      if (_disposed) return;
-      _publishEnhancementStatus(status);
-      _syncQualityStateFromEngine();
-      if (status.isActive) {
-        pushToast(
-          '${preset.displayName} 已启用',
-          subtitle: status.detail,
-          kind: VelaToastKind.success,
-        );
-      } else if (status.isBypassed || status.needsSetup) {
-        pushToast(
-          status.headline,
-          subtitle: status.detail,
-          kind: VelaToastKind.warning,
-          duration: const Duration(seconds: 6),
-        );
-      }
-      _enforceSpeedLock(announce: status.isActive);
-    } finally {
-      if (!_disposed) {
-        _busy = false;
-        notifyListeners();
-      }
-    }
-  }
+  Future<void> removeEnhancementRuntime() =>
+      enhancementCoordinator.removeEnhancementRuntime();
 
-  /// Opens the BYOR directory picker, binds the runtime and re-runs preflight.
-  Future<void> importEnhancementRuntime() async {
-    final service = _enhancementService;
-    if (_disposed || _busy || service == null) return;
-    _busy = true;
-    notifyListeners();
-    try {
-      final status = await _withEnhancementHwdec(
-        _mayActivateEnhancement(service),
-        service.pickAndImportRuntime,
-      );
-      if (_disposed || status == null) return;
-      _publishEnhancementStatus(status);
-      _syncQualityStateFromEngine();
-      await _enhancementInstaller?.refreshState();
-      if (_disposed) return;
-      if (status.preflight.blockingItems.isEmpty) {
-        pushToast(
-          '增强运行时已导入',
-          subtitle: status.runtimeRootDisplay,
-          kind: VelaToastKind.success,
-        );
-      } else {
-        pushToast(
-          '增强运行时已绑定，但仍有缺件',
-          subtitle: status.detail,
-          kind: VelaToastKind.warning,
-          duration: const Duration(seconds: 6),
-        );
-      }
-    } finally {
-      if (!_disposed) {
-        _busy = false;
-        notifyListeners();
-      }
-    }
-  }
+  Future<EnhancementPreflightResult> refreshEnhancementPreflight() =>
+      enhancementCoordinator.refreshEnhancementPreflight();
 
-  /// Removes the BYOR binding and restores S0 passthrough.
-  Future<void> removeEnhancementRuntime() async {
-    final service = _enhancementService;
-    if (_disposed || _busy || service == null) return;
-    _busy = true;
-    notifyListeners();
-    try {
-      final status = await service.removeRuntime();
-      if (_disposed) return;
-      _publishEnhancementStatus(status);
-      _syncQualityStateFromEngine();
-      await _enhancementInstaller?.refreshState();
-      if (_disposed) return;
-      pushToast(
-        '已移除增强运行时绑定',
-        subtitle: '已恢复 S0 原画直通',
-        kind: VelaToastKind.info,
-      );
-    } finally {
-      if (!_disposed) {
-        _busy = false;
-        notifyListeners();
-      }
-    }
-  }
+  Future<void> startManagedRuntimeInstall({required bool includeRife}) =>
+      enhancementCoordinator.startManagedRuntimeInstall(includeRife: includeRife);
 
-  /// 「一键重新检测」: re-inspects the BYOR runtime and returns the structured
-  /// preflight report. Deliberately never calls [notifyListeners] — the status
-  /// ValueNotifier alone updates the capsule / i-T page.
-  Future<EnhancementPreflightResult> refreshEnhancementPreflight() async {
-    final service = _enhancementService;
-    if (service == null) return EnhancementStatus.initial.preflight;
-    final result = await _withEnhancementHwdec(
-      _mayActivateEnhancement(service),
-      service.refreshPreflight,
-    );
-    if (_disposed) return result;
-    _publishEnhancementStatus(service.status);
-    _syncQualityStateFromEngine();
-    return result;
-  }
+  Future<void> installManagedRifeAddon() =>
+      enhancementCoordinator.installManagedRifeAddon();
 
-  // ---------------------------------------------------------------------------
-  // M5b managed runtime download, versioned store & source switching
-  // ---------------------------------------------------------------------------
+  Future<void> pauseManagedRuntimeDownload() =>
+      enhancementCoordinator.pauseManagedRuntimeDownload();
 
-  Future<void> startManagedRuntimeInstall({required bool includeRife}) async {
-    final installer = _enhancementInstaller;
-    if (_disposed || installer == null) return;
-    await installer.startInstall(includeRife: includeRife);
-    await _syncAfterManagedMutation(installer);
-  }
+  Future<void> resumeManagedRuntimeDownload() =>
+      enhancementCoordinator.resumeManagedRuntimeDownload();
 
-  Future<void> installManagedRifeAddon() async {
-    final installer = _enhancementInstaller;
-    if (_disposed || installer == null) return;
-    await installer.installRifeAddon();
-    await _syncAfterManagedMutation(installer);
-  }
+  Future<void> cancelManagedRuntimeDownload() =>
+      enhancementCoordinator.cancelManagedRuntimeDownload();
 
-  Future<void> pauseManagedRuntimeDownload() async {
-    final installer = _enhancementInstaller;
-    if (_disposed || installer == null) return;
-    await installer.pause();
-  }
+  Future<void> switchEnhancementRuntimeSource(EnhancementRuntimeSource source) =>
+      enhancementCoordinator.switchEnhancementRuntimeSource(source);
 
-  Future<void> resumeManagedRuntimeDownload() async {
-    final installer = _enhancementInstaller;
-    if (_disposed || installer == null) return;
-    await installer.resume();
-    await _syncAfterManagedMutation(installer);
-  }
+  Future<void> uninstallManagedRuntime() =>
+      enhancementCoordinator.uninstallManagedRuntime();
 
-  Future<void> cancelManagedRuntimeDownload() async {
-    final installer = _enhancementInstaller;
-    if (_disposed || installer == null) return;
-    await installer.cancel();
-  }
+  Future<void> clearEnhancementDownloadCache() =>
+      enhancementCoordinator.clearEnhancementDownloadCache();
 
-  Future<void> switchEnhancementRuntimeSource(
-    EnhancementRuntimeSource source,
-  ) async {
-    final service = _enhancementService;
-    if (_disposed || service == null) return;
-    final status = await _withEnhancementHwdec(
-      _mayActivateEnhancement(service),
-      () => service.switchRuntimeSource(source),
-    );
-    if (_disposed) return;
-    _publishEnhancementStatus(status);
-    _syncQualityStateFromEngine();
-    _enforceSpeedLock(announce: status.isActive);
-    await _enhancementInstaller?.refreshState();
-  }
+  Future<void> setEnhancementProxyOverride(String rawProxy) =>
+      enhancementCoordinator.setEnhancementProxyOverride(rawProxy);
 
-  Future<void> uninstallManagedRuntime() async {
-    final installer = _enhancementInstaller;
-    if (_disposed || installer == null) return;
-    if (installer.onBeforeUninstall == null) {
-      await _enhancementService?.prepareForManagedUninstall();
-    }
-    await installer.uninstall();
-    if (_disposed) return;
-    final service = _enhancementService;
-    if (service != null) {
-      _publishEnhancementStatus(service.status);
-      _syncQualityStateFromEngine();
-    }
-  }
-
-  Future<void> clearEnhancementDownloadCache() async {
-    final installer = _enhancementInstaller;
-    if (_disposed || installer == null) return;
-    await installer.clearCache();
-  }
-
-  Future<void> setEnhancementProxyOverride(String rawProxy) async {
-    final service = _enhancementService;
-    if (_disposed || service == null) return;
-    final status = await service.setProxyOverride(rawProxy);
-    if (_disposed) return;
-    _publishEnhancementStatus(status);
-    await _enhancementInstaller?.refreshState();
-  }
-
-  /// Binds a configurable enhancement card ([slot]) to [optionId] (`null`
-  /// restores the runtime default) without rebuilding the playback stage.
-  Future<void> setSlotBinding(
-    EnhancementConfigurableSlot slot,
-    String? optionId,
-  ) async {
-    final service = _enhancementService;
-    if (_disposed || service == null) return;
-    await _withEnhancementHwdec(
-      _mayActivateEnhancement(service),
-      () => service.setSlotBinding(slot, optionId),
-    );
-    if (_disposed) return;
-    _syncQualityStateFromEngine();
-    final status = service.status;
-    _publishEnhancementStatus(status);
-    _enforceSpeedLock(announce: status.isActive);
-  }
-
-  Future<void> _syncAfterManagedMutation(
-    EnhancementInstallerService installer,
-  ) async {
-    if (_disposed) return;
-    final service = _enhancementService;
-    if (service == null) return;
-    if (installer.downloadState.value.phase ==
-            EnhancementDownloadPhase.completed &&
-        installer.onInstallActivated == null) {
-      await _withEnhancementHwdec(
-        _mayActivateEnhancement(service),
-        service.refreshAfterManagedInstall,
-      );
-    }
-    if (_disposed) return;
-    _publishEnhancementStatus(service.status);
-    _syncQualityStateFromEngine();
-    await installer.refreshState();
-  }
-
-  void _syncEnhancementDownloadState() {
-    if (_disposed) return;
-    final installer = _enhancementInstaller;
-    if (installer != null) {
-      _enhancementDownloadState.value = installer.downloadState.value;
-    }
-  }
-
-  void _syncManagedRuntimeState() {
-    if (_disposed) return;
-    final installer = _enhancementInstaller;
-    if (installer != null) {
-      _managedRuntimeState.value = installer.runtimeState.value;
-    }
-  }
-
-  void _publishEnhancementStatus(EnhancementStatus status) {
-    if (_disposed) return;
-    _enhancementStatus.value = status;
-  }
-
-  void _syncQualityStateFromEngine() {
-    _slots = qualityEngine.availableSlots;
-    _activeSlot = qualityEngine.activeSlot;
-  }
-
-  bool _mayActivateEnhancement(VelaEnhancementService service) =>
-      service.preferences.enabled && service.preferences.preset.requiresRuntime;
-
-  /// Maps a slot's semantic tier (falling back to capability flags for custom
-  /// slots) to the equivalent [EnhancementPreset].
-  EnhancementPreset _presetForSlotSpec(QualitySlotSpec spec) {
-    if (spec.slotIndex == 0 || (!spec.usesUpscale && !spec.usesRife)) {
-      return EnhancementPreset.s0Passthrough;
-    }
-    return switch (spec.tier) {
-      QualityTier.flagship => EnhancementPreset.s1UpscaleRife,
-      QualityTier.upscaleOnly => EnhancementPreset.s2AjiBalanced,
-      QualityTier.interpolationOnly => EnhancementPreset.s3RifeOnly,
-      _ when spec.usesUpscale && spec.usesRife =>
-        EnhancementPreset.s1UpscaleRife,
-      _ when spec.usesRife => EnhancementPreset.s3RifeOnly,
-      _ => EnhancementPreset.s2AjiBalanced,
-    };
-  }
-
-  /// Builds an updated [EnhancementStatus] preserving the runtime/preflight
-  /// facts of the current status while overriding the activation outcome.
-  EnhancementStatus _buildUpdatedEnhancementStatus({
-    required EnhancementActivation activation,
-    required EnhancementPreset requestedPreset,
-    required EnhancementPreset effectivePreset,
-    required int resolvedSlot,
-    EnhancementBypassReason? bypassReason,
-  }) {
-    final current = _enhancementStatus.value;
-    return EnhancementStatus(
-      enabled: activation != EnhancementActivation.disabled,
-      requestedPreset: requestedPreset,
-      effectivePreset: effectivePreset,
-      activation: activation,
-      gpuTier: current.gpuTier,
-      runtimeSource: current.runtimeSource,
-      gpuLabel: current.gpuLabel,
-      runtimeRootDisplay: current.runtimeRootDisplay,
-      preflight: current.preflight,
-      resolvedSlot: resolvedSlot,
-      bypassReason: bypassReason,
-    );
-  }
-
-  /// Converges the engine to S0 and publishes a bypassed status when an active
-  /// enhancement slot cannot be supported by an out-of-range source.
-  Future<void> _bypassOutOfRangeEnhancement({
-    EnhancementPreset? requestedPreset,
-    bool publishGlobally = true,
-  }) async {
-    final service = _enhancementService;
-    if (service != null && _mayActivateEnhancement(service)) {
-      final status = await _withEnhancementHwdec(
-        false,
-        service.bypassOutOfRange,
-        publishGlobally: publishGlobally,
-      );
-      if (_disposed) return;
-      _publishEnhancementStatus(status);
-      _syncQualityStateFromEngine();
-      return;
-    }
-    final preset = requestedPreset ?? _presetForSlotSpec(activeSlotSpec);
-    await _withEnhancementHwdec(
-      false,
-      () => qualityEngine.switchSlot(0),
-      publishGlobally: publishGlobally,
-    );
-    if (_disposed) return;
-    _activeSlot = 0;
-    _enhancementStatus.value = _buildUpdatedEnhancementStatus(
-      activation: EnhancementActivation.bypassed,
-      requestedPreset: preset,
-      effectivePreset: EnhancementPreset.s0Passthrough,
-      resolvedSlot: 0,
-      bypassReason: EnhancementBypassReason.sourceOutOfRange,
-    );
-  }
-
-  /// Applies the source envelope right after `open` and hot-mounts the
-  /// requested preset when the source fits. Silent: no toasts on any open
-  /// path, and status flips only touch the enhancement ValueNotifier.
-  Future<void> _applyEnhancementAfterOpen() async {
-    final service = _enhancementService;
-    if (service == null || _disposed) return;
-    final generation = _mediaSessionGeneration;
-    final item = _currentItem;
-    if (item == null) return;
-    final range = await _readSourceRange();
-    if (_isStaleEnhancementProbe(generation, item)) return;
-    final evaluatedRange = EnhancementRangePolicy.evaluate(
-      width: range.width,
-      height: range.height,
-      fps: range.fps,
-    );
-    final mayActivate =
-        _mayActivateEnhancement(service) &&
-        evaluatedRange != EnhancementRangeStatus.outOfRange;
-    final status = await _withEnhancementHwdec(
-      mayActivate,
-      () => service.handleMediaOpened(
-        width: range.width,
-        height: range.height,
-        fps: range.fps,
-      ),
-    );
-    if (_isStaleEnhancementProbe(generation, item)) return;
-    _publishEnhancementStatus(status);
-    _syncQualityStateFromEngine();
-    if (evaluatedRange == EnhancementRangeStatus.outOfRange &&
-        (_activeSlot != 0 || !status.isBypassed)) {
-      await _bypassOutOfRangeEnhancement();
-    }
-    _enforceSpeedLock();
-    if (range.unknown) {
-      _scheduleEnhancementRangeRetry();
-    }
-  }
-
-  bool _isStaleEnhancementProbe(int generation, MediaItem item) {
-    return _disposed ||
-        generation != _mediaSessionGeneration ||
-        !identical(_currentItem, item);
-  }
-
-  static const List<int> _rangeRetryDelaysMs = <int>[600, 800, 1000, 1500];
-
-  void _scheduleEnhancementRangeRetry() {
-    _enhancementRangeRetry?.cancel();
-    if (_enhancementRangeRetryAttempt >= _rangeRetryDelaysMs.length) return;
-    final delayMs = _rangeRetryDelaysMs[_enhancementRangeRetryAttempt++];
-    _enhancementRangeRetry = Timer(Duration(milliseconds: delayMs), () {
-      _enhancementRangeRetry = null;
-      if (!_disposed && _currentItem != null) {
-        unawaited(_retryEnhancementRange());
-      }
-    });
-  }
-
-  Future<void> _retryEnhancementRange() async {
-    final service = _enhancementService;
-    if (service == null || _disposed) return;
-    final item = _currentItem;
-    if (item == null) return;
-    final generation = _mediaSessionGeneration;
-    final range = await _readSourceRange();
-    if (_isStaleEnhancementProbe(generation, item)) return;
-    if (range.unknown) {
-      _scheduleEnhancementRangeRetry();
-      return;
-    }
-    final evaluatedRange = EnhancementRangePolicy.evaluate(
-      width: range.width,
-      height: range.height,
-      fps: range.fps,
-    );
-    final mayActivate =
-        _mayActivateEnhancement(service) &&
-        evaluatedRange != EnhancementRangeStatus.outOfRange;
-    final status = await _withEnhancementHwdec(
-      mayActivate,
-      () => service.handleMediaOpened(
-        width: range.width,
-        height: range.height,
-        fps: range.fps,
-      ),
-    );
-    if (_isStaleEnhancementProbe(generation, item)) return;
-    final previousSlot = _activeSlot;
-    _publishEnhancementStatus(status);
-    _syncQualityStateFromEngine();
-    if (evaluatedRange == EnhancementRangeStatus.outOfRange &&
-        (_activeSlot != 0 || !status.isBypassed)) {
-      await _bypassOutOfRangeEnhancement();
-    }
-    _enforceSpeedLock();
-    if (_activeSlot != previousSlot) {
-      notifyListeners();
-    }
-  }
-
-  Future<void> _handleAjiFilterDisabled() async {
-    final service = _enhancementService;
-    if (_disposed || !_mediaVisible || service == null) return;
-    final item = _currentItem;
-    if (item == null) return;
-    final generation = _mediaSessionGeneration;
-    final range = await _readSourceRange();
-    if (_isStaleEnhancementProbe(generation, item)) return;
-    if (!range.unknown &&
-        EnhancementRangePolicy.evaluate(
-              width: range.width,
-              height: range.height,
-              fps: range.fps,
-            ) ==
-            EnhancementRangeStatus.outOfRange) {
-      await _bypassOutOfRangeEnhancement();
-      if (_isStaleEnhancementProbe(generation, item)) return;
-      _enforceSpeedLock();
-      notifyListeners();
-    }
-  }
-
-  Future<void> _handleEnhancementLog(BackendLogEntry entry) async {
-    final service = _enhancementService;
-    if (_disposed) return;
-    if (service != null) {
-      final status = await service.handleBackendLog(entry);
-      if (_disposed) return;
-      _publishEnhancementStatus(status);
-      _syncQualityStateFromEngine();
-    }
-    if (_activeSlot != 0 && !_enhancementStatus.value.isBypassed) {
-      await _bypassOutOfRangeEnhancement();
-      pushToast(
-        EnhancementStatus.sourceOutOfRangeMessage,
-        subtitle: '检测到超分滤镜未激活链，已安全回落原画',
-        kind: VelaToastKind.warning,
-      );
-    }
-    _enforceSpeedLock();
-    notifyListeners();
-  }
-
-  Future<void> _handleEnhancementMediaClosed() async {
-    final service = _enhancementService;
-    if (service == null || _disposed) return;
-    final status = await service.handleMediaClosed();
-    if (_disposed) return;
-    _publishEnhancementStatus(status);
-  }
-
-  /// Reads the source envelope from mpv: `width` / `height` / `container-fps`
-  /// first, then `video-params/*` / `video-params` JSON / `fps` as fallbacks.
-  /// Returns `unknown: true` when the metadata is not available yet.
-  Future<({int width, int height, double fps, bool unknown})>
-  _readSourceRange() async {
-    int parseInt(String? raw) => int.tryParse((raw ?? '').trim()) ?? 0;
-    double parseDouble(String? raw) =>
-        double.tryParse((raw ?? '').trim()) ?? 0;
-
-    var width = parseInt(await playerBackend.getEngineProperty('width'));
-    var height = parseInt(await playerBackend.getEngineProperty('height'));
-    var fps = parseDouble(
-      await playerBackend.getEngineProperty('container-fps'),
-    );
-
-    if (width <= 0) {
-      width = parseInt(await playerBackend.getEngineProperty('video-params/w'));
-    }
-    if (height <= 0) {
-      height = parseInt(await playerBackend.getEngineProperty('video-params/h'));
-    }
-
-    if (width <= 0 || height <= 0 || fps <= 0) {
-      final raw = await playerBackend.getEngineProperty('video-params');
-      if (raw != null && raw.trim().isNotEmpty) {
-        try {
-          final decoded = jsonDecode(raw);
-          if (decoded is Map<String, dynamic>) {
-            if (width <= 0) width = _jsonNumber(decoded['w']).toInt();
-            if (height <= 0) height = _jsonNumber(decoded['h']).toInt();
-            if (fps <= 0) {
-              fps = _jsonNumber(decoded['container-fps']);
-              if (fps <= 0) fps = _jsonNumber(decoded['fps']);
-            }
-          }
-        } catch (_) {
-          // Malformed video-params: treat as unknown below.
-        }
-      }
-    }
-
-    if (fps <= 0) {
-      fps = parseDouble(await playerBackend.getEngineProperty('fps'));
-    }
-    if (fps <= 0 && qualityEngine.activeSlot == 0) {
-      fps = parseDouble(
-        await playerBackend.getEngineProperty('estimated-vf-fps'),
-      );
-    }
-
-    return (
-      width: width,
-      height: height,
-      fps: fps,
-      unknown: width <= 0 || height <= 0 || fps <= 0,
-    );
-  }
-
-  static double _jsonNumber(Object? value) {
-    if (value is num) return value.toDouble();
-    if (value is String) return double.tryParse(value.trim()) ?? 0;
-    return 0;
-  }
+  Future<void> setSlotBinding(EnhancementConfigurableSlot slot, String? optionId) =>
+      enhancementCoordinator.setSlotBinding(slot, optionId);
 
   Future<void> _loadChapters(int generation, {required bool retryIfEmpty}) async {
     String? raw;
@@ -3881,7 +3005,7 @@ class VelaPlayerController extends ChangeNotifier {
     );
     _applyHoldCompareStep(_holdComparePolicy.onKeyDown(
       _holdCompare.value,
-      activeSlotIndex: _activeSlot,
+      activeSlotIndex: activeSlot,
       now: DateTime.now(),
     ));
   }
@@ -3928,14 +3052,9 @@ class VelaPlayerController extends ChangeNotifier {
         return;
       }
       try {
-        final result = await _withEnhancementHwdec(
-          target != 0,
-          () => qualityEngine.switchSlot(target),
-          publishGlobally: false,
-        );
+        final result = await enhancementCoordinator.switchEngineSlot(target);
         if (_disposed) return;
-        if (result.succeeded) {
-          _activeSlot = result.targetSlot;
+        if (result?.succeeded ?? false) {
           _holdCompareApplied = target == 0;
           _enforceSpeedLock();
         }
@@ -4067,10 +3186,10 @@ class VelaPlayerController extends ChangeNotifier {
     final slots = qualityEngine.availableSlots.map((slot) => slot.slotIndex).toList()
       ..sort();
     if (slots.isEmpty) return;
-    final active = _holdCompare.value.savedSlotIndex ?? _activeSlot;
+    final active = _holdCompare.value.savedSlotIndex ?? activeSlot;
     final next = slots.firstWhere((slot) => slot > active, orElse: () => slots.first);
     if (next != active) {
-      await _switchQualitySlot(next, publishGlobally: false);
+      await switchQualitySlot(next);
     }
   }
 
@@ -4142,7 +3261,7 @@ class VelaPlayerController extends ChangeNotifier {
   Future<void> _setRate(double rate, {required bool publishGlobally}) async {
     final clamped = SpeedLockPolicy.clampRate(
       rate,
-      activeSlot: _activeSlot,
+      activeSlot: activeSlot,
       allowSpeedWithEnhancement: _allowSpeedWithEnhancement,
     );
     if (clamped != rate) {
@@ -4309,7 +3428,7 @@ class VelaPlayerController extends ChangeNotifier {
     _finishOpening();
     await _saveWindowBounds();
     try {
-      await _enhancementInstaller?.cancel();
+      await cancelManagedRuntimeDownload();
     } catch (_) {
       // Never block window close if installer cancellation throws.
     }
@@ -4318,7 +3437,7 @@ class VelaPlayerController extends ChangeNotifier {
   }
 
   Future<List<String>> _updateProtectedPaths() async {
-    final enhancement = _enhancementService;
+    final enhancement = enhancementService;
     await enhancement?.load();
     return [
       runtimeConfig.ajiRuntimeRoot,
@@ -4344,7 +3463,7 @@ class VelaPlayerController extends ChangeNotifier {
     _resetChapterState();
     await _backendWarmup;
     await _mediaTransition;
-    await _enhancementInstaller?.cancel();
+    await cancelManagedRuntimeDownload();
     await _persistCurrentWatchProgress(force: true);
     await playerBackend.stop();
     await danmakuPipeline.dispose();
@@ -4576,63 +3695,11 @@ class VelaPlayerController extends ChangeNotifier {
         lastPosition: _playbackState.position,
         duration: _playbackState.duration,
         lastOpenedAt: now,
-        lastSlot: _activeSlot,
+        lastSlot: activeSlot,
         partialHash16Mb: _currentIdentity?.partialFileHash16Mb ??
             previous?.partialHash16Mb,
       ),
     );
-  }
-
-  String _redactEnhancementText(String raw) {
-    final service = _enhancementService;
-    if (service == null) return raw;
-    return service.sanitizeForDiagnostics(raw);
-  }
-
-  String _enhancementDiagnosticsBlock() {
-    final status = _enhancementStatus.value;
-    final service = _enhancementService;
-    final overlay = service == null
-        ? 'n/a'
-        : '${VelaDataDir.current().displayPath}/vela_enhancement.conf';
-    final buf = StringBuffer()
-      ..writeln('enhancementEnabled: ${status.enabled}')
-      ..writeln(
-        'enhancementPreset: ${status.requestedPreset.name} '
-        '(${status.requestedPreset.shortLabel})',
-      )
-      ..writeln('enhancementActivation: ${status.activation.name}')
-      ..writeln(
-        'enhancementEffective: ${status.effectivePreset.shortLabel} · '
-        'slot=${status.resolvedSlot ?? 'n/a'}',
-      )
-      ..writeln(
-        'enhancementGpu: '
-        '${status.gpuLabel.isEmpty ? 'n/a' : status.gpuLabel} · '
-        'tier=${status.gpuTier.name}',
-      )
-      ..writeln(
-        'enhancementRuntime: '
-        '${status.runtimeRootDisplay.isEmpty ? '未绑定' : status.runtimeRootDisplay}',
-      )
-      ..writeln('enhancementSource: ${status.runtimeSource.name}')
-      ..writeln('enhancementOverlay: $overlay')
-      ..writeln(
-        'enhancementPreflight: '
-        '${_redactEnhancementText(status.preflight.summary)}',
-      )
-      ..writeln('enhancementDetail: ${_redactEnhancementText(status.detail)}');
-    final installer = _enhancementInstaller;
-    if (installer != null) {
-      buf
-        ..writeln(
-          'enhancementProxyMode: ${installer.lastResolvedProxyMode.name}',
-        )
-        ..writeln(
-          'managedRuntimeKind: ${_managedRuntimeState.value.kind.name}',
-        );
-    }
-    return buf.toString();
   }
 
   String formatDiagnosticsReport(double uiFps) {
@@ -4643,9 +3710,9 @@ class VelaPlayerController extends ChangeNotifier {
       ..writeln('数据目录: $dataDirDisplay')
       ..writeln('wid: ${_nativeWid ?? 'null'}')
       ..writeln('uiTickerFps: ${uiFps.toStringAsFixed(1)}')
-      ..writeln('activeSlot: $_activeSlot (${activeSlotSpec.name})')
-      ..writeln('lastSwitchMs: ${_lastSwitchMs ?? 'n/a'}')
-      ..write(_enhancementDiagnosticsBlock())
+      ..writeln('activeSlot: $activeSlot (${activeSlotSpec.name})')
+      ..writeln('lastSwitchMs: ${lastSwitchMs ?? 'n/a'}')
+      ..write(enhancementCoordinator.formatDiagnostics())
       ..writeln('filterAttached: ${qualityEngine.isFilterAttached}')
       ..writeln('filterFailed: ${qualityEngine.isFilterFailed}')
       ..writeln('libmpv: ${runtimeConfig.resolveLibmpvPath() ?? 'NOT FOUND'}')
@@ -4658,7 +3725,7 @@ class VelaPlayerController extends ChangeNotifier {
       ..writeln('planBLog: ${p.join(Directory.systemTemp.path, 'vela_planb.log')}')
       ..writeln('mpvLogLevel: ${runtimeConfig.mpvLogLevel.name}')
       ..writeln(
-        'animejanai.conf: ${_redactEnhancementText(runtimeConfig.animejanaiConfPath)} '
+        'animejanai.conf: ${enhancementCoordinator.redactDiagnostics(runtimeConfig.animejanaiConfPath)} '
         '(exists=${runtimeConfig.confExists})',
       )
       ..writeln('--- telemetry ---')
@@ -4701,11 +3768,11 @@ class VelaPlayerController extends ChangeNotifier {
         'danmuSidecarLog = ${danmakuPipeline is VelaDanmakuPipeline ? (danmakuPipeline as VelaDanmakuPipeline).sidecarLogPath : "n/a"}',
       )
       ..writeln('danmuSidecarError = $danmakuSidecarError')
-      ..writeln('vf = ${_redactEnhancementText(_telemetry.vf)}')
+      ..writeln('vf = ${enhancementCoordinator.redactDiagnostics(_telemetry.vf)}')
       ..writeln('--- logs (${_logs.length}) ---');
     for (final entry in _logs) {
       buf.writeln(
-        _redactEnhancementText(
+        enhancementCoordinator.redactDiagnostics(
           '[${entry.level.name}] ${entry.prefix}: ${entry.message}',
         ),
       );
@@ -4751,17 +3818,7 @@ class VelaPlayerController extends ChangeNotifier {
     _windowBoundsDebounce?.cancel();
     _startupSurfaceHost?.onGeometrySettled = null;
     _startupSurfaceHost?.onCloseRequested = null;
-    _enhancementRangeRetry?.cancel();
-    _enhancementStatus.dispose();
-    _enhancementInstaller?.downloadState.removeListener(
-      _syncEnhancementDownloadState,
-    );
-    _enhancementInstaller?.runtimeState.removeListener(
-      _syncManagedRuntimeState,
-    );
-    _enhancementInstaller?.dispose();
-    _enhancementDownloadState.dispose();
-    _managedRuntimeState.dispose();
+    enhancementCoordinator.dispose();
     unawaited(danmakuPipeline.dispose());
     // A backend being initialized may still acquire its native resources.
     // Release them after that attempt has left the initialization path.
@@ -4801,15 +3858,8 @@ VelaPlayerController createDesktopVelaController(VelaRuntimeConfig config) {
     readActiveSource: () => enhancement.preferences.runtimeSource,
     readByorBound: () => enhancement.preferences.hasByorRoot,
     readProxyOverride: () => enhancement.preferences.proxyOverride,
-    onInstallActivated: () async {
-      await controller._withEnhancementHwdec(
-        controller._mayActivateEnhancement(enhancement),
-        enhancement.refreshAfterManagedInstall,
-      );
-    },
-    onBeforeUninstall: () async {
-      await enhancement.prepareForManagedUninstall();
-    },
+    onInstallActivated: () => controller.enhancementCoordinator.refreshAfterManagedInstall(),
+    onBeforeUninstall: () => controller.enhancementCoordinator.prepareForManagedUninstall(),
   );
   final history = LocalWatchHistoryStore();
   final media = LocalFileMediaSourceProvider(
@@ -4851,17 +3901,22 @@ class _SilentBangumiSearchClient implements BangumiSearchClient {
       const <BangumiSubjectCandidate>[];
 }
 
-class _ControllerConstantValueListenable<T> implements ValueListenable<T> {
-  const _ControllerConstantValueListenable(this._value);
+class _PlaybackHwdecListenable implements ValueListenable<ResolvedHwdecPolicy> {
+  _PlaybackHwdecListenable(
+    this._policy,
+    Listenable activeSlot,
+    Listenable qualitySlots,
+  ) : _changes = Listenable.merge([_policy, activeSlot, qualitySlots]);
 
-  final T _value;
+  final ValueListenable<ResolvedHwdecPolicy> _policy;
+  final Listenable _changes;
 
   @override
-  T get value => _value;
+  ResolvedHwdecPolicy get value => _policy.value;
 
   @override
-  void addListener(VoidCallback listener) {}
+  void addListener(VoidCallback listener) => _changes.addListener(listener);
 
   @override
-  void removeListener(VoidCallback listener) {}
+  void removeListener(VoidCallback listener) => _changes.removeListener(listener);
 }

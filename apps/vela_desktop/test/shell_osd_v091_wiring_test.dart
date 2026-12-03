@@ -328,12 +328,12 @@ void main() {
         await tester.tap(find.text('原画'));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 220));
-        expect(find.text('AnimeJaNai 画质与补帧'), findsOneWidget);
+        expect(find.text('画质'), findsOneWidget);
 
         // Close media while the popover is still open (the sticky-lock case).
         await controller.closeCurrentMedia();
         await tester.pump(const Duration(milliseconds: 240));
-        expect(find.text('AnimeJaNai 画质与补帧'), findsNothing);
+        expect(find.text('画质'), findsNothing);
 
         // Next episode: the OSD must auto-hide again after the 3s timer.
         await controller.openMediaItem(_item2, showToast: false);
@@ -428,7 +428,7 @@ void main() {
           findsWidgets,
         );
         expect(find.text('双擎'), findsOneWidget);
-        expect(find.text('AnimeJaNai V3.1 Balanced'), findsOneWidget);
+        expect(find.text('AnimeJaNai V3.1 Balanced'), findsNothing);
         expect(find.textContaining('display-resample'), findsNothing);
         expect(find.textContaining('S2 ·'), findsNothing);
 

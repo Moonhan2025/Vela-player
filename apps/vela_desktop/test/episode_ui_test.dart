@@ -660,7 +660,7 @@ void main() {
       await tester.tap(find.text('原画'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 220));
-      expect(find.text('AnimeJaNai 画质与补帧'), findsOneWidget);
+      expect(find.text('画质'), findsOneWidget);
       expect(
         find.byKey(const ValueKey<String>('osd-popover-scrim')),
         findsOneWidget,
@@ -680,7 +680,7 @@ void main() {
         find.byKey(const ValueKey<String>('control-center-diagnostics-pane')),
         findsOneWidget,
       );
-      expect(find.text('AnimeJaNai 画质与补帧'), findsNothing);
+      expect(find.text('画质'), findsNothing);
       expect(
         find.byKey(const ValueKey<String>('osd-popover-scrim')),
         findsNothing,
@@ -719,7 +719,7 @@ void main() {
       await tester.tap(find.text('原画'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 220));
-      expect(find.text('AnimeJaNai 画质与补帧'), findsOneWidget);
+      expect(find.text('画质'), findsOneWidget);
 
       await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
       await tester.sendKeyDownEvent(LogicalKeyboardKey.keyD);
@@ -729,7 +729,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 240));
 
       expect(find.byType(DanmakuSearchDialog), findsOneWidget);
-      expect(find.text('AnimeJaNai 画质与补帧'), findsNothing);
+      expect(find.text('画质'), findsNothing);
       expect(
         find.byKey(const ValueKey<String>('osd-popover-scrim')),
         findsNothing,
@@ -958,8 +958,8 @@ void main() {
 
       await tester.tap(find.text('超分'));
       await tester.pump(const Duration(milliseconds: 220));
-      expect(find.text('AnimeJaNai 画质与补帧'), findsOneWidget);
-      expect(find.text(name), findsOneWidget);
+      expect(find.text('画质'), findsOneWidget);
+      expect(find.text(name), findsNothing);
       expect(tester.takeException(), isNull);
     },
   );
