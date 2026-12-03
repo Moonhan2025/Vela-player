@@ -300,6 +300,7 @@ class _RecentWatchSection extends StatelessWidget {
                       child: _RecentCard(
                         entry: entry,
                         thumbnail: thumbnails[entry.thumbnailKey],
+                        bangumiCover: thumbnails['bgm_${entry.bangumiCoverKey}'],
                         onTap: () => onOpen(entry),
                         onDelete: () => onRemove(entry),
                       ),
@@ -317,12 +318,14 @@ class _RecentCard extends StatefulWidget {
   const _RecentCard({
     required this.entry,
     required this.thumbnail,
+    required this.bangumiCover,
     required this.onTap,
     required this.onDelete,
   });
 
   final RecentWatchEntry entry;
   final File? thumbnail;
+  final File? bangumiCover;
   final VoidCallback onTap;
   final VoidCallback onDelete;
 
@@ -339,6 +342,7 @@ class _RecentCardState extends State<_RecentCard> {
     final tokens = VelaAppearanceScope.of(context);
     final episode = entry.titleClaims.episodeNumber;
     final thumbnail = widget.thumbnail;
+    final bangumiCover = widget.bangumiCover;
     const placeholder = ColoredBox(
       key: ValueKey<String>('recent-cover-placeholder'),
       color: Color(0xFF1B1D23),
@@ -346,6 +350,14 @@ class _RecentCardState extends State<_RecentCard> {
         child: Icon(Icons.movie_outlined, color: Colors.white24),
       ),
     );
+    final fallback = thumbnail == null
+        ? placeholder
+        : Image.file(
+            thumbnail,
+            fit: BoxFit.cover,
+            gaplessPlayback: true,
+            errorBuilder: (_, _, _) => placeholder,
+          );
     return MouseRegion(
       onEnter: (_) => setState(() => _hovered = true),
       onExit: (_) => setState(() => _hovered = false),
@@ -370,13 +382,13 @@ class _RecentCardState extends State<_RecentCard> {
                 aspectRatio: 16 / 9,
                 child: ClipRRect(
                   borderRadius: BorderRadius.circular(6),
-                  child: thumbnail == null
-                      ? placeholder
+                  child: bangumiCover == null
+                      ? fallback
                       : Image.file(
-                          thumbnail,
+                          bangumiCover,
                           fit: BoxFit.cover,
-                          gaplessPlayback: true,
-                          errorBuilder: (_, _, _) => placeholder,
+                          alignment: Alignment.topCenter,
+                          errorBuilder: (_, _, _) => fallback,
                         ),
                 ),
               ),

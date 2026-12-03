@@ -25,6 +25,41 @@ class _FakeBangumiClient implements BangumiSearchClient {
 }
 
 void main() {
+  test('cover metadata round-trips, copies and participates in equality', () {
+    const url = 'https://images.example/frieren.jpg';
+    const info = MediaDisplayInfo(
+      identityKey: 'episode',
+      primaryTitle: 'Frieren',
+      originalFileName: 'Frieren 01.mkv',
+      source: DisplayTitleSource.bangumiMatched,
+      bangumiSubjectId: 42,
+      coverUrl: url,
+      alternateTitles: ['Sousou no Frieren'],
+    );
+    final restored = MediaDisplayInfo.fromJson(info.toJson());
+    expect(restored, info);
+    expect(restored.hashCode, info.hashCode);
+    expect(info.copyWith(primaryTitle: '芙莉莲').coverUrl, url);
+    expect(info.copyWith(coverUrl: 'http://images.example/other.jpg'), isNot(info));
+    final legacy = info.toJson()..remove('coverUrl');
+    expect(MediaDisplayInfo.fromJson(legacy), info.copyWith(clearCoverUrl: true));
+  });
+
+  test('series matching carries HTTP covers without a second search', () async {
+    for (final url in ['https://images.example/frieren.jpg', 'https://', 'file:///cover.jpg']) {
+      final client = _FakeBangumiClient((_) async => [
+        BangumiSubjectCandidate(id: 42, name: 'Frieren', nameCn: '芙莉莲', coverUrl: url),
+      ]);
+      final matcher = BangumiTitleMatcher(client: client);
+      final info = await matcher.resolve(identityKey: '1', rawPathOrFileName: 'Frieren 01.mkv');
+      final cached = matcher.resolveImmediate(identityKey: '2', rawPathOrFileName: 'Frieren 02.mkv');
+      expect(info.source, DisplayTitleSource.bangumiMatched);
+      expect(info.coverUrl, url.endsWith('frieren.jpg') ? url : null);
+      expect(cached.coverUrl, info.coverUrl);
+      expect(client.queries, ['Frieren']);
+    }
+  });
+
   group('MediaTitleSanitizer', () {
     test('strips drive letters, directories, release tags, and extracts claims',
         () {

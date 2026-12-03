@@ -57,12 +57,12 @@ class FilenameMediaClaims {
   /// Human-readable one-line summary for the `i/T` stats panel.
   String formatClaimSummary() {
     final parts = <String>[
-      if (claimedSource != null) claimedSource!,
-      if (claimedResolution != null) claimedResolution!,
-      if (claimedVideoCodec != null) claimedVideoCodec!,
-      if (claimedBitDepth != null) claimedBitDepth!,
-      if (claimedHdr != null) claimedHdr!,
-      if (claimedAudioCodec != null) claimedAudioCodec!,
+      ?claimedSource,
+      ?claimedResolution,
+      ?claimedVideoCodec,
+      ?claimedBitDepth,
+      ?claimedHdr,
+      ?claimedAudioCodec,
     ];
     return parts.isEmpty ? '文件名未声称规格' : parts.join(' · ');
   }
@@ -78,6 +78,7 @@ class MediaDisplayInfo {
     required this.source,
     this.seriesFolderKey,
     this.bangumiSubjectId,
+    this.coverUrl,
     this.originalTitle,
     this.alternateTitles = const <String>[],
     this.confidence = 0.0,
@@ -122,6 +123,7 @@ class MediaDisplayInfo {
 
   final DisplayTitleSource source;
   final int? bangumiSubjectId;
+  final String? coverUrl;
   final String? originalTitle;
   final List<String> alternateTitles;
   final double confidence;
@@ -143,6 +145,8 @@ class MediaDisplayInfo {
     DisplayTitleSource? source,
     int? bangumiSubjectId,
     bool clearBangumiSubjectId = false,
+    String? coverUrl,
+    bool clearCoverUrl = false,
     String? originalTitle,
     List<String>? alternateTitles,
     double? confidence,
@@ -156,6 +160,7 @@ class MediaDisplayInfo {
       bangumiSubjectId: clearBangumiSubjectId
           ? null
           : (bangumiSubjectId ?? this.bangumiSubjectId),
+      coverUrl: clearCoverUrl ? null : (coverUrl ?? this.coverUrl),
       originalTitle: originalTitle ?? this.originalTitle,
       alternateTitles: alternateTitles ?? this.alternateTitles,
       confidence: confidence ?? this.confidence,
@@ -171,6 +176,7 @@ class MediaDisplayInfo {
         'originalFileName': originalFileName,
         'source': source.name,
         if (bangumiSubjectId != null) 'bangumiSubjectId': bangumiSubjectId,
+        if (coverUrl != null) 'coverUrl': coverUrl,
         if (originalTitle != null && originalTitle!.isNotEmpty)
           'originalTitle': originalTitle,
         if (alternateTitles.isNotEmpty) 'alternateTitles': alternateTitles,
@@ -217,6 +223,7 @@ class MediaDisplayInfo {
       originalFileName: originalFileName,
       source: source,
       bangumiSubjectId: (raw['bangumiSubjectId'] as num?)?.toInt(),
+      coverUrl: normalizeCoverUrl(raw['coverUrl']),
       originalTitle: originalTitle,
       alternateTitles: alternateTitles,
       confidence: (raw['confidence'] as num?)?.toDouble() ?? 0.0,
@@ -224,6 +231,52 @@ class MediaDisplayInfo {
       isSpecialOrExtra: raw['isSpecialOrExtra'] == true,
     );
   }
+
+  static String? normalizeCoverUrl(Object? value) {
+    if (value is! String) return null;
+    final url = value.trim();
+    if (!url.startsWith('https://') && !url.startsWith('http://')) return null;
+    final uri = Uri.tryParse(url);
+    return uri != null && uri.host.isNotEmpty ? url : null;
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MediaDisplayInfo &&
+          identityKey == other.identityKey &&
+          seriesFolderKey == other.seriesFolderKey &&
+          primaryTitle == other.primaryTitle &&
+          originalFileName == other.originalFileName &&
+          source == other.source &&
+          bangumiSubjectId == other.bangumiSubjectId &&
+          coverUrl == other.coverUrl &&
+          originalTitle == other.originalTitle &&
+          confidence == other.confidence &&
+          episodeNumber == other.episodeNumber &&
+          isSpecialOrExtra == other.isSpecialOrExtra &&
+          claims == other.claims &&
+          alternateTitles.length == other.alternateTitles.length &&
+          Iterable<int>.generate(alternateTitles.length).every(
+            (index) => alternateTitles[index] == other.alternateTitles[index],
+          );
+
+  @override
+  int get hashCode => Object.hash(
+        identityKey,
+        seriesFolderKey,
+        primaryTitle,
+        originalFileName,
+        source,
+        bangumiSubjectId,
+        coverUrl,
+        originalTitle,
+        Object.hashAll(alternateTitles),
+        confidence,
+        episodeNumber,
+        isSpecialOrExtra,
+        claims,
+      );
 }
 
 /// Pure-Dart filename sanitizer and claimed-spec extractor.

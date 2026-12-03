@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart' show kSecondaryMouseButton;
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -13,6 +14,7 @@ import 'package:vela_desktop/src/app/vela_player_controller.dart';
 import 'package:vela_desktop/src/media/local_file_media_source_provider.dart';
 import 'package:vela_desktop/src/playback/thumbnail_preview_service.dart';
 import 'package:vela_desktop/src/ui/control_center/control_center.dart';
+import 'package:vela_desktop/src/ui/custom_title_bar.dart';
 import 'package:vela_desktop/src/ui/playback_osd_overlay.dart';
 
 import 'control_center_ui_test.dart';
@@ -234,11 +236,28 @@ void main() {
     });
   }
 
-  testWidgets('skip capsule reacts independently with hidden controls',
+  testWidgets('600 px title bar keeps chapter skip beside PiP and outside the HUD',
       (tester) async {
     final controller = _HudController();
     addTearDown(controller.dispose);
-    await _pumpHud(tester, controller, visible: false);
+    await tester.binding.setSurfaceSize(const Size(600, 480));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final focus = FocusNode();
+    addTearDown(focus.dispose);
+    await tester.pumpWidget(_host(Stack(
+      fit: StackFit.expand,
+      children: [
+        PlaybackOsdOverlay(
+          controller: controller,
+          visible: false,
+          danmakuFocusNode: focus,
+          onUserInteraction: () {},
+          onLockAutoHideChanged: (_) {},
+        ),
+        Positioned(top: 0, left: 0, right: 0, child: CustomTitleBar(controller: controller)),
+      ],
+    )));
+    await tester.pumpAndSettle();
     final seekbar = find.byKey(const ValueKey('osd-seekbar'));
     final previousSeekbar = tester.widget(seekbar);
     final label = find.text('跳过片头');
@@ -252,6 +271,11 @@ void main() {
     await tester.pump();
     expect(tester.widget(seekbar), same(previousSeekbar));
     expect(label.hitTestable(), findsOneWidget);
+    final capsule = find.ancestor(of: label, matching: find.byType(TextButton));
+    final pip = find.byIcon(Icons.picture_in_picture_alt_rounded);
+    expect(tester.getRect(capsule).right, tester.getCenter(pip).dx - 23);
+    expect(tester.getSize(capsule).height, inInclusiveRange(28.0, 30.0));
+    expect(tester.takeException(), isNull);
     await tester.tap(label);
     await tester.pump();
     expect(controller.skips, 1);
@@ -269,7 +293,11 @@ void main() {
     );
     await tester.pump();
     expect(find.text('跳过片尾').hitTestable(), findsOneWidget);
-    await tester.tap(find.byTooltip('关闭跳过提示'));
+    await tester.tap(
+      find.text('跳过片尾'),
+      buttons: kSecondaryMouseButton,
+      kind: ui.PointerDeviceKind.mouse,
+    );
     await tester.pump();
     expect(controller.dismissals, 1);
     expect(find.text('跳过片尾'), findsNothing);

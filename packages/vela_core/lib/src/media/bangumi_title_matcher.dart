@@ -15,6 +15,7 @@ class BangumiSubjectCandidate {
     required this.nameCn,
     this.type = 2,
     this.aliases = const <String>[],
+    this.coverUrl,
   });
 
   final int id;
@@ -24,6 +25,7 @@ class BangumiSubjectCandidate {
   /// Bangumi subject type (`2` = Anime).
   final int type;
   final List<String> aliases;
+  final String? coverUrl;
 }
 
 /// Pluggable network adapter implemented in `apps/vela_desktop`.
@@ -64,6 +66,7 @@ class _SeriesMatchResult {
     this.subjectId,
     this.nameCn,
     this.originalTitle,
+    this.coverUrl,
     this.aliases = const <String>[],
     this.confidence = 0.0,
   });
@@ -73,6 +76,7 @@ class _SeriesMatchResult {
   final int? subjectId;
   final String? nameCn;
   final String? originalTitle;
+  final String? coverUrl;
   final List<String> aliases;
   final double confidence;
 
@@ -87,14 +91,13 @@ class _SeriesMatchResult {
 /// - highest-priority user manual title overrides.
 class BangumiTitleMatcher {
   BangumiTitleMatcher({
-    required BangumiSearchClient client,
+    required this._client,
     ManualTitleOverrideStore? overrideStore,
     this.confidenceThreshold = 0.78,
     this.minRequestInterval = const Duration(milliseconds: 650),
     DateTime Function()? clock,
     Future<void> Function(Duration)? sleeper,
-  })  : _client = client,
-        _overrideStore = overrideStore ?? InMemoryManualTitleOverrideStore(),
+  })  : _overrideStore = overrideStore ?? InMemoryManualTitleOverrideStore(),
         _clock = clock ?? DateTime.now,
         _sleeper = sleeper ?? Future<void>.delayed;
 
@@ -388,6 +391,9 @@ class BangumiTitleMatcher {
             (bestCandidate != null && bestScore >= confidenceThreshold)
                 ? _SeriesMatchResult(
                     subjectId: bestCandidate.id,
+                    coverUrl: MediaDisplayInfo.normalizeCoverUrl(
+                      bestCandidate.coverUrl,
+                    ),
                     nameCn: bestCandidate.nameCn.trim(),
                     originalTitle: bestCandidate.name.trim().isEmpty
                         ? null
@@ -428,6 +434,7 @@ class BangumiTitleMatcher {
       originalFileName: claims.rawFileName,
       source: DisplayTitleSource.bangumiMatched,
       bangumiSubjectId: match.subjectId,
+      coverUrl: match.coverUrl,
       originalTitle: match.originalTitle,
       alternateTitles: match.aliases,
       confidence: match.confidence,

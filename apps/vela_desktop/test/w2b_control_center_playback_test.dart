@@ -343,7 +343,10 @@ void main() {
         onOpenProjectLink: (uri) async { opened = uri; },
       )),
     ));
-    const sections = ['playback', 'enhancement', 'danmaku', 'updatesAndDiagnostics', 'about'];
+    const sections = [
+      'playback', 'shortcuts', 'danmaku', 'appearance', 'enhancement',
+      'updatesAndDiagnostics', 'about',
+    ];
     final navY = [
       for (final name in sections)
         tester.getCenter(find.byKey(ValueKey('control-center-nav-$name'))).dy,

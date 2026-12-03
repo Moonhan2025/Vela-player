@@ -131,11 +131,14 @@ class VelaRuntimeConfig {
     );
   }
 
-  static VelaRuntimeConfig load() {
+  static VelaRuntimeConfig load({
+    String? resolvedExecutable,
+    String? workingDirectory,
+  }) {
     String? source;
     Map<String, dynamic> json = const <String, dynamic>{};
 
-    final located = _locateConfigFile();
+    final located = _locateConfigFile(resolvedExecutable, workingDirectory);
     if (located != null) {
       source = located;
       try {
@@ -246,28 +249,39 @@ class VelaRuntimeConfig {
     return input.trim().replaceAll('\\', '/');
   }
 
-  static String? _locateConfigFile() {
-    final candidates = <String>[];
+  static String? _locateConfigFile(
+    String? resolvedExecutable,
+    String? workingDirectory,
+  ) {
+    Directory? exeDir;
     try {
-      final exeDir = File(Platform.resolvedExecutable).parent.path;
-      candidates.add(p.join(exeDir, fileName));
+      exeDir = File(resolvedExecutable ?? Platform.resolvedExecutable).parent;
     } catch (_) {}
-
-    var dir = Directory.current.absolute.path;
-    for (var depth = 0; depth < 8; depth++) {
-      candidates.add(p.join(dir, fileName));
-      candidates.add(p.join(dir, 'apps', 'vela_desktop', fileName));
-      final parent = Directory(dir).parent.path;
-      if (parent == dir) break;
-      dir = parent;
-    }
-
-    for (final candidate in candidates) {
-      if (File(candidate).existsSync()) {
-        return normalizePath(candidate);
+    if (exeDir != null) {
+      final besideExecutable = p.join(exeDir.path, fileName);
+      if (File(besideExecutable).existsSync()) {
+        return normalizePath(besideExecutable);
       }
     }
-    return null;
+
+    String? searchAncestors(Directory dir) {
+      for (var depth = 0; depth < 8; depth++) {
+        final direct = p.join(dir.path, fileName);
+        if (File(direct).existsSync()) return normalizePath(direct);
+        final app = p.join(dir.path, 'apps', 'vela_desktop', fileName);
+        if (File(app).existsSync()) return normalizePath(app);
+        final parent = dir.parent;
+        if (parent.path == dir.path) break;
+        dir = parent;
+      }
+      return null;
+    }
+
+    final cwd = workingDirectory == null
+        ? Directory.current
+        : Directory(workingDirectory).absolute;
+    return searchAncestors(cwd) ??
+        (exeDir == null ? null : searchAncestors(exeDir.parent));
   }
 
   static String _resolveRelativePath(String raw, String? configDir) {

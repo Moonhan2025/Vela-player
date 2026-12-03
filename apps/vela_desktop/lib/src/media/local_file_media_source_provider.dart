@@ -23,6 +23,7 @@ class RecentWatchEntry {
     this.partialHash16Mb,
     this.bangumiSubjectId,
     this.bangumiChineseTitle,
+    this.bangumiCoverUrl,
     this.thumbnailKey,
   });
 
@@ -36,7 +37,13 @@ class RecentWatchEntry {
   final String? partialHash16Mb;
   final int? bangumiSubjectId;
   final String? bangumiChineseTitle;
+  final String? bangumiCoverUrl;
   final String? thumbnailKey;
+
+  String? get bangumiCoverKey {
+    final url = bangumiCoverUrl;
+    return url == null ? null : deriveThumbnailCacheKey(url);
+  }
 
   FilenameMediaClaims get titleClaims =>
       MediaTitleSanitizer.parseFilename(displayTitle);
@@ -55,6 +62,7 @@ class RecentWatchEntry {
   RecentWatchEntry _withMetadata({
     int? subjectId,
     String? chineseTitle,
+    String? bangumiCoverUrl,
     String? coverKey,
     String? partialHash,
   }) => RecentWatchEntry(
@@ -68,6 +76,10 @@ class RecentWatchEntry {
     partialHash16Mb: partialHash16Mb ?? partialHash,
     bangumiSubjectId: subjectId ?? bangumiSubjectId,
     bangumiChineseTitle: chineseTitle ?? bangumiChineseTitle,
+    bangumiCoverUrl: bangumiCoverUrl ??
+        (subjectId == null || subjectId == bangumiSubjectId
+            ? this.bangumiCoverUrl
+            : null),
     thumbnailKey: coverKey ?? thumbnailKey,
   );
 
@@ -87,6 +99,7 @@ class RecentWatchEntry {
         if (partialHash16Mb != null) 'partialHash16Mb': partialHash16Mb,
         if (bangumiSubjectId != null) 'bangumiSubjectId': bangumiSubjectId,
         if (bangumiChineseTitle != null) 'bangumiChineseTitle': bangumiChineseTitle,
+        if (bangumiCoverUrl != null) 'bangumiCoverUrl': bangumiCoverUrl,
         if (thumbnailKey != null) 'thumbnailKey': thumbnailKey,
       };
 
@@ -116,6 +129,7 @@ class RecentWatchEntry {
       partialHash16Mb: raw['partialHash16Mb'] as String?,
       bangumiSubjectId: subjectId is int && subjectId > 0 ? subjectId : null,
       bangumiChineseTitle: chineseTitle is String ? chineseTitle : null,
+      bangumiCoverUrl: MediaDisplayInfo.normalizeCoverUrl(raw['bangumiCoverUrl']),
       thumbnailKey: coverKey is String ? coverKey : null,
     );
   }
@@ -235,6 +249,11 @@ class LocalWatchHistoryStore implements ManualTitleOverrideStore {
       entry = entry._withMetadata(
         subjectId: entry.bangumiSubjectId ?? previous.bangumiSubjectId,
         chineseTitle: entry.bangumiChineseTitle ?? previous.bangumiChineseTitle,
+        bangumiCoverUrl: entry.bangumiCoverUrl ??
+            (entry.bangumiSubjectId == null ||
+                    entry.bangumiSubjectId == previous.bangumiSubjectId
+                ? previous.bangumiCoverUrl
+                : null),
         coverKey: entry.thumbnailKey ?? previous.thumbnailKey,
         partialHash: previous.partialHash16Mb,
       );
@@ -254,6 +273,7 @@ class LocalWatchHistoryStore implements ManualTitleOverrideStore {
     String? expectedThumbnailSourceKey,
     int? bangumiSubjectId,
     String? bangumiChineseTitle,
+    String? bangumiCoverUrl,
     String? thumbnailKey,
   }) async {
     final normalized = _normalizeLocator(locator);
@@ -266,12 +286,14 @@ class LocalWatchHistoryStore implements ManualTitleOverrideStore {
     }
     if ((bangumiSubjectId == null || bangumiSubjectId == entry.bangumiSubjectId) &&
         (bangumiChineseTitle == null || bangumiChineseTitle == entry.bangumiChineseTitle) &&
+        (bangumiCoverUrl == null || bangumiCoverUrl == entry.bangumiCoverUrl) &&
         (thumbnailKey == null || thumbnailKey == entry.thumbnailKey)) {
       return;
     }
     _entries[index] = entry._withMetadata(
       subjectId: bangumiSubjectId,
       chineseTitle: bangumiChineseTitle,
+      bangumiCoverUrl: bangumiCoverUrl,
       coverKey: thumbnailKey,
     );
     await _save();

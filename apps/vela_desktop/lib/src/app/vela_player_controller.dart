@@ -104,6 +104,7 @@ class VelaPlayerController extends ChangeNotifier {
        // ignore: prefer_initializing_formals
        _droppedFilesStream = droppedFilesStream,
        _bangumiSearchClient = bangumiSearchClient,
+       _canSearchBangumi = bangumiSearchClient != null || titleMatcher != null,
        // ignore: prefer_initializing_formals
        _enhancementService = enhancementService,
        // ignore: prefer_initializing_formals
@@ -163,6 +164,7 @@ class VelaPlayerController extends ChangeNotifier {
   );
   final Stream<List<String>>? _droppedFilesStream;
   final BangumiSearchClient? _bangumiSearchClient;
+  final bool _canSearchBangumi;
   final BangumiTitleMatcher _titleMatcher;
 
   /// Optional M5a enhancement runtime service. When absent (legacy tests and
@@ -494,6 +496,16 @@ class VelaPlayerController extends ChangeNotifier {
   ValueListenable<Map<String, MediaDisplayInfo>> get displayInfoListenable =>
       _displayInfo;
 
+  /// Reuses the playback matcher's series cache and serial queue for home cards.
+  Future<MediaDisplayInfo?> resolveRecentDisplayInfo(RecentWatchEntry entry) async {
+    if (_disposed || !_canSearchBangumi) return null;
+    return _titleMatcher.resolve(
+      identityKey: entry.episodeKey,
+      rawPathOrFileName: entry.locator,
+      seriesFolderKey: _seriesFolderKeyFor(entry.locator),
+    );
+  }
+
   /// Stable display key for a raw local path: persisted episodeKey when the
   /// history knows the file, otherwise the normalized locator.
   String displayIdentityKeyFor(String rawPath) {
@@ -690,6 +702,7 @@ class VelaPlayerController extends ChangeNotifier {
           source: previous.source,
           seriesFolderKey: previous.seriesFolderKey,
           bangumiSubjectId: previous.bangumiSubjectId,
+          coverUrl: previous.coverUrl,
           originalTitle: previous.originalTitle,
           alternateTitles: previous.alternateTitles,
           confidence: previous.confidence,

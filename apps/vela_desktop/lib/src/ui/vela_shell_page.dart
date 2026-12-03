@@ -12,6 +12,7 @@ import 'package:vela_core/vela_core.dart'
         AppearancePreferences,
         DisplayTitleSource,
         HoldCompareState,
+        MediaDisplayInfo,
         MediaItem,
         MediaSourceKind,
         MouseDoubleClickAction,
@@ -105,7 +106,8 @@ class _VelaShellPageState extends State<VelaShellPage>
   int _fpsFrames = 0;
 
   Timer? _osdHideTimer;
-  bool _osdVisible = true;
+  final _osdVisible = ValueNotifier<bool>(true);
+  int? _skipSuggestionChapterIndex;
   bool _autoHideLocked = false;
 
   /// Mirrors the OSD overlay's popover state so shell-level Escape routing,
@@ -146,16 +148,16 @@ class _VelaShellPageState extends State<VelaShellPage>
   late final _recentThumbCache = widget.recentThumbCache ?? RecentThumbCache();
   late final _thumbnailLibmpvPath =
       widget.controller.runtimeConfig.resolveLibmpvPath();
-  Map<String, File> _homeThumbnails = const {};
+  final _homeThumbnails = ValueNotifier<Map<String, File>>(const {});
   final _preparedThumbnails = <String, File>{};
+  bool _homeCoverBackfillRunning = false;
   Future<void> _coverJobs = Future<void>.value();
   MediaItem? _coverItem;
   RecentWatchEntry? _coverEntry;
   Duration _coverPosition = Duration.zero;
   String? _coverRequestedKey;
   bool _coverFailed = false;
-  ({String normalizedLocator, int? subjectId, String chineseTitle})?
-      _matchedRecentTitle;
+  ({String normalizedLocator, MediaDisplayInfo info})? _matchedRecentTitle;
 
   @override
   void initState() {
@@ -170,12 +172,16 @@ class _VelaShellPageState extends State<VelaShellPage>
     _syncFrameTicker();
     widget.controller.addListener(_onControllerChanged);
     widget.controller.displayInfoListenable.addListener(_persistRecentTitle);
+    widget.controller.skipSuggestionListenable
+        .addListener(_onSkipSuggestionChanged);
     unawaited(widget.controller.loadPlaybackUiSettings());
     _startupSetup = widget.controller.initialize(
       startupArgs: widget.startupArgs,
       dismissEmptyStartup: _dismissStartupSplash,
     );
-    unawaited(_startupSetup);
+    unawaited(_startupSetup.then((_) {
+      if (mounted && _splashDone) unawaited(_backfillHomeCovers());
+    }));
     _syncThumbnailMediaSource();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _syncImeWithFocus();
@@ -196,7 +202,7 @@ class _VelaShellPageState extends State<VelaShellPage>
     );
     if (!mounted || _splashDone) return;
     _preparedThumbnails.addAll(covers);
-    setState(() => _homeThumbnails = covers);
+    _homeThumbnails.value = covers;
   }
 
   bool _dismissStartupSplash() {
@@ -209,7 +215,9 @@ class _VelaShellPageState extends State<VelaShellPage>
     if (!_dismissStartupSplash()) return;
     // Let the destination paint before libmpv can do synchronous native work.
     await WidgetsBinding.instance.endOfFrame;
-    if (mounted) await widget.controller.ensureBackendWarmedUp();
+    if (!mounted) return;
+    unawaited(_backfillHomeCovers());
+    await widget.controller.ensureBackendWarmedUp();
   }
 
   void _initImeGuard() {
@@ -288,8 +296,12 @@ class _VelaShellPageState extends State<VelaShellPage>
     FocusManager.instance.removeListener(_syncImeWithFocus);
     widget.controller.removeListener(_onControllerChanged);
     widget.controller.displayInfoListenable.removeListener(_persistRecentTitle);
+    widget.controller.skipSuggestionListenable
+        .removeListener(_onSkipSuggestionChanged);
     widget.controller.cancelHoldCompare();
     _osdHideTimer?.cancel();
+    _osdVisible.dispose();
+    _homeThumbnails.dispose();
     _seekForwardHoldTimer?.cancel();
     _ticker.dispose();
     _uiFps.dispose();
@@ -323,7 +335,10 @@ class _VelaShellPageState extends State<VelaShellPage>
       _lastIsPlaying = isPlaying;
       if (visibilityChanged) {
         _syncFrameTicker();
-        if (!mediaVisible) _cancelHeldShortcuts();
+        if (!mediaVisible) {
+          _cancelHeldShortcuts();
+          if (_splashDone) unawaited(_backfillHomeCovers());
+        }
       }
       if (mediaVisible && isPlaying) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -332,9 +347,9 @@ class _VelaShellPageState extends State<VelaShellPage>
       }
     }
 
-    if (!mediaVisible && !_osdVisible) {
+    if (!mediaVisible && !_osdVisible.value) {
       _osdHideTimer?.cancel();
-      _osdVisible = true;
+      _osdVisible.value = true;
     }
     if (!mediaVisible && _queueDrawerOpen) {
       _queueDrawerOpen = false;
@@ -388,7 +403,7 @@ class _VelaShellPageState extends State<VelaShellPage>
   static String _normalizeTitleLocator(String locator) =>
       locator.trim().replaceAll('\\', '/').toLowerCase();
 
-  ({int? subjectId, String chineseTitle})? _resolveMatchedRecentTitle(
+  MediaDisplayInfo? _resolveMatchedRecentTitle(
     VelaPlayerController ctrl,
     String locator, {
     String? episodeKey,
@@ -414,19 +429,15 @@ class _VelaShellPageState extends State<VelaShellPage>
           display.primaryTitle.trim().isNotEmpty) {
         _matchedRecentTitle = (
           normalizedLocator: normalized,
-          subjectId: display.bangumiSubjectId,
-          chineseTitle: display.primaryTitle,
+          info: display,
         );
-        return (
-          subjectId: display.bangumiSubjectId,
-          chineseTitle: display.primaryTitle,
-        );
+        return display;
       }
     }
 
     final cached = _matchedRecentTitle;
     if (cached != null && cached.normalizedLocator == normalized) {
-      return (subjectId: cached.subjectId, chineseTitle: cached.chineseTitle);
+      return cached.info;
     }
     return null;
   }
@@ -445,15 +456,78 @@ class _VelaShellPageState extends State<VelaShellPage>
       episodeKey: episodeKey ?? entry?.episodeKey,
     );
     if (entry == null || matched == null) return;
-    if (entry.bangumiSubjectId == matched.subjectId &&
-        entry.bangumiChineseTitle == matched.chineseTitle) {
+    if (entry.bangumiSubjectId == matched.bangumiSubjectId &&
+        entry.bangumiChineseTitle == matched.primaryTitle &&
+        (matched.coverUrl == null || entry.bangumiCoverUrl == matched.coverUrl)) {
       return;
     }
     unawaited(ctrl.historyStore.updateRecentMetadata(
       targetLocator,
-      bangumiSubjectId: matched.subjectId,
-      bangumiChineseTitle: matched.chineseTitle,
+      expectedThumbnailSourceKey: entry.thumbnailSourceKey,
+      bangumiSubjectId: matched.bangumiSubjectId,
+      bangumiChineseTitle: matched.primaryTitle,
+      bangumiCoverUrl: matched.coverUrl,
     ));
+    final updated = ctrl.recentEntryForLocator(targetLocator);
+    if (updated != null && matched.coverUrl != null) {
+      unawaited(_prepareBangumiCover(updated));
+    }
+  }
+
+  Future<void> _backfillHomeCovers() async {
+    final ctrl = widget.controller;
+    if (_homeCoverBackfillRunning || ctrl.mediaVisible) return;
+    _homeCoverBackfillRunning = true;
+    try {
+      // Recover disk covers that missed the splash's decode deadline.
+      unawaited(_prepareRecentThumbnails());
+      final visibleEntries = ctrl.historyStore.seriesEntries
+          .take(RecentThumbCache.homeEntryLimit);
+      for (var entry in visibleEntries) {
+        if (!mounted || ctrl.mediaVisible) return;
+        if (entry.bangumiCoverUrl == null) {
+          final info = await ctrl.resolveRecentDisplayInfo(entry);
+          if (!mounted || ctrl.mediaVisible) return;
+          if (info == null || info.coverUrl == null) continue;
+          await ctrl.historyStore.updateRecentMetadata(
+            entry.locator,
+            expectedThumbnailSourceKey: entry.thumbnailSourceKey,
+            bangumiSubjectId: info.bangumiSubjectId,
+            bangumiChineseTitle: info.primaryTitle,
+            bangumiCoverUrl: info.coverUrl,
+          );
+          if (!mounted) return;
+          final latest = ctrl.recentEntryForLocator(entry.locator);
+          if (latest == null || latest.bangumiCoverUrl != info.coverUrl) continue;
+          entry = latest;
+        }
+        await _prepareBangumiCover(entry);
+      }
+    } finally {
+      _homeCoverBackfillRunning = false;
+    }
+  }
+
+  Future<void> _prepareBangumiCover(RecentWatchEntry entry) async {
+    final url = entry.bangumiCoverUrl;
+    final key = entry.bangumiCoverKey;
+    if (url == null || key == null || _preparedThumbnails.containsKey('bgm_$key')) {
+      return;
+    }
+    final file = await _recentThumbCache.ensureRemoteCover(key, url);
+    if (!mounted || file == null) return;
+    _rememberRecentThumbnails({'bgm_$key': file});
+  }
+
+  void _rememberRecentThumbnails(Map<String, File> covers) {
+    if (covers.isEmpty) return;
+    _preparedThumbnails.addAll(covers);
+    while (_preparedThumbnails.length > _recentThumbCache.maxEntries * 2) {
+      _preparedThumbnails.remove(_preparedThumbnails.keys.first);
+    }
+    if (!widget.controller.mediaVisible) {
+      _homeThumbnails.value = Map.unmodifiable(_preparedThumbnails);
+    }
   }
 
   void _syncRecentCover() {
@@ -482,9 +556,9 @@ class _VelaShellPageState extends State<VelaShellPage>
       _coverRequestedKey = null;
       _coverFailed = false;
       if (item == null) {
-        _homeThumbnails = Map.unmodifiable(_preparedThumbnails);
+        _homeThumbnails.value = Map.unmodifiable(_preparedThumbnails);
       } else if (!_lastMediaVisible) {
-        unawaited(_preparePlaybackCovers());
+        unawaited(_prepareRecentThumbnails());
       }
     }
     if (item == null || item.kind != MediaSourceKind.localFile) return;
@@ -521,12 +595,21 @@ class _VelaShellPageState extends State<VelaShellPage>
     }
   }
 
-  Future<void> _preparePlaybackCovers() async {
+  Future<void> _prepareRecentThumbnails() async {
+    final entries = widget.controller.historyStore.seriesEntries
+        .take(RecentThumbCache.homeEntryLimit)
+        .where((entry) {
+          final screenshot = entry.thumbnailKey;
+          final cover = entry.bangumiCoverKey;
+          return (screenshot != null && !_preparedThumbnails.containsKey(screenshot)) ||
+              (cover != null && !_preparedThumbnails.containsKey('bgm_$cover'));
+        });
     final covers = await _recentThumbCache.precacheTopEntries(
       context,
-      widget.controller.historyStore.seriesEntries,
+      entries,
+      timeout: null,
     );
-    if (mounted) _preparedThumbnails.addAll(covers);
+    if (mounted) _rememberRecentThumbnails(covers);
   }
 
   void _requestRecentCover(
@@ -568,19 +651,16 @@ class _VelaShellPageState extends State<VelaShellPage>
         expectedThumbnailSourceKey: entry.thumbnailSourceKey,
         thumbnailKey: key,
         bangumiSubjectId:
-            currentEntry?.bangumiSubjectId ?? matchedTitle?.subjectId,
+            currentEntry?.bangumiSubjectId ?? matchedTitle?.bangumiSubjectId,
         bangumiChineseTitle:
-            currentEntry?.bangumiChineseTitle ?? matchedTitle?.chineseTitle,
+            currentEntry?.bangumiChineseTitle ?? matchedTitle?.primaryTitle,
       );
       if (!mounted) return;
       final latest = ctrl.recentEntryForLocator(entry.locator);
       if (latest?.thumbnailKey != key) return;
       final covers = await _recentThumbCache.precacheTopEntries(context, [latest!]);
       if (!mounted) return;
-      _preparedThumbnails.addAll(covers);
-      if (_preparedThumbnails.length > _recentThumbCache.maxEntries) {
-        _preparedThumbnails.remove(_preparedThumbnails.keys.first);
-      }
+      _rememberRecentThumbnails(covers);
     });
   }
 
@@ -610,9 +690,7 @@ class _VelaShellPageState extends State<VelaShellPage>
     final prevAutoHideLocked = _autoHideLocked;
     _autoHideLocked = true;
     _osdHideTimer?.cancel();
-    if (!_osdVisible) {
-      setState(() => _osdVisible = true);
-    }
+    _osdVisible.value = true;
     try {
       await showDialog<bool>(
         context: context,
@@ -654,7 +732,7 @@ class _VelaShellPageState extends State<VelaShellPage>
     _osdHideTimer?.cancel();
     setState(() {
       _queueDrawerOpen = true;
-      _osdVisible = true;
+      _osdVisible.value = true;
     });
   }
 
@@ -694,7 +772,7 @@ class _VelaShellPageState extends State<VelaShellPage>
       _controlCenterOpen = true;
       _controlCenterSection = section;
       _showControlCenterDiagnostics = showDiagnostics;
-      _osdVisible = true;
+      _osdVisible.value = true;
     });
   }
 
@@ -750,10 +828,16 @@ class _VelaShellPageState extends State<VelaShellPage>
     }
   }
 
+  void _onSkipSuggestionChanged() {
+    final ctrl = widget.controller;
+    final index = ctrl.skipSuggestionListenable.value?.chapter.index;
+    if (index == _skipSuggestionChapterIndex) return;
+    _skipSuggestionChapterIndex = index;
+    if (index != null && ctrl.mediaVisible) _bumpOsdVisibility();
+  }
+
   void _bumpOsdVisibility() {
-    if (!_osdVisible) {
-      setState(() => _osdVisible = true);
-    }
+    _osdVisible.value = true;
     _osdHideTimer?.cancel();
     if (_autoHideLocked || !widget.controller.mediaVisible) {
       return;
@@ -762,7 +846,7 @@ class _VelaShellPageState extends State<VelaShellPage>
       if (!mounted || _autoHideLocked) {
         return;
       }
-      setState(() => _osdVisible = false);
+      _osdVisible.value = false;
     });
   }
 
@@ -1158,8 +1242,6 @@ class _VelaShellPageState extends State<VelaShellPage>
       listenable: ctrl,
       builder: (context, _) {
         _scheduleStageSync();
-        final titleBarVisible = !ctrl.mediaVisible || _osdVisible;
-
         return Focus(
           focusNode: _shellFocusNode,
           autofocus: true,
@@ -1179,29 +1261,34 @@ class _VelaShellPageState extends State<VelaShellPage>
                   top: 0,
                   left: 0,
                   right: 0,
-                  child: IgnorePointer(
-                    key: const ValueKey<String>('shell-title-bar-hit'),
-                    ignoring: !titleBarVisible,
-                    child: AnimatedSlide(
-                      offset: titleBarVisible
-                          ? Offset.zero
-                          : const Offset(0, -1.1),
-                      duration: const Duration(milliseconds: 220),
-                      curve: Curves.easeOutCubic,
-                      child: AnimatedOpacity(
-                        key: const ValueKey<String>('shell-title-bar-opacity'),
-                        opacity: titleBarVisible ? 1.0 : 0.0,
-                        duration: const Duration(milliseconds: 180),
-                        curve: Curves.easeOutCubic,
-                        child: CustomTitleBar(
-                          controller: ctrl,
-                          // A click on the empty title strip dismisses an
-                          // open OSD popover; drag/double-click still
-                          // belong to the window gestures underneath.
-                          onBlankTap: () => _osdPopover.close(),
-                        ),
+                  child: ValueListenableBuilder<bool>(
+                    valueListenable: _osdVisible,
+                    child: MouseRegion(
+                      onHover: (_) => _bumpOsdVisibility(),
+                      child: CustomTitleBar(
+                        controller: ctrl,
+                        onBlankTap: () => _osdPopover.close(),
                       ),
                     ),
+                    builder: (context, visible, titleBar) {
+                      final show = visible || !ctrl.mediaVisible;
+                      return IgnorePointer(
+                        key: const ValueKey<String>('shell-title-bar-hit'),
+                        ignoring: !show,
+                        child: AnimatedSlide(
+                          offset: show ? Offset.zero : const Offset(0, -1.1),
+                          duration: const Duration(milliseconds: 220),
+                          curve: Curves.easeOutCubic,
+                          child: AnimatedOpacity(
+                            key: const ValueKey<String>('shell-title-bar-opacity'),
+                            opacity: show ? 1.0 : 0.0,
+                            duration: const Duration(milliseconds: 180),
+                            curve: Curves.easeOutCubic,
+                            child: titleBar,
+                          ),
+                        ),
+                      );
+                    },
                   ),
                 ),
                 // Centered split control centre (M5a). Mounted above the whole
@@ -1264,13 +1351,16 @@ class _VelaShellPageState extends State<VelaShellPage>
       builder: (context, constraints) {
         _scheduleStageSync();
         if (!ctrl.mediaVisible) {
-          return EmptyStageHome(
-            controller: ctrl,
-            thumbnails: _homeThumbnails,
-            brandMarkKey: _homeBrandMarkKey,
-            hideBrandMark: !_splashDone,
-            onOpenControlCenter: () =>
-                _openControlCenter(ControlCenterSection.playback),
+          return ValueListenableBuilder<Map<String, File>>(
+            valueListenable: _homeThumbnails,
+            builder: (context, thumbnails, _) => EmptyStageHome(
+              controller: ctrl,
+              thumbnails: thumbnails,
+              brandMarkKey: _homeBrandMarkKey,
+              hideBrandMark: !_splashDone,
+              onOpenControlCenter: () =>
+                  _openControlCenter(ControlCenterSection.playback),
+            ),
           );
         }
 
@@ -1336,7 +1426,7 @@ class _VelaShellPageState extends State<VelaShellPage>
                   fontFamily: ctrl.danmakuFontFamily,
                   bold: ctrl.danmakuBold,
                   strokeStyle: ctrl.danmakuStrokeStyle,
-                  topPadding: ctrl.windowState.isFullscreen ? 24.0 : 54.0,
+                  topPadding: ctrl.windowState.isFullscreen ? 12.0 : 28.0,
                   maxVisibleLanes: ctrl.danmakuPipeline is VelaDanmakuPipeline
                       ? (ctrl.danmakuPipeline as VelaDanmakuPipeline)
                           .filterConfig
@@ -1418,24 +1508,27 @@ class _VelaShellPageState extends State<VelaShellPage>
                 ),
               Align(
                 alignment: Alignment.bottomCenter,
-                child: PlaybackOsdOverlay(
-                  controller: ctrl,
-                  visible: _osdVisible && !_queueDrawerOpen,
-                  danmakuFocusNode: _danmakuFocusNode,
-                  onUserInteraction: _bumpOsdVisibility,
-                  onOpenEpisodeQueue: _openEpisodeQueue,
-                  queueDrawerOpen: _queueDrawerOpen,
-                  onOpenSettings: () =>
-                      _openControlCenter(ControlCenterSection.playback),
-                  settingsDrawerOpen: _controlCenterOpen,
-                  onOpenEnhancementCenter: () =>
-                      _openControlCenter(ControlCenterSection.enhancement),
-                  thumbnailService: _thumbnailService,
-                  popoverController: _osdPopover,
-                  onLockAutoHideChanged: (locked) {
-                    _autoHideLocked = locked;
-                    if (!locked) _bumpOsdVisibility();
-                  },
+                child: ValueListenableBuilder<bool>(
+                  valueListenable: _osdVisible,
+                  builder: (context, visible, _) => PlaybackOsdOverlay(
+                    controller: ctrl,
+                    visible: visible && !_queueDrawerOpen,
+                    danmakuFocusNode: _danmakuFocusNode,
+                    onUserInteraction: _bumpOsdVisibility,
+                    onOpenEpisodeQueue: _openEpisodeQueue,
+                    queueDrawerOpen: _queueDrawerOpen,
+                    onOpenSettings: () =>
+                        _openControlCenter(ControlCenterSection.playback),
+                    settingsDrawerOpen: _controlCenterOpen,
+                    onOpenEnhancementCenter: () =>
+                        _openControlCenter(ControlCenterSection.enhancement),
+                    thumbnailService: _thumbnailService,
+                    popoverController: _osdPopover,
+                    onLockAutoHideChanged: (locked) {
+                      _autoHideLocked = locked;
+                      if (!locked) _bumpOsdVisibility();
+                    },
+                  ),
                 ),
               ),
               // Bilibili-style pause watermark: floats just above the right end of the
@@ -1446,11 +1539,15 @@ class _VelaShellPageState extends State<VelaShellPage>
                   !showEndPage &&
                   !_queueDrawerOpen &&
                   !_controlCenterOpen)
-                AnimatedPositioned(
-                  duration: const Duration(milliseconds: 200),
-                  curve: Curves.easeOutCubic,
-                  right: 25,
-                  bottom: _osdVisible ? 94 : 12,
+                ValueListenableBuilder<bool>(
+                  valueListenable: _osdVisible,
+                  builder: (context, visible, badge) => AnimatedPositioned(
+                    duration: const Duration(milliseconds: 200),
+                    curve: Curves.easeOutCubic,
+                    right: 25,
+                    bottom: visible ? 94 : 12,
+                    child: badge!,
+                  ),
                   child: _PausedBadge(
                     key: const ValueKey<String>('stage-paused-badge'),
                     onTap: () {

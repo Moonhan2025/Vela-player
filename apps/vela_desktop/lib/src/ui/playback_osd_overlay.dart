@@ -318,7 +318,7 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
         _openPopover != _OsdPopover.none ||
         widget.danmakuFocusNode.hasFocus;
 
-    final controls = IgnorePointer(
+    return IgnorePointer(
       ignoring: !showControls,
       child: AnimatedSlide(
         offset: showControls ? Offset.zero : const Offset(0, 0.12),
@@ -858,63 +858,6 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
           ),
         ),
       ),
-    );
-    return Stack(
-      fit: StackFit.expand,
-      children: [
-        Positioned(
-          right: 20,
-          bottom: 98,
-          child: ValueListenableBuilder<ChapterSkipSuggestion?>(
-            valueListenable: ctrl.skipSuggestionListenable,
-            builder: (context, suggestion, _) {
-              if (suggestion == null || !ctrl.mediaVisible) {
-                return const SizedBox.shrink();
-              }
-              return Material(
-                color: const Color(0xE814161D),
-                shape: const StadiumBorder(
-                  side: BorderSide(color: Colors.white24),
-                ),
-                clipBehavior: Clip.antiAlias,
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    TextButton(
-                      style: TextButton.styleFrom(
-                        foregroundColor: Colors.white,
-                        minimumSize: const Size(0, 32),
-                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                      ),
-                      onPressed: () =>
-                          unawaited(ctrl.skipCurrentChapterSegment()),
-                      child: Text(
-                        suggestion.label,
-                        style: const TextStyle(fontSize: 12),
-                      ),
-                    ),
-                    IconButton(
-                      tooltip: '关闭跳过提示',
-                      visualDensity: VisualDensity.compact,
-                      constraints: const BoxConstraints(
-                        minWidth: 32,
-                        minHeight: 32,
-                      ),
-                      onPressed: ctrl.dismissCurrentSkipSuggestion,
-                      icon: const Icon(
-                        Icons.close,
-                        size: 14,
-                        color: Colors.white60,
-                      ),
-                    ),
-                  ],
-                ),
-              );
-            },
-          ),
-        ),
-        controls,
-      ],
     );
   }
 

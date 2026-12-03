@@ -3,7 +3,7 @@ import 'dart:async';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:vela_core/vela_core.dart'
-    show DisplayTitleSource, MediaDisplayInfo;
+    show ChapterSkipSuggestion, DisplayTitleSource, MediaDisplayInfo;
 
 import '../app/release_update_check.dart';
 import '../app/vela_player_controller.dart';
@@ -176,6 +176,37 @@ class _CustomTitleBarState extends State<CustomTitleBar> {
               release: release,
               onTap: () => unawaited(showUpdateNoticeDialog(context, release)),
             ),
+          ValueListenableBuilder<ChapterSkipSuggestion?>(
+            valueListenable: controller.skipSuggestionListenable,
+            builder: (context, suggestion, _) {
+              if (!controller.mediaVisible || suggestion == null) {
+                return const SizedBox.shrink();
+              }
+              final accent = Theme.of(context).colorScheme.primary;
+              return GestureDetector(
+                onSecondaryTap: controller.dismissCurrentSkipSuggestion,
+                child: TextButton.icon(
+                  style: TextButton.styleFrom(
+                    foregroundColor: Colors.white,
+                    backgroundColor: const Color(0xB314161D),
+                    overlayColor: accent,
+                    side: const BorderSide(color: Colors.white24),
+                    minimumSize: const Size(0, 28),
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    visualDensity: VisualDensity.standard,
+                    shape: const StadiumBorder(),
+                    textStyle: const TextStyle(fontSize: 12),
+                    iconSize: 16,
+                  ),
+                  onPressed: () =>
+                      unawaited(controller.skipCurrentChapterSegment()),
+                  icon: const Icon(Icons.skip_next_rounded),
+                  label: Text(suggestion.label),
+                ),
+              );
+            },
+          ),
           if (controller.mediaVisible)
             _TitleBarAction(
               tooltip: controller.windowState.isPip ? '退出画中画' : '画中画',

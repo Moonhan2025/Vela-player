@@ -18,6 +18,7 @@ import 'package:vela_desktop/src/media/local_file_media_source_provider.dart';
 import 'package:vela_desktop/src/quality/animejanai_quality_engine.dart';
 import 'package:vela_desktop/src/ui/appearance_tokens_ext.dart';
 import 'package:vela_desktop/src/ui/control_center/control_center.dart';
+import 'package:vela_desktop/src/ui/custom_title_bar.dart';
 import 'package:vela_desktop/src/ui/danmaku_canvas_overlay.dart';
 
 import 'control_center_ui_test.dart'
@@ -26,6 +27,7 @@ import 'control_center_ui_test.dart'
         ControlCenterFakeMediaProvider,
         ControlCenterFakePlayerBackend,
         ControlCenterFakeQualityEngine,
+        ControlCenterFakeSurfaceHost,
         kTestRuntimeConfig;
 
 const _episode = MediaItem(
@@ -232,6 +234,50 @@ chain_1_rife=yes
       ['vf-command', 'aji', 'slot', '0'],
       ['vf-command', 'aji', 'slot', '1'],
     ]);
+  });
+
+  testWidgets('new chapter reveals the title bar once without rebuilding the stage', (tester) async {
+    final backend = _RecordingBackend();
+    final controller = _controller(backend);
+    await _mount(tester, controller);
+    await _open(tester, controller);
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pump(_overlayAnimation);
+    final titleOpacity = find.byKey(const ValueKey('shell-title-bar-opacity'));
+    expect(tester.widget<AnimatedOpacity>(titleOpacity).opacity, 0);
+
+    final stage = find.byType(DanmakuCanvasOverlay);
+    final originalCanvas = tester.widget<DanmakuCanvasOverlay>(stage);
+    final titleBar = find.byType(CustomTitleBar);
+    final originalTitleBar = tester.widget(titleBar);
+    expect(originalCanvas.topPadding, 28.0);
+    final suggestions = controller.skipSuggestionListenable as ValueNotifier<ChapterSkipSuggestion?>;
+    const chapter = MediaChapter(
+      index: 1, title: 'Opening', start: Duration(seconds: 10), kind: ChapterSegmentKind.opening,
+    );
+    suggestions.value = const ChapterSkipSuggestion(chapter: chapter, targetPosition: Duration(seconds: 20));
+    await tester.pump();
+    expect(tester.widget<AnimatedOpacity>(titleOpacity).opacity, 1);
+    expect(tester.widget(stage), same(originalCanvas));
+    expect(tester.widget(titleBar), same(originalTitleBar));
+
+    await tester.pump(const Duration(seconds: 2));
+    suggestions.value = const ChapterSkipSuggestion(chapter: chapter, targetPosition: Duration(seconds: 21));
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pump(_overlayAnimation);
+    expect(tester.widget<AnimatedOpacity>(titleOpacity).opacity, 0);
+    expect(find.text('跳过片头').hitTestable(), findsNothing);
+
+    await tester.runAsync(() async {
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyG);
+      await pumpEventQueue(times: 2);
+    });
+    expect(backend.seeks, [(const Duration(seconds: 21), true)]);
+
+    final host = backend.surfaceHost as ControlCenterFakeSurfaceHost;
+    host.emitWindowState(host.currentWindowState.copyWith(isFullscreen: true));
+    await tester.pump();
+    expect(tester.widget<DanmakuCanvasOverlay>(stage).topPadding, 12.0);
   });
 
   testWidgets('MKV chapters drive seekbar ticks and manual OP plus automatic ED skip',

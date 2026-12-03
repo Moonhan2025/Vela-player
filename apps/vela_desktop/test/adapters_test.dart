@@ -17,6 +17,39 @@ import 'package:vela_desktop/src/playback/libmpv_plan_b_player_backend.dart';
 import 'package:vela_desktop/src/quality/animejanai_quality_engine.dart';
 
 void main() {
+  test('development Release finds ancestor config and prefers exe sibling', () async {
+    final sandbox = await Directory.systemTemp.createTemp('vela-runtime-');
+    addTearDown(() => sandbox.delete(recursive: true));
+    final project = p.join(sandbox.path, 'checkout');
+    final app = p.join(project, 'apps', 'vela_desktop');
+    final release = p.join(app, 'build', 'windows', 'x64', 'runner', 'Release');
+    final exe = p.join(release, 'vela_desktop.exe');
+    final cwd = p.join(sandbox.path, 'unrelated', 'subdirectory');
+    await Directory(cwd).create(recursive: true);
+
+    Future<File> writeConfig(String dir, String hwdec) async {
+      final file = File(p.join(dir, VelaRuntimeConfig.fileName));
+      await file.parent.create(recursive: true);
+      return file.writeAsString(jsonEncode({'defaultHwdec': hwdec}));
+    }
+
+    VelaRuntimeConfig load() => VelaRuntimeConfig.load(
+      resolvedExecutable: exe,
+      workingDirectory: cwd,
+    );
+
+    final ancestor = await writeConfig(app, 'developer');
+    expect(load().sourcePath, VelaRuntimeConfig.normalizePath(ancestor.path));
+    expect(load().defaultHwdec, 'developer');
+
+    final fromCwd = await writeConfig(p.dirname(cwd), 'cwd');
+    expect(load().sourcePath, VelaRuntimeConfig.normalizePath(fromCwd.path));
+
+    final packaged = await writeConfig(release, 'portable');
+    expect(load().sourcePath, VelaRuntimeConfig.normalizePath(packaged.path));
+    expect(load().defaultHwdec, 'portable');
+  });
+
   group('AnimeJaNaiQualityEngine', () {
     test('parses slots, RIFE flags, and skips unconfigured profiles', () {
       const conf = '''

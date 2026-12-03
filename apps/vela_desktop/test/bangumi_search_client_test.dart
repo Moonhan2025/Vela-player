@@ -13,6 +13,37 @@ http.Response _jsonUtf8(String body) => http.Response.bytes(
 
 void main() {
   group('HttpBangumiSearchClient', () {
+    test('chooses the first valid cover in common, medium, large, grid order', () async {
+      final images = [
+        {'common': 'https://images.example/common.jpg', 'medium': 'https://images.example/medium.jpg'},
+        {'common': 'file:///bad.jpg', 'medium': 'http://images.example/medium.jpg', 'large': 'https://images.example/large.jpg'},
+        {'common': 'https://', 'medium': 2, 'large': 'https://images.example/large.jpg', 'grid': 'https://images.example/grid.jpg'},
+        {'grid': 'https://images.example/grid.jpg'},
+        {'common': '', 'grid': 'data:image/jpeg,abc'},
+        null,
+      ];
+      var requests = 0;
+      final client = HttpBangumiSearchClient(client: MockClient((_) async {
+        requests++;
+        return _jsonUtf8(jsonEncode({
+          'data': [
+            for (var i = 0; i < images.length; i++)
+              {'id': i + 1, 'name': 'Anime', 'name_cn': '动画', 'images': images[i]},
+          ],
+        }));
+      }));
+      final results = await client.searchAnime('Anime');
+      expect(requests, 1);
+      expect(results.map((result) => result.coverUrl), [
+        'https://images.example/common.jpg',
+        'http://images.example/medium.jpg',
+        'https://images.example/large.jpg',
+        'https://images.example/grid.jpg',
+        null,
+        null,
+      ]);
+    });
+
     test('POSTs the clean keyword to /v0/search/subjects with anime filter',
         () async {
       http.Request? captured;

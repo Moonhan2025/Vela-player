@@ -84,7 +84,7 @@ const EnhancementMissingItem kByorNotVerified = EnhancementMissingItem(
 
 void main() {
   group('ControlCenterOverlay', () {
-    testWidgets('renders five rail sections and switches panes', (
+    testWidgets('renders seven ordered rail sections and closes from the header', (
       WidgetTester tester,
     ) async {
       final controller = createControlCenterTestController();
@@ -110,13 +110,16 @@ void main() {
       );
       await tester.pump();
 
-      for (final section in ControlCenterSection.values) {
-        expect(
-          find.byKey(ValueKey<String>('control-center-nav-${section.name}')),
-          findsOneWidget,
-          reason: 'rail must expose ${section.name}',
-        );
-      }
+      const expectedOrder = [
+        'playback', 'shortcuts', 'danmaku', 'appearance', 'enhancement',
+        'updatesAndDiagnostics', 'about',
+      ];
+      expect(ControlCenterSection.values.map((section) => section.name), expectedOrder);
+      final navigation = expectedOrder.map((name) =>
+        find.byKey(ValueKey<String>('control-center-nav-$name')),
+      );
+      final rows = navigation.map((row) => tester.getTopLeft(row).dy).toList();
+      expect(rows, [...rows]..sort());
       expect(
         find.byKey(const ValueKey<String>('control-center-playback-pane')),
         findsOneWidget,
@@ -161,9 +164,10 @@ void main() {
         findsOneWidget,
       );
 
-      await tester.tap(
-        find.byKey(const ValueKey<String>('control-center-close')),
-      );
+      expect(find.text('关闭 (Esc)'), findsNothing);
+      expect(find.text('版本 0.9.4 · 渠道 m5'), findsOneWidget);
+      expect(find.byKey(const ValueKey<String>('control-center-close')), findsNothing);
+      await tester.tap(find.byTooltip('关闭 (Esc)'));
       await tester.pump();
       expect(closed, 1);
     });
@@ -1653,6 +1657,11 @@ VelaPlayerController createControlCenterTestController({
 class ControlCenterFakeSurfaceHost implements NativeVideoSurfaceHost {
   final _controller = StreamController<WindowStateSnapshot>.broadcast();
   WindowStateSnapshot _state = const WindowStateSnapshot();
+
+  void emitWindowState(WindowStateSnapshot state) {
+    _state = state;
+    _controller.add(state);
+  }
 
   @override
   VideoSurfaceMode get mode => VideoSurfaceMode.nativeWindowHost;

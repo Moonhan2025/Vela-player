@@ -413,7 +413,7 @@ void main() {
   });
 
   testWidgets(
-      'topPadding > 0 keeps top scroll and top-fixed danmaku lanes below title bar',
+      'windowed and fullscreen top padding keep danmaku inside the stage',
       (WidgetTester tester) async {
     final pipeline = VelaDanmakuPipeline();
     addTearDown(pipeline.dispose);
@@ -435,7 +435,7 @@ void main() {
     final position = ValueNotifier<Duration>(const Duration(seconds: 3));
     addTearDown(position.dispose);
 
-    await tester.pumpWidget(
+    Widget overlay(double topPadding) =>
       Directionality(
         textDirection: TextDirection.ltr,
         child: MediaQuery(
@@ -451,18 +451,18 @@ void main() {
               opacity: 1.0,
               displayAreaFraction: 0.55,
               scaleWithScreen: false,
+              topPadding: topPadding,
             ),
           ),
         ),
-      ),
-    );
-    await tester.pump();
-
-    final handle = _debug(tester);
-    expect(handle.activeTopPadding, isNotNull);
-    expect(handle.activeTopPadding!, greaterThan(48.0));
-    expect(handle.firstActiveItemY, isNotNull);
-    expect(handle.firstActiveItemY!, greaterThanOrEqualTo(handle.activeTopPadding!));
+      );
+    for (final padding in [28.0, 12.0]) {
+      await tester.pumpWidget(overlay(padding));
+      await tester.pump();
+      final handle = _debug(tester);
+      expect(handle.activeTopPadding, padding);
+      expect(handle.firstActiveItemY, greaterThanOrEqualTo(padding));
+    }
   });
 }
 

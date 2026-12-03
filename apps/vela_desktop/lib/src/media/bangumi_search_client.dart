@@ -55,22 +55,18 @@ class HttpBangumiSearchClient implements BangumiSearchClient {
   }
 
   Future<http.Client> _createClient() async {
-    if (!Platform.isWindows) {
-      final client = http.Client();
-      _client = client;
-      return client;
-    }
+    return _client = await createProxiedClient();
+  }
+
+  static Future<http.Client> createProxiedClient() async {
+    if (!Platform.isWindows) return http.Client();
     try {
       final resolved = await WindowsProxyResolver().resolve();
-      final client = IOClient(
+      return IOClient(
         HttpClient()..findProxy = resolved.findProxyString,
       );
-      _client = client;
-      return client;
     } catch (_) {
-      final client = http.Client();
-      _client = client;
-      return client;
+      return http.Client();
     }
   }
 
@@ -134,12 +130,21 @@ class HttpBangumiSearchClient implements BangumiSearchClient {
     final aliases = aliasesRaw is List<Object?>
         ? aliasesRaw.whereType<String>().toList(growable: false)
         : const <String>[];
+    final images = raw['images'];
+    String? coverUrl;
+    if (images is Map<Object?, Object?>) {
+      for (final size in const ['common', 'medium', 'large', 'grid']) {
+        coverUrl = MediaDisplayInfo.normalizeCoverUrl(images[size]);
+        if (coverUrl != null) break;
+      }
+    }
     return BangumiSubjectCandidate(
       id: id,
       name: name,
       nameCn: nameCn,
       type: (raw['type'] as num?)?.toInt() ?? 2,
       aliases: aliases,
+      coverUrl: coverUrl,
     );
   }
 

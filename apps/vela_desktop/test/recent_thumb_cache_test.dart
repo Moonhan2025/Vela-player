@@ -5,10 +5,13 @@ import 'dart:io';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
 import 'package:vela_desktop/src/app/vela_player_controller.dart';
 import 'package:vela_desktop/src/config/vela_data_dir.dart';
+import 'package:vela_desktop/src/media/bangumi_search_client.dart';
 import 'package:vela_desktop/src/media/local_file_media_source_provider.dart';
 import 'package:vela_desktop/src/media/recent_thumb_cache.dart';
 import 'package:vela_desktop/src/ui/empty_stage_home.dart';
@@ -16,6 +19,8 @@ import 'package:vela_desktop/src/ui/vela_shell_page.dart';
 import 'package:vela_desktop/src/ui/vela_startup_splash.dart';
 
 import 'control_center_ui_test.dart';
+
+const _coverUrl = 'https://images.example/frieren.jpg';
 
 // A 1×1 baseline grayscale JPEG. Production dimensions are set by libmpv.
 final _jpeg = base64Decode(
@@ -111,6 +116,62 @@ void main() {
     expect(await covers.list().length, 8);
   });
 
+  test('deduplicates cover requests and reuses complete files across cache instances', () async {
+    final response = Completer<http.Response>();
+    final started = Completer<void>();
+    var requests = 0;
+    final client = MockClient((request) {
+      expect(request.url.toString(), _coverUrl);
+      requests++;
+      started.complete();
+      return response.future;
+    });
+    final cache = RecentThumbCache(dataDir: dataDir, coverClient: client);
+    final key = deriveThumbnailCacheKey(_coverUrl);
+    final target = File(p.join(covers.path, 'bgm_$key.jpg'));
+    final first = cache.ensureRemoteCover(key, _coverUrl);
+    await started.future;
+    final second = cache.ensureRemoteCover(key, _coverUrl);
+    expect(await target.exists(), isFalse);
+    response.complete(http.Response.bytes(_jpeg, 200));
+    expect((await first)?.path, target.path);
+    expect((await second)?.path, target.path);
+
+    final fresh = RecentThumbCache(dataDir: dataDir, coverClient: client);
+    expect((await fresh.ensureRemoteCover(key, _coverUrl))?.path, target.path);
+    expect(await target.readAsBytes(), _jpeg);
+    expect(await covers.list().map((file) => file.path).toList(), [target.path]);
+    expect(requests, 1);
+  });
+
+  test('rejects 404, HTML, empty, invalid, offline and timed-out covers', () async {
+    final handlers = <Future<http.Response> Function()>[
+      () async => http.Response('<html>404</html>', 404),
+      () async => http.Response('<html>access denied</html>', 200),
+      () async => http.Response('', 200),
+      () async => http.Response.bytes([255, 216, 0, 255, 217], 200),
+      () async => throw http.ClientException('offline'),
+      () => Completer<http.Response>().future,
+    ];
+    for (var i = 0; i < handlers.length; i++) {
+      var requests = 0;
+      final cache = RecentThumbCache(
+        dataDir: dataDir,
+        coverTimeout: const Duration(milliseconds: 100),
+        coverClient: MockClient((_) {
+          requests++;
+          return handlers[i]();
+        }),
+      );
+      final url = '$_coverUrl?case=$i';
+      final key = deriveThumbnailCacheKey(url);
+      expect(await cache.ensureRemoteCover(key, url), isNull, reason: url);
+      expect(await cache.ensureRemoteCover(key, url), isNull, reason: url);
+      expect(requests, 1, reason: url);
+    }
+    expect(await covers.list().toList(), isEmpty);
+  });
+
   test('loads legacy entries and keeps recent metadata through progress writes', () async {
     final historyPath = dataDir.child('vela_state.json');
     final historyFile = File(historyPath);
@@ -125,6 +186,7 @@ void main() {
     expect(store.seriesEntries.single.locator, latest.locator);
     expect(store.findByLocator(first.locator)?.lastPosition, first.lastPosition);
     expect(store.findByLocator(first.locator)?.thumbnailKey, isNull);
+    expect(store.findByLocator(first.locator)?.bangumiCoverUrl, isNull);
     final key = latest.thumbnailSourceKey;
     await Future.wait([
       store.updateRecentMetadata(
@@ -133,6 +195,7 @@ void main() {
         thumbnailKey: key,
         bangumiSubjectId: 42,
         bangumiChineseTitle: '葬送的芙莉莲',
+        bangumiCoverUrl: _coverUrl,
       ),
       store.upsert(latest),
     ]);
@@ -142,9 +205,106 @@ void main() {
     final entry = reloaded.seriesEntries.single;
     expect(entry.homeTitle, '葬送的芙莉莲');
     expect(entry.bangumiSubjectId, 42);
+    expect(entry.bangumiCoverUrl, _coverUrl);
     expect(entry.thumbnailKey, key);
     expect(entry.lastOpenedAt, latest.lastOpenedAt);
     expect(reloaded.entries, hasLength(2));
+  });
+
+  testWidgets('home backfills covers, keeps unmatched frames and reopens cached covers offline', (tester) async {
+    final historyPath = dataDir.child('vela_state.json');
+    final offlineKey = deriveThumbnailCacheKey('unmatched frame');
+    final frieren = _episode('Frieren', 1);
+    final unmatched = _episode('4k60', 2, thumbnailKey: offlineKey);
+    final broken = _episode('Missing Cover', 3, thumbnailKey: offlineKey);
+    const brokenUrl = 'https://images.example/404.jpg';
+    final searchQueries = <String>[];
+    var downloads = 0;
+    var failedDownloads = 0;
+    final searchClient = MockClient((request) async {
+      final body = jsonDecode(request.body) as Map<String, Object?>;
+      final keyword = body['keyword'] as String;
+      searchQueries.add(keyword);
+      return http.Response(jsonEncode({
+        'data': [
+          if (keyword == 'Frieren')
+            {'id': 42, 'name': 'Frieren', 'name_cn': 'Frieren', 'images': {'common': _coverUrl}},
+          if (keyword == 'Missing Cover')
+            {'id': 43, 'name': keyword, 'name_cn': keyword, 'images': {'common': brokenUrl}},
+        ],
+      }), 200);
+    });
+    final coverClient = MockClient((request) async {
+      if (request.url.toString() == brokenUrl) {
+        failedDownloads++;
+        return http.Response('<html>404</html>', 404);
+      }
+      downloads++;
+      return http.Response.bytes(_jpeg, 200);
+    });
+    VelaPlayerController createController() => VelaPlayerController(
+      runtimeConfig: kTestRuntimeConfig,
+      playerBackend: ControlCenterFakePlayerBackend(),
+      qualityEngine: ControlCenterFakeQualityEngine(),
+      danmakuPipeline: ControlCenterFakeDanmakuPipeline(),
+      mediaProvider: ControlCenterFakeMediaProvider(),
+      identityResolver: ControlCenterFakeMediaProvider(),
+      historyStore: LocalWatchHistoryStore(stateFilePath: historyPath),
+      titleMatcher: BangumiTitleMatcher(
+        client: HttpBangumiSearchClient(client: searchClient),
+        minRequestInterval: Duration.zero,
+      ),
+    );
+
+    await tester.runAsync(() async {
+      final store = LocalWatchHistoryStore(stateFilePath: historyPath);
+      await store.upsert(frieren);
+      await store.upsert(unmatched);
+      await store.upsert(broken);
+      await RecentThumbCache(dataDir: dataDir).store(offlineKey, (path) async {
+        await File(path).writeAsBytes(_jpeg);
+        return true;
+      });
+    });
+    await tester.binding.setSurfaceSize(const Size(900, 600));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    for (var launch = 0; launch < 2; launch++) {
+      final controller = createController();
+      final cache = _RecordingCache(dataDir, coverClient: coverClient);
+      addTearDown(controller.dispose);
+      await tester.pumpWidget(MaterialApp(home: VelaShellPage(
+        controller: controller,
+        recentThumbCache: cache,
+      )));
+      final homeImages = find.descendant(
+        of: find.byType(EmptyStageHome), matching: find.byType(Image),
+      );
+      for (var i = 0; i < 100; i++) {
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+        await tester.pump(const Duration(milliseconds: 20));
+        if (homeImages.evaluate().length == 3 &&
+            failedDownloads == launch + 1 &&
+            find.byType(VelaStartupSplash).evaluate().isEmpty) {
+          break;
+        }
+      }
+      expect(homeImages, findsNWidgets(3));
+      final images = tester.widgetList<Image>(homeImages);
+      final official = images.singleWhere((image) => image.alignment == Alignment.topCenter);
+      expect(official.fit, BoxFit.cover);
+      expect((official.image as FileImage).file.path, endsWith('bgm_${deriveThumbnailCacheKey(_coverUrl)}.jpg'));
+      expect(images.where((image) =>
+        (image.image as FileImage).file.path.endsWith('$offlineKey.jpg'),
+      ), hasLength(2));
+      expect(controller.recentEntryForLocator(frieren.locator)?.bangumiCoverUrl, _coverUrl);
+      expect(controller.recentEntryForLocator(broken.locator)?.bangumiCoverUrl, brokenUrl);
+      expect(File(p.join(covers.path, 'bgm_${deriveThumbnailCacheKey(brokenUrl)}.jpg')).existsSync(), isFalse);
+      expect(downloads, 1);
+      expect(searchQueries.where((query) => query == 'Frieren'), hasLength(1));
+      await tester.pumpWidget(const SizedBox());
+      await cache.drain(tester);
+    }
   });
 
   testWidgets('shows the latest episode per series and prefers Chinese titles', (tester) async {
@@ -225,13 +385,22 @@ void main() {
     expect(find.byKey(const ValueKey<String>('recent-cover-placeholder')), findsNWidgets(2));
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox());
+    await cache.drain(tester);
   });
 
   testWidgets(
-    'persists Bangumi Chinese title even when displayInfo resolves before history entry exists',
+    'persists and downloads a playback match that precedes its history entry',
     (tester) async {
       final historyStore = _CountingHistoryStore();
       final mediaPath = p.join('videos', 'Koori no Jouheki - 17.mkv');
+      var downloads = 0;
+      final cache = _RecordingCache(
+        dataDir,
+        coverClient: MockClient((_) async {
+          downloads++;
+          return http.Response.bytes(_jpeg, 200);
+        }),
+      );
       final controller = VelaPlayerController(
         runtimeConfig: kTestRuntimeConfig,
         playerBackend: ControlCenterFakePlayerBackend(),
@@ -250,7 +419,7 @@ void main() {
           home: VelaShellPage(
             controller: controller,
             startupArgs: const <String>['skip'],
-            recentThumbCache: RecentThumbCache(dataDir: dataDir),
+            recentThumbCache: cache,
           ),
         ),
       );
@@ -285,6 +454,7 @@ void main() {
           originalFileName: 'Koori no Jouheki - 17.mkv',
           source: DisplayTitleSource.bangumiMatched,
           bangumiSubjectId: 512345,
+          coverUrl: _coverUrl,
         ),
       };
       await tester.pump();
@@ -307,6 +477,7 @@ void main() {
       final savedEntry = controller.recentEntryForLocator(mediaPath);
       expect(savedEntry?.bangumiChineseTitle, '冰之城墙');
       expect(savedEntry?.bangumiSubjectId, 512345);
+      expect(savedEntry?.bangumiCoverUrl, _coverUrl);
       expect(historyStore.metadataUpdateCalls, 1);
 
       // Repeated notifications when metadata already matches skip extra writes.
@@ -323,7 +494,16 @@ void main() {
       await tester.pump();
       expect(historyStore.metadataUpdateCalls, 1);
 
+      final file = File(p.join(covers.path, 'bgm_${deriveThumbnailCacheKey(_coverUrl)}.jpg'));
+      for (var attempt = 0; attempt < 100 && !file.existsSync(); attempt++) {
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+        await tester.pump();
+      }
+      expect(file.readAsBytesSync(), _jpeg);
+      expect(downloads, 1);
+
       await tester.pumpWidget(const SizedBox());
+      await cache.drain(tester);
     },
   );
 }
@@ -339,6 +519,7 @@ class _CountingHistoryStore extends LocalWatchHistoryStore {
     String? expectedThumbnailSourceKey,
     int? bangumiSubjectId,
     String? bangumiChineseTitle,
+    String? bangumiCoverUrl,
     String? thumbnailKey,
   }) {
     metadataUpdateCalls++;
@@ -347,24 +528,50 @@ class _CountingHistoryStore extends LocalWatchHistoryStore {
       expectedThumbnailSourceKey: expectedThumbnailSourceKey,
       bangumiSubjectId: bangumiSubjectId,
       bangumiChineseTitle: bangumiChineseTitle,
+      bangumiCoverUrl: bangumiCoverUrl,
       thumbnailKey: thumbnailKey,
     );
   }
 }
 
 class _RecordingCache extends RecentThumbCache {
-  _RecordingCache(VelaDataDir dataDir) : super(dataDir: dataDir);
+  _RecordingCache(VelaDataDir dataDir, {super.coverClient})
+      : super(dataDir: dataDir);
 
   final prepared = Completer<Map<String, File>>();
+  int _pending = 0;
+
+  Future<void> drain(WidgetTester tester) async {
+    for (var attempt = 0; attempt < 100 && _pending != 0; attempt++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+      await tester.pump();
+    }
+    expect(_pending, 0);
+  }
+
+  @override
+  Future<File?> ensureRemoteCover(String key, String coverUrl) async {
+    _pending++;
+    try {
+      return await super.ensureRemoteCover(key, coverUrl);
+    } finally {
+      _pending--;
+    }
+  }
 
   @override
   Future<Map<String, File>> precacheTopEntries(
     BuildContext context,
     Iterable<RecentWatchEntry> entries, {
-    Duration timeout = const Duration(milliseconds: 450),
+    Duration? timeout = const Duration(milliseconds: 450),
   }) async {
-    final images = await super.precacheTopEntries(context, entries, timeout: timeout);
-    prepared.complete(images);
-    return images;
+    _pending++;
+    try {
+      final images = await super.precacheTopEntries(context, entries, timeout: timeout);
+      if (!prepared.isCompleted) prepared.complete(images);
+      return images;
+    } finally {
+      _pending--;
+    }
   }
 }

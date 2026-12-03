@@ -26,12 +26,12 @@ import 'shortcuts_settings_pane.dart';
 /// The left-rail destinations of the Vela control centre.
 enum ControlCenterSection {
   playback,
-  enhancement,
+  shortcuts,
   danmaku,
+  appearance,
+  enhancement,
   updatesAndDiagnostics,
   about,
-  shortcuts,
-  appearance,
 }
 
 extension ControlCenterSectionInfo on ControlCenterSection {
@@ -372,7 +372,6 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
                             section: _section,
                             onSelect: (section) =>
                                 setState(() => _section = section),
-                            onClose: widget.onClose,
                             onBeginDrag: () =>
                                 unawaited(widget.controller.beginWindowDrag()),
                             onToggleMaximize: () => unawaited(
@@ -647,7 +646,6 @@ class _ControlCenterNav extends StatelessWidget {
     required this.compact,
     required this.section,
     required this.onSelect,
-    required this.onClose,
     required this.onBeginDrag,
     required this.onToggleMaximize,
   });
@@ -656,7 +654,6 @@ class _ControlCenterNav extends StatelessWidget {
   final bool compact;
   final ControlCenterSection section;
   final ValueChanged<ControlCenterSection> onSelect;
-  final VoidCallback onClose;
   final VoidCallback onBeginDrag;
   final VoidCallback onToggleMaximize;
 
@@ -719,38 +716,13 @@ class _ControlCenterNav extends StatelessWidget {
             ),
           ),
           const Divider(height: 1, color: Color(0x14FFFFFF)),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(10, 8, 10, 12),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: <Widget>[
-                if (!compact)
-                  const Padding(
-                    padding: EdgeInsets.only(bottom: 8),
-                    child: Text(
-                      '版本 $kAppVersion · 渠道 $kAppReleaseChannel',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(color: Colors.white38, fontSize: 10),
-                    ),
-                  ),
-                OutlinedButton.icon(
-                  key: const ValueKey<String>('control-center-close'),
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: Colors.white70,
-                    side: const BorderSide(color: Colors.white24),
-                    padding: const EdgeInsets.symmetric(vertical: 8),
-                  ),
-                  onPressed: onClose,
-                  icon: const Icon(Icons.close_rounded, size: 15),
-                  label: const Text(
-                    '关闭 (Esc)',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 11.5),
-                  ),
-                ),
-              ],
+          const Padding(
+            padding: EdgeInsets.fromLTRB(10, 8, 10, 12),
+            child: Text(
+              '版本 $kAppVersion · 渠道 $kAppReleaseChannel',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(color: Colors.white38, fontSize: 10),
             ),
           ),
         ],
