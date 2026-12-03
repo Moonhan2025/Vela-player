@@ -204,7 +204,8 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
         title: const Text('Vela 更新日志'),
         content: const Text(
           'v$kAppVersion\n'
-          '启动与封面预加载提速、可控三卡槽增强（双擎 / 超分 / 补帧）、基本与外观控制中心重构，以及新增关于页。\n\n'
+          '自由画质工坊支持自定义 AI 和 Vulkan 后处理档位。播放界面更简洁，'
+          '新增双字幕同屏、字幕字号与位置调节，以及同目录字体自动加载。\n\n'
           '完整更新日志包含其余改动与历次版本记录。',
         ),
         actions: [

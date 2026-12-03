@@ -5,6 +5,27 @@
 
 ## [Unreleased]
 
+## [0.9.5] - 2026-12-03
+
+> **M5.5 自由画质工坊、播放界面拆分与视觉打磨、E3 字幕增强**（tag `v0.9.5`，版本线 `0.9.5+15`，渠道 `m5`，产物 `Vela-Setup-m5.exe`、`Vela-m5-portable.zip`）。
+> 双包门禁 914/914 通过（`vela_core` 276/276、`vela_desktop` 638/638，0 issues / 0 skip）。
+
+### 新增
+
+- **自由画质工坊**。`EnhancementPreferences` 升级至 schema v3，兼容 v1/v2 与原有三卡槽，默认保留「原画 / 超分 / 补帧 / 双擎」。最多可新增 5 个扩展槽，支持排序、克隆和脱敏 JSON 导入导出。删除当前槽后自动回到原画。默认 `5–9` 直达自定义槽，`0/1` 的紧急原画请求会排队执行。
+- **纯 Vulkan 后处理**。无需 NVIDIA/TensorRT 即可使用去色带、锐化、缩放、色彩微调、HDR 色调映射与自备 `.glsl`。着色器缺失或编译异常时保持播放。`MpvPostProcessManager` 用基线快照还原播放器设置，在切回 S0、按住 `C` 对比或 R4 回落时清空着色器。
+- **AI 槽进阶配置**。支持 `chain_1..3` 多条件链、一至三级模型串联、RIFE 调校、分辨率和帧率门槛及实验标记。解除范围保护、输入预缩放（按 AnimeJaNai 3.12.5 的百分比换算）、三级模型串联、重建滤镜链的 `[global]` 参数和带实时校验的 `[slot_N]` Raw INI 编辑均需二次确认。禁用裸 `mpv` `vf` 注入。
+- **E3 字幕增强**。音字幕弹层支持双字幕同屏（`secondary-sid`）、字幕字号（`sub-scale`）和垂直位置（`sub-pos`）。默认从视频同目录的 `Fonts/` 加载字体（`sub-fonts-dir`），切离视频时清空并恢复默认行为，可在控制中心关闭。
+
+### 修复与体验打磨
+
+- **播放界面拆分**。`playback_osd_overlay.dart` 从 3,530 行缩至约 540 行，6 个子组件移至 `ui/osd/`。`EnhancementCoordinator` 通过独立 `ValueNotifier` 更新切槽、提示和忙碌状态，避免重建播放舞台与弹幕树。
+- **界面统一**。统一 18/14/13/12/11 五级字号和 `VelaSettingRow`，修复滑块浮标截断、强调色和窄列折行，简化弹幕设置、控制中心和首页。底栏画质改为单行选项，超过 5 项时使用细滚动条，底栏右侧留出更多空间。播放顶栏展开时顶部弹幕平滑淡出，更新弹窗统一显示带 `v` 的版本号。
+
+### 合规
+
+- 延续零 Rehost、零新增第三方二进制及 ADR-001 Plan B 透明合成基线。发布包排除 AnimeJaNai、CUDA、TensorRT、RIFE 运行时、模型及 `.glsl`。官方 Manifest 锁定 AnimeJaNai 3.12.5，3/3 组件 SHA-256 已核实，**TensorRT Runtime 与 RIFE 许可证字段仍为显式 `unresolved`**。
+
 ## [0.9.4] - 2026-12-03
 
 > **M5.4 可定制物理键与鼠控、外观个性化、MKV 章节与 OP/ED 跳过、按住对比原画、原生截图与延迟微调，以及 Bangumi 官图和播放顶栏打磨版**（tag `v0.9.4`，版本线 `0.9.4+14`，渠道沿用 `m5`，产物名 `Vela-Setup-m5.exe`、`Vela-m5-portable.zip`）。
