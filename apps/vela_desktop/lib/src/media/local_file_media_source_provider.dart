@@ -672,108 +672,14 @@ class LocalFileMediaSourceProvider
   }
 
   /// Extracts clean series title and episode number from common anime filenames.
+  /// Extracts clean series title, season and episode from a local filename.
   static ({String title, int? seasonNumber, int? episodeNumber})
       parseTitleAndEpisode(String rawFileStem) {
-    final normalized = rawFileStem.replaceAll('_', ' ').trim();
-    int? season;
-    int? episode;
-    String work = normalized;
-
-    // Preserve bracketed episode markers such as `[01]` or `[04v2]` before
-    // stripping release-group/codec brackets.
-    final sxePre = RegExp(r'[Ss](\d{1,2})\s*[Ee](\d{1,4})').firstMatch(work);
-    if (sxePre != null) {
-      season = int.tryParse(sxePre.group(1)!);
-      episode = int.tryParse(sxePre.group(2)!);
-      work = work.substring(0, sxePre.start);
-    } else {
-      final bracketEp = RegExp(
-        r'\[(\d{1,3})(?:v\d+)?\](?=\s*(?:\[|\(|$))',
-        caseSensitive: false,
-      ).firstMatch(work);
-      if (bracketEp != null) {
-        final parsedNum = int.tryParse(bracketEp.group(1)!);
-        if (parsedNum != null && parsedNum > 0 && parsedNum < 1000) {
-          episode = parsedNum;
-          work = work.substring(0, bracketEp.start);
-        }
-      }
-    }
-
-    var cleaned = work
-        .replaceAll(RegExp(r'\[[^\]]*\]'), ' ')
-        .replaceAll(RegExp(r'【[^】]*】'), ' ')
-        .replaceAll(
-          RegExp(
-            r'\([^\)]*(1080p|2160p|720p|4K|HEVC|AVC|x264|x265|FLAC|AAC|WEB|BDRip|Baha|MP4|MKV)[^\)]*\)',
-            caseSensitive: false,
-          ),
-          ' ',
-        )
-        .replaceAll(RegExp(r'\s+'), ' ')
-        .trim();
-
-    if (episode == null) {
-      final epPattern = RegExp(
-        r'(?:^|\s|[-_])(?:EP?|第)\s*(\d{1,4})(?:[话集話回])?(?:\s|$|v\d)',
-        caseSensitive: false,
-      ).firstMatch(cleaned);
-      if (epPattern != null) {
-        episode = int.tryParse(epPattern.group(1)!);
-        cleaned = cleaned.substring(0, epPattern.start).trim();
-      } else {
-        final trailingNum = RegExp(r'\s[-#]\s*(\d{1,4})(?:\s|v\d|$)').firstMatch(cleaned);
-        if (trailingNum != null) {
-          episode = int.tryParse(trailingNum.group(1)!);
-          cleaned = cleaned.substring(0, trailingNum.start).trim();
-        } else {
-          // Bare space separated tail (`Nisemonogatari 02`) only after every
-          // explicit separator rule above has missed.
-          final spacedEp = _matchSpaceSeparatedEpisode(cleaned);
-          if (spacedEp != null) {
-            episode = spacedEp.episode;
-            cleaned = cleaned.substring(0, spacedEp.titleEnd).trim();
-          }
-        }
-      }
-    }
-
-    cleaned = cleaned.replaceAll(RegExp(r'[-.\s]+$'), '').trim();
-    if (cleaned.isEmpty) {
-      cleaned = rawFileStem;
-    }
-    return (title: cleaned, seasonNumber: season, episodeNumber: episode);
-  }
-
-  /// One Latin/CJK letter must survive in the title prefix of a bare space
-  /// separated episode tail, so pure numbers (`86`, `2024 01`) stay titles.
-  static final RegExp _titlePrefixLetterRegex = RegExp(
-    r'[A-Za-z\u00C0-\u024F\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF]',
-  );
-
-  /// `Title 02`, `Title 23`, `Title 07 v2`: a trailing episode number separated
-  /// by plain whitespace instead of `-`/`#`. Only whitespace, a `vN` revision
-  /// suffix, the end of the stem, or an existing bracket/parenthesis container
-  /// may follow the digits. Group 1 is the title prefix, so its length is the
-  /// exclusive end offset of the cleaned title.
-  static final RegExp _spaceSeparatedEpisodeRegex = RegExp(
-    r'^(.*[^ \t])[ \t]+([0-9]{2,3})(?:[ \t]*[vV][0-9]+)?[ \t]*(?:$|[\[\(（【])',
-  );
-
-  /// Extracts a bare space separated trailing episode number, if unambiguous.
-  ///
-  /// Accepted values are `1..99` written either with a 2-3 digit leading zero
-  /// (`01`, `07`, `099`) or as a plain two digit number (`10`-`99`). Single
-  /// digits without a leading zero (`Steins;Gate 0`, `Persona 5`), `00`
-  /// (`Gundam 00`), `100`/`n*100` (`Mob Psycho 100`) and 4-digit years
-  /// (`LOST 2024`) are rejected, so the title keeps its number untouched.
-  static ({int episode, int titleEnd})? _matchSpaceSeparatedEpisode(String s) {
-    final match = _spaceSeparatedEpisodeRegex.firstMatch(s);
-    if (match == null) return null;
-    final prefix = match.group(1)!;
-    if (!_titlePrefixLetterRegex.hasMatch(prefix)) return null;
-    final value = int.tryParse(match.group(2)!);
-    if (value == null || value < 1 || value > 99) return null;
-    return (episode: value, titleEnd: prefix.length);
+    final parsed = MediaTitleSanitizer.parseFilename(rawFileStem);
+    return (
+      title: parsed.cleanSeriesTitle,
+      seasonNumber: parsed.seasonNumber,
+      episodeNumber: parsed.episodeNumber,
+    );
   }
 }

@@ -97,11 +97,12 @@ void main() {
     final controller = await _mountShell(tester, backend: backend);
     await controller.openMediaItem(_media, showToast: false);
     await tester.pump();
-    final volume = controller.playbackState.volume;
+    expect(controller.audioCoordinator.preferencesNotifier.value.volumeMax, 100);
+    expect(controller.playbackState.volume, 100);
 
-    _scroll(tester, _stagePoint);
+    _scroll(tester, _stagePoint, dy: 36);
     await tester.pump();
-    expect(backend.volumes, [volume + 5]);
+    expect(backend.volumes, [95.0]);
 
     await tester.sendKeyEvent(LogicalKeyboardKey.keyT);
     await tester.pump();
