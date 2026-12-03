@@ -257,6 +257,76 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('block rule input focuses on a real pointer tap and accepts typed input',
+      (tester) async {
+    final backend = _Backend();
+    final store = DanmakuBlockRuleStore(persistToDisk: false);
+    final pipeline = VelaDanmakuPipeline(blockRuleStore: store);
+    final controller = _controller(backend, pipeline);
+    addTearDown(controller.dispose);
+    await _mountShell(tester, controller, await _appearance(tester));
+    await controller.openMediaItem(_media, showToast: false);
+    await tester.pump();
+    await _tapVisible(tester, _key('osd-settings'));
+    await _tapVisible(tester, _key('control-center-nav-danmaku'));
+
+    final field = _key('danmaku-block-pattern');
+    final addButton = _key('danmaku-block-add');
+    EditableText editable() => tester.widget<EditableText>(
+      find.descendant(of: field, matching: find.byType(EditableText)),
+    );
+    TextField fieldWidget() => tester.widget<TextField>(field);
+
+    await tester.ensureVisible(field);
+    await _finishTransition(tester);
+    expect(tester.widget<TextButton>(addButton).onPressed, isNull);
+
+    // Hit-test tap (not enterText/showKeyboard) must hand focus and an IME
+    // connection to the field.
+    await tester.tap(field);
+    await tester.pump();
+    expect(editable().focusNode.hasFocus, isTrue);
+    expect(tester.testTextInput.hasAnyClients, isTrue);
+
+    // Type through the platform text-input channel, the real keystroke path.
+    tester.testTextInput.enterText('名场面');
+    await tester.pump();
+    expect(fieldWidget().controller!.text, '名场面');
+    expect(tester.widget<TextButton>(addButton).onPressed, isNotNull);
+
+    // While the field owns the keyboard, playback hotkeys stay local.
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyB);
+    await tester.sendKeyEvent(LogicalKeyboardKey.space);
+    await tester.pump();
+    expect(backend.seeks, isEmpty);
+    expect(backend.playPauseToggles, 0);
+
+    // Escape releases the field without closing the centre.
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pump();
+    expect(editable().focusNode.hasFocus, isFalse);
+    expect(find.byType(ControlCenterOverlay), findsOneWidget);
+
+    // Keyboard traversal can also reach the field from the overlay scope.
+    var reachedByTab = false;
+    for (var i = 0; i < 40 && !reachedByTab; i++) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.pump();
+      reachedByTab = editable().focusNode.hasFocus;
+    }
+    expect(reachedByTab, isTrue);
+
+    // Invalid regex is rejected inline without crashing; adding stays disabled.
+    await _tapVisible(tester, find.widgetWithText(FilterChip, '正则'));
+    await tester.tap(field);
+    await tester.pump();
+    tester.testTextInput.enterText('[unclosed');
+    await tester.pump();
+    expect(fieldWidget().decoration!.errorText, isNotEmpty);
+    expect(tester.widget<TextButton>(addButton).onPressed, isNull);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('seekbar truncates hotwords and clears on exit, filters and media close', (tester) async {
     final backend = _Backend();
     final store = DanmakuBlockRuleStore(persistToDisk: false);
