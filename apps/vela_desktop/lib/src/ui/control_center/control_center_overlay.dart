@@ -8,23 +8,30 @@ import 'package:flutter/services.dart';
 import 'package:vela_core/vela_core.dart';
 
 import '../../app/app_version.dart';
+import '../../app/appearance_store.dart';
+import '../../app/shortcut_coordinator.dart';
 import '../../app/vela_player_controller.dart';
+import '../appearance_tokens_ext.dart';
 import '../vela_brand_mark.dart';
 import 'about_vela_pane.dart';
+import 'appearance_settings_pane.dart';
 import 'control_center_widgets.dart';
 import 'danmaku_settings_pane.dart';
 import 'diagnostics_pane.dart';
 import 'enhancement_center_pane.dart';
 import 'general_update_pane.dart';
 import 'playback_settings_pane.dart';
+import 'shortcuts_settings_pane.dart';
 
-/// The five left-rail destinations of the Vela control centre.
+/// The left-rail destinations of the Vela control centre.
 enum ControlCenterSection {
   playback,
   enhancement,
   danmaku,
   updatesAndDiagnostics,
   about,
+  shortcuts,
+  appearance,
 }
 
 extension ControlCenterSectionInfo on ControlCenterSection {
@@ -32,6 +39,8 @@ extension ControlCenterSectionInfo on ControlCenterSection {
     ControlCenterSection.enhancement => '画质增强',
     ControlCenterSection.playback => '基本与播放',
     ControlCenterSection.danmaku => '弹幕',
+    ControlCenterSection.shortcuts => '操作与快捷键',
+    ControlCenterSection.appearance => '外观设置',
     ControlCenterSection.updatesAndDiagnostics => '更新与诊断',
     ControlCenterSection.about => '关于',
   };
@@ -40,6 +49,8 @@ extension ControlCenterSectionInfo on ControlCenterSection {
     ControlCenterSection.enhancement => Icons.auto_awesome_rounded,
     ControlCenterSection.playback => Icons.play_circle_outline_rounded,
     ControlCenterSection.danmaku => Icons.subtitles_rounded,
+    ControlCenterSection.shortcuts => Icons.keyboard_outlined,
+    ControlCenterSection.appearance => Icons.palette_outlined,
     ControlCenterSection.updatesAndDiagnostics => Icons.system_update_alt_rounded,
     ControlCenterSection.about => Icons.info_outline_rounded,
   };
@@ -49,12 +60,12 @@ extension ControlCenterSectionInfo on ControlCenterSection {
 ///
 /// Responsibilities (deliberately minimal):
 /// - scrim + centered split card;
-/// - left rail with the five sections;
+/// - left rail with the available sections;
 /// - close button, Escape and Ctrl+Shift+D (toggle-off prototype);
 /// - mounting one shell-less pane at a time.
 ///
-/// It does **not** own business state: enhancement state is read from the
-/// injected `ValueListenable<EnhancementStatus>`, and every cross-boundary
+/// Enhancement state is read from the injected
+/// `ValueListenable<EnhancementStatus>`, and every cross-boundary
 /// action (import / remove / enable / preset / refresh / close) is an injected
 /// callback. Escaping the dialog is routed through [onClose]; T4 remains the
 /// owner of the global Esc ladder when this overlay is wired into the shell.
@@ -88,6 +99,8 @@ class ControlCenterOverlay extends StatefulWidget {
     this.onBindSlot,
     this.onCheckUpdates,
     this.onOpenProjectLink,
+    this.shortcutCoordinator,
+    this.appearanceStore,
   });
 
   final VelaPlayerController controller;
@@ -104,6 +117,8 @@ class ControlCenterOverlay extends StatefulWidget {
   final ValueListenable<double>? uiFps;
   final Future<void> Function()? onCheckUpdates;
   final Future<void> Function(Uri)? onOpenProjectLink;
+  final ShortcutCoordinator? shortcutCoordinator;
+  final AppearanceStore? appearanceStore;
 
   final ValueListenable<ManagedRuntimeSnapshot>? managedRuntimeState;
   final ValueListenable<EnhancementDownloadTaskState>? enhancementDownloadState;
@@ -130,6 +145,11 @@ class ControlCenterOverlay extends StatefulWidget {
 
 class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
   late ControlCenterSection _section = widget.initialSection;
+  final _temporaryShortcuts = ValueNotifier(ShortcutConfig.defaults);
+  final _temporaryAppearance = ValueNotifier(AppearancePreferences.defaults);
+  bool _hasTemporaryAppearance = false;
+  bool _isRecordingShortcut = false;
+  int _shortcutEditorRevision = 0;
   final _diagnosticsAnchor = GlobalKey();
   final FocusNode _overlayFocusNode = FocusNode(
     debugLabel: 'control-center-overlay',
@@ -212,6 +232,8 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
 
   @override
   void dispose() {
+    _temporaryShortcuts.dispose();
+    _temporaryAppearance.dispose();
     _overlayFocusNode.dispose();
     super.dispose();
   }
@@ -231,6 +253,16 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
     }
     final key = event.logicalKey;
     if (key == LogicalKeyboardKey.escape) {
+      // Focus sends Escape to the recorder first. An Escape arriving before
+      // its focus request settles cancels the pending editor here.
+      if (_section == ControlCenterSection.shortcuts && _isRecordingShortcut) {
+        _overlayFocusNode.requestFocus();
+        setState(() {
+          _isRecordingShortcut = false;
+          _shortcutEditorRevision++;
+        });
+        return KeyEventResult.handled;
+      }
       final primary = FocusManager.instance.primaryFocus;
       if (primary != null &&
           primary != _overlayFocusNode &&
@@ -258,6 +290,25 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
 
   @override
   Widget build(BuildContext context) {
+    final store = widget.appearanceStore;
+    final inheritedScope =
+        context.dependOnInheritedWidgetOfExactType<VelaAppearanceScope>();
+    return ValueListenableBuilder<AppearancePreferences>(
+      valueListenable: store?.preferencesListenable ?? _temporaryAppearance,
+      child: Builder(builder: _buildPanel),
+      builder: (context, preferences, child) => VelaAppearanceScope(
+        tokens: store == null &&
+                !_hasTemporaryAppearance &&
+                inheritedScope != null
+            ? inheritedScope.tokens
+            : VelaVisualTokens.fromPreferences(preferences),
+        child: child!,
+      ),
+    );
+  }
+
+  Widget _buildPanel(BuildContext context) {
+    final tokens = VelaAppearanceScope.of(context);
     return Focus(
       focusNode: _overlayFocusNode,
       autofocus: true,
@@ -299,14 +350,18 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
                   width: panelWidth,
                   height: panelHeight,
                   child: Material(
-                    color: kControlCenterSurface,
+                    color: tokens.surfaceColor,
                     elevation: 24,
                     borderRadius: BorderRadius.circular(18),
                     clipBehavior: Clip.antiAlias,
                     child: DecoratedBox(
                       decoration: BoxDecoration(
                         borderRadius: BorderRadius.circular(18),
-                        border: Border.all(color: const Color(0x26FFFFFF)),
+                        border: Border.all(
+                          color: tokens.oledPureBlack
+                              ? tokens.hairlineBorderColor
+                              : const Color(0x26FFFFFF),
+                        ),
                       ),
                       child: Row(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -353,7 +408,7 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
                                     key: ValueKey<String>(
                                       'control-center-content-${_section.name}',
                                     ),
-                                    child: _buildSection(),
+                                    child: _buildSectionWithMotion(tokens),
                                   ),
                                 ),
                               ],
@@ -369,6 +424,21 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
           );
         },
       ),
+    );
+  }
+
+  Widget _buildSectionWithMotion(VelaVisualTokens tokens) {
+    final child = _buildSection();
+    if (_section != ControlCenterSection.shortcuts &&
+        _section != ControlCenterSection.appearance) {
+      return child;
+    }
+    return TweenAnimationBuilder<double>(
+      tween: Tween(begin: 0, end: 1),
+      duration: tokens.effectiveDuration(const Duration(milliseconds: 120)),
+      child: child,
+      builder: (context, opacity, child) =>
+          Opacity(opacity: opacity, child: child),
     );
   }
 
@@ -433,6 +503,12 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
       ControlCenterSection.danmaku => DanmakuSettingsPane(
         controller: widget.controller,
       ),
+      ControlCenterSection.shortcuts => _buildShortcuts(
+        widget.shortcutCoordinator,
+      ),
+      ControlCenterSection.appearance => _buildAppearance(
+        widget.appearanceStore,
+      ),
       ControlCenterSection.updatesAndDiagnostics => ControlCenterPanelBody(
         children: [
           GeneralUpdatePane(
@@ -463,6 +539,106 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
       ),
     };
   }
+
+  Widget _buildShortcuts(ShortcutCoordinator? coordinator) =>
+      ValueListenableBuilder<PlaybackPreferences>(
+        valueListenable: widget.controller.playbackPreferencesNotifier,
+        builder: (context, preferences, _) => ShortcutsSettingsPane(
+          key: ValueKey(_shortcutEditorRevision),
+          configListenable: coordinator?.configListenable ?? _temporaryShortcuts,
+          holdBoostRate: preferences.holdBoostRate,
+          onRebind: (action, isSecondary, chord) {
+            if (coordinator != null) {
+              return coordinator.rebind(
+                action: action,
+                isSecondary: isSecondary,
+                chord: chord,
+              );
+            }
+            final result = _temporaryShortcuts.value.rebind(
+              action: action,
+              isSecondary: isSecondary,
+              chord: chord,
+            );
+            _temporaryShortcuts.value = result.config;
+            return result;
+          },
+          onResetAction: (action) {
+            if (coordinator != null) {
+              unawaited(coordinator.resetAction(action));
+            } else {
+              _temporaryShortcuts.value =
+                  _temporaryShortcuts.value.resetAction(action);
+            }
+          },
+          onResetAll: () {
+            if (coordinator != null) {
+              unawaited(coordinator.resetAll());
+            } else {
+              _temporaryShortcuts.value = ShortcutConfig.defaults;
+            }
+          },
+          onHoldBoostRateChanged: (rate) =>
+              unawaited(widget.controller.setHoldBoostRate(rate)),
+          onMouseWheelActionChanged: (action) {
+            if (coordinator != null) {
+              unawaited(coordinator.setMouseWheelAction(action));
+            } else {
+              _temporaryShortcuts.value =
+                  _temporaryShortcuts.value.copyWith(mouseWheelAction: action);
+            }
+          },
+          onMouseDoubleClickActionChanged: (action) {
+            if (coordinator != null) {
+              unawaited(coordinator.setMouseDoubleClickAction(action));
+            } else {
+              _temporaryShortcuts.value = _temporaryShortcuts.value.copyWith(
+                mouseDoubleClickAction: action,
+              );
+            }
+          },
+          onRecordingStateChanged: (recording) =>
+              _isRecordingShortcut = recording,
+          onToast: widget.controller.pushToast,
+        ),
+      );
+
+  Widget _buildAppearance(AppearanceStore? store) => AppearanceSettingsPane(
+    preferencesListenable: store?.preferencesListenable ?? _temporaryAppearance,
+    onAccentChanged: (accent) {
+      if (store != null) {
+        unawaited(store.setAccent(accent));
+      } else {
+        _updateTemporaryAppearance(
+          _temporaryAppearance.value.copyWith(accent: accent),
+        );
+      }
+    },
+    onOledPureBlackChanged: (enabled) {
+      if (store != null) {
+        unawaited(store.setOledPureBlack(enabled));
+      } else {
+        _updateTemporaryAppearance(
+          _temporaryAppearance.value.copyWith(oledPureBlack: enabled),
+        );
+      }
+    },
+    onReduceMotionChanged: (enabled) {
+      if (store != null) {
+        unawaited(store.setReduceMotion(enabled));
+      } else {
+        _updateTemporaryAppearance(
+          _temporaryAppearance.value.copyWith(reduceMotion: enabled),
+        );
+      }
+    },
+  );
+
+  void _updateTemporaryAppearance(AppearancePreferences preferences) {
+    if (_temporaryAppearance.value == preferences) return;
+    _hasTemporaryAppearance = true;
+    _temporaryAppearance.value = preferences;
+  }
 }
 
 class _ControlCenterNav extends StatelessWidget {
@@ -486,9 +662,12 @@ class _ControlCenterNav extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final tokens = VelaAppearanceScope.of(context);
     return Container(
       width: width,
-      color: const Color(0xFF101218),
+      color: tokens.oledPureBlack
+          ? tokens.insetSurfaceColor
+          : const Color(0xFF101218),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
@@ -595,6 +774,7 @@ class _NavItem extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final accent = VelaAppearanceScope.of(context).accentColor;
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
       child: MouseRegion(
@@ -610,12 +790,12 @@ class _NavItem extends StatelessWidget {
             ),
             decoration: BoxDecoration(
               color: active
-                  ? kControlCenterAccent.withValues(alpha: 0.16)
+                  ? accent.withValues(alpha: 0.16)
                   : Colors.transparent,
               borderRadius: BorderRadius.circular(9),
               border: Border.all(
                 color: active
-                    ? kControlCenterAccent.withValues(alpha: 0.55)
+                    ? accent.withValues(alpha: 0.55)
                     : Colors.transparent,
               ),
             ),
@@ -624,7 +804,7 @@ class _NavItem extends StatelessWidget {
                 Icon(
                   section.icon,
                   size: 16,
-                  color: active ? kControlCenterAccent : Colors.white54,
+                  color: active ? accent : Colors.white54,
                 ),
                 const SizedBox(width: 8),
                 Expanded(
@@ -664,6 +844,7 @@ class _ContentHeader extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final accent = VelaAppearanceScope.of(context).accentColor;
     return Row(
       children: <Widget>[
         Expanded(
@@ -676,7 +857,7 @@ class _ContentHeader extends StatelessWidget {
               padding: const EdgeInsets.fromLTRB(18, 12, 8, 12),
               child: Row(
                 children: <Widget>[
-                  Icon(section.icon, size: 15, color: kControlCenterAccent),
+                  Icon(section.icon, size: 15, color: accent),
                   const SizedBox(width: 7),
                   Expanded(
                     child: Text(

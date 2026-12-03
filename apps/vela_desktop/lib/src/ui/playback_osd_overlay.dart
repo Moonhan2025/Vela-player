@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:file_selector/file_selector.dart';
+import 'package:flutter/foundation.dart' show ValueListenable;
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -317,7 +318,7 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
         _openPopover != _OsdPopover.none ||
         widget.danmakuFocusNode.hasFocus;
 
-    return IgnorePointer(
+    final controls = IgnorePointer(
       ignoring: !showControls,
       child: AnimatedSlide(
         offset: showControls ? Offset.zero : const Offset(0, 0.12),
@@ -384,6 +385,7 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
                           return _HeatmapSeekBar(
                             position: posState.position,
                             duration: posState.duration,
+                            chaptersListenable: ctrl.chaptersListenable,
                             buffered: posState.buffered,
                             buckets: ctrl.densityBuckets,
                             thumbnailService: widget.thumbnailService,
@@ -857,6 +859,63 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
         ),
       ),
     );
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        Positioned(
+          right: 20,
+          bottom: 98,
+          child: ValueListenableBuilder<ChapterSkipSuggestion?>(
+            valueListenable: ctrl.skipSuggestionListenable,
+            builder: (context, suggestion, _) {
+              if (suggestion == null || !ctrl.mediaVisible) {
+                return const SizedBox.shrink();
+              }
+              return Material(
+                color: const Color(0xE814161D),
+                shape: const StadiumBorder(
+                  side: BorderSide(color: Colors.white24),
+                ),
+                clipBehavior: Clip.antiAlias,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    TextButton(
+                      style: TextButton.styleFrom(
+                        foregroundColor: Colors.white,
+                        minimumSize: const Size(0, 32),
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
+                      onPressed: () =>
+                          unawaited(ctrl.skipCurrentChapterSegment()),
+                      child: Text(
+                        suggestion.label,
+                        style: const TextStyle(fontSize: 12),
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: '关闭跳过提示',
+                      visualDensity: VisualDensity.compact,
+                      constraints: const BoxConstraints(
+                        minWidth: 32,
+                        minHeight: 32,
+                      ),
+                      onPressed: ctrl.dismissCurrentSkipSuggestion,
+                      icon: const Icon(
+                        Icons.close,
+                        size: 14,
+                        color: Colors.white60,
+                      ),
+                    ),
+                  ],
+                ),
+              );
+            },
+          ),
+        ),
+        controls,
+      ],
+    );
   }
 
   Widget _skipEpisodeButton({required bool previous}) {
@@ -1001,6 +1060,7 @@ class _HeatmapSeekBar extends StatefulWidget {
   const _HeatmapSeekBar({
     required this.position,
     required this.duration,
+    required this.chaptersListenable,
     required this.buffered,
     required this.buckets,
     required this.onSeek,
@@ -1013,6 +1073,7 @@ class _HeatmapSeekBar extends StatefulWidget {
 
   final Duration position;
   final Duration duration;
+  final ValueListenable<List<MediaChapter>> chaptersListenable;
   final Duration buffered;
   final List<DanmakuDensityBucket> buckets;
   final ValueChanged<Duration> onSeek;
@@ -1238,7 +1299,12 @@ class _HeatmapSeekBarState extends State<_HeatmapSeekBar> {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => ValueListenableBuilder<List<MediaChapter>>(
+    valueListenable: widget.chaptersListenable,
+    builder: (context, chapters, _) => _buildSeekBar(chapters),
+  );
+
+  Widget _buildSeekBar(List<MediaChapter> chapters) {
     final totalMs = widget.duration.inMilliseconds;
     final activeFraction = _dragFraction ??
         (totalMs > 0
@@ -1253,12 +1319,36 @@ class _HeatmapSeekBarState extends State<_HeatmapSeekBar> {
         final width = constraints.maxWidth <= 0 ? 1.0 : constraints.maxWidth;
         final hoverFraction = _hoverFraction;
         final previewFraction = _dragFraction ?? hoverFraction;
-        final hoverLabel = previewFraction != null && totalMs > 0
-            ? _PlaybackOsdOverlayState._fmt(
-                Duration(milliseconds: (totalMs * previewFraction).round()),
-              )
+        final previewPosition = previewFraction != null && totalMs > 0
+            ? Duration(milliseconds: (totalMs * previewFraction).round())
             : null;
+        final hoverLabel = previewPosition == null
+            ? null
+            : _PlaybackOsdOverlayState._fmt(previewPosition);
+        final chapterTitle = previewPosition == null || chapters.isEmpty
+            ? null
+            : findActiveChapter(chapters, previewPosition)?.title.trim();
+        final hasChapterTitle = chapterTitle != null && chapterTitle.isNotEmpty;
+        final bubbleWidth = hasChapterTitle
+            ? math.min(width, kSeekbarThumbnailPreviewSize.width)
+            : 52.0;
         final previewImage = _previewImage;
+
+        Widget caption(Text timestamp) {
+          if (!hasChapterTitle) return timestamp;
+          return Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              timestamp,
+              Text(
+                chapterTitle,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(color: Colors.white70, fontSize: 10.5),
+              ),
+            ],
+          );
+        }
 
         return MouseRegion(
           onHover: (event) {
@@ -1318,6 +1408,8 @@ class _HeatmapSeekBarState extends State<_HeatmapSeekBar> {
                         buffered: bufferedFraction,
                         hoverFraction: hoverFraction,
                         buckets: widget.buckets,
+                        duration: widget.duration,
+                        chapters: chapters,
                       ),
                       size: Size(width, 30),
                     ),
@@ -1383,7 +1475,7 @@ class _HeatmapSeekBarState extends State<_HeatmapSeekBar> {
                                         ],
                                       ),
                                     ),
-                                    child: Text(
+                                    child: caption(Text(
                                       hoverLabel,
                                       textAlign: TextAlign.center,
                                       style: const TextStyle(
@@ -1394,7 +1486,7 @@ class _HeatmapSeekBarState extends State<_HeatmapSeekBar> {
                                           ui.FontFeature.tabularFigures(),
                                         ],
                                       ),
-                                    ),
+                                    )),
                                   ),
                                 ),
                               ],
@@ -1405,11 +1497,12 @@ class _HeatmapSeekBarState extends State<_HeatmapSeekBar> {
                     )
                   else if (hoverLabel != null)
                     Positioned(
-                      left: (previewFraction! * width - 26)
-                          .clamp(0.0, (width - 52).clamp(0.0, double.infinity)),
-                      top: -22,
+                      left: (previewFraction! * width - bubbleWidth / 2)
+                          .clamp(0.0, math.max(0.0, width - bubbleWidth)),
+                      top: hasChapterTitle ? -36 : -22,
                       child: IgnorePointer(
                         child: Container(
+                          width: hasChapterTitle ? bubbleWidth : null,
                           padding: const EdgeInsets.symmetric(
                             horizontal: 7,
                             vertical: 3,
@@ -1422,7 +1515,7 @@ class _HeatmapSeekBarState extends State<_HeatmapSeekBar> {
                               width: 0.9,
                             ),
                           ),
-                          child: Text(
+                          child: caption(Text(
                             hoverLabel,
                             style: const TextStyle(
                               color: Colors.white,
@@ -1432,7 +1525,7 @@ class _HeatmapSeekBarState extends State<_HeatmapSeekBar> {
                                 ui.FontFeature.tabularFigures(),
                               ],
                             ),
-                          ),
+                          )),
                         ),
                       ),
                     ),
@@ -1452,12 +1545,16 @@ class _SeekBarPainter extends CustomPainter {
     required this.buffered,
     required this.hoverFraction,
     required this.buckets,
+    required this.duration,
+    required this.chapters,
   });
 
   final double progress;
   final double buffered;
   final double? hoverFraction;
   final List<DanmakuDensityBucket> buckets;
+  final Duration duration;
+  final List<MediaChapter> chapters;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -1529,6 +1626,24 @@ class _SeekBarPainter extends CustomPainter {
       canvas.drawRRect(playedRect, Paint()..color = const Color(0xFFFB7299));
     }
 
+    if (chapters.isNotEmpty && duration > Duration.zero && size.width >= 1) {
+      final paint = Paint()
+        ..color = Colors.white70
+        ..strokeWidth = 1;
+      for (final chapter in chapters) {
+        if (chapter.start <= Duration.zero || chapter.start >= duration) {
+          continue;
+        }
+        final fraction = chapter.start.inMicroseconds / duration.inMicroseconds;
+        final x = (size.width * fraction).clamp(0.5, size.width - 0.5);
+        canvas.drawLine(
+          Offset(x, railY - halfTrack),
+          Offset(x, railY + halfTrack),
+          paint,
+        );
+      }
+    }
+
     // Hover indicator line
     if (hoverFraction != null) {
       final hx = (size.width * hoverFraction!).clamp(0.0, size.width);
@@ -1596,7 +1711,9 @@ class _SeekBarPainter extends CustomPainter {
     return oldDelegate.progress != progress ||
         oldDelegate.buffered != buffered ||
         oldDelegate.hoverFraction != hoverFraction ||
-        oldDelegate.buckets != buckets;
+        oldDelegate.buckets != buckets ||
+        oldDelegate.chapters != chapters ||
+        (chapters.isNotEmpty && oldDelegate.duration != duration);
   }
 }
 

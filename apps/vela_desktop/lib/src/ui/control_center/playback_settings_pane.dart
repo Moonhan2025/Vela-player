@@ -73,6 +73,13 @@ class PlaybackSettingsPane extends StatelessWidget {
               switchKey: const ValueKey('playback-thumbnail-preview-switch'),
               onChanged: (value) => save(prefs.copyWith(seekThumbnailPreviewEnabled: value)),
             ),
+            const SizedBox(height: 10),
+            ControlCenterSwitchRow(
+              label: '自动跳过片头 / 片尾',
+              value: prefs.autoSkipOpEd,
+              switchKey: const ValueKey('playback-auto-skip-op-ed-switch'),
+              onChanged: (value) => unawaited(controller.setAutoSkipOpEd(value)),
+            ),
             const SizedBox(height: 14),
             const ControlCenterSectionTitle(title: '视频'),
             ControlCenterSwitchRow(
@@ -107,6 +114,15 @@ class PlaybackSettingsPane extends StatelessWidget {
               values: VideoAspectPreset.values,
               displayLabel: (preset) => preset.displayLabel,
               onChanged: (preset) => save(prefs.copyWith(defaultAspectPreset: preset)),
+            ),
+            const SizedBox(height: 10),
+            ControlCenterSwitchRow(
+              label: '截图包含字幕',
+              value: prefs.screenshotIncludeSubtitles,
+              switchKey: const ValueKey('playback-screenshot-subtitles-switch'),
+              onChanged: (value) => unawaited(
+                controller.setScreenshotIncludeSubtitles(value),
+              ),
             ),
             const SizedBox(height: 14),
             const ControlCenterSectionTitle(title: '界面字体'),

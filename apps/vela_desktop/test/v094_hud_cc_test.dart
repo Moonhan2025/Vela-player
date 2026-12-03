@@ -1,0 +1,396 @@
+import 'dart:io';
+import 'dart:ui' as ui;
+
+import 'package:flutter/foundation.dart';
+// ignore: deprecated_member_use
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:vela_core/vela_core.dart';
+import 'package:vela_desktop/src/app/appearance_store.dart';
+import 'package:vela_desktop/src/app/shortcut_coordinator.dart';
+import 'package:vela_desktop/src/app/vela_player_controller.dart';
+import 'package:vela_desktop/src/media/local_file_media_source_provider.dart';
+import 'package:vela_desktop/src/playback/thumbnail_preview_service.dart';
+import 'package:vela_desktop/src/ui/control_center/control_center.dart';
+import 'package:vela_desktop/src/ui/playback_osd_overlay.dart';
+
+import 'control_center_ui_test.dart';
+
+const _duration = Duration(minutes: 1);
+const _op = MediaChapter(
+  index: 0,
+  title: 'Opening',
+  start: Duration.zero,
+  end: Duration(seconds: 10),
+  kind: ChapterSegmentKind.opening,
+);
+
+void main() {
+  testWidgets('600 px control center keeps recording Esc inside the pane',
+      (tester) async {
+    final controller = createControlCenterTestController();
+    final shortcuts = ShortcutCoordinator();
+    final appearance = AppearanceStore();
+    addTearDown(controller.dispose);
+    addTearDown(shortcuts.dispose);
+    addTearDown(appearance.dispose);
+    var closes = 0;
+    await tester.binding.setSurfaceSize(const Size(600, 560));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(_host(_center(
+      controller,
+      () => closes++,
+      shortcuts: shortcuts,
+      appearance: appearance,
+    )));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const ValueKey('control-center-nav-shortcuts')));
+    await tester.pumpAndSettle();
+    final slot = find.byKey(
+      const ValueKey((ShortcutAction.togglePlayPause, false)),
+    );
+    await tester.ensureVisible(slot);
+    await tester.tap(slot);
+    await tester.pumpAndSettle();
+    expect(find.text('清除绑定'), findsOneWidget);
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(find.text('清除绑定'), findsNothing);
+    expect(closes, 0);
+    expect(tester.takeException(), isNull);
+    tester.widget<OutlinedButton>(slot).onPressed!();
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(find.text('清除绑定'), findsNothing);
+    expect(closes, 0);
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    expect(closes, 1);
+
+    await tester.tap(find.byKey(const ValueKey('control-center-nav-appearance')));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('appearance updates the control center surface, border and accent',
+      (tester) async {
+    final controller = createControlCenterTestController();
+    final directory = Directory.systemTemp.createTempSync('vela-hud-cc-');
+    final appearance = AppearanceStore(directory: directory);
+    addTearDown(() => directory.delete(recursive: true));
+    addTearDown(appearance.dispose);
+    addTearDown(controller.dispose);
+    await tester.pumpWidget(_host(_center(controller, () {}, appearance: appearance)));
+    await tester.pumpAndSettle();
+
+    Material surface() => tester.widget<Material>(
+      find.byWidgetPredicate((widget) => widget is Material && widget.elevation == 24),
+    );
+    Icon playbackIcon() => tester.widget<Icon>(
+      find.descendant(
+        of: find.byKey(const ValueKey('control-center-nav-playback')),
+        matching: find.byType(Icon),
+      ),
+    );
+    expect(surface().color, kControlCenterSurface);
+    expect(playbackIcon().color, kControlCenterAccent);
+    expect(find.byKey(const ValueKey('control-center-nav-shortcuts')), findsOneWidget);
+
+    const preferences = AppearancePreferences(
+      accent: VelaAccentPalette.skyCyan,
+      oledPureBlack: true,
+      reduceMotion: true,
+    );
+    await tester.runAsync(() => appearance.update(preferences));
+    await tester.pump();
+    expect(surface().color, Color(appearance.tokens.surfaceArgb));
+    expect(playbackIcon().color, Color(appearance.tokens.accentArgb));
+    expect(find.byWidgetPredicate((widget) => widget is DecoratedBox &&
+        widget.decoration is BoxDecoration &&
+        (widget.decoration as BoxDecoration).border ==
+            Border.all(color: Color(appearance.tokens.hairlineBorderArgb))),
+        findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('control-center-nav-appearance')));
+    await tester.pump();
+    final pane = find.byType(AppearanceSettingsPane);
+    expect(pane, findsOneWidget);
+    expect(find.ancestor(of: pane, matching: find.byWidgetPredicate(
+      (widget) => widget is TweenAnimationBuilder<double> &&
+          widget.duration == Duration.zero,
+    )), findsOneWidget);
+  });
+
+  testWidgets('playback switches and danmaku safe margin update preferences',
+      (tester) async {
+    final controller = createControlCenterTestController();
+    addTearDown(controller.dispose);
+    await tester.pumpWidget(_host(_center(controller, () {})));
+    await tester.pumpAndSettle();
+
+    for (final key in [
+      'playback-auto-skip-op-ed-switch',
+      'playback-screenshot-subtitles-switch',
+    ]) {
+      final toggle = find.byKey(ValueKey(key));
+      await tester.ensureVisible(toggle);
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+    }
+    final prefs = controller.playbackPreferencesNotifier.value;
+    expect(prefs.autoSkipOpEd, isTrue);
+    expect(prefs.screenshotIncludeSubtitles, isFalse);
+
+    await tester.tap(find.byKey(const ValueKey('control-center-nav-danmaku')));
+    await tester.pumpAndSettle();
+    final margin = find.byKey(const ValueKey('danmaku-bottom-safe-margin-slider'));
+    await tester.ensureVisible(margin);
+    final slider = tester.widget<Slider>(margin);
+    expect(slider.min, 0);
+    expect(slider.max, 240);
+    slider.onChanged!(120);
+    await tester.pump();
+    expect(controller.danmakuFilterConfig.bottomSafeMarginPx, 120);
+    expect(find.text('120 px'), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('control-center-nav-appearance')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('OLED 纯黑模式'));
+    await tester.pumpAndSettle();
+    expect(
+      find.byWidgetPredicate((widget) =>
+          widget is Material && widget.elevation == 24 &&
+          widget.color == const Color(0xFF0B0B0C)),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('invalid chapter positions and zero duration produce no marks',
+      (tester) async {
+    final controller = _HudController();
+    addTearDown(controller.dispose);
+    await _pumpHud(tester, controller);
+    final seekbar = find.byKey(const ValueKey('osd-seekbar'));
+    final paint = find.descendant(of: seekbar, matching: find.byType(CustomPaint));
+    void expectMarks(int count) {
+      final painter = tester.widget<CustomPaint>(paint).painter!;
+      final size = tester.getSize(paint);
+      expect(
+        (Canvas canvas) => painter.paint(canvas, size),
+        paintsExactlyCountTimes(#drawLine, count),
+      );
+    }
+
+    expectMarks(0);
+    controller.chapters.value = const [
+      MediaChapter(index: 1, title: 'Negative', start: Duration(seconds: -1)),
+      _op,
+      MediaChapter(index: 2, title: 'Part B', start: Duration(seconds: 30)),
+      MediaChapter(index: 3, title: 'End', start: _duration),
+      MediaChapter(index: 4, title: 'Beyond', start: Duration(seconds: 61)),
+    ];
+    await tester.pump();
+    expectMarks(1);
+    controller.position.value = const PlaybackState(status: PlaybackStatus.playing);
+    await tester.pump();
+    expectMarks(0);
+  });
+
+  for (final withThumbnail in [false, true]) {
+    testWidgets('long hover chapter fits with thumbnail = $withThumbnail',
+        (tester) async {
+      final controller = _HudController();
+      addTearDown(controller.dispose);
+      await _pumpHud(
+        tester,
+        controller,
+        thumbnailService: withThumbnail ? _Thumbnail() : null,
+      );
+      final seekbar = tester.getRect(find.byKey(const ValueKey('osd-seekbar')));
+      final cursor = await tester.createGesture(kind: ui.PointerDeviceKind.mouse);
+      await cursor.addPointer(location: Offset.zero);
+      addTearDown(cursor.removePointer);
+      await tester.runAsync(() async {
+        await cursor.moveTo(seekbar.centerRight - const Offset(3, 0));
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      });
+      await tester.pump();
+      final longTitle = '章节标题' * 60;
+      controller.chapters.value = [
+        MediaChapter(index: 0, title: longTitle, start: Duration.zero),
+      ];
+      await tester.pump();
+      final title = find.text(longTitle);
+      expect(title, findsOneWidget);
+      expect(tester.widget<Text>(title).maxLines, 1);
+      expect(tester.widget<Text>(title).overflow, TextOverflow.ellipsis);
+      expect(tester.getSize(title).width, lessThanOrEqualTo(168));
+      expect(tester.getTopRight(title).dx, lessThanOrEqualTo(seekbar.right));
+      expect(find.byKey(const ValueKey('seekbar-thumbnail-preview-card')),
+          withThumbnail ? findsOneWidget : findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  testWidgets('skip capsule reacts independently with hidden controls',
+      (tester) async {
+    final controller = _HudController();
+    addTearDown(controller.dispose);
+    await _pumpHud(tester, controller, visible: false);
+    final seekbar = find.byKey(const ValueKey('osd-seekbar'));
+    final previousSeekbar = tester.widget(seekbar);
+    final label = find.text('跳过片头');
+    const suggestion = ChapterSkipSuggestion(
+      chapter: _op,
+      targetPosition: Duration(seconds: 10),
+    );
+
+    expect(label, findsNothing);
+    controller.suggestions.value = suggestion;
+    await tester.pump();
+    expect(tester.widget(seekbar), same(previousSeekbar));
+    expect(label.hitTestable(), findsOneWidget);
+    await tester.tap(label);
+    await tester.pump();
+    expect(controller.skips, 1);
+    expect(label, findsNothing);
+
+    controller.suggestions.value = const ChapterSkipSuggestion(
+      chapter: MediaChapter(
+        index: 2,
+        title: 'Ending',
+        start: Duration(seconds: 50),
+        end: _duration,
+        kind: ChapterSegmentKind.ending,
+      ),
+      targetPosition: _duration,
+    );
+    await tester.pump();
+    expect(find.text('跳过片尾').hitTestable(), findsOneWidget);
+    await tester.tap(find.byTooltip('关闭跳过提示'));
+    await tester.pump();
+    expect(controller.dismissals, 1);
+    expect(find.text('跳过片尾'), findsNothing);
+
+    controller.hasMedia = false;
+    controller.suggestions.value = suggestion;
+    await tester.pump();
+    expect(label, findsNothing);
+  });
+}
+
+Widget _host(Widget child) => MaterialApp(home: Scaffold(body: child));
+
+ControlCenterOverlay _center(
+  VelaPlayerController controller,
+  VoidCallback close, {
+  ShortcutCoordinator? shortcuts,
+  AppearanceStore? appearance,
+}) =>
+    ControlCenterOverlay(
+      controller: controller,
+      enhancementStatus: controller.enhancementStatus,
+      shortcutCoordinator: shortcuts,
+      appearanceStore: appearance,
+      onClose: close,
+      onImportRuntime: () async {},
+      onRemoveRuntime: () async {},
+      onSetEnhancementEnabled: (_) async {},
+      onSelectEnhancementPreset: (_) async {},
+      onRefreshPreflight: () async {},
+    );
+
+Future<void> _pumpHud(
+  WidgetTester tester,
+  _HudController controller, {
+  bool visible = true,
+  ThumbnailPreviewService? thumbnailService,
+}) async {
+  final focus = FocusNode();
+  addTearDown(focus.dispose);
+  await tester.pumpWidget(_host(PlaybackOsdOverlay(
+    controller: controller,
+    visible: visible,
+    danmakuFocusNode: focus,
+    onUserInteraction: () {},
+    onLockAutoHideChanged: (_) {},
+    thumbnailService: thumbnailService,
+  )));
+  await tester.pumpAndSettle();
+}
+
+class _HudController extends VelaPlayerController {
+  _HudController()
+    : super(
+        runtimeConfig: kTestRuntimeConfig,
+        playerBackend: ControlCenterFakePlayerBackend(),
+        qualityEngine: ControlCenterFakeQualityEngine(),
+        danmakuPipeline: ControlCenterFakeDanmakuPipeline(),
+        mediaProvider: ControlCenterFakeMediaProvider(),
+        identityResolver: ControlCenterFakeMediaProvider(),
+        historyStore: LocalWatchHistoryStore(persistToDisk: false),
+      );
+
+  final chapters = ValueNotifier<List<MediaChapter>>([]);
+  final suggestions = ValueNotifier<ChapterSkipSuggestion?>(null);
+  final position = ValueNotifier(
+    const PlaybackState(status: PlaybackStatus.playing, duration: _duration),
+  );
+  bool hasMedia = true;
+  int skips = 0;
+  int dismissals = 0;
+
+  @override
+  bool get mediaVisible => hasMedia;
+
+  @override
+  ValueListenable<List<MediaChapter>> get chaptersListenable => chapters;
+
+  @override
+  ValueListenable<ChapterSkipSuggestion?> get skipSuggestionListenable => suggestions;
+
+  @override
+  ValueListenable<PlaybackState> get playbackPositionListenable => position;
+
+  @override
+  Future<void> skipCurrentChapterSegment() async {
+    skips++;
+    suggestions.value = null;
+  }
+
+  @override
+  void dismissCurrentSkipSuggestion() {
+    dismissals++;
+    suggestions.value = null;
+  }
+
+  @override
+  void dispose() {
+    chapters.dispose();
+    suggestions.dispose();
+    position.dispose();
+    super.dispose();
+  }
+}
+
+class _Thumbnail implements ThumbnailPreviewService {
+  @override
+  Future<void> setMediaSource(String? locator, {Duration? duration}) async {}
+
+  @override
+  Future<ThumbnailPreviewResult?> requestThumbnail(Duration position) async =>
+      ThumbnailPreviewResult(
+        bucketSeconds: position.inSeconds,
+        width: 1,
+        height: 1,
+        rgbaBytes: Uint8List.fromList([0, 0, 0, 255]),
+      );
+
+  @override
+  void cancelPending() {}
+
+  @override
+  Future<void> dispose() async {}
+}

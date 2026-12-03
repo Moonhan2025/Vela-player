@@ -163,6 +163,21 @@ class DanmakuSettingsPane extends StatelessWidget {
                 (config) => config.copyWith(lineHeightScale: value),
               ),
             ),
+            ControlCenterSliderRow(
+              label: '底部弹幕避让安全边距',
+              value: filter.bottomSafeMarginPx,
+              min: 0,
+              max: 240,
+              displayValue: '${filter.bottomSafeMarginPx.round()} px',
+              sliderKey: const ValueKey<String>('danmaku-bottom-safe-margin-slider'),
+              onChanged: (value) => _toggleFilter(
+                (config) => config.copyWith(bottomSafeMarginPx: value),
+              ),
+            ),
+            const Text(
+              '防止底部固定弹幕遮挡字幕',
+              style: TextStyle(color: Colors.white38, fontSize: 10.5),
+            ),
             ControlCenterSwitchRow(
               label: '跟随视频倍速',
               switchKey: const ValueKey<String>('danmaku-follow-speed-switch'),
