@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -28,6 +29,15 @@ const _ai = CustomEnhancementSlot(
   ],
   postProcess: MpvPostProcessConfig(sharpen: 1.5),
   speedPolicy: CustomSlotSpeedPolicy.allowSpeed,
+);
+
+const _noRuntime = VelaRuntimeConfig(
+  ajiRuntimeRoot: '',
+  animejanaiConfPath: '',
+  defaultHwdec: 'no',
+  defaultMediaDir: '',
+  danmuApiEndpoint: '',
+  danmuApiLauncherPath: '',
 );
 
 void main() {
@@ -74,7 +84,7 @@ void main() {
     expect(await conf.readAsString(), '[global]\nreuse_held_frames=no\n$profile');
   });
 
-  test('digit 4 selects a pure slot without runtime, decoder lock or speed lock', () async {
+  test('shortcut slot 4 selects a pure slot without runtime, decoder lock or speed lock', () async {
     final (controller, backend) = await _pureController();
     await controller.switchQualitySlot(4);
     await controller.setRate(2.0);
@@ -85,6 +95,88 @@ void main() {
     expect(backend.properties['sharpen'], '1.0');
     expect(backend.rates.last, 2.0);
     expect(backend.vfWrites, isEmpty);
+  });
+
+  test('AI selection without a runtime stays blocked at passthrough', () async {
+    final (controller, backend) = await _pureController();
+    await controller.saveCustomSlot(_ai);
+    await controller.selectCustomSlot(_ai.id);
+
+    expect(controller.activeSlot, 0);
+    expect(controller.activeCustomSlotIdNotifier.value, isNull);
+    expect(controller.enhancementStatus.value.activation, EnhancementActivation.blocked);
+    expect(backend.vfWrites, isEmpty);
+  });
+
+  test('legacy runtime builds and activates custom AI slots without global overrides', () async {
+    final root = await Directory.systemTemp.createTemp('vela-workshop-legacy-');
+    addTearDown(() => root.delete(recursive: true));
+    final runtime = await Directory(p.join(root.path, 'runtime')).create();
+    final conf = File(p.join(runtime.path, 'animejanai.conf'));
+    await conf.writeAsString('[slot_1]\nprofile_name=RIFE\nchain_1_rife=yes\n');
+    final configFile = File(p.join(root.path, VelaRuntimeConfig.fileName));
+    await configFile.writeAsString(jsonEncode({
+      'ajiRuntimeRoot': runtime.path,
+      'animejanaiConfPath': conf.path,
+      'defaultHwdec': 'no',
+    }));
+    final config = VelaRuntimeConfig.load(
+      resolvedExecutable: p.join(root.path, 'vela.exe'),
+      workingDirectory: root.path,
+    );
+    await File(config.ajiDllPath).create(recursive: true);
+    final sourceBytes = await conf.readAsBytes();
+    final configBytes = await configFile.readAsBytes();
+    final backend = _WorkshopBackend();
+    final engine = AnimeJaNaiQualityEngine(backend: backend);
+    final store = VelaEnhancementStore(persistToDisk: false);
+    await store.save(EnhancementPreferences.defaults.copyWith(
+      runtimeSource: EnhancementRuntimeSource.byor,
+    ));
+    final overlay = File(p.join(root.path, 'userdata', 'overlay.conf'));
+    final service = VelaEnhancementService(
+      qualityEngine: engine,
+      store: store,
+      overlayPath: overlay.path,
+      statsLogPath: p.join(overlay.parent.path, 'stats.log'),
+    );
+    final controller = await _initializePlayer(
+      backend, engine, service, runtimeConfig: config,
+    );
+    await controller.saveCustomSlot(_ai);
+
+    expect(await overlay.exists(), isTrue, reason: 'Saving an AI slot builds the legacy overlay');
+    final content = await overlay.readAsString();
+    expect(content, contains('# vela-custom-slot=ai'));
+    expect(content, contains('chain_1_model_1_name=WorkshopModel'));
+    expect(service.physicalIndexForCustomSlot(_ai.id), 2);
+    await controller.openMediaItem(
+      const MediaItem(id: 'ep', providerId: 'fake', kind: MediaSourceKind.localFile,
+        displayTitle: 'Episode', locator: 'episode.mkv'),
+      showToast: false,
+    );
+    await controller.selectCustomSlot(_ai.id);
+    expect(engine.activeSlot, 2);
+    expect(controller.activeSlotSpec.customSlotId, _ai.id);
+    expect(backend.properties['sharpen'], '1.5');
+    expect(controller.enhancementStatus.value.preflight.ready, isTrue);
+
+    await controller.switchQualitySlot(0);
+    expect(engine.activeSlot, 0);
+    backend.vfWrites.clear();
+    backend.commands.clear();
+    await controller.switchQualitySlot(4);
+    expect(engine.activeSlot, 2);
+    expect(controller.activeCustomSlotIdNotifier.value, _ai.id);
+    expect(backend.commands, contains(equals(['vf-command', 'aji', 'slot', '2'])));
+    expect(backend.vfWrites, isEmpty);
+
+    await controller.deleteCustomSlot(_ai.id);
+    expect(engine.activeSlot, 0);
+    expect(service.physicalIndexForCustomSlot(_ai.id), isNull);
+    expect(await overlay.readAsString(), isNot(contains('# vela-custom-slot=ai')));
+    expect(await conf.readAsBytes(), sourceBytes);
+    expect(await configFile.readAsBytes(), configBytes);
   });
 
   test('a persisted experimental slot still requires explicit selection after restart', () async {
@@ -356,18 +448,12 @@ Future<(VelaPlayerController, _WorkshopBackend)> _pureController({
 Future<VelaPlayerController> _initializePlayer(
   _WorkshopBackend backend,
   AnimeJaNaiQualityEngine engine,
-  VelaEnhancementService service,
-) async {
+  VelaEnhancementService service, {
+  VelaRuntimeConfig runtimeConfig = _noRuntime,
+}) async {
   final media = ControlCenterFakeMediaProvider();
   final controller = VelaPlayerController(
-    runtimeConfig: const VelaRuntimeConfig(
-      ajiRuntimeRoot: '',
-      animejanaiConfPath: '',
-      defaultHwdec: 'no',
-      defaultMediaDir: '',
-      danmuApiEndpoint: '',
-      danmuApiLauncherPath: '',
-    ),
+    runtimeConfig: runtimeConfig,
     playerBackend: backend,
     qualityEngine: engine,
     enhancementService: service,
@@ -385,6 +471,7 @@ class _WorkshopBackend extends ControlCenterFakePlayerBackend {
   final logs = StreamController<BackendLogEntry>.broadcast();
   final properties = <String, String>{'sharpen': '0.35'};
   final vfWrites = <String>[];
+  final commands = <List<String>>[];
   final sharpenWrites = <String>[];
   final rates = <double>[];
   Future<void> Function()? waitForWidth;
@@ -408,6 +495,11 @@ class _WorkshopBackend extends ControlCenterFakePlayerBackend {
   @override
   Future<void> setRate(double rate) async {
     rates.add(rate);
+  }
+
+  @override
+  Future<void> sendEngineCommand(List<String> command) async {
+    commands.add(command);
   }
 
   @override

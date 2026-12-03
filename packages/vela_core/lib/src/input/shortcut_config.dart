@@ -601,11 +601,21 @@ ShortcutConfig _buildDefaultShortcutConfig() => const ShortcutConfig(
     ShortcutAction.switchQualitySlot3: ShortcutBinding(
       primary: ShortcutChord(usbHidUsage: 0x00070021),
     ),
-    ShortcutAction.switchQualitySlot4: ShortcutBinding.unbound,
-    ShortcutAction.switchQualitySlot5: ShortcutBinding.unbound,
-    ShortcutAction.switchQualitySlot6: ShortcutBinding.unbound,
-    ShortcutAction.switchQualitySlot7: ShortcutBinding.unbound,
-    ShortcutAction.switchQualitySlot8: ShortcutBinding.unbound,
+    ShortcutAction.switchQualitySlot4: ShortcutBinding(
+      primary: ShortcutChord(usbHidUsage: 0x00070022),
+    ),
+    ShortcutAction.switchQualitySlot5: ShortcutBinding(
+      primary: ShortcutChord(usbHidUsage: 0x00070023),
+    ),
+    ShortcutAction.switchQualitySlot6: ShortcutBinding(
+      primary: ShortcutChord(usbHidUsage: 0x00070024),
+    ),
+    ShortcutAction.switchQualitySlot7: ShortcutBinding(
+      primary: ShortcutChord(usbHidUsage: 0x00070025),
+    ),
+    ShortcutAction.switchQualitySlot8: ShortcutBinding(
+      primary: ShortcutChord(usbHidUsage: 0x00070026),
+    ),
     ShortcutAction.switchQualitySlot9: ShortcutBinding.unbound,
     ShortcutAction.cycleAudioTrack: ShortcutBinding(
       primary: ShortcutChord(usbHidUsage: 0x00070004),

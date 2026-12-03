@@ -81,6 +81,11 @@ class VelaEnhancementService {
   EnhancementRangeStatus _rangeStatus = EnhancementRangeStatus.unknown;
   QualityRuntimeConfig? _activeRuntimeConfig;
   QualityRuntimeConfig? _legacySourceConfig;
+  ({
+    QualityRuntimeConfig config,
+    List<CustomEnhancementSlot> aiSlots,
+    GlobalEngineOverrides overrides,
+  })? _loadedLegacyOverlay;
   GlobalEngineOverrides _loadedGlobalOverrides = GlobalEngineOverrides.defaults;
   String? _lastError;
   bool _mediaOpen = false;
@@ -819,8 +824,24 @@ class VelaEnhancementService {
     final enabled = _preferences.enabled;
     final preset = _preferences.preset;
     final custom = _preferences.activeCustomSlot;
+
+    String? overlayError;
+    if (!_isRuntimeBound) {
+      try {
+        await _reloadLegacyOverlay(generation, force: writeOverlay);
+      } catch (_) {
+        overlayError = '无法更新增强配置，已回退原画直通。';
+      }
+      if (_isStale(generation)) return _status;
+    }
+
     if (custom?.requiresAiRuntime == true) {
-      await _activateCustomAiSlot(custom!, generation, writeOverlay: writeOverlay);
+      if (overlayError == null) {
+        await _activateCustomAiSlot(custom!, generation, writeOverlay: writeOverlay);
+      } else {
+        _lastError = overlayError;
+        await _safeSwitchTo(0);
+      }
       if (!_isStale(generation)) _status = _computeStatus();
       return _status;
     }
@@ -834,17 +855,7 @@ class VelaEnhancementService {
         !_isBypassedByRange() &&
         preflight.ready && custom == null;
 
-    String? overlayError;
     final inspection = _inspection;
-    if (!_isRuntimeBound && (writeOverlay ||
-        (_legacySourceConfig == null && _preferences.globalEngineOverrides.hasOverrides))) {
-      try {
-        await _reloadLegacyGlobalOverrides(generation);
-      } catch (_) {
-        overlayError = '无法更新增强配置，已回退原画直通。';
-      }
-      if (_isStale(generation)) return _status;
-    }
     if ((writeOverlay || missingBinding) &&
         !shouldActivate &&
         inspection != null &&
@@ -1037,30 +1048,37 @@ class VelaEnhancementService {
   }) async {
     if (!_noChainsLatch) _lastError = null;
     final inspection = _inspection;
-    final bypass = _isBypassedByRange();
-    final ready = _customPreflight(custom).ready;
-    if (!ready || bypass || _noChainsLatch) {
+    final canActivate = !_isBypassedByRange() &&
+        !_noChainsLatch &&
+        _customPreflight(custom).ready;
+    if (!canActivate) {
       await _safeSwitchTo(0);
       if (_isStale(generation)) return;
     }
-    if (inspection == null || inspection.confContent == null) return;
-    if ((!ready || bypass || _noChainsLatch) && !writeOverlay) return;
+    final hasConf = inspection != null && inspection.confContent != null;
+    if (!canActivate && (!writeOverlay || !hasConf)) return;
+    final engine = qualityEngine;
     try {
-      final overlay = await _buildOverlay(inspection);
-      if (_isStale(generation)) return;
-      final config = _runtimeConfigFor(inspection, overlay.overlayPath);
-      final slots = await _loadEngineProfile(config, overlay);
-      if (_isStale(generation)) return;
-      _activeRuntimeConfig = config;
-      if (!ready || bypass || _noChainsLatch) return;
-      final index = overlay.customSlotPhysicalIndices[custom.id];
+      final List<QualitySlotSpec> slots;
+      String? signature;
+      if (hasConf) {
+        final overlay = await _buildOverlay(inspection);
+        if (_isStale(generation)) return;
+        final config = _runtimeConfigFor(inspection, overlay.overlayPath);
+        slots = await _loadEngineProfile(config, overlay);
+        if (_isStale(generation)) return;
+        _activeRuntimeConfig = config;
+        signature = AnimeJaNaiQualityEngine.profileSignature(config, overlay.content);
+      } else {
+        slots = engine.availableSlots;
+      }
+      if (!canActivate) return;
+      final index = _customSlotPhysicalIndices[custom.id];
       if (index == null || !slots.any((slot) =>
           slot.slotIndex == index && slot.customSlotId == custom.id)) {
         throw StateError('未找到自定义增强槽位');
       }
-      final engine = qualityEngine;
-      final signature = AnimeJaNaiQualityEngine.profileSignature(config, overlay.content);
-      final result = engine is! AnimeJaNaiQualityEngine &&
+      final result = signature != null && engine is! AnimeJaNaiQualityEngine &&
               engine.isFilterAttached && signature != _mountedRuntimeSignature
           ? await engine.rebuildFilterChain(index)
           : await engine.switchSlot(index);
@@ -1094,11 +1112,22 @@ class VelaEnhancementService {
     return slots;
   }
 
-  Future<void> _reloadLegacyGlobalOverrides(int generation) async {
+  Future<void> _reloadLegacyOverlay(int generation, {required bool force}) async {
     final engine = qualityEngine;
+    if (engine is! AnimeJaNaiQualityEngine) return;
     final overrides = _preferences.globalEngineOverrides;
-    if (engine is! AnimeJaNaiQualityEngine ||
-        (_legacySourceConfig == null && !overrides.hasOverrides)) {
+    final customSlots = _preferences.customSlots;
+    final aiSlots = customSlots.where((slot) => slot.requiresAiRuntime).toList();
+    if (_legacySourceConfig == null && !overrides.hasOverrides && aiSlots.isEmpty) {
+      return;
+    }
+    final loaded = _loadedLegacyOverlay;
+    if (!force &&
+        loaded != null &&
+        identical(engine.runtimeConfig, loaded.config) &&
+        identical(_activeRuntimeConfig, loaded.config) &&
+        identical(overrides, loaded.overrides) &&
+        listEquals(aiSlots, loaded.aiSlots)) {
       return;
     }
     final source = _legacySourceConfig ?? engine.runtimeConfig;
@@ -1112,18 +1141,25 @@ class VelaEnhancementService {
     final overlay = await EnhancementConfOverlay.build(
       sourceConfPath: source.animejanaiConfPath,
       overlayPath: _overlayPath,
+      customSlots: customSlots,
       globalEngineOverrides: overrides,
       persistToDisk: persistToDisk,
     );
     if (_isStale(generation)) return;
-    _legacySourceConfig = source;
-    await _loadEngineProfile(QualityRuntimeConfig(
+    final config = QualityRuntimeConfig(
       ajiDllPath: source.ajiDllPath,
       animejanaiConfPath: normalizeRuntimePath(overlay.overlayPath),
       modelDir: source.modelDir,
       rifeModelDir: source.rifeModelDir,
       statsLogPath: normalizeRuntimePath(_statsLogPath),
-    ), overlay);
+    );
+    // Keep the original source even if loading is superseded by a refresh.
+    _legacySourceConfig = source;
+    await _loadEngineProfile(config, overlay);
+    if (_isStale(generation)) return;
+    _loadedLegacyOverlay = (config: config, aiSlots: aiSlots, overrides: overrides);
+    _customSlotPhysicalIndices = overlay.customSlotPhysicalIndices;
+    _activeRuntimeConfig = config;
   }
 
   Future<T> _serializeRuntime<T>(Future<T> Function() action) {
@@ -1327,16 +1363,35 @@ class VelaEnhancementService {
     );
   }
 
-  EnhancementPreflightResult _customPreflight(CustomEnhancementSlot slot) =>
-      evaluateEnhancementPreflight(EnhancementPreflightInput(
-        gpu: _gpuInfo(),
-        files: _filesForCustomSlot(slot),
-        preset: _presetForCustomSlot(slot),
-        byorBound: _isRuntimeBound,
-        byorVerified: _inspection?.verified ?? false,
-        presetSlotAvailable: true,
-        runtimeSource: _preferences.runtimeSource,
-      ));
+  EnhancementPreflightResult _customPreflight(CustomEnhancementSlot slot) {
+    final engine = qualityEngine;
+    final legacyConfig = _loadedLegacyOverlay?.config;
+    final index = _customSlotPhysicalIndices[slot.id];
+    // The legacy runtime is configured externally. The loaded slot and DLL
+    // are the prerequisites for letting the engine attempt activation.
+    if (!_isRuntimeBound &&
+        engine is AnimeJaNaiQualityEngine &&
+        legacyConfig != null &&
+        identical(engine.runtimeConfig, legacyConfig) &&
+        identical(_activeRuntimeConfig, legacyConfig) &&
+        index != null &&
+        engine.slotByIndex(index)?.customSlotId == slot.id &&
+        File(legacyConfig.ajiDllPath).existsSync()) {
+      return EnhancementPreflightResult(
+        gpuTier: classifyEnhancementGpu(_gpuInfo()),
+        items: const [],
+      );
+    }
+    return evaluateEnhancementPreflight(EnhancementPreflightInput(
+      gpu: _gpuInfo(),
+      files: _filesForCustomSlot(slot),
+      preset: _presetForCustomSlot(slot),
+      byorBound: _isRuntimeBound,
+      byorVerified: _inspection?.verified ?? false,
+      presetSlotAvailable: true,
+      runtimeSource: _preferences.runtimeSource,
+    ));
+  }
 
   static EnhancementConfigurableSlot? _configurableSlot(EnhancementPreset preset) =>
       switch (preset) {
