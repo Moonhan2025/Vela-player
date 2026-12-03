@@ -11,7 +11,7 @@ import '../media/recent_thumb_cache.dart';
 import 'appearance_tokens_ext.dart';
 import 'vela_brand_mark.dart';
 
-const String kEmptyStageHomeSubtitle = '';
+const String kEmptyStageHomeSubtitle = '拖放本地番剧、字幕或弹幕开始播放';
 
 /// Opaque `#0D0D0D` empty home page obeying ADR-001's zero-bleed-through guard.
 class EmptyStageHome extends StatelessWidget {

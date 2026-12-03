@@ -52,11 +52,20 @@ class _QualitySlotPopoverState extends State<_QualitySlotPopover> {
               enhancement.qualitySlotsNotifier,
               enhancement.filterFailedNotifier,
               enhancement.busyNotifier,
+              controller.openingMediaNotifier,
             ]),
             builder: (context, _) {
               final status = enhancement.statusNotifier.value;
               final filterFailed = enhancement.filterFailedNotifier.value;
               final slots = enhancement.qualitySlotsNotifier.value;
+              final builtIn = slots.where((slot) => slot.customSlotId == null);
+              final availableLabels = builtIn.map(qualitySlotPrimaryLabel).toSet();
+              final missingLabels = controller.enhancementService == null
+                  ? const <String>[]
+                  : EnhancementPreset.values
+                      .map((preset) => preset.displayName)
+                      .where((label) => !availableLabels.contains(label));
+              final custom = slots.where((slot) => slot.customSlotId != null);
               final warning = switch (status.activation) {
                 EnhancementActivation.bypassed => status.headline,
                 _ when filterFailed => '增强滤镜失效，已回退原画',
@@ -106,28 +115,44 @@ class _QualitySlotPopoverState extends State<_QualitySlotPopover> {
                   Flexible(
                     child: ConstrainedBox(
                       constraints: const BoxConstraints(maxHeight: 5 * 36),
-                      child: Scrollbar(
-                        controller: _scrollController,
-                        thumbVisibility: slots.length > 5,
-                        thickness: 3,
-                        child: SingleChildScrollView(
+                      child: _withScrollbar(slots.length + missingLabels.length, SingleChildScrollView(
                           controller: _scrollController,
                           child: Column(
                             children: [
-                              for (final slot in slots)
+                              for (final slot in builtIn)
                                 _buildSlotTile(
-                                  slot,
+                                  qualitySlotPrimaryLabel(slot),
                                   selected: slot.slotIndex == enhancement.activeSlot,
                                   accent: tokens.accentColor,
                                   inactiveFill: tokens.insetSurfaceColor,
                                   onTap: controller.busy
                                       ? null
-                                      : () => unawaited(controller.switchQualitySlot(slot.slotIndex)),
+                                      : () => unawaited(enhancement.switchQualitySlot(
+                                          slot.slotIndex, shortcut: false,
+                                        )),
+                                ),
+                              for (final label in missingLabels)
+                                _buildSlotTile(
+                                  label,
+                                  selected: false,
+                                  accent: tokens.accentColor,
+                                  inactiveFill: tokens.insetSurfaceColor,
+                                  onTap: null,
+                                  available: false,
+                                ),
+                              for (final slot in custom)
+                                _buildSlotTile(
+                                  slot.name,
+                                  selected: slot.slotIndex == enhancement.activeSlot,
+                                  accent: tokens.accentColor,
+                                  inactiveFill: tokens.insetSurfaceColor,
+                                  onTap: controller.busy ? null : () => unawaited(
+                                    controller.selectCustomSlot(slot.customSlotId!),
+                                  ),
                                 ),
                             ],
                           ),
-                        ),
-                      ),
+                      )),
                     ),
                   ),
                   if (widget.onOpenEnhancementCenter != null) ...[
@@ -167,12 +192,31 @@ class _QualitySlotPopoverState extends State<_QualitySlotPopover> {
     );
   }
 
+  Widget _withScrollbar(int count, Widget child) {
+    final scrollView = ScrollConfiguration(
+      behavior: ScrollConfiguration.of(context).copyWith(scrollbars: false),
+      child: child,
+    );
+    if (count <= 5) return scrollView;
+    return Scrollbar(
+      controller: _scrollController,
+      thumbVisibility: true,
+      thickness: 3,
+      radius: const Radius.circular(2),
+      child: Padding(
+        padding: const EdgeInsets.only(right: 5),
+        child: scrollView,
+      ),
+    );
+  }
+
   Widget _buildSlotTile(
-    QualitySlotSpec slot, {
+    String label, {
     required bool selected,
     required Color accent,
     required Color inactiveFill,
     required VoidCallback? onTap,
+    bool available = true,
   }) {
     final radius = BorderRadius.circular(VelaVisualTokens.radiusControl);
     return Padding(
@@ -199,11 +243,11 @@ class _QualitySlotPopoverState extends State<_QualitySlotPopover> {
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  qualitySlotPrimaryLabel(slot),
+                  label,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    color: Colors.white,
+                  style: TextStyle(
+                    color: available ? Colors.white : Colors.white38,
                     fontSize: VelaVisualTokens.fontSizeLabel,
                     fontWeight: FontWeight.w600,
                   ),

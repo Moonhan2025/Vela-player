@@ -34,6 +34,8 @@ class _TracksAndSpeedPopoverState extends State<_TracksAndSpeedPopover> {
   /// [TrackInfo.isSelected] snapshot.
   String? _engineSid;
   bool _sidResolved = false;
+  double? _dragScale;
+  double? _dragPosition;
 
   VelaPlayerController get _controller => widget.controller;
 
@@ -97,13 +99,18 @@ class _TracksAndSpeedPopoverState extends State<_TracksAndSpeedPopover> {
   }
 
   @override
-  Widget build(BuildContext context) => ValueListenableBuilder<int>(
-    valueListenable: _controller.enhancementCoordinator.activeSlotNotifier,
-    builder: (context, _, _) => _buildMenu(),
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: Listenable.merge([
+      _controller.enhancementCoordinator.activeSlotNotifier,
+      _controller.secondarySubtitleTrackIdNotifier,
+      _controller.playbackPreferencesNotifier,
+    ]),
+    builder: (context, _) => _buildMenu(context),
   );
 
-  Widget _buildMenu() {
+  Widget _buildMenu(BuildContext context) {
     final controller = _controller;
+    final accent = VelaAppearanceScope.of(context).accentColor;
     final state = controller.playbackState;
     final speedLocked = controller.speedLocked;
     final audioTracks =
@@ -146,7 +153,7 @@ class _TracksAndSpeedPopoverState extends State<_TracksAndSpeedPopover> {
                         )
                       : Text('${speed}x'),
                   selected: (state.rate - speed).abs() < 0.02,
-                  selectedColor: const Color(0xFF00AEEC),
+                  selectedColor: accent,
                   onSelected: (_) {
                     if (speedLocked && speed > 1.0) {
                       // Locked speeds route to the settings drawer instead of
@@ -252,9 +259,101 @@ class _TracksAndSpeedPopoverState extends State<_TracksAndSpeedPopover> {
               selected: _isSubtitleTrackSelected(t),
               onTap: () => _selectSubtitle(t.id),
             ),
+          const Divider(color: Colors.white12, height: 18),
+          ..._subtitlePresentation(context, subTracks, accent),
         ],
       ),
     );
+  }
+
+  List<Widget> _subtitlePresentation(
+    BuildContext context,
+    List<TrackInfo> tracks,
+    Color accent,
+  ) {
+    final selected = _controller.secondarySubtitleTrackIdNotifier.value;
+    final options = {
+      for (final track in tracks)
+        if (track.id == selected || !_isSubtitleTrackSelected(track))
+          track.id: track,
+    };
+    final config =
+        _controller.playbackPreferencesNotifier.value.subtitlePresentation;
+    final scale = _dragScale ?? config.scale;
+    final position = _dragPosition ?? config.verticalPos.toDouble();
+    const defaults = SubtitlePresentationConfig.defaults;
+    return [
+      const Text('副字幕', style: TextStyle(
+        fontSize: VelaTypographyTokens.body,
+        fontWeight: FontWeight.w700,
+      )),
+      DropdownButton<String>(
+        key: const ValueKey('osd-secondary-subtitle'),
+        isExpanded: true,
+        value: options.containsKey(selected) ? selected : '',
+        focusColor: accent.withValues(alpha: 0.16),
+        dropdownColor: VelaAppearanceScope.of(context).surfaceColor,
+        style: const TextStyle(
+          color: Colors.white,
+          fontSize: VelaTypographyTokens.label,
+        ),
+        items: [
+          const DropdownMenuItem(value: '', child: Text('关闭')),
+          for (final track in options.values)
+            DropdownMenuItem(
+              value: track.id,
+              child: Text(_trackLabel(track), overflow: TextOverflow.ellipsis),
+            ),
+        ],
+        onChanged: (value) => unawaited(
+          _controller.setSecondarySubtitleTrack(value == '' ? null : value),
+        ),
+      ),
+      Text('字幕字号 ${(scale * 100).round()}%', style: const TextStyle(
+        fontSize: VelaTypographyTokens.label,
+      )),
+      Slider(
+        key: const ValueKey('osd-subtitle-scale'),
+        value: scale,
+        min: SubtitlePresentationConfig.minScale,
+        max: SubtitlePresentationConfig.maxScale,
+        divisions: 30,
+        activeColor: accent,
+        label: '${(scale * 100).round()}%',
+        onChanged: (value) => setState(() => _dragScale = value),
+        onChangeEnd: (value) async {
+          await _controller.setSubtitleScale(value);
+          if (mounted && _dragScale == value) setState(() => _dragScale = null);
+        },
+      ),
+      Text('垂直位置 ${position.round()}', style: const TextStyle(
+        fontSize: VelaTypographyTokens.label,
+      )),
+      Slider(
+        key: const ValueKey('osd-subtitle-position'),
+        value: position,
+        min: SubtitlePresentationConfig.minVerticalPos.toDouble(),
+        max: SubtitlePresentationConfig.maxVerticalPos.toDouble(),
+        divisions: 150,
+        activeColor: accent,
+        label: '${position.round()}',
+        onChanged: (value) => setState(() => _dragPosition = value),
+        onChangeEnd: (value) async {
+          await _controller.setSubtitleVerticalPos(value.round());
+          if (mounted && _dragPosition == value) setState(() => _dragPosition = null);
+        },
+      ),
+      TextButton(
+        style: TextButton.styleFrom(foregroundColor: accent),
+        onPressed: () {
+          unawaited(_controller.setSubtitleScale(defaults.scale));
+          unawaited(_controller.setSubtitleVerticalPos(defaults.verticalPos));
+        },
+        child: const Text('复位字幕样式', style: TextStyle(
+          fontSize: VelaTypographyTokens.label,
+        )),
+      ),
+    ];
   }
 
   static String _trackLabel(TrackInfo t) {
@@ -283,7 +382,7 @@ class _TrackOptionTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return InkWell(
-      borderRadius: BorderRadius.circular(8),
+      borderRadius: VelaVisualTokensFlutterX.controlRadius,
       onTap: onTap,
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
@@ -292,7 +391,7 @@ class _TrackOptionTile extends StatelessWidget {
             Icon(
               selected ? Icons.check_circle_rounded : Icons.circle_outlined,
               size: 14,
-              color: selected ? const Color(0xFF00AEEC) : Colors.white38,
+              color: selected ? VelaAppearanceScope.of(context).accentColor : Colors.white38,
             ),
             const SizedBox(width: 8),
             Expanded(
@@ -302,7 +401,7 @@ class _TrackOptionTile extends StatelessWidget {
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
                   color: selected ? Colors.white : Colors.white70,
-                  fontSize: 12,
+                  fontSize: VelaTypographyTokens.label,
                 ),
               ),
             ),

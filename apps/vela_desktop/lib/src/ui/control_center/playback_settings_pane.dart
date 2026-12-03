@@ -156,6 +156,15 @@ class PlaybackSettingsPane extends StatelessWidget {
             ],
             const SizedBox(height: 14),
             const ControlCenterSectionTitle(title: '音轨与字幕'),
+            ControlCenterSwitchRow(
+              label: '自动加载同目录 Fonts 字体',
+              description: '载入视频同级 Fonts/ 目录的字体，切换剧集时自动更新。',
+              value: prefs.subtitlePresentation.autoLoadSiblingFonts,
+              switchKey: const ValueKey('playback-sibling-fonts'),
+              onChanged: (value) =>
+                  unawaited(controller.setAutoLoadSiblingFonts(value)),
+            ),
+            const SizedBox(height: 10),
             _PlaybackTextSetting(
               key: const ValueKey('playback-audio-languages'),
               label: '默认音轨语言',

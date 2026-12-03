@@ -1327,6 +1327,38 @@ class _VelaShellPageState extends State<VelaShellPage>
                       onBindSlot: ctrl.setSlotBinding,
                     ),
                   ),
+                ListenableBuilder(
+                  listenable: ctrl.enhancementCoordinator.busyNotifier,
+                  builder: (context, _) => ctrl.enhancementCoordinator.busy
+                      ? IgnorePointer(
+                          key: const ValueKey('enhancement-busy-indicator'),
+                          child: Center(
+                            child: DecoratedBox(
+                              decoration: BoxDecoration(
+                                color: VelaAppearanceScope.of(context)
+                                    .surfaceColor.withValues(alpha: 0.6),
+                                borderRadius: VelaVisualTokensFlutterX.cardRadius,
+                              ),
+                              child: Padding(
+                                padding: const EdgeInsets.all(14),
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2.5,
+                                  color: VelaAppearanceScope.of(context).accentColor,
+                                ),
+                              ),
+                            ),
+                          ),
+                        )
+                      : const SizedBox.shrink(),
+                ),
+                Positioned(
+                  top: 56,
+                  left: 18,
+                  child: ValueListenableBuilder<VelaToastMessage?>(
+                    valueListenable: ctrl.toastListenable,
+                    builder: (context, toast, _) => VelaLeftSlideToast(toast: toast),
+                  ),
+                ),
                 if (!_splashDone)
                   Positioned.fill(
                     child: IgnorePointer(
@@ -1461,29 +1493,6 @@ class _VelaShellPageState extends State<VelaShellPage>
                     },
                   ),
                 ),
-              ),
-              if (ctrl.busy)
-                const IgnorePointer(
-                  child: Center(
-                    child: DecoratedBox(
-                      decoration: BoxDecoration(
-                        color: Color(0x9912141A),
-                        borderRadius: BorderRadius.all(Radius.circular(12)),
-                      ),
-                      child: Padding(
-                        padding: EdgeInsets.all(14),
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2.5,
-                          color: Color(0xFFFB7299),
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              Positioned(
-                top: 56,
-                left: 18,
-                child: VelaLeftSlideToast(toast: ctrl.activeToast),
               ),
               Positioned(
                 top: 18,

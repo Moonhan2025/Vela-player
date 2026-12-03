@@ -1,13 +1,20 @@
 import 'dart:async';
+import 'dart:convert';
 
+import 'package:file_selector/file_selector.dart';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:vela_core/vela_core.dart';
 
+import '../../app/vela_player_controller.dart';
+import '../appearance_tokens_ext.dart';
 import '../enhancement_status_capsule.dart';
 import '../slot_labels.dart';
+import '../vela_toast.dart';
 import 'control_center_widgets.dart';
+import 'custom_slot_risk_dialog.dart';
+import 'custom_slot_workshop_dialog.dart';
 import 'managed_enhancement_widgets.dart';
 
 /// Shell-less enhancement centre pane ("NVIDIA AI 增强（AJI 原生加速）").
@@ -45,6 +52,7 @@ class EnhancementCenterPane extends StatefulWidget {
     this.availableChainOptions = const [],
     this.slotBindings = EnhancementSlotBindings.defaults,
     this.onBindSlot,
+    this.workshop,
   });
 
   final EnhancementStatus status;
@@ -70,6 +78,7 @@ class EnhancementCenterPane extends StatefulWidget {
   final EnhancementSlotBindings slotBindings;
   final Future<void> Function(EnhancementConfigurableSlot slot, String? optionId)?
       onBindSlot;
+  final Widget? workshop;
 
   @override
   State<EnhancementCenterPane> createState() => _EnhancementCenterPaneState();
@@ -306,6 +315,7 @@ class _EnhancementCenterPaneState extends State<EnhancementCenterPane> {
                   : (id) => unawaited(_run(() => widget.onBindSlot!(slot, id))),
             ),
           ),
+        ?widget.workshop,
         const SizedBox(height: 6),
         const ControlCenterSectionTitle(title: '运行时来源'),
         RuntimeSourceSwitcherCard(
@@ -514,6 +524,291 @@ class _EnhancementCenterPaneState extends State<EnhancementCenterPane> {
     );
   }
 }
+
+class CustomSlotWorkshopSection extends StatefulWidget {
+  const CustomSlotWorkshopSection({super.key, required this.controller});
+
+  final VelaPlayerController controller;
+
+  @override
+  State<CustomSlotWorkshopSection> createState() => _CustomSlotWorkshopSectionState();
+}
+
+class _CustomSlotWorkshopSectionState extends State<CustomSlotWorkshopSection> {
+  bool _working = false;
+  int _nextId = 0;
+  VelaPlayerController get _controller => widget.controller;
+  List<CustomEnhancementSlot> get _slots => _controller.customSlotsNotifier.value;
+  bool get _full => _slots.length >= kMaxCustomEnhancementSlots;
+
+  String _newId() {
+    String id;
+    do {
+      id = 'workshop-${DateTime.now().microsecondsSinceEpoch}-${_nextId++}';
+    } while (_slots.any((slot) => slot.id == id));
+    return id;
+  }
+
+  Future<void> _run(Future<void> Function() action) async {
+    if (_working || _controller.busy) return;
+    setState(() => _working = true);
+    try {
+      await action();
+    } on FormatException {
+      if (mounted) _controller.pushToast('方案 JSON 无效', kind: VelaToastKind.error);
+    } catch (_) {
+      if (mounted) _controller.pushToast('画质方案操作失败', kind: VelaToastKind.error);
+    } finally {
+      if (mounted) setState(() => _working = false);
+    }
+  }
+
+  Future<void> _edit([CustomEnhancementSlot? existing]) async {
+    if (existing == null && _full) return;
+    final overrides = _controller.globalEngineOverridesNotifier.value;
+    final result = await CustomSlotWorkshopDialog.show(
+      context,
+      slot: existing ?? CustomEnhancementSlot(id: _newId(), name: ''),
+      globalOverrides: overrides,
+      upscaleModels: _controller.discoverAvailableUpscaleModels(),
+      rifeModels: _controller.discoverAvailableRifeModels(),
+      creating: existing == null,
+    );
+    if (result == null || !mounted || (existing == null && _full)) return;
+    if (existing != null && !_slots.any((slot) => slot.id == existing.id)) return;
+    final (slot, nextOverrides) = result;
+    final controller = _controller;
+    await controller.saveCustomSlot(slot);
+    if (nextOverrides != overrides) {
+      await controller.updateGlobalEngineOverrides(nextOverrides);
+    }
+  }
+
+  Future<bool> _confirmRisks(CustomEnhancementSlot slot) async {
+    for (final feature in slot.activeHighRiskFeatures) {
+      if (!mounted || !await CustomSlotRiskDialog.confirm(context, feature)) return false;
+    }
+    return mounted;
+  }
+
+  Future<void> _import() async {
+    if (_full) return;
+    final file = await openFile(acceptedTypeGroups: const [
+      XTypeGroup(label: '画质方案 JSON', extensions: ['json']),
+    ]);
+    if (file == null || !mounted || _full) return;
+    final decoded = jsonDecode(await file.readAsString());
+    if (decoded is! Map<String, dynamic>) throw const FormatException();
+    final raw = decoded['extraRawKeys'];
+    if (raw != null && (raw is! Map<String, dynamic> ||
+        raw.values.any((value) => value is! String) ||
+        !validateCustomSlotRawIni(raw.cast<String, String>()).isValid)) {
+      throw const FormatException();
+    }
+    final slot = CustomEnhancementSlot.fromImportJson(decoded, overrideId: _newId());
+    if (slot == null) throw const FormatException();
+    if (mounted && !_full && await _confirmRisks(slot) && !_full) {
+      await _controller.saveCustomSlot(slot);
+    }
+  }
+
+  Future<void> _clone({CustomEnhancementSlot? slot, EnhancementPreset? preset}) async {
+    if (_full || (slot != null && !await _confirmRisks(slot))) return;
+    if (!mounted || _full) return;
+    final clone = await _controller.cloneToCustomSlot(
+      fromCustomSlotId: slot?.id,
+      fromBuiltInPreset: preset,
+    );
+    if (mounted && clone == null) {
+      _controller.pushToast(_full ? '最多可创建 5 个方案' : '当前预设尚无可克隆的增强链');
+    }
+  }
+
+  Future<void> _move(CustomEnhancementSlot slot, {required bool down}) async {
+    final slots = _slots;
+    final index = slots.indexWhere((current) => current.id == slot.id);
+    final target = down ? index + 1 : index - 1;
+    if (index < 0 || target < 0 || target >= slots.length) return;
+    await _controller.reorderCustomSlots(index, down ? target + 1 : target);
+  }
+
+  Future<void> _export(CustomEnhancementSlot slot) async {
+    final text = const JsonEncoder.withIndent('  ').convert(slot.toSanitizedExportJson());
+    await Clipboard.setData(ClipboardData(text: text));
+    if (mounted) _controller.pushToast('JSON 已复制，已剥离本机 GLSL 路径');
+  }
+
+  Future<void> _delete(CustomEnhancementSlot slot) async {
+    final tokens = VelaAppearanceScope.of(context);
+    final active = _controller.activeCustomSlotIdNotifier.value == slot.id;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        backgroundColor: tokens.surfaceColor,
+        shape: const RoundedRectangleBorder(
+          borderRadius: VelaVisualTokensFlutterX.dialogRadius,
+        ),
+        title: Text('删除「${slot.name}」？', style: const TextStyle(
+          fontSize: VelaTypographyTokens.title,
+        )),
+        content: active ? const Text(
+          '删除正在使用的方案后会自动回到原画（S0）。',
+          style: TextStyle(fontSize: VelaTypographyTokens.body),
+        ) : null,
+        actions: [
+          TextButton(
+            style: TextButton.styleFrom(foregroundColor: tokens.accentColor),
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('取消'),
+          ),
+          TextButton(
+            style: TextButton.styleFrom(foregroundColor: kControlCenterWarning),
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('删除'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true && mounted) await _controller.deleteCustomSlot(slot.id);
+  }
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: Listenable.merge([
+      _controller.customSlotsNotifier,
+      _controller.activeCustomSlotIdNotifier,
+      _controller.enhancementCoordinator.busyNotifier,
+      _controller.openingMediaNotifier,
+    ]),
+    builder: (context, _) {
+      final tokens = VelaAppearanceScope.of(context);
+      final actionsEnabled = !_working && !_controller.busy;
+      final canAdd = actionsEnabled && !_full;
+      final slots = _slots;
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const SizedBox(height: 8),
+          ControlCenterSectionTitle(title: '自定义扩展槽（${slots.length} / $kMaxCustomEnhancementSlots）'),
+          Wrap(
+            spacing: 8,
+            runSpacing: 4,
+            children: [
+              TextButton.icon(
+                key: const ValueKey('custom-slot-new'),
+                style: TextButton.styleFrom(foregroundColor: tokens.accentColor),
+                onPressed: canAdd ? () => unawaited(_run(_edit)) : null,
+                icon: const Icon(Icons.add, size: 16),
+                label: const Text('新建方案'),
+              ),
+              TextButton(
+                key: const ValueKey('custom-slot-import'),
+                style: TextButton.styleFrom(foregroundColor: tokens.accentColor),
+                onPressed: canAdd ? () => unawaited(_run(_import)) : null,
+                child: const Text('导入 JSON'),
+              ),
+              PopupMenuButton<EnhancementPreset>(
+                key: const ValueKey('custom-slot-clone-preset'),
+                enabled: canAdd,
+                tooltip: '克隆内置预设',
+                color: tokens.surfaceColor,
+                onSelected: (preset) => unawaited(_run(() => _clone(preset: preset))),
+                itemBuilder: (_) => [
+                  for (final preset in EnhancementPreset.values)
+                    PopupMenuItem(value: preset, child: Text(preset.displayName)),
+                ],
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                  child: Text('克隆内置预设', style: TextStyle(
+                    color: canAdd ? tokens.accentColor : Colors.white38,
+                    fontSize: VelaTypographyTokens.label,
+                  )),
+                ),
+              ),
+            ],
+          ),
+          if (_full) const Text('最多可创建 5 个方案', style: TextStyle(
+            color: Colors.white54,
+            fontSize: VelaTypographyTokens.caption,
+          )),
+          for (final (index, slot) in slots.indexed)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: _slotCard(slot, index, actionsEnabled, canAdd, tokens),
+            ),
+          const SizedBox(height: 8),
+        ],
+      );
+    },
+  );
+
+  Widget _slotCard(
+    CustomEnhancementSlot slot,
+    int index,
+    bool enabled,
+    bool canClone,
+    VelaVisualTokens tokens,
+  ) {
+    final active = _controller.activeCustomSlotIdNotifier.value == slot.id;
+    final capabilities = [
+      if (slot.isPurePostProcess) '纯 Vulkan/GLSL',
+      if (slot.usesUpscale) '超分',
+      if (slot.usesRife) '补帧',
+      if (slot.isExperimental) '实验',
+    ].join(' · ');
+    return ControlCenterCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          VelaSettingRow(
+            label: slot.name,
+            description: [capabilities, if (slot.note.isNotEmpty) slot.note].join('\n'),
+            control: Wrap(
+              alignment: WrapAlignment.end,
+              spacing: 4,
+              children: [
+                TextButton(
+                  style: TextButton.styleFrom(foregroundColor: tokens.accentColor),
+                  onPressed: enabled && !active
+                      ? () => unawaited(_run(() => _controller.selectCustomSlot(slot.id)))
+                      : null,
+                  child: Text(active ? '已启用' : '启用'),
+                ),
+                TextButton(
+                  style: TextButton.styleFrom(foregroundColor: tokens.accentColor),
+                  onPressed: enabled ? () => unawaited(_run(() => _edit(slot))) : null,
+                  child: const Text('编辑'),
+                ),
+                PopupMenuButton<_SlotAction>(
+                  key: ValueKey('custom-slot-actions-${slot.id}'),
+                  enabled: enabled,
+                  tooltip: '方案选项',
+                  color: tokens.surfaceColor,
+                  onSelected: (action) => unawaited(_run(() => switch (action) {
+                    _SlotAction.up => _move(slot, down: false),
+                    _SlotAction.down => _move(slot, down: true),
+                    _SlotAction.clone => _clone(slot: slot),
+                    _SlotAction.export => _export(slot),
+                    _SlotAction.delete => _delete(slot),
+                  })),
+                  itemBuilder: (_) => [
+                    PopupMenuItem(value: _SlotAction.up, enabled: index > 0, child: const Text('上移')),
+                    PopupMenuItem(value: _SlotAction.down, enabled: index + 1 < _slots.length, child: const Text('下移')),
+                    PopupMenuItem(value: _SlotAction.clone, enabled: canClone, child: const Text('克隆')),
+                    const PopupMenuItem(value: _SlotAction.export, child: Text('复制脱敏 JSON')),
+                    const PopupMenuItem(value: _SlotAction.delete, child: Text('删除')),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+enum _SlotAction { up, down, clone, export, delete }
 
 class _BypassBanner extends StatelessWidget {
   const _BypassBanner({required this.message});

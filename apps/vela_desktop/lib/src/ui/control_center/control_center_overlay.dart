@@ -494,6 +494,9 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
                   availableChainOptions: availableChainOptions,
                   slotBindings: slotBindings,
                   onBindSlot: widget.onBindSlot,
+                  workshop: widget.controller.enhancementService == null
+                      ? null
+                      : CustomSlotWorkshopSection(controller: widget.controller),
                 ),
               ),
             ),
