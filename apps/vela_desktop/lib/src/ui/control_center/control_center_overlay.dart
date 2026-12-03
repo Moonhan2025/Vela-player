@@ -208,8 +208,9 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
         title: const Text('Vela 更新日志'),
         content: const Text(
           'v$kAppVersion\n'
-          '自由画质工坊支持自定义 AI 和 Vulkan 后处理档位。播放界面更简洁，'
-          '新增双字幕同屏、字幕字号与位置调节，以及同目录字体自动加载。\n\n'
+          '新增控制中心独立音频页签（输出设备热切换、200% 音量增益、夜间动态均衡、分设备延迟记忆、'
+          'WASAPI 独占、源码直通与 10 段均衡器）；新增弹幕屏蔽规则中心、剧透防火墙、高能波峰热词预览与 B 键跳转、'
+          '播完本集睡眠定时，以及 Windows 文件拖放与全方括号命名识别等体验修复。\n\n'
           '完整更新日志包含其余改动与历次版本记录。',
         ),
         actions: [
