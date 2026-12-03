@@ -216,6 +216,11 @@ void main() {
         'holdBoostRate': 2.0,
         'autoSkipOpEd': false,
         'screenshotIncludeSubtitles': true,
+        'subtitlePresentation': <String, Object?>{
+          'scale': 1.0,
+          'verticalPos': 100,
+          'autoLoadSiblingFonts': true,
+        },
       });
       expect(PlaybackPreferences.fromJson(null), same(defaults));
       expect(

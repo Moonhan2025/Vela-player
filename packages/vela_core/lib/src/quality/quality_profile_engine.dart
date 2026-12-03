@@ -2,6 +2,8 @@ import 'dart:convert';
 
 import 'package:meta/meta.dart';
 
+import 'custom_enhancement_slot.dart';
+
 /// Inference backend used by a quality chain or AnimeJaNai slot.
 enum QualityBackendKind {
   passthrough,
@@ -34,6 +36,9 @@ class QualitySlotSpec {
     this.minResolution,
     this.maxResolution,
     this.isExperimental = false,
+    this.customSlotId,
+    this.isPurePostProcess = false,
+    this.speedPolicy = CustomSlotSpeedPolicy.followGlobalLock,
   });
 
   final int slotIndex;
@@ -48,6 +53,9 @@ class QualitySlotSpec {
 
   /// Test-only/experimental profile; never auto-restored on resume.
   final bool isExperimental;
+  final String? customSlotId;
+  final bool isPurePostProcess;
+  final CustomSlotSpeedPolicy speedPolicy;
 }
 
 /// Resolves the slot to restore when resuming a recent episode.
@@ -186,6 +194,21 @@ abstract final class SpeedLockPolicy {
   }) {
     return activeSlot != 0 && !allowSpeedWithEnhancement;
   }
+
+  static bool isLockedForSlot({
+    required int activeSlot,
+    required bool allowSpeedWithEnhancement,
+    bool isPurePostProcess = false,
+    CustomSlotSpeedPolicy speedPolicy = CustomSlotSpeedPolicy.followGlobalLock,
+  }) => switch (speedPolicy) {
+    CustomSlotSpeedPolicy.alwaysLock1x => true,
+    CustomSlotSpeedPolicy.allowSpeed => false,
+    CustomSlotSpeedPolicy.followGlobalLock => !isPurePostProcess &&
+        isLocked(
+          activeSlot: activeSlot,
+          allowSpeedWithEnhancement: allowSpeedWithEnhancement,
+        ),
+  };
 
   /// Clamps a user-requested [rate] to `1.0` when the lock is engaged and the
   /// request is faster than realtime; other rates pass through untouched.

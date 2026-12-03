@@ -7,7 +7,7 @@ void main() {
   group('EnhancementPreferences', () {
     test('defaults are disabled S0 with no BYOR root', () {
       const defaults = EnhancementPreferences.defaults;
-      expect(EnhancementPreferences.schemaVersion, 2);
+      expect(EnhancementPreferences.schemaVersion, 3);
       expect(defaults.enabled, isFalse);
       expect(defaults.preset, EnhancementPreset.s0Passthrough);
       expect(defaults.byorRoot, '');
@@ -24,7 +24,7 @@ void main() {
         byorRoot: 'D:/VelaRuntime',
       );
       expect(prefs.toJson(), <String, Object?>{
-        'schemaVersion': 2,
+        'schemaVersion': 3,
         'enabled': true,
         'preset': 's2AjiBalanced',
         'byorRoot': 'D:/VelaRuntime',
@@ -34,6 +34,12 @@ void main() {
           'upscaleOptionId': null,
           'interpolateOptionId': null,
           'dualEngineOptionId': null,
+        },
+        'customSlots': <Object?>[],
+        'activeCustomSlotId': null,
+        'globalEngineOverrides': <String, Object?>{
+          'reuseHeldFrames': null,
+          'logging': null,
         },
       });
     });
@@ -121,6 +127,47 @@ void main() {
       expect(restored!.enabled, isTrue);
       expect(restored.preset, EnhancementPreset.s3RifeOnly);
       expect(restored.byorRoot, 'D:/BYOR');
+    });
+
+    test('v1 and v2 preferences migrate with empty workshop settings', () {
+      for (final version in [1, 2]) {
+        final prefs = EnhancementPreferences.fromJson({
+          'schemaVersion': version,
+          'enabled': true,
+          'preset': 's2AjiBalanced',
+          'slotBindings': {'upscaleOptionId': 'managed:s2:chain_1'},
+        })!;
+        expect(prefs.preset, EnhancementPreset.s2AjiBalanced);
+        expect(prefs.enabled, isTrue);
+        expect(prefs.slotBindings.upscaleOptionId, 'managed:s2:chain_1');
+        expect(prefs.customSlots, isEmpty);
+        expect(prefs.activeCustomSlotId, isNull);
+        expect(prefs.globalEngineOverrides.hasOverrides, isFalse);
+      }
+    });
+
+    test('v3 preserves the workshop settings and removes active slots safely', () {
+      const slot = CustomEnhancementSlot(id: 'a', name: 'A');
+      const other = CustomEnhancementSlot(id: 'b', name: 'B');
+      const prefs = EnhancementPreferences(
+        enabled: true,
+        preset: EnhancementPreset.s3RifeOnly,
+        byorRoot: '',
+        customSlots: [slot, other],
+        activeCustomSlotId: 'a',
+        globalEngineOverrides: GlobalEngineOverrides(logging: true),
+      );
+      final restored = EnhancementPreferences.fromJson(
+        jsonDecode(jsonEncode(prefs.toJson())),
+      )!;
+      expect(restored.toJson(), prefs.toJson());
+      expect(restored.activeCustomSlot?.name, 'A');
+      expect(restored.globalEngineOverrides.logging, isTrue);
+      expect(restored.withoutCustomSlot('b').activeCustomSlotId, 'a');
+      final removed = restored.withoutCustomSlot('a');
+      expect(removed.activeCustomSlotId, isNull);
+      expect(removed.preset, EnhancementPreset.s0Passthrough);
+      expect(removed.customSlots.single.id, 'b');
     });
   });
 

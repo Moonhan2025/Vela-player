@@ -1,5 +1,6 @@
 import 'package:meta/meta.dart';
 
+import 'custom_enhancement_slot.dart';
 import 'enhancement_preset.dart';
 
 /// Active source of the AnimeJaNai enhancement runtime.
@@ -111,6 +112,8 @@ final class EnhancementSlotBindings {
 /// This is a pure data contract: the app layer owns atomic writes, serial
 /// queueing and corruption recovery. [fromJson] is deliberately tolerant so a
 /// partially corrupted file never blocks startup.
+/// Pass an immutable slot list to the const constructor. [copyWith] snapshots
+/// caller-supplied lists.
 @immutable
 class EnhancementPreferences {
   const EnhancementPreferences({
@@ -120,9 +123,12 @@ class EnhancementPreferences {
     this._runtimeSource,
     this.proxyOverride = '',
     this.slotBindings = EnhancementSlotBindings.defaults,
+    this._customSlots = const <CustomEnhancementSlot>[],
+    this._activeCustomSlotId,
+    this.globalEngineOverrides = GlobalEngineOverrides.defaults,
   });
 
-  static const int schemaVersion = 2;
+  static const int schemaVersion = 3;
 
   static const EnhancementPreferences defaults = EnhancementPreferences(
     enabled: false,
@@ -143,6 +149,35 @@ class EnhancementPreferences {
 
   final EnhancementSlotBindings slotBindings;
 
+  final List<CustomEnhancementSlot> _customSlots;
+  final String? _activeCustomSlotId;
+  final GlobalEngineOverrides globalEngineOverrides;
+
+  /// A normalized view of the immutable input to the const constructor.
+  List<CustomEnhancementSlot> get customSlots {
+    if (_customSlots.isEmpty) return const <CustomEnhancementSlot>[];
+    final slots = <CustomEnhancementSlot>[];
+    final seen = <String>{};
+    for (final slot in _customSlots) {
+      final id = slot.id.trim();
+      if (id.isEmpty || !seen.add(id)) continue;
+      slots.add(id == slot.id ? slot : slot.copyWith(id: id));
+      if (slots.length == kMaxCustomEnhancementSlots) break;
+    }
+    return List<CustomEnhancementSlot>.unmodifiable(slots);
+  }
+
+  String? get activeCustomSlotId => activeCustomSlot?.id;
+
+  CustomEnhancementSlot? get activeCustomSlot {
+    final id = _activeCustomSlotId?.trim();
+    if (id == null) return null;
+    for (final slot in customSlots) {
+      if (slot.id == id) return slot;
+    }
+    return null;
+  }
+
   bool get hasByorRoot => byorRoot.trim().isNotEmpty;
 
   /// Effective runtime source, inferring `byor` vs `none` for M5a/v1 payloads
@@ -160,6 +195,10 @@ class EnhancementPreferences {
     EnhancementRuntimeSource? runtimeSource,
     String? proxyOverride,
     EnhancementSlotBindings? slotBindings,
+    List<CustomEnhancementSlot>? customSlots,
+    String? activeCustomSlotId,
+    bool clearActiveCustomSlot = false,
+    GlobalEngineOverrides? globalEngineOverrides,
   }) {
     return EnhancementPreferences(
       enabled: enabled ?? this.enabled,
@@ -168,6 +207,23 @@ class EnhancementPreferences {
       runtimeSource: runtimeSource ?? _runtimeSource,
       proxyOverride: proxyOverride ?? this.proxyOverride,
       slotBindings: slotBindings ?? this.slotBindings,
+      customSlots: customSlots == null
+          ? this.customSlots
+          : List<CustomEnhancementSlot>.unmodifiable(customSlots),
+      activeCustomSlotId: clearActiveCustomSlot
+          ? null
+          : activeCustomSlotId ?? this.activeCustomSlotId,
+      globalEngineOverrides: globalEngineOverrides ?? this.globalEngineOverrides,
+    );
+  }
+
+  EnhancementPreferences withoutCustomSlot(String id) {
+    final normalizedId = id.trim();
+    final deletingActive = normalizedId == activeCustomSlotId;
+    return copyWith(
+      customSlots: customSlots.where((slot) => slot.id != normalizedId).toList(),
+      clearActiveCustomSlot: deletingActive,
+      preset: deletingActive ? EnhancementPreset.s0Passthrough : preset,
     );
   }
 
@@ -179,6 +235,9 @@ class EnhancementPreferences {
     'runtimeSource': runtimeSource.name,
     'proxyOverride': proxyOverride,
     'slotBindings': slotBindings.toJson(),
+    'customSlots': <Object?>[for (final slot in customSlots) slot.toJson()],
+    'activeCustomSlotId': activeCustomSlotId,
+    'globalEngineOverrides': globalEngineOverrides.toJson(),
   };
 
   /// Returns `null` when [raw] is absent (`null`), otherwise a tolerant
@@ -197,6 +256,8 @@ class EnhancementPreferences {
     final Object? rootValue = raw['byorRoot'];
     final Object? sourceValue = raw['runtimeSource'];
     final Object? proxyValue = raw['proxyOverride'];
+    final Object? customSlotValues = raw['customSlots'];
+    final Object? activeSlotValue = raw['activeCustomSlotId'];
 
     var preset = defaults.preset;
     if (presetValue is String) {
@@ -229,6 +290,16 @@ class EnhancementPreferences {
       runtimeSource: runtimeSource,
       proxyOverride: proxyOverride,
       slotBindings: EnhancementSlotBindings.fromJson(raw['slotBindings']),
+      customSlots: customSlotValues is List<Object?>
+          ? <CustomEnhancementSlot>[
+              for (final value in customSlotValues)
+                ?CustomEnhancementSlot.fromJson(value),
+            ]
+          : const <CustomEnhancementSlot>[],
+      activeCustomSlotId: activeSlotValue is String ? activeSlotValue.trim() : null,
+      globalEngineOverrides: GlobalEngineOverrides.fromJson(
+        raw['globalEngineOverrides'],
+      ),
     );
   }
 }

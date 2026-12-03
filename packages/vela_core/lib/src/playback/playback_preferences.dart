@@ -2,6 +2,7 @@ import 'package:meta/meta.dart';
 
 import '../json_fields.dart';
 import 'player_backend.dart';
+import 'subtitle_presentation.dart';
 
 /// Hardware decoders offered for the Plan B gpu-next output.
 enum PlanBHwdecMode {
@@ -245,6 +246,7 @@ final class PlaybackPreferences {
     this._holdBoostRate = 2.0,
     this.autoSkipOpEd = false,
     this.screenshotIncludeSubtitles = true,
+    this.subtitlePresentation = SubtitlePresentationConfig.defaults,
   });
 
   static const PlaybackPreferences defaults = PlaybackPreferences();
@@ -262,6 +264,7 @@ final class PlaybackPreferences {
   final double _holdBoostRate;
   final bool autoSkipOpEd;
   final bool screenshotIncludeSubtitles;
+  final SubtitlePresentationConfig subtitlePresentation;
 
   double get holdBoostRate => jsonDouble(_holdBoostRate, 1.25, 4.0) ?? 2.0;
 
@@ -279,6 +282,7 @@ final class PlaybackPreferences {
     double? holdBoostRate,
     bool? autoSkipOpEd,
     bool? screenshotIncludeSubtitles,
+    SubtitlePresentationConfig? subtitlePresentation,
   }) {
     return PlaybackPreferences(
       hwdecEnabled: hwdecEnabled ?? this.hwdecEnabled,
@@ -301,6 +305,7 @@ final class PlaybackPreferences {
       autoSkipOpEd: autoSkipOpEd ?? this.autoSkipOpEd,
       screenshotIncludeSubtitles:
           screenshotIncludeSubtitles ?? this.screenshotIncludeSubtitles,
+      subtitlePresentation: subtitlePresentation ?? this.subtitlePresentation,
     );
   }
 
@@ -318,6 +323,7 @@ final class PlaybackPreferences {
     'holdBoostRate': holdBoostRate,
     'autoSkipOpEd': autoSkipOpEd,
     'screenshotIncludeSubtitles': screenshotIncludeSubtitles,
+    'subtitlePresentation': subtitlePresentation.toJson(),
   };
 
   factory PlaybackPreferences.fromJson(Object? raw) {
@@ -356,6 +362,9 @@ final class PlaybackPreferences {
       screenshotIncludeSubtitles:
           _readBool(raw['screenshotIncludeSubtitles']) ??
           defaults.screenshotIncludeSubtitles,
+      subtitlePresentation: SubtitlePresentationConfig.fromJson(
+        raw['subtitlePresentation'],
+      ),
     );
   }
 
@@ -378,7 +387,8 @@ final class PlaybackPreferences {
       pauseOnMinimize == other.pauseOnMinimize &&
       holdBoostRate == other.holdBoostRate &&
       autoSkipOpEd == other.autoSkipOpEd &&
-      screenshotIncludeSubtitles == other.screenshotIncludeSubtitles;
+      screenshotIncludeSubtitles == other.screenshotIncludeSubtitles &&
+      subtitlePresentation == other.subtitlePresentation;
 
   @override
   int get hashCode => Object.hash(
@@ -396,6 +406,7 @@ final class PlaybackPreferences {
     holdBoostRate,
     autoSkipOpEd,
     screenshotIncludeSubtitles,
+    subtitlePresentation,
   );
 
   static bool _sameLanguages(List<String> a, List<String> b) {

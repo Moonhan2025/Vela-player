@@ -83,6 +83,14 @@ final class AppearancePreferences {
   int get hashCode => Object.hash(accent, oledPureBlack, reduceMotion);
 }
 
+abstract final class VelaTypographyTokens {
+  static const double display = 18.0;
+  static const double title = 14.0;
+  static const double body = 13.0;
+  static const double label = 12.0;
+  static const double caption = 11.0;
+}
+
 @immutable
 final class VelaVisualTokens {
   const VelaVisualTokens({
@@ -97,6 +105,15 @@ final class VelaVisualTokens {
   }) : stageMaskArgb = oledPureBlack
            ? 0xFF000000
            : 0xFF000000 | (stageMaskArgb & 0x00FFFFFF);
+
+  static const double fontSizeDisplay = VelaTypographyTokens.display;
+  static const double fontSizeTitle = VelaTypographyTokens.title;
+  static const double fontSizeBody = VelaTypographyTokens.body;
+  static const double fontSizeLabel = VelaTypographyTokens.label;
+  static const double fontSizeCaption = VelaTypographyTokens.caption;
+  static const double radiusCard = 12.0;
+  static const double radiusControl = 8.0;
+  static const double radiusDialog = 16.0;
 
   final int accentArgb;
   final int accentSoftArgb;
