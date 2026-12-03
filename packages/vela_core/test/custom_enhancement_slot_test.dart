@@ -74,7 +74,7 @@ void main() {
         'chain_${index}_model_1_name': 'model-a',
         'chain_${index}_model_2_name': 'model-b',
         'chain_${index}_model_3_name': 'model-c',
-        'chain_${index}_model_1_resize_factor_before_upscale': '0.75',
+        'chain_${index}_model_1_resize_factor_before_upscale': '75',
         'chain_${index}_model_1_resize_height_before_upscale': '720',
         'chain_${index}_rife': 'yes',
         'chain_${index}_rife_model': '426',
@@ -92,6 +92,33 @@ void main() {
     expect(cascade.copyWith(clearPreUpscaleResizeFactor: true)
         .preUpscaleResizeFactor, isNull);
     expect(CustomEnhancementChain.fromJson(cascade.toJson()).toJson(), cascade.toJson());
+  });
+
+  test('pre-upscale resize converts ratios and clamps INI percentages', () {
+    const cases = [
+      (0.005, '1'),
+      (0.5, '50'),
+      (0.625, '62.5'),
+      (0.75, '75'),
+      (1.0, '100'),
+      (4.0, '400'),
+      (4.5, '4.5'),
+      (75.0, '75'),
+      (401.0, '400'),
+    ];
+    for (final (factor, percentage) in cases) {
+      final chain = cascade.copyWith(
+        preUpscaleResizeFactor: factor,
+        clearPreUpscaleResizeHeight: true,
+      );
+      final restored = CustomEnhancementChain.fromJson(chain.toJson());
+      expect(restored.preUpscaleResizeFactor, factor);
+      expect(
+        restored.toIniEntries(1)['chain_1_model_1_resize_factor_before_upscale'],
+        percentage,
+        reason: 'input factor $factor',
+      );
+    }
   });
 
   test('slot round-trips local JSON and tracks active risks', () {

@@ -120,7 +120,7 @@ class EnhancementCoordinator {
   int _nextCustomDisplayIndex = 0x10000;
   CustomEnhancementSlot? _appliedCustomSlot;
   bool _comparingOriginal = false;
-  Future<void> _pendingWorkshopWork = Future<void>.value();
+  Future<void>? _pendingQualityWork;
 
   bool get requiresHwdecLock =>
       _enhancementHwdecLocks > 0 || qualityEngine.activeSlot != 0;
@@ -449,14 +449,13 @@ class EnhancementCoordinator {
       await selectCustomSlot(customId);
       return;
     }
-    if (shortcut && slotIndex >= 1 && slotIndex <= 3) {
-      final preset = EnhancementPreset.values[slotIndex];
-      slotIndex = service?.physicalIndexForPreset(preset) ?? slotIndex;
-    }
-    if (_disposed || busy) return;
-    _busyState.value = true;
-    _setStatusMessage('正在切换画质槽位 $slotIndex…');
-    try {
+    if (_disposed || (busy && _pendingQualityWork == null)) return;
+    await _runQualityWork<void>(() async {
+      if (shortcut && slotIndex >= 1 && slotIndex <= 3) {
+        final preset = EnhancementPreset.values[slotIndex];
+        slotIndex = service?.physicalIndexForPreset(preset) ?? slotIndex;
+      }
+      _setStatusMessage('正在切换画质槽位 $slotIndex…');
       await _prepareManualSwitch();
       if (_disposed) return;
       if (service?.preferences.activeCustomSlotId != null) {
@@ -539,9 +538,7 @@ class EnhancementCoordinator {
       if (backend is LibmpvPlanBPlayerBackend) {
         await backend.pollTelemetry();
       }
-    } finally {
-      if (!_disposed) _busyState.value = false;
-    }
+    });
   }
 
   Future<void> saveCustomSlot(CustomEnhancementSlot slot) =>
@@ -616,27 +613,37 @@ class EnhancementCoordinator {
     Future<bool> Function()? prepare,
     bool Function(VelaEnhancementService)? mayActivate,
   }) {
-    final work = _pendingWorkshopWork.then((_) async {
-      final service = _enhancementService;
-      if (_disposed || service == null) return null;
-      _busyState.value = true;
-      try {
-        if (prepare != null && !await prepare()) return null;
-        final result = await _withEnhancementHwdec(
-          mayActivate?.call(service) ?? _mayActivateEnhancement(service),
-          () => action(service),
-        );
-        if (_disposed) return result;
-        _publishEnhancementStatus(service.status);
-        await _syncQualityStateFromEngine();
-        if (!_disposed) _enforceSpeedLock(announce: true);
-        return result;
-      } finally {
+    final service = _enhancementService;
+    if (_disposed || service == null) return Future<T?>.value();
+    return _runQualityWork<T>(() async {
+      if (prepare != null && !await prepare()) return null;
+      final result = await _withEnhancementHwdec(
+        mayActivate?.call(service) ?? _mayActivateEnhancement(service),
+        () => action(service),
+      );
+      if (_disposed) return result;
+      _publishEnhancementStatus(service.status);
+      await _syncQualityStateFromEngine();
+      if (!_disposed) _enforceSpeedLock(announce: true);
+      return result;
+    });
+  }
+
+  Future<T?> _runQualityWork<T>(Future<T?> Function() action) {
+    final previous = _pendingQualityWork ?? Future<void>.value();
+    final work = previous.then((_) async {
+      if (_disposed) return null;
+      return action();
+    });
+    final tail = work.then<void>((_) {}, onError: (Object _, StackTrace _) {});
+    _pendingQualityWork = tail;
+    _busyState.value = true;
+    return work.whenComplete(() {
+      if (identical(_pendingQualityWork, tail)) {
+        _pendingQualityWork = null;
         if (!_disposed) _busyState.value = false;
       }
     });
-    _pendingWorkshopWork = work.then<void>((_) {}, onError: (Object _, StackTrace _) {});
-    return work;
   }
 
   Future<QualitySwitchResult?> compareWithOriginal() async {

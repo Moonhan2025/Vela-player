@@ -318,7 +318,8 @@ final class CustomEnhancementChain {
       for (var i = 0; i < models.length; i++)
         '${prefix}_model_${i + 1}_name': models[i],
       if (models.isNotEmpty && resizeFactor != null)
-        '${prefix}_model_1_resize_factor_before_upscale': '$resizeFactor',
+        '${prefix}_model_1_resize_factor_before_upscale':
+            _resizePercentageForIni(resizeFactor),
       if (models.isNotEmpty && resizeHeight != null)
         '${prefix}_model_1_resize_height_before_upscale': '$resizeHeight',
       '${prefix}_rife': _yesNo(usesRife),
@@ -330,6 +331,13 @@ final class CustomEnhancementChain {
       '${prefix}_rife_ensemble': _yesNo(rifeEnsemble),
       '${prefix}_rife_before_upscale': _yesNo(rifeBeforeUpscale),
     };
+  }
+
+  static String _resizePercentageForIni(double factor) {
+    // AnimeJaNai 3.12.5 reads this INI key as a percentage.
+    final percentage = (factor <= 4.0 ? factor * 100.0 : factor).clamp(1.0, 400.0);
+    final whole = percentage.toInt();
+    return percentage == whole ? whole.toString() : percentage.toString();
   }
 
   Map<String, Object?> toJson() => <String, Object?>{
