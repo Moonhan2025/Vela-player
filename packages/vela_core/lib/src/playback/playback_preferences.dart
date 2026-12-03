@@ -4,6 +4,17 @@ import '../json_fields.dart';
 import 'player_backend.dart';
 import 'subtitle_presentation.dart';
 
+enum SleepTimerAction {
+  off('off', '关闭'),
+  quitApp('quit_app', '播完本集退出应用'),
+  systemSleep('system_sleep', '播完本集系统休眠');
+
+  const SleepTimerAction(this.storageKey, this.displayLabel);
+
+  final String storageKey;
+  final String displayLabel;
+}
+
 /// Hardware decoders offered for the Plan B gpu-next output.
 enum PlanBHwdecMode {
   auto('auto', '自动推荐'),

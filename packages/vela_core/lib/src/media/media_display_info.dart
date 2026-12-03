@@ -317,6 +317,33 @@ abstract final class MediaTitleSanitizer {
     caseSensitive: false,
   );
 
+  static final RegExp _bracketSegment = RegExp(
+    r'\[([^\[\]]*)\]|【([^【】]*)】|\(([^()]*)\)|（([^（）]*)）',
+  );
+  static final RegExp _segmentSeparators = RegExp(r'^[\s._\-–—·]*$');
+  static final RegExp _techTokenSeparators = RegExp(r'[+,|]');
+  static final RegExp _releaseSeasonBanner = RegExp(
+    r'^(?:\d{4}\s*年\s*)?(?:\d{1,2}\s*月\s*)?新番$',
+  );
+  static final RegExp _bracketTechNoise = RegExp(
+    r'(?:^|[\s._+\-])(?:\d{3,4}[x×]\d{3,4}|\d{3,4}[pi]|(?:8|10|12)\s*bit|'
+    r'MP4|MKV|WEBM|M2TS|HDDVD|REMUX|JAP|ENG|CHI|CHN|SC|TC|简体|簡體|繁體|繁体|'
+    r'中文字幕|双语字幕|雙語字幕|内封|內封|内嵌|內嵌|xvid|PCM|MP3|DDP?[\d.]*)'
+    r'(?=$|[\s._+\-])',
+    caseSensitive: false,
+  );
+  static final RegExp _bracketEpisode = RegExp(
+    r'^(?:S(\d{1,2})\s*E|(\d{1,2})\s*[x×]\s*|EP?\s*|第\s*)?(\d{1,4})'
+    r'(?:\s*[话話集回])?(?:v\d+)?$',
+    caseSensitive: false,
+  );
+  static final RegExp _trailingSeason = RegExp(
+    r'(?:[\s\-]+(?:S(?:eason\s*)?(\d{1,2})|'
+    r'(\d{1,2})(?:st|nd|rd|th)\s+Season)|'
+    r'\s*第\s*([\d零〇一二三四五六七八九十百兩两]+)\s*[季期部])$',
+    caseSensitive: false,
+  );
+
   /// Strips any POSIX or Windows directory prefix and returns basename only.
   static String stripDirectory(String rawPathOrName) {
     final trimmed = rawPathOrName.trim();
@@ -348,7 +375,7 @@ abstract final class MediaTitleSanitizer {
     final normalized =
         _normalizeFullwidthDigits(stem).replaceAll('_', ' ').trim();
 
-    final isSpecial = _specialTokenRegex.hasMatch(normalized);
+    var isSpecial = _specialTokenRegex.hasMatch(normalized);
     final resolution = _matchResolution(normalized);
     final videoCodec = _matchVideoCodec(normalized);
     final bitDepth = _matchBitDepth(normalized);
@@ -441,7 +468,16 @@ abstract final class MediaTitleSanitizer {
 
     cleaned = cleaned.replaceAll(_trailingTechNoiseRegex, ' ');
     cleaned = sanitizeForNetworkQuery(cleaned);
-    if (cleaned.isEmpty) {
+    final bracketed = _parseBracketedTitle(
+      normalized,
+      allowUnbracketedTags: _segmentSeparators.hasMatch(cleaned),
+    );
+    if (bracketed != null) {
+      cleaned = bracketed.title;
+      season = bracketed.season ?? season;
+      episode = bracketed.episode ?? episode;
+      isSpecial = isSpecial || bracketed.isSpecial;
+    } else if (cleaned.isEmpty) {
       cleaned = sanitizeForNetworkQuery(stem);
     }
 
@@ -459,6 +495,72 @@ abstract final class MediaTitleSanitizer {
       claimedHdr: hdr,
       claimedAudioCodec: audioCodec,
       claimedSource: source,
+    );
+  }
+
+  static ({String title, int? season, int? episode, bool isSpecial})?
+  _parseBracketedTitle(String normalized, {required bool allowUnbracketedTags}) {
+    final matches = _bracketSegment.allMatches(normalized).toList();
+    if (matches.isEmpty) return null;
+    if (!allowUnbracketedTags &&
+        !_segmentSeparators.hasMatch(normalized.replaceAll(_bracketSegment, ''))) {
+      return null;
+    }
+
+    final titles = <String>[];
+    int? season;
+    int? episode;
+    var isSpecial = false;
+    for (final match in matches) {
+      final segment = (match[1] ?? match[2] ?? match[3] ?? match[4]!).trim();
+      if (_segmentSeparators.hasMatch(segment)) continue;
+      if (_labelSpecialTokenRegex.stringMatch(segment) == segment) {
+        isSpecial = true;
+        continue;
+      }
+      final episodeMatch = _bracketEpisode.firstMatch(segment);
+      if (episodeMatch != null) {
+        final number = int.parse(episodeMatch[3]!);
+        if (number > 0) episode ??= number;
+        season ??= int.tryParse(episodeMatch[1] ?? episodeMatch[2] ?? '');
+        continue;
+      }
+      if (segment.startsWith('第')) {
+        final number = parseEpisodeNumberFromLabel(segment);
+        if (number != null) {
+          episode ??= number;
+          continue;
+        }
+      }
+      final residue = segment
+          .replaceAll(_techTokenSeparators, ' ')
+          .replaceAll(_trailingTechNoiseRegex, ' ')
+          .replaceAll(_bracketTechNoise, ' ');
+      if (_segmentSeparators.hasMatch(residue) ||
+          _releaseSeasonBanner.hasMatch(segment)) {
+        continue;
+      }
+      titles.add(segment);
+    }
+
+    // Release-group names precede the title in bracket-only releases.
+    final title = titles.skip(titles.length > 1 ? 1 : 0).join(' ');
+    final seasonMatch = _trailingSeason.firstMatch(title);
+    if (seasonMatch == null) {
+      return (
+        title: sanitizeForNetworkQuery(title),
+        season: season,
+        episode: episode,
+        isSpecial: isSpecial,
+      );
+    }
+    final seasonText = seasonMatch[1] ?? seasonMatch[2] ?? seasonMatch[3]!;
+    season ??= int.tryParse(seasonText) ?? _parseChineseNumber(seasonText);
+    return (
+      title: sanitizeForNetworkQuery(title.substring(0, seasonMatch.start)),
+      season: season,
+      episode: episode,
+      isSpecial: isSpecial,
     );
   }
 

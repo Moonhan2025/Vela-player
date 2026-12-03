@@ -6,6 +6,20 @@ import 'package:vela_core/vela_core.dart';
 void main() {
   final defaults = ShortcutConfig.defaults;
 
+  test('upgrades an old binding map and preserves an existing B assignment', () {
+    const action = ShortcutAction.jumpToNextDanmakuBurst;
+    const b = ShortcutChord(usbHidUsage: 0x00070005);
+    final older = ShortcutConfig.fromJson({'bindings': <String, Object?>{}});
+    expect(older.bindingFor(action).primary, b);
+
+    const existing = ShortcutAction.togglePlayPause;
+    final upgraded = ShortcutConfig.fromJson({
+      'bindings': {existing.storageKey: const ShortcutBinding(primary: b).toJson()},
+    });
+    expect(upgraded.matchAction(b), existing);
+    expect(upgraded.bindingFor(action).primary, isNull);
+  });
+
   test('matches the complete P0 default table without conflicts', () {
     const labels = <ShortcutAction, (String?, String?)>{
       ShortcutAction.togglePlayPause: ('Space', 'K'),
@@ -46,6 +60,7 @@ void main() {
       ShortcutAction.statsPagePrev: ('PageUp', null),
       ShortcutAction.statsPageNext: ('PageDown', null),
       ShortcutAction.toggleDanmaku: ('D', null),
+      ShortcutAction.jumpToNextDanmakuBurst: ('B', null),
       ShortcutAction.openDanmakuSearch: ('Ctrl+D', null),
       ShortcutAction.openDiagnostics: ('Ctrl+Shift+D', null),
     };

@@ -61,6 +61,65 @@ void main() {
   });
 
   group('MediaTitleSanitizer', () {
+    test('parses bracket-only release names and keeps mixed names compatible', () {
+      const examples = {
+        '[XKsub][Yofukashi no Uta S2][10][CHS_JAP][1080P][WEBrip][MP4]':
+            ('Yofukashi no Uta', 2, 10),
+        '【幻樱字幕组】【夜曲第２季】【第１０话】【GB_MP4】【AAC AVC】':
+            ('夜曲', 2, 10),
+        '[ANi]-[Night Song Season 2]-[EP10]-[1080P HEVC]-[WEB-DL]':
+            ('Night Song', 2, 10),
+        '（SweetSub）（Night Song 2nd Season）（10v2）（1920x1080）（FLAC）':
+            ('Night Song', 2, 10),
+        '[Title][05][1080P]': ('Title', null, 5),
+        '[Title][S02E10][1080P]': ('Title', 2, 10),
+        '[NC-Raws] Frieren - 01 [1080p].mkv': ('Frieren', null, 1),
+      };
+      for (final entry in examples.entries) {
+        final claims = MediaTitleSanitizer.parseFilename(entry.key);
+        expect(
+          (claims.cleanSeriesTitle, claims.seasonNumber, claims.episodeNumber),
+          entry.value,
+          reason: entry.key,
+        );
+      }
+    });
+
+    test('marks bracket specials and keeps title segments containing tech words', () {
+      final claims = MediaTitleSanitizer.parseFilename(
+        '[NC-Raws][4月新番][AAC Orchestra][SP1][10bit][BDRip]',
+      );
+      expect(claims.cleanSeriesTitle, 'AAC Orchestra');
+      expect(claims.isSpecialOrExtra, isTrue);
+      expect(claims.episodeNumber, isNull);
+    });
+
+    test('falls back to full bracket sequence after trimming a bare tag', () {
+      final claims = MediaTitleSanitizer.parseFilename('[ANi][Night Song S2][10] 1080p.mkv');
+      expect((claims.cleanSeriesTitle, claims.seasonNumber, claims.episodeNumber),
+          ('Night Song', 2, 10));
+    });
+
+    test('discards combined technical tokens separated by plus signs', () {
+      final claims = MediaTitleSanitizer.parseFilename(
+        '[ANi][Night Song][10][1080P+HEVC][AAC+AVC]',
+      );
+      expect(claims.cleanSeriesTitle, 'Night Song');
+    });
+
+    test('release season banners do not leave the release group in the title', () {
+      final claims = MediaTitleSanitizer.parseFilename(
+        '【2026年 4月 新番】【幻樱字幕组】【夜曲】【第10话】',
+      );
+      expect(claims.cleanSeriesTitle, '夜曲');
+    });
+
+    test('consumes a bracketed NxEE episode token as a unit', () {
+      final claims = MediaTitleSanitizer.parseFilename('[ANi][Night Song][2x06][1080p]');
+      expect((claims.cleanSeriesTitle, claims.seasonNumber, claims.episodeNumber),
+          ('Night Song', 2, 6));
+    });
+
     test('strips drive letters, directories, release tags, and extracts claims',
         () {
       const fullPath =

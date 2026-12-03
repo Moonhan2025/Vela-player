@@ -4,6 +4,13 @@ import 'package:test/test.dart';
 import 'package:vela_core/vela_core.dart';
 
 void main() {
+  test('sleep timer actions expose the frozen storage keys and labels', () {
+    expect(
+      SleepTimerAction.values.map((action) => (action.storageKey, action.displayLabel)),
+      [('off', '关闭'), ('quit_app', '播完本集退出应用'), ('system_sleep', '播完本集系统休眠')],
+    );
+  });
+
   group('Plan B hardware decoding', () {
     test('exposes only the six safe storage values', () {
       expect(PlanBHwdecMode.values.map((mode) => mode.mpvValue), <String>[

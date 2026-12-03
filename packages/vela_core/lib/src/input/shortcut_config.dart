@@ -177,6 +177,11 @@ enum ShortcutAction {
   statsPagePrev('stats_page_prev', '统计上一页', ShortcutCategory.danmakuAndView),
   statsPageNext('stats_page_next', '统计下一页', ShortcutCategory.danmakuAndView),
   toggleDanmaku('toggle_danmaku', '切换弹幕显示', ShortcutCategory.danmakuAndView),
+  jumpToNextDanmakuBurst(
+    'jump_to_next_danmaku_burst',
+    '跳至下一高能波峰',
+    ShortcutCategory.danmakuAndView,
+  ),
   openDanmakuSearch(
     'open_danmaku_search',
     '打开弹幕搜索',
@@ -664,6 +669,9 @@ ShortcutConfig _buildDefaultShortcutConfig() => const ShortcutConfig(
     ),
     ShortcutAction.toggleDanmaku: ShortcutBinding(
       primary: ShortcutChord(usbHidUsage: 0x00070007),
+    ),
+    ShortcutAction.jumpToNextDanmakuBurst: ShortcutBinding(
+      primary: ShortcutChord(usbHidUsage: 0x00070005),
     ),
     ShortcutAction.openDanmakuSearch: ShortcutBinding(
       primary: ShortcutChord(usbHidUsage: 0x00070007, ctrl: true),

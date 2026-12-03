@@ -62,7 +62,7 @@ void main() {
       expect(defaults.opacity, 0.38);
       expect(defaults.scriptMode, DanmakuScriptMode.toSimplified);
       expect(defaults.durationSeconds, 12.0);
-      expect(defaults.lineHeightScale, 1.25);
+      expect(defaults.lineHeightScale, 1.35);
       expect(defaults.followPlaybackSpeed, isTrue);
       expect(defaults.strokeEnabled, isTrue);
       expect(defaults.strokeWidth, 2.0);

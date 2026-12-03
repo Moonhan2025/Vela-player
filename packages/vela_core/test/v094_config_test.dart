@@ -63,6 +63,21 @@ void main() {
   });
 
   group('AppearancePreferences', () {
+    test('round-trips background texture and defaults older or damaged JSON', () {
+      const pure = AppearancePreferences(backgroundTexture: HomeBackgroundTexture.pure);
+      expect(pure.toJson()['backgroundTexture'], 'pure');
+      final restored = AppearancePreferences.fromJson(pure.toJson());
+      expect(restored, pure);
+      expect(restored.hashCode, pure.hashCode);
+      expect(pure.copyWith(reduceMotion: true).backgroundTexture, HomeBackgroundTexture.pure);
+      expect(pure, isNot(AppearancePreferences.defaults));
+      for (final raw in [<String, Object?>{}, {'backgroundTexture': 42},
+        {'backgroundTexture': 'future_texture'}]) {
+        expect(AppearancePreferences.fromJson(raw).backgroundTexture,
+            HomeBackgroundTexture.precisionGrid);
+      }
+    });
+
     test('round-trips all palettes and derives their exact ARGB values', () {
       const palettes = <(String, int, int)>[
         ('sakura_pink', 0xFFFB7299, 0xFFFF9DB8),

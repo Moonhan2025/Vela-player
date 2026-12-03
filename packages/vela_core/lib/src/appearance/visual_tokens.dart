@@ -30,12 +30,30 @@ enum VelaAccentPalette {
   }
 }
 
+enum HomeBackgroundTexture {
+  precisionGrid('precision_grid', '精密微纹'),
+  pure('pure', '纯净');
+
+  const HomeBackgroundTexture(this.storageKey, this.displayLabel);
+
+  final String storageKey;
+  final String displayLabel;
+
+  static HomeBackgroundTexture fromStorage(Object? raw) {
+    for (final texture in values) {
+      if (texture.storageKey == raw) return texture;
+    }
+    return precisionGrid;
+  }
+}
+
 @immutable
 final class AppearancePreferences {
   const AppearancePreferences({
     this.accent = VelaAccentPalette.sakuraPink,
     this.oledPureBlack = false,
     this.reduceMotion = false,
+    this.backgroundTexture = HomeBackgroundTexture.precisionGrid,
   });
 
   static const int currentSchemaVersion = 1;
@@ -44,16 +62,19 @@ final class AppearancePreferences {
   final VelaAccentPalette accent;
   final bool oledPureBlack;
   final bool reduceMotion;
+  final HomeBackgroundTexture backgroundTexture;
 
   AppearancePreferences copyWith({
     VelaAccentPalette? accent,
     bool? oledPureBlack,
     bool? reduceMotion,
+    HomeBackgroundTexture? backgroundTexture,
   }) {
     return AppearancePreferences(
       accent: accent ?? this.accent,
       oledPureBlack: oledPureBlack ?? this.oledPureBlack,
       reduceMotion: reduceMotion ?? this.reduceMotion,
+      backgroundTexture: backgroundTexture ?? this.backgroundTexture,
     );
   }
 
@@ -61,6 +82,7 @@ final class AppearancePreferences {
     'accent': accent.storageKey,
     'oledPureBlack': oledPureBlack,
     'reduceMotion': reduceMotion,
+    'backgroundTexture': backgroundTexture.storageKey,
   };
 
   factory AppearancePreferences.fromJson(Object? raw) {
@@ -69,6 +91,9 @@ final class AppearancePreferences {
       accent: VelaAccentPalette.fromStorage(raw['accent']),
       oledPureBlack: jsonBool(raw['oledPureBlack']) ?? defaults.oledPureBlack,
       reduceMotion: jsonBool(raw['reduceMotion']) ?? defaults.reduceMotion,
+      backgroundTexture: HomeBackgroundTexture.fromStorage(
+        raw['backgroundTexture'],
+      ),
     );
   }
 
@@ -77,10 +102,12 @@ final class AppearancePreferences {
       other is AppearancePreferences &&
       accent == other.accent &&
       oledPureBlack == other.oledPureBlack &&
-      reduceMotion == other.reduceMotion;
+      reduceMotion == other.reduceMotion &&
+      backgroundTexture == other.backgroundTexture;
 
   @override
-  int get hashCode => Object.hash(accent, oledPureBlack, reduceMotion);
+  int get hashCode =>
+      Object.hash(accent, oledPureBlack, reduceMotion, backgroundTexture);
 }
 
 abstract final class VelaTypographyTokens {

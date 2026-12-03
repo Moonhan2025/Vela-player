@@ -102,7 +102,7 @@ class DanmakuFilterConfig {
     this.scriptMode = DanmakuScriptMode.toSimplified,
     this.displayArea = 0.55,
     this.durationSeconds = 12.0,
-    this.lineHeightScale = 1.25,
+    this.lineHeightScale = 1.35,
     this.followPlaybackSpeed = true,
     this.strokeEnabled = true,
     this.strokeWidth = 2.0,
