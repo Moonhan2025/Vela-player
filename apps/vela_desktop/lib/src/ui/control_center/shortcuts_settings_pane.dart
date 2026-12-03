@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:vela_core/vela_core.dart';
 
+import '../../app/shortcut_coordinator.dart' show resolveShortcutUsbHidUsage;
 import '../appearance_tokens_ext.dart';
 import 'control_center_widgets.dart';
 
@@ -98,13 +99,13 @@ class _ShortcutEditorState extends State<_ShortcutEditor> {
   KeyEventResult _handleKey(FocusNode node, KeyEvent event) {
     if (_recording == null) return KeyEventResult.ignored;
     if (event is! KeyDownEvent || event.synthesized) return KeyEventResult.handled;
-    final key = event.physicalKey;
-    if (key.usbHidUsage == kEscUsbHidUsage) {
+    final usage = resolveShortcutUsbHidUsage(event);
+    if (usage == kEscUsbHidUsage) {
       _finishRecording();
-    } else if (!_modifiers.contains(key)) {
+    } else if (!_modifiers.contains(event.physicalKey)) {
       final keyboard = HardwareKeyboard.instance;
       unawaited(_applyChord(ShortcutChord(
-        usbHidUsage: key.usbHidUsage,
+        usbHidUsage: usage,
         ctrl: keyboard.isControlPressed,
         alt: keyboard.isAltPressed,
         shift: keyboard.isShiftPressed,

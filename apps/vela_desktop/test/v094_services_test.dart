@@ -155,6 +155,11 @@ void main() {
       expect(reopened.resolveKeyEvent(imeEvent), ShortcutAction.takeScreenshot);
       expect(reopened.resolveKeyEvent(imeEvent, filter: (_) => false), isNull);
       expect(reopened.resolveKeyEvent(const KeyDownEvent(
+        physicalKey: PhysicalKeyboardKey.keyD,
+        logicalKey: LogicalKeyboardKey.escape,
+        timeStamp: Duration.zero,
+      )), ShortcutAction.takeScreenshot);
+      expect(reopened.resolveKeyEvent(const KeyDownEvent(
         physicalKey: PhysicalKeyboardKey.escape,
         logicalKey: LogicalKeyboardKey.keyD,
         timeStamp: Duration.zero,
@@ -164,6 +169,52 @@ void main() {
       await reopened.resetAll();
       expect(reopened.resolveKeyEvent(imeEvent), ShortcutAction.openDanmakuSearch);
       expect(reopened.config.mouseWheelAction, MouseWheelAction.volume);
+    });
+
+    const virtualKey = PhysicalKeyboardKey(0x00170049);
+    for (final (logicalKey, physicalKey) in const [
+      (LogicalKeyboardKey.keyI, PhysicalKeyboardKey.keyI),
+      (LogicalKeyboardKey.keyZ, PhysicalKeyboardKey.keyZ),
+      (LogicalKeyboardKey.f12, PhysicalKeyboardKey.f12),
+    ]) {
+      test('shortcut resolves virtual ${logicalKey.keyLabel} to its HID usage', () async {
+        final store = ShortcutCoordinator(directory: dir, keyboard: HardwareKeyboard());
+        addTearDown(store.dispose);
+        final rebound = await store.rebind(
+          action: ShortcutAction.takeScreenshot,
+          isSecondary: false,
+          chord: ShortcutChord(usbHidUsage: physicalKey.usbHidUsage),
+        );
+        expect(rebound.accepted, isTrue);
+        for (final key in [virtualKey, const PhysicalKeyboardKey(0)]) {
+          expect(store.resolveKeyEvent(KeyDownEvent(
+            physicalKey: key,
+            logicalKey: logicalKey,
+            timeStamp: Duration.zero,
+          )), ShortcutAction.takeScreenshot);
+        }
+      });
+    }
+
+    test('shortcut reserves virtual Esc and retains unmapped physical usages', () async {
+      final store = ShortcutCoordinator(directory: dir, keyboard: HardwareKeyboard());
+      addTearDown(store.dispose);
+      final rebound = await store.rebind(
+        action: ShortcutAction.takeScreenshot,
+        isSecondary: false,
+        chord: ShortcutChord(usbHidUsage: virtualKey.usbHidUsage),
+      );
+      expect(rebound.accepted, isTrue);
+      expect(store.resolveKeyEvent(const KeyDownEvent(
+        physicalKey: virtualKey,
+        logicalKey: LogicalKeyboardKey.process,
+        timeStamp: Duration.zero,
+      )), ShortcutAction.takeScreenshot);
+      expect(store.resolveKeyEvent(const KeyDownEvent(
+        physicalKey: virtualKey,
+        logicalKey: LogicalKeyboardKey.escape,
+        timeStamp: Duration.zero,
+      )), isNull);
     });
   });
 
