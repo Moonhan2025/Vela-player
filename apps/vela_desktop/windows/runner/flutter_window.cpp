@@ -13,6 +13,7 @@
 #include <string>
 #include <vector>
 
+#include "drop_target.h"
 #include "flutter/generated_plugin_registrant.h"
 #include "utils.h"
 #include "vulkan_probe.h"
@@ -20,6 +21,7 @@
 namespace {
 constexpr UINT_PTR kVideoRepaintTimerId = 0xB17;
 constexpr UINT_PTR kWindowGeometryTimerId = 0xB18;
+constexpr UINT kFileDragLeaveMessage = WM_APP + 0x119;
 }  // namespace
 
 namespace {
@@ -306,9 +308,6 @@ bool FlutterWindow::OnCreate() {
     return false;
   }
 
-  if (HWND hwnd = GetHandle()) {
-    DragAcceptFiles(hwnd, TRUE);
-  }
   flutter_controller_ = std::make_unique<flutter::FlutterViewController>(
       frame.right - frame.left, frame.bottom - frame.top, project_);
   if (!flutter_controller_->engine() || !flutter_controller_->view()) {
@@ -579,14 +578,24 @@ void FlutterWindow::SubclassChildContent() {
   if (child == nullptr || child == child_hwnd_) {
     return;
   }
+  UnsubclassChildContent();
   child_hwnd_ = child;
-  DragAcceptFiles(child_hwnd_, TRUE);
   SetPropW(child_hwnd_, kFlutterWindowProp, this);
   original_child_proc_ = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(
       child_hwnd_, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(ChildWndProc)));
+
+  drop_target_ = new DropTarget(this, GetHandle(), child_hwnd_);
+  drop_target_->Register();
 }
 
 void FlutterWindow::UnsubclassChildContent() {
+  if (drop_target_ != nullptr) {
+    DropTarget* target = drop_target_;
+    drop_target_ = nullptr;
+    target->Detach();
+    target->Release();
+    EmitFileDragState(false);
+  }
   if (child_hwnd_ == nullptr) {
     return;
   }
@@ -777,10 +786,33 @@ void FlutterWindow::EmitWindowStateIfChanged(bool force) {
       std::make_unique<flutter::EncodableValue>(BuildWindowStateMap()));
 }
 
-void FlutterWindow::HandleDropFiles(HDROP drop) {
-  if (drop == nullptr) {
-    return;
-  }
+void FlutterWindow::EmitFileDragState(bool dragging, double x, double y) {
+  file_drag_leave_pending_ = false;
+  if (!dragging && !file_dragging_) return;
+  file_dragging_ = dragging;
+  if (!surface_channel_) return;
+  flutter::EncodableMap state{
+      {flutter::EncodableValue("isDragging"), flutter::EncodableValue(dragging)},
+      {flutter::EncodableValue("x"), flutter::EncodableValue(x)},
+      {flutter::EncodableValue("y"), flutter::EncodableValue(y)},
+  };
+  surface_channel_->InvokeMethod(
+      "onFileDragStateChanged",
+      std::make_unique<flutter::EncodableValue>(std::move(state)));
+}
+
+void FlutterWindow::ScheduleFileDragLeave() {
+  if (!file_dragging_ || file_drag_leave_pending_) return;
+  // A child/frame transition can deliver Leave just before Enter. Give the
+  // shared target a chance to receive Enter without flashing the idle state.
+  file_drag_leave_pending_ = PostMessage(GetHandle(), kFileDragLeaveMessage,
+                                         0, 0) != FALSE;
+  if (!file_drag_leave_pending_) EmitFileDragState(false);
+}
+
+bool FlutterWindow::HandleDropFiles(HDROP drop, bool finish_drop) {
+  EmitFileDragState(false);
+  if (drop == nullptr) return false;
   const UINT count = DragQueryFileW(drop, 0xFFFFFFFF, nullptr, 0);
   flutter::EncodableList paths;
   paths.reserve(count);
@@ -798,13 +830,12 @@ void FlutterWindow::HandleDropFiles(HDROP drop) {
       }
     }
   }
-  DragFinish(drop);
-
-  if (!paths.empty() && surface_channel_) {
-    surface_channel_->InvokeMethod(
-        "onFilesDropped",
-        std::make_unique<flutter::EncodableValue>(std::move(paths)));
-  }
+  if (finish_drop) DragFinish(drop);
+  if (paths.empty() || !surface_channel_) return false;
+  surface_channel_->InvokeMethod(
+      "onFilesDropped",
+      std::make_unique<flutter::EncodableValue>(std::move(paths)));
+  return true;
 }
 
 void FlutterWindow::ExitPipIfActive() {
@@ -952,9 +983,9 @@ void FlutterWindow::OnDestroy() {
     }
     repaint_timer_active_ = false;
   }
+  UnsubclassChildContent();
   surface_channel_.reset();
   video_host_.Destroy();
-  UnsubclassChildContent();
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
   }
@@ -966,6 +997,14 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  if (message == WM_DROPFILES) {
+    HandleDropFiles(reinterpret_cast<HDROP>(wparam));
+    return 0;
+  }
+  if (message == kFileDragLeaveMessage) {
+    if (file_drag_leave_pending_) EmitFileDragState(false);
+    return 0;
+  }
   if (flutter_controller_) {
     std::optional<LRESULT> result =
         flutter_controller_->HandleTopLevelWindowProc(hwnd, message, wparam,
@@ -998,9 +1037,6 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
         return 0;
       }
       break;
-    case WM_DROPFILES:
-      HandleDropFiles(reinterpret_cast<HDROP>(wparam));
-      return 0;
     case WM_CLOSE:
       if (surface_channel_ && !window_close_allowed_) {
         if (!window_close_requested_) {
