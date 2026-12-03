@@ -155,6 +155,7 @@ class _VelaShellPageState extends State<VelaShellPage>
   MediaItem? _coverItem;
   RecentWatchEntry? _coverEntry;
   Duration _coverPosition = Duration.zero;
+  Duration? _coverDuration;
   String? _coverRequestedKey;
   bool _coverFailed = false;
   ({String normalizedLocator, MediaDisplayInfo info})? _matchedRecentTitle;
@@ -553,6 +554,7 @@ class _VelaShellPageState extends State<VelaShellPage>
       }
       _coverItem = item;
       _coverEntry = null;
+      _coverDuration = null;
       _coverRequestedKey = null;
       _coverFailed = false;
       if (item == null) {
@@ -586,6 +588,7 @@ class _VelaShellPageState extends State<VelaShellPage>
       _coverFailed = false;
     }
     _coverEntry = entry;
+    _coverDuration = state.duration;
     _coverPosition = position == Duration.zero && safeEnd > const Duration(seconds: 1)
         ? const Duration(seconds: 1)
         : position;
@@ -629,6 +632,7 @@ class _VelaShellPageState extends State<VelaShellPage>
     _persistRecentTitle(locator: entry.locator, episodeKey: entry.episodeKey);
     final libmpvPath = _thumbnailLibmpvPath;
     if (libmpvPath == null) return;
+    final mediaDuration = _coverDuration;
     _coverJobs = _coverJobs.then((_) async {
       final file = await _recentThumbCache.store(
         key,
@@ -636,6 +640,7 @@ class _VelaShellPageState extends State<VelaShellPage>
           libmpvPath: libmpvPath,
           locator: entry.locator,
           position: position,
+          mediaDuration: mediaDuration,
           temporaryPath: path,
         ),
       );
@@ -1130,8 +1135,8 @@ class _VelaShellPageState extends State<VelaShellPage>
         ctrl.toggleDanmakuVisible();
         _bumpOsdVisibility();
       case ShortcutAction.jumpToNextDanmakuBurst:
-        // Wired to ctrl.jumpToNextDanmakuBurst() in W3-UI.
-        return KeyEventResult.ignored;
+        unawaited(ctrl.jumpToNextDanmakuBurst());
+        _bumpOsdVisibility();
       case ShortcutAction.openDanmakuSearch:
         _osdPopover.close();
         ctrl.openManualDanmakuSearch();
@@ -1387,15 +1392,19 @@ class _VelaShellPageState extends State<VelaShellPage>
       builder: (context, constraints) {
         _scheduleStageSync();
         if (!ctrl.mediaVisible) {
-          return ValueListenableBuilder<Map<String, File>>(
-            valueListenable: _homeThumbnails,
-            builder: (context, thumbnails, _) => EmptyStageHome(
-              controller: ctrl,
-              thumbnails: thumbnails,
-              brandMarkKey: _homeBrandMarkKey,
-              hideBrandMark: !_splashDone,
-              onOpenControlCenter: () =>
-                  _openControlCenter(ControlCenterSection.playback),
+          return ValueListenableBuilder<AppearancePreferences>(
+            valueListenable: _appearance.preferencesListenable,
+            builder: (context, appearance, _) => ValueListenableBuilder(
+              valueListenable: _homeThumbnails,
+              builder: (context, thumbnails, _) => EmptyStageHome(
+                controller: ctrl,
+                thumbnails: thumbnails,
+                backgroundTexture: appearance.backgroundTexture,
+                brandMarkKey: _homeBrandMarkKey,
+                hideBrandMark: !_splashDone,
+                onOpenControlCenter: () =>
+                    _openControlCenter(ControlCenterSection.playback),
+              ),
             ),
           );
         }
@@ -1761,7 +1770,7 @@ class _SpeedBoostBadge extends StatelessWidget {
                   ? Icons.compare_rounded
                   : Icons.keyboard_double_arrow_right_rounded,
               size: 16,
-              color: const Color(0xFF00AEEC),
+              color: tokens.accentColor,
             ),
             const SizedBox(width: 4),
             Text(

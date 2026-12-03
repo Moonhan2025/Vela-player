@@ -7,6 +7,7 @@ class _HeatmapSeekBar extends StatefulWidget {
     required this.chaptersListenable,
     required this.buffered,
     required this.buckets,
+    required this.burstPeaks,
     required this.onSeek,
     required this.onScrubbingChanged,
     this.thumbnailService,
@@ -20,6 +21,7 @@ class _HeatmapSeekBar extends StatefulWidget {
   final ValueListenable<List<MediaChapter>> chaptersListenable;
   final Duration buffered;
   final List<DanmakuDensityBucket> buckets;
+  final List<DanmakuBurstPeak> burstPeaks;
   final ValueChanged<Duration> onSeek;
   final ValueChanged<bool> onScrubbingChanged;
   final ThumbnailPreviewService? thumbnailService;
@@ -245,10 +247,12 @@ class _HeatmapSeekBarState extends State<_HeatmapSeekBar> {
   @override
   Widget build(BuildContext context) => ValueListenableBuilder<List<MediaChapter>>(
     valueListenable: widget.chaptersListenable,
-    builder: (context, chapters, _) => _buildSeekBar(chapters),
+    builder: (context, chapters, _) => _buildSeekBar(context, chapters),
   );
 
-  Widget _buildSeekBar(List<MediaChapter> chapters) {
+  Widget _buildSeekBar(BuildContext context, List<MediaChapter> chapters) {
+    final tokens = VelaAppearanceScope.of(context);
+    final accent = tokens.accentColor;
     final totalMs = widget.duration.inMilliseconds;
     final activeFraction = _dragFraction ??
         (totalMs > 0
@@ -277,6 +281,15 @@ class _HeatmapSeekBarState extends State<_HeatmapSeekBar> {
             ? math.min(width, kSeekbarThumbnailPreviewSize.width)
             : 52.0;
         final previewImage = _previewImage;
+        final peak = previewFraction == null || !widget.osdVisible
+            ? null
+            : DanmakuBurstPeakExtractor.findPeakNearFraction(
+                peaks: widget.burstPeaks,
+                mediaDuration: widget.duration,
+                fraction: previewFraction,
+              );
+        final hotwords = peak?.hotwords ?? const <String>[];
+        final hotwordWidth = math.min(width, kSeekbarThumbnailPreviewSize.width);
 
         Widget caption(Text timestamp) {
           if (!hasChapterTitle) return timestamp;
@@ -315,6 +328,7 @@ class _HeatmapSeekBarState extends State<_HeatmapSeekBar> {
             onHorizontalDragStart: (details) {
               _scrubRequestInFlight = false;
               _pendingScrubFraction = null;
+              _hoverFraction = null;
               widget.onScrubbingChanged(true);
               _onDragMoved((details.localPosition.dx / width).clamp(0.0, 1.0));
             },
@@ -354,6 +368,7 @@ class _HeatmapSeekBarState extends State<_HeatmapSeekBar> {
                         buckets: widget.buckets,
                         duration: widget.duration,
                         chapters: chapters,
+                        accent: accent,
                       ),
                       size: Size(width, 30),
                     ),
@@ -473,6 +488,45 @@ class _HeatmapSeekBarState extends State<_HeatmapSeekBar> {
                         ),
                       ),
                     ),
+                  if (hotwords.isNotEmpty)
+                    Positioned(
+                      left: (previewFraction! * width - hotwordWidth / 2)
+                          .clamp(0.0, width - hotwordWidth),
+                      width: hotwordWidth,
+                      bottom: 32 + (previewImage != null
+                          ? kSeekbarThumbnailPreviewSize.height + 2
+                          : hasChapterTitle ? 36 : 22),
+                      child: IgnorePointer(
+                        child: Wrap(
+                          key: const ValueKey('osd-seekbar-hotwords'),
+                          alignment: WrapAlignment.center,
+                          spacing: 4,
+                          runSpacing: 4,
+                          children: [
+                            for (final hotword in hotwords.take(3))
+                              DecoratedBox(
+                                decoration: BoxDecoration(
+                                  color: tokens.surfaceColor,
+                                  borderRadius: VelaVisualTokensFlutterX.controlRadius,
+                                  border: Border.all(color: accent.withValues(alpha: 0.45)),
+                                ),
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                  child: Text(
+                                    hotword,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      color: tokens.accentSoftColor,
+                                      fontSize: VelaTypographyTokens.caption,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ),
                 ],
               ),
             ),
@@ -491,6 +545,7 @@ class _SeekBarPainter extends CustomPainter {
     required this.buckets,
     required this.duration,
     required this.chapters,
+    required this.accent,
   });
 
   final double progress;
@@ -499,6 +554,7 @@ class _SeekBarPainter extends CustomPainter {
   final List<DanmakuDensityBucket> buckets;
   final Duration duration;
   final List<MediaChapter> chapters;
+  final Color accent;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -515,8 +571,7 @@ class _SeekBarPainter extends CustomPainter {
         heatmapHeight: heatmapHeight,
       );
 
-      // Stage 0 dual-tone clipped heatmap: subtle white base wave on unplayed
-      // region, vivid Bilibili Pink gradient over the played region.
+      // Keep the unplayed wave subtle and tint the played region.
       canvas.drawPath(
         path,
         Paint()..color = const Color(0x36FFFFFF),
@@ -529,10 +584,13 @@ class _SeekBarPainter extends CustomPainter {
         canvas.drawPath(
           path,
           Paint()
-            ..shader = const LinearGradient(
+            ..shader = LinearGradient(
               begin: Alignment.bottomCenter,
               end: Alignment.topCenter,
-              colors: <Color>[Color(0x24FB7299), Color(0x9EFB7299)],
+              colors: [
+                accent.withAlpha(0x24),
+                accent.withAlpha(0x9E),
+              ],
             ).createShader(
               Rect.fromLTWH(0, railY - heatmapHeight, size.width, heatmapHeight),
             ),
@@ -561,13 +619,13 @@ class _SeekBarPainter extends CustomPainter {
       canvas.drawRRect(bufRect, Paint()..color = Colors.white38);
     }
 
-    // Played progress bar (#FB7299)
+    // Played progress bar
     if (playedWidth > 0) {
       final playedRect = RRect.fromRectAndRadius(
         Rect.fromLTWH(0, railY - halfTrack, playedWidth, trackThickness),
         trackRadius,
       );
-      canvas.drawRRect(playedRect, Paint()..color = const Color(0xFFFB7299));
+      canvas.drawRRect(playedRect, Paint()..color = accent);
     }
 
     if (chapters.isNotEmpty && duration > Duration.zero && size.width >= 1) {
@@ -595,7 +653,7 @@ class _SeekBarPainter extends CustomPainter {
         Offset(hx, railY - 8),
         Offset(hx, railY + 4),
         Paint()
-          ..color = const Color(0xCC00AEEC)
+          ..color = accent.withValues(alpha: 0.8)
           ..strokeWidth = 1.6,
       );
     }
@@ -604,7 +662,7 @@ class _SeekBarPainter extends CustomPainter {
     canvas.drawCircle(
       Offset(playedWidth, railY),
       hovered ? 6.2 : 4.8,
-      Paint()..color = const Color(0xFFFB7299),
+      Paint()..color = accent,
     );
     canvas.drawCircle(
       Offset(playedWidth, railY),
@@ -652,7 +710,8 @@ class _SeekBarPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _SeekBarPainter oldDelegate) {
-    return oldDelegate.progress != progress ||
+    return oldDelegate.accent != accent ||
+        oldDelegate.progress != progress ||
         oldDelegate.buffered != buffered ||
         oldDelegate.hoverFraction != hoverFraction ||
         oldDelegate.buckets != buckets ||

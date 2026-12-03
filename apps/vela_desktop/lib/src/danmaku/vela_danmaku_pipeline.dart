@@ -94,6 +94,8 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
 
   List<DanmakuBurstPeak> get currentBurstPeaks => _burstPeaks;
 
+  DanmakuBlockRuleStore? get blockRuleStore => _blockRuleStore;
+
   DanmakuFilterConfig get filterConfig => _filterConfig;
 
   int get timelineRevision => _timelineRevision;

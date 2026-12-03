@@ -35,6 +35,8 @@ void main() {
         onAccentChanged: (value) => prefs.value = prefs.value.copyWith(accent: value),
         onOledPureBlackChanged: (value) =>
             prefs.value = prefs.value.copyWith(oledPureBlack: value),
+        onBackgroundTextureChanged: (value) =>
+            prefs.value = prefs.value.copyWith(backgroundTexture: value),
         onReduceMotionChanged: (value) =>
             prefs.value = prefs.value.copyWith(reduceMotion: value),
       )));

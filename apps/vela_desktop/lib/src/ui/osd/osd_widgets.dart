@@ -33,8 +33,7 @@ class _VolumeControl extends StatelessWidget {
   }
 }
 
-/// Bilibili-style volume card: a narrow vertical slider with the numeric
-/// level on top, shown while the speaker is hovered.
+/// Volume and output shortcuts shown while the speaker is hovered.
 class _VolumeCard extends StatelessWidget {
   const _VolumeCard({
     required this.controller,
@@ -46,8 +45,28 @@ class _VolumeCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final state = controller.playbackState;
+    final audio = controller.audioCoordinator;
+    return ListenableBuilder(
+      listenable: Listenable.merge([
+        controller.playbackPositionListenable,
+        audio.preferencesNotifier,
+        audio.devicesNotifier,
+        audio.resolutionNotifier,
+      ]),
+      builder: (context, _) => _buildCard(context),
+    );
+  }
+
+  Widget _buildCard(BuildContext context) {
+    final audio = controller.audioCoordinator;
+    final preferences = audio.preferencesNotifier.value;
+    final resolution = audio.resolutionNotifier.value;
+    final state = controller.playbackPositionListenable.value;
+    final maxVolume = preferences.volumeMax.toDouble();
+    final volume = state.isMuted ? 0.0 : state.volume;
+    final tokens = VelaAppearanceScope.of(context);
     return Container(
+      key: const ValueKey('osd-volume-card'),
       width: 40,
       padding: const EdgeInsets.symmetric(vertical: 10),
       decoration: BoxDecoration(
@@ -59,16 +78,26 @@ class _VolumeCard extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
           Text(
-            '${state.isMuted ? 0 : state.volume.round()}',
-            style: const TextStyle(
-              color: Colors.white,
+            '${volume.round()}',
+            style: TextStyle(
+              color: volume > 100 ? Colors.amberAccent : Colors.white,
               fontSize: 12,
               fontWeight: FontWeight.w600,
-              fontFeatures: <ui.FontFeature>[
+              fontFeatures: const <ui.FontFeature>[
                 ui.FontFeature.tabularFigures(),
               ],
             ),
           ),
+          if (volume > 100)
+            const Text(
+              '削波风险',
+              key: ValueKey('osd-volume-clipping'),
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                color: Colors.amberAccent,
+                fontSize: VelaTypographyTokens.caption,
+              ),
+            ),
           const SizedBox(height: 8),
           SizedBox(
             width: 40,
@@ -84,13 +113,14 @@ class _VolumeCard extends StatelessWidget {
                       enabledThumbRadius: 6,
                     ),
                     overlayShape: SliderComponentShape.noOverlay,
-                    activeTrackColor: const Color(0xFF00AEEC),
+                    activeTrackColor: tokens.accentColor,
                     inactiveTrackColor: const Color(0x33FFFFFF),
-                    thumbColor: const Color(0xFF00AEEC),
+                    thumbColor: tokens.accentColor,
                   ),
                   child: Slider(
-                    value: state.isMuted ? 0.0 : state.volume.clamp(0.0, 100.0),
-                    max: 100.0,
+                    key: const ValueKey('osd-volume-slider'),
+                    value: volume.clamp(0.0, maxVolume),
+                    max: maxVolume,
                     onChanged: (v) {
                       onInteraction();
                       if (state.isMuted && v > 0) {
@@ -102,6 +132,33 @@ class _VolumeCard extends StatelessWidget {
                 ),
               ),
             ),
+          ),
+          VelaInteractiveIconButton(
+            tooltip: '夜间均衡',
+            icon: Icons.nights_stay_rounded,
+            iconSize: 16,
+            active: preferences.nightNormalizeEnabled,
+            enabled: !resolution.dspGrayedByBitstream,
+            onTap: () {
+              onInteraction();
+              unawaited(audio.setNightNormalize(!preferences.nightNormalizeEnabled));
+            },
+          ),
+          PopupMenuButton<String>(
+            tooltip: '输出设备',
+            initialValue: preferences.deviceName,
+            color: tokens.surfaceColor,
+            icon: Icon(Icons.headphones_rounded, size: 16, color: tokens.accentColor),
+            onOpened: onInteraction,
+            itemBuilder: (context) => [
+              for (final device in audio.devicesNotifier.value)
+                PopupMenuItem(
+                  value: device.name,
+                  // The menu route can outlive the hover card.
+                  onTap: () => unawaited(audio.setAudioDevice(device.name)),
+                  child: Text(device.description, overflow: TextOverflow.ellipsis),
+                ),
+            ],
           ),
         ],
       ),

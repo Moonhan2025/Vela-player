@@ -261,6 +261,30 @@ class _TracksAndSpeedPopoverState extends State<_TracksAndSpeedPopover> {
             ),
           const Divider(color: Colors.white12, height: 18),
           ..._subtitlePresentation(context, subTracks, accent),
+          const Divider(color: Colors.white12, height: 18),
+          const Text(
+            '观影辅助 · 睡眠定时',
+            style: TextStyle(fontSize: VelaTypographyTokens.body, fontWeight: FontWeight.w700),
+          ),
+          const SizedBox(height: 6),
+          ValueListenableBuilder(
+            valueListenable: controller.sleepTimerNotifier,
+            builder: (context, action, _) => Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                for (final option in SleepTimerAction.values)
+                  ChoiceChip(
+                    key: ValueKey('osd-sleep-${option.storageKey}'),
+                    label: Text(option.displayLabel),
+                    selected: action == option,
+                    selectedColor: accent.withValues(alpha: 0.24),
+                    checkmarkColor: accent,
+                    onSelected: (_) => unawaited(controller.setSleepTimerAction(option)),
+                  ),
+              ],
+            ),
+          ),
         ],
       ),
     );

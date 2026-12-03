@@ -39,6 +39,9 @@ final class AppearanceStore {
   Future<void> setOledPureBlack(bool enabled) =>
       _update((current) => current.copyWith(oledPureBlack: enabled));
 
+  Future<void> setBackgroundTexture(HomeBackgroundTexture texture) =>
+      _update((current) => current.copyWith(backgroundTexture: texture));
+
   Future<void> setReduceMotion(bool enabled) =>
       _update((current) => current.copyWith(reduceMotion: enabled));
 

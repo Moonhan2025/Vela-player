@@ -4,6 +4,7 @@ library;
 export '../enhancement_status_capsule.dart';
 export 'about_vela_pane.dart';
 export 'appearance_settings_pane.dart';
+export 'audio_settings_pane.dart';
 export 'control_center_overlay.dart';
 export 'control_center_widgets.dart';
 export 'danmaku_settings_pane.dart';

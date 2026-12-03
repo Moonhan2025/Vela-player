@@ -15,6 +15,7 @@ import '../config/vela_data_dir.dart';
 import '../config/vela_runtime_config.dart';
 import '../danmaku/danmu_api_sidecar_client.dart';
 import '../danmaku/danmaku_binding_store.dart';
+import '../danmaku/danmaku_block_rule_store.dart';
 import '../danmaku/danmaku_style.dart';
 import '../danmaku/vela_danmaku_pipeline.dart';
 import '../media/bangumi_search_client.dart';
@@ -112,6 +113,7 @@ class VelaPlayerController extends ChangeNotifier {
     BangumiTitleMatcher? titleMatcher,
     DanmakuBindingCacheStore? danmakuBindingCache,
     DanmakuAutoLoadCoordinator? danmakuAutoLoad,
+    DanmakuBlockRuleStore? danmakuBlockRuleStore,
     VelaEnhancementService? enhancementService,
     EnhancementInstallerService? enhancementInstaller,
     AudioCoordinator? audioCoordinator,
@@ -131,6 +133,14 @@ class VelaPlayerController extends ChangeNotifier {
            ),
        _danmakuBindingCache =
            danmakuBindingCache ?? InMemoryDanmakuBindingCacheStore() {
+    final pipeline = danmakuPipeline;
+    _danmakuBlockRuleStore = danmakuBlockRuleStore ??
+        (pipeline is VelaDanmakuPipeline ? pipeline.blockRuleStore : null) ??
+        DanmakuBlockRuleStore(persistToDisk: _settingsStore.persistToDisk);
+    if (pipeline is VelaDanmakuPipeline) {
+      _refreshBurstPeaks();
+      pipeline.timelineChanges.addListener(_refreshBurstPeaks);
+    }
     _audioCoordinator = audioCoordinator ?? AudioCoordinator(
       playerBackend: playerBackend,
       persistToDisk: _settingsStore.persistToDisk,
@@ -172,6 +182,37 @@ class VelaPlayerController extends ChangeNotifier {
   final PlayerBackend playerBackend;
   QualityProfileEngine get qualityEngine => enhancementCoordinator.qualityEngine;
   final DanmakuPipeline danmakuPipeline;
+  late final DanmakuBlockRuleStore _danmakuBlockRuleStore;
+  final _burstPeaks = ValueNotifier<List<DanmakuBurstPeak>>(const []);
+  int? _closingBurstGeneration;
+
+  DanmakuBlockRuleStore get danmakuBlockRuleStore => _danmakuBlockRuleStore;
+  ValueListenable<List<DanmakuBurstPeak>> get burstPeaksNotifier => _burstPeaks;
+
+  void _refreshBurstPeaks() {
+    // A rule edit can rebuild the old timeline while the backend is stopping.
+    if (_closingBurstGeneration == _mediaSessionGeneration) return;
+    final pipeline = danmakuPipeline;
+    if (pipeline is VelaDanmakuPipeline) {
+      _burstPeaks.value = pipeline.currentBurstPeaks;
+    }
+  }
+
+  Future<void> jumpToNextDanmakuBurst() async {
+    if (_disposed || !mediaVisible) return;
+    final target = DanmakuBurstPeakExtractor.findNextPeakTimestamp(
+      peaks: _burstPeaks.value,
+      currentPosition: playbackState.position,
+    );
+    if (target == null) {
+      _publishToast('后方暂无更高能波峰');
+      return;
+    }
+    final generation = _mediaSessionGeneration;
+    await seekTo(target);
+    if (_isCurrentMediaSession(generation)) _publishToast('已跳至下一高能波峰');
+  }
+
   final MediaSourceProvider mediaProvider;
   final MediaIdentityResolver identityResolver;
   final LocalWatchHistoryStore historyStore;
@@ -450,7 +491,12 @@ class VelaPlayerController extends ChangeNotifier {
   MediaItem? get currentItem => _currentItem;
   MediaEpisodeIdentity? get currentIdentity => _currentIdentity;
   List<DanmakuSourceInfo> get danmakuSources => _danmakuSources;
-  List<DanmakuDensityBucket> get densityBuckets => _densityBuckets;
+  List<DanmakuDensityBucket> get densityBuckets {
+    final pipeline = danmakuPipeline;
+    return pipeline is VelaDanmakuPipeline
+        ? pipeline.currentDensityBuckets
+        : _densityBuckets;
+  }
   List<BackendLogEntry> get recentLogs => List<BackendLogEntry>.unmodifiable(_logs);
   List<RecentWatchEntry> get recentWatch => historyStore.entries;
 
@@ -1151,7 +1197,7 @@ class VelaPlayerController extends ChangeNotifier {
   Future<void> _prepareStartup() async {
     try {
       _subscribeForStartup();
-      await historyStore.load();
+      await Future.wait([historyStore.load(), _danmakuBlockRuleStore.load()]);
       if (!_disposed) notifyListeners();
     } catch (error) {
       _reportInitializationError(error);
@@ -2905,6 +2951,8 @@ class VelaPlayerController extends ChangeNotifier {
     unawaited(setSleepTimerAction(SleepTimerAction.off));
     cancelHoldCompare();
     final generation = _advanceMediaSession();
+    _closingBurstGeneration = generation;
+    _burstPeaks.value = const [];
     _resetChapterState();
     _subDelaySeconds.value = 0;
     _finishOpening();
@@ -4194,6 +4242,12 @@ class VelaPlayerController extends ChangeNotifier {
     _selfUpdate?.dispose();
     _dismissEmptyStartup = null;
     _danmakuAutoLoad.dispose();
+    final pipeline = danmakuPipeline;
+    if (pipeline is VelaDanmakuPipeline) {
+      pipeline.timelineChanges.removeListener(_refreshBurstPeaks);
+    }
+    _burstPeaks.dispose();
+    _danmakuBlockRuleStore.dispose();
     _danmakuSettingsChanges.dispose();
     _playbackPreferences.dispose();
     _sleepTimer.dispose();
@@ -4286,7 +4340,9 @@ VelaPlayerController createDesktopVelaController(VelaRuntimeConfig config) {
     historyStore: history,
     defaultDirectory: config.defaultMediaDir,
   );
+  final blockRuleStore = DanmakuBlockRuleStore();
   final danmaku = VelaDanmakuPipeline(
+    blockRuleStore: blockRuleStore,
     sidecarClient: DanmuApiSidecarClient(
       baseEndpoint: config.danmuApiEndpoint,
       launcherPath: config.danmuApiLauncherPath,
@@ -4298,6 +4354,7 @@ VelaPlayerController createDesktopVelaController(VelaRuntimeConfig config) {
     playerBackend: backend,
     qualityEngine: quality,
     danmakuPipeline: danmaku,
+    danmakuBlockRuleStore: blockRuleStore,
     mediaProvider: media,
     identityResolver: media,
     historyStore: history,

@@ -6,15 +6,18 @@ import 'package:vela_core/vela_core.dart';
 import '../config/versioned_file_store.dart';
 
 final class DanmakuBlockRuleStore {
-  DanmakuBlockRuleStore({File? file, Directory? directory})
-    : _store = VersionedFileStore(
+  DanmakuBlockRuleStore({
+    File? file,
+    Directory? directory,
+    bool persistToDisk = true,
+  }) : _store = !persistToDisk ? null : VersionedFileStore(
         fileName: 'vela_danmaku_filters.json',
         schemaVersion: DanmakuBlockListConfig.currentSchemaVersion,
         file: file,
         directory: directory,
       );
 
-  final VersionedFileStore _store;
+  final VersionedFileStore? _store;
   final _config = ValueNotifier(DanmakuBlockListConfig.defaults);
   Future<void>? _load;
   Future<void> _pendingUpdate = Future<void>.value();
@@ -24,12 +27,12 @@ final class DanmakuBlockRuleStore {
   DanmakuBlockListConfig get current => _config.value;
 
   Future<void> load() {
-    if (_disposed) return Future<void>.value();
+    if (_disposed || _store == null) return Future<void>.value();
     return _load ??= _loadConfig();
   }
 
   Future<void> _loadConfig() async {
-    final saved = await _store.read();
+    final saved = await _store?.read();
     if (!_disposed) {
       _config.value = _normalize(DanmakuBlockListConfig.fromJson(saved));
     }
@@ -106,7 +109,7 @@ final class DanmakuBlockRuleStore {
       if (_disposed) return;
       final updated = apply(current);
       if (updated == current) return;
-      await _store.write(updated.toJson());
+      await _store?.write(updated.toJson());
       if (!_disposed) _config.value = updated;
     });
     _pendingUpdate = next.then<void>((_) {}, onError: (Object _) {});

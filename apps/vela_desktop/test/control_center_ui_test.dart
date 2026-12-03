@@ -84,7 +84,7 @@ const EnhancementMissingItem kByorNotVerified = EnhancementMissingItem(
 
 void main() {
   group('ControlCenterOverlay', () {
-    testWidgets('renders seven ordered rail sections and closes from the header', (
+    testWidgets('renders eight ordered rail sections and closes from the header', (
       WidgetTester tester,
     ) async {
       final controller = createControlCenterTestController();
@@ -111,7 +111,7 @@ void main() {
       await tester.pump();
 
       const expectedOrder = [
-        'playback', 'shortcuts', 'danmaku', 'appearance', 'enhancement',
+        'playback', 'audio', 'shortcuts', 'danmaku', 'appearance', 'enhancement',
         'updatesAndDiagnostics', 'about',
       ];
       expect(ControlCenterSection.values.map((section) => section.name), expectedOrder);

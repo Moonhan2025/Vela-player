@@ -63,6 +63,7 @@ class _OsdBottomControls extends StatelessWidget {
             listenable: Listenable.merge([
               ctrl.playbackPositionListenable,
               ctrl.playbackPreferencesNotifier,
+              ctrl.burstPeaksNotifier,
             ]),
             builder: (context, _) {
               final posState = ctrl.playbackPositionListenable.value;
@@ -72,6 +73,7 @@ class _OsdBottomControls extends StatelessWidget {
                 chaptersListenable: ctrl.chaptersListenable,
                 buffered: posState.buffered,
                 buckets: ctrl.densityBuckets,
+                burstPeaks: ctrl.burstPeaksNotifier.value,
                 thumbnailService: thumbnailService,
                 previewEnabled: ctrl.playbackPreferencesNotifier
                     .value.seekThumbnailPreviewEnabled,

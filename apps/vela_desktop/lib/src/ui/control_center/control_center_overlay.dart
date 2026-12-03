@@ -14,6 +14,7 @@ import '../../app/vela_player_controller.dart';
 import '../appearance_tokens_ext.dart';
 import 'about_vela_pane.dart';
 import 'appearance_settings_pane.dart';
+import 'audio_settings_pane.dart';
 import 'control_center_widgets.dart';
 import 'danmaku_settings_pane.dart';
 import 'diagnostics_pane.dart';
@@ -25,6 +26,7 @@ import 'shortcuts_settings_pane.dart';
 /// The left-rail destinations of the Vela control centre.
 enum ControlCenterSection {
   playback,
+  audio,
   shortcuts,
   danmaku,
   appearance,
@@ -37,6 +39,7 @@ extension ControlCenterSectionInfo on ControlCenterSection {
   String get label => switch (this) {
     ControlCenterSection.enhancement => '画质增强',
     ControlCenterSection.playback => '基本与播放',
+    ControlCenterSection.audio => '音频',
     ControlCenterSection.danmaku => '弹幕',
     ControlCenterSection.shortcuts => '操作与快捷键',
     ControlCenterSection.appearance => '外观设置',
@@ -47,6 +50,7 @@ extension ControlCenterSectionInfo on ControlCenterSection {
   IconData get icon => switch (this) {
     ControlCenterSection.enhancement => Icons.auto_awesome_rounded,
     ControlCenterSection.playback => Icons.play_circle_outline_rounded,
+    ControlCenterSection.audio => Icons.graphic_eq_rounded,
     ControlCenterSection.danmaku => Icons.subtitles_rounded,
     ControlCenterSection.shortcuts => Icons.keyboard_outlined,
     ControlCenterSection.appearance => Icons.palette_outlined,
@@ -429,6 +433,7 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
   Widget _buildSectionWithMotion(VelaVisualTokens tokens) {
     final section = _buildSection();
     if (_section == ControlCenterSection.playback ||
+        _section == ControlCenterSection.audio ||
         _section == ControlCenterSection.danmaku) {
       return section;
     }
@@ -506,6 +511,9 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
       ),
       ControlCenterSection.playback => PlaybackSettingsPane(
         controller: widget.controller,
+      ),
+      ControlCenterSection.audio => AudioSettingsPane(
+        coordinator: widget.controller.audioCoordinator,
       ),
       ControlCenterSection.danmaku => DanmakuSettingsPane(
         controller: widget.controller,
@@ -627,6 +635,15 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
       } else {
         _updateTemporaryAppearance(
           _temporaryAppearance.value.copyWith(oledPureBlack: enabled),
+        );
+      }
+    },
+    onBackgroundTextureChanged: (texture) {
+      if (store != null) {
+        unawaited(store.setBackgroundTexture(texture));
+      } else {
+        _updateTemporaryAppearance(
+          _temporaryAppearance.value.copyWith(backgroundTexture: texture),
         );
       }
     },

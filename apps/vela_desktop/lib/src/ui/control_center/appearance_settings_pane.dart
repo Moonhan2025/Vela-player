@@ -13,12 +13,14 @@ class AppearanceSettingsPane extends StatelessWidget {
     required this.onAccentChanged,
     required this.onOledPureBlackChanged,
     required this.onReduceMotionChanged,
+    required this.onBackgroundTextureChanged,
   });
 
   final ValueListenable<AppearancePreferences> preferencesListenable;
   final ValueChanged<VelaAccentPalette> onAccentChanged;
   final ValueChanged<bool> onOledPureBlackChanged;
   final ValueChanged<bool> onReduceMotionChanged;
+  final ValueChanged<HomeBackgroundTexture> onBackgroundTextureChanged;
 
   @override
   Widget build(BuildContext context) {
@@ -90,6 +92,29 @@ class AppearanceSettingsPane extends StatelessWidget {
               description: '关闭或缩短界面过渡与启动扫光动效，不影响弹幕滚动与视频帧率。',
               value: prefs.reduceMotion,
               onChanged: onReduceMotionChanged,
+            ),
+            const SizedBox(height: 10),
+            ControlCenterCard(
+              color: cardColor,
+              borderColor: tokens.hairlineBorderColor,
+              child: VelaSettingRow(
+                label: '主页背景纹理',
+                description: 'OLED 纯黑模式下，主页始终保持纯黑。',
+                control: Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: [
+                    for (final texture in HomeBackgroundTexture.values)
+                      ChoiceChip(
+                        label: Text(texture.displayLabel),
+                        selected: prefs.backgroundTexture == texture,
+                        selectedColor: tokens.accentColor.withValues(alpha: 0.24),
+                        checkmarkColor: tokens.accentColor,
+                        onSelected: (_) => onBackgroundTextureChanged(texture),
+                      ),
+                  ],
+                ),
+              ),
             ),
           ],
         );

@@ -461,10 +461,12 @@ class DanmakuSettingsPane extends StatelessWidget {
               ),
             ),
             const SizedBox(height: 14),
+            _BlockRuleEditor(controller: controller),
+            const SizedBox(height: 14),
             const ControlCenterCard(
               color: Color(0xFF101822),
               child: Text(
-                '搜索或导入弹幕、管理屏蔽词，请打开播放控制栏的弹幕高级设置。',
+                '搜索或导入弹幕，请打开播放控制栏的弹幕高级设置。',
                 style: TextStyle(
                   color: Colors.white54,
                   fontSize: VelaTypographyTokens.caption,
@@ -527,6 +529,150 @@ class _FilterChip extends StatelessWidget {
             ),
           ),
         ),
+      ),
+    );
+  }
+}
+
+class _BlockRuleEditor extends StatefulWidget {
+  const _BlockRuleEditor({required this.controller});
+
+  final VelaPlayerController controller;
+
+  @override
+  State<_BlockRuleEditor> createState() => _BlockRuleEditorState();
+}
+
+class _BlockRuleEditorState extends State<_BlockRuleEditor> {
+  final _input = TextEditingController();
+  bool _isRegex = false;
+  bool _saving = false;
+  String? _saveError;
+
+  String? get _regexError => _isRegex && _input.text.isNotEmpty
+      ? validateDanmakuRegex(_input.text).errorMessage
+      : null;
+
+  bool get _canAdd =>
+      !_saving && _input.text.trim().isNotEmpty && _regexError == null;
+
+  Future<void> _addRule() async {
+    if (!_canAdd) return;
+    setState(() {
+      _saving = true;
+      _saveError = null;
+    });
+    try {
+      final result = await widget.controller.danmakuBlockRuleStore.addRule(
+        pattern: _input.text,
+        isRegex: _isRegex,
+      );
+      if (!mounted) return;
+      setState(() {
+        if (result.isValid) {
+          _input.clear();
+        } else {
+          _saveError = result.errorMessage;
+        }
+      });
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  @override
+  void dispose() {
+    _input.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final accent = VelaAppearanceScope.of(context).accentColor;
+    final store = widget.controller.danmakuBlockRuleStore;
+    return ValueListenableBuilder(
+      valueListenable: store.configListenable,
+      builder: (context, config, _) => Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const ControlCenterSectionTitle(title: '屏蔽规则中心'),
+          ControlCenterSwitchRow(
+            label: '剧透防火墙',
+            value: config.spoilerFirewallEnabled,
+            switchKey: const ValueKey('danmaku-spoiler-firewall'),
+            onChanged: (enabled) => unawaited(store.setSpoilerFirewallEnabled(enabled)),
+          ),
+          const SizedBox(height: 8),
+          ControlCenterCard(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                TextField(
+                  key: const ValueKey('danmaku-block-pattern'),
+                  controller: _input,
+                  readOnly: _saving,
+                  cursorColor: accent,
+                  textInputAction: TextInputAction.done,
+                  decoration: InputDecoration(
+                    labelText: _isRegex ? '屏蔽正则' : '屏蔽关键词',
+                    errorText: _regexError ?? _saveError,
+                    errorMaxLines: 3,
+                    focusedBorder: UnderlineInputBorder(
+                      borderSide: BorderSide(color: accent),
+                    ),
+                  ),
+                  onChanged: (_) => setState(() => _saveError = null),
+                  onSubmitted: (_) => unawaited(_addRule()),
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: [
+                    FilterChip(
+                      label: const Text('正则'),
+                      selected: _isRegex,
+                      selectedColor: accent.withValues(alpha: 0.24),
+                      checkmarkColor: accent,
+                      onSelected: _saving ? null : (enabled) => setState(() {
+                        _isRegex = enabled;
+                        _saveError = null;
+                      }),
+                    ),
+                    TextButton(
+                      key: const ValueKey('danmaku-block-add'),
+                      style: TextButton.styleFrom(foregroundColor: accent),
+                      onPressed: _canAdd ? () => unawaited(_addRule()) : null,
+                      child: const Text('添加规则'),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          for (final rule in config.rules) ...[
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Expanded(
+                  child: ControlCenterSwitchRow(
+                    key: ValueKey(rule.id),
+                    label: rule.pattern,
+                    description: rule.isRegex ? '正则' : '关键词',
+                    value: rule.enabled,
+                    onChanged: (enabled) => unawaited(store.toggleRule(rule.id, enabled)),
+                  ),
+                ),
+                IconButton(
+                  tooltip: '删除屏蔽规则',
+                  color: accent,
+                  icon: const Icon(Icons.delete_outline_rounded),
+                  onPressed: () => unawaited(store.removeRule(rule.id)),
+                ),
+              ],
+            ),
+          ],
+        ],
       ),
     );
   }
