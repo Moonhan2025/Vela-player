@@ -314,7 +314,14 @@ void main() {
       // subtitle 'Alternate RIFE · 链 7', and switching via OSD keeps semantic preset.
       await tester.tap(qualityPill);
       await tester.pump(const Duration(milliseconds: 220));
-      expect(find.text('Alternate RIFE · 链 7'), findsOneWidget);
+      expect(find.text('Alternate RIFE · 链 7'), findsNothing);
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey<String>('popover-quality')),
+          matching: find.text(QualityTierLabels.upscale),
+        ),
+        findsOneWidget,
+      );
 
       await _awaitRealAsync(tester, controller.switchQualitySlot(5));
       await tester.pump();

@@ -339,7 +339,7 @@ void main() {
         await tester.tapAt(const Offset(640, 200));
         await _settlePopover(tester);
 
-        expect(find.text('AnimeJaNai 画质与补帧'), findsNothing);
+        expect(find.text('画质'), findsNothing);
         expect(
           find.byKey(const ValueKey<String>('osd-popover-scrim')),
           findsNothing,
@@ -364,7 +364,7 @@ void main() {
         await tester.pump(const Duration(milliseconds: 350));
         await tester.pump(const Duration(milliseconds: 240));
 
-        expect(find.text('AnimeJaNai 画质与补帧'), findsNothing);
+        expect(find.text('画质'), findsNothing);
 
         // Title-bar window gestures keep working after the added tap handler.
         await tester.drag(
@@ -391,7 +391,7 @@ void main() {
         await tester.sendKeyEvent(LogicalKeyboardKey.escape);
         await _settlePopover(tester);
 
-        expect(find.text('AnimeJaNai 画质与补帧'), findsNothing);
+        expect(find.text('画质'), findsNothing);
         expect(
           harness.backend.playPauseToggles,
           0,
@@ -410,13 +410,13 @@ void main() {
           find.byKey(const ValueKey<String>('osd-quality-pill')),
         );
         await _settlePopover(tester);
-        expect(find.text('AnimeJaNai 画质与补帧'), findsNothing);
+        expect(find.text('画质'), findsNothing);
 
         await _openQualityPopover(tester);
         await tester.tap(find.text('1.0x'));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 240));
-        expect(find.text('AnimeJaNai 画质与补帧'), findsNothing);
+        expect(find.text('画质'), findsNothing);
         expect(find.text('倍速'), findsOneWidget);
         expect(find.text('音轨'), findsOneWidget);
       },
@@ -434,7 +434,7 @@ void main() {
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 240));
         expect(find.byType(EpisodeQueueDrawer), findsOneWidget);
-        expect(find.text('AnimeJaNai 画质与补帧'), findsNothing);
+        expect(find.text('画质'), findsNothing);
 
         // Drawer priority: its autofocus scope owns the first Escape.
         await tester.sendKeyEvent(LogicalKeyboardKey.escape);
@@ -451,7 +451,7 @@ void main() {
           find.byKey(const ValueKey<String>('control-center-playback-pane')),
           findsOneWidget,
         );
-        expect(find.text('AnimeJaNai 画质与补帧'), findsNothing);
+        expect(find.text('画质'), findsNothing);
       },
     );
 
@@ -471,7 +471,7 @@ void main() {
         await _openQualityPopover(tester);
         await tester.sendKeyEvent(LogicalKeyboardKey.escape);
         await _settlePopover(tester);
-        expect(find.text('AnimeJaNai 画质与补帧'), findsNothing);
+        expect(find.text('画质'), findsNothing);
         expect(
           statsMode(),
           MediaStatsOverlayMode.temporary,
@@ -489,7 +489,7 @@ void main() {
         await _openQualityPopover(tester);
         await tester.sendKeyEvent(LogicalKeyboardKey.escape);
         await _settlePopover(tester);
-        expect(find.text('AnimeJaNai 画质与补帧'), findsNothing);
+        expect(find.text('画质'), findsNothing);
         expect(harness.controller.windowState.isFullscreen, isTrue);
 
         await tester.sendKeyEvent(LogicalKeyboardKey.escape);
@@ -628,7 +628,7 @@ Future<void> _openQualityPopover(WidgetTester tester) async {
   await tester.tap(find.text('原画'));
   await tester.pump();
   await tester.pump(const Duration(milliseconds: 220));
-  expect(find.text('AnimeJaNai 画质与补帧'), findsOneWidget);
+  expect(find.text('画质'), findsOneWidget);
   expect(
     find.byKey(const ValueKey<String>('osd-popover-scrim')),
     findsOneWidget,

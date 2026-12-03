@@ -175,7 +175,7 @@ void main() {
 
       expect(find.byType(ControlCenterOverlay), findsOneWidget);
       expect(_pane('enhancement'), findsOneWidget);
-      expect(find.text('AnimeJaNai 画质与补帧'), findsNothing);
+      expect(find.text('画质'), findsNothing);
     },
   );
 
@@ -299,7 +299,7 @@ void main() {
 
       await tester.tapAt(pillCenter);
       await tester.pump(const Duration(milliseconds: 220));
-      expect(find.text('AnimeJaNai 画质与补帧'), findsNothing);
+      expect(find.text('画质'), findsNothing);
 
       // Any OSD interaction brings the bar back: the quality pill is clickable again.
       await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
@@ -308,7 +308,7 @@ void main() {
       await tester.tap(pill);
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 220));
-      expect(find.text('AnimeJaNai 画质与补帧'), findsOneWidget);
+      expect(find.text('画质'), findsOneWidget);
 
       await tester.tap(
         find.byKey(const ValueKey<String>('quality-open-enhancement-center')),
