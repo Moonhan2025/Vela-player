@@ -321,7 +321,7 @@ abstract final class MediaTitleSanitizer {
     r'\[([^\[\]]*)\]|【([^【】]*)】|\(([^()]*)\)|（([^（）]*)）',
   );
   static final RegExp _segmentSeparators = RegExp(r'^[\s._\-–—·]*$');
-  static final RegExp _techTokenSeparators = RegExp(r'[+,|]');
+  static final RegExp _techTokenSeparators = RegExp(r'[+,|&/]');
   static final RegExp _releaseSeasonBanner = RegExp(
     r'^(?:\d{4}\s*年\s*)?(?:\d{1,2}\s*月\s*)?新番$',
   );
@@ -333,7 +333,8 @@ abstract final class MediaTitleSanitizer {
     caseSensitive: false,
   );
   static final RegExp _bracketEpisode = RegExp(
-    r'^(?:S(\d{1,2})\s*E|(\d{1,2})\s*[x×]\s*|EP?\s*|第\s*)?(\d{1,4})'
+    r'^(?<prefix>S(?<season>\d{1,2})\s*E|(?<crossSeason>\d{1,2})\s*[x×]\s*|EP?\s*|第\s*)?'
+    r'(?<number>\d{1,4})'
     r'(?:\s*[话話集回])?(?:v\d+)?$',
     caseSensitive: false,
   );
@@ -370,7 +371,12 @@ abstract final class MediaTitleSanitizer {
 
   /// Parses a local file path or basename into clean query + claimed specs.
   static FilenameMediaClaims parseFilename(String rawPathOrName) {
-    final baseName = stripDirectory(rawPathOrName);
+    final input = rawPathOrName.trim();
+    // Standalone bracketed release names can use slash as label punctuation.
+    final hasBracketedSlash = input.contains('/') &&
+        !input.contains(r'\') &&
+        !input.replaceAll(_bracketSegment, '').contains('/');
+    final baseName = hasBracketedSlash ? input : stripDirectory(input);
     final stem = stripVideoExtension(baseName);
     final normalized =
         _normalizeFullwidthDigits(stem).replaceAll('_', ' ').trim();
@@ -503,7 +509,7 @@ abstract final class MediaTitleSanitizer {
     final matches = _bracketSegment.allMatches(normalized).toList();
     if (matches.isEmpty) return null;
     if (!allowUnbracketedTags &&
-        !_segmentSeparators.hasMatch(normalized.replaceAll(_bracketSegment, ''))) {
+        !_isOnlyTechnicalNoise(normalized.replaceAll(_bracketSegment, ' '))) {
       return null;
     }
 
@@ -520,9 +526,16 @@ abstract final class MediaTitleSanitizer {
       }
       final episodeMatch = _bracketEpisode.firstMatch(segment);
       if (episodeMatch != null) {
-        final number = int.parse(episodeMatch[3]!);
-        if (number > 0) episode ??= number;
-        season ??= int.tryParse(episodeMatch[1] ?? episodeMatch[2] ?? '');
+        final number = int.parse(episodeMatch.namedGroup('number')!);
+        final hasEpisodePrefix = episodeMatch.namedGroup('prefix') != null;
+        if (number > 0 && (number < 1000 || hasEpisodePrefix)) {
+          episode ??= number;
+        }
+        season ??= int.tryParse(
+          episodeMatch.namedGroup('season') ??
+              episodeMatch.namedGroup('crossSeason') ??
+              '',
+        );
         continue;
       }
       if (segment.startsWith('第')) {
@@ -532,11 +545,7 @@ abstract final class MediaTitleSanitizer {
           continue;
         }
       }
-      final residue = segment
-          .replaceAll(_techTokenSeparators, ' ')
-          .replaceAll(_trailingTechNoiseRegex, ' ')
-          .replaceAll(_bracketTechNoise, ' ');
-      if (_segmentSeparators.hasMatch(residue) ||
+      if (_isOnlyTechnicalNoise(segment) ||
           _releaseSeasonBanner.hasMatch(segment)) {
         continue;
       }
@@ -548,7 +557,7 @@ abstract final class MediaTitleSanitizer {
     final seasonMatch = _trailingSeason.firstMatch(title);
     if (seasonMatch == null) {
       return (
-        title: sanitizeForNetworkQuery(title),
+        title: _sanitizeTitle(title, preserveForwardSlashes: true),
         season: season,
         episode: episode,
         isSpecial: isSpecial,
@@ -557,12 +566,22 @@ abstract final class MediaTitleSanitizer {
     final seasonText = seasonMatch[1] ?? seasonMatch[2] ?? seasonMatch[3]!;
     season ??= int.tryParse(seasonText) ?? _parseChineseNumber(seasonText);
     return (
-      title: sanitizeForNetworkQuery(title.substring(0, seasonMatch.start)),
+      title: _sanitizeTitle(
+        title.substring(0, seasonMatch.start),
+        preserveForwardSlashes: true,
+      ),
       season: season,
       episode: episode,
       isSpecial: isSpecial,
     );
   }
+
+  static bool _isOnlyTechnicalNoise(String text) => _segmentSeparators.hasMatch(
+    text
+        .replaceAll(_techTokenSeparators, ' ')
+        .replaceAll(_trailingTechNoiseRegex, ' ')
+        .replaceAll(_bracketTechNoise, ' '),
+  );
 
   /// Parses an episode number from a metadata label (e.g. `danmu_api`
   /// `episodeNumber` field) with optional fallback to [episodeTitle].
@@ -858,10 +877,15 @@ abstract final class MediaTitleSanitizer {
   }
 
   /// Final privacy guard before any string can be dispatched to Bangumi.
-  static String sanitizeForNetworkQuery(String raw) {
+  static String sanitizeForNetworkQuery(String raw) => _sanitizeTitle(raw);
+
+  static String _sanitizeTitle(String raw, {bool preserveForwardSlashes = false}) {
     var s = raw
         .replaceAll(RegExp(r'[A-Za-z]:\\'), ' ')
-        .replaceAll(RegExp(r'[/\\]+'), ' ')
+        .replaceAll(
+          preserveForwardSlashes ? RegExp(r'\\+') : RegExp(r'[/\\]+'),
+          ' ',
+        )
         .replaceAll(RegExp(r'[-.\s]+$'), '')
         .replaceAll(RegExp(r'^[-.\s]+'), '')
         .replaceAll(RegExp(r'\s+'), ' ')

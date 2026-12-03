@@ -100,6 +100,53 @@ void main() {
           ('Night Song', 2, 10));
     });
 
+    test('parses a bracketed SxxExx followed by a bare technical tag', () {
+      final claims = MediaTitleSanitizer.parseFilename(
+        '[ANi][Night Song][S02E10] 1080p.mkv',
+      );
+      expect(
+        (claims.cleanSeriesTitle, claims.seasonNumber, claims.episodeNumber),
+        ('Night Song', 2, 10),
+      );
+    });
+
+    test('rejects a bare bracketed year but accepts explicit four-digit episodes', () {
+      final claims = MediaTitleSanitizer.parseFilename('[Sub][2024][Title][10]');
+      expect((claims.cleanSeriesTitle, claims.episodeNumber), ('Title', 10));
+
+      for (final token in ['EP2024', '第2024话', 'S02E2024']) {
+        final explicit = MediaTitleSanitizer.parseFilename('[Sub][Title][$token]');
+        expect(explicit.episodeNumber, 2024, reason: token);
+      }
+    });
+
+    test('discards ampersand-separated technical tags without splitting titles', () {
+      final claims = MediaTitleSanitizer.parseFilename(
+        '[Sub][Panty & Stocking][10][CHS&JAP]',
+      );
+      expect((claims.cleanSeriesTitle, claims.episodeNumber), ('Panty & Stocking', 10));
+    });
+
+    test('discards a slash-separated technical tag in a standalone bracketed name', () {
+      final claims = MediaTitleSanitizer.parseFilename('[Sub][Title][10][CHS/JAP]');
+      expect((claims.cleanSeriesTitle, claims.episodeNumber), ('Title', 10));
+    });
+
+    test('keeps the slash in a bracketed title and strips real directory prefixes', () {
+      final title = MediaTitleSanitizer.parseFilename('[Sub][Fate/stay night][10]');
+      expect((title.cleanSeriesTitle, title.episodeNumber), ('Fate/stay night', 10));
+      expect(
+        MediaTitleSanitizer.sanitizeForNetworkQuery(title.cleanSeriesTitle),
+        'Fate stay night',
+      );
+
+      final path = MediaTitleSanitizer.parseFilename(
+        '/media/[private/library]/[Sub][Title][10].mkv',
+      );
+      expect(path.rawFileName, '[Sub][Title][10].mkv');
+      expect(path.cleanSeriesTitle, 'Title');
+    });
+
     test('discards combined technical tokens separated by plus signs', () {
       final claims = MediaTitleSanitizer.parseFilename(
         '[ANi][Night Song][10][1080P+HEVC][AAC+AVC]',

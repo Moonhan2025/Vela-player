@@ -167,6 +167,21 @@ void main() {
       ).spdifBypassedBySpeed, isTrue);
     });
 
+    test('invalid playback rates bypass requested S/PDIF', () {
+      const preferences = AudioPreferences(spdifEnabled: true);
+      for (final rate in [
+        double.nan, double.infinity, double.negativeInfinity, 0.0, -1.0,
+      ]) {
+        final resolution = AudioPipelinePolicy.resolve(
+          preferences: preferences,
+          playbackRate: rate,
+        );
+        expect(resolution.spdifBypassedBySpeed, isTrue, reason: '$rate');
+        expect(resolution.effectiveSpdif, isFalse, reason: '$rate');
+        expect(resolution.mpvProperties['audio-spdif'], isEmpty, reason: '$rate');
+      }
+    });
+
     test('recognizes a WASAPI Initialize failure with an HRESULT only', () {
       expect(AudioPipelinePolicy.isExclusiveOrAudioInitError(
         prefix: 'ao/wasapi',

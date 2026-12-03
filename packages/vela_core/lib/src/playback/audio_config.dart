@@ -425,7 +425,8 @@ abstract final class AudioPipelinePolicy {
         preferences.wasapiExclusiveEnabled && !exclusiveFallbackActive;
     const speedTolerance = 0.001;
     final bypassSpdif = preferences.spdifEnabled &&
-        (playbackRate < 1.0 - speedTolerance ||
+        (!playbackRate.isFinite ||
+            playbackRate < 1.0 - speedTolerance ||
             playbackRate > 1.0 + speedTolerance);
     final spdif = preferences.spdifEnabled && !bypassSpdif;
     final nightNormalize =
