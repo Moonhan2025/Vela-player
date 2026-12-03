@@ -7,6 +7,7 @@ import 'package:vela_core/vela_core.dart'
 
 import '../app/release_update_check.dart';
 import '../app/vela_player_controller.dart';
+import 'appearance_tokens_ext.dart';
 import 'update_notice.dart';
 import 'vela_micro_widgets.dart';
 
@@ -20,7 +21,10 @@ class CustomTitleBar extends StatefulWidget {
     this.updateChecker,
     this.onBlankTap,
     this.onBarHover,
+    this.onOpenInAppUpdate,
   });
+
+  static const double playbackScrimHeight = 72;
 
   final VelaPlayerController controller;
 
@@ -33,6 +37,7 @@ class CustomTitleBar extends StatefulWidget {
 
   /// Invoked when the pointer hovers over the interactive 48 px title strip.
   final VoidCallback? onBarHover;
+  final VoidCallback? onOpenInAppUpdate;
 
   @override
   State<CustomTitleBar> createState() => _CustomTitleBarState();
@@ -65,8 +70,16 @@ class _CustomTitleBarState extends State<CustomTitleBar> {
     if (_noticeShown || widget.controller.mediaVisible) return;
     _noticeShown = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) unawaited(showUpdateNoticeDialog(context, release));
+      if (mounted) _showUpdateNotice(release);
     });
+  }
+
+  void _showUpdateNotice(VelaReleaseInfo release) {
+    unawaited(showUpdateNoticeDialog(
+      context,
+      release,
+      onOpenInAppUpdate: widget.onOpenInAppUpdate,
+    ));
   }
 
   String _title() {
@@ -88,7 +101,6 @@ class _CustomTitleBarState extends State<CustomTitleBar> {
   }
 
   static const double _barHeight = 48;
-  static const double _playbackScrimHeight = 72;
 
   static const LinearGradient _idleScrimGradient = LinearGradient(
     begin: Alignment.topCenter,
@@ -101,16 +113,14 @@ class _CustomTitleBarState extends State<CustomTitleBar> {
     stops: <double>[0.0, 0.55, 1.0],
   );
 
-  // Stronger, taller top scrim during playback so the title and subtitle stay
-  // clearly legible above top-lane danmaku while the lower 24 px tail stays
-  // click-through to the video stage.
+  // The skirt below the interactive strip stays click-through.
   static const LinearGradient _playbackScrimGradient = LinearGradient(
     begin: Alignment.topCenter,
     end: Alignment.bottomCenter,
     colors: <Color>[
-      Color(0xF5000000),
-      Color(0xEB000000),
-      Color(0xCC000000),
+      Color(0x8C000000),
+      Color(0x4D000000),
+      Color(0x1A000000),
       Color(0x00000000),
     ],
     stops: <double>[0.0, 0.50, 0.67, 1.0],
@@ -130,7 +140,7 @@ class _CustomTitleBarState extends State<CustomTitleBar> {
     final release = _release;
     final playing = controller.mediaVisible;
     return SizedBox(
-      height: playing ? _playbackScrimHeight : _barHeight,
+      height: playing ? CustomTitleBar.playbackScrimHeight : _barHeight,
       child: Stack(
         children: <Widget>[
           Positioned.fill(
@@ -158,6 +168,8 @@ class _CustomTitleBarState extends State<CustomTitleBar> {
                       tooltip: '返回主页',
                       icon: Icons.arrow_back_ios_new_rounded,
                       iconSize: 17,
+                      hoverColor: const Color(0x14FFFFFF),
+                      hoverRadius: VelaVisualTokensFlutterX.controlRadius,
                       onTap: () => unawaited(controller.closeCurrentMedia()),
                     ),
                   Expanded(
@@ -226,7 +238,7 @@ class _CustomTitleBarState extends State<CustomTitleBar> {
                   if (release != null)
                     UpdateNoticeBadge(
                       release: release,
-                      onTap: () => unawaited(showUpdateNoticeDialog(context, release)),
+                      onTap: () => _showUpdateNotice(release),
                     ),
                   ValueListenableBuilder<ChapterSkipSuggestion?>(
                     valueListenable: controller.skipSuggestionListenable,
@@ -305,6 +317,7 @@ class _TitleBarAction extends StatefulWidget {
     required this.onTap,
     this.iconSize = 16,
     this.hoverColor = const Color(0x1AFFFFFF),
+    this.hoverRadius = BorderRadius.zero,
     this.active = false,
   });
 
@@ -313,6 +326,7 @@ class _TitleBarAction extends StatefulWidget {
   final VoidCallback onTap;
   final double iconSize;
   final Color hoverColor;
+  final BorderRadius hoverRadius;
   final bool active;
 
   @override
@@ -363,11 +377,14 @@ class _TitleBarActionState extends State<_TitleBarAction> {
             curve: Curves.easeOutCubic,
             width: 46,
             height: 48,
-            color: _hovered
-                ? widget.hoverColor
-                : (widget.active
-                    ? const Color(0xFF1F2430)
-                    : Colors.transparent),
+            decoration: BoxDecoration(
+              borderRadius: widget.hoverRadius,
+              color: _hovered
+                  ? widget.hoverColor
+                  : (widget.active
+                      ? const Color(0xFF1F2430)
+                      : Colors.transparent),
+            ),
             alignment: Alignment.center,
             child: TweenAnimationBuilder<double>(
               tween: Tween<double>(begin: 1.0, end: targetScale),
@@ -380,7 +397,7 @@ class _TitleBarActionState extends State<_TitleBarAction> {
                 widget.icon,
                 size: widget.iconSize,
                 color: widget.active
-                    ? const Color(0xFF00AEEC)
+                    ? VelaAppearanceScope.of(context).accentColor
                     : Colors.white70,
               ),
             ),

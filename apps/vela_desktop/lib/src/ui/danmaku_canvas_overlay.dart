@@ -4,11 +4,13 @@ import 'dart:ui' as ui;
 import 'package:flutter/foundation.dart';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show PaintingContext, RenderShaderMask;
 import 'package:vela_core/vela_core.dart';
 
 import '../danmaku/danmaku_layout_engine.dart';
 import '../danmaku/danmaku_style.dart';
 import '../danmaku/vela_danmaku_pipeline.dart';
+import 'appearance_tokens_ext.dart';
 
 /// Repaints the transparent danmaku layer independently of the video stage.
 class DanmakuCanvasOverlay extends StatefulWidget {
@@ -30,6 +32,8 @@ class DanmakuCanvasOverlay extends StatefulWidget {
     this.bold = true,
     this.strokeStyle = DanmakuStrokeStyle.outline,
     this.topPadding = 54.0,
+    this.topFadeHeight = 0.0,
+    this.topFadeVisibleListenable,
   });
 
   final Listenable repaintListenable;
@@ -48,6 +52,10 @@ class DanmakuCanvasOverlay extends StatefulWidget {
   final bool bold;
   final DanmakuStrokeStyle strokeStyle;
   final double topPadding;
+  final double topFadeHeight;
+
+  /// Allows chrome visibility to animate the mask independently of the painter.
+  final ValueListenable<bool>? topFadeVisibleListenable;
 
   @override
   State<DanmakuCanvasOverlay> createState() => _DanmakuCanvasOverlayState();
@@ -144,9 +152,110 @@ class _DanmakuCanvasOverlayState extends State<DanmakuCanvasOverlay>
     if (!widget.visible) return const SizedBox.shrink();
     final dpr = MediaQuery.devicePixelRatioOf(context);
     if (_painter.configure(widget, dpr)) _repaint.value++;
-    return RepaintBoundary(
+    final canvas = RepaintBoundary(
       child: CustomPaint(painter: _painter, size: Size.infinite),
     );
+    final fadeHeight = widget.topFadeHeight;
+    if (fadeHeight <= 0 || !fadeHeight.isFinite) return canvas;
+    final visibility = widget.topFadeVisibleListenable;
+    if (visibility == null) return _topFadeMask(fadeHeight, canvas);
+    final duration = VelaAppearanceScope.of(context).effectiveDuration(
+      const Duration(milliseconds: 220),
+    );
+    return ValueListenableBuilder<bool>(
+      valueListenable: visibility,
+      child: canvas,
+      builder: (context, visible, child) => TweenAnimationBuilder<double>(
+        tween: Tween(end: visible ? fadeHeight : 0.0),
+        duration: duration,
+        curve: Curves.easeOutCubic,
+        child: child,
+        builder: (context, height, child) => _topFadeMask(height, child!),
+      ),
+    );
+  }
+
+  Widget _topFadeMask(double fadeHeight, Widget canvas) {
+    return _DanmakuTopFadeMask(
+      enabled: fadeHeight > 0,
+      blendMode: BlendMode.dstIn,
+      shaderCallback: (bounds) {
+        final height = math.min(fadeHeight, bounds.height);
+        if (height <= 0) {
+          return ui.Gradient.linear(
+            Offset.zero,
+            const Offset(0, 1),
+            const [Colors.white, Colors.white],
+          );
+        }
+        // The title strip covers the first two thirds. Fade through the skirt
+        // and clamp to opaque below it so the remaining lanes paint unchanged.
+        return ui.Gradient.linear(
+          bounds.topLeft,
+          bounds.topLeft + Offset(0, height),
+          const [
+            Color(0x00FFFFFF),
+            Color(0x00FFFFFF),
+            Color(0x40FFFFFF),
+            Color(0xBFFFFFFF),
+            Colors.white,
+          ],
+          const [0, 2 / 3, 0.78, 0.89, 1],
+        );
+      },
+      child: canvas,
+    );
+  }
+}
+
+// Keep the same render tree as the OSD fades out, then release the shader
+// layer so full-screen danmaku can composite directly during playback.
+class _DanmakuTopFadeMask extends ShaderMask {
+  const _DanmakuTopFadeMask({
+    required this.enabled,
+    required super.shaderCallback,
+    required super.blendMode,
+    required super.child,
+  });
+
+  final bool enabled;
+
+  @override
+  RenderShaderMask createRenderObject(BuildContext context) =>
+      _RenderDanmakuTopFadeMask(this);
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    covariant _RenderDanmakuTopFadeMask renderObject,
+  ) {
+    super.updateRenderObject(context, renderObject);
+    renderObject.enabled = enabled;
+  }
+}
+
+class _RenderDanmakuTopFadeMask extends RenderShaderMask {
+  _RenderDanmakuTopFadeMask(_DanmakuTopFadeMask mask)
+    : _enabled = mask.enabled,
+      super(shaderCallback: mask.shaderCallback, blendMode: mask.blendMode);
+
+  bool _enabled;
+
+  set enabled(bool enabled) {
+    if (_enabled == enabled) return;
+    _enabled = enabled;
+    markNeedsPaint();
+  }
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    if (_enabled) {
+      super.paint(context, offset);
+    } else {
+      layer = null;
+      final canvas = child;
+      if (canvas != null) context.paintChild(canvas, offset);
+    }
   }
 }
 

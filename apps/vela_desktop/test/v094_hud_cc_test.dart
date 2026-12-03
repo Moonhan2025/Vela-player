@@ -110,11 +110,13 @@ void main() {
     await tester.pump();
     expect(surface().color, Color(appearance.tokens.surfaceArgb));
     expect(playbackIcon().color, Color(appearance.tokens.accentArgb));
-    expect(find.byWidgetPredicate((widget) => widget is DecoratedBox &&
-        widget.decoration is BoxDecoration &&
-        (widget.decoration as BoxDecoration).border ==
-            Border.all(color: Color(appearance.tokens.hairlineBorderArgb))),
-        findsOneWidget);
+    expect(find.ancestor(
+      of: find.byKey(const ValueKey('control-center-nav-playback')),
+      matching: find.byWidgetPredicate((widget) => widget is DecoratedBox &&
+          widget.decoration is BoxDecoration &&
+          (widget.decoration as BoxDecoration).border ==
+              Border.all(color: Color(appearance.tokens.hairlineBorderArgb))),
+    ), findsOneWidget);
     await tester.tap(find.byKey(const ValueKey('control-center-nav-appearance')));
     await tester.pump();
     final pane = find.byType(AppearanceSettingsPane);

@@ -1267,6 +1267,9 @@ class _VelaShellPageState extends State<VelaShellPage>
                       controller: ctrl,
                       onBlankTap: () => _osdPopover.close(),
                       onBarHover: _bumpOsdVisibility,
+                      onOpenInAppUpdate: () => _openControlCenter(
+                        ControlCenterSection.updatesAndDiagnostics,
+                      ),
                     ),
                     builder: (context, visible, titleBar) {
                       final show = visible || !ctrl.mediaVisible;
@@ -1424,6 +1427,10 @@ class _VelaShellPageState extends State<VelaShellPage>
                   fontFamily: ctrl.danmakuFontFamily,
                   bold: ctrl.danmakuBold,
                   strokeStyle: ctrl.danmakuStrokeStyle,
+                  topFadeHeight: ctrl.mediaVisible
+                      ? CustomTitleBar.playbackScrimHeight
+                      : 0.0,
+                  topFadeVisibleListenable: _osdVisible,
                   topPadding: ctrl.windowState.isFullscreen ? 12.0 : 28.0,
                   maxVisibleLanes: ctrl.danmakuPipeline is VelaDanmakuPipeline
                       ? (ctrl.danmakuPipeline as VelaDanmakuPipeline)

@@ -12,7 +12,6 @@ import '../../app/appearance_store.dart';
 import '../../app/shortcut_coordinator.dart';
 import '../../app/vela_player_controller.dart';
 import '../appearance_tokens_ext.dart';
-import '../vela_brand_mark.dart';
 import 'about_vela_pane.dart';
 import 'appearance_settings_pane.dart';
 import 'control_center_widgets.dart';
@@ -56,7 +55,7 @@ extension ControlCenterSectionInfo on ControlCenterSection {
   };
 }
 
-/// Centered split "Vela 控制中心" thin shell.
+/// Centered split control center shell.
 ///
 /// Responsibilities (deliberately minimal):
 /// - scrim + centered split card;
@@ -427,7 +426,12 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
   }
 
   Widget _buildSectionWithMotion(VelaVisualTokens tokens) {
-    final child = _buildSection();
+    final section = _buildSection();
+    if (_section == ControlCenterSection.playback ||
+        _section == ControlCenterSection.danmaku) {
+      return section;
+    }
+    final child = ControlCenterFrozenStyles(child: section);
     if (_section != ControlCenterSection.shortcuts &&
         _section != ControlCenterSection.appearance) {
       return child;
@@ -673,27 +677,15 @@ class _ControlCenterNav extends StatelessWidget {
             behavior: HitTestBehavior.opaque,
             onPanStart: (_) => onBeginDrag(),
             onDoubleTap: onToggleMaximize,
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(14, 16, 12, 10),
-              child: Row(
-                children: <Widget>[
-                  const VelaBrandMark(size: 30, borderRadius: 9),
-                  if (!compact) ...<Widget>[
-                    const SizedBox(width: 9),
-                    const Expanded(
-                      child: Text(
-                        'Vela 控制中心',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: Colors.white,
-                          fontSize: 13.5,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                    ),
-                  ],
-                ],
+            child: const Padding(
+              padding: EdgeInsets.fromLTRB(14, 16, 12, 10),
+              child: Text(
+                '控制中心',
+                style: TextStyle(
+                  color: Colors.white,
+                  fontSize: VelaTypographyTokens.title,
+                  fontWeight: FontWeight.w700,
+                ),
               ),
             ),
           ),
@@ -713,16 +705,6 @@ class _ControlCenterNav extends StatelessWidget {
                     ),
                 ],
               ),
-            ),
-          ),
-          const Divider(height: 1, color: Color(0x14FFFFFF)),
-          const Padding(
-            padding: EdgeInsets.fromLTRB(10, 8, 10, 12),
-            child: Text(
-              '版本 $kAppVersion · 渠道 $kAppReleaseChannel',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(color: Colors.white38, fontSize: 10),
             ),
           ),
         ],

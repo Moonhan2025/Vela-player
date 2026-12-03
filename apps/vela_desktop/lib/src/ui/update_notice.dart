@@ -2,13 +2,14 @@ import 'dart:io';
 
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:vela_core/vela_core.dart';
 
 import '../app/app_version.dart';
 import '../app/release_update_check.dart';
+import 'appearance_tokens_ext.dart';
 import 'vela_micro_widgets.dart';
 
-/// Header of the notice: one compact indicator on the title bar plus a modal.
-const Color _kUpdateAccent = Color(0xFFFB7299);
+String _versionTag(String tag) => tag.startsWith('v') ? tag : 'v$tag';
 
 /// Opens [url] in the system browser.
 ///
@@ -52,8 +53,9 @@ class UpdateNoticeBadge extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final accent = VelaAppearanceScope.of(context).accentColor;
     return VelaTooltip(
-      message: '发现新版本 ${release.tagName}',
+      message: '发现新版本 ${_versionTag(release.tagName)}',
       preferBelow: true,
       waitDuration: const Duration(milliseconds: 400),
       child: MouseRegion(
@@ -67,10 +69,10 @@ class UpdateNoticeBadge extends StatelessWidget {
             child: Stack(
               alignment: Alignment.center,
               children: <Widget>[
-                const Icon(
+                Icon(
                   Icons.system_update_alt_rounded,
                   size: 15,
-                  color: Color(0xCCFB7299),
+                  color: accent.withAlpha(0xCC),
                 ),
                 Positioned(
                   top: 9,
@@ -78,8 +80,8 @@ class UpdateNoticeBadge extends StatelessWidget {
                   child: Container(
                     width: 6,
                     height: 6,
-                    decoration: const BoxDecoration(
-                      color: _kUpdateAccent,
+                    decoration: BoxDecoration(
+                      color: accent,
                       shape: BoxShape.circle,
                     ),
                   ),
@@ -93,42 +95,72 @@ class UpdateNoticeBadge extends StatelessWidget {
   }
 }
 
-/// One-shot modal with the release page link. No download happens here.
+/// Opens the control center or the release page from a new version notice.
 Future<void> showUpdateNoticeDialog(
   BuildContext context,
-  VelaReleaseInfo release,
-) {
+  VelaReleaseInfo release, {
+  VoidCallback? onOpenInAppUpdate,
+}) {
+  final tokens = VelaAppearanceScope.of(context);
+  final primaryStyle = FilledButton.styleFrom(
+    backgroundColor: tokens.accentColor,
+    foregroundColor: Colors.black,
+    shape: const RoundedRectangleBorder(
+      borderRadius: VelaVisualTokensFlutterX.controlRadius,
+    ),
+    textStyle: const TextStyle(fontSize: VelaTypographyTokens.label),
+  );
   return showDialog<void>(
     context: context,
     builder: (BuildContext dialogContext) {
       return AlertDialog(
-        backgroundColor: const Color(0xFF16181D),
+        backgroundColor: tokens.surfaceColor,
+        shape: RoundedRectangleBorder(
+          borderRadius: VelaVisualTokensFlutterX.dialogRadius,
+          side: BorderSide(color: tokens.hairlineBorderColor),
+        ),
         title: const Text(
           '发现新版本',
-          style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+          style: TextStyle(
+            fontSize: VelaTypographyTokens.title,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+        contentTextStyle: const TextStyle(
+          fontSize: VelaTypographyTokens.body,
+          color: Colors.white70,
         ),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
-            Text('当前版本：$kAppVersion'),
+            Text('当前版本：${_versionTag(kAppVersion)}'),
             const SizedBox(height: 4),
-            Text('最新版本：${release.tagName}'),
+            Text('最新版本：${_versionTag(release.tagName)}'),
             const SizedBox(height: 12),
             const Text(
-              'Vela 不会静默自动更新。前往下载会在系统浏览器中打开 GitHub '
-              'Release 页面，由你自行下载安装包。',
-              style: TextStyle(fontSize: 12, color: Colors.white70),
+              '可在控制中心「更新与诊断」下载并更新，也可前往 GitHub 发布页手动获取安装包。',
             ),
           ],
         ),
         actions: <Widget>[
           TextButton(
+            style: TextButton.styleFrom(foregroundColor: Colors.white70),
             onPressed: () => Navigator.of(dialogContext).pop(),
             child: const Text('稍后'),
           ),
           FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: _kUpdateAccent),
+            style: onOpenInAppUpdate == null
+                ? primaryStyle
+                : FilledButton.styleFrom(
+                    foregroundColor: Colors.white,
+                    backgroundColor: tokens.insetSurfaceColor,
+                    side: BorderSide(color: tokens.hairlineBorderColor),
+                    shape: const RoundedRectangleBorder(
+                      borderRadius: VelaVisualTokensFlutterX.controlRadius,
+                    ),
+                    textStyle: const TextStyle(fontSize: VelaTypographyTokens.label),
+                  ),
             onPressed: () async {
               final messenger = ScaffoldMessenger.maybeOf(dialogContext);
               final opened = await openTrustedReleaseUrl(release.htmlUrl);
@@ -141,8 +173,17 @@ Future<void> showUpdateNoticeDialog(
                 Navigator.of(dialogContext).pop();
               }
             },
-            child: const Text('前往下载'),
+            child: const Text('前往发布页'),
           ),
+          if (onOpenInAppUpdate != null)
+            FilledButton(
+              style: primaryStyle,
+              onPressed: () {
+                Navigator.of(dialogContext).pop();
+                onOpenInAppUpdate();
+              },
+              child: const Text('应用内更新'),
+            ),
         ],
       );
     },

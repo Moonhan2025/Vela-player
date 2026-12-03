@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:vela_core/vela_core.dart';
 
 import '../../app/vela_player_controller.dart';
+import '../appearance_tokens_ext.dart';
 import '../slot_labels.dart';
 import 'control_center_widgets.dart';
 
@@ -104,7 +105,10 @@ class PlaybackSettingsPane extends StatelessWidget {
                 child: Text(
                   'AI 增强运行中，已自动锁定 nvdec 防显存冲突；切回原画自动恢复',
                   key: ValueKey('playback-hwdec-r1'),
-                  style: TextStyle(color: kControlCenterWarning, fontSize: 12),
+                  style: TextStyle(
+                    color: kControlCenterWarning,
+                    fontSize: VelaTypographyTokens.label,
+                  ),
                 ),
               ),
             const SizedBox(height: 10),
@@ -174,7 +178,10 @@ class PlaybackSettingsPane extends StatelessWidget {
             const SizedBox(height: 8),
             const Text(
               '按优先级输入语言代码，用逗号分隔。下次开片时应用，同系列手动选择优先。',
-              style: TextStyle(color: Colors.white54, fontSize: 12),
+              style: TextStyle(
+                color: Colors.white54,
+                fontSize: VelaTypographyTokens.label,
+              ),
             ),
             const SizedBox(height: 10),
             const ControlCenterSectionTitle(title: '当前活动槽位'),
@@ -210,7 +217,7 @@ class PlaybackSettingsPane extends StatelessWidget {
                         '增强槽位激活时默认锁定 1.0x；如确需倍速，请打开上方「允许增强时倍速」。',
                         style: TextStyle(
                           color: Colors.white38,
-                          fontSize: 10.5,
+                          fontSize: VelaTypographyTokens.caption,
                           height: 1.45,
                         ),
                       ),
@@ -247,23 +254,45 @@ class _PlaybackChoice<T> extends StatelessWidget {
   final ValueChanged<T>? onChanged;
 
   @override
-  Widget build(BuildContext context) => InputDecorator(
-    decoration: InputDecoration(labelText: label, border: const OutlineInputBorder()),
-    child: DropdownButtonHideUnderline(
-      child: DropdownButton<T>(
-        isExpanded: true,
-        isDense: true,
-        value: value,
-        items: [
-          for (final option in values)
-            DropdownMenuItem(value: option, child: Text(displayLabel(option))),
-        ],
-        onChanged: onChanged == null ? null : (option) {
-          if (option != null) onChanged!(option);
-        },
+  Widget build(BuildContext context) {
+    final tokens = VelaAppearanceScope.of(context);
+    return VelaSettingRow(
+      label: label,
+      control: Semantics(
+        label: label,
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            color: tokens.insetSurfaceColor,
+            borderRadius: VelaVisualTokensFlutterX.controlRadius,
+            border: Border.all(color: tokens.hairlineBorderColor),
+          ),
+          child: DropdownButtonHideUnderline(
+            child: DropdownButton<T>(
+              isExpanded: true,
+              padding: const EdgeInsets.symmetric(horizontal: 10),
+              dropdownColor: tokens.surfaceColor,
+              borderRadius: VelaVisualTokensFlutterX.controlRadius,
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: VelaTypographyTokens.label,
+              ),
+              value: value,
+              items: [
+                for (final option in values)
+                  DropdownMenuItem(
+                    value: option,
+                    child: Text(displayLabel(option)),
+                  ),
+              ],
+              onChanged: onChanged == null ? null : (option) {
+                if (option != null) onChanged!(option);
+              },
+            ),
+          ),
+        ),
       ),
-    ),
-  );
+    );
+  }
 }
 
 class _PlaybackTextSetting extends StatefulWidget {
@@ -294,18 +323,35 @@ class _PlaybackTextSettingState extends State<_PlaybackTextSetting> {
   }
 
   @override
-  Widget build(BuildContext context) => TextField(
-    controller: _text,
-    decoration: InputDecoration(
-      labelText: widget.label,
-      hintText: widget.hint,
-      border: const OutlineInputBorder(),
-      suffixIcon: IconButton(
-        tooltip: '应用${widget.label}',
-        icon: const Icon(Icons.check_rounded),
-        onPressed: () => widget.onApply(_text.text),
+  Widget build(BuildContext context) {
+    final tokens = VelaAppearanceScope.of(context);
+    return VelaSettingRow(
+      label: widget.label,
+      control: Semantics(
+        label: widget.label,
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            color: tokens.insetSurfaceColor,
+            borderRadius: VelaVisualTokensFlutterX.controlRadius,
+            border: Border.all(color: tokens.hairlineBorderColor),
+          ),
+          child: TextField(
+            controller: _text,
+            style: const TextStyle(fontSize: VelaTypographyTokens.label),
+            decoration: InputDecoration(
+              hintText: widget.hint,
+              contentPadding: const EdgeInsets.symmetric(horizontal: 10),
+              border: InputBorder.none,
+              suffixIcon: IconButton(
+                tooltip: '应用${widget.label}',
+                icon: const Icon(Icons.check_rounded),
+                onPressed: () => widget.onApply(_text.text),
+              ),
+            ),
+            onSubmitted: widget.onApply,
+          ),
+        ),
       ),
-    ),
-    onSubmitted: widget.onApply,
-  );
+    );
+  }
 }

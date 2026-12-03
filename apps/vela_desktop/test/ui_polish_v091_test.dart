@@ -458,8 +458,14 @@ void main() {
       );
       await tester.pump();
 
-      // VelaBrandMark integrated into the nav header and About pane.
-      expect(find.byType(VelaBrandMark), findsNWidgets(2));
+      final navHeader = find.byKey(
+        const ValueKey<String>('control-center-nav-header-drag'),
+      );
+      expect(find.descendant(of: navHeader, matching: find.text('控制中心')),
+          findsOneWidget);
+      expect(find.descendant(of: navHeader, matching: find.byType(VelaBrandMark)),
+          findsNothing);
+      expect(find.byType(VelaBrandMark), findsOneWidget);
 
       // Top header blank area drag + double-tap.
       final headerFinder = find.byKey(

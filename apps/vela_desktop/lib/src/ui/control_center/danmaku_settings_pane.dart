@@ -2,11 +2,11 @@ import 'dart:async';
 
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
-import 'package:vela_core/vela_core.dart'
-    show DanmakuDedupStrength, DanmakuFilterConfig, DanmakuScriptMode;
+import 'package:vela_core/vela_core.dart';
 
 import '../../app/vela_player_controller.dart';
 import '../../danmaku/danmaku_style.dart';
+import '../appearance_tokens_ext.dart';
 import 'control_center_widgets.dart';
 
 /// Shell-less danmaku settings pane.
@@ -37,6 +37,7 @@ class DanmakuSettingsPane extends StatelessWidget {
     return ListenableBuilder(
       listenable: controller.danmakuSettingsChanges,
       builder: (context, _) {
+        final accent = VelaAppearanceScope.of(context).accentColor;
         final filter = controller.danmakuFilterConfig;
         final fontValue = _fontOptions.containsValue(controller.danmakuFontFamily)
             ? controller.danmakuFontFamily
@@ -48,7 +49,6 @@ class DanmakuSettingsPane extends StatelessWidget {
               icon: Icons.subtitles_rounded,
               title: '弹幕设置',
               subtitle: '调整弹幕文字、时间轴和显示样式。',
-              iconColor: kControlCenterAccent,
             ),
             const SizedBox(height: 14),
             ControlCenterSwitchRow(
@@ -60,32 +60,42 @@ class DanmakuSettingsPane extends StatelessWidget {
             ),
             const SizedBox(height: 14),
             const ControlCenterSectionTitle(title: '文字与时间轴'),
-            ControlCenterCard(
-              child: LayoutBuilder(
-                builder: (context, constraints) => SegmentedButton<DanmakuScriptMode>(
-                  direction: constraints.maxWidth < 330 ? Axis.vertical : Axis.horizontal,
-                  showSelectedIcon: false,
-                  segments: const [
-                    ButtonSegment(
-                      value: DanmakuScriptMode.toSimplified,
-                      label: Text('转为简体（默认）'),
-                    ),
-                    ButtonSegment(
-                      value: DanmakuScriptMode.original,
-                      label: Text('保持原文'),
-                    ),
-                    ButtonSegment(
-                      value: DanmakuScriptMode.toTraditional,
-                      label: Text('转为繁体'),
-                    ),
-                  ],
-                  selected: {filter.scriptMode},
-                  onSelectionChanged: (selection) => _toggleFilter(
-                    (config) => config.copyWith(scriptMode: selection.single),
+            LayoutBuilder(
+              builder: (context, constraints) => SegmentedButton<DanmakuScriptMode>(
+                direction: constraints.maxWidth < 330 ? Axis.vertical : Axis.horizontal,
+                showSelectedIcon: false,
+                style: ButtonStyle(
+                  foregroundColor: WidgetStateProperty.resolveWith((states) =>
+                      states.contains(WidgetState.selected) ? accent : null),
+                  backgroundColor: WidgetStateProperty.resolveWith((states) =>
+                      states.contains(WidgetState.selected)
+                          ? accent.withAlpha(0x29)
+                          : null),
+                  textStyle: const WidgetStatePropertyAll(
+                    TextStyle(fontSize: VelaTypographyTokens.label),
                   ),
+                ),
+                segments: const [
+                  ButtonSegment(
+                    value: DanmakuScriptMode.toSimplified,
+                    label: Text('转为简体（默认）'),
+                  ),
+                  ButtonSegment(
+                    value: DanmakuScriptMode.original,
+                    label: Text('保持原文'),
+                  ),
+                  ButtonSegment(
+                    value: DanmakuScriptMode.toTraditional,
+                    label: Text('转为繁体'),
+                  ),
+                ],
+                selected: {filter.scriptMode},
+                onSelectionChanged: (selection) => _toggleFilter(
+                  (config) => config.copyWith(scriptMode: selection.single),
                 ),
               ),
             ),
+            const SizedBox(height: 8),
             ControlCenterSwitchRow(
               label: '自动时间轴对齐',
               switchKey: const ValueKey<String>('danmaku-auto-align-switch'),
@@ -106,7 +116,10 @@ class DanmakuSettingsPane extends StatelessWidget {
                           '${source.label} · ${result.appliedOffsetMs} ms'
                           '${result.manualOverride ? '（手动）' : result.autoApplied
                               ? '（自动，置信度 ${(result.confidence * 100).round()}%）' : ''}',
-                          style: const TextStyle(color: Colors.white70, fontSize: 12),
+                          style: const TextStyle(
+                            color: Colors.white70,
+                            fontSize: VelaTypographyTokens.label,
+                          ),
                         ),
                   ],
                 ),
@@ -129,7 +142,6 @@ class DanmakuSettingsPane extends StatelessWidget {
               displayValue:
                   '${(controller.danmakuDisplayArea * 100).round()}%',
               sliderKey: const ValueKey<String>('danmaku-display-area-slider'),
-              activeColor: kControlCenterAccent,
               onChanged: controller.setDanmakuDisplayArea,
             ),
             ControlCenterSliderRow(
@@ -164,7 +176,9 @@ class DanmakuSettingsPane extends StatelessWidget {
               ),
             ),
             ControlCenterSliderRow(
-              label: '底部弹幕避让安全边距',
+              label: '底部避让边距',
+              description: '防止底部固定弹幕遮挡字幕',
+              labelWidth: 144,
               value: filter.bottomSafeMarginPx,
               min: 0,
               max: 240,
@@ -173,10 +187,6 @@ class DanmakuSettingsPane extends StatelessWidget {
               onChanged: (value) => _toggleFilter(
                 (config) => config.copyWith(bottomSafeMarginPx: value),
               ),
-            ),
-            const Text(
-              '防止底部固定弹幕遮挡字幕',
-              style: TextStyle(color: Colors.white38, fontSize: 10.5),
             ),
             ControlCenterSwitchRow(
               label: '跟随视频倍速',
@@ -203,7 +213,6 @@ class DanmakuSettingsPane extends StatelessWidget {
               max: 2.0,
               displayValue: _speedLabel(controller.danmakuScrollSpeed),
               sliderKey: const ValueKey<String>('danmaku-scroll-speed-slider'),
-              activeColor: kControlCenterAccent,
               onChanged: controller.setDanmakuScrollSpeed,
             ),
             const SizedBox(height: 4),
@@ -279,7 +288,10 @@ class DanmakuSettingsPane extends StatelessWidget {
                   const SizedBox(height: 10),
                   const Text(
                     '去重强度',
-                    style: TextStyle(color: Colors.white70, fontSize: 11.5),
+                    style: TextStyle(
+                      color: Colors.white70,
+                      fontSize: VelaTypographyTokens.caption,
+                    ),
                   ),
                   const SizedBox(height: 6),
                   Wrap(
@@ -365,7 +377,7 @@ class DanmakuSettingsPane extends StatelessWidget {
                               ),
                               style: const TextStyle(
                                 color: Colors.white,
-                                fontSize: 12,
+                                fontSize: VelaTypographyTokens.label,
                                 fontFamily: 'Microsoft YaHei',
                               ),
                               items: _fontOptions.entries
@@ -441,7 +453,7 @@ class DanmakuSettingsPane extends StatelessWidget {
                       icon: const Icon(Icons.restart_alt_rounded, size: 16),
                       label: const Text(
                         '一键恢复默认',
-                        style: TextStyle(fontSize: 12),
+                        style: TextStyle(fontSize: VelaTypographyTokens.label),
                       ),
                     ),
                   ),
@@ -455,7 +467,7 @@ class DanmakuSettingsPane extends StatelessWidget {
                 '搜索或导入弹幕、管理屏蔽词，请打开播放控制栏的弹幕高级设置。',
                 style: TextStyle(
                   color: Colors.white54,
-                  fontSize: 11,
+                  fontSize: VelaTypographyTokens.caption,
                   height: 1.5,
                 ),
               ),
@@ -487,6 +499,7 @@ class _FilterChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final accent = VelaAppearanceScope.of(context).accentColor;
     return MouseRegion(
       cursor: SystemMouseCursors.click,
       child: GestureDetector(
@@ -496,12 +509,12 @@ class _FilterChip extends StatelessWidget {
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
           decoration: BoxDecoration(
             color: active
-                ? kControlCenterAccent.withValues(alpha: 0.18)
+                ? accent.withValues(alpha: 0.18)
                 : const Color(0xFF2A2C33),
-            borderRadius: BorderRadius.circular(7),
+            borderRadius: VelaVisualTokensFlutterX.controlRadius,
             border: Border.all(
               color: active
-                  ? kControlCenterAccent.withValues(alpha: 0.7)
+                  ? accent.withValues(alpha: 0.7)
                   : Colors.transparent,
             ),
           ),
@@ -509,7 +522,7 @@ class _FilterChip extends StatelessWidget {
             label,
             style: TextStyle(
               color: active ? Colors.white : Colors.white70,
-              fontSize: 11.5,
+              fontSize: VelaTypographyTokens.label,
               fontWeight: active ? FontWeight.w600 : FontWeight.w400,
             ),
           ),

@@ -3,12 +3,15 @@ import 'dart:io';
 
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:vela_core/vela_core.dart';
 
 import '../app/vela_player_controller.dart';
 import '../media/local_file_media_source_provider.dart';
 import '../media/recent_thumb_cache.dart';
 import 'appearance_tokens_ext.dart';
 import 'vela_brand_mark.dart';
+
+const String kEmptyStageHomeSubtitle = '';
 
 /// Opaque `#0D0D0D` empty home page obeying ADR-001's zero-bleed-through guard.
 class EmptyStageHome extends StatelessWidget {
@@ -52,12 +55,15 @@ class EmptyStageHome extends StatelessWidget {
               ),
             ),
           ),
-          const DecoratedBox(
+          DecoratedBox(
             decoration: BoxDecoration(
               gradient: RadialGradient(
-                center: Alignment(0.75, 0.7),
+                center: const Alignment(0.75, 0.7),
                 radius: 1.15,
-                colors: <Color>[Color(0x1C00AEEC), Color(0x000D0D0D)],
+                colors: <Color>[
+                  tokens.accentSoftColor.withAlpha(0x16),
+                  const Color(0x000D0D0D),
+                ],
               ),
             ),
           ),
@@ -139,18 +145,23 @@ class _HeroDropCard extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
                     Text(
-                      'Vela · 片源无关 × 弹幕永存 × 画质越级',
+                      'Vela',
                       style: TextStyle(
                         color: Colors.white,
-                        fontSize: 19,
+                        fontSize: VelaTypographyTokens.display,
                         fontWeight: FontWeight.w700,
                       ),
                     ),
-                    SizedBox(height: 4),
-                    Text(
-                      '拖拽本地番剧 / 字幕 / 弹幕 XML 到窗口任意位置，或点击下方打开文件',
-                      style: TextStyle(color: Colors.white60, fontSize: 13),
-                    ),
+                    if (kEmptyStageHomeSubtitle != '') ...[
+                      SizedBox(height: 4),
+                      Text(
+                        kEmptyStageHomeSubtitle,
+                        style: TextStyle(
+                          color: Colors.white60,
+                          fontSize: VelaTypographyTokens.body,
+                        ),
+                      ),
+                    ],
                   ],
                 ),
               ),

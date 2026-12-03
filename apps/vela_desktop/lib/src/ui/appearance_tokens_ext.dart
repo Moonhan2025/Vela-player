@@ -9,6 +9,16 @@ extension VelaVisualTokensFlutterX on VelaVisualTokens {
   Color get insetSurfaceColor => Color(insetSurfaceArgb);
   Color get hairlineBorderColor => Color(hairlineBorderArgb);
 
+  static const controlRadius = BorderRadius.all(
+    Radius.circular(VelaVisualTokens.radiusControl),
+  );
+  static const cardRadius = BorderRadius.all(
+    Radius.circular(VelaVisualTokens.radiusCard),
+  );
+  static const dialogRadius = BorderRadius.all(
+    Radius.circular(VelaVisualTokens.radiusDialog),
+  );
+
   Duration effectiveDuration(Duration normal) =>
       reduceMotion ? Duration.zero : normal;
 }

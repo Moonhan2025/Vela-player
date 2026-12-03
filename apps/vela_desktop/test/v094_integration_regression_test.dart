@@ -424,7 +424,7 @@ chain_1_rife=yes
   });
 
   testWidgets(
-    'playback title bar paints above danmaku with dense top scrim and click-through tail',
+    'playback title bar paints above danmaku with a light scrim and click-through tail',
     (tester) async {
       final backend = _RecordingBackend();
       final controller = _controller(backend);
@@ -438,9 +438,12 @@ chain_1_rife=yes
 
       final scrimBox = tester.widget<DecoratedBox>(scrimFinder).decoration as BoxDecoration;
       final gradient = scrimBox.gradient! as LinearGradient;
-      expect(gradient.colors.first.a, greaterThanOrEqualTo(0.95));
-      expect(gradient.colors[1].a, greaterThanOrEqualTo(0.90));
-      expect(gradient.colors.last.a, 0.0);
+      expect(gradient.colors, const [
+        Color(0x8C000000),
+        Color(0x4D000000),
+        Color(0x1A000000),
+        Colors.transparent,
+      ]);
 
       final shellStack = tester.widget<Stack>(
         find.descendant(of: find.byType(Scaffold), matching: find.byType(Stack)).first,

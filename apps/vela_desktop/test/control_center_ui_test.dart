@@ -165,7 +165,7 @@ void main() {
       );
 
       expect(find.text('关闭 (Esc)'), findsNothing);
-      expect(find.text('版本 0.9.4 · 渠道 m5'), findsOneWidget);
+      expect(find.text('版本 0.9.4 · 渠道 m5'), findsNothing);
       expect(find.byKey(const ValueKey<String>('control-center-close')), findsNothing);
       await tester.tap(find.byTooltip('关闭 (Esc)'));
       await tester.pump();
