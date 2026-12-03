@@ -71,10 +71,17 @@ class VelaEnhancementService {
   final _slotBindings = ValueNotifier(EnhancementSlotBindings.defaults);
   Map<EnhancementConfigurableSlot, EnhancementChainOption> _boundChains = const {};
   Map<EnhancementConfigurableSlot, int> _slotTargets = const {};
+  Map<String, int> _customSlotPhysicalIndices = const {};
+  List<String> _upscaleModels = const [];
+  List<String> _rifeModels = const [];
+  String? _effectiveCustomSlotId;
+  int _nextCustomSlotId = 0;
   List<GpuAdapterInfo> _gpuAdapters = const <GpuAdapterInfo>[];
   EnhancementStatus _status = EnhancementStatus.initial;
   EnhancementRangeStatus _rangeStatus = EnhancementRangeStatus.unknown;
   QualityRuntimeConfig? _activeRuntimeConfig;
+  QualityRuntimeConfig? _legacySourceConfig;
+  GlobalEngineOverrides _loadedGlobalOverrides = GlobalEngineOverrides.defaults;
   String? _lastError;
   bool _mediaOpen = false;
   bool _noChainsLatch = false;
@@ -111,6 +118,12 @@ class VelaEnhancementService {
       _mediaOpen ? _rangeStatus : EnhancementRangeStatus.unknown;
 
   EnhancementPreferences get preferences => _preferences;
+  String? get effectiveCustomSlotId => _effectiveCustomSlotId;
+  int? physicalIndexForCustomSlot(String id) => _customSlotPhysicalIndices[id];
+  int? physicalIndexForPreset(EnhancementPreset preset) => _resolveSlot(preset);
+
+  List<String> discoverAvailableUpscaleModels() => _upscaleModels;
+  List<String> discoverAvailableRifeModels() => _rifeModels;
 
   ValueListenable<List<EnhancementChainOption>>
       get availableChainOptionsNotifier => _availableChainOptions;
@@ -155,6 +168,12 @@ class VelaEnhancementService {
     await _store.load();
     await _managedStore?.load();
     _preferences = _store.preferences;
+    if (_preferences.activeCustomSlot?.isExperimental == true) {
+      _preferences = _preferences.copyWith(
+        clearActiveCustomSlot: true,
+        preset: EnhancementPreset.s0Passthrough,
+      );
+    }
     _slotBindings.value = _preferences.slotBindings;
     await _inspect();
     _status = _computeStatus();
@@ -191,6 +210,7 @@ class VelaEnhancementService {
           config,
           overlay.content,
         );
+        _loadedGlobalOverrides = _preferences.globalEngineOverrides;
         return config;
       } catch (_) {
         return null;
@@ -424,8 +444,14 @@ class VelaEnhancementService {
   Future<EnhancementStatus> setEnabled(bool enabled) async {
     await _ensureLoaded();
     final generation = ++_opGeneration;
-    if (_preferences.enabled == enabled) return _status;
-    _preferences = _preferences.copyWith(enabled: enabled);
+    if (_preferences.enabled == enabled &&
+        (enabled || _preferences.activeCustomSlotId == null)) {
+      return _status;
+    }
+    _preferences = _preferences.copyWith(
+      enabled: enabled,
+      clearActiveCustomSlot: !enabled,
+    );
     await _store.save(_preferences);
     if (_isStale(generation)) return _status;
     _noChainsLatch = false;
@@ -444,7 +470,7 @@ class VelaEnhancementService {
   Future<EnhancementStatus> setPreset(EnhancementPreset preset) async {
     await _ensureLoaded();
     final generation = ++_opGeneration;
-    _preferences = _preferences.copyWith(preset: preset);
+    _preferences = _preferences.copyWith(preset: preset, clearActiveCustomSlot: true);
     await _store.save(_preferences);
     if (_isStale(generation)) return _status;
     _noChainsLatch = false;
@@ -458,6 +484,186 @@ class VelaEnhancementService {
     }
     return _refreshStatus(generation: generation, passiveRefresh: false);
   }
+
+  Future<void> saveCustomSlot(CustomEnhancementSlot slot) async {
+    await _ensureLoaded();
+    final normalized = CustomEnhancementSlot.fromJson(slot.toJson());
+    if (normalized == null || !validateCustomSlotRawIni(slot.extraRawKeys).isValid) {
+      throw ArgumentError('自定义槽配置无效');
+    }
+    final slots = _preferences.customSlots.toList();
+    final index = slots.indexWhere((existing) => existing.id == normalized.id);
+    if (index < 0) {
+      if (slots.length >= kMaxCustomEnhancementSlots) {
+        throw StateError('已达到自定义槽上限');
+      }
+      slots.add(normalized);
+    } else {
+      slots[index] = normalized;
+    }
+    await _updateWorkshop(
+      _preferences.copyWith(customSlots: slots),
+      writeOverlay: normalized.requiresAiRuntime ||
+          (index >= 0 && _preferences.customSlots[index].requiresAiRuntime),
+    );
+  }
+
+  Future<CustomEnhancementSlot?> cloneToCustomSlot({
+    String? fromCustomSlotId,
+    EnhancementPreset? fromBuiltInPreset,
+  }) async {
+    await _ensureLoaded();
+    if (_preferences.customSlots.length >= kMaxCustomEnhancementSlots) return null;
+    final source = fromCustomSlotId != null
+        ? _preferences.customSlots.where((slot) => slot.id == fromCustomSlotId).firstOrNull
+        : fromBuiltInPreset == null ? null : _builtInSlot(fromBuiltInPreset);
+    if (source == null) return null;
+    String id;
+    do {
+      id = 'custom-${DateTime.now().microsecondsSinceEpoch}-${_nextCustomSlotId++}';
+    } while (_preferences.customSlots.any((slot) => slot.id == id));
+    const suffix = ' (副本)';
+    final nameLimit = CustomEnhancementSlot.maxNameLength - suffix.length;
+    final name = String.fromCharCodes(source.name.runes.take(nameLimit));
+    final clone = source.copyWith(id: id, name: '$name$suffix');
+    await saveCustomSlot(clone);
+    return clone;
+  }
+
+  Future<void> reorderCustomSlots(int oldIndex, int newIndex) async {
+    await _ensureLoaded();
+    final slots = _preferences.customSlots.toList();
+    RangeError.checkValidIndex(oldIndex, slots);
+    RangeError.checkValueInInterval(newIndex, 0, slots.length);
+    // ReorderableListView supplies an insertion index before removal.
+    final insertionIndex = oldIndex < newIndex ? newIndex - 1 : newIndex;
+    if (oldIndex == insertionIndex) return;
+    final moved = slots.removeAt(oldIndex);
+    slots.insert(insertionIndex, moved);
+    await _updateWorkshop(_preferences.copyWith(customSlots: slots), writeOverlay: true);
+  }
+
+  Future<void> deleteCustomSlot(String id) async {
+    await _ensureLoaded();
+    final next = _preferences.withoutCustomSlot(id);
+    if (next.customSlots.length == _preferences.customSlots.length) return;
+    await _updateWorkshop(next, writeOverlay: true);
+  }
+
+  Future<void> selectCustomSlot(
+    String id, {
+    EnhancementRangeStatus? sourceRange,
+  }) async {
+    await _ensureLoaded();
+    if (!_preferences.customSlots.any((slot) => slot.id == id)) {
+      await setPreset(EnhancementPreset.s0Passthrough);
+      return;
+    }
+    if (sourceRange != null) {
+      _mediaOpen = true;
+      _rangeStatus = sourceRange;
+    }
+    await _updateWorkshop(_preferences.copyWith(
+      activeCustomSlotId: id,
+      preset: EnhancementPreset.s0Passthrough,
+    ));
+  }
+
+  Future<void> updateGlobalEngineOverrides(GlobalEngineOverrides overrides) async {
+    await _ensureLoaded();
+    final current = _preferences.globalEngineOverrides;
+    if (current.reuseHeldFrames == overrides.reuseHeldFrames &&
+        current.logging == overrides.logging) {
+      return;
+    }
+    await _updateWorkshop(
+      _preferences.copyWith(globalEngineOverrides: overrides),
+      writeOverlay: true,
+    );
+  }
+
+  Future<void> _updateWorkshop(
+    EnhancementPreferences preferences, {
+    bool writeOverlay = false,
+  }) async {
+    final generation = ++_opGeneration;
+    final resetSelection = _preferences.activeCustomSlotId != null &&
+        preferences.activeCustomSlotId == null;
+    _preferences = preferences;
+    _noChainsLatch = false;
+    await _store.save(preferences);
+    if (_isStale(generation)) return;
+    if (resetSelection) {
+      await _serializeRuntime(() async {
+        if (!_isStale(generation)) await _safeSwitchTo(0);
+      });
+      if (_isStale(generation)) return;
+    }
+    await _refreshStatus(
+      generation: generation,
+      passiveRefresh: true,
+      writeOverlay: writeOverlay,
+      workshopChange: true,
+    );
+  }
+
+  CustomEnhancementSlot? _builtInSlot(EnhancementPreset preset) {
+    if (preset == EnhancementPreset.s0Passthrough) {
+      return CustomEnhancementSlot(id: preset.name, name: preset.displayName);
+    }
+    final inspection = _inspection;
+    final content = inspection?.confContent;
+    final slotIndex = _resolveSlot(preset);
+    if (inspection == null || content == null || slotIndex == null) return null;
+    final sections = AnimeJaNaiQualityEngine.readConfSections(
+      EnhancementConfOverlay.applyBindings(content, _boundChains, _slotTargets),
+    );
+    final fields = sections['slot_$slotIndex'];
+    if (fields == null) return null;
+    final chains = <CustomEnhancementChain>[];
+    final prefixes = fields.keys.map(AnimeJaNaiQualityEngine.chainKeyPattern.firstMatch)
+        .whereType<RegExpMatch>().map((match) => match.group(1)!).toSet().toList()
+      ..sort((a, b) => int.parse(a.substring(6)).compareTo(int.parse(b.substring(6))));
+    for (final prefix in prefixes.take(CustomEnhancementSlot.maxChains)) {
+      String? field(String key) => fields['${prefix}_$key'];
+      bool? flag(String key) => _iniFlag(field(key));
+      chains.add(CustomEnhancementChain.fromJson({
+        'minResolution': field('min_resolution'),
+        'maxResolution': field('max_resolution'),
+        'minFps': double.tryParse(field('min_fps') ?? ''),
+        'maxFps': double.tryParse(field('max_fps') ?? ''),
+        'upscale': flag('upscale'),
+        'modelNames': [
+          for (var i = 1; i <= CustomEnhancementChain.maxModelsPerChain; i++)
+            if (field('model_${i}_name') case final String value) value,
+        ],
+        'preUpscaleResizeFactor': double.tryParse(field('model_1_resize_factor_before_upscale') ?? ''),
+        'preUpscaleResizeHeight': int.tryParse(field('model_1_resize_height_before_upscale') ?? ''),
+        'rife': flag('rife'),
+        'rifeModel': _rifeSelector(field('rife_model') ?? '426'),
+        'rifeFactorNumerator': int.tryParse(field('rife_factor_numerator') ?? ''),
+        'rifeFactorDenominator': int.tryParse(field('rife_factor_denominator') ?? ''),
+        'rifeSceneDetectThreshold': double.tryParse(field('rife_scene_detect_threshold') ?? ''),
+        'rifeSceneDetectEnhanced': flag('rife_scene_detect_enhanced'),
+        'rifeEnsemble': flag('rife_ensemble'),
+        'rifeBeforeUpscale': flag('rife_before_upscale'),
+      }));
+    }
+    return CustomEnhancementSlot(
+      id: preset.name,
+      name: preset.displayName,
+      chains: chains,
+      isExperimental: inspection.slots.any(
+        (slot) => slot.slotIndex == slotIndex && slot.isExperimental,
+      ),
+    );
+  }
+
+  static bool? _iniFlag(String? value) => switch (value?.toLowerCase()) {
+    'yes' || 'true' => true,
+    'no' || 'false' => false,
+    _ => null,
+  };
 
   /// Applies the source envelope after a media open.
   ///
@@ -488,6 +694,7 @@ class VelaEnhancementService {
     _mediaOpen = false;
     _rangeStatus = EnhancementRangeStatus.unknown;
     _noChainsLatch = false;
+    if (_effectiveCustomSlotId != null) await _safeSwitchTo(0);
     _status = _computeStatus();
     return _status;
   }
@@ -512,9 +719,9 @@ class VelaEnhancementService {
     // bypassed source into `blocked`.
     if (!_mediaOpen || _isBypassedByRange()) return _status;
     if (!_isNoChainsLog(entry.message)) return _status;
-    if (!_preferences.enabled ||
-        !_preferences.preset.requiresRuntime ||
-        _noChainsLatch) {
+    if (_noChainsLatch ||
+        !(_preferences.activeCustomSlot?.requiresAiRuntime ??
+            (_preferences.enabled && _preferences.preset.requiresRuntime))) {
       return _status;
     }
     final generation = ++_opGeneration;
@@ -524,6 +731,20 @@ class VelaEnhancementService {
     _lastError =
         'AnimeJaNai：No Chains Activated（当前档位未命中推理链，已回退原画直通）';
     _status = _computeStatus();
+    return _status;
+  }
+
+  Future<EnhancementStatus> handleCustomFilterFailure() async {
+    if (_preferences.activeCustomSlot?.requiresAiRuntime != true) return _status;
+    final generation = ++_opGeneration;
+    _noChainsLatch = true;
+    await _serializeRuntime(() async {
+      if (_isStale(generation)) return;
+      await _safeSwitchTo(0);
+      if (_isStale(generation)) return;
+      _lastError = '自定义增强滤镜失效，已回退原画直通。';
+      _status = _computeStatus();
+    });
     return _status;
   }
 
@@ -570,6 +791,7 @@ class VelaEnhancementService {
     required int generation,
     required bool passiveRefresh,
     bool writeOverlay = false,
+    bool workshopChange = false,
   }) async {
     final barrier = passiveRefresh ? refreshBarrier : null;
     if (barrier != null) {
@@ -582,6 +804,7 @@ class VelaEnhancementService {
         generation: generation,
         passiveRefresh: passiveRefresh,
         writeOverlay: writeOverlay,
+        workshopChange: workshopChange,
       ),
     );
   }
@@ -590,10 +813,17 @@ class VelaEnhancementService {
     required int generation,
     required bool passiveRefresh,
     required bool writeOverlay,
+    required bool workshopChange,
   }) async {
     if (_isStale(generation)) return _status;
     final enabled = _preferences.enabled;
     final preset = _preferences.preset;
+    final custom = _preferences.activeCustomSlot;
+    if (custom?.requiresAiRuntime == true) {
+      await _activateCustomAiSlot(custom!, generation, writeOverlay: writeOverlay);
+      if (!_isStale(generation)) _status = _computeStatus();
+      return _status;
+    }
     final slot = _configurableSlot(preset);
     final missingBinding = slot != null &&
         _preferences.slotBindings.optionIdFor(slot) != null &&
@@ -602,22 +832,43 @@ class VelaEnhancementService {
     final shouldActivate = enabled &&
         preset.requiresRuntime &&
         !_isBypassedByRange() &&
-        preflight.ready;
+        preflight.ready && custom == null;
 
     String? overlayError;
     final inspection = _inspection;
+    if (!_isRuntimeBound && (writeOverlay ||
+        (_legacySourceConfig == null && _preferences.globalEngineOverrides.hasOverrides))) {
+      try {
+        await _reloadLegacyGlobalOverrides(generation);
+      } catch (_) {
+        overlayError = '无法更新增强配置，已回退原画直通。';
+      }
+      if (_isStale(generation)) return _status;
+    }
     if ((writeOverlay || missingBinding) &&
         !shouldActivate &&
         inspection != null &&
         inspection.confContent != null) {
       try {
-        await _buildOverlay(inspection);
+        final overlay = await _buildOverlay(inspection);
         if (_isStale(generation)) return _status;
         final config = _activeRuntimeConfig;
         if (config != null && config.ajiDllPath == inspection.resolvedAjiDllPath) {
           final currentSlot = qualityEngine.activeSlot;
-          final slots = await qualityEngine.loadProfile(config);
+          final engine = qualityEngine;
+          final priorSignature = _mountedRuntimeSignature ?? _preparedRuntimeSignature;
+          final signature = AnimeJaNaiQualityEngine.profileSignature(config, overlay.content);
+          final slots = await _loadEngineProfile(config, overlay);
           if (_isStale(generation)) return _status;
+          if (workshopChange && engine is! AnimeJaNaiQualityEngine &&
+              engine.isFilterAttached && signature != priorSignature) {
+            final result = await engine.rebuildFilterChain(currentSlot);
+            if (_isStale(generation)) return _status;
+            if (!result.succeeded) {
+              overlayError = '无法更新增强配置，已回退原画直通。';
+            }
+          }
+          if (engine.isFilterAttached) _mountedRuntimeSignature = signature;
           if (writeOverlay &&
               (!enabled || !preset.requiresRuntime) &&
               currentSlot != 0 &&
@@ -640,6 +891,17 @@ class VelaEnhancementService {
         overlayError = '无法更新增强配置，已回退${QualityTierLabels.passthrough}。';
       }
       if (_isStale(generation)) return _status;
+    }
+
+    if (custom != null) {
+      if (qualityEngine.activeSlot != 0 || qualityEngine.isFilterFailed) {
+        await _safeSwitchTo(0);
+      }
+      if (_isStale(generation)) return _status;
+      _lastError = null;
+      _effectiveCustomSlotId = custom.id;
+      _status = _computeStatus();
+      return _status;
     }
 
     if (!enabled || preset == EnhancementPreset.s0Passthrough) {
@@ -701,11 +963,10 @@ class VelaEnhancementService {
     }
 
     QualityRuntimeConfig config;
-    String overlayContent;
+    EnhancementConfOverlayResult overlay;
     try {
-      final overlay = await _buildOverlay(inspection);
+      overlay = await _buildOverlay(inspection);
       if (_isStale(generation)) return;
-      overlayContent = overlay.content;
       config = _runtimeConfigFor(inspection, overlay.overlayPath);
     } catch (_) {
       if (_isStale(generation)) return;
@@ -718,7 +979,7 @@ class VelaEnhancementService {
 
     List<QualitySlotSpec> slots;
     try {
-      slots = await qualityEngine.loadProfile(config);
+      slots = await _loadEngineProfile(config, overlay);
     } catch (error) {
       if (_isStale(generation)) return;
       _lastError = '加载增强配置失败：$error';
@@ -737,7 +998,7 @@ class VelaEnhancementService {
     }
     if (_isStale(generation)) return;
 
-    final signature = AnimeJaNaiQualityEngine.profileSignature(config, overlayContent);
+    final signature = AnimeJaNaiQualityEngine.profileSignature(config, overlay.content);
     final engine = qualityEngine;
     final preparedSameConfig =
         _mountedRuntimeSignature == null &&
@@ -746,7 +1007,7 @@ class VelaEnhancementService {
     // A different (or unknown) config is already mounted on the shared `@aji`
     // chain: sending `vf-command aji slot` would keep the stale lib/conf/model
     // paths, so rebuild from the latest `_runtimeConfig` instead.
-    final needsRebuild = !preparedSameConfig &&
+    final needsRebuild = engine is! AnimeJaNaiQualityEngine && !preparedSameConfig &&
         engine.isFilterAttached &&
         signature != _mountedRuntimeSignature;
 
@@ -769,6 +1030,102 @@ class VelaEnhancementService {
     }
   }
 
+  Future<void> _activateCustomAiSlot(
+    CustomEnhancementSlot custom,
+    int generation, {
+    required bool writeOverlay,
+  }) async {
+    if (!_noChainsLatch) _lastError = null;
+    final inspection = _inspection;
+    final bypass = _isBypassedByRange();
+    final ready = _customPreflight(custom).ready;
+    if (!ready || bypass || _noChainsLatch) {
+      await _safeSwitchTo(0);
+      if (_isStale(generation)) return;
+    }
+    if (inspection == null || inspection.confContent == null) return;
+    if ((!ready || bypass || _noChainsLatch) && !writeOverlay) return;
+    try {
+      final overlay = await _buildOverlay(inspection);
+      if (_isStale(generation)) return;
+      final config = _runtimeConfigFor(inspection, overlay.overlayPath);
+      final slots = await _loadEngineProfile(config, overlay);
+      if (_isStale(generation)) return;
+      _activeRuntimeConfig = config;
+      if (!ready || bypass || _noChainsLatch) return;
+      final index = overlay.customSlotPhysicalIndices[custom.id];
+      if (index == null || !slots.any((slot) =>
+          slot.slotIndex == index && slot.customSlotId == custom.id)) {
+        throw StateError('未找到自定义增强槽位');
+      }
+      final engine = qualityEngine;
+      final signature = AnimeJaNaiQualityEngine.profileSignature(config, overlay.content);
+      final result = engine is! AnimeJaNaiQualityEngine &&
+              engine.isFilterAttached && signature != _mountedRuntimeSignature
+          ? await engine.rebuildFilterChain(index)
+          : await engine.switchSlot(index);
+      if (_isStale(generation)) return;
+      if (!result.succeeded) throw StateError('自定义增强槽位切换失败');
+      _mountedRuntimeSignature = signature;
+      _effectiveCustomSlotId = custom.id;
+      _hasActivatedEnhancement = true;
+    } catch (_) {
+      if (_isStale(generation)) return;
+      _lastError = '无法应用自定义增强配置，已回退原画直通。';
+      _mountedRuntimeSignature = null;
+      await _safeSwitchTo(0);
+    }
+  }
+
+  Future<List<QualitySlotSpec>> _loadEngineProfile(
+    QualityRuntimeConfig config,
+    EnhancementConfOverlayResult overlay,
+  ) async {
+    final engine = qualityEngine;
+    if (engine is! AnimeJaNaiQualityEngine) return engine.loadProfile(config);
+    final overrides = _preferences.globalEngineOverrides;
+    final slots = await engine.loadOverlayProfile(
+      config,
+      overlay.content,
+      rebuildAttached: _loadedGlobalOverrides.reuseHeldFrames != overrides.reuseHeldFrames ||
+          _loadedGlobalOverrides.logging != overrides.logging,
+    );
+    _loadedGlobalOverrides = overrides;
+    return slots;
+  }
+
+  Future<void> _reloadLegacyGlobalOverrides(int generation) async {
+    final engine = qualityEngine;
+    final overrides = _preferences.globalEngineOverrides;
+    if (engine is! AnimeJaNaiQualityEngine ||
+        (_legacySourceConfig == null && !overrides.hasOverrides)) {
+      return;
+    }
+    final source = _legacySourceConfig ?? engine.runtimeConfig;
+    if (source == null || source.animejanaiConfPath == normalizeRuntimePath(_overlayPath)) {
+      return;
+    }
+    final roots = [p.dirname(source.animejanaiConfPath), _preferences.byorRoot];
+    await _checkRuntimeWritePath(_overlayPath, roots);
+    await _checkRuntimeWritePath(_statsLogPath, roots);
+    if (_isStale(generation)) return;
+    final overlay = await EnhancementConfOverlay.build(
+      sourceConfPath: source.animejanaiConfPath,
+      overlayPath: _overlayPath,
+      globalEngineOverrides: overrides,
+      persistToDisk: persistToDisk,
+    );
+    if (_isStale(generation)) return;
+    _legacySourceConfig = source;
+    await _loadEngineProfile(QualityRuntimeConfig(
+      ajiDllPath: source.ajiDllPath,
+      animejanaiConfPath: normalizeRuntimePath(overlay.overlayPath),
+      modelDir: source.modelDir,
+      rifeModelDir: source.rifeModelDir,
+      statsLogPath: normalizeRuntimePath(_statsLogPath),
+    ), overlay);
+  }
+
   Future<T> _serializeRuntime<T>(Future<T> Function() action) {
     final work = _pendingRuntimeWork.then((_) => action());
     _pendingRuntimeWork = work.then<void>((_) {}, onError: (Object _) {});
@@ -783,14 +1140,18 @@ class VelaEnhancementService {
     final targets = _slotTargets;
     await _checkRuntimeWritePath(_overlayPath, roots);
     await _checkRuntimeWritePath(_statsLogPath, roots);
-    return EnhancementConfOverlay.build(
+    final result = await EnhancementConfOverlay.build(
       sourceConfPath: inspection.confPath,
       sourceContent: inspection.confContent,
       overlayPath: _overlayPath,
       bindings: bindings,
       targets: targets,
+      customSlots: _preferences.customSlots,
+      globalEngineOverrides: _preferences.globalEngineOverrides,
       persistToDisk: persistToDisk,
     );
+    _customSlotPhysicalIndices = result.customSlotPhysicalIndices;
+    return result;
   }
 
   static Future<void> _checkRuntimeWritePath(
@@ -824,9 +1185,12 @@ class VelaEnhancementService {
   bool _isStale(int generation) => generation != _opGeneration;
 
   bool _isBypassedByRange() =>
-      _mediaOpen && _rangeStatus == EnhancementRangeStatus.outOfRange;
+      _mediaOpen && _rangeStatus == EnhancementRangeStatus.outOfRange &&
+      _preferences.activeCustomSlot?.unlockRangeEnvelope != true &&
+      _preferences.activeCustomSlot?.isPurePostProcess != true;
 
   Future<void> _safeSwitchTo(int slot) async {
+    _effectiveCustomSlotId = null;
     try {
       await qualityEngine.switchSlot(slot);
     } catch (_) {
@@ -852,6 +1216,15 @@ class VelaEnhancementService {
       EnhancementRuntimeSource.byor => byor,
       EnhancementRuntimeSource.none => null,
     };
+    final (upscaleModels, rifeModels) = active == null
+        ? (const <String>[], const <String>[])
+        : await (
+            _discoverModels(active.resolvedModelDir, rife: false),
+            _discoverModels(active.resolvedRifeModelDir, rife: true),
+          ).wait;
+    if (_isStale(generation)) return;
+    _upscaleModels = upscaleModels;
+    _rifeModels = rifeModels;
     _inspection = active;
     final optionsById = <String, EnhancementChainOption>{
       for (final option in active?.chainOptions ?? const <EnhancementChainOption>[])
@@ -876,6 +1249,94 @@ class VelaEnhancementService {
       <EnhancementChainOption>[...?managed?.chainOptions, ...?byor?.chainOptions],
     );
   }
+
+  static Future<List<String>> _discoverModels(String root, {required bool rife}) async {
+    if (root.isEmpty) return const [];
+    final names = <String>{};
+    Future<void> scan(Directory directory, int depth) async {
+      try {
+        await for (final entry in directory.list(followLinks: false)) {
+          if (entry is Directory && depth > 0) {
+            await scan(entry, depth - 1);
+          } else if (entry is File) {
+            final ext = p.extension(entry.path).toLowerCase();
+            if (!const {'.onnx', '.engine', '.trt'}.contains(ext)) continue;
+            if (await entry.length() == 0) continue;
+            final stem = p.basenameWithoutExtension(entry.path);
+            final name = rife ? _rifeSelector(stem) : stem;
+            if (name != null && !RegExp(r'[:/\\\x00-\x1f]').hasMatch(name)) {
+              names.add(name);
+            }
+          }
+        }
+      } on FileSystemException {
+        // An absent or unreadable model directory contributes no models.
+      }
+    }
+    await scan(Directory(root), rife ? 0 : 2);
+    return List.unmodifiable(names.toList()..sort());
+  }
+
+  static String? _rifeSelector(String value) {
+    if (RegExp(r'^\d{2,3}$').hasMatch(value)) return value;
+    final version = RegExp(r'^(?:rife_v)?(\d)\.(\d{1,2})(?:\.onnx)?$',
+      caseSensitive: false,
+    ).firstMatch(value);
+    return version == null ? null : '${version.group(1)}${version.group(2)}';
+  }
+
+  EnhancementPreset _presetForCustomSlot(CustomEnhancementSlot slot) =>
+      switch ((slot.usesUpscale, slot.usesRife)) {
+        (true, true) => EnhancementPreset.s1UpscaleRife,
+        (true, false) => EnhancementPreset.s2AjiBalanced,
+        (false, true) => EnhancementPreset.s3RifeOnly,
+        (false, false) => EnhancementPreset.s0Passthrough,
+      };
+
+  EnhancementRuntimeFiles _filesForCustomSlot(CustomEnhancementSlot slot) {
+    final files = _inspection?.files ?? EnhancementRuntimeFiles.none;
+    final fields = AnimeJaNaiQualityEngine.readConfSections(
+      '[slot_1]\n${slot.toSlotIniLines().join('\n')}',
+    )['slot_1']!;
+    final models = _upscaleModels.map((name) => name.toLowerCase()).toSet();
+    final chains = fields.keys.map(AnimeJaNaiQualityEngine.chainKeyPattern.firstMatch)
+        .whereType<RegExpMatch>().map((match) => match.group(1)!).toSet();
+    var upscaleAvailable = true;
+    var rifeAvailable = true;
+    for (final chain in chains) {
+      if (_iniFlag(fields['${chain}_upscale']) == true) {
+        final names = fields.entries.where((field) =>
+            RegExp('^${chain}_model_\\d+_name\$').hasMatch(field.key));
+        upscaleAvailable = upscaleAvailable &&
+            fields['${chain}_model_1_name']?.isNotEmpty == true &&
+            names.every((entry) => models.contains(entry.value.toLowerCase()) ||
+                models.contains(p.basenameWithoutExtension(entry.value).toLowerCase()));
+      }
+      if (_iniFlag(fields['${chain}_rife']) == true) {
+        rifeAvailable = rifeAvailable &&
+            _rifeModels.contains(_rifeSelector(fields['${chain}_rife_model'] ?? '426'));
+      }
+    }
+    return EnhancementRuntimeFiles(
+      ajiDllPresent: files.ajiDllPresent,
+      nvinferPresent: files.nvinferPresent,
+      confPresent: files.confPresent,
+      upscaleModelPresent: upscaleAvailable,
+      rifeModelDirPresent: files.rifeModelDirPresent,
+      rife426ModelPresent: rifeAvailable,
+    );
+  }
+
+  EnhancementPreflightResult _customPreflight(CustomEnhancementSlot slot) =>
+      evaluateEnhancementPreflight(EnhancementPreflightInput(
+        gpu: _gpuInfo(),
+        files: _filesForCustomSlot(slot),
+        preset: _presetForCustomSlot(slot),
+        byorBound: _isRuntimeBound,
+        byorVerified: _inspection?.verified ?? false,
+        presetSlotAvailable: true,
+        runtimeSource: _preferences.runtimeSource,
+      ));
 
   static EnhancementConfigurableSlot? _configurableSlot(EnhancementPreset preset) =>
       switch (preset) {
@@ -931,6 +1392,29 @@ class VelaEnhancementService {
   }
 
   EnhancementStatus _computeStatus() {
+    final custom = _preferences.activeCustomSlot;
+    if (custom != null) {
+      final preset = _presetForCustomSlot(custom);
+      final preflight = _customPreflight(custom);
+      final active = _effectiveCustomSlotId == custom.id;
+      final bypassed = !active && _isBypassedByRange();
+      return EnhancementStatus(
+        enabled: true,
+        requestedPreset: preset,
+        effectivePreset: active ? preset : EnhancementPreset.s0Passthrough,
+        activation: active ? EnhancementActivation.active
+            : bypassed ? EnhancementActivation.bypassed
+            : EnhancementActivation.blocked,
+        gpuTier: preflight.gpuTier,
+        preflight: preflight,
+        runtimeSource: _preferences.runtimeSource,
+        gpuLabel: _gpuInfo().name,
+        runtimeRootDisplay: runtimeRootDisplay,
+        resolvedSlot: active ? _customSlotPhysicalIndices[custom.id] ?? 0 : 0,
+        bypassReason: bypassed ? EnhancementBypassReason.sourceOutOfRange : null,
+        lastError: _lastError,
+      );
+    }
     final preset = _preferences.preset;
     final slot = _resolveSlot(preset);
     final hasError = _lastError != null && _lastError!.trim().isNotEmpty;

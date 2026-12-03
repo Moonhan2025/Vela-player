@@ -780,14 +780,35 @@ class LibmpvPlanBPlayerBackend implements PlayerBackend {
   @override
   Future<void> setEngineProperty(String name, String value) async {
     if (_disposed) return;
-    await _native.setProperty(name, value);
+    final native = _native;
+    await native.setProperty(name, value);
+    if (_disposed || !_requiresPropertyReadback(name)) return;
+    // media_kit's string setter does not surface mpv's return code.
+    final actual = await native.getProperty(name);
+    final number = double.tryParse(value);
+    final appliedNumber = double.tryParse(actual);
+    final sameNumber = number != null && appliedNumber != null &&
+        (number - appliedNumber).abs() < 0.00001;
+    if (actual != value && !sameNumber) {
+      throw StateError('mpv did not apply $name.');
+    }
   }
+
+  static bool _requiresPropertyReadback(String name) =>
+      MpvPostProcessConfig.baselinePropertyNames.contains(name) ||
+      const {'secondary-sid', 'sub-scale', 'sub-pos', 'sub-fonts-dir'}.contains(name);
 
   @override
   Future<String?> getEngineProperty(String name) async {
     if (_disposed || !_initialized) return null;
     try {
-      return await _native.getProperty(name);
+      final native = _native;
+      final value = await native.getProperty(name);
+      if (value.isEmpty && MpvPostProcessConfig.baselinePropertyNames.contains(name) &&
+          (await native.getProperty('option-info/$name/type')).isEmpty) {
+        return null;
+      }
+      return value;
     } catch (_) {
       return null;
     }
@@ -796,7 +817,18 @@ class LibmpvPlanBPlayerBackend implements PlayerBackend {
   @override
   Future<void> sendEngineCommand(List<String> command) async {
     if (_disposed) return;
-    await _native.command(command);
+    final native = _native;
+    if (command.length == 4 && command[0] == 'change-list' &&
+        command[1] == 'glsl-shaders' &&
+        const {'append', 'remove'}.contains(command[2])) {
+      final previous = await native.getProperty('glsl-shaders');
+      await native.command(command);
+      if (!_disposed && await native.getProperty('glsl-shaders') == previous) {
+        throw StateError('mpv did not update glsl-shaders.');
+      }
+      return;
+    }
+    await native.command(command);
     if (command.firstOrNull == 'audio-add') await _refreshTracks();
   }
 

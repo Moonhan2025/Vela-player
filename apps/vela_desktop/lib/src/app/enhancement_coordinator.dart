@@ -8,6 +8,7 @@ import 'package:vela_core/vela_core.dart';
 import '../config/vela_data_dir.dart';
 import '../playback/gpu_compat.dart';
 import '../playback/libmpv_plan_b_player_backend.dart';
+import '../playback/mpv_post_process_manager.dart';
 import '../quality/animejanai_quality_engine.dart';
 import '../quality/enhancement_installer_service.dart';
 import '../quality/enhancement_service.dart';
@@ -33,6 +34,7 @@ class EnhancementCoordinator {
     required this._publishToast,
   }) : _enhancementService = enhancementService,
        _enhancementInstaller = enhancementInstaller,
+       _postProcess = MpvPostProcessManager(_playerBackend),
        statusNotifier = ValueNotifier(
          enhancementService?.status ?? EnhancementStatus.initial,
        ),
@@ -53,6 +55,7 @@ class EnhancementCoordinator {
 
   final QualityProfileEngine qualityEngine;
   final PlayerBackend _playerBackend;
+  final MpvPostProcessManager _postProcess;
   final VelaEnhancementService? _enhancementService;
   final EnhancementInstallerService? _enhancementInstaller;
   final ({int generation, MediaItem? item, bool visible}) Function() _readMediaSession;
@@ -113,6 +116,11 @@ class EnhancementCoordinator {
   int _enhancementRangeRetryAttempt = 0;
   int _enhancementHwdecLocks = 0;
   int _qualityTransitions = 0;
+  final _customDisplayIndices = <String, int>{};
+  int _nextCustomDisplayIndex = 0x10000;
+  CustomEnhancementSlot? _appliedCustomSlot;
+  bool _comparingOriginal = false;
+  Future<void> _pendingWorkshopWork = Future<void>.value();
 
   bool get requiresHwdecLock =>
       _enhancementHwdecLocks > 0 || qualityEngine.activeSlot != 0;
@@ -128,7 +136,7 @@ class EnhancementCoordinator {
     if (_disposed) return;
     _slotSubscription ??= qualityEngine.activeSlotStream.listen((slot) {
       if (_disposed) return;
-      _activeSlotState.value = slot;
+      _publishActiveSlot(slot);
       _syncFilterFailure();
       if (_qualityTransitions == 0) unawaited(_restoreHwdecPolicy());
     });
@@ -152,14 +160,88 @@ class EnhancementCoordinator {
     if (!listEquals(_customSlots.value, preferences.customSlots)) {
       _customSlots.value = List.unmodifiable(preferences.customSlots);
     }
-    _activeCustomSlotId.value = preferences.activeCustomSlotId;
     _globalEngineOverrides.value = preferences.globalEngineOverrides;
   }
 
   void _publishQualitySlots(List<QualitySlotSpec> slots) {
-    if (!listEquals(qualitySlots, slots)) {
-      _qualitySlots.value = List.unmodifiable(slots);
+    final custom = _customSlots.value;
+    final service = _enhancementService;
+    final published = <QualitySlotSpec>[
+      ...slots.where((slot) => slot.customSlotId == null),
+    ];
+    final occupied = slots.map((slot) => slot.slotIndex).toSet();
+    _customDisplayIndices.removeWhere((id, index) =>
+        !custom.any((slot) => slot.id == id) || occupied.contains(index));
+    for (final slot in custom) {
+      final physicalIndex = service?.physicalIndexForCustomSlot(slot.id);
+      final engineSpec = slots.where((spec) =>
+          spec.slotIndex == physicalIndex && spec.customSlotId == slot.id).firstOrNull;
+      final displayIndex = _customDisplayIndices.putIfAbsent(slot.id, () {
+        while (occupied.contains(_nextCustomDisplayIndex)) {
+          _nextCustomDisplayIndex++;
+        }
+        return _nextCustomDisplayIndex++;
+      });
+      published.add(QualitySlotSpec(
+        slotIndex: displayIndex,
+        name: slot.name,
+        tier: QualityTier.custom,
+        backend: slot.isPurePostProcess ? QualityBackendKind.glsl : QualityBackendKind.tensorRt,
+        usesUpscale: engineSpec?.usesUpscale ?? slot.usesUpscale,
+        usesRife: engineSpec?.usesRife ?? slot.usesRife,
+        rifeFactor: engineSpec?.rifeFactor ?? slot.maxRifeFactor,
+        minResolution: engineSpec?.minResolution,
+        maxResolution: engineSpec?.maxResolution,
+        isExperimental: slot.isExperimental || (engineSpec?.isExperimental ?? false),
+        customSlotId: slot.id,
+        isPurePostProcess: slot.isPurePostProcess,
+        speedPolicy: slot.speedPolicy,
+      ));
     }
+    if (!listEquals(qualitySlots, published)) {
+      _qualitySlots.value = List.unmodifiable(published);
+    }
+  }
+
+  void _publishActiveSlot([int? observedSlot]) {
+    final applied = _appliedCustomSlot;
+    final service = _enhancementService;
+    final engineSlot = observedSlot ?? qualityEngine.activeSlot;
+    final customActive = !_comparingOriginal && applied != null &&
+        service?.effectiveCustomSlotId == applied.id &&
+        (applied.isPurePostProcess
+            ? engineSlot == 0 : service?.physicalIndexForCustomSlot(applied.id) == engineSlot);
+    _activeCustomSlotId.value = customActive ? applied.id : null;
+    _activeSlotState.value = customActive
+        ? _customDisplayIndices[applied.id] ?? 0
+        : _comparingOriginal || qualityEngine.availableSlots.any(
+            (slot) => slot.slotIndex == engineSlot && slot.customSlotId != null,
+          ) ? 0 : engineSlot;
+  }
+
+  Future<void> _restorePostProcess() async {
+    if (_appliedCustomSlot == null) return;
+    _appliedCustomSlot = null;
+    await _postProcess.restoreBaseline();
+  }
+
+  Future<void> _syncCustomPlayback() async {
+    final service = _enhancementService;
+    final custom = service?.preferences.activeCustomSlot;
+    if (!_comparingOriginal && custom != null &&
+        service?.effectiveCustomSlotId == custom.id &&
+        (custom.isPurePostProcess
+            ? qualityEngine.activeSlot == 0
+            : service?.physicalIndexForCustomSlot(custom.id) == qualityEngine.activeSlot)) {
+      if (!identical(custom, _appliedCustomSlot)) {
+        await _postProcess.apply(custom.postProcess);
+        if (_disposed) return;
+        _appliedCustomSlot = custom;
+      }
+    } else {
+      await _restorePostProcess();
+    }
+    if (!_disposed) _publishActiveSlot();
   }
 
   void _syncFilterFailure({bool checkForFailure = false}) {
@@ -201,20 +283,22 @@ class EnhancementCoordinator {
     int slot, {
     bool Function()? isCurrent,
   }) async {
+    if (slot == 0) await _restorePostProcess();
     final result = await _withEnhancementHwdec(
       slot != 0,
       () => qualityEngine.switchSlot(slot),
       isCurrent: isCurrent,
     );
     if (_disposed || isCurrent?.call() == false) return null;
-    if (result != null && result.succeeded) _activeSlotState.value = result.targetSlot;
+    if (result != null && result.succeeded) _publishActiveSlot(result.targetSlot);
     _syncFilterFailure(checkForFailure: result?.succeeded == false);
     return result;
   }
 
   bool get controlsMediaOpen {
     final service = _enhancementService;
-    return service != null && _mayActivateEnhancement(service);
+    return service != null &&
+        (_mayActivateEnhancement(service) || service.preferences.activeCustomSlot != null);
   }
 
   void clearFilterFailure() {
@@ -256,6 +340,7 @@ class EnhancementCoordinator {
 
   bool handleBackendLog(BackendLogEntry entry) {
     if (_disposed) return false;
+    if (MpvPostProcessManager.isShaderRendererFailure(entry)) return true;
     if (entry.prefix == 'vf' &&
         entry.message.startsWith('Disabling filter aji because it has failed')) {
       _syncFilterFailure(checkForFailure: true);
@@ -278,7 +363,7 @@ class EnhancementCoordinator {
       service.refreshAfterManagedInstall,
     );
     if (_disposed) return;
-    _syncQualityStateFromEngine();
+    await _syncQualityStateFromEngine();
     _publishEnhancementStatus(service.status);
   }
 
@@ -339,7 +424,7 @@ class EnhancementCoordinator {
       );
       if (_disposed) return;
       _publishEnhancementStatus(enhancement.status);
-      _syncQualityStateFromEngine();
+      await _syncQualityStateFromEngine();
     }
     final installer = _enhancementInstaller;
     if (installer != null) {
@@ -351,13 +436,34 @@ class EnhancementCoordinator {
     _syncFilterFailure();
   }
 
-  Future<void> switchQualitySlot(int slotIndex) async {
+  Future<void> switchQualitySlot(int slotIndex, {bool shortcut = true}) async {
+    final service = _enhancementService;
+    if (shortcut && slotIndex >= 4 && slotIndex <= 8 &&
+        slotIndex - 4 < _customSlots.value.length) {
+      await selectCustomSlot(_customSlots.value[slotIndex - 4].id);
+      return;
+    }
+    final customId = _customDisplayIndices.keys
+        .where((id) => _customDisplayIndices[id] == slotIndex).firstOrNull;
+    if (customId != null) {
+      await selectCustomSlot(customId);
+      return;
+    }
+    if (shortcut && slotIndex >= 1 && slotIndex <= 3) {
+      final preset = EnhancementPreset.values[slotIndex];
+      slotIndex = service?.physicalIndexForPreset(preset) ?? slotIndex;
+    }
     if (_disposed || busy) return;
     _busyState.value = true;
     _setStatusMessage('正在切换画质槽位 $slotIndex…');
     try {
       await _prepareManualSwitch();
       if (_disposed) return;
+      if (service?.preferences.activeCustomSlotId != null) {
+        await service!.setPreset(EnhancementPreset.s0Passthrough);
+        if (_disposed) return;
+        await _syncQualityStateFromEngine();
+      }
       final generation = _readMediaSession().generation;
       bool isCurrent() => !_disposed && generation == _readMediaSession().generation;
       if (slotIndex != 0) {
@@ -438,6 +544,143 @@ class EnhancementCoordinator {
     }
   }
 
+  Future<void> saveCustomSlot(CustomEnhancementSlot slot) =>
+      _runWorkshop((service) => service.saveCustomSlot(slot),
+        mayActivate: (service) => slot.id == service.preferences.activeCustomSlotId
+            ? _mayActivateCustomAiSlot(slot, service.rangeStatus)
+            : _mayActivateEnhancement(service));
+
+  Future<CustomEnhancementSlot?> cloneToCustomSlot({
+    String? fromCustomSlotId,
+    EnhancementPreset? fromBuiltInPreset,
+  }) => _runWorkshop<CustomEnhancementSlot?>((service) => service.cloneToCustomSlot(
+    fromCustomSlotId: fromCustomSlotId,
+    fromBuiltInPreset: fromBuiltInPreset,
+  ));
+
+  Future<void> reorderCustomSlots(int oldIndex, int newIndex) =>
+      _runWorkshop((service) => service.reorderCustomSlots(oldIndex, newIndex));
+
+  Future<void> deleteCustomSlot(String id) =>
+      _runWorkshop((service) async {
+        if (service.preferences.activeCustomSlotId == id) await _prepareManualSwitch();
+        if (!_disposed) await service.deleteCustomSlot(id);
+      },
+        mayActivate: (service) => service.preferences.activeCustomSlotId != id &&
+            _mayActivateEnhancement(service));
+
+  Future<void> updateGlobalEngineOverrides(GlobalEngineOverrides overrides) =>
+      _runWorkshop((service) => service.updateGlobalEngineOverrides(overrides));
+
+  List<String> discoverAvailableUpscaleModels() =>
+      _enhancementService?.discoverAvailableUpscaleModels() ?? const [];
+
+  List<String> discoverAvailableRifeModels() =>
+      _enhancementService?.discoverAvailableRifeModels() ?? const [];
+
+  Future<void> selectCustomSlot(String id) async {
+    final service = _enhancementService;
+    if (_disposed || service == null) return;
+    final session = _readMediaSession();
+    CustomEnhancementSlot? slot;
+    EnhancementRangeStatus? sourceRange;
+    bool isCurrent() => !_disposed && _readMediaSession().generation == session.generation;
+    await _runWorkshop(
+      (service) => service.selectCustomSlot(id, sourceRange: sourceRange),
+      prepare: () async {
+        if (!isCurrent()) return false;
+        await _prepareManualSwitch();
+        if (!isCurrent()) return false;
+        slot = service.preferences.customSlots.where((slot) => slot.id == id).firstOrNull;
+        if (session.visible && slot?.requiresAiRuntime == true) {
+          final range = await _readSourceRange();
+          sourceRange = EnhancementRangePolicy.evaluate(
+            width: range.width, height: range.height, fps: range.fps,
+          );
+        }
+        return isCurrent();
+      },
+      mayActivate: (service) => _mayActivateCustomAiSlot(slot, sourceRange ?? service.rangeStatus),
+    );
+    if (!isCurrent()) return;
+    final item = session.item;
+    if (slot?.requiresAiRuntime == true && slot?.unlockRangeEnvelope != true &&
+        sourceRange == EnhancementRangeStatus.unknown && item != null) {
+      _scheduleEnhancementRangeRetry(session.generation, item);
+    }
+    if (_activeCustomSlotId.value == id) await _persistWatchProgress();
+  }
+
+  Future<T?> _runWorkshop<T>(
+    Future<T> Function(VelaEnhancementService) action, {
+    Future<bool> Function()? prepare,
+    bool Function(VelaEnhancementService)? mayActivate,
+  }) {
+    final work = _pendingWorkshopWork.then((_) async {
+      final service = _enhancementService;
+      if (_disposed || service == null) return null;
+      _busyState.value = true;
+      try {
+        if (prepare != null && !await prepare()) return null;
+        final result = await _withEnhancementHwdec(
+          mayActivate?.call(service) ?? _mayActivateEnhancement(service),
+          () => action(service),
+        );
+        if (_disposed) return result;
+        _publishEnhancementStatus(service.status);
+        await _syncQualityStateFromEngine();
+        if (!_disposed) _enforceSpeedLock(announce: true);
+        return result;
+      } finally {
+        if (!_disposed) _busyState.value = false;
+      }
+    });
+    _pendingWorkshopWork = work.then<void>((_) {}, onError: (Object _, StackTrace _) {});
+    return work;
+  }
+
+  Future<QualitySwitchResult?> compareWithOriginal() async {
+    _comparingOriginal = true;
+    final result = await switchEngineSlot(0);
+    if (result?.succeeded != true) _comparingOriginal = false;
+    return result;
+  }
+
+  void cancelComparisonForSelection() {
+    _comparingOriginal = false;
+  }
+
+  Future<QualitySwitchResult?> restoreAfterCompare(int target) async {
+    final service = _enhancementService;
+    final custom = service?.preferences.activeCustomSlot;
+    final isCustomTarget = _customDisplayIndices.containsValue(target);
+    _comparingOriginal = false;
+    if (isCustomTarget && custom != null &&
+        target == _customDisplayIndices[custom.id] &&
+        custom.id == service?.effectiveCustomSlotId) {
+      final physical = custom.isPurePostProcess
+          ? 0 : service?.physicalIndexForCustomSlot(custom.id);
+      if (physical != null) {
+        final result = await switchEngineSlot(physical);
+        if (result?.succeeded == true) {
+          await _syncCustomPlayback();
+        } else if (!_disposed) {
+          await service?.handleCustomFilterFailure();
+          if (!_disposed && service != null) {
+            _publishEnhancementStatus(service.status);
+            await _syncQualityStateFromEngine();
+          }
+        }
+        return result;
+      }
+    }
+    if (isCustomTarget || target >= 0x10000 || custom != null) {
+      _publishActiveSlot();
+      return null;
+    }
+    return switchEngineSlot(target);
+  }
+
   // ---------------------------------------------------------------------------
   // M5a enhancement runtime (BYOR / NVIDIA native-first)
   // ---------------------------------------------------------------------------
@@ -470,7 +713,7 @@ class EnhancementCoordinator {
       );
       if (_disposed || status == null) return;
       _publishEnhancementStatus(status);
-      _syncQualityStateFromEngine();
+      await _syncQualityStateFromEngine();
       _setStatusMessage(enabled ? status.headline : '增强已关闭 · 原画直通');
       _enforceSpeedLock(announce: status.isActive);
     } finally {
@@ -509,7 +752,7 @@ class EnhancementCoordinator {
       );
       if (_disposed || status == null) return;
       _publishEnhancementStatus(status);
-      _syncQualityStateFromEngine();
+      await _syncQualityStateFromEngine();
       if (status.isActive) {
         _publishToast(
           '${preset.displayName} 已启用',
@@ -544,7 +787,7 @@ class EnhancementCoordinator {
       );
       if (_disposed || status == null) return;
       _publishEnhancementStatus(status);
-      _syncQualityStateFromEngine();
+      await _syncQualityStateFromEngine();
       await _enhancementInstaller?.refreshState();
       if (_disposed) return;
       if (status.preflight.blockingItems.isEmpty) {
@@ -577,7 +820,7 @@ class EnhancementCoordinator {
       final status = await service.removeRuntime();
       if (_disposed) return;
       _publishEnhancementStatus(status);
-      _syncQualityStateFromEngine();
+      await _syncQualityStateFromEngine();
       await _enhancementInstaller?.refreshState();
       if (_disposed) return;
       _publishToast(
@@ -605,7 +848,7 @@ class EnhancementCoordinator {
     );
     if (_disposed || result == null) return service.status.preflight;
     _publishEnhancementStatus(service.status);
-    _syncQualityStateFromEngine();
+    await _syncQualityStateFromEngine();
     return result;
   }
 
@@ -657,7 +900,7 @@ class EnhancementCoordinator {
     );
     if (_disposed || status == null) return;
     _publishEnhancementStatus(status);
-    _syncQualityStateFromEngine();
+    await _syncQualityStateFromEngine();
     _enforceSpeedLock(announce: status.isActive);
     await _enhancementInstaller?.refreshState();
   }
@@ -674,7 +917,7 @@ class EnhancementCoordinator {
     final service = _enhancementService;
     if (service != null) {
       _publishEnhancementStatus(service.status);
-      _syncQualityStateFromEngine();
+      await _syncQualityStateFromEngine();
     }
   }
 
@@ -706,7 +949,7 @@ class EnhancementCoordinator {
       () => service.setSlotBinding(slot, optionId),
     );
     if (_disposed) return;
-    _syncQualityStateFromEngine();
+    await _syncQualityStateFromEngine();
     final status = service.status;
     _publishEnhancementStatus(status);
     _enforceSpeedLock(announce: status.isActive);
@@ -728,7 +971,7 @@ class EnhancementCoordinator {
     }
     if (_disposed) return;
     _publishEnhancementStatus(service.status);
-    _syncQualityStateFromEngine();
+    await _syncQualityStateFromEngine();
     await installer.refreshState();
   }
 
@@ -754,14 +997,26 @@ class EnhancementCoordinator {
     statusNotifier.value = status;
   }
 
-  void _syncQualityStateFromEngine() {
+  Future<void> _syncQualityStateFromEngine() async {
+    if (_disposed) return;
     _publishQualitySlots(qualityEngine.availableSlots);
-    _activeSlotState.value = qualityEngine.activeSlot;
+    await _syncCustomPlayback();
     _syncFilterFailure();
   }
 
-  bool _mayActivateEnhancement(VelaEnhancementService service) =>
-      service.preferences.enabled && service.preferences.preset.requiresRuntime;
+  bool _mayActivateEnhancement(VelaEnhancementService service) {
+    final preferences = service.preferences;
+    final custom = preferences.activeCustomSlot;
+    return custom == null
+        ? preferences.enabled && preferences.preset.requiresRuntime
+        : _mayActivateCustomAiSlot(custom, service.rangeStatus);
+  }
+
+  bool _mayActivateCustomAiSlot(
+    CustomEnhancementSlot? slot,
+    EnhancementRangeStatus range,
+  ) => slot != null && slot.requiresAiRuntime &&
+      (slot.unlockRangeEnvelope || range != EnhancementRangeStatus.outOfRange);
 
   /// Maps a slot's semantic tier (falling back to capability flags for custom
   /// slots) to the equivalent [EnhancementPreset].
@@ -818,7 +1073,7 @@ class EnhancementCoordinator {
       );
       if (_disposed || status == null) return;
       _publishEnhancementStatus(status);
-      _syncQualityStateFromEngine();
+      await _syncQualityStateFromEngine();
       return;
     }
     final preset = requestedPreset ?? _presetForSlotSpec(activeSlotSpec);
@@ -875,9 +1130,10 @@ class EnhancementCoordinator {
       height: range.height,
       fps: range.fps,
     );
-    final mayActivate =
-        _mayActivateEnhancement(service) &&
-        evaluatedRange != EnhancementRangeStatus.outOfRange;
+    final custom = service.preferences.activeCustomSlot;
+    final mayActivate = custom != null
+        ? _mayActivateCustomAiSlot(custom, evaluatedRange)
+        : _mayActivateEnhancement(service) && evaluatedRange != EnhancementRangeStatus.outOfRange;
     final status = await _withEnhancementHwdec(
       mayActivate,
       () => service.handleMediaOpened(
@@ -889,18 +1145,31 @@ class EnhancementCoordinator {
     );
     if (status == null || _isStaleEnhancementProbe(generation, item)) return;
     _publishEnhancementStatus(status);
-    _syncQualityStateFromEngine();
-    if (evaluatedRange == EnhancementRangeStatus.outOfRange &&
+    await _syncQualityStateFromEngine();
+    if (custom == null && evaluatedRange == EnhancementRangeStatus.outOfRange &&
         (activeSlot != 0 || !status.isBypassed)) {
       await _bypassOutOfRangeEnhancement();
     }
     if (_isStaleEnhancementProbe(generation, item)) return;
     _enforceSpeedLock();
-    if (range.unknown) _scheduleEnhancementRangeRetry(generation, item);
+    if (range.unknown &&
+        (custom == null || (custom.requiresAiRuntime && !custom.unlockRangeEnvelope))) {
+      _scheduleEnhancementRangeRetry(generation, item);
+    }
   }
 
   Future<void> _handleAjiFilterDisabled() async {
-    if (_disposed || !_readMediaSession().visible || _enhancementService == null) return;
+    final service = _enhancementService;
+    if (_disposed || !_readMediaSession().visible || service == null) return;
+    final custom = service.preferences.activeCustomSlot;
+    if (custom != null) {
+      if (custom.isPurePostProcess) return;
+      final status = await service.handleCustomFilterFailure();
+      if (_disposed) return;
+      _publishEnhancementStatus(status);
+      await _syncQualityStateFromEngine();
+      return;
+    }
     final item = _readMediaSession().item;
     if (item == null) return;
     final generation = _readMediaSession().generation;
@@ -923,10 +1192,12 @@ class EnhancementCoordinator {
     final service = _enhancementService;
     if (_disposed) return;
     if (service != null) {
+      if (service.preferences.activeCustomSlot?.isPurePostProcess == true) return;
       final status = await service.handleBackendLog(entry);
       if (_disposed) return;
       _publishEnhancementStatus(status);
-      _syncQualityStateFromEngine();
+      await _syncQualityStateFromEngine();
+      if (service.preferences.activeCustomSlot != null) return;
     }
     if (activeSlot != 0 && !statusNotifier.value.isBypassed) {
       await _bypassOutOfRangeEnhancement();
@@ -946,6 +1217,7 @@ class EnhancementCoordinator {
     final status = await service.handleMediaClosed();
     if (_disposed) return;
     _publishEnhancementStatus(status);
+    await _syncQualityStateFromEngine();
   }
 
   /// Reads the source envelope from mpv: `width` / `height` / `container-fps`
@@ -1051,6 +1323,10 @@ class EnhancementCoordinator {
         '${redactDiagnostics(status.preflight.summary)}',
       )
       ..writeln('enhancementDetail: ${redactDiagnostics(status.detail)}');
+    for (final warning in _postProcess.warnings) {
+      buf.writeln('postProcessWarning: ${warning.property} ${warning.reason}'
+          '${warning.shaderIndex == null ? '' : ' index=${warning.shaderIndex}'}');
+    }
     final installer = _enhancementInstaller;
     if (installer != null) {
       buf
@@ -1074,6 +1350,7 @@ class EnhancementCoordinator {
     _enhancementInstaller?.downloadState.removeListener(_syncEnhancementDownloadState);
     _enhancementInstaller?.runtimeState.removeListener(_syncManagedRuntimeState);
     _enhancementInstaller?.dispose();
+    _postProcess.dispose();
     statusNotifier.dispose();
     downloadStateNotifier.dispose();
     managedRuntimeNotifier.dispose();

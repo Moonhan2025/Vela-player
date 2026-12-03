@@ -25,6 +25,7 @@ class AnimeJaNaiQualityEngine implements QualityProfileEngine {
   PlaybackTelemetry? _latestTelemetry;
   QualityRuntimeConfig? _runtimeConfig;
   String? _profileSignature;
+  String? _profileContent;
   String? _attachedSignature;
   List<QualitySlotSpec> _slots = <QualitySlotSpec>[passthroughSlot];
   int _activeSlot = 0;
@@ -46,6 +47,8 @@ class AnimeJaNaiQualityEngine implements QualityProfileEngine {
   @override
   int get activeSlot => _activeSlot;
 
+  QualityRuntimeConfig? get runtimeConfig => _runtimeConfig;
+
   @override
   bool get isFilterAttached => _filterAttached;
 
@@ -66,17 +69,39 @@ class AnimeJaNaiQualityEngine implements QualityProfileEngine {
   Future<List<QualitySlotSpec>> loadProfile(QualityRuntimeConfig config) =>
       _serializeEngine(() => _loadProfile(config));
 
-  Future<List<QualitySlotSpec>> _loadProfile(QualityRuntimeConfig config) async {
+  /// Loads the exact content produced by the overlay writer.
+  Future<List<QualitySlotSpec>> loadOverlayProfile(
+    QualityRuntimeConfig config,
+    String content, {
+    bool rebuildAttached = false,
+  }) => _serializeEngine(() => _loadProfile(
+    config, content: content, rebuildAttached: rebuildAttached,
+  ));
+
+  Future<List<QualitySlotSpec>> _loadProfile(
+    QualityRuntimeConfig config, {
+    String? content,
+    bool rebuildAttached = false,
+  }) async {
     final parsed = <QualitySlotSpec>[passthroughSlot];
     final file = File(config.animejanaiConfPath);
-    var raw = '';
-    if (await file.exists()) {
-      raw = await file.readAsString();
-      parsed.addAll(parseAnimeJaNaiConf(raw));
-    }
+    final raw = content ?? (await file.exists() ? await file.readAsString() : '');
+    parsed.addAll(parseAnimeJaNaiConf(raw));
+    final activeSpec = slotByIndex(_activeSlot);
+    final contentChanged = _profileContent != raw;
     _runtimeConfig = config;
+    _profileContent = raw;
     _profileSignature = profileSignature(config, raw);
     _slots = parsed;
+    if (_filterAttached &&
+        (rebuildAttached || (contentChanged && _attachedSignature != _profileSignature))) {
+      final customId = activeSpec?.customSlotId;
+      final target = customId == null
+          ? slotByIndex(_activeSlot)
+          : parsed.where((slot) => slot.customSlotId == customId).firstOrNull;
+      final result = await _rebuildFilterChain(target?.slotIndex ?? 0);
+      if (!result.succeeded) await _switchSlot(0);
+    }
     return availableSlots;
   }
 
@@ -154,7 +179,7 @@ class AnimeJaNaiQualityEngine implements QualityProfileEngine {
     try {
       // Allow passthrough slot 0 cleanly even when AnimeJaNai DLL is absent.
       if (slotIndex == 0 &&
-          (!runtimeAvailable || _filterFailed ||
+          (!runtimeAvailable || !_filterAttached || _filterFailed ||
               (_filterAttached && _attachedSignature != _profileSignature))) {
         if (_attachedSignature != null) await _clearFilter();
       } else if (!_filterAttached ||
@@ -365,6 +390,8 @@ class AnimeJaNaiQualityEngine implements QualityProfileEngine {
   static final slotHeaderPattern = RegExp(r'^slot_(\d+)$');
   static final chainKeyPattern = RegExp(r'^(chain_\d+)_');
   static const semanticSlotComment = '# vela_slot=';
+  static const experimentalSlotComment = '# vela-custom-experimental=';
+  static const speedPolicyComment = '# vela-custom-speed-policy=';
 
   /// Shared INI reader for engine slots and the read-only chain inventory.
   static Map<String, Map<String, String>> readConfSections(String rawContent) {
@@ -373,9 +400,18 @@ class AnimeJaNaiQualityEngine implements QualityProfileEngine {
 
     for (final rawLine in rawContent.split(RegExp(r'\r?\n'))) {
       final line = rawLine.trim();
-      if (currentSection != null && line.startsWith(semanticSlotComment)) {
-        sections[currentSection]![semanticSlotComment] =
-            line.substring(semanticSlotComment.length);
+      if (currentSection != null && line.startsWith('#')) {
+        for (final marker in const [
+          semanticSlotComment,
+          kCustomSlotMarkerPrefix,
+          experimentalSlotComment,
+          speedPolicyComment,
+        ]) {
+          if (line.startsWith(marker)) {
+            sections[currentSection]![marker] = line.substring(marker.length);
+            break;
+          }
+        }
       }
       if (line.isEmpty || line.startsWith('#') || line.startsWith(';')) {
         continue;
@@ -412,6 +448,7 @@ class AnimeJaNaiQualityEngine implements QualityProfileEngine {
       if (match == null) continue;
       final slotIndex = int.parse(match.group(1)!);
       final map = entry.value;
+      final customId = _nonEmptyOrNull(map[kCustomSlotMarkerPrefix]);
 
       // Enumerate every chain index present in this slot (chain_1, chain_2,
       // chain_7, ...), mirroring `animejanai_rife_sync.lua` which matches
@@ -486,7 +523,7 @@ class AnimeJaNaiQualityEngine implements QualityProfileEngine {
               1.0;
       final rifeFactor = usesRife && den > 0 ? num / den : 1.0;
 
-      final tier = switch (map[semanticSlotComment]) {
+      final tier = customId != null ? QualityTier.custom : switch (map[semanticSlotComment]) {
         'dualEngine' => QualityTier.flagship,
         'upscale' => QualityTier.upscaleOnly,
         'interpolate' => QualityTier.interpolationOnly,
@@ -509,7 +546,14 @@ class AnimeJaNaiQualityEngine implements QualityProfileEngine {
           rifeFactor: rifeFactor,
           minResolution: minResolution,
           maxResolution: maxResolution,
-          isExperimental: experimentalModel || _isTestOnlyName(rawName),
+          isExperimental: experimentalModel || _isTestOnlyName(rawName) ||
+              (customId != null && _isYes(map[experimentalSlotComment])),
+          customSlotId: customId,
+          speedPolicy: customId == null
+              ? CustomSlotSpeedPolicy.followGlobalLock
+              : CustomSlotSpeedPolicy.values
+                    .where((policy) => policy.name == map[speedPolicyComment])
+                    .firstOrNull ?? CustomSlotSpeedPolicy.followGlobalLock,
         ),
       );
     }

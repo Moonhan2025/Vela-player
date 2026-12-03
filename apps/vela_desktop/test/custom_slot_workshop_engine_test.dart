@@ -1,0 +1,418 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
+import 'package:vela_core/vela_core.dart';
+import 'package:vela_desktop/src/app/vela_player_controller.dart';
+import 'package:vela_desktop/src/config/vela_runtime_config.dart';
+import 'package:vela_desktop/src/media/local_file_media_source_provider.dart';
+import 'package:vela_desktop/src/playback/gpu_compat.dart';
+import 'package:vela_desktop/src/quality/animejanai_quality_engine.dart';
+import 'package:vela_desktop/src/quality/enhancement_conf_overlay.dart';
+import 'package:vela_desktop/src/quality/enhancement_service.dart';
+import 'package:vela_desktop/src/quality/vela_enhancement_store.dart';
+
+import 'control_center_ui_test.dart';
+
+const _pure = CustomEnhancementSlot(
+  id: 'pure',
+  name: 'Pure',
+  postProcess: MpvPostProcessConfig(sharpen: 1.0),
+);
+const _ai = CustomEnhancementSlot(
+  id: 'ai',
+  name: 'AI',
+  chains: [
+    CustomEnhancementChain(upscale: true, modelNames: ['WorkshopModel']),
+  ],
+  postProcess: MpvPostProcessConfig(sharpen: 1.5),
+  speedPolicy: CustomSlotSpeedPolicy.allowSpeed,
+);
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('global changes rebuild a mounted filter at the same slot on load', () async {
+    final root = await Directory.systemTemp.createTemp('vela-workshop-global-');
+    addTearDown(() => root.delete(recursive: true));
+    final backend = _WorkshopBackend();
+    final engine = AnimeJaNaiQualityEngine(backend: backend);
+    addTearDown(backend.dispose);
+    addTearDown(engine.dispose);
+    final runtime = await Directory(p.join(root.path, 'runtime')).create();
+    final dll = await File(p.join(runtime.path, 'aji.dll')).create();
+    final conf = File(p.join(runtime.path, 'animejanai.conf'));
+    const profile = '[slot_1]\nprofile_name=RIFE\nchain_1_rife=yes\n';
+    await conf.writeAsString('[global]\nreuse_held_frames=yes\n$profile');
+    final config = QualityRuntimeConfig(
+      ajiDllPath: dll.path,
+      animejanaiConfPath: conf.path,
+      modelDir: '',
+      rifeModelDir: '',
+      statsLogPath: '',
+    );
+    await engine.loadProfile(config);
+    await engine.attachInitialFilter(initialSlot: 1);
+    backend.vfWrites.clear();
+
+    await conf.writeAsString('[global]\nreuse_held_frames=no\n$profile');
+    await engine.loadProfile(config);
+
+    expect(engine.activeSlot, 1);
+    expect(backend.vfWrites, ['', contains('@aji:animejanai')]);
+
+    backend.vfWrites.clear();
+    final service = VelaEnhancementService(
+      qualityEngine: engine,
+      store: VelaEnhancementStore(persistToDisk: false),
+      overlayPath: p.join(root.path, 'userdata', 'overlay.conf'),
+      statsLogPath: p.join(root.path, 'userdata', 'stats.log'),
+    );
+    await service.updateGlobalEngineOverrides(const GlobalEngineOverrides(logging: true));
+    expect(backend.vfWrites, ['', contains('overlay.conf')]);
+    expect(await conf.readAsString(), '[global]\nreuse_held_frames=no\n$profile');
+  });
+
+  test('digit 4 selects a pure slot without runtime, decoder lock or speed lock', () async {
+    final (controller, backend) = await _pureController();
+    await controller.switchQualitySlot(4);
+    await controller.setRate(2.0);
+
+    expect(controller.activeSlotSpec.customSlotId, _pure.id);
+    expect(controller.enhancementCoordinator.requiresHwdecLock, isFalse);
+    expect(controller.speedLocked, isFalse);
+    expect(backend.properties['sharpen'], '1.0');
+    expect(backend.rates.last, 2.0);
+    expect(backend.vfWrites, isEmpty);
+  });
+
+  test('a persisted experimental slot still requires explicit selection after restart', () async {
+    final (controller, backend) = await _pureController(experimentalSelected: true);
+    expect(controller.activeSlot, 0);
+    expect(backend.properties['sharpen'], '0.35');
+    await controller.selectCustomSlot('pure');
+    expect(controller.activeCustomSlotIdNotifier.value, 'pure');
+  });
+
+  test('a slow AI metadata probe cannot overtake a newer pure slot selection', () async {
+    final (controller, backend) = await _pureController();
+    await controller.saveCustomSlot(_ai);
+    await controller.openMediaItem(
+      const MediaItem(id: 'ep', providerId: 'fake', kind: MediaSourceKind.localFile,
+        displayTitle: 'Episode', locator: 'episode.mkv'),
+      showToast: false,
+    );
+    final reading = Completer<void>();
+    final release = Completer<void>();
+    backend.waitForWidth = () {
+      if (!reading.isCompleted) reading.complete();
+      return release.future;
+    };
+    final first = controller.selectCustomSlot('ai');
+    await reading.future;
+    final second = controller.selectCustomSlot('pure');
+    await pumpEventQueue();
+    release.complete();
+    await Future.wait([first, second]);
+
+    expect(controller.activeCustomSlotIdNotifier.value, 'pure');
+    expect(backend.properties['sharpen'], '1.0');
+  });
+
+  test('compare restores the post-processing baseline and deletion cancels restore', () async {
+    final (controller, backend) = await _pureController();
+    await controller.openMediaItem(
+      const MediaItem(id: 'ep', providerId: 'fake', kind: MediaSourceKind.localFile,
+        displayTitle: 'Episode', locator: 'episode.mkv'),
+      showToast: false,
+    );
+    await controller.switchQualitySlot(4);
+    controller.handleHoldCompareKeyDown();
+    await Future<void>.delayed(const Duration(milliseconds: 450));
+    expect(backend.properties['sharpen'], '0.35');
+    await controller.deleteCustomSlot(_pure.id);
+    controller.handleHoldCompareKeyUp();
+    await pumpEventQueue();
+
+    expect(controller.activeSlot, 0);
+    expect(backend.properties['sharpen'], '0.35');
+  });
+
+  test('changing slots during compare never reapplies the previous custom slot', () async {
+    final (controller, backend) = await _pureController();
+    await controller.saveCustomSlot(const CustomEnhancementSlot(
+      id: 'other', name: 'Other', postProcess: MpvPostProcessConfig(sharpen: 2.0),
+    ));
+    await controller.openMediaItem(
+      const MediaItem(id: 'ep', providerId: 'fake', kind: MediaSourceKind.localFile,
+        displayTitle: 'Episode', locator: 'episode.mkv'),
+      showToast: false,
+    );
+    await controller.switchQualitySlot(4);
+    controller.handleHoldCompareKeyDown();
+    await Future<void>.delayed(const Duration(milliseconds: 450));
+    expect(backend.properties['sharpen'], '0.35');
+    backend.sharpenWrites.clear();
+    await controller.switchQualitySlot(5);
+    controller.handleHoldCompareKeyUp();
+    await Future<void>.delayed(const Duration(milliseconds: 450));
+
+    expect(backend.sharpenWrites, isNot(contains('1.0')));
+    expect(backend.properties['sharpen'], '2.0');
+    expect(controller.activeCustomSlotIdNotifier.value, 'other');
+  });
+
+  test('overlay skips occupied and reserved indices and exposes custom metadata', () async {
+    const source = '''
+[global]
+backend=DirectML
+backend_auto_fallback=yes
+native=off
+logging=yes
+[slot_2]
+profile_name=Reserved
+[slot_4]
+profile_name=Empty but occupied
+''';
+    final overlay = await EnhancementConfOverlay.build(
+      sourceConfPath: 'source.conf',
+      sourceContent: source,
+      overlayPath: 'overlay.conf',
+      customSlots: [_pure, _ai.copyWith(isExperimental: true)],
+      targets: const {
+        EnhancementConfigurableSlot.dualEngine: 1,
+        EnhancementConfigurableSlot.interpolate: 3,
+      },
+      globalEngineOverrides: const GlobalEngineOverrides(logging: false),
+      persistToDisk: false,
+    );
+    expect(overlay.customSlotPhysicalIndices, {'ai': 5});
+    expect(overlay.content, contains('logging=no'));
+    expect(overlay.content, contains('backend=TensorRT'));
+    expect(overlay.content, contains('native=on'));
+    expect(overlay.content, contains('backend_auto_fallback=no'));
+    final spec = AnimeJaNaiQualityEngine.parseAnimeJaNaiConf(overlay.content).single;
+    expect(spec.customSlotId, 'ai');
+    expect(spec.isExperimental, isTrue);
+    expect(spec.speedPolicy, CustomSlotSpeedPolicy.allowSpeed);
+  });
+
+  test('workshop mutations keep order, quota and the selected slot in schema 3', () async {
+    final root = await Directory.systemTemp.createTemp('vela-workshop-crud-');
+    addTearDown(() => root.delete(recursive: true));
+    final backend = _WorkshopBackend();
+    final engine = AnimeJaNaiQualityEngine(backend: backend);
+    final settingsPath = p.join(root.path, 'settings.json');
+    final service = VelaEnhancementService(
+      qualityEngine: engine,
+      store: VelaEnhancementStore(filePath: settingsPath),
+      persistToDisk: false,
+    );
+    final controller = await _initializePlayer(backend, engine, service);
+    await controller.saveCustomSlot(_pure);
+    final copy = (await controller.cloneToCustomSlot(fromCustomSlotId: _pure.id))!;
+    final original = (await controller.cloneToCustomSlot(
+      fromBuiltInPreset: EnhancementPreset.s0Passthrough,
+    ))!;
+    expect(copy.name, 'Pure (副本)');
+    expect(copy.id, isNot(_pure.id));
+    expect(original.isPurePostProcess, isTrue);
+    await controller.reorderCustomSlots(0, 3);
+    await controller.switchQualitySlot(6);
+    expect(controller.activeCustomSlotIdNotifier.value, _pure.id);
+    await controller.saveCustomSlot(_pure.copyWith(
+      postProcess: const MpvPostProcessConfig(sharpen: 0.75),
+    ));
+    expect(backend.properties['sharpen'], '0.75');
+
+    for (final id in ['four', 'five']) {
+      await controller.saveCustomSlot(CustomEnhancementSlot(id: id, name: id));
+    }
+    await expectLater(controller.saveCustomSlot(
+      const CustomEnhancementSlot(id: 'six', name: 'Six'),
+    ), throwsStateError);
+    final reloaded = VelaEnhancementStore(filePath: settingsPath);
+    await reloaded.load();
+    expect(reloaded.preferences.customSlots.map((slot) => slot.id),
+      [copy.id, original.id, _pure.id, 'four', 'five']);
+    expect(reloaded.preferences.activeCustomSlotId, _pure.id);
+
+    await controller.deleteCustomSlot(_pure.id);
+    expect(controller.activeSlot, 0);
+    expect(backend.properties['sharpen'], '0.35');
+    final afterDelete = VelaEnhancementStore(filePath: settingsPath);
+    await afterDelete.load();
+    expect(afterDelete.preferences.activeCustomSlotId, isNull);
+    expect(afterDelete.preferences.preset, EnhancementPreset.s0Passthrough);
+  });
+
+  test('custom AI applies, falls back at 4K, and heals after an unlocked filter error', () async {
+    final root = await Directory.systemTemp.createTemp('vela-workshop-ai-');
+    addTearDown(() => root.delete(recursive: true));
+    final runtime = Directory(p.join(root.path, 'byor', 'animejanai'));
+    Future<File> fixture(String relative, String content) async {
+      final file = File(p.join(runtime.path, relative));
+      await file.parent.create(recursive: true);
+      return file.writeAsString(content);
+    }
+    final conf = await fixture('animejanai.conf', '''
+[global]
+config_version=3
+backend=DirectML
+native=off
+backend_auto_fallback=yes
+''');
+    final source = await conf.readAsBytes();
+    await fixture('inference/aji.dll', 'fixture');
+    await fixture('runtime/nvinfer_11.dll', 'fixture');
+    await fixture('onnx/WorkshopModel.onnx', 'fixture');
+    await fixture('rife/rife_v4.26.onnx', 'fixture');
+    final backend = _WorkshopBackend();
+    final engine = AnimeJaNaiQualityEngine(backend: backend);
+    final store = VelaEnhancementStore(filePath: p.join(root.path, 'settings.json'));
+    await store.save(EnhancementPreferences.defaults.copyWith(
+      byorRoot: runtime.parent.path,
+      runtimeSource: EnhancementRuntimeSource.byor,
+      customSlots: [_ai],
+    ));
+    final service = VelaEnhancementService(
+      qualityEngine: engine,
+      store: store,
+      overlayPath: p.join(root.path, 'overlay.conf'),
+      statsLogPath: p.join(root.path, 'stats.log'),
+    );
+    service.updateGpuAdapters(const [GpuAdapterInfo(
+      description: 'NVIDIA GeForce RTX 4070',
+      vendorId: 0x10DE, deviceId: 0, driverVersion: '1', driverDate: '', active: true,
+    )]);
+    final controller = await _initializePlayer(backend, engine, service);
+    expect(controller.discoverAvailableUpscaleModels(), ['WorkshopModel']);
+    expect(controller.discoverAvailableRifeModels(), ['426']);
+    Future<void> openEpisode(String name) => controller.openMediaItem(
+      MediaItem(id: name, providerId: 'fake', kind: MediaSourceKind.localFile,
+        displayTitle: name, locator: '$name.mkv'),
+      showToast: false,
+    );
+    backend.properties.addAll({'width': '1920', 'height': '1080', 'container-fps': '24'});
+    await openEpisode('first');
+    await controller.selectCustomSlot('ai');
+    expect(controller.activeCustomSlotIdNotifier.value, 'ai');
+    expect(backend.properties['sharpen'], '1.5');
+    expect(controller.speedLocked, isFalse);
+    expect(controller.enhancementCoordinator.requiresHwdecLock, isTrue);
+
+    backend.vfWrites.clear();
+    await controller.updateGlobalEngineOverrides(const GlobalEngineOverrides(
+      reuseHeldFrames: false,
+    ));
+    expect(controller.activeCustomSlotIdNotifier.value, 'ai');
+    expect(backend.vfWrites, ['', contains('@aji:animejanai')]);
+    expect(await File(service.overlayConfPath).readAsString(), contains('reuse_held_frames=no'));
+    expect(await conf.readAsBytes(), source);
+
+    backend.properties.addAll({'width': '3840', 'height': '2160'});
+    await openEpisode('second');
+    expect(controller.activeSlot, 0);
+    expect(controller.enhancementStatus.value.isBypassed, isTrue);
+    expect(backend.properties['sharpen'], '0.35');
+    expect(backend.properties['glsl-shaders'], '');
+
+    await controller.saveCustomSlot(_ai.copyWith(unlockRangeEnvelope: true));
+    expect(controller.activeCustomSlotIdNotifier.value, 'ai');
+    backend.logs.add(BackendLogEntry(
+      level: BackendLogLevel.error, prefix: 'vf',
+      message: 'Disabling filter aji because it has failed',
+      timestamp: DateTime.now(),
+    ));
+    await pumpEventQueue();
+    expect(controller.activeSlot, 0);
+    expect(backend.properties['sharpen'], '0.35');
+    expect(backend.properties['glsl-shaders'], '');
+    await controller.selectCustomSlot('ai');
+    expect(controller.activeCustomSlotIdNotifier.value, 'ai');
+  });
+}
+
+Future<(VelaPlayerController, _WorkshopBackend)> _pureController({
+  bool experimentalSelected = false,
+}) async {
+  final backend = _WorkshopBackend();
+  final engine = AnimeJaNaiQualityEngine(backend: backend);
+  final store = VelaEnhancementStore(persistToDisk: false);
+  await store.save(EnhancementPreferences.defaults.copyWith(
+    customSlots: [_pure.copyWith(isExperimental: experimentalSelected)],
+    activeCustomSlotId: experimentalSelected ? _pure.id : null,
+  ));
+  final service = VelaEnhancementService(
+    qualityEngine: engine,
+    store: store,
+    persistToDisk: false,
+  );
+  final controller = await _initializePlayer(backend, engine, service);
+  return (controller, backend);
+}
+
+Future<VelaPlayerController> _initializePlayer(
+  _WorkshopBackend backend,
+  AnimeJaNaiQualityEngine engine,
+  VelaEnhancementService service,
+) async {
+  final media = ControlCenterFakeMediaProvider();
+  final controller = VelaPlayerController(
+    runtimeConfig: const VelaRuntimeConfig(
+      ajiRuntimeRoot: '',
+      animejanaiConfPath: '',
+      defaultHwdec: 'no',
+      defaultMediaDir: '',
+      danmuApiEndpoint: '',
+      danmuApiLauncherPath: '',
+    ),
+    playerBackend: backend,
+    qualityEngine: engine,
+    enhancementService: service,
+    danmakuPipeline: ControlCenterFakeDanmakuPipeline(),
+    mediaProvider: media,
+    identityResolver: media,
+    historyStore: LocalWatchHistoryStore(persistToDisk: false),
+  );
+  addTearDown(controller.dispose);
+  await controller.initialize();
+  return controller;
+}
+
+class _WorkshopBackend extends ControlCenterFakePlayerBackend {
+  final logs = StreamController<BackendLogEntry>.broadcast();
+  final properties = <String, String>{'sharpen': '0.35'};
+  final vfWrites = <String>[];
+  final sharpenWrites = <String>[];
+  final rates = <double>[];
+  Future<void> Function()? waitForWidth;
+
+  @override
+  Stream<BackendLogEntry> get logStream => logs.stream;
+
+  @override
+  Future<String?> getEngineProperty(String name) async {
+    if (name == 'width') await waitForWidth?.call();
+    return properties[name];
+  }
+
+  @override
+  Future<void> setEngineProperty(String name, String value) async {
+    properties[name] = value;
+    if (name == 'vf') vfWrites.add(value);
+    if (name == 'sharpen') sharpenWrites.add(value);
+  }
+
+  @override
+  Future<void> setRate(double rate) async {
+    rates.add(rate);
+  }
+
+  @override
+  Future<void> dispose() async {
+    await logs.close();
+    await super.dispose();
+  }
+}

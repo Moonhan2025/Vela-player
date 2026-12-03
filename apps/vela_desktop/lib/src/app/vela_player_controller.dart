@@ -126,10 +126,7 @@ class VelaPlayerController extends ChangeNotifier {
       ),
       applyHwdecPolicy: _applyHwdecPolicy,
       restoreHwdecPolicy: () => _applyHwdecPolicyIfAvailable(publishGlobally: false),
-      prepareManualSwitch: () async {
-        cancelHoldCompare();
-        await _holdCompareTransition;
-      },
+      prepareManualSwitch: _cancelHoldCompareForSelection,
       persistWatchProgress: () => _persistCurrentWatchProgress(force: true),
       enforceSpeedLock: ({bool announce = false}) =>
           _enforceSpeedLock(announce: announce, publishGlobally: false),
@@ -248,6 +245,7 @@ class VelaPlayerController extends ChangeNotifier {
   List<String> _localPlaylist = const <String>[];
   int _localPlaylistIndex = -1;
   final _playbackPreferences = ValueNotifier(PlaybackPreferences.defaults);
+  final _secondarySubtitleTrackId = ValueNotifier<String?>(null);
   final _chapters = ValueNotifier<List<MediaChapter>>(const []);
   final _activeChapter = ValueNotifier<MediaChapter?>(null);
   final _skipSuggestion = ValueNotifier<ChapterSkipSuggestion?>(null);
@@ -373,6 +371,18 @@ class VelaPlayerController extends ChangeNotifier {
 
   ValueListenable<EnhancementSlotBindings> get slotBindingsNotifier =>
       enhancementCoordinator.slotBindingsNotifier;
+
+  ValueListenable<List<CustomEnhancementSlot>> get customSlotsNotifier =>
+      enhancementCoordinator.customSlotsNotifier;
+
+  ValueListenable<String?> get activeCustomSlotIdNotifier =>
+      enhancementCoordinator.activeCustomSlotIdNotifier;
+
+  ValueListenable<GlobalEngineOverrides> get globalEngineOverridesNotifier =>
+      enhancementCoordinator.globalEngineOverridesNotifier;
+
+  ValueListenable<List<QualitySlotSpec>> get qualitySlotsNotifier =>
+      enhancementCoordinator.qualitySlotsNotifier;
 
   DiagnosticProxyMode? get enhancementProxyMode => enhancementCoordinator.proxyMode;
 
@@ -721,6 +731,9 @@ class VelaPlayerController extends ChangeNotifier {
 
   ValueListenable<PlaybackPreferences> get playbackPreferencesNotifier =>
       _playbackPreferences;
+
+  ValueListenable<String?> get secondarySubtitleTrackIdNotifier =>
+      _secondarySubtitleTrackId;
   ValueListenable<List<MediaChapter>> get chaptersListenable => _chapters;
   ValueListenable<MediaChapter?> get activeChapterListenable => _activeChapter;
   ValueListenable<ChapterSkipSuggestion?> get skipSuggestionListenable =>
@@ -746,11 +759,11 @@ class VelaPlayerController extends ChangeNotifier {
   /// active. Persisted in `vela_settings.json`, defaults to locked.
   bool get allowSpeedWithEnhancement => _allowSpeedWithEnhancement;
 
-  /// Single source of truth for the speed lock: any active slot != 0 counts
-  /// as enhancement (first version, no per-tier distinction).
-  bool get speedLocked => SpeedLockPolicy.isLocked(
+  bool get speedLocked => SpeedLockPolicy.isLockedForSlot(
         activeSlot: activeSlot,
         allowSpeedWithEnhancement: _allowSpeedWithEnhancement,
+        isPurePostProcess: activeSlotSpec.isPurePostProcess,
+        speedPolicy: activeSlotSpec.speedPolicy,
       );
 
   /// Loads UI preferences. Deliberately separate from [initialize] so the
@@ -802,6 +815,85 @@ class VelaPlayerController extends ChangeNotifier {
       _updatePlaybackPreference(
         (current) => current.copyWith(screenshotIncludeSubtitles: include),
       );
+
+  Future<void> setSubtitleScale(double scale) => _updateSubtitlePresentation(
+    (current) => current.copyWith(scale: scale),
+    (config) => _setSubtitleProperty('sub-scale', '${config.scale}'),
+  );
+
+  Future<void> setSubtitleVerticalPos(int pos) => _updateSubtitlePresentation(
+    (current) => current.copyWith(verticalPos: pos),
+    (config) => _setSubtitleProperty('sub-pos', '${config.verticalPos}'),
+  );
+
+  Future<void> setAutoLoadSiblingFonts(bool enabled) => _updateSubtitlePresentation(
+    (current) => current.copyWith(autoLoadSiblingFonts: enabled),
+    (config) => _setSubtitleProperty(
+      'sub-fonts-dir',
+      _siblingFontsDirectory(_currentItemIsOpen ? _currentItem : null, config),
+    ),
+  );
+
+  Future<void> _updateSubtitlePresentation(
+    SubtitlePresentationConfig Function(SubtitlePresentationConfig) update,
+    Future<void> Function(SubtitlePresentationConfig) apply,
+  ) => _serializeMediaTransition(() async {
+    if (_disposed) return;
+    await _updatePlaybackPreference((current) => current.copyWith(
+      subtitlePresentation: update(current.subtitlePresentation),
+    ));
+    if (_initialized && !_disposed) {
+      await apply(_playbackPreferences.value.subtitlePresentation);
+    }
+  });
+
+  Future<bool> _setSubtitleProperty(String name, String value) async {
+    try {
+      await playerBackend.setEngineProperty(name, value);
+      return true;
+    } catch (_) {
+      // Subtitle presentation options may be unavailable on alternate backends.
+      return false;
+    }
+  }
+
+  String _siblingFontsDirectory(MediaItem? item, SubtitlePresentationConfig config) {
+    if (!config.autoLoadSiblingFonts || item?.kind != MediaSourceKind.localFile) {
+      return '';
+    }
+    final parent = Directory(p.dirname(p.absolute(item!.locator)));
+    try {
+      final candidates = parent.listSync(followLinks: false)
+          .whereType<Directory>()
+          .where((entry) => p.basename(entry.path).toLowerCase() == 'fonts')
+          .toList()..sort((a, b) => a.path.compareTo(b.path));
+      if (candidates.isNotEmpty) {
+        final physicalParent = parent.resolveSymbolicLinksSync();
+        for (final candidate in candidates) {
+          final physical = candidate.resolveSymbolicLinksSync();
+          if (p.equals(p.join(physicalParent, p.basename(candidate.path)), physical)) {
+            return p.normalize(physical).replaceAll('\\', '/');
+          }
+        }
+      }
+    } on FileSystemException {
+      // A missing or unreadable directory leaves the media on default fonts.
+    }
+    return '';
+  }
+
+  Future<void> _prepareSubtitlePresentation(MediaItem item, int generation) async {
+    final config = _playbackPreferences.value.subtitlePresentation;
+    await _writeSecondarySubtitleTrack(null);
+    for (final (name, value) in [
+      ('sub-scale', '${config.scale}'),
+      ('sub-pos', '${config.verticalPos}'),
+      ('sub-fonts-dir', _siblingFontsDirectory(item, config)),
+    ]) {
+      if (!_isCurrentMediaSession(generation)) return;
+      await _setSubtitleProperty(name, value);
+    }
+  }
 
   Future<void> _updatePlaybackPreference(
     PlaybackPreferences Function(PlaybackPreferences current) update,
@@ -930,6 +1022,7 @@ class VelaPlayerController extends ChangeNotifier {
   /// Once-per-session conservative drop warning when the user allowed speed
   /// with enhancement and telemetry crosses the threshold at >1x.
   void _maybeWarnSpeedDrops(PlaybackTelemetry t) {
+    if (activeSlotSpec.isPurePostProcess) return;
     if (!SpeedLockPolicy.shouldWarnSpeedDrops(
       activeSlot: activeSlot,
       allowSpeedWithEnhancement: _allowSpeedWithEnhancement,
@@ -1863,6 +1956,8 @@ class VelaPlayerController extends ChangeNotifier {
         _backendStartPosition = request.startPosition;
         await _resetEngineDelays(generation);
         if (!_isCurrentMediaSession(generation)) return;
+        await _prepareSubtitlePresentation(item, generation);
+        if (!_isCurrentMediaSession(generation)) return;
         await playerBackend.open(request);
         if (!_isCurrentMediaSession(generation)) return;
         final playbackError = _backendOpeningError;
@@ -2769,7 +2864,11 @@ class VelaPlayerController extends ChangeNotifier {
     _localDanmakuHintShown = false;
     await _persistCurrentWatchProgress(force: true);
     if (!_isCurrentMediaSession(generation)) return;
-    if (_initialized) await playerBackend.stop();
+    if (_initialized) {
+      await playerBackend.stop();
+      await _writeSecondarySubtitleTrack(null);
+      await _setSubtitleProperty('sub-fonts-dir', '');
+    }
     if (!_isCurrentMediaSession(generation)) return;
     _clockPll.hardSync(
       position: Duration.zero,
@@ -2850,6 +2949,35 @@ class VelaPlayerController extends ChangeNotifier {
 
   Future<void> setSlotBinding(EnhancementConfigurableSlot slot, String? optionId) =>
       enhancementCoordinator.setSlotBinding(slot, optionId);
+
+  Future<void> saveCustomSlot(CustomEnhancementSlot slot) =>
+      enhancementCoordinator.saveCustomSlot(slot);
+
+  Future<CustomEnhancementSlot?> cloneToCustomSlot({
+    String? fromCustomSlotId,
+    EnhancementPreset? fromBuiltInPreset,
+  }) => enhancementCoordinator.cloneToCustomSlot(
+    fromCustomSlotId: fromCustomSlotId,
+    fromBuiltInPreset: fromBuiltInPreset,
+  );
+
+  Future<void> reorderCustomSlots(int oldIndex, int newIndex) =>
+      enhancementCoordinator.reorderCustomSlots(oldIndex, newIndex);
+
+  Future<void> deleteCustomSlot(String id) =>
+      enhancementCoordinator.deleteCustomSlot(id);
+
+  Future<void> selectCustomSlot(String id) =>
+      enhancementCoordinator.selectCustomSlot(id);
+
+  Future<void> updateGlobalEngineOverrides(GlobalEngineOverrides overrides) =>
+      enhancementCoordinator.updateGlobalEngineOverrides(overrides);
+
+  List<String> discoverAvailableUpscaleModels() =>
+      enhancementCoordinator.discoverAvailableUpscaleModels();
+
+  List<String> discoverAvailableRifeModels() =>
+      enhancementCoordinator.discoverAvailableRifeModels();
 
   Future<void> _loadChapters(int generation, {required bool retryIfEmpty}) async {
     String? raw;
@@ -3023,6 +3151,17 @@ class VelaPlayerController extends ChangeNotifier {
     _applyHoldCompareStep(_holdComparePolicy.onForceCancel(_holdCompare.value));
   }
 
+  Future<void> _cancelHoldCompareForSelection() async {
+    if (_disposed) return;
+    _holdCompareTimer?.cancel();
+    _holdCompare.value = HoldCompareState.initial;
+    _holdCompareApplied = false;
+    await _holdCompareTransition;
+    if (_disposed) return;
+    _holdCompareApplied = false;
+    enhancementCoordinator.cancelComparisonForSelection();
+  }
+
   void _applyHoldCompareStep(HoldCompareStepResult step) {
     final delay = step.scheduleTimerDelay;
     if (identical(_holdCompare.value, step.state) && delay == null) return;
@@ -3052,10 +3191,12 @@ class VelaPlayerController extends ChangeNotifier {
         return;
       }
       try {
-        final result = await enhancementCoordinator.switchEngineSlot(target);
+        final result = target == 0
+            ? await enhancementCoordinator.compareWithOriginal()
+            : await enhancementCoordinator.restoreAfterCompare(target);
         if (_disposed) return;
+        _holdCompareApplied = target == 0 && (result?.succeeded ?? false);
         if (result?.succeeded ?? false) {
-          _holdCompareApplied = target == 0;
           _enforceSpeedLock();
         }
       } catch (_) {
@@ -3183,13 +3324,12 @@ class VelaPlayerController extends ChangeNotifier {
   }
 
   Future<void> cycleQualitySlot() async {
-    final slots = qualityEngine.availableSlots.map((slot) => slot.slotIndex).toList()
-      ..sort();
+    final slots = qualitySlots.map((slot) => slot.slotIndex).toList();
     if (slots.isEmpty) return;
     final active = _holdCompare.value.savedSlotIndex ?? activeSlot;
-    final next = slots.firstWhere((slot) => slot > active, orElse: () => slots.first);
+    final next = slots[(slots.indexOf(active) + 1) % slots.length];
     if (next != active) {
-      await switchQualitySlot(next);
+      await enhancementCoordinator.switchQualitySlot(next, shortcut: false);
     }
   }
 
@@ -3218,6 +3358,39 @@ class VelaPlayerController extends ChangeNotifier {
 
   Future<void> cycleSubtitleTrack() => _cycleTrack(TrackType.subtitle);
 
+  Future<void> setSecondarySubtitleTrack(String? trackId) {
+    final generation = _mediaSessionGeneration;
+    return _serializeMediaTransition(() async {
+      if (!_hasCurrentMedia(generation)) return;
+      final tracks = playerBackend.currentState.tracks;
+      final candidate = resolveActiveSecondarySubtitleTrackId(
+        secondarySid: trackId,
+        tracks: tracks,
+      );
+      final primary = candidate == null ? null : await _readPrimarySubtitleTrackId();
+      if (!_hasCurrentMedia(generation)) return;
+      await _writeSecondarySubtitleTrack(candidate == primary ? null : candidate);
+    });
+  }
+
+  Future<String?> _readPrimarySubtitleTrackId() async {
+    final sid = (await playerBackend.getEngineProperty('sid'))?.trim();
+    if (sid == 'no') return null;
+    if (int.tryParse(sid ?? '') != null) return sid;
+    final current = await playerBackend.getEngineProperty('current-tracks/sub/id');
+    if (int.tryParse(current ?? '') != null) return current;
+    return playerBackend.currentState.tracks.where((track) =>
+        track.type == TrackType.subtitle && track.isSelected &&
+        track.id != _secondarySubtitleTrackId.value).firstOrNull?.id;
+  }
+
+  Future<void> _writeSecondarySubtitleTrack(String? id) async {
+    final applied = await _setSubtitleProperty('secondary-sid', id ?? 'no');
+    if (!_disposed && (applied || id == null)) {
+      _secondarySubtitleTrackId.value = id;
+    }
+  }
+
   Future<void> _cycleTrack(TrackType type) {
     final generation = _mediaSessionGeneration;
     return _serializeMediaTransition(() async {
@@ -3231,7 +3404,7 @@ class VelaPlayerController extends ChangeNotifier {
       final id = next == tracks.length && type == TrackType.subtitle
           ? 'no'
           : tracks[next % tracks.length].id;
-      await selectTrack(type, id);
+      await _selectTrack(type, id, generation);
     });
   }
 
@@ -3259,11 +3432,7 @@ class VelaPlayerController extends ChangeNotifier {
   Future<void> setRate(double rate) => _setRate(rate, publishGlobally: true);
 
   Future<void> _setRate(double rate, {required bool publishGlobally}) async {
-    final clamped = SpeedLockPolicy.clampRate(
-      rate,
-      activeSlot: activeSlot,
-      allowSpeedWithEnhancement: _allowSpeedWithEnhancement,
-    );
+    final clamped = speedLocked && rate > 1.0 ? 1.0 : rate;
     if (clamped != rate) {
       _announceSpeedLock(publishGlobally: publishGlobally);
     }
@@ -3348,9 +3517,14 @@ class VelaPlayerController extends ChangeNotifier {
     }
   }
 
-  Future<void> selectTrack(TrackType type, String id) async {
-    final item = _currentItem;
+  Future<void> selectTrack(TrackType type, String id) {
     final generation = _mediaSessionGeneration;
+    return _serializeMediaTransition(() => _selectTrack(type, id, generation));
+  }
+
+  Future<void> _selectTrack(TrackType type, String id, int generation) async {
+    if (!_isCurrentMediaSession(generation)) return;
+    final item = _currentItem;
     if (item != null &&
         (!_currentItemIsOpen || _backendOpeningGeneration != generation)) {
       return;
@@ -3360,7 +3534,18 @@ class VelaPlayerController extends ChangeNotifier {
         .where((track) => track.type == type && track.id == id)
         .firstOrNull;
     if (remember) _manuallySelectedTracks.add(type);
+    if (type == TrackType.subtitle && id == _secondarySubtitleTrackId.value) {
+      await _writeSecondarySubtitleTrack(null);
+      if (!_isCurrentMediaSession(generation)) return;
+    }
     await playerBackend.selectTrack(type, id);
+    if (type == TrackType.subtitle && id == 'auto' && _isCurrentMediaSession(generation)) {
+      final secondary = _secondarySubtitleTrackId.value;
+      if (secondary != null && secondary == await _readPrimarySubtitleTrackId() &&
+          _isCurrentMediaSession(generation)) {
+        await _writeSecondarySubtitleTrack(null);
+      }
+    }
     if (!remember || !_isCurrentMediaSession(generation)) return;
     final hint = switch (id) {
       'auto' => '',
@@ -3695,7 +3880,7 @@ class VelaPlayerController extends ChangeNotifier {
         lastPosition: _playbackState.position,
         duration: _playbackState.duration,
         lastOpenedAt: now,
-        lastSlot: activeSlot,
+        lastSlot: activeSlotSpec.customSlotId == null ? activeSlot : 0,
         partialHash16Mb: _currentIdentity?.partialFileHash16Mb ??
             previous?.partialHash16Mb,
       ),
@@ -3789,6 +3974,7 @@ class VelaPlayerController extends ChangeNotifier {
     _danmakuAutoLoad.dispose();
     _danmakuSettingsChanges.dispose();
     _playbackPreferences.dispose();
+    _secondarySubtitleTrackId.dispose();
     _hwdecPolicy.dispose();
     _aspectPreset.dispose();
     _chapterRetry?.cancel();

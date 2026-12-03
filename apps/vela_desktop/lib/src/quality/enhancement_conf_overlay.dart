@@ -11,6 +11,7 @@ class EnhancementConfOverlayResult {
     required this.content,
     required this.overlayPath,
     required this.written,
+    this.customSlotPhysicalIndices = const {},
   });
 
   final String content;
@@ -19,6 +20,7 @@ class EnhancementConfOverlayResult {
   /// Whether [overlayPath] was actually written (false for
   /// `persistToDisk: false` test setups).
   final bool written;
+  final Map<String, int> customSlotPhysicalIndices;
 }
 
 /// Field-level `[global]` overlay that enforces the M5a native-first runtime
@@ -140,7 +142,14 @@ abstract final class EnhancementConfOverlay {
   }
 
   /// Applies the native-first fields to [source] and returns the overlay text.
-  static String applyNativeFirst(String source) {
+  static String applyNativeFirst(
+    String source, {
+    GlobalEngineOverrides globalEngineOverrides = GlobalEngineOverrides.defaults,
+  }) {
+    final values = {
+      ...globalEngineOverrides.toGlobalIniEntries(),
+      ...nativeFirstValues,
+    };
     final lines = source.split(RegExp(r'\r?\n'));
     final output = <String>[];
     final seen = <String>{};
@@ -148,7 +157,7 @@ abstract final class EnhancementConfOverlay {
     var globalSeen = false;
 
     void insertMissing() {
-      for (final entry in nativeFirstValues.entries) {
+      for (final entry in values.entries) {
         if (!seen.contains(entry.key)) {
           output.add('${entry.key}=${entry.value}');
         }
@@ -165,6 +174,7 @@ abstract final class EnhancementConfOverlay {
         inGlobal = section.toLowerCase() == 'global';
         if (inGlobal) {
           globalSeen = true;
+          seen.clear();
         }
         output.add(rawLine);
         continue;
@@ -181,7 +191,7 @@ abstract final class EnhancementConfOverlay {
       if (equals > 0) {
         final key = trimmed.substring(0, equals).trim();
         final normalizedKey = key.toLowerCase();
-        final canonicalValue = nativeFirstValues[normalizedKey];
+        final canonicalValue = values[normalizedKey];
         if (canonicalValue != null) {
           // Rewrite every occurrence inside [global] to the canonical value:
           // a duplicated key must not silently re-enable auto fallback.
@@ -200,7 +210,7 @@ abstract final class EnhancementConfOverlay {
     if (!globalSeen) {
       output.insertAll(0, <String>[
         '[global]',
-        for (final entry in nativeFirstValues.entries)
+        for (final entry in values.entries)
           '${entry.key}=${entry.value}',
         '',
       ]);
@@ -219,10 +229,40 @@ abstract final class EnhancementConfOverlay {
     String? sourceContent,
     Map<EnhancementConfigurableSlot, EnhancementChainOption> bindings = const {},
     Map<EnhancementConfigurableSlot, int> targets = const {},
+    List<CustomEnhancementSlot> customSlots = const [],
+    GlobalEngineOverrides globalEngineOverrides = GlobalEngineOverrides.defaults,
     bool persistToDisk = true,
   }) async {
     final source = sourceContent ?? await File(sourceConfPath).readAsString();
-    final content = applyBindings(source, bindings, targets);
+    final bindingsContent = applyBindings(source, bindings, targets);
+    final occupied = <int>{
+      0,
+      ...targets.values,
+      ...AnimeJaNaiQualityEngine.readConfSections(bindingsContent).keys
+          .map((section) => AnimeJaNaiQualityEngine.slotHeaderPattern.firstMatch(section))
+          .whereType<RegExpMatch>()
+          .map((match) => int.parse(match.group(1)!)),
+    };
+    final indices = <String, int>{};
+    final output = StringBuffer(applyNativeFirst(
+      bindingsContent,
+      globalEngineOverrides: globalEngineOverrides,
+    ));
+    var index = 1;
+    for (final slot in customSlots) {
+      if (!slot.requiresAiRuntime || indices.containsKey(slot.id)) continue;
+      while (occupied.contains(index)) {
+        index++;
+      }
+      indices[slot.id] = index;
+      output
+        ..writeln()
+        ..writeln('[slot_${index++}]')
+        ..writeln('${AnimeJaNaiQualityEngine.experimentalSlotComment}${slot.isExperimental}')
+        ..writeln('${AnimeJaNaiQualityEngine.speedPolicyComment}${slot.speedPolicy.name}')
+        ..writeln(slot.toSlotIniLines().join('\n'));
+    }
+    final content = output.toString();
     if (persistToDisk) {
       if (p.equals(p.absolute(sourceConfPath), p.absolute(overlayPath))) {
         throw ArgumentError('The AnimeJaNai overlay needs a separate path.');
@@ -240,6 +280,7 @@ abstract final class EnhancementConfOverlay {
       content: content,
       overlayPath: overlayPath,
       written: persistToDisk,
+      customSlotPhysicalIndices: Map.unmodifiable(indices),
     );
   }
 }
