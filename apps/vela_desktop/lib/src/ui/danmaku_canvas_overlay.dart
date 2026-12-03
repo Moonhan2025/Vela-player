@@ -362,7 +362,7 @@ class _DanmakuPainter extends CustomPainter {
         listEquals(currentLayout.comments, comments)) {
       return currentLayout;
     }
-    final referenceFont = style.scaled ? 38 * size.height / 1080 : 32.0;
+    final referenceFont = style.scaled ? 40 * size.height / 1080 : 34.0;
     final baseFont = math.max(10.0, referenceFont * style.font);
     _layoutSize = size;
     return layout = DanmakuLayoutEngine(
@@ -383,7 +383,7 @@ class _DanmakuPainter extends CustomPainter {
           ? math.max(40.0, size.height * 0.15)
           : 0,
       bottomSafeMarginPx: style.bottomSafeMarginPx,
-      horizontalGap: baseFont * (12 / 38),
+      horizontalGap: baseFont * (12 / 40),
       scrollDuration: scroll,
       fixedDuration: fixed,
       followPlaybackSpeed: config.followPlaybackSpeed,

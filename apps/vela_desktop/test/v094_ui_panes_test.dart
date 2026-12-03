@@ -225,28 +225,28 @@ void main() {
     final pipeline = showOverlay.pipeline;
     final debug = showOverlay.debug;
 
-    expect(debug.firstActiveItemY, closeTo(556.8, 0.01));
+    expect(debug.firstActiveItemY, closeTo(554.1, 0.01));
     await showOverlay.pump(avoidSubtitles: true);
-    expect(debug.firstActiveItemY, closeTo(466.8, 0.01));
+    expect(debug.firstActiveItemY, closeTo(464.1, 0.01));
     await pipeline.updateFilter(pipeline.filterConfig.copyWith(bottomSafeMarginPx: 50));
     await tester.pump();
-    expect(debug.firstActiveItemY, closeTo(466.8, 0.01));
+    expect(debug.firstActiveItemY, closeTo(464.1, 0.01));
 
     await pipeline.updateFilter(pipeline.filterConfig.copyWith(bottomSafeMarginPx: 140));
     await tester.pump();
-    expect(debug.firstActiveItemY, closeTo(416.8, 0.01));
+    expect(debug.firstActiveItemY, closeTo(414.1, 0.01));
     await showOverlay.pump();
-    expect(debug.firstActiveItemY, closeTo(416.8, 0.01));
+    expect(debug.firstActiveItemY, closeTo(414.1, 0.01));
 
     await pipeline.updateFilter(pipeline.filterConfig.copyWith(bottomSafeMarginPx: 0));
     await tester.pump();
-    expect(debug.firstActiveItemY, closeTo(556.8, 0.01));
+    expect(debug.firstActiveItemY, closeTo(554.1, 0.01));
   });
 
   testWidgets('bottom-fixed item is dropped when the safe margin fills the canvas',
       (tester) async {
     final showOverlay = await _mountBottomComment(tester, height: 200);
-    expect(showOverlay.debug.firstActiveItemY, closeTo(156.8, 0.01));
+    expect(showOverlay.debug.firstActiveItemY, closeTo(154.1, 0.01));
     final pipeline = showOverlay.pipeline;
 
     await pipeline.updateFilter(pipeline.filterConfig.copyWith(bottomSafeMarginPx: 240));

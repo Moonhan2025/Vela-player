@@ -17,6 +17,7 @@ class _DanmakuSendCapsule extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final accent = VelaAppearanceScope.of(context).accentColor;
     return Container(
       height: 34,
       decoration: BoxDecoration(
@@ -24,7 +25,7 @@ class _DanmakuSendCapsule extends StatelessWidget {
         borderRadius: BorderRadius.circular(999),
         border: Border.all(
           color: focusNode.hasFocus
-              ? const Color(0xAA00AEEC)
+              ? accent.withAlpha(0xAA)
               : const Color(0x22FFFFFF),
         ),
       ),
@@ -59,9 +60,9 @@ class _DanmakuSendCapsule extends StatelessWidget {
             child: Container(
               height: 34,
               padding: const EdgeInsets.symmetric(horizontal: 14),
-              decoration: const BoxDecoration(
-                color: Color(0xFF00AEEC),
-                borderRadius: BorderRadius.horizontal(
+              decoration: BoxDecoration(
+                color: accent,
+                borderRadius: const BorderRadius.horizontal(
                   right: Radius.circular(999),
                 ),
               ),
@@ -97,6 +98,8 @@ class _DanmakuSettingsPopover extends StatefulWidget {
 }
 
 class _DanmakuSettingsPopoverState extends State<_DanmakuSettingsPopover> {
+  Color get _accent => VelaAppearanceScope.of(context).accentColor;
+
   late final TextEditingController _blockedCtrl = TextEditingController(
     text: widget.controller.danmakuFilterConfig.blockedKeywords.join(', '),
   );
@@ -148,7 +151,7 @@ class _DanmakuSettingsPopoverState extends State<_DanmakuSettingsPopover> {
             height: 28,
             alignment: Alignment.center,
             decoration: BoxDecoration(
-              color: active ? const Color(0xFFFB7299) : const Color(0xFF2A2C33),
+              color: active ? _accent : const Color(0xFF2A2C33),
               borderRadius: BorderRadius.circular(6),
             ),
             child: Text(
@@ -256,7 +259,7 @@ class _DanmakuSettingsPopoverState extends State<_DanmakuSettingsPopover> {
             alignment: Alignment.center,
             decoration: BoxDecoration(
               color: isActive
-                  ? const Color(0xFFFB7299)
+                  ? _accent
                   : const Color(0xFF2A2C33),
               borderRadius: BorderRadius.circular(6),
             ),
@@ -323,7 +326,7 @@ class _DanmakuSettingsPopoverState extends State<_DanmakuSettingsPopover> {
             scale: 0.72,
             child: Switch(
               value: value,
-              activeThumbColor: const Color(0xFF00AEEC),
+              activeThumbColor: _accent,
               onChanged: onChanged,
             ),
           ),
@@ -417,7 +420,7 @@ class _DanmakuSettingsPopoverState extends State<_DanmakuSettingsPopover> {
             0.85,
             '${(_ctrl.danmakuDisplayArea * 100).round()}%',
             _ctrl.setDanmakuDisplayArea,
-            const Color(0xFFFB7299),
+            _accent,
           ),
           _sliderRow(
             '不透明度',
@@ -426,7 +429,7 @@ class _DanmakuSettingsPopoverState extends State<_DanmakuSettingsPopover> {
             1.0,
             '${(_ctrl.danmakuOpacity * 100).round()}%',
             _ctrl.setDanmakuOpacity,
-            const Color(0xFF00AEEC),
+            _accent,
           ),
           _fontPresets(),
           _sliderRow(
@@ -436,7 +439,7 @@ class _DanmakuSettingsPopoverState extends State<_DanmakuSettingsPopover> {
             2.0,
             '${(_ctrl.danmakuFontScale * 100).round()}%',
             _ctrl.setDanmakuFontScale,
-            const Color(0xFF00AEEC),
+            _accent,
           ),
           _sliderRow(
             '弹幕速度',
@@ -445,7 +448,7 @@ class _DanmakuSettingsPopoverState extends State<_DanmakuSettingsPopover> {
             2.0,
             _speedLabel(_ctrl.danmakuScrollSpeed),
             _ctrl.setDanmakuScrollSpeed,
-            const Color(0xFFFB7299),
+            _accent,
           ),
           _switchRow(
             '弹幕随屏幕缩放',
@@ -481,7 +484,7 @@ class _DanmakuSettingsPopoverState extends State<_DanmakuSettingsPopover> {
               ),
               focusedBorder: OutlineInputBorder(
                 borderRadius: BorderRadius.circular(8),
-                borderSide: const BorderSide(color: Color(0xFF00AEEC)),
+                borderSide: BorderSide(color: _accent),
               ),
             ),
           ),
@@ -603,7 +606,7 @@ class _DanmakuSettingsPopoverState extends State<_DanmakuSettingsPopover> {
             const SizedBox(width: 8),
             Checkbox(
               value: _ctrl.danmakuBold,
-              activeColor: const Color(0xFFFB7299),
+              activeColor: _accent,
               visualDensity: VisualDensity.compact,
               materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
               onChanged: (value) {
@@ -693,7 +696,7 @@ class _DanmakuSettingsPopoverState extends State<_DanmakuSettingsPopover> {
                 children: <Widget>[
                   Checkbox(
                     value: source.enabled,
-                    activeColor: const Color(0xFF00AEEC),
+                    activeColor: _accent,
                     onChanged: (v) => unawaited(
                       _ctrl.toggleSourceEnabled(
                         source.sourceId,
@@ -786,7 +789,7 @@ class _DanmakuSettingsPopoverState extends State<_DanmakuSettingsPopover> {
           height: 32,
           alignment: Alignment.center,
           decoration: BoxDecoration(
-            color: active ? const Color(0xFFFB7299) : const Color(0xFF2A2C33),
+            color: active ? _accent : const Color(0xFF2A2C33),
             borderRadius: BorderRadius.circular(6),
           ),
           child: Text(
@@ -826,6 +829,8 @@ class _SendStylePopover extends StatefulWidget {
 }
 
 class _SendStylePopoverState extends State<_SendStylePopover> {
+  Color get _accent => VelaAppearanceScope.of(context).accentColor;
+
   late final TextEditingController _hexCtrl =
       TextEditingController(text: _hex(widget.colorArgb));
   final FocusNode _hexFocus = FocusNode();
@@ -959,7 +964,7 @@ class _SendStylePopoverState extends State<_SendStylePopover> {
                   ),
                   focusedBorder: OutlineInputBorder(
                     borderRadius: BorderRadius.circular(6),
-                    borderSide: const BorderSide(color: Color(0xFF00AEEC)),
+                    borderSide: BorderSide(color: _accent),
                   ),
                 ),
               ),
@@ -995,7 +1000,7 @@ class _SendStylePopoverState extends State<_SendStylePopover> {
           height: 32,
           alignment: Alignment.center,
           decoration: BoxDecoration(
-            color: active ? const Color(0xFFFB7299) : const Color(0xFF2A2C33),
+            color: active ? _accent : const Color(0xFF2A2C33),
             borderRadius: BorderRadius.circular(6),
           ),
           child: Text(
@@ -1019,7 +1024,7 @@ class _SendStylePopoverState extends State<_SendStylePopover> {
         child: Container(
           height: 52,
           decoration: BoxDecoration(
-            color: active ? const Color(0xFFFB7299) : const Color(0xFF2A2C33),
+            color: active ? _accent : const Color(0xFF2A2C33),
             borderRadius: BorderRadius.circular(6),
           ),
           child: Column(
@@ -1084,6 +1089,7 @@ class _DanmakuFilterChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final accent = VelaAppearanceScope.of(context).accentColor;
     return InkWell(
       borderRadius: BorderRadius.circular(10),
       onTap: onTap,
@@ -1093,10 +1099,10 @@ class _DanmakuFilterChip extends StatelessWidget {
         width: 56,
         padding: const EdgeInsets.symmetric(vertical: 6),
         decoration: BoxDecoration(
-          color: active ? const Color(0x2EFB7299) : const Color(0x14FFFFFF),
+          color: active ? accent.withAlpha(0x2E) : const Color(0x14FFFFFF),
           borderRadius: BorderRadius.circular(8),
           border: Border.all(
-            color: active ? const Color(0xAAFB7299) : const Color(0x18FFFFFF),
+            color: active ? accent.withAlpha(0xAA) : const Color(0x18FFFFFF),
           ),
         ),
         child: Column(
@@ -1105,7 +1111,7 @@ class _DanmakuFilterChip extends StatelessWidget {
             Icon(
               icon,
               size: 16,
-              color: active ? const Color(0xFFFB7299) : Colors.white60,
+              color: active ? accent : Colors.white60,
             ),
             const SizedBox(height: 3),
             Text(

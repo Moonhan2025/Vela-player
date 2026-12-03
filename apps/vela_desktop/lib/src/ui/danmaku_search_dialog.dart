@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 
 import '../app/vela_player_controller.dart';
 import '../danmaku/danmu_api_sidecar_client.dart';
+import 'appearance_tokens_ext.dart';
 
 /// Manual search-and-bind danmaku modal backed by the out-of-process
 /// `danmu_api` sidecar (`GET /api/v2/search/anime` + `GET /api/v2/bangumi/:id`).
@@ -34,6 +35,8 @@ class DanmakuSearchDialog extends StatefulWidget {
 }
 
 class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
+  Color get _accent => VelaAppearanceScope.of(context).accentColor;
+
   /// Fixed height of the result viewport.
   ///
   /// The list is the only growing region of the dialog, so pinning it stops a
@@ -288,9 +291,9 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
               children: <Widget>[
                 Row(
                   children: <Widget>[
-                    const Icon(
+                    Icon(
                       Icons.manage_search_rounded,
-                      color: Color(0xFF00AEEC),
+                      color: _accent,
                       size: 20,
                     ),
                     const SizedBox(width: 8),
@@ -369,8 +372,8 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
                           ),
                           focusedBorder: OutlineInputBorder(
                             borderRadius: BorderRadius.circular(10),
-                            borderSide: const BorderSide(
-                              color: Color(0xFF00AEEC),
+                            borderSide: BorderSide(
+                              color: _accent,
                             ),
                           ),
                         ),
@@ -379,7 +382,7 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
                     const SizedBox(width: 8),
                     FilledButton.icon(
                       style: FilledButton.styleFrom(
-                        backgroundColor: const Color(0xFFFB7299),
+                        backgroundColor: _accent,
                         foregroundColor: Colors.white,
                         padding: const EdgeInsets.symmetric(
                           horizontal: 14,
@@ -414,8 +417,8 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
                             _selectedAnime!.animeTitle,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              color: Color(0xFF00AEEC),
+                            style: TextStyle(
+                              color: _accent,
                               fontSize: 12.5,
                               fontWeight: FontWeight.w600,
                             ),
@@ -484,16 +487,16 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
         ? '集号可能错位：${parts.join('；')}。SP/OVA 等番外不计入官方集数，请按实际剧情手动选择分集。'
         : '${parts.join('；')}。SP/OVA 等番外不计入官方集数；若集号对不上，请按实际剧情手动选择分集。';
     final accent =
-        outOfRange ? const Color(0xFFFFCA58) : const Color(0xFF7FD4FF);
+        outOfRange ? const Color(0xFFFFCA58) : _accent;
     return Container(
       key: const ValueKey<String>('danmaku-episode-calibration'),
       margin: const EdgeInsets.only(bottom: 8),
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
       decoration: BoxDecoration(
-        color: outOfRange ? const Color(0x28FFCA58) : const Color(0x1A00AEEC),
+        color: outOfRange ? const Color(0x28FFCA58) : _accent.withAlpha(0x1A),
         borderRadius: BorderRadius.circular(8),
         border: Border.all(
-          color: outOfRange ? const Color(0x66FFCA58) : const Color(0x4D00AEEC),
+          color: outOfRange ? const Color(0x66FFCA58) : _accent.withAlpha(0x4D),
         ),
       ),
       child: Row(
@@ -537,9 +540,9 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
-            const CircularProgressIndicator(
+            CircularProgressIndicator(
               strokeWidth: 2.5,
-              color: Color(0xFFFB7299),
+              color: _accent,
             ),
             const SizedBox(height: 10),
             Text(
@@ -654,25 +657,25 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
       margin: const EdgeInsets.only(bottom: 8),
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
       decoration: BoxDecoration(
-        color: const Color(0x1A00AEEC),
+        color: _accent.withAlpha(0x1A),
         borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: const Color(0x3300AEEC)),
+        border: Border.all(color: _accent.withAlpha(0x33)),
       ),
-      child: const Row(
+      child: Row(
         children: <Widget>[
           SizedBox(
             width: 11,
             height: 11,
             child: CircularProgressIndicator(
               strokeWidth: 1.6,
-              color: Color(0xFF00AEEC),
+              color: _accent,
             ),
           ),
-          SizedBox(width: 8),
+          const SizedBox(width: 8),
           Expanded(
             child: Text(
               '正在检索其余源…',
-              style: TextStyle(color: Color(0xCC7FD4FF), fontSize: 11),
+              style: TextStyle(color: _accent.withAlpha(0xCC), fontSize: 11),
             ),
           ),
         ],
@@ -694,16 +697,16 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
           child: Container(
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
             decoration: BoxDecoration(
-              color: const Color(0x24FB7299),
+              color: _accent.withAlpha(0x24),
               borderRadius: BorderRadius.circular(8),
-              border: Border.all(color: const Color(0x55FB7299)),
+              border: Border.all(color: _accent.withAlpha(0x55)),
             ),
             child: Row(
               children: <Widget>[
-                const Icon(
+                Icon(
                   Icons.expand_more_rounded,
                   size: 15,
-                  color: Color(0xFFFB7299),
+                  color: _accent,
                 ),
                 const SizedBox(width: 6),
                 Expanded(
@@ -711,8 +714,8 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
                     '慢速源新返回 ${_deferredSlowAnimes.length} 条结果 · 点击追加到底部',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      color: Color(0xFFFB7299),
+                    style: TextStyle(
+                      color: _accent,
                       fontSize: 11.5,
                       fontWeight: FontWeight.w600,
                     ),
@@ -742,12 +745,12 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
             decoration: BoxDecoration(
               color: isGuessed
-                  ? const Color(0x24FB7299)
+                  ? _accent.withAlpha(0x24)
                   : const Color(0x14FFFFFF),
               borderRadius: BorderRadius.circular(10),
               border: Border.all(
                 color: isGuessed
-                    ? const Color(0x88FB7299)
+                    ? _accent.withAlpha(0x88)
                     : const Color(0x18FFFFFF),
               ),
             ),
@@ -760,14 +763,14 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
                   ),
                   decoration: BoxDecoration(
                     color: isGuessed
-                        ? const Color(0xFFFB7299)
-                        : const Color(0x2200AEEC),
+                        ? _accent
+                        : _accent.withAlpha(0x22),
                     borderRadius: BorderRadius.circular(6),
                   ),
                   child: Text(
                     ep.episodeNumber.isEmpty ? '#${index + 1}' : 'EP ${ep.episodeNumber}',
                     style: TextStyle(
-                      color: isGuessed ? Colors.white : const Color(0xFF00AEEC),
+                      color: isGuessed ? Colors.white : _accent,
                       fontSize: 11,
                       fontWeight: FontWeight.w700,
                     ),
@@ -786,10 +789,10 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
                   ),
                 ),
                 if (isGuessed)
-                  const Text(
+                  Text(
                     '推定匹配',
                     style: TextStyle(
-                      color: Color(0xFFFB7299),
+                      color: _accent,
                       fontSize: 11,
                       fontWeight: FontWeight.w600,
                     ),

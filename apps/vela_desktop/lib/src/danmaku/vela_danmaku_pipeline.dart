@@ -7,6 +7,7 @@ import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
 
 import '../config/vela_data_dir.dart';
+import 'danmaku_block_rule_store.dart';
 import 'danmaku_parser.dart';
 import 'danmaku_style.dart';
 import 'danmu_api_sidecar_client.dart';
@@ -40,9 +41,13 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
   VelaDanmakuPipeline({
     this._sidecarClient,
     String? userDanmakuDir,
-  }) : _userDanmakuDir = userDanmakuDir ?? defaultUserDanmakuDir();
+    this._blockRuleStore,
+  }) : _userDanmakuDir = userDanmakuDir ?? defaultUserDanmakuDir() {
+    _blockRuleStore?.configListenable.addListener(_handleBlockRulesChanged);
+  }
 
   final DanmuApiSidecarClient? _sidecarClient;
+  final DanmakuBlockRuleStore? _blockRuleStore;
   final String _userDanmakuDir;
   final StreamController<List<DanmakuSourceInfo>> _sourcesController =
       StreamController<List<DanmakuSourceInfo>>.broadcast();
@@ -57,6 +62,8 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
   Set<String> _formattedBurstIds = const <String>{};
   Map<String, DanmakuAlignmentResult> _alignmentResults = const {};
   List<DanmakuDensityBucket> _densityBuckets = const <DanmakuDensityBucket>[];
+  List<DanmakuBurstItem> _burstItems = const [];
+  List<DanmakuBurstPeak> _burstPeaks = const [];
   int? _lastMatchedEpisodeId;
   String _lastMatchedLabel = '';
   String _lastMatchedServerUrl = '';
@@ -84,6 +91,8 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
       .toList(growable: false);
 
   List<DanmakuDensityBucket> get currentDensityBuckets => _densityBuckets;
+
+  List<DanmakuBurstPeak> get currentBurstPeaks => _burstPeaks;
 
   DanmakuFilterConfig get filterConfig => _filterConfig;
 
@@ -149,6 +158,7 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
     if (duration <= Duration.zero || duration == _mediaDuration) return;
     _mediaDuration = duration;
     _recomputeHeatmap();
+    _bumpTimelineRevision();
   }
 
   @override
@@ -747,14 +757,18 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
     _alignmentResults = Map.unmodifiable(results);
   }
 
+  void _handleBlockRulesChanged() {
+    _rebuildMergedTimeline(alignSources: false);
+  }
+
   void _rebuildMergedTimeline({bool alignSources = true}) {
     if (alignSources) _updateSourceAlignment();
     final combined = <DanmakuComment>[];
     final convertedText = <String, String>{};
-    final blocked = _filterConfig.blockedKeywords
-        .map((k) => k.trim().toLowerCase())
-        .where((k) => k.isNotEmpty)
-        .toList(growable: false);
+    final matcher = DanmakuBlockMatcher.compile(
+      config: _blockRuleStore?.current ?? DanmakuBlockListConfig.defaults,
+      legacyBlockedKeywords: _filterConfig.blockedKeywords,
+    );
 
     for (final bucket in _sources.values) {
       if (!bucket.info.enabled) continue;
@@ -768,13 +782,7 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
                 c.text,
                 () => DanmakuTextConverter.convert(c.text, _filterConfig.scriptMode),
               );
-        if (blocked.isNotEmpty) {
-          final lower = c.text.toLowerCase();
-          final display = text.toLowerCase();
-          if (blocked.any((keyword) => lower.contains(keyword) || display.contains(keyword))) {
-            continue;
-          }
-        }
+        if (matcher.isBlocked(c.text, convertedText: text)) continue;
         final shifted = c.timestamp + offset;
         if (shifted < Duration.zero) continue;
         combined.add(
@@ -795,9 +803,11 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
     }
 
     final burstCounts = <String, int>{};
+    final burstItems = <DanmakuBurstItem>[];
     final display = _filterConfig.burstClusterEnabled
-        ? _clusterBursts(combined, burstCounts)
+        ? _clusterBursts(combined, burstCounts, burstItems)
         : combined;
+    _burstItems = burstItems;
     display.sort((a, b) => a.timestamp.compareTo(b.timestamp));
 
     final deduped = DanmakuDeduplicator.deduplicate(
@@ -814,6 +824,7 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
   List<DanmakuComment> _clusterBursts(
     List<DanmakuComment> comments,
     Map<String, int> counts,
+    List<DanmakuBurstItem> burstItems,
   ) {
     final out = <DanmakuComment>[];
     final byMode = <DanmakuMode, List<DanmakuBurstSourceEntry>>{};
@@ -836,6 +847,7 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
           out.add(representative);
           continue;
         }
+        burstItems.add(burst);
         counts[representative.id] = burst.repeatCount;
         out.add(DanmakuComment(
           id: representative.id,
@@ -861,6 +873,10 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
       _mergedComments,
       duration: _mediaDuration,
       segments: _heatmapSegments,
+    );
+    _burstPeaks = DanmakuBurstPeakExtractor.extractPeaks(
+      buckets: _densityBuckets,
+      bursts: _burstItems,
     );
   }
 
@@ -916,6 +932,8 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
     _formattedBurstIds = const {};
     _alignmentResults = const {};
     _densityBuckets = const <DanmakuDensityBucket>[];
+    _burstItems = const [];
+    _burstPeaks = const [];
     _lastMatchedEpisodeId = null;
     _lastMatchedLabel = '';
     _lastMatchedServerUrl = '';
@@ -930,6 +948,7 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
   Future<void> dispose() async {
     if (_disposed) return;
     _disposed = true;
+    _blockRuleStore?.configListenable.removeListener(_handleBlockRulesChanged);
     _timelineChanges.dispose();
     _sidecarClient?.dispose();
     await _sourcesController.close();

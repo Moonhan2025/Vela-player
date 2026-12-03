@@ -91,7 +91,7 @@ class VelaInteractiveIconButton extends StatefulWidget {
     this.iconSize = 20,
     this.color = Colors.white,
     this.active = false,
-    this.activeColor = const Color(0xFF00AEEC),
+    this.activeColor,
     this.rotateOnHoverDegrees = 0.0,
     this.padding = const EdgeInsets.all(6),
     this.tooltipPreferBelow = false,
@@ -105,7 +105,7 @@ class VelaInteractiveIconButton extends StatefulWidget {
   final double iconSize;
   final Color color;
   final bool active;
-  final Color activeColor;
+  final Color? activeColor;
   final double rotateOnHoverDegrees;
   final EdgeInsetsGeometry padding;
   final bool tooltipPreferBelow;
@@ -139,7 +139,9 @@ class _VelaInteractiveIconButtonState extends State<VelaInteractiveIconButton> {
 
   @override
   Widget build(BuildContext context) {
-    final reduceMotion = VelaAppearanceScope.of(context).reduceMotion;
+    final appearance = VelaAppearanceScope.of(context);
+    final reduceMotion = appearance.reduceMotion;
+    final activeColor = widget.activeColor ?? appearance.accentColor;
     final targetScale = !widget.enabled
         ? 1.0
         : (_pressed ? 0.90 : (_hovered ? 1.13 : 1.0));
@@ -149,12 +151,12 @@ class _VelaInteractiveIconButtonState extends State<VelaInteractiveIconButton> {
     final bgColor = !widget.enabled
         ? Colors.transparent
         : widget.active
-            ? widget.activeColor.withValues(alpha: _hovered ? 0.26 : 0.14)
+            ? activeColor.withValues(alpha: _hovered ? 0.26 : 0.14)
             : (_hovered ? const Color(0x14FFFFFF) : Colors.transparent);
     final icon = Icon(
       widget.icon,
       size: widget.iconSize,
-      color: widget.active ? widget.activeColor : widget.color,
+      color: widget.active ? activeColor : widget.color,
     );
 
     final button = MouseRegion(

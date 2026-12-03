@@ -142,7 +142,7 @@ void main() {
     for (final engine in [following, constant]) {
       final items = engine.advance(const Duration(seconds: 1), rate: 2);
       expect(items.map((item) => item.comment.id), ['rolling', 'bottom']);
-      expect(items.first.height, 26 * 1.8);
+      expect(items.first.height, 28 * 1.8);
       expect(items.last.y, greaterThanOrEqualTo(510));
       expect(items.first.velocity, closeTo(1300 / 3, 0.001));
     }
