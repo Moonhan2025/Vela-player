@@ -8,9 +8,9 @@
 
 以剧集为中心的 Windows 看番播放器。原生 mpv 渲染，进度与弹幕跟着这一集走，而不是跟着文件名。
 
-**[安装器](https://github.com/Moonhan2025/Vela-player/releases/download/v0.9.4/Vela-Setup-m5.exe)** &nbsp;·&nbsp; **[便携包](https://github.com/Moonhan2025/Vela-player/releases/download/v0.9.4/Vela-m5-portable.zip)** &nbsp;·&nbsp; [Release v0.9.4](https://github.com/Moonhan2025/Vela-player/releases/tag/v0.9.4) &nbsp;·&nbsp; [License](https://github.com/Moonhan2025/Vela-player/blob/feat/stage1-v094/LICENSE)
+**[安装器](https://github.com/Moonhan2025/Vela-player/releases/download/v0.9.5/Vela-Setup-m5.exe)** &nbsp;·&nbsp; **[便携包](https://github.com/Moonhan2025/Vela-player/releases/download/v0.9.5/Vela-m5-portable.zip)** &nbsp;·&nbsp; [Release v0.9.5](https://github.com/Moonhan2025/Vela-player/releases/tag/v0.9.5) &nbsp;·&nbsp; [License](https://github.com/Moonhan2025/Vela-player/blob/feat/stage1-v095/LICENSE)
 
-<sub>v0.9.4 &nbsp;·&nbsp; Windows 10 / 11 x64 &nbsp;·&nbsp; 需要 Vulkan 显卡驱动 &nbsp;·&nbsp; 免管理员安装</sub>
+<sub>v0.9.5 &nbsp;·&nbsp; Windows 10 / 11 x64 &nbsp;·&nbsp; 需要 Vulkan 显卡驱动 &nbsp;·&nbsp; 免管理员安装</sub>
 
 </div>
 
@@ -52,24 +52,24 @@ Vela 取文件前 16 MiB 计算内容哈希（与弹弹play 同方案），作�
 
 ## 演进路线
 
-**Stage 1 · v0.x（当前 v0.9.4）** —— 把本地播放器的基本功打透：原生渲染、剧集身份、弹幕管线与画质引擎。M3 版本已在低配核显机（Win10 1909 / Intel HD 530）通过 12 项实机验收；v0.8.0 补齐居中分栏控制中心、空载工作台与 BYOR 底座；v0.9.0 新增官方源受管运行时下载器、断点续传、`7zr.exe` 合规解包与版本化防 DLL 锁切换；v0.9.1 根治中文 IME 单键热键并升级 160Hz 弹幕流畅度、Bangumi 中文名与系列顺延匹配、纯 CPU 软解进度条缩略图预览及全站视觉精修；v0.9.2 带来空态冷启提速与居中图标共享元素平移、自研弹幕引擎 v2（互相关对齐 / 复读聚类 `×N` / 万条 `< 2 ms` 分片窗 / `24 MB` 显存 LRU / 离线三档简繁）、Windows 原地自更新与本地包升级，以及 `danmu_api` 打包瘦身（`-92%` 文件 / `-80%` 体积）；v0.9.3 带来主页极简与零闪现微封面、控制中心默认首屏「基本与播放」（硬件解码与 N 卡自动 `nvdec`/R1 防炸护栏、画面比例、全局字体、13–36ms 实时缩略图与开关、默认音轨勾选修复与同系列记轨）与独立「关于 Vela」页、全站四档统一 `原画 / 超分 / 补帧 / 双擎` 与三语义卡槽自由装模，以及起播/拖窗 Isolate 化与窗口位置尺寸记忆；v0.9.4 加入可定制物理键与鼠控、七栏控制中心与外观个性化、MKV 章节与 OP/ED 跳过、按住对比原画、原生截图与音轨和字幕延迟微调，并完善 Bangumi 官图匹配与播放顶栏。
+**Stage 1 · v0.x（当前 v0.9.5）** —— 把本地播放器的基本功打透：原生渲染、剧集身份、弹幕管线与画质引擎。M3 版本已在低配核显机（Win10 1909 / Intel HD 530）通过 12 项实机验收；v0.8.0 补齐居中分栏控制中心、空载工作台与 BYOR 底座；v0.9.0 新增官方源受管运行时下载器、断点续传、`7zr.exe` 合规解包与版本化防 DLL 锁切换；v0.9.1 根治中文 IME 单键热键并升级 160Hz 弹幕流畅度、Bangumi 中文名与系列顺延匹配、纯 CPU 软解进度条缩略图预览及全站视觉精修；v0.9.2 带来空态冷启提速与居中图标共享元素平移、自研弹幕引擎 v2（互相关对齐 / 复读聚类 `×N` / 万条 `< 2 ms` 分片窗 / `24 MB` 显存 LRU / 离线三档简繁）、Windows 原地自更新与本地包升级，以及 `danmu_api` 打包瘦身（`-92%` 文件 / `-80%` 体积）；v0.9.3 带来主页极简与零闪现微封面、控制中心默认首屏「基本与播放」（硬件解码与 N 卡自动 `nvdec`/R1 防炸护栏、画面比例、全局字体、13–36ms 实时缩略图与开关、默认音轨勾选修复与同系列记轨）与独立「关于 Vela」页、全站四档统一 `原画 / 超分 / 补帧 / 双擎` 与三语义卡槽自由装模，以及起播/拖窗 Isolate 化与窗口位置尺寸记忆；v0.9.4 加入可定制物理键与鼠控、七栏控制中心与外观个性化、MKV 章节与 OP/ED 跳过、按住对比原画、原生截图与音轨和字幕延迟微调，并完善 Bangumi 官图匹配与播放顶栏。v0.9.5 交付自由画质工坊、播放界面打磨与 E3 字幕增强。
 
 **Stage 2 · v1.0+（尚未开始）** —— 在同一底座上扩展片源层（私有云 / NAS：WebDAV、SMB、Emby、Jellyfin；正版直链；开放的社区规则源）、Bangumi / TMDB / 弹弹play 元数据枢纽与跨端弹幕同步、自适应画质调优，并逐步覆盖 macOS、Linux 与移动端。
 
-完整蓝图见 [docs/ROADMAP.md](https://github.com/Moonhan2025/Vela-player/blob/feat/stage1-v092/docs/ROADMAP.md)。
+完整蓝图见 [docs/ROADMAP.md](docs/ROADMAP.md)。
 
 ## 下载与上手
 
 | 文件 | 大小 | 说明 |
 | :--- | ---: | :--- |
-| [`Vela-Setup-m5.exe`](https://github.com/Moonhan2025/Vela-player/releases/download/v0.9.4/Vela-Setup-m5.exe) | 68.2 MB | 推荐。免管理员，装到当前用户 |
-| [`Vela-m5-portable.zip`](https://github.com/Moonhan2025/Vela-player/releases/download/v0.9.4/Vela-m5-portable.zip) | 101.1 MB | 便携版，解压即用，不写注册表 |
+| [`Vela-Setup-m5.exe`](https://github.com/Moonhan2025/Vela-player/releases/download/v0.9.5/Vela-Setup-m5.exe) | 68.3 MB | 推荐。免管理员，装到当前用户 |
+| [`Vela-m5-portable.zip`](https://github.com/Moonhan2025/Vela-player/releases/download/v0.9.5/Vela-m5-portable.zip) | 101.2 MB | 便携版，解压即用，不写注册表 |
 
 | 系统要求 | |
 | :--- | :--- |
 | 系统 | Windows 10 / 11 x64 |
 | 显卡驱动 | 支持 Vulkan 的 NVIDIA / AMD / Intel 原厂驱动（安装器会预检） |
-| 超分 / 补帧（可选） | NVIDIA RTX + 自备 AnimeJaNai / TensorRT 运行时；RTX 40 官方基线，RTX 20/30 可尝试，非 NVIDIA 保持原画直通 |
+| 画质增强（可选） | AI 超分 / 补帧需 NVIDIA RTX + 自备 AnimeJaNai / TensorRT 运行时；RTX 40 官方基线，RTX 20/30 可尝试。支持 Vulkan 的显卡可使用纯 Vulkan/GLSL 后处理 |
 
 1. **安装**：运行安装器，或解压便携包后运行 `vela_desktop.exe`。
 2. **打开一集**：把视频文件拖进窗口，或点首页「打开本地视频」；同目录的其余集数会自动排成连播队列。
@@ -84,8 +84,8 @@ Vela 取文件前 16 MiB 计算内容哈希（与弹弹play 同方案），作�
 **SHA256**
 
 ```text
-f5d87ba9c5e8f0bef2fc1dcb3d30ae6c0c37fc956631c48ac46681d627e534d0  Vela-Setup-m5.exe     71,494,268 bytes
-d6e0673bb111f728ae95ff49f7e57f5334a52abbb89407560f006d7fe9baf260  Vela-m5-portable.zip  105,984,674 bytes
+3bfe08e4e270ba731f1cb060088ad872182eadc0127b076b46d40abf34aac3ae  Vela-Setup-m5.exe     71,612,830 bytes
+6b1075c7f4db3e68de09c2401a0e77676427b6f600f071e962651c7aa62d4ce7  Vela-m5-portable.zip  106,152,792 bytes
 ```
 
 可用 `Get-FileHash .\Vela-Setup-m5.exe -Algorithm SHA256` 校验，或对照 Release 附带的 `SHA256SUMS.txt`。
