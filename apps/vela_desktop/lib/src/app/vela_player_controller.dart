@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:ffi' as ffi;
 import 'dart:io';
 import 'dart:isolate';
 
@@ -30,6 +31,7 @@ import '../ui/vela_toast.dart';
 import '../update/vela_self_update_controller.dart';
 import '../update/windows_update_handoff.dart';
 import 'app_settings_store.dart';
+import 'audio_coordinator.dart';
 import 'enhancement_coordinator.dart';
 
 @immutable
@@ -47,6 +49,20 @@ class MediaOpeningState {
 
 Future<MediaEpisodeIdentity?> _identifyLocalMedia(String path) =>
     Isolate.run(() => LocalFileMediaSourceProvider.resolveLocalFileIdentity(path));
+
+final class _WindowsTokenPrivileges extends ffi.Struct {
+  @ffi.Uint32()
+  external int count;
+
+  @ffi.Uint32()
+  external int luidLow;
+
+  @ffi.Uint32()
+  external int luidHigh;
+
+  @ffi.Uint32()
+  external int attributes;
+}
 
 /// Whether [VelaPlayerController.openRecentEntry] must toast that an
 /// experimental slot was skipped during resume.
@@ -98,6 +114,9 @@ class VelaPlayerController extends ChangeNotifier {
     DanmakuAutoLoadCoordinator? danmakuAutoLoad,
     VelaEnhancementService? enhancementService,
     EnhancementInstallerService? enhancementInstaller,
+    AudioCoordinator? audioCoordinator,
+    this._onRequestAppExit,
+    this._onRequestSystemSleep,
     this._screenshotDirectory,
     this._screenshotFallbackDirectory,
   }) : _settingsStore = settingsStore ?? AppSettingsStore(persistToDisk: false),
@@ -112,6 +131,11 @@ class VelaPlayerController extends ChangeNotifier {
            ),
        _danmakuBindingCache =
            danmakuBindingCache ?? InMemoryDanmakuBindingCacheStore() {
+    _audioCoordinator = audioCoordinator ?? AudioCoordinator(
+      playerBackend: playerBackend,
+      persistToDisk: _settingsStore.persistToDisk,
+      onToast: (message) => _publishToast(message),
+    );
     _danmakuAutoLoad = danmakuAutoLoad ??
         DanmakuAutoLoadCoordinator(bindingCache: _danmakuBindingCache);
     _enhancementCoordinator = EnhancementCoordinator(
@@ -152,6 +176,10 @@ class VelaPlayerController extends ChangeNotifier {
   final MediaIdentityResolver identityResolver;
   final LocalWatchHistoryStore historyStore;
   final AppSettingsStore _settingsStore;
+  late final AudioCoordinator _audioCoordinator;
+  AudioCoordinator get audioCoordinator => _audioCoordinator;
+  final Future<void> Function()? _onRequestAppExit;
+  final Future<void> Function()? _onRequestSystemSleep;
   VelaSelfUpdateController? _selfUpdate;
   Future<void>? _updateShutdown;
 
@@ -245,6 +273,9 @@ class VelaPlayerController extends ChangeNotifier {
   List<String> _localPlaylist = const <String>[];
   int _localPlaylistIndex = -1;
   final _playbackPreferences = ValueNotifier(PlaybackPreferences.defaults);
+  final _sleepTimer = ValueNotifier(SleepTimerAction.off);
+  bool _sleepTimerRunning = false;
+  int _sleepTimerRevision = 0;
   final _secondarySubtitleTrackId = ValueNotifier<String?>(null);
   final _chapters = ValueNotifier<List<MediaChapter>>(const []);
   final _activeChapter = ValueNotifier<MediaChapter?>(null);
@@ -263,7 +294,6 @@ class VelaPlayerController extends ChangeNotifier {
   bool _holdCompareApplied = false;
 
   final _subDelaySeconds = ValueNotifier(0.0);
-  final _audioDelaySeconds = ValueNotifier(0.0);
   final Directory? _screenshotDirectory;
   final Directory? _screenshotFallbackDirectory;
   final _aspectPreset = ValueNotifier(VideoAspectPreset.original);
@@ -723,7 +753,8 @@ class VelaPlayerController extends ChangeNotifier {
 
   /// Terminal state for the active entry, `null` while playback is running.
   PlaybackEndState? get playbackEndState {
-    if (!_mediaVisible || _playbackState.status != PlaybackStatus.completed) {
+    if (!_mediaVisible || _playbackState.status != PlaybackStatus.completed ||
+        _sleepTimerRunning || _updateShutdown != null) {
       return null;
     }
     return PlaybackEndState.completed(queue: localQueueSnapshot());
@@ -740,7 +771,9 @@ class VelaPlayerController extends ChangeNotifier {
       _skipSuggestion;
   ValueListenable<HoldCompareState> get holdCompareListenable => _holdCompare;
   ValueListenable<double> get subDelaySecondsListenable => _subDelaySeconds;
-  ValueListenable<double> get audioDelaySecondsListenable => _audioDelaySeconds;
+  ValueListenable<double> get audioDelaySecondsListenable =>
+      audioCoordinator.delaySecondsNotifier;
+  ValueListenable<SleepTimerAction> get sleepTimerNotifier => _sleepTimer;
 
   ValueListenable<VideoAspectPreset> get videoAspectPresetNotifier =>
       _aspectPreset;
@@ -753,7 +786,16 @@ class VelaPlayerController extends ChangeNotifier {
         enhancementCoordinator.qualitySlotsNotifier,
       );
 
-  bool get autoNextEnabled => _playbackPreferences.value.autoPlayNextEpisode;
+  bool get autoNextEnabled => _sleepTimer.value == SleepTimerAction.off &&
+      !_sleepTimerRunning && _updateShutdown == null &&
+      _playbackPreferences.value.autoPlayNextEpisode;
+
+  Future<void> setSleepTimerAction(SleepTimerAction action) async {
+    if (_disposed || _updateShutdown != null) return;
+    if (_sleepTimer.value == action) return;
+    _sleepTimerRevision++;
+    _sleepTimer.value = action;
+  }
 
   /// Whether >1.0x playback stays unlocked while an enhancement slot is
   /// active. Persisted in `vela_settings.json`, defaults to locked.
@@ -1015,7 +1057,7 @@ class VelaPlayerController extends ChangeNotifier {
     if (_disposed || !speedLocked) return;
     final rate = _playbackState.rate;
     if ((rate - 1.0).abs() < 0.001) return;
-    unawaited(playerBackend.setRate(1.0));
+    unawaited(audioCoordinator.setPlaybackRate(1.0));
     if (announce) _announceSpeedLock(publishGlobally: publishGlobally);
   }
 
@@ -1172,6 +1214,7 @@ class VelaPlayerController extends ChangeNotifier {
                 ? state.copyWith(status: PlaybackStatus.completed)
                 : state;
         _playbackState = effectiveState;
+        _maybeRunSleepTimer();
         if (effectiveState.isPlaying && !prev.isPlaying) _pauseIfMinimized();
         _playbackPositionNotifier.value = effectiveState;
         if (_backendOpeningGeneration == _mediaSessionGeneration &&
@@ -1214,6 +1257,9 @@ class VelaPlayerController extends ChangeNotifier {
         // bypass [setRate], so converge silently through the same lock gate
         // whenever a locked read-back reports >1.0x. Once the backend reports
         // 1.0x again the guard no longer fires — no setRate/stateStream loop.
+        if (effectiveState.rate != prev.rate) {
+          audioCoordinator.onPlaybackRateChanged(effectiveState.rate);
+        }
         if (speedLocked && effectiveState.rate > 1.0) {
           _enforceSpeedLock();
         }
@@ -1231,8 +1277,6 @@ class VelaPlayerController extends ChangeNotifier {
             effectiveState.currentUri != prev.currentUri ||
             effectiveState.duration != prev.duration ||
             effectiveState.rate != prev.rate ||
-            effectiveState.volume != prev.volume ||
-            effectiveState.isMuted != prev.isMuted ||
             effectiveState.errorMessage != prev.errorMessage ||
             !_tracksEqual(effectiveState.tracks, prev.tracks) ||
             bucketsChanged;
@@ -1259,12 +1303,13 @@ class VelaPlayerController extends ChangeNotifier {
       playerBackend.logStream.listen((entry) {
         if (_disposed) return;
         final isEnhancementLog = enhancementCoordinator.handleBackendLog(entry);
+        final isAudioLog = audioCoordinator.handleBackendLog(entry);
         if (entry.level.index >= runtimeConfig.mpvLogLevel.index) {
           _logs.add(entry);
           if (_logs.length > 300) {
             _logs.removeRange(0, _logs.length - 300);
           }
-          if (!isEnhancementLog) notifyListeners();
+          if (!isEnhancementLog && !isAudioLog) notifyListeners();
         }
       }),
     );
@@ -1312,6 +1357,8 @@ class VelaPlayerController extends ChangeNotifier {
 
       await _settingsStore.load();
       if (_disposed) return;
+      await audioCoordinator.load();
+      if (_disposed) return;
       _playbackPreferences.value = _settingsStore.playbackPreferences;
       final libmpvPath = runtimeConfig.resolveLibmpvPath();
       if (host is Win32PlanBSurfaceHost) {
@@ -1348,6 +1395,8 @@ class VelaPlayerController extends ChangeNotifier {
       if (_disposed) return;
       _effectiveHwdec = hwdec;
       backendReady = true;
+      await audioCoordinator.applyOnBackendReady();
+      if (_disposed) return;
       _nativeWid = await host.acquireNativeHandle();
       if (_disposed) return;
       _windowState = host.currentWindowState;
@@ -1785,6 +1834,12 @@ class VelaPlayerController extends ChangeNotifier {
   bool _isCurrentMediaSession(int generation) =>
       !_disposed && generation == _mediaSessionGeneration;
 
+  int _advanceMediaSession() {
+    final generation = ++_mediaSessionGeneration;
+    audioCoordinator.advanceMediaGeneration(generation);
+    return generation;
+  }
+
   bool _hasCurrentMedia(int generation) =>
       _isCurrentMediaSession(generation) &&
       _currentItemIsOpen &&
@@ -1843,7 +1898,8 @@ class VelaPlayerController extends ChangeNotifier {
       return;
     }
     cancelHoldCompare();
-    final generation = ++_mediaSessionGeneration;
+    final generation = _advanceMediaSession();
+    unawaited(setSleepTimerAction(SleepTimerAction.off));
     _openingMediaNotifier.value = MediaOpeningState(
       isOpening: true,
       displayTitle: item.displayTitle,
@@ -1964,6 +2020,7 @@ class VelaPlayerController extends ChangeNotifier {
         if (playbackError != null) throw StateError(playbackError);
         opened = true;
         _currentItemIsOpen = true;
+        _maybeRunSleepTimer();
         unawaited(_loadChapters(generation, retryIfEmpty: true));
         _finishOpening();
         await _restoreSeriesTracks(generation);
@@ -2844,12 +2901,12 @@ class VelaPlayerController extends ChangeNotifier {
 
   /// Returns to the opaque empty home state and hides Plan B `VideoHostWindow`.
   Future<void> closeCurrentMedia() {
-    if (_disposed) return Future<void>.value();
+    if (_disposed || _updateShutdown != null) return Future<void>.value();
+    unawaited(setSleepTimerAction(SleepTimerAction.off));
     cancelHoldCompare();
-    final generation = ++_mediaSessionGeneration;
+    final generation = _advanceMediaSession();
     _resetChapterState();
     _subDelaySeconds.value = 0;
-    _audioDelaySeconds.value = 0;
     _finishOpening();
     _danmakuAutoLoad.cancelActive();
     return _serializeMediaTransition(() => _closeCurrentMedia(generation));
@@ -3213,14 +3270,14 @@ class VelaPlayerController extends ChangeNotifier {
 
   Future<void> _resetEngineDelays(int generation) async {
     _subDelaySeconds.value = 0;
-    _audioDelaySeconds.value = 0;
-    for (final property in const ['sub-delay', 'audio-delay']) {
-      if (!_isCurrentMediaSession(generation)) return;
-      try {
-        await playerBackend.setEngineProperty(property, '0');
-      } catch (_) {
-        // Delay overrides are optional on alternate backends.
-      }
+    if (!_isCurrentMediaSession(generation)) return;
+    try {
+      await playerBackend.setEngineProperty('sub-delay', '0');
+    } catch (_) {
+      // Subtitle delay overrides are optional on alternate backends.
+    }
+    if (_isCurrentMediaSession(generation)) {
+      await audioCoordinator.onMediaOpened(generation);
     }
   }
 
@@ -3232,13 +3289,15 @@ class VelaPlayerController extends ChangeNotifier {
     label: '字幕延迟',
   );
 
-  Future<void> adjustAudioDelay(double deltaSeconds) => _adjustDelay(
-    deltaSeconds,
-    seconds: _audioDelaySeconds,
-    limit: 10,
-    property: 'audio-delay',
-    label: '音轨延迟',
-  );
+  Future<void> adjustAudioDelay(double deltaSeconds) async {
+    final generation = _mediaSessionGeneration;
+    if (!deltaSeconds.isFinite || !_hasCurrentMedia(generation)) return;
+    await audioCoordinator.adjustAudioDelay(deltaSeconds);
+    if (!_hasCurrentMedia(generation)) return;
+    final seconds = audioDelaySecondsListenable.value;
+    final sign = seconds > 0 ? '+' : '';
+    _publishToast('音轨延迟 $sign${seconds.toStringAsFixed(2)} s');
+  }
 
   Future<void> _adjustDelay(
     double delta, {
@@ -3436,7 +3495,7 @@ class VelaPlayerController extends ChangeNotifier {
     if (clamped != rate) {
       _announceSpeedLock(publishGlobally: publishGlobally);
     }
-    await playerBackend.setRate(clamped);
+    await audioCoordinator.setPlaybackRate(clamped);
     final pipeline = danmakuPipeline;
     if (pipeline is VelaDanmakuPipeline) pipeline.setPlaybackRate(clamped);
     _clockPll.hardSync(
@@ -3456,10 +3515,9 @@ class VelaPlayerController extends ChangeNotifier {
     );
   }
 
-  Future<void> setVolume(double volume) => playerBackend.setVolume(volume);
+  Future<void> setVolume(double volume) => audioCoordinator.setVolume(volume);
 
-  Future<void> toggleMute() =>
-      playerBackend.setMuted(!_playbackState.isMuted);
+  Future<void> toggleMute() => audioCoordinator.toggleMute();
 
   String _trackSeriesKey(MediaItem item) {
     // Use the same filename parser as the background identity resolver so
@@ -3605,9 +3663,10 @@ class VelaPlayerController extends ChangeNotifier {
   Future<void> closeWindow() => _windowClose ??= _closeWindow();
 
   Future<void> _closeWindow() async {
+    await setSleepTimerAction(SleepTimerAction.off);
     _windowBoundsDebounce?.cancel();
     cancelHoldCompare();
-    ++_mediaSessionGeneration;
+    _advanceMediaSession();
     await _holdCompareTransition;
     _danmakuAutoLoad.cancelActive();
     _finishOpening();
@@ -3643,17 +3702,180 @@ class VelaPlayerController extends ChangeNotifier {
     return _updateShutdown = _releasePlaybackForUpdate();
   }
 
-  Future<void> _releasePlaybackForUpdate() async {
+  void _maybeRunSleepTimer() {
+    final action = _sleepTimer.value;
+    final generation = _mediaSessionGeneration;
+    if (action == SleepTimerAction.off || _sleepTimerRunning ||
+        _updateShutdown != null || !_hasCurrentMedia(generation) ||
+        _playbackState.status != PlaybackStatus.completed ||
+        _playbackState.currentUri != _backendOpeningUri) {
+      return;
+    }
+    _sleepTimerRunning = true;
+    unawaited(_runSleepTimer(action, generation, _sleepTimerRevision));
+  }
+
+  Future<void> _runSleepTimer(SleepTimerAction action, int generation, int revision) async {
+    try {
+      await _persistCurrentWatchProgress(force: true);
+      if (!_isCurrentMediaSession(generation) || revision != _sleepTimerRevision ||
+          _windowClose != null || _updateShutdown != null) {
+        return;
+      }
+      _currentItemIsOpen = false;
+      final release = _updateShutdown = _releasePlaybackForUpdate(keepWindow: true);
+      _sleepTimer.value = SleepTimerAction.off;
+      await release;
+      if (_disposed || _windowClose != null) return;
+      switch (action) {
+        case SleepTimerAction.off:
+          break;
+        case SleepTimerAction.quitApp:
+          await (_onRequestAppExit ?? closeWindow)();
+        case SleepTimerAction.systemSleep:
+          await (_onRequestSystemSleep ?? _requestSystemSleep)();
+      }
+    } catch (_) {
+      _publishToast('无法执行睡眠定时操作', kind: VelaToastKind.error);
+    } finally {
+      _sleepTimerRunning = false;
+      if (revision != _sleepTimerRevision && _isCurrentMediaSession(generation)) {
+        _maybeRunSleepTimer();
+      }
+    }
+  }
+
+  static Future<void> _requestSystemSleep() async {
+    if (!Platform.isWindows) throw UnsupportedError('Windows system sleep');
+    await Isolate.run(_suspendWindows);
+  }
+
+  static void _suspendWindows() {
+    final kernel = ffi.DynamicLibrary.open('kernel32.dll');
+    final security = ffi.DynamicLibrary.open('advapi32.dll');
+    final power = ffi.DynamicLibrary.open('powrprof.dll');
+    final suspend = power.lookupFunction<
+        ffi.Uint8 Function(ffi.Uint8, ffi.Uint8, ffi.Uint8),
+        int Function(int, int, int)>('SetSuspendState');
+    final alloc = kernel.lookupFunction<ffi.Pointer<ffi.Void> Function(ffi.Uint32, ffi.UintPtr),
+        ffi.Pointer<ffi.Void> Function(int, int)>('LocalAlloc');
+    final free = kernel.lookupFunction<ffi.Pointer<ffi.Void> Function(ffi.Pointer<ffi.Void>),
+        ffi.Pointer<ffi.Void> Function(ffi.Pointer<ffi.Void>)>('LocalFree');
+    final process = kernel.lookupFunction<ffi.IntPtr Function(), int Function()>('GetCurrentProcess');
+    final close = kernel.lookupFunction<ffi.Int32 Function(ffi.IntPtr),
+        int Function(int)>('CloseHandle');
+    final lastError = kernel.lookupFunction<ffi.Uint32 Function(), int Function()>('GetLastError');
+    final openToken = security.lookupFunction<
+        ffi.Int32 Function(ffi.IntPtr, ffi.Uint32, ffi.Pointer<ffi.IntPtr>),
+        int Function(int, int, ffi.Pointer<ffi.IntPtr>)>('OpenProcessToken');
+    final lookupPrivilege = security.lookupFunction<
+        ffi.Int32 Function(ffi.Pointer<ffi.Uint8>, ffi.Pointer<ffi.Uint8>, ffi.Pointer<ffi.Uint32>),
+        int Function(ffi.Pointer<ffi.Uint8>, ffi.Pointer<ffi.Uint8>, ffi.Pointer<ffi.Uint32>)>(
+      'LookupPrivilegeValueA',
+    );
+    final adjust = security.lookupFunction<
+        ffi.Int32 Function(ffi.IntPtr, ffi.Int32, ffi.Pointer<_WindowsTokenPrivileges>,
+          ffi.Uint32, ffi.Pointer<_WindowsTokenPrivileges>, ffi.Pointer<ffi.Uint32>),
+        int Function(int, int, ffi.Pointer<_WindowsTokenPrivileges>,
+          int, ffi.Pointer<_WindowsTokenPrivileges>, ffi.Pointer<ffi.Uint32>)>(
+      'AdjustTokenPrivileges',
+    );
+
+    final allocations = <ffi.Pointer<ffi.Void>>[];
+    ffi.Pointer<T> allocate<T extends ffi.NativeType>(int size) {
+      const zeroInitialize = 0x0040;
+      final pointer = alloc(zeroInitialize, size);
+      if (pointer == ffi.nullptr) throw StateError('LocalAlloc failed');
+      allocations.add(pointer);
+      return pointer.cast<T>();
+    }
+
+    var token = 0;
+    try {
+      const privilegeName = 'SeShutdownPrivilege';
+      const queryAndAdjustPrivileges = 0x0008 | 0x0020;
+      const privilegeEnabled = 0x0002;
+      final tokenOut = allocate<ffi.IntPtr>(ffi.sizeOf<ffi.IntPtr>());
+      if (openToken(process(), queryAndAdjustPrivileges, tokenOut) == 0) {
+        throw StateError('OpenProcessToken failed (${lastError()})');
+      }
+      token = tokenOut.value;
+      final name = allocate<ffi.Uint8>(privilegeName.length + 1);
+      name.asTypedList(privilegeName.length).setAll(0, privilegeName.codeUnits);
+      final luid = allocate<ffi.Uint32>(2 * ffi.sizeOf<ffi.Uint32>());
+      if (lookupPrivilege(ffi.nullptr, name, luid) == 0) {
+        throw StateError('LookupPrivilegeValue failed (${lastError()})');
+      }
+      final size = ffi.sizeOf<_WindowsTokenPrivileges>();
+      final requested = allocate<_WindowsTokenPrivileges>(size);
+      final previous = allocate<_WindowsTokenPrivileges>(size);
+      final returnedLength = allocate<ffi.Uint32>(ffi.sizeOf<ffi.Uint32>());
+      requested.ref
+        ..count = 1
+        ..luidLow = luid[0]
+        ..luidHigh = luid[1]
+        ..attributes = privilegeEnabled;
+      try {
+        final adjusted = adjust(token, 0, requested, size, previous, returnedLength);
+        final error = lastError();
+        if (adjusted == 0 || error != 0) {
+          throw StateError('AdjustTokenPrivileges failed ($error)');
+        }
+        if (suspend(0, 0, 0) == 0) {
+          throw StateError('SetSuspendState failed (${lastError()})');
+        }
+      } finally {
+        if (previous.ref.count != 0) {
+          adjust(token, 0, previous, 0, ffi.nullptr, ffi.nullptr);
+        }
+      }
+    } finally {
+      if (token != 0) close(token);
+      for (final pointer in allocations) {
+        free(pointer);
+      }
+    }
+  }
+
+  Future<void> _releasePlaybackForUpdate({bool keepWindow = false}) async {
     cancelHoldCompare();
     _resetChapterState();
     await _backendWarmup;
     await _mediaTransition;
-    await cancelManagedRuntimeDownload();
-    await _persistCurrentWatchProgress(force: true);
-    await playerBackend.stop();
-    await danmakuPipeline.dispose();
-    await qualityEngine.dispose();
-    await playerBackend.dispose();
+    _advanceMediaSession();
+    _danmakuAutoLoad.cancelActive();
+    _pendingDanmakuLoad = null;
+    final backend = playerBackend;
+    final disposeBackend = keepWindow && backend is LibmpvPlanBPlayerBackend &&
+        backend.surfaceHost is Win32PlanBSurfaceHost
+        ? backend.disposeKeepingSurfaceHost
+        : backend.dispose;
+    Object? failure;
+    StackTrace? failureStack;
+    for (final release in <Future<void> Function()>[
+      () async { await _holdCompareTransition; },
+      cancelManagedRuntimeDownload,
+      () async {
+        try {
+          await _persistCurrentWatchProgress(force: true);
+        } finally {
+          _currentItemIsOpen = false;
+        }
+      },
+      audioCoordinator.dispose,
+      backend.stop,
+      danmakuPipeline.dispose,
+      qualityEngine.dispose,
+      disposeBackend,
+    ]) {
+      try {
+        await release();
+      } catch (error, stack) {
+        failure ??= error;
+        failureStack ??= stack;
+      }
+    }
+    if (failure != null) Error.throwWithStackTrace(failure, failureStack!);
   }
 
   void toggleDanmakuVisible() {
@@ -3974,6 +4196,7 @@ class VelaPlayerController extends ChangeNotifier {
     _danmakuAutoLoad.dispose();
     _danmakuSettingsChanges.dispose();
     _playbackPreferences.dispose();
+    _sleepTimer.dispose();
     _secondarySubtitleTrackId.dispose();
     _hwdecPolicy.dispose();
     _aspectPreset.dispose();
@@ -3985,7 +4208,7 @@ class VelaPlayerController extends ChangeNotifier {
     _holdCompareLifecycle?.dispose();
     _holdCompare.dispose();
     _subDelaySeconds.dispose();
-    _audioDelaySeconds.dispose();
+    final audioShutdown = audioCoordinator.dispose();
     _toast.dispose();
     unawaited(_persistCurrentWatchProgress(force: true));
     for (final sub in _subs) {
@@ -4005,12 +4228,23 @@ class VelaPlayerController extends ChangeNotifier {
     _startupSurfaceHost?.onGeometrySettled = null;
     _startupSurfaceHost?.onCloseRequested = null;
     enhancementCoordinator.dispose();
+    if (_updateShutdown != null) {
+      final host = playerBackend.surfaceHost;
+      if (host is Win32PlanBSurfaceHost) {
+        unawaited(_updateShutdown!.then(
+          (_) => host.dispose(),
+          onError: (Object _) => host.dispose(),
+        ));
+      }
+      super.dispose();
+      return;
+    }
     unawaited(danmakuPipeline.dispose());
     // A backend being initialized may still acquire its native resources.
     // Release them after that attempt has left the initialization path.
     void disposeBackend() {
       unawaited(qualityEngine.dispose());
-      unawaited(playerBackend.dispose());
+      unawaited(audioShutdown.then((_) => playerBackend.dispose()));
     }
     final warmup = _backendWarmup;
     if (warmup == null || _initialized) {

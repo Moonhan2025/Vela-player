@@ -417,7 +417,7 @@ void main() {
       expect(slotAfterStop, 1);
     });
 
-    test('delay writes compose, clamp, and return to zero at next open', () async {
+    test('delay writes clamp and the device audio delay survives the next open', () async {
       backend.chapterList = _chapterList;
       await controller.openMediaItem(_item('one.mkv'), showToast: false);
       await pumpEventQueue(times: 2);
@@ -436,10 +436,12 @@ void main() {
       expect(controller.subDelaySecondsListenable.value, 30);
       await controller.openMediaItem(_item('two.mkv'));
       expect(controller.subDelaySecondsListenable.value, 0);
-      expect(controller.audioDelaySecondsListenable.value, 0);
+      expect(controller.audioDelaySecondsListenable.value, -10.0);
+      final audio = controller.audioCoordinator.preferencesNotifier.value;
+      expect(audio.delayForDevice(audio.deviceName), -10.0);
       expect(backend.delaysAtOpen, [
-        {'sub-delay': '0', 'audio-delay': '0'},
-        {'sub-delay': '0', 'audio-delay': '0'},
+        {'sub-delay': '0', 'audio-delay': '0.0'},
+        {'sub-delay': '0', 'audio-delay': '-10.0'},
       ]);
     });
 

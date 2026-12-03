@@ -2,10 +2,24 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:vela_desktop/src/media/local_file_media_source_provider.dart';
 
 /// Mirrors `MediaTitleSanitizer` samples from
-/// `packages/vela_core/test/media_display_info_matcher_test.dart`: both parsers
-/// must agree on the same bare `Title 02` filenames.
+/// `packages/vela_core/test/media_display_info_matcher_test.dart` exercises the
+/// shared parser. These tests cover the local adapter's return values.
 void main() {
   group('LocalFileMediaSourceProvider.parseTitleAndEpisode', () {
+    test('returns season and episode for an all-bracket release', () {
+      final parsed = LocalFileMediaSourceProvider.parseTitleAndEpisode(
+        '[XKsub][Yofukashi no Uta S2][10][CHS_JAP][1080P][WEBrip][MP4].mp4',
+      );
+      expect(parsed, (title: 'Yofukashi no Uta', seasonNumber: 2, episodeNumber: 10));
+    });
+
+    test('keeps mixed full-width and revision episode markers from the core', () {
+      final parsed = LocalFileMediaSourceProvider.parseTitleAndEpisode(
+        '【ANi】【Yofukashi no Uta Season 2】【EP１０v２】【1080P】',
+      );
+      expect(parsed, (title: 'Yofukashi no Uta', seasonNumber: 2, episodeNumber: 10));
+    });
+
     test('extracts bare space separated trailing episode numbers', () {
       const samples = <String, ({int episode, String title})>{
         'Nisemonogatari 02': (episode: 2, title: 'Nisemonogatari'),

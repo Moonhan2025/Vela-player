@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -80,6 +81,8 @@ class LibmpvPlanBPlayerBackend implements PlayerBackend {
   PlaybackState _state = const PlaybackState();
   Map<String, String> _appliedSubtitleGuardOptions = const <String, String>{};
   String _vo = 'gpu-next';
+  double _volumeMax = 200.0;
+  bool _explicitlyMuted = false;
   bool _initialized = false;
   bool _polling = false;
   bool _disposed = false;
@@ -165,6 +168,7 @@ class LibmpvPlanBPlayerBackend implements PlayerBackend {
         vo: config.vo,
         osc: false,
         libass: true,
+        pitch: false,
         logLevel: _mapLogLevel(config.logLevel),
       ),
     );
@@ -240,6 +244,15 @@ class LibmpvPlanBPlayerBackend implements PlayerBackend {
     ]) {
       await _native.observeProperty(property, (_) => _refreshTracks());
     }
+    await _native.observeProperty('mute', (value) async {
+      if (!_disposed) _publishMute(value == 'yes');
+    });
+    await _native.observeProperty('speed', (value) async {
+      final rate = double.tryParse(value);
+      if (!_disposed && rate != null && rate != _state.rate) {
+        _emitState(_state.copyWith(rate: rate));
+      }
+    });
     _emitState(_state.copyWith(status: PlaybackStatus.idle));
 
     _telemetryTimer = Timer.periodic(_telemetryInterval, (_) {
@@ -302,19 +315,12 @@ class LibmpvPlanBPlayerBackend implements PlayerBackend {
     );
 
     _subscriptions.add(
-      player.stream.rate.listen((rate) {
-        if (_disposed) return;
-        _emitState(_state.copyWith(rate: rate));
-      }),
-    );
-
-    _subscriptions.add(
       player.stream.volume.listen((volume) {
         if (_disposed) return;
         _emitState(
           _state.copyWith(
             volume: volume,
-            isMuted: volume <= 0.001,
+            isMuted: _explicitlyMuted || volume <= 0.001,
           ),
         );
       }),
@@ -660,13 +666,23 @@ class LibmpvPlanBPlayerBackend implements PlayerBackend {
 
   @override
   Future<void> setVolume(double volume) async {
-    await _ensureReady().setVolume(volume.clamp(0.0, 150.0));
+    if (volume.isFinite) {
+      await setEngineProperty('volume', volume.clamp(0.0, _volumeMax).toString());
+    }
   }
 
   @override
   Future<void> setMuted(bool muted) async {
     await _native.setProperty('mute', muted ? 'yes' : 'no');
-    _emitState(_state.copyWith(isMuted: muted));
+    if (!_disposed) _publishMute(muted);
+  }
+
+  void _publishMute(bool muted) {
+    _explicitlyMuted = muted;
+    final effectiveMute = muted || _state.volume <= 0.001;
+    if (_state.isMuted != effectiveMute) {
+      _emitState(_state.copyWith(isMuted: effectiveMute));
+    }
   }
 
   @override
@@ -780,27 +796,45 @@ class LibmpvPlanBPlayerBackend implements PlayerBackend {
   @override
   Future<void> setEngineProperty(String name, String value) async {
     if (_disposed) return;
-    final native = _native;
-    await native.setProperty(name, value);
+    await writeMpvProperty(name, value);
     if (_disposed || !_requiresPropertyReadback(name)) return;
     // media_kit's string setter does not surface mpv's return code.
-    final actual = await native.getProperty(name);
+    final actual = await getEngineProperty(name);
+    if (_disposed) return;
     final number = double.tryParse(value);
-    final appliedNumber = double.tryParse(actual);
+    final appliedNumber = double.tryParse(actual ?? '');
     final sameNumber = number != null && appliedNumber != null &&
         (number - appliedNumber).abs() < 0.00001;
     if (actual != value && !sameNumber) {
       throw StateError('mpv did not apply $name.');
     }
+    if (name == 'volume-max' && appliedNumber != null &&
+        appliedNumber.isFinite && appliedNumber > 0) {
+      _volumeMax = appliedNumber;
+    }
   }
+
+  @protected
+  Future<void> writeMpvProperty(String name, String value) =>
+      _native.setProperty(name, value);
 
   static bool _requiresPropertyReadback(String name) =>
       MpvPostProcessConfig.baselinePropertyNames.contains(name) ||
-      const {'secondary-sid', 'sub-scale', 'sub-pos', 'sub-fonts-dir'}.contains(name);
+      const {
+        'secondary-sid', 'sub-scale', 'sub-pos', 'sub-fonts-dir',
+        'audio-exclusive', 'audio-device', 'volume-max',
+      }.contains(name);
 
   @override
   Future<String?> getEngineProperty(String name) async {
     if (_disposed || !_initialized) return null;
+    if (name == 'audio-device-list') {
+      // media_kit already observes this node property as structured data.
+      return jsonEncode([
+        for (final device in _ensureReady().state.audioDevices)
+          {'name': device.name, 'description': device.description},
+      ]);
+    }
     try {
       final native = _native;
       final value = await native.getProperty(name);
@@ -944,7 +978,12 @@ class LibmpvPlanBPlayerBackend implements PlayerBackend {
   }
 
   @override
-  Future<void> dispose() async {
+  Future<void> dispose() => _dispose(releaseSurfaceHost: true);
+
+  /// Keeps the window channel alive for a close request after mpv shuts down.
+  Future<void> disposeKeepingSurfaceHost() => _dispose(releaseSurfaceHost: false);
+
+  Future<void> _dispose({required bool releaseSurfaceHost}) async {
     if (_disposed) return;
     _disposed = true;
     _telemetryTimer?.cancel();
@@ -960,7 +999,7 @@ class LibmpvPlanBPlayerBackend implements PlayerBackend {
       } catch (_) {}
       await player.dispose();
     }
-    await surfaceHost.dispose();
+    if (releaseSurfaceHost) await surfaceHost.dispose();
     await _stateController.close();
     await _telemetryController.close();
     await _logController.close();

@@ -5,6 +5,9 @@ import 'dart:io';
 import 'dart:isolate';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:vela_core/vela_core.dart';
+
 import 'thumbnail_preview_service.dart';
 
 // ---------------------------------------------------------------------------
@@ -184,6 +187,7 @@ class LibmpvThumbnailFrameDecoder implements ThumbnailFrameDecoder {
     required String locator,
     required Duration position,
     required String temporaryPath,
+    Duration? mediaDuration,
   }) async {
     if (!Platform.isWindows) return false;
     try {
@@ -191,7 +195,7 @@ class LibmpvThumbnailFrameDecoder implements ThumbnailFrameDecoder {
         final session = _OffscreenMpvWorker(libmpvPath);
         try {
           return session.open(_normalizeLocalFilePath(locator), jpegCover: true)
-              && session.writeCoverJpeg(position.inMilliseconds, temporaryPath);
+              && session.writeCoverJpeg(position, temporaryPath, mediaDuration);
         } finally {
           session.close();
         }
@@ -199,6 +203,38 @@ class LibmpvThumbnailFrameDecoder implements ThumbnailFrameDecoder {
     } catch (_) {
       return false;
     }
+  }
+
+  static const _coverWidth = 320;
+  static const _coverHeight = 180;
+
+  @visibleForTesting
+  static bool captureCover(
+    Duration position, {
+    Duration? mediaDuration,
+    required Uint8List? Function(int positionMs) decode,
+    required bool Function() save,
+  }) {
+    var saved = false;
+    final candidates = <int>{
+      for (final candidate in buildCoverCaptureSamplePositions(
+        position, mediaDuration: mediaDuration,
+      ))
+        candidate.inMilliseconds,
+    };
+    for (final candidate in candidates) {
+      final frame = decode(candidate);
+      if (frame == null) continue;
+      final metrics = evaluateRgb0FrameLuma(
+        frame, width: _coverWidth, height: _coverHeight,
+      );
+      if (metrics == null) continue;
+      if (!metrics.isNearBlack && save()) return true;
+      // Capture the first decodable dark frame before seeking away from it.
+      // A later bright screenshot replaces it at the same temporary path.
+      if (metrics.isNearBlack && !saved) saved = save();
+    }
+    return saved;
   }
 
   ReceivePort? _receivePort;
@@ -820,24 +856,35 @@ final class _OffscreenMpvWorker {
     }
   }
 
-  bool writeCoverJpeg(int positionMs, String temporaryPath) {
-    final frame = decodeFrameAt(
-      positionMs: positionMs,
-      width: 320,
-      height: 180,
+  bool writeCoverJpeg(Duration position, String temporaryPath, Duration? mediaDuration) {
+    final bindings = _bindings!;
+    final h = _mpvHandle;
+    if (mediaDuration == null) {
+      final seconds = double.tryParse(_getPropertyString(bindings, h, 'duration') ?? '');
+      if (seconds != null && seconds.isFinite && seconds > 0) {
+        mediaDuration = Duration(milliseconds: (seconds * 1000).round());
+      }
+    }
+    return LibmpvThumbnailFrameDecoder.captureCover(
+      position,
+      mediaDuration: mediaDuration,
+      decode: (ms) => decodeFrameAt(
+        positionMs: ms,
+        width: LibmpvThumbnailFrameDecoder._coverWidth,
+        height: LibmpvThumbnailFrameDecoder._coverHeight,
+        exact: true,
+      )?.materialize().asUint8List(),
+      save: () => _runCommand(bindings, h, [
+        'screenshot-to-file', temporaryPath, 'video',
+      ]) >= 0,
     );
-    if (frame == null) return false;
-    return _runCommand(_bindings!, _mpvHandle, [
-      'screenshot-to-file',
-      temporaryPath,
-      'video',
-    ]) >= 0;
   }
 
   TransferableTypedData? decodeFrameAt({
     required int positionMs,
     required int width,
     required int height,
+    bool exact = false,
   }) {
     final bindings = _bindings;
     final h = _mpvHandle;
@@ -867,7 +914,7 @@ final class _OffscreenMpvWorker {
       if (_runCommand(bindings, h, <String>[
             'seek',
             secondsString,
-            'absolute+keyframes',
+            exact ? 'absolute+exact' : 'absolute+keyframes',
           ]) <
           0) {
         return null;
