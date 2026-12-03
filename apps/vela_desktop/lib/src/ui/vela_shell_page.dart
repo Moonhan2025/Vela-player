@@ -1129,6 +1129,9 @@ class _VelaShellPageState extends State<VelaShellPage>
       case ShortcutAction.toggleDanmaku:
         ctrl.toggleDanmakuVisible();
         _bumpOsdVisibility();
+      case ShortcutAction.jumpToNextDanmakuBurst:
+        // Wired to ctrl.jumpToNextDanmakuBurst() in W3-UI.
+        return KeyEventResult.ignored;
       case ShortcutAction.openDanmakuSearch:
         _osdPopover.close();
         ctrl.openManualDanmakuSearch();
