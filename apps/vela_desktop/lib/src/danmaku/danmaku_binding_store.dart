@@ -1,10 +1,10 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:vela_core/vela_core.dart';
 
 import '../config/vela_data_dir.dart';
+import '../config/versioned_file_store.dart';
 
 /// Disk-backed [DanmakuBindingCacheStore] for `(MediaIdentity, episodeKey)`
 /// episode bindings and the optional desktop danmaku preferences.
@@ -37,6 +37,12 @@ class DiskDanmakuBindingStore
         );
 
   final String _filePath;
+  late final _fileStore = VersionedFileStore(
+    file: File(_filePath),
+    fileName: 'vela_danmaku_bindings.json',
+    schemaVersion: schemaVersion,
+    writeEnvelope: false,
+  );
   final bool persistToDisk;
   final InMemoryDanmakuBindingCacheStore _memory;
 
@@ -89,50 +95,47 @@ class DiskDanmakuBindingStore
 
   Future<void> _loadFromDisk() async {
     if (persistToDisk) {
-      _sweepOrphanedTempFile();
-      final file = File(_filePath);
       try {
-        if (await file.exists()) {
-          final decoded = jsonDecode(await file.readAsString());
-          if (decoded is Map<Object?, Object?>) {
-            final preferences = decoded['danmakuPreferences'];
-            if (preferences is Map<String, Object?>) {
-              _danmakuPreferences ??= Map.unmodifiable(preferences);
+        // A write waiting for this initial load owns the existing temp file.
+        final decoded = await _fileStore.read(sweepTemp: _pendingWrite == null);
+        if (decoded != null) {
+          final preferences = decoded['danmakuPreferences'];
+          if (preferences is Map<String, Object?>) {
+            _danmakuPreferences ??= Map.unmodifiable(preferences);
+          }
+          final now = DateTime.now();
+          final rawBindings = decoded['bindings'];
+          if (rawBindings is List<Object?>) {
+            final parsed = <DanmakuEpisodeBinding>[];
+            for (final raw in rawBindings) {
+              final binding = DanmakuEpisodeBinding.fromJson(raw);
+              if (binding == null) continue;
+              if (binding.isExpired(now)) continue;
+              parsed.add(binding);
             }
-            final now = DateTime.now();
-            final rawBindings = decoded['bindings'];
-            if (rawBindings is List<Object?>) {
-              final parsed = <DanmakuEpisodeBinding>[];
-              for (final raw in rawBindings) {
-                final binding = DanmakuEpisodeBinding.fromJson(raw);
-                if (binding == null) continue;
-                if (binding.isExpired(now)) continue;
-                parsed.add(binding);
-              }
-              // A `put` can land while this read is in flight. Snapshot the
-              // in-memory bindings first and replay them after the import so
-              // the disk snapshot can never clobber a cold-start write.
-              final currentWrites = _memory.exportAll();
-              _memory.importAll(<DanmakuEpisodeBinding>[
-                ...parsed,
-                ...currentWrites,
-              ]);
+            // A `put` can land while this read is in flight. Snapshot the
+            // in-memory bindings first and replay them after the import so
+            // the disk snapshot can never clobber a cold-start write.
+            final currentWrites = _memory.exportAll();
+            _memory.importAll(<DanmakuEpisodeBinding>[
+              ...parsed,
+              ...currentWrites,
+            ]);
+          }
+          final rawSeriesBindings = decoded['seriesBindings'];
+          if (rawSeriesBindings is List<Object?>) {
+            final parsedSeries = <DanmakuSeriesBinding>[];
+            for (final raw in rawSeriesBindings) {
+              final seriesBinding = DanmakuSeriesBinding.fromJson(raw);
+              if (seriesBinding == null) continue;
+              if (seriesBinding.isExpired(now)) continue;
+              parsedSeries.add(seriesBinding);
             }
-            final rawSeriesBindings = decoded['seriesBindings'];
-            if (rawSeriesBindings is List<Object?>) {
-              final parsedSeries = <DanmakuSeriesBinding>[];
-              for (final raw in rawSeriesBindings) {
-                final seriesBinding = DanmakuSeriesBinding.fromJson(raw);
-                if (seriesBinding == null) continue;
-                if (seriesBinding.isExpired(now)) continue;
-                parsedSeries.add(seriesBinding);
-              }
-              final currentSeriesWrites = _memory.exportAllSeries();
-              _memory.importAllSeries(<DanmakuSeriesBinding>[
-                ...parsedSeries,
-                ...currentSeriesWrites,
-              ]);
-            }
+            final currentSeriesWrites = _memory.exportAllSeries();
+            _memory.importAllSeries(<DanmakuSeriesBinding>[
+              ...parsedSeries,
+              ...currentSeriesWrites,
+            ]);
           }
         }
       } catch (_) {
@@ -144,29 +147,6 @@ class DiskDanmakuBindingStore
       }
     }
     _loaded = true;
-  }
-
-  /// Removes `$_filePath.tmp` left behind when the process died between the
-  /// temp write and the rename in [_writeOnce].
-  ///
-  /// Runs synchronously as the first step of the load phase. A write already
-  /// in flight owns `$_filePath.tmp` (it is the file about to be renamed onto
-  /// the main document), so the sweep bails out while [_pendingWrite] is
-  /// non-null: deleting a live temp file would turn a successful `put` into a
-  /// lost update. Any failure is swallowed so a stuck temp file can never
-  /// block danmaku auto-load; the main document is never touched.
-  void _sweepOrphanedTempFile() {
-    if (_pendingWrite != null) {
-      return;
-    }
-    try {
-      final temp = File('$_filePath.tmp');
-      if (temp.existsSync()) {
-        temp.deleteSync();
-      }
-    } catch (_) {
-      // Best-effort cleanup only.
-    }
   }
 
   @override
@@ -233,8 +213,6 @@ class DiskDanmakuBindingStore
       if (barrier != null) {
         await barrier;
       }
-      final file = File(_filePath);
-      await file.parent.create(recursive: true);
       final payload = <String, Object?>{
         'version': schemaVersion,
         'danmakuPreferences': ?_danmakuPreferences,
@@ -247,13 +225,7 @@ class DiskDanmakuBindingStore
             .map((binding) => binding.toJson())
             .toList(growable: false),
       };
-      // Write through a sibling temp file then rename so a crash mid-write
-      // cannot leave a truncated document that drops every cached binding.
-      final temp = File('$_filePath.tmp');
-      await temp.writeAsString(
-        const JsonEncoder.withIndent('  ').convert(payload),
-      );
-      await temp.rename(_filePath);
+      await _fileStore.write(payload);
     } catch (_) {
       // Non-fatal persistence failure; the in-memory cache still serves the
       // current session.

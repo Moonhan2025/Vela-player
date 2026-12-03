@@ -797,6 +797,7 @@ class LibmpvPlanBPlayerBackend implements PlayerBackend {
   Future<void> sendEngineCommand(List<String> command) async {
     if (_disposed) return;
     await _native.command(command);
+    if (command.firstOrNull == 'audio-add') await _refreshTracks();
   }
 
   /// Polls live `libmpv` properties into [telemetryStream].
