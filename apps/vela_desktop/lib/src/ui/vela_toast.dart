@@ -4,6 +4,8 @@ import 'dart:ui';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
+import 'appearance_tokens_ext.dart';
+
 /// Semantic status tone driving the left vertical accent bar of [VelaLeftSlideToast].
 enum VelaToastKind {
   success,
@@ -46,10 +48,13 @@ class VelaLeftSlideToast extends StatefulWidget {
 
 class _VelaLeftSlideToastState extends State<VelaLeftSlideToast>
     with SingleTickerProviderStateMixin {
+  static const _showDuration = Duration(milliseconds: 240);
+  static const _hideDuration = Duration(milliseconds: 200);
+
   late final AnimationController _anim = AnimationController(
     vsync: this,
-    duration: const Duration(milliseconds: 240),
-    reverseDuration: const Duration(milliseconds: 200),
+    duration: _showDuration,
+    reverseDuration: _hideDuration,
   );
 
   VelaToastMessage? _displayed;
@@ -60,6 +65,17 @@ class _VelaLeftSlideToastState extends State<VelaLeftSlideToast>
     super.initState();
     if (widget.toast != null) {
       _showToast(widget.toast!);
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final tokens = VelaAppearanceScope.of(context);
+    _anim.duration = tokens.effectiveDuration(_showDuration);
+    _anim.reverseDuration = tokens.effectiveDuration(_hideDuration);
+    if (tokens.reduceMotion && _anim.isAnimating) {
+      _anim.value = _anim.status == AnimationStatus.reverse ? 0.0 : 1.0;
     }
   }
 
@@ -89,10 +105,10 @@ class _VelaLeftSlideToastState extends State<VelaLeftSlideToast>
     super.dispose();
   }
 
-  static Color _accentColor(VelaToastKind kind) {
+  static Color _accentColor(VelaToastKind kind, Color accent) {
     return switch (kind) {
       VelaToastKind.success => const Color(0xFFA5E075),
-      VelaToastKind.info => const Color(0xFFFB7299),
+      VelaToastKind.info => accent,
       VelaToastKind.warning => const Color(0xFFFFCA58),
       VelaToastKind.error => const Color(0xFFFF616E),
     };
@@ -119,7 +135,8 @@ class _VelaLeftSlideToastState extends State<VelaLeftSlideToast>
       reverseCurve: Curves.easeIn,
     );
 
-    final accent = _accentColor(msg.kind);
+    final tokens = VelaAppearanceScope.of(context);
+    final accent = _accentColor(msg.kind, tokens.accentColor);
 
     return IgnorePointer(
       child: AnimatedBuilder(

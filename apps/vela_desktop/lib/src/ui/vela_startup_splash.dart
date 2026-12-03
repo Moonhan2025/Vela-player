@@ -3,6 +3,7 @@ import 'dart:async';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
+import 'appearance_tokens_ext.dart';
 import 'vela_brand_mark.dart';
 
 /// Scheme 2 ("Starlight Sheen") pure-vector startup splash screen.
@@ -58,21 +59,28 @@ class _VelaStartupSplashState extends State<VelaStartupSplash>
   bool _finished = false;
   bool _homeReady = false;
   bool _preparationStarted = false;
+  bool _skipMotion = false;
 
   @override
   void initState() {
     super.initState();
     if (widget.skip) {
       _scheduleSkipFinish();
-      return;
     }
-    _initAndStartAnimation();
   }
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    if (_preparationStarted || widget.skip) return;
+    if (VelaAppearanceScope.of(context).reduceMotion && !_skipMotion) {
+      _skipMotion = true;
+      _settleTimer?.cancel();
+      _controller?.stop();
+      _scheduleSkipFinish();
+    }
+    if (_skipMotion || widget.skip) return;
+    if (_controller == null) _initAndStartAnimation();
+    if (_preparationStarted) return;
     _preparationStarted = true;
     final prepare = widget.prepareHome;
     if (prepare == null) {
@@ -139,9 +147,9 @@ class _VelaStartupSplashState extends State<VelaStartupSplash>
     // can never finish before the window becomes visible.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted || widget.skip || _finished) return;
+        if (!mounted || widget.skip || _skipMotion || _finished) return;
         _settleTimer = Timer(const Duration(milliseconds: 160), () {
-          if (mounted && !widget.skip && !_finished) {
+          if (mounted && !widget.skip && !_skipMotion && !_finished) {
             _controller?.forward();
           }
         });
@@ -241,6 +249,13 @@ class _VelaStartupSplashState extends State<VelaStartupSplash>
     if (widget.skip) {
       return const SizedBox.shrink();
     }
+    final maskColor = VelaAppearanceScope.of(context).stageMaskColor;
+    if (_skipMotion) {
+      return ColoredBox(
+        key: const ValueKey<String>('vela-startup-splash'),
+        color: maskColor,
+      );
+    }
     final controller = _controller!;
     final radius = VelaBrandMark.resolvedRadiusFor(_markSize, null);
     return AnimatedBuilder(
@@ -264,7 +279,7 @@ class _VelaStartupSplashState extends State<VelaStartupSplash>
               opacity: _homeReady ? _fadeOutOpacity.value : 1,
               child: ColoredBox(
                 key: const ValueKey<String>('vela-startup-splash'),
-                color: const Color(0xFF0D0D0D),
+                color: maskColor,
                 child: Center(
                   child: Column(
                     mainAxisSize: MainAxisSize.min,

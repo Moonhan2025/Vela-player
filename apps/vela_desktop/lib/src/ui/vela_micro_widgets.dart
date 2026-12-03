@@ -4,6 +4,8 @@ import 'dart:math' as math;
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
+import 'appearance_tokens_ext.dart';
+
 /// Hover tooltip styled like Stage 0's uosc (dark card, thin border), built on
 /// the same [RawTooltip] machinery Material uses so the overlay stays a small
 /// intrinsic-size box (the old hand-rolled OverlayPortal could paint a huge
@@ -137,6 +139,7 @@ class _VelaInteractiveIconButtonState extends State<VelaInteractiveIconButton> {
 
   @override
   Widget build(BuildContext context) {
+    final reduceMotion = VelaAppearanceScope.of(context).reduceMotion;
     final targetScale = !widget.enabled
         ? 1.0
         : (_pressed ? 0.90 : (_hovered ? 1.13 : 1.0));
@@ -148,6 +151,11 @@ class _VelaInteractiveIconButtonState extends State<VelaInteractiveIconButton> {
         : widget.active
             ? widget.activeColor.withValues(alpha: _hovered ? 0.26 : 0.14)
             : (_hovered ? const Color(0x14FFFFFF) : Colors.transparent);
+    final icon = Icon(
+      widget.icon,
+      size: widget.iconSize,
+      color: widget.active ? widget.activeColor : widget.color,
+    );
 
     final button = MouseRegion(
       cursor: widget.enabled
@@ -168,9 +176,13 @@ class _VelaInteractiveIconButtonState extends State<VelaInteractiveIconButton> {
       },
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
-        onTapDown: widget.enabled ? (_) => setState(() => _pressed = true) : null,
-        onTapCancel: widget.enabled ? () => setState(() => _pressed = false) : null,
-        onTap: widget.enabled ? _triggerTap : null,
+        onTapDown: widget.enabled && !reduceMotion
+            ? (_) => setState(() => _pressed = true)
+            : null,
+        onTapCancel: widget.enabled && !reduceMotion
+            ? () => setState(() => _pressed = false)
+            : null,
+        onTap: widget.enabled ? (reduceMotion ? widget.onTap : _triggerTap) : null,
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 140),
           curve: Curves.easeOutCubic,
@@ -179,7 +191,7 @@ class _VelaInteractiveIconButtonState extends State<VelaInteractiveIconButton> {
             color: bgColor,
             borderRadius: BorderRadius.circular(8),
           ),
-          child: TweenAnimationBuilder<double>(
+          child: reduceMotion ? icon : TweenAnimationBuilder<double>(
             tween: Tween<double>(begin: 1.0, end: targetScale),
             duration: Duration(milliseconds: _pressed ? 70 : 150),
             curve: _pressed ? Curves.easeOut : Curves.easeOutBack,
@@ -193,11 +205,7 @@ class _VelaInteractiveIconButtonState extends State<VelaInteractiveIconButton> {
               builder: (context, rad, child) {
                 return Transform.rotate(angle: rad, child: child);
               },
-              child: Icon(
-                widget.icon,
-                size: widget.iconSize,
-                color: widget.active ? widget.activeColor : widget.color,
-              ),
+              child: icon,
             ),
           ),
         ),
@@ -265,6 +273,7 @@ class _VelaInteractivePillButtonState extends State<VelaInteractivePillButton> {
 
   @override
   Widget build(BuildContext context) {
+    final reduceMotion = VelaAppearanceScope.of(context).reduceMotion;
     final targetScale = _pressed ? 0.94 : (_hovered ? 1.06 : 1.0);
     final angleRad = _hovered
         ? widget.rotateIconOnHoverDegrees * math.pi / 180.0
@@ -275,6 +284,49 @@ class _VelaInteractivePillButtonState extends State<VelaInteractivePillButton> {
     final borderColor = widget.active
         ? widget.accent.withValues(alpha: _hovered ? 0.9 : 0.7)
         : (_hovered ? const Color(0x30FFFFFF) : const Color(0x1AFFFFFF));
+    final icon = Icon(
+      widget.leadingIcon,
+      size: 13.5,
+      color: widget.active ? widget.accent : Colors.white70,
+    );
+    final pill = AnimatedContainer(
+      duration: const Duration(milliseconds: 140),
+      curve: Curves.easeOutCubic,
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+      decoration: BoxDecoration(
+        color: bgColor,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: borderColor),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          if (widget.leadingIcon != null) ...<Widget>[
+            if (reduceMotion)
+              icon
+            else
+              TweenAnimationBuilder<double>(
+                tween: Tween<double>(begin: 0.0, end: angleRad),
+                duration: const Duration(milliseconds: 180),
+                curve: Curves.easeOutCubic,
+                builder: (context, rad, child) {
+                  return Transform.rotate(angle: rad, child: child);
+                },
+                child: icon,
+              ),
+            const SizedBox(width: 5),
+          ],
+          Text(
+            widget.label,
+            style: TextStyle(
+              color: widget.active ? widget.accent : Colors.white,
+              fontSize: 13,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ],
+      ),
+    );
 
     final button = MouseRegion(
       cursor: SystemMouseCursors.click,
@@ -285,55 +337,17 @@ class _VelaInteractivePillButtonState extends State<VelaInteractivePillButton> {
       }),
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
-        onTapDown: (_) => setState(() => _pressed = true),
-        onTapCancel: () => setState(() => _pressed = false),
-        onTap: _triggerTap,
-        child: TweenAnimationBuilder<double>(
+        onTapDown: reduceMotion ? null : (_) => setState(() => _pressed = true),
+        onTapCancel: reduceMotion ? null : () => setState(() => _pressed = false),
+        onTap: reduceMotion ? widget.onTap : _triggerTap,
+        child: reduceMotion ? pill : TweenAnimationBuilder<double>(
           tween: Tween<double>(begin: 1.0, end: targetScale),
           duration: Duration(milliseconds: _pressed ? 70 : 150),
           curve: _pressed ? Curves.easeOut : Curves.easeOutBack,
           builder: (context, scale, child) {
             return Transform.scale(scale: scale, child: child);
           },
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 140),
-            curve: Curves.easeOutCubic,
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-            decoration: BoxDecoration(
-              color: bgColor,
-              borderRadius: BorderRadius.circular(10),
-              border: Border.all(color: borderColor),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                if (widget.leadingIcon != null) ...<Widget>[
-                  TweenAnimationBuilder<double>(
-                    tween: Tween<double>(begin: 0.0, end: angleRad),
-                    duration: const Duration(milliseconds: 180),
-                    curve: Curves.easeOutCubic,
-                    builder: (context, rad, child) {
-                      return Transform.rotate(angle: rad, child: child);
-                    },
-                    child: Icon(
-                      widget.leadingIcon,
-                      size: 13.5,
-                      color: widget.active ? widget.accent : Colors.white70,
-                    ),
-                  ),
-                  const SizedBox(width: 5),
-                ],
-                Text(
-                  widget.label,
-                  style: TextStyle(
-                    color: widget.active ? widget.accent : Colors.white,
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ],
-            ),
-          ),
+          child: pill,
         ),
       ),
     );

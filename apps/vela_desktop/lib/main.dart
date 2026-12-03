@@ -1,10 +1,15 @@
+import 'dart:async';
+
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:vela_core/vela_core.dart';
 
+import 'src/app/appearance_store.dart';
+import 'src/app/shortcut_coordinator.dart';
 import 'src/app/vela_player_controller.dart';
 import 'src/config/vela_runtime_config.dart';
 import 'src/startup/startup_gate.dart';
+import 'src/ui/appearance_tokens_ext.dart';
 import 'src/ui/vela_shell_page.dart';
 
 void main(List<String> args) {
@@ -27,14 +32,17 @@ void main(List<String> args) {
 }
 
 /// Shared dark theme for the desktop shell and the boot gate screens.
-ThemeData velaDesktopTheme([AppFontConfig font = AppFontConfig.defaults]) {
+ThemeData velaDesktopTheme([
+  AppFontConfig font = AppFontConfig.defaults,
+  VelaAccentPalette accent = VelaAccentPalette.sakuraPink,
+]) {
   return ThemeData(
     brightness: Brightness.dark,
     scaffoldBackgroundColor: Colors.transparent,
     fontFamily: font.effectivePrimaryFamily,
     fontFamilyFallback: font.fallbackChain,
     colorScheme: ColorScheme.fromSeed(
-      seedColor: const Color(0xFFFB7299),
+      seedColor: Color(accent.primaryArgb),
       brightness: Brightness.dark,
     ),
     useMaterial3: true,
@@ -47,18 +55,50 @@ class VelaDesktopApp extends StatefulWidget {
     super.key,
     required this.controller,
     this.startupArgs = const <String>[],
+    this.shortcutCoordinator,
+    this.appearanceStore,
   });
 
   final VelaPlayerController controller;
   final List<String> startupArgs;
+  final ShortcutCoordinator? shortcutCoordinator;
+  final AppearanceStore? appearanceStore;
 
   @override
   State<VelaDesktopApp> createState() => _VelaDesktopAppState();
 }
 
 class _VelaDesktopAppState extends State<VelaDesktopApp> {
+  ShortcutCoordinator? _ownedShortcuts;
+  AppearanceStore? _ownedAppearance;
+
+  ShortcutCoordinator get _shortcuts =>
+      widget.shortcutCoordinator ?? (_ownedShortcuts ??= ShortcutCoordinator());
+  AppearanceStore get _appearance =>
+      widget.appearanceStore ?? (_ownedAppearance ??= AppearanceStore());
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_shortcuts.load());
+    unawaited(_appearance.load());
+  }
+
+  @override
+  void didUpdateWidget(covariant VelaDesktopApp oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.shortcutCoordinator != widget.shortcutCoordinator) {
+      unawaited(_shortcuts.load());
+    }
+    if (oldWidget.appearanceStore != widget.appearanceStore) {
+      unawaited(_appearance.load());
+    }
+  }
+
   @override
   void dispose() {
+    _ownedShortcuts?.dispose();
+    _ownedAppearance?.dispose();
     widget.controller.dispose();
     super.dispose();
   }
@@ -70,14 +110,25 @@ class _VelaDesktopAppState extends State<VelaDesktopApp> {
       child: VelaShellPage(
         controller: widget.controller,
         startupArgs: widget.startupArgs,
+        shortcutCoordinator: _shortcuts,
+        appearanceStore: _appearance,
       ),
-      builder: (context, preferences, shell) => MaterialApp(
-        title: 'Vela',
-        debugShowCheckedModeBanner: false,
-        theme: velaDesktopTheme(preferences.fontConfig),
-        themeAnimationDuration: Duration.zero,
-        home: shell,
-      ),
+      builder: (context, playback, shell) {
+        return ValueListenableBuilder<AppearancePreferences>(
+          valueListenable: _appearance.preferencesListenable,
+          child: shell,
+          builder: (context, appearance, shell) => VelaAppearanceScope(
+            tokens: VelaVisualTokens.fromPreferences(appearance),
+            child: MaterialApp(
+              title: 'Vela',
+              debugShowCheckedModeBanner: false,
+              theme: velaDesktopTheme(playback.fontConfig, appearance.accent),
+              themeAnimationDuration: Duration.zero,
+              home: shell,
+            ),
+          ),
+        );
+      },
     );
   }
 }

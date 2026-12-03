@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import '../app/vela_player_controller.dart';
 import '../media/local_file_media_source_provider.dart';
 import '../media/recent_thumb_cache.dart';
+import 'appearance_tokens_ext.dart';
 import 'vela_brand_mark.dart';
 
 /// Opaque `#0D0D0D` empty home page obeying ADR-001's zero-bleed-through guard.
@@ -30,20 +31,24 @@ class EmptyStageHome extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final recent = controller.historyStore.seriesEntries;
+    final tokens = VelaAppearanceScope.of(context);
 
     return ColoredBox(
       key: const ValueKey<String>('empty-stage-mask'),
-      color: const Color(0xFF0D0D0D),
+      color: tokens.stageMaskColor,
       child: Stack(
         fit: StackFit.expand,
         children: <Widget>[
           // Subtle ambient glow strictly layered over the opaque #0D0D0D base.
-          const DecoratedBox(
+          DecoratedBox(
             decoration: BoxDecoration(
               gradient: RadialGradient(
-                center: Alignment(-0.7, -0.75),
+                center: const Alignment(-0.7, -0.75),
                 radius: 1.1,
-                colors: <Color>[Color(0x22FB7299), Color(0x000D0D0D)],
+                colors: <Color>[
+                  tokens.accentColor.withAlpha(0x22),
+                  const Color(0x000D0D0D),
+                ],
               ),
             ),
           ),
@@ -159,7 +164,7 @@ class _HeroDropCard extends StatelessWidget {
             children: <Widget>[
               FilledButton.icon(
                 style: FilledButton.styleFrom(
-                  backgroundColor: const Color(0xFFFB7299),
+                  backgroundColor: VelaAppearanceScope.of(context).accentColor,
                   foregroundColor: Colors.white,
                   padding: const EdgeInsets.symmetric(
                     horizontal: 20,
@@ -331,6 +336,7 @@ class _RecentCardState extends State<_RecentCard> {
   @override
   Widget build(BuildContext context) {
     final entry = widget.entry;
+    final tokens = VelaAppearanceScope.of(context);
     final episode = entry.titleClaims.episodeNumber;
     final thumbnail = widget.thumbnail;
     const placeholder = ColoredBox(
@@ -346,7 +352,7 @@ class _RecentCardState extends State<_RecentCard> {
       child: GestureDetector(
         onTap: widget.onTap,
         child: AnimatedContainer(
-          duration: const Duration(milliseconds: 140),
+          duration: tokens.effectiveDuration(const Duration(milliseconds: 140)),
           padding: const EdgeInsets.all(10),
           decoration: BoxDecoration(
             color: _hovered ? const Color(0xFF1B1F2A) : const Color(0xFF14161D),
@@ -417,8 +423,8 @@ class _RecentCardState extends State<_RecentCard> {
                   value: entry.progress,
                   minHeight: 3,
                   backgroundColor: Colors.white12,
-                  valueColor: const AlwaysStoppedAnimation<Color>(
-                    Color(0xFFFB7299),
+                  valueColor: AlwaysStoppedAnimation<Color>(
+                    tokens.accentColor,
                   ),
                 ),
               ),

@@ -2,13 +2,27 @@ import 'dart:async';
 import 'dart:io' show File, Platform;
 
 import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/gestures.dart';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:vela_core/vela_core.dart'
-    show DisplayTitleSource, MediaItem, MediaSourceKind, PlaybackStatus;
+    show
+        AppearancePreferences,
+        DisplayTitleSource,
+        HoldCompareState,
+        MediaItem,
+        MediaSourceKind,
+        MouseDoubleClickAction,
+        MouseWheelAction,
+        PlaybackStatus,
+        ShortcutAction,
+        ShortcutChord,
+        VelaVisualTokens;
 
+import '../app/appearance_store.dart';
+import '../app/shortcut_coordinator.dart';
 import '../app/vela_player_controller.dart';
 import '../danmaku/vela_danmaku_pipeline.dart';
 import '../media/local_file_media_source_provider.dart';
@@ -16,6 +30,7 @@ import '../media/recent_thumb_cache.dart';
 import '../playback/libmpv_thumbnail_worker.dart';
 import '../playback/thumbnail_preview_service.dart';
 import '../playback/win32_ime_guard.dart';
+import 'appearance_tokens_ext.dart';
 import 'control_center/control_center.dart';
 import 'custom_title_bar.dart';
 import 'danmaku_canvas_overlay.dart';
@@ -41,6 +56,8 @@ class VelaShellPage extends StatefulWidget {
     this.imeGuard,
     this.thumbnailService,
     this.recentThumbCache,
+    this.shortcutCoordinator,
+    this.appearanceStore,
   });
 
   final VelaPlayerController controller;
@@ -48,6 +65,8 @@ class VelaShellPage extends StatefulWidget {
   final PlatformImeGuard? imeGuard;
   final ThumbnailPreviewService? thumbnailService;
   final RecentThumbCache? recentThumbCache;
+  final ShortcutCoordinator? shortcutCoordinator;
+  final AppearanceStore? appearanceStore;
 
   @override
   State<VelaShellPage> createState() => _VelaShellPageState();
@@ -73,6 +92,14 @@ class _VelaShellPageState extends State<VelaShellPage>
       GlobalKey<MediaStatsOverlayState>();
 
   late final Ticker _ticker;
+  ShortcutCoordinator? _ownedShortcuts;
+  AppearanceStore? _ownedAppearance;
+
+  ShortcutCoordinator get _shortcuts =>
+      widget.shortcutCoordinator ?? (_ownedShortcuts ??= ShortcutCoordinator());
+  AppearanceStore get _appearance =>
+      widget.appearanceStore ?? (_ownedAppearance ??= AppearanceStore());
+
   Duration _lastTick = Duration.zero;
   double _fpsWindow = 0.0;
   int _fpsFrames = 0;
@@ -99,7 +126,11 @@ class _VelaShellPageState extends State<VelaShellPage>
   String? _autoAdvancedCompletionKey;
   bool _speedBoosting = false;
   double _preBoostRate = 1.0;
-  DateTime? _arrowRightDownAt;
+  double _boostRate = 2.0;
+  PhysicalKeyboardKey? _seekForwardKey;
+  Timer? _seekForwardHoldTimer;
+  bool _pointerBoosting = false;
+  PhysicalKeyboardKey? _compareKey;
   Rect? _lastScheduledRect;
   double? _lastScheduledDpr;
   bool? _lastScheduledVisible;
@@ -129,11 +160,14 @@ class _VelaShellPageState extends State<VelaShellPage>
   @override
   void initState() {
     super.initState();
+    unawaited(_shortcuts.load());
+    unawaited(_appearance.load());
     _initImeGuard();
     _initThumbnailService();
     WidgetsBinding.instance.addObserver(this);
     FocusManager.instance.addListener(_syncImeWithFocus);
-    _ticker = createTicker(_onTick)..start();
+    _ticker = createTicker(_onTick);
+    _syncFrameTicker();
     widget.controller.addListener(_onControllerChanged);
     widget.controller.displayInfoListenable.addListener(_persistRecentTitle);
     unawaited(widget.controller.loadPlaybackUiSettings());
@@ -208,6 +242,12 @@ class _VelaShellPageState extends State<VelaShellPage>
   @override
   void didUpdateWidget(covariant VelaShellPage oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.shortcutCoordinator != widget.shortcutCoordinator) {
+      unawaited(_shortcuts.load());
+    }
+    if (oldWidget.appearanceStore != widget.appearanceStore) {
+      unawaited(_appearance.load());
+    }
     if (oldWidget.imeGuard != widget.imeGuard) {
       if (_ownsImeGuard) {
         _imeGuard.dispose();
@@ -228,6 +268,9 @@ class _VelaShellPageState extends State<VelaShellPage>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.inactive || state == AppLifecycleState.paused) {
+      _cancelHeldShortcuts();
+    }
     if (state == AppLifecycleState.resumed && mounted) {
       final textFocused = _isTextInputFocused();
       final guard = _imeGuard;
@@ -245,13 +288,17 @@ class _VelaShellPageState extends State<VelaShellPage>
     FocusManager.instance.removeListener(_syncImeWithFocus);
     widget.controller.removeListener(_onControllerChanged);
     widget.controller.displayInfoListenable.removeListener(_persistRecentTitle);
+    widget.controller.cancelHoldCompare();
     _osdHideTimer?.cancel();
+    _seekForwardHoldTimer?.cancel();
     _ticker.dispose();
     _uiFps.dispose();
     _frameClock.dispose();
     _statsOverlayMode.dispose();
     _shellFocusNode.dispose();
     _danmakuFocusNode.dispose();
+    _ownedShortcuts?.dispose();
+    _ownedAppearance?.dispose();
     if (_ownsImeGuard) {
       _imeGuard.dispose();
     }
@@ -270,15 +317,14 @@ class _VelaShellPageState extends State<VelaShellPage>
         _statsOverlayMode.value != MediaStatsOverlayMode.hidden) {
       _statsOverlayMode.value = MediaStatsOverlayMode.hidden;
     }
-    if (!mediaVisible && _speedBoosting) {
-      _arrowRightDownAt = null;
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _endSpeedBoost();
-      });
-    }
+    final visibilityChanged = mediaVisible != _lastMediaVisible;
     if (mediaVisible != _lastMediaVisible || isPlaying != _lastIsPlaying) {
       _lastMediaVisible = mediaVisible;
       _lastIsPlaying = isPlaying;
+      if (visibilityChanged) {
+        _syncFrameTicker();
+        if (!mediaVisible) _cancelHeldShortcuts();
+      }
       if (mediaVisible && isPlaying) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (mounted) _bumpOsdVisibility();
@@ -557,6 +603,7 @@ class _VelaShellPageState extends State<VelaShellPage>
 
   Future<void> _openDanmakuSearchDialog() async {
     if (!mounted || _searchDialogOpen || !widget.controller.mediaVisible) return;
+    _cancelHeldShortcuts();
     _searchDialogOpen = true;
     // The modal only borrows the lock: whatever held it before (OSD hover or
     // popover) must get it back untouched when the dialog closes.
@@ -597,6 +644,7 @@ class _VelaShellPageState extends State<VelaShellPage>
 
   void _openEpisodeQueue() {
     if (!widget.controller.mediaVisible || _queueDrawerOpen) return;
+    _cancelHeldShortcuts();
     // S-01: the drawer owns Escape through its own autofocus scope, so an open
     // OSD popover must be collapsed first instead of stacking two layers.
     _osdPopover.close();
@@ -632,6 +680,7 @@ class _VelaShellPageState extends State<VelaShellPage>
     ControlCenterSection section, {
     bool showDiagnostics = false,
   }) {
+    _cancelHeldShortcuts();
     _osdPopover.close();
     if (_isTextInputFocused() || _danmakuFocusNode.hasFocus) {
       _dismissTextInput();
@@ -670,6 +719,19 @@ class _VelaShellPageState extends State<VelaShellPage>
     _openControlCenter(ControlCenterSection.updatesAndDiagnostics, showDiagnostics: true);
   }
 
+  void _syncFrameTicker() {
+    if (widget.controller.mediaVisible == _ticker.isActive) return;
+    if (widget.controller.mediaVisible) {
+      _lastTick = Duration.zero;
+      _fpsWindow = 0;
+      _fpsFrames = 0;
+      _ticker.start();
+    } else {
+      _ticker.stop();
+      _uiFps.value = 0;
+    }
+  }
+
   void _onTick(Duration elapsed) {
     final delta = (elapsed - _lastTick).inMicroseconds / 1000000.0;
     _lastTick = elapsed;
@@ -706,22 +768,60 @@ class _VelaShellPageState extends State<VelaShellPage>
 
   void _startSpeedBoost() {
     if (_speedBoosting) return;
-    // Speed lock engaged (enhancement active, not allowed): long-press 2x
+    // Speed lock engaged (enhancement active, not allowed): long-press
     // boost must not take effect at all.
     if (widget.controller.speedLocked) return;
     _preBoostRate = widget.controller.playbackState.rate;
-    if (_preBoostRate < 1.99) {
-      unawaited(widget.controller.setRate(2.0));
+    final preferred =
+        widget.controller.playbackPreferencesNotifier.value.holdBoostRate;
+    _boostRate = _preBoostRate < preferred ? preferred : _preBoostRate;
+    if (_boostRate != _preBoostRate) {
+      unawaited(widget.controller.setRate(_boostRate));
     }
     setState(() => _speedBoosting = true);
   }
 
   void _endSpeedBoost() {
     if (!_speedBoosting) return;
+    setState(() => _speedBoosting = false);
     // controller.setRate clamps through the speed-lock gate, so a stale
     // `_preBoostRate > 1x` can never be poured back while locked.
     unawaited(widget.controller.setRate(_preBoostRate));
-    setState(() => _speedBoosting = false);
+  }
+
+  void _beginSeekForwardHold(PhysicalKeyboardKey key) {
+    if (_seekForwardKey != null) return;
+    _seekForwardKey = key;
+    _seekForwardHoldTimer = Timer(const Duration(milliseconds: 250), () {
+      _seekForwardHoldTimer = null;
+      _startSpeedBoost();
+    });
+  }
+
+  void _releaseSeekForwardHold({required bool allowTap}) {
+    final tapped = _seekForwardHoldTimer != null;
+    _seekForwardHoldTimer?.cancel();
+    _seekForwardHoldTimer = null;
+    _seekForwardKey = null;
+    if (!_pointerBoosting) _endSpeedBoost();
+    if (allowTap && tapped) {
+      unawaited(widget.controller.seekBy(const Duration(seconds: 5)));
+      _bumpOsdVisibility();
+    }
+  }
+
+  void _releasePointerBoost() {
+    _pointerBoosting = false;
+    if (_seekForwardKey == null || _seekForwardHoldTimer != null) {
+      _endSpeedBoost();
+    }
+  }
+
+  void _cancelHeldShortcuts() {
+    _compareKey = null;
+    widget.controller.cancelHoldCompare();
+    _pointerBoosting = false;
+    _releaseSeekForwardHold(allowTap: false);
   }
 
   void _scheduleStageSync() {
@@ -765,7 +865,9 @@ class _VelaShellPageState extends State<VelaShellPage>
 
   void _syncImeWithFocus() {
     if (!mounted) return;
-    _imeGuard.setImeEnabled(_isTextInputFocused());
+    final textInputFocused = _isTextInputFocused();
+    _imeGuard.setImeEnabled(textInputFocused);
+    if (textInputFocused) _cancelHeldShortcuts();
   }
 
   void _dismissTextInput() {
@@ -787,307 +889,270 @@ class _VelaShellPageState extends State<VelaShellPage>
   ) =>
       event.logicalKey == logical || event.physicalKey == physical;
 
-  KeyEventResult _handleKeyEvent(FocusNode node, KeyEvent event) {
-    final ctrl = widget.controller;
-    if (event is KeyUpEvent) {
-      if (_matchesKey(
-            event,
-            LogicalKeyboardKey.arrowRight,
-            PhysicalKeyboardKey.arrowRight,
-          ) &&
-          _arrowRightDownAt != null) {
-        final held = DateTime.now().difference(_arrowRightDownAt!);
-        _arrowRightDownAt = null;
-        _endSpeedBoost();
-        if (held < const Duration(milliseconds: 250) && ctrl.mediaVisible) {
-          unawaited(ctrl.seekBy(const Duration(seconds: 5)));
-          _bumpOsdVisibility();
-        }
-        return KeyEventResult.handled;
-      }
-      return KeyEventResult.ignored;
-    }
-    if (event is! KeyDownEvent) return KeyEventResult.ignored;
-
-    final keys = HardwareKeyboard.instance;
-    final hasCtrlAltMeta =
-        keys.isControlPressed || keys.isAltPressed || keys.isMetaPressed;
-    final textInputFocused = _isTextInputFocused();
-    final isEscape = _matchesKey(
-      event,
-      LogicalKeyboardKey.escape,
-      PhysicalKeyboardKey.escape,
-    );
-    final isKeyD = _matchesKey(
-      event,
-      LogicalKeyboardKey.keyD,
-      PhysicalKeyboardKey.keyD,
-    );
-
-    // While the control centre is open it owns the keyboard. Only Esc and
-    // Ctrl+Shift+D may close it; every playback shortcut (Space/K, arrows,
-    // I/T, 1-4, Ctrl+D search) is swallowed so the overlay can never toggle
-    // playback, raise the search modal or switch slots. Text fields inside the
-    // panes keep receiving input through the IME; this guard only eats the
-    // bubbled key events.
+  KeyEventResult _handleEscape(bool textInputFocused) {
     if (_controlCenterOpen) {
-      if (isEscape) {
-        if (textInputFocused) {
-          FocusManager.instance.primaryFocus?.unfocus();
-          unawaited(
-            SystemChannels.textInput.invokeMethod<void>('TextInput.hide'),
-          );
-          _imeGuard.setImeEnabled(false);
-          return KeyEventResult.handled;
-        }
+      if (textInputFocused) {
+        FocusManager.instance.primaryFocus?.unfocus();
+        unawaited(SystemChannels.textInput.invokeMethod<void>('TextInput.hide'));
+        _imeGuard.setImeEnabled(false);
+      } else {
         _closeControlCenter();
-        return KeyEventResult.handled;
       }
-      if (isKeyD &&
-          keys.isControlPressed &&
-          keys.isShiftPressed &&
-          !keys.isAltPressed &&
-          !keys.isMetaPressed) {
-        _closeControlCenter();
-        return KeyEventResult.handled;
-      }
-      return KeyEventResult.ignored;
-    }
-
-    // S-01 dismiss order: OSD popover -> episode queue -> control centre ->
-    // i/T stats panel -> fullscreen. The popover is the innermost layer and
-    // wins the first Escape even while the danmaku capsule still owns the
-    // focus (a mouse click on the style toggle does not blur the input) or
-    // when the drawer/stats panel was opened later.
-    if (isEscape && _osdPopover.isOpen) {
+    } else if (_osdPopover.isOpen) {
       _osdPopover.close();
       if (textInputFocused && !_danmakuFocusNode.hasFocus) {
         _dismissTextInput();
       }
-      return KeyEventResult.handled;
+    } else if (_danmakuFocusNode.hasFocus || textInputFocused) {
+      _dismissTextInput();
+    } else if (_queueDrawerOpen) {
+      _closeEpisodeQueue();
+    } else if (_statsOverlayMode.value != MediaStatsOverlayMode.hidden) {
+      _statsOverlayMode.value = MediaStatsOverlayMode.hidden;
+    } else if (widget.controller.windowState.isFullscreen) {
+      unawaited(widget.controller.toggleFullscreen());
+    } else {
+      return KeyEventResult.ignored;
     }
+    return KeyEventResult.handled;
+  }
 
-    if (_danmakuFocusNode.hasFocus || textInputFocused) {
-      if (isEscape) {
-        _dismissTextInput();
+  KeyEventResult _handleKeyEvent(FocusNode node, KeyEvent event) {
+    final ctrl = widget.controller;
+    final key = event.physicalKey;
+    final textInputFocused = _isTextInputFocused();
+    final editing = _danmakuFocusNode.hasFocus || textInputFocused;
+
+    // The key that started a hold also ends it. Its modifiers or binding may
+    // have changed while it was pressed.
+    if (event is KeyUpEvent) {
+      if (key == _compareKey) {
+        _compareKey = null;
+        if (event.synthesized) {
+          ctrl.cancelHoldCompare();
+        } else {
+          ctrl.handleHoldCompareKeyUp();
+        }
+        return KeyEventResult.handled;
+      }
+      if (key == _seekForwardKey) {
+        _releaseSeekForwardHold(
+          allowTap: !event.synthesized && !editing && !_controlCenterOpen &&
+              !_queueDrawerOpen && !_searchDialogOpen && ctrl.mediaVisible,
+        );
         return KeyEventResult.handled;
       }
       return KeyEventResult.ignored;
     }
-
-    if (_queueDrawerOpen && isEscape) {
-      _closeEpisodeQueue();
-      return KeyEventResult.handled;
+    if (event is! KeyDownEvent || event.synthesized) {
+      return KeyEventResult.ignored;
     }
 
-    // i/T media stats panel. Guarded by the generic text-input check (covers
-    // the danmaku capsule and any dialog EditableText) and never hijacks
-    // Ctrl/Alt/Meta combos. Mode flips only write the ValueNotifier — no
-    // setState, so the stage tree and danmaku painter are untouched.
+    if (_matchesKey(
+      event,
+      LogicalKeyboardKey.escape,
+      PhysicalKeyboardKey.escape,
+    )) {
+      return _handleEscape(textInputFocused);
+    }
+    if (_searchDialogOpen) return KeyEventResult.ignored;
+
     final statsOpen = _statsOverlayMode.value != MediaStatsOverlayMode.hidden;
-    if (statsOpen &&
-        !hasCtrlAltMeta &&
-        (_matchesKey(
-              event,
-              LogicalKeyboardKey.pageUp,
-              PhysicalKeyboardKey.pageUp,
-            ) ||
-            _matchesKey(
-              event,
-              LogicalKeyboardKey.pageDown,
-              PhysicalKeyboardKey.pageDown,
-            ))) {
-      final isPageDown = _matchesKey(
-        event,
-        LogicalKeyboardKey.pageDown,
-        PhysicalKeyboardKey.pageDown,
-      );
-      _statsOverlayKey.currentState?.cyclePage(isPageDown ? 1 : -1);
-      return KeyEventResult.handled;
+    final action = _shortcuts.resolveKeyEvent(
+      event,
+      filter: (action) => switch (action) {
+        ShortcutAction.statsPagePrev || ShortcutAction.statsPageNext => statsOpen,
+        _ => true,
+      },
+    );
+    if (action == null) return KeyEventResult.ignored;
+    // Preserve the shell fallback when the OSD capsule still has focus
+    // underneath the control centre. Editable panes own their own input.
+    final diagnosticsOverOsdInput = _controlCenterOpen && _danmakuFocusNode.hasFocus;
+    if (editing && !diagnosticsOverOsdInput) return KeyEventResult.ignored;
+    if (_controlCenterOpen && action != ShortcutAction.openDiagnostics) {
+      return KeyEventResult.ignored;
+    }
+    if (!ctrl.mediaVisible &&
+        action.qualitySlotIndex == null &&
+        action != ShortcutAction.openDiagnostics &&
+        action != ShortcutAction.toggleFullscreen) {
+      return KeyEventResult.ignored;
     }
 
-    final isKeyI = _matchesKey(
-      event,
-      LogicalKeyboardKey.keyI,
-      PhysicalKeyboardKey.keyI,
-    );
-    final isKeyT = _matchesKey(
-      event,
-      LogicalKeyboardKey.keyT,
-      PhysicalKeyboardKey.keyT,
-    );
-    if ((isKeyI || isKeyT) && ctrl.mediaVisible && !hasCtrlAltMeta) {
-      if (isKeyI) {
-        // i: hidden -> temporary; temporary/pinned -> close.
-        _statsOverlayMode.value =
-            _statsOverlayMode.value == MediaStatsOverlayMode.hidden
-                ? MediaStatsOverlayMode.temporary
-                : MediaStatsOverlayMode.hidden;
-      } else {
-        // T: hidden/temporary -> pinned; pinned -> close.
-        _statsOverlayMode.value =
-            _statsOverlayMode.value == MediaStatsOverlayMode.pinned
-                ? MediaStatsOverlayMode.hidden
-                : MediaStatsOverlayMode.pinned;
-      }
-      return KeyEventResult.handled;
-    }
-
-    if (!hasCtrlAltMeta &&
-        (_matchesKey(
-              event,
-              LogicalKeyboardKey.space,
-              PhysicalKeyboardKey.space,
-            ) ||
-            _matchesKey(
-              event,
-              LogicalKeyboardKey.keyK,
-              PhysicalKeyboardKey.keyK,
-            ))) {
-      if (ctrl.mediaVisible) {
+    switch (action) {
+      case ShortcutAction.togglePlayPause:
         unawaited(ctrl.togglePlayPause());
         _bumpOsdVisibility();
-        return KeyEventResult.handled;
-      }
-    } else if (!hasCtrlAltMeta &&
-        _matchesKey(
-          event,
-          LogicalKeyboardKey.arrowLeft,
-          PhysicalKeyboardKey.arrowLeft,
-        )) {
-      if (ctrl.mediaVisible) {
+      case ShortcutAction.seekBackward:
         unawaited(ctrl.seekBy(const Duration(seconds: -5)));
         _bumpOsdVisibility();
-        return KeyEventResult.handled;
-      }
-    } else if (!hasCtrlAltMeta &&
-        _matchesKey(
-          event,
-          LogicalKeyboardKey.arrowRight,
-          PhysicalKeyboardKey.arrowRight,
-        )) {
-      if (ctrl.mediaVisible) {
-        // Hold right arrow for 2x fast-forward; a short tap still seeks +5s.
-        if (_arrowRightDownAt == null) {
-          _arrowRightDownAt = DateTime.now();
-          _startSpeedBoost();
-        }
+      case ShortcutAction.seekForward:
+        if (!_queueDrawerOpen) _beginSeekForwardHold(key);
         _bumpOsdVisibility();
-        return KeyEventResult.handled;
-      }
-    } else if (!hasCtrlAltMeta &&
-        _matchesKey(
-          event,
-          LogicalKeyboardKey.arrowUp,
-          PhysicalKeyboardKey.arrowUp,
-        )) {
-      if (ctrl.mediaVisible) {
+      case ShortcutAction.volumeUp:
         unawaited(ctrl.setVolume(ctrl.playbackState.volume + 5));
         _bumpOsdVisibility();
-        return KeyEventResult.handled;
-      }
-    } else if (!hasCtrlAltMeta &&
-        _matchesKey(
-          event,
-          LogicalKeyboardKey.arrowDown,
-          PhysicalKeyboardKey.arrowDown,
-        )) {
-      if (ctrl.mediaVisible) {
+      case ShortcutAction.volumeDown:
         unawaited(ctrl.setVolume(ctrl.playbackState.volume - 5));
         _bumpOsdVisibility();
-        return KeyEventResult.handled;
-      }
-    } else if (!hasCtrlAltMeta &&
-        (_matchesKey(
-              event,
-              LogicalKeyboardKey.f11,
-              PhysicalKeyboardKey.f11,
-            ) ||
-            _matchesKey(
-              event,
-              LogicalKeyboardKey.keyF,
-              PhysicalKeyboardKey.keyF,
-            ))) {
-      unawaited(ctrl.toggleFullscreen());
-      _bumpOsdVisibility();
-      return KeyEventResult.handled;
-    } else if (isEscape) {
-      // With the queue drawer closed, Escape dismisses the stats panel first
-      // and only then falls through to the original fullscreen exit.
-      if (_statsOverlayMode.value != MediaStatsOverlayMode.hidden) {
-        _statsOverlayMode.value = MediaStatsOverlayMode.hidden;
-        return KeyEventResult.handled;
-      }
-      if (ctrl.windowState.isFullscreen) {
-        unawaited(ctrl.toggleFullscreen());
-        return KeyEventResult.handled;
-      }
-    } else if (isKeyD) {
-      // Ctrl+Shift+D toggles diagnostics from anywhere (even the empty home);
-      // bare D (danmaku visibility) and Ctrl+D (manual search) keep their
-      // existing semantics below.
-      if (keys.isControlPressed &&
-          keys.isShiftPressed &&
-          !keys.isAltPressed &&
-          !keys.isMetaPressed) {
-        _toggleDiagnosticsCenter();
-        return KeyEventResult.handled;
-      }
-      if (ctrl.mediaVisible) {
-        if (keys.isControlPressed &&
-            !keys.isShiftPressed &&
-            !keys.isAltPressed &&
-            !keys.isMetaPressed) {
-          // Ctrl+D raises the manual search modal over the stage; the open OSD
-          // card has to yield first instead of staying visible behind it.
-          _osdPopover.close();
-          ctrl.openManualDanmakuSearch();
-          return KeyEventResult.handled;
-        } else if (!hasCtrlAltMeta) {
-          ctrl.toggleDanmakuVisible();
-          _bumpOsdVisibility();
-          return KeyEventResult.handled;
+      case ShortcutAction.toggleMute:
+        unawaited(ctrl.toggleMute());
+        _bumpOsdVisibility();
+      case ShortcutAction.speedUp:
+        unawaited(ctrl.stepSpeed(faster: true));
+      case ShortcutAction.speedDown:
+        unawaited(ctrl.stepSpeed(faster: false));
+      case ShortcutAction.speedReset:
+        unawaited(ctrl.resetSpeed());
+      case ShortcutAction.frameStepForward:
+        unawaited(ctrl.stepFrame(forward: true));
+      case ShortcutAction.frameStepBackward:
+        unawaited(ctrl.stepFrame(forward: false));
+      case ShortcutAction.cycleQualitySlot:
+        unawaited(ctrl.cycleQualitySlot());
+      case ShortcutAction.holdCompareOriginal:
+        if (_compareKey == null && !_queueDrawerOpen) {
+          _compareKey = key;
+          ctrl.handleHoldCompareKeyDown();
         }
-      }
-    } else if (!hasCtrlAltMeta &&
-        _matchesKey(
-          event,
-          LogicalKeyboardKey.digit1,
-          PhysicalKeyboardKey.digit1,
-        )) {
-      unawaited(ctrl.switchQualitySlot(0));
-      return KeyEventResult.handled;
-    } else if (!hasCtrlAltMeta &&
-        _matchesKey(
-          event,
-          LogicalKeyboardKey.digit2,
-          PhysicalKeyboardKey.digit2,
-        )) {
-      unawaited(ctrl.switchQualitySlot(1));
-      return KeyEventResult.handled;
-    } else if (!hasCtrlAltMeta &&
-        _matchesKey(
-          event,
-          LogicalKeyboardKey.digit3,
-          PhysicalKeyboardKey.digit3,
-        )) {
-      unawaited(ctrl.switchQualitySlot(2));
-      return KeyEventResult.handled;
-    } else if (!hasCtrlAltMeta &&
-        _matchesKey(
-          event,
-          LogicalKeyboardKey.digit4,
-          PhysicalKeyboardKey.digit4,
-        )) {
-      unawaited(ctrl.switchQualitySlot(3));
-      return KeyEventResult.handled;
+      case ShortcutAction.cycleAudioTrack:
+        unawaited(ctrl.cycleAudioTrack());
+      case ShortcutAction.cycleSubtitleTrack:
+        unawaited(ctrl.cycleSubtitleTrack());
+      case ShortcutAction.previousChapter:
+        unawaited(ctrl.previousChapter());
+      case ShortcutAction.nextChapter:
+        unawaited(ctrl.nextChapter());
+      case ShortcutAction.skipChapterSegment:
+        unawaited(ctrl.skipCurrentChapterSegment());
+      case ShortcutAction.takeScreenshot:
+        unawaited(ctrl.captureScreenshot());
+      case ShortcutAction.subDelayDecrease:
+        unawaited(ctrl.adjustSubDelay(-0.1));
+      case ShortcutAction.subDelayIncrease:
+        unawaited(ctrl.adjustSubDelay(0.1));
+      case ShortcutAction.audioDelayDecrease:
+        unawaited(ctrl.adjustAudioDelay(-0.05));
+      case ShortcutAction.audioDelayIncrease:
+        unawaited(ctrl.adjustAudioDelay(0.05));
+      case ShortcutAction.toggleStats:
+        _toggleStats(key);
+      case ShortcutAction.statsPagePrev:
+        _statsOverlayKey.currentState?.cyclePage(-1);
+      case ShortcutAction.statsPageNext:
+        _statsOverlayKey.currentState?.cyclePage(1);
+      case ShortcutAction.toggleDanmaku:
+        ctrl.toggleDanmakuVisible();
+        _bumpOsdVisibility();
+      case ShortcutAction.openDanmakuSearch:
+        _osdPopover.close();
+        ctrl.openManualDanmakuSearch();
+      case ShortcutAction.toggleFullscreen:
+        unawaited(ctrl.toggleFullscreen());
+        _bumpOsdVisibility();
+      case ShortcutAction.openDiagnostics:
+        _toggleDiagnosticsCenter();
+      case ShortcutAction.emergencyPassthrough:
+      case ShortcutAction.switchQualitySlot1:
+      case ShortcutAction.switchQualitySlot2:
+      case ShortcutAction.switchQualitySlot3:
+      case ShortcutAction.switchQualitySlot4:
+      case ShortcutAction.switchQualitySlot5:
+      case ShortcutAction.switchQualitySlot6:
+      case ShortcutAction.switchQualitySlot7:
+      case ShortcutAction.switchQualitySlot8:
+      case ShortcutAction.switchQualitySlot9:
+        unawaited(ctrl.switchQualitySlot(action.qualitySlotIndex!));
     }
+    return KeyEventResult.handled;
+  }
 
-    return KeyEventResult.ignored;
+  void _toggleStats(PhysicalKeyboardKey key) {
+    // The primary binding (I by default) toggles temporary stats. The
+    // secondary binding (T by default) toggles pinned stats.
+    final keyboard = HardwareKeyboard.instance;
+    final chord = ShortcutChord(
+      usbHidUsage: key.usbHidUsage,
+      ctrl: keyboard.isControlPressed,
+      alt: keyboard.isAltPressed,
+      shift: keyboard.isShiftPressed,
+      meta: keyboard.isMetaPressed,
+    );
+    final binding = _shortcuts.config.bindingFor(ShortcutAction.toggleStats);
+    final mode = _statsOverlayMode.value;
+    if (binding.secondary == chord) {
+      _statsOverlayMode.value = mode == MediaStatsOverlayMode.pinned
+          ? MediaStatsOverlayMode.hidden
+          : MediaStatsOverlayMode.pinned;
+    } else {
+      _statsOverlayMode.value = mode == MediaStatsOverlayMode.hidden
+          ? MediaStatsOverlayMode.temporary
+          : MediaStatsOverlayMode.hidden;
+    }
+  }
+
+  void _handleStagePointerSignal(PointerSignalEvent event) {
+    final ctrl = widget.controller;
+    if (event is! PointerScrollEvent ||
+        event.scrollDelta.dy == 0 ||
+        !ctrl.mediaVisible ||
+        _controlCenterOpen ||
+        _queueDrawerOpen ||
+        _searchDialogOpen ||
+        _osdPopover.isOpen ||
+        _statsOverlayMode.value != MediaStatsOverlayMode.hidden) {
+      return;
+    }
+    final action = _shortcuts.config.mouseWheelAction;
+    if (action == MouseWheelAction.none) return;
+    GestureBinding.instance.pointerSignalResolver.register(event, (_) {
+      final delta = event.scrollDelta.dy < 0 ? 5 : -5;
+      switch (action) {
+        case MouseWheelAction.volume:
+          unawaited(ctrl.setVolume(ctrl.playbackState.volume + delta));
+        case MouseWheelAction.seek:
+          unawaited(ctrl.seekBy(Duration(seconds: delta)));
+        case MouseWheelAction.none:
+          return;
+      }
+      _bumpOsdVisibility();
+    });
+  }
+
+  void _handleStageDoubleTap() {
+    final ctrl = widget.controller;
+    if (ctrl.windowState.isPip) {
+      unawaited(ctrl.togglePictureInPicture());
+    } else {
+      switch (_shortcuts.config.mouseDoubleClickAction) {
+        case MouseDoubleClickAction.toggleFullscreen:
+          unawaited(ctrl.toggleFullscreen());
+        case MouseDoubleClickAction.togglePlayPause:
+          unawaited(ctrl.togglePlayPause());
+        case MouseDoubleClickAction.none:
+          return;
+      }
+    }
+    _bumpOsdVisibility();
   }
 
   @override
   Widget build(BuildContext context) {
+    if (context.getInheritedWidgetOfExactType<VelaAppearanceScope>() != null) {
+      return _buildShell();
+    }
+    return ValueListenableBuilder<AppearancePreferences>(
+      valueListenable: _appearance.preferencesListenable,
+      child: _buildShell(),
+      builder: (context, appearance, child) => VelaAppearanceScope(
+        tokens: VelaVisualTokens.fromPreferences(appearance),
+        child: child!,
+      ),
+    );
+  }
+
+  Widget _buildShell() {
     final ctrl = widget.controller;
     return ListenableBuilder(
       listenable: ctrl,
@@ -1146,6 +1211,8 @@ class _VelaShellPageState extends State<VelaShellPage>
                   Positioned.fill(
                     child: ControlCenterOverlay(
                       controller: ctrl,
+                      shortcutCoordinator: _shortcuts,
+                      appearanceStore: _appearance,
                       enhancementStatus: ctrl.enhancementStatus,
                       initialSection: _controlCenterSection,
                       initialShowDiagnostics: _showControlCenterDiagnostics,
@@ -1221,40 +1288,36 @@ class _VelaShellPageState extends State<VelaShellPage>
             children: <Widget>[
               // Pure alpha=0 cutout revealing Plan B Win32 Vulkan VideoHostWindow.
               Positioned.fill(
-                child: GestureDetector(
-                  behavior: HitTestBehavior.translucent,
-                  onTap: () {
-                    if (_isTextInputFocused() || _danmakuFocusNode.hasFocus) {
-                      _dismissTextInput();
-                      return;
-                    }
-                    _shellFocusNode.requestFocus();
-                    unawaited(ctrl.togglePlayPause());
-                    _bumpOsdVisibility();
-                  },
-                  onDoubleTap: () {
-                    if (ctrl.windowState.isPip) {
-                      unawaited(ctrl.togglePictureInPicture());
-                    } else {
-                      unawaited(ctrl.toggleFullscreen());
-                    }
-                    _bumpOsdVisibility();
-                  },
-                  onLongPressStart: (_) {
-                    if (_isTextInputFocused() || _danmakuFocusNode.hasFocus) {
-                      return;
-                    }
-                    _shellFocusNode.requestFocus();
-                    _startSpeedBoost();
-                    _bumpOsdVisibility();
-                  },
-                  onLongPressEnd: (_) => _endSpeedBoost(),
-                  onLongPressCancel: _endSpeedBoost,
-                  // Alpha=1 cutout; must stay transparent on every fullscreen
-                  // transition, otherwise the native Vulkan host is covered.
-                  child: const ColoredBox(
-                    key: ValueKey<String>('plan-b-stage-cutout'),
-                    color: Color(0x01000000),
+                child: Listener(
+                  onPointerSignal: _handleStagePointerSignal,
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.translucent,
+                    onTap: () {
+                      if (_isTextInputFocused() || _danmakuFocusNode.hasFocus) {
+                        _dismissTextInput();
+                        return;
+                      }
+                      _shellFocusNode.requestFocus();
+                      unawaited(ctrl.togglePlayPause());
+                      _bumpOsdVisibility();
+                    },
+                    onDoubleTap: _handleStageDoubleTap,
+                    onLongPressStart: (_) {
+                      if (_isTextInputFocused() || _danmakuFocusNode.hasFocus) {
+                        return;
+                      }
+                      _shellFocusNode.requestFocus();
+                      _pointerBoosting = true;
+                      _startSpeedBoost();
+                      _bumpOsdVisibility();
+                    },
+                    onLongPressEnd: (_) => _releasePointerBoost(),
+                    onLongPressCancel: _releasePointerBoost,
+                    // Keep the Plan B cutout transparent across fullscreen.
+                    child: const ColoredBox(
+                      key: ValueKey<String>('plan-b-stage-cutout'),
+                      color: Color(0x01000000),
+                    ),
                   ),
                 ),
               ),
@@ -1327,13 +1390,23 @@ class _VelaShellPageState extends State<VelaShellPage>
                 left: 18,
                 child: VelaLeftSlideToast(toast: ctrl.activeToast),
               ),
-              if (_speedBoosting)
-                const Positioned(
-                  top: 18,
-                  left: 0,
-                  right: 0,
-                  child: IgnorePointer(child: Center(child: _SpeedBoostBadge())),
+              Positioned(
+                top: 18,
+                left: 0,
+                right: 0,
+                child: IgnorePointer(
+                  child: Center(
+                    child: ValueListenableBuilder<HoldCompareState>(
+                      valueListenable: ctrl.holdCompareListenable,
+                      child: _speedBoosting ? _SpeedBoostBadge(_boostRate) : null,
+                      builder: (context, compare, boostBadge) =>
+                          compare.isComparing
+                              ? const _SpeedBoostBadge.original()
+                              : boostBadge ?? const SizedBox.shrink(),
+                    ),
+                  ),
                 ),
+              ),
               if (showEndPage)
                 Positioned.fill(
                   child: PlaybackEndOverlay(
@@ -1537,13 +1610,21 @@ class _PauseTvWatermarkPainter extends CustomPainter {
 }
 
 class _SpeedBoostBadge extends StatelessWidget {
-  const _SpeedBoostBadge();
+  const _SpeedBoostBadge(double rate) : boostRate = rate;
+  const _SpeedBoostBadge.original() : boostRate = null;
+
+  final double? boostRate;
 
   @override
   Widget build(BuildContext context) {
+    final rate = boostRate;
+    final rateLabel = rate != null && rate == rate.truncateToDouble()
+        ? rate.toInt().toString()
+        : '$rate';
+    final tokens = VelaAppearanceScope.of(context);
     return TweenAnimationBuilder<double>(
       tween: Tween<double>(begin: 0.0, end: 1.0),
-      duration: const Duration(milliseconds: 160),
+      duration: tokens.effectiveDuration(const Duration(milliseconds: 160)),
       curve: Curves.easeOutCubic,
       builder: (context, t, child) {
         return Opacity(
@@ -1558,18 +1639,20 @@ class _SpeedBoostBadge extends StatelessWidget {
           borderRadius: BorderRadius.circular(999),
           border: Border.all(color: const Color(0x33FFFFFF)),
         ),
-        child: const Row(
+        child: Row(
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
             Icon(
-              Icons.keyboard_double_arrow_right_rounded,
+              rate == null
+                  ? Icons.compare_rounded
+                  : Icons.keyboard_double_arrow_right_rounded,
               size: 16,
-              color: Color(0xFF00AEEC),
+              color: const Color(0xFF00AEEC),
             ),
-            SizedBox(width: 4),
+            const SizedBox(width: 4),
             Text(
-              '2x 快进中',
-              style: TextStyle(
+              rate == null ? '原画对比中 (S0)' : '${rateLabel}x 快进中',
+              style: const TextStyle(
                 color: Colors.white,
                 fontSize: 12,
                 fontWeight: FontWeight.w600,
