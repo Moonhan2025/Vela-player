@@ -14,6 +14,8 @@
 #include "video_host_window.h"
 #include "win32_window.h"
 
+class DropTarget;
+
 struct StoredWindowBounds {
   RECT rect;
   bool maximized;
@@ -38,6 +40,8 @@ class FlutterWindow : public Win32Window {
                          LPARAM const lparam) noexcept override;
 
  private:
+  friend class DropTarget;
+
   bool Show();
   std::optional<StoredWindowBounds> GetWindowBounds() const;
   bool SetWindowBounds(const StoredWindowBounds& bounds);
@@ -53,7 +57,9 @@ class FlutterWindow : public Win32Window {
   void SyncVideoHost(bool check_z_order = false);
   void EmitWindowStateIfChanged(bool force = false);
   flutter::EncodableMap BuildWindowStateMap() const;
-  void HandleDropFiles(HDROP drop);
+  bool HandleDropFiles(HDROP drop, bool finish_drop = true);
+  void EmitFileDragState(bool dragging, double x = 0, double y = 0);
+  void ScheduleFileDragLeave();
   bool ToggleFullscreen();
   bool TogglePictureInPicture();
   void ExitPipIfActive();
@@ -67,6 +73,9 @@ class FlutterWindow : public Win32Window {
   VideoHostWindow video_host_;
   HWND child_hwnd_ = nullptr;
   WNDPROC original_child_proc_ = nullptr;
+  DropTarget* drop_target_ = nullptr;
+  bool file_dragging_ = false;
+  bool file_drag_leave_pending_ = false;
 
   int stage_left_ = 0;
   int stage_top_ = 0;

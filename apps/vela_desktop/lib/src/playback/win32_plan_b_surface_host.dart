@@ -1,15 +1,35 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:vela_core/vela_core.dart';
 
 import 'gpu_compat.dart';
 
+@immutable
+final class FileDragHoverState {
+  const FileDragHoverState({required this.isDragging, this.logicalPosition});
+
+  static const FileDragHoverState idle = FileDragHoverState(isDragging: false);
+
+  final bool isDragging;
+  final Offset? logicalPosition;
+
+  @override
+  bool operator ==(Object other) =>
+      other is FileDragHoverState &&
+      isDragging == other.isDragging &&
+      logicalPosition == other.logicalPosition;
+
+  @override
+  int get hashCode => Object.hash(isDragging, logicalPosition);
+}
+
 /// Windows Plan B [NativeVideoSurfaceHost] backed by `vela/plan_b_surface`.
 ///
 /// Coordinates the independent `WS_POPUP` Win32 Vulkan video host window
 /// (`VELA_PLAN_B_VIDEO_HOST`) directly behind the DWM-transparent Flutter window
-/// and forwards native file drop (`WM_DROPFILES`) events.
+/// and forwards native file drag and drop events.
 class Win32PlanBSurfaceHost
     implements NativeVideoSurfaceHost, NativeWindowGeometry {
   Win32PlanBSurfaceHost({
@@ -23,6 +43,10 @@ class Win32PlanBSurfaceHost
       StreamController<WindowStateSnapshot>.broadcast();
   final StreamController<List<String>> _droppedFilesController =
       StreamController<List<String>>.broadcast();
+
+  final _fileDragHover = ValueNotifier<FileDragHoverState>(
+    FileDragHoverState.idle,
+  );
 
   WindowStateSnapshot _windowState = const WindowStateSnapshot();
   PhysicalSurfaceRect? _pendingStageRect;
@@ -40,7 +64,10 @@ class Win32PlanBSurfaceHost
   Stream<WindowStateSnapshot> get windowStateStream =>
       _windowStateController.stream;
 
-  /// Emits file paths dropped onto the native Win32 window (`WM_DROPFILES`).
+  ValueListenable<FileDragHoverState> get fileDragHoverListenable =>
+      _fileDragHover;
+
+  /// Emits file paths dropped onto the native Win32 window.
   Stream<List<String>> get droppedFilesStream => _droppedFilesController.stream;
 
   /// Invoked when the native window finished an interactive move/resize so
@@ -50,6 +77,24 @@ class Win32PlanBSurfaceHost
 
   Future<dynamic> _handleNativeCall(MethodCall call) async {
     if (_disposed) return null;
+    if (call.method == 'onFileDragStateChanged') {
+      final raw = call.arguments;
+      if (raw is Map<Object?, Object?> && raw['isDragging'] == true) {
+        final x = raw['x'];
+        final y = raw['y'];
+        final position =
+            x is num && y is num && x.isFinite && y.isFinite && x >= 0 && y >= 0
+            ? Offset(x.toDouble(), y.toDouble())
+            : null;
+        _fileDragHover.value = FileDragHoverState(
+          isDragging: true,
+          logicalPosition: position,
+        );
+      } else {
+        _fileDragHover.value = FileDragHoverState.idle;
+      }
+      return null;
+    }
     if (call.method == 'onWindowCloseRequested') {
       await (onCloseRequested ?? closeWindow)();
       return null;
@@ -72,6 +117,7 @@ class Win32PlanBSurfaceHost
         );
       }
     } else if (call.method == 'onFilesDropped') {
+      _fileDragHover.value = FileDragHoverState.idle;
       final raw = call.arguments;
       if (raw is List<Object?>) {
         final paths = raw
@@ -348,6 +394,7 @@ class Win32PlanBSurfaceHost
     if (_disposed) return;
     _disposed = true;
     _channel.setMethodCallHandler(null);
+    _fileDragHover.dispose();
     await _windowStateController.close();
     await _droppedFilesController.close();
   }

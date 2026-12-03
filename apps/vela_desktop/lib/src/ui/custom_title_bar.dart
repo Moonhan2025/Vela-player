@@ -139,6 +139,7 @@ class _CustomTitleBarState extends State<CustomTitleBar> {
     final controller = widget.controller;
     final release = _release;
     final playing = controller.mediaVisible;
+    final fullscreen = controller.windowState.isFullscreen;
     return SizedBox(
       height: playing ? CustomTitleBar.playbackScrimHeight : _barHeight,
       child: Stack(
@@ -278,7 +279,7 @@ class _CustomTitleBarState extends State<CustomTitleBar> {
                       active: controller.windowState.isPip,
                       onTap: () => unawaited(controller.togglePictureInPicture()),
                     ),
-                  if (!controller.windowState.isFullscreen) ...<Widget>[
+                  if (!fullscreen) ...<Widget>[
                     _TitleBarAction(
                       tooltip: '最小化',
                       icon: Icons.remove,
@@ -292,13 +293,19 @@ class _CustomTitleBarState extends State<CustomTitleBar> {
                       iconSize: 13,
                       onTap: () => unawaited(controller.toggleMaximizeWindow()),
                     ),
+                  ] else if (!playing)
+                    _TitleBarAction(
+                      tooltip: '退出全屏 (F11)',
+                      icon: Icons.fullscreen_exit_rounded,
+                      onTap: () => unawaited(controller.toggleFullscreen()),
+                    ),
+                  if (!fullscreen || !playing)
                     _TitleBarAction(
                       tooltip: '关闭',
                       icon: Icons.close,
                       hoverColor: const Color(0xFFC42B1C),
                       onTap: () => unawaited(controller.closeWindow()),
                     ),
-                  ],
                 ],
               ),
             ),

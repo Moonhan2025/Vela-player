@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show ValueListenable;
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:vela_core/vela_core.dart';
@@ -8,6 +9,7 @@ import 'package:vela_core/vela_core.dart';
 import '../app/vela_player_controller.dart';
 import '../media/local_file_media_source_provider.dart';
 import '../media/recent_thumb_cache.dart';
+import '../playback/win32_plan_b_surface_host.dart';
 import 'appearance_tokens_ext.dart';
 import 'vela_brand_mark.dart';
 
@@ -22,6 +24,8 @@ class EmptyStageHome extends StatelessWidget {
     this.onOpenControlCenter,
     this.brandMarkKey,
     this.hideBrandMark = false,
+    this.backgroundTexture = HomeBackgroundTexture.precisionGrid,
+    this.fileDragHoverListenable,
   });
 
   final VelaPlayerController controller;
@@ -30,11 +34,25 @@ class EmptyStageHome extends StatelessWidget {
   final VoidCallback? onOpenControlCenter;
   final GlobalKey? brandMarkKey;
   final bool hideBrandMark;
+  final HomeBackgroundTexture backgroundTexture;
+  final ValueListenable<FileDragHoverState>? fileDragHoverListenable;
 
   @override
   Widget build(BuildContext context) {
     final recent = controller.historyStore.seriesEntries;
     final tokens = VelaAppearanceScope.of(context);
+
+    final host = controller.playerBackend.surfaceHost;
+    final hover = fileDragHoverListenable ??
+        (host is Win32PlanBSurfaceHost ? host.fileDragHoverListenable : null);
+
+    Widget buildHeroCard(bool isDragging) => _HeroDropCard(
+      controller: controller,
+      onOpenControlCenter: onOpenControlCenter,
+      brandMarkKey: brandMarkKey,
+      hideBrandMark: hideBrandMark,
+      isDragging: isDragging,
+    );
 
     return ColoredBox(
       key: const ValueKey<String>('empty-stage-mask'),
@@ -67,6 +85,12 @@ class EmptyStageHome extends StatelessWidget {
               ),
             ),
           ),
+          if (!tokens.oledPureBlack &&
+              backgroundTexture == HomeBackgroundTexture.precisionGrid)
+            const RepaintBoundary(
+              key: ValueKey<String>('empty-stage-precision-grid'),
+              child: CustomPaint(painter: _PrecisionGridPainter()),
+            ),
           Center(
             child: SingleChildScrollView(
               padding: const EdgeInsets.symmetric(horizontal: 36, vertical: 28),
@@ -76,12 +100,14 @@ class EmptyStageHome extends StatelessWidget {
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: <Widget>[
-                    _HeroDropCard(
-                      controller: controller,
-                      onOpenControlCenter: onOpenControlCenter,
-                      brandMarkKey: brandMarkKey,
-                      hideBrandMark: hideBrandMark,
-                    ),
+                    if (hover == null)
+                      buildHeroCard(false)
+                    else
+                      ValueListenableBuilder<FileDragHoverState>(
+                        valueListenable: hover,
+                        builder: (context, state, _) =>
+                            buildHeroCard(state.isDragging),
+                      ),
                     const SizedBox(height: 24),
                     _RecentWatchSection(
                       entries: recent,
@@ -101,27 +127,61 @@ class EmptyStageHome extends StatelessWidget {
   }
 }
 
+class _PrecisionGridPainter extends CustomPainter {
+  const _PrecisionGridPainter();
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    const spacing = 12;
+    final minorLines = Path();
+    final majorLines = Path();
+    for (var x = spacing; x < size.width; x += spacing) {
+      (x % (spacing * 4) == 0 ? majorLines : minorLines)
+        ..moveTo(x.toDouble(), 0)
+        ..lineTo(x.toDouble(), size.height);
+    }
+    for (var y = spacing; y < size.height; y += spacing) {
+      (y % (spacing * 4) == 0 ? majorLines : minorLines)
+        ..moveTo(0, y.toDouble())
+        ..lineTo(size.width, y.toDouble());
+    }
+    final paint = Paint()
+      ..style = PaintingStyle.stroke
+      ..color = const Color(0x06FFFFFF);
+    canvas.drawPath(minorLines, paint);
+    canvas.drawPath(majorLines, paint..color = const Color(0x0BFFFFFF));
+  }
+
+  @override
+  bool shouldRepaint(_PrecisionGridPainter oldDelegate) => false;
+}
+
 class _HeroDropCard extends StatelessWidget {
   const _HeroDropCard({
     required this.controller,
     required this.brandMarkKey,
     required this.hideBrandMark,
     this.onOpenControlCenter,
+    required this.isDragging,
   });
 
   final VelaPlayerController controller;
+  final bool isDragging;
   final VoidCallback? onOpenControlCenter;
   final GlobalKey? brandMarkKey;
   final bool hideBrandMark;
 
   @override
   Widget build(BuildContext context) {
+    final accent = VelaAppearanceScope.of(context).accentColor;
     return Container(
       padding: const EdgeInsets.all(26),
       decoration: BoxDecoration(
         color: const Color(0xFF14161D),
         borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: const Color(0x1EFFFFFF)),
+        border: Border.all(
+          color: isDragging ? accent : const Color(0x1EFFFFFF),
+        ),
         boxShadow: const <BoxShadow>[
           BoxShadow(
             color: Color(0x55000000),
@@ -140,11 +200,11 @@ class _HeroDropCard extends StatelessWidget {
                 child: VelaBrandMark(key: brandMarkKey, showAmbientGlow: true),
               ),
               const SizedBox(width: 14),
-              const Expanded(
+              Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
-                    Text(
+                    const Text(
                       'Vela',
                       style: TextStyle(
                         color: Colors.white,
@@ -152,12 +212,12 @@ class _HeroDropCard extends StatelessWidget {
                         fontWeight: FontWeight.w700,
                       ),
                     ),
-                    if (kEmptyStageHomeSubtitle != '') ...[
-                      SizedBox(height: 4),
+                    if (isDragging || kEmptyStageHomeSubtitle != '') ...[
+                      const SizedBox(height: 4),
                       Text(
-                        kEmptyStageHomeSubtitle,
+                        isDragging ? '松开立即播放' : kEmptyStageHomeSubtitle,
                         style: TextStyle(
-                          color: Colors.white60,
+                          color: isDragging ? accent : Colors.white60,
                           fontSize: VelaTypographyTokens.body,
                         ),
                       ),
@@ -173,25 +233,35 @@ class _HeroDropCard extends StatelessWidget {
             runSpacing: 10,
             crossAxisAlignment: WrapCrossAlignment.center,
             children: <Widget>[
-              FilledButton.icon(
-                style: FilledButton.styleFrom(
-                  backgroundColor: VelaAppearanceScope.of(context).accentColor,
-                  foregroundColor: Colors.white,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 20,
-                    vertical: 14,
-                  ),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12),
-                  ),
+              DecoratedBox(
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(12),
+                  boxShadow: isDragging
+                      ? <BoxShadow>[
+                          BoxShadow(color: accent.withAlpha(0x66), blurRadius: 8),
+                        ]
+                      : null,
                 ),
-                onPressed: controller.busy
-                    ? null
-                    : () => unawaited(controller.pickAndOpenLocalVideo()),
-                icon: const Icon(Icons.folder_open_rounded, size: 18),
-                label: const Text(
-                  '打开本地视频',
-                  style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+                child: FilledButton.icon(
+                  style: FilledButton.styleFrom(
+                    backgroundColor: accent,
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 20,
+                      vertical: 14,
+                    ),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                  ),
+                  onPressed: controller.busy
+                      ? null
+                      : () => unawaited(controller.pickAndOpenLocalVideo()),
+                  icon: const Icon(Icons.folder_open_rounded, size: 18),
+                  label: const Text(
+                    '打开本地视频',
+                    style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+                  ),
                 ),
               ),
               if (onOpenControlCenter != null)
@@ -256,12 +326,13 @@ class _RecentWatchSection extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final tokens = VelaAppearanceScope.of(context);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
         Row(
           children: <Widget>[
-            const Icon(Icons.history_rounded, size: 16, color: Color(0xFF00AEEC)),
+            Icon(Icons.history_rounded, size: 16, color: tokens.accentColor),
             const SizedBox(width: 8),
             const Text(
               '最近观看',
@@ -382,7 +453,7 @@ class _RecentCardState extends State<_RecentCard> {
             borderRadius: BorderRadius.circular(12),
             border: Border.all(
               color: _hovered
-                  ? const Color(0x8800AEEC)
+                  ? tokens.accentColor.withAlpha(0x88)
                   : const Color(0x18FFFFFF),
             ),
           ),

@@ -1,6 +1,7 @@
 #include <flutter/dart_project.h>
 #include <flutter/flutter_view_controller.h>
 #include <windows.h>
+#include <ole2.h>
 
 #include <array>
 #include <charconv>
@@ -278,7 +279,11 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
     CreateAndAttachConsole();
   }
 
-  ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+  const HRESULT ole_result = ::OleInitialize(nullptr);
+  if (FAILED(ole_result)) {
+    PlanBLog(L"file drop: OLE initialization failed hr=%08lx",
+             static_cast<unsigned long>(ole_result));
+  }
 
   flutter::DartProject project(L"data");
 
@@ -318,6 +323,8 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
       logical_y_raw > 0 ? static_cast<unsigned int>(logical_y_raw) : 0u;
   Win32Window::Point origin(logical_x, logical_y);
   if (!window.Create(L"Vela", origin, size)) {
+    window.Destroy();
+    if (SUCCEEDED(ole_result)) ::OleUninitialize();
     return EXIT_FAILURE;
   }
   window.SetQuitOnClose(true);
@@ -328,7 +335,8 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
     ::DispatchMessage(&msg);
   }
 
-  ::CoUninitialize();
+  window.Destroy();
+  if (SUCCEEDED(ole_result)) ::OleUninitialize();
   // The danmu_api sidecar is spawned as a child of this process; Windows does
   // not reap children when the parent exits. Terminate it on normal shutdown so
   // it cannot keep port 9321 or lock files during an uninstall/update.
