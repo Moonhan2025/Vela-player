@@ -85,6 +85,7 @@ class MediaDisplayInfo {
     this.episodeNumber,
     this.isSpecialOrExtra = false,
     this.claims,
+    this.failureReason,
   });
 
   factory MediaDisplayInfo.filenameFallback({
@@ -92,18 +93,22 @@ class MediaDisplayInfo {
     required String rawPathOrFileName,
     String? seriesFolderKey,
     FilenameMediaClaims? claims,
+    String? failureReason,
   }) {
     final parsed = claims ?? MediaTitleSanitizer.parseFilename(rawPathOrFileName);
     return MediaDisplayInfo(
       identityKey: identityKey,
       seriesFolderKey: seriesFolderKey,
-      primaryTitle: parsed.rawFileName,
+      primaryTitle: failureReason != null && parsed.cleanSeriesTitle.isNotEmpty
+          ? parsed.cleanSeriesTitle
+          : parsed.rawFileName,
       originalFileName: parsed.rawFileName,
       source: DisplayTitleSource.filenameFallback,
       confidence: 0.0,
       episodeNumber: parsed.episodeNumber,
       isSpecialOrExtra: parsed.isSpecialOrExtra,
       claims: parsed,
+      failureReason: failureReason,
     );
   }
 
@@ -130,6 +135,7 @@ class MediaDisplayInfo {
   final int? episodeNumber;
   final bool isSpecialOrExtra;
   final FilenameMediaClaims? claims;
+  final String? failureReason;
 
   /// True when the UI should render [originalFileName] as a subtitle beneath
   /// [primaryTitle].
@@ -167,6 +173,7 @@ class MediaDisplayInfo {
       episodeNumber: episodeNumber,
       isSpecialOrExtra: isSpecialOrExtra,
       claims: claims,
+      failureReason: failureReason,
     );
   }
 
@@ -183,6 +190,7 @@ class MediaDisplayInfo {
         'confidence': confidence,
         if (episodeNumber != null) 'episodeNumber': episodeNumber,
         'isSpecialOrExtra': isSpecialOrExtra,
+        if (failureReason != null) 'failureReason': failureReason,
       };
 
   static MediaDisplayInfo? fromJson(Object? raw) {
@@ -229,6 +237,10 @@ class MediaDisplayInfo {
       confidence: (raw['confidence'] as num?)?.toDouble() ?? 0.0,
       episodeNumber: (raw['episodeNumber'] as num?)?.toInt(),
       isSpecialOrExtra: raw['isSpecialOrExtra'] == true,
+      failureReason: switch (raw['failureReason']) {
+        final String reason => reason,
+        _ => null,
+      },
     );
   }
 
@@ -255,6 +267,7 @@ class MediaDisplayInfo {
           confidence == other.confidence &&
           episodeNumber == other.episodeNumber &&
           isSpecialOrExtra == other.isSpecialOrExtra &&
+          failureReason == other.failureReason &&
           claims == other.claims &&
           alternateTitles.length == other.alternateTitles.length &&
           Iterable<int>.generate(alternateTitles.length).every(
@@ -276,6 +289,7 @@ class MediaDisplayInfo {
         episodeNumber,
         isSpecialOrExtra,
         claims,
+        failureReason,
       );
 }
 

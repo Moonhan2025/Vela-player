@@ -9,6 +9,12 @@ import 'package:vela_core/vela_core.dart';
 import '../app/app_version.dart';
 import '../quality/windows_proxy_resolver.dart';
 
+typedef BangumiSubjectLookup = ({
+  BangumiSubjectCandidate? subject,
+  String? failureReason,
+  bool invalid,
+});
+
 /// Thin HTTP adapter for the official Bangumi subject search API.
 ///
 /// Reuse audit (AGENTS.md §7): `package:http` is already a dependency and the
@@ -21,7 +27,7 @@ import '../quality/windows_proxy_resolver.dart';
 /// Privacy: only the path-free `cleanKeyword` produced by
 /// [BangumiTitleMatcher] / `MediaTitleSanitizer` is ever transmitted; this
 /// adapter never inspects or concatenates local file paths.
-class HttpBangumiSearchClient implements BangumiSearchClient {
+class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
   HttpBangumiSearchClient({
     http.Client? client,
     this.baseUrl = 'https://api.bgm.tv',
@@ -71,61 +77,90 @@ class HttpBangumiSearchClient implements BangumiSearchClient {
   }
 
   @override
-  Future<List<BangumiSubjectCandidate>> searchAnime(String cleanKeyword) async {
+  Future<List<BangumiSubjectCandidate>> searchAnime(
+    String cleanKeyword, {
+    Future<void>? abortTrigger,
+  }) async {
     final keyword = cleanKeyword.trim();
     if (keyword.isEmpty) return const <BangumiSubjectCandidate>[];
 
-    final client = await _ensureClient();
-    final http.Response response;
-    try {
-      response = await client
-          .post(
-            searchUri,
-            headers: const <String, String>{
-              'User-Agent': userAgent,
-              'Accept': 'application/json',
-              'Content-Type': 'application/json',
-            },
-            body: jsonEncode(<String, Object?>{
-              'keyword': keyword,
-              'filter': <String, Object?>{
-                'type': <int>[2], // 2 = Anime
-              },
-            }),
-          )
-          .timeout(timeout);
-    } catch (_) {
-      // Offline, DNS failure, TLS error, timeout: degrade silently.
-      return const <BangumiSubjectCandidate>[];
-    }
-    if (response.statusCode != 200) return const <BangumiSubjectCandidate>[];
-
-    final Object? decoded;
-    try {
-      decoded = jsonDecode(utf8.decode(response.bodyBytes, allowMalformed: true));
-    } catch (_) {
-      return const <BangumiSubjectCandidate>[];
-    }
-    if (decoded is! Map<Object?, Object?>) {
-      return const <BangumiSubjectCandidate>[];
-    }
-    final data = decoded['data'];
+    final request = http.AbortableRequest(
+      'POST',
+      searchUri,
+      abortTrigger: abortTrigger,
+    )
+      ..headers['Content-Type'] = 'application/json'
+      ..body = jsonEncode(<String, Object?>{
+        'keyword': keyword,
+        'filter': <String, Object?>{'type': <int>[2]},
+      });
+    final decoded = await _readResponse(request);
+    final data = decoded.body?['data'];
     if (data is! List<Object?>) return const <BangumiSubjectCandidate>[];
+    return [for (final entry in data) ?_parseCandidate(entry)];
+  }
 
-    final candidates = <BangumiSubjectCandidate>[];
-    for (final entry in data) {
-      final candidate = _parseCandidate(entry);
-      if (candidate != null) candidates.add(candidate);
+  /// Redirects are evidence of an obsolete binding. Never follow Location.
+  Future<BangumiSubjectLookup> lookupAnimeSubject(
+    int id, {
+    Future<void>? abortTrigger,
+  }) async {
+    final request = http.AbortableRequest(
+      'GET',
+      Uri.parse('$baseUrl/v0/subjects/$id'),
+      abortTrigger: abortTrigger,
+    )..followRedirects = false;
+    final response = await _readResponse(request);
+    if (const {301, 302, 303, 307, 308}.contains(response.status)) {
+      return (subject: null, failureReason: 'bangumi_subject_redirect', invalid: true);
     }
-    return candidates;
+    if (response.status == 404 || response.status == 410) {
+      return (subject: null, failureReason: 'bangumi_subject_missing', invalid: true);
+    }
+    final actualId = response.body?['id'];
+    if (actualId is int && actualId != id) {
+      return (subject: null, failureReason: 'bangumi_subject_id_mismatch', invalid: true);
+    }
+    final subject = _parseCandidate(response.body);
+    return (
+      subject: subject,
+      failureReason: subject == null ? 'bangumi_subject_unavailable' : null,
+      invalid: false,
+    );
+  }
+
+  Future<({int status, Map<Object?, Object?>? body})> _readResponse(
+    http.BaseRequest request,
+  ) async {
+    request.headers.addAll(const {
+      'User-Agent': userAgent,
+      'Accept': 'application/json',
+    });
+    try {
+      final client = await _ensureClient();
+      return await client.send(request).then((response) async {
+        if (response.statusCode != 200) {
+          unawaited(response.stream.listen((_) {}).cancel());
+          return (status: response.statusCode, body: null);
+        }
+        final bytes = await response.stream.toBytes();
+        final decoded = jsonDecode(utf8.decode(bytes));
+        return (status: 200, body: decoded is Map<Object?, Object?> ? decoded : null);
+      }).timeout(timeout);
+    } catch (_) {
+      return (status: 0, body: null);
+    }
   }
 
   BangumiSubjectCandidate? _parseCandidate(Object? raw) {
     if (raw is! Map<Object?, Object?>) return null;
-    final id = (raw['id'] as num?)?.toInt();
-    final name = raw['name'] as String?;
-    if (id == null || id <= 0 || name == null) return null;
-    final nameCn = (raw['name_cn'] as String?)?.trim() ?? '';
+    final id = raw['id'];
+    final name = raw['name'];
+    if (id is! int || id <= 0 || name is! String) return null;
+    final nameCn = switch (raw['name_cn']) {
+      final String value => value.trim(),
+      _ => '',
+    };
     final aliases = <String>{};
     void addAlias(Object? value) {
       if (value is! String) return;
@@ -167,7 +202,7 @@ class HttpBangumiSearchClient implements BangumiSearchClient {
       id: id,
       name: name,
       nameCn: nameCn,
-      type: (raw['type'] as num?)?.toInt() ?? 2,
+      type: raw['type'] is int ? raw['type'] as int : 2,
       aliases: List<String>.unmodifiable(aliases),
       coverUrl: coverUrl,
     );

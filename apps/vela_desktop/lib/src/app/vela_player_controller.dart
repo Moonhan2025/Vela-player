@@ -560,14 +560,30 @@ class VelaPlayerController extends ChangeNotifier {
   ValueListenable<Map<String, MediaDisplayInfo>> get displayInfoListenable =>
       _displayInfo;
 
+  bool get canInspectRecentBangumi => !_disposed && _canSearchBangumi;
+
   /// Reuses the playback matcher's series cache and serial queue for home cards.
-  Future<MediaDisplayInfo?> resolveRecentDisplayInfo(RecentWatchEntry entry) async {
-    if (_disposed || !_canSearchBangumi) return null;
+  Future<MediaDisplayInfo?> resolveRecentDisplayInfo(
+    RecentWatchEntry entry, {
+    Completer<void>? coverInspection,
+  }) async {
+    if (!canInspectRecentBangumi) return null;
     return _titleMatcher.resolve(
       identityKey: entry.episodeKey,
       rawPathOrFileName: entry.locator,
       seriesFolderKey: _seriesFolderKeyFor(entry.locator),
+      excludedSubjectId: entry.rejectedBangumiSubjectId,
+      coverInspection: coverInspection,
     );
+  }
+
+  Future<BangumiSubjectLookup?> lookupRecentBangumiSubject(
+    int id, {
+    required Future<void> abortTrigger,
+  }) async {
+    final client = _bangumiSearchClient;
+    if (_disposed || client is! HttpBangumiSearchClient) return null;
+    return client.lookupAnimeSubject(id, abortTrigger: abortTrigger);
   }
 
   /// Stable display key for a raw local path: persisted episodeKey when the

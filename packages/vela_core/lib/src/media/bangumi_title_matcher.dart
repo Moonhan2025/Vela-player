@@ -35,6 +35,14 @@ abstract interface class BangumiSearchClient {
   Future<List<BangumiSubjectCandidate>> searchAnime(String cleanKeyword);
 }
 
+abstract interface class AbortableBangumiSearchClient implements BangumiSearchClient {
+  @override
+  Future<List<BangumiSubjectCandidate>> searchAnime(
+    String cleanKeyword, {
+    Future<void>? abortTrigger,
+  });
+}
+
 /// Persistent storage contract for user manual title overrides.
 abstract interface class ManualTitleOverrideStore {
   String? getManualTitle(String identityKey);
@@ -69,9 +77,12 @@ class _SeriesMatchResult {
     this.coverUrl,
     this.aliases = const <String>[],
     this.confidence = 0.0,
+    this.failureReason,
   });
 
-  static const _SeriesMatchResult miss = _SeriesMatchResult();
+  static const _SeriesMatchResult miss = _SeriesMatchResult(
+    failureReason: 'no_confident_bangumi_match',
+  );
 
   final int? subjectId;
   final String? nameCn;
@@ -79,6 +90,7 @@ class _SeriesMatchResult {
   final String? coverUrl;
   final List<String> aliases;
   final double confidence;
+  final String? failureReason;
 
   bool get isMatched =>
       subjectId != null && nameCn != null && nameCn!.trim().isNotEmpty;
@@ -93,20 +105,20 @@ class BangumiTitleMatcher {
   BangumiTitleMatcher({
     required this._client,
     ManualTitleOverrideStore? overrideStore,
-    this.confidenceThreshold = 0.78,
+    this.confidenceThreshold = defaultConfidenceThreshold,
     this.minRequestInterval = const Duration(milliseconds: 650),
     DateTime Function()? clock,
-    Future<void> Function(Duration)? sleeper,
+    this._sleeper,
   })  : _overrideStore = overrideStore ?? InMemoryManualTitleOverrideStore(),
-        _clock = clock ?? DateTime.now,
-        _sleeper = sleeper ?? Future<void>.delayed;
+        _clock = clock ?? DateTime.now;
 
   final BangumiSearchClient _client;
+  static const defaultConfidenceThreshold = 0.78;
   final ManualTitleOverrideStore _overrideStore;
   final double confidenceThreshold;
   final Duration minRequestInterval;
   final DateTime Function() _clock;
-  final Future<void> Function(Duration) _sleeper;
+  final Future<void> Function(Duration)? _sleeper;
 
   /// Keyed by folder, normalized title, season and fallback query so episodes
   /// can share a lookup while mixed folders keep distinct matches.
@@ -117,7 +129,8 @@ class BangumiTitleMatcher {
 
   Future<void> _serialTail = Future<void>.value();
   DateTime? _lastRequestFinishedAt;
-  bool _disposed = false;
+  final _disposeSignal = Completer<void>();
+  bool get _disposed => _disposeSignal.isCompleted;
 
   /// Synchronous best-effort snapshot (manual override > cached Bangumi >
   /// filename fallback). Never blocks playback startup.
@@ -177,15 +190,21 @@ class BangumiTitleMatcher {
 
   /// Resolves [MediaDisplayInfo] asynchronously using the serial low-frequency
   /// Bangumi queue when no manual override or cache entry applies.
+  /// A [coverInspection] resolves artwork metadata independently of display
+  /// overrides and can be cancelled when the user starts playback.
   Future<MediaDisplayInfo> resolve({
     required String identityKey,
     required String rawPathOrFileName,
     String? seriesFolderKey,
+    int? excludedSubjectId,
+    Completer<void>? coverInspection,
   }) async {
     final claims = MediaTitleSanitizer.parseFilename(rawPathOrFileName);
 
     // 1. User manual override always wins (even for SP/OVA).
-    final manual = _overrideStore.getManualTitle(identityKey)?.trim();
+    final manual = coverInspection == null
+        ? _overrideStore.getManualTitle(identityKey)?.trim()
+        : null;
     if (manual != null && manual.isNotEmpty) {
       return MediaDisplayInfo(
         identityKey: identityKey,
@@ -211,8 +230,9 @@ class BangumiTitleMatcher {
       );
     }
 
-    final cleanQuery =
-        MediaTitleSanitizer.sanitizeForNetworkQuery(claims.cleanSeriesTitle);
+    final cleanQuery = MediaTitleSanitizer.sanitizeForNetworkQuery(
+      _normalizeSymbols(claims.cleanSeriesTitle),
+    );
     if (cleanQuery.runes.length < 2 || _disposed) {
       return MediaDisplayInfo.filenameFallback(
         identityKey: identityKey,
@@ -231,36 +251,51 @@ class BangumiTitleMatcher {
     );
 
     final cached = _seriesCache[cacheKey];
-    if (cached != null) {
-      return cached.isMatched
-          ? _buildBangumiInfo(
-              identityKey: identityKey,
-              seriesFolderKey: seriesFolderKey,
-              claims: claims,
-              match: cached,
-            )
-          : MediaDisplayInfo.filenameFallback(
-              identityKey: identityKey,
-              rawPathOrFileName: rawPathOrFileName,
-              seriesFolderKey: seriesFolderKey,
-              claims: claims,
-            );
+    if (cached != null &&
+        excludedSubjectId == null &&
+        !cached.isMatched &&
+        coverInspection == null) {
+      return MediaDisplayInfo.filenameFallback(
+        identityKey: identityKey,
+        rawPathOrFileName: rawPathOrFileName,
+        seriesFolderKey: seriesFolderKey,
+        claims: claims,
+        failureReason: cached.failureReason,
+      );
+    }
+    if (cached != null &&
+        excludedSubjectId == null &&
+        cached.isMatched &&
+        (coverInspection == null || cached.coverUrl != null)) {
+      return _buildBangumiInfo(
+        identityKey: identityKey,
+        seriesFolderKey: seriesFolderKey,
+        claims: claims,
+        match: cached,
+      );
     }
 
-    final future = _inFlight.putIfAbsent(
-      cacheKey,
-      () => _enqueueLookup(
-        cacheKey: cacheKey,
-        cleanQuery: cleanQuery,
-        seasonNumber: claims.seasonNumber,
-        folderQuery: folderQuery,
-      ),
+    if (cached != null && cached.subjectId == excludedSubjectId) {
+      _seriesCache.remove(cacheKey);
+    }
+    Future<_SeriesMatchResult> lookup() => _enqueueLookup(
+      cacheKey: cacheKey,
+      cleanQuery: cleanQuery,
+      seasonNumber: claims.seasonNumber,
+      folderQuery: folderQuery,
+      excludedSubjectId: excludedSubjectId,
+      coverInspection: coverInspection,
     );
+    final future = coverInspection == null
+        ? _inFlight.putIfAbsent(cacheKey, lookup)
+        : lookup();
 
     final resolved = await future;
 
     // Re-check manual override in case the user renamed while network ran.
-    final manualAfter = _overrideStore.getManualTitle(identityKey)?.trim();
+    final manualAfter = coverInspection == null
+        ? _overrideStore.getManualTitle(identityKey)?.trim()
+        : null;
     if (manualAfter != null && manualAfter.isNotEmpty) {
       return MediaDisplayInfo(
         identityKey: identityKey,
@@ -289,6 +324,7 @@ class BangumiTitleMatcher {
       rawPathOrFileName: rawPathOrFileName,
       seriesFolderKey: seriesFolderKey,
       claims: claims,
+      failureReason: resolved.failureReason,
     );
   }
 
@@ -316,9 +352,16 @@ class BangumiTitleMatcher {
   }) {
     if (candidate.type != 2 && candidate.type != 0) return 0.0;
     final cn = candidate.nameCn.trim();
-    if (cn.isEmpty) return 0.0;
+    if (cn.isEmpty ||
+        isMergedTitle(cn) ||
+        isMergedTitle(candidate.name)) {
+      return 0.0;
+    }
 
-    final qNorm = _normalizeForCompare(cleanQuery);
+    final normalizedQuery = _normalizeSymbols(cleanQuery);
+    final subtitle = _comparisonSubtitle(normalizedQuery);
+    final hasSeriesPrefix = subtitle != normalizedQuery;
+    final qNorm = _normalizeForCompare(subtitle);
     if (qNorm.isEmpty) return 0.0;
 
     final names = <String>[
@@ -327,17 +370,27 @@ class BangumiTitleMatcher {
       ...candidate.aliases,
     ];
 
+    final primaryNames = [cn, candidate.name];
+    final concatenation = !_ampersandOrAnd.hasMatch(normalizedQuery) &&
+        primaryNames.any((title) {
+          final parts = _normalizeSymbols(title).split('&');
+          return parts.length > 1 && parts.every((part) => part.trim().isNotEmpty) &&
+              parts.any((part) => _normalizeForCompare(
+                hasSeriesPrefix ? part.replaceFirst(_bangDreamPrefix, '') : part,
+              ) == qNorm);
+        });
     var best = 0.0;
     int? cSeason;
     for (final rawName in names) {
-      final name = rawName.trim().replaceAllMapped(
-        RegExp(r'[０-９]'),
-        (digit) => String.fromCharCode(digit[0]!.codeUnitAt(0) - 0xfee0),
-      );
+      if (isMergedTitle(rawName)) continue;
+      final name = _normalizeSymbols(rawName).trim();
       cSeason ??= MediaTitleSanitizer.extractSeasonHint(name);
       final baseName = name.replaceFirst(_seasonSuffix, '');
-      for (final title in {rawName, baseName}) {
-        final score = _stringSimilarity(qNorm, _normalizeForCompare(title));
+      for (final title in {name, baseName}) {
+        final scoredTitle = hasSeriesPrefix
+            ? title.replaceFirst(_bangDreamPrefix, '')
+            : title;
+        final score = _stringSimilarity(qNorm, _normalizeForCompare(scoredTitle));
         if (score > best) best = score;
       }
     }
@@ -352,54 +405,106 @@ class BangumiTitleMatcher {
       best -= 0.35;
     }
 
-    return best.clamp(0.0, 1.0);
+    return (best - (concatenation ? 0.25 : 0)).clamp(0.0, 1.0);
   }
+
+  static bool isMergedTitle(String title) =>
+      _normalizeSymbols(title).contains('//');
 
   Future<_SeriesMatchResult> _enqueueLookup({
     required String cacheKey,
     required String cleanQuery,
     required int? seasonNumber,
     required String? folderQuery,
+    required int? excludedSubjectId,
+    required Completer<void>? coverInspection,
   }) {
     final completer = Completer<_SeriesMatchResult>();
     _serialTail = _serialTail.then((_) async {
       try {
-        var result = await _lookupQuery(cleanQuery, seasonNumber);
-        if (!result.isMatched && folderQuery != null && !_disposed) {
+        final subtitle = _comparisonSubtitle(cleanQuery);
+        final queries = <String>{
+          if (excludedSubjectId != null && subtitle.isNotEmpty) subtitle,
+          cleanQuery,
+          if (excludedSubjectId == null && folderQuery != null &&
+              subtitle == cleanQuery)
+            folderQuery,
+        };
+        var result = _SeriesMatchResult.miss;
+        for (final query in queries) {
           // Keep a stage/season inferred from the filename when using the
           // directory as an alternate spelling of the series title.
-          result = await _lookupQuery(folderQuery, seasonNumber ?? 1);
+          result = await _lookupQuery(
+            query,
+            query == subtitle ? cleanQuery : query,
+            query == folderQuery ? seasonNumber ?? 1 : seasonNumber,
+            excludedSubjectId,
+            coverInspection,
+          );
+          if (result.isMatched || coverInspection?.isCompleted == true) break;
         }
-        if (!_disposed) _seriesCache[cacheKey] = result;
+        if (!_disposed && (result.isMatched || coverInspection == null)) {
+          _seriesCache[cacheKey] = result;
+        }
         completer.complete(result);
       } catch (_) {
         // Network/parse errors degrade silently to filename fallback without
         // permanently poisoning the series cache.
         _lastRequestFinishedAt = _clock();
-        completer.complete(_SeriesMatchResult.miss);
+        completer.complete(const _SeriesMatchResult(
+          failureReason: 'bangumi_search_failed',
+        ));
       } finally {
-        _inFlight.remove(cacheKey);
+        if (coverInspection == null) _inFlight.remove(cacheKey);
       }
     });
     return completer.future;
   }
 
-  Future<_SeriesMatchResult> _lookupQuery(String query, int? seasonNumber) async {
-    if (_disposed) return _SeriesMatchResult.miss;
+  Future<_SeriesMatchResult> _lookupQuery(
+    String query,
+    String scoringTitle,
+    int? seasonNumber,
+    int? excludedSubjectId,
+    Completer<void>? coverInspection,
+  ) async {
+    if (_disposed || coverInspection?.isCompleted == true) {
+      return _SeriesMatchResult.miss;
+    }
     final lastRequest = _lastRequestFinishedAt;
     if (lastRequest != null && minRequestInterval > Duration.zero) {
       final remaining = minRequestInterval - _clock().difference(lastRequest);
-      if (remaining > Duration.zero) await _sleeper(remaining);
+      if (remaining > Duration.zero) {
+        final pause = Completer<void>();
+        final sleeper = _sleeper;
+        final timer = sleeper == null ? Timer(remaining, pause.complete) : null;
+        try {
+          await Future.any([
+            sleeper?.call(remaining) ?? pause.future,
+            _disposeSignal.future,
+            ?coverInspection?.future,
+          ]);
+        } finally {
+          timer?.cancel();
+        }
+      }
     }
-    if (_disposed) return _SeriesMatchResult.miss;
+    if (_disposed || coverInspection?.isCompleted == true) {
+      return _SeriesMatchResult.miss;
+    }
 
-    final candidates = await _client.searchAnime(query);
+    final client = _client;
+    final candidates = await (client is AbortableBangumiSearchClient
+        ? client.searchAnime(query, abortTrigger: coverInspection?.future)
+        : client.searchAnime(query));
     _lastRequestFinishedAt = _clock();
+    if (coverInspection?.isCompleted == true) return _SeriesMatchResult.miss;
     BangumiSubjectCandidate? bestCandidate;
     var bestScore = 0.0;
     for (final candidate in candidates) {
+      if (candidate.id == excludedSubjectId) continue;
       final score = scoreCandidate(
-        cleanQuery: query,
+        cleanQuery: scoringTitle,
         candidate: candidate,
         querySeasonNumber: seasonNumber,
       );
@@ -487,8 +592,29 @@ class BangumiTitleMatcher {
     caseSensitive: false,
   );
 
+  static final _bangDreamPrefix = RegExp(
+    r'^bang\s+dream(?:!+\s*|\s+|$)',
+    caseSensitive: false,
+  );
+  static final _ampersandOrAnd = RegExp(r'&|\band\b', caseSensitive: false);
+
+  static String _comparisonSubtitle(String title) {
+    final subtitle = title.replaceFirst(_bangDreamPrefix, '').trim();
+    return subtitle.isEmpty ? title : subtitle;
+  }
+
+  static String _normalizeSymbols(String input) => input
+      .replaceAllMapped(
+        RegExp(r'[！-～]'),
+        (match) => String.fromCharCode(match[0]!.codeUnitAt(0) - 0xfee0),
+      )
+      .replaceAll(RegExp('[‘’]'), "'")
+      .replaceAll(RegExp('[“”]'), '"')
+      .replaceAll('　', ' ')
+      .replaceAll(RegExp(r'!+'), '!');
+
   static String _normalizeForCompare(String input) {
-    return input
+    return _normalizeSymbols(input)
         .toLowerCase()
         .replaceAll(RegExp(r'[\s\-_~·・:：,，\.。!！\?？\(\)（）\[\]【】「」『』]+'), '')
         .trim();
@@ -515,7 +641,7 @@ class BangumiTitleMatcher {
   }
 
   void dispose() {
-    _disposed = true;
+    if (!_disposed) _disposeSignal.complete();
   }
 }
 

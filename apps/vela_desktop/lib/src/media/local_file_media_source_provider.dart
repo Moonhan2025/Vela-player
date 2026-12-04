@@ -28,6 +28,11 @@ class RecentWatchEntry {
     this.thumbnailKey,
     this.seriesKey,
     this.episodeNumber,
+    this.failureReason,
+    this.nextRetryAt,
+    this.retryCount = 0,
+    this.rejectedBangumiSubjectId,
+    this._manualTitle,
   });
 
   final String locator;
@@ -42,6 +47,21 @@ class RecentWatchEntry {
   final String? bangumiChineseTitle;
   final String? bangumiCoverUrl;
   final String? thumbnailKey;
+  final String? failureReason;
+  final DateTime? nextRetryAt;
+  final int retryCount;
+  final int? rejectedBangumiSubjectId;
+  final String? _manualTitle;
+
+  Object get _bangumiMetadata => (
+    bangumiSubjectId,
+    bangumiChineseTitle,
+    bangumiCoverUrl,
+    failureReason,
+    nextRetryAt,
+    retryCount,
+    rejectedBangumiSubjectId,
+  );
 
   /// Confirmed identity evidence used for exact fallback. Both stay unset
   /// when the episode was only guessed from a filename; the frozen matcher
@@ -58,6 +78,7 @@ class RecentWatchEntry {
       MediaTitleSanitizer.parseFilename(displayTitle);
 
   String get homeTitle {
+    if (_manualTitle case final title?) return title;
     final chinese = bangumiChineseTitle?.trim();
     if (chinese != null && chinese.isNotEmpty) return chinese;
     final claims = titleClaims;
@@ -92,6 +113,12 @@ class RecentWatchEntry {
     String? partialHash,
     String? seriesKey,
     int? episodeNumber,
+    bool replaceBangumi = false,
+    String? failureReason,
+    DateTime? nextRetryAt,
+    int? retryCount,
+    int? rejectedBangumiSubjectId,
+    String? manualTitle,
   }) => RecentWatchEntry(
     locator: locator,
     displayTitle: displayTitle,
@@ -101,15 +128,22 @@ class RecentWatchEntry {
     lastOpenedAt: lastOpenedAt,
     lastSlot: lastSlot,
     partialHash16Mb: partialHash16Mb ?? partialHash,
-    bangumiSubjectId: subjectId ?? bangumiSubjectId,
-    bangumiChineseTitle: chineseTitle ?? bangumiChineseTitle,
-    bangumiCoverUrl: bangumiCoverUrl ??
+    bangumiSubjectId: replaceBangumi ? subjectId : subjectId ?? bangumiSubjectId,
+    bangumiChineseTitle: replaceBangumi ? chineseTitle : chineseTitle ?? bangumiChineseTitle,
+    bangumiCoverUrl: replaceBangumi ? bangumiCoverUrl : bangumiCoverUrl ??
         (subjectId == null || subjectId == bangumiSubjectId
             ? this.bangumiCoverUrl
             : null),
     thumbnailKey: coverKey ?? thumbnailKey,
     seriesKey: seriesKey ?? this.seriesKey,
     episodeNumber: episodeNumber ?? this.episodeNumber,
+    failureReason: replaceBangumi ? failureReason : this.failureReason ?? failureReason,
+    nextRetryAt: replaceBangumi ? nextRetryAt : this.nextRetryAt ?? nextRetryAt,
+    retryCount: replaceBangumi ? retryCount ?? 0 : retryCount ?? this.retryCount,
+    rejectedBangumiSubjectId: replaceBangumi
+        ? rejectedBangumiSubjectId
+        : this.rejectedBangumiSubjectId ?? rejectedBangumiSubjectId,
+    manualTitle: manualTitle,
   );
 
   double get progress {
@@ -132,20 +166,30 @@ class RecentWatchEntry {
         if (thumbnailKey != null) 'thumbnailKey': thumbnailKey,
         if (seriesKey != null) 'seriesKey': seriesKey,
         if (episodeNumber != null) 'episodeNumber': episodeNumber,
+        if (failureReason != null) 'failureReason': failureReason,
+        if (nextRetryAt != null) 'nextRetryAt': nextRetryAt!.toIso8601String(),
+        if (retryCount > 0) 'retryCount': retryCount,
+        if (rejectedBangumiSubjectId != null)
+          'rejectedBangumiSubjectId': rejectedBangumiSubjectId,
       };
 
   static RecentWatchEntry? fromJson(Object? raw) {
     if (raw is! Map<Object?, Object?>) return null;
-    final locator = raw['locator'] as String?;
-    final displayTitle = raw['displayTitle'] as String?;
-    if (locator == null || locator.isEmpty || displayTitle == null) {
+    final locator = raw['locator'];
+    final displayTitle = raw['displayTitle'];
+    if (locator is! String || locator.isEmpty || displayTitle is! String) {
       return null;
     }
-    final posMs = (raw['lastPositionMs'] as num?)?.toInt() ?? 0;
-    final durMs = (raw['durationMs'] as num?)?.toInt() ?? 0;
-    final openedRaw = raw['lastOpenedAt'] as String?;
-    final openedAt =
-        openedRaw != null ? DateTime.tryParse(openedRaw) ?? DateTime.now() : DateTime.now();
+    int? intField(Object? value) => value is num && value.isFinite
+        ? value.toInt()
+        : null;
+    final posMs = intField(raw['lastPositionMs']) ?? 0;
+    final durMs = intField(raw['durationMs']) ?? 0;
+    final openedRaw = raw['lastOpenedAt'];
+    final openedAt = (openedRaw is String ? DateTime.tryParse(openedRaw) : null) ??
+        DateTime.now();
+    final episodeKey = raw['episodeKey'];
+    final partialHash = raw['partialHash16Mb'];
     final subjectId = raw['bangumiSubjectId'];
     final chineseTitle = raw['bangumiChineseTitle'];
     final coverKey = raw['thumbnailKey'];
@@ -153,16 +197,20 @@ class RecentWatchEntry {
     final seriesKey = rawSeriesKey is String && rawSeriesKey.trim().isNotEmpty
         ? rawSeriesKey.trim()
         : null;
-    final rawEpisodeNumber = (raw['episodeNumber'] as num?)?.toInt();
+    final rawEpisodeNumber = intField(raw['episodeNumber']);
+    final reason = raw['failureReason'];
+    final retryAt = raw['nextRetryAt'];
+    final count = raw['retryCount'];
+    final rejectedId = raw['rejectedBangumiSubjectId'];
     return RecentWatchEntry(
       locator: locator,
       displayTitle: displayTitle,
-      episodeKey: (raw['episodeKey'] as String?) ?? locator,
+      episodeKey: episodeKey is String ? episodeKey : locator,
       lastPosition: Duration(milliseconds: posMs),
       duration: Duration(milliseconds: durMs),
       lastOpenedAt: openedAt,
-      lastSlot: (raw['lastSlot'] as num?)?.toInt() ?? 0,
-      partialHash16Mb: raw['partialHash16Mb'] as String?,
+      lastSlot: intField(raw['lastSlot']) ?? 0,
+      partialHash16Mb: partialHash is String ? partialHash : null,
       bangumiSubjectId: subjectId is int && subjectId > 0 ? subjectId : null,
       bangumiChineseTitle: chineseTitle is String ? chineseTitle : null,
       bangumiCoverUrl: MediaDisplayInfo.normalizeCoverUrl(raw['bangumiCoverUrl']),
@@ -170,6 +218,12 @@ class RecentWatchEntry {
       seriesKey: seriesKey,
       episodeNumber:
           rawEpisodeNumber != null && rawEpisodeNumber > 0 ? rawEpisodeNumber : null,
+      failureReason: reason is String && reason.trim().isNotEmpty ? reason : null,
+      nextRetryAt: reason is String && reason.trim().isNotEmpty && retryAt is String
+          ? DateTime.tryParse(retryAt)
+          : null,
+      retryCount: count is int && count > 0 ? count.clamp(1, 3) : 0,
+      rejectedBangumiSubjectId: rejectedId is int && rejectedId > 0 ? rejectedId : null,
     );
   }
 }
@@ -219,7 +273,10 @@ class LocalWatchHistoryStore implements ManualTitleOverrideStore {
       );
     },
     lastOpenedAt: (entry) => entry.lastOpenedAt,
-  );
+  ).map((entry) {
+    final manual = getManualTitle(entry.episodeKey);
+    return manual == null ? entry : entry._withMetadata(manualTitle: manual);
+  }).toList(growable: false);
 
   /// Read-only snapshot of persisted manual display titles keyed by identityKey.
   Map<String, String> get displayOverrides =>
@@ -314,18 +371,25 @@ class LocalWatchHistoryStore implements ManualTitleOverrideStore {
         (previous.partialHash16Mb == null ||
             entry.partialHash16Mb == null ||
             previous.partialHash16Mb == entry.partialHash16Mb)) {
+      final rejectedId = previous.rejectedBangumiSubjectId;
+      final retired = rejectedId != null && entry.bangumiSubjectId == rejectedId;
+      final subjectId = retired ? previous.bangumiSubjectId : entry.bangumiSubjectId;
       entry = entry._withMetadata(
-        subjectId: entry.bangumiSubjectId ?? previous.bangumiSubjectId,
-        chineseTitle: entry.bangumiChineseTitle ?? previous.bangumiChineseTitle,
-        bangumiCoverUrl: entry.bangumiCoverUrl ??
-            (entry.bangumiSubjectId == null ||
-                    entry.bangumiSubjectId == previous.bangumiSubjectId
+        replaceBangumi: retired,
+        subjectId: subjectId ?? previous.bangumiSubjectId,
+        chineseTitle: (retired ? null : entry.bangumiChineseTitle) ?? previous.bangumiChineseTitle,
+        bangumiCoverUrl: (retired ? null : entry.bangumiCoverUrl) ??
+            (subjectId == null || subjectId == previous.bangumiSubjectId
                 ? previous.bangumiCoverUrl
                 : null),
         coverKey: entry.thumbnailKey ?? previous.thumbnailKey,
         partialHash: previous.partialHash16Mb,
         seriesKey: entry.seriesKey ?? previous.seriesKey,
         episodeNumber: entry.episodeNumber ?? previous.episodeNumber,
+        failureReason: previous.failureReason,
+        nextRetryAt: previous.nextRetryAt,
+        retryCount: entry.retryCount == 0 ? previous.retryCount : entry.retryCount,
+        rejectedBangumiSubjectId: previous.rejectedBangumiSubjectId,
       );
     } else if (previous == null) {
       // A replaced file (BDrip swap, moved folder, renamed release) inherits
@@ -379,6 +443,11 @@ class LocalWatchHistoryStore implements ManualTitleOverrideStore {
         entry.thumbnailSourceKey != expectedThumbnailSourceKey) {
       return;
     }
+    if (bangumiSubjectId != null && bangumiSubjectId == entry.rejectedBangumiSubjectId) {
+      bangumiSubjectId = null;
+      bangumiChineseTitle = null;
+      bangumiCoverUrl = null;
+    }
     if ((bangumiSubjectId == null || bangumiSubjectId == entry.bangumiSubjectId) &&
         (bangumiChineseTitle == null || bangumiChineseTitle == entry.bangumiChineseTitle) &&
         (bangumiCoverUrl == null || bangumiCoverUrl == entry.bangumiCoverUrl) &&
@@ -396,6 +465,41 @@ class LocalWatchHistoryStore implements ManualTitleOverrideStore {
       episodeNumber: episodeNumber,
     );
     await _save();
+  }
+
+  /// Replaces only the binding observed by the background inspection. A
+  /// concurrent screenshot or progress update can coexist with the repair.
+  Future<RecentWatchEntry?> updateRecentBangumi(
+    RecentWatchEntry expected, {
+    int? subjectId,
+    String? chineseTitle,
+    String? coverUrl,
+    String? failureReason,
+    DateTime? nextRetryAt,
+    int retryCount = 0,
+    int? rejectedSubjectId,
+  }) async {
+    final current = findByLocator(expected.locator);
+    if (current == null ||
+        current.thumbnailSourceKey != expected.thumbnailSourceKey ||
+        current.episodeKey != expected.episodeKey ||
+        current._bangumiMetadata != expected._bangumiMetadata) {
+      return null;
+    }
+    final updated = current._withMetadata(
+      replaceBangumi: true,
+      subjectId: subjectId,
+      chineseTitle: chineseTitle,
+      bangumiCoverUrl: coverUrl,
+      failureReason: failureReason,
+      nextRetryAt: nextRetryAt,
+      retryCount: retryCount,
+      rejectedBangumiSubjectId: rejectedSubjectId,
+    );
+    if (updated._bangumiMetadata == current._bangumiMetadata) return current;
+    _entries[_entries.indexOf(current)] = updated;
+    await _save();
+    return updated;
   }
 
   Future<void> remove(String locator) async {

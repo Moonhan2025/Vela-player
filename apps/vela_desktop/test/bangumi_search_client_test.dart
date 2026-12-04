@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -241,6 +242,41 @@ void main() {
         client: MockClient((request) async => _jsonUtf8('{"data":[]}')),
       );
       expect(client.timeout, lessThanOrEqualTo(const Duration(seconds: 5)));
+    });
+
+    test('rejects a 302 chain as soon as redirect headers arrive', () async {
+      final body = StreamController<List<int>>();
+      addTearDown(() => unawaited(body.close()));
+      final requests = <String>[];
+      final client = HttpBangumiSearchClient(
+        timeout: const Duration(milliseconds: 50),
+        client: MockClient.streaming((request, _) async {
+          requests.add(request.url.path);
+          expect(request.followRedirects, isFalse);
+          return http.StreamedResponse(body.stream, 302, headers: {
+            'location': '/v0/subjects/3281',
+          });
+        }),
+      );
+
+      final lookup = await client.lookupAnimeSubject(17981);
+
+      expect(lookup.invalid, isTrue);
+      expect(lookup.failureReason, 'bangumi_subject_redirect');
+      expect(lookup.subject, isNull);
+      expect(requests, ['/v0/subjects/17981']);
+    });
+
+    test('rejects a successful detail response with an alien subject ID', () async {
+      final client = HttpBangumiSearchClient(
+        client: MockClient((_) async => _jsonUtf8(
+          '{"id":3281,"type":2,"name":"Another Anime","name_cn":"Another Anime"}',
+        )),
+      );
+      final lookup = await client.lookupAnimeSubject(17981);
+      expect(lookup.invalid, isTrue);
+      expect(lookup.failureReason, 'bangumi_subject_id_mismatch');
+      expect(lookup.subject, isNull);
     });
   });
 }

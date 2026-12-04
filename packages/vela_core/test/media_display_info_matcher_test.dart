@@ -353,6 +353,93 @@ void main() {
   });
 
   group('BangumiTitleMatcher', () {
+    test('a retired binding triggers a fresh subtitle search despite a cached cover', () async {
+      const title = "BanG Dream! It's MyGO!!!!!";
+      final client = _FakeBangumiClient((_) async => const [
+        BangumiSubjectCandidate(
+          id: 428735,
+          name: title,
+          nameCn: title,
+          coverUrl: 'https://covers.example/428735.jpg',
+        ),
+      ]);
+      final matcher = BangumiTitleMatcher(client: client, minRequestInterval: Duration.zero);
+      await matcher.resolve(identityKey: 'one', rawPathOrFileName: '$title - 01.mkv');
+      await matcher.resolve(
+        identityKey: 'two',
+        rawPathOrFileName: '$title - 02.mkv',
+        excludedSubjectId: 17981,
+        coverInspection: Completer<void>(),
+      );
+      expect(client.queries, ["BanG Dream! It's MyGO!", "It's MyGO!"]);
+    });
+
+    test('still matches the original Bang Dream with no subtitle', () {
+      expect(
+        BangumiTitleMatcher.scoreCandidate(
+          cleanQuery: 'BanG Dream!',
+          candidate: const BangumiSubjectCandidate(
+            id: 1, name: 'BanG Dream!', nameCn: 'BanG Dream!',
+          ),
+        ),
+        greaterThanOrEqualTo(BangumiTitleMatcher.defaultConfidenceThreshold),
+      );
+    });
+
+    test('scores the Bang Dream subtitle and excludes merged primary titles', () {
+      const query = 'BanG Dream! Ave Mujica';
+      const single = BangumiSubjectCandidate(
+        id: 454684, name: 'ＢａｎＧ Ｄｒｅａｍ！ Ave Mujica', nameCn: 'Ave Mujica',
+      );
+      const merged = BangumiSubjectCandidate(
+        id: 548133,
+        name: 'BanG Dream! MyGO!!!!! ／／ Ave Mujica',
+        nameCn: 'Ave Mujica',
+        aliases: [query],
+      );
+      for (final rejected in [
+        merged,
+        const BangumiSubjectCandidate(
+          id: 428735, name: "BanG Dream! It's MyGO!!!!!", nameCn: 'MyGO',
+        ),
+        const BangumiSubjectCandidate(
+          id: 1, name: 'BanG Dream!', nameCn: 'BanG Dream!',
+        ),
+      ]) {
+        expect(
+          BangumiTitleMatcher.scoreCandidate(cleanQuery: query, candidate: rejected),
+          lessThan(BangumiTitleMatcher.defaultConfidenceThreshold),
+        );
+      }
+      expect(
+        BangumiTitleMatcher.scoreCandidate(cleanQuery: query, candidate: single),
+        greaterThanOrEqualTo(BangumiTitleMatcher.defaultConfidenceThreshold),
+      );
+    });
+
+    test('penalizes an ampersand compilation without rejecting single works', () {
+      for (final title in ['Tiger & Bunny', 'Panty & Stocking', 'Tiger and Bunny']) {
+        expect(
+          BangumiTitleMatcher.scoreCandidate(
+            cleanQuery: title,
+            candidate: BangumiSubjectCandidate(id: 1, name: title, nameCn: title),
+          ),
+          greaterThanOrEqualTo(BangumiTitleMatcher.defaultConfidenceThreshold),
+        );
+      }
+      expect(
+        BangumiTitleMatcher.scoreCandidate(
+          cleanQuery: 'Ave Mujica',
+          candidate: const BangumiSubjectCandidate(
+            id: 1,
+            name: 'MyGO & Ave Mujica',
+            nameCn: 'MyGO & Ave Mujica',
+            aliases: ['Ave Mujica'],
+          ),
+        ),
+        lessThan(BangumiTitleMatcher.defaultConfidenceThreshold),
+      );
+    });
     test('scores base titles and identifies seasons carried only by aliases', () {
       for (final (alias, season) in [
         ('ReZERO Season 4', 4),
@@ -505,11 +592,12 @@ void main() {
 
       final lowConf = await matcher.resolve(
         identityKey: 'md5-other',
-        rawPathOrFileName: r'D:\SecretDir\RandomAnime - 01.mkv',
+        rawPathOrFileName: 'SecretDir/Anime/RandomAnime - 01.mkv',
         seriesFolderKey: 'folder-other',
       );
       expect(lowConf.source, DisplayTitleSource.filenameFallback);
-      expect(lowConf.primaryTitle, 'RandomAnime - 01.mkv');
+      expect(lowConf.primaryTitle, 'RandomAnime');
+      expect(lowConf.failureReason, 'no_confident_bangumi_match');
       expect(lowConf.hasDistinctSubtitle, isFalse);
     });
 

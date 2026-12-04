@@ -18,13 +18,15 @@ class HomeShelfCoverCoordinator {
     required this._readLibmpvPath,
     required this._readContext,
     required this._isMounted,
-  });
+    DateTime Function()? clock,
+  }) : _clock = clock ?? DateTime.now;
 
   final VelaPlayerController Function() _readController;
   final RecentThumbCache Function() _readCache;
   final String? Function() _readLibmpvPath;
   final BuildContext Function() _readContext;
   final bool Function() _isMounted;
+  final DateTime Function() _clock;
 
   late final RecentThumbCache _recentThumbCache = _readCache();
   BuildContext get _context => _readContext();
@@ -32,11 +34,17 @@ class HomeShelfCoverCoordinator {
 
   ValueListenable<Map<String, File>> get thumbnails => _homeThumbnails;
 
-  void dispose() => _homeThumbnails.dispose();
+  void dispose() {
+    _cancelInspection();
+    _homeThumbnails.dispose();
+  }
 
   final _homeThumbnails = ValueNotifier<Map<String, File>>(const {});
   final _preparedThumbnails = <String, File>{};
-  bool _homeCoverBackfillRunning = false;
+  Completer<void>? _homeInspection;
+  Future<void>? _homeBackfill;
+  final _inspectedLocators = <String>{};
+  DateTime? _lastInspectionFinishedAt;
   Future<void> _coverJobs = Future<void>.value();
   MediaItem? _coverItem;
   RecentWatchEntry? _coverEntry;
@@ -144,39 +152,228 @@ class HomeShelfCoverCoordinator {
 
   Future<void> backfillHomeCovers() async {
     final ctrl = _readController();
-    if (_homeCoverBackfillRunning || ctrl.mediaVisible) return;
-    _homeCoverBackfillRunning = true;
+    if (!_mounted ||
+        ctrl.mediaVisible ||
+        ctrl.openingMediaNotifier.value.isOpening) {
+      return;
+    }
+    final running = _homeBackfill;
+    if (running != null) {
+      if (_homeInspection?.isCompleted == true) {
+        await running;
+        await backfillHomeCovers();
+      }
+      return;
+    }
+    await (_homeBackfill = _backfillHomeCovers(ctrl).whenComplete(() {
+      _homeBackfill = null;
+    }));
+  }
+
+  Future<void> _backfillHomeCovers(VelaPlayerController ctrl) async {
+    final inspection = _homeInspection = Completer<void>();
+    void onOpening() {
+      if (ctrl.openingMediaNotifier.value.isOpening) _cancelInspection();
+    }
+
+    ctrl.openingMediaNotifier.addListener(onOpening);
     try {
       // Recover disk covers that missed the splash's decode deadline.
       unawaited(_prepareRecentThumbnails());
       final visibleEntries = ctrl.homeShelf.entries.take(
         RecentThumbCache.homeEntryLimit,
       );
-      for (var entry in visibleEntries) {
-        if (!_mounted || ctrl.mediaVisible) return;
-        if (entry.bangumiCoverUrl == null) {
-          final info = await ctrl.resolveRecentDisplayInfo(entry);
-          if (!_mounted || ctrl.mediaVisible) return;
-          if (info == null || info.coverUrl == null) continue;
-          await ctrl.historyStore.updateRecentMetadata(
-            entry.locator,
-            expectedThumbnailSourceKey: entry.thumbnailSourceKey,
-            bangumiSubjectId: info.bangumiSubjectId,
-            bangumiChineseTitle: info.primaryTitle,
-            bangumiCoverUrl: info.coverUrl,
-          );
-          if (!_mounted) return;
-          final latest = ctrl.recentEntryForLocator(entry.locator);
-          if (latest == null || latest.bangumiCoverUrl != info.coverUrl) {
-            continue;
-          }
-          entry = latest;
+      // An invalid shared ID can hide one work on the deduplicated shelf.
+      final recent = ctrl.canInspectRecentBangumi
+          ? ctrl.historyStore.entries.toList()
+          : <RecentWatchEntry>[];
+      recent.sort((a, b) {
+        final priority = _inspectionPriority(a).compareTo(_inspectionPriority(b));
+        return priority == 0 ? b.lastOpenedAt.compareTo(a.lastOpenedAt) : priority;
+      });
+      for (final entry in recent) {
+        if (!_canInspect(ctrl, inspection)) return;
+        if (_inspectedLocators.length >= 5) break;
+        final locator = _normalizeTitleLocator(entry.locator);
+        if (!_isSuspicious(entry) ||
+            _inspectedLocators.contains(locator) ||
+            (entry.nextRetryAt?.isAfter(_clock()) ?? false) ||
+            entry.titleClaims.isSpecialOrExtra) {
+          continue;
         }
-        await _prepareBangumiCover(entry);
+        final lastFinished = _lastInspectionFinishedAt;
+        if (lastFinished != null) {
+          final pause = const Duration(milliseconds: 500) -
+              _clock().difference(lastFinished);
+          if (pause > Duration.zero) {
+            final elapsed = Completer<void>();
+            final timer = Timer(pause, elapsed.complete);
+            try {
+              await Future.any([elapsed.future, inspection.future]);
+            } finally {
+              timer.cancel();
+            }
+          }
+        }
+        if (!_canInspect(ctrl, inspection)) return;
+        _inspectedLocators.add(locator);
+        await _inspectRecentCover(ctrl, entry, inspection);
+        _lastInspectionFinishedAt = _clock();
+      }
+      for (final entry in visibleEntries) {
+        if (!_canInspect(ctrl, inspection)) return;
+        if (!_isSuspicious(entry)) await _prepareBangumiCover(entry);
       }
     } finally {
-      _homeCoverBackfillRunning = false;
+      ctrl.openingMediaNotifier.removeListener(onOpening);
+      _cancelInspection();
+      _homeInspection = null;
     }
+  }
+
+  bool _isSuspicious(RecentWatchEntry entry) =>
+      entry.bangumiCoverUrl == null ||
+      BangumiTitleMatcher.isMergedTitle(entry.bangumiChineseTitle ?? '') ||
+      entry.failureReason != null;
+
+  int _inspectionPriority(RecentWatchEntry entry) {
+    if (entry.bangumiSubjectId != null ||
+        BangumiTitleMatcher.isMergedTitle(entry.bangumiChineseTitle ?? '')) {
+      return 0;
+    }
+    return entry.thumbnailKey == null ? 1 : 2;
+  }
+
+  bool _canInspect(VelaPlayerController ctrl, Completer<void> inspection) =>
+      !inspection.isCompleted && _mounted && !ctrl.mediaVisible &&
+      !ctrl.openingMediaNotifier.value.isOpening;
+
+  void _cancelInspection() {
+    final inspection = _homeInspection;
+    if (inspection != null && !inspection.isCompleted) inspection.complete();
+  }
+
+  Future<void> _inspectRecentCover(
+    VelaPlayerController ctrl,
+    RecentWatchEntry entry,
+    Completer<void> inspection,
+  ) async {
+    final store = ctrl.historyStore;
+    final oldId = entry.bangumiSubjectId;
+    final merged = BangumiTitleMatcher.isMergedTitle(entry.bangumiChineseTitle ?? '');
+    final lookup = oldId == null || merged
+        ? null
+        : await ctrl.lookupRecentBangumiSubject(
+            oldId,
+            abortTrigger: inspection.future,
+          );
+    if (!_canInspect(ctrl, inspection)) return;
+    final subject = lookup?.subject;
+    final claims = MediaTitleSanitizer.parseFilename(entry.locator);
+    final mismatched = subject != null &&
+        BangumiTitleMatcher.scoreCandidate(
+          cleanQuery: claims.cleanSeriesTitle,
+          candidate: subject,
+          querySeasonNumber: claims.seasonNumber,
+        ) < BangumiTitleMatcher.defaultConfidenceThreshold;
+    if (merged || lookup?.invalid == true || mismatched) {
+      final cleared = await store.updateRecentBangumi(
+        entry,
+        retryCount: entry.retryCount,
+        rejectedSubjectId: oldId ?? entry.rejectedBangumiSubjectId,
+      );
+      if (cleared == null || !_canInspect(ctrl, inspection)) return;
+      entry = cleared;
+      _homeThumbnails.value = Map.unmodifiable(_preparedThumbnails);
+    } else if (lookup?.failureReason case final reason?) {
+      await _recordInspectionFailure(store, entry, reason);
+      return;
+    }
+
+    int? id;
+    String? title;
+    String? coverUrl;
+    String? matchFailure;
+    if (!mismatched && subject?.coverUrl != null) {
+      id = subject!.id;
+      title = subject.nameCn;
+      coverUrl = subject.coverUrl;
+    } else {
+      final info = await ctrl.resolveRecentDisplayInfo(
+        entry,
+        coverInspection: inspection,
+      );
+      if (!_canInspect(ctrl, inspection) ||
+          info == null ||
+          info.source == DisplayTitleSource.manualOverride) {
+        return;
+      }
+      id = info.bangumiSubjectId;
+      title = info.primaryTitle;
+      coverUrl = info.coverUrl;
+      matchFailure = info.failureReason;
+    }
+    if (id == null || coverUrl == null) {
+      await _recordInspectionFailure(
+        store,
+        entry,
+        matchFailure ?? 'bangumi_cover_missing',
+      );
+      return;
+    }
+
+    // A valid subject survives a later image request failure. The cover is
+    // shown only after the cache has a usable file.
+    final bound = await store.updateRecentBangumi(
+      entry,
+      subjectId: id,
+      chineseTitle: title,
+      coverUrl: coverUrl,
+      failureReason: entry.failureReason,
+      nextRetryAt: entry.nextRetryAt,
+      retryCount: entry.retryCount,
+      rejectedSubjectId: entry.rejectedBangumiSubjectId,
+    );
+    if (bound == null || !_canInspect(ctrl, inspection)) return;
+    _homeThumbnails.value = Map.unmodifiable(_preparedThumbnails);
+
+    final key = deriveThumbnailCacheKey(coverUrl);
+    final file = _preparedThumbnails['bgm_$key'] ??
+        await _recentThumbCache.ensureRemoteCover(key, coverUrl);
+    if (!_canInspect(ctrl, inspection)) return;
+    if (file == null) {
+      await _recordInspectionFailure(store, bound, 'bangumi_cover_download_failed');
+      return;
+    }
+    final updated = await store.updateRecentBangumi(
+      bound,
+      subjectId: id,
+      chineseTitle: title,
+      coverUrl: coverUrl,
+      rejectedSubjectId: entry.rejectedBangumiSubjectId,
+    );
+    if (updated != null && _canInspect(ctrl, inspection)) {
+      _rememberRecentThumbnails({'bgm_$key': file});
+    }
+  }
+
+  Future<void> _recordInspectionFailure(
+    LocalWatchHistoryStore store,
+    RecentWatchEntry entry,
+    String reason,
+  ) async {
+    const delays = [Duration(hours: 1), Duration(hours: 6), Duration(hours: 24)];
+    final attempt = (entry.retryCount + 1).clamp(1, delays.length);
+    await store.updateRecentBangumi(
+      entry,
+      subjectId: entry.bangumiSubjectId,
+      chineseTitle: entry.bangumiChineseTitle,
+      coverUrl: entry.bangumiCoverUrl,
+      failureReason: reason,
+      nextRetryAt: _clock().toUtc().add(delays[attempt - 1]),
+      retryCount: attempt,
+      rejectedSubjectId: entry.rejectedBangumiSubjectId,
+    );
   }
 
   Future<void> _prepareBangumiCover(RecentWatchEntry entry) async {
@@ -205,6 +402,7 @@ class HomeShelfCoverCoordinator {
 
   void syncRecentCover({required bool wasMediaVisible}) {
     final ctrl = _readController();
+    if (ctrl.mediaVisible) _cancelInspection();
     final item = ctrl.mediaVisible ? ctrl.currentItem : null;
     if (!identical(_coverItem, item)) {
       final previous = _coverEntry;
@@ -299,11 +497,6 @@ class HomeShelfCoverCoordinator {
     if (_coverRequestedKey == key && !(onExit && _coverFailed)) return;
     _coverRequestedKey = key;
     final ctrl = _readController();
-    final matchedTitle = _resolveMatchedRecentTitle(
-      ctrl,
-      entry.locator,
-      episodeKey: entry.episodeKey,
-    );
     persistRecentTitle(locator: entry.locator, episodeKey: entry.episodeKey);
     final libmpvPath = _readLibmpvPath();
     if (libmpvPath == null) return;
@@ -326,15 +519,10 @@ class HomeShelfCoverCoordinator {
         }
         return;
       }
-      final currentEntry = ctrl.recentEntryForLocator(entry.locator);
       await ctrl.historyStore.updateRecentMetadata(
         entry.locator,
         expectedThumbnailSourceKey: entry.thumbnailSourceKey,
         thumbnailKey: key,
-        bangumiSubjectId:
-            currentEntry?.bangumiSubjectId ?? matchedTitle?.bangumiSubjectId,
-        bangumiChineseTitle:
-            currentEntry?.bangumiChineseTitle ?? matchedTitle?.primaryTitle,
       );
       if (!_mounted) return;
       final latest = ctrl.recentEntryForLocator(entry.locator);
