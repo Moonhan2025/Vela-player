@@ -2244,15 +2244,24 @@ class VelaPlayerController extends ChangeNotifier {
       final paths = localQueue?.entries.map((entry) => entry.localPath!) ??
           await playlist;
       if (!_isCurrentMediaSession(generation)) return;
-      _currentIdentity = resolvedIdentity;
+      final displayBangumiId =
+          _displayInfoForItem(item, resolvedIdentity)?.bangumiSubjectId;
+      final effectiveIdentity = displayBangumiId != null &&
+              displayBangumiId > 0 &&
+              resolvedIdentity != null
+          ? _identityWithBangumiId(resolvedIdentity, displayBangumiId)
+          : resolvedIdentity;
+      _currentIdentity = effectiveIdentity;
       _setLocalPlaylist(paths ?? const <String>[], item.locator);
       _alignDisplayInfoToResolvedIdentity(item, initialDisplayKey!);
       if (!hadDirectHistory) {
-        await _inheritExactIdentityEvidence(item, resolvedIdentity, generation);
+        await _inheritExactIdentityEvidence(
+          item,
+          effectiveIdentity,
+          generation,
+        );
         if (!_isCurrentMediaSession(generation)) return;
       }
-      final displayBangumiId =
-          _displayInfoForItem(item, _currentIdentity)?.bangumiSubjectId;
       if (displayBangumiId != null && displayBangumiId > 0) {
         _confirmBangumiIdentity(displayBangumiId);
       }

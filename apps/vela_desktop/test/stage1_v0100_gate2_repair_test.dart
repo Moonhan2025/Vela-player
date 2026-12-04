@@ -418,6 +418,61 @@ void main() {
     expect(bindings.get(newKey)?.isManual, isTrue);
   });
 
+  test('a cached bangumiId merges before inheritance and persists once',
+      () async {
+    final oldPath = await _videoFile(tempDir, 'WEB/Anime - 05.mkv', 41);
+    final newPath =
+        await _videoFile(tempDir, 'BD/Anime S1 - 05 BDRip.mkv', 42);
+    final oldHash =
+        (await LocalFileMediaSourceProvider.computePartial16MbMd5(oldPath))!;
+
+    final history = _CountingHistoryStore();
+    final bindings = DiskDanmakuBindingStore(persistToDisk: false);
+    final provider = LocalFileMediaSourceProvider(historyStore: history);
+    final matcher = BangumiTitleMatcher(
+      client: const _FakeBangumiClient(),
+      overrideStore: history,
+    );
+    await matcher.resolve(
+      identityKey: 'seed',
+      rawPathOrFileName: newPath,
+      seriesFolderKey: p.dirname(newPath).toLowerCase(),
+    );
+
+    final backend = _RecordingBackend();
+    final settings = AppSettingsStore(persistToDisk: false);
+    final controller = _controller(
+      backend: backend,
+      history: history,
+      bindings: bindings,
+      provider: provider,
+      pipeline: _pipeline(tempDir, settings),
+      settings: settings,
+      titleMatcher: matcher,
+    );
+    addTearDown(controller.dispose);
+    await controller.initialize();
+    await history.upsert(_entry(
+      locator: oldPath,
+      hash: oldHash,
+      seriesKey: null,
+      bangumiId: 21,
+      slot: 1,
+    ));
+    history.openWrites = 0;
+
+    await _open(controller, backend, provider, newPath);
+    await _pumpUntil(
+      () => history.findByLocator(newPath)?.lastPosition == _twelveMinutes,
+    );
+
+    final entry = history.findByLocator(newPath)!;
+    expect(entry.bangumiSubjectId, 21);
+    expect(history.openWrites, 1,
+        reason: 'a cached subject must fold into the single post-open write');
+    expect(backend.seeks, contains(_twelveMinutes));
+  });
+
   test('switching episodes never clears the running danmaku pipeline',
       () async {
     final firstPath = await _videoFile(tempDir, 'A/Anime S1 - 04.mkv', 31);
@@ -460,6 +515,7 @@ VelaPlayerController _controller({
   required LocalFileMediaSourceProvider provider,
   required DanmakuPipeline pipeline,
   required AppSettingsStore settings,
+  BangumiTitleMatcher? titleMatcher,
 }) {
   return VelaPlayerController(
     runtimeConfig: const VelaRuntimeConfig(
@@ -478,6 +534,7 @@ VelaPlayerController _controller({
     historyStore: history,
     settingsStore: settings,
     danmakuBindingCache: bindings,
+    titleMatcher: titleMatcher,
   );
 }
 
@@ -549,6 +606,36 @@ Future<void> _pumpUntil(bool Function() predicate) async {
     await Future<void>.delayed(Duration.zero);
   }
   fail('condition was not reached');
+}
+
+class _CountingHistoryStore extends LocalWatchHistoryStore {
+  _CountingHistoryStore() : super(persistToDisk: false);
+
+  int openWrites = 0;
+
+  @override
+  Future<void> upsert(RecentWatchEntry entry) {
+    final stack = StackTrace.current.toString();
+    if (stack.contains('_openMediaItem') ||
+        stack.contains('_confirmBangumiIdentity')) {
+      openWrites++;
+    }
+    return super.upsert(entry);
+  }
+}
+
+class _FakeBangumiClient implements BangumiSearchClient {
+  const _FakeBangumiClient();
+
+  @override
+  Future<List<BangumiSubjectCandidate>> searchAnime(String cleanKeyword) async =>
+      const <BangumiSubjectCandidate>[
+        BangumiSubjectCandidate(
+          id: 21,
+          name: 'Anime S1',
+          nameCn: 'Anime S1',
+        ),
+      ];
 }
 
 class _ClearRecordingPipeline extends VelaDanmakuPipeline {
