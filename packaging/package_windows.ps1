@@ -537,7 +537,7 @@ function Invoke-PayloadHygiene {
 
     # ADR-001: never ship the ANGLE Vulkan loader or SwiftShader, or the system GPU
     # driver ICD is bypassed. Symbols and local secrets never belong in a payload.
-    $removablePatterns = @('vulkan-1.dll', 'vk_swiftshader.dll', '*.pdb')
+    $removablePatterns = @('vulkan-1.dll', 'vk_swiftshader.dll', '*.pdb', '*.exp', '*.lib')
     $blockingPatterns = @(
         'cookies.txt', '*.local.conf', '*.onnx', '*.engine', '*.trt', '*.7z',
         'aji*.dll', 'nvinfer_*.dll'
