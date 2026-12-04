@@ -936,6 +936,14 @@ New-Item -ItemType Directory -Path $stagingDir -Force | Out-Null
 Copy-Item -Path (Join-Path $runnerDir '*') -Destination $stagingDir -Recurse -Force
 Write-Step "copied $runnerDir -> $stagingDir"
 
+# GPU driver umdlogs appear beside the runner after a local launch. They are
+# not part of the application and would fail the portable update layout check.
+$driverLogDir = Join-Path $stagingDir 'NVIDIA Corporation'
+if (Test-Path -LiteralPath $driverLogDir) {
+    Remove-Item -LiteralPath $driverLogDir -Recurse -Force
+    Write-Step 'removed NVIDIA driver log folder from staged payload'
+}
+
 foreach ($required in @('vela_desktop.exe', 'libmpv-2.dll', 'data')) {
     if (-not (Test-Path -LiteralPath (Join-Path $stagingDir $required))) {
         throw "Staged payload is missing $required (build/inject step failed?)"

@@ -126,7 +126,7 @@ function Assert-PortableTarget {
     # Accept the shipped layout before swapping an entire directory.
     $allowed = @($application, 'vela_runtime.json', 'data', 'danmu_api', 'tools',
         'portable_config', 'LICENSES', 'LICENSE', 'THIRD_PARTY_LICENSES.md',
-        'UPSTREAM.md', 'flutter_windows.dll', 'file_selector_windows_plugin.dll',
+        'UPSTREAM.md', 'native_assets.json', 'flutter_windows.dll', 'file_selector_windows_plugin.dll',
         'libmpv-2.dll', 'libEGL.dll', 'libGLESv2.dll', 'd3dcompiler_47.dll',
         'vulkan-1.dll', 'vk_swiftshader.dll', 'vk_swiftshader_icd.json',
         'msvcp140.dll', 'msvcp140_1.dll', 'msvcp140_2.dll',

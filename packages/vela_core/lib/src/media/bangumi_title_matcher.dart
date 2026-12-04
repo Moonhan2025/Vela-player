@@ -92,8 +92,7 @@ class _SeriesMatchResult {
   final double confidence;
   final String? failureReason;
 
-  bool get isMatched =>
-      subjectId != null && nameCn != null && nameCn!.trim().isNotEmpty;
+  bool get isMatched => subjectId != null;
 }
 
 /// Asynchronous, low-frequency, serial Bangumi `name_cn` matcher with:
@@ -352,9 +351,10 @@ class BangumiTitleMatcher {
   }) {
     if (candidate.type != 2 && candidate.type != 0) return 0.0;
     final cn = candidate.nameCn.trim();
-    if (cn.isEmpty ||
-        isMergedTitle(cn) ||
-        isMergedTitle(candidate.name)) {
+    // The live API leaves `name_cn` empty for many valid subjects (for
+    // example 428735 and 454684), so an empty translation must fall back to
+    // the original name/aliases instead of rejecting the candidate.
+    if (isMergedTitle(cn) || isMergedTitle(candidate.name)) {
       return 0.0;
     }
 
@@ -382,7 +382,7 @@ class BangumiTitleMatcher {
     var best = 0.0;
     int? cSeason;
     for (final rawName in names) {
-      if (isMergedTitle(rawName)) continue;
+      if (rawName.trim().isEmpty || isMergedTitle(rawName)) continue;
       final name = _normalizeSymbols(rawName).trim();
       cSeason ??= MediaTitleSanitizer.extractSeasonHint(name);
       final baseName = name.replaceFirst(_seasonSuffix, '');
@@ -538,10 +538,16 @@ class BangumiTitleMatcher {
     required FilenameMediaClaims claims,
     required _SeriesMatchResult match,
   }) {
+    final matchedName = match.nameCn?.trim() ?? '';
+    final originalTitle = match.originalTitle?.trim() ?? '';
     return MediaDisplayInfo(
       identityKey: identityKey,
       seriesFolderKey: seriesFolderKey,
-      primaryTitle: match.nameCn!,
+      primaryTitle: matchedName.isNotEmpty
+          ? matchedName
+          : originalTitle.isNotEmpty
+              ? originalTitle
+              : claims.cleanSeriesTitle,
       originalFileName: claims.rawFileName,
       source: DisplayTitleSource.bangumiMatched,
       bangumiSubjectId: match.subjectId,

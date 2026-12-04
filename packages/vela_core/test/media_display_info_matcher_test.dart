@@ -374,6 +374,30 @@ void main() {
       expect(client.queries, ["BanG Dream! It's MyGO!", "It's MyGO!"]);
     });
 
+    test('binds a subject whose live name_cn is empty using its original title', () async {
+      final client = _FakeBangumiClient((_) async => const [
+        BangumiSubjectCandidate(
+          id: 428735,
+          name: "BanG Dream! It's MyGO!!!!!",
+          nameCn: '',
+          coverUrl: 'https://covers.example/428735.jpg',
+        ),
+      ]);
+      final matcher = BangumiTitleMatcher(
+        client: client,
+        minRequestInterval: Duration.zero,
+      );
+      final info = await matcher.resolve(
+        identityKey: 'mygo',
+        rawPathOrFileName:
+            "[Nekomoe kissaten&VCB-Studio] BanG Dream! It's MyGO!!!!! [Ma10p_1080p].mkv",
+      );
+      expect(info.source, DisplayTitleSource.bangumiMatched);
+      expect(info.bangumiSubjectId, 428735);
+      expect(info.primaryTitle, "BanG Dream! It's MyGO!!!!!");
+      expect(info.coverUrl, 'https://covers.example/428735.jpg');
+    });
+
     test('still matches the original Bang Dream with no subtitle', () {
       expect(
         BangumiTitleMatcher.scoreCandidate(
@@ -413,6 +437,33 @@ void main() {
       }
       expect(
         BangumiTitleMatcher.scoreCandidate(cleanQuery: query, candidate: single),
+        greaterThanOrEqualTo(BangumiTitleMatcher.defaultConfidenceThreshold),
+      );
+    });
+
+    test('matches when the live API leaves name_cn empty', () {
+      expect(
+        BangumiTitleMatcher.scoreCandidate(
+          cleanQuery: 'BanG Dream! It’s MyGO!!!!!',
+          candidate: const BangumiSubjectCandidate(
+            id: 428735,
+            name: "BanG Dream! It's MyGO!!!!!",
+            nameCn: '',
+            aliases: ['迷途之子!!!!!', 'BanG Dream! 迷途之子!!!!!'],
+          ),
+        ),
+        greaterThanOrEqualTo(BangumiTitleMatcher.defaultConfidenceThreshold),
+      );
+      expect(
+        BangumiTitleMatcher.scoreCandidate(
+          cleanQuery: 'BanG Dream! Ave Mujica',
+          candidate: const BangumiSubjectCandidate(
+            id: 454684,
+            name: 'BanG Dream! Ave Mujica',
+            nameCn: '',
+            aliases: ['颂乐人偶', 'BanG Dream! 颂乐人偶', 'Ave Mujica - The Die is Cast -'],
+          ),
+        ),
         greaterThanOrEqualTo(BangumiTitleMatcher.defaultConfidenceThreshold),
       );
     });
