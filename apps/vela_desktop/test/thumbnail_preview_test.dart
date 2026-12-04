@@ -8,6 +8,7 @@ import 'package:vela_desktop/src/playback/thumbnail_preview_service.dart';
 final class _FakeThumbnailFrameDecoder implements ThumbnailFrameDecoder {
   final List<String> openedLocators = <String>[];
   final List<Duration> decodedPositions = <Duration>[];
+  final exactRequests = <bool>[];
   int closeCount = 0;
   int disposeCount = 0;
 
@@ -23,6 +24,7 @@ final class _FakeThumbnailFrameDecoder implements ThumbnailFrameDecoder {
   bool _open = false;
 
   Future<void> Function(Duration position)? onDecodeHook;
+  Future<void> Function(String locator)? onOpenHook;
 
   @override
   bool get isOpen => _open;
@@ -30,6 +32,8 @@ final class _FakeThumbnailFrameDecoder implements ThumbnailFrameDecoder {
   @override
   Future<bool> open(String locator) async {
     openedLocators.add(locator);
+    final hook = onOpenHook;
+    if (hook != null) await hook(locator);
     if (throwOnOpen) {
       _open = false;
       throw StateError('simulated open error');
@@ -52,7 +56,9 @@ final class _FakeThumbnailFrameDecoder implements ThumbnailFrameDecoder {
     Duration position, {
     required int width,
     required int height,
+    bool exact = true,
   }) async {
+    exactRequests.add(exact);
     decodedPositions.add(position);
     final hook = onDecodeHook;
     if (hook != null) {
@@ -133,56 +139,139 @@ void main() {
     });
 
     test(
-      'single-slot coalesces without backlog while a decode is in-flight',
+      'ten consecutive requests execute only the first and latest',
       () async {
         final decoder = _FakeThumbnailFrameDecoder();
+        final firstStarted = Completer<void>();
         final firstDecodeGate = Completer<void>();
-        var decodeCall = 0;
-        decoder.onDecodeHook = (_) async {
-          decodeCall++;
-          if (decodeCall == 1) {
+        decoder.onDecodeHook = (position) async {
+          if (position == const Duration(seconds: 10)) {
+            firstStarted.complete();
             await firstDecodeGate.future;
           }
         };
-
-        final service = DefaultThumbnailPreviewService(
-          decoder: decoder,
-          width: 8,
-          height: 8,
-          debounceDuration: const Duration(milliseconds: 15),
-          bucketSeconds: 2,
-        );
+        final service = DefaultThumbnailPreviewService(decoder: decoder);
         addTearDown(service.dispose);
-
-        await service.setMediaSource(r'C:\videos\ep01.mkv');
-
-        final f1 = service.requestThumbnail(const Duration(seconds: 10));
-        await Future<void>.delayed(const Duration(milliseconds: 30));
-        expect(decoder.decodedPositions, <Duration>[
+        await service.setMediaSource('ep01.mkv');
+        final first = service.requestScrubThumbnail(
           const Duration(seconds: 10),
-        ]);
-
-        // While 10s is still decoding, scrub rapidly across 20s -> 40s.
-        final f2 = service.requestThumbnail(const Duration(seconds: 20));
-        await Future<void>.delayed(const Duration(milliseconds: 25));
-        final f3 = service.requestThumbnail(const Duration(seconds: 40));
-        await Future<void>.delayed(const Duration(milliseconds: 25));
-
-        // Release the in-flight 10s decode.
+        );
+        await firstStarted.future;
+        final later = [
+          for (var second = 11; second <= 19; second++)
+            service.requestScrubThumbnail(Duration(seconds: second)),
+        ];
         firstDecodeGate.complete();
 
-        expect(await f1, isNull);
-        expect(await f2, isNull);
-        final r3 = await f3;
-        expect(r3, isNotNull);
-        expect(r3!.bucketSeconds, 40);
-        // Only 10s and 40s were ever decoded; 20s was dropped cleanly.
-        expect(decoder.decodedPositions, <Duration>[
+        expect(await first, isNull);
+        expect(await Future.wait(later.take(8)), everyElement(isNull));
+        expect((await later.last)?.bucketSeconds, 19);
+        expect(decoder.decodedPositions, [
           const Duration(seconds: 10),
-          const Duration(seconds: 40),
+          const Duration(seconds: 19),
         ]);
       },
     );
+
+    test('passes exact by default and preserves an explicit false', () async {
+      final decoder = _FakeThumbnailFrameDecoder();
+      final service = DefaultThumbnailPreviewService(decoder: decoder);
+      addTearDown(service.dispose);
+      await service.setMediaSource('ep01.mkv');
+
+      const position = Duration(seconds: 12);
+      expect(
+        await service.requestThumbnail(position, immediate: true),
+        isNotNull,
+      );
+      expect(
+        await service.requestThumbnail(position, exact: false, immediate: true),
+        isNotNull,
+      );
+      expect(
+        await service.requestThumbnail(position, immediate: true),
+        isNotNull,
+      );
+      expect(decoder.exactRequests, [true, false]);
+    });
+
+    test(
+      'coarse and fine buckets at the same second use distinct cached frames',
+      () async {
+        final decoder = _FakeThumbnailFrameDecoder();
+        final service = DefaultThumbnailPreviewService(decoder: decoder);
+        addTearDown(service.dispose);
+        await service.setMediaSource('ep01.mkv');
+        const position = Duration(milliseconds: 10500);
+
+        final coarse = await service.requestThumbnail(
+          position,
+          bucketStepSeconds: 2,
+          immediate: true,
+        );
+        final fine = await service.requestThumbnail(
+          position,
+          bucketStepSeconds: 1,
+          immediate: true,
+        );
+        expect(coarse?.bucketSeconds, 10);
+        expect(fine?.bucketSeconds, 10);
+        expect(
+          decoder.decodedPositions,
+          List.filled(2, const Duration(seconds: 10)),
+        );
+        expect(fine, isNot(same(coarse)));
+        expect(
+          await service.requestThumbnail(
+            position,
+            bucketStepSeconds: 1,
+            immediate: true,
+          ),
+          same(fine),
+        );
+      },
+    );
+
+    for (final reason in ['clear', 'switch', 'disable']) {
+      test(
+        'prewarm completion cannot keep the old file open after $reason',
+        () async {
+          final openGate = Completer<void>();
+          final decoder = _FakeThumbnailFrameDecoder()
+            ..onOpenHook = (locator) async {
+              if (locator == 'ep01.mkv') await openGate.future;
+            };
+          final service = DefaultThumbnailPreviewService(decoder: decoder);
+          addTearDown(service.dispose);
+          await service.setMediaSource('ep01.mkv');
+          final warming = service.prewarm();
+          expect(decoder.openedLocators, ['ep01.mkv']);
+
+          final transition = switch (reason) {
+            'switch' => service.setMediaSource('ep02.mkv'),
+            'disable' => service.setEnabled(false),
+            _ => service.setMediaSource(null),
+          };
+          var released = false;
+          unawaited(transition.then((_) => released = true));
+          final nextWarmup = reason == 'switch' ? service.prewarm() : null;
+          // A close issued before open completes may return without a handle.
+          await Future<void>.delayed(Duration.zero);
+          final releasedBeforeOpenFinished = released;
+          openGate.complete();
+          await warming;
+          await transition;
+          await nextWarmup;
+
+          expect(releasedBeforeOpenFinished, isFalse);
+          expect(decoder.isOpen, reason == 'switch');
+          expect(decoder.openedLocators, [
+            'ep01.mkv',
+            if (reason == 'switch') 'ep02.mkv',
+          ]);
+        },
+      );
+    }
 
     test('hits bucketed LRU cache immediately and evicts oldest entry', () async {
       final decoder = _FakeThumbnailFrameDecoder();
@@ -412,41 +501,25 @@ void main() {
       },
     );
 
-    test(
-      'idle timeout closes decoder handle and next request lazily re-opens',
-      () async {
-        final decoder = _FakeThumbnailFrameDecoder();
-        final service = DefaultThumbnailPreviewService(
-          decoder: decoder,
-          width: 8,
-          height: 8,
-          debounceDuration: const Duration(milliseconds: 10),
-          idleTimeout: const Duration(milliseconds: 45),
-        );
-        addTearDown(service.dispose);
+    testWidgets('prewarm opens no frame and stays resident past 120s', (
+      tester,
+    ) async {
+      final decoder = _FakeThumbnailFrameDecoder();
+      final service = DefaultThumbnailPreviewService(decoder: decoder);
+      addTearDown(service.dispose);
+      await service.setMediaSource('ep01.mkv');
+      await service.prewarm();
+      expect(decoder.isOpen, isTrue);
+      expect(decoder.decodedPositions, isEmpty);
 
-        await service.setMediaSource(r'C:\videos\ep01.mkv');
-        final first = await service.requestThumbnail(
-          const Duration(seconds: 2),
-        );
-        expect(first, isNotNull);
-        expect(decoder.openedLocators, <String>[r'C:\videos\ep01.mkv']);
-        expect(decoder.closeCount, 0);
-
-        await Future<void>.delayed(const Duration(milliseconds: 80));
-        expect(decoder.closeCount, 1);
-
-        // Next uncached bucket lazily re-opens the decoder.
-        final second = await service.requestThumbnail(
-          const Duration(seconds: 10),
-        );
-        expect(second, isNotNull);
-        expect(decoder.openedLocators, <String>[
-          r'C:\videos\ep01.mkv',
-          r'C:\videos\ep01.mkv',
-        ]);
-      },
-    );
+      await tester.pump(const Duration(seconds: 121));
+      expect(decoder.closeCount, 0);
+      expect(
+        await service.requestScrubThumbnail(const Duration(seconds: 10)),
+        isNotNull,
+      );
+      expect(decoder.openedLocators, ['ep01.mkv']);
+    });
 
     test('dispose is idempotent and isolates subsequent calls', () async {
       final decoder = _FakeThumbnailFrameDecoder()
@@ -613,6 +686,19 @@ void main() {
   });
 
   group('LibmpvThumbnailFrameDecoder', () {
+    test('maps the worker exact flag to the absolute seek mode', () {
+      expect(LibmpvThumbnailFrameDecoder.seekCommand(1250, exact: true), [
+        'seek',
+        '1.250',
+        'absolute+exact',
+      ]);
+      expect(LibmpvThumbnailFrameDecoder.seekCommand(1250, exact: false), [
+        'seek',
+        '1.250',
+        'absolute+keyframes',
+      ]);
+    });
+
     test('fails open cleanly when libmpvPath is missing or invalid', () async {
       final decoder = LibmpvThumbnailFrameDecoder(
         libmpvPath: r'C:\nonexistent\path\libmpv-2.dll',

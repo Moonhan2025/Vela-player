@@ -650,7 +650,12 @@ class _RecordingThumbnails implements ThumbnailPreviewService {
   final requests = <Duration>[];
 
   @override
-  Future<ThumbnailPreviewResult?> requestThumbnail(Duration position) async {
+  Future<ThumbnailPreviewResult?> requestThumbnail(
+    Duration position, {
+    bool exact = true,
+    int? bucketStepSeconds,
+    bool immediate = false,
+  }) async {
     requests.add(position);
     return ThumbnailPreviewResult(
       bucketSeconds: position.inSeconds,

@@ -33,16 +33,22 @@ class _HeatmapSeekBar extends StatefulWidget {
   State<_HeatmapSeekBar> createState() => _HeatmapSeekBarState();
 }
 
+typedef _PreviewBucket = ({int position, int step});
+
 class _HeatmapSeekBarState extends State<_HeatmapSeekBar> {
+  static const _movementWindow = Duration(milliseconds: 120);
+  static const _fastTravel = Duration(seconds: 3);
+  static const _settleDelay = Duration(milliseconds: 151);
+
   double? _hoverFraction;
   double? _dragFraction;
   ui.Image? _previewImage;
-  int? _previewBucketSeconds;
-  int? _activeRequestBucket;
+  _PreviewBucket? _previewBucket;
+  _PreviewBucket? _activeRequestBucket;
   int _requestGeneration = 0;
-  bool _scrubRequestInFlight = false;
-  double? _pendingScrubFraction;
-  bool _disposed = false;
+  int _previewStep = 1;
+  Timer? _settleTimer;
+  final _recentPositions = <({Duration time, Duration position})>[];
 
   @override
   void didUpdateWidget(covariant _HeatmapSeekBar oldWidget) {
@@ -52,196 +58,154 @@ class _HeatmapSeekBarState extends State<_HeatmapSeekBar> {
       oldWidget.thumbnailService?.cancelPending();
       _hoverFraction = null;
       _dragFraction = null;
-      _clearPreview(cancelPending: true);
+      _clearPreview();
     } else if (oldWidget.osdVisible && !widget.osdVisible) {
       _hoverFraction = null;
       _dragFraction = null;
-      _clearPreview(cancelPending: true);
+      _clearPreview();
     } else if (oldWidget.previewEnabled && !widget.previewEnabled) {
-      _clearPreview(cancelPending: true);
+      _clearPreview();
     }
   }
 
   @override
   void dispose() {
-    _disposed = true;
-    _clearPreview(cancelPending: true);
+    _clearPreview();
     super.dispose();
   }
 
-  void _clearPreview({bool cancelPending = true}) {
+  void _clearPreview() {
     _requestGeneration++;
     _activeRequestBucket = null;
-    _scrubRequestInFlight = false;
-    _pendingScrubFraction = null;
-    if (cancelPending) {
-      widget.thumbnailService?.cancelPending();
-    }
-    _previewBucketSeconds = null;
+    _resetPreviewMovement();
+    widget.thumbnailService?.cancelPending();
+    _previewBucket = null;
     _replacePreviewImage(null);
+  }
+
+  void _resetPreviewMovement() {
+    _settleTimer?.cancel();
+    _settleTimer = null;
+    _recentPositions.clear();
+    _previewStep = 1;
   }
 
   void _replacePreviewImage(ui.Image? next) {
     final prev = _previewImage;
     _previewImage = next;
-    if (prev != null && !identical(prev, next)) {
-      prev.dispose();
-    }
+    if (prev != null && !identical(prev, next)) prev.dispose();
   }
 
-  int _quantizeBucket(
-    Duration position,
-    ThumbnailPreviewService service, {
-    bool scrubbing = false,
+  void _onPreviewMoved(
+    double fraction,
+    Duration time, {
+    required bool scrubbing,
+    bool canSettle = true,
   }) {
-    final step = scrubbing && service is DefaultThumbnailPreviewService
-        ? service.scrubBucketSeconds
-        : (service is DefaultThumbnailPreviewService
-            ? service.bucketSeconds
-            : (widget.duration > Duration.zero &&
-                    widget.duration < const Duration(minutes: 10)
-                ? 1
-                : 2));
-    final safeStep = step < 1 ? 1 : step;
-    final clampedSeconds = position.inSeconds < 0 ? 0 : position.inSeconds;
-    return (clampedSeconds ~/ safeStep) * safeStep;
-  }
-
-  void _onHoverMoved(double fraction) {
-    if (_dragFraction != null) return;
-    setState(() {
-      _hoverFraction = fraction;
-    });
     final service = widget.thumbnailService;
     final totalMs = widget.duration.inMilliseconds;
-    if (!widget.previewEnabled || service == null || totalMs <= 0) {
+    if (!widget.previewEnabled ||
+        !widget.osdVisible ||
+        service == null ||
+        totalMs <= 0) {
       return;
     }
-    final hoverPos = Duration(milliseconds: (totalMs * fraction).round());
-    final bucket = _quantizeBucket(hoverPos, service);
-    if (_previewBucketSeconds == bucket && _previewImage != null) {
-      return;
+    final position = Duration(milliseconds: (totalMs * fraction).round());
+
+    // Pointer timestamps share the event clock and can be supplied by widget
+    // tests. The settle timer uses the current zone's timer scheduler.
+    _recentPositions.removeWhere(
+      (sample) => time - sample.time >= _movementWindow,
+    );
+    if (_recentPositions.isEmpty) _previewStep = 1;
+    final crossedBucket =
+        _recentPositions.isNotEmpty &&
+        _recentPositions.last.position.inSeconds != position.inSeconds;
+    final travelledFast = _recentPositions.any(
+      (sample) => (position - sample.position).abs() > _fastTravel,
+    );
+    if (travelledFast || (scrubbing && crossedBucket)) _previewStep = 2;
+    _recentPositions.add((time: time, position: position));
+
+    _settleTimer?.cancel();
+    if (canSettle && _previewStep == 2) {
+      _settleTimer = Timer(_settleDelay, () {
+        _settleTimer = null;
+        _previewStep = 1;
+        _requestPreview(service, position, immediate: true);
+      });
     }
-    if (_activeRequestBucket == bucket) {
-      return;
-    }
-    _activeRequestBucket = bucket;
+    _requestPreview(
+      service,
+      position,
+      immediate: scrubbing || _previewStep == 2,
+    );
+  }
+
+  void _requestPreview(
+    ThumbnailPreviewService service,
+    Duration position, {
+    required bool immediate,
+  }) {
+    final step = _previewStep;
+    final bucket = (position: (position.inSeconds ~/ step) * step, step: step);
+    if (_activeRequestBucket == bucket) return;
     final gen = ++_requestGeneration;
-    unawaited(_fetchAndDecodeThumbnail(service, hoverPos, gen, bucket: bucket));
-  }
-
-  void _onDragMoved(double fraction) {
-    setState(() => _dragFraction = fraction);
-    _pendingScrubFraction = fraction;
-    if (!_scrubRequestInFlight) unawaited(_requestScrubPreview());
-  }
-
-  Future<void> _requestScrubPreview() async {
-    final fraction = _pendingScrubFraction;
-    final service = widget.thumbnailService;
-    final totalMs = widget.duration.inMilliseconds;
-    if (!widget.previewEnabled || fraction == null || service == null ||
-        _dragFraction == null || totalMs <= 0) {
+    if (_previewBucket == bucket && _previewImage != null) {
+      _activeRequestBucket = null;
+      service.cancelPending();
       return;
     }
-
-    _pendingScrubFraction = null;
-    final scrubPos = Duration(milliseconds: (totalMs * fraction).round());
-    final bucket = _quantizeBucket(scrubPos, service, scrubbing: true);
-    if (_previewBucketSeconds == bucket && _previewImage != null) {
-      return;
-    }
-    _scrubRequestInFlight = true;
-    final generation = ++_requestGeneration;
     _activeRequestBucket = bucket;
-    try {
-      await _fetchAndDecodeThumbnail(
-        service,
-        scrubPos,
-        generation,
-        bucket: bucket,
-        scrubbing: true,
-      );
-    } finally {
-      if (mounted && generation == _requestGeneration) {
-        _scrubRequestInFlight = false;
-      }
-    }
-    if (!mounted || generation != _requestGeneration) return;
-    if (_pendingScrubFraction != null) unawaited(_requestScrubPreview());
+    unawaited(
+      _fetchAndDecodeThumbnail(service, position, gen, bucket, immediate),
+    );
   }
 
   Future<void> _fetchAndDecodeThumbnail(
     ThumbnailPreviewService service,
-    Duration hoverPos,
-    int gen, {
-    required int bucket,
-    bool scrubbing = false,
-  }) async {
-    ThumbnailPreviewResult? result;
+    Duration position,
+    int gen,
+    _PreviewBucket bucket,
+    bool immediate,
+  ) async {
     try {
-      result = scrubbing && service is DefaultThumbnailPreviewService
-          ? await service.requestScrubThumbnail(hoverPos)
-          : await service.requestThumbnail(hoverPos);
-    } catch (_) {
-      result = null;
-    } finally {
-      if (!_disposed &&
-          gen == _requestGeneration &&
-          _activeRequestBucket == bucket) {
-        _activeRequestBucket = null;
+      final result = await service.requestThumbnail(
+        position,
+        exact: true,
+        bucketStepSeconds: bucket.step,
+        immediate: immediate,
+      );
+      if (!mounted ||
+          gen != _requestGeneration ||
+          result == null ||
+          result.width <= 0 ||
+          result.height <= 0 ||
+          result.rgbaBytes.length < result.width * result.height * 4) {
+        return;
       }
-    }
-    if (_disposed ||
-        !mounted ||
-        gen != _requestGeneration ||
-        (scrubbing
-            ? _dragFraction == null
-            : (_hoverFraction == null && _dragFraction == null))) {
-      return;
-    }
-    if (result == null ||
-        result.width <= 0 ||
-        result.height <= 0 ||
-        result.rgbaBytes.length < result.width * result.height * 4) {
-      return;
-    }
-    if (_previewBucketSeconds == result.bucketSeconds && _previewImage != null) {
-      return;
-    }
-    final completer = Completer<ui.Image?>();
-    try {
+      final completer = Completer<ui.Image>();
       ui.decodeImageFromPixels(
         result.rgbaBytes,
         result.width,
         result.height,
         ui.PixelFormat.rgba8888,
-        (ui.Image image) {
-          if (!completer.isCompleted) {
-            completer.complete(image);
-          }
-        },
+        completer.complete,
       );
-    } catch (_) {
-      if (!completer.isCompleted) {
-        completer.complete(null);
+      final decoded = await completer.future;
+      if (!mounted || gen != _requestGeneration) {
+        decoded.dispose();
+        return;
       }
+      setState(() {
+        _previewBucket = bucket;
+        _replacePreviewImage(decoded);
+      });
+    } catch (_) {
+      // Keep the last usable image if the preview service or pixel decode fails.
+    } finally {
+      if (gen == _requestGeneration) _activeRequestBucket = null;
     }
-    final decoded = await completer.future;
-    if (decoded == null) return;
-    if (_disposed ||
-        !mounted ||
-        gen != _requestGeneration ||
-        (scrubbing
-            ? _dragFraction == null
-            : (_hoverFraction == null && _dragFraction == null))) {
-      decoded.dispose();
-      return;
-    }
-    setState(() {
-      _previewBucketSeconds = result!.bucketSeconds;
-      _replacePreviewImage(decoded);
-    });
   }
 
   @override
@@ -273,9 +237,22 @@ class _HeatmapSeekBarState extends State<_HeatmapSeekBar> {
         final hoverLabel = previewPosition == null
             ? null
             : _formatOsdTime(previewPosition);
-        final chapterTitle = previewPosition == null || chapters.isEmpty
+        final chapter = previewPosition == null
             ? null
-            : findActiveChapter(chapters, previewPosition)?.title.trim();
+            : findActiveChapter(chapters, previewPosition);
+        final chapterKind = chapter == null
+            ? ChapterSegmentKind.regular
+            : classifyChapterSegment(
+                title: chapter.title,
+                start: chapter.start,
+                end: chapter.end,
+                mediaDuration: widget.duration,
+              );
+        final chapterTitle = switch (chapterKind) {
+          ChapterSegmentKind.opening ||
+          ChapterSegmentKind.ending => chapter?.title.trim(),
+          ChapterSegmentKind.regular => null,
+        };
         final hasChapterTitle = chapterTitle != null && chapterTitle.isNotEmpty;
         final bubbleWidth = hasChapterTitle
             ? math.min(width, kSeekbarThumbnailPreviewSize.width)
@@ -307,15 +284,35 @@ class _HeatmapSeekBarState extends State<_HeatmapSeekBar> {
           );
         }
 
+        const trackHeight = 30.0;
+        final trackBounds = Offset.zero & Size(width, trackHeight);
+
+        void moveDrag(Offset localPosition, Duration? timeStamp) {
+          final f = (localPosition.dx / width).clamp(0.0, 1.0);
+          setState(() => _dragFraction = f);
+          _onPreviewMoved(
+            f,
+            timeStamp ?? WidgetsBinding.instance.currentSystemFrameTimeStamp,
+            scrubbing: true,
+            canSettle: trackBounds.contains(localPosition),
+          );
+        }
+
         return MouseRegion(
           onHover: (event) {
             final f = (event.localPosition.dx / width).clamp(0.0, 1.0);
-            _onHoverMoved(f);
+            if (_dragFraction != null) return;
+            setState(() => _hoverFraction = f);
+            _onPreviewMoved(f, event.timeStamp, scrubbing: false);
           },
           onExit: (_) {
             setState(() {
               _hoverFraction = null;
-              if (_dragFraction == null) _clearPreview(cancelPending: true);
+              if (_dragFraction == null) {
+                _clearPreview();
+              } else {
+                _resetPreviewMovement();
+              }
             });
           },
           child: GestureDetector(
@@ -326,20 +323,19 @@ class _HeatmapSeekBarState extends State<_HeatmapSeekBar> {
               widget.onSeek(Duration(milliseconds: (totalMs * f).round()));
             },
             onHorizontalDragStart: (details) {
-              _scrubRequestInFlight = false;
-              _pendingScrubFraction = null;
+              _resetPreviewMovement();
               _hoverFraction = null;
               widget.onScrubbingChanged(true);
-              _onDragMoved((details.localPosition.dx / width).clamp(0.0, 1.0));
+              moveDrag(details.localPosition, details.sourceTimeStamp);
             },
             onHorizontalDragUpdate: (details) {
-              _onDragMoved((details.localPosition.dx / width).clamp(0.0, 1.0));
+              moveDrag(details.localPosition, details.sourceTimeStamp);
             },
             onHorizontalDragEnd: (_) {
               final f = _dragFraction;
               setState(() {
                 _dragFraction = null;
-                _clearPreview(cancelPending: true);
+                _clearPreview();
               });
               widget.onScrubbingChanged(false);
               if (f != null && totalMs > 0) {
@@ -349,13 +345,13 @@ class _HeatmapSeekBarState extends State<_HeatmapSeekBar> {
             onHorizontalDragCancel: () {
               setState(() {
                 _dragFraction = null;
-                _clearPreview(cancelPending: true);
+                _clearPreview();
               });
               widget.onScrubbingChanged(false);
             },
             child: SizedBox(
               key: const ValueKey('osd-seekbar'),
-              height: 30,
+              height: trackHeight,
               child: Stack(
                 clipBehavior: Clip.none,
                 children: <Widget>[
@@ -370,7 +366,7 @@ class _HeatmapSeekBarState extends State<_HeatmapSeekBar> {
                         chapters: chapters,
                         accent: accent,
                       ),
-                      size: Size(width, 30),
+                      size: Size(width, trackHeight),
                     ),
                   ),
                   if (hoverLabel != null && previewImage != null)

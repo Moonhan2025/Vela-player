@@ -131,7 +131,7 @@ typedef _MpvRenderContextFreeDart = void Function(Pointer<Void> ctx);
 // ---------------------------------------------------------------------------
 // Isolate message protocol.
 // ---------------------------------------------------------------------------
-enum _WorkerCommand { open, decode, close, dispose }
+enum _WorkerCommand { open, decode, stop }
 
 final class _WorkerHandshake {
   const _WorkerHandshake(this.commandPort);
@@ -152,6 +152,7 @@ final class _WorkerRequest {
     this.positionMs = 0,
     this.width = 0,
     this.height = 0,
+    this.exact = true,
   });
 
   final int id;
@@ -160,6 +161,7 @@ final class _WorkerRequest {
   final int positionMs;
   final int width;
   final int height;
+  final bool exact;
 }
 
 final class _WorkerResponse {
@@ -248,6 +250,8 @@ class LibmpvThumbnailFrameDecoder implements ThumbnailFrameDecoder {
       <int, Completer<_WorkerResponse>>{};
   int _nextId = 1;
   int _workerGeneration = 0;
+  int _sessionGeneration = 0;
+  Future<void>? _stopping;
   bool _opened = false;
   bool _disposed = false;
 
@@ -256,28 +260,23 @@ class LibmpvThumbnailFrameDecoder implements ThumbnailFrameDecoder {
 
   @override
   Future<bool> open(String locator) async {
-    if (_disposed || !Platform.isWindows) {
-      _opened = false;
+    final generation = ++_sessionGeneration;
+    _opened = false;
+    final stopping = _stopping;
+    if (stopping != null) await stopping;
+    if (_disposed || generation != _sessionGeneration || !Platform.isWindows) {
       return false;
     }
     final dllPath = libmpvPath?.trim();
-    if (dllPath == null || dllPath.isEmpty) {
-      _opened = false;
-      return false;
-    }
+    if (dllPath == null || dllPath.isEmpty) return false;
     try {
-      if (!File(dllPath).existsSync()) {
-        _opened = false;
-        return false;
-      }
+      if (!File(dllPath).existsSync()) return false;
     } catch (_) {
-      _opened = false;
       return false;
     }
 
     final port = await _ensureWorker(dllPath);
-    if (port == null || _disposed) {
-      _opened = false;
+    if (port == null || _disposed || generation != _sessionGeneration) {
       return false;
     }
 
@@ -289,8 +288,13 @@ class LibmpvThumbnailFrameDecoder implements ThumbnailFrameDecoder {
         locator: _normalizeLocalFilePath(locator),
       ),
     );
-    _opened = !_disposed && (response?.ok ?? false);
-    return _opened;
+    if (_disposed || generation != _sessionGeneration) return false;
+    if (response?.ok != true) {
+      await close();
+      return false;
+    }
+    _opened = true;
+    return true;
   }
 
   @override
@@ -298,6 +302,7 @@ class LibmpvThumbnailFrameDecoder implements ThumbnailFrameDecoder {
     Duration position, {
     required int width,
     required int height,
+    bool exact = true,
   }) async {
     if (_disposed ||
         !_opened ||
@@ -311,6 +316,7 @@ class LibmpvThumbnailFrameDecoder implements ThumbnailFrameDecoder {
       return null;
     }
 
+    final generation = _sessionGeneration;
     final response = await _sendRequest(
       port,
       _WorkerRequest(
@@ -319,10 +325,14 @@ class LibmpvThumbnailFrameDecoder implements ThumbnailFrameDecoder {
         positionMs: position < Duration.zero ? 0 : position.inMilliseconds,
         width: width,
         height: height,
+        exact: exact,
       ),
     );
 
-    if (_disposed || response == null || response.frame == null) {
+    if (generation != _sessionGeneration ||
+        _disposed ||
+        response == null ||
+        response.frame == null) {
       return null;
     }
     try {
@@ -338,44 +348,30 @@ class LibmpvThumbnailFrameDecoder implements ThumbnailFrameDecoder {
   }
 
   @override
-  Future<void> close() async {
+  Future<void> close() {
+    _sessionGeneration++;
     _opened = false;
-    final port = _workerPort;
-    if (_disposed || port == null) {
-      return;
-    }
-    await _sendRequest(
-      port,
-      _WorkerRequest(id: _nextId++, command: _WorkerCommand.close),
-    );
+    return _stopping ??= _stopWorker().whenComplete(() {
+      _stopping = null;
+    });
   }
 
   @override
-  Future<void> dispose() async {
-    if (_disposed) {
-      return;
-    }
+  Future<void> dispose() {
     _disposed = true;
-    _opened = false;
+    return close();
+  }
 
-    final pendingSpawn = _spawning;
-    if (pendingSpawn != null) {
-      try {
-        await pendingSpawn;
-      } catch (_) {}
-    }
-
-    final port = _workerPort;
+  Future<void> _stopWorker() async {
+    final port = _workerPort ?? await _spawning;
     if (port != null) {
-      try {
-        await _sendRequest(
-          port,
-          _WorkerRequest(id: _nextId++, command: _WorkerCommand.dispose),
-          timeout: const Duration(seconds: 2),
-        );
-      } catch (_) {}
+      // The worker acknowledges only after destroying the native mpv session.
+      await _sendRequest(
+        port,
+        _WorkerRequest(id: _nextId++, command: _WorkerCommand.stop),
+        timeout: null,
+      );
     }
-
     _cleanupHostPorts();
   }
 
@@ -440,7 +436,7 @@ class LibmpvThumbnailFrameDecoder implements ThumbnailFrameDecoder {
     errorPort.listen((Object? _) => handleWorkerLost());
 
     try {
-      _isolate = await Isolate.spawn<_WorkerInit>(
+      final isolate = await Isolate.spawn<_WorkerInit>(
         _workerMain,
         _WorkerInit(receivePort.sendPort, dllPath),
         onExit: exitPort.sendPort,
@@ -448,6 +444,11 @@ class LibmpvThumbnailFrameDecoder implements ThumbnailFrameDecoder {
         errorsAreFatal: true,
         debugName: 'vela_libmpv_thumb_worker',
       );
+      if (workerGen != _workerGeneration) {
+        isolate.kill(priority: Isolate.immediate);
+        return null;
+      }
+      _isolate = isolate;
 
       final port = await handshake.future.timeout(
         const Duration(seconds: 6),
@@ -472,29 +473,26 @@ class LibmpvThumbnailFrameDecoder implements ThumbnailFrameDecoder {
   Future<_WorkerResponse?> _sendRequest(
     SendPort port,
     _WorkerRequest request, {
-    Duration timeout = const Duration(seconds: 10),
+    Duration? timeout = const Duration(seconds: 10),
   }) async {
     final completer = Completer<_WorkerResponse>();
     _pending[request.id] = completer;
     try {
       port.send(request);
+      if (timeout == null) return await completer.future;
       return await completer.future.timeout(
         timeout,
         onTimeout: () {
           _pending.remove(request.id);
-          if (request.command != _WorkerCommand.dispose) {
-            // A timed-out FFI call can leave the worker's serial command queue
-            // blocked; tear down the isolate so the next open spawns fresh.
-            _cleanupHostPorts();
-          }
+          // Let the worker run its queued close. Killing an isolate cannot
+          // release libmpv's native handle while a command owns it.
+          if (port == _workerPort) _opened = false;
           return _WorkerResponse(id: request.id);
         },
       );
     } catch (_) {
       _pending.remove(request.id);
-      if (request.command != _WorkerCommand.dispose) {
-        _cleanupHostPorts();
-      }
+      if (port == _workerPort) _opened = false;
       return null;
     }
   }
@@ -513,6 +511,7 @@ class LibmpvThumbnailFrameDecoder implements ThumbnailFrameDecoder {
   }
 
   void _cleanupHostPorts() {
+    _workerGeneration++;
     _opened = false;
     _failAllPending();
     _workerPort = null;
@@ -525,6 +524,13 @@ class LibmpvThumbnailFrameDecoder implements ThumbnailFrameDecoder {
     _isolate?.kill(priority: Isolate.immediate);
     _isolate = null;
   }
+
+  @visibleForTesting
+  static List<String> seekCommand(int positionMs, {required bool exact}) => [
+    'seek',
+    ((positionMs < 0 ? 0 : positionMs) / 1000).toStringAsFixed(3),
+    exact ? 'absolute+exact' : 'absolute+keyframes',
+  ];
 
   static String _normalizeLocalFilePath(String locator) {
     final trimmed = locator.trim();
@@ -561,14 +567,12 @@ class LibmpvThumbnailFrameDecoder implements ThumbnailFrameDecoder {
               positionMs: message.positionMs,
               width: message.width,
               height: message.height,
+              exact: message.exact,
             );
             init.replyPort.send(
               _WorkerResponse(id: message.id, frame: frame),
             );
-          case _WorkerCommand.close:
-            session.close();
-            init.replyPort.send(_WorkerResponse(id: message.id));
-          case _WorkerCommand.dispose:
+          case _WorkerCommand.stop:
             session.close();
             init.replyPort.send(_WorkerResponse(id: message.id));
             commandPort.close();
@@ -884,7 +888,7 @@ final class _OffscreenMpvWorker {
     required int positionMs,
     required int width,
     required int height,
-    bool exact = false,
+    required bool exact,
   }) {
     final bindings = _bindings;
     final h = _mpvHandle;
@@ -909,14 +913,11 @@ final class _OffscreenMpvWorker {
       }
       bindings.mpvRenderContextUpdate(ctx);
 
-      final safeMs = positionMs < 0 ? 0 : positionMs;
-      final secondsString = (safeMs / 1000.0).toStringAsFixed(3);
-      if (_runCommand(bindings, h, <String>[
-            'seek',
-            secondsString,
-            exact ? 'absolute+exact' : 'absolute+keyframes',
-          ]) <
-          0) {
+      final command = LibmpvThumbnailFrameDecoder.seekCommand(
+        positionMs,
+        exact: exact,
+      );
+      if (_runCommand(bindings, h, command) < 0) {
         return null;
       }
 

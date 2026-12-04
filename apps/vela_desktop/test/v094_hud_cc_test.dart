@@ -221,9 +221,14 @@ void main() {
         await Future<void>.delayed(const Duration(milliseconds: 100));
       });
       await tester.pump();
-      final longTitle = '章节标题' * 60;
+      final longTitle = 'OP ${'章节标题' * 60}';
       controller.chapters.value = [
-        MediaChapter(index: 0, title: longTitle, start: Duration.zero),
+        MediaChapter(
+          index: 0,
+          title: longTitle,
+          start: Duration.zero,
+          end: _duration,
+        ),
       ];
       await tester.pump();
       final title = find.text(longTitle);
@@ -237,6 +242,50 @@ void main() {
       expect(tester.takeException(), isNull);
     });
   }
+
+  testWidgets(
+    'thumbnail card shows Opening and Ending titles and only time for A Part and B Part',
+    (tester) async {
+      final controller = _HudController();
+      addTearDown(controller.dispose);
+      controller.chapters.value = parseMpvChapterList(
+        '[{"title":"Opening","time":0},{"title":"A Part","time":15},'
+        '{"title":"B Part","time":30},{"title":"Ending","time":45}]',
+        mediaDuration: _duration,
+      );
+      await _pumpHud(tester, controller, thumbnailService: _Thumbnail());
+
+      final seekbar = tester.getRect(find.byKey(const ValueKey('osd-seekbar')));
+      final mouse = await tester.createGesture(
+        kind: ui.PointerDeviceKind.mouse,
+      );
+      await mouse.addPointer(location: Offset.zero);
+      addTearDown(mouse.removePointer);
+      final card = find.byKey(const ValueKey('seekbar-thumbnail-preview-card'));
+      final timeCodes = ['00:05', '00:20', '00:35', '00:50'];
+      final titles = ['Opening', 'A Part', 'B Part', 'Ending'];
+      for (var index = 0; index < titles.length; index++) {
+        await tester.runAsync(() async {
+          await mouse.moveTo(
+            Offset(
+              seekbar.left + seekbar.width * (5 + 15 * index) / 60,
+              seekbar.center.dy,
+            ),
+          );
+          await Future<void>.delayed(const Duration(milliseconds: 30));
+        });
+        await tester.pump();
+        expect(
+          find.descendant(of: card, matching: find.text(timeCodes[index])),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(of: card, matching: find.text(titles[index])),
+          index == 0 || index == 3 ? findsOneWidget : findsNothing,
+        );
+      }
+    },
+  );
 
   testWidgets('600 px title bar keeps chapter skip beside PiP and outside the HUD',
       (tester) async {
@@ -410,13 +459,17 @@ class _Thumbnail implements ThumbnailPreviewService {
   Future<void> setMediaSource(String? locator, {Duration? duration}) async {}
 
   @override
-  Future<ThumbnailPreviewResult?> requestThumbnail(Duration position) async =>
-      ThumbnailPreviewResult(
-        bucketSeconds: position.inSeconds,
-        width: 1,
-        height: 1,
-        rgbaBytes: Uint8List.fromList([0, 0, 0, 255]),
-      );
+  Future<ThumbnailPreviewResult?> requestThumbnail(
+    Duration position, {
+    bool exact = true,
+    int? bucketStepSeconds,
+    bool immediate = false,
+  }) async => ThumbnailPreviewResult(
+    bucketSeconds: position.inSeconds,
+    width: 1,
+    height: 1,
+    rgbaBytes: Uint8List.fromList([0, 0, 0, 255]),
+  );
 
   @override
   void cancelPending() {}

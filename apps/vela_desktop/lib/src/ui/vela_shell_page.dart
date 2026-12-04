@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io' show Platform;
+import 'dart:ui' show AppExitResponse;
 
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/gestures.dart';
@@ -16,6 +17,7 @@ import 'package:vela_core/vela_core.dart'
         PlaybackStatus,
         ShortcutAction,
         ShortcutChord,
+        UpdatePhase,
         VelaVisualTokens;
 
 import '../app/appearance_store.dart';
@@ -139,6 +141,10 @@ class _VelaShellPageState extends State<VelaShellPage>
   bool _ownsThumbnailService = false;
   String? _lastSyncedThumbLocator;
   Duration _lastSyncedThumbDuration = Duration.zero;
+  Future<void>? _thumbnailSourceChange;
+  String? _prewarmedThumbLocator;
+  bool _thumbnailExiting = false;
+  late final AppLifecycleListener _thumbnailLifecycle;
   late bool _splashDone = widget.startupArgs.isNotEmpty;
   late final Future<void> _startupSetup;
   late final _thumbnailLibmpvPath =
@@ -158,6 +164,11 @@ class _VelaShellPageState extends State<VelaShellPage>
     unawaited(_appearance.load());
     _initImeGuard();
     _initThumbnailService();
+    _thumbnailLifecycle = AppLifecycleListener(
+      onExitRequested: _onThumbnailExitRequested,
+      onDetach: () => unawaited(_onThumbnailExitRequested()),
+    );
+    _listenForThumbnailChanges(widget.controller);
     WidgetsBinding.instance.addObserver(this);
     FocusManager.instance.addListener(_syncImeWithFocus);
     _ticker = createTicker(_onTick);
@@ -239,15 +250,19 @@ class _VelaShellPageState extends State<VelaShellPage>
       _initImeGuard();
       _syncImeWithFocus();
     }
+    if (oldWidget.controller != widget.controller) {
+      _unlistenForThumbnailChanges(oldWidget.controller);
+      _listenForThumbnailChanges(widget.controller);
+    }
     if (oldWidget.thumbnailService != widget.thumbnailService) {
-      if (_ownsThumbnailService) {
-        unawaited(_thumbnailService.dispose());
-      }
+      _releaseThumbnailService();
       _initThumbnailService();
       _lastSyncedThumbLocator = null;
       _lastSyncedThumbDuration = Duration.zero;
-      _syncThumbnailMediaSource();
+      _thumbnailSourceChange = null;
+      _prewarmedThumbLocator = null;
     }
+    _syncThumbnailMediaSource();
   }
 
   @override
@@ -291,9 +306,9 @@ class _VelaShellPageState extends State<VelaShellPage>
     if (_ownsImeGuard) {
       _imeGuard.dispose();
     }
-    if (_ownsThumbnailService) {
-      unawaited(_thumbnailService.dispose());
-    }
+    _thumbnailLifecycle.dispose();
+    _unlistenForThumbnailChanges(widget.controller);
+    _releaseThumbnailService();
     super.dispose();
   }
 
@@ -377,21 +392,71 @@ class _VelaShellPageState extends State<VelaShellPage>
     _syncThumbnailMediaSource();
   }
 
+  void _listenForThumbnailChanges(VelaPlayerController controller) {
+    controller.playbackPreferencesNotifier.addListener(
+      _syncThumbnailMediaSource,
+    );
+    controller.openingMediaNotifier.addListener(_syncThumbnailMediaSource);
+    controller.selfUpdate.progress.addListener(_syncThumbnailMediaSource);
+  }
+
+  void _unlistenForThumbnailChanges(VelaPlayerController controller) {
+    controller.playbackPreferencesNotifier.removeListener(
+      _syncThumbnailMediaSource,
+    );
+    controller.openingMediaNotifier.removeListener(_syncThumbnailMediaSource);
+    controller.selfUpdate.progress.removeListener(_syncThumbnailMediaSource);
+  }
+
+  Future<AppExitResponse> _onThumbnailExitRequested() async {
+    _thumbnailExiting = true;
+    _syncThumbnailMediaSource();
+    // An applying notification may have started this release already.
+    await _thumbnailSourceChange;
+    return AppExitResponse.exit;
+  }
+
+  void _releaseThumbnailService() {
+    if (_ownsThumbnailService) {
+      unawaited(_thumbnailService.dispose());
+    } else {
+      unawaited(_thumbnailService.setMediaSource(null));
+    }
+  }
+
   void _syncThumbnailMediaSource() {
     final ctrl = widget.controller;
-    final enabled = ctrl.playbackPreferencesNotifier.value.seekThumbnailPreviewEnabled;
+    final applying =
+        ctrl.selfUpdate.progress.value.phase == UpdatePhase.applying;
+    final enabled =
+        !_thumbnailExiting &&
+        !applying &&
+        ctrl.playbackPreferencesNotifier.value.seekThumbnailPreviewEnabled;
     final service = _thumbnailService;
-    if (service is DefaultThumbnailPreviewService) service.setEnabled(enabled);
+    if (service is DefaultThumbnailPreviewService) {
+      unawaited(service.setEnabled(enabled));
+    }
     final locator = enabled && ctrl.mediaVisible ? ctrl.currentItem?.locator : null;
     final duration =
         locator != null ? ctrl.playbackState.duration : Duration.zero;
-    if (_lastSyncedThumbLocator == locator &&
-        _lastSyncedThumbDuration == duration) {
-      return;
+    if (_lastSyncedThumbLocator != locator ||
+        _lastSyncedThumbDuration != duration) {
+      _lastSyncedThumbLocator = locator;
+      _lastSyncedThumbDuration = duration;
+      _thumbnailSourceChange = service.setMediaSource(
+        locator,
+        duration: duration,
+      );
     }
-    _lastSyncedThumbLocator = locator;
-    _lastSyncedThumbDuration = duration;
-    unawaited(_thumbnailService.setMediaSource(locator, duration: duration));
+
+    if (locator == null) {
+      _prewarmedThumbLocator = null;
+    } else if (service is DefaultThumbnailPreviewService &&
+        !ctrl.openingMediaNotifier.value.isOpening &&
+        _prewarmedThumbLocator != locator) {
+      _prewarmedThumbLocator = locator;
+      unawaited(service.prewarm());
+    }
   }
 
   Future<void> _openDanmakuSearchDialog() async {
