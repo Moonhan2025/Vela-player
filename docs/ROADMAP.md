@@ -5,7 +5,7 @@
 > **当前状态（2026-12-04）**：
 > - **最新已发布正式版本**：Stage 1 **v0.10.0 已发布**（tag `v0.10.0`，版本线 `0.10.0+17`，双包 1,110/1,110 门禁与真机 A–D、管理员 C3、安装/卸载 A4 验收通过；README 已同步至 `main`）。
 > - **上一正式版**：Stage 1 · M5.6 **v0.9.6**（tag `v0.9.6`，版本线 `0.9.6+16`）。
-> - **合规与边界**：新增 `OpenCC`（Apache-2.0，来源 `BYVoid/OpenCC v1.4.2` 字符映射表，`packages/vela_core/LICENSE-OpenCC`）登记；官方 Manifest 仍锁定上游 AnimeJaNai 3.12.5 且仅记录元信息，3 个组件摘要已核实（3/3），**TensorRT Runtime 与 RIFE 组件许可仍为显式 `unresolved`**，零 rehost，零新增第三方二进制。此前正式版 M5.3 **v0.9.3**（tag `v0.9.3`）、M5.2 **v0.9.2**（tag `v0.9.2`）、M5.1 **v0.9.1**（tag `v0.9.1`）、M5b **v0.9.0**（tag `v0.9.0`）、M5a **v0.8.0**（tag `v0.8.0` / `009a61e`）与 M4 **v0.7.2**（tag `v0.7.2`）均已发布；真 `.engine` 构建、builder pack 与 Stage 2（`v1.0.0+`）尚未开始。
+> - **合规与边界**：新增 `OpenCC`（Apache-2.0，来源 `BYVoid/OpenCC v1.4.2` 字符映射表，`packages/vela_core/LICENSE-OpenCC`）登记；官方 Manifest 仍锁定上游 AnimeJaNai 3.12.5 且仅记录元信息，3 个组件摘要已核实（3/3），**TensorRT Runtime 与 RIFE 组件许可仍为显式 `unresolved`**，零 rehost，零新增第三方二进制。此前正式版 M5.5 **v0.9.5**（tag `v0.9.5`）、M5.4 **v0.9.4**（tag `v0.9.4`）、M5.3 **v0.9.3**（tag `v0.9.3`）、M5.2 **v0.9.2**（tag `v0.9.2`）、M5.1 **v0.9.1**（tag `v0.9.1`）、M5b **v0.9.0**（tag `v0.9.0`）、M5a **v0.8.0**（tag `v0.8.0` / `009a61e`）与 M4 **v0.7.2**（tag `v0.7.2`）均已发布；真 `.engine` 构建、builder pack 与 Stage 2（`v1.0.0+`）尚未开始。
 
 ---
 
@@ -74,6 +74,8 @@
 - **S0–S3 与直通可观测性**：S0 原画直通 / S1 超分 + RIFE 4.26 / S2 AnimeJaNai V3.1 Balanced / S3 纯 RIFE 4.26；严禁 `nc_test_only` 档。S1–S3 下片源超出 540p–1080p 或 >31fps 时自动原画直通，并在播放器、增强状态胶囊、i/T 信息页与诊断摘要同步提示「当前片源超出增强范围，已自动原画直通」。
 - **倍速策略**：增强默认锁 1.0x，`allowSpeedWithEnhancement` 放开规则沿用。
 
+**M5a 非目标**：不 rehost / 随包携带任何 `aji*.dll`、`nvinfer_11.dll`、`.onnx`、`.engine`；不做非 NVIDIA 增强（GLSL / DirectML / NCNN）、真 engine 构建、builder pack、下载器 / 7z、自适应降档、常驻侧边栏多页壳、Win32 HWND 切页、媒体库 / 海报墙与第三方扩源；不改 `docs/assets/*.svg` 与 README 整体版式。
+
 **M5b 交付（v0.9.0 已发布 / tag `v0.9.0`）**
 
 - **官方源受管运行时下载器**：基础超分包为必选项，RIFE 4.26 为可勾选组件；支持只补装缺失组件（增量补装），不重复下载已校验通过的既有文件。
@@ -132,8 +134,6 @@
 - **主页封面有界缓存与 Stage 2 槽位**：封面后台降采样、条数/总字节双维 LRU 与坏图清理，`HomeShelfCoordinator` / `HomeLandingSlot` 为 Stage 2 预留边界。
 - **看番细节**：播放态 `SetThreadExecutionState` 防息屏、`Subs/`/`Subtitles/`/`字幕/` 子目录字幕自动发现；控制中心两条运行时开关说明收紧为单行无句末标点。
 - **门禁与合规**：双包 **1,110/1,110**（`vela_core` 332/332、`vela_desktop` 778/778，0 issues / 0 skip）；真机 A–D、管理员 `powercfg` 防息屏与安装/卸载关联均 PASS。延续零 Rehost、零新增第三方二进制与 ADR-001 Plan B；TensorRT Runtime 与 RIFE 许可字段仍保持显式 `unresolved`。
-
-**M5a 非目标**：不 rehost / 随包携带任何 `aji*.dll`、`nvinfer_11.dll`、`.onnx`、`.engine`；不做非 NVIDIA 增强（GLSL / DirectML / NCNN）、真 engine 构建、builder pack、下载器 / 7z、自适应降档、常驻侧边栏多页壳、Win32 HWND 切页、媒体库 / 海报墙与第三方扩源；不改 `docs/assets/*.svg` 与 README 整体版式。
 
 ---
 
