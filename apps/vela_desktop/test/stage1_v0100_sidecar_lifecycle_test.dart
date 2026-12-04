@@ -391,6 +391,7 @@ void main() {
     final sidecar = _SidecarFixture();
     final controller = createControlCenterTestController(
       danmakuPipeline: sidecar.pipeline(settings: settings),
+      settingsStore: settings,
     );
     addTearDown(controller.dispose);
     var launches = 0;

@@ -147,7 +147,7 @@ class _PlaybackSettingsPaneState extends State<PlaybackSettingsPane> {
                   onChanged: settings == null
                       ? null
                       : (value) async {
-                          await settings.setAllowMultiInstance(value);
+                          await controller.setAllowMultiInstance(value);
                           if (mounted) setState(() {});
                         },
                 ),

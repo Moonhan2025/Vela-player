@@ -20,6 +20,7 @@ import '../danmaku/danmaku_style.dart';
 import '../danmaku/vela_danmaku_pipeline.dart';
 import '../media/bangumi_search_client.dart';
 import '../media/local_file_media_source_provider.dart';
+import '../platform/win32_wake_lock.dart';
 import '../playback/gpu_compat.dart';
 import '../playback/libmpv_plan_b_player_backend.dart';
 import '../playback/win32_plan_b_surface_host.dart';
@@ -122,11 +123,13 @@ class VelaPlayerController extends ChangeNotifier {
     VelaEnhancementService? enhancementService,
     EnhancementInstallerService? enhancementInstaller,
     AudioCoordinator? audioCoordinator,
+    Win32WakeLock? wakeLock,
     this._onRequestAppExit,
     this._onRequestSystemSleep,
     this._screenshotDirectory,
     this._screenshotFallbackDirectory,
   }) : _settingsStore = settingsStore ?? AppSettingsStore(persistToDisk: false),
+       _wakeLock = wakeLock ?? Win32WakeLock(),
        // ignore: prefer_initializing_formals
        _droppedFilesStream = droppedFilesStream,
        _bangumiSearchClient = bangumiSearchClient,
@@ -234,6 +237,7 @@ class VelaPlayerController extends ChangeNotifier {
   late final SingleInstanceStartupService _startupService;
   Future<void>? _localDropTail;
   final AppSettingsStore _settingsStore;
+  final Win32WakeLock _wakeLock;
   late final AudioCoordinator _audioCoordinator;
   AudioCoordinator get audioCoordinator => _audioCoordinator;
   final Future<void> Function()? _onRequestAppExit;
@@ -872,12 +876,41 @@ class VelaPlayerController extends ChangeNotifier {
     final danmakuLoad = _danmakuPreferencesLoad ??= _loadDanmakuPreferences();
     await _settingsStore.load();
     if (_disposed) return;
+    _calibrateRuntimePreferences();
     _playbackPreferences.value = _settingsStore.playbackPreferences;
     _allowSpeedWithEnhancement = _settingsStore.allowSpeedWithEnhancement;
     await _applyHwdecPolicyIfAvailable();
     if (_disposed) return;
     notifyListeners();
     await danmakuLoad;
+  }
+
+  /// Persists the dual-instance switch and mirrors it to the native startup
+  /// marker the Windows runner reads before Flutter boots.
+  Future<void> setAllowMultiInstance(bool enabled) async {
+    if (_disposed) return;
+    await _settingsStore.setAllowMultiInstance(enabled);
+    if (!_disposed && _settingsStore.persistToDisk && Platform.isWindows) {
+      await LocalStartupService.syncAllowMultiInstanceMarker(enabled);
+    }
+    if (!_disposed) notifyListeners();
+  }
+
+  /// Mirrors runtime preferences once the settings file has been read: the
+  /// danmaku pipeline learns the low-memory policy and the Windows runner's
+  /// `allowMultiInstance` marker is calibrated for the next launch.
+  void _calibrateRuntimePreferences() {
+    final pipeline = danmakuPipeline;
+    if (pipeline is VelaDanmakuPipeline) {
+      unawaited(pipeline.refreshRuntimePreferences());
+    }
+    if (_settingsStore.persistToDisk && Platform.isWindows) {
+      unawaited(
+        LocalStartupService.syncAllowMultiInstanceMarker(
+          _settingsStore.allowMultiInstance,
+        ),
+      );
+    }
   }
 
   Future<void> setAutoNextEnabled(bool enabled) => setPlaybackPreferences(
@@ -1279,6 +1312,7 @@ class VelaPlayerController extends ChangeNotifier {
                 ? state.copyWith(status: PlaybackStatus.completed)
                 : state;
         _playbackState = effectiveState;
+        _wakeLock.setPlaybackActive(effectiveState.isPlaying);
         _maybeRunSleepTimer();
         if (effectiveState.isPlaying && !prev.isPlaying) _pauseIfMinimized();
         _playbackPositionNotifier.value = effectiveState;
@@ -1422,6 +1456,7 @@ class VelaPlayerController extends ChangeNotifier {
 
       await _settingsStore.load();
       if (_disposed) return;
+      _calibrateRuntimePreferences();
       await audioCoordinator.load();
       if (_disposed) return;
       _playbackPreferences.value = _settingsStore.playbackPreferences;
@@ -2082,8 +2117,14 @@ class VelaPlayerController extends ChangeNotifier {
           unawaited(_discoverOpeningSubtitles(localProvider, item.locator, generation));
         }
         final pipeline = danmakuPipeline;
-        if (pipeline is VelaDanmakuPipeline && pipeline.canQuerySidecar) {
-          unawaited(pipeline.ensureSidecarAvailable());
+        if (pipeline is VelaDanmakuPipeline) {
+          // Publishes the media/danmaku-visibility gate before the danmaku
+          // loader runs; the pipeline starts the sidecar only when both allow
+          // remote queries (low-memory mode keeps it off).
+          unawaited(pipeline.updatePlaybackActivity(
+            mediaActive: true,
+            danmakuEnabled: _danmakuVisible,
+          ));
         }
 
         final host = playerBackend.surfaceHost;
@@ -3818,6 +3859,13 @@ class VelaPlayerController extends ChangeNotifier {
       // Never block window close if installer cancellation throws.
     }
     await _persistCurrentWatchProgress(force: true);
+    try {
+      // The native host closes right after this; the sidecar must be reaped
+      // (or its startup withdrawn) before the process can lose its Dart side.
+      await danmakuPipeline.clear();
+    } catch (_) {
+      // Sidecar shutdown must never block window close.
+    }
     await playerBackend.surfaceHost.closeWindow();
   }
 
@@ -4021,6 +4069,13 @@ class VelaPlayerController extends ChangeNotifier {
 
   void toggleDanmakuVisible() {
     _danmakuVisible = !_danmakuVisible;
+    final pipeline = danmakuPipeline;
+    if (pipeline is VelaDanmakuPipeline) {
+      unawaited(pipeline.updatePlaybackActivity(
+        mediaActive: _mediaVisible,
+        danmakuEnabled: _danmakuVisible,
+      ));
+    }
     final backend = playerBackend;
     if (backend is LibmpvPlanBPlayerBackend &&
         backend.classicDanmakuActive) {
@@ -4332,6 +4387,7 @@ class VelaPlayerController extends ChangeNotifier {
   void dispose() {
     if (_disposed) return;
     _disposed = true;
+    _wakeLock.dispose();
     final startupService = _startupService;
     if (startupService is LocalStartupService) startupService.dispose();
     _selfUpdate?.dispose();
@@ -4440,8 +4496,10 @@ VelaPlayerController createDesktopVelaController(
     defaultDirectory: config.defaultMediaDir,
   );
   final blockRuleStore = DanmakuBlockRuleStore();
+  final settings = settingsStore ?? AppSettingsStore();
   final danmaku = VelaDanmakuPipeline(
     blockRuleStore: blockRuleStore,
+    runtimeSettings: settings,
     sidecarClient: DanmuApiSidecarClient(
       baseEndpoint: config.danmuApiEndpoint,
       launcherPath: config.danmuApiLauncherPath,
@@ -4457,7 +4515,7 @@ VelaPlayerController createDesktopVelaController(
     mediaProvider: media,
     identityResolver: media,
     historyStore: history,
-    settingsStore: settingsStore ?? AppSettingsStore(),
+    settingsStore: settings,
     scheduleStartupBatch: scheduleStartupBatch,
     danmakuBindingCache: DiskDanmakuBindingStore(),
     droppedFilesStream: surfaceHost.droppedFilesStream,

@@ -11,6 +11,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
+import 'package:vela_desktop/src/app/app_settings_store.dart';
 import 'package:vela_desktop/src/app/release_update_check.dart';
 import 'package:vela_desktop/src/app/vela_player_controller.dart';
 import 'package:vela_desktop/src/config/vela_runtime_config.dart';
@@ -1641,6 +1642,7 @@ VelaPlayerController createControlCenterTestController({
   QualityProfileEngine? qualityEngine,
   DanmakuPipeline? danmakuPipeline,
   DanmakuBindingCacheStore? danmakuBindingCache,
+  AppSettingsStore? settingsStore,
 }) {
   return VelaPlayerController(
     runtimeConfig: kTestRuntimeConfig,
@@ -1651,6 +1653,7 @@ VelaPlayerController createControlCenterTestController({
     mediaProvider: ControlCenterFakeMediaProvider(),
     identityResolver: ControlCenterFakeMediaProvider(),
     historyStore: LocalWatchHistoryStore(persistToDisk: false),
+    settingsStore: settingsStore,
   );
 }
 
