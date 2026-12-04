@@ -45,6 +45,7 @@ class EnhancementSlotBindingCard extends StatelessWidget {
     final canChoose = onChanged != null && (options.isNotEmpty || optionId != null);
 
     return ControlCenterCard(
+      padding: const EdgeInsets.fromLTRB(14, 16, 14, 16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
@@ -56,10 +57,12 @@ class EnhancementSlotBindingCard extends StatelessWidget {
               fontWeight: FontWeight.w700,
             ),
           ),
-          const SizedBox(height: 5),
-          if (missing)
+          const SizedBox(height: 6),
+          if (missing) ...[
             Text('所选链不可用，使用${QualityTierLabels.passthrough}', style: TextStyle(color: color)),
-          if (summary.isNotEmpty)
+            const SizedBox(height: 4),
+          ],
+          if (summary.isNotEmpty) ...[
             Tooltip(
               message: summary,
               child: Text(
@@ -69,7 +72,9 @@ class EnhancementSlotBindingCard extends StatelessWidget {
                 style: TextStyle(color: color, fontSize: 11),
               ),
             ),
-          if (!missing && origin != null)
+            const SizedBox(height: 4),
+          ],
+          if (!missing && origin != null) ...[
             Wrap(
               spacing: 6,
               runSpacing: 4,
@@ -78,6 +83,8 @@ class EnhancementSlotBindingCard extends StatelessWidget {
                 _SlotBadge(label: usesRife ? 'RIFE 已启用' : 'RIFE 已关闭'),
               ],
             ),
+            const SizedBox(height: 8),
+          ],
           ControlCenterDropdown<String>(
             key: ValueKey<String>('enhancement-chain-${slot.name}'),
             value: missing ? null : optionId ?? '',
