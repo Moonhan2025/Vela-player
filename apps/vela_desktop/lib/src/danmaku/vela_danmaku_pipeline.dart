@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
 
+import '../app/app_settings_store.dart';
 import '../config/vela_data_dir.dart';
 import 'danmaku_block_rule_store.dart';
 import 'danmaku_parser.dart';
@@ -40,6 +41,7 @@ class _DanmakuSourceBucket {
 class VelaDanmakuPipeline implements DanmakuPipeline {
   VelaDanmakuPipeline({
     this._sidecarClient,
+    this.runtimeSettings,
     String? userDanmakuDir,
     this._blockRuleStore,
   }) : _userDanmakuDir = userDanmakuDir ?? defaultUserDanmakuDir() {
@@ -47,6 +49,9 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
   }
 
   final DanmuApiSidecarClient? _sidecarClient;
+
+  /// The same store instance used by the playback owner and control center.
+  final AppSettingsStore? runtimeSettings;
   final DanmakuBlockRuleStore? _blockRuleStore;
   final String _userDanmakuDir;
   final StreamController<List<DanmakuSourceInfo>> _sourcesController =
@@ -78,6 +83,10 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
   double _playbackRate = 1;
   DanmakuPresentationStyle? _presentationStyle;
   bool _disposed = false;
+  bool? _playbackAllowsRemote;
+  bool _lowMemoryMode = false;
+  int _episodeRevision = 0;
+  ({String episodeKey, DanmuMatchFetchResult result})? _cachedRemote;
 
   static String defaultUserDanmakuDir() {
     return VelaDataDir.current().child('user-danmaku');
@@ -176,35 +185,21 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
     Duration? mediaDuration,
     bool querySidecarApi = true,
   }) async {
-    _sources.clear();
-    _heatmapSegments = heatmapSegments;
-    _lastMatchedEpisodeId = null;
-    _lastMatchedLabel = '';
-    _lastMatchedServerUrl = '';
-    _lastMatchedServerLabel = '';
-    _lastMatchedBangumiId = null;
-    _lastMatchedBangumiTitle = null;
-    if (mediaDuration != null && mediaDuration > Duration.zero) {
-      _mediaDuration = mediaDuration;
-    }
-
-    // 1. Always restore local user-sent comments for this episodeKey first.
-    await _loadUserDanmakuFile(episodeKey);
-
-    // 2. Load adjacent `.xml` / `.json` sidecar if present.
-    if (localSidecarPath != null && localSidecarPath.isNotEmpty) {
-      await _loadLocalFileSource(
-        localSidecarPath,
-        sourceId: 'local_sidecar',
-        providerName: '本地弹幕文件',
-      );
-    }
+    final revision = ++_episodeRevision;
+    await _loadEpisodeFiles(
+      revision,
+      episodeKey,
+      localSidecarPath,
+      heatmapSegments,
+      mediaDuration,
+    );
+    if (!_isCurrentEpisode(revision)) return _discardedLoad(episodeKey);
 
     // 3. Query out-of-process `danmu_api` HTTP sidecar (if running / configured).
     final client = _sidecarClient;
-    if (querySidecarApi && client != null && client.isConfigured) {
-      final ok = await client.ensureSidecarAvailable();
-      if (ok) {
+    if (querySidecarApi && client != null && canQuerySidecar) {
+      final ok = await ensureSidecarAvailable();
+      if (ok && _isCurrentEpisode(revision)) {
         final matched = await client.matchAndFetch(
           sourceId: 'danmu_api',
           fileName: fileNameForMatch ?? mediaTitle ?? episodeKey,
@@ -214,26 +209,14 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
           fallbackTitle: mediaTitle,
           fallbackEpisodeNumber: episodeNumber,
         );
-        if (matched != null && matched.comments.isNotEmpty) {
-          _lastMatchedEpisodeId = matched.episodeId;
-          _lastMatchedLabel = matched.label;
-          _lastMatchedServerUrl = matched.serverUrl;
-          _lastMatchedServerLabel = matched.serverLabel;
-          _lastMatchedBangumiId = matched.bangumiId;
-          _lastMatchedBangumiTitle = matched.bangumiTitle;
-          _sources['danmu_api'] = _DanmakuSourceBucket(
-            info: DanmakuSourceInfo(
-              sourceId: 'danmu_api',
-              providerName: 'danmu_api',
-              label: matched.label,
-              commentCount: matched.comments.length,
-            ),
-            rawComments: matched.comments,
-          );
+        if (!_isCurrentEpisode(revision)) return _discardedLoad(episodeKey);
+        if (matched != null && matched.comments.isNotEmpty && canQuerySidecar) {
+          _cacheAndSetRemote(episodeKey, matched);
         }
       }
     }
 
+    if (!_isCurrentEpisode(revision)) return _discardedLoad(episodeKey);
     _rebuildMergedTimeline();
     _emitSources();
 
@@ -257,6 +240,44 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
     int heatmapSegments = 120,
     Duration? mediaDuration,
   }) async {
+    final revision = ++_episodeRevision;
+    await _loadEpisodeFiles(
+      revision,
+      episodeKey,
+      localSidecarPath,
+      heatmapSegments,
+      mediaDuration,
+    );
+    if (!_isCurrentEpisode(revision)) return _discardedLoad(episodeKey);
+    _rebuildMergedTimeline();
+    _emitSources();
+
+    return DanmakuLoadResult(
+      episodeKey: episodeKey,
+      sources: currentSources,
+      totalMergedCount: _mergedComments.length,
+      densityBuckets: _densityBuckets,
+    );
+  }
+
+  bool _isCurrentEpisode(int revision) =>
+      !_disposed && revision == _episodeRevision;
+
+  DanmakuLoadResult _discardedLoad(String episodeKey) => DanmakuLoadResult(
+    episodeKey: episodeKey,
+    sources: const [],
+    totalMergedCount: 0,
+    densityBuckets: const [],
+  );
+
+  Future<void> _loadEpisodeFiles(
+    int revision,
+    String episodeKey,
+    String? localSidecarPath,
+    int heatmapSegments,
+    Duration? mediaDuration,
+  ) async {
+    if (_disposed) return;
     _sources.clear();
     _heatmapSegments = heatmapSegments;
     _lastMatchedEpisodeId = null;
@@ -270,25 +291,40 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
     }
 
     // 1. Always restore local user-sent comments for this episodeKey first.
-    await _loadUserDanmakuFile(episodeKey);
+    await _loadUserDanmakuFile(episodeKey, revision);
+    if (!_isCurrentEpisode(revision)) return;
 
     // 2. Load adjacent `.xml` / `.json` sidecar if present.
     if (localSidecarPath != null && localSidecarPath.isNotEmpty) {
       await _loadLocalFileSource(
         localSidecarPath,
+        revision: revision,
         sourceId: 'local_sidecar',
         providerName: '本地弹幕文件',
       );
     }
 
-    _rebuildMergedTimeline();
-    _emitSources();
+    final cached = _cachedRemote;
+    if (_isCurrentEpisode(revision) &&
+        runtimeSettings?.lowMemoryMode == true &&
+        cached != null &&
+        cached.episodeKey == episodeKey) {
+      _cacheAndSetRemote(episodeKey, cached.result);
+    }
+  }
 
-    return DanmakuLoadResult(
-      episodeKey: episodeKey,
-      sources: currentSources,
-      totalMergedCount: _mergedComments.length,
-      densityBuckets: _densityBuckets,
+  void _cacheAndSetRemote(String episodeKey, DanmuMatchFetchResult result) {
+    // Keep one already parsed pool in memory for exact-key offline replay.
+    _cachedRemote = (episodeKey: episodeKey, result: result);
+    _setRemoteComments(
+      comments: result.comments,
+      label: result.label,
+      serverUrl: result.serverUrl,
+      serverLabel: result.serverLabel,
+      episodeId: result.episodeId,
+      bangumiId: result.bangumiId,
+      bangumiTitle: result.bangumiTitle,
+      sourceId: 'danmu_api',
     );
   }
 
@@ -310,14 +346,54 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
     String? bangumiTitle,
     String sourceId = 'danmu_api',
   }) async {
-    if (comments.isEmpty) {
-      return DanmakuLoadResult(
-        episodeKey: episodeKey,
-        sources: currentSources,
-        totalMergedCount: _mergedComments.length,
-        densityBuckets: _densityBuckets,
-      );
+    if (_disposed) return _discardedLoad(episodeKey);
+    if (comments.isNotEmpty) {
+      if (sourceId == 'danmu_api' && episodeId != null) {
+        _cacheAndSetRemote(
+          episodeKey,
+          DanmuMatchFetchResult(
+            label: label,
+            episodeId: episodeId,
+            comments: List<DanmakuComment>.unmodifiable(comments),
+            serverUrl: serverUrl,
+            serverLabel: serverLabel,
+            bangumiId: bangumiId,
+            bangumiTitle: bangumiTitle,
+          ),
+        );
+      } else {
+        _setRemoteComments(
+          comments: comments,
+          label: label,
+          serverUrl: serverUrl,
+          serverLabel: serverLabel,
+          episodeId: episodeId,
+          bangumiId: bangumiId,
+          bangumiTitle: bangumiTitle,
+          sourceId: sourceId,
+        );
+      }
+      _rebuildMergedTimeline();
+      _emitSources();
     }
+    return DanmakuLoadResult(
+      episodeKey: episodeKey,
+      sources: currentSources,
+      totalMergedCount: _mergedComments.length,
+      densityBuckets: _densityBuckets,
+    );
+  }
+
+  void _setRemoteComments({
+    required List<DanmakuComment> comments,
+    required String label,
+    required String serverUrl,
+    required String serverLabel,
+    required int? episodeId,
+    required int? bangumiId,
+    required String? bangumiTitle,
+    required String sourceId,
+  }) {
     _lastMatchedEpisodeId = episodeId;
     _lastMatchedLabel = label;
     _lastMatchedServerUrl = serverUrl;
@@ -335,17 +411,12 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
       ),
       rawComments: List<DanmakuComment>.of(comments),
     )..manualOffsetMs = previous?.manualOffsetMs;
-    _rebuildMergedTimeline();
-    _emitSources();
-    return DanmakuLoadResult(
-      episodeKey: episodeKey,
-      sources: currentSources,
-      totalMergedCount: _mergedComments.length,
-      densityBuckets: _densityBuckets,
-    );
   }
 
   SidecarLifecycle? get sidecarLifecycle => _sidecarClient;
+
+  Stream<SidecarLifecycleState> get sidecarStateChanges =>
+      _sidecarClient?.stateChanges ?? const Stream.empty();
 
   /// Last sidecar launch/probe error (empty when healthy).
   String get sidecarLastError => sidecarLifecycle?.lastError ?? '';
@@ -353,16 +424,50 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
   /// Path of the sidecar stdout/stderr mirror, when the client spawned it.
   String get sidecarLogPath => sidecarLifecycle?.sidecarLogPath ?? '';
 
-  /// Whether a `danmu_api` HTTP sidecar is configured at all.
+  /// Whether automatic HTTP matching is allowed for this playback session.
   bool get canQuerySidecar =>
-      _sidecarClient != null && _sidecarClient.isConfigured;
+      !_disposed &&
+      hasSidecarClient &&
+      (_playbackAllowsRemote ?? (runtimeSettings == null)) &&
+      runtimeSettings?.lowMemoryMode != true;
+
+  /// Called by the playback owner when media or danmaku visibility changes.
+  /// An active-to-active episode switch keeps the existing startup in flight.
+  Future<void> updatePlaybackActivity({
+    required bool mediaActive,
+    required bool danmakuEnabled,
+  }) async {
+    if (_disposed) return;
+    final allowsRemote = mediaActive && danmakuEnabled;
+    if (_playbackAllowsRemote == allowsRemote) return;
+    _playbackAllowsRemote = allowsRemote;
+    if (!allowsRemote) {
+      await _sidecarClient?.stop();
+    } else {
+      unawaited(ensureSidecarAvailable());
+    }
+  }
+
+  /// Applies preferences from the same store that owns playback settings.
+  Future<void> refreshRuntimePreferences() async {
+    if (_disposed) return;
+    final lowMemory = runtimeSettings?.lowMemoryMode ?? false;
+    if (_lowMemoryMode == lowMemory) return;
+    _lowMemoryMode = lowMemory;
+    _sidecarClient?.setLowMemoryMode(lowMemory);
+    if (lowMemory) {
+      await _sidecarClient?.stop();
+    } else if (_playbackAllowsRemote == true) {
+      unawaited(ensureSidecarAvailable());
+    }
+  }
 
   /// Starts (or reuses) the local sidecar process. Returns false when it never
   /// became reachable, so the C2 coordinator can skip its remote phase.
   Future<bool> ensureSidecarAvailable() async {
     final lifecycle = sidecarLifecycle;
     if (lifecycle == null || !canQuerySidecar) return false;
-    return lifecycle.ensureSidecarAvailable();
+    return await lifecycle.ensureSidecarAvailable() && canQuerySidecar;
   }
 
   /// Fetches one already-bound episode id, capped by [timeoutOverride] (the
@@ -373,7 +478,7 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
     Duration? timeoutOverride,
   }) async {
     final client = _sidecarClient;
-    if (client == null || !client.isConfigured) {
+    if (client == null || !canQuerySidecar) {
       return const <DanmakuComment>[];
     }
     return client.fetchCommentsByEpisodeId(
@@ -395,7 +500,7 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
     Duration? deadlineOverride,
   }) async {
     final client = _sidecarClient;
-    if (client == null || !client.isConfigured) return null;
+    if (client == null || !canQuerySidecar) return null;
     return client.matchAndFetch(
       sourceId: 'danmu_api',
       fileName: fileName,
@@ -420,7 +525,7 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
     Duration? deadlineOverride,
   }) async {
     final client = _sidecarClient;
-    if (client == null || !client.isConfigured) return null;
+    if (client == null || !canQuerySidecar) return null;
     return client.fetchEpisodeByBangumiId(
       sourceId: 'danmu_api',
       bangumiId: bangumiId,
@@ -442,12 +547,16 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
     void Function(List<DanmuAnimeSearchResult> batch)? onPartialResults,
   }) async {
     final client = _sidecarClient;
-    if (client == null || !client.isConfigured) {
+    if (client == null || !await _ensureManualSidecar(client)) {
       return const <DanmuAnimeSearchResult>[];
     }
-    final ok = await client.ensureSidecarAvailable();
-    if (!ok) return const <DanmuAnimeSearchResult>[];
     return client.searchAnime(keyword, onPartialResults: onPartialResults);
+  }
+
+  Future<bool> _ensureManualSidecar(DanmuApiSidecarClient client) async {
+    if (_disposed || !client.isConfigured) return false;
+    client.setLowMemoryMode(runtimeSettings?.lowMemoryMode ?? false);
+    return await client.ensureSidecarAvailable() && !_disposed;
   }
 
   /// Fetches episodes for [bangumiId] from the endpoint that produced the
@@ -457,7 +566,7 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
     String? serverUrl,
   }) async {
     final client = _sidecarClient;
-    if (client == null || !client.isConfigured) {
+    if (client == null || !await _ensureManualSidecar(client)) {
       return const <DanmuEpisodeInfo>[];
     }
     return client.fetchBangumiEpisodes(bangumiId, server: serverUrl);
@@ -474,16 +583,20 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
     String? bangumiTitle,
     Duration? mediaDuration,
   }) async {
+    final revision = _episodeRevision;
     if (mediaDuration != null && mediaDuration > Duration.zero) {
       _mediaDuration = mediaDuration;
     }
     final client = _sidecarClient;
-    if (client != null && client.isConfigured) {
+    if (client != null &&
+        await _ensureManualSidecar(client) &&
+        _isCurrentEpisode(revision)) {
       final comments = await client.fetchCommentsByEpisodeId(
         episodeId,
         sourceId: 'danmu_api',
         server: serverUrl,
       );
+      if (!_isCurrentEpisode(revision)) return _discardedLoad(episodeKey);
       if (comments.isNotEmpty) {
         return applyRemoteComments(
           episodeKey: episodeKey,
@@ -497,6 +610,7 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
         );
       }
     }
+    if (!_isCurrentEpisode(revision)) return _discardedLoad(episodeKey);
     return DanmakuLoadResult(
       episodeKey: episodeKey,
       sources: currentSources,
@@ -508,12 +622,15 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
   /// Attaches an arbitrary local `.xml` or `.json` danmaku file on top of
   /// currently loaded sources (e.g. via drag-and-drop or manual import).
   Future<DanmakuSourceInfo?> attachLocalDanmakuFile(String filePath) async {
+    final revision = _episodeRevision;
     final sourceId = 'file_${p.basename(filePath)}_${filePath.hashCode.abs()}';
     await _loadLocalFileSource(
       filePath,
+      revision: revision,
       sourceId: sourceId,
       providerName: '导入弹幕',
     );
+    if (!_isCurrentEpisode(revision)) return null;
     _rebuildMergedTimeline();
     _emitSources();
     return _sources[sourceId]?.info;
@@ -521,6 +638,7 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
 
   Future<void> _loadLocalFileSource(
     String filePath, {
+    required int revision,
     required String sourceId,
     required String providerName,
   }) async {
@@ -532,7 +650,7 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
       final parsed = ext == '.json'
           ? DanmakuParser.parseJson(raw, sourceId: sourceId)
           : DanmakuParser.parseXml(raw, sourceId: sourceId);
-      if (parsed.isEmpty) return;
+      if (parsed.isEmpty || !_isCurrentEpisode(revision)) return;
 
       _sources[sourceId] = _DanmakuSourceBucket(
         info: DanmakuSourceInfo(
@@ -548,7 +666,7 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
     }
   }
 
-  Future<void> _loadUserDanmakuFile(String episodeKey) async {
+  Future<void> _loadUserDanmakuFile(String episodeKey, int revision) async {
     final file = _userDanmakuFileFor(episodeKey);
     if (!await file.exists()) return;
     try {
@@ -558,7 +676,7 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
         sourceId: 'user_local',
         isSelfDefault: true,
       );
-      if (parsed.isEmpty) return;
+      if (parsed.isEmpty || !_isCurrentEpisode(revision)) return;
       _sources['user_local'] = _DanmakuSourceBucket(
         info: DanmakuSourceInfo(
           sourceId: 'user_local',
@@ -930,6 +1048,9 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
 
   @override
   Future<void> clear() async {
+    _episodeRevision++;
+    if (_playbackAllowsRemote != null) _playbackAllowsRemote = false;
+    final stopping = _sidecarClient?.stop();
     _sources.clear();
     _mergedComments = const <DanmakuComment>[];
     _mergeCountsById = const <String, int>{};
@@ -946,15 +1067,17 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
     _lastMatchedBangumiTitle = null;
     _bumpTimelineRevision();
     _emitSources();
+    await stopping;
   }
 
   @override
   Future<void> dispose() async {
     if (_disposed) return;
     _disposed = true;
+    _cachedRemote = null;
     _blockRuleStore?.configListenable.removeListener(_handleBlockRulesChanged);
     _timelineChanges.dispose();
-    _sidecarClient?.dispose();
+    await _sidecarClient?.dispose();
     await _sourcesController.close();
   }
 }

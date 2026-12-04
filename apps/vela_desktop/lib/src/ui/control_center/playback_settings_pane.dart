@@ -1,19 +1,68 @@
 import 'dart:async';
+import 'dart:io';
 
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:vela_core/vela_core.dart';
 
 import '../../app/vela_player_controller.dart';
+import '../../danmaku/vela_danmaku_pipeline.dart';
+import '../../update/windows_update_handoff.dart';
 import '../appearance_tokens_ext.dart';
 import '../slot_labels.dart';
 import 'control_center_widgets.dart';
 
 /// Shell-less playback settings pane backed by controller preferences.
-class PlaybackSettingsPane extends StatelessWidget {
-  const PlaybackSettingsPane({super.key, required this.controller});
+class PlaybackSettingsPane extends StatefulWidget {
+  const PlaybackSettingsPane({
+    super.key,
+    required this.controller,
+    this.detectInstallMode,
+    this.openDefaultApps,
+  });
 
   final VelaPlayerController controller;
+  final Future<UpdateInstallMode?> Function()? detectInstallMode;
+  final Future<bool> Function()? openDefaultApps;
+
+  @override
+  State<PlaybackSettingsPane> createState() => _PlaybackSettingsPaneState();
+}
+
+class _PlaybackSettingsPaneState extends State<PlaybackSettingsPane> {
+  VelaPlayerController get controller => widget.controller;
+  late final _installMode = _detectInstallMode();
+
+  Future<UpdateInstallMode?> _detectInstallMode() async {
+    try {
+      final detect = widget.detectInstallMode;
+      if (detect != null) return await detect();
+      if (Platform.isWindows) return await WindowsUpdateHandoff().detectMode();
+    } catch (_) {
+      // A missing or inconsistent installation record leaves the row hidden.
+    }
+    return null;
+  }
+
+  Future<void> _openDefaultApps() async {
+    try {
+      final open = widget.openDefaultApps;
+      if (open != null) {
+        if (await open()) return;
+      } else {
+        final launcher = await Process.run(
+          'rundll32.exe',
+          const ['url.dll,FileProtocolHandler', 'ms-settings:defaultapps'],
+        ).timeout(const Duration(seconds: 5));
+        if (launcher.exitCode == 0) return;
+      }
+    } catch (_) {
+      // Windows Settings can be unavailable on managed desktops.
+    }
+    if (mounted) {
+      controller.pushToast('无法打开系统设置，可在 Windows 设置中搜索「默认应用」');
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -27,6 +76,10 @@ class PlaybackSettingsPane extends StatelessWidget {
         final slot = controller.activeSlotSpec;
         final prefs = controller.playbackPreferencesNotifier.value;
         final hwdec = controller.hwdecPolicyNotifier.value;
+        final pipeline = controller.danmakuPipeline;
+        final runtime = pipeline is VelaDanmakuPipeline ? pipeline : null;
+        final settings = runtime?.runtimeSettings;
+        final tokens = VelaAppearanceScope.of(context);
         void save(PlaybackPreferences value) {
           unawaited(controller.setPlaybackPreferences(value));
         }
@@ -80,6 +133,73 @@ class PlaybackSettingsPane extends StatelessWidget {
               value: prefs.autoSkipOpEd,
               switchKey: const ValueKey('playback-auto-skip-op-ed-switch'),
               onChanged: (value) => unawaited(controller.setAutoSkipOpEd(value)),
+            ),
+            const SizedBox(height: 10),
+            VelaSettingRow(
+              label: '允许双开（多实例）',
+              description: '多个实例会分别占用显存，弹幕服务端口也可能冲突。',
+              control: Align(
+                alignment: Alignment.centerRight,
+                child: Switch(
+                  key: const ValueKey('playback-allow-multi-instance'),
+                  value: settings?.allowMultiInstance ?? false,
+                  activeThumbColor: tokens.accentColor,
+                  onChanged: settings == null
+                      ? null
+                      : (value) async {
+                          await settings.setAllowMultiInstance(value);
+                          if (mounted) setState(() {});
+                        },
+                ),
+              ),
+            ),
+            const SizedBox(height: 10),
+            VelaSettingRow(
+              label: '低内存模式',
+              description: '开播不自动联网匹配弹幕，仅手动搜索时按需启停弹幕服务',
+              control: Align(
+                alignment: Alignment.centerRight,
+                child: Switch(
+                  key: const ValueKey('playback-low-memory-mode'),
+                  value: settings?.lowMemoryMode ?? false,
+                  activeThumbColor: tokens.accentColor,
+                  onChanged: settings == null
+                      ? null
+                      : (value) async {
+                          await settings.setLowMemoryMode(value);
+                          if (mounted) setState(() {});
+                          await runtime?.refreshRuntimePreferences();
+                        },
+                ),
+              ),
+            ),
+            FutureBuilder<UpdateInstallMode?>(
+              future: _installMode,
+              builder: (context, snapshot) {
+                if (snapshot.data != UpdateInstallMode.installer) {
+                  return const SizedBox.shrink();
+                }
+                return Padding(
+                  padding: const EdgeInsets.only(top: 10),
+                  child: VelaSettingRow(
+                    label: '系统默认应用',
+                    control: Align(
+                      alignment: Alignment.centerRight,
+                      child: TextButton(
+                        key: const ValueKey('playback-system-default-apps'),
+                        style: TextButton.styleFrom(
+                          foregroundColor: tokens.accentColor,
+                          textStyle: const TextStyle(
+                            fontSize: VelaTypographyTokens.label,
+                          ),
+                        ),
+                        onPressed: _openDefaultApps,
+                        child: const Text('打开 Windows 设置'),
+                      ),
+                    ),
+                  ),
+                );
+              },
             ),
             const SizedBox(height: 14),
             const ControlCenterSectionTitle(title: '视频'),
