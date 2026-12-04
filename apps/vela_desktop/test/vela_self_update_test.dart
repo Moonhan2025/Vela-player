@@ -281,6 +281,66 @@ New-Item -ItemType Junction -Path $Path -Target $Target | Out-Null
     expect(await File(p.join(failure.directory.path, 'update.exe')).readAsBytes(), _package);
   });
 
+  testWidgets('update pane surfaces the retained installer failure and opens its directory', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(800, 900);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final reloaded = (await tester.runAsync(() async {
+      final sandbox = await _sandbox();
+      final executable = await _target(sandbox, installer: true);
+      final windows = WindowsUpdateHandoff(
+        dataRoot: p.join(sandbox.path, 'VelaData'),
+        executablePath: executable.path,
+        readInstallLocations: () async => [executable.parent.path],
+      );
+      final source = await File(p.join(sandbox.path, 'setup.exe')).writeAsBytes(_package);
+      await File(p.join(sandbox.path, 'SHA256SUMS.txt')).writeAsString('$_digest  setup.exe');
+      final failed = VelaSelfUpdateController(
+        settings: AppSettingsStore(persistToDisk: false),
+        windows: windows,
+        shutdownPlayback: () async =>
+            throw const FormatException('fixture installer handoff failure'),
+      );
+      await failed.importPackage(source.path);
+      await failed.apply();
+      failed.dispose();
+      final controller = VelaSelfUpdateController(
+        settings: AppSettingsStore(persistToDisk: false), windows: windows,
+      );
+      await controller.load();
+      return controller;
+    }))!;
+    addTearDown(reloaded.dispose);
+    expect(reloaded.installerFailure, isNotNull);
+
+    Directory? opened;
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(body: GeneralUpdatePane(
+        controller: reloaded,
+        openDirectory: (directory) async => opened = directory,
+      )),
+    ));
+    await tester.pump();
+    expect(find.text('上次安装未完成'), findsOneWidget);
+    final summary = find.byKey(
+      const ValueKey<String>('general-installer-failure-summary'),
+    );
+    expect(summary, findsOneWidget);
+    expect(tester.widget<SelectableText>(summary).data, contains('安装包目录'));
+
+    final openButton = find.byKey(
+      const ValueKey<String>('general-open-installer-directory'),
+    );
+    await tester.ensureVisible(openButton);
+    await tester.tap(openButton);
+    await tester.pump();
+    expect(opened?.path, reloaded.installerFailure!.directory.path);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   test('apply awaits thumbnail release, playback shutdown and detached start before exit', () async {
     final sandbox = await _sandbox();
     final executable = await _target(sandbox, installer: true);

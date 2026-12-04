@@ -615,6 +615,88 @@ void main() {
     );
 
     testWidgets(
+      'self-update beforeShutdown waits for the shell thumbnail release',
+      (WidgetTester tester) async {
+        await tester.binding.setSurfaceSize(const Size(1280, 720));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final thumbService = _FakeThumbnailPreviewService();
+        final controller = _buildController();
+        addTearDown(controller.dispose);
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: velaDesktopTheme(),
+            home: VelaShellPage(
+              controller: controller,
+              startupArgs: const <String>['skip'],
+              imeGuard: const NoopImeGuard(),
+              thumbnailService: thumbService,
+            ),
+          ),
+        );
+        await tester.pump();
+        await controller.openMediaItem(_item, showToast: false);
+        await tester.pump(const Duration(milliseconds: 120));
+        expect(thumbService.setMediaCalls, contains(_item.locator));
+
+        final hook = controller.selfUpdate.beforeShutdown;
+        expect(
+          hook,
+          isNotNull,
+          reason: 'the shell must mount its thumbnail release on updates',
+        );
+
+        final gate = thumbService.releaseGate = Completer<void>();
+        await controller.closeCurrentMedia();
+        await tester.pump();
+        expect(thumbService.setMediaCalls.last, isNull);
+
+        var shutdownAllowed = false;
+        final handoff = hook!().then((_) => shutdownAllowed = true);
+        await tester.pump();
+        expect(
+          shutdownAllowed,
+          isFalse,
+          reason: 'shutdown must stay gated on the thumbnail worker release',
+        );
+        gate.complete();
+        await handoff;
+        expect(shutdownAllowed, isTrue);
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        expect(controller.selfUpdate.beforeShutdown, isNull);
+      },
+    );
+
+    testWidgets(
+      'shell disposes only its own beforeShutdown hook',
+      (WidgetTester tester) async {
+        await tester.binding.setSurfaceSize(const Size(1280, 720));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final controller = _buildController();
+        addTearDown(controller.dispose);
+        await tester.pumpWidget(
+          MaterialApp(
+            home: VelaShellPage(
+              controller: controller,
+              startupArgs: const <String>['skip'],
+              imeGuard: const NoopImeGuard(),
+              thumbnailService: _FakeThumbnailPreviewService(),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(controller.selfUpdate.beforeShutdown, isNotNull);
+
+        Future<void> injected() async {}
+        controller.selfUpdate.beforeShutdown = injected;
+        await tester.pumpWidget(const SizedBox.shrink());
+        expect(controller.selfUpdate.beforeShutdown, same(injected));
+      },
+    );
+
+    testWidgets(
       'seekbar hover micro-jitter and drag scrubbing render preview card with DefaultThumbnailPreviewService',
       (WidgetTester tester) async {
         await tester.binding.setSurfaceSize(const Size(1280, 720));
@@ -1227,6 +1309,7 @@ class _RecordingImeGuard implements PlatformImeGuard {
 
 class _FakeThumbnailPreviewService implements ThumbnailPreviewService {
   final List<String?> setMediaCalls = <String?>[];
+  Completer<void>? releaseGate;
   final requests = <({Duration position, int? step, bool exact})>[];
   int get requestCount => requests.length;
   int cancelCount = 0;
@@ -1236,6 +1319,7 @@ class _FakeThumbnailPreviewService implements ThumbnailPreviewService {
   @override
   Future<void> setMediaSource(String? locator, {Duration? duration}) async {
     setMediaCalls.add(locator);
+    if (locator == null) await releaseGate?.future;
   }
 
   @override

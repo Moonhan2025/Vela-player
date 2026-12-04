@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:file_selector/file_selector.dart';
 // ignore: deprecated_member_use
@@ -19,6 +20,7 @@ class GeneralUpdatePane extends StatefulWidget {
     this.controller,
     this.checker,
     this.pickPackage,
+    this.openDirectory,
     this.currentVersion = kAppVersion,
     this.channel = kAppReleaseChannel,
     this.embedded = false,
@@ -27,6 +29,7 @@ class GeneralUpdatePane extends StatefulWidget {
   final VelaSelfUpdateController? controller;
   final ReleaseUpdateChecker? checker;
   final Future<String?> Function()? pickPackage;
+  final Future<void> Function(Directory directory)? openDirectory;
   final String currentVersion;
   final String channel;
   final bool embedded;
@@ -104,13 +107,28 @@ class _GeneralUpdatePaneState extends State<GeneralUpdatePane> {
     }
   }
 
+  Future<void> _openDirectory(Directory directory) async {
+    final open = widget.openDirectory;
+    if (open != null) return open(directory);
+    try {
+      await Process.start('explorer.exe', [directory.path]);
+    } on ProcessException {
+      // Best-effort affordance; the summary keeps the retained location.
+    }
+  }
+
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: Listenable.merge([_update.channel, _update.progress]),
+    listenable: Listenable.merge([
+      _update.channel,
+      _update.progress,
+      _update.installerFailureListenable,
+    ]),
     builder: (context, _) {
       final progress = _update.progress.value;
       final channel = _update.channel.value;
       final release = _update.release;
+      final installerFailure = _update.installerFailure;
       final busy = switch (progress.phase) {
         UpdatePhase.checking || UpdatePhase.downloading || UpdatePhase.verifying ||
         UpdatePhase.staging || UpdatePhase.applying => true,
@@ -229,6 +247,46 @@ class _GeneralUpdatePaneState extends State<GeneralUpdatePane> {
                           child: Text(_update.needsLocalConfirmation ? '确认后重启安装' : '立即重启安装'),
                         ),
                     ],
+                  ),
+                ],
+              ),
+            ),
+          ],
+          if (installerFailure != null) ...[
+            const SizedBox(height: 14),
+            ControlCenterCard(
+              key: const ValueKey<String>('general-installer-failure'),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      const Icon(
+                        Icons.report_gmailerrorred_rounded,
+                        size: 18,
+                        color: kControlCenterDanger,
+                      ),
+                      const SizedBox(width: 8),
+                      Text('上次安装未完成', style: controlCenterSettingLabel),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  SelectableText(
+                    installerFailure.summary,
+                    key: const ValueKey<String>(
+                      'general-installer-failure-summary',
+                    ),
+                    style: controlCenterSecondaryText,
+                  ),
+                  const SizedBox(height: 10),
+                  OutlinedButton.icon(
+                    key: const ValueKey<String>(
+                      'general-open-installer-directory',
+                    ),
+                    onPressed: () =>
+                        unawaited(_openDirectory(installerFailure.directory)),
+                    icon: const Icon(Icons.folder_open_rounded, size: 16),
+                    label: const Text('打开安装包目录'),
                   ),
                 ],
               ),

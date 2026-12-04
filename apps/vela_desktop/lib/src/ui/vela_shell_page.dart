@@ -142,6 +142,7 @@ class _VelaShellPageState extends State<VelaShellPage>
   String? _lastSyncedThumbLocator;
   Duration _lastSyncedThumbDuration = Duration.zero;
   Future<void>? _thumbnailSourceChange;
+  Future<void> Function()? _thumbnailBeforeShutdown;
   String? _prewarmedThumbLocator;
   bool _thumbnailExiting = false;
   late final AppLifecycleListener _thumbnailLifecycle;
@@ -398,6 +399,8 @@ class _VelaShellPageState extends State<VelaShellPage>
     );
     controller.openingMediaNotifier.addListener(_syncThumbnailMediaSource);
     controller.selfUpdate.progress.addListener(_syncThumbnailMediaSource);
+    _thumbnailBeforeShutdown ??= _releaseThumbnailsBeforeShutdown;
+    controller.selfUpdate.beforeShutdown = _thumbnailBeforeShutdown;
   }
 
   void _unlistenForThumbnailChanges(VelaPlayerController controller) {
@@ -406,6 +409,19 @@ class _VelaShellPageState extends State<VelaShellPage>
     );
     controller.openingMediaNotifier.removeListener(_syncThumbnailMediaSource);
     controller.selfUpdate.progress.removeListener(_syncThumbnailMediaSource);
+    final hook = _thumbnailBeforeShutdown;
+    if (hook != null && identical(controller.selfUpdate.beforeShutdown, hook)) {
+      controller.selfUpdate.beforeShutdown = null;
+    }
+  }
+
+  Future<void> _releaseThumbnailsBeforeShutdown() async {
+    // The progress listener already started the release when the update
+    // entered `applying`; sync again so a missed phase edge cannot leave the
+    // worker decoding while shutdown proceeds, then wait for the worker and
+    // local file handles to be returned.
+    _syncThumbnailMediaSource();
+    await _thumbnailSourceChange;
   }
 
   Future<AppExitResponse> _onThumbnailExitRequested() async {

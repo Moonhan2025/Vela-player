@@ -47,14 +47,19 @@ class VelaSelfUpdateController {
   Future<void> Function()? beforeShutdown;
 
   late final _installerState = InstallerUpdateState(_windows.updates);
-  InstallerUpdateFailure? _installerFailure;
+  final _installerFailure = ValueNotifier<InstallerUpdateFailure?>(null);
 
   /// Available after [load]. Call [readInstallerFailure] to refresh after a
   /// detached installer finishes while this app is open.
-  InstallerUpdateFailure? get installerFailure => _installerFailure;
+  InstallerUpdateFailure? get installerFailure => _installerFailure.value;
+  ValueListenable<InstallerUpdateFailure?> get installerFailureListenable =>
+      _installerFailure;
 
-  Future<InstallerUpdateFailure?> readInstallerFailure() async =>
-      _installerFailure = await _installerState.read();
+  Future<InstallerUpdateFailure?> readInstallerFailure() async {
+    final failure = await _installerState.read();
+    if (!_disposed) _installerFailure.value = failure;
+    return failure;
+  }
 
   final _channel = ValueNotifier(UpdateChannel.stable);
   final _progress = ValueNotifier(
@@ -304,7 +309,7 @@ class VelaSelfUpdateController {
         if (installer) {
           await _installerState.begin(work);
           _retainWorkspace = true;
-          _installerFailure = null;
+          _installerFailure.value = null;
         }
         try {
           final plan = await _windows.prepare(
@@ -408,6 +413,7 @@ class VelaSelfUpdateController {
     if (_ownsChecker) _checker.close();
     _channel.dispose();
     _progress.dispose();
+    _installerFailure.dispose();
   }
 }
 
