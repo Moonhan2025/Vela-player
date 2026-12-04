@@ -324,6 +324,8 @@ class LocalWatchHistoryStore implements ManualTitleOverrideStore {
                 : null),
         coverKey: entry.thumbnailKey ?? previous.thumbnailKey,
         partialHash: previous.partialHash16Mb,
+        seriesKey: entry.seriesKey ?? previous.seriesKey,
+        episodeNumber: entry.episodeNumber ?? previous.episodeNumber,
       );
     } else if (previous == null) {
       // A replaced file (BDrip swap, moved folder, renamed release) inherits

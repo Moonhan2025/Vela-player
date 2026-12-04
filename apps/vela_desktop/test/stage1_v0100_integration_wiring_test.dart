@@ -69,6 +69,12 @@ void main() {
     await pumpEventQueue(times: 6);
     expect(lock.isActive, isTrue);
 
+    await controller.closeCurrentMedia();
+    await pumpEventQueue(times: 6);
+    expect(lock.isActive, isFalse,
+        reason: 'returning to the empty home must release the wake lock');
+    expect(wakeBackend.calls.last, Win32WakeLock.continuousFlags);
+
     controller.dispose();
     expect(lock.isActive, isFalse);
     expect(wakeBackend.calls.last, Win32WakeLock.continuousFlags);

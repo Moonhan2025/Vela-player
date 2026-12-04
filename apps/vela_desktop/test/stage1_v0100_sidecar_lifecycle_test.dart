@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
 import 'package:vela_desktop/src/app/app_settings_store.dart';
 import 'package:vela_desktop/src/danmaku/danmu_api_sidecar_client.dart';
@@ -22,6 +23,30 @@ const _searchResponse = '{"animes":[{"animeId":1,"animeTitle":"Vela"}]}';
 const _commentResponse = '[{"timestampMs":1000,"text":"Episode one"}]';
 
 void main() {
+  test('server entry probes the nested layout first and falls back to flat',
+      () async {
+    final root = await Directory.systemTemp.createTemp('vela_sidecar_entry_');
+    addTearDown(() => root.delete(recursive: true));
+
+    final nested = File(p.join(root.path, 'danmu_api', 'server.js'));
+    await nested.create(recursive: true);
+    final nestedEntry = await resolveSidecarServerEntry(root.path);
+    expect(nestedEntry?.serverEntry, nested.path);
+    expect(nestedEntry?.workingDirectory, root.path);
+
+    await nested.delete();
+    await Directory(p.join(root.path, 'danmu_api')).delete();
+    final flat = File(p.join(root.path, 'server.js'));
+    await flat.create(recursive: true);
+    final flatEntry = await resolveSidecarServerEntry(root.path);
+    expect(flatEntry?.serverEntry, flat.path);
+    expect(flatEntry?.workingDirectory, root.path);
+
+    expect(
+      await resolveSidecarServerEntry(p.join(root.path, 'missing')),
+      isNull,
+    );
+  });
   test('an injected playback policy stays cold until playback is explicitly active', () async {
     final sidecar = _SidecarFixture();
     final pipeline = sidecar.pipeline(
@@ -221,6 +246,37 @@ void main() {
     expect(external.stdinClosed, isFalse);
     expect(await sidecar.client.ensureSidecarAvailable(), isTrue);
     expect(sidecar.client.state, SidecarLifecycleState.external);
+  });
+
+  testWidgets('a killed child that never exits cannot wedge stop()', (
+    tester,
+  ) async {
+    final process = _FakeProcess()
+      ..exitOnEof = false
+      ..exitOnKill = false;
+    var started = false;
+    final client = DanmuApiSidecarClient(
+      baseEndpoint: 'http://sidecar.test',
+      httpClient: MockClient((_) async => http.Response('[]', 503)),
+      probePort: () async => started,
+      startProcess: () async {
+        started = true;
+        return process;
+      },
+    );
+    addTearDown(client.dispose);
+    addTearDown(process.exit);
+
+    expect(await client.ensureSidecarAvailable(), isTrue);
+    var completed = false;
+    final stopping = client.stop().then((_) => completed = true);
+    await tester.pump(const Duration(seconds: 3));
+    expect(process.signals, [ProcessSignal.sigkill]);
+    expect(completed, isFalse);
+    await tester.pump(const Duration(seconds: 2));
+    await tester.pump();
+    expect(completed, isTrue);
+    await stopping;
   });
 
   test('a search during idle reap waits for exit and starts exactly one replacement', () async {
@@ -436,6 +492,38 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('the low-memory switch refreshes the live pipeline preferences', (
+    tester,
+  ) async {
+    final settings = AppSettingsStore(persistToDisk: false);
+    final pipeline = _PreferenceRecordingPipeline(runtimeSettings: settings);
+    addTearDown(pipeline.dispose);
+    final controller = createControlCenterTestController(
+      danmakuPipeline: pipeline,
+      settingsStore: settings,
+    );
+    addTearDown(controller.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: PlaybackSettingsPane(
+            controller: controller,
+            detectInstallMode: () async => UpdateInstallMode.installer,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final toggle = find.byKey(const ValueKey('playback-low-memory-mode'));
+    await tester.ensureVisible(toggle);
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+
+    expect(settings.lowMemoryMode, isTrue);
+    expect(pipeline.refreshCalls, 1);
+  });
+
   testWidgets('portable build hides the default apps guide', (tester) async {
     final controller = createControlCenterTestController();
     addTearDown(controller.dispose);
@@ -515,6 +603,18 @@ void main() {
   );
 }
 
+class _PreferenceRecordingPipeline extends VelaDanmakuPipeline {
+  _PreferenceRecordingPipeline({super.runtimeSettings});
+
+  int refreshCalls = 0;
+
+  @override
+  Future<void> refreshRuntimePreferences() async {
+    refreshCalls++;
+    await super.refreshRuntimePreferences();
+  }
+}
+
 class _SidecarFixture {
   _SidecarFixture() {
     client = DanmuApiSidecarClient(
@@ -585,6 +685,7 @@ class _FakeProcess implements Process {
   final signals = <ProcessSignal>[];
   final _exit = Completer<int>();
   bool exitOnEof = true;
+  bool exitOnKill = true;
   bool stdinClosed = false;
   bool get isAlive => !_exit.isCompleted;
 
@@ -603,7 +704,7 @@ class _FakeProcess implements Process {
   @override
   bool kill([ProcessSignal signal = ProcessSignal.sigterm]) {
     signals.add(signal);
-    exit();
+    if (exitOnKill) exit();
     return true;
   }
 

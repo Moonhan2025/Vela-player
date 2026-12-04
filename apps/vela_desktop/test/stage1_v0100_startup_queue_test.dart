@@ -184,6 +184,27 @@ void main() {
     },
   );
 
+  test(
+    'opening one episode in another folder replaces the old queue with its own folder order',
+    () async {
+      final aTwo = await _video(directory, 'A/EP2.mkv');
+      final aTen = await _video(directory, 'A/EP10.mkv');
+      final bOne = await _video(directory, 'B/EP1.mkv');
+      final bThree = await _video(directory, 'B/EP3.mkv');
+      final backend = _RecordingBackend();
+      final controller = _controller(backend);
+      addTearDown(controller.dispose);
+
+      await controller.handleDroppedPaths([aTwo]);
+      expect(_queuePaths(controller), [_mediaPath(aTwo), _mediaPath(aTen)]);
+
+      await controller.handleDroppedPaths([bThree]);
+      expect(backend.opened.last, _mediaPath(bThree));
+      expect(_queuePaths(controller), [_mediaPath(bOne), _mediaPath(bThree)]);
+      expect(controller.localQueueSnapshot().currentIndex, 1);
+    },
+  );
+
   test('duplicate arguments do not consume the distinct queue quota', () async {
     final two = await _video(directory, 'EP2.mkv');
     final ten = await _video(directory, 'EP10.mkv');

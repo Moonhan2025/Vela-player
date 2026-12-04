@@ -12,6 +12,23 @@ import 'danmaku_parser.dart';
 /// proxy such as the vendored `uosc_danmaku` default `api_server` list).
 typedef DanmuServer = ({String url, String label});
 
+/// Resolves the sidecar `server.js` entry for both packaged layouts: the
+/// vendored `danmu_api/server.js` folder and a flat `server.js` next to the
+/// launcher. The launcher root stays the working directory so `config/` and
+/// sibling resources resolve exactly like `start_danmu_api.ps1`.
+Future<({String serverEntry, String workingDirectory})?>
+    resolveSidecarServerEntry(String sidecarDir) async {
+  final nested = p.join(sidecarDir, 'danmu_api', 'server.js');
+  if (await File(nested).exists()) {
+    return (serverEntry: nested, workingDirectory: sidecarDir);
+  }
+  final flat = p.join(sidecarDir, 'server.js');
+  if (await File(flat).exists()) {
+    return (serverEntry: flat, workingDirectory: sidecarDir);
+  }
+  return null;
+}
+
 /// Anime candidate returned by `GET /api/v2/search/anime`.
 class DanmuAnimeSearchResult {
   const DanmuAnimeSearchResult({
@@ -530,8 +547,8 @@ ready.catch((error) => {
       return null;
     }
     final sidecarDir = p.dirname(p.absolute(launcher));
-    final serverEntry = p.join(sidecarDir, 'danmu_api', 'server.js');
-    if (!await File(serverEntry).exists()) {
+    final server = await resolveSidecarServerEntry(sidecarDir);
+    if (server == null) {
       // Detached launchers cannot return an owned Node handle. A detached
       // instance already listening is discovered by the probe above.
       _lastError = '未找到 danmu_api/server.js';
@@ -557,9 +574,9 @@ ready.catch((error) => {
             '--eval',
             _nodeBootstrap,
             '--',
-            serverEntry,
+            server.serverEntry,
           ],
-          workingDirectory: sidecarDir,
+          workingDirectory: server.workingDirectory,
           runInShell: false,
         );
       } on ProcessException {
@@ -1583,7 +1600,10 @@ ready.catch((error) => {
       await process.exitCode.timeout(const Duration(seconds: 3));
     } on TimeoutException {
       process.kill(ProcessSignal.sigkill);
-      await process.exitCode;
+      await process.exitCode.timeout(
+        const Duration(seconds: 2),
+        onTimeout: () => -1,
+      );
     }
   }
 
