@@ -56,6 +56,12 @@ class DiskDanmakuBindingStore
   bool _loaded = false;
   Map<String, Object?>? _danmakuPreferences;
 
+  /// Confirmed identity evidence per binding, persisted in the same document.
+  /// Lets a replaced file (BDrip swap, release-group rename) inherit its
+  /// episode binding through the frozen exact matcher.
+  final Map<String, _BindingIdentity> _identityIndex =
+      <String, _BindingIdentity>{};
+
   Map<String, Object?>? get danmakuPreferences => _danmakuPreferences;
 
   Future<void> saveDanmakuPreferences(Map<String, Object?> preferences) async {
@@ -137,6 +143,22 @@ class DiskDanmakuBindingStore
               ...currentSeriesWrites,
             ]);
           }
+          final rawIdentityIndex = decoded['identityIndex'];
+          if (rawIdentityIndex is List<Object?>) {
+            final parsedIdentities = <String, _BindingIdentity>{};
+            for (final raw in rawIdentityIndex) {
+              final record = _BindingIdentity.fromJson(raw);
+              if (record == null) continue;
+              parsedIdentities[record.storageKey] = record;
+            }
+            // Replay index writes that landed while the read was in flight.
+            final currentIdentities =
+                Map<String, _BindingIdentity>.of(_identityIndex);
+            _identityIndex
+              ..clear()
+              ..addAll(parsedIdentities)
+              ..addAll(currentIdentities);
+          }
         }
       } catch (_) {
         // A corrupt bindings document must never block danmaku auto-load, and
@@ -158,13 +180,90 @@ class DiskDanmakuBindingStore
   @override
   Future<void> put(DanmakuEpisodeBinding binding) async {
     await _memory.put(binding);
+    _recordIdentity(
+      storageKey: binding.key.storageKey,
+      mediaCanonicalId: binding.mediaCanonicalId,
+      episodeKey: binding.episodeKey,
+      partialHash16Mb: _hashFromEpisodeKey(binding.episodeKey),
+    );
     await _persist();
+  }
+
+  /// Stores [binding] together with the confirmed identity evidence used to
+  /// inherit it when the file is replaced (BDrip swap, group rename).
+  Future<void> putWithIdentity(
+    DanmakuEpisodeBinding binding,
+    MediaEpisodeIdentity identity,
+  ) async {
+    await _memory.put(binding);
+    _recordIdentity(
+      storageKey: binding.key.storageKey,
+      mediaCanonicalId: binding.mediaCanonicalId,
+      episodeKey: binding.episodeKey,
+      partialHash16Mb: _normalizedPartialHash(identity.partialFileHash16Mb) ??
+          _hashFromEpisodeKey(binding.episodeKey),
+      seriesKey: _normalizedSeriesKeyValue(identity.series.seriesKey),
+      episodeNumber: _positiveIdentityId(identity.episodeNumber),
+      bangumiId: _positiveIdentityId(identity.series.bangumiId),
+    );
+    await _persist();
+  }
+
+  /// Exact-key lookup first; on a miss, inherits the unique exact episode
+  /// match from another file and re-keys it under [key].
+  ///
+  /// Returns `null` when no tier matches or the match is ambiguous (multiple
+  /// subjects under one series key, several records at the same tier), so a
+  /// different season, SP/OVA or conflicting Bangumi ID is never borrowed.
+  Future<DanmakuEpisodeBinding?> resolveInherited({
+    required DanmakuBindingKey key,
+    required MediaEpisodeIdentity identity,
+  }) async {
+    if (!key.isValid) return null;
+    await load();
+    final direct = get(key);
+    if (direct != null) return direct;
+
+    final now = DateTime.now();
+    final bindings = <String, DanmakuEpisodeBinding>{
+      for (final binding in _memory.exportAll())
+        binding.key.storageKey: binding,
+    };
+    final candidates = <_BindCandidate>[];
+    for (final record in _identityIndex.values) {
+      final binding = bindings[record.storageKey];
+      if (binding == null || binding.isExpired(now)) continue;
+      candidates.add(
+        (record: record, binding: binding, identity: record.toEpisodeIdentity()),
+      );
+    }
+    candidates.sort((a, b) => b.binding.updatedAt.compareTo(a.binding.updatedAt));
+
+    final match = _matchBindingCandidates(identity, candidates);
+    if (match == null) return null;
+    final source = match.candidate;
+    final inherited = DanmakuEpisodeBinding(
+      mediaCanonicalId: key.mediaCanonicalId,
+      episodeKey: key.episodeKey,
+      episodeId: source.binding.episodeId,
+      label: source.binding.label,
+      serverUrl: source.binding.serverUrl,
+      serverLabel: source.binding.serverLabel,
+      updatedAt: now,
+      isManual: source.binding.isManual,
+    );
+    await putWithIdentity(
+      inherited,
+      _mergedInheritedIdentity(key, identity, source.record),
+    );
+    return inherited;
   }
 
   @override
   Future<void> remove(DanmakuBindingKey key) async {
     if (!_loaded) await load();
     await _memory.remove(key);
+    _identityIndex.remove(key.storageKey);
     await _persist();
   }
 
@@ -172,6 +271,7 @@ class DiskDanmakuBindingStore
   Future<void> clear() async {
     if (!_loaded) await load();
     await _memory.clear();
+    _identityIndex.clear();
     await _persist();
   }
 
@@ -213,12 +313,17 @@ class DiskDanmakuBindingStore
       if (barrier != null) {
         await barrier;
       }
+      final bindings = _memory.exportAll();
+      final liveKeys = <String>{for (final binding in bindings) binding.key.storageKey};
+      _identityIndex.removeWhere((storageKey, _) => !liveKeys.contains(storageKey));
       final payload = <String, Object?>{
         'version': schemaVersion,
         'danmakuPreferences': ?_danmakuPreferences,
-        'bindings': _memory
-            .exportAll()
+        'bindings': bindings
             .map((binding) => binding.toJson())
+            .toList(growable: false),
+        'identityIndex': _identityIndex.values
+            .map((record) => record.toJson())
             .toList(growable: false),
         'seriesBindings': _memory
             .exportAllSeries()
@@ -231,4 +336,251 @@ class DiskDanmakuBindingStore
       // current session.
     }
   }
+
+  void _recordIdentity({
+    required String storageKey,
+    required String mediaCanonicalId,
+    required String episodeKey,
+    String? partialHash16Mb,
+    String? seriesKey,
+    int? episodeNumber,
+    int? bangumiId,
+  }) {
+    final existing = _identityIndex[storageKey];
+    final record = _BindingIdentity(
+      mediaCanonicalId: mediaCanonicalId,
+      episodeKey: episodeKey,
+      partialHash16Mb: partialHash16Mb ?? existing?.partialHash16Mb,
+      seriesKey: seriesKey ?? existing?.seriesKey,
+      episodeNumber: episodeNumber ?? existing?.episodeNumber,
+      bangumiId: bangumiId ?? existing?.bangumiId,
+    );
+    if (!record.hasEvidence) {
+      _identityIndex.remove(storageKey);
+      return;
+    }
+    _identityIndex[storageKey] = record;
+  }
+
+  MediaEpisodeIdentity _mergedInheritedIdentity(
+    DanmakuBindingKey key,
+    MediaEpisodeIdentity query,
+    _BindingIdentity source,
+  ) {
+    final seriesKey =
+        _normalizedSeriesKeyValue(query.series.seriesKey) ?? source.seriesKey;
+    final episodeNumber =
+        _positiveIdentityId(query.episodeNumber) ?? source.episodeNumber;
+    return MediaEpisodeIdentity(
+      episodeKey: key.episodeKey,
+      series: MediaIdentity(
+        canonicalId: query.series.canonicalId,
+        title: query.series.title,
+        bangumiId:
+            _positiveIdentityId(query.series.bangumiId) ?? source.bangumiId,
+        seriesKey: seriesKey,
+      ),
+      episodeIndex: episodeNumber ?? 1,
+      episodeNumber: episodeNumber,
+      partialFileHash16Mb:
+          _normalizedPartialHash(query.partialFileHash16Mb) ??
+              _hashFromEpisodeKey(key.episodeKey) ??
+              source.partialHash16Mb,
+    );
+  }
 }
+
+typedef _BindCandidate = ({
+  _BindingIdentity record,
+  DanmakuEpisodeBinding binding,
+  MediaEpisodeIdentity identity,
+});
+
+class _BindingIdentity {
+  const _BindingIdentity({
+    required this.mediaCanonicalId,
+    required this.episodeKey,
+    this.partialHash16Mb,
+    this.seriesKey,
+    this.episodeNumber,
+    this.bangumiId,
+  });
+
+  final String mediaCanonicalId;
+  final String episodeKey;
+  final String? partialHash16Mb;
+  final String? seriesKey;
+  final int? episodeNumber;
+  final int? bangumiId;
+
+  bool get hasEvidence =>
+      partialHash16Mb != null ||
+      seriesKey != null ||
+      episodeNumber != null ||
+      bangumiId != null;
+
+  String get storageKey => DanmakuBindingKey(
+    mediaCanonicalId: mediaCanonicalId,
+    episodeKey: episodeKey,
+  ).storageKey;
+
+  MediaEpisodeIdentity toEpisodeIdentity() => MediaEpisodeIdentity(
+    episodeKey: episodeKey,
+    series: MediaIdentity(
+      canonicalId: mediaCanonicalId,
+      title: mediaCanonicalId,
+      bangumiId: bangumiId,
+      seriesKey: seriesKey,
+    ),
+    episodeIndex: episodeNumber ?? 1,
+    episodeNumber: episodeNumber,
+    partialFileHash16Mb: partialHash16Mb,
+  );
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'mediaCanonicalId': mediaCanonicalId,
+    'episodeKey': episodeKey,
+    'partialHash16Mb': ?partialHash16Mb,
+    'seriesKey': ?seriesKey,
+    'episodeNumber': ?episodeNumber,
+    'bangumiId': ?bangumiId,
+  };
+
+  static _BindingIdentity? fromJson(Object? raw) {
+    if (raw is! Map<Object?, Object?>) return null;
+    final canonicalId = (raw['mediaCanonicalId'] as String?)?.trim() ?? '';
+    final episodeKey = (raw['episodeKey'] as String?)?.trim() ?? '';
+    if (episodeKey.isEmpty) return null;
+    final rawHash = raw['partialHash16Mb'];
+    final rawSeriesKey = raw['seriesKey'];
+    return _BindingIdentity(
+      mediaCanonicalId: canonicalId,
+      episodeKey: episodeKey,
+      partialHash16Mb:
+          rawHash is String ? _normalizedPartialHash(rawHash) : null,
+      seriesKey:
+          rawSeriesKey is String ? _normalizedSeriesKeyValue(rawSeriesKey) : null,
+      episodeNumber: _positiveIdentityId((raw['episodeNumber'] as num?)?.toInt()),
+      bangumiId: _positiveIdentityId((raw['bangumiId'] as num?)?.toInt()),
+    );
+  }
+}
+
+({_BindCandidate candidate, MediaEpisodeMatchTier tier})? _matchBindingCandidates(
+  MediaEpisodeIdentity query,
+  List<_BindCandidate> candidates,
+) {
+  final distinct = _newestDistinctCandidates(
+    candidates,
+    (candidate) => candidate.identity,
+    _recordEvidenceKey,
+  );
+  final direct = matchExactMediaEpisode(query, distinct.map((c) => c.identity));
+  if (direct != null) {
+    return (
+      candidate: _candidateWithIdentity(distinct, direct.episode),
+      tier: direct.tier,
+    );
+  }
+
+  // An ambiguous hash tier must not fall through to weaker metadata tiers.
+  final queryHash = _normalizedPartialHash(query.partialFileHash16Mb);
+  if (queryHash != null) {
+    final hashHits = distinct
+        .where(
+          (c) =>
+              _normalizedPartialHash(c.identity.partialFileHash16Mb) ==
+              queryHash,
+        )
+        .length;
+    if (hashHits > 1) return null;
+  }
+
+  // Distinct versions of one episode are the same evidence record; only the
+  // newest may answer, otherwise a third version would look ambiguous.
+  final logical = _newestDistinctCandidates(
+    candidates,
+    (candidate) => candidate.identity,
+    _logicalEpisodeKey,
+  );
+  if (logical.length >= distinct.length) return null;
+  final fallback = matchExactMediaEpisode(query, logical.map((c) => c.identity));
+  if (fallback == null) return null;
+  return (
+    candidate: _candidateWithIdentity(logical, fallback.episode),
+    tier: fallback.tier,
+  );
+}
+
+List<T> _newestDistinctCandidates<T>(
+  List<T> sortedCandidates,
+  MediaEpisodeIdentity Function(T) identityOf,
+  String? Function(MediaEpisodeIdentity) keyOf,
+) {
+  final seen = <String>{};
+  final kept = <T>[];
+  for (final candidate in sortedCandidates) {
+    final key = keyOf(identityOf(candidate));
+    if (key != null && !seen.add(key)) continue;
+    kept.add(candidate);
+  }
+  return kept;
+}
+
+_BindCandidate _candidateWithIdentity(
+  List<_BindCandidate> candidates,
+  MediaEpisodeIdentity identity,
+) =>
+    candidates.firstWhere(
+      (candidate) => identical(candidate.identity, identity),
+    );
+
+String? _recordEvidenceKey(MediaEpisodeIdentity identity) {
+  final hash = _normalizedPartialHash(identity.partialFileHash16Mb);
+  final subject = _positiveIdentityId(identity.series.bangumiId);
+  final series = _normalizedSeriesKeyValue(identity.series.seriesKey);
+  final number = _positiveIdentityId(identity.episodeNumber);
+  if (hash == null && subject == null && series == null && number == null) {
+    return null;
+  }
+  return '${hash ?? ''}|${subject ?? ''}|${series ?? ''}|${number ?? ''}';
+}
+
+String? _logicalEpisodeKey(MediaEpisodeIdentity identity) {
+  final number = _positiveIdentityId(identity.episodeNumber);
+  if (number == null) return null;
+  final subject = _positiveIdentityId(identity.series.bangumiId);
+  final series = _normalizedSeriesKeyValue(identity.series.seriesKey);
+  if (subject == null && series == null) return null;
+  return '${subject ?? ''}|${series ?? ''}|$number';
+}
+
+final _partialHashPattern = RegExp(r'^[0-9a-f]{32}$');
+final _episodeKeyHashPattern = RegExp(r'^md5-([0-9a-fA-F]{32})$');
+final _seriesWhitespacePattern = RegExp(r'\s+', unicode: true);
+
+String? _normalizedPartialHash(String? value) {
+  final hash = value?.trim().toLowerCase();
+  return hash != null && _partialHashPattern.hasMatch(hash) ? hash : null;
+}
+
+String? _hashFromEpisodeKey(String episodeKey) {
+  final match = _episodeKeyHashPattern.firstMatch(episodeKey.trim());
+  return match?.group(1)?.toLowerCase();
+}
+
+String? _normalizedSeriesKeyValue(String? value) {
+  if (value == null) return null;
+  final halfWidth = String.fromCharCodes(
+    value.runes.map(
+      (rune) => rune >= 0xff01 && rune <= 0xff5e ? rune - 0xfee0 : rune,
+    ),
+  ).replaceAll('\u3000', ' ');
+  final key = halfWidth
+      .trim()
+      .toLowerCase()
+      .replaceAll(_seriesWhitespacePattern, ' ');
+  return key.isEmpty ? null : key;
+}
+
+int? _positiveIdentityId(int? value) => value != null && value > 0 ? value : null;

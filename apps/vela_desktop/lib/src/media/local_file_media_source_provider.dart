@@ -9,6 +9,7 @@ import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
 
 import '../config/vela_data_dir.dart';
+import '../config/versioned_file_store.dart';
 
 /// Recent watch entry stored locally for resume playback and empty-home cards.
 class RecentWatchEntry {
@@ -25,6 +26,8 @@ class RecentWatchEntry {
     this.bangumiChineseTitle,
     this.bangumiCoverUrl,
     this.thumbnailKey,
+    this.seriesKey,
+    this.episodeNumber,
   });
 
   final String locator;
@@ -39,6 +42,12 @@ class RecentWatchEntry {
   final String? bangumiChineseTitle;
   final String? bangumiCoverUrl;
   final String? thumbnailKey;
+
+  /// Confirmed identity evidence used for exact fallback. Both stay unset
+  /// when the episode was only guessed from a filename; the frozen matcher
+  /// must never treat a guess as an exact key.
+  final String? seriesKey;
+  final int? episodeNumber;
 
   String? get bangumiCoverKey {
     final url = bangumiCoverUrl;
@@ -59,12 +68,30 @@ class RecentWatchEntry {
     '${partialHash16Mb ?? ''}\n${LocalWatchHistoryStore._normalizeLocator(locator)}',
   );
 
+  /// Identity view for [matchExactMediaEpisode]. Only stored evidence is
+  /// exposed: unconfirmed fields stay unset instead of defaulting to episode 1.
+  MediaEpisodeIdentity get episodeIdentity => MediaEpisodeIdentity(
+    episodeKey: episodeKey,
+    series: MediaIdentity(
+      canonicalId: seriesKey ?? episodeKey,
+      title: displayTitle,
+      bangumiId: bangumiSubjectId,
+      seriesKey: seriesKey,
+    ),
+    episodeIndex: episodeNumber ?? 1,
+    episodeNumber: episodeNumber,
+    episodeTitle: displayTitle,
+    partialFileHash16Mb: partialHash16Mb,
+  );
+
   RecentWatchEntry _withMetadata({
     int? subjectId,
     String? chineseTitle,
     String? bangumiCoverUrl,
     String? coverKey,
     String? partialHash,
+    String? seriesKey,
+    int? episodeNumber,
   }) => RecentWatchEntry(
     locator: locator,
     displayTitle: displayTitle,
@@ -81,6 +108,8 @@ class RecentWatchEntry {
             ? this.bangumiCoverUrl
             : null),
     thumbnailKey: coverKey ?? thumbnailKey,
+    seriesKey: seriesKey ?? this.seriesKey,
+    episodeNumber: episodeNumber ?? this.episodeNumber,
   );
 
   double get progress {
@@ -101,6 +130,8 @@ class RecentWatchEntry {
         if (bangumiChineseTitle != null) 'bangumiChineseTitle': bangumiChineseTitle,
         if (bangumiCoverUrl != null) 'bangumiCoverUrl': bangumiCoverUrl,
         if (thumbnailKey != null) 'thumbnailKey': thumbnailKey,
+        if (seriesKey != null) 'seriesKey': seriesKey,
+        if (episodeNumber != null) 'episodeNumber': episodeNumber,
       };
 
   static RecentWatchEntry? fromJson(Object? raw) {
@@ -118,6 +149,11 @@ class RecentWatchEntry {
     final subjectId = raw['bangumiSubjectId'];
     final chineseTitle = raw['bangumiChineseTitle'];
     final coverKey = raw['thumbnailKey'];
+    final rawSeriesKey = raw['seriesKey'];
+    final seriesKey = rawSeriesKey is String && rawSeriesKey.trim().isNotEmpty
+        ? rawSeriesKey.trim()
+        : null;
+    final rawEpisodeNumber = (raw['episodeNumber'] as num?)?.toInt();
     return RecentWatchEntry(
       locator: locator,
       displayTitle: displayTitle,
@@ -131,6 +167,9 @@ class RecentWatchEntry {
       bangumiChineseTitle: chineseTitle is String ? chineseTitle : null,
       bangumiCoverUrl: MediaDisplayInfo.normalizeCoverUrl(raw['bangumiCoverUrl']),
       thumbnailKey: coverKey is String ? coverKey : null,
+      seriesKey: seriesKey,
+      episodeNumber:
+          rawEpisodeNumber != null && rawEpisodeNumber > 0 ? rawEpisodeNumber : null,
     );
   }
 }
@@ -149,6 +188,17 @@ class LocalWatchHistoryStore implements ManualTitleOverrideStore {
   final List<RecentWatchEntry> _entries = <RecentWatchEntry>[];
   final Map<String, String> _displayOverrides = <String, String>{};
   Future<void> _saveTail = Future<void>.value();
+
+  /// Schema 2 adds the confirmed `seriesKey`/`episodeNumber` evidence inside
+  /// the versioned envelope. Envelope-less v0.9.6 documents still decode as
+  /// legacy payloads and upgrade on the next write.
+  static const int schemaVersion = 2;
+
+  late final _fileStore = VersionedFileStore(
+    file: File(_stateFilePath),
+    fileName: 'vela_state.json',
+    schemaVersion: schemaVersion,
+  );
 
   List<RecentWatchEntry> get entries => List<RecentWatchEntry>.unmodifiable(_entries);
 
@@ -199,34 +249,30 @@ class LocalWatchHistoryStore implements ManualTitleOverrideStore {
     _entries.clear();
     _displayOverrides.clear();
     if (!persistToDisk) return;
-    final file = File(_stateFilePath);
-    if (!await file.exists()) return;
-    try {
-      final decoded = jsonDecode(await file.readAsString());
-      if (decoded is Map<String, Object?> && decoded['recent'] is List<Object?>) {
-        for (final item in decoded['recent']! as List<Object?>) {
-          final parsed = RecentWatchEntry.fromJson(item);
-          if (parsed != null) {
-            _entries.add(parsed);
-          }
+    // VersionedFileStore returns the payload of either the versioned envelope
+    // or a legacy envelope-less document, and archives only real corruption.
+    final decoded = await _fileStore.read();
+    if (decoded == null) return;
+    final recent = decoded['recent'];
+    if (recent is List<Object?>) {
+      for (final item in recent) {
+        final parsed = RecentWatchEntry.fromJson(item);
+        if (parsed != null) {
+          _entries.add(parsed);
         }
       }
-      _entries.sort((a, b) => b.lastOpenedAt.compareTo(a.lastOpenedAt));
-      if (decoded is Map<String, Object?>) {
-        final overrides = decoded['displayOverrides'];
-        if (overrides is Map<Object?, Object?>) {
-          overrides.forEach((key, value) {
-            if (key is String &&
-                key.isNotEmpty &&
-                value is String &&
-                value.trim().isNotEmpty) {
-              _displayOverrides[key] = value.trim();
-            }
-          });
+    }
+    _entries.sort((a, b) => b.lastOpenedAt.compareTo(a.lastOpenedAt));
+    final overrides = decoded['displayOverrides'];
+    if (overrides is Map<Object?, Object?>) {
+      overrides.forEach((key, value) {
+        if (key is String &&
+            key.isNotEmpty &&
+            value is String &&
+            value.trim().isNotEmpty) {
+          _displayOverrides[key] = value.trim();
         }
-      }
-    } catch (_) {
-      // Ignore corrupted local history; never block player startup.
+      });
     }
   }
 
@@ -238,6 +284,28 @@ class LocalWatchHistoryStore implements ManualTitleOverrideStore {
       }
     }
     return null;
+  }
+
+  /// Finds the history entry that is exactly the same episode as [query].
+  ///
+  /// Uses the frozen `matchExactMediaEpisode` tiers over every other entry:
+  /// identical content hash, confirmed `(bangumiId, episodeNumber)`, then a
+  /// season-scoped `(seriesKey, episodeNumber)`. Ambiguity returns `null`
+  /// instead of guessing across seasons, SP/OVA records or subject conflicts.
+  ({RecentWatchEntry entry, MediaEpisodeMatchTier tier})?
+      findExactIdentityInheritance(
+    MediaEpisodeIdentity query, {
+    String? excludeLocator,
+  }) {
+    final excluded =
+        excludeLocator == null ? null : _normalizeLocator(excludeLocator);
+    final candidates = <({RecentWatchEntry entry, MediaEpisodeIdentity identity})>[
+      for (final entry in _entries)
+        if (excluded == null || _normalizeLocator(entry.locator) != excluded)
+          (entry: entry, identity: entry.episodeIdentity),
+    ]..sort((a, b) => b.entry.lastOpenedAt.compareTo(a.entry.lastOpenedAt));
+    final match = _matchEntryCandidates(query, candidates);
+    return match == null ? null : (entry: match.candidate, tier: match.tier);
   }
 
   Future<void> upsert(RecentWatchEntry entry) async {
@@ -257,6 +325,29 @@ class LocalWatchHistoryStore implements ManualTitleOverrideStore {
         coverKey: entry.thumbnailKey ?? previous.thumbnailKey,
         partialHash: previous.partialHash16Mb,
       );
+    } else if (previous == null) {
+      // A replaced file (BDrip swap, moved folder, renamed release) inherits
+      // the exact episode's confirmed evidence. The caller's new hash is kept,
+      // so the next open takes the fast hash tier instead of falling back.
+      final inherited = findExactIdentityInheritance(
+        entry.episodeIdentity,
+        excludeLocator: entry.locator,
+      );
+      if (inherited != null) {
+        final source = inherited.entry;
+        final subjectId = entry.bangumiSubjectId ?? source.bangumiSubjectId;
+        entry = entry._withMetadata(
+          subjectId: subjectId,
+          chineseTitle: entry.bangumiChineseTitle ?? source.bangumiChineseTitle,
+          bangumiCoverUrl: entry.bangumiCoverUrl ??
+              (subjectId == source.bangumiSubjectId
+                  ? source.bangumiCoverUrl
+                  : null),
+          coverKey: entry.thumbnailKey ?? source.thumbnailKey,
+          seriesKey: entry.seriesKey ?? source.seriesKey,
+          episodeNumber: entry.episodeNumber ?? source.episodeNumber,
+        );
+      }
     }
     final normalized = _normalizeLocator(entry.locator);
     _entries.removeWhere((e) => _normalizeLocator(e.locator) == normalized);
@@ -312,16 +403,10 @@ class LocalWatchHistoryStore implements ManualTitleOverrideStore {
 
   Future<void> _writeState() async {
     try {
-      final file = File(_stateFilePath);
-      await file.parent.create(recursive: true);
-      final payload = <String, Object?>{
-        'version': 1,
+      await _fileStore.write(<String, Object?>{
         'recent': _entries.map((e) => e.toJson()).toList(growable: false),
         'displayOverrides': Map<String, String>.of(_displayOverrides),
-      };
-      await file.writeAsString(
-        const JsonEncoder.withIndent('  ').convert(payload),
-      );
+      });
     } catch (_) {
       // Non-fatal persistence failure.
     }
@@ -330,6 +415,114 @@ class LocalWatchHistoryStore implements ManualTitleOverrideStore {
   static String _normalizeLocator(String path) =>
       path.replaceAll('\\', '/').toLowerCase();
 }
+
+typedef _EntryCandidate = ({RecentWatchEntry entry, MediaEpisodeIdentity identity});
+
+({RecentWatchEntry candidate, MediaEpisodeMatchTier tier})? _matchEntryCandidates(
+  MediaEpisodeIdentity query,
+  List<_EntryCandidate> candidates,
+) {
+  final distinct = _newestDistinctCandidates(
+    candidates,
+    (candidate) => candidate.identity,
+    _recordEvidenceKey,
+  );
+  final direct = matchExactMediaEpisode(query, distinct.map((c) => c.identity));
+  if (direct != null) {
+    return (
+      candidate: _candidateWithIdentity(distinct, direct.episode),
+      tier: direct.tier,
+    );
+  }
+
+  // An ambiguous hash tier must not fall through to weaker metadata tiers.
+  final queryHash = _normalizedPartialHash(query.partialFileHash16Mb);
+  if (queryHash != null) {
+    final hashHits = distinct
+        .where((c) => _normalizedPartialHash(c.identity.partialFileHash16Mb) == queryHash)
+        .length;
+    if (hashHits > 1) return null;
+  }
+
+  // Distinct versions of one episode are the same evidence record; only the
+  // newest may answer, otherwise a third version would look ambiguous.
+  final logical = _newestDistinctCandidates(
+    candidates,
+    (candidate) => candidate.identity,
+    _logicalEpisodeKey,
+  );
+  if (logical.length >= distinct.length) return null;
+  final fallback = matchExactMediaEpisode(query, logical.map((c) => c.identity));
+  if (fallback == null) return null;
+  return (
+    candidate: _candidateWithIdentity(logical, fallback.episode),
+    tier: fallback.tier,
+  );
+}
+
+List<T> _newestDistinctCandidates<T>(
+  List<T> sortedCandidates,
+  MediaEpisodeIdentity Function(T) identityOf,
+  String? Function(MediaEpisodeIdentity) keyOf,
+) {
+  final seen = <String>{};
+  final kept = <T>[];
+  for (final candidate in sortedCandidates) {
+    final key = keyOf(identityOf(candidate));
+    if (key != null && !seen.add(key)) continue;
+    kept.add(candidate);
+  }
+  return kept;
+}
+
+RecentWatchEntry _candidateWithIdentity(
+  List<_EntryCandidate> candidates,
+  MediaEpisodeIdentity identity,
+) =>
+    candidates
+        .firstWhere((candidate) => identical(candidate.identity, identity))
+        .entry;
+
+String? _recordEvidenceKey(MediaEpisodeIdentity identity) {
+  final hash = _normalizedPartialHash(identity.partialFileHash16Mb);
+  final subject = _positiveIdentityId(identity.series.bangumiId);
+  final series = _normalizedSeriesKey(identity.series.seriesKey);
+  final number = _positiveIdentityId(identity.episodeNumber);
+  if (hash == null && subject == null && series == null && number == null) {
+    return null;
+  }
+  return '${hash ?? ''}|${subject ?? ''}|${series ?? ''}|${number ?? ''}';
+}
+
+String? _logicalEpisodeKey(MediaEpisodeIdentity identity) {
+  final number = _positiveIdentityId(identity.episodeNumber);
+  if (number == null) return null;
+  final subject = _positiveIdentityId(identity.series.bangumiId);
+  final series = _normalizedSeriesKey(identity.series.seriesKey);
+  if (subject == null && series == null) return null;
+  return '${subject ?? ''}|${series ?? ''}|$number';
+}
+
+final _partialHashPattern = RegExp(r'^[0-9a-f]{32}$');
+final _seriesWhitespacePattern = RegExp(r'\s+', unicode: true);
+
+String? _normalizedPartialHash(String? value) {
+  final hash = value?.trim().toLowerCase();
+  return hash != null && _partialHashPattern.hasMatch(hash) ? hash : null;
+}
+
+String? _normalizedSeriesKey(String? value) {
+  if (value == null) return null;
+  final halfWidth = String.fromCharCodes(
+    value.runes.map(
+      (rune) => rune >= 0xff01 && rune <= 0xff5e ? rune - 0xfee0 : rune,
+    ),
+  ).replaceAll('\u3000', ' ');
+  final key = halfWidth.trim().toLowerCase().replaceAll(_seriesWhitespacePattern, ' ');
+  return key.isEmpty ? null : key;
+}
+
+int? _positiveIdentityId(int? value) => value != null && value > 0 ? value : null;
 
 /// Contract 4 implementation for local files, drag-and-drop paths, recent watch
 /// history, and 16MB partial MD5 identity resolution.
@@ -465,7 +658,7 @@ class LocalFileMediaSourceProvider
     MediaEpisodeIdentity? identity,
   }) {
     final normalized = filePath.trim().replaceAll('\\', '/');
-    final recent = _historyStore.findByLocator(normalized);
+    final recent = _recentForLocator(normalized, identity);
 
     return MediaItem(
       id: identity?.episodeKey ?? normalized,
@@ -567,7 +760,7 @@ class LocalFileMediaSourceProvider
 
   /// The player can open immediately and attach discovered subtitles later.
   MediaOpenRequest resolveLocalPlaybackStart(MediaItem item) {
-    final recent = _historyStore.findByLocator(item.locator);
+    final recent = _recentForLocator(item.locator, item.episodeIdentity);
     var resumeAt = recent?.lastPosition ?? Duration.zero;
     if (recent != null &&
         recent.duration > const Duration(seconds: 30) &&
@@ -580,6 +773,17 @@ class LocalFileMediaSourceProvider
       uri: item.locator,
       startPosition: resumeAt,
     );
+  }
+
+  /// Exact path first; a replaced file (BDrip swap, moved folder, renamed
+  /// release) falls back to the frozen exact episode matcher.
+  RecentWatchEntry? _recentForLocator(
+    String locator,
+    MediaEpisodeIdentity? identity,
+  ) {
+    final exact = _historyStore.findByLocator(locator);
+    if (exact != null || identity == null) return exact;
+    return _historyStore.findExactIdentityInheritance(identity)?.entry;
   }
 
   /// Discovers external subtitle tracks in the same folder matching the video basename.
