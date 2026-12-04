@@ -185,7 +185,10 @@ class ControlCenterDropdown<T> extends StatelessWidget {
           ),
           foregroundColor: Colors.white,
           disabledForegroundColor: Colors.white54,
-          textStyle: const TextStyle(fontSize: VelaTypographyTokens.label),
+          textStyle: const TextStyle(
+            fontSize: VelaTypographyTokens.label,
+            fontWeight: FontWeight.w600,
+          ),
         ).copyWith(
           animationDuration: controlCenterDuration(
             tokens,
@@ -285,7 +288,7 @@ class ControlCenterDropdown<T> extends StatelessWidget {
                     ? tokens.accentColor
                     : Colors.white,
                 fontSize: VelaTypographyTokens.label,
-                fontWeight: FontWeight.w500,
+                fontWeight: FontWeight.w600,
               ),
             ),
           ),
