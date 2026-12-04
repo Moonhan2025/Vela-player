@@ -3,9 +3,9 @@
 > **核心愿景**：以「作品（剧集）」为中心，打破片源、弹幕与画质引擎的绑定——打造「片源无关 × 弹幕永存 × 画质越级」的 `mpv` 内核多平台看番平台。
 
 > **当前状态（2026-12-04）**：
-> - **最新已发布正式版本**：Stage 1 **v0.9.6 已发布**（tag `v0.9.6`，版本线 `0.9.6+16`，双包 1,020/1,020 门禁与真机 A–D 验收通过，安装器与便携包同步至 `main` README）。
-> - **上一正式版**：Stage 1 · M5.5 **v0.9.5**（tag `v0.9.5`，版本线 `0.9.5+15`）。
-> - **合规与边界**：新增 `OpenCC`（Apache-2.0，来源 `BYVoid/OpenCC v1.4.2` 字符映射表，`packages/vela_core/LICENSE-OpenCC`）登记；官方 Manifest 仍锁定上游 AnimeJaNai 3.12.5 且仅记录元信息，3 个组件摘要已核实（3/3），**TensorRT Runtime 与 RIFE 组件许可仍为显式 `unresolved`**，零 rehost，零新增第三方二进制。此前正式版 M5.3 **v0.9.3**（tag `v0.9.3`）、M5.2 **v0.9.2**（tag `v0.9.2`）、M5.1 **v0.9.1**（tag `v0.9.1`）、M5b **v0.9.0**（tag `v0.9.0`）、M5a **v0.8.0**（tag `v0.8.0` / `009a61e`）与 M4 **v0.7.2**（tag `v0.7.2`）均已发布；真 `.engine` 构建、builder pack、`v0.10.0` 及 Stage 2（`v1.0.0+`）尚未开始。
+> - **最新已发布正式版本**：Stage 1 **v0.10.0 已发布**（tag `v0.10.0`，版本线 `0.10.0+17`，双包 1,110/1,110 门禁与真机 A–D、管理员 C3、安装/卸载 A4 验收通过；README 已同步至 `main`）。
+> - **上一正式版**：Stage 1 · M5.6 **v0.9.6**（tag `v0.9.6`，版本线 `0.9.6+16`）。
+> - **合规与边界**：新增 `OpenCC`（Apache-2.0，来源 `BYVoid/OpenCC v1.4.2` 字符映射表，`packages/vela_core/LICENSE-OpenCC`）登记；官方 Manifest 仍锁定上游 AnimeJaNai 3.12.5 且仅记录元信息，3 个组件摘要已核实（3/3），**TensorRT Runtime 与 RIFE 组件许可仍为显式 `unresolved`**，零 rehost，零新增第三方二进制。此前正式版 M5.3 **v0.9.3**（tag `v0.9.3`）、M5.2 **v0.9.2**（tag `v0.9.2`）、M5.1 **v0.9.1**（tag `v0.9.1`）、M5b **v0.9.0**（tag `v0.9.0`）、M5a **v0.8.0**（tag `v0.8.0` / `009a61e`）与 M4 **v0.7.2**（tag `v0.7.2`）均已发布；真 `.engine` 构建、builder pack 与 Stage 2（`v1.0.0+`）尚未开始。
 
 ---
 
@@ -23,7 +23,7 @@
 
 ---
 
-## Stage 1：Vela v0.5 — Flutter 现代薄壳破局（当前阶段，最新交付 v0.9.6）
+## Stage 1：Vela v0.5 — Flutter 现代薄壳破局（当前阶段，最新交付 v0.10.0）
 
 **为什么跳出 ASS/uosc？** `uosc` 在视频字幕层（`libass`）绘制界面，天然缺少现代 GPU 动画引擎、真毛玻璃、原生中文输入法（IME）和引导式多页面体验。
 
@@ -82,7 +82,7 @@
 - **空间预检与缓存回收**：下载前预检磁盘余量，超限即明确拒绝并给出所需空间；对陈旧版本运行时目录与下载缓存提供回收路径。
 - **组件校验与更新流程**：逐组件 SHA-256 校验后再入库；许可字段未核实者保持显式 `unresolved`，版本升降与回滚共用同一校验管线。
 
-真 `.engine` 构建与 builder pack 仍排入 `v0.9.3` / 后续里程碑，`v0.10.0` 与 Stage 2（`v1.0.0+`）边界不变。
+真 `.engine` 构建与 builder pack 仍排入后续里程碑，Stage 2（`v1.0.0+`）边界不变。
 
 **M5.1 交付（v0.9.1 已发布 / tag `v0.9.1`）**
 
@@ -123,6 +123,15 @@
 - **弹幕进阶与观影辅助**：屏蔽规则中心（关键词/正则/剧透防火墙与原子持久化）、进度条波峰热词预览、`B` 键跳转下一高能波峰及播完本集睡眠定时。
 - **桌面体验专项修复**：原生 OLE `IDropTarget` + UIPI 拖放修复、空态全屏退出/关闭窗控、全方括号命名语义解析、黑片头封面亮度检测重抽、空态精密微暗纹与全壳层强调色统一。
 - **门禁与合规**：双包 1,020/1,020 通过（`vela_core` 322/322、`vela_desktop` 698/698，0 issues / 0 skip）。延续零 Rehost、零新增第三方二进制与 ADR-001 Plan B 基线；TensorRT Runtime 与 RIFE 许可字段仍保持显式 `unresolved`。
+
+**v0.10.0 交付（已发布 / tag `v0.10.0` · `0.10.0+17`）**
+
+- **单实例、多选聚合与文件关联**：Windows runner 在 Flutter 启动前完成互斥与回环转发，支持控制中心按需开启「允许双开」；资源管理器多选并发打开聚合入队，文件夹后台限深展开；安装器可选用户级 `HKCU` 文件关联并完整卸载清理。
+- **洗版精确继承与历史无损迁移**：`LocalWatchHistoryStore` 升级为 schema 2 版本化信封，v0.9.6 无信封旧档无损升级；16 MiB 哈希未命中时按 `(bangumiId, 集号)` 与季作用域 `(seriesKey, 集号)` 精确继承进度、画质档位与弹幕绑定，拒绝跨季/SP 误猜。
+- **弹幕侧车生命周期与低内存模式**：空态冷启零拉起，开播按需静默启动、切集保活、退空态/关弹幕/空闲回收且不误杀外部侧车；新增「低内存模式」（开播不自动匹配，手动搜索时启动侧车）。
+- **主页封面有界缓存与 Stage 2 槽位**：封面后台降采样、条数/总字节双维 LRU 与坏图清理，`HomeShelfCoordinator` / `HomeLandingSlot` 为 Stage 2 预留边界。
+- **看番细节**：播放态 `SetThreadExecutionState` 防息屏、`Subs/`/`Subtitles/`/`字幕/` 子目录字幕自动发现；控制中心两条运行时开关说明收紧为单行无句末标点。
+- **门禁与合规**：双包 **1,110/1,110**（`vela_core` 332/332、`vela_desktop` 778/778，0 issues / 0 skip）；真机 A–D、管理员 `powercfg` 防息屏与安装/卸载关联均 PASS。延续零 Rehost、零新增第三方二进制与 ADR-001 Plan B；TensorRT Runtime 与 RIFE 许可字段仍保持显式 `unresolved`。
 
 **M5a 非目标**：不 rehost / 随包携带任何 `aji*.dll`、`nvinfer_11.dll`、`.onnx`、`.engine`；不做非 NVIDIA 增强（GLSL / DirectML / NCNN）、真 engine 构建、builder pack、下载器 / 7z、自适应降档、常驻侧边栏多页壳、Win32 HWND 切页、媒体库 / 海报墙与第三方扩源；不改 `docs/assets/*.svg` 与 README 整体版式。
 
