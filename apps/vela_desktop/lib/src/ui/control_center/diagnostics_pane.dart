@@ -470,6 +470,7 @@ class _DiagnosticsPaneState extends State<DiagnosticsPane> {
                   );
                 },
               ),
+              const SizedBox(height: 8),
               StreamBuilder<SidecarLifecycleState>(
                 stream: _sidecarChanges,
                 builder: (context, _) => VelaSettingRow(
@@ -481,6 +482,7 @@ class _DiagnosticsPaneState extends State<DiagnosticsPane> {
                   ),
                 ),
               ),
+              const SizedBox(height: 10),
               Align(
                 alignment: Alignment.centerLeft,
                 child: FilledButton.icon(

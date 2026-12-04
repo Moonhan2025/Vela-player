@@ -115,6 +115,7 @@ class _AudioSettingsPaneState extends State<AudioSettingsPane> {
                       ],
                     ),
                   ),
+                  const SizedBox(height: 12),
                   VelaSettingRow(
                     label: '声道布局',
                     control: ControlCenterDropdown<AudioChannelLayout>(

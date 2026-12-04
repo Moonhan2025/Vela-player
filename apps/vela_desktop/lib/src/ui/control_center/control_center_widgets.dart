@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:vela_core/vela_core.dart';
@@ -243,18 +245,21 @@ class ControlCenterDropdown<T> extends StatelessWidget {
     final overlay =
         Navigator.of(context).overlay!.context.findRenderObject()! as RenderBox;
     final anchor = context.findRenderObject()! as RenderBox;
+    final anchorRect = anchor.attached && anchor.hasSize
+        ? anchor.localToGlobal(Offset.zero) & anchor.size
+        : Offset.zero & const Size(200, 40);
+    final overlaySize = overlay.size;
+    final maxMenuWidth = math.min(560.0, overlaySize.width - 32);
     final selected = await showMenu<ControlCenterOption<T>>(
       context: context,
-      positionBuilder: (_, _) {
-        final rect = anchor.attached && anchor.hasSize
-            ? anchor.localToGlobal(
-                    Offset(0, anchor.size.height),
-                    ancestor: overlay,
-                  ) &
-                  Size(anchor.size.width, 0)
-            : Rect.zero;
-        return RelativeRect.fromSize(rect, overlay.size);
-      },
+      // Anchor the menu directly under the trigger and let it grow to the
+      // longest device/track label instead of truncating at the trigger width.
+      position: RelativeRect.fromRect(anchorRect, Offset.zero & overlaySize),
+      constraints: BoxConstraints(
+        minWidth: math.min(anchorRect.width, maxMenuWidth),
+        maxWidth: maxMenuWidth,
+        maxHeight: math.min(420.0, overlaySize.height - 48),
+      ),
       color: tokens.surfaceColor,
       surfaceTintColor: Colors.transparent,
       shape: const RoundedRectangleBorder(

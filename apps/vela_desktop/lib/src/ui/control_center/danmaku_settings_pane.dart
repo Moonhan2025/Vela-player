@@ -71,8 +71,13 @@ class DanmakuSettingsPane extends StatelessWidget {
                       states.contains(WidgetState.selected)
                           ? accent.withAlpha(0x29)
                           : null),
-                  textStyle: const WidgetStatePropertyAll(
-                    TextStyle(fontSize: VelaTypographyTokens.label),
+                  textStyle: WidgetStateProperty.resolveWith(
+                    (states) => TextStyle(
+                      fontSize: VelaTypographyTokens.label,
+                      fontWeight: states.contains(WidgetState.selected)
+                          ? FontWeight.w700
+                          : FontWeight.w400,
+                    ),
                   ),
                 ),
                 segments: const [
