@@ -28,12 +28,14 @@ import '../quality/enhancement_installer_service.dart';
 import '../quality/enhancement_service.dart';
 import '../quality/managed_runtime_store.dart';
 import '../quality/windows_proxy_resolver.dart';
+import '../startup/local_startup_service.dart';
 import '../ui/vela_toast.dart';
 import '../update/vela_self_update_controller.dart';
 import '../update/windows_update_handoff.dart';
 import 'app_settings_store.dart';
 import 'audio_coordinator.dart';
 import 'enhancement_coordinator.dart';
+import 'home_shelf_coordinator.dart';
 
 @immutable
 class MediaOpeningState {
@@ -108,6 +110,7 @@ class VelaPlayerController extends ChangeNotifier {
     required this.identityResolver,
     required this.historyStore,
     AppSettingsStore? settingsStore,
+    SingleInstanceStartupService? startupService,
     Stream<List<String>>? droppedFilesStream,
     BangumiSearchClient? bangumiSearchClient,
     BangumiTitleMatcher? titleMatcher,
@@ -133,6 +136,7 @@ class VelaPlayerController extends ChangeNotifier {
            ),
        _danmakuBindingCache =
            danmakuBindingCache ?? InMemoryDanmakuBindingCacheStore() {
+    _startupService = startupService ?? LocalStartupService(handleDroppedPaths);
     final pipeline = danmakuPipeline;
     _danmakuBlockRuleStore = danmakuBlockRuleStore ??
         (pipeline is VelaDanmakuPipeline ? pipeline.blockRuleStore : null) ??
@@ -216,6 +220,13 @@ class VelaPlayerController extends ChangeNotifier {
   final MediaSourceProvider mediaProvider;
   final MediaIdentityResolver identityResolver;
   final LocalWatchHistoryStore historyStore;
+  late final HomeShelfCoordinator<RecentWatchEntry> homeShelf =
+      LocalHomeShelfCoordinator(
+        historyStore: historyStore,
+        openEntry: _openRecentEntry,
+        onChanged: notifyListeners,
+      );
+  late final SingleInstanceStartupService _startupService;
   final AppSettingsStore _settingsStore;
   late final AudioCoordinator _audioCoordinator;
   AudioCoordinator get audioCoordinator => _audioCoordinator;
@@ -375,11 +386,13 @@ class VelaPlayerController extends ChangeNotifier {
   bool get busy => enhancementCoordinator.busy || _openingMediaNotifier.value.isOpening;
   bool get mediaVisible => _mediaVisible;
 
-  /// Last danmu_api sidecar launch/probe error, empty when healthy.
-  String get danmakuSidecarError {
+  SidecarLifecycle? get sidecarLifecycle {
     final pipeline = danmakuPipeline;
-    return pipeline is VelaDanmakuPipeline ? pipeline.sidecarLastError : '';
+    return pipeline is VelaDanmakuPipeline ? pipeline.sidecarLifecycle : null;
   }
+
+  /// Last danmu_api sidecar launch/probe error, empty when healthy.
+  String get danmakuSidecarError => sidecarLifecycle?.lastError ?? '';
   bool get danmakuVisible => _danmakuVisible;
   bool get usesMpvDanmaku => runtimeConfig.usesMpvDanmaku;
 
@@ -1171,7 +1184,8 @@ class VelaPlayerController extends ChangeNotifier {
   }) {
     if (_disposed) return Future<void>.value();
     if (startupArgs.isNotEmpty) {
-      return _startupOpen ??= _openStartupPaths(startupArgs);
+      return _startupOpen ??=
+          _openStartupPaths(SingleInstanceLaunchPayload(startupArgs));
     }
     if (dismissEmptyStartup != null && _backendWarmup == null) {
       _dismissEmptyStartup = dismissEmptyStartup;
@@ -1186,9 +1200,9 @@ class VelaPlayerController extends ChangeNotifier {
     return _backendWarmup ??= _warmUpBackend();
   }
 
-  Future<void> _openStartupPaths(List<String> paths) async {
+  Future<void> _openStartupPaths(SingleInstanceLaunchPayload payload) async {
     try {
-      await handleDroppedPaths(paths);
+      await _startupService.dispatch(payload);
     } catch (error) {
       _reportInitializationError(error);
     }
@@ -1832,7 +1846,9 @@ class VelaPlayerController extends ChangeNotifier {
   }
 
   /// Opens a [RecentWatchEntry] from the empty-home card list.
-  Future<void> openRecentEntry(RecentWatchEntry entry) =>
+  Future<void> openRecentEntry(RecentWatchEntry entry) => homeShelf.open(entry);
+
+  Future<void> _openRecentEntry(RecentWatchEntry entry) =>
       _openMediaItem(_localPlaybackItem(entry.locator, recent: entry), recent: entry);
 
   int? _resumeSlotFor(RecentWatchEntry entry) {
@@ -1866,10 +1882,7 @@ class VelaPlayerController extends ChangeNotifier {
     return resumeSlot;
   }
 
-  Future<void> removeRecentEntry(String locator) async {
-    await historyStore.remove(locator);
-    notifyListeners();
-  }
+  Future<void> removeRecentEntry(String locator) => homeShelf.remove(locator);
 
   Future<void> openMediaItem(
     MediaItem item, {

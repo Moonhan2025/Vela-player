@@ -187,7 +187,7 @@ class _ServerBreaker {
 /// 14 episodes, so absolute 20 = S2 episode 6) and the richest comment pool
 /// wins. This keeps Vela's danmaku volume on par with the mpv.net reference,
 /// which queries 弹弹play first and the local sidecar second.
-class DanmuApiSidecarClient {
+class DanmuApiSidecarClient implements SidecarLifecycle {
   DanmuApiSidecarClient({
     required this.baseEndpoint,
     this.launcherPath = '',
@@ -255,6 +255,8 @@ class DanmuApiSidecarClient {
   Future<bool>? _launchFuture;
   IOSink? _logSink;
   bool _spawnExited = false;
+  bool _disposed = false;
+  SidecarLifecycleState _settledState = SidecarLifecycleState.idle;
   int? _spawnExitCode;
   String _lastError = '';
   String _sidecarLogPath = '';
@@ -265,10 +267,19 @@ class DanmuApiSidecarClient {
 
   bool get isConfigured => _servers.isNotEmpty;
 
+  @override
+  SidecarLifecycleState get state {
+    if (_disposed) return SidecarLifecycleState.stopped;
+    if (_ensureFuture != null) return SidecarLifecycleState.starting;
+    return _settledState;
+  }
+
   /// Human-readable reason the sidecar could not be started, empty if none.
+  @override
   String get lastError => _lastError;
 
   /// Where the direct node stdout/stderr mirror is written.
+  @override
   String get sidecarLogPath => _sidecarLogPath;
 
   static List<DanmuServer> _normalizeServers(
@@ -363,11 +374,19 @@ class DanmuApiSidecarClient {
   /// probed once after 900 ms, so a slow cold start looked exactly like "no
   /// danmaku found". This path keeps stdout/stderr mirrored, polls the TCP
   /// port for up to 15 s and surfaces the failure reason to the UI.
+  @override
   Future<bool> ensureSidecarAvailable() {
     if (!isConfigured) return Future<bool>.value(false);
     final inFlight = _ensureFuture;
     if (inFlight != null) return inFlight;
-    final future = _ensureSidecarAvailableImpl();
+    final future = _ensureSidecarAvailableImpl().then((available) {
+      _settledState = !available
+          ? SidecarLifecycleState.stopped
+          : _spawnedProcess != null && !_spawnExited
+              ? SidecarLifecycleState.running
+              : SidecarLifecycleState.external;
+      return available;
+    });
     _ensureFuture = future;
     return future.whenComplete(() {
       if (identical(_ensureFuture, future)) {
@@ -522,6 +541,10 @@ class DanmuApiSidecarClient {
       process.exitCode.then((code) {
         _spawnExited = true;
         _spawnExitCode = code;
+        if (identical(_spawnedProcess, process) &&
+            _settledState == SidecarLifecycleState.running) {
+          _settledState = SidecarLifecycleState.stopped;
+        }
         _appendLog('[vela] sidecar exited code=$code');
       }),
     );
@@ -1473,6 +1496,7 @@ class DanmuApiSidecarClient {
   }
 
   void dispose() {
+    _disposed = true;
     _client.close();
     final process = _spawnedProcess;
     _spawnedProcess = null;

@@ -345,11 +345,13 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
     );
   }
 
+  SidecarLifecycle? get sidecarLifecycle => _sidecarClient;
+
   /// Last sidecar launch/probe error (empty when healthy).
-  String get sidecarLastError => _sidecarClient?.lastError ?? '';
+  String get sidecarLastError => sidecarLifecycle?.lastError ?? '';
 
   /// Path of the sidecar stdout/stderr mirror, when the client spawned it.
-  String get sidecarLogPath => _sidecarClient?.sidecarLogPath ?? '';
+  String get sidecarLogPath => sidecarLifecycle?.sidecarLogPath ?? '';
 
   /// Whether a `danmu_api` HTTP sidecar is configured at all.
   bool get canQuerySidecar =>
@@ -358,9 +360,9 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
   /// Starts (or reuses) the local sidecar process. Returns false when it never
   /// became reachable, so the C2 coordinator can skip its remote phase.
   Future<bool> ensureSidecarAvailable() async {
-    final client = _sidecarClient;
-    if (client == null || !client.isConfigured) return false;
-    return client.ensureSidecarAvailable();
+    final lifecycle = sidecarLifecycle;
+    if (lifecycle == null || !canQuerySidecar) return false;
+    return lifecycle.ensureSidecarAvailable();
   }
 
   /// Fetches one already-bound episode id, capped by [timeoutOverride] (the

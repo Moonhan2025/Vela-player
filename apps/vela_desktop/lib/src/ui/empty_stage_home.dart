@@ -39,7 +39,8 @@ class EmptyStageHome extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final recent = controller.historyStore.seriesEntries;
+    final shelf = controller.homeShelf;
+    final recent = shelf.entries;
     final tokens = VelaAppearanceScope.of(context);
 
     final host = controller.playerBackend.surfaceHost;

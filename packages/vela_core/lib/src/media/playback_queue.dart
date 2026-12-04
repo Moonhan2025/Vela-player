@@ -82,6 +82,40 @@ class PlaybackQueue {
 
   PlaybackQueueEntry? get next => hasNext ? entries[currentIndex + 1] : null;
 
+  /// Appends local entries in arrival order and preserves the active index.
+  ///
+  /// [pathKey] supplies platform-specific locator equality. Blank paths and
+  /// keys are ignored. Existing entries and the first entry for each new key
+  /// retain their original metadata.
+  PlaybackQueue mergeLocalFiles(
+    Iterable<PlaybackQueueEntry> incoming, {
+    required String Function(String path) pathKey,
+  }) {
+    String? keyFor(PlaybackQueueEntry entry) {
+      final path = entry.localPath;
+      if (entry.item.kind != MediaSourceKind.localFile ||
+          path == null ||
+          path.trim().isEmpty) {
+        return null;
+      }
+      final key = pathKey(path);
+      return key.trim().isEmpty ? null : key;
+    }
+
+    final knownPaths = entries.map(keyFor).nonNulls.toSet();
+    final added = <PlaybackQueueEntry>[];
+    for (final entry in incoming) {
+      final key = keyFor(entry);
+      if (key != null && knownPaths.add(key)) added.add(entry);
+    }
+    return added.isEmpty
+        ? this
+        : PlaybackQueue(
+            entries: [...entries, ...added],
+            currentIndex: currentIndex,
+          );
+  }
+
   /// Returns a new snapshot pointing at [index].
   ///
   /// Throws a [RangeError] when [index] is outside `0..length-1`; an empty

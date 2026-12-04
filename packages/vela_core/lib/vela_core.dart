@@ -2,6 +2,7 @@
 library;
 
 export 'src/appearance/visual_tokens.dart';
+export 'src/config/app_runtime_preferences.dart';
 export 'src/config/versioned_json_envelope.dart';
 export 'src/danmaku/danmaku_auto_load_coordinator.dart';
 export 'src/danmaku/danmaku_binding_cache.dart';
@@ -12,9 +13,11 @@ export 'src/danmaku/danmaku_deduplicator.dart';
 export 'src/danmaku/danmaku_match_scorer.dart';
 export 'src/danmaku/danmaku_pipeline.dart';
 export 'src/danmaku/danmaku_text_converter.dart';
+export 'src/danmaku/sidecar_lifecycle.dart';
 export 'src/input/shortcut_config.dart';
 export 'src/media/bangumi_title_matcher.dart';
 export 'src/media/frame_luma.dart';
+export 'src/media/home_shelf_coordinator.dart';
 export 'src/media/media_display_info.dart';
 export 'src/media/media_source.dart';
 export 'src/media/playback_queue.dart';
@@ -35,5 +38,6 @@ export 'src/quality/enhancement_preflight.dart';
 export 'src/quality/enhancement_preset.dart';
 export 'src/quality/enhancement_session.dart';
 export 'src/quality/quality_profile_engine.dart';
+export 'src/startup/single_instance_startup.dart';
 export 'src/update/sha256_sums_parser.dart';
 export 'src/update/update_progress.dart';

@@ -78,6 +78,60 @@ void main() {
       expect(store.autoNextEpisode, isTrue);
     });
 
+    test('loads legacy settings and round-trips both runtime flags', () async {
+      final legacyBounds = {
+        'left': 24,
+        'top': 48,
+        'width': 1280,
+        'height': 720,
+        'maximized': false,
+      };
+      await File(path).writeAsString(
+        jsonEncode({
+          'version': 1,
+          'playback': {'autoPlayNextEpisode': false},
+          'windowBounds': legacyBounds,
+        }),
+      );
+      final writer = AppSettingsStore(stateFilePath: path);
+      await writer.load();
+      expect(writer.allowMultiInstance, isFalse);
+      expect(writer.lowMemoryMode, isFalse);
+      expect(writer.windowBounds?.width, 1280);
+
+      await Future.wait([
+        writer.setAllowMultiInstance(true),
+        writer.setLowMemoryMode(true),
+      ]);
+      await writer.setAutoNextEpisode(false);
+
+      final decoded = jsonDecode(await File(path).readAsString()) as Map;
+      expect(decoded['version'], 1);
+      expect(decoded['windowBounds'], legacyBounds);
+      expect(decoded['runtime'], {
+        'allowMultiInstance': true,
+        'lowMemoryMode': true,
+      });
+      final reader = AppSettingsStore(stateFilePath: path);
+      await reader.load();
+      expect(reader.allowMultiInstance, isTrue);
+      expect(reader.lowMemoryMode, isTrue);
+      expect(reader.autoNextEpisode, isFalse);
+    });
+
+    test('updates runtime flags in memory without writing settings', () async {
+      final writer = AppSettingsStore(
+        stateFilePath: path,
+        persistToDisk: false,
+      );
+      await writer.setAllowMultiInstance(true);
+      await writer.setLowMemoryMode(true);
+      await writer.setAllowMultiInstance(false);
+      expect(writer.allowMultiInstance, isFalse);
+      expect(writer.lowMemoryMode, isTrue);
+      expect(File(path).existsSync(), isFalse);
+    });
+
     test('in-memory mode does not touch disk', () async {
       final store = AppSettingsStore(stateFilePath: path, persistToDisk: false);
       await store.setAllowSpeedWithEnhancement(true);

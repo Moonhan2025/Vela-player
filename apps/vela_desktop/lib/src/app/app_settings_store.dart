@@ -25,6 +25,7 @@ class AppSettingsStore {
   final bool persistToDisk;
 
   PlaybackPreferences _playbackPreferences = PlaybackPreferences.defaults;
+  AppRuntimePreferences _runtimePreferences = AppRuntimePreferences.defaults;
   List<SeriesTrackMemoryEntry> _seriesTrackMemory = const [];
   static const _seriesTrackMemoryLimit = 200;
   bool _allowSpeedWithEnhancement = false;
@@ -36,6 +37,9 @@ class AppSettingsStore {
   UpdateChannel get updateChannel => _updateChannel;
   WindowRectBounds? get windowBounds => _windowBounds;
   PlaybackPreferences get playbackPreferences => _playbackPreferences;
+  AppRuntimePreferences get runtimePreferences => _runtimePreferences;
+  bool get allowMultiInstance => _runtimePreferences.allowMultiInstance;
+  bool get lowMemoryMode => _runtimePreferences.lowMemoryMode;
   List<SeriesTrackMemoryEntry> get seriesTrackMemory => _seriesTrackMemory;
 
   /// Whether reaching the end of an episode should count down into the next
@@ -58,6 +62,7 @@ class AppSettingsStore {
     try {
       final decoded = await _fileStore.read();
       if (decoded != null) {
+        _runtimePreferences = AppRuntimePreferences.fromJson(decoded['runtime']);
         try {
           final bounds = WindowRectBounds.fromJson(decoded['windowBounds']);
           _windowBounds = bounds.width >= 900 && bounds.height >= 600
@@ -152,6 +157,24 @@ class AppSettingsStore {
     await _persist();
   }
 
+  Future<void> setAllowMultiInstance(bool value) =>
+      _updateRuntimePreferences(allowMultiInstance: value);
+
+  Future<void> setLowMemoryMode(bool value) =>
+      _updateRuntimePreferences(lowMemoryMode: value);
+
+  Future<void> _updateRuntimePreferences({
+    bool? allowMultiInstance,
+    bool? lowMemoryMode,
+  }) async {
+    if (persistToDisk) await load();
+    _runtimePreferences = _runtimePreferences.copyWith(
+      allowMultiInstance: allowMultiInstance,
+      lowMemoryMode: lowMemoryMode,
+    );
+    await _persist();
+  }
+
   Future<void> setUpdateChannel(UpdateChannel value) =>
       _persist(updateChannel: value);
 
@@ -192,6 +215,7 @@ class AppSettingsStore {
   ) async {
     await _fileStore.write(<String, Object?>{
       'version': 1,
+      'runtime': _runtimePreferences.toJson(),
       'playback': <String, Object?>{
         ..._playbackPreferences.toJson(),
         'autoNextEpisode': autoNextEpisode,

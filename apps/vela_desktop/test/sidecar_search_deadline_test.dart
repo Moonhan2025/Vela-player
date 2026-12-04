@@ -8,9 +8,39 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:vela_core/vela_core.dart';
 import 'package:vela_desktop/src/danmaku/danmu_api_sidecar_client.dart';
 
 void main() {
+  test('lifecycle observes a shared probe and an externally owned endpoint', () async {
+    final response = Completer<http.Response>();
+    var requests = 0;
+    final client = DanmuApiSidecarClient(
+      baseEndpoint: 'http://sidecar.test',
+      httpClient: MockClient((_) {
+        requests++;
+        return response.future;
+      }),
+    );
+    addTearDown(client.dispose);
+
+    final SidecarLifecycle lifecycle = client;
+    expect(lifecycle.state, SidecarLifecycleState.idle);
+    final first = lifecycle.ensureSidecarAvailable();
+    final second = lifecycle.ensureSidecarAvailable();
+    expect(lifecycle.state, SidecarLifecycleState.starting);
+    response.complete(http.Response('[]', 200));
+    expect(await Future.wait([first, second]), [true, true]);
+    expect(requests, 1);
+    expect(lifecycle.state, SidecarLifecycleState.external);
+    expect(lifecycle.lastError, isEmpty);
+    expect(lifecycle.sidecarLogPath, isEmpty);
+
+    client.dispose();
+    expect(lifecycle.state, SidecarLifecycleState.stopped);
+  });
+
   test('searchAnime fans out in parallel, bounds a wedged peer and keeps the fast result', () async {
     final hangA = await _startServer((request) {
       // Accept the connection and never answer.
