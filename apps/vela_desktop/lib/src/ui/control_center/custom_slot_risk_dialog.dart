@@ -14,13 +14,9 @@ class CustomSlotRiskDialog extends StatelessWidget {
     BuildContext context,
     EnhancementHighRiskFeature feature,
   ) async {
-    final tokens = VelaAppearanceScope.of(context);
-    return await showDialog<bool>(
+    return await showControlCenterDialog<bool>(
       context: context,
-      builder: (_) => VelaAppearanceScope(
-        tokens: tokens,
-        child: CustomSlotRiskDialog(feature: feature),
-      ),
+      builder: (_) => CustomSlotRiskDialog(feature: feature),
     ) ?? false;
   }
 

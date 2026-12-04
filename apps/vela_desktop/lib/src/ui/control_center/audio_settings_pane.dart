@@ -37,7 +37,7 @@ class _AudioSettingsPaneState extends State<AudioSettingsPane> {
     _confirming = true;
     try {
       final tokens = VelaAppearanceScope.of(context);
-      final confirmed = await showDialog<bool>(
+      final confirmed = await showControlCenterDialog<bool>(
         context: context,
         builder: (context) => AlertDialog(
           backgroundColor: tokens.surfaceColor,
@@ -88,7 +88,7 @@ class _AudioSettingsPaneState extends State<AudioSettingsPane> {
             const ControlCenterPaneHeader(
               icon: Icons.graphic_eq_rounded,
               title: '音频设置',
-              subtitle: '管理输出设备、同步和声音处理。',
+              subtitle: '管理输出设备、同步和声音处理',
             ),
             const SizedBox(height: 14),
             const ControlCenterSectionTitle(title: '输出设备'),
@@ -117,19 +117,14 @@ class _AudioSettingsPaneState extends State<AudioSettingsPane> {
                   ),
                   VelaSettingRow(
                     label: '声道布局',
-                    control: DropdownButton<AudioChannelLayout>(
-                      isExpanded: true,
+                    control: ControlCenterDropdown<AudioChannelLayout>(
+
                       value: preferences.channelLayout,
                       items: [
                         for (final layout in AudioChannelLayout.values)
-                          DropdownMenuItem(
-                            value: layout,
-                            child: Text(layout.displayLabel),
-                          ),
+                          ControlCenterOption(layout, layout.displayLabel),
                       ],
-                      onChanged: (layout) {
-                        if (layout != null) unawaited(_audio.setChannelLayout(layout));
-                      },
+                      onChanged: (layout) => unawaited(_audio.setChannelLayout(layout)),
                     ),
                   ),
                 ],
@@ -203,26 +198,17 @@ class _AudioSettingsPaneState extends State<AudioSettingsPane> {
         control: Row(
           children: [
             Expanded(
-              child: DropdownButton<String>(
+              child: ControlCenterDropdown<String>(
                 key: const ValueKey('audio-output-device'),
-                isExpanded: true,
+
                 value: selected,
                 items: [
                   for (final device in devices)
-                    DropdownMenuItem(
-                      value: device.name,
-                      child: Text(device.description, overflow: TextOverflow.ellipsis),
-                    ),
+                    ControlCenterOption(device.name, device.description),
                   if (!devices.any((device) => device.name == selected))
-                    DropdownMenuItem(
-                      value: selected,
-                      enabled: false,
-                      child: const Text('上次选择的设备不可用', overflow: TextOverflow.ellipsis),
-                    ),
+                    ControlCenterOption(selected, '上次选择的设备不可用', enabled: false),
                 ],
-                onChanged: (name) {
-                  if (name != null) unawaited(_audio.setAudioDevice(name));
-                },
+                onChanged: (name) => unawaited(_audio.setAudioDevice(name)),
               ),
             ),
             IconButton(
@@ -339,6 +325,7 @@ class _AudioSettingsPaneState extends State<AudioSettingsPane> {
   }) => ChoiceChip(
     label: Text(label),
     selected: selected,
+    chipAnimationStyle: controlCenterChipAnimation(VelaAppearanceScope.of(context)),
     onSelected: onSelected == null ? null : (_) => unawaited(onSelected()),
   );
 

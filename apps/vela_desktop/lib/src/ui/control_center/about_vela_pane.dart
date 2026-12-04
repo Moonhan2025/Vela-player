@@ -102,16 +102,16 @@ class AboutVelaPane extends StatelessWidget {
                     const Padding(
                       padding: EdgeInsets.fromLTRB(12, 2, 12, 8),
                       child: Text(
-                        'danmu_api 以 AGPL-3.0 授权，通过本机 HTTP 作为独立侧车运行。'
-                        '增强组件清单中的 TensorRT Runtime 与 RIFE 许可仍待核实。',
-                        style: TextStyle(color: Colors.white54, fontSize: 12),
+                        'danmu_api 采用 AGPL-3.0 许可，通过本机 HTTP 独立运行\n'
+                        'TensorRT Runtime 与 RIFE 许可仍待核实',
+                        style: controlCenterSecondaryText,
                       ),
                     ),
                     const Padding(
                       padding: EdgeInsets.fromLTRB(12, 4, 12, 8),
                       child: Text(
-                        '感谢 mpv、FFmpeg、Flutter、AnimeJaNai 社区及参与测试和反馈的贡献者。',
-                        style: TextStyle(color: Colors.white54, fontSize: 12),
+                        '感谢 mpv、FFmpeg、Flutter、AnimeJaNai 社区及参与测试和反馈的贡献者',
+                        style: controlCenterSecondaryText,
                       ),
                     ),
                     _link('致谢', '$_releaseDocs/README.md'),

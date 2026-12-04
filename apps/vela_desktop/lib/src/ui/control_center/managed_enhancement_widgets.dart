@@ -4,6 +4,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:vela_core/vela_core.dart';
 
+import '../appearance_tokens_ext.dart';
 import 'control_center_widgets.dart';
 
 /// A fixed semantic slot that can use any verified chain in the current runtime.
@@ -77,48 +78,22 @@ class EnhancementSlotBindingCard extends StatelessWidget {
                 _SlotBadge(label: usesRife ? 'RIFE 已启用' : 'RIFE 已关闭'),
               ],
             ),
-          DropdownButton<String>(
+          ControlCenterDropdown<String>(
             key: ValueKey<String>('enhancement-chain-${slot.name}'),
-            isExpanded: true,
-            dropdownColor: kControlCenterSurface,
-            style: const TextStyle(color: Colors.white, fontSize: 12),
             value: missing ? null : optionId ?? '',
-            hint: Text(missing ? '选择可用链' : '运行时默认链'),
-            disabledHint: Text(missing ? '所选链不可用' : '运行时默认链'),
-            selectedItemBuilder: (context) => <Widget>[
-              const Align(
-                alignment: Alignment.centerLeft,
-                child: Text('运行时默认链'),
-              ),
+            hint: missing ? (canChoose ? '选择可用链' : '所选链不可用') : '运行时默认链',
+            selectedLabel: missing ? null : optionId == null ? '运行时默认链' : current?.label,
+            items: [
+              const ControlCenterOption('', '恢复默认'),
               for (final option in options)
-                Align(
-                  alignment: Alignment.centerLeft,
-                  child: Text(option.label, overflow: TextOverflow.ellipsis),
-                ),
-            ],
-            items: <DropdownMenuItem<String>>[
-              const DropdownMenuItem<String>(value: '', child: Text('恢复默认')),
-              for (final option in options)
-                DropdownMenuItem<String>(
-                  value: option.id,
+                ControlCenterOption(
+                  option.id,
+                  '${option.label} · ${_originLabel(option.origin)}'
+                  '${option.origin == activeOrigin ? '' : '（需切换来源）'}',
                   enabled: option.origin == activeOrigin,
-                  child: Text(
-                    '${option.label} · ${_originLabel(option.origin)}'
-                    '${option.origin == activeOrigin ? '' : '（需切换来源）'}',
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: option.origin == activeOrigin
-                          ? Colors.white
-                          : Colors.white38,
-                    ),
-                  ),
                 ),
             ],
-            onChanged: canChoose
-                ? (value) {
-                    if (value != null) onChanged!(value.isEmpty ? null : value);
-                  }
-                : null,
+            onChanged: canChoose ? (value) => onChanged!(value.isEmpty ? null : value) : null,
           ),
         ],
       ),
@@ -266,12 +241,13 @@ class _SourceOptionTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final tokens = VelaAppearanceScope.of(context);
     final borderColor = active
-        ? const Color(0xFF00C9A7)
+        ? tokens.accentColor
         : (available ? Colors.white24 : Colors.white12);
     final background = active
-        ? const Color(0xFF00C9A7).withValues(alpha: 0.12)
-        : kControlCenterSurface;
+        ? tokens.accentColor.withValues(alpha: 0.12)
+        : tokens.surfaceColor;
     return MouseRegion(
       cursor: enabled ? SystemMouseCursors.click : MouseCursor.defer,
       child: GestureDetector(
@@ -306,13 +282,13 @@ class _SourceOptionTile extends StatelessWidget {
                         vertical: 2,
                       ),
                       decoration: BoxDecoration(
-                        color: const Color(0xFF00C9A7).withValues(alpha: 0.20),
+                        color: tokens.accentColor.withValues(alpha: 0.20),
                         borderRadius: BorderRadius.circular(6),
                       ),
-                      child: const Text(
+                      child: Text(
                         '当前生效',
                         style: TextStyle(
-                          color: Color(0xFF00C9A7),
+                          color: tokens.accentColor,
                           fontSize: 9.5,
                           fontWeight: FontWeight.w700,
                         ),
@@ -449,11 +425,11 @@ class ManagedRuntimeCard extends StatelessWidget {
               child: Container(
                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
                 decoration: BoxDecoration(
-                  color: kControlCenterSurface,
+                  color: VelaAppearanceScope.of(context).surfaceColor,
                   borderRadius: BorderRadius.circular(8),
                   border: Border.all(
                     color: includeRife
-                        ? kControlCenterBlue.withValues(alpha: 0.55)
+                        ? VelaAppearanceScope.of(context).accentColor.withValues(alpha: 0.55)
                         : Colors.white12,
                   ),
                 ),
@@ -462,7 +438,7 @@ class ManagedRuntimeCard extends StatelessWidget {
                   children: <Widget>[
                     Checkbox(
                       value: includeRife,
-                      activeColor: kControlCenterBlue,
+                      activeColor: VelaAppearanceScope.of(context).accentColor,
                       visualDensity: VisualDensity.compact,
                       onChanged: taskBusy
                           ? null
@@ -531,8 +507,8 @@ class ManagedRuntimeCard extends StatelessWidget {
                 FilledButton.icon(
                   key: const ValueKey<String>('managed-install-button'),
                   style: FilledButton.styleFrom(
-                    backgroundColor: kControlCenterAccent,
-                    foregroundColor: Colors.white,
+                    backgroundColor: VelaAppearanceScope.of(context).accentColor,
+                    foregroundColor: Colors.black,
                   ),
                   onPressed: canStartAction && onStartManagedInstall != null
                       ? () => unawaited(
@@ -592,10 +568,10 @@ class ManagedRuntimeCard extends StatelessWidget {
                 key: const ValueKey<String>('managed-rife-addon-card'),
                 padding: const EdgeInsets.all(10),
                 decoration: BoxDecoration(
-                  color: kControlCenterBlue.withValues(alpha: 0.10),
+                  color: VelaAppearanceScope.of(context).accentColor.withValues(alpha: 0.10),
                   borderRadius: BorderRadius.circular(10),
                   border: Border.all(
-                    color: kControlCenterBlue.withValues(alpha: 0.38),
+                    color: VelaAppearanceScope.of(context).accentColor.withValues(alpha: 0.38),
                   ),
                 ),
                 child: Column(
@@ -622,8 +598,8 @@ class ManagedRuntimeCard extends StatelessWidget {
                     FilledButton.icon(
                       key: const ValueKey<String>('managed-install-rife-addon'),
                       style: FilledButton.styleFrom(
-                        backgroundColor: kControlCenterBlue,
-                        foregroundColor: Colors.white,
+                        backgroundColor: VelaAppearanceScope.of(context).accentColor,
+                        foregroundColor: Colors.black,
                       ),
                       onPressed: canStartAction && onInstallRifeAddon != null
                           ? () => unawaited(onInstallRifeAddon!())
@@ -641,10 +617,10 @@ class ManagedRuntimeCard extends StatelessWidget {
                 key: const ValueKey<String>('managed-update-card'),
                 padding: const EdgeInsets.all(10),
                 decoration: BoxDecoration(
-                  color: kControlCenterAccent.withValues(alpha: 0.10),
+                  color: VelaAppearanceScope.of(context).accentColor.withValues(alpha: 0.10),
                   borderRadius: BorderRadius.circular(10),
                   border: Border.all(
-                    color: kControlCenterAccent.withValues(alpha: 0.42),
+                    color: VelaAppearanceScope.of(context).accentColor.withValues(alpha: 0.42),
                   ),
                 ),
                 child: Column(
@@ -652,8 +628,8 @@ class ManagedRuntimeCard extends StatelessWidget {
                   children: <Widget>[
                     Text(
                       '发现新版本：${managedRuntime.installedBundleVersion} → ${managedRuntime.targetBundleVersion}',
-                      style: const TextStyle(
-                        color: kControlCenterAccent,
+                      style: TextStyle(
+                        color: VelaAppearanceScope.of(context).accentColor,
                         fontSize: 11.5,
                         fontWeight: FontWeight.w700,
                       ),
@@ -662,8 +638,8 @@ class ManagedRuntimeCard extends StatelessWidget {
                     FilledButton.icon(
                       key: const ValueKey<String>('managed-update-button'),
                       style: FilledButton.styleFrom(
-                        backgroundColor: kControlCenterAccent,
-                        foregroundColor: Colors.white,
+                        backgroundColor: VelaAppearanceScope.of(context).accentColor,
+                        foregroundColor: Colors.black,
                       ),
                       onPressed: canStartAction && onStartManagedInstall != null
                           ? () => unawaited(
@@ -796,7 +772,8 @@ class DownloadProgressCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final phase = downloadState.phase;
-    final phaseColor = _phaseColor(phase);
+    final phaseColor = _phaseColor(context, phase);
+    final progress = _progressValue();
     final activeFileName = _resolveActiveFileName();
     final showRetry = phase == EnhancementDownloadPhase.failed ||
         phase == EnhancementDownloadPhase.cancelled;
@@ -856,16 +833,18 @@ class DownloadProgressCard extends StatelessWidget {
               ),
             ),
           ],
-          const SizedBox(height: 8),
-          ClipRRect(
-            borderRadius: BorderRadius.circular(4),
-            child: LinearProgressIndicator(
-              value: _progressValue(),
-              minHeight: 6,
-              backgroundColor: Colors.white12,
-              valueColor: AlwaysStoppedAnimation<Color>(phaseColor),
+          if (showControlCenterProgress(context, progress)) ...[
+            const SizedBox(height: 8),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(4),
+              child: LinearProgressIndicator(
+                value: progress,
+                minHeight: 6,
+                backgroundColor: Colors.white12,
+                valueColor: AlwaysStoppedAnimation<Color>(phaseColor),
+              ),
             ),
-          ),
+          ],
           const SizedBox(height: 6),
           Wrap(
             spacing: 12,
@@ -903,7 +882,7 @@ class DownloadProgressCard extends StatelessWidget {
                       vertical: 3,
                     ),
                     decoration: BoxDecoration(
-                      color: kControlCenterSurface,
+                      color: VelaAppearanceScope.of(context).surfaceColor,
                       borderRadius: BorderRadius.circular(6),
                       border: Border.all(color: Colors.white12),
                     ),
@@ -958,8 +937,8 @@ class DownloadProgressCard extends StatelessWidget {
                   FilledButton.icon(
                     key: const ValueKey<String>('managed-download-resume'),
                     style: FilledButton.styleFrom(
-                      backgroundColor: kControlCenterBlue,
-                      foregroundColor: Colors.white,
+                      backgroundColor: VelaAppearanceScope.of(context).accentColor,
+                      foregroundColor: Colors.black,
                     ),
                     onPressed: onResume == null ? null : () => unawaited(onResume!()),
                     icon: const Icon(Icons.play_arrow_rounded, size: 15),
@@ -969,8 +948,8 @@ class DownloadProgressCard extends StatelessWidget {
                   FilledButton.icon(
                     key: const ValueKey<String>('managed-download-retry'),
                     style: FilledButton.styleFrom(
-                      backgroundColor: kControlCenterBlue,
-                      foregroundColor: Colors.white,
+                      backgroundColor: VelaAppearanceScope.of(context).accentColor,
+                      foregroundColor: Colors.black,
                     ),
                     onPressed: onRetry == null ? null : () => unawaited(onRetry!()),
                     icon: const Icon(Icons.refresh_rounded, size: 15),
@@ -1071,13 +1050,13 @@ class DownloadProgressCard extends StatelessWidget {
     return parts.join('\n');
   }
 
-  Color _phaseColor(EnhancementDownloadPhase phase) {
+  Color _phaseColor(BuildContext context, EnhancementDownloadPhase phase) {
     return switch (phase) {
-      EnhancementDownloadPhase.completed => const Color(0xFF00C9A7),
+      EnhancementDownloadPhase.completed => VelaAppearanceScope.of(context).accentColor,
       EnhancementDownloadPhase.failed => kControlCenterDanger,
       EnhancementDownloadPhase.paused ||
       EnhancementDownloadPhase.cancelled => kControlCenterWarning,
-      _ => kControlCenterBlue,
+      _ => VelaAppearanceScope.of(context).accentColor,
     };
   }
 
@@ -1216,10 +1195,10 @@ class ProxyOverrideCard extends StatelessWidget {
                       vertical: 9,
                     ),
                     filled: true,
-                    fillColor: kControlCenterSurface,
+                    fillColor: VelaAppearanceScope.of(context).surfaceColor,
                     hintText: '留空跟随系统代理 / 直连，例如 http://127.0.0.1:端口',
                     hintStyle: const TextStyle(
-                      color: Colors.white38,
+                      color: Colors.white60,
                       fontSize: 11,
                       fontFamily: null,
                     ),
@@ -1233,7 +1212,7 @@ class ProxyOverrideCard extends StatelessWidget {
                     ),
                     focusedBorder: OutlineInputBorder(
                       borderRadius: BorderRadius.circular(8),
-                      borderSide: const BorderSide(color: kControlCenterBlue),
+                      borderSide: BorderSide(color: VelaAppearanceScope.of(context).accentColor),
                     ),
                   ),
                   onSubmitted: busy || onApply == null ? null : (_) => onApply!(),
@@ -1242,8 +1221,8 @@ class ProxyOverrideCard extends StatelessWidget {
                 final applyButton = FilledButton(
                   key: const ValueKey<String>('managed-proxy-apply'),
                   style: FilledButton.styleFrom(
-                    backgroundColor: kControlCenterBlue,
-                    foregroundColor: Colors.white,
+                    backgroundColor: VelaAppearanceScope.of(context).accentColor,
+                    foregroundColor: Colors.black,
                     padding: const EdgeInsets.symmetric(
                       horizontal: 12,
                       vertical: 8,
@@ -1308,7 +1287,7 @@ class _StatusChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final color = ok ? const Color(0xFF00C9A7) : kControlCenterWarning;
+    final color = ok ? VelaAppearanceScope.of(context).accentColor : kControlCenterWarning;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
       decoration: BoxDecoration(

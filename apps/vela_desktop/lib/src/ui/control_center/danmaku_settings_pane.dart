@@ -48,12 +48,12 @@ class DanmakuSettingsPane extends StatelessWidget {
             const ControlCenterPaneHeader(
               icon: Icons.subtitles_rounded,
               title: '弹幕设置',
-              subtitle: '调整弹幕文字、时间轴和显示样式。',
+              subtitle: '调整弹幕文字、时间轴和显示样式',
             ),
             const SizedBox(height: 14),
             ControlCenterSwitchRow(
               label: '显示弹幕',
-              description: '关闭后仅隐藏弹幕显示，不卸载已载入的弹幕源。',
+              description: '隐藏弹幕并保留已载入的弹幕源',
               value: controller.danmakuVisible,
               switchKey: const ValueKey<String>('danmaku-visible-switch'),
               onChanged: (_) => controller.toggleDanmakuVisible(),
@@ -352,51 +352,15 @@ class DanmakuSettingsPane extends StatelessWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
-                  Row(
-                    children: <Widget>[
-                      Expanded(
-                        child: Container(
-                          height: 34,
-                          padding: const EdgeInsets.symmetric(horizontal: 10),
-                          decoration: BoxDecoration(
-                            color: const Color(0xFF0D0F14),
-                            borderRadius: BorderRadius.circular(6),
-                            border: Border.all(color: const Color(0x22FFFFFF)),
-                          ),
-                          child: DropdownButtonHideUnderline(
-                            child: DropdownButton<String>(
-                              key: const ValueKey<String>('danmaku-font-dropdown'),
-                              isExpanded: true,
-                              value: fontValue,
-                              dropdownColor: kControlCenterSurface,
-                              borderRadius: BorderRadius.circular(8),
-                              icon: const Icon(
-                                Icons.arrow_drop_down_rounded,
-                                color: Colors.white54,
-                                size: 18,
-                              ),
-                              style: const TextStyle(
-                                color: Colors.white,
-                                fontSize: VelaTypographyTokens.label,
-                                fontFamily: 'Microsoft YaHei',
-                              ),
-                              items: _fontOptions.entries
-                                  .map(
-                                    (entry) => DropdownMenuItem<String>(
-                                      value: entry.value,
-                                      child: Text(entry.key),
-                                    ),
-                                  )
-                                  .toList(growable: false),
-                              onChanged: (value) {
-                                if (value == null) return;
-                                controller.setDanmakuFontFamily(value);
-                              },
-                            ),
-                          ),
-                        ),
-                      ),
-                    ],
+                  VelaSettingRow(
+                    label: '弹幕字体',
+                    control: ControlCenterDropdown<String>(
+                      key: const ValueKey<String>('danmaku-font-dropdown'),
+                      label: '弹幕字体',
+                      value: fontValue,
+                      items: [for (final entry in _fontOptions.entries) ControlCenterOption(entry.value, entry.key)],
+                      onChanged: controller.setDanmakuFontFamily,
+                    ),
                   ),
                   const SizedBox(height: 10),
                   Wrap(
@@ -443,7 +407,7 @@ class DanmakuSettingsPane extends StatelessWidget {
                       key: const ValueKey<String>('danmaku-reset-defaults'),
                       style: OutlinedButton.styleFrom(
                         foregroundColor: Colors.white70,
-                        side: const BorderSide(color: Color(0x33FFFFFF)),
+                        side: BorderSide(color: VelaAppearanceScope.of(context).hairlineBorderColor),
                         minimumSize: const Size.fromHeight(34),
                         shape: RoundedRectangleBorder(
                           borderRadius: BorderRadius.circular(8),
@@ -464,9 +428,8 @@ class DanmakuSettingsPane extends StatelessWidget {
             _BlockRuleEditor(controller: controller),
             const SizedBox(height: 14),
             const ControlCenterCard(
-              color: Color(0xFF101822),
               child: Text(
-                '搜索或导入弹幕，请打开播放控制栏的弹幕高级设置。',
+                '在播放控制栏的弹幕高级设置中搜索或导入弹幕',
                 style: TextStyle(
                   color: Colors.white54,
                   fontSize: VelaTypographyTokens.caption,
@@ -512,7 +475,7 @@ class _FilterChip extends StatelessWidget {
           decoration: BoxDecoration(
             color: active
                 ? accent.withValues(alpha: 0.18)
-                : const Color(0xFF2A2C33),
+                : VelaAppearanceScope.of(context).surfaceColor,
             borderRadius: VelaVisualTokensFlutterX.controlRadius,
             border: Border.all(
               color: active

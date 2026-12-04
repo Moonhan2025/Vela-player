@@ -10,6 +10,7 @@ import '../../app/app_settings_store.dart';
 import '../../app/app_version.dart';
 import '../../app/release_update_check.dart';
 import '../../update/vela_self_update_controller.dart';
+import '../appearance_tokens_ext.dart';
 import 'control_center_widgets.dart';
 
 class GeneralUpdatePane extends StatefulWidget {
@@ -72,7 +73,7 @@ class _GeneralUpdatePaneState extends State<GeneralUpdatePane> {
       return;
     }
     final digest = _update.progress.value.actualSha256!;
-    final confirmed = await showDialog<bool>(
+    final confirmed = await showControlCenterDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('确认使用本地更新包'),
@@ -131,17 +132,12 @@ class _GeneralUpdatePaneState extends State<GeneralUpdatePane> {
                 ControlCenterKeyValue(
                   label: '发布渠道', value: widget.channel, monospace: true,
                 ),
-                Material(
-                  type: MaterialType.transparency,
-                  child: SwitchListTile(
-                    key: const ValueKey('general-prerelease-channel'),
-                    contentPadding: EdgeInsets.zero,
-                    dense: true,
-                    title: const Text('接收实验性版本（Pre-release / RC / Beta）'),
-                    value: channel == UpdateChannel.prerelease,
-                    onChanged: busy ? null : (enabled) => unawaited(
-                      _update.setChannel(enabled ? UpdateChannel.prerelease : UpdateChannel.stable),
-                    ),
+                ControlCenterToggle(
+                  switchKey: const ValueKey('general-prerelease-channel'),
+                  title: const Text('接收实验性版本（Pre-release / RC / Beta）'),
+                  value: channel == UpdateChannel.prerelease,
+                  onChanged: busy ? null : (enabled) => unawaited(
+                    _update.setChannel(enabled ? UpdateChannel.prerelease : UpdateChannel.stable),
                   ),
                 ),
                 Wrap(
@@ -184,6 +180,7 @@ class _GeneralUpdatePaneState extends State<GeneralUpdatePane> {
                         Chip(
                           label: Text(release.isPrerelease ? '实验性版本' : '稳定版'),
                           visualDensity: VisualDensity.compact,
+                          chipAnimationStyle: controlCenterChipAnimation(VelaAppearanceScope.of(context)),
                         ),
                       ],
                     ),
@@ -253,17 +250,18 @@ class _UpdateStatus extends StatelessWidget {
     final message = switch (phase) {
       UpdatePhase.idle || UpdatePhase.available => '',
       UpdatePhase.checking => '正在检查更新…',
-      UpdatePhase.upToDate => '当前版本已是最新。',
+      UpdatePhase.upToDate => '当前版本已是最新',
       UpdatePhase.downloading => '正在下载更新…',
       UpdatePhase.verifying => '正在计算 SHA-256…',
       UpdatePhase.staging => '正在解压并检查便携包…',
-      UpdatePhase.readyToApply => '更新包已就绪。',
+      UpdatePhase.readyToApply => '更新包已就绪',
       UpdatePhase.applying => '正在关闭播放器并交接更新…',
-      UpdatePhase.failed => progress.errorMessage ?? '更新失败。',
+      UpdatePhase.failed => progress.errorMessage ?? '更新失败',
     };
     final digest = progress.actualSha256;
     final total = progress.totalBytes;
     final downloaded = progress.receivedBytes;
+    final fraction = total == null || total <= 0 ? null : (downloaded / total).clamp(0.0, 1.0);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -282,11 +280,13 @@ class _UpdateStatus extends StatelessWidget {
         if (progress.installMode case final mode?)
           Text(mode == UpdateInstallMode.installer ? '安装版' : '便携版'),
         if (phase == UpdatePhase.downloading) ...[
-          const SizedBox(height: 6),
-          LinearProgressIndicator(
-            key: const ValueKey('general-update-progress'),
-            value: total == null || total <= 0 ? null : (downloaded / total).clamp(0, 1),
-          ),
+          if (showControlCenterProgress(context, fraction)) ...[
+            const SizedBox(height: 6),
+            LinearProgressIndicator(
+              key: const ValueKey('general-update-progress'),
+              value: fraction,
+            ),
+          ],
           if (total != null) Text('$downloaded / $total 字节'),
         ],
         if (digest != null) ...[

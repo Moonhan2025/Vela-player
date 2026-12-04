@@ -12,6 +12,7 @@ import '../../danmaku/vela_danmaku_pipeline.dart';
 import '../../quality/windows_proxy_resolver.dart';
 import '../../startup/startup_env_probe.dart';
 import '../enhancement_status_capsule.dart';
+import '../appearance_tokens_ext.dart';
 import 'control_center_widgets.dart';
 
 /// Shell-less runtime diagnostics pane.
@@ -165,7 +166,7 @@ class _DiagnosticsPaneState extends State<DiagnosticsPane> {
       embedded: widget.embedded,
       children: <Widget>[
         const ControlCenterSectionTitle(title: '运行诊断摘要'),
-        _buildSummaryCard(),
+        _buildSummaryCard(context),
         const SizedBox(height: 14),
         ListenableBuilder(
           listenable: ctrl,
@@ -294,12 +295,10 @@ class _DiagnosticsPaneState extends State<DiagnosticsPane> {
                 const SizedBox(height: 10),
                 const ControlCenterSectionTitle(title: '日志尾部'),
                 ControlCenterCard(
-                  color: const Color(0xFF0A0B0F),
                   child: logs.isEmpty
                       ? const Text(
                           '(暂无 warn/error 日志)',
-                          style:
-                              TextStyle(color: Colors.white24, fontSize: 10.5),
+                          style: controlCenterSecondaryText,
                         )
                       : Column(
                           key: const ValueKey<String>('diagnostics-log-tail'),
@@ -449,17 +448,13 @@ class _DiagnosticsPaneState extends State<DiagnosticsPane> {
     return pipeline is VelaDanmakuPipeline ? pipeline.sidecarStateChanges : null;
   }
 
-  Widget _buildSummaryCard() => ControlCenterCard(
+  Widget _buildSummaryCard(BuildContext context) => ControlCenterCard(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
               const Text(
-                '复制 OS、GPU、Vulkan、libmpv 和增强状态摘要。复制前会隐藏个人路径和敏感日志内容。',
-                style: TextStyle(
-                  color: Colors.white54,
-                  fontSize: 11,
-                  height: 1.5,
-                ),
+                '复制系统、显卡、Vulkan、libmpv 和增强状态摘要\n个人路径和敏感日志会自动隐藏',
+                style: controlCenterSecondaryText,
               ),
               const SizedBox(height: 10),
               FutureBuilder<String>(
@@ -491,8 +486,8 @@ class _DiagnosticsPaneState extends State<DiagnosticsPane> {
                 child: FilledButton.icon(
                   key: const ValueKey<String>('diagnostics-copy-summary'),
                   style: FilledButton.styleFrom(
-                    backgroundColor: kControlCenterBlue,
-                    foregroundColor: Colors.white,
+                    backgroundColor: VelaAppearanceScope.of(context).accentColor,
+                    foregroundColor: Colors.black,
                   ),
                   onPressed: _copying ? null : () => unawaited(_copySummary()),
                   icon: const Icon(Icons.content_copy_rounded, size: 16),
@@ -505,8 +500,8 @@ class _DiagnosticsPaneState extends State<DiagnosticsPane> {
                   child: Text(
                     _copyMessage!,
                     key: const ValueKey<String>('diagnostics-copy-status'),
-                    style: const TextStyle(
-                      color: Color(0xFF00C9A7),
+                    style: TextStyle(
+                      color: VelaAppearanceScope.of(context).accentColor,
                       fontSize: 10.5,
                       height: 1.45,
                     ),
