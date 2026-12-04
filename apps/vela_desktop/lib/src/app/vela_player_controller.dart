@@ -28,6 +28,7 @@ import '../quality/enhancement_installer_service.dart';
 import '../quality/enhancement_service.dart';
 import '../quality/managed_runtime_store.dart';
 import '../quality/windows_proxy_resolver.dart';
+import '../startup/dropped_folder_scanner.dart';
 import '../startup/local_startup_service.dart';
 import '../ui/vela_toast.dart';
 import '../update/vela_self_update_controller.dart';
@@ -111,6 +112,7 @@ class VelaPlayerController extends ChangeNotifier {
     required this.historyStore,
     AppSettingsStore? settingsStore,
     SingleInstanceStartupService? startupService,
+    StartupBatchScheduler? scheduleStartupBatch,
     Stream<List<String>>? droppedFilesStream,
     BangumiSearchClient? bangumiSearchClient,
     BangumiTitleMatcher? titleMatcher,
@@ -136,7 +138,10 @@ class VelaPlayerController extends ChangeNotifier {
            ),
        _danmakuBindingCache =
            danmakuBindingCache ?? InMemoryDanmakuBindingCacheStore() {
-    _startupService = startupService ?? LocalStartupService(handleDroppedPaths);
+    _startupService = startupService ?? LocalStartupService(
+      (paths) => _enqueueLocalPaths(paths, expandFolders: false),
+      scheduleBatch: scheduleStartupBatch,
+    );
     final pipeline = danmakuPipeline;
     _danmakuBlockRuleStore = danmakuBlockRuleStore ??
         (pipeline is VelaDanmakuPipeline ? pipeline.blockRuleStore : null) ??
@@ -227,6 +232,7 @@ class VelaPlayerController extends ChangeNotifier {
         onChanged: notifyListeners,
       );
   late final SingleInstanceStartupService _startupService;
+  Future<void>? _localDropTail;
   final AppSettingsStore _settingsStore;
   late final AudioCoordinator _audioCoordinator;
   AudioCoordinator get audioCoordinator => _audioCoordinator;
@@ -513,26 +519,13 @@ class VelaPlayerController extends ChangeNotifier {
   List<BackendLogEntry> get recentLogs => List<BackendLogEntry>.unmodifiable(_logs);
   List<RecentWatchEntry> get recentWatch => historyStore.entries;
 
-  /// Read-only snapshot of the same-folder natural-order queue built by
-  /// [_refreshLocalPlaylist]. The drawer reuses this snapshot so there is no
-  /// second queue state in the UI layer.
+  /// Snapshot shared by the drawer and playback navigation.
   PlaybackQueue localQueueSnapshot() {
     if (_localPlaylist.isEmpty) {
       return const PlaybackQueue.empty();
     }
     final entries = <PlaybackQueueEntry>[
-      for (final path in _localPlaylist)
-        PlaybackQueueEntry(
-          item: MediaItem(
-            id: path,
-            providerId: mediaProvider.providerId,
-            kind: mediaProvider.kind,
-            displayTitle: p.basename(path),
-            locator: path,
-          ),
-          localPath: path,
-          duration: historyStore.findByLocator(path)?.duration,
-        ),
+      for (final path in _localPlaylist) _localQueueEntry(path),
     ];
     final index = _localPlaylistIndex >= 0 &&
             _localPlaylistIndex < entries.length
@@ -540,6 +533,12 @@ class VelaPlayerController extends ChangeNotifier {
         : -1;
     return PlaybackQueue(entries: entries, currentIndex: index);
   }
+
+  PlaybackQueueEntry _localQueueEntry(String path) => PlaybackQueueEntry(
+    item: _localPlaybackItem(path),
+    localPath: path,
+    duration: historyStore.findByLocator(path)?.duration,
+  );
 
   /// Resume/progress lookup for a queue locator (delegates to history).
   RecentWatchEntry? recentEntryForLocator(String locator) =>
@@ -1183,6 +1182,8 @@ class VelaPlayerController extends ChangeNotifier {
     bool Function()? dismissEmptyStartup,
   }) {
     if (_disposed) return Future<void>.value();
+    final service = _startupService;
+    if (service is LocalStartupService) service.startAccepting();
     if (startupArgs.isNotEmpty) {
       return _startupOpen ??=
           _openStartupPaths(SingleInstanceLaunchPayload(startupArgs));
@@ -1192,6 +1193,10 @@ class VelaPlayerController extends ChangeNotifier {
       return _startupSetup ??= _prepareStartup();
     }
     return ensureBackendWarmedUp();
+  }
+
+  void dispatchForwardedLaunch(SingleInstanceLaunchPayload payload) {
+    if (!_disposed) unawaited(_openStartupPaths(payload));
   }
 
   /// Shares backend and initial filter setup between idle warm-up and opens.
@@ -1740,10 +1745,50 @@ class VelaPlayerController extends ChangeNotifier {
     '.flac', '.mka', '.aac', '.mp3', '.ogg', '.opus', '.wav',
   };
 
-  /// Handles files dropped onto the window or passed via CLI arguments.
-  Future<void> handleDroppedPaths(List<String> rawPaths) async {
-    if (_disposed || rawPaths.isEmpty) return;
-    String? firstVideo;
+  /// Expands directories before handing the selection to the existing open path.
+  Future<void> handleDroppedPaths(List<String> rawPaths) =>
+      _enqueueLocalPaths(rawPaths, expandFolders: true);
+
+  Future<void> _enqueueLocalPaths(
+    List<String> rawPaths, {
+    required bool expandFolders,
+  }) {
+    if (_disposed || rawPaths.isEmpty) return Future<void>.value();
+    final paths = List<String>.of(rawPaths);
+    final previous = _localDropTail;
+    Future<void> consume() async {
+      if (_disposed) return;
+      var needsExpansion = expandFolders;
+      if (needsExpansion && paths.length == 1) {
+        final path = paths.single.trim().replaceAll('\\', '/');
+        if (!path.startsWith('//')) {
+          // Keep the single-file drop responsive. Only stat the path here;
+          // all directory traversal happens on the worker isolate.
+          needsExpansion = FileSystemEntity.typeSync(path, followLinks: false) ==
+              FileSystemEntityType.directory;
+        }
+      }
+      final selection = needsExpansion ? await expandDroppedPaths(paths) : null;
+      if (_disposed) return;
+      await _openLocalSelection(
+        selection?.paths ?? paths,
+        expandedDirectory: selection?.expandedDirectory ?? false,
+      );
+    }
+
+    final next = previous == null ? consume() : previous.then((_) => consume());
+    final settled = next.then<void>((_) {}, onError: (Object _) {});
+    _localDropTail = settled;
+    return next.whenComplete(() {
+      if (identical(_localDropTail, settled)) _localDropTail = null;
+    });
+  }
+
+  Future<void> _openLocalSelection(
+    List<String> rawPaths, {
+    required bool expandedDirectory,
+  }) async {
+    final videos = <String>[];
     final danmakuPaths = <String>[];
     final subtitlePaths = <String>[];
     final audioPaths = <String>[];
@@ -1752,7 +1797,7 @@ class VelaPlayerController extends ChangeNotifier {
       final cleaned = raw.trim();
       if (cleaned.isEmpty) continue;
       if (LocalFileMediaSourceProvider.isSupportedVideoPath(cleaned)) {
-        firstVideo ??= cleaned;
+        videos.add(cleaned.replaceAll('\\', '/'));
       } else if (LocalFileMediaSourceProvider.isSupportedDanmakuPath(cleaned)) {
         danmakuPaths.add(cleaned);
       } else {
@@ -1766,13 +1811,39 @@ class VelaPlayerController extends ChangeNotifier {
     }
 
     var generation = _mediaSessionGeneration;
-    if (firstVideo != null) {
-      final pending = openMediaItem(_localPlaybackItem(firstVideo));
-      final openedGeneration = _mediaSessionGeneration;
-      await pending;
-      // A busy controller can decline the video open without changing media.
-      if (openedGeneration == generation) return;
-      generation = openedGeneration;
+    if (videos.isNotEmpty) {
+      videos.sort(compareLocalDropPaths);
+      final first = videos.first;
+      final existing = localQueueSnapshot();
+      final useExplicitQueue =
+          expandedDirectory || videos.length > 1 || existing.isNotEmpty;
+      final seen = <String>{};
+      final queue = useExplicitQueue
+          ? existing.mergeLocalFiles(
+              videos
+                  .where((path) => seen.add(localQueuePathKey(path)))
+                  .take(maxLocalDropVideos)
+                  .map(_localQueueEntry),
+              pathKey: localQueuePathKey,
+            )
+          : null;
+      final current = existing.current?.localPath;
+      if (queue != null &&
+          current != null &&
+          localQueuePathKey(current) == localQueuePathKey(first) &&
+          _hasCurrentMedia(generation)) {
+        if (!identical(queue, existing)) {
+          _setLocalPlaylist(queue.entries.map((entry) => entry.localPath!), current);
+          notifyListeners();
+        }
+      } else {
+        final pending = _openMediaItem(_localPlaybackItem(first), localQueue: queue);
+        final openedGeneration = _mediaSessionGeneration;
+        await pending;
+        // A busy controller can decline the video open without changing media.
+        if (openedGeneration == generation) return;
+        generation = openedGeneration;
+      }
     }
     if (!_isCurrentMediaSession(generation)) return;
 
@@ -1952,6 +2023,7 @@ class VelaPlayerController extends ChangeNotifier {
     int? preferredSlot,
     bool showToast = true,
     RecentWatchEntry? recent,
+    PlaybackQueue? localQueue,
   }) async {
     if (_disposed || enhancementCoordinator.busy || _updateShutdown != null || _windowClose != null) {
       return;
@@ -2005,7 +2077,7 @@ class VelaPlayerController extends ChangeNotifier {
         identity = _resolveOpeningIdentity(item).then<MediaEpisodeIdentity?>(
           (value) => value, onError: (Object _) => null,
         );
-        playlist = _findLocalPlaylist(item, localProvider);
+        if (localQueue == null) playlist = _findLocalPlaylist(item, localProvider);
         if (localProvider != null) {
           unawaited(_discoverOpeningSubtitles(localProvider, item.locator, generation));
         }
@@ -2109,11 +2181,11 @@ class VelaPlayerController extends ChangeNotifier {
         pushToast('正在播放', subtitle: item.displayTitle, kind: VelaToastKind.info);
       }
       final resolvedIdentity = await identity;
-      final paths = await playlist;
+      final paths = localQueue?.entries.map((entry) => entry.localPath!) ??
+          await playlist;
       if (!_isCurrentMediaSession(generation)) return;
       _currentIdentity = resolvedIdentity;
-      _localPlaylistIndex = paths?.indexOf(item.locator.replaceAll('\\', '/')) ?? -1;
-      _localPlaylist = _localPlaylistIndex < 0 ? const <String>[] : paths!;
+      _setLocalPlaylist(paths ?? const <String>[], item.locator);
       _alignDisplayInfoToResolvedIdentity(item, initialDisplayKey!);
       await _persistCurrentWatchProgress(force: true);
       if (!_isCurrentMediaSession(generation)) return;
@@ -2158,6 +2230,15 @@ class VelaPlayerController extends ChangeNotifier {
     return provider.listSiblingVideoPaths(item.locator);
   }
 
+  void _setLocalPlaylist(Iterable<String> paths, String currentPath) {
+    final currentKey = localQueuePathKey(currentPath);
+    final entries = paths.toList(growable: false);
+    _localPlaylistIndex = entries.indexWhere(
+      (path) => localQueuePathKey(path) == currentKey,
+    );
+    _localPlaylist = _localPlaylistIndex < 0 ? const <String>[] : entries;
+  }
+
   Future<void> _discoverOpeningSubtitles(
     LocalFileMediaSourceProvider provider,
     String path,
@@ -2196,8 +2277,7 @@ class VelaPlayerController extends ChangeNotifier {
   Future<void> playNextLocalEpisode({bool silent = false}) =>
       _playLocalPlaylistOffset(1, silent: silent);
 
-  /// Opens one entry of the same-folder queue snapshot by index. Reuses the
-  /// existing `openMediaItem` path instead of introducing a second queue.
+  /// Opens an entry by index while retaining the active queue across folders.
   Future<void> playLocalQueueIndex(int index) async {
     if (enhancementCoordinator.busy ||
         index < 0 ||
@@ -2205,9 +2285,10 @@ class VelaPlayerController extends ChangeNotifier {
         index == _localPlaylistIndex) {
       return;
     }
-    final provider = mediaProvider;
-    if (provider is! LocalFileMediaSourceProvider) return;
-    await openMediaItem(provider.createLocalPlaybackItem(_localPlaylist[index]));
+    await _openMediaItem(
+      _localPlaybackItem(_localPlaylist[index]),
+      localQueue: localQueueSnapshot(),
+    );
   }
 
   /// Replays the current episode without tearing down the Plan B host: seek
@@ -2233,11 +2314,10 @@ class VelaPlayerController extends ChangeNotifier {
     if (enhancementCoordinator.busy || _localPlaylist.isEmpty) return;
     final target = _localPlaylistIndex + delta;
     if (target < 0 || target >= _localPlaylist.length) return;
-    final provider = mediaProvider;
-    if (provider is! LocalFileMediaSourceProvider) return;
-    await openMediaItem(
-      provider.createLocalPlaybackItem(_localPlaylist[target]),
+    await _openMediaItem(
+      _localPlaybackItem(_localPlaylist[target]),
       showToast: !silent,
+      localQueue: localQueueSnapshot(),
     );
   }
 
@@ -4252,6 +4332,8 @@ class VelaPlayerController extends ChangeNotifier {
   void dispose() {
     if (_disposed) return;
     _disposed = true;
+    final startupService = _startupService;
+    if (startupService is LocalStartupService) startupService.dispose();
     _selfUpdate?.dispose();
     _dismissEmptyStartup = null;
     _danmakuAutoLoad.dispose();
@@ -4324,7 +4406,11 @@ class VelaPlayerController extends ChangeNotifier {
 }
 
 /// Convenience helper for building production Windows controller dependencies.
-VelaPlayerController createDesktopVelaController(VelaRuntimeConfig config) {
+VelaPlayerController createDesktopVelaController(
+  VelaRuntimeConfig config, {
+  AppSettingsStore? settingsStore,
+  StartupBatchScheduler? scheduleStartupBatch,
+}) {
   final surfaceHost = Win32PlanBSurfaceHost();
   final backend = LibmpvPlanBPlayerBackend(
     surfaceHost: surfaceHost,
@@ -4371,7 +4457,8 @@ VelaPlayerController createDesktopVelaController(VelaRuntimeConfig config) {
     mediaProvider: media,
     identityResolver: media,
     historyStore: history,
-    settingsStore: AppSettingsStore(),
+    settingsStore: settingsStore ?? AppSettingsStore(),
+    scheduleStartupBatch: scheduleStartupBatch,
     danmakuBindingCache: DiskDanmakuBindingStore(),
     droppedFilesStream: surfaceHost.droppedFilesStream,
     bangumiSearchClient: HttpBangumiSearchClient(),

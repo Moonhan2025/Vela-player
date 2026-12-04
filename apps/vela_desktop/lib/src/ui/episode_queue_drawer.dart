@@ -13,11 +13,8 @@ import 'vela_micro_widgets.dart';
 
 /// Bilibili-style right-hand semi-transparent episode drawer.
 ///
-/// It is a pure Flutter overlay: it only reads the controller's existing
-/// same-folder natural-order queue snapshot (`PlaybackQueue`) plus
-/// `RecentWatchEntry.progress`. Opening a row goes through the existing
-/// `playLocalQueueIndex` -> `openMediaItem` path, so the Plan B native host,
-/// the danmaku painter, and the mpv VO are never rebuilt by this widget.
+/// Reads the controller's queue snapshot and `RecentWatchEntry.progress`.
+/// Row selection uses `playLocalQueueIndex` to retain the active queue.
 class EpisodeQueueDrawer extends StatelessWidget {
   const EpisodeQueueDrawer({
     super.key,
@@ -145,8 +142,8 @@ class EpisodeQueueDrawer extends StatelessWidget {
 
   Widget _buildHeader(PlaybackQueue queue) {
     final subtitle = queue.isEmpty
-        ? '同目录自然排序'
-        : '同目录自然排序 · 共 ${queue.length} 个视频';
+        ? '本地播放队列'
+        : '本地播放队列 · 共 ${queue.length} 个视频';
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 14, 8, 12),
       child: Row(
@@ -435,7 +432,7 @@ class _EmptyQueueHint extends StatelessWidget {
       child: Padding(
         padding: EdgeInsets.symmetric(horizontal: 24),
         child: Text(
-          '当前片源同目录下没有可连播的剧集',
+          '当前播放队列没有可连播的剧集',
           textAlign: TextAlign.center,
           style: TextStyle(color: Colors.white38, fontSize: 12),
         ),

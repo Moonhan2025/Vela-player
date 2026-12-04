@@ -1,13 +1,18 @@
 import 'dart:async';
+import 'dart:io';
 
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:vela_core/vela_core.dart';
 
+import 'src/app/app_settings_store.dart';
 import 'src/app/appearance_store.dart';
 import 'src/app/shortcut_coordinator.dart';
 import 'src/app/vela_player_controller.dart';
+import 'src/config/vela_data_dir.dart';
 import 'src/config/vela_runtime_config.dart';
+import 'src/startup/local_startup_service.dart';
+import 'src/startup/single_instance_ipc.dart';
 import 'src/startup/startup_gate.dart';
 import 'src/ui/appearance_tokens_ext.dart';
 import 'src/ui/vela_shell_page.dart';
@@ -15,7 +20,34 @@ import 'src/ui/vela_shell_page.dart';
 void main(List<String> args) {
   WidgetsFlutterBinding.ensureInitialized();
   final runtimeConfig = VelaRuntimeConfig.load();
-  final controller = createDesktopVelaController(runtimeConfig);
+  final session = SingleInstanceIpc.nativeSession;
+  final settings = AppSettingsStore();
+  final controller = createDesktopVelaController(
+    runtimeConfig,
+    settingsStore: settings,
+    scheduleStartupBatch: session == null ? null : Timer.new,
+  );
+  if (Platform.isWindows) {
+    unawaited(
+      settings.load().then(
+        (_) => LocalStartupService.syncAllowMultiInstanceMarker(
+          settings.allowMultiInstance,
+        ),
+      ),
+    );
+  }
+  if (session != null) {
+    unawaited(
+      SingleInstanceIpc.tryStart(
+        directory: Directory(VelaDataDir.current().rootPath),
+        session: session,
+        onLaunch: (payload) {
+          controller.dispatchForwardedLaunch(payload);
+          Timer.run(SingleInstanceIpc.activateMainWindow);
+        },
+      ),
+    );
+  }
   // The gate runs the Vulkan/libmpv pre-flight before the shell (and therefore
   // `controller.initialize()`) is ever constructed. A failed machine gets an
   // opaque Chinese diagnosis page; the desktop app is built only on success.
@@ -23,10 +55,8 @@ void main(List<String> args) {
     StartupGate(
       controller: controller,
       theme: velaDesktopTheme(),
-      readyBuilder: (context) => VelaDesktopApp(
-        controller: controller,
-        startupArgs: args,
-      ),
+      readyBuilder: (context) =>
+          VelaDesktopApp(controller: controller, startupArgs: args),
     ),
   );
 }
