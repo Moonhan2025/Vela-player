@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:ui' show AppExitResponse;
 
 // ignore: deprecated_member_use
 import 'package:flutter/gestures.dart';
@@ -632,7 +633,6 @@ void main() {
         final thumbService = DefaultThumbnailPreviewService(
           decoder: decoder,
           debounceDuration: const Duration(milliseconds: 10),
-          bucketSeconds: 2,
         );
         addTearDown(thumbService.dispose);
 
@@ -668,8 +668,8 @@ void main() {
         await tester.pump(const Duration(milliseconds: 25));
         expect(decodeCalls, 1);
 
-        // Micro-jitter 1px within the same 2s bucket while decode is still running.
-        await mouse.moveTo(seekRect.center + const Offset(1, 0));
+        // Micro-jitter within the same 1s bucket while decode is still running.
+        await mouse.moveTo(seekRect.center + const Offset(0.25, 0));
         await tester.pump();
 
         // Release decode; card must render without being cancelled by jitter.
@@ -709,6 +709,228 @@ void main() {
         expect(cardFinder, findsNothing);
       },
     );
+    testWidgets(
+      'seekbar uses exact 1s and 2s buckets with deterministic pointer timing',
+      (tester) async {
+        final thumbnails = _FakeThumbnailPreviewService()..returnNull = true;
+        final controller = await _mountThumbnailShell(tester, thumbnails);
+        await controller.openMediaItem(_item, showToast: false);
+        await tester.pump(const Duration(milliseconds: 120));
+
+        final seekbar = tester.getRect(
+          find.byKey(const ValueKey('osd-seekbar')),
+        );
+        Offset atSecond(double second) => Offset(
+          seekbar.left + seekbar.width * second / 1440,
+          seekbar.center.dy,
+        );
+        final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+        await mouse.addPointer(location: Offset.zero);
+        addTearDown(mouse.removePointer);
+
+        await mouse.moveTo(atSecond(200.25));
+        expect(thumbnails.requests.last.step, 1);
+        await mouse.moveTo(
+          atSecond(204.25),
+          timeStamp: const Duration(milliseconds: 40),
+        );
+        expect(thumbnails.requests.last.step, 2);
+        await tester.pump(const Duration(milliseconds: 150));
+        expect(thumbnails.requests.last.step, 2);
+        await tester.pump(const Duration(milliseconds: 1));
+        expect(thumbnails.requests.last, (
+          position: const Duration(milliseconds: 204250),
+          step: 1,
+          exact: true,
+        ));
+
+        await mouse.moveTo(
+          Offset.zero,
+          timeStamp: const Duration(milliseconds: 201),
+        );
+        final drag = await tester.startGesture(atSecond(200.25));
+        await drag.moveTo(
+          atSecond(230.25),
+          timeStamp: const Duration(milliseconds: 300),
+        );
+        await drag.moveTo(
+          atSecond(232.25),
+          timeStamp: const Duration(milliseconds: 420),
+        );
+        expect(thumbnails.requests.last.step, 1);
+        await drag.moveTo(
+          atSecond(234.25),
+          timeStamp: const Duration(milliseconds: 539),
+        );
+        expect(thumbnails.requests.last.step, 2);
+        await tester.pump(const Duration(milliseconds: 151));
+        expect(thumbnails.requests.last, (
+          position: const Duration(milliseconds: 234250),
+          step: 1,
+          exact: true,
+        ));
+        await drag.up();
+        expect(thumbnails.requests.map((r) => r.exact), everyElement(isTrue));
+      },
+    );
+
+    for (final switchEpisode in [false, true]) {
+      testWidgets(
+        'seekbar cancels the settle request on ${switchEpisode ? 'episode switch' : 'pointer exit'}',
+        (tester) async {
+          final thumbnails = _FakeThumbnailPreviewService()..returnNull = true;
+          final controller = await _mountThumbnailShell(tester, thumbnails);
+          await controller.openMediaItem(_item, showToast: false);
+          await tester.pump(const Duration(milliseconds: 120));
+          final seekbar = tester.getRect(
+            find.byKey(const ValueKey('osd-seekbar')),
+          );
+
+          final mouse = await tester.createGesture(
+            kind: PointerDeviceKind.mouse,
+          );
+          await mouse.addPointer(location: Offset.zero);
+          addTearDown(mouse.removePointer);
+          await mouse.moveTo(seekbar.center);
+          await mouse.moveTo(
+            seekbar.center + const Offset(25, 0),
+            timeStamp: const Duration(milliseconds: 70),
+          );
+          expect(thumbnails.requests.last.step, 2);
+          if (switchEpisode) {
+            await controller.openMediaItem(_item2, showToast: false);
+          } else {
+            await mouse.moveTo(
+              Offset.zero,
+              timeStamp: const Duration(milliseconds: 90),
+            );
+          }
+          await tester.pump();
+          final count = thumbnails.requests.length;
+          await tester.pump(const Duration(milliseconds: 200));
+          expect(thumbnails.requests, hasLength(count));
+        },
+      );
+    }
+
+    testWidgets('seekbar cancels settling when a held drag leaves the track',
+        (tester) async {
+      final thumbnails = _FakeThumbnailPreviewService()..returnNull = true;
+      final controller = await _mountThumbnailShell(tester, thumbnails);
+      await controller.openMediaItem(_item, showToast: false);
+      await tester.pump(const Duration(milliseconds: 120));
+      final seekbar = tester.getRect(find.byKey(const ValueKey('osd-seekbar')));
+
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      await mouse.addPointer(location: seekbar.center);
+      addTearDown(mouse.removePointer);
+      await mouse.down(seekbar.center);
+      await mouse.moveBy(const Offset(30, 0),
+        timeStamp: const Duration(milliseconds: 20));
+      await mouse.moveBy(const Offset(30, 0),
+        timeStamp: const Duration(milliseconds: 40));
+      expect(thumbnails.requests.last.step, 2);
+      await mouse.moveTo(Offset(seekbar.right + 5, seekbar.center.dy),
+        timeStamp: const Duration(milliseconds: 70));
+      await tester.pump();
+      final count = thumbnails.requests.length;
+      await tester.pump(const Duration(milliseconds: 151));
+      await mouse.up();
+      expect(thumbnails.requests, hasLength(count));
+    });
+
+    testWidgets(
+      'Shell prewarms only when enabled and releases on switch, home, disable and disposal',
+      (tester) async {
+        final decoder = _RecordingShellFrameDecoder();
+        final service = DefaultThumbnailPreviewService(decoder: decoder);
+        addTearDown(service.dispose);
+        final controller = await _mountThumbnailShell(tester, service);
+        Future<void> setEnabled(bool enabled) =>
+            controller.setPlaybackPreferences(
+              controller.playbackPreferencesNotifier.value.copyWith(
+                seekThumbnailPreviewEnabled: enabled,
+              ),
+            );
+
+        await setEnabled(false);
+        await controller.openMediaItem(_item, showToast: false);
+        await tester.pump();
+        expect(decoder.events, isEmpty);
+
+        await setEnabled(true);
+        await tester.pump();
+        expect(decoder.events, ['open ${_item.locator}']);
+
+        await controller.openMediaItem(_item2, showToast: false);
+        await tester.pump();
+        expect(decoder.events, [
+          'open ${_item.locator}',
+          'close',
+          'open ${_item2.locator}',
+        ]);
+
+        await controller.closeCurrentMedia();
+        await tester.pump();
+        expect(decoder.events.last, 'close');
+        expect(decoder.isOpen, isFalse);
+
+        await controller.openMediaItem(_item, showToast: false);
+        await tester.pump();
+        await setEnabled(false);
+        await tester.pump();
+        expect(decoder.events.length, 6);
+        expect(decoder.events.last, 'close');
+        expect(decoder.isOpen, isFalse);
+
+        await setEnabled(true);
+        await tester.pump();
+        expect(decoder.isOpen, isTrue);
+        await tester.pumpWidget(const SizedBox.shrink());
+        expect(decoder.events.length, 8);
+        expect(decoder.events.last, 'close');
+        expect(decoder.isOpen, isFalse);
+      },
+    );
+
+    for (final updating in [false, true]) {
+      testWidgets(
+        'Shell exit awaits release ${updating ? 'already started by applying' : 'of the live session'}',
+        (tester) async {
+          final decoder = _RecordingShellFrameDecoder();
+          final service = DefaultThumbnailPreviewService(decoder: decoder);
+          addTearDown(service.dispose);
+          final controller = await _mountThumbnailShell(tester, service);
+          await controller.openMediaItem(_item, showToast: false);
+          await tester.pump();
+          expect(decoder.isOpen, isTrue);
+
+          final release = Completer<void>();
+          decoder.onClose = () => release.future;
+          if (updating) {
+            final progress =
+                controller.selfUpdate.progress
+                    as ValueNotifier<UpdateProgressSnapshot>;
+            progress.value = const UpdateProgressSnapshot(
+              phase: UpdatePhase.applying,
+            );
+            expect(decoder.events.last, 'close');
+          }
+          AppExitResponse? response;
+          final exit = tester.binding.handleRequestAppExit().then((value) {
+            response = value;
+          });
+          await tester.pump();
+          final responseWhileClosing = response;
+          release.complete();
+          await exit;
+          expect(responseWhileClosing, isNull);
+          expect(response, AppExitResponse.exit);
+          expect(decoder.events, ['open ${_item.locator}', 'close']);
+          expect(decoder.isOpen, isFalse);
+        },
+      );
+    }
   });
 
   group('VelaStartupSplash shell integration', () {
@@ -946,6 +1168,29 @@ void main() {
   });
 }
 
+Future<VelaPlayerController> _mountThumbnailShell(
+  WidgetTester tester,
+  ThumbnailPreviewService service,
+) async {
+  await tester.binding.setSurfaceSize(const Size(1280, 720));
+  addTearDown(() => tester.binding.setSurfaceSize(null));
+  final controller = _buildController();
+  addTearDown(controller.dispose);
+  await tester.pumpWidget(
+    MaterialApp(
+      theme: velaDesktopTheme(),
+      home: VelaShellPage(
+        controller: controller,
+        startupArgs: const ['skip'],
+        imeGuard: const NoopImeGuard(),
+        thumbnailService: service,
+      ),
+    ),
+  );
+  await tester.pump();
+  return controller;
+}
+
 VelaPlayerController _buildController({
   _FakePlayerBackend? backend,
   _FakeQualityEngine? engine,
@@ -982,7 +1227,8 @@ class _RecordingImeGuard implements PlatformImeGuard {
 
 class _FakeThumbnailPreviewService implements ThumbnailPreviewService {
   final List<String?> setMediaCalls = <String?>[];
-  int requestCount = 0;
+  final requests = <({Duration position, int? step, bool exact})>[];
+  int get requestCount => requests.length;
   int cancelCount = 0;
   int disposeCalls = 0;
   bool returnNull = false;
@@ -993,8 +1239,13 @@ class _FakeThumbnailPreviewService implements ThumbnailPreviewService {
   }
 
   @override
-  Future<ThumbnailPreviewResult?> requestThumbnail(Duration position) async {
-    requestCount++;
+  Future<ThumbnailPreviewResult?> requestThumbnail(
+    Duration position, {
+    bool exact = true,
+    int? bucketStepSeconds,
+    bool immediate = false,
+  }) async {
+    requests.add((position: position, step: bucketStepSeconds, exact: exact));
     if (returnNull) return null;
     const w = 168;
     const h = 94;
@@ -1028,6 +1279,8 @@ class _RecordingShellFrameDecoder implements ThumbnailFrameDecoder {
   _RecordingShellFrameDecoder({this.onDecode});
 
   final Future<void> Function(Duration position)? onDecode;
+  final events = <String>[];
+  Future<void> Function()? onClose;
   bool _open = false;
 
   @override
@@ -1035,6 +1288,7 @@ class _RecordingShellFrameDecoder implements ThumbnailFrameDecoder {
 
   @override
   Future<bool> open(String locator) async {
+    events.add('open $locator');
     _open = true;
     return true;
   }
@@ -1044,6 +1298,7 @@ class _RecordingShellFrameDecoder implements ThumbnailFrameDecoder {
     Duration position, {
     required int width,
     required int height,
+    bool exact = true,
   }) async {
     await onDecode?.call(position);
     final bytes = Uint8List(width * height * 4);
@@ -1058,6 +1313,8 @@ class _RecordingShellFrameDecoder implements ThumbnailFrameDecoder {
 
   @override
   Future<void> close() async {
+    events.add('close');
+    await onClose?.call();
     _open = false;
   }
 
