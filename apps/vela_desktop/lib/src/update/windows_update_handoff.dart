@@ -32,15 +32,15 @@ UpdateInstallMode detectWindowsInstallMode({
   return registered ? UpdateInstallMode.installer : UpdateInstallMode.portable;
 }
 
-typedef WindowsUpdatePlan = ({String script, String path});
+typedef WindowsUpdatePlan = ({String script, String path, bool installer});
 
 class WindowsUpdateHandoff {
   WindowsUpdateHandoff({
     String? dataRoot,
     String? executablePath,
     int? ownerPid,
-    this.powerShell = 'pwsh.exe',
-    this.waitTimeout = const Duration(seconds: 25),
+    this.powerShell,
+    this.waitTimeout = const Duration(seconds: 15),
     Future<List<String>> Function()? readInstallLocations,
     this._readProtectedPaths,
   }) : dataRoot = dataRoot ?? VelaDataDir.current().rootPath,
@@ -51,7 +51,7 @@ class WindowsUpdateHandoff {
   final String dataRoot;
   final String executablePath;
   final int ownerPid;
-  final String powerShell;
+  final String? powerShell;
   final Duration waitTimeout;
   final Future<List<String>> Function() _readInstallLocations;
   final Future<List<String>> Function()? _readProtectedPaths;
@@ -89,6 +89,15 @@ class WindowsUpdateHandoff {
     return Directory(path).create(recursive: true);
   }
 
+  Future<Directory> openDownloadCache(String digest) async {
+    final root = await openWorkspaceRoot();
+    final path = p.join(root.path, 'downloads', digest);
+    if (!p.isWithin(root.path, path) || !p.equals(path, await _canonical(path))) {
+      throw const FormatException('更新缓存必须位于 VelaDataDir 内');
+    }
+    return Directory(path).create(recursive: true);
+  }
+
   Future<String> _applicationDirectory() async {
     if (!Platform.isWindows || p.basename(executablePath).toLowerCase() != _applicationName) {
       throw const FormatException('应用内安装仅支持打包的 Windows 版 Vela');
@@ -104,7 +113,7 @@ class WindowsUpdateHandoff {
   Future<Directory> stageZip(File zip, Directory work) async {
     final staging = await Directory(p.join(work.path, 'stage')).create();
     final script = await File(p.join(work.path, 'extract.ps1'))
-        .writeAsString(extractUpdateZipScript, flush: true);
+        .writeAsString('\uFEFF$extractUpdateZipScript', flush: true);
     await _runChecked(script.path, [
       '-Archive', zip.absolute.path,
       '-Destination', staging.absolute.path,
@@ -147,6 +156,7 @@ class WindowsUpdateHandoff {
     required UpdateInstallMode mode,
     required Directory work,
     required String payloadPath,
+    required String expectedSha256,
   }) async {
     if (await detectMode() != mode) {
       throw const FormatException('当前安装形态已变更，请重新选择更新包');
@@ -154,16 +164,20 @@ class WindowsUpdateHandoff {
     final target = await _applicationDirectory();
     final data = await _canonical(dataRoot);
     final protected = await _readProtectedPaths?.call() ?? const <String>[];
+    if (mode == UpdateInstallMode.portable) {
+      await File(p.join(work.path, 'extract.ps1'))
+          .writeAsString('\uFEFF$extractUpdateZipScript', flush: true);
+    }
     final plan = await File(p.join(work.path, 'handoff.json')).writeAsString(
       jsonEncode({
         'mode': mode.name,
         'target': target,
         'data': data,
         'work': await work.resolveSymbolicLinks(),
-        'log': p.join(data, 'updates', 'handoff.log'),
         'payload': await _canonical(payloadPath),
+        'sha256': expectedSha256,
         'ownerPid': ownerPid,
-        'waitMs': waitTimeout.inMilliseconds,
+        'waitMs': waitTimeout.inMilliseconds.clamp(1, 15000),
         'protected': <String>{
           data,
           for (final path in protected)
@@ -173,27 +187,35 @@ class WindowsUpdateHandoff {
       flush: true,
     );
     final script = await File(p.join(work.path, 'handoff.ps1'))
-        .writeAsString(windowsUpdateHandoffScript, flush: true);
+        .writeAsString('\uFEFF$windowsUpdateHandoffScript', flush: true);
     final prepared = (
       script: await script.resolveSymbolicLinks(),
       path: await plan.resolveSymbolicLinks(),
+      installer: mode == UpdateInstallMode.installer,
     );
-    await _runChecked(prepared.script, ['-Plan', prepared.path, '-Validate'],
+    await _runChecked(prepared.script, [..._arguments(prepared), '-Validate'],
         '更新交接预检失败', timeout: const Duration(seconds: 30));
     return prepared;
   }
 
-  Future<void> waitForSidecar(WindowsUpdatePlan plan) => _runChecked(
-    plan.script, ['-Plan', plan.path, '-WaitForSidecar'], '等待侧车退出失败',
-    timeout: waitTimeout + const Duration(seconds: 10),
-  );
-
   Future<Process> start(
     WindowsUpdatePlan plan, {
     ProcessStartMode mode = ProcessStartMode.detached,
-  }) => _start(plan.script, ['-Plan', plan.path], mode: mode);
+  }) {
+    if (mode == ProcessStartMode.detached) {
+      return _runChecked(
+        plan.script, [..._arguments(plan), '-Launch'], '无法启动独立更新助手',
+        timeout: const Duration(seconds: 10),
+      );
+    }
+    return _start(plan.script, _arguments(plan), mode: mode);
+  }
 
-  Future<void> _runChecked(
+  static List<String> _arguments(WindowsUpdatePlan plan) => [
+    '-Plan', plan.path, if (plan.installer) '-Installer',
+  ];
+
+  Future<Process> _runChecked(
     String script,
     List<String> arguments,
     String message, {
@@ -208,8 +230,16 @@ class WindowsUpdateHandoff {
       throw FormatException('$message（超时）');
     });
     await stdout;
-    final error = (await stderr).trim();
-    if (exitCode != 0) throw FormatException('$message（$error）');
+    final detail = (await stderr).trim();
+    if (exitCode != 0) {
+      final reason = switch (detail) {
+        'checksum' => 'SHA-256 校验失败',
+        'protected' => '应用目录与受保护的数据目录重叠',
+        _ => '更新助手退出码 $exitCode',
+      };
+      throw FormatException('$message（$reason）');
+    }
+    return process;
   }
 
   Future<Process> _start(
@@ -217,20 +247,31 @@ class WindowsUpdateHandoff {
     List<String> arguments, {
     ProcessStartMode mode = ProcessStartMode.normal,
   }) async {
-    try {
-      return await Process.start(
-        powerShell,
-        [
-          '-NoLogo', '-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden',
-          '-ExecutionPolicy', 'Bypass', '-File', script, ...arguments,
-        ],
-        // The helper must not inherit a cwd inside the directory it renames.
-        workingDirectory: updates.absolute.path,
-        mode: mode,
-      );
-    } on ProcessException {
-      throw const FormatException('无法启动更新助手，请确认已安装 PowerShell 7（pwsh）');
+    final env = Platform.environment;
+    final windows = env['SystemRoot'] ?? env['WINDIR'];
+    for (final host in <String>{
+      ?powerShell,
+      if (windows != null)
+        p.join(windows, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+    }) {
+      try {
+        return await Process.start(
+          host,
+          [
+            '-NoLogo', '-NoProfile', '-NonInteractive',
+            if (mode == ProcessStartMode.normal) ...['-WindowStyle', 'Hidden'],
+            '-ExecutionPolicy', 'Bypass', '-File', script, ...arguments,
+          ],
+          // The helper must not inherit a cwd inside the directory it renames.
+          workingDirectory: updates.absolute.path,
+          mode: mode,
+        );
+      } on ProcessException {
+        // The Store alias can exist while native CreateProcess rejects it.
+        continue;
+      }
     }
+    throw const FormatException('无法启动 Windows 更新助手');
   }
 
   static Future<String> _canonical(String raw) async {
