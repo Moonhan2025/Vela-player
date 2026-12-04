@@ -480,7 +480,8 @@ void main() {
     }
     expect(settings.allowMultiInstance, isTrue);
     expect(settings.lowMemoryMode, isTrue);
-    expect(find.text('开播不自动联网匹配弹幕，仅手动搜索时按需启停弹幕服务'), findsOneWidget);
+    expect(find.text('多实例会额外占用显存，端口可能冲突'), findsOneWidget);
+    expect(find.text('开播不自动匹配弹幕，手动搜索时才启动侧车'), findsOneWidget);
     expect(sidecar.requests, isEmpty);
 
     final open = find.byKey(const ValueKey('playback-system-default-apps'));

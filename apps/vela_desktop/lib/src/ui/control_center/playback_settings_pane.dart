@@ -137,7 +137,7 @@ class _PlaybackSettingsPaneState extends State<PlaybackSettingsPane> {
             const SizedBox(height: 10),
             VelaSettingRow(
               label: '允许双开（多实例）',
-              description: '多个实例会分别占用显存，弹幕服务端口也可能冲突。',
+              description: '多实例会额外占用显存，端口可能冲突',
               control: Align(
                 alignment: Alignment.centerRight,
                 child: Switch(
@@ -156,7 +156,7 @@ class _PlaybackSettingsPaneState extends State<PlaybackSettingsPane> {
             const SizedBox(height: 10),
             VelaSettingRow(
               label: '低内存模式',
-              description: '开播不自动联网匹配弹幕，仅手动搜索时按需启停弹幕服务',
+              description: '开播不自动匹配弹幕，手动搜索时才启动侧车',
               control: Align(
                 alignment: Alignment.centerRight,
                 child: Switch(
