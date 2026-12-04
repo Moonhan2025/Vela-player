@@ -387,6 +387,10 @@ class VelaPlayerController extends ChangeNotifier {
   double? _lastStageDpr;
   DateTime _lastHistoryPersistAt = DateTime.fromMillisecondsSinceEpoch(0);
   bool _manualSeekSinceOpen = false;
+  bool _openedWithoutDirectHistory = false;
+  bool _exactInheritanceHit = false;
+  bool _bangumiInheritanceTried = false;
+  int? _confirmedBangumiId;
   Duration? _pendingInheritedPosition;
   Duration? _pendingInheritedDuration;
   Future<void>? _pendingDanmakuLoad;
@@ -805,6 +809,7 @@ class VelaPlayerController extends ChangeNotifier {
       return;
     }
     _putDisplayInfo(info);
+    _maybeConfirmBangumiFromDisplay(info);
     if (info.source == DisplayTitleSource.bangumiMatched ||
         info.source == DisplayTitleSource.manualOverride) {
       unawaited(
@@ -1630,6 +1635,9 @@ class VelaPlayerController extends ChangeNotifier {
       bangumiTitle: bangumiTitle,
       mediaDuration: _playbackState.duration,
     );
+    if (bangumiId != null && bangumiId > 0) {
+      _confirmBangumiIdentity(bangumiId);
+    }
     _danmakuSources = res.sources;
     _densityBuckets = res.densityBuckets;
     if (res.totalMergedCount > 0) {
@@ -2069,6 +2077,10 @@ class VelaPlayerController extends ChangeNotifier {
     cancelHoldCompare();
     final hadDirectHistory = historyStore.findByLocator(item.locator) != null;
     _manualSeekSinceOpen = false;
+    _openedWithoutDirectHistory = !hadDirectHistory;
+    _exactInheritanceHit = false;
+    _bangumiInheritanceTried = false;
+    _confirmedBangumiId = null;
     _pendingInheritedPosition = null;
     _pendingInheritedDuration = null;
     final generation = _advanceMediaSession();
@@ -2239,6 +2251,11 @@ class VelaPlayerController extends ChangeNotifier {
         await _inheritExactIdentityEvidence(item, resolvedIdentity, generation);
         if (!_isCurrentMediaSession(generation)) return;
       }
+      final displayBangumiId =
+          _displayInfoForItem(item, _currentIdentity)?.bangumiSubjectId;
+      if (displayBangumiId != null && displayBangumiId > 0) {
+        _confirmBangumiIdentity(displayBangumiId);
+      }
       await _persistCurrentWatchProgress(force: true);
       if (!_isCurrentMediaSession(generation)) return;
 
@@ -2276,16 +2293,24 @@ class VelaPlayerController extends ChangeNotifier {
   Future<void> _inheritExactIdentityEvidence(
     MediaItem item,
     MediaEpisodeIdentity? identity,
-    int generation,
-  ) async {
+    int generation, {
+    MediaEpisodeMatchTier? requiredTier,
+  }) async {
     if (identity == null || _manualSeekSinceOpen) return;
     final match = historyStore.findExactIdentityInheritance(
       identity,
       excludeLocator: item.locator,
     );
-    if (match == null || !_isCurrentMediaSession(generation)) return;
+    if (match == null ||
+        (requiredTier != null && match.tier != requiredTier) ||
+        !_isCurrentMediaSession(generation)) {
+      return;
+    }
     final entry = match.entry;
+    _exactInheritanceHit = true;
     _currentIdentity = _identityWithEvidence(identity, entry);
+
+    if (!_playbackPreferences.value.autoResumeLastPosition) return;
 
     var resumeAt = entry.lastPosition;
     final duration = _playbackState.duration > Duration.zero
@@ -2345,6 +2370,111 @@ class VelaPlayerController extends ChangeNotifier {
       dandanEpisodeId: identity.dandanEpisodeId,
       partialFileHash16Mb: identity.partialFileHash16Mb,
     );
+  }
+
+  static MediaEpisodeIdentity _identityWithBangumiId(
+    MediaEpisodeIdentity identity,
+    int bangumiId,
+  ) {
+    if (identity.series.bangumiId == bangumiId) return identity;
+    return MediaEpisodeIdentity(
+      episodeKey: identity.episodeKey,
+      series: MediaIdentity(
+        canonicalId: identity.series.canonicalId,
+        title: identity.series.title,
+        bangumiId: bangumiId,
+        seriesKey: identity.series.seriesKey,
+        tmdbId: identity.series.tmdbId,
+        dandanAnimeId: identity.series.dandanAnimeId,
+        coverUri: identity.series.coverUri,
+      ),
+      episodeIndex: identity.episodeIndex,
+      episodeNumber: identity.episodeNumber,
+      episodeTitle: identity.episodeTitle,
+      dandanEpisodeId: identity.dandanEpisodeId,
+      partialFileHash16Mb: identity.partialFileHash16Mb,
+    );
+  }
+
+  /// Merges a confirmed Bangumi subject into the live identity, backfills the
+  /// persisted evidence, and retries Tier 2 inheritance once for a file that
+  /// opened without direct history or an earlier exact match.
+  void _confirmBangumiIdentity(int bangumiId) {
+    if (_disposed || bangumiId <= 0) return;
+    final item = _currentItem;
+    final identity = _currentIdentity;
+    if (item == null || identity == null) return;
+    if (_confirmedBangumiId == bangumiId &&
+        identity.series.bangumiId == bangumiId) {
+      return;
+    }
+    _confirmedBangumiId = bangumiId;
+    final merged = _identityWithBangumiId(identity, bangumiId);
+    _currentIdentity = merged;
+
+    if (historyStore.findByLocator(item.locator) != null) {
+      unawaited(
+        historyStore.updateRecentMetadata(
+          item.locator,
+          bangumiSubjectId: bangumiId,
+          seriesKey: merged.series.seriesKey,
+          episodeNumber: merged.episodeNumber,
+        ),
+      );
+    }
+
+    final bindingStore = _danmakuBindingCache;
+    if (bindingStore is DiskDanmakuBindingStore) {
+      final key = DanmakuBindingKey(
+        mediaCanonicalId: merged.series.canonicalId,
+        episodeKey: merged.episodeKey,
+      );
+      unawaited(() async {
+        await bindingStore.resolveInherited(key: key, identity: merged);
+        final binding = bindingStore.get(key);
+        if (binding != null) {
+          await bindingStore.putWithIdentity(binding, merged);
+        }
+      }());
+    }
+
+    if (_currentItemIsOpen &&
+        _openedWithoutDirectHistory &&
+        !_exactInheritanceHit &&
+        !_manualSeekSinceOpen &&
+        !_bangumiInheritanceTried) {
+      _bangumiInheritanceTried = true;
+      final generation = _mediaSessionGeneration;
+      unawaited(() async {
+        await _inheritExactIdentityEvidence(
+          item,
+          merged,
+          generation,
+          requiredTier: MediaEpisodeMatchTier.bangumiEpisode,
+        );
+        if (_isCurrentMediaSession(generation)) {
+          await _persistCurrentWatchProgress(force: true);
+        }
+      }());
+    }
+    notifyListeners();
+  }
+
+  void _maybeConfirmBangumiFromDisplay(MediaDisplayInfo info) {
+    final subjectId = info.bangumiSubjectId;
+    final item = _currentItem;
+    final identity = _currentIdentity;
+    if (subjectId == null ||
+        subjectId <= 0 ||
+        item == null ||
+        identity == null) {
+      return;
+    }
+    if (info.identityKey != identity.episodeKey &&
+        info.identityKey != displayIdentityKeyFor(item.locator)) {
+      return;
+    }
+    _confirmBangumiIdentity(subjectId);
   }
 
   Future<void> _persistDanmakuBinding(
@@ -2721,11 +2851,15 @@ class VelaPlayerController extends ChangeNotifier {
           final remote = update.remoteSnapshot;
           if (remote == null) return;
           final matchedMeta = remote.fromBindingCache ? null : autoMatchedResult;
+          final matchedBangumiId = matchedMeta?.bangumiId;
+          if (matchedBangumiId != null && matchedBangumiId > 0) {
+            _confirmBangumiIdentity(matchedBangumiId);
+          }
           if (matchedMeta != null) {
             unawaited(
               _persistAutoDanmakuBindings(
                 item: item,
-                identity: identity,
+                identity: _currentIdentity,
                 bindingKey: bindingKey,
                 fallbackTitle: parsedName.title,
                 matched: matchedMeta,
@@ -3195,6 +3329,10 @@ class VelaPlayerController extends ChangeNotifier {
     _danmakuAutoLoad.cancelActive();
     _localDanmakuHintShown = false;
     _manualSeekSinceOpen = false;
+    _openedWithoutDirectHistory = false;
+    _exactInheritanceHit = false;
+    _bangumiInheritanceTried = false;
+    _confirmedBangumiId = null;
     await _persistCurrentWatchProgress(force: true);
     _pendingInheritedPosition = null;
     _pendingInheritedDuration = null;

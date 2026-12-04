@@ -368,6 +368,8 @@ class LocalWatchHistoryStore implements ManualTitleOverrideStore {
     String? bangumiChineseTitle,
     String? bangumiCoverUrl,
     String? thumbnailKey,
+    String? seriesKey,
+    int? episodeNumber,
   }) async {
     final normalized = _normalizeLocator(locator);
     final index = _entries.indexWhere((e) => _normalizeLocator(e.locator) == normalized);
@@ -380,7 +382,9 @@ class LocalWatchHistoryStore implements ManualTitleOverrideStore {
     if ((bangumiSubjectId == null || bangumiSubjectId == entry.bangumiSubjectId) &&
         (bangumiChineseTitle == null || bangumiChineseTitle == entry.bangumiChineseTitle) &&
         (bangumiCoverUrl == null || bangumiCoverUrl == entry.bangumiCoverUrl) &&
-        (thumbnailKey == null || thumbnailKey == entry.thumbnailKey)) {
+        (thumbnailKey == null || thumbnailKey == entry.thumbnailKey) &&
+        (seriesKey == null || seriesKey == entry.seriesKey) &&
+        (episodeNumber == null || episodeNumber == entry.episodeNumber)) {
       return;
     }
     _entries[index] = entry._withMetadata(
@@ -388,6 +392,8 @@ class LocalWatchHistoryStore implements ManualTitleOverrideStore {
       chineseTitle: bangumiChineseTitle,
       bangumiCoverUrl: bangumiCoverUrl,
       coverKey: thumbnailKey,
+      seriesKey: seriesKey,
+      episodeNumber: episodeNumber,
     );
     await _save();
   }
@@ -836,6 +842,8 @@ class LocalFileMediaSourceProvider
 
     final fileName = p.basenameWithoutExtension(normalized);
     final parsed = parseTitleAndEpisode(fileName);
+    final claims = MediaTitleSanitizer.parseFilename(fileName);
+    final confirmed = _confirmedLocalClaims(fileName, claims);
     final partialHash = await computePartial16MbMd5(normalized);
     final episodeKey = partialHash != null
         ? 'md5-$partialHash'
@@ -846,10 +854,79 @@ class LocalFileMediaSourceProvider
       series: MediaIdentity(
         canonicalId: parsed.title.toLowerCase(),
         title: parsed.title,
+        seriesKey: confirmed.seriesKey,
       ),
       episodeIndex: parsed.episodeNumber ?? 1,
+      episodeNumber: confirmed.episodeNumber,
       episodeTitle: fileName,
       partialFileHash16Mb: partialHash,
+    );
+  }
+
+  /// Only unambiguous filename claims become exact identity evidence. Season
+  /// and installment markers stay verbatim so a different season or an SP can
+  /// never answer another record's tier-3 match.
+  static ({String? seriesKey, int? episodeNumber}) _confirmedLocalClaims(
+    String fileName,
+    FilenameMediaClaims claims,
+  ) {
+    final title = claims.cleanSeriesTitle.trim();
+    final episode = claims.episodeNumber;
+    if (title.isEmpty ||
+        episode == null ||
+        episode <= 0 ||
+        claims.isSpecialOrExtra ||
+        _hasMergedEpisodeClaims(fileName)) {
+      return (seriesKey: null, episodeNumber: null);
+    }
+    final season = claims.seasonNumber;
+    final seriesKey = season != null &&
+            season > 0 &&
+            MediaTitleSanitizer.extractSeasonHint(title) == null
+        ? '$title S$season'
+        : title;
+    return (seriesKey: seriesKey, episodeNumber: episode);
+  }
+
+  static final RegExp _mergedSeparatorPair = RegExp(
+    r'(?<!\d)\d{1,4}(?:v\d+)?\s*[&+,，、]\s*\d{1,4}(?!\d)',
+    caseSensitive: false,
+  );
+  static final RegExp _mergedSpacePair = RegExp(
+    r'(?:^|[\s._\-\[（(])\d{1,4}(?:v\d+)?\s+\d{1,4}(?:v\d+)?(?=$|[\s._\-\]）)])',
+    caseSensitive: false,
+  );
+  static final RegExp _batchMarker = RegExp(
+    r'合集|全集|总集篇|總集篇|全\s*\d+\s*[话話集回]|batch|season\s*pack|complete',
+    caseSensitive: false,
+  );
+  static final RegExp _bracketEpisodeToken = RegExp(r'\[(\d{1,4})(?:v\d+)?\]');
+
+  /// Rejects merged batches and multi-episode tokens that the sanitizer may
+  /// still reduce to one number (`05 & 06`, `05 06`, `[05][06]`).
+  static bool _hasMergedEpisodeClaims(String fileName) {
+    final stem = MediaTitleSanitizer.stripVideoExtension(
+      MediaTitleSanitizer.stripDirectory(fileName),
+    );
+    final normalized = _normalizeGuardDigits(stem).replaceAll('_', ' ');
+    if (_batchMarker.hasMatch(normalized) ||
+        _mergedSeparatorPair.hasMatch(normalized) ||
+        _mergedSpacePair.hasMatch(normalized)) {
+      return true;
+    }
+    final bracketed = _bracketEpisodeToken
+        .allMatches(normalized)
+        .map((match) => match.group(1))
+        .whereType<String>()
+        .toSet();
+    return bracketed.length > 1;
+  }
+
+  static String _normalizeGuardDigits(String input) {
+    return String.fromCharCodes(
+      input.codeUnits.map(
+        (unit) => unit >= 0xff10 && unit <= 0xff19 ? unit - 0xff10 + 0x30 : unit,
+      ),
     );
   }
 

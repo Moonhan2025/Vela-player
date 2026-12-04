@@ -248,7 +248,7 @@ std::optional<StoredWindowBounds> ReadInitialWindowBounds(
 constexpr wchar_t kMutexSessionEnv[] = L"VELA_STARTUP_MUTEX_SESSION";
 constexpr size_t kTokenLength = 64;
 constexpr size_t kMaxFrameBytes = 128 * 1024;
-constexpr ULONGLONG kForwardBudgetMs = 1800;
+constexpr ULONGLONG kForwardBudgetMs = 3200;
 
 struct StartupEndpoint {
   DWORD pid = 0;

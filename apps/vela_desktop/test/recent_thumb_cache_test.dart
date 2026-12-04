@@ -521,6 +521,8 @@ class _CountingHistoryStore extends LocalWatchHistoryStore {
     String? bangumiChineseTitle,
     String? bangumiCoverUrl,
     String? thumbnailKey,
+    String? seriesKey,
+    int? episodeNumber,
   }) {
     metadataUpdateCalls++;
     return super.updateRecentMetadata(
@@ -530,6 +532,8 @@ class _CountingHistoryStore extends LocalWatchHistoryStore {
       bangumiChineseTitle: bangumiChineseTitle,
       bangumiCoverUrl: bangumiCoverUrl,
       thumbnailKey: thumbnailKey,
+      seriesKey: seriesKey,
+      episodeNumber: episodeNumber,
     );
   }
 }
