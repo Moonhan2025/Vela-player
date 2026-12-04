@@ -283,25 +283,14 @@ class _ShortcutEditorState extends State<_ShortcutEditor> {
     required List<T> values,
     required String Function(T) displayLabel,
     required ValueChanged<T> onChanged,
-  }) => InputDecorator(
-    decoration: InputDecoration(
-      labelText: label,
-      border: const OutlineInputBorder(),
-    ),
-    child: DropdownButtonHideUnderline(
-      child: DropdownButton<T>(
-        isDense: true,
-        isExpanded: true,
-        value: values.contains(value) ? value : null,
-        hint: Text(displayLabel(value)),
-        items: [
-          for (final option in values)
-            DropdownMenuItem(value: option, child: Text(displayLabel(option))),
-        ],
-        onChanged: (option) {
-          if (option != null) onChanged(option);
-        },
-      ),
+  }) => VelaSettingRow(
+    label: label,
+    control: ControlCenterDropdown<T>(
+      label: label,
+      value: values.contains(value) ? value : null,
+      hint: displayLabel(value),
+      items: [for (final option in values) ControlCenterOption(option, displayLabel(option))],
+      onChanged: onChanged,
     ),
   );
 }

@@ -4,29 +4,434 @@ import 'package:vela_core/vela_core.dart';
 
 import '../appearance_tokens_ext.dart';
 
-/// Shared look & feel for the five shell-less control-centre panes.
-///
-/// Everything here is deliberately layout-driven (`ConstrainedBox` /
-/// `LayoutBuilder` / `Wrap` / `Expanded`) so the panes stay readable from a
-/// 900×600 window down to a narrow ~600 px window without absolute pixel
-/// coordinates or RenderFlex overflows.
-const Color kControlCenterSurface = Color(0xFF14161D);
-const Color kControlCenterInset = Color(0xFF0F1117);
-const Color kControlCenterAccent = Color(0xFFFB7299);
-// Retained for explicit callers in panes outside the v0.9.5 style update.
-const Color kControlCenterBlue = Color(0xFF00AEEC);
 const Color kControlCenterWarning = Color(0xFFFFB74D);
 const Color kControlCenterDanger = Color(0xFFFF5252);
+const controlCenterSettingLabel = TextStyle(
+  color: Colors.white,
+  fontSize: VelaTypographyTokens.body,
+  fontWeight: FontWeight.w600,
+  height: 1.3,
+);
+const controlCenterSecondaryText = TextStyle(
+  color: Colors.white60,
+  fontSize: VelaTypographyTokens.caption,
+  height: 1.4,
+);
 
-/// Preserves shared-widget styling in control center panes with frozen designs.
-class ControlCenterFrozenStyles extends InheritedWidget {
-  const ControlCenterFrozenStyles({super.key, required super.child});
+Duration controlCenterDuration(
+  VelaVisualTokens tokens,
+  Duration normal, {
+  bool opacityOnly = false,
+}) {
+  if (!tokens.reduceMotion) return normal;
+  if (!opacityOnly) return Duration.zero;
+  const limit = Duration(milliseconds: 80);
+  return normal > limit ? limit : normal;
+}
 
-  static bool appliesTo(BuildContext context) =>
-      context.dependOnInheritedWidgetOfExactType<ControlCenterFrozenStyles>() != null;
+const controlCenterMotionCurve = Curves.easeOutCubic;
+
+AnimationStyle controlCenterAnimation(
+  VelaVisualTokens tokens,
+  Duration normal,
+) {
+  final duration = controlCenterDuration(tokens, normal);
+  return duration == Duration.zero
+      ? AnimationStyle.noAnimation
+      : AnimationStyle(
+          duration: duration,
+          reverseDuration: duration,
+          curve: controlCenterMotionCurve,
+          reverseCurve: Curves.easeInCubic,
+        );
+}
+
+ChipAnimationStyle controlCenterChipAnimation(VelaVisualTokens tokens) {
+  final style = controlCenterAnimation(
+    tokens,
+    const Duration(milliseconds: 150),
+  );
+  return ChipAnimationStyle(
+    selectAnimation: style,
+    enableAnimation: style,
+    avatarDrawerAnimation: style,
+    deleteDrawerAnimation: style,
+  );
+}
+
+ThemeData controlCenterTheme(BuildContext context, VelaVisualTokens tokens) {
+  final theme = Theme.of(context);
+  final accent = tokens.accentColor;
+  final duration = controlCenterDuration(tokens, kThemeChangeDuration);
+  ButtonStyle withMotion(ButtonStyle? style) =>
+      (style ?? const ButtonStyle()).copyWith(animationDuration: duration);
+  return theme.copyWith(
+    colorScheme: theme.colorScheme.copyWith(
+      primary: accent,
+      onPrimary: Colors.black,
+      primaryContainer: Color.alphaBlend(
+        accent.withValues(alpha: 0.20),
+        tokens.surfaceColor,
+      ),
+      onPrimaryContainer: accent,
+      secondary: accent,
+      onSecondary: Colors.black,
+      secondaryContainer: Color.alphaBlend(
+        accent.withValues(alpha: 0.20),
+        tokens.surfaceColor,
+      ),
+      onSecondaryContainer: accent,
+      surface: tokens.surfaceColor,
+      surfaceContainerLowest: tokens.insetSurfaceColor,
+      surfaceContainer: tokens.surfaceColor,
+      surfaceContainerHigh: tokens.surfaceColor,
+      surfaceContainerHighest: tokens.surfaceColor,
+      onSurface: Colors.white,
+      onSurfaceVariant: Colors.white70,
+      outline: tokens.hairlineBorderColor,
+      surfaceTint: Colors.transparent,
+    ),
+    focusColor: accent.withValues(alpha: 0.26),
+    hoverColor: accent.withValues(alpha: 0.10),
+    splashFactory: tokens.reduceMotion
+        ? NoSplash.splashFactory
+        : theme.splashFactory,
+    filledButtonTheme: FilledButtonThemeData(
+      style: withMotion(theme.filledButtonTheme.style),
+    ),
+    outlinedButtonTheme: OutlinedButtonThemeData(
+      style: withMotion(theme.outlinedButtonTheme.style),
+    ),
+    textButtonTheme: TextButtonThemeData(
+      style: withMotion(theme.textButtonTheme.style),
+    ),
+    expansionTileTheme: theme.expansionTileTheme.copyWith(
+      expansionAnimationStyle: controlCenterAnimation(
+        tokens,
+        const Duration(milliseconds: 200),
+      ),
+    ),
+    dialogTheme: theme.dialogTheme.copyWith(
+      backgroundColor: tokens.surfaceColor,
+      surfaceTintColor: Colors.transparent,
+      shape: const RoundedRectangleBorder(
+        borderRadius: VelaVisualTokensFlutterX.dialogRadius,
+      ),
+    ),
+    progressIndicatorTheme: theme.progressIndicatorTheme.copyWith(
+      color: accent,
+    ),
+  );
+}
+
+Future<T?> showControlCenterDialog<T>({
+  required BuildContext context,
+  required WidgetBuilder builder,
+}) {
+  final tokens = VelaAppearanceScope.of(context);
+  final theme = controlCenterTheme(context, tokens);
+  return showDialog<T>(
+    context: context,
+    animationStyle: controlCenterAnimation(
+      tokens,
+      const Duration(milliseconds: 150),
+    ),
+    builder: (context) => VelaAppearanceScope(
+      tokens: tokens,
+      child: Theme(
+        data: theme,
+        child: Builder(builder: builder),
+      ),
+    ),
+  );
+}
+
+/// A selection control with a single-line trigger and a Material menu.
+class ControlCenterDropdown<T> extends StatelessWidget {
+  const ControlCenterDropdown({
+    super.key,
+    required this.value,
+    required this.items,
+    required this.onChanged,
+    this.hint = '',
+    this.label,
+    this.selectedLabel,
+  });
+
+  final T? value;
+  final List<ControlCenterOption<T>> items;
+  final ValueChanged<T>? onChanged;
+  final String hint;
+  final String? label;
+  final String? selectedLabel;
 
   @override
-  bool updateShouldNotify(ControlCenterFrozenStyles oldWidget) => false;
+  Widget build(BuildContext context) {
+    final tokens = VelaAppearanceScope.of(context);
+    final accent = tokens.accentColor;
+    final selected = items.where((item) => item.value == value).firstOrNull;
+    final display = selectedLabel ?? selected?.label ?? hint;
+    final enabled = onChanged != null && items.any((item) => item.enabled);
+    final style =
+        OutlinedButton.styleFrom(
+          padding: const EdgeInsets.symmetric(horizontal: 10),
+          minimumSize: const Size.fromHeight(40),
+          maximumSize: const Size.fromHeight(40),
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          shape: const RoundedRectangleBorder(
+            borderRadius: VelaVisualTokensFlutterX.controlRadius,
+          ),
+          foregroundColor: Colors.white,
+          disabledForegroundColor: Colors.white54,
+          textStyle: const TextStyle(fontSize: VelaTypographyTokens.label),
+        ).copyWith(
+          animationDuration: controlCenterDuration(
+            tokens,
+            const Duration(milliseconds: 120),
+          ),
+          backgroundColor: WidgetStateProperty.resolveWith(
+            (states) => states.contains(WidgetState.disabled)
+                ? tokens.insetSurfaceColor
+                : tokens.surfaceColor,
+          ),
+          overlayColor: WidgetStateProperty.resolveWith(
+            (states) =>
+                states.contains(WidgetState.hovered) ||
+                    states.contains(WidgetState.pressed)
+                ? accent.withValues(alpha: 0.12)
+                : Colors.transparent,
+          ),
+          side: WidgetStateProperty.resolveWith((states) {
+            if (states.contains(WidgetState.focused)) {
+              return BorderSide(color: accent, width: 2);
+            }
+            if (states.contains(WidgetState.disabled)) {
+              return BorderSide(color: tokens.hairlineBorderColor);
+            }
+            return BorderSide(
+              color: Color.alphaBlend(Colors.white38, tokens.surfaceColor),
+            );
+          }),
+        );
+    return Semantics(
+      label: label,
+      child: OutlinedButton(
+        style: style,
+        onPressed: enabled ? () => _select(context) : null,
+        child: Row(
+          children: [
+            Expanded(
+              child: Text(
+                display,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: selected?.enabled == false
+                    ? const TextStyle(color: Colors.white54)
+                    : null,
+              ),
+            ),
+            const SizedBox(width: 4),
+            const Icon(Icons.arrow_drop_down_rounded, size: 18),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _select(BuildContext context) async {
+    final tokens = VelaAppearanceScope.of(context);
+    final overlay =
+        Navigator.of(context).overlay!.context.findRenderObject()! as RenderBox;
+    final anchor = context.findRenderObject()! as RenderBox;
+    final selected = await showMenu<ControlCenterOption<T>>(
+      context: context,
+      positionBuilder: (_, _) {
+        final rect = anchor.attached && anchor.hasSize
+            ? anchor.localToGlobal(
+                    Offset(0, anchor.size.height),
+                    ancestor: overlay,
+                  ) &
+                  Size(anchor.size.width, 0)
+            : Rect.zero;
+        return RelativeRect.fromSize(rect, overlay.size);
+      },
+      color: tokens.surfaceColor,
+      surfaceTintColor: Colors.transparent,
+      shape: const RoundedRectangleBorder(
+        borderRadius: VelaVisualTokensFlutterX.controlRadius,
+      ),
+      popUpAnimationStyle: controlCenterAnimation(
+        tokens,
+        const Duration(milliseconds: 180),
+      ),
+      items: [
+        for (final item in items)
+          PopupMenuItem(
+            value: item,
+            enabled: item.enabled,
+            child: Text(
+              item.label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: !item.enabled
+                    ? Colors.white54
+                    : item.value == value
+                    ? tokens.accentColor
+                    : Colors.white,
+                fontWeight: item.value == value
+                    ? FontWeight.w600
+                    : FontWeight.w400,
+              ),
+            ),
+          ),
+      ],
+    );
+    if (context.mounted && selected != null) onChanged?.call(selected.value);
+  }
+}
+
+class ControlCenterOption<T> {
+  const ControlCenterOption(this.value, this.label, {this.enabled = true});
+
+  final T value;
+  final String label;
+  final bool enabled;
+}
+
+/// Overflow actions share the same menu surface and motion as selectors.
+class ControlCenterActionMenu<T> extends StatelessWidget {
+  const ControlCenterActionMenu({
+    super.key,
+    required this.tooltip,
+    required this.onSelected,
+    required this.itemBuilder,
+    this.enabled = true,
+    this.child,
+  });
+
+  final String tooltip;
+  final ValueChanged<T> onSelected;
+  final PopupMenuItemBuilder<T> itemBuilder;
+  final bool enabled;
+  final Widget? child;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = VelaAppearanceScope.of(context);
+    return PopupMenuButton<T>(
+      tooltip: tooltip,
+      onSelected: onSelected,
+      itemBuilder: itemBuilder,
+      enabled: enabled,
+      color: tokens.surfaceColor,
+      surfaceTintColor: Colors.transparent,
+      shape: const RoundedRectangleBorder(
+        borderRadius: VelaVisualTokensFlutterX.controlRadius,
+      ),
+      popUpAnimationStyle: controlCenterAnimation(
+        tokens,
+        const Duration(milliseconds: 180),
+      ),
+      child: child,
+    );
+  }
+}
+
+class ControlCenterToggle extends StatelessWidget {
+  const ControlCenterToggle({
+    super.key,
+    required this.value,
+    required this.onChanged,
+    this.switchKey,
+    this.title,
+    this.subtitle,
+  });
+
+  final bool value;
+  final ValueChanged<bool>? onChanged;
+  final Key? switchKey;
+  final Widget? title;
+  final Widget? subtitle;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = VelaAppearanceScope.of(context);
+    final duration = controlCenterDuration(tokens, kThemeChangeDuration);
+    if (duration != Duration.zero) {
+      if (title != null) {
+        return Material(
+          type: MaterialType.transparency,
+          child: SwitchListTile(
+            key: switchKey,
+            contentPadding: EdgeInsets.zero,
+            title: title,
+            subtitle: subtitle,
+            value: value,
+            activeThumbColor: tokens.accentColor,
+            activeTrackColor: tokens.accentColor.withValues(alpha: 0.40),
+            onChanged: onChanged,
+          ),
+        );
+      }
+      return Switch(
+        key: switchKey,
+        value: value,
+        activeThumbColor: tokens.accentColor,
+        activeTrackColor: tokens.accentColor.withValues(alpha: 0.40),
+        onChanged: onChanged,
+      );
+    }
+
+    final icon = Icon(
+      value ? Icons.toggle_on_rounded : Icons.toggle_off_rounded,
+      size: 36,
+      color: onChanged == null
+          ? Colors.white38
+          : value
+          ? tokens.accentColor
+          : Colors.white70,
+    );
+    return Semantics(
+      toggled: value,
+      child: OutlinedButton(
+        key: switchKey,
+        onPressed: onChanged == null ? null : () => onChanged!(!value),
+        style:
+            OutlinedButton.styleFrom(
+              padding: EdgeInsets.zero,
+              minimumSize: const Size(48, 40),
+              foregroundColor: Colors.white,
+              disabledForegroundColor: Colors.white54,
+              splashFactory: NoSplash.splashFactory,
+              shape: const RoundedRectangleBorder(
+                borderRadius: VelaVisualTokensFlutterX.controlRadius,
+              ),
+            ).copyWith(
+              animationDuration: duration,
+              side: WidgetStateProperty.resolveWith(
+                (states) => states.contains(WidgetState.focused)
+                    ? BorderSide(color: tokens.accentColor, width: 2)
+                    : BorderSide.none,
+              ),
+            ),
+        child: title == null
+            ? icon
+            : Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [title!, ?subtitle],
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  icon,
+                ],
+              ),
+      ),
+    );
+  }
 }
 
 /// Shared scroll body: comfortable reading width, top-centered, never fixed
@@ -80,10 +485,7 @@ class ControlCenterPaneHeader extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final frozen = ControlCenterFrozenStyles.appliesTo(context);
-    final accent = frozen
-        ? kControlCenterAccent
-        : VelaAppearanceScope.of(context).accentColor;
+    final accent = VelaAppearanceScope.of(context).accentColor;
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
@@ -97,19 +499,12 @@ class ControlCenterPaneHeader extends StatelessWidget {
                 title,
                 style: TextStyle(
                   color: Colors.white,
-                  fontSize: frozen ? 16 : VelaTypographyTokens.display,
+                  fontSize: VelaTypographyTokens.display,
                   fontWeight: FontWeight.w700,
                 ),
               ),
               const SizedBox(height: 4),
-              Text(
-                subtitle,
-                style: const TextStyle(
-                  color: Colors.white60,
-                  fontSize: VelaTypographyTokens.label,
-                  height: 1.45,
-                ),
-              ),
+              Text(subtitle, style: controlCenterSecondaryText),
             ],
           ),
         ),
@@ -134,17 +529,13 @@ class ControlCenterCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final frozen = ControlCenterFrozenStyles.appliesTo(context);
     final tokens = VelaAppearanceScope.of(context);
     return Container(
       padding: padding,
       decoration: BoxDecoration(
-        color: color ?? (frozen ? kControlCenterInset : tokens.insetSurfaceColor),
+        color: color ?? tokens.insetSurfaceColor,
         borderRadius: VelaVisualTokensFlutterX.cardRadius,
-        border: Border.all(
-          color: borderColor ??
-              (frozen ? const Color(0x1FFFFFFF) : tokens.hairlineBorderColor),
-        ),
+        border: Border.all(color: borderColor ?? tokens.hairlineBorderColor),
       ),
       child: child,
     );
@@ -163,7 +554,6 @@ class ControlCenterSectionTitle extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final frozen = ControlCenterFrozenStyles.appliesTo(context);
     return Padding(
       padding: const EdgeInsets.only(bottom: 8, top: 2),
       child: Row(
@@ -173,7 +563,7 @@ class ControlCenterSectionTitle extends StatelessWidget {
               title,
               style: TextStyle(
                 color: Colors.white70,
-                fontSize: frozen ? 12.5 : VelaTypographyTokens.title,
+                fontSize: VelaTypographyTokens.title,
                 fontWeight: FontWeight.w600,
               ),
             ),
@@ -203,11 +593,7 @@ class VelaSettingRow extends StatelessWidget {
     final text = _SettingLabel(
       label: label,
       description: description,
-      style: const TextStyle(
-        color: Colors.white,
-        fontSize: VelaTypographyTokens.body,
-        fontWeight: FontWeight.w600,
-      ),
+      style: controlCenterSettingLabel,
     );
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -234,13 +620,11 @@ class _SettingLabel extends StatelessWidget {
     required this.label,
     required this.description,
     required this.style,
-    this.captionSize = VelaTypographyTokens.caption,
   });
 
   final String label;
   final String? description;
   final TextStyle style;
-  final double captionSize;
 
   @override
   Widget build(BuildContext context) {
@@ -251,14 +635,7 @@ class _SettingLabel extends StatelessWidget {
         Text(label, style: style),
         if (caption != null) ...[
           const SizedBox(height: 3),
-          Text(
-            caption,
-            style: TextStyle(
-              color: Colors.white38,
-              fontSize: captionSize,
-              height: 1.4,
-            ),
-          ),
+          Text(caption, style: controlCenterSecondaryText),
         ],
       ],
     );
@@ -287,32 +664,20 @@ class ControlCenterSwitchRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final frozen = ControlCenterFrozenStyles.appliesTo(context);
-    final accent = frozen
-        ? kControlCenterAccent
-        : VelaAppearanceScope.of(context).accentColor;
     return ControlCenterCard(
-      padding: const EdgeInsets.fromLTRB(12, 10, 8, 10),
       child: Row(
         children: <Widget>[
           Expanded(
             child: _SettingLabel(
               label: label,
               description: description,
-              captionSize: frozen ? 10.5 : VelaTypographyTokens.caption,
-              style: TextStyle(
-                color: Colors.white,
-                fontSize: frozen ? 12.5 : VelaTypographyTokens.body,
-                fontWeight: FontWeight.w600,
-              ),
+              style: controlCenterSettingLabel,
             ),
           ),
           const SizedBox(width: 8),
-          Switch(
-            key: switchKey,
+          ControlCenterToggle(
+            switchKey: switchKey,
             value: value,
-            activeThumbColor: accent,
-            activeTrackColor: accent.withAlpha(0x66),
             onChanged: enabled ? onChanged : null,
           ),
         ],
@@ -423,43 +788,43 @@ class ControlCenterKeyValue extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final accent = ControlCenterFrozenStyles.appliesTo(context)
-        ? kControlCenterAccent
-        : VelaAppearanceScope.of(context).accentColor;
+    final accent = VelaAppearanceScope.of(context).accentColor;
+    final caption = Text(label, style: controlCenterSecondaryText);
+    final detail = Text(
+      value.isEmpty ? 'n/a' : value,
+      style: TextStyle(
+        color: highlight ? accent : Colors.white,
+        fontSize: VelaTypographyTokens.caption,
+        height: 1.4,
+        fontFamily: monospace ? 'Consolas' : null,
+        fontFamilyFallback: monospace
+            ? const ['Microsoft YaHei UI', 'sans-serif']
+            : null,
+      ),
+    );
     return Padding(
       padding: const EdgeInsets.only(bottom: 4),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          SizedBox(
-            width: labelWidth,
-            child: Text(
-              label,
-              style: const TextStyle(
-                color: Colors.white38,
-                fontSize: VelaTypographyTokens.caption,
+      child: LayoutBuilder(
+        builder: (context, constraints) =>
+            constraints.maxWidth < labelWidth + 100
+            ? Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [caption, detail],
+              )
+            : Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  SizedBox(width: labelWidth, child: caption),
+                  Expanded(child: detail),
+                ],
               ),
-            ),
-          ),
-          Expanded(
-            child: Text(
-              value.isEmpty ? 'n/a' : value,
-              style: TextStyle(
-                color: highlight ? accent : Colors.white,
-                fontSize: VelaTypographyTokens.caption,
-                height: 1.4,
-                fontFamily: monospace ? 'Consolas' : null,
-                fontFamilyFallback: monospace
-                    ? const <String>['Microsoft YaHei UI', 'sans-serif']
-                    : null,
-              ),
-            ),
-          ),
-        ],
       ),
     );
   }
 }
+
+bool showControlCenterProgress(BuildContext context, double? value) =>
+    value != null || !VelaAppearanceScope.of(context).reduceMotion;
 
 /// Human byte size used by the manifest section.
 String formatControlCenterBytes(int? bytes) {

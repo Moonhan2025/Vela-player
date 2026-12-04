@@ -51,7 +51,7 @@ void main() {
       await _mountCenter(tester, controller, appearance: appearance);
       await _tapVisible(tester, _key('control-center-nav-audio'));
       final pane = _key('control-center-audio-pane');
-      expect(find.ancestor(of: pane, matching: find.byType(ControlCenterFrozenStyles)), findsNothing);
+      expect(pane, findsOneWidget);
       final night = _key('audio-night-normalize');
       final initialAccent = tester.widget<Switch>(night).activeThumbColor;
 

@@ -106,7 +106,7 @@ void main() {
       of: cards,
       matching: find.byWidgetPredicate((widget) => widget is Container &&
           widget.decoration is BoxDecoration &&
-          (widget.decoration! as BoxDecoration).color == kControlCenterInset),
+          (widget.decoration! as BoxDecoration).color == VelaVisualTokens.fromPreferences(AppearancePreferences.defaults).insetSurfaceColor),
     ), findsWidgets);
     expect(tester.takeException(), isNull);
   });

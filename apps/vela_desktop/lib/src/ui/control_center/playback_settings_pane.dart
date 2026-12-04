@@ -89,7 +89,7 @@ class _PlaybackSettingsPaneState extends State<PlaybackSettingsPane> {
             const ControlCenterSectionTitle(title: '播放行为'),
             ControlCenterSwitchRow(
               label: '自动连播下一集',
-              description: '片尾无提示直接切换，默认开启。',
+              description: '片尾无提示直接切换，默认开启',
               value: controller.autoNextEnabled,
               switchKey: const ValueKey<String>('playback-auto-next-switch'),
               onChanged: (value) =>
@@ -98,7 +98,7 @@ class _PlaybackSettingsPaneState extends State<PlaybackSettingsPane> {
             const SizedBox(height: 10),
             ControlCenterSwitchRow(
               label: '允许增强时倍速',
-              description: '超分或补帧激活时仍可调倍速，默认锁定 1.0x。',
+              description: '超分或补帧激活时仍可调倍速，默认锁定 1.0x',
               value: controller.allowSpeedWithEnhancement,
               switchKey: const ValueKey<String>('playback-allow-speed-switch'),
               onChanged: (value) => unawaited(
@@ -122,7 +122,7 @@ class _PlaybackSettingsPaneState extends State<PlaybackSettingsPane> {
             const SizedBox(height: 10),
             ControlCenterSwitchRow(
               label: '进度条缩略图预览',
-              description: '悬停或拖动进度条时显示预览画面。',
+              description: '悬停或拖动进度条时显示预览画面',
               value: prefs.seekThumbnailPreviewEnabled,
               switchKey: const ValueKey('playback-thumbnail-preview-switch'),
               onChanged: (value) => save(prefs.copyWith(seekThumbnailPreviewEnabled: value)),
@@ -140,10 +140,9 @@ class _PlaybackSettingsPaneState extends State<PlaybackSettingsPane> {
               description: '多实例会额外占用显存，端口可能冲突',
               control: Align(
                 alignment: Alignment.centerRight,
-                child: Switch(
-                  key: const ValueKey('playback-allow-multi-instance'),
+                child: ControlCenterToggle(
+                  switchKey: const ValueKey('playback-allow-multi-instance'),
                   value: settings?.allowMultiInstance ?? false,
-                  activeThumbColor: tokens.accentColor,
                   onChanged: settings == null
                       ? null
                       : (value) async {
@@ -159,10 +158,9 @@ class _PlaybackSettingsPaneState extends State<PlaybackSettingsPane> {
               description: '开播不自动匹配弹幕，手动搜索时才启动侧车',
               control: Align(
                 alignment: Alignment.centerRight,
-                child: Switch(
-                  key: const ValueKey('playback-low-memory-mode'),
+                child: ControlCenterToggle(
+                  switchKey: const ValueKey('playback-low-memory-mode'),
                   value: settings?.lowMemoryMode ?? false,
-                  activeThumbColor: tokens.accentColor,
                   onChanged: settings == null
                       ? null
                       : (value) async {
@@ -278,7 +276,7 @@ class _PlaybackSettingsPaneState extends State<PlaybackSettingsPane> {
             const ControlCenterSectionTitle(title: '音轨与字幕'),
             ControlCenterSwitchRow(
               label: '自动加载同目录 Fonts 字体',
-              description: '载入视频同级 Fonts/ 目录的字体，切换剧集时自动更新。',
+              description: '载入视频同级 Fonts/ 目录的字体，切换剧集时自动更新',
               value: prefs.subtitlePresentation.autoLoadSiblingFonts,
               switchKey: const ValueKey('playback-sibling-fonts'),
               onChanged: (value) =>
@@ -343,12 +341,8 @@ class _PlaybackSettingsPaneState extends State<PlaybackSettingsPane> {
                     const Padding(
                       padding: EdgeInsets.only(top: 4),
                       child: Text(
-                        '增强槽位激活时默认锁定 1.0x；如确需倍速，请打开上方「允许增强时倍速」。',
-                        style: TextStyle(
-                          color: Colors.white38,
-                          fontSize: VelaTypographyTokens.caption,
-                          height: 1.45,
-                        ),
+                        '增强槽位激活时锁定 1.0x，可在上方开启「允许增强时倍速」',
+                        style: controlCenterSecondaryText,
                       ),
                     ),
                 ],
@@ -384,41 +378,13 @@ class _PlaybackChoice<T> extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final tokens = VelaAppearanceScope.of(context);
     return VelaSettingRow(
       label: label,
-      control: Semantics(
+      control: ControlCenterDropdown<T>(
         label: label,
-        child: DecoratedBox(
-          decoration: BoxDecoration(
-            color: tokens.insetSurfaceColor,
-            borderRadius: VelaVisualTokensFlutterX.controlRadius,
-            border: Border.all(color: tokens.hairlineBorderColor),
-          ),
-          child: DropdownButtonHideUnderline(
-            child: DropdownButton<T>(
-              isExpanded: true,
-              padding: const EdgeInsets.symmetric(horizontal: 10),
-              dropdownColor: tokens.surfaceColor,
-              borderRadius: VelaVisualTokensFlutterX.controlRadius,
-              style: const TextStyle(
-                color: Colors.white,
-                fontSize: VelaTypographyTokens.label,
-              ),
-              value: value,
-              items: [
-                for (final option in values)
-                  DropdownMenuItem(
-                    value: option,
-                    child: Text(displayLabel(option)),
-                  ),
-              ],
-              onChanged: onChanged == null ? null : (option) {
-                if (option != null) onChanged!(option);
-              },
-            ),
-          ),
-        ),
+        value: value,
+        items: [for (final option in values) ControlCenterOption(option, displayLabel(option))],
+        onChanged: onChanged,
       ),
     );
   }

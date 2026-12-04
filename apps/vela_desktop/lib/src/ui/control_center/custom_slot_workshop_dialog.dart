@@ -31,18 +31,14 @@ class CustomSlotWorkshopDialog extends StatefulWidget {
     required List<String> rifeModels,
     required bool creating,
   }) {
-    final tokens = VelaAppearanceScope.of(context);
-    return showDialog<(CustomEnhancementSlot, GlobalEngineOverrides)>(
+    return showControlCenterDialog<(CustomEnhancementSlot, GlobalEngineOverrides)>(
       context: context,
-      builder: (_) => VelaAppearanceScope(
-        tokens: tokens,
-        child: CustomSlotWorkshopDialog(
-          slot: slot,
-          globalOverrides: globalOverrides,
-          upscaleModels: upscaleModels,
-          rifeModels: rifeModels,
-          creating: creating,
-        ),
+      builder: (_) => CustomSlotWorkshopDialog(
+        slot: slot,
+        globalOverrides: globalOverrides,
+        upscaleModels: upscaleModels,
+        rifeModels: rifeModels,
+        creating: creating,
       ),
     );
   }
@@ -95,13 +91,7 @@ class _CustomSlotWorkshopDialogState extends State<CustomSlotWorkshopDialog> {
     final tokens = _tokens;
     final raw = parseAndValidateCustomSlotRawIni(_rawEnabled ? _rawText : '');
     return Theme(
-      data: Theme.of(context).copyWith(
-        colorScheme: Theme.of(context).colorScheme.copyWith(
-          primary: tokens.accentColor,
-          secondary: tokens.accentColor,
-          surface: tokens.surfaceColor,
-        ),
-      ),
+      data: controlCenterTheme(context, tokens),
       child: AlertDialog(
         backgroundColor: tokens.surfaceColor,
         shape: const RoundedRectangleBorder(
@@ -226,20 +216,11 @@ class _CustomSlotWorkshopDialogState extends State<CustomSlotWorkshopDialog> {
     Iterable<T> values,
     String Function(T) display,
     ValueChanged<T> change,
-  ) => _row(label, DropdownButton<T>(
-    isExpanded: true,
+  ) => _row(label, ControlCenterDropdown<T>(
+    label: label,
     value: value,
-    style: const TextStyle(color: Colors.white, fontSize: VelaTypographyTokens.label),
-    items: [
-      for (final option in values)
-        DropdownMenuItem(
-          value: option,
-          child: Text(display(option), overflow: TextOverflow.ellipsis),
-        ),
-    ],
-    onChanged: (option) {
-      if (option != null) change(option);
-    },
+    items: [for (final option in values) ControlCenterOption(option, display(option))],
+    onChanged: change,
   ));
 
   Widget _toggle(String label, bool value, ValueChanged<bool> change) =>
@@ -404,7 +385,7 @@ class _CustomSlotWorkshopDialogState extends State<CustomSlotWorkshopDialog> {
   List<Widget> _advanced(CustomSlotRawIniValidationResult raw) => [
     ControlCenterSwitchRow(
       label: '解除 1080p / 31 fps 保护',
-      description: '也会放开引擎的 540p 下限，按本方案的条件链处理 360p / 480p。',
+      description: '放开引擎的 540p 下限，按本方案的条件链处理 360p 和 480p',
       value: _slot.unlockRangeEnvelope,
       onChanged: (value) => _enableRisk(
         value, EnhancementHighRiskFeature.unlockRangeEnvelope,
@@ -618,7 +599,7 @@ class _WorkshopModelInputState extends State<_WorkshopModelInput> {
     style: const TextStyle(fontSize: VelaTypographyTokens.body),
     decoration: InputDecoration(
       isDense: true,
-      suffixIcon: widget.choices.isEmpty ? null : PopupMenuButton<String>(
+      suffixIcon: widget.choices.isEmpty ? null : ControlCenterActionMenu<String>(
         tooltip: '选择${widget.label}',
         onSelected: (value) {
           _controller.text = value;
@@ -626,7 +607,7 @@ class _WorkshopModelInputState extends State<_WorkshopModelInput> {
         },
         itemBuilder: (_) => [
           for (final model in widget.choices.toSet())
-            PopupMenuItem(value: model, child: Text(model)),
+            PopupMenuItem(value: model, child: Text(model, maxLines: 1, overflow: TextOverflow.ellipsis)),
         ],
       ),
     ),

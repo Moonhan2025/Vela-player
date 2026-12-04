@@ -7,6 +7,7 @@ import 'package:vela_desktop/src/danmaku/vela_danmaku_pipeline.dart';
 import 'package:vela_desktop/src/ui/appearance_tokens_ext.dart';
 import 'package:vela_desktop/src/ui/control_center/appearance_settings_pane.dart';
 import 'package:vela_desktop/src/ui/control_center/shortcuts_settings_pane.dart';
+import 'package:vela_desktop/src/ui/control_center/control_center_widgets.dart';
 import 'package:vela_desktop/src/ui/danmaku_canvas_overlay.dart';
 
 void main() {
@@ -195,7 +196,7 @@ void main() {
     expect(find.text('1.25x'), findsOneWidget);
 
     Future<void> choose<T>(String option) async {
-      final dropdown = find.byWidgetPredicate((widget) => widget is DropdownButton<T>);
+      final dropdown = find.byWidgetPredicate((widget) => widget is ControlCenterDropdown<T>);
       await tester.tap(dropdown);
       await tester.pumpAndSettle();
       await tester.tap(find.text(option).last);

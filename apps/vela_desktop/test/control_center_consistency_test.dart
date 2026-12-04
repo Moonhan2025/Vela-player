@@ -1,0 +1,447 @@
+// ignore: deprecated_member_use
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:vela_core/vela_core.dart';
+import 'package:vela_desktop/src/ui/appearance_tokens_ext.dart';
+import 'package:vela_desktop/src/ui/control_center/control_center.dart';
+import 'package:vela_desktop/src/ui/control_center/managed_enhancement_widgets.dart';
+
+import 'control_center_ui_test.dart'
+    show createControlCenterTestController, testEnhancementStatus;
+
+final _oled = VelaVisualTokens.fromPreferences(
+  const AppearancePreferences(oledPureBlack: true, reduceMotion: true),
+);
+
+Widget _host(Widget child, {VelaVisualTokens? tokens}) => MaterialApp(
+  home: VelaAppearanceScope(
+    tokens: tokens ?? _oled,
+    child: Scaffold(body: child),
+  ),
+);
+
+Widget _overlay() {
+  final controller = createControlCenterTestController();
+  final status = ValueNotifier(testEnhancementStatus());
+  addTearDown(controller.dispose);
+  addTearDown(status.dispose);
+  return ControlCenterOverlay(
+    controller: controller,
+    enhancementStatus: status,
+    onClose: () {},
+    onImportRuntime: () async {},
+    onRemoveRuntime: () async {},
+    onSetEnhancementEnabled: (_) async {},
+    onSelectEnhancementPreset: (_) async {},
+    onRefreshPreflight: () async {},
+  );
+}
+
+Finder _nav(ControlCenterSection section) =>
+    find.byKey(ValueKey('control-center-nav-${section.name}'));
+
+double _contrast(Color foreground, Color background) =>
+    (Color.alphaBlend(foreground, background).computeLuminance() + .05) /
+    (background.computeLuminance() + .05);
+
+void main() {
+  testWidgets('Tab focuses the rail and Enter switches panes', (tester) async {
+    await tester.pumpWidget(_host(_overlay()));
+    await tester.pumpAndSettle();
+    Future<void> tabTo(ControlCenterSection section) async {
+      final target = _nav(section);
+      for (var attempt = 0; attempt < 24; attempt++) {
+        await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+        await tester.pumpAndSettle();
+        final focused = FocusManager.instance.primaryFocus?.context?.widget;
+        if (focused != null &&
+            find
+                .ancestor(of: find.byWidget(focused), matching: target)
+                .evaluate()
+                .isNotEmpty) {
+          return;
+        }
+      }
+      fail('Tab did not reach ${section.name}');
+    }
+
+    await tabTo(ControlCenterSection.playback);
+    final button = tester.widget<OutlinedButton>(
+      find.descendant(
+        of: _nav(ControlCenterSection.playback),
+        matching: find.byType(OutlinedButton),
+      ),
+    );
+    expect(
+      button.style!.side!.resolve({WidgetState.focused})!.color,
+      _oled.accentColor,
+    );
+    await tabTo(ControlCenterSection.audio);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('control-center-audio-pane')),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('diagnostic path wraps when narrower than the label column', (
+    tester,
+  ) async {
+    final path = List.filled(8, '目录/مجلد/episode_long_component').join('/');
+    await tester.pumpWidget(
+      _host(
+        Align(
+          alignment: Alignment.topLeft,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 80),
+            child: SingleChildScrollView(
+              child: ControlCenterKeyValue(
+                label: '运行时路径',
+                value: path,
+                monospace: true,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    expect(tester.takeException(), isNull);
+    expect(tester.getSize(find.text(path)).height, greaterThan(28));
+    expect(tester.getSize(find.text(path)).width, lessThanOrEqualTo(80));
+  });
+
+  testWidgets('unavailable selected device remains distinguishable on OLED', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      _host(
+        const Column(
+          children: [
+            ControlCenterDropdown<String>(
+              value: 'missing',
+              items: [
+                ControlCenterOption(
+                  'missing',
+                  'Unavailable device',
+                  enabled: false,
+                ),
+                ControlCenterOption('available', 'Available device'),
+              ],
+              onChanged: _ignoreSelection,
+            ),
+            ControlCenterDropdown<String>(
+              value: 'available',
+              items: [ControlCenterOption('available', 'Available device')],
+              onChanged: _ignoreSelection,
+            ),
+          ],
+        ),
+      ),
+    );
+    Color textColor(String text) => tester
+        .widget<RichText>(
+          find.descendant(of: find.text(text), matching: find.byType(RichText)),
+        )
+        .text
+        .style!
+        .color!;
+    final unavailable = textColor('Unavailable device');
+    final available = textColor('Available device');
+    expect(unavailable, isNot(available));
+    expect(
+      _contrast(unavailable, _oled.surfaceColor),
+      greaterThanOrEqualTo(4.5),
+    );
+    expect(
+      tester
+          .widgetList<OutlinedButton>(find.byType(OutlinedButton))
+          .every((button) => button.onPressed != null),
+      isTrue,
+    );
+  });
+
+  testWidgets(
+    'unknown managed download progress stops moving in Reduce Motion',
+    (tester) async {
+      const card = DownloadProgressCard(
+        downloadState: EnhancementDownloadTaskState(
+          phase: EnhancementDownloadPhase.verifying,
+        ),
+        onPause: null,
+        onResume: null,
+        onCancel: null,
+        onRetry: null,
+      );
+      await tester.pumpWidget(
+        _host(
+          card,
+          tokens: VelaVisualTokens.fromPreferences(
+            AppearancePreferences.defaults,
+          ),
+        ),
+      );
+      expect(
+        tester
+            .widget<LinearProgressIndicator>(
+              find.byType(LinearProgressIndicator),
+            )
+            .value,
+        isNull,
+      );
+      await tester.pumpWidget(_host(card));
+      await tester.pump();
+      expect(find.byType(LinearProgressIndicator), findsNothing);
+      expect(tester.binding.hasScheduledFrame, isFalse);
+    },
+  );
+
+  testWidgets('each palette reaches every pane over the pure black stage', (
+    tester,
+  ) async {
+    final overlay = _overlay();
+    for (final palette in VelaAccentPalette.values) {
+      final tokens = VelaVisualTokens.fromPreferences(
+        AppearancePreferences(
+          accent: palette,
+          oledPureBlack: true,
+          reduceMotion: true,
+        ),
+      );
+      await tester.pumpWidget(_host(overlay, tokens: tokens));
+      await tester.pumpAndSettle();
+      final shell = tester.widget<Material>(
+        find.byWidgetPredicate(
+          (widget) => widget is Material && widget.elevation == 24,
+        ),
+      );
+      expect(shell.color, const Color(0xFF000000));
+      expect(tokens.insetSurfaceColor, isNot(shell.color));
+      expect(tokens.surfaceColor, isNot(tokens.insetSurfaceColor));
+      expect(
+        _contrast(tokens.accentColor, tokens.surfaceColor),
+        greaterThanOrEqualTo(4.5),
+      );
+      expect(
+        _contrast(controlCenterSecondaryText.color!, tokens.insetSurfaceColor),
+        greaterThanOrEqualTo(4.5),
+      );
+
+      for (final section in ControlCenterSection.values) {
+        await tester.tap(_nav(section));
+        await tester.pumpAndSettle();
+        final pane = find.byKey(
+          ValueKey('control-center-content-${section.name}'),
+        );
+        expect(pane, findsOneWidget);
+        expect(
+          Theme.of(tester.element(pane)).colorScheme.primary,
+          tokens.accentColor,
+        );
+        final colors = tester
+            .widgetList<Icon>(
+              find.descendant(of: pane, matching: find.byType(Icon)),
+            )
+            .map((icon) => icon.color);
+        if (palette != VelaAccentPalette.skyCyan) {
+          expect(
+            colors,
+            isNot(contains(Color(VelaAccentPalette.skyCyan.primaryArgb))),
+          );
+        }
+        expect(tester.takeException(), isNull);
+      }
+    }
+  });
+
+  testWidgets(
+    'switch state changes do not animate the thumb in Reduce Motion',
+    (tester) async {
+      Widget host(bool enabled) => _host(
+        ControlCenterSwitchRow(
+          label: 'Test toggle',
+          value: enabled,
+          onChanged: _ignoreSelection<bool>,
+        ),
+      );
+      await tester.pumpWidget(host(false));
+      await tester.pumpAndSettle();
+      await tester.pumpWidget(host(true));
+      expect(tester.binding.transientCallbackCount, 0);
+    },
+  );
+
+  test('motion policy caps only opacity and preserves ordinary timing', () {
+    const normal = Duration(milliseconds: 180);
+    expect(controlCenterDuration(_oled, normal), Duration.zero);
+    expect(
+      controlCenterDuration(_oled, normal, opacityOnly: true),
+      const Duration(milliseconds: 80),
+    );
+    expect(controlCenterAnimation(_oled, normal), AnimationStyle.noAnimation);
+    final standard = VelaVisualTokens.fromPreferences(
+      AppearancePreferences.defaults,
+    );
+    expect(controlCenterDuration(standard, normal), normal);
+    expect(controlCenterDuration(standard, normal, opacityOnly: true), normal);
+    expect(
+      controlCenterAnimation(standard, normal).curve,
+      controlCenterMotionCurve,
+    );
+  });
+
+  testWidgets('selector and confirmation routes use the configured motion', (
+    tester,
+  ) async {
+    final observer = _RouteObserver();
+    String? selected;
+    for (final reduceMotion in [false, true]) {
+      final tokens = VelaVisualTokens.fromPreferences(
+        AppearancePreferences(
+          accent: VelaAccentPalette.indigoViolet,
+          oledPureBlack: true,
+          reduceMotion: reduceMotion,
+        ),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          navigatorObservers: [observer],
+          home: Scaffold(
+            body: VelaAppearanceScope(
+              tokens: tokens,
+              child: Column(
+                children: [
+                  ControlCenterDropdown(
+                    value: 'first',
+                    items: const [
+                      ControlCenterOption('first', 'Current'),
+                      ControlCenterOption('next', 'Next output'),
+                    ],
+                    onChanged: (value) => selected = value,
+                  ),
+                  Builder(
+                    builder: (context) => TextButton(
+                      onPressed: () => showControlCenterDialog<void>(
+                        context: context,
+                        builder: (context) => AlertDialog(
+                          title: const Text('Confirmation'),
+                          actions: [
+                            TextButton(
+                              onPressed: () => Navigator.pop(context),
+                              child: const Text('Dismiss'),
+                            ),
+                          ],
+                        ),
+                      ),
+                      child: const Text('Open confirmation'),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final trigger = find.widgetWithText(OutlinedButton, 'Current');
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.pumpAndSettle();
+      final button = tester.widget<OutlinedButton>(trigger);
+      final border = button.style!.side!.resolve({WidgetState.focused})!;
+      expect(border.color, tokens.accentColor);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      final menu = observer.last!;
+      expect(
+        menu.transitionDuration,
+        reduceMotion ? Duration.zero : const Duration(milliseconds: 180),
+      );
+      expect(menu.reverseTransitionDuration, menu.transitionDuration);
+      await tester.tap(find.text('Next output'));
+      await tester.pumpAndSettle();
+      expect(selected, 'next');
+      selected = null;
+
+      await tester.tap(find.text('Open confirmation'));
+      await tester.pumpAndSettle();
+      final dialog = observer.last!;
+      expect(
+        dialog.transitionDuration,
+        reduceMotion ? Duration.zero : const Duration(milliseconds: 150),
+      );
+      expect(dialog.reverseTransitionDuration, dialog.transitionDuration);
+      expect(
+        VelaAppearanceScope.of(tester.element(find.byType(AlertDialog))),
+        tokens,
+      );
+      await tester.tap(find.text('Dismiss'));
+      await tester.pumpAndSettle();
+      await tester.pumpWidget(const SizedBox.shrink());
+    }
+  });
+
+  testWidgets(
+    'setting rows align shared triggers and truncate at narrow widths',
+    (tester) async {
+      const label = 'A multilingual output / 长设备名称 / جهاز الصوت';
+      for (final width in [480.0, 210.0]) {
+        await tester.pumpWidget(
+          _host(
+            Align(
+              alignment: Alignment.topLeft,
+              child: ConstrainedBox(
+                constraints: BoxConstraints(maxWidth: width),
+                child: const Column(
+                  children: [
+                    VelaSettingRow(
+                      label: 'Output',
+                      description: label,
+                      control: ControlCenterDropdown<int>(
+                        value: 1,
+                        items: [ControlCenterOption(1, label)],
+                        onChanged: _ignoreSelection,
+                      ),
+                    ),
+                    VelaSettingRow(
+                      label: 'Layout',
+                      control: ControlCenterDropdown<int>(
+                        value: 2,
+                        items: [ControlCenterOption(2, 'Stereo')],
+                        onChanged: _ignoreSelection,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+        final triggers = find.byType(OutlinedButton);
+        expect(
+          tester.getTopLeft(triggers.first).dx,
+          tester.getTopLeft(triggers.last).dx,
+        );
+        expect(tester.getSize(triggers.first), tester.getSize(triggers.last));
+        expect(tester.getSize(triggers.first).height, 40);
+        final selected = tester.widget<Text>(
+          find.descendant(of: triggers.first, matching: find.text(label)),
+        );
+        expect(selected.maxLines, 1);
+        expect(selected.overflow, TextOverflow.ellipsis);
+        expect(tester.takeException(), isNull);
+      }
+    },
+  );
+}
+
+void _ignoreSelection<T>(T _) {}
+
+class _RouteObserver extends NavigatorObserver {
+  TransitionRoute<dynamic>? last;
+
+  @override
+  void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    if (route is TransitionRoute<dynamic>) last = route;
+  }
+}

@@ -28,9 +28,7 @@ class AppearanceSettingsPane extends StatelessWidget {
       valueListenable: preferencesListenable,
       builder: (context, prefs, _) {
         final tokens = VelaVisualTokens.fromPreferences(prefs);
-        final cardColor = prefs.oledPureBlack
-            ? tokens.stageMaskColor
-            : tokens.insetSurfaceColor;
+        final cardColor = tokens.insetSurfaceColor;
         return ControlCenterPanelBody(
           children: [
             const ControlCenterSectionTitle(title: '强调色'),
@@ -61,13 +59,7 @@ class AppearanceSettingsPane extends StatelessWidget {
                               : tokens.hairlineBorderColor,
                           width: prefs.accent == palette ? 2 : 1,
                         ),
-                        chipAnimationStyle: ChipAnimationStyle(
-                          selectAnimation: AnimationStyle(
-                            duration: tokens.effectiveDuration(
-                              const Duration(milliseconds: 150),
-                            ),
-                          ),
-                        ),
+                        chipAnimationStyle: controlCenterChipAnimation(tokens),
                         onSelected: (_) => onAccentChanged(palette),
                       ),
                     ),
@@ -80,7 +72,7 @@ class AppearanceSettingsPane extends StatelessWidget {
               tokens: tokens,
               color: cardColor,
               label: 'OLED 纯黑模式',
-              description: '空态与面板使用纯黑底色与 1px 极细描边，不影响视频渲染管线。',
+              description: '空态和控制中心使用纯黑底色',
               value: prefs.oledPureBlack,
               onChanged: onOledPureBlackChanged,
             ),
@@ -89,7 +81,7 @@ class AppearanceSettingsPane extends StatelessWidget {
               tokens: tokens,
               color: cardColor,
               label: '减弱动画（Reduce Motion）',
-              description: '关闭或缩短界面过渡与启动扫光动效，不影响弹幕滚动与视频帧率。',
+              description: '关闭位移和缩放，缩短淡入淡出',
               value: prefs.reduceMotion,
               onChanged: onReduceMotionChanged,
             ),
@@ -99,7 +91,7 @@ class AppearanceSettingsPane extends StatelessWidget {
               borderColor: tokens.hairlineBorderColor,
               child: VelaSettingRow(
                 label: '主页背景纹理',
-                description: 'OLED 纯黑模式下，主页始终保持纯黑。',
+                description: '开启 OLED 纯黑模式时隐藏纹理',
                 control: Wrap(
                   spacing: 8,
                   runSpacing: 6,
@@ -108,6 +100,7 @@ class AppearanceSettingsPane extends StatelessWidget {
                       ChoiceChip(
                         label: Text(texture.displayLabel),
                         selected: prefs.backgroundTexture == texture,
+                        chipAnimationStyle: controlCenterChipAnimation(tokens),
                         selectedColor: tokens.accentColor.withValues(alpha: 0.24),
                         checkmarkColor: tokens.accentColor,
                         onSelected: (_) => onBackgroundTextureChanged(texture),
@@ -135,24 +128,17 @@ class AppearanceSettingsPane extends StatelessWidget {
     padding: EdgeInsets.zero,
     child: Material(
       type: MaterialType.transparency,
-      child: SwitchListTile(
-        contentPadding: const EdgeInsets.fromLTRB(12, 2, 8, 2),
-        title: Text(
-          label,
-          style: const TextStyle(
-            color: Colors.white,
-            fontSize: 12.5,
-            fontWeight: FontWeight.w600,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14),
+        child: VelaAppearanceScope(
+          tokens: tokens,
+          child: ControlCenterToggle(
+            title: Text(label, style: controlCenterSettingLabel),
+            subtitle: Text(description, style: controlCenterSecondaryText),
+            value: value,
+            onChanged: onChanged,
           ),
         ),
-        subtitle: Text(
-          description,
-          style: const TextStyle(color: Colors.white38, fontSize: 10.5, height: 1.4),
-        ),
-        value: value,
-        activeThumbColor: tokens.accentColor,
-        activeTrackColor: tokens.accentColor.withValues(alpha: 0.4),
-        onChanged: onChanged,
       ),
     ),
   );

@@ -416,8 +416,8 @@ class _EnhancementCenterPaneState extends State<EnhancementCenterPane> {
                   FilledButton.icon(
                     key: const ValueKey<String>('enhancement-import'),
                     style: FilledButton.styleFrom(
-                      backgroundColor: kControlCenterBlue,
-                      foregroundColor: Colors.white,
+                      backgroundColor: VelaAppearanceScope.of(context).accentColor,
+                      foregroundColor: Colors.black,
                     ),
                     onPressed: _busy
                         ? null
@@ -476,7 +476,7 @@ class _EnhancementCenterPaneState extends State<EnhancementCenterPane> {
             status.preflight.summary,
             style: TextStyle(
               color: status.preflight.ready
-                  ? const Color(0xFF00C9A7)
+                  ? VelaAppearanceScope.of(context).accentColor
                   : kControlCenterWarning,
               fontSize: 11.5,
               fontWeight: FontWeight.w600,
@@ -512,7 +512,7 @@ class _EnhancementCenterPaneState extends State<EnhancementCenterPane> {
               const SizedBox(height: 6),
               const Text(
                 '上游官方下载页（Vela 不 rehost、不随包分发；M5b 将提供下载器）：',
-                style: TextStyle(color: Colors.white38, fontSize: 10.5),
+                style: controlCenterSecondaryText,
               ),
               const SizedBox(height: 4),
               for (final component in manifest.components)
@@ -641,7 +641,7 @@ class _CustomSlotWorkshopSectionState extends State<CustomSlotWorkshopSection> {
   Future<void> _delete(CustomEnhancementSlot slot) async {
     final tokens = VelaAppearanceScope.of(context);
     final active = _controller.activeCustomSlotIdNotifier.value == slot.id;
-    final confirmed = await showDialog<bool>(
+    final confirmed = await showControlCenterDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
         backgroundColor: tokens.surfaceColor,
@@ -707,22 +707,20 @@ class _CustomSlotWorkshopSectionState extends State<CustomSlotWorkshopSection> {
                 onPressed: canAdd ? () => unawaited(_run(_import)) : null,
                 child: const Text('导入 JSON'),
               ),
-              PopupMenuButton<EnhancementPreset>(
-                key: const ValueKey('custom-slot-clone-preset'),
-                enabled: canAdd,
-                tooltip: '克隆内置预设',
-                color: tokens.surfaceColor,
-                onSelected: (preset) => unawaited(_run(() => _clone(preset: preset))),
-                itemBuilder: (_) => [
-                  for (final preset in EnhancementPreset.values)
-                    PopupMenuItem(value: preset, child: Text(preset.displayName)),
-                ],
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                  child: Text('克隆内置预设', style: TextStyle(
-                    color: canAdd ? tokens.accentColor : Colors.white38,
-                    fontSize: VelaTypographyTokens.label,
-                  )),
+              SizedBox(
+                width: 160,
+                child: ControlCenterDropdown<EnhancementPreset>(
+                  key: const ValueKey('custom-slot-clone-preset'),
+                  value: null,
+                  label: '克隆内置预设',
+                  hint: '克隆内置预设',
+                  items: [
+                    for (final preset in EnhancementPreset.values)
+                      ControlCenterOption(preset, preset.displayName),
+                  ],
+                  onChanged: canAdd
+                      ? (preset) => unawaited(_run(() => _clone(preset: preset)))
+                      : null,
                 ),
               ),
             ],
@@ -779,11 +777,11 @@ class _CustomSlotWorkshopSectionState extends State<CustomSlotWorkshopSection> {
                   onPressed: enabled ? () => unawaited(_run(() => _edit(slot))) : null,
                   child: const Text('编辑'),
                 ),
-                PopupMenuButton<_SlotAction>(
+                ControlCenterActionMenu<_SlotAction>(
                   key: ValueKey('custom-slot-actions-${slot.id}'),
                   enabled: enabled,
                   tooltip: '方案选项',
-                  color: tokens.surfaceColor,
+
                   onSelected: (action) => unawaited(_run(() => switch (action) {
                     _SlotAction.up => _move(slot, down: false),
                     _SlotAction.down => _move(slot, down: true),
@@ -890,7 +888,7 @@ class _PresetTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final color = selected ? kControlCenterAccent : Colors.white24;
+    final color = selected ? VelaAppearanceScope.of(context).accentColor : Colors.white24;
     return MouseRegion(
       cursor: enabled ? SystemMouseCursors.click : MouseCursor.defer,
       child: GestureDetector(
@@ -900,15 +898,15 @@ class _PresetTile extends StatelessWidget {
           padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
           decoration: BoxDecoration(
             color: selected
-                ? kControlCenterAccent.withValues(alpha: 0.12)
-                : kControlCenterInset,
+                ? VelaAppearanceScope.of(context).accentColor.withValues(alpha: 0.12)
+                : VelaAppearanceScope.of(context).insetSurfaceColor,
             borderRadius: BorderRadius.circular(10),
             border: Border.all(color: color),
           ),
           child: Text(
             enhancementPresetPrimaryLabel(preset),
             style: TextStyle(
-              color: selected ? kControlCenterAccent : Colors.white70,
+              color: selected ? VelaAppearanceScope.of(context).accentColor : Colors.white70,
               fontSize: 12,
               fontWeight: FontWeight.w700,
             ),
@@ -1035,7 +1033,7 @@ class _ManifestComponentRow extends StatelessWidget {
                     : Icons.help_outline_rounded,
                 size: 13,
                 color: component.isVerified
-                    ? const Color(0xFF00C9A7)
+                    ? VelaAppearanceScope.of(context).accentColor
                     : kControlCenterWarning,
               ),
               const SizedBox(width: 6),
@@ -1106,8 +1104,8 @@ class _ManifestLinkRow extends StatelessWidget {
         Expanded(
           child: SelectableText(
             component.metadataUrl,
-            style: const TextStyle(
-              color: kControlCenterBlue,
+            style: TextStyle(
+              color: VelaAppearanceScope.of(context).accentColor,
               fontSize: 9.5,
               fontFamily: 'Consolas',
               fontFamilyFallback: <String>[

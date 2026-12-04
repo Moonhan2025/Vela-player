@@ -13,6 +13,7 @@ import 'package:vela_desktop/src/app/shortcut_coordinator.dart';
 import 'package:vela_desktop/src/app/vela_player_controller.dart';
 import 'package:vela_desktop/src/media/local_file_media_source_provider.dart';
 import 'package:vela_desktop/src/playback/thumbnail_preview_service.dart';
+import 'package:vela_desktop/src/ui/appearance_tokens_ext.dart';
 import 'package:vela_desktop/src/ui/control_center/control_center.dart';
 import 'package:vela_desktop/src/ui/custom_title_bar.dart';
 import 'package:vela_desktop/src/ui/playback_osd_overlay.dart';
@@ -97,8 +98,8 @@ void main() {
         matching: find.byType(Icon),
       ),
     );
-    expect(surface().color, kControlCenterSurface);
-    expect(playbackIcon().color, kControlCenterAccent);
+    expect(surface().color, VelaVisualTokens.fromPreferences(AppearancePreferences.defaults).surfaceColor);
+    expect(playbackIcon().color, VelaVisualTokens.fromPreferences(AppearancePreferences.defaults).accentColor);
     expect(find.byKey(const ValueKey('control-center-nav-shortcuts')), findsOneWidget);
 
     const preferences = AppearancePreferences(
@@ -108,7 +109,7 @@ void main() {
     );
     await tester.runAsync(() => appearance.update(preferences));
     await tester.pump();
-    expect(surface().color, Color(appearance.tokens.surfaceArgb));
+    expect(surface().color, appearance.tokens.stageMaskColor);
     expect(playbackIcon().color, Color(appearance.tokens.accentArgb));
     expect(find.ancestor(
       of: find.byKey(const ValueKey('control-center-nav-playback')),
@@ -123,7 +124,7 @@ void main() {
     expect(pane, findsOneWidget);
     expect(find.ancestor(of: pane, matching: find.byWidgetPredicate(
       (widget) => widget is TweenAnimationBuilder<double> &&
-          widget.duration == Duration.zero,
+          widget.duration == const Duration(milliseconds: 80),
     )), findsOneWidget);
   });
 
@@ -166,7 +167,7 @@ void main() {
     expect(
       find.byWidgetPredicate((widget) =>
           widget is Material && widget.elevation == 24 &&
-          widget.color == const Color(0xFF0B0B0C)),
+          widget.color == const Color(0xFF000000)),
       findsOneWidget,
     );
   });

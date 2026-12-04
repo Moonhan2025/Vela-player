@@ -84,7 +84,7 @@ void main() {
       expect(tester.widget<ButtonStyleButton>(button).onPressed, isNull);
     }
     final preset = find.byKey(const ValueKey('custom-slot-clone-preset'));
-    expect(tester.widget<PopupMenuButton<EnhancementPreset>>(preset).enabled, isFalse);
+    expect(tester.widget<ControlCenterDropdown<EnhancementPreset>>(preset).onChanged, isNull);
     await _tap(tester, find.byKey(const ValueKey('custom-slot-actions-1')));
     expect(tester.widget<PopupMenuItem<Object>>(find.ancestor(
       of: find.text('克隆'), matching: find.byWidgetPredicate((widget) => widget is PopupMenuItem<Object>),
@@ -158,7 +158,7 @@ void main() {
       if (key == EnhancementHighRiskFeature.tripleModelCascade) {
         expect(find.text('第 3 级模型'), findsNothing);
       } else if (key == EnhancementHighRiskFeature.globalEngineOverrides) {
-        expect(tester.widget<DropdownButton<String>>(_dropdownFor(value)).value, '默认');
+        expect(tester.widget<ControlCenterDropdown<String>>(_dropdownFor(value)).value, '默认');
       } else {
         expect(tester.widget<Switch>(_switchFor(value)).value, isFalse);
       }
@@ -274,7 +274,7 @@ Finder _switchFor(String label) => find.descendant(
 
 Finder _dropdownFor(String label) => find.descendant(
   of: find.ancestor(of: find.text(label), matching: find.byType(VelaSettingRow)),
-  matching: find.byType(DropdownButton<String>),
+  matching: find.byType(ControlCenterDropdown<String>),
 );
 
 Future<void> _tap(WidgetTester tester, Finder finder) async {

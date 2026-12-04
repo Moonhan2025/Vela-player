@@ -202,7 +202,7 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
   }
 
   void _showChangelog() {
-    unawaited(showDialog<void>(
+    unawaited(showControlCenterDialog<void>(
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('Vela 更新日志'),
@@ -314,6 +314,13 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
 
   Widget _buildPanel(BuildContext context) {
     final tokens = VelaAppearanceScope.of(context);
+    return Theme(
+      data: controlCenterTheme(context, tokens),
+      child: _buildFrame(tokens),
+    );
+  }
+
+  Widget _buildFrame(VelaVisualTokens tokens) {
     return Focus(
       focusNode: _overlayFocusNode,
       autofocus: true,
@@ -355,17 +362,22 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
                   width: panelWidth,
                   height: panelHeight,
                   child: Material(
-                    color: tokens.surfaceColor,
+                    color: tokens.oledPureBlack
+                        ? tokens.stageMaskColor
+                        : tokens.surfaceColor,
+                    surfaceTintColor: Colors.transparent,
                     elevation: 24,
+                    animationDuration: controlCenterDuration(
+                      tokens,
+                      kThemeChangeDuration,
+                    ),
                     borderRadius: BorderRadius.circular(18),
                     clipBehavior: Clip.antiAlias,
                     child: DecoratedBox(
                       decoration: BoxDecoration(
                         borderRadius: BorderRadius.circular(18),
                         border: Border.all(
-                          color: tokens.oledPureBlack
-                              ? tokens.hairlineBorderColor
-                              : const Color(0x26FFFFFF),
+                          color: tokens.hairlineBorderColor,
                         ),
                       ),
                       child: Row(
@@ -383,10 +395,10 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
                               widget.controller.toggleMaximizeWindow(),
                             ),
                           ),
-                          const VerticalDivider(
+                          VerticalDivider(
                             width: 1,
                             thickness: 1,
-                            color: Color(0x1FFFFFFF),
+                            color: tokens.hairlineBorderColor,
                           ),
                           Expanded(
                             child: Column(
@@ -402,10 +414,10 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
                                     widget.controller.toggleMaximizeWindow(),
                                   ),
                                 ),
-                                const Divider(
+                                Divider(
                                   height: 1,
                                   thickness: 1,
-                                  color: Color(0x1AFFFFFF),
+                                  color: tokens.hairlineBorderColor,
                                 ),
                                 Expanded(
                                   child: KeyedSubtree(
@@ -433,20 +445,15 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
 
   Widget _buildSectionWithMotion(VelaVisualTokens tokens) {
     final section = _buildSection();
-    if (_section == ControlCenterSection.playback ||
-        _section == ControlCenterSection.audio ||
-        _section == ControlCenterSection.danmaku) {
-      return section;
-    }
-    final child = ControlCenterFrozenStyles(child: section);
-    if (_section != ControlCenterSection.shortcuts &&
-        _section != ControlCenterSection.appearance) {
-      return child;
-    }
     return TweenAnimationBuilder<double>(
       tween: Tween(begin: 0, end: 1),
-      duration: tokens.effectiveDuration(const Duration(milliseconds: 120)),
-      child: child,
+      duration: controlCenterDuration(
+        tokens,
+        const Duration(milliseconds: 120),
+        opacityOnly: true,
+      ),
+      curve: controlCenterMotionCurve,
+      child: section,
       builder: (context, opacity, child) =>
           Opacity(opacity: opacity, child: child),
     );
@@ -688,9 +695,7 @@ class _ControlCenterNav extends StatelessWidget {
     final tokens = VelaAppearanceScope.of(context);
     return Container(
       width: width,
-      color: tokens.oledPureBlack
-          ? tokens.insetSurfaceColor
-          : const Color(0xFF101218),
+      color: tokens.insetSurfaceColor,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
@@ -711,7 +716,7 @@ class _ControlCenterNav extends StatelessWidget {
               ),
             ),
           ),
-          const Divider(height: 1, color: Color(0x14FFFFFF)),
+          Divider(height: 1, color: tokens.hairlineBorderColor),
           Expanded(
             child: SingleChildScrollView(
               padding: const EdgeInsets.symmetric(vertical: 8),
@@ -753,51 +758,45 @@ class _NavItem extends StatelessWidget {
     final accent = VelaAppearanceScope.of(context).accentColor;
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-      child: MouseRegion(
-        cursor: SystemMouseCursors.click,
-        child: GestureDetector(
-          key: ValueKey<String>('control-center-nav-${section.name}'),
-          behavior: HitTestBehavior.opaque,
-          onTap: onTap,
-          child: Container(
-            padding: EdgeInsets.symmetric(
-              horizontal: compact ? 9 : 11,
-              vertical: 9,
+      child: Semantics(
+        key: ValueKey<String>('control-center-nav-${section.name}'),
+        selected: active,
+        child: OutlinedButton(
+          onPressed: onTap,
+          style: OutlinedButton.styleFrom(
+            alignment: AlignmentDirectional.centerStart,
+            padding: EdgeInsets.symmetric(horizontal: compact ? 9 : 11, vertical: 9),
+            minimumSize: const Size.fromHeight(36),
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            foregroundColor: accent,
+            backgroundColor: active ? accent.withValues(alpha: 0.16) : Colors.transparent,
+            shape: const RoundedRectangleBorder(borderRadius: VelaVisualTokensFlutterX.controlRadius),
+          ).copyWith(
+            animationDuration: controlCenterDuration(
+              VelaAppearanceScope.of(context), const Duration(milliseconds: 120),
             ),
-            decoration: BoxDecoration(
-              color: active
-                  ? accent.withValues(alpha: 0.16)
-                  : Colors.transparent,
-              borderRadius: BorderRadius.circular(9),
-              border: Border.all(
-                color: active
-                    ? accent.withValues(alpha: 0.55)
-                    : Colors.transparent,
-              ),
-            ),
-            child: Row(
-              children: <Widget>[
-                Icon(
-                  section.icon,
-                  size: 16,
-                  color: active ? accent : Colors.white54,
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    section.label,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: active ? Colors.white : Colors.white60,
-                      fontSize: compact ? 11 : 12,
-                      fontWeight:
-                          active ? FontWeight.w700 : FontWeight.w500,
-                    ),
+            side: WidgetStateProperty.resolveWith((states) {
+              if (states.contains(WidgetState.focused)) return BorderSide(color: accent, width: 2);
+              return BorderSide(color: active ? accent.withValues(alpha: 0.55) : Colors.transparent);
+            }),
+          ),
+          child: Row(
+            children: [
+              Icon(section.icon, size: 16, color: active ? accent : Colors.white54),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  section.label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: active ? Colors.white : Colors.white60,
+                    fontSize: compact ? 11 : 12,
+                    fontWeight: active ? FontWeight.w700 : FontWeight.w500,
                   ),
                 ),
-              ],
-            ),
+              ),
+            ],
           ),
         ),
       ),
