@@ -284,7 +284,8 @@ class ControlCenterDropdown<T> extends StatelessWidget {
                     : item.value == value
                     ? tokens.accentColor
                     : Colors.white,
-                fontWeight: FontWeight.w400,
+                fontSize: VelaTypographyTokens.label,
+                fontWeight: FontWeight.w500,
               ),
             ),
           ),
