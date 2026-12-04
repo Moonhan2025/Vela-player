@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:vela_core/vela_core.dart';
 
 import '../../app/vela_player_controller.dart';
+import '../../danmaku/vela_danmaku_pipeline.dart';
 import '../../quality/windows_proxy_resolver.dart';
 import '../../startup/startup_env_probe.dart';
 import '../enhancement_status_capsule.dart';
@@ -74,6 +75,9 @@ class _DiagnosticsPaneState extends State<DiagnosticsPane> {
           widget.controller.managedRuntimeState.value.managedRootDisplay,
     );
     final extra = StringBuffer()
+      ..writeln(
+        '弹幕侧车: ${_sidecarLabel(widget.controller.sidecarLifecycle?.state)}',
+      )
       ..writeln()
       ..writeln('--- 增强状态（NVIDIA AI 增强 · AJI 原生加速）---')
       ..writeln('激活: ${status.activation.name}')
@@ -134,6 +138,15 @@ class _DiagnosticsPaneState extends State<DiagnosticsPane> {
     if (raw.isEmpty) return '未绑定';
     return StartupDiagnosticsSummary.redact(raw);
   }
+
+  String _sidecarLabel(SidecarLifecycleState? state) => switch (state) {
+    SidecarLifecycleState.idle => '未启动（idle）',
+    SidecarLifecycleState.starting => '启动中（starting）',
+    SidecarLifecycleState.running => '运行中（running）',
+    SidecarLifecycleState.stopped => '已停止（stopped）',
+    SidecarLifecycleState.external => '外部服务（external）',
+    null => '未配置',
+  };
 
   String _runtimeSourceLabel(EnhancementRuntimeSource source) {
     return switch (source) {
@@ -431,6 +444,11 @@ class _DiagnosticsPaneState extends State<DiagnosticsPane> {
     );
   }
 
+  Stream<SidecarLifecycleState>? get _sidecarChanges {
+    final pipeline = widget.controller.danmakuPipeline;
+    return pipeline is VelaDanmakuPipeline ? pipeline.sidecarStateChanges : null;
+  }
+
   Widget _buildSummaryCard() => ControlCenterCard(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -456,6 +474,17 @@ class _DiagnosticsPaneState extends State<DiagnosticsPane> {
                     monospace: true,
                   );
                 },
+              ),
+              StreamBuilder<SidecarLifecycleState>(
+                stream: _sidecarChanges,
+                builder: (context, _) => VelaSettingRow(
+                  label: '弹幕侧车',
+                  control: Text(
+                    _sidecarLabel(widget.controller.sidecarLifecycle?.state),
+                    key: const ValueKey('diagnostics-sidecar-state'),
+                    style: const TextStyle(fontSize: VelaTypographyTokens.label),
+                  ),
+                ),
               ),
               Align(
                 alignment: Alignment.centerLeft,

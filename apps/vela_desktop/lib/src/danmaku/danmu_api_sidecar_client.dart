@@ -202,9 +202,13 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
     this.circuitFailureThreshold = 3,
     this.circuitCooldown = const Duration(seconds: 30),
     DateTime Function()? clock,
+    Timer Function(Duration, void Function())? idleTimer,
+    this._startProcess,
+    this._probePort,
   })  : _client = httpClient ?? http.Client(),
         _servers = _normalizeServers(serverEndpoints, baseEndpoint),
-        _clock = clock ?? DateTime.now;
+        _clock = clock ?? DateTime.now,
+        _createIdleTimer = idleTimer ?? Timer.new;
 
   final String baseEndpoint;
   final String launcherPath;
@@ -214,6 +218,9 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
   /// Injectable wall clock so deterministic tests can drive the deadline and
   /// circuit-breaker budgets without real waiting.
   final DateTime Function() _clock;
+  final Timer Function(Duration, void Function()) _createIdleTimer;
+  final Future<Process?> Function()? _startProcess;
+  final Future<bool> Function()? _probePort;
 
   /// Per-endpoint timeout for a single anime search request.
   final Duration searchRequestTimeout;
@@ -252,11 +259,17 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
 
   Process? _spawnedProcess;
   Future<bool>? _ensureFuture;
-  Future<bool>? _launchFuture;
+  Future<void>? _stopFuture;
+  Future<void>? _disposeFuture;
   IOSink? _logSink;
-  bool _spawnExited = false;
+  Timer? _idleTimer;
+  DateTime? _lastActivity;
+  int _activeRequests = 0;
+  int _generation = 0;
+  bool _lowMemoryMode = false;
   bool _disposed = false;
-  SidecarLifecycleState _settledState = SidecarLifecycleState.idle;
+  final _stateChanges = StreamController<SidecarLifecycleState>.broadcast();
+  SidecarLifecycleState _state = SidecarLifecycleState.idle;
   int? _spawnExitCode;
   String _lastError = '';
   String _sidecarLogPath = '';
@@ -268,10 +281,48 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
   bool get isConfigured => _servers.isNotEmpty;
 
   @override
-  SidecarLifecycleState get state {
-    if (_disposed) return SidecarLifecycleState.stopped;
-    if (_ensureFuture != null) return SidecarLifecycleState.starting;
-    return _settledState;
+  SidecarLifecycleState get state => _state;
+
+  Stream<SidecarLifecycleState> get stateChanges => _stateChanges.stream;
+
+  void _setState(SidecarLifecycleState value) {
+    if (_state == value) return;
+    _state = value;
+    _stateChanges.add(value);
+  }
+
+  void setLowMemoryMode(bool enabled) {
+    if (_lowMemoryMode == enabled || _disposed) return;
+    _lowMemoryMode = enabled;
+    _scheduleIdleStop();
+  }
+
+  void _recordActivity() {
+    _lastActivity = _clock();
+    _scheduleIdleStop();
+  }
+
+  void _scheduleIdleStop() {
+    _idleTimer?.cancel();
+    final lastActivity = _lastActivity;
+    if (state != SidecarLifecycleState.running ||
+        _activeRequests > 0 || lastActivity == null) {
+      return;
+    }
+    final window = _lowMemoryMode
+        ? const Duration(minutes: 1)
+        : const Duration(minutes: 5);
+    final remaining = window - _clock().difference(lastActivity);
+    _idleTimer = _createIdleTimer(
+      remaining.isNegative ? Duration.zero : remaining,
+      () {
+        if (_clock().difference(lastActivity) < window) {
+          _scheduleIdleStop();
+        } else {
+          unawaited(stop());
+        }
+      },
+    );
   }
 
   /// Human-readable reason the sidecar could not be started, empty if none.
@@ -350,112 +401,141 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
   /// Transport errors are contained here so one failed endpoint can never
   /// abort a fan-out that other endpoints may satisfy.
   Future<_ServerOutcome<T>> _guarded<T>(
+    int generation,
     DanmuServer server,
     Duration budget,
     Future<T> Function(Duration budget) call,
   ) async {
-    if (budget <= Duration.zero) return _ServerOutcome<T>.skipped();
+    if (!_isCurrent(generation) || budget <= Duration.zero) {
+      return _ServerOutcome<T>.skipped();
+    }
     final breaker = _breakerFor(server.url);
     if (!breaker.tryAcquire()) return _ServerOutcome<T>.skipped();
+    _activeRequests++;
+    _recordActivity();
     try {
       final value = await call(budget);
       breaker.recordSuccess();
+      if (!_isCurrent(generation)) return _ServerOutcome<T>.skipped();
       return _ServerOutcome<T>.success(value);
     } catch (_) {
       breaker.recordFailure();
       return _ServerOutcome<T>.failure();
+    } finally {
+      _activeRequests--;
+      _recordActivity();
     }
   }
 
   /// Ensures the sidecar is listening, starting it directly from the bundled
   /// node runtime when needed.
-  ///
-  /// The old VBS -> PowerShell -> node chain discarded all diagnostics and
-  /// probed once after 900 ms, so a slow cold start looked exactly like "no
-  /// danmaku found". This path keeps stdout/stderr mirrored, polls the TCP
-  /// port for up to 15 s and surfaces the failure reason to the UI.
   @override
   Future<bool> ensureSidecarAvailable() {
-    if (!isConfigured) return Future<bool>.value(false);
+    if (!isConfigured || _disposed) return Future<bool>.value(false);
+    final stopping = _stopFuture;
+    if (stopping != null) {
+      final generation = _generation;
+      return stopping.then((_) {
+        if (!_isCurrent(generation)) return false;
+        return ensureSidecarAvailable();
+      });
+    }
+    if (state == SidecarLifecycleState.running) {
+      _recordActivity();
+      return Future<bool>.value(true);
+    }
     final inFlight = _ensureFuture;
     if (inFlight != null) return inFlight;
-    final future = _ensureSidecarAvailableImpl().then((available) {
-      _settledState = !available
-          ? SidecarLifecycleState.stopped
-          : _spawnedProcess != null && !_spawnExited
-              ? SidecarLifecycleState.running
-              : SidecarLifecycleState.external;
-      return available;
-    });
-    _ensureFuture = future;
-    return future.whenComplete(() {
-      if (identical(_ensureFuture, future)) {
-        _ensureFuture = null;
-      }
-    });
+    _setState(SidecarLifecycleState.starting);
+    return _ensureFuture = _ensureSidecarAvailableImpl(_generation);
   }
 
-  Future<bool> _ensureSidecarAvailableImpl() async {
-    if (await _probeHealth()) {
-      _lastError = '';
-      // A healthy local sidecar must never stay permanently circuit-opened
-      // because it was still cold-starting during an earlier search.
-      _resetBreaker(_primary);
-      return true;
-    }
-    if (await _probeTcp()) {
-      _lastError = '';
-      _resetBreaker(_primary);
-      return true;
-    }
-    final pending = _launchFuture;
-    if (pending != null) return pending;
-    final future = _launchAndWait();
-    _launchFuture = future;
+  bool _isCurrent(int generation) => !_disposed && _generation == generation;
+
+  Future<bool> _ensureSidecarAvailableImpl(int generation) async {
     try {
-      return await future;
-    } finally {
-      _launchFuture = null;
-    }
-  }
-
-  Future<bool> _launchAndWait() async {
-    _lastError = '';
-    _spawnExited = false;
-    _spawnExitCode = null;
-    if (!await _spawnSidecar()) {
-      return false;
-    }
-    const attempts = 75; // 75 x 200 ms = 15 s
-    for (var i = 0; i < attempts; i++) {
-      if (await _probeTcp()) {
-        _lastError = '';
+      _lastError = '';
+      final reachable = await _probeHealth() ||
+          (_isCurrent(generation) && await _probeTcp());
+      if (!_isCurrent(generation)) return false;
+      if (reachable) {
         _resetBreaker(_primary);
+        _setState(SidecarLifecycleState.external);
         return true;
       }
-      if (_spawnExited) {
-        break;
+      final started = await _launchAndWait(generation);
+      if (!_isCurrent(generation)) return false;
+      if (!started || _spawnedProcess == null) {
+        await _stopOwnedProcess();
+        if (_isCurrent(generation)) _setState(SidecarLifecycleState.stopped);
+        return false;
       }
+      _resetBreaker(_primary);
+      _setState(SidecarLifecycleState.running);
+      _recordActivity();
+      return true;
+    } finally {
+      _ensureFuture = null;
+    }
+  }
+
+  Future<bool> _launchAndWait(int generation) async {
+    _spawnExitCode = null;
+    final start = _startProcess;
+    final process = await (start == null ? _spawnSidecar(generation) : start());
+    if (process == null) return false;
+    _spawnedProcess = process;
+    _attachProcess(process, mirrorLogs: start == null);
+    if (!_isCurrent(generation)) {
+      await _stopOwnedProcess();
+      return false;
+    }
+    final startup = Stopwatch()..start();
+    while (startup.elapsed < const Duration(seconds: 15)) {
+      if (!_isCurrent(generation)) return false;
+      if (!identical(_spawnedProcess, process)) break;
+      if (await _probeTcp()) return true;
+      if (!_isCurrent(generation)) return false;
       await Future<void>.delayed(const Duration(milliseconds: 200));
     }
     final exitSuffix =
         _spawnExitCode == null ? '' : '（进程已退出，code=$_spawnExitCode）';
-    _lastError = 'danmu_api 未在 15 秒内监听 $_probeHost:$_sidecarPort$exitSuffix';
+    _lastError = 'danmu_api 未能在启动窗口内监听$exitSuffix';
     _appendLog('[vela] $_lastError');
     return false;
   }
 
-  Future<bool> _spawnSidecar() async {
+  // Windows Process.kill terminates Node without running its signal handlers.
+  // EOF on the owned child's stdin invokes the server's normal cleanup path,
+  // even if the player exits before its Dart shutdown futures can finish.
+  static const _nodeBootstrap = '''
+const { pathToFileURL } = require('node:url');
+const ready = import(pathToFileURL(process.argv[1]).href);
+process.stdin.once('end', async () => {
+  setTimeout(() => process.exit(1), 2500).unref();
+  await ready;
+  if (!process.emit('SIGTERM')) process.exit(0);
+});
+process.stdin.resume();
+ready.catch((error) => {
+  console.error(error);
+  process.exit(1);
+});
+''';
+
+  Future<Process?> _spawnSidecar(int generation) async {
     final launcher = launcherPath.trim();
     if (launcher.isEmpty || !await File(launcher).exists()) {
-      _lastError = '未找到侧车启动器：${launcher.isEmpty ? '(未配置)' : launcher}';
-      return false;
+      _lastError = '未找到侧车启动器';
+      return null;
     }
-    final sidecarDir = p.dirname(launcher);
+    final sidecarDir = p.dirname(p.absolute(launcher));
     final serverEntry = p.join(sidecarDir, 'danmu_api', 'server.js');
     if (!await File(serverEntry).exists()) {
-      _lastError = '未找到 danmu_api/server.js：$serverEntry';
-      return _spawnLegacyLauncher(launcher);
+      // Detached launchers cannot return an owned Node handle. A detached
+      // instance already listening is discovered by the probe above.
+      _lastError = '未找到 danmu_api/server.js';
+      return null;
     }
     final envNode = (Platform.environment['VELA_NODE_BIN'] ?? '').trim();
     final candidates = <String>[
@@ -463,87 +543,64 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
       if (envNode.isNotEmpty) envNode,
       'node.exe',
     ];
-    final failures = <String>[];
+    var failedToStart = false;
     for (final candidate in candidates) {
       if (p.isAbsolute(candidate) && !await File(candidate).exists()) {
         continue;
       }
+      if (!_isCurrent(generation)) return null;
       try {
-        final process = await Process.start(
+        return await Process.start(
           candidate,
-          <String>[serverEntry],
+          <String>[
+            '--input-type=commonjs',
+            '--eval',
+            _nodeBootstrap,
+            '--',
+            serverEntry,
+          ],
           workingDirectory: sidecarDir,
           runInShell: false,
         );
-        _spawnedProcess = process;
-        _attachProcess(process);
-        _appendLog(
-          '[vela] spawned "$candidate" "$serverEntry" '
-          '(pid=${process.pid}, cwd=$sidecarDir)',
-        );
-        return true;
-      } catch (error) {
-        failures.add('$candidate: $error');
+      } on ProcessException {
+        failedToStart = true;
       }
     }
-    _lastError = failures.isEmpty
-        ? '未找到 Node 运行时（可设置 VELA_NODE_BIN 或随包放置 node.exe）'
-        : 'Node 启动失败：${failures.join('; ')}';
+    _lastError = failedToStart
+        ? 'Node 启动失败'
+        : '未找到 Node 运行时（可设置 VELA_NODE_BIN 或随包放置 node.exe）';
     _appendLog('[vela] $_lastError');
-    return false;
+    return null;
   }
 
-  Future<bool> _spawnLegacyLauncher(String launcher) async {
-    try {
-      if (launcher.toLowerCase().endsWith('.vbs')) {
-        await Process.start(
-          'wscript.exe',
-          <String>['//B', launcher],
-          mode: ProcessStartMode.detached,
-        );
-      } else if (launcher.toLowerCase().endsWith('.ps1')) {
-        await Process.start(
-          'powershell.exe',
-          <String>['-NoProfile', '-WindowStyle', 'Hidden', '-File', launcher],
-          mode: ProcessStartMode.detached,
-        );
-      } else {
-        _lastError = '不支持的侧车启动器：$launcher';
-        return false;
+  void _attachProcess(Process process, {required bool mirrorLogs}) {
+    if (mirrorLogs) {
+      _sidecarLogPath = p.join(Directory.systemTemp.path, 'vela_danmu_api.log');
+      try {
+        _logSink ??= File(_sidecarLogPath).openWrite(mode: FileMode.append);
+        unawaited(_logSink!.done.then<void>((_) {}, onError: (Object _) {}));
+        _appendLog('[vela] sidecar started at ${_clock().toIso8601String()}');
+      } catch (_) {
+        _logSink = null;
       }
-      _appendLog('[vela] fallback launcher "$launcher"');
-      return true;
-    } catch (error) {
-      _lastError = '侧车启动失败：$error';
-      return false;
-    }
-  }
-
-  void _attachProcess(Process process) {
-    _sidecarLogPath = p.join(Directory.systemTemp.path, 'vela_danmu_api.log');
-    try {
-      _logSink ??= File(_sidecarLogPath).openWrite(mode: FileMode.append);
-      _logSink!
-          .writeln('[vela] sidecar started ${DateTime.now().toIso8601String()}');
-      unawaited(_logSink!.flush());
-    } catch (_) {
-      _logSink = null;
     }
     process.stdout
-        .transform(utf8.decoder)
+        .transform(const Utf8Decoder(allowMalformed: true))
         .transform(const LineSplitter())
         .listen((line) => _appendLog('[out] $line'));
     process.stderr
-        .transform(utf8.decoder)
+        .transform(const Utf8Decoder(allowMalformed: true))
         .transform(const LineSplitter())
         .listen((line) => _appendLog('[err] $line'));
     unawaited(
       process.exitCode.then((code) {
-        _spawnExited = true;
-        _spawnExitCode = code;
-        if (identical(_spawnedProcess, process) &&
-            _settledState == SidecarLifecycleState.running) {
-          _settledState = SidecarLifecycleState.stopped;
+        if (identical(_spawnedProcess, process)) {
+          _spawnedProcess = null;
+          _spawnExitCode = code;
+          if (state == SidecarLifecycleState.running) {
+            _idleTimer?.cancel();
+            _setState(SidecarLifecycleState.stopped);
+          }
         }
         _appendLog('[vela] sidecar exited code=$code');
       }),
@@ -555,7 +612,7 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
     if (sink == null) return;
     try {
       sink.writeln(line);
-      unawaited(sink.flush());
+      unawaited(sink.flush().then<void>((_) {}, onError: (Object _) {}));
     } catch (_) {
       // Log mirroring is best-effort.
     }
@@ -573,6 +630,8 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
   }
 
   Future<bool> _probeTcp() async {
+    final probe = _probePort;
+    if (probe != null) return probe();
     try {
       final socket = await Socket.connect(
         _probeHost,
@@ -593,7 +652,7 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
 
   int get _sidecarPort {
     final uri = Uri.tryParse(_primary);
-    return uri != null && uri.hasPort ? uri.port : 9321;
+    return uri?.port ?? 9321;
   }
 
   /// Resolves the best (richest) comment pool for [fileNameForMatch] across
@@ -613,6 +672,7 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
     Duration? deadlineOverride,
   }) async {
     if (!isConfigured) return null;
+    final generation = _generation;
 
     // One wall-clock budget covers search, hash fallback and the comment fetch
     // so a wedged proxy can never stack the old 15 s + 10 s + 20 s worst case.
@@ -630,6 +690,7 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
       // 4 vs the correct season-2 episode 6 for absolute 20).
       candidates.addAll(
         await _resolveViaSearch(
+          generation: generation,
           titles: _searchTitles(title, fileName, extraTitles),
           episodeNumber: fallbackEpisodeNumber,
           startedAt: startedAt,
@@ -641,6 +702,7 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
     if (candidates.isEmpty) {
       candidates.addAll(
         await _matchAcrossServers(
+          generation: generation,
           fileName: fileName,
           fileHash16Mb: fileHash16Mb,
           fileSizeBytes: fileSizeBytes,
@@ -677,6 +739,7 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
           commentRequestTimeout,
         );
         final outcome = await _guarded(
+          generation,
           candidate.server,
           budget,
           (timeout) => _fetchCommentsOn(
@@ -693,6 +756,7 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
       }),
     );
 
+    if (!_isCurrent(generation)) return null;
     _EpisodeCandidate? best;
     List<DanmakuComment>? bestComments;
     for (final entry in fetched) {
@@ -754,6 +818,7 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
     Duration? deadlineOverride,
   }) async {
     if (!isConfigured || bangumiId <= 0 || episodeNumber <= 0) return null;
+    final generation = _generation;
     final target = _resolveTargetServer(serverUrl, fallbackLabel: serverLabel);
     final effectiveDeadline = deadlineOverride ?? matchDeadline;
     final startedAt = _clock();
@@ -764,6 +829,7 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
       episodeRequestTimeout,
     );
     final episodesOutcome = await _guarded(
+      generation,
       target,
       episodesBudget,
       (timeout) => _fetchEpisodesOn(target, '$bangumiId', timeout: timeout),
@@ -786,6 +852,7 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
       commentRequestTimeout,
     );
     final commentsOutcome = await _guarded(
+      generation,
       target,
       commentsBudget,
       (timeout) => _fetchCommentsOn(
@@ -796,7 +863,7 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
       ),
     );
     final comments = commentsOutcome.value ?? const <DanmakuComment>[];
-    if (comments.isEmpty) return null;
+    if (comments.isEmpty || !_isCurrent(generation)) return null;
 
     final title = (bangumiTitle ?? '').trim();
     final label = title.isEmpty
@@ -835,6 +902,7 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
   }
 
   Future<List<_EpisodeCandidate>> _matchAcrossServers({
+    required int generation,
     required String fileName,
     String? fileHash16Mb,
     int fileSizeBytes = 0,
@@ -857,6 +925,7 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
           matchRequestTimeout,
         );
         return _guarded(
+          generation,
           server,
           budget,
           (timeout) => _matchOnServer(server, body, timeout: timeout),
@@ -967,6 +1036,7 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
   }
 
   Future<List<_EpisodeCandidate>> _resolveViaSearch({
+    required int generation,
     required List<String> titles,
     required int episodeNumber,
     required DateTime startedAt,
@@ -987,6 +1057,7 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
           searchRequestTimeout,
         );
         return _guarded(
+          generation,
           query.server,
           budget,
           (timeout) =>
@@ -1054,6 +1125,7 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
         final budget =
             _remainingBudget(startedAt, episodeDeadline, episodeRequestTimeout);
         return _guarded(
+          generation,
           entry.server,
           budget,
           (timeout) => _fetchEpisodesOn(
@@ -1260,6 +1332,7 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
     if (!isConfigured || trimmed.isEmpty) {
       return const <DanmuAnimeSearchResult>[];
     }
+    final generation = _generation;
     final targets = server != null && server.trim().isNotEmpty
         ? <DanmuServer>[
             (url: _normalizeUrl(server), label: ''),
@@ -1274,14 +1347,18 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
           searchRequestTimeout,
         );
         final outcome = await _guarded(
+          generation,
           target,
           budget,
           (timeout) => _searchAnimeOn(target, trimmed, timeout: timeout),
         );
-        _emitBatch(target, outcome.value, onPartialResults);
+        if (_isCurrent(generation)) {
+          _emitBatch(target, outcome.value, onPartialResults);
+        }
         return outcome;
       }),
     );
+    if (!_isCurrent(generation)) return const <DanmuAnimeSearchResult>[];
     final out = <DanmuAnimeSearchResult>[];
     final seen = <String>{};
     for (var i = 0; i < targets.length; i++) {
@@ -1383,6 +1460,7 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
         ? (url: _normalizeUrl(server), label: '')
         : (_servers.first);
     final outcome = await _guarded(
+      _generation,
       target,
       episodeRequestTimeout,
       (timeout) => _fetchEpisodesOn(target, trimmed, timeout: timeout),
@@ -1462,6 +1540,7 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
         ? timeoutOverride
         : commentRequestTimeout;
     final outcome = await _guarded(
+      _generation,
       target,
       budget,
       (timeout) => _fetchCommentsOn(
@@ -1495,22 +1574,53 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
     );
   }
 
-  void dispose() {
+  Future<void> _stopOwnedProcess() async {
+    final process = _spawnedProcess;
+    if (process == null) return;
+    _spawnedProcess = null;
+    unawaited(process.stdin.close().then<void>((_) {}, onError: (Object _) {}));
+    try {
+      await process.exitCode.timeout(const Duration(seconds: 3));
+    } on TimeoutException {
+      process.kill(ProcessSignal.sigkill);
+      await process.exitCode;
+    }
+  }
+
+  /// Withdraw the current startup or reap this client's child. A listening
+  /// endpoint discovered without an owned handle stays available to its owner.
+  Future<void> stop() {
+    _generation++;
+    _breakers.clear();
+    _idleTimer?.cancel();
+    final stopping = _stopFuture;
+    if (stopping != null) return stopping;
+    final starting = _ensureFuture;
+    if (starting == null && _spawnedProcess == null) {
+      return Future<void>.value();
+    }
+    _setState(SidecarLifecycleState.stopped);
+    return _stopFuture = Future.wait<void>([
+      _stopOwnedProcess(),
+      if (starting != null) starting.then<void>((_) {}),
+    ]).then<void>((_) {}).whenComplete(() => _stopFuture = null);
+  }
+
+  Future<void> dispose() => _disposeFuture ??= _dispose();
+
+  Future<void> _dispose() async {
     _disposed = true;
     _client.close();
-    final process = _spawnedProcess;
-    _spawnedProcess = null;
-    if (process != null && !_spawnExited) {
-      try {
-        process.kill();
-      } catch (_) {
-        // Best-effort shutdown; the next launch reuses or restarts the port.
-      }
-    }
+    final stopping = stop();
+    _setState(SidecarLifecycleState.stopped);
+    await stopping;
     final sink = _logSink;
     _logSink = null;
-    if (sink != null) {
-      unawaited(sink.close());
+    try {
+      await sink?.close();
+    } catch (_) {
+      // Log mirroring is best-effort.
     }
+    unawaited(_stateChanges.close());
   }
 }

@@ -6,13 +6,13 @@
 ;     /DPAYLOAD_DIR="<staging/Vela>" \
 ;     /DOUTPUT_FILE="<output-dir>/Vela-Setup-m5.exe" \
 ;     /DPAYLOAD_SIZE_KB=<kb> \
-;     /DAPP_VERSION=0.8.0 \
-;     /DAPP_VERSION_QUAD=0.8.0.0 \
+;     /DAPP_VERSION=0.10.0 \
+;     /DAPP_VERSION_QUAD=0.10.0.0 \
 ;     packaging/vela_installer.nsi
 ;
 ; 约束：
 ; - 仅按当前用户安装到 $LOCALAPPDATA\Programs\Vela，不触发 UAC。
-; - 卸载只删除安装目录、快捷方式与卸载登记项；
+; - 卸载删除安装目录、快捷方式及本安装器登记的当前用户注册表项；
 ;   %LOCALAPPDATA%\Vela（观看记录与用户弹幕）永远保留。
 ; - 静默安装预检失败时不弹窗，退出码 2 并写入 %TEMP%\vela_setup_precheck.log。
 ; - APP_VERSION / APP_VERSION_QUAD / OUTPUT_FILE 均可由 /D 覆盖；
@@ -39,10 +39,10 @@ SetCompressor /SOLID lzma
   !define PAYLOAD_SIZE_KB 0
 !endif
 !ifndef APP_VERSION
-  !define APP_VERSION "0.8.0"
+  !define APP_VERSION "0.10.0"
 !endif
 !ifndef APP_VERSION_QUAD
-  !define APP_VERSION_QUAD "0.8.0.0"
+  !define APP_VERSION_QUAD "0.10.0.0"
 !endif
 !ifndef ICON_FILE
   !define ICON_FILE "..\apps\vela_desktop\windows\runner\resources\app_icon.ico"
@@ -52,6 +52,9 @@ SetCompressor /SOLID lzma
 !define APP_PUBLISHER "Moonhan2025"
 !define APP_EXE "vela_desktop.exe"
 !define UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Vela"
+!define VIDEO_PROGID "Vela.Video"
+!define VIDEO_CLASS "Software\Classes\${VIDEO_PROGID}"
+!define CAPABILITIES "Software\Vela\Capabilities"
 
 Name "${APP_NAME}"
 OutFile "${OUTPUT_FILE}"
@@ -84,6 +87,7 @@ VIAddVersionKey "LegalCopyright" "MIT License"
 
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_DIRECTORY
+!insertmacro MUI_PAGE_COMPONENTS
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
 
@@ -125,7 +129,35 @@ vulkan_ok:
   ${EnableX64FSRedirection}
 FunctionEnd
 
+!macro VideoExtensions ACTION
+  !insertmacro ${ACTION} ".mkv"
+  !insertmacro ${ACTION} ".mp4"
+  !insertmacro ${ACTION} ".webm"
+  !insertmacro ${ACTION} ".avi"
+  !insertmacro ${ACTION} ".mov"
+  !insertmacro ${ACTION} ".flv"
+  !insertmacro ${ACTION} ".m2ts"
+  !insertmacro ${ACTION} ".ts"
+!macroend
+
+!macro RegisterVideoExtension EXT
+  WriteRegStr HKCU "Software\Classes\${EXT}\OpenWithProgids" "${VIDEO_PROGID}" ""
+  WriteRegStr HKCU "${CAPABILITIES}\FileAssociations" "${EXT}" "${VIDEO_PROGID}"
+!macroend
+
+!macro UnregisterVideoExtension EXT
+  DeleteRegValue HKCU "Software\Classes\${EXT}\OpenWithProgids" "${VIDEO_PROGID}"
+  DeleteRegKey /ifempty HKCU "Software\Classes\${EXT}\OpenWithProgids"
+  DeleteRegKey /ifempty HKCU "Software\Classes\${EXT}"
+!macroend
+
+!macro RefreshFileAssociations
+  ; SHCNE_ASSOCCHANGED / SHCNF_IDLIST: refresh the Shell association and icon caches.
+  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
+!macroend
+
 Section "Vela" SecInstall
+  SectionIn RO
   SetOutPath "$INSTDIR"
   File /r "${PAYLOAD_DIR}\*"
 
@@ -146,6 +178,17 @@ Section "Vela" SecInstall
   WriteRegDWORD HKCU "${UNINST_KEY}" "NoRepair" 1
 SectionEnd
 
+Section /o "在「打开方式」和系统默认应用中显示 Vela" SecFileAssociations
+  WriteRegStr HKCU "${VIDEO_CLASS}" "" "Vela 视频"
+  WriteRegStr HKCU "${VIDEO_CLASS}\DefaultIcon" "" '"$INSTDIR\${APP_EXE}",0'
+  WriteRegStr HKCU "${VIDEO_CLASS}\shell\open\command" "" '"$INSTDIR\${APP_EXE}" "%1"'
+  WriteRegStr HKCU "${CAPABILITIES}" "ApplicationName" "${APP_NAME}"
+  WriteRegStr HKCU "${CAPABILITIES}" "ApplicationDescription" "Vela 看番播放器"
+  !insertmacro VideoExtensions RegisterVideoExtension
+  WriteRegStr HKCU "Software\RegisteredApplications" "${APP_NAME}" "${CAPABILITIES}"
+  !insertmacro RefreshFileAssociations
+SectionEnd
+
 Section "Uninstall"
   SetShellVarContext current
 
@@ -153,6 +196,12 @@ Section "Uninstall"
   RMDir /r "$SMPROGRAMS\Vela"
 
   DeleteRegKey HKCU "${UNINST_KEY}"
+  DeleteRegValue HKCU "Software\RegisteredApplications" "${APP_NAME}"
+  DeleteRegKey HKCU "${CAPABILITIES}"
+  DeleteRegKey /ifempty HKCU "Software\Vela"
+  !insertmacro VideoExtensions UnregisterVideoExtension
+  DeleteRegKey HKCU "${VIDEO_CLASS}"
+  !insertmacro RefreshFileAssociations
 
   RMDir /r "$INSTDIR"
 SectionEnd
