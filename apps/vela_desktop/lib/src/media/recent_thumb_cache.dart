@@ -1,5 +1,8 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:isolate';
+import 'dart:math' as math;
+import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/widgets.dart';
@@ -11,23 +14,37 @@ import '../config/vela_data_dir.dart';
 import 'bangumi_search_client.dart';
 import 'local_file_media_source_provider.dart';
 
-/// Disk-backed home covers. Only prepared files are handed to the home view.
+/// Bounded disk-backed home covers. Pixel scaling and the final disk commit of
+/// oversized images run on a background isolate; decoding and PNG encoding use
+/// the engine's asynchronous image codecs. Only prepared files reach the home
+/// view, and every cache or platform failure is fail-open.
 class RecentThumbCache {
   RecentThumbCache({
     VelaDataDir? dataDir,
     this.maxEntries = 60,
+    this.maxTotalBytes = RecentThumbCache.defaultMaxTotalBytes,
+    this.maxImageDimension = RecentThumbCache.defaultMaxImageDimension,
     this._coverClient,
     this._coverTimeout = const Duration(seconds: 5),
-  })
-    : assert(maxEntries > 0),
-      _directory = Directory((dataDir ?? VelaDataDir.current()).child('thumbs'));
+  }) : assert(maxEntries > 0),
+       assert(maxTotalBytes > 0),
+       assert(maxImageDimension > 0),
+       _directory = Directory(
+         (dataDir ?? VelaDataDir.current()).child('thumbs'),
+       );
 
   static const int homeEntryLimit = 8;
+  static const int defaultMaxTotalBytes = 32 * 1024 * 1024;
+  static const int defaultMaxImageDimension = 720;
+
   static final _safeKey = RegExp(r'^[0-9a-f]{16}$');
+  static final _coverFileName = RegExp(r'^(?:bgm_)?[0-9a-f]{16}\.jpg$');
   static int _tempSequence = 0;
 
   final Directory _directory;
   final int maxEntries;
+  final int maxTotalBytes;
+  final int maxImageDimension;
   final http.Client? _coverClient;
   final Duration _coverTimeout;
   final _writes = <String, Future<File?>>{};
@@ -44,7 +61,7 @@ class RecentThumbCache {
   ) {
     final file = _fileFor(key);
     if (file == null) return Future<File?>.value();
-    return _store(file, encode, _hasJpegMarkers);
+    return _store(file, encode);
   }
 
   Future<File?> ensureRemoteCover(String key, String coverUrl) async {
@@ -78,7 +95,7 @@ class RecentThumbCache {
           unawaited(clientFuture.then((client) => client.close()));
         }
       }
-    }, _isDecodableImage, bangumi: true);
+    });
     if (cover == null) _failedCoverUrls.add(url);
     return cover;
   }
@@ -86,11 +103,9 @@ class RecentThumbCache {
   Future<File?> _store(
     File file,
     Future<bool> Function(String tempPath) encode,
-    Future<bool> Function(File file) validate, {
-    bool bangumi = false,
-  }) => _writes.putIfAbsent(file.path, () async {
+  ) => _writes.putIfAbsent(file.path, () async {
     try {
-      return await _write(file, encode, validate, bangumi: bangumi);
+      return await _write(file, encode);
     } finally {
       _writes.remove(file.path);
     }
@@ -99,77 +114,79 @@ class RecentThumbCache {
   Future<File?> _write(
     File file,
     Future<bool> Function(String tempPath) encode,
-    Future<bool> Function(File file) validate, {
-    required bool bangumi,
-  }) async {
+  ) async {
     final temp = File('${file.path}.$pid.${_tempSequence++}.tmp');
+    final scaled = File('${file.path}.$pid.${_tempSequence++}.scaled.tmp');
     try {
-      if (await validate(file)) return file;
+      if (await _isUsableCover(file)) {
+        // A hit refreshes the LRU access order for this file only.
+        await _touch(file);
+        return file;
+      }
       await _directory.create(recursive: true);
-      if (!await encode(temp.path) || !await validate(temp)) return null;
-      final cover = await temp.rename(file.path);
-      await _prune(bangumi: bangumi);
-      return cover;
+      if (!await encode(temp.path)) return null;
+      final result = await _prepareCover(
+        temp.path,
+        scaled.path,
+        maxImageDimension,
+      );
+      if (!result.ok) return null;
+      if (result.downscaled) {
+        await scaled.rename(file.path);
+      } else {
+        await temp.rename(file.path);
+      }
+      await _prune();
+      return file;
     } catch (_) {
       return null;
     } finally {
       await _deleteIfPresent(temp);
+      await _deleteIfPresent(scaled);
     }
   }
 
-  Future<bool> _isDecodableImage(File file) async {
+  Future<bool> _isUsableCover(File file) async {
     try {
-      final codec = await ui.instantiateImageCodec(await file.readAsBytes());
-      try {
-        final frame = await codec.getNextFrame();
-        frame.image.dispose();
-        return true;
-      } finally {
-        codec.dispose();
+      final stat = await file.stat();
+      if (stat.type != FileSystemEntityType.file) return false;
+      if (stat.size <= 0) {
+        await _deleteIfPresent(file);
+        return false;
       }
+      final usable = await _coverIsDecodable(file.path);
+      if (!usable) await _deleteIfPresent(file);
+      return usable;
     } catch (_) {
       return false;
     }
   }
 
-  Future<bool> _hasJpegMarkers(File file) async {
+  Future<void> _prune() async {
     try {
-      final handle = await file.open();
-      try {
-        final length = await handle.length();
-        if (length < 4 ||
-            await handle.readByte() != 0xff ||
-            await handle.readByte() != 0xd8) {
-          return false;
+      final covers = <({File file, DateTime accessed, int size})>[];
+      await for (final entity in _directory.list(followLinks: false)) {
+        if (entity is! File || !_coverFileName.hasMatch(p.basename(entity.path))) {
+          continue;
         }
-        await handle.setPosition(length - 2);
-        return await handle.readByte() == 0xff &&
-            await handle.readByte() == 0xd9;
-      } finally {
-        await handle.close();
-      }
-    } on FileSystemException {
-      return false;
-    }
-  }
-
-  Future<void> _prune({required bool bangumi}) async {
-    try {
-      final covers = <({File file, DateTime accessed})>[];
-      await for (final file in _directory.list(followLinks: false)) {
-        if (file is! File || p.extension(file.path) != '.jpg') continue;
-        final name = p.basenameWithoutExtension(file.path);
-        if (bangumi && !name.startsWith('bgm_')) continue;
-        final key = bangumi ? name.substring(4) : name;
-        if (!_safeKey.hasMatch(key)) continue;
-        final stat = await file.stat();
-        if (stat.type == FileSystemEntityType.file) {
-          covers.add((file: file, accessed: stat.modified));
-        }
+        final stat = await entity.stat();
+        if (stat.type != FileSystemEntityType.file) continue;
+        covers.add((file: entity, accessed: stat.modified, size: stat.size));
       }
       covers.sort((a, b) => b.accessed.compareTo(a.accessed));
-      for (final cover in covers.skip(maxEntries)) {
-        await _deleteIfPresent(cover.file);
+      var kept = 0;
+      var keptBytes = 0;
+      for (final cover in covers) {
+        final withinEntries = kept < maxEntries;
+        // Always keep the newest entry so a single oversized cover is usable.
+        final withinBytes =
+            kept == 0 || keptBytes + cover.size <= maxTotalBytes;
+        if (withinEntries && withinBytes) {
+          kept++;
+          keptBytes += cover.size;
+        } else {
+          await _deleteIfPresent(cover.file);
+        }
       }
     } on FileSystemException {
       // The next successful write can retry eviction.
@@ -210,14 +227,22 @@ class RecentThumbCache {
     final decodes = Future.wait<void>(files.entries.map((entry) async {
       final file = entry.value;
       try {
-        if (!await file.exists() || !context.mounted) return;
+        final stat = await file.stat();
+        if (stat.type != FileSystemEntityType.file || stat.size <= 0) {
+          await _deleteIfPresent(file);
+          return;
+        }
+        if (!context.mounted) return;
         var failed = false;
         await precacheImage(
           FileImage(file),
           context,
           onError: (_, _) => failed = true,
         );
-        if (failed) return;
+        if (failed) {
+          await _deleteIfPresent(file);
+          return;
+        }
         await _touch(file);
         ready[entry.key] = file;
       } catch (_) {
@@ -238,5 +263,181 @@ class RecentThumbCache {
     } on FileSystemException {
       // The cover may have been evicted after decoding.
     }
+  }
+}
+
+final class _CoverPrepResult {
+  const _CoverPrepResult(this.ok, [this.downscaled = false]);
+
+  final bool ok;
+  final bool downscaled;
+}
+
+/// Validates an encoded cover and downsamples oversized images before they
+/// reach the disk cache. Engine codecs stay on the root isolate; pixel scaling
+/// and the final file write run on a worker isolate.
+///
+/// Downsampled covers are re-encoded as PNG; the `.jpg` suffix is a stable
+/// cache-key name, not a format marker.
+Future<_CoverPrepResult> _prepareCover(
+  String sourcePath,
+  String scaledPath,
+  int maxDimension,
+) async {
+  ui.Codec? codec;
+  ui.Image? frame;
+  ui.Image? scaled;
+  try {
+    final bytes = await File(sourcePath).readAsBytes();
+    if (bytes.isEmpty) return const _CoverPrepResult(false);
+    codec = await ui.instantiateImageCodec(bytes);
+    frame = (await codec.getNextFrame()).image;
+    final width = frame.width;
+    final height = frame.height;
+    if (width <= 0 || height <= 0) return const _CoverPrepResult(false);
+    final longest = math.max(width, height);
+    if (longest <= maxDimension) return const _CoverPrepResult(true);
+
+    final scale = maxDimension / longest;
+    final targetWidth = math.max(
+      1,
+      math.min(maxDimension, (width * scale).round()),
+    );
+    final targetHeight = math.max(
+      1,
+      math.min(maxDimension, (height * scale).round()),
+    );
+    final rgba = await frame.toByteData(format: ui.ImageByteFormat.rawRgba);
+    if (rgba == null || rgba.lengthInBytes != width * height * 4) {
+      return const _CoverPrepResult(false);
+    }
+    final source = rgba.buffer.asUint8List(
+      rgba.offsetInBytes,
+      rgba.lengthInBytes,
+    );
+    final pixels = await Isolate.run(
+      () => _scaleRgbaArea(source, width, height, targetWidth, targetHeight),
+    );
+    scaled = await _decodeRgba(pixels, targetWidth, targetHeight);
+    final png = await scaled.toByteData(format: ui.ImageByteFormat.png);
+    if (png == null || png.lengthInBytes == 0) {
+      return const _CoverPrepResult(false);
+    }
+    final written = await Isolate.run(
+      () => _writeBytesSync(
+        scaledPath,
+        png.buffer.asUint8List(png.offsetInBytes, png.lengthInBytes),
+      ),
+    );
+    return _CoverPrepResult(written, written);
+  } catch (_) {
+    return const _CoverPrepResult(false);
+  } finally {
+    frame?.dispose();
+    scaled?.dispose();
+    codec?.dispose();
+  }
+}
+
+/// A cache hit must decode cleanly or the file is discarded.
+Future<bool> _coverIsDecodable(String path) async {
+  ui.Codec? codec;
+  ui.Image? image;
+  try {
+    final bytes = await File(path).readAsBytes();
+    if (bytes.isEmpty) return false;
+    codec = await ui.instantiateImageCodec(bytes);
+    image = (await codec.getNextFrame()).image;
+    return image.width > 0 && image.height > 0;
+  } catch (_) {
+    return false;
+  } finally {
+    image?.dispose();
+    codec?.dispose();
+  }
+}
+
+Future<ui.Image> _decodeRgba(Uint8List pixels, int width, int height) async {
+  final buffer = await ui.ImmutableBuffer.fromUint8List(pixels);
+  final descriptor = ui.ImageDescriptor.raw(
+    buffer,
+    width: width,
+    height: height,
+    rowBytes: width * 4,
+    pixelFormat: ui.PixelFormat.rgba8888,
+  );
+  ui.Codec? codec;
+  try {
+    codec = await descriptor.instantiateCodec();
+    return (await codec.getNextFrame()).image;
+  } finally {
+    codec?.dispose();
+    descriptor.dispose();
+    buffer.dispose();
+  }
+}
+
+/// Area-average downsample. Runs on a worker isolate and averages all four
+/// channels together, preserving premultiplied alpha.
+Uint8List _scaleRgbaArea(
+  Uint8List source,
+  int sourceWidth,
+  int sourceHeight,
+  int targetWidth,
+  int targetHeight,
+) {
+  if (targetWidth <= 0 ||
+      targetHeight <= 0 ||
+      sourceWidth <= 0 ||
+      sourceHeight <= 0) {
+    return Uint8List(0);
+  }
+  final target = Uint8List(targetWidth * targetHeight * 4);
+  final xRatio = sourceWidth / targetWidth;
+  final yRatio = sourceHeight / targetHeight;
+  for (var y = 0; y < targetHeight; y++) {
+    final sourceYStart = (y * yRatio).floor();
+    final sourceYEnd = math.min(
+      sourceHeight,
+      math.max(sourceYStart + 1, ((y + 1) * yRatio).ceil()),
+    );
+    for (var x = 0; x < targetWidth; x++) {
+      final sourceXStart = (x * xRatio).floor();
+      final sourceXEnd = math.min(
+        sourceWidth,
+        math.max(sourceXStart + 1, ((x + 1) * xRatio).ceil()),
+      );
+      var red = 0;
+      var green = 0;
+      var blue = 0;
+      var alpha = 0;
+      var count = 0;
+      for (var sourceY = sourceYStart; sourceY < sourceYEnd; sourceY++) {
+        var index = (sourceY * sourceWidth + sourceXStart) * 4;
+        for (var sourceX = sourceXStart; sourceX < sourceXEnd; sourceX++) {
+          red += source[index];
+          green += source[index + 1];
+          blue += source[index + 2];
+          alpha += source[index + 3];
+          index += 4;
+          count++;
+        }
+      }
+      final offset = (y * targetWidth + x) * 4;
+      target[offset] = red ~/ count;
+      target[offset + 1] = green ~/ count;
+      target[offset + 2] = blue ~/ count;
+      target[offset + 3] = alpha ~/ count;
+    }
+  }
+  return target;
+}
+
+bool _writeBytesSync(String path, Uint8List bytes) {
+  try {
+    File(path).writeAsBytesSync(bytes, flush: true);
+    return true;
+  } catch (_) {
+    return false;
   }
 }

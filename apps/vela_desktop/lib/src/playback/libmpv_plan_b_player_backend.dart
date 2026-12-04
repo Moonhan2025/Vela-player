@@ -44,6 +44,13 @@ class LibmpvPlanBPlayerBackend implements PlayerBackend {
     'sub-present-guard-ms': '0',
   };
 
+  /// External subtitle folders discovered next to the media file.
+  ///
+  /// mpv separates path-list values with `;` on Windows because `:` appears
+  /// in drive letters; POSIX hosts keep the default `:`.
+  static String subFilePaths({required bool isWindows}) =>
+      isWindows ? 'Subs;Subtitles;字幕' : 'Subs:Subtitles:字幕';
+
   /// Probes each option before setting it so builds lacking experimental
   /// libmpv options skip cleanly without emitting `mpv` error logs.
   static Future<Map<String, String>> applyOptionalOptions({
@@ -217,6 +224,11 @@ class LibmpvPlanBPlayerBackend implements PlayerBackend {
     );
     // Keep external subtitle discovery and ASS styling responsive.
     await _native.setProperty('sub-auto', 'fuzzy');
+    // Windows path lists need `;`; `:` would split `D:` drive letters.
+    await _native.setProperty(
+      'sub-file-paths',
+      subFilePaths(isWindows: Platform.isWindows),
+    );
 
     if (mpvLogFile.trim().isNotEmpty) {
       try {
