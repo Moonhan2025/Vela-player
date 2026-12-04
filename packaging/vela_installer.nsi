@@ -56,6 +56,8 @@ SetCompressor /SOLID lzma
 !define VIDEO_CLASS "Software\Classes\${VIDEO_PROGID}"
 !define CAPABILITIES "Software\Vela\Capabilities"
 
+Var UpdateTarget
+
 Name "${APP_NAME}"
 OutFile "${OUTPUT_FILE}"
 InstallDir "$LOCALAPPDATA\Programs\${APP_NAME}"
@@ -86,6 +88,7 @@ VIAddVersionKey "LegalCopyright" "MIT License"
 !define MUI_UNCONFIRMPAGE_TEXT_TOP "将删除 Vela 的程序文件、桌面与开始菜单快捷方式、卸载登记项。$\r$\n你的观看记录与用户弹幕（%LOCALAPPDATA%\Vela）会保留。"
 
 !insertmacro MUI_PAGE_WELCOME
+!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipUpdateDirectoryPage
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_COMPONENTS
 !insertmacro MUI_PAGE_INSTFILES
@@ -105,6 +108,7 @@ VIAddVersionKey "LegalCopyright" "MIT License"
     Quit
   ${Else}
     MessageBox MB_ICONSTOP "${MESSAGE}"
+    SetErrorLevel 2
     Abort
   ${EndIf}
 !macroend
@@ -127,6 +131,41 @@ Function .onInit
 
 vulkan_ok:
   ${EnableX64FSRedirection}
+  ReadEnvStr $UpdateTarget "VELA_UPDATE_TARGET"
+  ${If} $UpdateTarget != ""
+    System::Call 'kernel32::SetEnvironmentVariableW(w "VELA_UPDATE_TARGET", p 0)'
+    StrCpy $INSTDIR $UpdateTarget
+    Call CheckUpdateTarget
+  ${EndIf}
+FunctionEnd
+
+Function SkipUpdateDirectoryPage
+  ${If} $UpdateTarget != ""
+    Abort
+  ${EndIf}
+FunctionEnd
+
+Function CheckUpdateTarget
+  ${If} $UpdateTarget != ""
+    ReadRegStr $0 HKCU "${UNINST_KEY}" "InstallLocation"
+    ${If} $0 != ""
+      GetFullPathName $0 "$0"
+    ${EndIf}
+    ${If} $0 != $UpdateTarget
+    ${OrIf} $INSTDIR != $UpdateTarget
+      !insertmacro PrecheckFail "预检失败：Vela 的安装位置已更改，请重新发起更新。"
+    ${EndIf}
+  ${EndIf}
+
+  ; Recheck when the interactive wizard enters the write section too.
+  FindWindow $0 "VELA_RUNNER_WIN32_WINDOW"
+  ${If} $0 != 0
+    !insertmacro PrecheckFail "预检失败：请先关闭正在运行的 Vela，再继续安装。"
+  ${EndIf}
+FunctionEnd
+
+Function .onInstFailed
+  SetErrorLevel 2
 FunctionEnd
 
 !macro VideoExtensions ACTION
@@ -158,8 +197,13 @@ FunctionEnd
 
 Section "Vela" SecInstall
   SectionIn RO
+  Call CheckUpdateTarget
+  ClearErrors
   SetOutPath "$INSTDIR"
   File /r "${PAYLOAD_DIR}\*"
+  ${If} ${Errors}
+    !insertmacro PrecheckFail "安装失败：无法覆盖程序文件，请关闭 Vela 后重试。"
+  ${EndIf}
 
   CreateDirectory "$SMPROGRAMS\Vela"
   CreateShortcut "$SMPROGRAMS\Vela\Vela.lnk" "$INSTDIR\${APP_EXE}"

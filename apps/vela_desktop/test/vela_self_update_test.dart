@@ -63,9 +63,11 @@ void main() {
       expect(state.actualSha256, _digest);
       expect(state.receivedBytes, _package.length);
       expect(state.installMode, UpdateInstallMode.installer);
-      final candidate = (await sandbox.list(recursive: true).toList())
-          .whereType<File>().singleWhere((file) => p.basename(file.path) == 'update.exe');
-      expect(await candidate.readAsBytes(), _package);
+      final candidates = await _downloadArtifacts(sandbox);
+      expect(candidates, hasLength(2));
+      for (final candidate in candidates) {
+        expect(await candidate.readAsBytes(), _package);
+      }
     }, _DirectHttpOverrides()),
   );
 
@@ -103,6 +105,78 @@ void main() {
       expect(await _downloadArtifacts(sandbox), isEmpty);
       expect(await Directory(p.join(sandbox.path, 'VelaData', 'updates'))
           .list().any((entry) => p.basename(entry.path).startsWith('work-')), isFalse);
+    }, _DirectHttpOverrides()),
+  );
+
+  test('portable staging retry rehashes the retained download without a second package request', () =>
+    HttpOverrides.runWithHttpOverrides(() async {
+      final sandbox = await _sandbox();
+      final executable = await _target(sandbox, installer: false);
+      final windows = _RecordingPortable(
+        dataRoot: p.join(sandbox.path, 'VelaData'), executablePath: executable.path,
+      )..failStaging = true;
+      final server = await _releaseServer('$_digest  Vela-portable.zip');
+      final checker = _FixtureChecker(_release(server.base));
+      final controller = VelaSelfUpdateController(
+        settings: AppSettingsStore(persistToDisk: false),
+        checker: checker,
+        windows: windows,
+        proxyResolver: WindowsProxyResolver(environment: {}, isWindowsOverride: false),
+      );
+      addTearDown(controller.dispose);
+      addTearDown(checker.close);
+      var verified = 0;
+      controller.progress.addListener(() {
+        if (controller.progress.value.phase == UpdatePhase.verifying) verified++;
+      });
+
+      await controller.check();
+      await controller.download();
+      expect(controller.progress.value.phase, UpdatePhase.failed);
+      final cache = (await _downloadArtifacts(sandbox)).single;
+      expect(await cache.readAsBytes(), _package);
+      expect(server.requests.where((request) => request == '/package'), hasLength(1));
+      final beforeRetry = verified;
+
+      windows.failStaging = false;
+      await controller.retry();
+      expect(controller.progress.value.phase, UpdatePhase.readyToApply);
+      expect(verified, greaterThan(beforeRetry));
+      expect(windows.stagedBytes, _package);
+      expect(server.requests, ['/sums', '/package', '/sums']);
+
+      await cache.writeAsBytes(List.filled(_package.length, 0));
+      await controller.download();
+      expect(controller.progress.value.phase, UpdatePhase.readyToApply);
+      expect(server.requests, ['/sums', '/package', '/sums', '/sums', '/package']);
+      expect(await cache.readAsBytes(), _package);
+    }, _DirectHttpOverrides()),
+  );
+
+  test('a junction cannot redirect the update cache outside VelaDataDir', () =>
+    HttpOverrides.runWithHttpOverrides(() async {
+      final sandbox = await _sandbox();
+      final outside = await Directory(p.join(sandbox.path, 'outside')).create();
+      final updates = await Directory(p.join(sandbox.path, 'VelaData', 'updates')).create(recursive: true);
+      final script = await File(p.join(sandbox.path, 'junction.ps1')).writeAsString(r'''
+param($Path, $Target)
+$ErrorActionPreference = 'Stop'
+New-Item -ItemType Junction -Path $Path -Target $Target | Out-Null
+''');
+      final link = p.join(updates.path, 'downloads');
+      final junction = await Process.run('pwsh.exe', [
+        '-NoProfile', '-NonInteractive', '-File', script.path, '-Path', link, '-Target', outside.path,
+      ]);
+      expect(junction.exitCode, 0, reason: junction.stderr.toString());
+      final server = await _releaseServer('$_digest  $_assetName');
+      final controller = await _controller(sandbox, release: _release(server.base));
+
+      await controller.check();
+      await controller.download();
+
+      expect(controller.progress.value.phase, UpdatePhase.failed);
+      expect(server.requests, ['/sums']);
+      expect(await outside.list().toList(), isEmpty);
     }, _DirectHttpOverrides()),
   );
 
@@ -149,7 +223,7 @@ void main() {
     expect(await zip.readAsBytes(), _package);
   });
 
-  test('a local package without a matching digest cannot apply without explicit confirmation', () async {
+  test('a local package without a manifest digest cannot apply even after confirmation', () async {
     final sandbox = await _sandbox();
     final controller = await _controller(sandbox);
     final installer = await File(p.join(sandbox.path, 'Vela-Setup.exe')).writeAsBytes(_package);
@@ -164,8 +238,86 @@ void main() {
     expect(controller.progress.value.phase, UpdatePhase.readyToApply);
 
     await controller.apply(confirmedSha256: _digest);
-    // This fixture intentionally supplies no application shutdown callback.
-    expect(controller.progress.value.errorCode, 'unavailable');
+    expect(controller.progress.value.errorCode, 'missingDigest');
+  });
+
+  test('installer startup failure redacts quoted spaced paths and credentials before storage', () async {
+    final sandbox = await _sandbox();
+    final executable = await _target(sandbox, installer: true);
+    final windows = WindowsUpdateHandoff(
+      dataRoot: p.join(sandbox.path, 'VelaData'),
+      executablePath: executable.path,
+      readInstallLocations: () async => [executable.parent.path],
+    );
+    final source = await File(p.join(sandbox.path, 'setup.exe')).writeAsBytes(_package);
+    await File(p.join(sandbox.path, 'SHA256SUMS.txt')).writeAsString('$_digest  setup.exe');
+    final sensitivePath = p.join(sandbox.path, 'Private Surname', 'secret.dll');
+    final controller = VelaSelfUpdateController(
+      settings: AppSettingsStore(persistToDisk: false),
+      windows: windows,
+      shutdownPlayback: () async => throw FormatException(
+        'Cannot release "$sensitivePath" proxy=http://proxyUser:proxyPassword@fixture.invalid',
+      ),
+    );
+    await controller.importPackage(source.path);
+    await controller.apply();
+    final progressError = controller.progress.value.errorMessage!;
+    controller.dispose();
+
+    final reloaded = VelaSelfUpdateController(
+      settings: AppSettingsStore(persistToDisk: false), windows: windows,
+    );
+    addTearDown(reloaded.dispose);
+    await reloaded.load();
+    final failure = reloaded.installerFailure!;
+    final persisted = await File(p.join(failure.directory.path, 'installer_failure.json')).readAsString();
+    for (final message in [progressError, failure.summary, persisted]) {
+      expect(message, contains('Cannot release'));
+      expect(message, isNot(contains('Surname')));
+      expect(message, isNot(contains('secret.dll')));
+      expect(message, isNot(contains('proxyPassword')));
+    }
+    expect(failure.summary, contains('updates/${p.basename(failure.directory.path)}'));
+    expect(await File(p.join(failure.directory.path, 'update.exe')).readAsBytes(), _package);
+  });
+
+  test('apply awaits thumbnail release, playback shutdown and detached start before exit', () async {
+    final sandbox = await _sandbox();
+    final executable = await _target(sandbox, installer: true);
+    final events = <String>[];
+    final windows = _RecordingInstaller(
+      dataRoot: p.join(sandbox.path, 'VelaData'), executablePath: executable.path,
+      events: events,
+    );
+    final source = await File(p.join(sandbox.path, 'setup.exe')).writeAsBytes(_package);
+    await File(p.join(sandbox.path, 'SHA256SUMS.txt')).writeAsString('$_digest  setup.exe');
+    final thumbnailStarted = Completer<void>();
+    final thumbnailReleased = Completer<void>();
+    final controller = VelaSelfUpdateController(
+      settings: AppSettingsStore(persistToDisk: false),
+      windows: windows,
+      beforeShutdown: () async {
+        thumbnailStarted.complete();
+        await thumbnailReleased.future;
+        events.add('thumbnail');
+      },
+      shutdownPlayback: () async {
+        events.add('sidecar');
+        await Future<void>.value();
+        events.add('libmpv');
+      },
+      exitApplication: () => events.add('exit'),
+    );
+    addTearDown(controller.dispose);
+    await controller.importPackage(source.path);
+    final applying = controller.apply();
+    await thumbnailStarted.future.timeout(const Duration(seconds: 8));
+    expect(controller.progress.value.phase, UpdatePhase.applying);
+    expect(events, isEmpty);
+    await controller.apply();
+    thumbnailReleased.complete();
+    await applying;
+    expect(events, ['thumbnail', 'sidecar', 'libmpv', 'detached', 'exit']);
   });
 
   testWidgets('600px update pane toggles channel, displays download progress and controls cancel/retry/apply', (
@@ -268,6 +420,7 @@ VelaReleaseInfo _release(Uri base, {bool hasManifest = true}) => VelaReleaseInfo
   version: SemanticVersion.tryParse('v1.0.0-rc.1')!,
   htmlUrl: _releaseUrl,
   installer: VelaReleaseAsset(_assetName, base.resolve('/package'), _package.length),
+  portable: VelaReleaseAsset('Vela-portable.zip', base.resolve('/package'), _package.length),
   checksums: hasManifest ? VelaReleaseAsset('SHA256SUMS.txt', base.resolve('/sums'), 100) : null,
   isPrerelease: true,
 );
@@ -308,11 +461,31 @@ class _RecordingPortable extends WindowsUpdateHandoff {
     : super(readInstallLocations: () async => []);
 
   List<int>? stagedBytes;
+  bool failStaging = false;
 
   @override
   Future<Directory> stageZip(File zip, Directory work) async {
     stagedBytes = await zip.readAsBytes();
+    if (failStaging) throw const FormatException('fixture staging failure');
     return work;
+  }
+}
+
+class _RecordingInstaller extends WindowsUpdateHandoff {
+  _RecordingInstaller({required super.dataRoot, required String executablePath, required this.events})
+    : super(executablePath: executablePath, readInstallLocations: () async => [p.dirname(executablePath)]);
+
+  final List<String> events;
+
+  @override
+  Future<Process> start(WindowsUpdatePlan plan, {ProcessStartMode mode = ProcessStartMode.detached}) async {
+    expect(mode, ProcessStartMode.detached);
+    events.add('detached');
+    return Process.start(
+      p.join(Platform.environment['SystemRoot']!, 'System32', 'where.exe'),
+      [],
+      mode: mode,
+    );
   }
 }
 

@@ -852,7 +852,15 @@ class StartupDiagnosticsSummary {
       (match) =>
           _isLocalSidecarEndpoint(match.group(0)!) ? match.group(0)! : '<local-proxy>',
     );
-    // 4. Windows drive-letter absolute paths (with or without quotes).
+    // 4. Quoted Windows paths can have spaces in any segment.
+    text = text.replaceAllMapped(
+      RegExp(r'''(["'])((?:[A-Za-z]:[\\/]|\\\\)[^\r\n]*?)\1'''),
+      (match) {
+        final label = match[2]!.startsWith(r'\\') ? '<unc-path>' : '<path>';
+        return match[1]! + label + match[1]!;
+      },
+    );
+    // Unquoted drive-letter absolute paths.
     text = text.replaceAllMapped(
       RegExp(
         r'''(^|[^A-Za-z0-9])[A-Za-z]:(?:\\|/)[^\s"'<>,;|]*''',

@@ -11,6 +11,8 @@ import '../app/app_settings_store.dart';
 import '../app/release_update_check.dart';
 import '../quality/enhancement_downloader.dart';
 import '../quality/windows_proxy_resolver.dart';
+import '../startup/startup_env_probe.dart';
+import 'installer_update_state.dart';
 import 'windows_update_handoff.dart';
 
 /// Runs only on explicit settings actions. Its listeners belong to the
@@ -23,6 +25,7 @@ class VelaSelfUpdateController {
     WindowsProxyResolver? proxyResolver,
     EnhancementDownloader Function(String cacheDir)? downloader,
     this._shutdownPlayback,
+    this.beforeShutdown,
     void Function()? exitApplication,
   }) : _checker = checker ?? ReleaseUpdateChecker(),
        _ownsChecker = checker == null,
@@ -39,6 +42,19 @@ class VelaSelfUpdateController {
   final EnhancementDownloader Function(String cacheDir) _downloader;
   final Future<void> Function()? _shutdownPlayback;
   final void Function() _exitApplication;
+
+  /// The shell can register and await release of its thumbnail worker here.
+  Future<void> Function()? beforeShutdown;
+
+  late final _installerState = InstallerUpdateState(_windows.updates);
+  InstallerUpdateFailure? _installerFailure;
+
+  /// Available after [load]. Call [readInstallerFailure] to refresh after a
+  /// detached installer finishes while this app is open.
+  InstallerUpdateFailure? get installerFailure => _installerFailure;
+
+  Future<InstallerUpdateFailure?> readInstallerFailure() async =>
+      _installerFailure = await _installerState.read();
 
   final _channel = ValueNotifier(UpdateChannel.stable);
   final _progress = ValueNotifier(
@@ -58,6 +74,7 @@ class VelaSelfUpdateController {
   bool _running = false;
   bool _disposed = false;
   bool _handedOff = false;
+  bool _retainWorkspace = false;
 
   bool get needsLocalConfirmation =>
       _progress.value.origin == UpdatePackageOrigin.localImport &&
@@ -68,6 +85,7 @@ class VelaSelfUpdateController {
 
   Future<void> _load() async {
     await _settings.load();
+    await readInstallerFailure();
     if (!_disposed) _channel.value = _settings.updateChannel;
   }
 
@@ -144,8 +162,7 @@ class VelaSelfUpdateController {
     }
     _emit(_progress.value.copyWith(expectedSha256: expected));
     final work = await _newWorkspace();
-    final cache = await Directory(p.join(work.parent.path, 'downloads', expected))
-        .create(recursive: true);
+    final cache = await _windows.openDownloadCache(expected);
     final name = mode == UpdateInstallMode.installer ? 'update.exe' : 'update.zip';
     final lock = await File(p.join(cache.path, 'download.lock')).open(mode: FileMode.append);
     final String payload;
@@ -165,7 +182,7 @@ class VelaSelfUpdateController {
         onVerifying: () => _phase(UpdatePhase.verifying),
       );
       _checkCancelled(token);
-      payload = (await File(verified).rename(p.join(work.path, name))).path;
+      payload = (await File(verified).copy(p.join(work.path, name))).path;
     } finally {
       await lock.close();
     }
@@ -249,14 +266,12 @@ class VelaSelfUpdateController {
     DownloadCancelToken token,
   ) async {
     _checkCancelled(token);
-    _cancelToken = null;
     if (mode == UpdateInstallMode.portable) {
       _phase(UpdatePhase.staging);
-      _payloadPath = (await _windows.stageZip(payload, work)).path;
-      await payload.delete();
-    } else {
-      _payloadPath = payload.path;
+      await _windows.stageZip(payload, work);
     }
+    _checkCancelled(token);
+    _payloadPath = payload.path;
     _phase(UpdatePhase.readyToApply);
   }
 
@@ -275,19 +290,42 @@ class VelaSelfUpdateController {
     return _run(
       retry: () => apply(confirmedSha256: confirmedSha256),
       action: () async {
+        final digest = snapshot.expectedSha256;
+        if (digest == null) {
+          throw const _UpdateFailure('missingDigest', '应用更新前必须提供包含此更新包的 SHA256SUMS.txt');
+        }
         if (shutdown == null) {
           throw const _UpdateFailure('unavailable', '当前会话无法执行应用内安装');
         }
+        final mode = snapshot.installMode!;
+        final installer = mode == UpdateInstallMode.installer;
+        final token = _cancelToken = DownloadCancelToken();
         _phase(UpdatePhase.applying);
-        final plan = await _windows.prepare(
-          mode: snapshot.installMode!, work: work, payloadPath: payload,
-        );
-        if (_disposed) return;
-        await shutdown().timeout(const Duration(seconds: 25));
-        if (_disposed) return;
-        await _windows.waitForSidecar(plan);
-        if (_disposed) return;
-        await _windows.start(plan);
+        if (installer) {
+          await _installerState.begin(work);
+          _retainWorkspace = true;
+          _installerFailure = null;
+        }
+        try {
+          final plan = await _windows.prepare(
+            mode: mode, work: work, payloadPath: payload, expectedSha256: digest,
+          );
+          if (_disposed) return;
+          _checkCancelled(token);
+          await beforeShutdown?.call();
+          if (_disposed) return;
+          _checkCancelled(token);
+          await shutdown().timeout(const Duration(seconds: 25));
+          if (_disposed) return;
+          await _windows.start(plan);
+        } catch (error) {
+          if (installer) {
+            final (_, message) = _describeFailure(error);
+            await _installerState.fail(work, message);
+            await readInstallerFailure();
+          }
+          rethrow;
+        }
         _handedOff = true;
         _exitApplication();
       },
@@ -306,17 +344,11 @@ class VelaSelfUpdateController {
     } catch (error) {
       if (_payloadPath == null) await _releaseWorkspace();
       final cancelled = _cancelToken?.isCancelled ?? false;
-      final (code, message) = switch (error) {
-        _UpdateFailure() => (error.code, error.message),
-        EnhancementInstallerException() => (error.errorCode.name, error.message),
-        FormatException() => ('invalidUpdate', error.message),
-        TimeoutException() => ('timeout', '更新操作超时'),
-        _ => ('updateFailed', '$error'),
-      };
+      final (code, message) = _describeFailure(error);
       _emit(_progress.value.copyWith(
         phase: UpdatePhase.failed,
         errorCode: cancelled ? 'cancelled' : code,
-        errorMessage: cancelled ? '下载或校验已取消，可以重试' : message,
+        errorMessage: cancelled ? '更新已取消，可以重试' : message,
         canRetry: true,
       ));
     } finally {
@@ -326,6 +358,18 @@ class VelaSelfUpdateController {
     }
   }
 
+  static (String, String) _describeFailure(Object error) {
+    final (code, message) = switch (error) {
+      _UpdateFailure() => (error.code, error.message),
+      EnhancementInstallerException() => (error.errorCode.name, error.message),
+      FormatException() => ('invalidUpdate', error.message),
+      TimeoutException() => ('timeout', '更新操作超时'),
+      FileSystemException() => ('updateFailed', '无法访问更新文件（系统错误 ${error.osError?.errorCode ?? '未知'}）'),
+      _ => ('updateFailed', '更新操作失败（${error.runtimeType}）'),
+    };
+    return (code, StartupDiagnosticsSummary.redact(message));
+  }
+
   Future<Directory> _newWorkspace() async {
     final updates = await _windows.openWorkspaceRoot();
     return _work = await updates.createTemp('work-');
@@ -333,9 +377,11 @@ class VelaSelfUpdateController {
 
   Future<void> _releaseWorkspace() async {
     final work = _work;
+    final retain = _retainWorkspace;
     _work = null;
+    _retainWorkspace = false;
     _payloadPath = null;
-    if (work == null) return;
+    if (work == null || retain) return;
     try {
       await work.delete(recursive: true);
     } on FileSystemException {
