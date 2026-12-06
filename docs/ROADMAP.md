@@ -2,10 +2,10 @@
 
 > **核心愿景**：以「作品（剧集）」为中心，打破片源、弹幕与画质引擎的绑定——打造「片源无关 × 弹幕永存 × 画质越级」的 `mpv` 内核多平台看番平台。
 
-> **当前状态（2026-12-05）**：
-> - **最新已发布正式版本**：Stage 1 **v0.10.1 已发布**（tag `v0.10.1`，版本线 `0.10.1+18`，双包 1,162/1,162 门禁与真机 A / B1 / B2 / B3 / B4 验收通过；README 已同步至 `main`）。
-> - **上一正式版**：Stage 1 **v0.10.0**（tag `v0.10.0`，版本线 `0.10.0+17`，双包 1,110/1,110 门禁与真机 A–D、管理员 C3、安装/卸载 A4 验收通过）。
-> - **更早正式版**：Stage 1 · M5.6 **v0.9.6**（tag `v0.9.6`，版本线 `0.9.6+16`）。
+> **当前状态（2026-12-06）**：
+> - **最新已发布正式版本**：Stage 1 **v0.10.2 已发布**（tag `v0.10.2`，版本线 `0.10.2+19`，双包 1,304/1,304 门禁与真机 A–D 20/20 验收全通过；Stage 1 本地播放器毕业收官，README 已同步至 `main`）。
+> - **上一正式版**：Stage 1 **v0.10.1**（tag `v0.10.1`，版本线 `0.10.1+18`，双包 1,162/1,162 门禁通过）。
+> - **更早正式版**：Stage 1 **v0.10.0**（tag `v0.10.0`，`0.10.0+17`）、M5.6 **v0.9.6**（tag `v0.9.6`，`0.9.6+16`）。
 > - **合规与边界**：新增 `OpenCC`（Apache-2.0，来源 `BYVoid/OpenCC v1.4.2` 字符映射表，`packages/vela_core/LICENSE-OpenCC`）登记；官方 Manifest 仍锁定上游 AnimeJaNai 3.12.5 且仅记录元信息，3 个组件摘要已核实（3/3），**TensorRT Runtime 与 RIFE 组件许可仍为显式 `unresolved`**，零 rehost，零新增第三方二进制。此前正式版 M5.3 **v0.9.3**（tag `v0.9.3`）、M5.2 **v0.9.2**（tag `v0.9.2`）、M5.1 **v0.9.1**（tag `v0.9.1`）、M5b **v0.9.0**（tag `v0.9.0`）、M5a **v0.8.0**（tag `v0.8.0` / `009a61e`）与 M4 **v0.7.2**（tag `v0.7.2`）均已发布；真 `.engine` 构建、builder pack 与 Stage 2（`v1.0.0+`）尚未开始。
 
 ---
@@ -24,7 +24,7 @@
 
 ---
 
-## Stage 1：Vela v0.5 — Flutter 现代薄壳破局（当前阶段，最新交付 v0.10.1）
+## Stage 1：Vela v0.5 — Flutter 现代薄壳破局（已完成收官，最新交付 v0.10.2）
 
 **为什么跳出 ASS/uosc？** `uosc` 在视频字幕层（`libass`）绘制界面，天然缺少现代 GPU 动画引擎、真毛玻璃、原生中文输入法（IME）和引导式多页面体验。
 
@@ -141,6 +141,13 @@
 - **控制中心一致性**：共享下拉锚定触发框下方并自适应宽度（≤560px、超高滚动）；音频/诊断/增强链卡片拉开行距与内距；分段选中加粗；触发框与菜单统一 12px / w600，选中仅用强调色。
 - **自更新健壮性**：安装失败持久化脱敏摘要与安装包目录并在下次启动展示；便携版交接白名单纳入 `native_assets.json`、打包剔除 NVIDIA 驱动日志目录；`beforeShutdown` 先释放缩略图 worker 再关闭播放器/侧车。
 - **门禁与合规**：双包 **1,162/1,162**（`vela_core` 338/338、`vela_desktop` 824/824，0 issues / 0 skip）；真机 A / B1 / B2 / B3 / B4 实测（B3 预览的合成指针部分列为人工确认项）。延续零 Rehost、零新增第三方二进制与 ADR-001 Plan B；TensorRT Runtime 与 RIFE 许可字段仍保持显式 `unresolved`。
+
+**v0.10.2 交付（已发布 / tag `v0.10.2` · `0.10.2+19` · Stage 1 毕业收官）**
+
+- **核心架构深度瘦身与零泄漏治理**：`vela_player_controller.dart` 从 4,827 行压降至 2,907 行（零 `part` 假拆），拆出 `PlaybackQueueCoordinator`、`DisplayInfoCoordinator`、`SystemWatchAidsCoordinator`、`DanmakuSessionCoordinator` 四个独立协作者与独立 `ValueNotifier`；消除日志/Toast/Bangumi 回填引发的全树重绘，补齐封面解码队列、唤醒锁与计时器零泄漏释放。
+- **系统级体面感与连播过滤**：播放中耳机/蓝牙断开自动暂停（含 WASAPI 独占与 S/PDIF 直通安全回落）与 `Win+L` 锁屏/休眠暂停（解锁不自动续播、空态/暂停态 0 定时唤醒）；同目录连播过滤 `NCOP/NCED/PV/CM/Menu/Preview/SP/特典` 等非正片，选集抽屉分区展示且手动点选非正片仍可正常播放。
+- **毕业体验闭环**：`F12` 截图支持 Win32 剪贴板复制（Fail-Open）与 Toast「打开目录」；一键脱敏 `.vela-profile` 备份与原子回滚热刷新恢复；`Ctrl+K` 全局快捷命令面板（挂 S-01 `Esc` 阶梯顶层）；主页封面低饱和静态环境光微渗色（OLED 纯黑自动禁用、0% 静止唤醒）；控制中心下拉加粗、语言输入框居中与减弱动画静态胶囊开关等高对齐。
+- **门禁与合规**：双包 **1,304/1,304**（`vela_core` 412/412、`vela_desktop` 892/892，0 issues / 0 skip）；真机 A–D 20/20 全通过。延续零 Rehost、零新增第三方二进制与 ADR-001 Plan B（`windows/runner/` 零改动）；TensorRT Runtime 与 RIFE 许可字段仍保持显式 `unresolved`。
 
 **M5a 非目标**：不 rehost / 随包携带任何 `aji*.dll`、`nvinfer_11.dll`、`.onnx`、`.engine`；不做非 NVIDIA 增强（GLSL / DirectML / NCNN）、真 engine 构建、builder pack、下载器 / 7z、自适应降档、常驻侧边栏多页壳、Win32 HWND 切页、媒体库 / 海报墙与第三方扩源；不改 `docs/assets/*.svg` 与 README 整体版式。
 
