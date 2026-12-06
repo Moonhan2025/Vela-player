@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:io' show File;
 
-import 'package:flutter/foundation.dart' show ValueListenable;
+import 'package:flutter/foundation.dart' show ValueListenable, mapEquals;
 import 'package:flutter/widgets.dart';
 import 'package:vela_core/vela_core.dart';
 
@@ -70,7 +70,9 @@ class HomeShelfCoverCoordinator {
   }
 
   void _publishThumbnails(Map<String, File> covers) {
-    _homeThumbnails.value = covers;
+    if (!mapEquals(_homeThumbnails.value, covers)) {
+      _homeThumbnails.value = covers;
+    }
     if (_mounted) _syncAmbientCover(_readController());
   }
 
@@ -100,6 +102,7 @@ class HomeShelfCoverCoordinator {
 
   final _homeThumbnails = ValueNotifier<Map<String, File>>(const {});
   final _preparedThumbnails = <String, File>{};
+  final _diskBackedKeys = <String>{};
   Completer<void>? _homeInspection;
   Future<void>? _homeBackfill;
   final _inspectedLocators = <String>{};
@@ -116,6 +119,9 @@ class HomeShelfCoverCoordinator {
   String? _coverRequestedKey;
   bool _coverFailed = false;
   ({String normalizedLocator, MediaDisplayInfo info})? _matchedRecentTitle;
+  Map<String, MediaDisplayInfo>? _lastSyncedDisplayInfo;
+  String? _lastSyncedLocator;
+  String? _lastSyncedThumbSourceKey;
 
   Future<void> prepareStartupCovers(
     BuildContext splashContext, {
@@ -134,7 +140,7 @@ class HomeShelfCoverCoordinator {
       timeout: budget - watch.elapsed,
     );
     if (!_mounted || splashDone()) return;
-    _preparedThumbnails.addAll(covers);
+    _rememberRecentThumbnails(covers, publish: false);
     _publishThumbnails(covers);
   }
 
@@ -184,6 +190,13 @@ class HomeShelfCoverCoordinator {
         locator ?? (ctrl.mediaVisible ? ctrl.currentItem?.locator : null);
     if (targetLocator == null || targetLocator.trim().isEmpty) return;
     final entry = ctrl.recentEntryForLocator(targetLocator);
+    if (entry != null &&
+        locator != null &&
+        _lastSyncedLocator == locator &&
+        _lastSyncedThumbSourceKey == entry.thumbnailSourceKey &&
+        identical(_lastSyncedDisplayInfo, ctrl.displayInfoListenable.value)) {
+      return;
+    }
     // Capture any active Bangumi match even before historyStore inserts the
     // entry so closing/switching episodes never drops a fast match.
     final matched = _resolveMatchedRecentTitle(
@@ -196,6 +209,9 @@ class HomeShelfCoverCoordinator {
         entry.bangumiChineseTitle == matched.primaryTitle &&
         (matched.coverUrl == null ||
             entry.bangumiCoverUrl == matched.coverUrl)) {
+      _lastSyncedLocator = targetLocator;
+      _lastSyncedThumbSourceKey = entry.thumbnailSourceKey;
+      _lastSyncedDisplayInfo = ctrl.displayInfoListenable.value;
       return;
     }
     unawaited(
@@ -248,7 +264,7 @@ class HomeShelfCoverCoordinator {
       );
       // An invalid shared ID can hide one work on the deduplicated shelf.
       final recent = ctrl.canInspectRecentBangumi
-          ? ctrl.historyStore.entries.toList()
+          ? ctrl.historyStore.entries.where(_isSuspicious).toList()
           : <RecentWatchEntry>[];
       recent.sort((a, b) {
         final priority = _inspectionPriority(a).compareTo(_inspectionPriority(b));
@@ -402,7 +418,7 @@ class HomeShelfCoverCoordinator {
     _publishThumbnails(Map.unmodifiable(_preparedThumbnails));
 
     final key = deriveThumbnailCacheKey(coverUrl);
-    final file = _preparedThumbnails['bgm_$key'] ??
+    final file = _validPreparedThumbnail('bgm_$key') ??
         await _recentThumbCache.ensureRemoteCover(key, coverUrl);
     if (!_canInspect(ctrl, inspection)) return;
     if (file == null) {
@@ -440,12 +456,23 @@ class HomeShelfCoverCoordinator {
     );
   }
 
+  File? _validPreparedThumbnail(String key) {
+    final file = _preparedThumbnails[key];
+    if (file == null) return null;
+    if (_diskBackedKeys.contains(key) && !file.existsSync()) {
+      _preparedThumbnails.remove(key);
+      _diskBackedKeys.remove(key);
+      return null;
+    }
+    return file;
+  }
+
   Future<void> _prepareBangumiCover(RecentWatchEntry entry) async {
     final url = entry.bangumiCoverUrl;
     final key = entry.bangumiCoverKey;
     if (url == null ||
         key == null ||
-        _preparedThumbnails.containsKey('bgm_$key')) {
+        _validPreparedThumbnail('bgm_$key') != null) {
       return;
     }
     final file = await _recentThumbCache.ensureRemoteCover(key, url);
@@ -453,13 +480,25 @@ class HomeShelfCoverCoordinator {
     _rememberRecentThumbnails({'bgm_$key': file});
   }
 
-  void _rememberRecentThumbnails(Map<String, File> covers) {
+  void _rememberRecentThumbnails(
+    Map<String, File> covers, {
+    bool publish = true,
+  }) {
     if (covers.isEmpty) return;
-    _preparedThumbnails.addAll(covers);
-    while (_preparedThumbnails.length > _recentThumbCache.maxEntries * 2) {
-      _preparedThumbnails.remove(_preparedThumbnails.keys.first);
+    for (final entry in covers.entries) {
+      _preparedThumbnails[entry.key] = entry.value;
+      if (entry.value.existsSync()) {
+        _diskBackedKeys.add(entry.key);
+      } else {
+        _diskBackedKeys.remove(entry.key);
+      }
     }
-    if (!_readController().mediaVisible) {
+    while (_preparedThumbnails.length > _recentThumbCache.maxEntries * 2) {
+      final oldestKey = _preparedThumbnails.keys.first;
+      _preparedThumbnails.remove(oldestKey);
+      _diskBackedKeys.remove(oldestKey);
+    }
+    if (publish && !_readController().mediaVisible) {
       _publishThumbnails(Map.unmodifiable(_preparedThumbnails));
     }
   }
@@ -540,18 +579,20 @@ class HomeShelfCoverCoordinator {
   }
 
   Future<void> _prepareRecentThumbnails() async {
-    final entries = _readController().homeShelf.entries
+    final pending = _readController().homeShelf.entries
         .take(RecentThumbCache.homeEntryLimit)
         .where((entry) {
           final screenshot = entry.thumbnailKey;
           final cover = entry.bangumiCoverKey;
           return (screenshot != null &&
-                  !_preparedThumbnails.containsKey(screenshot)) ||
-              (cover != null && !_preparedThumbnails.containsKey('bgm_$cover'));
-        });
+                  _validPreparedThumbnail(screenshot) == null) ||
+              (cover != null && _validPreparedThumbnail('bgm_$cover') == null);
+        })
+        .toList(growable: false);
+    if (pending.isEmpty) return;
     final covers = await _recentThumbCache.precacheTopEntries(
       _context,
-      entries,
+      pending,
       timeout: null,
     );
     if (_mounted) _rememberRecentThumbnails(covers);

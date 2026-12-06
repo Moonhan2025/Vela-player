@@ -115,14 +115,13 @@ class _DanmakuCanvasOverlayState extends State<DanmakuCanvasOverlay>
   }
 
   @override
-  int get spriteCacheLength => _painter.sprites.length;
+  int get spriteCacheLength => _painter.spriteCount;
 
   @override
-  List<String> get spriteCacheKeys => List.unmodifiable(_painter.sprites.keys);
+  List<String> get spriteCacheKeys => _painter.debugSpriteKeys();
 
   @override
-  List<ui.Image> get cachedImages =>
-      List.unmodifiable(_painter.sprites.values.map((sprite) => sprite.image));
+  List<ui.Image> get cachedImages => _painter.debugCachedImages();
 
   @override
   int get rasterCacheBytes => _painter.spriteBytes;
@@ -266,12 +265,46 @@ class _DanmakuPainter extends CustomPainter {
   static const _rasterQuota = 10;
   static const _prewarm = Duration(milliseconds: 150);
   static const _fontFallback = ['Microsoft YaHei UI', 'sans-serif'];
+  static final _selfFillPaint = Paint()..color = const Color(0x6612B5F5);
+  static final _selfStrokePaint = Paint()
+    ..color = const Color(0xCC12B5F5)
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = 1.2;
 
-  final sprites = <String, _DanmakuSprite>{};
+  final _sprites = <(String, int, double), _DanmakuSprite>{};
+  _DanmakuSprite? _lruHead;
+  _DanmakuSprite? _lruTail;
+  int _cacheEpoch = 1;
+
   final _widths = <(String, double), double>{};
   final _imagePaint = Paint()..filterQuality = FilterQuality.low;
+  double? _lastImageOpacity;
+  Size? _lastClipSize;
+  Rect _lastClipRect = Rect.zero;
   int spriteBytes = 0;
   int rasterizedLastFrame = 0;
+
+  int get spriteCount => _sprites.length;
+
+  List<String> debugSpriteKeys() {
+    final keys = <String>[];
+    var cur = _lruHead;
+    while (cur != null) {
+      keys.add('${cur.text}|${cur.argb}|${cur.fontSize}');
+      cur = cur.next;
+    }
+    return List.unmodifiable(keys);
+  }
+
+  List<ui.Image> debugCachedImages() {
+    final images = <ui.Image>[];
+    var cur = _lruHead;
+    while (cur != null) {
+      images.add(cur.image);
+      cur = cur.next;
+    }
+    return List.unmodifiable(images);
+  }
 
   DanmakuLayoutEngine? layout;
   Size? _layoutSize;
@@ -328,14 +361,65 @@ class _DanmakuPainter extends CustomPainter {
   }
 
   void clear() {
+    _cacheEpoch++;
     layout = null;
     _layoutSize = null;
     _widths.clear();
-    for (final sprite in sprites.values) {
-      sprite.image.dispose();
+    var cur = _lruHead;
+    while (cur != null) {
+      final next = cur.next;
+      cur.disposed = true;
+      cur.prev = null;
+      cur.next = null;
+      cur.image.dispose();
+      cur = next;
     }
-    sprites.clear();
+    _lruHead = null;
+    _lruTail = null;
+    _sprites.clear();
     spriteBytes = 0;
+  }
+
+  void _appendSpriteToTail(_DanmakuSprite sprite) {
+    final tail = _lruTail;
+    sprite.prev = tail;
+    sprite.next = null;
+    if (tail != null) {
+      tail.next = sprite;
+    } else {
+      _lruHead = sprite;
+    }
+    _lruTail = sprite;
+  }
+
+  void _touchSprite(_DanmakuSprite sprite) {
+    if (identical(sprite, _lruTail)) return;
+    final prev = sprite.prev;
+    final next = sprite.next;
+    if (prev != null) {
+      prev.next = next;
+    } else {
+      _lruHead = next;
+    }
+    if (next != null) {
+      next.prev = prev;
+    }
+    _appendSpriteToTail(sprite);
+  }
+
+  _DanmakuSprite? _popLruHead() {
+    final head = _lruHead;
+    if (head == null) return null;
+    final next = head.next;
+    _lruHead = next;
+    if (next != null) {
+      next.prev = null;
+    } else {
+      _lruTail = null;
+    }
+    head.prev = null;
+    head.next = null;
+    return head;
   }
 
   DanmakuLayoutEngine _ensureLayout(
@@ -399,31 +483,62 @@ class _DanmakuPainter extends CustomPainter {
     final pipeline = pipe is VelaDanmakuPipeline ? pipe : null;
     final engine = _ensureLayout(size, now, pipeline);
     final seek = pipeline?.seekRevision;
+    final rate = pipeline?.playbackRate ?? 1;
     final items = engine.advance(
       now,
       seek: _lastSeek != seek,
-      rate: pipeline?.playbackRate ?? 1,
+      rate: rate,
     );
     _lastSeek = seek;
-    firstActiveItemY = items.isEmpty ? null : items.first.y;
+    firstActiveItemY = items.isEmpty ? null : items[0].y;
     rasterizedLastFrame = 0;
-    final rate = pipeline?.playbackRate ?? 1;
     final prewarmUntil = now + _prewarm * rate;
     _prewarmSprites(engine, prewarmUntil, items.isEmpty ? _rasterQuota : 3);
 
-    _imagePaint.color = Colors.white.withValues(alpha: _opacity!.clamp(0, 1));
+    final clampedOpacity = _opacity!.clamp(0.0, 1.0);
+    if (_lastImageOpacity != clampedOpacity) {
+      _lastImageOpacity = clampedOpacity;
+      _imagePaint.color = Colors.white.withValues(alpha: clampedOpacity);
+    }
+    if (_lastClipSize != size) {
+      _lastClipSize = size;
+      _lastClipRect = Offset.zero & size;
+    }
+
     canvas.save();
-    canvas.clipRect(Offset.zero & size);
-    for (final item in items) {
-      final elapsed = engine.animationTimeSec - item.startTimeSec;
+    canvas.clipRect(_lastClipRect);
+    final animTime = engine.animationTimeSec;
+    final canvasWidth = size.width;
+    final epoch = _cacheEpoch;
+    for (var i = 0; i < items.length; i++) {
+      final item = items[i];
+      final elapsed = animTime - item.startTimeSec;
       final x = switch (item.comment.mode) {
-        DanmakuMode.topFixed || DanmakuMode.bottomFixed => (size.width - item.width) / 2,
+        DanmakuMode.topFixed || DanmakuMode.bottomFixed =>
+          (canvasWidth - item.width) / 2,
         DanmakuMode.reverseScrollLtr => -item.width + elapsed * item.velocity,
-        _ => size.width - elapsed * item.velocity,
+        _ => canvasWidth - elapsed * item.velocity,
       };
-      final sprite = _obtainSprite(item.displayText, item.fontSize, item.comment.colorArgb);
+      final cachedObj = item.cachedSprite;
+      _DanmakuSprite? sprite;
+      if (item.cachedSpriteEpoch == epoch &&
+          cachedObj is _DanmakuSprite &&
+          !cachedObj.disposed) {
+        sprite = cachedObj;
+        _touchSprite(sprite);
+      } else {
+        sprite = _obtainSprite(
+          item.displayText,
+          item.fontSize,
+          item.comment.colorArgb,
+        );
+        if (sprite != null) {
+          item.cachedSprite = sprite;
+          item.cachedSpriteEpoch = epoch;
+        }
+      }
       if (sprite == null) continue;
-      _paintComment(canvas, item, sprite, Offset(x, item.y));
+      _paintComment(canvas, item, sprite, x, item.y);
     }
     canvas.restore();
 
@@ -432,10 +547,12 @@ class _DanmakuPainter extends CustomPainter {
 
   void _prewarmSprites(DanmakuLayoutEngine engine, Duration until, int limit) {
     if (rasterizedLastFrame >= limit) return;
-    for (final comment in engine.upcoming(until).take(2 * _rasterQuota)) {
+    var count = 0;
+    final maxSteps = 2 * _rasterQuota;
+    for (final comment in engine.upcoming(until)) {
       final description = engine.describe(comment);
       _obtainSprite(description.text, description.fontSize, comment.colorArgb);
-      if (rasterizedLastFrame >= limit) break;
+      if (rasterizedLastFrame >= limit || ++count >= maxSteps) break;
     }
   }
 
@@ -487,17 +604,21 @@ class _DanmakuPainter extends CustomPainter {
 
   _DanmakuSprite? _obtainSprite(String text, double fontSize, int colorArgb) {
     final style = _style!;
-    final color = style.white ? Colors.white : Color(colorArgb);
-    final key = '$text|${color.toARGB32()}|$fontSize';
-    final cached = sprites.remove(key);
+    final argb = style.white ? 0xFFFFFFFF : (colorArgb & 0xFFFFFFFF);
+    final key = (text, argb, fontSize);
+    final cached = _sprites[key];
     if (cached != null) {
-      sprites[key] = cached;
+      _touchSprite(cached);
       return cached;
     }
     if (rasterizedLastFrame >= _rasterQuota) return null;
 
+    final color = style.white ? Colors.white : Color(argb);
     final fill = _textPainter(text, fontSize, color: color);
-    _rememberWidth((text, fontSize), fill.width);
+    final widthKey = (text, fontSize);
+    if (!_widths.containsKey(widthKey)) {
+      _rememberWidth(widthKey, fill.width);
+    }
     final pad = _padding;
     final widthPx = ((fill.width + 2 * pad) * style.dpr).ceil();
     final heightPx = ((fill.height + 2 * pad) * style.dpr).ceil();
@@ -507,8 +628,10 @@ class _DanmakuPainter extends CustomPainter {
       return null;
     }
     while (spriteBytes + bytes > _maxRasterBytes) {
-      final victim = sprites.remove(sprites.keys.first)!;
+      final victim = _popLruHead()!;
+      _sprites.remove((victim.text, victim.argb, victim.fontSize));
       spriteBytes -= victim.bytes;
+      victim.disposed = true;
       victim.image.dispose();
     }
 
@@ -536,8 +659,17 @@ class _DanmakuPainter extends CustomPainter {
     final picture = recorder.endRecording();
     try {
       final image = picture.toImageSync(widthPx, heightPx);
-      final sprite = _DanmakuSprite(image, style.dpr, pad, fill.height);
-      sprites[key] = sprite;
+      final sprite = _DanmakuSprite(
+        image,
+        style.dpr,
+        pad,
+        fill.height,
+        text,
+        argb,
+        fontSize,
+      );
+      _sprites[key] = sprite;
+      _appendSpriteToTail(sprite);
       spriteBytes += sprite.bytes;
       rasterizedLastFrame++;
       return sprite;
@@ -551,32 +683,25 @@ class _DanmakuPainter extends CustomPainter {
     Canvas canvas,
     DanmakuLayoutItem item,
     _DanmakuSprite sprite,
-    Offset offset,
+    double dx,
+    double dy,
   ) {
     if (item.comment.isSelf) {
       final pill = RRect.fromRectAndRadius(
-        Rect.fromLTWH(offset.dx - 6, offset.dy - 2, item.width + 12, sprite.textHeight + 4),
+        Rect.fromLTWH(dx - 6, dy - 2, item.width + 12, sprite.textHeight + 4),
         const Radius.circular(6),
       );
-      canvas.drawRRect(pill, Paint()..color = const Color(0x6612B5F5));
-      canvas.drawRRect(
-        pill,
-        Paint()
-          ..color = const Color(0xCC12B5F5)
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 1.2,
-      );
+      canvas.drawRRect(pill, _selfFillPaint);
+      canvas.drawRRect(pill, _selfStrokePaint);
     }
-    final width = sprite.image.width.toDouble();
-    final height = sprite.image.height.toDouble();
     canvas.drawImageRect(
       sprite.image,
-      Rect.fromLTWH(0, 0, width, height),
+      sprite.srcRect,
       Rect.fromLTWH(
-        offset.dx - sprite.pad,
-        offset.dy - sprite.pad,
-        width / sprite.dpr,
-        height / sprite.dpr,
+        dx - sprite.pad,
+        dy - sprite.pad,
+        sprite.logicalWidth,
+        sprite.logicalHeight,
       ),
       _imagePaint,
     );
@@ -587,12 +712,37 @@ class _DanmakuPainter extends CustomPainter {
 }
 
 class _DanmakuSprite {
-  const _DanmakuSprite(this.image, this.dpr, this.pad, this.textHeight);
+  _DanmakuSprite(
+    this.image,
+    this.dpr,
+    this.pad,
+    this.textHeight,
+    this.text,
+    this.argb,
+    this.fontSize,
+  ) : bytes = image.width * image.height * 4,
+      logicalWidth = image.width / dpr,
+      logicalHeight = image.height / dpr,
+      srcRect = Rect.fromLTWH(
+        0,
+        0,
+        image.width.toDouble(),
+        image.height.toDouble(),
+      );
 
   final ui.Image image;
   final double dpr;
   final double pad;
   final double textHeight;
+  final String text;
+  final int argb;
+  final double fontSize;
+  final int bytes;
+  final double logicalWidth;
+  final double logicalHeight;
+  final Rect srcRect;
 
-  int get bytes => image.width * image.height * 4;
+  _DanmakuSprite? prev;
+  _DanmakuSprite? next;
+  bool disposed = false;
 }

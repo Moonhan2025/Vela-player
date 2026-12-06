@@ -4,7 +4,7 @@ import 'package:vela_core/vela_core.dart';
 
 /// Positioned danmaku item. Times belong to the animation clock.
 class DanmakuLayoutItem {
-  const DanmakuLayoutItem({
+  DanmakuLayoutItem({
     required this.comment,
     required this.mergeCount,
     required this.displayText,
@@ -27,6 +27,10 @@ class DanmakuLayoutItem {
   final double height;
   final double fontSize;
   final double velocity;
+
+  /// Painter-owned fast sprite cache reference to avoid per-frame key lookups.
+  Object? cachedSprite;
+  int cachedSpriteEpoch = 0;
 }
 
 /// Advances through an immutable, timestamp-sorted timeline once during
@@ -54,7 +58,19 @@ class DanmakuLayoutEngine {
     this.followPlaybackSpeed = true,
   }) : bottomPadding = bottomSafeMarginPx == 0
            ? bottomPadding
-           : math.max(bottomPadding, bottomSafeMarginPx);
+           : math.max(bottomPadding, bottomSafeMarginPx),
+       _scrollDurationSec = _seconds(scrollDuration),
+       _fixedDurationSec = _seconds(fixedDuration) {
+    final effectiveBottom = this.bottomPadding;
+    final drawableHeight = math.max(0.0, canvasHeight - topPadding - effectiveBottom);
+    _areaHeight = math.min(
+      drawableHeight * displayAreaFraction.clamp(0.15, 1.0),
+      maxVisibleLanes * laneHeight,
+    );
+    _maxItemLifetimeSec = math.max(_scrollDurationSec, _fixedDurationSec);
+    _defaultMaxWindowUs =
+        (_maxItemLifetimeSec * Duration.microsecondsPerSecond).ceil();
+  }
 
   static const defaultScrollDuration = Duration(seconds: 12);
   static const defaultFixedDuration = Duration(seconds: 5);
@@ -78,16 +94,22 @@ class DanmakuLayoutEngine {
   final Duration fixedDuration;
   final bool followPlaybackSpeed;
 
+  final double _scrollDurationSec;
+  final double _fixedDurationSec;
+  late final double _areaHeight;
+  late final double _maxItemLifetimeSec;
+  late final int _defaultMaxWindowUs;
+
   final _active = <DanmakuLayoutItem>[];
+  int _activeNonSelfCount = 0;
+  double _minActiveEndTimeSec = double.infinity;
   int _nextIndex = 0;
   int _prewarmIndex = 0;
   Duration? _lastPosition;
   double _animationTimeSec = 0;
 
   double get animationTimeSec => _animationTimeSec;
-  double get maxItemLifetimeSec =>
-      math.max(scrollDuration.inMicroseconds, fixedDuration.inMicroseconds) /
-      Duration.microsecondsPerSecond;
+  double get maxItemLifetimeSec => _maxItemLifetimeSec;
 
   static double mergedFontSize(
     double baseSize,
@@ -154,59 +176,76 @@ class DanmakuLayoutEngine {
   }) {
     final previous = _lastPosition;
     final speed = followPlaybackSpeed || !rate.isFinite || rate <= 0 ? 1.0 : rate;
-    final maxWindow = Duration(
-      microseconds: (maxItemLifetimeSec * speed * Duration.microsecondsPerSecond).ceil(),
-    );
-    final delta = previous == null ? Duration.zero : position - previous;
-    if (previous == null || seek || delta < Duration.zero || delta > maxWindow) {
+    final maxWindowUs = speed == 1.0
+        ? _defaultMaxWindowUs
+        : (_maxItemLifetimeSec * speed * Duration.microsecondsPerSecond).ceil();
+    final posUs = position.inMicroseconds;
+    final minWindowUs = posUs - maxWindowUs;
+    final deltaUs = previous == null ? 0 : posUs - previous.inMicroseconds;
+    if (previous == null || seek || deltaUs < 0 || deltaUs > maxWindowUs) {
       _active.clear();
-      _nextIndex = _lowerBound(position - maxWindow);
+      _activeNonSelfCount = 0;
+      _minActiveEndTimeSec = double.infinity;
+      _nextIndex = _lowerBoundUs(minWindowUs);
       _prewarmIndex = _nextIndex;
-      _animationTimeSec = _seconds(position) / speed;
+      _animationTimeSec = (posUs / Duration.microsecondsPerSecond) / speed;
     } else {
-      _animationTimeSec += _seconds(delta) / speed;
+      _animationTimeSec += (deltaUs / Duration.microsecondsPerSecond) / speed;
     }
     _lastPosition = position;
 
-    if (_nextIndex < comments.length &&
-        comments[_nextIndex].timestamp < position - maxWindow) {
-      _nextIndex = _lowerBound(position - maxWindow);
+    final totalComments = comments.length;
+    if (_nextIndex < totalComments &&
+        comments[_nextIndex].timestamp.inMicroseconds < minWindowUs) {
+      _nextIndex = _lowerBoundUs(minWindowUs, startLow: _nextIndex);
     }
-    final end = math.min(comments.length, _nextIndex + maxCandidates);
+    final end = math.min(totalComments, _nextIndex + maxCandidates);
+    final invSpeedUs = 1.0 / (Duration.microsecondsPerSecond * speed);
     while (_nextIndex < end) {
       final comment = comments[_nextIndex];
-      if (comment.timestamp > position) break;
+      final commentUs = comment.timestamp.inMicroseconds;
+      if (commentUs > posUs) break;
       _nextIndex++;
-      final start = _animationTimeSec - _seconds(position - comment.timestamp) / speed;
-      _expire(start);
+      final start = _animationTimeSec - (posUs - commentUs) * invSpeedUs;
+      if (start >= _minActiveEndTimeSec) {
+        _expire(start);
+      }
       _place(comment, start);
     }
-    _expire(_animationTimeSec);
+    if (_animationTimeSec >= _minActiveEndTimeSec) {
+      _expire(_animationTimeSec);
+    }
     return _active;
   }
 
   /// Entries ahead of the layout cursor, in deadline order.
-  Iterable<DanmakuComment> upcoming(Duration until) sync* {
-    _prewarmIndex = math.max(_prewarmIndex, _nextIndex);
+  Iterable<DanmakuComment> upcoming(Duration until) {
+    if (_prewarmIndex < _nextIndex) _prewarmIndex = _nextIndex;
     final position = _lastPosition;
-    if (position != null && _prewarmIndex < comments.length &&
-        comments[_prewarmIndex].timestamp <= position) {
-      _prewarmIndex = _lowerBound(position + const Duration(microseconds: 1));
+    final total = comments.length;
+    if (position != null &&
+        _prewarmIndex < total &&
+        comments[_prewarmIndex].timestamp.inMicroseconds <=
+            position.inMicroseconds) {
+      _prewarmIndex = _lowerBoundUs(
+        position.inMicroseconds + 1,
+        startLow: _prewarmIndex,
+      );
     }
-    while (_prewarmIndex < comments.length) {
-      final comment = comments[_prewarmIndex];
-      if (comment.timestamp > until) break;
-      _prewarmIndex++;
-      yield comment;
+    final untilUs = until.inMicroseconds;
+    if (_prewarmIndex >= total ||
+        comments[_prewarmIndex].timestamp.inMicroseconds > untilUs) {
+      return const <DanmakuComment>[];
     }
+    return _UpcomingCommentsIterable(this, untilUs);
   }
 
-  int _lowerBound(Duration time) {
-    var low = 0;
+  int _lowerBoundUs(int timeUs, {int startLow = 0}) {
+    var low = startLow;
     var high = comments.length;
     while (low < high) {
       final mid = (low + high) >> 1;
-      if (comments[mid].timestamp < time) {
+      if (comments[mid].timestamp.inMicroseconds < timeUs) {
         low = mid + 1;
       } else {
         high = mid;
@@ -219,7 +258,24 @@ class DanmakuLayoutEngine {
       duration.inMicroseconds / Duration.microsecondsPerSecond;
 
   void _expire(double time) {
-    _active.removeWhere((item) => item.endTimeSec <= time);
+    final len = _active.length;
+    if (len == 0 || time < _minActiveEndTimeSec) return;
+    var write = 0;
+    var nextMinEnd = double.infinity;
+    var nonSelf = 0;
+    for (var read = 0; read < len; read++) {
+      final item = _active[read];
+      final end = item.endTimeSec;
+      if (end > time) {
+        if (write != read) _active[write] = item;
+        write++;
+        if (end < nextMinEnd) nextMinEnd = end;
+        if (!item.comment.isSelf) nonSelf++;
+      }
+    }
+    _active.length = write;
+    _minActiveEndTimeSec = nextMinEnd;
+    _activeNonSelfCount = nonSelf;
   }
 
   void _place(
@@ -227,33 +283,32 @@ class DanmakuLayoutEngine {
     double start, {
     List<DanmakuLayoutItem>? output,
   }) {
-    if (!comment.isSelf && maxScreenDanmaku > 0 && _active.length >= maxScreenDanmaku &&
-        _active.where((item) => !item.comment.isSelf).length >= maxScreenDanmaku) {
+    if (!comment.isSelf &&
+        maxScreenDanmaku > 0 &&
+        _activeNonSelfCount >= maxScreenDanmaku) {
       return;
     }
     final description = describe(comment);
     final height = math.max(laneHeight, description.fontSize * lineHeightScale);
+    if (height > _areaHeight || canvasWidth <= 0) return;
+
     final bottom = comment.mode == DanmakuMode.bottomFixed;
     final fixed = bottom || comment.mode == DanmakuMode.topFixed;
-    final drawableHeight = math.max(0.0, canvasHeight - topPadding - bottomPadding);
-    final areaHeight = math.min(
-      drawableHeight * displayAreaFraction.clamp(0.15, 1.0),
-      maxVisibleLanes * laneHeight,
-    );
-    if (height > areaHeight || canvasWidth <= 0) return;
-
     final width = math.max(1.0, measureWidth(description.text, description.fontSize));
-    final duration = _seconds(fixed ? fixedDuration : scrollDuration);
+    final duration = fixed ? _fixedDurationSec : _scrollDurationSec;
     final velocity = fixed ? 0.0 : (canvasWidth + width) / duration;
-    final minY = bottom ? canvasHeight - bottomPadding - areaHeight : topPadding;
-    final maxY = bottom ? canvasHeight - bottomPadding : topPadding + areaHeight;
+    final minY = bottom ? canvasHeight - bottomPadding - _areaHeight : topPadding;
+    final maxY = bottom ? canvasHeight - bottomPadding : topPadding + _areaHeight;
     final firstY = bottom ? maxY - height : minY;
+    final activeLen = _active.length;
     double? y = firstY;
     while (y != null) {
       double? nextY;
-      for (final item in _active) {
+      for (var i = 0; i < activeLen; i++) {
+        final item = _active[i];
         if (y >= item.y + item.height || item.y >= y + height) continue;
-        if (!fixed && item.comment.mode == comment.mode &&
+        if (!fixed &&
+            item.comment.mode == comment.mode &&
             !rollingDanmakuCollides(
               previousStartTime: item.startTimeSec,
               previousEndTime: item.endTimeSec,
@@ -275,12 +330,13 @@ class DanmakuLayoutEngine {
     }
     if (y == null && !comment.isSelf) return;
 
+    final endTime = start + duration;
     final item = DanmakuLayoutItem(
       comment: comment,
       mergeCount: description.mergeCount,
       displayText: description.text,
       startTimeSec: start,
-      endTimeSec: start + duration,
+      endTimeSec: endTime,
       y: y ?? firstY,
       width: width,
       height: height,
@@ -288,6 +344,8 @@ class DanmakuLayoutEngine {
       velocity: velocity,
     );
     _active.add(item);
+    if (endTime < _minActiveEndTimeSec) _minActiveEndTimeSec = endTime;
+    if (!comment.isSelf) _activeNonSelfCount++;
     output?.add(item);
   }
 
@@ -327,11 +385,46 @@ class DanmakuLayoutEngine {
       fixedDuration: fixedDuration,
     );
     final output = <DanmakuLayoutItem>[];
-    for (final comment in comments) {
+    for (var i = 0; i < comments.length; i++) {
+      final comment = comments[i];
       final start = _seconds(comment.timestamp);
       engine._expire(start);
       engine._place(comment, start, output: output);
     }
     return output;
+  }
+}
+
+final class _UpcomingCommentsIterable extends Iterable<DanmakuComment> {
+  const _UpcomingCommentsIterable(this._engine, this._untilUs);
+
+  final DanmakuLayoutEngine _engine;
+  final int _untilUs;
+
+  @override
+  Iterator<DanmakuComment> get iterator =>
+      _UpcomingCommentsIterator(_engine, _untilUs);
+}
+
+final class _UpcomingCommentsIterator implements Iterator<DanmakuComment> {
+  _UpcomingCommentsIterator(this._engine, this._untilUs);
+
+  final DanmakuLayoutEngine _engine;
+  final int _untilUs;
+  DanmakuComment? _current;
+
+  @override
+  DanmakuComment get current => _current!;
+
+  @override
+  bool moveNext() {
+    final idx = _engine._prewarmIndex;
+    final comments = _engine.comments;
+    if (idx >= comments.length) return false;
+    final comment = comments[idx];
+    if (comment.timestamp.inMicroseconds > _untilUs) return false;
+    _engine._prewarmIndex = idx + 1;
+    _current = comment;
+    return true;
   }
 }
