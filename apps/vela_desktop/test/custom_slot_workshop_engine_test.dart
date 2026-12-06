@@ -412,12 +412,21 @@ backend_auto_fallback=yes
 
     await controller.saveCustomSlot(_ai.copyWith(unlockRangeEnvelope: true));
     expect(controller.activeCustomSlotIdNotifier.value, 'ai');
+    final restored = Completer<void>();
+    backend.onPropertyWrite = () {
+      if (!restored.isCompleted &&
+          backend.properties['sharpen'] == '0.35' &&
+          backend.properties['glsl-shaders'] == '') {
+        restored.complete();
+      }
+    };
     backend.logs.add(BackendLogEntry(
       level: BackendLogLevel.error, prefix: 'vf',
       message: 'Disabling filter aji because it has failed',
       timestamp: DateTime.now(),
     ));
-    await pumpEventQueue();
+    await restored.future.timeout(const Duration(seconds: 5));
+    backend.onPropertyWrite = null;
     expect(controller.activeSlot, 0);
     expect(backend.properties['sharpen'], '0.35');
     expect(backend.properties['glsl-shaders'], '');
@@ -475,6 +484,7 @@ class _WorkshopBackend extends ControlCenterFakePlayerBackend {
   final sharpenWrites = <String>[];
   final rates = <double>[];
   Future<void> Function()? waitForWidth;
+  void Function()? onPropertyWrite;
 
   @override
   Stream<BackendLogEntry> get logStream => logs.stream;
@@ -490,6 +500,7 @@ class _WorkshopBackend extends ControlCenterFakePlayerBackend {
     properties[name] = value;
     if (name == 'vf') vfWrites.add(value);
     if (name == 'sharpen') sharpenWrites.add(value);
+    onPropertyWrite?.call();
   }
 
   @override
