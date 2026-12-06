@@ -1,5 +1,6 @@
 import 'package:meta/meta.dart';
 
+import '../config/app_runtime_preferences.dart';
 import '../json_fields.dart';
 
 enum VelaAccentPalette {
@@ -166,7 +167,11 @@ final class VelaVisualTokens {
   final bool oledPureBlack;
   final bool reduceMotion;
 
-  factory VelaVisualTokens.fromPreferences(AppearancePreferences prefs) {
+  factory VelaVisualTokens.fromPreferences(
+    AppearancePreferences prefs, {
+    AppRuntimePreferences? runtimePreferences,
+    bool? effectiveReduceMotion,
+  }) {
     final oled = prefs.oledPureBlack;
     return VelaVisualTokens(
       accentArgb: prefs.accent.primaryArgb,
@@ -176,7 +181,33 @@ final class VelaVisualTokens {
       insetSurfaceArgb: oled ? 0xFF050506 : 0xFF0F1117,
       hairlineBorderArgb: oled ? 0x24FFFFFF : 0x1FFFFFFF,
       oledPureBlack: oled,
-      reduceMotion: prefs.reduceMotion,
+      reduceMotion: effectiveReduceMotion ??
+          runtimePreferences?.effectiveReduceMotion ??
+          prefs.reduceMotion,
     );
   }
+
+  @override
+  bool operator ==(Object other) =>
+      other is VelaVisualTokens &&
+      accentArgb == other.accentArgb &&
+      accentSoftArgb == other.accentSoftArgb &&
+      stageMaskArgb == other.stageMaskArgb &&
+      surfaceArgb == other.surfaceArgb &&
+      insetSurfaceArgb == other.insetSurfaceArgb &&
+      hairlineBorderArgb == other.hairlineBorderArgb &&
+      oledPureBlack == other.oledPureBlack &&
+      reduceMotion == other.reduceMotion;
+
+  @override
+  int get hashCode => Object.hash(
+    accentArgb,
+    accentSoftArgb,
+    stageMaskArgb,
+    surfaceArgb,
+    insetSurfaceArgb,
+    hairlineBorderArgb,
+    oledPureBlack,
+    reduceMotion,
+  );
 }

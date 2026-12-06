@@ -200,15 +200,21 @@ void main() {
     expect(AppRuntimePreferences.fromJson(null).toJson(), {
       'allowMultiInstance': false,
       'lowMemoryMode': false,
+      'lowMemoryReduceMotion': true,
     });
     final read = AppRuntimePreferences.fromJson({
       'allowMultiInstance': 'true',
       'lowMemoryMode': true,
     });
-    expect(read.toJson(), {'allowMultiInstance': false, 'lowMemoryMode': true});
+    expect(read.toJson(), {
+      'allowMultiInstance': false,
+      'lowMemoryMode': true,
+      'lowMemoryReduceMotion': true,
+    });
     expect(read.copyWith(allowMultiInstance: true).toJson(), {
       'allowMultiInstance': true,
       'lowMemoryMode': true,
+      'lowMemoryReduceMotion': true,
     });
   });
 }
