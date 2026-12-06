@@ -28,7 +28,9 @@ class PlaybackQueueCoordinator {
     required this._restoreInheritedSlot,
     required this._readPersistableSlot,
     required this._onChanged,
-  }) : _openMediaItem = openMedia;
+    bool Function()? skipNonMainFeatureOnAutoNext,
+  }) : _openMediaItem = openMedia,
+       _skipNonMainFeatureOnAutoNext = skipNonMainFeatureOnAutoNext ?? (() => true);
 
   final LocalWatchHistoryStore historyStore;
   final MediaSourceProvider _mediaProvider;
@@ -50,6 +52,7 @@ class PlaybackQueueCoordinator {
   final Future<void> Function(RecentWatchEntry, int) _restoreInheritedSlot;
   final int Function() _readPersistableSlot;
   final VoidCallback _onChanged;
+  final bool Function() _skipNonMainFeatureOnAutoNext;
 
   late final HomeShelfCoordinator<RecentWatchEntry> homeShelf =
       LocalHomeShelfCoordinator(
@@ -399,8 +402,31 @@ class PlaybackQueueCoordinator {
 
   Future<void> playPreviousLocalEpisode() => _playLocalPlaylistOffset(-1);
 
-  Future<void> playNextLocalEpisode({bool silent = false}) =>
-      _playLocalPlaylistOffset(1, silent: silent);
+  int? nextAutoPlayIndex() =>
+      localQueueSnapshot().nextPlayableIndex(
+        skipNonMainFeature: _skipNonMainFeatureOnAutoNext(),
+      );
+
+  PlaybackQueueEntry? nextAutoPlayEntry() =>
+      localQueueSnapshot().nextPlayable(
+        skipNonMainFeature: _skipNonMainFeatureOnAutoNext(),
+      );
+
+  PlaybackEndState buildCompletedEndState({String message = ''}) =>
+      PlaybackEndState.completed(
+        queue: localQueueSnapshot(),
+        skipNonMainFeature: _skipNonMainFeatureOnAutoNext(),
+        message: message,
+      );
+
+  /// Manual navigation includes every entry. Completion uses the live preference.
+  Future<void> playNextLocalEpisode({
+    bool silent = false,
+    bool respectSkipNonMainFeature = false,
+  }) => _playLocalPlaylistIndex(
+        respectSkipNonMainFeature ? nextAutoPlayIndex() : _localPlaylistIndex + 1,
+        silent: silent,
+      );
 
   /// Opens an entry by index while retaining the active queue across folders.
   Future<void> playLocalQueueIndex(int index) async {
@@ -416,10 +442,16 @@ class PlaybackQueueCoordinator {
     );
   }
 
-  Future<void> _playLocalPlaylistOffset(int delta, {bool silent = false}) async {
-    if (_isOpeningBlocked() || _localPlaylist.isEmpty) return;
-    final target = _localPlaylistIndex + delta;
-    if (target < 0 || target >= _localPlaylist.length) return;
+  Future<void> _playLocalPlaylistOffset(int delta) =>
+      _playLocalPlaylistIndex(_localPlaylistIndex + delta);
+
+  Future<void> _playLocalPlaylistIndex(int? target, {bool silent = false}) async {
+    if (_isOpeningBlocked() ||
+        target == null ||
+        target < 0 ||
+        target >= _localPlaylist.length) {
+      return;
+    }
     await _openMediaItem(
       _localPlaybackItem(_localPlaylist[target]),
       showToast: !silent,
