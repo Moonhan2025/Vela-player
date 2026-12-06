@@ -9,6 +9,7 @@ import 'package:vela_core/vela_core.dart';
 
 import '../app/vela_player_controller.dart';
 import '../media/local_file_media_source_provider.dart';
+import 'appearance_tokens_ext.dart';
 import 'vela_micro_widgets.dart';
 
 /// Bilibili-style right-hand semi-transparent episode drawer.
@@ -30,6 +31,7 @@ class EpisodeQueueDrawer extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final queue = controller.localQueueSnapshot();
+    final rows = _queueRows(queue);
     return Stack(
       fit: StackFit.expand,
       children: <Widget>[
@@ -98,8 +100,23 @@ class EpisodeQueueDrawer extends StatelessWidget {
                                     horizontal: 10,
                                     vertical: 10,
                                   ),
-                                  itemCount: queue.length,
-                                  itemBuilder: (context, index) {
+                                  itemCount: rows.length,
+                                  itemBuilder: (context, rowIndex) {
+                                    final row = rows[rowIndex];
+                                    if (row is String) {
+                                      return Padding(
+                                        padding: const EdgeInsets.fromLTRB(10, 4, 10, 6),
+                                        child: Text(
+                                          row,
+                                          style: TextStyle(
+                                            color: VelaAppearanceScope.of(context)
+                                                .accentColor.withValues(alpha: 0.85),
+                                            fontSize: VelaTypographyTokens.caption,
+                                          ),
+                                        ),
+                                      );
+                                    }
+                                    final index = row as int;
                                     final entry = queue.entries[index];
                                     return _EpisodeQueueTile(
                                       key: ValueKey<String>(
@@ -138,6 +155,17 @@ class EpisodeQueueDrawer extends StatelessWidget {
         ),
       ],
     );
+  }
+
+  List<Object> _queueRows(PlaybackQueue queue) {
+    final main = <int>[];
+    final extras = <int>[];
+    for (final (index, entry) in queue.entries.indexed) {
+      (entry.isNonMainFeature ? extras : main).add(index);
+    }
+    if (main.isEmpty) return extras;
+    if (extras.isEmpty) return main;
+    return ['正片', ...main, '特典 / 非正片', ...extras];
   }
 
   Widget _buildHeader(PlaybackQueue queue) {

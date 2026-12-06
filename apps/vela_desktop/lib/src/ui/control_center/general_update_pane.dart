@@ -10,6 +10,7 @@ import 'package:vela_core/vela_core.dart';
 import '../../app/app_settings_store.dart';
 import '../../app/app_version.dart';
 import '../../app/release_update_check.dart';
+import '../../config/vela_profile_backup_service.dart';
 import '../../update/vela_self_update_controller.dart';
 import '../appearance_tokens_ext.dart';
 import 'control_center_widgets.dart';
@@ -24,6 +25,8 @@ class GeneralUpdatePane extends StatefulWidget {
     this.currentVersion = kAppVersion,
     this.channel = kAppReleaseChannel,
     this.embedded = false,
+    this.onExportProfile,
+    this.onImportProfile,
   });
 
   final VelaSelfUpdateController? controller;
@@ -33,6 +36,8 @@ class GeneralUpdatePane extends StatefulWidget {
   final String currentVersion;
   final String channel;
   final bool embedded;
+  final Future<VelaProfileTransferResult?> Function()? onExportProfile;
+  final Future<VelaProfileTransferResult?> Function()? onImportProfile;
 
   @override
   State<GeneralUpdatePane> createState() => _GeneralUpdatePaneState();
@@ -41,6 +46,8 @@ class GeneralUpdatePane extends StatefulWidget {
 class _GeneralUpdatePaneState extends State<GeneralUpdatePane> {
   VelaSelfUpdateController? _ownedController;
   VelaSelfUpdateController get _update => widget.controller ?? _ownedController!;
+  bool _profileBusy = false;
+  VelaProfileTransferResult? _profileResult;
 
   @override
   void initState() {
@@ -115,6 +122,96 @@ class _GeneralUpdatePaneState extends State<GeneralUpdatePane> {
     } on ProcessException {
       // Best-effort affordance; the summary keeps the retained location.
     }
+  }
+
+  Future<void> _transferProfile({required bool importing}) async {
+    final callback = importing ? widget.onImportProfile : widget.onExportProfile;
+    if (_profileBusy || callback == null) return;
+    setState(() => _profileBusy = true);
+    try {
+      if (importing) {
+        final confirmed = await showControlCenterDialog<bool>(
+          context: context,
+          builder: (context) => AlertDialog(
+            title: const Text('导入配置备份'),
+            content: const Text('导入会更新备份中包含的设置。保存正在进行的操作后再继续。'),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context, false),
+                child: const Text('取消'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(context, true),
+                child: const Text('确认导入'),
+              ),
+            ],
+          ),
+        );
+        if (!mounted || confirmed != true) return;
+      }
+      final result = await callback();
+      if (mounted && result != null) setState(() => _profileResult = result);
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _profileResult = VelaProfileTransferResult(
+          success: false,
+          message: importing ? '导入配置失败。' : '导出配置失败。',
+        );
+      });
+    } finally {
+      if (mounted) setState(() => _profileBusy = false);
+    }
+  }
+
+  Widget _buildProfileCard(BuildContext context) {
+    final tokens = VelaAppearanceScope.of(context);
+    return ControlCenterCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          VelaSettingRow(
+            label: '脱敏配置文件',
+            control: Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                FilledButton(
+                  key: const ValueKey('general-export-profile'),
+                  onPressed: _profileBusy || widget.onExportProfile == null
+                      ? null
+                      : () => unawaited(_transferProfile(importing: false)),
+                  child: const Text('导出配置'),
+                ),
+                OutlinedButton(
+                  key: const ValueKey('general-import-profile'),
+                  onPressed: _profileBusy || widget.onImportProfile == null
+                      ? null
+                      : () => unawaited(_transferProfile(importing: true)),
+                  child: const Text('导入配置'),
+                ),
+              ],
+            ),
+          ),
+          if (_profileResult case final result?) ...[
+            const SizedBox(height: 8),
+            Semantics(
+              liveRegion: true,
+              child: Text(
+                [
+                  result.message,
+                  ...result.warnings,
+                  if (result.needsReload) '请重启 Vela 以应用导入的配置。',
+                ].join('\n'),
+                style: controlCenterSecondaryText.copyWith(
+                  color: result.success ? tokens.accentColor : kControlCenterDanger,
+                ),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
   }
 
   @override
@@ -291,6 +388,11 @@ class _GeneralUpdatePaneState extends State<GeneralUpdatePane> {
                 ],
               ),
             ),
+          ],
+          if (widget.onExportProfile != null || widget.onImportProfile != null) ...[
+            const SizedBox(height: 14),
+            const ControlCenterSectionTitle(title: '配置漫游备份（.vela-profile）'),
+            _buildProfileCard(context),
           ],
         ],
       );
