@@ -5,6 +5,32 @@
 
 ## [Unreleased]
 
+## [0.10.2] - 2026-12-06
+
+> **v0.10.2 Stage 1 本地播放器毕业收官（版本线 `0.10.2+19`，渠道沿用 `m5`）**：核心架构深度瘦身（`VelaPlayerController` 4,827 → 2,907 行，净削 1,920 行）与本地播放器毕业体验闭环（耳机断开与 `Win+L` 锁屏自动暂停、非正片连播过滤、`F12` 截图剪贴板与目录直达、`.vela-profile` 脱敏漫游备份、`Ctrl+K` 快捷命令面板、主页封面静态微渗色）。
+> 双包自动化门禁 1,304/1,304 通过（`vela_core` 412/412、`vela_desktop` 892/892，0 issues / 0 skip）；真机 A–D 20/20 PASS（含 4K/RIFE 47.676 fps 零掉帧、91–180 ms 热切、WASAPI 独占/直通断连安全回落、真 `Win+L` 锁屏与真实中文 IME）。
+
+### 架构优化
+
+- **Controller 深度领域拆解与零泄漏治理**：将 `vela_player_controller.dart` 从 4,827 行压降至 2,907 行（零 `part` 假拆），拆出 `PlaybackQueueCoordinator`、`DisplayInfoCoordinator`、`SystemWatchAidsCoordinator`、`DanmakuSessionCoordinator` 四个独立协作者及独立 `ValueNotifier`。
+- **消除全树重绘与句柄泄漏**：普通 `mpv` 日志改走 `logsRevisionListenable`、Toast 仅写 `toastListenable`、Bangumi 晚到回填移除顶层 `notifyListeners()`；补齐封面解码队列销毁取消、回空态/更新退出唤醒锁与计时器即时释放及壳层控制器切换监听迁移。
+
+### 新增
+
+- **耳机断开与 `Win+L` 锁屏自动暂停**：播放中检测默认音频端点切换、显式设备消失或 `ao/wasapi` 设备失联立即自动暂停并轻 Toast 提示（WASAPI 独占/S/PDIF 直通同步安全回落不卡死不哑巴）；锁屏或休眠唤醒自动暂停且解锁不强行续播；空态与暂停态 0 定时唤醒。
+- **同目录连播非正片过滤**：`vela_core` 新增中英文非正片分类规则（`NCOP / NCED / PV / CM / Menu / Preview / SP / 特典 / 预告 / 番外` 等，防番名误杀）；自动连播默认跳过非正片，选集抽屉清晰区隔「正片」与「特典 / 非正片」，手动点选非正片仍可正常播放。
+- **`F12` 截图抛光**：支持「截图同时复制到系统剪贴板」（Win32 `CF_DIB` Fail-Open，零新增二进制）及截图成功 Toast「打开目录」一键选中落盘文件。
+- **`.vela-profile` 一键脱敏配置漫游备份 / 恢复**：覆盖快捷键、外观、播放/运行偏好、5 扩展画质槽、音频配置与 EQ、弹幕偏好/屏蔽词/绑定与便携观看记录；严格剥离盘符路径、BYOR 路径、代理凭据与 WASAPI GUID，强校验 `schemaVersion` 与敏感路径扫描，写盘走 `VersionedFileStore` 原子替换并在中途失败时 100% 字节回滚，导入后热刷新内存并保留本机 BYOR 与窗口几何。
+- **`Ctrl+K` 全局快捷命令面板与主页封面静态微渗色**：`Ctrl+K` 挂于 S-01 `Esc` 阶梯顶层，支持模糊检索续播、切换内置/扩展画质槽与直达控制中心任一子页；主页封面支持低饱和静态环境光微渗色（静止态 0% 动画唤醒、播放态卸载、OLED 纯黑自动强制禁用守 `0xFF000000`）。
+
+### 体验打磨
+
+- **控制中心一致性**：下拉框关闭与展开态统一 `w700` 加粗与字距；默认音轨/字幕语言输入框垂直居中对齐；减弱动画（Reduce Motion）模式改用无动画静态 M3 胶囊开关与 `ListTile`，消除开关样式与卡片高度跳变。
+
+### 合规
+
+- 零新增运行时依赖与零新增第三方二进制；`packages/vela_core` 保持纯 Dart（仅 `meta`）；`windows/runner/` 零改动；官方 Manifest 仍锁定 AnimeJaNai 3.12.5（3/3 摘要已核实），**TensorRT Runtime 与 RIFE 组件许可保持显式 `unresolved`**，零 rehost。
+
 ## [0.10.1] - 2026-12-05
 
 > **v0.10.1 体验收口（版本线 `0.10.1+18`，渠道沿用 `m5`）**：Bangumi 串台与空中文名匹配根治、进度条缩略图精确帧与章节名打磨、控制中心视觉一致性收口、应用内自更新失败可见化与便携交接修复。
