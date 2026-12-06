@@ -1028,11 +1028,11 @@ class DownloadProgressCard extends StatelessWidget {
       return '7z 解压进度 $pct%';
     }
     final bytes =
-        '${formatTransferBytes(downloadState.receivedBytes)} / '
-        '${formatTransferBytes(downloadState.totalBytes)}';
+        '${formatControlCenterTransferBytes(downloadState.receivedBytes)} / '
+        '${formatControlCenterTransferBytes(downloadState.totalBytes)}';
     if (downloadState.phase == EnhancementDownloadPhase.downloading &&
         downloadState.speedBytesPerSec > 0) {
-      return '$bytes · ${formatTransferBytes(downloadState.speedBytesPerSec)}/s';
+      return '$bytes · ${formatControlCenterTransferBytes(downloadState.speedBytesPerSec)}/s';
     }
     return bytes;
   }
@@ -1045,9 +1045,9 @@ class DownloadProgressCard extends StatelessWidget {
     }
     if (downloadState.errorCode ==
         EnhancementDownloadErrorCode.insufficientDiskSpace) {
-      final req = formatTransferBytes(downloadState.requiredDiskBytes);
+      final req = formatControlCenterTransferBytes(downloadState.requiredDiskBytes);
       final avail = downloadState.availableDiskBytes != null
-          ? formatTransferBytes(downloadState.availableDiskBytes)
+          ? formatControlCenterTransferBytes(downloadState.availableDiskBytes)
           : '未知';
       parts.add('需要磁盘空间：$req · 当前可用：$avail');
     }

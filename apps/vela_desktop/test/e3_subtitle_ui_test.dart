@@ -62,7 +62,14 @@ void main() {
       home: Scaffold(body: PlaybackSettingsPane(controller: controller)),
     ));
     final toggle = find.byKey(const ValueKey('playback-sibling-fonts'));
-    expect(tester.widget<Switch>(toggle).value, isTrue);
+    expect(
+      tester
+          .widget<Switch>(
+            find.descendant(of: toggle, matching: find.byType(Switch)),
+          )
+          .value,
+      isTrue,
+    );
     await tester.ensureVisible(toggle);
     await tester.tap(toggle);
     await tester.pumpAndSettle();

@@ -58,7 +58,10 @@ void main() {
       final sliderContext = tester.element(slider);
       expect(SliderTheme.of(sliderContext).thumbColor, tokens.accentColor);
       final toggle = tester.widget<Switch>(
-        find.byKey(const ValueKey('danmaku-visible-switch')),
+        find.descendant(
+          of: find.byKey(const ValueKey('danmaku-visible-switch')),
+          matching: find.byType(Switch),
+        ),
       );
       // ignore: deprecated_member_use
       expect(toggle.activeThumbColor, tokens.accentColor);

@@ -53,12 +53,15 @@ void main() {
       final pane = _key('control-center-audio-pane');
       expect(pane, findsOneWidget);
       final night = _key('audio-night-normalize');
-      final initialAccent = tester.widget<Switch>(night).activeThumbColor;
+      Switch switchIn(Finder row) => tester.widget<Switch>(
+        find.descendant(of: row, matching: find.byType(Switch)),
+      );
+      final initialAccent = switchIn(night).activeThumbColor;
 
       await tester.runAsync(() => appearance.setAccent(VelaAccentPalette.skyCyan));
       await tester.pumpAndSettle();
       final accent = Color(VelaAccentPalette.skyCyan.primaryArgb);
-      expect(tester.widget<Switch>(night).activeThumbColor, accent);
+      expect(switchIn(night).activeThumbColor, accent);
       expect(accent, isNot(initialAccent));
       for (final preset in AudioEqPreset.values.where((preset) => preset != AudioEqPreset.custom)) {
         expect(find.widgetWithText(ChoiceChip, preset.displayLabel), findsOneWidget);
@@ -112,19 +115,22 @@ void main() {
     }
 
     await _tapVisible(tester, _key('audio-expand-eq'));
+    Switch switchIn(Finder row) => tester.widget<Switch>(
+      find.descendant(of: row, matching: find.byType(Switch)),
+    );
     expect(find.text('源码直通模式下已旁路软件音效'), findsOneWidget);
-    expect(tester.widget<Switch>(_key('audio-night-normalize')).onChanged, isNull);
-    expect(tester.widget<Switch>(_key('audio-eq-enabled')).onChanged, isNull);
+    expect(switchIn(_key('audio-night-normalize')).onChanged, isNull);
+    expect(switchIn(_key('audio-eq-enabled')).onChanged, isNull);
     expect(tester.widgetList<Slider>(_eqSliders()).map((slider) => slider.onChanged), everyElement(isNull));
     expect(tester.widget<ChoiceChip>(find.widgetWithText(ChoiceChip, '原声')).onSelected, isNull);
 
     audio.onPlaybackRateChanged(1.5);
     await tester.pumpAndSettle();
     expect(find.text('当前非 1.0x 倍速，源码直通已临时退回 PCM'), findsOneWidget);
-    expect(tester.widget<Switch>(_key('audio-night-normalize')).onChanged, isNull);
+    expect(switchIn(_key('audio-night-normalize')).onChanged, isNull);
     audio.onPlaybackRateChanged(1);
     await tester.pumpAndSettle();
-    expect(tester.widget<Switch>(_key('audio-night-normalize')).onChanged, isNull);
+    expect(switchIn(_key('audio-night-normalize')).onChanged, isNull);
 
     await _tapVisible(tester, _key('audio-spdif'));
     expect(find.byType(AlertDialog), findsNothing);

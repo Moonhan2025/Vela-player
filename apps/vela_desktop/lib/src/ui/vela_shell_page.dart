@@ -1,26 +1,18 @@
 import 'dart:async';
-import 'dart:io' show File, Platform;
+import 'dart:io' show Platform;
 import 'dart:ui' show AppExitResponse;
 
-import 'package:file_selector/file_selector.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
-import 'package:flutter/gestures.dart';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:vela_core/vela_core.dart'
     show
-        CommandPaletteEntry,
-        CommandPaletteEntryKind,
-        HoldCompareState,
+        AppRuntimePreferences,
         AppearancePreferences,
-        MediaTitleSanitizer,
-        MouseDoubleClickAction,
-        MouseWheelAction,
+        HoldCompareState,
         PlaybackStatus,
-        ShortcutAction,
-        ShortcutChord,
         UpdatePhase,
         VelaVisualTokens;
 
@@ -46,6 +38,9 @@ import 'media_stats_overlay.dart';
 import 'playback_end_overlay.dart';
 import 'playback_loading_overlay.dart';
 import 'playback_osd_overlay.dart';
+import 'shell/shell_command_palette_helper.dart';
+import 'shell/shell_shortcut_dispatcher.dart';
+import 'shell/shell_stage_badges.dart';
 import 'vela_startup_splash.dart';
 import 'vela_toast.dart';
 
@@ -141,16 +136,40 @@ class _VelaShellPageState extends State<VelaShellPage>
   bool _showControlCenterDiagnostics = false;
   bool _autoHideLockedBeforeQueue = false;
   String? _autoAdvancedCompletionKey;
-  bool _speedBoosting = false;
-  double _preBoostRate = 1.0;
-  double _boostRate = 2.0;
-  PhysicalKeyboardKey? _seekForwardKey;
-  Timer? _seekForwardHoldTimer;
-  bool _pointerBoosting = false;
-  PhysicalKeyboardKey? _compareKey;
   Rect? _lastScheduledRect;
   double? _lastScheduledDpr;
   bool? _lastScheduledVisible;
+
+  late final ShellShortcutDispatcher _shortcutDispatcher =
+      ShellShortcutDispatcher(
+        readController: () => widget.controller,
+        readShortcuts: () => _shortcuts,
+        isTextInputFocused: _isTextInputFocused,
+        isDanmakuFocused: () => _danmakuFocusNode.hasFocus,
+        isCommandPaletteOpen: () => _commandPaletteOpen,
+        isControlCenterOpen: () => _controlCenterOpen,
+        isQueueDrawerOpen: () => _queueDrawerOpen,
+        isSearchDialogOpen: () => _searchDialogOpen,
+        isOsdPopoverOpen: () => _osdPopover.isOpen,
+        statsOverlayMode: _statsOverlayMode,
+        statsOverlayKey: _statsOverlayKey,
+        onCloseCommandPalette: _closeCommandPalette,
+        onToggleCommandPalette: _toggleCommandPalette,
+        onCloseControlCenter: _closeControlCenter,
+        onToggleDiagnosticsCenter: _toggleDiagnosticsCenter,
+        onCloseOsdPopover: _osdPopover.close,
+        onCloseEpisodeQueue: _closeEpisodeQueue,
+        onDismissTextInput: _dismissTextInput,
+        onHideTextInputInControlCenter: () {
+          FocusManager.instance.primaryFocus?.unfocus();
+          unawaited(SystemChannels.textInput.invokeMethod<void>('TextInput.hide'));
+          _imeGuard.setImeEnabled(false);
+        },
+        onBumpOsdVisibility: _bumpOsdVisibility,
+        onSpeedBoostChanged: () {
+          if (mounted) setState(() {});
+        },
+      );
 
   late PlatformImeGuard _imeGuard;
   bool _ownsImeGuard = false;
@@ -302,7 +321,7 @@ class _VelaShellPageState extends State<VelaShellPage>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.inactive || state == AppLifecycleState.paused) {
-      _cancelHeldShortcuts();
+      _shortcutDispatcher.cancelHeldShortcuts();
     }
     if (state == AppLifecycleState.resumed && mounted) {
       final textFocused = _isTextInputFocused();
@@ -328,7 +347,7 @@ class _VelaShellPageState extends State<VelaShellPage>
     _osdHideTimer?.cancel();
     _osdVisible.dispose();
     _homeCovers.dispose();
-    _seekForwardHoldTimer?.cancel();
+    _shortcutDispatcher.dispose();
     _ticker.dispose();
     _uiFps.dispose();
     _frameClock.dispose();
@@ -362,7 +381,7 @@ class _VelaShellPageState extends State<VelaShellPage>
       if (visibilityChanged) {
         _syncFrameTicker();
         if (!mediaVisible) {
-          _cancelHeldShortcuts();
+          _shortcutDispatcher.cancelHeldShortcuts();
           if (_splashDone) unawaited(_homeCovers.backfillHomeCovers());
         }
       }
@@ -513,7 +532,7 @@ class _VelaShellPageState extends State<VelaShellPage>
 
   Future<void> _openDanmakuSearchDialog() async {
     if (!mounted || _searchDialogOpen || !widget.controller.mediaVisible) return;
-    _cancelHeldShortcuts();
+    _shortcutDispatcher.cancelHeldShortcuts();
     _searchDialogOpen = true;
     // The modal only borrows the lock: whatever held it before (OSD hover or
     // popover) must get it back untouched when the dialog closes.
@@ -552,7 +571,7 @@ class _VelaShellPageState extends State<VelaShellPage>
 
   void _openEpisodeQueue() {
     if (!widget.controller.mediaVisible || _queueDrawerOpen) return;
-    _cancelHeldShortcuts();
+    _shortcutDispatcher.cancelHeldShortcuts();
     // S-01: the drawer owns Escape through its own autofocus scope, so an open
     // OSD popover must be collapsed first instead of stacking two layers.
     _osdPopover.close();
@@ -588,7 +607,7 @@ class _VelaShellPageState extends State<VelaShellPage>
     ControlCenterSection section, {
     bool showDiagnostics = false,
   }) {
-    _cancelHeldShortcuts();
+    _shortcutDispatcher.cancelHeldShortcuts();
     _osdPopover.close();
     if (_isTextInputFocused() || _danmakuFocusNode.hasFocus) {
       _dismissTextInput();
@@ -631,7 +650,7 @@ class _VelaShellPageState extends State<VelaShellPage>
   /// open (zero resident cost); it owns its own FocusScope and search field.
   void _openCommandPalette() {
     if (_commandPaletteOpen) return;
-    _cancelHeldShortcuts();
+    _shortcutDispatcher.cancelHeldShortcuts();
     _osdPopover.close();
     if (_queueDrawerOpen) {
       _queueDrawerOpen = false;
@@ -661,117 +680,21 @@ class _VelaShellPageState extends State<VelaShellPage>
     }
   }
 
-  /// Opaque entry ids: `recent:<locator>`, `slot:<slotIndex>`,
-  /// `custom-slot:<customSlotId>`, `section:<sectionName>`.
-  List<CommandPaletteEntry> _buildCommandPaletteEntries() {
-    final ctrl = widget.controller;
-    final activeSpec = ctrl.activeSlotSpec;
-    return [
-      for (final entry in ctrl.recentWatch.take(8))
-        CommandPaletteEntry(
-          id: 'recent:${entry.locator}',
-          kind: CommandPaletteEntryKind.recentWatch,
-          title: '继续观看 · ${entry.displayTitle}',
-          subtitle: MediaTitleSanitizer.stripDirectory(entry.locator),
-          keywords: const ['续播', '最近观看'],
-        ),
-      for (final slot in ctrl.qualitySlots)
-        if (slot.customSlotId case final customId?)
-          CommandPaletteEntry(
-            id: 'custom-slot:$customId',
-            kind: CommandPaletteEntryKind.qualitySlot,
-            title: '扩展画质槽 · ${slot.name}',
-            subtitle: '自定义槽',
-            keywords: ['画质', '扩展槽', '自定义', slot.name],
-            isActive: activeSpec.customSlotId == customId,
-          )
-        else
-          CommandPaletteEntry(
-            id: 'slot:${slot.slotIndex}',
-            kind: CommandPaletteEntryKind.qualitySlot,
-            title: '画质槽 S${slot.slotIndex}',
-            subtitle: slot.name,
-            keywords: const ['画质', '槽位', '切换'],
-            isActive:
-                activeSpec.customSlotId == null && slot.slotIndex == ctrl.activeSlot,
-          ),
-      for (final section in ControlCenterSection.values)
-        CommandPaletteEntry(
-          id: 'section:${section.name}',
-          kind: CommandPaletteEntryKind.controlCenterSection,
-          title: '设置 · ${section.label}',
-          keywords: [section.label],
-        ),
-    ];
-  }
+  Future<VelaProfileTransferResult?> _exportProfile() => exportShellProfile(
+    profileBackupService: widget.profileBackupService,
+    picker: widget.profileExportPicker,
+  );
 
-  void _handleCommandPaletteSelected(CommandPaletteEntry entry) {
-    final ctrl = widget.controller;
-    final id = entry.id;
-    if (id.startsWith('recent:')) {
-      final locator = id.substring('recent:'.length);
-      final recent = ctrl.recentEntryForLocator(locator);
-      if (recent != null) unawaited(ctrl.openRecentEntry(recent));
-    } else if (id.startsWith('custom-slot:')) {
-      final customId = id.substring('custom-slot:'.length);
-      if (customId.isNotEmpty) unawaited(ctrl.selectCustomSlot(customId));
-    } else if (id.startsWith('slot:')) {
-      final index = int.tryParse(id.substring('slot:'.length));
-      if (index != null) unawaited(ctrl.switchQualitySlot(index));
-    } else if (id.startsWith('section:')) {
-      final name = id.substring('section:'.length);
-      for (final section in ControlCenterSection.values) {
-        if (section.name == name) {
-          _openControlCenter(section);
-          break;
-        }
-      }
-    }
-  }
-
-  Future<VelaProfileTransferResult?> _exportProfile() async {
-    final service = widget.profileBackupService ?? VelaProfileBackupService();
-    String? path;
-    final picker = widget.profileExportPicker;
-    if (picker != null) {
-      path = await picker();
-    } else {
-      final location = await getSaveLocation(
-        suggestedName: 'vela-profile.vela-profile',
-        acceptedTypeGroups: const <XTypeGroup>[
-          XTypeGroup(label: 'Vela 配置文件', extensions: <String>['vela-profile']),
-        ],
-      );
-      path = location?.path;
-    }
-    if (path == null) return null;
-    return service.exportToFile(File(path));
-  }
-
-  Future<VelaProfileTransferResult?> _importProfile() async {
-    final service = widget.profileBackupService ?? VelaProfileBackupService();
-    String? path;
-    final picker = widget.profileImportPicker;
-    if (picker != null) {
-      path = await picker();
-    } else {
-      final file = await openFile(
-        acceptedTypeGroups: const <XTypeGroup>[
-          XTypeGroup(label: 'Vela 配置文件', extensions: <String>['vela-profile']),
-        ],
-      );
-      path = file?.path;
-    }
-    if (path == null) return null;
-    final result = await service.importFromFile(File(path));
-    if (result.success && result.needsReload) {
+  Future<VelaProfileTransferResult?> _importProfile() => importShellProfile(
+    profileBackupService: widget.profileBackupService,
+    picker: widget.profileImportPicker,
+    onReload: () async {
       // Hot refresh every persisted layer without restarting the app.
       await _appearance.reload();
       await _shortcuts.reload();
       await widget.controller.reloadAfterProfileImport();
-    }
-    return result;
-  }
+    },
+  );
 
   void _syncFrameTicker() {
     if (widget.controller.mediaVisible == _ticker.isActive) return;
@@ -826,64 +749,6 @@ class _VelaShellPageState extends State<VelaShellPage>
     });
   }
 
-  void _startSpeedBoost() {
-    if (_speedBoosting) return;
-    // Speed lock engaged (enhancement active, not allowed): long-press
-    // boost must not take effect at all.
-    if (widget.controller.speedLocked) return;
-    _preBoostRate = widget.controller.playbackState.rate;
-    final preferred =
-        widget.controller.playbackPreferencesNotifier.value.holdBoostRate;
-    _boostRate = _preBoostRate < preferred ? preferred : _preBoostRate;
-    if (_boostRate != _preBoostRate) {
-      unawaited(widget.controller.setRate(_boostRate));
-    }
-    setState(() => _speedBoosting = true);
-  }
-
-  void _endSpeedBoost() {
-    if (!_speedBoosting) return;
-    setState(() => _speedBoosting = false);
-    // controller.setRate clamps through the speed-lock gate, so a stale
-    // `_preBoostRate > 1x` can never be poured back while locked.
-    unawaited(widget.controller.setRate(_preBoostRate));
-  }
-
-  void _beginSeekForwardHold(PhysicalKeyboardKey key) {
-    if (_seekForwardKey != null) return;
-    _seekForwardKey = key;
-    _seekForwardHoldTimer = Timer(const Duration(milliseconds: 250), () {
-      _seekForwardHoldTimer = null;
-      _startSpeedBoost();
-    });
-  }
-
-  void _releaseSeekForwardHold({required bool allowTap}) {
-    final tapped = _seekForwardHoldTimer != null;
-    _seekForwardHoldTimer?.cancel();
-    _seekForwardHoldTimer = null;
-    _seekForwardKey = null;
-    if (!_pointerBoosting) _endSpeedBoost();
-    if (allowTap && tapped) {
-      unawaited(widget.controller.seekBy(const Duration(seconds: 5)));
-      _bumpOsdVisibility();
-    }
-  }
-
-  void _releasePointerBoost() {
-    _pointerBoosting = false;
-    if (_seekForwardKey == null || _seekForwardHoldTimer != null) {
-      _endSpeedBoost();
-    }
-  }
-
-  void _cancelHeldShortcuts() {
-    _compareKey = null;
-    widget.controller.cancelHoldCompare();
-    _pointerBoosting = false;
-    _releaseSeekForwardHold(allowTap: false);
-  }
-
   void _scheduleStageSync() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
@@ -927,7 +792,7 @@ class _VelaShellPageState extends State<VelaShellPage>
     if (!mounted) return;
     final textInputFocused = _isTextInputFocused();
     _imeGuard.setImeEnabled(textInputFocused);
-    if (textInputFocused) _cancelHeldShortcuts();
+    if (textInputFocused) _shortcutDispatcher.cancelHeldShortcuts();
   }
 
   void _dismissTextInput() {
@@ -942,288 +807,6 @@ class _VelaShellPageState extends State<VelaShellPage>
     _shellFocusNode.requestFocus();
   }
 
-  static bool _matchesKey(
-    KeyEvent event,
-    LogicalKeyboardKey logical,
-    PhysicalKeyboardKey physical,
-  ) =>
-      event.logicalKey == logical || event.physicalKey == physical;
-
-  KeyEventResult _handleEscape(bool textInputFocused) {
-    // S-01 Esc ladder gains a new top rung: an open command palette always
-    // closes first and must never cascade into the centre / stats / fullscreen
-    // rungs below it.
-    if (_commandPaletteOpen) {
-      _closeCommandPalette();
-      return KeyEventResult.handled;
-    }
-    if (_controlCenterOpen) {
-      if (textInputFocused) {
-        FocusManager.instance.primaryFocus?.unfocus();
-        unawaited(SystemChannels.textInput.invokeMethod<void>('TextInput.hide'));
-        _imeGuard.setImeEnabled(false);
-      } else {
-        _closeControlCenter();
-      }
-    } else if (_osdPopover.isOpen) {
-      _osdPopover.close();
-      if (textInputFocused && !_danmakuFocusNode.hasFocus) {
-        _dismissTextInput();
-      }
-    } else if (_danmakuFocusNode.hasFocus || textInputFocused) {
-      _dismissTextInput();
-    } else if (_queueDrawerOpen) {
-      _closeEpisodeQueue();
-    } else if (_statsOverlayMode.value != MediaStatsOverlayMode.hidden) {
-      _statsOverlayMode.value = MediaStatsOverlayMode.hidden;
-    } else if (widget.controller.windowState.isFullscreen) {
-      unawaited(widget.controller.toggleFullscreen());
-    } else {
-      return KeyEventResult.ignored;
-    }
-    return KeyEventResult.handled;
-  }
-
-  KeyEventResult _handleKeyEvent(FocusNode node, KeyEvent event) {
-    final ctrl = widget.controller;
-    final key = event.physicalKey;
-    final textInputFocused = _isTextInputFocused();
-    final editing = _danmakuFocusNode.hasFocus || textInputFocused;
-
-    // The key that started a hold also ends it. Its modifiers or binding may
-    // have changed while it was pressed.
-    if (event is KeyUpEvent) {
-      if (key == _compareKey) {
-        _compareKey = null;
-        if (event.synthesized) {
-          ctrl.cancelHoldCompare();
-        } else {
-          ctrl.handleHoldCompareKeyUp();
-        }
-        return KeyEventResult.handled;
-      }
-      if (key == _seekForwardKey) {
-        _releaseSeekForwardHold(
-          allowTap: !event.synthesized && !editing && !_controlCenterOpen &&
-              !_queueDrawerOpen && !_searchDialogOpen && ctrl.mediaVisible,
-        );
-        return KeyEventResult.handled;
-      }
-      return KeyEventResult.ignored;
-    }
-    if (event is! KeyDownEvent || event.synthesized) {
-      return KeyEventResult.ignored;
-    }
-
-    if (_matchesKey(
-      event,
-      LogicalKeyboardKey.escape,
-      PhysicalKeyboardKey.escape,
-    )) {
-      return _handleEscape(textInputFocused);
-    }
-    // While the palette is open every other key belongs to its search field
-    // and list — except a genuine Ctrl+K toggle-off. No playback shortcut may
-    // leak through this rung.
-    if (_commandPaletteOpen) {
-      if (_shortcuts.resolveKeyEvent(event) ==
-          ShortcutAction.openCommandPalette) {
-        _toggleCommandPalette();
-        return KeyEventResult.handled;
-      }
-      return KeyEventResult.ignored;
-    }
-    if (_searchDialogOpen) return KeyEventResult.ignored;
-
-    final statsOpen = _statsOverlayMode.value != MediaStatsOverlayMode.hidden;
-    final action = _shortcuts.resolveKeyEvent(
-      event,
-      filter: (action) => switch (action) {
-        ShortcutAction.statsPagePrev || ShortcutAction.statsPageNext => statsOpen,
-        _ => true,
-      },
-    );
-    if (action == null) return KeyEventResult.ignored;
-    // Preserve the shell fallback when the OSD capsule still has focus
-    // underneath the control centre. Editable panes own their own input.
-    final diagnosticsOverOsdInput = _controlCenterOpen && _danmakuFocusNode.hasFocus;
-    if (editing && !diagnosticsOverOsdInput) return KeyEventResult.ignored;
-    if (_controlCenterOpen &&
-        action != ShortcutAction.openDiagnostics &&
-        action != ShortcutAction.openCommandPalette) {
-      return KeyEventResult.ignored;
-    }
-    if (!ctrl.mediaVisible &&
-        action.qualitySlotIndex == null &&
-        action != ShortcutAction.openDiagnostics &&
-        action != ShortcutAction.toggleFullscreen &&
-        action != ShortcutAction.openCommandPalette) {
-      return KeyEventResult.ignored;
-    }
-
-    switch (action) {
-      case ShortcutAction.togglePlayPause:
-        unawaited(ctrl.togglePlayPause());
-        _bumpOsdVisibility();
-      case ShortcutAction.seekBackward:
-        unawaited(ctrl.seekBy(const Duration(seconds: -5)));
-        _bumpOsdVisibility();
-      case ShortcutAction.seekForward:
-        if (!_queueDrawerOpen) _beginSeekForwardHold(key);
-        _bumpOsdVisibility();
-      case ShortcutAction.volumeUp:
-        unawaited(ctrl.setVolume(ctrl.playbackState.volume + 5));
-        _bumpOsdVisibility();
-      case ShortcutAction.volumeDown:
-        unawaited(ctrl.setVolume(ctrl.playbackState.volume - 5));
-        _bumpOsdVisibility();
-      case ShortcutAction.toggleMute:
-        unawaited(ctrl.toggleMute());
-        _bumpOsdVisibility();
-      case ShortcutAction.speedUp:
-        unawaited(ctrl.stepSpeed(faster: true));
-      case ShortcutAction.speedDown:
-        unawaited(ctrl.stepSpeed(faster: false));
-      case ShortcutAction.speedReset:
-        unawaited(ctrl.resetSpeed());
-      case ShortcutAction.frameStepForward:
-        unawaited(ctrl.stepFrame(forward: true));
-      case ShortcutAction.frameStepBackward:
-        unawaited(ctrl.stepFrame(forward: false));
-      case ShortcutAction.cycleQualitySlot:
-        unawaited(ctrl.cycleQualitySlot());
-      case ShortcutAction.holdCompareOriginal:
-        if (_compareKey == null && !_queueDrawerOpen) {
-          _compareKey = key;
-          ctrl.handleHoldCompareKeyDown();
-        }
-      case ShortcutAction.cycleAudioTrack:
-        unawaited(ctrl.cycleAudioTrack());
-      case ShortcutAction.cycleSubtitleTrack:
-        unawaited(ctrl.cycleSubtitleTrack());
-      case ShortcutAction.previousChapter:
-        unawaited(ctrl.previousChapter());
-      case ShortcutAction.nextChapter:
-        unawaited(ctrl.nextChapter());
-      case ShortcutAction.skipChapterSegment:
-        unawaited(ctrl.skipCurrentChapterSegment());
-      case ShortcutAction.takeScreenshot:
-        unawaited(ctrl.captureScreenshot());
-      case ShortcutAction.subDelayDecrease:
-        unawaited(ctrl.adjustSubDelay(-0.1));
-      case ShortcutAction.subDelayIncrease:
-        unawaited(ctrl.adjustSubDelay(0.1));
-      case ShortcutAction.audioDelayDecrease:
-        unawaited(ctrl.adjustAudioDelay(-0.05));
-      case ShortcutAction.audioDelayIncrease:
-        unawaited(ctrl.adjustAudioDelay(0.05));
-      case ShortcutAction.toggleStats:
-        _toggleStats(key);
-      case ShortcutAction.statsPagePrev:
-        _statsOverlayKey.currentState?.cyclePage(-1);
-      case ShortcutAction.statsPageNext:
-        _statsOverlayKey.currentState?.cyclePage(1);
-      case ShortcutAction.toggleDanmaku:
-        ctrl.toggleDanmakuVisible();
-        _bumpOsdVisibility();
-      case ShortcutAction.jumpToNextDanmakuBurst:
-        unawaited(ctrl.jumpToNextDanmakuBurst());
-        _bumpOsdVisibility();
-      case ShortcutAction.openDanmakuSearch:
-        _osdPopover.close();
-        ctrl.openManualDanmakuSearch();
-      case ShortcutAction.toggleFullscreen:
-        unawaited(ctrl.toggleFullscreen());
-        _bumpOsdVisibility();
-      case ShortcutAction.openDiagnostics:
-        _toggleDiagnosticsCenter();
-      case ShortcutAction.openCommandPalette:
-        _toggleCommandPalette();
-      case ShortcutAction.emergencyPassthrough:
-      case ShortcutAction.switchQualitySlot1:
-      case ShortcutAction.switchQualitySlot2:
-      case ShortcutAction.switchQualitySlot3:
-      case ShortcutAction.switchQualitySlot4:
-      case ShortcutAction.switchQualitySlot5:
-      case ShortcutAction.switchQualitySlot6:
-      case ShortcutAction.switchQualitySlot7:
-      case ShortcutAction.switchQualitySlot8:
-      case ShortcutAction.switchQualitySlot9:
-        unawaited(ctrl.switchQualitySlot(action.qualitySlotIndex!));
-    }
-    return KeyEventResult.handled;
-  }
-
-  void _toggleStats(PhysicalKeyboardKey key) {
-    // The primary binding (I by default) toggles temporary stats. The
-    // secondary binding (T by default) toggles pinned stats.
-    final keyboard = HardwareKeyboard.instance;
-    final chord = ShortcutChord(
-      usbHidUsage: key.usbHidUsage,
-      ctrl: keyboard.isControlPressed,
-      alt: keyboard.isAltPressed,
-      shift: keyboard.isShiftPressed,
-      meta: keyboard.isMetaPressed,
-    );
-    final binding = _shortcuts.config.bindingFor(ShortcutAction.toggleStats);
-    final mode = _statsOverlayMode.value;
-    if (binding.secondary == chord) {
-      _statsOverlayMode.value = mode == MediaStatsOverlayMode.pinned
-          ? MediaStatsOverlayMode.hidden
-          : MediaStatsOverlayMode.pinned;
-    } else {
-      _statsOverlayMode.value = mode == MediaStatsOverlayMode.hidden
-          ? MediaStatsOverlayMode.temporary
-          : MediaStatsOverlayMode.hidden;
-    }
-  }
-
-  void _handleStagePointerSignal(PointerSignalEvent event) {
-    final ctrl = widget.controller;
-    if (event is! PointerScrollEvent ||
-        event.scrollDelta.dy == 0 ||
-        !ctrl.mediaVisible ||
-        _controlCenterOpen ||
-        _commandPaletteOpen ||
-        _queueDrawerOpen ||
-        _searchDialogOpen ||
-        _osdPopover.isOpen ||
-        _statsOverlayMode.value != MediaStatsOverlayMode.hidden) {
-      return;
-    }
-    final action = _shortcuts.config.mouseWheelAction;
-    if (action == MouseWheelAction.none) return;
-    GestureBinding.instance.pointerSignalResolver.register(event, (_) {
-      final delta = event.scrollDelta.dy < 0 ? 5 : -5;
-      switch (action) {
-        case MouseWheelAction.volume:
-          unawaited(ctrl.setVolume(ctrl.playbackState.volume + delta));
-        case MouseWheelAction.seek:
-          unawaited(ctrl.seekBy(Duration(seconds: delta)));
-        case MouseWheelAction.none:
-          return;
-      }
-      _bumpOsdVisibility();
-    });
-  }
-
-  void _handleStageDoubleTap() {
-    final ctrl = widget.controller;
-    if (ctrl.windowState.isPip) {
-      unawaited(ctrl.togglePictureInPicture());
-    } else {
-      switch (_shortcuts.config.mouseDoubleClickAction) {
-        case MouseDoubleClickAction.toggleFullscreen:
-          unawaited(ctrl.toggleFullscreen());
-        case MouseDoubleClickAction.togglePlayPause:
-          unawaited(ctrl.togglePlayPause());
-        case MouseDoubleClickAction.none:
-          return;
-      }
-    }
-    _bumpOsdVisibility();
-  }
-
   @override
   Widget build(BuildContext context) {
     if (context.getInheritedWidgetOfExactType<VelaAppearanceScope>() != null) {
@@ -1232,10 +815,18 @@ class _VelaShellPageState extends State<VelaShellPage>
     return ValueListenableBuilder<AppearancePreferences>(
       valueListenable: _appearance.preferencesListenable,
       child: _buildShell(),
-      builder: (context, appearance, child) => VelaAppearanceScope(
-        tokens: VelaVisualTokens.fromPreferences(appearance),
-        child: child!,
-      ),
+      builder: (context, appearance, child) =>
+          ValueListenableBuilder<AppRuntimePreferences>(
+            valueListenable: widget.controller.runtimePreferencesListenable,
+            child: child,
+            builder: (context, runtime, shell) => VelaAppearanceScope(
+              tokens: VelaVisualTokens.fromPreferences(
+                appearance,
+                runtimePreferences: runtime,
+              ),
+              child: shell!,
+            ),
+          ),
     );
   }
 
@@ -1248,7 +839,7 @@ class _VelaShellPageState extends State<VelaShellPage>
         return Focus(
           focusNode: _shellFocusNode,
           autofocus: true,
-          onKeyEvent: _handleKeyEvent,
+          onKeyEvent: _shortcutDispatcher.handleKeyEvent,
           child: Scaffold(
             backgroundColor: Colors.transparent,
             body: Stack(
@@ -1359,8 +950,12 @@ class _VelaShellPageState extends State<VelaShellPage>
                 if (_commandPaletteOpen)
                   Positioned.fill(
                     child: CommandPaletteOverlay(
-                      entries: _buildCommandPaletteEntries(),
-                      onSelected: _handleCommandPaletteSelected,
+                      entries: buildShellCommandPaletteEntries(ctrl),
+                      onSelected: (entry) => handleShellCommandPaletteSelected(
+                        controller: ctrl,
+                        entry: entry,
+                        onOpenControlCenter: _openControlCenter,
+                      ),
                       onClose: _closeCommandPalette,
                     ),
                   ),
@@ -1429,7 +1024,7 @@ class _VelaShellPageState extends State<VelaShellPage>
               // Pure alpha=0 cutout revealing Plan B Win32 Vulkan VideoHostWindow.
               Positioned.fill(
                 child: Listener(
-                  onPointerSignal: _handleStagePointerSignal,
+                  onPointerSignal: _shortcutDispatcher.handlePointerSignal,
                   child: GestureDetector(
                     behavior: HitTestBehavior.translucent,
                     onTap: () {
@@ -1441,18 +1036,18 @@ class _VelaShellPageState extends State<VelaShellPage>
                       unawaited(ctrl.togglePlayPause());
                       _bumpOsdVisibility();
                     },
-                    onDoubleTap: _handleStageDoubleTap,
+                    onDoubleTap: _shortcutDispatcher.handleDoubleTap,
                     onLongPressStart: (_) {
                       if (_isTextInputFocused() || _danmakuFocusNode.hasFocus) {
                         return;
                       }
                       _shellFocusNode.requestFocus();
-                      _pointerBoosting = true;
-                      _startSpeedBoost();
+                      _shortcutDispatcher.startPointerBoost();
                       _bumpOsdVisibility();
                     },
-                    onLongPressEnd: (_) => _releasePointerBoost(),
-                    onLongPressCancel: _releasePointerBoost,
+                    onLongPressEnd: (_) =>
+                        _shortcutDispatcher.releasePointerBoost(),
+                    onLongPressCancel: _shortcutDispatcher.releasePointerBoost,
                     // Keep the Plan B cutout transparent across fullscreen.
                     child: const ColoredBox(
                       key: ValueKey<String>('plan-b-stage-cutout'),
@@ -1519,10 +1114,12 @@ class _VelaShellPageState extends State<VelaShellPage>
                   child: Center(
                     child: ValueListenableBuilder<HoldCompareState>(
                       valueListenable: ctrl.holdCompareListenable,
-                      child: _speedBoosting ? _SpeedBoostBadge(_boostRate) : null,
+                      child: _shortcutDispatcher.isSpeedBoosting
+                          ? ShellSpeedBoostBadge(_shortcutDispatcher.boostRate)
+                          : null,
                       builder: (context, compare, boostBadge) =>
                           compare.isComparing
-                              ? const _SpeedBoostBadge.original()
+                              ? const ShellSpeedBoostBadge.original()
                               : boostBadge ?? const SizedBox.shrink(),
                     ),
                   ),
@@ -1579,7 +1176,7 @@ class _VelaShellPageState extends State<VelaShellPage>
                     bottom: visible ? 94 : 12,
                     child: badge!,
                   ),
-                  child: _PausedBadge(
+                  child: ShellPausedBadge(
                     key: const ValueKey<String>('stage-paused-badge'),
                     onTap: () {
                       _bumpOsdVisibility();
@@ -1598,197 +1195,6 @@ class _VelaShellPageState extends State<VelaShellPage>
           ),
         );
       },
-    );
-  }
-}
-
-class _PausedBadge extends StatefulWidget {
-  const _PausedBadge({super.key, required this.onTap});
-
-  final VoidCallback onTap;
-
-  @override
-  State<_PausedBadge> createState() => _PausedBadgeState();
-}
-
-class _PausedBadgeState extends State<_PausedBadge> {
-  bool _hovered = false;
-
-  @override
-  Widget build(BuildContext context) {
-    return TweenAnimationBuilder<double>(
-      tween: Tween<double>(begin: 0.0, end: 1.0),
-      duration: const Duration(milliseconds: 200),
-      curve: Curves.easeOutCubic,
-      builder: (context, t, child) {
-        return Opacity(
-          opacity: t,
-          child: Transform.scale(scale: 0.85 + 0.15 * t, child: child),
-        );
-      },
-      child: MouseRegion(
-        cursor: SystemMouseCursors.click,
-        onEnter: (_) => setState(() => _hovered = true),
-        onExit: (_) => setState(() => _hovered = false),
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: widget.onTap,
-          child: AnimatedScale(
-            scale: _hovered ? 1.05 : 1.0,
-            duration: const Duration(milliseconds: 140),
-            curve: Curves.easeOutCubic,
-            child: AnimatedOpacity(
-              opacity: _hovered ? 1.0 : 0.9,
-              duration: const Duration(milliseconds: 140),
-              child: const SizedBox(
-                width: 58,
-                height: 56,
-                child: CustomPaint(painter: _PauseTvWatermarkPainter()),
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-/// A TV-shaped pause watermark (rounded body, two antennae, rounded play
-/// cutout). Deliberately shaped differently from Bililili's mascot logo.
-class _PauseTvWatermarkPainter extends CustomPainter {
-  const _PauseTvWatermarkPainter();
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final w = size.width;
-    final h = size.height;
-    final body = Path()
-      ..addRRect(
-        RRect.fromRectAndRadius(
-          Rect.fromLTWH(w * 0.03, h * 0.26, w * 0.94, h * 0.70),
-          Radius.circular(h * 0.15),
-        ),
-      );
-
-    final cx = w * 0.52;
-    final cy = h * 0.61;
-    final half = h * 0.18;
-    final play = Path()
-      ..moveTo(cx - half * 0.72, cy - half)
-      ..quadraticBezierTo(
-        cx - half * 0.95,
-        cy - half * 1.02,
-        cx - half * 0.38,
-        cy - half * 0.72,
-      )
-      ..lineTo(cx + half * 0.92, cy - half * 0.10)
-      ..quadraticBezierTo(cx + half * 1.12, cy, cx + half * 0.92, cy + half * 0.10)
-      ..lineTo(cx - half * 0.38, cy + half * 0.72)
-      ..quadraticBezierTo(
-        cx - half * 0.95,
-        cy + half * 1.02,
-        cx - half * 0.72,
-        cy + half,
-      )
-      ..close();
-    final shape = Path.combine(PathOperation.difference, body, play);
-
-    final antennaLeft = <Offset>[
-      Offset(w * 0.40, h * 0.26),
-      Offset(w * 0.30, h * 0.05),
-    ];
-    final antennaRight = <Offset>[
-      Offset(w * 0.62, h * 0.26),
-      Offset(w * 0.71, h * 0.02),
-    ];
-    final antennaLeftPath = Path()..addPolygon(antennaLeft, false);
-    final antennaRightPath = Path()..addPolygon(antennaRight, false);
-    final strokeWidth = h * 0.062;
-
-    final shadowFill = Paint()
-      ..color = const Color(0x59000000)
-      ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 3);
-    final shadowStroke = Paint()
-      ..color = const Color(0x59000000)
-      ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 3)
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = strokeWidth
-      ..strokeCap = StrokeCap.round;
-    final whiteFill = Paint()..color = const Color(0xF7FFFFFF);
-    final whiteStroke = Paint()
-      ..color = const Color(0xF7FFFFFF)
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = strokeWidth
-      ..strokeCap = StrokeCap.round;
-
-    canvas.save();
-    canvas.translate(0, 2.2);
-    canvas.drawPath(shape, shadowFill);
-    canvas.drawPath(antennaLeftPath, shadowStroke);
-    canvas.drawPath(antennaRightPath, shadowStroke);
-    canvas.restore();
-
-    canvas.drawPath(shape, whiteFill);
-    canvas.drawPath(antennaLeftPath, whiteStroke);
-    canvas.drawPath(antennaRightPath, whiteStroke);
-  }
-
-  @override
-  bool shouldRepaint(covariant _PauseTvWatermarkPainter oldDelegate) => false;
-}
-
-class _SpeedBoostBadge extends StatelessWidget {
-  const _SpeedBoostBadge(double rate) : boostRate = rate;
-  const _SpeedBoostBadge.original() : boostRate = null;
-
-  final double? boostRate;
-
-  @override
-  Widget build(BuildContext context) {
-    final rate = boostRate;
-    final rateLabel = rate != null && rate == rate.truncateToDouble()
-        ? rate.toInt().toString()
-        : '$rate';
-    final tokens = VelaAppearanceScope.of(context);
-    return TweenAnimationBuilder<double>(
-      tween: Tween<double>(begin: 0.0, end: 1.0),
-      duration: tokens.effectiveDuration(const Duration(milliseconds: 160)),
-      curve: Curves.easeOutCubic,
-      builder: (context, t, child) {
-        return Opacity(
-          opacity: t,
-          child: Transform.scale(scale: 0.9 + 0.1 * t, child: child),
-        );
-      },
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-        decoration: BoxDecoration(
-          color: const Color(0xCC101218),
-          borderRadius: BorderRadius.circular(999),
-          border: Border.all(color: const Color(0x33FFFFFF)),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            Icon(
-              rate == null
-                  ? Icons.compare_rounded
-                  : Icons.keyboard_double_arrow_right_rounded,
-              size: 16,
-              color: tokens.accentColor,
-            ),
-            const SizedBox(width: 4),
-            Text(
-              rate == null ? '原画对比中 (S0)' : '${rateLabel}x 快进中',
-              style: const TextStyle(
-                color: Colors.white,
-                fontSize: 12,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-          ],
-        ),
-      ),
     );
   }
 }

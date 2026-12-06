@@ -501,18 +501,21 @@ void main() {
       final allowSpeedSwitch = find.byKey(
         const ValueKey<String>('playback-allow-speed-switch'),
       );
-      expect(tester.widget<Switch>(autoNextSwitch).value, isTrue);
+      Switch switchIn(Finder row) => tester.widget<Switch>(
+        find.descendant(of: row, matching: find.byType(Switch)),
+      );
+      expect(switchIn(autoNextSwitch).value, isTrue);
       await tester.tap(autoNextSwitch);
       await tester.pump(const Duration(milliseconds: 80));
       expect(controller.autoNextEnabled, isFalse);
-      expect(tester.widget<Switch>(autoNextSwitch).value, isFalse);
+      expect(switchIn(autoNextSwitch).value, isFalse);
 
       // The speed-lock permission defaults to off and writes through.
-      expect(tester.widget<Switch>(allowSpeedSwitch).value, isFalse);
+      expect(switchIn(allowSpeedSwitch).value, isFalse);
       await tester.tap(allowSpeedSwitch);
       await tester.pump(const Duration(milliseconds: 80));
       expect(controller.allowSpeedWithEnhancement, isTrue);
-      expect(tester.widget<Switch>(allowSpeedSwitch).value, isTrue);
+      expect(switchIn(allowSpeedSwitch).value, isTrue);
 
       // The left rail is the only navigation: diagnostics is a sibling pane,
       // not a second drawer stacked on top of the settings one.

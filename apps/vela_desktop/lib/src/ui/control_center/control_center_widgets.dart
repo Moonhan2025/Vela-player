@@ -357,6 +357,7 @@ class ControlCenterToggle extends StatelessWidget {
     this.switchKey,
     this.title,
     this.subtitle,
+    this.contentPadding = EdgeInsets.zero,
   });
 
   final bool value;
@@ -364,6 +365,7 @@ class ControlCenterToggle extends StatelessWidget {
   final Key? switchKey;
   final Widget? title;
   final Widget? subtitle;
+  final EdgeInsetsGeometry contentPadding;
 
   @override
   Widget build(BuildContext context) {
@@ -373,15 +375,19 @@ class ControlCenterToggle extends StatelessWidget {
       if (title != null) {
         return Material(
           type: MaterialType.transparency,
-          child: SwitchListTile(
-            key: switchKey,
-            contentPadding: EdgeInsets.zero,
-            title: title,
-            subtitle: subtitle,
-            value: value,
-            activeThumbColor: tokens.accentColor,
-            activeTrackColor: tokens.accentColor.withValues(alpha: 0.40),
-            onChanged: onChanged,
+          child: ListTileTheme.merge(
+            titleTextStyle: controlCenterSettingLabel,
+            subtitleTextStyle: controlCenterSecondaryText,
+            child: SwitchListTile(
+              key: switchKey,
+              contentPadding: contentPadding,
+              title: title,
+              subtitle: subtitle,
+              value: value,
+              activeThumbColor: tokens.accentColor,
+              activeTrackColor: tokens.accentColor.withValues(alpha: 0.40),
+              onChanged: onChanged,
+            ),
           ),
         );
       }
@@ -407,9 +413,11 @@ class ControlCenterToggle extends StatelessWidget {
           toggled: value,
           child: ListTile(
             key: switchKey,
-            contentPadding: EdgeInsets.zero,
+            contentPadding: contentPadding,
             title: title,
             subtitle: subtitle,
+            titleTextStyle: controlCenterSettingLabel,
+            subtitleTextStyle: controlCenterSecondaryText,
             // Mirrors the 60x40 box `SwitchListTile` gives its shrink-wrapped
             // switch so card height and title baseline stay identical to the
             // animated branch.
@@ -588,18 +596,21 @@ class ControlCenterCard extends StatelessWidget {
     this.padding = const EdgeInsets.all(14),
     this.color,
     this.borderColor,
+    this.clipBehavior = Clip.none,
   });
 
   final Widget child;
   final EdgeInsetsGeometry padding;
   final Color? color;
   final Color? borderColor;
+  final Clip clipBehavior;
 
   @override
   Widget build(BuildContext context) {
     final tokens = VelaAppearanceScope.of(context);
     return Container(
       padding: padding,
+      clipBehavior: clipBehavior,
       decoration: BoxDecoration(
         color: color ?? tokens.insetSurfaceColor,
         borderRadius: VelaVisualTokensFlutterX.cardRadius,
@@ -721,6 +732,9 @@ class ControlCenterSwitchRow extends StatelessWidget {
     this.description,
     this.switchKey,
     this.enabled = true,
+    this.color,
+    this.borderColor,
+    this.card = true,
   });
 
   final String label;
@@ -729,27 +743,29 @@ class ControlCenterSwitchRow extends StatelessWidget {
   final ValueChanged<bool>? onChanged;
   final Key? switchKey;
   final bool enabled;
+  final Color? color;
+  final Color? borderColor;
+  final bool card;
 
   @override
   Widget build(BuildContext context) {
+    final toggle = ControlCenterToggle(
+      switchKey: switchKey,
+      value: value,
+      onChanged: enabled ? onChanged : null,
+      title: Text(label),
+      subtitle: description == null ? null : Text(description!),
+      contentPadding: card
+          ? const EdgeInsets.symmetric(horizontal: 14, vertical: 2)
+          : EdgeInsets.zero,
+    );
+    if (!card) return toggle;
     return ControlCenterCard(
-      child: Row(
-        children: <Widget>[
-          Expanded(
-            child: _SettingLabel(
-              label: label,
-              description: description,
-              style: controlCenterSettingLabel,
-            ),
-          ),
-          const SizedBox(width: 8),
-          ControlCenterToggle(
-            switchKey: switchKey,
-            value: value,
-            onChanged: enabled ? onChanged : null,
-          ),
-        ],
-      ),
+      padding: EdgeInsets.zero,
+      clipBehavior: Clip.antiAlias,
+      color: color,
+      borderColor: borderColor,
+      child: toggle,
     );
   }
 }
@@ -911,7 +927,7 @@ String formatControlCenterBytes(int? bytes) {
 }
 
 /// Human byte size used by live download/disk progress (`0 B` when zero).
-String formatTransferBytes(int? bytes) {
+String formatControlCenterTransferBytes(int? bytes) {
   if (bytes == null || bytes < 0) return '未知';
   if (bytes == 0) return '0 B';
   return formatControlCenterBytes(bytes);

@@ -111,6 +111,7 @@ void main() {
       expect(decoded['runtime'], {
         'allowMultiInstance': true,
         'lowMemoryMode': true,
+        'lowMemoryReduceMotion': true,
       });
       final reader = AppSettingsStore(stateFilePath: path);
       await reader.load();

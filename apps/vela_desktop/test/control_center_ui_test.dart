@@ -171,6 +171,12 @@ void main() {
       await tester.tap(find.byTooltip('关闭 (Esc)'));
       await tester.pump();
       expect(closed, 1);
+      for (var i = 0; i < 10; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 5)),
+        );
+        await tester.pump();
+      }
     });
 
     testWidgets('initial diagnostics section mounts directly', (
@@ -202,6 +208,12 @@ void main() {
         find.byKey(const ValueKey<String>('control-center-diagnostics-pane')),
         findsOneWidget,
       );
+      for (var i = 0; i < 10; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 5)),
+        );
+        await tester.pump();
+      }
     });
 
     testWidgets('Escape and Ctrl+Shift+D route to onClose', (
@@ -341,6 +353,12 @@ void main() {
           isNull,
           reason: '${section.name} must not overflow at 640x480',
         );
+      }
+      for (var i = 0; i < 10; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 5)),
+        );
+        await tester.pump();
       }
     });
   });
@@ -1595,8 +1613,15 @@ group('PlaybackSettingsPane (standalone)', () {
       await tester.tap(
         find.byKey(const ValueKey<String>('general-check-update')),
       );
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 50));
+      for (var i = 0;
+          i < 200 &&
+              find.textContaining('发现新版本 0.8.0').evaluate().isEmpty;
+          i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+        await tester.pump();
+      }
       expect(find.textContaining('发现新版本 0.8.0'), findsOneWidget);
       expect(
         find.textContaining(
@@ -1623,8 +1648,18 @@ group('PlaybackSettingsPane (standalone)', () {
       await tester.tap(
         find.byKey(const ValueKey<String>('general-check-update')),
       );
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 50));
+      for (var i = 0;
+          i < 200 &&
+              find
+                  .byKey(const ValueKey<String>('general-update-error'))
+                  .evaluate()
+                  .isEmpty;
+          i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+        await tester.pump();
+      }
       expect(
         find.byKey(const ValueKey<String>('general-update-error')),
         findsOneWidget,

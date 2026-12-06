@@ -634,6 +634,9 @@ class VelaPlayerController extends ChangeNotifier {
     notifyListeners();
   }
 
+  ValueListenable<AppRuntimePreferences> get runtimePreferencesListenable =>
+      _settingsStore.runtimePreferencesListenable;
+
   /// Persists the dual-instance switch and mirrors it to the native startup
   /// marker the Windows runner reads before Flutter boots.
   Future<void> setAllowMultiInstance(bool enabled) async {
@@ -642,6 +645,22 @@ class VelaPlayerController extends ChangeNotifier {
     if (!_disposed && _settingsStore.persistToDisk && Platform.isWindows) {
       await LocalStartupService.syncAllowMultiInstanceMarker(enabled);
     }
+    if (!_disposed) notifyListeners();
+  }
+
+  Future<void> setLowMemoryMode(bool value) async {
+    if (_disposed) return;
+    await _settingsStore.setLowMemoryMode(value);
+    final pipeline = danmakuPipeline;
+    if (!_disposed && pipeline is VelaDanmakuPipeline) {
+      await pipeline.refreshRuntimePreferences();
+    }
+    if (!_disposed) notifyListeners();
+  }
+
+  Future<void> setLowMemoryReduceMotion(bool value) async {
+    if (_disposed) return;
+    await _settingsStore.setLowMemoryReduceMotion(value);
     if (!_disposed) notifyListeners();
   }
 

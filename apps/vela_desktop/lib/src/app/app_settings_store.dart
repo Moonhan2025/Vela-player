@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:vela_core/vela_core.dart';
 
 import '../config/vela_data_dir.dart';
@@ -26,6 +27,8 @@ class AppSettingsStore {
 
   PlaybackPreferences _playbackPreferences = PlaybackPreferences.defaults;
   AppRuntimePreferences _runtimePreferences = AppRuntimePreferences.defaults;
+  final ValueNotifier<AppRuntimePreferences> _runtimePreferencesNotifier =
+      ValueNotifier<AppRuntimePreferences>(AppRuntimePreferences.defaults);
   List<SeriesTrackMemoryEntry> _seriesTrackMemory = const [];
   static const _seriesTrackMemoryLimit = 200;
   bool _allowSpeedWithEnhancement = false;
@@ -33,13 +36,18 @@ class AppSettingsStore {
   WindowRectBounds? _windowBounds;
   Future<void>? _loadFuture;
   Future<void>? _lastWrite;
+  bool _disposed = false;
 
   UpdateChannel get updateChannel => _updateChannel;
   WindowRectBounds? get windowBounds => _windowBounds;
   PlaybackPreferences get playbackPreferences => _playbackPreferences;
   AppRuntimePreferences get runtimePreferences => _runtimePreferences;
+  ValueListenable<AppRuntimePreferences> get runtimePreferencesListenable =>
+      _runtimePreferencesNotifier;
   bool get allowMultiInstance => _runtimePreferences.allowMultiInstance;
   bool get lowMemoryMode => _runtimePreferences.lowMemoryMode;
+  bool get lowMemoryReduceMotion => _runtimePreferences.lowMemoryReduceMotion;
+  bool get effectiveReduceMotion => _runtimePreferences.effectiveReduceMotion;
   List<SeriesTrackMemoryEntry> get seriesTrackMemory => _seriesTrackMemory;
 
   /// Whether reaching the end of an episode should count down into the next
@@ -70,6 +78,7 @@ class AppSettingsStore {
       final decoded = await _fileStore.read();
       if (decoded != null) {
         _runtimePreferences = AppRuntimePreferences.fromJson(decoded['runtime']);
+        _publishRuntimePreferences();
         try {
           final bounds = WindowRectBounds.fromJson(decoded['windowBounds']);
           _windowBounds = bounds.width >= 900 && bounds.height >= 600
@@ -165,21 +174,34 @@ class AppSettingsStore {
   }
 
   Future<void> setAllowMultiInstance(bool value) =>
-      _updateRuntimePreferences(allowMultiInstance: value);
+      _updateRuntimePreferences((current) => current.copyWith(allowMultiInstance: value));
 
   Future<void> setLowMemoryMode(bool value) =>
-      _updateRuntimePreferences(lowMemoryMode: value);
+      _updateRuntimePreferences((current) => current.withLowMemoryMode(value));
 
-  Future<void> _updateRuntimePreferences({
-    bool? allowMultiInstance,
-    bool? lowMemoryMode,
-  }) async {
+  Future<void> setLowMemoryReduceMotion(bool value) => _updateRuntimePreferences(
+    (current) => current.copyWith(lowMemoryReduceMotion: value),
+  );
+
+  Future<void> _updateRuntimePreferences(
+    AppRuntimePreferences Function(AppRuntimePreferences current) apply,
+  ) async {
     if (persistToDisk) await load();
-    _runtimePreferences = _runtimePreferences.copyWith(
-      allowMultiInstance: allowMultiInstance,
-      lowMemoryMode: lowMemoryMode,
-    );
+    _runtimePreferences = apply(_runtimePreferences);
+    _publishRuntimePreferences();
     await _persist();
+  }
+
+  void _publishRuntimePreferences() {
+    if (!_disposed) {
+      _runtimePreferencesNotifier.value = _runtimePreferences;
+    }
+  }
+
+  void dispose() {
+    if (_disposed) return;
+    _disposed = true;
+    _runtimePreferencesNotifier.dispose();
   }
 
   Future<void> setUpdateChannel(UpdateChannel value) =>

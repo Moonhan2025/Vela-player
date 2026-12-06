@@ -58,7 +58,13 @@ void main() {
       'playback-screenshot-copy-to-clipboard-switch',
     ];
     List<Switch> switches() => [
-      for (final key in keys) tester.widget<Switch>(find.byKey(ValueKey(key))),
+      for (final key in keys)
+        tester.widget<Switch>(
+          find.descendant(
+            of: find.byKey(ValueKey(key)),
+            matching: find.byType(Switch),
+          ),
+        ),
     ];
 
     for (final label in labels) {
