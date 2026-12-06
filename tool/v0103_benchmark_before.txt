@@ -1,0 +1,55 @@
+# Vela v0.10.3 Before Baseline (Raw Benchmark & SLOC Output)
+Base Commit: 2f74231 (feat/stage1-v0103 -> t3/v0103-w1-base)
+Captured At: 2026-12-06T20:08:37+08:00
+SDK: Dart SDK version: 3.14.0 (stable) / Flutter 3.50.1 (windows_x64)
+
+## 1. SLOC Baseline
+Command:
+  dart run tool/v0103_count_sloc.dart
+
+Output:
+=== Vela v0.10.3 SLOC Report ===
+Scope                          | Files | RawLines |   SLOC
+-------------------------------+-------+----------+-------
+packages/vela_core/lib         |    48 |    13055 |  11141
+apps/vela_desktop/lib          |   102 |    49322 |  43857
+packages/vela_core/test        |    37 |     8616 |   7831
+apps/vela_desktop/test         |    90 |    43091 |  37697
+-------------------------------+-------+----------+-------
+TOTAL lib (core + desktop)     |   150 |    62377 |  54998
+
+Key & Shell Files:
+  apps/vela_desktop/lib/src/app/app_settings_store.dart                    raw=  238 sloc=  199
+  apps/vela_desktop/lib/src/app/vela_player_controller.dart                raw= 2907 sloc= 2521
+  apps/vela_desktop/lib/src/danmaku/danmaku_layout_engine.dart             raw=  337 sloc=  307
+  apps/vela_desktop/lib/src/media/cover_tint_sampler.dart                  raw=  111 sloc=  102
+  apps/vela_desktop/lib/src/media/recent_thumb_cache.dart                  raw=  443 sloc=  396
+  apps/vela_desktop/lib/src/ui/control_center/control_center_widgets.dart  raw=  918 sloc=  841
+  apps/vela_desktop/lib/src/ui/vela_shell_page.dart                        raw= 1794 sloc= 1615
+  packages/vela_core/lib/src/appearance/visual_tokens.dart                 raw=  182 sloc=  159
+  packages/vela_core/lib/src/config/app_runtime_preferences.dart           raw=   38 sloc=   31
+  packages/vela_core/lib/src/danmaku/danmaku_deduplicator.dart             raw=  443 sloc=  375
+  packages/vela_core/lib/src/input/command_palette_matcher.dart            raw=   64 sloc=   58
+  packages/vela_core/lib/src/media/bangumi_title_matcher.dart              raw=  653 sloc=  557
+  packages/vela_core/lib/src/update/update_progress.dart                   raw=  106 sloc=   96
+
+## 2. Core Microbenchmarks (`vela_core`)
+Command:
+  dart --packages=packages/vela_core/.dart_tool/package_config.json run tool/v0103_bench_core.dart
+
+Output:
+=== Vela v0.10.3 Core Benchmarks ===
+BangumiTitleMatcher.scoreCandidate: ops=180000 total=6024.42 ms avg=33.469 us/op (sink=18564.6)
+CommandPaletteMatcher.filter (52 entries): ops=32000 total=996.88 ms avg=31.152 us/op (sink=640700)
+DanmakuDeduplicator.deduplicate (3000 comments, standard): ops=25 total=174.11 ms avg=6964.6 us/op
+DanmakuDeduplicator.deduplicate (3000 comments, aggressive): ops=25 total=144.60 ms avg=5784.2 us/op (sink=33930)
+
+## 3. Desktop Microbenchmarks (`vela_desktop`)
+Command (from apps/vela_desktop):
+  flutter test ../../tool/v0103_bench_desktop.dart
+
+Output:
+=== Vela v0.10.3 Desktop Benchmarks ===
+DanmakuLayoutEngine (160Hz, 9600 frames, 4000 comments): total=11.89 ms avg=1.239 us/frame (activeSum=395487)
+CoverTintSampler.extractMutedAmbientTintFromRgba (24x24): ops=10000 total=22.00 ms avg=2.200 us/op (sink=43691136929400)
+CoverTintSampler.sample (cacheHit x400): total=36.44 ms avg=91.097 us/op | missing+reject (x200): total=17.06 ms avg=85.300 us/op
