@@ -247,14 +247,22 @@ class _GeneralUpdatePaneState extends State<GeneralUpdatePane> {
                 ControlCenterKeyValue(
                   label: '发布渠道', value: widget.channel, monospace: true,
                 ),
-                ControlCenterToggle(
+                ControlCenterSwitchRow(
                   switchKey: const ValueKey('general-prerelease-channel'),
-                  title: const Text('接收实验性版本（Pre-release / RC / Beta）'),
+                  label: '接收实验性版本（Pre-release / RC / Beta）',
                   value: channel == UpdateChannel.prerelease,
-                  onChanged: busy ? null : (enabled) => unawaited(
-                    _update.setChannel(enabled ? UpdateChannel.prerelease : UpdateChannel.stable),
-                  ),
+                  card: false,
+                  onChanged: busy
+                      ? null
+                      : (enabled) => unawaited(
+                            _update.setChannel(
+                              enabled
+                                  ? UpdateChannel.prerelease
+                                  : UpdateChannel.stable,
+                            ),
+                          ),
                 ),
+                const SizedBox(height: 6),
                 Wrap(
                   spacing: 8,
                   runSpacing: 8,
@@ -446,8 +454,17 @@ class _UpdateStatus extends StatelessWidget {
               key: const ValueKey('general-update-progress'),
               value: fraction,
             ),
+            const SizedBox(height: 4),
           ],
-          if (total != null) Text('$downloaded / $total 字节'),
+          Text(
+            formatDownloadProgress(
+              receivedBytes: downloaded,
+              totalBytes: total,
+              bytesPerSecond: progress.bytesPerSecond,
+            ),
+            key: const ValueKey('general-update-download-stats'),
+            style: controlCenterSecondaryText,
+          ),
         ],
         if (digest != null) ...[
           const SizedBox(height: 6),

@@ -73,52 +73,42 @@ class AboutVelaPane extends StatelessWidget {
       LayoutBuilder(
         builder: (context, constraints) {
           const gap = 12.0;
-          final width = constraints.maxWidth >= 600
-              ? (constraints.maxWidth - gap) / 2
-              : constraints.maxWidth;
-          return Wrap(
-            spacing: gap,
-            runSpacing: gap,
+          final projectCard = _AboutCard(
+            title: '项目',
             children: [
-              SizedBox(
-                width: width,
-                child: _AboutCard(
-                  title: '项目',
-                  children: [
-                    _link('源代码', '$_project/tree/v$kAppVersion'),
-                    _link('项目主页', _project),
-                    _link('问题反馈', '$_project/issues'),
-                    _AboutAction(label: '更新设置', onPressed: onOpenUpdateSettings),
-                  ],
-                ),
+              _link('源代码', '$_project/tree/v$kAppVersion'),
+              _link('项目主页', _project),
+              _link('问题反馈', '$_project/issues'),
+              _AboutAction(label: '更新设置', onPressed: onOpenUpdateSettings),
+            ],
+          );
+          final supportCard = _AboutCard(
+            title: '开源与支持',
+            children: [
+              _link('MIT 许可证', '$_releaseDocs/LICENSE'),
+              _link('第三方许可', '$_releaseDocs/THIRD_PARTY_LICENSES.md'),
+              _link('致谢', '$_releaseDocs/README.md'),
+              _AboutAction(label: '运行诊断摘要', onPressed: onOpenDiagnostics),
+            ],
+          );
+          if (constraints.maxWidth >= 600) {
+            return IntrinsicHeight(
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Expanded(child: projectCard),
+                  const SizedBox(width: gap),
+                  Expanded(child: supportCard),
+                ],
               ),
-              SizedBox(
-                width: width,
-                child: _AboutCard(
-                  title: '开源与支持',
-                  children: [
-                    _link('MIT 许可证', '$_releaseDocs/LICENSE'),
-                    _link('第三方许可', '$_releaseDocs/THIRD_PARTY_LICENSES.md'),
-                    const Padding(
-                      padding: EdgeInsets.fromLTRB(12, 2, 12, 8),
-                      child: Text(
-                        'danmu_api 采用 AGPL-3.0 许可，通过本机 HTTP 独立运行\n'
-                        'TensorRT Runtime 与 RIFE 许可仍待核实',
-                        style: controlCenterSecondaryText,
-                      ),
-                    ),
-                    const Padding(
-                      padding: EdgeInsets.fromLTRB(12, 4, 12, 8),
-                      child: Text(
-                        '感谢 mpv、FFmpeg、Flutter、AnimeJaNai 社区及参与测试和反馈的贡献者',
-                        style: controlCenterSecondaryText,
-                      ),
-                    ),
-                    _link('致谢', '$_releaseDocs/README.md'),
-                    _AboutAction(label: '运行诊断摘要', onPressed: onOpenDiagnostics),
-                  ],
-                ),
-              ),
+            );
+          }
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              projectCard,
+              const SizedBox(height: gap),
+              supportCard,
             ],
           );
         },

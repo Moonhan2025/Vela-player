@@ -51,12 +51,11 @@ void main() {
       expect(find.descendant(of: cyan, matching: find.byIcon(Icons.check)),
           findsOneWidget);
       final switches = find.byType(Switch);
-      expect(switches, findsNWidgets(2));
+      expect(switches, findsOneWidget);
+      expect(find.text('减弱动画（Reduce Motion）'), findsNothing);
       await tester.tap(switches.first);
-      await tester.tap(switches.last);
       await tester.pumpAndSettle();
       expect(prefs.value.oledPureBlack, isTrue);
-      expect(prefs.value.reduceMotion, isTrue);
       expect(find.textContaining('系统标题栏'), findsNothing);
       expect(tester.takeException(), isNull);
     });

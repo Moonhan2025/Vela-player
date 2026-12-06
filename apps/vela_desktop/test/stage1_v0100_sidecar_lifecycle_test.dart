@@ -471,10 +471,11 @@ void main() {
       'playback-allow-multi-instance',
       'playback-low-memory-mode',
     ]) {
-      final toggle = find.byKey(ValueKey(key));
+      final row = find.byKey(ValueKey(key));
+      final toggle = find.descendant(of: row, matching: find.byType(Switch));
       expect(tester.widget<Switch>(toggle).value, isFalse);
-      await tester.ensureVisible(toggle);
-      await tester.tap(toggle);
+      await tester.ensureVisible(row);
+      await tester.tap(row);
       await tester.pumpAndSettle();
       expect(tester.widget<Switch>(toggle).value, isTrue);
     }
@@ -591,14 +592,14 @@ void main() {
           ),
         ),
       );
-      expect(find.text('未启动（idle）'), findsOneWidget);
+      expect(find.text('未启动'), findsOneWidget);
       sidecar.external = _FakeProcess();
       expect(await sidecar.client.ensureSidecarAvailable(), isTrue);
       await tester.pump();
-      expect(find.text('外部服务（external）'), findsOneWidget);
+      expect(find.text('外部服务'), findsOneWidget);
       await tester.tap(find.byKey(const ValueKey('diagnostics-copy-summary')));
       await tester.pump();
-      expect(summary, contains('弹幕侧车: 外部服务（external）'));
+      expect(summary, contains('弹幕侧车: 外部服务'));
       expect(summary, isNot(contains('sidecar.test')));
     },
   );

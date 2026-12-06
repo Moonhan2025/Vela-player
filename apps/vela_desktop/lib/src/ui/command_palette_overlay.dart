@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:vela_core/vela_core.dart';
 
 import 'appearance_tokens_ext.dart';
+import 'vela_overlay_transition.dart';
 
 /// Mount as the last child of the shell stack while the palette is open.
 class CommandPaletteOverlay extends StatefulWidget {
@@ -96,77 +97,82 @@ class _CommandPaletteOverlayState extends State<CommandPaletteOverlay> {
     return SizedBox.expand(
       child: Stack(
         children: [
-          ModalBarrier(
-            color: Colors.black54,
-            dismissible: true,
-            semanticsLabel: '关闭快捷命令面板',
-            onDismiss: _finish,
+          VelaOverlayTransition(
+            opacityOnly: true,
+            child: ModalBarrier(
+              color: Colors.black54,
+              dismissible: true,
+              semanticsLabel: '关闭快捷命令面板',
+              onDismiss: _finish,
+            ),
           ),
           Center(
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 560, maxHeight: 420),
-                child: FocusScope(
-                  onKeyEvent: _handleKey,
-                  child: Material(
-                    color: tokens.surfaceColor,
-                    clipBehavior: Clip.antiAlias,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: VelaVisualTokensFlutterX.dialogRadius,
-                      side: BorderSide(color: tokens.hairlineBorderColor),
-                    ),
-                    child: Padding(
-                      padding: const EdgeInsets.all(12),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          TextField(
-                            autofocus: true,
-                            cursorColor: tokens.accentColor,
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: VelaTypographyTokens.body,
-                            ),
-                            onChanged: (query) => setState(() => _filter(query)),
-                            decoration: InputDecoration(
-                              hintText: '搜索最近观看、画质槽或设置',
-                              hintStyle: const TextStyle(color: Colors.white60),
-                              filled: true,
-                              fillColor: tokens.insetSurfaceColor,
-                              enabledBorder: OutlineInputBorder(
-                                borderRadius: VelaVisualTokensFlutterX.controlRadius,
-                                borderSide: BorderSide(color: tokens.hairlineBorderColor),
+            child: VelaOverlayTransition(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 560, maxHeight: 420),
+                  child: FocusScope(
+                    onKeyEvent: _handleKey,
+                    child: Material(
+                      color: tokens.surfaceColor,
+                      clipBehavior: Clip.antiAlias,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: VelaVisualTokensFlutterX.dialogRadius,
+                        side: BorderSide(color: tokens.hairlineBorderColor),
+                      ),
+                      child: Padding(
+                        padding: const EdgeInsets.all(12),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            TextField(
+                              autofocus: true,
+                              cursorColor: tokens.accentColor,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: VelaTypographyTokens.body,
                               ),
-                              focusedBorder: OutlineInputBorder(
-                                borderRadius: VelaVisualTokensFlutterX.controlRadius,
-                                borderSide: BorderSide(color: tokens.accentColor),
+                              onChanged: (query) => setState(() => _filter(query)),
+                              decoration: InputDecoration(
+                                hintText: '搜索最近观看、画质槽或设置',
+                                hintStyle: const TextStyle(color: Colors.white60),
+                                filled: true,
+                                fillColor: tokens.insetSurfaceColor,
+                                enabledBorder: OutlineInputBorder(
+                                  borderRadius: VelaVisualTokensFlutterX.controlRadius,
+                                  borderSide: BorderSide(color: tokens.hairlineBorderColor),
+                                ),
+                                focusedBorder: OutlineInputBorder(
+                                  borderRadius: VelaVisualTokensFlutterX.controlRadius,
+                                  borderSide: BorderSide(color: tokens.accentColor),
+                                ),
                               ),
                             ),
-                          ),
-                          const SizedBox(height: 8),
-                          Flexible(
-                            child: _matches.isEmpty
-                                ? const Padding(
-                                    padding: EdgeInsets.all(12),
-                                    child: Text(
-                                      '没有匹配的命令',
-                                      style: TextStyle(color: Colors.white60),
-                                    ),
-                                  )
-                                : ExcludeFocus(
-                                    child: SingleChildScrollView(
-                                      controller: _scroll,
-                                      child: Column(
-                                        children: [
-                                          for (var i = 0; i < _matches.length; i++)
-                                            _buildEntry(tokens, i),
-                                        ],
+                            const SizedBox(height: 8),
+                            Flexible(
+                              child: _matches.isEmpty
+                                  ? const Padding(
+                                      padding: EdgeInsets.all(12),
+                                      child: Text(
+                                        '没有匹配的命令',
+                                        style: TextStyle(color: Colors.white60),
+                                      ),
+                                    )
+                                  : ExcludeFocus(
+                                      child: SingleChildScrollView(
+                                        controller: _scroll,
+                                        child: Column(
+                                          children: [
+                                            for (var i = 0; i < _matches.length; i++)
+                                              _buildEntry(tokens, i),
+                                          ],
+                                        ),
                                       ),
                                     ),
-                                  ),
-                          ),
-                        ],
+                            ),
+                          ],
+                        ),
                       ),
                     ),
                   ),

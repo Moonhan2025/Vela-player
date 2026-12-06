@@ -14,6 +14,7 @@ import 'package:vela_core/vela_core.dart'
 
 import '../app/vela_player_controller.dart';
 import 'slot_labels.dart';
+import 'vela_overlay_transition.dart';
 import 'vela_toast.dart';
 
 /// Visibility lifecycle of the `i`/`T` media stats panel.
@@ -317,107 +318,108 @@ class MediaStatsOverlayState extends State<MediaStatsOverlay> {
 
   @override
   Widget build(BuildContext context) {
-    if (widget.mode == MediaStatsOverlayMode.hidden) {
-      return const SizedBox.shrink();
-    }
     final maxHeight = MediaQuery.sizeOf(context).height - 150;
-    return MouseRegion(
-      onEnter: (_) {
-        _hovered = true;
-        _autoHideTimer?.cancel();
-        _autoHideTimer = null;
-      },
-      onExit: (_) {
-        _hovered = false;
-        _restartAutoHide();
-      },
-      child: Container(
-        key: const ValueKey<String>('media-stats-overlay'),
-        width: 440,
-        constraints: BoxConstraints(maxHeight: maxHeight.clamp(160.0, 640.0).toDouble()),
-        decoration: BoxDecoration(
-          color: const Color(0xE814161D),
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: const Color(0x26FFFFFF)),
-          boxShadow: const <BoxShadow>[
-            BoxShadow(
-              color: Color(0x66000000),
-              blurRadius: 24,
-              offset: Offset(0, 8),
-            ),
-          ],
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: <Widget>[
-            Padding(
-              padding: const EdgeInsets.fromLTRB(10, 8, 6, 8),
-              child: Row(
-                children: <Widget>[
-                  _buildTab(0, '文件信息'),
-                  _buildTab(1, '渲染性能'),
-                  _buildTab(2, '识别·弹幕'),
-                  const Spacer(),
-                  if (widget.mode == MediaStatsOverlayMode.pinned)
-                    const Padding(
-                      padding: EdgeInsets.only(right: 2),
-                      child: Icon(
-                        Icons.push_pin_rounded,
-                        size: 13,
-                        color: Color(0xFFFB7299),
+    return VelaOverlayTransition(
+      visible: widget.mode != MediaStatsOverlayMode.hidden,
+      beginOffset: const Offset(-0.015, 0),
+      child: MouseRegion(
+        onEnter: (_) {
+          _hovered = true;
+          _autoHideTimer?.cancel();
+          _autoHideTimer = null;
+        },
+        onExit: (_) {
+          _hovered = false;
+          _restartAutoHide();
+        },
+        child: Container(
+          key: const ValueKey<String>('media-stats-overlay'),
+          width: 440,
+          constraints: BoxConstraints(maxHeight: maxHeight.clamp(160.0, 640.0).toDouble()),
+          decoration: BoxDecoration(
+            color: const Color(0xE814161D),
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: const Color(0x26FFFFFF)),
+            boxShadow: const <BoxShadow>[
+              BoxShadow(
+                color: Color(0x66000000),
+                blurRadius: 24,
+                offset: Offset(0, 8),
+              ),
+            ],
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              Padding(
+                padding: const EdgeInsets.fromLTRB(10, 8, 6, 8),
+                child: Row(
+                  children: <Widget>[
+                    _buildTab(0, '文件信息'),
+                    _buildTab(1, '渲染性能'),
+                    _buildTab(2, '识别·弹幕'),
+                    const Spacer(),
+                    if (widget.mode == MediaStatsOverlayMode.pinned)
+                      const Padding(
+                        padding: EdgeInsets.only(right: 2),
+                        child: Icon(
+                          Icons.push_pin_rounded,
+                          size: 13,
+                          color: Color(0xFFFB7299),
+                        ),
+                      ),
+                    IconButton(
+                      key: const ValueKey<String>('media-stats-copy'),
+                      tooltip: '复制三页报告',
+                      padding: EdgeInsets.zero,
+                      constraints:
+                          const BoxConstraints(minWidth: 28, minHeight: 28),
+                      onPressed: () => unawaited(_copyReport()),
+                      icon: const Icon(
+                        Icons.content_copy_rounded,
+                        size: 15,
+                        color: Colors.white60,
                       ),
                     ),
-                  IconButton(
-                    key: const ValueKey<String>('media-stats-copy'),
-                    tooltip: '复制三页报告',
-                    padding: EdgeInsets.zero,
-                    constraints:
-                        const BoxConstraints(minWidth: 28, minHeight: 28),
-                    onPressed: () => unawaited(_copyReport()),
-                    icon: const Icon(
-                      Icons.content_copy_rounded,
-                      size: 15,
-                      color: Colors.white60,
+                    IconButton(
+                      key: const ValueKey<String>('media-stats-close'),
+                      tooltip: '关闭 (Esc)',
+                      padding: EdgeInsets.zero,
+                      constraints:
+                          const BoxConstraints(minWidth: 28, minHeight: 28),
+                      onPressed: widget.onClose,
+                      icon: const Icon(
+                        Icons.close_rounded,
+                        size: 16,
+                        color: Colors.white60,
+                      ),
                     ),
-                  ),
-                  IconButton(
-                    key: const ValueKey<String>('media-stats-close'),
-                    tooltip: '关闭 (Esc)',
-                    padding: EdgeInsets.zero,
-                    constraints:
-                        const BoxConstraints(minWidth: 28, minHeight: 28),
-                    onPressed: widget.onClose,
-                    icon: const Icon(
-                      Icons.close_rounded,
-                      size: 16,
-                      color: Colors.white60,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            const Divider(height: 1, color: Color(0x1AFFFFFF)),
-            Flexible(
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
-                child: ValueListenableBuilder<Map<String, MediaDisplayInfo>>(
-                  valueListenable: widget.controller.displayInfoListenable,
-                  builder: (context, infos, _) {
-                    final info = _currentDisplayInfo(infos);
-                    switch (_page) {
-                      case 0:
-                        return _buildClaimsPage(info);
-                      case 1:
-                        return _buildRenderPage();
-                      default:
-                        return _buildIdentityPage(info);
-                    }
-                  },
+                  ],
                 ),
               ),
-            ),
-          ],
+              const Divider(height: 1, color: Color(0x1AFFFFFF)),
+              Flexible(
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
+                  child: ValueListenableBuilder<Map<String, MediaDisplayInfo>>(
+                    valueListenable: widget.controller.displayInfoListenable,
+                    builder: (context, infos, _) {
+                      final info = _currentDisplayInfo(infos);
+                      switch (_page) {
+                        case 0:
+                          return _buildClaimsPage(info);
+                        case 1:
+                          return _buildRenderPage();
+                        default:
+                          return _buildIdentityPage(info);
+                      }
+                    },
+                  ),
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );
