@@ -91,9 +91,7 @@ class _GeneralUpdatePaneState extends State<GeneralUpdatePane> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text('没有适用的旁侧校验记录。确认包的来源和以下实算 SHA-256 后继续。'),
-            const SizedBox(height: 12),
-            SelectableText(digest),
+            const Text('没有适用的旁侧校验记录。请确认更新包来源后继续。'),
           ],
         ),
         actions: [
@@ -469,11 +467,10 @@ class _UpdateStatus extends StatelessWidget {
         if (digest != null) ...[
           const SizedBox(height: 6),
           Text(switch (progress.expectedSha256) {
-            null => '实算 SHA-256，需确认来源',
+            null => '无法校验来源，需确认后继续',
             final expected when expected == digest => 'SHA-256 校验通过',
-            _ => 'SHA-256 校验失败，以下为实算值',
+            _ => 'SHA-256 校验失败',
           }),
-          SelectableText(digest),
         ],
       ],
     );
