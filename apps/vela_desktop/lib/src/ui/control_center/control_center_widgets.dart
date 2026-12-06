@@ -394,52 +394,109 @@ class ControlCenterToggle extends StatelessWidget {
       );
     }
 
-    final icon = Icon(
-      value ? Icons.toggle_on_rounded : Icons.toggle_off_rounded,
-      size: 36,
-      color: onChanged == null
-          ? Colors.white38
-          : value
-          ? tokens.accentColor
-          : Colors.white70,
+    final track = _ControlCenterStaticSwitchTrack(
+      value: value,
+      enabled: onChanged != null,
+      tokens: tokens,
     );
-    return Semantics(
-      toggled: value,
-      child: OutlinedButton(
-        key: switchKey,
-        onPressed: onChanged == null ? null : () => onChanged!(!value),
-        style:
-            OutlinedButton.styleFrom(
-              padding: EdgeInsets.zero,
-              minimumSize: const Size(48, 40),
-              foregroundColor: Colors.white,
-              disabledForegroundColor: Colors.white54,
-              splashFactory: NoSplash.splashFactory,
-              shape: const RoundedRectangleBorder(
-                borderRadius: VelaVisualTokensFlutterX.controlRadius,
-              ),
-            ).copyWith(
-              animationDuration: duration,
-              side: WidgetStateProperty.resolveWith(
-                (states) => states.contains(WidgetState.focused)
-                    ? BorderSide(color: tokens.accentColor, width: 2)
-                    : BorderSide.none,
+
+    if (title != null) {
+      return Material(
+        type: MaterialType.transparency,
+        child: Semantics(
+          toggled: value,
+          child: ListTile(
+            key: switchKey,
+            contentPadding: EdgeInsets.zero,
+            title: title,
+            subtitle: subtitle,
+            // Mirrors the 60x40 box `SwitchListTile` gives its shrink-wrapped
+            // switch so card height and title baseline stay identical to the
+            // animated branch.
+            trailing: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+              child: track,
+            ),
+            enabled: onChanged != null,
+            onTap: onChanged == null ? null : () => onChanged!(!value),
+          ),
+        ),
+      );
+    }
+
+    return Material(
+      type: MaterialType.transparency,
+      child: Semantics(
+        toggled: value,
+        enabled: onChanged != null,
+        child: InkWell(
+          key: switchKey,
+          onTap: onChanged == null ? null : () => onChanged!(!value),
+          canRequestFocus: onChanged != null,
+          customBorder: const StadiumBorder(),
+          splashFactory: NoSplash.splashFactory,
+          hoverColor: Colors.white.withValues(alpha: 0.04),
+          highlightColor: Colors.transparent,
+          focusColor: tokens.accentColor.withValues(alpha: 0.18),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
+            child: track,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Static M3 capsule switch: identical 52x32 geometry to the Material switch
+/// but with no implicit animations, so Reduce Motion never starts a ticker.
+class _ControlCenterStaticSwitchTrack extends StatelessWidget {
+  const _ControlCenterStaticSwitchTrack({
+    required this.value,
+    required this.enabled,
+    required this.tokens,
+  });
+
+  final bool value;
+  final bool enabled;
+  final VelaVisualTokens tokens;
+
+  @override
+  Widget build(BuildContext context) {
+    final thumbColor = value
+        ? (enabled ? tokens.accentColor : Colors.white38)
+        : (enabled ? Colors.white54 : Colors.white24);
+    return SizedBox(
+      width: 52,
+      height: 32,
+      child: Stack(
+        children: [
+          Positioned.fill(
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                color: value
+                    ? tokens.accentColor.withValues(alpha: 0.40)
+                    : tokens.insetSurfaceColor,
+                borderRadius: BorderRadius.circular(16),
+                border: value
+                    ? null
+                    : Border.all(color: Colors.white38, width: 1.5),
               ),
             ),
-        child: title == null
-            ? icon
-            : Row(
-                children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [title!, ?subtitle],
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  icon,
-                ],
+          ),
+          Positioned(
+            top: value ? 4 : 8,
+            left: value ? 24 : 8,
+            child: Container(
+              width: value ? 24 : 16,
+              height: value ? 24 : 16,
+              decoration: BoxDecoration(
+                color: thumbColor,
+                shape: BoxShape.circle,
               ),
+            ),
+          ),
+        ],
       ),
     );
   }

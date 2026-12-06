@@ -272,6 +272,44 @@ void main() {
     },
   );
 
+  testWidgets(
+    'Reduce Motion toggle keeps SwitchListTile height and a static capsule',
+    (tester) async {
+      Widget host({required bool reduceMotion, required bool value}) => _host(
+        ControlCenterToggle(
+          title: const Text('Reduced motion toggle'),
+          subtitle: const Text('Secondary line'),
+          value: value,
+          onChanged: _ignoreSelection<bool>,
+        ),
+        tokens: VelaVisualTokens.fromPreferences(
+          AppearancePreferences(reduceMotion: reduceMotion),
+        ),
+      );
+
+      await tester.pumpWidget(host(reduceMotion: false, value: false));
+      await tester.pumpAndSettle();
+      final animatedHeight = tester.getSize(find.byType(ListTile)).height;
+      expect(find.byType(SwitchListTile), findsOneWidget);
+
+      await tester.pumpWidget(host(reduceMotion: true, value: false));
+      await tester.pumpAndSettle();
+      final staticHeight = tester.getSize(find.byType(ListTile)).height;
+      expect((staticHeight - animatedHeight).abs(), lessThanOrEqualTo(1.0));
+      expect(find.byType(SwitchListTile), findsNothing);
+      expect(find.byIcon(Icons.toggle_on_rounded), findsNothing);
+      expect(find.byIcon(Icons.toggle_off_rounded), findsNothing);
+
+      await tester.pumpWidget(host(reduceMotion: true, value: true));
+      expect(tester.binding.transientCallbackCount, 0);
+      expect(find.byType(ListTile), findsOneWidget);
+      expect(find.byIcon(Icons.toggle_on_rounded), findsNothing);
+
+      await tester.pumpWidget(host(reduceMotion: true, value: false));
+      expect(tester.binding.transientCallbackCount, 0);
+    },
+  );
+
   test('motion policy caps only opacity and preserves ordinary timing', () {
     const normal = Duration(milliseconds: 180);
     expect(controlCenterDuration(_oled, normal), Duration.zero);
