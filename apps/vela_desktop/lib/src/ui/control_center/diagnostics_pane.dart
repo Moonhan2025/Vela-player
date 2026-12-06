@@ -17,10 +17,8 @@ import 'control_center_widgets.dart';
 
 /// Shell-less runtime diagnostics pane.
 ///
-/// Anti-rebuild contract: live telemetry reads through a local
-/// [ListenableBuilder] on the controller; the enhancement block listens only to
-/// the injected `ValueListenable<EnhancementStatus>`; UI FPS listens only to its
-/// own notifier. Nothing here lives inside the Plan B stage or danmaku painter.
+/// The local [ListenableBuilder] reads the controller and its log revision.
+/// The enhancement block and UI FPS each listen to their own notifier.
 ///
 /// Copy contract: the clipboard always goes through
 /// [StartupDiagnosticsSummary.buildFor] (single source) and any additional
@@ -169,7 +167,10 @@ class _DiagnosticsPaneState extends State<DiagnosticsPane> {
         _buildSummaryCard(context),
         const SizedBox(height: 14),
         ListenableBuilder(
-          listenable: ctrl,
+          listenable: Listenable.merge([
+            ctrl,
+            ctrl.logsRevisionListenable,
+          ]),
           builder: (context, _) {
             final telemetry = ctrl.telemetry;
             final logs = ctrl.recentLogs;

@@ -1,0 +1,346 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+import 'package:path/path.dart' as p;
+import 'package:vela_core/vela_core.dart';
+
+import '../media/bangumi_search_client.dart';
+import '../media/local_file_media_source_provider.dart';
+
+/// Owns display metadata and the matching work shared by playback and home.
+class DisplayInfoCoordinator {
+  DisplayInfoCoordinator({
+    required LocalWatchHistoryStore historyStore,
+    required this._readMedia,
+    required this._onBackfill,
+    BangumiSearchClient? searchClient,
+    BangumiTitleMatcher? titleMatcher,
+  }) : _historyStore = historyStore,
+       _bangumiSearchClient = searchClient,
+       _canSearchBangumi = searchClient != null || titleMatcher != null,
+       _titleMatcher = titleMatcher ??
+           BangumiTitleMatcher(
+             client: searchClient ?? const _SilentBangumiSearchClient(),
+             overrideStore: historyStore,
+           );
+
+  final LocalWatchHistoryStore _historyStore;
+  final ({MediaItem? item, MediaEpisodeIdentity? identity}) Function() _readMedia;
+  final void Function(MediaDisplayInfo info, String rawPath) _onBackfill;
+  final BangumiSearchClient? _bangumiSearchClient;
+  final bool _canSearchBangumi;
+  final BangumiTitleMatcher _titleMatcher;
+  int _revision = 0;
+  bool _disposed = false;
+
+  final ValueNotifier<Map<String, MediaDisplayInfo>> _displayInfo =
+      ValueNotifier<Map<String, MediaDisplayInfo>>(
+    const <String, MediaDisplayInfo>{},
+  );
+
+  /// identityKey -> raw local path, registered when an item is opened or a
+  /// queue entry becomes visible. Used by manual rename and as a staleness
+  /// guard for in-flight lookups after close.
+  final Map<String, String> _displayRawPaths = <String, String>{};
+  final Set<String> _displayResolveRequested = <String>{};
+
+  /// Immutable display metadata keyed by episode identity.
+  ValueListenable<Map<String, MediaDisplayInfo>> get displayInfoListenable =>
+      _displayInfo;
+
+  bool get canInspectRecentBangumi => !_disposed && _canSearchBangumi;
+
+  /// Reuses the playback matcher's series cache and serial queue for home cards.
+  Future<MediaDisplayInfo?> resolveRecentDisplayInfo(
+    RecentWatchEntry entry, {
+    Completer<void>? coverInspection,
+  }) async {
+    if (!canInspectRecentBangumi) return null;
+    return _titleMatcher.resolve(
+      identityKey: entry.episodeKey,
+      rawPathOrFileName: entry.locator,
+      seriesFolderKey: seriesFolderKeyFor(entry.locator),
+      excludedSubjectId: entry.rejectedBangumiSubjectId,
+      coverInspection: coverInspection,
+    );
+  }
+
+  Future<BangumiSubjectLookup?> lookupRecentBangumiSubject(
+    int id, {
+    required Future<void> abortTrigger,
+  }) async {
+    final client = _bangumiSearchClient;
+    if (_disposed || client is! HttpBangumiSearchClient) return null;
+    return client.lookupAnimeSubject(id, abortTrigger: abortTrigger);
+  }
+
+  /// Stable display key for a raw local path: persisted episodeKey when the
+  /// history knows the file, otherwise the normalized locator.
+  String displayIdentityKeyFor(String rawPath) {
+    final recent = _historyStore.findByLocator(rawPath);
+    final key = recent?.episodeKey;
+    if (key != null && key.isNotEmpty) return key;
+    return normalizeLocator(rawPath);
+  }
+
+  /// Resolves the raw local path behind [identityKey] when the open-time
+  /// priming map has no entry: first the currently open item (its resolved
+  /// episodeKey or its display key), then persisted watch history.
+  String? _lookupRawPathForIdentityKey(String identityKey) {
+    final (item: item, identity: identity) = _readMedia();
+    if (item != null) {
+      final locator = item.locator.trim();
+      if (locator.isNotEmpty &&
+          (identity?.episodeKey == identityKey ||
+              displayIdentityKeyFor(locator) == identityKey)) {
+        return locator;
+      }
+    }
+    for (final entry in _historyStore.entries) {
+      if (entry.episodeKey == identityKey && entry.locator.trim().isNotEmpty) {
+        return entry.locator.trim();
+      }
+    }
+    return null;
+  }
+
+  /// Persists (null/empty = restore default) a user manual display title and
+  /// refreshes [displayInfoListenable] without rebuilding the stage tree.
+  Future<void> setManualMediaDisplayTitle(
+    String identityKey,
+    String? customTitle,
+  ) async {
+    if (_disposed || identityKey.isEmpty) return;
+    var rawPath = _displayRawPaths[identityKey];
+    // Not primed under this key yet (rename issued right after an episodeKey
+    // was learned, a drawer entry, or a resumed session): recover the raw
+    // path from the open item / persisted history so the rename refreshes the
+    // UI immediately instead of only persisting for the next open.
+    rawPath ??= _lookupRawPathForIdentityKey(identityKey);
+    if (rawPath == null) {
+      // Item neither opened nor visible yet: persist only; the override
+      // applies the next time the item is resolved.
+      await _historyStore.setManualTitle(identityKey, customTitle);
+      return;
+    }
+    _displayRawPaths[identityKey] = rawPath;
+    final revision = _revision;
+    final folderKey = seriesFolderKeyFor(rawPath);
+    final info = await _titleMatcher.setManualTitle(
+      identityKey: identityKey,
+      rawPathOrFileName: rawPath,
+      customTitle: customTitle,
+      seriesFolderKey: folderKey,
+    );
+    if (!_isCurrentRequest(revision, identityKey, rawPath)) return;
+    _putDisplayInfo(info);
+    final cleared = customTitle == null || customTitle.trim().isEmpty;
+    if (cleared &&
+        info.source == DisplayTitleSource.filenameFallback &&
+        !info.isSpecialOrExtra) {
+      // Restored default may still resolve to a Bangumi title in background.
+      unawaited(_backfillDisplayInfo(identityKey, rawPath, folderKey));
+    }
+  }
+
+  /// Read-only passthrough to the engine property reader (i/T panel).
+
+  void requestDisplayInfoForPaths(List<String> rawPaths) {
+    if (_disposed) return;
+    for (final raw in rawPaths) {
+      final trimmed = raw.trim();
+      if (trimmed.isEmpty) continue;
+      final key = displayIdentityKeyFor(trimmed);
+      if (_displayRawPaths.containsKey(key)) continue;
+      prime(trimmed);
+    }
+  }
+
+  static String normalizeLocator(String rawPath) =>
+      rawPath.trim().replaceAll('\\', '/').toLowerCase();
+
+  /// Opaque same-folder cache key (normalized parent directory, lowercased).
+  /// Local paths only; never transmitted over the network.
+  static String? seriesFolderKeyFor(String rawPath) {
+    final normalized = rawPath.trim().replaceAll('\\', '/');
+    if (normalized.isEmpty || normalized.contains('://')) return null;
+    final dir = p.dirname(normalized);
+    if (dir.isEmpty || dir == '.' || dir == normalized) return null;
+    return dir.toLowerCase();
+  }
+
+  static String seriesKeyFor(
+    MediaItem item,
+    MediaEpisodeIdentity? identity, {
+    String? fallbackTitle,
+  }) {
+    final canonical = identity?.series.canonicalId.trim() ?? '';
+    if (canonical.isNotEmpty) return canonical.toLowerCase();
+    final title = (fallbackTitle ?? '').trim().toLowerCase();
+    if (title.isNotEmpty) return title;
+    final folder = seriesFolderKeyFor(item.locator);
+    if (folder != null && folder.isNotEmpty) return folder;
+    return item.id.trim().toLowerCase();
+  }
+
+  void _putDisplayInfo(MediaDisplayInfo info) {
+    if (_disposed) return;
+    final next = Map<String, MediaDisplayInfo>.of(_displayInfo.value);
+    next[info.identityKey] = info;
+    _displayInfo.value = Map<String, MediaDisplayInfo>.unmodifiable(next);
+  }
+
+  void reset() {
+    _revision++;
+    _displayRawPaths.clear();
+    _displayResolveRequested.clear();
+    if (_displayInfo.value.isNotEmpty) {
+      _displayInfo.value = const <String, MediaDisplayInfo>{};
+    }
+  }
+
+  /// Synchronous filename/manual/cached snapshot (never blocks open), then an
+  /// unawaited serial Bangumi backfill for plain filename fallbacks only.
+  ///
+  /// Returns the display key that was primed, or null when nothing was primed.
+  String? prime(String rawPath, {MediaEpisodeIdentity? identity}) {
+    if (_disposed) return null;
+    final trimmed = rawPath.trim();
+    if (trimmed.isEmpty) return null;
+    final key = identity?.episodeKey ?? displayIdentityKeyFor(trimmed);
+    _displayRawPaths[key] = trimmed;
+    final folderKey = seriesFolderKeyFor(trimmed);
+    final immediate = _titleMatcher.resolveImmediate(
+      identityKey: key,
+      rawPathOrFileName: trimmed,
+      seriesFolderKey: folderKey,
+    );
+    _putDisplayInfo(immediate);
+    if (immediate.source == DisplayTitleSource.filenameFallback &&
+        !immediate.isSpecialOrExtra &&
+        _displayResolveRequested.add(key)) {
+      unawaited(_backfillDisplayInfo(key, trimmed, folderKey));
+    }
+    return key;
+  }
+
+  /// Re-keys display metadata once `episodeIdentity` became known.
+  ///
+  /// Opening media can only prime the normalized locator key before identity
+  /// resolution finishes, while the queue drawer, rename dialog and danmaku
+  /// binding all read `episodeIdentity.episodeKey`. Re-priming under the
+  /// resolved key keeps one entry per episode; when the locator key already
+  /// resolved a real (non-fallback) title, that result is migrated instead of
+  /// being requested from Bangumi again.
+  void alignResolvedIdentity(
+    MediaItem item,
+    MediaEpisodeIdentity? identity,
+    String? initialKey,
+  ) {
+    if (_disposed) return;
+    if (identity == null) return;
+    final episodeKey = identity.episodeKey.trim();
+    if (episodeKey.isEmpty || episodeKey == initialKey) return;
+
+    final previous = initialKey == null ? null : _displayInfo.value[initialKey];
+    if (previous != null &&
+        previous.source != DisplayTitleSource.filenameFallback) {
+      _displayRawPaths[episodeKey] = item.locator.trim();
+      _displayResolveRequested.add(episodeKey);
+      _putDisplayInfo(
+        MediaDisplayInfo(
+          identityKey: episodeKey,
+          primaryTitle: previous.primaryTitle,
+          originalFileName: previous.originalFileName,
+          source: previous.source,
+          seriesFolderKey: previous.seriesFolderKey,
+          bangumiSubjectId: previous.bangumiSubjectId,
+          coverUrl: previous.coverUrl,
+          originalTitle: previous.originalTitle,
+          alternateTitles: previous.alternateTitles,
+          confidence: previous.confidence,
+          episodeNumber: previous.episodeNumber,
+          isSpecialOrExtra: previous.isSpecialOrExtra,
+          claims: previous.claims,
+        ),
+      );
+      if (initialKey != null) {
+        _displayRawPaths.remove(initialKey);
+        _removeDisplayInfo(initialKey);
+      }
+      return;
+    }
+    prime(item.locator, identity: identity);
+  }
+
+  void _removeDisplayInfo(String identityKey) {
+    if (_disposed || !_displayInfo.value.containsKey(identityKey)) return;
+    final next = Map<String, MediaDisplayInfo>.of(_displayInfo.value)
+      ..remove(identityKey);
+    _displayInfo.value = Map<String, MediaDisplayInfo>.unmodifiable(next);
+  }
+
+  Future<void> _backfillDisplayInfo(
+    String identityKey,
+    String rawPath,
+    String? folderKey,
+  ) async {
+    final revision = _revision;
+    final info = await _titleMatcher.resolve(
+      identityKey: identityKey,
+      rawPathOrFileName: rawPath,
+      seriesFolderKey: folderKey,
+    );
+    if (!_isCurrentRequest(revision, identityKey, rawPath)) return;
+    final current = _displayInfo.value[identityKey];
+    if (current?.source == DisplayTitleSource.manualOverride &&
+        info.source != DisplayTitleSource.manualOverride) {
+      // A newer manual rename landed while the lookup ran: never clobber it.
+      return;
+    }
+    _putDisplayInfo(info);
+    if (_isCurrentRequest(revision, identityKey, rawPath)) {
+      _onBackfill(info, rawPath);
+    }
+  }
+
+  bool _isCurrentRequest(int revision, String identityKey, String rawPath) =>
+      !_disposed && revision == _revision && _displayRawPaths[identityKey] == rawPath;
+
+  MediaDisplayInfo? infoForItem(
+    MediaItem item,
+    MediaEpisodeIdentity? identity,
+  ) {
+    final map = _displayInfo.value;
+    final episodeKey = identity?.episodeKey;
+    if (episodeKey != null && map.containsKey(episodeKey)) {
+      return map[episodeKey];
+    }
+    final displayKey = displayIdentityKeyFor(item.locator);
+    if (map.containsKey(displayKey)) {
+      return map[displayKey];
+    }
+    return map[normalizeLocator(item.locator)];
+  }
+
+  void dispose() {
+    if (_disposed) return;
+    _disposed = true;
+    _displayRawPaths.clear();
+    _displayResolveRequested.clear();
+    _titleMatcher.dispose();
+    final searchClient = _bangumiSearchClient;
+    if (searchClient is HttpBangumiSearchClient) searchClient.close();
+    _displayInfo.dispose();
+  }
+}
+
+/// Offline default: display metadata still works (manual overrides + filename
+/// fallback) when no network adapter was injected.
+class _SilentBangumiSearchClient implements BangumiSearchClient {
+  const _SilentBangumiSearchClient();
+
+  @override
+  Future<List<BangumiSubjectCandidate>> searchAnime(String cleanKeyword) async =>
+      const <BangumiSubjectCandidate>[];
+}

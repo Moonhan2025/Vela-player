@@ -30,13 +30,30 @@ class HomeShelfCoverCoordinator {
 
   late final RecentThumbCache _recentThumbCache = _readCache();
   BuildContext get _context => _readContext();
-  bool get _mounted => _isMounted();
+  bool get _mounted => !_disposed && _isMounted();
 
   ValueListenable<Map<String, File>> get thumbnails => _homeThumbnails;
 
   void dispose() {
+    if (_disposed) return;
+    _disposed = true;
     _cancelInspection();
+    unawaited(_drainCoverJobs());
+    _detachCoverShutdown();
     _homeThumbnails.dispose();
+  }
+
+  void onControllerChanged() {
+    _cancelInspection();
+    _coverJobGeneration++;
+    _coverJobsStopped = false;
+    _detachCoverShutdown();
+    _coverItem = null;
+    _coverEntry = null;
+    _coverRequestedKey = null;
+    _coverDuration = null;
+    _coverFailed = false;
+    _matchedRecentTitle = null;
   }
 
   final _homeThumbnails = ValueNotifier<Map<String, File>>(const {});
@@ -45,7 +62,11 @@ class HomeShelfCoverCoordinator {
   Future<void>? _homeBackfill;
   final _inspectedLocators = <String>{};
   DateTime? _lastInspectionFinishedAt;
-  Future<void> _coverJobs = Future<void>.value();
+  Future<void>? _coverJobs;
+  VelaPlayerController? _coverController;
+  int _coverJobGeneration = 0;
+  bool _coverJobsStopped = false;
+  bool _disposed = false;
   MediaItem? _coverItem;
   RecentWatchEntry? _coverEntry;
   Duration _coverPosition = Duration.zero;
@@ -245,7 +266,8 @@ class HomeShelfCoverCoordinator {
   }
 
   bool _canInspect(VelaPlayerController ctrl, Completer<void> inspection) =>
-      !inspection.isCompleted && _mounted && !ctrl.mediaVisible &&
+      !inspection.isCompleted && _mounted && identical(ctrl, _readController()) &&
+      !ctrl.mediaVisible &&
       !ctrl.openingMediaNotifier.value.isOpening;
 
   void _cancelInspection() {
@@ -402,6 +424,10 @@ class HomeShelfCoverCoordinator {
 
   void syncRecentCover({required bool wasMediaVisible}) {
     final ctrl = _readController();
+    if (_disposed) return;
+    if (_coverController != null && !identical(_coverController, ctrl)) {
+      onControllerChanged();
+    }
     if (ctrl.mediaVisible) _cancelInspection();
     final item = ctrl.mediaVisible ? ctrl.currentItem : null;
     if (!identical(_coverItem, item)) {
@@ -493,6 +519,7 @@ class HomeShelfCoverCoordinator {
     Duration position, {
     bool onExit = false,
   }) {
+    if (_disposed || _coverJobsStopped) return;
     final key = entry.thumbnailKey ?? entry.thumbnailSourceKey;
     if (_coverRequestedKey == key && !(onExit && _coverFailed)) return;
     _coverRequestedKey = key;
@@ -500,18 +527,26 @@ class HomeShelfCoverCoordinator {
     persistRecentTitle(locator: entry.locator, episodeKey: entry.episodeKey);
     final libmpvPath = _readLibmpvPath();
     if (libmpvPath == null) return;
+    _coverController = ctrl;
+    ctrl.drainHomeCoverJobsBeforeShutdown = _drainCoverJobs;
+    final generation = _coverJobGeneration;
+    bool isCurrent() => !_disposed &&
+        generation == _coverJobGeneration &&
+        identical(ctrl, _readController());
     final mediaDuration = _coverDuration;
-    _coverJobs = _coverJobs.then((_) async {
-      final file = await _recentThumbCache.store(
-        key,
-        (path) => LibmpvThumbnailFrameDecoder.writeRecentCoverJpeg(
+    Future<void> capture() async {
+      if (!isCurrent()) return;
+      final file = await _recentThumbCache.store(key, (path) {
+        if (!isCurrent()) return Future<bool>.value(false);
+        return LibmpvThumbnailFrameDecoder.writeRecentCoverJpeg(
           libmpvPath: libmpvPath,
           locator: entry.locator,
           position: position,
           mediaDuration: mediaDuration,
           temporaryPath: path,
-        ),
-      );
+        );
+      });
+      if (!isCurrent()) return;
       if (file == null) {
         if (_coverEntry?.locator == entry.locator &&
             _coverRequestedKey == key) {
@@ -524,7 +559,7 @@ class HomeShelfCoverCoordinator {
         expectedThumbnailSourceKey: entry.thumbnailSourceKey,
         thumbnailKey: key,
       );
-      if (!_mounted) return;
+      if (!isCurrent() || !_mounted) return;
       final latest = ctrl.recentEntryForLocator(entry.locator);
       if (latest?.thumbnailKey != key) return;
       final context = _readContext();
@@ -532,8 +567,31 @@ class HomeShelfCoverCoordinator {
       final covers = await _recentThumbCache.precacheTopEntries(context, [
         latest!,
       ]);
-      if (!_mounted) return;
+      if (!isCurrent() || !_mounted) return;
       _rememberRecentThumbnails(covers);
-    });
+    }
+
+    final job = (_coverJobs ?? Future<void>.value()).then((_) => capture());
+    final settled = job.then<void>((_) {}, onError: (Object _, StackTrace _) {});
+    _coverJobs = settled;
+    unawaited(settled.then((_) {
+      if (identical(_coverJobs, settled)) _coverJobs = null;
+    }));
+  }
+
+  Future<void> _drainCoverJobs() async {
+    _coverJobsStopped = true;
+    _coverJobGeneration++;
+    // An active native call must reach the decoder's finally block. Queued
+    // jobs and callbacks from the invalidated generation do no further work.
+    await _coverJobs;
+  }
+
+  void _detachCoverShutdown() {
+    final controller = _coverController;
+    if (controller?.drainHomeCoverJobsBeforeShutdown == _drainCoverJobs) {
+      controller?.drainHomeCoverJobsBeforeShutdown = null;
+    }
+    _coverController = null;
   }
 }

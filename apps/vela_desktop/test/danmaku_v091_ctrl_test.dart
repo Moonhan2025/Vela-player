@@ -361,7 +361,7 @@ void main() {
       await controller.initialize();
 
       final toasts = <int>[];
-      controller.addListener(() {
+      controller.toastListenable.addListener(() {
         final toast = controller.activeToast;
         if (toast != null && toast.title.startsWith('弹幕加载成功')) {
           if (!toasts.contains(toast.id)) {

@@ -252,8 +252,19 @@ class _VelaShellPageState extends State<VelaShellPage>
       _syncImeWithFocus();
     }
     if (oldWidget.controller != widget.controller) {
-      _unlistenForThumbnailChanges(oldWidget.controller);
-      _listenForThumbnailChanges(widget.controller);
+      final previous = oldWidget.controller;
+      final current = widget.controller;
+      previous.removeListener(_onControllerChanged);
+      previous.displayInfoListenable.removeListener(_homeCovers.persistRecentTitle);
+      previous.skipSuggestionListenable.removeListener(_onSkipSuggestionChanged);
+      _unlistenForThumbnailChanges(previous);
+      _homeCovers.onControllerChanged();
+      current.addListener(_onControllerChanged);
+      current.displayInfoListenable.addListener(_homeCovers.persistRecentTitle);
+      current.skipSuggestionListenable.addListener(_onSkipSuggestionChanged);
+      _listenForThumbnailChanges(current);
+      _handledSearchPromptVersion = current.danmakuSearchPromptVersion;
+      _autoAdvancedCompletionKey = null;
     }
     if (oldWidget.thumbnailService != widget.thumbnailService) {
       _releaseThumbnailService();
@@ -263,7 +274,12 @@ class _VelaShellPageState extends State<VelaShellPage>
       _thumbnailSourceChange = null;
       _prewarmedThumbLocator = null;
     }
-    _syncThumbnailMediaSource();
+    if (oldWidget.controller != widget.controller) {
+      _onControllerChanged();
+      _onSkipSuggestionChanged();
+    } else {
+      _syncThumbnailMediaSource();
+    }
   }
 
   @override
