@@ -94,6 +94,21 @@ final class AudioCoordinator {
     }).whenComplete(() => _load = null);
   }
 
+  /// Re-reads audio preferences after a `.vela-profile` import and re-applies
+  /// the resolved pipeline / delay when the backend is already ready.
+  Future<void> reload() {
+    if (_disposed) return Future<void>.value();
+    return _serial(() async {
+      if (_disposed) return;
+      await _loadPreferences();
+      _loaded = true;
+      if (_backendReady) {
+        await _applyPipeline();
+        await _applyDelay();
+      }
+    });
+  }
+
   Future<void> _loadPreferences() async {
     final store = _store;
     if (store == null) return;

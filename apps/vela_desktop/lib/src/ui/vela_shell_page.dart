@@ -1,7 +1,8 @@
 import 'dart:async';
-import 'dart:io' show Platform;
+import 'dart:io' show File, Platform;
 import 'dart:ui' show AppExitResponse;
 
+import 'package:file_selector/file_selector.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/gestures.dart';
 // ignore: deprecated_member_use
@@ -10,8 +11,11 @@ import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:vela_core/vela_core.dart'
     show
+        CommandPaletteEntry,
+        CommandPaletteEntryKind,
         HoldCompareState,
         AppearancePreferences,
+        MediaTitleSanitizer,
         MouseDoubleClickAction,
         MouseWheelAction,
         PlaybackStatus,
@@ -23,12 +27,14 @@ import 'package:vela_core/vela_core.dart'
 import '../app/appearance_store.dart';
 import '../app/shortcut_coordinator.dart';
 import '../app/vela_player_controller.dart';
+import '../config/vela_profile_backup_service.dart';
 import '../danmaku/vela_danmaku_pipeline.dart';
 import '../media/recent_thumb_cache.dart';
 import '../playback/libmpv_thumbnail_worker.dart';
 import '../playback/thumbnail_preview_service.dart';
 import '../playback/win32_ime_guard.dart';
 import 'appearance_tokens_ext.dart';
+import 'command_palette_overlay.dart';
 import 'control_center/control_center.dart';
 import 'custom_title_bar.dart';
 import 'danmaku_canvas_overlay.dart';
@@ -57,6 +63,9 @@ class VelaShellPage extends StatefulWidget {
     this.recentThumbCache,
     this.shortcutCoordinator,
     this.appearanceStore,
+    this.profileBackupService,
+    this.profileExportPicker,
+    this.profileImportPicker,
   });
 
   final VelaPlayerController controller;
@@ -66,6 +75,13 @@ class VelaShellPage extends StatefulWidget {
   final RecentThumbCache? recentThumbCache;
   final ShortcutCoordinator? shortcutCoordinator;
   final AppearanceStore? appearanceStore;
+
+  /// `.vela-profile` transfer service and picker seams. The pickers return a
+  /// target/source path and let headless integration tests drive the import
+  /// without a native file dialog.
+  final VelaProfileBackupService? profileBackupService;
+  final Future<String?> Function()? profileExportPicker;
+  final Future<String?> Function()? profileImportPicker;
 
   @override
   State<VelaShellPage> createState() => _VelaShellPageState();
@@ -120,6 +136,7 @@ class _VelaShellPageState extends State<VelaShellPage>
   bool _searchDialogOpen = false;
   bool _queueDrawerOpen = false;
   bool _controlCenterOpen = false;
+  bool _commandPaletteOpen = false;
   ControlCenterSection _controlCenterSection = ControlCenterSection.playback;
   bool _showControlCenterDiagnostics = false;
   bool _autoHideLockedBeforeQueue = false;
@@ -382,7 +399,10 @@ class _VelaShellPageState extends State<VelaShellPage>
           '';
       if (_autoAdvancedCompletionKey != completionKey) {
         _autoAdvancedCompletionKey = completionKey;
-        unawaited(widget.controller.playNextLocalEpisode(silent: true));
+        unawaited(widget.controller.playNextLocalEpisode(
+          silent: true,
+          respectSkipNonMainFeature: true,
+        ));
       }
     } else if (playbackStatus != PlaybackStatus.completed ||
         !widget.controller.autoNextEnabled) {
@@ -607,6 +627,152 @@ class _VelaShellPageState extends State<VelaShellPage>
     _openControlCenter(ControlCenterSection.updatesAndDiagnostics, showDiagnostics: true);
   }
 
+  /// Ctrl+K command palette. Mounted as the shell Stack top layer only while
+  /// open (zero resident cost); it owns its own FocusScope and search field.
+  void _openCommandPalette() {
+    if (_commandPaletteOpen) return;
+    _cancelHeldShortcuts();
+    _osdPopover.close();
+    if (_queueDrawerOpen) {
+      _queueDrawerOpen = false;
+      _autoHideLocked = _autoHideLockedBeforeQueue;
+    }
+    _osdHideTimer?.cancel();
+    setState(() {
+      _commandPaletteOpen = true;
+      _osdVisible.value = true;
+    });
+  }
+
+  void _closeCommandPalette() {
+    if (!_commandPaletteOpen) return;
+    setState(() => _commandPaletteOpen = false);
+    if (mounted) {
+      _bumpOsdVisibility();
+      _shellFocusNode.requestFocus();
+    }
+  }
+
+  void _toggleCommandPalette() {
+    if (_commandPaletteOpen) {
+      _closeCommandPalette();
+    } else {
+      _openCommandPalette();
+    }
+  }
+
+  /// Opaque entry ids: `recent:<locator>`, `slot:<slotIndex>`,
+  /// `custom-slot:<customSlotId>`, `section:<sectionName>`.
+  List<CommandPaletteEntry> _buildCommandPaletteEntries() {
+    final ctrl = widget.controller;
+    final activeSpec = ctrl.activeSlotSpec;
+    return [
+      for (final entry in ctrl.recentWatch.take(8))
+        CommandPaletteEntry(
+          id: 'recent:${entry.locator}',
+          kind: CommandPaletteEntryKind.recentWatch,
+          title: '继续观看 · ${entry.displayTitle}',
+          subtitle: MediaTitleSanitizer.stripDirectory(entry.locator),
+          keywords: const ['续播', '最近观看'],
+        ),
+      for (final slot in ctrl.qualitySlots)
+        if (slot.customSlotId case final customId?)
+          CommandPaletteEntry(
+            id: 'custom-slot:$customId',
+            kind: CommandPaletteEntryKind.qualitySlot,
+            title: '扩展画质槽 · ${slot.name}',
+            subtitle: '自定义槽',
+            keywords: ['画质', '扩展槽', '自定义', slot.name],
+            isActive: activeSpec.customSlotId == customId,
+          )
+        else
+          CommandPaletteEntry(
+            id: 'slot:${slot.slotIndex}',
+            kind: CommandPaletteEntryKind.qualitySlot,
+            title: '画质槽 S${slot.slotIndex}',
+            subtitle: slot.name,
+            keywords: const ['画质', '槽位', '切换'],
+            isActive:
+                activeSpec.customSlotId == null && slot.slotIndex == ctrl.activeSlot,
+          ),
+      for (final section in ControlCenterSection.values)
+        CommandPaletteEntry(
+          id: 'section:${section.name}',
+          kind: CommandPaletteEntryKind.controlCenterSection,
+          title: '设置 · ${section.label}',
+          keywords: [section.label],
+        ),
+    ];
+  }
+
+  void _handleCommandPaletteSelected(CommandPaletteEntry entry) {
+    final ctrl = widget.controller;
+    final id = entry.id;
+    if (id.startsWith('recent:')) {
+      final locator = id.substring('recent:'.length);
+      final recent = ctrl.recentEntryForLocator(locator);
+      if (recent != null) unawaited(ctrl.openRecentEntry(recent));
+    } else if (id.startsWith('custom-slot:')) {
+      final customId = id.substring('custom-slot:'.length);
+      if (customId.isNotEmpty) unawaited(ctrl.selectCustomSlot(customId));
+    } else if (id.startsWith('slot:')) {
+      final index = int.tryParse(id.substring('slot:'.length));
+      if (index != null) unawaited(ctrl.switchQualitySlot(index));
+    } else if (id.startsWith('section:')) {
+      final name = id.substring('section:'.length);
+      for (final section in ControlCenterSection.values) {
+        if (section.name == name) {
+          _openControlCenter(section);
+          break;
+        }
+      }
+    }
+  }
+
+  Future<VelaProfileTransferResult?> _exportProfile() async {
+    final service = widget.profileBackupService ?? VelaProfileBackupService();
+    String? path;
+    final picker = widget.profileExportPicker;
+    if (picker != null) {
+      path = await picker();
+    } else {
+      final location = await getSaveLocation(
+        suggestedName: 'vela-profile.vela-profile',
+        acceptedTypeGroups: const <XTypeGroup>[
+          XTypeGroup(label: 'Vela 配置文件', extensions: <String>['vela-profile']),
+        ],
+      );
+      path = location?.path;
+    }
+    if (path == null) return null;
+    return service.exportToFile(File(path));
+  }
+
+  Future<VelaProfileTransferResult?> _importProfile() async {
+    final service = widget.profileBackupService ?? VelaProfileBackupService();
+    String? path;
+    final picker = widget.profileImportPicker;
+    if (picker != null) {
+      path = await picker();
+    } else {
+      final file = await openFile(
+        acceptedTypeGroups: const <XTypeGroup>[
+          XTypeGroup(label: 'Vela 配置文件', extensions: <String>['vela-profile']),
+        ],
+      );
+      path = file?.path;
+    }
+    if (path == null) return null;
+    final result = await service.importFromFile(File(path));
+    if (result.success && result.needsReload) {
+      // Hot refresh every persisted layer without restarting the app.
+      await _appearance.reload();
+      await _shortcuts.reload();
+      await widget.controller.reloadAfterProfileImport();
+    }
+    return result;
+  }
+
   void _syncFrameTicker() {
     if (widget.controller.mediaVisible == _ticker.isActive) return;
     if (widget.controller.mediaVisible) {
@@ -784,6 +950,13 @@ class _VelaShellPageState extends State<VelaShellPage>
       event.logicalKey == logical || event.physicalKey == physical;
 
   KeyEventResult _handleEscape(bool textInputFocused) {
+    // S-01 Esc ladder gains a new top rung: an open command palette always
+    // closes first and must never cascade into the centre / stats / fullscreen
+    // rungs below it.
+    if (_commandPaletteOpen) {
+      _closeCommandPalette();
+      return KeyEventResult.handled;
+    }
     if (_controlCenterOpen) {
       if (textInputFocused) {
         FocusManager.instance.primaryFocus?.unfocus();
@@ -849,6 +1022,17 @@ class _VelaShellPageState extends State<VelaShellPage>
     )) {
       return _handleEscape(textInputFocused);
     }
+    // While the palette is open every other key belongs to its search field
+    // and list — except a genuine Ctrl+K toggle-off. No playback shortcut may
+    // leak through this rung.
+    if (_commandPaletteOpen) {
+      if (_shortcuts.resolveKeyEvent(event) ==
+          ShortcutAction.openCommandPalette) {
+        _toggleCommandPalette();
+        return KeyEventResult.handled;
+      }
+      return KeyEventResult.ignored;
+    }
     if (_searchDialogOpen) return KeyEventResult.ignored;
 
     final statsOpen = _statsOverlayMode.value != MediaStatsOverlayMode.hidden;
@@ -864,13 +1048,16 @@ class _VelaShellPageState extends State<VelaShellPage>
     // underneath the control centre. Editable panes own their own input.
     final diagnosticsOverOsdInput = _controlCenterOpen && _danmakuFocusNode.hasFocus;
     if (editing && !diagnosticsOverOsdInput) return KeyEventResult.ignored;
-    if (_controlCenterOpen && action != ShortcutAction.openDiagnostics) {
+    if (_controlCenterOpen &&
+        action != ShortcutAction.openDiagnostics &&
+        action != ShortcutAction.openCommandPalette) {
       return KeyEventResult.ignored;
     }
     if (!ctrl.mediaVisible &&
         action.qualitySlotIndex == null &&
         action != ShortcutAction.openDiagnostics &&
-        action != ShortcutAction.toggleFullscreen) {
+        action != ShortcutAction.toggleFullscreen &&
+        action != ShortcutAction.openCommandPalette) {
       return KeyEventResult.ignored;
     }
 
@@ -951,7 +1138,7 @@ class _VelaShellPageState extends State<VelaShellPage>
       case ShortcutAction.openDiagnostics:
         _toggleDiagnosticsCenter();
       case ShortcutAction.openCommandPalette:
-        break;
+        _toggleCommandPalette();
       case ShortcutAction.emergencyPassthrough:
       case ShortcutAction.switchQualitySlot1:
       case ShortcutAction.switchQualitySlot2:
@@ -997,6 +1184,7 @@ class _VelaShellPageState extends State<VelaShellPage>
         event.scrollDelta.dy == 0 ||
         !ctrl.mediaVisible ||
         _controlCenterOpen ||
+        _commandPaletteOpen ||
         _queueDrawerOpen ||
         _searchDialogOpen ||
         _osdPopover.isOpen ||
@@ -1137,6 +1325,8 @@ class _VelaShellPageState extends State<VelaShellPage>
                       onUninstallManagedRuntime: ctrl.uninstallManagedRuntime,
                       onClearDownloadCache: ctrl.clearEnhancementDownloadCache,
                       onSetProxyOverride: ctrl.setEnhancementProxyOverride,
+                      onExportProfile: _exportProfile,
+                      onImportProfile: _importProfile,
                       availableChainOptions: ctrl.availableChainOptionsNotifier,
                       slotBindings: ctrl.slotBindingsNotifier,
                       onBindSlot: ctrl.setSlotBinding,
@@ -1166,6 +1356,14 @@ class _VelaShellPageState extends State<VelaShellPage>
                         )
                       : const SizedBox.shrink(),
                 ),
+                if (_commandPaletteOpen)
+                  Positioned.fill(
+                    child: CommandPaletteOverlay(
+                      entries: _buildCommandPaletteEntries(),
+                      onSelected: _handleCommandPaletteSelected,
+                      onClose: _closeCommandPalette,
+                    ),
+                  ),
                 Positioned(
                   top: 56,
                   left: 18,

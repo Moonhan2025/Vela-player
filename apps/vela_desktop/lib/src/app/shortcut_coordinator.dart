@@ -111,6 +111,14 @@ final class ShortcutCoordinator {
 
   Future<void> load() => _load ??= _loadConfig();
 
+  /// Re-reads the persisted config after a `.vela-profile` import.
+  Future<void> reload() async {
+    final saved = await _store.read();
+    if (!_disposed && saved != null) {
+      _config.value = ShortcutConfig.fromJson(saved);
+    }
+  }
+
   Future<void> _loadConfig() async {
     final saved = await _store.read();
     if (!_disposed && saved != null) {

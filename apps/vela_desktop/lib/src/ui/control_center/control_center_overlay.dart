@@ -11,6 +11,7 @@ import '../../app/app_version.dart';
 import '../../app/appearance_store.dart';
 import '../../app/shortcut_coordinator.dart';
 import '../../app/vela_player_controller.dart';
+import '../../config/vela_profile_backup_service.dart';
 import '../appearance_tokens_ext.dart';
 import 'about_vela_pane.dart';
 import 'appearance_settings_pane.dart';
@@ -102,6 +103,8 @@ class ControlCenterOverlay extends StatefulWidget {
     this.onBindSlot,
     this.onCheckUpdates,
     this.onOpenProjectLink,
+    this.onExportProfile,
+    this.onImportProfile,
     this.shortcutCoordinator,
     this.appearanceStore,
   });
@@ -120,6 +123,8 @@ class ControlCenterOverlay extends StatefulWidget {
   final ValueListenable<double>? uiFps;
   final Future<void> Function()? onCheckUpdates;
   final Future<void> Function(Uri)? onOpenProjectLink;
+  final Future<VelaProfileTransferResult?> Function()? onExportProfile;
+  final Future<VelaProfileTransferResult?> Function()? onImportProfile;
   final ShortcutCoordinator? shortcutCoordinator;
   final AppearanceStore? appearanceStore;
 
@@ -537,6 +542,8 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
           GeneralUpdatePane(
             embedded: true,
             controller: widget.controller.selfUpdate,
+            onExportProfile: widget.onExportProfile,
+            onImportProfile: widget.onImportProfile,
           ),
           const SizedBox(height: 24),
           Align(
@@ -661,6 +668,15 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
       } else {
         _updateTemporaryAppearance(
           _temporaryAppearance.value.copyWith(reduceMotion: enabled),
+        );
+      }
+    },
+    onHomeAmbientTintChanged: (enabled) {
+      if (store != null) {
+        unawaited(store.setHomeAmbientTintEnabled(enabled));
+      } else {
+        _updateTemporaryAppearance(
+          _temporaryAppearance.value.copyWith(homeAmbientTintEnabled: enabled),
         );
       }
     },

@@ -45,6 +45,17 @@ final class AppearanceStore {
   Future<void> setReduceMotion(bool enabled) =>
       _update((current) => current.copyWith(reduceMotion: enabled));
 
+  Future<void> setHomeAmbientTintEnabled(bool enabled) =>
+      _update((current) => current.copyWith(homeAmbientTintEnabled: enabled));
+
+  /// Re-reads the persisted preferences after a `.vela-profile` import.
+  Future<void> reload() async {
+    final saved = await _store.read();
+    if (!_disposed) {
+      _preferences.value = AppearancePreferences.fromJson(saved);
+    }
+  }
+
   Future<void> _update(
     AppearancePreferences Function(AppearancePreferences current) apply,
   ) async {

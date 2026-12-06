@@ -58,6 +58,13 @@ class AppSettingsStore {
     if (persistToDisk) await (_loadFuture ??= _load());
   }
 
+  /// Re-reads the settings file after a `.vela-profile` import. The read is
+  /// fail-open: corrupted documents keep the previous in-memory preferences.
+  Future<void> reload() async {
+    if (!persistToDisk) return;
+    await _load();
+  }
+
   Future<void> _load() async {
     try {
       final decoded = await _fileStore.read();

@@ -144,7 +144,16 @@ class VelaPlayerController extends ChangeNotifier {
       seekToInheritedPosition: (position) => playerBackend.seek(position, exact: true),
       restoreInheritedSlot: _restoreInheritedSlot,
       readPersistableSlot: () => activeSlotSpec.customSlotId == null ? activeSlot : 0,
+      skipNonMainFeatureOnAutoNext: () =>
+          _playbackPreferences.value.skipNonMainFeatureOnAutoNext,
       onChanged: notifyListeners,
+    );
+    // Created before the system watch aids so the audio-device-disconnect
+    // policy can route its safe fallback through the same coordinator.
+    _audioCoordinator = audioCoordinator ?? AudioCoordinator(
+      playerBackend: playerBackend,
+      persistToDisk: _settingsStore.persistToDisk,
+      onToast: (message) => pushToast(message),
     );
     systemWatchAidsCoordinator = SystemWatchAidsCoordinator(
       playerBackend: playerBackend,
@@ -154,6 +163,21 @@ class VelaPlayerController extends ChangeNotifier {
       requestSystemSleep: onRequestSystemSleep,
       screenshotDirectory: screenshotDirectory,
       screenshotFallbackDirectory: screenshotFallbackDirectory,
+      audioCoordinator: _audioCoordinator,
+      pausePlayback: () async {
+        if (_playbackState.isPlaying) await playerBackend.pause();
+      },
+      readPlaybackPreferences: () => _playbackPreferences.value,
+      readIsPlaying: () => _playbackState.isPlaying,
+      publishActionToast: (title, {subtitle, kind = VelaToastKind.info,
+          required actionLabel, required onAction}) =>
+          pushToast(
+            title,
+            subtitle: subtitle,
+            kind: kind,
+            actionLabel: actionLabel,
+            onAction: onAction,
+          ),
     );
     danmakuSessionCoordinator = DanmakuSessionCoordinator(
       runtimeConfig: runtimeConfig,
@@ -181,11 +205,6 @@ class VelaPlayerController extends ChangeNotifier {
     _startupService = startupService ?? LocalStartupService(
       (paths) => playbackQueueCoordinator.enqueueLocalPaths(paths, expandFolders: true),
       scheduleBatch: scheduleStartupBatch,
-    );
-    _audioCoordinator = audioCoordinator ?? AudioCoordinator(
-      playerBackend: playerBackend,
-      persistToDisk: _settingsStore.persistToDisk,
-      onToast: (message) => pushToast(message),
     );
     _enhancementCoordinator = EnhancementCoordinator(
       qualityEngine: qualityEngine,
@@ -518,7 +537,7 @@ class VelaPlayerController extends ChangeNotifier {
         systemWatchAidsCoordinator.sleepTimerRunning || _updateShutdown != null) {
       return null;
     }
-    return PlaybackEndState.completed(queue: localQueueSnapshot());
+    return playbackQueueCoordinator.buildCompletedEndState();
   }
 
   ValueListenable<PlaybackPreferences> get playbackPreferencesNotifier =>
@@ -580,6 +599,39 @@ class VelaPlayerController extends ChangeNotifier {
     if (_disposed) return;
     notifyListeners();
     await danmakuLoad;
+  }
+
+  /// Fail-open hot refresh of every persisted preference layer after a
+  /// `.vela-profile` import. Never rebuilds [playerBackend]: each store is
+  /// re-read from disk and the in-memory snapshots are republished, so a
+  /// single corrupted section can never block the remaining reloads.
+  Future<void> reloadAfterProfileImport() async {
+    if (_disposed) return;
+    try {
+      await _settingsStore.reload();
+    } catch (_) {
+      // Corrupted settings keep the previous in-memory preferences.
+    }
+    if (_disposed) return;
+    _playbackPreferences.value = _settingsStore.playbackPreferences;
+    _allowSpeedWithEnhancement = _settingsStore.allowSpeedWithEnhancement;
+    _calibrateRuntimePreferences();
+    systemWatchAidsCoordinator.onPlaybackPreferencesChanged();
+    try {
+      await _audioCoordinator.reload();
+    } catch (_) {}
+    try {
+      await historyStore.load();
+    } catch (_) {}
+    try {
+      await danmakuSessionCoordinator.loadPreferences();
+    } catch (_) {}
+    try {
+      await enhancementCoordinator.refreshAfterManagedInstall();
+    } catch (_) {}
+    if (_disposed) return;
+    await _applyHwdecPolicyIfAvailable();
+    notifyListeners();
   }
 
   /// Persists the dual-instance switch and mirrors it to the native startup
@@ -1088,7 +1140,9 @@ class VelaPlayerController extends ChangeNotifier {
       playerBackend.logStream.listen((entry) {
         if (_disposed) return;
         enhancementCoordinator.handleBackendLog(entry);
-        audioCoordinator.handleBackendLog(entry);
+        if (!systemWatchAidsCoordinator.handleBackendLog(entry)) {
+          audioCoordinator.handleBackendLog(entry);
+        }
         if (entry.level.index >= runtimeConfig.mpvLogLevel.index) {
           _logs.add(entry);
           if (_logs.length > 300) {
@@ -1204,6 +1258,8 @@ class VelaPlayerController extends ChangeNotifier {
     String? subtitle,
     VelaToastKind kind = VelaToastKind.info,
     Duration duration = const Duration(milliseconds: 2800),
+    String? actionLabel,
+    VoidCallback? onAction,
   }) {
     if (_disposed) return;
     _statusMessage =
@@ -1214,6 +1270,8 @@ class VelaPlayerController extends ChangeNotifier {
       subtitle: subtitle,
       kind: kind,
       duration: duration,
+      actionLabel: actionLabel,
+      onAction: onAction,
     );
   }
 
@@ -1715,8 +1773,13 @@ class VelaPlayerController extends ChangeNotifier {
 
   Future<void> playPreviousLocalEpisode() => playbackQueueCoordinator.playPreviousLocalEpisode();
 
-  Future<void> playNextLocalEpisode({bool silent = false}) =>
-      playbackQueueCoordinator.playNextLocalEpisode(silent: silent);
+  Future<void> playNextLocalEpisode({
+    bool silent = false,
+    bool respectSkipNonMainFeature = false,
+  }) => playbackQueueCoordinator.playNextLocalEpisode(
+    silent: silent,
+    respectSkipNonMainFeature: respectSkipNonMainFeature,
+  );
 
   Future<void> playLocalQueueIndex(int index) => playbackQueueCoordinator.playLocalQueueIndex(index);
 
@@ -2190,6 +2253,7 @@ class VelaPlayerController extends ChangeNotifier {
     final generation = _mediaSessionGeneration;
     return systemWatchAidsCoordinator.captureScreenshot(
       includeSubtitles: _playbackPreferences.value.screenshotIncludeSubtitles,
+      copyToClipboard: _playbackPreferences.value.screenshotCopyToClipboard,
       isCurrent: () => _hasCurrentMedia(generation),
       serialize: _serializeMediaTransition,
     );
