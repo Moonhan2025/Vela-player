@@ -132,19 +132,41 @@ Future<T?> showControlCenterDialog<T>({
 }) {
   final tokens = VelaAppearanceScope.of(context);
   final theme = controlCenterTheme(context, tokens);
-  return showDialog<T>(
+  final duration = controlCenterDuration(
+    tokens,
+    const Duration(milliseconds: 150),
+  );
+  return showGeneralDialog<T>(
     context: context,
-    animationStyle: controlCenterAnimation(
-      tokens,
-      const Duration(milliseconds: 150),
-    ),
-    builder: (context) => VelaAppearanceScope(
-      tokens: tokens,
-      child: Theme(
-        data: theme,
-        child: Builder(builder: builder),
+    barrierDismissible: true,
+    barrierLabel: MaterialLocalizations.of(context).modalBarrierDismissLabel,
+    barrierColor: Colors.black54,
+    transitionDuration: duration,
+    pageBuilder: (context, _, _) => SafeArea(
+      child: VelaAppearanceScope(
+        tokens: tokens,
+        child: Theme(
+          data: theme,
+          child: Builder(builder: builder),
+        ),
       ),
     ),
+    transitionBuilder: (context, animation, secondaryAnimation, child) {
+      if (tokens.reduceMotion || duration == Duration.zero) {
+        return child;
+      }
+      final curve = animation.status == AnimationStatus.reverse
+          ? Curves.easeInCubic
+          : Curves.easeOutCubic;
+      final curved = animation.drive(CurveTween(curve: curve));
+      return FadeTransition(
+        opacity: curved,
+        child: ScaleTransition(
+          scale: curved.drive(Tween<double>(begin: 0.97, end: 1.0)),
+          child: child,
+        ),
+      );
+    },
   );
 }
 

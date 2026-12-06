@@ -112,7 +112,7 @@ void main() {
       of: pane,
       matching: find.textContaining('系统标题栏', skipOffstage: false),
     ), findsNothing);
-    expect(find.descendant(of: pane, matching: find.byType(Switch)), findsNWidgets(3));
+    expect(find.descendant(of: pane, matching: find.byType(Switch)), findsNWidgets(2));
 
     await tester.runAsync(() => appearance.setOledPureBlack(true));
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);

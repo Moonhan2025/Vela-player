@@ -17,6 +17,7 @@ import 'package:vela_desktop/src/ui/appearance_tokens_ext.dart';
 import 'package:vela_desktop/src/ui/control_center/control_center.dart';
 import 'package:vela_desktop/src/ui/custom_title_bar.dart';
 import 'package:vela_desktop/src/ui/playback_osd_overlay.dart';
+import 'package:vela_desktop/src/ui/vela_overlay_transition.dart';
 
 import 'control_center_ui_test.dart';
 
@@ -123,8 +124,9 @@ void main() {
     final pane = find.byType(AppearanceSettingsPane);
     expect(pane, findsOneWidget);
     expect(find.ancestor(of: pane, matching: find.byWidgetPredicate(
-      (widget) => widget is TweenAnimationBuilder<double> &&
-          widget.duration == const Duration(milliseconds: 80),
+      (widget) => widget is VelaOverlayTransition &&
+          widget.effectiveEnterDuration(appearance.tokens) ==
+              const Duration(milliseconds: 80),
     )), findsOneWidget);
   });
 

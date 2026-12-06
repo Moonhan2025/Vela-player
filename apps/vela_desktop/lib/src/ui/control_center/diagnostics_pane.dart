@@ -139,11 +139,11 @@ class _DiagnosticsPaneState extends State<DiagnosticsPane> {
   }
 
   String _sidecarLabel(SidecarLifecycleState? state) => switch (state) {
-    SidecarLifecycleState.idle => '未启动（idle）',
-    SidecarLifecycleState.starting => '启动中（starting）',
-    SidecarLifecycleState.running => '运行中（running）',
-    SidecarLifecycleState.stopped => '已停止（stopped）',
-    SidecarLifecycleState.external => '外部服务（external）',
+    SidecarLifecycleState.idle => '未启动',
+    SidecarLifecycleState.starting => '启动中',
+    SidecarLifecycleState.running => '运行中',
+    SidecarLifecycleState.stopped => '已停止',
+    SidecarLifecycleState.external => '外部服务',
     null => '未配置',
   };
 
@@ -453,11 +453,6 @@ class _DiagnosticsPaneState extends State<DiagnosticsPane> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
-              const Text(
-                '复制系统、显卡、Vulkan、libmpv 和增强状态摘要\n个人路径和敏感日志会自动隐藏',
-                style: controlCenterSecondaryText,
-              ),
-              const SizedBox(height: 10),
               FutureBuilder<String>(
                 future: _libmpvHash,
                 builder: (context, snapshot) {
@@ -471,16 +466,12 @@ class _DiagnosticsPaneState extends State<DiagnosticsPane> {
                   );
                 },
               ),
-              const SizedBox(height: 8),
               StreamBuilder<SidecarLifecycleState>(
                 stream: _sidecarChanges,
-                builder: (context, _) => VelaSettingRow(
+                builder: (context, _) => ControlCenterKeyValue(
+                  key: const ValueKey('diagnostics-sidecar-state'),
                   label: '弹幕侧车',
-                  control: Text(
-                    _sidecarLabel(widget.controller.sidecarLifecycle?.state),
-                    key: const ValueKey('diagnostics-sidecar-state'),
-                    style: const TextStyle(fontSize: VelaTypographyTokens.label),
-                  ),
+                  value: _sidecarLabel(widget.controller.sidecarLifecycle?.state),
                 ),
               ),
               const SizedBox(height: 10),

@@ -11,6 +11,8 @@ import '../media/local_file_media_source_provider.dart';
 import '../media/recent_thumb_cache.dart';
 import '../playback/win32_plan_b_surface_host.dart';
 import 'appearance_tokens_ext.dart';
+import 'home_cover_transition_overlay.dart';
+import 'home_matrix_background.dart';
 import 'vela_brand_mark.dart';
 
 const String kEmptyStageHomeSubtitle = '拖放本地番剧、字幕或弹幕开始播放';
@@ -45,7 +47,10 @@ class EmptyStageHome extends StatelessWidget {
   Widget build(BuildContext context) {
     final shelf = controller.homeShelf;
     final recent = shelf.entries;
-    final tokens = VelaAppearanceScope.of(context);
+    final inheritedScope =
+        context.dependOnInheritedWidgetOfExactType<VelaAppearanceScope>();
+    final tokens = inheritedScope?.tokens ??
+        VelaVisualTokens.fromPreferences(appearancePreferences);
     final oled = tokens.oledPureBlack || appearancePreferences.oledPureBlack;
     final tint = appearancePreferences.effectiveHomeAmbientTint
         ? ambientTintArgb
@@ -63,7 +68,38 @@ class EmptyStageHome extends StatelessWidget {
       isDragging: isDragging,
     );
 
-    return ColoredBox(
+    final foreground = Center(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.symmetric(horizontal: 36, vertical: 28),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 840),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              if (hover == null)
+                buildHeroCard(false)
+              else
+                ValueListenableBuilder<FileDragHoverState>(
+                  valueListenable: hover,
+                  builder: (context, state, _) =>
+                      buildHeroCard(state.isDragging),
+                ),
+              const SizedBox(height: 24),
+              _RecentWatchSection(
+                entries: recent,
+                thumbnails: thumbnails,
+                onOpen: (e) => unawaited(controller.openRecentEntry(e)),
+                onRemove: (e) =>
+                    unawaited(controller.removeRecentEntry(e.locator)),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    final mask = ColoredBox(
       key: const ValueKey<String>('empty-stage-mask'),
       color: oled ? const Color(0xFF000000) : tokens.stageMaskColor,
       child: Stack(
@@ -80,43 +116,18 @@ class EmptyStageHome extends StatelessWidget {
               _buildGlow(tokens, null),
           if (!oled &&
               backgroundTexture == HomeBackgroundTexture.precisionGrid)
-            const RepaintBoundary(
-              key: ValueKey<String>('empty-stage-precision-grid'),
-              child: CustomPaint(painter: _PrecisionGridPainter()),
-            ),
-          Center(
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.symmetric(horizontal: 36, vertical: 28),
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 840),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: <Widget>[
-                    if (hover == null)
-                      buildHeroCard(false)
-                    else
-                      ValueListenableBuilder<FileDragHoverState>(
-                        valueListenable: hover,
-                        builder: (context, state, _) =>
-                            buildHeroCard(state.isDragging),
-                      ),
-                    const SizedBox(height: 24),
-                    _RecentWatchSection(
-                      entries: recent,
-                      thumbnails: thumbnails,
-                      onOpen: (e) => unawaited(controller.openRecentEntry(e)),
-                      onRemove: (e) =>
-                          unawaited(controller.removeRecentEntry(e.locator)),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
+            HomeMatrixBackground(
+              ambientTintArgb: tint,
+              child: foreground,
+            )
+          else
+            foreground,
         ],
       ),
     );
+    return inheritedScope == null
+        ? VelaAppearanceScope(tokens: tokens, child: mask)
+        : mask;
   }
 
   Widget _buildGlow(VelaVisualTokens tokens, int? argb) {
@@ -151,35 +162,6 @@ class EmptyStageHome extends StatelessWidget {
       ],
     );
   }
-}
-
-class _PrecisionGridPainter extends CustomPainter {
-  const _PrecisionGridPainter();
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    const spacing = 12;
-    final minorLines = Path();
-    final majorLines = Path();
-    for (var x = spacing; x < size.width; x += spacing) {
-      (x % (spacing * 4) == 0 ? majorLines : minorLines)
-        ..moveTo(x.toDouble(), 0)
-        ..lineTo(x.toDouble(), size.height);
-    }
-    for (var y = spacing; y < size.height; y += spacing) {
-      (y % (spacing * 4) == 0 ? majorLines : minorLines)
-        ..moveTo(0, y.toDouble())
-        ..lineTo(size.width, y.toDouble());
-    }
-    final paint = Paint()
-      ..style = PaintingStyle.stroke
-      ..color = const Color(0x06FFFFFF);
-    canvas.drawPath(minorLines, paint);
-    canvas.drawPath(majorLines, paint..color = const Color(0x0BFFFFFF));
-  }
-
-  @override
-  bool shouldRepaint(_PrecisionGridPainter oldDelegate) => false;
 }
 
 class _HeroDropCard extends StatelessWidget {
@@ -442,7 +424,36 @@ class _RecentCard extends StatefulWidget {
 }
 
 class _RecentCardState extends State<_RecentCard> {
+  final GlobalKey _coverKey = GlobalKey();
   bool _hovered = false;
+
+  void _handleTap() {
+    final tokens = VelaAppearanceScope.of(context);
+    final overlay = tokens.reduceMotion ? null : Overlay.maybeOf(context);
+    Rect? sourceRect;
+    if (overlay != null) {
+      final coverBox =
+          _coverKey.currentContext?.findRenderObject() as RenderBox?;
+      final overlayBox = overlay.context.findRenderObject() as RenderBox?;
+      if (coverBox != null && coverBox.attached && coverBox.hasSize) {
+        final origin = coverBox.localToGlobal(
+          Offset.zero,
+          ancestor: overlayBox,
+        );
+        sourceRect = origin & coverBox.size;
+      }
+    }
+    widget.onTap();
+    if (overlay != null && sourceRect != null && !sourceRect.isEmpty) {
+      HomeCoverTransitionOverlay.show(
+        overlay: overlay,
+        sourceRect: sourceRect,
+        coverFile: widget.bangumiCover ?? widget.thumbnail,
+        alignTopCenter: widget.bangumiCover != null,
+        accentColor: tokens.accentColor,
+      );
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -470,7 +481,7 @@ class _RecentCardState extends State<_RecentCard> {
       onEnter: (_) => setState(() => _hovered = true),
       onExit: (_) => setState(() => _hovered = false),
       child: GestureDetector(
-        onTap: widget.onTap,
+        onTap: _handleTap,
         child: AnimatedContainer(
           duration: tokens.effectiveDuration(const Duration(milliseconds: 140)),
           padding: const EdgeInsets.all(10),
@@ -487,6 +498,7 @@ class _RecentCardState extends State<_RecentCard> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
               AspectRatio(
+                key: _coverKey,
                 aspectRatio: 16 / 9,
                 child: ClipRRect(
                   borderRadius: BorderRadius.circular(6),

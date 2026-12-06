@@ -6,7 +6,6 @@ import 'package:flutter/material.dart';
 import 'package:vela_core/vela_core.dart';
 
 import '../../app/vela_player_controller.dart';
-import '../../danmaku/vela_danmaku_pipeline.dart';
 import '../../update/windows_update_handoff.dart';
 import '../appearance_tokens_ext.dart';
 import '../slot_labels.dart';
@@ -71,14 +70,13 @@ class _PlaybackSettingsPaneState extends State<PlaybackSettingsPane> {
         controller,
         controller.playbackPreferencesNotifier,
         controller.hwdecPolicyNotifier,
+        controller.runtimePreferencesListenable,
       ]),
       builder: (context, _) {
         final slot = controller.activeSlotSpec;
         final prefs = controller.playbackPreferencesNotifier.value;
         final hwdec = controller.hwdecPolicyNotifier.value;
-        final pipeline = controller.danmakuPipeline;
-        final runtime = pipeline is VelaDanmakuPipeline ? pipeline : null;
-        final settings = runtime?.runtimeSettings;
+        final runtimePrefs = controller.runtimePreferencesListenable.value;
         final tokens = VelaAppearanceScope.of(context);
         void save(PlaybackPreferences value) {
           unawaited(controller.setPlaybackPreferences(value));
@@ -165,40 +163,53 @@ class _PlaybackSettingsPaneState extends State<PlaybackSettingsPane> {
               onChanged: (value) => unawaited(controller.setAutoSkipOpEd(value)),
             ),
             const SizedBox(height: 10),
-            VelaSettingRow(
+            ControlCenterSwitchRow(
               label: '允许双开（多实例）',
               description: '多实例会额外占用显存，端口可能冲突',
-              control: Align(
-                alignment: Alignment.centerRight,
-                child: ControlCenterToggle(
-                  switchKey: const ValueKey('playback-allow-multi-instance'),
-                  value: settings?.allowMultiInstance ?? false,
-                  onChanged: settings == null
-                      ? null
-                      : (value) async {
-                          await controller.setAllowMultiInstance(value);
-                          if (mounted) setState(() {});
-                        },
-                ),
-              ),
+              value: runtimePrefs.allowMultiInstance,
+              switchKey: const ValueKey('playback-allow-multi-instance'),
+              onChanged: (value) =>
+                  unawaited(controller.setAllowMultiInstance(value)),
             ),
             const SizedBox(height: 10),
-            VelaSettingRow(
-              label: '低内存模式',
-              description: '开播不自动匹配弹幕，手动搜索时才启动侧车',
-              control: Align(
-                alignment: Alignment.centerRight,
-                child: ControlCenterToggle(
-                  switchKey: const ValueKey('playback-low-memory-mode'),
-                  value: settings?.lowMemoryMode ?? false,
-                  onChanged: settings == null
-                      ? null
-                      : (value) async {
-                          await settings.setLowMemoryMode(value);
-                          if (mounted) setState(() {});
-                          await runtime?.refreshRuntimePreferences();
-                        },
-                ),
+            ControlCenterCard(
+              padding: EdgeInsets.zero,
+              clipBehavior: Clip.antiAlias,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  ControlCenterToggle(
+                    switchKey: const ValueKey('playback-low-memory-mode'),
+                    title: const Text('低内存模式'),
+                    subtitle: const Text('开播不自动匹配弹幕，手动搜索时才启动侧车'),
+                    value: runtimePrefs.lowMemoryMode,
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 2,
+                    ),
+                    onChanged: (value) =>
+                        unawaited(controller.setLowMemoryMode(value)),
+                  ),
+                  if (runtimePrefs.lowMemoryMode) ...<Widget>[
+                    Divider(
+                      height: 1,
+                      thickness: 1,
+                      color: tokens.hairlineBorderColor,
+                    ),
+                    ControlCenterToggle(
+                      switchKey: const ValueKey(
+                        'playback-low-memory-reduce-motion',
+                      ),
+                      title: const Text('减弱动画（Reduce Motion）'),
+                      subtitle: const Text('关闭位移和缩放，缩短淡入淡出'),
+                      value: runtimePrefs.lowMemoryReduceMotion,
+                      contentPadding: const EdgeInsets.fromLTRB(28, 2, 14, 2),
+                      onChanged: (value) => unawaited(
+                        controller.setLowMemoryReduceMotion(value),
+                      ),
+                    ),
+                  ],
+                ],
               ),
             ),
             FutureBuilder<UpdateInstallMode?>(

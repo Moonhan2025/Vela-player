@@ -13,6 +13,7 @@ import '../../app/shortcut_coordinator.dart';
 import '../../app/vela_player_controller.dart';
 import '../../config/vela_profile_backup_service.dart';
 import '../appearance_tokens_ext.dart';
+import '../vela_overlay_transition.dart';
 import 'about_vela_pane.dart';
 import 'appearance_settings_pane.dart';
 import 'audio_settings_pane.dart';
@@ -306,14 +307,34 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
     return ValueListenableBuilder<AppearancePreferences>(
       valueListenable: store?.preferencesListenable ?? _temporaryAppearance,
       child: Builder(builder: _buildPanel),
-      builder: (context, preferences, child) => VelaAppearanceScope(
-        tokens: store == null &&
-                !_hasTemporaryAppearance &&
-                inheritedScope != null
-            ? inheritedScope.tokens
-            : VelaVisualTokens.fromPreferences(preferences),
-        child: child!,
-      ),
+      builder: (context, preferences, child) =>
+          ValueListenableBuilder<AppRuntimePreferences>(
+            valueListenable: widget.controller.runtimePreferencesListenable,
+            child: child,
+            builder: (context, runtime, panel) {
+              final effectiveReduceMotion = inheritedScope != null
+                  ? (inheritedScope.tokens.reduceMotion ||
+                        runtime.effectiveReduceMotion)
+                  : (runtime.effectiveReduceMotion || preferences.reduceMotion);
+              final tokens = store == null &&
+                      !_hasTemporaryAppearance &&
+                      inheritedScope != null
+                  ? (effectiveReduceMotion == inheritedScope.tokens.reduceMotion
+                        ? inheritedScope.tokens
+                        : VelaVisualTokens.fromPreferences(
+                            preferences,
+                            effectiveReduceMotion: effectiveReduceMotion,
+                          ))
+                  : VelaVisualTokens.fromPreferences(
+                      preferences,
+                      effectiveReduceMotion: effectiveReduceMotion,
+                    );
+              return VelaAppearanceScope(
+                tokens: tokens,
+                child: panel!,
+              );
+            },
+          ),
     );
   }
 
@@ -346,7 +367,10 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
                 key: const ValueKey<String>('control-center-scrim'),
                 behavior: HitTestBehavior.opaque,
                 onTap: widget.onClose,
-                child: const ColoredBox(color: Color(0x99000000)),
+                child: const VelaOverlayTransition(
+                  opacityOnly: true,
+                  child: ColoredBox(color: Color(0x99000000)),
+                ),
               ),
               Positioned(
                 top: 0,
@@ -363,10 +387,11 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
                 ),
               ),
               Center(
-                child: SizedBox(
-                  width: panelWidth,
-                  height: panelHeight,
-                  child: Material(
+                child: VelaOverlayTransition(
+                  child: SizedBox(
+                    width: panelWidth,
+                    height: panelHeight,
+                    child: Material(
                     color: tokens.oledPureBlack
                         ? tokens.stageMaskColor
                         : tokens.surfaceColor,
@@ -439,6 +464,7 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
                       ),
                     ),
                   ),
+                  ),
                 ),
               ),
             ],
@@ -449,18 +475,13 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
   }
 
   Widget _buildSectionWithMotion(VelaVisualTokens tokens) {
-    final section = _buildSection();
-    return TweenAnimationBuilder<double>(
-      tween: Tween(begin: 0, end: 1),
-      duration: controlCenterDuration(
-        tokens,
-        const Duration(milliseconds: 120),
-        opacityOnly: true,
-      ),
-      curve: controlCenterMotionCurve,
-      child: section,
-      builder: (context, opacity, child) =>
-          Opacity(opacity: opacity, child: child),
+    return VelaOverlayTransition(
+      key: ValueKey<String>('control-center-section-motion-${_section.name}'),
+      opacityOnly: true,
+      enterDuration: const Duration(milliseconds: 150),
+      exitDuration: const Duration(milliseconds: 110),
+      reduceMotionDuration: const Duration(milliseconds: 80),
+      child: _buildSection(),
     );
   }
 
