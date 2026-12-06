@@ -5,6 +5,33 @@
 
 ## [Unreleased]
 
+## [0.10.3] - 2026-12-06
+
+> **v0.10.3 交互、动效、性能与稳定性收口（版本线 `0.10.3+20`，渠道沿用 `m5`）**：播放态鼠标静止自动隐藏指针、低内存模式收纳减弱动画并兼容老配置迁移、更新速率实时展示与安装版 `/S` 真静默更新、顶栏截图按钮、主页暗码波浪背景与实验性封面放大淡出过渡，以及 Core/Desktop 热路径 2.92×–7.36× 性能实证加速与画中画冻结修复。
+> 双包自动化门禁 1,358/1,358 通过（`vela_core` 426/426、`vela_desktop` 932/932，0 issues / 0 skip）；真机 A–D 已完成（A1–A6、B1–B2、B4–B6、C1–C4、D1–D5 全 PASS；B3 安装版 `/S` 静默更新待打包后实机补测）。
+
+### 新增与体验升级
+
+- **播放态鼠标静止隐藏指针**：播放中 OSD 隐藏且无弹层、控制中心、命令面板或输入框聚焦时自动隐藏指针（主动刷新 Windows 静止指针 `MouseTracker` / `SystemChannels.mouseCursor`），移动、打开弹层或退回主页即刻恢复。
+- **低内存模式收纳减弱动画（Reduce Motion）与迁移**：播放设置页开启「低内存模式」后展开子开关「减弱动画」并默认勾选，支持低内存下单独关闭；旧外观配置曾开 `reduceMotion` 但未开低内存时，升级后自动迁移回完整动效且绝不擅自开启低内存模式；根级 `VelaAppearanceScope` 合并透传 `AppearancePreferences` 与 `AppRuntimePreferences`（NV-02）。
+- **更新速率与安装版 `/S` 真静默更新**：下载展示 `已下载 / 总大小 MB · 实时速率 MB/s`（`< 1 MB/s` 自动切换 `KB/s`，2 秒滑动窗口平滑）；安装版 `.exe` 升级传入 `/S` 真静默参数，退出码 `0` 自动拉起新版，非 `0` 落盘 `installer.result` 并在下次启动展示「打开安装包目录」。
+- **播放顶栏截图按钮**：窗口态与全屏态在顶栏紧邻「画中画」新增线性相机按钮，直连 `F12` 截图管线、剪贴板复制与 Toast「打开目录」，不增加底栏触点。
+- **动效与控制中心视觉收口**：主页「精密微纹」升级为静态缓存等宽暗码场 + 底部柔和流光 + `~700ms` 一次性点击波浪显影（静止 `0.0 Hz` 零唤醒，OLED 纯黑彻底隐藏）；实验性主页封面点击 `~220ms` 放大淡出过渡（0ms 同步起播，减弱动画自动跳过）；`Ctrl+K`、`i`/`T`、控制中心切页与播放结束页统一轻量 `VelaOverlayTransition`；控制中心「关于」移除冗长脚注并保持双卡等高、「运行诊断摘要」移除顶部冗余提示且「弹幕侧车」键值对齐并去除英文括号、「接收实验性版本」字号与全站统一、`ControlCenterSwitchRow` 满圆角裁剪消除左右 14px 竖直黑边。
+
+### 性能与架构优化
+
+- **壳层巨石文件拆解**：将 `vela_shell_page.dart` 拆出 `shell_stage_badges.dart`、`shell_command_palette_helper.dart`、`shell_shortcut_dispatcher.dart` 与 `shell_cursor_controller.dart`，单文件由 `1,794` raw / `1,615` SLOC 净减至 `1,299` raw / `1,165` SLOC（`-450 SLOC / -27.9%`；全仓 `lib` 因新增动效/暗码背景/过渡功能净增 `+2,515 SLOC`）。
+- **Core / Desktop 热路径同口径微基准实测加速**：`BangumiTitleMatcher` `7.36×`（`-86.42%`）、`CommandPaletteMatcher` `3.48×`（`-71.26%`）、`DanmakuDeduplicator` `3.08×–3.12×`（`-67.51%～-67.97%`）、`DanmakuLayoutEngine`（160Hz）`2.92×`（`-65.69%`）、`CoverTintSampler` `1.32×–1.55×`。
+
+### 修复
+
+- **标准窗口 / 最大化切入画中画冻结与弹幕消失（NV-01）**：修正 `windows/runner/flutter_window.cpp` 中 `TogglePictureInPicture` / `ExitPipIfActive` 的视频宿主与 Flutter 窗口置顶 Z-order 顺序、强制 `SyncVideoHost(true)` 与 `RedrawWindow(..., RDW_UPDATENOW) + DwmFlush()` 立即重合成，并在 `DanmakuCanvasOverlay` 中令当前活跃弹幕优先使用光栅配额且尺寸重建首帧有界追赶（`maxCandidates: 200`）。
+- **槽位热切耗时遥测缺失（NV-03）**：`EnhancementCoordinator.switchEngineSlot` 成功后记录 `lastSwitchMs`，诊断面板「热切耗时」实时显示真实毫秒数。
+
+### 合规
+
+- 零新增运行时依赖与零新增第三方二进制；`packages/vela_core` 保持纯 Dart；`windows/runner/` 仅对 `flutter_window.cpp` 的画中画 Z-order/DWM 重合成做最小修复（未改动窗口样式与透明合成核心铁律）；官方 Manifest 仍锁定 AnimeJaNai 3.12.5（3/3 摘要已核实），**TensorRT Runtime 与 RIFE 组件许可保持显式 `unresolved`**，零 rehost。
+
 ## [0.10.2] - 2026-12-06
 
 > **v0.10.2 Stage 1 本地播放器毕业收官（版本线 `0.10.2+19`，渠道沿用 `m5`）**：核心架构深度瘦身（`VelaPlayerController` 4,827 → 2,907 行，净削 1,920 行）与本地播放器毕业体验闭环（耳机断开与 `Win+L` 锁屏自动暂停、非正片连播过滤、`F12` 截图剪贴板与目录直达、`.vela-profile` 脱敏漫游备份、`Ctrl+K` 快捷命令面板、主页封面静态微渗色）。
