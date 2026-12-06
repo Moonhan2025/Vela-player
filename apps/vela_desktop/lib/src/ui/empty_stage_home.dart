@@ -26,6 +26,8 @@ class EmptyStageHome extends StatelessWidget {
     this.hideBrandMark = false,
     this.backgroundTexture = HomeBackgroundTexture.precisionGrid,
     this.fileDragHoverListenable,
+    this.appearancePreferences = AppearancePreferences.defaults,
+    this.ambientTintArgb,
   });
 
   final VelaPlayerController controller;
@@ -36,12 +38,18 @@ class EmptyStageHome extends StatelessWidget {
   final bool hideBrandMark;
   final HomeBackgroundTexture backgroundTexture;
   final ValueListenable<FileDragHoverState>? fileDragHoverListenable;
+  final AppearancePreferences appearancePreferences;
+  final ValueListenable<int?>? ambientTintArgb;
 
   @override
   Widget build(BuildContext context) {
     final shelf = controller.homeShelf;
     final recent = shelf.entries;
     final tokens = VelaAppearanceScope.of(context);
+    final oled = tokens.oledPureBlack || appearancePreferences.oledPureBlack;
+    final tint = appearancePreferences.effectiveHomeAmbientTint
+        ? ambientTintArgb
+        : null;
 
     final host = controller.playerBackend.surfaceHost;
     final hover = fileDragHoverListenable ??
@@ -57,36 +65,20 @@ class EmptyStageHome extends StatelessWidget {
 
     return ColoredBox(
       key: const ValueKey<String>('empty-stage-mask'),
-      color: tokens.stageMaskColor,
+      color: oled ? const Color(0xFF000000) : tokens.stageMaskColor,
       child: Stack(
         fit: StackFit.expand,
         children: <Widget>[
           // Subtle ambient glow strictly layered over the opaque #0D0D0D base.
-          DecoratedBox(
-            decoration: BoxDecoration(
-              gradient: RadialGradient(
-                center: const Alignment(-0.7, -0.75),
-                radius: 1.1,
-                colors: <Color>[
-                  tokens.accentColor.withAlpha(0x22),
-                  const Color(0x000D0D0D),
-                ],
-              ),
-            ),
-          ),
-          DecoratedBox(
-            decoration: BoxDecoration(
-              gradient: RadialGradient(
-                center: const Alignment(0.75, 0.7),
-                radius: 1.15,
-                colors: <Color>[
-                  tokens.accentSoftColor.withAlpha(0x16),
-                  const Color(0x000D0D0D),
-                ],
-              ),
-            ),
-          ),
-          if (!tokens.oledPureBlack &&
+          if (!oled)
+            if (tint != null)
+              ValueListenableBuilder<int?>(
+                valueListenable: tint,
+                builder: (context, argb, _) => _buildGlow(tokens, argb),
+              )
+            else
+              _buildGlow(tokens, null),
+          if (!oled &&
               backgroundTexture == HomeBackgroundTexture.precisionGrid)
             const RepaintBoundary(
               key: ValueKey<String>('empty-stage-precision-grid'),
@@ -124,6 +116,39 @@ class EmptyStageHome extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+
+  Widget _buildGlow(VelaVisualTokens tokens, int? argb) {
+    final tint = argb == null ? null : Color(argb);
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        DecoratedBox(
+          decoration: BoxDecoration(
+            gradient: RadialGradient(
+              center: const Alignment(-0.7, -0.75),
+              radius: 1.1,
+              colors: <Color>[
+                tint?.withAlpha(0x1E) ?? tokens.accentColor.withAlpha(0x22),
+                const Color(0x000D0D0D),
+              ],
+            ),
+          ),
+        ),
+        DecoratedBox(
+          decoration: BoxDecoration(
+            gradient: RadialGradient(
+              center: const Alignment(0.75, 0.7),
+              radius: 1.15,
+              colors: <Color>[
+                tint?.withAlpha(0x14) ?? tokens.accentSoftColor.withAlpha(0x16),
+                const Color(0x000D0D0D),
+              ],
+            ),
+          ),
+        ),
+      ],
     );
   }
 }

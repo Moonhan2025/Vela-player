@@ -6,6 +6,7 @@ import 'package:flutter/widgets.dart';
 import 'package:vela_core/vela_core.dart';
 
 import '../app/vela_player_controller.dart';
+import '../media/cover_tint_sampler.dart';
 import '../media/local_file_media_source_provider.dart';
 import '../media/recent_thumb_cache.dart';
 import '../playback/libmpv_thumbnail_worker.dart';
@@ -19,7 +20,9 @@ class HomeShelfCoverCoordinator {
     required this._readContext,
     required this._isMounted,
     DateTime Function()? clock,
-  }) : _clock = clock ?? DateTime.now;
+    Future<int?> Function(File)? sampleAmbientTint,
+  }) : _clock = clock ?? DateTime.now,
+       _sampleAmbientTint = sampleAmbientTint ?? CoverTintSampler().sample;
 
   final VelaPlayerController Function() _readController;
   final RecentThumbCache Function() _readCache;
@@ -27,12 +30,49 @@ class HomeShelfCoverCoordinator {
   final BuildContext Function() _readContext;
   final bool Function() _isMounted;
   final DateTime Function() _clock;
+  final Future<int?> Function(File) _sampleAmbientTint;
+  final _ambientTint = ValueNotifier<int?>(null);
+  String? _ambientCoverPath;
+  int _ambientGeneration = 0;
 
   late final RecentThumbCache _recentThumbCache = _readCache();
   BuildContext get _context => _readContext();
   bool get _mounted => !_disposed && _isMounted();
 
   ValueListenable<Map<String, File>> get thumbnails => _homeThumbnails;
+  ValueListenable<int?> get ambientTintArgb => _ambientTint;
+
+  Future<void> selectAmbientCover(File? file) async {
+    if (!_mounted || file?.path == _ambientCoverPath) return;
+    _ambientCoverPath = file?.path;
+    final generation = ++_ambientGeneration;
+    _ambientTint.value = null;
+    if (file == null) return;
+    final tint = await _sampleAmbientTint(file);
+    if (_mounted && generation == _ambientGeneration) _ambientTint.value = tint;
+  }
+
+  void _syncAmbientCover(VelaPlayerController controller) {
+    final covers = _homeThumbnails.value;
+    if (!controller.mediaVisible && covers.isNotEmpty) {
+      for (final entry in controller.homeShelf.entries.take(
+        RecentThumbCache.homeEntryLimit,
+      )) {
+        final cover = covers['bgm_${entry.bangumiCoverKey}'] ??
+            covers[entry.thumbnailKey];
+        if (cover != null) {
+          unawaited(selectAmbientCover(cover));
+          return;
+        }
+      }
+    }
+    unawaited(selectAmbientCover(null));
+  }
+
+  void _publishThumbnails(Map<String, File> covers) {
+    _homeThumbnails.value = covers;
+    if (_mounted) _syncAmbientCover(_readController());
+  }
 
   void dispose() {
     if (_disposed) return;
@@ -41,10 +81,12 @@ class HomeShelfCoverCoordinator {
     unawaited(_drainCoverJobs());
     _detachCoverShutdown();
     _homeThumbnails.dispose();
+    _ambientTint.dispose();
   }
 
   void onControllerChanged() {
     _cancelInspection();
+    unawaited(selectAmbientCover(null));
     _coverJobGeneration++;
     _coverJobsStopped = false;
     _detachCoverShutdown();
@@ -93,7 +135,7 @@ class HomeShelfCoverCoordinator {
     );
     if (!_mounted || splashDone()) return;
     _preparedThumbnails.addAll(covers);
-    _homeThumbnails.value = covers;
+    _publishThumbnails(covers);
   }
 
   static String _normalizeTitleLocator(String locator) =>
@@ -306,7 +348,7 @@ class HomeShelfCoverCoordinator {
       );
       if (cleared == null || !_canInspect(ctrl, inspection)) return;
       entry = cleared;
-      _homeThumbnails.value = Map.unmodifiable(_preparedThumbnails);
+      _publishThumbnails(Map.unmodifiable(_preparedThumbnails));
     } else if (lookup?.failureReason case final reason?) {
       await _recordInspectionFailure(store, entry, reason);
       return;
@@ -357,7 +399,7 @@ class HomeShelfCoverCoordinator {
       rejectedSubjectId: entry.rejectedBangumiSubjectId,
     );
     if (bound == null || !_canInspect(ctrl, inspection)) return;
-    _homeThumbnails.value = Map.unmodifiable(_preparedThumbnails);
+    _publishThumbnails(Map.unmodifiable(_preparedThumbnails));
 
     final key = deriveThumbnailCacheKey(coverUrl);
     final file = _preparedThumbnails['bgm_$key'] ??
@@ -418,7 +460,7 @@ class HomeShelfCoverCoordinator {
       _preparedThumbnails.remove(_preparedThumbnails.keys.first);
     }
     if (!_readController().mediaVisible) {
-      _homeThumbnails.value = Map.unmodifiable(_preparedThumbnails);
+      _publishThumbnails(Map.unmodifiable(_preparedThumbnails));
     }
   }
 
@@ -454,11 +496,12 @@ class HomeShelfCoverCoordinator {
       _coverRequestedKey = null;
       _coverFailed = false;
       if (item == null) {
-        _homeThumbnails.value = Map.unmodifiable(_preparedThumbnails);
+        _publishThumbnails(Map.unmodifiable(_preparedThumbnails));
       } else if (!wasMediaVisible) {
         unawaited(_prepareRecentThumbnails());
       }
     }
+    if (!ctrl.mediaVisible || !wasMediaVisible) _syncAmbientCover(ctrl);
     if (item == null || item.kind != MediaSourceKind.localFile) return;
 
     persistRecentTitle(locator: item.locator);

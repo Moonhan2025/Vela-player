@@ -14,6 +14,7 @@ class AppearanceSettingsPane extends StatelessWidget {
     required this.onOledPureBlackChanged,
     required this.onReduceMotionChanged,
     required this.onBackgroundTextureChanged,
+    this.onHomeAmbientTintChanged,
   });
 
   final ValueListenable<AppearancePreferences> preferencesListenable;
@@ -21,6 +22,7 @@ class AppearanceSettingsPane extends StatelessWidget {
   final ValueChanged<bool> onOledPureBlackChanged;
   final ValueChanged<bool> onReduceMotionChanged;
   final ValueChanged<HomeBackgroundTexture> onBackgroundTextureChanged;
+  final ValueChanged<bool>? onHomeAmbientTintChanged;
 
   @override
   Widget build(BuildContext context) {
@@ -109,6 +111,17 @@ class AppearanceSettingsPane extends StatelessWidget {
                 ),
               ),
             ),
+            if (onHomeAmbientTintChanged case final onChanged?) ...[
+              const SizedBox(height: 10),
+              _switchCard(
+                tokens: tokens,
+                color: cardColor,
+                label: '主页封面环境光微渗色',
+                description: '开启 OLED 纯黑模式时自动禁用',
+                value: prefs.homeAmbientTintEnabled,
+                onChanged: prefs.oledPureBlack ? null : onChanged,
+              ),
+            ],
           ],
         );
       },
@@ -121,7 +134,7 @@ class AppearanceSettingsPane extends StatelessWidget {
     required String label,
     required String description,
     required bool value,
-    required ValueChanged<bool> onChanged,
+    required ValueChanged<bool>? onChanged,
   }) => ControlCenterCard(
     color: color,
     borderColor: tokens.hairlineBorderColor,

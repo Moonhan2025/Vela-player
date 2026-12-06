@@ -83,6 +83,9 @@ class _PlaybackSettingsPaneState extends State<PlaybackSettingsPane> {
         void save(PlaybackPreferences value) {
           unawaited(controller.setPlaybackPreferences(value));
         }
+        PlaybackPreferences currentPreferences() =>
+            controller.playbackPreferencesNotifier.value;
+
         return ControlCenterPanelBody(
           key: const ValueKey<String>('control-center-playback-pane'),
           children: <Widget>[
@@ -94,6 +97,15 @@ class _PlaybackSettingsPaneState extends State<PlaybackSettingsPane> {
               switchKey: const ValueKey<String>('playback-auto-next-switch'),
               onChanged: (value) =>
                   unawaited(controller.setAutoNextEnabled(value)),
+            ),
+            const SizedBox(height: 10),
+            ControlCenterSwitchRow(
+              label: '自动连播跳过非正片（OP / ED / PV / SP）',
+              value: prefs.skipNonMainFeatureOnAutoNext,
+              switchKey: const ValueKey('playback-skip-non-main-feature-switch'),
+              onChanged: (value) => save(
+                currentPreferences().copyWith(skipNonMainFeatureOnAutoNext: value),
+              ),
             ),
             const SizedBox(height: 10),
             ControlCenterSwitchRow(
@@ -118,6 +130,24 @@ class _PlaybackSettingsPaneState extends State<PlaybackSettingsPane> {
               value: prefs.pauseOnMinimize,
               switchKey: const ValueKey('playback-pause-on-minimize-switch'),
               onChanged: (value) => save(prefs.copyWith(pauseOnMinimize: value)),
+            ),
+            const SizedBox(height: 10),
+            ControlCenterSwitchRow(
+              label: '音频设备断开时自动暂停',
+              value: prefs.pauseOnAudioDeviceDisconnect,
+              switchKey: const ValueKey('playback-pause-on-audio-disconnect-switch'),
+              onChanged: (value) => save(
+                currentPreferences().copyWith(pauseOnAudioDeviceDisconnect: value),
+              ),
+            ),
+            const SizedBox(height: 10),
+            ControlCenterSwitchRow(
+              label: '锁屏或系统休眠时自动暂停',
+              value: prefs.pauseOnSystemLock,
+              switchKey: const ValueKey('playback-pause-on-system-lock-switch'),
+              onChanged: (value) => save(
+                currentPreferences().copyWith(pauseOnSystemLock: value),
+              ),
             ),
             const SizedBox(height: 10),
             ControlCenterSwitchRow(
@@ -244,6 +274,15 @@ class _PlaybackSettingsPaneState extends State<PlaybackSettingsPane> {
               switchKey: const ValueKey('playback-screenshot-subtitles-switch'),
               onChanged: (value) => unawaited(
                 controller.setScreenshotIncludeSubtitles(value),
+              ),
+            ),
+            const SizedBox(height: 10),
+            ControlCenterSwitchRow(
+              label: '截图同时复制到系统剪贴板',
+              value: prefs.screenshotCopyToClipboard,
+              switchKey: const ValueKey('playback-screenshot-copy-to-clipboard-switch'),
+              onChanged: (value) => save(
+                currentPreferences().copyWith(screenshotCopyToClipboard: value),
               ),
             ),
             const SizedBox(height: 14),

@@ -17,6 +17,7 @@ class HomeLandingSlot extends StatelessWidget {
     required this.brandMarkKey,
     required this.hideBrandMark,
     required this.onOpenControlCenter,
+    this.ambientTintArgb,
   });
 
   final VelaPlayerController controller;
@@ -25,6 +26,7 @@ class HomeLandingSlot extends StatelessWidget {
   final GlobalKey brandMarkKey;
   final bool hideBrandMark;
   final VoidCallback onOpenControlCenter;
+  final ValueListenable<int?>? ambientTintArgb;
 
   @override
   Widget build(BuildContext context) {
@@ -36,6 +38,8 @@ class HomeLandingSlot extends StatelessWidget {
           controller: controller,
           thumbnails: thumbnails,
           backgroundTexture: appearance.backgroundTexture,
+          appearancePreferences: appearance,
+          ambientTintArgb: ambientTintArgb,
           brandMarkKey: brandMarkKey,
           hideBrandMark: hideBrandMark,
           onOpenControlCenter: onOpenControlCenter,
