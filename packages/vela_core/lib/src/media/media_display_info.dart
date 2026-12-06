@@ -1,5 +1,7 @@
 import 'package:meta/meta.dart';
 
+import '../text/text_similarity.dart';
+
 /// Origin of the display title shown in OSD / episode queue.
 ///
 /// Strictly decoupled from [MediaIdentity.canonicalId] and
@@ -310,13 +312,25 @@ abstract final class MediaTitleSanitizer {
     '.m4v',
   };
 
+  static const _englishFeatureTokens =
+      'NCOP|NCED|OP|ED|PV|CM|Menu|Preview|Special|SP|OVA|OAD|'
+      'Bonus|Extra|Recap|Teaser|Trailer';
+  static const _chineseFeatureTokens =
+      '剧场版特典|劇場版特典|映像特典|特典|花絮|预告|預告|先导|先導|'
+      '菜单|菜單|番外|特别篇|特別篇|总集篇|總集篇|无字OP|无字ED|無字OP|無字ED|'
+      '小剧场|小劇場|访谈|訪談';
+  static const _featureNumber = r'(?:(?:[\s._]*|-)\d{1,4}(?:v\d+)?)?';
   static final RegExp _specialTokenRegex = RegExp(
-    r'(?:^|[\s\[\(\-_【（\.])'
-    r'(?:SP\d*|OVA\d*|OAD\d*|Special\d*|NCOP\d*|NCED\d*|PV\d*|CM\d*|Menu\d*|'
-    r'Preview\d*|Recap\d*|Bonus\d*|Extra\d*|特典|映像特典|番外|总集篇|總集篇|剧场版特典)'
-    r'(?:$|[\s\]\)\-_】）\.])',
+    r'(?:^|[\s._\-–—·])('
+    '$_englishFeatureTokens)|($_chineseFeatureTokens)',
     caseSensitive: false,
   );
+  static final RegExp _featureEnding = RegExp(
+    '^$_featureNumber' r'[\s._\-–—·]*$',
+    caseSensitive: false,
+  );
+  static final _featureDelimiter = RegExp(r'(?:[-–—·]\s*|[._]+)$');
+  static final _featureDescription = RegExp(r'^\s*:\s*\S');
 
   static final RegExp _trailingTechNoiseRegex = RegExp(
     r'(?:^|[\s\._\-])(?:'
@@ -332,7 +346,7 @@ abstract final class MediaTitleSanitizer {
   );
 
   static final RegExp _bracketSegment = RegExp(
-    r'\[([^\[\]]*)\]|【([^【】]*)】|\(([^()]*)\)|（([^（）]*)）',
+    r'\[([^\[\]]*)\]|【([^【】]*)】|\(([^()]*)\)|（([^（）]*)）|［([^［］]*)］',
   );
   static final RegExp _segmentSeparators = RegExp(r'^[\s._\-–—·]*$');
   static final RegExp _techTokenSeparators = RegExp(r'[+,|&/]');
@@ -384,7 +398,12 @@ abstract final class MediaTitleSanitizer {
   }
 
   /// Parses a local file path or basename into clean query + claimed specs.
-  static FilenameMediaClaims parseFilename(String rawPathOrName) {
+  static FilenameMediaClaims parseFilename(String rawPathOrName) =>
+      _parseFilename(rawPathOrName).claims;
+
+  static ({FilenameMediaClaims claims, String? featureToken}) _parseFilename(
+    String rawPathOrName,
+  ) {
     final input = rawPathOrName.trim();
     // Standalone bracketed release names can use slash as label punctuation.
     final hasBracketedSlash = input.contains('/') &&
@@ -395,7 +414,6 @@ abstract final class MediaTitleSanitizer {
     final normalized =
         _normalizeFullwidthDigits(stem).replaceAll('_', ' ').trim();
 
-    var isSpecial = _specialTokenRegex.hasMatch(normalized);
     final resolution = _matchResolution(normalized);
     final videoCodec = _matchVideoCodec(normalized);
     final bitDepth = _matchBitDepth(normalized);
@@ -437,6 +455,7 @@ abstract final class MediaTitleSanitizer {
 
     var cleaned = work
         .replaceAll(RegExp(r'\[[^\]]*\]'), ' ')
+        .replaceAll(RegExp(r'［[^］]*］'), ' ')
         .replaceAll(RegExp(r'【[^】]*】'), ' ')
         .replaceAll(
           RegExp(
@@ -496,19 +515,22 @@ abstract final class MediaTitleSanitizer {
       cleaned = bracketed.title;
       season = bracketed.season ?? season;
       episode = bracketed.episode ?? episode;
-      isSpecial = isSpecial || bracketed.isSpecial;
     } else if (cleaned.isEmpty) {
       cleaned = sanitizeForNetworkQuery(stem);
     }
 
     season ??= extractSeasonHint(cleaned);
+    final featureToken = _findFeatureToken(
+      toHalfWidth(normalized),
+      hasNumberedEpisode: episode != null,
+    );
 
-    return FilenameMediaClaims(
+    final claims = FilenameMediaClaims(
       rawFileName: baseName,
       cleanSeriesTitle: cleaned,
       seasonNumber: season,
       episodeNumber: episode,
-      isSpecialOrExtra: isSpecial,
+      isSpecialOrExtra: featureToken != null,
       claimedResolution: resolution,
       claimedVideoCodec: videoCodec,
       claimedBitDepth: bitDepth,
@@ -516,9 +538,77 @@ abstract final class MediaTitleSanitizer {
       claimedAudioCodec: audioCodec,
       claimedSource: source,
     );
+    return (claims: claims, featureToken: featureToken);
   }
 
-  static ({String title, int? season, int? episode, bool isSpecial})?
+  static String? _findFeatureToken(
+    String stem, {
+    required bool hasNumberedEpisode,
+  }) {
+    final unbracketed = stem
+        .replaceAll(_bracketSegment, ' ')
+        .replaceAll(_trailingTechNoiseRegex, ' ');
+    for (final match in _bracketSegment.allMatches(stem)) {
+      final token = _bracketFeatureToken(_bracketContent(match));
+      if (token == null) continue;
+      if (match.start == 0 && hasNumberedEpisode &&
+          _hasReleaseTitle(stem.substring(match.end), unbracketed)) {
+        continue;
+      }
+      return token;
+    }
+    final hasBracketEpisode = hasNumberedEpisode &&
+        _bracketSegment.allMatches(stem).any(
+          (match) => _bracketEpisode.hasMatch(_bracketContent(match)),
+        );
+    return _featureTokenAtEnd(unbracketed, hasBracketEpisode: hasBracketEpisode);
+  }
+
+  static bool _hasReleaseTitle(String remainder, String unbracketed) {
+    if (!_isOnlyTechnicalNoise(unbracketed)) return true;
+    return _bracketSegment.allMatches(remainder).any((match) {
+      final part = _bracketContent(match);
+      return !_bracketEpisode.hasMatch(part) &&
+          !_releaseSeasonBanner.hasMatch(part) &&
+          !_isOnlyTechnicalNoise(part) &&
+          _bracketFeatureToken(part) == null;
+    });
+  }
+
+  static String _bracketContent(Match match) =>
+      (match[1] ?? match[2] ?? match[3] ?? match[4] ?? match[5]!).trim();
+
+  static String? _bracketFeatureToken(String segment) {
+    var label = toHalfWidth(segment);
+    // Release tools sometimes wrap one tag in two different bracket styles.
+    while (true) {
+      final match = _bracketSegment.matchAsPrefix(label);
+      if (match == null || match.end != label.length) break;
+      label = _bracketContent(match);
+    }
+    final token = _featureTokenAtEnd(label);
+    return token != null && label.startsWith(token) ? token : null;
+  }
+
+  static String? _featureTokenAtEnd(
+    String text, {
+    bool hasBracketEpisode = false,
+  }) {
+    for (final match in _specialTokenRegex.allMatches(text)) {
+      final token = match[1] ?? match[2]!;
+      final before = text.substring(0, match.end - token.length).trimRight();
+      final after = text.substring(match.end);
+      final marked = before.isEmpty || _featureDelimiter.hasMatch(before);
+      if (marked && _featureDescription.hasMatch(after)) return token;
+      if (_featureEnding.hasMatch(after) &&
+          (marked || !hasBracketEpisode || after.trim().isNotEmpty)) {
+        return token;
+      }
+    }
+    return null;
+  }
+
+  static ({String title, int? season, int? episode})?
   _parseBracketedTitle(String normalized, {required bool allowUnbracketedTags}) {
     final matches = _bracketSegment.allMatches(normalized).toList();
     if (matches.isEmpty) return null;
@@ -530,12 +620,10 @@ abstract final class MediaTitleSanitizer {
     final titles = <String>[];
     int? season;
     int? episode;
-    var isSpecial = false;
     for (final match in matches) {
-      final segment = (match[1] ?? match[2] ?? match[3] ?? match[4]!).trim();
+      final segment = _bracketContent(match);
       if (_segmentSeparators.hasMatch(segment)) continue;
-      if (_labelSpecialTokenRegex.stringMatch(segment) == segment) {
-        isSpecial = true;
+      if (_bracketFeatureToken(segment) != null) {
         continue;
       }
       final episodeMatch = _bracketEpisode.firstMatch(segment);
@@ -574,7 +662,6 @@ abstract final class MediaTitleSanitizer {
         title: _sanitizeTitle(title, preserveForwardSlashes: true),
         season: season,
         episode: episode,
-        isSpecial: isSpecial,
       );
     }
     final seasonText = seasonMatch[1] ?? seasonMatch[2] ?? seasonMatch[3]!;
@@ -586,7 +673,6 @@ abstract final class MediaTitleSanitizer {
       ),
       season: season,
       episode: episode,
-      isSpecial: isSpecial,
     );
   }
 
@@ -608,7 +694,7 @@ abstract final class MediaTitleSanitizer {
     String rawNumber, {
     String? episodeTitle,
   }) {
-    final normalizedNumber = _normalizeFullwidthDigits(rawNumber).trim();
+    final normalizedNumber = toHalfWidth(rawNumber).trim();
     if (normalizedNumber.isNotEmpty) {
       final parsed = _parseLabelToken(normalizedNumber, allowBareNumber: true);
       if (parsed.isExplicitRejection) return null;
@@ -617,7 +703,7 @@ abstract final class MediaTitleSanitizer {
 
     final normalizedTitle = episodeTitle == null
         ? ''
-        : _normalizeFullwidthDigits(episodeTitle).trim();
+        : toHalfWidth(episodeTitle).trim();
     if (normalizedTitle.isEmpty) return null;
     final fromTitle = _parseLabelToken(normalizedTitle, allowBareNumber: false);
     return fromTitle.episode;
@@ -625,8 +711,7 @@ abstract final class MediaTitleSanitizer {
 
   static final RegExp _labelSpecialTokenRegex = RegExp(
     r'(?:^|[\s\[\(\-_【（\.])'
-    r'(?:SP\d*|OVA\d*|OAD\d*|Special\d*|NCOP\d*|NCED\d*|OP\d*|ED\d*|PV\d*|CM\d*|Menu\d*|'
-    r'Preview\d*|Recap\d*|Bonus\d*|Extra\d*|特典|映像特典|番外|总集篇|總集篇|剧场版特典)'
+    '(?:$_englishFeatureTokens|$_chineseFeatureTokens)\\d*'
     r'(?:$|[\s\]\)\-_】）\.])',
     caseSensitive: false,
   );
@@ -1072,4 +1157,8 @@ abstract final class MediaTitleSanitizer {
     return null;
   }
 }
+
+// Shared with the episode filter so the display and queue agree on tags.
+String? matchFilenameFeatureToken(String rawPathOrName) =>
+    MediaTitleSanitizer._parseFilename(rawPathOrName).featureToken;
 

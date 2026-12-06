@@ -63,6 +63,7 @@ void main() {
       ShortcutAction.jumpToNextDanmakuBurst: ('B', null),
       ShortcutAction.openDanmakuSearch: ('Ctrl+D', null),
       ShortcutAction.openDiagnostics: ('Ctrl+Shift+D', null),
+      ShortcutAction.openCommandPalette: ('Ctrl+K', null),
     };
     expect(defaults.bindings.keys, unorderedEquals(labels.keys));
     final seen = <ShortcutChord>{};
@@ -88,6 +89,22 @@ void main() {
       orderedEquals(List<int>.generate(10, (index) => index)),
     );
     expect(ShortcutConfig.currentSchemaVersion, 1);
+  });
+
+  test('Ctrl+K migration preserves a legacy secondary binding and round-trips', () {
+    const chord = ShortcutChord(usbHidUsage: 0x0007000E, ctrl: true);
+    const existing = ShortcutAction.toggleMute;
+    const palette = ShortcutAction.openCommandPalette;
+    final legacy = {
+      'bindings': {
+        existing.storageKey: const ShortcutBinding(secondary: chord).toJson(),
+      },
+    };
+    final upgraded = ShortcutConfig.fromJson(legacy);
+    expect(upgraded.matchAction(chord), existing);
+    expect(upgraded.bindingFor(palette), ShortcutBinding.unbound);
+    expect(ShortcutConfig.fromJson(upgraded.toJson()).matchAction(chord), existing);
+    expect(ShortcutConfig.fromJson(<String, Object?>{}).matchAction(chord), palette);
   });
 
   test('compares physical usage and all modifier flags by value', () {

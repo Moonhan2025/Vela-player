@@ -258,6 +258,10 @@ final class PlaybackPreferences {
     this.autoSkipOpEd = false,
     this.screenshotIncludeSubtitles = true,
     this.subtitlePresentation = SubtitlePresentationConfig.defaults,
+    this.skipNonMainFeatureOnAutoNext = true,
+    this.pauseOnAudioDeviceDisconnect = true,
+    this.pauseOnSystemLock = true,
+    this.screenshotCopyToClipboard = false,
   });
 
   static const PlaybackPreferences defaults = PlaybackPreferences();
@@ -276,6 +280,10 @@ final class PlaybackPreferences {
   final bool autoSkipOpEd;
   final bool screenshotIncludeSubtitles;
   final SubtitlePresentationConfig subtitlePresentation;
+  final bool skipNonMainFeatureOnAutoNext;
+  final bool pauseOnAudioDeviceDisconnect;
+  final bool pauseOnSystemLock;
+  final bool screenshotCopyToClipboard;
 
   double get holdBoostRate => jsonDouble(_holdBoostRate, 1.25, 4.0) ?? 2.0;
 
@@ -294,6 +302,10 @@ final class PlaybackPreferences {
     bool? autoSkipOpEd,
     bool? screenshotIncludeSubtitles,
     SubtitlePresentationConfig? subtitlePresentation,
+    bool? skipNonMainFeatureOnAutoNext,
+    bool? pauseOnAudioDeviceDisconnect,
+    bool? pauseOnSystemLock,
+    bool? screenshotCopyToClipboard,
   }) {
     return PlaybackPreferences(
       hwdecEnabled: hwdecEnabled ?? this.hwdecEnabled,
@@ -317,6 +329,10 @@ final class PlaybackPreferences {
       screenshotIncludeSubtitles:
           screenshotIncludeSubtitles ?? this.screenshotIncludeSubtitles,
       subtitlePresentation: subtitlePresentation ?? this.subtitlePresentation,
+      skipNonMainFeatureOnAutoNext: skipNonMainFeatureOnAutoNext ?? this.skipNonMainFeatureOnAutoNext,
+      pauseOnAudioDeviceDisconnect: pauseOnAudioDeviceDisconnect ?? this.pauseOnAudioDeviceDisconnect,
+      pauseOnSystemLock: pauseOnSystemLock ?? this.pauseOnSystemLock,
+      screenshotCopyToClipboard: screenshotCopyToClipboard ?? this.screenshotCopyToClipboard,
     );
   }
 
@@ -335,6 +351,10 @@ final class PlaybackPreferences {
     'autoSkipOpEd': autoSkipOpEd,
     'screenshotIncludeSubtitles': screenshotIncludeSubtitles,
     'subtitlePresentation': subtitlePresentation.toJson(),
+    'skipNonMainFeatureOnAutoNext': skipNonMainFeatureOnAutoNext,
+    'pauseOnAudioDeviceDisconnect': pauseOnAudioDeviceDisconnect,
+    'pauseOnSystemLock': pauseOnSystemLock,
+    'screenshotCopyToClipboard': screenshotCopyToClipboard,
   };
 
   factory PlaybackPreferences.fromJson(Object? raw) {
@@ -376,6 +396,18 @@ final class PlaybackPreferences {
       subtitlePresentation: SubtitlePresentationConfig.fromJson(
         raw['subtitlePresentation'],
       ),
+      skipNonMainFeatureOnAutoNext:
+          _readBool(raw['skipNonMainFeatureOnAutoNext']) ??
+          defaults.skipNonMainFeatureOnAutoNext,
+      pauseOnAudioDeviceDisconnect:
+          _readBool(raw['pauseOnAudioDeviceDisconnect']) ??
+          defaults.pauseOnAudioDeviceDisconnect,
+      pauseOnSystemLock:
+          _readBool(raw['pauseOnSystemLock']) ??
+          defaults.pauseOnSystemLock,
+      screenshotCopyToClipboard:
+          _readBool(raw['screenshotCopyToClipboard']) ??
+          defaults.screenshotCopyToClipboard,
     );
   }
 
@@ -399,7 +431,11 @@ final class PlaybackPreferences {
       holdBoostRate == other.holdBoostRate &&
       autoSkipOpEd == other.autoSkipOpEd &&
       screenshotIncludeSubtitles == other.screenshotIncludeSubtitles &&
-      subtitlePresentation == other.subtitlePresentation;
+      subtitlePresentation == other.subtitlePresentation &&
+      skipNonMainFeatureOnAutoNext == other.skipNonMainFeatureOnAutoNext &&
+      pauseOnAudioDeviceDisconnect == other.pauseOnAudioDeviceDisconnect &&
+      pauseOnSystemLock == other.pauseOnSystemLock &&
+      screenshotCopyToClipboard == other.screenshotCopyToClipboard;
 
   @override
   int get hashCode => Object.hash(
@@ -418,6 +454,10 @@ final class PlaybackPreferences {
     autoSkipOpEd,
     screenshotIncludeSubtitles,
     subtitlePresentation,
+    skipNonMainFeatureOnAutoNext,
+    pauseOnAudioDeviceDisconnect,
+    pauseOnSystemLock,
+    screenshotCopyToClipboard,
   );
 
   static bool _sameLanguages(List<String> a, List<String> b) {

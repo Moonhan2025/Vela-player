@@ -54,6 +54,7 @@ final class AppearancePreferences {
     this.oledPureBlack = false,
     this.reduceMotion = false,
     this.backgroundTexture = HomeBackgroundTexture.precisionGrid,
+    this.homeAmbientTintEnabled = true,
   });
 
   static const int currentSchemaVersion = 1;
@@ -63,18 +64,23 @@ final class AppearancePreferences {
   final bool oledPureBlack;
   final bool reduceMotion;
   final HomeBackgroundTexture backgroundTexture;
+  final bool homeAmbientTintEnabled;
+
+  bool get effectiveHomeAmbientTint => homeAmbientTintEnabled && !oledPureBlack;
 
   AppearancePreferences copyWith({
     VelaAccentPalette? accent,
     bool? oledPureBlack,
     bool? reduceMotion,
     HomeBackgroundTexture? backgroundTexture,
+    bool? homeAmbientTintEnabled,
   }) {
     return AppearancePreferences(
       accent: accent ?? this.accent,
       oledPureBlack: oledPureBlack ?? this.oledPureBlack,
       reduceMotion: reduceMotion ?? this.reduceMotion,
       backgroundTexture: backgroundTexture ?? this.backgroundTexture,
+      homeAmbientTintEnabled: homeAmbientTintEnabled ?? this.homeAmbientTintEnabled,
     );
   }
 
@@ -83,6 +89,7 @@ final class AppearancePreferences {
     'oledPureBlack': oledPureBlack,
     'reduceMotion': reduceMotion,
     'backgroundTexture': backgroundTexture.storageKey,
+    'homeAmbientTintEnabled': homeAmbientTintEnabled,
   };
 
   factory AppearancePreferences.fromJson(Object? raw) {
@@ -94,6 +101,8 @@ final class AppearancePreferences {
       backgroundTexture: HomeBackgroundTexture.fromStorage(
         raw['backgroundTexture'],
       ),
+      homeAmbientTintEnabled:
+          jsonBool(raw['homeAmbientTintEnabled']) ?? defaults.homeAmbientTintEnabled,
     );
   }
 
@@ -103,11 +112,17 @@ final class AppearancePreferences {
       accent == other.accent &&
       oledPureBlack == other.oledPureBlack &&
       reduceMotion == other.reduceMotion &&
-      backgroundTexture == other.backgroundTexture;
+      backgroundTexture == other.backgroundTexture &&
+      homeAmbientTintEnabled == other.homeAmbientTintEnabled;
 
   @override
-  int get hashCode =>
-      Object.hash(accent, oledPureBlack, reduceMotion, backgroundTexture);
+  int get hashCode => Object.hash(
+    accent,
+    oledPureBlack,
+    reduceMotion,
+    backgroundTexture,
+    homeAmbientTintEnabled,
+  );
 }
 
 abstract final class VelaTypographyTokens {

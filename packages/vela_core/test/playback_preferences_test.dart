@@ -228,6 +228,10 @@ void main() {
           'verticalPos': 100,
           'autoLoadSiblingFonts': true,
         },
+        'skipNonMainFeatureOnAutoNext': true,
+        'pauseOnAudioDeviceDisconnect': true,
+        'pauseOnSystemLock': true,
+        'screenshotCopyToClipboard': false,
       });
       expect(PlaybackPreferences.fromJson(null), same(defaults));
       expect(

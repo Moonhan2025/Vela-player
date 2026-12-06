@@ -187,7 +187,12 @@ enum ShortcutAction {
     '打开弹幕搜索',
     ShortcutCategory.danmakuAndView,
   ),
-  openDiagnostics('open_diagnostics', '打开诊断', ShortcutCategory.danmakuAndView);
+  openDiagnostics('open_diagnostics', '打开诊断', ShortcutCategory.danmakuAndView),
+  openCommandPalette(
+    'open_command_palette',
+    '打开快捷命令面板',
+    ShortcutCategory.danmakuAndView,
+  );
 
   const ShortcutAction(
     this.storageKey,
@@ -678,6 +683,9 @@ ShortcutConfig _buildDefaultShortcutConfig() => const ShortcutConfig(
     ),
     ShortcutAction.openDiagnostics: ShortcutBinding(
       primary: ShortcutChord(usbHidUsage: 0x00070007, ctrl: true, shift: true),
+    ),
+    ShortcutAction.openCommandPalette: ShortcutBinding(
+      primary: ShortcutChord(usbHidUsage: 0x0007000E, ctrl: true),
     ),
   },
 );

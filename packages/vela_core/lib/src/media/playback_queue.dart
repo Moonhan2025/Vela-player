@@ -1,5 +1,6 @@
 import 'package:meta/meta.dart';
 
+import 'episode_feature_filter.dart';
 import 'media_source.dart';
 
 /// One immutable entry inside a [PlaybackQueue].
@@ -16,6 +17,7 @@ class PlaybackQueueEntry {
     this.localPath,
     this.partialFileHash16Mb,
     this.duration,
+    this.isNonMainFeatureOverride,
   });
 
   final MediaItem item;
@@ -28,6 +30,12 @@ class PlaybackQueueEntry {
 
   /// Duration reported by the source, falling back to [MediaItem.duration].
   final Duration? duration;
+
+  final bool? isNonMainFeatureOverride;
+
+  bool get isNonMainFeature =>
+      isNonMainFeatureOverride ??
+      EpisodeFeatureFilter.isNonMainFeature(localPath ?? item.displayTitle);
 
   Duration? get effectiveDuration => duration ?? item.duration;
 }
@@ -81,6 +89,32 @@ class PlaybackQueue {
   bool get hasNext => hasCurrent && currentIndex + 1 < entries.length;
 
   PlaybackQueueEntry? get next => hasNext ? entries[currentIndex + 1] : null;
+
+  int? nextPlayableIndex({bool skipNonMainFeature = false}) =>
+      _playableIndex(1, skipNonMainFeature);
+
+  PlaybackQueueEntry? nextPlayable({bool skipNonMainFeature = false}) {
+    final index = nextPlayableIndex(skipNonMainFeature: skipNonMainFeature);
+    return index == null ? null : entries[index];
+  }
+
+  int? previousPlayableIndex({bool skipNonMainFeature = false}) =>
+      _playableIndex(-1, skipNonMainFeature);
+
+  PlaybackQueueEntry? previousPlayable({bool skipNonMainFeature = false}) {
+    final index = previousPlayableIndex(skipNonMainFeature: skipNonMainFeature);
+    return index == null ? null : entries[index];
+  }
+
+  int? _playableIndex(int direction, bool skipNonMainFeature) {
+    if (!hasCurrent) return null;
+    for (var index = currentIndex + direction;
+        index >= 0 && index < entries.length;
+        index += direction) {
+      if (!skipNonMainFeature || !entries[index].isNonMainFeature) return index;
+    }
+    return null;
+  }
 
   /// Appends local entries in arrival order and preserves the active index.
   ///
@@ -157,9 +191,10 @@ class PlaybackEndState {
 
   factory PlaybackEndState.completed({
     required PlaybackQueue queue,
+    bool skipNonMainFeature = false,
     String message = '',
   }) {
-    final next = queue.next;
+    final next = queue.nextPlayable(skipNonMainFeature: skipNonMainFeature);
     return PlaybackEndState(
       reason: PlaybackEndReason.completed,
       canAutoAdvance: next != null,
