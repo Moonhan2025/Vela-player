@@ -471,13 +471,25 @@ class _PlaybackTextSettingState extends State<_PlaybackTextSetting> {
           ),
           child: TextField(
             controller: _text,
+            textAlignVertical: TextAlignVertical.center,
             style: const TextStyle(fontSize: VelaTypographyTokens.label),
             decoration: InputDecoration(
               hintText: widget.hint,
-              contentPadding: const EdgeInsets.symmetric(horizontal: 10),
+              isDense: true,
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: 10,
+                vertical: 10,
+              ),
               border: InputBorder.none,
+              suffixIconConstraints: const BoxConstraints(
+                minWidth: 38,
+                minHeight: 38,
+              ),
               suffixIcon: IconButton(
                 tooltip: '应用${widget.label}',
+                iconSize: 18,
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints.tightFor(width: 38, height: 38),
                 icon: const Icon(Icons.check_rounded),
                 onPressed: () => widget.onApply(_text.text),
               ),

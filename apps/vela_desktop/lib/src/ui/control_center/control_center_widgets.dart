@@ -148,6 +148,13 @@ Future<T?> showControlCenterDialog<T>({
   );
 }
 
+const _controlCenterDropdownTextStyle = TextStyle(
+  fontSize: VelaTypographyTokens.label,
+  fontWeight: FontWeight.w700,
+  height: 1.25,
+  letterSpacing: 0.0,
+);
+
 /// A selection control with a single-line trigger and a Material menu.
 class ControlCenterDropdown<T> extends StatelessWidget {
   const ControlCenterDropdown({
@@ -185,10 +192,7 @@ class ControlCenterDropdown<T> extends StatelessWidget {
           ),
           foregroundColor: Colors.white,
           disabledForegroundColor: Colors.white54,
-          textStyle: const TextStyle(
-            fontSize: VelaTypographyTokens.label,
-            fontWeight: FontWeight.w600,
-          ),
+          textStyle: _controlCenterDropdownTextStyle,
         ).copyWith(
           animationDuration: controlCenterDuration(
             tokens,
@@ -230,9 +234,11 @@ class ControlCenterDropdown<T> extends StatelessWidget {
                 display,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: selected?.enabled == false
-                    ? const TextStyle(color: Colors.white54)
-                    : null,
+                style: _controlCenterDropdownTextStyle.copyWith(
+                  color: (!enabled || selected?.enabled == false)
+                      ? Colors.white54
+                      : Colors.white,
+                ),
               ),
             ),
             const SizedBox(width: 4),
@@ -281,14 +287,12 @@ class ControlCenterDropdown<T> extends StatelessWidget {
               item.label,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: TextStyle(
+              style: _controlCenterDropdownTextStyle.copyWith(
                 color: !item.enabled
                     ? Colors.white54
                     : item.value == value
                     ? tokens.accentColor
                     : Colors.white,
-                fontSize: VelaTypographyTokens.label,
-                fontWeight: FontWeight.w600,
               ),
             ),
           ),

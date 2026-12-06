@@ -429,10 +429,53 @@ void main() {
         );
         expect(selected.maxLines, 1);
         expect(selected.overflow, TextOverflow.ellipsis);
+        expect(selected.style?.fontWeight, FontWeight.w700);
+        expect(selected.style?.letterSpacing, 0.0);
         expect(tester.takeException(), isNull);
       }
     },
   );
+
+  testWidgets('dropdown trigger and popup menu items share bold typography', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      _host(
+        const ControlCenterDropdown<String>(
+          value: 'auto',
+          items: [
+            ControlCenterOption('auto', '系统默认设备（自动）'),
+            ControlCenterOption('usb', '扬声器 (USB)'),
+          ],
+          onChanged: _ignoreSelection,
+        ),
+      ),
+    );
+    final triggerText = tester.widget<Text>(
+      find.descendant(
+        of: find.byType(OutlinedButton),
+        matching: find.text('系统默认设备（自动）'),
+      ),
+    );
+    expect(triggerText.style?.fontWeight, FontWeight.w700);
+
+    await tester.tap(find.byType(OutlinedButton));
+    await tester.pumpAndSettle();
+
+    final menuTexts = tester.widgetList<Text>(
+      find.descendant(
+        of: find.byType(PopupMenuItem<ControlCenterOption<String>>),
+        matching: find.byType(Text),
+      ),
+    );
+    expect(menuTexts, hasLength(2));
+    for (final itemText in menuTexts) {
+      expect(itemText.style?.fontWeight, triggerText.style?.fontWeight);
+      expect(itemText.style?.fontSize, triggerText.style?.fontSize);
+      expect(itemText.style?.letterSpacing, triggerText.style?.letterSpacing);
+      expect(itemText.style?.height, triggerText.style?.height);
+    }
+  });
 }
 
 void _ignoreSelection<T>(T _) {}
