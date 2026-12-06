@@ -2,7 +2,6 @@ import 'dart:async';
 
 import 'package:meta/meta.dart';
 
-import '../text/text_similarity.dart';
 import 'media_display_info.dart';
 
 /// Candidate subject returned by Bangumi search API (`/v0/search/subjects` or
@@ -361,55 +360,145 @@ class BangumiTitleMatcher {
     final normalizedQuery = _normalizeSymbols(cleanQuery);
     final subtitle = _comparisonSubtitle(normalizedQuery);
     final hasSeriesPrefix = subtitle != normalizedQuery;
-    final qNorm = _normalizeForCompare(subtitle);
+    final qNorm = _normalizeForCompare(subtitle, symbolsNormalized: true);
     if (qNorm.isEmpty) return 0.0;
 
-    final names = <String>[
-      cn,
-      candidate.name,
-      ...candidate.aliases,
-    ];
+    final queryBigrams = _PreparedBigrams.tryCreate(qNorm);
+    final concatenation =
+        !_ampersandOrAnd.hasMatch(normalizedQuery) &&
+        (_matchesAmpersandPart(cn, qNorm, hasSeriesPrefix) ||
+            _matchesAmpersandPart(candidate.name, qNorm, hasSeriesPrefix));
 
-    final primaryNames = [cn, candidate.name];
-    final concatenation = !_ampersandOrAnd.hasMatch(normalizedQuery) &&
-        primaryNames.any((title) {
-          final parts = _normalizeSymbols(title).split('&');
-          return parts.length > 1 && parts.every((part) => part.trim().isNotEmpty) &&
-              parts.any((part) => _normalizeForCompare(
-                hasSeriesPrefix ? part.replaceFirst(_bangDreamPrefix, '') : part,
-              ) == qNorm);
-        });
     var best = 0.0;
     int? cSeason;
-    for (final rawName in names) {
-      if (rawName.trim().isEmpty || isMergedTitle(rawName)) continue;
-      final name = _normalizeSymbols(rawName).trim();
-      cSeason ??= MediaTitleSanitizer.extractSeasonHint(name);
-      final baseName = name.replaceFirst(_seasonSuffix, '');
-      for (final title in {name, baseName}) {
-        final scoredTitle = hasSeriesPrefix
-            ? title.replaceFirst(_bangDreamPrefix, '')
-            : title;
-        final score = _stringSimilarity(qNorm, _normalizeForCompare(scoredTitle));
-        if (score > best) best = score;
+
+    void scoreRawName(String rawName, {required bool alreadyTrimmed}) {
+      final trimmedRaw = alreadyTrimmed ? rawName : rawName.trim();
+      if (trimmedRaw.isEmpty || isMergedTitle(trimmedRaw)) return;
+      final name = _normalizeSymbols(trimmedRaw);
+      final trimmedName = name.length == trimmedRaw.length
+          ? name
+          : name.trim();
+      if (cSeason == null && _mightHaveSeasonHint(trimmedName)) {
+        cSeason = MediaTitleSanitizer.extractSeasonHint(trimmedName);
+      }
+
+      final scorePrimary = _scoreTitleVariant(
+        qNorm,
+        queryBigrams,
+        hasSeriesPrefix
+            ? trimmedName.replaceFirst(_bangDreamPrefix, '')
+            : trimmedName,
+        symbolsNormalized: true,
+      );
+      if (scorePrimary > best) best = scorePrimary;
+
+      final baseName = trimmedName.replaceFirst(_seasonSuffix, '');
+      if (baseName != trimmedName) {
+        final scoreBase = _scoreTitleVariant(
+          qNorm,
+          queryBigrams,
+          hasSeriesPrefix
+              ? baseName.replaceFirst(_bangDreamPrefix, '')
+              : baseName,
+          symbolsNormalized: true,
+        );
+        if (scoreBase > best) best = scoreBase;
       }
     }
 
+    scoreRawName(cn, alreadyTrimmed: true);
+    scoreRawName(candidate.name, alreadyTrimmed: false);
+    final aliases = candidate.aliases;
+    for (var i = 0; i < aliases.length; i++) {
+      scoreRawName(aliases[i], alreadyTrimmed: false);
+    }
+
+    final resolvedCSeason = cSeason;
     final qSeason =
         querySeasonNumber ?? MediaTitleSanitizer.extractSeasonHint(cleanQuery);
     if (qSeason != null && qSeason >= 2) {
-      if (cSeason == null || cSeason != qSeason) {
+      if (resolvedCSeason == null || resolvedCSeason != qSeason) {
         best -= 0.35;
       }
-    } else if (cSeason != null && cSeason >= 2) {
+    } else if (resolvedCSeason != null && resolvedCSeason >= 2) {
       best -= 0.35;
     }
 
     return (best - (concatenation ? 0.25 : 0)).clamp(0.0, 1.0);
   }
 
-  static bool isMergedTitle(String title) =>
-      _normalizeSymbols(title).contains('//');
+  static bool isMergedTitle(String title) {
+    final len = title.length;
+    var prevSlash = false;
+    for (var i = 0; i < len; i++) {
+      final c = title.codeUnitAt(i);
+      final isSlash = c == 0x2F || c == 0xFF0F;
+      if (isSlash && prevSlash) return true;
+      prevSlash = isSlash;
+    }
+    return false;
+  }
+
+  static bool _matchesAmpersandPart(
+    String title,
+    String qNorm,
+    bool hasSeriesPrefix,
+  ) {
+    if (!title.contains('&') && !title.contains('＆')) return false;
+    final parts = _normalizeSymbols(title).split('&');
+    if (parts.length <= 1) return false;
+    for (var i = 0; i < parts.length; i++) {
+      if (parts[i].trim().isEmpty) return false;
+    }
+    for (var i = 0; i < parts.length; i++) {
+      final part = hasSeriesPrefix
+          ? parts[i].replaceFirst(_bangDreamPrefix, '')
+          : parts[i];
+      if (_normalizeForCompare(part, symbolsNormalized: true) == qNorm) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  static bool _mightHaveSeasonHint(String title) {
+    for (var i = 0; i < title.length; i++) {
+      final c = title.codeUnitAt(i);
+      if ((c >= 0x30 && c <= 0x39) || c == 0x7B2C) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  static double _scoreTitleVariant(
+    String qNorm,
+    _PreparedBigrams? queryBigrams,
+    String candidateTitle, {
+    bool symbolsNormalized = false,
+  }) {
+    final bNorm = _normalizeForCompare(
+      candidateTitle,
+      symbolsNormalized: symbolsNormalized,
+    );
+    if (qNorm == bNorm) return 0.98;
+    if (bNorm.isEmpty) return 0.0;
+
+    final qLen = qNorm.length;
+    final bLen = bNorm.length;
+    final shorter = qLen <= bLen ? qNorm : bNorm;
+    final longer = qLen <= bLen ? bNorm : qNorm;
+    if (longer.contains(shorter)) {
+      final ratio = shorter.length / longer.length;
+      if (shorter.length >= 2 && ratio >= 0.6) {
+        return 0.80 + 0.15 * ratio;
+      }
+    }
+
+    if (queryBigrams == null || bLen < 2) return 0.0;
+    return queryBigrams.diceWith(bNorm);
+  }
 
   Future<_SeriesMatchResult> _enqueueLookup({
     required String cacheKey,
@@ -604,50 +693,287 @@ class BangumiTitleMatcher {
   );
   static final _ampersandOrAnd = RegExp(r'&|\band\b', caseSensitive: false);
 
+  static final _compareStripRegex = RegExp(
+    r'[\s\-_~·・:：,，\.。!！\?？\(\)（）\[\]【】「」『』]+',
+  );
+  static final _fullwidthSymbolsRegex = RegExp(r'[！-～]');
+  static final _singleQuotesRegex = RegExp('[‘’]');
+  static final _doubleQuotesRegex = RegExp('[“”]');
+  static final _multiBangRegex = RegExp(r'!+');
+
   static String _comparisonSubtitle(String title) {
     final subtitle = title.replaceFirst(_bangDreamPrefix, '').trim();
     return subtitle.isEmpty ? title : subtitle;
   }
 
-  static String _normalizeSymbols(String input) => input
-      .replaceAllMapped(
-        RegExp(r'[！-～]'),
-        (match) => String.fromCharCode(match[0]!.codeUnitAt(0) - 0xfee0),
-      )
-      .replaceAll(RegExp('[‘’]'), "'")
-      .replaceAll(RegExp('[“”]'), '"')
-      .replaceAll('　', ' ')
-      .replaceAll(RegExp(r'!+'), '!');
-
-  static String _normalizeForCompare(String input) {
-    return _normalizeSymbols(input)
-        .toLowerCase()
-        .replaceAll(RegExp(r'[\s\-_~·・:：,，\.。!！\?？\(\)（）\[\]【】「」『』]+'), '')
-        .trim();
-  }
-
-  static double _stringSimilarity(String a, String b) {
-    if (a == b) return 0.98;
-    if (a.isEmpty || b.isEmpty) return 0.0;
-
-    final shorter = a.length <= b.length ? a : b;
-    final longer = a.length <= b.length ? b : a;
-    if (longer.contains(shorter)) {
-      final ratio = shorter.length / longer.length;
-      if (shorter.length >= 2 && ratio >= 0.6) {
-        return 0.80 + 0.15 * ratio;
+  static String _normalizeSymbols(String input) {
+    final len = input.length;
+    if (len == 0) return input;
+    var needsEdit = false;
+    var prevBang = false;
+    for (var i = 0; i < len; i++) {
+      final c = input.codeUnitAt(i);
+      if ((c >= 0xFF01 && c <= 0xFF5E) ||
+          c == 0x2018 ||
+          c == 0x2019 ||
+          c == 0x201C ||
+          c == 0x201D ||
+          c == 0x3000) {
+        needsEdit = true;
+        break;
+      }
+      if (c == 0x21) {
+        if (prevBang) {
+          needsEdit = true;
+          break;
+        }
+        prevBang = true;
+      } else {
+        prevBang = false;
       }
     }
+    if (!needsEdit) return input;
 
-    if (a.length < 2 || b.length < 2) {
-      return 0.0;
+    final out = StringBuffer();
+    prevBang = false;
+    for (var i = 0; i < len; i++) {
+      var c = input.codeUnitAt(i);
+      if (c >= 0xFF01 && c <= 0xFF5E) {
+        c -= 0xFEE0;
+      } else if (c == 0x2018 || c == 0x2019) {
+        c = 0x27;
+      } else if (c == 0x201C || c == 0x201D) {
+        c = 0x22;
+      } else if (c == 0x3000) {
+        c = 0x20;
+      }
+      if (c == 0x21) {
+        if (prevBang) continue;
+        prevBang = true;
+      } else {
+        prevBang = false;
+      }
+      out.writeCharCode(c);
     }
-
-    return bigramDice(textBigrams(a), a.length - 1, textBigrams(b), b.length - 1);
+    return out.toString();
   }
+
+  static String _normalizeForCompare(
+    String input, {
+    bool symbolsNormalized = false,
+  }) {
+    final len = input.length;
+    if (len == 0) return '';
+
+    final out = StringBuffer();
+    var allClean = symbolsNormalized;
+    for (var i = 0; i < len; i++) {
+      var c = input.codeUnitAt(i);
+      if (!symbolsNormalized) {
+        if (c >= 0xFF01 && c <= 0xFF5E) {
+          c -= 0xFEE0;
+        } else if (c == 0x2018 || c == 0x2019) {
+          c = 0x27;
+        } else if (c == 0x201C || c == 0x201D) {
+          c = 0x22;
+        } else if (c == 0x3000) {
+          c = 0x20;
+        }
+      }
+
+      if (c >= 0x41 && c <= 0x5A) {
+        c += 32;
+        allClean = false;
+      } else if (_isCompareStripChar(c)) {
+        allClean = false;
+        continue;
+      } else if (c >= 0x80 && !_isKnownCaselessNonAscii(c)) {
+        return _normalizeForCompareSlow(
+          symbolsNormalized ? input : _normalizeSymbolsSlow(input),
+        );
+      }
+      out.writeCharCode(c);
+    }
+    if (allClean) return input;
+    return out.toString();
+  }
+
+  static bool _isCompareStripChar(int c) {
+    if (c <= 0x20) {
+      return c == 0x20 || (c >= 0x09 && c <= 0x0D);
+    }
+    if (c < 0x80) {
+      return c == 0x21 || // !
+          c == 0x28 || // (
+          c == 0x29 || // )
+          c == 0x2C || // ,
+          c == 0x2D || // -
+          c == 0x2E || // .
+          c == 0x3A || // :
+          c == 0x3F || // ?
+          c == 0x5B || // [
+          c == 0x5D || // ]
+          c == 0x5F || // _
+          c == 0x7E; // ~
+    }
+    return c == 0x00A0 ||
+        c == 0x00B7 ||
+        c == 0x1680 ||
+        (c >= 0x2000 && c <= 0x200A) ||
+        c == 0x2028 ||
+        c == 0x2029 ||
+        c == 0x202F ||
+        c == 0x205F ||
+        c == 0x3000 ||
+        c == 0x3002 ||
+        c == 0x300C ||
+        c == 0x300D ||
+        c == 0x300E ||
+        c == 0x300F ||
+        c == 0x3010 ||
+        c == 0x3011 ||
+        c == 0x30FB ||
+        c == 0xFEFF ||
+        c == 0xFF01 ||
+        c == 0xFF08 ||
+        c == 0xFF09 ||
+        c == 0xFF0C ||
+        c == 0xFF1A ||
+        c == 0xFF1F;
+  }
+
+  static bool _isKnownCaselessNonAscii(int c) {
+    return (c >= 0x4E00 && c <= 0x9FFF) || // CJK Unified
+        (c >= 0x3040 && c <= 0x30FF) || // Hiragana & Katakana
+        (c >= 0x3400 && c <= 0x4DBF) || // CJK Ext A
+        (c >= 0xAC00 && c <= 0xD7AF) || // Hangul
+        (c >= 0xF900 && c <= 0xFAFF) || // CJK Compatibility
+        c == 0x2018 ||
+        c == 0x2019 ||
+        c == 0x201C ||
+        c == 0x201D ||
+        (c >= 0x3001 && c <= 0x303F);
+  }
+
+  static String _normalizeSymbolsSlow(String input) => input
+      .replaceAllMapped(
+        _fullwidthSymbolsRegex,
+        (match) => String.fromCharCode(match[0]!.codeUnitAt(0) - 0xfee0),
+      )
+      .replaceAll(_singleQuotesRegex, "'")
+      .replaceAll(_doubleQuotesRegex, '"')
+      .replaceAll('　', ' ')
+      .replaceAll(_multiBangRegex, '!');
+
+  static String _normalizeForCompareSlow(String symbolsNormalized) =>
+      symbolsNormalized.toLowerCase().replaceAll(_compareStripRegex, '').trim();
 
   void dispose() {
     if (!_disposed) _disposeSignal.complete();
+  }
+}
+
+final class _PreparedBigrams {
+  _PreparedBigrams._(this._slotByBigram, this._targetCounts, this._seenCounts, this._total)
+    : _keys = null;
+
+  _PreparedBigrams._small(this._keys, this._targetCounts, this._seenCounts, this._total)
+    : _slotByBigram = null;
+
+  final Map<int, int>? _slotByBigram;
+  final List<int>? _keys;
+  final List<int> _targetCounts;
+  final List<int> _seenCounts;
+  final int _total;
+
+  static _PreparedBigrams? tryCreate(String text) {
+    final len = text.length;
+    if (len < 2) return null;
+    final total = len - 1;
+    if (total <= 12) {
+      final keys = <int>[];
+      final counts = <int>[];
+      for (var i = 0; i < total; i++) {
+        final key = (text.codeUnitAt(i) << 16) | text.codeUnitAt(i + 1);
+        var found = false;
+        for (var j = 0; j < keys.length; j++) {
+          if (keys[j] == key) {
+            counts[j]++;
+            found = true;
+            break;
+          }
+        }
+        if (!found) {
+          keys.add(key);
+          counts.add(1);
+        }
+      }
+      return _PreparedBigrams._small(
+        keys,
+        counts,
+        List<int>.filled(keys.length, 0),
+        total,
+      );
+    }
+
+    final slotByBigram = <int, int>{};
+    final counts = <int>[];
+    for (var i = 0; i < total; i++) {
+      final key = (text.codeUnitAt(i) << 16) | text.codeUnitAt(i + 1);
+      final slot = slotByBigram[key];
+      if (slot == null) {
+        slotByBigram[key] = counts.length;
+        counts.add(1);
+      } else {
+        counts[slot]++;
+      }
+    }
+    return _PreparedBigrams._(
+      slotByBigram,
+      counts,
+      List<int>.filled(counts.length, 0),
+      total,
+    );
+  }
+
+  double diceWith(String other) {
+    final otherTotal = other.length - 1;
+    final denominator = _total + otherTotal;
+    if (denominator <= 0) return 0.0;
+
+    final seen = _seenCounts;
+    for (var i = 0; i < seen.length; i++) {
+      seen[i] = 0;
+    }
+
+    var intersection = 0;
+    final keys = _keys;
+    if (keys != null) {
+      final kLen = keys.length;
+      for (var i = 0; i < otherTotal; i++) {
+        final key = (other.codeUnitAt(i) << 16) | other.codeUnitAt(i + 1);
+        for (var j = 0; j < kLen; j++) {
+          if (keys[j] == key) {
+            if (seen[j] < _targetCounts[j]) {
+              seen[j]++;
+              intersection++;
+            }
+            break;
+          }
+        }
+      }
+    } else {
+      final map = _slotByBigram!;
+      for (var i = 0; i < otherTotal; i++) {
+        final key = (other.codeUnitAt(i) << 16) | other.codeUnitAt(i + 1);
+        final slot = map[key];
+        if (slot != null && seen[slot] < _targetCounts[slot]) {
+          seen[slot]++;
+          intersection++;
+        }
+      }
+    }
+    return (2.0 * intersection) / denominator;
   }
 }
 

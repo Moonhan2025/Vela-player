@@ -3,40 +3,68 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
-import 'package:flutter/foundation.dart' show compute;
+final class _TintCacheEntry {
+  const _TintCacheEntry(this.modifiedMs, this.tint);
+
+  final int modifiedMs;
+  final int? tint;
+}
 
 /// Samples local cover files on demand. Each revision is cached independently.
 class CoverTintSampler {
   CoverTintSampler({this.capacity = 32}) : assert(capacity > 0);
 
   final int capacity;
-  final _cache = <(String, int), int?>{};
+  final _cache = <String, _TintCacheEntry>{};
   final _pending = <(String, int), Future<int?>>{};
+  String? _mruPath;
 
   Future<int?> sample(File file) async {
+    final path = file.path;
     final FileStat stat;
     try {
-      stat = await file.stat();
+      stat = file.statSync();
     } on FileSystemException {
+      _cache.remove(path);
+      if (_mruPath == path) _mruPath = null;
       return null;
     }
-    if (stat.type != FileSystemEntityType.file) return null;
-    final key = (file.path, stat.modified.millisecondsSinceEpoch);
-    if (_cache.containsKey(key)) {
-      final hit = _cache.remove(key);
-      _cache[key] = hit;
-      return hit;
+    if (stat.type != FileSystemEntityType.file) {
+      _cache.remove(path);
+      if (_mruPath == path) _mruPath = null;
+      return null;
     }
-    return _pending.putIfAbsent(key, () async {
+
+    final modifiedMs = stat.modified.millisecondsSinceEpoch;
+    final cached = _cache[path];
+    if (cached != null && cached.modifiedMs == modifiedMs) {
+      if (_cache.length > 1 && _mruPath != path) {
+        _cache.remove(path);
+        _cache[path] = cached;
+        _mruPath = path;
+      }
+      return cached.tint;
+    }
+    if (cached != null) {
+      _cache.remove(path);
+      if (_mruPath == path) _mruPath = null;
+    }
+
+    final pendingKey = (path, modifiedMs);
+    return _pending.putIfAbsent(pendingKey, () async {
       try {
         final tint = await _decode(file);
-        _cache[key] = tint;
+        _cache.remove(path);
+        _cache[path] = _TintCacheEntry(modifiedMs, tint);
+        _mruPath = path;
         while (_cache.length > capacity) {
-          _cache.remove(_cache.keys.first);
+          final evicted = _cache.keys.first;
+          _cache.remove(evicted);
+          if (_mruPath == evicted) _mruPath = null;
         }
         return tint;
       } finally {
-        _pending.remove(key);
+        _pending.remove(pendingKey);
       }
     });
   }
@@ -61,11 +89,11 @@ class CoverTintSampler {
       image = (await codec.getNextFrame()).image;
       final data = await image.toByteData(format: ui.ImageByteFormat.rawStraightRgba);
       if (data == null) return null;
-      return await compute(_extractTint, (
+      return extractMutedAmbientTintFromRgba(
         data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
         image.width,
         image.height,
-      ));
+      );
     } catch (_) {
       return null;
     } finally {
@@ -77,35 +105,38 @@ class CoverTintSampler {
   }
 }
 
-int? _extractTint((Uint8List, int, int) image) =>
-    extractMutedAmbientTintFromRgba(image.$1, image.$2, image.$3);
-
 /// Extracts an opaque muted tint from straight (unpremultiplied) RGBA.
 int? extractMutedAmbientTintFromRgba(Uint8List rgba, int width, int height) {
+  final len = rgba.length;
   if (width <= 0 || height <= 0 ||
-      width > rgba.length ~/ 4 ~/ height || width * height * 4 != rgba.length) {
+      width > len ~/ 4 ~/ height || width * height * 4 != len) {
     return null;
   }
-  var red = 0.0;
-  var green = 0.0;
-  var blue = 0.0;
-  var total = 0.0;
-  for (var i = 0; i < rgba.length; i += 4) {
+  var redSum = 0;
+  var greenSum = 0;
+  var blueSum = 0;
+  var totalSum = 0;
+  for (var i = 0; i < len; i += 4) {
+    final alpha = rgba[i + 3];
+    if (alpha < 32) continue;
     final r = rgba[i];
     final g = rgba[i + 1];
     final b = rgba[i + 2];
-    final high = math.max(r, math.max(g, b));
-    final low = math.min(r, math.min(g, b));
+    final high = r >= g ? (r >= b ? r : b) : (g >= b ? g : b);
+    if (high < 36) continue;
+    final low = r <= g ? (r <= b ? r : b) : (g <= b ? g : b);
     final chroma = high - low;
-    final alpha = rgba[i + 3];
-    if (high < 36 || chroma < 16 || alpha < 32) continue;
-    final weight = chroma * (alpha / 255) * (high / 255);
-    red += (r - low) / chroma * weight;
-    green += (g - low) / chroma * weight;
-    blue += (b - low) / chroma * weight;
-    total += weight;
+    if (chroma < 16) continue;
+    final ah = alpha * high;
+    redSum += (r - low) * ah;
+    greenSum += (g - low) * ah;
+    blueSum += (b - low) * ah;
+    totalSum += chroma * ah;
   }
-  if (total < width * height * 2) return null;
-  int mute(double channel) => (46 + 34 * channel / total).round();
-  return 0xFF000000 | (mute(red) << 16) | (mute(green) << 8) | mute(blue);
+  if (totalSum < width * height * 130050) return null;
+  final invTotal = 34.0 / totalSum;
+  final mr = (46 + redSum * invTotal).round();
+  final mg = (46 + greenSum * invTotal).round();
+  final mb = (46 + blueSum * invTotal).round();
+  return 0xFF000000 | (mr << 16) | (mg << 8) | mb;
 }
