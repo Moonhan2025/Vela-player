@@ -15,6 +15,7 @@ import 'package:vela_desktop/src/app/vela_player_controller.dart';
 import 'package:vela_desktop/src/config/vela_profile_backup_service.dart';
 import 'package:vela_desktop/src/media/local_file_media_source_provider.dart';
 import 'package:vela_desktop/src/ui/command_palette_overlay.dart';
+import 'package:vela_desktop/src/ui/home_landing_slot.dart';
 
 import 'control_center_ui_test.dart'
     show
@@ -164,6 +165,10 @@ void main() {
     );
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 500));
+
+    // Empty stage home landing slot must receive ambientTintArgb from the cover coordinator.
+    final landing = tester.widget<HomeLandingSlot>(find.byType(HomeLandingSlot));
+    expect(landing.ambientTintArgb, isNotNull);
 
     // Open Ctrl+K on empty stage.
     await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);

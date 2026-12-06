@@ -1406,6 +1406,7 @@ class _VelaShellPageState extends State<VelaShellPage>
             controller: ctrl,
             appearance: _appearance.preferencesListenable,
             thumbnails: _homeCovers.thumbnails,
+            ambientTintArgb: _homeCovers.ambientTintArgb,
             brandMarkKey: _homeBrandMarkKey,
             hideBrandMark: !_splashDone,
             onOpenControlCenter: () =>

@@ -80,6 +80,7 @@ class SystemWatchAidsCoordinator {
   bool _handlingDecision = false;
   int _mediaRevision = 0;
   DateTime? _lastWallClock;
+  DateTime? _lastPlayingAt;
   Duration? _lastAwakeTime;
   Duration _lastElapsed = Duration.zero;
   String? _endpointId;
@@ -103,9 +104,34 @@ class SystemWatchAidsCoordinator {
 
   void onPlaybackActiveChanged(bool isPlaying) {
     if (_disposed) return;
-    _playbackActive = isPlaying && !_shuttingDown;
-    _wakeLock.setPlaybackActive(isPlaying && !_shuttingDown);
+    final wasPlaying = _playbackActive;
+    final previousEndpoint = _endpointId;
+    final nextActive = isPlaying && !_shuttingDown;
+    if (nextActive) {
+      _lastPlayingAt = _now();
+    } else if (_handlingDecision) {
+      _lastPlayingAt = null;
+    } else if (wasPlaying) {
+      _lastPlayingAt = _now();
+    }
+    _playbackActive = nextActive;
+    _wakeLock.setPlaybackActive(nextActive);
     _updateProbing();
+    if (wasPlaying &&
+        !nextActive &&
+        !_shuttingDown &&
+        !_handlingDecision &&
+        _playbackPreferences.pauseOnAudioDeviceDisconnect &&
+        previousEndpoint != null) {
+      final currentEndpoint = _eventProbe?.readDefaultAudioRenderEndpointId();
+      if (currentEndpoint != null && currentEndpoint != previousEndpoint) {
+        unawaited(_evaluateAudioEndpoint(
+          currentEndpoint,
+          _now(),
+          treatAsPlaying: true,
+        ));
+      }
+    }
   }
 
   /// Call after publishing a new playback preference snapshot.
@@ -212,16 +238,26 @@ class SystemWatchAidsCoordinator {
   /// Returns true when the disconnect log is handled by the system policy.
   bool handleBackendLog(BackendLogEntry entry) {
     final prefix = entry.prefix.trim().toLowerCase();
-    if (!_isPlaying || (prefix != 'ao/wasapi' && prefix != 'ao') ||
+    final now = _now();
+    final recentlyPlaying = _lastPlayingAt != null &&
+        now.difference(_lastPlayingAt!) <= const Duration(milliseconds: 1200);
+    final eligible = !_disposed && !_shuttingDown && (_isPlaying || recentlyPlaying);
+    if (!eligible || (prefix != 'ao/wasapi' && prefix != 'ao') ||
         !_deviceLoss.hasMatch(entry.message)) {
       return false;
     }
-    unawaited(_evaluateAudioEndpoint(_endpointId, _now(), backendReportedDeviceLost: true));
+    unawaited(_evaluateAudioEndpoint(
+      _endpointId,
+      now,
+      backendReportedDeviceLost: true,
+      treatAsPlaying: true,
+    ));
     return true;
   }
 
   Future<void> _evaluateAudioEndpoint(String? endpoint, DateTime now, {
     bool backendReportedDeviceLost = false,
+    bool treatAsPlaying = false,
   }) async {
     if (_handlingDecision) return;
     final audio = _audioCoordinator;
@@ -235,7 +271,7 @@ class SystemWatchAidsCoordinator {
       previousDeviceNames: _deviceNames,
       currentDeviceNames: devices,
       configuredDeviceName: configuredDevice,
-      isPlaying: _isPlaying,
+      isPlaying: treatAsPlaying || _isPlaying,
       pauseOnDisconnectEnabled: _playbackPreferences.pauseOnAudioDeviceDisconnect,
       wasapiExclusiveActive: audio?.isWasapiExclusiveActive ?? false,
       spdifActive: audio?.isSpdifActive ?? false,
@@ -334,6 +370,8 @@ class SystemWatchAidsCoordinator {
 
   void onMediaClosed() {
     _mediaRevision++;
+    _endpointId = null;
+    _lastPlayingAt = null;
     _autoPausePolicy.reset();
     onPlaybackActiveChanged(false);
     cancelWindowBoundsSave();

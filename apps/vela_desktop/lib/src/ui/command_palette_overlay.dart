@@ -154,13 +154,15 @@ class _CommandPaletteOverlayState extends State<CommandPaletteOverlay> {
                                       style: TextStyle(color: Colors.white60),
                                     ),
                                   )
-                                : SingleChildScrollView(
-                                    controller: _scroll,
-                                    child: Column(
-                                      children: [
-                                        for (var i = 0; i < _matches.length; i++)
-                                          _buildEntry(tokens, i),
-                                      ],
+                                : ExcludeFocus(
+                                    child: SingleChildScrollView(
+                                      controller: _scroll,
+                                      child: Column(
+                                        children: [
+                                          for (var i = 0; i < _matches.length; i++)
+                                            _buildEntry(tokens, i),
+                                        ],
+                                      ),
                                     ),
                                   ),
                           ),

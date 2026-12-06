@@ -248,6 +248,35 @@ void main() {
     expect(backend.commands, hasLength(1));
     expect(toasts, isEmpty);
   });
+
+  testWidgets('external mpv pause on endpoint switch still publishes disconnect toast', (tester) async {
+    create();
+    play();
+    // Normal pause with unchanged endpoint must stay silent.
+    playing = false;
+    aids.onPlaybackActiveChanged(false);
+    await tester.pump();
+    expect(toasts, isEmpty);
+
+    // Resume playback, then simulate mpv pausing immediately when default endpoint changes.
+    play();
+    probe.endpoint = 'speakers-usb';
+    playing = false;
+    aids.onPlaybackActiveChanged(false);
+    await tester.pump();
+    expect(toasts, hasLength(1));
+    expect(toasts.single.title, contains('音频'));
+
+    // Log arriving right after external pause still triggers disconnect handling.
+    toasts.clear();
+    now = now.add(const Duration(seconds: 3));
+    play();
+    playing = false;
+    aids.onPlaybackActiveChanged(false);
+    expect(aids.handleBackendLog(_log('AUDCLNT_E_DEVICE_INVALIDATED')), isTrue);
+    await tester.pump();
+    expect(toasts, hasLength(1));
+  });
 }
 
 BackendLogEntry _log(String message) => BackendLogEntry(

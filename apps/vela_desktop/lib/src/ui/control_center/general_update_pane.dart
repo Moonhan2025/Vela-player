@@ -201,7 +201,7 @@ class _GeneralUpdatePaneState extends State<GeneralUpdatePane> {
                 [
                   result.message,
                   ...result.warnings,
-                  if (result.needsReload) '请重启 Vela 以应用导入的配置。',
+                  if (result.needsReload) '配置已热刷新生效（如调整多开设置，重启后生效）。',
                 ].join('\n'),
                 style: controlCenterSecondaryText.copyWith(
                   color: result.success ? tokens.accentColor : kControlCenterDanger,
