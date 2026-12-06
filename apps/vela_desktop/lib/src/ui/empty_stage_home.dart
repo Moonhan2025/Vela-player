@@ -50,7 +50,10 @@ class EmptyStageHome extends StatelessWidget {
     final inheritedScope =
         context.dependOnInheritedWidgetOfExactType<VelaAppearanceScope>();
     final tokens = inheritedScope?.tokens ??
-        VelaVisualTokens.fromPreferences(appearancePreferences);
+        VelaVisualTokens.fromPreferences(
+          appearancePreferences,
+          runtimePreferences: controller.runtimePreferencesListenable.value,
+        );
     final oled = tokens.oledPureBlack || appearancePreferences.oledPureBlack;
     final tint = appearancePreferences.effectiveHomeAmbientTint
         ? ambientTintArgb

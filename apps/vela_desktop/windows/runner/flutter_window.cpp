@@ -843,14 +843,14 @@ void FlutterWindow::ExitPipIfActive() {
     return;
   }
   HWND hwnd = GetHandle();
+  if (HWND host = video_host_.GetHandle()) {
+    SetWindowPos(host, HWND_NOTOPMOST, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOREDRAW);
+  }
   if (hwnd != nullptr) {
     SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0,
                  SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     SetWindowPlacement(hwnd, &pip_saved_placement_);
-  }
-  if (HWND host = video_host_.GetHandle()) {
-    SetWindowPos(host, HWND_NOTOPMOST, 0, 0, 0, 0,
-                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
   }
   is_pip_ = false;
 }
@@ -887,14 +887,15 @@ bool FlutterWindow::TogglePictureInPicture() {
       const int height = static_cast<int>(width * 9.0 / 16.0);
       const int left = mi.rcWork.right - width - margin;
       const int top = mi.rcWork.bottom - height - margin;
-      // Picture-in-picture is a compact always-on-top player; the video host
-      // must be topmost as well so it stays glued behind the Flutter surface.
-      SetWindowPos(hwnd, HWND_TOPMOST, left, top, width, height,
-                   SWP_NOACTIVATE | SWP_FRAMECHANGED);
+      // Promote the video host to topmost BEFORE the Flutter window so
+      // SetWindowPos(hwnd, HWND_TOPMOST, ...) keeps Flutter above the host
+      // and never covers danmaku/OSD behind the opaque Vulkan surface.
       if (HWND host = video_host_.GetHandle()) {
         SetWindowPos(host, HWND_TOPMOST, 0, 0, 0, 0,
-                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOREDRAW);
       }
+      SetWindowPos(hwnd, HWND_TOPMOST, left, top, width, height,
+                   SWP_NOACTIVATE | SWP_FRAMECHANGED);
     }
   } else {
     ExitPipIfActive();
@@ -904,8 +905,15 @@ bool FlutterWindow::TogglePictureInPicture() {
   }
 
   EnableTransparentBackdrop();
-  SyncVideoHost();
+  SyncVideoHost(/*check_z_order=*/true);
+  if (IsWindowVisible(hwnd)) {
+    RedrawWindow(hwnd, nullptr, nullptr,
+                 RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN |
+                     RDW_UPDATENOW);
+    DwmFlush();
+  }
   EmitWindowStateIfChanged();
+  PlanBLog(L"togglePip is_pip=%d", is_pip_ ? 1 : 0);
   return is_pip_;
 }
 

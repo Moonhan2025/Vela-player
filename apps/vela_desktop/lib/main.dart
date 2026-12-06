@@ -147,16 +147,27 @@ class _VelaDesktopAppState extends State<VelaDesktopApp> {
         return ValueListenableBuilder<AppearancePreferences>(
           valueListenable: _appearance.preferencesListenable,
           child: shell,
-          builder: (context, appearance, shell) => VelaAppearanceScope(
-            tokens: VelaVisualTokens.fromPreferences(appearance),
-            child: MaterialApp(
-              title: 'Vela',
-              debugShowCheckedModeBanner: false,
-              theme: velaDesktopTheme(playback.fontConfig, appearance.accent),
-              themeAnimationDuration: Duration.zero,
-              home: shell,
-            ),
-          ),
+          builder: (context, appearance, shell) =>
+              ValueListenableBuilder<AppRuntimePreferences>(
+                valueListenable: widget.controller.runtimePreferencesListenable,
+                child: shell,
+                builder: (context, runtime, shell) => VelaAppearanceScope(
+                  tokens: VelaVisualTokens.fromPreferences(
+                    appearance,
+                    runtimePreferences: runtime,
+                  ),
+                  child: MaterialApp(
+                    title: 'Vela',
+                    debugShowCheckedModeBanner: false,
+                    theme: velaDesktopTheme(
+                      playback.fontConfig,
+                      appearance.accent,
+                    ),
+                    themeAnimationDuration: Duration.zero,
+                    home: shell,
+                  ),
+                ),
+              ),
         );
       },
     );

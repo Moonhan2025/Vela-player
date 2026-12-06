@@ -290,7 +290,10 @@ class EnhancementCoordinator {
       isCurrent: isCurrent,
     );
     if (_disposed || isCurrent?.call() == false) return null;
-    if (result != null && result.succeeded) _publishActiveSlot(result.targetSlot);
+    if (result != null && result.succeeded) {
+      _lastSwitchMs = result.elapsedMs;
+      _publishActiveSlot(result.targetSlot);
+    }
     _syncFilterFailure(checkForFailure: result?.succeeded == false);
     return result;
   }

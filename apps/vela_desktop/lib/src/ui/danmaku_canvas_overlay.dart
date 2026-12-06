@@ -481,19 +481,22 @@ class _DanmakuPainter extends CustomPainter {
     final now = _widget.positionProvider();
     final pipe = _widget.pipeline;
     final pipeline = pipe is VelaDanmakuPipeline ? pipe : null;
+    final previousLayout = layout;
     final engine = _ensureLayout(size, now, pipeline);
     final seek = pipeline?.seekRevision;
     final rate = pipeline?.playbackRate ?? 1;
+    final layoutRebuilt =
+        previousLayout != null && !identical(engine, previousLayout);
     final items = engine.advance(
       now,
       seek: _lastSeek != seek,
       rate: rate,
+      maxCandidates: layoutRebuilt ? 200 : 48,
     );
     _lastSeek = seek;
     firstActiveItemY = items.isEmpty ? null : items[0].y;
     rasterizedLastFrame = 0;
     final prewarmUntil = now + _prewarm * rate;
-    _prewarmSprites(engine, prewarmUntil, items.isEmpty ? _rasterQuota : 3);
 
     final clampedOpacity = _opacity!.clamp(0.0, 1.0);
     if (_lastImageOpacity != clampedOpacity) {
