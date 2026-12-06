@@ -8,9 +8,11 @@ import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
 
 import '../config/vela_data_dir.dart';
+import '../platform/win32_system_events.dart';
 import '../platform/win32_wake_lock.dart';
 import '../ui/vela_toast.dart';
 import 'app_settings_store.dart';
+import 'audio_coordinator.dart';
 
 /// Owns desktop playback aids and window geometry persistence.
 class SystemWatchAidsCoordinator {
@@ -22,16 +24,66 @@ class SystemWatchAidsCoordinator {
     Future<void> Function()? requestSystemSleep,
     this._screenshotDirectory,
     this._screenshotFallbackDirectory,
+    SystemAutoPausePolicy? autoPausePolicy,
+    SystemPlaybackEventProbe? eventProbe,
+    SystemImageClipboard? imageClipboard,
+    SystemFolderOpener? folderOpener,
+    this._audioCoordinator,
+    this._pausePlayback,
+    this._readPlaybackPreferences,
+    this._readIsPlaying,
+    this._publishActionToast,
+    DateTime Function()? now,
   }) : _wakeLock = wakeLock ?? Win32WakeLock(),
-       _onRequestSystemSleep = requestSystemSleep;
+       _onRequestSystemSleep = requestSystemSleep,
+       _autoPausePolicy = autoPausePolicy ?? SystemAutoPausePolicy(),
+       _eventProbe = eventProbe ?? (Platform.isWindows ? Win32SystemPlaybackEventProbe() : null),
+       _imageClipboard = imageClipboard ?? Win32SystemImageClipboard(),
+       _folderOpener = folderOpener ?? Win32SystemFolderOpener(),
+       _now = now ?? DateTime.now;
 
   final PlayerBackend _playerBackend;
   final AppSettingsStore _settingsStore;
   final void Function(String, {String? subtitle, VelaToastKind kind}) _publishToast;
+  final void Function(String, {
+    String? subtitle,
+    VelaToastKind kind,
+    required String actionLabel,
+    required VoidCallback onAction,
+  })? _publishActionToast;
   final Win32WakeLock _wakeLock;
   final Future<void> Function()? _onRequestSystemSleep;
   final Directory? _screenshotDirectory;
   final Directory? _screenshotFallbackDirectory;
+  final SystemAutoPausePolicy _autoPausePolicy;
+  final SystemPlaybackEventProbe? _eventProbe;
+  final SystemImageClipboard _imageClipboard;
+  final SystemFolderOpener _folderOpener;
+  final AudioCoordinator? _audioCoordinator;
+  final Future<void> Function()? _pausePlayback;
+  final PlaybackPreferences Function()? _readPlaybackPreferences;
+  final bool Function()? _readIsPlaying;
+  final DateTime Function() _now;
+
+  static const _probeInterval = Duration(milliseconds: 500);
+  static const _suspendTolerance = Duration(seconds: 4);
+  static final _deviceLoss = RegExp(
+    r'audclnt_e_device_invalidated|\bunplugged\b|'
+    r'\b(?:device|endpoint)(?: is| was)? (?:removed|lost|invalidated|disconnected|unavailable)\b|'
+    r'\b(?:removed|lost|invalidated|disconnected)\b.*\b(?:device|endpoint)\b',
+    caseSensitive: false,
+  );
+  final _stopwatch = Stopwatch();
+  Timer? _probeTimer;
+  bool _playbackActive = false;
+  bool _probing = false;
+  bool _handlingDecision = false;
+  int _mediaRevision = 0;
+  DateTime? _lastWallClock;
+  Duration? _lastAwakeTime;
+  Duration _lastElapsed = Duration.zero;
+  String? _endpointId;
+  List<String> _deviceNames = const [];
   final _sleepTimer = ValueNotifier(SleepTimerAction.off);
   bool _sleepTimerRunning = false;
   int _sleepTimerRevision = 0;
@@ -51,7 +103,178 @@ class SystemWatchAidsCoordinator {
 
   void onPlaybackActiveChanged(bool isPlaying) {
     if (_disposed) return;
+    _playbackActive = isPlaying && !_shuttingDown;
     _wakeLock.setPlaybackActive(isPlaying && !_shuttingDown);
+    _updateProbing();
+  }
+
+  /// Call after publishing a new playback preference snapshot.
+  void onPlaybackPreferencesChanged() => _updateProbing();
+
+  bool get _isPlaying => !_disposed && !_shuttingDown && _playbackActive &&
+      (_readIsPlaying?.call() ?? true);
+  PlaybackPreferences get _playbackPreferences =>
+      _readPlaybackPreferences?.call() ?? _settingsStore.playbackPreferences;
+
+  void _updateProbing() {
+    final probe = _eventProbe;
+    if (probe == null || !_isPlaying) {
+      _stopProbing();
+      return;
+    }
+    final prefs = _playbackPreferences;
+    if (!prefs.pauseOnSystemLock && !prefs.pauseOnAudioDeviceDisconnect) {
+      _stopProbing();
+      return;
+    }
+    if (!prefs.pauseOnAudioDeviceDisconnect) _endpointId = null;
+    if (_probeTimer != null) return;
+    // Lock state may have changed while playback was paused and probing off.
+    _autoPausePolicy.onSessionLockChanged(
+      locked: false, isPlaying: true, pauseOnLockEnabled: prefs.pauseOnSystemLock,
+    );
+    _stopwatch..reset()..start();
+    _lastElapsed = Duration.zero;
+    _lastWallClock = _now();
+    _lastAwakeTime = _readAwakeTime();
+    _endpointId = prefs.pauseOnAudioDeviceDisconnect
+        ? probe.readDefaultAudioRenderEndpointId() : null;
+    _deviceNames = _audioCoordinator?.currentDeviceNames ?? const [];
+    _probeTimer = Timer.periodic(_probeInterval, (timer) {
+      if (!_isPlaying) {
+        _stopProbing();
+        return;
+      }
+      if (!_probing && !_handlingDecision) unawaited(_probe(probe, timer));
+    });
+  }
+
+  void _stopProbing() {
+    _probeTimer?.cancel();
+    _probeTimer = null;
+    _stopwatch.stop();
+  }
+
+  Duration? _readAwakeTime() {
+    final probe = _eventProbe;
+    return probe is Win32SystemPlaybackEventProbe ? probe.readAwakeTime() : null;
+  }
+
+  Future<void> _probe(SystemPlaybackEventProbe probe, Timer timer) async {
+    _probing = true;
+    try {
+      final now = _now();
+      final elapsed = _stopwatch.elapsed;
+      final awakeTime = _readAwakeTime();
+      final previousAwakeTime = _lastAwakeTime;
+      final stopwatchDelta = elapsed - _lastElapsed;
+      final awakeDelta = awakeTime != null && previousAwakeTime != null
+          ? awakeTime - previousAwakeTime : stopwatchDelta;
+      final wallDelta = now.difference(_lastWallClock!);
+      _lastWallClock = now;
+      _lastElapsed = elapsed;
+      _lastAwakeTime = awakeTime;
+      final prefs = _playbackPreferences;
+      if (prefs.pauseOnSystemLock) {
+        if (wallDelta > awakeDelta + _suspendTolerance ||
+            stopwatchDelta > awakeDelta + _suspendTolerance) {
+          await _applyDecision(_autoPausePolicy.onSystemSuspendOrResume(
+            isPlaying: true, pauseOnLockEnabled: true,
+          ));
+          return;
+        }
+        final locked = probe.isSessionLocked();
+        if (locked != null) {
+          final decision = _autoPausePolicy.onSessionLockChanged(
+            locked: locked, isPlaying: true, pauseOnLockEnabled: true,
+          );
+          if (decision.shouldPause) {
+            await _applyDecision(decision);
+            return;
+          }
+        }
+      }
+      if (!prefs.pauseOnAudioDeviceDisconnect) return;
+      final endpoint = probe.readDefaultAudioRenderEndpointId();
+      final audio = _audioCoordinator;
+      if (audio != null && audio.configuredDeviceName != 'auto') {
+        await audio.refreshAudioDevices();
+      }
+      if (!identical(_probeTimer, timer) || !_isPlaying) return;
+      await _evaluateAudioEndpoint(endpoint, now);
+    } catch (_) {
+      // System event probes and playback commands can fail during shutdown.
+    } finally {
+      _probing = false;
+    }
+  }
+
+  /// Returns true when the disconnect log is handled by the system policy.
+  bool handleBackendLog(BackendLogEntry entry) {
+    final prefix = entry.prefix.trim().toLowerCase();
+    if (!_isPlaying || (prefix != 'ao/wasapi' && prefix != 'ao') ||
+        !_deviceLoss.hasMatch(entry.message)) {
+      return false;
+    }
+    unawaited(_evaluateAudioEndpoint(_endpointId, _now(), backendReportedDeviceLost: true));
+    return true;
+  }
+
+  Future<void> _evaluateAudioEndpoint(String? endpoint, DateTime now, {
+    bool backendReportedDeviceLost = false,
+  }) async {
+    if (_handlingDecision) return;
+    final audio = _audioCoordinator;
+    final devices = audio?.currentDeviceNames ?? const <String>[];
+    final configuredDevice = audio?.configuredDeviceName ?? 'auto';
+    // A failed query is unknown. Keep the last successful endpoint sample.
+    final knownEndpoint = endpoint ?? _endpointId;
+    final decision = _autoPausePolicy.onAudioEndpointChanged(
+      previousDefaultEndpointId: _endpointId,
+      currentDefaultEndpointId: knownEndpoint,
+      previousDeviceNames: _deviceNames,
+      currentDeviceNames: devices,
+      configuredDeviceName: configuredDevice,
+      isPlaying: _isPlaying,
+      pauseOnDisconnectEnabled: _playbackPreferences.pauseOnAudioDeviceDisconnect,
+      wasapiExclusiveActive: audio?.isWasapiExclusiveActive ?? false,
+      spdifActive: audio?.isSpdifActive ?? false,
+      now: now,
+      backendReportedDeviceLost: backendReportedDeviceLost,
+    );
+    final configuredDeviceLost = configuredDevice != 'auto' &&
+        (!devices.contains(configuredDevice) || backendReportedDeviceLost);
+    _endpointId = knownEndpoint;
+    _deviceNames = devices;
+    await _applyDecision(decision, configuredDeviceLost: configuredDeviceLost);
+  }
+
+  Future<void> _applyDecision(SystemAutoPauseDecision decision, {
+    bool configuredDeviceLost = false,
+  }) async {
+    if (_handlingDecision || (!decision.shouldPause && !decision.requiresAudioSafeFallback)) return;
+    _handlingDecision = true;
+    final revision = _mediaRevision;
+    bool isCurrent() => !_disposed && !_shuttingDown && revision == _mediaRevision;
+    try {
+      if (decision.shouldPause) {
+        await (_pausePlayback ?? _playerBackend.pause)();
+        if (!isCurrent()) return;
+        onPlaybackActiveChanged(false);
+      }
+      final fellBack = decision.requiresAudioSafeFallback &&
+          (await _audioCoordinator?.handleAudioOutputDisconnected(
+            configuredDeviceLost: configuredDeviceLost,
+          ) ?? false);
+      final title = decision.toastTitle;
+      if (decision.shouldPause && isCurrent() && title != null) {
+        _publishToast(title, subtitle: fellBack ? '已切换至安全音频输出' : decision.toastSubtitle);
+      }
+    } catch (_) {
+      // A playback command can race release of the backend.
+    } finally {
+      _handlingDecision = false;
+    }
   }
 
   void onMediaCompleted({
@@ -61,6 +284,7 @@ class SystemWatchAidsCoordinator {
     required Future<void> Function() releasePlayback,
     required Future<void> Function() quitApp,
   }) {
+    onPlaybackActiveChanged(false);
     final action = _sleepTimer.value;
     if (_disposed || action == SleepTimerAction.off ||
         _sleepTimerRunning || !canStart()) {
@@ -109,6 +333,8 @@ class SystemWatchAidsCoordinator {
   }
 
   void onMediaClosed() {
+    _mediaRevision++;
+    _autoPausePolicy.reset();
     onPlaybackActiveChanged(false);
     cancelWindowBoundsSave();
   }
@@ -123,8 +349,10 @@ class SystemWatchAidsCoordinator {
     required bool includeSubtitles,
     required bool Function() isCurrent,
     required Future<void> Function(Future<void> Function()) serialize,
+    bool copyToClipboard = false,
   }) async {
-    if (_disposed || !isCurrent()) return null;
+    bool canContinue() => !_disposed && !_shuttingDown && isCurrent();
+    if (!canContinue()) return null;
     final profile = Platform.environment['USERPROFILE']?.trim();
     final primary = _screenshotDirectory ??
         (profile == null || profile.isEmpty
@@ -136,7 +364,7 @@ class SystemWatchAidsCoordinator {
     String? savedPath;
     await serialize(() async {
       for (final directory in {if (primary != null) primary.path, fallback.path}) {
-        if (!isCurrent()) return;
+        if (!canContinue()) return;
         try {
           await Directory(directory).create(recursive: true);
           var timestamp = DateTime.now();
@@ -145,28 +373,59 @@ class SystemWatchAidsCoordinator {
             timestamp = timestamp.add(const Duration(milliseconds: 1));
             file = _screenshotFile(directory, timestamp);
           }
-          if (!isCurrent()) return;
+          if (!canContinue()) return;
           await _playerBackend.sendEngineCommand([
             'screenshot-to-file', file.path, mode,
           ]);
           if (await file.exists() && await file.length() > 0) {
             savedPath = file.path;
-            _publishToast(
-              '截图已保存',
-              subtitle: p.basename(file.path),
-              kind: VelaToastKind.success,
-            );
-            return;
+            break;
           }
         } catch (_) {
           // Directory creation and the engine write can each fail.
         }
       }
-      if (isCurrent()) {
+      if (!canContinue()) return;
+      final path = savedPath;
+      if (path == null) {
         _publishToast('截图保存失败', kind: VelaToastKind.error);
+        return;
       }
+      var copied = false;
+      if (copyToClipboard) {
+        try {
+          copied = await _imageClipboard.copyImageFileToClipboard(path);
+        } catch (_) {
+          // A platform adapter failure leaves the saved screenshot available.
+        }
+      }
+      if (!canContinue()) return;
+      final basename = p.basename(path);
+      final subtitle = copied ? '$basename · 已复制到剪贴板' : basename;
+      final publish = _publishActionToast;
+      if (publish == null) {
+        _publishToast('截图已保存', subtitle: subtitle, kind: VelaToastKind.success);
+        return;
+      }
+      publish(
+        '截图已保存',
+        subtitle: subtitle,
+        kind: VelaToastKind.success,
+        actionLabel: '打开目录',
+        onAction: () {
+          if (!_disposed && !_shuttingDown) unawaited(_revealScreenshot(path));
+        },
+      );
     });
     return savedPath;
+  }
+
+  Future<void> _revealScreenshot(String path) async {
+    try {
+      await _folderOpener.revealFileInFolder(path);
+    } catch (_) {
+      // Explorer is optional once the screenshot has been saved.
+    }
   }
 
   File _screenshotFile(String directory, DateTime time) {
@@ -297,6 +556,7 @@ class SystemWatchAidsCoordinator {
   void dispose() {
     if (_disposed) return;
     _disposed = true;
+    _stopProbing();
     _wakeLock.dispose();
     cancelWindowBoundsSave();
     _sleepTimer.dispose();

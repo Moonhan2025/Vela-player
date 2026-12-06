@@ -23,6 +23,8 @@ class VelaToastMessage {
     this.subtitle,
     this.kind = VelaToastKind.info,
     this.duration = const Duration(milliseconds: 2800),
+    this.actionLabel,
+    this.onAction,
   });
 
   final int id;
@@ -30,6 +32,8 @@ class VelaToastMessage {
   final String? subtitle;
   final VelaToastKind kind;
   final Duration duration;
+  final String? actionLabel;
+  final VoidCallback? onAction;
 }
 
 /// Stage 0 (`uosc_danmaku/modules/render.lua`) style left-sliding translucent
@@ -63,8 +67,15 @@ class _VelaLeftSlideToastState extends State<VelaLeftSlideToast>
   @override
   void initState() {
     super.initState();
+    _anim.addStatusListener(_handleAnimStatus);
     if (widget.toast != null) {
       _showToast(widget.toast!);
+    }
+  }
+
+  void _handleAnimStatus(AnimationStatus status) {
+    if (status == AnimationStatus.dismissed && mounted) {
+      setState(() {});
     }
   }
 
@@ -137,8 +148,10 @@ class _VelaLeftSlideToastState extends State<VelaLeftSlideToast>
 
     final tokens = VelaAppearanceScope.of(context);
     final accent = _accentColor(msg.kind, tokens.accentColor);
+    final hasAction = msg.actionLabel != null && msg.onAction != null;
 
     return IgnorePointer(
+      ignoring: !hasAction,
       child: AnimatedBuilder(
         animation: _anim,
         builder: (context, child) {
@@ -213,6 +226,28 @@ class _VelaLeftSlideToastState extends State<VelaLeftSlideToast>
                           ],
                         ),
                       ),
+                      if (hasAction) ...[
+                        const SizedBox(width: 10),
+                        Center(
+                          child: TextButton(
+                            onPressed: () {
+                              if (_anim.status == AnimationStatus.reverse || _anim.isDismissed) return;
+                              _hideTimer?.cancel();
+                              unawaited(_anim.reverse());
+                              msg.onAction?.call();
+                            },
+                            style: TextButton.styleFrom(
+                              foregroundColor: tokens.accentColor,
+                              side: BorderSide(color: tokens.accentColor.withValues(alpha: 0.45)),
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                              minimumSize: Size.zero,
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                              textStyle: const TextStyle(fontSize: 11.5),
+                            ),
+                            child: Text(msg.actionLabel!),
+                          ),
+                        ),
+                      ],
                     ],
                   ),
                 ),

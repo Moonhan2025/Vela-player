@@ -50,12 +50,22 @@ final class AudioCoordinator {
   ValueListenable<AudioPipelineResolution> get resolutionNotifier => _resolution;
   ValueListenable<double> get delaySecondsNotifier => _delaySeconds;
   ValueListenable<bool> get exclusiveFallbackActiveNotifier => _exclusiveFallback;
+  bool get isWasapiExclusiveActive => !_disposed && _backendReady &&
+      _resolution.value.effectiveExclusive;
+  bool get isSpdifActive => !_disposed && _backendReady &&
+      _resolution.value.effectiveSpdif;
+  String get configuredDeviceName => _preferences.value.deviceName;
+  List<String> get currentDeviceNames => List<String>.unmodifiable(
+    _devices.value.map((device) => device.name),
+  );
 
   Future<void>? _pending;
   Future<void>? _load;
   bool _loaded = false;
   bool _backendReady = false;
   bool _disposed = false;
+  bool _useDefaultAfterDisconnect = false;
+  bool _bypassSpdifAfterDisconnect = false;
   bool _preserveFutureSchema = false;
   int _mediaGeneration = -1;
   int _delayRestoreGeneration = -1;
@@ -136,7 +146,10 @@ final class AudioCoordinator {
     _delayRestoreGeneration = generation;
     return _serial(() async {
       if (generation != _mediaGeneration) return;
-      // Reassert the device delay for each media; the output options stay put.
+      if (_useDefaultAfterDisconnect || _bypassSpdifAfterDisconnect || _exclusiveFallback.value) {
+        await _applyPipeline();
+      }
+      // Reassert the effective device delay for each media.
       _appliedMpvProperties.remove('audio-delay');
       await _applyDelay();
     });
@@ -150,15 +163,15 @@ final class AudioCoordinator {
     try {
       raw = await _backend.getEngineProperty('audio-device-list');
     } catch (_) {
-      // The picker can still offer the default device on alternate backends.
+      return;
     }
-    if (_disposed) return;
+    if (_disposed || raw == null || raw.isEmpty) return;
     final devices = AudioDeviceInfo.parseMpvDeviceList(raw);
     if (!listEquals(devices, _devices.value)) _devices.value = devices;
   }
 
   Future<void> setAudioDevice(String deviceName) =>
-      _change((p) => p.copyWith(deviceName: deviceName));
+      _change((p) => p.copyWith(deviceName: deviceName), retryDevice: true);
 
   Future<void> setVolumeMax(int volumeMax) =>
       _change((p) => p.copyWith(volumeMax: volumeMax), clampVolume: true);
@@ -191,7 +204,7 @@ final class AudioCoordinator {
   );
 
   Future<void> setSpdifEnabled(bool enabled) =>
-      _change((p) => p.copyWith(spdifEnabled: enabled));
+      _change((p) => p.copyWith(spdifEnabled: enabled), retrySpdif: true);
 
   Future<void> setEqPreset(AudioEqPreset preset) => _change((p) => p.copyWith(
     eq: p.eq.copyWith(
@@ -227,6 +240,8 @@ final class AudioCoordinator {
   Future<void> _change(
     AudioPreferences Function(AudioPreferences) update, {
     bool retryExclusive = false,
+    bool retryDevice = false,
+    bool retrySpdif = false,
     bool clampVolume = false,
   }) {
     final loading = load();
@@ -237,10 +252,13 @@ final class AudioCoordinator {
       final next = update(previous);
       if (previous.deviceName != next.deviceName ||
           previous.wasapiExclusiveEnabled != next.wasapiExclusiveEnabled ||
+          (retryDevice && _useDefaultAfterDisconnect) ||
           (retryExclusive && _exclusiveFallback.value)) {
         _exclusiveAttempt++;
         _exclusiveFallback.value = false;
       }
+      if (retryDevice) _useDefaultAfterDisconnect = false;
+      if (retrySpdif) _bypassSpdifAfterDisconnect = false;
       _preferences.value = next;
       _publishDelay();
       await _applyPipeline();
@@ -262,10 +280,16 @@ final class AudioCoordinator {
   }
 
   Future<void> _applyDelay() =>
-      _tryProperty('audio-delay', _delaySeconds.value.toString());
+      _tryProperty('audio-delay', (_useDefaultAfterDisconnect
+          ? _preferences.value.delayForDevice('auto') : _delaySeconds.value).toString());
 
   AudioPipelineResolution _resolve() => AudioPipelinePolicy.resolve(
-    preferences: _preferences.value,
+    preferences: _useDefaultAfterDisconnect || _bypassSpdifAfterDisconnect
+        ? _preferences.value.copyWith(
+            deviceName: _useDefaultAfterDisconnect ? 'auto' : null,
+            spdifEnabled: _bypassSpdifAfterDisconnect ? false : null,
+          )
+        : _preferences.value,
     playbackRate: _rate,
     exclusiveFallbackActive: _exclusiveFallback.value,
   );
@@ -377,22 +401,57 @@ final class AudioCoordinator {
     return true;
   }
 
-  Future<void> _fallBackToShared() async {
+  Future<bool> handleAudioOutputDisconnected({bool configuredDeviceLost = false}) async {
+    var applied = false;
+    await _serial(() async {
+      if (!_backendReady) return;
+      final exclusive = isWasapiExclusiveActive;
+      final spdif = _preferences.value.spdifEnabled && !_bypassSpdifAfterDisconnect;
+      final switchDevice = configuredDeviceLost && configuredDeviceName != 'auto' &&
+          !_useDefaultAfterDisconnect;
+      if (!exclusive && !spdif && !switchDevice) return;
+
+      if (spdif) _bypassSpdifAfterDisconnect = true;
+      if (switchDevice) _useDefaultAfterDisconnect = true;
+      final shared = !exclusive || await _fallBackToShared(announce: false);
+      final pcm = !spdif || await _writeSafeOutputProperty('audio-spdif', '');
+      final defaultDevice = !switchDevice || await _writeSafeOutputProperty('audio-device', 'auto');
+      if (_disposed) return;
+      _resolution.value = _resolve();
+      if (spdif) await _tryProperty('af', _resolve().mpvProperties['af']!);
+      if (switchDevice) await _applyDelay();
+      await _refreshDevices();
+      for (final name in const ['audio-exclusive', 'audio-spdif', 'audio-device']) {
+        _appliedMpvProperties.remove(name);
+      }
+      applied = !_disposed && shared && pcm && defaultDevice;
+    });
+    return applied;
+  }
+
+  Future<bool> _fallBackToShared({bool announce = true}) async {
     if (_disposed || !_preferences.value.wasapiExclusiveEnabled ||
         _exclusiveFallback.value) {
-      return;
+      return false;
     }
     _exclusiveFallback.value = true;
     _resolution.value = _resolve();
-    _appliedMpvProperties.remove('audio-exclusive');
-    await _tryProperty('audio-exclusive', 'no');
-    if (!_disposed && _appliedMpvProperties['audio-exclusive'] != 'no') {
-      await _tryProperty('audio-exclusive', 'no');
+    final applied = await _writeSafeOutputProperty('audio-exclusive', 'no');
+    if (!_disposed && announce) {
+      onToast?.call(applied
+          ? '独占音频不可用，已切换至共享模式'
+          : '独占音频不可用，无法切换至共享模式');
     }
-    if (_disposed) return;
-    onToast?.call(_appliedMpvProperties['audio-exclusive'] == 'no'
-        ? '独占音频不可用，已切换至共享模式'
-        : '独占音频不可用，无法切换至共享模式');
+    return applied;
+  }
+
+  Future<bool> _writeSafeOutputProperty(String name, String value) async {
+    _appliedMpvProperties.remove(name);
+    await _tryProperty(name, value);
+    if (!_disposed && _appliedMpvProperties[name] != value) {
+      await _tryProperty(name, value);
+    }
+    return !_disposed && _appliedMpvProperties[name] == value;
   }
 
   Future<void> dispose() {
