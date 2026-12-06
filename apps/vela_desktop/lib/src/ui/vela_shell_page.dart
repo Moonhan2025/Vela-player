@@ -950,6 +950,8 @@ class _VelaShellPageState extends State<VelaShellPage>
         _bumpOsdVisibility();
       case ShortcutAction.openDiagnostics:
         _toggleDiagnosticsCenter();
+      case ShortcutAction.openCommandPalette:
+        break;
       case ShortcutAction.emergencyPassthrough:
       case ShortcutAction.switchQualitySlot1:
       case ShortcutAction.switchQualitySlot2:
