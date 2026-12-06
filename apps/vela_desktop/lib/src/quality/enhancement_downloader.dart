@@ -42,6 +42,7 @@ class EnhancementDownloader {
     this.retryBaseDelay = const Duration(milliseconds: 500),
     this.progressInterval = const Duration(milliseconds: 100),
     this.progressMinBytes = 256 * 1024,
+    this.rateWindowMs = 2000,
   }) : _httpClientFactory = httpClientFactory ?? HttpClient.new;
 
   final String cacheDir;
@@ -53,6 +54,7 @@ class EnhancementDownloader {
   final Duration retryBaseDelay;
   final Duration progressInterval;
   final int progressMinBytes;
+  final int rateWindowMs;
 
   static const Set<int> _redirectCodes = <int>{301, 302, 303, 307, 308};
 
@@ -648,6 +650,8 @@ class EnhancementDownloader {
       mode: appendMode ? FileMode.append : FileMode.write,
     );
     final stopwatch = Stopwatch()..start();
+    final rateWindow = TransferRateWindow(windowMs: rateWindowMs);
+    rateWindow.record(elapsedMs: 0, cumulativeBytes: 0);
     var received = writeOffset;
     var sessionBytes = 0;
     var bytesSinceEmit = 0;
@@ -682,10 +686,13 @@ class EnhancementDownloader {
         bytesSinceEmit += chunk.length;
 
         final nowMs = stopwatch.elapsedMilliseconds;
+        final speed = rateWindow.record(
+          elapsedMs: nowMs,
+          cumulativeBytes: sessionBytes,
+        );
         final elapsedIntervalMs = nowMs - lastEmitElapsedMs;
         if (elapsedIntervalMs >= progressInterval.inMilliseconds ||
             bytesSinceEmit >= progressMinBytes) {
-          final speed = nowMs > 0 ? ((sessionBytes * 1000) ~/ nowMs) : 0;
           onProgress(
             receivedBytes: received,
             totalBytes: expectedSize,
@@ -698,7 +705,10 @@ class EnhancementDownloader {
       }
       await raf.flush();
       final totalMs = stopwatch.elapsedMilliseconds;
-      final finalSpeed = totalMs > 0 ? ((sessionBytes * 1000) ~/ totalMs) : 0;
+      final finalSpeed = rateWindow.record(
+        elapsedMs: totalMs,
+        cumulativeBytes: sessionBytes,
+      );
       onProgress(
         receivedBytes: received,
         totalBytes: expectedSize,

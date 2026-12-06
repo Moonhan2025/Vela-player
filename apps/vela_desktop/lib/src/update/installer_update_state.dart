@@ -66,6 +66,7 @@ class InstallerUpdateState {
           'checksum' => '安装包 SHA-256 校验失败，安装未开始',
           'protected' => '应用目录与受保护的数据目录重叠，安装未开始',
           'handoff' => '无法交接安装程序',
+          'relaunch' => '安装已完成，但自动重启新版本失败',
           _ => int.tryParse(code) == null ? null : '安装失败（退出码 $code）',
         };
       } else {

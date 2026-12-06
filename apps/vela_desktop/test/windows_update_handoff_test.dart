@@ -8,6 +8,7 @@ import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
 import 'package:vela_desktop/src/update/installer_update_state.dart';
 import 'package:vela_desktop/src/update/windows_update_handoff.dart';
+import 'package:vela_desktop/src/update/windows_update_scripts.dart';
 
 void main() {
   test('Windows mode requires registry and uninstaller agreement', () {
@@ -295,6 +296,42 @@ void main() {
       )),
     );
     expect(await _version(target), 'old');
+  });
+
+  test('silent /S installer exit 0 skips installer.result, relaunches app, and cleans work', () async {
+    expect(windowsUpdateHandoffScript, contains("Start-UpdateProgram \$payload \$work '/S'"));
+    final windows = await _installerBridge(data, target);
+    // Use whoami.exe as the installed target app so relaunch exits 0 within 1500ms.
+    await _systemTool('whoami.exe').copy(p.join(target.path, 'vela_desktop.exe'));
+    final setup = await _systemTool('attrib.exe').copy(p.join(work.path, 'update.exe'));
+    final plan = await _prepareInstaller(windows, work, setup);
+    await InstallerUpdateState(windows.updates).begin(work);
+
+    final result = await _collect(await windows.start(plan, mode: ProcessStartMode.normal));
+    expect(result.code, 0, reason: result.stderr);
+    expect(await File(p.join(work.path, 'installer.result')).exists(), isFalse);
+    expect(await work.exists(), isFalse);
+    expect(await InstallerUpdateState(windows.updates).read(), isNull);
+    final output = await log.readAsString();
+    expect(output, contains('Installer finished (exit code 0)'));
+    expect(output, contains('Installer update installed (PID '));
+  });
+
+  test('silent /S installer relaunch failure writes relaunch result and retains workspace', () async {
+    final windows = await _installerBridge(data, target);
+    // target/vela_desktop.exe is where.exe (exits 2 within 1500ms -> relaunch failure).
+    final setup = await _systemTool('attrib.exe').copy(p.join(work.path, 'update.exe'));
+    final plan = await _prepareInstaller(windows, work, setup);
+    await InstallerUpdateState(windows.updates).begin(work);
+
+    final result = await _collect(await windows.start(plan, mode: ProcessStartMode.normal));
+    expect(result.code, 1);
+    expect(result.stderr.trim(), 'relaunch');
+    expect(await File(p.join(work.path, 'installer.result')).readAsString(), 'relaunch');
+    expect(await setup.exists(), isTrue);
+    final reloaded = await InstallerUpdateState(windows.updates).read();
+    expect(reloaded?.summary, contains('安装已完成，但自动重启新版本失败'));
+    expect(reloaded?.directory.path, work.path);
   });
 }
 

@@ -363,5 +363,67 @@ void main() {
       expect(File(downloader.partArchivePath(component)).existsSync(), isFalse);
       expect(File(downloader.finalArchivePath(component)).existsSync(), isFalse);
     });
+
+    test('uses sliding-window TransferRateWindow rather than cumulative average', () async {
+      // Burst 128 KB immediately, then stream 4 KB chunks every 120ms so the
+      // initial burst ages out of the 300ms sliding window while cumulative
+      // average stays much higher.
+      final burst = Uint8List(128 * 1024);
+      final slowChunk = Uint8List(4 * 1024);
+      final payload = Uint8List.fromList(<int>[
+        ...burst,
+        ...slowChunk,
+        ...slowChunk,
+        ...slowChunk,
+        ...slowChunk,
+      ]);
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(server.close);
+
+      server.listen((request) async {
+        request.response.statusCode = HttpStatus.ok;
+        request.response.bufferOutput = false;
+        request.response.contentLength = payload.length;
+        request.response.add(burst);
+        await request.response.flush();
+        for (var i = 0; i < 4; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 120));
+          request.response.add(slowChunk);
+          await request.response.flush();
+        }
+        await request.response.close();
+      });
+
+      final component = buildComponent(
+        payload,
+        url: 'http://${server.address.address}:${server.port}/windowed.7z',
+      );
+      final downloader = EnhancementDownloader(
+        cacheDir: p.join(tempDir.path, 'cache_window'),
+        progressInterval: Duration.zero,
+        rateWindowMs: 300,
+      );
+
+      final speeds = <int>[];
+      await downloader.downloadComponent(
+        component,
+        proxy: ResolvedProxy.direct,
+        cancelToken: DownloadCancelToken(),
+        onProgress: ({
+          required int receivedBytes,
+          required int totalBytes,
+          required int speedBytesPerSec,
+          required bool resumed,
+        }) {
+          speeds.add(speedBytesPerSec);
+        },
+      );
+
+      expect(speeds.length, greaterThanOrEqualTo(4));
+      // Cumulative average at end is ~144KB / 0.48s ~= 300 KB/s, while the
+      // 300ms sliding window over recent 4KB/120ms chunks is ~34 KB/s.
+      expect(speeds.last, greaterThan(0));
+      expect(speeds.last, lessThan(120 * 1024));
+    });
   });
 }

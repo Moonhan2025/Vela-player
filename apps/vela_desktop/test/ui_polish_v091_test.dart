@@ -352,6 +352,7 @@ void main() {
 
       expect(find.byIcon(Icons.arrow_back_ios_new_rounded), findsNothing);
       expect(find.byIcon(Icons.picture_in_picture_alt_rounded), findsNothing);
+      expect(find.byKey(const ValueKey<String>('titlebar-screenshot-action')), findsNothing);
       expect(find.text('Vela'), findsNothing);
       expect(find.byIcon(Icons.remove), findsOneWidget);
       expect(find.byIcon(Icons.crop_square), findsOneWidget);
@@ -387,6 +388,7 @@ void main() {
       final pipIconFinder = find.byIcon(Icons.picture_in_picture_alt_rounded);
       expect(backIconFinder, findsOneWidget);
       expect(pipIconFinder, findsOneWidget);
+      expect(find.byKey(const ValueKey<String>('titlebar-screenshot-action')), findsOneWidget);
       expect(find.text('TitleBar Test.mkv'), findsOneWidget);
 
       final backActionRect = tester.getRect(

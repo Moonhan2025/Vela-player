@@ -182,7 +182,11 @@ class VelaSelfUpdateController {
         proxy: proxy,
         cancelToken: token,
         onProgress: ({required receivedBytes, required totalBytes, required speedBytesPerSec, required resumed}) {
-          _emit(_progress.value.copyWith(receivedBytes: receivedBytes, totalBytes: totalBytes));
+          _emit(_progress.value.copyWith(
+            receivedBytes: receivedBytes,
+            totalBytes: totalBytes,
+            bytesPerSecond: speedBytesPerSec,
+          ));
         },
         onVerifying: () => _phase(UpdatePhase.verifying),
       );
@@ -352,6 +356,7 @@ class VelaSelfUpdateController {
       final (code, message) = _describeFailure(error);
       _emit(_progress.value.copyWith(
         phase: UpdatePhase.failed,
+        bytesPerSecond: null,
         errorCode: cancelled ? 'cancelled' : code,
         errorMessage: cancelled ? '更新已取消，可以重试' : message,
         canRetry: true,
@@ -399,11 +404,22 @@ class VelaSelfUpdateController {
   }
 
   void _phase(UpdatePhase phase) => _emit(_progress.value.copyWith(
-    phase: phase, errorCode: null, errorMessage: null, canRetry: false,
+    phase: phase,
+    bytesPerSecond: phase == UpdatePhase.downloading
+        ? _progress.value.bytesPerSecond
+        : null,
+    errorCode: null,
+    errorMessage: null,
+    canRetry: false,
   ));
 
   void _emit(UpdateProgressSnapshot value) {
-    if (!_disposed) _progress.value = value;
+    if (_disposed) return;
+    _progress.value = value.phase == UpdatePhase.downloading
+        ? value
+        : (value.bytesPerSecond == null
+            ? value
+            : value.copyWith(bytesPerSecond: null));
   }
 
   void dispose() {

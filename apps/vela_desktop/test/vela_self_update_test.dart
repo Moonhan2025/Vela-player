@@ -434,6 +434,39 @@ New-Item -ItemType Junction -Path $Path -Target $Target | Out-Null
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
   });
+
+  test('download emits sliding-window bytesPerSecond and clears it outside downloading', () async {
+    final sandbox = await _sandbox();
+    final downloader = _ControlledDownloader();
+    final controller = await _controller(
+      sandbox,
+      release: _release(Uri.parse('https://fixture.invalid')),
+      downloader: (path) => downloader..outputDir = path,
+    );
+    final downloadingRates = <int?>[];
+    final nonDownloadingRates = <int?>[];
+    controller.progress.addListener(() {
+      final snap = controller.progress.value;
+      if (snap.phase == UpdatePhase.downloading) {
+        downloadingRates.add(snap.bytesPerSecond);
+      } else {
+        nonDownloadingRates.add(snap.bytesPerSecond);
+      }
+    });
+
+    await controller.check();
+    final dlFuture = controller.download();
+    await downloader.started.future;
+    expect(downloadingRates, contains(10));
+    controller.cancel();
+    await dlFuture;
+    expect(controller.progress.value.phase, UpdatePhase.failed);
+    expect(nonDownloadingRates.whereType<int>(), isEmpty);
+
+    await controller.retry();
+    expect(controller.progress.value.phase, UpdatePhase.readyToApply);
+    expect(nonDownloadingRates.whereType<int>(), isEmpty);
+  });
 }
 
 Future<Directory> _sandbox() async {

@@ -157,10 +157,11 @@ function Wait-ForUpdateProcesses {
     throw 'ownerTimeout'
 }
 
-function Start-UpdateProgram([string]$Path, [string]$WorkingDirectory) {
+function Start-UpdateProgram([string]$Path, [string]$WorkingDirectory, [string]$Arguments = '') {
     $info = [Diagnostics.ProcessStartInfo]::new($Path)
     $info.UseShellExecute = $false
     $info.WorkingDirectory = $WorkingDirectory
+    if ($Arguments) { $info.Arguments = $Arguments }
     return [Diagnostics.Process]::Start($info)
 }
 
@@ -216,59 +217,77 @@ try {
     if ($installer) {
         if (Test-UpdateProcesses) { throw 'ownerTimeout' }
         $env:VELA_UPDATE_TARGET = $target
-        $setup = Start-UpdateProgram $payload $work
+        $setup = Start-UpdateProgram $payload $work '/S'
         try {
             Write-UpdateLog "Installer started (PID $($setup.Id))"
             $setup.WaitForExit()
             $code = $setup.ExitCode
         } finally { $setup.Dispose() }
-        Write-InstallerResult $code
-        Write-UpdateLog "Installer finished (exit code $code)"
-        exit $code
-    }
-
-    $id = [IO.Path]::GetFileName($work)
-    $backup = [IO.Path]::Combine($parent.FullName, ".update_backup_$id")
-    $incoming = [IO.Path]::Combine($parent.FullName, ".update_incoming_$id")
-    if ((Test-Path -LiteralPath $backup) -or (Test-Path -LiteralPath $incoming)) {
-        throw 'Update transaction directories already exist'
-    }
-    [void][IO.Directory]::CreateDirectory($incoming)
-    $ownsIncoming = $true
-    $extract = [IO.Path]::Combine($work, 'extract.ps1')
-    & $extract -Archive $payload -Destination $incoming
-    $entries = @(Get-ChildItem -LiteralPath $incoming -Force)
-    $incomingRoot = $incoming
-    if ($entries.Count -eq 1 -and $entries[0] -is [IO.DirectoryInfo]) {
-        $incomingRoot = $entries[0].FullName
-    }
-    Assert-Application $incomingRoot
-    Assert-Unlinked $incomingRoot -Tree
-    Assert-PortableTarget
-    if (Test-UpdateProcesses) { throw 'ownerTimeout' }
-    [IO.Directory]::Move($target, $backup)
-    $oldMoved = $true
-    [IO.Directory]::Move($incomingRoot, $target)
-    $newMoved = $true
-    $ownsIncoming = $incomingRoot -ne $incoming
-    $launched = Start-UpdateProgram ([IO.Path]::Combine($target, $application)) $target
-    try {
-        if ($launched.WaitForExit(1500) -and $launched.ExitCode -ne 0) {
-            throw 'New Vela failed during startup'
+        if ($code -ne 0) {
+            Write-InstallerResult $code
+            Write-UpdateLog "Installer finished (exit code $code)"
+            exit $code
         }
-        $started = $launched.Id
-    } finally { $launched.Dispose() }
-    Write-UpdateLog "Portable update installed (PID $started)"
+        Write-UpdateLog "Installer finished (exit code $code)"
+        $launched = $null
+        try {
+            $launched = Start-UpdateProgram ([IO.Path]::Combine($target, $application)) $target
+            if ($launched.WaitForExit(1500) -and $launched.ExitCode -ne 0) {
+                throw 'relaunch'
+            }
+            $started = $launched.Id
+        } catch {
+            throw 'relaunch'
+        } finally {
+            if ($launched) { $launched.Dispose() }
+        }
+        Write-UpdateLog "Installer update installed (PID $started)"
+    } else {
+        $id = [IO.Path]::GetFileName($work)
+        $backup = [IO.Path]::Combine($parent.FullName, ".update_backup_$id")
+        $incoming = [IO.Path]::Combine($parent.FullName, ".update_incoming_$id")
+        if ((Test-Path -LiteralPath $backup) -or (Test-Path -LiteralPath $incoming)) {
+            throw 'Update transaction directories already exist'
+        }
+        [void][IO.Directory]::CreateDirectory($incoming)
+        $ownsIncoming = $true
+        $extract = [IO.Path]::Combine($work, 'extract.ps1')
+        & $extract -Archive $payload -Destination $incoming
+        $entries = @(Get-ChildItem -LiteralPath $incoming -Force)
+        $incomingRoot = $incoming
+        if ($entries.Count -eq 1 -and $entries[0] -is [IO.DirectoryInfo]) {
+            $incomingRoot = $entries[0].FullName
+        }
+        Assert-Application $incomingRoot
+        Assert-Unlinked $incomingRoot -Tree
+        Assert-PortableTarget
+        if (Test-UpdateProcesses) { throw 'ownerTimeout' }
+        [IO.Directory]::Move($target, $backup)
+        $oldMoved = $true
+        [IO.Directory]::Move($incomingRoot, $target)
+        $newMoved = $true
+        $ownsIncoming = $incomingRoot -ne $incoming
+        $launched = Start-UpdateProgram ([IO.Path]::Combine($target, $application)) $target
+        try {
+            if ($launched.WaitForExit(1500) -and $launched.ExitCode -ne 0) {
+                throw 'New Vela failed during startup'
+            }
+            $started = $launched.Id
+        } finally { $launched.Dispose() }
+        Write-UpdateLog "Portable update installed (PID $started)"
+    }
 } catch {
     switch ($_.Exception.Message) {
         'ownerTimeout' { $failureCode = 'ownerTimeout' }
         'checksum' { $failureCode = 'checksum' }
         'protected' { $failureCode = 'protected' }
+        'relaunch' { $failureCode = 'relaunch' }
     }
     if (!$Validate) {
         $reason = switch ($failureCode) {
             'ownerTimeout' { 'Timed out waiting for Vela to exit' }
             'checksum' { 'SHA-256 verification failed' }
+            'relaunch' { 'New Vela failed during startup' }
             default { 'Update operation failed' }
         }
         Write-UpdateLog "Handoff failed: $reason"
@@ -301,7 +320,13 @@ try {
 # Cleanup follows the process launch. A cleanup error cannot roll back a
 # version that may already have opened its DLLs.
 try {
-    [IO.Directory]::Delete($backup, $true)
-    [IO.Directory]::Delete($work, $true)
+    if ($backup -and (Test-Path -LiteralPath $backup)) {
+        [IO.Directory]::Delete($backup, $true)
+    }
+} catch { Write-UpdateLog 'Backup cleanup pending' }
+try {
+    if ($work -and (Test-Path -LiteralPath $work)) {
+        [IO.Directory]::Delete($work, $true)
+    }
 } catch { Write-UpdateLog 'Cleanup pending' }
 ''';

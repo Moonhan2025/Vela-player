@@ -39,6 +39,7 @@ import 'playback_end_overlay.dart';
 import 'playback_loading_overlay.dart';
 import 'playback_osd_overlay.dart';
 import 'shell/shell_command_palette_helper.dart';
+import 'shell/shell_cursor_controller.dart';
 import 'shell/shell_shortcut_dispatcher.dart';
 import 'shell/shell_stage_badges.dart';
 import 'vela_startup_splash.dart';
@@ -54,6 +55,7 @@ class VelaShellPage extends StatefulWidget {
     required this.controller,
     this.startupArgs = const <String>[],
     this.imeGuard,
+    this.cursorController,
     this.thumbnailService,
     this.recentThumbCache,
     this.shortcutCoordinator,
@@ -66,6 +68,7 @@ class VelaShellPage extends StatefulWidget {
   final VelaPlayerController controller;
   final List<String> startupArgs;
   final PlatformImeGuard? imeGuard;
+  final ShellCursorController? cursorController;
   final ThumbnailPreviewService? thumbnailService;
   final RecentThumbCache? recentThumbCache;
   final ShortcutCoordinator? shortcutCoordinator;
@@ -173,6 +176,9 @@ class _VelaShellPageState extends State<VelaShellPage>
 
   late PlatformImeGuard _imeGuard;
   bool _ownsImeGuard = false;
+  late ShellCursorController _cursorController;
+  bool _ownsCursorController = false;
+  bool _pointerInsideStage = false;
   late ThumbnailPreviewService _thumbnailService;
   bool _ownsThumbnailService = false;
   String? _lastSyncedThumbLocator;
@@ -200,6 +206,7 @@ class _VelaShellPageState extends State<VelaShellPage>
     unawaited(_shortcuts.load());
     unawaited(_appearance.load());
     _initImeGuard();
+    _initCursorController();
     _initThumbnailService();
     _thumbnailLifecycle = AppLifecycleListener(
       onExitRequested: _onThumbnailExitRequested,
@@ -257,6 +264,16 @@ class _VelaShellPageState extends State<VelaShellPage>
     }
   }
 
+  void _initCursorController() {
+    if (widget.cursorController != null) {
+      _cursorController = widget.cursorController!;
+      _ownsCursorController = false;
+    } else {
+      _cursorController = ShellCursorController();
+      _ownsCursorController = true;
+    }
+  }
+
   void _initThumbnailService() {
     if (widget.thumbnailService != null) {
       _thumbnailService = widget.thumbnailService!;
@@ -286,6 +303,13 @@ class _VelaShellPageState extends State<VelaShellPage>
       }
       _initImeGuard();
       _syncImeWithFocus();
+    }
+    if (oldWidget.cursorController != widget.cursorController) {
+      if (_ownsCursorController) {
+        _cursorController.dispose();
+      }
+      _initCursorController();
+      _syncPlaybackCursor();
     }
     if (oldWidget.controller != widget.controller) {
       final previous = oldWidget.controller;
@@ -331,6 +355,7 @@ class _VelaShellPageState extends State<VelaShellPage>
       } else {
         guard.setImeEnabled(textFocused);
       }
+      _syncPlaybackCursor(forceRefresh: true);
     }
   }
 
@@ -358,6 +383,9 @@ class _VelaShellPageState extends State<VelaShellPage>
     _ownedAppearance?.dispose();
     if (_ownsImeGuard) {
       _imeGuard.dispose();
+    }
+    if (_ownsCursorController) {
+      _cursorController.dispose();
     }
     _thumbnailLifecycle.dispose();
     _unlistenForThumbnailChanges(widget.controller);
@@ -407,7 +435,10 @@ class _VelaShellPageState extends State<VelaShellPage>
       // always safe — otherwise the next episode's OSD would stay pinned open.
       _autoHideLocked = false;
       _autoHideLockedBeforeQueue = false;
+      _pointerInsideStage = false;
     }
+
+    _syncPlaybackCursor();
 
     final playbackStatus = widget.controller.playbackState.status;
     if (playbackStatus == PlaybackStatus.completed &&
@@ -540,6 +571,7 @@ class _VelaShellPageState extends State<VelaShellPage>
     _autoHideLocked = true;
     _osdHideTimer?.cancel();
     _osdVisible.value = true;
+    _syncPlaybackCursor();
     try {
       await showDialog<bool>(
         context: context,
@@ -565,6 +597,8 @@ class _VelaShellPageState extends State<VelaShellPage>
       if (mounted) {
         _bumpOsdVisibility();
         _shellFocusNode.requestFocus();
+      } else {
+        _syncPlaybackCursor();
       }
     }
   }
@@ -583,6 +617,7 @@ class _VelaShellPageState extends State<VelaShellPage>
       _queueDrawerOpen = true;
       _osdVisible.value = true;
     });
+    _syncPlaybackCursor();
   }
 
   void _closeEpisodeQueue() {
@@ -623,6 +658,7 @@ class _VelaShellPageState extends State<VelaShellPage>
       _showControlCenterDiagnostics = showDiagnostics;
       _osdVisible.value = true;
     });
+    _syncPlaybackCursor();
   }
 
   /// Closes the control centre and hands the keyboard back to the shell so the
@@ -661,6 +697,7 @@ class _VelaShellPageState extends State<VelaShellPage>
       _commandPaletteOpen = true;
       _osdVisible.value = true;
     });
+    _syncPlaybackCursor();
   }
 
   void _closeCommandPalette() {
@@ -738,6 +775,7 @@ class _VelaShellPageState extends State<VelaShellPage>
   void _bumpOsdVisibility() {
     _osdVisible.value = true;
     _osdHideTimer?.cancel();
+    _syncPlaybackCursor();
     if (_autoHideLocked || !widget.controller.mediaVisible) {
       return;
     }
@@ -746,7 +784,52 @@ class _VelaShellPageState extends State<VelaShellPage>
         return;
       }
       _osdVisible.value = false;
+      _syncPlaybackCursor();
     });
+  }
+
+  bool get _hasBlockingCursorOverlay =>
+      _osdPopover.isOpen ||
+      _controlCenterOpen ||
+      _commandPaletteOpen ||
+      _queueDrawerOpen ||
+      _searchDialogOpen ||
+      _isPlaybackEndPageVisible(widget.controller);
+
+  bool _isPlaybackEndPageVisible(VelaPlayerController ctrl) {
+    final endState = ctrl.playbackEndState;
+    if (endState == null) return false;
+    final autoAdvance = ctrl.autoNextEnabled && endState.canAutoAdvance;
+    return !autoAdvance;
+  }
+
+  void _syncPlaybackCursor({int? deviceId, bool forceRefresh = false}) {
+    _cursorController.sync(
+      mediaVisible: widget.controller.mediaVisible,
+      osdVisible: _osdVisible.value,
+      autoHideLocked: _autoHideLocked,
+      hasBlockingOverlay: _hasBlockingCursorOverlay,
+      textInputFocused: _isTextInputFocused() || _danmakuFocusNode.hasFocus,
+      pointerInsideStage: _pointerInsideStage,
+      deviceId: deviceId,
+      forceRefresh: forceRefresh,
+    );
+  }
+
+  void _handleStagePointerEnter(int deviceId) {
+    _pointerInsideStage = true;
+    _syncPlaybackCursor(deviceId: deviceId);
+  }
+
+  void _handleStagePointerHover(int deviceId) {
+    _pointerInsideStage = true;
+    _cursorController.recordDevice(deviceId);
+    _bumpOsdVisibility();
+  }
+
+  void _handleStagePointerExit(int deviceId) {
+    _pointerInsideStage = false;
+    _syncPlaybackCursor(deviceId: deviceId);
   }
 
   void _scheduleStageSync() {
@@ -793,6 +876,7 @@ class _VelaShellPageState extends State<VelaShellPage>
     final textInputFocused = _isTextInputFocused();
     _imeGuard.setImeEnabled(textInputFocused);
     if (textInputFocused) _shortcutDispatcher.cancelHeldShortcuts();
+    _syncPlaybackCursor();
   }
 
   void _dismissTextInput() {
@@ -805,6 +889,7 @@ class _VelaShellPageState extends State<VelaShellPage>
     unawaited(SystemChannels.textInput.invokeMethod<void>('TextInput.hide'));
     _imeGuard.setImeEnabled(false);
     _shellFocusNode.requestFocus();
+    _syncPlaybackCursor();
   }
 
   @override
@@ -1016,8 +1101,18 @@ class _VelaShellPageState extends State<VelaShellPage>
         final autoAdvance = ctrl.autoNextEnabled && hasNextEpisode;
         final showEndPage = completed && !autoAdvance;
 
-        return MouseRegion(
-          onHover: (_) => _bumpOsdVisibility(),
+        return ValueListenableBuilder<bool>(
+          valueListenable: _cursorController.shouldHideListenable,
+          builder: (context, hideCursor, stageChild) {
+            return MouseRegion(
+              key: const ValueKey<String>('playback-stage-mouse-region'),
+              cursor: hideCursor ? SystemMouseCursors.none : MouseCursor.defer,
+              onEnter: (event) => _handleStagePointerEnter(event.device),
+              onHover: (event) => _handleStagePointerHover(event.device),
+              onExit: (event) => _handleStagePointerExit(event.device),
+              child: stageChild,
+            );
+          },
           child: Stack(
             fit: StackFit.expand,
             children: <Widget>[
@@ -1154,7 +1249,11 @@ class _VelaShellPageState extends State<VelaShellPage>
                     popoverController: _osdPopover,
                     onLockAutoHideChanged: (locked) {
                       _autoHideLocked = locked;
-                      if (!locked) _bumpOsdVisibility();
+                      if (!locked) {
+                        _bumpOsdVisibility();
+                      } else {
+                        _syncPlaybackCursor();
+                      }
                     },
                   ),
                 ),

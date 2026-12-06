@@ -272,13 +272,20 @@ class _CustomTitleBarState extends State<CustomTitleBar> {
                       );
                     },
                   ),
-                  if (playing)
+                  if (playing) ...<Widget>[
                     _TitleBarAction(
                       tooltip: controller.windowState.isPip ? '退出画中画' : '画中画',
                       icon: Icons.picture_in_picture_alt_rounded,
                       active: controller.windowState.isPip,
                       onTap: () => unawaited(controller.togglePictureInPicture()),
                     ),
+                    _TitleBarAction(
+                      key: const ValueKey<String>('titlebar-screenshot-action'),
+                      tooltip: '截图 (F12)',
+                      icon: Icons.photo_camera_outlined,
+                      onTap: () => unawaited(controller.captureScreenshot()),
+                    ),
+                  ],
                   if (!fullscreen) ...<Widget>[
                     _TitleBarAction(
                       tooltip: '最小化',
@@ -319,6 +326,7 @@ class _CustomTitleBarState extends State<CustomTitleBar> {
 
 class _TitleBarAction extends StatefulWidget {
   const _TitleBarAction({
+    super.key,
     required this.tooltip,
     required this.icon,
     required this.onTap,
