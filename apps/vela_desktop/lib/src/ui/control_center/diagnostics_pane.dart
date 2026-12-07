@@ -75,7 +75,7 @@ class _DiagnosticsPaneState extends State<DiagnosticsPane> {
     );
     final extra = StringBuffer()
       ..writeln(
-        '弹幕侧车: ${_sidecarLabel(widget.controller.sidecarLifecycle?.state)}',
+        '弹幕服务: ${_sidecarLabel(widget.controller.sidecarLifecycle?.state)}',
       )
       ..writeln()
       ..writeln('--- 增强状态（NVIDIA AI 增强 · AJI 原生加速）---')
@@ -121,7 +121,7 @@ class _DiagnosticsPaneState extends State<DiagnosticsPane> {
       if (!mounted) return;
       setState(() {
         _copying = false;
-        _copyMessage = '已复制脱敏诊断摘要（盘符路径 / 用户名 / BYOR 绝对路径已剥离）';
+        _copyMessage = '已复制诊断摘要（本机路径与用户名已隐藏）';
       });
     } catch (error) {
       if (!mounted) return;
@@ -149,8 +149,8 @@ class _DiagnosticsPaneState extends State<DiagnosticsPane> {
 
   String _runtimeSourceLabel(EnhancementRuntimeSource source) {
     return switch (source) {
-      EnhancementRuntimeSource.managed => '受管运行时',
-      EnhancementRuntimeSource.byor => 'BYOR',
+      EnhancementRuntimeSource.managed => '官方内置组件',
+      EnhancementRuntimeSource.byor => '本地自备目录',
       EnhancementRuntimeSource.none => '未配置',
     };
   }
@@ -470,7 +470,7 @@ class _DiagnosticsPaneState extends State<DiagnosticsPane> {
                 stream: _sidecarChanges,
                 builder: (context, _) => ControlCenterKeyValue(
                   key: const ValueKey('diagnostics-sidecar-state'),
-                  label: '弹幕侧车',
+                  label: '弹幕服务',
                   value: _sidecarLabel(widget.controller.sidecarLifecycle?.state),
                 ),
               ),

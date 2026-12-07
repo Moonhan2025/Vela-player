@@ -482,7 +482,7 @@ void main() {
     expect(settings.allowMultiInstance, isTrue);
     expect(settings.lowMemoryMode, isTrue);
     expect(find.text('多实例会额外占用显存，端口可能冲突'), findsOneWidget);
-    expect(find.text('开播不自动匹配弹幕，手动搜索时才启动侧车'), findsOneWidget);
+    expect(find.text('开播不自动匹配弹幕，手动搜索时才启动弹幕服务'), findsOneWidget);
     expect(sidecar.requests, isEmpty);
 
     final open = find.byKey(const ValueKey('playback-system-default-apps'));
@@ -599,7 +599,7 @@ void main() {
       expect(find.text('外部服务'), findsOneWidget);
       await tester.tap(find.byKey(const ValueKey('diagnostics-copy-summary')));
       await tester.pump();
-      expect(summary, contains('弹幕侧车: 外部服务'));
+      expect(summary, contains('弹幕服务: 外部服务'));
       expect(summary, isNot(contains('sidecar.test')));
     },
   );

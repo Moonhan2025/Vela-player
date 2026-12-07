@@ -181,7 +181,7 @@ class _PlaybackSettingsPaneState extends State<PlaybackSettingsPane> {
                   ControlCenterToggle(
                     switchKey: const ValueKey('playback-low-memory-mode'),
                     title: const Text('低内存模式'),
-                    subtitle: const Text('开播不自动匹配弹幕，手动搜索时才启动侧车'),
+                    subtitle: const Text('开播不自动匹配弹幕，手动搜索时才启动弹幕服务'),
                     value: runtimePrefs.lowMemoryMode,
                     contentPadding: const EdgeInsets.symmetric(
                       horizontal: 14,

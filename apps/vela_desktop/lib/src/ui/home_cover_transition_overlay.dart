@@ -44,6 +44,9 @@ class HomeCoverTransitionOverlay {
     File? coverFile,
     bool alignTopCenter = false,
     Color accentColor = const Color(0xFFFB7299),
+    BorderRadiusGeometry borderRadius = const BorderRadius.all(
+      Radius.circular(6),
+    ),
     Duration duration = defaultDuration,
     VoidCallback? onCompleted,
   }) {
@@ -57,6 +60,7 @@ class HomeCoverTransitionOverlay {
         coverFile: coverFile,
         alignTopCenter: alignTopCenter,
         accentColor: accentColor,
+        borderRadius: borderRadius,
         duration: duration,
         onFinished: () {
           handle.dismiss();
@@ -76,6 +80,7 @@ class _HomeCoverTransitionLayer extends StatefulWidget {
     required this.coverFile,
     required this.alignTopCenter,
     required this.accentColor,
+    required this.borderRadius,
     required this.duration,
     required this.onFinished,
   });
@@ -84,6 +89,7 @@ class _HomeCoverTransitionLayer extends StatefulWidget {
   final File? coverFile;
   final bool alignTopCenter;
   final Color accentColor;
+  final BorderRadiusGeometry borderRadius;
   final Duration duration;
   final VoidCallback onFinished;
 
@@ -152,10 +158,11 @@ class _HomeCoverTransitionLayerState extends State<_HomeCoverTransitionLayer>
                   );
                 },
                 child: ClipRRect(
-                  borderRadius: BorderRadius.circular(6),
+                  borderRadius: widget.borderRadius,
                   child: DecoratedBox(
                     decoration: BoxDecoration(
                       color: const Color(0xFF1B1D23),
+                      borderRadius: widget.borderRadius,
                       border: Border.all(
                         color: widget.accentColor.withValues(alpha: 0.45),
                       ),

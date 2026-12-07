@@ -4,6 +4,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/foundation.dart' show ValueListenable;
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
 
 import 'appearance_tokens_ext.dart';
 
@@ -32,41 +33,60 @@ class HomeMatrixBackground extends StatefulWidget {
 
 class HomeMatrixBackgroundState extends State<HomeMatrixBackground>
     with SingleTickerProviderStateMixin {
-  static const Duration _rippleDuration = Duration(milliseconds: 700);
+  static const int _maxRipples = 3;
+  static const int _rippleDurationUs = 700000;
 
-  late final AnimationController _rippleController = AnimationController(
-    vsync: this,
-    duration: _rippleDuration,
-  );
+  late final Ticker _ticker = createTicker(_onTick);
+  final ValueNotifier<int> _paintRevision = ValueNotifier<int>(0);
   final _MatrixStaticCache _staticCache = _MatrixStaticCache();
+  final List<({Offset origin, int startedAtUs})> _ripples =
+      <({Offset origin, int startedAtUs})>[];
 
-  Offset? _rippleOrigin;
+  int _clockUs = 0;
   bool _reduceMotion = false;
+  bool _oledPureBlack = false;
 
   /// Exposed for tests verifying 0% idle wakeup.
-  bool get isAnimating => _rippleController.isAnimating;
+  bool get isAnimating => _ticker.isActive;
 
   /// Exposed for tests verifying ripple lifecycle cleanup.
-  Offset? get activeRippleOrigin => _rippleOrigin;
+  Offset? get activeRippleOrigin =>
+      _ripples.isEmpty ? null : _ripples.last.origin;
 
-  @override
-  void initState() {
-    super.initState();
-    _rippleController.addStatusListener(_handleRippleStatus);
+  /// Exposed for tests verifying bounded concurrent ripple slots.
+  int get activeRippleCount => _ripples.length;
+
+  void _onTick(Duration elapsed) {
+    _clockUs = elapsed.inMicroseconds;
+    _ripples.removeWhere(
+      (ripple) => (_clockUs - ripple.startedAtUs) >= _rippleDurationUs,
+    );
+    if (_ripples.isEmpty) {
+      _ticker.stop();
+      _clockUs = 0;
+    }
+    _paintRevision.value++;
   }
 
-  void _handleRippleStatus(AnimationStatus status) {
-    if (status == AnimationStatus.completed ||
-        status == AnimationStatus.dismissed) {
-      _rippleController
-        ..stop()
-        ..reset();
-      if (mounted) {
-        setState(() => _rippleOrigin = null);
-      } else {
-        _rippleOrigin = null;
-      }
+  void _stopAndClearRipples() {
+    _ripples.clear();
+    if (_ticker.isActive) {
+      _ticker.stop();
     }
+    _clockUs = 0;
+    _paintRevision.value++;
+  }
+
+  List<({Offset origin, double progress})> _snapshotActiveRipples() {
+    if (_ripples.isEmpty) return const <({Offset origin, double progress})>[];
+    return <({Offset origin, double progress})>[
+      for (final ripple in _ripples)
+        (
+          origin: ripple.origin,
+          progress: ((_clockUs - ripple.startedAtUs) / _rippleDurationUs)
+              .clamp(0.0, 1.0),
+        ),
+    ];
   }
 
   @override
@@ -74,25 +94,30 @@ class HomeMatrixBackgroundState extends State<HomeMatrixBackground>
     super.didChangeDependencies();
     final tokens = VelaAppearanceScope.of(context);
     _reduceMotion = tokens.reduceMotion;
-    if ((_reduceMotion || tokens.oledPureBlack) &&
-        (_rippleController.isAnimating || _rippleOrigin != null)) {
-      _rippleController
-        ..stop()
-        ..reset();
-      _rippleOrigin = null;
+    _oledPureBlack = tokens.oledPureBlack;
+    if ((_reduceMotion || _oledPureBlack) &&
+        (_ticker.isActive || _ripples.isNotEmpty)) {
+      _stopAndClearRipples();
     }
   }
 
   void _handlePointerDown(PointerDownEvent event) {
-    if (_reduceMotion) return;
-    _rippleOrigin = event.localPosition;
-    _rippleController.forward(from: 0.0);
+    if (_reduceMotion || _oledPureBlack) return;
+    if (_ripples.length >= _maxRipples) {
+      _ripples.removeAt(0);
+    }
+    _ripples.add((origin: event.localPosition, startedAtUs: _clockUs));
+    if (!_ticker.isActive) {
+      _ticker.start();
+    }
+    _paintRevision.value++;
   }
 
   @override
   void dispose() {
-    _rippleController.removeStatusListener(_handleRippleStatus);
-    _rippleController.dispose();
+    _ripples.clear();
+    _ticker.dispose();
+    _paintRevision.dispose();
     _staticCache.dispose();
     super.dispose();
   }
@@ -114,17 +139,14 @@ class HomeMatrixBackgroundState extends State<HomeMatrixBackground>
           children: <Widget>[
             RepaintBoundary(
               key: const ValueKey<String>('empty-stage-precision-grid'),
-              child: AnimatedBuilder(
-                animation: _rippleController,
-                builder: (context, _) => CustomPaint(
-                  painter: _HomeMatrixPainter(
-                    cache: _staticCache,
-                    accentColor: tokens.accentColor,
-                    accentSoftColor: tokens.accentSoftColor,
-                    ambientTintColor: tint,
-                    rippleOrigin: _rippleOrigin,
-                    rippleProgress: _rippleController.value,
-                  ),
+              child: CustomPaint(
+                painter: _HomeMatrixPainter(
+                  cache: _staticCache,
+                  accentColor: tokens.accentColor,
+                  accentSoftColor: tokens.accentSoftColor,
+                  ambientTintColor: tint,
+                  repaint: _paintRevision,
+                  activeRipples: _snapshotActiveRipples,
                 ),
               ),
             ),
@@ -144,21 +166,21 @@ class HomeMatrixBackgroundState extends State<HomeMatrixBackground>
 }
 
 class _HomeMatrixPainter extends CustomPainter {
-  const _HomeMatrixPainter({
+  _HomeMatrixPainter({
     required this.cache,
     required this.accentColor,
     required this.accentSoftColor,
     required this.ambientTintColor,
-    required this.rippleOrigin,
-    required this.rippleProgress,
-  });
+    required this.repaint,
+    required this.activeRipples,
+  }) : super(repaint: repaint);
 
   final _MatrixStaticCache cache;
   final Color accentColor;
   final Color accentSoftColor;
   final Color? ambientTintColor;
-  final Offset? rippleOrigin;
-  final double rippleProgress;
+  final Listenable repaint;
+  final List<({Offset origin, double progress})> Function() activeRipples;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -172,84 +194,93 @@ class _HomeMatrixPainter extends CustomPainter {
     );
     canvas.drawPicture(staticPicture);
 
-    final origin = rippleOrigin;
-    if (origin == null || rippleProgress <= 0.0 || rippleProgress >= 1.0) {
-      return;
-    }
+    final ripples = activeRipples();
+    if (ripples.isEmpty) return;
 
-    final eased = Curves.easeOutCubic.transform(rippleProgress);
     final maxRadius = math.min(size.longestSide * 0.58, 520.0).clamp(
       180.0,
       520.0,
     );
-    final radius = eased * maxRadius;
     const bandHalfWidth = 64.0;
-    final envelope = math.sin(rippleProgress * math.pi).clamp(0.0, 1.0);
-    if (envelope <= 0.001) return;
-
-    // Subtle radial ring wave halo.
-    if (radius > 4.0) {
-      final ringPaint = Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 22.0
-        ..color = Color.lerp(
-          accentColor,
-          ambientTintColor ?? accentSoftColor,
-          0.35,
-        )!.withValues(alpha: 0.08 * envelope);
-      canvas.drawCircle(origin, radius, ringPaint);
-    }
-
-    final outer = radius + bandHalfWidth;
-    final inner = math.max(0.0, radius - bandHalfWidth);
-    final minCol = math.max(
-      0,
-      ((origin.dx - outer) / _MatrixStaticCache.cellW).floor(),
-    );
-    final maxCol = math.min(
-      (size.width / _MatrixStaticCache.cellW).floor(),
-      ((origin.dx + outer) / _MatrixStaticCache.cellW).ceil(),
-    );
-    final minRow = math.max(
-      0,
-      ((origin.dy - outer) / _MatrixStaticCache.cellH).floor(),
-    );
-    final maxRow = math.min(
-      (size.height / _MatrixStaticCache.cellH).floor(),
-      ((origin.dy + outer) / _MatrixStaticCache.cellH).ceil(),
-    );
-
     final highlightColor = Color.lerp(Colors.white, accentColor, 0.55)!;
-    for (var row = minRow; row <= maxRow; row++) {
-      final cy = row * _MatrixStaticCache.cellH + _MatrixStaticCache.cellH * 0.5;
-      for (var col = minCol; col <= maxCol; col++) {
-        final hash = _MatrixStaticCache.cellHash(col, row);
-        if (hash % 7 == 0) continue;
-        final cx =
-            col * _MatrixStaticCache.cellW + _MatrixStaticCache.cellW * 0.5;
-        final dist = (Offset(cx, cy) - origin).distance;
-        if (dist < inner || dist > outer) continue;
-        final band = 1.0 - ((dist - radius).abs() / bandHalfWidth);
-        if (band <= 0.0) continue;
-        final strength = (band * band * envelope).clamp(0.0, 1.0);
-        final bucket = (strength * 3.99).floor().clamp(0, 3);
-        final alpha = switch (bucket) {
-          0 => 0.11,
-          1 => 0.18,
-          2 => 0.25,
-          _ => 0.34,
-        };
-        final painter = cache.glyphPainter(
-          glyphIndex: hash % _MatrixStaticCache.alphabet.length,
-          color: highlightColor.withValues(alpha: alpha),
-        );
-        painter.paint(
-          canvas,
-          Offset(
-            col * _MatrixStaticCache.cellW + 4.0,
-            row * _MatrixStaticCache.cellH + 4.0,
-          ),
-        );
+    final ringBaseColor = Color.lerp(
+      accentColor,
+      ambientTintColor ?? accentSoftColor,
+      0.35,
+    )!;
+
+    for (final ripple in ripples) {
+      final origin = ripple.origin;
+      final rippleProgress = ripple.progress;
+      if (rippleProgress <= 0.0 || rippleProgress >= 1.0) {
+        continue;
+      }
+
+      final eased = Curves.easeOutCubic.transform(rippleProgress);
+      final radius = eased * maxRadius;
+      final envelope = math.sin(rippleProgress * math.pi).clamp(0.0, 1.0);
+      if (envelope <= 0.001) continue;
+
+      // Subtle radial ring wave halo.
+      if (radius > 4.0) {
+        final ringPaint = Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 22.0
+          ..color = ringBaseColor.withValues(alpha: 0.08 * envelope);
+        canvas.drawCircle(origin, radius, ringPaint);
+      }
+
+      final outer = radius + bandHalfWidth;
+      final inner = math.max(0.0, radius - bandHalfWidth);
+      final minCol = math.max(
+        0,
+        ((origin.dx - outer) / _MatrixStaticCache.cellW).floor(),
+      );
+      final maxCol = math.min(
+        (size.width / _MatrixStaticCache.cellW).floor(),
+        ((origin.dx + outer) / _MatrixStaticCache.cellW).ceil(),
+      );
+      final minRow = math.max(
+        0,
+        ((origin.dy - outer) / _MatrixStaticCache.cellH).floor(),
+      );
+      final maxRow = math.min(
+        (size.height / _MatrixStaticCache.cellH).floor(),
+        ((origin.dy + outer) / _MatrixStaticCache.cellH).ceil(),
+      );
+
+      for (var row = minRow; row <= maxRow; row++) {
+        final cy =
+            row * _MatrixStaticCache.cellH + _MatrixStaticCache.cellH * 0.5;
+        for (var col = minCol; col <= maxCol; col++) {
+          final hash = _MatrixStaticCache.cellHash(col, row);
+          if (hash % 7 == 0) continue;
+          final cx =
+              col * _MatrixStaticCache.cellW + _MatrixStaticCache.cellW * 0.5;
+          final dist = (Offset(cx, cy) - origin).distance;
+          if (dist < inner || dist > outer) continue;
+          final band = 1.0 - ((dist - radius).abs() / bandHalfWidth);
+          if (band <= 0.0) continue;
+          final strength = (band * band * envelope).clamp(0.0, 1.0);
+          final bucket = (strength * 3.99).floor().clamp(0, 3);
+          final alpha = switch (bucket) {
+            0 => 0.11,
+            1 => 0.18,
+            2 => 0.25,
+            _ => 0.34,
+          };
+          final painter = cache.glyphPainter(
+            glyphIndex: hash % _MatrixStaticCache.alphabet.length,
+            color: highlightColor.withValues(alpha: alpha),
+          );
+          painter.paint(
+            canvas,
+            Offset(
+              col * _MatrixStaticCache.cellW + 4.0,
+              row * _MatrixStaticCache.cellH + 4.0,
+            ),
+          );
+        }
       }
     }
   }
@@ -259,8 +290,7 @@ class _HomeMatrixPainter extends CustomPainter {
       oldDelegate.accentColor != accentColor ||
       oldDelegate.accentSoftColor != accentSoftColor ||
       oldDelegate.ambientTintColor != ambientTintColor ||
-      oldDelegate.rippleOrigin != rippleOrigin ||
-      oldDelegate.rippleProgress != rippleProgress;
+      oldDelegate.repaint != repaint;
 }
 
 class _MatrixStaticCache {
