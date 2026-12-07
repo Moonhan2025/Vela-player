@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io' show File;
 
 import 'package:flutter/foundation.dart' show ValueListenable, mapEquals;
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/widgets.dart';
 import 'package:vela_core/vela_core.dart';
 
@@ -503,6 +504,25 @@ class HomeShelfCoverCoordinator {
     }
   }
 
+  void _deferAfterFirstFrame(VoidCallback action) {
+    final generation = _coverJobGeneration;
+    void runIfActive() {
+      if (_disposed || !_mounted || generation != _coverJobGeneration) return;
+      action();
+    }
+
+    try {
+      final scheduler = SchedulerBinding.instance;
+      scheduler.addPostFrameCallback((_) => runIfActive());
+      if (scheduler.schedulerPhase == SchedulerPhase.idle &&
+          !scheduler.hasScheduledFrame) {
+        scheduler.scheduleFrame();
+      }
+    } on AssertionError {
+      Timer.run(runIfActive);
+    }
+  }
+
   void syncRecentCover({required bool wasMediaVisible}) {
     final ctrl = _readController();
     if (_disposed) return;
@@ -511,6 +531,7 @@ class HomeShelfCoverCoordinator {
     }
     if (ctrl.mediaVisible) _cancelInspection();
     final item = ctrl.mediaVisible ? ctrl.currentItem : null;
+    final enteringPlayback = !wasMediaVisible && item != null;
     if (!identical(_coverItem, item)) {
       final previous = _coverEntry;
       final previousItem = _coverItem;
@@ -537,13 +558,30 @@ class HomeShelfCoverCoordinator {
       if (item == null) {
         _publishThumbnails(Map.unmodifiable(_preparedThumbnails));
       } else if (!wasMediaVisible) {
-        unawaited(_prepareRecentThumbnails());
+        _deferAfterFirstFrame(() => unawaited(_prepareRecentThumbnails()));
       }
     }
-    if (!ctrl.mediaVisible || !wasMediaVisible) _syncAmbientCover(ctrl);
+    if (!ctrl.mediaVisible) {
+      _syncAmbientCover(ctrl);
+    } else if (!wasMediaVisible) {
+      _deferAfterFirstFrame(() {
+        if (identical(ctrl, _readController()) && ctrl.mediaVisible) {
+          _syncAmbientCover(ctrl);
+        }
+      });
+    }
     if (item == null || item.kind != MediaSourceKind.localFile) return;
 
-    persistRecentTitle(locator: item.locator);
+    if (enteringPlayback) {
+      _deferAfterFirstFrame(() {
+        if (identical(ctrl, _readController()) &&
+            identical(ctrl.currentItem, item)) {
+          persistRecentTitle(locator: item.locator);
+        }
+      });
+    } else {
+      persistRecentTitle(locator: item.locator);
+    }
     final state = ctrl.playbackState;
     if (state.currentUri != item.locator ||
         state.duration <= Duration.zero ||

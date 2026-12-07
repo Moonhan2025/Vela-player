@@ -78,7 +78,7 @@ void main() {
     expect(find.byKey(const ValueKey('empty-stage-precision-grid')), findsNothing);
   });
 
-  testWidgets('home slot preserves the original gradients when tint is disabled or absent',
+  testWidgets('home slot renders neutral slate glow when tint is disabled/absent and clamped cover glow when enabled',
       (tester) async {
     final controller = createControlCenterTestController();
     final appearance = ValueNotifier(AppearancePreferences.defaults);
@@ -98,15 +98,26 @@ void main() {
       onOpenControlCenter: () {},
     ))));
 
+    final offPalette = AmbientTintColor.resolveHomeGlowPalette(
+      ambientTintArgb: null,
+    );
     final baseline = _stageGradients(tester);
     expect(_mask(tester), const Color(0xFF0D0D0D));
-    expect(baseline.map((gradient) => gradient.colors.first), const [
-      Color(0x22FB7299), Color(0x16FF9DB8),
+    expect(baseline.map((gradient) => gradient.colors.first), <Color>[
+      Color(offPalette.primaryGlowArgb),
+      Color(offPalette.secondaryGlowArgb),
     ]);
+
+    final onPalette = AmbientTintColor.resolveHomeGlowPalette(
+      ambientTintArgb: _tint,
+    );
     tint.value = _tint;
     await tester.pump();
     expect(_stageGradients(tester).map((gradient) => gradient.colors.first),
-        const [Color(0x1E504230), Color(0x14504230)]);
+        <Color>[
+          Color(onPalette.primaryGlowArgb),
+          Color(onPalette.secondaryGlowArgb),
+        ]);
     expect(tester.binding.hasScheduledFrame, isFalse);
     appearance.value = appearance.value.copyWith(homeAmbientTintEnabled: false);
     await tester.pump();

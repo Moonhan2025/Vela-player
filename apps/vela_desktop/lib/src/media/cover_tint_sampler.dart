@@ -3,6 +3,8 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
+import 'package:vela_core/vela_core.dart';
+
 final class _TintCacheEntry {
   const _TintCacheEntry(this.modifiedMs, this.tint);
 
@@ -105,38 +107,7 @@ class CoverTintSampler {
   }
 }
 
-/// Extracts an opaque muted tint from straight (unpremultiplied) RGBA.
-int? extractMutedAmbientTintFromRgba(Uint8List rgba, int width, int height) {
-  final len = rgba.length;
-  if (width <= 0 || height <= 0 ||
-      width > len ~/ 4 ~/ height || width * height * 4 != len) {
-    return null;
-  }
-  var redSum = 0;
-  var greenSum = 0;
-  var blueSum = 0;
-  var totalSum = 0;
-  for (var i = 0; i < len; i += 4) {
-    final alpha = rgba[i + 3];
-    if (alpha < 32) continue;
-    final r = rgba[i];
-    final g = rgba[i + 1];
-    final b = rgba[i + 2];
-    final high = r >= g ? (r >= b ? r : b) : (g >= b ? g : b);
-    if (high < 36) continue;
-    final low = r <= g ? (r <= b ? r : b) : (g <= b ? g : b);
-    final chroma = high - low;
-    if (chroma < 16) continue;
-    final ah = alpha * high;
-    redSum += (r - low) * ah;
-    greenSum += (g - low) * ah;
-    blueSum += (b - low) * ah;
-    totalSum += chroma * ah;
-  }
-  if (totalSum < width * height * 130050) return null;
-  final invTotal = 34.0 / totalSum;
-  final mr = (46 + redSum * invTotal).round();
-  final mg = (46 + greenSum * invTotal).round();
-  final mb = (46 + blueSum * invTotal).round();
-  return 0xFF000000 | (mr << 16) | (mg << 8) | mb;
-}
+/// Extracts an ambient tint ARGB (`0xFFRRGGBB`) from straight (unpremultiplied)
+/// RGBA pixels by delegating to [AmbientTintColor.extractFromRgba].
+int? extractMutedAmbientTintFromRgba(Uint8List rgba, int width, int height) =>
+    AmbientTintColor.extractFromRgba(rgba, width, height);
