@@ -99,6 +99,9 @@ class ControlCenterOverlay extends StatefulWidget {
     this.onUninstallManagedRuntime,
     this.onClearDownloadCache,
     this.onSetProxyOverride,
+    this.onChangeManagedRoot,
+    this.onResetManagedRoot,
+    this.onUninstallPreviousManagedRoot,
     this.availableChainOptions,
     this.slotBindings,
     this.onBindSlot,
@@ -141,6 +144,9 @@ class ControlCenterOverlay extends StatefulWidget {
   final Future<void> Function()? onUninstallManagedRuntime;
   final Future<void> Function()? onClearDownloadCache;
   final Future<void> Function(String proxy)? onSetProxyOverride;
+  final Future<void> Function()? onChangeManagedRoot;
+  final Future<void> Function()? onResetManagedRoot;
+  final Future<void> Function()? onUninstallPreviousManagedRoot;
   final ValueListenable<List<EnhancementChainOption>>? availableChainOptions;
   final ValueListenable<EnhancementSlotBindings>? slotBindings;
   final Future<void> Function(
@@ -531,6 +537,13 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
                   onUninstallManagedRuntime: widget.onUninstallManagedRuntime,
                   onClearDownloadCache: widget.onClearDownloadCache,
                   onSetProxyOverride: widget.onSetProxyOverride,
+                  onChangeManagedRoot: widget.onChangeManagedRoot ??
+                      widget.controller.pickAndChangeManagedRuntimeRoot,
+                  onResetManagedRoot: widget.onResetManagedRoot ??
+                      widget.controller.resetManagedRuntimeRootToDefault,
+                  onUninstallPreviousManagedRoot:
+                      widget.onUninstallPreviousManagedRoot ??
+                      widget.controller.uninstallPreviousManagedRuntime,
                   availableChainOptions: availableChainOptions,
                   slotBindings: slotBindings,
                   onBindSlot: widget.onBindSlot,

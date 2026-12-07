@@ -667,7 +667,9 @@ class StartupDiagnosticsSummary {
     }
     if (managedRuntimeDisplay != null &&
         managedRuntimeDisplay.trim().isNotEmpty) {
-      buffer.writeln('托管增强运行时: ${managedRuntimeDisplay.trim()}');
+      buffer.writeln(
+        '托管增强运行时: ${_sanitizeManagedRuntimeDisplay(managedRuntimeDisplay)}',
+      );
     }
     buffer
       ..writeln('libmpv-2.dll: $libmpvLine')
@@ -892,6 +894,16 @@ class StartupDiagnosticsSummary {
       '<email>',
     );
     return text;
+  }
+
+  static String _sanitizeManagedRuntimeDisplay(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return trimmed;
+    final hasDriveOrUncOrPosixPath = RegExp(
+      r'(?:^|[^A-Za-z0-9])[A-Za-z]:[/\\]|\\\\|/(?:Users|home|tmp|var|opt|etc|root|mnt|media|Volumes|srv)/',
+      caseSensitive: false,
+    ).hasMatch(trimmed);
+    return hasDriveOrUncOrPosixPath ? '<自定义目录>' : trimmed;
   }
 
   /// Port of Vela's documented local sidecar (`danmu_api`) endpoint. This is

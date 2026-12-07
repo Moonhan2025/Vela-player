@@ -937,6 +937,62 @@ class EnhancementCoordinator {
     await installer.clearCache();
   }
 
+  Future<ManagedRootChangeResult?> changeManagedRuntimeRoot() async {
+    final installer = _enhancementInstaller;
+    if (_disposed || installer == null) return null;
+    final result = await installer.pickAndChangeManagedRoot();
+    if (_disposed || result.cancelled) return result;
+    await _syncAfterManagedRootChange(result);
+    return result;
+  }
+
+  Future<ManagedRootChangeResult?> resetManagedRuntimeRootToDefault() async {
+    final installer = _enhancementInstaller;
+    if (_disposed || installer == null) return null;
+    final result = await installer.resetManagedRootToDefault();
+    if (_disposed) return result;
+    await _syncAfterManagedRootChange(result);
+    return result;
+  }
+
+  Future<ManagedRootChangeResult?> uninstallPreviousManagedRuntime() async {
+    final installer = _enhancementInstaller;
+    if (_disposed || installer == null) return null;
+    final result = await installer.uninstallPreviousManagedRoot();
+    if (_disposed) return result;
+    _publishToast(
+      result.changed ? '已清理旧目录官方组件' : '旧目录清理提示',
+      subtitle: result.message,
+      kind: result.changed ? VelaToastKind.success : VelaToastKind.info,
+    );
+    return result;
+  }
+
+  Future<void> _syncAfterManagedRootChange(ManagedRootChangeResult result) async {
+    if (_disposed) return;
+    final service = _enhancementService;
+    if (service != null) {
+      _publishEnhancementStatus(service.status);
+      await _syncQualityStateFromEngine();
+      _enforceSpeedLock(announce: service.status.isActive);
+    }
+    if (result.changed) {
+      _publishToast(
+        result.reusedExistingInstall
+            ? '已切换官方组件保存位置'
+            : '已更改官方组件保存位置',
+        subtitle: result.message,
+        kind: VelaToastKind.success,
+      );
+    } else if (result.message.isNotEmpty) {
+      _publishToast(
+        '无法更改保存位置',
+        subtitle: result.message,
+        kind: VelaToastKind.warning,
+      );
+    }
+  }
+
   Future<void> setEnhancementProxyOverride(String rawProxy) async {
     final service = _enhancementService;
     if (_disposed || service == null) return;

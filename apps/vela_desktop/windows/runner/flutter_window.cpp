@@ -214,7 +214,7 @@ std::vector<RECT> GetMonitorWorkAreas() {
 bool CanRestoreWindowBounds(const RECT& rect) {
   const auto width = static_cast<int64_t>(rect.right) - rect.left;
   const auto height = static_cast<int64_t>(rect.bottom) - rect.top;
-  if (width < 900 || height < 600 ||
+  if (width < 640 || height < 360 ||
       width > std::numeric_limits<LONG>::max() ||
       height > std::numeric_limits<LONG>::max()) return false;
   // Match resolveRestorableWindowBounds in vela_core.
@@ -407,8 +407,8 @@ void FlutterWindow::SetupSurfaceChannel() {
             constexpr auto max = std::numeric_limits<LONG>::max();
             if (left && top && width && height &&
                 *left >= min && *left <= max && *top >= min && *top <= max &&
-                *width >= 900 && *width <= max &&
-                *height >= 600 && *height <= max &&
+                *width >= 640 && *width <= max &&
+                *height >= 360 && *height <= max &&
                 *left + *width <= max && *top + *height <= max) {
               applied = SetWindowBounds({
                   {static_cast<LONG>(*left), static_cast<LONG>(*top),
@@ -847,12 +847,45 @@ void FlutterWindow::ExitPipIfActive() {
     SetWindowPos(host, HWND_NOTOPMOST, 0, 0, 0, 0,
                  SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOREDRAW);
   }
+  // Clear is_pip_ before SetWindowPlacement so WM_GETMINMAXINFO enforces the
+  // normal 1280x720 minimum immediately upon restoration.
+  is_pip_ = false;
   if (hwnd != nullptr) {
     SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0,
                  SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     SetWindowPlacement(hwnd, &pip_saved_placement_);
+    if (!IsZoomed(hwnd) && !IsIconic(hwnd)) {
+      RECT rect{};
+      MONITORINFO mi{sizeof(MONITORINFO)};
+      if (GetWindowRect(hwnd, &rect) &&
+          GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST),
+                          &mi)) {
+        const UINT dpi = FlutterDesktopGetDpiForHWND(hwnd);
+        const double scale = dpi > 0 ? (dpi / 96.0) : 1.0;
+        const LONG work_w = std::max<LONG>(1, mi.rcWork.right - mi.rcWork.left);
+        const LONG work_h = std::max<LONG>(1, mi.rcWork.bottom - mi.rcWork.top);
+        const LONG min_w =
+            std::min<LONG>(static_cast<LONG>(1280 * scale), work_w);
+        const LONG min_h =
+            std::min<LONG>(static_cast<LONG>(720 * scale), work_h);
+        const LONG cur_w = rect.right - rect.left;
+        const LONG cur_h = rect.bottom - rect.top;
+        if (cur_w < min_w || cur_h < min_h) {
+          const LONG target_w = std::max(cur_w, min_w);
+          const LONG target_h = std::max(cur_h, min_h);
+          const LONG max_left =
+              target_w <= work_w ? mi.rcWork.right - target_w : mi.rcWork.left;
+          const LONG max_top =
+              target_h <= work_h ? mi.rcWork.bottom - target_h : mi.rcWork.top;
+          const LONG new_left =
+              std::clamp(rect.left, mi.rcWork.left, max_left);
+          const LONG new_top = std::clamp(rect.top, mi.rcWork.top, max_top);
+          SetWindowPos(hwnd, nullptr, new_left, new_top, target_w, target_h,
+                       SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+      }
+    }
   }
-  is_pip_ = false;
 }
 
 bool FlutterWindow::TogglePictureInPicture() {
@@ -875,7 +908,7 @@ bool FlutterWindow::TogglePictureInPicture() {
     if (GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST),
                         &mi)) {
       // Set the flag before resizing so WM_GETMINMAXINFO allows the 16:9
-      // PiP height (the normal window minimum is 400 logical px tall).
+      // PiP height (the normal window minimum is 720 logical px tall).
       is_pip_ = true;
       const UINT dpi = FlutterDesktopGetDpiForHWND(hwnd);
       const double scale = dpi / 96.0;
@@ -1090,20 +1123,30 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     case WM_GETMINMAXINFO: {
       auto* mmi = reinterpret_cast<MINMAXINFO*>(lparam);
       const UINT dpi = FlutterDesktopGetDpiForHWND(hwnd);
-      const double scale = dpi / 96.0;
-      mmi->ptMinTrackSize.x = static_cast<LONG>(640 * scale);
-      mmi->ptMinTrackSize.y =
-          static_cast<LONG>((is_pip_ ? 360 : 400) * scale);
-      if (!is_fullscreen_) {
-        HMONITOR monitor =
-            MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-        MONITORINFO mi{sizeof(MONITORINFO)};
-        if (GetMonitorInfoW(monitor, &mi)) {
-          mmi->ptMaxPosition.x = mi.rcWork.left - mi.rcMonitor.left;
-          mmi->ptMaxPosition.y = mi.rcWork.top - mi.rcMonitor.top;
-          mmi->ptMaxSize.x = mi.rcWork.right - mi.rcWork.left;
-          mmi->ptMaxSize.y = mi.rcWork.bottom - mi.rcWork.top;
-        }
+      const double scale = dpi > 0 ? (dpi / 96.0) : 1.0;
+      const LONG target_min_w =
+          static_cast<LONG>((is_pip_ ? 640 : 1280) * scale);
+      const LONG target_min_h =
+          static_cast<LONG>((is_pip_ ? 360 : 720) * scale);
+      HMONITOR monitor =
+          MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+      MONITORINFO mi{sizeof(MONITORINFO)};
+      const bool has_monitor =
+          monitor != nullptr && GetMonitorInfoW(monitor, &mi) != FALSE;
+      if (!is_pip_ && has_monitor) {
+        const LONG work_w = std::max<LONG>(1, mi.rcWork.right - mi.rcWork.left);
+        const LONG work_h = std::max<LONG>(1, mi.rcWork.bottom - mi.rcWork.top);
+        mmi->ptMinTrackSize.x = std::min(target_min_w, work_w);
+        mmi->ptMinTrackSize.y = std::min(target_min_h, work_h);
+      } else {
+        mmi->ptMinTrackSize.x = target_min_w;
+        mmi->ptMinTrackSize.y = target_min_h;
+      }
+      if (!is_fullscreen_ && has_monitor) {
+        mmi->ptMaxPosition.x = mi.rcWork.left - mi.rcMonitor.left;
+        mmi->ptMaxPosition.y = mi.rcWork.top - mi.rcMonitor.top;
+        mmi->ptMaxSize.x = mi.rcWork.right - mi.rcWork.left;
+        mmi->ptMaxSize.y = mi.rcWork.bottom - mi.rcWork.top;
       }
       return 0;
     }

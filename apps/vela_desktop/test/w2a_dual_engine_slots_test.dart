@@ -392,7 +392,7 @@ void main() {
       await tester.ensureVisible(dropdown);
       await tester.tap(dropdown);
       await tester.pumpAndSettle();
-      await tester.tap(find.text('备用补帧链 · BYOR').last);
+      await tester.tap(find.text('备用补帧链 · 自备目录').last);
       await tester.pumpAndSettle();
       expect(actions.single, (EnhancementConfigurableSlot.upscale, _alternateRifeId));
       expect(find.text('RIFE 4.25'), findsOneWidget);

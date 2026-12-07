@@ -25,7 +25,7 @@ class EnhancementSlotBindingCard extends StatelessWidget {
   final ValueChanged<String?>? onChanged;
 
   static String _originLabel(EnhancementChainOrigin origin) =>
-      origin == EnhancementChainOrigin.managed ? '受管' : 'BYOR';
+      origin == EnhancementChainOrigin.managed ? '官方组件' : '自备目录';
 
   @override
   Widget build(BuildContext context) {
@@ -164,7 +164,7 @@ class RuntimeSourceSwitcherCard extends StatelessWidget {
                     width: tileWidth,
                     child: _SourceOptionTile(
                       key: const ValueKey<String>('enhancement-source-managed'),
-                      title: '官方受管运行时（VelaDataDir）',
+                      title: '官方内置组件',
                       subtitle: _managedSubtitle(),
                       active: active == EnhancementRuntimeSource.managed,
                       available: managedRuntime.isInstalled,
@@ -180,10 +180,10 @@ class RuntimeSourceSwitcherCard extends StatelessWidget {
                     width: tileWidth,
                     child: _SourceOptionTile(
                       key: const ValueKey<String>('enhancement-source-byor'),
-                      title: 'BYOR 自备目录（只读）',
+                      title: '本地自备目录',
                       subtitle: managedRuntime.byorBound
-                          ? '已绑定自备目录（只读校验）'
-                          : '未绑定自备目录',
+                          ? '已选择自备目录（仅读取校验）'
+                          : '未选择自备目录',
                       active: active == EnhancementRuntimeSource.byor,
                       available: managedRuntime.byorBound,
                       enabled: !busy && onSwitchSource != null,
@@ -201,8 +201,8 @@ class RuntimeSourceSwitcherCard extends StatelessWidget {
           if (bothReady) ...<Widget>[
             const SizedBox(height: 8),
             Text(
-              '受管运行时与 BYOR 均已就绪；当前生效：'
-              '${active == EnhancementRuntimeSource.managed ? '官方受管运行时' : active == EnhancementRuntimeSource.byor ? 'BYOR 自备目录' : '未激活'}',
+              '官方内置组件与本地自备目录均已就绪；当前生效：'
+              '${active == EnhancementRuntimeSource.managed ? '官方内置组件' : active == EnhancementRuntimeSource.byor ? '本地自备目录' : '未激活'}',
               key: const ValueKey<String>('enhancement-source-both-note'),
               style: const TextStyle(
                 color: Colors.white54,
@@ -336,6 +336,9 @@ class ManagedRuntimeCard extends StatelessWidget {
     required this.onRequestUninstall,
     required this.onConfirmUninstall,
     required this.onCancelUninstall,
+    this.onChangeLocation,
+    this.onResetLocation,
+    this.onUninstallPreviousLocation,
   });
 
   final ManagedRuntimeSnapshot managedRuntime;
@@ -350,6 +353,9 @@ class ManagedRuntimeCard extends StatelessWidget {
   final VoidCallback? onRequestUninstall;
   final VoidCallback onConfirmUninstall;
   final VoidCallback onCancelUninstall;
+  final Future<void> Function()? onChangeLocation;
+  final Future<void> Function()? onResetLocation;
+  final Future<void> Function()? onUninstallPreviousLocation;
 
   @override
   Widget build(BuildContext context) {
@@ -395,9 +401,9 @@ class ManagedRuntimeCard extends StatelessWidget {
               icon: Icons.warning_amber_rounded,
               title: '未检测到 7zr.exe 解压工具',
               body:
-                  '当前环境无法自动解压受管 .7z 安装包'
+                  '当前环境无法自动解压官方组件安装包'
                   '${managedRuntime.extractorLabel.trim().isNotEmpty ? '（${managedRuntime.extractorLabel.trim()}）' : ''}。'
-                  '请通过下方「BYOR 自备运行时」手动导入已解压的目录，或补齐 7zr.exe 后重试。',
+                  '请通过下方「本地自备目录」手动导入已解压的目录，或补齐 7zr.exe 后重试。',
             ),
             const SizedBox(height: 10),
           ],
@@ -407,13 +413,64 @@ class ManagedRuntimeCard extends StatelessWidget {
               key: const ValueKey<String>('managed-corrupted-banner'),
               color: kControlCenterDanger,
               icon: Icons.error_outline_rounded,
-              title: '受管运行时文件不完整或校验异常',
+              title: '官方组件文件不完整或校验异常',
               body: (managedRuntime.lastMessage ?? '').trim().isNotEmpty
                   ? managedRuntime.lastMessage!.trim()
                   : '请点击下方重新下载并修复，或先卸载再重装。',
             ),
             const SizedBox(height: 10),
           ],
+          _StorageLocationRow(
+            managedRuntime: managedRuntime,
+            taskBusy: taskBusy,
+            onChangeLocation: onChangeLocation,
+            onResetLocation: onResetLocation,
+          ),
+          if (managedRuntime.previousLocationHasInstalled) ...<Widget>[
+            const SizedBox(height: 10),
+            Container(
+              key: const ValueKey<String>('managed-previous-location-notice'),
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: kControlCenterWarning.withValues(alpha: 0.10),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(
+                  color: kControlCenterWarning.withValues(alpha: 0.42),
+                ),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  const Text(
+                    '原保存位置仍保留已安装的旧版本官方组件，可一键清理以释放原磁盘空间。',
+                    style: TextStyle(
+                      color: Colors.white70,
+                      fontSize: 10.5,
+                      height: 1.45,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  OutlinedButton.icon(
+                    key: const ValueKey<String>(
+                      'managed-cleanup-previous-location',
+                    ),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: kControlCenterWarning,
+                      side: BorderSide(
+                        color: kControlCenterWarning.withValues(alpha: 0.45),
+                      ),
+                    ),
+                    onPressed: !taskBusy && onUninstallPreviousLocation != null
+                        ? () => unawaited(onUninstallPreviousLocation!())
+                        : null,
+                    icon: const Icon(Icons.cleaning_services_outlined, size: 15),
+                    label: const Text('清理旧目录释放空间'),
+                  ),
+                ],
+              ),
+            ),
+          ],
+          const SizedBox(height: 10),
           if (!managedRuntime.isInstalled) ...<Widget>[
             Text(
               '基础超分包（必选）：animejanai_overlay + trt_runtime_windows_x64（约 $baseSizeText，支持${QualityTierLabels.upscale}）。',
@@ -525,9 +582,9 @@ class ManagedRuntimeCard extends StatelessWidget {
                   icon: const Icon(Icons.download_rounded, size: 16),
                   label: Text(
                     managedRuntime.kind == ManagedRuntimeStateKind.corrupted
-                        ? '重新下载并修复受管运行时'
+                        ? '重新下载并修复官方组件'
                         : (includeRife
-                            ? '下载并安装受管运行时（含 RIFE 4.26）'
+                            ? '下载并安装官方组件（含 RIFE 4.26）'
                             : '下载并安装基础超分包'),
                   ),
                 ),
@@ -540,13 +597,6 @@ class ManagedRuntimeCard extends StatelessWidget {
                   ? '未知'
                   : managedRuntime.installedBundleVersion.trim(),
               highlight: true,
-              monospace: true,
-            ),
-            ControlCenterKeyValue(
-              label: '托管路径',
-              value: managedRuntime.managedRootDisplay.trim().isEmpty
-                  ? '<VelaDataDir>'
-                  : managedRuntime.managedRootDisplay.trim(),
               monospace: true,
             ),
             const SizedBox(height: 6),
@@ -697,7 +747,7 @@ class ManagedRuntimeCard extends StatelessWidget {
                       ? onRequestUninstall
                       : null,
                   icon: const Icon(Icons.delete_outline_rounded, size: 15),
-                  label: const Text('卸载受管运行时'),
+                  label: const Text('卸载官方组件'),
                 ),
             ],
           ),
@@ -717,7 +767,7 @@ class ManagedRuntimeCard extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
                   const Text(
-                    '确认卸载官方受管运行时？此操作将删除 VelaDataDir 内的受管文件，不会影响 BYOR 自备目录。',
+                    '确认卸载官方内置组件？此操作将删除当前保存位置内的官方组件文件，不会影响本地自备目录。',
                     style: TextStyle(
                       color: Colors.white,
                       fontSize: 11,
@@ -1076,7 +1126,7 @@ class DownloadProgressCard extends StatelessWidget {
       EnhancementDownloadPhase.verifying => '校验 SHA-256',
       EnhancementDownloadPhase.extracting => '7z 解压中',
       EnhancementDownloadPhase.inspecting => '校验目录结构',
-      EnhancementDownloadPhase.activating => '激活运行时',
+      EnhancementDownloadPhase.activating => '激活组件',
       EnhancementDownloadPhase.completed => '安装完成',
       EnhancementDownloadPhase.cancelled => '已取消',
       EnhancementDownloadPhase.failed => '安装失败',
@@ -1368,6 +1418,68 @@ class _InlineAlertBanner extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+class _StorageLocationRow extends StatelessWidget {
+  const _StorageLocationRow({
+    required this.managedRuntime,
+    required this.taskBusy,
+    required this.onChangeLocation,
+    required this.onResetLocation,
+  });
+
+  final ManagedRuntimeSnapshot managedRuntime;
+  final bool taskBusy;
+  final Future<void> Function()? onChangeLocation;
+  final Future<void> Function()? onResetLocation;
+
+  @override
+  Widget build(BuildContext context) {
+    final pathText = managedRuntime.isCustomLocation
+        ? (managedRuntime.managedRootDisplay.trim().isEmpty
+              ? '<自定义目录>'
+              : managedRuntime.managedRootDisplay.trim())
+        : '默认位置';
+    return Column(
+      key: const ValueKey<String>('managed-storage-location-row'),
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        ControlCenterKeyValue(
+          label: '保存位置',
+          value: pathText,
+          monospace: managedRuntime.isCustomLocation,
+        ),
+        const SizedBox(height: 6),
+        Wrap(
+          spacing: 8,
+          runSpacing: 6,
+          children: <Widget>[
+            OutlinedButton.icon(
+              key: const ValueKey<String>('managed-change-location'),
+              style: OutlinedButton.styleFrom(
+                foregroundColor: Colors.white70,
+                side: const BorderSide(color: Colors.white24),
+              ),
+              onPressed: !taskBusy && onChangeLocation != null
+                  ? () => unawaited(onChangeLocation!())
+                  : null,
+              icon: const Icon(Icons.drive_file_move_outlined, size: 15),
+              label: const Text('更改位置'),
+            ),
+            if (managedRuntime.isCustomLocation)
+              TextButton.icon(
+                key: const ValueKey<String>('managed-reset-location'),
+                onPressed: !taskBusy && onResetLocation != null
+                    ? () => unawaited(onResetLocation!())
+                    : null,
+                icon: const Icon(Icons.restart_alt_rounded, size: 15),
+                label: const Text('恢复默认'),
+              ),
+          ],
+        ),
+      ],
     );
   }
 }

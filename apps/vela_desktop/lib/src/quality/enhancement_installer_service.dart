@@ -10,9 +10,36 @@ import '../config/vela_data_dir.dart';
 import 'disk_space_probe.dart';
 import 'enhancement_downloader.dart';
 import 'enhancement_runtime_inspector.dart';
+import 'enhancement_service.dart'
+    show EnhancementDirectoryPicker, pickEnhancementRuntimeDirectory;
 import 'managed_runtime_store.dart';
 import 'seven_zip_extractor.dart';
 import 'windows_proxy_resolver.dart';
+
+/// Writability probe seam for unit-testing permission rejections on Windows.
+typedef DirectoryWritableProbe = Future<bool> Function(String directoryPath);
+
+/// Structured outcome from changing, resetting, or cleaning a managed root.
+@immutable
+class ManagedRootChangeResult {
+  const ManagedRootChangeResult({
+    required this.changed,
+    this.cancelled = false,
+    this.resolvedRootPath = '',
+    this.reusedExistingInstall = false,
+    this.previousRootHasInstalled = false,
+    this.message = '',
+    this.rejection = ManagedRuntimePathRejection.none,
+  });
+
+  final bool changed;
+  final bool cancelled;
+  final String resolvedRootPath;
+  final bool reusedExistingInstall;
+  final bool previousRootHasInstalled;
+  final String message;
+  final ManagedRuntimePathRejection rejection;
+}
 
 /// Orchestrates official AnimeJaNai runtime download, verification, Scheme 1A
 /// 7z extraction, layout normalization, versioned atomic activation, incremental
@@ -29,9 +56,16 @@ class EnhancementInstallerService {
     DiskSpaceProbe? diskSpaceProbe,
     WindowsProxyResolver? proxyResolver,
     String? managedRootDisplayOverride,
+    String? defaultRootDir,
+    String? executableDir,
+    EnhancementDirectoryPicker? directoryPicker,
+    DirectoryWritableProbe? writableProbe,
     this.readActiveSource,
     this.readByorBound,
     this.readProxyOverride,
+    this.readManagedRuntimeRoot,
+    this.onManagedRuntimeRootChanged,
+    this.onRootChangedRefresh,
     this.onInstallActivated,
     this.onBeforeUninstall,
   }) : store = store ?? ManagedRuntimeStore(),
@@ -40,7 +74,12 @@ class EnhancementInstallerService {
        diskSpaceProbe = diskSpaceProbe ?? const WindowsDiskSpaceProbe(),
        proxyResolver = proxyResolver ?? WindowsProxyResolver(),
        // ignore: prefer_initializing_formals
-       _managedRootDisplayOverride = managedRootDisplayOverride {
+       _managedRootDisplayOverride = managedRootDisplayOverride,
+       _executableDir = executableDir ?? _defaultExecutableDir(),
+       // ignore: prefer_initializing_formals
+       _directoryPicker = directoryPicker,
+       _writableProbe = writableProbe ?? _defaultWritableProbe {
+    _defaultRootDir = defaultRootDir ?? this.store.rootDir;
     this.downloader =
         downloader ?? EnhancementDownloader(cacheDir: this.store.cacheDir);
   }
@@ -52,11 +91,18 @@ class EnhancementInstallerService {
   final DiskSpaceProbe diskSpaceProbe;
   final WindowsProxyResolver proxyResolver;
   final String? _managedRootDisplayOverride;
+  late final String _defaultRootDir;
+  final String _executableDir;
+  final EnhancementDirectoryPicker? _directoryPicker;
+  final DirectoryWritableProbe _writableProbe;
 
   /// Optional hooks supplied by [VelaPlayerController] / [VelaEnhancementService].
   final EnhancementRuntimeSource Function()? readActiveSource;
   final bool Function()? readByorBound;
   final String Function()? readProxyOverride;
+  final String Function()? readManagedRuntimeRoot;
+  final Future<void> Function(String nextRoot)? onManagedRuntimeRootChanged;
+  final Future<void> Function()? onRootChangedRefresh;
   final Future<void> Function()? onInstallActivated;
   final Future<void> Function()? onBeforeUninstall;
 
@@ -73,6 +119,7 @@ class EnhancementInstallerService {
 
   DownloadCancelToken? _activeCancelToken;
   EnhancementInstallProfile? _lastProfile;
+  String? _previousRootPendingUninstall;
   bool _initialized = false;
   bool _disposed = false;
   int _installCounter = 0;
@@ -80,13 +127,36 @@ class EnhancementInstallerService {
 
   DiagnosticProxyMode get lastResolvedProxyMode => _lastProxyMode;
 
+  bool get _isCustomLocation {
+    final configured = (readManagedRuntimeRoot?.call() ?? '').trim();
+    if (configured.isNotEmpty) {
+      return true;
+    }
+    return !ManagedRuntimePathPolicy.isSameDirectory(
+      store.rootDir,
+      _defaultRootDir,
+    );
+  }
+
   String get managedRootDisplay =>
       _managedRootDisplayOverride ??
-      '${VelaDataDir.current().displayPath}\\enhancement_runtime';
+      (_isCustomLocation
+          ? store.rootDir
+          : '${VelaDataDir.current().displayPath}\\enhancement_runtime');
 
   Future<void> initialize() async {
     if (_disposed) return;
-    await store.load();
+    final configuredRoot = (readManagedRuntimeRoot?.call() ?? '').trim();
+    if (configuredRoot.isNotEmpty &&
+        !ManagedRuntimePathPolicy.isSameDirectory(
+          store.rootDir,
+          configuredRoot,
+        )) {
+      await store.rebindRootDir(configuredRoot);
+    } else {
+      await store.load();
+    }
+    downloader.updateCacheDir(store.cacheDir);
     await refreshState();
     _initialized = true;
   }
@@ -127,6 +197,13 @@ class EnhancementInstallerService {
       rifeFileVerified: rifeFileVerified,
     );
 
+    final previousHasInstalled =
+        _previousRootPendingUninstall != null &&
+        !ManagedRuntimePathPolicy.isSameDirectory(
+          _previousRootPendingUninstall!,
+          store.rootDir,
+        );
+
     final snapshot = ManagedRuntimeSnapshot(
       kind: kind,
       activeSource: readActiveSource?.call() ?? EnhancementRuntimeSource.none,
@@ -143,6 +220,8 @@ class EnhancementInstallerService {
       extractorAvailable: probedExtractor.available,
       extractorLabel: probedExtractor.sourceLabel,
       lastMessage: lastMessage,
+      isCustomLocation: _isCustomLocation,
+      previousLocationHasInstalled: previousHasInstalled,
     );
 
     if (!_disposed) {
@@ -220,6 +299,328 @@ class EnhancementInstallerService {
       _publishTask(EnhancementDownloadTaskState.idle);
     }
     await refreshState(lastMessage: '已清理下载缓存');
+  }
+
+  /// Opens the OS folder picker and changes the managed runtime directory.
+  Future<ManagedRootChangeResult> pickAndChangeManagedRoot() async {
+    if (_disposed) {
+      return const ManagedRootChangeResult(
+        changed: false,
+        message: '安装服务已释放',
+      );
+    }
+    if (downloadState.value.isRunning || downloadState.value.canResume) {
+      const msg = '下载或安装任务进行中，请先完成或取消后再更改保存位置。';
+      await refreshState(lastMessage: msg);
+      return const ManagedRootChangeResult(changed: false, message: msg);
+    }
+    final picker = _directoryPicker ?? pickEnhancementRuntimeDirectory;
+    final picked = await picker();
+    if (picked == null || picked.trim().isEmpty) {
+      return const ManagedRootChangeResult(changed: false, cancelled: true);
+    }
+    return changeManagedRoot(picked);
+  }
+
+  /// Validates and switches the managed runtime save directory to
+  /// [rawSelectedDir], enforcing install-dir protection, subdir isolation,
+  /// anti-nesting, writability probing, and fail-open S0 transitions.
+  Future<ManagedRootChangeResult> changeManagedRoot(
+    String rawSelectedDir,
+  ) async {
+    if (_disposed) {
+      return const ManagedRootChangeResult(
+        changed: false,
+        message: '安装服务已释放',
+      );
+    }
+    if (downloadState.value.isRunning || downloadState.value.canResume) {
+      const msg = '下载或安装任务进行中，请先完成或取消后再更改保存位置。';
+      await refreshState(lastMessage: msg);
+      return const ManagedRootChangeResult(changed: false, message: msg);
+    }
+
+    final precheck = ManagedRuntimePathPolicy.resolveCustomRoot(
+      rawSelectedDir: rawSelectedDir,
+      executableDir: _executableDir,
+      selectedDirAlreadyHasIndex: false,
+      isWritable: true,
+    );
+    if (!precheck.isValid) {
+      final msg = precheck.errorMessage ?? '所选目录无效';
+      await refreshState(lastMessage: msg);
+      return ManagedRootChangeResult(
+        changed: false,
+        rejection: precheck.rejection,
+        message: msg,
+      );
+    }
+
+    final selectedTrimmed = rawSelectedDir.trim();
+    var hasIndex = false;
+    try {
+      hasIndex = await File(
+        p.join(selectedTrimmed, ManagedRuntimePathPolicy.indexFileName),
+      ).exists();
+    } catch (_) {
+      hasIndex = false;
+    }
+
+    var writable = await _writableProbe(selectedTrimmed);
+    if (writable) {
+      final candidate = ManagedRuntimePathPolicy.resolveCustomRoot(
+        rawSelectedDir: rawSelectedDir,
+        executableDir: _executableDir,
+        selectedDirAlreadyHasIndex: hasIndex,
+        isWritable: true,
+      );
+      if (candidate.isValid &&
+          !ManagedRuntimePathPolicy.isSameDirectory(
+            selectedTrimmed,
+            candidate.resolvedRootPath,
+          )) {
+        try {
+          if (await Directory(candidate.resolvedRootPath).exists()) {
+            writable = await _writableProbe(candidate.resolvedRootPath);
+          }
+        } catch (_) {
+          writable = false;
+        }
+      }
+    }
+
+    final resolution = ManagedRuntimePathPolicy.resolveCustomRoot(
+      rawSelectedDir: rawSelectedDir,
+      executableDir: _executableDir,
+      selectedDirAlreadyHasIndex: hasIndex,
+      isWritable: writable,
+    );
+    if (!resolution.isValid) {
+      final msg = resolution.errorMessage ?? '所选目录不可用';
+      await refreshState(lastMessage: msg);
+      return ManagedRootChangeResult(
+        changed: false,
+        rejection: resolution.rejection,
+        message: msg,
+      );
+    }
+
+    final persistedValue = ManagedRuntimePathPolicy.isSameDirectory(
+      resolution.resolvedRootPath,
+      _defaultRootDir,
+    )
+        ? ''
+        : resolution.resolvedRootPath;
+
+    return _switchManagedRoot(
+      targetRootPath: resolution.resolvedRootPath,
+      persistedRootValue: persistedValue,
+      reusedExistingDir: resolution.reusedExistingRoot,
+    );
+  }
+
+  /// Resets the managed runtime save directory back to the default app data
+  /// directory.
+  Future<ManagedRootChangeResult> resetManagedRootToDefault() async {
+    return _switchManagedRoot(
+      targetRootPath: _defaultRootDir,
+      persistedRootValue: '',
+      reusedExistingDir: false,
+    );
+  }
+
+  /// Cleans up Vela-managed runtime contents from the previous save directory
+  /// after switching away from an installed directory.
+  Future<ManagedRootChangeResult> uninstallPreviousManagedRoot() async {
+    if (_disposed) {
+      return const ManagedRootChangeResult(
+        changed: false,
+        message: '安装服务已释放',
+      );
+    }
+    if (downloadState.value.isRunning || downloadState.value.canResume) {
+      const msg = '下载或安装任务进行中，请先完成或取消后再清理旧目录。';
+      return const ManagedRootChangeResult(changed: false, message: msg);
+    }
+    final prevRoot = _previousRootPendingUninstall;
+    if (prevRoot == null ||
+        prevRoot.trim().isEmpty ||
+        ManagedRuntimePathPolicy.isSameDirectory(prevRoot, store.rootDir)) {
+      _previousRootPendingUninstall = null;
+      await refreshState();
+      return const ManagedRootChangeResult(
+        changed: false,
+        message: '没有需要清理的旧目录文件。',
+      );
+    }
+
+    final lockedIds = await store.cleanManagedContentsAt(prevRoot);
+    _previousRootPendingUninstall = null;
+    final msg = lockedIds.isEmpty
+        ? '已清理原保存位置中的官方组件文件'
+        : '已清理原位置大部分文件，部分占用文件将在重启后释放';
+    await refreshState(lastMessage: msg);
+    return ManagedRootChangeResult(
+      changed: true,
+      resolvedRootPath: prevRoot,
+      message: msg,
+    );
+  }
+
+  Future<ManagedRootChangeResult> _switchManagedRoot({
+    required String targetRootPath,
+    required String persistedRootValue,
+    required bool reusedExistingDir,
+  }) async {
+    if (_disposed) {
+      return const ManagedRootChangeResult(
+        changed: false,
+        message: '安装服务已释放',
+      );
+    }
+    if (downloadState.value.isRunning || downloadState.value.canResume) {
+      const msg = '下载或安装任务进行中，请先完成或取消后再更改保存位置。';
+      await refreshState(lastMessage: msg);
+      return const ManagedRootChangeResult(changed: false, message: msg);
+    }
+    await _ensureInitialized();
+    if (downloadState.value.isRunning || downloadState.value.canResume) {
+      const msg = '下载或安装任务进行中，请先完成或取消后再更改保存位置。';
+      await refreshState(lastMessage: msg);
+      return const ManagedRootChangeResult(changed: false, message: msg);
+    }
+
+    if (ManagedRuntimePathPolicy.isSameDirectory(
+      store.rootDir,
+      targetRootPath,
+    )) {
+      if (persistedRootValue.isEmpty &&
+          (readManagedRuntimeRoot?.call() ?? '').trim().isNotEmpty) {
+        await onManagedRuntimeRootChanged?.call('');
+        await refreshState();
+      }
+      return ManagedRootChangeResult(
+        changed: false,
+        resolvedRootPath: store.rootDir,
+        message: persistedRootValue.isEmpty ? '当前已使用默认保存位置。' : '当前已使用该保存位置。',
+      );
+    }
+
+    final previousRoot = store.rootDir;
+    final previousSource =
+        readActiveSource?.call() ?? EnhancementRuntimeSource.none;
+    final previousHadInstalled =
+        runtimeState.value.isInstalled || store.index.activeRelease != null;
+
+    if (previousSource == EnhancementRuntimeSource.managed) {
+      final beforeUninstall = onBeforeUninstall;
+      if (beforeUninstall != null) {
+        await beforeUninstall();
+      }
+    }
+
+    final onRootChanged = onManagedRuntimeRootChanged;
+    if (onRootChanged != null) {
+      await onRootChanged(persistedRootValue);
+    }
+
+    await store.rebindRootDir(targetRootPath);
+    downloader.updateCacheDir(store.cacheDir);
+    if (!downloadState.value.isRunning) {
+      _publishTask(EnhancementDownloadTaskState.idle);
+    }
+
+    if (previousHadInstalled &&
+        !ManagedRuntimePathPolicy.isSameDirectory(previousRoot, targetRootPath)) {
+      _previousRootPendingUninstall = previousRoot;
+    } else if (_previousRootPendingUninstall != null &&
+        ManagedRuntimePathPolicy.isSameDirectory(
+          _previousRootPendingUninstall!,
+          targetRootPath,
+        )) {
+      _previousRootPendingUninstall = null;
+    }
+
+    final snap = await refreshState();
+    final reusedExistingInstall = snap.isInstalled;
+    if (reusedExistingInstall) {
+      if (previousSource != EnhancementRuntimeSource.byor) {
+        final onActivated = onInstallActivated;
+        if (onActivated != null) {
+          await onActivated();
+        }
+      } else {
+        final onRefresh = onRootChangedRefresh;
+        if (onRefresh != null) {
+          await onRefresh();
+        }
+      }
+      final msg = reusedExistingDir
+          ? '已切换至新目录并识别到现有官方组件，可直接启用'
+          : '已切换保存位置并识别到现有官方组件，可直接启用';
+      await refreshState(lastMessage: msg);
+      return ManagedRootChangeResult(
+        changed: true,
+        resolvedRootPath: store.rootDir,
+        reusedExistingInstall: true,
+        previousRootHasInstalled:
+            runtimeState.value.previousLocationHasInstalled,
+        message: msg,
+      );
+    }
+
+    final onRefresh = onRootChangedRefresh;
+    if (onRefresh != null) {
+      await onRefresh();
+    }
+    final msg = snap.kind == ManagedRuntimeStateKind.corrupted
+        ? '已切换保存位置，但该目录内的官方组件不完整，请重新下载修复'
+        : previousHadInstalled
+            ? '已更改保存位置，请在新位置重新下载官方组件；原位置旧文件可按需清理'
+            : '已更改保存位置，请在新位置下载官方组件';
+    await refreshState(lastMessage: msg);
+    return ManagedRootChangeResult(
+      changed: true,
+      resolvedRootPath: store.rootDir,
+      reusedExistingInstall: false,
+      previousRootHasInstalled: runtimeState.value.previousLocationHasInstalled,
+      message: msg,
+    );
+  }
+
+  static String _defaultExecutableDir() {
+    try {
+      return p.dirname(Platform.resolvedExecutable);
+    } catch (_) {
+      return '';
+    }
+  }
+
+  static Future<bool> _defaultWritableProbe(String directoryPath) async {
+    try {
+      final dir = Directory(directoryPath);
+      if (!await dir.exists()) {
+        return false;
+      }
+      final probe = File(
+        p.join(
+          dir.path,
+          '.vela_write_probe_${DateTime.now().microsecondsSinceEpoch}.tmp',
+        ),
+      );
+      try {
+        await probe.writeAsString('ok', flush: true);
+        return true;
+      } finally {
+        try {
+          if (await probe.exists()) {
+            await probe.delete();
+          }
+        } catch (_) {}
+      }
+    } catch (_) {
+      return false;
+    }
   }
 
   /// Uninstalls all managed releases: switches `VelaEnhancementService` to S0

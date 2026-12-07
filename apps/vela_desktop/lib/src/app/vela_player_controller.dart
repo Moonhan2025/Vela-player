@@ -1862,6 +1862,21 @@ class VelaPlayerController extends ChangeNotifier {
     );
     await danmakuPipeline.clear();
     if (!_isCurrentMediaSession(generation)) return;
+    final host = playerBackend.surfaceHost;
+    if (_windowState.isPip || host.currentWindowState.isPip) {
+      try {
+        final stillPip = await host.togglePictureInPicture();
+        if (!_disposed) {
+          final updated = host.currentWindowState;
+          _windowState = !stillPip && updated.isPip
+              ? updated.copyWith(isPip: false)
+              : updated;
+        }
+      } catch (_) {
+        // Returning home must proceed even if PiP exit fails.
+      }
+      if (!_isCurrentMediaSession(generation)) return;
+    }
     _mediaVisible = false;
     _currentItem = null;
     _currentItemIsOpen = false;
@@ -1924,6 +1939,15 @@ class VelaPlayerController extends ChangeNotifier {
 
   Future<void> clearEnhancementDownloadCache() =>
       enhancementCoordinator.clearEnhancementDownloadCache();
+
+  Future<ManagedRootChangeResult?> pickAndChangeManagedRuntimeRoot() =>
+      enhancementCoordinator.changeManagedRuntimeRoot();
+
+  Future<ManagedRootChangeResult?> resetManagedRuntimeRootToDefault() =>
+      enhancementCoordinator.resetManagedRuntimeRootToDefault();
+
+  Future<ManagedRootChangeResult?> uninstallPreviousManagedRuntime() =>
+      enhancementCoordinator.uninstallPreviousManagedRuntime();
 
   Future<void> setEnhancementProxyOverride(String rawProxy) =>
       enhancementCoordinator.setEnhancementProxyOverride(rawProxy);
@@ -2866,6 +2890,10 @@ VelaPlayerController createDesktopVelaController(
     readActiveSource: () => enhancement.preferences.runtimeSource,
     readByorBound: () => enhancement.preferences.hasByorRoot,
     readProxyOverride: () => enhancement.preferences.proxyOverride,
+    readManagedRuntimeRoot: () => enhancement.preferences.managedRuntimeRoot,
+    onManagedRuntimeRootChanged: (nextRoot) =>
+        enhancement.setManagedRuntimeRoot(nextRoot),
+    onRootChangedRefresh: () => enhancement.refreshAfterManagedRootChanged(),
     onInstallActivated: () => controller.enhancementCoordinator.refreshAfterManagedInstall(),
     onBeforeUninstall: () => controller.enhancementCoordinator.prepareForManagedUninstall(),
   );
