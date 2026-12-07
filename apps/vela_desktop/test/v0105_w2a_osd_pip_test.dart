@@ -326,6 +326,280 @@ void main() {
       },
     );
   });
+
+  group('v0.10.5 W4: OSD popover resize & F11 anchor alignment', () {
+    Rect popoverCardRect(WidgetTester tester, String popoverName) {
+      if (popoverName == 'volume') {
+        return tester.getRect(find.byKey(const ValueKey<String>('osd-volume-card')));
+      }
+      final popoverRoot = find.byKey(ValueKey<String>('popover-$popoverName'));
+      expect(popoverRoot, findsOneWidget);
+      return tester.getRect(
+        find.descendant(
+          of: popoverRoot,
+          matching: find.byType(BackdropFilter),
+        ).first,
+      );
+    }
+
+    Future<void> expectPopoverAligned(
+      WidgetTester tester, {
+      required String popoverName,
+      required Finder anchorFinder,
+      required double overlayWidth,
+      double halfClampWidth = 170.0,
+    }) async {
+      final cardRect = popoverCardRect(tester, popoverName);
+      final anchorCenter = tester.getCenter(anchorFinder);
+      final minCenter = halfClampWidth + 8.0;
+      final maxCenter = overlayWidth - halfClampWidth - 8.0;
+      final expectedCenterDx = anchorCenter.dx.clamp(minCenter, maxCenter);
+
+      expect(cardRect.left, greaterThanOrEqualTo(8.0 - 0.5));
+      expect(cardRect.right, lessThanOrEqualTo(overlayWidth - 8.0 + 0.5));
+      expect(cardRect.center.dx, closeTo(expectedCenterDx, 2.0));
+    }
+
+    testWidgets(
+      'quality popover stays in-bounds and re-centers on 1920x1080 fullscreen -> 1280x720 shrink',
+      (tester) async {
+        final env = await _mountShell(tester, size: const Size(1920, 1080));
+        final host = env.backend.surfaceHost as ControlCenterFakeSurfaceHost;
+        host.emitWindowState(
+          env.controller.windowState.copyWith(isFullscreen: true),
+        );
+        await tester.pump();
+
+        final qualityPill = find.byKey(const ValueKey<String>('osd-quality-pill'));
+        await tester.tap(qualityPill);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 220));
+
+        await expectPopoverAligned(
+          tester,
+          popoverName: 'quality',
+          anchorFinder: qualityPill,
+          overlayWidth: 1920,
+        );
+
+        // Exit fullscreen & shrink window to 1280x720.
+        host.emitWindowState(
+          env.controller.windowState.copyWith(isFullscreen: false),
+        );
+        await tester.binding.setSurfaceSize(const Size(1280, 720));
+        await tester.pump();
+        await tester.pump();
+
+        await expectPopoverAligned(
+          tester,
+          popoverName: 'quality',
+          anchorFinder: qualityPill,
+          overlayWidth: 1280,
+        );
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'tracks (字幕) and speed (1.0x) popovers re-center across both shrink (1920->1280) and expand (1280->1920)',
+      (tester) async {
+        final env = await _mountShell(tester, size: const Size(1920, 1080));
+        final host = env.backend.surfaceHost as ControlCenterFakeSurfaceHost;
+        host.emitWindowState(
+          env.controller.windowState.copyWith(isFullscreen: true),
+        );
+        await tester.pump();
+
+        final subtitlePill = find.byKey(const ValueKey<String>('osd-subtitle-pill'));
+        final speedPill = find.byKey(const ValueKey<String>('osd-speed-pill'));
+
+        // 1) Open 字幕 popover at 1920x1080 -> shrink to 1280x720 -> expand back to 1920x1080.
+        await tester.tap(subtitlePill);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 220));
+        await expectPopoverAligned(
+          tester,
+          popoverName: 'tracks',
+          anchorFinder: subtitlePill,
+          overlayWidth: 1920,
+        );
+
+        host.emitWindowState(
+          env.controller.windowState.copyWith(isFullscreen: false),
+        );
+        await tester.binding.setSurfaceSize(const Size(1280, 720));
+        await tester.pump();
+        await tester.pump();
+        await expectPopoverAligned(
+          tester,
+          popoverName: 'tracks',
+          anchorFinder: subtitlePill,
+          overlayWidth: 1280,
+        );
+
+        host.emitWindowState(
+          env.controller.windowState.copyWith(isFullscreen: true),
+        );
+        await tester.binding.setSurfaceSize(const Size(1920, 1080));
+        await tester.pump();
+        await tester.pump();
+        await expectPopoverAligned(
+          tester,
+          popoverName: 'tracks',
+          anchorFinder: subtitlePill,
+          overlayWidth: 1920,
+        );
+
+        // 2) Switch to 1.0x speed popover at 1920x1080 -> shrink to 1280x720 -> expand to 1920x1080.
+        await tester.tap(speedPill);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 220));
+        await expectPopoverAligned(
+          tester,
+          popoverName: 'speed',
+          anchorFinder: speedPill,
+          overlayWidth: 1920,
+        );
+
+        host.emitWindowState(
+          env.controller.windowState.copyWith(isFullscreen: false),
+        );
+        await tester.binding.setSurfaceSize(const Size(1280, 720));
+        await tester.pump();
+        await tester.pump();
+        await expectPopoverAligned(
+          tester,
+          popoverName: 'speed',
+          anchorFinder: speedPill,
+          overlayWidth: 1280,
+        );
+
+        host.emitWindowState(
+          env.controller.windowState.copyWith(isMaximized: true),
+        );
+        await tester.binding.setSurfaceSize(const Size(1920, 1080));
+        await tester.pump();
+        await tester.pump();
+        await expectPopoverAligned(
+          tester,
+          popoverName: 'speed',
+          anchorFinder: speedPill,
+          overlayWidth: 1920,
+        );
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'volume popover re-centers across shrink (1920->1280) and expand (1280->1920)',
+      (tester) async {
+        final env = await _mountShell(tester, size: const Size(1920, 1080));
+        final host = env.backend.surfaceHost as ControlCenterFakeSurfaceHost;
+        host.emitWindowState(
+          env.controller.windowState.copyWith(isFullscreen: true),
+        );
+        await tester.pump();
+
+        final volumeIcon = find.byIcon(Icons.volume_up_rounded);
+        final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+        await mouse.addPointer(location: const Offset(200, 200));
+        addTearDown(mouse.removePointer);
+        await mouse.moveTo(tester.getCenter(volumeIcon));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 220));
+
+        await expectPopoverAligned(
+          tester,
+          popoverName: 'volume',
+          anchorFinder: volumeIcon,
+          overlayWidth: 1920,
+          halfClampWidth: 28.0,
+        );
+
+        host.emitWindowState(
+          env.controller.windowState.copyWith(isFullscreen: false),
+        );
+        await tester.binding.setSurfaceSize(const Size(1280, 720));
+        await tester.pump();
+        await tester.pump();
+        await expectPopoverAligned(
+          tester,
+          popoverName: 'volume',
+          anchorFinder: volumeIcon,
+          overlayWidth: 1280,
+          halfClampWidth: 28.0,
+        );
+
+        // Keep mouse on the volume icon before the 250ms hover-exit timer fires.
+        await mouse.moveTo(tester.getCenter(volumeIcon));
+        host.emitWindowState(
+          env.controller.windowState.copyWith(isFullscreen: true),
+        );
+        await tester.binding.setSurfaceSize(const Size(1920, 1080));
+        await tester.pump();
+        await tester.pump();
+        await expectPopoverAligned(
+          tester,
+          popoverName: 'volume',
+          anchorFinder: volumeIcon,
+          overlayWidth: 1920,
+          halfClampWidth: 28.0,
+        );
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'immediate resize frame clamps quality popover within [8, 1272] with zero single-frame overflow',
+      (tester) async {
+        final env = await _mountShell(tester, size: const Size(1920, 1080));
+        final host = env.backend.surfaceHost as ControlCenterFakeSurfaceHost;
+        host.emitWindowState(
+          env.controller.windowState.copyWith(isFullscreen: true),
+        );
+        await tester.pump();
+
+        final qualityPill = find.byKey(const ValueKey<String>('osd-quality-pill'));
+        await tester.tap(qualityPill);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 220));
+
+        host.emitWindowState(
+          env.controller.windowState.copyWith(isFullscreen: false),
+        );
+        await tester.binding.setSurfaceSize(const Size(1280, 720));
+        // Pump ONLY a single frame before the post-frame anchor recompute runs.
+        await tester.pump();
+
+        final immediateRect = popoverCardRect(tester, 'quality');
+        expect(immediateRect.left, greaterThanOrEqualTo(8.0 - 0.5));
+        expect(immediateRect.right, lessThanOrEqualTo(1272.0 + 0.5));
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'short window (< 440px height) clamps popover vertically without overflow',
+      (tester) async {
+        await _mountShell(tester, size: const Size(1280, 720));
+
+        final subtitlePill = find.byKey(const ValueKey<String>('osd-subtitle-pill'));
+        await tester.tap(subtitlePill);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 220));
+
+        await tester.binding.setSurfaceSize(const Size(1280, 360));
+        await tester.pump();
+        await tester.pump();
+
+        final cardRect = popoverCardRect(tester, 'tracks');
+        expect(cardRect.top, greaterThanOrEqualTo(8.0 - 0.5));
+        expect(cardRect.left, greaterThanOrEqualTo(8.0 - 0.5));
+        expect(cardRect.right, lessThanOrEqualTo(1272.0 + 0.5));
+        expect(tester.takeException(), isNull);
+      },
+    );
+  });
 }
 
 void _expectChromeHidden(WidgetTester tester, bool hidden) {

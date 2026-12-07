@@ -139,9 +139,13 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
     _OsdPopover.sendStyle: GlobalKey(),
   };
   double _popoverDx = 0;
+  Size? _lastOverlaySize;
   bool _scrubbing = false;
   bool _volumeHovered = false;
   bool _lastIsPip = false;
+  bool _lastIsFullscreen = false;
+  bool _lastIsMaximized = false;
+  bool _anchorRecomputeScheduled = false;
   Timer? _volumeCloseTimer;
   DanmakuMode _sendMode = DanmakuMode.scrollRtl;
   double _sendFontSize = 25.0;
@@ -154,10 +158,25 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
   // keeps them just above the control row instead of above the seekbar band.
   static const double _popoverBottomInset = 54;
 
+  void _syncLastWindowState(WindowStateSnapshot windowState) {
+    _lastIsPip = windowState.isPip;
+    _lastIsFullscreen = windowState.isFullscreen;
+    _lastIsMaximized = windowState.isMaximized;
+  }
+
+  bool _consumeWindowBoundsChanged(WindowStateSnapshot windowState) {
+    final changed =
+        windowState.isFullscreen != _lastIsFullscreen ||
+        windowState.isMaximized != _lastIsMaximized;
+    _lastIsFullscreen = windowState.isFullscreen;
+    _lastIsMaximized = windowState.isMaximized;
+    return changed;
+  }
+
   @override
   void initState() {
     super.initState();
-    _lastIsPip = widget.controller.windowState.isPip;
+    _syncLastWindowState(widget.controller.windowState);
     widget.controller.addListener(_handleControllerChanged);
     widget.danmakuFocusNode.addListener(_syncAutoHideLock);
     widget.popoverController?._attach(_closePopoverHandler);
@@ -169,7 +188,7 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
     if (oldWidget.controller != widget.controller) {
       oldWidget.controller.removeListener(_handleControllerChanged);
       widget.controller.addListener(_handleControllerChanged);
-      _lastIsPip = widget.controller.windowState.isPip;
+      _syncLastWindowState(widget.controller.windowState);
     }
     if (oldWidget.danmakuFocusNode != widget.danmakuFocusNode) {
       oldWidget.danmakuFocusNode.removeListener(_syncAutoHideLock);
@@ -182,9 +201,11 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
         _openPopover != _OsdPopover.none,
       );
     }
-    final isPip = widget.controller.windowState.isPip;
+    final windowState = widget.controller.windowState;
+    final isPip = windowState.isPip;
     final enteredPip = isPip && !_lastIsPip;
     _lastIsPip = isPip;
+    final windowBoundsChanged = _consumeWindowBoundsChanged(windowState);
     if (!widget.visible || enteredPip) {
       // The shell hid the whole OSD or entered PiP (where Win32 SetWindowPos
       // can move the window without firing MouseRegion.onExit). Clear hover,
@@ -199,6 +220,8 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
           if (mounted) _syncAutoHideLock();
         });
       }
+    } else if (windowBoundsChanged && _openPopover != _OsdPopover.none) {
+      _schedulePopoverAnchorRecompute();
     }
   }
 
@@ -213,16 +236,26 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
   }
 
   void _handleControllerChanged() {
-    final isPip = widget.controller.windowState.isPip;
-    if (isPip == _lastIsPip) return;
-    _lastIsPip = isPip;
-    if (!isPip) return;
-    final dirty = _resetTransientInteractionState(unfocusDanmaku: true);
-    if (!mounted) return;
-    if (dirty) {
-      setState(() {});
+    final windowState = widget.controller.windowState;
+    final isPip = windowState.isPip;
+    final windowBoundsChanged = _consumeWindowBoundsChanged(windowState);
+
+    if (isPip != _lastIsPip) {
+      _lastIsPip = isPip;
+      if (isPip) {
+        final dirty = _resetTransientInteractionState(unfocusDanmaku: true);
+        if (!mounted) return;
+        if (dirty) {
+          setState(() {});
+        }
+        _syncAutoHideLock();
+        return;
+      }
     }
-    _syncAutoHideLock();
+
+    if (windowBoundsChanged && _openPopover != _OsdPopover.none) {
+      _schedulePopoverAnchorRecompute();
+    }
   }
 
   bool _resetTransientInteractionState({bool unfocusDanmaku = false}) {
@@ -268,9 +301,7 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
     final next = _openPopover == target ? _OsdPopover.none : target;
     _setOpenPopover(next);
     if (next != _OsdPopover.none) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _recomputePopoverAnchor(next);
-      });
+      _schedulePopoverAnchorRecompute();
     }
   }
 
@@ -299,9 +330,7 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
       _volumeCloseTimer?.cancel();
       if (_openPopover == _OsdPopover.none) {
         _setOpenPopover(_OsdPopover.volume);
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted) _recomputePopoverAnchor(_OsdPopover.volume);
-        });
+        _schedulePopoverAnchorRecompute();
       }
       return;
     }
@@ -327,9 +356,33 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
     });
   }
 
+  double _popoverHalfWidth(_OsdPopover target) =>
+      target == _OsdPopover.volume ? 28.0 : 170.0;
+
+  double _clampPopoverDx(
+    double dx,
+    _OsdPopover target,
+    double overlayWidth,
+  ) {
+    final half = overlayWidth / 2;
+    final maxDx = math.max(0.0, half - _popoverHalfWidth(target) - 8);
+    return dx.clamp(-maxDx, maxDx);
+  }
+
+  void _schedulePopoverAnchorRecompute() {
+    if (_openPopover == _OsdPopover.none || _anchorRecomputeScheduled) return;
+    _anchorRecomputeScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _anchorRecomputeScheduled = false;
+      if (!mounted || _openPopover == _OsdPopover.none) return;
+      _recomputePopoverAnchor(_openPopover);
+    });
+  }
+
   /// Centers the card above the button that opened it (Bilibili style) and
   /// clamps it so the card never leaves the window edges.
   void _recomputePopoverAnchor(_OsdPopover target) {
+    if (!mounted || _openPopover != target) return;
     final anchorBox =
         _anchorKeys[target]?.currentContext?.findRenderObject() as RenderBox?;
     final overlayBox = context.findRenderObject() as RenderBox?;
@@ -339,9 +392,7 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
       anchorBox.localToGlobal(anchorBox.size.center(Offset.zero)),
     );
     final half = overlayBox.size.width / 2;
-    final halfCard = target == _OsdPopover.volume ? 28.0 : 170.0;
-    final maxDx = math.max(0.0, half - halfCard - 8);
-    final dx = (center.dx - half).clamp(-maxDx, maxDx);
+    final dx = _clampPopoverDx(center.dx - half, target, overlayBox.size.width);
     if ((dx - _popoverDx).abs() > 0.5) {
       setState(() => _popoverDx = dx);
     }
@@ -379,112 +430,145 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
           opacity: showControls ? 1.0 : 0.0,
           duration: const Duration(milliseconds: 180),
           curve: Curves.easeOutCubic,
-          child: Stack(
-            fit: StackFit.expand,
-            children: <Widget>[
-              // Outside-click scrim (S-01): while a popover is open it covers
-              // the whole stage so a click on the picture / any empty stage
-              // area dismisses the card instead of falling through to the
-              // stage's play-pause gesture. It sits below the control bar and
-              // the card itself, which keep pointer priority.
-              if (_openPopover != _OsdPopover.none)
-                Positioned.fill(
-                  key: const ValueKey<String>('osd-popover-scrim'),
-                  child: GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onTap: _requestClosePopover,
-                    child: const ColoredBox(color: Color(0x00000000)),
-                  ),
-                ),
-              Positioned(
-                left: 0,
-                right: 0,
-                bottom: 0,
-                child: MouseRegion(
-                  onEnter: (_) {
-                    if (_hoveredOsd) return;
-                    _hoveredOsd = true;
-                    _syncAutoHideLock();
-                  },
-                  onExit: (_) {
-                    if (!_hoveredOsd) return;
-                    _hoveredOsd = false;
-                    _syncAutoHideLock();
-                  },
-                  child: _OsdBottomControls(
-                    controller: ctrl,
-                    showControls: showControls,
-                    danmakuFocusNode: widget.danmakuFocusNode,
-                    danmakuInput: _danmakuInput,
-                    openPopover: _openPopover,
-                    anchorKeys: _anchorKeys,
-                    onTogglePopover: _togglePopover,
-                    onVolumeHover: _handleVolumeHover,
-                    onScrubbingChanged: (active) {
-                      _scrubbing = active;
-                      _syncAutoHideLock();
-                    },
-                    onSubmitDanmaku: _submitDanmaku,
-                    onUserInteraction: widget.onUserInteraction,
-                    thumbnailService: widget.thumbnailService,
-                    onOpenEpisodeQueue: widget.onOpenEpisodeQueue,
-                    queueDrawerOpen: widget.queueDrawerOpen,
-                    onOpenSettings: widget.onOpenSettings,
-                    settingsDrawerOpen: widget.settingsDrawerOpen,
-                  ),
-                ),
-              ),
-              Positioned(
-                left: 0,
-                right: 0,
-                bottom: _popoverBottomInset,
-                child: AnimatedSwitcher(
-                  duration: const Duration(milliseconds: 180),
-                  switchInCurve: Curves.easeOutCubic,
-                  switchOutCurve: Curves.easeInCubic,
-                  transitionBuilder: (child, animation) {
-                    final slide = Tween<Offset>(
-                      begin: const Offset(0, 0.18),
-                      end: Offset.zero,
-                    ).animate(
-                      CurvedAnimation(
-                        parent: animation,
-                        curve: Curves.easeOutCubic,
-                      ),
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              if (_lastOverlaySize != constraints.biggest) {
+                _lastOverlaySize = constraints.biggest;
+                if (_openPopover != _OsdPopover.none) {
+                  _schedulePopoverAnchorRecompute();
+                }
+              }
+              final clampedDx = _openPopover == _OsdPopover.none
+                  ? 0.0
+                  : _clampPopoverDx(
+                      _popoverDx,
+                      _openPopover,
+                      constraints.maxWidth,
                     );
-                    return FadeTransition(
-                      opacity: animation,
-                      child: SlideTransition(position: slide, child: child),
-                    );
-                  },
-                  child: _openPopover == _OsdPopover.none
-                      ? const SizedBox.shrink(
-                          key: ValueKey<String>('popover-none'),
-                        )
-                      : Align(
-                          key: ValueKey<String>('popover-${_openPopover.name}'),
-                          alignment: Alignment.bottomCenter,
-                          heightFactor: 1.0,
-                          child: Transform.translate(
-                            offset: Offset(_popoverDx, 0),
-                            child: MouseRegion(
-                              onEnter: (_) {
-                                _hoveredOsd = true;
-                                _onVolumeCardHover(true);
-                                _syncAutoHideLock();
-                              },
-                              onExit: (_) {
-                                _hoveredOsd = false;
-                                _onVolumeCardHover(false);
-                                _syncAutoHideLock();
-                              },
-                              child: _buildPopoverCard(ctrl),
+              final card = _openPopover == _OsdPopover.none
+                  ? null
+                  : _buildPopoverCard(ctrl);
+              final guardedCard = card == null
+                  ? null
+                  : (constraints.maxHeight >= 440
+                      ? card
+                      : ConstrainedBox(
+                          constraints: BoxConstraints(
+                            maxHeight: math.max(
+                              120.0,
+                              constraints.maxHeight - _popoverBottomInset - 8,
                             ),
                           ),
-                        ),
-                ),
-              ),
-            ],
+                          child: SingleChildScrollView(child: card),
+                        ));
+              return Stack(
+                fit: StackFit.expand,
+                children: <Widget>[
+                  // Outside-click scrim (S-01): while a popover is open it covers
+                  // the whole stage so a click on the picture / any empty stage
+                  // area dismisses the card instead of falling through to the
+                  // stage's play-pause gesture. It sits below the control bar and
+                  // the card itself, which keep pointer priority.
+                  if (_openPopover != _OsdPopover.none)
+                    Positioned.fill(
+                      key: const ValueKey<String>('osd-popover-scrim'),
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: _requestClosePopover,
+                        child: const ColoredBox(color: Color(0x00000000)),
+                      ),
+                    ),
+                  Positioned(
+                    left: 0,
+                    right: 0,
+                    bottom: 0,
+                    child: MouseRegion(
+                      onEnter: (_) {
+                        if (_hoveredOsd) return;
+                        _hoveredOsd = true;
+                        _syncAutoHideLock();
+                      },
+                      onExit: (_) {
+                        if (!_hoveredOsd) return;
+                        _hoveredOsd = false;
+                        _syncAutoHideLock();
+                      },
+                      child: _OsdBottomControls(
+                        controller: ctrl,
+                        showControls: showControls,
+                        danmakuFocusNode: widget.danmakuFocusNode,
+                        danmakuInput: _danmakuInput,
+                        openPopover: _openPopover,
+                        anchorKeys: _anchorKeys,
+                        onTogglePopover: _togglePopover,
+                        onVolumeHover: _handleVolumeHover,
+                        onScrubbingChanged: (active) {
+                          _scrubbing = active;
+                          _syncAutoHideLock();
+                        },
+                        onSubmitDanmaku: _submitDanmaku,
+                        onUserInteraction: widget.onUserInteraction,
+                        thumbnailService: widget.thumbnailService,
+                        onOpenEpisodeQueue: widget.onOpenEpisodeQueue,
+                        queueDrawerOpen: widget.queueDrawerOpen,
+                        onOpenSettings: widget.onOpenSettings,
+                        settingsDrawerOpen: widget.settingsDrawerOpen,
+                      ),
+                    ),
+                  ),
+                  Positioned(
+                    left: 0,
+                    right: 0,
+                    bottom: _popoverBottomInset,
+                    child: AnimatedSwitcher(
+                      duration: const Duration(milliseconds: 180),
+                      switchInCurve: Curves.easeOutCubic,
+                      switchOutCurve: Curves.easeInCubic,
+                      transitionBuilder: (child, animation) {
+                        final slide = Tween<Offset>(
+                          begin: const Offset(0, 0.18),
+                          end: Offset.zero,
+                        ).animate(
+                          CurvedAnimation(
+                            parent: animation,
+                            curve: Curves.easeOutCubic,
+                          ),
+                        );
+                        return FadeTransition(
+                          opacity: animation,
+                          child: SlideTransition(position: slide, child: child),
+                        );
+                      },
+                      child: _openPopover == _OsdPopover.none
+                          ? const SizedBox.shrink(
+                              key: ValueKey<String>('popover-none'),
+                            )
+                          : Align(
+                              key: ValueKey<String>('popover-${_openPopover.name}'),
+                              alignment: Alignment.bottomCenter,
+                              heightFactor: 1.0,
+                              child: Transform.translate(
+                                offset: Offset(clampedDx, 0),
+                                child: MouseRegion(
+                                  onEnter: (_) {
+                                    _hoveredOsd = true;
+                                    _onVolumeCardHover(true);
+                                    _syncAutoHideLock();
+                                  },
+                                  onExit: (_) {
+                                    _hoveredOsd = false;
+                                    _onVolumeCardHover(false);
+                                    _syncAutoHideLock();
+                                  },
+                                  child: guardedCard,
+                                ),
+                              ),
+                            ),
+                    ),
+                  ),
+                ],
+              );
+            },
           ),
         ),
       ),
