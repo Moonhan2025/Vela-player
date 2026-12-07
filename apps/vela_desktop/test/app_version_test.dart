@@ -32,8 +32,8 @@ void main() {
     );
     expect(semver, kAppVersion);
     expect(SemanticVersion.tryParse(kAppVersion), isNotNull);
-    expect(kAppVersion, '0.10.3');
-    expect(raw, '0.10.3+20');
+    expect(kAppVersion, '0.10.4');
+    expect(raw, '0.10.4+21');
   });
 
   test('release channel label is the packaging output tag', () {
