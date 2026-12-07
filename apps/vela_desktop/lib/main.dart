@@ -11,13 +11,16 @@ import 'src/app/shortcut_coordinator.dart';
 import 'src/app/vela_player_controller.dart';
 import 'src/config/vela_data_dir.dart';
 import 'src/config/vela_runtime_config.dart';
+import 'src/media/recent_thumb_cache.dart';
 import 'src/startup/local_startup_service.dart';
 import 'src/startup/single_instance_ipc.dart';
 import 'src/startup/startup_gate.dart';
+import 'src/startup/startup_timing.dart';
 import 'src/ui/appearance_tokens_ext.dart';
 import 'src/ui/vela_shell_page.dart';
 
 void main(List<String> args) {
+  StartupTimingRecorder.instance.startMain();
   WidgetsFlutterBinding.ensureInitialized();
   final runtimeConfig = VelaRuntimeConfig.load();
   final session = SingleInstanceIpc.nativeSession;
@@ -87,12 +90,14 @@ class VelaDesktopApp extends StatefulWidget {
     this.startupArgs = const <String>[],
     this.shortcutCoordinator,
     this.appearanceStore,
+    this.recentThumbCache,
   });
 
   final VelaPlayerController controller;
   final List<String> startupArgs;
   final ShortcutCoordinator? shortcutCoordinator;
   final AppearanceStore? appearanceStore;
+  final RecentThumbCache? recentThumbCache;
 
   @override
   State<VelaDesktopApp> createState() => _VelaDesktopAppState();
@@ -142,6 +147,7 @@ class _VelaDesktopAppState extends State<VelaDesktopApp> {
         startupArgs: widget.startupArgs,
         shortcutCoordinator: _shortcuts,
         appearanceStore: _appearance,
+        recentThumbCache: widget.recentThumbCache,
       ),
       builder: (context, playback, shell) {
         return ValueListenableBuilder<AppearancePreferences>(

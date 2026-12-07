@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 
 import '../app/vela_player_controller.dart';
 import '../startup/startup_env_probe.dart';
+import '../startup/startup_timing.dart';
 import '../ui/startup_error_page.dart';
 
 /// Which UI the boot gate is currently showing.
@@ -83,6 +84,12 @@ class _StartupGateState extends State<StartupGate> {
       );
       if (!mounted) {
         return;
+      }
+      if (snapshot.ready) {
+        StartupTimingRecorder.instance.markGateReady(
+          fastPass: false,
+          nativeProbeMs: snapshot.vulkan.elapsedMs,
+        );
       }
       setState(() {
         _snapshot = snapshot;

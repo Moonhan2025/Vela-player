@@ -465,9 +465,12 @@ void FlutterWindow::SetupSurfaceChannel() {
           // Read-only startup pre-flight: OS build, GPU adapters and Vulkan
           // loader/ICD/instance/device checks. Runs before the Dart shell is
           // built, so a failing machine never reaches libmpv or the VO path.
+          const ULONGLONG dxgi_started_at = ::GetTickCount64();
           const flutter::EncodableList adapters = BuildGpuDiagnostics();
+          const int dxgi_ms =
+              static_cast<int>(::GetTickCount64() - dxgi_started_at);
           result->Success(flutter::EncodableValue(
-              vela::BuildStartupEnvironmentMap(adapters)));
+              vela::BuildStartupEnvironmentMap(adapters, dxgi_ms)));
           return;
         }
         if (call.method_name() == "toggleFullscreen") {

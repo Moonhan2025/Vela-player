@@ -469,11 +469,17 @@ VulkanProbeResult ProbeVulkan() {
 }
 
 flutter::EncodableMap BuildStartupEnvironmentMap(
-    const flutter::EncodableList& gpu_adapters) {
+    const flutter::EncodableList& gpu_adapters,
+    int dxgi_ms) {
+  const ULONGLONG env_started_at = ::GetTickCount64();
   const OsDiagnostics os = ProbeOs();
   const VulkanProbeResult probe = ProbeVulkan();
-  PlanBLog(L"startup-env: os=%u.%u build=%u ubr=%u gpu=%zu vulkan_loader=%d "
+  const int total_ms =
+      dxgi_ms + static_cast<int>(::GetTickCount64() - env_started_at);
+  PlanBLog(L"startup-env: thread=ui dxgi_ms=%d vulkan_ms=%d total_ms=%d "
+           L"os=%u.%u build=%u ubr=%u gpu=%zu vulkan_loader=%d "
            L"icds=%zu devices=%d",
+           dxgi_ms, probe.elapsed_ms, total_ms,
            os.major, os.minor, os.build, os.ubr, gpu_adapters.size(),
            probe.loader_found ? 1 : 0, probe.icds.size(),
            probe.physical_device_count);

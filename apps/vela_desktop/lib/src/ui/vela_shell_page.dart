@@ -25,6 +25,7 @@ import '../media/recent_thumb_cache.dart';
 import '../playback/libmpv_thumbnail_worker.dart';
 import '../playback/thumbnail_preview_service.dart';
 import '../playback/win32_ime_guard.dart';
+import '../startup/startup_timing.dart';
 import 'appearance_tokens_ext.dart';
 import 'command_palette_overlay.dart';
 import 'control_center/control_center.dart';
@@ -228,16 +229,24 @@ class _VelaShellPageState extends State<VelaShellPage>
       dismissEmptyStartup: _dismissStartupSplash,
     );
     unawaited(_startupSetup.then((_) {
-      if (mounted && _splashDone) unawaited(_homeCovers.backfillHomeCovers());
+      if (mounted && _splashDone) {
+        StartupTimingRecorder.instance.markHomePostersReady();
+        unawaited(_homeCovers.backfillHomeCovers());
+      }
     }));
     _syncThumbnailMediaSource();
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      StartupTimingRecorder.instance.markAppFirstFrame();
+      if (_splashDone) {
+        StartupTimingRecorder.instance.markSplashFinished();
+      }
       if (mounted) _syncImeWithFocus();
     });
   }
 
   bool _dismissStartupSplash() {
     if (!mounted || _splashDone) return false;
+    StartupTimingRecorder.instance.markSplashFinished();
     setState(() => _splashDone = true);
     return true;
   }
@@ -1058,12 +1067,14 @@ class _VelaShellPageState extends State<VelaShellPage>
                       child: VelaStartupSplash(
                         skip: widget.startupArgs.isNotEmpty || ctrl.mediaVisible,
                         destinationKey: _homeBrandMarkKey,
-                        prepareHome: (context) =>
-                            _homeCovers.prepareStartupCovers(
-                              context,
-                              startupSetup: _startupSetup,
-                              splashDone: () => _splashDone,
-                            ),
+                        prepareHome: (context) async {
+                          await _homeCovers.prepareStartupCovers(
+                            context,
+                            startupSetup: _startupSetup,
+                            splashDone: () => _splashDone,
+                          );
+                          StartupTimingRecorder.instance.markHomePostersReady();
+                        },
                         onFinished: () => unawaited(_finishStartupSplash()),
                       ),
                     ),

@@ -54,7 +54,8 @@ std::string VulkanResultName(int vk_result);
 /// Builds the `getStartupEnvironment` payload: OS build, GPU adapters (passed
 /// in from the runner's existing display enumeration), and the Vulkan probe.
 flutter::EncodableMap BuildStartupEnvironmentMap(
-    const flutter::EncodableList& gpu_adapters);
+    const flutter::EncodableList& gpu_adapters,
+    int dxgi_ms = 0);
 
 }  // namespace vela
 
