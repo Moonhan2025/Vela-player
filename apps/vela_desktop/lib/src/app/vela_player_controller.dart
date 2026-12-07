@@ -311,6 +311,7 @@ class VelaPlayerController extends ChangeNotifier {
 
   bool _initialized = false;
   bool _startupPrepared = false;
+  Future<void>? _initialHistoryLoadFuture;
   Future<void>? _startupSetup;
   Future<void>? _backendWarmup;
   Future<void>? _startupOpen;
@@ -1013,10 +1014,14 @@ class VelaPlayerController extends ChangeNotifier {
     }
   }
 
+  /// Coalesces concurrent startup history loads into a single disk read.
+  Future<void> ensureHistoryLoaded() =>
+      _initialHistoryLoadFuture ??= historyStore.load();
+
   Future<void> _prepareStartup() async {
     try {
       _subscribeForStartup();
-      await Future.wait([historyStore.load(), danmakuBlockRuleStore.load()]);
+      await ensureHistoryLoaded();
       if (!_disposed) notifyListeners();
     } catch (error) {
       _reportInitializationError(error);
@@ -1200,10 +1205,11 @@ class VelaPlayerController extends ChangeNotifier {
       if (!_startupPrepared) await (_startupSetup ??= _prepareStartup());
       if (_disposed) return;
 
+      final blockRulesFuture = danmakuBlockRuleStore.load();
       await _settingsStore.load();
       if (_disposed) return;
       _calibrateRuntimePreferences();
-      await audioCoordinator.load();
+      await Future.wait([audioCoordinator.load(), blockRulesFuture]);
       if (_disposed) return;
       _playbackPreferences.value = _settingsStore.playbackPreferences;
       final libmpvPath = runtimeConfig.resolveLibmpvPath();

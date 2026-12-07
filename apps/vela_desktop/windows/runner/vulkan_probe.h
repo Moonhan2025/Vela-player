@@ -55,7 +55,12 @@ std::string VulkanResultName(int vk_result);
 /// in from the runner's existing display enumeration), and the Vulkan probe.
 flutter::EncodableMap BuildStartupEnvironmentMap(
     const flutter::EncodableList& gpu_adapters,
-    int dxgi_ms = 0);
+    int dxgi_ms = 0,
+    const wchar_t* thread_label = L"worker");
+
+/// Lightweight (<2 ms) read-only signature probe: OS build/UBR and display
+/// driver registry keys only. Never loads `vulkan-1.dll` or initializes DXGI.
+flutter::EncodableMap ProbeStartupEnvironmentSignature();
 
 }  // namespace vela
 

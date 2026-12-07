@@ -7,9 +7,11 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
+import 'package:vela_desktop/main.dart';
 import 'package:vela_desktop/src/app/vela_player_controller.dart';
 import 'package:vela_desktop/src/config/vela_runtime_config.dart';
 import 'package:vela_desktop/src/media/local_file_media_source_provider.dart';
+import 'package:vela_desktop/src/startup/startup_env_cache_store.dart';
 import 'package:vela_desktop/src/startup/startup_env_probe.dart';
 import 'package:vela_desktop/src/startup/startup_gate.dart';
 import 'package:vela_desktop/src/ui/startup_error_page.dart';
@@ -188,6 +190,235 @@ void main() {
       await tester.pump();
     },
   );
+
+  testWidgets(
+    'optimistic fast-pass enters ready immediately and clears cache + blocks if background probe fails with vulkanNoDevice, keeping controller alive for retry',
+    (WidgetTester tester) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 720));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final vulkanFile = File(p.join(runtimeDir.path, 'vulkan-1.dll'))
+        ..writeAsBytesSync(<int>[0x4D, 0x5A, 0x01, 0x02]);
+      final cacheFile =
+          File(p.join(runtimeDir.path, StartupEnvCacheStore.fileName));
+      final cacheStore = StartupEnvCacheStore(file: cacheFile);
+      final probe = StartupEnvironmentProbe(vulkanLoaderPath: vulkanFile.path);
+      final controller = _newRecordingController(runtimeDir);
+      addTearDown(controller.dispose);
+
+      var fullProbeCompleter = Completer<Map<String, Object?>>();
+      var sigCalls = 0;
+      var fullProbeCalls = 0;
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (MethodCall call) async {
+        if (call.method == velaStartupSignatureMethod) {
+          sigCalls++;
+          return <String, Object?>{
+            'osBuild': 26100,
+            'osUbr': 2314,
+            'gpuDriverFingerprint': 'pci\\ven_10de&dev_2786@32.0.15.6109',
+            'elapsedMs': 1,
+          };
+        }
+        if (call.method == velaStartupProbeMethod) {
+          fullProbeCalls++;
+          return fullProbeCompleter.future;
+        }
+        return null;
+      });
+
+      final initialSig = await tester.runAsync(
+        () => probe.readSignature(runtimeConfig: controller.runtimeConfig),
+      );
+      expect(initialSig, isNotNull);
+      await tester.runAsync(
+        () => cacheStore.write(
+          StartupEnvCacheRecord(
+            signature: initialSig!.signature,
+            verifiedAtUtcIso: DateTime.now().toUtc().toIso8601String(),
+            lastStatusName: 'ready',
+          ),
+        ),
+      );
+      expect(cacheFile.existsSync(), isTrue);
+
+      await tester.pumpWidget(
+        StartupGate(
+          controller: controller,
+          cacheStore: cacheStore,
+          probe: probe,
+          disposeController: false,
+          readyBuilder: (_) => VelaDesktopApp(
+            controller: controller,
+            disposeController: false,
+          ),
+        ),
+      );
+
+      // Fast-pass resolves before fullProbeCompleter completes.
+      for (var i = 0;
+          i < 20 && find.byType(VelaDesktopApp).evaluate().isEmpty;
+          i++) {
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 5)));
+        await tester.pump();
+      }
+      expect(find.byType(StartupProbeWaitingPage), findsNothing);
+      expect(find.byType(VelaDesktopApp), findsOneWidget);
+      expect(fullProbeCalls, 1);
+      expect(sigCalls, 2);
+
+      // Background probe now fails with vulkanNoDevice!
+      fullProbeCompleter.complete(_noDevicePayload());
+      for (var i = 0;
+          i < 20 && find.byType(StartupErrorPage).evaluate().isEmpty;
+          i++) {
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 5)));
+        await tester.pump();
+      }
+
+      expect(find.byType(StartupErrorPage), findsOneWidget);
+      expect(find.text('Vulkan 未发现可用显卡'), findsOneWidget);
+      for (var i = 0; i < 20 && cacheFile.existsSync(); i++) {
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 5)));
+      }
+      expect(cacheFile.existsSync(), isFalse);
+      expect(controller.disposeCalls, 0);
+
+      // User fixes driver and taps retry; full probe passes and mounts shell cleanly.
+      fullProbeCompleter = Completer<Map<String, Object?>>()
+        ..complete(_healthyPayload());
+      await tester.tap(find.text('重新检测'));
+      for (var i = 0;
+          i < 20 && find.byType(VelaDesktopApp).evaluate().isEmpty;
+          i++) {
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 5)));
+        await tester.pump();
+      }
+      await tester.pump(const Duration(milliseconds: 50));
+
+      expect(find.byType(StartupErrorPage), findsNothing);
+      expect(find.byType(VelaDesktopApp), findsOneWidget);
+      expect(fullProbeCalls, 2);
+      expect(controller.disposeCalls, 0);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'background verification resolving after StartupGate dispose causes zero exceptions',
+    (WidgetTester tester) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 720));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final vulkanFile = File(p.join(runtimeDir.path, 'vulkan-1.dll'))
+        ..writeAsBytesSync(<int>[0x4D, 0x5A, 0x01, 0x02]);
+      final cacheStore = StartupEnvCacheStore(
+        file: File(p.join(runtimeDir.path, StartupEnvCacheStore.fileName)),
+      );
+      final probe = StartupEnvironmentProbe(vulkanLoaderPath: vulkanFile.path);
+      final controller = _newRecordingController(runtimeDir);
+      addTearDown(controller.dispose);
+
+      final bgCompleter = Completer<Map<String, Object?>>();
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (MethodCall call) async {
+        if (call.method == velaStartupSignatureMethod) {
+          return <String, Object?>{
+            'osBuild': 26100,
+            'osUbr': 2314,
+            'gpuDriverFingerprint': 'pci\\ven_10de&dev_2786@32.0.15.6109',
+            'elapsedMs': 1,
+          };
+        }
+        if (call.method == velaStartupProbeMethod) {
+          return bgCompleter.future;
+        }
+        return null;
+      });
+
+      final initialSig = await tester.runAsync(
+        () => probe.readSignature(runtimeConfig: controller.runtimeConfig),
+      );
+      await tester.runAsync(
+        () => cacheStore.write(
+          StartupEnvCacheRecord(
+            signature: initialSig!.signature,
+            verifiedAtUtcIso: DateTime.now().toUtc().toIso8601String(),
+            lastStatusName: 'ready',
+          ),
+        ),
+      );
+
+      await tester.pumpWidget(
+        StartupGate(
+          controller: controller,
+          cacheStore: cacheStore,
+          probe: probe,
+          readyBuilder: (_) => const ColoredBox(color: Color(0xFF0D0D0D)),
+        ),
+      );
+      for (var i = 0; i < 20; i++) {
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 5)));
+        await tester.pump();
+      }
+
+      // Unmount StartupGate while background probe is still in flight.
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+
+      bgCompleter.complete(_noDevicePayload());
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+    },
+  );
+}
+
+Map<String, Object?> _noDevicePayload() {
+  return <String, Object?>{
+    'os': <String, Object?>{
+      'productName': 'Windows 11 Pro',
+      'displayVersion': '24H2',
+      'major': 10,
+      'minor': 0,
+      'build': 26100,
+      'ubr': 2314,
+      'architecture': 'x64',
+    },
+    'gpuAdapters': <Object?>[
+      <String, Object?>{
+        'description': 'NVIDIA GeForce RTX 4070',
+        'deviceIdString': r'PCI\VEN_10DE&DEV_2786',
+        'vendorId': 0x10DE,
+        'deviceId': 0x2786,
+        'driverVersion': '32.0.15.6109',
+        'driverDate': '2026-04-01',
+        'active': true,
+      },
+    ],
+    'vulkan': <String, Object?>{
+      'loaderFound': true,
+      'loaderPath': r'C:\Windows\System32\vulkan-1.dll',
+      'loaderApiVersion': '1.3.280',
+      'icds': <Object?>[
+        <String, Object?>{
+          'name': 'nvoglv64.json',
+          'jsonPath': r'C:\Windows\System32\nvoglv64.json',
+        },
+      ],
+      'instanceCreated': true,
+      'vkResult': 0,
+      'vkResultValid': true,
+      'vkResultName': 'VK_SUCCESS',
+      'deviceEnumerationOk': true,
+      'physicalDeviceCount': 0,
+      'error': '',
+      'elapsedMs': 18,
+    },
+  };
 }
 
 void _installStartupHandler(Map<String, Object?> Function() payload) {
@@ -320,6 +551,13 @@ class _RecordingController extends VelaPlayerController {
   int initializeCalls = 0;
   int beginWindowDragCalls = 0;
   int closeWindowCalls = 0;
+  int disposeCalls = 0;
+
+  @override
+  void dispose() {
+    disposeCalls++;
+    super.dispose();
+  }
 
   @override
   Future<void> initialize({

@@ -9,7 +9,7 @@ import 'vela_brand_mark.dart';
 /// Scheme 2 ("Starlight Sheen") pure-vector startup splash screen.
 ///
 /// Renders [VelaBrandMark] on an opaque `#0D0D0D` backdrop (obeying ADR-001's
-/// zero desktop bleed-through rule), plays a ~650 ms spring scale + diagonal
+/// zero desktop bleed-through rule), plays a ~360 ms spring scale + diagonal
 /// pink-cyan sheen sweep, then lands the mark in the empty home's brand slot.
 /// The splash fades out when the slot is unavailable or moves during flight.
 class VelaStartupSplash extends StatefulWidget {
@@ -32,7 +32,8 @@ class VelaStartupSplash extends StatefulWidget {
 
 class _VelaStartupSplashState extends State<VelaStartupSplash>
     with SingleTickerProviderStateMixin {
-  static const Duration _totalDuration = Duration(milliseconds: 650);
+  static const Duration _totalDuration = Duration(milliseconds: 360);
+  static const Duration _prepareBudget = Duration(milliseconds: 250);
   static const double _markSize = 72;
   static const double _flightStart = 0.62;
   static const _flightCurve = Interval(
@@ -49,7 +50,6 @@ class _VelaStartupSplashState extends State<VelaStartupSplash>
   double? _fallbackStart;
 
   AnimationController? _controller;
-  Timer? _settleTimer;
   late final Animation<double> _scaleAnim;
   late final Animation<double> _markOpacity;
   late final Animation<double> _sheenAnim;
@@ -74,7 +74,6 @@ class _VelaStartupSplashState extends State<VelaStartupSplash>
     super.didChangeDependencies();
     if (VelaAppearanceScope.of(context).reduceMotion && !_skipMotion) {
       _skipMotion = true;
-      _settleTimer?.cancel();
       _controller?.stop();
       _scheduleSkipFinish();
     }
@@ -92,7 +91,7 @@ class _VelaStartupSplashState extends State<VelaStartupSplash>
 
   Future<void> _prepareHome(Future<void> Function(BuildContext) prepare) async {
     try {
-      await prepare(context);
+      await prepare(context).timeout(_prepareBudget, onTimeout: () {});
     } catch (_) {
       // Artwork is optional. Keep the splash usable on cache failures.
     }
@@ -142,22 +141,17 @@ class _VelaStartupSplashState extends State<VelaStartupSplash>
       ),
     );
     controller.addStatusListener(_onAnimationStatus);
-    // Defer the start until the native Windows window has actually painted:
-    // two post-frame callbacks plus a short settle timer guarantee the splash
-    // can never finish before the window becomes visible.
+    // Start immediately after the first painted frame so the window is ready
+    // without adding a fixed settle delay.
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted || widget.skip || _skipMotion || _finished) return;
-        _settleTimer = Timer(const Duration(milliseconds: 160), () {
-          if (mounted && !widget.skip && !_skipMotion && !_finished) {
-            _controller?.forward();
-          }
-        });
-      });
+      if (mounted && !widget.skip && !_skipMotion && !_finished) {
+        _controller?.forward();
+      }
     });
   }
 
   void _scheduleSkipFinish() {
+    if (_finished) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
         _finishOnce();
@@ -182,7 +176,6 @@ class _VelaStartupSplashState extends State<VelaStartupSplash>
   void didUpdateWidget(VelaStartupSplash oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (!oldWidget.skip && widget.skip) {
-      _settleTimer?.cancel();
       _controller?.stop();
       _scheduleSkipFinish();
     }
@@ -190,7 +183,6 @@ class _VelaStartupSplashState extends State<VelaStartupSplash>
 
   @override
   void dispose() {
-    _settleTimer?.cancel();
     final controller = _controller;
     if (controller != null) {
       controller.removeStatusListener(_onAnimationStatus);

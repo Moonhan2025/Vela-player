@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cwchar>
+#include <cwctype>
 #include <string>
 #include <vector>
 
@@ -166,6 +167,95 @@ std::wstring ReadRegistrySz(HKEY root,
   }
   value.resize(std::wcslen(value.c_str()));
   return value;
+}
+
+std::wstring ToLowerAsciiOrWide(std::wstring text) {
+  for (wchar_t& ch : text) {
+    ch = static_cast<wchar_t>(std::towlower(ch));
+  }
+  return text;
+}
+
+std::wstring TrimWide(const std::wstring& text) {
+  const size_t start = text.find_first_not_of(L" \t\r\n");
+  if (start == std::wstring::npos) {
+    return {};
+  }
+  const size_t end = text.find_last_not_of(L" \t\r\n");
+  return text.substr(start, end - start + 1);
+}
+
+bool IsFourDigitDriverSubkey(const wchar_t* name, DWORD length) {
+  if (name == nullptr || length != 4) {
+    return false;
+  }
+  for (DWORD i = 0; i < 4; ++i) {
+    if (!std::iswdigit(name[i])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/// Reads `MatchingDeviceId` + `DriverVersion` under the Windows display class
+/// registry key (`HKLM\...\Class\{4d36e968-e325-11ce-bfc1-08002be10318}\000*`).
+/// Never loads `vulkan-1.dll` or initializes DXGI. Returns empty string if
+/// unreadable so the Dart fast-pass policy safely falls back to full probe.
+std::wstring BuildGpuDriverFingerprint() {
+  constexpr const wchar_t kDisplayClassKey[] =
+      L"SYSTEM\\CurrentControlSet\\Control\\Class\\"
+      L"{4d36e968-e325-11ce-bfc1-08002be10318}";
+  HKEY class_key = nullptr;
+  if (::RegOpenKeyExW(HKEY_LOCAL_MACHINE, kDisplayClassKey, 0,
+                      KEY_READ | KEY_WOW64_64KEY, &class_key) != ERROR_SUCCESS) {
+    return {};
+  }
+
+  std::vector<std::wstring> entries;
+  wchar_t subkey_name[256] = {};
+  for (DWORD index = 0;; ++index) {
+    DWORD subkey_len =
+        static_cast<DWORD>(sizeof(subkey_name) / sizeof(subkey_name[0]));
+    const LONG status = ::RegEnumKeyExW(class_key, index, subkey_name,
+                                        &subkey_len, nullptr, nullptr, nullptr,
+                                        nullptr);
+    if (status == ERROR_NO_MORE_ITEMS) {
+      break;
+    }
+    if (status != ERROR_SUCCESS ||
+        !IsFourDigitDriverSubkey(subkey_name, subkey_len)) {
+      continue;
+    }
+    HKEY sub_key = nullptr;
+    if (::RegOpenKeyExW(class_key, subkey_name, 0,
+                        KEY_READ | KEY_WOW64_64KEY, &sub_key) != ERROR_SUCCESS) {
+      continue;
+    }
+    const std::wstring matching_id = ToLowerAsciiOrWide(
+        TrimWide(ReadRegistrySz(sub_key, nullptr, L"MatchingDeviceId")));
+    const std::wstring driver_version = ToLowerAsciiOrWide(
+        TrimWide(ReadRegistrySz(sub_key, nullptr, L"DriverVersion")));
+    ::RegCloseKey(sub_key);
+
+    if (!matching_id.empty() && !driver_version.empty()) {
+      entries.push_back(matching_id + L"@" + driver_version);
+    }
+  }
+  ::RegCloseKey(class_key);
+
+  if (entries.empty()) {
+    return {};
+  }
+  std::sort(entries.begin(), entries.end());
+  entries.erase(std::unique(entries.begin(), entries.end()), entries.end());
+  std::wstring joined;
+  for (size_t i = 0; i < entries.size(); ++i) {
+    if (i > 0) {
+      joined.push_back(L'|');
+    }
+    joined += entries[i];
+  }
+  return joined;
 }
 
 unsigned ReadRegistryDword(HKEY root,
@@ -470,16 +560,19 @@ VulkanProbeResult ProbeVulkan() {
 
 flutter::EncodableMap BuildStartupEnvironmentMap(
     const flutter::EncodableList& gpu_adapters,
-    int dxgi_ms) {
+    int dxgi_ms,
+    const wchar_t* thread_label) {
   const ULONGLONG env_started_at = ::GetTickCount64();
   const OsDiagnostics os = ProbeOs();
   const VulkanProbeResult probe = ProbeVulkan();
+  const std::wstring gpu_fingerprint = BuildGpuDriverFingerprint();
   const int total_ms =
       dxgi_ms + static_cast<int>(::GetTickCount64() - env_started_at);
-  PlanBLog(L"startup-env: thread=ui dxgi_ms=%d vulkan_ms=%d total_ms=%d "
+  const wchar_t* label = thread_label != nullptr ? thread_label : L"worker";
+  PlanBLog(L"startup-env: thread=%s dxgi_ms=%d vulkan_ms=%d total_ms=%d "
            L"os=%u.%u build=%u ubr=%u gpu=%zu vulkan_loader=%d "
            L"icds=%zu devices=%d",
-           dxgi_ms, probe.elapsed_ms, total_ms,
+           label, dxgi_ms, probe.elapsed_ms, total_ms,
            os.major, os.minor, os.build, os.ubr, gpu_adapters.size(),
            probe.loader_found ? 1 : 0, probe.icds.size(),
            probe.physical_device_count);
@@ -490,6 +583,27 @@ flutter::EncodableMap BuildStartupEnvironmentMap(
        flutter::EncodableValue(gpu_adapters)},
       {flutter::EncodableValue("vulkan"),
        flutter::EncodableValue(BuildVulkanMap(probe))},
+      {flutter::EncodableValue("gpuDriverFingerprint"),
+       flutter::EncodableValue(Utf8FromUtf16(gpu_fingerprint.c_str()))},
+  };
+}
+
+flutter::EncodableMap ProbeStartupEnvironmentSignature() {
+  const ULONGLONG started_at = ::GetTickCount64();
+  const OsDiagnostics os = ProbeOs();
+  const std::wstring gpu_fingerprint = BuildGpuDriverFingerprint();
+  const int elapsed_ms = static_cast<int>(::GetTickCount64() - started_at);
+  PlanBLog(L"startup-sig: os_build=%u ubr=%u fp_len=%zu elapsed_ms=%d",
+           os.build, os.ubr, gpu_fingerprint.size(), elapsed_ms);
+  return flutter::EncodableMap{
+      {flutter::EncodableValue("osBuild"),
+       flutter::EncodableValue(static_cast<int>(os.build))},
+      {flutter::EncodableValue("osUbr"),
+       flutter::EncodableValue(static_cast<int>(os.ubr))},
+      {flutter::EncodableValue("gpuDriverFingerprint"),
+       flutter::EncodableValue(Utf8FromUtf16(gpu_fingerprint.c_str()))},
+      {flutter::EncodableValue("elapsedMs"),
+       flutter::EncodableValue(elapsed_ms)},
   };
 }
 

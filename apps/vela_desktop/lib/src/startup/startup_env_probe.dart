@@ -20,6 +20,10 @@ const String velaStartupChannelName = 'vela/plan_b_surface';
 /// surface, swapchain or mpv object.
 const String velaStartupProbeMethod = 'getStartupEnvironment';
 
+/// Lightweight (<2 ms) runner-side signature method. Read-only: reads OS
+/// build/UBR and display driver registry keys without loading Vulkan or DXGI.
+const String velaStartupSignatureMethod = 'getStartupEnvironmentSignature';
+
 /// Startup verdict produced by the pre-flight gate.
 ///
 /// `ready` is the only state that may construct the player shell; every other
@@ -389,6 +393,7 @@ class StartupEnvironmentSnapshot {
     this.libmpvPath,
     this.libmpvBytes = 0,
     this.nativeError = '',
+    this.gpuDriverFingerprint = '',
   });
 
   final StartupStatus status;
@@ -400,6 +405,9 @@ class StartupEnvironmentSnapshot {
 
   /// Extra runner/channel failure detail (empty when not applicable).
   final String nativeError;
+
+  /// Normalized GPU driver fingerprint reported by the runner for cache checks.
+  final String gpuDriverFingerprint;
 
   bool get ready => status == StartupStatus.ready;
 
@@ -486,6 +494,7 @@ class StartupEnvironmentSnapshot {
       libmpvPath: libmpvPath,
       libmpvBytes: libmpvBytes,
       nativeError: status == StartupStatus.ready ? '' : vulkan.error,
+      gpuDriverFingerprint: '${raw['gpuDriverFingerprint'] ?? ''}'.trim(),
     );
   }
 
@@ -522,9 +531,83 @@ class StartupEnvironmentSnapshot {
 class StartupEnvironmentProbe {
   const StartupEnvironmentProbe({
     this.channel = const MethodChannel(velaStartupChannelName),
+    this.vulkanLoaderPath,
   });
 
   final MethodChannel channel;
+  final String? vulkanLoaderPath;
+
+  /// Reads the lightweight (<2 ms) OS/GPU driver signature plus local DLL
+  /// metadata without triggering Vulkan loader initialization or DXGI.
+  /// Returns `null` on any transport or missing-binary failure so callers fail
+  /// closed to the blocking [probe].
+  Future<({StartupEnvSignature signature, int elapsedMs})?> readSignature({
+    VelaRuntimeConfig? runtimeConfig,
+    String appVersion = kAppVersion,
+  }) async {
+    try {
+      final raw = await channel
+          .invokeMethod<Map<Object?, Object?>>(velaStartupSignatureMethod);
+      if (raw == null) {
+        return null;
+      }
+      final osBuild = (raw['osBuild'] as num?)?.toInt() ?? 0;
+      final osUbr = (raw['osUbr'] as num?)?.toInt() ?? 0;
+      final gpuFingerprint = '${raw['gpuDriverFingerprint'] ?? ''}'.trim();
+      final elapsedMs = (raw['elapsedMs'] as num?)?.toInt() ?? 0;
+      if (gpuFingerprint.isEmpty) {
+        return null;
+      }
+      final libmpvPath = _resolveLibmpvPath(runtimeConfig);
+      final libmpvMeta = _fileMeta(libmpvPath);
+      final vulkanMeta = _fileMeta(_resolveVulkanLoaderPath(null));
+      final signature = StartupEnvSignature(
+        osBuild: osBuild,
+        osUbr: osUbr,
+        gpuDriverFingerprint: gpuFingerprint,
+        vulkanLoaderBytes: vulkanMeta.bytes,
+        vulkanLoaderMtimeMs: vulkanMeta.mtimeMs,
+        libmpvBytes: libmpvMeta.bytes,
+        libmpvMtimeMs: libmpvMeta.mtimeMs,
+        appVersion: appVersion,
+      );
+      return (signature: signature, elapsedMs: elapsedMs);
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Derives a [StartupEnvSignature] from a passing [StartupEnvironmentSnapshot].
+  StartupEnvSignature? signatureForSnapshot(
+    StartupEnvironmentSnapshot snapshot, {
+    String appVersion = kAppVersion,
+  }) {
+    if (!snapshot.ready) {
+      return null;
+    }
+    final fingerprint = snapshot.gpuDriverFingerprint.trim();
+    if (fingerprint.isEmpty) {
+      return null;
+    }
+    final vulkanMeta =
+        _fileMeta(_resolveVulkanLoaderPath(snapshot.vulkan.loaderPath));
+    final libmpvMeta = _fileMeta(snapshot.libmpvPath);
+    final sig = StartupEnvSignature(
+      osBuild: snapshot.os.build,
+      osUbr: snapshot.os.ubr,
+      gpuDriverFingerprint: fingerprint,
+      vulkanLoaderBytes: vulkanMeta.bytes,
+      vulkanLoaderMtimeMs: vulkanMeta.mtimeMs,
+      libmpvBytes: libmpvMeta.bytes,
+      libmpvMtimeMs: libmpvMeta.mtimeMs,
+      appVersion: appVersion,
+    );
+    return sig.hasRequiredBinaries ? sig : null;
+  }
 
   Future<StartupEnvironmentSnapshot> probe({
     VelaRuntimeConfig? runtimeConfig,
@@ -579,15 +662,41 @@ class StartupEnvironmentProbe {
     }
   }
 
-  static int _libmpvBytes(String? path) {
+  static int _libmpvBytes(String? path) => _fileMeta(path).bytes;
+
+  String? _resolveVulkanLoaderPath(String? probeLoaderPath) {
+    final override = vulkanLoaderPath?.trim();
+    if (override != null && override.isNotEmpty) {
+      return override;
+    }
+    final candidate = probeLoaderPath?.trim();
+    if (candidate != null && candidate.isNotEmpty) {
+      return candidate;
+    }
+    if (Platform.isWindows) {
+      final sysRoot = Platform.environment['SystemRoot'] ??
+          Platform.environment['WINDIR'] ??
+          r'C:\Windows';
+      return p.join(sysRoot, 'System32', 'vulkan-1.dll');
+    }
+    return null;
+  }
+
+  static ({int bytes, int mtimeMs}) _fileMeta(String? path) {
     if (path == null || path.isEmpty) {
-      return 0;
+      return (bytes: 0, mtimeMs: 0);
     }
     try {
-      final file = File(path);
-      return file.existsSync() ? file.lengthSync() : 0;
+      final stat = File(path).statSync();
+      if (stat.type != FileSystemEntityType.file) {
+        return (bytes: 0, mtimeMs: 0);
+      }
+      return (
+        bytes: stat.size,
+        mtimeMs: stat.modified.millisecondsSinceEpoch,
+      );
     } catch (_) {
-      return 0;
+      return (bytes: 0, mtimeMs: 0);
     }
   }
 }

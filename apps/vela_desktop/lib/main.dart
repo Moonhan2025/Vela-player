@@ -14,6 +14,7 @@ import 'src/config/vela_runtime_config.dart';
 import 'src/media/recent_thumb_cache.dart';
 import 'src/startup/local_startup_service.dart';
 import 'src/startup/single_instance_ipc.dart';
+import 'src/startup/startup_env_cache_store.dart';
 import 'src/startup/startup_gate.dart';
 import 'src/startup/startup_timing.dart';
 import 'src/ui/appearance_tokens_ext.dart';
@@ -25,11 +26,20 @@ void main(List<String> args) {
   final runtimeConfig = VelaRuntimeConfig.load();
   final session = SingleInstanceIpc.nativeSession;
   final settings = AppSettingsStore();
+  final appearance = AppearanceStore();
+  final shortcuts = ShortcutCoordinator();
+  final cacheStore = StartupEnvCacheStore();
   final controller = createDesktopVelaController(
     runtimeConfig,
     settingsStore: settings,
     scheduleStartupBatch: session == null ? null : Timer.new,
   );
+  // Kick off independent store reads concurrently while the boot gate checks
+  // the environment; each store's load() is idempotent and shares its Future.
+  unawaited(settings.load());
+  unawaited(appearance.load());
+  unawaited(shortcuts.load());
+  unawaited(controller.ensureHistoryLoaded());
   if (Platform.isWindows) {
     unawaited(
       settings.load().then(
@@ -57,9 +67,16 @@ void main(List<String> args) {
   runApp(
     StartupGate(
       controller: controller,
+      cacheStore: cacheStore,
+      disposeController: true,
       theme: velaDesktopTheme(),
-      readyBuilder: (context) =>
-          VelaDesktopApp(controller: controller, startupArgs: args),
+      readyBuilder: (context) => VelaDesktopApp(
+        controller: controller,
+        startupArgs: args,
+        shortcutCoordinator: shortcuts,
+        appearanceStore: appearance,
+        disposeController: false,
+      ),
     ),
   );
 }
@@ -91,6 +108,7 @@ class VelaDesktopApp extends StatefulWidget {
     this.shortcutCoordinator,
     this.appearanceStore,
     this.recentThumbCache,
+    this.disposeController = true,
   });
 
   final VelaPlayerController controller;
@@ -98,6 +116,7 @@ class VelaDesktopApp extends StatefulWidget {
   final ShortcutCoordinator? shortcutCoordinator;
   final AppearanceStore? appearanceStore;
   final RecentThumbCache? recentThumbCache;
+  final bool disposeController;
 
   @override
   State<VelaDesktopApp> createState() => _VelaDesktopAppState();
@@ -134,7 +153,9 @@ class _VelaDesktopAppState extends State<VelaDesktopApp> {
   void dispose() {
     _ownedShortcuts?.dispose();
     _ownedAppearance?.dispose();
-    widget.controller.dispose();
+    if (widget.disposeController) {
+      widget.controller.dispose();
+    }
     super.dispose();
   }
 

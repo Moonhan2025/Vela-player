@@ -51,7 +51,11 @@ class _CustomTitleBarState extends State<CustomTitleBar> {
   @override
   void initState() {
     super.initState();
-    unawaited(_checkForUpdate());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        unawaited(_checkForUpdate());
+      }
+    });
   }
 
   @override

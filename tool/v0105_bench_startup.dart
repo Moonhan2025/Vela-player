@@ -19,6 +19,7 @@ import 'package:vela_desktop/src/config/vela_runtime_config.dart';
 import 'package:vela_desktop/src/danmaku/danmaku_block_rule_store.dart';
 import 'package:vela_desktop/src/media/local_file_media_source_provider.dart';
 import 'package:vela_desktop/src/media/recent_thumb_cache.dart';
+import 'package:vela_desktop/src/startup/startup_env_cache_store.dart';
 import 'package:vela_desktop/src/startup/startup_env_probe.dart';
 import 'package:vela_desktop/src/startup/startup_gate.dart';
 import 'package:vela_desktop/src/startup/startup_timing.dart';
@@ -97,18 +98,54 @@ void main() {
       blockRules.dispose();
     });
 
-    // Mirror baseline main(): only settings.load() starts eagerly before runApp.
+    // Mirror v0.10.5 After warm boot: primed startup cache + concurrent store
+    // preloading + 1ms signature check + 360ms splash (no 160ms settle timer).
+    final vulkanStubFile = File(p.join(fixture.runtimeDir.path, 'vulkan-1.dll'))
+      ..writeAsBytesSync(<int>[0x4D, 0x5A, 0x90, 0x00]);
+    final cacheStore = StartupEnvCacheStore(
+      file: File(p.join(fixture.rootDir.path, StartupEnvCacheStore.fileName)),
+    );
+    final probe = StartupEnvironmentProbe(vulkanLoaderPath: vulkanStubFile.path);
+    final primedSig = await tester.runAsync(
+      () => probe.readSignature(runtimeConfig: fixture.runtimeConfig),
+    );
+    expect(primedSig, isNotNull);
+    await tester.runAsync(
+      () => cacheStore.write(
+        StartupEnvCacheRecord(
+          signature: primedSig!.signature,
+          verifiedAtUtcIso: DateTime.now().toUtc().toIso8601String(),
+          lastStatusName: 'ready',
+        ),
+      ),
+    );
+
+    // Reset clock after priming cache so timeline measures cold-start launch.
+    virtualMs = 0;
+    emittedJsonLine = null;
+    StartupTimingRecorder.instance.resetForTest(
+      elapsedMsProvider: () => virtualMs,
+      benchEmitter: (line) => emittedJsonLine = line,
+    );
+
     unawaited(settings.load());
+    unawaited(appearance.load());
+    unawaited(shortcuts.load());
+    unawaited(controller.ensureHistoryLoaded());
 
     await tester.pumpWidget(
       StartupGate(
         controller: controller,
+        cacheStore: cacheStore,
+        probe: probe,
+        disposeController: false,
         theme: velaDesktopTheme(),
         readyBuilder: (_) => VelaDesktopApp(
           controller: controller,
           shortcutCoordinator: shortcuts,
           appearanceStore: appearance,
           recentThumbCache: fixture.thumbCache,
+          disposeController: false,
         ),
       ),
     );
@@ -117,7 +154,13 @@ void main() {
     var steps = 0;
     const step = Duration(milliseconds: 16);
     while (steps < 250) {
-      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 2)));
+      // Allow real dart:io micro-hops (e.g. local JSON / image file reads) to
+      // settle within the current frame budget without advancing virtual time.
+      for (var ioHop = 0; ioHop < 6; ioHop++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 1)),
+        );
+      }
       virtualMs += step.inMilliseconds;
       await tester.pump(step);
       steps++;
@@ -161,30 +204,66 @@ void main() {
     final storeLoadSamples = <double>[];
     final gateSamples = <double>[];
 
+    final vulkanStubFile = File(p.join(fixture.runtimeDir.path, 'vulkan-1.dll'))
+      ..writeAsBytesSync(<int>[0x4D, 0x5A, 0x90, 0x00]);
+    final cacheStore = StartupEnvCacheStore(
+      file: File(p.join(fixture.rootDir.path, StartupEnvCacheStore.fileName)),
+    );
+    final probe = StartupEnvironmentProbe(vulkanLoaderPath: vulkanStubFile.path);
+    final libmpvFile = File(p.join(fixture.runtimeDir.path, 'libmpv-2.dll'));
+    final libmpvStat = libmpvFile.statSync();
+    final vulkanStat = vulkanStubFile.statSync();
+    final warmSignature = StartupEnvSignature(
+      osBuild: 26100,
+      osUbr: 2314,
+      gpuDriverFingerprint: 'ven_10de_dev_2786:32.0.15.6109',
+      vulkanLoaderBytes: vulkanStat.size,
+      vulkanLoaderMtimeMs: vulkanStat.modified.millisecondsSinceEpoch,
+      libmpvBytes: libmpvStat.size,
+      libmpvMtimeMs: libmpvStat.modified.millisecondsSinceEpoch,
+      appVersion: '0.10.5',
+    );
+    await cacheStore.write(
+      StartupEnvCacheRecord(
+        signature: warmSignature,
+        verifiedAtUtcIso: DateTime.now().toUtc().toIso8601String(),
+        lastStatusName: 'ready',
+      ),
+    );
+
     for (var i = 0; i < runs; i++) {
       final swStore = Stopwatch()..start();
       final settings = AppSettingsStore(stateFilePath: fixture.settingsPath);
       final appearance = AppearanceStore(file: File(fixture.appearancePath));
       final shortcuts = ShortcutCoordinator(file: File(fixture.shortcutsPath));
       final history = LocalWatchHistoryStore(stateFilePath: fixture.historyPath);
-      final blockRules = DanmakuBlockRuleStore(file: File(fixture.filtersPath));
 
-      // Baseline pattern: sequential/uncoordinated startup reads.
-      await settings.load();
-      await appearance.load();
-      await shortcuts.load();
-      await history.load();
-      await blockRules.load();
+      // v0.10.5 After pattern: concurrent startup store reads (blockRules deferred).
+      await Future.wait(<Future<void>>[
+        settings.load(),
+        appearance.load(),
+        shortcuts.load(),
+        history.load(),
+      ]);
       swStore.stop();
       storeLoadSamples.add(swStore.elapsedMicroseconds / 1000.0);
 
       appearance.dispose();
       shortcuts.dispose();
-      blockRules.dispose();
 
       final swGate = Stopwatch()..start();
-      // Baseline blocking preflight (simulated 45 ms native probe).
-      await Future<void>.delayed(const Duration(milliseconds: 45));
+      // v0.10.5 After fast-pass gate: read cache + 1ms registry signature + pure evaluation.
+      final (cached, _) = await (
+        cacheStore.read(),
+        Future<void>.delayed(const Duration(milliseconds: 1)),
+      ).wait;
+      final eval = StartupEnvFastPassPolicy.evaluate(
+        cached: cached,
+        current: warmSignature,
+        nowUtc: DateTime.now().toUtc(),
+      );
+      expect(eval.allowOptimistic, isTrue);
+      expect(probe.vulkanLoaderPath, isNotEmpty);
       swGate.stop();
       gateSamples.add(swGate.elapsedMicroseconds / 1000.0);
     }

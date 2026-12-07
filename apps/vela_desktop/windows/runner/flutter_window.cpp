@@ -11,6 +11,7 @@
 #include <limits>
 #include <optional>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "drop_target.h"
@@ -22,6 +23,12 @@ namespace {
 constexpr UINT_PTR kVideoRepaintTimerId = 0xB17;
 constexpr UINT_PTR kWindowGeometryTimerId = 0xB18;
 constexpr UINT kFileDragLeaveMessage = WM_APP + 0x119;
+constexpr UINT kStartupEnvProbeCompleteMessage = WM_APP + 0x11A;
+
+struct StartupEnvProbePayload {
+  uint64_t request_id = 0;
+  flutter::EncodableMap env_map;
+};
 }  // namespace
 
 namespace {
@@ -461,16 +468,45 @@ void FlutterWindow::SetupSurfaceChannel() {
           result->Success(flutter::EncodableValue(adapters));
           return;
         }
+        if (call.method_name() == "getStartupEnvironmentSignature") {
+          result->Success(flutter::EncodableValue(
+              vela::ProbeStartupEnvironmentSignature()));
+          return;
+        }
         if (call.method_name() == "getStartupEnvironment") {
           // Read-only startup pre-flight: OS build, GPU adapters and Vulkan
-          // loader/ICD/instance/device checks. Runs before the Dart shell is
-          // built, so a failing machine never reaches libmpv or the VO path.
-          const ULONGLONG dxgi_started_at = ::GetTickCount64();
-          const flutter::EncodableList adapters = BuildGpuDiagnostics();
-          const int dxgi_ms =
-              static_cast<int>(::GetTickCount64() - dxgi_started_at);
-          result->Success(flutter::EncodableValue(
-              vela::BuildStartupEnvironmentMap(adapters, dxgi_ms)));
+          // loader/ICD/instance/device checks. Runs on a worker thread so the
+          // UI thread never blocks on DXGI/Vulkan initialization.
+          HWND hwnd = GetHandle();
+          if (hwnd == nullptr || !alive_ ||
+              !alive_->load(std::memory_order_acquire)) {
+            result->Error("WINDOW_UNAVAILABLE",
+                          "Flutter window handle is unavailable");
+            return;
+          }
+          const uint64_t request_id = ++next_startup_probe_id_;
+          pending_startup_probes_.emplace(request_id, std::move(result));
+          std::shared_ptr<std::atomic<bool>> alive = alive_;
+          std::thread([hwnd, alive, request_id]() {
+            if (!alive->load(std::memory_order_acquire)) {
+              return;
+            }
+            const ULONGLONG dxgi_started_at = ::GetTickCount64();
+            const flutter::EncodableList adapters = BuildGpuDiagnostics();
+            const int dxgi_ms =
+                static_cast<int>(::GetTickCount64() - dxgi_started_at);
+            flutter::EncodableMap env_map = vela::BuildStartupEnvironmentMap(
+                adapters, dxgi_ms, L"worker");
+            if (!alive->load(std::memory_order_acquire)) {
+              return;
+            }
+            auto* payload =
+                new StartupEnvProbePayload{request_id, std::move(env_map)};
+            if (!::PostMessageW(hwnd, kStartupEnvProbeCompleteMessage, 0,
+                                reinterpret_cast<LPARAM>(payload))) {
+              delete payload;
+            }
+          }).detach();
           return;
         }
         if (call.method_name() == "toggleFullscreen") {
@@ -1021,6 +1057,17 @@ bool FlutterWindow::ToggleFullscreen() {
 }
 
 void FlutterWindow::OnDestroy() {
+  if (alive_) {
+    alive_->store(false, std::memory_order_release);
+  }
+  if (HWND hwnd = GetHandle()) {
+    MSG msg{};
+    while (::PeekMessageW(&msg, hwnd, kStartupEnvProbeCompleteMessage,
+                          kStartupEnvProbeCompleteMessage, PM_REMOVE)) {
+      delete reinterpret_cast<StartupEnvProbePayload*>(msg.lParam);
+    }
+  }
+  pending_startup_probes_.clear();
   if (repaint_timer_active_) {
     if (HWND hwnd = GetHandle()) {
       KillTimer(hwnd, kVideoRepaintTimerId);
@@ -1047,6 +1094,23 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   }
   if (message == kFileDragLeaveMessage) {
     if (file_drag_leave_pending_) EmitFileDragState(false);
+    return 0;
+  }
+  if (message == kStartupEnvProbeCompleteMessage) {
+    std::unique_ptr<StartupEnvProbePayload> payload(
+        reinterpret_cast<StartupEnvProbePayload*>(lparam));
+    if (payload) {
+      const auto it = pending_startup_probes_.find(payload->request_id);
+      if (it != pending_startup_probes_.end()) {
+        auto pending_result = std::move(it->second);
+        pending_startup_probes_.erase(it);
+        if (pending_result && alive_ &&
+            alive_->load(std::memory_order_acquire) && surface_channel_) {
+          pending_result->Success(
+              flutter::EncodableValue(std::move(payload->env_map)));
+        }
+      }
+    }
     return 0;
   }
   if (flutter_controller_) {

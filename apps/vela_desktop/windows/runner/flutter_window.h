@@ -7,8 +7,11 @@
 #include <flutter/method_channel.h>
 #include <shellapi.h>
 
+#include <atomic>
+#include <cstdint>
 #include <memory>
 #include <optional>
+#include <unordered_map>
 #include <vector>
 
 #include "video_host_window.h"
@@ -105,6 +108,14 @@ class FlutterWindow : public Win32Window {
   LONG_PTR saved_style_ = 0;
   WINDOWPLACEMENT saved_placement_{sizeof(WINDOWPLACEMENT)};
   WINDOWPLACEMENT pip_saved_placement_{sizeof(WINDOWPLACEMENT)};
+
+  std::shared_ptr<std::atomic<bool>> alive_ =
+      std::make_shared<std::atomic<bool>>(true);
+  uint64_t next_startup_probe_id_ = 0;
+  std::unordered_map<
+      uint64_t,
+      std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>>
+      pending_startup_probes_;
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_

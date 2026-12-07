@@ -2,8 +2,10 @@ import 'dart:async';
 
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:vela_core/vela_core.dart';
 
 import '../app/vela_player_controller.dart';
+import '../startup/startup_env_cache_store.dart';
 import '../startup/startup_env_probe.dart';
 import '../startup/startup_timing.dart';
 import '../ui/startup_error_page.dart';
@@ -23,15 +25,11 @@ enum StartupGatePhase {
 /// Boot gate that runs the Vulkan/libmpv pre-flight **before** the player shell
 /// exists.
 ///
-/// `VelaShellPage.initState()` calls `controller.initialize()`, which loads
-/// libmpv and warms up the Plan B Vulkan VO. On unsupported machines that path
-/// fails inside media_kit and surfaces a misleading `Cannot find libmpv-2.dll`.
-/// This gate therefore keeps the shell unmounted until the environment is
-/// verifiably usable, and renders a Chinese diagnosis page otherwise.
-///
-/// It sits **above** [MaterialApp]: the boot screens get their own opaque
-/// `#0D0D0D` app shell, and [readyBuilder] returns the real desktop app
-/// (`VelaDesktopApp`), which keeps its own MaterialApp untouched.
+/// When [cacheStore] is provided and [enableFastPass] is true, a matching
+/// locally verified environment signature enters [StartupGatePhase.ready]
+/// immediately while still running a full native verification in the
+/// background. Any background verification failure immediately invalidates the
+/// cache and switches back to [StartupErrorPage].
 class StartupGate extends StatefulWidget {
   const StartupGate({
     super.key,
@@ -39,6 +37,10 @@ class StartupGate extends StatefulWidget {
     required this.readyBuilder,
     this.probe = const StartupEnvironmentProbe(),
     this.theme,
+    this.cacheStore,
+    this.enableFastPass = true,
+    this.disposeController = false,
+    this.nowUtc,
   });
 
   final VelaPlayerController controller;
@@ -52,6 +54,19 @@ class StartupGate extends StatefulWidget {
   /// Theme used for the boot screens; typically `VelaDesktopApp`'s theme.
   final ThemeData? theme;
 
+  /// Optional machine-local cache for optimistic fast-pass. Defaults to `null`
+  /// so tests without an injected store preserve strict blocking behavior.
+  final StartupEnvCacheStore? cacheStore;
+
+  /// Whether optimistic fast-pass is enabled when [cacheStore] is present.
+  final bool enableFastPass;
+
+  /// Whether [StartupGate.dispose] should dispose [controller].
+  final bool disposeController;
+
+  /// Clock hook for deterministic cache age evaluation in tests.
+  final DateTime Function()? nowUtc;
+
   @override
   State<StartupGate> createState() => _StartupGateState();
 }
@@ -60,6 +75,7 @@ class _StartupGateState extends State<StartupGate> {
   StartupGatePhase _phase = StartupGatePhase.probing;
   StartupEnvironmentSnapshot? _snapshot;
   bool _probeInFlight = false;
+  int _probeGeneration = 0;
 
   @override
   void initState() {
@@ -67,11 +83,23 @@ class _StartupGateState extends State<StartupGate> {
     unawaited(_runProbe());
   }
 
+  @override
+  void dispose() {
+    _probeGeneration++;
+    if (widget.disposeController) {
+      widget.controller.dispose();
+    }
+    super.dispose();
+  }
+
+  DateTime _currentNowUtc() => (widget.nowUtc ?? DateTime.now)().toUtc();
+
   Future<void> _runProbe() async {
     if (_probeInFlight) {
       return;
     }
     _probeInFlight = true;
+    final generation = ++_probeGeneration;
     if (mounted && _phase != StartupGatePhase.probing) {
       setState(() {
         _phase = StartupGatePhase.probing;
@@ -79,10 +107,46 @@ class _StartupGateState extends State<StartupGate> {
       });
     }
     try {
+      final cacheStore = widget.cacheStore;
+      if (widget.enableFastPass && cacheStore != null) {
+        final cacheFuture = cacheStore.read();
+        final sigFuture = widget.probe.readSignature(
+          runtimeConfig: widget.controller.runtimeConfig,
+        );
+        final cached = await cacheFuture;
+        final sigResult = await sigFuture;
+        if (!mounted || generation != _probeGeneration) {
+          return;
+        }
+        if (sigResult != null) {
+          final evaluation = StartupEnvFastPassPolicy.evaluate(
+            cached: cached,
+            current: sigResult.signature,
+            nowUtc: _currentNowUtc(),
+          );
+          if (evaluation.allowOptimistic) {
+            StartupTimingRecorder.instance.markGateReady(
+              fastPass: true,
+              nativeProbeMs: sigResult.elapsedMs,
+            );
+            setState(() {
+              _phase = StartupGatePhase.ready;
+            });
+            unawaited(
+              _verifyInBackground(
+                generation,
+                optimisticSignature: sigResult.signature,
+              ),
+            );
+            return;
+          }
+        }
+      }
+
       final snapshot = await widget.probe.probe(
         runtimeConfig: widget.controller.runtimeConfig,
       );
-      if (!mounted) {
+      if (!mounted || generation != _probeGeneration) {
         return;
       }
       if (snapshot.ready) {
@@ -90,6 +154,11 @@ class _StartupGateState extends State<StartupGate> {
           fastPass: false,
           nativeProbeMs: snapshot.vulkan.elapsedMs,
         );
+        if (cacheStore != null) {
+          unawaited(_persistVerifiedCache(cacheStore, snapshot));
+        }
+      } else if (cacheStore != null) {
+        unawaited(cacheStore.clear());
       }
       setState(() {
         _snapshot = snapshot;
@@ -99,6 +168,66 @@ class _StartupGateState extends State<StartupGate> {
       });
     } finally {
       _probeInFlight = false;
+    }
+  }
+
+  Future<void> _verifyInBackground(
+    int generation, {
+    required StartupEnvSignature optimisticSignature,
+  }) async {
+    final snapshot = await widget.probe.probe(
+      runtimeConfig: widget.controller.runtimeConfig,
+    );
+    final cacheStore = widget.cacheStore;
+    if (!mounted || generation != _probeGeneration) {
+      return;
+    }
+    if (snapshot.ready) {
+      if (cacheStore != null) {
+        await _persistVerifiedCache(
+          cacheStore,
+          snapshot,
+          fallbackSignature: optimisticSignature,
+        );
+      }
+      return;
+    }
+    if (cacheStore != null) {
+      await cacheStore.clear();
+    }
+    if (!mounted || generation != _probeGeneration) {
+      return;
+    }
+    setState(() {
+      _snapshot = snapshot;
+      _phase = StartupGatePhase.blocked;
+    });
+  }
+
+  Future<void> _persistVerifiedCache(
+    StartupEnvCacheStore cacheStore,
+    StartupEnvironmentSnapshot snapshot, {
+    StartupEnvSignature? fallbackSignature,
+  }) async {
+    var signature = widget.probe.signatureForSnapshot(snapshot);
+    signature ??= fallbackSignature ??
+        (await widget.probe.readSignature(
+          runtimeConfig: widget.controller.runtimeConfig,
+        ))
+            ?.signature;
+    if (signature == null || !signature.hasRequiredBinaries) {
+      return;
+    }
+    try {
+      await cacheStore.write(
+        StartupEnvCacheRecord(
+          signature: signature,
+          verifiedAtUtcIso: _currentNowUtc().toIso8601String(),
+          lastStatusName: snapshot.status.name,
+        ),
+      );
+    } catch (_) {
+      // Cache persistence is best-effort; never interrupt a healthy boot.
     }
   }
 

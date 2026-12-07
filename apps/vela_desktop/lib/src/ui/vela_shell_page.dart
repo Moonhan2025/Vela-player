@@ -190,6 +190,7 @@ class _VelaShellPageState extends State<VelaShellPage>
   bool _thumbnailExiting = false;
   late final AppLifecycleListener _thumbnailLifecycle;
   late bool _splashDone = widget.startupArgs.isNotEmpty;
+  bool _startupSetupCompleted = false;
   late final Future<void> _startupSetup;
   late final _thumbnailLibmpvPath =
       widget.controller.runtimeConfig.resolveLibmpvPath();
@@ -229,6 +230,7 @@ class _VelaShellPageState extends State<VelaShellPage>
       dismissEmptyStartup: _dismissStartupSplash,
     );
     unawaited(_startupSetup.then((_) {
+      _startupSetupCompleted = true;
       if (mounted && _splashDone) {
         StartupTimingRecorder.instance.markHomePostersReady();
         unawaited(_homeCovers.backfillHomeCovers());
@@ -240,13 +242,18 @@ class _VelaShellPageState extends State<VelaShellPage>
       if (_splashDone) {
         StartupTimingRecorder.instance.markSplashFinished();
       }
-      if (mounted) _syncImeWithFocus();
+      if (!mounted) return;
+      _syncImeWithFocus();
+      unawaited(widget.controller.danmakuBlockRuleStore.load());
     });
   }
 
   bool _dismissStartupSplash() {
     if (!mounted || _splashDone) return false;
     StartupTimingRecorder.instance.markSplashFinished();
+    if (_startupSetupCompleted) {
+      StartupTimingRecorder.instance.markHomePostersReady();
+    }
     setState(() => _splashDone = true);
     return true;
   }

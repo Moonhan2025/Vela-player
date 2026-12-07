@@ -101,16 +101,15 @@ void main() {
       expect(find.text('Vela'), findsOneWidget);
       expect(finishedCount, 0);
 
-      // The splash waits 2 post-frame callbacks + a 160 ms settle before the
-      // 650 ms animation starts, so Windows can paint its first frame first.
-      await tester.pump();
+      // The splash starts after a single post-frame callback and completes in
+      // 360 ms without any fixed settle timer.
       await tester.pump();
       expect(finishedCount, 0);
 
       await tester.pump(const Duration(milliseconds: 200));
       expect(finishedCount, 0);
 
-      await tester.pump(const Duration(milliseconds: 700));
+      await tester.pump(const Duration(milliseconds: 200));
       expect(finishedCount, 1);
 
       // Disposing after completion leaves zero lingering tickers.

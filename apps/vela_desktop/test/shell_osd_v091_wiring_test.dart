@@ -1052,10 +1052,9 @@ void main() {
         expect(homeMarkOpacity(), 0);
         expect(backend.initializeCalls, 0);
 
-        await tester.pump(const Duration(milliseconds: 200));
-        await tester.pump(const Duration(milliseconds: 410));
+        await tester.pump(const Duration(milliseconds: 230));
         await tester.pump();
-        await tester.pump(const Duration(milliseconds: 100));
+        await tester.pump(const Duration(milliseconds: 50));
         final flyingMark = find.byKey(
           const ValueKey<String>('vela-startup-flying-mark'),
         );
@@ -1075,7 +1074,7 @@ void main() {
           const Color(0xFF0D0D0D),
         );
 
-        await tester.pump(const Duration(milliseconds: 150));
+        await tester.pump(const Duration(milliseconds: 120));
         await tester.pump();
         expect(
           find.byKey(const ValueKey<String>('vela-startup-splash')),
@@ -1098,15 +1097,14 @@ void main() {
       addTearDown(controller.dispose);
       await tester.pumpWidget(VelaDesktopApp(controller: controller));
       await tester.pump();
-      await tester.pump(const Duration(milliseconds: 200));
-      await tester.pump(const Duration(milliseconds: 410));
-      await tester.pump(const Duration(milliseconds: 80));
+      await tester.pump(const Duration(milliseconds: 230));
+      await tester.pump(const Duration(milliseconds: 50));
 
       final mark = find.byKey(const ValueKey<String>('vela-startup-flying-mark'));
       await tester.binding.setSurfaceSize(const Size(1200, 680));
       await tester.pump();
       final lastPosition = tester.getRect(mark);
-      await tester.pump(const Duration(milliseconds: 60));
+      await tester.pump(const Duration(milliseconds: 30));
       expect(tester.getRect(mark), lastPosition);
       expect(
         tester.widget<Opacity>(find.ancestor(of: mark, matching: find.byType(Opacity)).first).opacity,
@@ -1114,7 +1112,7 @@ void main() {
       );
       expect(controller.initialized, isFalse);
 
-      await tester.pump(const Duration(milliseconds: 150));
+      await tester.pump(const Duration(milliseconds: 120));
       await tester.pump();
       expect(mark, findsNothing);
       expect(find.byType(VelaBrandMark), findsOneWidget);

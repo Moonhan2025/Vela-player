@@ -1,6 +1,7 @@
 /// Pure Dart core contracts and shared domain utilities for Vela Player.
 library;
 
+export 'src/appearance/ambient_tint_color.dart';
 export 'src/appearance/visual_tokens.dart';
 export 'src/config/app_runtime_preferences.dart';
 export 'src/config/vela_profile_backup.dart';
@@ -43,5 +44,6 @@ export 'src/quality/enhancement_preset.dart';
 export 'src/quality/enhancement_session.dart';
 export 'src/quality/quality_profile_engine.dart';
 export 'src/startup/single_instance_startup.dart';
+export 'src/startup/startup_env_fast_pass.dart';
 export 'src/update/sha256_sums_parser.dart';
 export 'src/update/update_progress.dart';
