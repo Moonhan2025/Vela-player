@@ -295,6 +295,36 @@ class MediaDisplayInfo {
       );
 }
 
+/// Script-boundary split result for a mixed Latin + CJK title (pure Dart).
+@immutable
+final class MixedScriptTitleSegments {
+  const MixedScriptTitleSegments({
+    required this.cjkSegment,
+    required this.latinSegment,
+    required this.spacedFullTitle,
+  });
+
+  /// Extracted CJK main segment with trailing `？/?/！/!` and excess punctuation stripped.
+  final String cjkSegment;
+
+  /// Extracted Latin/alphanumeric main segment with trailing redundant symbols stripped.
+  final String latinSegment;
+
+  /// Full title with a single space inserted at Latin<->CJK boundaries and trailing `？/?/！/!` stripped.
+  final String spacedFullTitle;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MixedScriptTitleSegments &&
+          cjkSegment == other.cjkSegment &&
+          latinSegment == other.latinSegment &&
+          spacedFullTitle == other.spacedFullTitle;
+
+  @override
+  int get hashCode => Object.hash(cjkSegment, latinSegment, spacedFullTitle);
+}
+
 /// Pure-Dart filename sanitizer and claimed-spec extractor.
 ///
 /// Guarantees that directory segments, drive letters, and release-group noise
@@ -351,12 +381,27 @@ abstract final class MediaTitleSanitizer {
   static final RegExp _segmentSeparators = RegExp(r'^[\s._\-–—·]*$');
   static final RegExp _techTokenSeparators = RegExp(r'[+,|&/]');
   static final RegExp _releaseSeasonBanner = RegExp(
+    r'^(?:\d{4}\s*年\s*)?(?:0?[1-9]|1[0-2])\s*月(?:\s*新番)?$|'
     r'^(?:\d{4}\s*年\s*)?(?:\d{1,2}\s*月\s*)?新番$',
   );
+  static final RegExp _versionTagRegex = RegExp(
+    r'^(?:.+\s+ver\.?|.*[\u3040-\u30ff\u4e00-\u9fff\-_]ver\.?|'
+    r'(?:AT-X|TV|BD|DVD|WEB)\s*ver\.?|'
+    r'无修版?|無修版?|无修正|無修正|完整版|未删减版?|未刪減版?|修正版|完全版|'
+    r'导演剪辑版|導演剪輯版|加长版|加長版|删减版|刪減版|'
+    r'AT-X版|TV版|BD版|DVD版|WEB版|uncensored|director\x27?s\s*cut)$',
+    caseSensitive: false,
+  );
+  static final RegExp _parenTechNoiseRegex = RegExp(
+    r'1080p|2160p|720p|4K|HEVC|AVC|AV1|x264|x265|FLAC|AAC|WEB|BDRip|Baha|MP4|MKV|10bit|CHS|CHT',
+    caseSensitive: false,
+  );
+  static final RegExp _parenSegmentRegex = RegExp(r'\(([^()]*)\)|（([^（）]*)）');
   static final RegExp _bracketTechNoise = RegExp(
     r'(?:^|[\s._+\-])(?:\d{3,4}[x×]\d{3,4}|\d{3,4}[pi]|(?:8|10|12)\s*bit|'
     r'MP4|MKV|WEBM|M2TS|HDDVD|REMUX|JAP|ENG|CHI|CHN|SC|TC|简体|簡體|繁體|繁体|'
-    r'中文字幕|双语字幕|雙語字幕|内封|內封|内嵌|內嵌|xvid|PCM|MP3|DDP?[\d.]*)'
+    r'中文字幕|双语字幕|雙語字幕|内封|內封|内嵌|內嵌|xvid|PCM|MP3|DDP?[\d.]*|'
+    r'无修版?|無修版?|无修正|無修正|完整版|未删减版?|未刪減版?|修正版|uncensored)'
     r'(?=$|[\s._+\-])',
     caseSensitive: false,
   );
@@ -457,13 +502,15 @@ abstract final class MediaTitleSanitizer {
         .replaceAll(RegExp(r'\[[^\]]*\]'), ' ')
         .replaceAll(RegExp(r'［[^］]*］'), ' ')
         .replaceAll(RegExp(r'【[^】]*】'), ' ')
-        .replaceAll(
-          RegExp(
-            r'\([^\)]*(1080p|2160p|720p|4K|HEVC|AVC|AV1|x264|x265|FLAC|AAC|WEB|BDRip|Baha|MP4|MKV|10bit|CHS|CHT)[^\)]*\)',
-            caseSensitive: false,
-          ),
-          ' ',
-        )
+        .replaceAllMapped(_parenSegmentRegex, (match) {
+          final inner = (match[1] ?? match[2]!).trim();
+          if (_parenTechNoiseRegex.hasMatch(inner) ||
+              _isReleaseOrVersionTag(inner) ||
+              _isOnlyTechnicalNoise(inner)) {
+            return ' ';
+          }
+          return match[0]!;
+        })
         .replaceAll(RegExp(r'\s+'), ' ')
         .trim();
 
@@ -569,10 +616,17 @@ abstract final class MediaTitleSanitizer {
     return _bracketSegment.allMatches(remainder).any((match) {
       final part = _bracketContent(match);
       return !_bracketEpisode.hasMatch(part) &&
-          !_releaseSeasonBanner.hasMatch(part) &&
+          !_isReleaseOrVersionTag(part) &&
           !_isOnlyTechnicalNoise(part) &&
           _bracketFeatureToken(part) == null;
     });
+  }
+
+  static bool _isReleaseOrVersionTag(String segment) {
+    final normalized = toHalfWidth(segment).trim();
+    if (normalized.isEmpty) return false;
+    return _releaseSeasonBanner.hasMatch(normalized) ||
+        _versionTagRegex.hasMatch(normalized);
   }
 
   static String _bracketContent(Match match) =>
@@ -648,7 +702,7 @@ abstract final class MediaTitleSanitizer {
         }
       }
       if (_isOnlyTechnicalNoise(segment) ||
-          _releaseSeasonBanner.hasMatch(segment)) {
+          _isReleaseOrVersionTag(segment)) {
         continue;
       }
       titles.add(segment);
@@ -977,6 +1031,231 @@ abstract final class MediaTitleSanitizer {
 
   /// Final privacy guard before any string can be dispatched to Bangumi.
   static String sanitizeForNetworkQuery(String raw) => _sanitizeTitle(raw);
+
+  static final RegExp _trailingQueryPunctRegex = RegExp(r'[？?！!]+$');
+  static final RegExp _seasonOnlyLatinRegex = RegExp(
+    r'^(?:(?:season\s*(?:\d{1,2}|[ivx]{1,4})|\d{1,2}(?:st|nd|rd|th)\s+season|part\s*(?:\d{1,2}|[ivx]{1,4})|cour\s*\d{1,2}|s\d{1,2}|ver\.?)(?:\s+|$))+$',
+    caseSensitive: false,
+  );
+  static final RegExp _neutralSeparatorOnlyRegex = RegExp(
+    r'^[\-\–—·・:：;；/\\,~.!！?？()（）\[\]【】]+$',
+  );
+  static final RegExp _trimEdgeCjkPunctRegex = RegExp(
+    r'^[？?！!。，、；：\-~·・.()（）\[\]【】]+|[？?！!。，、；：\-~·・.()（）\[\]【】]+$',
+  );
+  static final RegExp _trimEdgeLatinPunctRegex = RegExp(
+    r'^[!！?？:：;；\-~·・.,，。/\\()（）\[\]【】]+|[!！?？:：;；\-~·・.,，。/\\()（）\[\]【】]+$',
+  );
+
+  /// Detects and splits a mixed Latin + CJK title at script boundaries.
+  ///
+  /// Returns `null` when either side has fewer than 3 effective script
+  /// characters (Latin letters `[A-Za-zÀ-ɏ]` >= 3 and CJK Hanzi/Kana >= 3),
+  /// or when the Latin side is only a season/version marker (`Season 2`).
+  static MixedScriptTitleSegments? splitMixedScriptTitle(String cleanTitle) {
+    final trimmed = cleanTitle.trim();
+    if (trimmed.isEmpty) return null;
+
+    var latinCount = 0;
+    var cjkCount = 0;
+    for (final rune in trimmed.runes) {
+      if (_isLatinLetterRune(rune)) {
+        latinCount++;
+      } else if (_isCjkRune(rune)) {
+        cjkCount++;
+      }
+    }
+    if (latinCount < 3 || cjkCount < 3) return null;
+
+    // Insert a single space at Latin<->CJK script boundaries.
+    final spacedBuf = StringBuffer();
+    var lastStrong = 0; // 0 = none, 1 = latin, 2 = cjk
+    var hadSpace = false;
+    for (final rune in trimmed.runes) {
+      if (_isWhitespaceRune(rune)) {
+        if (!hadSpace && spacedBuf.isNotEmpty) {
+          spacedBuf.writeCharCode(0x20);
+        }
+        hadSpace = true;
+      } else if (_isCjkRune(rune)) {
+        if (lastStrong == 1 && !hadSpace) {
+          spacedBuf.writeCharCode(0x20);
+        }
+        spacedBuf.writeCharCode(rune);
+        lastStrong = 2;
+        hadSpace = false;
+      } else if (_isLatinLetterRune(rune)) {
+        if (lastStrong == 2 && !hadSpace) {
+          spacedBuf.writeCharCode(0x20);
+        }
+        spacedBuf.writeCharCode(rune);
+        lastStrong = 1;
+        hadSpace = false;
+      } else {
+        spacedBuf.writeCharCode(rune);
+      }
+    }
+
+    final spacedFullTitle = spacedBuf
+        .toString()
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .replaceFirst(_trailingQueryPunctRegex, '')
+        .trim();
+    if (spacedFullTitle.isEmpty) return null;
+
+    final tokens = spacedFullTitle.split(' ');
+    final kinds = <int>[
+      for (final token in tokens) _classifyMixedToken(token),
+    ];
+
+    final cjkTokens = <String>[];
+    final latinTokens = <String>[];
+    for (var i = 0; i < tokens.length; i++) {
+      final token = tokens[i];
+      final kind = kinds[i];
+      if (kind == 1) {
+        latinTokens.add(token);
+      } else if (kind == 2) {
+        cjkTokens.add(token);
+      } else {
+        if (_neutralSeparatorOnlyRegex.hasMatch(token)) {
+          final prev = i > 0 ? kinds[i - 1] : 0;
+          final next = i + 1 < kinds.length ? kinds[i + 1] : 0;
+          if (prev != 0 && prev == next) {
+            if (prev == 1) {
+              latinTokens.add(token);
+            } else if (prev == 2) {
+              cjkTokens.add(token);
+            }
+          }
+          continue;
+        }
+        // Numeric / alphanumeric-neutral tokens (e.g. "0", "2", "17"): attach
+        // to the adjacent strong script.
+        final prev = i > 0 ? kinds[i - 1] : 0;
+        final next = i + 1 < kinds.length ? kinds[i + 1] : 0;
+        final target = prev != 0 ? prev : next;
+        if (target == 1) {
+          latinTokens.add(token);
+        } else if (target == 2) {
+          cjkTokens.add(token);
+        }
+      }
+    }
+
+    final cjkSegment =
+        cjkTokens.join(' ').replaceAll(_trimEdgeCjkPunctRegex, '').trim();
+    final latinSegment =
+        latinTokens.join(' ').replaceAll(_trimEdgeLatinPunctRegex, '').trim();
+
+    if (cjkSegment.isEmpty || latinSegment.isEmpty) return null;
+    if (_seasonOnlyLatinRegex.hasMatch(latinSegment)) return null;
+
+    var finalCjkCount = 0;
+    for (final rune in cjkSegment.runes) {
+      if (_isCjkRune(rune)) finalCjkCount++;
+    }
+    var finalLatinCount = 0;
+    for (final rune in latinSegment.runes) {
+      if (_isLatinLetterRune(rune)) finalLatinCount++;
+    }
+    if (finalCjkCount < 3 || finalLatinCount < 3) return null;
+
+    return MixedScriptTitleSegments(
+      cjkSegment: cjkSegment,
+      latinSegment: latinSegment,
+      spacedFullTitle: spacedFullTitle,
+    );
+  }
+
+  /// Generates ordered, deduplicated, privacy-sanitized search candidates.
+  static List<String> buildSearchCandidates(
+    String rawOrCleanTitle, {
+    int maxCandidates = 4,
+  }) {
+    if (maxCandidates <= 0) return const <String>[];
+    final extracted = _looksLikeRawPathOrReleaseFilename(rawOrCleanTitle)
+        ? parseFilename(rawOrCleanTitle).cleanSeriesTitle
+        : rawOrCleanTitle;
+    final clean = sanitizeForNetworkQuery(extracted);
+    if (clean.isEmpty) return const <String>[];
+
+    final candidates = <String>[];
+    void addCandidate(String raw) {
+      if (candidates.length >= maxCandidates) return;
+      final sanitized = sanitizeForNetworkQuery(raw);
+      if (sanitized.isEmpty || candidates.contains(sanitized)) return;
+      candidates.add(sanitized);
+    }
+
+    final split = splitMixedScriptTitle(clean);
+    if (split != null) {
+      addCandidate(split.cjkSegment);
+      addCandidate(split.spacedFullTitle);
+      addCandidate(split.latinSegment);
+      addCandidate(clean);
+    } else {
+      addCandidate(clean);
+      final strippedPunct = clean.replaceFirst(_trailingQueryPunctRegex, '').trim();
+      if (strippedPunct.isNotEmpty) {
+        addCandidate(strippedPunct);
+      }
+    }
+    return List<String>.unmodifiable(candidates);
+  }
+
+  static bool _looksLikeRawPathOrReleaseFilename(String input) {
+    final trimmed = input.trim();
+    if (trimmed.isEmpty) return false;
+    if (trimmed.contains(r'\') ||
+        RegExp(r'^[A-Za-z]:').hasMatch(trimmed) ||
+        trimmed.startsWith('/') ||
+        RegExp(r'[\[\]【】［］]').hasMatch(trimmed)) {
+      return true;
+    }
+    final dot = trimmed.lastIndexOf('.');
+    if (dot > 0 &&
+        _videoExtensions.contains(trimmed.substring(dot).toLowerCase())) {
+      return true;
+    }
+    return false;
+  }
+
+  static int _classifyMixedToken(String token) {
+    var hasLatin = false;
+    var hasCjk = false;
+    for (final rune in token.runes) {
+      if (_isLatinLetterRune(rune)) {
+        hasLatin = true;
+      } else if (_isCjkRune(rune)) {
+        hasCjk = true;
+      }
+    }
+    if (hasCjk && !hasLatin) return 2;
+    if (hasLatin && !hasCjk) return 1;
+    return 0;
+  }
+
+  static bool _isWhitespaceRune(int rune) =>
+      rune == 0x20 ||
+      rune == 0x3000 ||
+      (rune >= 0x09 && rune <= 0x0D) ||
+      rune == 0x00A0;
+
+  static bool _isLatinLetterRune(int rune) =>
+      (rune >= 0x41 && rune <= 0x5A) ||
+      (rune >= 0x61 && rune <= 0x7A) ||
+      (rune >= 0xC0 && rune <= 0x024F && rune != 0xD7 && rune != 0xF7);
+
+  static bool _isCjkRune(int rune) =>
+      (rune >= 0x4E00 && rune <= 0x9FFF) ||
+      (rune >= 0x3400 && rune <= 0x4DBF) ||
+      (rune >= 0xF900 && rune <= 0xFAFF) ||
+      (rune >= 0x3041 && rune <= 0x3096) ||
+      (rune >= 0x30A1 && rune <= 0x30FA) ||
+      (rune >= 0x30FC && rune <= 0x30FE) ||
+      (rune >= 0x31F0 && rune <= 0x31FF) ||
+      (rune >= 0xFF66 && rune <= 0xFF9F);
 
   static String _sanitizeTitle(String raw, {bool preserveForwardSlashes = false}) {
     var s = raw

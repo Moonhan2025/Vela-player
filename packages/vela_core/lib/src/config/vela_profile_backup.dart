@@ -457,11 +457,11 @@ Map<String, Object?> _portableSlot(Map<String, Object?> slot) {
 
 const _maxNesting = 64;
 const _forbiddenFields = {
-  'byorroot', 'proxyoverride', 'proxyurl', 'proxy', 'proxypassword',
-  'proxyusername', 'proxyauthorization', 'windowbounds', 'runtimesource',
-  'locator', 'thumbnailpath', 'localthumbnailpath', 'token', 'accesstoken',
-  'refreshtoken', 'apitoken', 'apikey', 'secret', 'clientsecret', 'password',
-  'authorization', 'cookie', 'cookies', 'credential', 'credentials',
+  'byorroot', 'managedruntimeroot', 'proxyoverride', 'proxyurl', 'proxy',
+  'proxypassword', 'proxyusername', 'proxyauthorization', 'windowbounds',
+  'runtimesource', 'locator', 'thumbnailpath', 'localthumbnailpath', 'token',
+  'accesstoken', 'refreshtoken', 'apitoken', 'apikey', 'secret', 'clientsecret',
+  'password', 'authorization', 'cookie', 'cookies', 'credential', 'credentials',
 };
 final _fieldSeparators = RegExp('[^a-z0-9]');
 final _secretFieldSuffix = RegExp(r'(?:token|secret|password|apikey|credentials?)$');

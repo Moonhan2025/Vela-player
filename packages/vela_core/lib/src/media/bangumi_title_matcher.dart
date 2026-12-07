@@ -364,13 +364,78 @@ class BangumiTitleMatcher {
     if (qNorm.isEmpty) return 0.0;
 
     final queryBigrams = _PreparedBigrams.tryCreate(qNorm);
+    final split = MediaTitleSanitizer.splitMixedScriptTitle(cleanQuery);
+    final splitSpacedNorm = split == null
+        ? ''
+        : _normalizeForCompare(split.spacedFullTitle);
+    final splitSpacedBigrams = splitSpacedNorm.isEmpty
+        ? null
+        : _PreparedBigrams.tryCreate(splitSpacedNorm);
+    final splitCjkNorm =
+        split == null ? '' : _normalizeForCompare(split.cjkSegment);
+    final splitCjkBigrams =
+        splitCjkNorm.isEmpty ? null : _PreparedBigrams.tryCreate(splitCjkNorm);
+    final splitLatinNorm =
+        split == null ? '' : _normalizeForCompare(split.latinSegment);
+    final splitLatinBigrams = splitLatinNorm.isEmpty
+        ? null
+        : _PreparedBigrams.tryCreate(splitLatinNorm);
+
+    bool matchesAnyAmpersandPart(String title) {
+      if (_matchesAmpersandPart(title, qNorm, hasSeriesPrefix)) return true;
+      if (split == null) return false;
+      return (splitCjkNorm.isNotEmpty &&
+              _matchesAmpersandPart(title, splitCjkNorm, false)) ||
+          (splitLatinNorm.isNotEmpty &&
+              _matchesAmpersandPart(title, splitLatinNorm, false));
+    }
+
     final concatenation =
         !_ampersandOrAnd.hasMatch(normalizedQuery) &&
-        (_matchesAmpersandPart(cn, qNorm, hasSeriesPrefix) ||
-            _matchesAmpersandPart(candidate.name, qNorm, hasSeriesPrefix));
+        (matchesAnyAmpersandPart(cn) || matchesAnyAmpersandPart(candidate.name));
 
     var best = 0.0;
     int? cSeason;
+
+    void scoreCandidateForm(String form) {
+      final scorePrimary = _scoreTitleVariant(
+        qNorm,
+        queryBigrams,
+        form,
+        symbolsNormalized: true,
+      );
+      if (scorePrimary > best) best = scorePrimary;
+
+      if (split == null) return;
+
+      if (splitSpacedNorm.isNotEmpty) {
+        final scoreSpaced = _scoreTitleVariant(
+          splitSpacedNorm,
+          splitSpacedBigrams,
+          form,
+          symbolsNormalized: true,
+        );
+        if (scoreSpaced > best) best = scoreSpaced;
+      }
+
+      if (splitCjkNorm.isNotEmpty) {
+        final scoreCjk = _scoreSplitCjkVariant(
+          splitCjkNorm,
+          splitCjkBigrams,
+          form,
+        );
+        if (scoreCjk > best) best = scoreCjk;
+      }
+
+      if (splitLatinNorm.isNotEmpty) {
+        final scoreLatin = _scoreSplitLatinVariant(
+          splitLatinNorm,
+          splitLatinBigrams,
+          form,
+        );
+        if (scoreLatin > best) best = scoreLatin;
+      }
+    }
 
     void scoreRawName(String rawName, {required bool alreadyTrimmed}) {
       final trimmedRaw = alreadyTrimmed ? rawName : rawName.trim();
@@ -383,27 +448,19 @@ class BangumiTitleMatcher {
         cSeason = MediaTitleSanitizer.extractSeasonHint(trimmedName);
       }
 
-      final scorePrimary = _scoreTitleVariant(
-        qNorm,
-        queryBigrams,
+      scoreCandidateForm(
         hasSeriesPrefix
             ? trimmedName.replaceFirst(_bangDreamPrefix, '')
             : trimmedName,
-        symbolsNormalized: true,
       );
-      if (scorePrimary > best) best = scorePrimary;
 
       final baseName = trimmedName.replaceFirst(_seasonSuffix, '');
       if (baseName != trimmedName) {
-        final scoreBase = _scoreTitleVariant(
-          qNorm,
-          queryBigrams,
+        scoreCandidateForm(
           hasSeriesPrefix
               ? baseName.replaceFirst(_bangDreamPrefix, '')
               : baseName,
-          symbolsNormalized: true,
         );
-        if (scoreBase > best) best = scoreBase;
       }
     }
 
@@ -500,6 +557,62 @@ class BangumiTitleMatcher {
     return queryBigrams.diceWith(bNorm);
   }
 
+  static double _scoreSplitCjkVariant(
+    String cjkNorm,
+    _PreparedBigrams? cjkBigrams,
+    String candidateTitle,
+  ) {
+    final bNorm = _normalizeForCompare(candidateTitle, symbolsNormalized: true);
+    if (bNorm.isEmpty) return 0.0;
+    if (cjkNorm.runes.length >= 4) {
+      return _scoreTitleVariant(
+        cjkNorm,
+        cjkBigrams,
+        candidateTitle,
+        symbolsNormalized: true,
+      );
+    }
+    if (cjkNorm == bNorm) return 0.95;
+    return _scoreTitleVariant(
+          cjkNorm,
+          cjkBigrams,
+          candidateTitle,
+          symbolsNormalized: true,
+        ) *
+        0.85;
+  }
+
+  static double _scoreSplitLatinVariant(
+    String latinNorm,
+    _PreparedBigrams? latinBigrams,
+    String candidateTitle,
+  ) {
+    final bNorm = _normalizeForCompare(candidateTitle, symbolsNormalized: true);
+    if (bNorm.isEmpty) return 0.0;
+    if (latinNorm == bNorm) return 0.96;
+    final len = latinNorm.length;
+    if (len <= 3) return 0.0;
+    if (len <= 5) {
+      final shorter = len <= bNorm.length ? latinNorm : bNorm;
+      final longer = len <= bNorm.length ? bNorm : latinNorm;
+      if (longer.contains(shorter)) {
+        final ratio = shorter.length / longer.length;
+        if (ratio >= 0.78) {
+          return 0.80 + 0.15 * ratio;
+        }
+      }
+      if (latinBigrams == null || bNorm.length < 2) return 0.0;
+      final dice = latinBigrams.diceWith(bNorm);
+      return dice > 0.70 ? 0.70 : dice;
+    }
+    return _scoreTitleVariant(
+      latinNorm,
+      latinBigrams,
+      candidateTitle,
+      symbolsNormalized: true,
+    );
+  }
+
   Future<_SeriesMatchResult> _enqueueLookup({
     required String cacheKey,
     required String cleanQuery,
@@ -512,20 +625,32 @@ class BangumiTitleMatcher {
     _serialTail = _serialTail.then((_) async {
       try {
         final subtitle = _comparisonSubtitle(cleanQuery);
-        final queries = <String>{
-          if (excludedSubjectId != null && subtitle.isNotEmpty) subtitle,
-          cleanQuery,
-          if (excludedSubjectId == null && folderQuery != null &&
-              subtitle == cleanQuery)
-            folderQuery,
-        };
+        final generatedCandidates =
+            MediaTitleSanitizer.buildSearchCandidates(cleanQuery);
+        final queries = <String>[];
+        void addQuery(String q) {
+          if (q.isEmpty || queries.contains(q) || queries.length >= 4) return;
+          queries.add(q);
+        }
+
+        if (excludedSubjectId != null && subtitle.isNotEmpty) {
+          addQuery(subtitle);
+        }
+        for (final candidateQuery in generatedCandidates) {
+          addQuery(candidateQuery);
+        }
+        if (excludedSubjectId == null &&
+            folderQuery != null &&
+            subtitle == cleanQuery) {
+          addQuery(folderQuery);
+        }
         var result = _SeriesMatchResult.miss;
         for (final query in queries) {
           // Keep a stage/season inferred from the filename when using the
           // directory as an alternate spelling of the series title.
           result = await _lookupQuery(
             query,
-            query == subtitle ? cleanQuery : query,
+            query == folderQuery ? folderQuery! : cleanQuery,
             query == folderQuery ? seasonNumber ?? 1 : seasonNumber,
             excludedSubjectId,
             coverInspection,

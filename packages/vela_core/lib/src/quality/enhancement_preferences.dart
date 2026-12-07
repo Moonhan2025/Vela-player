@@ -120,6 +120,7 @@ class EnhancementPreferences {
     required this.enabled,
     required this.preset,
     required this.byorRoot,
+    this.managedRuntimeRoot = '',
     this._runtimeSource,
     this.proxyOverride = '',
     this.slotBindings = EnhancementSlotBindings.defaults,
@@ -141,6 +142,9 @@ class EnhancementPreferences {
 
   /// BYOR runtime root; empty string means "not bound".
   final String byorRoot;
+
+  /// Custom managed runtime root directory; empty uses default VelaDataDir.
+  final String managedRuntimeRoot;
 
   final EnhancementRuntimeSource? _runtimeSource;
 
@@ -180,6 +184,8 @@ class EnhancementPreferences {
 
   bool get hasByorRoot => byorRoot.trim().isNotEmpty;
 
+  bool get hasCustomManagedRuntimeRoot => managedRuntimeRoot.trim().isNotEmpty;
+
   /// Effective runtime source, inferring `byor` vs `none` for M5a/v1 payloads
   /// or call sites that omit [runtimeSource].
   EnhancementRuntimeSource get runtimeSource =>
@@ -192,6 +198,7 @@ class EnhancementPreferences {
     bool? enabled,
     EnhancementPreset? preset,
     String? byorRoot,
+    String? managedRuntimeRoot,
     EnhancementRuntimeSource? runtimeSource,
     String? proxyOverride,
     EnhancementSlotBindings? slotBindings,
@@ -204,6 +211,7 @@ class EnhancementPreferences {
       enabled: enabled ?? this.enabled,
       preset: preset ?? this.preset,
       byorRoot: byorRoot ?? this.byorRoot,
+      managedRuntimeRoot: managedRuntimeRoot ?? this.managedRuntimeRoot,
       runtimeSource: runtimeSource ?? _runtimeSource,
       proxyOverride: proxyOverride ?? this.proxyOverride,
       slotBindings: slotBindings ?? this.slotBindings,
@@ -232,6 +240,7 @@ class EnhancementPreferences {
     'enabled': enabled,
     'preset': preset.name,
     'byorRoot': byorRoot,
+    if (hasCustomManagedRuntimeRoot) 'managedRuntimeRoot': managedRuntimeRoot,
     'runtimeSource': runtimeSource.name,
     'proxyOverride': proxyOverride,
     'slotBindings': slotBindings.toJson(),
@@ -254,6 +263,7 @@ class EnhancementPreferences {
     final Object? enabledValue = raw['enabled'];
     final Object? presetValue = raw['preset'];
     final Object? rootValue = raw['byorRoot'];
+    final Object? managedRootValue = raw['managedRuntimeRoot'];
     final Object? sourceValue = raw['runtimeSource'];
     final Object? proxyValue = raw['proxyOverride'];
     final Object? customSlotValues = raw['customSlots'];
@@ -280,6 +290,9 @@ class EnhancementPreferences {
     }
 
     final byorRoot = rootValue is String ? rootValue.trim() : defaults.byorRoot;
+    final managedRuntimeRoot = managedRootValue is String
+        ? managedRootValue.trim()
+        : defaults.managedRuntimeRoot;
     final proxyOverride =
         proxyValue is String ? proxyValue.trim() : defaults.proxyOverride;
 
@@ -287,6 +300,7 @@ class EnhancementPreferences {
       enabled: enabledValue is bool ? enabledValue : defaults.enabled,
       preset: preset,
       byorRoot: byorRoot,
+      managedRuntimeRoot: managedRuntimeRoot,
       runtimeSource: runtimeSource,
       proxyOverride: proxyOverride,
       slotBindings: EnhancementSlotBindings.fromJson(raw['slotBindings']),

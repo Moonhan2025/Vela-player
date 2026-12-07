@@ -12,6 +12,7 @@ class DanmakuMatchScoreInput {
   const DanmakuMatchScoreInput({
     required this.queryTitle,
     required this.candidateTitle,
+    this.queryAliases = const <String>[],
     this.queryEpisode,
     this.candidateEpisode,
     this.mediaDurationMs,
@@ -22,6 +23,7 @@ class DanmakuMatchScoreInput {
 
   final String queryTitle;
   final String candidateTitle;
+  final List<String> queryAliases;
   final int? queryEpisode;
   final int? candidateEpisode;
   final int? mediaDurationMs;
@@ -32,6 +34,7 @@ class DanmakuMatchScoreInput {
   DanmakuMatchScoreInput copyWith({
     String? queryTitle,
     String? candidateTitle,
+    List<String>? queryAliases,
     Object? queryEpisode = keepNullable,
     Object? candidateEpisode = keepNullable,
     Object? mediaDurationMs = keepNullable,
@@ -41,6 +44,7 @@ class DanmakuMatchScoreInput {
   }) => DanmakuMatchScoreInput(
     queryTitle: queryTitle ?? this.queryTitle,
     candidateTitle: candidateTitle ?? this.candidateTitle,
+    queryAliases: queryAliases ?? this.queryAliases,
     queryEpisode: copyNullable(queryEpisode, this.queryEpisode),
     candidateEpisode: copyNullable(candidateEpisode, this.candidateEpisode),
     mediaDurationMs: copyNullable(mediaDurationMs, this.mediaDurationMs),
@@ -52,6 +56,7 @@ class DanmakuMatchScoreInput {
   Map<String, Object?> toJson() => {
     'queryTitle': queryTitle,
     'candidateTitle': candidateTitle,
+    if (queryAliases.isNotEmpty) 'queryAliases': queryAliases,
     'queryEpisode': queryEpisode,
     'candidateEpisode': candidateEpisode,
     'mediaDurationMs': mediaDurationMs,
@@ -60,18 +65,29 @@ class DanmakuMatchScoreInput {
     'hasHashMatch': hasHashMatch,
   };
 
-  factory DanmakuMatchScoreInput.fromJson(Map<String, Object?> json) =>
-      DanmakuMatchScoreInput(
-        queryTitle: jsonString(json['queryTitle']) ?? '',
-        candidateTitle: jsonString(json['candidateTitle']) ?? '',
-        queryEpisode: _validEpisode(jsonInt(json['queryEpisode'])),
-        candidateEpisode: _validEpisode(jsonInt(json['candidateEpisode'])),
-        mediaDurationMs: _positiveDuration(jsonInt(json['mediaDurationMs'])),
-        candidateDurationMs:
-            _positiveDuration(jsonInt(json['candidateDurationMs'])),
-        sourceReliability: jsonDouble(json['sourceReliability'], 0.0, 1.0) ?? 0.7,
-        hasHashMatch: jsonBool(json['hasHashMatch']) ?? false,
-      );
+  factory DanmakuMatchScoreInput.fromJson(Map<String, Object?> json) {
+    final rawAliases = json['queryAliases'];
+    final queryAliases = rawAliases is List
+        ? List<String>.unmodifiable(
+            rawAliases
+                .whereType<String>()
+                .map((s) => s.trim())
+                .where((s) => s.isNotEmpty),
+          )
+        : const <String>[];
+    return DanmakuMatchScoreInput(
+      queryTitle: jsonString(json['queryTitle']) ?? '',
+      candidateTitle: jsonString(json['candidateTitle']) ?? '',
+      queryAliases: queryAliases,
+      queryEpisode: _validEpisode(jsonInt(json['queryEpisode'])),
+      candidateEpisode: _validEpisode(jsonInt(json['candidateEpisode'])),
+      mediaDurationMs: _positiveDuration(jsonInt(json['mediaDurationMs'])),
+      candidateDurationMs:
+          _positiveDuration(jsonInt(json['candidateDurationMs'])),
+      sourceReliability: jsonDouble(json['sourceReliability'], 0.0, 1.0) ?? 0.7,
+      hasHashMatch: jsonBool(json['hasHashMatch']) ?? false,
+    );
+  }
 }
 
 @immutable
@@ -165,13 +181,66 @@ abstract final class DanmakuMatchScorer {
   static DanmakuMatchScore score(DanmakuMatchScoreInput input) {
     final query = _normalizeTitle(input.queryTitle);
     final candidate = _normalizeTitle(input.candidateTitle);
-    final seasonConflict = query.season != null && candidate.season != null &&
-        query.season != candidate.season;
-    final missingSeason = (query.season == null || candidate.season == null) &&
-        (query.season ?? candidate.season ?? 1) > 1;
-    var title = _titleSimilarity(query.title, candidate.title);
-    if (seasonConflict) title *= 0.55;
-    if (missingSeason) title *= 0.9;
+    final split = MediaTitleSanitizer.splitMixedScriptTitle(input.queryTitle);
+
+    var title = 0.0;
+    var seasonConflict = false;
+    var missingSeason = false;
+    var evaluatedAny = false;
+
+    void evaluateVariant(
+      String rawTitle, {
+      bool useQuerySeasonOnly = false,
+      bool isShortLatinGuard = false,
+    }) {
+      final variant = _normalizeTitle(rawTitle);
+      if (variant.title.isEmpty) return;
+      final effectiveSeason = useQuerySeasonOnly
+          ? query.season
+          : (query.season ?? variant.season);
+      final variantSeasonConflict =
+          (query.season != null &&
+              candidate.season != null &&
+              query.season != candidate.season) ||
+          (effectiveSeason != null &&
+              candidate.season != null &&
+              effectiveSeason != candidate.season);
+      final variantMissingSeason =
+          (effectiveSeason == null || candidate.season == null) &&
+          (effectiveSeason ?? candidate.season ?? 1) > 1;
+
+      var sim = _titleSimilarity(variant.title, candidate.title);
+      if (isShortLatinGuard &&
+          variant.title.length < 4 &&
+          variant.title != candidate.title) {
+        sim = math.min(sim, 0.45);
+      }
+      if (variantSeasonConflict) sim *= 0.55;
+      if (variantMissingSeason) sim *= 0.9;
+
+      if (!evaluatedAny || sim > title) {
+        evaluatedAny = true;
+        title = sim;
+        seasonConflict = variantSeasonConflict;
+        missingSeason = variantMissingSeason;
+      }
+    }
+
+    evaluateVariant(input.queryTitle, useQuerySeasonOnly: true);
+    if (split != null) {
+      evaluateVariant(split.cjkSegment, useQuerySeasonOnly: true);
+      evaluateVariant(split.spacedFullTitle, useQuerySeasonOnly: true);
+      evaluateVariant(
+        split.latinSegment,
+        useQuerySeasonOnly: true,
+        isShortLatinGuard: true,
+      );
+    }
+    for (final alias in input.queryAliases) {
+      final trimmed = alias.trim();
+      if (trimmed.isEmpty) continue;
+      evaluateVariant(trimmed);
+    }
 
     final queryEpisode = _validEpisode(input.queryEpisode);
     final candidateEpisode = _validEpisode(input.candidateEpisode);

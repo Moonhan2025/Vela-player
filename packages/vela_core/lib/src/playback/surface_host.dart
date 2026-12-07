@@ -90,6 +90,35 @@ final class MonitorWorkArea {
   final int height;
 }
 
+/// Default minimum logical window width for normal desktop presentation.
+const int kDefaultWindowMinLogicalWidth = 1280;
+
+/// Default minimum logical window height for normal desktop presentation.
+const int kDefaultWindowMinLogicalHeight = 720;
+
+/// Minimum logical window width in Picture-in-Picture mode.
+const int kPipWindowMinLogicalWidth = 640;
+
+/// Minimum logical window height in Picture-in-Picture mode.
+const int kPipWindowMinLogicalHeight = 360;
+
+/// Computes the clamped minimum physical window size within [workArea] so the
+/// minimum bounds never overflow past the display work area / taskbar.
+({int width, int height}) computeClampedMinWindowSize({
+  required int targetMinWidthPx,
+  required int targetMinHeightPx,
+  required MonitorWorkArea workArea,
+}) {
+  final maxW = workArea.width > 0 ? workArea.width : 1;
+  final maxH = workArea.height > 0 ? workArea.height : 1;
+  final minW = targetMinWidthPx > 0 ? targetMinWidthPx : 1;
+  final minH = targetMinHeightPx > 0 ? targetMinHeightPx : 1;
+  return (
+    width: minW < maxW ? minW : maxW,
+    height: minH < maxH ? minH : maxH,
+  );
+}
+
 /// Requires a 96×32 px title-bar grip on a single active display.
 /// The rightmost 144 px are reserved for the window controls.
 WindowRectBounds? resolveRestorableWindowBounds({
@@ -97,6 +126,8 @@ WindowRectBounds? resolveRestorableWindowBounds({
   required List<MonitorWorkArea> activeWorkAreas,
   int minWidth = 900,
   int minHeight = 600,
+  int? liftMinWidth,
+  int? liftMinHeight,
 }) {
   if (saved == null || !saved._hasValidCoordinates ||
       saved.width < minWidth || saved.height < minHeight) {
@@ -109,7 +140,34 @@ WindowRectBounds? resolveRestorableWindowBounds({
     final overlapRight = gripRight < areaRight ? gripRight : areaRight;
     if (saved.top >= area.top && saved.top + 32 <= area.top + area.height &&
         overlapRight - overlapLeft >= 96) {
-      return saved;
+      if (liftMinWidth == null && liftMinHeight == null) {
+        return saved;
+      }
+      final clampedMin = computeClampedMinWindowSize(
+        targetMinWidthPx: liftMinWidth ?? minWidth,
+        targetMinHeightPx: liftMinHeight ?? minHeight,
+        workArea: area,
+      );
+      final targetWidth =
+          saved.width < clampedMin.width ? clampedMin.width : saved.width;
+      final targetHeight =
+          saved.height < clampedMin.height ? clampedMin.height : saved.height;
+      if (targetWidth == saved.width && targetHeight == saved.height) {
+        return saved;
+      }
+      final maxLeft = targetWidth <= area.width
+          ? area.left + area.width - targetWidth
+          : area.left;
+      final maxTop = targetHeight <= area.height
+          ? area.top + area.height - targetHeight
+          : area.top;
+      return WindowRectBounds(
+        left: saved.left.clamp(area.left, maxLeft),
+        top: saved.top.clamp(area.top, maxTop),
+        width: targetWidth,
+        height: targetHeight,
+        maximized: saved.maximized,
+      );
     }
   }
   return null;
@@ -235,12 +293,18 @@ class WindowStateSnapshot {
             other.isFullscreen == isFullscreen &&
             other.isMaximized == isMaximized &&
             other.isMinimized == isMinimized &&
-            other.isStageVisible == isStageVisible;
+            other.isStageVisible == isStageVisible &&
+            other.isPip == isPip;
   }
 
   @override
-  int get hashCode =>
-      Object.hash(isFullscreen, isMaximized, isMinimized, isStageVisible);
+  int get hashCode => Object.hash(
+        isFullscreen,
+        isMaximized,
+        isMinimized,
+        isStageVisible,
+        isPip,
+      );
 }
 
 /// Abstraction over the native video surface host and frameless window chrome.

@@ -324,6 +324,8 @@ class ManagedRuntimeSnapshot {
     this.extractorAvailable = true,
     this.extractorLabel = '',
     this.lastMessage,
+    this.isCustomLocation = false,
+    this.previousLocationHasInstalled = false,
   });
 
   static const ManagedRuntimeSnapshot initial = ManagedRuntimeSnapshot(
@@ -345,6 +347,8 @@ class ManagedRuntimeSnapshot {
   final bool extractorAvailable;
   final String extractorLabel;
   final String? lastMessage;
+  final bool isCustomLocation;
+  final bool previousLocationHasInstalled;
 
   bool get isInstalled =>
       kind == ManagedRuntimeStateKind.installedBaseOnly ||
@@ -367,6 +371,236 @@ class ManagedRuntimeSnapshot {
     final target = targetBundleVersion.trim();
     return installed.isNotEmpty && target.isNotEmpty && installed != target;
   }
+}
+
+/// Rejection reason when resolving a user-selected custom runtime directory.
+enum ManagedRuntimePathRejection {
+  none,
+  emptyOrInvalid,
+  insideInstallDir,
+  notWritable,
+}
+
+/// Pure-Dart path validation & isolation result from [ManagedRuntimePathPolicy].
+@immutable
+final class ManagedRuntimePathResolution {
+  const ManagedRuntimePathResolution({
+    required this.isValid,
+    this.resolvedRootPath = '',
+    this.rejection = ManagedRuntimePathRejection.none,
+    this.reusedExistingRoot = false,
+    this.errorMessage,
+  });
+
+  final bool isValid;
+  final String resolvedRootPath;
+  final ManagedRuntimePathRejection rejection;
+  final bool reusedExistingRoot;
+  final String? errorMessage;
+}
+
+/// Pure-Dart path normalization, anti-deletion and anti-nesting guardrails.
+abstract final class ManagedRuntimePathPolicy {
+  static const String isolatedSubdirName = 'vela_enhancement_runtime';
+  static const String indexFileName = 'managed_runtime.json';
+
+  static final RegExp _drivePrefixRegex = RegExp(r'^[A-Za-z]:/');
+  static final RegExp _illegalWindowsCharsRegex = RegExp(r'[<>"|?*]');
+
+  /// Validates and isolates a user-selected directory for managed runtime storage.
+  static ManagedRuntimePathResolution resolveCustomRoot({
+    required String rawSelectedDir,
+    required String executableDir,
+    required bool selectedDirAlreadyHasIndex,
+    bool isWritable = true,
+  }) {
+    final selected = _parseAbsolutePath(rawSelectedDir);
+    if (selected == null) {
+      return const ManagedRuntimePathResolution(
+        isValid: false,
+        rejection: ManagedRuntimePathRejection.emptyOrInvalid,
+        errorMessage: '请选择有效的绝对目录路径。',
+      );
+    }
+
+    final exec = _parseAbsolutePath(executableDir);
+    if (exec != null && _isEqualOrSubdirectory(selected, exec)) {
+      return const ManagedRuntimePathResolution(
+        isValid: false,
+        rejection: ManagedRuntimePathRejection.insideInstallDir,
+        errorMessage: '不能将增强组件保存在程序安装目录或其子目录中。',
+      );
+    }
+
+    if (!isWritable) {
+      return const ManagedRuntimePathResolution(
+        isValid: false,
+        rejection: ManagedRuntimePathRejection.notWritable,
+        errorMessage: '所选目录不可写，请检查目录权限或选择其他位置。',
+      );
+    }
+
+    final lastSegment =
+        selected.segments.isEmpty ? '' : selected.segments.last;
+    final reuseExisting = selectedDirAlreadyHasIndex ||
+        lastSegment.toLowerCase() == isolatedSubdirName;
+
+    final String resolvedPath;
+    if (reuseExisting) {
+      resolvedPath = selected.normalized;
+    } else {
+      final sep = selected.isWindows ? r'\' : '/';
+      resolvedPath = selected.normalized.endsWith(sep)
+          ? '${selected.normalized}$isolatedSubdirName'
+          : '${selected.normalized}$sep$isolatedSubdirName';
+    }
+
+    final resolvedParsed = _parseAbsolutePath(resolvedPath);
+    if (resolvedParsed == null) {
+      return const ManagedRuntimePathResolution(
+        isValid: false,
+        rejection: ManagedRuntimePathRejection.emptyOrInvalid,
+        errorMessage: '无法解析目标目录路径。',
+      );
+    }
+    if (exec != null && _isEqualOrSubdirectory(resolvedParsed, exec)) {
+      return const ManagedRuntimePathResolution(
+        isValid: false,
+        rejection: ManagedRuntimePathRejection.insideInstallDir,
+        errorMessage: '不能将增强组件保存在程序安装目录或其子目录中。',
+      );
+    }
+
+    return ManagedRuntimePathResolution(
+      isValid: true,
+      resolvedRootPath: resolvedPath,
+      rejection: ManagedRuntimePathRejection.none,
+      reusedExistingRoot: reuseExisting,
+    );
+  }
+
+  /// Returns `true` only when [a] and [b] normalize to the same directory.
+  static bool isSameDirectory(String a, String b) {
+    final parsedA = _parseAbsolutePath(a);
+    final parsedB = _parseAbsolutePath(b);
+    if (parsedA == null || parsedB == null) return false;
+    if (parsedA.isWindows != parsedB.isWindows) return false;
+    return parsedA.isWindows
+        ? parsedA.normalized.toLowerCase() == parsedB.normalized.toLowerCase()
+        : parsedA.normalized == parsedB.normalized;
+  }
+
+  static bool _isEqualOrSubdirectory(
+    _ParsedAbsolutePath child,
+    _ParsedAbsolutePath parent,
+  ) {
+    if (child.isWindows != parent.isWindows) return false;
+    final childNorm =
+        child.isWindows ? child.normalized.toLowerCase() : child.normalized;
+    final parentNorm =
+        parent.isWindows ? parent.normalized.toLowerCase() : parent.normalized;
+    if (childNorm == parentNorm) return true;
+    final sep = parent.isWindows ? r'\' : '/';
+    final prefix = parentNorm.endsWith(sep) ? parentNorm : '$parentNorm$sep';
+    return childNorm.startsWith(prefix);
+  }
+
+  static _ParsedAbsolutePath? _parseAbsolutePath(String rawPath) {
+    final trimmed = rawPath.trim();
+    if (trimmed.isEmpty) return null;
+    for (final code in trimmed.codeUnits) {
+      if (code < 0x20) return null;
+    }
+
+    final slashPath = trimmed.replaceAll(r'\', '/');
+    if (_illegalWindowsCharsRegex.hasMatch(slashPath)) {
+      return null;
+    }
+
+    // Reject colons outside a drive prefix.
+    final colonIndex = slashPath.indexOf(':');
+    if (colonIndex >= 0) {
+      if (colonIndex != 1 || !_drivePrefixRegex.hasMatch(slashPath)) {
+        return null;
+      }
+      if (slashPath.indexOf(':', colonIndex + 1) >= 0) {
+        return null;
+      }
+    }
+
+    // 1. UNC path: `//server/share[/...]`
+    if (slashPath.startsWith('//')) {
+      final rest = slashPath.substring(2).split('/');
+      final nonEmpty = rest.where((s) => s.isNotEmpty).toList();
+      if (nonEmpty.length < 2) return null;
+      final server = nonEmpty[0];
+      final share = nonEmpty[1];
+      if (server == '.' || server == '..' || share == '.' || share == '..') {
+        return null;
+      }
+      final stack = _resolveSegments(nonEmpty.sublist(2));
+      if (stack == null) return null;
+      final tail = stack.isEmpty ? '' : '\\${stack.join(r'\')}';
+      return _ParsedAbsolutePath(
+        normalized: '\\\\$server\\$share$tail',
+        segments: List<String>.unmodifiable(stack),
+        isWindows: true,
+      );
+    }
+
+    // 2. Windows drive path: `D:/...`
+    if (_drivePrefixRegex.hasMatch(slashPath)) {
+      final drive = slashPath[0].toUpperCase();
+      final stack = _resolveSegments(slashPath.substring(3).split('/'));
+      if (stack == null) return null;
+      final normalized =
+          stack.isEmpty ? '$drive:\\' : '$drive:\\${stack.join(r'\')}';
+      return _ParsedAbsolutePath(
+        normalized: normalized,
+        segments: List<String>.unmodifiable(stack),
+        isWindows: true,
+      );
+    }
+
+    // 3. POSIX absolute path: `/...`
+    if (slashPath.startsWith('/')) {
+      final stack = _resolveSegments(slashPath.substring(1).split('/'));
+      if (stack == null) return null;
+      return _ParsedAbsolutePath(
+        normalized: '/${stack.join('/')}',
+        segments: List<String>.unmodifiable(stack),
+        isWindows: false,
+      );
+    }
+
+    return null;
+  }
+
+  static List<String>? _resolveSegments(List<String> rawSegments) {
+    final stack = <String>[];
+    for (final raw in rawSegments) {
+      if (raw.isEmpty || raw == '.') continue;
+      if (raw == '..') {
+        if (stack.isEmpty) return null;
+        stack.removeLast();
+        continue;
+      }
+      stack.add(raw);
+    }
+    return stack;
+  }
+}
+
+final class _ParsedAbsolutePath {
+  const _ParsedAbsolutePath({
+    required this.normalized,
+    required this.segments,
+    required this.isWindows,
+  });
+
+  final String normalized;
+  final List<String> segments;
+  final bool isWindows;
 }
 
 /// Pure domain policy helpers for managed runtime download, validation and
