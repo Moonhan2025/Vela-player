@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart' show ValueListenable;
 // ignore: deprecated_member_use
@@ -11,9 +12,9 @@ import '../media/local_file_media_source_provider.dart';
 import '../media/recent_thumb_cache.dart';
 import '../playback/win32_plan_b_surface_host.dart';
 import 'appearance_tokens_ext.dart';
-import 'home_cover_transition_overlay.dart';
 import 'home_matrix_background.dart';
 import 'vela_brand_mark.dart';
+import 'vela_poster_card.dart';
 
 const String kEmptyStageHomeSubtitle = '拖放本地番剧、字幕或弹幕开始播放';
 
@@ -45,8 +46,6 @@ class EmptyStageHome extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final shelf = controller.homeShelf;
-    final recent = shelf.entries;
     final inheritedScope =
         context.dependOnInheritedWidgetOfExactType<VelaAppearanceScope>();
     final tokens = inheritedScope?.tokens ??
@@ -71,35 +70,48 @@ class EmptyStageHome extends StatelessWidget {
       isDragging: isDragging,
     );
 
-    final foreground = Center(
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.symmetric(horizontal: 36, vertical: 28),
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 840),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: <Widget>[
-              if (hover == null)
-                buildHeroCard(false)
-              else
-                ValueListenableBuilder<FileDragHoverState>(
-                  valueListenable: hover,
-                  builder: (context, state, _) =>
-                      buildHeroCard(state.isDragging),
-                ),
-              const SizedBox(height: 24),
-              _RecentWatchSection(
-                entries: recent,
-                thumbnails: thumbnails,
-                onOpen: (e) => unawaited(controller.openRecentEntry(e)),
-                onRemove: (e) =>
-                    unawaited(controller.removeRecentEntry(e.locator)),
+    final foreground = LayoutBuilder(
+      builder: (context, viewport) {
+        final recent = controller.homeShelf.entries;
+        final ws = controller.windowState;
+        final isExpanded =
+            (viewport.maxWidth >= 1440 && viewport.maxHeight >= 840) ||
+            ws.isMaximized ||
+            ws.isFullscreen;
+        final contentMaxWidth = isExpanded ? 1320.0 : 1040.0;
+        final entryLimit = isExpanded ? RecentThumbCache.homeEntryLimit : 4;
+        return Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.symmetric(horizontal: 36, vertical: 20),
+            child: ConstrainedBox(
+              constraints: BoxConstraints(maxWidth: contentMaxWidth),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  if (hover == null)
+                    buildHeroCard(false)
+                  else
+                    ValueListenableBuilder<FileDragHoverState>(
+                      valueListenable: hover,
+                      builder: (context, state, _) =>
+                          buildHeroCard(state.isDragging),
+                    ),
+                  const SizedBox(height: 20),
+                  _RecentWatchSection(
+                    entries: recent,
+                    entryLimit: entryLimit,
+                    thumbnails: thumbnails,
+                    onOpen: (e) => unawaited(controller.openRecentEntry(e)),
+                    onRemove: (e) =>
+                        unawaited(controller.removeRecentEntry(e.locator)),
+                  ),
+                ],
               ),
-            ],
+            ),
           ),
-        ),
-      ),
+        );
+      },
     );
 
     final mask = ColoredBox(
@@ -325,12 +337,14 @@ class _HeroDropCard extends StatelessWidget {
 class _RecentWatchSection extends StatelessWidget {
   const _RecentWatchSection({
     required this.entries,
+    required this.entryLimit,
     required this.thumbnails,
     required this.onOpen,
     required this.onRemove,
   });
 
   final List<RecentWatchEntry> entries;
+  final int entryLimit;
   final Map<String, File> thumbnails;
   final ValueChanged<RecentWatchEntry> onOpen;
   final ValueChanged<RecentWatchEntry> onRemove;
@@ -378,22 +392,27 @@ class _RecentWatchSection extends StatelessWidget {
         else
           LayoutBuilder(
             builder: (context, constraints) {
-              const gap = 12.0;
+              const gap = 14.0;
               final width = constraints.maxWidth;
               final columns = ((width + gap) ~/ (176 + gap)).clamp(1, 4);
-              final cardWidth = (width - gap * (columns - 1)) / columns;
+              final cardWidth = math.max(
+                0.0,
+                (width - gap * (columns - 1)) / columns,
+              );
               return Wrap(
                 spacing: gap,
                 runSpacing: gap,
                 children: <Widget>[
-                  for (final entry in entries.take(RecentThumbCache.homeEntryLimit))
+                  for (final entry in entries.take(entryLimit))
                     SizedBox(
                       key: ValueKey(entry.locator),
                       width: cardWidth,
-                      child: _RecentCard(
-                        entry: entry,
-                        thumbnail: thumbnails[entry.thumbnailKey],
-                        bangumiCover: thumbnails['bgm_${entry.bangumiCoverKey}'],
+                      child: VelaPosterCard(
+                        title: entry.homeTitle,
+                        subtitle: _formatSubtitle(entry),
+                        posterFile: thumbnails['bgm_${entry.bangumiCoverKey}'],
+                        fallbackThumbnailFile: thumbnails[entry.thumbnailKey],
+                        progress: entry.progress,
                         onTap: () => onOpen(entry),
                         onDelete: () => onRemove(entry),
                       ),
@@ -405,169 +424,13 @@ class _RecentWatchSection extends StatelessWidget {
       ],
     );
   }
-}
 
-class _RecentCard extends StatefulWidget {
-  const _RecentCard({
-    required this.entry,
-    required this.thumbnail,
-    required this.bangumiCover,
-    required this.onTap,
-    required this.onDelete,
-  });
-
-  final RecentWatchEntry entry;
-  final File? thumbnail;
-  final File? bangumiCover;
-  final VoidCallback onTap;
-  final VoidCallback onDelete;
-
-  @override
-  State<_RecentCard> createState() => _RecentCardState();
-}
-
-class _RecentCardState extends State<_RecentCard> {
-  final GlobalKey _coverKey = GlobalKey();
-  bool _hovered = false;
-
-  void _handleTap() {
-    final tokens = VelaAppearanceScope.of(context);
-    final overlay = tokens.reduceMotion ? null : Overlay.maybeOf(context);
-    Rect? sourceRect;
-    if (overlay != null) {
-      final coverBox =
-          _coverKey.currentContext?.findRenderObject() as RenderBox?;
-      final overlayBox = overlay.context.findRenderObject() as RenderBox?;
-      if (coverBox != null && coverBox.attached && coverBox.hasSize) {
-        final origin = coverBox.localToGlobal(
-          Offset.zero,
-          ancestor: overlayBox,
-        );
-        sourceRect = origin & coverBox.size;
-      }
-    }
-    widget.onTap();
-    if (overlay != null && sourceRect != null && !sourceRect.isEmpty) {
-      HomeCoverTransitionOverlay.show(
-        overlay: overlay,
-        sourceRect: sourceRect,
-        coverFile: widget.bangumiCover ?? widget.thumbnail,
-        alignTopCenter: widget.bangumiCover != null,
-        accentColor: tokens.accentColor,
-      );
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final entry = widget.entry;
-    final tokens = VelaAppearanceScope.of(context);
+  static String _formatSubtitle(RecentWatchEntry entry) {
     final episode = entry.titleClaims.episodeNumber;
-    final thumbnail = widget.thumbnail;
-    final bangumiCover = widget.bangumiCover;
-    const placeholder = ColoredBox(
-      key: ValueKey<String>('recent-cover-placeholder'),
-      color: Color(0xFF1B1D23),
-      child: Center(
-        child: Icon(Icons.movie_outlined, color: Colors.white24),
-      ),
-    );
-    final fallback = thumbnail == null
-        ? placeholder
-        : Image.file(
-            thumbnail,
-            fit: BoxFit.cover,
-            gaplessPlayback: true,
-            errorBuilder: (_, _, _) => placeholder,
-          );
-    return MouseRegion(
-      onEnter: (_) => setState(() => _hovered = true),
-      onExit: (_) => setState(() => _hovered = false),
-      child: GestureDetector(
-        onTap: _handleTap,
-        child: AnimatedContainer(
-          duration: tokens.effectiveDuration(const Duration(milliseconds: 140)),
-          padding: const EdgeInsets.all(10),
-          decoration: BoxDecoration(
-            color: _hovered ? const Color(0xFF1B1F2A) : const Color(0xFF14161D),
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(
-              color: _hovered
-                  ? tokens.accentColor.withAlpha(0x88)
-                  : const Color(0x18FFFFFF),
-            ),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              AspectRatio(
-                key: _coverKey,
-                aspectRatio: 16 / 9,
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(6),
-                  child: bangumiCover == null
-                      ? fallback
-                      : Image.file(
-                          bangumiCover,
-                          fit: BoxFit.cover,
-                          alignment: Alignment.topCenter,
-                          errorBuilder: (_, _, _) => fallback,
-                        ),
-                ),
-              ),
-              const SizedBox(height: 8),
-              Row(
-                children: <Widget>[
-                  Expanded(
-                    child: Text(
-                      entry.homeTitle,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 13,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ),
-                  if (_hovered)
-                    GestureDetector(
-                      onTap: widget.onDelete,
-                      child: const Icon(
-                        Icons.close_rounded,
-                        size: 15,
-                        color: Colors.white54,
-                      ),
-                    ),
-                ],
-              ),
-              const SizedBox(height: 6),
-              Text(
-                [
-                  if (episode != null) '第 $episode 集',
-                  '${_formatClock(entry.lastPosition)} / ${_formatClock(entry.duration)}',
-                ].join(' · '),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(color: Colors.white54, fontSize: 11.5),
-              ),
-              const SizedBox(height: 10),
-              ClipRRect(
-                borderRadius: BorderRadius.circular(4),
-                child: LinearProgressIndicator(
-                  value: entry.progress,
-                  minHeight: 3,
-                  backgroundColor: Colors.white12,
-                  valueColor: AlwaysStoppedAnimation<Color>(
-                    tokens.accentColor,
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
+    return [
+      if (episode != null) '第 $episode 集',
+      '${_formatClock(entry.lastPosition)} / ${_formatClock(entry.duration)}',
+    ].join(' · ');
   }
 
   static String _formatClock(Duration d) {

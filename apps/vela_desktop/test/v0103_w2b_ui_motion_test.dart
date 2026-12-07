@@ -96,7 +96,7 @@ void main() {
       expect(find.textContaining('（idle）'), findsNothing);
 
       final libmpvLabel = find.text('libmpv SHA-256');
-      final sidecarLabel = find.text('弹幕侧车');
+      final sidecarLabel = find.text('弹幕服务');
       expect(
         tester.getTopLeft(libmpvLabel).dx,
         tester.getTopLeft(sidecarLabel).dx,

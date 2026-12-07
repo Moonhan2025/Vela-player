@@ -1283,7 +1283,8 @@ void main() {
       await tester.pump();
 
       expect(find.text('n/a'), findsWidgets);
-      expect(find.text('BYOR'), findsOneWidget);
+      expect(find.text('本地自备目录'), findsOneWidget);
+      expect(find.text('弹幕服务'), findsOneWidget);
       expect(
         find.text('AJI Native CUDA + TensorRT Runtime'),
         findsOneWidget,
@@ -1312,7 +1313,8 @@ void main() {
           manifest.components.where((c) => c.license == 'unresolved').length;
       expect(copied, contains('=== Vela 启动诊断摘要 ==='));
       expect(copied, contains('--- 增强状态'));
-      expect(copied, contains('运行时来源: BYOR'));
+      expect(copied, contains('弹幕服务: 未配置'));
+      expect(copied, contains('运行时来源: 本地自备目录'));
       expect(copied, contains('AJI Native CUDA + TensorRT Runtime'));
       expect(
         copied,
@@ -1325,6 +1327,10 @@ void main() {
       expect(copied, isNot(contains('BYOR-runtime')));
       expect(
         find.byKey(const ValueKey<String>('diagnostics-copy-status')),
+        findsOneWidget,
+      );
+      expect(
+        find.text('已复制诊断摘要（本机路径与用户名已隐藏）'),
         findsOneWidget,
       );
     });
@@ -1356,7 +1362,7 @@ void main() {
         ),
       );
       await tester.pump();
-      expect(find.text('受管运行时'), findsOneWidget);
+      expect(find.text('官方内置组件'), findsOneWidget);
       expect(find.text('<VelaDataDir>/enhancement/managed'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });

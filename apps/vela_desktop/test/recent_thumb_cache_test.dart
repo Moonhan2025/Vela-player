@@ -346,7 +346,7 @@ void main() {
         await controller.historyStore.upsert(_episode('Show $i', i, thumbnailKey: key));
       }
     });
-    await tester.binding.setSurfaceSize(const Size(900, 600));
+    await tester.binding.setSurfaceSize(const Size(1440, 900));
     await tester.pumpWidget(MaterialApp(home: VelaShellPage(
       controller: controller,
       recentThumbCache: cache,
