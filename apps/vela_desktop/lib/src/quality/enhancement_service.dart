@@ -142,7 +142,9 @@ class VelaEnhancementService {
   String get runtimeRootDisplay => switch (_preferences.runtimeSource) {
     EnhancementRuntimeSource.managed =>
       _isRuntimeBound
-          ? '${VelaDataDir.current().displayPath}\\enhancement_runtime'
+          ? (_preferences.hasCustomManagedRuntimeRoot
+                ? '<自定义目录>'
+                : '${VelaDataDir.current().displayPath}\\enhancement_runtime')
           : '',
     EnhancementRuntimeSource.byor => _preferences.hasByorRoot ? '<BYOR>' : '',
     EnhancementRuntimeSource.none => '',
@@ -171,8 +173,20 @@ class VelaEnhancementService {
 
   Future<void> _load() async {
     await _store.load();
-    await _managedStore?.load();
     _preferences = _store.preferences;
+    final managedStore = _managedStore;
+    if (managedStore != null) {
+      final configuredRoot = _preferences.managedRuntimeRoot.trim();
+      if (configuredRoot.isNotEmpty &&
+          !ManagedRuntimePathPolicy.isSameDirectory(
+            managedStore.rootDir,
+            configuredRoot,
+          )) {
+        await managedStore.rebindRootDir(configuredRoot);
+      } else {
+        await managedStore.load();
+      }
+    }
     if (_preferences.activeCustomSlot?.isExperimental == true) {
       _preferences = _preferences.copyWith(
         clearActiveCustomSlot: true,
@@ -409,6 +423,30 @@ class VelaEnhancementService {
       if (_isStale(generation)) return _status;
     }
     await _inspect(includeManaged: false);
+    if (_isStale(generation)) return _status;
+    _status = _computeStatus();
+    return _status;
+  }
+
+  /// Persists the custom managed runtime root (`''` resets to default).
+  Future<EnhancementStatus> setManagedRuntimeRoot(String nextRoot) async {
+    await _ensureLoaded();
+    final trimmed = nextRoot.trim();
+    if (_preferences.managedRuntimeRoot != trimmed) {
+      _preferences = _preferences.copyWith(managedRuntimeRoot: trimmed);
+      await _store.save(_preferences);
+    }
+    _status = _computeStatus();
+    return _status;
+  }
+
+  /// Re-inspects managed/BYOR runtimes after the managed root changed without
+  /// overwriting an active BYOR selection.
+  Future<EnhancementStatus> refreshAfterManagedRootChanged() async {
+    await _ensureLoaded();
+    await _managedStore?.load();
+    final generation = ++_opGeneration;
+    await _inspect();
     if (_isStale(generation)) return _status;
     _status = _computeStatus();
     return _status;
@@ -762,7 +800,9 @@ class VelaEnhancementService {
     if (byorRoot.isNotEmpty) {
       out = _replacePathVariants(out, byorRoot, '<BYOR>');
     }
-    final managedDisplay = '${VelaDataDir.current().displayPath}\\enhancement_runtime';
+    final managedDisplay = _preferences.hasCustomManagedRuntimeRoot
+        ? '<自定义目录>'
+        : '${VelaDataDir.current().displayPath}\\enhancement_runtime';
     final managedActive = _managedStore?.activeReleasePath?.trim() ?? '';
     if (managedActive.isNotEmpty) {
       out = _replacePathVariants(out, managedActive, managedDisplay);
@@ -770,6 +810,10 @@ class VelaEnhancementService {
     final managedRoot = _managedStore?.rootDir.trim() ?? '';
     if (managedRoot.isNotEmpty) {
       out = _replacePathVariants(out, managedRoot, managedDisplay);
+    }
+    final configuredRoot = _preferences.managedRuntimeRoot.trim();
+    if (configuredRoot.isNotEmpty) {
+      out = _replacePathVariants(out, configuredRoot, '<自定义目录>');
     }
     return out;
   }

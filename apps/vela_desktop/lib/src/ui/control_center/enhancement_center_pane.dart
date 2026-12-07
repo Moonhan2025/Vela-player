@@ -49,6 +49,9 @@ class EnhancementCenterPane extends StatefulWidget {
     this.onUninstallManagedRuntime,
     this.onClearDownloadCache,
     this.onSetProxyOverride,
+    this.onChangeManagedRoot,
+    this.onResetManagedRoot,
+    this.onUninstallPreviousManagedRoot,
     this.availableChainOptions = const [],
     this.slotBindings = EnhancementSlotBindings.defaults,
     this.onBindSlot,
@@ -74,6 +77,9 @@ class EnhancementCenterPane extends StatefulWidget {
   final Future<void> Function()? onUninstallManagedRuntime;
   final Future<void> Function()? onClearDownloadCache;
   final Future<void> Function(String proxy)? onSetProxyOverride;
+  final Future<void> Function()? onChangeManagedRoot;
+  final Future<void> Function()? onResetManagedRoot;
+  final Future<void> Function()? onUninstallPreviousManagedRoot;
   final List<EnhancementChainOption> availableChainOptions;
   final EnhancementSlotBindings slotBindings;
   final Future<void> Function(EnhancementConfigurableSlot slot, String? optionId)?
@@ -255,8 +261,8 @@ class _EnhancementCenterPaneState extends State<EnhancementCenterPane> {
                         _MiniFact(
                           icon: Icons.folder_special_outlined,
                           text: status.runtimeRootDisplay.trim().isEmpty
-                              ? '运行时未绑定'
-                              : '运行时 ${status.runtimeRootDisplay}',
+                              ? '未绑定增强组件'
+                              : '组件位置 ${status.runtimeRootDisplay}',
                         ),
                         _MiniFact(
                           icon: Icons.layers_outlined,
@@ -317,7 +323,7 @@ class _EnhancementCenterPaneState extends State<EnhancementCenterPane> {
           ),
         ?widget.workshop,
         const SizedBox(height: 6),
-        const ControlCenterSectionTitle(title: '运行时来源'),
+        const ControlCenterSectionTitle(title: '组件来源'),
         RuntimeSourceSwitcherCard(
           managedRuntime: widget.managedRuntime,
           busy: _busy,
@@ -328,7 +334,7 @@ class _EnhancementCenterPaneState extends State<EnhancementCenterPane> {
         if (widget.downloadState.phase !=
             EnhancementDownloadPhase.idle) ...<Widget>[
           const SizedBox(height: 14),
-          const ControlCenterSectionTitle(title: '受管运行时下载与安装进度'),
+          const ControlCenterSectionTitle(title: '官方组件下载与安装进度'),
           DownloadProgressCard(
             downloadState: widget.downloadState,
             onPause: widget.onPauseManagedDownload,
@@ -344,7 +350,7 @@ class _EnhancementCenterPaneState extends State<EnhancementCenterPane> {
           ),
         ],
         const SizedBox(height: 14),
-        const ControlCenterSectionTitle(title: '官方受管运行时（VelaDataDir）'),
+        const ControlCenterSectionTitle(title: '官方内置组件'),
         ManagedRuntimeCard(
           managedRuntime: widget.managedRuntime,
           downloadState: widget.downloadState,
@@ -366,6 +372,16 @@ class _EnhancementCenterPaneState extends State<EnhancementCenterPane> {
           onClearDownloadCache: widget.onClearDownloadCache == null
               ? null
               : () => _run(widget.onClearDownloadCache!),
+          onChangeLocation: widget.onChangeManagedRoot == null
+              ? null
+              : () => _run(widget.onChangeManagedRoot!),
+          onResetLocation: widget.onResetManagedRoot == null
+              ? null
+              : () => _run(widget.onResetManagedRoot!),
+          onUninstallPreviousLocation:
+              widget.onUninstallPreviousManagedRoot == null
+                  ? null
+                  : () => _run(widget.onUninstallPreviousManagedRoot!),
           onRequestUninstall: widget.onUninstallManagedRuntime == null
               ? null
               : () => setState(() => _confirmUninstall = true),
@@ -394,14 +410,13 @@ class _EnhancementCenterPaneState extends State<EnhancementCenterPane> {
               : () => unawaited(_clearProxy()),
         ),
         const SizedBox(height: 14),
-        const ControlCenterSectionTitle(title: 'BYOR 自备运行时'),
+        const ControlCenterSectionTitle(title: '本地自备目录'),
         ControlCenterCard(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
               const Text(
-                'Vela 不随包携带任何 aji*.dll / nvinfer_11.dll / .onnx / .engine。'
-                '导入你自备的 AnimeJaNai 运行时目录后，Vela 仅只读校验并按需生成原生优先 conf overlay。',
+                '选择已解压的本地 AnimeJaNai 目录，Vela 仅读取校验，不会修改原目录文件。',
                 style: TextStyle(
                   color: Colors.white54,
                   fontSize: 11,
@@ -425,7 +440,7 @@ class _EnhancementCenterPaneState extends State<EnhancementCenterPane> {
                               _run(widget.onImportRuntime),
                             ),
                     icon: const Icon(Icons.folder_open_rounded, size: 16),
-                    label: const Text('导入自备运行时目录'),
+                    label: const Text('导入自备目录'),
                   ),
                   OutlinedButton.icon(
                     key: const ValueKey<String>('enhancement-remove'),
@@ -452,19 +467,6 @@ class _EnhancementCenterPaneState extends State<EnhancementCenterPane> {
                     label: const Text('一键重新检测'),
                   ),
                 ],
-              ),
-              const SizedBox(height: 8),
-              ControlCenterKeyValue(
-                label: '原生优先',
-                value:
-                    'backend=${EnhancementNativeFirst.backend} · '
-                    'native=${EnhancementNativeFirst.native} · '
-                    'backend_auto_fallback=${EnhancementNativeFirst.backendAutoFallback}',
-                monospace: true,
-              ),
-              const ControlCenterKeyValue(
-                label: '运行时',
-                value: 'AJI Native CUDA + TensorRT Runtime',
               ),
             ],
           ),
@@ -511,7 +513,7 @@ class _EnhancementCenterPaneState extends State<EnhancementCenterPane> {
               ),
               const SizedBox(height: 6),
               const Text(
-                '上游官方下载页（Vela 不 rehost、不随包分发；M5b 将提供下载器）：',
+                '组件官方来源（下载时直接从上游官方获取，不经第三方中转）：',
                 style: controlCenterSecondaryText,
               ),
               const SizedBox(height: 4),

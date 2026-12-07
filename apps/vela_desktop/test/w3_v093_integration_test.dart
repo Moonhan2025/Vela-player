@@ -261,7 +261,7 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 220));
       await _waitForEnhancementStatusUpdate(tester, controller, () async {
-        await tester.tap(find.text('Alternate RIFE · 链 7 · BYOR').last);
+        await tester.tap(find.text('Alternate RIFE · 链 7 · 自备目录').last);
         await tester.pump();
       });
 

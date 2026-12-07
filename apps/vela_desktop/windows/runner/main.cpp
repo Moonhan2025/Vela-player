@@ -182,7 +182,7 @@ class SettingsReader {
     const auto right = static_cast<int64_t>(*values[0]) + *values[2];
     const auto bottom = static_cast<int64_t>(*values[1]) + *values[3];
     constexpr auto max = std::numeric_limits<LONG>::max();
-    if (*values[2] < 900 || *values[3] < 600 || right > max || bottom > max) {
+    if (*values[2] < 640 || *values[3] < 360 || right > max || bottom > max) {
       return std::nullopt;
     }
     return StoredWindowBounds{
@@ -227,6 +227,34 @@ std::filesystem::path ResolveVelaDataDir() {
   return data_dir / L"Vela";
 }
 
+struct RestorableMonitorMatch {
+  RECT rect{};
+  HMONITOR monitor = nullptr;
+  MONITORINFO info{sizeof(MONITORINFO)};
+};
+
+BOOL CALLBACK FindRestorableMonitorProc(HMONITOR monitor,
+                                        HDC,
+                                        LPRECT,
+                                        LPARAM data) {
+  auto* match = reinterpret_cast<RestorableMonitorMatch*>(data);
+  MONITORINFO info{sizeof(MONITORINFO)};
+  if (!GetMonitorInfoW(monitor, &info)) {
+    return TRUE;
+  }
+  const RECT& area = info.rcWork;
+  const auto left = std::max(match->rect.left, area.left);
+  const auto right = std::min(match->rect.right - 144, area.right);
+  if (match->rect.top >= area.top &&
+      static_cast<int64_t>(match->rect.top) + 32 <= area.bottom &&
+      static_cast<int64_t>(right) - left >= 96) {
+    match->monitor = monitor;
+    match->info = info;
+    return FALSE;
+  }
+  return TRUE;
+}
+
 std::optional<StoredWindowBounds> ReadInitialWindowBounds(
     const std::filesystem::path& data_dir) {
   if (data_dir.empty()) return std::nullopt;
@@ -241,8 +269,43 @@ std::optional<StoredWindowBounds> ReadInitialWindowBounds(
                          static_cast<int>(contents.size()), nullptr, 0) == 0) {
     return std::nullopt;
   }
-  const auto bounds = SettingsReader(contents).Read();
-  return bounds && CanRestoreWindowBounds(bounds->rect) ? bounds : std::nullopt;
+  auto bounds = SettingsReader(contents).Read();
+  if (!bounds || !CanRestoreWindowBounds(bounds->rect)) {
+    return std::nullopt;
+  }
+  if (!bounds->maximized) {
+    RestorableMonitorMatch match{bounds->rect};
+    EnumDisplayMonitors(nullptr, nullptr, FindRestorableMonitorProc,
+                        reinterpret_cast<LPARAM>(&match));
+    if (match.monitor != nullptr) {
+      const UINT dpi = ::FlutterDesktopGetDpiForMonitor(match.monitor);
+      const double scale = dpi > 0 ? (dpi / 96.0) : 1.0;
+      const RECT& work = match.info.rcWork;
+      const LONG work_w = std::max<LONG>(1, work.right - work.left);
+      const LONG work_h = std::max<LONG>(1, work.bottom - work.top);
+      const LONG min_w =
+          std::min<LONG>(static_cast<LONG>(1280 * scale), work_w);
+      const LONG min_h =
+          std::min<LONG>(static_cast<LONG>(720 * scale), work_h);
+      const LONG cur_w = bounds->rect.right - bounds->rect.left;
+      const LONG cur_h = bounds->rect.bottom - bounds->rect.top;
+      const LONG target_w = std::max(cur_w, min_w);
+      const LONG target_h = std::max(cur_h, min_h);
+      if (target_w != cur_w || target_h != cur_h) {
+        const LONG max_left =
+            target_w <= work_w ? work.right - target_w : work.left;
+        const LONG max_top =
+            target_h <= work_h ? work.bottom - target_h : work.top;
+        const LONG new_left =
+            std::clamp(bounds->rect.left, work.left, max_left);
+        const LONG new_top =
+            std::clamp(bounds->rect.top, work.top, max_top);
+        bounds->rect = {new_left, new_top, new_left + target_w,
+                        new_top + target_h};
+      }
+    }
+  }
+  return bounds;
 }
 
 constexpr wchar_t kMutexSessionEnv[] = L"VELA_STARTUP_MUTEX_SESSION";

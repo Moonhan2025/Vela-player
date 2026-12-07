@@ -559,8 +559,9 @@ void main() {
       expect(
         find.textContaining('backend=TensorRT · native=on · '
             'backend_auto_fallback=no'),
-        findsOneWidget,
+        findsNothing,
       );
+      expect(find.text('AJI Native CUDA + TensorRT Runtime'), findsNothing);
       expect(find.textContaining('官方验证基线 RTX 40（sm89）'), findsWidgets);
     });
 

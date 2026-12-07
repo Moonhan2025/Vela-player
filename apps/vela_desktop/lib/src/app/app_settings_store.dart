@@ -81,7 +81,8 @@ class AppSettingsStore {
         _publishRuntimePreferences();
         try {
           final bounds = WindowRectBounds.fromJson(decoded['windowBounds']);
-          _windowBounds = bounds.width >= 900 && bounds.height >= 600
+          _windowBounds = bounds.width >= kPipWindowMinLogicalWidth &&
+                  bounds.height >= kPipWindowMinLogicalHeight
               ? bounds
               : null;
         } on FormatException {

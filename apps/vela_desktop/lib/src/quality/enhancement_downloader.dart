@@ -33,7 +33,7 @@ typedef ComponentDownloadProgressCallback =
 /// - Streaming SHA-256 verification via `package:crypto`
 class EnhancementDownloader {
   EnhancementDownloader({
-    required this.cacheDir,
+    required String cacheDir,
     HttpClient Function()? httpClientFactory,
     this.connectTimeout = const Duration(seconds: 15),
     this.readIdleTimeout = const Duration(seconds: 30),
@@ -43,9 +43,20 @@ class EnhancementDownloader {
     this.progressInterval = const Duration(milliseconds: 100),
     this.progressMinBytes = 256 * 1024,
     this.rateWindowMs = 2000,
-  }) : _httpClientFactory = httpClientFactory ?? HttpClient.new;
+  }) : _httpClientFactory = httpClientFactory ?? HttpClient.new,
+       // ignore: prefer_initializing_formals
+       _cacheDir = cacheDir;
 
-  final String cacheDir;
+  String _cacheDir;
+  String get cacheDir => _cacheDir;
+
+  /// Updates the cache directory when the managed runtime root moves.
+  void updateCacheDir(String nextCacheDir) {
+    final trimmed = nextCacheDir.trim();
+    if (trimmed.isNotEmpty) {
+      _cacheDir = trimmed;
+    }
+  }
   final HttpClient Function() _httpClientFactory;
   final Duration connectTimeout;
   final Duration readIdleTimeout;

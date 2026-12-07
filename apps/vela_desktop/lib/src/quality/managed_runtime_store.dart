@@ -26,10 +26,11 @@ class ManagedRuntimeStore {
     this.persistToDisk = true,
     this.writeBarrier,
     DirectoryDeleteFn? deleteDirectory,
-  }) : rootDir = rootDir ?? defaultRootDir(),
+  }) : _rootDir = rootDir ?? defaultRootDir(),
        _deleteDirectory = deleteDirectory ?? _defaultDeleteDirectory;
 
-  final String rootDir;
+  String _rootDir;
+  String get rootDir => _rootDir;
   final bool persistToDisk;
   final Future<void>? writeBarrier;
   final DirectoryDeleteFn _deleteDirectory;
@@ -194,6 +195,87 @@ class ManagedRuntimeStore {
     if (pending != null) {
       await pending;
     }
+  }
+
+  /// Waits for any in-flight load/write to settle and rebinds this store to
+  /// [nextRootDir], resetting in-memory index flags and reloading from disk.
+  Future<void> rebindRootDir(String nextRootDir) async {
+    final trimmed = nextRootDir.trim();
+    if (trimmed.isEmpty) {
+      throw ArgumentError.value(nextRootDir, 'nextRootDir', 'Must not be empty');
+    }
+    final pendingLoad = _loadFuture;
+    if (pendingLoad != null) {
+      await pendingLoad;
+    }
+    await flush();
+    if (_rootDir == trimmed ||
+        ManagedRuntimePathPolicy.isSameDirectory(_rootDir, trimmed)) {
+      return;
+    }
+    _rootDir = trimmed;
+    _index = ManagedRuntimeIndex.empty;
+    _loaded = false;
+    _loadFuture = null;
+    _hasLocalWrite = false;
+    await load();
+  }
+
+  /// Removes only Vela-managed files and subdirectories (`cache`, `staging`,
+  /// `releases`, `managed_runtime.json`) inside [targetRootDir], leaving any
+  /// parent directory or unrelated sibling files untouched.
+  Future<List<String>> cleanManagedContentsAt(String targetRootDir) async {
+    final trimmed = targetRootDir.trim();
+    if (trimmed.isEmpty) {
+      return const <String>[];
+    }
+    final targetStore = ManagedRuntimeStore(
+      rootDir: trimmed,
+      persistToDisk: persistToDisk,
+      deleteDirectory: _deleteDirectory,
+    );
+    await targetStore.clearCacheDirectory();
+    final lockedIds = await targetStore.deleteAllReleasesAndStaging();
+    for (final subDirPath in <String>[
+      targetStore.cacheDir,
+      targetStore.stagingRootDir,
+      if (lockedIds.isEmpty) targetStore.releasesRootDir,
+    ]) {
+      await _deleteDirIfEmpty(Directory(subDirPath));
+    }
+    if (lockedIds.isEmpty) {
+      await _deleteFileQuietly(File(targetStore.indexPath));
+      await _deleteFileQuietly(File('${targetStore.indexPath}.tmp'));
+      await _deleteDirIfEmpty(Directory(trimmed));
+    } else if (persistToDisk) {
+      await targetStore.save(
+        ManagedRuntimeIndex(
+          schemaVersion: ManagedRuntimeIndex.currentSchemaVersion,
+          activeInstallId: '',
+          releases: const <ManagedRuntimeReleaseRecord>[],
+          pendingCleanupIds: lockedIds,
+        ),
+      );
+      await targetStore.flush();
+    }
+    return lockedIds;
+  }
+
+  Future<void> _deleteDirIfEmpty(Directory dir) async {
+    try {
+      if (!await dir.exists()) return;
+      if (await dir.list(followLinks: false).isEmpty) {
+        await _deleteDirectory(dir);
+      }
+    } catch (_) {}
+  }
+
+  static Future<void> _deleteFileQuietly(File file) async {
+    try {
+      if (await file.exists()) {
+        await file.delete();
+      }
+    } catch (_) {}
   }
 
   /// Sums the total file bytes inside the currently active release directory
