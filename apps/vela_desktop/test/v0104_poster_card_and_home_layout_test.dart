@@ -302,7 +302,7 @@ void main() {
     );
   });
 
-  group('EmptyStageHome 4 <-> 8 responsive layout', () {
+  group('EmptyStageHome 4 <-> 10 responsive layout', () {
     testWidgets(
       '1280x720 default window uses maxWidth 1040 and strictly renders 4 cards in 1 row',
       (tester) async {
@@ -311,7 +311,7 @@ void main() {
 
         final controller = createControlCenterTestController();
         addTearDown(controller.dispose);
-        for (var i = 1; i <= 8; i++) {
+        for (var i = 1; i <= 10; i++) {
           await controller.historyStore.upsert(_makeEntry(i));
         }
 
@@ -328,13 +328,13 @@ void main() {
         await tester.pump();
 
         expect(find.byType(VelaPosterCard), findsNWidgets(4));
-        for (var i = 5; i <= 8; i++) {
+        for (var i = 7; i <= 10; i++) {
           expect(
             find.byKey(ValueKey('C:/videos/Anime_$i - 01.mkv')),
             findsOneWidget,
           );
         }
-        for (var i = 1; i <= 4; i++) {
+        for (var i = 1; i <= 6; i++) {
           expect(
             find.byKey(ValueKey('C:/videos/Anime_$i - 01.mkv')),
             findsNothing,
@@ -359,14 +359,14 @@ void main() {
     );
 
     testWidgets(
-      'wide 1440x900 viewport expands maxWidth to 1320 and renders 8 cards in 4x2 grid',
+      'wide 1440x900 viewport expands maxWidth to 1320 and renders 10 cards in 5x2 grid',
       (tester) async {
         await tester.binding.setSurfaceSize(const Size(1440, 900));
         addTearDown(() => tester.binding.setSurfaceSize(null));
 
         final controller = createControlCenterTestController();
         addTearDown(controller.dispose);
-        for (var i = 1; i <= 8; i++) {
+        for (var i = 1; i <= 10; i++) {
           await controller.historyStore.upsert(_makeEntry(i));
         }
 
@@ -382,7 +382,7 @@ void main() {
         );
         await tester.pump();
 
-        expect(find.byType(VelaPosterCard), findsNWidgets(8));
+        expect(find.byType(VelaPosterCard), findsNWidgets(10));
         final constrained = tester.widget<ConstrainedBox>(
           find.descendant(
             of: find.byType(SingleChildScrollView),
@@ -391,24 +391,30 @@ void main() {
         );
         expect(constrained.constraints.maxWidth, 1320.0);
 
-        final topYs = tester
-            .widgetList<VelaPosterCard>(find.byType(VelaPosterCard))
-            .map((card) => tester.getTopLeft(find.byWidget(card)).dy)
+        final cards = tester.widgetList<VelaPosterCard>(
+          find.byType(VelaPosterCard),
+        );
+        final topYs = cards
+            .map((card) => tester.getTopLeft(find.byWidget(card)).dy.round())
+            .toSet();
+        final leftXs = cards
+            .map((card) => tester.getTopLeft(find.byWidget(card)).dx.round())
             .toSet();
         expect(topYs, hasLength(2));
+        expect(leftXs, hasLength(5));
         expect(tester.takeException(), isNull);
       },
     );
 
     testWidgets(
-      'maximized or fullscreen window expands 1280x720 layout from 4 to 8 cards reactively',
+      'maximized or fullscreen window expands 1280x720 layout from 4 to 10 cards reactively',
       (tester) async {
         await tester.binding.setSurfaceSize(const Size(1280, 720));
         addTearDown(() => tester.binding.setSurfaceSize(null));
 
         final controller = _WindowStateController();
         addTearDown(controller.dispose);
-        for (var i = 1; i <= 8; i++) {
+        for (var i = 1; i <= 10; i++) {
           await controller.historyStore.upsert(_makeEntry(i));
         }
 
@@ -429,13 +435,13 @@ void main() {
           const WindowStateSnapshot(isMaximized: true),
         );
         await tester.pump();
-        expect(find.byType(VelaPosterCard), findsNWidgets(8));
+        expect(find.byType(VelaPosterCard), findsNWidgets(10));
 
         controller.setWindowState(
           const WindowStateSnapshot(isFullscreen: true),
         );
         await tester.pump();
-        expect(find.byType(VelaPosterCard), findsNWidgets(8));
+        expect(find.byType(VelaPosterCard), findsNWidgets(10));
 
         controller.setWindowState(const WindowStateSnapshot());
         await tester.pump();

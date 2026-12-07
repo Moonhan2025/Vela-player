@@ -329,7 +329,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('splash precaches up to eight files before home reveal', (tester) async {
+  testWidgets('splash precaches up to ten files before home reveal', (tester) async {
     final controller = createControlCenterTestController();
     addTearDown(controller.dispose);
     addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -337,7 +337,7 @@ void main() {
     await tester.runAsync(() async {
       await controller.initialize();
       await covers.create(recursive: true);
-      for (var i = 1; i <= 9; i++) {
+      for (var i = 1; i <= 11; i++) {
         final key = deriveThumbnailCacheKey('cover $i');
         if (i != 8) {
           final file = File(p.join(covers.path, '$key.jpg'));
@@ -359,7 +359,7 @@ void main() {
     }
     expect(cache.prepared.isCompleted, isTrue);
     final warmed = await cache.prepared.future;
-    final validKeys = [2, 3, 4, 5, 6, 9]
+    final validKeys = [2, 3, 4, 5, 6, 9, 10, 11]
         .map((i) => deriveThumbnailCacheKey('cover $i'));
     expect(warmed.keys, unorderedEquals(validKeys));
     for (var i = 0; i < 10 && find.byType(VelaStartupSplash).evaluate().isNotEmpty; i++) {
@@ -371,7 +371,7 @@ void main() {
       of: find.byType(EmptyStageHome),
       matching: find.byType(Image),
     );
-    expect(images, findsNWidgets(6));
+    expect(images, findsNWidgets(8));
     for (final image in tester.widgetList<Image>(images)) {
       expect(image.gaplessPlayback, isTrue);
       expect(PaintingBinding.instance.imageCache.containsKey(image.image), isTrue);
@@ -380,7 +380,7 @@ void main() {
       of: images,
       matching: find.byType(RawImage),
     ));
-    expect(firstFrame, hasLength(6));
+    expect(firstFrame, hasLength(8));
     expect(firstFrame.every((image) => image.image != null), isTrue);
     expect(find.byKey(const ValueKey<String>('recent-cover-placeholder')), findsNWidgets(2));
     expect(tester.takeException(), isNull);
