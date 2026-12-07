@@ -562,7 +562,7 @@ void main() {
         findsNothing,
       );
       expect(find.text('AJI Native CUDA + TensorRT Runtime'), findsNothing);
-      expect(find.textContaining('官方验证基线 RTX 40（sm89）'), findsWidgets);
+      expect(find.textContaining('推荐配置 RTX 40 系列'), findsWidgets);
     });
 
     testWidgets(

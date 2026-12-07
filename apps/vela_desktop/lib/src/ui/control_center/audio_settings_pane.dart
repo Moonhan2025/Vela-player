@@ -160,7 +160,7 @@ class _AudioSettingsPaneState extends State<AudioSettingsPane> {
               _status('独占模式不可用，已自动退回共享模式。'),
             const SizedBox(height: 8),
             ControlCenterSwitchRow(
-              label: '源码直通（S/PDIF Bitstream）',
+              label: '源码直通',
               switchKey: const ValueKey('audio-spdif'),
               value: preferences.spdifEnabled,
               onChanged: (enabled) => unawaited(_setOutputMode(

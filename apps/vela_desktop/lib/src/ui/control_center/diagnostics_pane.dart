@@ -337,7 +337,7 @@ class _DiagnosticsPaneState extends State<DiagnosticsPane> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: <Widget>[
                 const ControlCenterSectionTitle(
-                  title: 'NVIDIA AI 增强（AJI 原生加速）',
+                  title: 'NVIDIA AI 增强',
                 ),
                 ControlCenterCard(
                   child: Column(

@@ -130,7 +130,7 @@ class DanmakuSettingsPane extends StatelessWidget {
                 ),
               ),
             ControlCenterSwitchRow(
-              label: '复读爆发合并（×N）',
+              label: '复读爆发合并',
               switchKey: const ValueKey<String>('danmaku-burst-switch'),
               value: filter.burstClusterEnabled,
               onChanged: (value) => _toggleFilter(

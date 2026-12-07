@@ -420,14 +420,7 @@ class ManagedRuntimeCard extends StatelessWidget {
             ),
             const SizedBox(height: 10),
           ],
-          _StorageLocationRow(
-            managedRuntime: managedRuntime,
-            taskBusy: taskBusy,
-            onChangeLocation: onChangeLocation,
-            onResetLocation: onResetLocation,
-          ),
           if (managedRuntime.previousLocationHasInstalled) ...<Widget>[
-            const SizedBox(height: 10),
             Container(
               key: const ValueKey<String>('managed-previous-location-notice'),
               padding: const EdgeInsets.all(10),
@@ -469,11 +462,11 @@ class ManagedRuntimeCard extends StatelessWidget {
                 ],
               ),
             ),
+            const SizedBox(height: 10),
           ],
-          const SizedBox(height: 10),
           if (!managedRuntime.isInstalled) ...<Widget>[
             Text(
-              '基础超分包（必选）：animejanai_overlay + trt_runtime_windows_x64（约 $baseSizeText，支持${QualityTierLabels.upscale}）。',
+              '基础超分包（必选）：约 $baseSizeText，支持${QualityTierLabels.upscale}。',
               style: const TextStyle(
                 color: Colors.white,
                 fontSize: 11.5,
@@ -516,7 +509,7 @@ class ManagedRuntimeCard extends StatelessWidget {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: <Widget>[
                             Text(
-                              '同时安装 RIFE 4.26 补帧模型包（component-rife.7z，约 $rifeSizeText）',
+                              '同时安装 RIFE 4.26 补帧模型包（约 $rifeSizeText）',
                               style: const TextStyle(
                                 color: Colors.white,
                                 fontSize: 11.5,
@@ -564,10 +557,8 @@ class ManagedRuntimeCard extends StatelessWidget {
               ),
             ),
             const SizedBox(height: 10),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: <Widget>[
+            _ManagedPrimaryActionRow(
+              actions: <Widget>[
                 FilledButton.icon(
                   key: const ValueKey<String>('managed-install-button'),
                   style: FilledButton.styleFrom(
@@ -589,6 +580,12 @@ class ManagedRuntimeCard extends StatelessWidget {
                   ),
                 ),
               ],
+              storageLocation: _StorageLocationRow(
+                managedRuntime: managedRuntime,
+                taskBusy: taskBusy,
+                onChangeLocation: onChangeLocation,
+                onResetLocation: onResetLocation,
+              ),
             ),
           ] else ...<Widget>[
             ControlCenterKeyValue(
@@ -644,7 +641,7 @@ class ManagedRuntimeCard extends StatelessWidget {
                     ),
                     const SizedBox(height: 4),
                     Text(
-                      '增量下载 component-rife.7z（约 $rifeSizeText，SHA-256 自动校验；component_rife 许可为 unresolved）。',
+                      '增量下载 RIFE 4.26 模型包（约 $rifeSizeText，自动校验摘要；component_rife 许可为 unresolved）。',
                       style: const TextStyle(
                         color: Colors.white60,
                         fontSize: 10.5,
@@ -714,25 +711,59 @@ class ManagedRuntimeCard extends StatelessWidget {
             ],
           ],
           const SizedBox(height: 10),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: <Widget>[
-              OutlinedButton.icon(
-                key: const ValueKey<String>('managed-clear-cache'),
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: Colors.white70,
-                  side: const BorderSide(color: Colors.white24),
+          if (!managedRuntime.isInstalled)
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: <Widget>[
+                OutlinedButton.icon(
+                  key: const ValueKey<String>('managed-clear-cache'),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: Colors.white70,
+                    side: const BorderSide(color: Colors.white24),
+                  ),
+                  onPressed:
+                      !busy && !downloadState.isRunning && onClearDownloadCache != null
+                          ? () => unawaited(onClearDownloadCache!())
+                          : null,
+                  icon: const Icon(Icons.cleaning_services_outlined, size: 15),
+                  label: const Text('清理下载缓存'),
                 ),
-                onPressed:
-                    !busy && !downloadState.isRunning && onClearDownloadCache != null
-                        ? () => unawaited(onClearDownloadCache!())
+                if (managedRuntime.kind == ManagedRuntimeStateKind.corrupted)
+                  OutlinedButton.icon(
+                    key: const ValueKey<String>('managed-uninstall-button'),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: kControlCenterDanger,
+                      side: BorderSide(
+                        color: kControlCenterDanger.withValues(alpha: 0.45),
+                      ),
+                    ),
+                    onPressed: !busy &&
+                            !downloadState.isRunning &&
+                            onRequestUninstall != null
+                        ? onRequestUninstall
                         : null,
-                icon: const Icon(Icons.cleaning_services_outlined, size: 15),
-                label: const Text('清理下载缓存'),
-              ),
-              if (managedRuntime.isInstalled ||
-                  managedRuntime.kind == ManagedRuntimeStateKind.corrupted)
+                    icon: const Icon(Icons.delete_outline_rounded, size: 15),
+                    label: const Text('卸载官方组件'),
+                  ),
+              ],
+            )
+          else
+            _ManagedPrimaryActionRow(
+              actions: <Widget>[
+                OutlinedButton.icon(
+                  key: const ValueKey<String>('managed-clear-cache'),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: Colors.white70,
+                    side: const BorderSide(color: Colors.white24),
+                  ),
+                  onPressed:
+                      !busy && !downloadState.isRunning && onClearDownloadCache != null
+                          ? () => unawaited(onClearDownloadCache!())
+                          : null,
+                  icon: const Icon(Icons.cleaning_services_outlined, size: 15),
+                  label: const Text('清理下载缓存'),
+                ),
                 OutlinedButton.icon(
                   key: const ValueKey<String>('managed-uninstall-button'),
                   style: OutlinedButton.styleFrom(
@@ -749,8 +780,14 @@ class ManagedRuntimeCard extends StatelessWidget {
                   icon: const Icon(Icons.delete_outline_rounded, size: 15),
                   label: const Text('卸载官方组件'),
                 ),
-            ],
-          ),
+              ],
+              storageLocation: _StorageLocationRow(
+                managedRuntime: managedRuntime,
+                taskBusy: taskBusy,
+                onChangeLocation: onChangeLocation,
+                onResetLocation: onResetLocation,
+              ),
+            ),
           if (confirmUninstall) ...<Widget>[
             const SizedBox(height: 10),
             Container(
@@ -1422,6 +1459,56 @@ class _InlineAlertBanner extends StatelessWidget {
   }
 }
 
+class _ManagedPrimaryActionRow extends StatelessWidget {
+  const _ManagedPrimaryActionRow({
+    required this.actions,
+    required this.storageLocation,
+  });
+
+  final List<Widget> actions;
+  final Widget storageLocation;
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final actionWrap = Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: actions,
+        );
+        if (constraints.maxWidth < 520) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              actionWrap,
+              const SizedBox(height: 10),
+              Align(
+                alignment: Alignment.centerRight,
+                child: storageLocation,
+              ),
+            ],
+          );
+        }
+        return Row(
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: <Widget>[
+            actionWrap,
+            const SizedBox(width: 12),
+            Expanded(
+              child: Align(
+                alignment: Alignment.centerRight,
+                child: storageLocation,
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+}
+
 class _StorageLocationRow extends StatelessWidget {
   const _StorageLocationRow({
     required this.managedRuntime,
@@ -1442,43 +1529,60 @@ class _StorageLocationRow extends StatelessWidget {
               ? '<自定义目录>'
               : managedRuntime.managedRootDisplay.trim())
         : '默认位置';
-    return Column(
+    return Wrap(
       key: const ValueKey<String>('managed-storage-location-row'),
-      crossAxisAlignment: CrossAxisAlignment.start,
+      alignment: WrapAlignment.end,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      spacing: 8,
+      runSpacing: 6,
       children: <Widget>[
-        ControlCenterKeyValue(
-          label: '保存位置',
-          value: pathText,
-          monospace: managedRuntime.isCustomLocation,
-        ),
-        const SizedBox(height: 6),
-        Wrap(
-          spacing: 8,
-          runSpacing: 6,
+        Row(
+          mainAxisSize: MainAxisSize.min,
           children: <Widget>[
-            OutlinedButton.icon(
-              key: const ValueKey<String>('managed-change-location'),
-              style: OutlinedButton.styleFrom(
-                foregroundColor: Colors.white70,
-                side: const BorderSide(color: Colors.white24),
+            const Text('保存位置', style: controlCenterSecondaryText),
+            const SizedBox(width: 6),
+            Flexible(
+              child: Tooltip(
+                message: pathText,
+                child: Text(
+                  pathText,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: VelaTypographyTokens.caption,
+                    height: 1.4,
+                    fontFamily: managedRuntime.isCustomLocation ? 'Consolas' : null,
+                    fontFamilyFallback: managedRuntime.isCustomLocation
+                        ? const <String>['Microsoft YaHei UI', 'sans-serif']
+                        : null,
+                  ),
+                ),
               ),
-              onPressed: !taskBusy && onChangeLocation != null
-                  ? () => unawaited(onChangeLocation!())
-                  : null,
-              icon: const Icon(Icons.drive_file_move_outlined, size: 15),
-              label: const Text('更改位置'),
             ),
-            if (managedRuntime.isCustomLocation)
-              TextButton.icon(
-                key: const ValueKey<String>('managed-reset-location'),
-                onPressed: !taskBusy && onResetLocation != null
-                    ? () => unawaited(onResetLocation!())
-                    : null,
-                icon: const Icon(Icons.restart_alt_rounded, size: 15),
-                label: const Text('恢复默认'),
-              ),
           ],
         ),
+        OutlinedButton.icon(
+          key: const ValueKey<String>('managed-change-location'),
+          style: OutlinedButton.styleFrom(
+            foregroundColor: Colors.white70,
+            side: const BorderSide(color: Colors.white24),
+          ),
+          onPressed: !taskBusy && onChangeLocation != null
+              ? () => unawaited(onChangeLocation!())
+              : null,
+          icon: const Icon(Icons.drive_file_move_outlined, size: 15),
+          label: const Text('更改位置'),
+        ),
+        if (managedRuntime.isCustomLocation)
+          TextButton.icon(
+            key: const ValueKey<String>('managed-reset-location'),
+            onPressed: !taskBusy && onResetLocation != null
+                ? () => unawaited(onResetLocation!())
+                : null,
+            icon: const Icon(Icons.restart_alt_rounded, size: 15),
+            label: const Text('恢复默认'),
+          ),
       ],
     );
   }

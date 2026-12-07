@@ -98,7 +98,7 @@ class _PlaybackSettingsPaneState extends State<PlaybackSettingsPane> {
             ),
             const SizedBox(height: 10),
             ControlCenterSwitchRow(
-              label: '自动连播跳过非正片（OP / ED / PV / SP）',
+              label: '自动连播跳过非正片',
               value: prefs.skipNonMainFeatureOnAutoNext,
               switchKey: const ValueKey('playback-skip-non-main-feature-switch'),
               onChanged: (value) => save(
@@ -164,7 +164,7 @@ class _PlaybackSettingsPaneState extends State<PlaybackSettingsPane> {
             ),
             const SizedBox(height: 10),
             ControlCenterSwitchRow(
-              label: '允许双开（多实例）',
+              label: '允许双开',
               description: '多实例会额外占用显存，端口可能冲突',
               value: runtimePrefs.allowMultiInstance,
               switchKey: const ValueKey('playback-allow-multi-instance'),
@@ -200,7 +200,7 @@ class _PlaybackSettingsPaneState extends State<PlaybackSettingsPane> {
                       switchKey: const ValueKey(
                         'playback-low-memory-reduce-motion',
                       ),
-                      title: const Text('减弱动画（Reduce Motion）'),
+                      title: const Text('减弱动画'),
                       subtitle: const Text('关闭位移和缩放，缩短淡入淡出'),
                       value: runtimePrefs.lowMemoryReduceMotion,
                       contentPadding: const EdgeInsets.fromLTRB(28, 2, 14, 2),
@@ -220,20 +220,22 @@ class _PlaybackSettingsPaneState extends State<PlaybackSettingsPane> {
                 }
                 return Padding(
                   padding: const EdgeInsets.only(top: 10),
-                  child: VelaSettingRow(
-                    label: '系统默认应用',
-                    control: Align(
-                      alignment: Alignment.centerRight,
-                      child: TextButton(
-                        key: const ValueKey('playback-system-default-apps'),
-                        style: TextButton.styleFrom(
-                          foregroundColor: tokens.accentColor,
-                          textStyle: const TextStyle(
-                            fontSize: VelaTypographyTokens.label,
+                  child: ControlCenterCard(
+                    child: VelaSettingRow(
+                      label: '系统默认应用',
+                      control: Align(
+                        alignment: Alignment.centerRight,
+                        child: TextButton(
+                          key: const ValueKey('playback-system-default-apps'),
+                          style: TextButton.styleFrom(
+                            foregroundColor: tokens.accentColor,
+                            textStyle: const TextStyle(
+                              fontSize: VelaTypographyTokens.label,
+                            ),
                           ),
+                          onPressed: _openDefaultApps,
+                          child: const Text('打开 Windows 设置'),
                         ),
-                        onPressed: _openDefaultApps,
-                        child: const Text('打开 Windows 设置'),
                       ),
                     ),
                   ),

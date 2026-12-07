@@ -171,8 +171,8 @@ class _EnhancementCenterPaneState extends State<EnhancementCenterPane> {
 
   String _gpuTierLabel(EnhancementGpuTier tier) {
     return switch (tier) {
-      EnhancementGpuTier.officialSm89 => '官方验证基线 RTX 40（sm89）',
-      EnhancementGpuTier.tryRunSm75To86 => 'RTX 20/30（sm75–sm86）试运行',
+      EnhancementGpuTier.officialSm89 => '推荐配置 RTX 40 系列',
+      EnhancementGpuTier.tryRunSm75To86 => 'RTX 20/30 系列（试运行）',
       EnhancementGpuTier.unsupported => '非 NVIDIA 显卡 · 保持原画直通',
     };
   }
@@ -199,8 +199,8 @@ class _EnhancementCenterPaneState extends State<EnhancementCenterPane> {
       children: <Widget>[
         const ControlCenterPaneHeader(
           icon: Icons.auto_awesome_rounded,
-          title: 'NVIDIA AI 增强（AJI 原生加速）',
-          subtitle: kEnhancementHardwareNote,
+          title: 'NVIDIA AI 增强',
+          subtitle: '推荐配置 RTX 40 系列，RTX 20/30 系列可试运行，非 NVIDIA 显卡保持原画直通',
         ),
         const SizedBox(height: 14),
         if (status.isBypassed) ...<Widget>[

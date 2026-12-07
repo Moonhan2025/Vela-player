@@ -169,7 +169,7 @@ class _GeneralUpdatePaneState extends State<GeneralUpdatePane> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           VelaSettingRow(
-            label: '脱敏配置文件',
+            label: '配置文件',
             control: Wrap(
               spacing: 8,
               runSpacing: 8,
@@ -238,16 +238,18 @@ class _GeneralUpdatePaneState extends State<GeneralUpdatePane> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                ControlCenterKeyValue(
-                  label: '当前版本', value: widget.currentVersion,
-                  highlight: true, monospace: true,
+                _UpdateMetaRow(
+                  label: '当前版本',
+                  value: widget.currentVersion,
+                  highlight: true,
                 ),
-                ControlCenterKeyValue(
-                  label: '发布渠道', value: widget.channel, monospace: true,
+                _UpdateMetaRow(
+                  label: '发布渠道',
+                  value: widget.channel,
                 ),
                 ControlCenterSwitchRow(
                   switchKey: const ValueKey('general-prerelease-channel'),
-                  label: '接收实验性版本（Pre-release / RC / Beta）',
+                  label: '接收实验性版本',
                   value: channel == UpdateChannel.prerelease,
                   card: false,
                   onChanged: busy
@@ -260,7 +262,7 @@ class _GeneralUpdatePaneState extends State<GeneralUpdatePane> {
                             ),
                           ),
                 ),
-                const SizedBox(height: 6),
+                const SizedBox(height: 8),
                 Wrap(
                   spacing: 8,
                   runSpacing: 8,
@@ -274,7 +276,7 @@ class _GeneralUpdatePaneState extends State<GeneralUpdatePane> {
                     OutlinedButton(
                       key: const ValueKey('general-import-update'),
                       onPressed: busy ? null : () => unawaited(_import()),
-                      child: const Text('导入本地 .exe / .zip'),
+                      child: const Text('导入本地安装包'),
                     ),
                   ],
                 ),
@@ -397,7 +399,7 @@ class _GeneralUpdatePaneState extends State<GeneralUpdatePane> {
           ],
           if (widget.onExportProfile != null || widget.onImportProfile != null) ...[
             const SizedBox(height: 14),
-            const ControlCenterSectionTitle(title: '配置漫游备份（.vela-profile）'),
+            const ControlCenterSectionTitle(title: '配置备份'),
             _buildProfileCard(context),
           ],
         ],
@@ -473,6 +475,64 @@ class _UpdateStatus extends StatelessWidget {
           }),
         ],
       ],
+    );
+  }
+}
+
+class _UpdateMetaRow extends StatelessWidget {
+  const _UpdateMetaRow({
+    required this.label,
+    required this.value,
+    this.highlight = false,
+  });
+
+  final String label;
+  final String value;
+  final bool highlight;
+
+  @override
+  Widget build(BuildContext context) {
+    final accent = VelaAppearanceScope.of(context).accentColor;
+    final labelText = Text(label, style: controlCenterSettingLabel);
+    final valueText = Text(
+      value.isEmpty ? 'n/a' : value,
+      maxLines: 2,
+      overflow: TextOverflow.ellipsis,
+      style: controlCenterSettingLabel.copyWith(
+        color: highlight ? accent : Colors.white70,
+        fontWeight: FontWeight.w500,
+        fontFamily: 'Consolas',
+        fontFamilyFallback: const ['Microsoft YaHei UI', 'sans-serif'],
+      ),
+    );
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 6),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          if (constraints.maxWidth < 220) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                labelText,
+                const SizedBox(height: 2),
+                valueText,
+              ],
+            );
+          }
+          return Row(
+            children: [
+              labelText,
+              const SizedBox(width: 12),
+              Expanded(
+                child: Align(
+                  alignment: Alignment.centerRight,
+                  child: valueText,
+                ),
+              ),
+            ],
+          );
+        },
+      ),
     );
   }
 }
