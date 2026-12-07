@@ -428,10 +428,8 @@ class _DiagnosticsPaneState extends State<DiagnosticsPane> {
                         ),
                       ),
                       const ControlCenterKeyValue(
-                        label: '原生优先',
-                        value:
-                            'backend=TensorRT · native=on · backend_auto_fallback=no',
-                        monospace: true,
+                        label: '加速引擎',
+                        value: 'TensorRT 原生加速（禁用自动回退）',
                       ),
                     ],
                   ),

@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:meta/meta.dart';
 
+import '../danmaku/danmaku_text_converter.dart';
 import 'media_display_info.dart';
 
 /// Candidate subject returned by Bangumi search API (`/v0/search/subjects` or
@@ -468,7 +469,64 @@ class BangumiTitleMatcher {
     scoreRawName(candidate.name, alreadyTrimmed: false);
     final aliases = candidate.aliases;
     for (var i = 0; i < aliases.length; i++) {
-      scoreRawName(aliases[i], alreadyTrimmed: false);
+      final rawAlias = aliases[i];
+      scoreRawName(rawAlias, alreadyTrimmed: false);
+      if (rawAlias.contains('、') || rawAlias.contains('；')) {
+        for (final part in rawAlias.split(_compoundAliasSplit)) {
+          scoreRawName(part, alreadyTrimmed: false);
+        }
+      }
+    }
+
+    if (best < defaultConfidenceThreshold) {
+      final simplifiedQuery = DanmakuTextConverter.convert(
+        cleanQuery,
+        DanmakuScriptMode.toSimplified,
+      );
+      final simplifiedCn = DanmakuTextConverter.convert(
+        cn,
+        DanmakuScriptMode.toSimplified,
+      );
+      final simplifiedName = DanmakuTextConverter.convert(
+        candidate.name,
+        DanmakuScriptMode.toSimplified,
+      );
+      var aliasesChanged = false;
+      final simplifiedAliases = <String>[];
+      for (final rawAlias in aliases) {
+        final converted = DanmakuTextConverter.convert(
+          rawAlias,
+          DanmakuScriptMode.toSimplified,
+        );
+        if (converted != rawAlias) aliasesChanged = true;
+        if (converted.contains('、') || converted.contains('；')) {
+          for (final part in converted.split(_compoundAliasSplit)) {
+            final trimmedPart = part.trim();
+            if (trimmedPart.isNotEmpty) simplifiedAliases.add(trimmedPart);
+          }
+        } else {
+          simplifiedAliases.add(converted);
+        }
+      }
+      final changed = simplifiedQuery != cleanQuery ||
+          simplifiedCn != cn ||
+          simplifiedName != candidate.name ||
+          aliasesChanged;
+      if (changed) {
+        final simplifiedScore = scoreCandidate(
+          cleanQuery: simplifiedQuery,
+          candidate: BangumiSubjectCandidate(
+            id: candidate.id,
+            name: simplifiedName,
+            nameCn: simplifiedCn,
+            type: candidate.type,
+            aliases: simplifiedAliases,
+            coverUrl: candidate.coverUrl,
+          ),
+          querySeasonNumber: querySeasonNumber,
+        );
+        if (simplifiedScore > best) best = simplifiedScore;
+      }
     }
 
     final resolvedCSeason = cSeason;
@@ -817,6 +875,7 @@ class BangumiTitleMatcher {
     caseSensitive: false,
   );
   static final _ampersandOrAnd = RegExp(r'&|\band\b', caseSensitive: false);
+  static final _compoundAliasSplit = RegExp(r'[、；]+');
 
   static final _compareStripRegex = RegExp(
     r'[\s\-_~·・:：,，\.。!！\?？\(\)（）\[\]【】「」『』]+',

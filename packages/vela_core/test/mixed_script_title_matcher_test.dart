@@ -359,4 +359,68 @@ void main() {
       expect(episodeConflict.explanation, contains('episode=conflict'));
     });
   });
+
+  group('Real Bangumi subject 477825 compound & traditional aliases (B2)', () {
+    test('matches live subject 477825 with 、-joined aliases and Traditional Chinese', () async {
+      const subject477825 = BangumiSubjectCandidate(
+        id: 477825,
+        name: 'ぬきたし THE ANIMATION',
+        nameCn: '拔作岛',
+        aliases: <String>[
+          'NUKITASHI 住在拔作島上的我該如何是好？、NUKITASHI 住在拔作岛上的我该如何是好？',
+          'Nukitashi THE ANIMATION',
+        ],
+        coverUrl: 'https://lain.bgm.tv/r/400/pic/cover/l/ee/a3/477825_5H55M.jpg',
+      );
+      final score = BangumiTitleMatcher.scoreCandidate(
+        cleanQuery: 'NUKITASHI住在拔作岛上的我该如何是好？',
+        candidate: subject477825,
+      );
+      expect(score, greaterThanOrEqualTo(0.95));
+
+      final traditionalOnly = BangumiTitleMatcher.scoreCandidate(
+        cleanQuery: 'NUKITASHI住在拔作岛上的我该如何是好？',
+        candidate: const BangumiSubjectCandidate(
+          id: 477825,
+          name: 'ぬきたし THE ANIMATION',
+          nameCn: '拔作岛',
+          aliases: <String>['NUKITASHI 住在拔作島上的我該如何是好？'],
+        ),
+      );
+      expect(
+        traditionalOnly,
+        greaterThanOrEqualTo(BangumiTitleMatcher.defaultConfidenceThreshold),
+      );
+
+      final shortTraditionalOnly = BangumiTitleMatcher.scoreCandidate(
+        cleanQuery: '进击的巨人',
+        candidate: const BangumiSubjectCandidate(
+          id: 55770,
+          name: '進撃の巨人',
+          nameCn: '進擊的巨人',
+        ),
+      );
+      expect(shortTraditionalOnly, greaterThanOrEqualTo(0.95));
+
+      final client = _FakeBangumiClient((keyword) async {
+        if (keyword == '住在拔作岛上的我该如何是好') {
+          return const <BangumiSubjectCandidate>[subject477825];
+        }
+        return const <BangumiSubjectCandidate>[];
+      });
+      final matcher = BangumiTitleMatcher(
+        client: client,
+        minRequestInterval: Duration.zero,
+      );
+      final info = await matcher.resolve(
+        identityKey: 'ep:nukitashi:477825',
+        rawPathOrFileName: '【7月】NUKITASHI住在拔作岛上的我该如何是好？ 03【青蓝岛 ver.】.mp4',
+      );
+      expect(info.source, DisplayTitleSource.bangumiMatched);
+      expect(info.bangumiSubjectId, 477825);
+      expect(info.primaryTitle, '拔作岛');
+      expect(info.coverUrl, subject477825.coverUrl);
+      expect(client.queries, const <String>['住在拔作岛上的我该如何是好']);
+    });
+  });
 }

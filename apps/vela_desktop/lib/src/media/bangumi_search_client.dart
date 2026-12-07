@@ -165,7 +165,15 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
     void addAlias(Object? value) {
       if (value is! String) return;
       final alias = value.trim();
-      if (alias.isNotEmpty) aliases.add(alias);
+      if (alias.isEmpty) return;
+      if (alias.contains('、') || alias.contains('；')) {
+        for (final part in alias.split(RegExp(r'[、；]+'))) {
+          final trimmedPart = part.trim();
+          if (trimmedPart.isNotEmpty) aliases.add(trimmedPart);
+        }
+      } else {
+        aliases.add(alias);
+      }
     }
 
     final legacyAliases = raw['aliases'];
