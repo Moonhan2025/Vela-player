@@ -31,7 +31,8 @@ const Size kSeekbarThumbnailPreviewSize = Size(168, 94);
 enum _OsdPopover {
   none,
   quality,
-  tracksAndSpeed,
+  tracks,
+  speed,
   aspect,
   danmaku,
   volume,
@@ -131,7 +132,8 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
   final Map<_OsdPopover, GlobalKey> _anchorKeys = <_OsdPopover, GlobalKey>{
     _OsdPopover.danmaku: GlobalKey(),
     _OsdPopover.quality: GlobalKey(),
-    _OsdPopover.tracksAndSpeed: GlobalKey(),
+    _OsdPopover.tracks: GlobalKey(),
+    _OsdPopover.speed: GlobalKey(),
     _OsdPopover.aspect: GlobalKey(),
     _OsdPopover.volume: GlobalKey(),
     _OsdPopover.sendStyle: GlobalKey(),
@@ -139,6 +141,7 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
   double _popoverDx = 0;
   bool _scrubbing = false;
   bool _volumeHovered = false;
+  bool _lastIsPip = false;
   Timer? _volumeCloseTimer;
   DanmakuMode _sendMode = DanmakuMode.scrollRtl;
   double _sendFontSize = 25.0;
@@ -154,6 +157,8 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
   @override
   void initState() {
     super.initState();
+    _lastIsPip = widget.controller.windowState.isPip;
+    widget.controller.addListener(_handleControllerChanged);
     widget.danmakuFocusNode.addListener(_syncAutoHideLock);
     widget.popoverController?._attach(_closePopoverHandler);
   }
@@ -161,6 +166,11 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
   @override
   void didUpdateWidget(covariant PlaybackOsdOverlay oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller) {
+      oldWidget.controller.removeListener(_handleControllerChanged);
+      widget.controller.addListener(_handleControllerChanged);
+      _lastIsPip = widget.controller.windowState.isPip;
+    }
     if (oldWidget.danmakuFocusNode != widget.danmakuFocusNode) {
       oldWidget.danmakuFocusNode.removeListener(_syncAutoHideLock);
       widget.danmakuFocusNode.addListener(_syncAutoHideLock);
@@ -172,26 +182,16 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
         _openPopover != _OsdPopover.none,
       );
     }
-    if (!widget.visible) {
-      // The shell hid the whole OSD (auto-hide, queue drawer, control centre or
-      // media close). Hover / popover state must not survive invisibly or it
-      // would keep the shell's auto-hide lock stuck for the next episode.
-      var autoHideLockDirty = false;
-      if (_hoveredOsd) {
-        _hoveredOsd = false;
-        autoHideLockDirty = true;
-      }
-      if (_scrubbing) {
-        _scrubbing = false;
-        autoHideLockDirty = true;
-      }
-      if (_openPopover != _OsdPopover.none) {
-        _openPopover = _OsdPopover.none;
-        _volumeHovered = false;
-        _volumeCloseTimer?.cancel();
-        widget.popoverController?._syncOpen(false);
-        autoHideLockDirty = true;
-      }
+    final isPip = widget.controller.windowState.isPip;
+    final enteredPip = isPip && !_lastIsPip;
+    _lastIsPip = isPip;
+    if (!widget.visible || enteredPip) {
+      // The shell hid the whole OSD or entered PiP (where Win32 SetWindowPos
+      // can move the window without firing MouseRegion.onExit). Clear hover,
+      // scrubbing, and popover state so the auto-hide lock cannot get stuck.
+      final autoHideLockDirty = _resetTransientInteractionState(
+        unfocusDanmaku: enteredPip,
+      );
       if (autoHideLockDirty) {
         // Deferred: the shell reacts by bumping its own OSD visibility, which
         // must never call setState while this build pass is still running.
@@ -205,17 +205,61 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
   @override
   void dispose() {
     _volumeCloseTimer?.cancel();
+    widget.controller.removeListener(_handleControllerChanged);
     widget.danmakuFocusNode.removeListener(_syncAutoHideLock);
     widget.popoverController?._detach(_closePopoverHandler);
     _danmakuInput.dispose();
     super.dispose();
   }
 
+  void _handleControllerChanged() {
+    final isPip = widget.controller.windowState.isPip;
+    if (isPip == _lastIsPip) return;
+    _lastIsPip = isPip;
+    if (!isPip) return;
+    final dirty = _resetTransientInteractionState(unfocusDanmaku: true);
+    if (!mounted) return;
+    if (dirty) {
+      setState(() {});
+    }
+    _syncAutoHideLock();
+  }
+
+  bool _resetTransientInteractionState({bool unfocusDanmaku = false}) {
+    var autoHideLockDirty = false;
+    if (_hoveredOsd) {
+      _hoveredOsd = false;
+      autoHideLockDirty = true;
+    }
+    if (_scrubbing) {
+      _scrubbing = false;
+      autoHideLockDirty = true;
+    }
+    if (_openPopover != _OsdPopover.none) {
+      _openPopover = _OsdPopover.none;
+      _volumeHovered = false;
+      _volumeCloseTimer?.cancel();
+      widget.popoverController?._syncOpen(false);
+      autoHideLockDirty = true;
+    }
+    if (unfocusDanmaku && widget.danmakuFocusNode.hasFocus) {
+      widget.danmakuFocusNode.unfocus();
+      autoHideLockDirty = true;
+    }
+    return autoHideLockDirty;
+  }
+
   void _syncAutoHideLock() {
+    if (widget.controller.windowState.isPip && !_lastIsPip) {
+      _lastIsPip = true;
+      _resetTransientInteractionState(unfocusDanmaku: true);
+    }
+    final danmakuFocused =
+        !widget.controller.windowState.isPip && widget.danmakuFocusNode.hasFocus;
     final locked = _hoveredOsd ||
         _scrubbing ||
         _openPopover != _OsdPopover.none ||
-        widget.danmakuFocusNode.hasFocus;
+        danmakuFocused;
     widget.onLockAutoHideChanged(locked);
   }
 
@@ -323,7 +367,7 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
     final ctrl = widget.controller;
     final showControls = widget.visible ||
         _openPopover != _OsdPopover.none ||
-        widget.danmakuFocusNode.hasFocus;
+        (!ctrl.windowState.isPip && widget.danmakuFocusNode.hasFocus);
 
     return IgnorePointer(
       ignoring: !showControls,
@@ -358,10 +402,12 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
                 bottom: 0,
                 child: MouseRegion(
                   onEnter: (_) {
+                    if (_hoveredOsd) return;
                     _hoveredOsd = true;
                     _syncAutoHideLock();
                   },
                   onExit: (_) {
+                    if (!_hoveredOsd) return;
                     _hoveredOsd = false;
                     _syncAutoHideLock();
                   },
@@ -477,7 +523,10 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
             border: Border.all(color: const Color(0x26FFFFFF)),
           ),
           child: switch (_openPopover) {
-            _OsdPopover.tracksAndSpeed => _TracksAndSpeedPopover(
+            _OsdPopover.tracks => _TracksPopover(
+              controller: ctrl,
+            ),
+            _OsdPopover.speed => _SpeedPopover(
               controller: ctrl,
               onOpenSettings: widget.onOpenSettings == null
                   ? null

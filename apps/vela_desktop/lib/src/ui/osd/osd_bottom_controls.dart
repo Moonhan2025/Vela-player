@@ -249,17 +249,26 @@ class _OsdBottomControls extends StatelessWidget {
                   ),
                   const SizedBox(width: 7),
                   KeyedSubtree(
-                    key: anchorKeys[_OsdPopover.tracksAndSpeed],
+                    key: anchorKeys[_OsdPopover.tracks],
                     child: _OsdPillButton(
+                      key: const ValueKey<String>('osd-subtitle-pill'),
+                      label: '字幕',
+                      active: openPopover == _OsdPopover.tracks,
+                      accent: accent,
+                      tooltip: '音轨与字幕',
+                      onTap: () => onTogglePopover(_OsdPopover.tracks),
+                    ),
+                  ),
+                  const SizedBox(width: 7),
+                  KeyedSubtree(
+                    key: anchorKeys[_OsdPopover.speed],
+                    child: _OsdPillButton(
+                      key: const ValueKey<String>('osd-speed-pill'),
                       label:
                           '${state.rate.toStringAsFixed(state.rate == state.rate.roundToDouble() ? 1 : 2)}x',
-                      active:
-                          openPopover ==
-                          _OsdPopover.tracksAndSpeed,
+                      active: openPopover == _OsdPopover.speed,
                       accent: accent,
-                      onTap: () => onTogglePopover(
-                        _OsdPopover.tracksAndSpeed,
-                      ),
+                      onTap: () => onTogglePopover(_OsdPopover.speed),
                     ),
                   ),
                   const SizedBox(width: 7),
@@ -353,6 +362,8 @@ class _OsdBottomControls extends StatelessWidget {
               final estimatedRightWidth =
                   104.0 +
                   7.0 +
+                  56.0 +
+                  7.0 +
                   58.0 +
                   7.0 +
                   40.0 +
@@ -425,7 +436,7 @@ class _OsdBottomControls extends StatelessWidget {
 
               // Keep the full set of controls at intermediate
               // widths where the send capsule needs its own row.
-              if ((!compact && maxWidth < 870) ||
+              if ((!compact && maxWidth < 935) ||
                   (maxWidth >= 460 && maxWidth < 510)) {
                 return Column(
                   mainAxisSize: MainAxisSize.min,

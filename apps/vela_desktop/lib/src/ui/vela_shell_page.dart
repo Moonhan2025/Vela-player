@@ -130,6 +130,7 @@ class _VelaShellPageState extends State<VelaShellPage>
   final OsdPopoverController _osdPopover = OsdPopoverController();
   bool _lastMediaVisible = false;
   bool _lastIsPlaying = false;
+  bool _lastIsPip = false;
   int _handledSearchPromptVersion = 0;
   int _handledGeometryRevision = 0;
   bool _searchDialogOpen = false;
@@ -219,6 +220,7 @@ class _VelaShellPageState extends State<VelaShellPage>
     FocusManager.instance.addListener(_syncImeWithFocus);
     _ticker = createTicker(_onTick);
     _syncFrameTicker();
+    _lastIsPip = widget.controller.windowState.isPip;
     widget.controller.addListener(_onControllerChanged);
     widget.controller.displayInfoListenable
         .addListener(_homeCovers.persistRecentTitle);
@@ -341,6 +343,7 @@ class _VelaShellPageState extends State<VelaShellPage>
       _listenForThumbnailChanges(current);
       _handledSearchPromptVersion = current.danmakuSearchPromptVersion;
       _autoAdvancedCompletionKey = null;
+      _lastIsPip = current.windowState.isPip;
     }
     if (oldWidget.thumbnailService != widget.thumbnailService) {
       _releaseThumbnailService();
@@ -452,6 +455,31 @@ class _VelaShellPageState extends State<VelaShellPage>
       _autoHideLocked = false;
       _autoHideLockedBeforeQueue = false;
       _pointerInsideStage = false;
+    }
+
+    final isPip = widget.controller.windowState.isPip;
+    final enteredPip = isPip && !_lastIsPip;
+    _lastIsPip = isPip;
+    if (enteredPip) {
+      // Entering PiP (Win32 SetWindowPos teleport) can bypass MouseRegion.onExit
+      // and unmounts the danmaku send capsule. Dismiss popovers/focus/locks and
+      // restart the 3s auto-hide timer so OSD and title bar hide synchronously.
+      _osdPopover.close();
+      if (_isTextInputFocused() || _danmakuFocusNode.hasFocus) {
+        _dismissTextInput();
+      }
+      if (!_queueDrawerOpen && !_searchDialogOpen) {
+        _autoHideLocked = false;
+      }
+      _autoHideLockedBeforeQueue = false;
+      if (SchedulerBinding.instance.schedulerPhase ==
+          SchedulerPhase.persistentCallbacks) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _bumpOsdVisibility();
+        });
+      } else {
+        _bumpOsdVisibility();
+      }
     }
 
     _syncPlaybackCursor();
@@ -1266,6 +1294,7 @@ class _VelaShellPageState extends State<VelaShellPage>
                     thumbnailService: _thumbnailService,
                     popoverController: _osdPopover,
                     onLockAutoHideChanged: (locked) {
+                      if (_autoHideLocked == locked) return;
                       _autoHideLocked = locked;
                       if (!locked) {
                         _bumpOsdVisibility();

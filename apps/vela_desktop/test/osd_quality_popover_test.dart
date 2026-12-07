@@ -139,19 +139,27 @@ void main() {
     ));
 
     final quality = find.byKey(_pill);
-    final speed = find.ancestor(
-      of: find.text('1.0x'),
-      matching: find.byType(VelaInteractivePillButton),
-    );
+    final subtitle = find.byKey(const ValueKey<String>('osd-subtitle-pill'));
+    final speed = find.byKey(const ValueKey<String>('osd-speed-pill'));
     final aspect = find.byTooltip('画面比例');
-    expect(tester.getRect(speed).left - tester.getRect(quality).right, 7);
+    expect(tester.getRect(subtitle).left - tester.getRect(quality).right, 7);
+    expect(tester.getRect(speed).left - tester.getRect(subtitle).right, 7);
     expect(tester.getRect(aspect).left - tester.getRect(speed).right, 7);
     final qualityPill = find.descendant(
       of: quality,
       matching: find.byType(VelaInteractivePillButton),
     );
+    final subtitlePill = find.descendant(
+      of: subtitle,
+      matching: find.byType(VelaInteractivePillButton),
+    );
+    final speedPill = find.descendant(
+      of: speed,
+      matching: find.byType(VelaInteractivePillButton),
+    );
     expect(tester.widget<VelaInteractivePillButton>(qualityPill).accent, tokens.accentColor);
-    expect(tester.widget<VelaInteractivePillButton>(speed).accent, tokens.accentColor);
+    expect(tester.widget<VelaInteractivePillButton>(subtitlePill).accent, tokens.accentColor);
+    expect(tester.widget<VelaInteractivePillButton>(speedPill).accent, tokens.accentColor);
 
     await tester.tap(quality);
     await tester.pumpAndSettle();

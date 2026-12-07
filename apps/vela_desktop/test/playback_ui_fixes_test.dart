@@ -123,8 +123,8 @@ void main() {
         await controller.openMediaItem(_item, showToast: false);
         await tester.pump(const Duration(milliseconds: 120));
 
-        // The speed pill is the only '1.0x' label while the popover is closed.
-        await tester.tap(find.text('1.0x'));
+        // The subtitle pill opens the tracks/subtitles popover.
+        await tester.tap(find.byKey(const ValueKey<String>('osd-subtitle-pill')));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 220));
         expect(find.text('关闭字幕'), findsOneWidget);
@@ -177,7 +177,7 @@ void main() {
           await controller.openMediaItem(_item, showToast: false);
           await tester.pump(const Duration(milliseconds: 120));
 
-          await tester.tap(find.text('1.0x'));
+          await tester.tap(find.byKey(const ValueKey<String>('osd-subtitle-pill')));
           await tester.pump();
           await tester.pump(const Duration(milliseconds: 220));
 
@@ -237,7 +237,7 @@ void main() {
         final gate = Completer<String?>();
         backend.sidReadGate = gate;
 
-        await tester.tap(find.text('1.0x'));
+        await tester.tap(find.byKey(const ValueKey<String>('osd-subtitle-pill')));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 220));
         expect(find.text('关闭字幕'), findsOneWidget);
@@ -301,7 +301,7 @@ void main() {
         final gate = Completer<String?>();
         backend.sidReadGate = gate;
 
-        await tester.tap(find.text('1.0x'));
+        await tester.tap(find.byKey(const ValueKey<String>('osd-subtitle-pill')));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 220));
         expect(find.text('音轨'), findsOneWidget);
@@ -320,7 +320,7 @@ void main() {
 
         // Reopening performs a fresh read and reflects the active track again.
         backend.sidReadGate = null;
-        await tester.tap(find.text('1.0x'));
+        await tester.tap(find.byKey(const ValueKey<String>('osd-subtitle-pill')));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 220));
         expect(_checked(tester, 'osd-subtitle-track-2'), isTrue);
@@ -413,12 +413,16 @@ void main() {
         expect(find.text('画质'), findsNothing);
 
         await _openQualityPopover(tester);
-        await tester.tap(find.text('1.0x'));
+        await tester.tap(find.byKey(const ValueKey<String>('osd-subtitle-pill')));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 240));
         expect(find.text('画质'), findsNothing);
-        expect(find.text('倍速'), findsOneWidget);
         expect(find.text('音轨'), findsOneWidget);
+        await tester.tap(find.byKey(const ValueKey<String>('osd-speed-pill')));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 240));
+        expect(find.text('音轨'), findsNothing);
+        expect(find.text('倍速'), findsOneWidget);
       },
     );
 

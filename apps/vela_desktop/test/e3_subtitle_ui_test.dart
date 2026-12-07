@@ -31,7 +31,7 @@ void main() {
         onLockAutoHideChanged: (_) {},
       )),
     ));
-    await tester.tap(find.text('1.0x'));
+    await tester.tap(find.byKey(const ValueKey<String>('osd-subtitle-pill')));
     await tester.pumpAndSettle();
     await tester.binding.setSurfaceSize(const Size(600, 600));
     await tester.pumpAndSettle();
@@ -106,7 +106,7 @@ void main() {
       onUserInteraction: () {},
       onLockAutoHideChanged: (_) {},
     ))));
-    await tester.tap(find.text('1.0x'));
+    await tester.tap(find.byKey(const ValueKey<String>('osd-subtitle-pill')));
     await tester.pumpAndSettle();
 
     final menu = find.byKey(const ValueKey('osd-secondary-subtitle'));
