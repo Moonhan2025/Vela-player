@@ -5,14 +5,17 @@ import 'package:flutter/foundation.dart' show ValueListenable;
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
+import 'package:vela_core/vela_core.dart';
 
 import 'appearance_tokens_ext.dart';
 
 /// Home stage precision matrix background:
-/// - Static pre-cached monospace alphanumeric field modulated by soft clouds
-///   (resting alpha ~0.02–0.09);
-/// - 2–3 layered large-radius bottom-edge soft-fog radial glows blending
-///   accent color and optional home ambient cover tint (no BackdropFilter);
+/// - Decoupled static pre-cached monochrome alphanumeric `ui.Picture`
+///   modulated by soft clouds (resting alpha ~0.02–0.09), cached solely by
+///   viewport [Size] with <= `alphabet.length * 5` (140) [TextPainter] glyphs;
+/// - Independent bottom-edge soft-fog radial glow layer driven strictly by
+///   [AmbientTintColor.resolveHomeGlowPalette] (neutral low-alpha slate when
+///   cover tint is OFF/absent; HSL-clamped cover hue when ON);
 /// - On-demand ~700ms radial tap ripple reveal via [Listener] with
 ///   [HitTestBehavior.translucent] (never mouse-hover tracking), stopping cleanly
 ///   at rest for 0% idle wakeup;
@@ -56,6 +59,12 @@ class HomeMatrixBackgroundState extends State<HomeMatrixBackground>
   /// Exposed for tests verifying bounded concurrent ripple slots.
   int get activeRippleCount => _ripples.length;
 
+  /// Exposed for tests verifying static Picture cache stability across tint changes.
+  int get staticPictureBuildCount => _staticCache.pictureBuildCount;
+
+  /// Exposed for tests verifying static glyph cache stays <= alphabet.length * 5.
+  int get staticGlyphPainterCount => _staticCache.staticGlyphCount;
+
   void _onTick(Duration elapsed) {
     _clockUs = elapsed.inMicroseconds;
     _ripples.removeWhere(
@@ -64,6 +73,7 @@ class HomeMatrixBackgroundState extends State<HomeMatrixBackground>
     if (_ripples.isEmpty) {
       _ticker.stop();
       _clockUs = 0;
+      _staticCache.clearRippleCache();
     }
     _paintRevision.value++;
   }
@@ -74,6 +84,7 @@ class HomeMatrixBackgroundState extends State<HomeMatrixBackground>
       _ticker.stop();
     }
     _clockUs = 0;
+    _staticCache.clearRippleCache();
     _paintRevision.value++;
   }
 
@@ -130,7 +141,9 @@ class HomeMatrixBackgroundState extends State<HomeMatrixBackground>
     }
 
     Widget buildLayer(int? tintArgb) {
-      final tint = tintArgb == null ? null : Color(tintArgb);
+      final palette = AmbientTintColor.resolveHomeGlowPalette(
+        ambientTintArgb: tintArgb,
+      );
       return Listener(
         behavior: HitTestBehavior.translucent,
         onPointerDown: tokens.reduceMotion ? null : _handlePointerDown,
@@ -138,13 +151,18 @@ class HomeMatrixBackgroundState extends State<HomeMatrixBackground>
           fit: StackFit.expand,
           children: <Widget>[
             RepaintBoundary(
+              key: const ValueKey<String>('home-matrix-ambient-glow'),
+              child: CustomPaint(
+                painter: _HomeMatrixAmbientGlowPainter(palette: palette),
+              ),
+            ),
+            RepaintBoundary(
               key: const ValueKey<String>('empty-stage-precision-grid'),
               child: CustomPaint(
                 painter: _HomeMatrixPainter(
                   cache: _staticCache,
                   accentColor: tokens.accentColor,
-                  accentSoftColor: tokens.accentSoftColor,
-                  ambientTintColor: tint,
+                  palette: palette,
                   repaint: _paintRevision,
                   activeRipples: _snapshotActiveRipples,
                 ),
@@ -165,20 +183,75 @@ class HomeMatrixBackgroundState extends State<HomeMatrixBackground>
   }
 }
 
+class _HomeMatrixAmbientGlowPainter extends CustomPainter {
+  const _HomeMatrixAmbientGlowPainter({required this.palette});
+
+  final HomeAmbientGlowPalette palette;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (size.isEmpty) return;
+    final rect = Offset.zero & size;
+    final glows = palette.hasCoverTint
+        ? <(Alignment center, double radius, Color color)>[
+            (
+              const Alignment(-0.48, 1.18),
+              0.95,
+              Color(palette.primaryGlowArgb),
+            ),
+            (
+              const Alignment(0.45, 1.14),
+              1.05,
+              Color(palette.secondaryGlowArgb),
+            ),
+            (
+              const Alignment(0.0, 1.30),
+              1.25,
+              Color(palette.bottomEdgeGlowArgb),
+            ),
+          ]
+        : <(Alignment center, double radius, Color color)>[
+            (
+              const Alignment(-0.45, 1.20),
+              1.00,
+              Color(palette.secondaryGlowArgb),
+            ),
+            (
+              const Alignment(0.45, 1.18),
+              1.10,
+              Color(palette.bottomEdgeGlowArgb),
+            ),
+          ];
+    for (final (center, radius, color) in glows) {
+      final gradient = RadialGradient(
+        center: center,
+        radius: radius,
+        colors: <Color>[color, const Color(0x00000000)],
+      );
+      canvas.drawRect(
+        rect,
+        Paint()..shader = gradient.createShader(rect),
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(_HomeMatrixAmbientGlowPainter oldDelegate) =>
+      oldDelegate.palette != palette;
+}
+
 class _HomeMatrixPainter extends CustomPainter {
   _HomeMatrixPainter({
     required this.cache,
     required this.accentColor,
-    required this.accentSoftColor,
-    required this.ambientTintColor,
+    required this.palette,
     required this.repaint,
     required this.activeRipples,
   }) : super(repaint: repaint);
 
   final _MatrixStaticCache cache;
   final Color accentColor;
-  final Color accentSoftColor;
-  final Color? ambientTintColor;
+  final HomeAmbientGlowPalette palette;
   final Listenable repaint;
   final List<({Offset origin, double progress})> Function() activeRipples;
 
@@ -186,12 +259,7 @@ class _HomeMatrixPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     if (size.isEmpty) return;
 
-    final staticPicture = cache.obtainPicture(
-      size: size,
-      accentColor: accentColor,
-      accentSoftColor: accentSoftColor,
-      ambientTintColor: ambientTintColor,
-    );
+    final staticPicture = cache.obtainPicture(size: size);
     canvas.drawPicture(staticPicture);
 
     final ripples = activeRipples();
@@ -205,7 +273,7 @@ class _HomeMatrixPainter extends CustomPainter {
     final highlightColor = Color.lerp(Colors.white, accentColor, 0.55)!;
     final ringBaseColor = Color.lerp(
       accentColor,
-      ambientTintColor ?? accentSoftColor,
+      Color(palette.matrixAccentTintArgb),
       0.35,
     )!;
 
@@ -269,7 +337,7 @@ class _HomeMatrixPainter extends CustomPainter {
             2 => 0.25,
             _ => 0.34,
           };
-          final painter = cache.glyphPainter(
+          final painter = cache.rippleGlyphPainter(
             glyphIndex: hash % _MatrixStaticCache.alphabet.length,
             color: highlightColor.withValues(alpha: alpha),
           );
@@ -288,33 +356,66 @@ class _HomeMatrixPainter extends CustomPainter {
   @override
   bool shouldRepaint(_HomeMatrixPainter oldDelegate) =>
       oldDelegate.accentColor != accentColor ||
-      oldDelegate.accentSoftColor != accentSoftColor ||
-      oldDelegate.ambientTintColor != ambientTintColor ||
-      oldDelegate.repaint != repaint;
+      oldDelegate.repaint != repaint ||
+      (activeRipples().isNotEmpty && oldDelegate.palette != palette);
 }
 
 class _MatrixStaticCache {
   static const double cellW = 20.0;
   static const double cellH = 22.0;
   static const String alphabet = '0123456789ABCDEFabcdef.:+-/*';
+  static const List<double> _staticAlphas = <double>[
+    0.02,
+    0.036,
+    0.054,
+    0.072,
+    0.09,
+  ];
 
   ui.Picture? _picture;
   Size _size = Size.zero;
-  Color _accent = Colors.transparent;
-  Color _softAccent = Colors.transparent;
-  Color? _tint;
+  int _pictureBuildCount = 0;
 
-  final Map<(int, int), TextPainter> _glyphs = <(int, int), TextPainter>{};
+  final Map<(int, int), TextPainter> _staticGlyphs = <(int, int), TextPainter>{};
+  final Map<(int, int), TextPainter> _rippleGlyphs = <(int, int), TextPainter>{};
+
+  int get pictureBuildCount => _pictureBuildCount;
+  int get staticGlyphCount => _staticGlyphs.length;
 
   static int cellHash(int col, int row) =>
       ((col * 73856093) ^ (row * 19349663)) & 0x7fffffff;
 
-  TextPainter glyphPainter({
+  TextPainter _staticGlyphPainter({
+    required int glyphIndex,
+    required int bucket,
+  }) {
+    final key = (glyphIndex, bucket);
+    return _staticGlyphs.putIfAbsent(key, () {
+      return TextPainter(
+        text: TextSpan(
+          text: alphabet[glyphIndex],
+          style: TextStyle(
+            color: Colors.white.withValues(alpha: _staticAlphas[bucket]),
+            fontSize: 10.5,
+            height: 1.0,
+            fontFamily: 'Consolas',
+            fontFamilyFallback: const <String>[
+              'Microsoft YaHei UI',
+              'monospace',
+            ],
+          ),
+        ),
+        textDirection: TextDirection.ltr,
+      )..layout();
+    });
+  }
+
+  TextPainter rippleGlyphPainter({
     required int glyphIndex,
     required Color color,
   }) {
     final key = (glyphIndex, color.toARGB32());
-    return _glyphs.putIfAbsent(key, () {
+    return _rippleGlyphs.putIfAbsent(key, () {
       return TextPainter(
         text: TextSpan(
           text: alphabet[glyphIndex],
@@ -334,61 +435,21 @@ class _MatrixStaticCache {
     });
   }
 
-  ui.Picture obtainPicture({
-    required Size size,
-    required Color accentColor,
-    required Color accentSoftColor,
-    required Color? ambientTintColor,
-  }) {
-    if (_picture != null &&
-        _size == size &&
-        _accent == accentColor &&
-        _softAccent == accentSoftColor &&
-        _tint == ambientTintColor) {
+  ui.Picture obtainPicture({required Size size}) {
+    if (_picture != null && _size == size) {
       return _picture!;
     }
     _picture?.dispose();
     _size = size;
-    _accent = accentColor;
-    _softAccent = accentSoftColor;
-    _tint = ambientTintColor;
+    _pictureBuildCount++;
 
     final recorder = ui.PictureRecorder();
     final canvas = Canvas(recorder);
-    final rect = Offset.zero & size;
 
-    // 1. Bottom-edge 2-3 layered large-radius soft-fog radial glows.
-    final fogTint = ambientTintColor ?? accentSoftColor;
-    final blended = Color.lerp(accentColor, fogTint, 0.5)!;
-    final glows = <(Alignment center, double radius, Color color)>[
-      (const Alignment(-0.48, 1.18), 0.95, accentColor.withAlpha(0x1E)),
-      (const Alignment(0.45, 1.14), 1.05, fogTint.withAlpha(0x1A)),
-      (const Alignment(0.0, 1.30), 1.25, blended.withAlpha(0x14)),
-    ];
-    for (final (center, radius, color) in glows) {
-      final gradient = RadialGradient(
-        center: center,
-        radius: radius,
-        colors: <Color>[color, const Color(0x00000000)],
-      );
-      canvas.drawRect(
-        rect,
-        Paint()..shader = gradient.createShader(rect),
-      );
-    }
-
-    // 2. Latent monospace alphanumeric matrix modulated by soft clouds.
     final cols = (size.width / cellW).ceil();
     final rows = (size.height / cellH).ceil();
-    final bottomGlowTint = Color.lerp(Colors.white, fogTint, 0.45)!;
 
     for (var row = 0; row < rows; row++) {
-      final yNorm = size.height <= 0 ? 0.0 : (row * cellH) / size.height;
-      final bottomBoost = yNorm > 0.55
-          ? ((yNorm - 0.55) / 0.45).clamp(0.0, 1.0)
-          : 0.0;
-      final bottomFactor = bottomBoost * bottomBoost;
-
       for (var col = 0; col < cols; col++) {
         final hash = cellHash(col, row);
         if (hash % 7 == 0) continue;
@@ -399,22 +460,9 @@ class _MatrixStaticCache {
             .clamp(0.0, 1.0);
 
         final bucket = (cloud * 4.99).floor().clamp(0, 4);
-        final baseAlpha = switch (bucket) {
-          0 => 0.02,
-          1 => 0.036,
-          2 => 0.054,
-          3 => 0.072,
-          _ => 0.09,
-        };
-        final bottomBucket = (bottomFactor * 2.99).floor().clamp(0, 2);
-        final alpha = (baseAlpha + bottomBucket * 0.018).clamp(0.02, 0.126);
-        final color = bottomBucket > 0
-            ? bottomGlowTint.withValues(alpha: alpha)
-            : Colors.white.withValues(alpha: alpha);
-
-        final painter = glyphPainter(
+        final painter = _staticGlyphPainter(
           glyphIndex: hash % alphabet.length,
-          color: color,
+          bucket: bucket,
         );
         painter.paint(canvas, Offset(col * cellW + 4.0, row * cellH + 4.0));
       }
@@ -424,12 +472,20 @@ class _MatrixStaticCache {
     return _picture!;
   }
 
+  void clearRippleCache() {
+    for (final painter in _rippleGlyphs.values) {
+      painter.dispose();
+    }
+    _rippleGlyphs.clear();
+  }
+
   void dispose() {
     _picture?.dispose();
     _picture = null;
-    for (final painter in _glyphs.values) {
+    for (final painter in _staticGlyphs.values) {
       painter.dispose();
     }
-    _glyphs.clear();
+    _staticGlyphs.clear();
+    clearRippleCache();
   }
 }

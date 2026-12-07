@@ -44,6 +44,43 @@ class _VelaPosterCardState extends State<VelaPosterCard> {
 
   final GlobalKey _coverKey = GlobalKey();
   bool _hovered = false;
+  FileImage? _posterProvider;
+  FileImage? _fallbackProvider;
+  bool _posterLoadFailed = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _syncImageProviders();
+  }
+
+  @override
+  void didUpdateWidget(covariant VelaPosterCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.posterFile?.path != widget.posterFile?.path ||
+        oldWidget.fallbackThumbnailFile?.path !=
+            widget.fallbackThumbnailFile?.path) {
+      _syncImageProviders();
+    }
+  }
+
+  void _syncImageProviders() {
+    final poster = widget.posterFile;
+    if (poster == null) {
+      _posterProvider = null;
+      _posterLoadFailed = false;
+    } else if (_posterProvider?.file.path != poster.path) {
+      _posterProvider = FileImage(poster);
+      _posterLoadFailed = false;
+    }
+
+    final fallback = widget.fallbackThumbnailFile;
+    if (fallback == null) {
+      _fallbackProvider = null;
+    } else if (_fallbackProvider?.file.path != fallback.path) {
+      _fallbackProvider = FileImage(fallback);
+    }
+  }
 
   void _handleTap() {
     final tokens = VelaAppearanceScope.of(context);
@@ -65,11 +102,19 @@ class _VelaPosterCardState extends State<VelaPosterCard> {
     }
     widget.onTap();
     if (overlay != null && sourceRect != null && !sourceRect.isEmpty) {
+      final usePoster = _posterProvider != null && !_posterLoadFailed;
+      final coverFile = usePoster
+          ? widget.posterFile
+          : (widget.fallbackThumbnailFile ?? widget.posterFile);
+      final coverProvider = usePoster
+          ? _posterProvider
+          : (_fallbackProvider ?? _posterProvider);
       HomeCoverTransitionOverlay.show(
         overlay: overlay,
         sourceRect: sourceRect,
-        coverFile: widget.posterFile ?? widget.fallbackThumbnailFile,
-        alignTopCenter: widget.posterFile != null,
+        coverFile: coverFile,
+        coverImageProvider: coverProvider,
+        alignTopCenter: usePoster,
         accentColor: tokens.accentColor,
         borderRadius: _posterTopRadius,
       );
@@ -84,14 +129,14 @@ class _VelaPosterCardState extends State<VelaPosterCard> {
         child: Icon(Icons.movie_outlined, color: Colors.white24),
       ),
     );
-    final fallbackFile = widget.fallbackThumbnailFile;
-    final Widget fallback = fallbackFile == null
+    final fallbackProvider = _fallbackProvider;
+    final Widget fallback = fallbackProvider == null
         ? placeholder
         : Stack(
             fit: StackFit.expand,
             children: <Widget>[
-              Image.file(
-                fallbackFile,
+              Image(
+                image: fallbackProvider,
                 fit: BoxFit.cover,
                 alignment: Alignment.center,
                 gaplessPlayback: true,
@@ -117,16 +162,19 @@ class _VelaPosterCardState extends State<VelaPosterCard> {
             ],
           );
 
-    final posterFile = widget.posterFile;
-    if (posterFile == null) {
+    final posterProvider = _posterProvider;
+    if (posterProvider == null) {
       return fallback;
     }
-    return Image.file(
-      posterFile,
+    return Image(
+      image: posterProvider,
       fit: BoxFit.cover,
       alignment: Alignment.topCenter,
       gaplessPlayback: true,
-      errorBuilder: (_, _, _) => fallback,
+      errorBuilder: (_, _, _) {
+        _posterLoadFailed = true;
+        return fallback;
+      },
     );
   }
 

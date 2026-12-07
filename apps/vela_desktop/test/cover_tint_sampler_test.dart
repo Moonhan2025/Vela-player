@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:vela_core/vela_core.dart';
 import 'package:vela_desktop/src/media/cover_tint_sampler.dart';
 
 Future<void> _writeCover(File file) async {
@@ -44,18 +45,39 @@ void main() {
     expect(extractMutedAmbientTintFromRgba(Uint8List(8), 1, 1), isNull);
   });
 
-  test('extracts a muted hue from an opaque color mixed with neutral pixels', () {
+  test('extracts a clamped ambient tint from an opaque color mixed with neutral pixels', () {
     final result = extractMutedAmbientTintFromRgba(
       Uint8List.fromList([197, 73, 38, 255, 255, 255, 255, 255]), 2, 1,
     );
     expect(result, isNotNull);
-    final color = ui.Color(result!);
-    final argb = color.toARGB32();
+    expect(result, AmbientTintColor.clampAmbientTintArgb(0xFFC54926));
+    final argb = ui.Color(result!).toARGB32();
     final red = (argb >> 16) & 0xFF;
+    final green = (argb >> 8) & 0xFF;
     final blue = argb & 0xFF;
     expect(argb >> 24, 255);
-    expect(red, inInclusiveRange(55, 85));
-    expect(red - blue, inInclusiveRange(10, 38));
+    expect(red, greaterThan(green));
+    expect(green, greaterThan(blue));
+  });
+
+  test('boosts dark colorful pixels into perceptible clamped ambient bounds', () {
+    final rgba = Uint8List(8 * 8 * 4);
+    for (var i = 0; i < rgba.length; i += 4) {
+      rgba[i] = 24;
+      rgba[i + 1] = 16;
+      rgba[i + 2] = 68;
+      rgba[i + 3] = 255;
+    }
+    final result = extractMutedAmbientTintFromRgba(rgba, 8, 8);
+    expect(result, isNotNull);
+    final argb = result!;
+    expect(argb >> 24, 255);
+    final b = argb & 0xFF;
+    final r = (argb >> 16) & 0xFF;
+    final g = (argb >> 8) & 0xFF;
+    expect(b, greaterThan(r));
+    expect(b, greaterThan(g));
+    expect(b, greaterThan(100));
   });
 
   test('bad bytes and missing or non-file paths fail open', () async {

@@ -18,6 +18,122 @@ import 'vela_poster_card.dart';
 
 const String kEmptyStageHomeSubtitle = '拖放本地番剧、字幕或弹幕开始播放';
 
+/// Responsive poster grid dimensions for [EmptyStageHome].
+@immutable
+class HomePosterGridLayout {
+  const HomePosterGridLayout({
+    required this.contentMaxWidth,
+    required this.columns,
+    required this.rows,
+    required this.cardWidth,
+    required this.gap,
+    required this.posterAspectRatio,
+    required this.centered,
+  });
+
+  final double contentMaxWidth;
+  final int columns;
+  final int rows;
+  final double cardWidth;
+  final double gap;
+  final double posterAspectRatio;
+  final bool centered;
+
+  double get posterHeight => cardWidth / posterAspectRatio;
+  double get gridWidth => columns <= 0
+      ? 0.0
+      : columns * cardWidth + gap * math.max(0, columns - 1);
+}
+
+/// Computes the home poster grid layout under both width and viewport-height
+/// constraints. Default (`!isExpanded`) 4x1 sizing stays identical to v0.10.4;
+/// expanded 4x2 grids (`isExpanded && itemCount > 4`) scale down smoothly so
+/// the Hero card and both poster rows remain completely visible without clipping.
+HomePosterGridLayout computeHomePosterGridLayout({
+  required double viewportWidth,
+  required double viewportHeight,
+  required bool isExpanded,
+  required int itemCount,
+  double posterAspectRatio = 0.72,
+  double gap = 14.0,
+  double horizontalPadding = 72.0,
+  double verticalPadding = 64.0,
+  double heroAndHeaderHeight = 228.0,
+  double cardFooterHeight = 74.0,
+}) {
+  final contentMaxWidth = isExpanded ? 1320.0 : 1040.0;
+  final availableWidth = math.min(
+    math.max(0.0, viewportWidth - horizontalPadding),
+    contentMaxWidth,
+  );
+  if (itemCount <= 0) {
+    final columns = ((availableWidth + gap) ~/ (176 + gap)).clamp(1, 4);
+    final widthCardWidth = math.max(
+      0.0,
+      (availableWidth - gap * (columns - 1)) / columns,
+    );
+    return HomePosterGridLayout(
+      contentMaxWidth: contentMaxWidth,
+      columns: columns,
+      rows: 0,
+      cardWidth: widthCardWidth,
+      gap: gap,
+      posterAspectRatio: posterAspectRatio,
+      centered: false,
+    );
+  }
+
+  if (!isExpanded || itemCount <= 4) {
+    final columns = ((availableWidth + gap) ~/ (176 + gap)).clamp(1, 4);
+    final widthCardWidth = math.max(
+      0.0,
+      (availableWidth - gap * (columns - 1)) / columns,
+    );
+    final rows = (itemCount / columns).ceil();
+    return HomePosterGridLayout(
+      contentMaxWidth: contentMaxWidth,
+      columns: columns,
+      rows: rows,
+      cardWidth: widthCardWidth,
+      gap: gap,
+      posterAspectRatio: posterAspectRatio,
+      centered: false,
+    );
+  }
+
+  const minExpandedCardWidth = 96.0;
+  final columns = availableWidth >= 4 * minExpandedCardWidth + 3 * gap
+      ? 4
+      : ((availableWidth + gap) ~/ (minExpandedCardWidth + gap)).clamp(1, 4);
+  final rows = (itemCount / columns).ceil();
+  final widthCardWidth = math.max(
+    0.0,
+    (availableWidth - gap * (columns - 1)) / columns,
+  );
+
+  var cardWidth = widthCardWidth;
+  if (rows > 1) {
+    final availableGridHeight =
+        viewportHeight - verticalPadding - heroAndHeaderHeight;
+    final maxRowHeight = (availableGridHeight - gap * (rows - 1)) / rows;
+    final maxPosterHeight = maxRowHeight - cardFooterHeight;
+    final heightCardWidth = maxPosterHeight * posterAspectRatio;
+    final clampedHeightWidth = math.max(minExpandedCardWidth, heightCardWidth);
+    cardWidth = math.min(widthCardWidth, clampedHeightWidth);
+  }
+
+  final gridWidth = columns * cardWidth + gap * math.max(0, columns - 1);
+  return HomePosterGridLayout(
+    contentMaxWidth: contentMaxWidth,
+    columns: columns,
+    rows: rows,
+    cardWidth: cardWidth,
+    gap: gap,
+    posterAspectRatio: posterAspectRatio,
+    centered: gridWidth + 0.5 < availableWidth,
+  );
+}
+
 /// Opaque `#0D0D0D` empty home page obeying ADR-001's zero-bleed-through guard.
 class EmptyStageHome extends StatelessWidget {
   const EmptyStageHome({
@@ -78,13 +194,19 @@ class EmptyStageHome extends StatelessWidget {
             (viewport.maxWidth >= 1440 && viewport.maxHeight >= 840) ||
             ws.isMaximized ||
             ws.isFullscreen;
-        final contentMaxWidth = isExpanded ? 1320.0 : 1040.0;
         final entryLimit = isExpanded ? RecentThumbCache.homeEntryLimit : 4;
+        final visibleCount = math.min(recent.length, entryLimit);
+        final gridLayout = computeHomePosterGridLayout(
+          viewportWidth: viewport.maxWidth,
+          viewportHeight: viewport.maxHeight,
+          isExpanded: isExpanded,
+          itemCount: visibleCount,
+        );
         return Center(
           child: SingleChildScrollView(
             padding: const EdgeInsets.symmetric(horizontal: 36, vertical: 20),
             child: ConstrainedBox(
-              constraints: BoxConstraints(maxWidth: contentMaxWidth),
+              constraints: BoxConstraints(maxWidth: gridLayout.contentMaxWidth),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -101,6 +223,7 @@ class EmptyStageHome extends StatelessWidget {
                   _RecentWatchSection(
                     entries: recent,
                     entryLimit: entryLimit,
+                    gridLayout: gridLayout,
                     thumbnails: thumbnails,
                     onOpen: (e) => unawaited(controller.openRecentEntry(e)),
                     onRemove: (e) =>
@@ -125,10 +248,10 @@ class EmptyStageHome extends StatelessWidget {
             if (tint != null)
               ValueListenableBuilder<int?>(
                 valueListenable: tint,
-                builder: (context, argb, _) => _buildGlow(tokens, argb),
+                builder: (context, argb, _) => _buildGlow(argb),
               )
             else
-              _buildGlow(tokens, null),
+              _buildGlow(null),
           if (!oled &&
               backgroundTexture == HomeBackgroundTexture.precisionGrid)
             HomeMatrixBackground(
@@ -145,8 +268,10 @@ class EmptyStageHome extends StatelessWidget {
         : mask;
   }
 
-  Widget _buildGlow(VelaVisualTokens tokens, int? argb) {
-    final tint = argb == null ? null : Color(argb);
+  Widget _buildGlow(int? argb) {
+    final palette = AmbientTintColor.resolveHomeGlowPalette(
+      ambientTintArgb: argb,
+    );
     return Stack(
       fit: StackFit.expand,
       children: [
@@ -156,7 +281,7 @@ class EmptyStageHome extends StatelessWidget {
               center: const Alignment(-0.7, -0.75),
               radius: 1.1,
               colors: <Color>[
-                tint?.withAlpha(0x1E) ?? tokens.accentColor.withAlpha(0x22),
+                Color(palette.primaryGlowArgb),
                 const Color(0x000D0D0D),
               ],
             ),
@@ -168,7 +293,7 @@ class EmptyStageHome extends StatelessWidget {
               center: const Alignment(0.75, 0.7),
               radius: 1.15,
               colors: <Color>[
-                tint?.withAlpha(0x14) ?? tokens.accentSoftColor.withAlpha(0x16),
+                Color(palette.secondaryGlowArgb),
                 const Color(0x000D0D0D),
               ],
             ),
@@ -338,6 +463,7 @@ class _RecentWatchSection extends StatelessWidget {
   const _RecentWatchSection({
     required this.entries,
     required this.entryLimit,
+    required this.gridLayout,
     required this.thumbnails,
     required this.onOpen,
     required this.onRemove,
@@ -345,6 +471,7 @@ class _RecentWatchSection extends StatelessWidget {
 
   final List<RecentWatchEntry> entries;
   final int entryLimit;
+  final HomePosterGridLayout gridLayout;
   final Map<String, File> thumbnails;
   final ValueChanged<RecentWatchEntry> onOpen;
   final ValueChanged<RecentWatchEntry> onRemove;
@@ -352,30 +479,32 @@ class _RecentWatchSection extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final tokens = VelaAppearanceScope.of(context);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+    final header = Row(
       children: <Widget>[
-        Row(
-          children: <Widget>[
-            Icon(Icons.history_rounded, size: 16, color: tokens.accentColor),
-            const SizedBox(width: 8),
-            const Text(
-              '最近观看',
-              style: TextStyle(
-                color: Colors.white,
-                fontSize: 14,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-            const SizedBox(width: 8),
-            Text(
-              '${entries.length}',
-              style: const TextStyle(color: Colors.white38, fontSize: 12),
-            ),
-          ],
+        Icon(Icons.history_rounded, size: 16, color: tokens.accentColor),
+        const SizedBox(width: 8),
+        const Text(
+          '最近观看',
+          style: TextStyle(
+            color: Colors.white,
+            fontSize: 14,
+            fontWeight: FontWeight.w600,
+          ),
         ),
-        const SizedBox(height: 10),
-        if (entries.isEmpty)
+        const SizedBox(width: 8),
+        Text(
+          '${entries.length}',
+          style: const TextStyle(color: Colors.white38, fontSize: 12),
+        ),
+      ],
+    );
+
+    if (entries.isEmpty) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          header,
+          const SizedBox(height: 10),
           Container(
             width: double.infinity,
             padding: const EdgeInsets.all(22),
@@ -388,41 +517,51 @@ class _RecentWatchSection extends StatelessWidget {
               '暂无观看记录',
               style: TextStyle(color: Colors.white38, fontSize: 12.5),
             ),
-          )
-        else
-          LayoutBuilder(
-            builder: (context, constraints) {
-              const gap = 14.0;
-              final width = constraints.maxWidth;
-              final columns = ((width + gap) ~/ (176 + gap)).clamp(1, 4);
-              final cardWidth = math.max(
-                0.0,
-                (width - gap * (columns - 1)) / columns,
-              );
-              return Wrap(
-                spacing: gap,
-                runSpacing: gap,
-                children: <Widget>[
-                  for (final entry in entries.take(entryLimit))
-                    SizedBox(
-                      key: ValueKey(entry.locator),
-                      width: cardWidth,
-                      child: VelaPosterCard(
-                        title: entry.homeTitle,
-                        subtitle: _formatSubtitle(entry),
-                        posterFile: thumbnails['bgm_${entry.bangumiCoverKey}'],
-                        fallbackThumbnailFile: thumbnails[entry.thumbnailKey],
-                        progress: entry.progress,
-                        onTap: () => onOpen(entry),
-                        onDelete: () => onRemove(entry),
-                      ),
-                    ),
-                ],
-              );
-            },
+          ),
+        ],
+      );
+    }
+
+    final posterWrap = Wrap(
+      spacing: gridLayout.gap,
+      runSpacing: gridLayout.gap,
+      children: <Widget>[
+        for (final entry in entries.take(entryLimit))
+          SizedBox(
+            key: ValueKey(entry.locator),
+            width: gridLayout.cardWidth,
+            child: VelaPosterCard(
+              title: entry.homeTitle,
+              subtitle: _formatSubtitle(entry),
+              posterFile: thumbnails['bgm_${entry.bangumiCoverKey}'],
+              fallbackThumbnailFile: thumbnails[entry.thumbnailKey],
+              progress: entry.progress,
+              posterAspectRatio: gridLayout.posterAspectRatio,
+              onTap: () => onOpen(entry),
+              onDelete: () => onRemove(entry),
+            ),
           ),
       ],
     );
+
+    final content = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        header,
+        const SizedBox(height: 10),
+        posterWrap,
+      ],
+    );
+
+    if (gridLayout.centered) {
+      return Center(
+        child: SizedBox(
+          width: gridLayout.gridWidth + 0.5,
+          child: content,
+        ),
+      );
+    }
+    return content;
   }
 
   static String _formatSubtitle(RecentWatchEntry entry) {

@@ -18,23 +18,28 @@ class HomeCoverTransitionHandle {
   void dismiss() {
     if (_dismissed) return;
     _dismissed = true;
+    if (identical(HomeCoverTransitionOverlay._activeHandle, this)) {
+      HomeCoverTransitionOverlay._activeHandle = null;
+    }
     if (_entry.mounted) {
       _entry.remove();
     }
   }
 }
 
-/// Experimental non-blocking zoom + fade-out cover transition inserted into the
-/// root [Overlay] when a home shelf card is clicked.
+/// Non-blocking zoom + fade-out cover transition inserted into the root
+/// [Overlay] when a home shelf card is clicked.
 ///
 /// The playback open callback is dispatched synchronously at 0ms by the caller;
-/// this layer only renders a brief pure-[IgnorePointer] visual bridge (~220ms)
-/// and removes its [OverlayEntry] and disposes its controller upon completion
-/// or early teardown.
+/// this layer wraps its GPU-friendly [FadeTransition] + [ScaleTransition] tree
+/// in a [RepaintBoundary] (200ms, `Curves.easeOutQuart`), reuses an already
+/// decoded [ImageProvider] when available, and removes its [OverlayEntry]
+/// cleanly on completion, rapid replacement, or early host teardown.
 class HomeCoverTransitionOverlay {
   const HomeCoverTransitionOverlay._();
 
-  static const Duration defaultDuration = Duration(milliseconds: 220);
+  static const Duration defaultDuration = Duration(milliseconds: 200);
+  static HomeCoverTransitionHandle? _activeHandle;
 
   /// Inserts a non-blocking cover zoom+fade transition into [overlay].
   /// Returns `null` if [overlay] is null/unmounted or [sourceRect] is empty.
@@ -42,6 +47,7 @@ class HomeCoverTransitionOverlay {
     required OverlayState? overlay,
     required Rect sourceRect,
     File? coverFile,
+    ImageProvider? coverImageProvider,
     bool alignTopCenter = false,
     Color accentColor = const Color(0xFFFB7299),
     BorderRadiusGeometry borderRadius = const BorderRadius.all(
@@ -53,11 +59,15 @@ class HomeCoverTransitionOverlay {
     if (overlay == null || !overlay.mounted || sourceRect.isEmpty) {
       return null;
     }
+    _activeHandle?.dismiss();
+    _activeHandle = null;
+
     late final HomeCoverTransitionHandle handle;
     final entry = OverlayEntry(
       builder: (context) => _HomeCoverTransitionLayer(
         sourceRect: sourceRect,
         coverFile: coverFile,
+        coverImageProvider: coverImageProvider,
         alignTopCenter: alignTopCenter,
         accentColor: accentColor,
         borderRadius: borderRadius,
@@ -69,6 +79,7 @@ class HomeCoverTransitionOverlay {
       ),
     );
     handle = HomeCoverTransitionHandle._(entry);
+    _activeHandle = handle;
     overlay.insert(entry);
     return handle;
   }
@@ -78,6 +89,7 @@ class _HomeCoverTransitionLayer extends StatefulWidget {
   const _HomeCoverTransitionLayer({
     required this.sourceRect,
     required this.coverFile,
+    required this.coverImageProvider,
     required this.alignTopCenter,
     required this.accentColor,
     required this.borderRadius,
@@ -87,6 +99,7 @@ class _HomeCoverTransitionLayer extends StatefulWidget {
 
   final Rect sourceRect;
   final File? coverFile;
+  final ImageProvider? coverImageProvider;
   final bool alignTopCenter;
   final Color accentColor;
   final BorderRadiusGeometry borderRadius;
@@ -106,7 +119,29 @@ class _HomeCoverTransitionLayerState extends State<_HomeCoverTransitionLayer>
   );
   late final CurvedAnimation _curved = CurvedAnimation(
     parent: _controller,
-    curve: Curves.easeOutCubic,
+    curve: Curves.easeOutQuart,
+  );
+  late final Animation<double> _cardScale = _curved.drive(
+    Tween<double>(begin: 1.0, end: 1.12),
+  );
+  late final Animation<double> _cardOpacity = _curved.drive(
+    Tween<double>(begin: 1.0, end: 0.0),
+  );
+  late final Animation<double> _scrimOpacity = _controller.drive(
+    TweenSequence<double>(<TweenSequenceItem<double>>[
+      TweenSequenceItem<double>(
+        tween: Tween<double>(begin: 0.0, end: 0.42).chain(
+          CurveTween(curve: Curves.easeOut),
+        ),
+        weight: 35,
+      ),
+      TweenSequenceItem<double>(
+        tween: Tween<double>(begin: 0.42, end: 0.0).chain(
+          CurveTween(curve: Curves.easeInOutCubic),
+        ),
+        weight: 65,
+      ),
+    ]),
   );
   bool _finished = false;
 
@@ -118,7 +153,7 @@ class _HomeCoverTransitionLayerState extends State<_HomeCoverTransitionLayer>
   }
 
   void _handleStatus(AnimationStatus status) {
-    if (status == AnimationStatus.completed && !_finished) {
+    if (status == AnimationStatus.completed && !_finished && mounted) {
       _finished = true;
       widget.onFinished();
     }
@@ -126,6 +161,7 @@ class _HomeCoverTransitionLayerState extends State<_HomeCoverTransitionLayer>
 
   @override
   void dispose() {
+    _finished = true;
     _controller.removeStatusListener(_handleStatus);
     _curved.dispose();
     _controller.dispose();
@@ -134,55 +170,55 @@ class _HomeCoverTransitionLayerState extends State<_HomeCoverTransitionLayer>
 
   @override
   Widget build(BuildContext context) {
-    final coverFile = widget.coverFile;
+    final ImageProvider? imageProvider = widget.coverImageProvider ??
+        (widget.coverFile != null ? FileImage(widget.coverFile!) : null);
     return Positioned.fill(
-      child: IgnorePointer(
-        key: const ValueKey<String>('home-cover-transition-overlay'),
-        child: Stack(
-          children: <Widget>[
-            Positioned.fromRect(
-              rect: widget.sourceRect,
-              child: AnimatedBuilder(
-                animation: _curved,
-                builder: (context, child) {
-                  final t = _curved.value;
-                  final scale = 1.0 + 0.16 * t;
-                  final opacity = (1.0 - t).clamp(0.0, 1.0);
-                  return Opacity(
-                    opacity: opacity,
-                    child: Transform.scale(
-                      scale: scale,
-                      alignment: Alignment.center,
-                      child: child,
-                    ),
-                  );
-                },
-                child: ClipRRect(
-                  borderRadius: widget.borderRadius,
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF1B1D23),
+      child: RepaintBoundary(
+        child: IgnorePointer(
+          key: const ValueKey<String>('home-cover-transition-overlay'),
+          child: Stack(
+            fit: StackFit.expand,
+            children: <Widget>[
+              FadeTransition(
+                opacity: _scrimOpacity,
+                child: const ColoredBox(color: Color(0xFF0A0B0F)),
+              ),
+              Positioned.fromRect(
+                rect: widget.sourceRect,
+                child: FadeTransition(
+                  opacity: _cardOpacity,
+                  child: ScaleTransition(
+                    scale: _cardScale,
+                    alignment: Alignment.center,
+                    child: ClipRRect(
                       borderRadius: widget.borderRadius,
-                      border: Border.all(
-                        color: widget.accentColor.withValues(alpha: 0.45),
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF1B1D23),
+                          borderRadius: widget.borderRadius,
+                          border: Border.all(
+                            color: widget.accentColor.withValues(alpha: 0.45),
+                          ),
+                        ),
+                        child: imageProvider == null
+                            ? const ColoredBox(color: Color(0xFF1B1D23))
+                            : Image(
+                                image: imageProvider,
+                                fit: BoxFit.cover,
+                                alignment: widget.alignTopCenter
+                                    ? Alignment.topCenter
+                                    : Alignment.center,
+                                gaplessPlayback: true,
+                                errorBuilder: (_, _, _) =>
+                                    const ColoredBox(color: Color(0xFF1B1D23)),
+                              ),
                       ),
                     ),
-                    child: coverFile == null
-                        ? const ColoredBox(color: Color(0xFF1B1D23))
-                        : Image.file(
-                            coverFile,
-                            fit: BoxFit.cover,
-                            alignment: widget.alignTopCenter
-                                ? Alignment.topCenter
-                                : Alignment.center,
-                            errorBuilder: (_, _, _) =>
-                                const ColoredBox(color: Color(0xFF1B1D23)),
-                          ),
                   ),
                 ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
