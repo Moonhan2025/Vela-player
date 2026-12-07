@@ -157,6 +157,10 @@ void main() {
         MediaTitleSanitizer.buildSearchCandidates('孤独摇滚！'),
         const <String>['孤独摇滚！', '孤独摇滚'],
       );
+      expect(
+        MediaTitleSanitizer.buildSearchCandidates("BanG Dream! It's MyGO!"),
+        const <String>["BanG Dream! It's MyGO!"],
+      );
 
       final fromRawPath = MediaTitleSanitizer.buildSearchCandidates(
         r'D:\SecretFolder\【7月】NUKITASHI住在拔作岛上的我该如何是好？ 03【青蓝岛 ver.】.mp4',

@@ -1196,7 +1196,10 @@ abstract final class MediaTitleSanitizer {
       addCandidate(clean);
     } else {
       addCandidate(clean);
-      final strippedPunct = clean.replaceFirst(_trailingQueryPunctRegex, '').trim();
+      final hasCjk = clean.runes.any(_isCjkRune);
+      final strippedPunct = hasCjk
+          ? clean.replaceFirst(_trailingQueryPunctRegex, '').trim()
+          : clean.replaceFirst(RegExp(r'[？?！]+$'), '').trim();
       if (strippedPunct.isNotEmpty) {
         addCandidate(strippedPunct);
       }
