@@ -114,14 +114,14 @@ Uint8List _solidRgba(int r, int g, int b, {int width = 8, int height = 8}) {
 void main() {
   group('W2B Red-Green Dead-End Repros', () {
     testWidgets(
-      'Dead-end 1: 4x2 grid in 1536x864 and 1920x1000 fits completely inside viewport without clipping',
+      'Dead-end 1: 5x2 grid in 1536x864 and 1920x1000 fits completely inside viewport without clipping',
       (tester) async {
         for (final size in const <Size>[Size(1536, 864), Size(1920, 1000)]) {
           await tester.binding.setSurfaceSize(size);
           final controller = _TestWindowController(
             windowState: const WindowStateSnapshot(isMaximized: true),
           );
-          for (var i = 1; i <= 8; i++) {
+          for (var i = 1; i <= 10; i++) {
             await controller.historyStore.upsert(_makeRecentEntry(i));
           }
 
@@ -138,7 +138,7 @@ void main() {
           await tester.pump();
 
           final cards = find.byType(VelaPosterCard);
-          expect(cards, findsNWidgets(8));
+          expect(cards, findsNWidgets(10));
           final firstTop = tester.getTopLeft(cards.first).dy;
           final lastBottom = tester.getBottomRight(cards.last).dy;
           expect(
@@ -315,49 +315,95 @@ void main() {
       expect(layout.centered, isFalse);
     });
 
-    test('expanded 4x2 scales smoothly across 1920x1080, 1706x960, 1536x864 and caps at 2560x1440', () {
-      for (final (w, h) in const <(double, double)>[
-        (1920, 1080),
-        (1706, 960),
-        (1536, 864),
-        (1920, 1000),
-      ]) {
-        final layout = computeHomePosterGridLayout(
-          viewportWidth: w,
-          viewportHeight: h,
-          isExpanded: true,
-          itemCount: 8,
-        );
-        expect(layout.contentMaxWidth, 1320.0);
-        expect(layout.columns, 4);
-        expect(layout.rows, 2);
-        expect(layout.posterAspectRatio, 0.72);
-        expect(layout.cardWidth, lessThan(319.5));
-        expect(layout.centered, isTrue);
+    test('expanded <= 4 items keeps 4 columns without needless shrinking', () {
+      final layout = computeHomePosterGridLayout(
+        viewportWidth: 1920,
+        viewportHeight: 1080,
+        isExpanded: true,
+        itemCount: 4,
+      );
+      expect(layout.contentMaxWidth, 1320.0);
+      expect(layout.columns, 4);
+      expect(layout.rows, 1);
+      expect(layout.cardWidth, closeTo(319.5, 0.01));
+      expect(layout.centered, isFalse);
+    });
 
-        final estimatedTotalHeight =
-            64.0 + 228.0 + 2 * (layout.posterHeight + 74.0) + layout.gap;
-        expect(
-          estimatedTotalHeight,
-          lessThanOrEqualTo(h + 0.01),
-          reason: 'Total height must fit within ${w}x$h',
-        );
+    test('expanded 5 items promotes to 5x1 single row without orphan second row', () {
+      final layout = computeHomePosterGridLayout(
+        viewportWidth: 1920,
+        viewportHeight: 1080,
+        isExpanded: true,
+        itemCount: 5,
+      );
+      expect(layout.contentMaxWidth, 1320.0);
+      expect(layout.columns, 5);
+      expect(layout.rows, 1);
+      expect(layout.cardWidth, closeTo(252.8, 0.01));
+      expect(layout.gridWidth, closeTo(1320.0, 0.01));
+      expect(layout.centered, isFalse);
+    });
+
+    test('expanded 5x2 scales smoothly across 1920x1080, 1706x960, 1536x864 and caps at 2560x1440', () {
+      expect(RecentThumbCache.homeEntryLimit, 10);
+
+      final fhd10 = computeHomePosterGridLayout(
+        viewportWidth: 1920,
+        viewportHeight: 1080,
+        isExpanded: true,
+        itemCount: 10,
+      );
+      expect(fhd10.columns, 5);
+      expect(fhd10.rows, 2);
+      expect(fhd10.cardWidth, closeTo(225.36, 0.01));
+      expect(fhd10.gridWidth, closeTo(1182.8, 0.01));
+      expect(fhd10.centered, isTrue);
+
+      for (final itemCount in const <int>[8, 10]) {
+        for (final (w, h) in const <(double, double)>[
+          (1920, 1080),
+          (1706, 960),
+          (1536, 864),
+          (1920, 1000),
+        ]) {
+          final layout = computeHomePosterGridLayout(
+            viewportWidth: w,
+            viewportHeight: h,
+            isExpanded: true,
+            itemCount: itemCount,
+          );
+          expect(layout.contentMaxWidth, 1320.0);
+          expect(layout.columns, 5);
+          expect(layout.rows, 2);
+          expect(layout.posterAspectRatio, 0.72);
+          expect(layout.cardWidth, lessThan(252.8));
+          expect(layout.centered, isTrue);
+
+          final estimatedTotalHeight =
+              64.0 + 228.0 + 2 * (layout.posterHeight + 74.0) + layout.gap;
+          expect(
+            estimatedTotalHeight,
+            lessThanOrEqualTo(h + 0.01),
+            reason: 'Total height must fit within ${w}x$h for $itemCount items',
+          );
+        }
       }
 
       final large = computeHomePosterGridLayout(
         viewportWidth: 2560,
         viewportHeight: 1440,
         isExpanded: true,
-        itemCount: 8,
+        itemCount: 10,
       );
-      expect(large.columns, 4);
+      expect(large.columns, 5);
       expect(large.rows, 2);
-      expect(large.cardWidth, closeTo(319.5, 0.01));
+      expect(large.cardWidth, closeTo(252.8, 0.01));
+      expect(large.gridWidth, closeTo(1320.0, 0.01));
       expect(large.centered, isFalse);
     });
 
     testWidgets(
-      'EmptyStageHome renders centered 4x2 grid without bottom clipping at 1920x1080, 1706x960, and 1536x864',
+      'EmptyStageHome renders centered 5x2 grid without bottom clipping at 1920x1080, 1706x960, and 1536x864',
       (tester) async {
         for (final size in const <Size>[
           Size(1920, 1080),
@@ -366,7 +412,7 @@ void main() {
         ]) {
           await tester.binding.setSurfaceSize(size);
           final controller = _TestWindowController();
-          for (var i = 1; i <= 8; i++) {
+          for (var i = 1; i <= 12; i++) {
             await controller.historyStore.upsert(_makeRecentEntry(i));
           }
 
@@ -385,7 +431,7 @@ void main() {
           final cards = tester.widgetList<VelaPosterCard>(
             find.byType(VelaPosterCard),
           );
-          expect(cards, hasLength(8));
+          expect(cards, hasLength(10));
 
           final rects = cards
               .map((card) => tester.getRect(find.byWidget(card)))
@@ -393,22 +439,87 @@ void main() {
           final topYs = rects.map((r) => r.top.round()).toSet();
           final leftXs = rects.map((r) => r.left.round()).toSet();
           expect(topYs, hasLength(2));
-          expect(leftXs, hasLength(4));
+          expect(leftXs, hasLength(5));
           expect(rects.last.bottom, lessThanOrEqualTo(size.height - 20.0));
 
           final rowLeft = rects.first.left;
-          final rowRight = rects[3].right;
+          final rowRight = rects[4].right;
           final rightMargin = size.width - rowRight;
           expect(
             (rowLeft - rightMargin).abs(),
             lessThanOrEqualTo(2.0),
-            reason: '4x2 grid must stay horizontally centered at $size',
+            reason: '5x2 grid must stay horizontally centered at $size',
           );
 
           await tester.pumpWidget(const SizedBox.shrink());
           controller.dispose();
         }
         await tester.binding.setSurfaceSize(null);
+      },
+    );
+
+    testWidgets(
+      'EmptyStageHome renders 5x1 for 5 entries and 5+3 for 8 entries at 1920x1080',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(1920, 1080));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        // 5 entries -> 5x1 single row
+        final c5 = _TestWindowController();
+        for (var i = 1; i <= 5; i++) {
+          await c5.historyStore.upsert(_makeRecentEntry(i));
+        }
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: EmptyStageHome(
+                controller: c5,
+                backgroundTexture: HomeBackgroundTexture.pure,
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        final rects5 = tester
+            .widgetList<VelaPosterCard>(find.byType(VelaPosterCard))
+            .map((card) => tester.getRect(find.byWidget(card)))
+            .toList(growable: false);
+        expect(rects5, hasLength(5));
+        expect(rects5.map((r) => r.top.round()).toSet(), hasLength(1));
+        expect(rects5.map((r) => r.left.round()).toSet(), hasLength(5));
+        expect(rects5.last.bottom, lessThanOrEqualTo(1080.0 - 20.0));
+        await tester.pumpWidget(const SizedBox.shrink());
+        c5.dispose();
+
+        // 8 entries -> 5+3 two rows
+        final c8 = _TestWindowController();
+        for (var i = 1; i <= 8; i++) {
+          await c8.historyStore.upsert(_makeRecentEntry(i));
+        }
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: EmptyStageHome(
+                controller: c8,
+                backgroundTexture: HomeBackgroundTexture.pure,
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        final rects8 = tester
+            .widgetList<VelaPosterCard>(find.byType(VelaPosterCard))
+            .map((card) => tester.getRect(find.byWidget(card)))
+            .toList(growable: false);
+        expect(rects8, hasLength(8));
+        final rowTops8 = rects8.map((r) => r.top.round()).toList();
+        final uniqueTops8 = rowTops8.toSet().toList()..sort();
+        expect(uniqueTops8, hasLength(2));
+        expect(rowTops8.where((y) => y == uniqueTops8.first), hasLength(5));
+        expect(rowTops8.where((y) => y == uniqueTops8.last), hasLength(3));
+        expect(rects8.last.bottom, lessThanOrEqualTo(1080.0 - 20.0));
+        await tester.pumpWidget(const SizedBox.shrink());
+        c8.dispose();
       },
     );
   });

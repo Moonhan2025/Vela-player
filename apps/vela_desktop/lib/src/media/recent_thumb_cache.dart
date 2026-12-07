@@ -38,7 +38,7 @@ class RecentThumbCache {
         : '$dirPath${Platform.pathSeparator}';
   }
 
-  static const int homeEntryLimit = 8;
+  static const int homeEntryLimit = 10;
   static const int defaultMaxTotalBytes = 32 * 1024 * 1024;
   static const int defaultMaxImageDimension = 720;
 

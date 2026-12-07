@@ -47,8 +47,10 @@ class HomePosterGridLayout {
 
 /// Computes the home poster grid layout under both width and viewport-height
 /// constraints. Default (`!isExpanded`) 4x1 sizing stays identical to v0.10.4;
-/// expanded 4x2 grids (`isExpanded && itemCount > 4`) scale down smoothly so
-/// the Hero card and both poster rows remain completely visible without clipping.
+/// expanded grids (`isExpanded`) keep 4x1 for `<= 4` items, promote `5` items to
+/// a single 5x1 row, and lay out `6..10` items in a 5x2 grid that scales down
+/// smoothly so the Hero card and both poster rows remain completely visible
+/// without clipping.
 HomePosterGridLayout computeHomePosterGridLayout({
   required double viewportWidth,
   required double viewportHeight,
@@ -102,9 +104,9 @@ HomePosterGridLayout computeHomePosterGridLayout({
   }
 
   const minExpandedCardWidth = 96.0;
-  final columns = availableWidth >= 4 * minExpandedCardWidth + 3 * gap
-      ? 4
-      : ((availableWidth + gap) ~/ (minExpandedCardWidth + gap)).clamp(1, 4);
+  final columns = availableWidth >= 5 * minExpandedCardWidth + 4 * gap
+      ? 5
+      : ((availableWidth + gap) ~/ (minExpandedCardWidth + gap)).clamp(1, 5);
   final rows = (itemCount / columns).ceil();
   final widthCardWidth = math.max(
     0.0,
