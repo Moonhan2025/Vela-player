@@ -698,129 +698,217 @@ ready.catch((error) => {
         ? Duration.zero
         : effectiveDeadline - effectiveDeadline ~/ 4;
     final startedAt = _clock();
-    final candidates = <_EpisodeCandidate>[];
     final title = (fallbackTitle ?? '').trim();
+    final plan = _buildSearchPlan(title, fileName, extraTitles);
+    final seenEpisodeKeys = <String>{};
+    final scoredPool = <({
+      _EpisodeCandidate candidate,
+      List<DanmakuComment> comments,
+      DanmakuMatchScore score,
+    })>[];
+    var discoveredAnyCandidate = false;
+
+    Future<void> evaluateBatch(List<_EpisodeCandidate> batch) async {
+      if (batch.isEmpty || !_isCurrent(generation)) return;
+      discoveredAnyCandidate = true;
+      final uniqueBatch = <_EpisodeCandidate>[];
+      for (final candidate in batch) {
+        final key = '${candidate.server.url}|${candidate.episodeId}';
+        if (seenEpisodeKeys.add(key)) {
+          uniqueBatch.add(candidate);
+        }
+      }
+      if (uniqueBatch.isEmpty) return;
+
+      final scores = <_EpisodeCandidate, DanmakuMatchScore>{
+        for (final candidate in uniqueBatch)
+          candidate: _scoreCandidate(
+            candidate,
+            queryTitle: plan.scoringQueryTitle,
+            queryAliases: plan.queryAliases,
+            episodeNumber: fallbackEpisodeNumber,
+            durationSeconds: videoDurationSeconds,
+          ),
+      };
+      final ranked = uniqueBatch.indexed.toList()
+        ..sort((a, b) {
+          final scoreOrder =
+              scores[b.$2]!.totalScore.compareTo(scores[a.$2]!.totalScore);
+          return scoreOrder == 0 ? a.$1.compareTo(b.$1) : scoreOrder;
+        });
+      final fetched = await Future.wait(
+        ranked.take(6).map((entry) async {
+          final candidate = entry.$2;
+          final budget = _remainingBudget(
+            startedAt,
+            effectiveDeadline,
+            commentRequestTimeout,
+          );
+          final outcome = await _guarded(
+            generation,
+            candidate.server,
+            budget,
+            (timeout) => _fetchCommentsOn(
+              candidate.server,
+              candidate.episodeId,
+              sourceId: sourceId,
+              timeout: timeout,
+            ),
+          );
+          return (
+            candidate: candidate,
+            comments: outcome.value ?? const <DanmakuComment>[],
+            score: scores[candidate]!,
+          );
+        }),
+      );
+      if (!_isCurrent(generation)) return;
+      scoredPool.addAll(fetched);
+    }
+
+    ({
+      _EpisodeCandidate candidate,
+      List<DanmakuComment> comments,
+      DanmakuMatchScore score,
+    })? bestFromPool() {
+      ({
+        _EpisodeCandidate candidate,
+        List<DanmakuComment> comments,
+        DanmakuMatchScore score,
+      })? best;
+      for (final entry in scoredPool) {
+        if (entry.comments.isEmpty) continue;
+        if (best == null) {
+          best = entry;
+          continue;
+        }
+        final cmp = entry.score.totalScore.compareTo(best.score.totalScore);
+        if (cmp > 0 ||
+            (cmp == 0 && entry.comments.length > best.comments.length)) {
+          best = entry;
+        }
+      }
+      return best;
+    }
+
     if (fallbackEpisodeNumber != null) {
       // Episode-number-verified candidates (absolute or season-mapped) are the
       // only trustworthy pool for TV episodes: server-side hash/filename
       // "matches" can point at a neighbouring episode (e.g. dandanplay episode
       // 4 vs the correct season-2 episode 6 for absolute 20).
-      candidates.addAll(
-        await _resolveViaSearch(
+      if (plan.tier1.isNotEmpty) {
+        final tier1Candidates = await _resolveViaSearch(
           generation: generation,
-          titles: _searchTitles(title, fileName, extraTitles),
+          titles: plan.tier1,
+          matchTitles: plan.matchTitles,
           episodeNumber: fallbackEpisodeNumber,
           startedAt: startedAt,
           deadline: effectiveDiscoveryDeadline,
           episodeDeadline: effectiveDeadline,
-        ),
-      );
-    }
-    if (candidates.isEmpty) {
-      candidates.addAll(
-        await _matchAcrossServers(
-          generation: generation,
-          fileName: fileName,
-          fileHash16Mb: fileHash16Mb,
-          fileSizeBytes: fileSizeBytes,
-          videoDurationSeconds: videoDurationSeconds,
-          startedAt: startedAt,
-          deadline: effectiveDiscoveryDeadline,
-        ),
-      );
-    }
-
-    if (candidates.isEmpty) return null;
-
-    final queryTitles = _searchTitles(title, fileName, extraTitles);
-    final scores = <_EpisodeCandidate, double>{
-      for (final candidate in candidates)
-        candidate: _scoreCandidate(
-          candidate,
-          queryTitles,
-          fallbackEpisodeNumber,
-          videoDurationSeconds,
-        ),
-    };
-    final ranked = candidates.indexed.toList()
-      ..sort((a, b) {
-        final scoreOrder = scores[b.$2]!.compareTo(scores[a.$2]!);
-        return scoreOrder == 0 ? a.$1.compareTo(b.$1) : scoreOrder;
-      });
-    final fetched = await Future.wait(
-      ranked.take(6).map((entry) async {
-        final candidate = entry.$2;
-        final budget = _remainingBudget(
-          startedAt,
-          effectiveDeadline,
-          commentRequestTimeout,
         );
-        final outcome = await _guarded(
-          generation,
-          candidate.server,
-          budget,
-          (timeout) => _fetchCommentsOn(
-            candidate.server,
-            candidate.episodeId,
-            sourceId: sourceId,
-            timeout: timeout,
-          ),
-        );
-        return (
-          candidate: candidate,
-          comments: outcome.value ?? const <DanmakuComment>[],
-        );
-      }),
-    );
+        await evaluateBatch(tier1Candidates);
+      }
 
-    if (!_isCurrent(generation)) return null;
-    _EpisodeCandidate? best;
-    List<DanmakuComment>? bestComments;
-    for (final entry in fetched) {
-      if (entry.comments.isEmpty) continue;
-      if (best == null ||
-          (scores[best] == scores[entry.candidate] &&
-              entry.comments.length > bestComments!.length)) {
-        best = entry.candidate;
-        bestComments = entry.comments;
+      var currentBest = bestFromPool();
+      if ((currentBest == null || !currentBest.score.isHighConfidence) &&
+          _isCurrent(generation)) {
+        for (final fallbackKeyword in plan.tier2) {
+          if (!_isCurrent(generation)) break;
+          final budget = _remainingBudget(
+            startedAt,
+            effectiveDiscoveryDeadline,
+            searchRequestTimeout,
+          );
+          if (budget <= Duration.zero) break;
+          final tier2Candidates = await _resolveViaSearch(
+            generation: generation,
+            titles: <String>[fallbackKeyword],
+            matchTitles: plan.matchTitles,
+            episodeNumber: fallbackEpisodeNumber,
+            startedAt: startedAt,
+            deadline: effectiveDiscoveryDeadline,
+            episodeDeadline: effectiveDeadline,
+          );
+          await evaluateBatch(tier2Candidates);
+          currentBest = bestFromPool();
+          if (currentBest != null && currentBest.score.isHighConfidence) {
+            break;
+          }
+        }
       }
     }
-    if (best == null || bestComments == null || bestComments.isEmpty) {
+
+    if (!discoveredAnyCandidate && _isCurrent(generation)) {
+      final hashCandidates = await _matchAcrossServers(
+        generation: generation,
+        fileName: fileName,
+        fileHash16Mb: fileHash16Mb,
+        fileSizeBytes: fileSizeBytes,
+        videoDurationSeconds: videoDurationSeconds,
+        startedAt: startedAt,
+        deadline: effectiveDiscoveryDeadline,
+      );
+      await evaluateBatch(hashCandidates);
+    }
+
+    if (!_isCurrent(generation)) return null;
+    final best = bestFromPool();
+    if (best == null || best.comments.isEmpty) {
       return null;
     }
     return DanmuMatchFetchResult(
-      label: best.label,
-      episodeId: best.episodeId,
-      comments: bestComments,
-      serverUrl: best.server.url,
-      serverLabel: best.server.label,
-      bangumiId: best.bangumiId,
-      bangumiTitle: best.bangumiTitle,
+      label: best.candidate.label,
+      episodeId: best.candidate.episodeId,
+      comments: best.comments,
+      serverUrl: best.candidate.server.url,
+      serverLabel: best.candidate.server.label,
+      bangumiId: best.candidate.bangumiId,
+      bangumiTitle: best.candidate.bangumiTitle,
     );
   }
 
-  static double _scoreCandidate(
-    _EpisodeCandidate candidate,
-    List<String> queries,
-    int? episodeNumber,
-    int durationSeconds,
-  ) {
-    var best = 0.0;
-    for (final query in queries.isEmpty ? [''] : queries) {
-      for (final title in [candidate.bangumiTitle ?? '', ...candidate.aliases]) {
-        final score = DanmakuMatchScorer.score(DanmakuMatchScoreInput(
-          queryTitle: query,
-          candidateTitle: _cleanProviderTitle(title),
+  static DanmakuMatchScore _scoreCandidate(
+    _EpisodeCandidate candidate, {
+    required String queryTitle,
+    required List<String> queryAliases,
+    required int? episodeNumber,
+    required int durationSeconds,
+  }) {
+    DanmakuMatchScore? best;
+    for (final title in <String>[candidate.bangumiTitle ?? '', ...candidate.aliases]) {
+      final cleaned = _cleanProviderTitle(title);
+      if (cleaned.isEmpty && (candidate.bangumiTitle ?? '').isNotEmpty) {
+        continue;
+      }
+      final score = DanmakuMatchScorer.score(
+        DanmakuMatchScoreInput(
+          queryTitle: queryTitle,
+          candidateTitle: cleaned,
+          queryAliases: queryAliases,
           queryEpisode: episodeNumber,
           candidateEpisode: candidate.episodeNumber,
           mediaDurationMs: durationSeconds * 1000,
           candidateDurationMs: candidate.durationMs,
           hasHashMatch: candidate.hasHashMatch,
-        ));
-        if (score.totalScore > best) best = score.totalScore;
+        ),
+      );
+      if (best == null || score.totalScore > best.totalScore) {
+        best = score;
       }
     }
-    return best;
+    return best ??
+        DanmakuMatchScorer.score(
+          DanmakuMatchScoreInput(
+            queryTitle: queryTitle,
+            candidateTitle: '',
+            queryAliases: queryAliases,
+            queryEpisode: episodeNumber,
+            candidateEpisode: candidate.episodeNumber,
+            mediaDurationMs: durationSeconds * 1000,
+            candidateDurationMs: candidate.durationMs,
+            hasHashMatch: candidate.hasHashMatch,
+          ),
+        );
   }
 
   /// Fetches danmaku directly for a known `(serverUrl, bangumiId, episodeNumber)`
@@ -1020,31 +1108,131 @@ ready.catch((error) => {
     return out;
   }
 
-  List<String> _searchTitles(
+  static const int _maxSearchKeywords = 4;
+
+  static ({
+    List<String> tier1,
+    List<String> tier2,
+    String scoringQueryTitle,
+    List<String> queryAliases,
+    List<String> matchTitles,
+  }) _buildSearchPlan(
     String primary,
     String fileName, [
     List<String> extraTitles = const <String>[],
   ]) {
-    final titles = <String>[];
-    void add(String? value) {
-      final trimmed = (value ?? '').trim();
-      if (trimmed.isEmpty) return;
-      final key = trimmed.toLowerCase();
-      if (titles.any((t) => t.toLowerCase() == key)) return;
-      titles.add(trimmed);
+    final trimmedPrimary = primary.trim();
+    final fileClaims = MediaTitleSanitizer.parseFilename(fileName);
+    final parsedFileTitle = fileClaims.cleanSeriesTitle.trim();
+
+    final primaryCandidates = trimmedPrimary.isNotEmpty
+        ? MediaTitleSanitizer.buildSearchCandidates(trimmedPrimary)
+        : const <String>[];
+    final fileCandidates = parsedFileTitle.isNotEmpty &&
+            parsedFileTitle.toLowerCase() != trimmedPrimary.toLowerCase()
+        ? MediaTitleSanitizer.buildSearchCandidates(parsedFileTitle)
+        : const <String>[];
+
+    final tier1 = <String>[];
+    final tier2 = <String>[];
+    final seenKeywords = <String>{};
+
+    bool addKeyword(List<String> target, String? raw) {
+      if (seenKeywords.length >= _maxSearchKeywords) return false;
+      final trimmed = (raw ?? '').trim();
+      if (trimmed.isEmpty) return false;
+      if (!seenKeywords.add(trimmed.toLowerCase())) return false;
+      target.add(trimmed);
+      return true;
     }
 
-    add(primary);
-    for (final extra in extraTitles) {
-      add(extra);
+    final cleanExtraTitles = <String>[];
+    final seenExtra = <String>{};
+    for (final raw in extraTitles) {
+      final trimmed = raw.trim();
+      if (trimmed.isEmpty) continue;
+      if (seenExtra.add(trimmed.toLowerCase())) {
+        cleanExtraTitles.add(trimmed);
+      }
     }
-    add(_titleFromFileName(fileName));
-    return titles;
+
+    if (cleanExtraTitles.isNotEmpty) {
+      addKeyword(tier1, cleanExtraTitles.first);
+    }
+    if (primaryCandidates.isNotEmpty) {
+      addKeyword(tier1, primaryCandidates.first);
+    }
+    if (fileCandidates.isNotEmpty) {
+      addKeyword(tier1, fileCandidates.first);
+    }
+    for (final extra in cleanExtraTitles.skip(1)) {
+      addKeyword(tier1, extra);
+    }
+
+    for (final candidate in primaryCandidates.skip(1)) {
+      addKeyword(tier2, candidate);
+    }
+    for (final candidate in fileCandidates.skip(1)) {
+      addKeyword(tier2, candidate);
+    }
+
+    if (tier1.isEmpty && tier2.isEmpty) {
+      addKeyword(tier1, _titleFromFileName(fileName));
+    }
+
+    final rawScoringBase = trimmedPrimary.isNotEmpty
+        ? trimmedPrimary
+        : (parsedFileTitle.isNotEmpty
+              ? parsedFileTitle
+              : (cleanExtraTitles.isNotEmpty
+                    ? cleanExtraTitles.first
+                    : _titleFromFileName(fileName)));
+    final fileSeason = fileClaims.seasonNumber;
+    final scoringQueryTitle = rawScoringBase.isNotEmpty &&
+            fileSeason != null &&
+            fileSeason >= 2 &&
+            MediaTitleSanitizer.extractSeasonHint(rawScoringBase) == null
+        ? '$rawScoringBase S$fileSeason'
+        : rawScoringBase;
+
+    final queryAliases = <String>[];
+    final seenAliases = <String>{};
+    void addAlias(String? raw) {
+      final trimmed = (raw ?? '').trim();
+      if (trimmed.isEmpty) return;
+      if (!seenAliases.add(trimmed.toLowerCase())) return;
+      queryAliases.add(trimmed);
+    }
+
+    for (final extra in cleanExtraTitles) {
+      addAlias(extra);
+    }
+    for (final candidate in primaryCandidates) {
+      addAlias(candidate);
+    }
+    for (final candidate in fileCandidates) {
+      addAlias(candidate);
+    }
+    addAlias(parsedFileTitle);
+
+    final matchTitles = <String>[
+      if (trimmedPrimary.isNotEmpty) trimmedPrimary,
+      ...queryAliases,
+    ];
+
+    return (
+      tier1: tier1,
+      tier2: tier2,
+      scoringQueryTitle: scoringQueryTitle,
+      queryAliases: queryAliases,
+      matchTitles: matchTitles,
+    );
   }
 
   static String _titleFromFileName(String fileName) {
     var value = fileName;
     value = value.replaceAll(RegExp(r'\[[^\]]*\]'), ' ');
+    value = value.replaceAll(RegExp(r'【[^】]*】'), ' ');
     value = value.replaceAll(RegExp(r'\([^)]*\)'), ' ');
     value = value.replaceAll(RegExp(r'（[^）]*）'), ' ');
     value = value.replaceAll(RegExp(r'\.[A-Za-z0-9]{1,5}$'), ' ');
@@ -1055,6 +1243,7 @@ ready.catch((error) => {
   Future<List<_EpisodeCandidate>> _resolveViaSearch({
     required int generation,
     required List<String> titles,
+    List<String>? matchTitles,
     required int episodeNumber,
     required DateTime startedAt,
     required Duration deadline,
@@ -1097,10 +1286,27 @@ ready.catch((error) => {
     }
     if (found.isEmpty) return const <_EpisodeCandidate>[];
 
-    final bases = titles
-        .map(_baseTitleOf)
-        .where((value) => value.isNotEmpty)
-        .toList(growable: false);
+    final bases = <String>[];
+    final seenBases = <String>{};
+    void addBase(String raw) {
+      final base = _baseTitleOf(raw);
+      if (base.isEmpty || !seenBases.add(base)) return;
+      bases.add(base);
+    }
+
+    for (final raw in matchTitles ?? titles) {
+      addBase(raw);
+      final split = MediaTitleSanitizer.splitMixedScriptTitle(raw);
+      if (split != null) {
+        addBase(split.cjkSegment);
+        addBase(split.spacedFullTitle);
+        final latinAlphaNum =
+            split.latinSegment.replaceAll(RegExp(r'[^A-Za-z0-9]'), '');
+        if (latinAlphaNum.length >= 4) {
+          addBase(split.latinSegment);
+        }
+      }
+    }
     // dandanplay proxies often return no aliases, so cluster two ways: direct
     // title/alias matches, plus every candidate sharing a matched base title
     // (covers the same show on another server).
@@ -1254,7 +1460,11 @@ ready.catch((error) => {
       RegExp(r'\bS\d+\s*$', caseSensitive: false),
       ' ',
     );
-    return value.replaceAll(RegExp(r'\s+'), ' ').trim().toLowerCase();
+    return value
+        .replaceAll(RegExp(r'[？?！!]+$'), '')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim()
+        .toLowerCase();
   }
 
   static int _seasonOf(String raw) {
@@ -1305,18 +1515,38 @@ ready.catch((error) => {
     List<String> aliases,
   ) {
     if (queryBase.isEmpty || candidateBase.isEmpty) return false;
-    if (queryBase == candidateBase) return true;
-    if (candidateBase.contains(queryBase) ||
-        queryBase.contains(candidateBase)) {
-      return true;
+    bool matches(String a, String b) {
+      if (a.isEmpty || b.isEmpty) return false;
+      if (a == b) return true;
+      return b.contains(a) || a.contains(b);
+    }
+
+    if (matches(queryBase, candidateBase)) return true;
+    final candidateSplit =
+        MediaTitleSanitizer.splitMixedScriptTitle(candidateBase);
+    if (candidateSplit != null) {
+      final cjk = _baseTitleOf(candidateSplit.cjkSegment);
+      final latin = _baseTitleOf(candidateSplit.latinSegment);
+      final latinAlphaNum =
+          latin.replaceAll(RegExp(r'[^a-z0-9]'), '');
+      if (matches(queryBase, cjk) ||
+          (latinAlphaNum.length >= 4 && matches(queryBase, latin))) {
+        return true;
+      }
     }
     for (final alias in aliases) {
       final aliasBase = _baseTitleOf(alias);
-      if (aliasBase.isEmpty) continue;
-      if (aliasBase == queryBase ||
-          aliasBase.contains(queryBase) ||
-          queryBase.contains(aliasBase)) {
-        return true;
+      if (matches(queryBase, aliasBase)) return true;
+      final aliasSplit = MediaTitleSanitizer.splitMixedScriptTitle(aliasBase);
+      if (aliasSplit != null) {
+        final cjk = _baseTitleOf(aliasSplit.cjkSegment);
+        final latin = _baseTitleOf(aliasSplit.latinSegment);
+        final latinAlphaNum =
+            latin.replaceAll(RegExp(r'[^a-z0-9]'), '');
+        if (matches(queryBase, cjk) ||
+            (latinAlphaNum.length >= 4 && matches(queryBase, latin))) {
+          return true;
+        }
       }
     }
     return false;

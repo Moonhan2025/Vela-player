@@ -299,15 +299,31 @@ class DanmakuSessionCoordinator {
   }
 
   /// Opens the manual danmaku search-and-bind modal pre-filled with the
-  /// parsed series title of the active media.
+  /// Bangumi/manual title when resolved, or the top sanitized candidate for
+  /// mixed-script/raw filenames.
   void openManualDanmakuSearch({bool automatic = false}) {
     if (_disposed) return;
     final item = _currentItem;
-    var keyword = _currentIdentity?.series.title ?? '';
-    if (keyword.trim().isEmpty && item != null) {
-      keyword = LocalFileMediaSourceProvider.parseTitleAndEpisode(
-        p.basenameWithoutExtension(item.locator),
-      ).title;
+    final identity = _currentIdentity;
+    final info = item != null ? _displayInfoForItem(item, identity) : null;
+    var keyword = '';
+    if (info != null &&
+        (info.source == DisplayTitleSource.bangumiMatched ||
+            info.source == DisplayTitleSource.manualOverride) &&
+        info.primaryTitle.trim().isNotEmpty) {
+      keyword = info.primaryTitle.trim();
+    } else {
+      final rawTitle = (identity?.series.title ?? '').trim().isNotEmpty
+          ? identity!.series.title.trim()
+          : (item != null
+                ? LocalFileMediaSourceProvider.parseTitleAndEpisode(
+                    p.basenameWithoutExtension(item.locator),
+                  ).title
+                : '');
+      if (rawTitle.isNotEmpty) {
+        final candidates = MediaTitleSanitizer.buildSearchCandidates(rawTitle);
+        keyword = candidates.isNotEmpty ? candidates.first : rawTitle;
+      }
     }
     _suggestedSearchKeyword = keyword.trim();
     _lastSearchPromptAuto = automatic;
@@ -526,15 +542,25 @@ class DanmakuSessionCoordinator {
 
   static List<String> _extraTitlesFromDisplayInfo(MediaDisplayInfo? info) {
     if (info == null) return const <String>[];
-    if (info.source == DisplayTitleSource.filenameFallback) {
+    if (info.source != DisplayTitleSource.bangumiMatched &&
+        info.source != DisplayTitleSource.manualOverride) {
       return const <String>[];
     }
-    return <String>[
-      info.primaryTitle,
-      if (info.originalTitle != null && info.originalTitle!.trim().isNotEmpty)
-        info.originalTitle!.trim(),
-      ...info.alternateTitles,
-    ];
+    final out = <String>[];
+    final seen = <String>{};
+    void add(String? raw) {
+      final trimmed = (raw ?? '').trim();
+      if (trimmed.isEmpty) return;
+      if (!seen.add(trimmed.toLowerCase())) return;
+      out.add(trimmed);
+    }
+
+    add(info.primaryTitle);
+    add(info.originalTitle);
+    for (final alt in info.alternateTitles) {
+      add(alt);
+    }
+    return List<String>.unmodifiable(out);
   }
 
 
@@ -690,7 +716,8 @@ class DanmakuSessionCoordinator {
     }
 
     final mediaTitle = identity?.series.title ?? parsedName.title;
-    final episodeNumber = identity?.episodeIndex ?? parsedName.episodeNumber;
+    final episodeNumber =
+        identity?.episodeNumber ?? parsedName.episodeNumber ?? identity?.episodeIndex;
     final fileName = p.basenameWithoutExtension(item.locator);
     final bindingKey = DanmakuBindingKey(
       mediaCanonicalId: identity?.series.canonicalId ?? item.id,
@@ -856,18 +883,23 @@ class DanmakuSessionCoordinator {
         warmupElapsed = DateTime.now().difference(warmupStart);
         warmupSettled = true;
         if (!ok) return null;
+        final activeIdentity = _currentIdentity ?? identity;
         final currentExtra = _extraTitlesFromDisplayInfo(
-          _displayInfoForItem(item, identity),
+          _displayInfoForItem(item, activeIdentity),
         );
+        final resolvedExtra =
+            currentExtra.isNotEmpty ? currentExtra : extraTitles;
+        final effectiveTitle =
+            resolvedExtra.isNotEmpty ? resolvedExtra.first : mediaTitle;
         final matched = await _runSeriesOrTitleDanmakuMatch(
           pipeline: pipeline,
           seriesKey: seriesKey,
           fileName: fileName,
-          fileHash16Mb: identity?.partialFileHash16Mb,
+          fileHash16Mb: activeIdentity?.partialFileHash16Mb,
           fileSizeBytes: fileSize,
-          mediaTitle: mediaTitle,
+          mediaTitle: effectiveTitle,
           episodeNumber: episodeNumber,
-          extraTitles: currentExtra.isNotEmpty ? currentExtra : extraTitles,
+          extraTitles: resolvedExtra,
           budget: remainingBudget,
         );
         if (matched == null || matched.comments.isEmpty) return null;
@@ -935,13 +967,15 @@ class DanmakuSessionCoordinator {
       final extraTitles = _extraTitlesFromDisplayInfo(
         _displayInfoForItem(item, _currentIdentity),
       );
+      final effectiveTitle =
+          extraTitles.isNotEmpty ? extraTitles.first : mediaTitle;
       final recovered = await _runSeriesOrTitleDanmakuMatch(
         pipeline: pipeline,
         seriesKey: seriesKey,
         fileName: fileName,
         fileHash16Mb: fileHash16Mb,
         fileSizeBytes: fileSizeBytes,
-        mediaTitle: mediaTitle,
+        mediaTitle: effectiveTitle,
         episodeNumber: episodeNumber,
         extraTitles: extraTitles,
         budget: _danmakuAutoLoad.budgets.totalRemoteBudget,
@@ -995,13 +1029,14 @@ class DanmakuSessionCoordinator {
       return;
     }
 
-    final gen = _danmakuAutoLoad.currentGeneration;
+    final sessionGen = _mediaSessionGeneration;
     await _pendingDanmakuLoad;
-    if (_disposed ||
-        _currentItem?.locator != item.locator ||
-        gen != _danmakuAutoLoad.currentGeneration) {
+    if (!_isCurrentMediaSession(sessionGen) ||
+        !_danmakuLoadStartedForCurrentItem ||
+        _currentItem?.locator != item.locator) {
       return;
     }
+    final gen = _danmakuAutoLoad.currentGeneration;
     if (_danmakuBangumiRetryGeneration == gen) return;
 
     final pipeline = danmakuPipeline;
@@ -1025,7 +1060,7 @@ class DanmakuSessionCoordinator {
     _danmakuBangumiRetryGeneration = gen;
     final ok = await pipeline.ensureSidecarAvailable();
     if (!ok ||
-        _disposed ||
+        !_isCurrentMediaSession(sessionGen) ||
         _currentItem?.locator != item.locator ||
         gen != _danmakuAutoLoad.currentGeneration) {
       return;
@@ -1039,7 +1074,8 @@ class DanmakuSessionCoordinator {
     final parsedName = LocalFileMediaSourceProvider.parseTitleAndEpisode(
       p.basenameWithoutExtension(item.locator),
     );
-    final episodeNumber = identity?.episodeIndex ?? parsedName.episodeNumber;
+    final episodeNumber =
+        identity?.episodeNumber ?? parsedName.episodeNumber ?? identity?.episodeIndex;
     final fileName = p.basenameWithoutExtension(item.locator);
     final fileSize = _safeFileLengthSync(item.locator);
 
@@ -1052,7 +1088,7 @@ class DanmakuSessionCoordinator {
       extraTitles: extraTitles,
       deadlineOverride: _danmakuAutoLoad.budgets.totalRemoteBudget,
     );
-    if (_disposed ||
+    if (!_isCurrentMediaSession(sessionGen) ||
         _currentItem?.locator != item.locator ||
         gen != _danmakuAutoLoad.currentGeneration ||
         matched == null ||

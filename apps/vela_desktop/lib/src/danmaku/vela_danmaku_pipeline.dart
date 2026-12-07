@@ -184,6 +184,7 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
     int fileSizeBytes = 0,
     Duration? mediaDuration,
     bool querySidecarApi = true,
+    List<String> extraTitles = const <String>[],
   }) async {
     final revision = ++_episodeRevision;
     await _loadEpisodeFiles(
@@ -208,6 +209,7 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
           videoDurationSeconds: _mediaDuration.inSeconds,
           fallbackTitle: mediaTitle,
           fallbackEpisodeNumber: episodeNumber,
+          extraTitles: extraTitles,
         );
         if (!_isCurrentEpisode(revision)) return _discardedLoad(episodeKey);
         if (matched != null && matched.comments.isNotEmpty && canQuerySidecar) {

@@ -313,14 +313,23 @@ class DisplayInfoCoordinator {
   ) {
     final map = _displayInfo.value;
     final episodeKey = identity?.episodeKey;
-    if (episodeKey != null && map.containsKey(episodeKey)) {
-      return map[episodeKey];
+    final byEpisode = episodeKey != null ? map[episodeKey] : null;
+    if (byEpisode != null &&
+        byEpisode.source != DisplayTitleSource.filenameFallback) {
+      return byEpisode;
     }
     final displayKey = displayIdentityKeyFor(item.locator);
-    if (map.containsKey(displayKey)) {
-      return map[displayKey];
+    final byDisplay = map[displayKey];
+    if (byDisplay != null &&
+        byDisplay.source != DisplayTitleSource.filenameFallback) {
+      return byDisplay;
     }
-    return map[normalizeLocator(item.locator)];
+    final byLocator = map[normalizeLocator(item.locator)];
+    if (byLocator != null &&
+        byLocator.source != DisplayTitleSource.filenameFallback) {
+      return byLocator;
+    }
+    return byEpisode ?? byDisplay ?? byLocator;
   }
 
   void dispose() {
