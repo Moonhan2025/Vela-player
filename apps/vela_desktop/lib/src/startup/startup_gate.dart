@@ -109,37 +109,41 @@ class _StartupGateState extends State<StartupGate> {
     try {
       final cacheStore = widget.cacheStore;
       if (widget.enableFastPass && cacheStore != null) {
-        final cacheFuture = cacheStore.read();
-        final sigFuture = widget.probe.readSignature(
-          runtimeConfig: widget.controller.runtimeConfig,
-        );
-        final cached = await cacheFuture;
-        final sigResult = await sigFuture;
-        if (!mounted || generation != _probeGeneration) {
-          return;
-        }
-        if (sigResult != null) {
-          final evaluation = StartupEnvFastPassPolicy.evaluate(
-            cached: cached,
-            current: sigResult.signature,
-            nowUtc: _currentNowUtc(),
+        try {
+          final cacheFuture = cacheStore.read();
+          final sigFuture = widget.probe.readSignature(
+            runtimeConfig: widget.controller.runtimeConfig,
           );
-          if (evaluation.allowOptimistic) {
-            StartupTimingRecorder.instance.markGateReady(
-              fastPass: true,
-              nativeProbeMs: sigResult.elapsedMs,
-            );
-            setState(() {
-              _phase = StartupGatePhase.ready;
-            });
-            unawaited(
-              _verifyInBackground(
-                generation,
-                optimisticSignature: sigResult.signature,
-              ),
-            );
+          final (cached, sigResult) = await (cacheFuture, sigFuture).wait;
+          if (!mounted || generation != _probeGeneration) {
             return;
           }
+          if (sigResult != null) {
+            final evaluation = StartupEnvFastPassPolicy.evaluate(
+              cached: cached,
+              current: sigResult.signature,
+              nowUtc: _currentNowUtc(),
+            );
+            if (evaluation.allowOptimistic) {
+              StartupTimingRecorder.instance.markGateReady(
+                fastPass: true,
+                nativeProbeMs: sigResult.elapsedMs,
+              );
+              setState(() {
+                _phase = StartupGatePhase.ready;
+              });
+              unawaited(
+                _verifyInBackground(
+                  generation,
+                  optimisticSignature: sigResult.signature,
+                ),
+              );
+              return;
+            }
+          }
+        } catch (_) {
+          // Fail closed to the full blocking probe when fast-pass cache or
+          // signature lookup fails unexpectedly.
         }
       }
 
@@ -157,14 +161,25 @@ class _StartupGateState extends State<StartupGate> {
         if (cacheStore != null) {
           unawaited(_persistVerifiedCache(cacheStore, snapshot));
         }
-      } else if (cacheStore != null) {
-        unawaited(cacheStore.clear());
+      } else {
+        unawaited(_clearCacheBestEffort(cacheStore));
       }
       setState(() {
         _snapshot = snapshot;
         _phase = snapshot.ready
             ? StartupGatePhase.ready
             : StartupGatePhase.blocked;
+      });
+    } catch (error) {
+      if (!mounted || generation != _probeGeneration) {
+        return;
+      }
+      unawaited(_clearCacheBestEffort(widget.cacheStore));
+      setState(() {
+        _snapshot = StartupEnvironmentSnapshot.probeUnavailable(
+          '启动检测异常：$error',
+        );
+        _phase = StartupGatePhase.blocked;
       });
     } finally {
       _probeInFlight = false;
@@ -175,9 +190,16 @@ class _StartupGateState extends State<StartupGate> {
     int generation, {
     required StartupEnvSignature optimisticSignature,
   }) async {
-    final snapshot = await widget.probe.probe(
-      runtimeConfig: widget.controller.runtimeConfig,
-    );
+    late final StartupEnvironmentSnapshot snapshot;
+    try {
+      snapshot = await widget.probe.probe(
+        runtimeConfig: widget.controller.runtimeConfig,
+      );
+    } catch (error) {
+      snapshot = StartupEnvironmentSnapshot.probeUnavailable(
+        '后台启动复核异常：$error',
+      );
+    }
     final cacheStore = widget.cacheStore;
     if (!mounted || generation != _probeGeneration) {
       return;
@@ -192,9 +214,7 @@ class _StartupGateState extends State<StartupGate> {
       }
       return;
     }
-    if (cacheStore != null) {
-      await cacheStore.clear();
-    }
+    await _clearCacheBestEffort(cacheStore);
     if (!mounted || generation != _probeGeneration) {
       return;
     }
@@ -204,21 +224,32 @@ class _StartupGateState extends State<StartupGate> {
     });
   }
 
+  Future<void> _clearCacheBestEffort(StartupEnvCacheStore? cacheStore) async {
+    if (cacheStore == null) {
+      return;
+    }
+    try {
+      await cacheStore.clear();
+    } catch (_) {
+      // Cache invalidation is best-effort; never interrupt error handling.
+    }
+  }
+
   Future<void> _persistVerifiedCache(
     StartupEnvCacheStore cacheStore,
     StartupEnvironmentSnapshot snapshot, {
     StartupEnvSignature? fallbackSignature,
   }) async {
-    var signature = widget.probe.signatureForSnapshot(snapshot);
-    signature ??= fallbackSignature ??
-        (await widget.probe.readSignature(
-          runtimeConfig: widget.controller.runtimeConfig,
-        ))
-            ?.signature;
-    if (signature == null || !signature.hasRequiredBinaries) {
-      return;
-    }
     try {
+      var signature = widget.probe.signatureForSnapshot(snapshot);
+      signature ??= fallbackSignature ??
+          (await widget.probe.readSignature(
+            runtimeConfig: widget.controller.runtimeConfig,
+          ))
+              ?.signature;
+      if (signature == null || !signature.hasRequiredBinaries) {
+        return;
+      }
       await cacheStore.write(
         StartupEnvCacheRecord(
           signature: signature,

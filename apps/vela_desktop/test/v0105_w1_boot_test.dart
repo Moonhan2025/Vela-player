@@ -343,6 +343,55 @@ void main() {
       expect(tester.takeException(), isNull);
     });
   });
+
+  group('Runner lifecycle regression contract', () {
+    test('FlutterWindow::OnCreate re-initializes alive_ after Win32Window::Create -> Destroy -> OnDestroy and keeps EnableTransparentBackdrop intact', () {
+      final candidatePaths = <String>[
+        p.join('windows', 'runner', 'flutter_window.cpp'),
+        p.join('apps', 'vela_desktop', 'windows', 'runner', 'flutter_window.cpp'),
+      ];
+      final cppFile = candidatePaths
+          .map(File.new)
+          .firstWhere((file) => file.existsSync());
+      final source = cppFile.readAsStringSync();
+
+      final onCreateStart = source.indexOf('bool FlutterWindow::OnCreate()');
+      final enableBackdropStart =
+          source.indexOf('void FlutterWindow::EnableTransparentBackdrop()');
+      expect(onCreateStart, isNonNegative);
+      expect(enableBackdropStart, greaterThan(onCreateStart));
+
+      final onCreateBody = source.substring(onCreateStart, enableBackdropStart);
+      final baseOnCreateIndex = onCreateBody.indexOf('Win32Window::OnCreate()');
+      final aliveReinitIndex = onCreateBody.indexOf(
+        'alive_ = std::make_shared<std::atomic<bool>>(true);',
+      );
+      expect(baseOnCreateIndex, isNonNegative);
+      expect(
+        aliveReinitIndex,
+        greaterThan(baseOnCreateIndex),
+        reason:
+            'Win32Window::Create() calls Destroy() -> OnDestroy() before HWND creation; OnCreate() must issue a fresh alive_ token.',
+      );
+
+      expect(
+        onCreateBody.contains('EnableTransparentBackdrop();'),
+        isTrue,
+      );
+      expect(
+        source.contains('DwmEnableBlurBehindWindow(hwnd, &bb);'),
+        isTrue,
+      );
+      expect(
+        source.contains('startup-env: rejected WINDOW_UNAVAILABLE'),
+        isTrue,
+      );
+      expect(
+        source.contains('startup-env: PostMessageW failed'),
+        isTrue,
+      );
+    });
+  });
 }
 
 class _CountingHistoryStore extends LocalWatchHistoryStore {

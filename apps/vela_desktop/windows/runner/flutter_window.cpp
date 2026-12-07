@@ -289,6 +289,11 @@ bool FlutterWindow::OnCreate() {
     return false;
   }
 
+  // Win32Window::Create() invokes Destroy() -> OnDestroy() before creating
+  // the HWND; issue a fresh lifetime token for this window instance so
+  // previous detached workers stay invalidated while new probes can proceed.
+  alive_ = std::make_shared<std::atomic<bool>>(true);
+
   // Win32Window::Create accepts unsigned DPI-scaled coordinates. Set exact
   // signed physical placement while hidden, before either surface is created.
   if (initial_bounds_) {
@@ -480,6 +485,10 @@ void FlutterWindow::SetupSurfaceChannel() {
           HWND hwnd = GetHandle();
           if (hwnd == nullptr || !alive_ ||
               !alive_->load(std::memory_order_acquire)) {
+            PlanBLog(
+                L"startup-env: rejected WINDOW_UNAVAILABLE hwnd=%p alive=%d",
+                hwnd,
+                (alive_ && alive_->load(std::memory_order_acquire)) ? 1 : 0);
             result->Error("WINDOW_UNAVAILABLE",
                           "Flutter window handle is unavailable");
             return;
@@ -504,6 +513,8 @@ void FlutterWindow::SetupSurfaceChannel() {
                 new StartupEnvProbePayload{request_id, std::move(env_map)};
             if (!::PostMessageW(hwnd, kStartupEnvProbeCompleteMessage, 0,
                                 reinterpret_cast<LPARAM>(payload))) {
+              PlanBLog(L"startup-env: PostMessageW failed err=%lu",
+                       static_cast<unsigned long>(::GetLastError()));
               delete payload;
             }
           }).detach();

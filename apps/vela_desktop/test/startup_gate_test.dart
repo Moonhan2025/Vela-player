@@ -375,6 +375,325 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets(
+    'fast-pass cache read error fails closed to blocking probe and enters ready',
+    (WidgetTester tester) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 720));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final vulkanFile = File(p.join(runtimeDir.path, 'vulkan-1.dll'))
+        ..writeAsBytesSync(<int>[0x4D, 0x5A, 0x01, 0x02]);
+      final rawCacheFile =
+          File(p.join(runtimeDir.path, StartupEnvCacheStore.fileName))
+            ..writeAsStringSync('{}');
+      final throwingCacheStore = StartupEnvCacheStore(
+        file: _ThrowingCacheFile(rawCacheFile, throwOnRead: true),
+      );
+      final probe = StartupEnvironmentProbe(vulkanLoaderPath: vulkanFile.path);
+      final controller = _newRecordingController(runtimeDir);
+      addTearDown(controller.dispose);
+
+      var fullProbeCalls = 0;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (MethodCall call) async {
+        if (call.method == velaStartupSignatureMethod) {
+          return <String, Object?>{
+            'osBuild': 26100,
+            'osUbr': 2314,
+            'gpuDriverFingerprint': 'pci\\ven_10de&dev_2786@32.0.15.6109',
+            'elapsedMs': 1,
+          };
+        }
+        if (call.method == velaStartupProbeMethod) {
+          fullProbeCalls++;
+          return _healthyPayload();
+        }
+        return null;
+      });
+
+      await tester.pumpWidget(
+        StartupGate(
+          controller: controller,
+          cacheStore: throwingCacheStore,
+          probe: probe,
+          disposeController: false,
+          readyBuilder: (_) => MaterialApp(
+            home: VelaShellPage(controller: controller),
+          ),
+        ),
+      );
+
+      for (var i = 0;
+          i < 20 && find.byType(VelaShellPage).evaluate().isEmpty;
+          i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 5)),
+        );
+        await tester.pump();
+      }
+
+      expect(tester.takeException(), isNull);
+      expect(find.byType(StartupProbeWaitingPage), findsNothing);
+      expect(find.byType(StartupErrorPage), findsNothing);
+      expect(find.byType(VelaShellPage), findsOneWidget);
+      expect(fullProbeCalls, 1);
+      expect(controller.initializeCalls, 1);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+    },
+  );
+
+  testWidgets(
+    'unexpected probe exception transitions to StartupErrorPage and retry recovers',
+    (WidgetTester tester) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 720));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final vulkanFile = File(p.join(runtimeDir.path, 'vulkan-1.dll'))
+        ..writeAsBytesSync(<int>[0x4D, 0x5A, 0x01, 0x02]);
+      final controller = _newRecordingController(runtimeDir);
+      addTearDown(controller.dispose);
+
+      var shouldThrow = true;
+      var probeCalls = 0;
+      final probe = _ThrowingStartupProbe(
+        vulkanLoaderPath: vulkanFile.path,
+        onProbe: () async {
+          probeCalls++;
+          if (shouldThrow) {
+            throw StateError('unexpected native probe crash');
+          }
+          return StartupEnvironmentSnapshot.fromNative(
+            _healthyPayload(),
+            libmpvPath: p.join(runtimeDir.path, 'libmpv-2.dll'),
+            libmpvBytes: 4,
+          );
+        },
+      );
+
+      await tester.pumpWidget(
+        StartupGate(
+          controller: controller,
+          probe: probe,
+          disposeController: false,
+          readyBuilder: (_) => MaterialApp(
+            home: VelaShellPage(controller: controller),
+          ),
+        ),
+      );
+
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+
+      expect(tester.takeException(), isNull);
+      expect(find.byType(StartupProbeWaitingPage), findsNothing);
+      expect(find.byType(StartupErrorPage), findsOneWidget);
+      expect(find.text('启动检测异常'), findsOneWidget);
+      expect(find.textContaining('unexpected native probe crash'), findsOneWidget);
+      expect(controller.initializeCalls, 0);
+      expect(probeCalls, 1);
+
+      shouldThrow = false;
+      await tester.tap(find.text('重新检测'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+
+      expect(tester.takeException(), isNull);
+      expect(find.byType(StartupErrorPage), findsNothing);
+      expect(find.byType(VelaShellPage), findsOneWidget);
+      expect(probeCalls, 2);
+      expect(controller.initializeCalls, 1);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+    },
+  );
+
+  testWidgets(
+    'background verification exception after fast-pass clears cache and blocks to StartupErrorPage',
+    (WidgetTester tester) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 720));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final vulkanFile = File(p.join(runtimeDir.path, 'vulkan-1.dll'))
+        ..writeAsBytesSync(<int>[0x4D, 0x5A, 0x01, 0x02]);
+      final cacheFile =
+          File(p.join(runtimeDir.path, StartupEnvCacheStore.fileName));
+      final cacheStore = StartupEnvCacheStore(file: cacheFile);
+      final controller = _newRecordingController(runtimeDir);
+      addTearDown(controller.dispose);
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (MethodCall call) async {
+        if (call.method == velaStartupSignatureMethod) {
+          return <String, Object?>{
+            'osBuild': 26100,
+            'osUbr': 2314,
+            'gpuDriverFingerprint': 'pci\\ven_10de&dev_2786@32.0.15.6109',
+            'elapsedMs': 1,
+          };
+        }
+        return null;
+      });
+
+      final bgCompleter = Completer<StartupEnvironmentSnapshot>();
+      final probe = _ThrowingStartupProbe(
+        vulkanLoaderPath: vulkanFile.path,
+        onProbe: () => bgCompleter.future,
+      );
+
+      final initialSig = await tester.runAsync(
+        () => probe.readSignature(runtimeConfig: controller.runtimeConfig),
+      );
+      expect(initialSig, isNotNull);
+      await tester.runAsync(
+        () => cacheStore.write(
+          StartupEnvCacheRecord(
+            signature: initialSig!.signature,
+            verifiedAtUtcIso: DateTime.now().toUtc().toIso8601String(),
+            lastStatusName: 'ready',
+          ),
+        ),
+      );
+      expect(cacheFile.existsSync(), isTrue);
+
+      await tester.pumpWidget(
+        StartupGate(
+          controller: controller,
+          cacheStore: cacheStore,
+          probe: probe,
+          disposeController: false,
+          readyBuilder: (_) => MaterialApp(
+            home: VelaShellPage(controller: controller),
+          ),
+        ),
+      );
+
+      for (var i = 0;
+          i < 20 && find.byType(VelaShellPage).evaluate().isEmpty;
+          i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 5)),
+        );
+        await tester.pump();
+      }
+      expect(find.byType(VelaShellPage), findsOneWidget);
+
+      bgCompleter.completeError(StateError('background probe explosion'));
+      for (var i = 0;
+          i < 20 && find.byType(StartupErrorPage).evaluate().isEmpty;
+          i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 5)),
+        );
+        await tester.pump();
+      }
+
+      expect(tester.takeException(), isNull);
+      expect(find.byType(StartupErrorPage), findsOneWidget);
+      expect(find.textContaining('background probe explosion'), findsOneWidget);
+      for (var i = 0; i < 20 && cacheFile.existsSync(); i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 5)),
+        );
+      }
+      expect(cacheFile.existsSync(), isFalse);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+    },
+  );
+
+  testWidgets(
+    'background verification still blocks to StartupErrorPage when cacheStore.clear throws',
+    (WidgetTester tester) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 720));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final vulkanFile = File(p.join(runtimeDir.path, 'vulkan-1.dll'))
+        ..writeAsBytesSync(<int>[0x4D, 0x5A, 0x01, 0x02]);
+      final cacheFile =
+          File(p.join(runtimeDir.path, StartupEnvCacheStore.fileName));
+      final writerStore = StartupEnvCacheStore(file: cacheFile);
+      final throwingClearStore = StartupEnvCacheStore(
+        file: _ThrowingCacheFile(cacheFile, throwOnDelete: true),
+      );
+      final probe = StartupEnvironmentProbe(vulkanLoaderPath: vulkanFile.path);
+      final controller = _newRecordingController(runtimeDir);
+      addTearDown(controller.dispose);
+
+      final bgCompleter = Completer<Map<String, Object?>>();
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (MethodCall call) async {
+        if (call.method == velaStartupSignatureMethod) {
+          return <String, Object?>{
+            'osBuild': 26100,
+            'osUbr': 2314,
+            'gpuDriverFingerprint': 'pci\\ven_10de&dev_2786@32.0.15.6109',
+            'elapsedMs': 1,
+          };
+        }
+        if (call.method == velaStartupProbeMethod) {
+          return bgCompleter.future;
+        }
+        return null;
+      });
+
+      final initialSig = await tester.runAsync(
+        () => probe.readSignature(runtimeConfig: controller.runtimeConfig),
+      );
+      await tester.runAsync(
+        () => writerStore.write(
+          StartupEnvCacheRecord(
+            signature: initialSig!.signature,
+            verifiedAtUtcIso: DateTime.now().toUtc().toIso8601String(),
+            lastStatusName: 'ready',
+          ),
+        ),
+      );
+
+      await tester.pumpWidget(
+        StartupGate(
+          controller: controller,
+          cacheStore: throwingClearStore,
+          probe: probe,
+          disposeController: false,
+          readyBuilder: (_) => MaterialApp(
+            home: VelaShellPage(controller: controller),
+          ),
+        ),
+      );
+
+      for (var i = 0;
+          i < 20 && find.byType(VelaShellPage).evaluate().isEmpty;
+          i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 5)),
+        );
+        await tester.pump();
+      }
+      expect(find.byType(VelaShellPage), findsOneWidget);
+
+      bgCompleter.complete(_noDevicePayload());
+      for (var i = 0;
+          i < 20 && find.byType(StartupErrorPage).evaluate().isEmpty;
+          i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 5)),
+        );
+        await tester.pump();
+      }
+
+      expect(tester.takeException(), isNull);
+      expect(find.byType(StartupErrorPage), findsOneWidget);
+      expect(find.text('Vulkan 未发现可用显卡'), findsOneWidget);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+    },
+  );
 }
 
 Map<String, Object?> _noDevicePayload() {
@@ -882,4 +1201,62 @@ class _FakeMediaSourceProvider
 
   @override
   Future<MediaEpisodeIdentity?> resolveFromItem(MediaItem item) async => null;
+}
+
+class _ThrowingStartupProbe extends StartupEnvironmentProbe {
+  const _ThrowingStartupProbe({
+    super.vulkanLoaderPath,
+    required this.onProbe,
+  });
+
+  final Future<StartupEnvironmentSnapshot> Function() onProbe;
+
+  @override
+  Future<StartupEnvironmentSnapshot> probe({
+    VelaRuntimeConfig? runtimeConfig,
+  }) =>
+      onProbe();
+}
+
+class _ThrowingCacheFile implements File {
+  _ThrowingCacheFile(
+    this._delegate, {
+    this.throwOnRead = false,
+    this.throwOnDelete = false,
+  });
+
+  final File _delegate;
+  final bool throwOnRead;
+  final bool throwOnDelete;
+
+  @override
+  String get path => _delegate.path;
+
+  @override
+  File get absolute => _delegate.absolute;
+
+  @override
+  Directory get parent => _delegate.parent;
+
+  @override
+  Future<bool> exists() => _delegate.exists();
+
+  @override
+  Future<Uint8List> readAsBytes() async {
+    if (throwOnRead) {
+      throw StateError('simulated cache read failure');
+    }
+    return _delegate.readAsBytes();
+  }
+
+  @override
+  Future<FileSystemEntity> delete({bool recursive = false}) async {
+    if (throwOnDelete) {
+      throw StateError('simulated cache delete failure');
+    }
+    return _delegate.delete(recursive: recursive);
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
