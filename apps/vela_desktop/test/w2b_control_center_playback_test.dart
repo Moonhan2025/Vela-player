@@ -454,7 +454,7 @@ void main() {
     ));
     await controller.openMediaItem(_episode, showToast: false);
     await tester.pump(const Duration(milliseconds: 240));
-    await tester.tap(find.text('1.0x'));
+    await tester.tap(find.byKey(const ValueKey<String>('osd-subtitle-pill')));
     await tester.pump(const Duration(milliseconds: 240));
     final checkedAudioRow = find.ancestor(
       of: find.text('Japanese'),

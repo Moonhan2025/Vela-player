@@ -278,6 +278,7 @@ class _CustomTitleBarState extends State<CustomTitleBar> {
                   ),
                   if (playing) ...<Widget>[
                     _TitleBarAction(
+                      key: const ValueKey<String>('titlebar-pip-action'),
                       tooltip: controller.windowState.isPip ? '退出画中画' : '画中画',
                       icon: Icons.picture_in_picture_alt_rounded,
                       active: controller.windowState.isPip,
@@ -358,6 +359,14 @@ class _TitleBarActionState extends State<_TitleBarAction> {
   Timer? _recoilTimer;
 
   @override
+  void didUpdateWidget(covariant _TitleBarAction oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.active != widget.active && _hovered) {
+      _hovered = false;
+    }
+  }
+
+  @override
   void dispose() {
     _recoilTimer?.cancel();
     super.dispose();
@@ -398,11 +407,7 @@ class _TitleBarActionState extends State<_TitleBarAction> {
             height: 48,
             decoration: BoxDecoration(
               borderRadius: widget.hoverRadius,
-              color: _hovered
-                  ? widget.hoverColor
-                  : (widget.active
-                      ? const Color(0xFF1F2430)
-                      : Colors.transparent),
+              color: _hovered ? widget.hoverColor : Colors.transparent,
             ),
             alignment: Alignment.center,
             child: TweenAnimationBuilder<double>(

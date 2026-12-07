@@ -1,30 +1,17 @@
 part of '../playback_osd_overlay.dart';
 
-class _TracksAndSpeedPopover extends StatefulWidget {
-  const _TracksAndSpeedPopover({
+class _TracksPopover extends StatefulWidget {
+  const _TracksPopover({
     required this.controller,
-    this.onOpenSettings,
   });
 
   final VelaPlayerController controller;
 
-  /// Opens the settings drawer so the user can unlock speed with enhancement.
-  final VoidCallback? onOpenSettings;
-
   @override
-  State<_TracksAndSpeedPopover> createState() => _TracksAndSpeedPopoverState();
+  State<_TracksPopover> createState() => _TracksPopoverState();
 }
 
-class _TracksAndSpeedPopoverState extends State<_TracksAndSpeedPopover> {
-  static const List<double> _speeds = <double>[
-    0.5,
-    0.75,
-    1.0,
-    1.25,
-    1.5,
-    2.0,
-  ];
-
+class _TracksPopoverState extends State<_TracksPopover> {
   /// mpv's live `sid`, read once when the menu opens (M4.2 read-only API).
   ///
   /// mpv auto-selects a subtitle track at load, but the frozen `TrackInfo`
@@ -38,8 +25,6 @@ class _TracksAndSpeedPopoverState extends State<_TracksAndSpeedPopover> {
   double? _dragPosition;
 
   VelaPlayerController get _controller => widget.controller;
-
-  VoidCallback? get _onOpenSettings => widget.onOpenSettings;
 
   @override
   void initState() {
@@ -101,7 +86,7 @@ class _TracksAndSpeedPopoverState extends State<_TracksAndSpeedPopover> {
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: Listenable.merge([
-      _controller.enhancementCoordinator.activeSlotNotifier,
+      _controller,
       _controller.secondarySubtitleTrackIdNotifier,
       _controller.playbackPreferencesNotifier,
     ]),
@@ -112,7 +97,6 @@ class _TracksAndSpeedPopoverState extends State<_TracksAndSpeedPopover> {
     final controller = _controller;
     final accent = VelaAppearanceScope.of(context).accentColor;
     final state = controller.playbackState;
-    final speedLocked = controller.speedLocked;
     final audioTracks =
         state.tracks.where((t) => t.type == TrackType.audio).toList();
     final subTracks =
@@ -123,70 +107,6 @@ class _TracksAndSpeedPopoverState extends State<_TracksAndSpeedPopover> {
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
-          const Text(
-            '倍速',
-            style: TextStyle(
-              color: Colors.white,
-              fontSize: 12.5,
-              fontWeight: FontWeight.w700,
-            ),
-          ),
-          const SizedBox(height: 6),
-          Wrap(
-            spacing: 6,
-            runSpacing: 6,
-            children: <Widget>[
-              for (final speed in _speeds)
-                ChoiceChip(
-                  label: speedLocked && speed > 1.0
-                      ? Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: <Widget>[
-                            Text('${speed}x'),
-                            const SizedBox(width: 3),
-                            const Icon(
-                              Icons.lock_rounded,
-                              size: 11,
-                              color: Colors.white38,
-                            ),
-                          ],
-                        )
-                      : Text('${speed}x'),
-                  selected: (state.rate - speed).abs() < 0.02,
-                  selectedColor: accent,
-                  onSelected: (_) {
-                    if (speedLocked && speed > 1.0) {
-                      // Locked speeds route to the settings drawer instead of
-                      // silently clamping behind the user's back.
-                      _onOpenSettings?.call();
-                      return;
-                    }
-                    unawaited(controller.setRate(speed));
-                  },
-                ),
-            ],
-          ),
-          if (speedLocked) ...<Widget>[
-            const SizedBox(height: 6),
-            Row(
-              children: <Widget>[
-                const Icon(Icons.lock_rounded, size: 12, color: Colors.white38),
-                const SizedBox(width: 4),
-                const Expanded(
-                  child: Text(
-                    '增强模式下倍速锁定 1.0x',
-                    style: TextStyle(color: Colors.white38, fontSize: 10.5),
-                  ),
-                ),
-                if (_onOpenSettings != null)
-                  TextButton(
-                    onPressed: _onOpenSettings,
-                    child: const Text('去设置', style: TextStyle(fontSize: 10.5)),
-                  ),
-              ],
-            ),
-          ],
-          const Divider(color: Colors.white12, height: 18),
           const Text(
             '音轨',
             style: TextStyle(
@@ -261,30 +181,6 @@ class _TracksAndSpeedPopoverState extends State<_TracksAndSpeedPopover> {
             ),
           const Divider(color: Colors.white12, height: 18),
           ..._subtitlePresentation(context, subTracks, accent),
-          const Divider(color: Colors.white12, height: 18),
-          const Text(
-            '观影辅助 · 睡眠定时',
-            style: TextStyle(fontSize: VelaTypographyTokens.body, fontWeight: FontWeight.w700),
-          ),
-          const SizedBox(height: 6),
-          ValueListenableBuilder(
-            valueListenable: controller.sleepTimerNotifier,
-            builder: (context, action, _) => Wrap(
-              spacing: 6,
-              runSpacing: 6,
-              children: [
-                for (final option in SleepTimerAction.values)
-                  ChoiceChip(
-                    key: ValueKey('osd-sleep-${option.storageKey}'),
-                    label: Text(option.displayLabel),
-                    selected: action == option,
-                    selectedColor: accent.withValues(alpha: 0.24),
-                    checkmarkColor: accent,
-                    onSelected: (_) => unawaited(controller.setSleepTimerAction(option)),
-                  ),
-              ],
-            ),
-          ),
         ],
       ),
     );
@@ -388,6 +284,142 @@ class _TracksAndSpeedPopoverState extends State<_TracksAndSpeedPopover> {
     ];
     if (parts.isEmpty) return 'Track ${t.id}';
     return parts.join(' · ');
+  }
+}
+
+class _SpeedPopover extends StatelessWidget {
+  const _SpeedPopover({
+    required this.controller,
+    this.onOpenSettings,
+  });
+
+  final VelaPlayerController controller;
+
+  /// Opens the settings drawer so the user can unlock speed with enhancement.
+  final VoidCallback? onOpenSettings;
+
+  static const List<double> _speeds = <double>[
+    0.5,
+    0.75,
+    1.0,
+    1.25,
+    1.5,
+    2.0,
+  ];
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: Listenable.merge([
+      controller,
+      controller.enhancementCoordinator.activeSlotNotifier,
+    ]),
+    builder: (context, _) => _buildMenu(context),
+  );
+
+  Widget _buildMenu(BuildContext context) {
+    final accent = VelaAppearanceScope.of(context).accentColor;
+    final state = controller.playbackState;
+    final speedLocked = controller.speedLocked;
+
+    return SingleChildScrollView(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          const Text(
+            '倍速',
+            style: TextStyle(
+              color: Colors.white,
+              fontSize: 12.5,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: <Widget>[
+              for (final speed in _speeds)
+                ChoiceChip(
+                  label: speedLocked && speed > 1.0
+                      ? Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: <Widget>[
+                            Text('${speed}x'),
+                            const SizedBox(width: 3),
+                            const Icon(
+                              Icons.lock_rounded,
+                              size: 11,
+                              color: Colors.white38,
+                            ),
+                          ],
+                        )
+                      : Text('${speed}x'),
+                  selected: (state.rate - speed).abs() < 0.02,
+                  selectedColor: accent,
+                  onSelected: (_) {
+                    if (speedLocked && speed > 1.0) {
+                      // Locked speeds route to the settings drawer instead of
+                      // silently clamping behind the user's back.
+                      onOpenSettings?.call();
+                      return;
+                    }
+                    unawaited(controller.setRate(speed));
+                  },
+                ),
+            ],
+          ),
+          if (speedLocked) ...<Widget>[
+            const SizedBox(height: 6),
+            Row(
+              children: <Widget>[
+                const Icon(Icons.lock_rounded, size: 12, color: Colors.white38),
+                const SizedBox(width: 4),
+                const Expanded(
+                  child: Text(
+                    '增强模式下倍速锁定 1.0x',
+                    style: TextStyle(color: Colors.white38, fontSize: 10.5),
+                  ),
+                ),
+                if (onOpenSettings != null)
+                  TextButton(
+                    onPressed: onOpenSettings,
+                    child: const Text('去设置', style: TextStyle(fontSize: 10.5)),
+                  ),
+              ],
+            ),
+          ],
+          const Divider(color: Colors.white12, height: 18),
+          const Text(
+            '观影辅助 · 睡眠定时',
+            style: TextStyle(
+              fontSize: VelaTypographyTokens.body,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          const SizedBox(height: 6),
+          ValueListenableBuilder(
+            valueListenable: controller.sleepTimerNotifier,
+            builder: (context, action, _) => Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                for (final option in SleepTimerAction.values)
+                  ChoiceChip(
+                    key: ValueKey('osd-sleep-${option.storageKey}'),
+                    label: Text(option.displayLabel),
+                    selected: action == option,
+                    selectedColor: accent.withValues(alpha: 0.24),
+                    checkmarkColor: accent,
+                    onSelected: (_) =>
+                        unawaited(controller.setSleepTimerAction(option)),
+                  ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
   }
 }
 
