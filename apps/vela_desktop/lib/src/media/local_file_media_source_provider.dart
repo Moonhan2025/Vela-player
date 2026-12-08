@@ -228,10 +228,11 @@ class RecentWatchEntry {
   }
 }
 
-/// Persistent store for recent watched items, preferred quality slot, and
-/// user manual display-title overrides (`displayOverrides` top-level key in
-/// `vela_state.json`). Presentation-only: overrides never touch identity keys.
-class LocalWatchHistoryStore implements ManualTitleOverrideStore {
+/// Persistent store for recent watched items, preferred quality slot,
+/// user manual display-title overrides (`displayOverrides`), and series-scoped
+/// manual Bangumi bindings (`manualBangumiBindings`) in `vela_state.json`.
+class LocalWatchHistoryStore
+    implements ManualTitleOverrideStore, ManualBangumiSeriesBindingStore {
   LocalWatchHistoryStore({
     String? stateFilePath,
     this.persistToDisk = true,
@@ -241,6 +242,8 @@ class LocalWatchHistoryStore implements ManualTitleOverrideStore {
   final bool persistToDisk;
   final List<RecentWatchEntry> _entries = <RecentWatchEntry>[];
   final Map<String, String> _displayOverrides = <String, String>{};
+  final Map<String, ManualBangumiSeriesBinding> _manualBangumiBindings =
+      <String, ManualBangumiSeriesBinding>{};
   Future<void> _saveTail = Future<void>.value();
 
   /// Schema 2 adds the confirmed `seriesKey`/`episodeNumber` evidence inside
@@ -282,6 +285,50 @@ class LocalWatchHistoryStore implements ManualTitleOverrideStore {
   Map<String, String> get displayOverrides =>
       Map<String, String>.unmodifiable(_displayOverrides);
 
+  /// Read-only snapshot of persisted series-scoped manual Bangumi bindings.
+  Map<String, ManualBangumiSeriesBinding> get manualBangumiBindings =>
+      Map<String, ManualBangumiSeriesBinding>.unmodifiable(
+        _manualBangumiBindings,
+      );
+
+  /// Opaque same-folder key (normalized parent directory, lowercased).
+  /// Local paths only; never transmitted over the network.
+  static String? seriesFolderKeyFor(String rawPath) {
+    final normalized = rawPath.trim().replaceAll('\\', '/');
+    if (normalized.isEmpty || normalized.contains('://')) return null;
+    final dir = p.dirname(normalized);
+    if (dir.isEmpty || dir == '.' || dir == normalized) return null;
+    return dir.toLowerCase();
+  }
+
+  /// Derives candidate series scope keys for [entry] in precedence order.
+  static List<String> scopeKeysForEntry(RecentWatchEntry entry) {
+    final fallback = entry.episodeKey.trim().isNotEmpty
+        ? entry.episodeKey.trim()
+        : entry.locator;
+    return ManualBangumiSeriesBinding.candidateScopeKeys(
+      seriesFolderKey: seriesFolderKeyFor(entry.locator),
+      normalizedSeriesTitle: entry.titleClaims.cleanSeriesTitle,
+      fallbackLocatorKey: fallback,
+    );
+  }
+
+  /// Derives the primary series scope key for persisting a manual binding.
+  static String primaryScopeKeyForEntry(RecentWatchEntry entry) {
+    final keys = scopeKeysForEntry(entry);
+    return keys.isEmpty ? '' : keys.first;
+  }
+
+  ManualBangumiSeriesBinding? findManualBangumiBindingForEntry(
+    RecentWatchEntry entry,
+  ) {
+    for (final key in scopeKeysForEntry(entry)) {
+      final hit = getManualBangumiBinding(key);
+      if (hit != null) return hit;
+    }
+    return null;
+  }
+
   @override
   String? getManualTitle(String identityKey) => _displayOverrides[identityKey];
 
@@ -298,6 +345,137 @@ class LocalWatchHistoryStore implements ManualTitleOverrideStore {
     await _save();
   }
 
+  @override
+  ManualBangumiSeriesBinding? getManualBangumiBinding(String scopeKey) {
+    final key = scopeKey.trim();
+    if (key.isEmpty) return null;
+    return _manualBangumiBindings[key];
+  }
+
+  @override
+  Future<void> setManualBangumiBinding(
+    ManualBangumiSeriesBinding binding,
+  ) async {
+    final key = binding.seriesScopeKey.trim();
+    if (key.isEmpty) return;
+    if (_manualBangumiBindings[key] == binding) return;
+    _manualBangumiBindings[key] = binding;
+    await _save();
+  }
+
+  @override
+  Future<void> removeManualBangumiBinding(String scopeKey) async {
+    final key = scopeKey.trim();
+    if (key.isEmpty) return;
+    if (_manualBangumiBindings.remove(key) == null) return;
+    await _save();
+  }
+
+  /// Returns all persisted recent entries belonging to the same series as [target].
+  List<RecentWatchEntry> entriesInSameSeries(RecentWatchEntry target) => [
+    for (final entry in _entries)
+      if (_isSameSeriesEntry(target, entry)) entry,
+  ];
+
+  /// Persists [binding] and immediately applies its Bangumi metadata to every
+  /// recent watch entry belonging to the same series as [target].
+  Future<List<RecentWatchEntry>> applyManualBangumiBinding(
+    RecentWatchEntry target,
+    ManualBangumiSeriesBinding binding,
+  ) async {
+    final scopeKey = binding.seriesScopeKey.trim();
+    if (scopeKey.isEmpty) return const <RecentWatchEntry>[];
+    _manualBangumiBindings[scopeKey] = binding;
+    final updated = <RecentWatchEntry>[];
+    for (var i = 0; i < _entries.length; i++) {
+      final current = _entries[i];
+      if (!_isSameSeriesEntry(target, current)) continue;
+      final next = current._withMetadata(
+        replaceBangumi: true,
+        subjectId: binding.bangumiSubjectId,
+        chineseTitle: binding.displayTitle,
+        bangumiCoverUrl: binding.bangumiCoverUrl,
+        failureReason: null,
+        nextRetryAt: null,
+        retryCount: 0,
+        rejectedBangumiSubjectId: null,
+      );
+      _entries[i] = next;
+      updated.add(next);
+    }
+    await _save();
+    return List<RecentWatchEntry>.unmodifiable(updated);
+  }
+
+  /// Removes any manual Bangumi series binding associated with [target]'s
+  /// series and clears cached Bangumi fields on all matching series entries so
+  /// automatic matching can run fresh.
+  Future<List<RecentWatchEntry>> clearManualBangumiBindingForEntry(
+    RecentWatchEntry target,
+  ) async {
+    final keysToRemove = <String>{...scopeKeysForEntry(target)};
+    final cleared = <RecentWatchEntry>[];
+    for (var i = 0; i < _entries.length; i++) {
+      final current = _entries[i];
+      if (!_isSameSeriesEntry(target, current)) continue;
+      keysToRemove.addAll(scopeKeysForEntry(current));
+      final next = current._withMetadata(
+        replaceBangumi: true,
+        subjectId: null,
+        chineseTitle: null,
+        bangumiCoverUrl: null,
+        failureReason: null,
+        nextRetryAt: null,
+        retryCount: 0,
+        rejectedBangumiSubjectId: null,
+      );
+      _entries[i] = next;
+      cleared.add(next);
+    }
+    var removedBinding = false;
+    for (final key in keysToRemove) {
+      if (_manualBangumiBindings.remove(key) != null) {
+        removedBinding = true;
+      }
+    }
+    if (removedBinding || cleared.isNotEmpty) {
+      await _save();
+    }
+    return List<RecentWatchEntry>.unmodifiable(cleared);
+  }
+
+  static bool _isSameSeriesEntry(RecentWatchEntry a, RecentWatchEntry b) {
+    if (_normalizeLocator(a.locator) == _normalizeLocator(b.locator)) {
+      return true;
+    }
+    final folderA = seriesFolderKeyFor(a.locator);
+    final folderB = seriesFolderKeyFor(b.locator);
+    if (folderA != null && folderB != null && folderA == folderB) {
+      return true;
+    }
+    final seriesA = _normalizedSeriesKey(a.seriesKey);
+    final seriesB = _normalizedSeriesKey(b.seriesKey);
+    if (seriesA != null && seriesB != null && seriesA == seriesB) {
+      return true;
+    }
+    final claimsA = a.titleClaims;
+    final claimsB = b.titleClaims;
+    final titleKeyA = ManualBangumiSeriesBinding.buildScopeKey(
+      normalizedSeriesTitle: claimsA.cleanSeriesTitle,
+    );
+    final titleKeyB = ManualBangumiSeriesBinding.buildScopeKey(
+      normalizedSeriesTitle: claimsB.cleanSeriesTitle,
+    );
+    if (titleKeyA.isNotEmpty && titleKeyA == titleKeyB) {
+      final seasonA = claimsA.seasonNumber;
+      final seasonB = claimsB.seasonNumber;
+      if (seasonA == null || seasonB == null || seasonA == seasonB) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   static String defaultStateFilePath() {
     return VelaDataDir.current().child('vela_state.json');
   }
@@ -305,6 +483,7 @@ class LocalWatchHistoryStore implements ManualTitleOverrideStore {
   Future<void> load() async {
     _entries.clear();
     _displayOverrides.clear();
+    _manualBangumiBindings.clear();
     if (!persistToDisk) return;
     // VersionedFileStore returns the payload of either the versioned envelope
     // or a legacy envelope-less document, and archives only real corruption.
@@ -330,6 +509,22 @@ class LocalWatchHistoryStore implements ManualTitleOverrideStore {
           _displayOverrides[key] = value.trim();
         }
       });
+    }
+    final manualBindings = decoded['manualBangumiBindings'];
+    if (manualBindings is Map<Object?, Object?>) {
+      manualBindings.forEach((_, value) {
+        final parsed = ManualBangumiSeriesBinding.fromJson(value);
+        if (parsed != null) {
+          _manualBangumiBindings[parsed.seriesScopeKey] = parsed;
+        }
+      });
+    } else if (manualBindings is List<Object?>) {
+      for (final item in manualBindings) {
+        final parsed = ManualBangumiSeriesBinding.fromJson(item);
+        if (parsed != null) {
+          _manualBangumiBindings[parsed.seriesScopeKey] = parsed;
+        }
+      }
     }
   }
 
@@ -415,6 +610,19 @@ class LocalWatchHistoryStore implements ManualTitleOverrideStore {
         );
       }
     }
+    final manualSeries = findManualBangumiBindingForEntry(entry);
+    if (manualSeries != null) {
+      entry = entry._withMetadata(
+        replaceBangumi: true,
+        subjectId: manualSeries.bangumiSubjectId,
+        chineseTitle: manualSeries.displayTitle,
+        bangumiCoverUrl: manualSeries.bangumiCoverUrl,
+        failureReason: null,
+        nextRetryAt: null,
+        retryCount: 0,
+        rejectedBangumiSubjectId: null,
+      );
+    }
     final normalized = _normalizeLocator(entry.locator);
     _entries.removeWhere((e) => _normalizeLocator(e.locator) == normalized);
     _entries.insert(0, entry);
@@ -442,6 +650,14 @@ class LocalWatchHistoryStore implements ManualTitleOverrideStore {
     if (expectedThumbnailSourceKey != null &&
         entry.thumbnailSourceKey != expectedThumbnailSourceKey) {
       return;
+    }
+    final manualSeries = findManualBangumiBindingForEntry(entry);
+    if (manualSeries != null &&
+        bangumiSubjectId != null &&
+        bangumiSubjectId != manualSeries.bangumiSubjectId) {
+      bangumiSubjectId = null;
+      bangumiChineseTitle = null;
+      bangumiCoverUrl = null;
     }
     if (bangumiSubjectId != null && bangumiSubjectId == entry.rejectedBangumiSubjectId) {
       bangumiSubjectId = null;
@@ -483,7 +699,8 @@ class LocalWatchHistoryStore implements ManualTitleOverrideStore {
     if (current == null ||
         current.thumbnailSourceKey != expected.thumbnailSourceKey ||
         current.episodeKey != expected.episodeKey ||
-        current._bangumiMetadata != expected._bangumiMetadata) {
+        current._bangumiMetadata != expected._bangumiMetadata ||
+        findManualBangumiBindingForEntry(current) != null) {
       return null;
     }
     final updated = current._withMetadata(
@@ -518,6 +735,10 @@ class LocalWatchHistoryStore implements ManualTitleOverrideStore {
       await _fileStore.write(<String, Object?>{
         'recent': _entries.map((e) => e.toJson()).toList(growable: false),
         'displayOverrides': Map<String, String>.of(_displayOverrides),
+        'manualBangumiBindings': <String, Object?>{
+          for (final entry in _manualBangumiBindings.entries)
+            entry.key: entry.value.toJson(),
+        },
       });
     } catch (_) {
       // Non-fatal persistence failure.

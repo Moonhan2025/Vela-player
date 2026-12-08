@@ -1,7 +1,6 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
-import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
 
 import '../media/bangumi_search_client.dart';
@@ -22,6 +21,7 @@ class DisplayInfoCoordinator {
            BangumiTitleMatcher(
              client: searchClient ?? const _SilentBangumiSearchClient(),
              overrideStore: historyStore,
+             manualBindingStore: historyStore,
            );
 
   final LocalWatchHistoryStore _historyStore;
@@ -72,6 +72,54 @@ class DisplayInfoCoordinator {
     final client = _bangumiSearchClient;
     if (_disposed || client is! HttpBangumiSearchClient) return null;
     return client.lookupAnimeSubject(id, abortTrigger: abortTrigger);
+  }
+
+  /// Searches Bangumi anime subjects using a privacy-sanitized keyword.
+  /// Never sends local directory paths to Bangumi.
+  Future<List<BangumiSubjectCandidate>> searchBangumiAnime(
+    String keyword, {
+    Future<void>? abortTrigger,
+  }) async {
+    if (_disposed) return const <BangumiSubjectCandidate>[];
+    final client = _bangumiSearchClient;
+    if (client == null) return const <BangumiSubjectCandidate>[];
+    final trimmed = keyword.trim();
+    if (trimmed.isEmpty) return const <BangumiSubjectCandidate>[];
+    final stripped = (trimmed.contains('\\') ||
+            trimmed.startsWith('/') ||
+            RegExp(r'^[A-Za-z]:').hasMatch(trimmed))
+        ? MediaTitleSanitizer.parseFilename(trimmed).cleanSeriesTitle
+        : trimmed;
+    final cleanQuery = MediaTitleSanitizer.sanitizeForNetworkQuery(stripped);
+    if (cleanQuery.isEmpty) return const <BangumiSubjectCandidate>[];
+    if (client is AbortableBangumiSearchClient) {
+      return client.searchAnime(cleanQuery, abortTrigger: abortTrigger);
+    }
+    return client.searchAnime(cleanQuery);
+  }
+
+  /// Clears Bangumi matcher series cache and refreshes primed entries after a
+  /// manual Bangumi binding is applied or removed.
+  void onManualBangumiBindingChanged() {
+    if (_disposed) return;
+    _titleMatcher.clearSeriesCache();
+    if (_displayRawPaths.isEmpty) return;
+    final next = Map<String, MediaDisplayInfo>.of(_displayInfo.value);
+    var changed = false;
+    for (final entry in _displayRawPaths.entries) {
+      final refreshed = _titleMatcher.resolveImmediate(
+        identityKey: entry.key,
+        rawPathOrFileName: entry.value,
+        seriesFolderKey: seriesFolderKeyFor(entry.value),
+      );
+      if (next[entry.key] != refreshed) {
+        next[entry.key] = refreshed;
+        changed = true;
+      }
+    }
+    if (changed) {
+      _displayInfo.value = Map<String, MediaDisplayInfo>.unmodifiable(next);
+    }
   }
 
   /// Stable display key for a raw local path: persisted episodeKey when the
@@ -161,13 +209,8 @@ class DisplayInfoCoordinator {
 
   /// Opaque same-folder cache key (normalized parent directory, lowercased).
   /// Local paths only; never transmitted over the network.
-  static String? seriesFolderKeyFor(String rawPath) {
-    final normalized = rawPath.trim().replaceAll('\\', '/');
-    if (normalized.isEmpty || normalized.contains('://')) return null;
-    final dir = p.dirname(normalized);
-    if (dir.isEmpty || dir == '.' || dir == normalized) return null;
-    return dir.toLowerCase();
-  }
+  static String? seriesFolderKeyFor(String rawPath) =>
+      LocalWatchHistoryStore.seriesFolderKeyFor(rawPath);
 
   static String seriesKeyFor(
     MediaItem item,

@@ -19,6 +19,7 @@ class VelaPosterCard extends StatefulWidget {
     this.onDelete,
     this.posterAspectRatio = 0.72,
     this.enableCoverTransition = true,
+    this.onSecondaryTapUp,
   });
 
   final String title;
@@ -30,6 +31,7 @@ class VelaPosterCard extends StatefulWidget {
   final VoidCallback? onDelete;
   final double posterAspectRatio;
   final bool enableCoverTransition;
+  final GestureTapUpCallback? onSecondaryTapUp;
 
   @override
   State<VelaPosterCard> createState() => _VelaPosterCardState();
@@ -145,6 +147,7 @@ class _VelaPosterCardState extends State<VelaPosterCard> {
       onExit: (_) => setState(() => _hovered = false),
       child: GestureDetector(
         onTap: _handleTap,
+        onSecondaryTapUp: widget.onSecondaryTapUp,
         child: AnimatedContainer(
           duration: tokens.effectiveDuration(const Duration(milliseconds: 140)),
           decoration: BoxDecoration(

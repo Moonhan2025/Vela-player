@@ -294,6 +294,69 @@ class DiskDanmakuBindingStore
     await _persist();
   }
 
+  /// Removes non-manual (`!isManual`) episode and series danmaku bindings
+  /// associated with a series while preserving manual danmaku bindings.
+  Future<int> invalidateAutoBindingsForSeries({
+    Iterable<String> episodeKeys = const <String>[],
+    Iterable<String> seriesKeys = const <String>[],
+    int? oldBangumiId,
+  }) async {
+    if (!_loaded) await load();
+    final epKeySet = <String>{
+      for (final raw in episodeKeys)
+        if (raw.trim().isNotEmpty) raw.trim(),
+    };
+    final seriesKeySet = <String>{};
+    for (final raw in seriesKeys) {
+      final lowered = raw.trim().toLowerCase();
+      if (lowered.isNotEmpty) seriesKeySet.add(lowered);
+      final normalized = _normalizedSeriesKeyValue(raw);
+      if (normalized != null) seriesKeySet.add(normalized);
+    }
+    final targetBangumiId = _positiveIdentityId(oldBangumiId);
+    if (epKeySet.isEmpty && seriesKeySet.isEmpty && targetBangumiId == null) {
+      return 0;
+    }
+
+    var removedCount = 0;
+    for (final binding in _memory.exportAll()) {
+      if (binding.isManual) continue;
+      final storageKey = binding.key.storageKey;
+      final identity = _identityIndex[storageKey];
+      final matchesEpisode = epKeySet.contains(binding.episodeKey.trim());
+      final matchesSeries =
+          identity?.seriesKey != null &&
+          seriesKeySet.contains(identity!.seriesKey!);
+      final matchesBangumi =
+          targetBangumiId != null && identity?.bangumiId == targetBangumiId;
+      if (matchesEpisode || matchesSeries || matchesBangumi) {
+        await _memory.remove(binding.key);
+        _identityIndex.remove(storageKey);
+        removedCount++;
+      }
+    }
+
+    for (final seriesBinding in _memory.exportAllSeries()) {
+      if (seriesBinding.isManual) continue;
+      final rawLower = seriesBinding.seriesKey.trim().toLowerCase();
+      final norm = _normalizedSeriesKeyValue(seriesBinding.seriesKey);
+      final matchesSeries =
+          seriesKeySet.contains(rawLower) ||
+          (norm != null && seriesKeySet.contains(norm));
+      final matchesBangumi =
+          targetBangumiId != null && seriesBinding.bangumiId == targetBangumiId;
+      if (matchesSeries || matchesBangumi) {
+        await _memory.removeSeries(seriesBinding.seriesKey);
+        removedCount++;
+      }
+    }
+
+    if (removedCount > 0) {
+      await _persist();
+    }
+    return removedCount;
+  }
+
   /// Serializes writes so a fast episode switch cannot interleave two
   /// half-written documents.
   Future<void> _persist() async {
