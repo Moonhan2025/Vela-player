@@ -6,9 +6,14 @@ import '../app/vela_player_controller.dart';
 
 /// Stage loading state. Safe to place above the native video cutout.
 class PlaybackLoadingOverlay extends StatelessWidget {
-  const PlaybackLoadingOverlay({super.key, required this.openingMediaNotifier});
+  const PlaybackLoadingOverlay({
+    super.key,
+    required this.openingMediaNotifier,
+    this.suppressed = false,
+  });
 
   final ValueListenable<MediaOpeningState> openingMediaNotifier;
+  final bool suppressed;
 
   @override
   Widget build(BuildContext context) {
@@ -17,7 +22,7 @@ class PlaybackLoadingOverlay extends StatelessWidget {
         valueListenable: openingMediaNotifier,
         builder: (context, state, _) {
           if (!state.isOpening) return const SizedBox.shrink();
-          return Center(
+          final content = Center(
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 32),
               child: Column(
@@ -39,6 +44,12 @@ class PlaybackLoadingOverlay extends StatelessWidget {
                 ],
               ),
             ),
+          );
+          if (!suppressed) return content;
+          return Opacity(
+            key: const ValueKey<String>('playback-loading-suppressed-opacity'),
+            opacity: 0.0,
+            child: content,
           );
         },
       ),

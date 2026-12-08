@@ -166,7 +166,7 @@ void main() {
     );
 
     testWidgets(
-      'hover delete button invokes onDelete without triggering onTap or cover transition',
+      'hover delete button invokes onDelete without triggering onTap',
       (tester) async {
         var tapped = 0;
         var deleted = 0;
@@ -205,15 +205,11 @@ void main() {
 
         expect(deleted, 1);
         expect(tapped, 0);
-        expect(
-          find.byKey(const ValueKey<String>('home-cover-transition-overlay')),
-          findsNothing,
-        );
       },
     );
 
     testWidgets(
-      'tapping card fires onTap at 0ms, aligns transition overlay to poster rect, and respects reduceMotion',
+      'tapping card fires onTap at 0ms without legacy overlay and respects reduceMotion',
       (tester) async {
         var tapped = 0;
 
@@ -240,37 +236,13 @@ void main() {
           ),
         );
 
-        final expectedPosterRect = tester.getRect(find.byType(AspectRatio));
         await tester.tap(find.byType(VelaPosterCard));
         expect(tapped, 1);
-
         await tester.pump();
-        final overlay = find.byKey(
-          const ValueKey<String>('home-cover-transition-overlay'),
-        );
-        expect(overlay, findsOneWidget);
-        final positioned = tester.widget<Positioned>(
-          find.descendant(of: overlay, matching: find.byType(Positioned)),
-        );
         expect(
-          Rect.fromLTWH(
-            positioned.left!,
-            positioned.top!,
-            positioned.width!,
-            positioned.height!,
-          ),
-          expectedPosterRect,
+          find.byKey(const ValueKey<String>('home-cover-transition-overlay')),
+          findsNothing,
         );
-        final clip = tester.widget<ClipRRect>(
-          find.descendant(of: overlay, matching: find.byType(ClipRRect)),
-        );
-        expect(
-          clip.borderRadius,
-          const BorderRadius.vertical(top: Radius.circular(12)),
-        );
-
-        await tester.pump(const Duration(milliseconds: 240));
-        expect(overlay, findsNothing);
         expect(tester.binding.transientCallbackCount, 0);
 
         // Under reduceMotion, onTap still fires synchronously with zero overlay.
@@ -297,7 +269,10 @@ void main() {
         await tester.tap(find.byType(VelaPosterCard));
         expect(tapped, 2);
         await tester.pump();
-        expect(overlay, findsNothing);
+        expect(
+          find.byKey(const ValueKey<String>('home-cover-transition-overlay')),
+          findsNothing,
+        );
       },
     );
   });
