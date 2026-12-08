@@ -311,7 +311,7 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
                           ),
                           Text(
                             widget.triggeredAutomatically
-                                ? '未能自动匹配当前片源弹幕，请通过本地 danmu_api 手动选番绑定'
+                                ? '未能自动匹配当前片源弹幕，请通过弹幕服务手动选番绑定'
                                 : '通过弹幕服务搜索番剧并绑定单集弹幕 (Ctrl+D)',
                             style: const TextStyle(
                               color: Colors.white54,

@@ -2,10 +2,10 @@
 
 > **核心愿景**：以「作品（剧集）」为中心，打破片源、弹幕与画质引擎的绑定——打造「片源无关 × 弹幕永存 × 画质越级」的 `mpv` 内核多平台看番平台。
 
-> **当前状态（2026-12-07）**：
-> - **最新已发布正式版本**：Stage 1 **v0.10.5 已发布**（tag `v0.10.5`，版本线 `0.10.5+22`，双包 `1,472/1,472` 门禁与真机 A–D 验收全通过，README 已同步至 `main`）。
-> - **上一正式版**：Stage 1 **v0.10.4**（tag `v0.10.4`，版本线 `0.10.4+21`，双包 `1,417/1,417` 门禁与真机 A–D 含 B2/B5 复测全通过）。
-> - **更早正式版**：Stage 1 **v0.10.3**（tag `v0.10.3`，`0.10.3+20`）、**v0.10.2**（tag `v0.10.2`，`0.10.2+19`）、**v0.10.1**（tag `v0.10.1`，`0.10.1+18`）、**v0.10.0**（tag `v0.10.0`，`0.10.0+17`）、M5.6 **v0.9.6**（tag `v0.9.6`，`0.9.6+16`）。
+> **当前状态（2026-12-08）**：
+> - **最新已发布正式版本**：Stage 1 **v0.10.6 已发布**（tag `v0.10.6`，版本线 `0.10.6+23`，双包 `1,514/1,514` 门禁与真机 A–D 验收全通过，README 已同步至 `main`）。
+> - **上一正式版**：Stage 1 **v0.10.5**（tag `v0.10.5`，版本线 `0.10.5+22`，双包 `1,472/1,472` 门禁与真机 A–D 验收全通过）。
+> - **更早正式版**：Stage 1 **v0.10.4**（tag `v0.10.4`，`0.10.4+21`）、**v0.10.3**（tag `v0.10.3`，`0.10.3+20`）、**v0.10.2**（tag `v0.10.2`，`0.10.2+19`）、**v0.10.1**（tag `v0.10.1`，`0.10.1+18`）、**v0.10.0**（tag `v0.10.0`，`0.10.0+17`）、M5.6 **v0.9.6**（tag `v0.9.6`，`0.9.6+16`）。
 > - **合规与边界**：新增 `OpenCC`（Apache-2.0，来源 `BYVoid/OpenCC v1.4.2` 字符映射表，`packages/vela_core/LICENSE-OpenCC`）登记；官方 Manifest 仍锁定上游 AnimeJaNai 3.12.5 且仅记录元信息，3 个组件摘要已核实（3/3），**TensorRT Runtime 与 RIFE 组件许可仍为显式 `unresolved`**，零 rehost，零新增第三方二进制。此前正式版 M5.3 **v0.9.3**（tag `v0.9.3`）、M5.2 **v0.9.2**（tag `v0.9.2`）、M5.1 **v0.9.1**（tag `v0.9.1`）、M5b **v0.9.0**（tag `v0.9.0`）、M5a **v0.8.0**（tag `v0.8.0` / `009a61e`）与 M4 **v0.7.2**（tag `v0.7.2`）均已发布；真 `.engine` 构建、builder pack 与 Stage 2（`v1.0.0+`）尚未开始。
 
 ---
@@ -24,7 +24,7 @@
 
 ---
 
-## Stage 1：Vela v0.5 — Flutter 现代薄壳破局（已完成收官，最新交付 v0.10.5）
+## Stage 1：Vela v0.5 — Flutter 现代薄壳破局（已完成收官，最新交付 v0.10.6）
 
 **为什么跳出 ASS/uosc？** `uosc` 在视频字幕层（`libass`）绘制界面，天然缺少现代 GPU 动画引擎、真毛玻璃、原生中文输入法（IME）和引导式多页面体验。
 
@@ -171,6 +171,13 @@
 - **主页 `5×2` 海报墙、过渡与环境光根治**：默认 `1280×720` `4×1` 零变化，展开/全屏/最大化态升级为最多 10 张 **`5×2`** 双约束居中自适应（底部零截断）；封面点击过渡复用已解码 `FileImage` 并走 GPU 合成层（`200 ms`）；`AmbientTintColor` 统一根治封面环境光开关正反渗色（关中性暗纹、开清晰流光、OLED 纯黑禁用）。
 - **控制中心对齐排版与简白化**：AI 增强保存位置移至主操作行最右侧对齐并守 5 条护栏；更新页统一三行字号；「系统默认应用」补套标准卡片；全控制中心去除多余英文括号，完整保留 GPL-2.0 与 `unresolved` 合规声明。
 - **门禁与合规**：双包 **1,472/1,472**（`vela_core` 460/460、`vela_desktop` 1,012/1,012，0 issues / 0 skip）；真机 A–D 验收与用户实机终核全通过。零新增运行时依赖与第三方二进制，`windows/runner/` 未改动 DWM 透明合成与 Z-order 基线；TensorRT Runtime 与 RIFE 许可字段保持显式 `unresolved`，零 Rehost。
+
+**v0.10.6 交付（已发布 / tag `v0.10.6` · `0.10.6+23`）**
+
+- **启动无抖动与极限冷启**：`StartupGate` 后台 Vulkan 复核延后至主页首帧 `endOfFrame` 后派发（且绝不晚于用户开播），彻底消除 `263–344 ms` 撞锁双峰（Warm `appFirstFrameMs = 29 ms`，带缓存连续 5 轮 `26–29 ms`）；新增「跳过启动动画」开关（`AppRuntimePreferences.skipStartupSplash` + `.vela-profile` 兼容），开启后 Warm `splashFinishedMs = 29.5 ms`、`processWallMs = 439.6 ms`（较 v0.10.5 再降 **48.8%**）；`StartupProbeWaitingPage` 前 `350 ms` 纯 `#0D0D0D` `Material` 静默幕布与 `StartupErrorPage` `Material` 根容器彻底消除启动瞬闪与黄色双下划线。
+- **高密黑曜石暗码织物 & 影院熄灯幕布**：`HomeMatrixBackground` 升级为 62 字符连续等宽暗码流 + 整行 `TextPainter` & `saveLayer` 多频有机软云 `BlendMode.dstIn` 静态 `ui.Picture` 烘焙（保持空态 `0.0 Hz`、OLED 纯黑隐藏与 3 槽波纹）；删除旧版 `HomeCoverTransitionOverlay` 并落地全入口统一 `CinemaCurtainTransition`（160ms 主页后退熄灯 → 等待真实首帧 / >450ms 克制加载态 → 140ms 揭幕 → 140ms 不透明底衬回主页，减弱动画 0ms 直切）。
+- **海报卡右键菜单（系列级 Bangumi 修正）、字幕快捷调节与黑话清零**：`VelaPosterCard` 表面零新增常驻按钮，新增右键菜单（修正 Bangumi 匹配 / `explorer.exe /select` 打开目录 / 移出最近观看）与 `BangumiRebindDialog` + `ManualBangumiSeriesBinding` 系列级持久化、封面刷新与旧自动弹幕绑定失效；独立「字幕」弹窗底部新增快捷延迟（`-0.5s/-0.1s/归零/+0.1s/+0.5s`）与缩放（`-/还原/+`）；`PlaybackEndOverlay` 接入 `VelaAppearanceScope` 视觉收口；全 UI 面向用户工程黑话最后一轮清零。
+- **门禁与合规**：双包 **1,514/1,514**（`vela_core` 466/466、`vela_desktop` 1,048/1,048，0 issues / 0 skip）；真机 A–D 验收全通过。零新增运行时依赖与第三方二进制，**`windows/runner/` 零改动**；TensorRT Runtime 与 RIFE 许可字段保持显式 `unresolved`，零 Rehost。
 
 **M5a 非目标**：不 rehost / 随包携带任何 `aji*.dll`、`nvinfer_11.dll`、`.onnx`、`.engine`；不做非 NVIDIA 增强（GLSL / DirectML / NCNN）、真 engine 构建、builder pack、下载器 / 7z、自适应降档、常驻侧边栏多页壳、Win32 HWND 切页、媒体库 / 海报墙与第三方扩源；不改 `docs/assets/*.svg` 与 README 整体版式。
 
