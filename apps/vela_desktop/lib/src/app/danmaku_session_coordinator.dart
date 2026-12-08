@@ -194,6 +194,52 @@ class DanmakuSessionCoordinator {
     }());
   }
 
+  /// Removes non-manual danmaku bindings for a series while preserving any
+  /// manually bound danmaku episode or series records.
+  Future<int> invalidateAutoBindingsForSeries({
+    Iterable<String> episodeKeys = const <String>[],
+    Iterable<String> seriesKeys = const <String>[],
+    int? oldBangumiId,
+  }) async {
+    final store = _danmakuBindingCache;
+    if (store is DiskDanmakuBindingStore) {
+      return store.invalidateAutoBindingsForSeries(
+        episodeKeys: episodeKeys,
+        seriesKeys: seriesKeys,
+        oldBangumiId: oldBangumiId,
+      );
+    }
+    if (store is InMemoryDanmakuBindingCacheStore) {
+      final epKeySet = <String>{
+        for (final raw in episodeKeys)
+          if (raw.trim().isNotEmpty) raw.trim(),
+      };
+      final seriesKeySet = <String>{
+        for (final raw in seriesKeys)
+          if (raw.trim().isNotEmpty) raw.trim().toLowerCase(),
+      };
+      var removed = 0;
+      for (final binding in store.exportAll()) {
+        if (!binding.isManual && epKeySet.contains(binding.episodeKey.trim())) {
+          await store.remove(binding.key);
+          removed++;
+        }
+      }
+      for (final seriesBinding in store.exportAllSeries()) {
+        if (!seriesBinding.isManual &&
+            (seriesKeySet.contains(seriesBinding.seriesKey.trim().toLowerCase()) ||
+                (oldBangumiId != null &&
+                    oldBangumiId > 0 &&
+                    seriesBinding.bangumiId == oldBangumiId))) {
+          await store.removeSeries(seriesBinding.seriesKey);
+          removed++;
+        }
+      }
+      return removed;
+    }
+    return 0;
+  }
+
   Future<void> attachLocalFiles(List<String> danmakuPaths, int generation) async {
     if (danmakuPaths.isNotEmpty) {
       await _pendingDanmakuLoad;

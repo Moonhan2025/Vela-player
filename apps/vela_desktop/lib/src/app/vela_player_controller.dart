@@ -288,6 +288,7 @@ class VelaPlayerController extends ChangeNotifier {
   final Stopwatch _uptime = Stopwatch()..start();
   final List<BackendLogEntry> _logs = <BackendLogEntry>[];
   final _logsRevision = ValueNotifier<int>(0);
+  final _homeMetadataRevision = ValueNotifier<int>(0);
 
   final List<StreamSubscription<dynamic>> _subs =
       <StreamSubscription<dynamic>>[];
@@ -485,6 +486,186 @@ class VelaPlayerController extends ChangeNotifier {
     int id, {
     required Future<void> abortTrigger,
   }) => displayInfoCoordinator.lookupRecentBangumiSubject(id, abortTrigger: abortTrigger);
+
+  ValueListenable<int> get homeMetadataRevisionListenable =>
+      _homeMetadataRevision;
+
+  int get homeMetadataRevision => _homeMetadataRevision.value;
+
+  Future<List<BangumiSubjectCandidate>> searchBangumiAnime(
+    String keyword, {
+    Future<void>? abortTrigger,
+  }) => displayInfoCoordinator.searchBangumiAnime(
+    keyword,
+    abortTrigger: abortTrigger,
+  );
+
+  ManualBangumiSeriesBinding? manualBangumiBindingForRecent(
+    RecentWatchEntry entry,
+  ) => historyStore.findManualBangumiBindingForEntry(entry);
+
+  /// Reveals [locator] in the native file manager (`explorer.exe /select,...`
+  /// on Windows) or pushes a friendly error toast if the file no longer exists.
+  Future<bool> openContainingFolder(
+    String locator, {
+    Future<bool> Function(String path)? revealInFolder,
+  }) async {
+    if (_disposed) return false;
+    final trimmed = locator.trim();
+    if (trimmed.isEmpty) {
+      pushToast('文件不存在或已移动', kind: VelaToastKind.error);
+      return false;
+    }
+    final file = File(trimmed);
+    if (!await file.exists()) {
+      if (!_disposed) {
+        pushToast('文件不存在或已移动', kind: VelaToastKind.error);
+      }
+      return false;
+    }
+    final absPath = file.absolute.path;
+    final nativePath = Platform.isWindows
+        ? p.windows.normalize(absPath)
+        : absPath;
+    if (revealInFolder != null) {
+      try {
+        final ok = await revealInFolder(nativePath);
+        if (!ok && !_disposed) {
+          pushToast('无法打开文件所在目录', kind: VelaToastKind.error);
+        }
+        return ok;
+      } catch (_) {
+        if (!_disposed) {
+          pushToast('无法打开文件所在目录', kind: VelaToastKind.error);
+        }
+        return false;
+      }
+    }
+    try {
+      if (Platform.isWindows) {
+        await Process.start('explorer.exe', <String>['/select,$nativePath']);
+        return true;
+      }
+      if (Platform.isMacOS) {
+        await Process.start('open', <String>['-R', nativePath]);
+        return true;
+      }
+      if (Platform.isLinux) {
+        await Process.start('xdg-open', <String>[file.parent.absolute.path]);
+        return true;
+      }
+      return false;
+    } catch (_) {
+      if (!_disposed) {
+        pushToast('无法打开文件所在目录', kind: VelaToastKind.error);
+      }
+      return false;
+    }
+  }
+
+  /// Persists a manual series-scoped Bangumi binding for [entry]'s series,
+  /// updates all matching series watch-history records, invalidates stale
+  /// automatic danmaku bindings, and triggers immediate home cover refresh.
+  Future<bool> rebindRecentSeriesBangumi(
+    RecentWatchEntry entry,
+    BangumiSubjectCandidate candidate,
+  ) async {
+    if (_disposed || candidate.id <= 0) return false;
+    final cn = candidate.nameCn.trim();
+    final orig = candidate.name.trim();
+    if (cn.isEmpty && orig.isEmpty) return false;
+    final scopeKey = LocalWatchHistoryStore.primaryScopeKeyForEntry(entry);
+    if (scopeKey.isEmpty) return false;
+
+    final beforeEntries = historyStore.entriesInSameSeries(entry);
+    final binding = ManualBangumiSeriesBinding(
+      seriesScopeKey: scopeKey,
+      bangumiSubjectId: candidate.id,
+      bangumiChineseTitle: cn,
+      bangumiOriginalTitle: orig,
+      bangumiCoverUrl: MediaDisplayInfo.normalizeCoverUrl(candidate.coverUrl),
+      updatedAtUtcIso: DateTime.now().toUtc().toIso8601String(),
+    );
+    await historyStore.applyManualBangumiBinding(entry, binding);
+    displayInfoCoordinator.onManualBangumiBindingChanged();
+    await _invalidateSeriesDanmakuBindings(beforeEntries, entry);
+    if (_disposed) return false;
+
+    _homeMetadataRevision.value++;
+    notifyListeners();
+    pushToast(
+      '已修正番剧匹配',
+      subtitle: binding.displayTitle,
+      kind: VelaToastKind.success,
+    );
+    return true;
+  }
+
+  /// Removes any manual series-scoped Bangumi binding for [entry]'s series,
+  /// clears cached Bangumi metadata & auto danmaku bindings, and triggers
+  /// fresh automatic backfill.
+  Future<bool> restoreRecentSeriesAutoBangumi(RecentWatchEntry entry) async {
+    if (_disposed) return false;
+    final beforeEntries = historyStore.entriesInSameSeries(entry);
+    await historyStore.clearManualBangumiBindingForEntry(entry);
+    displayInfoCoordinator.onManualBangumiBindingChanged();
+    await _invalidateSeriesDanmakuBindings(beforeEntries, entry);
+    if (_disposed) return false;
+
+    _homeMetadataRevision.value++;
+    notifyListeners();
+    pushToast(
+      '已恢复自动匹配',
+      subtitle: '正在重新匹配番剧信息',
+      kind: VelaToastKind.info,
+    );
+    return true;
+  }
+
+  Future<void> _invalidateSeriesDanmakuBindings(
+    List<RecentWatchEntry> entries,
+    RecentWatchEntry anchor,
+  ) async {
+    final effectiveEntries =
+        entries.isEmpty ? <RecentWatchEntry>[anchor] : entries;
+    final folderKey = DisplayInfoCoordinator.seriesFolderKeyFor(anchor.locator);
+    final episodeKeys = <String>{
+      for (final e in effectiveEntries) ...[
+        if (e.episodeKey.trim().isNotEmpty) e.episodeKey.trim(),
+        if (e.locator.trim().isNotEmpty) e.locator.trim(),
+      ],
+    };
+    final seriesKeys = <String>{
+      if (folderKey != null && folderKey.isNotEmpty) folderKey,
+      if (anchor.titleClaims.cleanSeriesTitle.trim().isNotEmpty)
+        anchor.titleClaims.cleanSeriesTitle.trim(),
+      for (final e in effectiveEntries) ...[
+        if (e.seriesKey != null && e.seriesKey!.trim().isNotEmpty)
+          e.seriesKey!.trim(),
+        if (e.titleClaims.cleanSeriesTitle.trim().isNotEmpty)
+          e.titleClaims.cleanSeriesTitle.trim(),
+        if (e.bangumiChineseTitle != null &&
+            e.bangumiChineseTitle!.trim().isNotEmpty)
+          e.bangumiChineseTitle!.trim(),
+        if (e.episodeKey.trim().isNotEmpty) e.episodeKey.trim(),
+      ],
+    };
+    final oldBangumiIds = <int>{
+      for (final e in effectiveEntries)
+        if (e.bangumiSubjectId != null && e.bangumiSubjectId! > 0)
+          e.bangumiSubjectId!,
+    };
+    await danmakuSessionCoordinator.invalidateAutoBindingsForSeries(
+      episodeKeys: episodeKeys,
+      seriesKeys: seriesKeys,
+      oldBangumiId: oldBangumiIds.isEmpty ? null : oldBangumiIds.first,
+    );
+    for (final extraId in oldBangumiIds.skip(1)) {
+      await danmakuSessionCoordinator.invalidateAutoBindingsForSeries(
+        oldBangumiId: extraId,
+      );
+    }
+  }
 
   String displayIdentityKeyFor(String rawPath) =>
       displayInfoCoordinator.displayIdentityKeyFor(rawPath);
@@ -2851,6 +3032,7 @@ class VelaPlayerController extends ChangeNotifier {
     final audioShutdown = audioCoordinator.dispose();
     _toast.dispose();
     _logsRevision.dispose();
+    _homeMetadataRevision.dispose();
     unawaited(playbackQueueCoordinator.persistCurrentWatchProgress(force: true));
     playbackQueueCoordinator.dispose();
     for (final sub in _subs) {

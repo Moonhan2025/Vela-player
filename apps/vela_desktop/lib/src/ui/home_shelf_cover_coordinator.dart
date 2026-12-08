@@ -80,6 +80,7 @@ class HomeShelfCoverCoordinator {
   void dispose() {
     if (_disposed) return;
     _disposed = true;
+    _detachMetadataRevisionListener();
     _cancelInspection();
     unawaited(_drainCoverJobs());
     _detachCoverShutdown();
@@ -88,6 +89,7 @@ class HomeShelfCoverCoordinator {
   }
 
   void onControllerChanged() {
+    _detachMetadataRevisionListener();
     _cancelInspection();
     unawaited(selectAmbientCover(null));
     _coverJobGeneration++;
@@ -110,6 +112,8 @@ class HomeShelfCoverCoordinator {
   DateTime? _lastInspectionFinishedAt;
   Future<void>? _coverJobs;
   VelaPlayerController? _coverController;
+  VelaPlayerController? _revisionController;
+  int _lastHandledMetadataRevision = 0;
   int _coverJobGeneration = 0;
   bool _coverJobsStopped = false;
   bool _disposed = false;
@@ -124,6 +128,49 @@ class HomeShelfCoverCoordinator {
   String? _lastSyncedLocator;
   String? _lastSyncedThumbSourceKey;
 
+  void _attachMetadataRevisionListener(VelaPlayerController ctrl) {
+    if (_disposed || identical(_revisionController, ctrl)) return;
+    _detachMetadataRevisionListener();
+    _revisionController = ctrl;
+    _lastHandledMetadataRevision = ctrl.homeMetadataRevision;
+    ctrl.homeMetadataRevisionListenable.addListener(
+      _onHomeMetadataRevisionChanged,
+    );
+  }
+
+  void _detachMetadataRevisionListener() {
+    final ctrl = _revisionController;
+    if (ctrl != null) {
+      ctrl.homeMetadataRevisionListenable.removeListener(
+        _onHomeMetadataRevisionChanged,
+      );
+      _revisionController = null;
+    }
+  }
+
+  void _onHomeMetadataRevisionChanged() {
+    if (_disposed || !_mounted) return;
+    final ctrl = _revisionController ?? _readController();
+    if (!identical(ctrl, _readController())) return;
+    final currentRev = ctrl.homeMetadataRevision;
+    if (currentRev == _lastHandledMetadataRevision) return;
+    _lastHandledMetadataRevision = currentRev;
+
+    final resetLocators = <String>{
+      for (final e in ctrl.historyStore.entries)
+        if (e.bangumiSubjectId == null &&
+            e.bangumiCoverUrl == null &&
+            e.failureReason == null)
+          _normalizeTitleLocator(e.locator),
+    };
+    _inspectedLocators.removeAll(resetLocators);
+    _cancelInspection();
+    _publishThumbnails(Map.unmodifiable(_preparedThumbnails));
+    if (!ctrl.mediaVisible && !ctrl.openingMediaNotifier.value.isOpening) {
+      unawaited(backfillHomeCovers());
+    }
+  }
+
   Future<void> prepareStartupCovers(
     BuildContext splashContext, {
     required Future<void> startupSetup,
@@ -135,9 +182,11 @@ class HomeShelfCoverCoordinator {
         .then((_) => true)
         .timeout(budget, onTimeout: () => false);
     if (!historyReady || !splashContext.mounted || splashDone()) return;
+    final ctrl = _readController();
+    _attachMetadataRevisionListener(ctrl);
     final covers = await _recentThumbCache.precacheTopEntries(
       splashContext,
-      _readController().homeShelf.entries,
+      ctrl.homeShelf.entries,
       timeout: budget - watch.elapsed,
     );
     if (!_mounted || splashDone()) return;
@@ -187,6 +236,7 @@ class HomeShelfCoverCoordinator {
 
   void persistRecentTitle({String? locator, String? episodeKey}) {
     final ctrl = _readController();
+    _attachMetadataRevisionListener(ctrl);
     final targetLocator =
         locator ?? (ctrl.mediaVisible ? ctrl.currentItem?.locator : null);
     if (targetLocator == null || targetLocator.trim().isEmpty) return;
@@ -232,6 +282,7 @@ class HomeShelfCoverCoordinator {
 
   Future<void> backfillHomeCovers() async {
     final ctrl = _readController();
+    _attachMetadataRevisionListener(ctrl);
     if (!_mounted ||
         ctrl.mediaVisible ||
         ctrl.openingMediaNotifier.value.isOpening) {
@@ -264,8 +315,16 @@ class HomeShelfCoverCoordinator {
         RecentThumbCache.homeEntryLimit,
       );
       // An invalid shared ID can hide one work on the deduplicated shelf.
+      // Never inspect or overwrite series with an active manual Bangumi binding.
       final recent = ctrl.canInspectRecentBangumi
-          ? ctrl.historyStore.entries.where(_isSuspicious).toList()
+          ? ctrl.historyStore.entries
+              .where(
+                (entry) =>
+                    _isSuspicious(entry) &&
+                    ctrl.historyStore.findManualBangumiBindingForEntry(entry) ==
+                        null,
+              )
+              .toList()
           : <RecentWatchEntry>[];
       recent.sort((a, b) {
         final priority = _inspectionPriority(a).compareTo(_inspectionPriority(b));
@@ -276,6 +335,7 @@ class HomeShelfCoverCoordinator {
         if (_inspectedLocators.length >= 5) break;
         final locator = _normalizeTitleLocator(entry.locator);
         if (!_isSuspicious(entry) ||
+            ctrl.historyStore.findManualBangumiBindingForEntry(entry) != null ||
             _inspectedLocators.contains(locator) ||
             (entry.nextRetryAt?.isAfter(_clock()) ?? false) ||
             entry.titleClaims.isSpecialOrExtra) {
@@ -302,7 +362,12 @@ class HomeShelfCoverCoordinator {
       }
       for (final entry in visibleEntries) {
         if (!_canInspect(ctrl, inspection)) return;
-        if (!_isSuspicious(entry)) await _prepareBangumiCover(entry);
+        if (entry.bangumiCoverUrl != null &&
+            (!_isSuspicious(entry) ||
+                ctrl.historyStore.findManualBangumiBindingForEntry(entry) !=
+                    null)) {
+          await _prepareBangumiCover(entry);
+        }
       }
     } finally {
       ctrl.openingMediaNotifier.removeListener(onOpening);
@@ -340,6 +405,7 @@ class HomeShelfCoverCoordinator {
     Completer<void> inspection,
   ) async {
     final store = ctrl.historyStore;
+    if (store.findManualBangumiBindingForEntry(entry) != null) return;
     final oldId = entry.bangumiSubjectId;
     final merged = BangumiTitleMatcher.isMergedTitle(entry.bangumiChineseTitle ?? '');
     final lookup = oldId == null || merged
@@ -348,7 +414,10 @@ class HomeShelfCoverCoordinator {
             oldId,
             abortTrigger: inspection.future,
           );
-    if (!_canInspect(ctrl, inspection)) return;
+    if (!_canInspect(ctrl, inspection) ||
+        store.findManualBangumiBindingForEntry(entry) != null) {
+      return;
+    }
     final subject = lookup?.subject;
     final claims = MediaTitleSanitizer.parseFilename(entry.locator);
     final mismatched = subject != null &&
@@ -385,6 +454,7 @@ class HomeShelfCoverCoordinator {
         coverInspection: inspection,
       );
       if (!_canInspect(ctrl, inspection) ||
+          store.findManualBangumiBindingForEntry(entry) != null ||
           info == null ||
           info.source == DisplayTitleSource.manualOverride) {
         return;
@@ -421,7 +491,10 @@ class HomeShelfCoverCoordinator {
     final key = deriveThumbnailCacheKey(coverUrl);
     final file = _validPreparedThumbnail('bgm_$key') ??
         await _recentThumbCache.ensureRemoteCover(key, coverUrl);
-    if (!_canInspect(ctrl, inspection)) return;
+    if (!_canInspect(ctrl, inspection) ||
+        store.findManualBangumiBindingForEntry(bound) != null) {
+      return;
+    }
     if (file == null) {
       await _recordInspectionFailure(store, bound, 'bangumi_cover_download_failed');
       return;
@@ -443,6 +516,7 @@ class HomeShelfCoverCoordinator {
     RecentWatchEntry entry,
     String reason,
   ) async {
+    if (store.findManualBangumiBindingForEntry(entry) != null) return;
     const delays = [Duration(hours: 1), Duration(hours: 6), Duration(hours: 24)];
     final attempt = (entry.retryCount + 1).clamp(1, delays.length);
     await store.updateRecentBangumi(
@@ -526,6 +600,10 @@ class HomeShelfCoverCoordinator {
   void syncRecentCover({required bool wasMediaVisible}) {
     final ctrl = _readController();
     if (_disposed) return;
+    _attachMetadataRevisionListener(ctrl);
+    if (ctrl.homeMetadataRevision != _lastHandledMetadataRevision) {
+      _onHomeMetadataRevisionChanged();
+    }
     if (_coverController != null && !identical(_coverController, ctrl)) {
       onControllerChanged();
     }

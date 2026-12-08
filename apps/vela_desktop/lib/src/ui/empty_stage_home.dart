@@ -12,6 +12,7 @@ import '../media/local_file_media_source_provider.dart';
 import '../media/recent_thumb_cache.dart';
 import '../playback/win32_plan_b_surface_host.dart';
 import 'appearance_tokens_ext.dart';
+import 'bangumi_rebind_dialog.dart';
 import 'home_matrix_background.dart';
 import 'vela_brand_mark.dart';
 import 'vela_poster_card.dart';
@@ -230,6 +231,9 @@ class EmptyStageHome extends StatelessWidget {
                     onOpen: (e) => unawaited(controller.openRecentEntry(e)),
                     onRemove: (e) =>
                         unawaited(controller.removeRecentEntry(e.locator)),
+                    onContextMenu: (e, pos) => unawaited(
+                      _showPosterContextMenu(context, e, pos),
+                    ),
                   ),
                 ],
               ),
@@ -268,6 +272,105 @@ class EmptyStageHome extends StatelessWidget {
     return inheritedScope == null
         ? VelaAppearanceScope(tokens: tokens, child: mask)
         : mask;
+  }
+
+  Future<void> _showPosterContextMenu(
+    BuildContext context,
+    RecentWatchEntry entry,
+    Offset globalPosition,
+  ) async {
+    final tokens = VelaAppearanceScope.of(context);
+    final overlayState = Overlay.maybeOf(context) ?? Navigator.of(context).overlay;
+    final overlayBox = overlayState?.context.findRenderObject() as RenderBox?;
+    final overlaySize = overlayBox?.size ?? MediaQuery.sizeOf(context);
+    final selected = await showMenu<_PosterCardAction>(
+      context: context,
+      position: RelativeRect.fromRect(
+        Rect.fromLTWH(globalPosition.dx, globalPosition.dy, 1, 1),
+        Offset.zero & overlaySize,
+      ),
+      color: tokens.surfaceColor,
+      surfaceTintColor: Colors.transparent,
+      elevation: 12,
+      shape: RoundedRectangleBorder(
+        borderRadius: VelaVisualTokensFlutterX.controlRadius,
+        side: BorderSide(color: tokens.hairlineBorderColor),
+      ),
+      popUpAnimationStyle: tokens.reduceMotion
+          ? AnimationStyle.noAnimation
+          : const AnimationStyle(
+              duration: Duration(milliseconds: 140),
+              curve: Curves.easeOutCubic,
+            ),
+      items: <PopupMenuEntry<_PosterCardAction>>[
+        _buildMenuItem(
+          value: _PosterCardAction.rebindBangumi,
+          icon: Icons.auto_fix_high_rounded,
+          label: '修正 Bangumi 匹配',
+          accent: tokens.accentColor,
+        ),
+        _buildMenuItem(
+          value: _PosterCardAction.openFolder,
+          icon: Icons.folder_open_rounded,
+          label: '打开文件所在目录',
+        ),
+        _buildMenuItem(
+          value: _PosterCardAction.removeRecent,
+          icon: Icons.delete_outline_rounded,
+          label: '移出最近观看',
+          iconColor: const Color(0xFFFF8A93),
+        ),
+      ],
+    );
+    if (!context.mounted || selected == null) return;
+    switch (selected) {
+      case _PosterCardAction.rebindBangumi:
+        await showDialog<bool>(
+          context: context,
+          barrierColor: Colors.transparent,
+          builder: (_) => BangumiRebindDialog(
+            controller: controller,
+            entry: entry,
+          ),
+        );
+      case _PosterCardAction.openFolder:
+        await controller.openContainingFolder(entry.locator);
+      case _PosterCardAction.removeRecent:
+        await controller.removeRecentEntry(entry.locator);
+    }
+  }
+
+  static PopupMenuItem<_PosterCardAction> _buildMenuItem({
+    required _PosterCardAction value,
+    required IconData icon,
+    required String label,
+    Color? accent,
+    Color? iconColor,
+  }) {
+    return PopupMenuItem<_PosterCardAction>(
+      value: value,
+      height: 36,
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Icon(
+            icon,
+            size: 16,
+            color: iconColor ?? accent ?? Colors.white70,
+          ),
+          const SizedBox(width: 9),
+          Text(
+            label,
+            style: const TextStyle(
+              color: Colors.white,
+              fontSize: 12.5,
+              fontWeight: FontWeight.w500,
+            ),
+          ),
+        ],
+      ),
+    );
   }
 
   Widget _buildGlow(int? argb) {
@@ -461,6 +564,12 @@ class _HeroDropCard extends StatelessWidget {
   }
 }
 
+enum _PosterCardAction {
+  rebindBangumi,
+  openFolder,
+  removeRecent,
+}
+
 class _RecentWatchSection extends StatelessWidget {
   const _RecentWatchSection({
     required this.entries,
@@ -469,6 +578,7 @@ class _RecentWatchSection extends StatelessWidget {
     required this.thumbnails,
     required this.onOpen,
     required this.onRemove,
+    required this.onContextMenu,
   });
 
   final List<RecentWatchEntry> entries;
@@ -477,6 +587,8 @@ class _RecentWatchSection extends StatelessWidget {
   final Map<String, File> thumbnails;
   final ValueChanged<RecentWatchEntry> onOpen;
   final ValueChanged<RecentWatchEntry> onRemove;
+  final void Function(RecentWatchEntry entry, Offset globalPosition)
+      onContextMenu;
 
   @override
   Widget build(BuildContext context) {
@@ -541,6 +653,8 @@ class _RecentWatchSection extends StatelessWidget {
               posterAspectRatio: gridLayout.posterAspectRatio,
               onTap: () => onOpen(entry),
               onDelete: () => onRemove(entry),
+              onSecondaryTapUp: (details) =>
+                  onContextMenu(entry, details.globalPosition),
             ),
           ),
       ],
