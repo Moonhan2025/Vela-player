@@ -76,15 +76,35 @@ class _StartupGateState extends State<StartupGate> {
   StartupEnvironmentSnapshot? _snapshot;
   bool _probeInFlight = false;
   int _probeGeneration = 0;
+  ({int generation, StartupEnvSignature optimisticSignature})?
+      _pendingBackgroundVerification;
 
   @override
   void initState() {
     super.initState();
+    widget.controller.openingMediaNotifier.addListener(_onOpeningMediaChanged);
     unawaited(_runProbe());
   }
 
   @override
+  void didUpdateWidget(StartupGate oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller) {
+      oldWidget.controller.openingMediaNotifier
+          .removeListener(_onOpeningMediaChanged);
+      widget.controller.openingMediaNotifier
+          .addListener(_onOpeningMediaChanged);
+      if (widget.controller.openingMediaNotifier.value.isOpening) {
+        _dispatchPendingBackgroundVerification();
+      }
+    }
+  }
+
+  @override
   void dispose() {
+    widget.controller.openingMediaNotifier
+        .removeListener(_onOpeningMediaChanged);
+    _pendingBackgroundVerification = null;
     _probeGeneration++;
     if (widget.disposeController) {
       widget.controller.dispose();
@@ -99,6 +119,7 @@ class _StartupGateState extends State<StartupGate> {
       return;
     }
     _probeInFlight = true;
+    _pendingBackgroundVerification = null;
     final generation = ++_probeGeneration;
     if (mounted && _phase != StartupGatePhase.probing) {
       setState(() {
@@ -129,15 +150,18 @@ class _StartupGateState extends State<StartupGate> {
                 fastPass: true,
                 nativeProbeMs: sigResult.elapsedMs,
               );
+              _armDeferredBackgroundVerification(
+                generation,
+                optimisticSignature: sigResult.signature,
+              );
               setState(() {
                 _phase = StartupGatePhase.ready;
               });
-              unawaited(
-                _verifyInBackground(
-                  generation,
-                  optimisticSignature: sigResult.signature,
-                ),
-              );
+              if (widget.controller.openingMediaNotifier.value.isOpening) {
+                _dispatchPendingBackgroundVerification(
+                  expectedGeneration: generation,
+                );
+              }
               return;
             }
           }
@@ -184,6 +208,69 @@ class _StartupGateState extends State<StartupGate> {
     } finally {
       _probeInFlight = false;
     }
+  }
+
+  void _armDeferredBackgroundVerification(
+    int generation, {
+    required StartupEnvSignature optimisticSignature,
+  }) {
+    _pendingBackgroundVerification = (
+      generation: generation,
+      optimisticSignature: optimisticSignature,
+    );
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || generation != _probeGeneration) {
+        return;
+      }
+      if (_pendingBackgroundVerification?.generation != generation) {
+        return;
+      }
+      if (!WidgetsBinding.instance.hasScheduledFrame) {
+        WidgetsBinding.instance.scheduleFrame();
+      }
+      unawaited(_dispatchAfterFirstFrameEnd(generation));
+    });
+  }
+
+  Future<void> _dispatchAfterFirstFrameEnd(int generation) async {
+    try {
+      await WidgetsBinding.instance.endOfFrame;
+    } catch (_) {
+      // Binding may shut down mid-test when widget tree is unmounted early.
+    }
+    if (!mounted || generation != _probeGeneration) {
+      return;
+    }
+    _dispatchPendingBackgroundVerification(expectedGeneration: generation);
+  }
+
+  void _onOpeningMediaChanged() {
+    if (!mounted || !widget.controller.openingMediaNotifier.value.isOpening) {
+      return;
+    }
+    _dispatchPendingBackgroundVerification();
+  }
+
+  void _dispatchPendingBackgroundVerification({int? expectedGeneration}) {
+    final pending = _pendingBackgroundVerification;
+    if (pending == null) {
+      return;
+    }
+    if (expectedGeneration != null &&
+        pending.generation != expectedGeneration) {
+      return;
+    }
+    if (!mounted || pending.generation != _probeGeneration) {
+      _pendingBackgroundVerification = null;
+      return;
+    }
+    _pendingBackgroundVerification = null;
+    unawaited(
+      _verifyInBackground(
+        pending.generation,
+        optimisticSignature: pending.optimisticSignature,
+      ),
+    );
   }
 
   Future<void> _verifyInBackground(

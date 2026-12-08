@@ -190,7 +190,10 @@ class _VelaShellPageState extends State<VelaShellPage>
   String? _prewarmedThumbLocator;
   bool _thumbnailExiting = false;
   late final AppLifecycleListener _thumbnailLifecycle;
-  late bool _splashDone = widget.startupArgs.isNotEmpty;
+  late bool _splashDone = widget.startupArgs.isNotEmpty ||
+      widget.controller.mediaVisible ||
+      widget.controller.runtimePreferencesListenable.value
+          .effectiveSkipStartupSplash;
   bool _startupSetupCompleted = false;
   late final Future<void> _startupSetup;
   late final _thumbnailLibmpvPath =
@@ -247,7 +250,23 @@ class _VelaShellPageState extends State<VelaShellPage>
       if (!mounted) return;
       _syncImeWithFocus();
       unawaited(widget.controller.danmakuBlockRuleStore.load());
+      if (_splashDone && widget.startupArgs.isEmpty) {
+        unawaited(_warmUpAfterSkippedSplash());
+      }
     });
+  }
+
+  Future<void> _warmUpAfterSkippedSplash() async {
+    if (!WidgetsBinding.instance.hasScheduledFrame) {
+      WidgetsBinding.instance.scheduleFrame();
+    }
+    try {
+      await WidgetsBinding.instance.endOfFrame;
+    } catch (_) {
+      // Ignore scheduler teardown when unmounted mid-test.
+    }
+    if (!mounted) return;
+    await widget.controller.ensureBackendWarmedUp();
   }
 
   bool _dismissStartupSplash() {
@@ -1099,18 +1118,24 @@ class _VelaShellPageState extends State<VelaShellPage>
                 if (!_splashDone)
                   Positioned.fill(
                     child: IgnorePointer(
-                      child: VelaStartupSplash(
-                        skip: widget.startupArgs.isNotEmpty || ctrl.mediaVisible,
-                        destinationKey: _homeBrandMarkKey,
-                        prepareHome: (context) async {
-                          await _homeCovers.prepareStartupCovers(
-                            context,
-                            startupSetup: _startupSetup,
-                            splashDone: () => _splashDone,
-                          );
-                          StartupTimingRecorder.instance.markHomePostersReady();
-                        },
-                        onFinished: () => unawaited(_finishStartupSplash()),
+                      child: ValueListenableBuilder<AppRuntimePreferences>(
+                        valueListenable: ctrl.runtimePreferencesListenable,
+                        builder: (context, runtimePrefs, _) => VelaStartupSplash(
+                          skip: widget.startupArgs.isNotEmpty ||
+                              ctrl.mediaVisible ||
+                              runtimePrefs.effectiveSkipStartupSplash,
+                          destinationKey: _homeBrandMarkKey,
+                          prepareHome: (context) async {
+                            await _homeCovers.prepareStartupCovers(
+                              context,
+                              startupSetup: _startupSetup,
+                              splashDone: () => _splashDone,
+                            );
+                            StartupTimingRecorder.instance
+                                .markHomePostersReady();
+                          },
+                          onFinished: () => unawaited(_finishStartupSplash()),
+                        ),
                       ),
                     ),
                   ),

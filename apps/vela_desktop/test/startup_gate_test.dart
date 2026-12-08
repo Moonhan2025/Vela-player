@@ -65,7 +65,7 @@ void main() {
       expect(find.byType(StartupProbeWaitingPage), findsOneWidget);
       expect(
         tester
-            .widget<ColoredBox>(
+            .widget<Material>(
               find.byKey(const Key('startup-probe-waiting-page')),
             )
             .color,
@@ -77,7 +77,7 @@ void main() {
 
       expect(find.byType(StartupErrorPage), findsOneWidget);
       expect(
-        tester.widget<ColoredBox>(find.byKey(const Key('startup-error-page'))).color,
+        tester.widget<Material>(find.byKey(const Key('startup-error-page'))).color,
         const Color(0xFF0D0D0D),
       );
       expect(
@@ -265,6 +265,8 @@ void main() {
       }
       expect(find.byType(StartupProbeWaitingPage), findsNothing);
       expect(find.byType(VelaDesktopApp), findsOneWidget);
+      expect(fullProbeCalls, 0);
+      await tester.pump();
       expect(fullProbeCalls, 1);
       expect(sigCalls, 2);
 
@@ -580,6 +582,7 @@ void main() {
         await tester.pump();
       }
       expect(find.byType(VelaShellPage), findsOneWidget);
+      await tester.pump();
 
       bgCompleter.completeError(StateError('background probe explosion'));
       for (var i = 0;

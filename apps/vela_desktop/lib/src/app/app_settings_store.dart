@@ -48,6 +48,9 @@ class AppSettingsStore {
   bool get lowMemoryMode => _runtimePreferences.lowMemoryMode;
   bool get lowMemoryReduceMotion => _runtimePreferences.lowMemoryReduceMotion;
   bool get effectiveReduceMotion => _runtimePreferences.effectiveReduceMotion;
+  bool get skipStartupSplash => _runtimePreferences.skipStartupSplash;
+  bool get effectiveSkipStartupSplash =>
+      _runtimePreferences.effectiveSkipStartupSplash;
   List<SeriesTrackMemoryEntry> get seriesTrackMemory => _seriesTrackMemory;
 
   /// Whether reaching the end of an episode should count down into the next
@@ -182,6 +185,10 @@ class AppSettingsStore {
 
   Future<void> setLowMemoryReduceMotion(bool value) => _updateRuntimePreferences(
     (current) => current.copyWith(lowMemoryReduceMotion: value),
+  );
+
+  Future<void> setSkipStartupSplash(bool value) => _updateRuntimePreferences(
+    (current) => current.copyWith(skipStartupSplash: value),
   );
 
   Future<void> _updateRuntimePreferences(

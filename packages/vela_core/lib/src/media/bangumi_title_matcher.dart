@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:meta/meta.dart';
 
 import '../danmaku/danmaku_text_converter.dart';
+import 'manual_bangumi_series_binding.dart';
 import 'media_display_info.dart';
 
 /// Candidate subject returned by Bangumi search API (`/v0/search/subjects` or
@@ -104,6 +105,7 @@ class BangumiTitleMatcher {
   BangumiTitleMatcher({
     required this._client,
     ManualTitleOverrideStore? overrideStore,
+    this.manualBindingStore,
     this.confidenceThreshold = defaultConfidenceThreshold,
     this.minRequestInterval = const Duration(milliseconds: 650),
     DateTime Function()? clock,
@@ -114,6 +116,7 @@ class BangumiTitleMatcher {
   final BangumiSearchClient _client;
   static const defaultConfidenceThreshold = 0.78;
   final ManualTitleOverrideStore _overrideStore;
+  final ManualBangumiSeriesBindingStore? manualBindingStore;
   final double confidenceThreshold;
   final Duration minRequestInterval;
   final DateTime Function() _clock;
@@ -128,11 +131,20 @@ class BangumiTitleMatcher {
 
   Future<void> _serialTail = Future<void>.value();
   DateTime? _lastRequestFinishedAt;
+  int _cacheEpoch = 0;
   final _disposeSignal = Completer<void>();
   bool get _disposed => _disposeSignal.isCompleted;
 
-  /// Synchronous best-effort snapshot (manual override > cached Bangumi >
-  /// filename fallback). Never blocks playback startup.
+  /// Clears the in-memory automatic series lookup cache so subsequent
+  /// resolutions re-evaluate against updated manual bindings or remote results.
+  void clearSeriesCache() {
+    _cacheEpoch++;
+    _seriesCache.clear();
+    _inFlight.clear();
+  }
+
+  /// Synchronous best-effort snapshot (manual override > manual series binding
+  /// > cached Bangumi > filename fallback). Never blocks playback startup.
   MediaDisplayInfo resolveImmediate({
     required String identityKey,
     required String rawPathOrFileName,
@@ -151,6 +163,21 @@ class BangumiTitleMatcher {
         episodeNumber: claims.episodeNumber,
         isSpecialOrExtra: claims.isSpecialOrExtra,
         claims: claims,
+      );
+    }
+
+    final manualSeries = _lookupManualSeriesBinding(
+      identityKey: identityKey,
+      rawPathOrFileName: rawPathOrFileName,
+      seriesFolderKey: seriesFolderKey,
+      claims: claims,
+    );
+    if (manualSeries != null) {
+      return _buildManualSeriesBangumiInfo(
+        identityKey: identityKey,
+        seriesFolderKey: seriesFolderKey,
+        claims: claims,
+        binding: manualSeries,
       );
     }
 
@@ -200,7 +227,7 @@ class BangumiTitleMatcher {
   }) async {
     final claims = MediaTitleSanitizer.parseFilename(rawPathOrFileName);
 
-    // 1. User manual override always wins (even for SP/OVA).
+    // 1. User manual episode title override wins (when not inspecting cover).
     final manual = coverInspection == null
         ? _overrideStore.getManualTitle(identityKey)?.trim()
         : null;
@@ -218,7 +245,24 @@ class BangumiTitleMatcher {
       );
     }
 
-    // 2. SP / OVA / Extra strictly fall back to original filename without
+    // 2. Series-scoped manual Bangumi binding wins even for SP/OVA or cover
+    // inspection without hitting automatic search.
+    final manualSeries = _lookupManualSeriesBinding(
+      identityKey: identityKey,
+      rawPathOrFileName: rawPathOrFileName,
+      seriesFolderKey: seriesFolderKey,
+      claims: claims,
+    );
+    if (manualSeries != null) {
+      return _buildManualSeriesBangumiInfo(
+        identityKey: identityKey,
+        seriesFolderKey: seriesFolderKey,
+        claims: claims,
+        binding: manualSeries,
+      );
+    }
+
+    // 3. SP / OVA / Extra strictly fall back to original filename without
     // hitting Bangumi.
     if (claims.isSpecialOrExtra) {
       return MediaDisplayInfo.filenameFallback(
@@ -291,7 +335,8 @@ class BangumiTitleMatcher {
 
     final resolved = await future;
 
-    // Re-check manual override in case the user renamed while network ran.
+    // Re-check manual override and series binding in case the user edited
+    // while network ran.
     final manualAfter = coverInspection == null
         ? _overrideStore.getManualTitle(identityKey)?.trim()
         : null;
@@ -306,6 +351,21 @@ class BangumiTitleMatcher {
         episodeNumber: claims.episodeNumber,
         isSpecialOrExtra: claims.isSpecialOrExtra,
         claims: claims,
+      );
+    }
+
+    final manualSeriesAfter = _lookupManualSeriesBinding(
+      identityKey: identityKey,
+      rawPathOrFileName: rawPathOrFileName,
+      seriesFolderKey: seriesFolderKey,
+      claims: claims,
+    );
+    if (manualSeriesAfter != null) {
+      return _buildManualSeriesBangumiInfo(
+        identityKey: identityKey,
+        seriesFolderKey: seriesFolderKey,
+        claims: claims,
+        binding: manualSeriesAfter,
       );
     }
 
@@ -680,6 +740,7 @@ class BangumiTitleMatcher {
     required Completer<void>? coverInspection,
   }) {
     final completer = Completer<_SeriesMatchResult>();
+    final epoch = _cacheEpoch;
     _serialTail = _serialTail.then((_) async {
       try {
         final subtitle = _comparisonSubtitle(cleanQuery);
@@ -715,7 +776,9 @@ class BangumiTitleMatcher {
           );
           if (result.isMatched || coverInspection?.isCompleted == true) break;
         }
-        if (!_disposed && (result.isMatched || coverInspection == null)) {
+        if (!_disposed &&
+            epoch == _cacheEpoch &&
+            (result.isMatched || coverInspection == null)) {
           _seriesCache[cacheKey] = result;
         }
         completer.complete(result);
@@ -727,7 +790,10 @@ class BangumiTitleMatcher {
           failureReason: 'bangumi_search_failed',
         ));
       } finally {
-        if (coverInspection == null) _inFlight.remove(cacheKey);
+        if (coverInspection == null &&
+            identical(_inFlight[cacheKey], completer.future)) {
+          _inFlight.remove(cacheKey);
+        }
       }
     });
     return completer.future;
@@ -801,6 +867,57 @@ class BangumiTitleMatcher {
             .where((alias) => alias.isNotEmpty),
       ),
       confidence: bestScore,
+    );
+  }
+
+  ManualBangumiSeriesBinding? _lookupManualSeriesBinding({
+    required String identityKey,
+    required String rawPathOrFileName,
+    required String? seriesFolderKey,
+    required FilenameMediaClaims claims,
+  }) {
+    final store = manualBindingStore;
+    if (store == null) return null;
+    final fallbackLocator = identityKey.trim().isNotEmpty
+        ? identityKey
+        : rawPathOrFileName;
+    final candidates = ManualBangumiSeriesBinding.candidateScopeKeys(
+      seriesFolderKey: seriesFolderKey,
+      normalizedSeriesTitle: claims.cleanSeriesTitle,
+      fallbackLocatorKey: fallbackLocator,
+    );
+    for (final key in candidates) {
+      final binding = store.getManualBangumiBinding(key);
+      if (binding != null) return binding;
+    }
+    return null;
+  }
+
+  MediaDisplayInfo _buildManualSeriesBangumiInfo({
+    required String identityKey,
+    required String? seriesFolderKey,
+    required FilenameMediaClaims claims,
+    required ManualBangumiSeriesBinding binding,
+  }) {
+    final primary = binding.displayTitle.isNotEmpty
+        ? binding.displayTitle
+        : (claims.cleanSeriesTitle.isNotEmpty
+            ? claims.cleanSeriesTitle
+            : claims.rawFileName);
+    final orig = binding.bangumiOriginalTitle.trim();
+    return MediaDisplayInfo(
+      identityKey: identityKey,
+      seriesFolderKey: seriesFolderKey,
+      primaryTitle: primary,
+      originalFileName: claims.rawFileName,
+      source: DisplayTitleSource.bangumiMatched,
+      bangumiSubjectId: binding.bangumiSubjectId,
+      coverUrl: MediaDisplayInfo.normalizeCoverUrl(binding.bangumiCoverUrl),
+      originalTitle: orig.isEmpty ? null : orig,
+      confidence: 1.0,
+      episodeNumber: claims.episodeNumber,
+      isSpecialOrExtra: claims.isSpecialOrExtra,
+      claims: claims,
     );
   }
 

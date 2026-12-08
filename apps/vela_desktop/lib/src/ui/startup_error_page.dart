@@ -10,45 +10,103 @@ import '../startup/startup_env_probe.dart';
 /// Opaque `#0D0D0D` pre-flight screen shown while the native startup probe
 /// runs. It must cover the whole window on the very first Flutter frame so the
 /// DWM-transparent host never reveals the desktop behind it.
-class StartupProbeWaitingPage extends StatelessWidget {
-  const StartupProbeWaitingPage({super.key});
+///
+/// Renders pure `#0D0D0D` with no text or spinner during [revealDelay] (350 ms
+/// default) to avoid cold-start flash, then fades in a concise prompt.
+class StartupProbeWaitingPage extends StatefulWidget {
+  const StartupProbeWaitingPage({
+    super.key,
+    this.revealDelay = const Duration(milliseconds: 350),
+  });
+
+  final Duration revealDelay;
 
   static const Color background = Color(0xFF0D0D0D);
 
   @override
+  State<StartupProbeWaitingPage> createState() =>
+      _StartupProbeWaitingPageState();
+}
+
+class _StartupProbeWaitingPageState extends State<StartupProbeWaitingPage> {
+  static const Duration _fadeDuration = Duration(milliseconds: 180);
+
+  Timer? _revealTimer;
+  late bool _revealed = widget.revealDelay <= Duration.zero;
+
+  @override
+  void initState() {
+    super.initState();
+    _scheduleReveal();
+  }
+
+  @override
+  void didUpdateWidget(StartupProbeWaitingPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.revealDelay != widget.revealDelay && !_revealed) {
+      _revealTimer?.cancel();
+      _revealTimer = null;
+      if (widget.revealDelay <= Duration.zero) {
+        _revealed = true;
+      } else {
+        _scheduleReveal();
+      }
+    }
+  }
+
+  void _scheduleReveal() {
+    if (_revealed) return;
+    _revealTimer = Timer(widget.revealDelay, () {
+      if (!mounted) return;
+      setState(() => _revealed = true);
+    });
+  }
+
+  @override
+  void dispose() {
+    _revealTimer?.cancel();
+    _revealTimer = null;
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
-    return const ColoredBox(
-      key: Key('startup-probe-waiting-page'),
-      color: background,
-      child: Center(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            SizedBox(
-              width: 22,
-              height: 22,
-              child: CircularProgressIndicator(
-                strokeWidth: 2.2,
-                color: Color(0xFF00AEEC),
+    return Material(
+      key: const Key('startup-probe-waiting-page'),
+      color: StartupProbeWaitingPage.background,
+      child: _revealed
+          ? TweenAnimationBuilder<double>(
+              tween: Tween<double>(begin: 0.0, end: 1.0),
+              duration: _fadeDuration,
+              curve: Curves.easeOut,
+              builder: (context, opacity, child) =>
+                  Opacity(opacity: opacity, child: child),
+              child: const Center(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    SizedBox(
+                      width: 20,
+                      height: 20,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2.0,
+                        color: Color(0xFF00AEEC),
+                      ),
+                    ),
+                    SizedBox(height: 16),
+                    Text(
+                      '正在准备播放环境…',
+                      style: TextStyle(
+                        color: Colors.white70,
+                        fontSize: 14,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ],
+                ),
               ),
-            ),
-            SizedBox(height: 18),
-            Text(
-              '正在检查 Plan B 运行环境…',
-              style: TextStyle(
-                color: Colors.white,
-                fontSize: 15,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-            SizedBox(height: 8),
-            Text(
-              'Vulkan 运行库 / 显卡驱动 / 播放内核预检，不会启动播放',
-              style: TextStyle(color: Colors.white38, fontSize: 12),
-            ),
-          ],
-        ),
-      ),
+            )
+          : const SizedBox.expand(),
     );
   }
 }
@@ -121,7 +179,7 @@ class _StartupErrorPageState extends State<StartupErrorPage> {
   Widget build(BuildContext context) {
     final snapshot = widget.snapshot;
     final copy = snapshot.copy;
-    return ColoredBox(
+    return Material(
       key: const Key('startup-error-page'),
       color: StartupErrorPage.background,
       child: Column(

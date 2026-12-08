@@ -22,6 +22,7 @@ export 'src/media/bangumi_title_matcher.dart';
 export 'src/media/episode_feature_filter.dart';
 export 'src/media/frame_luma.dart';
 export 'src/media/home_shelf_coordinator.dart';
+export 'src/media/manual_bangumi_series_binding.dart';
 export 'src/media/media_display_info.dart' hide matchFilenameFeatureToken;
 export 'src/media/media_source.dart';
 export 'src/media/playback_queue.dart';

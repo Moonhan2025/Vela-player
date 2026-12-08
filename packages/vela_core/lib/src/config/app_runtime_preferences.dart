@@ -7,6 +7,7 @@ class AppRuntimePreferences {
     this.allowMultiInstance = false,
     this.lowMemoryMode = false,
     this.lowMemoryReduceMotion = true,
+    this.skipStartupSplash = false,
   });
 
   static const defaults = AppRuntimePreferences();
@@ -14,10 +15,16 @@ class AppRuntimePreferences {
   final bool allowMultiInstance;
   final bool lowMemoryMode;
   final bool lowMemoryReduceMotion;
+  final bool skipStartupSplash;
 
   /// Effective reduce-motion switch: motion is only reduced when both low
   /// memory mode and its reduce-motion toggle are enabled.
   bool get effectiveReduceMotion => lowMemoryMode && lowMemoryReduceMotion;
+
+  /// Effective splash-skip flag: skips startup splash either when explicitly
+  /// opted in or whenever reduce-motion is active.
+  bool get effectiveSkipStartupSplash =>
+      skipStartupSplash || effectiveReduceMotion;
 
   /// Toggles low-memory mode: enabling it defaults [lowMemoryReduceMotion] to
   /// `true`; disabling it preserves the user's sub-toggle preference while
@@ -34,6 +41,7 @@ class AppRuntimePreferences {
       allowMultiInstance: raw['allowMultiInstance'] == true,
       lowMemoryMode: raw['lowMemoryMode'] == true,
       lowMemoryReduceMotion: rawReduceMotion is bool ? rawReduceMotion : true,
+      skipStartupSplash: raw['skipStartupSplash'] == true,
     );
   }
 
@@ -41,12 +49,14 @@ class AppRuntimePreferences {
     bool? allowMultiInstance,
     bool? lowMemoryMode,
     bool? lowMemoryReduceMotion,
+    bool? skipStartupSplash,
   }) {
     return AppRuntimePreferences(
       allowMultiInstance: allowMultiInstance ?? this.allowMultiInstance,
       lowMemoryMode: lowMemoryMode ?? this.lowMemoryMode,
       lowMemoryReduceMotion:
           lowMemoryReduceMotion ?? this.lowMemoryReduceMotion,
+      skipStartupSplash: skipStartupSplash ?? this.skipStartupSplash,
     );
   }
 
@@ -54,6 +64,7 @@ class AppRuntimePreferences {
     'allowMultiInstance': allowMultiInstance,
     'lowMemoryMode': lowMemoryMode,
     'lowMemoryReduceMotion': lowMemoryReduceMotion,
+    'skipStartupSplash': skipStartupSplash,
   };
 
   @override
@@ -61,9 +72,14 @@ class AppRuntimePreferences {
       other is AppRuntimePreferences &&
       allowMultiInstance == other.allowMultiInstance &&
       lowMemoryMode == other.lowMemoryMode &&
-      lowMemoryReduceMotion == other.lowMemoryReduceMotion;
+      lowMemoryReduceMotion == other.lowMemoryReduceMotion &&
+      skipStartupSplash == other.skipStartupSplash;
 
   @override
-  int get hashCode =>
-      Object.hash(allowMultiInstance, lowMemoryMode, lowMemoryReduceMotion);
+  int get hashCode => Object.hash(
+    allowMultiInstance,
+    lowMemoryMode,
+    lowMemoryReduceMotion,
+    skipStartupSplash,
+  );
 }

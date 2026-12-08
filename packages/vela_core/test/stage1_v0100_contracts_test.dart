@@ -201,6 +201,7 @@ void main() {
       'allowMultiInstance': false,
       'lowMemoryMode': false,
       'lowMemoryReduceMotion': true,
+      'skipStartupSplash': false,
     });
     final read = AppRuntimePreferences.fromJson({
       'allowMultiInstance': 'true',
@@ -210,11 +211,13 @@ void main() {
       'allowMultiInstance': false,
       'lowMemoryMode': true,
       'lowMemoryReduceMotion': true,
+      'skipStartupSplash': false,
     });
     expect(read.copyWith(allowMultiInstance: true).toJson(), {
       'allowMultiInstance': true,
       'lowMemoryMode': true,
       'lowMemoryReduceMotion': true,
+      'skipStartupSplash': false,
     });
   });
 }

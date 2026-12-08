@@ -60,6 +60,7 @@ class _VelaStartupSplashState extends State<VelaStartupSplash>
   bool _homeReady = false;
   bool _preparationStarted = false;
   bool _skipMotion = false;
+  bool _skipFinishScheduled = false;
 
   @override
   void initState() {
@@ -151,7 +152,8 @@ class _VelaStartupSplashState extends State<VelaStartupSplash>
   }
 
   void _scheduleSkipFinish() {
-    if (_finished) return;
+    if (_finished || _skipFinishScheduled) return;
+    _skipFinishScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
         _finishOnce();

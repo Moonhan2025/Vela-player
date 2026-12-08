@@ -112,6 +112,7 @@ void main() {
         'allowMultiInstance': true,
         'lowMemoryMode': true,
         'lowMemoryReduceMotion': true,
+        'skipStartupSplash': false,
       });
       final reader = AppSettingsStore(stateFilePath: path);
       await reader.load();

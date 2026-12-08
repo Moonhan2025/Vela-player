@@ -308,12 +308,12 @@ StartupCopy startupCopyFor(StartupStatus status) {
     case StartupStatus.ready:
       return const StartupCopy(
         title: '运行环境检查通过',
-        detail: 'Plan B（Vulkan + libmpv）启动条件已满足。',
+        detail: '播放渲染环境启动条件已满足。',
       );
     case StartupStatus.libmpvMissing:
       return const StartupCopy(
         title: '缺少 libmpv-2.dll',
-        detail: '播放内核 libmpv-2.dll 不在程序目录，Plan B 无法初始化。',
+        detail: '播放内核 libmpv-2.dll 不在程序目录，播放引擎无法初始化。',
         hints: <String>[
           '请使用完整的 Vela 便携包，不要把 exe 单独拷贝出来',
           '或运行 apps/vela_desktop/scripts/inject_runtime.ps1 注入运行时',
@@ -343,7 +343,7 @@ StartupCopy startupCopyFor(StartupStatus status) {
     case StartupStatus.vulkanInstanceFailed:
       return const StartupCopy(
         title: 'Vulkan 初始化失败',
-        detail: 'vkCreateInstance 未能创建 Vulkan 实例，Plan B 无法启动。',
+        detail: 'vkCreateInstance 未能创建 Vulkan 实例，渲染引擎无法启动。',
         hints: <String>[
           '关闭显卡覆盖层（Discord/Steam/MSI Afterburner 等）后重试',
           '更新或重装显卡驱动（建议清洁安装）',
@@ -353,7 +353,7 @@ StartupCopy startupCopyFor(StartupStatus status) {
     case StartupStatus.vulkanNoDevice:
       return const StartupCopy(
         title: 'Vulkan 未发现可用显卡',
-        detail: 'Vulkan 实例创建成功，但物理设备数为 0，没有可用于 Plan B 的 GPU。',
+        detail: 'Vulkan 实例创建成功，但物理设备数为 0，没有可用于硬件渲染的 GPU。',
         hints: <String>[
           '确认显示器/渲染显卡不是被远程桌面或虚拟机接管的虚拟适配器',
           '尝试在显卡控制面板中把 vela_desktop.exe 指定给独立显卡',
@@ -363,7 +363,7 @@ StartupCopy startupCopyFor(StartupStatus status) {
     case StartupStatus.nativeBridgeUnavailable:
       return const StartupCopy(
         title: '无法连接原生启动检测',
-        detail: '原生检测通道（vela/plan_b_surface）不可用，可能运行在非 Windows 桌面环境或原生 runner 未加载。',
+        detail: '原生检测通道不可用，可能运行在非 Windows 桌面环境或原生组件未加载。',
         hints: <String>[
           '请使用 Windows 版 vela_desktop.exe 启动',
           '若从压缩包解压，请确认整个程序目录完整',
@@ -373,7 +373,7 @@ StartupCopy startupCopyFor(StartupStatus status) {
     case StartupStatus.probeFailed:
       return const StartupCopy(
         title: '启动检测异常',
-        detail: '原生启动检测返回了无法解析的结果，Plan B 状态未知。',
+        detail: '原生启动检测返回了无法解析的结果，播放环境状态未知。',
         hints: <String>[
           '点击“重新检测”再试一次',
           '如反复失败，请复制诊断摘要并在 issue 中反馈',

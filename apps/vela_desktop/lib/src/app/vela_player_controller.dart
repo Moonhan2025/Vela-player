@@ -665,6 +665,12 @@ class VelaPlayerController extends ChangeNotifier {
     if (!_disposed) notifyListeners();
   }
 
+  Future<void> setSkipStartupSplash(bool value) async {
+    if (_disposed) return;
+    await _settingsStore.setSkipStartupSplash(value);
+    if (!_disposed) notifyListeners();
+  }
+
   /// Mirrors runtime preferences once the settings file has been read: the
   /// danmaku pipeline learns the low-memory policy and the Windows runner's
   /// `allowMultiInstance` marker is calibrated for the next launch.
@@ -2259,7 +2265,19 @@ class VelaPlayerController extends ChangeNotifier {
     limit: 30,
     property: 'sub-delay',
     label: '字幕延迟',
+    isDelta: true,
   );
+
+  Future<void> setSubDelay(double seconds) => _adjustDelay(
+    seconds,
+    seconds: _subDelaySeconds,
+    limit: 30,
+    property: 'sub-delay',
+    label: '字幕延迟',
+    isDelta: false,
+  );
+
+  Future<void> resetSubDelay() => setSubDelay(0);
 
   Future<void> adjustAudioDelay(double deltaSeconds) async {
     final generation = _mediaSessionGeneration;
@@ -2272,17 +2290,21 @@ class VelaPlayerController extends ChangeNotifier {
   }
 
   Future<void> _adjustDelay(
-    double delta, {
+    double value, {
     required ValueNotifier<double> seconds,
     required double limit,
     required String property,
     required String label,
+    required bool isDelta,
   }) async {
     final generation = _mediaSessionGeneration;
-    if (!delta.isFinite || !_hasCurrentMedia(generation)) return;
+    if (!value.isFinite || !_hasCurrentMedia(generation)) return;
     await _serializeMediaTransition(() async {
       if (!_hasCurrentMedia(generation)) return;
-      final next = (seconds.value + delta).clamp(-limit, limit);
+      final clamped = (isDelta ? seconds.value + value : value)
+          .clamp(-limit, limit)
+          .toDouble();
+      final next = clamped == 0 ? 0.0 : clamped;
       try {
         await playerBackend.setEngineProperty(property, next.toString());
       } catch (_) {
