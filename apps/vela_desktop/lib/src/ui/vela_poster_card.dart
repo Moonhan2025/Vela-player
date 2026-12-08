@@ -4,7 +4,6 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 
 import 'appearance_tokens_ext.dart';
-import 'home_cover_transition_overlay.dart';
 
 /// Reusable edge-to-edge vertical poster card shared across the home shelf and
 /// future anime library poster wall.
@@ -38,15 +37,11 @@ class VelaPosterCard extends StatefulWidget {
 
 class _VelaPosterCardState extends State<VelaPosterCard> {
   static const BorderRadius _cardRadius = BorderRadius.all(Radius.circular(12));
-  static const BorderRadius _posterTopRadius = BorderRadius.vertical(
-    top: Radius.circular(12),
-  );
 
   final GlobalKey _coverKey = GlobalKey();
   bool _hovered = false;
   FileImage? _posterProvider;
   FileImage? _fallbackProvider;
-  bool _posterLoadFailed = false;
 
   @override
   void initState() {
@@ -68,10 +63,8 @@ class _VelaPosterCardState extends State<VelaPosterCard> {
     final poster = widget.posterFile;
     if (poster == null) {
       _posterProvider = null;
-      _posterLoadFailed = false;
     } else if (_posterProvider?.file.path != poster.path) {
       _posterProvider = FileImage(poster);
-      _posterLoadFailed = false;
     }
 
     final fallback = widget.fallbackThumbnailFile;
@@ -83,42 +76,7 @@ class _VelaPosterCardState extends State<VelaPosterCard> {
   }
 
   void _handleTap() {
-    final tokens = VelaAppearanceScope.of(context);
-    final overlay = (widget.enableCoverTransition && !tokens.reduceMotion)
-        ? Overlay.maybeOf(context)
-        : null;
-    Rect? sourceRect;
-    if (overlay != null) {
-      final coverBox =
-          _coverKey.currentContext?.findRenderObject() as RenderBox?;
-      final overlayBox = overlay.context.findRenderObject() as RenderBox?;
-      if (coverBox != null && coverBox.attached && coverBox.hasSize) {
-        final origin = coverBox.localToGlobal(
-          Offset.zero,
-          ancestor: overlayBox,
-        );
-        sourceRect = origin & coverBox.size;
-      }
-    }
     widget.onTap();
-    if (overlay != null && sourceRect != null && !sourceRect.isEmpty) {
-      final usePoster = _posterProvider != null && !_posterLoadFailed;
-      final coverFile = usePoster
-          ? widget.posterFile
-          : (widget.fallbackThumbnailFile ?? widget.posterFile);
-      final coverProvider = usePoster
-          ? _posterProvider
-          : (_fallbackProvider ?? _posterProvider);
-      HomeCoverTransitionOverlay.show(
-        overlay: overlay,
-        sourceRect: sourceRect,
-        coverFile: coverFile,
-        coverImageProvider: coverProvider,
-        alignTopCenter: usePoster,
-        accentColor: tokens.accentColor,
-        borderRadius: _posterTopRadius,
-      );
-    }
   }
 
   Widget _buildPosterVisual() {
@@ -171,10 +129,7 @@ class _VelaPosterCardState extends State<VelaPosterCard> {
       fit: BoxFit.cover,
       alignment: Alignment.topCenter,
       gaplessPlayback: true,
-      errorBuilder: (_, _, _) {
-        _posterLoadFailed = true;
-        return fallback;
-      },
+      errorBuilder: (_, _, _) => fallback,
     );
   }
 

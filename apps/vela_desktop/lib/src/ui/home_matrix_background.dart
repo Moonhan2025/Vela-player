@@ -10,9 +10,11 @@ import 'package:vela_core/vela_core.dart';
 import 'appearance_tokens_ext.dart';
 
 /// Home stage precision matrix background:
-/// - Decoupled static pre-cached monochrome alphanumeric `ui.Picture`
-///   modulated by soft clouds (resting alpha ~0.02–0.09), cached solely by
-///   viewport [Size] with <= `alphabet.length * 5` (140) [TextPainter] glyphs;
+/// - High-density continuous obsidian cipher weave (`0-9 a-z A-Z`) baked once
+///   per viewport [Size] into a static `ui.Picture` using 1 whole-row
+///   [TextPainter] per row inside a `saveLayer` modulated by a multi-frequency
+///   organic soft-cloud `BlendMode.dstIn` mask (resting floor ~0.022 alpha,
+///   organic cloud ridges ~0.09–0.14 alpha);
 /// - Independent bottom-edge soft-fog radial glow layer driven strictly by
 ///   [AmbientTintColor.resolveHomeGlowPalette] (neutral low-alpha slate when
 ///   cover tint is OFF/absent; HSL-clamped cover hue when ON);
@@ -62,8 +64,14 @@ class HomeMatrixBackgroundState extends State<HomeMatrixBackground>
   /// Exposed for tests verifying static Picture cache stability across tint changes.
   int get staticPictureBuildCount => _staticCache.pictureBuildCount;
 
-  /// Exposed for tests verifying static glyph cache stays <= alphabet.length * 5.
-  int get staticGlyphPainterCount => _staticCache.staticGlyphCount;
+  /// Exposed for tests verifying whole-row TextPainter baking count (1 per row).
+  int get staticRowPainterCount => _staticCache.staticRowPainterCount;
+
+  /// Backwards-compatible alias for [staticRowPainterCount].
+  int get staticGlyphPainterCount => _staticCache.staticRowPainterCount;
+
+  /// Exposed for tests verifying static Picture build latency (< 5 ms target).
+  Duration get lastStaticBuildDuration => _staticCache.lastBuildDuration;
 
   void _onTick(Duration elapsed) {
     _clockUs = elapsed.inMicroseconds;
@@ -313,7 +321,7 @@ class _HomeMatrixPainter extends CustomPainter {
         ((origin.dy - outer) / _MatrixStaticCache.cellH).floor(),
       );
       final maxRow = math.min(
-        (size.height / _MatrixStaticCache.cellH).floor(),
+        (size.height / _MatrixStaticCache.cellH).ceil() - 1,
         ((origin.dy + outer) / _MatrixStaticCache.cellH).ceil(),
       );
 
@@ -322,7 +330,6 @@ class _HomeMatrixPainter extends CustomPainter {
             row * _MatrixStaticCache.cellH + _MatrixStaticCache.cellH * 0.5;
         for (var col = minCol; col <= maxCol; col++) {
           final hash = _MatrixStaticCache.cellHash(col, row);
-          if (hash % 7 == 0) continue;
           final cx =
               col * _MatrixStaticCache.cellW + _MatrixStaticCache.cellW * 0.5;
           final dist = (Offset(cx, cy) - origin).distance;
@@ -344,8 +351,8 @@ class _HomeMatrixPainter extends CustomPainter {
           painter.paint(
             canvas,
             Offset(
-              col * _MatrixStaticCache.cellW + 4.0,
-              row * _MatrixStaticCache.cellH + 4.0,
+              col * _MatrixStaticCache.cellW + _MatrixStaticCache.gridPadding,
+              row * _MatrixStaticCache.cellH + _MatrixStaticCache.gridPadding,
             ),
           );
         }
@@ -361,53 +368,64 @@ class _HomeMatrixPainter extends CustomPainter {
 }
 
 class _MatrixStaticCache {
-  static const double cellW = 20.0;
-  static const double cellH = 22.0;
-  static const String alphabet = '0123456789ABCDEFabcdef.:+-/*';
-  static const List<double> _staticAlphas = <double>[
-    0.02,
-    0.036,
-    0.054,
-    0.072,
-    0.09,
+  static const double fontSize = 11.0;
+  static const double cellW = 8.8;
+  static const double cellH = 14.8;
+  static const double gridPadding = 2.0;
+  static const String alphabet =
+      '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ';
+
+  static const List<({Alignment center, double radius, double alpha})>
+      _softCloudLayers = <({Alignment center, double radius, double alpha})>[
+    (center: Alignment(-0.72, -0.52), radius: 0.78, alpha: 0.068),
+    (center: Alignment(0.64, -0.38), radius: 0.86, alpha: 0.062),
+    (center: Alignment(-0.18, 0.08), radius: 0.92, alpha: 0.056),
+    (center: Alignment(0.76, 0.56), radius: 0.74, alpha: 0.066),
+    (center: Alignment(-0.56, 0.68), radius: 0.82, alpha: 0.060),
+    (center: Alignment(0.14, -0.78), radius: 0.62, alpha: 0.052),
   ];
 
   ui.Picture? _picture;
   Size _size = Size.zero;
   int _pictureBuildCount = 0;
+  int _staticRowPainterCount = 0;
+  Duration _lastBuildDuration = Duration.zero;
+  double? _cachedLetterSpacing;
 
-  final Map<(int, int), TextPainter> _staticGlyphs = <(int, int), TextPainter>{};
   final Map<(int, int), TextPainter> _rippleGlyphs = <(int, int), TextPainter>{};
 
   int get pictureBuildCount => _pictureBuildCount;
-  int get staticGlyphCount => _staticGlyphs.length;
+  int get staticRowPainterCount => _staticRowPainterCount;
+  Duration get lastBuildDuration => _lastBuildDuration;
 
-  static int cellHash(int col, int row) =>
-      ((col * 73856093) ^ (row * 19349663)) & 0x7fffffff;
+  static int cellHash(int col, int row) {
+    var h = (col * 73856093) ^ (row * 19349663);
+    h = (h ^ (h >> 16)) * 0x45d9f3b;
+    h = h ^ (h >> 16);
+    return h & 0x7fffffff;
+  }
 
-  TextPainter _staticGlyphPainter({
-    required int glyphIndex,
-    required int bucket,
-  }) {
-    final key = (glyphIndex, bucket);
-    return _staticGlyphs.putIfAbsent(key, () {
-      return TextPainter(
-        text: TextSpan(
-          text: alphabet[glyphIndex],
-          style: TextStyle(
-            color: Colors.white.withValues(alpha: _staticAlphas[bucket]),
-            fontSize: 10.5,
-            height: 1.0,
-            fontFamily: 'Consolas',
-            fontFamilyFallback: const <String>[
-              'Microsoft YaHei UI',
-              'monospace',
-            ],
-          ),
+  double _resolveLetterSpacing() {
+    final cached = _cachedLetterSpacing;
+    if (cached != null) return cached;
+    final probe = TextPainter(
+      text: const TextSpan(
+        text: '0123456789',
+        style: TextStyle(
+          fontSize: fontSize,
+          height: 1.0,
+          fontFamily: 'Consolas',
+          fontFamilyFallback: <String>['Microsoft YaHei UI', 'monospace'],
         ),
-        textDirection: TextDirection.ltr,
-      )..layout();
-    });
+      ),
+      textDirection: TextDirection.ltr,
+      maxLines: 1,
+    )..layout();
+    final charWidth = probe.width / 10.0;
+    probe.dispose();
+    final spacing = cellW - charWidth;
+    _cachedLetterSpacing = spacing;
+    return spacing;
   }
 
   TextPainter rippleGlyphPainter({
@@ -421,7 +439,7 @@ class _MatrixStaticCache {
           text: alphabet[glyphIndex],
           style: TextStyle(
             color: color,
-            fontSize: 10.5,
+            fontSize: fontSize,
             height: 1.0,
             fontFamily: 'Consolas',
             fontFamilyFallback: const <String>[
@@ -439,36 +457,77 @@ class _MatrixStaticCache {
     if (_picture != null && _size == size) {
       return _picture!;
     }
+    final sw = Stopwatch()..start();
     _picture?.dispose();
     _size = size;
     _pictureBuildCount++;
 
     final recorder = ui.PictureRecorder();
     final canvas = Canvas(recorder);
+    final rect = Offset.zero & size;
 
-    final cols = (size.width / cellW).ceil();
+    final cols = (size.width / cellW).ceil() + 1;
     final rows = (size.height / cellH).ceil();
+    _staticRowPainterCount = rows;
 
-    for (var row = 0; row < rows; row++) {
-      for (var col = 0; col < cols; col++) {
-        final hash = cellHash(col, row);
-        if (hash % 7 == 0) continue;
+    if (rows > 0 && cols > 0) {
+      final letterSpacing = _resolveLetterSpacing();
+      final rowStyle = TextStyle(
+        color: Colors.white,
+        fontSize: fontSize,
+        height: 1.0,
+        letterSpacing: letterSpacing,
+        fontFamily: 'Consolas',
+        fontFamilyFallback: const <String>[
+          'Microsoft YaHei UI',
+          'monospace',
+        ],
+      );
 
-        final cloud = (0.5 +
-                0.28 * math.sin(col * 0.23 + row * 0.14) +
-                0.22 * math.cos(col * 0.11 - row * 0.27))
-            .clamp(0.0, 1.0);
-
-        final bucket = (cloud * 4.99).floor().clamp(0, 4);
-        final painter = _staticGlyphPainter(
-          glyphIndex: hash % alphabet.length,
-          bucket: bucket,
-        );
-        painter.paint(canvas, Offset(col * cellW + 4.0, row * cellH + 4.0));
+      // Bake all dense cipher rows into an isolated layer, then modulate via
+      // multi-frequency organic soft-cloud BlendMode.dstIn alpha mask.
+      canvas.saveLayer(rect, Paint());
+      final rowBuffer = StringBuffer();
+      for (var row = 0; row < rows; row++) {
+        rowBuffer.clear();
+        for (var col = 0; col < cols; col++) {
+          final hash = cellHash(col, row);
+          rowBuffer.write(alphabet[hash % alphabet.length]);
+        }
+        final rowPainter = TextPainter(
+          text: TextSpan(text: rowBuffer.toString(), style: rowStyle),
+          textDirection: TextDirection.ltr,
+          maxLines: 1,
+        )..layout();
+        rowPainter.paint(canvas, Offset(gridPadding, row * cellH + gridPadding));
+        rowPainter.dispose();
       }
+
+      canvas.saveLayer(rect, Paint()..blendMode = BlendMode.dstIn);
+      canvas.drawRect(
+        rect,
+        Paint()..color = const Color.fromRGBO(255, 255, 255, 0.022),
+      );
+      for (final cloud in _softCloudLayers) {
+        final gradient = RadialGradient(
+          center: cloud.center,
+          radius: cloud.radius,
+          colors: <Color>[
+            Color.fromRGBO(255, 255, 255, cloud.alpha),
+            Color.fromRGBO(255, 255, 255, cloud.alpha * 0.45),
+            const Color(0x00FFFFFF),
+          ],
+          stops: const <double>[0.0, 0.48, 1.0],
+        );
+        canvas.drawRect(rect, Paint()..shader = gradient.createShader(rect));
+      }
+      canvas.restore();
+      canvas.restore();
     }
 
     _picture = recorder.endRecording();
+    sw.stop();
+    _lastBuildDuration = sw.elapsed;
     return _picture!;
   }
 
@@ -482,10 +541,6 @@ class _MatrixStaticCache {
   void dispose() {
     _picture?.dispose();
     _picture = null;
-    for (final painter in _staticGlyphs.values) {
-      painter.dispose();
-    }
-    _staticGlyphs.clear();
     clearRippleCache();
   }
 }

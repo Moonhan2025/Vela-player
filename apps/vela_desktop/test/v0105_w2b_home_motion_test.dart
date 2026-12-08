@@ -1,4 +1,3 @@
-import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
@@ -8,15 +7,14 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
 import 'package:vela_desktop/src/app/vela_player_controller.dart';
 import 'package:vela_desktop/src/media/cover_tint_sampler.dart';
 import 'package:vela_desktop/src/media/local_file_media_source_provider.dart';
 import 'package:vela_desktop/src/media/recent_thumb_cache.dart';
 import 'package:vela_desktop/src/ui/appearance_tokens_ext.dart';
+import 'package:vela_desktop/src/ui/cinema_curtain_transition.dart';
 import 'package:vela_desktop/src/ui/empty_stage_home.dart';
-import 'package:vela_desktop/src/ui/home_cover_transition_overlay.dart';
 import 'package:vela_desktop/src/ui/home_matrix_background.dart';
 import 'package:vela_desktop/src/ui/home_shelf_cover_coordinator.dart';
 import 'package:vela_desktop/src/ui/vela_poster_card.dart';
@@ -29,10 +27,6 @@ import 'control_center_ui_test.dart'
         ControlCenterFakeQualityEngine,
         createControlCenterTestController,
         kTestRuntimeConfig;
-
-final _testPngBytes = base64Decode(
-  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
-);
 
 RecentWatchEntry _makeRecentEntry(int index) => RecentWatchEntry(
   locator: 'C:/videos/W2B_Show_$index - 01.mkv',
@@ -248,51 +242,76 @@ void main() {
     );
 
     testWidgets(
-      'Dead-end 3: rapid consecutive cover transitions replace previous handle without OverlayEntry leak or double dispose',
+      'Dead-end 3: rapid open -> cancel -> re-open in CinemaCurtainTransition settles cleanly without stuck black curtain',
       (tester) async {
-        late OverlayState overlayState;
-        await tester.pumpWidget(
+        final opening = ValueNotifier<MediaOpeningState>(const MediaOpeningState());
+        final playback = ValueNotifier<PlaybackState>(const PlaybackState());
+        var mediaVisible = false;
+        addTearDown(opening.dispose);
+        addTearDown(playback.dispose);
+
+        Future<void> pumpCurtain() => tester.pumpWidget(
           MaterialApp(
-            home: Scaffold(
-              body: Builder(
-                builder: (context) {
-                  overlayState = Overlay.of(context);
-                  return const SizedBox.expand();
-                },
+            home: VelaAppearanceScope(
+              tokens: VelaVisualTokens.fromPreferences(
+                AppearancePreferences.defaults,
+              ),
+              child: CinemaCurtainTransition(
+                mediaVisible: mediaVisible,
+                openingMediaNotifier: opening,
+                playbackStateListenable: playback,
+                homeBuilder: (_) => const SizedBox.expand(child: Text('home')),
+                playbackBuilder: (_) => const SizedBox.expand(child: Text('playback')),
               ),
             ),
           ),
         );
 
-        final first = HomeCoverTransitionOverlay.show(
-          overlay: overlayState,
-          sourceRect: const Rect.fromLTWH(20, 40, 160, 220),
+        await pumpCurtain();
+        final state = tester.state<CinemaCurtainTransitionState>(
+          find.byType(CinemaCurtainTransition),
         );
-        expect(first, isNotNull);
+        expect(state.phase, CinemaCurtainPhase.idleHome);
+
+        // First open starts dimming, then aborts at 50ms.
+        opening.value = const MediaOpeningState(
+          isOpening: true,
+          displayTitle: 'EP01',
+          phaseLabel: '正在打开',
+        );
+        await tester.pump();
+        expect(state.phase, CinemaCurtainPhase.dimmingToBlack);
         await tester.pump(const Duration(milliseconds: 50));
 
-        final second = HomeCoverTransitionOverlay.show(
-          overlay: overlayState,
-          sourceRect: const Rect.fromLTWH(220, 40, 160, 220),
-        );
-        expect(second, isNotNull);
+        opening.value = const MediaOpeningState();
         await tester.pump();
+        expect(state.phase, CinemaCurtainPhase.idleHome);
+        expect(find.text('home'), findsOneWidget);
+        expect(find.byKey(const ValueKey('cinema-curtain-scrim')), findsNothing);
 
-        expect(first!.isActive, isFalse);
-        expect(second!.isActive, isTrue);
-        expect(
-          find.byKey(const ValueKey<String>('home-cover-transition-overlay')),
-          findsOneWidget,
+        // Immediate second open succeeds cleanly.
+        opening.value = const MediaOpeningState(
+          isOpening: true,
+          displayTitle: 'EP02',
+          phaseLabel: '正在打开',
         );
+        await tester.pump();
+        expect(state.phase, CinemaCurtainPhase.dimmingToBlack);
 
-        // Idempotent dismiss on superseded handle and clean completion of second.
-        first.dismiss();
-        await tester.pump(const Duration(milliseconds: 220));
-        expect(second.isActive, isFalse);
-        expect(
-          find.byKey(const ValueKey<String>('home-cover-transition-overlay')),
-          findsNothing,
-        );
+        mediaVisible = true;
+        await pumpCurtain();
+        await tester.pump(const Duration(milliseconds: 165));
+        expect(state.phase, CinemaCurtainPhase.curtainHolding);
+
+        playback.value = const PlaybackState(status: PlaybackStatus.playing);
+        opening.value = const MediaOpeningState();
+        await tester.pump();
+        expect(state.phase, CinemaCurtainPhase.liftingCurtain);
+
+        await tester.pump(const Duration(milliseconds: 145));
+        expect(state.phase, CinemaCurtainPhase.idlePlayback);
+        expect(find.text('playback'), findsOneWidget);
+        expect(tester.binding.transientCallbackCount, 0);
         expect(tester.takeException(), isNull);
       },
     );
@@ -524,87 +543,86 @@ void main() {
     );
   });
 
-  group('HomeCoverTransitionOverlay & 1-frame deferral', () {
+  group('CinemaCurtainTransition & 1-frame deferral', () {
     testWidgets(
-      'VelaPosterCard reuses its FileImage provider in RepaintBoundary + FadeTransition + ScaleTransition without AnimatedBuilder',
+      'CinemaCurtainTransition uses FadeTransition + ScaleTransition without AnimatedBuilder and settles with 0% idle wakeup',
       (tester) async {
         expect(
-          HomeCoverTransitionOverlay.defaultDuration,
-          const Duration(milliseconds: 200),
+          CinemaCurtainTransition.defaultDimDuration,
+          const Duration(milliseconds: 160),
+        );
+        expect(
+          CinemaCurtainTransition.defaultLiftDuration,
+          const Duration(milliseconds: 140),
         );
 
-        final dir = Directory.systemTemp.createTempSync('vela_w2b_cover_');
-        addTearDown(() => dir.deleteSync(recursive: true));
-        final coverFile = File(p.join(dir.path, 'cover.png'))
-          ..writeAsBytesSync(_testPngBytes);
+        final opening = ValueNotifier<MediaOpeningState>(const MediaOpeningState());
+        final playback = ValueNotifier<PlaybackState>(const PlaybackState());
+        var mediaVisible = false;
+        addTearDown(opening.dispose);
+        addTearDown(playback.dispose);
 
-        var tapped = 0;
-        await tester.pumpWidget(
+        Future<void> pumpCurtain() => tester.pumpWidget(
           MaterialApp(
             home: VelaAppearanceScope(
               tokens: VelaVisualTokens.fromPreferences(
                 AppearancePreferences.defaults,
               ),
-              child: Scaffold(
-                body: Center(
-                  child: SizedBox(
-                    width: 220,
-                    child: VelaPosterCard(
-                      title: 'Reuse ImageProvider Test',
-                      posterFile: coverFile,
-                      onTap: () => tapped++,
-                    ),
-                  ),
+              child: CinemaCurtainTransition(
+                mediaVisible: mediaVisible,
+                openingMediaNotifier: opening,
+                playbackStateListenable: playback,
+                homeBuilder: (_) => const ColoredBox(
+                  color: Color(0xFF0D0D0D),
+                  child: Center(child: Text('home')),
                 ),
+                playbackBuilder: (_) => const Center(child: Text('playback')),
               ),
             ),
           ),
         );
+
+        await pumpCurtain();
+        opening.value = const MediaOpeningState(
+          isOpening: true,
+          displayTitle: 'Cinema Test',
+          phaseLabel: '正在打开',
+        );
         await tester.pump();
 
-        final cardImage = tester.widget<Image>(
+        expect(find.byKey(const ValueKey('cinema-curtain-scrim')), findsOneWidget);
+        expect(
           find.descendant(
-            of: find.byType(VelaPosterCard),
-            matching: find.byType(Image),
+            of: find.byType(CinemaCurtainTransition),
+            matching: find.byType(FadeTransition),
           ),
-        );
-
-        await tester.tap(find.byType(VelaPosterCard));
-        expect(tapped, 1);
-        await tester.pump();
-
-        final overlay = find.byKey(
-          const ValueKey<String>('home-cover-transition-overlay'),
-        );
-        expect(overlay, findsOneWidget);
-        expect(
-          find.ancestor(of: overlay, matching: find.byType(RepaintBoundary)),
-          findsWidgets,
-        );
-        expect(
-          find.descendant(of: overlay, matching: find.byType(FadeTransition)),
-          findsNWidgets(2),
-        );
-        expect(
-          find.descendant(of: overlay, matching: find.byType(ScaleTransition)),
           findsOneWidget,
         );
         expect(
-          find.descendant(of: overlay, matching: find.byType(AnimatedBuilder)),
+          find.descendant(
+            of: find.byType(CinemaCurtainTransition),
+            matching: find.byType(ScaleTransition),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: find.byType(CinemaCurtainTransition),
+            matching: find.byType(AnimatedBuilder),
+          ),
           findsNothing,
         );
 
-        final transitionImage = tester.widget<Image>(
-          find.descendant(of: overlay, matching: find.byType(Image)),
-        );
-        expect(
-          identical(transitionImage.image, cardImage.image),
-          isTrue,
-          reason: 'Transition layer must reuse the exact FileImage provider',
-        );
+        mediaVisible = true;
+        await pumpCurtain();
+        await tester.pump(const Duration(milliseconds: 165));
 
-        await tester.pump(const Duration(milliseconds: 210));
-        expect(overlay, findsNothing);
+        playback.value = const PlaybackState(status: PlaybackStatus.playing);
+        opening.value = const MediaOpeningState();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 150));
+
+        expect(find.byKey(const ValueKey('cinema-curtain-scrim')), findsNothing);
         expect(tester.binding.transientCallbackCount, 0);
       },
     );

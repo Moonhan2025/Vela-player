@@ -14,10 +14,10 @@ import 'package:vela_desktop/src/startup/startup_env_probe.dart';
 import 'package:vela_desktop/src/update/installer_update_state.dart';
 import 'package:vela_desktop/src/update/vela_self_update_controller.dart';
 import 'package:vela_desktop/src/ui/appearance_tokens_ext.dart';
+import 'package:vela_desktop/src/ui/cinema_curtain_transition.dart';
 import 'package:vela_desktop/src/ui/command_palette_overlay.dart';
 import 'package:vela_desktop/src/ui/control_center/control_center.dart';
 import 'package:vela_desktop/src/ui/empty_stage_home.dart';
-import 'package:vela_desktop/src/ui/home_cover_transition_overlay.dart';
 import 'package:vela_desktop/src/ui/home_matrix_background.dart';
 import 'package:vela_desktop/src/ui/media_stats_overlay.dart';
 import 'package:vela_desktop/src/ui/playback_end_overlay.dart';
@@ -446,7 +446,7 @@ void main() {
     });
   });
 
-  group('HomeMatrixBackground & HomeCoverTransitionOverlay', () {
+  group('HomeMatrixBackground & CinemaCurtainTransition', () {
     testWidgets('hover stays 0% wakeup; tap starts ~700ms ripple and stops cleanly without blocking buttons', (tester) async {
       final controller = createControlCenterTestController();
       addTearDown(controller.dispose);
@@ -534,7 +534,7 @@ void main() {
       expect(find.byKey(const ValueKey('empty-stage-precision-grid')), findsNothing);
     });
 
-    testWidgets('recent card click calls open synchronously at 0ms, inserts IgnorePointer overlay, and auto-removes', (tester) async {
+    testWidgets('recent card click calls open synchronously at 0ms without legacy cover overlay', (tester) async {
       final controller = _RecordingRecentController();
       addTearDown(controller.dispose);
 
@@ -566,49 +566,44 @@ void main() {
       expect(controller.openedEntries, [entry]);
 
       await tester.pump();
-      final transition = find.byKey(const ValueKey('home-cover-transition-overlay'));
-      expect(transition, findsOneWidget);
-      expect(tester.widget<IgnorePointer>(transition).ignoring, isTrue);
-
-      await tester.pump(const Duration(milliseconds: 240));
-      expect(transition, findsNothing);
-      await tester.pump(const Duration(milliseconds: 500));
+      expect(find.byKey(const ValueKey('home-cover-transition-overlay')), findsNothing);
+      await tester.pump(const Duration(milliseconds: 750));
       expect(tester.binding.transientCallbackCount, 0);
     });
 
-    testWidgets('HomeCoverTransitionOverlay does not leak OverlayEntry on early host dispose', (tester) async {
-      late OverlayState overlayState;
+    testWidgets('CinemaCurtainTransition does not leak timers or tickers on early host dispose', (tester) async {
+      final opening = ValueNotifier<MediaOpeningState>(const MediaOpeningState());
+      final playback = ValueNotifier<PlaybackState>(const PlaybackState());
+      addTearDown(opening.dispose);
+      addTearDown(playback.dispose);
+
       await tester.pumpWidget(
         MaterialApp(
-          home: Scaffold(
-            body: Builder(
-              builder: (context) {
-                overlayState = Overlay.of(context);
-                return const SizedBox.expand();
-              },
+          home: VelaAppearanceScope(
+            tokens: VelaVisualTokens.fromPreferences(AppearancePreferences.defaults),
+            child: CinemaCurtainTransition(
+              mediaVisible: false,
+              openingMediaNotifier: opening,
+              playbackStateListenable: playback,
+              homeBuilder: (_) => const SizedBox.expand(child: Text('home')),
+              playbackBuilder: (_) => const SizedBox.expand(child: Text('playback')),
             ),
           ),
         ),
       );
 
-      final handle = HomeCoverTransitionOverlay.show(
-        overlay: overlayState,
-        sourceRect: const Rect.fromLTWH(20, 40, 160, 90),
+      opening.value = const MediaOpeningState(
+        isOpening: true,
+        displayTitle: 'Test EP01',
+        phaseLabel: '正在打开',
       );
-      expect(handle, isNotNull);
-
       await tester.pump();
-      expect(handle!.isActive, isTrue);
-      expect(
-        find.byKey(const ValueKey('home-cover-transition-overlay')),
-        findsOneWidget,
-      );
+      expect(find.byKey(const ValueKey('cinema-curtain-scrim')), findsOneWidget);
 
-      // Early host teardown mid-animation (~80ms < 220ms) must not throw or leak.
+      // Early host teardown mid-dimming (~80ms < 160ms) with active 450ms/1500ms timers.
       await tester.pump(const Duration(milliseconds: 80));
       await tester.pumpWidget(const SizedBox.shrink());
-      expect(handle.isActive, isFalse);
-      handle.dismiss();
+      await tester.pump(const Duration(seconds: 2));
       expect(tester.takeException(), isNull);
     });
   });

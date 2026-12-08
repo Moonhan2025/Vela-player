@@ -27,6 +27,7 @@ import '../playback/thumbnail_preview_service.dart';
 import '../playback/win32_ime_guard.dart';
 import '../startup/startup_timing.dart';
 import 'appearance_tokens_ext.dart';
+import 'cinema_curtain_transition.dart';
 import 'command_palette_overlay.dart';
 import 'control_center/control_center.dart';
 import 'custom_title_bar.dart';
@@ -95,6 +96,9 @@ class _VelaShellPageState extends State<VelaShellPage>
 
   final ValueNotifier<double> _uiFps = ValueNotifier<double>(0.0);
   final ValueNotifier<int> _frameClock = ValueNotifier<int>(0);
+  final ValueNotifier<bool> _curtainSuppressesLoading = ValueNotifier<bool>(false);
+  late final ValueNotifier<bool> _mediaVisibleNotifier =
+      ValueNotifier<bool>(widget.controller.mediaVisible);
 
   /// i/T media stats panel lifecycle. Deliberately a standalone
   /// [ValueNotifier]: toggling the panel only writes `.value` and must never
@@ -363,6 +367,7 @@ class _VelaShellPageState extends State<VelaShellPage>
       _handledSearchPromptVersion = current.danmakuSearchPromptVersion;
       _autoAdvancedCompletionKey = null;
       _lastIsPip = current.windowState.isPip;
+      _mediaVisibleNotifier.value = current.mediaVisible;
     }
     if (oldWidget.thumbnailService != widget.thumbnailService) {
       _releaseThumbnailService();
@@ -414,6 +419,8 @@ class _VelaShellPageState extends State<VelaShellPage>
     _ticker.dispose();
     _uiFps.dispose();
     _frameClock.dispose();
+    _curtainSuppressesLoading.dispose();
+    _mediaVisibleNotifier.dispose();
     _statsOverlayMode.dispose();
     _shellFocusNode.dispose();
     _danmakuFocusNode.dispose();
@@ -433,6 +440,7 @@ class _VelaShellPageState extends State<VelaShellPage>
 
   void _onControllerChanged() {
     final mediaVisible = widget.controller.mediaVisible;
+    _mediaVisibleNotifier.value = mediaVisible;
     final isPlaying = widget.controller.playbackState.isPlaying;
     _homeCovers.syncRecentCover(wasMediaVisible: _lastMediaVisible);
     _homeCovers.persistRecentTitle();
@@ -995,8 +1003,12 @@ class _VelaShellPageState extends State<VelaShellPage>
               children: <Widget>[
                 Positioned.fill(child: _buildStage(ctrl)),
                 Positioned.fill(
-                  child: PlaybackLoadingOverlay(
-                    openingMediaNotifier: ctrl.openingMediaNotifier,
+                  child: ValueListenableBuilder<bool>(
+                    valueListenable: _curtainSuppressesLoading,
+                    builder: (context, suppressed, _) => PlaybackLoadingOverlay(
+                      openingMediaNotifier: ctrl.openingMediaNotifier,
+                      suppressed: suppressed,
+                    ),
                   ),
                 ),
                 Positioned(
@@ -1152,8 +1164,15 @@ class _VelaShellPageState extends State<VelaShellPage>
       key: _stageKey,
       builder: (context, constraints) {
         _scheduleStageSync();
-        if (!ctrl.mediaVisible) {
-          return HomeLandingSlot(
+        return CinemaCurtainTransition(
+          mediaVisible: ctrl.mediaVisible,
+          mediaVisibleListenable: _mediaVisibleNotifier,
+          openingMediaNotifier: ctrl.openingMediaNotifier,
+          playbackStateListenable: ctrl.playbackPositionListenable,
+          onSuppressLoadingOverlayChanged: (suppressed) {
+            if (mounted) _curtainSuppressesLoading.value = suppressed;
+          },
+          homeBuilder: (context) => HomeLandingSlot(
             controller: ctrl,
             appearance: _appearance.preferencesListenable,
             thumbnails: _homeCovers.thumbnails,
@@ -1162,10 +1181,15 @@ class _VelaShellPageState extends State<VelaShellPage>
             hideBrandMark: !_splashDone,
             onOpenControlCenter: () =>
                 _openControlCenter(ControlCenterSection.playback),
-          );
-        }
+          ),
+          playbackBuilder: (context) => _buildPlaybackStage(ctrl),
+        );
+      },
+    );
+  }
 
-        final state = ctrl.playbackState;
+  Widget _buildPlaybackStage(VelaPlayerController ctrl) {
+    final state = ctrl.playbackState;
         final endState = ctrl.playbackEndState;
         final completed = endState != null;
         final hasNextEpisode = endState?.canAutoAdvance ?? false;
@@ -1365,7 +1389,5 @@ class _VelaShellPageState extends State<VelaShellPage>
             ],
           ),
         );
-      },
-    );
   }
 }
