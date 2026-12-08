@@ -5,6 +5,29 @@
 
 ## [Unreleased]
 
+## [0.10.6] - 2026-12-08
+
+> **v0.10.6 启动无抖动、高密暗码织物、影院熄灯幕布与系列级 Bangumi 修正版（版本线 `0.10.6+23`，渠道沿用 `m5`）**：将 `StartupGate` 后台 Vulkan 复核延后至主页首帧之后派发（彻底消除 `263–344 ms` 撞锁双峰，`appFirstFrameMs` 稳定落在 `25–35 ms` / Warm 中位 **`29 ms`**），新增控制中心「跳过启动动画」开关（Warm 可交互 `29.5 ms`、总墙钟 **`439.6 ms`**，较 v0.10.5 再降 **48.8%**）；消除启动预检等待页瞬闪与黄色双下划线；主页「精密微纹」升级为整行烘焙的高密连续黑曜石暗码织物 + 有机软云；彻底移除孤卡放大并落地全入口统一「影院熄灯幕布（Cinema Dissolve）」；主页海报卡新增右键菜单与系列级「修正 Bangumi 匹配 / 恢复自动匹配」闭环；独立「字幕」弹窗底部补齐快捷延迟/缩放调节，精修播放结束页并完成全 UI 剩余工程黑话最后一轮清零。
+> 双包自动化门禁 1,514/1,514 通过（`vela_core` 466/466、`vela_desktop` 1,048/1,048，0 issues / 0 skip）；Qoder 真机 A–D 验收全通过。
+
+### 性能与冷启动无抖动
+
+- **后台 Vulkan 复核延后至首帧后**：`StartupGate` 命中 `fastPass=True` 后不再与 Flutter Impeller GL 首帧争抢 Windows Loader Lock / GPU 驱动锁，改为待主页首帧 `endOfFrame` 完成后再派发 `_verifyInBackground()`（同时监听 `openingMediaNotifier` 确保绝不晚于用户点击开播）；复核失败仍立即作废缓存并切回 `StartupErrorPage`。Release 同口径 5 轮实测 Warm 中位 `appFirstFrameMs = 29 ms`（带缓存连续 5 轮 `28/26/28/29/28 ms`，双峰彻底清零）。
+- **「跳过启动动画」开关（0ms 直入主页）**：`packages/vela_core` 的 `AppRuntimePreferences` 新增 `skipStartupSplash` 与 `effectiveSkipStartupSplash`（兼容旧 JSON 与 `.vela-profile` 脱敏备份）；控制中心「基本与播放」常规区新增开关卡片；开启后实机 5 轮 Warm 中位 `splashFinishedMs = 29.5 ms`、`processWallMs = 439.6 ms`（较 v0.10.5 `858.65 ms` 降 **-48.8%**，较 v0.10.4 基线 `1,501.65 ms` 累计降 **-70.7%**）。
+- **启动等待页零瞬闪 & 消除黄色双下划线**：`StartupProbeWaitingPage` 改为前 `350 ms` 纯 `#0D0D0D` `Material` 静默幕布（零字零转圈、严守 ADR-001 零桌面透视），超 `350 ms` 才轻柔淡入「正在准备播放环境…」；`StartupErrorPage` 同步包入 `Material` 根容器彻底根治黄色双下划线并清理面向用户的 `Plan B` 黑话。
+
+### 视觉与交互升级
+
+- **主页高密连续黑曜石暗码织物**：`HomeMatrixBackground` 字符集扩展为完整 62 字符等宽字母数字流（`0-9 a-z A-Z`），收紧网格至 `fontSize=11.0 / cellW=8.8 / cellH=14.8` 并移除 `hash % 7 == 0` 挖洞；`_MatrixStaticCache.obtainPicture` 改用整行 `TextPainter` + `saveLayer` 多频有机软云 `BlendMode.dstIn` 遮罩单次烘焙进静态 `ui.Picture`，维持空态静止 `0.0 Hz / 0%` 唤醒、切封面环境光零重建、OLED 纯黑彻底隐藏与 3 槽并发波纹。
+- **全入口统一「影院熄灯幕布（Cinema Dissolve）」**：彻底移除旧版 `HomeCoverTransitionOverlay` 孤卡放大，新建 `CinemaCurtainTransition` 统一承接海报卡、打开本地视频与拖放文件开播：0ms 并行 `open()`，整张主页 `~160 ms` 内轻微后退（`1.0 → 0.97`）并压暗熄灯至不透明 `#000000` 幕布（零桌面透视），待真实视频首帧就绪后 `~140 ms` 顺滑揭幕（慢盘 >450ms 才轻柔展示极克制加载态）；退出播放回主页时在不透明底衬上 `~140 ms` 柔和淡入（`0.985 → 1.0`）；减弱动画态 0ms 直切。
+- **主页海报卡右键菜单与系列级 Bangumi 修正**：`VelaPosterCard` 卡片面零新增常驻按钮，新增右键菜单「修正 Bangumi 匹配 / 打开文件所在目录（`explorer.exe /select` + 缺失文件 Toast）/ 移出最近观看」；`vela_core` 新增纯 Dart `ManualBangumiSeriesBinding` 与 `ManualBangumiSeriesBindingStore`，新建轻量弹窗 `BangumiRebindDialog`（预填番名、候选封面与中/原名、一键「恢复自动匹配」、`VelaOverlayTransition` + S-01 `Esc` 阶梯）；选定后按系列持久化刷新封面与官名、保护不被后台巡检覆写，并仅失效该系列旧自动弹幕绑定缓存（保留用户手动弹幕绑定）。
+- **独立「字幕」弹窗快捷延迟/大小与结束页精修**：`_TracksPopover` 底部增加紧凑「字幕延迟」（`-0.5s / -0.1s / 当前值归零 / +0.1s / +0.5s`，杜绝 `-0.0s`）与「字幕大小」（`- / 当前%还原 / +`，与滑块联动）步进条；`PlaybackEndOverlay` 全面接入 `VelaAppearanceScope` 统一强调色、圆角、暗幕透明度与按钮间距，与影院熄灯幕布视觉协调。
+- **全站剩余工程黑话最后一轮清零**：清理 `danmaku_search_dialog.dart`、`media_stats_overlay.dart`、`diagnostics_pane.dart` 与 `startup_error_page.dart` / `startup_env_probe.dart` 中面向用户的 `Plan B / 侧车 / BYOR / VelaDataDir / rehost / danmu_api` 字样（剪贴板导出的脱敏诊断摘要保留完整排障字段）。
+
+### 合规
+
+- 零新增运行时依赖与零新增第三方二进制；`packages/vela_core` 保持纯 Dart；**`windows/runner/` 零改动**（完整保留 ADR-001 Plan B 透明合成与 Z-order 基线）；官方 Manifest 仍锁定 AnimeJaNai 3.12.5（3/3 摘要已核实），**TensorRT Runtime 与 RIFE 组件许可保持显式 `unresolved`**，零 rehost。
+
 ## [0.10.5] - 2026-12-07
 
 > **v0.10.5 冷启动深度提速、交互精修与全屏 5×2 海报墙版（版本线 `0.10.5+22`，渠道沿用 `m5`）**：本机环境签名乐观快通 + Win32 Vulkan/GPU 异步探针 + 并发 Store + `360 ms` 轻盈启动过渡（Release 实机冷启动 Warm 中位总墙钟 `-42.8%`、门禁放行 `-89.7%`、过渡可交互 `-51.1%`）；播放底栏拆分独立「字幕」按钮、全屏 `F11`/窗口缩放底栏弹窗动态重锚定与首帧防裁切、PiP 顶栏去深黑方块与静止自动隐藏修复、全屏/最大化主页双约束自适应 **`5×2`**（最多 10 张）海报墙、封面点击无重建流畅过渡、环境光微渗色开关根治，以及控制中心对齐排版统一与简白化清扫。
