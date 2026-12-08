@@ -717,8 +717,12 @@ void main() {
       expect(harness.controller.toastListenable.value?.title, '已恢复自动匹配');
       expect(harness.history.findManualBangumiBindingForEntry(ep2), isNull);
 
-      for (var i = 0; i < 40; i++) {
-        if (harness.history.findByLocator(ep2.locator)?.bangumiSubjectId == 400602) {
+      for (var i = 0; i < 60; i++) {
+        if (harness.history.findByLocator(ep2.locator)?.bangumiSubjectId ==
+                400602 &&
+            harness.downloadedCoverUrls.contains(
+              'https://cover.example/400602.jpg',
+            )) {
           break;
         }
         await Future<void>.delayed(const Duration(milliseconds: 20));
