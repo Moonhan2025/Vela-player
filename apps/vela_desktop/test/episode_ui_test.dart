@@ -492,6 +492,7 @@ void main() {
         findsNothing,
       );
       expect(find.text('实时遥测'), findsNothing);
+      expect(find.text('渲染窗口句柄'), findsNothing);
       expect(find.text('Plan B wid'), findsNothing);
 
       // Auto-next first, speed-lock permission second.
@@ -1233,6 +1234,7 @@ void main() {
         find.byKey(const ValueKey<String>('danmaku-anime-results')),
         findsOneWidget,
       );
+      expect(find.text('正在查询弹幕服务…'), findsNothing);
       expect(find.text('正在查询 danmu_api 侧车…'), findsNothing);
       expect(find.text('正在检索其余源…'), findsOneWidget);
       final dialogRect = tester.getRect(find.byType(Dialog));

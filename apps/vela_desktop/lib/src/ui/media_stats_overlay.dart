@@ -284,7 +284,7 @@ class MediaStatsOverlayState extends State<MediaStatsOverlay> {
       ..writeln('声道数: 实测=${p('audio-params/channel-count')}')
       ..writeln('来源/容器: 声称=${claim(claims?.claimedSource)} 实测=${p('file-format')}')
       ..writeln()
-      ..writeln('[第 2 页 · Plan B 渲染与性能]')
+      ..writeln('[第 2 页 · 渲染与性能]')
       ..writeln('current-vo = ${telemetry.currentVo.isEmpty ? 'n/a' : telemetry.currentVo}')
       ..writeln('gpu-api = ${telemetry.gpuApi.isEmpty ? 'n/a' : telemetry.gpuApi}')
       ..writeln('hwdec-current = ${telemetry.hwdecCurrent.isEmpty ? 'n/a' : telemetry.hwdecCurrent}')

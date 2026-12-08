@@ -175,7 +175,7 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
         if (_animes.isEmpty) {
           final sidecarError = widget.controller.danmakuSidecarError;
           _errorText = sidecarError.trim().isNotEmpty
-              ? 'danmu_api 侧车不可用：$sidecarError'
+              ? '弹幕服务暂不可用：$sidecarError'
               : '未搜到相关番剧；中文关键词无结果时可尝试罗马音或英文别名'
                     '（如 Bocchi the Rock、Sousou no Frieren）';
         }
@@ -312,7 +312,7 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
                           Text(
                             widget.triggeredAutomatically
                                 ? '未能自动匹配当前片源弹幕，请通过本地 danmu_api 手动选番绑定'
-                                : '通过 danmu_api 侧车搜索番剧并绑定单集弹幕 (Ctrl+D)',
+                                : '通过弹幕服务搜索番剧并绑定单集弹幕 (Ctrl+D)',
                             style: const TextStyle(
                               color: Colors.white54,
                               fontSize: 11.5,
@@ -546,7 +546,7 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
             ),
             const SizedBox(height: 10),
             Text(
-              _binding ? '正在拉取并解析弹幕…' : '正在查询 danmu_api 侧车…',
+              _binding ? '正在拉取并解析弹幕…' : '正在查询弹幕服务…',
               style: const TextStyle(color: Colors.white60, fontSize: 12),
             ),
           ],

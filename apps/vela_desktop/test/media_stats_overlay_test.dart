@@ -236,7 +236,8 @@ void main() {
 
       expect(copied, isNotNull);
       expect(copied, contains('文件声称 vs mpv 实测'));
-      expect(copied, contains('Plan B 渲染与性能'));
+      expect(copied, contains('[第 2 页 · 渲染与性能]'));
+      expect(copied, isNot(contains('Plan B')));
       expect(copied, contains('标题识别 / 队列 / 弹幕'));
       expect(copied, contains('3840x2160'));
       expect(copied, contains('hevc'));

@@ -89,6 +89,7 @@ class _TracksPopoverState extends State<_TracksPopover> {
       _controller,
       _controller.secondarySubtitleTrackIdNotifier,
       _controller.playbackPreferencesNotifier,
+      _controller.subDelaySecondsListenable,
     ]),
     builder: (context, _) => _buildMenu(context),
   );
@@ -266,6 +267,12 @@ class _TracksPopoverState extends State<_TracksPopover> {
       TextButton(
         style: TextButton.styleFrom(foregroundColor: accent),
         onPressed: () {
+          if (_dragScale != null || _dragPosition != null) {
+            setState(() {
+              _dragScale = null;
+              _dragPosition = null;
+            });
+          }
           unawaited(_controller.setSubtitleScale(defaults.scale));
           unawaited(_controller.setSubtitleVerticalPos(defaults.verticalPos));
         },
@@ -273,7 +280,150 @@ class _TracksPopoverState extends State<_TracksPopover> {
           fontSize: VelaTypographyTokens.label,
         )),
       ),
+      const Divider(color: Colors.white12, height: 14),
+      ..._subtitleQuickSteppers(context, scale, accent),
     ];
+  }
+
+  List<Widget> _subtitleQuickSteppers(
+    BuildContext context,
+    double scale,
+    Color accent,
+  ) {
+    final subDelay = _controller.subDelaySecondsListenable.value;
+    final delayText = _formatSubDelay(subDelay);
+    final delayChanged = delayText != '0.0s';
+    final scaleChanged =
+        (scale - SubtitlePresentationConfig.defaults.scale).abs() >= 0.005;
+
+    return <Widget>[
+      const Text(
+        '字幕延迟',
+        style: TextStyle(
+          color: Colors.white70,
+          fontSize: VelaTypographyTokens.label,
+          fontWeight: FontWeight.w600,
+        ),
+      ),
+      const SizedBox(height: 6),
+      Row(
+        children: <Widget>[
+          Expanded(
+            child: _OsdQuickStepButton(
+              key: const ValueKey<String>('osd-subtitle-delay-minus-05'),
+              label: '-0.5s',
+              onTap: () => unawaited(_controller.adjustSubDelay(-0.5)),
+            ),
+          ),
+          const SizedBox(width: 4),
+          Expanded(
+            child: _OsdQuickStepButton(
+              key: const ValueKey<String>('osd-subtitle-delay-minus-01'),
+              label: '-0.1s',
+              onTap: () => unawaited(_controller.adjustSubDelay(-0.1)),
+            ),
+          ),
+          const SizedBox(width: 4),
+          Expanded(
+            child: _OsdQuickStepButton(
+              key: const ValueKey<String>('osd-subtitle-delay-reset'),
+              label: delayText,
+              highlighted: delayChanged,
+              accent: accent,
+              tooltip: '点击归零字幕延迟',
+              onTap: () => unawaited(_controller.resetSubDelay()),
+            ),
+          ),
+          const SizedBox(width: 4),
+          Expanded(
+            child: _OsdQuickStepButton(
+              key: const ValueKey<String>('osd-subtitle-delay-plus-01'),
+              label: '+0.1s',
+              onTap: () => unawaited(_controller.adjustSubDelay(0.1)),
+            ),
+          ),
+          const SizedBox(width: 4),
+          Expanded(
+            child: _OsdQuickStepButton(
+              key: const ValueKey<String>('osd-subtitle-delay-plus-05'),
+              label: '+0.5s',
+              onTap: () => unawaited(_controller.adjustSubDelay(0.5)),
+            ),
+          ),
+        ],
+      ),
+      const SizedBox(height: 10),
+      Row(
+        children: <Widget>[
+          const Text(
+            '字幕大小',
+            style: TextStyle(
+              color: Colors.white70,
+              fontSize: VelaTypographyTokens.label,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          const Spacer(),
+          SizedBox(
+            width: 34,
+            child: _OsdQuickStepButton(
+              key: const ValueKey<String>('osd-subtitle-scale-minus'),
+              label: '-',
+              onTap: () => unawaited(_stepSubtitleScale(-0.1)),
+            ),
+          ),
+          const SizedBox(width: 6),
+          SizedBox(
+            width: 60,
+            child: _OsdQuickStepButton(
+              key: const ValueKey<String>('osd-subtitle-scale-reset'),
+              label: '${(scale * 100).round()}%',
+              highlighted: scaleChanged,
+              accent: accent,
+              tooltip: '点击恢复 100%',
+              onTap: () => unawaited(_resetSubtitleScale()),
+            ),
+          ),
+          const SizedBox(width: 6),
+          SizedBox(
+            width: 34,
+            child: _OsdQuickStepButton(
+              key: const ValueKey<String>('osd-subtitle-scale-plus'),
+              label: '+',
+              onTap: () => unawaited(_stepSubtitleScale(0.1)),
+            ),
+          ),
+        ],
+      ),
+    ];
+  }
+
+  Future<void> _stepSubtitleScale(double delta) async {
+    final current = _dragScale ??
+        _controller.playbackPreferencesNotifier.value.subtitlePresentation.scale;
+    final clamped = (current + delta).clamp(
+      SubtitlePresentationConfig.minScale,
+      SubtitlePresentationConfig.maxScale,
+    );
+    final next = (clamped * 100).round() / 100;
+    if (_dragScale != null) {
+      setState(() => _dragScale = null);
+    }
+    await _controller.setSubtitleScale(next);
+  }
+
+  Future<void> _resetSubtitleScale() async {
+    if (_dragScale != null) {
+      setState(() => _dragScale = null);
+    }
+    await _controller.setSubtitleScale(SubtitlePresentationConfig.defaults.scale);
+  }
+
+  static String _formatSubDelay(double delay) {
+    if (!delay.isFinite || delay.abs() < 0.005) return '0.0s';
+    final fixed = delay.toStringAsFixed(1);
+    if (fixed == '0.0' || fixed == '-0.0') return '0.0s';
+    return delay > 0 ? '+${fixed}s' : '${fixed}s';
   }
 
   static String _trackLabel(TrackInfo t) {
@@ -420,6 +570,67 @@ class _SpeedPopover extends StatelessWidget {
         ],
       ),
     );
+  }
+}
+
+class _OsdQuickStepButton extends StatelessWidget {
+  const _OsdQuickStepButton({
+    super.key,
+    required this.label,
+    required this.onTap,
+    this.highlighted = false,
+    this.accent,
+    this.tooltip,
+  });
+
+  final String label;
+  final VoidCallback onTap;
+  final bool highlighted;
+  final Color? accent;
+  final String? tooltip;
+
+  @override
+  Widget build(BuildContext context) {
+    final activeAccent = accent ?? VelaAppearanceScope.of(context).accentColor;
+    final button = Material(
+      type: MaterialType.transparency,
+      child: InkWell(
+        borderRadius: VelaVisualTokensFlutterX.controlRadius,
+        onTap: onTap,
+        child: Container(
+          height: 28,
+          alignment: Alignment.center,
+          padding: const EdgeInsets.symmetric(horizontal: 4),
+          decoration: BoxDecoration(
+            color: highlighted
+                ? activeAccent.withValues(alpha: 0.22)
+                : const Color(0x14FFFFFF),
+            borderRadius: VelaVisualTokensFlutterX.controlRadius,
+            border: Border.all(
+              color: highlighted
+                  ? activeAccent.withValues(alpha: 0.72)
+                  : const Color(0x22FFFFFF),
+            ),
+          ),
+          child: Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: highlighted ? Colors.white : Colors.white70,
+              fontSize: 11,
+              fontWeight: highlighted ? FontWeight.w700 : FontWeight.w500,
+              fontFeatures: const <ui.FontFeature>[
+                ui.FontFeature.tabularFigures(),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    final hint = tooltip;
+    if (hint == null || hint.isEmpty) return button;
+    return Tooltip(message: hint, child: button);
   }
 }
 

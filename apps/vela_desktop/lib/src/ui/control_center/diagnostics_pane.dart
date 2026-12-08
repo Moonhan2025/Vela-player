@@ -198,7 +198,7 @@ class _DiagnosticsPaneState extends State<DiagnosticsPane> {
                           monospace: true,
                         ),
                       ControlCenterKeyValue(
-                        label: 'Plan B wid',
+                        label: '渲染窗口句柄',
                         value: '${ctrl.nativeWid ?? 'n/a'}',
                         monospace: true,
                       ),

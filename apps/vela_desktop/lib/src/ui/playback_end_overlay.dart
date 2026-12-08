@@ -1,12 +1,13 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
+import 'appearance_tokens_ext.dart';
 import 'vela_overlay_transition.dart';
 
 /// Lightweight Flutter-only end-of-episode page.
 ///
-/// It is rendered by the shell as a transparent overlay above the Plan B video
-/// hole. Building it never touches the playback backend: no `stop()`, no
+/// It is rendered by the shell as a transparent overlay above the video hole.
+/// Building it never touches the playback backend: no `stop()`, no
 /// `closeCurrentMedia()`, no host/painter rebuild. Every action is an explicit
 /// user callback supplied by the shell.
 class PlaybackEndOverlay extends StatelessWidget {
@@ -25,6 +26,8 @@ class PlaybackEndOverlay extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final tokens = VelaAppearanceScope.of(context);
+    final accent = tokens.accentColor;
     return Stack(
       key: const ValueKey<String>('playback-end-overlay'),
       fit: StackFit.expand,
@@ -32,7 +35,7 @@ class PlaybackEndOverlay extends StatelessWidget {
         const AbsorbPointer(
           child: VelaOverlayTransition(
             opacityOnly: true,
-            child: ColoredBox(color: Color(0xB3000000)),
+            child: ColoredBox(color: Color(0xC2000000)),
           ),
         ),
         Align(
@@ -43,11 +46,11 @@ class PlaybackEndOverlay extends StatelessWidget {
               child: ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 440),
                 child: Container(
-                  padding: const EdgeInsets.fromLTRB(24, 22, 24, 18),
+                  padding: const EdgeInsets.fromLTRB(24, 22, 24, 20),
                   decoration: BoxDecoration(
-                    color: const Color(0xF014161D),
-                    borderRadius: BorderRadius.circular(16),
-                    border: Border.all(color: const Color(0x2EFFFFFF)),
+                    color: tokens.surfaceColor.withValues(alpha: 0.94),
+                    borderRadius: VelaVisualTokensFlutterX.cardRadius,
+                    border: Border.all(color: tokens.hairlineBorderColor),
                     boxShadow: const <BoxShadow>[
                       BoxShadow(
                         color: Color(0x99000000),
@@ -65,14 +68,14 @@ class PlaybackEndOverlay extends StatelessWidget {
                           Container(
                             width: 34,
                             height: 34,
-                            decoration: const BoxDecoration(
-                              color: Color(0x24FB7299),
+                            decoration: BoxDecoration(
+                              color: accent.withValues(alpha: 0.14),
                               shape: BoxShape.circle,
                             ),
-                            child: const Icon(
+                            child: Icon(
                               Icons.flag_rounded,
                               size: 18,
-                              color: Color(0xFFFB7299),
+                              color: accent,
                             ),
                           ),
                           const SizedBox(width: 10),
@@ -102,23 +105,24 @@ class PlaybackEndOverlay extends StatelessWidget {
                         '重播本集，或从右侧选集继续观看。',
                         style: TextStyle(color: Colors.white38, fontSize: 11.5),
                       ),
-                      const SizedBox(height: 18),
+                      const SizedBox(height: 20),
                       Wrap(
-                        spacing: 10,
-                        runSpacing: 8,
+                        spacing: 12,
+                        runSpacing: 10,
                         crossAxisAlignment: WrapCrossAlignment.center,
                         children: <Widget>[
                           FilledButton.icon(
                             key: const ValueKey<String>('end-replay'),
                             style: FilledButton.styleFrom(
-                              backgroundColor: const Color(0xFFFB7299),
+                              backgroundColor: accent,
                               foregroundColor: Colors.white,
                               padding: const EdgeInsets.symmetric(
                                 horizontal: 16,
                                 vertical: 11,
                               ),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(10),
+                              shape: const RoundedRectangleBorder(
+                                borderRadius:
+                                    VelaVisualTokensFlutterX.controlRadius,
                               ),
                             ),
                             onPressed: onReplay,
@@ -129,13 +133,16 @@ class PlaybackEndOverlay extends StatelessWidget {
                             key: const ValueKey<String>('end-queue'),
                             style: OutlinedButton.styleFrom(
                               foregroundColor: Colors.white,
-                              side: const BorderSide(color: Color(0x38FFFFFF)),
+                              side: BorderSide(
+                                color: tokens.hairlineBorderColor,
+                              ),
                               padding: const EdgeInsets.symmetric(
                                 horizontal: 14,
                                 vertical: 11,
                               ),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(10),
+                              shape: const RoundedRectangleBorder(
+                                borderRadius:
+                                    VelaVisualTokensFlutterX.controlRadius,
                               ),
                             ),
                             onPressed: onOpenQueue,
@@ -148,10 +155,14 @@ class PlaybackEndOverlay extends StatelessWidget {
                           TextButton.icon(
                             key: const ValueKey<String>('end-home'),
                             style: TextButton.styleFrom(
-                              foregroundColor: Colors.white54,
+                              foregroundColor: Colors.white60,
                               padding: const EdgeInsets.symmetric(
-                                horizontal: 10,
+                                horizontal: 12,
                                 vertical: 11,
+                              ),
+                              shape: const RoundedRectangleBorder(
+                                borderRadius:
+                                    VelaVisualTokensFlutterX.controlRadius,
                               ),
                             ),
                             onPressed: onHome,

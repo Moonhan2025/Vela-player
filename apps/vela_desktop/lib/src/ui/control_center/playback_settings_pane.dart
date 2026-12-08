@@ -172,6 +172,15 @@ class _PlaybackSettingsPaneState extends State<PlaybackSettingsPane> {
                   unawaited(controller.setAllowMultiInstance(value)),
             ),
             const SizedBox(height: 10),
+            ControlCenterSwitchRow(
+              label: '跳过启动动画',
+              description: '启动后直接进入主页',
+              value: runtimePrefs.skipStartupSplash,
+              switchKey: const ValueKey('playback-skip-startup-splash-switch'),
+              onChanged: (value) =>
+                  unawaited(controller.setSkipStartupSplash(value)),
+            ),
+            const SizedBox(height: 10),
             ControlCenterCard(
               padding: EdgeInsets.zero,
               clipBehavior: Clip.antiAlias,
