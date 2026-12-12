@@ -11,6 +11,7 @@ Windows portable installer.
 | `LGPL-2.1.txt` | libplacebo / uosc (LGPL-2.1) |
 | `AGPL-3.0.txt` | danmu_api sidecar (AGPL-3.0) — repository copy of the full FSF text |
 | `libmpv-FFmpeg-NOTICE.txt` | Exact runtime versions, build features, upstream links and source availability |
+| `OpenCC-APACHE-2.0.txt` | OpenCC 1.4.2 character-mapping tables (Apache-2.0) used for offline danmaku conversion |
 
 Also inside the installed application:
 

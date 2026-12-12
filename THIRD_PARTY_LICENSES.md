@@ -11,7 +11,7 @@ This repository includes modified/unmodified source files from several third-par
 | **uosc** (`5.13.0` baseline) | `https://github.com/tomasklaen/uosc` | **LGPL-2.1** (see [LICENSE.LGPL-2.1](packages/ui-bili-uosc/LICENSE.LGPL-2.1); contains `lib/fzy.lua` under MIT and `lib/utils.lua` FFI snippet from `thumbfast` under MPL-2.0) | `packages/ui-bili-uosc/scripts/uosc/` & `fonts/` | `bin/ziggy-*` binaries are excluded from Git and kept in the runtime directory |
 | **uosc_danmaku** | `https://github.com/Tony15246/uosc_danmaku` | **MIT** | `packages/danmaku-engine/scripts/uosc_danmaku/` | Preserves original `LICENSE` inside component folder |
 | **thumbfast** | `https://github.com/po5/thumbfast` | **MPL-2.0** | `packages/mpv-bootstrap/scripts/thumbfast.lua` | Unmodified script with MPL-2.0 header intact |
-| **OpenCC** (`ver.1.4.2` character mapping tables) | `https://github.com/BYVoid/OpenCC` | **Apache-2.0** (see [LICENSE-OpenCC](packages/vela_core/LICENSE-OpenCC)) | `packages/vela_core/lib/src/danmaku/danmaku_character_pairs.dart` | Derived from `STCharacters.txt` & `TSCharacters.txt` (`BYVoid/OpenCC v1.4.2`) for offline Simplified/Traditional danmaku conversion |
+| **OpenCC** (`ver.1.4.2` character mapping tables) | `https://github.com/BYVoid/OpenCC` | **Apache-2.0** (bundled as `LICENSES/OpenCC-APACHE-2.0.txt`; repository source [LICENSE-OpenCC](packages/vela_core/LICENSE-OpenCC)) | `packages/vela_core/lib/src/danmaku/danmaku_character_pairs.dart` | Derived from `STCharacters.txt` & `TSCharacters.txt` (`BYVoid/OpenCC v1.4.2`) for offline Simplified/Traditional danmaku conversion |
 
 ## 2. External Base Runtime & Optional Sidecars (Not Bundled)
 
