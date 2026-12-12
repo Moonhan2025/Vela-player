@@ -321,6 +321,7 @@ class VelaPlayerController extends ChangeNotifier {
   Future<void>? _initialHistoryLoadFuture;
   Future<void>? _startupSetup;
   Future<void>? _backendWarmup;
+  Future<List<GpuAdapterInfo>>? _startupAdapters;
   Future<void>? _startupOpen;
   bool Function()? _dismissEmptyStartup;
   bool _mediaVisible = false;
@@ -1202,6 +1203,13 @@ class VelaPlayerController extends ChangeNotifier {
     }
     if (dismissEmptyStartup != null && _backendWarmup == null) {
       _dismissEmptyStartup = dismissEmptyStartup;
+      // Overlap asynchronous backend prerequisites with the brand animation.
+      // Native initialization still waits for the first unmasked home frame.
+      final host = playerBackend.surfaceHost;
+      if (host is Win32PlanBSurfaceHost) {
+        _startupAdapters ??= host.queryGpuAdapters();
+      }
+      unawaited(audioCoordinator.load().catchError(_reportInitializationError));
       return _startupSetup ??= _prepareStartup();
     }
     return ensureBackendWarmedUp();
@@ -1425,7 +1433,7 @@ class VelaPlayerController extends ChangeNotifier {
       _playbackPreferences.value = _settingsStore.playbackPreferences;
       final libmpvPath = runtimeConfig.resolveLibmpvPath();
       if (host is Win32PlanBSurfaceHost) {
-        final adapters = await host.queryGpuAdapters();
+        final adapters = await (_startupAdapters ?? host.queryGpuAdapters());
         if (_disposed) return;
         if (adapters.isNotEmpty) {
           _gpuAdapters = adapters;

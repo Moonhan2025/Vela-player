@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 
 import '../app/vela_player_controller.dart';
 
+import 'vela_loading_indicator.dart';
+
 /// Stage loading state. Safe to place above the native video cutout.
 class PlaybackLoadingOverlay extends StatelessWidget {
   const PlaybackLoadingOverlay({
@@ -28,10 +30,7 @@ class PlaybackLoadingOverlay extends StatelessWidget {
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  const SizedBox.square(
-                    dimension: 24,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  ),
+                  TickerMode(enabled: !suppressed, child: const VelaLoadingIndicator()),
                   const SizedBox(height: 12),
                   Text(state.phaseLabel, textAlign: TextAlign.center),
                   if (state.displayTitle.isNotEmpty)

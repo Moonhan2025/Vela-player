@@ -1174,7 +1174,7 @@ void main() {
         expect(homeMarkOpacity(), 0);
         expect(backend.initializeCalls, 0);
 
-        await tester.pump(const Duration(milliseconds: 230));
+        await tester.pump(const Duration(milliseconds: 530));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 50));
         final flyingMark = find.byKey(
@@ -1196,7 +1196,7 @@ void main() {
           const Color(0xFF0D0D0D),
         );
 
-        await tester.pump(const Duration(milliseconds: 120));
+        await tester.pump(const Duration(milliseconds: 320));
         await tester.pump();
         expect(
           find.byKey(const ValueKey<String>('vela-startup-splash')),
@@ -1219,7 +1219,7 @@ void main() {
       addTearDown(controller.dispose);
       await tester.pumpWidget(VelaDesktopApp(controller: controller));
       await tester.pump();
-      await tester.pump(const Duration(milliseconds: 230));
+      await tester.pump(const Duration(milliseconds: 530));
       await tester.pump(const Duration(milliseconds: 50));
 
       final mark = find.byKey(const ValueKey<String>('vela-startup-flying-mark'));
@@ -1234,7 +1234,7 @@ void main() {
       );
       expect(controller.initialized, isFalse);
 
-      await tester.pump(const Duration(milliseconds: 120));
+      await tester.pump(const Duration(milliseconds: 320));
       await tester.pump();
       expect(mark, findsNothing);
       expect(find.byType(VelaBrandMark), findsOneWidget);

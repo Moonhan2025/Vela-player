@@ -7,6 +7,9 @@ import 'package:flutter/services.dart';
 import '../app/vela_player_controller.dart';
 import '../startup/startup_env_probe.dart';
 
+import 'appearance_tokens_ext.dart';
+import 'vela_loading_indicator.dart';
+
 /// Opaque `#0D0D0D` pre-flight screen shown while the native startup probe
 /// runs. It must cover the whole window on the very first Flutter frame so the
 /// DWM-transparent host never reveals the desktop behind it.
@@ -77,7 +80,7 @@ class _StartupProbeWaitingPageState extends State<StartupProbeWaitingPage> {
       child: _revealed
           ? TweenAnimationBuilder<double>(
               tween: Tween<double>(begin: 0.0, end: 1.0),
-              duration: _fadeDuration,
+              duration: MediaQuery.disableAnimationsOf(context) ? Duration.zero : VelaAppearanceScope.of(context).effectiveDuration(_fadeDuration),
               curve: Curves.easeOut,
               builder: (context, opacity, child) =>
                   Opacity(opacity: opacity, child: child),
@@ -85,14 +88,7 @@ class _StartupProbeWaitingPageState extends State<StartupProbeWaitingPage> {
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: <Widget>[
-                    SizedBox(
-                      width: 20,
-                      height: 20,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2.0,
-                        color: Color(0xFF00AEEC),
-                      ),
-                    ),
+                    VelaLoadingIndicator(size: 20),
                     SizedBox(height: 16),
                     Text(
                       '正在准备播放环境…',

@@ -4,11 +4,11 @@ import 'package:flutter/foundation.dart' show ValueListenable;
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
-import 'package:vela_core/vela_core.dart'
-    show AppearancePreferences, PlaybackState, PlaybackStatus, VelaVisualTokens;
+import 'package:vela_core/vela_core.dart' show PlaybackState, PlaybackStatus;
 
 import '../app/vela_player_controller.dart' show MediaOpeningState;
 import 'appearance_tokens_ext.dart';
+import 'vela_loading_indicator.dart';
 
 /// Phases of [CinemaCurtainTransition]'s home <-> playback Cinema Dissolve.
 enum CinemaCurtainPhase {
@@ -80,123 +80,61 @@ class CinemaCurtainTransition extends StatefulWidget {
 }
 
 class CinemaCurtainTransitionState extends State<CinemaCurtainTransition>
-    with TickerProviderStateMixin {
-  static const Duration _loadingFadeDuration = Duration(milliseconds: 180);
+    with SingleTickerProviderStateMixin {
+  final _homeSlotKey = GlobalKey();
+  // Keep the live video subtree independent of curtain theme changes.
+  final _playbackSlotKey = GlobalKey();
+  Widget? _playbackSlot;
 
-  final GlobalKey _homeSlotKey = GlobalKey();
-  final GlobalKey _playbackSlotKey = GlobalKey();
-
-  late final AnimationController _dimController = AnimationController(
-    vsync: this,
-    duration: widget.dimDuration,
-  );
-  late final CurvedAnimation _dimCurve = CurvedAnimation(
-    parent: _dimController,
-    curve: Curves.easeOutCubic,
-  );
-  late final Animation<double> _homeDimScale = _dimCurve.drive(
-    Tween<double>(begin: 1.0, end: 0.97),
-  );
-
-  late final AnimationController _liftController = AnimationController(
-    vsync: this,
-    duration: widget.liftDuration,
-  );
-  late final CurvedAnimation _liftCurve = CurvedAnimation(
-    parent: _liftController,
-    curve: Curves.easeOutCubic,
-  );
-  late final Animation<double> _liftCurtainOpacity = _liftCurve.drive(
-    Tween<double>(begin: 1.0, end: 0.0),
-  );
-
-  late final AnimationController _returnController = AnimationController(
-    vsync: this,
-    duration: widget.returnDuration,
-  );
-  late final CurvedAnimation _returnCurve = CurvedAnimation(
-    parent: _returnController,
-    curve: Curves.easeOutCubic,
-  );
-  late final Animation<double> _returnHomeScale = _returnCurve.drive(
-    Tween<double>(begin: 0.985, end: 1.0),
-  );
-
-  late final AnimationController _loadingFadeController = AnimationController(
-    vsync: this,
-    duration: _loadingFadeDuration,
-  );
-  late final CurvedAnimation _loadingOpacity = CurvedAnimation(
-    parent: _loadingFadeController,
-    curve: Curves.easeOut,
-  );
-
-  CinemaCurtainPhase _phase = CinemaCurtainPhase.idleHome;
-  Timer? _loadingRevealTimer;
-  Timer? _fallbackLiftTimer;
-  static final VelaVisualTokens _defaultTokens =
-      VelaVisualTokens.fromPreferences(AppearancePreferences.defaults);
-
-  bool _loadingIndicatorRevealed = false;
-  bool _fallbackTimedOut = false;
-  bool _sawPlaybackInSession = false;
+  // Dim, lift and return are mutually exclusive. Only the active transition
+  // owns a clock. Hold is event-driven, with two one-shot deadlines.
+  late final _motion = AnimationController(vsync: this)..addListener(_tick);
+  late final _ease = _motion.drive(CurveTween(curve: Curves.easeOutCubic));
+  late final _lift = ReverseAnimation(_ease);
+  late final _dimScale = _ease.drive(Tween(begin: 1.0, end: .97));
+  late final _returnScale = _ease.drive(Tween(begin: .985, end: 1.0));
+  Duration? _firstFrame;
+  Timer? _reveal;
+  Timer? _timeout;
+  bool _timedOut = false;
+  bool _revealed = false;
   bool _dimPainted = false;
-  bool? _lastSuppressed;
-  Duration _dimStartedFrameStamp = Duration.zero;
-  Duration _liftStartedFrameStamp = Duration.zero;
-  Duration _returnStartedFrameStamp = Duration.zero;
-  bool _checkedFirstDimTick = false;
-  bool _checkedFirstLiftTick = false;
-  bool _checkedFirstReturnTick = false;
-  bool _reduceMotion = false;
+  bool _reduce = false;
+  bool? _suppressed;
+  MediaOpeningState? _request;
+  late Listenable _signals;
+  CinemaCurtainPhase _phase = CinemaCurtainPhase.idleHome;
 
-  /// Current transition phase (exposed for tests).
   CinemaCurtainPhase get phase => _phase;
+  bool get isAnimating => _motion.isAnimating;
+  bool get isLoadingIndicatorVisible => _revealed;
 
-  /// Whether any transition ticker is currently active (0% idle wakeup check).
-  bool get isAnimating =>
-      _dimController.isAnimating ||
-      _liftController.isAnimating ||
-      _returnController.isAnimating ||
-      _loadingFadeController.isAnimating;
-
-  /// Whether the restrained slow-open loading indicator is currently shown.
-  bool get isLoadingIndicatorVisible => _loadingIndicatorRevealed;
-
-  /// Current curtain scrim opacity (`0.0` at idle).
   double get curtainOpacity => switch (_phase) {
-    CinemaCurtainPhase.idleHome ||
-    CinemaCurtainPhase.idlePlayback ||
-    CinemaCurtainPhase.returningHome => 0.0,
-    CinemaCurtainPhase.dimmingToBlack => _dimCurve.value,
-    CinemaCurtainPhase.curtainHolding => 1.0,
-    CinemaCurtainPhase.liftingCurtain => _liftCurtainOpacity.value,
+    CinemaCurtainPhase.dimmingToBlack => _ease.value,
+    CinemaCurtainPhase.curtainHolding => 1,
+    CinemaCurtainPhase.liftingCurtain => _lift.value,
+    _ => 0,
   };
-
-  /// Current home scale (`1.0` at rest).
   double get homeScale => switch (_phase) {
-    CinemaCurtainPhase.dimmingToBlack => _homeDimScale.value,
-    CinemaCurtainPhase.returningHome => _returnHomeScale.value,
-    _ => 1.0,
+    CinemaCurtainPhase.dimmingToBlack => _dimScale.value,
+    CinemaCurtainPhase.returningHome => _returnScale.value,
+    _ => 1,
   };
-
-  /// Current home opacity (`1.0` at rest on home).
   double get homeOpacity => switch (_phase) {
-    CinemaCurtainPhase.idleHome || CinemaCurtainPhase.dimmingToBlack => 1.0,
-    CinemaCurtainPhase.returningHome => _returnCurve.value,
-    CinemaCurtainPhase.curtainHolding ||
-    CinemaCurtainPhase.liftingCurtain ||
-    CinemaCurtainPhase.idlePlayback => 0.0,
+    CinemaCurtainPhase.idleHome || CinemaCurtainPhase.dimmingToBlack => 1,
+    CinemaCurtainPhase.returningHome => _ease.value,
+    _ => 0,
   };
 
-  bool get _effectiveMediaVisible =>
+  bool get _visible =>
       widget.mediaVisibleListenable?.value ?? widget.mediaVisible;
+  bool get _opening => widget.openingMediaNotifier.value.isOpening;
+  bool get _waiting =>
+      _phase == CinemaCurtainPhase.dimmingToBlack ||
+      _phase == CinemaCurtainPhase.curtainHolding;
 
-  bool get _isOpening => widget.openingMediaNotifier.value.isOpening;
-
-  bool get _isFirstFrameReady {
-    if (!_effectiveMediaVisible) return false;
-    if (_isOpening) return false;
+  bool get _ready {
+    if (!_visible || _opening) return false;
     final state = widget.playbackStateListenable.value;
     return state.status == PlaybackStatus.playing ||
         state.status == PlaybackStatus.paused ||
@@ -205,673 +143,283 @@ class CinemaCurtainTransitionState extends State<CinemaCurtainTransition>
         state.duration > Duration.zero;
   }
 
+  void _listen() {
+    _signals = Listenable.merge([
+      widget.mediaVisibleListenable,
+      widget.openingMediaNotifier,
+      widget.playbackStateListenable,
+    ])..addListener(_sync);
+  }
+
   @override
   void initState() {
     super.initState();
-    _dimController.addListener(_handleDimTick);
-    _dimController.addStatusListener(_handleDimStatus);
-    _liftController.addListener(_handleLiftTick);
-    _liftController.addStatusListener(_handleLiftStatus);
-    _returnController.addListener(_handleReturnTick);
-    _returnController.addStatusListener(_handleReturnStatus);
-    _attachListenables(
-      mediaVisible: widget.mediaVisibleListenable,
-      opening: widget.openingMediaNotifier,
-      playback: widget.playbackStateListenable,
-    );
-
-    if (_effectiveMediaVisible && !_isOpening) {
+    _listen();
+    if (_opening) {
+      _enter(CinemaCurtainPhase.curtainHolding);
+    } else if (_visible) {
       _phase = CinemaCurtainPhase.idlePlayback;
-      _sawPlaybackInSession = true;
-    } else if (_isOpening || _effectiveMediaVisible) {
-      if (_effectiveMediaVisible && _isFirstFrameReady) {
-        _phase = CinemaCurtainPhase.idlePlayback;
-        _sawPlaybackInSession = true;
-      } else {
-        _enterCurtainHolding(startLoadingTimer: true);
-      }
     }
-    _notifySuppressIfNeeded();
-  }
-
-  void _syncTokensWithoutDepending() {
-    if (!mounted) return;
-    final tokens =
-        context.getInheritedWidgetOfExactType<VelaAppearanceScope>()?.tokens ??
-        _defaultTokens;
-    _reduceMotion = tokens.reduceMotion;
+    _notifySuppression();
   }
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    final wasReduceMotion = _reduceMotion;
-    _syncTokensWithoutDepending();
-    if (_reduceMotion && !wasReduceMotion) {
-      _reconcileState(fromBuild: true);
-    }
+    _reduce =
+        VelaAppearanceScope.of(context).reduceMotion ||
+        MediaQuery.disableAnimationsOf(context);
+    _sync();
   }
 
   @override
-  void didUpdateWidget(covariant CinemaCurtainTransition oldWidget) {
+  void didUpdateWidget(CinemaCurtainTransition oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.dimDuration != widget.dimDuration) {
-      _dimController.duration = widget.dimDuration;
-    }
-    if (oldWidget.liftDuration != widget.liftDuration) {
-      _liftController.duration = widget.liftDuration;
-    }
-    if (oldWidget.returnDuration != widget.returnDuration) {
-      _returnController.duration = widget.returnDuration;
-    }
+    _playbackSlot = null;
     if (oldWidget.mediaVisibleListenable != widget.mediaVisibleListenable ||
         oldWidget.openingMediaNotifier != widget.openingMediaNotifier ||
         oldWidget.playbackStateListenable != widget.playbackStateListenable) {
-      _detachListenables(
-        mediaVisible: oldWidget.mediaVisibleListenable,
-        opening: oldWidget.openingMediaNotifier,
-        playback: oldWidget.playbackStateListenable,
-      );
-      _attachListenables(
-        mediaVisible: widget.mediaVisibleListenable,
-        opening: widget.openingMediaNotifier,
-        playback: widget.playbackStateListenable,
-      );
+      _signals.removeListener(_sync);
+      _listen();
     }
-    _reconcileState(fromBuild: true);
+    _sync();
   }
 
-  void _attachListenables({
-    required ValueListenable<bool>? mediaVisible,
-    required ValueListenable<MediaOpeningState> opening,
-    required ValueListenable<PlaybackState> playback,
-  }) {
-    mediaVisible?.addListener(_handleSignalChanged);
-    opening.addListener(_handleSignalChanged);
-    playback.addListener(_handleSignalChanged);
-  }
-
-  void _detachListenables({
-    required ValueListenable<bool>? mediaVisible,
-    required ValueListenable<MediaOpeningState> opening,
-    required ValueListenable<PlaybackState> playback,
-  }) {
-    mediaVisible?.removeListener(_handleSignalChanged);
-    opening.removeListener(_handleSignalChanged);
-    playback.removeListener(_handleSignalChanged);
-  }
-
-  void _handleSignalChanged() {
-    if (!mounted) return;
-    _reconcileState(fromBuild: false);
-  }
-
-  void _handleDimTick() {
-    if (_checkedFirstDimTick ||
-        !mounted ||
-        _phase != CinemaCurtainPhase.dimmingToBlack) {
-      return;
-    }
-    _checkedFirstDimTick = true;
-    final elapsed =
-        SchedulerBinding.instance.currentSystemFrameTimeStamp -
-        _dimStartedFrameStamp;
-    if (elapsed >= widget.dimDuration) {
-      _dimController.stop();
-      _dimController.value = 1.0;
-      _reconcileState(fromBuild: false);
+  void _notifySuppression() {
+    final suppress =
+        _waiting || (_phase == CinemaCurtainPhase.liftingCurtain && _revealed);
+    if (suppress == _suppressed) return;
+    _suppressed = suppress;
+    if (SchedulerBinding.instance.schedulerPhase ==
+        SchedulerPhase.persistentCallbacks) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _suppressed == suppress) {
+          widget.onSuppressLoadingOverlayChanged?.call(suppress);
+        }
+      });
+    } else {
+      widget.onSuppressLoadingOverlayChanged?.call(suppress);
     }
   }
 
-  void _handleLiftTick() {
-    if (_checkedFirstLiftTick ||
-        !mounted ||
-        _phase != CinemaCurtainPhase.liftingCurtain) {
-      return;
-    }
-    _checkedFirstLiftTick = true;
-    final elapsed =
-        SchedulerBinding.instance.currentSystemFrameTimeStamp -
-        _liftStartedFrameStamp;
-    if (elapsed >= widget.liftDuration) {
-      _enterIdlePlayback(fromBuild: false);
-    }
-  }
-
-  void _handleReturnTick() {
-    if (_checkedFirstReturnTick ||
-        !mounted ||
-        _phase != CinemaCurtainPhase.returningHome) {
-      return;
-    }
-    _checkedFirstReturnTick = true;
-    final elapsed =
-        SchedulerBinding.instance.currentSystemFrameTimeStamp -
-        _returnStartedFrameStamp;
-    if (elapsed >= widget.returnDuration) {
-      _abortToIdleHome(fromBuild: false);
-    }
-  }
-
-  void _handleDimStatus(AnimationStatus status) {
-    if (status == AnimationStatus.completed &&
-        mounted &&
-        _phase == CinemaCurtainPhase.dimmingToBlack) {
-      _reconcileState(fromBuild: false);
-    }
-  }
-
-  void _handleLiftStatus(AnimationStatus status) {
-    if (status == AnimationStatus.completed &&
-        mounted &&
-        _phase == CinemaCurtainPhase.liftingCurtain) {
-      _reconcileState(fromBuild: false);
-    }
-  }
-
-  void _handleReturnStatus(AnimationStatus status) {
-    if (status == AnimationStatus.completed &&
-        mounted &&
-        _phase == CinemaCurtainPhase.returningHome) {
-      _reconcileState(fromBuild: false);
+  void _tick() {
+    // A busy first frame can consume the entire transition before vsync starts.
+    final start = _firstFrame;
+    _firstFrame = null;
+    if (_motion.isCompleted ||
+        (start != null &&
+            SchedulerBinding.instance.currentSystemFrameTimeStamp - start >=
+                _motion.duration!)) {
+      _sync(completed: true);
     }
   }
 
   void _cancelTimers() {
-    _loadingRevealTimer?.cancel();
-    _loadingRevealTimer = null;
-    _fallbackLiftTimer?.cancel();
-    _fallbackLiftTimer = null;
+    _reveal?.cancel();
+    _timeout?.cancel();
   }
 
-  void _resetAllAnimations() {
-    _dimController.stop();
-    _dimController.value = 0.0;
-    _liftController.stop();
-    _liftController.value = 0.0;
-    _returnController.stop();
-    _returnController.value = 0.0;
-    _loadingFadeController.stop();
-    _loadingFadeController.value = 0.0;
-    _loadingIndicatorRevealed = false;
+  void _enter(CinemaCurtainPhase next) {
+    final continuingDim =
+        _phase == CinemaCurtainPhase.dimmingToBlack &&
+        next == CinemaCurtainPhase.curtainHolding &&
+        (!_opening || identical(_request, widget.openingMediaNotifier.value));
+    _motion.stop();
+    _firstFrame = null;
+    _phase = next;
+    _dimPainted = false;
+    _timedOut = false;
+    if (!continuingDim) {
+      _cancelTimers();
+      if (next != CinemaCurtainPhase.liftingCurtain) _revealed = false;
+      if (_waiting) {
+        _request = widget.openingMediaNotifier.value;
+        _reveal = Timer(widget.loadingRevealDelay, () {
+          setState(() => _revealed = true);
+        });
+      }
+    }
+    if (next == CinemaCurtainPhase.curtainHolding) {
+      _timeout = Timer(widget.maxHoldTimeout, () {
+        _timedOut = true;
+        _sync();
+      });
+    }
+    final duration = switch (next) {
+      CinemaCurtainPhase.dimmingToBlack => widget.dimDuration,
+      CinemaCurtainPhase.liftingCurtain => widget.liftDuration,
+      CinemaCurtainPhase.returningHome => widget.returnDuration,
+      _ => null,
+    };
+    if (duration != null) {
+      _motion.duration = duration;
+      _motion.reset();
+      _firstFrame = SchedulerBinding.instance.currentSystemFrameTimeStamp;
+      _motion.forward();
+    }
+    _notifySuppression();
+    setState(() {});
   }
 
-  void _startLoadingRevealTimer() {
-    _loadingRevealTimer?.cancel();
-    _loadingIndicatorRevealed = false;
-    _loadingFadeController.stop();
-    _loadingFadeController.value = 0.0;
-    _loadingRevealTimer = Timer(widget.loadingRevealDelay, () {
-      _loadingRevealTimer = null;
-      if (!mounted) return;
-      if (_phase != CinemaCurtainPhase.curtainHolding &&
-          _phase != CinemaCurtainPhase.dimmingToBlack) {
+  void _sync({bool completed = false}) {
+    final newOpen =
+        _opening && !identical(_request, widget.openingMediaNotifier.value);
+    if (_waiting && newOpen) {
+      // Never spend the new session's budget on an older open.
+      _enter(_phase);
+      return;
+    }
+    if (!_visible && !_opening) {
+      if (_phase == CinemaCurtainPhase.idleHome) return;
+      if (_phase == CinemaCurtainPhase.returningHome && !_reduce && !completed) {
         return;
       }
-      _loadingIndicatorRevealed = true;
-      if (_reduceMotion) {
-        _loadingFadeController.value = 1.0;
-      } else {
-        _loadingFadeController.forward(from: 0.0);
-      }
-      setState(() {});
-    });
-  }
-
-  void _startFallbackLiftTimer() {
-    _fallbackLiftTimer?.cancel();
-    _fallbackTimedOut = false;
-    _fallbackLiftTimer = Timer(widget.maxHoldTimeout, () {
-      _fallbackLiftTimer = null;
-      if (!mounted || _phase != CinemaCurtainPhase.curtainHolding) return;
-      _fallbackTimedOut = true;
-      _reconcileState(fromBuild: false);
-    });
-  }
-
-  void _commitPhase(CinemaCurtainPhase next, {required bool fromBuild}) {
-    final changed = _phase != next;
-    _phase = next;
-    _notifySuppressIfNeeded();
-    if (!fromBuild && changed && mounted) {
-      setState(() {});
-    }
-  }
-
-  void _notifySuppressIfNeeded() {
-    final suppress =
-        _phase == CinemaCurtainPhase.dimmingToBlack ||
-        _phase == CinemaCurtainPhase.curtainHolding;
-    if (_lastSuppressed == suppress) return;
-    _lastSuppressed = suppress;
-    final callback = widget.onSuppressLoadingOverlayChanged;
-    if (callback == null) return;
-    if (SchedulerBinding.instance.schedulerPhase ==
-        SchedulerPhase.persistentCallbacks) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && _lastSuppressed == suppress) {
-          callback(suppress);
-        }
-      });
-    } else {
-      callback(suppress);
-    }
-  }
-
-  void _enterDimmingToBlack({bool fromBuild = false}) {
-    _cancelTimers();
-    _resetAllAnimations();
-    _fallbackTimedOut = false;
-    _sawPlaybackInSession = false;
-    _dimPainted = false;
-    _dimStartedFrameStamp =
-        SchedulerBinding.instance.currentSystemFrameTimeStamp;
-    _checkedFirstDimTick = false;
-    _startLoadingRevealTimer();
-    _dimController.forward(from: 0.0);
-    _commitPhase(CinemaCurtainPhase.dimmingToBlack, fromBuild: fromBuild);
-  }
-
-  void _enterCurtainHolding({
-    required bool startLoadingTimer,
-    bool fromBuild = false,
-  }) {
-    _dimController.stop();
-    _dimController.value = 1.0;
-    _liftController.stop();
-    _liftController.value = 0.0;
-    _returnController.stop();
-    _returnController.value = 0.0;
-    _fallbackTimedOut = false;
-    if (startLoadingTimer) {
-      _sawPlaybackInSession = false;
-      _startLoadingRevealTimer();
-    }
-    _startFallbackLiftTimer();
-    _commitPhase(CinemaCurtainPhase.curtainHolding, fromBuild: fromBuild);
-  }
-
-  void _enterLiftingCurtain({bool fromBuild = false}) {
-    _cancelTimers();
-    _dimController.stop();
-    _dimController.value = 0.0;
-    _returnController.stop();
-    _returnController.value = 0.0;
-    _sawPlaybackInSession = true;
-    _liftStartedFrameStamp =
-        SchedulerBinding.instance.currentSystemFrameTimeStamp;
-    _checkedFirstLiftTick = false;
-    _liftController.forward(from: 0.0);
-    _commitPhase(CinemaCurtainPhase.liftingCurtain, fromBuild: fromBuild);
-  }
-
-  void _enterIdlePlayback({bool fromBuild = false}) {
-    _cancelTimers();
-    _resetAllAnimations();
-    _fallbackTimedOut = false;
-    _sawPlaybackInSession = true;
-    _commitPhase(CinemaCurtainPhase.idlePlayback, fromBuild: fromBuild);
-  }
-
-  void _enterReturningHome({bool fromBuild = false}) {
-    _cancelTimers();
-    _resetAllAnimations();
-    _fallbackTimedOut = false;
-    _sawPlaybackInSession = false;
-    _returnStartedFrameStamp =
-        SchedulerBinding.instance.currentSystemFrameTimeStamp;
-    _checkedFirstReturnTick = false;
-    _returnController.forward(from: 0.0);
-    _commitPhase(CinemaCurtainPhase.returningHome, fromBuild: fromBuild);
-  }
-
-  void _abortToIdleHome({bool fromBuild = false}) {
-    _cancelTimers();
-    _resetAllAnimations();
-    _fallbackTimedOut = false;
-    _sawPlaybackInSession = false;
-    _commitPhase(CinemaCurtainPhase.idleHome, fromBuild: fromBuild);
-  }
-
-  void _reconcileState({required bool fromBuild}) {
-    _syncTokensWithoutDepending();
-    final mediaVisible = _effectiveMediaVisible;
-    if (_isFirstFrameReady) {
-      _sawPlaybackInSession = true;
+      final fromPlayback =
+          _phase == CinemaCurtainPhase.idlePlayback ||
+          _phase == CinemaCurtainPhase.liftingCurtain;
+      _enter(
+        fromPlayback && !_reduce
+            ? CinemaCurtainPhase.returningHome
+            : CinemaCurtainPhase.idleHome,
+      );
+      return;
     }
 
     switch (_phase) {
-      case CinemaCurtainPhase.idleHome:
-        if (_isOpening || mediaVisible) {
-          if (_reduceMotion) {
-            if (mediaVisible && (_isFirstFrameReady || !_isOpening)) {
-              _enterIdlePlayback(fromBuild: fromBuild);
-            } else {
-              _enterCurtainHolding(
-                startLoadingTimer: true,
-                fromBuild: fromBuild,
-              );
-            }
-          } else {
-            _enterDimmingToBlack(fromBuild: fromBuild);
-          }
-        }
-
-      case CinemaCurtainPhase.dimmingToBlack:
-        if (!_isOpening && !mediaVisible) {
-          if (_sawPlaybackInSession && !_reduceMotion) {
-            _enterReturningHome(fromBuild: fromBuild);
-          } else {
-            _abortToIdleHome(fromBuild: fromBuild);
-          }
-        } else if (_reduceMotion) {
-          if (mediaVisible && (_isFirstFrameReady || !_isOpening)) {
-            _enterIdlePlayback(fromBuild: fromBuild);
-          } else {
-            _enterCurtainHolding(
-              startLoadingTimer: false,
-              fromBuild: fromBuild,
-            );
-          }
-        } else if (!_dimPainted && mediaVisible && _isFirstFrameReady) {
-          _enterLiftingCurtain(fromBuild: fromBuild);
-        } else if (_dimController.isCompleted) {
-          if (mediaVisible && (_isFirstFrameReady || _fallbackTimedOut)) {
-            _enterLiftingCurtain(fromBuild: fromBuild);
-          } else {
-            _enterCurtainHolding(
-              startLoadingTimer: false,
-              fromBuild: fromBuild,
-            );
-          }
-        }
-
-      case CinemaCurtainPhase.curtainHolding:
-        if (!_isOpening && !mediaVisible) {
-          if (_sawPlaybackInSession && !_reduceMotion) {
-            _enterReturningHome(fromBuild: fromBuild);
-          } else {
-            _abortToIdleHome(fromBuild: fromBuild);
-          }
-        } else if (mediaVisible && (_isFirstFrameReady || _fallbackTimedOut)) {
-          if (_reduceMotion) {
-            _enterIdlePlayback(fromBuild: fromBuild);
-          } else {
-            _enterLiftingCurtain(fromBuild: fromBuild);
-          }
-        }
-
-      case CinemaCurtainPhase.liftingCurtain:
-        if (!mediaVisible) {
-          if (_isOpening) {
-            if (_reduceMotion) {
-              _enterCurtainHolding(
-                startLoadingTimer: true,
-                fromBuild: fromBuild,
-              );
-            } else {
-              _enterDimmingToBlack(fromBuild: fromBuild);
-            }
-          } else if (_reduceMotion) {
-            _abortToIdleHome(fromBuild: fromBuild);
-          } else {
-            _enterReturningHome(fromBuild: fromBuild);
-          }
-        } else if (_reduceMotion || _liftController.isCompleted) {
-          _enterIdlePlayback(fromBuild: fromBuild);
-        }
-
       case CinemaCurtainPhase.idlePlayback:
-        if (!mediaVisible) {
-          if (_isOpening) {
-            if (_reduceMotion) {
-              _enterCurtainHolding(
-                startLoadingTimer: true,
-                fromBuild: fromBuild,
-              );
-            } else {
-              _enterDimmingToBlack(fromBuild: fromBuild);
+      case CinemaCurtainPhase.liftingCurtain:
+        if (_visible) {
+          if (_phase == CinemaCurtainPhase.liftingCurtain) {
+            if (newOpen) {
+              _enter(CinemaCurtainPhase.curtainHolding);
+            } else if (_reduce || completed) {
+              _enter(CinemaCurtainPhase.idlePlayback);
             }
-          } else if (_reduceMotion) {
-            _abortToIdleHome(fromBuild: fromBuild);
-          } else {
-            _enterReturningHome(fromBuild: fromBuild);
           }
+          return;
         }
-
+        _enter(CinemaCurtainPhase.curtainHolding);
+      case CinemaCurtainPhase.idleHome:
       case CinemaCurtainPhase.returningHome:
-        if (_isOpening || mediaVisible) {
-          if (_reduceMotion) {
-            if (mediaVisible && (_isFirstFrameReady || !_isOpening)) {
-              _enterIdlePlayback(fromBuild: fromBuild);
-            } else {
-              _enterCurtainHolding(
-                startLoadingTimer: true,
-                fromBuild: fromBuild,
-              );
-            }
-          } else {
-            _enterDimmingToBlack(fromBuild: fromBuild);
-          }
-        } else if (_reduceMotion || _returnController.isCompleted) {
-          _abortToIdleHome(fromBuild: fromBuild);
+        if (!_reduce) {
+          _enter(CinemaCurtainPhase.dimmingToBlack);
+        } else {
+          _enter(
+            _ready
+                ? CinemaCurtainPhase.idlePlayback
+                : CinemaCurtainPhase.curtainHolding,
+          );
         }
+      case CinemaCurtainPhase.dimmingToBlack:
+        if (!_reduce && !completed && (_dimPainted || !_ready)) return;
+        if (!_ready) {
+          _enter(CinemaCurtainPhase.curtainHolding);
+        } else {
+          _liftWhenVisible();
+        }
+      case CinemaCurtainPhase.curtainHolding:
+        if (_ready || _timedOut) _liftWhenVisible();
+    }
+  }
+
+  void _liftWhenVisible() {
+    if (_visible) {
+      _enter(
+        _reduce
+            ? CinemaCurtainPhase.idlePlayback
+            : CinemaCurtainPhase.liftingCurtain,
+      );
     }
   }
 
   @override
   void dispose() {
     _cancelTimers();
-    _detachListenables(
-      mediaVisible: widget.mediaVisibleListenable,
-      opening: widget.openingMediaNotifier,
-      playback: widget.playbackStateListenable,
-    );
-    _dimController.removeListener(_handleDimTick);
-    _dimController.removeStatusListener(_handleDimStatus);
-    _liftController.removeListener(_handleLiftTick);
-    _liftController.removeStatusListener(_handleLiftStatus);
-    _returnController.removeListener(_handleReturnTick);
-    _returnController.removeStatusListener(_handleReturnStatus);
-    _dimCurve.dispose();
-    _dimController.dispose();
-    _liftCurve.dispose();
-    _liftController.dispose();
-    _returnCurve.dispose();
-    _returnController.dispose();
-    _loadingOpacity.dispose();
-    _loadingFadeController.dispose();
+    _signals.removeListener(_sync);
+    _motion.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    final mediaVisible = _effectiveMediaVisible;
-
-    Widget buildHomeSlot() => KeyedSubtree(
-      key: _homeSlotKey,
-      child: widget.homeBuilder(context),
-    );
-
-    Widget buildPlaybackSlot() => KeyedSubtree(
+    Widget home() =>
+        KeyedSubtree(key: _homeSlotKey, child: widget.homeBuilder(context));
+    Widget playback() => _playbackSlot ??= Builder(
       key: _playbackSlotKey,
-      child: widget.playbackBuilder(context),
+      builder: widget.playbackBuilder,
     );
-
+    const scrim = ColoredBox(
+      key: ValueKey('cinema-curtain-scrim'),
+      color: Color(0xff000000),
+    );
     switch (_phase) {
       case CinemaCurtainPhase.idleHome:
-        return buildHomeSlot();
-
+        return home();
       case CinemaCurtainPhase.idlePlayback:
-        return buildPlaybackSlot();
-
+        return playback();
       case CinemaCurtainPhase.dimmingToBlack:
-        _dimPainted = true;
-        return Stack(
-          fit: StackFit.expand,
-          children: <Widget>[
-            Positioned.fill(
-              child: _ActiveBackdropLayer(
-                layerKey: const ValueKey<String>('cinema-curtain-home-backdrop'),
-                onTokens: _handleActiveTokensChanged,
-              ),
-            ),
-            Positioned.fill(
-              child: ScaleTransition(
-                scale: _homeDimScale,
-                alignment: Alignment.center,
-                child: buildHomeSlot(),
-              ),
-            ),
-            Positioned.fill(
-              child: FadeTransition(
-                opacity: _dimCurve,
-                child: const ColoredBox(
-                  key: ValueKey<String>('cinema-curtain-scrim'),
-                  color: Color(0xFF000000),
-                ),
-              ),
-            ),
-          ],
-        );
-
-      case CinemaCurtainPhase.curtainHolding:
-        return Stack(
-          fit: StackFit.expand,
-          children: <Widget>[
-            if (mediaVisible)
-              Positioned.fill(child: buildPlaybackSlot())
-            else
-              const Positioned.fill(child: SizedBox.expand()),
-            Positioned.fill(
-              child: _ActiveCurtainTokenProbe(
-                onTokens: _handleActiveTokensChanged,
-                child: const ColoredBox(
-                  key: ValueKey<String>('cinema-curtain-scrim'),
-                  color: Color(0xFF000000),
-                ),
-              ),
-            ),
-            if (_loadingIndicatorRevealed)
-              Positioned.fill(
-                child: IgnorePointer(
-                  child: FadeTransition(
-                    opacity: _loadingOpacity,
-                    child: _RestrainedCurtainLoader(
-                      displayTitle:
-                          widget.openingMediaNotifier.value.displayTitle,
-                    ),
-                  ),
-                ),
-              ),
-          ],
-        );
-
-      case CinemaCurtainPhase.liftingCurtain:
-        return Stack(
-          fit: StackFit.expand,
-          children: <Widget>[
-            Positioned.fill(child: buildPlaybackSlot()),
-            Positioned.fill(
-              child: IgnorePointer(
-                child: FadeTransition(
-                  opacity: _liftCurtainOpacity,
-                  child: Stack(
-                    fit: StackFit.expand,
-                    children: <Widget>[
-                      _ActiveCurtainTokenProbe(
-                        onTokens: _handleActiveTokensChanged,
-                        child: const ColoredBox(
-                          key: ValueKey<String>('cinema-curtain-scrim'),
-                          color: Color(0xFF000000),
-                        ),
-                      ),
-                      if (_loadingIndicatorRevealed)
-                        FadeTransition(
-                          opacity: _loadingOpacity,
-                          child: _RestrainedCurtainLoader(
-                            displayTitle:
-                                widget.openingMediaNotifier.value.displayTitle,
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-          ],
-        );
-
       case CinemaCurtainPhase.returningHome:
+        final dim = _phase == CinemaCurtainPhase.dimmingToBlack;
+        _dimPainted = dim;
+        final content = ScaleTransition(
+          scale: dim ? _dimScale : _returnScale,
+          child: home(),
+        );
         return Stack(
           fit: StackFit.expand,
-          children: <Widget>[
-            Positioned.fill(
-              child: _ActiveBackdropLayer(
-                layerKey: const ValueKey<String>('cinema-curtain-return-backdrop'),
-                onTokens: _handleActiveTokensChanged,
+          children: [
+            ColoredBox(
+              key: ValueKey(
+                dim
+                    ? 'cinema-curtain-home-backdrop'
+                    : 'cinema-curtain-return-backdrop',
               ),
+              color: VelaAppearanceScope.of(context).stageMaskColor,
             ),
-            Positioned.fill(
-              child: FadeTransition(
-                opacity: _returnCurve,
-                child: ScaleTransition(
-                  scale: _returnHomeScale,
-                  alignment: Alignment.center,
-                  child: buildHomeSlot(),
+            if (dim)
+              content
+            else
+              FadeTransition(opacity: _ease, child: content),
+            if (dim) FadeTransition(opacity: _ease, child: scrim),
+          ],
+        );
+      case CinemaCurtainPhase.curtainHolding:
+      case CinemaCurtainPhase.liftingCurtain:
+        final lifting = _phase == CinemaCurtainPhase.liftingCurtain;
+        final curtain = Stack(
+          fit: StackFit.expand,
+          children: [
+            scrim,
+            if (_revealed)
+              IgnorePointer(
+                child: TweenAnimationBuilder<double>(
+                  duration: _reduce
+                      ? Duration.zero
+                      : const Duration(milliseconds: 180),
+                  tween: Tween(begin: _reduce ? 1.0 : 0.0, end: 1.0),
+                  curve: Curves.easeOut,
+                  builder: (_, opacity, child) =>
+                      Opacity(opacity: opacity, child: child),
+                  child: _RestrainedCurtainLoader(
+                    displayTitle: _request?.displayTitle ?? '',
+                  ),
                 ),
               ),
-            ),
+          ],
+        );
+        return Stack(
+          fit: StackFit.expand,
+          children: [
+            if (_visible) playback(),
+            if (lifting)
+              IgnorePointer(
+                child: FadeTransition(opacity: _lift, child: curtain),
+              )
+            else
+              curtain,
           ],
         );
     }
-  }
-
-  void _handleActiveTokensChanged(VelaVisualTokens tokens) {
-    final wasReduceMotion = _reduceMotion;
-    _reduceMotion = tokens.reduceMotion;
-    if (_reduceMotion && !wasReduceMotion) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && _reduceMotion) {
-          _reconcileState(fromBuild: false);
-        }
-      });
-    }
-  }
-}
-
-class _ActiveCurtainTokenProbe extends StatelessWidget {
-  const _ActiveCurtainTokenProbe({
-    required this.onTokens,
-    required this.child,
-  });
-
-  final ValueChanged<VelaVisualTokens> onTokens;
-  final Widget child;
-
-  @override
-  Widget build(BuildContext context) {
-    onTokens(VelaAppearanceScope.of(context));
-    return child;
-  }
-}
-
-class _ActiveBackdropLayer extends StatelessWidget {
-  const _ActiveBackdropLayer({
-    required this.layerKey,
-    required this.onTokens,
-  });
-
-  final Key layerKey;
-  final ValueChanged<VelaVisualTokens> onTokens;
-
-  @override
-  Widget build(BuildContext context) {
-    final tokens = VelaAppearanceScope.of(context);
-    onTokens(tokens);
-    final color =
-        tokens.oledPureBlack ? const Color(0xFF000000) : tokens.stageMaskColor;
-    return ColoredBox(key: layerKey, color: color);
   }
 }
 
@@ -889,13 +437,7 @@ class _RestrainedCurtainLoader extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
-            const SizedBox.square(
-              dimension: 18,
-              child: CircularProgressIndicator(
-                strokeWidth: 1.8,
-                color: Colors.white54,
-              ),
-            ),
+            const VelaLoadingIndicator(size: 18),
             if (displayTitle.isNotEmpty) ...<Widget>[
               const SizedBox(height: 12),
               Text(

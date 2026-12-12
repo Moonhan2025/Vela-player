@@ -102,14 +102,18 @@ void main() {
       expect(finishedCount, 0);
 
       // The splash starts after a single post-frame callback and completes in
-      // 360 ms without any fixed settle timer.
+      // 900 ms without any fixed settle timer.
       await tester.pump();
       expect(finishedCount, 0);
 
       await tester.pump(const Duration(milliseconds: 200));
       expect(finishedCount, 0);
 
-      await tester.pump(const Duration(milliseconds: 200));
+      await tester.pump(const Duration(milliseconds: 699));
+      expect(finishedCount, 0);
+      await tester.pump(const Duration(milliseconds: 1));
+      expect(finishedCount, 1);
+      await tester.pump(const Duration(seconds: 1));
       expect(finishedCount, 1);
 
       // Disposing after completion leaves zero lingering tickers.

@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
+import 'package:vela_desktop/src/ui/vela_loading_indicator.dart';
 import 'package:vela_desktop/src/app/app_settings_store.dart';
 import 'package:vela_desktop/src/app/vela_player_controller.dart';
 import 'package:vela_desktop/src/config/vela_runtime_config.dart';
@@ -46,14 +47,14 @@ void main() {
         );
         expect(waitingMaterial.color, const Color(0xFF0D0D0D));
         expect(find.byType(Text), findsNothing);
-        expect(find.byType(CircularProgressIndicator), findsNothing);
+        expect(find.byType(VelaLoadingIndicator), findsNothing);
 
         await tester.pump(const Duration(milliseconds: 349));
         expect(find.byType(Text), findsNothing);
-        expect(find.byType(CircularProgressIndicator), findsNothing);
+        expect(find.byType(VelaLoadingIndicator), findsNothing);
 
         await tester.pump(const Duration(milliseconds: 1));
-        expect(find.byType(CircularProgressIndicator), findsOneWidget);
+        expect(find.byType(VelaLoadingIndicator), findsOneWidget);
         expect(find.text('正在准备播放环境…'), findsOneWidget);
         expect(find.textContaining('Plan B'), findsNothing);
         expect(find.textContaining('Vulkan 运行库'), findsNothing);

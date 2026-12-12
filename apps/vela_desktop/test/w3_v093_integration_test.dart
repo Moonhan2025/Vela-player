@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
+import 'package:vela_desktop/src/ui/vela_loading_indicator.dart';
 import 'package:vela_desktop/main.dart';
 import 'package:vela_desktop/src/app/vela_player_controller.dart';
 import 'package:vela_desktop/src/config/vela_data_dir.dart';
@@ -392,7 +393,7 @@ void main() {
       expect(
         find.descendant(
           of: overlayFinder,
-          matching: find.byType(CircularProgressIndicator),
+          matching: find.byType(VelaLoadingIndicator),
         ),
         findsNothing,
       );
@@ -403,7 +404,7 @@ void main() {
       expect(
         find.descendant(
           of: overlayFinder,
-          matching: find.byType(CircularProgressIndicator),
+          matching: find.byType(VelaLoadingIndicator),
         ),
         findsOneWidget,
       );
@@ -422,7 +423,7 @@ void main() {
       expect(
         find.descendant(
           of: overlayFinder,
-          matching: find.byType(CircularProgressIndicator),
+          matching: find.byType(VelaLoadingIndicator),
         ),
         findsNothing,
       );

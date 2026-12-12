@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
+import 'package:vela_desktop/src/ui/vela_loading_indicator.dart';
 import 'package:vela_desktop/src/app/app_settings_store.dart';
 import 'package:vela_desktop/src/app/vela_player_controller.dart';
 import 'package:vela_desktop/src/config/vela_runtime_config.dart';
@@ -248,17 +249,17 @@ void main() {
     await tester.pumpWidget(MaterialApp(
       home: PlaybackLoadingOverlay(openingMediaNotifier: value),
     ));
-    expect(find.byType(CircularProgressIndicator), findsNothing);
+    expect(find.byType(VelaLoadingIndicator), findsNothing);
     value.value = const MediaOpeningState(
       isOpening: true, displayTitle: 'Show EP02', phaseLabel: '正在打开',
     );
     await tester.pump();
-    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    expect(find.byType(VelaLoadingIndicator), findsOneWidget);
     expect(find.text('Show EP02'), findsOneWidget);
     expect(find.text('正在打开'), findsOneWidget);
     value.value = const MediaOpeningState();
     await tester.pump();
-    expect(find.byType(CircularProgressIndicator), findsNothing);
+    expect(find.byType(VelaLoadingIndicator), findsNothing);
   });
 }
 

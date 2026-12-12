@@ -15,6 +15,7 @@ import 'package:vela_desktop/src/ui/appearance_tokens_ext.dart';
 import 'package:vela_desktop/src/ui/cinema_curtain_transition.dart';
 import 'package:vela_desktop/src/ui/home_matrix_background.dart';
 import 'package:vela_desktop/src/ui/playback_loading_overlay.dart';
+import 'package:vela_desktop/src/ui/vela_loading_indicator.dart';
 import 'package:vela_desktop/src/ui/vela_poster_card.dart';
 import 'package:vela_desktop/src/ui/vela_shell_page.dart';
 
@@ -201,6 +202,61 @@ void main() {
         expect(tester.binding.transientCallbackCount, 0);
       },
     );
+  });
+
+  testWidgets('loader stops and resumes on motion changes without rebuilding the page', (tester) async {
+    Future<void> mount(bool reduce) => tester.pumpWidget(MaterialApp(
+      home: VelaAppearanceScope(
+        tokens: VelaVisualTokens.fromPreferences(AppearancePreferences(
+          reduceMotion: reduce, oledPureBlack: true,
+        )),
+        child: const Center(child: VelaLoadingIndicator(size: 36)),
+      ),
+    ));
+    await mount(false);
+    await tester.pump();
+    expect(tester.binding.transientCallbackCount, 1);
+    expect(tester.getSize(find.byType(VelaLoadingIndicator)), const Size.square(36));
+    await mount(true);
+    expect(tester.binding.transientCallbackCount, 0);
+    await mount(false);
+    expect(tester.binding.transientCallbackCount, 1);
+    await tester.pumpWidget(const SizedBox());
+    expect(tester.binding.transientCallbackCount, 0);
+  });
+
+  testWidgets('suppressed playback loader has no active ticker', (tester) async {
+    final opening = ValueNotifier(const MediaOpeningState(isOpening: true));
+    addTearDown(opening.dispose);
+    await tester.pumpWidget(MaterialApp(home: PlaybackLoadingOverlay(
+      openingMediaNotifier: opening, suppressed: true,
+    )));
+    await tester.pump(const Duration(seconds: 1));
+    expect(tester.binding.transientCallbackCount, 0);
+  });
+
+  testWidgets('a replacement open owns a fresh reveal and timeout during hold', (tester) async {
+    final opening = ValueNotifier(const MediaOpeningState(isOpening: true, displayTitle: 'A'));
+    final playback = ValueNotifier(const PlaybackState());
+    addTearDown(opening.dispose);
+    addTearDown(playback.dispose);
+    await tester.pumpWidget(MaterialApp(home: CinemaCurtainTransition(
+      mediaVisible: true, openingMediaNotifier: opening,
+      playbackStateListenable: playback, homeBuilder: (_) => const SizedBox(),
+      playbackBuilder: (_) => const SizedBox(),
+    )));
+    final state = tester.state<CinemaCurtainTransitionState>(find.byType(CinemaCurtainTransition));
+    await tester.pump(const Duration(milliseconds: 1490));
+    opening.value = const MediaOpeningState(isOpening: true, displayTitle: 'B');
+    playback.value = const PlaybackState(status: PlaybackStatus.playing);
+    await tester.pump(const Duration(milliseconds: 11));
+    expect(state.phase, CinemaCurtainPhase.curtainHolding);
+    expect(state.isLoadingIndicatorVisible, isFalse);
+    await tester.pump(const Duration(milliseconds: 439));
+    expect(find.text('B'), findsOneWidget);
+    expect(find.text('A'), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+    expect(tester.binding.transientCallbackCount, 0);
   });
 
   group('CinemaCurtainTransition state machine & edge cases', () {
@@ -732,6 +788,8 @@ void main() {
         await tester.pump(const Duration(milliseconds: 180));
         expect(find.byKey(const ValueKey('cinema-curtain-loading-indicator')), findsOneWidget);
 
+        final indicators = find.byType(VelaLoadingIndicator);
+        expect(indicators.evaluate().where((e) => TickerMode.valuesOf(e).enabled), hasLength(1));
         // Complete backend open -> lifts curtain to idlePlayback.
         backend.openGate!.complete();
         await tester.runAsync(() => Future<void>.delayed(Duration.zero));

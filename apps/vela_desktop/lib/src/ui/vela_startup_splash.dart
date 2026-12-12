@@ -5,11 +5,12 @@ import 'package:flutter/material.dart';
 
 import 'appearance_tokens_ext.dart';
 import 'vela_brand_mark.dart';
+import 'vela_loading_indicator.dart';
 
 /// Scheme 2 ("Starlight Sheen") pure-vector startup splash screen.
 ///
 /// Renders [VelaBrandMark] on an opaque `#0D0D0D` backdrop (obeying ADR-001's
-/// zero desktop bleed-through rule), plays a ~360 ms spring scale + diagonal
+/// zero desktop bleed-through rule), plays a 900 ms spring scale + diagonal
 /// pink-cyan sheen sweep, then lands the mark in the empty home's brand slot.
 /// The splash fades out when the slot is unavailable or moves during flight.
 class VelaStartupSplash extends StatefulWidget {
@@ -32,10 +33,10 @@ class VelaStartupSplash extends StatefulWidget {
 
 class _VelaStartupSplashState extends State<VelaStartupSplash>
     with SingleTickerProviderStateMixin {
-  static const Duration _totalDuration = Duration(milliseconds: 360);
+  static const Duration _totalDuration = Duration(milliseconds: 900);
   static const Duration _prepareBudget = Duration(milliseconds: 250);
   static const double _markSize = 72;
-  static const double _flightStart = 0.62;
+  static const double _flightStart = 0.58;
   static const _flightCurve = Interval(
     _flightStart,
     1,
@@ -58,6 +59,7 @@ class _VelaStartupSplashState extends State<VelaStartupSplash>
   late final Animation<double> _fadeOutOpacity;
   bool _finished = false;
   bool _homeReady = false;
+  Timer? _prepareTimer;
   bool _preparationStarted = false;
   bool _skipMotion = false;
   bool _skipFinishScheduled = false;
@@ -73,7 +75,9 @@ class _VelaStartupSplashState extends State<VelaStartupSplash>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    if (VelaAppearanceScope.of(context).reduceMotion && !_skipMotion) {
+    if ((VelaAppearanceScope.of(context).reduceMotion ||
+            MediaQuery.disableAnimationsOf(context)) &&
+        !_skipMotion) {
       _skipMotion = true;
       _controller?.stop();
       _scheduleSkipFinish();
@@ -91,14 +95,20 @@ class _VelaStartupSplashState extends State<VelaStartupSplash>
   }
 
   Future<void> _prepareHome(Future<void> Function(BuildContext) prepare) async {
+    _prepareTimer = Timer(_prepareBudget, _releaseHome);
     try {
-      await prepare(context).timeout(_prepareBudget, onTimeout: () {});
+      await prepare(context);
     } catch (_) {
       // Artwork is optional. Keep the splash usable on cache failures.
     }
-    if (!mounted || _finished) return;
+    _releaseHome();
+  }
+
+  void _releaseHome() {
+    if (!mounted || _finished || _homeReady) return;
+    _prepareTimer?.cancel();
     setState(() => _homeReady = true);
-    if (_controller?.isCompleted ?? false) _finishOnce();
+    if (_controller?.value == 1) _finishOnce();
   }
 
   void _initAndStartAnimation() {
@@ -107,10 +117,10 @@ class _VelaStartupSplashState extends State<VelaStartupSplash>
       duration: _totalDuration,
     );
     _controller = controller;
-    _scaleAnim = Tween<double>(begin: 0.88, end: 1.0).animate(
+    _scaleAnim = Tween<double>(begin: 0.78, end: 1.0).animate(
       CurvedAnimation(
         parent: controller,
-        curve: const Interval(0.0, 0.50, curve: Curves.easeOutBack),
+        curve: const Interval(0.0, 0.36, curve: Curves.easeOutBack),
       ),
     );
     _markOpacity = Tween<double>(begin: 0.0, end: 1.0).animate(
@@ -121,7 +131,7 @@ class _VelaStartupSplashState extends State<VelaStartupSplash>
     );
     _sheenAnim = CurvedAnimation(
       parent: controller,
-      curve: const Interval(0.16, _flightStart, curve: Curves.easeInOutCubic),
+      curve: const Interval(0.19, _flightStart, curve: Curves.easeInOut),
     );
     _wordmarkOpacity = Tween<double>(begin: 0.0, end: 1.0).animate(
       CurvedAnimation(
@@ -141,7 +151,7 @@ class _VelaStartupSplashState extends State<VelaStartupSplash>
         curve: const Interval(_flightStart, 1.0, curve: Curves.easeInCubic),
       ),
     );
-    controller.addStatusListener(_onAnimationStatus);
+    controller.addListener(_checkLanding);
     // Start immediately after the first painted frame so the window is ready
     // without adding a fixed settle delay.
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -161,8 +171,8 @@ class _VelaStartupSplashState extends State<VelaStartupSplash>
     });
   }
 
-  void _onAnimationStatus(AnimationStatus status) {
-    if (status == AnimationStatus.completed) {
+  void _checkLanding() {
+    if (_controller!.value == 1) {
       _controller?.stop();
       if (_homeReady) _finishOnce();
     }
@@ -171,6 +181,7 @@ class _VelaStartupSplashState extends State<VelaStartupSplash>
   void _finishOnce() {
     if (_finished) return;
     _finished = true;
+    _prepareTimer?.cancel();
     widget.onFinished();
   }
 
@@ -185,9 +196,10 @@ class _VelaStartupSplashState extends State<VelaStartupSplash>
 
   @override
   void dispose() {
+    _prepareTimer?.cancel();
     final controller = _controller;
     if (controller != null) {
-      controller.removeStatusListener(_onAnimationStatus);
+      controller.removeListener(_checkLanding);
       controller.dispose();
     }
     super.dispose();
@@ -212,7 +224,9 @@ class _VelaStartupSplashState extends State<VelaStartupSplash>
     final destinationKey = widget.destinationKey;
     final overlay = _overlayKey.currentContext?.findRenderObject();
     if (destinationKey == null ||
-        overlay is! RenderBox || !overlay.attached || !overlay.hasSize) {
+        overlay is! RenderBox ||
+        !overlay.attached ||
+        !overlay.hasSize) {
       _fallbackStart = progress;
       return;
     }
@@ -258,9 +272,14 @@ class _VelaStartupSplashState extends State<VelaStartupSplash>
         final progress = controller.value;
         final markRect = _flightTo == null
             ? _flightFrom
-            : Rect.lerp(_flightFrom, _flightTo, _flightCurve.transform(progress));
+            : Rect.lerp(
+                _flightFrom,
+                _flightTo,
+                _flightCurve.transform(progress),
+              );
         if (widget.destinationKey != null &&
-            progress >= _flightStart && _fallbackStart == null) {
+            progress >= _flightStart &&
+            _fallbackStart == null) {
           WidgetsBinding.instance.addPostFrameCallback((_) {
             _trackFlightGeometry(progress, markRect);
           });
@@ -294,7 +313,9 @@ class _VelaStartupSplashState extends State<VelaStartupSplash>
                                         showAmbientGlow: true,
                                       ),
                                       ClipRRect(
-                                        borderRadius: BorderRadius.circular(radius),
+                                        borderRadius: BorderRadius.circular(
+                                          radius,
+                                        ),
                                         child: CustomPaint(
                                           painter: _StarlightSheenPainter(
                                             progress: _sheenAnim.value,
@@ -373,6 +394,20 @@ class _StarlightSheenPainter extends CustomPainter {
         stops: const <double>[0.0, 0.25, 0.5, 0.75, 1.0],
       ).createShader(rect);
     canvas.drawRect(rect, paint);
+    final bloom = 4 * progress * (1 - progress);
+    paintVelaGlint(
+      canvas,
+      Offset(size.width * progress, size.height * (.77 - .53 * progress)),
+      size.shortestSide * .15 * bloom,
+    );
+    paintVelaGlint(
+      canvas,
+      Offset(
+        size.width * (progress - .14),
+        size.height * (.63 - .53 * progress),
+      ),
+      size.shortestSide * .06 * bloom * bloom,
+    );
   }
 
   @override

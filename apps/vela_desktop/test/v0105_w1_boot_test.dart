@@ -292,6 +292,16 @@ void main() {
       expect(checker.calls, 1);
     });
 
+    testWidgets('disposing during stalled preparation cancels the budget timer', (tester) async {
+      final pending = Completer<void>();
+      await tester.pumpWidget(MaterialApp(home: VelaStartupSplash(
+        prepareHome: (_) => pending.future,
+        onFinished: () => fail('callback after dispose'),
+      )));
+      await tester.pumpWidget(const SizedBox());
+      expect(tester.binding.transientCallbackCount, 0);
+    });
+
     testWidgets('VelaStartupSplash caps stalled prepareHome at 250 ms and handles pre-first-frame skip', (
       WidgetTester tester,
     ) async {
@@ -311,12 +321,12 @@ void main() {
       await tester.pump(const Duration(milliseconds: 250));
       expect(finished, 0);
 
-      await tester.pump(const Duration(milliseconds: 120));
+      await tester.pump(const Duration(milliseconds: 650));
       expect(finished, 1);
       expect(tester.takeException(), isNull);
 
       // Unmount and mount a fresh splash, then interrupt via skip: true before
-      // the 360 ms animation finishes.
+      // the 900 ms animation finishes.
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump();
       var interruptedFinished = 0;
