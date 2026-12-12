@@ -8,9 +8,9 @@
 
 为本地看番打造的 Windows 播放器：认剧集，不认文件名。原生 mpv / Vulkan 渲染，进度、弹幕与画质始终跟着这一集走。
 
-**[安装器](https://github.com/Moonhan2025/Vela-player/releases/download/v0.10.7/Vela-Setup-m5.exe)** &nbsp;·&nbsp; **[便携包](https://github.com/Moonhan2025/Vela-player/releases/download/v0.10.7/Vela-m5-portable.zip)** &nbsp;·&nbsp; [Release v0.10.7](https://github.com/Moonhan2025/Vela-player/releases/tag/v0.10.7) &nbsp;·&nbsp; [Changelog](https://github.com/Moonhan2025/Vela-player/blob/feat/stage1-v0107/CHANGELOG.md) &nbsp;·&nbsp; [License](https://github.com/Moonhan2025/Vela-player/blob/feat/stage1-v0107/LICENSE)
+**[安装器](https://github.com/Moonhan2025/Vela-player/releases/download/v0.10.8/Vela-Setup-m5.exe)** &nbsp;·&nbsp; **[便携包](https://github.com/Moonhan2025/Vela-player/releases/download/v0.10.8/Vela-m5-portable.zip)** &nbsp;·&nbsp; [Release v0.10.8](https://github.com/Moonhan2025/Vela-player/releases/tag/v0.10.8) &nbsp;·&nbsp; [Changelog](https://github.com/Moonhan2025/Vela-player/blob/feat/stage1-v0107/CHANGELOG.md) &nbsp;·&nbsp; [License](https://github.com/Moonhan2025/Vela-player/blob/feat/stage1-v0107/LICENSE)
 
-<sub>v0.10.7 &nbsp;·&nbsp; Windows 10 / 11 x64 &nbsp;·&nbsp; 需要 Vulkan 显卡驱动 &nbsp;·&nbsp; 免管理员安装</sub>
+<sub>v0.10.8 &nbsp;·&nbsp; Windows 10 / 11 x64 &nbsp;·&nbsp; 需要 Vulkan 显卡驱动 &nbsp;·&nbsp; 免管理员安装</sub>
 
 </div>
 
@@ -52,7 +52,7 @@ Vela 用文件前 16 MiB 的内容哈希（与弹弹play 同方案）认出这�
 
 ## 演进路线
 
-| | Stage 1 · v0.x — 已交付（当前 v0.10.7） | Stage 2 · v1.0+ — 规划中 |
+| | Stage 1 · v0.x — 已交付（当前 v0.10.8） | Stage 2 · v1.0+ — 规划中 |
 | :--- | :--- | :--- |
 | 片源 | 本地文件与文件夹，自然序连播并自动跳过非正片 | 私有云 / NAS（WebDAV、SMB、Emby、Jellyfin）、正版直链与开放的社区规则源 |
 | 剧集与弹幕 | 内容哈希认剧集与洗版继承、混拼番名识别、按系列手动修正 Bangumi；多源弹幕对齐、去重与屏蔽 | 统一元数据枢纽，自发弹幕跨设备同步 |
@@ -67,8 +67,8 @@ Vela 用文件前 16 MiB 的内容哈希（与弹弹play 同方案）认出这�
 
 | 文件 | 大小 | 说明 |
 | :--- | ---: | :--- |
-| [`Vela-Setup-m5.exe`](https://github.com/Moonhan2025/Vela-player/releases/download/v0.10.7/Vela-Setup-m5.exe) | 68.1 MB | 推荐。免管理员，支持可选文件关联与原地更新 |
-| [`Vela-m5-portable.zip`](https://github.com/Moonhan2025/Vela-player/releases/download/v0.10.7/Vela-m5-portable.zip) | 100.7 MB | 便携版，解压即用，不写注册表 |
+| [`Vela-Setup-m5.exe`](https://github.com/Moonhan2025/Vela-player/releases/download/v0.10.8/Vela-Setup-m5.exe) | 68.0 MB | 推荐。免管理员，支持可选文件关联与原地更新 |
+| [`Vela-m5-portable.zip`](https://github.com/Moonhan2025/Vela-player/releases/download/v0.10.8/Vela-m5-portable.zip) | 100.7 MB | 便携版，解压即用，不写注册表 |
 
 | 系统要求 | |
 | :--- | :--- |
@@ -89,8 +89,8 @@ Vela 用文件前 16 MiB 的内容哈希（与弹弹play 同方案）认出这�
 **SHA256**
 
 ```text
-d4fdab220efa2f631f6e956668c93337584454f5b9c16431223448781c663f2e  Vela-Setup-m5.exe  71,367,245 bytes
-20538e98c89b09b1702d9d3c41e420e75eb9bec00379b56a42a375b1d0926fd0  Vela-m5-portable.zip  105,609,725 bytes
+a272af88f24c214c1bdfa91edf92707de3488134b05b36d14cb8f1b26b79feca  Vela-Setup-m5.exe  71,353,645 bytes
+79bc978230b28494288c87f53f2c2b83ce6bf9c1eb7e0f2a14e1b3b34054a76e  Vela-m5-portable.zip  105,609,562 bytes
 ```
 
 可用 `Get-FileHash .\Vela-Setup-m5.exe -Algorithm SHA256` 校验，或对照 Release 附带的 `SHA256SUMS.txt`。
@@ -116,7 +116,7 @@ d4fdab220efa2f631f6e956668c93337584454f5b9c16431223448781c663f2e  Vela-Setup-m5.
 
 ## 开发者
 
-Stage 1 源码位于 **`feat/stage1-v0107`** 分支（最新正式发布 Tag `v0.10.7`），本页文档与源码链接均指向该分支。`main` 保留 Stage 0 的 uosc / Lua 插件栈作为历史参考，仅同步最新 README。
+Stage 1 源码位于 **`feat/stage1-v0107`** 分支（最新正式发布 Tag `v0.10.8`），本页文档与源码链接均指向该分支。`main` 保留 Stage 0 的 uosc / Lua 插件栈作为历史参考，仅同步最新 README。
 
 <details>
 <summary><b>技术架构</b></summary>
