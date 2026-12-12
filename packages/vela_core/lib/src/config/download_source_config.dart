@@ -1,5 +1,8 @@
 import 'package:meta/meta.dart';
 
+/// Only categories cross the UI boundary, never a resolved URL.
+enum DownloadHitSource { mirror, officialDirect, cache }
+
 enum DownloadSourceMode { autoMirror, officialDirect }
 
 @immutable

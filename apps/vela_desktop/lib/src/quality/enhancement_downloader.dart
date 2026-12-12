@@ -11,7 +11,7 @@ import 'windows_proxy_resolver.dart';
 
 export 'download_cancel_token.dart';
 
-enum DownloadHitSource { mirror, officialDirect, cache }
+export 'package:vela_core/vela_core.dart' show DownloadHitSource;
 
 /// Progress callback emitted by [EnhancementDownloader].
 typedef ComponentDownloadProgressCallback = void Function({
@@ -200,6 +200,7 @@ class EnhancementDownloader {
             speedBytesPerSec: 0,
             resumed: true,
           );
+          _checkCancelled(cancelToken);
           onSourceResolved?.call(DownloadHitSource.cache);
           return finalFile.path;
         }
@@ -223,6 +224,7 @@ class EnhancementDownloader {
             speedBytesPerSec: 0,
             resumed: true,
           );
+          _checkCancelled(cancelToken);
           onSourceResolved?.call(DownloadHitSource.cache);
           return finalFile.path;
         }
@@ -269,6 +271,7 @@ class EnhancementDownloader {
       _checkCancelled(cancelToken);
       await _deleteIfExists(metadataFile);
       await partFile.rename(finalFile.path);
+      _checkCancelled(cancelToken);
       onSourceResolved?.call(
         mirror ? DownloadHitSource.mirror : DownloadHitSource.officialDirect,
       );
@@ -387,9 +390,18 @@ class EnhancementDownloader {
   }) async {
     var rangeResetCount = 0;
     while (true) {
-      final offset = await partFile.exists() ? await partFile.length() : 0;
+      var offset = await partFile.exists() ? await partFile.length() : 0;
       final meta = offset > 0 ? await _readMeta(metadataFile) : null;
+      // A legacy partial was always direct. Never send its Range or ETag
+      // to a mirror, nor mix partials from different mirrors after a pause.
+      final sourceId = sha256.convert(utf8.encode(initialUri.toString())).toString();
+      if (offset > 0 && (meta?.sourceId == null ? mirror : meta!.sourceId != sourceId)) {
+        await _deletePartAndMeta(partFile, metadataFile);
+        offset = 0;
+      }
+      _checkCancelled(cancelToken);
       final outcome = await _executeSingleTransfer(
+        sourceId: sourceId,
         initialUri: initialUri,
         mirror: mirror,
         offset: offset,
@@ -435,7 +447,7 @@ class EnhancementDownloader {
         cancelToken: cancelToken,
       );
       if (response.statusCode != HttpStatus.ok) {
-        throw HttpException('HTTP ${response.statusCode}', uri: uri);
+        throw HttpException('HTTP ${response.statusCode}');
       }
       final bytes = <int>[];
       await for (final chunk in response.timeout(readIdleTimeout)) {
@@ -490,6 +502,7 @@ class EnhancementDownloader {
   }
 
   Future<_TransferOutcome> _executeSingleTransfer({
+    required String sourceId,
     required Uri initialUri,
     bool mirror = false,
     required int offset,
@@ -610,6 +623,7 @@ class EnhancementDownloader {
       await _writeMeta(
         metadataFile,
         _DownloadMeta(
+          sourceId: sourceId,
           etag: responseEtag ?? '',
           lastModified: responseLastModified ?? '',
         ),
@@ -627,7 +641,7 @@ class EnhancementDownloader {
         onProgress: onProgress,
       );
       return _TransferOutcome.completed;
-    } on HandshakeException {
+    } on TlsException {
       throw const _RetryableTransferException(
         EnhancementDownloadErrorCode.networkError,
         'TLS handshake failed',
@@ -637,12 +651,12 @@ class EnhancementDownloader {
         EnhancementDownloadErrorCode.networkError,
         'Invalid HTTP response',
       );
-    } on TimeoutException catch (e) {
-      throw _RetryableTransferException(
+    } on TimeoutException {
+      throw const _RetryableTransferException(
         EnhancementDownloadErrorCode.timeout,
-        '网络读取超时: ${e.message ?? ''}'.trim(),
+        '网络读取超时',
       );
-    } on SocketException catch (e) {
+    } on SocketException {
       if (cancelToken.isInterrupted) {
         throw EnhancementInstallerException(
           EnhancementDownloadErrorCode.cancelled,
@@ -650,11 +664,11 @@ class EnhancementDownloader {
           isPause: cancelToken.isPaused,
         );
       }
-      throw _RetryableTransferException(
+      throw const _RetryableTransferException(
         EnhancementDownloadErrorCode.networkError,
-        '网络连接异常: ${e.message}',
+        '网络连接异常',
       );
-    } on HttpException catch (e) {
+    } on HttpException {
       if (cancelToken.isInterrupted) {
         throw EnhancementInstallerException(
           EnhancementDownloadErrorCode.cancelled,
@@ -662,9 +676,9 @@ class EnhancementDownloader {
           isPause: cancelToken.isPaused,
         );
       }
-      throw _RetryableTransferException(
+      throw const _RetryableTransferException(
         EnhancementDownloadErrorCode.networkError,
-        'HTTP 传输异常: ${e.message}',
+        'HTTP 传输异常',
       );
     } finally {
       cancelToken.removeListener(abortClient);
@@ -727,27 +741,23 @@ class EnhancementDownloader {
       }
 
       final nextUri = currentUri.resolve(location.trim());
-      final scheme = nextUri.scheme.toLowerCase();
-      if ((scheme != 'http' && scheme != 'https') ||
-          (currentUri.scheme == 'https' && scheme != 'https') ||
-          nextUri.host.isEmpty) {
-        throw EnhancementInstallerException(
-          EnhancementDownloadErrorCode.networkError,
-          '不支持的重定向协议: $scheme',
-        );
-      }
-      if (mirror &&
-          nextUri.origin != initialUri.origin &&
-          !DownloadMirrorRouter.isReleaseAsset(nextUri)) {
+      // Metadata stays on its source or GitHub's signed asset CDN. A
+      // mirror cannot redirect to a different proxy, a LAN host or credentials.
+      final githubCdn = DownloadMirrorRouter.isReleaseAsset(nextUri) &&
+          nextUri.host != 'github.com' &&
+          (mirror || DownloadMirrorRouter.isReleaseAsset(initialUri));
+      if ((nextUri.scheme != 'https' && nextUri.scheme != 'http') ||
+          nextUri.host.isEmpty || nextUri.userInfo.isNotEmpty ||
+          nextUri.hasFragment ||
+          (nextUri.origin != initialUri.origin && !githubCdn) ||
+          (!mirror && initialUri.host == 'github.com' && !githubCdn &&
+              nextUri.path != initialUri.path)) {
         throw const EnhancementInstallerException(
           EnhancementDownloadErrorCode.networkError,
-          'Invalid mirror redirect',
+          '下载重定向不受信任',
         );
       }
-      // Cross-host redirect hygiene: never leak credentials embedded in URL.
-      currentUri = nextUri.host.toLowerCase() != currentUri.host.toLowerCase()
-          ? nextUri.replace(userInfo: '')
-          : nextUri;
+      currentUri = nextUri;
     }
 
     throw EnhancementInstallerException(
@@ -943,6 +953,7 @@ class EnhancementDownloader {
       final decoded = jsonDecode(await file.readAsString());
       if (decoded is! Map) return null;
       return _DownloadMeta(
+        sourceId: decoded['sourceId'] as String?,
         etag: '${decoded['etag'] ?? ''}'.trim(),
         lastModified: '${decoded['lastModified'] ?? ''}'.trim(),
       );
@@ -956,6 +967,7 @@ class EnhancementDownloader {
       final tmp = File('${file.path}.tmp');
       await tmp.writeAsString(
         jsonEncode(<String, String>{
+          'sourceId': ?meta.sourceId,
           'etag': meta.etag,
           'lastModified': meta.lastModified,
         }),
@@ -983,7 +995,9 @@ class EnhancementDownloader {
 enum _TransferOutcome { completed, restartFromZero }
 
 class _DownloadMeta {
-  const _DownloadMeta({required this.etag, required this.lastModified});
+  const _DownloadMeta({required this.etag, required this.lastModified, required this.sourceId});
+
+  final String? sourceId;
 
   final String etag;
   final String lastModified;

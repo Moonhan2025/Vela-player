@@ -51,7 +51,7 @@ class AppSettingsStore {
       downloadSourcePreferences.toDiagnostics();
 
   Future<void> setDownloadSourcePreferences(DownloadSourcePreferences value) =>
-      _updateRuntimePreferences((current) => current.copyWith(downloadSource: value));
+      _persist(downloadSource: value);
 
   bool get lowMemoryMode => _runtimePreferences.lowMemoryMode;
   bool get lowMemoryReduceMotion => _runtimePreferences.lowMemoryReduceMotion;
@@ -230,8 +230,16 @@ class AppSettingsStore {
   Future<void> _persist({
     UpdateChannel? updateChannel,
     WindowRectBounds? windowBounds,
+    DownloadSourcePreferences? downloadSource,
   }) async {
+    void publishSource() {
+      if (downloadSource == null) return;
+      _runtimePreferences = _runtimePreferences.copyWith(downloadSource: downloadSource);
+      _publishRuntimePreferences();
+    }
+
     if (!persistToDisk) {
+      publishSource();
       if (updateChannel != null) _updateChannel = updateChannel;
       if (windowBounds != null) _windowBounds = windowBounds;
       return;
@@ -241,13 +249,14 @@ class AppSettingsStore {
       if (windowBounds != null && windowBounds == _windowBounds) return;
       final channel = updateChannel ?? _updateChannel;
       final bounds = windowBounds ?? _windowBounds;
-      await _writeSettings(channel, bounds);
+      await _writeSettings(channel, bounds, downloadSource);
+      publishSource();
       _updateChannel = channel;
       _windowBounds = bounds;
     }
     final write = _lastWrite?.then((_) => writeSettings()) ?? writeSettings();
     final settled = _lastWrite = write.then<void>((_) {}, onError: (Object _) {});
-    if (updateChannel != null) {
+    if (updateChannel != null || downloadSource != null) {
       await write;
     } else {
       await settled;
@@ -257,10 +266,11 @@ class AppSettingsStore {
   Future<void> _writeSettings(
     UpdateChannel channel,
     WindowRectBounds? bounds,
+    DownloadSourcePreferences? downloadSource,
   ) async {
     await _fileStore.write(<String, Object?>{
       'version': 1,
-      'runtime': _runtimePreferences.toJson(),
+      'runtime': _runtimePreferences.copyWith(downloadSource: downloadSource).toJson(),
       'playback': <String, Object?>{
         ..._playbackPreferences.toJson(),
         'autoNextEpisode': autoNextEpisode,

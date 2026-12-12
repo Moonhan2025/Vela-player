@@ -16,6 +16,8 @@ import 'package:vela_desktop/src/ui/control_center/general_update_pane.dart';
 import 'package:vela_desktop/src/update/vela_self_update_controller.dart';
 import 'package:vela_desktop/src/update/windows_update_handoff.dart';
 
+import 'loopback_download_client.dart';
+
 const _releaseUrl = 'https://github.com/Moonhan2025/Vela-player/releases/tag/v1.0.0-rc.1';
 const _assetName = 'Vela-Setup-rc.exe';
 final _package = utf8.encode('fixture installer');
@@ -23,6 +25,115 @@ final _digest = sha256.convert(_package).toString();
 final _wrongDigest = sha256.convert([0]).toString();
 
 void main() {
+  testWidgets('saved UI mirror routes only payloads, retries restore progress, direct bypasses mirrors', (tester) async {
+    final store = AppSettingsStore(persistToDisk: false);
+    final seen = <Uri>[];
+    final base = Uri.parse('https://github.com/Moonhan2025/Vela-player/releases/download/v1.0.0-rc.1/');
+    final asset = base.resolve(_assetName);
+    final sums = base.resolve('SHA256SUMS.txt');
+    var corruptAll = false;
+    var acceptMirror = false;
+    late Directory sandbox;
+    final controller = (await tester.runAsync(() => HttpOverrides.runWithHttpOverrides(() async {
+      sandbox = await _sandbox();
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      server.listen((r) async {
+        final url = seen.last;
+        if (url == sums) {
+          r.response.write('$_digest  $_assetName');
+        } else if (url.host == 'ghfast.top') {
+          r.response.statusCode = 503;
+        } else if (url.host == 'gh-proxy.com') {
+          r.response.statusCode = 404;
+        } else if (corruptAll || (url != asset && !acceptMirror)) {
+          r.response.add(List.filled(_package.length, 0));
+        } else {
+          r.response.add(_package);
+        }
+        await r.response.close();
+      });
+      return _controller(sandbox,
+        settings: store,
+        release: VelaReleaseInfo(
+          tagName: 'v1.0.0-rc.1', version: SemanticVersion.tryParse('v1.0.0-rc.1')!,
+          htmlUrl: _releaseUrl,
+          installer: VelaReleaseAsset(_assetName, asset, _package.length),
+          checksums: VelaReleaseAsset('SHA256SUMS.txt', sums, 128),
+        ),
+        downloader: (path) => EnhancementDownloader(
+          cacheDir: path, httpClientFactory: () => LoopbackDownloadClient(server, seen.add),
+        ),
+      );
+    }, _DirectHttpOverrides())))!;
+    await tester.runAsync(() => controller.load().timeout(const Duration(seconds: 5)));
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: GeneralUpdatePane(controller: controller))));
+    Future<void> save(String value) async {
+      final field = find.byKey(const ValueKey('download-source-prefix'));
+      await tester.ensureVisible(field);
+      await tester.enterText(field, value);
+      final button = find.byKey(const ValueKey('download-source-save'));
+      await tester.ensureVisible(button);
+      await tester.tap(button);
+      await tester.pumpAndSettle();
+    }
+    await save('https://edge.example.org/fast');
+    expect(store.downloadSourcePreferences.customMirrorPrefix, 'https://edge.example.org/fast/');
+    await save('http://bad.invalid/?secret');
+    expect(find.textContaining('请填写 HTTPS'), findsOneWidget);
+    expect(store.downloadSourcePreferences.customMirrorPrefix, 'https://edge.example.org/fast/');
+    final phases = <UpdatePhase>[];
+    controller.progress.addListener(() => phases.add(controller.progress.value.phase));
+    Future<void> download({bool reset = true}) async {
+      seen.clear();
+      await tester.runAsync(() => HttpOverrides.runWithHttpOverrides(() async {
+        if (reset) {
+          for (final file in await _downloadArtifacts(sandbox)) {
+            await file.writeAsBytes([0]);
+          }
+        }
+        await controller.download().timeout(const Duration(seconds: 8));
+      }, _DirectHttpOverrides()));
+      await tester.pump();
+    }
+    await tester.runAsync(() => controller.check().timeout(const Duration(seconds: 5)));
+    await download();
+    expect(seen, [
+      sums, Uri.parse('https://edge.example.org/fast/$asset'),
+      Uri.parse('https://ghfast.top/$asset'), Uri.parse('https://gh-proxy.com/$asset'), asset,
+    ]);
+    expect(phases, containsAllInOrder([UpdatePhase.verifying, UpdatePhase.downloading,
+      UpdatePhase.verifying, UpdatePhase.readyToApply]));
+    expect(find.text('下载来源 · 官方直连'), findsOneWidget);
+    await download(reset: false);
+    expect(seen, [sums]);
+    expect(controller.progress.value.source, DownloadHitSource.cache);
+    acceptMirror = true;
+    await download();
+    expect(controller.progress.value.source, DownloadHitSource.mirror);
+    expect(seen, [sums, Uri.parse('https://edge.example.org/fast/$asset')]);
+    corruptAll = true;
+    await download();
+    expect(controller.progress.value.errorCode, 'digestMismatch');
+    expect(controller.progress.value.source, isNull);
+    expect(controller.progress.value.errorMessage, isNot(contains('example.org')));
+    await save('');
+    expect(store.downloadSourcePreferences, DownloadSourcePreferences.defaults);
+    final mode = find.byKey(const ValueKey('download-source-mode'));
+    await tester.ensureVisible(mode);
+    await tester.tap(mode);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('官方直连').last);
+    await tester.pumpAndSettle();
+    expect(store.downloadSourcePreferences.mode, DownloadSourceMode.officialDirect);
+    corruptAll = false;
+    await download();
+    expect(seen, [sums, asset]);
+    expect(controller.progress.value.source, DownloadHitSource.officialDirect);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+  });
+
   test('update channel persists atomically alongside playback settings', () async {
     final sandbox = await _sandbox();
     final path = p.join(sandbox.path, 'vela_settings.json');
@@ -41,6 +152,25 @@ void main() {
     expect(reloaded.allowSpeedWithEnhancement, isTrue);
     expect(await File('$path.tmp').exists(), isFalse);
   });
+
+  test('cancel on first downloading notification prevents a package request', () =>
+    HttpOverrides.runWithHttpOverrides(() async {
+      final sandbox = await _sandbox();
+      final server = await _releaseServer('$_digest  $_assetName');
+      final controller = await _controller(sandbox, release: _release(server.base));
+      await controller.check();
+      var once = false;
+      controller.progress.addListener(() {
+        if (!once && controller.progress.value.phase == UpdatePhase.downloading) {
+          once = true;
+          controller.cancel();
+        }
+      });
+      await controller.download();
+      expect(controller.progress.value.errorCode, 'cancelled');
+      expect(server.requests, isEmpty);
+    }, _DirectHttpOverrides()),
+  );
 
   test('verified online download reuses streaming downloader and reports each phase', () =>
     HttpOverrides.runWithHttpOverrides(() async {
@@ -486,13 +616,14 @@ Future<File> _target(Directory sandbox, {required bool installer}) async {
 Future<VelaSelfUpdateController> _controller(
   Directory sandbox, {
   VelaReleaseInfo? release,
+  AppSettingsStore? settings,
   EnhancementDownloader Function(String)? downloader,
 }) async {
   final executable = await _target(sandbox, installer: true);
   final checker = _FixtureChecker(release);
   final controller = VelaSelfUpdateController(
     checker: checker,
-    settings: AppSettingsStore(persistToDisk: false),
+    settings: settings ?? AppSettingsStore(persistToDisk: false),
     windows: WindowsUpdateHandoff(
       dataRoot: p.join(sandbox.path, 'VelaData'),
       executablePath: executable.path,

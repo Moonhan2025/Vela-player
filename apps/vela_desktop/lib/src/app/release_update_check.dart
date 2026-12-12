@@ -148,7 +148,7 @@ class VelaReleaseAsset {
 bool isTrustedReleaseUrl(String raw) {
   final uri = Uri.tryParse(raw.trim());
   if (uri == null) return false;
-  if (uri.scheme != 'https') return false;
+  if (uri.scheme != 'https' || uri.userInfo.isNotEmpty || uri.hasPort || uri.hasFragment) return false;
   if (uri.host.toLowerCase() != 'github.com') return false;
   final path = uri.path.toLowerCase();
   return path == '/moonhan2025/vela-player/releases' ||
@@ -226,9 +226,12 @@ class ReleaseUpdateChecker {
               'per_page': '100',
               'page': '$page',
             });
-      final response = await _client.get(uri, headers: const {
-        'Accept': 'application/vnd.github+json',
-      }).timeout(remaining);
+      // Never follow release discovery to an alternate metadata provider.
+      final request = http.Request('GET', uri)
+        ..followRedirects = false
+        ..headers['Accept'] = 'application/vnd.github+json';
+      final response = await _client.send(request)
+          .then(http.Response.fromStream).timeout(remaining);
       if (response.statusCode != 200) {
         throw http.ClientException('GitHub Releases HTTP ${response.statusCode}');
       }
@@ -277,7 +280,8 @@ class ReleaseUpdateChecker {
 
     final assets = entry['assets'];
     final parsed = assets is List
-        ? assets.map(_parseAsset).nonNulls.toList()
+        ? assets.map(_parseAsset).nonNulls.where((asset) =>
+            asset.url.pathSegments[4] == tag.trim()).toList()
         : const <VelaReleaseAsset>[];
     return VelaReleaseInfo(
       tagName: tag.trim(),
@@ -304,7 +308,7 @@ class ReleaseUpdateChecker {
     final uri = Uri.tryParse(url);
     if (uri == null || !isTrustedReleaseUrl(url) || uri.userInfo.isNotEmpty ||
         uri.port != 443 || uri.pathSegments.length != 6 ||
-        uri.pathSegments[3] != 'download' || uri.pathSegments.last != name) {
+        !DownloadMirrorRouter.isReleaseAsset(uri) || uri.pathSegments[3] != 'download' || uri.pathSegments.last != name) {
       return null;
     }
     return VelaReleaseAsset(name, uri, size);

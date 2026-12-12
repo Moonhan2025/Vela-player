@@ -61,6 +61,22 @@ void main() {
 
   tearDown(() => directory.delete(recursive: true));
 
+  test('default runtime import clears obsolete mirror and preserves unknown keys', () async {
+    final service = VelaProfileBackupService(directory: directory);
+    final pref = DownloadSourcePreferences(customMirrorPrefix: 'https://cdn.example.org/custom');
+    await config(_settings).writeAsString(jsonEncode({
+      'runtime': {'downloadSource': pref.toJson(), 'futureFlag': true},
+    }));
+    final custom = config('custom.vela-profile');
+    expect((await service.exportToFile(custom)).success, isTrue);
+    expect((await service.importFromFile(profileFile)).success, isTrue);
+    final restored = read(_settings)['runtime'] as Map;
+    expect(restored['futureFlag'], true);
+    expect(AppRuntimePreferences.fromJson(restored).downloadSource, DownloadSourcePreferences.defaults);
+    expect((await service.importFromFile(custom)).success, isTrue);
+    expect(AppRuntimePreferences.fromJson(read(_settings)['runtime']).downloadSource, pref);
+  });
+
   test('last-step fault restores exact existing bytes and deletes new files', () async {
     final original = utf8.encode('{ "windowBounds": {} }\r\n');
     final beforeMarker = <int>[7, 8, 9];

@@ -63,6 +63,7 @@ class EnhancementInstallerService {
     this.readActiveSource,
     this.readByorBound,
     this.readProxyOverride,
+    this.readDownloadSource,
     this.readManagedRuntimeRoot,
     this.onManagedRuntimeRootChanged,
     this.onRootChangedRefresh,
@@ -100,6 +101,8 @@ class EnhancementInstallerService {
   final EnhancementRuntimeSource Function()? readActiveSource;
   final bool Function()? readByorBound;
   final String Function()? readProxyOverride;
+  final DownloadSourcePreferences Function()? readDownloadSource;
+  DownloadSourcePreferences? _pausedSource;
   final String Function()? readManagedRuntimeRoot;
   final Future<void> Function(String nextRoot)? onManagedRuntimeRootChanged;
   final Future<void> Function()? onRootChangedRefresh;
@@ -259,7 +262,7 @@ class EnhancementInstallerService {
     final state = downloadState.value;
     if (state.isRunning) return;
     final profile = _lastProfile ?? state.profile;
-    await _runInstall(profile);
+    await _runInstall(profile, resume: state.canResume);
   }
 
   Future<void> cancel() async {
@@ -658,9 +661,11 @@ class EnhancementInstallerService {
     );
   }
 
-  Future<void> _runInstall(EnhancementInstallProfile profile) async {
-    if (_disposed || downloadState.value.isRunning) return;
-    await _ensureInitialized();
+  Future<void> _runInstall(EnhancementInstallProfile profile, {bool resume = false}) async {
+    if (_disposed || _activeCancelToken != null || downloadState.value.isRunning) return;
+    final source = (resume ? _pausedSource : null) ??
+        readDownloadSource?.call() ?? DownloadSourcePreferences.defaults;
+    _pausedSource = null;
 
     _lastProfile = profile;
     final token = DownloadCancelToken();
@@ -733,6 +738,12 @@ class EnhancementInstallerService {
     int? availableDiskBytes;
 
     try {
+      emitState(phase: EnhancementDownloadPhase.preflightSpace);
+      await _ensureInitialized();
+      if (_disposed) return;
+      if (token.isInterrupted) {
+        throw const EnhancementInstallerException(EnhancementDownloadErrorCode.cancelled, '下载已取消');
+      }
       // Validate manifest completeness.
       if (components.length != expectedCount ||
           components.any(
@@ -742,7 +753,7 @@ class EnhancementInstallerService {
                 c.sizeBytes == null ||
                 c.sizeBytes! <= 0 ||
                 c.sha256 == null ||
-                c.sha256!.trim().length != 64,
+                !RegExp(r'^[a-fA-F0-9]{64}$').hasMatch(c.sha256!.trim()),
           )) {
         throw const EnhancementInstallerException(
           EnhancementDownloadErrorCode.manifestIncomplete,
@@ -778,7 +789,11 @@ class EnhancementInstallerService {
         proxyOverride: readProxyOverride?.call() ?? '',
       );
       _lastProxyMode = proxy.diagnosticMode;
-      proxyDisplay = proxy.displayLabel;
+      proxyDisplay = switch (proxy.diagnosticMode) {
+        DiagnosticProxyMode.custom => '自定义代理',
+        DiagnosticProxyMode.system => '系统代理',
+        DiagnosticProxyMode.direct => '直连',
+      };
       if (proxy.hasError) {
         throw EnhancementInstallerException(
           EnhancementDownloadErrorCode.proxyError,
@@ -838,8 +853,13 @@ class EnhancementInstallerService {
           );
         }
 
+        DownloadHitSource? hit;
         final archivePath = await downloader.downloadComponent(
           component,
+          candidateUris: DownloadMirrorRouter.buildCandidateUris(
+            Uri.parse(component.downloadUrl.trim()), source,
+          ),
+          onSourceResolved: (value) => hit = value,
           proxy: proxy,
           cancelToken: token,
           onProgress: ({
@@ -884,11 +904,19 @@ class EnhancementInstallerService {
           },
         );
 
+        if (token.isInterrupted) {
+          throw EnhancementInstallerException(
+            EnhancementDownloadErrorCode.cancelled,
+            token.isPaused ? '下载已暂停' : '下载已取消',
+            isPause: token.isPaused,
+          );
+        }
         downloadedArchives[component.id] = archivePath;
         componentStates[component.id] = EnhancementComponentProgress(
           componentId: component.id,
           fileName: component.fileName,
           phase: EnhancementDownloadPhase.completed,
+          source: hit,
           receivedBytes: component.sizeBytes ?? 0,
           totalBytes: component.sizeBytes ?? 0,
           resumed: componentStates[component.id]?.resumed ?? false,
@@ -966,6 +994,7 @@ class EnhancementInstallerService {
               componentId: component.id,
               fileName: component.fileName,
               phase: EnhancementDownloadPhase.extracting,
+              source: componentStates[component.id]?.source,
               receivedBytes: component.sizeBytes ?? 0,
               totalBytes: component.sizeBytes ?? 0,
               extractFraction: fraction.clamp(0.0, 1.0),
@@ -991,6 +1020,7 @@ class EnhancementInstallerService {
           componentId: component.id,
           fileName: component.fileName,
           phase: EnhancementDownloadPhase.completed,
+          source: componentStates[component.id]?.source,
           receivedBytes: component.sizeBytes ?? 0,
           totalBytes: component.sizeBytes ?? 0,
           extractFraction: 1.0,
@@ -1110,7 +1140,14 @@ class EnhancementInstallerService {
       if (stagingDir != null) {
         await store.tryDeleteDirectory(Directory(stagingDir));
       }
+      final message = switch (error.errorCode) {
+        EnhancementDownloadErrorCode.networkError => '网络连接失败',
+        EnhancementDownloadErrorCode.proxyError => '代理配置无效',
+        EnhancementDownloadErrorCode.timeout => '下载超时',
+        _ => error.message,
+      };
       if (error.isPause) {
+        _pausedSource = source;
         emitState(
           phase: EnhancementDownloadPhase.paused,
           requiredDiskBytes: requiredDiskBytes,
@@ -1121,7 +1158,7 @@ class EnhancementInstallerService {
         emitState(
           phase: EnhancementDownloadPhase.cancelled,
           errorCode: EnhancementDownloadErrorCode.cancelled,
-          errorMessage: error.message,
+          errorMessage: message,
           requiredDiskBytes: requiredDiskBytes,
           availableDiskBytes: availableDiskBytes,
           proxyDisplay: proxyDisplay,
@@ -1130,12 +1167,12 @@ class EnhancementInstallerService {
         emitState(
           phase: EnhancementDownloadPhase.failed,
           errorCode: error.errorCode,
-          errorMessage: error.message,
+          errorMessage: message,
           requiredDiskBytes: requiredDiskBytes,
           availableDiskBytes: availableDiskBytes,
           proxyDisplay: proxyDisplay,
         );
-        await refreshState(lastMessage: error.message);
+        await refreshState(lastMessage: message);
       }
     } catch (error) {
       if (stagingDir != null) {
@@ -1144,12 +1181,12 @@ class EnhancementInstallerService {
       emitState(
         phase: EnhancementDownloadPhase.failed,
         errorCode: EnhancementDownloadErrorCode.unknown,
-        errorMessage: '安装增强运行时失败: $error',
+        errorMessage: '安装增强运行时失败（${error.runtimeType}）',
         requiredDiskBytes: requiredDiskBytes,
         availableDiskBytes: availableDiskBytes,
         proxyDisplay: proxyDisplay,
       );
-      await refreshState(lastMessage: '安装增强运行时失败: $error');
+      await refreshState(lastMessage: '安装增强运行时失败（${error.runtimeType}）');
     } finally {
       if (identical(_activeCancelToken, token)) {
         _activeCancelToken = null;

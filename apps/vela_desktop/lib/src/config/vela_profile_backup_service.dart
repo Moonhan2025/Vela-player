@@ -335,7 +335,11 @@ Map<String, Object?> _mergeSettings(
       'allowSpeedWithEnhancement': ?profile.allowSpeedWithEnhancement,
     },
   if (profile.runtime case final runtime?)
-    'runtime': {...?_map(local['runtime']), ...runtime.toJson()},
+    'runtime': {
+      for (final entry in (_map(local['runtime']) ?? {}).entries)
+        if (entry.key != 'downloadSource') entry.key: entry.value,
+      ...runtime.toJson(),
+    },
 };
 
 Map<String, Object?> _mergeEnhancement(

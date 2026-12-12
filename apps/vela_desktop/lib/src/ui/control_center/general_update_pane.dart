@@ -402,10 +402,143 @@ class _GeneralUpdatePaneState extends State<GeneralUpdatePane> {
             const ControlCenterSectionTitle(title: '配置备份'),
             _buildProfileCard(context),
           ],
+          const SizedBox(height: 14),
+          const ControlCenterSectionTitle(title: '下载源'),
+          ValueListenableBuilder<AppRuntimePreferences>(
+            valueListenable: _update.runtimePreferences,
+            builder: (_, prefs, _) => _DownloadSourceCard(
+              value: prefs.downloadSource,
+              save: _update.setDownloadSource,
+            ),
+          ),
         ],
       );
     },
   );
+}
+
+class _DownloadSourceCard extends StatefulWidget {
+  const _DownloadSourceCard({required this.value, required this.save});
+
+  final DownloadSourcePreferences value;
+  final Future<void> Function(DownloadSourcePreferences) save;
+
+  @override
+  State<_DownloadSourceCard> createState() => _DownloadSourceCardState();
+}
+
+class _DownloadSourceCardState extends State<_DownloadSourceCard> {
+  late final _prefix = TextEditingController(text: widget.value.customMirrorPrefix);
+  bool _saving = false;
+  String? _error;
+  bool _saved = false;
+
+  @override
+  void didUpdateWidget(_DownloadSourceCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.value != widget.value) {
+      _prefix.text = widget.value.customMirrorPrefix ?? '';
+      _error = null;
+      _saved = false;
+    }
+  }
+
+  @override
+  void dispose() {
+    _prefix.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save({DownloadSourceMode? mode}) async {
+    if (_saving) return;
+    setState(() {
+      _saving = true;
+      _saved = false;
+      _error = null;
+    });
+    try {
+      final prefs = DownloadSourcePreferences(
+        mode: mode ?? widget.value.mode,
+        customMirrorPrefix: mode == null ? _prefix.text : widget.value.customMirrorPrefix,
+      );
+      await widget.save(prefs);
+      if (mounted) {
+        _prefix.text = prefs.customMirrorPrefix ?? '';
+        _saved = true;
+      }
+    } on FormatException {
+      _error = '请填写 HTTPS 域名及可选路径，不含账号、查询参数或片段。';
+    } catch (_) {
+      _error = '保存失败，原下载设置仍然有效。';
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final auto = widget.value.mode == DownloadSourceMode.autoMirror;
+    return ControlCenterCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          VelaSettingRow(
+            label: '软件更新与增强组件',
+            control: ControlCenterDropdown<DownloadSourceMode>(
+              key: const ValueKey('download-source-mode'),
+              value: widget.value.mode,
+              items: const [
+                ControlCenterOption(DownloadSourceMode.autoMirror, '自动镜像'),
+                ControlCenterOption(DownloadSourceMode.officialDirect, '官方直连'),
+              ],
+              onChanged: _saving ? null : (mode) => _save(mode: mode),
+            ),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            auto ? '优先使用自定义镜像，再尝试内置镜像，最后回退官方源。' : '只从官方源下载，保留已保存的镜像设置。',
+            style: controlCenterSecondaryText,
+          ),
+          const Text('适用于 Vela、AnimeJaNai 和 RIFE。使用官方摘要在本机校验 SHA-256，设置对新任务生效。',
+            style: controlCenterSecondaryText),
+          if (auto) ...[
+            const SizedBox(height: 12),
+            TextField(
+              key: const ValueKey('download-source-prefix'),
+              controller: _prefix,
+              enabled: !_saving,
+              autocorrect: false,
+              onChanged: (_) => setState(() {
+                _error = null;
+                _saved = false;
+              }),
+              onSubmitted: (_) => _save(),
+              decoration: const InputDecoration(
+                labelText: '自定义 HTTPS 镜像前缀（可选）',
+                hintText: 'https://mirror.example.org/',
+                helperText: '前缀后会拼接完整官方链接。留空保存即可清除。',
+                helperMaxLines: 3,
+                isDense: true,
+                border: OutlineInputBorder(),
+              ),
+            ),
+            const SizedBox(height: 8),
+            FilledButton.tonal(
+              key: const ValueKey('download-source-save'),
+              onPressed: _saving ? null : () => _save(),
+              child: const Text('保存前缀'),
+            ),
+          ],
+          if (_error != null || _saved)
+            Semantics(liveRegion: true, child: Text(_error ?? '下载源已保存',
+              style: controlCenterSecondaryText.copyWith(
+                color: _error == null ? VelaAppearanceScope.of(context).accentColor : kControlCenterDanger,
+              ),
+            )),
+        ],
+      ),
+    );
+  }
 }
 
 class _UpdateStatus extends StatelessWidget {
@@ -445,6 +578,8 @@ class _UpdateStatus extends StatelessWidget {
                 ? const TextStyle(color: kControlCenterDanger)
                 : null,
           ),
+        if (progress.source case final source?)
+          Text('下载来源 · ${source.label}', key: const ValueKey('update-source-hit')),
         if (progress.installMode case final mode?)
           Text(mode == UpdateInstallMode.installer ? '安装版' : '便携版'),
         if (phase == UpdatePhase.downloading) ...[

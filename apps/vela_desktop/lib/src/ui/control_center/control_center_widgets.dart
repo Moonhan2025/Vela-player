@@ -324,6 +324,14 @@ class ControlCenterDropdown<T> extends StatelessWidget {
   }
 }
 
+extension DownloadHitLabel on DownloadHitSource {
+  String get label => switch (this) {
+    DownloadHitSource.mirror => '镜像',
+    DownloadHitSource.officialDirect => '官方直连',
+    DownloadHitSource.cache => '本地缓存',
+  };
+}
+
 class ControlCenterOption<T> {
   const ControlCenterOption(this.value, this.label, {this.enabled = true});
 

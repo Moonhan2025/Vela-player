@@ -1,5 +1,6 @@
 import 'package:meta/meta.dart';
 
+import '../config/download_source_config.dart';
 import '../json_fields.dart';
 
 enum UpdateChannel { stable, prerelease }
@@ -31,6 +32,7 @@ class UpdateProgressSnapshot {
     this.targetVersion,
     this.installMode,
     this.origin,
+    this.source,
     this.expectedSha256,
     this.actualSha256,
     this.errorCode,
@@ -45,6 +47,7 @@ class UpdateProgressSnapshot {
   final String? targetVersion;
   final UpdateInstallMode? installMode;
   final UpdatePackageOrigin? origin;
+  final DownloadHitSource? source;
   final String? expectedSha256;
   final String? actualSha256;
   final String? errorCode;
@@ -59,6 +62,7 @@ class UpdateProgressSnapshot {
     Object? targetVersion = keepNullable,
     Object? installMode = keepNullable,
     Object? origin = keepNullable,
+    Object? source = keepNullable,
     Object? expectedSha256 = keepNullable,
     Object? actualSha256 = keepNullable,
     Object? errorCode = keepNullable,
@@ -72,6 +76,7 @@ class UpdateProgressSnapshot {
     targetVersion: copyNullable(targetVersion, this.targetVersion),
     installMode: copyNullable(installMode, this.installMode),
     origin: copyNullable(origin, this.origin),
+    source: copyNullable(source, this.source),
     expectedSha256: copyNullable(expectedSha256, this.expectedSha256),
     actualSha256: copyNullable(actualSha256, this.actualSha256),
     errorCode: copyNullable(errorCode, this.errorCode),
@@ -87,6 +92,7 @@ class UpdateProgressSnapshot {
     'targetVersion': targetVersion,
     'installMode': installMode?.name,
     'origin': origin?.name,
+    'source': ?source?.name,
     'expectedSha256': expectedSha256,
     'actualSha256': actualSha256,
     'errorCode': errorCode,
@@ -104,6 +110,7 @@ class UpdateProgressSnapshot {
       targetVersion: jsonString(json['targetVersion']),
       installMode: jsonEnum(json['installMode'], UpdateInstallMode.values),
       origin: jsonEnum(json['origin'], UpdatePackageOrigin.values),
+      source: jsonEnum(json['source'], DownloadHitSource.values),
       expectedSha256: jsonString(json['expectedSha256']),
       actualSha256: jsonString(json['actualSha256']),
       errorCode: jsonString(json['errorCode']),

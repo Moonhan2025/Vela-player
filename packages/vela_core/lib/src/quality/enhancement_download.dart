@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'package:meta/meta.dart';
 
+import '../config/download_source_config.dart';
 import 'enhancement_manifest.dart';
 import 'enhancement_preferences.dart';
 
@@ -63,6 +64,7 @@ class EnhancementComponentProgress {
     this.totalBytes = 0,
     this.extractFraction = 0.0,
     this.resumed = false,
+    this.source,
     this.errorCode = EnhancementDownloadErrorCode.none,
     this.errorMessage,
   });
@@ -74,6 +76,7 @@ class EnhancementComponentProgress {
   final int totalBytes;
   final double extractFraction;
   final bool resumed;
+  final DownloadHitSource? source;
   final EnhancementDownloadErrorCode errorCode;
   final String? errorMessage;
 

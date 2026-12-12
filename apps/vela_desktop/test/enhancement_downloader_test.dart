@@ -138,6 +138,52 @@ void main() {
     });
   }
 
+  test('official metadata refuses redirects to a different local service', () async {
+    final a = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final b = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => a.close(force: true));
+    addTearDown(() => b.close(force: true));
+    var leaked = false;
+    a.listen((r) => r.response.redirect(Uri.parse('http://127.0.0.1:${b.port}/sums')));
+    b.listen((r) {
+      leaked = true;
+      r.response.close();
+    });
+    await expectLater(EnhancementDownloader(cacheDir: tempDir.path).readSmallText(
+      Uri.parse('http://127.0.0.1:${a.port}/sums'),
+      proxy: ResolvedProxy.direct, cancelToken: DownloadCancelToken(),
+    ), throwsA(isA<EnhancementInstallerException>()));
+    expect(leaked, isFalse);
+  });
+
+  test('mirror cannot resume an official partial and cache cancellation publishes no hit', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    final base = Uri.parse('http://127.0.0.1:${server.port}/');
+    const bytes = [1,2,3,4];
+    final c = buildComponent(bytes, url: base.resolve('official').toString());
+    final d = EnhancementDownloader(cacheDir: tempDir.path);
+    await File(d.partArchivePath(c)).writeAsBytes([9,9]);
+    final ranges = <String?>[];
+    server.listen((r) {
+      ranges.add(r.headers.value('range'));
+      r.response.add(bytes);
+      r.response.close();
+    });
+    final hits = <DownloadHitSource>[];
+    Future<String> run(DownloadCancelToken token, bool cancel) => d.downloadComponent(
+      c, candidateUris: [base.resolve('mirror')], proxy: ResolvedProxy.direct,
+      cancelToken: token, onSourceResolved: hits.add,
+      onProgress: ({required receivedBytes, required totalBytes, required speedBytesPerSec, required resumed}) {
+        if (cancel) token.cancel();
+      },
+    );
+    await run(DownloadCancelToken(), false);
+    await expectLater(run(DownloadCancelToken(), true), throwsA(isA<EnhancementInstallerException>()));
+    expect(hits, [DownloadHitSource.mirror]);
+    expect(ranges, [null]);
+  });
+
   group('EnhancementDownloader', () {
     test(
       'follows 302 redirect preserving Range header and resumes .part',

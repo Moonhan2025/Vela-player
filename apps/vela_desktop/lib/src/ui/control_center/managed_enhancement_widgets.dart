@@ -982,7 +982,8 @@ class DownloadProgressCard extends StatelessWidget {
                     ),
                     child: Text(
                       '${comp.fileName} · ${_phaseLabel(comp.phase)}'
-                      '${comp.resumed ? '（断点续传）' : ''}',
+                      '${comp.resumed ? '（断点续传）' : ''}'
+                      '${comp.source == null ? '' : ' · ${comp.source!.label}'}',
                       style: const TextStyle(
                         color: Colors.white54,
                         fontSize: 9.5,

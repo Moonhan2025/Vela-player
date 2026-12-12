@@ -3129,7 +3129,9 @@ VelaPlayerController createDesktopVelaController(
     managedStore: managedStore,
   );
   late final VelaPlayerController controller;
+  final settings = settingsStore ?? AppSettingsStore();
   final enhancementInstaller = EnhancementInstallerService(
+    readDownloadSource: () => settings.downloadSourcePreferences,
     store: managedStore,
     readActiveSource: () => enhancement.preferences.runtimeSource,
     readByorBound: () => enhancement.preferences.hasByorRoot,
@@ -3147,7 +3149,6 @@ VelaPlayerController createDesktopVelaController(
     defaultDirectory: config.defaultMediaDir,
   );
   final blockRuleStore = DanmakuBlockRuleStore();
-  final settings = settingsStore ?? AppSettingsStore();
   final danmaku = VelaDanmakuPipeline(
     blockRuleStore: blockRuleStore,
     runtimeSettings: settings,

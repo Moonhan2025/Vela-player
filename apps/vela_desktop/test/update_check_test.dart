@@ -62,6 +62,16 @@ void main() {
     expect((await checker.checkChannel(UpdateChannel.stable))?.tagName, 'v0.9.3');
   });
 
+  test('a checksum from a different release tag is not trusted', () async {
+    final checker = _checker([
+      _release('v1.0.0', assets: [
+        {'name': 'SHA256SUMS.txt', 'size': 80,
+         'browser_download_url': 'https://github.com/Moonhan2025/Vela-player/releases/download/v0.7.0/SHA256SUMS.txt'},
+      ]),
+    ]);
+    expect((await checker.checkForUpdate())!.checksums, isNull);
+  });
+
   test('preview channel paginates and exposes only trusted release assets', () async {
     Map<String, Object?> asset(String name, {String? url}) => {
       'name': name, 'size': 123,

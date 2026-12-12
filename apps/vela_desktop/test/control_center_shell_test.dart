@@ -14,6 +14,7 @@ import 'package:vela_desktop/src/ui/custom_title_bar.dart';
 import 'package:vela_desktop/src/ui/danmaku_search_dialog.dart';
 import 'package:vela_desktop/src/ui/empty_stage_home.dart';
 import 'package:vela_desktop/src/ui/media_stats_overlay.dart';
+import 'package:vela_desktop/src/ui/playback_osd_overlay.dart';
 
 import 'control_center_ui_test.dart';
 
@@ -341,7 +342,12 @@ void main() {
       // a sibling of the overlay). The overlay's own T3-owned KeyDown-only
       // handler is covered by the control centre widget tests; this pins the
       // shell fallback so a held shortcut can never close the centre twice.
-      await tester.showKeyboard(find.byType(TextField));
+      final input = find.descendant(
+        of: find.byType(PlaybackOsdOverlay),
+        matching: find.byType(TextField),
+      );
+      expect(input, findsOneWidget);
+      await tester.showKeyboard(input);
       await tester.pump();
       await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
       await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);

@@ -35,6 +35,11 @@ class VelaSelfUpdateController {
        _exitApplication = exitApplication ?? (() => exit(0));
 
   final AppSettingsStore _settings;
+  ValueListenable<AppRuntimePreferences> get runtimePreferences =>
+      _settings.runtimePreferencesListenable;
+
+  Future<void> setDownloadSource(DownloadSourcePreferences value) =>
+      _settings.setDownloadSourcePreferences(value);
   final ReleaseUpdateChecker _checker;
   final bool _ownsChecker;
   final WindowsUpdateHandoff _windows;
@@ -133,12 +138,14 @@ class VelaSelfUpdateController {
   }
 
   Future<void> _downloadRelease(VelaReleaseInfo selected) async {
+    final token = _cancelToken = DownloadCancelToken();
+    final source = _settings.downloadSourcePreferences;
     _emit(UpdateProgressSnapshot(
       phase: UpdatePhase.downloading,
       targetVersion: selected.tagName,
       origin: UpdatePackageOrigin.remoteRelease,
     ));
-    final token = _cancelToken = DownloadCancelToken();
+    _checkCancelled(token);
     await _releaseWorkspace();
     final mode = await _windows.detectMode();
     final manifest = selected.checksums;
@@ -163,7 +170,7 @@ class VelaSelfUpdateController {
       Sha256SumsParser.parse(checksumText), asset.name,
     );
     if (expected == null) {
-      throw _UpdateFailure('missingDigest', 'SHA256SUMS.txt 未包含 ${asset.name}');
+      throw _UpdateFailure('missingDigest', 'SHA256SUMS.txt 未包含所选更新包');
     }
     _emit(_progress.value.copyWith(expectedSha256: expected));
     final work = await _newWorkspace();
@@ -176,6 +183,8 @@ class VelaSelfUpdateController {
       _checkCancelled(token);
       final verified = await _downloader(cache.path).downloadFile(
         uri: asset.url,
+        candidateUris: DownloadMirrorRouter.buildCandidateUris(asset.url, source),
+        onSourceResolved: (hit) => _emit(_progress.value.copyWith(source: hit)),
         fileName: name,
         sizeBytes: asset.size,
         sha256Hex: expected,
@@ -183,6 +192,7 @@ class VelaSelfUpdateController {
         cancelToken: token,
         onProgress: ({required receivedBytes, required totalBytes, required speedBytesPerSec, required resumed}) {
           _emit(_progress.value.copyWith(
+            phase: UpdatePhase.downloading,
             receivedBytes: receivedBytes,
             totalBytes: totalBytes,
             bytesPerSecond: speedBytesPerSec,
@@ -192,6 +202,16 @@ class VelaSelfUpdateController {
       );
       _checkCancelled(token);
       payload = (await File(verified).copy(p.join(work.path, name))).path;
+      // Validate the actual workspace bytes before a ZIP can reach staging.
+      _phase(UpdatePhase.verifying);
+      final copy = File(payload);
+      if (await copy.length() != asset.size ||
+          (await sha256.bind(copy.openRead().map((chunk) {
+            _checkCancelled(token);
+            return chunk;
+          })).first).toString() != expected) {
+        throw const _UpdateFailure('digestMismatch', '更新包本地校验失败');
+      }
     } finally {
       await lock.close();
     }
@@ -354,11 +374,14 @@ class VelaSelfUpdateController {
       if (_payloadPath == null) await _releaseWorkspace();
       final cancelled = _cancelToken?.isCancelled ?? false;
       final (code, message) = _describeFailure(error);
+      final remote = _progress.value.origin == UpdatePackageOrigin.remoteRelease &&
+          _progress.value.phase != UpdatePhase.applying;
       _emit(_progress.value.copyWith(
         phase: UpdatePhase.failed,
         bytesPerSecond: null,
         errorCode: cancelled ? 'cancelled' : code,
-        errorMessage: cancelled ? '更新已取消，可以重试' : message,
+        errorMessage: cancelled ? '更新已取消，可以重试' : remote && error is! _UpdateFailure
+            ? '更新下载或校验失败（$code）' : message,
         canRetry: true,
       ));
     } finally {

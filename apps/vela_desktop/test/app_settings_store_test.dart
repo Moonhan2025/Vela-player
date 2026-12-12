@@ -79,6 +79,16 @@ void main() {
       expect(store.autoNextEpisode, isTrue);
     });
 
+    test('a failed source save leaves the previous preference active', () async {
+      final store = AppSettingsStore(stateFilePath: path);
+      await store.load();
+      await Directory(path).create();
+      await expectLater(store.setDownloadSourcePreferences(
+        DownloadSourcePreferences(mode: DownloadSourceMode.officialDirect),
+      ), throwsA(isA<FileSystemException>()));
+      expect(store.downloadSourcePreferences, DownloadSourcePreferences.defaults);
+    });
+
     test('persists custom mirror but keeps diagnostics anonymous', () async {
       final store=AppSettingsStore(stateFilePath:path);
       await store.load();

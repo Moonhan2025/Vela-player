@@ -5,12 +5,15 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
+import 'package:vela_desktop/src/app/app_settings_store.dart';
 import 'package:vela_desktop/src/quality/animejanai_quality_engine.dart';
 import 'package:vela_desktop/src/quality/disk_space_probe.dart';
 import 'package:vela_desktop/src/quality/enhancement_downloader.dart';
 import 'package:vela_desktop/src/quality/enhancement_installer_service.dart';
 import 'package:vela_desktop/src/quality/managed_runtime_store.dart';
 import 'package:vela_desktop/src/quality/seven_zip_extractor.dart';
+
+import 'loopback_download_client.dart';
 
 class _FakeDiskSpaceProbe implements DiskSpaceProbe {
   _FakeDiskSpaceProbe(this.availableBytes);
@@ -248,14 +251,14 @@ Symbolic Link = C:\\Windows\\win.ini
       HttpServer server,
       EnhancementManifest manifest,
       Map<String, List<int>> archives,
-    })> startManifestServer() async {
+    })> startManifestServer({bool github = false}) async {
       final overlayBytes = utf8.encode('fake-overlay-7z');
       final trtBytes = utf8.encode('fake-trt-7z');
       final rifeBytes = utf8.encode('fake-rife-7z');
 
       final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       addTearDown(server.close);
-      final baseUrl = 'http://${server.address.address}:${server.port}';
+      final baseUrl = github ? 'https://github.com/the-database/mpv-AnimeJaNai/releases/download/3.12.5' : 'http://${server.address.address}:${server.port}';
 
       final archives = <String, List<int>>{
         '/overlay.7z': overlayBytes,
@@ -382,6 +385,62 @@ Symbolic Link = C:\\Windows\\win.ini
         },
       );
     }
+
+    test('full, base and RIFE tasks share settings but freeze each active transfer', () async {
+      final srv = await startManifestServer(github: true);
+      final prefs = AppSettingsStore(persistToDisk: false);
+      final seen = <Uri>[];
+      final direct = DownloadSourcePreferences(mode: DownloadSourceMode.officialDirect);
+      await prefs.setDownloadSourcePreferences(DownloadSourcePreferences(
+        customMirrorPrefix: 'https://edge.example.org/fast',
+      ));
+      final store = ManagedRuntimeStore(rootDir: p.join(tempDir.path, 'routed'));
+      final installer = EnhancementInstallerService(
+        store: store, manifest: srv.manifest,
+        readDownloadSource: () => prefs.downloadSourcePreferences,
+        downloader: EnhancementDownloader(cacheDir: store.cacheDir,
+          httpClientFactory: () => LoopbackDownloadClient(srv.server, (url) {
+            seen.add(url);
+            if (seen.length == 1) prefs.setDownloadSourcePreferences(direct);
+          }),
+        ),
+        extractor: buildValidFakeExtractor(srv.manifest),
+        diskSpaceProbe: _FakeDiskSpaceProbe(10 * 1024 * 1024 * 1024),
+      );
+      addTearDown(installer.dispose);
+      await installer.startInstall(includeRife: true);
+      expect(installer.downloadState.value.phase, EnhancementDownloadPhase.completed);
+      expect(seen, hasLength(3));
+      expect(seen.map((uri) => uri.host), everyElement('edge.example.org'));
+      expect(installer.downloadState.value.components.map((c) => c.source),
+          everyElement(DownloadHitSource.mirror));
+      seen.clear();
+      await installer.startInstall(includeRife: false);
+      expect(seen.map((uri) => uri.host), ['github.com', 'github.com']);
+      expect(installer.downloadState.value.components.map((c) => c.source),
+          everyElement(DownloadHitSource.officialDirect));
+      await prefs.setDownloadSourcePreferences(DownloadSourcePreferences.defaults);
+      await installer.installRifeAddon();
+      expect(installer.downloadState.value.phase, EnhancementDownloadPhase.completed);
+      expect(seen.last.host, 'ghfast.top');
+      expect(seen.last.pathSegments.last, 'rife.7z');
+      expect(installer.downloadState.value.components.single.source, DownloadHitSource.mirror);
+    });
+
+    test('double start before initialization reserves a single install', () async {
+      final srv = await startManifestServer();
+      final probe = _FakeDiskSpaceProbe(0);
+      final service = EnhancementInstallerService(
+        store: ManagedRuntimeStore(rootDir: p.join(tempDir.path, 'single')),
+        manifest: srv.manifest,
+        extractor: buildValidFakeExtractor(srv.manifest),
+        diskSpaceProbe: probe,
+      );
+      addTearDown(service.dispose);
+      await Future.wait([service.startInstall(includeRife: false), service.startInstall(includeRife: true)]);
+      expect(probe.queriedPaths, hasLength(1));
+      expect(service.downloadState.value.profile, EnhancementInstallProfile.baseOnly);
+    });
 
     test('base install normalizes metadata, cleans cache, and incremental RIFE clones safely with deferred DLL cleanup',
         () async {

@@ -611,6 +611,15 @@ void main() {
 
 class _FakeUpdateController extends Fake implements VelaSelfUpdateController {
   @override
+  final ValueNotifier<AppRuntimePreferences> runtimePreferences =
+      ValueNotifier(AppRuntimePreferences.defaults);
+
+  @override
+  Future<void> setDownloadSource(DownloadSourcePreferences value) async {
+    runtimePreferences.value = runtimePreferences.value.copyWith(downloadSource: value);
+  }
+
+  @override
   final ValueNotifier<UpdateProgressSnapshot> progress =
       ValueNotifier<UpdateProgressSnapshot>(
         const UpdateProgressSnapshot(phase: UpdatePhase.idle),
@@ -640,6 +649,7 @@ class _FakeUpdateController extends Fake implements VelaSelfUpdateController {
   void dispose() {
     progress.dispose();
     channel.dispose();
+    runtimePreferences.dispose();
     installerFailureListenable.dispose();
   }
 }
