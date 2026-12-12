@@ -230,7 +230,9 @@ class PlayerBackendConfig {
   String resolveTargetPeak(bool? hdrEnabled) {
     final peak = mpvTargetPeak;
     if (peak != null && peak >= 100 && peak <= 1000) return peak.toString();
-    return hdrEnabled == false ? '250' : 'auto';
+    // SDR must stay on display auto: forcing a numeric HDR peak maps SDR white
+    // below the display's SDR white and visibly darkens video.
+    return 'auto';
   }
 
   final String? libmpvPath;

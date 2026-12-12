@@ -106,7 +106,7 @@ void main() {
     }
     for (final value in [null, -1, 0, 99, 1001]) {
       final config = PlayerBackendConfig.windowsPlanB(mpvTargetPeak: value);
-      expect(config.resolveTargetPeak(false), '250');
+      expect(config.resolveTargetPeak(false), 'auto');
       expect(config.resolveTargetPeak(true), 'auto');
       expect(config.resolveTargetPeak(null), 'auto');
     }

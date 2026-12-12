@@ -35,8 +35,8 @@ void main() {
       (_, _) async {},
     );
     for (final (flags, bits, space, peak) in [
-      (7, 10, 0, '250'),
-      (1, 8, 0, '250'),
+      (7, 10, 0, 'auto'),
+      (1, 8, 0, 'auto'),
       (7, 10, 12, 'auto'),
       (7, 10, 99, 'auto'),
       (1, 8, null, 'auto'),
@@ -106,9 +106,9 @@ void main() {
       ) async {
         listeners[name] = callback;
       });
-      expect(output.writes, ['target-peak=250']);
+      expect(output.writes, ['target-peak=auto']);
       await listeners['vo-configured']!('yes');
-      expect(output.writes.last, 'target-peak=250');
+      expect(output.writes.last, 'target-peak=auto');
       hdr = true;
       await messenger.handlePlatformMessage(
         channel.name,
@@ -117,8 +117,8 @@ void main() {
       );
       await Future<void>.delayed(Duration.zero);
       expect(output.writes, [
-        'target-peak=250',
-        'target-peak=250',
+        'target-peak=auto',
+        'target-peak=auto',
         'target-peak=auto',
       ]);
       hdr = null;
