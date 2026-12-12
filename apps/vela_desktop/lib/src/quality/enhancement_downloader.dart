@@ -11,14 +11,15 @@ import 'windows_proxy_resolver.dart';
 
 export 'download_cancel_token.dart';
 
+enum DownloadHitSource { mirror, officialDirect, cache }
+
 /// Progress callback emitted by [EnhancementDownloader].
-typedef ComponentDownloadProgressCallback =
-    void Function({
-      required int receivedBytes,
-      required int totalBytes,
-      required int speedBytesPerSec,
-      required bool resumed,
-    });
+typedef ComponentDownloadProgressCallback = void Function({
+  required int receivedBytes,
+  required int totalBytes,
+  required int speedBytesPerSec,
+  required bool resumed,
+});
 
 /// Resumable HTTP downloader for official AnimeJaNai components.
 ///
@@ -35,6 +36,7 @@ class EnhancementDownloader {
   EnhancementDownloader({
     required String cacheDir,
     HttpClient Function()? httpClientFactory,
+    this.mirrorTimeout = const Duration(seconds: 4),
     this.connectTimeout = const Duration(seconds: 15),
     this.readIdleTimeout = const Duration(seconds: 30),
     this.maxRedirects = 8,
@@ -57,7 +59,9 @@ class EnhancementDownloader {
       _cacheDir = trimmed;
     }
   }
+
   final HttpClient Function() _httpClientFactory;
+  final Duration mirrorTimeout;
   final Duration connectTimeout;
   final Duration readIdleTimeout;
   final int maxRedirects;
@@ -118,6 +122,8 @@ class EnhancementDownloader {
     required ResolvedProxy proxy,
     required DownloadCancelToken cancelToken,
     required ComponentDownloadProgressCallback onProgress,
+    List<Uri> candidateUris = const [],
+    void Function(DownloadHitSource)? onSourceResolved,
     void Function()? onVerifying,
   }) async {
     final uri = Uri.tryParse(component.downloadUrl.trim());
@@ -141,6 +147,8 @@ class EnhancementDownloader {
       proxy: proxy,
       cancelToken: cancelToken,
       onProgress: onProgress,
+      candidateUris: candidateUris,
+      onSourceResolved: onSourceResolved,
       onVerifying: onVerifying,
     );
   }
@@ -154,6 +162,8 @@ class EnhancementDownloader {
     required ResolvedProxy proxy,
     required DownloadCancelToken cancelToken,
     required ComponentDownloadProgressCallback onProgress,
+    List<Uri> candidateUris = const [],
+    void Function(DownloadHitSource)? onSourceResolved,
     void Function()? onVerifying,
   }) async {
     _validateProxy(proxy);
@@ -162,7 +172,8 @@ class EnhancementDownloader {
     if ((uri.scheme != 'http' && uri.scheme != 'https') ||
         uri.host.isEmpty ||
         p.basename(fileName) != fileName ||
-        fileName == '.' || fileName == '..' ||
+        fileName == '.' ||
+        fileName == '..' ||
         expectedSize <= 0 ||
         !RegExp(r'^[a-f0-9]{64}$').hasMatch(expectedSha)) {
       throw const EnhancementInstallerException(
@@ -189,6 +200,7 @@ class EnhancementDownloader {
             speedBytesPerSec: 0,
             resumed: true,
           );
+          onSourceResolved?.call(DownloadHitSource.cache);
           return finalFile.path;
         }
       }
@@ -211,12 +223,72 @@ class EnhancementDownloader {
             speedBytesPerSec: 0,
             resumed: true,
           );
+          onSourceResolved?.call(DownloadHitSource.cache);
           return finalFile.path;
         }
         await _deletePartAndMeta(partFile, metadataFile);
       }
     }
 
+    final candidates = {...candidateUris}..remove(uri);
+    for (final candidate in [...candidates, uri]) {
+      final mirror = candidate != uri;
+      if (mirror &&
+          (candidate.host.isEmpty ||
+              candidate.userInfo.isNotEmpty ||
+              (candidate.scheme != 'https' &&
+                  !(candidate.scheme == 'http' &&
+                      uri.scheme == 'http' &&
+                      candidate.origin == uri.origin)))) {
+        continue;
+      }
+      try {
+        await _downloadCandidate(
+          uri: candidate,
+          mirror: mirror,
+          partFile: partFile,
+          metadataFile: metadataFile,
+          expectedSize: expectedSize,
+          expectedSha: expectedSha,
+          proxy: proxy,
+          cancelToken: cancelToken,
+          onProgress: onProgress,
+          onVerifying: onVerifying,
+        );
+      } on EnhancementInstallerException catch (error) {
+        _checkCancelled(cancelToken);
+        if (!mirror ||
+            error.isPause ||
+            error.errorCode == EnhancementDownloadErrorCode.cancelled ||
+            error.errorCode == EnhancementDownloadErrorCode.proxyError) {
+          rethrow;
+        }
+        await _deletePartAndMeta(partFile, metadataFile);
+        continue;
+      }
+      _checkCancelled(cancelToken);
+      await _deleteIfExists(metadataFile);
+      await partFile.rename(finalFile.path);
+      onSourceResolved?.call(
+        mirror ? DownloadHitSource.mirror : DownloadHitSource.officialDirect,
+      );
+      return finalFile.path;
+    }
+    throw StateError('Missing official download candidate');
+  }
+
+  Future<void> _downloadCandidate({
+    required bool mirror,
+    required Uri uri,
+    required File partFile,
+    required File metadataFile,
+    required int expectedSize,
+    required String expectedSha,
+    required ResolvedProxy proxy,
+    required DownloadCancelToken cancelToken,
+    required ComponentDownloadProgressCallback onProgress,
+    void Function()? onVerifying,
+  }) async {
     var attempt = 0;
     while (true) {
       if (cancelToken.isInterrupted) {
@@ -230,6 +302,7 @@ class EnhancementDownloader {
       try {
         await _transferWithRangeResets(
           initialUri: uri,
+          mirror: mirror,
           partFile: partFile,
           metadataFile: metadataFile,
           expectedSize: expectedSize,
@@ -245,7 +318,8 @@ class EnhancementDownloader {
             error.errorCode == EnhancementDownloadErrorCode.rangeMismatch ||
             error.errorCode == EnhancementDownloadErrorCode.sizeMismatch ||
             error.errorCode == EnhancementDownloadErrorCode.digestMismatch ||
-            error.errorCode == EnhancementDownloadErrorCode.manifestIncomplete) {
+            error.errorCode ==
+                EnhancementDownloadErrorCode.manifestIncomplete) {
           rethrow;
         }
         // Only transient network/timeout/5xx errors reach here when marked
@@ -260,7 +334,7 @@ class EnhancementDownloader {
             isPause: cancelToken.isPaused,
           );
         }
-        if (attempt >= maxRetries) {
+        if (mirror || attempt >= maxRetries) {
           throw EnhancementInstallerException(
             transient.errorCode,
             transient.message,
@@ -299,14 +373,11 @@ class EnhancementDownloader {
         'SHA-256 校验失败，已清理损坏的缓存文件',
       );
     }
-
-    await _deleteIfExists(metadataFile);
-    await partFile.rename(finalFile.path);
-    return finalFile.path;
   }
 
   Future<void> _transferWithRangeResets({
     required Uri initialUri,
+    bool mirror = false,
     required File partFile,
     required File metadataFile,
     required int expectedSize,
@@ -320,6 +391,7 @@ class EnhancementDownloader {
       final meta = offset > 0 ? await _readMeta(metadataFile) : null;
       final outcome = await _executeSingleTransfer(
         initialUri: initialUri,
+        mirror: mirror,
         offset: offset,
         recordedEtag: meta?.etag,
         partFile: partFile,
@@ -419,6 +491,7 @@ class EnhancementDownloader {
 
   Future<_TransferOutcome> _executeSingleTransfer({
     required Uri initialUri,
+    bool mirror = false,
     required int offset,
     required String? recordedEtag,
     required File partFile,
@@ -429,6 +502,7 @@ class EnhancementDownloader {
     required ComponentDownloadProgressCallback onProgress,
   }) async {
     final client = _createClient(proxy);
+    if (mirror) client.connectionTimeout = mirrorTimeout;
     void abortClient() {
       try {
         client.close(force: true);
@@ -441,13 +515,22 @@ class EnhancementDownloader {
       final response = await _sendWithManualRedirects(
         client: client,
         initialUri: initialUri,
+        mirror: mirror,
         offset: offset,
         cancelToken: cancelToken,
       );
 
       final status = response.statusCode;
+      if (mirror &&
+          status != HttpStatus.ok &&
+          status != HttpStatus.partialContent) {
+        throw EnhancementInstallerException(
+          EnhancementDownloadErrorCode.networkError,
+          'HTTP $status',
+        );
+      }
       if (status == HttpStatus.requestedRangeNotSatisfiable) {
-        await response.drain<void>();
+        await response.timeout(mirror ? mirrorTimeout : readIdleTimeout).drain<void>();
         if (offset == 0) {
           throw const EnhancementInstallerException(
             EnhancementDownloadErrorCode.rangeMismatch,
@@ -458,7 +541,7 @@ class EnhancementDownloader {
       }
 
       if (status >= 500) {
-        await response.drain<void>();
+        await response.timeout(mirror ? mirrorTimeout : readIdleTimeout).drain<void>();
         throw _RetryableTransferException(
           EnhancementDownloadErrorCode.networkError,
           '服务器错误 (HTTP $status)',
@@ -466,16 +549,19 @@ class EnhancementDownloader {
       }
 
       if (status >= 400) {
-        await response.drain<void>();
+        await response.timeout(mirror ? mirrorTimeout : readIdleTimeout).drain<void>();
         throw EnhancementInstallerException(
           EnhancementDownloadErrorCode.networkError,
           '下载失败 (HTTP $status)',
         );
       }
 
-      final responseEtag = response.headers.value(HttpHeaders.etagHeader)?.trim();
-      final responseLastModified =
-          response.headers.value(HttpHeaders.lastModifiedHeader)?.trim();
+      final responseEtag = response.headers
+          .value(HttpHeaders.etagHeader)
+          ?.trim();
+      final responseLastModified = response.headers
+          .value(HttpHeaders.lastModifiedHeader)
+          ?.trim();
 
       var writeOffset = 0;
       var appendMode = false;
@@ -487,16 +573,18 @@ class EnhancementDownloader {
             responseEtag != null &&
             responseEtag.isNotEmpty &&
             recordedEtag != responseEtag) {
-          await response.drain<void>();
+          await response.timeout(mirror ? mirrorTimeout : readIdleTimeout).drain<void>();
           return _TransferOutcome.restartFromZero;
         }
-        final contentRange = response.headers.value(HttpHeaders.contentRangeHeader);
+        final contentRange = response.headers.value(
+          HttpHeaders.contentRangeHeader,
+        );
         if (!_isValidContentRange(
           contentRange,
           expectedStart: offset,
           expectedTotal: expectedSize,
         )) {
-          await response.drain<void>();
+          await response.timeout(mirror ? mirrorTimeout : readIdleTimeout).drain<void>();
           return _TransferOutcome.restartFromZero;
         }
         writeOffset = offset;
@@ -512,7 +600,7 @@ class EnhancementDownloader {
         appendMode = false;
         resumed = false;
       } else {
-        await response.drain<void>();
+        await response.timeout(mirror ? mirrorTimeout : readIdleTimeout).drain<void>();
         throw _RetryableTransferException(
           EnhancementDownloadErrorCode.networkError,
           '意外的 HTTP 状态码: $status',
@@ -528,6 +616,7 @@ class EnhancementDownloader {
       );
 
       await _streamResponseToPart(
+        mirror: mirror,
         response: response,
         partFile: partFile,
         writeOffset: writeOffset,
@@ -538,6 +627,16 @@ class EnhancementDownloader {
         onProgress: onProgress,
       );
       return _TransferOutcome.completed;
+    } on HandshakeException {
+      throw const _RetryableTransferException(
+        EnhancementDownloadErrorCode.networkError,
+        'TLS handshake failed',
+      );
+    } on FormatException {
+      throw const _RetryableTransferException(
+        EnhancementDownloadErrorCode.networkError,
+        'Invalid HTTP response',
+      );
     } on TimeoutException catch (e) {
       throw _RetryableTransferException(
         EnhancementDownloadErrorCode.timeout,
@@ -578,9 +677,11 @@ class EnhancementDownloader {
   Future<HttpClientResponse> _sendWithManualRedirects({
     required HttpClient client,
     required Uri initialUri,
+    bool mirror = false,
     required int offset,
     required DownloadCancelToken cancelToken,
   }) async {
+    final timeout = mirror ? mirrorTimeout : connectTimeout;
     var currentUri = initialUri;
     final visited = <String>{};
 
@@ -601,9 +702,7 @@ class EnhancementDownloader {
         );
       }
 
-      final request = await client
-          .getUrl(currentUri)
-          .timeout(connectTimeout);
+      final request = await client.getUrl(currentUri).timeout(timeout);
       request.followRedirects = false;
       request.headers.set(HttpHeaders.userAgentHeader, 'VelaPlayer/0.9');
       request.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
@@ -611,13 +710,15 @@ class EnhancementDownloader {
         request.headers.set(HttpHeaders.rangeHeader, 'bytes=$offset-');
       }
 
-      final response = await request.close().timeout(connectTimeout);
+      final response = await request.close().timeout(timeout);
       if (!_redirectCodes.contains(response.statusCode)) {
         return response;
       }
 
       final location = response.headers.value(HttpHeaders.locationHeader);
-      await response.timeout(readIdleTimeout).drain<void>();
+      await response
+          .timeout(mirror ? mirrorTimeout : readIdleTimeout)
+          .drain<void>();
       if (location == null || location.trim().isEmpty) {
         throw EnhancementInstallerException(
           EnhancementDownloadErrorCode.networkError,
@@ -635,6 +736,14 @@ class EnhancementDownloader {
           '不支持的重定向协议: $scheme',
         );
       }
+      if (mirror &&
+          nextUri.origin != initialUri.origin &&
+          !DownloadMirrorRouter.isReleaseAsset(nextUri)) {
+        throw const EnhancementInstallerException(
+          EnhancementDownloadErrorCode.networkError,
+          'Invalid mirror redirect',
+        );
+      }
       // Cross-host redirect hygiene: never leak credentials embedded in URL.
       currentUri = nextUri.host.toLowerCase() != currentUri.host.toLowerCase()
           ? nextUri.replace(userInfo: '')
@@ -648,6 +757,7 @@ class EnhancementDownloader {
   }
 
   Future<void> _streamResponseToPart({
+    required bool mirror,
     required HttpClientResponse response,
     required File partFile,
     required int writeOffset,
@@ -676,7 +786,7 @@ class EnhancementDownloader {
     );
 
     final iterator = StreamIterator<List<int>>(
-      response.timeout(readIdleTimeout),
+      response.timeout(mirror ? mirrorTimeout : readIdleTimeout),
     );
     try {
       while (true) {
@@ -691,6 +801,12 @@ class EnhancementDownloader {
         if (!hasNext) break;
         final chunk = iterator.current;
         if (chunk.isEmpty) continue;
+        if (received + chunk.length > expectedSize) {
+          throw const EnhancementInstallerException(
+            EnhancementDownloadErrorCode.sizeMismatch,
+            'Download exceeds declared size',
+          );
+        }
         await raf.writeFrom(chunk);
         received += chunk.length;
         sessionBytes += chunk.length;
@@ -771,10 +887,14 @@ class EnhancementDownloader {
     String expectedLowerHex,
     DownloadCancelToken cancelToken,
   ) async {
-    final digest = await sha256.bind(file.openRead().map((chunk) {
-      _checkCancelled(cancelToken);
-      return chunk;
-    })).first;
+    final digest = await sha256
+        .bind(
+          file.openRead().map((chunk) {
+            _checkCancelled(cancelToken);
+            return chunk;
+          }),
+        )
+        .first;
     _checkCancelled(cancelToken);
     return digest.toString().toLowerCase() == expectedLowerHex;
   }

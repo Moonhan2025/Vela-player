@@ -345,7 +345,10 @@ final _profileShape = <String, Object?>{
     ...PlaybackPreferences.defaults.toJson(),
     'autoNextEpisode': true,
   },),
-  'runtime': (AppRuntimePreferences.defaults.toJson(),),
+  'runtime': ({
+    ...AppRuntimePreferences.defaults.toJson(),
+    'downloadSource': {'mode': '', 'customMirrorPrefix': ('',)},
+  },),
   'allowSpeedWithEnhancement': (false,),
   'customEnhancementSlots': [_slotShape],
   'enhancementEnabled': (false,),

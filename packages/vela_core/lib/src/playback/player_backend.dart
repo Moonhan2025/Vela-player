@@ -189,6 +189,7 @@ class PlayerBackendConfig {
     required this.gpuApi,
     required this.hwdec,
     this.vulkanQueueCount = 3,
+    this.mpvTargetPeak,
     this.audioOutput = 'wasapi',
     this.audioExclusive = false,
     this.audioBufferSeconds = 0.6,
@@ -199,11 +200,13 @@ class PlayerBackendConfig {
   /// Canonical Windows Plan B baseline verified in Stage 1 M0.5.
   factory PlayerBackendConfig.windowsPlanB({
     String? libmpvPath,
+    int? mpvTargetPeak,
     String hwdec = 'nvdec',
     BackendLogLevel logLevel = BackendLogLevel.warn,
   }) {
     return PlayerBackendConfig(
       libmpvPath: libmpvPath,
+      mpvTargetPeak: mpvTargetPeak,
       vo: 'gpu-next',
       gpuApi: 'vulkan',
       hwdec: hwdec,
@@ -214,6 +217,14 @@ class PlayerBackendConfig {
       blendSubtitles: false,
       logLevel: logLevel,
     );
+  }
+
+  final int? mpvTargetPeak;
+
+  String resolveTargetPeak(bool? hdrEnabled) {
+    final peak = mpvTargetPeak;
+    if (peak != null && peak >= 100 && peak <= 1000) return peak.toString();
+    return hdrEnabled == false ? '250' : 'auto';
   }
 
   final String? libmpvPath;

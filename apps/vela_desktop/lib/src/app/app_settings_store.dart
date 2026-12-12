@@ -45,6 +45,14 @@ class AppSettingsStore {
   ValueListenable<AppRuntimePreferences> get runtimePreferencesListenable =>
       _runtimePreferencesNotifier;
   bool get allowMultiInstance => _runtimePreferences.allowMultiInstance;
+  DownloadSourcePreferences get downloadSourcePreferences =>
+      _runtimePreferences.downloadSource;
+  Map<String, Object> get downloadSourceDiagnostics =>
+      downloadSourcePreferences.toDiagnostics();
+
+  Future<void> setDownloadSourcePreferences(DownloadSourcePreferences value) =>
+      _updateRuntimePreferences((current) => current.copyWith(downloadSource: value));
+
   bool get lowMemoryMode => _runtimePreferences.lowMemoryMode;
   bool get lowMemoryReduceMotion => _runtimePreferences.lowMemoryReduceMotion;
   bool get effectiveReduceMotion => _runtimePreferences.effectiveReduceMotion;

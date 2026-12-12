@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
+import 'package:vela_core/vela_core.dart';
 import 'package:vela_desktop/src/app/app_settings_store.dart';
 
 void main() {
@@ -76,6 +77,18 @@ void main() {
       await store.load();
       expect(store.allowSpeedWithEnhancement, isFalse);
       expect(store.autoNextEpisode, isTrue);
+    });
+
+    test('persists custom mirror but keeps diagnostics anonymous', () async {
+      final store=AppSettingsStore(stateFilePath:path);
+      await store.load();
+      final prefs=DownloadSourcePreferences(customMirrorPrefix:'https://cdn.example.org/private-route');
+      await store.setDownloadSourcePreferences(prefs);
+      final second=AppSettingsStore(stateFilePath:path);
+      await second.load();
+      expect(second.downloadSourcePreferences,prefs);
+      expect(jsonEncode(second.downloadSourceDiagnostics),isNot(contains('cdn.example.org')));
+      expect(second.downloadSourceDiagnostics['hasCustomMirror'],true);
     });
 
     test('loads legacy settings and round-trips both runtime flags', () async {

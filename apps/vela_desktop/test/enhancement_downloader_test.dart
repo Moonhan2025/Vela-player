@@ -47,96 +47,190 @@ void main() {
     );
   }
 
-  group('EnhancementDownloader', () {
-    test('follows 302 redirect preserving Range header and resumes .part',
-        () async {
-      final payload = Uint8List.fromList(
-        List<int>.generate(64 * 1024, (i) => (i * 17 + 3) & 0xFF),
-      );
-      final seenRanges = <String?>[];
+  for (final failure in [
+    'headers',
+    'body',
+    'status',
+    'tamper',
+    'ok',
+    'cancel',
+  ]) {
+    test('mirror $failure validates bytes and isolates fallback', () async {
       final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-      addTearDown(server.close);
-
-      server.listen((request) async {
-        if (request.uri.path == '/releases/download/asset.7z') {
-          seenRanges.add(request.headers.value(HttpHeaders.rangeHeader));
-          request.response.statusCode = HttpStatus.found;
-          request.response.headers.set(
-            HttpHeaders.locationHeader,
-            '/cdn/asset.7z',
-          );
-          await request.response.close();
-          return;
-        }
-        if (request.uri.path == '/cdn/asset.7z') {
-          final rangeHeader = request.headers.value(HttpHeaders.rangeHeader);
-          seenRanges.add(rangeHeader);
-          request.response.headers.set(HttpHeaders.etagHeader, '"v1-etag"');
-          if (rangeHeader != null && rangeHeader.startsWith('bytes=')) {
-            final start = int.parse(
-              rangeHeader.substring('bytes='.length, rangeHeader.length - 1),
-            );
-            request.response.statusCode = HttpStatus.partialContent;
-            request.response.headers.set(
-              HttpHeaders.contentRangeHeader,
-              'bytes $start-${payload.length - 1}/${payload.length}',
-            );
-            request.response.add(payload.sublist(start));
-          } else {
-            request.response.statusCode = HttpStatus.ok;
-            request.response.add(payload);
-          }
-          await request.response.close();
-          return;
-        }
-        request.response.statusCode = HttpStatus.notFound;
-        await request.response.close();
-      });
-
-      final baseUrl = 'http://${server.address.address}:${server.port}';
+      addTearDown(() => server.close(force: true));
+      final token = DownloadCancelToken();
+      final seen = <String>[];
+      final payload = [1, 2, 3, 4];
+      final base = Uri.parse(
+        'http://${server.address.address}:${server.port}/',
+      );
       final component = buildComponent(
         payload,
-        url: '$baseUrl/releases/download/asset.7z',
+        url: base.resolve('official').toString(),
       );
       final downloader = EnhancementDownloader(
-        cacheDir: p.join(tempDir.path, 'cache'),
-        progressInterval: Duration.zero,
+        cacheDir: tempDir.path,
+        mirrorTimeout: const Duration(milliseconds: 150),
       );
-
-      // Seed an intact partial `.part` (simulating a paused/failed transfer).
-      final partFile = File(downloader.partArchivePath(component));
-      await partFile.parent.create(recursive: true);
-      const splitOffset = 16 * 1024;
-      await partFile.writeAsBytes(payload.sublist(0, splitOffset));
-      await File(downloader.metaPath(component)).writeAsString(
-        jsonEncode(<String, String>{'etag': '"v1-etag"', 'lastModified': ''}),
-      );
-
-      var sawResumed = false;
-      final outPath = await downloader.downloadComponent(
+      server.listen((r) async {
+        seen.add(r.uri.path);
+        if (r.uri.path == '/mirror') {
+          switch (failure) {
+            case 'headers':
+              return;
+            case 'body':
+              r.response.add([9]);
+              await r.response.flush();
+              return;
+            case 'cancel':
+              token.cancel();
+              return;
+            case 'status':
+              r.response.statusCode = 503;
+            case 'tamper':
+              r.response.add([9, 9, 9, 9]);
+            default:
+              r.response.add(payload);
+          }
+        } else {
+          expect(r.headers.value('range'), isNull);
+          expect(
+            File(downloader.partArchivePath(component)).existsSync(),
+            isFalse,
+          );
+          r.response.add(payload);
+        }
+        await r.response.close();
+      });
+      final hits = <DownloadHitSource>[];
+      final task = downloader.downloadComponent(
         component,
+        candidateUris: [base.resolve('mirror')],
+        onSourceResolved: hits.add,
         proxy: ResolvedProxy.direct,
-        cancelToken: DownloadCancelToken(),
+        cancelToken: token,
         onProgress: ({
-          required int receivedBytes,
-          required int totalBytes,
-          required int speedBytesPerSec,
-          required bool resumed,
-        }) {
-          if (resumed) sawResumed = true;
-        },
+          required receivedBytes,
+          required totalBytes,
+          required speedBytesPerSec,
+          required resumed,
+        }) {},
       );
-
-      expect(sawResumed, isTrue);
-      // Both the redirect hop and the target CDN hop must carry Range.
-      expect(seenRanges, <String?>[
-        'bytes=$splitOffset-',
-        'bytes=$splitOffset-',
+      if (failure == 'cancel') {
+        await expectLater(task, throwsA(isA<EnhancementInstallerException>()));
+        expect(hits, isEmpty);
+      } else {
+        expect(
+          await File(await task.timeout(const Duration(seconds: 3)))
+              .readAsBytes(),
+          payload,
+        );
+        expect(hits, [
+          failure == 'ok'
+              ? DownloadHitSource.mirror
+              : DownloadHitSource.officialDirect,
+        ]);
+      }
+      expect(seen, [
+        '/mirror',
+        if (failure != 'ok' && failure != 'cancel') '/official',
       ]);
-      expect(File(outPath).readAsBytesSync(), payload);
-      expect(partFile.existsSync(), isFalse);
-      expect(File(downloader.metaPath(component)).existsSync(), isFalse);
     });
+  }
+
+  group('EnhancementDownloader', () {
+    test(
+      'follows 302 redirect preserving Range header and resumes .part',
+      () async {
+        final payload = Uint8List.fromList(
+          List<int>.generate(64 * 1024, (i) => (i * 17 + 3) & 0xFF),
+        );
+        final seenRanges = <String?>[];
+        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        addTearDown(server.close);
+
+        server.listen((request) async {
+          if (request.uri.path == '/releases/download/asset.7z') {
+            seenRanges.add(request.headers.value(HttpHeaders.rangeHeader));
+            request.response.statusCode = HttpStatus.found;
+            request.response.headers.set(
+              HttpHeaders.locationHeader,
+              '/cdn/asset.7z',
+            );
+            await request.response.close();
+            return;
+          }
+          if (request.uri.path == '/cdn/asset.7z') {
+            final rangeHeader = request.headers.value(HttpHeaders.rangeHeader);
+            seenRanges.add(rangeHeader);
+            request.response.headers.set(HttpHeaders.etagHeader, '"v1-etag"');
+            if (rangeHeader != null && rangeHeader.startsWith('bytes=')) {
+              final start = int.parse(
+                rangeHeader.substring('bytes='.length, rangeHeader.length - 1),
+              );
+              request.response.statusCode = HttpStatus.partialContent;
+              request.response.headers.set(
+                HttpHeaders.contentRangeHeader,
+                'bytes $start-${payload.length - 1}/${payload.length}',
+              );
+              request.response.add(payload.sublist(start));
+            } else {
+              request.response.statusCode = HttpStatus.ok;
+              request.response.add(payload);
+            }
+            await request.response.close();
+            return;
+          }
+          request.response.statusCode = HttpStatus.notFound;
+          await request.response.close();
+        });
+
+        final baseUrl = 'http://${server.address.address}:${server.port}';
+        final component = buildComponent(
+          payload,
+          url: '$baseUrl/releases/download/asset.7z',
+        );
+        final downloader = EnhancementDownloader(
+          cacheDir: p.join(tempDir.path, 'cache'),
+          progressInterval: Duration.zero,
+        );
+
+        // Seed an intact partial `.part` (simulating a paused/failed transfer).
+        final partFile = File(downloader.partArchivePath(component));
+        await partFile.parent.create(recursive: true);
+        const splitOffset = 16 * 1024;
+        await partFile.writeAsBytes(payload.sublist(0, splitOffset));
+        await File(downloader.metaPath(component)).writeAsString(
+          jsonEncode(<String, String>{'etag': '"v1-etag"', 'lastModified': ''}),
+        );
+
+        var sawResumed = false;
+        final outPath = await downloader.downloadComponent(
+          component,
+          proxy: ResolvedProxy.direct,
+          cancelToken: DownloadCancelToken(),
+          onProgress:
+              ({
+                required int receivedBytes,
+                required int totalBytes,
+                required int speedBytesPerSec,
+                required bool resumed,
+              }) {
+                if (resumed) sawResumed = true;
+              },
+        );
+
+        expect(sawResumed, isTrue);
+        // Both the redirect hop and the target CDN hop must carry Range.
+        expect(seenRanges, <String?>[
+          'bytes=$splitOffset-',
+          'bytes=$splitOffset-',
+        ]);
+        expect(File(outPath).readAsBytesSync(), payload);
+        expect(partFile.existsSync(), isFalse);
+        expect(File(downloader.metaPath(component)).existsSync(), isFalse);
+      },
+    );
 
     test('pause preserves .part and resume finishes cleanly', () async {
       final payload = Uint8List.fromList(
@@ -189,16 +283,17 @@ void main() {
         component,
         proxy: ResolvedProxy.direct,
         cancelToken: pauseToken,
-        onProgress: ({
-          required int receivedBytes,
-          required int totalBytes,
-          required int speedBytesPerSec,
-          required bool resumed,
-        }) {
-          if (receivedBytes > 0 && !clientReceivedFirstChunk.isCompleted) {
-            clientReceivedFirstChunk.complete();
-          }
-        },
+        onProgress:
+            ({
+              required int receivedBytes,
+              required int totalBytes,
+              required int speedBytesPerSec,
+              required bool resumed,
+            }) {
+              if (receivedBytes > 0 && !clientReceivedFirstChunk.isCompleted) {
+                clientReceivedFirstChunk.complete();
+              }
+            },
       );
 
       await firstHalfSent.future;
@@ -208,8 +303,11 @@ void main() {
       await expectLater(
         downloadFuture,
         throwsA(
-          isA<EnhancementInstallerException>()
-              .having((e) => e.isPause, 'isPause', isTrue),
+          isA<EnhancementInstallerException>().having(
+            (e) => e.isPause,
+            'isPause',
+            isTrue,
+          ),
         ),
       );
 
@@ -232,116 +330,56 @@ void main() {
       expect(File(resumedPath).readAsBytesSync(), payload);
     });
 
-    test('200 fallback and ETag mismatch both truncate .part and restart from 0',
-        () async {
-      final payload = utf8.encode('hello-vela-managed-runtime-payload-123456');
-      var mode = '200_ignore_range';
-      var requests = 0;
+    test(
+      '200 fallback and ETag mismatch both truncate .part and restart from 0',
+      () async {
+        final payload = utf8.encode(
+          'hello-vela-managed-runtime-payload-123456',
+        );
+        var mode = '200_ignore_range';
+        var requests = 0;
 
-      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-      addTearDown(server.close);
+        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        addTearDown(server.close);
 
-      server.listen((request) async {
-        requests++;
-        if (mode == '200_ignore_range') {
-          request.response.statusCode = HttpStatus.ok;
-          request.response.add(payload);
+        server.listen((request) async {
+          requests++;
+          if (mode == '200_ignore_range') {
+            request.response.statusCode = HttpStatus.ok;
+            request.response.add(payload);
+            await request.response.close();
+            return;
+          }
+          // mode == 'etag_mismatch'
+          final range = request.headers.value(HttpHeaders.rangeHeader);
+          if (range != null) {
+            request.response.statusCode = HttpStatus.partialContent;
+            request.response.headers.set(HttpHeaders.etagHeader, '"new-etag"');
+            request.response.headers.set(
+              HttpHeaders.contentRangeHeader,
+              'bytes 10-${payload.length - 1}/${payload.length}',
+            );
+            request.response.add(payload.sublist(10));
+          } else {
+            request.response.statusCode = HttpStatus.ok;
+            request.response.headers.set(HttpHeaders.etagHeader, '"new-etag"');
+            request.response.add(payload);
+          }
           await request.response.close();
-          return;
-        }
-        // mode == 'etag_mismatch'
-        final range = request.headers.value(HttpHeaders.rangeHeader);
-        if (range != null) {
-          request.response.statusCode = HttpStatus.partialContent;
-          request.response.headers.set(HttpHeaders.etagHeader, '"new-etag"');
-          request.response.headers.set(
-            HttpHeaders.contentRangeHeader,
-            'bytes 10-${payload.length - 1}/${payload.length}',
-          );
-          request.response.add(payload.sublist(10));
-        } else {
-          request.response.statusCode = HttpStatus.ok;
-          request.response.headers.set(HttpHeaders.etagHeader, '"new-etag"');
-          request.response.add(payload);
-        }
-        await request.response.close();
-      });
+        });
 
-      final component = buildComponent(
-        payload,
-        url: 'http://${server.address.address}:${server.port}/pkg.7z',
-      );
-      final downloader = EnhancementDownloader(
-        cacheDir: p.join(tempDir.path, 'cache1'),
-      );
-      final partFile = File(downloader.partArchivePath(component));
-      await partFile.parent.create(recursive: true);
-      await partFile.writeAsBytes(<int>[99, 99, 99, 99]);
+        final component = buildComponent(
+          payload,
+          url: 'http://${server.address.address}:${server.port}/pkg.7z',
+        );
+        final downloader = EnhancementDownloader(
+          cacheDir: p.join(tempDir.path, 'cache1'),
+        );
+        final partFile = File(downloader.partArchivePath(component));
+        await partFile.parent.create(recursive: true);
+        await partFile.writeAsBytes(<int>[99, 99, 99, 99]);
 
-      final out1 = await downloader.downloadComponent(
-        component,
-        proxy: ResolvedProxy.direct,
-        cancelToken: DownloadCancelToken(),
-        onProgress: ({
-          required int receivedBytes,
-          required int totalBytes,
-          required int speedBytesPerSec,
-          required bool resumed,
-        }) {},
-      );
-      expect(File(out1).readAsBytesSync(), payload);
-
-      // Now test ETag mismatch reset.
-      mode = 'etag_mismatch';
-      requests = 0;
-      final downloader2 = EnhancementDownloader(
-        cacheDir: p.join(tempDir.path, 'cache2'),
-      );
-      final part2 = File(downloader2.partArchivePath(component));
-      await part2.parent.create(recursive: true);
-      await part2.writeAsBytes(List<int>.filled(10, 0));
-      await File(downloader2.metaPath(component)).writeAsString(
-        jsonEncode(<String, String>{'etag': '"old-etag"', 'lastModified': ''}),
-      );
-
-      final out2 = await downloader2.downloadComponent(
-        component,
-        proxy: ResolvedProxy.direct,
-        cancelToken: DownloadCancelToken(),
-        onProgress: ({
-          required int receivedBytes,
-          required int totalBytes,
-          required int speedBytesPerSec,
-          required bool resumed,
-        }) {},
-      );
-      expect(requests, 2);
-      expect(File(out2).readAsBytesSync(), payload);
-    });
-
-    test('SHA-256 mismatch deletes corrupt .part and fails with digestMismatch',
-        () async {
-      final payload = utf8.encode('corrupted-archive-bytes');
-      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-      addTearDown(server.close);
-
-      server.listen((request) async {
-        request.response.statusCode = HttpStatus.ok;
-        request.response.add(payload);
-        await request.response.close();
-      });
-
-      final component = buildComponent(
-        payload,
-        url: 'http://${server.address.address}:${server.port}/bad.7z',
-        overrideSha: List<String>.filled(64, 'a').join(),
-      );
-      final downloader = EnhancementDownloader(
-        cacheDir: p.join(tempDir.path, 'cache'),
-      );
-
-      await expectLater(
-        downloader.downloadComponent(
+        final out1 = await downloader.downloadComponent(
           component,
           proxy: ResolvedProxy.direct,
           cancelToken: DownloadCancelToken(),
@@ -351,79 +389,158 @@ void main() {
             required int speedBytesPerSec,
             required bool resumed,
           }) {},
-        ),
-        throwsA(
-          isA<EnhancementInstallerException>().having(
-            (e) => e.errorCode,
-            'errorCode',
-            EnhancementDownloadErrorCode.digestMismatch,
+        );
+        expect(File(out1).readAsBytesSync(), payload);
+
+        // Now test ETag mismatch reset.
+        mode = 'etag_mismatch';
+        requests = 0;
+        final downloader2 = EnhancementDownloader(
+          cacheDir: p.join(tempDir.path, 'cache2'),
+        );
+        final part2 = File(downloader2.partArchivePath(component));
+        await part2.parent.create(recursive: true);
+        await part2.writeAsBytes(List<int>.filled(10, 0));
+        await File(downloader2.metaPath(component)).writeAsString(
+          jsonEncode(<String, String>{
+            'etag': '"old-etag"',
+            'lastModified': '',
+          }),
+        );
+
+        final out2 = await downloader2.downloadComponent(
+          component,
+          proxy: ResolvedProxy.direct,
+          cancelToken: DownloadCancelToken(),
+          onProgress: ({
+            required int receivedBytes,
+            required int totalBytes,
+            required int speedBytesPerSec,
+            required bool resumed,
+          }) {},
+        );
+        expect(requests, 2);
+        expect(File(out2).readAsBytesSync(), payload);
+      },
+    );
+
+    test(
+      'SHA-256 mismatch deletes corrupt .part and fails with digestMismatch',
+      () async {
+        final payload = utf8.encode('corrupted-archive-bytes');
+        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        addTearDown(server.close);
+
+        server.listen((request) async {
+          request.response.statusCode = HttpStatus.ok;
+          request.response.add(payload);
+          await request.response.close();
+        });
+
+        final component = buildComponent(
+          payload,
+          url: 'http://${server.address.address}:${server.port}/bad.7z',
+          overrideSha: List<String>.filled(64, 'a').join(),
+        );
+        final downloader = EnhancementDownloader(
+          cacheDir: p.join(tempDir.path, 'cache'),
+        );
+
+        await expectLater(
+          downloader.downloadComponent(
+            component,
+            proxy: ResolvedProxy.direct,
+            cancelToken: DownloadCancelToken(),
+            onProgress: ({
+              required int receivedBytes,
+              required int totalBytes,
+              required int speedBytesPerSec,
+              required bool resumed,
+            }) {},
           ),
-        ),
-      );
-      expect(File(downloader.partArchivePath(component)).existsSync(), isFalse);
-      expect(File(downloader.finalArchivePath(component)).existsSync(), isFalse);
-    });
+          throwsA(
+            isA<EnhancementInstallerException>().having(
+              (e) => e.errorCode,
+              'errorCode',
+              EnhancementDownloadErrorCode.digestMismatch,
+            ),
+          ),
+        );
+        expect(
+          File(downloader.partArchivePath(component)).existsSync(),
+          isFalse,
+        );
+        expect(
+          File(downloader.finalArchivePath(component)).existsSync(),
+          isFalse,
+        );
+      },
+    );
 
-    test('uses sliding-window TransferRateWindow rather than cumulative average', () async {
-      // Burst 128 KB immediately, then stream 4 KB chunks every 120ms so the
-      // initial burst ages out of the 300ms sliding window while cumulative
-      // average stays much higher.
-      final burst = Uint8List(128 * 1024);
-      final slowChunk = Uint8List(4 * 1024);
-      final payload = Uint8List.fromList(<int>[
-        ...burst,
-        ...slowChunk,
-        ...slowChunk,
-        ...slowChunk,
-        ...slowChunk,
-      ]);
-      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-      addTearDown(server.close);
+    test(
+      'uses sliding-window TransferRateWindow rather than cumulative average',
+      () async {
+        // Burst 128 KB immediately, then stream 4 KB chunks every 120ms so the
+        // initial burst ages out of the 300ms sliding window while cumulative
+        // average stays much higher.
+        final burst = Uint8List(128 * 1024);
+        final slowChunk = Uint8List(4 * 1024);
+        final payload = Uint8List.fromList(<int>[
+          ...burst,
+          ...slowChunk,
+          ...slowChunk,
+          ...slowChunk,
+          ...slowChunk,
+        ]);
+        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        addTearDown(server.close);
 
-      server.listen((request) async {
-        request.response.statusCode = HttpStatus.ok;
-        request.response.bufferOutput = false;
-        request.response.contentLength = payload.length;
-        request.response.add(burst);
-        await request.response.flush();
-        for (var i = 0; i < 4; i++) {
-          await Future<void>.delayed(const Duration(milliseconds: 120));
-          request.response.add(slowChunk);
+        server.listen((request) async {
+          request.response.statusCode = HttpStatus.ok;
+          request.response.bufferOutput = false;
+          request.response.contentLength = payload.length;
+          request.response.add(burst);
           await request.response.flush();
-        }
-        await request.response.close();
-      });
+          for (var i = 0; i < 4; i++) {
+            await Future<void>.delayed(const Duration(milliseconds: 120));
+            request.response.add(slowChunk);
+            await request.response.flush();
+          }
+          await request.response.close();
+        });
 
-      final component = buildComponent(
-        payload,
-        url: 'http://${server.address.address}:${server.port}/windowed.7z',
-      );
-      final downloader = EnhancementDownloader(
-        cacheDir: p.join(tempDir.path, 'cache_window'),
-        progressInterval: Duration.zero,
-        rateWindowMs: 300,
-      );
+        final component = buildComponent(
+          payload,
+          url: 'http://${server.address.address}:${server.port}/windowed.7z',
+        );
+        final downloader = EnhancementDownloader(
+          cacheDir: p.join(tempDir.path, 'cache_window'),
+          progressInterval: Duration.zero,
+          rateWindowMs: 300,
+        );
 
-      final speeds = <int>[];
-      await downloader.downloadComponent(
-        component,
-        proxy: ResolvedProxy.direct,
-        cancelToken: DownloadCancelToken(),
-        onProgress: ({
-          required int receivedBytes,
-          required int totalBytes,
-          required int speedBytesPerSec,
-          required bool resumed,
-        }) {
-          speeds.add(speedBytesPerSec);
-        },
-      );
+        final speeds = <int>[];
+        await downloader.downloadComponent(
+          component,
+          proxy: ResolvedProxy.direct,
+          cancelToken: DownloadCancelToken(),
+          onProgress:
+              ({
+                required int receivedBytes,
+                required int totalBytes,
+                required int speedBytesPerSec,
+                required bool resumed,
+              }) {
+                speeds.add(speedBytesPerSec);
+              },
+        );
 
-      expect(speeds.length, greaterThanOrEqualTo(4));
-      // Cumulative average at end is ~144KB / 0.48s ~= 300 KB/s, while the
-      // 300ms sliding window over recent 4KB/120ms chunks is ~34 KB/s.
-      expect(speeds.last, greaterThan(0));
-      expect(speeds.last, lessThan(120 * 1024));
-    });
+        expect(speeds.length, greaterThanOrEqualTo(4));
+        // Cumulative average at end is ~144KB / 0.48s ~= 300 KB/s, while the
+        // 300ms sliding window over recent 4KB/120ms chunks is ~34 KB/s.
+        expect(speeds.last, greaterThan(0));
+        expect(speeds.last, lessThan(120 * 1024));
+      },
+    );
   });
 }

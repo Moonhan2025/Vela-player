@@ -2952,6 +2952,7 @@ class VelaPlayerController extends ChangeNotifier {
         'animejanai.conf: ${enhancementCoordinator.redactDiagnostics(runtimeConfig.animejanaiConfPath)} '
         '(exists=${runtimeConfig.confExists})',
       )
+      ..writeln('downloadSource = ${_settingsStore.downloadSourceDiagnostics}')
       ..writeln('--- telemetry ---')
       ..writeln('vo = ${_telemetry.vo}')
       ..writeln('current-vo = ${_telemetry.currentVo}')

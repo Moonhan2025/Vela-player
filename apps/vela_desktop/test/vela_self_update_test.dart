@@ -598,6 +598,8 @@ class _ControlledDownloader extends EnhancementDownloader {
 
   @override
   Future<String> downloadFile({
+    List<Uri> candidateUris = const [],
+    void Function(DownloadHitSource)? onSourceResolved,
     required Uri uri,
     required String fileName,
     required int sizeBytes,

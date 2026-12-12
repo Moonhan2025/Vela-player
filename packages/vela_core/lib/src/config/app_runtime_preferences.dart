@@ -1,5 +1,7 @@
 import 'package:meta/meta.dart';
 
+import 'download_source_config.dart';
+
 /// Machine-local preferences shared by startup and sidecar orchestration.
 @immutable
 class AppRuntimePreferences {
@@ -8,6 +10,7 @@ class AppRuntimePreferences {
     this.lowMemoryMode = false,
     this.lowMemoryReduceMotion = true,
     this.skipStartupSplash = false,
+    this.downloadSource = DownloadSourcePreferences.defaults,
   });
 
   static const defaults = AppRuntimePreferences();
@@ -16,6 +19,7 @@ class AppRuntimePreferences {
   final bool lowMemoryMode;
   final bool lowMemoryReduceMotion;
   final bool skipStartupSplash;
+  final DownloadSourcePreferences downloadSource;
 
   /// Effective reduce-motion switch: motion is only reduced when both low
   /// memory mode and its reduce-motion toggle are enabled.
@@ -41,6 +45,7 @@ class AppRuntimePreferences {
       allowMultiInstance: raw['allowMultiInstance'] == true,
       lowMemoryMode: raw['lowMemoryMode'] == true,
       lowMemoryReduceMotion: rawReduceMotion is bool ? rawReduceMotion : true,
+      downloadSource: DownloadSourcePreferences.fromJson(raw['downloadSource']),
       skipStartupSplash: raw['skipStartupSplash'] == true,
     );
   }
@@ -50,12 +55,14 @@ class AppRuntimePreferences {
     bool? lowMemoryMode,
     bool? lowMemoryReduceMotion,
     bool? skipStartupSplash,
+    DownloadSourcePreferences? downloadSource,
   }) {
     return AppRuntimePreferences(
       allowMultiInstance: allowMultiInstance ?? this.allowMultiInstance,
       lowMemoryMode: lowMemoryMode ?? this.lowMemoryMode,
       lowMemoryReduceMotion:
           lowMemoryReduceMotion ?? this.lowMemoryReduceMotion,
+      downloadSource: downloadSource ?? this.downloadSource,
       skipStartupSplash: skipStartupSplash ?? this.skipStartupSplash,
     );
   }
@@ -65,6 +72,7 @@ class AppRuntimePreferences {
     'lowMemoryMode': lowMemoryMode,
     'lowMemoryReduceMotion': lowMemoryReduceMotion,
     'skipStartupSplash': skipStartupSplash,
+    if (downloadSource != DownloadSourcePreferences.defaults) 'downloadSource': downloadSource.toJson(),
   };
 
   @override
@@ -73,6 +81,7 @@ class AppRuntimePreferences {
       allowMultiInstance == other.allowMultiInstance &&
       lowMemoryMode == other.lowMemoryMode &&
       lowMemoryReduceMotion == other.lowMemoryReduceMotion &&
+      downloadSource == other.downloadSource &&
       skipStartupSplash == other.skipStartupSplash;
 
   @override
@@ -81,5 +90,6 @@ class AppRuntimePreferences {
     lowMemoryMode,
     lowMemoryReduceMotion,
     skipStartupSplash,
+    downloadSource,
   );
 }

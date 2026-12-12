@@ -4,6 +4,7 @@ library;
 export 'src/appearance/ambient_tint_color.dart';
 export 'src/appearance/visual_tokens.dart';
 export 'src/config/app_runtime_preferences.dart';
+export 'src/config/download_source_config.dart';
 export 'src/config/vela_profile_backup.dart';
 export 'src/config/versioned_json_envelope.dart';
 export 'src/danmaku/danmaku_auto_load_coordinator.dart';
