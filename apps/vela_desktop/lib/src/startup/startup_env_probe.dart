@@ -844,23 +844,26 @@ class StartupDiagnosticsSummary {
     }
   }
 
-  /// Convenience: both `%TEMP%` logs used by the Plan B evidence trail.
-  static ({String planB, String danmuApi}) readDefaultLogTails() {
-    String temp;
+  /// Plan B follows the app's data root. The independent sidecar uses TEMP.
+  static ({String planB, String danmuApi}) readDefaultLogTails({VelaDataDir? dataDir}) {
+    String planB = '';
+    String danmuApi = '';
     try {
-      temp = Directory.systemTemp.path;
+      planB = readLogTail((dataDir ?? VelaDataDir.current()).child('vela_planb.log'));
     } catch (_) {
-      return (planB: '', danmuApi: '');
+      // A missing data root must not suppress independent sidecar evidence.
     }
-    return (
-      planB: readLogTail(p.join(temp, 'vela_planb.log')),
-      danmuApi: readLogTail(p.join(temp, 'vela_danmu_api.log')),
-    );
+    try {
+      danmuApi = readLogTail(p.join(Directory.systemTemp.path, 'vela_danmu_api.log'));
+    } catch (_) {
+      // TEMP can be unavailable even when LOCALAPPDATA is usable.
+    }
+    return (planB: planB, danmuApi: danmuApi);
   }
 
   /// Launcher-independent summary builder used by the error page and the
   /// diagnostics drawer. Always `await` it: it returns the finished, redacted
-  /// text (including the `数据目录` line and both `%TEMP%` log tails), never a
+  /// text (including the `数据目录` line and both log tails), never a
   /// future to interpolate.
   static Future<String> buildFor(
     StartupEnvironmentSnapshot snapshot, {

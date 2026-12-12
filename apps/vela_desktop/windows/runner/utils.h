@@ -1,6 +1,7 @@
 #ifndef RUNNER_UTILS_H_
 #define RUNNER_UTILS_H_
 
+#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -16,7 +17,10 @@ std::string Utf8FromUtf16(const wchar_t* utf16_string);
 // encoded in UTF-8. Returns an empty std::vector<std::string> on failure.
 std::vector<std::string> GetCommandLineArguments();
 
-// Appends a timestamped diagnostic line to %TEMP%\vela_planb.log (best effort).
+// Shared by instance coordination and native diagnostics.
+std::filesystem::path ResolveVelaDataDir();
+
+// Appends a timestamped line under the current Vela data directory.
 // Used by the native runner to trace Plan B video-host geometry on machines
 // where the embedded Vulkan surface misbehaves after startup.
 void PlanBLog(const wchar_t* format, ...);

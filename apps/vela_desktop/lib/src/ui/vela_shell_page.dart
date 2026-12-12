@@ -196,10 +196,12 @@ class _VelaShellPageState extends State<VelaShellPage>
   bool _thumbnailExiting = false;
   late final AppLifecycleListener _thumbnailLifecycle;
   late bool _splashDone = widget.startupArgs.isNotEmpty ||
+      widget.controller.openingMediaNotifier.value.isOpening ||
       widget.controller.mediaVisible ||
       widget.controller.runtimePreferencesListenable.value
           .effectiveSkipStartupSplash;
   bool _startupSetupCompleted = false;
+  bool _yieldedToOpening = false;
   late final Future<void> _startupSetup;
   late final _thumbnailLibmpvPath =
       widget.controller.runtimeConfig.resolveLibmpvPath();
@@ -281,6 +283,7 @@ class _VelaShellPageState extends State<VelaShellPage>
     if (_startupSetupCompleted) {
       StartupTimingRecorder.instance.markHomePostersReady();
     }
+    _yieldedToOpening = widget.controller.openingMediaNotifier.value.isOpening;
     setState(() => _splashDone = true);
     return true;
   }
@@ -473,6 +476,9 @@ class _VelaShellPageState extends State<VelaShellPage>
       }
     }
 
+    if (mediaVisible || !widget.controller.openingMediaNotifier.value.isOpening) {
+      _yieldedToOpening = false;
+    }
     if (!mediaVisible && !_osdVisible.value) {
       _osdHideTimer?.cancel();
       _osdVisible.value = true;
@@ -1208,16 +1214,21 @@ class _VelaShellPageState extends State<VelaShellPage>
           onSuppressLoadingOverlayChanged: (suppressed) {
             if (mounted) _curtainSuppressesLoading.value = suppressed;
           },
-          homeBuilder: (context) => HomeLandingSlot(
-            controller: ctrl,
-            appearance: _appearance.preferencesListenable,
-            thumbnails: _homeCovers.thumbnails,
-            ambientTintArgb: _homeCovers.ambientTintArgb,
-            brandMarkKey: _homeBrandMarkKey,
-            hideBrandMark: !_splashDone,
-            onOpenControlCenter: () =>
-                _openControlCenter(ControlCenterSection.playback),
-          ),
+          homeBuilder: (context) {
+            if (_yieldedToOpening && ctrl.openingMediaNotifier.value.isOpening) {
+              return const ColoredBox(color: Color(0xFF0D0D0D));
+            }
+            return HomeLandingSlot(
+              controller: ctrl,
+              appearance: _appearance.preferencesListenable,
+              thumbnails: _homeCovers.thumbnails,
+              ambientTintArgb: _homeCovers.ambientTintArgb,
+              brandMarkKey: _homeBrandMarkKey,
+              hideBrandMark: !_splashDone,
+              onOpenControlCenter: () =>
+                  _openControlCenter(ControlCenterSection.playback),
+            );
+          },
           playbackBuilder: (context) => _buildPlaybackStage(ctrl),
         );
       },

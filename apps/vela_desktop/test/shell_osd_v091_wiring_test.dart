@@ -17,6 +17,7 @@ import 'package:vela_desktop/src/config/vela_runtime_config.dart';
 import 'package:vela_desktop/src/media/local_file_media_source_provider.dart';
 import 'package:vela_desktop/src/playback/thumbnail_preview_service.dart';
 import 'package:vela_desktop/src/playback/win32_ime_guard.dart';
+import 'package:vela_desktop/src/startup/startup_timing.dart';
 import 'package:vela_desktop/src/ui/control_center/control_center.dart';
 import 'package:vela_desktop/src/ui/custom_title_bar.dart';
 import 'package:vela_desktop/src/ui/empty_stage_home.dart';
@@ -1242,6 +1243,69 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
+    for (final delay in [300, 600, 900]) {
+      testWidgets('forward at ${delay}ms yields before the launch batch', (tester) async {
+        final backend = _FakePlayerBackend();
+        final controller = _buildController(backend: backend, batchStartup: true);
+        var elapsedMs = 0;
+        final timing = StartupTimingRecorder.instance;
+        timing.resetForTest(elapsedMsProvider: () => elapsedMs);
+        addTearDown(timing.resetForTest);
+        addTearDown(controller.dispose);
+        final splash = find.byKey(const ValueKey<String>('vela-startup-splash'));
+        await tester.pumpWidget(VelaDesktopApp(controller: controller));
+        expect(splash, findsOneWidget);
+        final elapsed = Duration(milliseconds: delay);
+        Timer(elapsed, () {
+          elapsedMs = delay;
+          controller.dispatchForwardedLaunch(SingleInstanceLaunchPayload([_item.locator]));
+        });
+        await tester.pump(elapsed);
+        await tester.pump();
+        expect(splash, findsNothing);
+        expect(find.byType(EmptyStageHome), findsNothing);
+        expect(timing.snapshot().forwardedMediaMs, delay);
+        expect(timing.snapshot().splashFinishedMs, delay);
+        expect(backend.openCalls, 0);
+        await tester.pump(const Duration(milliseconds: 250));
+        await tester.pump(const Duration(seconds: 1));
+        expect(backend.initializeCalls, 1);
+        expect(backend.openCalls, 1);
+        expect(controller.currentItem?.locator, _item.locator);
+        expect(backend.stageVisibleOnOpen, isTrue);
+      });
+    }
+
+    testWidgets('empty forward does not interrupt the brand animation', (tester) async {
+      final backend = _FakePlayerBackend();
+      final controller = _buildController(backend: backend, batchStartup: true);
+      addTearDown(controller.dispose);
+      await tester.pumpWidget(VelaDesktopApp(controller: controller));
+      await tester.pump(const Duration(milliseconds: 300));
+      controller.dispatchForwardedLaunch(SingleInstanceLaunchPayload(const []));
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.byKey(const ValueKey<String>('vela-startup-splash')), findsOneWidget);
+      expect(backend.initializeCalls, 0);
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(backend.initializeCalls, 1);
+      expect(backend.openCalls, 0);
+    });
+
+    testWidgets('forward received before gate release skips empty splash', (tester) async {
+      final backend = _FakePlayerBackend();
+      final controller = _buildController(backend: backend, batchStartup: true);
+      addTearDown(controller.dispose);
+      controller.dispatchForwardedLaunch(SingleInstanceLaunchPayload([_item.locator]));
+      await tester.pumpWidget(VelaDesktopApp(controller: controller));
+      expect(find.byKey(const ValueKey<String>('vela-startup-splash')), findsNothing);
+      await tester.pump(const Duration(milliseconds: 250));
+      await tester.pump(const Duration(seconds: 1));
+      expect(backend.initializeCalls, 1);
+      expect(backend.openCalls, 1);
+    });
+
     testWidgets('an early drop dismisses the splash and joins one warm-up', (
       WidgetTester tester,
     ) async {
@@ -1418,6 +1482,7 @@ VelaPlayerController _buildController({
   _FakeQualityEngine? engine,
   VelaRuntimeConfig runtimeConfig = _runtimeConfig,
   Stream<List<String>>? droppedFiles,
+  bool batchStartup = false,
 }) {
   final media = _FakeMediaSourceProvider();
   return VelaPlayerController(
@@ -1429,6 +1494,7 @@ VelaPlayerController _buildController({
     identityResolver: media,
     historyStore: LocalWatchHistoryStore(persistToDisk: false),
     droppedFilesStream: droppedFiles,
+    scheduleStartupBatch: batchStartup ? Timer.new : null,
   );
 }
 

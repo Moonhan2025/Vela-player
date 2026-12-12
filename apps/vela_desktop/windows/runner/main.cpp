@@ -193,40 +193,6 @@ class SettingsReader {
   std::string_view input_;
 };
 
-std::wstring ReadEnvironment(const wchar_t* name) {
-  const DWORD size = GetEnvironmentVariableW(name, nullptr, 0);
-  if (size == 0) return {};
-  std::wstring value(size, L'\0');
-  const DWORD length = GetEnvironmentVariableW(name, value.data(), size);
-  if (length == 0 || length >= size) return {};
-  value.resize(length);
-  constexpr wchar_t kWhitespace[] =
-      L"\t\n\v\f\r \u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004"
-      L"\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f"
-      L"\u3000\ufeff";
-  const auto first = value.find_first_not_of(kWhitespace);
-  if (first == std::wstring::npos) return {};
-  value = value.substr(first, value.find_last_not_of(kWhitespace) - first + 1);
-  if (value.size() == 2 && value.back() == L':') value += L'\\';
-  return value;
-}
-
-// Keep this order and the Vela leaf in sync with VelaDataDir.resolve().
-std::filesystem::path ResolveVelaDataDir() {
-  std::filesystem::path data_dir = ReadEnvironment(L"LOCALAPPDATA");
-  if (data_dir.empty()) {
-    const auto profile = ReadEnvironment(L"USERPROFILE");
-    if (!profile.empty()) {
-      data_dir = std::filesystem::path(profile) / L"AppData" / L"Local";
-    } else {
-      std::error_code error;
-      data_dir = std::filesystem::temp_directory_path(error);
-      if (error) return {};
-    }
-  }
-  return data_dir / L"Vela";
-}
-
 struct RestorableMonitorMatch {
   RECT rect{};
   HMONITOR monitor = nullptr;

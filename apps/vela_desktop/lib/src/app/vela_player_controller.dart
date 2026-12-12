@@ -29,6 +29,7 @@ import '../quality/enhancement_service.dart';
 import '../quality/managed_runtime_store.dart';
 import '../quality/windows_proxy_resolver.dart';
 import '../startup/local_startup_service.dart';
+import '../startup/startup_timing.dart';
 import '../ui/vela_toast.dart';
 import '../update/vela_self_update_controller.dart';
 import '../update/windows_update_handoff.dart';
@@ -1217,7 +1218,32 @@ class VelaPlayerController extends ChangeNotifier {
   }
 
   void dispatchForwardedLaunch(SingleInstanceLaunchPayload payload) {
-    if (!_disposed) unawaited(_openStartupPaths(payload));
+    if (_disposed) return;
+    // Yield on receipt, before the 250 ms batch and any folder expansion.
+    // A launch can also arrive before the startup gate mounts the shell.
+    MediaOpeningState? pending;
+    if (_backendWarmup == null && _startupOpen == null &&
+        !_openingMediaNotifier.value.isOpening && !_mediaVisible) {
+      for (final path in payload.arguments) {
+        if (!LocalFileMediaSourceProvider.isSupportedVideoPath(path.trim())) continue;
+        StartupTimingRecorder.instance.markForwardedMedia();
+        pending = MediaOpeningState(
+          isOpening: true,
+          displayTitle: p.basename(path.trim()),
+          phaseLabel: '正在打开',
+        );
+        _openingMediaNotifier.value = pending;
+        if (_dismissEmptyStartup != null) unawaited(ensureBackendWarmedUp());
+        break;
+      }
+    }
+    unawaited(_openStartupPaths(payload).whenComplete(() {
+      // A real open replaces the provisional state. Never clear a later open.
+      if (!_disposed && pending != null &&
+          identical(_openingMediaNotifier.value, pending)) {
+        _openingMediaNotifier.value = const MediaOpeningState();
+      }
+    }));
   }
 
   /// Shares backend and initial filter setup between idle warm-up and opens.
@@ -2980,7 +3006,7 @@ class VelaPlayerController extends ChangeNotifier {
       ..writeln(
         'effectiveHwdec: ${_effectiveHwdec.isEmpty ? runtimeConfig.defaultHwdec : _effectiveHwdec}',
       )
-      ..writeln('planBLog: ${p.join(Directory.systemTemp.path, 'vela_planb.log')}')
+      ..writeln('planBLog: ${p.join(dataDirDisplay, 'vela_planb.log')}')
       ..writeln('mpvLogLevel: ${runtimeConfig.mpvLogLevel.name}')
       ..writeln(
         'animejanai.conf: ${enhancementCoordinator.redactDiagnostics(runtimeConfig.animejanaiConfPath)} '

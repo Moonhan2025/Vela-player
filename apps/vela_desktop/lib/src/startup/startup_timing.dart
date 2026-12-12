@@ -12,6 +12,7 @@ final class StartupTimingSnapshot {
     this.appFirstFrameMs,
     this.homePostersReadyMs,
     this.splashFinishedMs,
+    this.forwardedMediaMs,
     this.fastPass = false,
     this.nativeProbeMs,
   });
@@ -21,6 +22,7 @@ final class StartupTimingSnapshot {
   final int? appFirstFrameMs;
   final int? homePostersReadyMs;
   final int? splashFinishedMs;
+  final int? forwardedMediaMs;
   final bool fastPass;
   final int? nativeProbeMs;
 
@@ -37,6 +39,7 @@ final class StartupTimingSnapshot {
         'appFirstFrameMs': appFirstFrameMs,
         'homePostersReadyMs': homePostersReadyMs,
         'splashFinishedMs': splashFinishedMs,
+        if (forwardedMediaMs != null) 'forwardedMediaMs': forwardedMediaMs,
         'fastPass': fastPass,
         if (nativeProbeMs != null) 'nativeProbeMs': nativeProbeMs,
       };
@@ -69,6 +72,11 @@ final class StartupTimingRecorder {
   int? _appFirstFrameMs;
   int? _homePostersReadyMs;
   int? _splashFinishedMs;
+  int? _forwardedMediaMs;
+
+  void markForwardedMedia() {
+    _forwardedMediaMs ??= elapsedMs;
+  }
   bool _fastPass = false;
   int? _nativeProbeMs;
   bool _emitted = false;
@@ -100,6 +108,7 @@ final class StartupTimingRecorder {
     _appFirstFrameMs = null;
     _homePostersReadyMs = null;
     _splashFinishedMs = null;
+    _forwardedMediaMs = null;
     _fastPass = false;
     _nativeProbeMs = null;
     _emitted = false;
@@ -151,6 +160,7 @@ final class StartupTimingRecorder {
         appFirstFrameMs: _appFirstFrameMs,
         homePostersReadyMs: _homePostersReadyMs,
         splashFinishedMs: _splashFinishedMs,
+        forwardedMediaMs: _forwardedMediaMs,
         fastPass: _fastPass,
         nativeProbeMs: _nativeProbeMs,
       );
