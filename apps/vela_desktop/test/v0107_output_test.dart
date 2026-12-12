@@ -25,6 +25,52 @@ void main() {
   final messenger =
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
   tearDown(() => messenger.setMockMethodCallHandler(channel, null));
+  test('DXGI active output overrides ambiguous advanced color flags', () async {
+    final output = _Output();
+    addTearDown(output.dispose);
+    Object? reply;
+    messenger.setMockMethodCallHandler(channel, (_) async => reply);
+    await output.bindTargetPeak(
+      PlayerBackendConfig.windowsPlanB(),
+      (_, _) async {},
+    );
+    for (final (flags, bits, space, peak) in [
+      (7, 10, 0, '250'),
+      (1, 8, 0, '250'),
+      (7, 10, 12, 'auto'),
+      (7, 10, 99, 'auto'),
+      (1, 8, null, 'auto'),
+    ]) {
+      reply = {
+        'advancedColorEnabled': flags & 2 != 0,
+        'wideColorEnforced': flags & 4 != 0,
+        'bits': bits,
+        'colorSpace': space,
+      };
+      await output.refreshTargetPeak();
+      expect(
+        output.displayDiagnostics,
+        contains(
+          space == 0
+              ? ' SDR'
+              : space == 12
+              ? ' HDR'
+              : 'Unknown',
+        ),
+      );
+      expect(
+        output.writes.last,
+        'target-peak=$peak',
+        reason: 'flags=$flags bits=$bits space=$space',
+      );
+    }
+    await output.bindTargetPeak(
+      PlayerBackendConfig.windowsPlanB(mpvTargetPeak: 200),
+      (_, _) async {},
+    );
+    expect(output.writes.last, 'target-peak=200');
+    expect(output.displayDiagnostics, contains('override=true'));
+  });
 
   test('read-only runtime override rejects bad types', () async {
     final temp = await Directory.systemTemp.createTemp('vela_peak');
@@ -49,9 +95,9 @@ void main() {
       addTearDown(output.dispose);
       bool? hdr = false;
       messenger.setMockMethodCallHandler(channel, (call) async {
-        expect(call.method, 'getAdvancedColorEnabled');
+        expect(call.method, 'getDisplayColor');
         if (hdr == null) throw PlatformException(code: 'unavailable');
-        return hdr;
+        return {'colorSpace': hdr ? 12 : 0};
       });
       final listeners = <String, Future<void> Function(String)>{};
       await output.bindTargetPeak(PlayerBackendConfig.windowsPlanB(), (
@@ -85,12 +131,12 @@ void main() {
   test('late display reply cannot supersede a newer HDR event', () async {
     final output = _Output();
     addTearDown(output.dispose);
-    final old = Completer<bool>();
+    final old = Completer<Map<String, int>>();
     var queries = 0;
     messenger.setMockMethodCallHandler(channel, (call) async {
       queries++;
       if (queries == 2) return old.future;
-      return true;
+      return {'colorSpace': 12};
     });
     await output.bindTargetPeak(
       PlayerBackendConfig.windowsPlanB(),
@@ -99,7 +145,7 @@ void main() {
     final pending = output.refreshTargetPeak();
     await Future<void>.delayed(Duration.zero);
     await output.refreshTargetPeak();
-    old.complete(false);
+    old.complete({'colorSpace': 0});
     await pending;
     expect(output.writes, ['target-peak=auto', 'target-peak=auto']);
   });

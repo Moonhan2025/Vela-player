@@ -73,6 +73,7 @@ class FlutterWindow : public Win32Window {
   std::unique_ptr<flutter::FlutterViewController> flutter_controller_;
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
       surface_channel_;
+  HMONITOR display_monitor_ = nullptr;
   VideoHostWindow video_host_;
   HWND child_hwnd_ = nullptr;
   WNDPROC original_child_proc_ = nullptr;

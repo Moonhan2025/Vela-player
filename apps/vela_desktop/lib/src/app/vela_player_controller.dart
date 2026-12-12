@@ -740,7 +740,9 @@ class VelaPlayerController extends ChangeNotifier {
 
   /// Terminal state for the active entry, `null` while playback is running.
   PlaybackEndState? get playbackEndState {
-    if (!_mediaVisible || _playbackState.status != PlaybackStatus.completed ||
+    if (!_currentItemIsOpen || !_mediaVisible ||
+        _openingMediaNotifier.value.isOpening ||
+        _playbackState.status != PlaybackStatus.completed ||
         systemWatchAidsCoordinator.sleepTimerRunning || _updateShutdown != null) {
       return null;
     }
@@ -1306,6 +1308,13 @@ class VelaPlayerController extends ChangeNotifier {
     _subs.add(
       playerBackend.stateStream.listen((state) {
         if (_disposed) return;
+        if ((state.status == PlaybackStatus.completed ||
+                state.status == PlaybackStatus.error) &&
+            (_backendOpeningGeneration != _mediaSessionGeneration ||
+                state.currentUri != _backendOpeningUri ||
+                (state.status == PlaybackStatus.completed && !_currentItemIsOpen))) {
+          return;
+        }
         // media_kit emits completed=true, then buffering=false; the backend
         // maps that trailing event to paused and would erase the end state.
         // Latch completed until a new open/play/idle/error transition.
@@ -1701,6 +1710,8 @@ class VelaPlayerController extends ChangeNotifier {
       !_disposed && generation == _mediaSessionGeneration;
 
   int _advanceMediaSession() {
+    final backend = playerBackend;
+    if (backend is LibmpvPlanBPlayerBackend) backend.cancelPendingOpen();
     _cancelStageReassert();
     _cancelChapterRetry();
     final generation = ++_mediaSessionGeneration;
@@ -1756,6 +1767,17 @@ class VelaPlayerController extends ChangeNotifier {
     }
   }
 
+  String _openingTitle(MediaItem item) {
+    final title = item.displayTitle.trim();
+    final uri = Uri.tryParse(title);
+    if (uri != null && uri.hasAuthority) {
+      return uri.pathSegments.isEmpty || uri.pathSegments.last.isEmpty
+          ? '网络媒体'
+          : uri.pathSegments.last.split(RegExp(r'[?#]')).first;
+    }
+    return title.split(RegExp(r'[?#]')).first;
+  }
+
   Future<void> _openMediaItem(
     MediaItem item, {
     int? preferredSlot,
@@ -1774,7 +1796,7 @@ class VelaPlayerController extends ChangeNotifier {
     unawaited(setSleepTimerAction(SleepTimerAction.off));
     _openingMediaNotifier.value = MediaOpeningState(
       isOpening: true,
-      displayTitle: item.displayTitle,
+      displayTitle: _openingTitle(item),
       phaseLabel: '正在打开',
     );
     enhancementCoordinator.resetRangeRetry();
@@ -1805,13 +1827,22 @@ class VelaPlayerController extends ChangeNotifier {
         _completionLatched = false;
         _currentItem = item;
         _currentItemIsOpen = false;
+        _playbackState = PlaybackState(
+          status: PlaybackStatus.opening,
+          currentUri: item.locator,
+          rate: _playbackState.rate,
+          volume: _playbackState.volume,
+          isMuted: _playbackState.isMuted,
+        );
+        _playbackPositionNotifier.value = _playbackState;
+        notifyListeners();
         _resetChapterState();
         _manuallySelectedTracks.clear();
         _appliedTrackMemory.clear();
         _currentIdentity = item.episodeIdentity;
         displayInfoCoordinator.reset();
         initialDisplayKey = displayInfoCoordinator.prime(item.locator, identity: item.episodeIdentity);
-        _statusMessage = '正在打开 ${item.displayTitle}…';
+        _statusMessage = '正在打开 ${_openingTitle(item)}…';
 
         identity = _resolveOpeningIdentity(item).then<MediaEpisodeIdentity?>(
           (value) => value, onError: (Object _) => null,
@@ -1951,14 +1982,22 @@ class VelaPlayerController extends ChangeNotifier {
       danmakuSessionCoordinator.loadForCurrent(item, generation);
       unawaited(_refreshRecommendation());
       notifyListeners();
-    } catch (error) {
+    } catch (_) {
       if (!_isCurrentMediaSession(generation)) return;
-      _finishOpening();
+      final title = _openingTitle(item);
+      pushToast('打开媒体失败', subtitle: title, kind: VelaToastKind.error);
+      if (!_isCurrentMediaSession(generation)) return;
       if (!opened && identical(_currentItem, item)) {
-        await closeCurrentMedia();
-        if (!_isCurrentMediaSession(generation + 1)) return;
+        _mediaVisible = false;
+        _completionLatched = false;
+        _currentItem = null;
+        _playbackState = const PlaybackState(status: PlaybackStatus.idle);
+        _playbackPositionNotifier.value = _playbackState;
+        notifyListeners();
+        if (_isCurrentMediaSession(generation)) {
+          await _returnHome(preserveQueue: true);
+        }
       }
-      pushToast('打开媒体失败', subtitle: '$error', kind: VelaToastKind.error);
     } finally {
       if (_isCurrentMediaSession(generation)) _finishOpening();
     }
@@ -2079,7 +2118,9 @@ class VelaPlayerController extends ChangeNotifier {
       enhancementCoordinator.refreshRecommendation(_telemetry);
 
   /// Returns to the opaque empty home state and hides Plan B `VideoHostWindow`.
-  Future<void> closeCurrentMedia() {
+  Future<void> closeCurrentMedia() => _returnHome(preserveQueue: false);
+
+  Future<void> _returnHome({required bool preserveQueue}) {
     if (_disposed || _updateShutdown != null) return Future<void>.value();
     systemWatchAidsCoordinator.onMediaClosed();
     unawaited(setSleepTimerAction(SleepTimerAction.off));
@@ -2089,10 +2130,10 @@ class VelaPlayerController extends ChangeNotifier {
     _resetChapterState();
     _subDelaySeconds.value = 0;
     _finishOpening();
-    return _serializeMediaTransition(() => _closeCurrentMedia(generation));
+    return _serializeMediaTransition(() => _closeCurrentMedia(generation, preserveQueue));
   }
 
-  Future<void> _closeCurrentMedia(int generation) async {
+  Future<void> _closeCurrentMedia(int generation, bool preserveQueue) async {
     if (!_isCurrentMediaSession(generation)) return;
     enhancementCoordinator.resetRangeRetry();
     _completionLatched = false;
@@ -2134,7 +2175,7 @@ class VelaPlayerController extends ChangeNotifier {
     _currentItem = null;
     _currentItemIsOpen = false;
     displayInfoCoordinator.reset();
-    playbackQueueCoordinator.clearQueue();
+    if (!preserveQueue) playbackQueueCoordinator.clearQueue();
     _currentIdentity = null;
     danmakuSessionCoordinator.clearSources();
     // Awaited so a fast close→open sequence preserves the new envelope.
@@ -2986,6 +3027,13 @@ class VelaPlayerController extends ChangeNotifier {
       danmakuSessionCoordinator.toggleSourceEnabled(sourceId, enabled);
 
 
+  String get displayDiagnostics {
+    final backend = playerBackend;
+    return backend is LibmpvPlanBPlayerBackend
+        ? backend.displayDiagnostics
+        : 'unavailable';
+  }
+
   String formatDiagnosticsReport(double uiFps) {
     final buf = StringBuffer()
       ..writeln('=== Vela Stage 1 M3 · Plan B Vulkan wid + Flutter ===')
@@ -3012,6 +3060,7 @@ class VelaPlayerController extends ChangeNotifier {
         'animejanai.conf: ${enhancementCoordinator.redactDiagnostics(runtimeConfig.animejanaiConfPath)} '
         '(exists=${runtimeConfig.confExists})',
       )
+      ..writeln('display = $displayDiagnostics')
       ..writeln('thumbnail = ${readThumbnailDiagnostics?.call() ?? 'inactive'}')
       ..writeln('downloadSource = ${_settingsStore.downloadSourceDiagnostics}')
       ..writeln('--- telemetry ---')

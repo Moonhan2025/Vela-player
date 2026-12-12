@@ -100,6 +100,7 @@ class _DiagnosticsPaneState extends State<DiagnosticsPane> {
           widget.controller.managedRuntimeState.value.managedRootDisplay,
     );
     final extra = StringBuffer()
+      ..writeln('display = ${widget.controller.displayDiagnostics}')
       ..writeln('thumbnail = ${widget.controller.readThumbnailDiagnostics?.call() ?? 'inactive'}')
       ..writeln(
         '弹幕服务: ${_sidecarLabel(widget.controller.sidecarLifecycle?.state)}',

@@ -55,6 +55,127 @@ const _item2 = MediaItem(
 );
 
 void main() {
+  testWidgets('open lifecycle slow EOF then failed replacement returns home', (
+    tester,
+  ) async {
+    final ctrl = await _mountThumbnailShell(
+      tester,
+      _FakeThumbnailPreviewService(),
+    );
+    final backend = ctrl.playerBackend as _FakePlayerBackend;
+    const slow = MediaItem(
+      id: 'slow',
+      providerId: 'fake',
+      kind: MediaSourceKind.officialStream,
+      displayTitle: 'slow.mkv',
+      locator: 'https://example.invalid/slow.mkv',
+    );
+    const fail = MediaItem(
+      id: 'fail',
+      providerId: 'fake',
+      kind: MediaSourceKind.officialStream,
+      displayTitle: 'fail.mkv',
+      locator: 'https://example.invalid/fail.mkv?token=private',
+    );
+    await ctrl.openMediaItem(slow, showToast: false);
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    backend.emitStatus(PlaybackStatus.completed);
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    expect(ctrl.playbackEndState, isNotNull);
+    expect(find.text('本集播放结束'), findsOneWidget);
+    final history = ctrl.recentWatch.single;
+    expect(history.locator, slow.locator);
+    backend.gate = Completer<void>();
+    final opening = ctrl.openMediaItem(fail);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(ctrl.playbackEndState, isNull);
+    backend.gate!.completeError(StateError(fail.locator));
+    await opening;
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(ctrl.mediaVisible, isFalse);
+    expect(ctrl.openingMediaNotifier.value.isOpening, isFalse);
+    expect(find.text('本集播放结束'), findsNothing);
+    expect(find.text('打开媒体失败'), findsOneWidget);
+    expect(ctrl.activeToast?.subtitle, 'fail.mkv');
+    expect(find.text('fail.mkv'), findsOneWidget);
+    expect(backend.surfaceHost.currentWindowState.isStageVisible, isFalse);
+    final saved = ctrl.recentWatch.single;
+    expect(saved.locator, history.locator);
+    expect(saved.lastPosition, history.lastPosition);
+    expect(saved.duration, history.duration);
+    backend.gate = null;
+    await ctrl.openMediaItem(slow, showToast: false);
+    await tester.pump();
+    expect(ctrl.mediaVisible, isTrue);
+    expect(ctrl.playbackEndState, isNull);
+    await tester.pumpWidget(const SizedBox());
+  });
+  for (final action in ['replace', 'home', 'dispose']) {
+    testWidgets('open lifecycle late error after $action', (tester) async {
+      final backend = _FakePlayerBackend();
+      final ctrl = _buildController(backend: backend);
+      await ctrl.initialize();
+      final gate = backend.gate = Completer<void>();
+      final first = ctrl.openMediaItem(_item, showToast: false);
+      await tester.pump();
+      expect(backend.openCalls, 1);
+      backend.gate = null;
+      final next = switch (action) {
+        'replace' => ctrl.openMediaItem(_item2, showToast: false),
+        'home' => ctrl.closeCurrentMedia(),
+        _ => Future<void>.value(),
+      };
+      if (action == 'dispose') ctrl.dispose();
+      gate.completeError(StateError('obsolete'));
+      await first;
+      await next;
+      await tester.pump();
+      if (action != 'dispose') {
+        backend._stateController.add(
+          const PlaybackState(status: PlaybackStatus.error, currentUri: 'old'),
+        );
+        backend._stateController.add(
+          const PlaybackState(
+            status: PlaybackStatus.completed,
+            currentUri: 'old',
+          ),
+        );
+        await tester.pump();
+        expect(ctrl.activeToast?.title, isNot('打开媒体失败'));
+        expect(ctrl.playbackEndState, isNull);
+        expect(ctrl.mediaVisible, action == 'replace');
+        if (action == 'replace') {
+          expect(ctrl.playbackState.currentUri, _item2.locator);
+        }
+        ctrl.dispose();
+      }
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  test('open lifecycle missing recent file retains existing message', () async {
+    final backend = _FakePlayerBackend();
+    final ctrl = _buildController(backend: backend);
+    addTearDown(ctrl.dispose);
+    await ctrl.initialize();
+    final folder = await Directory.systemTemp.createTemp('vela-missing');
+    addTearDown(folder.delete);
+    await ctrl.openRecentEntry(RecentWatchEntry(
+      locator: p.join(folder.path, 'gone.mkv'),
+      displayTitle: 'gone.mkv',
+      episodeKey: 'missing',
+      lastPosition: Duration.zero,
+      duration: Duration.zero,
+      lastOpenedAt: DateTime.now(),
+    ));
+    expect(ctrl.activeToast?.title, '文件不存在或已移动');
+    expect(backend.openCalls, 0);
+  });
+
   group('Win32ImeGuard & focus-driven IME dual guard', () {
     test('Win32ImeGuard setImeEnabled/dispose are fail-open', () {
       final guard = Win32ImeGuard();
@@ -1477,8 +1598,11 @@ VelaPlayerController buildLocalThumbnailController(String runtimeRoot) {
   );
 }
 
+VelaPlayerController buildOpenController(PlayerBackend backend) =>
+    _buildController(backend: backend);
+
 VelaPlayerController _buildController({
-  _FakePlayerBackend? backend,
+  PlayerBackend? backend,
   _FakeQualityEngine? engine,
   VelaRuntimeConfig runtimeConfig = _runtimeConfig,
   Stream<List<String>>? droppedFiles,
@@ -1692,6 +1816,7 @@ class _FakePlayerBackend implements PlaybackTelemetryControl {
   int playPauseToggles = 0;
   int initializeCalls = 0;
   int openCalls = 0;
+  Completer<void>? gate;
   bool? stageVisibleOnOpen;
   Completer<void>? initializeGate;
 
@@ -1733,6 +1858,7 @@ class _FakePlayerBackend implements PlaybackTelemetryControl {
   @override
   Future<void> open(MediaOpenRequest request) async {
     openCalls++;
+    if (gate != null) await gate!.future;
     stageVisibleOnOpen = surfaceHost.currentWindowState.isStageVisible;
     _state = _state.copyWith(
       status: PlaybackStatus.playing,

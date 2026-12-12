@@ -1,6 +1,10 @@
 #include "flutter_window.h"
 
 #include <dwmapi.h>
+#include <dxgi1_6.h>
+#include <wrl/client.h>
+
+#pragma comment(lib, "dxgi.lib")
 #include <flutter/method_result_functions.h>
 #include <flutter/standard_method_codec.h>
 
@@ -27,7 +31,7 @@ constexpr UINT kStartupEnvProbeCompleteMessage = WM_APP + 0x11A;
 
 // Map this window's GDI monitor to an active display target. A topology
 // change can invalidate the snapshot between calls. Unknown stays unknown.
-std::optional<bool> ReadAdvancedColor(HWND window) {
+std::optional<int> ReadAdvancedColor(HWND window) {
   MONITORINFOEXW info{};
   info.cbSize = sizeof(info);
   const auto monitor = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
@@ -45,7 +49,7 @@ std::optional<bool> ReadAdvancedColor(HWND window) {
                          &mode_count, modes.data(), nullptr) != ERROR_SUCCESS) {
     return std::nullopt;
   }
-  std::optional<bool> enabled;
+  bool matched = false;
   for (UINT32 i = 0; i < path_count; ++i) {
     const auto& path = paths[i];
     DISPLAYCONFIG_SOURCE_DEVICE_NAME source{};
@@ -57,19 +61,39 @@ std::optional<bool> ReadAdvancedColor(HWND window) {
         _wcsicmp(source.viewGdiDeviceName, info.szDevice) != 0) {
       continue;
     }
-    DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO color{};
-    color.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO;
-    color.header.size = sizeof(color);
-    color.header.adapterId = path.targetInfo.adapterId;
-    color.header.id = path.targetInfo.id;
-    if (DisplayConfigGetDeviceInfo(&color.header) != ERROR_SUCCESS) {
-      return std::nullopt;
-    }
-    const bool current = color.advancedColorEnabled != 0;
-    if (enabled && *enabled != current) return std::nullopt;  // Mixed clones.
-    enabled = current;
+    // Clones may disagree about the active transfer function.
+    if (matched) return std::nullopt;
+    matched = true;
   }
-  return enabled;
+  if (!matched) return std::nullopt;
+
+  // Use a fresh DXGI snapshot. Advanced Color can also mean wide-gamut SDR.
+  using Microsoft::WRL::ComPtr;
+  ComPtr<IDXGIFactory1> factory;
+  if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) return std::nullopt;
+  std::optional<int> space;
+  for (UINT a = 0;; ++a) {
+    ComPtr<IDXGIAdapter1> adapter;
+    HRESULT hr = factory->EnumAdapters1(a, &adapter);
+    if (hr == DXGI_ERROR_NOT_FOUND) break;
+    if (FAILED(hr)) return std::nullopt;
+    for (UINT o = 0;; ++o) {
+      ComPtr<IDXGIOutput> output;
+      hr = adapter->EnumOutputs(o, &output);
+      if (hr == DXGI_ERROR_NOT_FOUND) break;
+      if (FAILED(hr)) return std::nullopt;
+      DXGI_OUTPUT_DESC desc{};
+      if (FAILED(output->GetDesc(&desc))) return std::nullopt;
+      if (!desc.AttachedToDesktop || desc.Monitor != monitor) continue;
+      ComPtr<IDXGIOutput6> active;
+      DXGI_OUTPUT_DESC1 detail{};
+      if (FAILED(output.As(&active)) || FAILED(active->GetDesc1(&detail)) ||
+          detail.Monitor != monitor || space.has_value()) return std::nullopt;
+      space = static_cast<int>(detail.ColorSpace);
+    }
+  }
+  if (!factory->IsCurrent()) return std::nullopt;
+  return space;
 }
 
 struct StartupEnvProbePayload {
@@ -424,13 +448,14 @@ void FlutterWindow::SetupSurfaceChannel() {
       [this](const flutter::MethodCall<flutter::EncodableValue>& call,
              std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>
                  result) {
-        if (call.method_name() == "getAdvancedColorEnabled") {
-          const auto enabled = ReadAdvancedColor(GetHandle());
-          if (enabled.has_value()) {
-            result->Success(flutter::EncodableValue(*enabled));
-          } else {
-            result->Success();
+        if (call.method_name() == "getDisplayColor") {
+          const auto space = ReadAdvancedColor(GetHandle());
+          flutter::EncodableMap snapshot;
+          if (space) {
+            snapshot[flutter::EncodableValue("colorSpace")] =
+                flutter::EncodableValue(*space);
           }
+          result->Success(flutter::EncodableValue(snapshot));
           return;
         }
         if (call.method_name() == "getWid") {
@@ -1155,8 +1180,13 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
-  if (message == WM_DISPLAYCHANGE && surface_channel_) {
-    surface_channel_->InvokeMethod("onDisplayChanged", nullptr);
+  if (surface_channel_ && (message == WM_WINDOWPOSCHANGED ||
+                           message == WM_DISPLAYCHANGE)) {
+    const auto monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+    if (message == WM_DISPLAYCHANGE || monitor != display_monitor_) {
+      display_monitor_ = monitor;
+      surface_channel_->InvokeMethod("onDisplayChanged", nullptr);
+    }
   }
   if (message == WM_DROPFILES) {
     HandleDropFiles(reinterpret_cast<HDROP>(wparam));

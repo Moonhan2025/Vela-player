@@ -1,8 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:ffi';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:media_kit/generated/libmpv/bindings.dart' as mpv;
 import 'package:media_kit/media_kit.dart' as mk;
 import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
@@ -293,7 +295,7 @@ class LibmpvPlanBPlayerBackend implements PlaybackTelemetryControl {
   void _attachStreamListeners(mk.Player player) {
     _subscriptions.add(
       player.stream.playing.listen((playing) {
-        if (_disposed) return;
+        if (_disposed || !_trackMediaReady) return;
         final status = _state.currentUri == null
             ? PlaybackStatus.idle
             : (playing ? PlaybackStatus.playing : PlaybackStatus.paused);
@@ -303,7 +305,7 @@ class LibmpvPlanBPlayerBackend implements PlaybackTelemetryControl {
 
     _subscriptions.add(
       player.stream.buffering.listen((buffering) {
-        if (_disposed || _state.currentUri == null) return;
+        if (_disposed || !_trackMediaReady || _state.currentUri == null) return;
         if (buffering) {
           _emitState(_state.copyWith(status: PlaybackStatus.buffering));
         } else {
@@ -317,14 +319,17 @@ class LibmpvPlanBPlayerBackend implements PlaybackTelemetryControl {
 
     _subscriptions.add(
       player.stream.completed.listen((completed) {
-        if (_disposed || !completed) return;
+        if (_disposed || !_trackMediaReady || !completed ||
+            !player.state.completed) {
+          return;
+        }
         _emitState(_state.copyWith(status: PlaybackStatus.completed));
       }),
     );
 
     _subscriptions.add(
       player.stream.position.listen((position) {
-        if (_disposed) return;
+        if (_disposed || !_trackMediaReady) return;
         _emitState(_state.copyWith(position: position));
       }),
     );
@@ -378,17 +383,8 @@ class LibmpvPlanBPlayerBackend implements PlaybackTelemetryControl {
       }),
     );
 
-    _subscriptions.add(
-      player.stream.error.listen((errorText) {
-        if (_disposed || errorText.trim().isEmpty) return;
-        _emitState(
-          _state.copyWith(
-            status: PlaybackStatus.error,
-            errorMessage: errorText,
-          ),
-        );
-      }),
-    );
+    // media_kit derives stream.error from unscoped logs including optional
+    // decoders. Only a structured terminal event can fail a media open.
   }
 
   Future<void> _refreshTracks() async {
@@ -468,8 +464,85 @@ class LibmpvPlanBPlayerBackend implements PlaybackTelemetryControl {
     ];
   }
 
+  VoidCallback? _cancelOpening;
+
+  void cancelPendingOpen() {
+    // Invalidate even a request still preparing its track properties.
+    if (!_trackMediaReady) ++_trackMediaGeneration;
+    _cancelOpening?.call();
+  }
+
+  // Subscribe before stop/load, without draining media_kit's own event queue.
+  Future<void> _load(mk.Player player, mk.Media media, bool play) async {
+    final api = _native.mpv;
+    final client = api.mpv_create_client(_native.ctx, nullptr);
+    if (client == nullptr) throw StateError('mpv client unavailable');
+    final result = Completer<String?>();
+    int? entry;
+    var loaded = false;
+    var video = false;
+    void finish([String? failure]) {
+      if (!result.isCompleted) result.complete(failure);
+    }
+
+    void cancel() => finish();
+
+    _cancelOpening = cancel;
+    void drain(Pointer<Void> _) {
+      while (!result.isCompleted) {
+        final event = api.mpv_wait_event(client, 0).ref;
+        switch (event.event_id) {
+          case mpv.mpv_event_id.MPV_EVENT_NONE:
+            return;
+          case mpv.mpv_event_id.MPV_EVENT_START_FILE:
+            final start = event.data.cast<mpv.mpv_event_start_file>().ref;
+            entry = start.playlist_entry_id;
+            loaded = false;
+          case mpv.mpv_event_id.MPV_EVENT_FILE_LOADED:
+            if (entry == null) continue;
+            loaded = true;
+            if (video) finish();
+          case mpv.mpv_event_id.MPV_EVENT_END_FILE:
+            final end = event.data.cast<mpv.mpv_event_end_file>().ref;
+            if (entry != end.playlist_entry_id) continue;
+            if (end.reason == mpv.mpv_end_file_reason.MPV_END_FILE_REASON_ERROR) {
+              finish('mpv end-file error ${end.error}');
+            } else if (loaded) {
+              finish();
+            }
+            entry = null;
+        }
+      }
+    }
+
+    final wake = NativeCallable<Void Function(Pointer<Void>)>.listener(drain);
+    final params = player.stream.videoParams.listen((value) {
+      video = (value.w ?? 0) > 0;
+      if (loaded && video) finish();
+    });
+    final timer = Timer(const Duration(seconds: 10), () {
+      // A loaded audio-only file has no video parameters.
+      finish(loaded ? null : 'mpv open timeout');
+    });
+    try {
+      api.mpv_set_wakeup_callback(client, wake.nativeFunction, nullptr);
+      await player.open(media, play: play);
+      final failure = await result.future;
+      if (failure != null) throw StateError(failure);
+    } finally {
+      finish();
+      timer.cancel();
+      if (_cancelOpening == cancel) _cancelOpening = null;
+      api.mpv_set_wakeup_callback(client, nullptr, nullptr);
+      api.mpv_destroy(client);
+      wake.close();
+      await params.cancel();
+    }
+  }
+
   @override
   Future<void> open(MediaOpenRequest request) async {
+    cancelPendingOpen();
     final player = _ensureReady();
     final generation = ++_trackMediaGeneration;
     _trackMediaReady = false;
@@ -492,7 +565,8 @@ class LibmpvPlanBPlayerBackend implements PlaybackTelemetryControl {
     await _native.setProperty('aid', 'auto');
     await _native.setProperty('sid', 'auto');
     if (_disposed || generation != _trackMediaGeneration) return;
-    await player.open(
+    await _load(
+      player,
       mk.Media(
         request.uri,
         httpHeaders: request.headers.isEmpty ? null : request.headers,
@@ -500,23 +574,15 @@ class LibmpvPlanBPlayerBackend implements PlaybackTelemetryControl {
             ? request.startPosition
             : null,
       ),
-      play: request.autoPlay,
+      request.autoPlay,
     );
     if (_disposed || generation != _trackMediaGeneration) return;
     await refreshTargetPeak();
     if (_disposed || generation != _trackMediaGeneration) return;
     _trackMediaReady = true;
+    _emitState(_state.copyWith(position: player.state.position));
     await _refreshTracks();
 
-    // Wait briefly for initial decoded video parameters so callers can sync
-    // filter chains immediately once dimensions settle.
-    try {
-      await player.stream.videoParams
-          .firstWhere((params) => (params.w ?? 0) > 0)
-          .timeout(const Duration(seconds: 10));
-    } catch (_) {
-      // Non-fatal: audio-only or slow network streams still emit properties.
-    }
     if (_disposed || generation != _trackMediaGeneration) return;
 
     for (final subPath in request.externalSubtitles) {
@@ -536,6 +602,8 @@ class LibmpvPlanBPlayerBackend implements PlaybackTelemetryControl {
 
   PlayerBackendConfig? _peakConfig;
   int _peakRevision = 0;
+  String _displayDiagnostics = 'unavailable';
+  String get displayDiagnostics => _displayDiagnostics;
 
   @visibleForTesting
   Future<void> bindTargetPeak(
@@ -571,8 +639,20 @@ class LibmpvPlanBPlayerBackend implements PlaybackTelemetryControl {
     }
     if (_disposed || revision != _peakRevision) return;
     try {
-      await setEngineProperty('target-peak', config.resolveTargetPeak(hdr));
+      final peak = config.resolveTargetPeak(hdr);
+      await setEngineProperty('target-peak', peak);
+      if (_disposed || revision != _peakRevision) return;
+      final mode = switch (hdr) {
+        true => 'G2084/P2020 HDR',
+        false => 'G22/P709 SDR',
+        null => 'Unknown',
+      };
+      final manual = config.mpvTargetPeak?.toString() == peak;
+      _displayDiagnostics = 'DXGI $mode target-peak=$peak override=$manual';
     } catch (_) {
+      if (!_disposed && revision == _peakRevision) {
+        _displayDiagnostics = 'DXGI target-peak write failed';
+      }
       // A VO teardown may race the write. The next configured VO reapplies it.
     }
   }
@@ -808,6 +888,7 @@ class LibmpvPlanBPlayerBackend implements PlaybackTelemetryControl {
   @override
   Future<void> stop() async {
     if (!_initialized || _disposed) return;
+    cancelPendingOpen();
     _trackMediaGeneration++;
     _trackMediaReady = false;
     await _player?.stop();
@@ -1057,6 +1138,7 @@ class LibmpvPlanBPlayerBackend implements PlaybackTelemetryControl {
   Future<void> _dispose({required bool releaseSurfaceHost}) async {
     if (_disposed) return;
     _disposed = true;
+    cancelPendingOpen();
     _telemetryTimer?.cancel();
     for (final sub in _subscriptions) {
       await sub.cancel();

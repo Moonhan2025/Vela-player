@@ -1313,6 +1313,7 @@ void main() {
       final expectedUnresolved =
           manifest.components.where((c) => c.license == 'unresolved').length;
       expect(copied, contains('=== Vela 启动诊断摘要 ==='));
+      expect(copied, contains('display = unavailable'));
       expect(copied, contains('--- 增强状态'));
       expect(copied, contains('弹幕服务: 未配置'));
       expect(copied, contains('运行时来源: 本地自备目录'));

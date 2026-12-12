@@ -48,7 +48,15 @@ class Win32PlanBSurfaceHost
   Future<bool?> queryHdrEnabled() async {
     if (_disposed) return null;
     try {
-      return await _channel.invokeMethod<bool>('getAdvancedColorEnabled');
+      final snapshot = await _channel.invokeMapMethod<String, Object?>(
+        'getDisplayColor',
+      );
+      // DXGI_COLOR_SPACE_TYPE. G22 P709 includes Advanced Color SDR.
+      return switch (snapshot?['colorSpace']) {
+        0 => false, // RGB_FULL_G22_NONE_P709
+        12 => true, // RGB_FULL_G2084_NONE_P2020
+        _ => null,
+      };
     } catch (_) {
       return null;
     }
