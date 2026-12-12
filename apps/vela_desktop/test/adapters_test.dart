@@ -154,6 +154,13 @@ chain_1_rife=no
       expect(backend.properties['video-sync'], 'audio');
       expect(backend.properties['interpolation'], 'no');
 
+      final before = backend.propertyWrites;
+      expect((await engine.switchSlot(1)).succeeded, isTrue);
+      expect(backend.propertyWrites,before,reason:'unchanged RIFE should not rewrite sync');
+      await dllFile.rename(p.join(tempDir.path,'moved'));
+      expect((await engine.switchSlot(1)).succeeded,isTrue,reason:'use session DLL check');
+      await File(p.join(tempDir.path,'moved')).rename(dllFile.path);
+
       // Simulate mpv disabling filter aji and verify self-healing rebuild.
       backend.emitLog(
         BackendLogEntry(
@@ -634,6 +641,7 @@ class _FakeQualityPlayerBackend implements PlayerBackend {
   final _telemetryController = StreamController<PlaybackTelemetry>.broadcast();
   final _logController = StreamController<BackendLogEntry>.broadcast();
 
+  int propertyWrites = 0;
   final Map<String, String> properties = <String, String>{};
   final List<List<String>> commands = <List<String>>[];
 
@@ -690,6 +698,7 @@ class _FakeQualityPlayerBackend implements PlayerBackend {
 
   @override
   Future<void> setEngineProperty(String name, String value) async {
+    propertyWrites++;
     properties[name] = value;
   }
 

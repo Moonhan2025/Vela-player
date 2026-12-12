@@ -48,6 +48,32 @@ class DiagnosticsPane extends StatefulWidget {
 }
 
 class _DiagnosticsPaneState extends State<DiagnosticsPane> {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) widget.controller.setDiagnosticsVisible(true);
+    });
+  }
+
+  @override
+  void didUpdateWidget(DiagnosticsPane oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller) {
+      scheduleMicrotask(() {
+        oldWidget.controller.setDiagnosticsVisible(false);
+        if (mounted) widget.controller.setDiagnosticsVisible(true);
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    final controller = widget.controller;
+    scheduleMicrotask(() => controller.setDiagnosticsVisible(false));
+    super.dispose();
+  }
+
   bool _copying = false;
   String? _copyMessage;
   late final Future<StartupEnvironmentSnapshot> _snapshot = _loadSnapshot();

@@ -15,6 +15,7 @@ write(0, read('lib/src/ui/vela_shell_page.dart')
   .replace('void _onTick(Duration elapsed) {','void _onTick(Duration elapsed) { probeTicks++;')
   +'\nint probeTicks = 0;\n');
 const backend = read('lib/src/playback/libmpv_plan_b_player_backend.dart');
+const verify = backend.includes('void _syncTelemetryTimer()');
 const start = backend.includes('void _syncTelemetryTimer()') ? '_syncTelemetryTimer();' :
   backend.match(/_telemetryTimer = Timer\.periodic[^]*?\n    \}\);/)[0];
 write(1,backend.replace('Future<String> _readProp(String key) async {',`
@@ -25,6 +26,7 @@ write(1,backend.replace('Future<String> _readProp(String key) async {',`
     ${start}
   }
   void stopProbe() => _telemetryTimer?.cancel();
+  void transition(PlaybackStatus status) => _emitState(_state.copyWith(status: status));
   Future<String> _readProp(String key) async { reads++; return '';
 `));
 write(2, "import 'package:vela_desktop/src/playback/v0107_probe_backend.dart';\n"+
@@ -49,6 +51,10 @@ void main() {
         await tester.pump(const Duration(microseconds:6250));
       }
       print('status=$status ticks=$probeTicks reads=\${b.reads}');
+      if (${verify}) {
+        expect(probeTicks, 0);
+        expect(b.reads, 0);
+      }
       b.stopProbe();
     }
     await sample(PlaybackStatus.idle);
@@ -84,7 +90,30 @@ void main() {
       }
     }
     expect(images,isNotEmpty);
+    if (${verify}) expect(images.length, greaterThan(2));
     await drag.up();
+    ${verify ? `
+    final b = LibmpvPlanBPlayerBackend(surfaceHost:_FakeSurfaceHost());
+    b.probe(PlaybackStatus.playing);
+    await tester.pump(const Duration(seconds:1));
+    expect(b.reads,0);
+    b.setTelemetryObserved(true);
+    await tester.pump();
+    expect(b.reads,13);
+    await tester.pump(const Duration(seconds:1));
+    expect(b.reads,39);
+    b.transition(PlaybackStatus.paused);
+    await tester.pump(const Duration(seconds:1));
+    expect(b.reads,39);
+    b.transition(PlaybackStatus.playing);
+    await tester.pump(const Duration(milliseconds:500));
+    expect(b.reads,52);
+    b.setTelemetryObserved(false);
+    await tester.pump(const Duration(seconds:1));
+    expect(b.reads,52);
+    b.stopProbe();
+    print('playing / observed / paused / resumed / closed reads=0 / 39 / 39 / 52 / 52');
+    ` : ''}
     await tester.pumpWidget(const SizedBox());
     await tester.pump(const Duration(milliseconds:100));
   });

@@ -101,6 +101,7 @@ class VelaPlayerController extends ChangeNotifier {
     AppSettingsStore? settingsStore,
     SingleInstanceStartupService? startupService,
     StartupBatchScheduler? scheduleStartupBatch,
+    bool? enableLocalFontProbe,
     this._droppedFilesStream,
     BangumiSearchClient? bangumiSearchClient,
     BangumiTitleMatcher? titleMatcher,
@@ -115,7 +116,9 @@ class VelaPlayerController extends ChangeNotifier {
     Future<void> Function()? onRequestSystemSleep,
     Directory? screenshotDirectory,
     Directory? screenshotFallbackDirectory,
-  }) : _settingsStore = settingsStore ?? AppSettingsStore(persistToDisk: false) {
+  }) : enableLocalFontProbe = enableLocalFontProbe ??
+           !(kDebugMode && Platform.environment.containsKey('FLUTTER_TEST')),
+       _settingsStore = settingsStore ?? AppSettingsStore(persistToDisk: false) {
     displayInfoCoordinator = DisplayInfoCoordinator(
       historyStore: historyStore,
       searchClient: bangumiSearchClient,
@@ -240,6 +243,9 @@ class VelaPlayerController extends ChangeNotifier {
   Future<void> jumpToNextDanmakuBurst() => danmakuSessionCoordinator.jumpToNextDanmakuBurst();
 
   final MediaSourceProvider mediaProvider;
+  // Fake-clock widget tests use synthetic paths and cannot await filesystem
+  // events. File integration tests opt in explicitly.
+  final bool enableLocalFontProbe;
   final MediaIdentityResolver identityResolver;
   LocalWatchHistoryStore get historyStore => playbackQueueCoordinator.historyStore;
   HomeShelfCoordinator<RecentWatchEntry> get homeShelf => playbackQueueCoordinator.homeShelf;
@@ -441,6 +447,22 @@ class VelaPlayerController extends ChangeNotifier {
   PlaybackState get playbackState => _playbackState;
   ValueListenable<PlaybackState> get playbackPositionListenable =>
       _playbackPositionNotifier;
+  bool _diagnosticsVisible = false;
+  bool get diagnosticsVisible => _diagnosticsVisible;
+
+  void setDiagnosticsVisible(bool visible) {
+    if (_disposed || visible == _diagnosticsVisible) return;
+    _diagnosticsVisible = visible;
+    notifyListeners();
+  }
+
+  void observeTelemetry(bool observed) {
+    final backend = playerBackend;
+    if (!_disposed && backend is PlaybackTelemetryControl) {
+      backend.setTelemetryObserved(observed);
+    }
+  }
+
   PlaybackTelemetry get telemetry => _telemetry;
   ValueListenable<PlaybackTelemetry> get telemetryListenable =>
       _telemetryNotifier;
@@ -917,9 +939,9 @@ class VelaPlayerController extends ChangeNotifier {
 
   Future<void> setAutoLoadSiblingFonts(bool enabled) => _updateSubtitlePresentation(
     (current) => current.copyWith(autoLoadSiblingFonts: enabled),
-    (config) => _setSubtitleProperty(
+    (config) async => _setSubtitleProperty(
       'sub-fonts-dir',
-      _siblingFontsDirectory(_currentItemIsOpen ? _currentItem : null, config),
+      await _siblingFontsDirectory(_currentItemIsOpen ? _currentItem : null, config),
     ),
   );
 
@@ -946,23 +968,25 @@ class VelaPlayerController extends ChangeNotifier {
     }
   }
 
-  String _siblingFontsDirectory(MediaItem? item, SubtitlePresentationConfig config) {
-    if (!config.autoLoadSiblingFonts || item?.kind != MediaSourceKind.localFile) {
+  Future<String> _siblingFontsDirectory(MediaItem? item, SubtitlePresentationConfig config) async {
+    if (!enableLocalFontProbe || !config.autoLoadSiblingFonts || item?.kind != MediaSourceKind.localFile) {
       return '';
     }
     final parent = Directory(p.dirname(p.absolute(item!.locator)));
     try {
-      final candidates = parent.listSync(followLinks: false)
-          .whereType<Directory>()
-          .where((entry) => p.basename(entry.path).toLowerCase() == 'fonts')
-          .toList()..sort((a, b) => a.path.compareTo(b.path));
-      if (candidates.isNotEmpty) {
-        final physicalParent = parent.resolveSymbolicLinksSync();
-        for (final candidate in candidates) {
-          final physical = candidate.resolveSymbolicLinksSync();
-          if (p.equals(p.join(physicalParent, p.basename(candidate.path)), physical)) {
-            return p.normalize(physical).replaceAll('\\', '/');
-          }
+      // A single case-insensitive probe on Windows. Keep mixed-case
+      // directory support on case-sensitive file systems.
+      final candidates = Platform.isWindows
+          ? [Directory(p.join(parent.path, 'Fonts'))]
+          : await parent.list(followLinks: false)
+              .where((e) => e is Directory && p.basename(e.path).toLowerCase() == 'fonts')
+              .cast<Directory>().toList();
+      for (final candidate in candidates) {
+        if (!await candidate.exists()) continue;
+        final physicalParent = await parent.resolveSymbolicLinks();
+        final physical = await candidate.resolveSymbolicLinks();
+        if (p.equals(p.join(physicalParent, p.basename(candidate.path)), physical)) {
+          return p.normalize(physical).replaceAll('\\', '/');
         }
       }
     } on FileSystemException {
@@ -977,7 +1001,7 @@ class VelaPlayerController extends ChangeNotifier {
     for (final (name, value) in [
       ('sub-scale', '${config.scale}'),
       ('sub-pos', '${config.verticalPos}'),
-      ('sub-fonts-dir', _siblingFontsDirectory(item, config)),
+      ('sub-fonts-dir', await _siblingFontsDirectory(item, config)),
     ]) {
       if (!_isCurrentMediaSession(generation)) return;
       await _setSubtitleProperty(name, value);
@@ -1427,6 +1451,7 @@ class VelaPlayerController extends ChangeNotifier {
       final backendConfig = PlayerBackendConfig.windowsPlanB(
         libmpvPath: libmpvPath,
         hwdec: hwdec,
+        mpvTargetPeak: runtimeConfig.mpvTargetPeak,
         logLevel: runtimeConfig.mpvLogLevel,
       );
 

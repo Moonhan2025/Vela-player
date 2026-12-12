@@ -136,6 +136,10 @@ class EnhancementCoordinator {
     if (_disposed) return;
     _slotSubscription ??= qualityEngine.activeSlotStream.listen((slot) {
       if (_disposed) return;
+      final backend = _playerBackend;
+      if (backend is PlaybackTelemetryControl && backend.currentState.hasMedia) {
+        unawaited(backend.pollTelemetry());
+      }
       _publishActiveSlot(slot);
       _syncFilterFailure();
       if (_qualityTransitions == 0) unawaited(_restoreHwdecPolicy());

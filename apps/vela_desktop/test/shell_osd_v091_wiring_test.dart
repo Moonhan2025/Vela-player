@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:ui' show AppExitResponse;
+import 'dart:ui' as ui show Image;
 
 // ignore: deprecated_member_use
 import 'package:flutter/gestures.dart';
@@ -500,8 +501,10 @@ void main() {
         await controller.openMediaItem(_item, showToast: false);
         await tester.pump(const Duration(milliseconds: 120));
 
+        expect(backend.observing, isFalse);
         await tester.sendKeyEvent(LogicalKeyboardKey.keyT);
         await tester.pump();
+        expect(backend.observing, isTrue);
         await tester.sendKeyEvent(LogicalKeyboardKey.pageDown);
         await tester.pump();
 
@@ -521,6 +524,13 @@ void main() {
         expect(controllerNotifications, 0);
         expect(find.text('01:23 / 24:00'), findsWidgets);
         expect(find.text('47.952'), findsOneWidget);
+        await tester.sendKeyEvent(LogicalKeyboardKey.keyT);
+        await tester.pump();
+        expect(backend.observing, isFalse);
+        controller.setDiagnosticsVisible(true);
+        expect(backend.observing, isTrue);
+        controller.setDiagnosticsVisible(false);
+        expect(backend.observing, isFalse);
       },
     );
 
@@ -593,15 +603,24 @@ void main() {
         expect(thumbService.cancelCount, greaterThanOrEqualTo(1));
         expect(cardFinder, findsNothing);
 
-        // Fail-open when service returns null: compact bubble renders cleanly.
+        // Revisiting the same second reuses the resident texture.
+        final count = thumbService.requests.length;
         thumbService.returnNull = true;
         await mouse.moveTo(seekRect.center);
+        await tester.pump();
+        expect(cardFinder, findsOneWidget);
+        expect(thumbService.requests.length, count);
+        await mouse.moveTo(const Offset(100, 100));
+        await tester.pump();
+
+        // Fail-open for an uncached second.
+        await mouse.moveTo(seekRect.center + Offset(seekRect.width / 4, 0));
         await tester.runAsync(() async {
           await Future<void>.delayed(const Duration(milliseconds: 30));
         });
         await tester.pump();
         expect(cardFinder, findsNothing);
-        expect(find.text('12:00'), findsOneWidget);
+        expect(find.text('18:00'), findsOneWidget);
 
         // Media change syncs setMediaSource.
         await controller.openMediaItem(_item2, showToast: false);
@@ -792,7 +811,7 @@ void main() {
       },
     );
     testWidgets(
-      'seekbar uses exact 1s and 2s buckets with deterministic pointer timing',
+      'seekbar refines keyframes to exact seconds after 180ms with deterministic pointer timing',
       (tester) async {
         final thumbnails = _FakeThumbnailPreviewService()..returnNull = true;
         final controller = await _mountThumbnailShell(tester, thumbnails);
@@ -817,7 +836,8 @@ void main() {
           timeStamp: const Duration(milliseconds: 40),
         );
         expect(thumbnails.requests.last.step, 2);
-        await tester.pump(const Duration(milliseconds: 150));
+        expect(thumbnails.requests.last.exact,isFalse);
+        await tester.pump(const Duration(milliseconds: 179));
         expect(thumbnails.requests.last.step, 2);
         await tester.pump(const Duration(milliseconds: 1));
         expect(thumbnails.requests.last, (
@@ -839,20 +859,20 @@ void main() {
           atSecond(232.25),
           timeStamp: const Duration(milliseconds: 420),
         );
-        expect(thumbnails.requests.last.step, 1);
+        expect(thumbnails.requests.last.exact, isFalse);
         await drag.moveTo(
           atSecond(234.25),
           timeStamp: const Duration(milliseconds: 539),
         );
         expect(thumbnails.requests.last.step, 2);
-        await tester.pump(const Duration(milliseconds: 151));
+        await tester.pump(const Duration(milliseconds: 180));
         expect(thumbnails.requests.last, (
           position: const Duration(milliseconds: 234250),
           step: 1,
           exact: true,
         ));
         await drag.up();
-        expect(thumbnails.requests.map((r) => r.exact), everyElement(isTrue));
+        expect(thumbnails.requests.map((r) => r.exact), containsAllInOrder([false,true,false,true]));
       },
     );
 
@@ -916,7 +936,7 @@ void main() {
         timeStamp: const Duration(milliseconds: 70));
       await tester.pump();
       final count = thumbnails.requests.length;
-      await tester.pump(const Duration(milliseconds: 151));
+      await tester.pump(const Duration(milliseconds: 180));
       await mouse.up();
       expect(thumbnails.requests, hasLength(count));
     });
@@ -941,11 +961,15 @@ void main() {
         expect(decoder.events, isEmpty);
 
         await setEnabled(true);
-        await tester.pump();
+        await tester.pump(const Duration(milliseconds:1499));
+        expect(decoder.events,isEmpty);
+        await tester.pump(const Duration(milliseconds:1));
         expect(decoder.events, ['open ${_item.locator}']);
 
         await controller.openMediaItem(_item2, showToast: false);
         await tester.pump();
+        expect(decoder.events.last,'close');
+        await tester.pump(const Duration(milliseconds:1500));
         expect(decoder.events, [
           'open ${_item.locator}',
           'close',
@@ -958,7 +982,7 @@ void main() {
         expect(decoder.isOpen, isFalse);
 
         await controller.openMediaItem(_item, showToast: false);
-        await tester.pump();
+        await tester.pump(const Duration(milliseconds:1500));
         await setEnabled(false);
         await tester.pump();
         expect(decoder.events.length, 6);
@@ -966,7 +990,7 @@ void main() {
         expect(decoder.isOpen, isFalse);
 
         await setEnabled(true);
-        await tester.pump();
+        await tester.pump(const Duration(milliseconds:1500));
         expect(decoder.isOpen, isTrue);
         await tester.pumpWidget(const SizedBox.shrink());
         expect(decoder.events.length, 8);
@@ -974,6 +998,104 @@ void main() {
         expect(decoder.isOpen, isFalse);
       },
     );
+
+    testWidgets('texture LRU touches, evicts and disposes at each session boundary', (tester) async {
+      final thumbnails = _FakeThumbnailPreviewService();
+      final c = await _mountThumbnailShell(tester, thumbnails);
+      await c.openMediaItem(_item, showToast: false);
+      await tester.pump(const Duration(milliseconds: 120));
+      final rect = tester.getRect(find.byKey(const ValueKey('osd-seekbar')));
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      await mouse.addPointer(location: Offset.zero);
+      addTearDown(mouse.removePointer);
+      var t = 0;
+      Future<ui.Image> visit(int i) async {
+        await mouse.moveTo(rect.center + Offset(i * 4, 0),
+            timeStamp: Duration(milliseconds: t += 150));
+        await tester.pump();
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+        await tester.pump();
+        return tester.widget<RawImage>(find.descendant(
+            of: find.byKey(const ValueKey('seekbar-thumbnail-preview-card')),
+            matching: find.byType(RawImage))).image!;
+      }
+      final images = [for (var i = 0; i < 32; i++) await visit(i)];
+      expect(images.toSet(), hasLength(32));
+      expect(await visit(0), same(images.first));
+      await visit(32);
+      expect(images[1].debugDisposed, isTrue);
+      expect(images.first.debugDisposed, isFalse);
+      await c.openMediaItem(_item2, showToast: false);
+      await tester.pump(const Duration(milliseconds: 120));
+      expect(images.every((i) => i.debugDisposed), isTrue);
+      final onDisable = await visit(1);
+      Future<void> enable(bool value) => c.setPlaybackPreferences(
+          c.playbackPreferencesNotifier.value.copyWith(seekThumbnailPreviewEnabled: value));
+      await enable(false);
+      await tester.pump();
+      expect(onDisable.debugDisposed, isTrue);
+      await enable(true);
+      await tester.pump();
+      final onHome = await visit(2);
+      await c.closeCurrentMedia();
+      await tester.pump();
+      expect(onHome.debugDisposed, isTrue);
+      await c.openMediaItem(_item, showToast: false);
+      await tester.pump(const Duration(milliseconds: 120));
+      final onDispose = await visit(3);
+      await tester.pumpWidget(const SizedBox());
+      expect(onDispose.debugDisposed, isTrue);
+    });
+
+    testWidgets('late moving frame never replaces the settled exact texture', (tester) async {
+      final thumbnails = _FakeThumbnailPreviewService();
+      final c = await _mountThumbnailShell(tester, thumbnails);
+      await c.openMediaItem(_item, showToast: false);
+      await tester.pump(const Duration(milliseconds: 120));
+      final rect = tester.getRect(find.byKey(const ValueKey('osd-seekbar')));
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      await mouse.addPointer(location: Offset.zero);
+      addTearDown(mouse.removePointer);
+      thumbnails.coarseGate = Completer<void>();
+      await mouse.moveTo(rect.center);
+      await mouse.moveTo(rect.center + const Offset(30, 0),
+          timeStamp: const Duration(milliseconds: 40));
+      expect(thumbnails.requests.last.exact, isFalse);
+      await tester.pump(const Duration(milliseconds: 180));
+      expect(thumbnails.requests.last.exact, isTrue);
+      Future<ui.Image> image() async {
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+        await tester.pump();
+        return tester.widget<RawImage>(find.descendant(
+          of: find.byKey(const ValueKey('seekbar-thumbnail-preview-card')),
+          matching: find.byType(RawImage))).image!;
+      }
+      final exact = await image();
+      thumbnails.coarseGate!.complete();
+      await tester.pump();
+      expect(await image(), same(exact));
+      expect(exact.debugDisposed, isFalse);
+    });
+
+    testWidgets('low memory and pause suppress scheduled warmup', (tester) async {
+      final decoder = _RecordingShellFrameDecoder();
+      final service = DefaultThumbnailPreviewService(decoder: decoder);
+      addTearDown(service.dispose);
+      final controller = await _mountThumbnailShell(tester,service);
+      await controller.setLowMemoryMode(true);
+      await controller.openMediaItem(_item, showToast:false);
+      await tester.pump(const Duration(seconds:2));
+      expect(decoder.events,isEmpty);
+      await controller.setLowMemoryMode(false);
+      await tester.pump(const Duration(seconds:1));
+      await controller.playerBackend.pause();
+      await tester.pump(const Duration(seconds:2));
+      expect(decoder.events,isEmpty);
+      await controller.playerBackend.play();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds:1500));
+      expect(decoder.isOpen,isTrue);
+    });
 
     for (final updating in [false, true]) {
       testWidgets(
@@ -984,7 +1106,7 @@ void main() {
           addTearDown(service.dispose);
           final controller = await _mountThumbnailShell(tester, service);
           await controller.openMediaItem(_item, showToast: false);
-          await tester.pump();
+          await tester.pump(const Duration(milliseconds:1500));
           expect(decoder.isOpen, isTrue);
 
           final release = Completer<void>();
@@ -1312,6 +1434,7 @@ class _FakeThumbnailPreviewService implements ThumbnailPreviewService {
   int get requestCount => requests.length;
   int cancelCount = 0;
   int disposeCalls = 0;
+  Completer<void>? coarseGate;
   bool returnNull = false;
 
   @override
@@ -1328,6 +1451,7 @@ class _FakeThumbnailPreviewService implements ThumbnailPreviewService {
     bool immediate = false,
   }) async {
     requests.add((position: position, step: bucketStepSeconds, exact: exact));
+    if (!exact) await coarseGate?.future;
     if (returnNull) return null;
     const w = 168;
     const h = 94;
@@ -1460,7 +1584,14 @@ class _FakeSurfaceHost implements NativeVideoSurfaceHost {
   }
 }
 
-class _FakePlayerBackend implements PlayerBackend {
+class _FakePlayerBackend implements PlaybackTelemetryControl {
+  bool observing = false;
+  @override
+  void setTelemetryObserved(bool observed) => observing = observed;
+
+  @override
+  Future<PlaybackTelemetry?> pollTelemetry() async => null;
+
   _FakePlayerBackend() : surfaceHost = _FakeSurfaceHost();
 
   @override

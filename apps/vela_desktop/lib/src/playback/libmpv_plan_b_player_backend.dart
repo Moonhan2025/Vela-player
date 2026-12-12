@@ -9,7 +9,7 @@ import 'package:vela_core/vela_core.dart';
 
 /// [PlayerBackend] implementation powered by `libmpv` via `package:media_kit`
 /// running in Windows Plan B (`vo=gpu-next`, `gpu-api=vulkan`, `wid`).
-class LibmpvPlanBPlayerBackend implements PlayerBackend {
+class LibmpvPlanBPlayerBackend implements PlaybackTelemetryControl {
   LibmpvPlanBPlayerBackend({
     required this.surfaceHost,
     this.mpvDanmakuEnabled = false,
@@ -85,6 +85,7 @@ class LibmpvPlanBPlayerBackend implements PlayerBackend {
 
   mk.Player? _player;
   Timer? _telemetryTimer;
+  bool _observed = false;
   PlaybackState _state = const PlaybackState();
   Map<String, String> _appliedSubtitleGuardOptions = const <String, String>{};
   String _vo = 'gpu-next';
@@ -242,6 +243,8 @@ class LibmpvPlanBPlayerBackend implements PlayerBackend {
     // Plan B (vo=gpu-next into a foreign wid). Pre-create it in idle and rebuild
     // once so playback starts on a healthy video output.
     await _hardenInitialVideoOutput();
+    await bindTargetPeak(config, (property, listener) =>
+        _native.observeProperty(property, listener));
 
     if (mpvDanmakuEnabled) {
       await _setupClassicDanmaku();
@@ -266,11 +269,25 @@ class LibmpvPlanBPlayerBackend implements PlayerBackend {
       }
     });
     _emitState(_state.copyWith(status: PlaybackStatus.idle));
+  }
 
-    _telemetryTimer = Timer.periodic(_telemetryInterval, (_) {
+  @override
+  void setTelemetryObserved(bool observed) {
+    if (_disposed || observed == _observed) return;
+    _observed = observed;
+    _syncTelemetryTimer();
+    if (observed && _state.isPlaying) unawaited(pollTelemetry());
+  }
+
+  void _syncTelemetryTimer() {
+    if (!_initialized || _disposed || !_observed || !_state.isPlaying) {
+      _telemetryTimer?.cancel();
+      _telemetryTimer = null;
+      return;
+    }
+    _telemetryTimer ??= Timer.periodic(_telemetryInterval, (_) {
       unawaited(pollTelemetry());
     });
-    await pollTelemetry();
   }
 
   void _attachStreamListeners(mk.Player player) {
@@ -486,6 +503,8 @@ class LibmpvPlanBPlayerBackend implements PlayerBackend {
       play: request.autoPlay,
     );
     if (_disposed || generation != _trackMediaGeneration) return;
+    await refreshTargetPeak();
+    if (_disposed || generation != _trackMediaGeneration) return;
     _trackMediaReady = true;
     await _refreshTracks();
 
@@ -513,6 +532,49 @@ class LibmpvPlanBPlayerBackend implements PlayerBackend {
       ),
     );
     await pollTelemetry();
+  }
+
+  PlayerBackendConfig? _peakConfig;
+  int _peakRevision = 0;
+
+  @visibleForTesting
+  Future<void> bindTargetPeak(
+    PlayerBackendConfig config,
+    Future<void> Function(String, Future<void> Function(String)) observe,
+  ) async {
+    _peakConfig = config;
+    final host = surfaceHost;
+    if (host is DisplayColorHost) {
+      _subscriptions.add(host.displayChanges.listen((_) => unawaited(refreshTargetPeak())));
+    }
+    for (final name in ['vo-configured', 'current-vo']) {
+      try {
+        await observe(name, (_) => refreshTargetPeak());
+      } catch (_) {
+        // Older players may not expose both notifications.
+      }
+    }
+    await refreshTargetPeak();
+  }
+
+  @visibleForTesting
+  Future<void> refreshTargetPeak() async {
+    final config = _peakConfig;
+    if (_disposed || config == null) return;
+    final revision = ++_peakRevision;
+    final host = surfaceHost;
+    bool? hdr;
+    try {
+      if (host is DisplayColorHost) hdr = await host.queryHdrEnabled();
+    } catch (_) {
+      // Leave unknown outputs on mpv's automatic policy.
+    }
+    if (_disposed || revision != _peakRevision) return;
+    try {
+      await setEngineProperty('target-peak', config.resolveTargetPeak(hdr));
+    } catch (_) {
+      // A VO teardown may race the write. The next configured VO reapplies it.
+    }
   }
 
   Future<void> _hardenInitialVideoOutput() async {
@@ -879,23 +941,18 @@ class LibmpvPlanBPlayerBackend implements PlayerBackend {
   }
 
   /// Polls live `libmpv` properties into [telemetryStream].
+  @override
   Future<PlaybackTelemetry?> pollTelemetry() async {
     if (_disposed || !_initialized || _polling) return null;
     _polling = true;
     try {
-      final vo = await _readProp('vo');
-      final currentVo = await _readProp('current-vo');
-      final gpuApi = await _readProp('gpu-api');
-      final hwdec = await _readProp('hwdec');
-      final hwdecCurrent = await _readProp('hwdec-current');
-      final vf = await _readProp('vf');
-      final videoSync = await _readProp('video-sync');
-      final interp = await _readProp('interpolation');
-      final fpsRaw = await _readProp('estimated-vf-fps');
-      final dropsRaw = await _readProp('frame-drop-count');
-      final decDropsRaw = await _readProp('decoder-frame-drop-count');
-      final wRaw = await _readProp('video-out-params/w');
-      final hRaw = await _readProp('video-out-params/h');
+      final [vo, currentVo, gpuApi, hwdec, hwdecCurrent, vf, videoSync,
+        interp, fpsRaw, dropsRaw, decDropsRaw, wRaw, hRaw] =
+          await Future.wait(const [
+            'vo', 'current-vo', 'gpu-api', 'hwdec', 'hwdec-current', 'vf',
+            'video-sync', 'interpolation', 'estimated-vf-fps', 'frame-drop-count',
+            'decoder-frame-drop-count', 'video-out-params/w', 'video-out-params/h',
+          ].map(_readProp));
       if (_classicDanmakuReady) {
         final countRaw = await _readProp(
           'user-data/uosc_danmaku/danmaku-count',
@@ -960,7 +1017,9 @@ class LibmpvPlanBPlayerBackend implements PlayerBackend {
   }
 
   void _emitState(PlaybackState next) {
+    final changed = _state.isPlaying != next.isPlaying;
     _state = next;
+    if (changed) _syncTelemetryTimer();
     if (!_stateController.isClosed) {
       _stateController.add(next);
     }

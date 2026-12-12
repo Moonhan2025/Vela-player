@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:ui';
 
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
@@ -193,39 +192,33 @@ class _BangumiRebindDialogState extends State<BangumiRebindDialog> {
           insetPadding: const EdgeInsets.symmetric(horizontal: 32, vertical: 28),
           child: ClipRRect(
             borderRadius: VelaVisualTokensFlutterX.dialogRadius,
-            child: BackdropFilter(
-              filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
-              child: Container(
-                width: 560,
-                constraints: const BoxConstraints(maxHeight: 620),
-                padding: const EdgeInsets.all(18),
-                decoration: BoxDecoration(
-                  color: tokens.surfaceColor.withValues(alpha: 0.94),
-                  borderRadius: VelaVisualTokensFlutterX.dialogRadius,
-                  border: Border.all(
-                    color: tokens.hairlineBorderColor,
-                    width: 1.0,
-                  ),
-                ),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: <Widget>[
-                    _buildHeader(accent, manualBinding),
-                    const SizedBox(height: 12),
-                    _buildSearchBar(tokens, accent),
-                    const SizedBox(height: 12),
-                    if (_errorText != null) _buildErrorBanner(_errorText!),
-                    Flexible(
-                      child: SizedBox(
-                        height: _resultViewportHeight,
-                        child: _buildViewport(accent, currentSubjectId),
-                      ),
+            child: Container(
+              width: 560,
+              constraints: const BoxConstraints(maxHeight: 620),
+              padding: const EdgeInsets.all(18),
+              decoration: BoxDecoration(
+                color: tokens.overlaySurfaceColor,
+                borderRadius: VelaVisualTokensFlutterX.dialogRadius,
+                border: tokens.overlayBorder,
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  _buildHeader(accent, manualBinding),
+                  const SizedBox(height: 12),
+                  _buildSearchBar(tokens, accent),
+                  const SizedBox(height: 12),
+                  if (_errorText != null) _buildErrorBanner(_errorText!),
+                  Flexible(
+                    child: SizedBox(
+                      height: _resultViewportHeight,
+                      child: _buildViewport(accent, currentSubjectId),
                     ),
-                    const SizedBox(height: 12),
-                    _buildFooter(tokens, manualBinding),
-                  ],
-                ),
+                  ),
+                  const SizedBox(height: 12),
+                  _buildFooter(tokens, manualBinding),
+                ],
               ),
             ),
           ),

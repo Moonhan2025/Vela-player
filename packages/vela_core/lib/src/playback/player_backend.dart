@@ -2,6 +2,12 @@ import 'package:meta/meta.dart';
 
 import 'surface_host.dart';
 
+/// Optional demand control for backends that poll native metrics.
+abstract interface class PlaybackTelemetryControl implements PlayerBackend {
+  void setTelemetryObserved(bool observed);
+  Future<PlaybackTelemetry?> pollTelemetry();
+}
+
 /// Lifecycle and transport status of [PlayerBackend].
 enum PlaybackStatus {
   uninitialized,

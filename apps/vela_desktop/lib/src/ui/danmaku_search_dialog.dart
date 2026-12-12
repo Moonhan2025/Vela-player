@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:ui';
 
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
@@ -274,193 +273,190 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
       insetPadding: const EdgeInsets.symmetric(horizontal: 32, vertical: 28),
       child: ClipRRect(
         borderRadius: BorderRadius.circular(16),
-        child: BackdropFilter(
-          filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
-          child: Container(
-            width: 560,
-            constraints: const BoxConstraints(maxHeight: 600),
-            padding: const EdgeInsets.all(18),
-            decoration: BoxDecoration(
-              color: const Color(0xEA14161D),
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(color: const Color(0x32FFFFFF), width: 1.0),
-            ),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: <Widget>[
-                Row(
-                  children: <Widget>[
-                    Icon(
-                      Icons.manage_search_rounded,
-                      color: _accent,
-                      size: 20,
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: <Widget>[
-                          const Text(
-                            '搜索并绑定弹幕',
-                            style: TextStyle(
-                              color: Colors.white,
-                              fontSize: 15,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                          Text(
-                            widget.triggeredAutomatically
-                                ? '未能自动匹配当前片源弹幕，请通过弹幕服务手动选番绑定'
-                                : '通过弹幕服务搜索番剧并绑定单集弹幕 (Ctrl+D)',
-                            style: const TextStyle(
-                              color: Colors.white54,
-                              fontSize: 11.5,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    IconButton(
-                      tooltip: '关闭',
-                      onPressed: () => Navigator.of(context).pop(false),
-                      icon: const Icon(
-                        Icons.close_rounded,
-                        color: Colors.white60,
-                        size: 18,
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 12),
-                Row(
-                  children: <Widget>[
-                    Expanded(
-                      child: TextField(
-                        controller: _keywordCtrl,
-                        autofocus: true,
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 13,
-                        ),
-                        textInputAction: TextInputAction.search,
-                        onSubmitted: (_) => unawaited(_runAnimeSearch()),
-                        decoration: InputDecoration(
-                          isDense: true,
-                          filled: true,
-                          fillColor: const Color(0xFF0D0F14),
-                          hintText: '输入番剧名称（中文 / 罗马音 / 英文别名）…',
-                          hintStyle: const TextStyle(
-                            color: Colors.white38,
-                            fontSize: 12.5,
-                          ),
-                          contentPadding: const EdgeInsets.symmetric(
-                            horizontal: 12,
-                            vertical: 10,
-                          ),
-                          border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(10),
-                            borderSide: const BorderSide(
-                              color: Color(0x28FFFFFF),
-                            ),
-                          ),
-                          enabledBorder: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(10),
-                            borderSide: const BorderSide(
-                              color: Color(0x28FFFFFF),
-                            ),
-                          ),
-                          focusedBorder: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(10),
-                            borderSide: BorderSide(
-                              color: _accent,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    FilledButton.icon(
-                      style: FilledButton.styleFrom(
-                        backgroundColor: _accent,
-                        foregroundColor: Colors.white,
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 14,
-                          vertical: 11,
-                        ),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(10),
-                        ),
-                      ),
-                      onPressed: _loading ? null : _runAnimeSearch,
-                      icon: const Icon(Icons.search_rounded, size: 16),
-                      label: const Text('搜索'),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 12),
-                if (_selectedAnime != null)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 8),
-                    child: Row(
+        child: Container(
+          width: 560,
+          constraints: const BoxConstraints(maxHeight: 600),
+          padding: const EdgeInsets.all(18),
+          decoration: BoxDecoration(
+            color: VelaAppearanceScope.of(context).overlaySurfaceColor,
+            borderRadius: BorderRadius.circular(16),
+            border: VelaAppearanceScope.of(context).overlayBorder,
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              Row(
+                children: <Widget>[
+                  Icon(
+                    Icons.manage_search_rounded,
+                    color: _accent,
+                    size: 20,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: <Widget>[
-                        TextButton.icon(
-                          onPressed: _loading || _binding
-                              ? null
-                              : _backToAnimeList,
-                          icon: const Icon(Icons.arrow_back_rounded, size: 15),
-                          label: const Text('返回番剧列表'),
+                        const Text(
+                          '搜索并绑定弹幕',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 15,
+                            fontWeight: FontWeight.w700,
+                          ),
                         ),
-                        const SizedBox(width: 6),
-                        Expanded(
-                          child: Text(
-                            _selectedAnime!.animeTitle,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              color: _accent,
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.w600,
-                            ),
+                        Text(
+                          widget.triggeredAutomatically
+                              ? '未能自动匹配当前片源弹幕，请通过弹幕服务手动选番绑定'
+                              : '通过弹幕服务搜索番剧并绑定单集弹幕 (Ctrl+D)',
+                          style: const TextStyle(
+                            color: Colors.white54,
+                            fontSize: 11.5,
                           ),
                         ),
                       ],
                     ),
                   ),
-                if (_selectedAnime != null)
-                  _buildEpisodeCalibrationHint(_selectedAnime!),
-                if (_errorText != null)
-                  Container(
-                    margin: const EdgeInsets.only(bottom: 8),
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 8,
+                  IconButton(
+                    tooltip: '关闭',
+                    onPressed: () => Navigator.of(context).pop(false),
+                    icon: const Icon(
+                      Icons.close_rounded,
+                      color: Colors.white60,
+                      size: 18,
                     ),
-                    decoration: BoxDecoration(
-                      color: const Color(0x28FFCA58),
-                      borderRadius: BorderRadius.circular(8),
-                      border: Border.all(color: const Color(0x66FFCA58)),
-                    ),
-                    child: Text(
-                      _errorText!,
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              Row(
+                children: <Widget>[
+                  Expanded(
+                    child: TextField(
+                      controller: _keywordCtrl,
+                      autofocus: true,
                       style: const TextStyle(
-                        color: Color(0xFFFFCA58),
-                        fontSize: 12,
+                        color: Colors.white,
+                        fontSize: 13,
+                      ),
+                      textInputAction: TextInputAction.search,
+                      onSubmitted: (_) => unawaited(_runAnimeSearch()),
+                      decoration: InputDecoration(
+                        isDense: true,
+                        filled: true,
+                        fillColor: const Color(0xFF0D0F14),
+                        hintText: '输入番剧名称（中文 / 罗马音 / 英文别名）…',
+                        hintStyle: const TextStyle(
+                          color: Colors.white38,
+                          fontSize: 12.5,
+                        ),
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 10,
+                        ),
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(10),
+                          borderSide: const BorderSide(
+                            color: Color(0x28FFFFFF),
+                          ),
+                        ),
+                        enabledBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(10),
+                          borderSide: const BorderSide(
+                            color: Color(0x28FFFFFF),
+                          ),
+                        ),
+                        focusedBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(10),
+                          borderSide: BorderSide(
+                            color: _accent,
+                          ),
+                        ),
                       ),
                     ),
                   ),
-                // Fixed-height result viewport: rows can never grow the modal
-                // and re-center it (that was the visible top-edge jump). The
-                // Flexible wrapper only kicks in on short windows so the dialog
-                // shrinks instead of overflowing.
-                Flexible(
-                  child: SizedBox(
-                    height: _resultViewportHeight,
-                    child: _buildResultViewport(),
+                  const SizedBox(width: 8),
+                  FilledButton.icon(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: _accent,
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 11,
+                      ),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                    ),
+                    onPressed: _loading ? null : _runAnimeSearch,
+                    icon: const Icon(Icons.search_rounded, size: 16),
+                    label: const Text('搜索'),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              if (_selectedAnime != null)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Row(
+                    children: <Widget>[
+                      TextButton.icon(
+                        onPressed: _loading || _binding
+                            ? null
+                            : _backToAnimeList,
+                        icon: const Icon(Icons.arrow_back_rounded, size: 15),
+                        label: const Text('返回番剧列表'),
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          _selectedAnime!.animeTitle,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: _accent,
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
-              ],
-            ),
+              if (_selectedAnime != null)
+                _buildEpisodeCalibrationHint(_selectedAnime!),
+              if (_errorText != null)
+                Container(
+                  margin: const EdgeInsets.only(bottom: 8),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 8,
+                  ),
+                  decoration: BoxDecoration(
+                    color: const Color(0x28FFCA58),
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: const Color(0x66FFCA58)),
+                  ),
+                  child: Text(
+                    _errorText!,
+                    style: const TextStyle(
+                      color: Color(0xFFFFCA58),
+                      fontSize: 12,
+                    ),
+                  ),
+                ),
+              // Fixed-height result viewport: rows can never grow the modal
+              // and re-center it (that was the visible top-edge jump). The
+              // Flexible wrapper only kicks in on short windows so the dialog
+              // shrinks instead of overflowing.
+              Flexible(
+                child: SizedBox(
+                  height: _resultViewportHeight,
+                  child: _buildResultViewport(),
+                ),
+              ),
+            ],
           ),
         ),
       ),

@@ -595,77 +595,74 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
     }
     return ClipRRect(
       borderRadius: BorderRadius.circular(14),
-      child: BackdropFilter(
-        filter: ui.ImageFilter.blur(sigmaX: 18, sigmaY: 18),
-        child: Container(
-          width: 340,
-          constraints: const BoxConstraints(maxHeight: 340),
-          padding: const EdgeInsets.all(14),
-          decoration: BoxDecoration(
-            color: const Color(0xD6151821),
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: const Color(0x26FFFFFF)),
+      child: Container(
+        width: 340,
+        constraints: const BoxConstraints(maxHeight: 340),
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          color: VelaAppearanceScope.of(context).overlaySurfaceColor,
+          borderRadius: BorderRadius.circular(14),
+          border: VelaAppearanceScope.of(context).overlayBorder,
+        ),
+        child: switch (_openPopover) {
+          _OsdPopover.tracks => _TracksPopover(
+            controller: ctrl,
           ),
-          child: switch (_openPopover) {
-            _OsdPopover.tracks => _TracksPopover(
-              controller: ctrl,
-            ),
-            _OsdPopover.speed => _SpeedPopover(
-              controller: ctrl,
-              onOpenSettings: widget.onOpenSettings == null
-                  ? null
-                  : () {
-                      _setOpenPopover(_OsdPopover.none);
-                      widget.onOpenSettings!();
-                    },
-            ),
-            _OsdPopover.danmaku => _DanmakuSettingsPopover(
-              controller: ctrl,
-              onClosePopover: _requestClosePopover,
-            ),
-            _OsdPopover.aspect => ValueListenableBuilder<VideoAspectPreset>(
-              valueListenable: ctrl.videoAspectPresetNotifier,
-              builder: (context, current, _) => SingleChildScrollView(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    const Text('画面比例'),
-                    for (final preset in VideoAspectPreset.values)
-                      _TrackOptionTile(
-                        title: preset.displayLabel,
-                        selected: preset == current,
-                        onTap: () {
-                          _requestClosePopover();
-                          unawaited(ctrl.setVideoAspectPreset(preset));
-                        },
-                      ),
-                  ],
-                ),
+          _OsdPopover.speed => _SpeedPopover(
+            controller: ctrl,
+            onOpenSettings: widget.onOpenSettings == null
+                ? null
+                : () {
+                    _setOpenPopover(_OsdPopover.none);
+                    widget.onOpenSettings!();
+                  },
+          ),
+          _OsdPopover.danmaku => _DanmakuSettingsPopover(
+            controller: ctrl,
+            onClosePopover: _requestClosePopover,
+          ),
+          _OsdPopover.aspect => ValueListenableBuilder<VideoAspectPreset>(
+            valueListenable: ctrl.videoAspectPresetNotifier,
+            builder: (context, current, _) => SingleChildScrollView(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const Text('画面比例'),
+                  for (final preset in VideoAspectPreset.values)
+                    _TrackOptionTile(
+                      title: preset.displayLabel,
+                      selected: preset == current,
+                      onTap: () {
+                        _requestClosePopover();
+                        unawaited(ctrl.setVideoAspectPreset(preset));
+                      },
+                    ),
+                ],
               ),
             ),
-            _OsdPopover.sendStyle => _SendStylePopover(
-              fontSize: _sendFontSize,
-              mode: _sendMode,
-              colorArgb: _selectedColorArgb,
-              onFontSize: (value) {
-                widget.onUserInteraction();
-                setState(() => _sendFontSize = value);
-              },
-              onMode: (mode) {
-                widget.onUserInteraction();
-                setState(() => _sendMode = mode);
-              },
-              onColor: (color) {
-                widget.onUserInteraction();
-                setState(() => _selectedColorArgb = color);
-              },
-            ),
-            _OsdPopover.quality ||
-            _OsdPopover.volume ||
-            _OsdPopover.none =>
-              const SizedBox.shrink(),
-          },
-        ),
+          ),
+          _OsdPopover.sendStyle => _SendStylePopover(
+            fontSize: _sendFontSize,
+            mode: _sendMode,
+            colorArgb: _selectedColorArgb,
+            onFontSize: (value) {
+              widget.onUserInteraction();
+              setState(() => _sendFontSize = value);
+            },
+            onMode: (mode) {
+              widget.onUserInteraction();
+              setState(() => _sendMode = mode);
+            },
+            onColor: (color) {
+              widget.onUserInteraction();
+              setState(() => _selectedColorArgb = color);
+            },
+          ),
+          _OsdPopover.quality ||
+          _OsdPopover.volume ||
+          _OsdPopover.none =>
+            const SizedBox.shrink(),
+        },
       ),
     );
   }

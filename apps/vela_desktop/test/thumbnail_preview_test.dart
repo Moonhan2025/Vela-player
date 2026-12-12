@@ -173,6 +173,23 @@ void main() {
       },
     );
 
+    test('same session publishes decoded moving bucket despite newer pending input', () async {
+      final gate=Completer<void>();
+      final started=Completer<void>();
+      final decoder=_FakeThumbnailFrameDecoder()..onDecodeHook=(position) async {
+        if(position.inSeconds==2){started.complete();await gate.future;}
+      };
+      final service=DefaultThumbnailPreviewService(decoder:decoder);
+      addTearDown(service.dispose);
+      await service.setMediaSource('test.mkv');
+      final first=service.requestScrubThumbnail(const Duration(seconds:2),exact:false);
+      await started.future;
+      final second=service.requestScrubThumbnail(const Duration(seconds:4),exact:false);
+      gate.complete();
+      expect((await first)?.bucketSeconds,2);
+      expect((await second)?.bucketSeconds,4);
+    });
+
     test('passes exact by default and preserves an explicit false', () async {
       final decoder = _FakeThumbnailFrameDecoder();
       final service = DefaultThumbnailPreviewService(decoder: decoder);

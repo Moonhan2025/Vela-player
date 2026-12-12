@@ -1,5 +1,11 @@
 import 'package:meta/meta.dart';
 
+/// Optional, read-only display capability. Null means detection failed.
+abstract interface class DisplayColorHost implements NativeVideoSurfaceHost {
+  Future<bool?> queryHdrEnabled();
+  Stream<void> get displayChanges;
+}
+
 /// Rendering integration mode between the Flutter UI overlay and video output.
 enum VideoSurfaceMode {
   /// Windows Plan B: independent native Win32 Vulkan `wid` window positioned

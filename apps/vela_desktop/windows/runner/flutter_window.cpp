@@ -25,6 +25,53 @@ constexpr UINT_PTR kWindowGeometryTimerId = 0xB18;
 constexpr UINT kFileDragLeaveMessage = WM_APP + 0x119;
 constexpr UINT kStartupEnvProbeCompleteMessage = WM_APP + 0x11A;
 
+// Map this window's GDI monitor to an active display target. A topology
+// change can invalidate the snapshot between calls. Unknown stays unknown.
+std::optional<bool> ReadAdvancedColor(HWND window) {
+  MONITORINFOEXW info{};
+  info.cbSize = sizeof(info);
+  const auto monitor = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
+  if (!monitor || !GetMonitorInfoW(monitor, &info)) return std::nullopt;
+
+  UINT32 path_count = 0;
+  UINT32 mode_count = 0;
+  if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &path_count,
+                                  &mode_count) != ERROR_SUCCESS) {
+    return std::nullopt;
+  }
+  std::vector<DISPLAYCONFIG_PATH_INFO> paths(path_count);
+  std::vector<DISPLAYCONFIG_MODE_INFO> modes(mode_count);
+  if (QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &path_count, paths.data(),
+                         &mode_count, modes.data(), nullptr) != ERROR_SUCCESS) {
+    return std::nullopt;
+  }
+  std::optional<bool> enabled;
+  for (UINT32 i = 0; i < path_count; ++i) {
+    const auto& path = paths[i];
+    DISPLAYCONFIG_SOURCE_DEVICE_NAME source{};
+    source.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+    source.header.size = sizeof(source);
+    source.header.adapterId = path.sourceInfo.adapterId;
+    source.header.id = path.sourceInfo.id;
+    if (DisplayConfigGetDeviceInfo(&source.header) != ERROR_SUCCESS ||
+        _wcsicmp(source.viewGdiDeviceName, info.szDevice) != 0) {
+      continue;
+    }
+    DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO color{};
+    color.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO;
+    color.header.size = sizeof(color);
+    color.header.adapterId = path.targetInfo.adapterId;
+    color.header.id = path.targetInfo.id;
+    if (DisplayConfigGetDeviceInfo(&color.header) != ERROR_SUCCESS) {
+      return std::nullopt;
+    }
+    const bool current = color.advancedColorEnabled != 0;
+    if (enabled && *enabled != current) return std::nullopt;  // Mixed clones.
+    enabled = current;
+  }
+  return enabled;
+}
+
 struct StartupEnvProbePayload {
   uint64_t request_id = 0;
   flutter::EncodableMap env_map;
@@ -377,6 +424,15 @@ void FlutterWindow::SetupSurfaceChannel() {
       [this](const flutter::MethodCall<flutter::EncodableValue>& call,
              std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>
                  result) {
+        if (call.method_name() == "getAdvancedColorEnabled") {
+          const auto enabled = ReadAdvancedColor(GetHandle());
+          if (enabled.has_value()) {
+            result->Success(flutter::EncodableValue(*enabled));
+          } else {
+            result->Success();
+          }
+          return;
+        }
         if (call.method_name() == "getWid") {
           const auto wid = static_cast<int64_t>(
               reinterpret_cast<intptr_t>(video_host_.GetHandle()));
@@ -1099,6 +1155,9 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  if (message == WM_DISPLAYCHANGE && surface_channel_) {
+    surface_channel_->InvokeMethod("onDisplayChanged", nullptr);
+  }
   if (message == WM_DROPFILES) {
     HandleDropFiles(reinterpret_cast<HDROP>(wparam));
     return 0;

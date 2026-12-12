@@ -29,6 +29,7 @@ class VelaRuntimeConfig {
     required this.danmuApiEndpoint,
     required this.danmuApiLauncherPath,
     this.danmakuRenderer = defaultDanmakuRenderer,
+    this.mpvTargetPeak,
     this.mpvLogFile = '',
     this.mpvLogLevel = BackendLogLevel.warn,
     this.danmuServers = const <({String url, String label})>[],
@@ -63,6 +64,7 @@ class VelaRuntimeConfig {
 
   /// Optional machine-local mpv log mirror for diagnostics/evidence.
   final String mpvLogFile;
+  final int? mpvTargetPeak;
 
   /// Minimum mpv log severity mirrored into the in-app diagnostics and the
   /// media_kit log stream. The `log-file` mirror itself is always verbose.
@@ -218,6 +220,7 @@ class VelaRuntimeConfig {
           Platform.environment['VELA_DANMAKU_RENDERER'],
         ]),
       ),
+      mpvTargetPeak: json['mpvTargetPeak'] is int ? json['mpvTargetPeak'] as int : null,
       mpvLogFile: _resolveOptionalPath(
         _firstNonEmpty(<String?>[
           json['mpvLogFile'] as String?,

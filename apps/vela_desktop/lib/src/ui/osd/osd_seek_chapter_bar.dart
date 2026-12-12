@@ -38,14 +38,17 @@ typedef _PreviewBucket = ({int position, int step});
 class _HeatmapSeekBarState extends State<_HeatmapSeekBar> {
   static const _movementWindow = Duration(milliseconds: 120);
   static const _fastTravel = Duration(seconds: 3);
-  static const _settleDelay = Duration(milliseconds: 151);
+  static const _settleDelay = Duration(milliseconds: 180);
 
   double? _hoverFraction;
   double? _dragFraction;
   ui.Image? _previewImage;
   _PreviewBucket? _previewBucket;
   _PreviewBucket? _activeRequestBucket;
+  int _session = 0;
   int _requestGeneration = 0;
+  int _displayedGeneration = 0;
+  final _images = <_PreviewBucket, ui.Image>{};
   int _previewStep = 1;
   Timer? _settleTimer;
   final _recentPositions = <({Duration time, Duration position})>[];
@@ -58,29 +61,36 @@ class _HeatmapSeekBarState extends State<_HeatmapSeekBar> {
       oldWidget.thumbnailService?.cancelPending();
       _hoverFraction = null;
       _dragFraction = null;
-      _clearPreview();
+      _clearPreview(release: true);
     } else if (oldWidget.osdVisible && !widget.osdVisible) {
       _hoverFraction = null;
       _dragFraction = null;
-      _clearPreview();
+      _clearPreview(release: !widget.previewEnabled);
     } else if (oldWidget.previewEnabled && !widget.previewEnabled) {
-      _clearPreview();
+      _clearPreview(release: true);
     }
   }
 
   @override
   void dispose() {
-    _clearPreview();
+    _clearPreview(release: true);
     super.dispose();
   }
 
-  void _clearPreview() {
+  void _clearPreview({bool release = false}) {
+    _session++;
     _requestGeneration++;
     _activeRequestBucket = null;
     _resetPreviewMovement();
     widget.thumbnailService?.cancelPending();
     _previewBucket = null;
-    _replacePreviewImage(null);
+    _previewImage = null;
+    if (release) {
+      for (final image in _images.values) {
+        image.dispose();
+      }
+      _images.clear();
+    }
   }
 
   void _resetPreviewMovement() {
@@ -90,10 +100,15 @@ class _HeatmapSeekBarState extends State<_HeatmapSeekBar> {
     _previewStep = 1;
   }
 
-  void _replacePreviewImage(ui.Image? next) {
-    final prev = _previewImage;
-    _previewImage = next;
-    if (prev != null && !identical(prev, next)) prev.dispose();
+  // The LRU owns every image, including the one shown by RawImage.
+  void _display(_PreviewBucket key, ui.Image image, int generation) {
+    final previous = _images.remove(key);
+    if (previous != null && !identical(previous, image)) previous.dispose();
+    _images[key] = image;
+    _displayedGeneration = generation;
+    _previewBucket = key;
+    _previewImage = image;
+    if (_images.length > 32) _images.remove(_images.keys.first)!.dispose();
   }
 
   void _onPreviewMoved(
@@ -118,13 +133,10 @@ class _HeatmapSeekBarState extends State<_HeatmapSeekBar> {
       (sample) => time - sample.time >= _movementWindow,
     );
     if (_recentPositions.isEmpty) _previewStep = 1;
-    final crossedBucket =
-        _recentPositions.isNotEmpty &&
-        _recentPositions.last.position.inSeconds != position.inSeconds;
     final travelledFast = _recentPositions.any(
       (sample) => (position - sample.position).abs() > _fastTravel,
     );
-    if (travelledFast || (scrubbing && crossedBucket)) _previewStep = 2;
+    if (travelledFast || scrubbing) _previewStep = 2;
     _recentPositions.add((time: time, position: position));
 
     _settleTimer?.cancel();
@@ -147,37 +159,48 @@ class _HeatmapSeekBarState extends State<_HeatmapSeekBar> {
     Duration position, {
     required bool immediate,
   }) {
-    final step = _previewStep;
+    final fine = (position: position.inSeconds, step: 1);
+    final step = _images.containsKey(fine) ? 1 : _previewStep;
     final bucket = (position: (position.inSeconds ~/ step) * step, step: step);
     if (_activeRequestBucket == bucket) return;
     final gen = ++_requestGeneration;
-    if (_previewBucket == bucket && _previewImage != null) {
+    final cached = _images[bucket];
+    if (cached != null) {
       _activeRequestBucket = null;
+      if (_previewBucket != bucket) {
+        setState(() => _display(bucket, cached, gen));
+      } else {
+        _displayedGeneration = gen;
+      }
       service.cancelPending();
       return;
     }
     _activeRequestBucket = bucket;
     unawaited(
-      _fetchAndDecodeThumbnail(service, position, gen, bucket, immediate),
+      _fetchAndDecodeThumbnail(service, position, _session, gen, bucket, immediate),
     );
   }
 
   Future<void> _fetchAndDecodeThumbnail(
     ThumbnailPreviewService service,
     Duration position,
+    int session,
     int gen,
     _PreviewBucket bucket,
     bool immediate,
   ) async {
+    bool stale() => !mounted || session != _session ||
+        gen < _displayedGeneration ||
+        (bucket.step == 1 && gen != _requestGeneration);
+
     try {
       final result = await service.requestThumbnail(
         position,
-        exact: true,
+        exact: bucket.step == 1,
         bucketStepSeconds: bucket.step,
         immediate: immediate,
       );
-      if (!mounted ||
-          gen != _requestGeneration ||
+      if (stale() ||
           result == null ||
           result.width <= 0 ||
           result.height <= 0 ||
@@ -193,14 +216,11 @@ class _HeatmapSeekBarState extends State<_HeatmapSeekBar> {
         completer.complete,
       );
       final decoded = await completer.future;
-      if (!mounted || gen != _requestGeneration) {
+      if (stale()) {
         decoded.dispose();
         return;
       }
-      setState(() {
-        _previewBucket = bucket;
-        _replacePreviewImage(decoded);
-      });
+      setState(() => _display(bucket, decoded, gen));
     } catch (_) {
       // Keep the last usable image if the preview service or pixel decode fails.
     } finally {

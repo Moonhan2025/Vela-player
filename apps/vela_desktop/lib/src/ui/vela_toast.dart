@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:ui';
 
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
@@ -168,88 +167,82 @@ class _VelaLeftSlideToastState extends State<VelaLeftSlideToast>
           constraints: const BoxConstraints(minWidth: 200, maxWidth: 480),
           child: ClipRRect(
             borderRadius: BorderRadius.circular(12),
-            child: BackdropFilter(
-              filter: ImageFilter.blur(sigmaX: 14, sigmaY: 14),
-              child: Container(
-                padding: const EdgeInsets.fromLTRB(12, 10, 16, 10),
-                decoration: BoxDecoration(
-                  color: const Color(0xAD18191C),
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(
-                    color: const Color(0x453A3E48),
-                    width: 1.0,
-                  ),
-                ),
-                child: IntrinsicHeight(
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: <Widget>[
-                      Container(
-                        width: 4.5,
-                        decoration: BoxDecoration(
-                          color: accent,
-                          borderRadius: BorderRadius.circular(99),
-                        ),
+            child: Container(
+              padding: const EdgeInsets.fromLTRB(12, 10, 16, 10),
+              decoration: BoxDecoration(
+                color: tokens.overlaySurfaceColor,
+                borderRadius: BorderRadius.circular(12),
+                border: tokens.overlayBorder,
+              ),
+              child: IntrinsicHeight(
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: <Widget>[
+                    Container(
+                      width: 4.5,
+                      decoration: BoxDecoration(
+                        color: accent,
+                        borderRadius: BorderRadius.circular(99),
                       ),
-                      const SizedBox(width: 11),
-                      Flexible(
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: <Widget>[
+                    ),
+                    const SizedBox(width: 11),
+                    Flexible(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          Text(
+                            msg.title,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w700,
+                              height: 1.25,
+                            ),
+                          ),
+                          if (msg.subtitle != null &&
+                              msg.subtitle!.trim().isNotEmpty) ...<Widget>[
+                            const SizedBox(height: 2),
                             Text(
-                              msg.title,
+                              msg.subtitle!,
                               maxLines: 2,
                               overflow: TextOverflow.ellipsis,
                               style: const TextStyle(
-                                color: Colors.white,
-                                fontSize: 13.5,
-                                fontWeight: FontWeight.w700,
+                                color: Color(0xFFDCE0E8),
+                                fontSize: 11.5,
                                 height: 1.25,
                               ),
                             ),
-                            if (msg.subtitle != null &&
-                                msg.subtitle!.trim().isNotEmpty) ...<Widget>[
-                              const SizedBox(height: 2),
-                              Text(
-                                msg.subtitle!,
-                                maxLines: 2,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  color: Color(0xFFDCE0E8),
-                                  fontSize: 11.5,
-                                  height: 1.25,
-                                ),
-                              ),
-                            ],
                           ],
+                        ],
+                      ),
+                    ),
+                    if (hasAction) ...[
+                      const SizedBox(width: 10),
+                      Center(
+                        child: TextButton(
+                          onPressed: () {
+                            if (_anim.status == AnimationStatus.reverse || _anim.isDismissed) return;
+                            _hideTimer?.cancel();
+                            unawaited(_anim.reverse());
+                            msg.onAction?.call();
+                          },
+                          style: TextButton.styleFrom(
+                            foregroundColor: tokens.accentColor,
+                            side: BorderSide(color: tokens.accentColor.withValues(alpha: 0.45)),
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                            minimumSize: Size.zero,
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            textStyle: const TextStyle(fontSize: 11.5),
+                          ),
+                          child: Text(msg.actionLabel!),
                         ),
                       ),
-                      if (hasAction) ...[
-                        const SizedBox(width: 10),
-                        Center(
-                          child: TextButton(
-                            onPressed: () {
-                              if (_anim.status == AnimationStatus.reverse || _anim.isDismissed) return;
-                              _hideTimer?.cancel();
-                              unawaited(_anim.reverse());
-                              msg.onAction?.call();
-                            },
-                            style: TextButton.styleFrom(
-                              foregroundColor: tokens.accentColor,
-                              side: BorderSide(color: tokens.accentColor.withValues(alpha: 0.45)),
-                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                              minimumSize: Size.zero,
-                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                              textStyle: const TextStyle(fontSize: 11.5),
-                            ),
-                            child: Text(msg.actionLabel!),
-                          ),
-                        ),
-                      ],
                     ],
-                  ),
+                  ],
                 ),
               ),
             ),

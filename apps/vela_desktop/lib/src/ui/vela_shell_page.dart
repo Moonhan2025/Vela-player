@@ -191,6 +191,7 @@ class _VelaShellPageState extends State<VelaShellPage>
   Duration _lastSyncedThumbDuration = Duration.zero;
   Future<void>? _thumbnailSourceChange;
   Future<void> Function()? _thumbnailBeforeShutdown;
+  Timer? _prewarmTimer;
   String? _prewarmedThumbLocator;
   bool _thumbnailExiting = false;
   late final AppLifecycleListener _thumbnailLifecycle;
@@ -226,6 +227,7 @@ class _VelaShellPageState extends State<VelaShellPage>
     WidgetsBinding.instance.addObserver(this);
     FocusManager.instance.addListener(_syncImeWithFocus);
     _ticker = createTicker(_onTick);
+    _statsOverlayMode.addListener(_syncFrameTicker);
     _syncFrameTicker();
     _lastIsPip = widget.controller.windowState.isPip;
     widget.controller.addListener(_onControllerChanged);
@@ -355,6 +357,9 @@ class _VelaShellPageState extends State<VelaShellPage>
     if (oldWidget.controller != widget.controller) {
       final previous = oldWidget.controller;
       final current = widget.controller;
+      _prewarmTimer?.cancel();
+      _prewarmedThumbLocator = null;
+      previous.observeTelemetry(false);
       previous.removeListener(_onControllerChanged);
       previous.displayInfoListenable.removeListener(_homeCovers.persistRecentTitle);
       previous.skipSuggestionListenable.removeListener(_onSkipSuggestionChanged);
@@ -416,6 +421,8 @@ class _VelaShellPageState extends State<VelaShellPage>
     _osdVisible.dispose();
     _homeCovers.dispose();
     _shortcutDispatcher.dispose();
+    _statsOverlayMode.removeListener(_syncFrameTicker);
+    widget.controller.observeTelemetry(false);
     _ticker.dispose();
     _uiFps.dispose();
     _frameClock.dispose();
@@ -448,12 +455,12 @@ class _VelaShellPageState extends State<VelaShellPage>
         _statsOverlayMode.value != MediaStatsOverlayMode.hidden) {
       _statsOverlayMode.value = MediaStatsOverlayMode.hidden;
     }
+    _syncFrameTicker();
     final visibilityChanged = mediaVisible != _lastMediaVisible;
     if (mediaVisible != _lastMediaVisible || isPlaying != _lastIsPlaying) {
       _lastMediaVisible = mediaVisible;
       _lastIsPlaying = isPlaying;
       if (visibilityChanged) {
-        _syncFrameTicker();
         if (!mediaVisible) {
           _shortcutDispatcher.cancelHeldShortcuts();
           if (_splashDone) unawaited(_homeCovers.backfillHomeCovers());
@@ -554,6 +561,7 @@ class _VelaShellPageState extends State<VelaShellPage>
     controller.playbackPreferencesNotifier.addListener(
       _syncThumbnailMediaSource,
     );
+    controller.runtimePreferencesListenable.addListener(_syncThumbnailMediaSource);
     controller.openingMediaNotifier.addListener(_syncThumbnailMediaSource);
     controller.selfUpdate.progress.addListener(_syncThumbnailMediaSource);
     _thumbnailBeforeShutdown ??= _releaseThumbnailsBeforeShutdown;
@@ -564,6 +572,7 @@ class _VelaShellPageState extends State<VelaShellPage>
     controller.playbackPreferencesNotifier.removeListener(
       _syncThumbnailMediaSource,
     );
+    controller.runtimePreferencesListenable.removeListener(_syncThumbnailMediaSource);
     controller.openingMediaNotifier.removeListener(_syncThumbnailMediaSource);
     controller.selfUpdate.progress.removeListener(_syncThumbnailMediaSource);
     final hook = _thumbnailBeforeShutdown;
@@ -590,6 +599,8 @@ class _VelaShellPageState extends State<VelaShellPage>
   }
 
   void _releaseThumbnailService() {
+    _prewarmTimer?.cancel();
+    _prewarmTimer = null;
     if (_ownsThumbnailService) {
       unawaited(_thumbnailService.dispose());
     } else {
@@ -622,14 +633,24 @@ class _VelaShellPageState extends State<VelaShellPage>
       );
     }
 
-    if (locator == null) {
-      _prewarmedThumbLocator = null;
-    } else if (service is DefaultThumbnailPreviewService &&
-        !ctrl.openingMediaNotifier.value.isOpening &&
-        _prewarmedThumbLocator != locator) {
-      _prewarmedThumbLocator = locator;
-      unawaited(service.prewarm());
-    }
+    final warmLocator = ctrl.playbackState.isPlaying &&
+            !ctrl.openingMediaNotifier.value.isOpening &&
+            !ctrl.runtimePreferencesListenable.value.lowMemoryMode
+        ? locator
+        : null;
+    if (_prewarmedThumbLocator == warmLocator) return;
+    _prewarmTimer?.cancel();
+    _prewarmTimer = null;
+    _prewarmedThumbLocator = warmLocator;
+    if (warmLocator == null || service is! DefaultThumbnailPreviewService) return;
+    _prewarmTimer = Timer(const Duration(milliseconds: 1500), () {
+      _prewarmTimer = null;
+      if (mounted && _lastSyncedThumbLocator == warmLocator &&
+          ctrl.playbackState.isPlaying &&
+          !ctrl.runtimePreferencesListenable.value.lowMemoryMode) {
+        unawaited(service.prewarm());
+      }
+    });
   }
 
   Future<void> _openDanmakuSearchDialog() async {
@@ -805,8 +826,14 @@ class _VelaShellPageState extends State<VelaShellPage>
   );
 
   void _syncFrameTicker() {
-    if (widget.controller.mediaVisible == _ticker.isActive) return;
-    if (widget.controller.mediaVisible) {
+    final ctrl = widget.controller;
+    final observing = ctrl.diagnosticsVisible ||
+        _statsOverlayMode.value != MediaStatsOverlayMode.hidden;
+    ctrl.observeTelemetry(observing && ctrl.mediaVisible);
+    final active = ctrl.mediaVisible && ctrl.playbackState.isPlaying &&
+        (observing || (ctrl.danmakuVisible && !ctrl.usesMpvDanmaku));
+    if (active == _ticker.isActive) return;
+    if (active) {
       _lastTick = Duration.zero;
       _fpsWindow = 0;
       _fpsFrames = 0;

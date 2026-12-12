@@ -334,10 +334,11 @@ void main() {
       }
       final popoverRoot = find.byKey(ValueKey<String>('popover-$popoverName'));
       expect(popoverRoot, findsOneWidget);
+      expect(find.descendant(of:popoverRoot,matching:find.byType(BackdropFilter)),findsNothing);
       return tester.getRect(
         find.descendant(
           of: popoverRoot,
-          matching: find.byType(BackdropFilter),
+          matching: find.byType(ClipRRect),
         ).first,
       );
     }

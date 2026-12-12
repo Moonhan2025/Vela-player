@@ -31,6 +31,12 @@ class AnimeJaNaiQualityEngine implements QualityProfileEngine {
   int _activeSlot = 0;
   bool _filterAttached = false;
   bool _filterFailed = false;
+  bool? _lastRife;
+  bool? _dllAvailable;
+
+  Future<bool> _hasRuntime(QualityRuntimeConfig config) async =>
+      _dllAvailable ??= await File(config.ajiDllPath).exists();
+
   bool _disposed = false;
   Future<void> _pendingEngineWork = Future<void>.value();
 
@@ -89,6 +95,7 @@ class AnimeJaNaiQualityEngine implements QualityProfileEngine {
     parsed.addAll(parseAnimeJaNaiConf(raw));
     final activeSpec = slotByIndex(_activeSlot);
     final contentChanged = _profileContent != raw;
+    _dllAvailable = null;
     _runtimeConfig = config;
     _profileContent = raw;
     _profileSignature = profileSignature(config, raw);
@@ -127,6 +134,7 @@ class AnimeJaNaiQualityEngine implements QualityProfileEngine {
 
   Future<void> _reassertAfterMediaOpen() async {
     if (_runtimeConfig == null || !_backend.currentState.hasMedia) return;
+    _lastRife = null;
     if (_filterFailed && _activeSlot == 0) {
       await _switchSlot(0);
       return;
@@ -165,7 +173,7 @@ class AnimeJaNaiQualityEngine implements QualityProfileEngine {
 
     final config = _runtimeConfig;
     final runtimeAvailable =
-        config != null && await File(config.ajiDllPath).exists();
+        config != null && await _hasRuntime(config);
     if (!runtimeAvailable && slotIndex != 0) {
       return QualitySwitchResult(
         targetSlot: slotIndex,
@@ -234,7 +242,7 @@ class AnimeJaNaiQualityEngine implements QualityProfileEngine {
   Future<QualitySwitchResult> _rebuildFilterChain(int slotIndex) async {
     final stopwatch = Stopwatch()..start();
     final config = _runtimeConfig;
-    if (config == null || !await File(config.ajiDllPath).exists()) {
+    if (config == null || !await _hasRuntime(config)) {
       if (slotIndex == 0) return _switchSlot(0);
       return QualitySwitchResult(
         targetSlot: slotIndex,
@@ -273,6 +281,8 @@ class AnimeJaNaiQualityEngine implements QualityProfileEngine {
 
   @override
   void markFilterFailed() {
+    _dllAvailable = null;
+    _lastRife = null;
     _filterFailed = true;
     _filterAttached = false;
   }
@@ -357,10 +367,13 @@ class AnimeJaNaiQualityEngine implements QualityProfileEngine {
   Future<void> _applyRifeSync(int slotIndex) async {
     final spec = slotByIndex(slotIndex);
     final isRife = spec?.usesRife ?? false;
+    if (_lastRife == isRife) return;
+    _lastRife = null;
     final props = RifeSyncPolicy.propertiesFor(isRifeEnabled: isRife);
     for (final entry in props.entries) {
       await _backend.setEngineProperty(entry.key, entry.value);
     }
+    _lastRife = isRife;
   }
 
   void _onBackendLog(BackendLogEntry entry) {

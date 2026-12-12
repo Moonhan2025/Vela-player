@@ -7,6 +7,10 @@ extension VelaVisualTokensFlutterX on VelaVisualTokens {
   Color get stageMaskColor => Color(stageMaskArgb);
   Color get surfaceColor => Color(surfaceArgb);
   Color get insetSurfaceColor => Color(insetSurfaceArgb);
+  Color get overlaySurfaceColor => oledPureBlack
+      ? const Color(0xF0000000)
+      : surfaceColor.withValues(alpha: 0.94);
+  Border get overlayBorder => Border.all(color: const Color(0x30FFFFFF));
   Color get hairlineBorderColor => Color(hairlineBorderArgb);
 
   static const controlRadius = BorderRadius.all(

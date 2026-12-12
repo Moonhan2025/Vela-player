@@ -28,6 +28,7 @@ void main() {
         danmuApiEndpoint: '',
         danmuApiLauncherPath: '',
       ),
+      enableLocalFontProbe: true,
       playerBackend: backend,
       qualityEngine: ControlCenterFakeQualityEngine(),
       danmakuPipeline: ControlCenterFakeDanmakuPipeline(),

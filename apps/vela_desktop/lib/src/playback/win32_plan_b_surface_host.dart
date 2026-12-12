@@ -31,7 +31,7 @@ final class FileDragHoverState {
 /// (`VELA_PLAN_B_VIDEO_HOST`) directly behind the DWM-transparent Flutter window
 /// and forwards native file drag and drop events.
 class Win32PlanBSurfaceHost
-    implements NativeVideoSurfaceHost, NativeWindowGeometry {
+    implements DisplayColorHost, NativeWindowGeometry {
   Win32PlanBSurfaceHost({
     this._channel = const MethodChannel('vela/plan_b_surface'),
   }) {
@@ -39,6 +39,20 @@ class Win32PlanBSurfaceHost
   }
 
   final MethodChannel _channel;
+  final _displayChanges = StreamController<void>.broadcast();
+
+  @override
+  Stream<void> get displayChanges => _displayChanges.stream;
+
+  @override
+  Future<bool?> queryHdrEnabled() async {
+    if (_disposed) return null;
+    try {
+      return await _channel.invokeMethod<bool>('getAdvancedColorEnabled');
+    } catch (_) {
+      return null;
+    }
+  }
   final StreamController<WindowStateSnapshot> _windowStateController =
       StreamController<WindowStateSnapshot>.broadcast();
   final StreamController<List<String>> _droppedFilesController =
@@ -77,6 +91,9 @@ class Win32PlanBSurfaceHost
 
   Future<dynamic> _handleNativeCall(MethodCall call) async {
     if (_disposed) return null;
+    if (call.method == 'onDisplayChanged' || call.method == 'onWindowGeometrySettled') {
+      _displayChanges.add(null);
+    }
     if (call.method == 'onFileDragStateChanged') {
       final raw = call.arguments;
       if (raw is Map<Object?, Object?> && raw['isDragging'] == true) {
@@ -395,6 +412,7 @@ class Win32PlanBSurfaceHost
     _disposed = true;
     _channel.setMethodCallHandler(null);
     _fileDragHover.dispose();
+    await _displayChanges.close();
     await _windowStateController.close();
     await _droppedFilesController.close();
   }

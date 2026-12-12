@@ -218,7 +218,13 @@ class DefaultThumbnailPreviewService implements ThumbnailPreviewService {
       return pending.completer.future;
     }
 
-    cancelPending();
+    // A moving keyframe already decoding is still useful. Only supersede
+    // the queued bucket. Explicit cancellation still fences the whole session.
+    if (inFlight != null && !inFlight.key.exact && immediate) {
+      _cancelPendingQueueOnly();
+    } else {
+      cancelPending();
+    }
     final request = _PendingThumbnailRequest(key, _sessionGeneration);
     _pendingSlot = request;
     if (delay <= Duration.zero) {
