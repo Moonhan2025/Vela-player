@@ -557,7 +557,13 @@ class _VelaShellPageState extends State<VelaShellPage>
     _syncThumbnailMediaSource();
   }
 
+  String _thumbnailDiagnostics() {
+    final service = _thumbnailService;
+    return service is DefaultThumbnailPreviewService ? service.diagnostics : 'external';
+  }
+
   void _listenForThumbnailChanges(VelaPlayerController controller) {
+    controller.readThumbnailDiagnostics = _thumbnailDiagnostics;
     controller.playbackPreferencesNotifier.addListener(
       _syncThumbnailMediaSource,
     );
@@ -569,6 +575,9 @@ class _VelaShellPageState extends State<VelaShellPage>
   }
 
   void _unlistenForThumbnailChanges(VelaPlayerController controller) {
+    if (controller.readThumbnailDiagnostics == _thumbnailDiagnostics) {
+      controller.readThumbnailDiagnostics = null;
+    }
     controller.playbackPreferencesNotifier.removeListener(
       _syncThumbnailMediaSource,
     );

@@ -1370,6 +1370,9 @@ void main() {
   });
 }
 
+Widget thumbnailShellApp(VelaShellPage shell) =>
+    MaterialApp(theme: velaDesktopTheme(), home: shell);
+
 Future<VelaPlayerController> _mountThumbnailShell(
   WidgetTester tester,
   ThumbnailPreviewService service,
@@ -1379,9 +1382,8 @@ Future<VelaPlayerController> _mountThumbnailShell(
   final controller = _buildController();
   addTearDown(controller.dispose);
   await tester.pumpWidget(
-    MaterialApp(
-      theme: velaDesktopTheme(),
-      home: VelaShellPage(
+    thumbnailShellApp(
+      VelaShellPage(
         controller: controller,
         startupArgs: const ['skip'],
         imeGuard: const NoopImeGuard(),
@@ -1391,6 +1393,24 @@ Future<VelaPlayerController> _mountThumbnailShell(
   );
   await tester.pump();
   return controller;
+}
+
+VelaPlayerController buildLocalThumbnailController(String runtimeRoot) {
+  final history = LocalWatchHistoryStore(persistToDisk: false);
+  final media = LocalFileMediaSourceProvider(historyStore: history);
+  return VelaPlayerController(
+    runtimeConfig: VelaRuntimeConfig(
+      ajiRuntimeRoot: runtimeRoot, animejanaiConfPath: '',
+      defaultHwdec: 'nvdec', defaultMediaDir: '',
+      danmuApiEndpoint: '', danmuApiLauncherPath: '',
+    ),
+    playerBackend: _FakePlayerBackend()..mediaDuration = const Duration(seconds: 60),
+    qualityEngine: _FakeQualityEngine(),
+    danmakuPipeline: _FakeDanmakuPipeline(),
+    mediaProvider: media,
+    identityResolver: media,
+    historyStore: history,
+  );
 }
 
 VelaPlayerController _buildController({
@@ -1602,6 +1622,7 @@ class _FakePlayerBackend implements PlaybackTelemetryControl {
   final _logController = StreamController<BackendLogEntry>.broadcast();
 
   PlaybackState _state = const PlaybackState(status: PlaybackStatus.idle);
+  Duration mediaDuration = const Duration(minutes: 24);
   int playPauseToggles = 0;
   int initializeCalls = 0;
   int openCalls = 0;
@@ -1650,7 +1671,7 @@ class _FakePlayerBackend implements PlaybackTelemetryControl {
     _state = _state.copyWith(
       status: PlaybackStatus.playing,
       currentUri: request.uri,
-      duration: const Duration(minutes: 24),
+      duration: mediaDuration,
       position: const Duration(seconds: 12),
     );
     _stateController.add(_state);

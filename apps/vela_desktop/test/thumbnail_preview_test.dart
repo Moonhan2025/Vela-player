@@ -107,6 +107,24 @@ final class _FakeThumbnailFrameDecoder implements ThumbnailFrameDecoder {
 }
 
 void main() {
+  test('real worker and service report failure stage without disclosing source', () async {
+    final worker = LibmpvThumbnailFrameDecoder();
+    final service = DefaultThumbnailPreviewService(decoder: worker);
+    addTearDown(service.dispose);
+    await service.setMediaSource('private-name.mkv');
+    await service.prewarm();
+    expect(worker.lastError, startsWith('open.'));
+    expect(service.diagnostics, contains('open=1'));
+    expect(service.diagnostics, contains(worker.lastError!));
+    expect(service.diagnostics, isNot(contains('private-name')));
+    expect(await worker.decodeFrameAt(Duration.zero,width:168,height:94),isNull);
+    expect(worker.lastError, startsWith('decode.'));
+    await service.setMediaSource('https://example.invalid/private-name?token=secret');
+    expect(service.diagnostics, contains('source=unsupported'));
+    expect(service.diagnostics, isNot(contains('secret')));
+    expect(service.diagnostics, isNot(contains('open.dll')));
+  });
+
   group('DefaultThumbnailPreviewService', () {
     test('debounces rapid scrubs and coalesces with latest-wins', () async {
       final decoder = _FakeThumbnailFrameDecoder();

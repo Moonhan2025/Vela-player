@@ -221,7 +221,11 @@ class _HeatmapSeekBarState extends State<_HeatmapSeekBar> {
         return;
       }
       setState(() => _display(bucket, decoded, gen));
+      if (service is DefaultThumbnailPreviewService) service.recordDisplay();
     } catch (_) {
+      if (!stale() && service is DefaultThumbnailPreviewService) {
+        service.recordPixelFailure();
+      }
       // Keep the last usable image if the preview service or pixel decode fails.
     } finally {
       if (gen == _requestGeneration) _activeRequestBucket = null;
@@ -318,13 +322,19 @@ class _HeatmapSeekBarState extends State<_HeatmapSeekBar> {
           );
         }
 
+        void previewAt(Offset local, Duration timestamp) {
+          if (_dragFraction != null || !mounted) return;
+          final f = (local.dx / width).clamp(0.0, 1.0);
+          setState(() => _hoverFraction = f);
+          _onPreviewMoved(f, timestamp, scrubbing: false);
+        }
+
         return MouseRegion(
-          onHover: (event) {
-            final f = (event.localPosition.dx / width).clamp(0.0, 1.0);
-            if (_dragFraction != null) return;
-            setState(() => _hoverFraction = f);
-            _onPreviewMoved(f, event.timeStamp, scrubbing: false);
+          onEnter: (event) {
+            // A stationary cursor can enter as the controls slide into view.
+            if (event.buttons == 0) previewAt(event.localPosition, event.timeStamp);
           },
+          onHover: (event) => previewAt(event.localPosition, event.timeStamp),
           onExit: (_) {
             setState(() {
               _hoverFraction = null;
@@ -340,6 +350,11 @@ class _HeatmapSeekBarState extends State<_HeatmapSeekBar> {
             onTapUp: (details) {
               if (totalMs <= 0) return;
               final f = (details.localPosition.dx / width).clamp(0.0, 1.0);
+              // Windows can send down/up without a preceding hover event.
+              if (details.kind == ui.PointerDeviceKind.mouse) {
+                previewAt(details.localPosition,
+                    WidgetsBinding.instance.currentSystemFrameTimeStamp);
+              }
               widget.onSeek(Duration(milliseconds: (totalMs * f).round()));
             },
             onHorizontalDragStart: (details) {

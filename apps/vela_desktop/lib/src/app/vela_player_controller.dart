@@ -260,6 +260,7 @@ class VelaPlayerController extends ChangeNotifier {
 
   /// The home shelf can finish releasing its active decoder before shutdown.
   AsyncCallback? drainHomeCoverJobsBeforeShutdown;
+  String Function()? readThumbnailDiagnostics;
 
   VelaSelfUpdateController get selfUpdate => _selfUpdate ??= VelaSelfUpdateController(
     settings: _settingsStore,
@@ -2985,6 +2986,7 @@ class VelaPlayerController extends ChangeNotifier {
         'animejanai.conf: ${enhancementCoordinator.redactDiagnostics(runtimeConfig.animejanaiConfPath)} '
         '(exists=${runtimeConfig.confExists})',
       )
+      ..writeln('thumbnail = ${readThumbnailDiagnostics?.call() ?? 'inactive'}')
       ..writeln('downloadSource = ${_settingsStore.downloadSourceDiagnostics}')
       ..writeln('--- telemetry ---')
       ..writeln('vo = ${_telemetry.vo}')

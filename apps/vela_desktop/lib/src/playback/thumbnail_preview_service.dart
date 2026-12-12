@@ -102,6 +102,25 @@ class DefaultThumbnailPreviewService implements ThumbnailPreviewService {
   final _cache = <_ThumbnailKey, ThumbnailPreviewResult>{};
 
   int _sessionGeneration = 0;
+  int _opens = 0, _decodes = 0, _frames = 0, _displayed = 0;
+  String? _failure;
+  String _source = 'none';
+
+  /// A pull-only snapshot. Never include locators, DLL paths or exception text.
+  String get diagnostics =>
+      'source=$_source enabled=$_enabled open=$_opens decode=$_decodes '
+      'frames=$_frames displayed=$_displayed error=${_failure ?? 'none'}';
+
+  void recordDisplay() => _displayed++;
+  void recordPixelFailure() => _failure = 'decode.pixels';
+
+  void _recordFailure(String stage) {
+    final decoder = _decoder;
+    _failure = decoder is LibmpvThumbnailFrameDecoder
+        ? decoder.lastError ?? stage
+        : stage;
+  }
+
   String? _activeLocator;
   String? _openedLocator;
   Duration? _mediaDuration;
@@ -146,6 +165,11 @@ class DefaultThumbnailPreviewService implements ThumbnailPreviewService {
   Future<void> setMediaSource(String? locator, {Duration? duration}) {
     if (_disposed) return _disposal!;
     final normalized = _normalizeLocalLocator(locator);
+    _source = normalized != null
+        ? 'local'
+        : locator == null
+        ? 'none'
+        : 'unsupported';
     _mediaDuration = duration;
     if (normalized == _activeLocator) {
       return _releasing ?? Future<void>.value();
@@ -164,6 +188,8 @@ class DefaultThumbnailPreviewService implements ThumbnailPreviewService {
 
   Future<void> _resetSession() {
     _sessionGeneration++;
+    _opens = _decodes = _frames = _displayed = 0;
+    _failure = null;
     cancelPending();
     _consecutiveOpenFailures = 0;
     _nextOpenRetryAt = null;
@@ -308,6 +334,7 @@ class DefaultThumbnailPreviewService implements ThumbnailPreviewService {
             request.discard();
             continue;
           }
+          _decodes++;
           var bytes = await _decoder.decodeFrameAt(
             position,
             width: width,
@@ -320,6 +347,7 @@ class DefaultThumbnailPreviewService implements ThumbnailPreviewService {
             await _releaseDecoder();
             if (await _ensureDecoderOpen(locator, gen) &&
                 _isCurrentRequest(request)) {
+              _decodes++;
               bytes = await _decoder.decodeFrameAt(
                 position,
                 width: width,
@@ -329,9 +357,12 @@ class DefaultThumbnailPreviewService implements ThumbnailPreviewService {
             }
           }
 
-          if (!_isCurrentRequest(request) ||
-              bytes == null ||
-              bytes.length != width * height * 4) {
+          if (!_isCurrentRequest(request)) {
+            request.discard();
+            continue;
+          }
+          if (bytes == null || bytes.length != width * height * 4) {
+            _recordFailure('decode.invalid-frame');
             request.discard();
             continue;
           }
@@ -342,9 +373,12 @@ class DefaultThumbnailPreviewService implements ThumbnailPreviewService {
             height: height,
             rgbaBytes: bytes,
           );
+          _frames++;
+          _failure = null;
           _putCache(key, result);
           request.completer.complete(result);
         } catch (_) {
+          if (_isCurrentRequest(request)) _failure = 'decode.exception';
           request.discard();
         } finally {
           if (identical(_inFlight, request)) _inFlight = null;
@@ -379,18 +413,21 @@ class DefaultThumbnailPreviewService implements ThumbnailPreviewService {
   Future<bool> _openDecoder(String locator, int gen) async {
     bool opened = false;
     try {
+      _opens++;
       opened = await _decoder.open(locator);
     } catch (_) {
       // Fail-open: allow a later request to retry.
     }
     if (!_isCurrentSession(locator, gen)) return false;
     if (!opened) {
+      _recordFailure('open.failed');
       _consecutiveOpenFailures++;
       if (_consecutiveOpenFailures >= 2 && openRetryBackoff > Duration.zero) {
         _nextOpenRetryAt = DateTime.now().add(openRetryBackoff);
       }
       return false;
     }
+    _failure = null;
     _openedLocator = locator;
     _consecutiveOpenFailures = 0;
     _nextOpenRetryAt = null;

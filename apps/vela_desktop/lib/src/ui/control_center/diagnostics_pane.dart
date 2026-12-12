@@ -100,6 +100,7 @@ class _DiagnosticsPaneState extends State<DiagnosticsPane> {
           widget.controller.managedRuntimeState.value.managedRootDisplay,
     );
     final extra = StringBuffer()
+      ..writeln('thumbnail = ${widget.controller.readThumbnailDiagnostics?.call() ?? 'inactive'}')
       ..writeln(
         '弹幕服务: ${_sidecarLabel(widget.controller.sidecarLifecycle?.state)}',
       )
@@ -256,6 +257,10 @@ class _DiagnosticsPaneState extends State<DiagnosticsPane> {
                             ? '未找到（请执行 inject_runtime.ps1）'
                             : '存在',
                         highlight: ctrl.runtimeConfig.resolveLibmpvPath() == null,
+                      ),
+                      ControlCenterKeyValue(
+                        label: '进度条缩略图',
+                        value: ctrl.readThumbnailDiagnostics?.call() ?? '未启用',
                       ),
                       ControlCenterKeyValue(
                         label: '数据目录',

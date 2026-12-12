@@ -165,10 +165,16 @@ final class _WorkerRequest {
 }
 
 final class _WorkerResponse {
-  const _WorkerResponse({required this.id, this.ok = false, this.frame});
+  const _WorkerResponse({
+    required this.id,
+    this.ok = false,
+    this.frame,
+    this.error,
+  });
   final int id;
   final bool ok;
   final TransferableTypedData? frame;
+  final String? error;
 }
 
 /// Pure-CPU, offscreen `libmpv` [ThumbnailFrameDecoder] running in an isolated
@@ -252,6 +258,10 @@ class LibmpvThumbnailFrameDecoder implements ThumbnailFrameDecoder {
   int _workerGeneration = 0;
   int _sessionGeneration = 0;
   Future<void>? _stopping;
+  // Only stage identifiers and numeric mpv return codes cross this boundary.
+  String? _lastError;
+  String? get lastError => _lastError;
+
   bool _opened = false;
   bool _disposed = false;
 
@@ -264,9 +274,12 @@ class LibmpvThumbnailFrameDecoder implements ThumbnailFrameDecoder {
     _opened = false;
     final stopping = _stopping;
     if (stopping != null) await stopping;
-    if (_disposed || generation != _sessionGeneration || !Platform.isWindows) {
+    if (_disposed || generation != _sessionGeneration) return false;
+    _lastError = 'open.platform';
+    if (!Platform.isWindows) {
       return false;
     }
+    _lastError = 'open.dll';
     final dllPath = libmpvPath?.trim();
     if (dllPath == null || dllPath.isEmpty) return false;
     try {
@@ -275,6 +288,7 @@ class LibmpvThumbnailFrameDecoder implements ThumbnailFrameDecoder {
       return false;
     }
 
+    _lastError = 'open.worker';
     final port = await _ensureWorker(dllPath);
     if (port == null || _disposed || generation != _sessionGeneration) {
       return false;
@@ -290,9 +304,11 @@ class LibmpvThumbnailFrameDecoder implements ThumbnailFrameDecoder {
     );
     if (_disposed || generation != _sessionGeneration) return false;
     if (response?.ok != true) {
+      _lastError = 'open.${response?.error ?? 'transport'}';
       await close();
       return false;
     }
+    _lastError = null;
     _opened = true;
     return true;
   }
@@ -309,10 +325,12 @@ class LibmpvThumbnailFrameDecoder implements ThumbnailFrameDecoder {
         !Platform.isWindows ||
         width <= 0 ||
         height <= 0) {
+      _lastError = 'decode.invalid-state';
       return null;
     }
     final port = _workerPort;
     if (port == null) {
+      _lastError = 'decode.worker';
       return null;
     }
 
@@ -329,18 +347,19 @@ class LibmpvThumbnailFrameDecoder implements ThumbnailFrameDecoder {
       ),
     );
 
-    if (generation != _sessionGeneration ||
-        _disposed ||
-        response == null ||
-        response.frame == null) {
+    if (generation != _sessionGeneration || _disposed) return null;
+    if (response == null || response.frame == null) {
+      _lastError = 'decode.${response?.error ?? 'transport'}';
       return null;
     }
+    _lastError = 'decode.buffer';
     try {
       final buffer = response.frame!.materialize();
       final expectedBytes = width * height * 4;
       if (buffer.lengthInBytes < expectedBytes) {
         return null;
       }
+      _lastError = null;
       return buffer.asUint8List(0, expectedBytes);
     } catch (_) {
       return null;
@@ -487,7 +506,7 @@ class LibmpvThumbnailFrameDecoder implements ThumbnailFrameDecoder {
           // Let the worker run its queued close. Killing an isolate cannot
           // release libmpv's native handle while a command owns it.
           if (port == _workerPort) _opened = false;
-          return _WorkerResponse(id: request.id);
+          return _WorkerResponse(id: request.id, error: 'timeout');
         },
       );
     } catch (_) {
@@ -505,7 +524,9 @@ class LibmpvThumbnailFrameDecoder implements ThumbnailFrameDecoder {
     _pending.clear();
     for (final entry in entries) {
       if (!entry.value.isCompleted) {
-        entry.value.complete(_WorkerResponse(id: entry.key));
+        entry.value.complete(
+          _WorkerResponse(id: entry.key, error: 'worker-exit'),
+        );
       }
     }
   }
@@ -561,7 +582,13 @@ class LibmpvThumbnailFrameDecoder implements ThumbnailFrameDecoder {
           case _WorkerCommand.open:
             final locator = message.locator;
             final ok = locator != null && session.open(locator);
-            init.replyPort.send(_WorkerResponse(id: message.id, ok: ok));
+            init.replyPort.send(
+              _WorkerResponse(
+                id: message.id,
+                ok: ok,
+                error: ok ? null : session.failureStage,
+              ),
+            );
           case _WorkerCommand.decode:
             final frame = session.decodeFrameAt(
               positionMs: message.positionMs,
@@ -570,7 +597,11 @@ class LibmpvThumbnailFrameDecoder implements ThumbnailFrameDecoder {
               exact: message.exact,
             );
             init.replyPort.send(
-              _WorkerResponse(id: message.id, frame: frame),
+              _WorkerResponse(
+                id: message.id,
+                frame: frame,
+                error: frame == null ? session.failureStage : null,
+              ),
             );
           case _WorkerCommand.stop:
             session.close();
@@ -734,9 +765,11 @@ final class _OffscreenMpvWorker {
   Pointer<Void> _mpvHandle = nullptr;
   Pointer<Void> _renderCtx = nullptr;
   bool _hasVideo = false;
+  String failureStage = 'idle';
 
   bool open(String locator, {bool jpegCover = false}) {
     close();
+    failureStage = 'file';
     final trimmed = locator.trim();
     if (trimmed.isEmpty) {
       return false;
@@ -749,11 +782,13 @@ final class _OffscreenMpvWorker {
       return false;
     }
 
+    failureStage = 'bindings';
     final bindings = _bindings ??= _MpvNativeBindings.tryLoad(_libmpvPath);
     if (bindings == null) {
       return false;
     }
 
+    failureStage = 'create';
     final h = bindings.mpvCreate();
     if (h == nullptr) {
       return false;
@@ -778,11 +813,15 @@ final class _OffscreenMpvWorker {
         }
       }
 
-      if (bindings.mpvInitialize(h) < 0) {
+      failureStage = 'initialize';
+      final initCode = bindings.mpvInitialize(h);
+      if (initCode < 0) {
+        failureStage = 'initialize($initCode)';
         close();
         return false;
       }
 
+      failureStage = 'sw-context';
       final ctx = _createSwRenderContext(bindings, h);
       if (ctx == nullptr) {
         close();
@@ -790,12 +829,19 @@ final class _OffscreenMpvWorker {
       }
       _renderCtx = ctx;
 
-      if (_runCommand(bindings, h, <String>['loadfile', trimmed, 'replace']) <
-          0) {
+      failureStage = 'loadfile';
+      final loadCode = _runCommand(bindings, h, <String>[
+        'loadfile',
+        trimmed,
+        'replace',
+      ]);
+      if (loadCode < 0) {
+        failureStage = 'loadfile($loadCode)';
         close();
         return false;
       }
 
+      failureStage = 'file-loaded-timeout';
       var fileLoaded = false;
       var sawRestart = false;
       final loadWatch = Stopwatch()..start();
@@ -813,6 +859,7 @@ final class _OffscreenMpvWorker {
           sawRestart = true;
         }
         if (eventId == _mpvEventEndFile) {
+          failureStage = 'end-file';
           break;
         }
       }
@@ -822,6 +869,7 @@ final class _OffscreenMpvWorker {
         return false;
       }
 
+      failureStage = 'video-params';
       var videoWidth = _getPropertyString(bindings, h, 'video-params/w');
       if ((videoWidth == null || videoWidth.trim().isEmpty) && !sawRestart) {
         final probeWatch = Stopwatch()..start();
@@ -893,6 +941,7 @@ final class _OffscreenMpvWorker {
     final bindings = _bindings;
     final h = _mpvHandle;
     final ctx = _renderCtx;
+    failureStage = 'invalid-state';
     if (bindings == null ||
         h == nullptr ||
         ctx == nullptr ||
@@ -917,10 +966,14 @@ final class _OffscreenMpvWorker {
         positionMs,
         exact: exact,
       );
-      if (_runCommand(bindings, h, command) < 0) {
+      failureStage = 'seek';
+      final seekCode = _runCommand(bindings, h, command);
+      if (seekCode < 0) {
+        failureStage = 'seek($seekCode)';
         return null;
       }
 
+      failureStage = 'seek-timeout';
       var sawSeek = false;
       var restarted = false;
       var frameReady = false;
@@ -955,6 +1008,7 @@ final class _OffscreenMpvWorker {
           break;
         }
         if (eventId == _mpvEventEndFile) {
+          failureStage = 'end-file';
           return null;
         }
       }
@@ -979,6 +1033,7 @@ final class _OffscreenMpvWorker {
       // After MPV_EVENT_PLAYBACK_RESTART, vo_libmpv may already hold the
       // decoded frame even if the edge-triggered update bit cleared before
       // polling; attempt one software render while restarted is true.
+      failureStage = 'render';
       final bytes = _renderFrameSw(bindings, ctx, width: width, height: height);
       if (bytes == null) {
         return null;
@@ -1141,6 +1196,7 @@ final class _OffscreenMpvWorker {
 
       final rc = bindings.mpvRenderContextCreate(ctxOutPtr, h, params);
       if (rc < 0) {
+        failureStage = 'sw-context($rc)';
         return nullptr;
       }
       return ctxOutPtr.value;
@@ -1210,6 +1266,7 @@ final class _OffscreenMpvWorker {
 
       final rc = bindings.mpvRenderContextRender(ctx, params);
       if (rc < 0) {
+        failureStage = 'render($rc)';
         return null;
       }
 
