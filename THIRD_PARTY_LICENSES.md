@@ -1,6 +1,6 @@
 # Third-Party Licenses & External Dependencies
 
-Vela's original scripts, configuration templates, and synchronization tooling are licensed under the **MIT License** (see [LICENSE](LICENSE)).
+Vela's primary Dart/Flutter source code (`apps/`, `packages/vela_core`), original scripts, configuration templates, and synchronization tooling are licensed under the **MIT License** (see [LICENSE](LICENSE)).
 
 This repository includes modified/unmodified source files from several third-party open-source projects, and integrates with external runtime components. The repository itself stays binary-free; the **Windows portable installer/zip** redistributes the runtime binaries listed in section 3 with their notices.
 
@@ -17,7 +17,7 @@ This repository includes modified/unmodified source files from several third-par
 
 | Component | Upstream / Origin | License | Integration Boundary |
 | :--- | :--- | :--- | :--- |
-| **mpv-AnimeJaNai / mpv.net (AJN)** | AnimeJaNai & `422415/mpv.net` | **GPL-2.0** (plus proprietary NVIDIA CUDA / TensorRT runtime packs in upstream releases) | Target runtime host; binaries, models, and managed scripts stay outside this repo. The portable installer bundles libmpv only; see section 3. |
+| **mpv-AnimeJaNai / mpv.net (AJN)** | AnimeJaNai (official manifest pinned at `3.12.5`) & `422415/mpv.net` | **GPL-2.0** (upstream runtime packs: **TensorRT Runtime & RIFE licenses remain explicitly `unresolved`**) | Target runtime host; binaries, models, and managed scripts stay outside this repo (zero rehost). The official manifest pins AnimeJaNai `3.12.5` with 3/3 component SHA-256 digests verified and is not bundled in the app or installer; the portable installer bundles `libmpv` only (see section 3). |
 | **danmu_api** | `https://github.com/huangxd-/danmu_api` | **AGPL-3.0** | Optional external HTTP sidecar; portable launcher templates live in `sidecars/danmu-api/`; the portable package includes its source and LICENSE, and the repo mirrors the text in [AGPL-3.0.txt](LICENSES/AGPL-3.0.txt). |
 | **mpv-handler** | `https://github.com/akiirui/mpv-handler` | **MIT** | Optional browser URL protocol helper; only config templates live in `sidecars/mpv-handler/` |
 

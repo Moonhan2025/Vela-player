@@ -1,6 +1,6 @@
 # Upstream Baselines & Modification Manifest
 
-This document tracks the exact upstream versions and file-level modifications maintained in **Vela (`v0.1`)**, so future upstream merges remain auditable.
+This document tracks the exact upstream versions and file-level modifications maintained in **Vela (`v0.10.8 / 0.10.8+25`)**, so future upstream merges remain auditable.
 
 ---
 
@@ -34,6 +34,7 @@ This document tracks the exact upstream versions and file-level modifications ma
 ## 2. `uosc_danmaku` (`packages/danmaku-engine/scripts/uosc_danmaku/`)
 
 - **Upstream**: `https://github.com/Tony15246/uosc_danmaku`
+- **License**: **MIT**
 
 ### Modified Upstream Files (5 files)
 - `main.lua` — 120-bucket dynamic-range danmaku density heatmap (`p10`/`p98` normalization) pushed to `uosc`, multi-source matching orchestration, local `user-danmaku/<md5>.json` persistence, send-danmaku commands
@@ -47,6 +48,7 @@ This document tracks the exact upstream versions and file-level modifications ma
 ## 3. `thumbfast` (`packages/mpv-bootstrap/scripts/thumbfast.lua`)
 
 - **Upstream**: `https://github.com/po5/thumbfast`
+- **License**: **MPL-2.0**
 - **Status**: `thumbfast.lua` is unmodified; `packages/mpv-bootstrap/script-opts/thumbfast.conf` sets compact HiDPI thumbnail dimensions (`138x78`) and clears `mpv_path=` in Git (auto-populated at runtime sync for `mpv.net` hosts).
 
 ---
@@ -89,3 +91,19 @@ A commit hash can be added above once the snapshot is fetched with `git clone`
 - `danmu_api/apis/dandan-api.js` — per-source 6s deadline (`DANMU_API_SOURCE_TIMEOUT_MS`) and a 10 minute breaker after two consecutive failures
 - `danmu_api/apis/dandan-api.js` — `/api/v2/search/anime` without `keyword` returns HTTP 400 instead of a server error
 - Build pruning — dev-only packages (`esbuild`, `drizzle-orm`, `@electric-sql/pglite`) and deploy manifests are dropped from the packaged copy
+
+---
+
+## 6. `OpenCC` (`packages/vela_core/lib/src/danmaku/danmaku_character_pairs.dart`)
+
+- **Upstream**: `https://github.com/BYVoid/OpenCC` (`v1.4.2`)
+- **License**: **Apache-2.0** (bundled as `LICENSES/OpenCC-APACHE-2.0.txt`; repository notice in `packages/vela_core/LICENSE-OpenCC`)
+- **Usage**: Offline Simplified/Traditional danmaku character mapping tables derived from `STCharacters.txt` and `TSCharacters.txt`.
+
+---
+
+## 7. `AnimeJaNai` Official Manifest (Metadata Only, Zero Rehost)
+
+- **Upstream**: AnimeJaNai official release manifest pinned at **`3.12.5`**
+- **Integrity & Distribution**: Records metadata and **3/3 verified SHA-256** digests only; no binaries, models, or runtime archives are bundled or rehosted (zero Rehost; on-demand download and local SHA-256 verification only).
+- **License Status**: **TensorRT Runtime and RIFE component licenses remain explicitly `unresolved`.**

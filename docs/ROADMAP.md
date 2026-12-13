@@ -179,6 +179,18 @@
 - **海报卡右键菜单（系列级 Bangumi 修正）、字幕快捷调节与黑话清零**：`VelaPosterCard` 表面零新增常驻按钮，新增右键菜单（修正 Bangumi 匹配 / `explorer.exe /select` 打开目录 / 移出最近观看）与 `BangumiRebindDialog` + `ManualBangumiSeriesBinding` 系列级持久化、封面刷新与旧自动弹幕绑定失效；独立「字幕」弹窗底部新增快捷延迟（`-0.5s/-0.1s/归零/+0.1s/+0.5s`）与缩放（`-/还原/+`）；`PlaybackEndOverlay` 接入 `VelaAppearanceScope` 视觉收口；全 UI 面向用户工程黑话最后一轮清零。
 - **门禁与合规**：双包 **1,514/1,514**（`vela_core` 466/466、`vela_desktop` 1,048/1,048，0 issues / 0 skip）；真机 A–D 验收全通过。零新增运行时依赖与第三方二进制，**`windows/runner/` 零改动**；TensorRT Runtime 与 RIFE 许可字段保持显式 `unresolved`，零 Rehost。
 
+**v0.10.7 交付（已发布 / tag `v0.10.7` · `0.10.7+24`）**
+
+- **拖动实时预览与下载源切换**：进度条来回拖动、暂停悬停与点击停留均实时更新缩略图预览；控制中心「下载源」统一覆盖 Vela 更新、AnimeJaNai 超分与 RIFE 补帧，支持「自动镜像（自定义镜像 → 内置镜像 → 官方回退）」与「官方直连」，所有组件强制在本机按官方摘要校验 SHA-256。
+- **宽色域 SDR / HDR 输出分类修复**：Windows 原生侧改用 `IDXGIOutput6` 按窗口 `HMONITOR` 精准识别输出色域，修正 10-bit 宽色域 SDR 被误判为 HDR 的问题（克隆/异常拓扑 Fail-Open 为 `auto`），并保留 `vela_runtime.json` 的手动 `mpvTargetPeak` 运行时覆盖入口。
+- **开屏让路与失败恢复闭环**：启动动画未播完时收到资源管理器打开请求立即转入播放，启动与开片加载统一星芒动效；遇到损坏文件或失效链接在确认失败后退出加载、提示片名并退回主页，自动收起上一集结束卡片、保留原进度与播放列表且不污染最近观看。
+- **门禁与合规**：双包常规门禁 **1,562/1,562**（`vela_core` 471、`vela_desktop` 1,091）+ 原生集成 **22/22**（合计 **1,584** PASS，0 issues / 0 skip）；`windows/runner/` 仅增只读 DXGI 查询（`ComPtr` 托管，未改动 DWM 透明合成与 Z-order 基线）；零新增第三方二进制与零 Rehost，TensorRT Runtime 与 RIFE 许可字段保持显式 `unresolved`。
+
+**v0.10.8 交付（已发布 / tag `v0.10.8` · `0.10.8+25` · SDR 亮度热修复）**
+
+- **SDR 亮度回归修复**：修复 `v0.10.7` 在 8-bit / 10-bit 宽色域 SDR 上强制 `target-peak=250` 导致部分显示器与 Windows ACM 下白点压暗的问题（彩条实测平均亮度 `128.9 → 84.5`，约 **-34.5%**）；SDR 默认策略改回 `target-peak=auto`，完整保留正确的 DXGI SDR/HDR 分类、诊断摘要与手动 `mpvTargetPeak` 覆盖（HDR 维持 `auto`）。
+- **门禁与合规**：核心 `471` + 桌面 `1,091` 自动化门禁与 SDR 亮度热修复验收通过，README 同步至 `main`；延续零 Rehost、零新增第三方二进制、ADR-001 Plan B 基线与 TensorRT Runtime / RIFE `unresolved` 许可披露。
+
 **M5a 非目标**：不 rehost / 随包携带任何 `aji*.dll`、`nvinfer_11.dll`、`.onnx`、`.engine`；不做非 NVIDIA 增强（GLSL / DirectML / NCNN）、真 engine 构建、builder pack、下载器 / 7z、自适应降档、常驻侧边栏多页壳、Win32 HWND 切页、媒体库 / 海报墙与第三方扩源；不改 `docs/assets/*.svg` 与 README 整体版式。
 
 ---

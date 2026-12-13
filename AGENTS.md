@@ -36,6 +36,8 @@
      - `hwdec = nvdec`（严禁退回会触发多余拷贝或冲突的路径）
      - `blend-subtitles = no`
    - 构建后注入脚本**必须**移除随 Flutter/ANGLE 携带的旧版 `vulkan-1.dll` 与 `vk_swiftshader.dll`，确保 `gpu-api=vulkan` 加载系统显卡原厂 Vulkan ICD（如 NVIDIA Vulkan）。
+   - `windows/runner/flutter_window.cpp` 允许保留只读 DXGI `IDXGIOutput6`（`ComPtr` 托管）按 `HMONITOR` 查询输出色域，**严禁**改动 DWM 透明合成与 Z-order 基线。
+   - SDR 与 HDR 输出默认均保持 `target-peak=auto`（仅当 `vela_runtime.json` 配置了合法 `mpvTargetPeak` 时才进行运行时覆盖）。
 2. **Windows 11 窗口透明合成铁律（Build 26100 / 24H2 实证）**：
    - Flutter 宿主窗口**严禁**使用带 `WS_CAPTION` 的 `WS_OVERLAPPEDWINDOW` 样式（Win11 DWM 会把透明客户区刷成纯黑）；必须采用无边框可缩放样式（`WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU`）并正确处理 `WM_NCCALCSIZE`（最大化且非全屏时贴合 `mi.rcWork`）、`WM_GETMINMAXINFO` 与子视图 `WM_NCHITTEST`（边缘返回 `HTTRANSPARENT` 透传至父窗口缩放）。
    - 窗口类 `hbrBackground` **必须**设为 `GetStockObject(BLACK_BRUSH)`，且**严禁**在 `MessageHandler` 中拦截吞掉 `WM_ERASEBKGND`（必须交由 `DefWindowProc` 用 `BLACK_BRUSH` 将 DWM 重定向表面四通道清零为 `alpha=0`）。
@@ -84,8 +86,8 @@
    - `packages/vela_core` 是纯 Dart 核心包，**严禁**导入 `package:flutter/*`、`package:media_kit*`、`dart:ffi` 或任何平台/UI 插件。
    - UI 层与业务编排层**只能**通过 `vela_core` 导出的 4 大核心契约及 `NativeVideoSurfaceHost` 交互，严禁在 Widget 或 State 中直接硬编码 `MethodChannel`、`HWND`、原始 `mpv` 属性字符串或 Win32 常量。
 2. **4 大核心 Dart 接口契约（与 `NativeVideoSurfaceHost` 配套）**：
-   - **Plan B 宿主抽象**（[surface_host.dart](packages/vela_core/lib/src/playback/surface_host.dart)）：`NativeVideoSurfaceHost`，统一封装 `acquireNativeHandle`、`syncStageRect`、`toggleFullscreen`、`beginWindowDrag`、`minimizeWindow`、`toggleMaximizeWindow`、`closeWindow` 与 `windowStateStream`。
-   - **契约 1 — 播放内核**（[player_backend.dart](packages/vela_core/lib/src/playback/player_backend.dart)）：`PlayerBackend`，组合 `surfaceHost`，管理生命周期、音轨/字幕轨道、遥测流与日志流。
+   - **Plan B 宿主抽象**（[surface_host.dart](packages/vela_core/lib/src/playback/surface_host.dart)）：`NativeVideoSurfaceHost`，统一封装 `acquireNativeHandle`、`syncStageRect`、`toggleFullscreen`、`beginWindowDrag`、`minimizeWindow`、`toggleMaximizeWindow`、`closeWindow` 与 `windowStateStream`；配套可选只读扩展 `DisplayColorHost`（`queryHdrEnabled`、`displayChanges`）。
+   - **契约 1 — 播放内核**（[player_backend.dart](packages/vela_core/lib/src/playback/player_backend.dart)）：`PlayerBackend`，组合 `surfaceHost`，管理生命周期、音轨/字幕轨道、遥测流与日志流；配套可选按需轮询扩展 `PlaybackTelemetryControl`（`setTelemetryObserved`、`pollTelemetry`）。
    - **契约 2 — 画质与超分/补帧引擎**（[quality_profile_engine.dart](packages/vela_core/lib/src/quality/quality_profile_engine.dart)）：`QualityProfileEngine`，统筹 `animejanai.conf` 解析、热切、失效自愈、RIFE 同步策略与 Auto-Tuner 档位推荐，内置 `MpvOptionCodec` 与 `RifeSyncPolicy`。
    - **契约 3 — 弹幕聚合与 120Hz 渲染供数**（[danmaku_pipeline.dart](packages/vela_core/lib/src/danmaku/danmaku_pipeline.dart)）：`DanmakuPipeline`，支持多源加载、去重、单源时间轴偏移、高能密度热力条分桶、双向发送及面向 120Hz Ticker 的快速时间窗口查询 `queryWindow`。
    - **契约 4 — 四合一可插拔片源与媒体身份**（[media_source.dart](packages/vela_core/lib/src/media/media_source.dart)）：`MediaSourceProvider` 与 `MediaIdentityResolver`，统一本地文件（含 16MB 局部哈希）、私有云/NAS、正版直链与开放社区规则源。
@@ -94,10 +96,10 @@
 
 ## 五、Windows 本地构建、环境兼容性与提交流程
 
-1. **无开发者模式兼容**：Windows 构建插件前必须先执行 NTFS Junction 链接脚本（参考 `experiments/poc_aji_flutter/scripts/link_plugins.ps1`），禁止要求开发者提权或破坏性修改系统注册表。
+1. **无开发者模式兼容**：Windows 构建插件前必须先执行 NTFS Junction 链接脚本（参考 `apps/vela_desktop/scripts/link_plugins.ps1`），禁止要求开发者提权或破坏性修改系统注册表。
 2. **防文件锁 (`LNK1168`)**：执行 `flutter build windows` 前须确认目标可执行进程已完全退出。
-3. **工作区隔离**：`experiments/poc_aji_flutter/` 为 M0/M0.5 历史验证孤岛（归档在 `poc/flutter-aji-spike`）；`main` 及 M1+ 正式产品代码禁止回流引用 `experiments/` 下任何文件。
-4. **提交门禁**：每次提交前必须在对应包/工程执行 `analyze` 与 `test`，确保 0 error / 0 warning 且所有单元测试全绿。
+3. **工作区隔离**：`experiments/poc_aji_flutter/` 为 M0/M0.5 历史验证孤岛（归档在 `poc/flutter-aji-spike`）；Stage 1 正式产品代码位于 `feat/stage1-v0107`（已封箱 `v0.10.8`），`main` 仅保留 Stage 0 历史栈并同步最新 `README.md`，所有正式产品代码禁止回流引用 `experiments/` 下任何文件。
+4. **提交门禁**：每次提交前必须在对应包/工程执行 `analyze` 与 `test`，确保双包常规门禁与原生集成门禁均达到 0 issues / 0 skip 且全部通过。
 
 ---
 
@@ -105,7 +107,7 @@
 
 > 背景：命令里的 `powershell` 命中的永远是系统自带的 Windows PowerShell 5.1（`powershell.exe`）；安装 PowerShell 7 只新增 `pwsh`，不会替换它。在 Git Bash 中再套一层 `powershell -Command "..."` 会形成双层 shell：`$?` / `$LASTEXITCODE` 先被 Bash 展开、引号被吞、PS 5.1 的中文输出按 GBK 解码成乱码，最终表现为命令莫名失败并反复重试。
 
-1. **Git Bash 优先**：Agent 的 Bash 工具运行于 Git Bash；文件操作、Git、Flutter/Dart 与进程查看一律先用 Bash 原生命令，禁止无必要地外包给 PowerShell。
+1. **Git Bash 优先**：Agent 的 Bash 工具运行于 Git Bash；文件操作、Git、Flutter/Dart 与进程查看一律先用 Bash 原生命令，禁止无必要地外包给 PowerShell（执行 `.ps1` 脚本统一使用 `pwsh -NoProfile -File <script.ps1>`）。
 2. **调用 `.bat`**：使用 `cmd //c "<script>.bat" <args>`（Git Bash 下 `/c` 必须写成 `//c` 防止路径转换），禁止 `powershell -Command "& '<script>.bat'"`。
 3. **必须使用 PowerShell 时**：
    - 一律使用 `pwsh -NoProfile`（PowerShell 7），禁止裸 `powershell`（5.1）；
