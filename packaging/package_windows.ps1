@@ -540,6 +540,30 @@ fork of the AGPL-3.0 project https://github.com/huangxd-/danmu_api.
     Write-Step 'wrote danmu_api/VELA-MODIFICATIONS.md + VELA-AGPL-NOTICE.txt'
 }
 
+function Assert-RunnerPayload {
+    param([string]$Root)
+
+    foreach ($required in @('vela_desktop.exe', 'libmpv-2.dll', 'data')) {
+        if (-not (Test-Path -LiteralPath (Join-Path $Root $required))) {
+            throw "Staged payload is missing $required (build/inject step failed?)"
+        }
+    }
+    # sqlite3 3.9.3, lib/src/hook/asset_hashes.dart (sqlite3.x64.windows.dll).
+    # Update together with pubspec.lock and THIRD_PARTY_LICENSES.md.
+    $sqlite = Join-Path $Root 'sqlite3.dll'
+    $expected = '61c94505a71d0517cc4ad2739419b2392fd9c0300e8d00a6e7435fe9368df292'
+    if (-not (Test-Path -LiteralPath $sqlite -PathType Leaf) -or
+        (Get-FileHash -LiteralPath $sqlite -Algorithm SHA256).Hash -ne $expected) {
+        throw 'Missing or unexpected sqlite3.dll. Rebuild with the locked Native Assets hook.'
+    }
+    $manifest = Join-Path $Root 'data/flutter_assets/NativeAssetsManifest.json'
+    $assets = Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json
+    $entry = $assets.'native-assets'.windows_x64.'package:sqlite3/src/ffi/libsqlite3.g.dart'
+    if ($entry.Count -ne 2 -or $entry[0] -cne 'absolute' -or $entry[1] -cne 'sqlite3.dll') {
+        throw 'Invalid SQLite mapping in NativeAssetsManifest.json'
+    }
+}
+
 function Invoke-PayloadHygiene {
     param([string]$Root)
 
@@ -950,11 +974,7 @@ if (Test-Path -LiteralPath $driverLogDir) {
     Write-Step 'removed NVIDIA driver log folder from staged payload'
 }
 
-foreach ($required in @('vela_desktop.exe', 'libmpv-2.dll', 'data')) {
-    if (-not (Test-Path -LiteralPath (Join-Path $stagingDir $required))) {
-        throw "Staged payload is missing $required (build/inject step failed?)"
-    }
-}
+Assert-RunnerPayload -Root $stagingDir
 
 # ---------------------------------------------------------------------------
 # danmu_api sidecar (AGPL-3.0, isolated process)

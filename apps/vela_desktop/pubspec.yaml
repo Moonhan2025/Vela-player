@@ -17,6 +17,7 @@ dependencies:
   http: ^1.6.0
   media_kit: ^1.2.0
   path: ^1.9.1
+  sqlite3: ^3.0.0
   vela_core:
     path: ../../packages/vela_core
   xml: ^6.6.1

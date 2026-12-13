@@ -33,6 +33,8 @@ The GitHub Release installer and portable zip redistribute the following binarie
 | **node.exe** | `22.23.5` | **MIT** | [LICENSES/Node.LICENSE](LICENSES/Node.LICENSE); `https://nodejs.org/` |
 | **tools/7zr.exe** | `26.06 (x64)` | **Public Domain (LZMA SDK)** | [LICENSES/7zr-LZMA-SDK.NOTICE.txt](LICENSES/7zr-LZMA-SDK.NOTICE.txt); `https://www.7-zip.org/sdk.html` (`lzma2606.7z` -> `bin/x64/7zr.exe`, SHA-256 pinned in `packaging/package_windows.ps1`) |
 | **NSIS installer stub** | `3.10` | **zlib/libpng** (plus bundled compression notices) | [LICENSES/NSIS.LICENSE](LICENSES/NSIS.LICENSE); `https://nsis.sourceforge.io/` |
+| **sqlite3** (Dart bindings and build hook) | `3.9.3` | **MIT** (Simon Binder) | [LICENSES/sqlite3-MIT.txt](LICENSES/sqlite3-MIT.txt), [package source](https://pub.dev/packages/sqlite3/versions/3.9.3). Desktop storage adapter only. |
+| **sqlite3.dll** (Windows x64) | `SQLite 3.54.1` | [SQLite Public Domain](https://sqlite.org/copyright.html) | The Dart package's default Native Assets hook downloads [sqlite3.x64.windows.dll](https://github.com/simolus3/sqlite3.dart/releases/download/sqlite3-3.9.3/sqlite3.x64.windows.dll) from the package maintainer's release and verifies SHA-256 `61c94505a71d0517cc4ad2739419b2392fd9c0300e8d00a6e7435fe9368df292`. Flutter bundles it beside the executable. |
 | **Flutter / Dart packages** | build-dependent | **BSD-3-Clause / per package** | `data/flutter_assets/NOTICES.Z` in the installed app |
 | **danmu_api** | package snapshot of the 2026-11 upstream source (commit not pinned — see [UPSTREAM.md](UPSTREAM.md)) | **AGPL-3.0** | `danmu_api/LICENSE` (source included in the package), [AGPL-3.0.txt](LICENSES/AGPL-3.0.txt) |
 
