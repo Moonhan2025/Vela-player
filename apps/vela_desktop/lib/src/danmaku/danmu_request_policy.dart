@@ -11,11 +11,13 @@ import 'sidecar_process_lifecycle.dart';
 /// local sidecar.
 class _ServerBreaker {
   _ServerBreaker({
+    required this.generation,
     required this.failureThreshold,
     required this.cooldown,
     required this.clock,
   });
 
+  final int generation;
   final int failureThreshold;
   final Duration cooldown;
   final DateTime Function() clock;
@@ -48,12 +50,6 @@ class _ServerBreaker {
       _openedAt = clock();
     }
   }
-
-  void reset() {
-    _consecutiveFailures = 0;
-    _openedAt = null;
-    _probeInFlight = false;
-  }
 }
 
 class DanmuRequestPolicy {
@@ -82,6 +78,7 @@ class DanmuRequestPolicy {
   final Duration circuitCooldown;
 
   final Map<String, _ServerBreaker> _breakers = <String, _ServerBreaker>{};
+  int _nextBreakerGeneration = 0;
 
   int get generation => _lifecycle.generation;
   bool isCurrent(int generation) => _lifecycle.isCurrent(generation);
@@ -100,22 +97,27 @@ class DanmuRequestPolicy {
   static String normalizeUrl(String raw) =>
       raw.trim().replaceAll(RegExp(r'/+$'), '');
 
-  _ServerBreaker _breakerFor(String url) => _breakers.putIfAbsent(
-        normalizeUrl(url).toLowerCase(),
+  static String _breakerKey(String url) => normalizeUrl(url).toLowerCase();
+
+  _ServerBreaker _breakerFor(String key) => _breakers.putIfAbsent(
+        key,
         () => _ServerBreaker(
+          generation: ++_nextBreakerGeneration,
           failureThreshold: circuitFailureThreshold,
           cooldown: circuitCooldown,
           clock: clock,
         ),
       );
 
-  void resetBreaker(String url) => _breakerFor(url).reset();
+  // Health checks can reset one endpoint without advancing the lifecycle.
+  // Retire its breaker and never reuse a generation, even after a full clear.
+  void resetBreaker(String url) => _breakers.remove(_breakerKey(url));
 
   void clearBreakers() => _breakers.clear();
 
   /// Whether [serverUrl] is currently circuit-open and therefore skipped.
   bool isServerCircuitOpen(String serverUrl) =>
-      _breakers[normalizeUrl(serverUrl).toLowerCase()]?.isOpen ?? false;
+      _breakers[_breakerKey(serverUrl)]?.isOpen ?? false;
 
   /// Remaining wall-clock budget, capped by the per-request timeout.
   Duration remainingBudget(
@@ -141,15 +143,21 @@ class DanmuRequestPolicy {
     if (!isCurrent(generation) || budget <= Duration.zero) {
       return DanmuServerOutcome<T>.skipped();
     }
-    final breaker = _breakerFor(server.url);
+    final key = _breakerKey(server.url);
+    final breaker = _breakerFor(key);
     if (!breaker.tryAcquire()) return DanmuServerOutcome<T>.skipped();
+    bool ownsBreaker() => _breakers[key]?.generation == breaker.generation;
+
     _lifecycle.beginRequest();
     try {
       final value = await call(budget);
-      breaker.recordSuccess();
       if (!isCurrent(generation)) return DanmuServerOutcome<T>.skipped();
+      if (ownsBreaker()) breaker.recordSuccess();
       return DanmuServerOutcome<T>.success(value);
     } catch (_) {
+      if (!isCurrent(generation) || !ownsBreaker()) {
+        return DanmuServerOutcome<T>.skipped();
+      }
       breaker.recordFailure();
       return DanmuServerOutcome<T>.failure();
     } finally {
