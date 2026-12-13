@@ -1,15 +1,21 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
 
 import '../config/vela_data_dir.dart';
 import '../config/versioned_file_store.dart';
+import '../storage/legacy_library_migration.dart';
+import '../storage/library_recovery.dart';
 
 /// Disk-backed [DanmakuBindingCacheStore] for `(MediaIdentity, episodeKey)`
 /// episode bindings and the optional desktop danmaku preferences.
 ///
-/// Deliberately owns its own file
+/// With a library, only preferences remain in the JSON file. Binding rows
+/// and local identity evidence are owned by the repository.
+///
+/// The legacy mode owns its own file
 /// (`%LOCALAPPDATA%\Vela\vela_danmaku_bindings.json`) instead of sharing
 /// `vela_state.json`: watch history is rewritten on every progress tick, while
 /// bindings change once per episode resolution, so sharing one document would
@@ -26,17 +32,44 @@ class DiskDanmakuBindingStore
     implements DanmakuBindingCacheStore, DanmakuSeriesBindingStore {
   DiskDanmakuBindingStore({
     String? filePath,
+    this.repository,
     this.persistToDisk = true,
     int maxEntries = 256,
     int maxSeriesEntries = 128,
     this.writeBarrier,
-  })  : _filePath = filePath ?? defaultFilePath(),
+  })  : _filePath = filePath ?? libraryRoot(repository).child('vela_danmaku_bindings.json'),
         _memory = InMemoryDanmakuBindingCacheStore(
           maxEntries: maxEntries,
           maxSeriesEntries: maxSeriesEntries,
         );
 
+  final LibraryRepository? repository;
   final String _filePath;
+  Map<String, DanmakuEpisodeBinding> _savedEpisodes = {};
+  Map<String, DanmakuSeriesBinding> _savedSeries = {};
+  Future<void> _mutations = Future.value();
+  Future<void>? _closing;
+
+  Future<T> _mutate<T>(Future<T> Function() action) {
+    if (repository == null) return action();
+    if (_closing != null) return Future.error(StateError('Bindings closed'));
+    final result = _mutations.then((_) async {
+      await load();
+      return action();
+    });
+    _mutations = result.then<void>((_) {}, onError: (Object _) {});
+    return result;
+  }
+
+  Future<void> flush() async {
+    await _mutations;
+    await _loadFuture;
+    await _pendingWrite;
+    await repository?.flush();
+  }
+
+  // Session owns the shared connection.
+  Future<void> close() => _closing ??= flush();
   late final _fileStore = VersionedFileStore(
     file: File(_filePath),
     fileName: 'vela_danmaku_bindings.json',
@@ -64,10 +97,20 @@ class DiskDanmakuBindingStore
 
   Map<String, Object?>? get danmakuPreferences => _danmakuPreferences;
 
-  Future<void> saveDanmakuPreferences(Map<String, Object?> preferences) async {
+  Future<void> saveDanmakuPreferences(Map<String, Object?> preferences) => _mutate(() async {
     _danmakuPreferences = Map.unmodifiable(preferences);
-    await _persist();
-  }
+    if (repository == null) {
+      await _persist();
+    } else {
+      await withLibraryLock(
+        File(p.join(File(_filePath).parent.path, 'library', '.profile.lock')),
+        () => _fileStore.write({
+          'version': schemaVersion,
+          'danmakuPreferences': _danmakuPreferences,
+        }),
+      );
+    }
+  });
 
   /// Path of the JSON document backing this store.
   String get filePath => _filePath;
@@ -99,7 +142,36 @@ class DiskDanmakuBindingStore
     }
   }
 
+  Map<String, DanmakuEpisodeBinding> _episodes() => {
+    for (final b in _memory.exportAll()) b.key.storageKey: b,
+  };
+
+  Map<String, DanmakuSeriesBinding> _series() => {
+    for (final b in _memory.exportAllSeries()) b.seriesKey.trim().toLowerCase(): b,
+  };
+
   Future<void> _loadFromDisk() async {
+    if (repository case final repo?) {
+      final saved = await repo.readSnapshot((v) async => (
+        episodes: await v.episodeBindings(),
+        series: await v.seriesBindings(),
+        evidence: v is BindingEvidenceView
+            ? await (v as BindingEvidenceView).bindingEvidence() : const <HistoryRow>[],
+      ));
+      final prefs = (await _fileStore.read(sweepTemp: false))?['danmakuPreferences'];
+      if (prefs is Map<String, Object?>) _danmakuPreferences = Map.unmodifiable(prefs);
+      final now = DateTime.now();
+      _memory.importAll(saved.episodes.where((b) => !b.isExpired(now)));
+      _memory.importAllSeries(saved.series.where((b) => !b.isExpired(now)));
+      _savedEpisodes = _episodes();
+      _savedSeries = _series();
+      for (final row in saved.evidence) {
+        final record = _BindingIdentity.fromJson(row);
+        if (record != null) _identityIndex[record.storageKey] = record;
+      }
+      _loaded = true;
+      return;
+    }
     if (persistToDisk) {
       try {
         // A write waiting for this initial load owns the existing temp file.
@@ -178,7 +250,7 @@ class DiskDanmakuBindingStore
   }
 
   @override
-  Future<void> put(DanmakuEpisodeBinding binding) async {
+  Future<void> put(DanmakuEpisodeBinding binding) => _mutate(() async {
     await _memory.put(binding);
     _recordIdentity(
       storageKey: binding.key.storageKey,
@@ -187,14 +259,14 @@ class DiskDanmakuBindingStore
       partialHash16Mb: _hashFromEpisodeKey(binding.episodeKey),
     );
     await _persist();
-  }
+  });
 
   /// Stores [binding] together with the confirmed identity evidence used to
   /// inherit it when the file is replaced (BDrip swap, group rename).
   Future<void> putWithIdentity(
     DanmakuEpisodeBinding binding,
     MediaEpisodeIdentity identity,
-  ) async {
+  ) => _mutate(() async {
     await _memory.put(binding);
     _recordIdentity(
       storageKey: binding.key.storageKey,
@@ -207,7 +279,7 @@ class DiskDanmakuBindingStore
       bangumiId: _positiveIdentityId(identity.series.bangumiId),
     );
     await _persist();
-  }
+  });
 
   /// Exact-key lookup first; on a miss, inherits the unique exact episode
   /// match from another file and re-keys it under [key].
@@ -260,20 +332,20 @@ class DiskDanmakuBindingStore
   }
 
   @override
-  Future<void> remove(DanmakuBindingKey key) async {
+  Future<void> remove(DanmakuBindingKey key) => _mutate(() async {
     if (!_loaded) await load();
     await _memory.remove(key);
     _identityIndex.remove(key.storageKey);
     await _persist();
-  }
+  });
 
   @override
-  Future<void> clear() async {
+  Future<void> clear() => _mutate(() async {
     if (!_loaded) await load();
     await _memory.clear();
     _identityIndex.clear();
     await _persist();
-  }
+  });
 
   @override
   DanmakuSeriesBinding? getSeries(String seriesKey) {
@@ -282,17 +354,17 @@ class DiskDanmakuBindingStore
   }
 
   @override
-  Future<void> putSeries(DanmakuSeriesBinding binding) async {
+  Future<void> putSeries(DanmakuSeriesBinding binding) => _mutate(() async {
     await _memory.putSeries(binding);
     await _persist();
-  }
+  });
 
   @override
-  Future<void> removeSeries(String seriesKey) async {
+  Future<void> removeSeries(String seriesKey) => _mutate(() async {
     if (!_loaded) await load();
     await _memory.removeSeries(seriesKey);
     await _persist();
-  }
+  });
 
   /// Removes non-manual (`!isManual`) episode and series danmaku bindings
   /// associated with a series while preserving manual danmaku bindings.
@@ -300,7 +372,7 @@ class DiskDanmakuBindingStore
     Iterable<String> episodeKeys = const <String>[],
     Iterable<String> seriesKeys = const <String>[],
     int? oldBangumiId,
-  }) async {
+  }) => _mutate(() async {
     if (!_loaded) await load();
     final epKeySet = <String>{
       for (final raw in episodeKeys)
@@ -355,11 +427,35 @@ class DiskDanmakuBindingStore
       await _persist();
     }
     return removedCount;
+  });
+
+  Future<void> _saveLibrary(LibraryRepository repo) async {
+    await writeBarrier;
+    final episodes = _episodes();
+    final series = _series();
+    await repo.transaction((tx) async {
+      for (final key in {...episodes.keys, ..._savedEpisodes.keys}) {
+        final binding = episodes[key];
+        if (binding == _savedEpisodes[key]) continue;
+        final id = binding?.key ?? _savedEpisodes[key]!.key;
+        await tx.setEpisodeBinding(id, binding);
+        if (binding != null && tx is BindingEvidenceWriter) {
+          await (tx as BindingEvidenceWriter).setBindingEvidence(id, _identityIndex[key]?.toJson());
+        }
+      }
+      for (final key in {...series.keys, ..._savedSeries.keys}) {
+        if (series[key] != _savedSeries[key]) await tx.setSeriesBinding(key, series[key]);
+      }
+    });
+    _savedEpisodes = episodes;
+    _savedSeries = series;
+    _identityIndex.removeWhere((key, _) => !episodes.containsKey(key));
   }
 
   /// Serializes writes so a fast episode switch cannot interleave two
   /// half-written documents.
   Future<void> _persist() async {
+    if (repository case final repo?) return _saveLibrary(repo);
     if (!persistToDisk) return;
     final previous = _pendingWrite;
     final next = (previous ?? Future<void>.value()).then((_) => _writeOnce());

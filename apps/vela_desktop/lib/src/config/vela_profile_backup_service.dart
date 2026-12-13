@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:collection/collection.dart';
 import 'package:path/path.dart' as p;
@@ -11,7 +12,8 @@ import '../danmaku/danmaku_binding_store.dart';
 import '../media/local_file_media_source_provider.dart';
 import '../startup/local_startup_service.dart';
 import '../startup/single_instance_ipc.dart';
-import 'vela_data_dir.dart';
+import '../storage/legacy_library_migration.dart';
+import '../storage/library_recovery.dart';
 import 'versioned_file_store.dart';
 
 final class VelaProfileTransferResult {
@@ -36,9 +38,11 @@ final class VelaProfileBackupService {
     Directory? directory,
     this.appVersion = kAppVersion,
     this.beforeWriteHook,
-  }) : _directory = directory ?? Directory(VelaDataDir.current().rootPath);
+    this.repository,
+  }) : _directory = directory ?? Directory(libraryRoot(repository).rootPath);
 
   final Directory _directory;
+  final LibraryRepository? repository;
   final String appVersion;
   final FutureOr<void> Function(String fileName)? beforeWriteHook;
   static final _transfers = <String, Future<void>>{};
@@ -46,9 +50,20 @@ final class VelaProfileBackupService {
   Future<VelaProfileBackup> buildProfile() => _serial(_buildProfile);
 
   Future<VelaProfileBackup> _buildProfile() async {
+    final repo = repository;
+    final library = await repo?.readSnapshot((v) async => (
+      history: [
+        for (final w in await v.watchHistory()) _v1History(w),
+        for (final p in await v.pendingWatch())
+          if (p.status == PendingWatchStatus.pending) _v1History(p.watch),
+      ],
+      episodes: [for (final b in await v.episodeBindings()) b.toJson()],
+      series: [for (final b in await v.seriesBindings()) b.toJson()],
+    ));
     final saved = <_Config, Map<String, Object?>?>{
       for (final section in _Config.values)
-        section: _decode(section, await _snapshot(_file(section.fileName))),
+        if (repo == null || section != _Config.history)
+          section: _decode(section, await _snapshot(_file(section.fileName))),
     };
     final settings = saved[_Config.settings];
     final playback = _map(settings?['playback']);
@@ -72,9 +87,9 @@ final class VelaProfileBackupService {
       danmakuBlockRules: _parse(
         saved[_Config.danmakuFilters], DanmakuBlockListConfig.fromJson,
       ),
-      danmakuBindings: _rows(bindings?['bindings']),
-      danmakuSeriesBindings: _rows(bindings?['seriesBindings']),
-      recentWatch: _rows(saved[_Config.history]?['recent']),
+      danmakuBindings: library?.episodes ?? _rows(bindings?['bindings']),
+      danmakuSeriesBindings: library?.series ?? _rows(bindings?['seriesBindings']),
+      recentWatch: library?.history ?? _rows(saved[_Config.history]?['recent']),
     );
   }
 
@@ -111,6 +126,72 @@ final class VelaProfileBackupService {
       return _failure('配置备份无效。${validation.errorMessage ?? ''}');
     }
 
+    return _restore(profile, [...validation.warnings]);
+  }
+
+  File get _journal => _file(p.join('library', '.profile-import.json'));
+
+  Future<void> _cleanJournal() async {
+    if (await _journal.exists()) await _journal.delete();
+  }
+
+  /// Run before opening live stores. A prepared operation has no user-visible
+  /// writes. An applied operation may only replay file finalization.
+  Future<VelaProfileTransferResult> recoverPendingImport() => _serial(() async {
+    final repo = repository;
+    if (repo != null) {
+      final pending = await repo.readSnapshot((v) => v.pendingImport());
+      if (pending != null) {
+        if (pending.phase == LibraryImportPhase.applied) {
+          return _restore(pending.profile, [], appliedId: pending.operationId);
+        }
+        await repo.transaction((tx) => tx.finishImport(pending.operationId));
+      }
+      await _cleanJournal();
+    }
+    return const VelaProfileTransferResult(success: true, message: '无需恢复配置。');
+  });
+
+  Future<Map<String, List<int>?>> _fileSnapshots(
+    List<String> names,
+    String operationId, {
+    required bool recovering,
+  }) async {
+    final snapshots = <String, List<int>?>{};
+    if (recovering && await _journal.exists()) {
+      final saved = jsonDecode(await _journal.readAsString()) as Map;
+      if (saved['operationId'] != operationId) throw StateError('Journal mismatch');
+      final files = saved['files'] as Map;
+      // Never use journal-supplied paths.
+      for (final name in names) {
+        if (!files.containsKey(name)) throw StateError('Missing snapshot');
+        snapshots[name] = files[name] == null ? null : base64Decode(files[name] as String);
+      }
+    } else {
+      for (final name in names) {
+        snapshots[name] = await _snapshot(_file(name));
+      }
+      if (repository != null) {
+        await _replaceBytes(_journal, utf8.encode(jsonEncode({
+          'operationId': operationId,
+          'files': {
+            for (final entry in snapshots.entries)
+              entry.key: entry.value == null ? null : base64Encode(entry.value!),
+          },
+        })));
+      }
+    }
+    return snapshots;
+  }
+
+  Future<VelaProfileTransferResult> _restore(
+    VelaProfileBackup profile,
+    List<String> warnings, {
+    String? appliedId,
+  }) async {
+    final repo = repository;
+    final operationId = appliedId ??
+        '${DateTime.now().microsecondsSinceEpoch}-$pid-${Random.secure().nextInt(1 << 32)}';
     final runtime = profile.runtime;
     final sections = <_Config>[
       if (profile.shortcuts != null) _Config.shortcuts,
@@ -121,22 +202,27 @@ final class VelaProfileBackupService {
           profile.enhancementPreset != null ||
           profile.customEnhancementSlots.isNotEmpty) _Config.enhancement,
       if (profile.audio != null) _Config.audio,
-      if (profile.danmakuPreferences != null || profile.danmakuBindings.isNotEmpty ||
-          profile.danmakuSeriesBindings.isNotEmpty) _Config.danmakuBindings,
+      if (profile.danmakuPreferences != null || repo == null &&
+          (profile.danmakuBindings.isNotEmpty || profile.danmakuSeriesBindings.isNotEmpty))
+        _Config.danmakuBindings,
       if (profile.danmakuBlockRules != null) _Config.danmakuFilters,
-      if (profile.recentWatch.isNotEmpty) _Config.history,
+      if (repo == null && profile.recentWatch.isNotEmpty) _Config.history,
     ];
     const markerName = LocalStartupService.multiInstanceMarker;
     final marker = _file(markerName);
-    final warnings = [...validation.warnings];
     final restored = <String>[];
     final snapshots = <String, List<int>?>{};
     final changed = <String>[];
     try {
-      for (final section in sections) {
-        snapshots[section.fileName] = await _snapshot(_file(section.fileName));
+      final names = [
+        for (final section in sections) section.fileName,
+        if (runtime != null) markerName,
+      ];
+      if (repo != null && appliedId == null &&
+          await repo.readSnapshot((v) => v.pendingImport()) != null) {
+        return _failure('已有未完成的配置导入。');
       }
-      if (runtime != null) snapshots[markerName] = await _snapshot(marker);
+      snapshots.addAll(await _fileSnapshots(names, operationId, recovering: appliedId != null));
       final writes = <_Config, Map<String, Object?>>{
         for (final section in sections)
           section: _merge(
@@ -146,6 +232,24 @@ final class VelaProfileBackupService {
             warnings,
           ),
       };
+      if (repo != null) {
+        if (appliedId == null) {
+          await repo.transaction((tx) => tx.prepareImport(operationId, profile));
+          await repo.transaction((tx) async {
+            final intent = await tx.pendingImport();
+            if (intent?.operationId != operationId || intent?.phase != LibraryImportPhase.prepared) {
+              throw StateError('Import ownership lost');
+            }
+            await _applyLibrary(tx, profile, operationId, warnings);
+            await tx.markImportApplied(operationId);
+          });
+        }
+        if (profile.recentWatch.isNotEmpty) restored.add(_Config.history.name);
+        if (!sections.contains(_Config.danmakuBindings) &&
+            (profile.danmakuBindings.isNotEmpty || profile.danmakuSeriesBindings.isNotEmpty)) {
+          restored.add(_Config.danmakuBindings.name);
+        }
+      }
       for (final entry in writes.entries) {
         final section = entry.key;
         await beforeWriteHook?.call(section.fileName);
@@ -168,9 +272,14 @@ final class VelaProfileBackupService {
           await marker.delete();
         }
       }
+      if (repo != null) {
+        await repo.transaction((tx) => tx.finishImport(operationId));
+      }
     } catch (_) {
       final restoreFailures = <String>[];
-      for (final name in changed.reversed) {
+      // On restart even a file not yet visited may be from the crashed run.
+      final rollback = appliedId == null ? changed : snapshots.keys.toList();
+      for (final name in rollback.reversed) {
         try {
           final file = _file(name);
           final previous = snapshots[name];
@@ -187,13 +296,23 @@ final class VelaProfileBackupService {
       }
       return VelaProfileTransferResult(
         success: false,
-        message: restoreFailures.isNotEmpty
+        message: repo != null && restored.isNotEmpty
+            ? '配置导入尚未完成，待恢复。'
+            : restoreFailures.isNotEmpty
             ? '导入失败，部分文件无法回滚。'
             : changed.isEmpty
                 ? '无法导入配置。原有配置已保留。'
                 : '导入失败，已恢复导入前的配置。',
         warnings: List.unmodifiable(restoreFailures),
       );
+    }
+    if (repo != null) {
+      try {
+        await _cleanJournal();
+      } on FileSystemException {
+        // The durable intent is already cleared. Never undo a finished import.
+        warnings.add('恢复快照将在下次启动时清理。');
+      }
     }
     return VelaProfileTransferResult(
       success: true,
@@ -215,6 +334,12 @@ final class VelaProfileBackupService {
     _Config.settings => _mergeSettings(local, profile),
     _Config.enhancement => _mergeEnhancement(local, profile),
     _Config.audio => _mergeAudio(local, profile.audio!),
+    _Config.danmakuBindings when repository != null => {
+      'version': _Config.danmakuBindings.version,
+      'danmakuPreferences': {
+        ...?_map(local['danmakuPreferences']), ...?profile.danmakuPreferences,
+      },
+    },
     _Config.danmakuBindings => {
       ...local,
       'version': _Config.danmakuBindings.version,
@@ -242,7 +367,9 @@ final class VelaProfileBackupService {
   Future<T> _serial<T>(Future<T> Function() action) {
     final path = p.normalize(_directory.absolute.path);
     final key = Platform.isWindows ? path.toLowerCase() : path;
-    final result = (_transfers[key] ?? Future<void>.value()).then((_) => action());
+    final result = (_transfers[key] ?? Future<void>.value()).then((_) =>
+        repository == null ? action() :
+            withLibraryLock(_file(p.join('library', '.profile.lock')), action));
     final settled = result.then<void>((_) {}, onError: (Object _) {});
     _transfers[key] = settled;
     return result.whenComplete(() {
@@ -469,3 +596,73 @@ MediaEpisodeIdentity _historyIdentity(Map<String, Object?> row) =>
       'displayTitle': _text(row['displayTitle']) ?? '',
       'partialHash16Mb': _text(row['partialHash16Mb']) ?? _text(row['md5']),
     })!.episodeIdentity;
+
+HistoryRow _v1History(LibraryWatchRecord watch) {
+  final row = watch.toHistoryRow();
+  // v1 only accepts numeric slots. Preserve custom IDs in the library.
+  if (row['lastSlot'] is! int) row.remove('lastSlot');
+  return row;
+}
+
+Future<void> _applyLibrary(
+  LibraryTransaction tx,
+  VelaProfileBackup profile,
+  String operationId,
+  List<String> warnings,
+) async {
+  if (profile.recentWatch.isNotEmpty) {
+    final history = await tx.watchHistory();
+    final pending = (await tx.pendingWatch())
+        .where((r) => r.status == PendingWatchStatus.pending).toList();
+    final original = [
+      for (final w in history) w.toHistoryRow(),
+      for (final r in pending) r.watch.toHistoryRow(),
+    ];
+    // _mergeHistory updates by index or appends. Keep the original row key,
+    // local locator and source linkage even after an exact portable match.
+    final merged = _mergeHistory([...original], profile.recentWatch, warnings);
+    for (final (index, row) in merged.indexed) {
+      if (index < original.length && identical(original[index], row)) continue;
+      if (index < history.length) {
+        final old = history[index];
+        await tx.putWatch(LibraryWatchRecord(
+          recordId: old.recordId,
+          sourceKey: old.sourceKey,
+          seriesCanonicalId: old.seriesCanonicalId,
+          episodeKey: old.episodeKey,
+          locator: old.locator,
+          displayTitle: old.displayTitle,
+          lastOpenedAt: DateTime.parse(row['lastOpenedAt'] as String),
+          lastPositionMs: row['lastPositionMs'] as int,
+          durationMs: row['durationMs'] as int,
+          metadata: row,
+        ));
+      } else {
+        final id = index < original.length
+            ? pending[index - history.length].watch.recordId
+            : 'profile-$operationId-$index';
+        await tx.putPendingWatch(PendingWatchRecord.fromLegacy(
+          row, recordId: id, fallbackTime: DateTime.parse(profile.exportedAtUtcIso),
+        ));
+      }
+    }
+  }
+  if (profile.danmakuBindings.isNotEmpty) {
+    final local = {for (final b in await tx.episodeBindings()) b.key.storageKey: b};
+    for (final row in profile.danmakuBindings) {
+      final old = local[_episodeBindingKey(row)];
+      final binding = DanmakuEpisodeBinding.fromJson({...?old?.toJson(), ...row});
+      if (binding == null) throw const FormatException('Invalid episode binding');
+      await tx.setEpisodeBinding(binding.key, binding);
+    }
+  }
+  if (profile.danmakuSeriesBindings.isNotEmpty) {
+    final local = {for (final b in await tx.seriesBindings()) b.seriesKey.toLowerCase(): b};
+    for (final row in profile.danmakuSeriesBindings) {
+      final key = _text(row['seriesKey'])?.toLowerCase();
+      final binding = DanmakuSeriesBinding.fromJson({...?local[key]?.toJson(), ...row});
+      if (binding == null || key == null) throw const FormatException('Invalid series binding');
+      await tx.setSeriesBinding(key, binding);
+    }
+  }
+}

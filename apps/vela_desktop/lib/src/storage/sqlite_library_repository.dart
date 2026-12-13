@@ -1,16 +1,24 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
 
 import '../config/vela_data_dir.dart';
+import 'legacy_library_migration.dart';
+import 'library_recovery.dart';
 import 'sqlite_database_isolate.dart';
 
-final class SqliteLibraryRepository implements LibraryRepository {
+final class SqliteLibraryRepository implements LibraryRepository, LibraryDataRoot {
   SqliteLibraryRepository._(this.dataDir, this._db);
 
+  @override
   final VelaDataDir dataDir;
+  LibraryRecoveryReport? _recovery;
+  LibraryRecoveryReport? get recovery => _recovery;
+  bool _migrated = false;
+  bool get migratedLegacy => _migrated;
   final SqliteDatabaseIsolate _db;
   Future<void> _tail = Future.value();
   Future<void>? _closing;
@@ -18,7 +26,67 @@ final class SqliteLibraryRepository implements LibraryRepository {
   static Future<SqliteLibraryRepository> open(VelaDataDir dataDir) async {
     final path = p.normalize(dataDir.child(p.join('library', 'vela.db')));
     if (!p.isAbsolute(path)) throw ArgumentError('Absolute data root required');
-    return SqliteLibraryRepository._(dataDir, await SqliteDatabaseIsolate.open(path));
+    final lock = File(dataDir.child(p.join('library', '.migration.lock')));
+    return withLibraryLock(lock, () async {
+      // Even a read-only WAL probe can regenerate the shared memory index.
+      final shm = File('$path-shm');
+      List<int>? originalShm;
+      var activeWriter = false;
+      try {
+        originalShm = await shm.readAsBytes();
+      } on PathNotFoundException {
+        // No previous WAL index.
+      } on FileSystemException catch (error) {
+        if (!Platform.isWindows || error.osError?.errorCode != 33) rethrow;
+        // A live writer holds a byte-range lock. Defer to SQLite's busy
+        // handling and never attempt to move a database in active use.
+        activeWriter = true;
+      }
+      LibraryRecoveryReport? recovery;
+      for (var attempt = 0; ; attempt++) {
+        try {
+          final worker = await SqliteDatabaseIsolate.open(path);
+          final repo = SqliteLibraryRepository._(dataDir, worker).._recovery = recovery;
+          try {
+            await repo._migrate();
+            return repo;
+          } catch (_) {
+            await repo.close();
+            rethrow;
+          }
+        } catch (error) {
+          final kind = classifyLibraryFailure(error);
+          if (kind == LibraryFailureKind.busyLocked && attempt < 2) {
+            await Future<void>.delayed(Duration(milliseconds: 40 << attempt));
+          } else if (kind == LibraryFailureKind.corruptDatabase &&
+              !activeWriter && recovery == null) {
+            recovery = await quarantineLibrary(path, error, originalShm);
+          } else {
+            rethrow;
+          }
+        }
+      }
+    });
+  }
+
+  Future<void> _migrate() async {
+    // The table itself is the marker. DDL and data roll back together.
+    Future<bool> migrated(LibrarySnapshot view) async =>
+        (await (view as _View)._query(
+          "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='legacy_migration'",
+        )).isNotEmpty;
+    if (await readSnapshot(migrated)) return;
+    final legacy = recovery == null ? await readLegacyLibrary(dataDir) : null;
+    _migrated = await transaction((tx) async {
+      if (await migrated(tx)) return false;
+      await (tx as _Transaction)._query(
+        'CREATE TABLE legacy_migration(completed_us INTEGER PRIMARY KEY) STRICT',
+      );
+      if (legacy != null) await migrateLegacyLibrary(tx, legacy);
+      await tx._query('INSERT INTO legacy_migration VALUES (?)',
+          [DateTime.now().microsecondsSinceEpoch]);
+      return legacy != null;
+    });
   }
 
   Future<T> _enqueue<T>(Future<T> Function() action) {
@@ -94,7 +162,7 @@ LibraryWatchRecord _watch(SqlRow row, {bool pending = false}) {
   );
 }
 
-class _View implements LibrarySnapshot {
+class _View implements LibrarySnapshot, BindingEvidenceView {
   _View(this._db);
   final SqliteDatabaseIsolate _db;
   bool _active = true;
@@ -211,6 +279,13 @@ class _View implements LibrarySnapshot {
   );
 
   @override
+  Future<List<HistoryRow>> bindingEvidence() => _list(
+    r"SELECT json_extract(payload, '$.identity') AS evidence "
+    r"FROM danmaku_episode_bindings WHERE json_type(payload, '$.identity')='object'",
+    (r) => _json(r['evidence']),
+  );
+
+  @override
   Future<List<DanmakuSeriesBinding>> seriesBindings() => _list(
     'SELECT payload FROM danmaku_series_bindings',
     (r) => DanmakuSeriesBinding.fromJson(_json(r['payload']))!,
@@ -260,7 +335,7 @@ class _View implements LibrarySnapshot {
   }
 }
 
-final class _Transaction extends _View implements LibraryTransaction {
+final class _Transaction extends _View implements LibraryTransaction, BindingEvidenceWriter {
   _Transaction(super.db);
 
   // Identifiers are internal constants. All domain values are bound.
@@ -400,9 +475,25 @@ final class _Transaction extends _View implements LibraryTransaction {
 
   @override
   Future<void> setEpisodeBinding(DanmakuBindingKey key, DanmakuEpisodeBinding? value) {
-    final keys = _bindingKey(key);
-    return value == null ? _delete('danmaku_episode_bindings', keys) :
-        _put('danmaku_episode_bindings', {...keys, 'payload': jsonEncode(value.toJson())});
+    if (value == null) return _delete('danmaku_episode_bindings', _bindingKey(key));
+    return _upsertBinding(key, value);
+  }
+
+  Future<void> _upsertBinding(DanmakuBindingKey key, DanmakuEpisodeBinding value) async {
+    // Portable binding updates don't carry local identity evidence.
+    await _query(r'''
+      INSERT INTO danmaku_episode_bindings(media_id, episode_key, payload)
+      VALUES (?, ?, ?)
+      ON CONFLICT DO UPDATE SET payload=json_patch(payload, excluded.payload)
+    ''', [..._episodeKey(key), jsonEncode(value.toJson())]);
+  }
+
+  @override
+  Future<void> setBindingEvidence(DanmakuBindingKey key, HistoryRow? evidence) async {
+    await _query(
+      r"UPDATE danmaku_episode_bindings SET payload=json_set(payload, '$.identity', json(?)) "
+      "WHERE media_id=? AND episode_key=?", [jsonEncode(evidence), ..._episodeKey(key)],
+    );
   }
 
   @override

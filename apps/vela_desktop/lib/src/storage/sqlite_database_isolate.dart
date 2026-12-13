@@ -108,7 +108,13 @@ void _serve((SendPort, String) init) {
     File(path).parent.createSync(recursive: true);
     db = sqlite3.open(path);
     try {
+      // SQLite skips some CHECK constraints on read-only connections. Use
+      // the live handle but preserve the WAL if verification aborts opening.
+      const noCheckpointOnClose = 1006; // SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE
+      db.config.setIntConfig(noCheckpointOnClose, 1);
+      verifyLibrary(db);
       initializeLibrarySchema(db);
+      db.config.setIntConfig(noCheckpointOnClose, 0);
     } catch (_) {
       db.close();
       rethrow;

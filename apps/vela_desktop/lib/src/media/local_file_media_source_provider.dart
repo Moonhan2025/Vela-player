@@ -10,6 +10,7 @@ import 'package:vela_core/vela_core.dart';
 
 import '../config/vela_data_dir.dart';
 import '../config/versioned_file_store.dart';
+import '../storage/legacy_library_migration.dart';
 
 /// Recent watch entry stored locally for resume playback and empty-home cards.
 class RecentWatchEntry {
@@ -235,9 +236,14 @@ class LocalWatchHistoryStore
     implements ManualTitleOverrideStore, ManualBangumiSeriesBindingStore {
   LocalWatchHistoryStore({
     String? stateFilePath,
+    this.repository,
     this.persistToDisk = true,
   }) : _stateFilePath = stateFilePath ?? defaultStateFilePath();
 
+  final LibraryRepository? repository;
+  Map<String, RecentWatchEntry> _savedEntries = {};
+  Map<String, String> _savedTitles = {};
+  Map<String, ManualBangumiSeriesBinding> _savedManual = {};
   final String _stateFilePath;
   final bool persistToDisk;
   final List<RecentWatchEntry> _entries = <RecentWatchEntry>[];
@@ -333,7 +339,7 @@ class LocalWatchHistoryStore
   String? getManualTitle(String identityKey) => _displayOverrides[identityKey];
 
   @override
-  Future<void> setManualTitle(String identityKey, String? customTitle) async {
+  Future<void> setManualTitle(String identityKey, String? customTitle) => _ordered(() async {
     if (identityKey.isEmpty) return;
     final trimmed = customTitle?.trim();
     if (trimmed == null || trimmed.isEmpty) {
@@ -343,7 +349,7 @@ class LocalWatchHistoryStore
       _displayOverrides[identityKey] = trimmed;
     }
     await _save();
-  }
+  });
 
   @override
   ManualBangumiSeriesBinding? getManualBangumiBinding(String scopeKey) {
@@ -355,21 +361,21 @@ class LocalWatchHistoryStore
   @override
   Future<void> setManualBangumiBinding(
     ManualBangumiSeriesBinding binding,
-  ) async {
+  ) => _ordered(() async {
     final key = binding.seriesScopeKey.trim();
     if (key.isEmpty) return;
     if (_manualBangumiBindings[key] == binding) return;
     _manualBangumiBindings[key] = binding;
     await _save();
-  }
+  });
 
   @override
-  Future<void> removeManualBangumiBinding(String scopeKey) async {
+  Future<void> removeManualBangumiBinding(String scopeKey) => _ordered(() async {
     final key = scopeKey.trim();
     if (key.isEmpty) return;
     if (_manualBangumiBindings.remove(key) == null) return;
     await _save();
-  }
+  });
 
   /// Returns all persisted recent entries belonging to the same series as [target].
   List<RecentWatchEntry> entriesInSameSeries(RecentWatchEntry target) => [
@@ -382,7 +388,7 @@ class LocalWatchHistoryStore
   Future<List<RecentWatchEntry>> applyManualBangumiBinding(
     RecentWatchEntry target,
     ManualBangumiSeriesBinding binding,
-  ) async {
+  ) => _ordered(() async {
     final scopeKey = binding.seriesScopeKey.trim();
     if (scopeKey.isEmpty) return const <RecentWatchEntry>[];
     _manualBangumiBindings[scopeKey] = binding;
@@ -405,14 +411,14 @@ class LocalWatchHistoryStore
     }
     await _save();
     return List<RecentWatchEntry>.unmodifiable(updated);
-  }
+  });
 
   /// Removes any manual Bangumi series binding associated with [target]'s
   /// series and clears cached Bangumi fields on all matching series entries so
   /// automatic matching can run fresh.
   Future<List<RecentWatchEntry>> clearManualBangumiBindingForEntry(
     RecentWatchEntry target,
-  ) async {
+  ) => _ordered(() async {
     final keysToRemove = <String>{...scopeKeysForEntry(target)};
     final cleared = <RecentWatchEntry>[];
     for (var i = 0; i < _entries.length; i++) {
@@ -442,7 +448,7 @@ class LocalWatchHistoryStore
       await _save();
     }
     return List<RecentWatchEntry>.unmodifiable(cleared);
-  }
+  });
 
   static bool _isSameSeriesEntry(RecentWatchEntry a, RecentWatchEntry b) {
     if (_normalizeLocator(a.locator) == _normalizeLocator(b.locator)) {
@@ -480,7 +486,28 @@ class LocalWatchHistoryStore
     return VelaDataDir.current().child('vela_state.json');
   }
 
-  Future<void> load() async {
+  Future<void> load() => _ordered(() async {
+    if (repository case final repo?) {
+      final saved = await repo.readSnapshot((v) async => (
+        history: await v.watchHistory(),
+        titles: await v.displayOverrides(),
+        manual: await v.manualBangumiBindings(),
+      ));
+      _entries
+        ..clear()
+        ..addAll(saved.history.map((w) => RecentWatchEntry.fromJson(w.toHistoryRow()))
+            .whereType<RecentWatchEntry>());
+      _displayOverrides
+        ..clear()
+        ..addAll(saved.titles);
+      _manualBangumiBindings
+        ..clear()
+        ..addAll(saved.manual);
+      _savedEntries = _byLocator();
+      _savedTitles = saved.titles;
+      _savedManual = saved.manual;
+      return;
+    }
     _entries.clear();
     _displayOverrides.clear();
     _manualBangumiBindings.clear();
@@ -526,7 +553,7 @@ class LocalWatchHistoryStore
         }
       }
     }
-  }
+  });
 
   RecentWatchEntry? findByLocator(String locator) {
     final normalized = _normalizeLocator(locator);
@@ -560,7 +587,7 @@ class LocalWatchHistoryStore
     return match == null ? null : (entry: match.candidate, tier: match.tier);
   }
 
-  Future<void> upsert(RecentWatchEntry entry) async {
+  Future<void> upsert(RecentWatchEntry entry) => _ordered(() async {
     final previous = findByLocator(entry.locator);
     if (previous != null &&
         (previous.partialHash16Mb == null ||
@@ -626,11 +653,11 @@ class LocalWatchHistoryStore
     final normalized = _normalizeLocator(entry.locator);
     _entries.removeWhere((e) => _normalizeLocator(e.locator) == normalized);
     _entries.insert(0, entry);
-    if (_entries.length > 24) {
+    if (repository == null && _entries.length > 24) {
       _entries.removeRange(24, _entries.length);
     }
     await _save();
-  }
+  });
 
   /// Patches async match/capture results without changing progress or order.
   Future<void> updateRecentMetadata(
@@ -642,7 +669,7 @@ class LocalWatchHistoryStore
     String? thumbnailKey,
     String? seriesKey,
     int? episodeNumber,
-  }) async {
+  }) => _ordered(() async {
     final normalized = _normalizeLocator(locator);
     final index = _entries.indexWhere((e) => _normalizeLocator(e.locator) == normalized);
     if (index < 0) return;
@@ -681,7 +708,7 @@ class LocalWatchHistoryStore
       episodeNumber: episodeNumber,
     );
     await _save();
-  }
+  });
 
   /// Replaces only the binding observed by the background inspection. A
   /// concurrent screenshot or progress update can coexist with the repair.
@@ -694,7 +721,7 @@ class LocalWatchHistoryStore
     DateTime? nextRetryAt,
     int retryCount = 0,
     int? rejectedSubjectId,
-  }) async {
+  }) => _ordered(() async {
     final current = findByLocator(expected.locator);
     if (current == null ||
         current.thumbnailSourceKey != expected.thumbnailSourceKey ||
@@ -717,15 +744,87 @@ class LocalWatchHistoryStore
     _entries[_entries.indexOf(current)] = updated;
     await _save();
     return updated;
-  }
+  });
 
-  Future<void> remove(String locator) async {
+  Future<void> remove(String locator) => _ordered(() async {
     final normalized = _normalizeLocator(locator);
     _entries.removeWhere((e) => _normalizeLocator(e.locator) == normalized);
     await _save();
+  });
+
+  Map<String, RecentWatchEntry> _byLocator() => {
+    for (final entry in _entries.reversed) locatorKey(entry.locator): entry,
+  };
+
+  // Persist only the changes made here. A stale cache must not replace
+  // unrelated rows committed by another instance or a profile import.
+  Future<void> _saveLibrary(LibraryRepository repo) async {
+    final entries = _byLocator();
+    final titles = displayOverrides;
+    final manual = manualBangumiBindings;
+    final changed = {...entries.keys, ..._savedEntries.keys}
+        .where((k) => entries[k] != _savedEntries[k]).toList();
+    await repo.transaction((tx) async {
+      if (changed.isNotEmpty) {
+        final existing = {
+          for (final w in (await tx.watchHistory()).reversed)
+            if (w.locator != null) locatorKey(w.locator!): w,
+        };
+        for (final key in changed) {
+          final entry = entries[key];
+          final old = existing[key];
+          if (entry == null) {
+            if (old != null) await tx.removeWatch(old.recordId);
+          } else {
+            final row = entry.toJson();
+            if (old != null) {
+              row['md5'] = old.metadata['md5'];
+              if (old.lastOpenedAt.isAfter(entry.lastOpenedAt)) {
+                row.addAll({
+                  'lastOpenedAt': old.lastOpenedAt.toIso8601String(),
+                  'lastPositionMs': old.lastPositionMs,
+                  'durationMs': old.durationMs,
+                  'lastSlot': old.metadata['lastSlot'],
+                });
+              }
+            }
+            await tx.putWatch(locatedWatch(row, previous: old));
+          }
+        }
+      }
+      for (final key in {...titles.keys, ..._savedTitles.keys}) {
+        if (titles[key] != _savedTitles[key]) await tx.setDisplayOverride(key, titles[key]);
+      }
+      for (final key in {...manual.keys, ..._savedManual.keys}) {
+        if (manual[key] != _savedManual[key]) await tx.setManualBangumiBinding(key, manual[key]);
+      }
+    });
+    _savedEntries = entries;
+    _savedTitles = titles;
+    _savedManual = manual;
+  }
+
+  // The shared repository is owned and closed by the session after both stores drain.
+  Future<void> flush() async {
+    await _saveTail;
+    await repository?.flush();
+  }
+
+  Future<void>? _closing;
+  Future<void> close() => _closing ??= flush();
+
+  // Queue the cache mutation itself behind any cold read. Enqueuing only
+  // its disk write would let load() replace the caller's newer entry.
+  Future<T> _ordered<T>(Future<T> Function() action) {
+    if (repository == null) return action();
+    if (_closing != null) return Future.error(StateError('History closed'));
+    final result = _saveTail.then((_) => action());
+    _saveTail = result.then<void>((_) {}, onError: (Object _) {});
+    return result;
   }
 
   Future<void> _save() {
+    if (repository case final repo?) return _saveLibrary(repo);
     if (!persistToDisk) return Future<void>.value();
     return _saveTail = _saveTail.then((_) => _writeState());
   }

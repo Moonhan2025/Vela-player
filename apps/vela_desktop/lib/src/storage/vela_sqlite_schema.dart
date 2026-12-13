@@ -5,8 +5,21 @@ final class UnsupportedLibrarySchema implements Exception {
   final int version;
 }
 
+final class LibraryCheckFailed implements Exception {
+  const LibraryCheckFailed();
+}
+
+void verifyLibrary(Database db) {
+  final version = db.select('PRAGMA user_version').single.values.single as int;
+  if (version != 0 && version != 1) throw UnsupportedLibrarySchema(version);
+  final check = db.select('PRAGMA quick_check(1)');
+  if (check.length != 1 || check.single.values.single != 'ok') {
+    throw const LibraryCheckFailed();
+  }
+}
+
 void initializeLibrarySchema(Database db) {
-  db.execute('PRAGMA busy_timeout = 5000');
+  db.execute('PRAGMA busy_timeout = 150');
   db.execute('PRAGMA foreign_keys = ON');
   if (db.select('PRAGMA journal_mode = WAL').single.values.single != 'wal' ||
       db.select('PRAGMA foreign_keys').single.values.single != 1) {
@@ -20,8 +33,12 @@ void initializeLibrarySchema(Database db) {
       db.execute(_schema);
     } else if (version != 1) {
       throw UnsupportedLibrarySchema(version);
+    } else {
+      // WAL may allow BEGIN IMMEDIATE even on a read-only connection.
+      db.execute('UPDATE watch_history SET opened_us=opened_us WHERE 0');
     }
     db.execute('COMMIT');
+    db.execute('PRAGMA busy_timeout = 5000');
   } catch (_) {
     if (!db.autocommit) db.execute('ROLLBACK');
     rethrow;
