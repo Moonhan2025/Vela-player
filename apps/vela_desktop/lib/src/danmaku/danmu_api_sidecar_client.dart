@@ -6,11 +6,12 @@ import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
 
-import 'danmaku_parser.dart';
+import 'danmu_api_models.dart';
+import 'danmu_api_transport.dart';
+import 'danmu_search_terms.dart';
 
-/// One danmaku API endpoint (danmu_api sidecar or a dandanplay-compatible
-/// proxy such as the vendored `uosc_danmaku` default `api_server` list).
-typedef DanmuServer = ({String url, String label});
+export 'danmu_api_models.dart'
+    show DanmuServer, DanmuAnimeSearchResult, DanmuEpisodeInfo, DanmuMatchFetchResult;
 
 /// Resolves the sidecar `server.js` entry for both packaged layouts: the
 /// vendored `danmu_api/server.js` folder and a flat `server.js` next to the
@@ -27,114 +28,6 @@ Future<({String serverEntry, String workingDirectory})?>
     return (serverEntry: flat, workingDirectory: sidecarDir);
   }
   return null;
-}
-
-/// Anime candidate returned by `GET /api/v2/search/anime`.
-class DanmuAnimeSearchResult {
-  const DanmuAnimeSearchResult({
-    required this.bangumiId,
-    required this.animeTitle,
-    this.typeDescription = '',
-    this.episodeCount = 0,
-    this.source = '',
-    this.aliases = const <String>[],
-    this.serverUrl = '',
-    this.serverLabel = '',
-  });
-
-  final String bangumiId;
-  final String animeTitle;
-  final String typeDescription;
-  final int episodeCount;
-  final String source;
-  final List<String> aliases;
-
-  /// Endpoint that produced this candidate; required to fetch its episodes.
-  final String serverUrl;
-  final String serverLabel;
-}
-
-/// Episode entry returned by `GET /api/v2/bangumi/:id`.
-class DanmuEpisodeInfo {
-  const DanmuEpisodeInfo({
-    required this.episodeId,
-    required this.episodeTitle,
-    required this.episodeNumber,
-    this.parsedEpisodeNumber,
-    this.durationMs,
-  });
-
-  final int episodeId;
-  final String episodeTitle;
-  final String episodeNumber;
-  final int? parsedEpisodeNumber;
-  final int? durationMs;
-}
-
-/// Resolved episode plus the server that owns its episode id.
-class DanmuMatchFetchResult {
-  const DanmuMatchFetchResult({
-    required this.label,
-    required this.episodeId,
-    required this.comments,
-    required this.serverUrl,
-    required this.serverLabel,
-    this.bangumiId,
-    this.bangumiTitle,
-  });
-
-  final String label;
-  final int episodeId;
-  final List<DanmakuComment> comments;
-  final String serverUrl;
-  final String serverLabel;
-  final int? bangumiId;
-  final String? bangumiTitle;
-}
-
-typedef _ServerMatch = ({
-  int episodeId,
-  String animeTitle,
-  String episodeTitle,
-  int? bangumiId,
-  int? durationMs,
-  bool hasHashMatch,
-});
-
-class _EpisodeCandidate {
-  const _EpisodeCandidate({
-    required this.server,
-    required this.episodeId,
-    required this.label,
-    this.bangumiId,
-    this.bangumiTitle,
-    this.aliases = const [],
-    this.episodeNumber,
-    this.durationMs,
-    this.hasHashMatch = false,
-  });
-
-  final DanmuServer server;
-  final int episodeId;
-  final String label;
-  final int? bangumiId;
-  final String? bangumiTitle;
-  final List<String> aliases;
-  final int? episodeNumber;
-  final int? durationMs;
-  final bool hasHashMatch;
-}
-
-/// Outcome of one endpoint call inside a parallel fan-out. A null [value]
-/// covers both transport failures and breaker-skipped endpoints.
-class _ServerOutcome<T> {
-  _ServerOutcome.success(this.value);
-
-  _ServerOutcome.failure() : value = null;
-
-  _ServerOutcome.skipped() : value = null;
-
-  final T? value;
 }
 
 /// Per-endpoint circuit breaker for the danmaku HTTP fan-out.
@@ -230,6 +123,7 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
   final String baseEndpoint;
   final String launcherPath;
   final http.Client _client;
+  late final _transport = DanmuApiTransport(_client);
   final List<DanmuServer> _servers;
 
   /// Injectable wall clock so deterministic tests can drive the deadline and
@@ -376,17 +270,6 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
   static String _normalizeUrl(String raw) =>
       raw.trim().replaceAll(RegExp(r'/+$'), '');
 
-  static const Map<String, String> _jsonGetHeaders = <String, String>{
-    'Accept': 'application/json',
-    'User-Agent': 'mpv_danmaku/1.0',
-  };
-
-  static const Map<String, String> _jsonPostHeaders = <String, String>{
-    'Content-Type': 'application/json',
-    'Accept': 'application/json',
-    'User-Agent': 'mpv_danmaku/1.0',
-  };
-
   _ServerBreaker _breakerFor(String url) => _breakers.putIfAbsent(
         _normalizeUrl(url).toLowerCase(),
         () => _ServerBreaker(
@@ -417,27 +300,27 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
   ///
   /// Transport errors are contained here so one failed endpoint can never
   /// abort a fan-out that other endpoints may satisfy.
-  Future<_ServerOutcome<T>> _guarded<T>(
+  Future<DanmuServerOutcome<T>> _guarded<T>(
     int generation,
     DanmuServer server,
     Duration budget,
     Future<T> Function(Duration budget) call,
   ) async {
     if (!_isCurrent(generation) || budget <= Duration.zero) {
-      return _ServerOutcome<T>.skipped();
+      return DanmuServerOutcome<T>.skipped();
     }
     final breaker = _breakerFor(server.url);
-    if (!breaker.tryAcquire()) return _ServerOutcome<T>.skipped();
+    if (!breaker.tryAcquire()) return DanmuServerOutcome<T>.skipped();
     _activeRequests++;
     _recordActivity();
     try {
       final value = await call(budget);
       breaker.recordSuccess();
-      if (!_isCurrent(generation)) return _ServerOutcome<T>.skipped();
-      return _ServerOutcome<T>.success(value);
+      if (!_isCurrent(generation)) return DanmuServerOutcome<T>.skipped();
+      return DanmuServerOutcome<T>.success(value);
     } catch (_) {
       breaker.recordFailure();
-      return _ServerOutcome<T>.failure();
+      return DanmuServerOutcome<T>.failure();
     } finally {
       _activeRequests--;
       _recordActivity();
@@ -472,7 +355,7 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
   Future<bool> _ensureSidecarAvailableImpl(int generation) async {
     try {
       _lastError = '';
-      final reachable = await _probeHealth() ||
+      final reachable = await _transport.probeHealth(_primary) ||
           (_isCurrent(generation) && await _probeTcp());
       if (!_isCurrent(generation)) return false;
       if (reachable) {
@@ -635,17 +518,6 @@ ready.catch((error) => {
     }
   }
 
-  Future<bool> _probeHealth() async {
-    try {
-      final resp = await _client
-          .get(Uri.parse('$_primary/api/v2/favorite/list'))
-          .timeout(const Duration(milliseconds: 1500));
-      return resp.statusCode >= 200 && resp.statusCode < 500;
-    } catch (_) {
-      return false;
-    }
-  }
-
   Future<bool> _probeTcp() async {
     final probe = _probePort;
     if (probe != null) return probe();
@@ -699,19 +571,19 @@ ready.catch((error) => {
         : effectiveDeadline - effectiveDeadline ~/ 4;
     final startedAt = _clock();
     final title = (fallbackTitle ?? '').trim();
-    final plan = _buildSearchPlan(title, fileName, extraTitles);
+    final plan = DanmuSearchTerms.buildSearchPlan(title, fileName, extraTitles);
     final seenEpisodeKeys = <String>{};
     final scoredPool = <({
-      _EpisodeCandidate candidate,
+      DanmuEpisodeCandidate candidate,
       List<DanmakuComment> comments,
       DanmakuMatchScore score,
     })>[];
     var discoveredAnyCandidate = false;
 
-    Future<void> evaluateBatch(List<_EpisodeCandidate> batch) async {
+    Future<void> evaluateBatch(List<DanmuEpisodeCandidate> batch) async {
       if (batch.isEmpty || !_isCurrent(generation)) return;
       discoveredAnyCandidate = true;
-      final uniqueBatch = <_EpisodeCandidate>[];
+      final uniqueBatch = <DanmuEpisodeCandidate>[];
       for (final candidate in batch) {
         final key = '${candidate.server.url}|${candidate.episodeId}';
         if (seenEpisodeKeys.add(key)) {
@@ -720,7 +592,7 @@ ready.catch((error) => {
       }
       if (uniqueBatch.isEmpty) return;
 
-      final scores = <_EpisodeCandidate, DanmakuMatchScore>{
+      final scores = <DanmuEpisodeCandidate, DanmakuMatchScore>{
         for (final candidate in uniqueBatch)
           candidate: _scoreCandidate(
             candidate,
@@ -748,7 +620,7 @@ ready.catch((error) => {
             generation,
             candidate.server,
             budget,
-            (timeout) => _fetchCommentsOn(
+            (timeout) => _transport.fetchCommentsOn(
               candidate.server,
               candidate.episodeId,
               sourceId: sourceId,
@@ -767,12 +639,12 @@ ready.catch((error) => {
     }
 
     ({
-      _EpisodeCandidate candidate,
+      DanmuEpisodeCandidate candidate,
       List<DanmakuComment> comments,
       DanmakuMatchScore score,
     })? bestFromPool() {
       ({
-        _EpisodeCandidate candidate,
+        DanmuEpisodeCandidate candidate,
         List<DanmakuComment> comments,
         DanmakuMatchScore score,
       })? best;
@@ -868,7 +740,7 @@ ready.catch((error) => {
   }
 
   static DanmakuMatchScore _scoreCandidate(
-    _EpisodeCandidate candidate, {
+    DanmuEpisodeCandidate candidate, {
     required String queryTitle,
     required List<String> queryAliases,
     required int? episodeNumber,
@@ -876,7 +748,7 @@ ready.catch((error) => {
   }) {
     DanmakuMatchScore? best;
     for (final title in <String>[candidate.bangumiTitle ?? '', ...candidate.aliases]) {
-      final cleaned = _cleanProviderTitle(title);
+      final cleaned = DanmuSearchTerms.cleanProviderTitle(title);
       if (cleaned.isEmpty && (candidate.bangumiTitle ?? '').isNotEmpty) {
         continue;
       }
@@ -937,7 +809,7 @@ ready.catch((error) => {
       generation,
       target,
       episodesBudget,
-      (timeout) => _fetchEpisodesOn(target, '$bangumiId', timeout: timeout),
+      (timeout) => _transport.fetchEpisodesOn(target, '$bangumiId', timeout: timeout),
     );
     final episodes = episodesOutcome.value ?? const <DanmuEpisodeInfo>[];
     if (episodes.isEmpty) return null;
@@ -960,7 +832,7 @@ ready.catch((error) => {
       generation,
       target,
       commentsBudget,
-      (timeout) => _fetchCommentsOn(
+      (timeout) => _transport.fetchCommentsOn(
         target,
         matchedEpisode!.episodeId,
         sourceId: sourceId,
@@ -1000,13 +872,7 @@ ready.catch((error) => {
     );
   }
 
-  static int? _parseBangumiId(Object? raw) {
-    if (raw is num) return raw.toInt();
-    if (raw is String) return int.tryParse(raw.trim());
-    return null;
-  }
-
-  Future<List<_EpisodeCandidate>> _matchAcrossServers({
+  Future<List<DanmuEpisodeCandidate>> _matchAcrossServers({
     required int generation,
     required String fileName,
     String? fileHash16Mb,
@@ -1033,22 +899,22 @@ ready.catch((error) => {
           generation,
           server,
           budget,
-          (timeout) => _matchOnServer(server, body, timeout: timeout),
+          (timeout) => _transport.matchOnServer(server, body, timeout: timeout),
         );
       }),
     );
 
-    final out = <_EpisodeCandidate>[];
+    final out = <DanmuEpisodeCandidate>[];
     for (var i = 0; i < _servers.length; i++) {
       final server = _servers[i];
-      for (final match in outcomes[i].value ?? const <_ServerMatch>[]) {
+      for (final match in outcomes[i].value ?? const <DanmuServerMatch>[]) {
         final label = match.animeTitle.isEmpty
             ? 'danmu_api'
             : (match.episodeTitle.isEmpty
                 ? match.animeTitle
                 : '${match.animeTitle} · ${match.episodeTitle}');
         out.add(
-          _EpisodeCandidate(
+          DanmuEpisodeCandidate(
             server: server,
             episodeId: match.episodeId,
             label: label,
@@ -1068,179 +934,7 @@ ready.catch((error) => {
     return out;
   }
 
-  Future<List<_ServerMatch>> _matchOnServer(
-    DanmuServer server,
-    Map<String, Object?> body, {
-    required Duration timeout,
-  }) async {
-    final uri = Uri.parse('${server.url}/api/v2/match');
-    final resp = await _client
-        .post(uri, headers: _jsonPostHeaders, body: jsonEncode(body))
-        .timeout(timeout);
-    if (resp.statusCode >= 500) {
-      throw http.ClientException('HTTP ${resp.statusCode}', uri);
-    }
-    if (resp.statusCode != 200) return const <_ServerMatch>[];
-    final decoded =
-        jsonDecode(utf8.decode(resp.bodyBytes, allowMalformed: true));
-    if (decoded is! Map<String, Object?> || decoded['isMatched'] != true) {
-      return const <_ServerMatch>[];
-    }
-    final matches = decoded['matches'];
-    if (matches is! List<Object?>) return const <_ServerMatch>[];
-    final out = <_ServerMatch>[];
-    for (final raw in matches.take(2)) {
-      if (raw is! Map<Object?, Object?>) continue;
-      final episodeId = (raw['episodeId'] as num?)?.toInt();
-      if (episodeId == null) continue;
-      out.add(
-        (
-          episodeId: episodeId,
-          animeTitle: (raw['animeTitle'] as String? ?? '').trim(),
-          episodeTitle: (raw['episodeTitle'] as String? ?? '').trim(),
-          bangumiId: _parseBangumiId(raw['bangumiId'] ?? raw['animeId']),
-          durationMs: _parseBangumiId(raw['durationMs']),
-          hasHashMatch: body['matchMode'] == 'hashAndFileName' &&
-              (raw['hasHashMatch'] == true || raw['matchType'] == 'hash'),
-        ),
-      );
-    }
-    return out;
-  }
-
-  static const int _maxSearchKeywords = 4;
-
-  static ({
-    List<String> tier1,
-    List<String> tier2,
-    String scoringQueryTitle,
-    List<String> queryAliases,
-    List<String> matchTitles,
-  }) _buildSearchPlan(
-    String primary,
-    String fileName, [
-    List<String> extraTitles = const <String>[],
-  ]) {
-    final trimmedPrimary = primary.trim();
-    final fileClaims = MediaTitleSanitizer.parseFilename(fileName);
-    final parsedFileTitle = fileClaims.cleanSeriesTitle.trim();
-
-    final primaryCandidates = trimmedPrimary.isNotEmpty
-        ? MediaTitleSanitizer.buildSearchCandidates(trimmedPrimary)
-        : const <String>[];
-    final fileCandidates = parsedFileTitle.isNotEmpty &&
-            parsedFileTitle.toLowerCase() != trimmedPrimary.toLowerCase()
-        ? MediaTitleSanitizer.buildSearchCandidates(parsedFileTitle)
-        : const <String>[];
-
-    final tier1 = <String>[];
-    final tier2 = <String>[];
-    final seenKeywords = <String>{};
-
-    bool addKeyword(List<String> target, String? raw) {
-      if (seenKeywords.length >= _maxSearchKeywords) return false;
-      final trimmed = (raw ?? '').trim();
-      if (trimmed.isEmpty) return false;
-      if (!seenKeywords.add(trimmed.toLowerCase())) return false;
-      target.add(trimmed);
-      return true;
-    }
-
-    final cleanExtraTitles = <String>[];
-    final seenExtra = <String>{};
-    for (final raw in extraTitles) {
-      final trimmed = raw.trim();
-      if (trimmed.isEmpty) continue;
-      if (seenExtra.add(trimmed.toLowerCase())) {
-        cleanExtraTitles.add(trimmed);
-      }
-    }
-
-    if (cleanExtraTitles.isNotEmpty) {
-      addKeyword(tier1, cleanExtraTitles.first);
-    }
-    if (primaryCandidates.isNotEmpty) {
-      addKeyword(tier1, primaryCandidates.first);
-    }
-    if (fileCandidates.isNotEmpty) {
-      addKeyword(tier1, fileCandidates.first);
-    }
-    for (final extra in cleanExtraTitles.skip(1)) {
-      addKeyword(tier1, extra);
-    }
-
-    for (final candidate in primaryCandidates.skip(1)) {
-      addKeyword(tier2, candidate);
-    }
-    for (final candidate in fileCandidates.skip(1)) {
-      addKeyword(tier2, candidate);
-    }
-
-    if (tier1.isEmpty && tier2.isEmpty) {
-      addKeyword(tier1, _titleFromFileName(fileName));
-    }
-
-    final rawScoringBase = trimmedPrimary.isNotEmpty
-        ? trimmedPrimary
-        : (parsedFileTitle.isNotEmpty
-              ? parsedFileTitle
-              : (cleanExtraTitles.isNotEmpty
-                    ? cleanExtraTitles.first
-                    : _titleFromFileName(fileName)));
-    final fileSeason = fileClaims.seasonNumber;
-    final scoringQueryTitle = rawScoringBase.isNotEmpty &&
-            fileSeason != null &&
-            fileSeason >= 2 &&
-            MediaTitleSanitizer.extractSeasonHint(rawScoringBase) == null
-        ? '$rawScoringBase S$fileSeason'
-        : rawScoringBase;
-
-    final queryAliases = <String>[];
-    final seenAliases = <String>{};
-    void addAlias(String? raw) {
-      final trimmed = (raw ?? '').trim();
-      if (trimmed.isEmpty) return;
-      if (!seenAliases.add(trimmed.toLowerCase())) return;
-      queryAliases.add(trimmed);
-    }
-
-    for (final extra in cleanExtraTitles) {
-      addAlias(extra);
-    }
-    for (final candidate in primaryCandidates) {
-      addAlias(candidate);
-    }
-    for (final candidate in fileCandidates) {
-      addAlias(candidate);
-    }
-    addAlias(parsedFileTitle);
-
-    final matchTitles = <String>[
-      if (trimmedPrimary.isNotEmpty) trimmedPrimary,
-      ...queryAliases,
-    ];
-
-    return (
-      tier1: tier1,
-      tier2: tier2,
-      scoringQueryTitle: scoringQueryTitle,
-      queryAliases: queryAliases,
-      matchTitles: matchTitles,
-    );
-  }
-
-  static String _titleFromFileName(String fileName) {
-    var value = fileName;
-    value = value.replaceAll(RegExp(r'\[[^\]]*\]'), ' ');
-    value = value.replaceAll(RegExp(r'【[^】]*】'), ' ');
-    value = value.replaceAll(RegExp(r'\([^)]*\)'), ' ');
-    value = value.replaceAll(RegExp(r'（[^）]*）'), ' ');
-    value = value.replaceAll(RegExp(r'\.[A-Za-z0-9]{1,5}$'), ' ');
-    value = value.replaceAll(RegExp(r'\s+-\s+\d+.*$'), ' ');
-    return value.replaceAll(RegExp(r'\s+'), ' ').trim();
-  }
-
-  Future<List<_EpisodeCandidate>> _resolveViaSearch({
+  Future<List<DanmuEpisodeCandidate>> _resolveViaSearch({
     required int generation,
     required List<String> titles,
     List<String>? matchTitles,
@@ -1267,7 +961,7 @@ ready.catch((error) => {
           query.server,
           budget,
           (timeout) =>
-              _searchAnimeOn(query.server, query.title, timeout: timeout),
+              _transport.searchAnimeOn(query.server, query.title, timeout: timeout),
         );
       }),
     );
@@ -1284,51 +978,31 @@ ready.catch((error) => {
         }
       }
     }
-    if (found.isEmpty) return const <_EpisodeCandidate>[];
+    if (found.isEmpty) return const <DanmuEpisodeCandidate>[];
 
-    final bases = <String>[];
-    final seenBases = <String>{};
-    void addBase(String raw) {
-      final base = _baseTitleOf(raw);
-      if (base.isEmpty || !seenBases.add(base)) return;
-      bases.add(base);
-    }
-
-    for (final raw in matchTitles ?? titles) {
-      addBase(raw);
-      final split = MediaTitleSanitizer.splitMixedScriptTitle(raw);
-      if (split != null) {
-        addBase(split.cjkSegment);
-        addBase(split.spacedFullTitle);
-        final latinAlphaNum =
-            split.latinSegment.replaceAll(RegExp(r'[^A-Za-z0-9]'), '');
-        if (latinAlphaNum.length >= 4) {
-          addBase(split.latinSegment);
-        }
-      }
-    }
+    final bases = DanmuSearchTerms.titleBases(matchTitles ?? titles);
     // dandanplay proxies often return no aliases, so cluster two ways: direct
     // title/alias matches, plus every candidate sharing a matched base title
     // (covers the same show on another server).
     final directlyMatched = found
         .where(
           (entry) => bases.any(
-            (base) => _similarTitle(
+            (base) => DanmuSearchTerms.similarTitle(
               base,
-              _baseTitleOf(entry.anime.animeTitle),
+              DanmuSearchTerms.baseTitleOf(entry.anime.animeTitle),
               entry.anime.aliases,
             ),
           ),
         )
         .toList(growable: false);
     final matchedBases = directlyMatched
-        .map((entry) => _baseTitleOf(entry.anime.animeTitle))
+        .map((entry) => DanmuSearchTerms.baseTitleOf(entry.anime.animeTitle))
         .where((base) => base.isNotEmpty)
         .toSet();
     final clustered = found
         .where(
           (entry) => matchedBases.contains(
-            _baseTitleOf(entry.anime.animeTitle),
+            DanmuSearchTerms.baseTitleOf(entry.anime.animeTitle),
           ),
         )
         .toList(growable: false);
@@ -1339,7 +1013,7 @@ ready.catch((error) => {
     // season on peers that only return the canonical title.
     final aliasesByTitle = <String, Set<String>>{};
     for (final entry in pool) {
-      final title = _cleanProviderTitle(entry.anime.animeTitle).toLowerCase();
+      final title = DanmuSearchTerms.cleanProviderTitle(entry.anime.animeTitle).toLowerCase();
       (aliasesByTitle[title] ??= {}).addAll(entry.anime.aliases);
     }
 
@@ -1351,7 +1025,7 @@ ready.catch((error) => {
           generation,
           entry.server,
           budget,
-          (timeout) => _fetchEpisodesOn(
+          (timeout) => _transport.fetchEpisodesOn(
             entry.server,
             entry.anime.bangumiId,
             timeout: timeout,
@@ -1368,7 +1042,7 @@ ready.catch((error) => {
     final seasonOf = <int, int>{};
     final seasonEpisodes = <int, int>{};
     for (var i = 0; i < pool.length; i++) {
-      final season = _seasonOf(pool[i].anime.animeTitle);
+      final season = DanmuSearchTerms.seasonOf(pool[i].anime.animeTitle);
       seasonOf[i] = season;
       // Official episodeCount excludes SP/OVA entries that inflate the
       // bangumi episode array (animeko returns 16 items for a 14-ep season,
@@ -1387,7 +1061,7 @@ ready.catch((error) => {
       cumulative += seasonEpisodes[season] ?? 0;
     }
 
-    final out = <_EpisodeCandidate>[];
+    final out = <DanmuEpisodeCandidate>[];
     final addedEpisodes = <String>{};
     for (var i = 0; i < pool.length; i++) {
       final episodes = episodesPerAnime[i];
@@ -1416,14 +1090,14 @@ ready.catch((error) => {
         final key = '${pool[i].server.url}|${ep.episodeId}';
         if (!addedEpisodes.add(key)) continue;
         out.add(
-          _EpisodeCandidate(
+          DanmuEpisodeCandidate(
             server: pool[i].server,
             episodeId: ep.episodeId,
             label: '${pool[i].anime.animeTitle} · ${ep.episodeTitle}',
-            bangumiId: _parseBangumiId(pool[i].anime.bangumiId),
+            bangumiId: DanmuApiTransport.parseBangumiId(pool[i].anime.bangumiId),
             bangumiTitle: pool[i].anime.animeTitle,
             aliases: aliasesByTitle[
-              _cleanProviderTitle(pool[i].anime.animeTitle).toLowerCase()
+              DanmuSearchTerms.cleanProviderTitle(pool[i].anime.animeTitle).toLowerCase()
             ]!.toList(growable: false),
             episodeNumber: episodeNumber,
             durationMs: ep.durationMs,
@@ -1432,124 +1106,6 @@ ready.catch((error) => {
       }
     }
     return out;
-  }
-
-  static String _cleanProviderTitle(String raw) {
-    var value = raw.trim();
-    value = value.replaceAll(RegExp(r'【[^】]*】'), ' ');
-    value = value.replaceAll(RegExp(r'（[^）]*）'), ' ');
-    value = value.replaceAll(RegExp(r'\([^)]*\)'), ' ');
-    value = value.replaceAll(
-      RegExp(r'\bfrom\s+\S+', caseSensitive: false),
-      ' ',
-    );
-    return value.trim();
-  }
-
-  static String _baseTitleOf(String raw) {
-    var value = _cleanProviderTitle(raw);
-    value = value.replaceAll(
-      RegExp(r'第\s*[一二三四五六七八九十百\d]+\s*[季部]\s*$'),
-      ' ',
-    );
-    value = value.replaceAll(
-      RegExp(r'\d+(?:st|nd|rd|th)?\s*season\s*$', caseSensitive: false),
-      ' ',
-    );
-    value = value.replaceAll(
-      RegExp(r'\bS\d+\s*$', caseSensitive: false),
-      ' ',
-    );
-    return value
-        .replaceAll(RegExp(r'[？?！!]+$'), '')
-        .replaceAll(RegExp(r'\s+'), ' ')
-        .trim()
-        .toLowerCase();
-  }
-
-  static int _seasonOf(String raw) {
-    final chinese = RegExp(r'第\s*([一二三四五六七八九十百\d]+)\s*[季部]')
-        .firstMatch(raw);
-    if (chinese != null) {
-      final parsed = _parseNumberToken(chinese.group(1)!);
-      if (parsed > 0) return parsed;
-    }
-    final latin =
-        RegExp(r'(?:Season|S)\s*(\d+)', caseSensitive: false).firstMatch(raw);
-    if (latin != null) {
-      final parsed = int.tryParse(latin.group(1)!);
-      if (parsed != null && parsed > 0) return parsed;
-    }
-    return 1;
-  }
-
-  static int _parseNumberToken(String token) {
-    final asInt = int.tryParse(token);
-    if (asInt != null) return asInt;
-    const digits = <String, int>{
-      '一': 1,
-      '二': 2,
-      '三': 3,
-      '四': 4,
-      '五': 5,
-      '六': 6,
-      '七': 7,
-      '八': 8,
-      '九': 9,
-    };
-    if (token == '十') return 10;
-    if (token.contains('十')) {
-      final parts = token.split('十');
-      final tens = parts.first.isEmpty ? 1 : (digits[parts.first] ?? 0);
-      final ones = parts.length > 1 && parts[1].isNotEmpty
-          ? (digits[parts[1]] ?? 0)
-          : 0;
-      return tens * 10 + ones;
-    }
-    return digits[token] ?? 0;
-  }
-
-  static bool _similarTitle(
-    String queryBase,
-    String candidateBase,
-    List<String> aliases,
-  ) {
-    if (queryBase.isEmpty || candidateBase.isEmpty) return false;
-    bool matches(String a, String b) {
-      if (a.isEmpty || b.isEmpty) return false;
-      if (a == b) return true;
-      return b.contains(a) || a.contains(b);
-    }
-
-    if (matches(queryBase, candidateBase)) return true;
-    final candidateSplit =
-        MediaTitleSanitizer.splitMixedScriptTitle(candidateBase);
-    if (candidateSplit != null) {
-      final cjk = _baseTitleOf(candidateSplit.cjkSegment);
-      final latin = _baseTitleOf(candidateSplit.latinSegment);
-      final latinAlphaNum =
-          latin.replaceAll(RegExp(r'[^a-z0-9]'), '');
-      if (matches(queryBase, cjk) ||
-          (latinAlphaNum.length >= 4 && matches(queryBase, latin))) {
-        return true;
-      }
-    }
-    for (final alias in aliases) {
-      final aliasBase = _baseTitleOf(alias);
-      if (matches(queryBase, aliasBase)) return true;
-      final aliasSplit = MediaTitleSanitizer.splitMixedScriptTitle(aliasBase);
-      if (aliasSplit != null) {
-        final cjk = _baseTitleOf(aliasSplit.cjkSegment);
-        final latin = _baseTitleOf(aliasSplit.latinSegment);
-        final latinAlphaNum =
-            latin.replaceAll(RegExp(r'[^a-z0-9]'), '');
-        if (matches(queryBase, cjk) ||
-            (latinAlphaNum.length >= 4 && matches(queryBase, latin))) {
-          return true;
-        }
-      }
-    }
-    return false;
   }
 
   /// Searches anime candidates via `GET /api/v2/search/anime`.
@@ -1597,7 +1153,7 @@ ready.catch((error) => {
           generation,
           target,
           budget,
-          (timeout) => _searchAnimeOn(target, trimmed, timeout: timeout),
+          (timeout) => _transport.searchAnimeOn(target, trimmed, timeout: timeout),
         );
         if (_isCurrent(generation)) {
           _emitBatch(target, outcome.value, onPartialResults);
@@ -1641,59 +1197,6 @@ ready.catch((error) => {
     }
   }
 
-  Future<List<DanmuAnimeSearchResult>> _searchAnimeOn(
-    DanmuServer server,
-    String keyword, {
-    required Duration timeout,
-  }) async {
-    final searchUri = Uri.parse(
-      '${server.url}/api/v2/search/anime?keyword=${Uri.encodeQueryComponent(keyword)}',
-    );
-    final resp = await _client
-        .get(searchUri, headers: _jsonGetHeaders)
-        .timeout(timeout);
-    if (resp.statusCode >= 500) {
-      throw http.ClientException('HTTP ${resp.statusCode}', searchUri);
-    }
-    if (resp.statusCode != 200) {
-      return const <DanmuAnimeSearchResult>[];
-    }
-    final decoded =
-        jsonDecode(utf8.decode(resp.bodyBytes, allowMalformed: true));
-    if (decoded is! Map<String, Object?>) {
-      return const <DanmuAnimeSearchResult>[];
-    }
-    final animes = decoded['animes'];
-    if (animes is! List<Object?>) return const <DanmuAnimeSearchResult>[];
-
-    final results = <DanmuAnimeSearchResult>[];
-    for (final raw in animes) {
-      if (raw is! Map<Object?, Object?>) continue;
-      final rawId = raw['bangumiId'] ?? raw['animeId'];
-      final title = (raw['animeTitle'] as String? ?? '').trim();
-      if (rawId == null || title.isEmpty) continue;
-      final aliasesRaw = raw['aliases'];
-      final aliases = aliasesRaw is List<Object?>
-          ? aliasesRaw.whereType<String>().toList(growable: false)
-          : const <String>[];
-      results.add(
-        DanmuAnimeSearchResult(
-          bangumiId: '$rawId',
-          animeTitle: title,
-          typeDescription:
-              (raw['typeDescription'] as String? ?? raw['type'] as String? ?? '')
-                  .trim(),
-          episodeCount: (raw['episodeCount'] as num?)?.toInt() ?? 0,
-          source: (raw['source'] as String? ?? '').trim(),
-          aliases: aliases,
-          serverUrl: server.url,
-          serverLabel: server.label,
-        ),
-      );
-    }
-    return results;
-  }
-
   /// Fetches episode list for [bangumiId] via `GET /api/v2/bangumi/:id`.
   Future<List<DanmuEpisodeInfo>> fetchBangumiEpisodes(
     String bangumiId, {
@@ -1710,62 +1213,9 @@ ready.catch((error) => {
       _generation,
       target,
       episodeRequestTimeout,
-      (timeout) => _fetchEpisodesOn(target, trimmed, timeout: timeout),
+      (timeout) => _transport.fetchEpisodesOn(target, trimmed, timeout: timeout),
     );
     return outcome.value ?? const <DanmuEpisodeInfo>[];
-  }
-
-  Future<List<DanmuEpisodeInfo>> _fetchEpisodesOn(
-    DanmuServer server,
-    String bangumiId, {
-    required Duration timeout,
-  }) async {
-    final bangumiUri = Uri.parse('${server.url}/api/v2/bangumi/$bangumiId');
-    final resp = await _client
-        .get(bangumiUri, headers: _jsonGetHeaders)
-        .timeout(timeout);
-    if (resp.statusCode >= 500) {
-      throw http.ClientException('HTTP ${resp.statusCode}', bangumiUri);
-    }
-    if (resp.statusCode != 200) {
-      return const <DanmuEpisodeInfo>[];
-    }
-    final decoded =
-        jsonDecode(utf8.decode(resp.bodyBytes, allowMalformed: true));
-    if (decoded is! Map<String, Object?>) {
-      return const <DanmuEpisodeInfo>[];
-    }
-    final bangumi = decoded['bangumi'];
-    if (bangumi is! Map<String, Object?>) {
-      return const <DanmuEpisodeInfo>[];
-    }
-    final episodes = bangumi['episodes'];
-    if (episodes is! List<Object?>) return const <DanmuEpisodeInfo>[];
-
-    final list = <DanmuEpisodeInfo>[];
-    for (final ep in episodes) {
-      if (ep is! Map<Object?, Object?>) continue;
-      final epId = (ep['episodeId'] as num?)?.toInt();
-      if (epId == null) continue;
-      final epNumRaw = '${ep['episodeNumber'] ?? ''}'.trim();
-      final epTitle = (ep['episodeTitle'] as String? ?? '').trim();
-      final parsedNum = MediaTitleSanitizer.parseEpisodeNumberFromLabel(
-        epNumRaw,
-        episodeTitle: epTitle,
-      );
-      list.add(
-        DanmuEpisodeInfo(
-          episodeId: epId,
-          episodeTitle: epTitle.isEmpty
-              ? '第${epNumRaw.isEmpty ? '?' : epNumRaw}话'
-              : epTitle,
-          episodeNumber: epNumRaw,
-          parsedEpisodeNumber: parsedNum,
-          durationMs: _parseBangumiId(ep['durationMs']),
-        ),
-      );
-    }
-    return list;
   }
 
   /// [timeoutOverride] lets a caller with an outer deadline (the C2 auto-load
@@ -1790,7 +1240,7 @@ ready.catch((error) => {
       _generation,
       target,
       budget,
-      (timeout) => _fetchCommentsOn(
+      (timeout) => _transport.fetchCommentsOn(
         target,
         episodeId,
         sourceId: sourceId,
@@ -1798,27 +1248,6 @@ ready.catch((error) => {
       ),
     );
     return outcome.value ?? const <DanmakuComment>[];
-  }
-
-  Future<List<DanmakuComment>> _fetchCommentsOn(
-    DanmuServer server,
-    int episodeId, {
-    required String sourceId,
-    required Duration timeout,
-  }) async {
-    final uri = Uri.parse(
-      '${server.url}/api/v2/comment/$episodeId?withRelated=true&chConvert=1',
-    );
-    final resp =
-        await _client.get(uri, headers: _jsonGetHeaders).timeout(timeout);
-    if (resp.statusCode >= 500) {
-      throw http.ClientException('HTTP ${resp.statusCode}', uri);
-    }
-    if (resp.statusCode != 200) return const <DanmakuComment>[];
-    return DanmakuParser.parseJson(
-      utf8.decode(resp.bodyBytes, allowMalformed: true),
-      sourceId: sourceId,
-    );
   }
 
   Future<void> _stopOwnedProcess() async {
