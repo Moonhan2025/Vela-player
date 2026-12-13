@@ -6,7 +6,8 @@ param(
     # Packaging only: never copy the machine-local vela_runtime.json into the
     # build output. The release pipeline writes packaging/portable_runtime.json
     # instead, so no drive-letter path can leak into a shipped payload.
-    [switch]$SkipRuntimeConfig
+    [switch]$SkipRuntimeConfig,
+    [switch]$CleanupOnly
 )
 
 $ErrorActionPreference = 'Stop'
@@ -15,6 +16,35 @@ $runnerDir = Join-Path $appRoot "build\windows\x64\runner\$Config"
 if (-not (Test-Path -LiteralPath $runnerDir)) {
     throw "Runner output directory not found: $runnerDir. Run 'flutter build windows --debug' first."
 }
+
+# Also run for reused runners without replacing the DLL or local config.
+$portable = Join-Path $runnerDir 'portable_config'
+if (Test-Path -LiteralPath $portable -PathType Container) {
+    $scripts = Join-Path $portable 'scripts'
+    $options = Join-Path $portable 'script-opts'
+    foreach ($dir in @($portable, $scripts, $options)) {
+        if ((Test-Path -LiteralPath $dir) -and
+            ((Get-Item -LiteralPath $dir -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw "Refusing to clean a linked directory: $dir"
+        }
+    }
+    $retired = Join-Path $scripts 'uosc_danmaku'
+    if (Test-Path -LiteralPath $retired) {
+        Remove-Item -LiteralPath $retired -Recurse -Force
+    }
+    foreach ($file in @("$options/uosc_danmaku.conf", "$portable/danmaku-history.json")) {
+        if (Test-Path -LiteralPath $file -PathType Leaf) {
+            Remove-Item -LiteralPath $file -Force
+        }
+    }
+    foreach ($dir in @($scripts, $options, $portable)) {
+        if ((Test-Path -LiteralPath $dir -PathType Container) -and
+            -not (Get-ChildItem -LiteralPath $dir -Force)) {
+            Remove-Item -LiteralPath $dir -Force
+        }
+    }
+}
+if ($CleanupOnly) { return }
 
 $configFile = Join-Path $appRoot 'vela_runtime.json'
 if ([string]::IsNullOrWhiteSpace($RuntimeRoot) -and (Test-Path -LiteralPath $configFile)) {
@@ -59,44 +89,6 @@ if ($SkipRuntimeConfig) {
 } elseif (Test-Path -LiteralPath $configFile) {
     Copy-Item -LiteralPath $configFile -Destination (Join-Path $runnerDir 'vela_runtime.json') -Force
 }
-
-# Vendored uosc_danmaku (MIT) for the optional classic mpv-OSD renderer.
-# libmpv does not auto-load portable_config, so the app injects this directory
-# explicitly via the load-script command; the files live only in gitignored
-# build output and are copied from repository sources.
-$repoRoot = (Resolve-Path -LiteralPath (Join-Path $appRoot '..\..')).Path
-$danmakuScriptSrc = Join-Path $repoRoot 'packages\danmaku-engine\scripts\uosc_danmaku'
-$danmakuConfSrc = Join-Path $repoRoot 'packages\danmaku-engine\script-opts\uosc_danmaku.conf'
-$portableDir = Join-Path $runnerDir 'portable_config'
-$scriptDst = Join-Path $portableDir 'scripts\uosc_danmaku'
-$confDstDir = Join-Path $portableDir 'script-opts'
-New-Item -ItemType Directory -Path $confDstDir -Force | Out-Null
-if (-not (Test-Path -LiteralPath $danmakuScriptSrc)) {
-    throw "Vendored uosc_danmaku script not found: $danmakuScriptSrc"
-}
-if (-not (Test-Path -LiteralPath $danmakuConfSrc)) {
-    throw "Vendored uosc_danmaku.conf not found: $danmakuConfSrc"
-}
-Copy-Item -LiteralPath $danmakuScriptSrc -Destination $scriptDst -Recurse -Force
-Copy-Item -LiteralPath $danmakuConfSrc -Destination (Join-Path $confDstDir 'uosc_danmaku.conf') -Force
-
-# uosc_danmaku only auto-loads when its history says show_danmaku=true. Seed
-# the build-local history once; later user toggles are preserved.
-$historyPath = Join-Path $portableDir 'danmaku-history.json'
-if (-not (Test-Path -LiteralPath $historyPath)) {
-    Set-Content -LiteralPath $historyPath -Value '{"show_danmaku":true}' -Encoding Ascii -NoNewline
-} else {
-    try {
-        $history = Get-Content -LiteralPath $historyPath -Raw -Encoding UTF8 | ConvertFrom-Json
-        if (-not $history.PSObject.Properties['show_danmaku']) {
-            $history | Add-Member -NotePropertyName show_danmaku -NotePropertyValue $true
-            $history | ConvertTo-Json -Compress | Set-Content -LiteralPath $historyPath -Encoding Ascii -NoNewline
-        }
-    } catch {
-        Set-Content -LiteralPath $historyPath -Value '{"show_danmaku":true}' -Encoding Ascii -NoNewline
-    }
-}
-Write-Output "Injected uosc_danmaku -> $scriptDst (classic danmakuRenderer=mpv)"
 
 $item = Get-Item -LiteralPath $dstDll
 $hash = (Get-FileHash -LiteralPath $dstDll -Algorithm SHA256).Hash

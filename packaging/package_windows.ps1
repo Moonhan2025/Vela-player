@@ -7,8 +7,7 @@
   Pipeline (each step aborts the run on failure):
     1. gate        stop a running vela_desktop.exe, flutter pub get, link_plugins.ps1,
                    flutter analyze, flutter test
-    2. build       flutter build windows --release, inject_runtime.ps1 (libmpv +
-                   vendored uosc_danmaku; no machine-local vela_runtime.json)
+    2. build       flutter build windows --release, inject_runtime.ps1 (libmpv; no machine-local vela_runtime.json)
     3. stage       dist/staging/Vela from the runner output
     4. sidecar     copy AGPL danmu_api source and pruned production dependencies, harden
                    the staged copy, check the sidecar budget and bundle node.exe,
@@ -251,12 +250,11 @@ function Format-Hit {
 }
 
 # Vendored third-party trees ship upstream documentation and defaults that
-# mention drive letters (uosc_danmaku README/options.lua, danmu_api docs). They
+# mention drive letters (danmu_api docs). They
 # are distributed verbatim, so the drive-letter gate must not rewrite or reject
 # them; Vela-owned config next to them stays in scope.
 $script:VendoredPayloadPrefixes = @(
-    'danmu_api/',
-    'portable_config/scripts/uosc_danmaku/'
+    'danmu_api/'
 )
 
 function Test-IsVendoredPayloadPath {
@@ -286,6 +284,18 @@ function Invoke-Native {
     if ($exitCode -ne 0) {
         throw "'$([System.IO.Path]::GetFileName($FilePath)) $($Arguments -join ' ')' failed (exit $exitCode)"
     }
+}
+
+function Invoke-RunnerInjection {
+    param([string]$ScriptPath, [string]$Config, [string]$RuntimeRoot, [switch]$SkipBuild)
+
+    $arguments = @('-NoProfile', '-File', $ScriptPath, '-Config', $Config)
+    if ($SkipBuild) {
+        $arguments += '-CleanupOnly'
+    } else {
+        $arguments += @('-RuntimeRoot', $RuntimeRoot, '-SkipRuntimeConfig')
+    }
+    Invoke-Native -FilePath (Get-Process -Id $PID).Path -Arguments $arguments
 }
 
 function Get-DanmuProductionPackages {
@@ -553,7 +563,8 @@ function Invoke-PayloadHygiene {
 
     $blocked = New-Object System.Collections.Generic.List[string]
     Get-ChildItem -LiteralPath $Root -Recurse -Force |
-        Where-Object { $_.Name -in @('.qoder', 'vela_runtime.json') } |
+        Where-Object { $_.Name -in @('.qoder', 'vela_runtime.json',
+            'uosc_danmaku', 'uosc_danmaku.conf', 'danmaku-history.json') } |
         ForEach-Object { $blocked.Add([IO.Path]::GetRelativePath($Root, $_.FullName)) }
     foreach ($pattern in $blockingPatterns) {
         Get-ChildItem -LiteralPath $Root -Recurse -File -Force -Filter $pattern -ErrorAction SilentlyContinue |
@@ -577,7 +588,7 @@ function Invoke-PayloadHygiene {
         }
         throw "Payload contains $($stagingHits.Count) drive-letter path(s); fix packaging/portable_runtime.json or the injected assets."
     }
-    Write-Step 'payload text files free of drive-letter paths (vendored danmu_api / uosc_danmaku trees excluded)'
+    Write-Step 'payload text files free of drive-letter paths (vendored danmu_api tree excluded)'
 }
 
 function Assert-StagedDanmuBudget {
@@ -707,7 +718,7 @@ if (-not $SkipBuild -and -not $flutterExe) {
 if ($SkipBuild -and -not (Test-Path -LiteralPath $runnerDir -PathType Container)) {
     $missing.Add("$runnerDir ($Config runner output required by -SkipBuild)")
 } elseif ($SkipBuild -and -not (Test-Path -LiteralPath (Join-Path $runnerDir 'libmpv-2.dll') -PathType Leaf)) {
-    $missing.Add("$runnerDir/libmpv-2.dll (-SkipBuild does not re-run inject_runtime.ps1)")
+    $missing.Add("$runnerDir/libmpv-2.dll (-SkipBuild does not replace libmpv)")
 }
 if (-not $libmpvSource) {
     $missing.Add('-AjiRuntimeRoot / VELA_AJI_ROOT containing libmpv-2.dll')
@@ -841,12 +852,12 @@ if ($danmuRoot -and (Test-Path -LiteralPath (Join-Path $danmuRoot 'package.json'
 if ($PlanOnly) {
     Write-Section 'Plan'
     if ($SkipBuild) {
-        Write-Step "1-4. skipped (-SkipBuild): reuse $runnerDir"
+        Write-Step "1-4. skipped (-SkipBuild): reuse $runnerDir after retired asset cleanup"
     } else {
         Write-Step '1. stop running vela_desktop.exe (LNK1168 guard)'
         Write-Step '2. flutter pub get -> link_plugins.ps1 -> flutter analyze -> flutter test'
         Write-Step "3. flutter build windows --$($Config.ToLowerInvariant())"
-        Write-Step '4. inject_runtime.ps1 -SkipRuntimeConfig (libmpv + uosc_danmaku assets)'
+        Write-Step '4. inject_runtime.ps1 -SkipRuntimeConfig (libmpv)'
     }
     Write-Step "5. stage runner output -> $stagingDir"
     Write-Step "6. copy pruned danmu_api sidecar (.env: $sidecarEnvPlan), harden the staged copy, bundle node.exe and AGPL notice"
@@ -908,14 +919,9 @@ if (-not $SkipBuild) {
     Invoke-Native -FilePath $flutterExe `
         -Arguments @('build', 'windows', "--$($Config.ToLowerInvariant())") `
         -WorkingDirectory $appRoot
-
-    Invoke-Native -FilePath $pwshExe -Arguments @(
-        '-NoProfile', '-File', $injectRuntimeScript,
-        '-Config', $Config,
-        '-RuntimeRoot', $ajiRoot,
-        '-SkipRuntimeConfig'
-    )
 }
+
+Invoke-RunnerInjection -ScriptPath $injectRuntimeScript -Config $Config -RuntimeRoot $ajiRoot -SkipBuild:$SkipBuild
 
 if (-not (Test-Path -LiteralPath $runnerDir -PathType Container)) {
     throw "Runner output not found: $runnerDir. Run without -SkipBuild first."

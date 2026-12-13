@@ -318,9 +318,7 @@ class _DiagnosticsPaneState extends State<DiagnosticsPane> {
                       ),
                       ControlCenterKeyValue(
                         label: '弹幕渲染',
-                        value: ctrl.usesMpvDanmaku
-                            ? 'mpv OSD · uosc_danmaku'
-                            : 'Flutter 叠加层',
+                        value: 'Flutter 叠加层',
                       ),
                     ],
                   ),

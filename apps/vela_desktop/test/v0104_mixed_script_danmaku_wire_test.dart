@@ -9,21 +9,11 @@ import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
 import 'package:vela_desktop/src/app/danmaku_session_coordinator.dart';
 import 'package:vela_desktop/src/app/display_info_coordinator.dart';
-import 'package:vela_desktop/src/config/vela_runtime_config.dart';
 import 'package:vela_desktop/src/danmaku/danmu_api_sidecar_client.dart';
 import 'package:vela_desktop/src/danmaku/vela_danmaku_pipeline.dart';
 import 'package:vela_desktop/src/media/bangumi_search_client.dart';
 import 'package:vela_desktop/src/media/local_file_media_source_provider.dart';
 import 'package:vela_desktop/src/ui/vela_toast.dart';
-
-const _testRuntimeConfig = VelaRuntimeConfig(
-  ajiRuntimeRoot: '',
-  animejanaiConfPath: '',
-  defaultHwdec: 'nvdec',
-  defaultMediaDir: '',
-  danmuApiEndpoint: 'http://127.0.0.1:9321',
-  danmuApiLauncherPath: '',
-);
 
 http.Response _jsonUtf8(Object data, {int status = 200}) => http.Response.bytes(
   utf8.encode(jsonEncode(data)),
@@ -667,8 +657,6 @@ void main() {
       addTearDown(displayInfo.dispose);
 
       danmaku = DanmakuSessionCoordinator(
-        runtimeConfig: _testRuntimeConfig,
-        playerBackend: backend,
         danmakuPipeline: pipeline,
         mediaProvider: mediaProvider,
         readSession: () => (
@@ -733,8 +721,6 @@ void main() {
           '/media/【7月】NUKITASHI住在拔作岛上的我该如何是好？ 03【青蓝岛 ver.】.mp4';
       final item = mediaProvider.createLocalPlaybackItem(filePath);
       final danmaku = DanmakuSessionCoordinator(
-        runtimeConfig: _testRuntimeConfig,
-        playerBackend: backend,
         danmakuPipeline: pipeline,
         mediaProvider: mediaProvider,
         readSession: () => (
@@ -873,8 +859,6 @@ void main() {
       addTearDown(displayInfo.dispose);
 
       danmaku = DanmakuSessionCoordinator(
-        runtimeConfig: _testRuntimeConfig,
-        playerBackend: backend,
         danmakuPipeline: pipeline,
         mediaProvider: mediaProvider,
         readSession: () => (
@@ -970,8 +954,6 @@ void main() {
       );
 
       final danmaku = DanmakuSessionCoordinator(
-        runtimeConfig: _testRuntimeConfig,
-        playerBackend: backend,
         danmakuPipeline: pipeline,
         mediaProvider: mediaProvider,
         bindingCache: bindingCache,
@@ -1137,8 +1119,6 @@ void main() {
       addTearDown(displayInfo.dispose);
 
       danmaku = DanmakuSessionCoordinator(
-        runtimeConfig: _testRuntimeConfig,
-        playerBackend: backend,
         danmakuPipeline: pipeline,
         mediaProvider: mediaProvider,
         readSession: () => (

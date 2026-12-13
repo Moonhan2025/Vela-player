@@ -224,9 +224,7 @@ class VelaPlayerController extends ChangeNotifier {
   SidecarLifecycle? get sidecarLifecycle => danmakuSessionCoordinator.sidecarLifecycle;
   String get danmakuSidecarError => danmakuSessionCoordinator.danmakuSidecarError;
   bool get danmakuVisible => danmakuSessionCoordinator.danmakuVisible;
-  bool get usesMpvDanmaku => danmakuSessionCoordinator.usesMpvDanmaku;
-  bool get mpvDanmakuScriptReady => danmakuSessionCoordinator.mpvDanmakuScriptReady;
-  int get mpvDanmakuCount => danmakuSessionCoordinator.mpvDanmakuCount;
+  bool get usesMpvDanmaku => false;
   double get danmakuOpacity => danmakuSessionCoordinator.danmakuOpacity;
   double get danmakuDisplayArea => danmakuSessionCoordinator.danmakuDisplayArea;
   double get danmakuFontScale => danmakuSessionCoordinator.danmakuFontScale;

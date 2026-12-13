@@ -219,7 +219,6 @@ class MediaStatsOverlayState extends State<MediaStatsOverlay> {
 
   int _loadedDanmakuCount() {
     final ctrl = widget.controller;
-    if (ctrl.usesMpvDanmaku) return ctrl.mpvDanmakuCount;
     var total = 0;
     for (final source in ctrl.danmakuSources) {
       total += source.commentCount;
@@ -310,7 +309,7 @@ class MediaStatsOverlayState extends State<MediaStatsOverlay> {
       ..writeln('显示名来源 = ${info?.source.name ?? 'n/a'}')
       ..writeln('置信度 = ${info?.confidence.toStringAsFixed(2) ?? 'n/a'}')
       ..writeln('bangumiSubjectId = ${info?.bangumiSubjectId ?? 'n/a'}')
-      ..writeln('弹幕模式 = ${ctrl.usesMpvDanmaku ? 'mpv OSD (uosc_danmaku)' : 'Flutter 叠加层'}')
+      ..writeln('弹幕模式 = Flutter 叠加层')
       ..writeln('已载入弹幕 = ${_loadedDanmakuCount()} 条')
       ..writeln('demuxer-cache-duration = ${p('demuxer-cache-duration')}');
     return buffer.toString();
@@ -609,7 +608,7 @@ class MediaStatsOverlayState extends State<MediaStatsOverlay> {
         const Divider(color: Colors.white12, height: 14),
         _kv(
           '弹幕模式',
-          ctrl.usesMpvDanmaku ? 'mpv OSD · uosc_danmaku' : 'Flutter 叠加层',
+          'Flutter 叠加层',
         ),
         _kv('已载入弹幕', '${_loadedDanmakuCount()} 条'),
         _kv('demuxer-cache-duration', _prop('demuxer-cache-duration')),

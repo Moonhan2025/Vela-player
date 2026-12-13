@@ -66,8 +66,6 @@ class PlaybackQueueCoordinator {
       );
   final _queue = ValueNotifier<PlaybackQueue>(const PlaybackQueue.empty());
   ValueListenable<PlaybackQueue> get queueListenable => _queue;
-  List<String> _localPlaylist = const [];
-  int _localPlaylistIndex = -1;
   Future<void>? _localDropTail;
   bool _disposed = false;
 
@@ -104,35 +102,39 @@ class PlaybackQueueCoordinator {
   void markManualSeek() => _manualSeekSinceOpen = true;
 
   void clearQueue() {
-    _localPlaylist = const [];
-    _localPlaylistIndex = -1;
     _queue.value = const PlaybackQueue.empty();
   }
 
-  bool get hasPreviousLocalEpisode => _localPlaylistIndex > 0;
-  bool get hasNextLocalEpisode =>
-      _localPlaylistIndex >= 0 &&
-      _localPlaylistIndex < _localPlaylist.length - 1;
-  String? get previousLocalEpisodeTitle => hasPreviousLocalEpisode
-      ? p.basenameWithoutExtension(_localPlaylist[_localPlaylistIndex - 1])
-      : null;
-  String? get nextLocalEpisodeTitle => hasNextLocalEpisode
-      ? p.basenameWithoutExtension(_localPlaylist[_localPlaylistIndex + 1])
-      : null;
+  bool get hasPreviousLocalEpisode => _queue.value.hasPrevious;
+  bool get hasNextLocalEpisode => _queue.value.hasNext;
+  String? get previousLocalEpisodeTitle => _title(_queue.value.previous);
+  String? get nextLocalEpisodeTitle => _title(_queue.value.next);
 
-  /// Snapshot shared by the drawer and playback navigation.
+  String? _title(PlaybackQueueEntry? entry) {
+    final path = entry?.localPath;
+    return path == null ? entry?.item.displayTitle : p.basenameWithoutExtension(path);
+  }
+
+  /// Keep provider identity and metadata when refreshing local history.
   PlaybackQueue localQueueSnapshot() {
-    if (_localPlaylist.isEmpty) {
-      return const PlaybackQueue.empty();
-    }
-    final entries = <PlaybackQueueEntry>[
-      for (final path in _localPlaylist) _localQueueEntry(path),
-    ];
-    final index = _localPlaylistIndex >= 0 &&
-            _localPlaylistIndex < entries.length
-        ? _localPlaylistIndex
-        : -1;
-    return PlaybackQueue(entries: entries, currentIndex: index);
+    final queue = _queue.value;
+    if (queue.isEmpty) return queue;
+    return PlaybackQueue(
+      entries: queue.entries.map((entry) {
+        final path = entry.localPath;
+        if (path == null || entry.item.kind != MediaSourceKind.localFile) return entry;
+        final duration = historyStore.findByLocator(path)?.duration;
+        if (duration == entry.duration) return entry;
+        return PlaybackQueueEntry(
+          item: entry.item,
+          localPath: path,
+          partialFileHash16Mb: entry.partialFileHash16Mb,
+          duration: duration,
+          isNonMainFeatureOverride: entry.isNonMainFeatureOverride,
+        );
+      }).toList(),
+      currentIndex: queue.currentIndex,
+    );
   }
 
   PlaybackQueueEntry _localQueueEntry(String path) => PlaybackQueueEntry(
@@ -236,7 +238,7 @@ class PlaybackQueueCoordinator {
           localQueuePathKey(current) == localQueuePathKey(first) &&
           _hasCurrentMedia(generation)) {
         if (!identical(queue, existing)) {
-          setLocalPlaylist(queue.entries.map((entry) => entry.localPath!), current);
+          _queue.value = queue;
           _onChanged();
         }
       } else {
@@ -344,13 +346,21 @@ class PlaybackQueueCoordinator {
   }
 
   void setLocalPlaylist(Iterable<String> paths, String currentPath) {
-    final currentKey = localQueuePathKey(currentPath);
-    final entries = paths.toList(growable: false);
-    _localPlaylistIndex = entries.indexWhere(
-      (path) => localQueuePathKey(path) == currentKey,
-    );
-    _localPlaylist = _localPlaylistIndex < 0 ? const <String>[] : entries;
-    _queue.value = localQueueSnapshot();
+    setQueue(PlaybackQueue(entries: paths.map(_localQueueEntry).toList()), currentPath);
+  }
+
+  void setQueue(PlaybackQueue queue, String locator) {
+    // Preserve case-sensitive stream locators. Only local files use path keys.
+    var index = queue.entries.indexWhere((entry) => entry.item.locator == locator);
+    if (index < 0) {
+      final key = localQueuePathKey(locator);
+      index = queue.entries.indexWhere((entry) =>
+          entry.item.kind == MediaSourceKind.localFile &&
+          localQueuePathKey(entry.localPath ?? entry.item.locator) == key);
+    }
+    _queue.value = index < 0
+        ? const PlaybackQueue.empty()
+        : PlaybackQueue(entries: queue.entries, currentIndex: index);
   }
 
   Future<void> playPreviousLocalEpisode() => _playLocalPlaylistOffset(-1);
@@ -377,7 +387,7 @@ class PlaybackQueueCoordinator {
     bool silent = false,
     bool respectSkipNonMainFeature = false,
   }) => _playLocalPlaylistIndex(
-        respectSkipNonMainFeature ? nextAutoPlayIndex() : _localPlaylistIndex + 1,
+        respectSkipNonMainFeature ? nextAutoPlayIndex() : _queue.value.currentIndex + 1,
         silent: silent,
       );
 
@@ -385,28 +395,28 @@ class PlaybackQueueCoordinator {
   Future<void> playLocalQueueIndex(int index) async {
     if (_isOpeningBlocked() ||
         index < 0 ||
-        index >= _localPlaylist.length ||
-        (index == _localPlaylistIndex && _hasCurrentMedia(_mediaSessionGeneration))) {
+        index >= _queue.value.length ||
+        (index == _queue.value.currentIndex && _hasCurrentMedia(_mediaSessionGeneration))) {
       return;
     }
     await _openMediaItem(
-      _localPlaybackItem(_localPlaylist[index]),
+      _queue.value.entries[index].item,
       localQueue: localQueueSnapshot(),
     );
   }
 
   Future<void> _playLocalPlaylistOffset(int delta) =>
-      _playLocalPlaylistIndex(_localPlaylistIndex + delta);
+      _playLocalPlaylistIndex(_queue.value.currentIndex + delta);
 
   Future<void> _playLocalPlaylistIndex(int? target, {bool silent = false}) async {
     if (_isOpeningBlocked() ||
         target == null ||
         target < 0 ||
-        target >= _localPlaylist.length) {
+        target >= _queue.value.length) {
       return;
     }
     await _openMediaItem(
-      _localPlaybackItem(_localPlaylist[target]),
+      _queue.value.entries[target].item,
       showToast: !silent,
       localQueue: localQueueSnapshot(),
     );
@@ -450,10 +460,11 @@ class PlaybackQueueCoordinator {
         episodeNumber: identity?.episodeNumber,
       ),
     );
-    if (_disposed) return;
+    if (_disposed || item.kind != MediaSourceKind.localFile) return;
     final key = localQueuePathKey(item.locator);
     final entry = _queue.value.entries
-        .where((entry) => localQueuePathKey(entry.localPath!) == key)
+        .where((entry) => entry.item.kind == MediaSourceKind.localFile &&
+            localQueuePathKey(entry.localPath ?? entry.item.locator) == key)
         .firstOrNull;
     if (entry != null && entry.duration != historyStore.findByLocator(item.locator)?.duration) {
       _queue.value = localQueueSnapshot();

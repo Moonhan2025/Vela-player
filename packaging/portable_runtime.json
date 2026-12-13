@@ -1,6 +1,5 @@
 {
   "_note": "Portable runtime config for the packaged Windows build. Every path here is relative to this file (the folder that holds vela_desktop.exe); the packaging script rejects drive-letter paths, machine-local AnimeJaNai roots and media folders. Keep danmuApiLauncherPath relative so the bundled sidecar starts hidden from <exeDir>/danmu_api/start_hidden.vbs.",
-  "danmakuRenderer": "flutter",
   "danmuApiServers": "",
   "ajiRuntimeRoot": "",
   "animejanaiConfPath": "",

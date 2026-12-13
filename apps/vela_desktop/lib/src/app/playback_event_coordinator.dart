@@ -348,11 +348,7 @@ class PlaybackEventCoordinator {
       ..writeln(
         'subtitleGuard = ${playerBackend is LibmpvPlanBPlayerBackend ? (playerBackend as LibmpvPlanBPlayerBackend).appliedSubtitleGuardOptions : "n/a"}',
       )
-      ..writeln(
-        'danmakuRenderer = ${danmakuSessionCoordinator.usesMpvDanmaku ? "mpv (uosc_danmaku OSD)" : "flutter overlay"}',
-      )
-      ..writeln('mpvDanmakuScriptReady = ${danmakuSessionCoordinator.mpvDanmakuScriptReady}')
-      ..writeln('mpvDanmakuCount = ${danmakuSessionCoordinator.mpvDanmakuCount}')
+      ..writeln('danmakuRenderer = flutter overlay')
       ..writeln(
         'danmakuStyle = ${danmakuSessionCoordinator.danmakuScaleWithScreen ? "screen-scaled" : "fixed"} · font=${(danmakuSessionCoordinator.danmakuFontScale * 100).round()}% · speed=${danmakuSessionCoordinator.danmakuScrollSpeed.toStringAsFixed(2)}x · avoidSubs=${danmakuSessionCoordinator.danmakuAvoidSubtitles} · colored=${danmakuSessionCoordinator.danmakuFilterConfig.showColored}',
       )

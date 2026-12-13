@@ -570,32 +570,6 @@ chain_1_rife=no
     });
   });
 
-  group('VelaRuntimeConfig danmaku renderer', () {
-    test('defaults to Flutter overlay and exposes classic mpv mode', () {
-      const flutter = VelaRuntimeConfig(
-        ajiRuntimeRoot: '',
-        animejanaiConfPath: '',
-        defaultHwdec: 'nvdec',
-        defaultMediaDir: '',
-        danmuApiEndpoint: '',
-        danmuApiLauncherPath: '',
-      );
-      expect(flutter.danmakuRenderer, 'flutter');
-      expect(flutter.usesMpvDanmaku, isFalse);
-
-      const classic = VelaRuntimeConfig(
-        ajiRuntimeRoot: '',
-        animejanaiConfPath: '',
-        defaultHwdec: 'nvdec',
-        defaultMediaDir: '',
-        danmuApiEndpoint: '',
-        danmuApiLauncherPath: '',
-        danmakuRenderer: 'mpv',
-      );
-      expect(classic.usesMpvDanmaku, isTrue);
-    });
-  });
-
   group('Local playlist', () {
     test('naturally orders episode filenames', () {
       expect(

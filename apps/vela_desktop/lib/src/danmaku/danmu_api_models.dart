@@ -1,7 +1,7 @@
 import 'package:vela_core/vela_core.dart';
 
 /// One danmaku API endpoint (danmu_api sidecar or a dandanplay-compatible
-/// proxy such as the vendored `uosc_danmaku` default `api_server` list).
+/// proxy configured at runtime).
 typedef DanmuServer = ({String url, String label});
 
 /// Anime candidate returned by `GET /api/v2/search/anime`.

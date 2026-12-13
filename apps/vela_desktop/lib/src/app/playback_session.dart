@@ -200,8 +200,6 @@ class PlaybackSession {
       onOpeningSample: _onOpeningSample,
     );
     danmakuSessionCoordinator = DanmakuSessionCoordinator(
-      runtimeConfig: runtimeConfig,
-      playerBackend: playerBackend,
       danmakuPipeline: danmakuPipeline,
       mediaProvider: mediaProvider,
       readSession: () => (
@@ -496,12 +494,15 @@ class PlaybackSession {
       if (!isCurrent(generation) || metadata == null) return;
       _cancelMetadata = null;
       final (resolved, siblings) = metadata;
-      final paths = localQueue?.entries.map((entry) => entry.localPath!) ?? siblings;
       // The open command has left the queue. Resume/slot writes are a new
       // guarded command, never concurrent with the next open or close.
       await enqueue(() async {
         if (!isCurrent(generation)) return;
-        playbackQueueCoordinator.setLocalPlaylist(paths ?? const [], item.locator);
+        if (localQueue != null) {
+          playbackQueueCoordinator.setQueue(localQueue, item.locator);
+        } else {
+          playbackQueueCoordinator.setLocalPlaylist(siblings ?? const [], item.locator);
+        }
         if (!isCurrent(generation)) return;
         await _evidence!.resolve(resolved, pending.initialDisplayKey);
         if (!isCurrent(generation)) return;

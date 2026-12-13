@@ -5,22 +5,18 @@ import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
 
-import '../config/vela_runtime_config.dart';
 import '../danmaku/danmu_api_sidecar_client.dart';
 import '../danmaku/danmaku_binding_store.dart';
 import '../danmaku/danmaku_block_rule_store.dart';
 import '../danmaku/danmaku_style.dart';
 import '../danmaku/vela_danmaku_pipeline.dart';
 import '../media/local_file_media_source_provider.dart';
-import '../playback/libmpv_plan_b_player_backend.dart';
 import '../ui/vela_toast.dart';
 import 'display_info_coordinator.dart';
 
 /// Owns danmaku loading, presentation settings and bindings for the active media.
 class DanmakuSessionCoordinator {
   DanmakuSessionCoordinator({
-    required this.runtimeConfig,
-    required this.playerBackend,
     required this.danmakuPipeline,
     required this.mediaProvider,
     required this._readSession,
@@ -51,8 +47,6 @@ class DanmakuSessionCoordinator {
     }
   }
 
-  final VelaRuntimeConfig runtimeConfig;
-  final PlayerBackend playerBackend;
   final DanmakuPipeline danmakuPipeline;
   final MediaSourceProvider mediaProvider;
   final ({
@@ -304,20 +298,6 @@ class DanmakuSessionCoordinator {
   /// Last danmu_api sidecar launch/probe error, empty when healthy.
   String get danmakuSidecarError => sidecarLifecycle?.lastError ?? '';
   bool get danmakuVisible => _danmakuVisible;
-  bool get usesMpvDanmaku => runtimeConfig.usesMpvDanmaku;
-
-  bool get mpvDanmakuScriptReady {
-    final backend = playerBackend;
-    return backend is LibmpvPlanBPlayerBackend &&
-        backend.mpvDanmakuScriptReady;
-  }
-
-  int get mpvDanmakuCount {
-    final backend = playerBackend;
-    return backend is LibmpvPlanBPlayerBackend
-        ? backend.mpvDanmakuCount
-        : 0;
-  }
   double get danmakuOpacity => danmakuFilterConfig.opacity;
   double get danmakuDisplayArea => danmakuFilterConfig.displayArea;
   double get danmakuFontScale => danmakuFilterConfig.fontScale;
@@ -462,13 +442,6 @@ class DanmakuSessionCoordinator {
           serverLabel: serverLabel ?? pipeline.lastMatchedServerLabel,
           bangumiId: bangumiId,
           bangumiTitle: bangumiTitle,
-        ),
-      );
-      unawaited(
-        _pushClassicDanmaku(
-          episodeId,
-          label,
-          serverUrl: pipeline.lastMatchedServerUrl,
         ),
       );
       _publishToast(
@@ -848,16 +821,6 @@ class DanmakuSessionCoordinator {
           // The remote pool is merged exactly once, in `remoteSupplemented`;
           // re-applying it here would rebuild the timeline a second time.
           if (!update.hasAnyExternalSource) remoteReportedEmpty = true;
-          final matchedEpisodeId = pipeline.lastMatchedEpisodeId;
-          if (matchedEpisodeId != null) {
-            unawaited(
-              _pushClassicDanmaku(
-                matchedEpisodeId,
-                pipeline.lastMatchedLabel,
-                serverUrl: pipeline.lastMatchedServerUrl,
-              ),
-            );
-          }
           if (pipeline.totalMergedCount > 0) {
             if (!_localDanmakuHintShown) {
               _localDanmakuHintShown = true;
@@ -1173,7 +1136,7 @@ class DanmakuSessionCoordinator {
   }
 
   /// Applies a late/recovered remote match under generation fencing, persists
-  /// auto bindings, syncs classic mpv danmaku, and shows at most one toast.
+  /// auto bindings and shows at most one toast.
   Future<void> _applyRecoveredRemoteDanmaku({
     required VelaDanmakuPipeline pipeline,
     required MediaItem item,
@@ -1211,13 +1174,6 @@ class DanmakuSessionCoordinator {
       generation: generation,
     );
     if (!_isCurrentMediaSession(sessionGeneration)) return;
-    unawaited(
-      _pushClassicDanmaku(
-        matched.episodeId,
-        matched.label,
-        serverUrl: matched.serverUrl,
-      ),
-    );
     if (!_localDanmakuHintShown && pipeline.totalMergedCount > 0) {
       _localDanmakuHintShown = true;
       _publishToast(
@@ -1247,29 +1203,6 @@ class DanmakuSessionCoordinator {
       bangumiTitle: bangumiTitle,
     );
 
-  /// Hands an already matched sidecar episode to the classic mpv renderer so
-  /// the ASS overlay shows the same comments the Flutter path would draw.
-  Future<void> _pushClassicDanmaku(
-    int episodeId,
-    String label, {
-    String serverUrl = '',
-  }) async {
-    if (!usesMpvDanmaku) return;
-    final backend = playerBackend;
-    if (backend is! LibmpvPlanBPlayerBackend ||
-        !backend.classicDanmakuActive) {
-      return;
-    }
-    final title =
-        _currentIdentity?.series.title ?? _currentItem?.displayTitle ?? '';
-    await backend.loadMpvDanmaku(
-      episodeId: episodeId,
-      animeTitle: title,
-      episodeTitle: label,
-      apiServer: serverUrl,
-    );
-  }
-
   void toggleDanmakuVisible() {
     _danmakuVisible = !_danmakuVisible;
     final pipeline = danmakuPipeline;
@@ -1278,11 +1211,6 @@ class DanmakuSessionCoordinator {
         mediaActive: _mediaVisible,
         danmakuEnabled: _danmakuVisible,
       ));
-    }
-    final backend = playerBackend;
-    if (backend is LibmpvPlanBPlayerBackend &&
-        backend.classicDanmakuActive) {
-      unawaited(backend.setMpvDanmakuVisible(_danmakuVisible));
     }
     _danmakuSettingsChanges.value++;
     _onChanged();

@@ -4,9 +4,14 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
+import 'package:vela_desktop/src/app/vela_player_controller.dart';
 import 'package:vela_desktop/src/config/vela_runtime_config.dart';
 import 'package:vela_desktop/src/danmaku/danmaku_binding_store.dart';
 import 'package:vela_desktop/src/media/local_file_media_source_provider.dart';
+
+import 'control_center_ui_test.dart'
+    show ControlCenterFakeDanmakuPipeline, ControlCenterFakeMediaProvider,
+        ControlCenterFakePlayerBackend, ControlCenterFakeQualityEngine;
 
 const _root = 'test/fixtures/m1_legacy';
 const _state = 'vela_state.v2.json';
@@ -33,6 +38,7 @@ File _scratch(String name) {
 }
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   test('all legacy documents are JSON objects without local paths or secrets', () {
     final files = Directory(_root).listSync(recursive: true).whereType<File>();
     expect(files.map((f) => p.relative(f.path, from: _root)), unorderedEquals([
@@ -113,7 +119,7 @@ void main() {
   });
 
   for (final entry in _renderers.entries) {
-    test('v0.10.8 renderer baseline: ${entry.key}', () {
+    test('v0.10.8 ignored renderer: ${entry.key}', () async {
       final raw = _read('vela_runtime.${entry.key}.json');
       final doc = jsonDecode(raw) as Map<String, Object?>;
       expect(doc.containsKey('danmakuRenderer'), isTrue);
@@ -124,17 +130,24 @@ void main() {
         workingDirectory: file.parent.path,
       );
 
-      // W3B must replace the legacy cast failure with unconditional success.
-      if (entry.value != null && entry.value is! String) {
-        expect(load, throwsA(isA<TypeError>()));
-        expect(file.readAsStringSync(), raw);
-        doc.remove('danmakuRenderer');
-        file.writeAsStringSync(jsonEncode(doc));
-      }
       final before = file.readAsBytesSync();
       final config = load();
       expect(config.mpvTargetPeak, 250);
-      if (entry.key == 'string') expect(config.usesMpvDanmaku, isTrue);
+      final player = VelaPlayerController(
+        runtimeConfig: config,
+        playerBackend: ControlCenterFakePlayerBackend(),
+        qualityEngine: ControlCenterFakeQualityEngine(),
+        danmakuPipeline: ControlCenterFakeDanmakuPipeline(),
+        mediaProvider: ControlCenterFakeMediaProvider(),
+        identityResolver: ControlCenterFakeMediaProvider(),
+        historyStore: LocalWatchHistoryStore(persistToDisk: false),
+      );
+      addTearDown(player.dispose);
+      await player.initialize();
+      expect(player.formatDiagnosticsReport(60), contains('danmakuRenderer = flutter overlay'));
+      expect(player.danmakuVisible, isTrue);
+      player.toggleDanmakuVisible();
+      expect(player.danmakuVisible, isFalse);
       expect(file.readAsBytesSync(), before);
     });
   }

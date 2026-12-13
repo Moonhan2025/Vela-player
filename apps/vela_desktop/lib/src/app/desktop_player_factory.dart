@@ -37,9 +37,6 @@ abstract final class DesktopPlayerFactory {
     final surfaceHost = Win32PlanBSurfaceHost();
     final backend = LibmpvPlanBPlayerBackend(
       surfaceHost: surfaceHost,
-      mpvDanmakuEnabled: config.usesMpvDanmaku,
-      danmuApiEndpoint: config.danmuApiEndpoint,
-      danmuApiServersSpec: config.danmuApiServersSpec,
       mpvLogFile: config.mpvLogFile,
     );
     final quality = AnimeJaNaiQualityEngine(backend: backend);
