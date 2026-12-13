@@ -29,6 +29,8 @@ class MediaIdentity {
     this.tmdbId,
     this.dandanAnimeId,
     this.coverUri,
+    this.externalIds = const <String, String>{},
+    this.librarySeriesId,
   });
 
   final String canonicalId;
@@ -41,6 +43,12 @@ class MediaIdentity {
   final int? tmdbId;
   final int? dandanAnimeId;
   final String? coverUri;
+
+  /// Provider-scoped metadata keys. Pass an immutable map.
+  final Map<String, String> externalIds;
+
+  /// Stable library key when this identity has been admitted to the library.
+  final String? librarySeriesId;
 }
 
 /// Episode-level identity used for watch-later resume and danmaku binding.
