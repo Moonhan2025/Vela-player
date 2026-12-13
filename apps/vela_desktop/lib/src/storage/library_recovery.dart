@@ -6,11 +6,14 @@ import 'package:path/path.dart' as p;
 import 'sqlite_database_isolate.dart';
 import 'vela_sqlite_schema.dart';
 
+final class LibraryLockBusy implements Exception {}
+
 enum LibraryFailureKind {
   busyLocked, permissionOrIo, unsupportedSchema, corruptDatabase, unknown,
 }
 
 LibraryFailureKind classifyLibraryFailure(Object error) => switch (error) {
+  LibraryLockBusy() => LibraryFailureKind.busyLocked,
   UnsupportedLibrarySchema() => LibraryFailureKind.unsupportedSchema,
   LibraryCheckFailed() => LibraryFailureKind.corruptDatabase,
   FileSystemException() => LibraryFailureKind.permissionOrIo,
@@ -25,11 +28,29 @@ LibraryFailureKind classifyLibraryFailure(Object error) => switch (error) {
 
 /// Keep the lock inode in place. Closing the handle releases ownership even
 /// on a failed migration or process exit.
-Future<T> withLibraryLock<T>(File lock, Future<T> Function() action) async {
+Future<T> withLibraryLock<T>(File lock, Future<T> Function() action, {
+  Duration? waitLimit,
+}) async {
   await lock.parent.create(recursive: true);
   final handle = await lock.open(mode: FileMode.append);
   try {
-    await handle.lock(FileLock.blockingExclusive);
+    if (waitLimit == null) {
+      await handle.lock(FileLock.blockingExclusive);
+    } else {
+      // Timing out a blocking lock Future would leave a live waiter that
+      // could start migration long after the shell had switched to memory.
+      final timer = Stopwatch()..start();
+      while (true) {
+        try {
+          await handle.lock(FileLock.exclusive);
+          break;
+        } on FileSystemException catch (error) {
+          if (error.osError?.errorCode != (Platform.isWindows ? 33 : 11)) rethrow;
+          if (timer.elapsed >= waitLimit) throw LibraryLockBusy();
+          await Future<void>.delayed(const Duration(milliseconds: 40));
+        }
+      }
+    }
     return await action();
   } finally {
     await handle.close();

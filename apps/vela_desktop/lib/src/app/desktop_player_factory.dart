@@ -1,3 +1,4 @@
+import '../config/vela_data_dir.dart';
 import '../config/vela_runtime_config.dart';
 import '../danmaku/danmu_api_sidecar_client.dart';
 import '../danmaku/danmaku_binding_store.dart';
@@ -12,6 +13,7 @@ import '../quality/enhancement_installer_service.dart';
 import '../quality/enhancement_service.dart';
 import '../quality/managed_runtime_store.dart';
 import 'app_settings_store.dart';
+import 'desktop_library.dart';
 
 /// Assembles one shared production dependency graph per desktop player.
 abstract final class DesktopPlayerFactory {
@@ -21,6 +23,7 @@ abstract final class DesktopPlayerFactory {
     VelaDanmakuPipeline danmaku,
     DanmakuBlockRuleStore blockRuleStore,
     LocalFileMediaSourceProvider media,
+    DesktopLibrary library,
     LocalWatchHistoryStore history,
     AppSettingsStore settings,
     DiskDanmakuBindingStore bindingCache,
@@ -59,7 +62,8 @@ abstract final class DesktopPlayerFactory {
       onInstallActivated: onInstallActivated,
       onBeforeUninstall: onBeforeUninstall,
     );
-    final history = LocalWatchHistoryStore();
+    final library = DesktopLibrary(VelaDataDir.current());
+    final history = library.history;
     final media = LocalFileMediaSourceProvider(
       historyStore: history,
       defaultDirectory: config.defaultMediaDir,
@@ -82,7 +86,8 @@ abstract final class DesktopPlayerFactory {
       media: media,
       history: history,
       settings: settings,
-      bindingCache: DiskDanmakuBindingStore(),
+      library: library,
+      bindingCache: library.bindings,
       search: HttpBangumiSearchClient(),
       enhancement: enhancement,
       installer: enhancementInstaller,

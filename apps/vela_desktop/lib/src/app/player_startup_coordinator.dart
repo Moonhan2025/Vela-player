@@ -105,6 +105,9 @@ class PlayerStartupCoordinator {
     final service = _startupService;
     if (service is LocalStartupService) service.startAccepting();
     if (startupArgs.isNotEmpty) {
+      // Register the close handler and start history in parallel with IPC
+      // batching. PlaybackSession gates the actual open on the shared load.
+      _startupSetup ??= _prepareStartup();
       return _startupOpen ??=
           _openStartupPaths(SingleInstanceLaunchPayload(startupArgs));
     }

@@ -25,6 +25,7 @@ import 'app_settings_store.dart';
 import 'audio_coordinator.dart';
 import 'enhancement_coordinator.dart';
 import 'danmaku_session_coordinator.dart';
+import 'desktop_library.dart';
 import 'display_info_coordinator.dart';
 import 'playback_queue_coordinator.dart';
 import 'system_watch_aids_coordinator.dart';
@@ -53,6 +54,7 @@ class VelaPlayerController extends ChangeNotifier {
     required this.mediaProvider,
     required this.identityResolver,
     required LocalWatchHistoryStore historyStore,
+    this.library,
     AppSettingsStore? settingsStore,
     SingleInstanceStartupService? startupService,
     StartupBatchScheduler? scheduleStartupBatch,
@@ -124,6 +126,7 @@ class VelaPlayerController extends ChangeNotifier {
       publishToast: pushToast,
     );
     _session = PlaybackSession(
+      library: library,
       playerBackend: playerBackend,
       runtimeConfig: runtimeConfig,
       mediaProvider: mediaProvider,
@@ -158,6 +161,11 @@ class VelaPlayerController extends ChangeNotifier {
     playbackQueueCoordinator = _session.playbackQueueCoordinator;
     danmakuSessionCoordinator = _session.danmakuSessionCoordinator;
   }
+
+  final DesktopLibrary? library;
+
+  @visibleForTesting
+  Future<void> shutdownForUpdate() => _shutdown.shutdownPlaybackForUpdate();
 
   late final PlaybackSession _session;
   EnhancementPlaybackPolicy get _policy => _session.policy;
@@ -224,7 +232,6 @@ class VelaPlayerController extends ChangeNotifier {
   SidecarLifecycle? get sidecarLifecycle => danmakuSessionCoordinator.sidecarLifecycle;
   String get danmakuSidecarError => danmakuSessionCoordinator.danmakuSidecarError;
   bool get danmakuVisible => danmakuSessionCoordinator.danmakuVisible;
-  bool get usesMpvDanmaku => false;
   double get danmakuOpacity => danmakuSessionCoordinator.danmakuOpacity;
   double get danmakuDisplayArea => danmakuSessionCoordinator.danmakuDisplayArea;
   double get danmakuFontScale => danmakuSessionCoordinator.danmakuFontScale;
@@ -1090,6 +1097,7 @@ VelaPlayerController createDesktopVelaController(
     danmakuBlockRuleStore: defaults.blockRuleStore,
     mediaProvider: defaults.media,
     identityResolver: defaults.media,
+    library: defaults.library,
     historyStore: defaults.history,
     settingsStore: defaults.settings,
     scheduleStartupBatch: scheduleStartupBatch,

@@ -17,6 +17,8 @@ final class SqliteLibraryRepository implements LibraryRepository, LibraryDataRoo
   final VelaDataDir dataDir;
   LibraryRecoveryReport? _recovery;
   LibraryRecoveryReport? get recovery => _recovery;
+  int? _initialMigrationMs;
+  int? get initialMigrationMs => _initialMigrationMs;
   bool _migrated = false;
   bool get migratedLegacy => _migrated;
   final SqliteDatabaseIsolate _db;
@@ -66,7 +68,7 @@ final class SqliteLibraryRepository implements LibraryRepository, LibraryDataRoo
           }
         }
       }
-    });
+    }, waitLimit: const Duration(seconds: 3));
   }
 
   Future<void> _migrate() async {
@@ -76,6 +78,7 @@ final class SqliteLibraryRepository implements LibraryRepository, LibraryDataRoo
           "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='legacy_migration'",
         )).isNotEmpty;
     if (await readSnapshot(migrated)) return;
+    final timer = Stopwatch()..start();
     final legacy = recovery == null ? await readLegacyLibrary(dataDir) : null;
     _migrated = await transaction((tx) async {
       if (await migrated(tx)) return false;
@@ -87,6 +90,7 @@ final class SqliteLibraryRepository implements LibraryRepository, LibraryDataRoo
           [DateTime.now().microsecondsSinceEpoch]);
       return legacy != null;
     });
+    if (_migrated) _initialMigrationMs = timer.elapsedMilliseconds;
   }
 
   Future<T> _enqueue<T>(Future<T> Function() action) {

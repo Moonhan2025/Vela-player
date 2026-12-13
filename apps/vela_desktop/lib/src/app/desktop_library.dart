@@ -1,0 +1,130 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/scheduler.dart';
+import 'package:vela_core/vela_core.dart';
+
+import '../config/vela_data_dir.dart';
+import '../config/vela_profile_backup_service.dart';
+import '../danmaku/danmaku_binding_store.dart';
+import '../media/local_file_media_source_provider.dart';
+import '../startup/startup_timing.dart';
+import '../storage/library_recovery.dart';
+import '../storage/sqlite_library_repository.dart';
+
+/// Owns the single connection for the lifetime of the desktop shell.
+/// The synchronous factory must not cause native asset resolution.
+final class DesktopLibrary {
+  DesktopLibrary(this.dataDir, {
+    StartupTimingRecorder? recorder,
+    this.open = SqliteLibraryRepository.open,
+    Future<void> Function()? endOfFrame,
+  }) : timing = recorder ?? StartupTimingRecorder.instance,
+       _endOfFrame = endOfFrame ?? (() => SchedulerBinding.instance.endOfFrame);
+
+  final VelaDataDir dataDir;
+  final StartupTimingRecorder timing;
+  final Future<SqliteLibraryRepository> Function(VelaDataDir) open;
+  final Future<void> Function() _endOfFrame;
+  late final _History _history = _History(this);
+  late final _Bindings _bindings = _Bindings(this);
+  LocalWatchHistoryStore get history => _history;
+  DiskDanmakuBindingStore get bindings => _bindings;
+  SqliteLibraryRepository? _repository;
+  VelaProfileBackupService? _backup;
+  VelaProfileBackupService? get backup => _closing == null ? _backup : null;
+  Future<void>? _loading;
+  Future<void>? _closing;
+  final _cancel = Completer<void>();
+
+  Future<void> ready() {
+    if (_cancel.isCompleted) return Future.value();
+    return _loading ??= _load();
+  }
+
+  Future<void> _load() async {
+    await Future.any<void>([
+      Future.wait([timing.firstFrame, _endOfFrame()]).then<void>((_) {}),
+      _cancel.future,
+    ]);
+    if (_cancel.isCompleted) return;
+    timing.markSqliteOpenStarted();
+    var phase = 'open';
+    SqliteLibraryRepository? repo;
+    try {
+      repo = await open(dataDir);
+      timing.markSqliteOpen(repo.initialMigrationMs);
+      phase = 'recoverImport';
+      final service = VelaProfileBackupService(repository: repo);
+      final recovery = await service.recoverPendingImport();
+      if (!recovery.success) throw StateError('Pending import failed');
+      phase = 'stores';
+      _repository = repo;
+      await _history.readLibrary();
+      await _bindings.readLibrary();
+      _backup = service;
+      timing.markHistoryReady();
+    } catch (error) {
+      _repository = null;
+      final failure = '$phase.${classifyLibraryFailure(error).name}';
+      timing.markHistoryReady(failure: failure);
+      debugPrint('libraryFailure=$failure');
+      await _release(() async => repo?.close());
+    }
+  }
+
+  Future<void> _release(Future<void> Function() action) async {
+    try {
+      await action();
+    } catch (error) {
+      debugPrint('libraryDrainFailure=${classifyLibraryFailure(error).name}');
+    }
+  }
+
+  Future<void> close() => _closing ??= _drain();
+
+  Future<void> _drain() async {
+    _cancel.complete();
+    await _loading;
+    await _release(_history.close);
+    await _release(_bindings.close);
+    await _release(() async => _repository?.close());
+  }
+}
+
+// The existing stores select their persistence mode through repository.
+// Keep legacy disk I/O disabled even if opening or recovery fails.
+final class _History extends LocalWatchHistoryStore {
+  _History(this.owner) : super(persistToDisk: false);
+  final DesktopLibrary owner;
+
+  @override
+  LibraryRepository? get repository => owner._repository;
+
+  Future<void> readLibrary() => super.load();
+
+  @override
+  Future<void> load() async {
+    await owner.ready();
+    if (owner.backup != null) await super.load();
+  }
+}
+
+final class _Bindings extends DiskDanmakuBindingStore {
+  _Bindings(this.owner) : super(
+    filePath: owner.dataDir.child('vela_danmaku_bindings.json'),
+    persistToDisk: false,
+  );
+  final DesktopLibrary owner;
+
+  @override
+  LibraryRepository? get repository => owner._repository;
+
+  Future<void> readLibrary() => super.load();
+
+  @override
+  Future<void> load() => owner.ready();
+
+  @override
+  void warmUp() => unawaited(load());
+}

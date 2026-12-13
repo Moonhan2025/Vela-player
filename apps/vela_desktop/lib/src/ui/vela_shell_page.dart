@@ -824,21 +824,36 @@ class _VelaShellPageState extends State<VelaShellPage>
     }
   }
 
-  Future<VelaProfileTransferResult?> _exportProfile() => exportShellProfile(
-    profileBackupService: widget.profileBackupService,
-    picker: widget.profileExportPicker,
-  );
+  Future<VelaProfileBackupService?> _profileService() async {
+    final library = widget.controller.library;
+    if (library == null) return widget.profileBackupService;
+    await library.ready();
+    return library.backup;
+  }
 
-  Future<VelaProfileTransferResult?> _importProfile() => importShellProfile(
-    profileBackupService: widget.profileBackupService,
-    picker: widget.profileImportPicker,
-    onReload: () async {
-      // Hot refresh every persisted layer without restarting the app.
-      await _appearance.reload();
-      await _shortcuts.reload();
-      await widget.controller.reloadAfterProfileImport();
-    },
-  );
+  Future<VelaProfileTransferResult?> _exportProfile() async {
+    final service = await _profileService();
+    if (!mounted || (service == null && widget.controller.library != null)) return null;
+    return exportShellProfile(
+      profileBackupService: service,
+      picker: widget.profileExportPicker,
+    );
+  }
+
+  Future<VelaProfileTransferResult?> _importProfile() async {
+    final service = await _profileService();
+    if (!mounted || (service == null && widget.controller.library != null)) return null;
+    return importShellProfile(
+      profileBackupService: service,
+      picker: widget.profileImportPicker,
+      onReload: () async {
+        // Hot refresh every persisted layer without restarting the app.
+        await _appearance.reload();
+        await _shortcuts.reload();
+        await widget.controller.reloadAfterProfileImport();
+      },
+    );
+  }
 
   void _syncFrameTicker() {
     final ctrl = widget.controller;
@@ -846,7 +861,7 @@ class _VelaShellPageState extends State<VelaShellPage>
         _statsOverlayMode.value != MediaStatsOverlayMode.hidden;
     ctrl.observeTelemetry(observing && ctrl.mediaVisible);
     final active = ctrl.mediaVisible && ctrl.playbackState.isPlaying &&
-        (observing || (ctrl.danmakuVisible && !ctrl.usesMpvDanmaku));
+        (observing || ctrl.danmakuVisible);
     if (active == _ticker.isActive) return;
     if (active) {
       _lastTick = Duration.zero;
@@ -1298,7 +1313,7 @@ class _VelaShellPageState extends State<VelaShellPage>
                   repaintListenable: _frameClock,
                   pipeline: ctrl.danmakuPipeline,
                   positionProvider: () => ctrl.interpolatedPosition,
-                  visible: ctrl.danmakuVisible && !ctrl.usesMpvDanmaku,
+                  visible: ctrl.danmakuVisible,
                   opacity: ctrl.danmakuOpacity,
                   displayAreaFraction: ctrl.danmakuDisplayArea,
                   fontScale: ctrl.danmakuFontScale,

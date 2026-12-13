@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -8,6 +9,12 @@ import 'package:flutter/foundation.dart';
 final class StartupTimingSnapshot {
   const StartupTimingSnapshot({
     required this.mainStartMs,
+    this.historyReadyMs,
+    this.sqliteOpenStartedMs,
+    this.sqliteOpenMs,
+    this.initialMigrationMs,
+    this.firstPlaybackMs,
+    this.libraryFailure,
     this.gateReadyMs,
     this.appFirstFrameMs,
     this.homePostersReadyMs,
@@ -17,6 +24,12 @@ final class StartupTimingSnapshot {
     this.nativeProbeMs,
   });
 
+  final int? historyReadyMs;
+  final int? sqliteOpenStartedMs;
+  final int? sqliteOpenMs;
+  final int? initialMigrationMs;
+  final int? firstPlaybackMs;
+  final String? libraryFailure;
   final int mainStartMs;
   final int? gateReadyMs;
   final int? appFirstFrameMs;
@@ -34,6 +47,12 @@ final class StartupTimingSnapshot {
 
   Map<String, Object?> toJson() => <String, Object?>{
         'event': 'vela_startup_timing',
+        'historyReadyMs': historyReadyMs,
+        'sqliteOpenStartedMs': sqliteOpenStartedMs,
+        'sqliteOpenMs': sqliteOpenMs,
+        'initialMigrationMs': initialMigrationMs,
+        'firstPlaybackMs': firstPlaybackMs,
+        'libraryFailure': libraryFailure,
         'mainStartMs': mainStartMs,
         'gateReadyMs': gateReadyMs,
         'appFirstFrameMs': appFirstFrameMs,
@@ -52,7 +71,8 @@ final class StartupTimingSnapshot {
 /// Milestones are recorded once per boot session and never block the UI thread.
 /// When `VELA_STARTUP_BENCH=1` or `VELA_STARTUP_BENCH_LOG` is set, a single
 /// path-free JSON line is emitted once both `homePostersReadyMs` and
-/// `splashFinishedMs` have been reached.
+/// `splashFinishedMs` have been reached. Production also waits for library
+/// readiness or failure, plus confirmed playback in media benchmark mode.
 final class StartupTimingRecorder {
   StartupTimingRecorder({
     int Function()? elapsedMsProvider,
@@ -67,6 +87,37 @@ final class StartupTimingRecorder {
   int Function()? _elapsedMsProvider;
   void Function(String line)? _benchEmitter;
   final Stopwatch _stopwatch = Stopwatch();
+
+  int? _historyReadyMs;
+  int? _sqliteOpenStartedMs;
+  int? _sqliteOpenMs;
+  int? _initialMigrationMs;
+  int? _firstPlaybackMs;
+  String? _libraryFailure;
+
+  Completer<void> _firstFrame = Completer<void>();
+  Future<void> get firstFrame => _firstFrame.future;
+
+  void markSqliteOpenStarted() {
+    _sqliteOpenStartedMs ??= elapsedMs;
+  }
+
+  void markSqliteOpen(int? migrationMs) {
+    _sqliteOpenMs ??= elapsedMs - _sqliteOpenStartedMs!;
+    _initialMigrationMs = migrationMs;
+  }
+
+  void markHistoryReady({String? failure}) {
+    _libraryFailure = failure;
+    if (failure == null) _historyReadyMs ??= elapsedMs;
+    _maybeEmitBenchLine();
+  }
+
+  void markFirstPlayback() {
+    if (_firstPlaybackMs != null) return;
+    _firstPlaybackMs = elapsedMs;
+    _maybeEmitBenchLine();
+  }
 
   int? _gateReadyMs;
   int? _appFirstFrameMs;
@@ -104,6 +155,13 @@ final class StartupTimingRecorder {
 
   /// Starts or resets timing for a new launch session.
   void startMain() {
+    _historyReadyMs = null;
+    _sqliteOpenStartedMs = null;
+    _sqliteOpenMs = null;
+    _initialMigrationMs = null;
+    _firstPlaybackMs = null;
+    _libraryFailure = null;
+    _firstFrame = Completer<void>();
     _gateReadyMs = null;
     _appFirstFrameMs = null;
     _homePostersReadyMs = null;
@@ -135,6 +193,7 @@ final class StartupTimingRecorder {
       return;
     }
     _appFirstFrameMs = elapsedMs;
+    _firstFrame.complete();
     _maybeEmitBenchLine();
   }
 
@@ -155,6 +214,12 @@ final class StartupTimingRecorder {
   }
 
   StartupTimingSnapshot snapshot() => StartupTimingSnapshot(
+        historyReadyMs: _historyReadyMs,
+        sqliteOpenStartedMs: _sqliteOpenStartedMs,
+        sqliteOpenMs: _sqliteOpenMs,
+        initialMigrationMs: _initialMigrationMs,
+        firstPlaybackMs: _firstPlaybackMs,
+        libraryFailure: _libraryFailure,
         mainStartMs: 0,
         gateReadyMs: _gateReadyMs,
         appFirstFrameMs: _appFirstFrameMs,
@@ -167,6 +232,14 @@ final class StartupTimingRecorder {
 
   void _maybeEmitBenchLine() {
     if (_emitted || _homePostersReadyMs == null || _splashFinishedMs == null) {
+      return;
+    }
+    if (_sqliteOpenStartedMs != null && _historyReadyMs == null &&
+        _libraryFailure == null) {
+      return;
+    }
+    if (_firstPlaybackMs == null &&
+        Platform.environment['VELA_BENCH_PLAYBACK'] == '1') {
       return;
     }
     final customEmitter = _benchEmitter;

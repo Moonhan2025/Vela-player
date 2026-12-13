@@ -2,7 +2,9 @@
 param(
     [string]$ExePath,
     [int]$Runs = 5,
-    [int]$TimeoutSeconds = 20
+    [int]$TimeoutSeconds = 20,
+    [string]$MediaPath,
+    [switch]$Warmup
 )
 
 $ErrorActionPreference = 'Stop'
@@ -11,7 +13,7 @@ if ([string]::IsNullOrWhiteSpace($ExePath)) {
     $ExePath = Join-Path $appRoot 'build\windows\x64\runner\Release\vela_desktop.exe'
 }
 if (-not (Test-Path -LiteralPath $ExePath)) {
-    throw "Executable not found: $ExePath"
+    throw "Executable not found"
 }
 if ($Runs -lt 1) {
     throw "Runs must be >= 1"
@@ -20,8 +22,8 @@ if ($Runs -lt 1) {
 function Get-Median {
     param([double[]]$Values)
     if (-not $Values -or $Values.Count -eq 0) { return $null }
-    $sorted = $Values | Sort-Object
-    $mid = [int]($sorted.Count / 2)
+    $sorted = @($Values | Sort-Object)
+    $mid = [int][Math]::Floor($sorted.Count / 2)
     if (($sorted.Count % 2) -eq 1) {
         return [double]$sorted[$mid]
     }
@@ -32,9 +34,14 @@ $logFile = Join-Path ([System.IO.Path]::GetTempPath()) ("vela_cold_bench_{0}.jso
 $records = @()
 
 try {
-    for ($i = 1; $i -le $Runs; $i++) {
-        Get-Process -Name 'vela_desktop' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-        Start-Sleep -Milliseconds 150
+    if ($MediaPath -and -not (Test-Path -LiteralPath $MediaPath -PathType Leaf)) {
+        throw 'Media not found'
+    }
+    $start = if ($Warmup) { 0 } else { 1 }
+    for ($i = $start; $i -le $Runs; $i++) {
+        if (Get-Process -Name vela_desktop -ErrorAction SilentlyContinue) {
+            throw 'Player already running'
+        }
 
         if (Test-Path -LiteralPath $logFile) {
             Remove-Item -LiteralPath $logFile -Force
@@ -44,7 +51,13 @@ try {
         $env:VELA_STARTUP_BENCH_LOG = $logFile
 
         $sw = [System.Diagnostics.Stopwatch]::StartNew()
-        $proc = Start-Process -FilePath $ExePath -PassThru
+        $launch = @{ FilePath = $ExePath; PassThru = $true }
+        $env:VELA_BENCH_PLAYBACK = '0'
+        if ($MediaPath) {
+            $env:VELA_BENCH_PLAYBACK = '1'
+            $launch.ArgumentList = '"{0}"' -f (Resolve-Path -LiteralPath $MediaPath).Path
+        }
+        $proc = Start-Process @launch
 
         $line = $null
         $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
@@ -53,7 +66,7 @@ try {
                 $content = Get-Content -LiteralPath $logFile -Raw -ErrorAction SilentlyContinue
                 if (-not [string]::IsNullOrWhiteSpace($content)) {
                     $first = ($content -split "`r?`n" | Where-Object { $_.Trim().Length -gt 0 } | Select-Object -First 1)
-                    if ($first) {
+                    if ($first -and $first.Trim().EndsWith("}")) {
                         $line = $first.Trim()
                         break
                     }
@@ -67,7 +80,9 @@ try {
         $sw.Stop()
 
         if (-not $proc.HasExited) {
-            Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+            if (-not ($proc.CloseMainWindow() -and $proc.WaitForExit(3000))) {
+                Stop-Process -InputObject $proc -Force -ErrorAction SilentlyContinue
+            }
             $proc.WaitForExit(3000) | Out-Null
         }
 
@@ -79,20 +94,31 @@ try {
         $parsed | Add-Member -NotePropertyName 'run' -NotePropertyValue $i
         $parsed | Add-Member -NotePropertyName 'processWallMs' -NotePropertyValue ([Math]::Round($sw.Elapsed.TotalMilliseconds, 1))
         $records += $parsed
-        Write-Output ("Run {0}: gate={1}ms firstFrame={2}ms posters={3}ms splash={4}ms fastPass={5} wall={6}ms" -f `
-            $i, $parsed.gateReadyMs, $parsed.appFirstFrameMs, $parsed.homePostersReadyMs, $parsed.splashFinishedMs, $parsed.fastPass, $parsed.processWallMs)
+        Write-Output ($parsed | ConvertTo-Json -Compress)
+        if ($parsed.libraryFailure) { throw "Library failed on run $i" }
+        if ($null -ne $parsed.sqliteOpenStartedMs -and
+            $parsed.sqliteOpenStartedMs -lt $parsed.appFirstFrameMs) {
+            throw 'Frame barrier violated'
+        }
     }
 
-    $warm = if ($records.Count -gt 1) { $records | Select-Object -Skip 1 } else { $records }
-    Write-Output ""
-    Write-Output ("=== Summary (Runs={0}, WarmRuns={1}) ===" -f $records.Count, $warm.Count)
-    Write-Output ("Median (warm) gateReadyMs={0}ms appFirstFrameMs={1}ms homePostersReadyMs={2}ms splashFinishedMs={3}ms processWallMs={4}ms" -f `
-        (Get-Median ($warm | ForEach-Object { [double]$_.gateReadyMs })), `
-        (Get-Median ($warm | ForEach-Object { [double]$_.appFirstFrameMs })), `
-        (Get-Median ($warm | ForEach-Object { [double]$_.homePostersReadyMs })), `
-        (Get-Median ($warm | ForEach-Object { [double]$_.splashFinishedMs })), `
-        (Get-Median ($warm | ForEach-Object { [double]$_.processWallMs })))
+    $warm = @($records | Select-Object -Skip 1)
+    Write-Output ("Runs={0} WarmRuns={1}" -f $records.Count, $warm.Count)
+    foreach ($field in 'gateReadyMs','appFirstFrameMs','historyReadyMs','sqliteOpenStartedMs',
+        'sqliteOpenMs','initialMigrationMs','firstPlaybackMs','homePostersReadyMs',
+        'splashFinishedMs','processWallMs') {
+        $values = @($warm | Where-Object { $null -ne $_.$field } |
+            ForEach-Object { [double]$_.$field } | Sort-Object)
+        if (!$values.Count) {
+            Write-Output "$field n=0 median=NA P95=NA"
+            continue
+        }
+        $rank = [int][Math]::Ceiling(0.95 * $values.Count)
+        Write-Output ("{0} n={1} median={2} P95={3}" -f $field, $values.Count,
+            (Get-Median $values), $values[$rank - 1])
+    }
 } finally {
+    Remove-Item Env:VELA_BENCH_PLAYBACK -ErrorAction SilentlyContinue
     Remove-Item Env:VELA_STARTUP_BENCH -ErrorAction SilentlyContinue
     Remove-Item Env:VELA_STARTUP_BENCH_LOG -ErrorAction SilentlyContinue
     if (Test-Path -LiteralPath $logFile) {

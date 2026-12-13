@@ -39,6 +39,7 @@ class PlayerShutdownCoordinator {
     required this.markClosed,
     required this.busy,
     required this.readDrain,
+    this.closeLibrary,
   });
 
   final PlayerBackend playerBackend;
@@ -60,6 +61,7 @@ class PlayerShutdownCoordinator {
   final bool Function() busy;
   final Future<void> Function()? Function() readDrain;
 
+  final AsyncCallback? closeLibrary;
   VelaSelfUpdateController? _selfUpdate;
   Future<void>? _updateShutdown;
   Future<void>? _windowClose;
@@ -73,7 +75,7 @@ class PlayerShutdownCoordinator {
   VelaSelfUpdateController get selfUpdate => _selfUpdate ??= VelaSelfUpdateController(
     settings: settings,
     windows: WindowsUpdateHandoff(readProtectedPaths: _updateProtectedPaths),
-    shutdownPlayback: _shutdownPlaybackForUpdate,
+    shutdownPlayback: shutdownPlaybackForUpdate,
   );
   Future<void> closeWindow() => _windowClose ??= _closeWindow();
 
@@ -91,7 +93,14 @@ class PlayerShutdownCoordinator {
     } catch (_) {
       // Never block window close if installer cancellation throws.
     }
-    await playbackQueueCoordinator.persistCurrentWatchProgress(force: true);
+    try {
+      await playbackQueueCoordinator.persistCurrentWatchProgress(force: true);
+    } catch (error) {
+      debugPrint('Final progress write failed: ${error.runtimeType}');
+    } finally {
+      markClosed();
+      await closeLibrary?.call();
+    }
     try {
       // The native host closes right after this; the sidecar must be reaped
       // (or its startup withdrawn) before the process can lose its Dart side.
@@ -116,7 +125,7 @@ class PlayerShutdownCoordinator {
     ];
   }
 
-  Future<void> _shutdownPlaybackForUpdate() {
+  Future<void> shutdownPlaybackForUpdate() {
     final pending = _updateShutdown;
     if (pending != null) return pending;
     if (_disposed || busy()) {
@@ -158,6 +167,7 @@ class PlayerShutdownCoordinator {
           markClosed();
         }
       },
+      ?closeLibrary,
       audioCoordinator.dispose,
       backend.stop,
       danmakuPipeline.dispose,
@@ -186,7 +196,10 @@ class PlayerShutdownCoordinator {
     stage.dispose();
     policy.dispose();
     final audioShutdown = audioCoordinator.dispose();
-    unawaited(playbackQueueCoordinator.persistCurrentWatchProgress(force: true));
+    if (!closing && !updating) {
+      final progress = playbackQueueCoordinator.persistCurrentWatchProgress(force: true);
+      unawaited(closeLibrary == null ? progress : progress.whenComplete(closeLibrary!));
+    }
     playbackQueueCoordinator.dispose();
     enhancement.dispose();
     if (_updateShutdown != null) {

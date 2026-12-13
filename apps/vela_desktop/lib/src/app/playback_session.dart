@@ -16,6 +16,7 @@ import 'app_settings_store.dart';
 import 'audio_coordinator.dart';
 import 'chapter_coordinator.dart';
 import 'danmaku_session_coordinator.dart';
+import 'desktop_library.dart';
 import 'display_info_coordinator.dart';
 import 'enhancement_coordinator.dart';
 import 'identity_evidence_sink.dart';
@@ -54,6 +55,7 @@ class PlaybackSession {
     required VelaRuntimeConfig runtimeConfig,
     required AppSettingsStore settings,
     required LocalWatchHistoryStore historyStore,
+    this.library,
     required DanmakuPipeline danmakuPipeline,
     required bool enableLocalFontProbe,
     required Stream<List<String>>? droppedFiles,
@@ -233,9 +235,9 @@ class PlaybackSession {
       preferences: _playbackPreferences,
       opening: _openingMediaNotifier,
       publishOpening: (state) => _openingMediaNotifier.value = state,
-      loadHistory: historyStore.load,
+      loadHistory: library?.ready ?? historyStore.load,
       enqueue: (paths) => playbackQueueCoordinator.enqueueLocalPaths(paths, expandFolders: true),
-      shuttingDown: () => shutdown.updating,
+      shuttingDown: () => shutdown.updating || shutdown.closing,
       notifyListeners: notifyListeners,
       calibrate: calibrateRuntimePreferences,
       setStatus: setStatus,
@@ -261,6 +263,7 @@ class PlaybackSession {
       markClosed: () => _currentItemIsOpen = false,
       busy: () => busy,
       readDrain: readDrain,
+      closeLibrary: library?.close,
     );
   }
 
@@ -270,6 +273,7 @@ class PlaybackSession {
   late final TrackPresentationCoordinator tracks;
   late final PlaybackEventCoordinator events;
   late final PlayerStartupCoordinator startup;
+  final DesktopLibrary? library;
   late final PlayerShutdownCoordinator shutdown;
 
   late final PlaybackQueueCoordinator playbackQueueCoordinator;
@@ -377,11 +381,14 @@ class PlaybackSession {
   }
 
   void _onOpeningSample(int generation, PlaybackState state) {
-    if (!isCurrent(generation) || _currentItemIsOpen) return;
+    if (!isCurrent(generation)) return;
+    final advanced = state.isPlaying && state.position > _backendStartPosition;
+    if (advanced) library?.timing.markFirstPlayback();
+    if (_currentItemIsOpen) return;
     if (state.status == PlaybackStatus.error) {
       _backendOpeningError = state.errorMessage ?? '播放引擎无法打开媒体';
       _finishOpening();
-    } else if (state.isPlaying && state.position > _backendStartPosition) {
+    } else if (advanced) {
       _finishOpening();
     }
   }
@@ -423,6 +430,10 @@ class PlaybackSession {
   }) async {
     if (_disposed || enhancementCoordinator.busy || shutdown.updating || shutdown.closing) {
       return;
+    }
+    if (library != null) {
+      await startup.ensureHistoryLoaded();
+      if (_disposed || shutdown.updating || shutdown.closing) return;
     }
     final opening = MediaOpeningState(
       isOpening: true,

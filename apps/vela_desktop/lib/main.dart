@@ -39,7 +39,6 @@ void main(List<String> args) {
   unawaited(settings.load());
   unawaited(appearance.load());
   unawaited(shortcuts.load());
-  unawaited(controller.ensureHistoryLoaded());
   if (Platform.isWindows) {
     unawaited(
       settings.load().then(
