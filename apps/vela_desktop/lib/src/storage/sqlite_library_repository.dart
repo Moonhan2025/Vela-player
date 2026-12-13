@@ -1,0 +1,517 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:path/path.dart' as p;
+import 'package:vela_core/vela_core.dart';
+
+import '../config/vela_data_dir.dart';
+import 'sqlite_database_isolate.dart';
+
+final class SqliteLibraryRepository implements LibraryRepository {
+  SqliteLibraryRepository._(this.dataDir, this._db);
+
+  final VelaDataDir dataDir;
+  final SqliteDatabaseIsolate _db;
+  Future<void> _tail = Future.value();
+  Future<void>? _closing;
+
+  static Future<SqliteLibraryRepository> open(VelaDataDir dataDir) async {
+    final path = p.normalize(dataDir.child(p.join('library', 'vela.db')));
+    if (!p.isAbsolute(path)) throw ArgumentError('Absolute data root required');
+    return SqliteLibraryRepository._(dataDir, await SqliteDatabaseIsolate.open(path));
+  }
+
+  Future<T> _enqueue<T>(Future<T> Function() action) {
+    if (_closing != null) return Future.error(StateError('Repository closed'));
+    if (Zone.current[this] == true) return Future.error(StateError('Nested repository call'));
+    final result = _tail.then((_) => runZoned(action, zoneValues: {this: true}));
+    _tail = result.then<void>((_) {}, onError: (Object _) {});
+    return result;
+  }
+
+  Future<T> _run<T, V extends _View>(V view, Future<T> Function(V) action) =>
+      _enqueue(() async {
+        await _db.query(view is _Transaction ? 'write' : 'read');
+        try {
+          final result = await action(view);
+          view._active = false;
+          await _db.query('COMMIT');
+          return result;
+        } catch (_) {
+          view._active = false;
+          await _db.query('rollback');
+          rethrow;
+        }
+      });
+
+  @override
+  Future<T> readSnapshot<T>(Future<T> Function(LibrarySnapshot) read) =>
+      _run<T, _View>(_View(_db), read);
+
+  @override
+  Future<T> transaction<T>(Future<T> Function(LibraryTransaction) write) =>
+      _run<T, _Transaction>(_Transaction(_db), write);
+
+  @override
+  Future<void> flush() => _enqueue(() async {
+    await _db.query('flush');
+  });
+
+  @override
+  Future<void> close() {
+    if (Zone.current[this] == true) return Future.error(StateError('Nested close'));
+    return _closing ??= _tail.then((_) => _db.close());
+  }
+
+  Future<bool> referencesBody(String hash) => readSnapshot((view) async =>
+      (await (view as _View)._query(
+        'SELECT 1 FROM offline_danmaku_index WHERE sha256=? LIMIT 1', [hash],
+      )).isNotEmpty);
+}
+
+Map<String, Object?> _json(Object? text) => jsonDecode(text as String) as Map<String, Object?>;
+DateTime _time(Object? text) => DateTime.parse(text as String);
+SourceItemKey? _key(SqlRow row) => row['endpoint_id'] == null ? null : (
+  endpointId: row['endpoint_id'] as String,
+  providerItemId: row['provider_item_id'] as String,
+);
+List<String> _episodeKey(DanmakuBindingKey key) =>
+    [key.mediaCanonicalId.trim().toLowerCase(), key.episodeKey.trim()];
+
+LibraryWatchRecord _watch(SqlRow row, {bool pending = false}) {
+  final h = _json(row['history']);
+  return LibraryWatchRecord(
+    recordId: row['record_id'] as String,
+    sourceKey: pending ? null : _key(row),
+    seriesCanonicalId: row['series_id'] as String?,
+    episodeKey: h['episodeKey'] as String?,
+    locator: h['locator'] as String?,
+    displayTitle: h['displayTitle'] as String,
+    lastOpenedAt: _time(h['lastOpenedAt']),
+    lastPositionMs: h['lastPositionMs'] as int,
+    durationMs: h['durationMs'] as int,
+    metadata: h,
+  );
+}
+
+class _View implements LibrarySnapshot {
+  _View(this._db);
+  final SqliteDatabaseIsolate _db;
+  bool _active = true;
+
+  Future<List<SqlRow>> _query(String sql, [List<Object?> args = const []]) async {
+    if (!_active) throw StateError('Expired library snapshot');
+    return _db.query(sql, args);
+  }
+
+  Future<List<T>> _list<T>(String sql, T Function(SqlRow) decode,
+      [List<Object?> args = const []]) async =>
+      (await _query(sql, args)).map(decode).toList();
+
+  @override
+  Future<List<LibrarySeriesRecord>> series() => _list(
+    'SELECT * FROM library_series', (r) => LibrarySeriesRecord(
+      canonicalId: r['canonical_id'] as String,
+      displayTitle: r['display_title'] as String,
+      originalTitle: r['original_title'] as String?,
+      coverUri: r['cover_uri'] as String?,
+      externalIds: _json(r['external_ids']).cast<String, String>(),
+      createdAt: _time(r['created_at']),
+      updatedAt: _time(r['updated_at']),
+    ),
+  );
+
+  @override
+  Future<List<LibraryEpisodeRecord>> episodes(String seriesCanonicalId) => _list(
+    'SELECT * FROM library_episodes WHERE series_id=?', (r) => LibraryEpisodeRecord(
+      seriesCanonicalId: seriesCanonicalId,
+      episodeKey: r['episode_key'] as String,
+      title: r['title'] as String,
+      episodeNumber: r['episode_number'] as int?,
+      lastPositionMs: r['position_ms'] as int,
+      durationMs: r['duration_ms'] as int,
+      completed: r['completed'] == 1,
+      updatedAt: _time(r['updated_at']),
+    ), [seriesCanonicalId],
+  );
+
+  @override
+  Future<List<MediaSourceEndpoint>> endpoints() => _list(
+    'SELECT * FROM media_source_endpoints', (r) => MediaSourceEndpoint(
+      endpointId: r['endpoint_id'] as String,
+      kind: MediaSourceKind.values.byName(r['kind'] as String),
+      displayName: r['display_name'] as String,
+      baseUri: Uri.parse(r['base_uri'] as String),
+      readOnly: r['read_only'] == 1,
+      supportsSearch: r['supports_search'] == 1,
+      supportsBrowse: r['supports_browse'] == 1,
+      credentialRef: r['credential_ref'] as String?,
+    ),
+  );
+
+  @override
+  Future<List<SourceItemRef>> sourceItems({String? seriesCanonicalId}) => _list(
+    seriesCanonicalId == null ? 'SELECT * FROM source_items' :
+        'SELECT * FROM source_items WHERE series_id=?', (r) => SourceItemRef(
+      endpointId: r['endpoint_id'] as String,
+      providerItemId: r['provider_item_id'] as String,
+      kind: MediaSourceKind.values.byName(r['kind'] as String),
+      locator: r['locator'] as String?,
+      seriesCanonicalId: r['series_id'] as String?,
+      episodeKey: r['episode_key'] as String?,
+    ), [?seriesCanonicalId],
+  );
+
+  @override
+  Future<List<IdentityEvidence>> evidence(SourceItemKey key) => _list(
+    'SELECT * FROM identity_evidence WHERE endpoint_id=? AND provider_item_id=? ORDER BY rowid',
+    (r) => IdentityEvidence(
+      evidenceId: r['evidence_id'] as String,
+      sourceKey: key,
+      origin: r['origin'] as String,
+      observedAt: _time(r['observed_at']),
+      directoryHint: r['directory_hint'] as String?,
+      seasonNumber: r['season_number'] as int?,
+      isSpecial: r['is_special'] == 1,
+      episode: _decodeEpisode(_json(r['episode'])),
+    ), [key.endpointId, key.providerItemId],
+  );
+
+  @override
+  Future<List<IdentityOverride>> overrides() => _list(
+    'SELECT * FROM identity_overrides ORDER BY sequence', (r) => IdentityOverride(
+      overrideId: r['override_id'] as String,
+      sequence: r['sequence'] as int,
+      kind: IdentityOverrideKind.values.byName(r['kind'] as String),
+      fromSeriesId: r['from_id'] as String,
+      toSeriesId: r['to_id'] as String,
+      createdAt: _time(r['created_at']),
+      sourceKey: _key(r),
+      revertedAt: r['reverted_at'] == null ? null : _time(r['reverted_at']),
+    ),
+  );
+
+  @override
+  Future<List<LibraryWatchRecord>> watchHistory() =>
+      _list('SELECT * FROM watch_history ORDER BY opened_us DESC, rowid DESC', _watch);
+
+  @override
+  Future<List<PendingWatchRecord>> pendingWatch() => _list(
+    'SELECT * FROM pending_watch', (r) => PendingWatchRecord(
+      watch: _watch(r, pending: true),
+      status: PendingWatchStatus.values.byName(r['status'] as String),
+      claimedBy: _key(r),
+    ),
+  );
+
+  @override
+  Future<List<DanmakuEpisodeBinding>> episodeBindings() => _list(
+    'SELECT payload FROM danmaku_episode_bindings',
+    (r) => DanmakuEpisodeBinding.fromJson(_json(r['payload']))!,
+  );
+
+  @override
+  Future<List<DanmakuSeriesBinding>> seriesBindings() => _list(
+    'SELECT payload FROM danmaku_series_bindings',
+    (r) => DanmakuSeriesBinding.fromJson(_json(r['payload']))!,
+  );
+
+  @override
+  Future<Map<String, String>> displayOverrides() async => {
+    for (final r in await _query('SELECT * FROM display_overrides'))
+      r['scope'] as String: r['title'] as String,
+  };
+
+  @override
+  Future<Map<String, ManualBangumiSeriesBinding>> manualBangumiBindings() async => {
+    for (final r in await _query('SELECT * FROM manual_bangumi_bindings'))
+      r['scope'] as String: ManualBangumiSeriesBinding.fromJson(_json(r['payload']))!,
+  };
+
+  @override
+  Future<SeriesPreference?> preference(String seriesCanonicalId) async {
+    final r = (await _query('SELECT * FROM series_preferences WHERE series_id=?',
+        [seriesCanonicalId])).singleOrNull;
+    return r == null ? null : SeriesPreference.fromJson({
+      ..._json(r['payload']), 'slotRef': r['slot_ref'],
+    });
+  }
+
+  @override
+  Future<List<OfflineDanmakuIndexEntry>> offlineIndex(DanmakuBindingKey key) => _list(
+    'SELECT * FROM offline_danmaku_index WHERE media_id=? AND episode_key=?',
+    (r) => OfflineDanmakuIndexEntry(
+      episode: key, sourceId: r['source_id'] as String,
+      sha256: r['sha256'] as String, byteCount: r['byte_count'] as int,
+      archivedAt: _time(r['archived_at']),
+    ), _episodeKey(key),
+  );
+
+  @override
+  Future<LibraryProfileImport?> pendingImport() async {
+    final r = (await _query('SELECT * FROM profile_import_journal')).singleOrNull;
+    if (r == null) return null;
+    final validated = VelaProfileBackup.decodeAndValidate(r['payload'] as String);
+    return (
+      operationId: r['operation_id'] as String,
+      profile: validated.profile ?? (throw const FormatException('Invalid import journal')),
+      phase: LibraryImportPhase.values.byName(r['phase'] as String),
+    );
+  }
+}
+
+final class _Transaction extends _View implements LibraryTransaction {
+  _Transaction(super.db);
+
+  // Identifiers are internal constants. All domain values are bound.
+  Future<void> _put(String table, Map<String, Object?> fields,
+      {bool append = false}) async {
+    final update = fields.keys.map((k) => '$k=excluded.$k').join(',');
+    final placeholders = List.filled(fields.length, '?').join(',');
+    final conflict = append ? '' : ' ON CONFLICT DO UPDATE SET $update';
+    await _query('INSERT INTO $table (${fields.keys.join(',')}) '
+        'VALUES ($placeholders)$conflict', fields.values.toList());
+  }
+
+  Future<void> _delete(String table, Map<String, Object?> keys) async {
+    final where = keys.keys.map((k) => '$k=?').join(' AND ');
+    await _query('DELETE FROM $table WHERE $where', keys.values.toList());
+  }
+
+  @override
+  Future<void> putSeries(LibrarySeriesRecord series) => _put('library_series', {
+    'canonical_id': series.canonicalId,
+    'display_title': series.displayTitle,
+    'original_title': series.originalTitle,
+    'cover_uri': series.coverUri,
+    'external_ids': jsonEncode(series.externalIds),
+    'created_at': series.createdAt.toIso8601String(),
+    'updated_at': series.updatedAt.toIso8601String(),
+  });
+
+  @override
+  Future<void> putEpisode(LibraryEpisodeRecord episode) => _put('library_episodes', {
+    'series_id': episode.seriesCanonicalId,
+    'episode_key': episode.episodeKey,
+    'episode_number': episode.episodeNumber,
+    'title': episode.title,
+    'position_ms': episode.lastPositionMs,
+    'duration_ms': episode.durationMs,
+    'completed': episode.completed,
+    'updated_at': episode.updatedAt.toIso8601String(),
+  });
+
+  @override
+  Future<void> putEndpoint(MediaSourceEndpoint endpoint) => _put('media_source_endpoints', {
+    'endpoint_id': endpoint.endpointId,
+    'kind': endpoint.kind.name,
+    'display_name': endpoint.displayName,
+    'base_uri': endpoint.baseUri.toString(),
+    'read_only': endpoint.readOnly,
+    'supports_search': endpoint.supportsSearch,
+    'supports_browse': endpoint.supportsBrowse,
+    'credential_ref': endpoint.credentialRef,
+  });
+
+  @override
+  Future<void> putSourceItem(SourceItemRef item) => _put('source_items', {
+    'endpoint_id': item.endpointId,
+    'provider_item_id': item.providerItemId,
+    'kind': item.kind.name,
+    'locator': item.locator,
+    'series_id': item.seriesCanonicalId,
+    'episode_key': item.episodeKey,
+  });
+
+  @override
+  Future<void> removeEndpoint(String endpointId) =>
+      _delete('media_source_endpoints', {'endpoint_id': endpointId});
+
+  @override
+  Future<void> removeSourceItem(SourceItemKey key) => _delete('source_items', {
+    'endpoint_id': key.endpointId, 'provider_item_id': key.providerItemId,
+  });
+
+  @override
+  Future<void> appendEvidence(IdentityEvidence evidence) => _put('identity_evidence', {
+    'evidence_id': evidence.evidenceId,
+    'endpoint_id': evidence.sourceKey.endpointId,
+    'provider_item_id': evidence.sourceKey.providerItemId,
+    'origin': evidence.origin,
+    'observed_at': evidence.observedAt.toIso8601String(),
+    'episode': _encodeEpisode(evidence.episode),
+    'directory_hint': evidence.directoryHint,
+    'season_number': evidence.seasonNumber,
+    'is_special': evidence.isSpecial,
+  }, append: true);
+
+  @override
+  Future<void> appendOverride(IdentityOverride decision) => _put('identity_overrides', {
+    'override_id': decision.overrideId,
+    'sequence': decision.sequence,
+    'kind': decision.kind.name,
+    'from_id': decision.fromSeriesId,
+    'to_id': decision.toSeriesId,
+    'created_at': decision.createdAt.toIso8601String(),
+    'endpoint_id': decision.sourceKey?.endpointId,
+    'provider_item_id': decision.sourceKey?.providerItemId,
+    'reverted_at': decision.revertedAt?.toIso8601String(),
+  }, append: true);
+
+  @override
+  Future<void> revertOverride(String overrideId, DateTime at) async {
+    final row = (await _query(
+      'SELECT created_at, reverted_at FROM identity_overrides WHERE override_id=?',
+      [overrideId],
+    )).single;
+    if (row['reverted_at'] != null) return;
+    if (at.isBefore(_time(row['created_at']))) throw ArgumentError('Early reversion');
+    await _query('UPDATE identity_overrides SET reverted_at=? '
+        'WHERE override_id=? AND reverted_at IS NULL', [at.toIso8601String(), overrideId]);
+  }
+
+  @override
+  Future<void> putWatch(LibraryWatchRecord watch) => _put('watch_history', {
+    'record_id': watch.recordId,
+    'endpoint_id': watch.sourceKey?.endpointId,
+    'provider_item_id': watch.sourceKey?.providerItemId,
+    'series_id': watch.seriesCanonicalId,
+    'opened_us': watch.lastOpenedAt.microsecondsSinceEpoch,
+    'history': jsonEncode(watch.toHistoryRow()),
+  });
+
+  @override
+  Future<void> removeWatch(String recordId) => _delete('watch_history', {'record_id': recordId});
+
+  @override
+  Future<void> putPendingWatch(PendingWatchRecord record) => _put('pending_watch', {
+    'record_id': record.watch.recordId,
+    'series_id': record.watch.seriesCanonicalId,
+    'history': jsonEncode(record.watch.toHistoryRow()),
+    'status': record.status.name,
+    'endpoint_id': record.claimedBy?.endpointId,
+    'provider_item_id': record.claimedBy?.providerItemId,
+  });
+
+  Map<String, String> _bindingKey(DanmakuBindingKey key) {
+    final parts = _episodeKey(key);
+    return {'media_id': parts.first, 'episode_key': parts.last};
+  }
+
+  @override
+  Future<void> setEpisodeBinding(DanmakuBindingKey key, DanmakuEpisodeBinding? value) {
+    final keys = _bindingKey(key);
+    return value == null ? _delete('danmaku_episode_bindings', keys) :
+        _put('danmaku_episode_bindings', {...keys, 'payload': jsonEncode(value.toJson())});
+  }
+
+  @override
+  Future<void> setSeriesBinding(String seriesKey, DanmakuSeriesBinding? value) =>
+      value == null ? _delete('danmaku_series_bindings', {'series_key': seriesKey}) :
+          _put('danmaku_series_bindings', {
+            'series_key': seriesKey, 'payload': jsonEncode(value.toJson()),
+          });
+
+  @override
+  Future<void> setDisplayOverride(String key, String? title) =>
+      title == null ? _delete('display_overrides', {'scope': key}) :
+          _put('display_overrides', {'scope': key, 'title': title});
+
+  @override
+  Future<void> setManualBangumiBinding(String key, ManualBangumiSeriesBinding? value) =>
+      value == null ? _delete('manual_bangumi_bindings', {'scope': key}) :
+          _put('manual_bangumi_bindings', {'scope': key, 'payload': jsonEncode(value.toJson())});
+
+  @override
+  Future<void> setPreference(String seriesCanonicalId, SeriesPreference? value) =>
+      value == null ? _delete('series_preferences', {'series_id': seriesCanonicalId}) :
+          _put('series_preferences', {
+            'series_id': seriesCanonicalId,
+            'slot_ref': value.slotRef,
+            'payload': jsonEncode(value.toJson()..remove('slotRef')),
+          });
+
+  @override
+  Future<void> putOfflineIndex(OfflineDanmakuIndexEntry entry) => _put('offline_danmaku_index', {
+    ..._bindingKey(entry.episode),
+    'source_id': entry.sourceId,
+    'sha256': entry.sha256,
+    'byte_count': entry.byteCount,
+    'archived_at': entry.archivedAt.toIso8601String(),
+  });
+
+  @override
+  Future<void> removeOfflineIndex(DanmakuBindingKey key, String sourceId) =>
+      _delete('offline_danmaku_index', {..._bindingKey(key), 'source_id': sourceId});
+
+  @override
+  Future<void> prepareImport(String operationId, VelaProfileBackup profile) async {
+    if (operationId.trim().isEmpty) throw ArgumentError('Missing operation ID');
+    final payload = jsonEncode(profile.toJson());
+    // Compare and claim in a single statement, including concurrent calls
+    // from the same callback. A retry must never reset applied to prepared.
+    final rows = await _query('''
+      INSERT INTO profile_import_journal(singleton, operation_id, payload, phase)
+      VALUES (1, ?, ?, 'prepared')
+      ON CONFLICT(singleton) DO UPDATE SET operation_id=excluded.operation_id
+        WHERE operation_id=excluded.operation_id AND payload=excluded.payload
+      RETURNING singleton
+    ''', [operationId, payload]);
+    if (rows.isEmpty) throw StateError('Conflicting import');
+  }
+
+  @override
+  Future<void> markImportApplied(String operationId) async {
+    final rows = await _query("UPDATE profile_import_journal SET phase='applied' "
+        'WHERE operation_id=? RETURNING singleton', [operationId]);
+    if (rows.isEmpty) throw StateError('Missing import');
+  }
+
+  @override
+  Future<void> finishImport(String operationId) async {
+    final rows = await _query('DELETE FROM profile_import_journal '
+        'WHERE operation_id=? RETURNING singleton', [operationId]);
+    if (rows.isEmpty) throw StateError('Missing import');
+  }
+}
+
+String _encodeEpisode(MediaEpisodeIdentity episode) {
+  final series = episode.series;
+  return jsonEncode({
+    'episodeKey': episode.episodeKey,
+    'episodeIndex': episode.episodeIndex,
+    'episodeNumber': episode.episodeNumber,
+    'episodeTitle': episode.episodeTitle,
+    'dandanEpisodeId': episode.dandanEpisodeId,
+    'partialFileHash16Mb': episode.partialFileHash16Mb,
+    'canonicalId': series.canonicalId,
+    'title': series.title,
+    'bangumiId': series.bangumiId,
+    'seriesKey': series.seriesKey,
+    'tmdbId': series.tmdbId,
+    'dandanAnimeId': series.dandanAnimeId,
+    'coverUri': series.coverUri,
+    'librarySeriesId': series.librarySeriesId,
+    'externalIds': series.externalIds,
+  });
+}
+
+MediaEpisodeIdentity _decodeEpisode(SqlRow row) => MediaEpisodeIdentity(
+  episodeKey: row['episodeKey'] as String,
+  episodeIndex: row['episodeIndex'] as int,
+  episodeNumber: row['episodeNumber'] as int?,
+  episodeTitle: row['episodeTitle'] as String?,
+  dandanEpisodeId: row['dandanEpisodeId'] as int?,
+  partialFileHash16Mb: row['partialFileHash16Mb'] as String?,
+  series: MediaIdentity(
+    canonicalId: row['canonicalId'] as String,
+    title: row['title'] as String,
+    bangumiId: row['bangumiId'] as int?,
+    seriesKey: row['seriesKey'] as String?,
+    tmdbId: row['tmdbId'] as int?,
+    dandanAnimeId: row['dandanAnimeId'] as int?,
+    coverUri: row['coverUri'] as String?,
+    librarySeriesId: row['librarySeriesId'] as String?,
+    externalIds: (row['externalIds'] as Map<String, Object?>).cast<String, String>(),
+  ),
+);
