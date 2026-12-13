@@ -1,102 +1,25 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:http/http.dart' as http;
-import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
 
 import 'danmu_api_models.dart';
 import 'danmu_api_transport.dart';
-import 'danmu_search_terms.dart';
+import 'danmu_match_service.dart';
+import 'danmu_request_policy.dart';
+import 'danmu_search_service.dart';
+import 'sidecar_process_lifecycle.dart';
 
 export 'danmu_api_models.dart'
     show DanmuServer, DanmuAnimeSearchResult, DanmuEpisodeInfo, DanmuMatchFetchResult;
-
-/// Resolves the sidecar `server.js` entry for both packaged layouts: the
-/// vendored `danmu_api/server.js` folder and a flat `server.js` next to the
-/// launcher. The launcher root stays the working directory so `config/` and
-/// sibling resources resolve exactly like `start_danmu_api.ps1`.
-Future<({String serverEntry, String workingDirectory})?>
-    resolveSidecarServerEntry(String sidecarDir) async {
-  final nested = p.join(sidecarDir, 'danmu_api', 'server.js');
-  if (await File(nested).exists()) {
-    return (serverEntry: nested, workingDirectory: sidecarDir);
-  }
-  final flat = p.join(sidecarDir, 'server.js');
-  if (await File(flat).exists()) {
-    return (serverEntry: flat, workingDirectory: sidecarDir);
-  }
-  return null;
-}
-
-/// Per-endpoint circuit breaker for the danmaku HTTP fan-out.
-///
-/// Transport-level failures (timeouts, refused connections, 5xx) increment a
-/// consecutive-failure counter. Once [failureThreshold] is reached the
-/// endpoint is skipped for [cooldown]; afterwards exactly one half-open probe
-/// is allowed, and a successful probe resets the endpoint. Keeping this per
-/// endpoint means one wedged proxy cannot slow down or poison the healthy
-/// local sidecar.
-class _ServerBreaker {
-  _ServerBreaker({
-    required this.failureThreshold,
-    required this.cooldown,
-    required this.clock,
-  });
-
-  final int failureThreshold;
-  final Duration cooldown;
-  final DateTime Function() clock;
-
-  int _consecutiveFailures = 0;
-  DateTime? _openedAt;
-  bool _probeInFlight = false;
-
-  bool get isOpen => _openedAt != null;
-
-  bool tryAcquire() {
-    final openedAt = _openedAt;
-    if (openedAt == null) return true;
-    if (_probeInFlight) return false;
-    if (clock().difference(openedAt) < cooldown) return false;
-    _probeInFlight = true;
-    return true;
-  }
-
-  void recordSuccess() {
-    _consecutiveFailures = 0;
-    _openedAt = null;
-    _probeInFlight = false;
-  }
-
-  void recordFailure() {
-    _probeInFlight = false;
-    _consecutiveFailures++;
-    if (_consecutiveFailures >= failureThreshold) {
-      _openedAt = clock();
-    }
-  }
-
-  void reset() {
-    _consecutiveFailures = 0;
-    _openedAt = null;
-    _probeInFlight = false;
-  }
-}
+export 'sidecar_process_lifecycle.dart' show resolveSidecarServerEntry;
 
 /// Out-of-process HTTP/IPC client for the AGPL-3.0 `danmu_api` sidecar and
 /// optional dandanplay-compatible servers.
 ///
 /// Strictly communicates over local/remote HTTP so AGPL-3.0 code never enters
 /// the Vela Flutter executable.
-///
-/// Matching mirrors the vendored `uosc_danmaku` script: a 16MB MD5 hash match
-/// is attempted on every configured server, then a season-aware search
-/// fallback maps absolute episode numbers onto season-local ones (e.g. S1 has
-/// 14 episodes, so absolute 20 = S2 episode 6) and the richest comment pool
-/// wins. This keeps Vela's danmaku volume on par with the mpv.net reference,
-/// which queries 弹弹play first and the local sidecar second.
 class DanmuApiSidecarClient implements SidecarLifecycle {
   DanmuApiSidecarClient({
     required this.baseEndpoint,
@@ -158,91 +81,58 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
   /// How long an opened endpoint is skipped before a half-open probe.
   final Duration circuitCooldown;
 
+  late final SidecarProcessLifecycle _lifecycle = SidecarProcessLifecycle(
+    primary: _servers.isEmpty ? '' : _servers.first.url,
+    launcherPath: launcherPath,
+    transport: _transport,
+    clock: _clock,
+    idleTimer: _createIdleTimer,
+    startProcess: _startProcess,
+    probePort: _probePort,
+    resetBreaker: (url) => _policy.resetBreaker(url),
+    clearBreakers: () => _policy.clearBreakers(),
+    closeClient: _client.close,
+  );
+
+  late final _policy = DanmuRequestPolicy(
+    lifecycle: _lifecycle,
+    clock: _clock,
+    searchRequestTimeout: searchRequestTimeout,
+    searchDeadline: searchDeadline,
+    matchRequestTimeout: matchRequestTimeout,
+    matchDeadline: matchDeadline,
+    episodeRequestTimeout: episodeRequestTimeout,
+    commentRequestTimeout: commentRequestTimeout,
+    circuitFailureThreshold: circuitFailureThreshold,
+    circuitCooldown: circuitCooldown,
+  );
+  late final _search = DanmuSearchService(_servers, _transport, _policy);
+  late final _match = DanmuMatchService(_servers, _transport, _policy, _search);
+
   /// Discovery work (search / hash match) stops before [matchDeadline] so a
   /// wedged endpoint cannot starve the episode/comment resolution of
   /// candidates that already arrived from a healthy endpoint.
-  Duration get matchDiscoveryDeadline {
-    if (matchDeadline <= Duration.zero) return Duration.zero;
-    return matchDeadline - matchDeadline ~/ 4;
-  }
-
-  final Map<String, _ServerBreaker> _breakers = <String, _ServerBreaker>{};
-
-  Process? _spawnedProcess;
-  Future<bool>? _ensureFuture;
-  Future<void>? _stopFuture;
-  Future<void>? _disposeFuture;
-  IOSink? _logSink;
-  Timer? _idleTimer;
-  DateTime? _lastActivity;
-  int _activeRequests = 0;
-  int _generation = 0;
-  bool _lowMemoryMode = false;
-  bool _disposed = false;
-  final _stateChanges = StreamController<SidecarLifecycleState>.broadcast();
-  SidecarLifecycleState _state = SidecarLifecycleState.idle;
-  int? _spawnExitCode;
-  String _lastError = '';
-  String _sidecarLogPath = '';
+  Duration get matchDiscoveryDeadline =>
+      DanmuRequestPolicy.discoveryDeadline(matchDeadline);
 
   List<DanmuServer> get servers => List<DanmuServer>.unmodifiable(_servers);
-
-  String get _primary => _servers.isEmpty ? '' : _servers.first.url;
 
   bool get isConfigured => _servers.isNotEmpty;
 
   @override
-  SidecarLifecycleState get state => _state;
+  SidecarLifecycleState get state => _lifecycle.state;
 
-  Stream<SidecarLifecycleState> get stateChanges => _stateChanges.stream;
+  Stream<SidecarLifecycleState> get stateChanges => _lifecycle.stateChanges;
 
-  void _setState(SidecarLifecycleState value) {
-    if (_state == value) return;
-    _state = value;
-    _stateChanges.add(value);
-  }
-
-  void setLowMemoryMode(bool enabled) {
-    if (_lowMemoryMode == enabled || _disposed) return;
-    _lowMemoryMode = enabled;
-    _scheduleIdleStop();
-  }
-
-  void _recordActivity() {
-    _lastActivity = _clock();
-    _scheduleIdleStop();
-  }
-
-  void _scheduleIdleStop() {
-    _idleTimer?.cancel();
-    final lastActivity = _lastActivity;
-    if (state != SidecarLifecycleState.running ||
-        _activeRequests > 0 || lastActivity == null) {
-      return;
-    }
-    final window = _lowMemoryMode
-        ? const Duration(minutes: 1)
-        : const Duration(minutes: 5);
-    final remaining = window - _clock().difference(lastActivity);
-    _idleTimer = _createIdleTimer(
-      remaining.isNegative ? Duration.zero : remaining,
-      () {
-        if (_clock().difference(lastActivity) < window) {
-          _scheduleIdleStop();
-        } else {
-          unawaited(stop());
-        }
-      },
-    );
-  }
+  void setLowMemoryMode(bool enabled) => _lifecycle.setLowMemoryMode(enabled);
 
   /// Human-readable reason the sidecar could not be started, empty if none.
   @override
-  String get lastError => _lastError;
+  String get lastError => _lifecycle.lastError;
 
   /// Where the direct node stdout/stderr mirror is written.
   @override
-  String get sidecarLogPath => _sidecarLogPath;
+  String get sidecarLogPath => _lifecycle.sidecarLogPath;
 
   static List<DanmuServer> _normalizeServers(
     List<DanmuServer>? input,
@@ -252,7 +142,7 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
     final seen = <String>{};
 
     void add(String rawUrl, String rawLabel) {
-      final url = _normalizeUrl(rawUrl);
+      final url = DanmuRequestPolicy.normalizeUrl(rawUrl);
       if (url.isEmpty || !url.startsWith('http')) return;
       if (!seen.add(url.toLowerCase())) return;
       out.add((url: url, label: rawLabel.trim().isEmpty ? url : rawLabel.trim()));
@@ -267,284 +157,16 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
     return out;
   }
 
-  static String _normalizeUrl(String raw) =>
-      raw.trim().replaceAll(RegExp(r'/+$'), '');
-
-  _ServerBreaker _breakerFor(String url) => _breakers.putIfAbsent(
-        _normalizeUrl(url).toLowerCase(),
-        () => _ServerBreaker(
-          failureThreshold: circuitFailureThreshold,
-          cooldown: circuitCooldown,
-          clock: _clock,
-        ),
-      );
-
-  void _resetBreaker(String url) => _breakerFor(url).reset();
-
   /// Whether [serverUrl] is currently circuit-open and therefore skipped.
   bool isServerCircuitOpen(String serverUrl) =>
-      _breakers[_normalizeUrl(serverUrl).toLowerCase()]?.isOpen ?? false;
-
-  /// Remaining wall-clock budget, capped by the per-request timeout.
-  Duration _remainingBudget(
-    DateTime startedAt,
-    Duration deadline,
-    Duration cap,
-  ) {
-    final remaining = deadline - _clock().difference(startedAt);
-    if (remaining <= Duration.zero) return Duration.zero;
-    return remaining < cap ? remaining : cap;
-  }
-
-  /// Runs [call] behind the per-endpoint breaker with a hard [budget].
-  ///
-  /// Transport errors are contained here so one failed endpoint can never
-  /// abort a fan-out that other endpoints may satisfy.
-  Future<DanmuServerOutcome<T>> _guarded<T>(
-    int generation,
-    DanmuServer server,
-    Duration budget,
-    Future<T> Function(Duration budget) call,
-  ) async {
-    if (!_isCurrent(generation) || budget <= Duration.zero) {
-      return DanmuServerOutcome<T>.skipped();
-    }
-    final breaker = _breakerFor(server.url);
-    if (!breaker.tryAcquire()) return DanmuServerOutcome<T>.skipped();
-    _activeRequests++;
-    _recordActivity();
-    try {
-      final value = await call(budget);
-      breaker.recordSuccess();
-      if (!_isCurrent(generation)) return DanmuServerOutcome<T>.skipped();
-      return DanmuServerOutcome<T>.success(value);
-    } catch (_) {
-      breaker.recordFailure();
-      return DanmuServerOutcome<T>.failure();
-    } finally {
-      _activeRequests--;
-      _recordActivity();
-    }
-  }
+      _policy.isServerCircuitOpen(serverUrl);
 
   /// Ensures the sidecar is listening, starting it directly from the bundled
   /// node runtime when needed.
   @override
-  Future<bool> ensureSidecarAvailable() {
-    if (!isConfigured || _disposed) return Future<bool>.value(false);
-    final stopping = _stopFuture;
-    if (stopping != null) {
-      final generation = _generation;
-      return stopping.then((_) {
-        if (!_isCurrent(generation)) return false;
-        return ensureSidecarAvailable();
-      });
-    }
-    if (state == SidecarLifecycleState.running) {
-      _recordActivity();
-      return Future<bool>.value(true);
-    }
-    final inFlight = _ensureFuture;
-    if (inFlight != null) return inFlight;
-    _setState(SidecarLifecycleState.starting);
-    return _ensureFuture = _ensureSidecarAvailableImpl(_generation);
-  }
+  Future<bool> ensureSidecarAvailable() => _lifecycle.ensureSidecarAvailable();
 
-  bool _isCurrent(int generation) => !_disposed && _generation == generation;
-
-  Future<bool> _ensureSidecarAvailableImpl(int generation) async {
-    try {
-      _lastError = '';
-      final reachable = await _transport.probeHealth(_primary) ||
-          (_isCurrent(generation) && await _probeTcp());
-      if (!_isCurrent(generation)) return false;
-      if (reachable) {
-        _resetBreaker(_primary);
-        _setState(SidecarLifecycleState.external);
-        return true;
-      }
-      final started = await _launchAndWait(generation);
-      if (!_isCurrent(generation)) return false;
-      if (!started || _spawnedProcess == null) {
-        await _stopOwnedProcess();
-        if (_isCurrent(generation)) _setState(SidecarLifecycleState.stopped);
-        return false;
-      }
-      _resetBreaker(_primary);
-      _setState(SidecarLifecycleState.running);
-      _recordActivity();
-      return true;
-    } finally {
-      _ensureFuture = null;
-    }
-  }
-
-  Future<bool> _launchAndWait(int generation) async {
-    _spawnExitCode = null;
-    final start = _startProcess;
-    final process = await (start == null ? _spawnSidecar(generation) : start());
-    if (process == null) return false;
-    _spawnedProcess = process;
-    _attachProcess(process, mirrorLogs: start == null);
-    if (!_isCurrent(generation)) {
-      await _stopOwnedProcess();
-      return false;
-    }
-    final startup = Stopwatch()..start();
-    while (startup.elapsed < const Duration(seconds: 15)) {
-      if (!_isCurrent(generation)) return false;
-      if (!identical(_spawnedProcess, process)) break;
-      if (await _probeTcp()) return true;
-      if (!_isCurrent(generation)) return false;
-      await Future<void>.delayed(const Duration(milliseconds: 200));
-    }
-    final exitSuffix =
-        _spawnExitCode == null ? '' : '（进程已退出，code=$_spawnExitCode）';
-    _lastError = 'danmu_api 未能在启动窗口内监听$exitSuffix';
-    _appendLog('[vela] $_lastError');
-    return false;
-  }
-
-  // Windows Process.kill terminates Node without running its signal handlers.
-  // EOF on the owned child's stdin invokes the server's normal cleanup path,
-  // even if the player exits before its Dart shutdown futures can finish.
-  static const _nodeBootstrap = '''
-const { pathToFileURL } = require('node:url');
-const ready = import(pathToFileURL(process.argv[1]).href);
-process.stdin.once('end', async () => {
-  setTimeout(() => process.exit(1), 2500).unref();
-  await ready;
-  if (!process.emit('SIGTERM')) process.exit(0);
-});
-process.stdin.resume();
-ready.catch((error) => {
-  console.error(error);
-  process.exit(1);
-});
-''';
-
-  Future<Process?> _spawnSidecar(int generation) async {
-    final launcher = launcherPath.trim();
-    if (launcher.isEmpty || !await File(launcher).exists()) {
-      _lastError = '未找到侧车启动器';
-      return null;
-    }
-    final sidecarDir = p.dirname(p.absolute(launcher));
-    final server = await resolveSidecarServerEntry(sidecarDir);
-    if (server == null) {
-      // Detached launchers cannot return an owned Node handle. A detached
-      // instance already listening is discovered by the probe above.
-      _lastError = '未找到 danmu_api/server.js';
-      return null;
-    }
-    final envNode = (Platform.environment['VELA_NODE_BIN'] ?? '').trim();
-    final candidates = <String>[
-      p.join(sidecarDir, 'node.exe'),
-      if (envNode.isNotEmpty) envNode,
-      'node.exe',
-    ];
-    var failedToStart = false;
-    for (final candidate in candidates) {
-      if (p.isAbsolute(candidate) && !await File(candidate).exists()) {
-        continue;
-      }
-      if (!_isCurrent(generation)) return null;
-      try {
-        return await Process.start(
-          candidate,
-          <String>[
-            '--input-type=commonjs',
-            '--eval',
-            _nodeBootstrap,
-            '--',
-            server.serverEntry,
-          ],
-          workingDirectory: server.workingDirectory,
-          runInShell: false,
-        );
-      } on ProcessException {
-        failedToStart = true;
-      }
-    }
-    _lastError = failedToStart
-        ? 'Node 启动失败'
-        : '未找到 Node 运行时（可设置 VELA_NODE_BIN 或随包放置 node.exe）';
-    _appendLog('[vela] $_lastError');
-    return null;
-  }
-
-  void _attachProcess(Process process, {required bool mirrorLogs}) {
-    if (mirrorLogs) {
-      _sidecarLogPath = p.join(Directory.systemTemp.path, 'vela_danmu_api.log');
-      try {
-        _logSink ??= File(_sidecarLogPath).openWrite(mode: FileMode.append);
-        unawaited(_logSink!.done.then<void>((_) {}, onError: (Object _) {}));
-        _appendLog('[vela] sidecar started at ${_clock().toIso8601String()}');
-      } catch (_) {
-        _logSink = null;
-      }
-    }
-    process.stdout
-        .transform(const Utf8Decoder(allowMalformed: true))
-        .transform(const LineSplitter())
-        .listen((line) => _appendLog('[out] $line'));
-    process.stderr
-        .transform(const Utf8Decoder(allowMalformed: true))
-        .transform(const LineSplitter())
-        .listen((line) => _appendLog('[err] $line'));
-    unawaited(
-      process.exitCode.then((code) {
-        if (identical(_spawnedProcess, process)) {
-          _spawnedProcess = null;
-          _spawnExitCode = code;
-          if (state == SidecarLifecycleState.running) {
-            _idleTimer?.cancel();
-            _setState(SidecarLifecycleState.stopped);
-          }
-        }
-        _appendLog('[vela] sidecar exited code=$code');
-      }),
-    );
-  }
-
-  void _appendLog(String line) {
-    final sink = _logSink;
-    if (sink == null) return;
-    try {
-      sink.writeln(line);
-      unawaited(sink.flush().then<void>((_) {}, onError: (Object _) {}));
-    } catch (_) {
-      // Log mirroring is best-effort.
-    }
-  }
-
-  Future<bool> _probeTcp() async {
-    final probe = _probePort;
-    if (probe != null) return probe();
-    try {
-      final socket = await Socket.connect(
-        _probeHost,
-        _sidecarPort,
-        timeout: const Duration(milliseconds: 600),
-      );
-      socket.destroy();
-      return true;
-    } catch (_) {
-      return false;
-    }
-  }
-
-  String get _probeHost {
-    final uri = Uri.tryParse(_primary);
-    return (uri != null && uri.host.isNotEmpty) ? uri.host : '127.0.0.1';
-  }
-
-  int get _sidecarPort {
-    final uri = Uri.tryParse(_primary);
-    return uri?.port ?? 9321;
-  }
-
-  /// Resolves the best (richest) comment pool for [fileNameForMatch] across
+  /// Resolves the best (richest) comment pool for [fileName] across
   /// all configured servers.
   /// [deadlineOverride] lets a caller that already owns a larger budget (for
   /// example the C2 auto-load coordinator's remaining 5.5 s) shrink or extend
@@ -559,229 +181,18 @@ ready.catch((error) => {
     int? fallbackEpisodeNumber,
     List<String> extraTitles = const <String>[],
     Duration? deadlineOverride,
-  }) async {
-    if (!isConfigured) return null;
-    final generation = _generation;
-
-    // One wall-clock budget covers search, hash fallback and the comment fetch
-    // so a wedged proxy can never stack the old 15 s + 10 s + 20 s worst case.
-    final effectiveDeadline = deadlineOverride ?? matchDeadline;
-    final effectiveDiscoveryDeadline = effectiveDeadline <= Duration.zero
-        ? Duration.zero
-        : effectiveDeadline - effectiveDeadline ~/ 4;
-    final startedAt = _clock();
-    final title = (fallbackTitle ?? '').trim();
-    final plan = DanmuSearchTerms.buildSearchPlan(title, fileName, extraTitles);
-    final seenEpisodeKeys = <String>{};
-    final scoredPool = <({
-      DanmuEpisodeCandidate candidate,
-      List<DanmakuComment> comments,
-      DanmakuMatchScore score,
-    })>[];
-    var discoveredAnyCandidate = false;
-
-    Future<void> evaluateBatch(List<DanmuEpisodeCandidate> batch) async {
-      if (batch.isEmpty || !_isCurrent(generation)) return;
-      discoveredAnyCandidate = true;
-      final uniqueBatch = <DanmuEpisodeCandidate>[];
-      for (final candidate in batch) {
-        final key = '${candidate.server.url}|${candidate.episodeId}';
-        if (seenEpisodeKeys.add(key)) {
-          uniqueBatch.add(candidate);
-        }
-      }
-      if (uniqueBatch.isEmpty) return;
-
-      final scores = <DanmuEpisodeCandidate, DanmakuMatchScore>{
-        for (final candidate in uniqueBatch)
-          candidate: _scoreCandidate(
-            candidate,
-            queryTitle: plan.scoringQueryTitle,
-            queryAliases: plan.queryAliases,
-            episodeNumber: fallbackEpisodeNumber,
-            durationSeconds: videoDurationSeconds,
-          ),
-      };
-      final ranked = uniqueBatch.indexed.toList()
-        ..sort((a, b) {
-          final scoreOrder =
-              scores[b.$2]!.totalScore.compareTo(scores[a.$2]!.totalScore);
-          return scoreOrder == 0 ? a.$1.compareTo(b.$1) : scoreOrder;
-        });
-      final fetched = await Future.wait(
-        ranked.take(6).map((entry) async {
-          final candidate = entry.$2;
-          final budget = _remainingBudget(
-            startedAt,
-            effectiveDeadline,
-            commentRequestTimeout,
-          );
-          final outcome = await _guarded(
-            generation,
-            candidate.server,
-            budget,
-            (timeout) => _transport.fetchCommentsOn(
-              candidate.server,
-              candidate.episodeId,
-              sourceId: sourceId,
-              timeout: timeout,
-            ),
-          );
-          return (
-            candidate: candidate,
-            comments: outcome.value ?? const <DanmakuComment>[],
-            score: scores[candidate]!,
-          );
-        }),
-      );
-      if (!_isCurrent(generation)) return;
-      scoredPool.addAll(fetched);
-    }
-
-    ({
-      DanmuEpisodeCandidate candidate,
-      List<DanmakuComment> comments,
-      DanmakuMatchScore score,
-    })? bestFromPool() {
-      ({
-        DanmuEpisodeCandidate candidate,
-        List<DanmakuComment> comments,
-        DanmakuMatchScore score,
-      })? best;
-      for (final entry in scoredPool) {
-        if (entry.comments.isEmpty) continue;
-        if (best == null) {
-          best = entry;
-          continue;
-        }
-        final cmp = entry.score.totalScore.compareTo(best.score.totalScore);
-        if (cmp > 0 ||
-            (cmp == 0 && entry.comments.length > best.comments.length)) {
-          best = entry;
-        }
-      }
-      return best;
-    }
-
-    if (fallbackEpisodeNumber != null) {
-      // Episode-number-verified candidates (absolute or season-mapped) are the
-      // only trustworthy pool for TV episodes: server-side hash/filename
-      // "matches" can point at a neighbouring episode (e.g. dandanplay episode
-      // 4 vs the correct season-2 episode 6 for absolute 20).
-      if (plan.tier1.isNotEmpty) {
-        final tier1Candidates = await _resolveViaSearch(
-          generation: generation,
-          titles: plan.tier1,
-          matchTitles: plan.matchTitles,
-          episodeNumber: fallbackEpisodeNumber,
-          startedAt: startedAt,
-          deadline: effectiveDiscoveryDeadline,
-          episodeDeadline: effectiveDeadline,
-        );
-        await evaluateBatch(tier1Candidates);
-      }
-
-      var currentBest = bestFromPool();
-      if ((currentBest == null || !currentBest.score.isHighConfidence) &&
-          _isCurrent(generation)) {
-        for (final fallbackKeyword in plan.tier2) {
-          if (!_isCurrent(generation)) break;
-          final budget = _remainingBudget(
-            startedAt,
-            effectiveDiscoveryDeadline,
-            searchRequestTimeout,
-          );
-          if (budget <= Duration.zero) break;
-          final tier2Candidates = await _resolveViaSearch(
-            generation: generation,
-            titles: <String>[fallbackKeyword],
-            matchTitles: plan.matchTitles,
-            episodeNumber: fallbackEpisodeNumber,
-            startedAt: startedAt,
-            deadline: effectiveDiscoveryDeadline,
-            episodeDeadline: effectiveDeadline,
-          );
-          await evaluateBatch(tier2Candidates);
-          currentBest = bestFromPool();
-          if (currentBest != null && currentBest.score.isHighConfidence) {
-            break;
-          }
-        }
-      }
-    }
-
-    if (!discoveredAnyCandidate && _isCurrent(generation)) {
-      final hashCandidates = await _matchAcrossServers(
-        generation: generation,
+  }) =>
+      _match.matchAndFetch(
+        sourceId: sourceId,
         fileName: fileName,
         fileHash16Mb: fileHash16Mb,
         fileSizeBytes: fileSizeBytes,
         videoDurationSeconds: videoDurationSeconds,
-        startedAt: startedAt,
-        deadline: effectiveDiscoveryDeadline,
+        fallbackTitle: fallbackTitle,
+        fallbackEpisodeNumber: fallbackEpisodeNumber,
+        extraTitles: extraTitles,
+        deadlineOverride: deadlineOverride,
       );
-      await evaluateBatch(hashCandidates);
-    }
-
-    if (!_isCurrent(generation)) return null;
-    final best = bestFromPool();
-    if (best == null || best.comments.isEmpty) {
-      return null;
-    }
-    return DanmuMatchFetchResult(
-      label: best.candidate.label,
-      episodeId: best.candidate.episodeId,
-      comments: best.comments,
-      serverUrl: best.candidate.server.url,
-      serverLabel: best.candidate.server.label,
-      bangumiId: best.candidate.bangumiId,
-      bangumiTitle: best.candidate.bangumiTitle,
-    );
-  }
-
-  static DanmakuMatchScore _scoreCandidate(
-    DanmuEpisodeCandidate candidate, {
-    required String queryTitle,
-    required List<String> queryAliases,
-    required int? episodeNumber,
-    required int durationSeconds,
-  }) {
-    DanmakuMatchScore? best;
-    for (final title in <String>[candidate.bangumiTitle ?? '', ...candidate.aliases]) {
-      final cleaned = DanmuSearchTerms.cleanProviderTitle(title);
-      if (cleaned.isEmpty && (candidate.bangumiTitle ?? '').isNotEmpty) {
-        continue;
-      }
-      final score = DanmakuMatchScorer.score(
-        DanmakuMatchScoreInput(
-          queryTitle: queryTitle,
-          candidateTitle: cleaned,
-          queryAliases: queryAliases,
-          queryEpisode: episodeNumber,
-          candidateEpisode: candidate.episodeNumber,
-          mediaDurationMs: durationSeconds * 1000,
-          candidateDurationMs: candidate.durationMs,
-          hasHashMatch: candidate.hasHashMatch,
-        ),
-      );
-      if (best == null || score.totalScore > best.totalScore) {
-        best = score;
-      }
-    }
-    return best ??
-        DanmakuMatchScorer.score(
-          DanmakuMatchScoreInput(
-            queryTitle: queryTitle,
-            candidateTitle: '',
-            queryAliases: queryAliases,
-            queryEpisode: episodeNumber,
-            candidateEpisode: candidate.episodeNumber,
-            mediaDurationMs: durationSeconds * 1000,
-            candidateDurationMs: candidate.durationMs,
-            hasHashMatch: candidate.hasHashMatch,
-          ),
-        );
-  }
 
   /// Fetches danmaku directly for a known `(serverUrl, bangumiId, episodeNumber)`
   /// without running anime search.
@@ -793,320 +204,16 @@ ready.catch((error) => {
     String? serverUrl,
     String? serverLabel,
     Duration? deadlineOverride,
-  }) async {
-    if (!isConfigured || bangumiId <= 0 || episodeNumber <= 0) return null;
-    final generation = _generation;
-    final target = _resolveTargetServer(serverUrl, fallbackLabel: serverLabel);
-    final effectiveDeadline = deadlineOverride ?? matchDeadline;
-    final startedAt = _clock();
-
-    final episodesBudget = _remainingBudget(
-      startedAt,
-      effectiveDeadline,
-      episodeRequestTimeout,
-    );
-    final episodesOutcome = await _guarded(
-      generation,
-      target,
-      episodesBudget,
-      (timeout) => _transport.fetchEpisodesOn(target, '$bangumiId', timeout: timeout),
-    );
-    final episodes = episodesOutcome.value ?? const <DanmuEpisodeInfo>[];
-    if (episodes.isEmpty) return null;
-
-    DanmuEpisodeInfo? matchedEpisode;
-    for (final ep in episodes) {
-      if (ep.parsedEpisodeNumber == episodeNumber) {
-        matchedEpisode = ep;
-        break;
-      }
-    }
-    if (matchedEpisode == null) return null;
-
-    final commentsBudget = _remainingBudget(
-      startedAt,
-      effectiveDeadline,
-      commentRequestTimeout,
-    );
-    final commentsOutcome = await _guarded(
-      generation,
-      target,
-      commentsBudget,
-      (timeout) => _transport.fetchCommentsOn(
-        target,
-        matchedEpisode!.episodeId,
+  }) =>
+      _match.fetchEpisodeByBangumiId(
         sourceId: sourceId,
-        timeout: timeout,
-      ),
-    );
-    final comments = commentsOutcome.value ?? const <DanmakuComment>[];
-    if (comments.isEmpty || !_isCurrent(generation)) return null;
-
-    final title = (bangumiTitle ?? '').trim();
-    final label = title.isEmpty
-        ? matchedEpisode.episodeTitle
-        : '$title · ${matchedEpisode.episodeTitle}';
-    return DanmuMatchFetchResult(
-      label: label,
-      episodeId: matchedEpisode.episodeId,
-      comments: comments,
-      serverUrl: target.url,
-      serverLabel: target.label,
-      bangumiId: bangumiId,
-      bangumiTitle: title.isEmpty ? null : title,
-    );
-  }
-
-  DanmuServer _resolveTargetServer(String? serverUrl, {String? fallbackLabel}) {
-    final normalized = serverUrl != null ? _normalizeUrl(serverUrl) : '';
-    if (normalized.isEmpty) return _servers.first;
-    for (final server in _servers) {
-      if (server.url.toLowerCase() == normalized.toLowerCase()) {
-        return server;
-      }
-    }
-    final label = (fallbackLabel ?? '').trim();
-    return (
-      url: normalized,
-      label: label.isEmpty ? normalized : label,
-    );
-  }
-
-  Future<List<DanmuEpisodeCandidate>> _matchAcrossServers({
-    required int generation,
-    required String fileName,
-    String? fileHash16Mb,
-    int fileSizeBytes = 0,
-    int videoDurationSeconds = 0,
-    required DateTime startedAt,
-    required Duration deadline,
-  }) async {
-    final body = <String, Object?>{
-      'fileName': fileName,
-      'fileHash': fileHash16Mb ?? '00000000000000000000000000000000',
-      'fileSize': fileSizeBytes,
-      'videoDuration': videoDurationSeconds,
-      'matchMode': fileHash16Mb != null ? 'hashAndFileName' : 'fileNameOnly',
-    };
-    final outcomes = await Future.wait(
-      _servers.map((server) {
-        final budget = _remainingBudget(
-          startedAt,
-          deadline,
-          matchRequestTimeout,
-        );
-        return _guarded(
-          generation,
-          server,
-          budget,
-          (timeout) => _transport.matchOnServer(server, body, timeout: timeout),
-        );
-      }),
-    );
-
-    final out = <DanmuEpisodeCandidate>[];
-    for (var i = 0; i < _servers.length; i++) {
-      final server = _servers[i];
-      for (final match in outcomes[i].value ?? const <DanmuServerMatch>[]) {
-        final label = match.animeTitle.isEmpty
-            ? 'danmu_api'
-            : (match.episodeTitle.isEmpty
-                ? match.animeTitle
-                : '${match.animeTitle} · ${match.episodeTitle}');
-        out.add(
-          DanmuEpisodeCandidate(
-            server: server,
-            episodeId: match.episodeId,
-            label: label,
-            bangumiId: match.bangumiId,
-            bangumiTitle:
-                match.animeTitle.isEmpty ? null : match.animeTitle,
-            episodeNumber: MediaTitleSanitizer.parseEpisodeNumberFromLabel(
-              '',
-              episodeTitle: match.episodeTitle,
-            ),
-            durationMs: match.durationMs,
-            hasHashMatch: match.hasHashMatch,
-          ),
-        );
-      }
-    }
-    return out;
-  }
-
-  Future<List<DanmuEpisodeCandidate>> _resolveViaSearch({
-    required int generation,
-    required List<String> titles,
-    List<String>? matchTitles,
-    required int episodeNumber,
-    required DateTime startedAt,
-    required Duration deadline,
-    required Duration episodeDeadline,
-  }) async {
-    // Fan out over the whole "title x server" matrix: with two titles and the
-    // default local + proxy pair this used to cost 4 serial 15 s timeouts.
-    final queries = <({String title, DanmuServer server})>[
-      for (final title in titles)
-        for (final server in _servers) (title: title, server: server),
-    ];
-    final searchOutcomes = await Future.wait(
-      queries.map((query) {
-        final budget = _remainingBudget(
-          startedAt,
-          deadline,
-          searchRequestTimeout,
-        );
-        return _guarded(
-          generation,
-          query.server,
-          budget,
-          (timeout) =>
-              _transport.searchAnimeOn(query.server, query.title, timeout: timeout),
-        );
-      }),
-    );
-
-    final found = <({DanmuServer server, DanmuAnimeSearchResult anime})>[];
-    final seen = <String>{};
-    for (var i = 0; i < queries.length; i++) {
-      final server = queries[i].server;
-      for (final anime in searchOutcomes[i].value ??
-          const <DanmuAnimeSearchResult>[]) {
-        final key = '${server.url}|${anime.bangumiId}';
-        if (seen.add(key)) {
-          found.add((server: server, anime: anime));
-        }
-      }
-    }
-    if (found.isEmpty) return const <DanmuEpisodeCandidate>[];
-
-    final bases = DanmuSearchTerms.titleBases(matchTitles ?? titles);
-    // dandanplay proxies often return no aliases, so cluster two ways: direct
-    // title/alias matches, plus every candidate sharing a matched base title
-    // (covers the same show on another server).
-    final directlyMatched = found
-        .where(
-          (entry) => bases.any(
-            (base) => DanmuSearchTerms.similarTitle(
-              base,
-              DanmuSearchTerms.baseTitleOf(entry.anime.animeTitle),
-              entry.anime.aliases,
-            ),
-          ),
-        )
-        .toList(growable: false);
-    final matchedBases = directlyMatched
-        .map((entry) => DanmuSearchTerms.baseTitleOf(entry.anime.animeTitle))
-        .where((base) => base.isNotEmpty)
-        .toSet();
-    final clustered = found
-        .where(
-          (entry) => matchedBases.contains(
-            DanmuSearchTerms.baseTitleOf(entry.anime.animeTitle),
-          ),
-        )
-        .toList(growable: false);
-    final pool = clustered.isNotEmpty
-        ? clustered
-        : (directlyMatched.isNotEmpty ? directlyMatched : found);
-    // A localized alias found on one endpoint also identifies the same
-    // season on peers that only return the canonical title.
-    final aliasesByTitle = <String, Set<String>>{};
-    for (final entry in pool) {
-      final title = DanmuSearchTerms.cleanProviderTitle(entry.anime.animeTitle).toLowerCase();
-      (aliasesByTitle[title] ??= {}).addAll(entry.anime.aliases);
-    }
-
-    final episodeOutcomes = await Future.wait(
-      pool.map((entry) {
-        final budget =
-            _remainingBudget(startedAt, episodeDeadline, episodeRequestTimeout);
-        return _guarded(
-          generation,
-          entry.server,
-          budget,
-          (timeout) => _transport.fetchEpisodesOn(
-            entry.server,
-            entry.anime.bangumiId,
-            timeout: timeout,
-          ),
-        );
-      }),
-    );
-    final episodesPerAnime = episodeOutcomes
-        .map((outcome) => outcome.value ?? const <DanmuEpisodeInfo>[])
-        .toList(growable: false);
-
-    // Group by season and derive how many episodes precede each season so an
-    // absolute number like 20 maps onto season 2 episode 6 when S1 has 14.
-    final seasonOf = <int, int>{};
-    final seasonEpisodes = <int, int>{};
-    for (var i = 0; i < pool.length; i++) {
-      final season = DanmuSearchTerms.seasonOf(pool[i].anime.animeTitle);
-      seasonOf[i] = season;
-      // Official episodeCount excludes SP/OVA entries that inflate the
-      // bangumi episode array (animeko returns 16 items for a 14-ep season,
-      // which would otherwise shift absolute 20 to season-2 episode 4).
-      final count = pool[i].anime.episodeCount > 0
-          ? pool[i].anime.episodeCount
-          : episodesPerAnime[i].length;
-      final previous = seasonEpisodes[season] ?? 0;
-      if (count > previous) seasonEpisodes[season] = count;
-    }
-    final seasons = seasonEpisodes.keys.toList()..sort();
-    final cumulativeBefore = <int, int>{};
-    var cumulative = 0;
-    for (final season in seasons) {
-      cumulativeBefore[season] = cumulative;
-      cumulative += seasonEpisodes[season] ?? 0;
-    }
-
-    final out = <DanmuEpisodeCandidate>[];
-    final addedEpisodes = <String>{};
-    for (var i = 0; i < pool.length; i++) {
-      final episodes = episodesPerAnime[i];
-      if (episodes.isEmpty) continue;
-      final season = seasonOf[i] ?? 1;
-      final seasonLocal =
-          episodeNumber - (cumulativeBefore[season] ?? 0);
-      DanmuEpisodeInfo? direct;
-      for (final ep in episodes) {
-        if (ep.parsedEpisodeNumber == episodeNumber) {
-          direct = ep;
-          break;
-        }
-      }
-      DanmuEpisodeInfo? local;
-      if (seasonLocal >= 1) {
-        for (final ep in episodes) {
-          if (ep.parsedEpisodeNumber == seasonLocal) {
-            local = ep;
-            break;
-          }
-        }
-      }
-      for (final ep in <DanmuEpisodeInfo?>[direct, local]) {
-        if (ep == null) continue;
-        final key = '${pool[i].server.url}|${ep.episodeId}';
-        if (!addedEpisodes.add(key)) continue;
-        out.add(
-          DanmuEpisodeCandidate(
-            server: pool[i].server,
-            episodeId: ep.episodeId,
-            label: '${pool[i].anime.animeTitle} · ${ep.episodeTitle}',
-            bangumiId: DanmuApiTransport.parseBangumiId(pool[i].anime.bangumiId),
-            bangumiTitle: pool[i].anime.animeTitle,
-            aliases: aliasesByTitle[
-              DanmuSearchTerms.cleanProviderTitle(pool[i].anime.animeTitle).toLowerCase()
-            ]!.toList(growable: false),
-            episodeNumber: episodeNumber,
-            durationMs: ep.durationMs,
-          ),
-        );
-      }
-    }
-    return out;
-  }
+        bangumiId: bangumiId,
+        episodeNumber: episodeNumber,
+        bangumiTitle: bangumiTitle,
+        serverUrl: serverUrl,
+        serverLabel: serverLabel,
+        deadlineOverride: deadlineOverride,
+      );
 
   /// Searches anime candidates via `GET /api/v2/search/anime`.
   ///
@@ -1130,176 +237,42 @@ ready.catch((error) => {
     String keyword, {
     String? server,
     void Function(List<DanmuAnimeSearchResult> batch)? onPartialResults,
-  }) async {
-    final trimmed = keyword.trim();
-    if (!isConfigured || trimmed.isEmpty) {
-      return const <DanmuAnimeSearchResult>[];
-    }
-    final generation = _generation;
-    final targets = server != null && server.trim().isNotEmpty
-        ? <DanmuServer>[
-            (url: _normalizeUrl(server), label: ''),
-          ]
-        : _servers;
-    final startedAt = _clock();
-    final outcomes = await Future.wait(
-      targets.map((target) async {
-        final budget = _remainingBudget(
-          startedAt,
-          searchDeadline,
-          searchRequestTimeout,
-        );
-        final outcome = await _guarded(
-          generation,
-          target,
-          budget,
-          (timeout) => _transport.searchAnimeOn(target, trimmed, timeout: timeout),
-        );
-        if (_isCurrent(generation)) {
-          _emitBatch(target, outcome.value, onPartialResults);
-        }
-        return outcome;
-      }),
-    );
-    if (!_isCurrent(generation)) return const <DanmuAnimeSearchResult>[];
-    final out = <DanmuAnimeSearchResult>[];
-    final seen = <String>{};
-    for (var i = 0; i < targets.length; i++) {
-      for (final result in outcomes[i].value ??
-          const <DanmuAnimeSearchResult>[]) {
-        final key = '${targets[i].url}|${result.bangumiId}';
-        if (seen.add(key)) out.add(result);
-      }
-    }
-    return out;
-  }
-
-  /// Emits one endpoint's deduped batch to [onBatch], if any.
-  ///
-  /// Kept next to [searchAnime] because the caller-owned callback must never
-  /// be able to reject the fan-out future.
-  void _emitBatch(
-    DanmuServer server,
-    List<DanmuAnimeSearchResult>? results,
-    void Function(List<DanmuAnimeSearchResult> batch)? onBatch,
-  ) {
-    if (onBatch == null || results == null || results.isEmpty) return;
-    final batch = <DanmuAnimeSearchResult>[];
-    final seen = <String>{};
-    for (final result in results) {
-      if (seen.add('${server.url}|${result.bangumiId}')) batch.add(result);
-    }
-    if (batch.isEmpty) return;
-    try {
-      onBatch(List<DanmuAnimeSearchResult>.unmodifiable(batch));
-    } catch (_) {
-      // A broken UI callback must not cancel or fail the underlying search.
-    }
-  }
+  }) =>
+      _search.searchAnime(
+        keyword,
+        server: server,
+        onPartialResults: onPartialResults,
+      );
 
   /// Fetches episode list for [bangumiId] via `GET /api/v2/bangumi/:id`.
   Future<List<DanmuEpisodeInfo>> fetchBangumiEpisodes(
     String bangumiId, {
     String? server,
-  }) async {
-    final trimmed = bangumiId.trim();
-    if (!isConfigured || trimmed.isEmpty) {
-      return const <DanmuEpisodeInfo>[];
-    }
-    final target = (server != null && server.trim().isNotEmpty)
-        ? (url: _normalizeUrl(server), label: '')
-        : (_servers.first);
-    final outcome = await _guarded(
-      _generation,
-      target,
-      episodeRequestTimeout,
-      (timeout) => _transport.fetchEpisodesOn(target, trimmed, timeout: timeout),
-    );
-    return outcome.value ?? const <DanmuEpisodeInfo>[];
-  }
+  }) =>
+      _search.fetchBangumiEpisodes(
+        bangumiId,
+        server: server,
+      );
 
   /// [timeoutOverride] lets a caller with an outer deadline (the C2 auto-load
-/// coordinator) cap a single fetch below [commentRequestTimeout]; a null value
-/// keeps the existing behaviour exactly.
+  /// coordinator) cap a single fetch below [commentRequestTimeout]; a null value
+  /// keeps the existing behaviour exactly.
   Future<List<DanmakuComment>> fetchCommentsByEpisodeId(
     int episodeId, {
     required String sourceId,
     String? server,
     Duration? timeoutOverride,
-  }) async {
-    if (!isConfigured) return const <DanmakuComment>[];
-    final target = (url: (server != null && server.trim().isNotEmpty)
-        ? _normalizeUrl(server)
-        : _primary, label: '');
-    final budget = (timeoutOverride != null &&
-            timeoutOverride > Duration.zero &&
-            timeoutOverride < commentRequestTimeout)
-        ? timeoutOverride
-        : commentRequestTimeout;
-    final outcome = await _guarded(
-      _generation,
-      target,
-      budget,
-      (timeout) => _transport.fetchCommentsOn(
-        target,
+  }) =>
+      _match.fetchCommentsByEpisodeId(
         episodeId,
         sourceId: sourceId,
-        timeout: timeout,
-      ),
-    );
-    return outcome.value ?? const <DanmakuComment>[];
-  }
-
-  Future<void> _stopOwnedProcess() async {
-    final process = _spawnedProcess;
-    if (process == null) return;
-    _spawnedProcess = null;
-    unawaited(process.stdin.close().then<void>((_) {}, onError: (Object _) {}));
-    try {
-      await process.exitCode.timeout(const Duration(seconds: 3));
-    } on TimeoutException {
-      process.kill(ProcessSignal.sigkill);
-      await process.exitCode.timeout(
-        const Duration(seconds: 2),
-        onTimeout: () => -1,
+        server: server,
+        timeoutOverride: timeoutOverride,
       );
-    }
-  }
 
   /// Withdraw the current startup or reap this client's child. A listening
   /// endpoint discovered without an owned handle stays available to its owner.
-  Future<void> stop() {
-    _generation++;
-    _breakers.clear();
-    _idleTimer?.cancel();
-    final stopping = _stopFuture;
-    if (stopping != null) return stopping;
-    final starting = _ensureFuture;
-    if (starting == null && _spawnedProcess == null) {
-      return Future<void>.value();
-    }
-    _setState(SidecarLifecycleState.stopped);
-    return _stopFuture = Future.wait<void>([
-      _stopOwnedProcess(),
-      if (starting != null) starting.then<void>((_) {}),
-    ]).then<void>((_) {}).whenComplete(() => _stopFuture = null);
-  }
+  Future<void> stop() => _lifecycle.stop();
 
-  Future<void> dispose() => _disposeFuture ??= _dispose();
-
-  Future<void> _dispose() async {
-    _disposed = true;
-    _client.close();
-    final stopping = stop();
-    _setState(SidecarLifecycleState.stopped);
-    await stopping;
-    final sink = _logSink;
-    _logSink = null;
-    try {
-      await sink?.close();
-    } catch (_) {
-      // Log mirroring is best-effort.
-    }
-    unawaited(_stateChanges.close());
-  }
+  Future<void> dispose() => _lifecycle.dispose();
 }
