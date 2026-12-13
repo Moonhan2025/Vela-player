@@ -5,6 +5,7 @@ import 'package:vela_core/vela_core.dart';
 
 import '../media/bangumi_search_client.dart';
 import '../media/local_file_media_source_provider.dart';
+import '../ui/vela_toast.dart';
 
 /// Owns display metadata and the matching work shared by playback and home.
 class DisplayInfoCoordinator {
@@ -12,6 +13,9 @@ class DisplayInfoCoordinator {
     required LocalWatchHistoryStore historyStore,
     required this._readMedia,
     required this._onBackfill,
+    this._invalidateBindings,
+    this._onChanged,
+    this._publishToast,
     BangumiSearchClient? searchClient,
     BangumiTitleMatcher? titleMatcher,
   }) : _historyStore = historyStore,
@@ -375,6 +379,151 @@ class DisplayInfoCoordinator {
     return byEpisode ?? byDisplay ?? byLocator;
   }
 
+  final Future<int> Function({
+    Iterable<String> episodeKeys,
+    Iterable<String> seriesKeys,
+    int? oldBangumiId,
+  })? _invalidateBindings;
+  final VoidCallback? _onChanged;
+  final void Function(String, {String? subtitle, VelaToastKind kind})? _publishToast;
+  final _homeMetadataRevision = ValueNotifier<int>(0);
+
+  ValueListenable<int> get homeMetadataRevisionListenable =>
+      _homeMetadataRevision;
+
+  int get homeMetadataRevision => _homeMetadataRevision.value;
+
+  static String openingTitle(MediaItem item) {
+    final title = item.displayTitle.trim();
+    final uri = Uri.tryParse(title);
+    if (uri != null && uri.hasAuthority) {
+      return uri.pathSegments.isEmpty || uri.pathSegments.last.isEmpty
+          ? '网络媒体'
+          : uri.pathSegments.last.split(RegExp(r'[?#]')).first;
+    }
+    return title.split(RegExp(r'[?#]')).first;
+  }
+
+  /// Persists a manual series-scoped Bangumi binding for [entry]'s series,
+  /// updates all matching series watch-history records, invalidates stale
+  /// automatic danmaku bindings, and triggers immediate home cover refresh.
+  Future<bool> rebindRecentSeriesBangumi(
+    RecentWatchEntry entry,
+    BangumiSubjectCandidate candidate,
+  ) async {
+    if (_disposed || candidate.id <= 0) return false;
+    final cn = candidate.nameCn.trim();
+    final orig = candidate.name.trim();
+    if (cn.isEmpty && orig.isEmpty) return false;
+    final scopeKey = LocalWatchHistoryStore.primaryScopeKeyForEntry(entry);
+    if (scopeKey.isEmpty) return false;
+
+    final beforeEntries = _historyStore.entriesInSameSeries(entry);
+    final binding = ManualBangumiSeriesBinding(
+      seriesScopeKey: scopeKey,
+      bangumiSubjectId: candidate.id,
+      bangumiChineseTitle: cn,
+      bangumiOriginalTitle: orig,
+      bangumiCoverUrl: MediaDisplayInfo.normalizeCoverUrl(candidate.coverUrl),
+      updatedAtUtcIso: DateTime.now().toUtc().toIso8601String(),
+    );
+    await _historyStore.applyManualBangumiBinding(entry, binding);
+    onManualBangumiBindingChanged();
+    await _invalidateSeriesDanmakuBindings(beforeEntries, entry);
+    if (_disposed) return false;
+
+    _homeMetadataRevision.value++;
+    _onChanged?.call();
+    _publishToast?.call(
+      '已修正番剧匹配',
+      subtitle: binding.displayTitle,
+      kind: VelaToastKind.success,
+    );
+    return true;
+  }
+
+  /// Removes any manual series-scoped Bangumi binding for [entry]'s series,
+  /// clears cached Bangumi metadata & auto danmaku bindings, and triggers
+  /// fresh automatic backfill.
+  Future<bool> restoreRecentSeriesAutoBangumi(RecentWatchEntry entry) async {
+    if (_disposed) return false;
+    final beforeEntries = _historyStore.entriesInSameSeries(entry);
+    await _historyStore.clearManualBangumiBindingForEntry(entry);
+    onManualBangumiBindingChanged();
+    await _invalidateSeriesDanmakuBindings(beforeEntries, entry);
+    if (_disposed) return false;
+
+    _homeMetadataRevision.value++;
+    _onChanged?.call();
+    _publishToast?.call(
+      '已恢复自动匹配',
+      subtitle: '正在重新匹配番剧信息',
+      kind: VelaToastKind.info,
+    );
+    return true;
+  }
+
+  Future<void> _invalidateSeriesDanmakuBindings(
+    List<RecentWatchEntry> entries,
+    RecentWatchEntry anchor,
+  ) async {
+    final effectiveEntries =
+        entries.isEmpty ? <RecentWatchEntry>[anchor] : entries;
+    final folderKey = DisplayInfoCoordinator.seriesFolderKeyFor(anchor.locator);
+    final episodeKeys = <String>{
+      for (final e in effectiveEntries) ...[
+        if (e.episodeKey.trim().isNotEmpty) e.episodeKey.trim(),
+        if (e.locator.trim().isNotEmpty) e.locator.trim(),
+      ],
+    };
+    final seriesKeys = <String>{
+      if (folderKey != null && folderKey.isNotEmpty) folderKey,
+      if (anchor.titleClaims.cleanSeriesTitle.trim().isNotEmpty)
+        anchor.titleClaims.cleanSeriesTitle.trim(),
+      for (final e in effectiveEntries) ...[
+        if (e.seriesKey != null && e.seriesKey!.trim().isNotEmpty)
+          e.seriesKey!.trim(),
+        if (e.titleClaims.cleanSeriesTitle.trim().isNotEmpty)
+          e.titleClaims.cleanSeriesTitle.trim(),
+        if (e.bangumiChineseTitle != null &&
+            e.bangumiChineseTitle!.trim().isNotEmpty)
+          e.bangumiChineseTitle!.trim(),
+        if (e.episodeKey.trim().isNotEmpty) e.episodeKey.trim(),
+      ],
+    };
+    final oldBangumiIds = <int>{
+      for (final e in effectiveEntries)
+        if (e.bangumiSubjectId != null && e.bangumiSubjectId! > 0)
+          e.bangumiSubjectId!,
+    };
+    await _invalidateBindings?.call(
+      episodeKeys: episodeKeys,
+      seriesKeys: seriesKeys,
+      oldBangumiId: oldBangumiIds.isEmpty ? null : oldBangumiIds.first,
+    );
+    for (final extraId in oldBangumiIds.skip(1)) {
+      await _invalidateBindings?.call(
+        oldBangumiId: extraId,
+      );
+    }
+  }
+
+  int? matchingSubjectId(MediaDisplayInfo info) {
+    final subjectId = info.bangumiSubjectId;
+    final (:item, :identity) = _readMedia();
+    if (subjectId == null ||
+        subjectId <= 0 ||
+        item == null ||
+        identity == null) {
+      return null;
+    }
+    if (info.identityKey != identity.episodeKey &&
+        info.identityKey != displayIdentityKeyFor(item.locator)) {
+      return null;
+    }
+    return subjectId;
+  }
+
   void dispose() {
     if (_disposed) return;
     _disposed = true;
@@ -383,6 +532,7 @@ class DisplayInfoCoordinator {
     _titleMatcher.dispose();
     final searchClient = _bangumiSearchClient;
     if (searchClient is HttpBangumiSearchClient) searchClient.close();
+    _homeMetadataRevision.dispose();
     _displayInfo.dispose();
   }
 }

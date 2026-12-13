@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
+import 'package:vela_desktop/src/app/track_presentation_coordinator.dart';
 import 'package:vela_desktop/src/config/vela_runtime_config.dart';
 import 'package:vela_desktop/src/playback/libmpv_plan_b_player_backend.dart';
 import 'package:vela_desktop/src/playback/win32_plan_b_surface_host.dart';
@@ -150,14 +151,86 @@ void main() {
     expect(output.writes, ['target-peak=auto', 'target-peak=auto']);
   });
 
-  test('Fonts discovery no longer synchronously scans siblings', () {
-    final source = File('lib/src/app/vela_player_controller.dart')
-        .readAsStringSync();
-    final body = source.substring(
-      source.indexOf(' _siblingFontsDirectory(MediaItem?'),
-      source.indexOf('Future<void> _prepareSubtitlePresentation'),
+  test('Fonts discovery probes asynchronously and rejects redirected siblings', () async {
+    final root = await Directory.systemTemp.createTemp('vela-fonts-');
+    addTearDown(() => root.delete(recursive: true));
+    final media = await Directory(p.join(root.path, 'media')).create();
+    final item = MediaItem(
+      id: 'ep',
+      providerId: 'local',
+      kind: MediaSourceKind.localFile,
+      locator: p.join(media.path, 'episode.mkv'),
+      displayTitle: 'episode',
     );
-    expect(body.contains('listSync('), isFalse);
-    expect(body.contains('resolveSymbolicLinksSync'), isFalse);
+    final probes = <String>[];
+    final existsGate = Completer<void>();
+    final outer = Zone.current;
+    Future<String> discover() => IOOverrides.runZoned(
+      () => TrackPresentationCoordinator.siblingFontsDirectory(
+        item, SubtitlePresentationConfig.defaults, enabled: true,
+      ),
+      createDirectory: (path) {
+        probes.add(path);
+        final directory = outer.run(() => Directory(path));
+        if (!Platform.isWindows) return directory;
+        return _FontProbe(directory, existsGate.future);
+      },
+    );
+
+    final mixed = await Directory(p.join(media.path, 'fOnTs')).create();
+    final pending = discover();
+    if (Platform.isWindows) {
+      expect(probes, contains(p.join(media.path, 'Fonts')));
+      var completed = false;
+      unawaited(pending.then((_) => completed = true));
+      await pumpEventQueue();
+      expect(completed, isFalse);
+    }
+    existsGate.complete();
+    final physical = await mixed.resolveSymbolicLinks();
+    expect(await pending, physical.replaceAll('\\', '/'));
+    await mixed.delete();
+    expect(await discover(), isEmpty);
+    final outside = await Directory(p.join(root.path, 'external')).create();
+    final link = Link(p.join(media.path, 'Fonts'));
+    try {
+      await link.create(outside.path);
+    } on FileSystemException catch (error) {
+      if (!Platform.isWindows || error.osError?.errorCode != 1314) rethrow;
+      // Unprivileged Windows hosts can create a real directory junction.
+      final result = await Process.run(
+        'cmd.exe', ['/d', '/c', 'mklink', '/J', r'media\Fonts', 'external'],
+        workingDirectory: root.path,
+      );
+      expect(result.exitCode, 0, reason: result.stderr.toString());
+    }
+    expect(await Directory(link.path).exists(), isTrue);
+    expect(await discover(), isEmpty);
+    await link.delete();
+
+    final source = await File('lib/src/app/track_presentation_coordinator.dart')
+        .readAsString();
+    expect(source, isNot(matches(RegExp(r'\b(listSync|resolveSymbolicLinksSync|existsSync)\b'))));
   });
+}
+
+// Forward only the asynchronous operations allowed by the Windows direct probe.
+// Enumeration or a synchronous filesystem call fails instead of touching disk.
+class _FontProbe extends Fake implements Directory {
+  _FontProbe(this.directory, this.gate);
+
+  final Directory directory;
+  final Future<void> gate;
+
+  @override
+  String get path => directory.path;
+
+  @override
+  Future<bool> exists() async {
+    await gate;
+    return directory.exists();
+  }
+
+  @override
+  Future<String> resolveSymbolicLinks() => directory.resolveSymbolicLinks();
 }

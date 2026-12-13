@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart' show AppLifecycleListener, AppLifecycleState;
 import 'package:vela_core/vela_core.dart';
 
 import '../config/vela_data_dir.dart';
@@ -15,6 +16,40 @@ import '../quality/enhancement_service.dart';
 import '../quality/windows_proxy_resolver.dart';
 import '../ui/slot_labels.dart';
 import '../ui/vela_toast.dart';
+import 'app_settings_store.dart';
+import 'audio_coordinator.dart';
+import '../media/local_file_media_source_provider.dart';
+
+/// Whether `openRecentEntry` must toast that an
+/// experimental slot was skipped during resume.
+///
+/// [resolveResumeSlot] returns null for experimental profiles; the resume path
+/// then keeps whatever slot is currently active. Staying silent is correct
+/// when the recorded slot is the one the user hand-picked this session, so
+/// only a genuine skip (the active slot differs from the recorded one) is
+/// announced.
+bool shouldAnnounceExperimentalResumeFallback({
+  required int? resolvedSlot,
+  required int requestedSlot,
+  required int activeSlot,
+}) {
+  if (resolvedSlot != null) return false;
+  return activeSlot != requestedSlot;
+}
+
+/// Whether `openRecentEntry` must toast that a persisted
+/// slot no longer exists in the loaded profile and resume converged to S0.
+///
+/// Mirrors the experimental-fallback rule (dd2dd06): only a genuine change of
+/// the active slot is announced; staying on the resolved slot is silent.
+bool shouldAnnounceUnknownResumeFallback({
+  required int? resolvedSlot,
+  required int requestedSlot,
+  required int activeSlot,
+}) {
+  if (resolvedSlot == null || resolvedSlot == requestedSlot) return false;
+  return activeSlot != resolvedSlot;
+}
 
 /// Owns enhancement operations and publishes their state to dedicated
 /// listenables. Playback supplies its media lifecycle and decoder policy.
@@ -1410,6 +1445,47 @@ class EnhancementCoordinator {
     return buf.toString();
   }
 
+  int? resumeSlotFor(RecentWatchEntry entry) {
+    final requestedSlot = entry.lastSlot;
+    final resumeSlot = resolveResumeSlot(
+      requestedSlot,
+      qualityEngine.availableSlots,
+    );
+    if (shouldAnnounceExperimentalResumeFallback(
+      resolvedSlot: resumeSlot,
+      requestedSlot: requestedSlot,
+      activeSlot: qualityEngine.activeSlot,
+    )) {
+      _publishToast(
+        '实验槽位不会自动恢复',
+        subtitle: '保持当前画质档位',
+        kind: VelaToastKind.info,
+      );
+    }
+    if (shouldAnnounceUnknownResumeFallback(
+      resolvedSlot: resumeSlot,
+      requestedSlot: requestedSlot,
+      activeSlot: qualityEngine.activeSlot,
+    )) {
+      _publishToast(
+        '记录的画质槽位不可用',
+        subtitle: '已回落 S0 原画直通',
+        kind: VelaToastKind.info,
+      );
+    }
+    return resumeSlot;
+  }
+
+  /// Restores progress and the recorded quality slot from the unique exact
+  /// episode match when the opened path has no history of its own. Runs only
+  /// until the user seeks, so a fast manual seek always wins over inheritance.
+  Future<void> restoreInheritedSlot(RecentWatchEntry entry, int generation) async {
+    final slot = resumeSlotFor(entry);
+    if (slot != null && slot != activeSlot && !controlsMediaOpen) {
+      await restoreLegacySlotAfterOpen(slot, generation);
+    }
+  }
+
   void dispose() {
     if (_disposed) return;
     _disposed = true;
@@ -1434,4 +1510,361 @@ class EnhancementCoordinator {
     _filterFailed.dispose();
     _busyState.dispose();
   }
+}
+
+/// Decoder policy, hold comparison and speed limits share the active slot.
+class EnhancementPlaybackPolicy {
+  EnhancementPlaybackPolicy({
+    required this.enhancement,
+    required this.playerBackend,
+    required this.audioCoordinator,
+    required this.settings,
+    required this.preferences,
+    required this.readPlayback,
+    required this.blocked,
+    required this.hasCurrentMedia,
+    required this.minimized,
+    required this.readGeneration,
+    required this.serialize,
+    required this.notifyListeners,
+    required this.pushToast,
+  });
+
+  final EnhancementCoordinator enhancement;
+  final PlayerBackend playerBackend;
+  final AudioCoordinator audioCoordinator;
+  final AppSettingsStore settings;
+  final ValueListenable<PlaybackPreferences> preferences;
+  final PlaybackState Function() readPlayback;
+  final bool Function() blocked;
+  final bool Function(int) hasCurrentMedia;
+  final bool Function() minimized;
+  final int Function() readGeneration;
+  final Future<void> Function(Future<void> Function()) serialize;
+  final VoidCallback notifyListeners;
+  final void Function(String, {String? subtitle, VelaToastKind kind, Duration duration}) pushToast;
+
+  List<GpuAdapterInfo> _gpuAdapters = const <GpuAdapterInfo>[];
+  String _effectiveHwdec = '';
+  static const _holdComparePolicy = HoldCompareStateMachine();
+  final _holdCompare = ValueNotifier(HoldCompareState.initial);
+  Timer? _holdCompareTimer;
+  AppLifecycleListener? _holdCompareLifecycle;
+  Future<void>? _holdCompareTransition;
+  bool _holdCompareApplied = false;
+
+  final _hwdecPolicy = ValueNotifier(resolvePlanBHwdecPolicy(
+    hwdecEnabled: true,
+    preferredMode: PlanBHwdecMode.auto,
+    enhancementActive: false,
+  ));
+  Future<void>? _hwdecWrite;
+  bool _allowSpeedWithEnhancement = false;
+  bool _speedDropWarningShown = false;
+  // The playback settings pane also reads the slot behind the decoder policy.
+  // Forward slot updates to that pane even when the effective decoder matches.
+  late final ValueListenable<ResolvedHwdecPolicy> hwdecPolicyNotifier =
+      _PlaybackHwdecListenable(
+        _hwdecPolicy,
+        enhancement.activeSlotNotifier,
+        enhancement.qualitySlotsNotifier,
+      );
+  /// Whether >1.0x playback stays unlocked while an enhancement slot is
+  /// active. Persisted in `vela_settings.json`, defaults to locked.
+  bool get allowSpeedWithEnhancement => _allowSpeedWithEnhancement;
+
+  bool get speedLocked => SpeedLockPolicy.isLockedForSlot(
+        activeSlot: activeSlot,
+        allowSpeedWithEnhancement: _allowSpeedWithEnhancement,
+        isPurePostProcess: activeSlotSpec.isPurePostProcess,
+        speedPolicy: activeSlotSpec.speedPolicy,
+      );
+
+  bool _disposed = false;
+  int get activeSlot => enhancement.activeSlot;
+  QualitySlotSpec get activeSlotSpec => enhancement.activeSlotSpec;
+  List<QualitySlotSpec> get qualitySlots => enhancement.qualitySlots;
+  List<GpuAdapterInfo> get adapters => _gpuAdapters;
+  String get effectiveHwdec => _effectiveHwdec;
+  ValueListenable<HoldCompareState> get comparison => _holdCompare;
+  Future<void>? get comparisonTransition => _holdCompareTransition;
+
+  void loadSpeedPreference() {
+    _allowSpeedWithEnhancement = settings.allowSpeedWithEnhancement;
+  }
+
+  void onBackendReady(String hwdec) {
+    _effectiveHwdec = hwdec;
+  }
+
+  void configureAdapters(List<GpuAdapterInfo> adapters) {
+    if (adapters.isNotEmpty) {
+      _gpuAdapters = adapters;
+    }
+    final preference = preferences.value;
+    final policy = resolvePlanBHwdecPolicy(
+      hwdecEnabled: preference.hwdecEnabled,
+      preferredMode: preference.hwdecMode,
+      enhancementActive: false,
+      preferNvdecForAuto: _preferNvdecForAuto,
+    );
+    final decision = resolveHwdecForAdapters(policy.effectiveMpvHwdec, _gpuAdapters);
+    if (decision.changed) {
+      pushToast(
+        '已启用软件解码',
+        subtitle: decision.fallbackReason,
+        kind: VelaToastKind.warning,
+        duration: const Duration(seconds: 7),
+      );
+    }
+  }
+
+  bool get _preferNvdecForAuto =>
+      _gpuAdapters.any((adapter) => adapter.active && adapter.isNvidia);
+
+  ResolvedHwdecPolicy resolveHwdecPolicy() {
+    final prefs = preferences.value;
+    final policy = resolvePlanBHwdecPolicy(
+      hwdecEnabled: prefs.hwdecEnabled,
+      preferredMode: prefs.hwdecMode,
+      enhancementActive: enhancement.requiresHwdecLock,
+      preferNvdecForAuto: _preferNvdecForAuto,
+    );
+    if (policy.forcedByEnhancement) return policy;
+    final decision = resolveHwdecForAdapters(policy.effectiveMpvHwdec, _gpuAdapters);
+    return ResolvedHwdecPolicy(
+      effectiveMpvHwdec: decision.hwdec,
+      forcedByEnhancement: false,
+    );
+  }
+
+  Future<void> applyHwdecPolicy() {
+    Future<void> apply() async {
+      if (_disposed) return;
+      final policy = resolveHwdecPolicy();
+      final value = policy.effectiveMpvHwdec;
+      if (_effectiveHwdec.isNotEmpty && _effectiveHwdec != value) {
+        final backend = playerBackend;
+        if (backend is LibmpvPlanBPlayerBackend) {
+          await backend.setHwdec(
+            value,
+            waitForDecoder: policy.forcedByEnhancement,
+          );
+        } else {
+          await backend.setEngineProperty('hwdec', value);
+        }
+        _effectiveHwdec = value;
+      }
+      if (!_disposed &&
+          (_hwdecPolicy.value.effectiveMpvHwdec != value ||
+          _hwdecPolicy.value.forcedByEnhancement != policy.forcedByEnhancement)) {
+        _hwdecPolicy.value = policy;
+      }
+    }
+
+    final previous = _hwdecWrite;
+    final write = previous == null ? apply() : previous.then((_) => apply());
+    late final Future<void> settled;
+    void clearWrite() {
+      if (identical(_hwdecWrite, settled)) _hwdecWrite = null;
+    }
+    settled = write.then<void>((_) => clearWrite(), onError: (Object _) => clearWrite());
+    _hwdecWrite = settled;
+    return write;
+  }
+
+  Future<void> applyHwdecPolicyIfAvailable() async {
+    try {
+      await applyHwdecPolicy();
+    } catch (_) {
+      pushToast(
+        '无法恢复硬件解码设置',
+        kind: VelaToastKind.error,
+      );
+    }
+  }
+
+  Future<void> setAllowSpeedWithEnhancement(bool enabled) async {
+    if (_disposed || _allowSpeedWithEnhancement == enabled) return;
+    _allowSpeedWithEnhancement = enabled;
+    notifyListeners();
+    // Turning the permission off while >1x is running is an explicit user
+    // action: converge immediately and announce once.
+    enforceSpeedLock(announce: true);
+    await settings.setAllowSpeedWithEnhancement(enabled);
+  }
+
+  /// Single synchronous gate converging playback to 1.0x while the speed lock
+  /// is engaged. [announce] is only true for explicit user actions; silent
+  /// auto-next / queue paths must never toast (seamless playback red line).
+  void enforceSpeedLock({bool announce = false}) {
+    if (_disposed || !speedLocked) return;
+    final rate = readPlayback().rate;
+    if ((rate - 1.0).abs() < 0.001) return;
+    unawaited(audioCoordinator.setPlaybackRate(1.0));
+    if (announce) announceSpeedLock();
+  }
+
+  /// Once-per-session conservative drop warning when the user allowed speed
+  /// with enhancement and telemetry crosses the threshold at >1x.
+  void maybeWarnSpeedDrops(PlaybackTelemetry t) {
+    if (activeSlotSpec.isPurePostProcess) return;
+    if (!SpeedLockPolicy.shouldWarnSpeedDrops(
+      activeSlot: activeSlot,
+      allowSpeedWithEnhancement: _allowSpeedWithEnhancement,
+      rate: readPlayback().rate,
+      frameDropCount: t.frameDropCount,
+      decoderFrameDropCount: t.decoderFrameDropCount,
+      alreadyWarned: _speedDropWarningShown,
+    )) {
+      return;
+    }
+    _speedDropWarningShown = true;
+    pushToast(
+      '倍速 + 增强出现掉帧',
+      subtitle: '建议降低倍速或切回纯超分/直通档位',
+      kind: VelaToastKind.warning,
+      duration: const Duration(seconds: 6),
+    );
+  }
+
+  void handleHoldCompareKeyDown() {
+    if (_disposed || blocked() || !hasCurrentMedia(readGeneration())) return;
+    if (minimized()) return;
+    _holdCompareLifecycle ??= AppLifecycleListener(
+      onStateChange: (state) {
+        if (state != AppLifecycleState.resumed) cancelHoldCompare();
+      },
+    );
+    _applyHoldCompareStep(_holdComparePolicy.onKeyDown(
+      _holdCompare.value,
+      activeSlotIndex: activeSlot,
+      now: DateTime.now(),
+    ));
+  }
+
+  void handleHoldCompareKeyUp() {
+    if (_disposed) return;
+    _applyHoldCompareStep(_holdComparePolicy.onKeyUp(
+      _holdCompare.value,
+      now: DateTime.now(),
+    ));
+  }
+
+  void cancelHoldCompare() {
+    if (_disposed) return;
+    _applyHoldCompareStep(_holdComparePolicy.onForceCancel(_holdCompare.value));
+  }
+
+  void cancelHoldCompareForMediaEnd() {
+    cancelHoldCompare();
+    _holdCompareLifecycle?.dispose();
+    _holdCompareLifecycle = null;
+  }
+
+  Future<void> cancelHoldCompareForSelection() async {
+    if (_disposed) return;
+    _holdCompareTimer?.cancel();
+    _holdCompare.value = HoldCompareState.initial;
+    _holdCompareApplied = false;
+    await _holdCompareTransition;
+    if (_disposed) return;
+    _holdCompareApplied = false;
+    enhancement.cancelComparisonForSelection();
+  }
+
+  void _applyHoldCompareStep(HoldCompareStepResult step) {
+    final delay = step.scheduleTimerDelay;
+    if (identical(_holdCompare.value, step.state) && delay == null) return;
+    _holdCompareTimer?.cancel();
+    _holdCompare.value = step.state;
+    if (delay != null) {
+      final deadline = DateTime.now().add(delay);
+      _holdCompareTimer = Timer(delay, () {
+        _applyHoldCompareStep(_holdComparePolicy.onTimerFired(
+          _holdCompare.value,
+          now: deadline,
+        ));
+      });
+    }
+
+    final target = step.targetSlotIndex;
+    if (target == null) return;
+    final generation = readGeneration();
+    // Queue the restore ahead of a subsequent media open or stop.
+    final transition = serialize(() async {
+      if (_disposed) return;
+      if (step.command == HoldCompareCommand.switchToOriginal) {
+        if (!hasCurrentMedia(generation) || !_holdCompare.value.isComparing) {
+          return;
+        }
+      } else if (!_holdCompareApplied) {
+        return;
+      }
+      try {
+        final result = target == 0
+            ? await enhancement.compareWithOriginal()
+            : await enhancement.restoreAfterCompare(target);
+        if (_disposed) return;
+        _holdCompareApplied = target == 0 && (result?.succeeded ?? false);
+        if (result?.succeeded ?? false) {
+          enforceSpeedLock();
+        }
+      } catch (_) {
+        // The quality engine owns filter recovery and convergence to S0.
+      }
+    });
+    _holdCompareTransition = transition;
+    unawaited(transition.whenComplete(() {
+      if (identical(_holdCompareTransition, transition)) {
+        _holdCompareTransition = null;
+      }
+    }));
+  }
+
+  Future<void> cycleQualitySlot() async {
+    final slots = qualitySlots.map((slot) => slot.slotIndex).toList();
+    if (slots.isEmpty) return;
+    final active = _holdCompare.value.savedSlotIndex ?? activeSlot;
+    final next = slots[(slots.indexOf(active) + 1) % slots.length];
+    if (next != active) {
+      await enhancement.switchQualitySlot(next, shortcut: false);
+    }
+  }
+
+  void announceSpeedLock() {
+    pushToast(
+      '增强模式下倍速已锁定 1.0x',
+      subtitle: '可在播放设置中允许增强时倍速',
+      );
+  }
+
+  void dispose() {
+    if (_disposed) return;
+    _disposed = true;
+    _hwdecPolicy.dispose();
+    _holdCompareTimer?.cancel();
+    _holdCompareLifecycle?.dispose();
+    _holdCompare.dispose();
+  }
+}
+
+class _PlaybackHwdecListenable implements ValueListenable<ResolvedHwdecPolicy> {
+  _PlaybackHwdecListenable(
+    this._policy,
+    Listenable activeSlot,
+    Listenable qualitySlots,
+  ) : _changes = Listenable.merge([_policy, activeSlot, qualitySlots]);
+
+  final ValueListenable<ResolvedHwdecPolicy> _policy;
+  final Listenable _changes;
+
+  @override
+  ResolvedHwdecPolicy get value => _policy.value;
+
+  @override
+  void addListener(VoidCallback listener) => _changes.addListener(listener);
+
+  @override
+  void removeListener(VoidCallback listener) => _changes.removeListener(listener);
 }

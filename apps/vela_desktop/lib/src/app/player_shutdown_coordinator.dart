@@ -1,0 +1,216 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+import 'package:vela_core/vela_core.dart';
+
+import '../config/vela_runtime_config.dart';
+import '../playback/libmpv_plan_b_player_backend.dart';
+import '../playback/win32_plan_b_surface_host.dart';
+import '../update/vela_self_update_controller.dart';
+import '../update/windows_update_handoff.dart';
+import 'app_settings_store.dart';
+import 'audio_coordinator.dart';
+import 'enhancement_coordinator.dart';
+import 'danmaku_session_coordinator.dart';
+import 'playback_queue_coordinator.dart';
+import 'system_watch_aids_coordinator.dart';
+
+import 'chapter_coordinator.dart';
+import 'playback_stage_coordinator.dart';
+import 'player_startup_coordinator.dart';
+
+class PlayerShutdownCoordinator {
+  PlayerShutdownCoordinator({
+    required this.playerBackend,
+    required this.runtimeConfig,
+    required this.settings,
+    required this.audioCoordinator,
+    required this.systemWatchAidsCoordinator,
+    required this.danmakuSessionCoordinator,
+    required this.playbackQueueCoordinator,
+    required this.enhancement,
+    required this.policy,
+    required this.stage,
+    required this.chapters,
+    required this.startup,
+    required this.readTransition,
+    required this.advance,
+    required this.finishOpening,
+    required this.markClosed,
+    required this.busy,
+    required this.readDrain,
+  });
+
+  final PlayerBackend playerBackend;
+  final VelaRuntimeConfig runtimeConfig;
+  final AppSettingsStore settings;
+  final AudioCoordinator audioCoordinator;
+  final SystemWatchAidsCoordinator systemWatchAidsCoordinator;
+  final DanmakuSessionCoordinator danmakuSessionCoordinator;
+  final PlaybackQueueCoordinator playbackQueueCoordinator;
+  final EnhancementCoordinator enhancement;
+  final EnhancementPlaybackPolicy policy;
+  final PlaybackStageCoordinator stage;
+  final ChapterCoordinator chapters;
+  final PlayerStartupCoordinator startup;
+  final Future<void>? Function() readTransition;
+  final VoidCallback advance;
+  final VoidCallback finishOpening;
+  final VoidCallback markClosed;
+  final bool Function() busy;
+  final Future<void> Function()? Function() readDrain;
+
+  VelaSelfUpdateController? _selfUpdate;
+  Future<void>? _updateShutdown;
+  Future<void>? _windowClose;
+  bool _disposed = false;
+
+  bool get updating => _updateShutdown != null;
+  bool get closing => _windowClose != null;
+  DanmakuPipeline get danmakuPipeline => danmakuSessionCoordinator.danmakuPipeline;
+  QualityProfileEngine get qualityEngine => enhancement.qualityEngine;
+
+  VelaSelfUpdateController get selfUpdate => _selfUpdate ??= VelaSelfUpdateController(
+    settings: settings,
+    windows: WindowsUpdateHandoff(readProtectedPaths: _updateProtectedPaths),
+    shutdownPlayback: _shutdownPlaybackForUpdate,
+  );
+  Future<void> closeWindow() => _windowClose ??= _closeWindow();
+
+  Future<void> _closeWindow() async {
+    systemWatchAidsCoordinator.onUpdateShutdown();
+    final coverShutdown = readDrain()?.call();
+    policy.cancelHoldCompareForMediaEnd();
+    advance();
+    await policy.comparisonTransition;
+    danmakuSessionCoordinator.cancelLoad();
+    finishOpening();
+    await systemWatchAidsCoordinator.saveWindowBounds();
+    try {
+      await enhancement.cancelManagedRuntimeDownload();
+    } catch (_) {
+      // Never block window close if installer cancellation throws.
+    }
+    await playbackQueueCoordinator.persistCurrentWatchProgress(force: true);
+    try {
+      // The native host closes right after this; the sidecar must be reaped
+      // (or its startup withdrawn) before the process can lose its Dart side.
+      await danmakuPipeline.clear();
+    } catch (_) {
+      // Sidecar shutdown must never block window close.
+    }
+    await coverShutdown;
+    await playerBackend.surfaceHost.closeWindow();
+  }
+
+  Future<List<String>> _updateProtectedPaths() async {
+    final enhancement = this.enhancement.enhancementService;
+    await enhancement?.load();
+    return [
+      runtimeConfig.ajiRuntimeRoot,
+      runtimeConfig.animejanaiConfPath,
+      runtimeConfig.defaultMediaDir,
+      runtimeConfig.mpvLogFile,
+      if (enhancement != null) enhancement.preferences.byorRoot,
+      if (enhancement?.managedStore case final store?) store.rootDir,
+    ];
+  }
+
+  Future<void> _shutdownPlaybackForUpdate() {
+    final pending = _updateShutdown;
+    if (pending != null) return pending;
+    if (_disposed || busy()) {
+      throw const FormatException('播放器正在切换媒体或画质，请稍后重试');
+    }
+    return _updateShutdown = _releasePlaybackForUpdate();
+  }
+
+  Future<void> releaseForSleep() {
+    markClosed();
+    return _updateShutdown = _releasePlaybackForUpdate(keepWindow: true);
+  }
+
+  Future<void> _releasePlaybackForUpdate({bool keepWindow = false}) async {
+    systemWatchAidsCoordinator.onUpdateShutdown();
+    final coverShutdown = readDrain()?.call();
+    danmakuSessionCoordinator.cancelLoad();
+    policy.cancelHoldCompareForMediaEnd();
+    stage.cancelReassert();
+    chapters.reset();
+    await startup.warmup;
+    await readTransition();
+    advance();
+    final backend = playerBackend;
+    final disposeBackend = keepWindow && backend is LibmpvPlanBPlayerBackend &&
+        backend.surfaceHost is Win32PlanBSurfaceHost
+        ? backend.disposeKeepingSurfaceHost
+        : backend.dispose;
+    Object? failure;
+    StackTrace? failureStack;
+    for (final release in <Future<void> Function()>[
+      () async { await policy.comparisonTransition; },
+      () async { await coverShutdown; },
+      enhancement.cancelManagedRuntimeDownload,
+      () async {
+        try {
+          await playbackQueueCoordinator.persistCurrentWatchProgress(force: true);
+        } finally {
+          markClosed();
+        }
+      },
+      audioCoordinator.dispose,
+      backend.stop,
+      danmakuPipeline.dispose,
+      qualityEngine.dispose,
+      disposeBackend,
+    ]) {
+      try {
+        await release();
+      } catch (error, stack) {
+        failure ??= error;
+        failureStack ??= stack;
+      }
+    }
+    if (failure != null) Error.throwWithStackTrace(failure, failureStack!);
+  }
+
+  void dispose() {
+    if (_disposed) return;
+    _disposed = true;
+    unawaited(readDrain()?.call());
+    systemWatchAidsCoordinator.dispose();
+    startup.dispose();
+    _selfUpdate?.dispose();
+    danmakuSessionCoordinator.dispose();
+    chapters.dispose();
+    stage.dispose();
+    policy.dispose();
+    final audioShutdown = audioCoordinator.dispose();
+    unawaited(playbackQueueCoordinator.persistCurrentWatchProgress(force: true));
+    playbackQueueCoordinator.dispose();
+    enhancement.dispose();
+    if (_updateShutdown != null) {
+      final host = playerBackend.surfaceHost;
+      if (host is Win32PlanBSurfaceHost) {
+        unawaited(_updateShutdown!.then(
+          (_) => host.dispose(),
+          onError: (Object _) => host.dispose(),
+        ));
+      }
+      return;
+    }
+    unawaited(danmakuPipeline.dispose());
+    // A backend being initialized may still acquire its native resources.
+    // Release them after that attempt has left the initialization path.
+    void disposeBackend() {
+      unawaited(qualityEngine.dispose());
+      unawaited(audioShutdown.then((_) => playerBackend.dispose()));
+    }
+    final warmup = startup.warmup;
+    if (warmup == null || startup.initialized) {
+      disposeBackend();
+    } else {
+      unawaited(warmup.whenComplete(disposeBackend));
+    }
+  }
+}
