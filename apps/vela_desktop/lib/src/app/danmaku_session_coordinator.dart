@@ -27,14 +27,17 @@ class DanmakuSessionCoordinator {
     required MediaDisplayInfo? Function(MediaItem, MediaEpisodeIdentity?) readDisplayInfo,
     required this._readInterpolatedPosition,
     required this._seekTo,
-    required this._onConfirmedBangumi,
+    void Function(int, int)? submitBangumi,
+    void Function(int)? onConfirmedBangumi,
     required this._publishToast,
     required this._onChanged,
     required bool persistToDisk,
     DanmakuBindingCacheStore? bindingCache,
     DanmakuAutoLoadCoordinator? autoLoad,
     DanmakuBlockRuleStore? blockRuleStore,
-  }) : _displayInfoForItem = readDisplayInfo,
+  }) : _submitBangumi = submitBangumi ??
+           ((_, id) => onConfirmedBangumi?.call(id)),
+       _displayInfoForItem = readDisplayInfo,
        _danmakuBindingCache = bindingCache ?? InMemoryDanmakuBindingCacheStore() {
     final pipeline = danmakuPipeline;
     _danmakuBlockRuleStore = blockRuleStore ??
@@ -59,7 +62,7 @@ class DanmakuSessionCoordinator {
   final MediaDisplayInfo? Function(MediaItem, MediaEpisodeIdentity?) _displayInfoForItem;
   final Duration Function() _readInterpolatedPosition;
   final Future<void> Function(Duration) _seekTo;
-  final void Function(int) _onConfirmedBangumi;
+  final void Function(int, int) _submitBangumi;
   final void Function(String, {String? subtitle, VelaToastKind kind}) _publishToast;
   final VoidCallback _onChanged;
 
@@ -180,7 +183,7 @@ class DanmakuSessionCoordinator {
     }));
   }
 
-  void onConfirmedIdentity(MediaEpisodeIdentity identity) {
+  void refreshIdentity(MediaEpisodeIdentity identity, int generation) {
     final bindingStore = _danmakuBindingCache;
     if (bindingStore is! DiskDanmakuBindingStore) return;
     final key = DanmakuBindingKey(
@@ -188,9 +191,15 @@ class DanmakuSessionCoordinator {
       episodeKey: identity.episodeKey,
     );
     unawaited(() async {
-      await bindingStore.resolveInherited(key: key, identity: identity);
-      final binding = bindingStore.get(key);
-      if (binding != null) await bindingStore.putWithIdentity(binding, identity);
+      await bindingStore.load();
+      if (!_isCurrentMediaSession(generation) || !identical(_currentIdentity, identity)) return;
+      final direct = bindingStore.get(key);
+      if (direct == null) {
+        // resolveInherited already persists the enriched binding on a hit.
+        await bindingStore.resolveInherited(key: key, identity: identity);
+      } else {
+        await bindingStore.putWithIdentity(direct, identity);
+      }
     }());
   }
 
@@ -421,7 +430,8 @@ class DanmakuSessionCoordinator {
     if (_disposed || pipeline is! VelaDanmakuPipeline) return false;
     final generation = _mediaSessionGeneration;
     final item = _currentItem;
-    final episodeKey = _currentIdentity?.episodeKey ?? item?.id ?? 'default-session';
+    if (item == null) return false;
+    final episodeKey = _currentIdentity?.episodeKey ?? item.id;
     final res = await pipeline.bindSidecarEpisode(
       episodeKey: episodeKey,
       episodeId: episodeId,
@@ -434,7 +444,8 @@ class DanmakuSessionCoordinator {
     );
     if (!_isCurrentMediaSession(generation)) return false;
     if (bangumiId != null && bangumiId > 0) {
-      _onConfirmedBangumi(bangumiId);
+      _submitBangumi(generation, bangumiId);
+      if (!_isCurrentMediaSession(generation)) return false;
     }
     _danmakuSources = res.sources;
     _densityBuckets = res.densityBuckets;
@@ -808,7 +819,8 @@ class DanmakuSessionCoordinator {
           final matchedMeta = remote.fromBindingCache ? null : autoMatchedResult;
           final matchedBangumiId = matchedMeta?.bangumiId;
           if (matchedBangumiId != null && matchedBangumiId > 0) {
-            _onConfirmedBangumi(matchedBangumiId);
+            _submitBangumi(generation, matchedBangumiId);
+            if (!_isCurrentMediaSession(generation)) return;
           }
           if (matchedMeta != null) {
             unawaited(
@@ -873,6 +885,7 @@ class DanmakuSessionCoordinator {
                 pipeline: pipeline,
                 item: item,
                 generation: update.generation,
+                sessionGeneration: generation,
                 canRecoverFromWarmupTimeout: starvedByWarmup,
                 seriesKey: seriesKey,
                 bindingKey: bindingKey,
@@ -978,6 +991,7 @@ class DanmakuSessionCoordinator {
     required VelaDanmakuPipeline pipeline,
     required MediaItem item,
     required int generation,
+    required int sessionGeneration,
     bool canRecoverFromWarmupTimeout = false,
     String seriesKey = '',
     DanmakuBindingKey? bindingKey,
@@ -1040,7 +1054,7 @@ class DanmakuSessionCoordinator {
         await _applyRecoveredRemoteDanmaku(
           pipeline: pipeline,
           item: item,
-          identity: _currentIdentity,
+          sessionGeneration: sessionGeneration,
           bindingKey: effectiveKey,
           fallbackTitle: parsedTitle,
           matched: recovered,
@@ -1150,7 +1164,7 @@ class DanmakuSessionCoordinator {
     await _applyRecoveredRemoteDanmaku(
       pipeline: pipeline,
       item: item,
-      identity: identity,
+      sessionGeneration: sessionGen,
       bindingKey: bindingKey,
       fallbackTitle: parsedName.title,
       matched: matched,
@@ -1163,7 +1177,7 @@ class DanmakuSessionCoordinator {
   Future<void> _applyRecoveredRemoteDanmaku({
     required VelaDanmakuPipeline pipeline,
     required MediaItem item,
-    required MediaEpisodeIdentity? identity,
+    required int sessionGeneration,
     required DanmakuBindingKey bindingKey,
     required String fallbackTitle,
     required DanmuMatchFetchResult matched,
@@ -1184,14 +1198,19 @@ class DanmakuSessionCoordinator {
         generation != _danmakuAutoLoad.currentGeneration) {
       return;
     }
+    if (!_isCurrentMediaSession(sessionGeneration)) return;
+    final id = matched.bangumiId;
+    if (id != null && id > 0) _submitBangumi(sessionGeneration, id);
+    if (!_isCurrentMediaSession(sessionGeneration)) return;
     await _persistAutoDanmakuBindings(
       item: item,
-      identity: identity,
+      identity: _currentIdentity,
       bindingKey: bindingKey,
       fallbackTitle: fallbackTitle,
       matched: matched,
       generation: generation,
     );
+    if (!_isCurrentMediaSession(sessionGeneration)) return;
     unawaited(
       _pushClassicDanmaku(
         matched.episodeId,

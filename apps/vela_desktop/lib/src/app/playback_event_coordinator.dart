@@ -17,6 +17,15 @@ import 'chapter_coordinator.dart';
 import 'playback_stage_coordinator.dart';
 import 'track_presentation_coordinator.dart';
 
+/// An immutable capture for a single backend sample. Synchronous listeners
+/// can start a new transaction before the sample has finished dispatching.
+typedef BackendSessionSnapshot = ({
+  int generation,
+  int? openingGeneration,
+  String? uri,
+  bool open,
+});
+
 class PlaybackEventCoordinator {
   PlaybackEventCoordinator({
     required this.playerBackend,
@@ -34,13 +43,8 @@ class PlaybackEventCoordinator {
     required this.handleDroppedPaths,
     required this.notifyListeners,
     required this.maybeRunSleepTimer,
-    required this.finishOpening,
-    required this.openingError,
-    required this.readGeneration,
-    required this.openingGeneration,
-    required this.openingUri,
-    required this.startPosition,
-    required this.isOpen,
+    required this.readSession,
+    required this.onOpeningSample,
   });
 
   final PlayerBackend playerBackend;
@@ -60,13 +64,8 @@ class PlaybackEventCoordinator {
   final Future<void> Function(List<String>) handleDroppedPaths;
   final VoidCallback notifyListeners;
   final VoidCallback maybeRunSleepTimer;
-  final VoidCallback finishOpening;
-  final void Function(String) openingError;
-  final int Function() readGeneration;
-  final int? Function() openingGeneration;
-  final String? Function() openingUri;
-  final Duration Function() startPosition;
-  final bool Function() isOpen;
+  final BackendSessionSnapshot Function() readSession;
+  final void Function(int, PlaybackState) onOpeningSample;
 
   final Stopwatch _uptime = Stopwatch()..start();
   final List<BackendLogEntry> _logs = <BackendLogEntry>[];
@@ -159,11 +158,12 @@ class PlaybackEventCoordinator {
     _subs.add(
       playerBackend.stateStream.listen((state) {
         if (_disposed) return;
-        if ((state.status == PlaybackStatus.completed ||
-                state.status == PlaybackStatus.error) &&
-            (openingGeneration() != readGeneration() ||
-                state.currentUri != openingUri() ||
-                (state.status == PlaybackStatus.completed && !isOpen()))) {
+        final session = readSession();
+        final current = session.openingGeneration == session.generation;
+        final matches = current && state.currentUri == session.uri;
+        if ((state.currentUri != null && session.generation != 0 && !matches) ||
+            (state.status == PlaybackStatus.error && !matches) ||
+            (state.status == PlaybackStatus.completed && (!matches || !session.open))) {
           return;
         }
         // media_kit emits completed=true, then buffering=false; the backend
@@ -184,22 +184,14 @@ class PlaybackEventCoordinator {
                 : state;
         _playbackState = effectiveState;
         systemWatchAidsCoordinator.onPlaybackActiveChanged(
-          effectiveState.isPlaying &&
-              openingGeneration() == readGeneration() &&
-              effectiveState.currentUri == openingUri(),
+          effectiveState.isPlaying && matches,
         );
         maybeRunSleepTimer();
         if (effectiveState.isPlaying && !prev.isPlaying) stage.pauseIfMinimized();
         _playbackPositionNotifier.value = effectiveState;
-        if (openingGeneration() == readGeneration() &&
-            state.currentUri == openingUri()) {
-          if (state.status == PlaybackStatus.error) {
-            openingError(state.errorMessage ?? '播放引擎无法打开媒体');
-            finishOpening();
-          } else if (state.isPlaying && state.position > startPosition()) {
-            finishOpening();
-          }
-        }
+        if (_disposed || readSession().generation != session.generation) return;
+        if (matches) onOpeningSample(session.generation, state);
+        if (_disposed || readSession().generation != session.generation) return;
 
         final clockChanged = effectiveState.position != prev.position ||
             effectiveState.status != prev.status ||
@@ -214,13 +206,12 @@ class PlaybackEventCoordinator {
             duration: effectiveState.duration,
           );
         }
-        if (isOpen() &&
-            openingGeneration() == readGeneration()) {
+        if (session.open && current) {
           if (state.status == PlaybackStatus.idle ||
               state.status == PlaybackStatus.error) {
             policy.cancelHoldCompare();
             chapters.reset();
-          } else if (state.currentUri == openingUri() && clockChanged) {
+          } else if (matches && clockChanged) {
             chapters.onClockChanged(effectiveState);
           }
         }
@@ -245,8 +236,8 @@ class PlaybackEventCoordinator {
             !_tracksEqual(effectiveState.tracks, prev.tracks) ||
             bucketsChanged;
         if (structuralChanged) {
-          if (isOpen() && !_tracksEqual(effectiveState.tracks, prev.tracks)) {
-            unawaited(tracks.restoreSeriesTracks(readGeneration()));
+          if (session.open && !_tracksEqual(effectiveState.tracks, prev.tracks)) {
+            unawaited(tracks.restoreSeriesTracks(session.generation));
           }
           notifyListeners();
         }

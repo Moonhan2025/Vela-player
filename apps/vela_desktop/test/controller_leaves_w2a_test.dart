@@ -64,24 +64,26 @@ VelaPlayerController _controller(_Backend backend) {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  test('all W2A leaves are standalone and cannot import the controller', () async {
+  test('all app siblings are standalone and cannot import the controller', () async {
     final reverse = RegExp(
       r'''\b(?:import|export)\b[^;]*['"][^'"]*vela_player_controller\.dart['"]''',
     );
     expect(reverse.hasMatch("import 'ok.dart' if (dart.library.io) "
         "'package:vela_desktop/src/app/vela_player_controller.dart';"), isTrue);
-    for (final name in [
-      'desktop_player_factory',
-      'chapter_coordinator',
-      'track_presentation_coordinator',
-      'playback_stage_coordinator',
-      'player_startup_coordinator',
-      'player_shutdown_coordinator',
-      'playback_event_coordinator',
-      'enhancement_coordinator',
-      'display_info_coordinator',
-    ]) {
-      final source = await File('lib/src/app/$name.dart').readAsString();
+    final files = await Directory('lib/src/app').list(followLinks: false)
+        .where((entry) => entry is File && entry.path.endsWith('.dart'))
+        .cast<File>()
+        .toList();
+    final names = files.map((file) => file.uri.pathSegments.last);
+    expect(names, containsAll([
+      'vela_player_controller.dart',
+      'playback_session.dart',
+      'identity_evidence_sink.dart',
+    ]));
+    for (final file in files) {
+      final name = file.uri.pathSegments.last;
+      if (name == 'vela_player_controller.dart') continue;
+      final source = await file.readAsString();
       expect(source, isNot(matches(reverse)), reason: name);
       expect(source, isNot(matches(RegExp(r'^\s*part\s+', multiLine: true))),
           reason: name);

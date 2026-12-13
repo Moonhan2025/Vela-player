@@ -21,8 +21,10 @@ class PlaybackQueueCoordinator {
     required this._isOpeningBlocked,
     required this._hasCurrentMedia,
     required this._attachDroppedFiles,
-    required this._writeIdentity,
-    required this._onConfirmedIdentity,
+    // Source compatibility for standalone queue clients. Only the session
+    // accepts identity evidence now. The queue retains no writer callbacks.
+    void Function(MediaEpisodeIdentity)? writeIdentity,
+    void Function(MediaEpisodeIdentity)? onConfirmedIdentity,
     required this._autoResume,
     required this._seekToInheritedPosition,
     required this._restoreInheritedSlot,
@@ -45,8 +47,6 @@ class PlaybackQueueCoordinator {
   final bool Function(int) _hasCurrentMedia;
   final Future<void> Function(List<String>, List<String>, List<String>, int)
       _attachDroppedFiles;
-  final void Function(MediaEpisodeIdentity) _writeIdentity;
-  final void Function(MediaEpisodeIdentity) _onConfirmedIdentity;
   final bool Function() _autoResume;
   final Future<void> Function(Duration) _seekToInheritedPosition;
   final Future<void> Function(RecentWatchEntry, int) _restoreInheritedSlot;
@@ -86,7 +86,6 @@ class PlaybackQueueCoordinator {
   bool _openedWithoutDirectHistory = false;
   bool _exactInheritanceHit = false;
   bool _bangumiInheritanceTried = false;
-  int? _confirmedBangumiId;
   Duration? _pendingInheritedPosition;
   Duration? _pendingInheritedDuration;
 
@@ -95,7 +94,6 @@ class PlaybackQueueCoordinator {
     _openedWithoutDirectHistory = !hadDirectHistory;
     _exactInheritanceHit = false;
     _bangumiInheritanceTried = false;
-    _confirmedBangumiId = null;
   }
 
   void clearPendingInheritance() {
@@ -276,26 +274,39 @@ class PlaybackQueueCoordinator {
 
   Future<void> removeRecentEntry(String locator) => homeShelf.remove(locator);
 
-  Future<void> inheritExactIdentityEvidence(
+  /// Claim a match once, synchronously. The sink merges its evidence before
+  /// any seek, slot restoration or downstream notification can observe it.
+  RecentWatchEntry? claimInheritance(
     MediaItem item,
-    MediaEpisodeIdentity? identity,
+    MediaEpisodeIdentity identity,
     int generation, {
-    MediaEpisodeMatchTier? requiredTier,
-  }) async {
-    if (identity == null || _manualSeekSinceOpen) return;
+    required bool lateConfirmation,
+  }) {
+    if (!_isCurrentMediaSession(generation) ||
+        !_currentItemIsOpen ||
+        !_openedWithoutDirectHistory ||
+        _manualSeekSinceOpen ||
+        _exactInheritanceHit) {
+      return null;
+    }
+    if (lateConfirmation) {
+      if (_bangumiInheritanceTried) return null;
+      _bangumiInheritanceTried = true;
+    }
     final match = historyStore.findExactIdentityInheritance(
       identity,
       excludeLocator: item.locator,
     );
     if (match == null ||
-        (requiredTier != null && match.tier != requiredTier) ||
-        !_isCurrentMediaSession(generation)) {
-      return;
+        (lateConfirmation && match.tier != MediaEpisodeMatchTier.bangumiEpisode)) {
+      return null;
     }
-    final entry = match.entry;
     _exactInheritanceHit = true;
-    _writeIdentity(_identityWithEvidence(identity, entry));
+    return match.entry;
+  }
 
+  Future<void> applyInheritance(RecentWatchEntry entry, int generation) async {
+    if (!_isCurrentMediaSession(generation) || _manualSeekSinceOpen) return;
     if (!_autoResume()) return;
 
     var resumeAt = entry.lastPosition;
@@ -319,64 +330,6 @@ class PlaybackQueueCoordinator {
 
     await _restoreInheritedSlot(entry, generation);
   }
-
-  /// Confirmed evidence from the inherited record fills the gaps; guessed
-  /// fields are never synthesized here.
-  static MediaEpisodeIdentity _identityWithEvidence(
-    MediaEpisodeIdentity identity,
-    RecentWatchEntry source,
-  ) {
-    final seriesKey = identity.series.seriesKey ?? source.seriesKey;
-    final episodeNumber = identity.episodeNumber ?? source.episodeNumber;
-    final bangumiId = identity.series.bangumiId ?? source.bangumiSubjectId;
-    if (seriesKey == identity.series.seriesKey &&
-        episodeNumber == identity.episodeNumber &&
-        bangumiId == identity.series.bangumiId) {
-      return identity;
-    }
-    return MediaEpisodeIdentity(
-      episodeKey: identity.episodeKey,
-      series: MediaIdentity(
-        canonicalId: identity.series.canonicalId,
-        title: identity.series.title,
-        bangumiId: bangumiId,
-        seriesKey: seriesKey,
-        tmdbId: identity.series.tmdbId,
-        dandanAnimeId: identity.series.dandanAnimeId,
-        coverUri: identity.series.coverUri,
-      ),
-      episodeIndex: episodeNumber ?? identity.episodeIndex,
-      episodeNumber: episodeNumber,
-      episodeTitle: identity.episodeTitle,
-      dandanEpisodeId: identity.dandanEpisodeId,
-      partialFileHash16Mb: identity.partialFileHash16Mb,
-    );
-  }
-
-  static MediaEpisodeIdentity identityWithBangumiId(
-    MediaEpisodeIdentity identity,
-    int bangumiId,
-  ) {
-    if (identity.series.bangumiId == bangumiId) return identity;
-    return MediaEpisodeIdentity(
-      episodeKey: identity.episodeKey,
-      series: MediaIdentity(
-        canonicalId: identity.series.canonicalId,
-        title: identity.series.title,
-        bangumiId: bangumiId,
-        seriesKey: identity.series.seriesKey,
-        tmdbId: identity.series.tmdbId,
-        dandanAnimeId: identity.series.dandanAnimeId,
-        coverUri: identity.series.coverUri,
-      ),
-      episodeIndex: identity.episodeIndex,
-      episodeNumber: identity.episodeNumber,
-      episodeTitle: identity.episodeTitle,
-      dandanEpisodeId: identity.dandanEpisodeId,
-      partialFileHash16Mb: identity.partialFileHash16Mb,
-    );
-  }
-
 
   Future<List<String>> findLocalPlaylist(
     MediaItem item,
@@ -433,7 +386,7 @@ class PlaybackQueueCoordinator {
     if (_isOpeningBlocked() ||
         index < 0 ||
         index >= _localPlaylist.length ||
-        index == _localPlaylistIndex) {
+        (index == _localPlaylistIndex && _hasCurrentMedia(_mediaSessionGeneration))) {
       return;
     }
     await _openMediaItem(
@@ -504,56 +457,6 @@ class PlaybackQueueCoordinator {
         .firstOrNull;
     if (entry != null && entry.duration != historyStore.findByLocator(item.locator)?.duration) {
       _queue.value = localQueueSnapshot();
-    }
-  }
-
-  /// Merges a confirmed Bangumi subject into the live identity, backfills the
-  /// persisted evidence, and retries Tier 2 inheritance once for a file that
-  /// opened without direct history or an earlier exact match.
-  void confirmBangumiIdentity(int bangumiId) {
-    if (_disposed || bangumiId <= 0) return;
-    final item = _currentItem;
-    final identity = _currentIdentity;
-    if (item == null || identity == null) return;
-    if (_confirmedBangumiId == bangumiId &&
-        identity.series.bangumiId == bangumiId) {
-      return;
-    }
-    _confirmedBangumiId = bangumiId;
-    final merged = identityWithBangumiId(identity, bangumiId);
-    _writeIdentity(merged);
-
-    if (historyStore.findByLocator(item.locator) != null) {
-      unawaited(
-        historyStore.updateRecentMetadata(
-          item.locator,
-          bangumiSubjectId: bangumiId,
-          seriesKey: merged.series.seriesKey,
-          episodeNumber: merged.episodeNumber,
-        ),
-      );
-    }
-
-    _onConfirmedIdentity(merged);
-
-    if (_currentItemIsOpen &&
-        _openedWithoutDirectHistory &&
-        !_exactInheritanceHit &&
-        !_manualSeekSinceOpen &&
-        !_bangumiInheritanceTried) {
-      _bangumiInheritanceTried = true;
-      final generation = _mediaSessionGeneration;
-      unawaited(() async {
-        await inheritExactIdentityEvidence(
-          item,
-          merged,
-          generation,
-          requiredTier: MediaEpisodeMatchTier.bangumiEpisode,
-        );
-        if (_isCurrentMediaSession(generation)) {
-          await persistCurrentWatchProgress(force: true);
-        }
-      }());
     }
   }
 

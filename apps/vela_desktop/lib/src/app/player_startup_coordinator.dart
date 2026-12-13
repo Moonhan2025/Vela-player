@@ -45,6 +45,7 @@ class PlayerStartupCoordinator {
     required this.settings,
     required this.preferences,
     required this.opening,
+    required this.publishOpening,
     required this.loadHistory,
     required Future<void> Function(List<String>) enqueue,
     required this.shuttingDown,
@@ -68,7 +69,8 @@ class PlayerStartupCoordinator {
   final PlaybackEventCoordinator events;
   final AppSettingsStore settings;
   final ValueNotifier<PlaybackPreferences> preferences;
-  final ValueNotifier<MediaOpeningState> opening;
+  final ValueListenable<MediaOpeningState> opening;
+  final void Function(MediaOpeningState) publishOpening;
   final Future<void> Function() loadHistory;
   final SingleInstanceStartupService _startupService;
   final bool Function() shuttingDown;
@@ -135,7 +137,7 @@ class PlayerStartupCoordinator {
           displayTitle: p.basename(path.trim()),
           phaseLabel: '正在打开',
         );
-        opening.value = pending;
+        publishOpening(pending);
         if (_dismissEmptyStartup != null) unawaited(ensureBackendWarmedUp());
         break;
       }
@@ -144,7 +146,7 @@ class PlayerStartupCoordinator {
       // A real open replaces the provisional state. Never clear a later open.
       if (!_disposed && pending != null &&
           identical(opening.value, pending)) {
-        opening.value = const MediaOpeningState();
+        publishOpening(const MediaOpeningState());
       }
     }));
   }

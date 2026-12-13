@@ -12,7 +12,10 @@ class DisplayInfoCoordinator {
   DisplayInfoCoordinator({
     required LocalWatchHistoryStore historyStore,
     required this._readMedia,
-    required this._onBackfill,
+    this._onBackfill,
+    this._readGeneration,
+    this._submitDisplay,
+    this._correctSubject,
     this._invalidateBindings,
     this._onChanged,
     this._publishToast,
@@ -30,7 +33,10 @@ class DisplayInfoCoordinator {
 
   final LocalWatchHistoryStore _historyStore;
   final ({MediaItem? item, MediaEpisodeIdentity? identity}) Function() _readMedia;
-  final void Function(MediaDisplayInfo info, String rawPath) _onBackfill;
+  final void Function(MediaDisplayInfo info, String rawPath)? _onBackfill;
+  final int Function()? _readGeneration;
+  final void Function(int, MediaDisplayInfo, String)? _submitDisplay;
+  final void Function(int, int?)? _correctSubject;
   final BangumiSearchClient? _bangumiSearchClient;
   final bool _canSearchBangumi;
   final BangumiTitleMatcher _titleMatcher;
@@ -333,6 +339,7 @@ class DisplayInfoCoordinator {
     String? folderKey,
   ) async {
     final revision = _revision;
+    final generation = _readGeneration?.call();
     final info = await _titleMatcher.resolve(
       identityKey: identityKey,
       rawPathOrFileName: rawPath,
@@ -345,9 +352,18 @@ class DisplayInfoCoordinator {
       // A newer manual rename landed while the lookup ran: never clobber it.
       return;
     }
+    final submit = _submitDisplay;
+    if (generation != null && submit != null) {
+      if (generation != _readGeneration?.call()) return;
+      final item = _readMedia().item;
+      if (item != null && normalizeLocator(item.locator) == normalizeLocator(rawPath)) {
+        submit(generation, info, rawPath);
+        return;
+      }
+    }
     _putDisplayInfo(info);
     if (_isCurrentRequest(revision, identityKey, rawPath)) {
-      _onBackfill(info, rawPath);
+      _onBackfill?.call(info, rawPath);
     }
   }
 
@@ -418,6 +434,7 @@ class DisplayInfoCoordinator {
     final scopeKey = LocalWatchHistoryStore.primaryScopeKeyForEntry(entry);
     if (scopeKey.isEmpty) return false;
 
+    final generation = _readGeneration?.call();
     final beforeEntries = _historyStore.entriesInSameSeries(entry);
     final binding = ManualBangumiSeriesBinding(
       seriesScopeKey: scopeKey,
@@ -427,7 +444,8 @@ class DisplayInfoCoordinator {
       bangumiCoverUrl: MediaDisplayInfo.normalizeCoverUrl(candidate.coverUrl),
       updatedAtUtcIso: DateTime.now().toUtc().toIso8601String(),
     );
-    await _historyStore.applyManualBangumiBinding(entry, binding);
+    final changed = await _historyStore.applyManualBangumiBinding(entry, binding);
+    _reflectCorrection(generation, changed, candidate.id);
     onManualBangumiBindingChanged();
     await _invalidateSeriesDanmakuBindings(beforeEntries, entry);
     if (_disposed) return false;
@@ -447,8 +465,10 @@ class DisplayInfoCoordinator {
   /// fresh automatic backfill.
   Future<bool> restoreRecentSeriesAutoBangumi(RecentWatchEntry entry) async {
     if (_disposed) return false;
+    final generation = _readGeneration?.call();
     final beforeEntries = _historyStore.entriesInSameSeries(entry);
-    await _historyStore.clearManualBangumiBindingForEntry(entry);
+    final changed = await _historyStore.clearManualBangumiBindingForEntry(entry);
+    _reflectCorrection(generation, changed, null);
     onManualBangumiBindingChanged();
     await _invalidateSeriesDanmakuBindings(beforeEntries, entry);
     if (_disposed) return false;
@@ -508,20 +528,29 @@ class DisplayInfoCoordinator {
     }
   }
 
-  int? matchingSubjectId(MediaDisplayInfo info) {
-    final subjectId = info.bangumiSubjectId;
-    final (:item, :identity) = _readMedia();
-    if (subjectId == null ||
-        subjectId <= 0 ||
-        item == null ||
-        identity == null) {
-      return null;
+  void _reflectCorrection(int? generation, List<RecentWatchEntry> changed, int? id) {
+    if (_disposed || generation == null || generation != _readGeneration?.call()) return;
+    final item = _readMedia().item;
+    if (item != null && changed.any((entry) =>
+        normalizeLocator(entry.locator) == normalizeLocator(item.locator))) {
+      _correctSubject?.call(generation, id);
     }
-    if (info.identityKey != identity.episodeKey &&
-        info.identityKey != displayIdentityKeyFor(item.locator)) {
-      return null;
-    }
-    return subjectId;
+  }
+
+  /// Complete an active lookup only after identity and history have converged.
+  void publishBackfill(MediaDisplayInfo info) => _putDisplayInfo(info);
+
+  /// Downstream publication only. Never trigger another lookup or backfill.
+  void reflectSubject(MediaItem item, MediaEpisodeIdentity? identity) {
+    if (_disposed || identity == null) return;
+    final info = infoForItem(item, identity);
+    final id = identity.series.bangumiId;
+    if (info == null || info.bangumiSubjectId == id) return;
+    _putDisplayInfo(info.copyWith(
+      bangumiSubjectId: id,
+      clearBangumiSubjectId: id == null,
+      clearCoverUrl: info.bangumiSubjectId != null,
+    ));
   }
 
   void dispose() {
