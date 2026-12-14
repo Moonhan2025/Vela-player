@@ -21,6 +21,16 @@ class CoverTintSampler {
   final _pending = <(String, int), Future<int?>>{};
   String? _mruPath;
 
+  /// Extracts an ambient tint directly from straight RGBA pixels without disk I/O.
+  int? sampleRgba(Uint8List rgba, int width, int height) =>
+      extractMutedAmbientTintFromRgba(rgba, width, height);
+
+  /// Evicts any cached tint for [path] so a subsequent sample reloads from disk.
+  void invalidate(String path) {
+    _cache.remove(path);
+    if (_mruPath == path) _mruPath = null;
+  }
+
   Future<int?> sample(File file) async {
     final path = file.path;
     final FileStat stat;
