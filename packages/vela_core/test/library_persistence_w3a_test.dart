@@ -68,10 +68,11 @@ void main() {
     expect(jsonEncode(watch.toHistoryRow()), isNot(contains('marker')));
   });
 
-  test('recoverable import uses v1 and preserves portable pending fields', () {
-    expect(VelaProfileBackup.currentSchemaVersion, 1);
+  test('recoverable import uses v1/v2 and preserves portable pending fields', () {
+    expect(VelaProfileBackup.currentSchemaVersion, 2);
     final original = pending(legacy).watch;
     final profile = VelaProfileBackup.sanitized(
+      schemaVersion: VelaProfileBackup.v1SchemaVersion,
       exportedAtUtcIso: now.toIso8601String(),
       appVersion: '0.10.8',
       recentWatch: [original.toHistoryRow()],

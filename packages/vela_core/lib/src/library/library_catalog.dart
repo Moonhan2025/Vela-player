@@ -1,5 +1,7 @@
 import 'package:meta/meta.dart';
 
+import '../danmaku/danmaku_binding_cache.dart';
+import '../danmaku/offline_danmaku_archive.dart';
 import '../media/media_source.dart';
 import 'effective_watch.dart';
 import 'library_records.dart';
@@ -241,4 +243,41 @@ abstract interface class LibraryCatalogTransaction
 abstract interface class LibraryCatalogRepository implements LibraryRepository {
   Future<T> readCatalogSnapshot<T>(Future<T> Function(LibraryCatalogSnapshot view) read);
   Future<T> catalogTransaction<T>(Future<T> Function(LibraryCatalogTransaction tx) write);
+}
+
+/// Optional M3 snapshot extension for batch preference/archive reads and
+/// crash-recoverable five-phase import journals.
+abstract interface class LibraryM3Snapshot implements LibraryCatalogSnapshot {
+  Future<Map<String, SeriesPreference>> allPreferences();
+  Future<List<OfflineDanmakuIndexEntry>> allOfflineIndexEntries();
+  Future<String?> pendingImportRollbackSnapshot(String operationId);
+}
+
+/// Optional M3 write transaction extension for offline archive lifecycle and
+/// five-phase atomic profile restore journals.
+abstract interface class LibraryM3Transaction
+    implements LibraryM3Snapshot, LibraryCatalogTransaction {
+  Future<void> touchOfflineIndex(
+    Iterable<({DanmakuBindingKey episode, String sourceId})> targets,
+    DateTime accessedAt,
+  );
+  Future<int> clearOfflineIndex({
+    Set<String> protectedSha256 = const <String>{},
+  });
+  Future<void> updateImportPhase(
+    String operationId,
+    LibraryImportPhase phase, {
+    String? rollbackSnapshotJson,
+  });
+}
+
+/// Optional M3 repository extension unified with [LibraryCatalogRepository].
+abstract interface class LibraryM3Repository
+    implements LibraryCatalogRepository {
+  Future<T> readM3Snapshot<T>(
+    Future<T> Function(LibraryM3Snapshot view) read,
+  );
+  Future<T> m3Transaction<T>(
+    Future<T> Function(LibraryM3Transaction tx) write,
+  );
 }

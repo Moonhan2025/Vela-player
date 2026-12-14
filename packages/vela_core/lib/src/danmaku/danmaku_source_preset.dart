@@ -1,6 +1,7 @@
 import 'package:meta/meta.dart';
 
 import '../json_fields.dart';
+import 'danmaku_source_health.dart';
 
 enum DanmakuSourceType { localSidecar, remote }
 
@@ -28,6 +29,10 @@ final class DanmakuSourcePreset {
   final bool enabled;
   final DanmakuSourceType type;
   bool get isDefault => type == DanmakuSourceType.localSidecar;
+  String get sourceKey => id;
+
+  DanmakuSourceStateEntry toSourceStateEntry() =>
+      DanmakuSourceStateEntry(sourceKey: id, enabled: enabled);
 
   Map<String, Object?> toJson() => {
     'id': id,

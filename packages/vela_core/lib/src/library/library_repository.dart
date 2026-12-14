@@ -15,7 +15,7 @@ typedef LibraryProfileImport = ({
   LibraryImportPhase phase,
 });
 
-enum LibraryImportPhase { prepared, applied }
+enum LibraryImportPhase { prepared, applying, applied, committed, rollingBack }
 
 /// One consistent read view, valid only during the repository callback.
 /// All associations are original keys. Apply the override journal on reads.

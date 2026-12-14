@@ -8,6 +8,31 @@ abstract interface class PlaybackTelemetryControl implements PlayerBackend {
   Future<PlaybackTelemetry?> pollTelemetry();
 }
 
+/// Output display colorimetry state exposed by the active surface/display.
+enum DisplayHdrState { sdr, hdr, unknown }
+
+/// Optional read-only display HDR state extension for [PlayerBackend].
+abstract interface class DisplayHdrStateProvider implements PlayerBackend {
+  DisplayHdrState get displayHdrState;
+  Stream<DisplayHdrState> get displayHdrStateStream;
+}
+
+/// Optional subtitle margin avoidance control for [PlayerBackend].
+abstract interface class SubtitleAvoidanceControl implements PlayerBackend {
+  Future<bool> supportsSubtitleMarginOffset();
+  Future<int?> readSubtitleMarginY({required bool secondary});
+  Future<void> writeSubtitleMarginY({
+    required bool secondary,
+    required int value,
+  });
+  Future<int?> readSubtitleMarginYOffset({required bool secondary});
+  Future<void> writeSubtitleMarginYOffset({
+    required bool secondary,
+    required int value,
+  });
+  Future<String?> readActiveSubtitleText({required bool secondary});
+}
+
 /// Lifecycle and transport status of [PlayerBackend].
 enum PlaybackStatus {
   uninitialized,

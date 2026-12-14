@@ -1,26 +1,69 @@
+import 'dart:math' as math;
+
 import 'package:meta/meta.dart';
 
 import '../json_fields.dart';
+import '../text/text_similarity.dart';
+import 'danmaku_deduplicator.dart';
 
 const List<String> kSpoilerFirewallPresetKeywords = <String>[
   '剧透', '死', '死了', '结局', '凶手', '真凶', '黑幕', '挂了', '刀了', '领盒饭', '内鬼',
 ];
+
+enum DanmakuBlockRuleKind { keyword, regex, similar }
+
+final RegExp _danmakuMergeSuffixRegex = RegExp(
+  r'(?:\s*[×✕]\s*\d+|\s+[xX]\s*\d+|(?<=[^\x00-\x7F])[xX]\s*\d+)\s*$',
+);
+
+/// Strips display-only trailing merge count decorations (`×N` / `xN`) while
+/// preserving resolution or normal alphanumeric text such as `1920x1080`.
+String stripDanmakuMergeSuffix(String text) {
+  final trimmed = text.trim();
+  if (trimmed.isEmpty) return '';
+  final stripped = trimmed.replaceFirst(_danmakuMergeSuffixRegex, '').trimRight();
+  return stripped.isEmpty ? trimmed : stripped;
+}
 
 @immutable
 final class DanmakuBlockRule {
   const DanmakuBlockRule({
     required this.id,
     required this.pattern,
-    this.isRegex = false,
+    bool isRegex = false,
+    DanmakuBlockRuleKind? kind,
     this.enabled = true,
     this.note = '',
-  });
+    double similarityThreshold = 0.80,
+  }) : kind = kind ??
+           (isRegex
+               ? DanmakuBlockRuleKind.regex
+               : DanmakuBlockRuleKind.keyword),
+       isRegex =
+           (kind ??
+               (isRegex
+                   ? DanmakuBlockRuleKind.regex
+                   : DanmakuBlockRuleKind.keyword)) ==
+           DanmakuBlockRuleKind.regex,
+       similarityThreshold = similarityThreshold != similarityThreshold
+           ? 0.80
+           : similarityThreshold < minSimilarityThreshold
+           ? minSimilarityThreshold
+           : similarityThreshold > maxSimilarityThreshold
+           ? maxSimilarityThreshold
+           : similarityThreshold;
+
+  static const double minSimilarityThreshold = 0.60;
+  static const double maxSimilarityThreshold = 0.98;
+  static const double defaultSimilarityThreshold = 0.80;
 
   final String id;
   final String pattern;
   final bool isRegex;
+  final DanmakuBlockRuleKind kind;
   final bool enabled;
   final String note;
+  final double similarityThreshold;
 
   Map<String, Object?> toJson() => {
     'id': id,
@@ -28,6 +71,10 @@ final class DanmakuBlockRule {
     'isRegex': isRegex,
     'enabled': enabled,
     'note': note,
+    if (kind == DanmakuBlockRuleKind.similar) 'kind': kind.name,
+    if (kind == DanmakuBlockRuleKind.similar ||
+        similarityThreshold != defaultSimilarityThreshold)
+      'similarityThreshold': similarityThreshold,
   };
 
   static DanmakuBlockRule? fromJson(Object? raw) {
@@ -35,12 +82,36 @@ final class DanmakuBlockRule {
     final id = jsonString(raw['id'])?.trim();
     final pattern = jsonString(raw['pattern']);
     if (id == null || id.isEmpty || pattern == null) return null;
+
+    final rawKind = raw['kind'];
+    DanmakuBlockRuleKind? parsedKind;
+    if (rawKind != null) {
+      parsedKind = jsonEnum(rawKind, DanmakuBlockRuleKind.values);
+      if (parsedKind == null) return null;
+    }
+    final isRegex = jsonBool(raw['isRegex']) ?? false;
+    final effectiveKind =
+        parsedKind ??
+        (isRegex ? DanmakuBlockRuleKind.regex : DanmakuBlockRuleKind.keyword);
+
+    final rawThreshold = raw['similarityThreshold'];
+    final threshold = rawThreshold == null
+        ? defaultSimilarityThreshold
+        : jsonDouble(
+            rawThreshold,
+            minSimilarityThreshold,
+            maxSimilarityThreshold,
+          );
+    if (rawThreshold != null && threshold == null) return null;
+
     return DanmakuBlockRule(
       id: id,
       pattern: pattern,
-      isRegex: jsonBool(raw['isRegex']) ?? false,
+      isRegex: effectiveKind == DanmakuBlockRuleKind.regex,
+      kind: effectiveKind,
       enabled: jsonBool(raw['enabled']) ?? true,
       note: jsonString(raw['note']) ?? '',
+      similarityThreshold: threshold ?? defaultSimilarityThreshold,
     );
   }
 
@@ -48,15 +119,30 @@ final class DanmakuBlockRule {
     String? id,
     String? pattern,
     bool? isRegex,
+    DanmakuBlockRuleKind? kind,
     bool? enabled,
     String? note,
-  }) => DanmakuBlockRule(
-    id: id ?? this.id,
-    pattern: pattern ?? this.pattern,
-    isRegex: isRegex ?? this.isRegex,
-    enabled: enabled ?? this.enabled,
-    note: note ?? this.note,
-  );
+    double? similarityThreshold,
+  }) {
+    final nextKind =
+        kind ??
+        (isRegex == null
+            ? this.kind
+            : (isRegex
+                  ? DanmakuBlockRuleKind.regex
+                  : (this.kind == DanmakuBlockRuleKind.similar
+                        ? DanmakuBlockRuleKind.similar
+                        : DanmakuBlockRuleKind.keyword)));
+    return DanmakuBlockRule(
+      id: id ?? this.id,
+      pattern: pattern ?? this.pattern,
+      isRegex: nextKind == DanmakuBlockRuleKind.regex,
+      kind: nextKind,
+      enabled: enabled ?? this.enabled,
+      note: note ?? this.note,
+      similarityThreshold: similarityThreshold ?? this.similarityThreshold,
+    );
+  }
 
   @override
   bool operator ==(Object other) =>
@@ -64,11 +150,21 @@ final class DanmakuBlockRule {
       id == other.id &&
       pattern == other.pattern &&
       isRegex == other.isRegex &&
+      kind == other.kind &&
       enabled == other.enabled &&
-      note == other.note;
+      note == other.note &&
+      similarityThreshold == other.similarityThreshold;
 
   @override
-  int get hashCode => Object.hash(id, pattern, isRegex, enabled, note);
+  int get hashCode => Object.hash(
+    id,
+    pattern,
+    isRegex,
+    kind,
+    enabled,
+    note,
+    similarityThreshold,
+  );
 }
 
 @immutable
@@ -145,6 +241,16 @@ final class DanmakuBlockListConfig {
     rules: List<DanmakuBlockRule>.unmodifiable(rules ?? this.rules),
   );
 
+  /// Removes only rules matching [ruleId] without altering later rules.
+  DanmakuBlockListConfig removeRuleById(String ruleId) {
+    if (ruleId.isEmpty || rules.every((rule) => rule.id != ruleId)) {
+      return this;
+    }
+    return copyWith(
+      rules: rules.where((rule) => rule.id != ruleId).toList(growable: false),
+    );
+  }
+
   @override
   bool operator ==(Object other) =>
       other is DanmakuBlockListConfig &&
@@ -158,8 +264,28 @@ final class DanmakuBlockListConfig {
   int get hashCode => Object.hash(spoilerFirewallEnabled, Object.hashAll(rules));
 }
 
+final class _CompiledSimilarRule {
+  const _CompiledSimilarRule({
+    required this.normalizedPattern,
+    required this.bigrams,
+    required this.threshold,
+  });
+
+  final String normalizedPattern;
+  final Map<String, int> bigrams;
+  final double threshold;
+}
+
 final class DanmakuBlockMatcher {
-  DanmakuBlockMatcher._(this._keywords, this._regexes, this.invalidRegexCount);
+  DanmakuBlockMatcher._(
+    this._keywords,
+    this._regexes,
+    this._similarRules,
+    this.invalidRegexCount,
+  );
+
+  static const int _minFuzzyLength = 4;
+  static const double _minLengthRatio = 0.65;
 
   factory DanmakuBlockMatcher.compile({
     required DanmakuBlockListConfig config,
@@ -170,35 +296,94 @@ final class DanmakuBlockMatcher {
       for (final keyword in legacyBlockedKeywords) keyword.trim().toLowerCase(),
     };
     final regexes = <RegExp>[];
+    final similarRules = <_CompiledSimilarRule>[];
     var invalidRegexCount = 0;
     for (final rule in config.rules) {
       if (!rule.enabled) continue;
-      if (!rule.isRegex) {
-        keywords.add(rule.pattern.trim().toLowerCase());
-        continue;
-      }
-      try {
-        regexes.add(_compileRegex(rule.pattern));
-      } on FormatException {
-        invalidRegexCount++;
+      switch (rule.kind) {
+        case DanmakuBlockRuleKind.keyword:
+          keywords.add(rule.pattern.trim().toLowerCase());
+        case DanmakuBlockRuleKind.regex:
+          try {
+            regexes.add(_compileRegex(rule.pattern));
+          } on FormatException {
+            invalidRegexCount++;
+          }
+        case DanmakuBlockRuleKind.similar:
+          final normalized = DanmakuDeduplicator.normalizeNear(
+            stripDanmakuMergeSuffix(rule.pattern),
+          );
+          if (normalized.isEmpty) continue;
+          similarRules.add(
+            _CompiledSimilarRule(
+              normalizedPattern: normalized,
+              bigrams: normalized.length >= _minFuzzyLength
+                  ? textBigrams(normalized)
+                  : const <String, int>{},
+              threshold: rule.similarityThreshold,
+            ),
+          );
       }
     }
     keywords.remove('');
-    return DanmakuBlockMatcher._(keywords, regexes, invalidRegexCount);
+    return DanmakuBlockMatcher._(
+      keywords,
+      regexes,
+      similarRules,
+      invalidRegexCount,
+    );
   }
 
   final Set<String> _keywords;
   final List<RegExp> _regexes;
+  final List<_CompiledSimilarRule> _similarRules;
   final int invalidRegexCount;
 
   bool isBlocked(String rawText, {String? convertedText}) =>
       _matches(rawText) ||
-      (convertedText != null && convertedText != rawText &&
-          convertedText.trim().isNotEmpty && _matches(convertedText));
+      (convertedText != null &&
+          convertedText != rawText &&
+          convertedText.trim().isNotEmpty &&
+          _matches(convertedText));
 
   bool _matches(String text) {
     final lowerText = text.toLowerCase();
-    return _keywords.any(lowerText.contains) ||
-        _regexes.any((regex) => regex.hasMatch(text));
+    if (_keywords.any(lowerText.contains) ||
+        _regexes.any((regex) => regex.hasMatch(text))) {
+      return true;
+    }
+    if (_similarRules.isEmpty) return false;
+    return _matchesSimilar(text);
+  }
+
+  bool _matchesSimilar(String text) {
+    final normalized = DanmakuDeduplicator.normalizeNear(
+      stripDanmakuMergeSuffix(text),
+    );
+    if (normalized.isEmpty) return false;
+
+    Map<String, int>? candidateBigrams;
+    final textLen = normalized.length;
+    for (final rule in _similarRules) {
+      final patternLen = rule.normalizedPattern.length;
+      if (patternLen < _minFuzzyLength || textLen < _minFuzzyLength) {
+        if (normalized == rule.normalizedPattern) return true;
+        continue;
+      }
+      final minLen = math.min(textLen, patternLen);
+      final maxLen = math.max(textLen, patternLen);
+      if (maxLen == 0 || (minLen / maxLen) < _minLengthRatio) {
+        continue;
+      }
+      candidateBigrams ??= textBigrams(normalized);
+      final score = bigramDice(
+        candidateBigrams,
+        textLen - 1,
+        rule.bigrams,
+        patternLen - 1,
+      );
+      if (score >= rule.threshold) return true;
+    }
+    return false;
   }
 }

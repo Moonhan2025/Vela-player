@@ -186,7 +186,7 @@ void main() {
   test('frozen JSON containers keep validated profiles independent of sources', () {
     final supplied = <String, Object?>{
       'blockedKeywords': ['example'],
-      'nested': {'safe': true},
+      'fontFamily': 'Safe Sans',
     };
     final profile = VelaProfileBackup.sanitized(
       exportedAtUtcIso: _timestamp,
@@ -197,17 +197,22 @@ void main() {
     supplied['opacity'] = 0.1;
     expect(profile.danmakuPreferences, {
       'blockedKeywords': ['example'],
-      'nested': {'safe': true},
+      'fontFamily': 'Safe Sans',
     });
-    final nested = profile.danmakuPreferences!['nested']! as Map<String, Object?>;
-    expect(() => nested['unsafe'] = _drivePath, throwsUnsupportedError);
+    final keywords =
+        profile.danmakuPreferences!['blockedKeywords']! as List<Object?>;
+    expect(() => keywords.add(_drivePath), throwsUnsupportedError);
+    expect(
+      () => profile.danmakuPreferences!['unsafe'] = _drivePath,
+      throwsUnsupportedError,
+    );
   });
 
   test('rejects bad JSON, format, and missing or non-integer versions', () {
     for (final invalid in ['{', 'null', '[]', '32', '{}']) {
       expect(VelaProfileBackup.decodeAndValidate(invalid).isValid, isFalse);
     }
-    for (final version in [null, 1.0, '1', 0, -1, 2, true]) {
+    for (final version in [null, 1.0, '1', 0, -1, 3, true]) {
       expect(_decode({'schemaVersion': version}).isValid, isFalse, reason: '$version');
     }
     final missing = _envelope()..remove('schemaVersion');
@@ -216,6 +221,7 @@ void main() {
     expect(_decode({'appVersion': 1}).isValid, isFalse);
     expect(_decode({'exportedAtUtcIso': 'unknown'}).isValid, isFalse);
     expect(_decode(<String, Object?>{}).isValid, isTrue);
+    expect(_decode({'schemaVersion': 2}).isValid, isTrue);
   });
 
   test('rejects structurally invalid sections before tolerant model decoders', () {
@@ -293,14 +299,14 @@ void main() {
 
   test('scans JSON carried as a nested string before import or export', () {
     const nested = r'{"value":"\u005a\u003a\u005cFixture\u005casset.mkv"}';
-    final fields = {'danmakuPreferences': {'payload': [nested]}};
+    final fields = {'danmakuPreferences': {'blockedKeywords': [nested]}};
     expect(_decode(fields).errorCode, 'forbidden_content');
     final profile = VelaProfileBackup.sanitized(
       exportedAtUtcIso: _timestamp,
       appVersion: '0.10.2',
-      danmakuPreferences: {'payload': [nested, 'safe']},
+      danmakuPreferences: {'blockedKeywords': [nested, 'safe']},
     );
-    expect(profile.danmakuPreferences, {'payload': ['safe']});
+    expect(profile.danmakuPreferences, {'blockedKeywords': ['safe']});
   });
 
   test('blocks percent-encoded paths and query token names', () {
@@ -308,7 +314,7 @@ void main() {
       'Z%3A%2FFixture%2Fasset.mkv',
       'https://danmaku.example.org/?%74oken=fixture',
     ]) {
-      expect(_decode({'danmakuPreferences': {'annotation': value}}).errorCode,
+      expect(_decode({'danmakuPreferences': {'fontFamily': value}}).errorCode,
           'forbidden_content', reason: value);
     }
   });
@@ -334,10 +340,16 @@ void main() {
 
   test('removes an encoded relative binding key and compound credential fields', () {
     const bindings = [{'episodeKey': 'shows%2Ffixture.mkv', 'episodeId': 1}];
-    const preferences = {'nested': {'server_api_token': 'fixture'}};
+    const preferences = {'opacity': 0.5, 'server_api_token': 'fixture'};
     expect(_decode({'danmakuBindings': bindings}).errorCode, 'forbidden_content');
     expect(_decode({'danmakuPreferences': preferences}).errorCode,
         'forbidden_content');
+    expect(
+      VelaProfileBackup.scanForbiddenSecretsOrPaths({
+        'nested': {'server_api_token': 'fixture'},
+      }),
+      isNotEmpty,
+    );
 
     final profile = VelaProfileBackup.sanitized(
       exportedAtUtcIso: _timestamp,
@@ -346,7 +358,7 @@ void main() {
       danmakuPreferences: preferences,
     );
     expect(profile.danmakuBindings, isEmpty);
-    expect(profile.danmakuPreferences, {'nested': <String, Object?>{}});
+    expect(profile.danmakuPreferences, {'opacity': 0.5});
   });
 
   test('preserves a public server route named like a local directory', () {
