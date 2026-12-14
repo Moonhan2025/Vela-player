@@ -42,21 +42,27 @@ class DanmuApiTransport {
     return null;
   }
 
-  // Preserve the breaker's distinction between a miss and a failed call.
-  // Never propagate request URLs, keywords, response bodies or socket details.
-  Future<List<T>> _request<T>(
-    String url,
-    Duration timeout,
-    List<T> Function(String) parse, {
+  static const Duration _defaultAdminTimeout = Duration(seconds: 4);
+  static final RegExp _safeErrorCodePattern =
+      RegExp(r'^[a-zA-Z0-9_.:-]{1,64}$');
+
+  Future<http.Response> _sendUri(
+    Uri uri,
+    Duration timeout, {
+    bool post = false,
+    Map<String, String>? headers,
     Map<String, Object?>? body,
   }) async {
-    final http.Response resp;
     try {
-      final uri = Uri.parse(url);
-      final request = body == null
-          ? _client.get(uri, headers: _jsonGetHeaders)
-          : _client.post(uri, headers: _jsonPostHeaders, body: jsonEncode(body));
-      resp = await request.timeout(timeout);
+      final effectiveHeaders = headers ?? (post ? _jsonPostHeaders : _jsonGetHeaders);
+      final request = post
+          ? _client.post(
+              uri,
+              headers: effectiveHeaders,
+              body: jsonEncode(body ?? const <String, Object?>{}),
+            )
+          : _client.get(uri, headers: effectiveHeaders);
+      return await request.timeout(timeout);
     } on TimeoutException {
       throw TimeoutException('Sidecar request timed out', timeout);
     } on FormatException {
@@ -66,8 +72,33 @@ class DanmuApiTransport {
     } on IOException {
       throw http.ClientException('Sidecar network failure');
     }
+  }
+
+  // Preserve the breaker's distinction between a miss and a failed call.
+  // Never propagate request URLs, keywords, response bodies or socket details.
+  Future<List<T>> _request<T>(
+    String url,
+    Duration timeout,
+    List<T> Function(String) parse, {
+    Map<String, Object?>? body,
+  }) async {
+    final Uri uri;
+    try {
+      uri = Uri.parse(url);
+    } on FormatException {
+      throw const FormatException('Invalid sidecar data');
+    }
+    final resp = await _sendUri(
+      uri,
+      timeout,
+      post: body != null,
+      body: body,
+    );
     if (resp.statusCode >= 500) {
-      throw http.ClientException('HTTP ${resp.statusCode}');
+      throw DanmuHttpStatusException(
+        statusCode: resp.statusCode,
+        errorCode: 'http_${resp.statusCode}',
+      );
     }
     if (resp.statusCode != 200) return List<T>.empty();
     try {
@@ -226,4 +257,267 @@ class DanmuApiTransport {
         timeout,
         (data) => DanmakuParser.parseJson(data, sourceId: sourceId),
       );
+
+  /// Fetches danmaku for an already-validated public HTTPS [validatedUrl] via
+  /// `GET /api/v2/comment?url=...&format=json`.
+  ///
+  /// Uses [Uri.replace] `queryParameters` so [validatedUrl] is percent-encoded
+  /// exactly once, and throws only sanitized exceptions without the raw URL.
+  Future<List<DanmakuComment>> fetchCommentsByDirectUrl(
+    DanmuServer server,
+    String validatedUrl, {
+    required String sourceId,
+    required Duration timeout,
+  }) async {
+    final validation = DanmakuDirectUrlPolicy.validate(validatedUrl);
+    if (!validation.isAllowed || validation.normalizedUrl == null) {
+      throw DanmuDirectUrlRejectedException(
+        statusCode: 400,
+        errorCode: _sanitizeErrorCode(validation.errorCode) ?? 'invalid_direct_url',
+      );
+    }
+    final Uri uri;
+    try {
+      final base = Uri.parse('${server.url}/api/v2/comment');
+      uri = base.replace(
+        queryParameters: <String, String>{
+          ...base.queryParameters,
+          'url': validation.normalizedUrl!,
+          'format': 'json',
+        },
+      );
+    } on FormatException {
+      throw const FormatException('Invalid sidecar direct URL request');
+    }
+
+    final resp = await _sendUri(uri, timeout);
+    if (resp.statusCode >= 500) {
+      throw DanmuHttpStatusException(
+        statusCode: resp.statusCode,
+        errorCode: 'http_${resp.statusCode}',
+        endpointLabel: 'direct_url',
+      );
+    }
+    if (resp.statusCode == 400 ||
+        resp.statusCode == 403 ||
+        resp.statusCode == 429) {
+      final code = _extractSanitizedErrorCodeFromBody(resp.bodyBytes) ??
+          'http_${resp.statusCode}';
+      throw DanmuDirectUrlRejectedException(
+        statusCode: resp.statusCode,
+        errorCode: code,
+      );
+    }
+    if (resp.statusCode != 200) {
+      return const <DanmakuComment>[];
+    }
+    try {
+      return DanmakuParser.parseJson(
+        utf8.decode(resp.bodyBytes, allowMalformed: true),
+        sourceId: sourceId,
+      );
+    } on FormatException {
+      throw const FormatException('Invalid sidecar data');
+    }
+  }
+
+  Future<DanmuManagedSourcesSnapshot> fetchManagedSourceStatuses(
+    String primary,
+    String adminToken, {
+    Duration timeout = _defaultAdminTimeout,
+  }) =>
+      _sendAdminJson(
+        primary: primary,
+        adminToken: adminToken,
+        adminPath: '/_vela/admin/sources',
+        timeout: timeout,
+      );
+
+  Future<DanmuManagedSourcesSnapshot> setManagedSourceEnabled(
+    String primary,
+    String adminToken,
+    String sourceKey,
+    bool enabled, {
+    Duration timeout = _defaultAdminTimeout,
+  }) =>
+      _sendAdminJson(
+        primary: primary,
+        adminToken: adminToken,
+        adminPath: '/_vela/admin/sources/toggle',
+        timeout: timeout,
+        post: true,
+        body: <String, Object?>{
+          'sourceKey': sourceKey.trim(),
+          'enabled': enabled,
+        },
+      );
+
+  Future<DanmuManagedSourcesSnapshot> resetManagedSourceBreakers(
+    String primary,
+    String adminToken, {
+    String? sourceKey,
+    Duration timeout = _defaultAdminTimeout,
+  }) {
+    final trimmed = sourceKey?.trim() ?? '';
+    return _sendAdminJson(
+      primary: primary,
+      adminToken: adminToken,
+      adminPath: '/_vela/admin/sources/reset',
+      timeout: timeout,
+      post: true,
+      body: trimmed.isEmpty
+          ? const <String, Object?>{}
+          : <String, Object?>{'sourceKey': trimmed},
+    );
+  }
+
+  Future<DanmuManagedSourcesSnapshot> _sendAdminJson({
+    required String primary,
+    required String adminToken,
+    required String adminPath,
+    required Duration timeout,
+    bool post = false,
+    Map<String, Object?>? body,
+  }) async {
+    final baseUri = Uri.tryParse(primary.trim());
+    if (baseUri == null || !baseUri.hasScheme || baseUri.host.isEmpty) {
+      throw const FormatException('Invalid sidecar endpoint');
+    }
+    final prefix = baseUri.path.endsWith('/')
+        ? baseUri.path.substring(0, baseUri.path.length - 1)
+        : baseUri.path;
+    final uri = baseUri.replace(
+      path: '$prefix$adminPath',
+      query: null,
+      fragment: null,
+    );
+    final headers = <String, String>{
+      ...(post ? _jsonPostHeaders : _jsonGetHeaders),
+      'X-Vela-Admin-Token': adminToken,
+    };
+    final resp = await _sendUri(
+      uri,
+      timeout,
+      post: post,
+      headers: headers,
+      body: body,
+    );
+    if (resp.statusCode == 404) {
+      throw const DanmuAdminCapabilityUnsupportedException('admin_endpoint_404');
+    }
+    if (resp.statusCode == 401 || resp.statusCode == 403) {
+      throw DanmuHttpStatusException(
+        statusCode: resp.statusCode,
+        errorCode: 'admin_unauthorized_${resp.statusCode}',
+        endpointLabel: 'admin',
+        countsAsBreakerFailure: false,
+      );
+    }
+    if (resp.statusCode >= 500) {
+      throw DanmuHttpStatusException(
+        statusCode: resp.statusCode,
+        errorCode: 'http_${resp.statusCode}',
+        endpointLabel: 'admin',
+        countsAsBreakerFailure: false,
+      );
+    }
+    if (resp.statusCode != 200) {
+      throw DanmuHttpStatusException(
+        statusCode: resp.statusCode,
+        errorCode: 'admin_http_${resp.statusCode}',
+        endpointLabel: 'admin',
+        countsAsBreakerFailure: false,
+      );
+    }
+    try {
+      return _parseManagedSourcesSnapshot(
+        utf8.decode(resp.bodyBytes, allowMalformed: true),
+      );
+    } on DanmuAdminCapabilityUnsupportedException {
+      rethrow;
+    } on FormatException {
+      throw const FormatException('Invalid sidecar admin payload');
+    }
+  }
+
+  static DanmuManagedSourcesSnapshot _parseManagedSourcesSnapshot(String data) {
+    final decoded = jsonDecode(data);
+    if (decoded is! Map<Object?, Object?>) {
+      throw const DanmuAdminCapabilityUnsupportedException('admin_schema_invalid');
+    }
+    final apiVersion = (decoded['apiVersion'] as num?)?.toInt();
+    final rawSources = decoded['sources'];
+    if (apiVersion == null || apiVersion < 1 || rawSources is! List<Object?>) {
+      throw const DanmuAdminCapabilityUnsupportedException('admin_schema_invalid');
+    }
+    final sources = <DanmuManagedSourceStatus>[];
+    for (final raw in rawSources) {
+      if (raw is! Map<Object?, Object?>) continue;
+      final key = '${raw['sourceKey'] ?? ''}'.trim();
+      if (key.isEmpty) continue;
+      final display = '${raw['displayName'] ?? ''}'.trim();
+      final rawHits = (raw['hitCount'] as num?)?.toInt() ?? 0;
+      final rawFailures = (raw['consecutiveFailures'] as num?)?.toInt() ?? 0;
+      final rawCooldown = (raw['cooldownRemainingMs'] as num?)?.toInt() ?? 0;
+      final errorCode = _sanitizeErrorCode('${raw['errorCode'] ?? ''}');
+      sources.add(
+        DanmuManagedSourceStatus(
+          sourceKey: key,
+          displayName: display.isEmpty ? key : display,
+          enabled: raw['enabled'] != false,
+          hitCount: rawHits < 0 ? 0 : rawHits,
+          consecutiveFailures: rawFailures < 0 ? 0 : rawFailures,
+          cooldownRemainingMs: rawCooldown < 0 ? 0 : rawCooldown,
+          state: _parseHealthState('${raw['state'] ?? ''}'),
+          errorCode: errorCode,
+        ),
+      );
+    }
+    return DanmuManagedSourcesSnapshot(
+      apiVersion: apiVersion,
+      sources: sources,
+    );
+  }
+
+  static DanmakuSourceHealthState _parseHealthState(String raw) {
+    switch (raw.trim()) {
+      case 'querying':
+        return DanmakuSourceHealthState.querying;
+      case 'hit':
+        return DanmakuSourceHealthState.hit;
+      case 'notFound':
+        return DanmakuSourceHealthState.notFound;
+      case 'timeout':
+        return DanmakuSourceHealthState.timeout;
+      case 'cooldown':
+        return DanmakuSourceHealthState.cooldown;
+      case 'disabled':
+        return DanmakuSourceHealthState.disabled;
+      case 'unavailable':
+        return DanmakuSourceHealthState.unavailable;
+      default:
+        return DanmakuSourceHealthState.unqueried;
+    }
+  }
+
+  static String? _sanitizeErrorCode(String? raw) {
+    if (raw == null) return null;
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty || trimmed == 'null') return null;
+    return _safeErrorCodePattern.hasMatch(trimmed) ? trimmed : 'source_error';
+  }
+
+  static String? _extractSanitizedErrorCodeFromBody(List<int> bodyBytes) {
+    try {
+      final decoded = jsonDecode(utf8.decode(bodyBytes, allowMalformed: true));
+      if (decoded is Map<Object?, Object?>) {
+        final raw = decoded['errorCode'];
+        if (raw is String) return _sanitizeErrorCode(raw);
+        if (raw is num) return 'http_${raw.toInt()}';
+      }
+    } catch (_) {
+      // Ignore unparseable body and return generic HTTP code.
+    }
+    return null;
+  }
 }

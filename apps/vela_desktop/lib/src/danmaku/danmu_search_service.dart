@@ -19,6 +19,9 @@ class DanmuSearchService {
     required Duration deadline,
     required Duration episodeDeadline,
   }) async {
+    if (_policy.isAutoDispatchPaused || !_policy.isCurrent(generation)) {
+      return const <DanmuEpisodeCandidate>[];
+    }
     // Fan out over the whole "title x server" matrix: with two titles and the
     // default local + proxy pair this used to cost 4 serial 15 s timeouts.
     final queries = <({String title, DanmuServer server})>[
@@ -41,6 +44,10 @@ class DanmuSearchService {
         );
       }),
     );
+
+    if (_policy.isAutoDispatchPaused || !_policy.isCurrent(generation)) {
+      return const <DanmuEpisodeCandidate>[];
+    }
 
     final found = <({DanmuServer server, DanmuAnimeSearchResult anime})>[];
     final seen = <String>{};
@@ -91,6 +98,10 @@ class DanmuSearchService {
     for (final entry in pool) {
       final title = DanmuSearchTerms.cleanProviderTitle(entry.anime.animeTitle).toLowerCase();
       (aliasesByTitle[title] ??= {}).addAll(entry.anime.aliases);
+    }
+
+    if (_policy.isAutoDispatchPaused || !_policy.isCurrent(generation)) {
+      return const <DanmuEpisodeCandidate>[];
     }
 
     final episodeOutcomes = await Future.wait(
@@ -190,7 +201,7 @@ class DanmuSearchService {
     void Function(List<DanmuAnimeSearchResult> batch)? onPartialResults,
   }) async {
     final trimmed = keyword.trim();
-    if (_servers.isEmpty || trimmed.isEmpty) {
+    if (_servers.isEmpty || trimmed.isEmpty || _policy.isAutoDispatchPaused) {
       return const <DanmuAnimeSearchResult>[];
     }
     final generation = _policy.generation;
@@ -261,7 +272,7 @@ class DanmuSearchService {
     String? server,
   }) async {
     final trimmed = bangumiId.trim();
-    if (_servers.isEmpty || trimmed.isEmpty) {
+    if (_servers.isEmpty || trimmed.isEmpty || _policy.isAutoDispatchPaused) {
       return const <DanmuEpisodeInfo>[];
     }
     final target = (server != null && server.trim().isNotEmpty)
