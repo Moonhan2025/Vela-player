@@ -48,6 +48,15 @@ final class AppearanceStore {
   Future<void> setHomeAmbientTintEnabled(bool enabled) =>
       _update((current) => current.copyWith(homeAmbientTintEnabled: enabled));
 
+  Future<void> setHomeLayoutMode(HomeLayoutMode mode) =>
+      _update((current) => current.copyWith(homeLayoutMode: mode));
+
+  Future<void> setDefaultStartTab(WorkspaceStartTab tab) =>
+      _update((current) => current.copyWith(defaultStartTab: tab));
+
+  Future<void> setMinimalHideTopBar(bool enabled) =>
+      _update((current) => current.copyWith(minimalHideTopBar: enabled));
+
   /// Re-reads the persisted preferences after a `.vela-profile` import.
   Future<void> reload() async {
     final saved = await _store.read();

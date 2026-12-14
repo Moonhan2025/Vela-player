@@ -714,6 +714,33 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
         );
       }
     },
+    onHomeLayoutModeChanged: (mode) {
+      if (store != null) {
+        unawaited(store.setHomeLayoutMode(mode));
+      } else {
+        _updateTemporaryAppearance(
+          _temporaryAppearance.value.copyWith(homeLayoutMode: mode),
+        );
+      }
+    },
+    onDefaultStartTabChanged: (tab) {
+      if (store != null) {
+        unawaited(store.setDefaultStartTab(tab));
+      } else {
+        _updateTemporaryAppearance(
+          _temporaryAppearance.value.copyWith(defaultStartTab: tab),
+        );
+      }
+    },
+    onMinimalHideTopBarChanged: (enabled) {
+      if (store != null) {
+        unawaited(store.setMinimalHideTopBar(enabled));
+      } else {
+        _updateTemporaryAppearance(
+          _temporaryAppearance.value.copyWith(minimalHideTopBar: enabled),
+        );
+      }
+    },
   );
 
   void _updateTemporaryAppearance(AppearancePreferences preferences) {

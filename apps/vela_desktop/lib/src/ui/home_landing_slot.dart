@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io' show File;
 
 import 'package:flutter/foundation.dart' show ValueListenable;
@@ -5,9 +6,18 @@ import 'package:flutter/widgets.dart';
 import 'package:vela_core/vela_core.dart';
 
 import '../app/vela_player_controller.dart';
+import 'appearance_tokens_ext.dart';
 import 'empty_stage_home.dart';
+import 'shell/workspace_shell_coordinator.dart';
+import 'workspace/workspace.dart';
 
-/// The home view mounted by the shell when no media is visible.
+/// The workspace landing view mounted by the shell when no media is visible.
+///
+/// Renders [EmptyStageHome] when on [WorkspaceTab.home] with an empty catalog
+/// (zero series and zero source endpoints), preserving the startup flying mark
+/// slot, drop-to-play, and legacy recent-watch fallback. Once sources or
+/// cataloged series exist (or when switching to `番剧库` / `片源`), renders
+/// the W5 decoupled workspace views below the 48px [WorkspaceTopBar].
 class HomeLandingSlot extends StatelessWidget {
   const HomeLandingSlot({
     super.key,
@@ -18,6 +28,8 @@ class HomeLandingSlot extends StatelessWidget {
     required this.hideBrandMark,
     required this.onOpenControlCenter,
     this.ambientTintArgb,
+    this.workspaceCoordinator,
+    this.onImportTap,
   });
 
   final VelaPlayerController controller;
@@ -27,24 +39,135 @@ class HomeLandingSlot extends StatelessWidget {
   final bool hideBrandMark;
   final VoidCallback onOpenControlCenter;
   final ValueListenable<int?>? ambientTintArgb;
+  final WorkspaceShellCoordinator? workspaceCoordinator;
+  final VoidCallback? onImportTap;
 
   @override
   Widget build(BuildContext context) {
     return ValueListenableBuilder<AppearancePreferences>(
       valueListenable: appearance,
-      builder: (context, appearance, _) => ValueListenableBuilder(
+      builder: (context, prefs, _) {
+        final ws = workspaceCoordinator;
+        if (ws == null) {
+          return _buildLegacyEmptyHome(prefs);
+        }
+        return ListenableBuilder(
+          listenable: ws,
+          builder: (context, _) {
+            if (ws.activeTab == WorkspaceTab.home && ws.isCatalogEmpty) {
+              return _buildLegacyEmptyHome(prefs);
+            }
+            final inheritedScope =
+                context.dependOnInheritedWidgetOfExactType<VelaAppearanceScope>();
+            final tokens = inheritedScope?.tokens ??
+                VelaVisualTokens.fromPreferences(
+                  prefs,
+                  runtimePreferences:
+                      controller.runtimePreferencesListenable.value,
+                );
+            final topInset =
+                prefs.minimalHideTopBar ? 0.0 : WorkspaceTopBar.barHeight;
+            final content = switch (ws.activeTab) {
+              WorkspaceTab.home => WorkspaceHomeView(
+                layoutMode: prefs.homeLayoutMode,
+                continueItems: ws.continueItems,
+                libraryItems: ws.libraryItems,
+                heroItems: ws.heroItems,
+                selectedHeroIndex: ws.selectedHeroIndex,
+                onSelectHeroIndex: ws.selectHeroIndex,
+                onPlayContinue: (item) =>
+                    unawaited(ws.playSeries(item.seriesCanonicalId)),
+                onOpenContinueDrawer: (item) =>
+                    unawaited(ws.openSeriesDrawer(item.seriesCanonicalId)),
+                onPlaySeries: (item) => unawaited(
+                  ws.playSeries(item.canonicalId, isMovie: item.isMovie),
+                ),
+                onOpenSeriesDrawer: (item) =>
+                    unawaited(ws.openSeriesDrawer(item.canonicalId)),
+                onPlayHero: (item) =>
+                    unawaited(ws.playSeries(item.seriesCanonicalId)),
+                onOpenHeroDrawer: (item) =>
+                    unawaited(ws.openSeriesDrawer(item.seriesCanonicalId)),
+                onRetryUnavailable: (item) =>
+                    unawaited(ws.retryUnavailableSeries(item)),
+                onViewAllLibrary: () => ws.selectTab(WorkspaceTab.library),
+                onImportTap: onImportTap,
+                onOpenSourcesTap: () => ws.selectTab(WorkspaceTab.sources),
+                heroBackdropBuilder:
+                    controller.workspaceLibrary.heroBackdropBuilder,
+              ),
+              WorkspaceTab.library => WorkspaceLibraryView(
+                items: ws.libraryItems,
+                hasNetworkSources: ws.hasNetworkSources,
+                activeFilter: ws.libraryFilter,
+                onFilterChanged: ws.setLibraryFilter,
+                sort: ws.librarySort,
+                onSortChanged: ws.setLibrarySort,
+                viewMode: ws.libraryViewMode,
+                onViewModeChanged: ws.setLibraryViewMode,
+                onPlaySeries: (item) => unawaited(
+                  ws.playSeries(item.canonicalId, isMovie: item.isMovie),
+                ),
+                onOpenDrawer: (item) =>
+                    unawaited(ws.openSeriesDrawer(item.canonicalId)),
+                onRetryUnavailable: (item) =>
+                    unawaited(ws.retryUnavailableSeries(item)),
+                onImportTap: onImportTap,
+              ),
+              WorkspaceTab.sources => WorkspaceSourcesView(
+                endpoints: ws.endpointModels,
+                selectedEndpointId: ws.selectedEndpointId,
+                onSelectEndpoint: ws.selectEndpoint,
+                onSaveEndpoint: (draft) =>
+                    unawaited(ws.saveEndpointDraft(draft)),
+                onRemoveEndpoint: (id) => unawaited(ws.removeEndpoint(id)),
+                onToggleEndpointEnabled: (id, enabled) =>
+                    unawaited(ws.toggleEndpointEnabled(id, enabled)),
+                onTestConnection: (id) =>
+                    unawaited(ws.testEndpointConnection(id)),
+                onScanEndpoint: (id) => unawaited(ws.scanEndpoint(id)),
+                onCancelScan: (id) => unawaited(ws.cancelEndpointScan(id)),
+                onScanAll: ws.endpointModels.isEmpty
+                    ? null
+                    : () => unawaited(ws.scanAllEndpoints()),
+                onPickLocalDirectory: ws.pickLocalDirectory,
+                onPlayPreviewSeries: (item) => unawaited(
+                  ws.playSeries(item.canonicalId, isMovie: item.isMovie),
+                ),
+                onOpenPreviewDrawer: (item) =>
+                    unawaited(ws.openSeriesDrawer(item.canonicalId)),
+                onViewLibraryForEndpoint: ws.viewLibraryForEndpoint,
+              ),
+            };
+            final masked = ColoredBox(
+              key: const ValueKey<String>('workspace-stage-mask'),
+              color: tokens.stageMaskColor,
+              child: Padding(
+                padding: EdgeInsets.only(top: topInset),
+                child: content,
+              ),
+            );
+            return inheritedScope == null
+                ? VelaAppearanceScope(tokens: tokens, child: masked)
+                : masked;
+          },
+        );
+      },
+    );
+  }
+
+  Widget _buildLegacyEmptyHome(AppearancePreferences prefs) =>
+      ValueListenableBuilder<Map<String, File>>(
         valueListenable: thumbnails,
-        builder: (context, thumbnails, _) => EmptyStageHome(
+        builder: (context, thumbs, _) => EmptyStageHome(
           controller: controller,
-          thumbnails: thumbnails,
-          backgroundTexture: appearance.backgroundTexture,
-          appearancePreferences: appearance,
+          thumbnails: thumbs,
+          backgroundTexture: prefs.backgroundTexture,
+          appearancePreferences: prefs,
           ambientTintArgb: ambientTintArgb,
           brandMarkKey: brandMarkKey,
           hideBrandMark: hideBrandMark,
           onOpenControlCenter: onOpenControlCenter,
         ),
-      ),
-    );
-  }
+      );
 }

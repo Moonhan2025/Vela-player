@@ -36,7 +36,7 @@ void main(List<String> args) {
     scheduleStartupBatch: session == null ? null : Timer.new,
   );
   if (kVelaTestBridgeEnabled) {
-    unawaited(VelaTestBridge(controller).start());
+    unawaited(VelaTestBridge(controller, appearanceStore: appearance).start());
   }
   // Kick off independent store reads concurrently while the boot gate checks
   // the environment; each store's load() is idempotent and shares its Future.

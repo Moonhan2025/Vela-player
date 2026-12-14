@@ -25,6 +25,7 @@ final class ShellShortcutDispatcher {
     required this.isDanmakuFocused,
     required this.isCommandPaletteOpen,
     required this.isControlCenterOpen,
+    this.isSeriesDrawerOpen = _defaultFalse,
     required this.isQueueDrawerOpen,
     required this.isSearchDialogOpen,
     required this.isOsdPopoverOpen,
@@ -33,6 +34,7 @@ final class ShellShortcutDispatcher {
     required this.onCloseCommandPalette,
     required this.onToggleCommandPalette,
     required this.onCloseControlCenter,
+    this.onCloseSeriesDrawer,
     required this.onToggleDiagnosticsCenter,
     required this.onCloseOsdPopover,
     required this.onCloseEpisodeQueue,
@@ -42,12 +44,15 @@ final class ShellShortcutDispatcher {
     required this.onSpeedBoostChanged,
   });
 
+  static bool _defaultFalse() => false;
+
   final VelaPlayerController Function() readController;
   final ShortcutCoordinator Function() readShortcuts;
   final bool Function() isTextInputFocused;
   final bool Function() isDanmakuFocused;
   final bool Function() isCommandPaletteOpen;
   final bool Function() isControlCenterOpen;
+  final bool Function() isSeriesDrawerOpen;
   final bool Function() isQueueDrawerOpen;
   final bool Function() isSearchDialogOpen;
   final bool Function() isOsdPopoverOpen;
@@ -56,6 +61,7 @@ final class ShellShortcutDispatcher {
   final VoidCallback onCloseCommandPalette;
   final VoidCallback onToggleCommandPalette;
   final VoidCallback onCloseControlCenter;
+  final VoidCallback? onCloseSeriesDrawer;
   final VoidCallback onToggleDiagnosticsCenter;
   final VoidCallback onCloseOsdPopover;
   final VoidCallback onCloseEpisodeQueue;
@@ -167,6 +173,8 @@ final class ShellShortcutDispatcher {
       } else {
         onCloseControlCenter();
       }
+    } else if (isSeriesDrawerOpen()) {
+      onCloseSeriesDrawer?.call();
     } else if (isOsdPopoverOpen()) {
       onCloseOsdPopover();
       if (textInputFocused && !isDanmakuFocused()) {
@@ -258,6 +266,11 @@ final class ShellShortcutDispatcher {
     final diagnosticsOverOsdInput = controlCenterOpen && danmakuFocused;
     if (editing && !diagnosticsOverOsdInput) return KeyEventResult.ignored;
     if (controlCenterOpen &&
+        action != ShortcutAction.openDiagnostics &&
+        action != ShortcutAction.openCommandPalette) {
+      return KeyEventResult.ignored;
+    }
+    if (isSeriesDrawerOpen() &&
         action != ShortcutAction.openDiagnostics &&
         action != ShortcutAction.openCommandPalette) {
       return KeyEventResult.ignored;
@@ -397,6 +410,7 @@ final class ShellShortcutDispatcher {
         !ctrl.mediaVisible ||
         isControlCenterOpen() ||
         isCommandPaletteOpen() ||
+        isSeriesDrawerOpen() ||
         isQueueDrawerOpen() ||
         isSearchDialogOpen() ||
         isOsdPopoverOpen() ||

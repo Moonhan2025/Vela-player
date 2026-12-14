@@ -44,8 +44,10 @@ import 'shell/shell_command_palette_helper.dart';
 import 'shell/shell_cursor_controller.dart';
 import 'shell/shell_shortcut_dispatcher.dart';
 import 'shell/shell_stage_badges.dart';
+import 'shell/workspace_shell_coordinator.dart';
 import 'vela_startup_splash.dart';
 import 'vela_toast.dart';
+import 'workspace/workspace.dart';
 
 /// Main Stage 1 desktop player shell hosting the Plan B transparent stage,
 /// opaque `#0D0D0D` empty home, 120Hz+ danmaku canvas, frosted OSD, and the
@@ -65,6 +67,7 @@ class VelaShellPage extends StatefulWidget {
     this.profileBackupService,
     this.profileExportPicker,
     this.profileImportPicker,
+    this.localDirectoryPicker,
   });
 
   final VelaPlayerController controller;
@@ -82,6 +85,7 @@ class VelaShellPage extends StatefulWidget {
   final VelaProfileBackupService? profileBackupService;
   final Future<String?> Function()? profileExportPicker;
   final Future<String?> Function()? profileImportPicker;
+  final Future<String?> Function()? localDirectoryPicker;
 
   @override
   State<VelaShellPage> createState() => _VelaShellPageState();
@@ -149,6 +153,13 @@ class _VelaShellPageState extends State<VelaShellPage>
   double? _lastScheduledDpr;
   bool? _lastScheduledVisible;
 
+  late final WorkspaceShellCoordinator _workspaceCoordinator =
+      WorkspaceShellCoordinator(
+        controller: widget.controller,
+        appearanceStore: _appearance,
+        localDirectoryPicker: widget.localDirectoryPicker,
+      );
+
   late final ShellShortcutDispatcher _shortcutDispatcher =
       ShellShortcutDispatcher(
         readController: () => widget.controller,
@@ -157,6 +168,9 @@ class _VelaShellPageState extends State<VelaShellPage>
         isDanmakuFocused: () => _danmakuFocusNode.hasFocus,
         isCommandPaletteOpen: () => _commandPaletteOpen,
         isControlCenterOpen: () => _controlCenterOpen,
+        isSeriesDrawerOpen: () =>
+            !widget.controller.mediaVisible &&
+            _workspaceCoordinator.isDrawerOpen,
         isQueueDrawerOpen: () => _queueDrawerOpen,
         isSearchDialogOpen: () => _searchDialogOpen,
         isOsdPopoverOpen: () => _osdPopover.isOpen,
@@ -165,6 +179,7 @@ class _VelaShellPageState extends State<VelaShellPage>
         onCloseCommandPalette: _closeCommandPalette,
         onToggleCommandPalette: _toggleCommandPalette,
         onCloseControlCenter: _closeControlCenter,
+        onCloseSeriesDrawer: _closeSeriesDrawer,
         onToggleDiagnosticsCenter: _toggleDiagnosticsCenter,
         onCloseOsdPopover: _osdPopover.close,
         onCloseEpisodeQueue: _closeEpisodeQueue,
@@ -218,6 +233,7 @@ class _VelaShellPageState extends State<VelaShellPage>
     super.initState();
     unawaited(_shortcuts.load());
     unawaited(_appearance.load());
+    _workspaceCoordinator.attach();
     _initImeGuard();
     _initCursorController();
     _initThumbnailService();
@@ -257,6 +273,7 @@ class _VelaShellPageState extends State<VelaShellPage>
       }
       if (!mounted) return;
       _syncImeWithFocus();
+      _workspaceCoordinator.scheduleInitialSync();
       unawaited(widget.controller.danmakuBlockRuleStore.load());
       if (_splashDone && widget.startupArgs.isEmpty) {
         unawaited(_warmUpAfterSkippedSplash());
@@ -357,6 +374,13 @@ class _VelaShellPageState extends State<VelaShellPage>
       _initCursorController();
       _syncPlaybackCursor();
     }
+    if (oldWidget.controller != widget.controller ||
+        oldWidget.appearanceStore != widget.appearanceStore) {
+      _workspaceCoordinator.rebind(
+        controller: widget.controller,
+        appearanceStore: _appearance,
+      );
+    }
     if (oldWidget.controller != widget.controller) {
       final previous = oldWidget.controller;
       final current = widget.controller;
@@ -423,6 +447,7 @@ class _VelaShellPageState extends State<VelaShellPage>
     _osdHideTimer?.cancel();
     _osdVisible.dispose();
     _homeCovers.dispose();
+    _workspaceCoordinator.dispose();
     _shortcutDispatcher.dispose();
     _statsOverlayMode.removeListener(_syncFrameTicker);
     widget.controller.observeTelemetry(false);
@@ -454,6 +479,9 @@ class _VelaShellPageState extends State<VelaShellPage>
     final isPlaying = widget.controller.playbackState.isPlaying;
     _homeCovers.syncRecentCover(wasMediaVisible: _lastMediaVisible);
     _homeCovers.persistRecentTitle();
+    if (mediaVisible) {
+      _workspaceCoordinator.closeDrawer();
+    }
     if (!mediaVisible &&
         _statsOverlayMode.value != MediaStatsOverlayMode.hidden) {
       _statsOverlayMode.value = MediaStatsOverlayMode.hidden;
@@ -737,6 +765,14 @@ class _VelaShellPageState extends State<VelaShellPage>
     }
   }
 
+  void _closeSeriesDrawer() {
+    if (!_workspaceCoordinator.isDrawerOpen) return;
+    _workspaceCoordinator.closeDrawer();
+    if (mounted) {
+      _shellFocusNode.requestFocus();
+    }
+  }
+
   /// Opens the centered "Vela 控制中心" on [section].
   ///
   /// Mirrors the old drawer handshake: the floating OSD card and the episode
@@ -920,6 +956,7 @@ class _VelaShellPageState extends State<VelaShellPage>
       _osdPopover.isOpen ||
       _controlCenterOpen ||
       _commandPaletteOpen ||
+      (!widget.controller.mediaVisible && _workspaceCoordinator.isDrawerOpen) ||
       _queueDrawerOpen ||
       _searchDialogOpen ||
       _isPlaybackEndPageVisible(widget.controller);
@@ -1072,37 +1109,124 @@ class _VelaShellPageState extends State<VelaShellPage>
                   top: 0,
                   left: 0,
                   right: 0,
-                  child: ValueListenableBuilder<bool>(
-                    valueListenable: _osdVisible,
-                    child: CustomTitleBar(
-                      controller: ctrl,
-                      onBlankTap: () => _osdPopover.close(),
-                      onBarHover: _bumpOsdVisibility,
-                      onOpenInAppUpdate: () => _openControlCenter(
-                        ControlCenterSection.updatesAndDiagnostics,
-                      ),
-                    ),
-                    builder: (context, visible, titleBar) {
-                      final show = visible || !ctrl.mediaVisible;
-                      return IgnorePointer(
-                        key: const ValueKey<String>('shell-title-bar-hit'),
-                        ignoring: !show,
-                        child: AnimatedSlide(
-                          offset: show ? Offset.zero : const Offset(0, -1.1),
-                          duration: const Duration(milliseconds: 220),
-                          curve: Curves.easeOutCubic,
-                          child: AnimatedOpacity(
-                            key: const ValueKey<String>('shell-title-bar-opacity'),
-                            opacity: show ? 1.0 : 0.0,
-                            duration: const Duration(milliseconds: 180),
-                            curve: Curves.easeOutCubic,
-                            child: titleBar,
+                  child: ctrl.mediaVisible
+                      ? ValueListenableBuilder<bool>(
+                          valueListenable: _osdVisible,
+                          child: CustomTitleBar(
+                            controller: ctrl,
+                            onBlankTap: () => _osdPopover.close(),
+                            onBarHover: _bumpOsdVisibility,
+                            onOpenInAppUpdate: () => _openControlCenter(
+                              ControlCenterSection.updatesAndDiagnostics,
+                            ),
+                          ),
+                          builder: (context, visible, titleBar) {
+                            final show = visible || !ctrl.mediaVisible;
+                            return IgnorePointer(
+                              key: const ValueKey<String>(
+                                'shell-title-bar-hit',
+                              ),
+                              ignoring: !show,
+                              child: AnimatedSlide(
+                                offset: show
+                                    ? Offset.zero
+                                    : const Offset(0, -1.1),
+                                duration: const Duration(milliseconds: 220),
+                                curve: Curves.easeOutCubic,
+                                child: AnimatedOpacity(
+                                  key: const ValueKey<String>(
+                                    'shell-title-bar-opacity',
+                                  ),
+                                  opacity: show ? 1.0 : 0.0,
+                                  duration: const Duration(milliseconds: 180),
+                                  curve: Curves.easeOutCubic,
+                                  child: titleBar,
+                                ),
+                              ),
+                            );
+                          },
+                        )
+                      : ValueListenableBuilder<AppearancePreferences>(
+                          valueListenable: _appearance.preferencesListenable,
+                          builder: (context, appearance, _) => ListenableBuilder(
+                            listenable: _workspaceCoordinator,
+                            builder: (context, _) => WorkspaceTopBar(
+                              activeTab: _workspaceCoordinator.activeTab,
+                              onTabSelected: _workspaceCoordinator.selectTab,
+                              onSearchTap: _openCommandPalette,
+                              onImportTap: () => unawaited(
+                                _workspaceCoordinator.openImportDialog(context),
+                              ),
+                              onOpenSettings: () => _openControlCenter(
+                                ControlCenterSection.playback,
+                              ),
+                              onBeginWindowDrag: () =>
+                                  unawaited(ctrl.beginWindowDrag()),
+                              onMinimizeWindow: () =>
+                                  unawaited(ctrl.minimizeWindow()),
+                              onToggleMaximize: () =>
+                                  unawaited(ctrl.toggleMaximizeWindow()),
+                              onCloseWindow: () =>
+                                  unawaited(ctrl.closeWindow()),
+                              isMaximized: ctrl.windowState.isMaximized,
+                              isFullscreen: ctrl.windowState.isFullscreen,
+                              minimalHideTopBar: appearance.minimalHideTopBar,
+                            ),
                           ),
                         ),
-                      );
-                    },
-                  ),
                 ),
+                if (!ctrl.mediaVisible)
+                  Positioned.fill(
+                    child: ListenableBuilder(
+                      listenable: _workspaceCoordinator,
+                      builder: (context, _) => Stack(
+                        fit: StackFit.expand,
+                        children: <Widget>[
+                          WorkspaceSeriesDrawer(
+                            isOpen: _workspaceCoordinator.isDrawerOpen,
+                            model: _workspaceCoordinator.drawerModel,
+                            topOffset: WorkspaceTopBar.barHeight,
+                            closeOnEscape:
+                                !_commandPaletteOpen && !_controlCenterOpen,
+                            onClose: _closeSeriesDrawer,
+                            onPrimaryPlay: (model) => unawaited(
+                              _workspaceCoordinator.playDrawerPrimary(model),
+                            ),
+                            onPlayEpisode: (ep) => unawaited(
+                              _workspaceCoordinator.playDrawerEpisode(ep),
+                            ),
+                            onPlayFromFirst: (model) => unawaited(
+                              _workspaceCoordinator.playDrawerFromFirst(model),
+                            ),
+                            onSelectSource: (key) => unawaited(
+                              _workspaceCoordinator.selectDrawerSource(key),
+                            ),
+                            onPreferenceChanged: (pref) => unawaited(
+                              _workspaceCoordinator.saveSeriesPreference(pref),
+                            ),
+                            onRebindBangumi: (model) => unawaited(
+                              _workspaceCoordinator.openRebindBangumiDialog(
+                                context,
+                                model,
+                              ),
+                            ),
+                            onMergeSeries: (model) => unawaited(
+                              _workspaceCoordinator.openMergeSeriesDialog(
+                                context,
+                                model,
+                              ),
+                            ),
+                            onRevertMerge: (model) => unawaited(
+                              _workspaceCoordinator.revertDrawerMerge(model),
+                            ),
+                            onRefreshDanmaku: (model) => unawaited(
+                              _workspaceCoordinator.refreshDrawerDanmaku(model),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
                 // Centered split control centre (M5a). Mounted above the whole
                 // stage/title bar instead of the old right-hand drawers; it
                 // owns its own focus scope and is the single settings entry.
@@ -1167,11 +1291,25 @@ class _VelaShellPageState extends State<VelaShellPage>
                 if (_commandPaletteOpen)
                   Positioned.fill(
                     child: CommandPaletteOverlay(
-                      entries: buildShellCommandPaletteEntries(ctrl),
+                      entries: buildShellCommandPaletteEntries(
+                        ctrl,
+                        seriesItems: _workspaceCoordinator.paletteSeries,
+                        sourceItems: _workspaceCoordinator.paletteSources,
+                      ),
                       onSelected: (entry) => handleShellCommandPaletteSelected(
                         controller: ctrl,
                         entry: entry,
                         onOpenControlCenter: _openControlCenter,
+                        onOpenSeries: (canonicalId) => unawaited(
+                          _workspaceCoordinator.openSeriesFromCommandPalette(
+                            canonicalId,
+                          ),
+                        ),
+                        onOpenSource: (endpointId) => unawaited(
+                          _workspaceCoordinator.openSourceFromCommandPalette(
+                            endpointId,
+                          ),
+                        ),
                       ),
                       onClose: _closeCommandPalette,
                     ),
@@ -1242,6 +1380,9 @@ class _VelaShellPageState extends State<VelaShellPage>
               hideBrandMark: !_splashDone,
               onOpenControlCenter: () =>
                   _openControlCenter(ControlCenterSection.playback),
+              workspaceCoordinator: _workspaceCoordinator,
+              onImportTap: () =>
+                  unawaited(_workspaceCoordinator.openImportDialog(context)),
             );
           },
           playbackBuilder: (context) => _buildPlaybackStage(ctrl),

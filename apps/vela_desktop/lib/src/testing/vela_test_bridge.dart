@@ -2,9 +2,11 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show ValueListenable, immutable;
 import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
 
+import '../app/appearance_store.dart';
 import '../app/vela_player_controller.dart';
 import '../media/local_file_media_source_provider.dart';
 
@@ -12,10 +14,69 @@ export '../app/vela_player_controller.dart' show kVelaTestBridgeEnabled;
 
 typedef _Json = Map<String, Object?>;
 
+/// Lightweight in-memory workspace state snapshot projected to [VelaTestBridge]
+/// `/state` with strictly bounded primitives (never URIs, paths, or titles).
+@immutable
+final class WorkspaceBridgeState {
+  const WorkspaceBridgeState({
+    this.activeTab = 'home',
+    this.seriesDrawerOpen = false,
+    this.endpointCount = 0,
+    this.remoteEndpointCount = 0,
+    this.seriesCount = 0,
+    this.scanning = false,
+    this.endpointProtocols = const <String, MediaSourceProtocol>{},
+  });
+
+  static const initial = WorkspaceBridgeState();
+
+  final String activeTab;
+  final bool seriesDrawerOpen;
+  final int endpointCount;
+  final int remoteEndpointCount;
+  final int seriesCount;
+  final bool scanning;
+
+  /// Internal-only lookup used to map an active remote source's endpointId to
+  /// its bounded protocol enum name without querying SQLite. Never serialized.
+  final Map<String, MediaSourceProtocol> endpointProtocols;
+}
+
 final class VelaTestBridge {
-  VelaTestBridge(this.controller);
+  VelaTestBridge(
+    this.controller, {
+    this.appearanceStore,
+    this.workspaceState,
+  });
+
+  static final _attachedWorkspaceStates =
+      Expando<ValueListenable<WorkspaceBridgeState>>('qa-workspace-state');
+  static final _attachedAppearanceStores =
+      Expando<AppearanceStore>('qa-appearance-store');
+
+  static void attachWorkspaceProbe(
+    VelaPlayerController controller, {
+    required ValueListenable<WorkspaceBridgeState> workspaceState,
+    AppearanceStore? appearanceStore,
+  }) {
+    _attachedWorkspaceStates[controller] = workspaceState;
+    if (appearanceStore != null) {
+      _attachedAppearanceStores[controller] = appearanceStore;
+    }
+  }
+
+  static void detachWorkspaceProbe(
+    VelaPlayerController controller,
+    ValueListenable<WorkspaceBridgeState> workspaceState,
+  ) {
+    if (identical(_attachedWorkspaceStates[controller], workspaceState)) {
+      _attachedWorkspaceStates[controller] = null;
+    }
+  }
 
   final VelaPlayerController controller;
+  final AppearanceStore? appearanceStore;
+  final ValueListenable<WorkspaceBridgeState>? workspaceState;
   HttpServer? _server;
   Future<void>? _starting;
   bool _closed = false;
@@ -124,6 +185,40 @@ final class VelaTestBridge {
     final timing = c.library?.timing.snapshot();
     final peak = RegExp(r'\btarget-peak=(auto|[0-9]+)(?: |$)')
         .firstMatch(c.displayDiagnostics)?.group(1);
+    final ws = workspaceState?.value ??
+        _attachedWorkspaceStates[c]?.value ??
+        WorkspaceBridgeState.initial;
+    final appearance = (appearanceStore ?? _attachedAppearanceStores[c])
+            ?.preferences ??
+        AppearancePreferences.defaults;
+    final activeSession = c.multiSourcePlayback.activeSessionNotifier.value;
+    final activeSource =
+        activeSession?.activeSource ?? c.multiSourcePlayback.activeSource;
+    final hasActiveSession =
+        activeSession != null || c.multiSourcePlayback.hasActiveSession;
+    String? resolveSourceProtocol() {
+      if (activeSource == null) return null;
+      if (activeSource.kind == MediaSourceKind.localFile) {
+        return MediaSourceProtocol.localDirectory.name;
+      }
+      var proto = ws.endpointProtocols[activeSource.endpointId];
+      if (proto == null) {
+        final reporter = c.workspaceLibrary.cachedReporterForEndpointId(
+          activeSource.endpointId,
+        );
+        if (reporter is RemoteMediaSourceAdapter) {
+          proto = (reporter as RemoteMediaSourceAdapter).endpoint.protocol;
+        }
+      }
+      return switch (proto) {
+        MediaSourceProtocol.localDirectory ||
+        MediaSourceProtocol.webdav ||
+        MediaSourceProtocol.emby ||
+        MediaSourceProtocol.jellyfin => proto!.name,
+        null => null,
+      };
+    }
+
     String? driver(String current, String fallback) {
       final name = current.isEmpty ? fallback : current;
       const drivers = {
@@ -173,6 +268,26 @@ final class VelaTestBridge {
         'historyReady': timing?.historyReadyMs != null,
         'failed': timing?.libraryFailure != null,
         'metadataRevision': c.displayInfoCoordinator.homeMetadataRevision,
+      },
+      'workspace': {
+        'activeTab': const {'home', 'library', 'sources'}.contains(ws.activeTab)
+            ? ws.activeTab
+            : 'home',
+        'homeLayoutMode': appearance.homeLayoutMode.name,
+        'minimalHideTopBar': appearance.minimalHideTopBar,
+        'seriesDrawerOpen': ws.seriesDrawerOpen,
+        'endpointCount': ws.endpointCount,
+        'remoteEndpointCount': ws.remoteEndpointCount,
+        'seriesCount': ws.seriesCount,
+        'scanning': ws.scanning,
+      },
+      'sourcePlayback': {
+        'hasActiveSession': hasActiveSession,
+        'protocol': resolveSourceProtocol(),
+        'candidateCount': activeSession?.candidates.length ?? 0,
+        'failedSourceCount': activeSession?.failedSources.length ?? 0,
+        'watchedMs': activeSession?.watchedMs ?? c.multiSourcePlayback.activeWatchedMs,
+        'eligible': activeSession?.eligible ?? c.multiSourcePlayback.isCurrentWatchEligible,
       },
     };
   }
