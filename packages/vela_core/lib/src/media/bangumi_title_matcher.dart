@@ -644,7 +644,8 @@ class BangumiTitleMatcher {
 
   static final _rootA = RegExp(r'√\s*A\b|\bRoot\s+A\b', caseSensitive: false);
   static final _edition = RegExp(
-    r'(?:^|[\s.:\-])(re|ova|oad|sp)(?=$|[\s.:\-]|\d)|'
+    r'[\s.:\-](re)(?=$|[\s.:\-]|\d)|'
+    r'(?:^|[\s.:\-])(ova|oad|sp)(?=$|[\s.:\-]|\d)|'
     r'\b(?:part|cour)\s*(\d+)\b',
     caseSensitive: false,
   );
@@ -657,7 +658,12 @@ class BangumiTitleMatcher {
     if (MediaTitleSanitizer.hasMovieHint(title)) 'movie',
     if (_rootA.hasMatch(title)) 'root-a',
     for (final m in _edition.allMatches(title))
-      if (m[1] != null) m[1]!.toLowerCase() else 'part-${m[2]}',
+      if (m[1] != null)
+        m[1]!.toLowerCase()
+      else if (m[2] != null)
+        m[2]!.toLowerCase()
+      else
+        'part-${m[3]}',
   };
 
   static double _scoreTitleVariant(

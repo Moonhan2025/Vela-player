@@ -122,6 +122,19 @@ void main() {
     expect(score('Tokyo Ghoul II', 'Tokyo Ghoul Ⅱ'), greaterThanOrEqualTo(.78));
     expect(score('Tokyo Ghoul', 'Tokyo Ghoul A'), lessThan(.78));
     expect(score('Tokyo Ghoul', 'Tokyo Ghoul:re', aliases: ['Tokyo Ghoul']), lessThan(.65));
+    expect(
+      BangumiTitleMatcher.scoreCandidate(
+        cleanQuery: 'ReZERO Starting Life in Another World',
+        querySeasonNumber: 4,
+        candidate: const BangumiSubjectCandidate(
+          id: 547888,
+          name: 'Re:ゼロから始める異世界生活 4th season 喪失編',
+          nameCn: 'Re：从零开始的异世界生活 第四季 丧失篇',
+          aliases: ['Re:ZERO -Starting Life in Another World- Season 4'],
+        ),
+      ),
+      greaterThanOrEqualTo(.78),
+    );
     expect(score('Tokyo Ghoul OAD', 'Tokyo Ghoul OVA'), lessThan(.65));
     expect(score('Tokyo Ghoul Part 2', 'Tokyo Ghoul Cour 1'), lessThan(.65));
   });
