@@ -43,7 +43,7 @@ flutter build windows --release --dart-define=VELA_TEST_BRIDGE=true
 - `vela_package_audit` 扫描 targetDir（默认 Release），不跟随链接，发现链接也报 FAIL。runGates 另跑仓库 SQLite 与 uosc 门禁，脚本自带夹具及默认路径。
 - `vela_state` 在 QA 进程就绪后查询。未启用桥或还在启动时返回 bridge_unavailable。除 Stage 1 字段外，增量返回只读有限原语节点 `workspace`（`activeTab`、`homeLayoutMode`、`minimalHideTopBar`、`seriesDrawerOpen`、`endpointCount`、`remoteEndpointCount`、`seriesCount`、`scanning`）与 `sourcePlayback`（`hasActiveSession`、`protocol`、`candidateCount`、`failedSourceCount`、`watchedMs`、`eligible`），严禁暴露 URI、路径、凭据或标题。
 - `vela_action` 使用 action 和对应字段。open_media 传本地绝对 path，seek_ms 传 ms，set_quality_slot 传 slot，set_rate 传 rate。close_media、play_pause、toggle_fullscreen、poll_telemetry 无附加参数。等待示例 `{"action":"wait_until","field":"mediaVisible","equals":true,"timeoutMs":10000}`。
-- `vela_mock_nas` 仅监听 `127.0.0.1:0` 动态空闲端口，提供离线 WebDAV（`/webdav`）、Emby（`/emby`）、Jellyfin（`/jellyfin`）测试靶场及热切换故障注入。常用 action：`start`（可选 `mediaRoot` 映射本地目录）、`stop`、`status`、`reset_state`（清空 Scrobble 与播放进度）、`set_fault`（支持 `fault`: `none|auth_401|http_500|missing_404|redirect_302|slow_bytes|timeout|drop_connection`，`scope`: `all|webdav|emby|jellyfin`，`delayMs`: `0..30000`）。测试凭据固定为 `vela` / `test-pass`。
+- `vela_mock_nas` 仅监听 `127.0.0.1:0` 动态空闲端口，提供离线 WebDAV（`/webdav`）、Emby（`/emby`）、Jellyfin（`/jellyfin`）测试靶场及热切换故障注入。常用 action：`start`（可选 `mediaRoot` 映射本地目录或 `sampleVideoPath` 指定样片，同步供 Emby/Jellyfin 真实样片流式播放与 `MediaSources[0].Size` 匹配）、`stop`、`status`、`reset_state`（清空 Scrobble 与播放进度）、`set_fault`（支持 `fault`: `none|auth_401|http_500|missing_404|redirect_302|slow_bytes|timeout|drop_connection`，`scope`: `all|webdav|emby|jellyfin`，`delayMs`: `0..30000`）。测试凭据固定为 `vela` / `test-pass`。
 
 ### 独立 CLI 启动 Fake NAS
 

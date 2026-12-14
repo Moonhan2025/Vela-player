@@ -406,6 +406,7 @@ class EnhancementCoordinator {
     if (_isStaleEnhancementProbe(generation, item)) return;
     final service = _enhancementService;
     if (service != null) {
+      _needsGlobalSlotRestore = true;
       await _applyMediaRange(retry: false);
       return;
     }
@@ -1322,10 +1323,12 @@ class EnhancementCoordinator {
       }
       return;
     }
+    final hadSeriesRestore = _needsGlobalSlotRestore;
     _needsGlobalSlotRestore = false;
     final range = await _readSourceRange();
     if (_isStaleEnhancementProbe(generation, item)) return;
     if (retry && range.unknown) {
+      if (hadSeriesRestore) _needsGlobalSlotRestore = true;
       _scheduleEnhancementRangeRetry(generation, item);
       return;
     }
@@ -1349,6 +1352,15 @@ class EnhancementCoordinator {
     );
     if (status == null || _isStaleEnhancementProbe(generation, item)) return;
     _publishEnhancementStatus(status);
+    final targetSlot = status.isActive ? (status.resolvedSlot ?? 0) : 0;
+    if ((hadSeriesRestore || (!mayActivate && qualityEngine.activeSlot != 0)) &&
+        qualityEngine.activeSlot != targetSlot) {
+      await switchEngineSlot(
+        targetSlot,
+        isCurrent: () => !_isStaleEnhancementProbe(generation, item),
+      );
+      if (_isStaleEnhancementProbe(generation, item)) return;
+    }
     await _syncQualityStateFromEngine();
     if (custom == null && evaluatedRange == EnhancementRangeStatus.outOfRange &&
         (activeSlot != 0 || !status.isBypassed)) {
@@ -1569,6 +1581,15 @@ class EnhancementCoordinator {
     final status = await service.handleMediaClosed();
     if (_disposed) return;
     _publishEnhancementStatus(status);
+    final targetSlot = status.isActive ? (status.resolvedSlot ?? 0) : 0;
+    if (hadSeriesOverride && qualityEngine.activeSlot != targetSlot) {
+      await switchEngineSlot(targetSlot);
+      if (_disposed) return;
+      await _syncQualityStateFromEngine();
+      if (_disposed) return;
+      _enforceSpeedLock();
+      return;
+    }
     await _syncQualityStateFromEngine();
   }
 

@@ -344,6 +344,10 @@ void main() {
 
       final scanResult = await adapter.scanToBatches(scanSessionId: 'dav-scan-1');
       expect(scanResult.videoCount, 2);
+      expect(
+        scanResult.series.map((s) => s.displayTitle),
+        containsAll(<String>['冰之城墙', '剧场版测试电影']),
+      );
       await repo.catalogTransaction((tx) async {
         await tx.putEndpoint(endpoint);
         for (final s in scanResult.series) {
@@ -609,6 +613,64 @@ void main() {
       for (final s in sentinels) {
         expect(serializedDump.contains(s), isFalse);
       }
+    });
+
+    test('numeric/episode-only WebDAV filenames fall back to cleaned parent series directory (skipping Season folder)', () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+
+      String prop(String href, {required bool isDir, int size = 4096}) =>
+          '<d:response><d:href>$href</d:href><d:propstat><d:prop>'
+          '${isDir ? '<d:resourcetype><d:collection/></d:resourcetype>' : '<d:resourcetype/><d:getcontentlength>$size</d:getcontentlength>'}'
+          '</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>';
+
+      server.listen((req) async {
+        final path = Uri.decodeComponent(req.uri.path);
+        String body;
+        if (path == '/webdav/' || path == '/webdav') {
+          body = '<d:multistatus xmlns:d="DAV:">${prop('/webdav/', isDir: true)}${prop('/webdav/%E7%95%AA%E5%89%A7/', isDir: true)}${prop('/webdav/%E7%94%B5%E5%BD%B1/', isDir: true)}</d:multistatus>';
+        } else if (path == '/webdav/番剧/' || path == '/webdav/番剧') {
+          body = '<d:multistatus xmlns:d="DAV:">${prop('/webdav/%E7%95%AA%E5%89%A7/', isDir: true)}${prop('/webdav/%E7%95%AA%E5%89%A7/%5BSub%5D%20%E5%86%B0%E4%B9%8B%E5%9F%8E%E5%A2%99/', isDir: true)}</d:multistatus>';
+        } else if (path == '/webdav/番剧/[Sub] 冰之城墙/' || path == '/webdav/番剧/[Sub] 冰之城墙') {
+          body = '<d:multistatus xmlns:d="DAV:">'
+              '${prop('/webdav/%E7%95%AA%E5%89%A7/%5BSub%5D%20%E5%86%B0%E4%B9%8B%E5%9F%8E%E5%A2%99/', isDir: true)}'
+              '${prop('/webdav/%E7%95%AA%E5%89%A7/%5BSub%5D%20%E5%86%B0%E4%B9%8B%E5%9F%8E%E5%A2%99/01%20%5B1080p%20HEVC%5D.mkv', isDir: false)}'
+              '${prop('/webdav/%E7%95%AA%E5%89%A7/%5BSub%5D%20%E5%86%B0%E4%B9%8B%E5%9F%8E%E5%A2%99/Season%2001/', isDir: true)}'
+              '</d:multistatus>';
+        } else if (path == '/webdav/番剧/[Sub] 冰之城墙/Season 01/' || path == '/webdav/番剧/[Sub] 冰之城墙/Season 01') {
+          body = '<d:multistatus xmlns:d="DAV:">'
+              '${prop('/webdav/%E7%95%AA%E5%89%A7/%5BSub%5D%20%E5%86%B0%E4%B9%8B%E5%9F%8E%E5%A2%99/Season%2001/', isDir: true)}'
+              '${prop('/webdav/%E7%95%AA%E5%89%A7/%5BSub%5D%20%E5%86%B0%E4%B9%8B%E5%9F%8E%E5%A2%99/Season%2001/02.mkv', isDir: false)}'
+              '</d:multistatus>';
+        } else if (path == '/webdav/电影/' || path == '/webdav/电影') {
+          body = '<d:multistatus xmlns:d="DAV:">'
+              '${prop('/webdav/%E7%94%B5%E5%BD%B1/', isDir: true)}'
+              '${prop('/webdav/%E7%94%B5%E5%BD%B1/%E5%89%A7%E5%9C%BA%E7%89%88%E6%B5%8B%E8%AF%95%E7%94%B5%E5%BD%B1.mkv', isDir: false)}'
+              '</d:multistatus>';
+        } else {
+          req.response.statusCode = 404;
+          await req.response.close();
+          return;
+        }
+        req.response.statusCode = 207;
+        req.response.headers.contentType = ContentType('application', 'xml', charset: 'utf-8');
+        req.response.write('<?xml version="1.0" encoding="utf-8"?>$body');
+        await req.response.close();
+      });
+
+      final ep = MediaSourceEndpoint(
+        endpointId: 'dav-fallback',
+        kind: MediaSourceKind.privateCloud,
+        displayName: 'Fallback DAV',
+        baseUri: Uri.parse('http://127.0.0.1:${server.port}/webdav'),
+        protocol: MediaSourceProtocol.webdav,
+      );
+      final localAdapter = WebdavMediaSourceAdapter(endpoint: ep);
+      final result = await localAdapter.scanToBatches(scanSessionId: 'dav-fallback-1');
+      expect(result.videoCount, 3);
+      expect(result.series, hasLength(3));
+      final titles = result.series.map((s) => s.displayTitle).toList();
+      expect(titles, unorderedEquals(<String>['冰之城墙', '剧场版测试电影', '冰之城墙']));
     });
   });
 }

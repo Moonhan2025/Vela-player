@@ -760,12 +760,60 @@ final class WebdavMediaSourceAdapter
     return RemoteScanBatchBuilder.isSafeMetadataText(clean) ? clean : null;
   }
 
+  static final RegExp _nonTitleEpisodeMarker = RegExp(
+    r'^(?:\d{1,4}(?:v\d+)?|'
+    r'(?:ep?|episode|ova|oad|sp|ncop|nced|pv|cm|s\d{1,2}e\d{1,4})[\s._-]?\d*(?:v\d+)?|'
+    r'第\s*[\d零〇一二三四五六七八九十百兩两]+\s*[话話集回])$',
+    caseSensitive: false,
+  );
+
+  static final RegExp _seasonDirectorySegment = RegExp(
+    r'^(?:season[\s._-]*\d{1,2}|s\d{1,2}|'
+    r'\d{1,2}(?:st|nd|rd|th)\s+season|'
+    r'第\s*[\d零〇一二三四五六七八九十百兩两]+\s*[季期部]|'
+    r'cour[\s._-]*\d{1,2})$',
+    caseSensitive: false,
+  );
+
+  static final RegExp _specialDirectorySegment = RegExp(
+    r'^(?:sp|sps|special|specials|ova|oad|extra|extras|bonus|'
+    r'ncop|nced|pv|cm|menu|特典|映像特典|番外|特别篇|特別篇)$',
+    caseSensitive: false,
+  );
+
   static String _deriveSeriesTitle({
     required List<String> parentSegs,
     required FilenameMediaClaims claims,
   }) {
-    if (claims.cleanSeriesTitle.isNotEmpty) return claims.cleanSeriesTitle;
-    if (parentSegs.isNotEmpty) return parentSegs.last;
+    final cleaned = claims.cleanSeriesTitle.trim();
+    final needsParentFallback =
+        cleaned.isEmpty || _nonTitleEpisodeMarker.hasMatch(cleaned);
+    if (needsParentFallback && parentSegs.isNotEmpty) {
+      String? fallbackDir;
+      for (var i = parentSegs.length - 1; i >= 0; i--) {
+        final seg = parentSegs[i].trim();
+        if (seg.isEmpty) continue;
+        fallbackDir ??= seg;
+        if (_seasonDirectorySegment.hasMatch(seg) ||
+            _specialDirectorySegment.hasMatch(seg)) {
+          continue;
+        }
+        final dirTitle = MediaTitleSanitizer.parseFilename(seg)
+            .cleanSeriesTitle
+            .trim();
+        if (dirTitle.isNotEmpty && !_nonTitleEpisodeMarker.hasMatch(dirTitle)) {
+          return dirTitle;
+        }
+        return seg;
+      }
+      if (fallbackDir != null) {
+        final dirTitle = MediaTitleSanitizer.parseFilename(fallbackDir)
+            .cleanSeriesTitle
+            .trim();
+        return dirTitle.isNotEmpty ? dirTitle : fallbackDir;
+      }
+    }
+    if (cleaned.isNotEmpty) return cleaned;
     return claims.rawFileName;
   }
 

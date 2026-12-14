@@ -1,7 +1,7 @@
 import { createReadStream } from 'node:fs';
 import { readdir, realpath, stat } from 'node:fs/promises';
 import { createServer } from 'node:http';
-import { join, resolve, sep } from 'node:path';
+import { extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const HOST = '127.0.0.1', USER = 'vela', PASS = 'test-pass', USER_ID = 'user-vela';
@@ -85,7 +85,7 @@ function createLibrary(brand) {
 }
 
 const state = {
-  server: null, port: null, mediaRoot: null, fault: 'none', scope: 'all', delayMs: 0,
+  server: null, port: null, mediaRoot: null, sampleVideo: null, fault: 'none', scope: 'all', delayMs: 0,
   tokens: new Set(), scrobbleEvents: [], streamRequests: [], sockets: new Set(), timers: new Set(),
   libraries: { emby: createLibrary('emby'), jellyfin: createLibrary('jellyfin') },
 };
@@ -163,6 +163,55 @@ function decodeSafeWebdavPath(rawUrlPath) {
 }
 
 const safeReal = p => realpath(resolve(p)).catch(() => resolve(p));
+const videoContentType = p => extname(p).toLowerCase() === '.mp4' ? 'video/mp4' : 'video/x-matroska';
+const isSampleVideoFile = name => {
+  const ext = extname(name).toLowerCase();
+  return ext === '.mkv' || ext === '.mp4';
+};
+
+async function findSampleVideo(rootDir, currentDir = rootDir) {
+  let entries;
+  try {
+    entries = await readdir(currentDir, { withFileTypes: true });
+  } catch {
+    return null;
+  }
+  entries.sort((a, b) => a.name.localeCompare(b.name));
+  const subdirs = [];
+  for (const ent of entries) {
+    const full = join(currentDir, ent.name);
+    if (ent.isDirectory()) {
+      subdirs.push(full);
+      continue;
+    }
+    if (!ent.isFile() || !isSampleVideoFile(ent.name)) continue;
+    const real = await safeReal(full);
+    if (real !== rootDir && !real.startsWith(rootDir + sep)) continue;
+    try {
+      const st = await stat(real);
+      if (st.isFile()) return { path: real, size: st.size, contentType: videoContentType(real) };
+    } catch { /* ignore unreadable file */ }
+  }
+  for (const dir of subdirs) {
+    const realDir = await safeReal(dir);
+    if (realDir !== rootDir && !realDir.startsWith(rootDir + sep)) continue;
+    const found = await findSampleVideo(rootDir, realDir);
+    if (found) return found;
+  }
+  return null;
+}
+
+async function resolveSampleVideo({ sampleVideoPath, mediaRoot }) {
+  if (sampleVideoPath) {
+    const resolved = await safeReal(sampleVideoPath);
+    const st = await stat(resolved);
+    if (st.isFile()) return { path: resolved, size: st.size, contentType: videoContentType(resolved) };
+    if (st.isDirectory()) return findSampleVideo(resolved);
+    throw new Error('sampleVideoPath_not_found');
+  }
+  if (mediaRoot) return findSampleVideo(mediaRoot);
+  return null;
+}
 
 async function resolveDiskTarget(segs) {
   if (!state.mediaRoot) return null;
@@ -278,13 +327,16 @@ async function handleMediaServer(req, res, brand, subPath, url) {
     const types = url.searchParams.get('IncludeItemTypes')?.split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
     const recursive = url.searchParams.get('Recursive') === 'true';
     const search = url.searchParams.get('SearchTerm')?.trim().toLowerCase();
+    const sample = state.sampleVideo;
     const list = lib.items.filter(it => {
       if (parentId && it.ParentId !== parentId) return false;
       if (!parentId && !recursive && it.Type === 'Episode') return false;
       if (types?.length && !types.includes(it.Type.toLowerCase())) return false;
       if (search && !it.Name.toLowerCase().includes(search) && !(it.SeriesName ?? '').toLowerCase().includes(search)) return false;
       return true;
-    }).map(({ _body, ...pub }) => pub);
+    }).map(({ _body, ...pub }) => (sample && Array.isArray(pub.MediaSources)
+      ? { ...pub, MediaSources: pub.MediaSources.map((src, idx) => idx === 0 ? { ...src, Size: sample.size } : src) }
+      : pub));
     return sendJson(200, { Items: list, TotalRecordCount: list.length });
   }
   if (req.method === 'GET' && (m = /^\/Items\/([^/]+)\/Images\/Primary$/.exec(subPath))) {
@@ -296,6 +348,10 @@ async function handleMediaServer(req, res, brand, subPath, url) {
     if (!item) return sendJson(404, { error: 'not_found' });
     const query = Object.fromEntries(url.searchParams.entries());
     state.streamRequests.push({ brand, itemId: item.Id, query, timestamp: Date.now() });
+    const sample = state.sampleVideo;
+    if (sample) {
+      return sendBodyOrFile(req, res, sample.path, sample.size, sample.contentType, { 'X-Mock-Stream-Static': String(query.static === 'true') });
+    }
     return sendBodyOrFile(req, res, item._body, item._body.length, 'video/x-matroska', { 'X-Mock-Stream-Static': String(query.static === 'true') });
   }
   if (req.method === 'GET' && (m = /^\/Videos\/([^/]+)\/([^/]+)\/Subtitles\/(\d+)\/Stream\.ass$/.exec(subPath))) {
@@ -383,7 +439,7 @@ async function onRequest(req, res) {
   return handleMediaServer(req, res, scopeName, url.pathname.slice(scopeName.length + 1) || '/', url);
 }
 
-export async function mockNas({ action, mediaRoot, fault, scope, delayMs } = {}) {
+export async function mockNas({ action, mediaRoot, sampleVideoPath, fault, scope, delayMs } = {}) {
   if (action === 'status') return statusPayload();
   if (action === 'reset_state') {
     state.scrobbleEvents.length = 0;
@@ -400,12 +456,13 @@ export async function mockNas({ action, mediaRoot, fault, scope, delayMs } = {})
     return statusPayload();
   }
   if (action === 'start') {
+    if (state.server) return statusPayload();
     if (mediaRoot) {
       const resolved = await safeReal(mediaRoot);
       if (!(await stat(resolved)).isDirectory()) throw new Error('mediaRoot_not_directory');
       state.mediaRoot = resolved;
     }
-    if (state.server) return statusPayload();
+    state.sampleVideo = await resolveSampleVideo({ sampleVideoPath, mediaRoot: state.mediaRoot });
     const server = createServer((req, res) => { void onRequest(req, res).catch(() => { if (!res.headersSent) res.writeHead(500); if (!res.destroyed) res.end(); }); });
     server.on('connection', sock => { state.sockets.add(sock); sock.once('close', () => state.sockets.delete(sock)); });
     await new Promise((resL, rejL) => { server.once('error', rejL); server.listen(0, HOST, resL); });
@@ -421,7 +478,7 @@ export async function mockNas({ action, mediaRoot, fault, scope, delayMs } = {})
     state.sockets.clear();
     state.tokens.clear();
     state.fault = 'none'; state.scope = 'all'; state.delayMs = 0;
-    state.server = null; state.port = null; state.mediaRoot = null;
+    state.server = null; state.port = null; state.mediaRoot = null; state.sampleVideo = null;
     if (server) {
       server.closeAllConnections?.();
       await new Promise(resC => server.close(() => resC()));
@@ -433,7 +490,12 @@ export async function mockNas({ action, mediaRoot, fault, scope, delayMs } = {})
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const idx = process.argv.indexOf('--media-root');
-  const info = await mockNas({ action: 'start', mediaRoot: idx !== -1 ? process.argv[idx + 1] : undefined });
+  const sampleIdx = process.argv.indexOf('--sample-video');
+  const info = await mockNas({
+    action: 'start',
+    mediaRoot: idx !== -1 ? process.argv[idx + 1] : undefined,
+    sampleVideoPath: sampleIdx !== -1 ? process.argv[sampleIdx + 1] : undefined,
+  });
   console.log(JSON.stringify(info));
   const shutdown = async () => { await mockNas({ action: 'stop' }); process.exit(0); };
   process.once('SIGINT', () => { void shutdown(); });

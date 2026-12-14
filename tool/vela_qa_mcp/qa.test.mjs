@@ -157,6 +157,7 @@ test('mock_nas WebDAV auth, PROPFIND encoding, Range, traversal & mediaRoot', as
     });
     assert.equal(status, 403, `Expected 403 for ${evil}, got ${status}`);
   }
+  await call('mock_nas', { action: 'stop' });
 });
 
 test('mock_nas Emby & Jellyfin REST, cross-source fixture & scrobble reset', async () => {
@@ -326,4 +327,54 @@ test('mock_nas faults, scope isolation, timeout/keep-alive fast stop & CLI', asy
     cli.kill();
     await new Promise(r => cli.once('exit', r));
   }
+});
+
+test('mock_nas Emby & Jellyfin stream real sample MKV from mediaRoot with Range & Size', async () => {
+  const { mkdir } = await import('node:fs/promises');
+  const realRoot = join(root, 'real-media-root');
+  const nestedDir = join(realRoot, '番剧', '[Sub] 冰之城墙');
+  await mkdir(nestedDir, { recursive: true });
+  const sampleBytes = Buffer.concat([
+    Buffer.from([0x1a, 0x45, 0xdf, 0xa3]),
+    Buffer.from('REAL_EMBY_JELLYFIN_SAMPLE_STREAM_PAYLOAD_2026_0123456789', 'utf8'),
+  ]);
+  const samplePath = join(nestedDir, '01.mkv');
+  await writeFile(samplePath, sampleBytes);
+
+  const s = await call('mock_nas', { action: 'start', mediaRoot: realRoot });
+  const login = async base => {
+    const r = await fetch(`${base}/Users/AuthenticateByName`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ Username: 'vela', Pw: 'test-pass' }),
+    });
+    assert.equal(r.status, 200);
+    return r.json();
+  };
+
+  for (const [brand, baseUrl] of [['emby', s.embyUrl], ['jellyfin', s.jellyfinUrl]]) {
+    const auth = await login(baseUrl);
+    const eps = await (await fetch(`${baseUrl}/Users/${auth.User.Id}/Items?IncludeItemTypes=Episode&Recursive=true`, {
+      headers: { 'X-Emby-Token': auth.AccessToken },
+    })).json();
+    const ep = eps.Items[0];
+    assert.equal(ep.MediaSources[0].Size, sampleBytes.length, `${brand} MediaSources[0].Size must match real MKV`);
+
+    const headRes = await fetch(`${baseUrl}/Videos/${ep.Id}/stream?static=true&api_key=${auth.AccessToken}`, { method: 'HEAD' });
+    assert.equal(headRes.status, 200);
+    assert.equal(headRes.headers.get('content-length'), String(sampleBytes.length));
+    assert.equal(headRes.headers.get('x-mock-stream-static'), 'true');
+
+    const rangeRes = await fetch(`${baseUrl}/Videos/${ep.Id}/stream?static=true&api_key=${auth.AccessToken}`, {
+      headers: { Range: 'bytes=4-19' },
+    });
+    assert.equal(rangeRes.status, 206);
+    assert.equal(rangeRes.headers.get('accept-ranges'), 'bytes');
+    assert.equal(rangeRes.headers.get('content-range'), `bytes 4-19/${sampleBytes.length}`);
+    assert.equal(rangeRes.headers.get('x-mock-stream-static'), 'true');
+    const chunk = Buffer.from(await rangeRes.arrayBuffer());
+    assert.deepEqual(chunk, sampleBytes.subarray(4, 20));
+  }
+
+  await call('mock_nas', { action: 'stop' });
 });

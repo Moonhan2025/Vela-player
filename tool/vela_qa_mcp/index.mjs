@@ -65,6 +65,7 @@ register('vela_action', 'QA action. wait_until uses field and equals.', {
 register('vela_mock_nas', 'Fake WebDAV/Emby/Jellyfin NAS with fault injection.', {
   action: choice('start stop status set_fault reset_state'),
   mediaRoot: str,
+  sampleVideoPath: str,
   fault: choice('none auth_401 http_500 missing_404 redirect_302 slow_bytes timeout drop_connection'),
   scope: choice('all webdav emby jellyfin'),
   delayMs: int(0, 30000),
