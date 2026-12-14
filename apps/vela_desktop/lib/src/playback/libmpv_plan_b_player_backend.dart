@@ -13,7 +13,11 @@ import '../media/remote/subtitles/secure_external_subtitle_loader.dart';
 
 /// [PlayerBackend] implementation powered by `libmpv` via `package:media_kit`
 /// running in Windows Plan B (`vo=gpu-next`, `gpu-api=vulkan`, `wid`).
-class LibmpvPlanBPlayerBackend implements PlaybackTelemetryControl {
+class LibmpvPlanBPlayerBackend
+    implements
+        PlaybackTelemetryControl,
+        DisplayHdrStateProvider,
+        SubtitleAvoidanceControl {
   LibmpvPlanBPlayerBackend({
     required this.surfaceHost,
     this.mpvLogFile = '',
@@ -70,6 +74,9 @@ class LibmpvPlanBPlayerBackend implements PlaybackTelemetryControl {
       StreamController<PlaybackTelemetry>.broadcast();
   final StreamController<BackendLogEntry> _logController =
       StreamController<BackendLogEntry>.broadcast();
+  final StreamController<DisplayHdrState> _displayHdrStateController =
+      StreamController<DisplayHdrState>.broadcast();
+  final Map<String, bool> _supportedSubtitleOptions = <String, bool>{};
 
   final List<StreamSubscription<dynamic>> _subscriptions =
       <StreamSubscription<dynamic>>[];
@@ -87,6 +94,7 @@ class LibmpvPlanBPlayerBackend implements PlaybackTelemetryControl {
   bool _initialized = false;
   bool _polling = false;
   bool _disposed = false;
+  DisplayHdrState _displayHdrState = DisplayHdrState.unknown;
   int _trackMediaGeneration = 0;
   int _trackReadRevision = 0;
   bool _trackMediaReady = false;
@@ -113,6 +121,13 @@ class LibmpvPlanBPlayerBackend implements PlaybackTelemetryControl {
 
   @override
   Stream<BackendLogEntry> get logStream => _logController.stream;
+
+  @override
+  DisplayHdrState get displayHdrState => _displayHdrState;
+
+  @override
+  Stream<DisplayHdrState> get displayHdrStateStream =>
+      _displayHdrStateController.stream;
 
   @override
   Future<void> initialize(PlayerBackendConfig config) async {
@@ -208,6 +223,7 @@ class LibmpvPlanBPlayerBackend implements PlaybackTelemetryControl {
         _native.observeProperty(property, listener));
 
     _initialized = true;
+    _supportedSubtitleOptions.clear();
     for (final property in [
       'aid',
       'sid',
@@ -666,6 +682,7 @@ class LibmpvPlanBPlayerBackend implements PlaybackTelemetryControl {
       // Leave unknown outputs on mpv's automatic policy.
     }
     if (_disposed || revision != _peakRevision) return;
+    _publishDisplayHdrState(hdr);
     try {
       final peak = config.resolveTargetPeak(hdr);
       await setEngineProperty('target-peak', peak);
@@ -682,6 +699,21 @@ class LibmpvPlanBPlayerBackend implements PlaybackTelemetryControl {
         _displayDiagnostics = 'DXGI target-peak write failed';
       }
       // A VO teardown may race the write. The next configured VO reapplies it.
+    }
+  }
+
+  static DisplayHdrState _mapDisplayHdrState(bool? hdr) => switch (hdr) {
+    true => DisplayHdrState.hdr,
+    false => DisplayHdrState.sdr,
+    null => DisplayHdrState.unknown,
+  };
+
+  void _publishDisplayHdrState(bool? hdr) {
+    final next = _mapDisplayHdrState(hdr);
+    if (_disposed || next == _displayHdrState) return;
+    _displayHdrState = next;
+    if (!_displayHdrStateController.isClosed) {
+      _displayHdrStateController.add(next);
     }
   }
 
@@ -903,8 +935,114 @@ class LibmpvPlanBPlayerBackend implements PlaybackTelemetryControl {
       MpvPostProcessConfig.baselinePropertyNames.contains(name) ||
       const {
         'secondary-sid', 'sub-scale', 'sub-pos', 'sub-fonts-dir',
+        'sub-margin-y', 'sub-margin-y-offset',
+        'secondary-sub-margin-y', 'secondary-sub-margin-y-offset',
         'audio-exclusive', 'audio-device', 'volume-max',
       }.contains(name);
+
+  Future<bool> _probeOptionSupported(String optionName) async {
+    if (_disposed) return false;
+    final cached = _supportedSubtitleOptions[optionName];
+    if (cached != null) return cached;
+    var supported = false;
+    try {
+      final optType = await getEngineProperty('option-info/$optionName/type');
+      supported = optType != null && optType.trim().isNotEmpty;
+    } catch (_) {
+      supported = false;
+    }
+    if (!_disposed) {
+      _supportedSubtitleOptions[optionName] = supported;
+    }
+    return supported;
+  }
+
+  static int? _parseIntProperty(String? raw) {
+    if (raw == null) return null;
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return null;
+    final asInt = int.tryParse(trimmed);
+    if (asInt != null) return asInt;
+    final asDouble = double.tryParse(trimmed);
+    if (asDouble != null && asDouble.isFinite) return asDouble.round();
+    return null;
+  }
+
+  @override
+  Future<bool> supportsSubtitleMarginOffset() =>
+      _probeOptionSupported('sub-margin-y-offset');
+
+  @override
+  Future<int?> readSubtitleMarginY({required bool secondary}) =>
+      _readOptionalIntMarginProperty(
+        secondary ? 'secondary-sub-margin-y' : 'sub-margin-y',
+        probeOption: secondary,
+      );
+
+  @override
+  Future<void> writeSubtitleMarginY({
+    required bool secondary,
+    required int value,
+  }) => _writeOptionalIntMarginProperty(
+    secondary ? 'secondary-sub-margin-y' : 'sub-margin-y',
+    value,
+    probeOption: secondary,
+  );
+
+  @override
+  Future<int?> readSubtitleMarginYOffset({required bool secondary}) =>
+      _readOptionalIntMarginProperty(
+        secondary ? 'secondary-sub-margin-y-offset' : 'sub-margin-y-offset',
+        probeOption: true,
+      );
+
+  @override
+  Future<void> writeSubtitleMarginYOffset({
+    required bool secondary,
+    required int value,
+  }) => _writeOptionalIntMarginProperty(
+    secondary ? 'secondary-sub-margin-y-offset' : 'sub-margin-y-offset',
+    value,
+    probeOption: true,
+  );
+
+  Future<int?> _readOptionalIntMarginProperty(
+    String prop, {
+    required bool probeOption,
+  }) async {
+    if (_disposed) return null;
+    if (probeOption && !await _probeOptionSupported(prop)) {
+      return null;
+    }
+    try {
+      return _parseIntProperty(await getEngineProperty(prop));
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _writeOptionalIntMarginProperty(
+    String prop,
+    int value, {
+    required bool probeOption,
+  }) async {
+    if (_disposed) return;
+    if (probeOption && !await _probeOptionSupported(prop)) {
+      return;
+    }
+    await setEngineProperty(prop, '$value');
+  }
+
+  @override
+  Future<String?> readActiveSubtitleText({required bool secondary}) async {
+    if (_disposed) return null;
+    final prop = secondary ? 'secondary-sub-text' : 'sub-text';
+    try {
+      return await getEngineProperty(prop);
+    } catch (_) {
+      return null;
+    }
+  }
 
   @override
   Future<String?> getEngineProperty(String name) async {
@@ -1075,9 +1213,11 @@ class LibmpvPlanBPlayerBackend implements PlaybackTelemetryControl {
       }
       await player.dispose();
     }
+    _supportedSubtitleOptions.clear();
     if (releaseSurfaceHost) await surfaceHost.dispose();
     await _stateController.close();
     await _telemetryController.close();
     await _logController.close();
+    await _displayHdrStateController.close();
   }
 }
