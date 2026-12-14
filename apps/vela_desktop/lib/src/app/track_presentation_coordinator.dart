@@ -58,8 +58,17 @@ class TrackPresentationCoordinator {
 
   final _secondarySubtitleTrackId = ValueNotifier<String?>(null);
   final _subDelaySeconds = ValueNotifier(0.0);
+  final _osdSubtitleAvoidanceEnabled = ValueNotifier<bool>(true);
   final _manuallySelectedTracks = <TrackType>{};
   final _appliedTrackMemory = <TrackType>{};
+  final _primaryAvoidance = _SlotAvoidanceState();
+  final _secondaryAvoidance = _SlotAvoidanceState();
+  Future<void> _avoidanceWriteTail = Future<void>.value();
+  int _avoidanceEpoch = 0;
+  int? _avoidanceSessionGeneration;
+  bool _osdVisible = false;
+  int _osdOccludedHeightPx = 0;
+  bool _coordinatorDisposed = false;
   String? _seriesAudioLanguage;
   String? _seriesSubtitleLanguage;
   int? _seriesSubtitleDelayMs;
@@ -134,6 +143,82 @@ class TrackPresentationCoordinator {
   ValueListenable<String?> get secondarySubtitleTrackIdNotifier =>
       _secondarySubtitleTrackId;
   ValueListenable<double> get subDelaySecondsListenable => _subDelaySeconds;
+  ValueListenable<bool> get osdSubtitleAvoidanceEnabledListenable =>
+      _osdSubtitleAvoidanceEnabled;
+
+  Future<void> setOsdSubtitleAvoidanceEnabled(bool enabled) async {
+    if (_coordinatorDisposed) return;
+    if (_osdSubtitleAvoidanceEnabled.value == enabled) return;
+    _osdSubtitleAvoidanceEnabled.value = enabled;
+    if (!enabled) {
+      await _restoreAllAvoidanceBaselines(clearOcclusionState: false);
+      return;
+    }
+    final generation = _avoidanceSessionGeneration;
+    if (_osdVisible &&
+        _osdOccludedHeightPx > 0 &&
+        generation != null &&
+        isCurrent(generation) &&
+        isInitialized() &&
+        isOpen()) {
+      await _reconcileActiveAvoidanceIfNeeded(
+        generation: generation,
+        includePrimary: true,
+        includeSecondary: true,
+      );
+    }
+  }
+
+  Future<void> setOsdSubtitleOcclusion({
+    required bool visible,
+    required int occludedHeightPx,
+    required int generation,
+  }) async {
+    if (_coordinatorDisposed) return;
+    final normalizedHeight =
+        visible && occludedHeightPx > 0 ? occludedHeightPx : 0;
+    final effectiveVisible = visible && normalizedHeight > 0;
+    if (effectiveVisible) {
+      if (!isCurrent(generation)) return;
+    } else if (!isCurrent(generation) &&
+        _avoidanceSessionGeneration != null &&
+        _avoidanceSessionGeneration != generation) {
+      return;
+    }
+    final epoch = ++_avoidanceEpoch;
+    _osdVisible = effectiveVisible;
+    _osdOccludedHeightPx = normalizedHeight;
+    _avoidanceSessionGeneration = effectiveVisible ? generation : null;
+
+    if (!effectiveVisible || !_osdSubtitleAvoidanceEnabled.value) {
+      if (!_primaryAvoidance.isApplied && !_secondaryAvoidance.isApplied) {
+        return;
+      }
+      await Future.wait(<Future<void>>[
+        _restoreSlotBaseline(secondary: false, expectedEpoch: epoch),
+        _restoreSlotBaseline(secondary: true, expectedEpoch: epoch),
+      ]);
+      return;
+    }
+    if (!isInitialized() || !isOpen()) return;
+    await _reconcileWithEpoch(
+      epoch: epoch,
+      generation: generation,
+      includePrimary: true,
+      includeSecondary: true,
+    );
+  }
+
+  Future<void> restoreSubtitleAvoidanceBaseline({int? generation}) async {
+    if (_coordinatorDisposed) return;
+    if (generation != null &&
+        !isCurrent(generation) &&
+        _avoidanceSessionGeneration != null &&
+        _avoidanceSessionGeneration != generation) {
+      return;
+    }
+    await _restoreAllAvoidanceBaselines(clearOcclusionState: true);
+  }
   /// Compatibility read for alternate backends that do not publish live sid
   /// changes in their track snapshots.
   Future<String?> readSubtitleSelection() async {
@@ -147,7 +232,10 @@ class TrackPresentationCoordinator {
 
   Future<void> setSubtitleVerticalPos(int pos) => _updateSubtitlePresentation(
     (current) => current.copyWith(verticalPos: pos),
-    (config) => _setSubtitleProperty('sub-pos', '${config.verticalPos}'),
+    (config) async {
+      await _setSubtitleProperty('sub-pos', '${config.verticalPos}');
+      await _reconcileAvoidanceAfterManualChange();
+    },
   );
 
   Future<void> setAutoLoadSiblingFonts(bool enabled) => _updateSubtitlePresentation(
@@ -218,6 +306,11 @@ class TrackPresentationCoordinator {
   }
 
   Future<void> prepareSubtitlePresentation(MediaItem item, int generation) async {
+    final preservePendingOcclusion = _avoidanceSessionGeneration == generation;
+    await _restoreAllAvoidanceBaselines(
+      clearOcclusionState: !preservePendingOcclusion,
+    );
+    if (!isCurrent(generation)) return;
     final config = preferences.value.subtitlePresentation;
     final effectiveScale = _seriesSubtitleScale ?? config.scale;
     await _writeSecondarySubtitleTrack(null);
@@ -241,6 +334,7 @@ class TrackPresentationCoordinator {
   }
 
   Future<void> clearPresentation() async {
+    await _restoreAllAvoidanceBaselines(clearOcclusionState: true);
     await _writeSecondarySubtitleTrack(null);
     await _setSubtitleProperty('sub-fonts-dir', '');
   }
@@ -314,6 +408,10 @@ class TrackPresentationCoordinator {
   }) async {
     for (final path in paths) {
       if (!isCurrent(generation)) return;
+      if (select) {
+        await _restoreSlotBaseline(secondary: false, bumpEpoch: true);
+        if (!isCurrent(generation)) return;
+      }
       await playerBackend.sendEngineCommand([
         'sub-add', path, select ? 'select' : 'auto',
       ]);
@@ -417,7 +515,18 @@ class TrackPresentationCoordinator {
       );
       final primary = candidate == null ? null : await _readPrimarySubtitleTrackId();
       if (!hasCurrentMedia(generation)) return;
-      await _writeSecondarySubtitleTrack(candidate == primary ? null : candidate);
+      final nextId = candidate == primary ? null : candidate;
+      if (_secondarySubtitleTrackId.value != nextId) {
+        await _restoreSlotBaseline(secondary: true, bumpEpoch: true);
+        if (!hasCurrentMedia(generation)) return;
+      }
+      await _writeSecondarySubtitleTrack(nextId);
+      if (!hasCurrentMedia(generation)) return;
+      await _reconcileActiveAvoidanceIfNeeded(
+        generation: generation,
+        includePrimary: false,
+        includeSecondary: true,
+      );
     });
   }
 
@@ -433,6 +542,10 @@ class TrackPresentationCoordinator {
   }
 
   Future<void> _writeSecondarySubtitleTrack(String? id) async {
+    if (id == null) {
+      await _restoreSlotBaseline(secondary: true, bumpEpoch: true);
+      if (_coordinatorDisposed) return;
+    }
     final applied = await _setSubtitleProperty('secondary-sid', id ?? 'no');
     if (!isDisposed() && (applied || id == null)) {
       _secondarySubtitleTrackId.value = id;
@@ -476,6 +589,11 @@ class TrackPresentationCoordinator {
   }
 
   Future<void> restoreSeriesTracks(int generation) async {
+    await _restoreSeriesTracksCore(generation);
+    await _reconcileAvoidanceAfterTracksChanged(generation);
+  }
+
+  Future<void> _restoreSeriesTracksCore(int generation) async {
     final item = readItem();
     if (item == null || !isCurrent(generation)) return;
     final tracks = playerBackend.currentState.tracks;
@@ -491,6 +609,8 @@ class TrackPresentationCoordinator {
           const {'no', 'off', 'none'}.contains(normalized)) {
         _appliedTrackMemory.add(type);
         try {
+          await _restoreSlotBaseline(secondary: false, bumpEpoch: true);
+          if (!isCurrent(generation)) return true;
           await playerBackend.selectTrack(TrackType.subtitle, 'no');
         } catch (_) {}
         return true;
@@ -501,6 +621,10 @@ class TrackPresentationCoordinator {
         _appliedTrackMemory.add(type);
         try {
           if (!match.isSelected) {
+            if (type == TrackType.subtitle) {
+              await _restoreSlotBaseline(secondary: false, bumpEpoch: true);
+              if (!isCurrent(generation)) return true;
+            }
             await playerBackend.selectTrack(type, match.id);
           }
         } catch (_) {}
@@ -545,7 +669,13 @@ class TrackPresentationCoordinator {
       if (id == null || tracks.isEmpty) continue;
       _appliedTrackMemory.add(type);
       try {
-        if (match?.isSelected != true) await playerBackend.selectTrack(type, id);
+        if (match?.isSelected != true) {
+          if (type == TrackType.subtitle) {
+            await _restoreSlotBaseline(secondary: false, bumpEpoch: true);
+            if (!isCurrent(generation)) break;
+          }
+          await playerBackend.selectTrack(type, id);
+        }
         usedMemory = true;
       } catch (_) {
         // mpv's automatic language/default selection remains available.
@@ -616,6 +746,10 @@ class TrackPresentationCoordinator {
       await _writeSecondarySubtitleTrack(null);
       if (!isCurrent(generation)) return;
     }
+    if (type == TrackType.subtitle) {
+      await _restoreSlotBaseline(secondary: false, bumpEpoch: true);
+      if (!isCurrent(generation)) return;
+    }
     await playerBackend.selectTrack(type, id);
     if (type == TrackType.subtitle && id == 'auto' && isCurrent(generation)) {
       final secondary = _secondarySubtitleTrackId.value;
@@ -623,6 +757,14 @@ class TrackPresentationCoordinator {
           isCurrent(generation)) {
         await _writeSecondarySubtitleTrack(null);
       }
+    }
+    if (type == TrackType.subtitle && isCurrent(generation)) {
+      await _reconcileActiveAvoidanceIfNeeded(
+        generation: generation,
+        primaryTrackIdHint: id,
+        includePrimary: true,
+        includeSecondary: false,
+      );
     }
     if (!remember || !isCurrent(generation)) return;
     final hint = switch (id) {
@@ -638,8 +780,663 @@ class TrackPresentationCoordinator {
     );
   }
 
+  List<TrackInfo> _currentSubtitleTracks() {
+    final backendTracks = playerBackend.currentState.tracks;
+    final source = backendTracks.isNotEmpty ? backendTracks : readPlayback().tracks;
+    return source
+        .where((track) => track.type == TrackType.subtitle)
+        .toList(growable: false);
+  }
+
+  TrackInfo? _resolveSecondarySubtitleTrack({required List<TrackInfo> tracks}) {
+    final secondaryId = _secondarySubtitleTrackId.value;
+    if (secondaryId == null || secondaryId == 'no' || secondaryId == 'auto') {
+      return null;
+    }
+    for (final track in tracks) {
+      if (track.id == secondaryId) return track;
+    }
+    return null;
+  }
+
+  Future<TrackInfo?> _resolvePrimarySubtitleTrack({
+    required List<TrackInfo> tracks,
+    String? hint,
+  }) async {
+    if (hint == 'no') return null;
+    if (hint != null && hint != 'auto') {
+      for (final track in tracks) {
+        if (track.id == hint) return track;
+      }
+      return null;
+    }
+    if (hint == null) {
+      final secondaryId = _secondarySubtitleTrackId.value;
+      for (final track in tracks) {
+        if (track.isSelected && track.id != secondaryId) {
+          return track;
+        }
+      }
+    }
+    final activeId = await _readPrimarySubtitleTrackId();
+    if (activeId == null) return null;
+    for (final track in tracks) {
+      if (track.id == activeId) return track;
+    }
+    return null;
+  }
+
+  bool _isSlotAttemptValid({
+    required bool secondary,
+    required int epoch,
+    required int generation,
+    required String? expectedTrackId,
+    required String? primaryTrackIdHint,
+  }) {
+    if (_coordinatorDisposed ||
+        isDisposed() ||
+        epoch != _avoidanceEpoch ||
+        !isCurrent(generation) ||
+        !isInitialized() ||
+        !isOpen()) {
+      return false;
+    }
+    final tracks = _currentSubtitleTracks();
+    if (secondary) {
+      return _resolveSecondarySubtitleTrack(tracks: tracks)?.id ==
+          expectedTrackId;
+    }
+    if (primaryTrackIdHint == 'no') return expectedTrackId == null;
+    if (primaryTrackIdHint != null && primaryTrackIdHint != 'auto') {
+      final match = tracks.where((t) => t.id == primaryTrackIdHint).firstOrNull;
+      return match?.id == expectedTrackId;
+    }
+    final secondaryId = _secondarySubtitleTrackId.value;
+    final selected = tracks
+        .where((t) => t.isSelected && t.id != secondaryId)
+        .firstOrNull;
+    if (selected != null) return selected.id == expectedTrackId;
+    return expectedTrackId == null ||
+        tracks.any((t) => t.id == expectedTrackId);
+  }
+
+  Future<void> _reconcileAvoidanceAfterManualChange() async {
+    final generation = _avoidanceSessionGeneration;
+    if (_coordinatorDisposed ||
+        isDisposed() ||
+        !isInitialized() ||
+        !isOpen() ||
+        !_osdVisible ||
+        _osdOccludedHeightPx <= 0 ||
+        !_osdSubtitleAvoidanceEnabled.value ||
+        generation == null ||
+        !isCurrent(generation)) {
+      return;
+    }
+    await _reconcileActiveAvoidanceIfNeeded(
+      generation: generation,
+      includePrimary: true,
+      includeSecondary: true,
+    );
+  }
+
+  Future<void> _reconcileAvoidanceAfterTracksChanged(int generation) async {
+    if (_coordinatorDisposed ||
+        isDisposed() ||
+        !isCurrent(generation) ||
+        !isOpen()) {
+      return;
+    }
+    final activeForSession =
+        _osdVisible &&
+        _osdOccludedHeightPx > 0 &&
+        _osdSubtitleAvoidanceEnabled.value &&
+        _avoidanceSessionGeneration == generation;
+    if (!activeForSession &&
+        !_primaryAvoidance.isApplied &&
+        !_secondaryAvoidance.isApplied) {
+      return;
+    }
+    await _reconcileActiveAvoidanceIfNeeded(
+      generation: generation,
+      includePrimary: true,
+      includeSecondary: true,
+    );
+  }
+
+  Future<void> _reconcileActiveAvoidanceIfNeeded({
+    required int generation,
+    String? primaryTrackIdHint,
+    required bool includePrimary,
+    required bool includeSecondary,
+  }) async {
+    if (_coordinatorDisposed || isDisposed() || !isCurrent(generation)) return;
+    final epoch = ++_avoidanceEpoch;
+    await _reconcileWithEpoch(
+      epoch: epoch,
+      generation: generation,
+      primaryTrackIdHint: primaryTrackIdHint,
+      includePrimary: includePrimary,
+      includeSecondary: includeSecondary,
+    );
+  }
+
+  Future<void> _reconcileWithEpoch({
+    required int epoch,
+    required int generation,
+    String? primaryTrackIdHint,
+    required bool includePrimary,
+    required bool includeSecondary,
+  }) async {
+    if (_coordinatorDisposed ||
+        isDisposed() ||
+        epoch != _avoidanceEpoch ||
+        !isCurrent(generation)) {
+      return;
+    }
+    final backend = playerBackend;
+    if (backend is! SubtitleAvoidanceControl) return;
+
+    final shouldShift =
+        _osdVisible &&
+        _osdOccludedHeightPx > 0 &&
+        _osdSubtitleAvoidanceEnabled.value &&
+        isInitialized() &&
+        isOpen();
+    final needsPrimaryRestore = includePrimary && _primaryAvoidance.isApplied;
+    final needsSecondaryRestore = includeSecondary && _secondaryAvoidance.isApplied;
+    if (!shouldShift && !needsPrimaryRestore && !needsSecondaryRestore) {
+      return;
+    }
+
+    final tracks = _currentSubtitleTracks();
+    TrackInfo? primaryTrack;
+    String? expectedPrimaryId;
+    if (includePrimary) {
+      primaryTrack = await _resolvePrimarySubtitleTrack(
+        tracks: tracks,
+        hint: primaryTrackIdHint,
+      );
+      if (_coordinatorDisposed ||
+          isDisposed() ||
+          epoch != _avoidanceEpoch ||
+          !isCurrent(generation)) {
+        return;
+      }
+      expectedPrimaryId = primaryTrack?.id;
+    }
+
+    TrackInfo? secondaryTrack;
+    String? expectedSecondaryId;
+    if (includeSecondary) {
+      secondaryTrack = _resolveSecondarySubtitleTrack(
+        tracks: _currentSubtitleTracks(),
+      );
+      expectedSecondaryId = secondaryTrack?.id;
+    }
+
+    final futures = <Future<void>>[];
+    if (includePrimary) {
+      futures.add(
+        _reconcileSlot(
+          secondary: false,
+          epoch: epoch,
+          generation: generation,
+          shouldShift: shouldShift,
+          occludedHeightPx: _osdOccludedHeightPx,
+          track: primaryTrack,
+          expectedTrackId: expectedPrimaryId,
+          primaryTrackIdHint: primaryTrackIdHint,
+          control: backend,
+        ),
+      );
+    }
+    if (includeSecondary) {
+      futures.add(
+        _reconcileSlot(
+          secondary: true,
+          epoch: epoch,
+          generation: generation,
+          shouldShift: shouldShift,
+          occludedHeightPx: _osdOccludedHeightPx,
+          track: secondaryTrack,
+          expectedTrackId: expectedSecondaryId,
+          primaryTrackIdHint: null,
+          control: backend,
+        ),
+      );
+    }
+    if (futures.isNotEmpty) {
+      await Future.wait(futures);
+    }
+  }
+
+  Future<void> _reconcileSlot({
+    required bool secondary,
+    required int epoch,
+    required int generation,
+    required bool shouldShift,
+    required int occludedHeightPx,
+    required TrackInfo? track,
+    required String? expectedTrackId,
+    required String? primaryTrackIdHint,
+    required SubtitleAvoidanceControl control,
+  }) async {
+    final slot = secondary ? _secondaryAvoidance : _primaryAvoidance;
+
+    bool isValid() => _isSlotAttemptValid(
+      secondary: secondary,
+      epoch: epoch,
+      generation: generation,
+      expectedTrackId: expectedTrackId,
+      primaryTrackIdHint: primaryTrackIdHint,
+    );
+
+    if (!shouldShift) {
+      if (slot.isApplied) {
+        await _restoreSlotBaseline(secondary: secondary, expectedEpoch: epoch);
+      }
+      return;
+    }
+
+    final codecAssessment = SubtitleAvoidancePolicy.evaluateTrack(
+      track,
+      enabled: _osdSubtitleAvoidanceEnabled.value,
+      osdOccludedHeightPx: occludedHeightPx,
+    );
+    if (!codecAssessment.isSafeToShift) {
+      if (slot.isApplied) {
+        await _restoreSlotBaseline(secondary: secondary, expectedEpoch: epoch);
+      }
+      return;
+    }
+
+    String? sampleText;
+    try {
+      sampleText = await control.readActiveSubtitleText(secondary: secondary);
+    } catch (_) {
+      sampleText = null;
+    }
+    if (!isValid()) return;
+
+    final textAssessment = SubtitleAvoidancePolicy.evaluateTrack(
+      track,
+      enabled: _osdSubtitleAvoidanceEnabled.value,
+      sampleEventText: sampleText,
+      osdOccludedHeightPx: occludedHeightPx,
+    );
+    if (!textAssessment.isSafeToShift) {
+      if (slot.isApplied) {
+        await _restoreSlotBaseline(secondary: secondary, expectedEpoch: epoch);
+      }
+      return;
+    }
+
+    var useOffset = false;
+    try {
+      useOffset = await control.supportsSubtitleMarginOffset();
+    } catch (_) {
+      useOffset = false;
+    }
+    if (!isValid()) return;
+
+    if (useOffset && secondary) {
+      try {
+        final secOffset = await control.readSubtitleMarginYOffset(
+          secondary: true,
+        );
+        if (!isValid()) return;
+        useOffset = secOffset != null;
+      } catch (_) {
+        if (!isValid()) return;
+        useOffset = false;
+      }
+    }
+
+    int? currentMarginY;
+    try {
+      currentMarginY = await control.readSubtitleMarginY(secondary: secondary);
+    } catch (_) {
+      currentMarginY = null;
+    }
+    if (!isValid()) return;
+
+    if (useOffset) {
+      final userBaseline = currentMarginY ?? 0;
+      final fullAssessment = SubtitleAvoidancePolicy.evaluateTrack(
+        track,
+        enabled: _osdSubtitleAvoidanceEnabled.value,
+        sampleEventText: sampleText,
+        osdOccludedHeightPx: occludedHeightPx,
+        userBaselineMarginPx: userBaseline,
+      );
+      if (!fullAssessment.isSafeToShift) {
+        if (slot.isApplied) {
+          await _restoreSlotBaseline(
+            secondary: secondary,
+            expectedEpoch: epoch,
+          );
+        }
+        return;
+      }
+      final targetOffset = fullAssessment.additionalMarginPx;
+      await _enqueueAvoidanceWrite(isValid, () async {
+        if (slot.isApplied && !slot.usedOffsetProperty) {
+          await _restoreFallbackMarginInLock(
+            control,
+            slot,
+            secondary: secondary,
+            liveMargin: currentMarginY,
+          );
+        }
+        if (targetOffset <= 0) {
+          if (slot.isApplied && slot.usedOffsetProperty) {
+            try {
+              await control.writeSubtitleMarginYOffset(
+                secondary: secondary,
+                value: 0,
+              );
+            } catch (_) {}
+          }
+          slot.reset();
+          return;
+        }
+        if (slot.isApplied &&
+            slot.usedOffsetProperty &&
+            slot.appliedOffsetPx == targetOffset &&
+            slot.trackId == track!.id) {
+          return;
+        }
+        try {
+          await control.writeSubtitleMarginYOffset(
+            secondary: secondary,
+            value: targetOffset,
+          );
+        } catch (_) {
+          return;
+        }
+        slot
+          ..isApplied = true
+          ..usedOffsetProperty = true
+          ..trackId = track!.id
+          ..baselineMarginPx = userBaseline
+          ..lastWrittenMarginPx = null
+          ..appliedOffsetPx = targetOffset;
+      });
+      return;
+    }
+
+    if (currentMarginY == null) {
+      if (slot.isApplied) {
+        await _restoreSlotBaseline(secondary: secondary, expectedEpoch: epoch);
+      }
+      return;
+    }
+
+    final int userBaseline;
+    if (!slot.isApplied || slot.usedOffsetProperty) {
+      userBaseline = currentMarginY;
+    } else if (currentMarginY != slot.lastWrittenMarginPx) {
+      // External margin adjustment detected while OSD is open: adopt the user's
+      // latest margin as baseline so we never snap back to a stale value.
+      userBaseline = currentMarginY;
+    } else {
+      userBaseline = slot.baselineMarginPx ?? currentMarginY;
+    }
+
+    final fullAssessment = SubtitleAvoidancePolicy.evaluateTrack(
+      track,
+      enabled: _osdSubtitleAvoidanceEnabled.value,
+      sampleEventText: sampleText,
+      osdOccludedHeightPx: occludedHeightPx,
+      userBaselineMarginPx: userBaseline,
+    );
+    if (!fullAssessment.isSafeToShift) {
+      if (slot.isApplied) {
+        await _restoreSlotBaseline(secondary: secondary, expectedEpoch: epoch);
+      }
+      return;
+    }
+    final additional = fullAssessment.additionalMarginPx;
+    await _enqueueAvoidanceWrite(isValid, () async {
+      if (slot.isApplied && slot.usedOffsetProperty) {
+        try {
+          await control.writeSubtitleMarginYOffset(
+            secondary: secondary,
+            value: 0,
+          );
+        } catch (_) {}
+        slot.reset();
+      }
+      if (additional <= 0) {
+        if (slot.isApplied && !slot.usedOffsetProperty) {
+          await _restoreFallbackMarginInLock(
+            control,
+            slot,
+            secondary: secondary,
+            liveMargin: currentMarginY,
+          );
+        }
+        slot.reset();
+        return;
+      }
+      final targetMargin = userBaseline + additional;
+      if (slot.isApplied &&
+          !slot.usedOffsetProperty &&
+          currentMarginY == targetMargin &&
+          slot.lastWrittenMarginPx == targetMargin &&
+          slot.baselineMarginPx == userBaseline &&
+          slot.trackId == track!.id) {
+        return;
+      }
+      try {
+        await control.writeSubtitleMarginY(
+          secondary: secondary,
+          value: targetMargin,
+        );
+      } catch (_) {
+        return;
+      }
+      slot
+        ..isApplied = true
+        ..usedOffsetProperty = false
+        ..trackId = track!.id
+        ..baselineMarginPx = userBaseline
+        ..lastWrittenMarginPx = targetMargin
+        ..appliedOffsetPx = additional;
+    });
+  }
+
+  Future<void> _restoreFallbackMarginInLock(
+    SubtitleAvoidanceControl control,
+    _SlotAvoidanceState slot, {
+    required bool secondary,
+    required int? liveMargin,
+  }) async {
+    final baseline = slot.baselineMarginPx;
+    final lastWritten = slot.lastWrittenMarginPx;
+    if (baseline != null && (liveMargin == null || liveMargin == lastWritten)) {
+      try {
+        await control.writeSubtitleMarginY(
+          secondary: secondary,
+          value: baseline,
+        );
+      } catch (_) {
+        // Best-effort restore during close/dispose/track teardown.
+      }
+    }
+  }
+
+  Future<void> _restoreAllAvoidanceBaselines({
+    required bool clearOcclusionState,
+  }) async {
+    if (_coordinatorDisposed) return;
+    final epoch = ++_avoidanceEpoch;
+    if (clearOcclusionState) {
+      _osdVisible = false;
+      _osdOccludedHeightPx = 0;
+      _avoidanceSessionGeneration = null;
+    }
+    if (!_primaryAvoidance.isApplied && !_secondaryAvoidance.isApplied) {
+      return;
+    }
+    await Future.wait(<Future<void>>[
+      _restoreSlotBaseline(secondary: false, expectedEpoch: epoch),
+      _restoreSlotBaseline(secondary: true, expectedEpoch: epoch),
+    ]);
+  }
+
+  Future<void> _restoreSlotBaseline({
+    required bool secondary,
+    int? expectedEpoch,
+    bool bumpEpoch = false,
+  }) async {
+    if (_coordinatorDisposed) return;
+    final slot = secondary ? _secondaryAvoidance : _primaryAvoidance;
+    if (bumpEpoch) {
+      ++_avoidanceEpoch;
+    }
+    if (!slot.isApplied) return;
+    final backend = playerBackend;
+    if (backend is! SubtitleAvoidanceControl) {
+      slot.reset();
+      return;
+    }
+    final restoreEpoch = expectedEpoch ?? _avoidanceEpoch;
+    int? liveMargin;
+    if (!slot.usedOffsetProperty) {
+      try {
+        liveMargin = await backend.readSubtitleMarginY(secondary: secondary);
+      } catch (_) {
+        liveMargin = null;
+      }
+      if (_coordinatorDisposed || restoreEpoch != _avoidanceEpoch) {
+        return;
+      }
+    }
+    await _enqueueAvoidanceWrite(
+      () => !_coordinatorDisposed && restoreEpoch == _avoidanceEpoch,
+      () async {
+        if (!slot.isApplied) return;
+        if (slot.usedOffsetProperty) {
+          try {
+            await backend.writeSubtitleMarginYOffset(
+              secondary: secondary,
+              value: 0,
+            );
+          } catch (_) {
+            // Best-effort restore during close/dispose/track teardown.
+          }
+          slot.reset();
+          return;
+        }
+        await _restoreFallbackMarginInLock(
+          backend,
+          slot,
+          secondary: secondary,
+          liveMargin: liveMargin,
+        );
+        slot.reset();
+      },
+    );
+  }
+
+  Future<void> _enqueueAvoidanceWrite(
+    bool Function() isStillValid,
+    Future<void> Function() action,
+  ) {
+    final next = _avoidanceWriteTail.then((_) async {
+      if (!isStillValid()) return;
+      await action();
+    });
+    _avoidanceWriteTail = next.catchError((Object _, StackTrace _) {});
+    return next;
+  }
+
+  Future<void> _restoreOnDispose() async {
+    final backend = playerBackend;
+    if (backend is! SubtitleAvoidanceControl) return;
+    final snapshots = <({
+      bool secondary,
+      bool isApplied,
+      bool usedOffset,
+      int? baseline,
+      int? lastWritten,
+    })>[
+      (
+        secondary: false,
+        isApplied: _primaryAvoidance.isApplied,
+        usedOffset: _primaryAvoidance.usedOffsetProperty,
+        baseline: _primaryAvoidance.baselineMarginPx,
+        lastWritten: _primaryAvoidance.lastWrittenMarginPx,
+      ),
+      (
+        secondary: true,
+        isApplied: _secondaryAvoidance.isApplied,
+        usedOffset: _secondaryAvoidance.usedOffsetProperty,
+        baseline: _secondaryAvoidance.baselineMarginPx,
+        lastWritten: _secondaryAvoidance.lastWrittenMarginPx,
+      ),
+    ];
+    _primaryAvoidance.reset();
+    _secondaryAvoidance.reset();
+    await _enqueueAvoidanceWrite(() => true, () async {
+      for (final item in snapshots) {
+        if (!item.isApplied) continue;
+        try {
+          if (item.usedOffset) {
+            await backend.writeSubtitleMarginYOffset(
+              secondary: item.secondary,
+              value: 0,
+            );
+          } else if (item.baseline != null) {
+            final live = await backend.readSubtitleMarginY(
+              secondary: item.secondary,
+            );
+            if (live == null || live == item.lastWritten) {
+              await backend.writeSubtitleMarginY(
+                secondary: item.secondary,
+                value: item.baseline!,
+              );
+            }
+          }
+        } catch (_) {
+          // Best-effort restore during teardown when backend may already be disposed.
+        }
+      }
+    });
+  }
+
   void dispose() {
+    if (_coordinatorDisposed) return;
+    if (_primaryAvoidance.isApplied || _secondaryAvoidance.isApplied) {
+      unawaited(_restoreOnDispose());
+    }
+    _coordinatorDisposed = true;
+    _avoidanceEpoch++;
+    _osdVisible = false;
+    _osdOccludedHeightPx = 0;
+    _avoidanceSessionGeneration = null;
     _secondarySubtitleTrackId.dispose();
     _subDelaySeconds.dispose();
+    _osdSubtitleAvoidanceEnabled.dispose();
+  }
+}
+
+final class _SlotAvoidanceState {
+  bool isApplied = false;
+  bool usedOffsetProperty = false;
+  String? trackId;
+  int? baselineMarginPx;
+  int? lastWrittenMarginPx;
+  int appliedOffsetPx = 0;
+
+  void reset() {
+    isApplied = false;
+    usedOffsetProperty = false;
+    trackId = null;
+    baselineMarginPx = null;
+    lastWrittenMarginPx = null;
+    appliedOffsetPx = 0;
   }
 }
