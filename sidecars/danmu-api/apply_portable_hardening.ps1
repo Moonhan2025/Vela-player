@@ -443,6 +443,7 @@ export function runWithHttpCache(fn) {
 '@) `
     -New @'
 // [Vela portable hardening] outbound-proxy-and-ssrf
+// [Vela portable hardening] outbound-proxy-remote-dns-v1
 import { globals } from '../configs/globals.js';
 import { addRedactedDirectUrl, log } from './log-util.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -777,15 +778,18 @@ export async function assertPublicDnsHost(hostname, { allowRemoteProxyDns = fals
   if (!host || isForbiddenOrIpHost(host)) {
     throw new Error('SSRF guard rejected forbidden host');
   }
+  if (allowRemoteProxyDns) {
+    // Outbound HTTP/HTTPS/SOCKS5H proxies resolve target domains remotely;
+    // local dns.lookup is unused and may return TUN fake-IPs (e.g. 198.18.0.x).
+    return null;
+  }
   let records;
   try {
     records = await dns.lookup(host, { all: true });
   } catch (err) {
-    if (allowRemoteProxyDns) return null;
     throw new Error('SSRF guard DNS resolution failed');
   }
   if (!Array.isArray(records) || records.length === 0) {
-    if (allowRemoteProxyDns) return null;
     throw new Error('SSRF guard DNS returned no addresses');
   }
   for (const entry of records) {
@@ -981,6 +985,16 @@ export function getVelaOutboundProxyUrl() {
   return '';
 }
 
+export function usesRemoteProxyDns(proxyRaw = getVelaOutboundProxyUrl()) {
+  if (!proxyRaw) return false;
+  try {
+    const proto = new URL(proxyRaw).protocol;
+    return proto === 'http:' || proto === 'https:' || proto === 'socks5h:';
+  } catch {
+    return false;
+  }
+}
+
 export function isLoopbackTarget(urlOrHost) {
   try {
     const parsed = urlOrHost instanceof URL ? urlOrHost : new URL(String(urlOrHost || ''));
@@ -1066,11 +1080,14 @@ export async function velaExecuteFetch(initialUrl, fetchOptions = {}, guardOpts 
       }
     }
 
-    const proxyActive = Boolean(getVelaOutboundProxyUrl()) && !isLoopbackTarget(parsed);
+    // [Vela portable hardening] outbound-proxy-remote-dns-fetch-v1
+    const proxyRaw = getVelaOutboundProxyUrl();
+    const proxyActive = Boolean(proxyRaw) && !isLoopbackTarget(parsed);
+    const remoteProxyDns = proxyActive && usesRemoteProxyDns(proxyRaw);
     let pinnedRecords = null;
     if (ssrfGuard) {
       pinnedRecords = await assertPublicDnsHost(parsed.hostname, {
-        allowRemoteProxyDns: proxyActive || usesMockFetch,
+        allowRemoteProxyDns: remoteProxyDns || usesMockFetch,
       });
     }
 
@@ -1150,6 +1167,94 @@ export function installGlobalFetchProxy() {
   wrapped.__velaProxyWrapped = true;
   globalThis.fetch = wrapped;
 }
+'@
+
+Patch-JsFile -RelativePath 'danmu_api/utils/http-util.js' `
+    -Marker '// [Vela portable hardening] outbound-proxy-remote-dns-v1' `
+    -OldVariants @(@'
+export async function assertPublicDnsHost(hostname, { allowRemoteProxyDns = false } = {}) {
+  const host = String(hostname || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
+  if (!host || isForbiddenOrIpHost(host)) {
+    throw new Error('SSRF guard rejected forbidden host');
+  }
+  let records;
+  try {
+    records = await dns.lookup(host, { all: true });
+  } catch (err) {
+    if (allowRemoteProxyDns) return null;
+    throw new Error('SSRF guard DNS resolution failed');
+  }
+  if (!Array.isArray(records) || records.length === 0) {
+    if (allowRemoteProxyDns) return null;
+    throw new Error('SSRF guard DNS returned no addresses');
+  }
+  for (const entry of records) {
+    if (!entry?.address || isDisallowedIp(entry.address)) {
+      throw new Error('SSRF guard blocked non-public resolved IP');
+    }
+  }
+  return records;
+}
+'@) `
+    -New @'
+// [Vela portable hardening] outbound-proxy-remote-dns-v1
+export async function assertPublicDnsHost(hostname, { allowRemoteProxyDns = false } = {}) {
+  const host = String(hostname || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
+  if (!host || isForbiddenOrIpHost(host)) {
+    throw new Error('SSRF guard rejected forbidden host');
+  }
+  if (allowRemoteProxyDns) {
+    // Outbound HTTP/HTTPS/SOCKS5H proxies resolve target domains remotely;
+    // local dns.lookup is unused and may return TUN fake-IPs (e.g. 198.18.0.x).
+    return null;
+  }
+  let records;
+  try {
+    records = await dns.lookup(host, { all: true });
+  } catch (err) {
+    throw new Error('SSRF guard DNS resolution failed');
+  }
+  if (!Array.isArray(records) || records.length === 0) {
+    throw new Error('SSRF guard DNS returned no addresses');
+  }
+  for (const entry of records) {
+    if (!entry?.address || isDisallowedIp(entry.address)) {
+      throw new Error('SSRF guard blocked non-public resolved IP');
+    }
+  }
+  return records;
+}
+'@
+
+Patch-JsFile -RelativePath 'danmu_api/utils/http-util.js' `
+    -Marker '// [Vela portable hardening] outbound-proxy-remote-dns-fetch-v1' `
+    -OldVariants @(@'
+    const proxyActive = Boolean(getVelaOutboundProxyUrl()) && !isLoopbackTarget(parsed);
+    let pinnedRecords = null;
+    if (ssrfGuard) {
+      pinnedRecords = await assertPublicDnsHost(parsed.hostname, {
+        allowRemoteProxyDns: proxyActive || usesMockFetch,
+      });
+    }
+'@) `
+    -New @'
+    // [Vela portable hardening] outbound-proxy-remote-dns-fetch-v1
+    const proxyRaw = getVelaOutboundProxyUrl();
+    const proxyActive = Boolean(proxyRaw) && !isLoopbackTarget(parsed);
+    const remoteProxyDns = proxyActive && (() => {
+      try {
+        const proto = new URL(proxyRaw).protocol;
+        return proto === 'http:' || proto === 'https:' || proto === 'socks5h:';
+      } catch {
+        return false;
+      }
+    })();
+    let pinnedRecords = null;
+    if (ssrfGuard) {
+      pinnedRecords = await assertPublicDnsHost(parsed.hostname, {
+        allowRemoteProxyDns: remoteProxyDns || usesMockFetch,
+      });
+    }
 '@
 
 Patch-JsFile -RelativePath 'danmu_api/utils/http-util.js' `
