@@ -153,64 +153,61 @@ class _ShortcutEditorState extends State<_ShortcutEditor> {
     Color cardColor,
   ) {
     final pane = widget.pane;
+    const rowPadding = EdgeInsets.symmetric(horizontal: 14, vertical: 10);
     return ControlCenterPanelBody(
       children: [
         const ControlCenterSectionTitle(title: '操控偏好'),
-        ControlCenterCard(
+        ControlCenterGroupedCard(
           color: cardColor,
           borderColor: tokens.hairlineBorderColor,
-          child: Column(
-            children: [
-              _choice(
-                label: '长按临时倍速',
-                value: pane.holdBoostRate,
-                values: _boostRates,
-                displayLabel: (rate) => '${rate}x',
-                onChanged: pane.onHoldBoostRateChanged,
-              ),
-              const SizedBox(height: 10),
-              _choice(
-                label: '鼠标滚轮动作',
-                value: config.mouseWheelAction,
-                values: MouseWheelAction.values,
-                displayLabel: (action) => action.displayLabel,
-                onChanged: pane.onMouseWheelActionChanged,
-              ),
-              const SizedBox(height: 10),
-              _choice(
-                label: '画面双击动作',
-                value: config.mouseDoubleClickAction,
-                values: MouseDoubleClickAction.values,
-                displayLabel: (action) => action.displayLabel,
-                onChanged: pane.onMouseDoubleClickActionChanged,
-              ),
-            ],
-          ),
+          rowPadding: rowPadding,
+          children: [
+            _choice(
+              label: '长按临时倍速',
+              value: pane.holdBoostRate,
+              values: _boostRates,
+              displayLabel: (rate) => '${rate}x',
+              onChanged: pane.onHoldBoostRateChanged,
+            ),
+            _choice(
+              label: '鼠标滚轮动作',
+              value: config.mouseWheelAction,
+              values: MouseWheelAction.values,
+              displayLabel: (action) => action.displayLabel,
+              onChanged: pane.onMouseWheelActionChanged,
+            ),
+            _choice(
+              label: '画面双击动作',
+              value: config.mouseDoubleClickAction,
+              values: MouseDoubleClickAction.values,
+              displayLabel: (action) => action.displayLabel,
+              onChanged: pane.onMouseDoubleClickActionChanged,
+            ),
+          ],
         ),
         const SizedBox(height: 14),
         ControlCenterSectionTitle(
           title: '快捷键绑定',
-          trailing: TextButton(
+          trailing: ControlCenterActionButton(
+            variant: ControlCenterActionVariant.text,
+            label: '全部恢复默认',
             onPressed: () {
               _finishRecording();
               pane.onResetAll();
             },
-            child: const Text('全部恢复默认'),
           ),
         ),
         for (final category in ShortcutCategory.values) ...[
           ControlCenterSectionTitle(title: category.displayLabel),
-          ControlCenterCard(
+          ControlCenterGroupedCard(
             color: cardColor,
             borderColor: tokens.hairlineBorderColor,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                for (final action in ShortcutAction.values)
-                  if (action.category == category)
-                    _bindingRow(action, config.bindingFor(action), tokens),
-              ],
-            ),
+            rowPadding: rowPadding,
+            children: [
+              for (final action in ShortcutAction.values)
+                if (action.category == category)
+                  _bindingRow(action, config.bindingFor(action), tokens),
+            ],
           ),
           const SizedBox(height: 10),
         ],
@@ -226,6 +223,7 @@ class _ShortcutEditorState extends State<_ShortcutEditor> {
     alignment: WrapAlignment.spaceBetween,
     crossAxisAlignment: WrapCrossAlignment.center,
     spacing: 8,
+    runSpacing: 6,
     children: [
       Text(
         action.displayLabel,
@@ -234,17 +232,24 @@ class _ShortcutEditorState extends State<_ShortcutEditor> {
       Wrap(
         crossAxisAlignment: WrapCrossAlignment.center,
         spacing: 8,
+        runSpacing: 6,
         children: [
           _slotButton(action, false, binding.primary, tokens),
           _slotButton(action, true, binding.secondary, tokens),
           if (_recording?.action == action)
-            TextButton(
+            ControlCenterActionButton(
+              variant: ControlCenterActionVariant.text,
+              label: '清除绑定',
               onPressed: () => unawaited(_applyChord(null)),
-              child: const Text('清除绑定'),
             ),
           IconButton(
             icon: const Icon(Icons.restart_alt, size: 18),
             tooltip: '${action.displayLabel} · 恢复默认',
+            style: IconButton.styleFrom(
+              shape: const RoundedRectangleBorder(
+                borderRadius: VelaVisualTokensFlutterX.controlRadius,
+              ),
+            ),
             onPressed: () {
               _finishRecording();
               widget.pane.onResetAction(action);
@@ -267,7 +272,13 @@ class _ShortcutEditorState extends State<_ShortcutEditor> {
     return OutlinedButton(
       key: ValueKey((action, isSecondary)),
       style: OutlinedButton.styleFrom(
-        foregroundColor: tokens.accentSoftColor,
+        foregroundColor: active ? tokens.accentColor : tokens.accentSoftColor,
+        backgroundColor: active
+            ? tokens.accentColor.withValues(alpha: 0.14)
+            : Colors.transparent,
+        shape: const RoundedRectangleBorder(
+          borderRadius: VelaVisualTokensFlutterX.controlRadius,
+        ),
         side: BorderSide(
           color: active ? tokens.accentColor : tokens.hairlineBorderColor,
         ),

@@ -132,13 +132,15 @@ class _CustomSlotWorkshopDialogState extends State<CustomSlotWorkshopDialog> {
           ),
         ),
         actions: [
-          TextButton(
+          ControlCenterActionButton(
+            variant: ControlCenterActionVariant.text,
+            label: '取消',
             onPressed: () => Navigator.pop(context),
-            child: const Text('取消'),
           ),
-          FilledButton(
+          ControlCenterActionButton(
+            variant: ControlCenterActionVariant.primary,
+            label: '保存',
             onPressed: raw.isValid ? () => _save(raw) : null,
-            child: const Text('保存'),
           ),
         ],
       ),
@@ -163,6 +165,33 @@ class _CustomSlotWorkshopDialogState extends State<CustomSlotWorkshopDialog> {
     child: VelaSettingRow(label: label, control: child),
   );
 
+  InputDecoration _inputDecoration({
+    String? hint,
+    Widget? suffixIcon,
+  }) {
+    final tokens = _tokens;
+    return InputDecoration(
+      isDense: true,
+      hintText: hint,
+      filled: true,
+      fillColor: tokens.insetSurfaceColor,
+      contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+      suffixIcon: suffixIcon,
+      border: OutlineInputBorder(
+        borderRadius: VelaVisualTokensFlutterX.controlRadius,
+        borderSide: BorderSide(color: tokens.hairlineBorderColor),
+      ),
+      enabledBorder: OutlineInputBorder(
+        borderRadius: VelaVisualTokensFlutterX.controlRadius,
+        borderSide: BorderSide(color: tokens.hairlineBorderColor),
+      ),
+      focusedBorder: OutlineInputBorder(
+        borderRadius: VelaVisualTokensFlutterX.controlRadius,
+        borderSide: BorderSide(color: tokens.accentColor, width: 1.5),
+      ),
+    );
+  }
+
   Widget _field(
     String label,
     String value,
@@ -175,11 +204,9 @@ class _CustomSlotWorkshopDialogState extends State<CustomSlotWorkshopDialog> {
     onChanged: onChanged,
     validator: validator == null ? null : (text) => validator(text ?? ''),
     maxLength: maxLength,
+    cursorColor: _tokens.accentColor,
     style: const TextStyle(fontSize: VelaTypographyTokens.body),
-    decoration: InputDecoration(
-      isDense: true,
-      hintText: hint,
-    ),
+    decoration: _inputDecoration(hint: hint),
   ));
 
   Widget _number(
@@ -313,9 +340,23 @@ class _CustomSlotWorkshopDialogState extends State<CustomSlotWorkshopDialog> {
     Widget slider(String label, double value, double min, double max, int divisions,
         ValueChanged<double> change) => _row(
       '$label ${value.toStringAsFixed(divisions == 40 ? 1 : 0)}',
-      Slider(
-        value: value, min: min, max: max, divisions: divisions,
-        onChanged: change,
+      SliderTheme(
+        data: SliderTheme.of(context).copyWith(
+          activeTrackColor: _tokens.accentColor,
+          thumbColor: _tokens.accentColor,
+          inactiveTrackColor: Colors.white12,
+          overlayColor: _tokens.accentColor.withValues(alpha: 0.14),
+          overlayShape: const RoundSliderOverlayShape(overlayRadius: 12),
+          thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7),
+          trackHeight: 3,
+        ),
+        child: Slider(
+          value: value,
+          min: min,
+          max: max,
+          divisions: divisions,
+          onChanged: change,
+        ),
       ),
     );
     return [
@@ -346,9 +387,10 @@ class _CustomSlotWorkshopDialogState extends State<CustomSlotWorkshopDialog> {
       _choice('HDR 色调映射', post.toneMapping, MpvToneMapping.values,
         (value) => value.displayLabel,
         (value) => update(post.copyWith(toneMapping: value))),
-      _row('本地 GLSL', OutlinedButton(
+      _row('本地 GLSL', ControlCenterActionButton(
+        variant: ControlCenterActionVariant.secondary,
+        label: '选择着色器',
         onPressed: _pickShaders,
-        child: const Text('选择着色器'),
       )),
       for (final path in post.glslShaderPaths)
         VelaSettingRow(
@@ -430,8 +472,9 @@ class _CustomSlotWorkshopDialogState extends State<CustomSlotWorkshopDialog> {
         onChanged: (text) => setState(() => _rawText = text),
         minLines: 3,
         maxLines: 6,
+        cursorColor: _tokens.accentColor,
         style: const TextStyle(fontSize: VelaTypographyTokens.body),
-        decoration: const InputDecoration(hintText: 'key=value'),
+        decoration: _inputDecoration(hint: 'key=value'),
       ),
       if (!raw.isValid)
         Text(
@@ -592,24 +635,43 @@ class _WorkshopModelInputState extends State<_WorkshopModelInput> {
   }
 
   @override
-  Widget build(BuildContext context) => TextFormField(
-    controller: _controller,
-    onChanged: widget.onChanged,
-    validator: (value) => (value ?? '').trim().isEmpty ? '请选择或输入模型' : null,
-    style: const TextStyle(fontSize: VelaTypographyTokens.body),
-    decoration: InputDecoration(
-      isDense: true,
-      suffixIcon: widget.choices.isEmpty ? null : ControlCenterActionMenu<String>(
-        tooltip: '选择${widget.label}',
-        onSelected: (value) {
-          _controller.text = value;
-          widget.onChanged(value);
-        },
-        itemBuilder: (_) => [
-          for (final model in widget.choices.toSet())
-            PopupMenuItem(value: model, child: Text(model, maxLines: 1, overflow: TextOverflow.ellipsis)),
-        ],
+  Widget build(BuildContext context) {
+    final tokens = VelaAppearanceScope.of(context);
+    return TextFormField(
+      controller: _controller,
+      onChanged: widget.onChanged,
+      validator: (value) => (value ?? '').trim().isEmpty ? '请选择或输入模型' : null,
+      cursorColor: tokens.accentColor,
+      style: const TextStyle(fontSize: VelaTypographyTokens.body),
+      decoration: InputDecoration(
+        isDense: true,
+        filled: true,
+        fillColor: tokens.insetSurfaceColor,
+        contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+        border: OutlineInputBorder(
+          borderRadius: VelaVisualTokensFlutterX.controlRadius,
+          borderSide: BorderSide(color: tokens.hairlineBorderColor),
+        ),
+        enabledBorder: OutlineInputBorder(
+          borderRadius: VelaVisualTokensFlutterX.controlRadius,
+          borderSide: BorderSide(color: tokens.hairlineBorderColor),
+        ),
+        focusedBorder: OutlineInputBorder(
+          borderRadius: VelaVisualTokensFlutterX.controlRadius,
+          borderSide: BorderSide(color: tokens.accentColor, width: 1.5),
+        ),
+        suffixIcon: widget.choices.isEmpty ? null : ControlCenterActionMenu<String>(
+          tooltip: '选择${widget.label}',
+          onSelected: (value) {
+            _controller.text = value;
+            widget.onChanged(value);
+          },
+          itemBuilder: (_) => [
+            for (final model in widget.choices.toSet())
+              PopupMenuItem(value: model, child: Text(model, maxLines: 1, overflow: TextOverflow.ellipsis)),
+          ],
+        ),
       ),
-    ),
-  );
+    );
+  }
 }

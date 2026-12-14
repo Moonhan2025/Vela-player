@@ -95,14 +95,16 @@ class _GeneralUpdatePaneState extends State<GeneralUpdatePane> {
           ],
         ),
         actions: [
-          TextButton(
+          ControlCenterActionButton(
+            variant: ControlCenterActionVariant.text,
+            label: '取消',
             onPressed: () => Navigator.pop(context, false),
-            child: const Text('取消'),
           ),
-          FilledButton(
-            key: const ValueKey('general-confirm-local-update'),
+          ControlCenterActionButton(
+            buttonKey: const ValueKey('general-confirm-local-update'),
+            variant: ControlCenterActionVariant.primary,
+            label: '确认并重启安装',
             onPressed: () => Navigator.pop(context, true),
-            child: const Text('确认并重启安装'),
           ),
         ],
       ),
@@ -134,13 +136,15 @@ class _GeneralUpdatePaneState extends State<GeneralUpdatePane> {
             title: const Text('导入配置备份'),
             content: const Text('导入会更新备份中包含的设置。保存正在进行的操作后再继续。'),
             actions: [
-              TextButton(
+              ControlCenterActionButton(
+                variant: ControlCenterActionVariant.text,
+                label: '取消',
                 onPressed: () => Navigator.pop(context, false),
-                child: const Text('取消'),
               ),
-              FilledButton(
+              ControlCenterActionButton(
+                variant: ControlCenterActionVariant.primary,
+                label: '确认导入',
                 onPressed: () => Navigator.pop(context, true),
-                child: const Text('确认导入'),
               ),
             ],
           ),
@@ -174,19 +178,21 @@ class _GeneralUpdatePaneState extends State<GeneralUpdatePane> {
               spacing: 8,
               runSpacing: 8,
               children: [
-                FilledButton(
-                  key: const ValueKey('general-export-profile'),
+                ControlCenterActionButton(
+                  buttonKey: const ValueKey('general-export-profile'),
+                  variant: ControlCenterActionVariant.primary,
+                  label: '导出配置',
                   onPressed: _profileBusy || widget.onExportProfile == null
                       ? null
                       : () => unawaited(_transferProfile(importing: false)),
-                  child: const Text('导出配置'),
                 ),
-                OutlinedButton(
-                  key: const ValueKey('general-import-profile'),
+                ControlCenterActionButton(
+                  buttonKey: const ValueKey('general-import-profile'),
+                  variant: ControlCenterActionVariant.secondary,
+                  label: '导入配置',
                   onPressed: _profileBusy || widget.onImportProfile == null
                       ? null
                       : () => unawaited(_transferProfile(importing: true)),
-                  child: const Text('导入配置'),
                 ),
               ],
             ),
@@ -229,62 +235,75 @@ class _GeneralUpdatePaneState extends State<GeneralUpdatePane> {
         UpdatePhase.staging || UpdatePhase.applying => true,
         _ => false,
       };
+      const metaPadding = EdgeInsets.symmetric(horizontal: 14, vertical: 4);
       return ControlCenterPanelBody(
         key: const ValueKey<String>('control-center-general-pane'),
         embedded: widget.embedded,
         children: [
           const ControlCenterSectionTitle(title: '更新设置'),
-          ControlCenterCard(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                _UpdateMetaRow(
+          ControlCenterGroupedCard(
+            children: [
+              Padding(
+                padding: metaPadding,
+                child: _UpdateMetaRow(
                   label: '当前版本',
                   value: widget.currentVersion,
                   highlight: true,
                 ),
-                _UpdateMetaRow(
+              ),
+              Padding(
+                padding: metaPadding,
+                child: _UpdateMetaRow(
                   label: '发布渠道',
                   value: widget.channel,
                 ),
-                ControlCenterSwitchRow(
-                  switchKey: const ValueKey('general-prerelease-channel'),
-                  label: '接收实验性版本',
-                  value: channel == UpdateChannel.prerelease,
-                  card: false,
-                  onChanged: busy
-                      ? null
-                      : (enabled) => unawaited(
-                            _update.setChannel(
-                              enabled
-                                  ? UpdateChannel.prerelease
-                                  : UpdateChannel.stable,
-                            ),
-                          ),
+              ),
+              ControlCenterSwitchRow(
+                switchKey: const ValueKey('general-prerelease-channel'),
+                label: '接收实验性版本',
+                value: channel == UpdateChannel.prerelease,
+                card: false,
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 2,
                 ),
-                const SizedBox(height: 8),
-                Wrap(
+                onChanged: busy
+                    ? null
+                    : (enabled) => unawaited(
+                          _update.setChannel(
+                            enabled
+                                ? UpdateChannel.prerelease
+                                : UpdateChannel.stable,
+                          ),
+                        ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
+                child: Wrap(
                   spacing: 8,
                   runSpacing: 8,
                   children: [
-                    FilledButton.icon(
-                      key: const ValueKey<String>('general-check-update'),
+                    ControlCenterActionButton(
+                      buttonKey: const ValueKey<String>('general-check-update'),
+                      variant: ControlCenterActionVariant.primary,
+                      icon: Icons.refresh_rounded,
+                      label: '检查更新',
                       onPressed: busy ? null : () => unawaited(_update.check()),
-                      icon: const Icon(Icons.refresh_rounded, size: 16),
-                      label: const Text('检查更新'),
                     ),
-                    OutlinedButton(
-                      key: const ValueKey('general-import-update'),
+                    ControlCenterActionButton(
+                      buttonKey: const ValueKey('general-import-update'),
+                      variant: ControlCenterActionVariant.secondary,
+                      label: '导入本地安装包',
                       onPressed: busy ? null : () => unawaited(_import()),
-                      child: const Text('导入本地安装包'),
                     ),
                   ],
                 ),
-              ],
-            ),
+              ),
+            ],
           ),
           if (progress.phase != UpdatePhase.idle) ...[
             const SizedBox(height: 14),
+            const ControlCenterSectionTitle(title: '更新状态'),
             ControlCenterCard(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -302,6 +321,9 @@ class _GeneralUpdatePaneState extends State<GeneralUpdatePane> {
                         ),
                         Chip(
                           label: Text(release.isPrerelease ? '实验性版本' : '稳定版'),
+                          shape: const RoundedRectangleBorder(
+                            borderRadius: VelaVisualTokensFlutterX.controlRadius,
+                          ),
                           visualDensity: VisualDensity.compact,
                           chipAnimationStyle: controlCenterChipAnimation(VelaAppearanceScope.of(context)),
                         ),
@@ -313,6 +335,11 @@ class _GeneralUpdatePaneState extends State<GeneralUpdatePane> {
                         IconButton(
                           key: const ValueKey<String>('general-copy-release-link'),
                           tooltip: '复制发布页链接',
+                          style: IconButton.styleFrom(
+                            shape: const RoundedRectangleBorder(
+                              borderRadius: VelaVisualTokensFlutterX.controlRadius,
+                            ),
+                          ),
                           icon: const Icon(Icons.content_copy_rounded, size: 14),
                           onPressed: () => unawaited(
                             Clipboard.setData(ClipboardData(text: release.htmlUrl)),
@@ -328,28 +355,32 @@ class _GeneralUpdatePaneState extends State<GeneralUpdatePane> {
                     runSpacing: 8,
                     children: [
                       if (progress.phase == UpdatePhase.available)
-                        FilledButton(
-                          key: const ValueKey('general-download-update'),
+                        ControlCenterActionButton(
+                          buttonKey: const ValueKey('general-download-update'),
+                          variant: ControlCenterActionVariant.primary,
+                          label: '下载更新',
                           onPressed: () => unawaited(_update.download()),
-                          child: const Text('下载更新'),
                         ),
                       if (progress.phase == UpdatePhase.downloading || progress.phase == UpdatePhase.verifying)
-                        OutlinedButton(
-                          key: const ValueKey('general-cancel-update'),
+                        ControlCenterActionButton(
+                          buttonKey: const ValueKey('general-cancel-update'),
+                          variant: ControlCenterActionVariant.secondary,
+                          label: '取消',
                           onPressed: _update.cancel,
-                          child: const Text('取消'),
                         ),
                       if (progress.canRetry)
-                        OutlinedButton(
-                          key: const ValueKey('general-retry-update'),
+                        ControlCenterActionButton(
+                          buttonKey: const ValueKey('general-retry-update'),
+                          variant: ControlCenterActionVariant.secondary,
+                          label: '重试',
                           onPressed: () => unawaited(_update.retry()),
-                          child: const Text('重试'),
                         ),
                       if (progress.phase == UpdatePhase.readyToApply)
-                        FilledButton(
-                          key: const ValueKey('general-apply-update'),
+                        ControlCenterActionButton(
+                          buttonKey: const ValueKey('general-apply-update'),
+                          variant: ControlCenterActionVariant.primary,
+                          label: _update.needsLocalConfirmation ? '确认后重启安装' : '立即重启安装',
                           onPressed: () => unawaited(_apply()),
-                          child: Text(_update.needsLocalConfirmation ? '确认后重启安装' : '立即重启安装'),
                         ),
                     ],
                   ),
@@ -359,6 +390,7 @@ class _GeneralUpdatePaneState extends State<GeneralUpdatePane> {
           ],
           if (installerFailure != null) ...[
             const SizedBox(height: 14),
+            const ControlCenterSectionTitle(title: '安装异常处理'),
             ControlCenterCard(
               key: const ValueKey<String>('general-installer-failure'),
               child: Column(
@@ -384,14 +416,15 @@ class _GeneralUpdatePaneState extends State<GeneralUpdatePane> {
                     style: controlCenterSecondaryText,
                   ),
                   const SizedBox(height: 10),
-                  OutlinedButton.icon(
-                    key: const ValueKey<String>(
+                  ControlCenterActionButton(
+                    buttonKey: const ValueKey<String>(
                       'general-open-installer-directory',
                     ),
+                    variant: ControlCenterActionVariant.secondary,
+                    icon: Icons.folder_open_rounded,
+                    label: '打开安装包目录',
                     onPressed: () =>
                         unawaited(_openDirectory(installerFailure.directory)),
-                    icon: const Icon(Icons.folder_open_rounded, size: 16),
-                    label: const Text('打开安装包目录'),
                   ),
                 ],
               ),
@@ -503,30 +536,27 @@ class _DownloadSourceCardState extends State<_DownloadSourceCard> {
             style: controlCenterSecondaryText),
           if (auto) ...[
             const SizedBox(height: 12),
-            TextField(
-              key: const ValueKey('download-source-prefix'),
+            ControlCenterTextField(
+              fieldKey: const ValueKey('download-source-prefix'),
               controller: _prefix,
               enabled: !_saving,
               autocorrect: false,
+              outline: true,
+              labelText: '自定义 HTTPS 镜像前缀（可选）',
+              hintText: 'https://mirror.example.org/',
+              helperText: '前缀后会拼接完整官方链接。留空保存即可清除。',
               onChanged: (_) => setState(() {
                 _error = null;
                 _saved = false;
               }),
               onSubmitted: (_) => _save(),
-              decoration: const InputDecoration(
-                labelText: '自定义 HTTPS 镜像前缀（可选）',
-                hintText: 'https://mirror.example.org/',
-                helperText: '前缀后会拼接完整官方链接。留空保存即可清除。',
-                helperMaxLines: 3,
-                isDense: true,
-                border: OutlineInputBorder(),
-              ),
             ),
             const SizedBox(height: 8),
-            FilledButton.tonal(
-              key: const ValueKey('download-source-save'),
+            ControlCenterActionButton(
+              buttonKey: const ValueKey('download-source-save'),
+              variant: ControlCenterActionVariant.tonal,
+              label: '保存前缀',
               onPressed: _saving ? null : () => _save(),
-              child: const Text('保存前缀'),
             ),
           ],
           if (_error != null || _saved)

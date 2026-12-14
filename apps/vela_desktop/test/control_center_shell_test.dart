@@ -91,6 +91,14 @@ void main() {
     expect(find.byType(ControlCenterOverlay), findsOneWidget);
     expect(_pane('playback'), findsOneWidget);
     expect(find.text('自动连播下一集'), findsOneWidget);
+    expect(
+      tester.getSize(find.byKey(const ValueKey<String>('control-center-nav-header-drag'))).width,
+      180.0,
+    );
+    expect(
+      tester.getSize(find.byType(ControlCenterGroupedCard).first).width,
+      680.0,
+    );
     expect(_removedDrawerType('SettingsDrawer'), findsNothing);
     expect(_removedDrawerType('DiagnosticsDrawer'), findsNothing);
   });

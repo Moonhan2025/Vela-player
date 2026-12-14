@@ -364,7 +364,7 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
           final panelHeight =
               (constraints.maxHeight - 32).clamp(0.0, 720.0).toDouble();
           final narrow = constraints.maxWidth < 760;
-          final navWidth = narrow ? 136.0 : 200.0;
+          final navWidth = narrow ? 136.0 : 180.0;
           return Stack(
             key: const ValueKey<String>('control-center-overlay'),
             fit: StackFit.expand,
@@ -781,14 +781,20 @@ class _ControlCenterNav extends StatelessWidget {
             behavior: HitTestBehavior.opaque,
             onPanStart: (_) => onBeginDrag(),
             onDoubleTap: onToggleMaximize,
-            child: const Padding(
-              padding: EdgeInsets.fromLTRB(14, 16, 12, 10),
-              child: Text(
-                '控制中心',
-                style: TextStyle(
-                  color: Colors.white,
-                  fontSize: VelaTypographyTokens.title,
-                  fontWeight: FontWeight.w700,
+            child: const SizedBox(
+              height: 46,
+              child: Padding(
+                padding: EdgeInsets.symmetric(horizontal: 14),
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    '控制中心',
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: VelaTypographyTokens.title,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
                 ),
               ),
             ),
@@ -897,52 +903,60 @@ class _ContentHeader extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final accent = VelaAppearanceScope.of(context).accentColor;
-    return Row(
-      children: <Widget>[
-        Expanded(
-          child: GestureDetector(
-            key: const ValueKey<String>('control-center-header-drag'),
-            behavior: HitTestBehavior.opaque,
-            onPanStart: (_) => onBeginDrag(),
-            onDoubleTap: onToggleMaximize,
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(18, 12, 8, 12),
-              child: Row(
-                children: <Widget>[
-                  Icon(section.icon, size: 15, color: accent),
-                  const SizedBox(width: 7),
-                  Expanded(
-                    child: Text(
-                      section.label,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 12.5,
-                        fontWeight: FontWeight.w600,
+    return SizedBox(
+      height: 46,
+      child: Row(
+        children: <Widget>[
+          Expanded(
+            child: GestureDetector(
+              key: const ValueKey<String>('control-center-header-drag'),
+              behavior: HitTestBehavior.opaque,
+              onPanStart: (_) => onBeginDrag(),
+              onDoubleTap: onToggleMaximize,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(18, 0, 8, 0),
+                child: Row(
+                  children: <Widget>[
+                    Icon(section.icon, size: 16, color: accent),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        section.label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: VelaTypographyTokens.title,
+                          fontWeight: FontWeight.w600,
+                        ),
                       ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
           ),
-        ),
-        Padding(
-          padding: const EdgeInsets.only(right: 8),
-          child: IconButton(
-            tooltip: '关闭 (Esc)',
-            padding: EdgeInsets.zero,
-            constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
-            onPressed: onClose,
-            icon: const Icon(
-              Icons.close_rounded,
-              size: 17,
-              color: Colors.white54,
+          Padding(
+            padding: const EdgeInsets.only(right: 8),
+            child: IconButton(
+              tooltip: '关闭 (Esc)',
+              padding: EdgeInsets.zero,
+              constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
+              style: IconButton.styleFrom(
+                shape: const RoundedRectangleBorder(
+                  borderRadius: VelaVisualTokensFlutterX.controlRadius,
+                ),
+              ),
+              onPressed: onClose,
+              icon: const Icon(
+                Icons.close_rounded,
+                size: 17,
+                color: Colors.white54,
+              ),
             ),
           ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 }

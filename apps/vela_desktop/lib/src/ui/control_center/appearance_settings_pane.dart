@@ -42,6 +42,8 @@ class AppearanceSettingsPane extends StatelessWidget {
           effectiveReduceMotion: inheritedScope?.tokens.reduceMotion,
         );
         final cardColor = tokens.insetSurfaceColor;
+        const rowPadding = EdgeInsets.symmetric(horizontal: 14, vertical: 10);
+        const switchPadding = EdgeInsets.symmetric(horizontal: 14, vertical: 2);
         return VelaAppearanceScope(
           tokens: tokens,
           child: ControlCenterPanelBody(
@@ -74,6 +76,9 @@ class AppearanceSettingsPane extends StatelessWidget {
                                 : null,
                           ),
                           selected: prefs.accent == palette,
+                          shape: const RoundedRectangleBorder(
+                            borderRadius: VelaVisualTokensFlutterX.controlRadius,
+                          ),
                           color: WidgetStatePropertyAll(
                             Color(palette.primaryArgb),
                           ),
@@ -93,145 +98,130 @@ class AppearanceSettingsPane extends StatelessWidget {
               ),
               const SizedBox(height: 14),
               const ControlCenterSectionTitle(title: '显示与纹理'),
-              ControlCenterSwitchRow(
-                label: 'OLED 纯黑模式',
-                description: '空态和控制中心使用纯黑底色',
-                value: prefs.oledPureBlack,
+              ControlCenterGroupedCard(
                 color: cardColor,
                 borderColor: tokens.hairlineBorderColor,
-                onChanged: onOledPureBlackChanged,
-              ),
-              const SizedBox(height: 10),
-              ControlCenterCard(
-                color: cardColor,
-                borderColor: tokens.hairlineBorderColor,
-                child: VelaSettingRow(
-                  label: '主页背景纹理',
-                  description: '开启 OLED 纯黑模式时隐藏纹理',
-                  control: Wrap(
-                    spacing: 8,
-                    runSpacing: 6,
-                    children: [
-                      for (final texture in HomeBackgroundTexture.values)
-                        ChoiceChip(
-                          label: Text(texture.displayLabel),
-                          selected: prefs.backgroundTexture == texture,
-                          chipAnimationStyle: controlCenterChipAnimation(tokens),
-                          selectedColor: tokens.accentColor.withValues(
-                            alpha: 0.24,
-                          ),
-                          checkmarkColor: tokens.accentColor,
-                          onSelected: (_) => onBackgroundTextureChanged(texture),
-                        ),
-                    ],
+                children: [
+                  ControlCenterSwitchRow(
+                    label: 'OLED 纯黑模式',
+                    description: '空态和控制中心使用纯黑底色',
+                    value: prefs.oledPureBlack,
+                    card: false,
+                    contentPadding: switchPadding,
+                    onChanged: onOledPureBlackChanged,
                   ),
-                ),
+                  Padding(
+                    padding: rowPadding,
+                    child: VelaSettingRow(
+                      label: '主页背景纹理',
+                      description: '开启 OLED 纯黑模式时隐藏纹理',
+                      control: Wrap(
+                        spacing: 8,
+                        runSpacing: 6,
+                        children: [
+                          for (final texture in HomeBackgroundTexture.values)
+                            _appearanceChip(
+                              label: texture.displayLabel,
+                              selected: prefs.backgroundTexture == texture,
+                              tokens: tokens,
+                              onSelected: () =>
+                                  onBackgroundTextureChanged(texture),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  if (onHomeAmbientTintChanged case final onChanged?)
+                    ControlCenterSwitchRow(
+                      label: '主页封面环境光微渗色',
+                      description: '开启 OLED 纯黑模式时自动禁用',
+                      value: prefs.homeAmbientTintEnabled,
+                      enabled: !prefs.oledPureBlack,
+                      card: false,
+                      contentPadding: switchPadding,
+                      onChanged: onChanged,
+                    ),
+                ],
               ),
-              if (onHomeAmbientTintChanged case final onChanged?) ...[
-                const SizedBox(height: 10),
-                ControlCenterSwitchRow(
-                  label: '主页封面环境光微渗色',
-                  description: '开启 OLED 纯黑模式时自动禁用',
-                  value: prefs.homeAmbientTintEnabled,
-                  enabled: !prefs.oledPureBlack,
-                  color: cardColor,
-                  borderColor: tokens.hairlineBorderColor,
-                  onChanged: onChanged,
-                ),
-              ],
               if (onHomeLayoutModeChanged != null ||
                   onDefaultStartTabChanged != null ||
                   onMinimalHideTopBarChanged != null) ...[
                 const SizedBox(height: 14),
                 const ControlCenterSectionTitle(title: '工作台'),
-                if (onHomeLayoutModeChanged case final onLayoutChanged?) ...[
-                  ControlCenterCard(
-                    color: cardColor,
-                    borderColor: tokens.hairlineBorderColor,
-                    child: VelaSettingRow(
-                      label: '首页布局',
-                      description: '在影院焦点与效率平铺之间切换',
-                      control: Wrap(
-                        spacing: 8,
-                        runSpacing: 6,
-                        children: [
-                          ChoiceChip(
-                            label: const Text('影院焦点'),
-                            selected:
-                                prefs.homeLayoutMode ==
-                                HomeLayoutMode.cinemaFocus,
-                            chipAnimationStyle:
-                                controlCenterChipAnimation(tokens),
-                            selectedColor: tokens.accentColor.withValues(
-                              alpha: 0.24,
-                            ),
-                            checkmarkColor: tokens.accentColor,
-                            onSelected: (_) =>
-                                onLayoutChanged(HomeLayoutMode.cinemaFocus),
-                          ),
-                          ChoiceChip(
-                            label: const Text('效率平铺'),
-                            selected:
-                                prefs.homeLayoutMode ==
-                                HomeLayoutMode.efficiencyGrid,
-                            chipAnimationStyle:
-                                controlCenterChipAnimation(tokens),
-                            selectedColor: tokens.accentColor.withValues(
-                              alpha: 0.24,
-                            ),
-                            checkmarkColor: tokens.accentColor,
-                            onSelected: (_) =>
-                                onLayoutChanged(HomeLayoutMode.efficiencyGrid),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                ],
-                if (onDefaultStartTabChanged case final onStartTabChanged?) ...[
-                  ControlCenterCard(
-                    color: cardColor,
-                    borderColor: tokens.hairlineBorderColor,
-                    child: VelaSettingRow(
-                      label: '默认启动页',
-                      description: '启动后默认进入的工作台页面',
-                      control: Wrap(
-                        spacing: 8,
-                        runSpacing: 6,
-                        children: [
-                          for (final tab in WorkspaceStartTab.values)
-                            ChoiceChip(
-                              label: Text(switch (tab) {
-                                WorkspaceStartTab.home => '首页',
-                                WorkspaceStartTab.library => '番剧库',
-                                WorkspaceStartTab.sources => '片源',
-                              }),
-                              selected: prefs.defaultStartTab == tab,
-                              chipAnimationStyle:
-                                  controlCenterChipAnimation(tokens),
-                              selectedColor: tokens.accentColor.withValues(
-                                alpha: 0.24,
+                ControlCenterGroupedCard(
+                  color: cardColor,
+                  borderColor: tokens.hairlineBorderColor,
+                  children: [
+                    if (onHomeLayoutModeChanged case final onLayoutChanged?)
+                      Padding(
+                        padding: rowPadding,
+                        child: VelaSettingRow(
+                          label: '首页布局',
+                          description: '在影院焦点与效率平铺之间切换',
+                          control: Wrap(
+                            spacing: 8,
+                            runSpacing: 6,
+                            children: [
+                              _appearanceChip(
+                                label: '影院焦点',
+                                selected:
+                                    prefs.homeLayoutMode ==
+                                    HomeLayoutMode.cinemaFocus,
+                                tokens: tokens,
+                                onSelected: () =>
+                                    onLayoutChanged(HomeLayoutMode.cinemaFocus),
                               ),
-                              checkmarkColor: tokens.accentColor,
-                              onSelected: (_) => onStartTabChanged(tab),
-                            ),
-                        ],
+                              _appearanceChip(
+                                label: '效率平铺',
+                                selected:
+                                    prefs.homeLayoutMode ==
+                                    HomeLayoutMode.efficiencyGrid,
+                                tokens: tokens,
+                                onSelected: () => onLayoutChanged(
+                                  HomeLayoutMode.efficiencyGrid,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
                       ),
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                ],
-                if (onMinimalHideTopBarChanged
-                    case final onHideTopBarChanged?)
-                  ControlCenterSwitchRow(
-                    label: '极简模式隐藏顶栏',
-                    description: '默认隐藏工作台顶栏，悬停顶部边缘时显示',
-                    value: prefs.minimalHideTopBar,
-                    color: cardColor,
-                    borderColor: tokens.hairlineBorderColor,
-                    onChanged: onHideTopBarChanged,
-                  ),
+                    if (onDefaultStartTabChanged case final onStartTabChanged?)
+                      Padding(
+                        padding: rowPadding,
+                        child: VelaSettingRow(
+                          label: '默认启动页',
+                          description: '启动后默认进入的工作台页面',
+                          control: Wrap(
+                            spacing: 8,
+                            runSpacing: 6,
+                            children: [
+                              for (final tab in WorkspaceStartTab.values)
+                                _appearanceChip(
+                                  label: switch (tab) {
+                                    WorkspaceStartTab.home => '首页',
+                                    WorkspaceStartTab.library => '番剧库',
+                                    WorkspaceStartTab.sources => '片源',
+                                  },
+                                  selected: prefs.defaultStartTab == tab,
+                                  tokens: tokens,
+                                  onSelected: () => onStartTabChanged(tab),
+                                ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    if (onMinimalHideTopBarChanged
+                        case final onHideTopBarChanged?)
+                      ControlCenterSwitchRow(
+                        label: '极简模式隐藏顶栏',
+                        description: '默认隐藏工作台顶栏，悬停顶部边缘时显示',
+                        value: prefs.minimalHideTopBar,
+                        card: false,
+                        contentPadding: switchPadding,
+                        onChanged: onHideTopBarChanged,
+                      ),
+                  ],
+                ),
               ],
             ],
           ),
@@ -239,4 +229,33 @@ class AppearanceSettingsPane extends StatelessWidget {
       },
     );
   }
+
+  Widget _appearanceChip({
+    required String label,
+    required bool selected,
+    required VelaVisualTokens tokens,
+    required VoidCallback onSelected,
+  }) => ChoiceChip(
+    label: Text(
+      label,
+      style: TextStyle(
+        color: selected ? Colors.white : Colors.white70,
+        fontSize: VelaTypographyTokens.label,
+        fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+      ),
+    ),
+    selected: selected,
+    shape: const RoundedRectangleBorder(
+      borderRadius: VelaVisualTokensFlutterX.controlRadius,
+    ),
+    side: BorderSide(
+      color: selected
+          ? tokens.accentColor.withValues(alpha: 0.7)
+          : tokens.hairlineBorderColor,
+    ),
+    chipAnimationStyle: controlCenterChipAnimation(tokens),
+    selectedColor: tokens.accentColor.withValues(alpha: 0.24),
+    checkmarkColor: tokens.accentColor,
+    onSelected: (_) => onSelected(),
+  );
 }

@@ -2,6 +2,7 @@
 import 'package:flutter/material.dart';
 
 import '../../app/app_version.dart';
+import '../appearance_tokens_ext.dart';
 import '../vela_brand_mark.dart';
 import 'control_center_widgets.dart';
 
@@ -57,15 +58,17 @@ class AboutVelaPane extends StatelessWidget {
         spacing: 8,
         runSpacing: 8,
         children: [
-          FilledButton.icon(
-            key: const ValueKey('about-check-updates'),
+          ControlCenterActionButton(
+            buttonKey: const ValueKey('about-check-updates'),
+            variant: ControlCenterActionVariant.primary,
+            icon: Icons.refresh_rounded,
+            label: '检查更新',
             onPressed: onCheckUpdates,
-            icon: const Icon(Icons.refresh_rounded, size: 16),
-            label: const Text('检查更新'),
           ),
-          OutlinedButton(
+          ControlCenterActionButton(
+            variant: ControlCenterActionVariant.secondary,
+            label: '更新日志',
             onPressed: onShowChangelog,
-            child: const Text('更新日志'),
           ),
         ],
       ),
@@ -73,8 +76,10 @@ class AboutVelaPane extends StatelessWidget {
       LayoutBuilder(
         builder: (context, constraints) {
           const gap = 12.0;
+          final sideBySide = constraints.maxWidth >= 600;
           final projectCard = _AboutCard(
             title: '项目',
+            expandCard: sideBySide,
             children: [
               _link('源代码', '$_project/tree/v$kAppVersion'),
               _link('项目主页', _project),
@@ -84,6 +89,7 @@ class AboutVelaPane extends StatelessWidget {
           );
           final supportCard = _AboutCard(
             title: '开源与支持',
+            expandCard: sideBySide,
             children: [
               _link('MIT 许可证', '$_releaseDocs/LICENSE'),
               _link('第三方许可', '$_releaseDocs/THIRD_PARTY_LICENSES.md'),
@@ -91,7 +97,7 @@ class AboutVelaPane extends StatelessWidget {
               _AboutAction(label: '运行诊断摘要', onPressed: onOpenDiagnostics),
             ],
           );
-          if (constraints.maxWidth >= 600) {
+          if (sideBySide) {
             return IntrinsicHeight(
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -118,18 +124,27 @@ class AboutVelaPane extends StatelessWidget {
 }
 
 class _AboutCard extends StatelessWidget {
-  const _AboutCard({required this.title, required this.children});
+  const _AboutCard({
+    required this.title,
+    required this.children,
+    required this.expandCard,
+  });
 
   final String title;
   final List<Widget> children;
+  final bool expandCard;
 
   @override
-  Widget build(BuildContext context) => ControlCenterCard(
-    child: Column(
+  Widget build(BuildContext context) {
+    final card = ControlCenterGroupedCard(children: children);
+    return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [ControlCenterSectionTitle(title: title), ...children],
-    ),
-  );
+      children: [
+        ControlCenterSectionTitle(title: title),
+        if (expandCard) Expanded(child: card) else card,
+      ],
+    );
+  }
 }
 
 class _AboutAction extends StatelessWidget {
@@ -146,7 +161,13 @@ class _AboutAction extends StatelessWidget {
   @override
   Widget build(BuildContext context) => TextButton(
     onPressed: onPressed,
-    style: TextButton.styleFrom(alignment: Alignment.centerLeft),
+    style: TextButton.styleFrom(
+      alignment: Alignment.centerLeft,
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      shape: const RoundedRectangleBorder(
+        borderRadius: VelaVisualTokensFlutterX.controlRadius,
+      ),
+    ),
     child: Row(
       children: [
         Expanded(child: Text(label)),
