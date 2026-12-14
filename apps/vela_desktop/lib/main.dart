@@ -17,6 +17,7 @@ import 'src/startup/single_instance_ipc.dart';
 import 'src/startup/startup_env_cache_store.dart';
 import 'src/startup/startup_gate.dart';
 import 'src/startup/startup_timing.dart';
+import 'src/testing/vela_test_bridge.dart';
 import 'src/ui/appearance_tokens_ext.dart';
 import 'src/ui/vela_shell_page.dart';
 
@@ -34,6 +35,9 @@ void main(List<String> args) {
     settingsStore: settings,
     scheduleStartupBatch: session == null ? null : Timer.new,
   );
+  if (kVelaTestBridgeEnabled) {
+    unawaited(VelaTestBridge(controller).start());
+  }
   // Kick off independent store reads concurrently while the boot gate checks
   // the environment; each store's load() is idempotent and shares its Future.
   unawaited(settings.load());

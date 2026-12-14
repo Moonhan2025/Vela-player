@@ -43,6 +43,8 @@ export 'enhancement_coordinator.dart'
     show shouldAnnounceExperimentalResumeFallback, shouldAnnounceUnknownResumeFallback;
 export 'player_startup_coordinator.dart' show MediaOpeningState;
 
+const kVelaTestBridgeEnabled = bool.fromEnvironment('VELA_TEST_BRIDGE');
+
 /// Top-level application coordinator sitting strictly on top of `vela_core`
 /// contracts. Keeps all widgets free of `MethodChannel`, `HWND`, or `libmpv`.
 class VelaPlayerController extends ChangeNotifier {
@@ -155,7 +157,9 @@ class VelaPlayerController extends ChangeNotifier {
       scheduleStartupBatch: scheduleStartupBatch,
       calibrateRuntimePreferences: _calibrateRuntimePreferences,
       onRequestAppExit: _onRequestAppExit,
-      readDrain: () => drainHomeCoverJobsBeforeShutdown,
+      readDrain: () => kVelaTestBridgeEnabled
+          ? _qaDrain()
+          : drainHomeCoverJobsBeforeShutdown,
     );
     displayInfoCoordinator = _session.displayInfoCoordinator;
     playbackQueueCoordinator = _session.playbackQueueCoordinator;
@@ -204,6 +208,24 @@ class VelaPlayerController extends ChangeNotifier {
 
   /// The home shelf can finish releasing its active decoder before shutdown.
   AsyncCallback? drainHomeCoverJobsBeforeShutdown;
+
+  // Keep the shelf's replaceable drain and the QA listener independent.
+  // No per-controller QA field in normal AOT builds.
+  static final _qaShutdown = Expando<AsyncCallback>();
+  int get qaPlaybackGeneration => _session.generation;
+  void attachQaShutdown(AsyncCallback close) {
+    if (kVelaTestBridgeEnabled) _qaShutdown[this] = close;
+  }
+
+  AsyncCallback? _qaDrain() {
+    final close = _qaShutdown[this];
+    final covers = drainHomeCoverJobsBeforeShutdown;
+    if (close == null) return covers;
+    return () async {
+      await Future.wait([close(), if (covers != null) covers()]);
+    };
+  }
+
   String Function()? readThumbnailDiagnostics;
 
   VelaSelfUpdateController get selfUpdate => _shutdown.selfUpdate;
