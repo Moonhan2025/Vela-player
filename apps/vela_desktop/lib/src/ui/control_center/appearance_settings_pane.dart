@@ -15,6 +15,9 @@ class AppearanceSettingsPane extends StatelessWidget {
     this.onReduceMotionChanged,
     required this.onBackgroundTextureChanged,
     this.onHomeAmbientTintChanged,
+    this.onHomeLayoutModeChanged,
+    this.onDefaultStartTabChanged,
+    this.onMinimalHideTopBarChanged,
   });
 
   final ValueListenable<AppearancePreferences> preferencesListenable;
@@ -23,6 +26,9 @@ class AppearanceSettingsPane extends StatelessWidget {
   final ValueChanged<bool>? onReduceMotionChanged;
   final ValueChanged<HomeBackgroundTexture> onBackgroundTextureChanged;
   final ValueChanged<bool>? onHomeAmbientTintChanged;
+  final ValueChanged<HomeLayoutMode>? onHomeLayoutModeChanged;
+  final ValueChanged<WorkspaceStartTab>? onDefaultStartTabChanged;
+  final ValueChanged<bool>? onMinimalHideTopBarChanged;
 
   @override
   Widget build(BuildContext context) {
@@ -56,9 +62,13 @@ class AppearanceSettingsPane extends StatelessWidget {
                             width: 16,
                             height: 16,
                             child: prefs.accent == palette
-                                ? const Icon(
+                                ? Icon(
                                     Icons.check,
-                                    color: Colors.black,
+                                    color: Color(
+                                      computeAccessibleOnAccentArgb(
+                                        palette.primaryArgb,
+                                      ),
+                                    ),
                                     size: 16,
                                   )
                                 : null,
@@ -128,6 +138,100 @@ class AppearanceSettingsPane extends StatelessWidget {
                   borderColor: tokens.hairlineBorderColor,
                   onChanged: onChanged,
                 ),
+              ],
+              if (onHomeLayoutModeChanged != null ||
+                  onDefaultStartTabChanged != null ||
+                  onMinimalHideTopBarChanged != null) ...[
+                const SizedBox(height: 14),
+                const ControlCenterSectionTitle(title: '工作台'),
+                if (onHomeLayoutModeChanged case final onLayoutChanged?) ...[
+                  ControlCenterCard(
+                    color: cardColor,
+                    borderColor: tokens.hairlineBorderColor,
+                    child: VelaSettingRow(
+                      label: '首页布局',
+                      description: '在影院焦点与效率平铺之间切换',
+                      control: Wrap(
+                        spacing: 8,
+                        runSpacing: 6,
+                        children: [
+                          ChoiceChip(
+                            label: const Text('影院焦点'),
+                            selected:
+                                prefs.homeLayoutMode ==
+                                HomeLayoutMode.cinemaFocus,
+                            chipAnimationStyle:
+                                controlCenterChipAnimation(tokens),
+                            selectedColor: tokens.accentColor.withValues(
+                              alpha: 0.24,
+                            ),
+                            checkmarkColor: tokens.accentColor,
+                            onSelected: (_) =>
+                                onLayoutChanged(HomeLayoutMode.cinemaFocus),
+                          ),
+                          ChoiceChip(
+                            label: const Text('效率平铺'),
+                            selected:
+                                prefs.homeLayoutMode ==
+                                HomeLayoutMode.efficiencyGrid,
+                            chipAnimationStyle:
+                                controlCenterChipAnimation(tokens),
+                            selectedColor: tokens.accentColor.withValues(
+                              alpha: 0.24,
+                            ),
+                            checkmarkColor: tokens.accentColor,
+                            onSelected: (_) =>
+                                onLayoutChanged(HomeLayoutMode.efficiencyGrid),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                ],
+                if (onDefaultStartTabChanged case final onStartTabChanged?) ...[
+                  ControlCenterCard(
+                    color: cardColor,
+                    borderColor: tokens.hairlineBorderColor,
+                    child: VelaSettingRow(
+                      label: '默认启动页',
+                      description: '启动后默认进入的工作台页面',
+                      control: Wrap(
+                        spacing: 8,
+                        runSpacing: 6,
+                        children: [
+                          for (final tab in WorkspaceStartTab.values)
+                            ChoiceChip(
+                              label: Text(switch (tab) {
+                                WorkspaceStartTab.home => '首页',
+                                WorkspaceStartTab.library => '番剧库',
+                                WorkspaceStartTab.sources => '片源',
+                              }),
+                              selected: prefs.defaultStartTab == tab,
+                              chipAnimationStyle:
+                                  controlCenterChipAnimation(tokens),
+                              selectedColor: tokens.accentColor.withValues(
+                                alpha: 0.24,
+                              ),
+                              checkmarkColor: tokens.accentColor,
+                              onSelected: (_) => onStartTabChanged(tab),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                ],
+                if (onMinimalHideTopBarChanged
+                    case final onHideTopBarChanged?)
+                  ControlCenterSwitchRow(
+                    label: '极简模式隐藏顶栏',
+                    description: '默认隐藏工作台顶栏，悬停顶部边缘时显示',
+                    value: prefs.minimalHideTopBar,
+                    color: cardColor,
+                    borderColor: tokens.hairlineBorderColor,
+                    onChanged: onHideTopBarChanged,
+                  ),
               ],
             ],
           ),

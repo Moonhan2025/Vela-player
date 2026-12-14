@@ -3,6 +3,7 @@ import 'package:vela_core/vela_core.dart';
 
 extension VelaVisualTokensFlutterX on VelaVisualTokens {
   Color get accentColor => Color(accentArgb);
+  Color get onAccentColor => Color(onAccentArgb);
   Color get accentSoftColor => Color(accentSoftArgb);
   Color get stageMaskColor => Color(stageMaskArgb);
   Color get surfaceColor => Color(surfaceArgb);
@@ -13,6 +14,9 @@ extension VelaVisualTokensFlutterX on VelaVisualTokens {
   Border get overlayBorder => Border.all(color: const Color(0x30FFFFFF));
   Color get hairlineBorderColor => Color(hairlineBorderArgb);
 
+  static const badgeRadius = BorderRadius.all(
+    Radius.circular(VelaVisualTokens.radiusBadge),
+  );
   static const controlRadius = BorderRadius.all(
     Radius.circular(VelaVisualTokens.radiusControl),
   );
@@ -22,6 +26,7 @@ extension VelaVisualTokensFlutterX on VelaVisualTokens {
   static const dialogRadius = BorderRadius.all(
     Radius.circular(VelaVisualTokens.radiusDialog),
   );
+  static const double heroDisplayFontSize = VelaTypographyTokens.heroDisplay;
 
   Duration effectiveDuration(Duration normal) =>
       reduceMotion ? Duration.zero : normal;

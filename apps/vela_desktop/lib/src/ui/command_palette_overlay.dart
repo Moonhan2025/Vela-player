@@ -13,9 +13,13 @@ class CommandPaletteOverlay extends StatefulWidget {
     required this.entries,
     required this.onSelected,
     required this.onClose,
+    this.extraEntries = const <CommandPaletteEntry>[],
+    this.hintText,
   });
 
   final List<CommandPaletteEntry> entries;
+  final List<CommandPaletteEntry> extraEntries;
+  final String? hintText;
   final ValueChanged<CommandPaletteEntry> onSelected;
   final VoidCallback onClose;
 
@@ -30,12 +34,19 @@ class _CommandPaletteOverlayState extends State<CommandPaletteOverlay> {
   int _selectedIndex = 0;
   bool _finished = false;
   late List<CommandPaletteEntry> _matches =
-      CommandPaletteMatcher.filter(widget.entries, _query);
+      CommandPaletteMatcher.filter(_combinedEntries(), _query);
+
+  List<CommandPaletteEntry> _combinedEntries() => widget.extraEntries.isEmpty
+      ? widget.entries
+      : <CommandPaletteEntry>[...widget.entries, ...widget.extraEntries];
 
   @override
   void didUpdateWidget(CommandPaletteOverlay oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.entries != oldWidget.entries) _filter(_query);
+    if (widget.entries != oldWidget.entries ||
+        widget.extraEntries != oldWidget.extraEntries) {
+      _filter(_query);
+    }
   }
 
   @override
@@ -46,7 +57,7 @@ class _CommandPaletteOverlayState extends State<CommandPaletteOverlay> {
 
   void _filter(String query) {
     _query = query;
-    _matches = CommandPaletteMatcher.filter(widget.entries, query);
+    _matches = CommandPaletteMatcher.filter(_combinedEntries(), query);
     _selectedIndex = 0;
     if (_scroll.hasClients) _scroll.jumpTo(0);
   }
@@ -135,7 +146,10 @@ class _CommandPaletteOverlayState extends State<CommandPaletteOverlay> {
                               ),
                               onChanged: (query) => setState(() => _filter(query)),
                               decoration: InputDecoration(
-                                hintText: '搜索最近观看、画质槽或设置',
+                                hintText: widget.hintText ??
+                                    (widget.extraEntries.isEmpty
+                                        ? '搜索最近观看、画质槽或设置'
+                                        : '搜索番剧、片源或命令'),
                                 hintStyle: const TextStyle(color: Colors.white60),
                                 filled: true,
                                 fillColor: tokens.insetSurfaceColor,

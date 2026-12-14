@@ -1,0 +1,394 @@
+import 'dart:io';
+
+import 'package:flutter/foundation.dart' show immutable;
+import 'package:vela_core/vela_core.dart';
+
+import '../../media/local_library/library_cover_resolver.dart';
+
+/// Top-level workspace navigation tabs matching [WorkspaceStartTab].
+enum WorkspaceTab {
+  home('首页'),
+  library('番剧库'),
+  sources('片源');
+
+  const WorkspaceTab(this.label);
+  final String label;
+
+  static WorkspaceTab fromStartTab(WorkspaceStartTab startTab) => switch (startTab) {
+    WorkspaceStartTab.home => WorkspaceTab.home,
+    WorkspaceStartTab.library => WorkspaceTab.library,
+    WorkspaceStartTab.sources => WorkspaceTab.sources,
+  };
+
+  WorkspaceStartTab toStartTab() => switch (this) {
+    WorkspaceTab.home => WorkspaceStartTab.home,
+    WorkspaceTab.library => WorkspaceStartTab.library,
+    WorkspaceTab.sources => WorkspaceStartTab.sources,
+  };
+}
+
+/// Source protocol filter tabs in the anime library poster wall.
+enum WorkspaceSourceFilter {
+  all('全部', null),
+  local('本地', MediaSourceProtocol.localDirectory),
+  webdav('WebDAV', MediaSourceProtocol.webdav),
+  emby('Emby', MediaSourceProtocol.emby),
+  jellyfin('Jellyfin', MediaSourceProtocol.jellyfin);
+
+  const WorkspaceSourceFilter(this.label, this.protocol);
+  final String label;
+  final MediaSourceProtocol? protocol;
+
+  bool get isNetwork => protocol != null && protocol != MediaSourceProtocol.localDirectory;
+}
+
+enum WorkspaceLibrarySort {
+  lastWatched('最近观看'),
+  recentlyAdded('最近添加'),
+  title('按标题');
+
+  const WorkspaceLibrarySort(this.label);
+  final String label;
+}
+
+enum WorkspaceLibraryViewMode { grid, list }
+
+enum WorkspaceMatchStatus {
+  matched('已匹配 Bangumi'),
+  manual('已人工修正'),
+  unmatched('未匹配');
+
+  const WorkspaceMatchStatus(this.label);
+  final String label;
+}
+
+extension MediaSourceProtocolWorkspaceX on MediaSourceProtocol {
+  String get displayLabel => switch (this) {
+    MediaSourceProtocol.localDirectory => '本地目录',
+    MediaSourceProtocol.webdav => 'WebDAV',
+    MediaSourceProtocol.emby => 'Emby',
+    MediaSourceProtocol.jellyfin => 'Jellyfin',
+  };
+
+  String get shortLabel => switch (this) {
+    MediaSourceProtocol.localDirectory => '本地',
+    MediaSourceProtocol.webdav => 'WebDAV',
+    MediaSourceProtocol.emby => 'Emby',
+    MediaSourceProtocol.jellyfin => 'Jellyfin',
+  };
+
+  bool get isNetwork => this != MediaSourceProtocol.localDirectory;
+}
+
+extension SourceItemAvailabilityWorkspaceX on SourceItemAvailability {
+  String get displayLabel => switch (this) {
+    SourceItemAvailability.available => '在线',
+    SourceItemAvailability.offline => '离线',
+    SourceItemAvailability.missing => '缺失',
+    SourceItemAvailability.authenticationRequired => '需要认证',
+    SourceItemAvailability.disabled => '已禁用',
+    SourceItemAvailability.unknown => '待检测',
+  };
+}
+
+/// Immutable view model for a 16:9 "Continue Watching" card on the home page.
+@immutable
+final class WorkspaceContinueCardModel {
+  const WorkspaceContinueCardModel({
+    required this.seriesCanonicalId,
+    required this.title,
+    required this.action,
+    this.thumbnailFile,
+    this.posterFile,
+    this.gradientPlaceholder,
+    this.originalResolutionLabel,
+    this.enhancementStatusLabel,
+    this.sourceLabel,
+  });
+
+  final String seriesCanonicalId;
+  final String title;
+  final SeriesPlaybackAction action;
+  final File? thumbnailFile;
+  final File? posterFile;
+  final CoverGradientSpec? gradientPlaceholder;
+
+  /// Original media resolution (e.g. `1080p`, `4K`), kept strictly separate
+  /// from [enhancementStatusLabel].
+  final String? originalResolutionLabel;
+
+  /// Upscale/interpolation state badge (e.g. `超分`, `超分 4K`), kept strictly
+  /// separate from [originalResolutionLabel].
+  final String? enhancementStatusLabel;
+  final String? sourceLabel;
+}
+
+/// Immutable view model for an anime/movie card in the library poster wall
+/// and home library shelf.
+@immutable
+final class WorkspaceSeriesCardModel {
+  WorkspaceSeriesCardModel({
+    required this.canonicalId,
+    required this.title,
+    required this.episodeCount,
+    required this.action,
+    this.isMovie = false,
+    this.movieYearOrDuration,
+    Set<MediaSourceProtocol> protocols = const <MediaSourceProtocol>{},
+    this.posterFile,
+    this.fallbackThumbnailFile,
+    this.gradientPlaceholder,
+    this.originalResolutionLabel,
+    this.enhancementStatusLabel,
+    this.lastWatchedAt,
+    this.addedAt,
+  }) : protocols = Set.unmodifiable(protocols);
+
+  final String canonicalId;
+  final String title;
+  final int episodeCount;
+  final bool isMovie;
+  final String? movieYearOrDuration;
+  final SeriesPlaybackAction action;
+  final Set<MediaSourceProtocol> protocols;
+  final File? posterFile;
+  final File? fallbackThumbnailFile;
+  final CoverGradientSpec? gradientPlaceholder;
+  final String? originalResolutionLabel;
+  final String? enhancementStatusLabel;
+  final DateTime? lastWatchedAt;
+  final DateTime? addedAt;
+
+  /// Library posters never display progress bars or current episode numbers.
+  String get librarySubtitle => isMovie
+      ? (movieYearOrDuration?.trim().isNotEmpty == true
+          ? movieYearOrDuration!
+          : '电影')
+      : '共 $episodeCount 集';
+}
+
+/// Immutable view model for an item in Cinema Focus Hero and its 4-card switcher.
+@immutable
+final class WorkspaceHeroItem {
+  const WorkspaceHeroItem({
+    required this.seriesCanonicalId,
+    required this.title,
+    required this.statusText,
+    required this.primaryButtonLabel,
+    required this.action,
+    this.landscapeBackdropFile,
+    this.posterOrThumbFile,
+    this.switcherThumbFile,
+    this.gradientPlaceholder,
+  });
+
+  final String seriesCanonicalId;
+  final String title;
+  final String statusText;
+  final String primaryButtonLabel;
+  final SeriesPlaybackAction action;
+  final File? landscapeBackdropFile;
+  final File? posterOrThumbFile;
+  final File? switcherThumbFile;
+  final CoverGradientSpec? gradientPlaceholder;
+}
+
+@immutable
+final class WorkspaceDrawerSourceOption {
+  const WorkspaceDrawerSourceOption({
+    required this.sourceKey,
+    required this.endpointName,
+    required this.protocol,
+    required this.availability,
+    required this.summaryLabel,
+    this.isSelected = false,
+  });
+
+  final SourceItemKey sourceKey;
+  final String endpointName;
+  final MediaSourceProtocol protocol;
+  final SourceItemAvailability availability;
+  final String summaryLabel;
+  final bool isSelected;
+}
+
+@immutable
+final class WorkspaceDrawerEpisodeModel {
+  WorkspaceDrawerEpisodeModel({
+    required this.episodeKey,
+    required this.title,
+    this.episodeNumber,
+    this.seasonNumber,
+    this.originalFileName,
+    this.durationLabel,
+    this.progress,
+    this.completed = false,
+    this.isCurrent = false,
+    List<WorkspaceDrawerSourceOption> sources = const <WorkspaceDrawerSourceOption>[],
+  }) : sources = List.unmodifiable(sources);
+
+  final String episodeKey;
+  final int? episodeNumber;
+  final int? seasonNumber;
+  final String title;
+  final String? originalFileName;
+  final String? durationLabel;
+  final double? progress;
+  final bool completed;
+  final bool isCurrent;
+  final List<WorkspaceDrawerSourceOption> sources;
+}
+
+@immutable
+final class WorkspaceQualitySlotOption {
+  const WorkspaceQualitySlotOption({
+    required this.slotRef,
+    required this.label,
+  });
+
+  final String slotRef;
+  final String label;
+}
+
+/// Immutable view model for the right-side series details & preference drawer.
+@immutable
+final class WorkspaceDrawerModel {
+  WorkspaceDrawerModel({
+    required this.seriesCanonicalId,
+    required this.title,
+    required this.subtitle,
+    required this.primaryActionLabel,
+    required this.primaryAction,
+    this.posterFile,
+    this.fallbackThumbnailFile,
+    this.gradientPlaceholder,
+    this.matchStatus = WorkspaceMatchStatus.unmatched,
+    this.bangumiLabel = '未匹配 Bangumi',
+    this.danmakuSummary = '暂未命中弹幕源',
+    this.preference = const SeriesPreference(),
+    List<WorkspaceQualitySlotOption> availableQualitySlots =
+        const <WorkspaceQualitySlotOption>[],
+    List<String> availableAudioLanguages = const <String>[],
+    List<String> availableSubtitleLanguages = const <String>[],
+    List<WorkspaceDrawerEpisodeModel> episodes =
+        const <WorkspaceDrawerEpisodeModel>[],
+    List<WorkspaceDrawerSourceOption> availableSources =
+        const <WorkspaceDrawerSourceOption>[],
+    this.selectedSourceKey,
+    this.canRevertMerge = false,
+  }) : availableQualitySlots = List.unmodifiable(availableQualitySlots),
+       availableAudioLanguages = List.unmodifiable(availableAudioLanguages),
+       availableSubtitleLanguages =
+           List.unmodifiable(availableSubtitleLanguages),
+       episodes = List.unmodifiable(episodes),
+       availableSources = List.unmodifiable(availableSources);
+
+  final String seriesCanonicalId;
+  final String title;
+  final String subtitle;
+  final String primaryActionLabel;
+  final SeriesPlaybackAction primaryAction;
+  final File? posterFile;
+  final File? fallbackThumbnailFile;
+  final CoverGradientSpec? gradientPlaceholder;
+  final WorkspaceMatchStatus matchStatus;
+  final String bangumiLabel;
+  final String danmakuSummary;
+  final SeriesPreference preference;
+  final List<WorkspaceQualitySlotOption> availableQualitySlots;
+  final List<String> availableAudioLanguages;
+  final List<String> availableSubtitleLanguages;
+  final List<WorkspaceDrawerEpisodeModel> episodes;
+  final List<WorkspaceDrawerSourceOption> availableSources;
+  final SourceItemKey? selectedSourceKey;
+  final bool canRevertMerge;
+}
+
+@immutable
+final class WorkspaceSourceLibraryViewOption {
+  const WorkspaceSourceLibraryViewOption({
+    required this.viewId,
+    required this.title,
+    required this.enabled,
+    this.itemCount,
+  });
+
+  final String viewId;
+  final String title;
+  final bool enabled;
+  final int? itemCount;
+}
+
+@immutable
+final class WorkspaceSourceScanProgress {
+  const WorkspaceSourceScanProgress({
+    required this.statusLabel,
+    this.processedCount = 0,
+    this.totalCount,
+    this.fraction,
+  });
+
+  final String statusLabel;
+  final int processedCount;
+  final int? totalCount;
+  final double? fraction;
+}
+
+@immutable
+final class WorkspaceSourceEndpointModel {
+  WorkspaceSourceEndpointModel({
+    required this.endpoint,
+    this.availability = SourceItemAvailability.unknown,
+    this.seriesCount = 0,
+    this.episodeCount = 0,
+    this.connectionReport,
+    this.scanProgress,
+    List<WorkspaceSourceLibraryViewOption> views =
+        const <WorkspaceSourceLibraryViewOption>[],
+    List<WorkspaceSeriesCardModel> previewSeries =
+        const <WorkspaceSeriesCardModel>[],
+    this.directPlaySupported = true,
+    this.credentialProtected = true,
+  }) : views = List.unmodifiable(views),
+       previewSeries = List.unmodifiable(previewSeries);
+
+  final MediaSourceEndpoint endpoint;
+  final SourceItemAvailability availability;
+  final int seriesCount;
+  final int episodeCount;
+  final ConnectionReport? connectionReport;
+  final WorkspaceSourceScanProgress? scanProgress;
+  final List<WorkspaceSourceLibraryViewOption> views;
+  final List<WorkspaceSeriesCardModel> previewSeries;
+  final bool directPlaySupported;
+  final bool credentialProtected;
+
+  MediaSourceProtocol get effectiveProtocol =>
+      endpoint.protocol ??
+      (endpoint.kind == MediaSourceKind.localFile
+          ? MediaSourceProtocol.localDirectory
+          : MediaSourceProtocol.webdav);
+}
+
+/// Transient form draft emitted when adding or editing a source endpoint.
+/// Never persisted directly; secret bytes are kept transient only.
+@immutable
+final class WorkspaceSourceDraft {
+  const WorkspaceSourceDraft({
+    this.endpointId,
+    required this.protocol,
+    required this.displayName,
+    required this.location,
+    this.username,
+    this.secret,
+    this.enabled = true,
+  });
+
+  final String? endpointId;
+  final MediaSourceProtocol protocol;
+  final String displayName;
+  final String location;
+  final String? username;
+  final String? secret;
+  final bool enabled;
+}

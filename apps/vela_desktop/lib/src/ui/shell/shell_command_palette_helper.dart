@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:io' show File;
 
 import 'package:file_selector/file_selector.dart';
-import 'package:flutter/foundation.dart' show ValueChanged;
+import 'package:flutter/foundation.dart' show ValueChanged, immutable;
 import 'package:vela_core/vela_core.dart'
     show CommandPaletteEntry, CommandPaletteEntryKind, MediaTitleSanitizer;
 
@@ -10,14 +10,56 @@ import '../../app/vela_player_controller.dart';
 import '../../config/vela_profile_backup_service.dart';
 import '../control_center/control_center.dart';
 
-/// Builds command palette entries for recent watches, quality slots, and
-/// control center sections.
+/// Optional workspace series item surfaced inside the Ctrl+K command palette.
+@immutable
+final class WorkspaceCommandPaletteSeries {
+  const WorkspaceCommandPaletteSeries({
+    required this.canonicalId,
+    required this.title,
+    this.subtitle = '',
+    this.badge,
+    this.keywords = const <String>[],
+  });
+
+  final String canonicalId;
+  final String title;
+  final String subtitle;
+  final String? badge;
+  final List<String> keywords;
+}
+
+/// Optional workspace media source endpoint surfaced inside Ctrl+K.
+@immutable
+final class WorkspaceCommandPaletteSource {
+  const WorkspaceCommandPaletteSource({
+    required this.endpointId,
+    required this.displayName,
+    this.subtitle = '',
+    this.badge,
+    this.keywords = const <String>[],
+  });
+
+  final String endpointId;
+  final String displayName;
+  final String subtitle;
+  final String? badge;
+  final List<String> keywords;
+}
+
+/// Builds command palette entries for recent watches, optional workspace
+/// series/sources, quality slots, and control center sections.
 ///
-/// Opaque entry ids: `recent:<locator>`, `slot:<slotIndex>`,
-/// `custom-slot:<customSlotId>`, `section:<sectionName>`.
+/// Opaque entry ids: `recent:<locator>`, `series:<canonicalId>`,
+/// `source:<endpointId>`, `slot:<slotIndex>`, `custom-slot:<customSlotId>`,
+/// `section:<sectionName>`.
 List<CommandPaletteEntry> buildShellCommandPaletteEntries(
-  VelaPlayerController controller,
-) {
+  VelaPlayerController controller, {
+  Iterable<WorkspaceCommandPaletteSeries> seriesItems =
+      const <WorkspaceCommandPaletteSeries>[],
+  Iterable<WorkspaceCommandPaletteSource> sourceItems =
+      const <WorkspaceCommandPaletteSource>[],
+  Iterable<CommandPaletteEntry> extraEntries = const <CommandPaletteEntry>[],
+}) {
   final activeSpec = controller.activeSlotSpec;
   return [
     for (final entry in controller.recentWatch.take(8))
@@ -28,6 +70,25 @@ List<CommandPaletteEntry> buildShellCommandPaletteEntries(
         subtitle: MediaTitleSanitizer.stripDirectory(entry.locator),
         keywords: const ['续播', '最近观看'],
       ),
+    for (final series in seriesItems)
+      CommandPaletteEntry(
+        id: 'series:${series.canonicalId}',
+        kind: CommandPaletteEntryKind.recentWatch,
+        title: '番剧 · ${series.title}',
+        subtitle: series.subtitle,
+        badge: series.badge,
+        keywords: <String>['番剧', '剧集', ...series.keywords],
+      ),
+    for (final source in sourceItems)
+      CommandPaletteEntry(
+        id: 'source:${source.endpointId}',
+        kind: CommandPaletteEntryKind.controlCenterSection,
+        title: '片源 · ${source.displayName}',
+        subtitle: source.subtitle,
+        badge: source.badge,
+        keywords: <String>['片源', '媒体库', ...source.keywords],
+      ),
+    ...extraEntries,
     for (final slot in controller.qualitySlots)
       if (slot.customSlotId case final customId?)
         CommandPaletteEntry(
@@ -59,18 +120,27 @@ List<CommandPaletteEntry> buildShellCommandPaletteEntries(
   ];
 }
 
-/// Routes a selected [CommandPaletteEntry] to playback, enhancement slot, or
-/// control center section navigation.
+/// Routes a selected [CommandPaletteEntry] to playback, workspace series/source,
+/// enhancement slot, or control center section navigation.
 void handleShellCommandPaletteSelected({
   required VelaPlayerController controller,
   required CommandPaletteEntry entry,
   required ValueChanged<ControlCenterSection> onOpenControlCenter,
+  ValueChanged<String>? onOpenSeries,
+  ValueChanged<String>? onOpenSource,
+  ValueChanged<CommandPaletteEntry>? onUnhandledEntry,
 }) {
   final id = entry.id;
   if (id.startsWith('recent:')) {
     final locator = id.substring('recent:'.length);
     final recent = controller.recentEntryForLocator(locator);
     if (recent != null) unawaited(controller.openRecentEntry(recent));
+  } else if (id.startsWith('series:')) {
+    final canonicalId = id.substring('series:'.length);
+    if (canonicalId.isNotEmpty) onOpenSeries?.call(canonicalId);
+  } else if (id.startsWith('source:')) {
+    final endpointId = id.substring('source:'.length);
+    if (endpointId.isNotEmpty) onOpenSource?.call(endpointId);
   } else if (id.startsWith('custom-slot:')) {
     final customId = id.substring('custom-slot:'.length);
     if (customId.isNotEmpty) unawaited(controller.selectCustomSlot(customId));
@@ -85,6 +155,8 @@ void handleShellCommandPaletteSelected({
         break;
       }
     }
+  } else {
+    onUnhandledEntry?.call(entry);
   }
 }
 
