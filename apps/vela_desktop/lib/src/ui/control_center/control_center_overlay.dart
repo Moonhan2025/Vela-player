@@ -13,6 +13,7 @@ import '../../app/shortcut_coordinator.dart';
 import '../../app/vela_player_controller.dart';
 import '../../config/vela_profile_backup_service.dart';
 import '../appearance_tokens_ext.dart';
+import '../danmaku_source_status_widgets.dart';
 import '../vela_overlay_transition.dart';
 import 'about_vela_pane.dart';
 import 'appearance_settings_pane.dart';
@@ -111,6 +112,16 @@ class ControlCenterOverlay extends StatefulWidget {
     this.onImportProfile,
     this.shortcutCoordinator,
     this.appearanceStore,
+    this.danmakuProxyConfig,
+    this.onApplyDanmakuProxy,
+    this.offlineArchiveMaxBytes,
+    this.onSetOfflineArchiveMaxBytes,
+    this.onClearOfflineArchive,
+    this.onRefreshOfflineArchiveStats,
+    this.onSetDanmakuSourceEnabled,
+    this.onResetDanmakuBreakers,
+    this.onRefreshDanmakuSourceStatuses,
+    this.externalDanmakuService,
   });
 
   final VelaPlayerController controller;
@@ -131,6 +142,20 @@ class ControlCenterOverlay extends StatefulWidget {
   final Future<VelaProfileTransferResult?> Function()? onImportProfile;
   final ShortcutCoordinator? shortcutCoordinator;
   final AppearanceStore? appearanceStore;
+  final DanmakuOutboundProxyConfig? danmakuProxyConfig;
+  final Future<void> Function(DanmakuOutboundProxyConfig config)?
+  onApplyDanmakuProxy;
+  final int? offlineArchiveMaxBytes;
+  final Future<void> Function(int maxBytes)? onSetOfflineArchiveMaxBytes;
+  final Future<void> Function()? onClearOfflineArchive;
+  final Future<OfflineDanmakuArchiveStats> Function()?
+  onRefreshOfflineArchiveStats;
+  final Future<void> Function(String sourceKey, bool enabled)?
+  onSetDanmakuSourceEnabled;
+  final Future<DanmakuSourceResetOutcome> Function()? onResetDanmakuBreakers;
+  final Future<List<DanmakuSourceStatusSnapshot>> Function()?
+  onRefreshDanmakuSourceStatuses;
+  final bool? externalDanmakuService;
 
   final ValueListenable<ManagedRuntimeSnapshot>? managedRuntimeState;
   final ValueListenable<EnhancementDownloadTaskState>? enhancementDownloadState;
@@ -564,6 +589,16 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
       ),
       ControlCenterSection.danmaku => DanmakuSettingsPane(
         controller: widget.controller,
+        offlineArchiveMaxBytes: widget.offlineArchiveMaxBytes,
+        onOfflineArchiveMaxBytesChanged: widget.onSetOfflineArchiveMaxBytes,
+        onClearOfflineArchive: widget.onClearOfflineArchive,
+        onRefreshOfflineArchiveStats: widget.onRefreshOfflineArchiveStats,
+        onSourceEnabledChanged: widget.onSetDanmakuSourceEnabled,
+        onResetDanmakuBreakers: widget.onResetDanmakuBreakers,
+        onRefreshSourceStatuses: widget.onRefreshDanmakuSourceStatuses,
+        externalDanmakuService: widget.externalDanmakuService,
+        danmakuProxyConfig: widget.danmakuProxyConfig,
+        onApplyDanmakuProxy: widget.onApplyDanmakuProxy,
       ),
       ControlCenterSection.shortcuts => _buildShortcuts(
         widget.shortcutCoordinator,

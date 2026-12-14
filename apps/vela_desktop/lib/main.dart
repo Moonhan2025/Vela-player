@@ -11,6 +11,8 @@ import 'src/app/shortcut_coordinator.dart';
 import 'src/app/vela_player_controller.dart';
 import 'src/config/vela_data_dir.dart';
 import 'src/config/vela_runtime_config.dart';
+import 'src/danmaku/danmu_api_sidecar_client.dart';
+import 'src/danmaku/vela_danmaku_pipeline.dart';
 import 'src/media/recent_thumb_cache.dart';
 import 'src/startup/local_startup_service.dart';
 import 'src/startup/single_instance_ipc.dart';
@@ -41,6 +43,17 @@ void main(List<String> args) {
   // Kick off independent store reads concurrently while the boot gate checks
   // the environment; each store's load() is idempotent and shares its Future.
   unawaited(settings.load());
+  unawaited(
+    settings.load().then((_) async {
+      final pipeline = controller.danmakuPipeline;
+      if (pipeline is VelaDanmakuPipeline) {
+        final lifecycle = pipeline.sidecarLifecycle;
+        if (lifecycle is DanmuApiSidecarClient) {
+          await lifecycle.applyOutboundProxy(settings.danmakuOutboundProxy);
+        }
+      }
+    }),
+  );
   unawaited(appearance.load());
   unawaited(shortcuts.load());
   if (Platform.isWindows) {

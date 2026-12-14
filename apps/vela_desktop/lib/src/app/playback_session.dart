@@ -265,6 +265,19 @@ class PlaybackSession {
       seekTo: seekTo,
       submitBangumi: (token, id) => _evidence?.confirm(token, id),
       publishToast: pushToast,
+      publishActionToast: (
+        title, {
+        subtitle,
+        kind = VelaToastKind.info,
+        required actionLabel,
+        required onAction,
+      }) => pushToast(
+        title,
+        subtitle: subtitle,
+        kind: kind,
+        actionLabel: actionLabel,
+        onAction: onAction,
+      ),
       onChanged: notifyListeners,
       persistToDisk: settings.persistToDisk,
       bindingCache: danmakuBindingCache,
@@ -368,8 +381,13 @@ class PlaybackSession {
   final ValueNotifier<PlaybackPreferences> _playbackPreferences;
   final VoidCallback notifyListeners;
   final void Function(
-    String, {String? subtitle, VelaToastKind kind, Duration duration}
-  ) pushToast;
+    String, {
+    String? subtitle,
+    VelaToastKind kind,
+    Duration duration,
+    String? actionLabel,
+    VoidCallback? onAction,
+  }) pushToast;
   final void Function(String) setStatus;
   final AsyncCallback? _onRequestAppExit;
   bool _disposed = false;

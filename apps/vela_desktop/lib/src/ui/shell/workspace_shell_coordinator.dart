@@ -85,6 +85,7 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
   WorkspaceSourceFilter _libraryFilter = WorkspaceSourceFilter.all;
   WorkspaceLibrarySort _librarySort = WorkspaceLibrarySort.lastWatched;
   WorkspaceLibraryViewMode _libraryViewMode = WorkspaceLibraryViewMode.grid;
+  bool _applyingWorkspacePreferences = false;
   String? _selectedEndpointId;
   int _selectedHeroIndex = 0;
 
@@ -179,6 +180,9 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
     _controller.multiSourcePlayback.activeSessionNotifier.addListener(
       _onPlaybackSessionChanged,
     );
+    _controller.library?.workspacePreferencesListenable.addListener(
+      _onWorkspacePreferencesChanged,
+    );
     VelaTestBridge.attachWorkspaceProbe(
       _controller,
       workspaceState: _bridgeState,
@@ -211,11 +215,62 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
     final lib = _controller.library;
     if (lib != null) {
       await lib.ready();
+      if (_disposed) return;
+      await lib.loadWorkspacePreferences();
+      if (_disposed) return;
+      _applyWorkspacePreferences(lib.workspacePreferences);
     }
     if (_disposed) return;
     if (_controller.workspaceLibrary.currentRepository != null) {
       await refresh();
     }
+  }
+
+  void _onWorkspacePreferencesChanged() {
+    if (_disposed) return;
+    final lib = _controller.library;
+    if (lib == null) return;
+    _applyWorkspacePreferences(lib.workspacePreferences);
+  }
+
+  void _applyWorkspacePreferences(ProfileWorkspacePreferences prefs) {
+    final filter = WorkspaceSourceFilter.values
+        .where((value) => value.name == prefs.libraryFilter)
+        .firstOrNull;
+    final sort = WorkspaceLibrarySort.values
+        .where((value) => value.name == prefs.librarySort)
+        .firstOrNull;
+    final viewMode = WorkspaceLibraryViewMode.values
+        .where((value) => value.name == prefs.libraryViewMode)
+        .firstOrNull;
+    if (filter == null && sort == null && viewMode == null) return;
+    final nextFilter = filter ?? _libraryFilter;
+    final nextSort = sort ?? _librarySort;
+    final nextViewMode = viewMode ?? _libraryViewMode;
+    if (_libraryFilter == nextFilter &&
+        _librarySort == nextSort &&
+        _libraryViewMode == nextViewMode) {
+      return;
+    }
+    _applyingWorkspacePreferences = true;
+    _libraryFilter = nextFilter;
+    _librarySort = nextSort;
+    _libraryViewMode = nextViewMode;
+    _applyingWorkspacePreferences = false;
+    notifyListeners();
+  }
+
+  void _persistWorkspacePreferences() {
+    if (_applyingWorkspacePreferences) return;
+    final lib = _controller.library;
+    if (lib == null) return;
+    final next = ProfileWorkspacePreferences(
+      libraryFilter: _libraryFilter.name,
+      librarySort: _librarySort.name,
+      libraryViewMode: _libraryViewMode.name,
+    );
+    if (lib.workspacePreferences == next) return;
+    unawaited(lib.saveWorkspacePreferences(next));
   }
 
   void rebind({
@@ -231,6 +286,9 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
       _controller.multiSourcePlayback.activeSessionNotifier.removeListener(
         _onPlaybackSessionChanged,
       );
+      _controller.library?.workspacePreferencesListenable.removeListener(
+        _onWorkspacePreferencesChanged,
+      );
       VelaTestBridge.detachWorkspaceProbe(_controller, _bridgeState);
       _controller = controller;
       _controller.workspaceLibrary.catalogRevisionListenable.addListener(
@@ -239,6 +297,9 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
       _controller.enhancementStatus.addListener(_onEnhancementChanged);
       _controller.multiSourcePlayback.activeSessionNotifier.addListener(
         _onPlaybackSessionChanged,
+      );
+      _controller.library?.workspacePreferencesListenable.addListener(
+        _onWorkspacePreferencesChanged,
       );
       _resolvedPosters.clear();
       _resolvedThumbnails.clear();
@@ -284,18 +345,21 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
     if (_libraryFilter == filter) return;
     _libraryFilter = filter;
     notifyListeners();
+    _persistWorkspacePreferences();
   }
 
   void setLibrarySort(WorkspaceLibrarySort sort) {
     if (_librarySort == sort) return;
     _librarySort = sort;
     notifyListeners();
+    _persistWorkspacePreferences();
   }
 
   void setLibraryViewMode(WorkspaceLibraryViewMode mode) {
     if (_libraryViewMode == mode) return;
     _libraryViewMode = mode;
     notifyListeners();
+    _persistWorkspacePreferences();
   }
 
   void selectEndpoint(String endpointId) {
@@ -914,6 +978,7 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
       };
     }
     selectTab(WorkspaceTab.library);
+    _persistWorkspacePreferences();
   }
 
   /// Refreshes cached catalog projections asynchronously.
@@ -1196,6 +1261,7 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
         .length;
     if (_remoteEndpointCount == 0 && _libraryFilter.isNetwork) {
       _libraryFilter = WorkspaceSourceFilter.all;
+      _persistWorkspacePreferences();
     }
     if (_selectedEndpointId == null ||
         !_endpointsById.containsKey(_selectedEndpointId)) {
@@ -2532,6 +2598,9 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
       _controller.enhancementStatus.removeListener(_onEnhancementChanged);
       _controller.multiSourcePlayback.activeSessionNotifier.removeListener(
         _onPlaybackSessionChanged,
+      );
+      _controller.library?.workspacePreferencesListenable.removeListener(
+        _onWorkspacePreferencesChanged,
       );
       VelaTestBridge.detachWorkspaceProbe(_controller, _bridgeState);
     }

@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
 
 import '../config/vela_data_dir.dart';
@@ -20,12 +21,25 @@ class AppSettingsStore {
         schemaVersion: 1,
         // Preserve the existing top-level settings format for older releases.
         writeEnvelope: false,
+      ),
+      _proxyFileStore = VersionedFileStore(
+        file: File(
+          p.join(
+            p.dirname(stateFilePath ?? defaultStateFilePath()),
+            'vela_danmaku_proxy.json',
+          ),
+        ),
+        fileName: 'vela_danmaku_proxy.json',
+        schemaVersion: 1,
       );
 
   final VersionedFileStore _fileStore;
+  final VersionedFileStore _proxyFileStore;
   final bool persistToDisk;
 
   PlaybackPreferences _playbackPreferences = PlaybackPreferences.defaults;
+  DanmakuOutboundProxyConfig _danmakuOutboundProxy =
+      DanmakuOutboundProxyConfig.defaults;
   AppRuntimePreferences _runtimePreferences = AppRuntimePreferences.defaults;
   final ValueNotifier<AppRuntimePreferences> _runtimePreferencesNotifier =
       ValueNotifier<AppRuntimePreferences>(AppRuntimePreferences.defaults);
@@ -49,6 +63,35 @@ class AppSettingsStore {
       _runtimePreferences.downloadSource;
   Map<String, Object> get downloadSourceDiagnostics =>
       downloadSourcePreferences.toDiagnostics();
+
+  /// Machine-local danmaku outbound proxy configuration stored separately from
+  /// `vela_settings.json`, runtime config and `.vela-profile` backups.
+  DanmakuOutboundProxyConfig get danmakuOutboundProxy =>
+      _danmakuOutboundProxy;
+
+  Future<void> setDanmakuOutboundProxy(
+    DanmakuOutboundProxyConfig value,
+  ) async {
+    final validation = value.validate();
+    if (!validation.isValid) {
+      throw ArgumentError.value(validation.errorCode, 'value');
+    }
+    if (persistToDisk) await load();
+    final normalized = value.mode == DanmakuOutboundProxyMode.custom
+        ? DanmakuOutboundProxyConfig(
+            mode: DanmakuOutboundProxyMode.custom,
+            customProxyUrl: validation.normalizedUrl,
+          )
+        : DanmakuOutboundProxyConfig(mode: value.mode);
+    _danmakuOutboundProxy = normalized;
+    if (!persistToDisk) return;
+    await _proxyFileStore.write(<String, Object?>{
+      'version': 1,
+      'mode': normalized.mode.name,
+      if (normalized.customProxyUrl != null)
+        'customProxyUrl': normalized.customProxyUrl,
+    });
+  }
 
   Future<void> setDownloadSourcePreferences(DownloadSourcePreferences value) =>
       _persist(downloadSource: value);
@@ -85,6 +128,31 @@ class AppSettingsStore {
   }
 
   Future<void> _load() async {
+    try {
+      final proxyDoc = await _proxyFileStore.read();
+      if (proxyDoc != null) {
+        final mode = DanmakuOutboundProxyMode.values
+            .where((value) => value.name == proxyDoc['mode'])
+            .firstOrNull;
+        final rawUrl = proxyDoc['customProxyUrl'];
+        final candidate = DanmakuOutboundProxyConfig(
+          mode: mode ?? DanmakuOutboundProxyMode.off,
+          customProxyUrl: rawUrl is String ? rawUrl : null,
+        );
+        final validation = candidate.validate();
+        if (mode != null && validation.isValid) {
+          _danmakuOutboundProxy = candidate.mode ==
+                  DanmakuOutboundProxyMode.custom
+              ? DanmakuOutboundProxyConfig(
+                  mode: DanmakuOutboundProxyMode.custom,
+                  customProxyUrl: validation.normalizedUrl,
+                )
+              : DanmakuOutboundProxyConfig(mode: candidate.mode);
+        }
+      }
+    } catch (_) {
+      // Corrupted proxy config falls back to direct connections.
+    }
     try {
       final decoded = await _fileStore.read();
       if (decoded != null) {

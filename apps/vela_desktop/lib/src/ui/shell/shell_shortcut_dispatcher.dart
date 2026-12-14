@@ -29,6 +29,8 @@ final class ShellShortcutDispatcher {
     required this.isQueueDrawerOpen,
     required this.isSearchDialogOpen,
     required this.isOsdPopoverOpen,
+    this.isInlineDanmakuSelectionOpen,
+    this.onCloseInlineDanmakuSelection,
     required this.statsOverlayMode,
     required this.statsOverlayKey,
     required this.onCloseCommandPalette,
@@ -56,6 +58,8 @@ final class ShellShortcutDispatcher {
   final bool Function() isQueueDrawerOpen;
   final bool Function() isSearchDialogOpen;
   final bool Function() isOsdPopoverOpen;
+  final bool Function()? isInlineDanmakuSelectionOpen;
+  final VoidCallback? onCloseInlineDanmakuSelection;
   final ValueNotifier<MediaStatsOverlayMode> statsOverlayMode;
   final GlobalKey<MediaStatsOverlayState> statsOverlayKey;
   final VoidCallback onCloseCommandPalette;
@@ -164,6 +168,10 @@ final class ShellShortcutDispatcher {
     // rungs below it.
     if (isCommandPaletteOpen()) {
       onCloseCommandPalette();
+      return KeyEventResult.handled;
+    }
+    if (isInlineDanmakuSelectionOpen?.call() ?? false) {
+      onCloseInlineDanmakuSelection?.call();
       return KeyEventResult.handled;
     }
     final ctrl = readController();

@@ -1,3 +1,7 @@
+import 'dart:typed_data';
+
+import 'package:vela_core/vela_core.dart';
+
 import '../config/vela_data_dir.dart';
 import '../config/vela_runtime_config.dart';
 import '../danmaku/danmu_api_sidecar_client.dart';
@@ -14,6 +18,8 @@ import '../quality/enhancement_installer_service.dart';
 import '../quality/enhancement_service.dart';
 import '../quality/managed_runtime_store.dart';
 import '../storage/credentials/win32_dpapi_credential_store.dart';
+import '../storage/file_offline_danmaku_archive.dart';
+import '../storage/sqlite_library_repository.dart';
 import 'app_settings_store.dart';
 import 'desktop_library.dart';
 
@@ -78,10 +84,12 @@ abstract final class DesktopPlayerFactory {
     final danmaku = VelaDanmakuPipeline(
       blockRuleStore: blockRuleStore,
       runtimeSettings: settings,
+      offlineArchive: _LazyOfflineDanmakuArchive(library),
       sidecarClient: DanmuApiSidecarClient(
         baseEndpoint: config.danmuApiEndpoint,
         launcherPath: config.danmuApiLauncherPath,
         serverEndpoints: config.danmuServers,
+        initialOutboundProxy: settings.danmakuOutboundProxy,
       ),
     );
     return (
@@ -101,5 +109,111 @@ abstract final class DesktopPlayerFactory {
       credentialStore: credentialStore,
       thumbCache: thumbCache,
     );
+  }
+}
+
+/// Binds the offline danmaku archive to the shared desktop SQLite repository
+/// only after the library finishes its first-frame deferred open.
+final class _LazyOfflineDanmakuArchive
+    implements OfflineDanmakuArchiveManagement {
+  _LazyOfflineDanmakuArchive(this._library);
+
+  final DesktopLibrary _library;
+  SqliteLibraryRepository? _boundRepository;
+  FileOfflineDanmakuArchive? _archive;
+
+  FileOfflineDanmakuArchive? _resolve() {
+    final repo = _library.repository;
+    if (repo == null) {
+      _boundRepository = null;
+      _archive = null;
+      return null;
+    }
+    if (!identical(repo, _boundRepository)) {
+      _boundRepository = repo;
+      _archive = FileOfflineDanmakuArchive(repo);
+    }
+    return _archive;
+  }
+
+  @override
+  Future<List<OfflineDanmakuIndexEntry>> list(DanmakuBindingKey episode) async {
+    final archive = _resolve();
+    if (archive == null) return const <OfflineDanmakuIndexEntry>[];
+    return archive.list(episode);
+  }
+
+  @override
+  Future<List<OfflineDanmakuIndexEntry>> listAllEntries() async {
+    final archive = _resolve();
+    if (archive == null) return const <OfflineDanmakuIndexEntry>[];
+    return archive.listAllEntries();
+  }
+
+  @override
+  Future<void> write(
+    OfflineDanmakuIndexEntry entry,
+    Uint8List body,
+  ) async {
+    await _resolve()?.write(entry, body);
+  }
+
+  @override
+  Future<Uint8List?> read(OfflineDanmakuIndexEntry entry) async {
+    final archive = _resolve();
+    if (archive == null) return null;
+    return archive.read(entry);
+  }
+
+  @override
+  Future<void> remove(DanmakuBindingKey episode, String sourceId) async {
+    await _resolve()?.remove(episode, sourceId);
+  }
+
+  @override
+  Future<OfflineDanmakuArchiveStats> stats({
+    int maxBytes = kDefaultOfflineArchiveMaxBytes,
+  }) async {
+    final archive = _resolve();
+    if (archive == null) {
+      return OfflineDanmakuArchiveStats(
+        uniqueBodyCount: 0,
+        indexEntryCount: 0,
+        uniquePhysicalBytes: 0,
+        totalCommentCount: 0,
+        maxBytes: maxBytes,
+      );
+    }
+    return archive.stats(maxBytes: maxBytes);
+  }
+
+  @override
+  Future<void> touch(
+    Iterable<({DanmakuBindingKey episode, String sourceId})> targets,
+    DateTime accessedAt,
+  ) async {
+    await _resolve()?.touch(targets, accessedAt);
+  }
+
+  @override
+  Future<int> evictToLimit({
+    required int maxBytes,
+    Set<String> protectedSha256 = const <String>{},
+    double targetFillRatio = 0.90,
+  }) async {
+    final archive = _resolve();
+    if (archive == null) return 0;
+    return archive.evictToLimit(
+      maxBytes: maxBytes,
+      protectedSha256: protectedSha256,
+      targetFillRatio: targetFillRatio,
+    );
+  }
+
+  @override
+  Future<void> clearAll({
+    Set<String> protectedSha256 = const <String>{},
+  }) async {
+    await _resolve()?.clearAll(protectedSha256: protectedSha256);
   }
 }

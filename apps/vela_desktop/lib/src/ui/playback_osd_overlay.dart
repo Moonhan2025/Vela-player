@@ -92,6 +92,7 @@ class PlaybackOsdOverlay extends StatefulWidget {
     this.onOpenEnhancementCenter,
     this.thumbnailService,
     this.popoverController,
+    this.onOcclusionChanged,
   });
 
   final VelaPlayerController controller;
@@ -119,6 +120,10 @@ class PlaybackOsdOverlay extends StatefulWidget {
   /// the shell dismiss the popover (Escape, title-bar click, drawer opening)
   /// without listening to or rebuilding the overlay.
   final OsdPopoverController? popoverController;
+
+  /// Reports the real expanded/collapsed bottom-control bar state and its
+  /// logical occlusion height for safe subtitle avoidance.
+  final void Function(bool visible, int occludedHeightPx)? onOcclusionChanged;
 
   @override
   State<PlaybackOsdOverlay> createState() => _PlaybackOsdOverlayState();
@@ -149,6 +154,11 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
   Timer? _volumeCloseTimer;
   DanmakuMode _sendMode = DanmakuMode.scrollRtl;
   double _sendFontSize = 25.0;
+  final GlobalKey _controlsKey = GlobalKey();
+  bool _occlusionReportScheduled = false;
+  bool _pendingControlsVisible = false;
+  bool _lastReportedOcclusionVisible = false;
+  int _lastReportedOcclusionHeight = 0;
 
   /// Stable tear-off handed to [OsdPopoverController] so attach/detach always
   /// compare the same callable.
@@ -228,11 +238,40 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
   @override
   void dispose() {
     _volumeCloseTimer?.cancel();
+    _emitOcclusion(false, 0);
     widget.controller.removeListener(_handleControllerChanged);
     widget.danmakuFocusNode.removeListener(_syncAutoHideLock);
     widget.popoverController?._detach(_closePopoverHandler);
     _danmakuInput.dispose();
     super.dispose();
+  }
+
+  void _scheduleOcclusionReport(bool controlsVisible) {
+    _pendingControlsVisible = controlsVisible;
+    if (_occlusionReportScheduled) return;
+    _occlusionReportScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _occlusionReportScheduled = false;
+      if (!mounted) return;
+      final visible = _pendingControlsVisible;
+      final box = _controlsKey.currentContext?.findRenderObject() as RenderBox?;
+      final height = visible && box != null && box.hasSize
+          ? box.size.height.ceil()
+          : 0;
+      _emitOcclusion(visible && height > 0, height);
+    });
+  }
+
+  void _emitOcclusion(bool visible, int heightPx) {
+    final normalizedHeight = visible && heightPx > 0 ? heightPx : 0;
+    final normalizedVisible = normalizedHeight > 0;
+    if (_lastReportedOcclusionVisible == normalizedVisible &&
+        _lastReportedOcclusionHeight == normalizedHeight) {
+      return;
+    }
+    _lastReportedOcclusionVisible = normalizedVisible;
+    _lastReportedOcclusionHeight = normalizedHeight;
+    widget.onOcclusionChanged?.call(normalizedVisible, normalizedHeight);
   }
 
   void _handleControllerChanged() {
@@ -419,6 +458,7 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
     final showControls = widget.visible ||
         _openPopover != _OsdPopover.none ||
         (!ctrl.windowState.isPip && widget.danmakuFocusNode.hasFocus);
+    _scheduleOcclusionReport(showControls);
 
     return IgnorePointer(
       ignoring: !showControls,
@@ -493,26 +533,29 @@ class _PlaybackOsdOverlayState extends State<PlaybackOsdOverlay> {
                         _hoveredOsd = false;
                         _syncAutoHideLock();
                       },
-                      child: _OsdBottomControls(
-                        controller: ctrl,
-                        showControls: showControls,
-                        danmakuFocusNode: widget.danmakuFocusNode,
-                        danmakuInput: _danmakuInput,
-                        openPopover: _openPopover,
-                        anchorKeys: _anchorKeys,
-                        onTogglePopover: _togglePopover,
-                        onVolumeHover: _handleVolumeHover,
-                        onScrubbingChanged: (active) {
-                          _scrubbing = active;
-                          _syncAutoHideLock();
-                        },
-                        onSubmitDanmaku: _submitDanmaku,
-                        onUserInteraction: widget.onUserInteraction,
-                        thumbnailService: widget.thumbnailService,
-                        onOpenEpisodeQueue: widget.onOpenEpisodeQueue,
-                        queueDrawerOpen: widget.queueDrawerOpen,
-                        onOpenSettings: widget.onOpenSettings,
-                        settingsDrawerOpen: widget.settingsDrawerOpen,
+                      child: KeyedSubtree(
+                        key: _controlsKey,
+                        child: _OsdBottomControls(
+                          controller: ctrl,
+                          showControls: showControls,
+                          danmakuFocusNode: widget.danmakuFocusNode,
+                          danmakuInput: _danmakuInput,
+                          openPopover: _openPopover,
+                          anchorKeys: _anchorKeys,
+                          onTogglePopover: _togglePopover,
+                          onVolumeHover: _handleVolumeHover,
+                          onScrubbingChanged: (active) {
+                            _scrubbing = active;
+                            _syncAutoHideLock();
+                          },
+                          onSubmitDanmaku: _submitDanmaku,
+                          onUserInteraction: widget.onUserInteraction,
+                          thumbnailService: widget.thumbnailService,
+                          onOpenEpisodeQueue: widget.onOpenEpisodeQueue,
+                          queueDrawerOpen: widget.queueDrawerOpen,
+                          onOpenSettings: widget.onOpenSettings,
+                          settingsDrawerOpen: widget.settingsDrawerOpen,
+                        ),
                       ),
                     ),
                   ),

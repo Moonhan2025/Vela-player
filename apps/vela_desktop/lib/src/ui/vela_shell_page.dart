@@ -11,8 +11,13 @@ import 'package:vela_core/vela_core.dart'
     show
         AppRuntimePreferences,
         AppearancePreferences,
+        DanmakuOutboundProxyConfig,
+        DanmakuSourceStatusSnapshot,
+        DisplayHdrState,
+        DisplayHdrStateProvider,
         HoldCompareState,
         PlaybackStatus,
+        SidecarLifecycleState,
         UpdatePhase,
         VelaVisualTokens;
 
@@ -20,6 +25,7 @@ import '../app/appearance_store.dart';
 import '../app/shortcut_coordinator.dart';
 import '../app/vela_player_controller.dart';
 import '../config/vela_profile_backup_service.dart';
+import '../danmaku/danmu_api_sidecar_client.dart';
 import '../danmaku/vela_danmaku_pipeline.dart';
 import '../media/recent_thumb_cache.dart';
 import '../playback/libmpv_thumbnail_worker.dart';
@@ -33,6 +39,7 @@ import 'control_center/control_center.dart';
 import 'custom_title_bar.dart';
 import 'danmaku_canvas_overlay.dart';
 import 'danmaku_search_dialog.dart';
+import 'danmaku_source_status_widgets.dart';
 import 'home_landing_slot.dart';
 import 'home_shelf_cover_coordinator.dart';
 import 'episode_queue_drawer.dart';
@@ -103,6 +110,24 @@ class _VelaShellPageState extends State<VelaShellPage>
   final ValueNotifier<bool> _curtainSuppressesLoading = ValueNotifier<bool>(false);
   late final ValueNotifier<bool> _mediaVisibleNotifier =
       ValueNotifier<bool>(widget.controller.mediaVisible);
+  final DanmakuInlineSelectionController _inlineSelectionController =
+      DanmakuInlineSelectionController();
+  final ValueNotifier<bool> _altModifierPressed = ValueNotifier<bool>(false);
+  final ValueNotifier<bool> _isPausedNotifier = ValueNotifier<bool>(false);
+  final ValueNotifier<bool> _inlineInteractionSuppressed =
+      ValueNotifier<bool>(false);
+  final ValueNotifier<DisplayHdrState> _displayHdrState =
+      ValueNotifier<DisplayHdrState>(DisplayHdrState.unknown);
+  StreamSubscription<DisplayHdrState>? _displayHdrSubscription;
+  bool _lastShellDanmakuVisible = true;
+  String? _lastShellMediaLocator;
+  int _lastShellGeneration = 0;
+  bool _osdSubtitleOcclusionVisible = false;
+  int _osdSubtitleOcclusionHeight = 0;
+  bool? _lastSentOsdOcclusionVisible;
+  int? _lastSentOsdOcclusionHeight;
+  int? _lastSentOsdOcclusionGeneration;
+  String? _lastSentOsdOcclusionLocator;
 
   /// i/T media stats panel lifecycle. Deliberately a standalone
   /// [ValueNotifier]: toggling the panel only writes `.value` and must never
@@ -174,6 +199,9 @@ class _VelaShellPageState extends State<VelaShellPage>
         isQueueDrawerOpen: () => _queueDrawerOpen,
         isSearchDialogOpen: () => _searchDialogOpen,
         isOsdPopoverOpen: () => _osdPopover.isOpen,
+        isInlineDanmakuSelectionOpen: () =>
+            _inlineSelectionController.hasSelection,
+        onCloseInlineDanmakuSelection: _closeInlineDanmakuSelection,
         statsOverlayMode: _statsOverlayMode,
         statsOverlayKey: _statsOverlayKey,
         onCloseCommandPalette: _closeCommandPalette,
@@ -244,10 +272,16 @@ class _VelaShellPageState extends State<VelaShellPage>
     _listenForThumbnailChanges(widget.controller);
     WidgetsBinding.instance.addObserver(this);
     FocusManager.instance.addListener(_syncImeWithFocus);
+    HardwareKeyboard.instance.addHandler(_handleHardwareKey);
+    _attachDisplayHdrStream(widget.controller);
     _ticker = createTicker(_onTick);
     _statsOverlayMode.addListener(_syncFrameTicker);
     _syncFrameTicker();
     _lastIsPip = widget.controller.windowState.isPip;
+    _lastShellDanmakuVisible = widget.controller.danmakuVisible;
+    _lastShellMediaLocator = widget.controller.currentItem?.locator;
+    _lastShellGeneration = widget.controller.qaPlaybackGeneration;
+    _isPausedNotifier.value = !widget.controller.playbackState.isPlaying;
     widget.controller.addListener(_onControllerChanged);
     widget.controller.displayInfoListenable
         .addListener(_homeCovers.persistRecentTitle);
@@ -384,6 +418,12 @@ class _VelaShellPageState extends State<VelaShellPage>
     if (oldWidget.controller != widget.controller) {
       final previous = oldWidget.controller;
       final current = widget.controller;
+      _attachDisplayHdrStream(current);
+      _clearInlineSelection();
+      _lastShellDanmakuVisible = current.danmakuVisible;
+      _lastShellMediaLocator = current.currentItem?.locator;
+      _lastShellGeneration = current.qaPlaybackGeneration;
+      _isPausedNotifier.value = !current.playbackState.isPlaying;
       _prewarmTimer?.cancel();
       _prewarmedThumbLocator = null;
       previous.observeTelemetry(false);
@@ -419,6 +459,9 @@ class _VelaShellPageState extends State<VelaShellPage>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed) {
+      _clearAltModifierAndSelection();
+    }
     if (state == AppLifecycleState.inactive || state == AppLifecycleState.paused) {
       _shortcutDispatcher.cancelHeldShortcuts();
     }
@@ -438,6 +481,20 @@ class _VelaShellPageState extends State<VelaShellPage>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     FocusManager.instance.removeListener(_syncImeWithFocus);
+    HardwareKeyboard.instance.removeHandler(_handleHardwareKey);
+    _displayHdrSubscription?.cancel();
+    _displayHdrSubscription = null;
+    unawaited(
+      widget.controller.setOsdSubtitleOcclusion(
+        visible: false,
+        occludedHeightPx: 0,
+      ),
+    );
+    _inlineSelectionController.dispose();
+    _altModifierPressed.dispose();
+    _isPausedNotifier.dispose();
+    _inlineInteractionSuppressed.dispose();
+    _displayHdrState.dispose();
     widget.controller.removeListener(_onControllerChanged);
     widget.controller.displayInfoListenable
         .removeListener(_homeCovers.persistRecentTitle);
@@ -473,10 +530,231 @@ class _VelaShellPageState extends State<VelaShellPage>
     super.dispose();
   }
 
+  bool _handleHardwareKey(KeyEvent event) {
+    _syncAltModifierState();
+    return false;
+  }
+
+  bool _isAltGrPressed() {
+    final keyboard = HardwareKeyboard.instance;
+    return keyboard.isControlPressed &&
+        keyboard.isLogicalKeyPressed(LogicalKeyboardKey.altRight) &&
+        !keyboard.isLogicalKeyPressed(LogicalKeyboardKey.altLeft);
+  }
+
+  bool _effectiveAltPressed() {
+    if (_isTextInputFocused() || _danmakuFocusNode.hasFocus) return false;
+    if (_controlCenterOpen ||
+        _commandPaletteOpen ||
+        _searchDialogOpen ||
+        _queueDrawerOpen) {
+      return false;
+    }
+    final keyboard = HardwareKeyboard.instance;
+    if (!keyboard.isAltPressed) return false;
+    return !_isAltGrPressed();
+  }
+
+  void _syncAltModifierState() {
+    final next = _effectiveAltPressed();
+    if (_altModifierPressed.value != next) {
+      _altModifierPressed.value = next;
+    }
+    final paused = !widget.controller.playbackState.isPlaying;
+    final suppress =
+        (!paused && _isAltGrPressed()) ||
+        _isTextInputFocused() ||
+        _danmakuFocusNode.hasFocus;
+    if (_inlineInteractionSuppressed.value != suppress) {
+      _inlineInteractionSuppressed.value = suppress;
+    }
+  }
+
+  void _clearInlineSelection() {
+    _inlineSelectionController.clearSelection();
+  }
+
+  void _clearAltModifierAndSelection() {
+    if (_altModifierPressed.value) _altModifierPressed.value = false;
+    _clearInlineSelection();
+  }
+
+  void _closeInlineDanmakuSelection() {
+    _clearInlineSelection();
+  }
+
+  void _handleInlineBlockKeyword(String text) {
+    unawaited(
+      widget.controller.danmakuSessionCoordinator.blockDanmakuKeyword(text),
+    );
+  }
+
+  void _handleInlineBlockSimilar(String text) {
+    unawaited(
+      widget.controller.danmakuSessionCoordinator.blockDanmakuSimilar(text),
+    );
+  }
+
+  void _handleInlineCopyText(String text) {
+    _clearInlineSelection();
+  }
+
+  void _attachDisplayHdrStream(VelaPlayerController controller) {
+    _displayHdrSubscription?.cancel();
+    _displayHdrSubscription = null;
+    final backend = controller.playerBackend;
+    if (backend is! DisplayHdrStateProvider) {
+      _displayHdrState.value = DisplayHdrState.unknown;
+      return;
+    }
+    _displayHdrState.value = backend.displayHdrState;
+    _displayHdrSubscription = backend.displayHdrStateStream.listen(
+      (state) {
+        if (mounted && _displayHdrState.value != state) {
+          _displayHdrState.value = state;
+        }
+      },
+      onError: (Object _) {},
+    );
+  }
+
+  void _handleOsdOcclusionChanged(bool visible, int occludedHeightPx) {
+    _osdSubtitleOcclusionVisible = visible;
+    _osdSubtitleOcclusionHeight = visible ? occludedHeightPx : 0;
+    _syncOsdSubtitleOcclusion();
+  }
+
+  void _syncOsdSubtitleOcclusion() {
+    final ctrl = widget.controller;
+    final visible =
+        _osdSubtitleOcclusionVisible &&
+        ctrl.mediaVisible &&
+        !_controlCenterOpen &&
+        !_commandPaletteOpen &&
+        !_searchDialogOpen &&
+        !_queueDrawerOpen;
+    final height = visible ? _osdSubtitleOcclusionHeight : 0;
+    final generation = ctrl.qaPlaybackGeneration;
+    final locator = ctrl.currentItem?.locator;
+    if (_lastSentOsdOcclusionVisible == visible &&
+        _lastSentOsdOcclusionHeight == height &&
+        _lastSentOsdOcclusionGeneration == generation &&
+        _lastSentOsdOcclusionLocator == locator) {
+      return;
+    }
+    _lastSentOsdOcclusionVisible = visible;
+    _lastSentOsdOcclusionHeight = height;
+    _lastSentOsdOcclusionGeneration = generation;
+    _lastSentOsdOcclusionLocator = locator;
+    unawaited(
+      ctrl.setOsdSubtitleOcclusion(
+        visible: visible,
+        occludedHeightPx: height,
+      ),
+    );
+  }
+
+  DanmuApiSidecarClient? get _danmakuSidecarClient {
+    final lifecycle = widget.controller.danmakuSessionCoordinator.sidecarLifecycle;
+    return lifecycle is DanmuApiSidecarClient ? lifecycle : null;
+  }
+
+  Future<List<DanmakuSourceStatusSnapshot>>
+  _loadDanmakuSourceStatuses() async {
+    final client = _danmakuSidecarClient;
+    if (client != null) return client.fetchSourceHealthSnapshots();
+    return danmakuStatusSnapshotsFromSources(widget.controller.danmakuSources);
+  }
+
+  Future<void> _setDanmakuSourceEnabled(String sourceKey, bool enabled) async {
+    await widget.controller.danmakuSessionCoordinator.toggleSourceEnabled(
+      sourceKey,
+      enabled,
+    );
+    final client = _danmakuSidecarClient;
+    if (client != null && !sourceKey.startsWith('endpoint:')) {
+      await client.setManagedSourceEnabled(sourceKey, enabled);
+    }
+  }
+
+  Future<DanmakuSourceResetOutcome> _resetDanmakuBreakers() async {
+    final client = _danmakuSidecarClient;
+    if (client == null) {
+      return const DanmakuSourceResetOutcome(
+        clientReset: false,
+        message: '弹幕服务暂时不可用，无法重置来源状态',
+      );
+    }
+    final report = await client.resetBreakersAndReadBack();
+    return DanmakuSourceResetOutcome(
+      clientReset: report.clientReset,
+      serverReset: report.serverReset,
+      externalUntouched: report.externalUntouched,
+      statuses: report.statuses,
+      message: report.externalUntouched
+          ? '当前使用外置弹幕服务：服务端状态不可控，已仅重置本机记录'
+          : report.warningCode == 'restarted_legacy_sidecar'
+          ? '已重置本机记录并重新连接内置弹幕服务'
+          : null,
+    );
+  }
+
+  Future<void> _applyDanmakuOutboundProxy(
+    DanmakuOutboundProxyConfig config,
+  ) async {
+    final validation = config.validate();
+    if (!validation.isValid) {
+      throw ArgumentError(validation.errorCode ?? 'invalid_proxy');
+    }
+    final client = _danmakuSidecarClient;
+    if (client != null) {
+      final result = await client.applyOutboundProxy(config);
+      const rejectedCodes = <String>{
+        'empty_proxy_url',
+        'invalid_characters',
+        'query_or_fragment_forbidden',
+        'invalid_proxy_url',
+        'unsupported_scheme',
+        'path_forbidden',
+        'userinfo_forbidden',
+        'proxy_credentials_forbidden',
+        'embedded_credentials_forbidden',
+        'invalid_port',
+        'missing_port',
+        'disposed',
+      };
+      if (!result.applied &&
+          result.warningCode != null &&
+          rejectedCodes.contains(result.warningCode)) {
+        throw StateError(result.warningCode!);
+      }
+    }
+    await widget.controller.settingsStore.setDanmakuOutboundProxy(config);
+    if (mounted) setState(() {});
+  }
+
   void _onControllerChanged() {
     final mediaVisible = widget.controller.mediaVisible;
     _mediaVisibleNotifier.value = mediaVisible;
     final isPlaying = widget.controller.playbackState.isPlaying;
+    _isPausedNotifier.value = !isPlaying;
+    _syncAltModifierState();
+    if (_lastShellDanmakuVisible != widget.controller.danmakuVisible) {
+      _lastShellDanmakuVisible = widget.controller.danmakuVisible;
+      if (!_lastShellDanmakuVisible) _clearInlineSelection();
+    }
+    final locator = widget.controller.currentItem?.locator;
+    if (_lastShellMediaLocator != locator) {
+      _lastShellMediaLocator = locator;
+      _clearInlineSelection();
+    }
+    final generation = widget.controller.qaPlaybackGeneration;
+    if (_lastShellGeneration != generation) {
+      _lastShellGeneration = generation;
+      _clearInlineSelection();
+    }
+    if (!mediaVisible) _clearInlineSelection();
+    _syncOsdSubtitleOcclusion();
     _homeCovers.syncRecentCover(wasMediaVisible: _lastMediaVisible);
     _homeCovers.persistRecentTitle();
     if (mediaVisible) {
@@ -698,8 +976,10 @@ class _VelaShellPageState extends State<VelaShellPage>
 
   Future<void> _openDanmakuSearchDialog() async {
     if (!mounted || _searchDialogOpen || !widget.controller.mediaVisible) return;
+    _clearAltModifierAndSelection();
     _shortcutDispatcher.cancelHeldShortcuts();
     _searchDialogOpen = true;
+    _syncOsdSubtitleOcclusion();
     // The modal only borrows the lock: whatever held it before (OSD hover or
     // popover) must get it back untouched when the dialog closes.
     final prevAutoHideLocked = _autoHideLocked;
@@ -718,10 +998,18 @@ class _VelaShellPageState extends State<VelaShellPage>
           initialKeyword: widget.controller.suggestedSearchKeyword,
           guessedEpisodeNumber: widget.controller.currentIdentity?.episodeIndex,
           triggeredAutomatically: widget.controller.lastSearchPromptAuto,
+          onFetchByDirectUrl: (rawUrl) => widget
+              .controller
+              .danmakuSessionCoordinator
+              .loadCommentsByDirectUrl(rawUrl),
+          sourceStatusSnapshots: danmakuStatusSnapshotsFromSources(
+            widget.controller.danmakuSources,
+          ),
         ),
       );
     } finally {
       _searchDialogOpen = false;
+      _syncOsdSubtitleOcclusion();
       // Restore the previous holder instead of blindly unlocking, so the queue
       // drawer (another lock holder) is never clobbered; a media close during
       // the modal still ends up unlocked.
@@ -740,6 +1028,7 @@ class _VelaShellPageState extends State<VelaShellPage>
 
   void _openEpisodeQueue() {
     if (!widget.controller.mediaVisible || _queueDrawerOpen) return;
+    _clearAltModifierAndSelection();
     _shortcutDispatcher.cancelHeldShortcuts();
     // S-01: the drawer owns Escape through its own autofocus scope, so an open
     // OSD popover must be collapsed first instead of stacking two layers.
@@ -752,6 +1041,7 @@ class _VelaShellPageState extends State<VelaShellPage>
       _queueDrawerOpen = true;
       _osdVisible.value = true;
     });
+    _syncOsdSubtitleOcclusion();
     _syncPlaybackCursor();
   }
 
@@ -759,6 +1049,7 @@ class _VelaShellPageState extends State<VelaShellPage>
     if (!_queueDrawerOpen) return;
     setState(() => _queueDrawerOpen = false);
     _autoHideLocked = _autoHideLockedBeforeQueue;
+    _syncOsdSubtitleOcclusion();
     if (mounted) {
       _bumpOsdVisibility();
       _shellFocusNode.requestFocus();
@@ -785,6 +1076,7 @@ class _VelaShellPageState extends State<VelaShellPage>
     ControlCenterSection section, {
     bool showDiagnostics = false,
   }) {
+    _clearAltModifierAndSelection();
     _shortcutDispatcher.cancelHeldShortcuts();
     _osdPopover.close();
     if (_isTextInputFocused() || _danmakuFocusNode.hasFocus) {
@@ -801,6 +1093,7 @@ class _VelaShellPageState extends State<VelaShellPage>
       _showControlCenterDiagnostics = showDiagnostics;
       _osdVisible.value = true;
     });
+    _syncOsdSubtitleOcclusion();
     _syncPlaybackCursor();
   }
 
@@ -809,6 +1102,7 @@ class _VelaShellPageState extends State<VelaShellPage>
   void _closeControlCenter() {
     if (!_controlCenterOpen) return;
     setState(() => _controlCenterOpen = false);
+    _syncOsdSubtitleOcclusion();
     if (mounted) {
       _bumpOsdVisibility();
       _shellFocusNode.requestFocus();
@@ -829,6 +1123,7 @@ class _VelaShellPageState extends State<VelaShellPage>
   /// open (zero resident cost); it owns its own FocusScope and search field.
   void _openCommandPalette() {
     if (_commandPaletteOpen) return;
+    _clearAltModifierAndSelection();
     _shortcutDispatcher.cancelHeldShortcuts();
     _osdPopover.close();
     if (_queueDrawerOpen) {
@@ -840,12 +1135,14 @@ class _VelaShellPageState extends State<VelaShellPage>
       _commandPaletteOpen = true;
       _osdVisible.value = true;
     });
+    _syncOsdSubtitleOcclusion();
     _syncPlaybackCursor();
   }
 
   void _closeCommandPalette() {
     if (!_commandPaletteOpen) return;
     setState(() => _commandPaletteOpen = false);
+    _syncOsdSubtitleOcclusion();
     if (mounted) {
       _bumpOsdVisibility();
       _shellFocusNode.requestFocus();
@@ -873,6 +1170,32 @@ class _VelaShellPageState extends State<VelaShellPage>
     return exportShellProfile(
       profileBackupService: service,
       picker: widget.profileExportPicker,
+      confirmLanEndpoints: (inspection) async {
+        if (!mounted) return false;
+        final names = inspection.lanEndpointNames.join('、');
+        final warning = inspection.warningMessage ??
+            '备份包含家庭内网/局域网远端片源地址，请仅在可信设备间分享。';
+        final confirmed = await showDialog<bool>(
+          context: context,
+          builder: (dialogContext) => AlertDialog(
+            title: const Text('导出配置备份'),
+            content: Text(
+              names.isEmpty ? warning : '$warning\n包含：$names\n是否继续导出？',
+            ),
+            actions: <Widget>[
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext, false),
+                child: const Text('取消'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(dialogContext, true),
+                child: const Text('继续导出'),
+              ),
+            ],
+          ),
+        );
+        return confirmed == true;
+      },
     );
   }
 
@@ -887,6 +1210,11 @@ class _VelaShellPageState extends State<VelaShellPage>
         await _appearance.reload();
         await _shortcuts.reload();
         await widget.controller.reloadAfterProfileImport();
+        final pipeline = widget.controller.danmakuPipeline;
+        final library = widget.controller.library;
+        if (pipeline is VelaDanmakuPipeline && library != null) {
+          pipeline.applySourceStates(library.bindings.danmakuSourceStates);
+        }
       },
     );
   }
@@ -1040,7 +1368,12 @@ class _VelaShellPageState extends State<VelaShellPage>
     if (!mounted) return;
     final textInputFocused = _isTextInputFocused();
     _imeGuard.setImeEnabled(textInputFocused);
-    if (textInputFocused) _shortcutDispatcher.cancelHeldShortcuts();
+    if (textInputFocused) {
+      _shortcutDispatcher.cancelHeldShortcuts();
+      _clearAltModifierAndSelection();
+    } else {
+      _syncAltModifierState();
+    }
     _syncPlaybackCursor();
   }
 
@@ -1262,6 +1595,28 @@ class _VelaShellPageState extends State<VelaShellPage>
                       availableChainOptions: ctrl.availableChainOptionsNotifier,
                       slotBindings: ctrl.slotBindingsNotifier,
                       onBindSlot: ctrl.setSlotBinding,
+                      danmakuProxyConfig:
+                          ctrl.settingsStore.danmakuOutboundProxy,
+                      onApplyDanmakuProxy: _applyDanmakuOutboundProxy,
+                      offlineArchiveMaxBytes: ctrl
+                          .danmakuSessionCoordinator
+                          .offlineArchiveMaxBytes,
+                      onSetOfflineArchiveMaxBytes: ctrl
+                          .danmakuSessionCoordinator
+                          .setOfflineArchiveMaxBytes,
+                      onClearOfflineArchive: ctrl
+                          .danmakuSessionCoordinator
+                          .clearOfflineArchive,
+                      onRefreshOfflineArchiveStats: ctrl
+                          .danmakuSessionCoordinator
+                          .getOfflineArchiveStats,
+                      onSetDanmakuSourceEnabled: _setDanmakuSourceEnabled,
+                      onResetDanmakuBreakers: _resetDanmakuBreakers,
+                      onRefreshDanmakuSourceStatuses:
+                          _loadDanmakuSourceStatuses,
+                      externalDanmakuService:
+                          ctrl.sidecarLifecycle?.state ==
+                          SidecarLifecycleState.external,
                     ),
                   ),
                 ListenableBuilder(
@@ -1449,32 +1804,63 @@ class _VelaShellPageState extends State<VelaShellPage>
                   ),
                 ),
               ),
-              IgnorePointer(
-                child: DanmakuCanvasOverlay(
-                  repaintListenable: _frameClock,
-                  pipeline: ctrl.danmakuPipeline,
-                  positionProvider: () => ctrl.interpolatedPosition,
-                  visible: ctrl.danmakuVisible,
-                  opacity: ctrl.danmakuOpacity,
-                  displayAreaFraction: ctrl.danmakuDisplayArea,
-                  fontScale: ctrl.danmakuFontScale,
-                  scrollSpeed: ctrl.danmakuScrollSpeed,
-                  scaleWithScreen: ctrl.danmakuScaleWithScreen,
-                  avoidSubtitles: ctrl.danmakuAvoidSubtitles,
-                  fontFamily: ctrl.danmakuFontFamily,
-                  bold: ctrl.danmakuBold,
-                  strokeStyle: ctrl.danmakuStrokeStyle,
-                  topFadeHeight: ctrl.mediaVisible
-                      ? CustomTitleBar.playbackScrimHeight
-                      : 0.0,
-                  topFadeVisibleListenable: _osdVisible,
-                  topPadding: ctrl.windowState.isFullscreen ? 12.0 : 28.0,
-                  maxVisibleLanes: ctrl.danmakuPipeline is VelaDanmakuPipeline
-                      ? (ctrl.danmakuPipeline as VelaDanmakuPipeline)
-                          .filterConfig
-                          .maxVisibleLanes
-                      : 12,
-                ),
+              ValueListenableBuilder<DisplayHdrState>(
+                valueListenable: _displayHdrState,
+                builder: (context, displayHdrState, _) =>
+                    ValueListenableBuilder<bool>(
+                      valueListenable: _inlineInteractionSuppressed,
+                      builder: (context, suppressed, _) =>
+                          DanmakuCanvasOverlay(
+                            key: const ValueKey<String>(
+                              'danmaku-canvas-overlay',
+                            ),
+                            repaintListenable: _frameClock,
+                            pipeline: ctrl.danmakuPipeline,
+                            positionProvider: () => ctrl.interpolatedPosition,
+                            visible: ctrl.danmakuVisible,
+                            opacity: ctrl.danmakuOpacity,
+                            displayAreaFraction: ctrl.danmakuDisplayArea,
+                            fontScale: ctrl.danmakuFontScale,
+                            scrollSpeed: ctrl.danmakuScrollSpeed,
+                            scaleWithScreen: ctrl.danmakuScaleWithScreen,
+                            avoidSubtitles: ctrl.danmakuAvoidSubtitles,
+                            fontFamily: ctrl.danmakuFontFamily,
+                            bold: ctrl.danmakuBold,
+                            strokeStyle: ctrl.danmakuStrokeStyle,
+                            topFadeHeight: ctrl.mediaVisible
+                                ? CustomTitleBar.playbackScrimHeight
+                                : 0.0,
+                            topFadeVisibleListenable: _osdVisible,
+                            topPadding: ctrl.windowState.isFullscreen
+                                ? 12.0
+                                : 28.0,
+                            maxVisibleLanes:
+                                ctrl.danmakuPipeline is VelaDanmakuPipeline
+                                ? (ctrl.danmakuPipeline as VelaDanmakuPipeline)
+                                    .filterConfig
+                                    .maxVisibleLanes
+                                : 12,
+                            inlineInteractionEnabled:
+                                ctrl
+                                    .danmakuSessionCoordinator
+                                    .inlineInteractionEnabled &&
+                                !suppressed,
+                            isPaused: !state.isPlaying,
+                            isPausedListenable: _isPausedNotifier,
+                            isAltModifierListenable: _altModifierPressed,
+                            displayHdrState: displayHdrState,
+                            hdrAdaptiveEnabled: ctrl
+                                .danmakuSessionCoordinator
+                                .hdrAdaptiveEnabled,
+                            hdrAdaptiveStrength: ctrl
+                                .danmakuSessionCoordinator
+                                .hdrAdaptiveStrength,
+                            selectionController: _inlineSelectionController,
+                            onBlockKeyword: _handleInlineBlockKeyword,
+                            onBlockSimilar: _handleInlineBlockSimilar,
+                            onCopyText: _handleInlineCopyText,
+                          ),
+                    ),
               ),
               // i/T media stats panel: isolated RepaintBoundary + standalone
               // ValueListenableBuilder so mode flips never rebuild the stage
@@ -1554,6 +1940,7 @@ class _VelaShellPageState extends State<VelaShellPage>
                         _syncPlaybackCursor();
                       }
                     },
+                    onOcclusionChanged: _handleOsdOcclusionChanged,
                   ),
                 ),
               ),

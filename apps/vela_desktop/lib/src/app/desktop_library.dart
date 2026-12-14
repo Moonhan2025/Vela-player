@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/scheduler.dart';
@@ -6,6 +7,7 @@ import 'package:vela_core/vela_core.dart';
 
 import '../config/vela_data_dir.dart';
 import '../config/vela_profile_backup_service.dart';
+import '../config/versioned_file_store.dart';
 import '../danmaku/danmaku_binding_store.dart';
 import '../media/local_file_media_source_provider.dart';
 import '../startup/startup_timing.dart';
@@ -40,6 +42,77 @@ final class DesktopLibrary {
   Future<void>? _loading;
   Future<void>? _closing;
   final _cancel = Completer<void>();
+  final ValueNotifier<ProfileWorkspacePreferences> _workspacePreferences =
+      ValueNotifier<ProfileWorkspacePreferences>(
+        ProfileWorkspacePreferences.defaults,
+      );
+  late final VersionedFileStore _workspacePreferencesStore =
+      VersionedFileStore(
+        directory: Directory(dataDir.rootPath),
+        fileName: 'vela_workspace.json',
+        schemaVersion: 1,
+      );
+  bool _workspacePreferencesLoaded = false;
+  Future<void>? _workspacePreferencesLoad;
+
+  ProfileWorkspacePreferences get workspacePreferences =>
+      _workspacePreferences.value;
+  ValueListenable<ProfileWorkspacePreferences>
+  get workspacePreferencesListenable => _workspacePreferences;
+
+  Future<void> loadWorkspacePreferences() =>
+      _workspacePreferencesLoad ??= _readWorkspacePreferences();
+
+  Future<void> _readWorkspacePreferences() async {
+    try {
+      final decoded = await _workspacePreferencesStore.read();
+      final parsed = ProfileWorkspacePreferences.fromJson(decoded);
+      if (parsed != null && parsed.isValid) {
+        _workspacePreferencesLoaded = true;
+        if (_workspacePreferences.value != parsed) {
+          _workspacePreferences.value = parsed;
+        }
+      }
+    } catch (_) {
+      // Corrupted workspace view preferences fall back to defaults.
+    }
+  }
+
+  Future<void> saveWorkspacePreferences(
+    ProfileWorkspacePreferences preferences,
+  ) async {
+    final sanitized = ProfileWorkspacePreferences(
+      libraryFilter: ProfileWorkspacePreferences.allowedFilters.contains(
+            preferences.libraryFilter,
+          )
+          ? preferences.libraryFilter
+          : 'all',
+      librarySort: ProfileWorkspacePreferences.allowedSorts.contains(
+            preferences.librarySort,
+          )
+          ? preferences.librarySort
+          : 'lastWatched',
+      libraryViewMode: ProfileWorkspacePreferences.allowedViewModes.contains(
+            preferences.libraryViewMode,
+          )
+          ? preferences.libraryViewMode
+          : 'grid',
+    );
+    _workspacePreferencesLoaded = true;
+    if (_workspacePreferences.value != sanitized) {
+      _workspacePreferences.value = sanitized;
+    }
+    await _workspacePreferencesStore.write(sanitized.toJson());
+  }
+
+  void _applyWorkspacePreferencesFromProfile(
+    ProfileWorkspacePreferences preferences,
+  ) {
+    _workspacePreferencesLoaded = true;
+    if (_workspacePreferences.value != preferences) {
+      _workspacePreferences.value = preferences;
+    }
+  }
 
   Future<void> ready() {
     if (_cancel.isCompleted) return Future.value();
@@ -59,7 +132,21 @@ final class DesktopLibrary {
       repo = await open(dataDir);
       timing.markSqliteOpen(repo.initialMigrationMs);
       phase = 'recoverImport';
-      final service = VelaProfileBackupService(repository: repo);
+      final service = VelaProfileBackupService(
+        repository: repo,
+        readWorkspacePreferences: () async {
+          await loadWorkspacePreferences();
+          return _workspacePreferencesLoaded
+              ? _workspacePreferences.value
+              : null;
+        },
+        readDanmakuSourceStates: () => _bindings.danmakuSourceStates.isEmpty
+            ? null
+            : _bindings.danmakuSourceStates,
+        onWorkspacePreferencesApplied: _applyWorkspacePreferencesFromProfile,
+        onDanmakuSourceStatesApplied: (states) =>
+            _bindings.saveDanmakuSourceStates(states),
+      );
       final recovery = await service.recoverPendingImport();
       if (!recovery.success) throw StateError('Pending import failed');
       phase = 'stores';

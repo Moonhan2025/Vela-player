@@ -165,6 +165,8 @@ void handleShellCommandPaletteSelected({
 Future<VelaProfileTransferResult?> exportShellProfile({
   VelaProfileBackupService? profileBackupService,
   Future<String?> Function()? picker,
+  Future<bool> Function(VelaProfileExportInspection inspection)?
+  confirmLanEndpoints,
 }) async {
   final service = profileBackupService ?? VelaProfileBackupService();
   String? path;
@@ -180,6 +182,11 @@ Future<VelaProfileTransferResult?> exportShellProfile({
     path = location?.path;
   }
   if (path == null) return null;
+  final inspection = await service.inspectExport();
+  if (inspection.containsLanEndpoints) {
+    final confirm = confirmLanEndpoints;
+    if (confirm == null || !await confirm(inspection)) return null;
+  }
   return service.exportToFile(File(path));
 }
 

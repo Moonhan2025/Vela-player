@@ -251,7 +251,7 @@ class _DanmakuSourceStatusPanelState extends State<DanmakuSourceStatusPanel> {
             Text(
               widget.externalServiceInUse
                   ? '当前使用外置弹幕服务：服务端状态不可控，重置只清理本机记录。'
-                  : '重置仅清理本机记录；若使用外置弹幕服务，服务端状态不可控，本机无法重置。',
+                  : '重置会清理本机与内置弹幕服务的冷却状态；若使用外置弹幕服务，服务端状态不可控，本机仅清理本地记录。',
               key: const ValueKey<String>('danmaku-source-external-note'),
               style: controlCenterSecondaryText,
             ),

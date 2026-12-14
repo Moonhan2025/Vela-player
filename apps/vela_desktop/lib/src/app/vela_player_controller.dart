@@ -237,6 +237,8 @@ class VelaPlayerController extends ChangeNotifier {
   HomeShelfCoordinator<RecentWatchEntry> get homeShelf => playbackQueueCoordinator.homeShelf;
 
   final AppSettingsStore _settingsStore;
+  AppSettingsStore get settingsStore => _settingsStore;
+  Future<void> setOsdSubtitleOcclusion({required bool visible, required int occludedHeightPx}) => _tracks.setOsdSubtitleOcclusion(visible: visible, occludedHeightPx: occludedHeightPx, generation: _session.generation);
   late final AudioCoordinator _audioCoordinator;
   AudioCoordinator get audioCoordinator => _audioCoordinator;
   final Future<void> Function()? _onRequestAppExit;
