@@ -1,0 +1,472 @@
+import 'dart:async';
+import 'dart:io';
+import 'dart:ui' as ui;
+
+import 'package:flutter/foundation.dart' show immutable;
+import 'package:vela_core/vela_core.dart';
+
+import '../../playback/libmpv_thumbnail_worker.dart';
+import '../../playback/thumbnail_preview_service.dart';
+import '../recent_thumb_cache.dart';
+
+enum LibraryCoverSource {
+  manual,
+  remotePoster,
+  diskCache,
+  extractedFrame,
+  placeholderGradient,
+}
+
+@immutable
+final class CoverGradientSpec {
+  const CoverGradientSpec({
+    required this.startColorArgb,
+    required this.endColorArgb,
+    required this.accentColorArgb,
+    required this.title,
+  });
+
+  final int startColorArgb;
+  final int endColorArgb;
+  final int accentColorArgb;
+  final String title;
+
+  static const List<({int start, int end, int accent})> _palettes = [
+    (start: 0xFF1F2A44, end: 0xFF111622, accent: 0xFF5B8DEF),
+    (start: 0xFF33203A, end: 0xFF16101B, accent: 0xFFFB7299),
+    (start: 0xFF1A3537, end: 0xFF0E1B1D, accent: 0xFF2DD4BF),
+    (start: 0xFF38291E, end: 0xFF19130F, accent: 0xFFF59E0B),
+    (start: 0xFF252445, end: 0xFF121224, accent: 0xFF7C8CFF),
+    (start: 0xFF3A2226, end: 0xFF1A1012, accent: 0xFFFF6B57),
+  ];
+
+  factory CoverGradientSpec.fromTitle(
+    String title, {
+    String? fallbackKey,
+  }) {
+    final seed = title.trim().isNotEmpty
+        ? title.trim()
+        : (fallbackKey ?? 'vela');
+    final hashHex = deriveThumbnailCacheKey(seed);
+    final bucket = int.parse(hashHex.substring(0, 4), radix: 16);
+    final palette = _palettes[bucket % _palettes.length];
+    return CoverGradientSpec(
+      startColorArgb: palette.start,
+      endColorArgb: palette.end,
+      accentColorArgb: palette.accent,
+      title: title.trim().isEmpty ? 'Vela' : title.trim(),
+    );
+  }
+}
+
+@immutable
+final class LibraryCoverRequest {
+  const LibraryCoverRequest({
+    required this.seriesCanonicalId,
+    required this.seriesTitle,
+    this.manualCoverUri,
+    this.remotePosterUrl,
+    this.localVideoPath,
+    this.mediaDuration,
+    this.cacheKeySeed,
+    this.allowRemoteFetch = true,
+    this.allowFrameExtraction = true,
+  });
+
+  final String seriesCanonicalId;
+  final String seriesTitle;
+  final String? manualCoverUri;
+  final String? remotePosterUrl;
+  final String? localVideoPath;
+  final Duration? mediaDuration;
+  final String? cacheKeySeed;
+  final bool allowRemoteFetch;
+  final bool allowFrameExtraction;
+}
+
+@immutable
+final class ResolvedLibraryCover {
+  const ResolvedLibraryCover({
+    required this.source,
+    this.file,
+    this.uri,
+    this.lumaMetrics,
+    this.sampledPosition,
+    this.placeholder,
+  });
+
+  final LibraryCoverSource source;
+  final File? file;
+  final String? uri;
+  final FrameLumaMetrics? lumaMetrics;
+  final Duration? sampledPosition;
+  final CoverGradientSpec? placeholder;
+}
+
+typedef LocalImageValidator = Future<bool> Function(File file);
+typedef RemoteCoverFetcher = Future<File?> Function(
+  RecentThumbCache cache,
+  String key,
+  String url,
+);
+
+/// Resolves library series/episode covers in strict priority order:
+/// 1. Manual cover (`coverUri` local file or URL)
+/// 2. Server / Bangumi poster (`remotePosterUrl`)
+/// 3. Valid disk cache (`RecentThumbCache`, 32 MiB / 720px LRU)
+/// 4. Offscreen frame extraction (`ThumbnailFrameDecoder` + `frame_luma.dart`
+///    strict black-frame rejection, sampling 25%/40%/55%/70% to avoid OP/ED,
+///    never writing near-black frames to disk)
+/// 5. Deterministic title gradient placeholder card.
+class LibraryCoverResolver {
+  LibraryCoverResolver({
+    required this.thumbCache,
+    ThumbnailFrameDecoder? frameDecoder,
+    String? libmpvPath,
+    LocalImageValidator? localImageValidator,
+    RemoteCoverFetcher? remoteCoverFetcher,
+    this.frameWidth = 320,
+    this.frameHeight = 180,
+    this.samplePercentages = defaultSamplePercentages,
+    this.fallbackSamplePositions = defaultFallbackSamplePositions,
+  }) : assert(frameWidth > 0 && frameHeight > 0),
+       _decoder =
+           frameDecoder ?? LibmpvThumbnailFrameDecoder(libmpvPath: libmpvPath),
+       _ownsDecoder = frameDecoder == null,
+       _localImageValidator = localImageValidator ?? _defaultValidateImageFile,
+       _remoteCoverFetcher =
+           remoteCoverFetcher ??
+           ((cache, key, url) => cache.ensureRemoteCover(key, url));
+
+  static const List<double> defaultSamplePercentages = <double>[
+    0.25,
+    0.40,
+    0.55,
+    0.70,
+  ];
+  static const List<Duration> defaultFallbackSamplePositions = <Duration>[
+    Duration(minutes: 4),
+    Duration(minutes: 7),
+    Duration(minutes: 11),
+    Duration(minutes: 15),
+  ];
+
+  final RecentThumbCache thumbCache;
+  final ThumbnailFrameDecoder _decoder;
+  final bool _ownsDecoder;
+  final LocalImageValidator _localImageValidator;
+  final RemoteCoverFetcher _remoteCoverFetcher;
+  final int frameWidth;
+  final int frameHeight;
+  final List<double> samplePercentages;
+  final List<Duration> fallbackSamplePositions;
+
+  final _inFlight = <String, Future<ResolvedLibraryCover>>{};
+  Future<void> _decoderLock = Future<void>.value();
+  bool _disposed = false;
+
+  Future<ResolvedLibraryCover> resolveCover(LibraryCoverRequest request) {
+    if (_disposed) {
+      return Future<ResolvedLibraryCover>.value(
+        ResolvedLibraryCover(
+          source: LibraryCoverSource.placeholderGradient,
+          placeholder: CoverGradientSpec.fromTitle(
+            request.seriesTitle,
+            fallbackKey: request.seriesCanonicalId,
+          ),
+        ),
+      );
+    }
+
+    final frameKey = _deriveFrameKey(request);
+    final dedupKey = [
+      frameKey,
+      request.manualCoverUri ?? '',
+      request.remotePosterUrl ?? '',
+      request.localVideoPath ?? '',
+      request.allowRemoteFetch ? '1' : '0',
+      request.allowFrameExtraction ? '1' : '0',
+    ].join('\n');
+
+    return _inFlight.putIfAbsent(dedupKey, () async {
+      try {
+        return await _resolveInternal(request, frameKey);
+      } finally {
+        _inFlight.remove(dedupKey);
+      }
+    });
+  }
+
+  Future<ResolvedLibraryCover> _resolveInternal(
+    LibraryCoverRequest request,
+    String frameKey,
+  ) async {
+    // 1. Manual cover (`coverUri`: local path, file://, or http(s)://)
+    final manual = await _tryResolveManual(
+      request.manualCoverUri,
+      allowRemoteFetch: request.allowRemoteFetch,
+    );
+    if (manual != null) return manual;
+
+    // 2. Server / Bangumi poster
+    final remote = await _tryResolveRemotePoster(
+      request.remotePosterUrl,
+      allowRemoteFetch: request.allowRemoteFetch,
+    );
+    if (remote != null) return remote;
+
+    // 3. Valid disk cache (32 MiB / 720px LRU)
+    final cached = await thumbCache.lookupUsableCover(frameKey);
+    if (cached != null) {
+      return ResolvedLibraryCover(
+        source: LibraryCoverSource.diskCache,
+        file: cached,
+      );
+    }
+
+    // 4. Offscreen frame extraction with strict black-frame rejection
+    if (request.allowFrameExtraction && !_disposed) {
+      final videoPath = _normalizeLocalPath(request.localVideoPath);
+      if (videoPath != null) {
+        final extracted = await _tryExtractNonBlackFrame(
+          videoPath: videoPath,
+          frameKey: frameKey,
+          mediaDuration: request.mediaDuration,
+        );
+        if (extracted != null) return extracted;
+      }
+    }
+
+    // 5. Title gradient placeholder card
+    return ResolvedLibraryCover(
+      source: LibraryCoverSource.placeholderGradient,
+      placeholder: CoverGradientSpec.fromTitle(
+        request.seriesTitle,
+        fallbackKey: request.seriesCanonicalId,
+      ),
+    );
+  }
+
+  Future<ResolvedLibraryCover?> _tryResolveManual(
+    String? rawCoverUri, {
+    required bool allowRemoteFetch,
+  }) async {
+    final trimmed = rawCoverUri?.trim();
+    if (trimmed == null || trimmed.isEmpty) return null;
+
+    final remoteUrl = MediaDisplayInfo.normalizeCoverUrl(trimmed);
+    if (remoteUrl != null) {
+      final key = deriveThumbnailCacheKey(remoteUrl);
+      final cached = await thumbCache.lookupUsableCover(key, bangumi: true);
+      if (cached != null) {
+        return ResolvedLibraryCover(
+          source: LibraryCoverSource.manual,
+          file: cached,
+          uri: remoteUrl,
+        );
+      }
+      if (!allowRemoteFetch) return null;
+      final fetched = await _remoteCoverFetcher(thumbCache, key, remoteUrl);
+      if (fetched != null) {
+        return ResolvedLibraryCover(
+          source: LibraryCoverSource.manual,
+          file: fetched,
+          uri: remoteUrl,
+        );
+      }
+      return null;
+    }
+
+    final localPath = _normalizeLocalPath(trimmed);
+    if (localPath == null) return null;
+    final file = File(localPath);
+    try {
+      final stat = file.statSync();
+      if (stat.type != FileSystemEntityType.file || stat.size <= 0) {
+        return null;
+      }
+    } on FileSystemException {
+      return null;
+    }
+    if (!await _localImageValidator(file)) return null;
+    return ResolvedLibraryCover(
+      source: LibraryCoverSource.manual,
+      file: file,
+      uri: localPath,
+    );
+  }
+
+  Future<ResolvedLibraryCover?> _tryResolveRemotePoster(
+    String? rawPosterUrl, {
+    required bool allowRemoteFetch,
+  }) async {
+    final url = MediaDisplayInfo.normalizeCoverUrl(rawPosterUrl);
+    if (url == null) return null;
+    final key = deriveThumbnailCacheKey(url);
+    final cached = await thumbCache.lookupUsableCover(key, bangumi: true);
+    if (cached != null) {
+      return ResolvedLibraryCover(
+        source: LibraryCoverSource.remotePoster,
+        file: cached,
+        uri: url,
+      );
+    }
+    if (!allowRemoteFetch) return null;
+    final fetched = await _remoteCoverFetcher(thumbCache, key, url);
+    if (fetched == null) return null;
+    return ResolvedLibraryCover(
+      source: LibraryCoverSource.remotePoster,
+      file: fetched,
+      uri: url,
+    );
+  }
+
+  Future<ResolvedLibraryCover?> _tryExtractNonBlackFrame({
+    required String videoPath,
+    required String frameKey,
+    required Duration? mediaDuration,
+  }) {
+    final completer = Completer<ResolvedLibraryCover?>();
+    _decoderLock = _decoderLock.then((_) async {
+      if (_disposed) {
+        completer.complete(null);
+        return;
+      }
+      try {
+        final result = await _extractSerialized(
+          videoPath: videoPath,
+          frameKey: frameKey,
+          mediaDuration: mediaDuration,
+        );
+        completer.complete(result);
+      } catch (_) {
+        completer.complete(null);
+      }
+    });
+    return completer.future;
+  }
+
+  Future<ResolvedLibraryCover?> _extractSerialized({
+    required String videoPath,
+    required String frameKey,
+    required Duration? mediaDuration,
+  }) async {
+    final opened = await _decoder.open(videoPath);
+    if (!opened) return null;
+    try {
+      final positions = buildSamplePositions(mediaDuration: mediaDuration);
+      for (final pos in positions) {
+        if (_disposed) return null;
+        final rgba = await _decoder.decodeFrameAt(
+          pos,
+          width: frameWidth,
+          height: frameHeight,
+          exact: true,
+        );
+        if (rgba == null || rgba.length != frameWidth * frameHeight * 4) {
+          continue;
+        }
+        final metrics = evaluateRgb0FrameLuma(
+          rgba,
+          width: frameWidth,
+          height: frameHeight,
+        );
+        // Strict rejection: never persist or return near-black frames.
+        if (metrics == null || metrics.isNearBlack) {
+          continue;
+        }
+        final cachedFile = await thumbCache.storeRgba(
+          frameKey,
+          rgba,
+          frameWidth,
+          frameHeight,
+        );
+        if (cachedFile == null) return null;
+        return ResolvedLibraryCover(
+          source: LibraryCoverSource.extractedFrame,
+          file: cachedFile,
+          lumaMetrics: metrics,
+          sampledPosition: pos,
+        );
+      }
+      return null;
+    } finally {
+      await _decoder.close();
+    }
+  }
+
+  /// Generates ordered sample positions avoiding OP/ED segments.
+  List<Duration> buildSamplePositions({Duration? mediaDuration}) {
+    if (mediaDuration != null && mediaDuration > Duration.zero) {
+      final totalMs = mediaDuration.inMilliseconds;
+      return List<Duration>.unmodifiable({
+        for (final pct in samplePercentages)
+          Duration(
+            milliseconds: (totalMs * pct.clamp(0.0, 1.0)).round(),
+          ),
+      });
+    }
+    return List<Duration>.unmodifiable(fallbackSamplePositions);
+  }
+
+  String _deriveFrameKey(LibraryCoverRequest request) {
+    final seed = request.cacheKeySeed?.trim();
+    if (seed != null && seed.isNotEmpty) {
+      return deriveThumbnailCacheKey(seed);
+    }
+    final normalizedVideo = _normalizeLocalPath(request.localVideoPath);
+    final keySource =
+        normalizedVideo != null
+            ? '${request.seriesCanonicalId}\n${normalizedVideo.toLowerCase()}'
+            : request.seriesCanonicalId;
+    return deriveThumbnailCacheKey(keySource);
+  }
+
+  static String? _normalizeLocalPath(String? raw) {
+    final trimmed = raw?.trim();
+    if (trimmed == null || trimmed.isEmpty) return null;
+    final uri = Uri.tryParse(trimmed);
+    if (uri != null && uri.hasScheme) {
+      if (uri.scheme.toLowerCase() == 'file') {
+        try {
+          final filePath = uri.toFilePath(windows: Platform.isWindows);
+          return filePath.trim().isEmpty ? null : filePath;
+        } catch (_) {
+          return null;
+        }
+      }
+      if (trimmed.length >= 3 &&
+          trimmed[1] == ':' &&
+          (trimmed[2] == r'\' || trimmed[2] == '/')) {
+        return trimmed;
+      }
+      return null;
+    }
+    return trimmed;
+  }
+
+  static Future<bool> _defaultValidateImageFile(File file) async {
+    ui.Codec? codec;
+    ui.Image? image;
+    try {
+      final bytes = await file.readAsBytes();
+      if (bytes.isEmpty) return false;
+      codec = await ui.instantiateImageCodec(bytes);
+      image = (await codec.getNextFrame()).image;
+      return image.width > 0 && image.height > 0;
+    } catch (_) {
+      return false;
+    } finally {
+      image?.dispose();
+      codec?.dispose();
+    }
+  }
+
+  Future<void> dispose() async {
+    _disposed = true;
+    await _decoderLock;
+    if (_ownsDecoder) {
+      await _decoder.dispose();
+    }
+  }
+}

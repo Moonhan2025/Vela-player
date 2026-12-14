@@ -72,6 +72,22 @@ class RecentThumbCache {
       ? File('$_dirPrefix${bangumi ? 'bgm_' : ''}$key.jpg')
       : null;
 
+  /// Returns an existing decodable cover file from disk cache without writing
+  /// or fetching remotely, refreshing its LRU timestamp on hit.
+  Future<File?> lookupUsableCover(String key, {bool bangumi = false}) async {
+    final file = _fileFor(key, bangumi: bangumi);
+    if (file == null) return null;
+    final inFlight = _writes[file.path];
+    if (inFlight != null) {
+      return inFlight;
+    }
+    if (!await _isUsableCover(file)) {
+      return null;
+    }
+    await _touch(file);
+    return file;
+  }
+
   /// Calls the background encoder with a temporary path on the same volume.
   Future<File?> store(
     String key,
@@ -80,6 +96,40 @@ class RecentThumbCache {
     final file = _fileFor(key);
     if (file == null) return _nullFileFuture;
     return _store(file, encode);
+  }
+
+  /// Encodes raw RGBA8888 / RGB0 pixels (`width * height * 4` bytes) and
+  /// commits them through the bounded LRU cache. Fail-open on invalid buffers.
+  Future<File?> storeRgba(
+    String key,
+    Uint8List rgba,
+    int width,
+    int height,
+  ) async {
+    if (width <= 0 || height <= 0) return null;
+    final expectedBytes = width * height * 4;
+    if (rgba.length != expectedBytes) return null;
+    final file = _fileFor(key);
+    if (file == null) return null;
+    return _store(file, (tempPath) async {
+      ui.Image? image;
+      try {
+        // Ensure opaque alpha so straight/premultiplied RGBA8888 matches RGB0.
+        final opaque = Uint8List.fromList(rgba);
+        for (var i = 3; i < opaque.length; i += 4) {
+          opaque[i] = 0xFF;
+        }
+        image = await _decodeRgba(opaque, width, height);
+        final png = await image.toByteData(format: ui.ImageByteFormat.png);
+        if (png == null || png.lengthInBytes == 0) return false;
+        final bytes = png.buffer.asUint8List(png.offsetInBytes, png.lengthInBytes);
+        return await Isolate.run(() => _writeBytesSync(tempPath, bytes));
+      } catch (_) {
+        return false;
+      } finally {
+        image?.dispose();
+      }
+    });
   }
 
   Future<File?> ensureRemoteCover(String key, String coverUrl) async {
