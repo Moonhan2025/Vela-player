@@ -76,6 +76,23 @@ pwsh -NoProfile -File tool/vela_qa_mcp/window.ps1 -InspectPath sample.png
 - `nonBlackRatio` 为未舍入亮度严格大于 8 的像素占比，保留四位小数。接近 0 时结合 `maxLuma <= 8` 判断全暗，避免极少亮点因比例舍入而被忽略。
 - 统计耗时只包含内存位图的锁定、计算和解锁。端到端调用另有 PowerShell 启动、类型编译、截图或 PNG 读写开销。
 
+### 逐像素 PNG 差异
+
+`vela_pixel_diff` 只读解码两张 8-bit PNG 并逐像素比较，不修改输入文件、不降采样、不做有损压缩。支持 ColorType 2 RGB、6 RGBA、0 Gray、4 Gray+Alpha 以及 None/Sub/Up/Average/Paeth 五种行过滤器；Alpha 通道不参与差异统计，Gray 按等值 RGB 处理。两图尺寸不一致或 ROI 越界时直接报错。
+
+```json
+{
+  "baselinePath":"baseline.png",
+  "candidatePath":"candidate.png",
+  "roi":{"x":0,"y":0,"width":640,"height":120}
+}
+```
+
+- `baselinePath`、`candidatePath` 必填；`roi` 可选，缺省为整图，四项均为非负整数且 `width`、`height` 必须大于 0，且不得超出图像范围。
+- 返回 `width`、`height`（整图尺寸）、`roi`（实际比较区域）、`totalPixels`、`changedPixelCount`（任一 RGB 通道有差异的像素数）、`maxAbsDiff`（RGB 通道绝对差最大值）、`meanAbsDiff`（ROI 内所有 RGB 通道绝对差均值）。
+- 亮度指标按 `0.2126R + 0.7152G + 0.0722B` 计算：`baselineMeanLuma` / `candidateMeanLuma`、`baselineP95Luma` / `candidateP95Luma`（升序第 `ceil(0.95 × 像素数)` 个值）、`baselineMaxLuma` / `candidateMaxLuma`。
+- 错误码：`invalid_png`（格式或校验失败）、`invalid_roi`、`roi_out_of_bounds`、`size_mismatch`；MCP 工具层统一包装为 `{"error":"operation_failed","code":"..."}`。
+
 
 ### 独立 CLI 启动 Fake NAS
 

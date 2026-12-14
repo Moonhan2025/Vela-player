@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { parseBench } from './checks.mjs';
+import { parseBench, pixelDiff } from './checks.mjs';
 import { runArchGuard } from './arch_guard.mjs';
 import { inspectPng } from './session.mjs';
 import { crc32, deflateSync } from 'node:zlib';
@@ -30,10 +30,10 @@ test.after(async () => {
 test('stdio inventory and offline QA', async () => {
   const { tools } = await client.listTools();
   assert.deepEqual(tools.map(t => t.name), ['session','capture','mpv_log','bench_cold_start',
-    'sentinels','package_audit','state','action','mock_nas'].map(n => 'vela_' + n));
+    'sentinels','package_audit','state','action','mock_nas','pixel_diff'].map(n => 'vela_' + n));
   console.log('inventory bytes', Buffer.byteLength(JSON.stringify(tools)));
-  assert.ok(JSON.stringify(tools).length < 4000);
-  assert.equal(tools.length, 9);
+  assert.ok(JSON.stringify(tools).length < 4500);
+  assert.equal(tools.length, 10);
   assert.equal((await call('capture', { outputPath: 'unused.png', sampleStats: true })).error, 'no_session');
   assert.equal((await call('capture', { outputPath: 'unused.png', sampleStats: 1 })).error, 'invalid_arguments');
   assert.equal((await call('state')).error, 'bridge_unavailable');
@@ -500,4 +500,264 @@ test('mock_nas Emby & Jellyfin stream real sample MKV from mediaRoot with Range 
   }
 
   await call('mock_nas', { action: 'stop' });
+});
+
+function encodePngImage({ width, height, colorType = 2, pixels, filters = [0] }) {
+  const channelsByType = { 0: 1, 2: 3, 4: 2, 6: 4 };
+  const channels = channelsByType[colorType];
+  assert.ok(channels, `unsupported test color type ${colorType}`);
+  assert.equal(pixels.length, width * height * channels);
+  const stride = width * channels;
+  const raw = Buffer.alloc((stride + 1) * height);
+  let previous = Buffer.alloc(stride);
+  function paeth(a, b, c) {
+    const p = a + b - c;
+    const pa = Math.abs(p - a), pb = Math.abs(p - b), pc = Math.abs(p - c);
+    if (pa <= pb && pa <= pc) return a;
+    if (pb <= pc) return b;
+    return c;
+  }
+  for (let y = 0; y < height; y++) {
+    const filter = filters[y % filters.length];
+    assert.ok(filter >= 0 && filter <= 4, `unsupported test filter ${filter}`);
+    const row = Buffer.from(pixels.slice(y * stride, (y + 1) * stride));
+    const start = y * (stride + 1);
+    raw[start] = filter;
+    for (let x = 0; x < stride; x++) {
+      const left = x >= channels ? row[x - channels] : 0;
+      const up = previous[x];
+      const upLeft = x >= channels ? previous[x - channels] : 0;
+      let predictor;
+      if (filter === 0) predictor = 0;
+      else if (filter === 1) predictor = left;
+      else if (filter === 2) predictor = up;
+      else if (filter === 3) predictor = Math.floor((left + up) / 2);
+      else predictor = paeth(left, up, upLeft);
+      raw[start + 1 + x] = (row[x] - predictor) & 0xff;
+    }
+    previous = row;
+  }
+  const chunk = (name, data) => {
+    const out = Buffer.alloc(data.length + 12);
+    out.writeUInt32BE(data.length, 0);
+    out.write(name, 4, 'ascii');
+    data.copy(out, 8);
+    out.writeUInt32BE(crc32(out.subarray(4, -4)) >>> 0, out.length - 4);
+    return out;
+  };
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width, 0);
+  header.writeUInt32BE(height, 4);
+  header.set([8, colorType, 0, 0, 0], 8);
+  return Buffer.concat([
+    Buffer.from('89504e470d0a1a0a', 'hex'),
+    chunk('IHDR', header),
+    chunk('IDAT', deflateSync(raw)),
+    chunk('IEND', Buffer.alloc(0)),
+  ]);
+}
+
+test('pixel_diff identical zero diff, single channel +1 detection, read-only and MCP wiring', async () => {
+  const width = 3, height = 2;
+  const basePixels = [0, 0, 0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120, 200, 210, 220];
+  const baselinePath = join(root, 'pixel-diff-baseline.png');
+  const samePath = join(root, 'pixel-diff-same.png');
+  const changedPath = join(root, 'pixel-diff-changed.png');
+  const baselineBuffer = encodePngImage({ width, height, colorType: 2, pixels: basePixels, filters: [0] });
+  await writeFile(baselinePath, baselineBuffer);
+  await writeFile(samePath, baselineBuffer);
+  const changedPixels = [...basePixels];
+  // Pixel index 4 (x=1, y=1), green channel: 110 -> 111.
+  changedPixels[13] += 1;
+  await writeFile(changedPath, encodePngImage({ width, height, colorType: 2, pixels: changedPixels, filters: [3, 4] }));
+  const baselineBefore = await readFile(baselinePath);
+  const changedBefore = await readFile(changedPath);
+
+  const identical = await pixelDiff({ baselinePath, candidatePath: samePath });
+  assert.equal(identical.width, 3);
+  assert.equal(identical.height, 2);
+  assert.deepEqual(identical.roi, { x: 0, y: 0, width: 3, height: 2 });
+  assert.equal(identical.totalPixels, 6);
+  assert.equal(identical.changedPixelCount, 0);
+  assert.equal(identical.maxAbsDiff, 0);
+  assert.equal(identical.meanAbsDiff, 0);
+  assert.equal(identical.baselineMeanLuma, identical.candidateMeanLuma);
+  assert.equal(identical.baselineP95Luma, identical.candidateP95Luma);
+  assert.equal(identical.baselineMaxLuma, identical.candidateMaxLuma);
+
+  const changed = await pixelDiff({ baselinePath, candidatePath: changedPath });
+  assert.equal(changed.totalPixels, 6);
+  assert.equal(changed.changedPixelCount, 1);
+  assert.equal(changed.maxAbsDiff, 1);
+  assert.ok(Math.abs(changed.meanAbsDiff - 1 / 18) < 1e-12);
+  assert.ok(changed.candidateMeanLuma > changed.baselineMeanLuma);
+
+  assert.deepEqual(await readFile(baselinePath), baselineBefore);
+  assert.deepEqual(await readFile(changedPath), changedBefore);
+
+  const viaMcp = await call('pixel_diff', { baselinePath, candidatePath: changedPath });
+  assert.equal(viaMcp.changedPixelCount, 1);
+  assert.equal(viaMcp.maxAbsDiff, 1);
+  assert.equal(viaMcp.roi.width, 3);
+});
+
+test('pixel_diff ROI cropping, out-of-bounds rejection, and size mismatch rejection', async () => {
+  const width = 3, height = 2;
+  const basePixels = [0, 0, 0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120, 200, 210, 220];
+  const baselinePath = join(root, 'pixel-roi-baseline.png');
+  const changedPath = join(root, 'pixel-roi-changed.png');
+  await writeFile(baselinePath, encodePngImage({ width, height, colorType: 2, pixels: basePixels }));
+  const changedPixels = [...basePixels];
+  changedPixels[13] += 1; // changed pixel at x=1, y=1
+  await writeFile(changedPath, encodePngImage({ width, height, colorType: 2, pixels: changedPixels }));
+
+  const outside = await pixelDiff({
+    baselinePath, candidatePath: changedPath, roi: { x: 0, y: 0, width: 1, height: 1 },
+  });
+  assert.equal(outside.changedPixelCount, 0);
+  assert.equal(outside.maxAbsDiff, 0);
+  assert.equal(outside.totalPixels, 1);
+  assert.deepEqual(outside.roi, { x: 0, y: 0, width: 1, height: 1 });
+
+  const inside = await pixelDiff({
+    baselinePath, candidatePath: changedPath, roi: { x: 1, y: 1, width: 1, height: 1 },
+  });
+  assert.equal(inside.changedPixelCount, 1);
+  assert.equal(inside.maxAbsDiff, 1);
+  assert.equal(inside.totalPixels, 1);
+
+  const partial = await pixelDiff({
+    baselinePath, candidatePath: changedPath, roi: { x: 1, y: 0, width: 2, height: 2 },
+  });
+  assert.equal(partial.changedPixelCount, 1);
+  assert.equal(partial.totalPixels, 4);
+
+  await assert.rejects(
+    () => pixelDiff({
+      baselinePath, candidatePath: changedPath, roi: { x: 2, y: 1, width: 2, height: 1 },
+    }),
+    error => error.code === 'roi_out_of_bounds',
+  );
+  await assert.rejects(
+    () => pixelDiff({
+      baselinePath, candidatePath: changedPath, roi: { x: 0, y: 0, width: 0, height: 1 },
+    }),
+    error => error.code === 'invalid_roi',
+  );
+  const badRoi = await call('pixel_diff', {
+    baselinePath, candidatePath: changedPath, roi: { x: 2, y: 1, width: 2, height: 1 },
+  });
+  assert.equal(badRoi.error, 'operation_failed');
+  assert.equal(badRoi.code, 'roi_out_of_bounds');
+
+  const smallerPath = join(root, 'pixel-roi-small.png');
+  await writeFile(smallerPath, encodePngImage({
+    width: 2, height: 2, colorType: 2, pixels: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+  }));
+  await assert.rejects(
+    () => pixelDiff({ baselinePath, candidatePath: smallerPath }),
+    error => error.code === 'size_mismatch',
+  );
+  const mismatch = await call('pixel_diff', { baselinePath, candidatePath: smallerPath });
+  assert.equal(mismatch.error, 'operation_failed');
+  assert.equal(mismatch.code, 'size_mismatch');
+});
+
+test('pixel_diff decodes RGB, RGBA, Gray and Gray+Alpha across all five PNG filters', async () => {
+  const width = 4, height = 3;
+  const rgb = [
+    0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255,
+    255, 255, 255, 128, 64, 32, 10, 20, 30, 40, 50, 60,
+    200, 100, 50, 12, 34, 56, 78, 90, 123, 250, 240, 230,
+  ];
+  const baselinePath = join(root, 'pixel-fmt-rgb.png');
+  await writeFile(baselinePath, encodePngImage({ width, height, colorType: 2, pixels: rgb, filters: [0] }));
+
+  for (const filter of [0, 1, 2, 3, 4]) {
+    const path = join(root, `pixel-fmt-rgb-f${filter}.png`);
+    await writeFile(path, encodePngImage({
+      width, height, colorType: 2, pixels: rgb, filters: [filter, (filter + 1) % 5],
+    }));
+    const result = await pixelDiff({ baselinePath, candidatePath: path });
+    assert.equal(result.maxAbsDiff, 0, `filter=${filter}`);
+    assert.equal(result.changedPixelCount, 0, `filter=${filter}`);
+  }
+
+  const rgba = [];
+  for (let i = 0; i < rgb.length; i += 3) {
+    rgba.push(rgb[i], rgb[i + 1], rgb[i + 2], ((i / 3) * 17) & 0xff);
+  }
+  const rgbaPath = join(root, 'pixel-fmt-rgba.png');
+  await writeFile(rgbaPath, encodePngImage({
+    width, height, colorType: 6, pixels: rgba, filters: [4, 3, 2, 1, 0],
+  }));
+  const rgbaDiff = await pixelDiff({ baselinePath, candidatePath: rgbaPath });
+  assert.equal(rgbaDiff.maxAbsDiff, 0);
+  assert.equal(rgbaDiff.changedPixelCount, 0);
+
+  const grayValues = [0, 64, 128, 255, 12, 34, 56, 78, 90, 123, 200, 250];
+  const grayRgb = grayValues.flatMap(value => [value, value, value]);
+  const grayRgbPath = join(root, 'pixel-fmt-gray-rgb.png');
+  await writeFile(grayRgbPath, encodePngImage({ width, height, colorType: 2, pixels: grayRgb, filters: [0] }));
+  const grayPath = join(root, 'pixel-fmt-gray.png');
+  await writeFile(grayPath, encodePngImage({
+    width, height, colorType: 0, pixels: grayValues, filters: [4, 3, 2, 1, 0],
+  }));
+  const grayDiff = await pixelDiff({ baselinePath: grayRgbPath, candidatePath: grayPath });
+  assert.equal(grayDiff.maxAbsDiff, 0);
+  assert.equal(grayDiff.changedPixelCount, 0);
+
+  const grayAlpha = grayValues.flatMap((value, index) => [value, (index * 21) & 0xff]);
+  const grayAlphaPath = join(root, 'pixel-fmt-gray-alpha.png');
+  await writeFile(grayAlphaPath, encodePngImage({
+    width, height, colorType: 4, pixels: grayAlpha, filters: [1, 2, 3, 4, 0],
+  }));
+  const grayAlphaDiff = await pixelDiff({ baselinePath: grayRgbPath, candidatePath: grayAlphaPath });
+  assert.equal(grayAlphaDiff.maxAbsDiff, 0);
+  assert.equal(grayAlphaDiff.changedPixelCount, 0);
+
+  const coloredDiff = await pixelDiff({ baselinePath, candidatePath: grayPath });
+  assert.ok(coloredDiff.maxAbsDiff > 0);
+  assert.ok(coloredDiff.changedPixelCount > 0);
+});
+
+test('pixel_diff luma metrics converge monotonically toward darker candidates and keep pure black at 0', async () => {
+  const width = 4, height = 1;
+  const baselinePixels = Array.from({ length: width }, () => [255, 255, 255]).flat();
+  const baselinePath = join(root, 'pixel-luma-white.png');
+  await writeFile(baselinePath, encodePngImage({ width, height, colorType: 2, pixels: baselinePixels }));
+
+  let previousMean = Infinity;
+  let previousP95 = Infinity;
+  let previousMax = Infinity;
+  for (const level of [255, 192, 128, 64, 0]) {
+    const pixels = Array.from({ length: width }, () => [level, level, level]).flat();
+    const candidatePath = join(root, `pixel-luma-${level}.png`);
+    await writeFile(candidatePath, encodePngImage({ width, height, colorType: 2, pixels }));
+    const result = await pixelDiff({ baselinePath, candidatePath });
+    assert.ok(Math.abs(result.baselineMeanLuma - 255) < 1e-6);
+    assert.ok(Math.abs(result.baselineP95Luma - 255) < 1e-6);
+    assert.ok(Math.abs(result.baselineMaxLuma - 255) < 1e-6);
+    assert.ok(Math.abs(result.candidateMeanLuma - level) < 1e-6);
+    assert.ok(Math.abs(result.candidateP95Luma - level) < 1e-6);
+    assert.ok(Math.abs(result.candidateMaxLuma - level) < 1e-6);
+    if (level < 255) {
+      assert.ok(result.candidateMeanLuma < previousMean, `mean ${level}`);
+      assert.ok(result.candidateP95Luma < previousP95, `p95 ${level}`);
+      assert.ok(result.candidateMaxLuma < previousMax, `max ${level}`);
+      assert.equal(result.maxAbsDiff, 255 - level);
+      assert.ok(result.changedPixelCount > 0);
+    } else {
+      assert.equal(result.maxAbsDiff, 0);
+      assert.equal(result.changedPixelCount, 0);
+    }
+    if (level === 0) {
+      assert.equal(result.candidateMeanLuma, 0);
+      assert.equal(result.candidateP95Luma, 0);
+      assert.equal(result.candidateMaxLuma, 0);
+    }
+    previousMean = result.candidateMeanLuma;
+    previousP95 = result.candidateP95Luma;
+    previousMax = result.candidateMaxLuma;
+  }
 });

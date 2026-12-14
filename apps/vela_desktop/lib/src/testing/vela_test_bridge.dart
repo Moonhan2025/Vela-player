@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:flutter/foundation.dart' show ValueListenable, immutable;
+import 'package:flutter/foundation.dart' show ValueListenable, immutable, visibleForTesting;
 import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
 
@@ -83,6 +83,9 @@ final class VelaTestBridge {
   bool _acting = false;
 
   InternetAddress? get address => _server?.address;
+
+  @visibleForTesting
+  Future<Map<String, Object?>> debugSnapshot() => _snapshot();
 
   Future<void> start([Map<String, String>? environment]) async {
     if (!kVelaTestBridgeEnabled || _closed) return;
@@ -179,6 +182,17 @@ final class VelaTestBridge {
     final host = c.playerBackend.surfaceHost;
     final rect = await host.getWindowBounds();
     final hdr = host is DisplayColorHost ? await host.queryHdrEnabled() : null;
+    final hdrProvider = c.playerBackend is DisplayHdrStateProvider
+        ? c.playerBackend as DisplayHdrStateProvider
+        : null;
+    final hdrState = hdrProvider?.displayHdrState ??
+        (hdr == null
+            ? DisplayHdrState.unknown
+            : hdr
+                ? DisplayHdrState.hdr
+                : DisplayHdrState.sdr);
+    final danmaku = c.danmakuSessionCoordinator;
+    final subtitleAvoidanceActive = await _readSubtitleAvoidanceActive(c);
     final w = c.windowState;
     final state = c.playbackState;
     final t = sample ?? c.telemetry;
@@ -236,7 +250,11 @@ final class VelaTestBridge {
       'initialized': c.initialized,
       'busy': c.busy,
       'window': {'rect': rect?.toJson(), 'fullscreen': w.isFullscreen, 'pip': w.isPip},
-      'display': {'hdr': hdr, 'mode': hdr == null ? 'unknown' : hdr ? 'HDR' : 'SDR'},
+      'display': {
+        'hdr': hdr,
+        'mode': hdr == null ? 'unknown' : hdr ? 'HDR' : 'SDR',
+        'hdrState': hdrState.name,
+      },
       'playback': {
         'generation': c.qaPlaybackGeneration,
         'positionMs': state.position.inMilliseconds,
@@ -262,6 +280,14 @@ final class VelaTestBridge {
         'visible': c.danmakuVisible,
         'sources': c.danmakuSources.length,
         'sidecarError': c.danmakuSidecarError.isNotEmpty,
+        'hdrAdaptiveEnabled': danmaku.hdrAdaptiveEnabled,
+        'hdrAdaptiveStrength': danmaku.hdrAdaptiveStrength,
+        'inlineInteractionEnabled': danmaku.inlineInteractionEnabled,
+        'offlineArchiveMaxBytes': danmaku.offlineArchiveMaxBytes,
+        'firstScreenRemoteRequestCount': danmaku.firstScreenRemoteRequestCount,
+      },
+      'subtitle': {
+        'avoidanceActive': subtitleAvoidanceActive,
       },
       'library': {
         'sqliteReady': timing?.sqliteOpenMs != null && timing?.libraryFailure == null,
@@ -290,6 +316,23 @@ final class VelaTestBridge {
         'eligible': activeSession?.eligible ?? c.multiSourcePlayback.isCurrentWatchEligible,
       },
     };
+  }
+
+  Future<bool> _readSubtitleAvoidanceActive(VelaPlayerController c) async {
+    final backend = c.playerBackend;
+    if (backend is! SubtitleAvoidanceControl) return false;
+    try {
+      final primary = await backend.readSubtitleMarginYOffset(secondary: false);
+      if (primary != null && primary > 0) return true;
+      if (await backend.supportsSubtitleMarginOffset()) {
+        final secondary =
+            await backend.readSubtitleMarginYOffset(secondary: true);
+        return secondary != null && secondary > 0;
+      }
+    } catch (_) {
+      return false;
+    }
+    return false;
   }
 
   Future<_Json?> _action(_Json data) async {

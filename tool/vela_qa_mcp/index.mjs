@@ -5,7 +5,7 @@ import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprot
 import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { parseBench, parseLog, scan, sentinels } from './checks.mjs';
+import { parseBench, parseLog, pixelDiff, scan, sentinels } from './checks.mjs';
 import { mockNas } from './mock_nas.mjs';
 import { runArchGuard as guard } from './arch_guard.mjs';
 import { manage, capture, proxy, exe, runner, ps } from './session.mjs';
@@ -76,6 +76,19 @@ register('vela_mock_nas', 'Fake WebDAV/Emby/Jellyfin NAS with fault injection.',
   scope: choice('all webdav emby jellyfin'),
   delayMs: int(0, 30000),
 }, ['action'], mockNas);
+register('vela_pixel_diff', 'Read-only 8-bit PNG pixel diff.', {
+  baselinePath: str, candidatePath: str,
+  roi: {
+    type: 'object',
+    properties: {
+      x: int(0, Number.MAX_SAFE_INTEGER), y: int(0, Number.MAX_SAFE_INTEGER),
+      width: int(1, Number.MAX_SAFE_INTEGER), height: int(1, Number.MAX_SAFE_INTEGER),
+    },
+    required: ['x', 'y', 'width', 'height'],
+    additionalProperties: false,
+  },
+}, ['baselinePath', 'candidatePath'], ({ baselinePath, candidatePath, roi }) =>
+  pixelDiff({ baselinePath: resolve(baselinePath), candidatePath: resolve(candidatePath), roi }));
 
 const server = new Server({ name: 'vela-qa', version: '1' }, { capabilities: { tools: {} } });
 server.setRequestHandler(ListToolsRequestSchema, () => ({ tools }));
