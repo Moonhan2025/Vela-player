@@ -31,6 +31,15 @@ class DanmakuLayoutItem {
   /// Painter-owned fast sprite cache reference to avoid per-frame key lookups.
   Object? cachedSprite;
   int cachedSpriteEpoch = 0;
+
+  /// In-place painted bounds and frame sequence written by the painter only
+  /// when the item actually renders with a non-null sprite inside the clip
+  /// rect, avoiding per-frame Rect or hit-tree allocations.
+  int lastPaintedFrame = -1;
+  double paintedLeft = 0;
+  double paintedTop = 0;
+  double paintedRight = 0;
+  double paintedBottom = 0;
 }
 
 /// Advances through an immutable, timestamp-sorted timeline once during
@@ -110,6 +119,33 @@ class DanmakuLayoutEngine {
 
   double get animationTimeSec => _animationTimeSec;
   double get maxItemLifetimeSec => _maxItemLifetimeSec;
+
+  /// Reverse-scans active items and returns the top-most (last-painted) item
+  /// whose painted bounds in [frameSeq] contain `(x, y)`.
+  ///
+  /// Allocates nothing per frame; only called on pointer events.
+  DanmakuLayoutItem? hitTestPainted(
+    double x,
+    double y, {
+    required int frameSeq,
+  }) {
+    if (!x.isFinite || !y.isFinite || frameSeq < 0) return null;
+    for (var i = _active.length - 1; i >= 0; i--) {
+      final item = _active[i];
+      if (item.lastPaintedFrame != frameSeq) continue;
+      if (item.paintedRight <= item.paintedLeft ||
+          item.paintedBottom <= item.paintedTop) {
+        continue;
+      }
+      if (x >= item.paintedLeft &&
+          x <= item.paintedRight &&
+          y >= item.paintedTop &&
+          y <= item.paintedBottom) {
+        return item;
+      }
+    }
+    return null;
+  }
 
   static double mergedFontSize(
     double baseSize,

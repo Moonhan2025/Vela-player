@@ -1,16 +1,75 @@
+import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart' show PaintingContext, RenderShaderMask;
+import 'package:flutter/rendering.dart'
+    show BoxHitTestResult, PaintingContext, RenderProxyBox, RenderShaderMask;
+import 'package:flutter/services.dart' show Clipboard, ClipboardData, HardwareKeyboard;
 import 'package:vela_core/vela_core.dart';
 
 import '../danmaku/danmaku_layout_engine.dart';
 import '../danmaku/danmaku_style.dart';
 import '../danmaku/vela_danmaku_pipeline.dart';
 import 'appearance_tokens_ext.dart';
+import 'danmaku_inline_action_bar.dart';
+
+/// Immutable snapshot of an inline-selected danmaku comment and its painted
+/// logical bounds inside the stage overlay.
+@immutable
+class DanmakuInlineSelection {
+  const DanmakuInlineSelection({
+    required this.comment,
+    required this.cleanText,
+    required this.bounds,
+    this.sourceLabel,
+  });
+
+  final DanmakuComment comment;
+  final String cleanText;
+  final Rect bounds;
+  final String? sourceLabel;
+
+  @override
+  bool operator ==(Object other) =>
+      other is DanmakuInlineSelection &&
+      comment.id == other.comment.id &&
+      comment.timestamp == other.comment.timestamp &&
+      cleanText == other.cleanText &&
+      bounds == other.bounds &&
+      sourceLabel == other.sourceLabel;
+
+  @override
+  int get hashCode =>
+      Object.hash(comment.id, comment.timestamp, cleanText, bounds, sourceLabel);
+}
+
+/// External controller allowing the shell (S-01 Esc ladder, focus loss, episode
+/// switch, modal open) to inspect and dismiss inline danmaku selection without
+/// rebuilding the video stage.
+class DanmakuInlineSelectionController
+    extends ValueNotifier<DanmakuInlineSelection?> {
+  DanmakuInlineSelectionController([super.value]);
+
+  DanmakuInlineSelection? get selection => value;
+
+  bool get hasSelection => value != null;
+
+  void select(DanmakuInlineSelection next) {
+    if (value == next) return;
+    value = next;
+  }
+
+  /// Clears the active inline selection. Returns `true` if a selection was
+  /// active and dismissed.
+  bool clearSelection() {
+    if (value == null) return false;
+    value = null;
+    return true;
+  }
+}
 
 /// Repaints the transparent danmaku layer independently of the video stage.
 class DanmakuCanvasOverlay extends StatefulWidget {
@@ -34,6 +93,20 @@ class DanmakuCanvasOverlay extends StatefulWidget {
     this.topPadding = 54.0,
     this.topFadeHeight = 0.0,
     this.topFadeVisibleListenable,
+    this.inlineInteractionEnabled = defaultDanmakuInlineInteractionEnabled,
+    this.isPaused = false,
+    this.isPausedListenable,
+    this.isAltModifierPressed = false,
+    this.isAltModifierListenable,
+    this.displayHdrState = DisplayHdrState.unknown,
+    this.hdrAdaptiveEnabled = defaultDanmakuHdrAdaptiveEnabled,
+    this.hdrAdaptiveStrength = 0.0,
+    this.selectionController,
+    this.sourceLabelProvider,
+    this.onBlockKeyword,
+    this.onBlockSimilar,
+    this.onCopyText,
+    this.onSelectionChanged,
   });
 
   final Listenable repaintListenable;
@@ -57,6 +130,36 @@ class DanmakuCanvasOverlay extends StatefulWidget {
   /// Allows chrome visibility to animate the mask independently of the painter.
   final ValueListenable<bool>? topFadeVisibleListenable;
 
+  /// Enables pause-hover / Alt+hover inline danmaku selection & action bar.
+  final bool inlineInteractionEnabled;
+
+  /// Whether playback is currently paused (allows direct hover/click without Alt).
+  final bool isPaused;
+  final ValueListenable<bool>? isPausedListenable;
+
+  /// Whether Alt is held during playback to enable inline interaction.
+  final bool isAltModifierPressed;
+  final ValueListenable<bool>? isAltModifierListenable;
+
+  /// Active output display HDR state; adaptive linear-RGB dimming activates
+  /// strictly when [DisplayHdrState.hdr] && [hdrAdaptiveEnabled] &&
+  /// [hdrAdaptiveStrength] > 0.
+  final DisplayHdrState displayHdrState;
+  final bool hdrAdaptiveEnabled;
+  final double hdrAdaptiveStrength;
+
+  /// Optional controller for external selection observation & Esc dismissal.
+  final DanmakuInlineSelectionController? selectionController;
+
+  /// Optional override to resolve credible display source name for a comment.
+  final String? Function(DanmakuComment comment)? sourceLabelProvider;
+
+  /// Action callbacks receiving the clean text (`×N` stripped).
+  final ValueChanged<String>? onBlockKeyword;
+  final ValueChanged<String>? onBlockSimilar;
+  final ValueChanged<String>? onCopyText;
+  final ValueChanged<DanmakuInlineSelection?>? onSelectionChanged;
+
   @override
   State<DanmakuCanvasOverlay> createState() => _DanmakuCanvasOverlayState();
 }
@@ -71,12 +174,41 @@ abstract interface class DanmakuCanvasOverlayDebugHandle {
   double get maxItemLifetimeSec;
   double? get activeTopPadding;
   double? get firstActiveItemY;
+  int get paintFrameSeq;
+  int get debugCacheEpoch;
+  bool get debugHdrAdaptiveActive;
+  DanmakuLayoutItem? debugHitTest(Offset position);
 }
 
 class _DanmakuCanvasOverlayState extends State<DanmakuCanvasOverlay>
     implements DanmakuCanvasOverlayDebugHandle {
   final _repaint = ValueNotifier<int>(0);
+  final _hoverBounds = ValueNotifier<Rect?>(null);
+  final _isHovering = ValueNotifier<bool>(false);
+  DanmakuInlineSelectionController? _ownedSelectionController;
   late _DanmakuPainter _painter;
+  bool _keyboardAltPressed = false;
+  DanmakuLayoutItem? _pendingTapHit;
+  Rect? _pendingTapBounds;
+  bool _hadSelectionAtTapDown = false;
+  DanmakuInlineSelection? _lastDispatchedSelection;
+
+  DanmakuInlineSelectionController get _effectiveSelectionController =>
+      widget.selectionController ??
+      (_ownedSelectionController ??= DanmakuInlineSelectionController());
+
+  bool get _effectivePaused =>
+      widget.isPaused || (widget.isPausedListenable?.value ?? false);
+
+  bool get _effectiveAltPressed =>
+      widget.isAltModifierPressed ||
+      (widget.isAltModifierListenable?.value ?? false) ||
+      _keyboardAltPressed;
+
+  bool get _isInteractiveModeActive =>
+      widget.visible &&
+      widget.inlineInteractionEnabled &&
+      (_effectivePaused || _effectiveAltPressed);
 
   VelaDanmakuPipeline? _velaPipeline(DanmakuCanvasOverlay overlay) {
     final pipeline = overlay.pipeline;
@@ -84,14 +216,22 @@ class _DanmakuCanvasOverlayState extends State<DanmakuCanvasOverlay>
   }
 
   void _createPainter() {
-    _painter = _DanmakuPainter(Listenable.merge([widget.repaintListenable, _repaint]));
+    _painter = _DanmakuPainter(
+      Listenable.merge([widget.repaintListenable, _repaint]),
+    );
   }
 
   @override
   void initState() {
     super.initState();
     _createPainter();
+    _keyboardAltPressed = HardwareKeyboard.instance.isAltPressed;
+    HardwareKeyboard.instance.addHandler(_handleHardwareKey);
     _velaPipeline(widget)?.timelineChanges.addListener(_clearAndRepaint);
+    widget.isPausedListenable?.addListener(_handleInteractionModeChanged);
+    widget.isAltModifierListenable?.addListener(_handleInteractionModeChanged);
+    _effectiveSelectionController.addListener(_handleSelectionControllerChanged);
+    _lastDispatchedSelection = _effectiveSelectionController.value;
   }
 
   @override
@@ -100,18 +240,220 @@ class _DanmakuCanvasOverlayState extends State<DanmakuCanvasOverlay>
     if (!identical(widget.pipeline, oldWidget.pipeline)) {
       _velaPipeline(oldWidget)?.timelineChanges.removeListener(_clearAndRepaint);
       _velaPipeline(widget)?.timelineChanges.addListener(_clearAndRepaint);
+      _effectiveSelectionController.clearSelection();
+      _clearHover();
       _clearAndRepaint();
     }
     if (!identical(widget.repaintListenable, oldWidget.repaintListenable)) {
       _painter.clear();
       _createPainter();
     }
-    if (widget.visible != oldWidget.visible && !widget.visible) _painter.clear();
+    if (!identical(widget.isPausedListenable, oldWidget.isPausedListenable)) {
+      oldWidget.isPausedListenable?.removeListener(_handleInteractionModeChanged);
+      widget.isPausedListenable?.addListener(_handleInteractionModeChanged);
+    }
+    if (!identical(
+      widget.isAltModifierListenable,
+      oldWidget.isAltModifierListenable,
+    )) {
+      oldWidget.isAltModifierListenable?.removeListener(
+        _handleInteractionModeChanged,
+      );
+      widget.isAltModifierListenable?.addListener(_handleInteractionModeChanged);
+    }
+    if (!identical(widget.selectionController, oldWidget.selectionController)) {
+      final prevController =
+          oldWidget.selectionController ?? _ownedSelectionController;
+      prevController?.removeListener(_handleSelectionControllerChanged);
+      _effectiveSelectionController.addListener(
+        _handleSelectionControllerChanged,
+      );
+      _lastDispatchedSelection = _effectiveSelectionController.value;
+    }
+    if ((widget.visible != oldWidget.visible && !widget.visible) ||
+        (widget.inlineInteractionEnabled != oldWidget.inlineInteractionEnabled &&
+            !widget.inlineInteractionEnabled)) {
+      _effectiveSelectionController.clearSelection();
+      _clearHover();
+      if (!widget.visible) _painter.clear();
+    } else if (!_isInteractiveModeActive) {
+      _clearHover();
+    }
+  }
+
+  bool _handleHardwareKey(KeyEvent event) {
+    final altPressed = HardwareKeyboard.instance.isAltPressed;
+    if (altPressed != _keyboardAltPressed) {
+      _keyboardAltPressed = altPressed;
+      if (!_isInteractiveModeActive) {
+        _clearHover();
+      }
+    }
+    return false;
+  }
+
+  void _handleInteractionModeChanged() {
+    if (!_isInteractiveModeActive) {
+      _clearHover();
+    }
+  }
+
+  void _handleSelectionControllerChanged() {
+    final current = _effectiveSelectionController.value;
+    if (current != _lastDispatchedSelection) {
+      _lastDispatchedSelection = current;
+      widget.onSelectionChanged?.call(current);
+    }
+  }
+
+  void _clearHover() {
+    if (_hoverBounds.value != null) _hoverBounds.value = null;
+    if (_isHovering.value) _isHovering.value = false;
   }
 
   void _clearAndRepaint() {
     _painter.invalidateTimeline(widget);
     _repaint.value++;
+  }
+
+  bool _shouldInterceptHitTest(Offset position) {
+    if (!widget.visible || !widget.inlineInteractionEnabled) return false;
+    if (_effectiveSelectionController.hasSelection) return true;
+    if (!_isInteractiveModeActive) return false;
+    return _painter.hitTestPainted(position.dx, position.dy) != null;
+  }
+
+  void _handlePointerHover(PointerEvent event) {
+    if (!_isInteractiveModeActive) {
+      _clearHover();
+      return;
+    }
+    final hit = _painter.hitTestPainted(
+      event.localPosition.dx,
+      event.localPosition.dy,
+    );
+    if (hit == null) {
+      _clearHover();
+      return;
+    }
+    final bounds = Rect.fromLTRB(
+      hit.paintedLeft,
+      hit.paintedTop,
+      hit.paintedRight,
+      hit.paintedBottom,
+    );
+    if (_hoverBounds.value != bounds) {
+      _hoverBounds.value = bounds;
+    }
+    if (!_isHovering.value) {
+      _isHovering.value = true;
+    }
+  }
+
+  void _handlePointerExit(PointerEvent event) {
+    _clearHover();
+  }
+
+  void _handleTapDown(TapDownDetails details) {
+    _hadSelectionAtTapDown = _effectiveSelectionController.hasSelection;
+    _pendingTapHit = null;
+    _pendingTapBounds = null;
+    if (!_isInteractiveModeActive) return;
+    final hit = _painter.hitTestPainted(
+      details.localPosition.dx,
+      details.localPosition.dy,
+    );
+    if (hit != null) {
+      _pendingTapHit = hit;
+      _pendingTapBounds = Rect.fromLTRB(
+        hit.paintedLeft,
+        hit.paintedTop,
+        hit.paintedRight,
+        hit.paintedBottom,
+      );
+    }
+  }
+
+  void _handleTap() {
+    if (!widget.inlineInteractionEnabled) return;
+    final hit = _pendingTapHit;
+    final bounds = _pendingTapBounds;
+    final hadSelection = _hadSelectionAtTapDown;
+    _pendingTapHit = null;
+    _pendingTapBounds = null;
+    _hadSelectionAtTapDown = false;
+
+    if (hadSelection) {
+      if (_isInteractiveModeActive && hit != null && bounds != null) {
+        final currentId = _effectiveSelectionController.selection?.comment.id;
+        if (currentId != hit.comment.id) {
+          _selectHit(hit, bounds);
+          return;
+        }
+      }
+      _effectiveSelectionController.clearSelection();
+      return;
+    }
+
+    if (_isInteractiveModeActive && hit != null && bounds != null) {
+      _selectHit(hit, bounds);
+    }
+  }
+
+  void _handleTapCancel() {
+    _pendingTapHit = null;
+    _pendingTapBounds = null;
+    _hadSelectionAtTapDown = false;
+  }
+
+  void _selectHit(DanmakuLayoutItem hit, Rect bounds) {
+    final cleanText = stripDanmakuMergeSuffix(hit.comment.text);
+    final selection = DanmakuInlineSelection(
+      comment: hit.comment,
+      cleanText: cleanText,
+      bounds: bounds,
+      sourceLabel: _resolveSourceLabel(hit.comment),
+    );
+    _clearHover();
+    _effectiveSelectionController.select(selection);
+  }
+
+  String? _resolveSourceLabel(DanmakuComment comment) {
+    final override = widget.sourceLabelProvider?.call(comment)?.trim();
+    if (override != null) {
+      return override.isEmpty ? null : override;
+    }
+    final pipe = widget.pipeline;
+    if (pipe is VelaDanmakuPipeline) {
+      for (final source in pipe.currentSources) {
+        if (source.sourceId != comment.sourceId) continue;
+        final label = source.label.trim();
+        final provider = source.providerName.trim();
+        if (provider == 'danmu_api') {
+          return label.isNotEmpty && label != 'danmu_api' ? label : null;
+        }
+        if (label.isNotEmpty) return label;
+        if (provider.isNotEmpty) return provider;
+        return null;
+      }
+    }
+    return null;
+  }
+
+  void _handleActionBlockKeyword(DanmakuInlineSelection selection) {
+    widget.onBlockKeyword?.call(selection.cleanText);
+    _effectiveSelectionController.clearSelection();
+  }
+
+  void _handleActionBlockSimilar(DanmakuInlineSelection selection) {
+    widget.onBlockSimilar?.call(selection.cleanText);
+    _effectiveSelectionController.clearSelection();
+  }
+
+  void _handleActionCopy(DanmakuInlineSelection selection) {
+    unawaited(Clipboard.setData(ClipboardData(text: selection.cleanText)));
+    widget.onCopyText?.call(selection.cleanText);
+    _effectiveSelectionController.clearSelection();
   }
 
   @override
@@ -139,8 +481,30 @@ class _DanmakuCanvasOverlayState extends State<DanmakuCanvasOverlay>
   double? get firstActiveItemY => _painter.firstActiveItemY;
 
   @override
+  int get paintFrameSeq => _painter.paintFrameSeq;
+
+  @override
+  int get debugCacheEpoch => _painter.cacheEpoch;
+
+  @override
+  bool get debugHdrAdaptiveActive => _painter.hdrAdaptiveActive;
+
+  @override
+  DanmakuLayoutItem? debugHitTest(Offset position) =>
+      _painter.hitTestPainted(position.dx, position.dy);
+
+  @override
   void dispose() {
+    HardwareKeyboard.instance.removeHandler(_handleHardwareKey);
     _velaPipeline(widget)?.timelineChanges.removeListener(_clearAndRepaint);
+    widget.isPausedListenable?.removeListener(_handleInteractionModeChanged);
+    widget.isAltModifierListenable?.removeListener(_handleInteractionModeChanged);
+    _effectiveSelectionController.removeListener(
+      _handleSelectionControllerChanged,
+    );
+    _ownedSelectionController?.dispose();
+    _hoverBounds.dispose();
+    _isHovering.dispose();
     _painter.clear();
     _repaint.dispose();
     super.dispose();
@@ -151,26 +515,66 @@ class _DanmakuCanvasOverlayState extends State<DanmakuCanvasOverlay>
     if (!widget.visible) return const SizedBox.shrink();
     final dpr = MediaQuery.devicePixelRatioOf(context);
     if (_painter.configure(widget, dpr)) _repaint.value++;
-    final canvas = RepaintBoundary(
+
+    Widget canvasLayer = RepaintBoundary(
       child: CustomPaint(painter: _painter, size: Size.infinite),
     );
     final fadeHeight = widget.topFadeHeight;
-    if (fadeHeight <= 0 || !fadeHeight.isFinite) return canvas;
-    final visibility = widget.topFadeVisibleListenable;
-    if (visibility == null) return _topFadeMask(fadeHeight, canvas);
-    final duration = VelaAppearanceScope.of(context).effectiveDuration(
-      const Duration(milliseconds: 220),
-    );
-    return ValueListenableBuilder<bool>(
-      valueListenable: visibility,
-      child: canvas,
-      builder: (context, visible, child) => TweenAnimationBuilder<double>(
-        tween: Tween(end: visible ? fadeHeight : 0.0),
-        duration: duration,
-        curve: Curves.easeOutCubic,
-        child: child,
-        builder: (context, height, child) => _topFadeMask(height, child!),
-      ),
+    if (fadeHeight > 0 && fadeHeight.isFinite) {
+      final visibility = widget.topFadeVisibleListenable;
+      if (visibility == null) {
+        canvasLayer = _topFadeMask(fadeHeight, canvasLayer);
+      } else {
+        final duration = VelaAppearanceScope.of(context).effectiveDuration(
+          const Duration(milliseconds: 220),
+        );
+        canvasLayer = ValueListenableBuilder<bool>(
+          valueListenable: visibility,
+          child: canvasLayer,
+          builder: (context, visible, child) => TweenAnimationBuilder<double>(
+            tween: Tween(end: visible ? fadeHeight : 0.0),
+            duration: duration,
+            curve: Curves.easeOutCubic,
+            child: child,
+            builder: (context, height, child) => _topFadeMask(height, child!),
+          ),
+        );
+      }
+    }
+
+    return Stack(
+      fit: StackFit.expand,
+      children: <Widget>[
+        _DanmakuHitTestRegion(
+          shouldHitTest: _shouldInterceptHitTest,
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTapDown: _handleTapDown,
+            onTap: _handleTap,
+            onTapCancel: _handleTapCancel,
+            child: ValueListenableBuilder<bool>(
+              valueListenable: _isHovering,
+              child: canvasLayer,
+              builder: (context, hovering, child) => MouseRegion(
+                opaque: false,
+                cursor: hovering ? SystemMouseCursors.click : MouseCursor.defer,
+                onHover: _handlePointerHover,
+                onExit: _handlePointerExit,
+                child: child,
+              ),
+            ),
+          ),
+        ),
+        RepaintBoundary(
+          child: _InlineSelectionOverlay(
+            hoverBoundsListenable: _hoverBounds,
+            selectionListenable: _effectiveSelectionController,
+            onBlockKeyword: _handleActionBlockKeyword,
+            onBlockSimilar: _handleActionBlockSimilar,
+            onCopy: _handleActionCopy,
+          ),
+        ),
+      ],
     );
   }
 
@@ -204,6 +608,180 @@ class _DanmakuCanvasOverlayState extends State<DanmakuCanvasOverlay>
       },
       child: canvas,
     );
+  }
+}
+
+class _InlineSelectionOverlay extends StatelessWidget {
+  const _InlineSelectionOverlay({
+    required this.hoverBoundsListenable,
+    required this.selectionListenable,
+    required this.onBlockKeyword,
+    required this.onBlockSimilar,
+    required this.onCopy,
+  });
+
+  final ValueListenable<Rect?> hoverBoundsListenable;
+  final ValueListenable<DanmakuInlineSelection?> selectionListenable;
+  final ValueChanged<DanmakuInlineSelection> onBlockKeyword;
+  final ValueChanged<DanmakuInlineSelection> onBlockSimilar;
+  final ValueChanged<DanmakuInlineSelection> onCopy;
+
+  @override
+  Widget build(BuildContext context) {
+    final accent = VelaAppearanceScope.of(context).accentColor;
+    return ValueListenableBuilder<DanmakuInlineSelection?>(
+      valueListenable: selectionListenable,
+      builder: (context, selection, _) {
+        if (selection == null) {
+          return IgnorePointer(
+            child: ValueListenableBuilder<Rect?>(
+              valueListenable: hoverBoundsListenable,
+              builder: (context, hoverRect, _) {
+                if (hoverRect == null) return const SizedBox.shrink();
+                return Stack(
+                  fit: StackFit.expand,
+                  children: <Widget>[
+                    Positioned.fromRect(
+                      rect: hoverRect.inflate(1.5),
+                      child: DecoratedBox(
+                        key: const ValueKey<String>(
+                          'danmaku-inline-hover-box',
+                        ),
+                        decoration: BoxDecoration(
+                          color: accent.withValues(alpha: 0.06),
+                          borderRadius: BorderRadius.circular(4),
+                          border: Border.all(
+                            color: accent.withValues(alpha: 0.55),
+                            width: 1.0,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                );
+              },
+            ),
+          );
+        }
+
+        return Stack(
+          fit: StackFit.expand,
+          children: <Widget>[
+            IgnorePointer(
+              child: Stack(
+                fit: StackFit.expand,
+                children: <Widget>[
+                  Positioned.fromRect(
+                    rect: selection.bounds.inflate(2.0),
+                    child: DecoratedBox(
+                      key: const ValueKey<String>(
+                        'danmaku-inline-selection-box',
+                      ),
+                      decoration: BoxDecoration(
+                        color: accent.withValues(alpha: 0.10),
+                        borderRadius: BorderRadius.circular(4),
+                        border: Border.all(
+                          color: accent,
+                          width: 1.5,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            CustomSingleChildLayout(
+              delegate: _InlineActionBarLayoutDelegate(
+                anchor: selection.bounds,
+              ),
+              child: DanmakuInlineActionBar(
+                timestamp: selection.comment.timestamp,
+                sourceLabel: selection.sourceLabel,
+                onBlockKeyword: () => onBlockKeyword(selection),
+                onBlockSimilar: () => onBlockSimilar(selection),
+                onCopy: () => onCopy(selection),
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+class _InlineActionBarLayoutDelegate extends SingleChildLayoutDelegate {
+  const _InlineActionBarLayoutDelegate({required this.anchor});
+
+  final Rect anchor;
+
+  static const double _gap = 8.0;
+  static const double _margin = 12.0;
+
+  @override
+  BoxConstraints getConstraintsForChild(BoxConstraints constraints) {
+    final maxW = math.max(0.0, constraints.maxWidth - 2 * _margin);
+    final maxH = math.max(0.0, constraints.maxHeight - 2 * _margin);
+    return BoxConstraints(maxWidth: maxW, maxHeight: maxH);
+  }
+
+  @override
+  Offset getPositionForChild(Size size, Size childSize) {
+    final minX = size.width >= childSize.width + 2 * _margin ? _margin : 0.0;
+    final maxX = math.max(minX, size.width - childSize.width - minX);
+    final dx = (anchor.center.dx - childSize.width / 2).clamp(minX, maxX);
+
+    final minY = size.height >= childSize.height + 2 * _margin ? _margin : 0.0;
+    final maxY = math.max(minY, size.height - childSize.height - minY);
+    final belowY = anchor.bottom + _gap;
+    final aboveY = anchor.top - _gap - childSize.height;
+
+    final double dy;
+    if (belowY + childSize.height <= size.height - minY) {
+      dy = belowY.clamp(minY, maxY);
+    } else if (aboveY >= minY) {
+      dy = aboveY.clamp(minY, maxY);
+    } else {
+      dy = belowY.clamp(minY, maxY);
+    }
+    return Offset(dx, dy);
+  }
+
+  @override
+  bool shouldRelayout(covariant _InlineActionBarLayoutDelegate oldDelegate) =>
+      oldDelegate.anchor != anchor;
+}
+
+class _DanmakuHitTestRegion extends SingleChildRenderObjectWidget {
+  const _DanmakuHitTestRegion({
+    required this.shouldHitTest,
+    required super.child,
+  });
+
+  final bool Function(Offset position) shouldHitTest;
+
+  @override
+  RenderObject createRenderObject(BuildContext context) =>
+      _RenderDanmakuHitTestRegion(shouldHitTest: shouldHitTest);
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    covariant _RenderDanmakuHitTestRegion renderObject,
+  ) {
+    renderObject.shouldHitTest = shouldHitTest;
+  }
+}
+
+class _RenderDanmakuHitTestRegion extends RenderProxyBox {
+  _RenderDanmakuHitTestRegion({required this.shouldHitTest});
+
+  bool Function(Offset position) shouldHitTest;
+
+  @override
+  bool hitTest(BoxHitTestResult result, {required Offset position}) {
+    if (!size.contains(position)) return false;
+    if (!shouldHitTest(position)) return false;
+    return super.hitTest(result, position: position);
   }
 }
 
@@ -265,9 +843,11 @@ class _DanmakuPainter extends CustomPainter {
   static const _rasterQuota = 10;
   static const _prewarm = Duration(milliseconds: 150);
   static const _fontFallback = ['Microsoft YaHei UI', 'sans-serif'];
-  static final _selfFillPaint = Paint()..color = const Color(0x6612B5F5);
+  static const _baseSelfFillColor = Color(0x6612B5F5);
+  static const _baseSelfStrokeColor = Color(0xCC12B5F5);
+  static final _selfFillPaint = Paint()..color = _baseSelfFillColor;
   static final _selfStrokePaint = Paint()
-    ..color = const Color(0xCC12B5F5)
+    ..color = _baseSelfStrokeColor
     ..style = PaintingStyle.stroke
     ..strokeWidth = 1.2;
 
@@ -275,6 +855,7 @@ class _DanmakuPainter extends CustomPainter {
   _DanmakuSprite? _lruHead;
   _DanmakuSprite? _lruTail;
   int _cacheEpoch = 1;
+  int _paintFrameSeq = 0;
 
   final _widths = <(String, double), double>{};
   final _imagePaint = Paint()..filterQuality = FilterQuality.low;
@@ -285,6 +866,9 @@ class _DanmakuPainter extends CustomPainter {
   int rasterizedLastFrame = 0;
 
   int get spriteCount => _sprites.length;
+  int get cacheEpoch => _cacheEpoch;
+  int get paintFrameSeq => _paintFrameSeq;
+  bool get hdrAdaptiveActive => _style?.hdrAdaptiveActive ?? false;
 
   List<String> debugSpriteKeys() {
     final keys = <String>[];
@@ -311,11 +895,31 @@ class _DanmakuPainter extends CustomPainter {
   int? _lastSeek;
   double? firstActiveItemY;
   late DanmakuCanvasOverlay _widget;
-  ({double area, int lanes, int active, double font, bool scaled, bool avoidSubs,
-    String family, int weight, DanmakuStrokeStyle stroke, double strokeWidth,
-    bool white, double dpr, double scrollSpeed, double topPadding,
-    double bottomSafeMarginPx})? _style;
+  ({
+    double area,
+    int lanes,
+    int active,
+    double font,
+    bool scaled,
+    bool avoidSubs,
+    String family,
+    int weight,
+    DanmakuStrokeStyle stroke,
+    double strokeWidth,
+    bool white,
+    double dpr,
+    double scrollSpeed,
+    double topPadding,
+    double bottomSafeMarginPx,
+    bool hdrAdaptiveActive,
+    int hdrStrengthQuantized,
+  })? _style;
   double? _opacity;
+  DisplayHdrState _hdrDisplayState = DisplayHdrState.unknown;
+  bool _hdrAdaptiveEnabled = false;
+  double _hdrAdaptiveStrength = 0.0;
+  Paint? _hdrSelfFillPaint;
+  Paint? _hdrSelfStrokePaint;
 
   void invalidateTimeline(DanmakuCanvasOverlay widget) {
     final dpr = _style?.dpr;
@@ -333,6 +937,16 @@ class _DanmakuPainter extends CustomPainter {
     final config = vela?.filterConfig ?? DanmakuFilterConfig.defaults;
     final legacy = vela?.presentationStyle;
     final configured = legacy != null || vela?.hasPresentationPreferences == true;
+    final hdrAdaptiveActive = DanmakuHdrColorAdapter.isAdaptiveActive(
+      displayHdrState: widget.displayHdrState,
+      hdrAdaptiveEnabled: widget.hdrAdaptiveEnabled,
+      hdrAdaptiveStrength: widget.hdrAdaptiveStrength,
+    );
+    final hdrStrengthQuantized = DanmakuHdrColorAdapter.quantizeStrength(
+      displayHdrState: widget.displayHdrState,
+      hdrAdaptiveEnabled: widget.hdrAdaptiveEnabled,
+      hdrAdaptiveStrength: widget.hdrAdaptiveStrength,
+    );
     final style = (
       area: configured ? config.displayArea : widget.displayAreaFraction,
       lanes: configured ? config.maxVisibleLanes : widget.maxVisibleLanes,
@@ -351,10 +965,40 @@ class _DanmakuPainter extends CustomPainter {
       scrollSpeed: legacy?.scrollSpeed ?? widget.scrollSpeed,
       topPadding: widget.topPadding,
       bottomSafeMarginPx: config.bottomSafeMarginPx,
+      hdrAdaptiveActive: hdrAdaptiveActive,
+      hdrStrengthQuantized: hdrStrengthQuantized,
     );
     final opacity = configured ? config.opacity : widget.opacity;
     final changed = _style != style || _opacity != opacity;
     if (invalidate || _style != style) clear();
+
+    _hdrDisplayState = widget.displayHdrState;
+    _hdrAdaptiveEnabled = widget.hdrAdaptiveEnabled;
+    _hdrAdaptiveStrength = widget.hdrAdaptiveStrength;
+    if (hdrAdaptiveActive) {
+      if (_style != style || _hdrSelfFillPaint == null) {
+        _hdrSelfFillPaint = Paint()
+          ..color = DanmakuHdrColorAdapter.adaptColor(
+            _baseSelfFillColor,
+            displayHdrState: _hdrDisplayState,
+            hdrAdaptiveEnabled: _hdrAdaptiveEnabled,
+            hdrAdaptiveStrength: _hdrAdaptiveStrength,
+          );
+        _hdrSelfStrokePaint = Paint()
+          ..color = DanmakuHdrColorAdapter.adaptColor(
+            _baseSelfStrokeColor,
+            displayHdrState: _hdrDisplayState,
+            hdrAdaptiveEnabled: _hdrAdaptiveEnabled,
+            hdrAdaptiveStrength: _hdrAdaptiveStrength,
+          )
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.2;
+      }
+    } else {
+      _hdrSelfFillPaint = null;
+      _hdrSelfStrokePaint = null;
+    }
+
     _style = style;
     _opacity = opacity;
     return changed;
@@ -378,6 +1022,12 @@ class _DanmakuPainter extends CustomPainter {
     _lruTail = null;
     _sprites.clear();
     spriteBytes = 0;
+  }
+
+  DanmakuLayoutItem? hitTestPainted(double x, double y) {
+    final engine = layout;
+    if (engine == null || _paintFrameSeq <= 0) return null;
+    return engine.hitTestPainted(x, y, frameSeq: _paintFrameSeq);
   }
 
   void _appendSpriteToTail(_DanmakuSprite sprite) {
@@ -478,6 +1128,7 @@ class _DanmakuPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     if (size.isEmpty) return;
 
+    final frameSeq = ++_paintFrameSeq;
     final now = _widget.positionProvider();
     final pipe = _widget.pipeline;
     final pipeline = pipe is VelaDanmakuPipeline ? pipe : null;
@@ -541,7 +1192,39 @@ class _DanmakuPainter extends CustomPainter {
         }
       }
       if (sprite == null) continue;
+
+      final spriteLeft = x - sprite.pad;
+      final spriteTop = item.y - sprite.pad;
+      final rawLeft = item.comment.isSelf
+          ? math.min(spriteLeft, x - 6.0)
+          : spriteLeft;
+      final rawTop = item.comment.isSelf
+          ? math.min(spriteTop, item.y - 2.0)
+          : spriteTop;
+      final rawRight = item.comment.isSelf
+          ? math.max(spriteLeft + sprite.logicalWidth, x + item.width + 6.0)
+          : spriteLeft + sprite.logicalWidth;
+      final rawBottom = item.comment.isSelf
+          ? math.max(
+              spriteTop + sprite.logicalHeight,
+              item.y + sprite.textHeight + 2.0,
+            )
+          : spriteTop + sprite.logicalHeight;
+
+      final clippedLeft = math.max(_lastClipRect.left, rawLeft);
+      final clippedTop = math.max(_lastClipRect.top, rawTop);
+      final clippedRight = math.min(_lastClipRect.right, rawRight);
+      final clippedBottom = math.min(_lastClipRect.bottom, rawBottom);
+      if (clippedRight <= clippedLeft || clippedBottom <= clippedTop) {
+        continue;
+      }
+
       _paintComment(canvas, item, sprite, x, item.y);
+      item.lastPaintedFrame = frameSeq;
+      item.paintedLeft = clippedLeft;
+      item.paintedTop = clippedTop;
+      item.paintedRight = clippedRight;
+      item.paintedBottom = clippedBottom;
     }
     canvas.restore();
 
@@ -607,7 +1290,15 @@ class _DanmakuPainter extends CustomPainter {
 
   _DanmakuSprite? _obtainSprite(String text, double fontSize, int colorArgb) {
     final style = _style!;
-    final argb = style.white ? 0xFFFFFFFF : (colorArgb & 0xFFFFFFFF);
+    final rawArgb = style.white ? 0xFFFFFFFF : (colorArgb & 0xFFFFFFFF);
+    final argb = style.hdrAdaptiveActive
+        ? DanmakuHdrColorAdapter.adaptArgb(
+            rawArgb,
+            displayHdrState: _hdrDisplayState,
+            hdrAdaptiveEnabled: _hdrAdaptiveEnabled,
+            hdrAdaptiveStrength: _hdrAdaptiveStrength,
+          )
+        : rawArgb;
     final key = (text, argb, fontSize);
     final cached = _sprites[key];
     if (cached != null) {
@@ -616,7 +1307,9 @@ class _DanmakuPainter extends CustomPainter {
     }
     if (rasterizedLastFrame >= _rasterQuota) return null;
 
-    final color = style.white ? Colors.white : Color(argb);
+    final color = (style.white && !style.hdrAdaptiveActive)
+        ? Colors.white
+        : Color(argb);
     final fill = _textPainter(text, fontSize, color: color);
     final widthKey = (text, fontSize);
     if (!_widths.containsKey(widthKey)) {
@@ -643,11 +1336,22 @@ class _DanmakuPainter extends CustomPainter {
     final origin = Offset(pad, pad);
     if (style.stroke != DanmakuStrokeStyle.none) {
       final shadow = style.stroke == DanmakuStrokeStyle.shadow45;
+      final outlineArgb = style.hdrAdaptiveActive
+          ? DanmakuHdrColorAdapter.adaptArgb(
+              0xFF000000,
+              displayHdrState: _hdrDisplayState,
+              hdrAdaptiveEnabled: _hdrAdaptiveEnabled,
+              hdrAdaptiveStrength: _hdrAdaptiveStrength,
+            )
+          : 0xFF000000;
+      final outlineColor = style.hdrAdaptiveActive
+          ? Color(outlineArgb)
+          : Colors.black;
       final outline = _textPainter(
         text,
         fontSize,
         foreground: Paint()
-          ..color = Colors.black
+          ..color = outlineColor
           ..style = shadow ? PaintingStyle.fill : PaintingStyle.stroke
           ..strokeJoin = StrokeJoin.round
           ..strokeWidth = style.strokeWidth,
@@ -694,8 +1398,8 @@ class _DanmakuPainter extends CustomPainter {
         Rect.fromLTWH(dx - 6, dy - 2, item.width + 12, sprite.textHeight + 4),
         const Radius.circular(6),
       );
-      canvas.drawRRect(pill, _selfFillPaint);
-      canvas.drawRRect(pill, _selfStrokePaint);
+      canvas.drawRRect(pill, _hdrSelfFillPaint ?? _selfFillPaint);
+      canvas.drawRRect(pill, _hdrSelfStrokePaint ?? _selfStrokePaint);
     }
     canvas.drawImageRect(
       sprite.image,
