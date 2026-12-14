@@ -54,7 +54,7 @@ void main() {
     expect(VelaProfileBackup.scanForbiddenSecretsOrPaths(raw), isEmpty);
     expect(raw, isNot(contains('orbit-01.mkv')));
     final profile = VelaProfileBackup.decodeAndValidate(raw).profile!;
-    expect(profile.schemaVersion, 1);
+    expect(profile.schemaVersion, VelaProfileBackup.currentSchemaVersion);
     expect(profile.recentWatch.map((r) => r['lastPositionMs']), unorderedEquals([30000, 45000]));
     expect(profile.danmakuBindings.single['episodeId'], 401);
     expect(profile.danmakuSeriesBindings.single['bangumiId'], 301);

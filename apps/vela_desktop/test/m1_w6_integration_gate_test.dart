@@ -260,7 +260,7 @@ void main() {
     final raw = await profile.readAsString();
     expectNoCredentialLeak(utf8.encode(raw));
     final exported = VelaProfileBackup.decodeAndValidate(raw).profile!;
-    expect(exported.schemaVersion, 1);
+    expect(exported.schemaVersion, VelaProfileBackup.currentSchemaVersion);
     expect(exported.recentWatch, hasLength(1));
     expect(exported.danmakuBindings.single['episodeId'], 42);
     const snapshot = StartupEnvironmentSnapshot(status: StartupStatus.probeFailed);
