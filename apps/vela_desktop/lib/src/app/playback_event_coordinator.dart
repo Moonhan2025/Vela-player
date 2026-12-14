@@ -45,6 +45,7 @@ class PlaybackEventCoordinator {
     required this.maybeRunSleepTimer,
     required this.readSession,
     required this.onOpeningSample,
+    this.onPlaybackStateSample,
   });
 
   final PlayerBackend playerBackend;
@@ -66,6 +67,7 @@ class PlaybackEventCoordinator {
   final VoidCallback maybeRunSleepTimer;
   final BackendSessionSnapshot Function() readSession;
   final void Function(int, PlaybackState) onOpeningSample;
+  final void Function(int, PlaybackState)? onPlaybackStateSample;
 
   final Stopwatch _uptime = Stopwatch()..start();
   final List<BackendLogEntry> _logs = <BackendLogEntry>[];
@@ -191,6 +193,13 @@ class PlaybackEventCoordinator {
         _playbackPositionNotifier.value = effectiveState;
         if (_disposed || readSession().generation != session.generation) return;
         if (matches) onOpeningSample(session.generation, state);
+        if (_disposed || readSession().generation != session.generation) return;
+        if (matches ||
+            (current &&
+                state.status == PlaybackStatus.completed &&
+                session.open)) {
+          onPlaybackStateSample?.call(session.generation, effectiveState);
+        }
         if (_disposed || readSession().generation != session.generation) return;
 
         final clockChanged = effectiveState.position != prev.position ||

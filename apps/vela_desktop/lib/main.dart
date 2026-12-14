@@ -78,6 +78,7 @@ void main(List<String> args) {
         startupArgs: args,
         shortcutCoordinator: shortcuts,
         appearanceStore: appearance,
+        recentThumbCache: controller.workspaceLibrary.thumbCache,
         disposeController: false,
       ),
     ),

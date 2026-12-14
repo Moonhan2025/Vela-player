@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -86,7 +87,17 @@ class DanmakuSessionCoordinator {
   List<DanmakuDensityBucket> _densityBuckets = const <DanmakuDensityBucket>[];
 
   bool _danmakuVisible = true;
+  bool _globalDanmakuVisible = true;
+  int _globalDanmakuOffsetMs = 0;
+  bool? _seriesDanmakuEnabled;
+  int? _seriesDanmakuOffsetMs;
+  DanmakuFilterConfig? _seriesDanmakuFilter;
+  final Map<String, int> _sourceAdjustmentsMs = <String, int>{};
+  final Set<String> _appliedExplicitOffsetSources = <String>{};
+  final Map<String, int> _lastWrittenOffsetMs = <String, int>{};
+  bool _syncingSourceOffsets = false;
   DanmakuPresentationStyle _danmakuStyle = defaultDanmakuPresentationStyle;
+  DanmakuFilterConfig _globalDanmakuFilter = DanmakuFilterConfig.defaults;
   DanmakuFilterConfig _fallbackDanmakuFilter = DanmakuFilterConfig.defaults;
   final _danmakuSettingsChanges = ValueNotifier<int>(0);
   Future<void>? _danmakuPreferencesLoad;
@@ -112,6 +123,9 @@ class DanmakuSessionCoordinator {
       final pipeline = danmakuPipeline;
       if (pipeline is VelaDanmakuPipeline) {
         _densityBuckets = pipeline.currentDensityBuckets;
+      }
+      if (!_syncingSourceOffsets) {
+        unawaited(_syncAllSourceOffsets());
       }
       _danmakuSettingsChanges.value++;
       _onChanged();
@@ -149,6 +163,7 @@ class DanmakuSessionCoordinator {
     _pendingDanmakuLoad = null;
     _localDanmakuHintShown = false;
     _danmakuLoadStartedForCurrentItem = false;
+    _lastWrittenOffsetMs.clear();
   }
 
   void onMediaClosing(int generation) {
@@ -160,6 +175,7 @@ class DanmakuSessionCoordinator {
   void clearSources() {
     _danmakuSources = const [];
     _densityBuckets = const [];
+    _lastWrittenOffsetMs.clear();
   }
 
   void loadForCurrent(MediaItem item, int generation) {
@@ -1203,8 +1219,16 @@ class DanmakuSessionCoordinator {
       bangumiTitle: bangumiTitle,
     );
 
+  bool get globalDanmakuVisible => _globalDanmakuVisible;
+  int get globalDanmakuOffsetMs => _globalDanmakuOffsetMs;
+  DanmakuFilterConfig get globalDanmakuFilterConfig => _globalDanmakuFilter;
+  int? get activeSeriesDanmakuOffsetMs => _seriesDanmakuOffsetMs;
+
   void toggleDanmakuVisible() {
     _danmakuVisible = !_danmakuVisible;
+    if (_seriesDanmakuEnabled == null) {
+      _globalDanmakuVisible = _danmakuVisible;
+    }
     final pipeline = danmakuPipeline;
     if (pipeline is VelaDanmakuPipeline) {
       unawaited(pipeline.updatePlaybackActivity(
@@ -1215,6 +1239,55 @@ class DanmakuSessionCoordinator {
     _danmakuSettingsChanges.value++;
     _onChanged();
   }
+
+  Future<void> setGlobalDanmakuOffsetMs(int offsetMs) async {
+    if (_disposed || _globalDanmakuOffsetMs == offsetMs) return;
+    _globalDanmakuOffsetMs = offsetMs;
+    _lastWrittenOffsetMs.clear();
+    await _syncAllSourceOffsets();
+  }
+
+  /// Applies single-series danmaku overrides ephemerally without modifying
+  /// global defaults ([_globalDanmakuVisible], [_globalDanmakuOffsetMs],
+  /// [_globalDanmakuFilter], or `DiskDanmakuBindingStore`).
+  Future<void> applySeriesDanmakuPreferences(
+    SeriesPreference? pref, {
+    bool clearSourceAdjustments = true,
+  }) async {
+    if (_disposed) return;
+    if (clearSourceAdjustments) {
+      _sourceAdjustmentsMs.clear();
+    }
+    _lastWrittenOffsetMs.clear();
+    _seriesDanmakuEnabled = pref?.danmakuEnabled;
+    _seriesDanmakuOffsetMs = pref?.danmakuOffsetMs;
+    _seriesDanmakuFilter = pref?.danmakuFilter;
+
+    final effectiveVisible = _seriesDanmakuEnabled ?? _globalDanmakuVisible;
+    if (_danmakuVisible != effectiveVisible) {
+      _danmakuVisible = effectiveVisible;
+      final pipeline = danmakuPipeline;
+      if (pipeline is VelaDanmakuPipeline) {
+        await pipeline.updatePlaybackActivity(
+          mediaActive: _mediaVisible,
+          danmakuEnabled: _danmakuVisible,
+        );
+      }
+      if (!_disposed) {
+        _danmakuSettingsChanges.value++;
+        _onChanged();
+      }
+    }
+
+    final effectiveFilter = _seriesDanmakuFilter ?? _globalDanmakuFilter;
+    if (!_sameFilterConfig(danmakuFilterConfig, effectiveFilter)) {
+      await _applyDanmakuPreferences(effectiveFilter, persist: false);
+    }
+    await _syncAllSourceOffsets();
+  }
+
+  static bool _sameFilterConfig(DanmakuFilterConfig a, DanmakuFilterConfig b) =>
+      identical(a, b) || jsonEncode(a.toJson()) == jsonEncode(b.toJson());
 
   void setDanmakuOpacity(double opacity) {
     unawaited(updateDanmakuFilter(
@@ -1274,7 +1347,9 @@ class DanmakuSessionCoordinator {
     DanmakuFilterConfig Function(DanmakuFilterConfig current) mutate,
   ) async {
     if (_disposed) return;
-    await _applyDanmakuPreferences(mutate(danmakuFilterConfig), persist: true);
+    final next = mutate(danmakuFilterConfig);
+    _globalDanmakuFilter = next;
+    await _applyDanmakuPreferences(next, persist: true);
   }
 
   void _setDanmakuStyle({
@@ -1328,12 +1403,14 @@ class DanmakuSessionCoordinator {
       publish: false,
     );
     final config = DanmakuFilterConfig.fromJson(saved);
-    await _applyDanmakuPreferences(
-      style == DanmakuStrokeStyle.none && !saved.containsKey('strokeEnabled')
-          ? config.copyWith(strokeEnabled: false)
-          : config,
-      persist: false,
-    );
+    final effective =
+        style == DanmakuStrokeStyle.none && !saved.containsKey('strokeEnabled')
+            ? config.copyWith(strokeEnabled: false)
+            : config;
+    _globalDanmakuFilter = effective;
+    if (_seriesDanmakuFilter == null) {
+      await _applyDanmakuPreferences(effective, persist: false);
+    }
   }
 
   Future<void> _applyDanmakuPreferences(
@@ -1396,7 +1473,58 @@ class DanmakuSessionCoordinator {
   Future<void> adjustSourceOffset(String sourceId, Duration delta) async {
     final source = _danmakuSources.where((s) => s.sourceId == sourceId).firstOrNull;
     if (source == null) return;
-    await danmakuPipeline.setSourceOffset(sourceId, source.offset + delta);
+    final nextAdjustment =
+        (_sourceAdjustmentsMs[sourceId] ?? 0) + delta.inMilliseconds;
+    _sourceAdjustmentsMs[sourceId] = nextAdjustment;
+    final effectiveMs = resolveEffectiveDanmakuOffsetMs(
+      globalOffsetMs: _globalDanmakuOffsetMs,
+      seriesOffsetMs: _seriesDanmakuOffsetMs,
+      sourceAdjustmentMs: nextAdjustment,
+    );
+    _appliedExplicitOffsetSources.add(sourceId);
+    _lastWrittenOffsetMs[sourceId] = effectiveMs;
+    await danmakuPipeline.setSourceOffset(
+      sourceId,
+      Duration(milliseconds: effectiveMs),
+    );
+  }
+
+  Future<void> _syncAllSourceOffsets() async {
+    if (_disposed || _syncingSourceOffsets) return;
+    _syncingSourceOffsets = true;
+    try {
+      for (final source in _danmakuSources.toList(growable: false)) {
+        if (_disposed) break;
+        if (source.sourceId == 'user_local') continue;
+        final hasAdjustment = _sourceAdjustmentsMs.containsKey(source.sourceId);
+        final hasExplicit = _seriesDanmakuOffsetMs != null ||
+            _globalDanmakuOffsetMs != 0 ||
+            hasAdjustment;
+        if (hasExplicit) {
+          final targetMs = resolveEffectiveDanmakuOffsetMs(
+            globalOffsetMs: _globalDanmakuOffsetMs,
+            seriesOffsetMs: _seriesDanmakuOffsetMs,
+            sourceAdjustmentMs: _sourceAdjustmentsMs[source.sourceId] ?? 0,
+          );
+          _appliedExplicitOffsetSources.add(source.sourceId);
+          final alreadyWritten = _lastWrittenOffsetMs[source.sourceId] == targetMs;
+          if (!alreadyWritten || source.offset.inMilliseconds != targetMs) {
+            _lastWrittenOffsetMs[source.sourceId] = targetMs;
+            await danmakuPipeline.setSourceOffset(
+              source.sourceId,
+              Duration(milliseconds: targetMs),
+            );
+          }
+        } else if (_appliedExplicitOffsetSources.remove(source.sourceId)) {
+          _lastWrittenOffsetMs.remove(source.sourceId);
+          if (source.offset != Duration.zero) {
+            await danmakuPipeline.setSourceOffset(source.sourceId, Duration.zero);
+          }
+        }
+      }
+    } finally {
+      _syncingSourceOffsets = false;
+    }
   }
 
   Future<void> toggleSourceEnabled(String sourceId, bool enabled) =>

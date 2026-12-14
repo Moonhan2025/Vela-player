@@ -154,6 +154,9 @@ class EnhancementCoordinator {
   final _customDisplayIndices = <String, int>{};
   int _nextCustomDisplayIndex = 0x10000;
   CustomEnhancementSlot? _appliedCustomSlot;
+  String? _seriesSlotOverrideRef;
+  int _globalBaselineSlot = 0;
+  bool _needsGlobalSlotRestore = false;
   bool _comparingOriginal = false;
   Future<void>? _pendingQualityWork;
 
@@ -337,10 +340,84 @@ class EnhancementCoordinator {
     return result;
   }
 
+  bool get hasSeriesSlotOverride => _seriesSlotOverrideRef != null;
+
   bool get controlsMediaOpen {
+    if (_seriesSlotOverrideRef != null) return true;
     final service = _enhancementService;
     return service != null &&
         (_mayActivateEnhancement(service) || service.preferences.activeCustomSlot != null);
+  }
+
+  /// Ephemerally applies a per-series [slotRef] override for the active media
+  /// session without modifying global `VelaEnhancementStore` preferences.
+  Future<void> applySeriesSlotOverride(
+    String? slotRef,
+    int generation, {
+    bool applyNow = true,
+  }) async {
+    if (_disposed) return;
+    final normalized = slotRef?.trim();
+    final next = (normalized == null || normalized.isEmpty) ? null : normalized;
+    final previous = _seriesSlotOverrideRef;
+    _seriesSlotOverrideRef = next;
+    if (next != null) {
+      _needsGlobalSlotRestore = false;
+    } else if (previous != null) {
+      _needsGlobalSlotRestore = true;
+    }
+    if (!applyNow) return;
+    final session = _readMediaSession();
+    if (session.generation != generation || !session.visible || session.item == null) {
+      return;
+    }
+    if (next == null) {
+      if (_needsGlobalSlotRestore) {
+        _needsGlobalSlotRestore = false;
+        await _restoreGlobalSlotAfterSeriesOverride(generation, session.item!);
+      }
+      return;
+    }
+    await _applySeriesSlotOverrideRange(
+      overrideRef: next,
+      generation: generation,
+      item: session.item!,
+      retry: false,
+    );
+  }
+
+  /// Clears any active per-series slot override, optionally restoring the
+  /// global baseline slot when media is still open.
+  Future<void> clearSeriesSlotOverride({bool restoreGlobal = false}) async {
+    final hadOverride = _seriesSlotOverrideRef != null;
+    _seriesSlotOverrideRef = null;
+    if (_disposed || !hadOverride || !restoreGlobal) return;
+    final session = _readMediaSession();
+    if (!session.visible || session.item == null) return;
+    await _restoreGlobalSlotAfterSeriesOverride(session.generation, session.item!);
+  }
+
+  Future<void> _restoreGlobalSlotAfterSeriesOverride(
+    int generation,
+    MediaItem item,
+  ) async {
+    if (_isStaleEnhancementProbe(generation, item)) return;
+    await _restorePostProcess();
+    if (_isStaleEnhancementProbe(generation, item)) return;
+    final service = _enhancementService;
+    if (service != null) {
+      await _applyMediaRange(retry: false);
+      return;
+    }
+    if (activeSlot != _globalBaselineSlot) {
+      await switchEngineSlot(
+        _globalBaselineSlot,
+        isCurrent: () => !_isStaleEnhancementProbe(generation, item),
+      );
+      if (!_isStaleEnhancementProbe(generation, item)) {
+        _enforceSpeedLock();
+      }
+    }
   }
 
   void clearFilterFailure() {
@@ -496,6 +573,9 @@ class EnhancementCoordinator {
       if (shortcut && slotIndex >= 1 && slotIndex <= 3) {
         final preset = EnhancementPreset.values[slotIndex];
         slotIndex = service?.physicalIndexForPreset(preset) ?? slotIndex;
+      }
+      if (service == null && _seriesSlotOverrideRef == null) {
+        _globalBaselineSlot = slotIndex;
       }
       _setStatusMessage('正在切换画质槽位 $slotIndex…');
       await _prepareManualSwitch();
@@ -1220,10 +1300,29 @@ class EnhancementCoordinator {
 
   Future<void> _applyMediaRange({required bool retry}) async {
     final service = _enhancementService;
-    if (service == null || _disposed) return;
+    if (_disposed) return;
     final item = _readMediaSession().item;
     if (item == null) return;
     final generation = _readMediaSession().generation;
+    final seriesOverride = _seriesSlotOverrideRef;
+    if (seriesOverride != null) {
+      _needsGlobalSlotRestore = false;
+      await _applySeriesSlotOverrideRange(
+        overrideRef: seriesOverride,
+        generation: generation,
+        item: item,
+        retry: retry,
+      );
+      return;
+    }
+    if (service == null) {
+      if (_needsGlobalSlotRestore) {
+        _needsGlobalSlotRestore = false;
+        await _restoreGlobalSlotAfterSeriesOverride(generation, item);
+      }
+      return;
+    }
+    _needsGlobalSlotRestore = false;
     final range = await _readSourceRange();
     if (_isStaleEnhancementProbe(generation, item)) return;
     if (retry && range.unknown) {
@@ -1259,6 +1358,143 @@ class EnhancementCoordinator {
     _enforceSpeedLock();
     if (range.unknown &&
         (custom == null || (custom.requiresAiRuntime && !custom.unlockRangeEnvelope))) {
+      _scheduleEnhancementRangeRetry(generation, item);
+    }
+  }
+
+  ({int? physicalSlot, CustomEnhancementSlot? customSlot}) _resolveSeriesSlotRef(
+    String slotRef,
+  ) {
+    final service = _enhancementService;
+    final customSlots = service?.preferences.customSlots ?? _customSlots.value;
+    final customMatch = customSlots
+        .where((slot) => slot.id == slotRef)
+        .firstOrNull;
+    if (customMatch != null) {
+      final physical = customMatch.isPurePostProcess
+          ? 0
+          : service?.physicalIndexForCustomSlot(customMatch.id);
+      return (physicalSlot: physical ?? 0, customSlot: customMatch);
+    }
+    final parsedInt = int.tryParse(slotRef);
+    if (parsedInt != null && parsedInt >= 0) {
+      final exists = parsedInt == 0 ||
+          qualityEngine.availableSlots.any(
+            (slot) => slot.slotIndex == parsedInt && !slot.isExperimental,
+          );
+      return (physicalSlot: exists ? parsedInt : 0, customSlot: null);
+    }
+    final lower = slotRef.toLowerCase();
+    for (final preset in EnhancementPreset.values) {
+      if (preset.name.toLowerCase() == lower ||
+          preset.shortLabel.toLowerCase() == lower) {
+        final resolved = service?.physicalIndexForPreset(preset) ??
+            EnhancementPresetResolver.resolveSlot(
+              preset: preset,
+              slots: qualityEngine.availableSlots,
+            ) ??
+            (preset == EnhancementPreset.s0Passthrough ? 0 : null);
+        return (physicalSlot: resolved ?? 0, customSlot: null);
+      }
+    }
+    return (physicalSlot: 0, customSlot: null);
+  }
+
+  Future<void> _applySeriesSlotOverrideRange({
+    required String overrideRef,
+    required int generation,
+    required MediaItem item,
+    required bool retry,
+  }) async {
+    final resolved = _resolveSeriesSlotRef(overrideRef);
+    final custom = resolved.customSlot;
+    final targetSlot = resolved.physicalSlot ?? 0;
+    final needsAi = custom?.requiresAiRuntime ?? (targetSlot != 0);
+    final unlockEnvelope = custom?.unlockRangeEnvelope ?? false;
+
+    final range = needsAi
+        ? await _readSourceRange()
+        : (width: 0, height: 0, fps: 0.0, unknown: true);
+    if (_isStaleEnhancementProbe(generation, item) ||
+        _seriesSlotOverrideRef != overrideRef) {
+      return;
+    }
+    if (retry && needsAi && range.unknown) {
+      _scheduleEnhancementRangeRetry(generation, item);
+      return;
+    }
+
+    final evaluatedRange = needsAi
+        ? EnhancementRangePolicy.evaluate(
+            width: range.width,
+            height: range.height,
+            fps: range.fps,
+          )
+        : EnhancementRangeStatus.unknown;
+    final outOfRange =
+        needsAi && !unlockEnvelope && evaluatedRange == EnhancementRangeStatus.outOfRange;
+
+    if (outOfRange || targetSlot == 0 && custom == null) {
+      await _restorePostProcess();
+      if (_isStaleEnhancementProbe(generation, item)) return;
+      if (qualityEngine.activeSlot != 0) {
+        await switchEngineSlot(
+          0,
+          isCurrent: () => !_isStaleEnhancementProbe(generation, item),
+        );
+      }
+      if (_isStaleEnhancementProbe(generation, item)) return;
+      final preset = outOfRange
+          ? _presetForSlotSpec(_slotSpec(targetSlot))
+          : EnhancementPreset.s0Passthrough;
+      statusNotifier.value = _buildUpdatedEnhancementStatus(
+        activation: outOfRange
+            ? EnhancementActivation.bypassed
+            : EnhancementActivation.ready,
+        requestedPreset: preset,
+        effectivePreset: EnhancementPreset.s0Passthrough,
+        resolvedSlot: 0,
+        bypassReason: outOfRange ? EnhancementBypassReason.sourceOutOfRange : null,
+      );
+      _enforceSpeedLock();
+      return;
+    }
+
+    if (custom != null) {
+      await _postProcess.apply(custom.postProcess);
+      if (_isStaleEnhancementProbe(generation, item)) return;
+      _appliedCustomSlot = custom;
+      if (qualityEngine.activeSlot != targetSlot) {
+        await switchEngineSlot(
+          targetSlot,
+          isCurrent: () => !_isStaleEnhancementProbe(generation, item),
+        );
+      }
+      if (_isStaleEnhancementProbe(generation, item)) return;
+      _activeCustomSlotId.value = custom.id;
+      _activeSlotState.value = _customDisplayIndices[custom.id] ?? targetSlot;
+      _enforceSpeedLock();
+    } else {
+      await _restorePostProcess();
+      if (_isStaleEnhancementProbe(generation, item)) return;
+      if (qualityEngine.activeSlot != targetSlot) {
+        await switchEngineSlot(
+          targetSlot,
+          isCurrent: () => !_isStaleEnhancementProbe(generation, item),
+        );
+      }
+      if (_isStaleEnhancementProbe(generation, item)) return;
+      final preset = _presetForSlotSpec(_slotSpec(targetSlot));
+      statusNotifier.value = _buildUpdatedEnhancementStatus(
+        activation: EnhancementActivation.active,
+        requestedPreset: preset,
+        effectivePreset: preset,
+        resolvedSlot: activeSlot,
+      );
+      _enforceSpeedLock();
+    }
+
+    if (needsAi && !unlockEnvelope && range.unknown) {
       _scheduleEnhancementRangeRetry(generation, item);
     }
   }
@@ -1317,8 +1553,19 @@ class EnhancementCoordinator {
   }
 
   Future<void> handleMediaClosed() async {
+    final hadSeriesOverride =
+        _seriesSlotOverrideRef != null || _needsGlobalSlotRestore;
+    _seriesSlotOverrideRef = null;
+    _needsGlobalSlotRestore = false;
+    await _restorePostProcess();
+    if (_disposed) return;
     final service = _enhancementService;
-    if (service == null || _disposed) return;
+    if (service == null) {
+      if (hadSeriesOverride && activeSlot != _globalBaselineSlot) {
+        await switchEngineSlot(_globalBaselineSlot);
+      }
+      return;
+    }
     final status = await service.handleMediaClosed();
     if (_disposed) return;
     _publishEnhancementStatus(status);

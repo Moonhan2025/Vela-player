@@ -5,12 +5,18 @@ import 'dart:isolate';
 import 'package:flutter/foundation.dart';
 import 'package:vela_core/vela_core.dart';
 
+import '../config/vela_data_dir.dart';
 import '../config/vela_runtime_config.dart';
 import '../danmaku/danmaku_block_rule_store.dart';
 import '../media/local_file_media_source_provider.dart';
+import '../media/local_library/hero_backdrop_builder.dart';
+import '../media/local_library/local_library_scanner.dart';
+import '../media/recent_thumb_cache.dart';
+import '../media/remote/auth/playback_auth_session.dart';
 import '../playback/libmpv_plan_b_player_backend.dart';
 import '../playback/win32_plan_b_surface_host.dart';
 import '../startup/local_startup_service.dart';
+import '../storage/credentials/credential_store.dart';
 import '../ui/vela_toast.dart';
 import 'app_settings_store.dart';
 import 'audio_coordinator.dart';
@@ -20,13 +26,16 @@ import 'desktop_library.dart';
 import 'display_info_coordinator.dart';
 import 'enhancement_coordinator.dart';
 import 'identity_evidence_sink.dart';
+import 'multi_source_playback_coordinator.dart';
 import 'playback_event_coordinator.dart';
 import 'playback_queue_coordinator.dart';
 import 'playback_stage_coordinator.dart';
 import 'player_shutdown_coordinator.dart';
 import 'player_startup_coordinator.dart';
+import 'series_preference_coordinator.dart';
 import 'system_watch_aids_coordinator.dart';
 import 'track_presentation_coordinator.dart';
+import 'workspace_library_coordinator.dart';
 
 Future<MediaEpisodeIdentity?> _identifyLocalMedia(String path) =>
     Isolate.run(() => LocalFileMediaSourceProvider.resolveLocalFileIdentity(path));
@@ -35,6 +44,16 @@ typedef _OpeningWork = ({
   Future<MediaEpisodeIdentity?> identity,
   Future<List<String>>? playlist,
   String? initialDisplayKey,
+});
+
+typedef _MultiSourceOpenContext = ({
+  MediaOpenRequest preResolvedRequest,
+  LogicalEpisodeKey logicalEpisode,
+  SourceItemRef sourceRef,
+  int startPositionMs,
+  void Function(int generation) onGenerationAssigned,
+  SeriesPreference? preloadedPreference,
+  bool suppressFailureUi,
 });
 
 /// Single owner of the media fence, backend transitions and episode evidence.
@@ -72,7 +91,30 @@ class PlaybackSession {
     DanmakuBindingCacheStore? danmakuBindingCache,
     DanmakuAutoLoadCoordinator? danmakuAutoLoad,
     DanmakuBlockRuleStore? danmakuBlockRuleStore,
+    LibraryCatalogRepository? catalogRepository,
+    CredentialStore? credentialStore,
+    VelaDataDir? dataDir,
+    RecentThumbCache? thumbCache,
+    LocalLibraryScanner? localScanner,
+    HeroBackdropBuilder? heroBackdropBuilder,
+    RemoteAdapterFactory? remoteAdapterFactory,
+    ExternalSubtitleMountCallback? externalSubtitleMount,
+    int Function()? watchElapsedMs,
+    DateTime Function()? nowUtc,
   }) {
+    workspaceLibraryCoordinator = WorkspaceLibraryCoordinator(
+      library: library,
+      catalogRepository: catalogRepository,
+      credentialStore: credentialStore,
+      dataDir: dataDir,
+      thumbCache: thumbCache,
+      localScanner: localScanner,
+      heroBackdropBuilder: heroBackdropBuilder,
+      remoteAdapterFactory: remoteAdapterFactory,
+      nowUtc: nowUtc,
+      onSeriesPreferenceUpdated: (seriesId) =>
+          seriesPreferenceCoordinator.refreshIfActive(seriesId),
+    );
     displayInfoCoordinator = DisplayInfoCoordinator(
       historyStore: historyStore,
       searchClient: bangumiSearchClient,
@@ -106,13 +148,18 @@ class PlaybackSession {
       isOpeningBlocked: () => _disposed || enhancementCoordinator.busy,
       attachDroppedFiles: _attachDroppedFiles,
       autoResume: () => _playbackPreferences.value.autoResumeLastPosition,
-      seekToInheritedPosition: (position) => playerBackend.seek(position, exact: true),
+      seekToInheritedPosition: (position) {
+        multiSourcePlaybackCoordinator.markSeekDiscontinuity();
+        return playerBackend.seek(position, exact: true);
+      },
       restoreInheritedSlot: (entry, generation) =>
           enhancementCoordinator.restoreInheritedSlot(entry, generation),
       readPersistableSlot: () => enhancementCoordinator.activeSlotSpec.customSlotId == null
           ? enhancementCoordinator.activeSlot : 0,
       skipNonMainFeatureOnAutoNext: () =>
           _playbackPreferences.value.skipNonMainFeatureOnAutoNext,
+      shouldPersistWatchProgress: () =>
+          multiSourcePlaybackCoordinator.shouldAllowLegacyHistoryPersist,
       onChanged: notifyListeners,
     );
     policy = EnhancementPlaybackPolicy(
@@ -200,6 +247,8 @@ class PlaybackSession {
         open: _currentItemIsOpen,
       ),
       onOpeningSample: _onOpeningSample,
+      onPlaybackStateSample: (generation, state) =>
+          unawaited(multiSourcePlaybackCoordinator.onPlaybackState(generation, state)),
     );
     danmakuSessionCoordinator = DanmakuSessionCoordinator(
       danmakuPipeline: danmakuPipeline,
@@ -221,6 +270,27 @@ class PlaybackSession {
       bindingCache: danmakuBindingCache,
       autoLoad: danmakuAutoLoad,
       blockRuleStore: danmakuBlockRuleStore,
+    );
+    seriesPreferenceCoordinator = SeriesPreferenceCoordinator(
+      workspaceLibrary: workspaceLibraryCoordinator,
+      enhancementCoordinator: enhancementCoordinator,
+      danmakuCoordinator: danmakuSessionCoordinator,
+      trackCoordinator: tracks,
+      readGeneration: () => _generation,
+      isCurrent: isCurrent,
+    );
+    multiSourcePlaybackCoordinator = MultiSourcePlaybackCoordinator(
+      workspaceLibrary: workspaceLibraryCoordinator,
+      playerBackend: playerBackend,
+      openWithContext: _openMediaItemWithContext,
+      closeCurrentSession: closeMedia,
+      pushToast: pushToast,
+      localMediaProvider: mediaProvider is LocalFileMediaSourceProvider
+          ? mediaProvider as LocalFileMediaSourceProvider
+          : null,
+      externalSubtitleMount: externalSubtitleMount,
+      elapsedMs: watchElapsedMs,
+      nowUtc: nowUtc,
     );
     startup = PlayerStartupCoordinator(
       playerBackend: playerBackend,
@@ -263,9 +333,18 @@ class PlaybackSession {
       markClosed: () => _currentItemIsOpen = false,
       busy: () => busy,
       readDrain: readDrain,
-      closeLibrary: library?.close,
+      onBeforeLibraryClose: () =>
+          multiSourcePlaybackCoordinator.finishActiveSession(flushRemote: true),
+      closeLibrary: () async {
+        await workspaceLibraryCoordinator.dispose();
+        if (library != null) await library!.close();
+      },
     );
   }
+
+  late final WorkspaceLibraryCoordinator workspaceLibraryCoordinator;
+  late final SeriesPreferenceCoordinator seriesPreferenceCoordinator;
+  late final MultiSourcePlaybackCoordinator multiSourcePlaybackCoordinator;
 
   late final EnhancementPlaybackPolicy policy;
   late final PlaybackStageCoordinator stage;
@@ -421,19 +500,50 @@ class PlaybackSession {
     bool showToast = true,
   }) => _openMediaItem(item, preferredSlot: preferredSlot, showToast: showToast);
 
-  Future<void> _openMediaItem(
+  Future<bool> _openMediaItemWithContext(
+    MediaItem item, {
+    required MediaOpenRequest preResolvedRequest,
+    required LogicalEpisodeKey logicalEpisode,
+    required SourceItemRef sourceRef,
+    required int startPositionMs,
+    required void Function(int generation) onGenerationAssigned,
+    SeriesPreference? preloadedPreference,
+    int? preferredSlot,
+    bool showToast = true,
+    bool suppressFailureUi = false,
+  }) => _openMediaItem(
+    item,
+    preferredSlot: preferredSlot,
+    showToast: showToast,
+    sourceContext: (
+      preResolvedRequest: preResolvedRequest,
+      logicalEpisode: logicalEpisode,
+      sourceRef: sourceRef,
+      startPositionMs: startPositionMs,
+      onGenerationAssigned: onGenerationAssigned,
+      preloadedPreference: preloadedPreference,
+      suppressFailureUi: suppressFailureUi,
+    ),
+  );
+
+  Future<bool> _openMediaItem(
     MediaItem item, {
     int? preferredSlot,
     bool showToast = true,
     RecentWatchEntry? recent,
     PlaybackQueue? localQueue,
+    _MultiSourceOpenContext? sourceContext,
   }) async {
     if (_disposed || enhancementCoordinator.busy || shutdown.updating || shutdown.closing) {
-      return;
+      return false;
     }
     if (library != null) {
       await startup.ensureHistoryLoaded();
-      if (_disposed || shutdown.updating || shutdown.closing) return;
+      if (_disposed || shutdown.updating || shutdown.closing) return false;
+    }
+    if (sourceContext == null && multiSourcePlaybackCoordinator.hasActiveSession) {
+      await multiSourcePlaybackCoordinator.finishActiveSession(flushRemote: true);
+      if (_disposed || shutdown.updating || shutdown.closing) return false;
     }
     final opening = MediaOpeningState(
       isOpening: true,
@@ -448,13 +558,13 @@ class PlaybackSession {
       _openingMediaNotifier.value = opening;
       final exists = await File(item.locator).exists();
       if (!isCurrent(previous) || !identical(_openingMediaNotifier.value, opening)) {
-        return;
+        return false;
       }
       if (!exists) {
         _finishOpening();
-        if (!isCurrent(previous)) return;
+        if (!isCurrent(previous)) return false;
         pushToast('文件不存在或已移动', subtitle: item.locator, kind: VelaToastKind.error);
-        return;
+        return false;
       }
     }
     policy.cancelHoldCompare();
@@ -463,38 +573,70 @@ class PlaybackSession {
     playbackQueueCoordinator.resetInheritance(hadDirectHistory: hadDirectHistory);
     playbackQueueCoordinator.clearPendingInheritance();
     final generation = _advanceMediaSession();
+    sourceContext?.onGenerationAssigned(generation);
     systemWatchAidsCoordinator.setSleepTimerAction(SleepTimerAction.off);
-    if (!isCurrent(generation)) return;
+    if (!isCurrent(generation)) return false;
     _openingMediaNotifier.value = opening;
-    if (!isCurrent(generation)) return;
+    if (!isCurrent(generation)) return false;
     enhancementCoordinator.resetRangeRetry();
     danmakuSessionCoordinator.cancelLoad();
 
-    if (!isCurrent(generation)) return;
+    if (!isCurrent(generation)) return false;
     // Hash and sibling enumeration overlap the open, but never hold the
     // backend queue while waiting for slow storage.
     _OpeningWork? work;
+    PlaybackConnectionFailure? connectionFailure;
+    var opened = false;
     try {
       await enqueue(() async {
         try {
-          work = await _executeOpen(item, generation, preferredSlot, recent, localQueue);
+          work = await _executeOpen(
+            item,
+            generation,
+            preferredSlot,
+            recent,
+            localQueue,
+            sourceContext,
+          );
+          opened = work != null && _currentItemIsOpen && isCurrent(generation);
+        } on PlaybackConnectionFailure catch (failure) {
+          connectionFailure = failure;
+          if (!isCurrent(generation)) return;
+          if (sourceContext?.suppressFailureUi != true) {
+            _reportOpenFailure(item);
+          }
+          if (!isCurrent(generation)) return;
+          if (!_currentItemIsOpen &&
+              identical(_currentItem, item) &&
+              sourceContext?.suppressFailureUi != true) {
+            // Already inside the queue. Never await a second queued entry.
+            final recovery = _beginClose();
+            await _executeClose(recovery, preserveQueue: true);
+          }
         } catch (_) {
           if (!isCurrent(generation)) return;
-          _reportOpenFailure(item);
+          if (sourceContext?.suppressFailureUi != true) {
+            _reportOpenFailure(item);
+          }
           if (!isCurrent(generation)) return;
-          if (!_currentItemIsOpen && identical(_currentItem, item)) {
+          if (!_currentItemIsOpen &&
+              identical(_currentItem, item) &&
+              sourceContext?.suppressFailureUi != true) {
             // Already inside the queue. Never await a second queued entry.
             final recovery = _beginClose();
             await _executeClose(recovery, preserveQueue: true);
           }
         }
       });
+      if (connectionFailure != null && sourceContext?.suppressFailureUi == true) {
+        throw connectionFailure!;
+      }
       final pending = work;
-      if (pending == null || !isCurrent(generation)) return;
+      if (pending == null || !opened || !isCurrent(generation)) return false;
       if (showToast) {
         pushToast('正在播放', subtitle: item.displayTitle, kind: VelaToastKind.info);
       }
-      if (!isCurrent(generation)) return;
+      if (!isCurrent(generation)) return true;
       // Close/dispose also release the caller (including the serial drop
       // consumer) when filesystem work outlives the episode.
       final cancelled = _cancelMetadata = Completer<void>();
@@ -502,7 +644,7 @@ class PlaybackSession {
         (pending.identity, pending.playlist ?? Future<List<String>?>.value()).wait,
         cancelled.future.then((_) => null),
       ]);
-      if (!isCurrent(generation) || metadata == null) return;
+      if (!isCurrent(generation) || metadata == null) return true;
       _cancelMetadata = null;
       final (resolved, siblings) = metadata;
       // The open command has left the queue. Resume/slot writes are a new
@@ -511,20 +653,39 @@ class PlaybackSession {
         if (!isCurrent(generation)) return;
         if (localQueue != null) {
           playbackQueueCoordinator.setQueue(localQueue, item.locator);
-        } else {
+        } else if (sourceContext == null) {
           playbackQueueCoordinator.setLocalPlaylist(siblings ?? const [], item.locator);
         }
         if (!isCurrent(generation)) return;
         await _evidence!.resolve(resolved, pending.initialDisplayKey);
         if (!isCurrent(generation)) return;
+        if (sourceContext == null) {
+          final resolvedSeriesId =
+              resolved?.series.librarySeriesId ?? resolved?.series.canonicalId;
+          if (resolvedSeriesId != null &&
+              workspaceLibraryCoordinator.currentRepository != null) {
+            await seriesPreferenceCoordinator.prepareForSeries(
+              seriesId: resolvedSeriesId,
+              generation: generation,
+              applyLive: true,
+            );
+          }
+          if (!isCurrent(generation)) return;
+        }
         await playbackQueueCoordinator.persistCurrentWatchProgress(force: true);
         if (!isCurrent(generation)) return;
         danmakuSessionCoordinator.loadForCurrent(item, generation);
         unawaited(enhancementCoordinator.refreshRecommendation(events.telemetry));
         notifyListeners();
       });
+      return true;
+    } on PlaybackConnectionFailure {
+      rethrow;
     } catch (_) {
-      if (isCurrent(generation)) _reportOpenFailure(item);
+      if (isCurrent(generation) && sourceContext?.suppressFailureUi != true) {
+        _reportOpenFailure(item);
+      }
+      return false;
     } finally {
       if (isCurrent(generation) && identical(_openingMediaNotifier.value, opening)) {
         _finishOpening();
@@ -546,6 +707,7 @@ class PlaybackSession {
     int? preferredSlot,
     RecentWatchEntry? recent,
     PlaybackQueue? localQueue,
+    _MultiSourceOpenContext? sourceContext,
   ) async {
     final provider = mediaProvider;
     final localProvider = provider is LocalFileMediaSourceProvider &&
@@ -556,6 +718,22 @@ class PlaybackSession {
 
     await playbackQueueCoordinator.persistCurrentWatchProgress(force: true);
     if (!isCurrent(generation)) return null;
+
+    if (sourceContext != null) {
+      await seriesPreferenceCoordinator.prepareForSeries(
+        seriesId: sourceContext.logicalEpisode.resolvedSeriesId,
+        generation: generation,
+        preloadedPreference: sourceContext.preloadedPreference,
+        applyLive: false,
+      );
+    } else {
+      await seriesPreferenceCoordinator.resetToGlobalDefaults(
+        generation,
+        applyLive: false,
+      );
+    }
+    if (!isCurrent(generation)) return null;
+
     _currentItemIsOpen = false;
     _evidence = IdentityEvidenceSink(
       item: item,
@@ -614,11 +792,13 @@ class PlaybackSession {
     final slot = recent != null
         ? enhancementCoordinator.resumeSlotFor(recent)
         : preferredSlot;
-    final resolved = localProvider?.resolveLocalPlaybackStart(item) ??
+    final resolved = sourceContext?.preResolvedRequest ??
+        localProvider?.resolveLocalPlaybackStart(item) ??
         await provider.resolvePlayable(item);
     if (!isCurrent(generation)) return null;
     final preferences = _playbackPreferences.value;
-    final request = item.kind == MediaSourceKind.localFile &&
+    final request = sourceContext == null &&
+            item.kind == MediaSourceKind.localFile &&
             !preferences.autoResumeLastPosition
         ? MediaOpenRequest(
             uri: resolved.uri,
@@ -631,7 +811,9 @@ class PlaybackSession {
     if (!isCurrent(generation)) return null;
     final backend = playerBackend;
     if (backend is LibmpvPlanBPlayerBackend) {
-      await backend.setPreferredTrackLanguages(preferences);
+      await backend.setPreferredTrackLanguages(
+        tracks.effectiveTrackLanguagePreferences(preferences),
+      );
     }
     if (!isCurrent(generation)) return null;
 
@@ -678,6 +860,9 @@ class PlaybackSession {
     policy.enforceSpeedLock();
     await enhancementCoordinator.applyAfterOpen();
     if (isCurrent(generation)) policy.enforceSpeedLock();
+    if (sourceContext != null && isCurrent(generation)) {
+      unawaited(multiSourcePlaybackCoordinator.onMediaOpened(generation));
+    }
     return (identity: identity, playlist: playlist, initialDisplayKey: initialDisplayKey);
   }
 
@@ -699,6 +884,7 @@ class PlaybackSession {
       if (!hasCurrentMedia(generation)) return;
       events.resetCompletion();
       events.syncClock(Duration.zero);
+      multiSourcePlaybackCoordinator.markSeekDiscontinuity();
       await playerBackend.seek(Duration.zero, exact: true);
       if (!hasCurrentMedia(generation)) return;
       if (!_playbackState.isPlaying) {
@@ -740,6 +926,12 @@ class PlaybackSession {
     StackTrace? failureStack;
     for (final release in <Future<void> Function()>[
       () => playbackQueueCoordinator.persistCurrentWatchProgress(force: true),
+      () async {
+        _currentItemIsOpen = false;
+      },
+      () => multiSourcePlaybackCoordinator.finishActiveSession(
+        flushRemote: !preserveQueue,
+      ),
       if (startup.initialized) ...[
         playerBackend.stop,
         tracks.clearPresentation,
@@ -754,6 +946,8 @@ class PlaybackSession {
         failureStack ??= stack;
       }
     }
+    if (!isCurrent(generation)) return;
+    await seriesPreferenceCoordinator.resetToGlobalDefaults(generation);
     if (!isCurrent(generation)) return;
     playbackQueueCoordinator.clearPendingInheritance();
     events.syncClock(Duration.zero, reset: true);
@@ -811,6 +1005,9 @@ class PlaybackSession {
     events.dispose();
     // Shutdown takes the last progress snapshot before releasing the queue.
     shutdown.dispose();
+    multiSourcePlaybackCoordinator.dispose();
+    seriesPreferenceCoordinator.dispose();
+    unawaited(workspaceLibraryCoordinator.dispose());
     _currentItemIsOpen = false;
     _evidence = null;
     tracks.dispose();

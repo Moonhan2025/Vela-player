@@ -60,6 +60,77 @@ class TrackPresentationCoordinator {
   final _subDelaySeconds = ValueNotifier(0.0);
   final _manuallySelectedTracks = <TrackType>{};
   final _appliedTrackMemory = <TrackType>{};
+  String? _seriesAudioLanguage;
+  String? _seriesSubtitleLanguage;
+  int? _seriesSubtitleDelayMs;
+  double? _seriesSubtitleScale;
+
+  void setSeriesPreferences(SeriesPreference? pref) {
+    _seriesAudioLanguage = _cleanLang(pref?.audioLanguage);
+    _seriesSubtitleLanguage = _cleanLang(pref?.subtitleLanguage);
+    _seriesSubtitleDelayMs = pref?.subtitleDelayMs;
+    _seriesSubtitleScale = pref?.subtitleScale;
+  }
+
+  static String? _cleanLang(String? raw) {
+    final trimmed = raw?.trim();
+    return (trimmed == null || trimmed.isEmpty) ? null : trimmed;
+  }
+
+  /// Ephemerally injects per-series track languages ahead of global defaults
+  /// without modifying [AppSettingsStore].
+  PlaybackPreferences effectiveTrackLanguagePreferences(
+    PlaybackPreferences global,
+  ) {
+    if (_seriesAudioLanguage == null && _seriesSubtitleLanguage == null) {
+      return global;
+    }
+    return global.copyWith(
+      preferredAudioLanguages: _seriesAudioLanguage == null
+          ? null
+          : <String>[
+              ..._expandLanguageTags(_seriesAudioLanguage!),
+              ...global.preferredAudioLanguages,
+            ],
+      preferredSubtitleLanguages: _seriesSubtitleLanguage == null
+          ? null
+          : <String>[
+              ..._expandLanguageTags(_seriesSubtitleLanguage!),
+              ...global.preferredSubtitleLanguages,
+            ],
+    );
+  }
+
+  Future<void> applyLiveSeriesPreferences(
+    SeriesPreference? pref,
+    int generation,
+  ) async {
+    final prevAudio = _seriesAudioLanguage;
+    final prevSub = _seriesSubtitleLanguage;
+    setSeriesPreferences(pref);
+    if (prevAudio != _seriesAudioLanguage) {
+      _appliedTrackMemory.remove(TrackType.audio);
+    }
+    if (prevSub != _seriesSubtitleLanguage) {
+      _appliedTrackMemory.remove(TrackType.subtitle);
+    }
+    if (!isCurrent(generation)) return;
+    final config = preferences.value.subtitlePresentation;
+    final effectiveScale = _seriesSubtitleScale ?? config.scale;
+    await _setSubtitleProperty('sub-scale', '$effectiveScale');
+    if (!isCurrent(generation)) return;
+    await resetEngineDelays(generation);
+    if (!isCurrent(generation)) return;
+    final backend = playerBackend;
+    if (backend is LibmpvPlanBPlayerBackend) {
+      await backend.setPreferredTrackLanguages(
+        effectiveTrackLanguagePreferences(preferences.value),
+      );
+    }
+    if (isCurrent(generation) && isOpen()) {
+      await restoreSeriesTracks(generation);
+    }
+  }
   ValueListenable<String?> get secondarySubtitleTrackIdNotifier =>
       _secondarySubtitleTrackId;
   ValueListenable<double> get subDelaySecondsListenable => _subDelaySeconds;
@@ -148,9 +219,10 @@ class TrackPresentationCoordinator {
 
   Future<void> prepareSubtitlePresentation(MediaItem item, int generation) async {
     final config = preferences.value.subtitlePresentation;
+    final effectiveScale = _seriesSubtitleScale ?? config.scale;
     await _writeSecondarySubtitleTrack(null);
     for (final (name, value) in [
-      ('sub-scale', '${config.scale}'),
+      ('sub-scale', '$effectiveScale'),
       ('sub-pos', '${config.verticalPos}'),
       ('sub-fonts-dir', await _siblingFontsDirectory(item, config)),
     ]) {
@@ -249,10 +321,18 @@ class TrackPresentationCoordinator {
   }
 
   Future<void> resetEngineDelays(int generation) async {
-    _subDelaySeconds.value = 0;
+    final seriesDelayMs = _seriesSubtitleDelayMs;
+    final clampedSeconds = seriesDelayMs == null
+        ? 0.0
+        : (seriesDelayMs / 1000.0).clamp(-30.0, 30.0).toDouble();
+    final effectiveSeconds = clampedSeconds == 0 ? 0.0 : clampedSeconds;
+    _subDelaySeconds.value = effectiveSeconds;
     if (!isCurrent(generation)) return;
     try {
-      await playerBackend.setEngineProperty('sub-delay', '0');
+      await playerBackend.setEngineProperty(
+        'sub-delay',
+        effectiveSeconds == 0 ? '0' : effectiveSeconds.toString(),
+      );
     } catch (_) {
       // Subtitle delay overrides are optional on alternate backends.
     }
@@ -398,6 +478,47 @@ class TrackPresentationCoordinator {
   Future<void> restoreSeriesTracks(int generation) async {
     final item = readItem();
     if (item == null || !isCurrent(generation)) return;
+    final tracks = playerBackend.currentState.tracks;
+
+    Future<bool> applySeriesLanguage(TrackType type, String? preferredLang) async {
+      if (preferredLang == null) return false;
+      if (_manuallySelectedTracks.contains(type) ||
+          _appliedTrackMemory.contains(type)) {
+        return true;
+      }
+      final normalized = preferredLang.trim().toLowerCase();
+      if (type == TrackType.subtitle &&
+          const {'no', 'off', 'none'}.contains(normalized)) {
+        _appliedTrackMemory.add(type);
+        try {
+          await playerBackend.selectTrack(TrackType.subtitle, 'no');
+        } catch (_) {}
+        return true;
+      }
+      if (tracks.isEmpty) return true;
+      final match = _findTrackForLanguage(tracks, type, normalized);
+      if (match != null) {
+        _appliedTrackMemory.add(type);
+        try {
+          if (!match.isSelected) {
+            await playerBackend.selectTrack(type, match.id);
+          }
+        } catch (_) {}
+      }
+      return true;
+    }
+
+    final audioHandled = await applySeriesLanguage(
+      TrackType.audio,
+      _seriesAudioLanguage,
+    );
+    if (!isCurrent(generation)) return;
+    final subHandled = await applySeriesLanguage(
+      TrackType.subtitle,
+      _seriesSubtitleLanguage,
+    );
+    if (!isCurrent(generation) || (audioHandled && subHandled)) return;
+
     final key = _trackSeriesKey(item);
     final memory = settings.seriesTrackMemory
         .where((entry) => entry.seriesKey == key)
@@ -407,6 +528,10 @@ class TrackPresentationCoordinator {
     var usedMemory = false;
     for (final type in [TrackType.audio, TrackType.subtitle]) {
       if (!isCurrent(generation)) break;
+      if ((type == TrackType.audio && audioHandled) ||
+          (type == TrackType.subtitle && subHandled)) {
+        continue;
+      }
       if (_manuallySelectedTracks.contains(type) || _appliedTrackMemory.contains(type)) {
         continue;
       }
@@ -414,7 +539,6 @@ class TrackPresentationCoordinator {
           ? memory.audioTrackHint
           : memory.subtitleTrackHint;
       if (hint == null) continue;
-      final tracks = playerBackend.currentState.tracks;
       final match = tracks.where((track) =>
           track.type == type && _trackHint(track) == hint).firstOrNull;
       final id = hint == 'no' ? 'no' : match?.id;
@@ -430,6 +554,45 @@ class TrackPresentationCoordinator {
     if (usedMemory && isCurrent(generation)) {
       await settings.rememberSeriesTracks(key);
     }
+  }
+
+  static List<String> _expandLanguageTags(String raw) {
+    final normalized = raw.trim().toLowerCase();
+    return switch (normalized) {
+      'ja' || 'jpn' || 'jp' => const ['jpn', 'ja'],
+      'zh' || 'zho' || 'chi' => const ['chs', 'zh-Hans', 'zho', 'chi', 'zh'],
+      'chs' || 'zh-hans' || 'sc' => const ['chs', 'zh-Hans', 'sc', 'zho', 'zh'],
+      'cht' || 'zh-hant' || 'tc' => const ['cht', 'zh-Hant', 'tc', 'zho', 'zh'],
+      'en' || 'eng' => const ['eng', 'en'],
+      _ => <String>[raw.trim()],
+    };
+  }
+
+  static TrackInfo? _findTrackForLanguage(
+    List<TrackInfo> tracks,
+    TrackType type,
+    String normalizedLang,
+  ) {
+    final tags = _expandLanguageTags(
+      normalizedLang,
+    ).map((t) => t.toLowerCase()).toSet();
+    for (final track in tracks) {
+      if (track.type != type) continue;
+      final lang = track.language?.trim().toLowerCase() ?? '';
+      if (lang.isNotEmpty &&
+          (tags.contains(lang) ||
+              tags.any((tag) => lang.startsWith('$tag-')))) {
+        return track;
+      }
+    }
+    for (final track in tracks) {
+      if (track.type != type) continue;
+      final title = track.title?.trim().toLowerCase() ?? '';
+      if (title.isNotEmpty && tags.any(title.contains)) {
+        return track;
+      }
+    }
+    return null;
   }
 
   Future<void> selectTrack(TrackType type, String id) {

@@ -31,6 +31,10 @@ final class DesktopLibrary {
   LocalWatchHistoryStore get history => _history;
   DiskDanmakuBindingStore get bindings => _bindings;
   SqliteLibraryRepository? _repository;
+  LibraryCatalogRepository? get catalogRepository =>
+      _closing == null ? _repository : null;
+  SqliteLibraryRepository? get repository =>
+      _closing == null ? _repository : null;
   VelaProfileBackupService? _backup;
   VelaProfileBackupService? get backup => _closing == null ? _backup : null;
   Future<void>? _loading;
