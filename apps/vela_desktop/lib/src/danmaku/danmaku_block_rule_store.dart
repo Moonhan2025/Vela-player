@@ -44,22 +44,44 @@ final class DanmakuBlockRuleStore {
   Future<DanmakuRegexValidationResult> addRule({
     required String pattern,
     bool isRegex = false,
+    DanmakuBlockRuleKind? kind,
+    double similarityThreshold = DanmakuBlockRule.defaultSimilarityThreshold,
     String note = '',
   }) async {
-    final text = isRegex ? pattern : pattern.trim();
-    var result = isRegex
-        ? validateDanmakuRegex(text)
-        : text.isEmpty
-            ? const DanmakuRegexValidationResult(
-                isValid: false,
-                errorMessage: '请输入屏蔽关键词',
-              )
-            : const DanmakuRegexValidationResult(isValid: true);
-    if (!result.isValid) return result;
+    final outcome = await addRuleWithId(
+      pattern: pattern,
+      isRegex: isRegex,
+      kind: kind,
+      similarityThreshold: similarityThreshold,
+      note: note,
+    );
+    return outcome.result;
+  }
 
+  /// Adds a keyword, regex, or [DanmakuBlockRuleKind.similar] rule and returns
+  /// both the validation outcome and the newly created `ruleId` (or `null` when
+  /// rejected or duplicated).
+  Future<({DanmakuRegexValidationResult result, String? ruleId})> addRuleWithId({
+    required String pattern,
+    bool isRegex = false,
+    DanmakuBlockRuleKind? kind,
+    double similarityThreshold = DanmakuBlockRule.defaultSimilarityThreshold,
+    String note = '',
+  }) async {
+    final effectiveKind = kind ??
+        (isRegex ? DanmakuBlockRuleKind.regex : DanmakuBlockRuleKind.keyword);
+    final text = _normalizePatternForKind(pattern, effectiveKind);
+    var result = _validatePatternForKind(text, effectiveKind);
+    if (!result.isValid) {
+      return (result: result, ruleId: null);
+    }
+
+    String? createdId;
     await _update((config) {
-      final key = _ruleKey(text, isRegex);
-      if (config.rules.any((rule) => _ruleKey(rule.pattern, rule.isRegex) == key)) {
+      final key = _ruleKey(text, effectiveKind);
+      if (config.rules.any(
+        (rule) => _ruleKey(rule.pattern, rule.kind) == key,
+      )) {
         result = const DanmakuRegexValidationResult(
           isValid: false,
           errorMessage: '已存在相同的屏蔽规则',
@@ -72,12 +94,21 @@ final class DanmakuBlockRuleStore {
       while (ids.contains('rule-$serial')) {
         serial++;
       }
+      final ruleId = 'rule-$serial';
+      createdId = ruleId;
       return config.copyWith(rules: [
         ...config.rules,
-        DanmakuBlockRule(id: 'rule-$serial', pattern: text, isRegex: isRegex, note: note),
+        DanmakuBlockRule(
+          id: ruleId,
+          pattern: text,
+          isRegex: effectiveKind == DanmakuBlockRuleKind.regex,
+          kind: effectiveKind,
+          similarityThreshold: similarityThreshold,
+          note: note,
+        ),
       ]);
     });
-    return result;
+    return (result: result, ruleId: result.isValid ? createdId : null);
   }
 
   Future<void> toggleRule(String id, bool enabled) => _update((config) {
@@ -87,12 +118,9 @@ final class DanmakuBlockRuleStore {
     ]);
   });
 
-  Future<void> removeRule(String id) => _update((config) {
-    return config.copyWith(rules: [
-      for (final rule in config.rules)
-        if (rule.id != id) rule,
-    ]);
-  });
+  /// Removes only the rule with exact [id], preserving any rules added after it.
+  Future<void> removeRule(String id) =>
+      _update((config) => config.removeRuleById(id));
 
   Future<void> replaceConfig(DanmakuBlockListConfig config) {
     final normalized = _normalize(config);
@@ -116,17 +144,65 @@ final class DanmakuBlockRuleStore {
     return next;
   }
 
-  static (String, bool) _ruleKey(String pattern, bool isRegex) =>
-      (isRegex ? pattern : pattern.toLowerCase(), isRegex);
+  static String _normalizePatternForKind(
+    String pattern,
+    DanmakuBlockRuleKind kind,
+  ) =>
+      switch (kind) {
+        DanmakuBlockRuleKind.regex => pattern,
+        DanmakuBlockRuleKind.keyword => pattern.trim(),
+        DanmakuBlockRuleKind.similar => stripDanmakuMergeSuffix(pattern),
+      };
+
+  static DanmakuRegexValidationResult _validatePatternForKind(
+    String text,
+    DanmakuBlockRuleKind kind,
+  ) {
+    switch (kind) {
+      case DanmakuBlockRuleKind.regex:
+        return validateDanmakuRegex(text);
+      case DanmakuBlockRuleKind.keyword:
+        return text.isEmpty
+            ? const DanmakuRegexValidationResult(
+                isValid: false,
+                errorMessage: '请输入屏蔽关键词',
+              )
+            : const DanmakuRegexValidationResult(isValid: true);
+      case DanmakuBlockRuleKind.similar:
+        return text.isEmpty || DanmakuDeduplicator.normalizeNear(text).isEmpty
+            ? const DanmakuRegexValidationResult(
+                isValid: false,
+                errorMessage: '请输入屏蔽关键词',
+              )
+            : const DanmakuRegexValidationResult(isValid: true);
+    }
+  }
+
+  static (String, DanmakuBlockRuleKind) _ruleKey(
+    String pattern,
+    DanmakuBlockRuleKind kind,
+  ) =>
+      switch (kind) {
+        DanmakuBlockRuleKind.regex => (pattern, DanmakuBlockRuleKind.regex),
+        DanmakuBlockRuleKind.keyword =>
+          (pattern.toLowerCase(), DanmakuBlockRuleKind.keyword),
+        DanmakuBlockRuleKind.similar => (
+          DanmakuDeduplicator.normalizeNear(stripDanmakuMergeSuffix(pattern)),
+          DanmakuBlockRuleKind.similar,
+        ),
+      };
 
   static DanmakuBlockListConfig _normalize(DanmakuBlockListConfig config) {
-    final seen = <(String, bool)>{};
+    final seen = <(String, DanmakuBlockRuleKind)>{};
     final rules = <DanmakuBlockRule>[];
     for (final rule in config.rules) {
-      final trimmed = rule.pattern.trim();
-      if (trimmed.isEmpty) continue;
-      final pattern = rule.isRegex ? rule.pattern : trimmed;
-      if (seen.add(_ruleKey(pattern, rule.isRegex))) {
+      final pattern = _normalizePatternForKind(rule.pattern, rule.kind);
+      if (pattern.trim().isEmpty) continue;
+      if (rule.kind == DanmakuBlockRuleKind.similar &&
+          DanmakuDeduplicator.normalizeNear(pattern).isEmpty) {
+        continue;
+      }
+      if (seen.add(_ruleKey(pattern, rule.kind))) {
         rules.add(rule.copyWith(pattern: pattern));
       }
     }

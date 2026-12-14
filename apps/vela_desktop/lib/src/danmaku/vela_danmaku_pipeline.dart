@@ -1,27 +1,112 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
 
 import '../app/app_settings_store.dart';
 import '../config/vela_data_dir.dart';
+import '../storage/file_offline_danmaku_archive.dart';
 import 'danmaku_block_rule_store.dart';
 import 'danmaku_parser.dart';
 import 'danmaku_style.dart';
 import 'danmu_api_sidecar_client.dart';
 
+/// Four-dimensional version fence guarding every async danmaku writeback.
+@immutable
+final class DanmakuVersionFence {
+  const DanmakuVersionFence({
+    required this.sessionGeneration,
+    required this.bindingRevision,
+    required this.sourceRevision,
+    required this.archiveEpoch,
+  });
+
+  final int sessionGeneration;
+  final int bindingRevision;
+  final int sourceRevision;
+  final int archiveEpoch;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is DanmakuVersionFence &&
+          sessionGeneration == other.sessionGeneration &&
+          bindingRevision == other.bindingRevision &&
+          sourceRevision == other.sourceRevision &&
+          archiveEpoch == other.archiveEpoch;
+
+  @override
+  int get hashCode => Object.hash(
+    sessionGeneration,
+    bindingRevision,
+    sourceRevision,
+    archiveEpoch,
+  );
+}
+
+/// 5-state SWR decision produced after inspecting offline archives.
+enum OfflineArchiveRestoreStatus {
+  freshComplete,
+  staleComplete,
+  partial,
+  missOrCorrupted,
+  allSourcesDisabled,
+}
+
+/// Summary of Phase 1 offline archive restoration for an episode.
+@immutable
+final class OfflineArchiveRestoreDecision {
+  const OfflineArchiveRestoreDecision({
+    required this.status,
+    required this.bindingKey,
+    required this.restoredSourceIds,
+    required this.freshSourceIds,
+    required this.staleSourceIds,
+    required this.missingEnabledSourceIds,
+    required this.corruptedSourceIds,
+    required this.disabledSourceIds,
+    required this.needsFirstScreenRemote,
+    required this.shouldOpportunisticallyRefresh,
+  });
+
+  final OfflineArchiveRestoreStatus status;
+  final DanmakuBindingKey bindingKey;
+  final Set<String> restoredSourceIds;
+  final Set<String> freshSourceIds;
+  final Set<String> staleSourceIds;
+  final Set<String> missingEnabledSourceIds;
+  final Set<String> corruptedSourceIds;
+  final Set<String> disabledSourceIds;
+  final bool needsFirstScreenRemote;
+  final bool shouldOpportunisticallyRefresh;
+}
+
+/// Optional fetcher hook for multi-source partial/SWR remote refresh.
+typedef ExternalDanmakuSourceFetcher = Future<DanmuMatchFetchResult?> Function(
+  String sourceId, {
+  required String episodeKey,
+  required String mediaCanonicalId,
+  Duration? timeoutOverride,
+});
+
 class _DanmakuSourceBucket {
   _DanmakuSourceBucket({
     required this.info,
     required this.rawComments,
+    this.platformId,
+    this.canonicalTargetKey,
   });
 
   DanmakuSourceInfo info;
   final List<DanmakuComment> rawComments;
   int? manualOffsetMs;
+  String? platformId;
+  String? canonicalTargetKey;
 
   void setInfo({Duration? offset, bool? enabled, int? commentCount, String? label}) {
     info = DanmakuSourceInfo(
@@ -44,7 +129,18 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
     this.runtimeSettings,
     String? userDanmakuDir,
     this._blockRuleStore,
-  }) : _userDanmakuDir = userDanmakuDir ?? defaultUserDanmakuDir() {
+    this._offlineArchive,
+    DateTime Function()? clock,
+    this._offlineArchiveTtl = kDefaultOfflineArchiveTtl,
+    int offlineArchiveMaxBytes = kDefaultOfflineArchiveMaxBytes,
+    this._expectedExternalSourceIdsProvider,
+    this._externalSourceFetcher,
+  }) : _userDanmakuDir = userDanmakuDir ?? defaultUserDanmakuDir(),
+       _clock = clock ?? DateTime.now,
+       _offlineArchiveMaxBytes =
+           offlineArchiveMaxBytes > 0
+               ? offlineArchiveMaxBytes
+               : kDefaultOfflineArchiveMaxBytes {
     _blockRuleStore?.configListenable.addListener(_handleBlockRulesChanged);
   }
 
@@ -54,6 +150,12 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
   final AppSettingsStore? runtimeSettings;
   final DanmakuBlockRuleStore? _blockRuleStore;
   final String _userDanmakuDir;
+  final OfflineDanmakuArchive? _offlineArchive;
+  final DateTime Function() _clock;
+  final Duration _offlineArchiveTtl;
+  int _offlineArchiveMaxBytes;
+  final List<String> Function()? _expectedExternalSourceIdsProvider;
+  final ExternalDanmakuSourceFetcher? _externalSourceFetcher;
   final StreamController<List<DanmakuSourceInfo>> _sourcesController =
       StreamController<List<DanmakuSourceInfo>>.broadcast();
 
@@ -86,6 +188,23 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
   bool? _playbackAllowsRemote;
   bool _lowMemoryMode = false;
   int _episodeRevision = 0;
+  int _sessionGeneration = 0;
+  int _bindingRevision = 0;
+  int _sourceRevision = 0;
+  int _archiveEpoch = 0;
+  String? _activeEpisodeKey;
+  String? _activeMediaCanonicalId;
+  final Set<String> _activeArchiveHashes = <String>{};
+  final Map<String, OfflineDanmakuIndexEntry> _restoredArchiveEntries =
+      <String, OfflineDanmakuIndexEntry>{};
+  final Map<String, bool> _sourceEnabledStates = <String, bool>{};
+  final Map<String, Future<void>> _inFlightSourceFetches =
+      <String, Future<void>>{};
+  OfflineArchiveRestoreDecision? _lastRestoreDecision;
+  Duration? _firstTimelinePublishedDuration;
+  int _firstScreenRemoteRequestCount = 0;
+  int _opportunisticRefreshCount = 0;
+  int _debugTimelineRebuildCount = 0;
   ({String episodeKey, DanmuMatchFetchResult result})? _cachedRemote;
 
   static String defaultUserDanmakuDir() {
@@ -165,11 +284,139 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
 
   String? get lastMatchedBangumiTitle => _lastMatchedBangumiTitle;
 
+  OfflineDanmakuArchive? get offlineArchive => _offlineArchive;
+
+  bool get hasOfflineArchive => _offlineArchive != null;
+
+  DanmakuVersionFence get currentFence => DanmakuVersionFence(
+    sessionGeneration: _sessionGeneration,
+    bindingRevision: _bindingRevision,
+    sourceRevision: _sourceRevision,
+    archiveEpoch: _archiveEpoch,
+  );
+
+  bool matchesFence(DanmakuVersionFence fence) =>
+      !_disposed &&
+      fence.sessionGeneration == _sessionGeneration &&
+      fence.bindingRevision == _bindingRevision &&
+      fence.sourceRevision == _sourceRevision &&
+      fence.archiveEpoch == _archiveEpoch;
+
+  int advanceSessionGeneration() {
+    _activeEpisodeKey = null;
+    _activeMediaCanonicalId = null;
+    _activeArchiveHashes.clear();
+    _restoredArchiveEntries.clear();
+    _lastRestoreDecision = null;
+    return ++_sessionGeneration;
+  }
+
+  int advanceBindingRevision() => ++_bindingRevision;
+
+  int advanceSourceRevision() => ++_sourceRevision;
+
+  int advanceArchiveEpoch() => ++_archiveEpoch;
+
+  OfflineArchiveRestoreDecision? get lastRestoreDecision =>
+      _lastRestoreDecision;
+
+  Duration? get firstTimelinePublishedDuration =>
+      _firstTimelinePublishedDuration;
+
+  int get firstScreenRemoteRequestCount => _firstScreenRemoteRequestCount;
+
+  int get opportunisticRefreshCount => _opportunisticRefreshCount;
+
+  int get offlineArchiveMaxBytes => _offlineArchiveMaxBytes;
+
+  @visibleForTesting
+  int get debugTimelineRebuildCount => _debugTimelineRebuildCount;
+
+  bool isSourceEnabled(String sourceId) => _sourceEnabledStates[sourceId] ?? true;
+
+  /// Applies persisted `danmakuSourceStates` toggles into memory without
+  /// touching offline archive bodies.
+  void applySourceStates(List<DanmakuSourceStateEntry> entries) {
+    var changed = false;
+    for (final entry in entries) {
+      final key = entry.sourceKey.trim();
+      if (key.isEmpty) continue;
+      if (_sourceEnabledStates[key] != entry.enabled) {
+        _sourceEnabledStates[key] = entry.enabled;
+        changed = true;
+      }
+      final bucket = _sources[key];
+      if (bucket != null && bucket.info.enabled != entry.enabled) {
+        bucket.setInfo(enabled: entry.enabled);
+        changed = true;
+      }
+    }
+    if (changed) {
+      _sourceRevision++;
+      if (_sources.isNotEmpty) {
+        _rebuildMergedTimeline();
+        _emitSources();
+      }
+    }
+  }
+
+  Future<OfflineDanmakuArchiveStats> getOfflineArchiveStats() async {
+    final archive = _offlineArchive;
+    if (archive is OfflineDanmakuArchiveManagement) {
+      return archive.stats(maxBytes: _offlineArchiveMaxBytes);
+    }
+    return OfflineDanmakuArchiveStats(
+      uniqueBodyCount: 0,
+      indexEntryCount: 0,
+      uniquePhysicalBytes: 0,
+      totalCommentCount: 0,
+      maxBytes: _offlineArchiveMaxBytes,
+    );
+  }
+
+  Future<void> clearOfflineArchive({bool protectActive = false}) async {
+    _archiveEpoch++;
+    final protected = protectActive
+        ? Set<String>.of(_activeArchiveHashes)
+        : const <String>{};
+    if (!protectActive) {
+      _activeArchiveHashes.clear();
+      _restoredArchiveEntries.clear();
+    }
+    final archive = _offlineArchive;
+    if (archive is OfflineDanmakuArchiveManagement) {
+      await archive.clearAll(protectedSha256: protected);
+    }
+  }
+
+  Future<void> setOfflineArchiveMaxBytes(int maxBytes) async {
+    if (maxBytes <= 0) return;
+    final clamped = maxBytes > kMaxOfflineArchiveMaxBytes
+        ? kMaxOfflineArchiveMaxBytes
+        : maxBytes;
+    _offlineArchiveMaxBytes = clamped;
+    await _maybeEvictToLimit();
+  }
+
   void updateMediaDuration(Duration duration) {
     if (duration <= Duration.zero || duration == _mediaDuration) return;
     _mediaDuration = duration;
     _recomputeHeatmap();
     _bumpTimelineRevision();
+  }
+
+  String? _pendingMediaCanonicalId;
+  Iterable<String>? _pendingExpectedSourceIds;
+
+  /// Primes the logical media identity and expected external source IDs for the
+  /// upcoming [loadLocalOnly] / [loadForEpisode] call without changing their
+  /// backward-compatible method signatures.
+  void prepareEpisodeContext({
+    String? mediaCanonicalId,
+    Iterable<String>? expectedSourceIds,
+  }) {
+    _pendingMediaCanonicalId = mediaCanonicalId;
+    _pendingExpectedSourceIds = expectedSourceIds;
   }
 
   @override
@@ -185,42 +432,131 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
     Duration? mediaDuration,
     bool querySidecarApi = true,
     List<String> extraTitles = const <String>[],
+  }) =>
+      loadEpisodeWithArchive(
+        episodeKey: episodeKey,
+        localSidecarPath: localSidecarPath,
+        mediaTitle: mediaTitle,
+        episodeNumber: episodeNumber,
+        heatmapSegments: heatmapSegments,
+        fileNameForMatch: fileNameForMatch,
+        fileHash16Mb: fileHash16Mb,
+        fileSizeBytes: fileSizeBytes,
+        mediaDuration: mediaDuration,
+        querySidecarApi: querySidecarApi,
+        extraTitles: extraTitles,
+      );
+
+  /// Archive-aware variant of [loadForEpisode] that accepts explicit
+  /// [mediaCanonicalId] and [expectedSourceIds].
+  Future<DanmakuLoadResult> loadEpisodeWithArchive({
+    required String episodeKey,
+    String? mediaCanonicalId,
+    String? localSidecarPath,
+    String? mediaTitle,
+    int? episodeNumber,
+    int heatmapSegments = 120,
+    String? fileNameForMatch,
+    String? fileHash16Mb,
+    int fileSizeBytes = 0,
+    Duration? mediaDuration,
+    bool querySidecarApi = true,
+    List<String> extraTitles = const <String>[],
+    Iterable<String>? expectedSourceIds,
   }) async {
+    final stopwatch = Stopwatch()..start();
     final revision = ++_episodeRevision;
-    await _loadEpisodeFiles(
-      revision,
+    final sessionGen = ++_sessionGeneration;
+    final primedCanonicalId = _pendingMediaCanonicalId;
+    final primedExpected = _pendingExpectedSourceIds;
+    _pendingMediaCanonicalId = null;
+    _pendingExpectedSourceIds = null;
+    final effectiveCanonicalId = _normalizeCanonicalId(
+      mediaCanonicalId ?? primedCanonicalId,
       episodeKey,
+    );
+    final fence = DanmakuVersionFence(
+      sessionGeneration: sessionGen,
+      bindingRevision: _bindingRevision,
+      sourceRevision: _sourceRevision,
+      archiveEpoch: _archiveEpoch,
+    );
+    final restore = await _loadEpisodeFiles(
+      revision,
+      fence,
+      episodeKey,
+      effectiveCanonicalId,
       localSidecarPath,
       heatmapSegments,
       mediaDuration,
+      expectedSourceIds: expectedSourceIds ?? primedExpected,
     );
-    if (!_isCurrentEpisode(revision)) return _discardedLoad(episodeKey);
+    if (!_isCurrentLoad(revision, fence)) return _discardedLoad(episodeKey);
 
-    // 3. Query out-of-process `danmu_api` HTTP sidecar (if running / configured).
-    final client = _sidecarClient;
-    if (querySidecarApi && client != null && canQuerySidecar) {
-      final ok = await ensureSidecarAvailable();
-      if (ok && _isCurrentEpisode(revision)) {
-        final matched = await client.matchAndFetch(
-          sourceId: 'danmu_api',
+    _rebuildMergedTimeline();
+    _emitSources();
+    _firstTimelinePublishedDuration = stopwatch.elapsed;
+    _scheduleTouchRestored(restore.touchTargets);
+
+    final decision = restore.decision;
+    if (querySidecarApi && decision.needsFirstScreenRemote && canQuerySidecar) {
+      await refreshArchiveSources(
+        sourceIds: decision.missingEnabledSourceIds,
+        isOpportunistic: false,
+        fence: fence,
+        episodeKey: episodeKey,
+        mediaCanonicalId: effectiveCanonicalId,
+        fileName: fileNameForMatch ?? mediaTitle ?? episodeKey,
+        fileHash16Mb: fileHash16Mb,
+        fileSizeBytes: fileSizeBytes,
+        mediaTitle: mediaTitle,
+        episodeNumber: episodeNumber,
+        extraTitles: extraTitles,
+        allowSidecarWakeup: true,
+      );
+      if (_isCurrentLoad(revision, fence) &&
+          decision.staleSourceIds.isNotEmpty &&
+          canQuerySidecar &&
+          _sidecarClient?.isRunningOrExternal == true) {
+        unawaited(
+          refreshArchiveSources(
+            sourceIds: decision.staleSourceIds,
+            isOpportunistic: true,
+            fence: fence,
+            episodeKey: episodeKey,
+            mediaCanonicalId: effectiveCanonicalId,
+            fileName: fileNameForMatch ?? mediaTitle ?? episodeKey,
+            fileHash16Mb: fileHash16Mb,
+            fileSizeBytes: fileSizeBytes,
+            mediaTitle: mediaTitle,
+            episodeNumber: episodeNumber,
+            extraTitles: extraTitles,
+            allowSidecarWakeup: false,
+          ),
+        );
+      }
+    } else if (querySidecarApi &&
+        decision.shouldOpportunisticallyRefresh &&
+        canQuerySidecar) {
+      unawaited(
+        refreshArchiveSources(
+          sourceIds: decision.staleSourceIds,
+          isOpportunistic: true,
+          fence: fence,
+          episodeKey: episodeKey,
+          mediaCanonicalId: effectiveCanonicalId,
           fileName: fileNameForMatch ?? mediaTitle ?? episodeKey,
           fileHash16Mb: fileHash16Mb,
           fileSizeBytes: fileSizeBytes,
-          videoDurationSeconds: _mediaDuration.inSeconds,
-          fallbackTitle: mediaTitle,
-          fallbackEpisodeNumber: episodeNumber,
+          mediaTitle: mediaTitle,
+          episodeNumber: episodeNumber,
           extraTitles: extraTitles,
-        );
-        if (!_isCurrentEpisode(revision)) return _discardedLoad(episodeKey);
-        if (matched != null && matched.comments.isNotEmpty && canQuerySidecar) {
-          _cacheAndSetRemote(episodeKey, matched);
-        }
-      }
+          allowSidecarWakeup: false,
+        ),
+      );
     }
 
-    if (!_isCurrentEpisode(revision)) return _discardedLoad(episodeKey);
-    _rebuildMergedTimeline();
-    _emitSources();
+    if (!_isCurrentLoad(revision, fence)) return _discardedLoad(episodeKey);
 
     return DanmakuLoadResult(
       episodeKey: episodeKey,
@@ -230,29 +566,64 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
     );
   }
 
-  /// Phase 1 of progressive loading: restores local user comments plus the
-  /// adjacent `.xml` / `.json` sidecar only, with no network I/O.
-  ///
-  /// Split out of [loadForEpisode] so [DanmakuAutoLoadCoordinator] can show
-  /// local danmaku within its 2.5 s budget while the remote phase keeps
-  /// running in the background.
+  /// Phase 1 of progressive loading: restores local user comments, adjacent
+  /// `.xml` / `.json` sidecar, and healthy offline archives in one batch with
+  /// zero network I/O and a single timeline rebuild.
   Future<DanmakuLoadResult> loadLocalOnly({
     required String episodeKey,
     String? localSidecarPath,
     int heatmapSegments = 120,
     Duration? mediaDuration,
+  }) =>
+      loadLocalWithArchive(
+        episodeKey: episodeKey,
+        localSidecarPath: localSidecarPath,
+        heatmapSegments: heatmapSegments,
+        mediaDuration: mediaDuration,
+      );
+
+  /// Archive-aware Phase 1 loader accepting explicit [mediaCanonicalId] and
+  /// [expectedSourceIds].
+  Future<DanmakuLoadResult> loadLocalWithArchive({
+    required String episodeKey,
+    String? mediaCanonicalId,
+    String? localSidecarPath,
+    int heatmapSegments = 120,
+    Duration? mediaDuration,
+    Iterable<String>? expectedSourceIds,
   }) async {
+    final stopwatch = Stopwatch()..start();
     final revision = ++_episodeRevision;
-    await _loadEpisodeFiles(
-      revision,
+    final sessionGen = ++_sessionGeneration;
+    final primedCanonicalId = _pendingMediaCanonicalId;
+    final primedExpected = _pendingExpectedSourceIds;
+    _pendingMediaCanonicalId = null;
+    _pendingExpectedSourceIds = null;
+    final effectiveCanonicalId = _normalizeCanonicalId(
+      mediaCanonicalId ?? primedCanonicalId,
       episodeKey,
+    );
+    final fence = DanmakuVersionFence(
+      sessionGeneration: sessionGen,
+      bindingRevision: _bindingRevision,
+      sourceRevision: _sourceRevision,
+      archiveEpoch: _archiveEpoch,
+    );
+    final restore = await _loadEpisodeFiles(
+      revision,
+      fence,
+      episodeKey,
+      effectiveCanonicalId,
       localSidecarPath,
       heatmapSegments,
       mediaDuration,
+      expectedSourceIds: expectedSourceIds ?? primedExpected,
     );
-    if (!_isCurrentEpisode(revision)) return _discardedLoad(episodeKey);
+    if (!_isCurrentLoad(revision, fence)) return _discardedLoad(episodeKey);
     _rebuildMergedTimeline();
     _emitSources();
+    _firstTimelinePublishedDuration = stopwatch.elapsed;
+    _scheduleTouchRestored(restore.touchTargets);
 
     return DanmakuLoadResult(
       episodeKey: episodeKey,
@@ -265,6 +636,19 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
   bool _isCurrentEpisode(int revision) =>
       !_disposed && revision == _episodeRevision;
 
+  bool _isCurrentLoad(int revision, DanmakuVersionFence fence) =>
+      _isCurrentEpisode(revision) && matchesFence(fence);
+
+  static String _normalizeCanonicalId(
+    String? mediaCanonicalId,
+    String episodeKey,
+  ) {
+    final trimmed = mediaCanonicalId?.trim() ?? '';
+    if (trimmed.isNotEmpty) return trimmed;
+    final ep = episodeKey.trim();
+    return ep.isNotEmpty ? ep : 'default-media';
+  }
+
   DanmakuLoadResult _discardedLoad(String episodeKey) => DanmakuLoadResult(
     episodeKey: episodeKey,
     sources: const [],
@@ -272,15 +656,48 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
     densityBuckets: const [],
   );
 
-  Future<void> _loadEpisodeFiles(
+  Future<
+    ({
+      OfflineArchiveRestoreDecision decision,
+      List<({DanmakuBindingKey episode, String sourceId})> touchTargets,
+    })
+  > _loadEpisodeFiles(
     int revision,
+    DanmakuVersionFence fence,
     String episodeKey,
+    String mediaCanonicalId,
     String? localSidecarPath,
     int heatmapSegments,
-    Duration? mediaDuration,
-  ) async {
-    if (_disposed) return;
+    Duration? mediaDuration, {
+    Iterable<String>? expectedSourceIds,
+  }) async {
+    final bindingKey = DanmakuBindingKey(
+      mediaCanonicalId: mediaCanonicalId,
+      episodeKey: episodeKey,
+    );
+    OfflineArchiveRestoreDecision emptyDecision() => OfflineArchiveRestoreDecision(
+      status: OfflineArchiveRestoreStatus.missOrCorrupted,
+      bindingKey: bindingKey,
+      restoredSourceIds: const <String>{},
+      freshSourceIds: const <String>{},
+      staleSourceIds: const <String>{},
+      missingEnabledSourceIds: const <String>{},
+      corruptedSourceIds: const <String>{},
+      disabledSourceIds: const <String>{},
+      needsFirstScreenRemote: false,
+      shouldOpportunisticallyRefresh: false,
+    );
+
+    if (_disposed) {
+      return (decision: emptyDecision(), touchTargets: const <({DanmakuBindingKey episode, String sourceId})>[]);
+    }
     _sources.clear();
+    _activeEpisodeKey = episodeKey;
+    _activeMediaCanonicalId = mediaCanonicalId;
+    _activeArchiveHashes.clear();
+    _restoredArchiveEntries.clear();
+    _lastRestoreDecision = null;
+    _firstTimelinePublishedDuration = null;
     _heatmapSegments = heatmapSegments;
     _lastMatchedEpisodeId = null;
     _lastMatchedLabel = '';
@@ -294,7 +711,9 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
 
     // 1. Always restore local user-sent comments for this episodeKey first.
     await _loadUserDanmakuFile(episodeKey, revision);
-    if (!_isCurrentEpisode(revision)) return;
+    if (!_isCurrentLoad(revision, fence)) {
+      return (decision: emptyDecision(), touchTargets: const <({DanmakuBindingKey episode, String sourceId})>[]);
+    }
 
     // 2. Load adjacent `.xml` / `.json` sidecar if present.
     if (localSidecarPath != null && localSidecarPath.isNotEmpty) {
@@ -304,15 +723,188 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
         sourceId: 'local_sidecar',
         providerName: '本地弹幕文件',
       );
+      if (!_isCurrentLoad(revision, fence)) {
+        return (decision: emptyDecision(), touchTargets: const <({DanmakuBindingKey episode, String sourceId})>[]);
+      }
     }
 
-    final cached = _cachedRemote;
-    if (_isCurrentEpisode(revision) &&
-        runtimeSettings?.lowMemoryMode == true &&
-        cached != null &&
-        cached.episodeKey == episodeKey) {
-      _cacheAndSetRemote(episodeKey, cached.result);
+    // 3. Batch-restore offline archive entries before any network decision.
+    final archive = _offlineArchive;
+    final restoredIds = <String>{};
+    final freshIds = <String>{};
+    final staleIds = <String>{};
+    final corruptedIds = <String>{};
+    final disabledIds = <String>{};
+    final touchTargets = <({DanmakuBindingKey episode, String sourceId})>[];
+
+    if (archive != null && bindingKey.isValid && mediaCanonicalId.isNotEmpty) {
+      final entries = await _safeListArchive(archive, bindingKey);
+      if (!_isCurrentLoad(revision, fence)) {
+        return (decision: emptyDecision(), touchTargets: const <({DanmakuBindingKey episode, String sourceId})>[]);
+      }
+      final now = _clock();
+      for (final entry in entries) {
+        if (!isSourceEnabled(entry.sourceId)) {
+          disabledIds.add(entry.sourceId);
+          continue;
+        }
+        final decoded = await _readAndDecodeArchiveEntry(archive, entry);
+        if (!_isCurrentLoad(revision, fence)) {
+          return (decision: emptyDecision(), touchTargets: const <({DanmakuBindingKey episode, String sourceId})>[]);
+        }
+        if (decoded == null || decoded.comments.isEmpty) {
+          corruptedIds.add(entry.sourceId);
+          continue;
+        }
+        _applyRestoredArchiveBucket(entry, decoded);
+        restoredIds.add(entry.sourceId);
+        _activeArchiveHashes.add(entry.sha256);
+        _restoredArchiveEntries[entry.sourceId] = entry;
+        touchTargets.add((episode: bindingKey, sourceId: entry.sourceId));
+        if (entry.isStaleAt(now, ttl: _offlineArchiveTtl)) {
+          staleIds.add(entry.sourceId);
+        } else {
+          freshIds.add(entry.sourceId);
+        }
+      }
+    } else {
+      final cached = _cachedRemote;
+      if (_isCurrentLoad(revision, fence) &&
+          runtimeSettings?.lowMemoryMode == true &&
+          cached != null &&
+          cached.episodeKey == episodeKey &&
+          isSourceEnabled('danmu_api')) {
+        _cacheAndSetRemote(episodeKey, cached.result);
+      }
     }
+
+    final expectedAll = _resolveExpectedExternalSourceIds(expectedSourceIds);
+    final expectedEnabled = <String>{};
+    for (final id in expectedAll) {
+      if (isSourceEnabled(id)) {
+        expectedEnabled.add(id);
+      } else {
+        disabledIds.add(id);
+      }
+    }
+    final missingEnabled = expectedEnabled.difference(restoredIds);
+    final canRemote = canQuerySidecar;
+    final managedRunning = _sidecarClient?.isManagedRunning == true;
+
+    final OfflineArchiveRestoreStatus status;
+    final bool needsFirstScreenRemote;
+    final bool shouldOpportunisticallyRefresh;
+    if (expectedEnabled.isEmpty && restoredIds.isEmpty) {
+      status = disabledIds.isNotEmpty
+          ? OfflineArchiveRestoreStatus.allSourcesDisabled
+          : OfflineArchiveRestoreStatus.missOrCorrupted;
+      needsFirstScreenRemote = false;
+      shouldOpportunisticallyRefresh = false;
+    } else if (missingEnabled.isEmpty &&
+        staleIds.isEmpty &&
+        restoredIds.isNotEmpty) {
+      status = OfflineArchiveRestoreStatus.freshComplete;
+      needsFirstScreenRemote = false;
+      shouldOpportunisticallyRefresh = false;
+    } else if (missingEnabled.isEmpty && staleIds.isNotEmpty) {
+      status = OfflineArchiveRestoreStatus.staleComplete;
+      needsFirstScreenRemote = false;
+      shouldOpportunisticallyRefresh = canRemote && managedRunning;
+    } else if (restoredIds.isNotEmpty && missingEnabled.isNotEmpty) {
+      status = OfflineArchiveRestoreStatus.partial;
+      needsFirstScreenRemote = canRemote;
+      shouldOpportunisticallyRefresh =
+          canRemote && staleIds.isNotEmpty && managedRunning;
+    } else {
+      status = OfflineArchiveRestoreStatus.missOrCorrupted;
+      needsFirstScreenRemote = canRemote && missingEnabled.isNotEmpty;
+      shouldOpportunisticallyRefresh = false;
+    }
+
+    final decision = OfflineArchiveRestoreDecision(
+      status: status,
+      bindingKey: bindingKey,
+      restoredSourceIds: Set<String>.unmodifiable(restoredIds),
+      freshSourceIds: Set<String>.unmodifiable(freshIds),
+      staleSourceIds: Set<String>.unmodifiable(staleIds),
+      missingEnabledSourceIds: Set<String>.unmodifiable(missingEnabled),
+      corruptedSourceIds: Set<String>.unmodifiable(corruptedIds),
+      disabledSourceIds: Set<String>.unmodifiable(disabledIds),
+      needsFirstScreenRemote: needsFirstScreenRemote,
+      shouldOpportunisticallyRefresh: shouldOpportunisticallyRefresh,
+    );
+    _lastRestoreDecision = decision;
+    return (decision: decision, touchTargets: touchTargets);
+  }
+
+  Set<String> _resolveExpectedExternalSourceIds(
+    Iterable<String>? expectedSourceIds,
+  ) {
+    if (expectedSourceIds != null) {
+      return <String>{
+        for (final id in expectedSourceIds)
+          if (id.trim().isNotEmpty) id.trim(),
+      };
+    }
+    final provider = _expectedExternalSourceIdsProvider;
+    if (provider != null) {
+      return <String>{
+        for (final id in provider())
+          if (id.trim().isNotEmpty) id.trim(),
+      };
+    }
+    if (canQuerySidecar ||
+        hasSidecarClient ||
+        _sourceEnabledStates.containsKey('danmu_api')) {
+      return const <String>{'danmu_api'};
+    }
+    return const <String>{};
+  }
+
+  void _applyRestoredArchiveBucket(
+    OfflineDanmakuIndexEntry entry,
+    _DecodedArchiveBucket decoded,
+  ) {
+    final sourceId = entry.sourceId;
+    if (sourceId == 'danmu_api') {
+      _lastMatchedEpisodeId = decoded.episodeId;
+      _lastMatchedLabel = decoded.label;
+      _lastMatchedServerUrl = decoded.serverUrl;
+      _lastMatchedServerLabel = decoded.serverLabel;
+      _lastMatchedBangumiId = decoded.bangumiId;
+      _lastMatchedBangumiTitle = decoded.bangumiTitle;
+    }
+    final previous = _sources[sourceId];
+    _sources[sourceId] = _DanmakuSourceBucket(
+      info: DanmakuSourceInfo(
+        sourceId: sourceId,
+        providerName: decoded.providerName.isNotEmpty
+            ? decoded.providerName
+            : (decoded.platformId?.isNotEmpty == true
+                ? decoded.platformId!
+                : 'danmu_api'),
+        label: decoded.label.isNotEmpty ? decoded.label : sourceId,
+        commentCount: decoded.comments.length,
+        enabled: isSourceEnabled(sourceId),
+      ),
+      rawComments: List<DanmakuComment>.of(decoded.comments),
+      platformId: decoded.platformId ??
+          (entry.providerKey.isNotEmpty ? entry.providerKey : null),
+      canonicalTargetKey: decoded.canonicalTargetKey ??
+          (entry.bindingFingerprint.isNotEmpty ? entry.bindingFingerprint : null),
+    )..manualOffsetMs = previous?.manualOffsetMs;
+  }
+
+  void _scheduleTouchRestored(
+    List<({DanmakuBindingKey episode, String sourceId})> targets,
+  ) {
+    if (targets.isEmpty) return;
+    final archive = _offlineArchive;
+    if (archive is! OfflineDanmakuArchiveManagement) return;
+    final now = _clock();
+    unawaited(
+      archive.touch(targets, now).then<void>((_) {}, onError: (Object _) {}),
+    );
   }
 
   void _cacheAndSetRemote(String episodeKey, DanmuMatchFetchResult result) {
@@ -347,9 +939,49 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
     int? bangumiId,
     String? bangumiTitle,
     String sourceId = 'danmu_api',
+  }) =>
+      applyRemoteArchiveComments(
+        episodeKey: episodeKey,
+        comments: comments,
+        label: label,
+        serverUrl: serverUrl,
+        serverLabel: serverLabel,
+        episodeId: episodeId,
+        bangumiId: bangumiId,
+        bangumiTitle: bangumiTitle,
+        sourceId: sourceId,
+      );
+
+  /// Fenced and archive-persisting variant of [applyRemoteComments].
+  Future<DanmakuLoadResult> applyRemoteArchiveComments({
+    required String episodeKey,
+    required List<DanmakuComment> comments,
+    required String label,
+    required String serverUrl,
+    required String serverLabel,
+    int? episodeId,
+    int? bangumiId,
+    String? bangumiTitle,
+    String sourceId = 'danmu_api',
+    String? mediaCanonicalId,
+    DanmakuVersionFence? expectedFence,
+    String? platformId,
+    String? canonicalTargetKey,
+    bool persistToArchive = true,
   }) async {
     if (_disposed) return _discardedLoad(episodeKey);
+    if (expectedFence != null && !matchesFence(expectedFence)) {
+      return _discardedLoad(episodeKey);
+    }
     if (comments.isNotEmpty) {
+      final fence = expectedFence ?? currentFence;
+      final effectiveCanonicalId = _normalizeCanonicalId(
+        mediaCanonicalId ?? _activeMediaCanonicalId,
+        episodeKey,
+      );
+      if (!isSourceEnabled(sourceId)) {
+        return _discardedLoad(episodeKey);
+      }
       if (sourceId == 'danmu_api' && episodeId != null) {
         _cacheAndSetRemote(
           episodeKey,
@@ -373,10 +1005,30 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
           bangumiId: bangumiId,
           bangumiTitle: bangumiTitle,
           sourceId: sourceId,
+          platformId: platformId,
+          canonicalTargetKey: canonicalTargetKey,
         );
       }
       _rebuildMergedTimeline();
       _emitSources();
+      if (persistToArchive) {
+        await _archiveCommentsIfCurrent(
+          fence: fence,
+          mediaCanonicalId: effectiveCanonicalId,
+          episodeKey: episodeKey,
+          sourceId: sourceId,
+          rawComments: comments,
+          providerName: 'danmu_api',
+          label: label,
+          serverUrl: serverUrl,
+          serverLabel: serverLabel,
+          episodeId: episodeId,
+          bangumiId: bangumiId,
+          bangumiTitle: bangumiTitle,
+          platformId: platformId,
+          canonicalTargetKey: canonicalTargetKey,
+        );
+      }
     }
     return DanmakuLoadResult(
       episodeKey: episodeKey,
@@ -395,13 +1047,17 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
     required int? bangumiId,
     required String? bangumiTitle,
     required String sourceId,
+    String? platformId,
+    String? canonicalTargetKey,
   }) {
-    _lastMatchedEpisodeId = episodeId;
-    _lastMatchedLabel = label;
-    _lastMatchedServerUrl = serverUrl;
-    _lastMatchedServerLabel = serverLabel;
-    _lastMatchedBangumiId = bangumiId;
-    _lastMatchedBangumiTitle = bangumiTitle;
+    if (sourceId == 'danmu_api') {
+      _lastMatchedEpisodeId = episodeId;
+      _lastMatchedLabel = label;
+      _lastMatchedServerUrl = serverUrl;
+      _lastMatchedServerLabel = serverLabel;
+      _lastMatchedBangumiId = bangumiId;
+      _lastMatchedBangumiTitle = bangumiTitle;
+    }
     final previous = _sources[sourceId];
     _sources[sourceId] = _DanmakuSourceBucket(
       info: DanmakuSourceInfo(
@@ -409,9 +1065,11 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
         providerName: 'danmu_api',
         label: label,
         commentCount: comments.length,
-        enabled: previous?.info.enabled ?? true,
+        enabled: previous?.info.enabled ?? isSourceEnabled(sourceId),
       ),
       rawComments: List<DanmakuComment>.of(comments),
+      platformId: platformId ?? previous?.platformId,
+      canonicalTargetKey: canonicalTargetKey ?? previous?.canonicalTargetKey,
     )..manualOffsetMs = previous?.manualOffsetMs;
   }
 
@@ -434,7 +1092,10 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
       runtimeSettings?.lowMemoryMode != true;
 
   /// Called by the playback owner when media or danmaku visibility changes.
-  /// An active-to-active episode switch keeps the existing startup in flight.
+  ///
+  /// Under Ruling 1A, becoming active never unconditionally starts the sidecar;
+  /// offline archives are consulted first and Node starts only when a network
+  /// request is actually required.
   Future<void> updatePlaybackActivity({
     required bool mediaActive,
     required bool danmakuEnabled,
@@ -445,12 +1106,13 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
     _playbackAllowsRemote = allowsRemote;
     if (!allowsRemote) {
       await _sidecarClient?.stop();
-    } else {
-      unawaited(ensureSidecarAvailable());
     }
   }
 
   /// Applies preferences from the same store that owns playback settings.
+  ///
+  /// Under Ruling 1A, exiting low-memory mode never unconditionally warms up
+  /// the sidecar.
   Future<void> refreshRuntimePreferences() async {
     if (_disposed) return;
     final lowMemory = runtimeSettings?.lowMemoryMode ?? false;
@@ -459,8 +1121,6 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
     _sidecarClient?.setLowMemoryMode(lowMemory);
     if (lowMemory) {
       await _sidecarClient?.stop();
-    } else if (_playbackAllowsRemote == true) {
-      unawaited(ensureSidecarAvailable());
     }
   }
 
@@ -586,22 +1246,30 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
     Duration? mediaDuration,
   }) async {
     final revision = _episodeRevision;
+    _bindingRevision++;
+    final fence = currentFence;
+    final effectiveCanonicalId = _normalizeCanonicalId(
+      _activeMediaCanonicalId,
+      episodeKey,
+    );
     if (mediaDuration != null && mediaDuration > Duration.zero) {
       _mediaDuration = mediaDuration;
     }
     final client = _sidecarClient;
     if (client != null &&
         await _ensureManualSidecar(client) &&
-        _isCurrentEpisode(revision)) {
+        _isCurrentLoad(revision, fence)) {
       final comments = await client.fetchCommentsByEpisodeId(
         episodeId,
         sourceId: 'danmu_api',
         server: serverUrl,
       );
-      if (!_isCurrentEpisode(revision)) return _discardedLoad(episodeKey);
+      if (!_isCurrentLoad(revision, fence)) return _discardedLoad(episodeKey);
       if (comments.isNotEmpty) {
-        return applyRemoteComments(
+        return applyRemoteArchiveComments(
           episodeKey: episodeKey,
+          mediaCanonicalId: effectiveCanonicalId,
+          expectedFence: fence,
           comments: comments,
           label: label,
           serverUrl: serverUrl ?? '',
@@ -612,12 +1280,332 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
         );
       }
     }
-    if (!_isCurrentEpisode(revision)) return _discardedLoad(episodeKey);
+    if (!_isCurrentLoad(revision, fence)) return _discardedLoad(episodeKey);
     return DanmakuLoadResult(
       episodeKey: episodeKey,
       sources: currentSources,
       totalMergedCount: _mergedComments.length,
       densityBuckets: _densityBuckets,
+    );
+  }
+
+  /// Fetches danmaku for a validated public direct URL, inserts it into
+  /// [sourceId] (preserving per-source offsets), rebuilds the timeline, and
+  /// archives the raw stream with safe platform metadata only.
+  Future<DanmuDirectUrlFetchResult> loadCommentsByDirectUrl(
+    String rawUrl, {
+    required String episodeKey,
+    String? mediaCanonicalId,
+    String sourceId = 'danmu_api',
+    Duration? timeoutOverride,
+    bool bumpBindingRevision = true,
+  }) async {
+    final validation = DanmakuDirectUrlPolicy.validate(rawUrl);
+    if (!validation.isAllowed || validation.normalizedUrl == null) {
+      return DanmuDirectUrlFetchResult(
+        platformId: validation.platformId,
+        canonicalTargetKey: validation.canonicalTargetKey,
+        isRebuildable: validation.isRebuildable,
+        errorCode: validation.errorCode ?? 'invalid_direct_url',
+      );
+    }
+    final client = _sidecarClient;
+    if (client == null || !client.isConfigured) {
+      return DanmuDirectUrlFetchResult(
+        platformId: validation.platformId,
+        canonicalTargetKey: validation.canonicalTargetKey,
+        isRebuildable: validation.isRebuildable,
+        errorCode: 'sidecar_unconfigured',
+      );
+    }
+
+    final revision = _episodeRevision;
+    if (bumpBindingRevision) {
+      _bindingRevision++;
+    }
+    final fence = currentFence;
+    final effectiveCanonicalId = _normalizeCanonicalId(
+      mediaCanonicalId ?? _activeMediaCanonicalId,
+      episodeKey,
+    );
+
+    if (!await _ensureManualSidecar(client)) {
+      return DanmuDirectUrlFetchResult(
+        platformId: validation.platformId,
+        canonicalTargetKey: validation.canonicalTargetKey,
+        isRebuildable: validation.isRebuildable,
+        errorCode: 'sidecar_unavailable',
+      );
+    }
+    if (!_isCurrentLoad(revision, fence)) {
+      return DanmuDirectUrlFetchResult(
+        platformId: validation.platformId,
+        canonicalTargetKey: validation.canonicalTargetKey,
+        isRebuildable: validation.isRebuildable,
+        errorCode: 'superseded',
+      );
+    }
+
+    final result = await client.fetchCommentsByDirectUrl(
+      rawUrl,
+      sourceId: sourceId,
+      timeoutOverride: timeoutOverride,
+    );
+    if (!_isCurrentLoad(revision, fence)) {
+      return DanmuDirectUrlFetchResult(
+        platformId: result.platformId,
+        canonicalTargetKey: result.canonicalTargetKey,
+        isRebuildable: result.isRebuildable,
+        serverUrl: result.serverUrl,
+        serverLabel: result.serverLabel,
+        errorCode: 'superseded',
+      );
+    }
+
+    if (result.isSuccess && result.comments.isNotEmpty) {
+      final safeLabel = (result.canonicalTargetKey ?? '').isNotEmpty
+          ? '${result.platformId ?? 'direct'} · ${result.canonicalTargetKey}'
+          : '${result.platformId ?? '直链'} 弹幕';
+      await applyRemoteArchiveComments(
+        episodeKey: episodeKey,
+        mediaCanonicalId: effectiveCanonicalId,
+        expectedFence: fence,
+        comments: result.comments,
+        label: safeLabel,
+        serverUrl: result.serverUrl,
+        serverLabel: result.serverLabel,
+        sourceId: sourceId,
+        platformId: result.platformId,
+        canonicalTargetKey: result.canonicalTargetKey,
+      );
+    }
+    return result;
+  }
+
+  void recordFirstScreenRemoteRequest() {
+    _firstScreenRemoteRequestCount++;
+  }
+
+  void recordOpportunisticRefresh() {
+    _opportunisticRefreshCount++;
+  }
+
+  /// Single-flight background/partial fetch across [sourceIds], guarded by
+  /// [fence]. Never overwrites healthy archives on network/parse/empty errors.
+  Future<void> refreshArchiveSources({
+    required Set<String> sourceIds,
+    required bool isOpportunistic,
+    required DanmakuVersionFence fence,
+    required String episodeKey,
+    required String mediaCanonicalId,
+    DanmakuEpisodeBinding? boundEpisode,
+    DanmakuSeriesBinding? seriesBinding,
+    String? fileName,
+    String? fileHash16Mb,
+    int fileSizeBytes = 0,
+    String? mediaTitle,
+    int? episodeNumber,
+    List<String> extraTitles = const <String>[],
+    Duration? timeoutOverride,
+    bool allowSidecarWakeup = false,
+  }) async {
+    if (sourceIds.isEmpty || !matchesFence(fence)) return;
+    final bindingKey = DanmakuBindingKey(
+      mediaCanonicalId: mediaCanonicalId,
+      episodeKey: episodeKey,
+    );
+    final tasks = <Future<void>>[];
+    for (final sourceId in sourceIds) {
+      if (!isSourceEnabled(sourceId)) continue;
+      final flightKey = '${bindingKey.storageKey}::$sourceId';
+      final existing = _inFlightSourceFetches[flightKey];
+      if (existing != null) {
+        tasks.add(existing);
+        continue;
+      }
+      late final Future<void> flight;
+      flight = _refreshSingleArchiveSource(
+        sourceId: sourceId,
+        isOpportunistic: isOpportunistic,
+        fence: fence,
+        episodeKey: episodeKey,
+        mediaCanonicalId: mediaCanonicalId,
+        boundEpisode: boundEpisode,
+        seriesBinding: seriesBinding,
+        fileName: fileName,
+        fileHash16Mb: fileHash16Mb,
+        fileSizeBytes: fileSizeBytes,
+        mediaTitle: mediaTitle,
+        episodeNumber: episodeNumber,
+        extraTitles: extraTitles,
+        timeoutOverride: timeoutOverride,
+        allowSidecarWakeup: allowSidecarWakeup,
+      ).whenComplete(() {
+        if (identical(_inFlightSourceFetches[flightKey], flight)) {
+          _inFlightSourceFetches.remove(flightKey);
+        }
+      });
+      _inFlightSourceFetches[flightKey] = flight;
+      tasks.add(flight);
+    }
+    if (tasks.isNotEmpty) {
+      await Future.wait(tasks);
+    }
+  }
+
+  Future<void> _refreshSingleArchiveSource({
+    required String sourceId,
+    required bool isOpportunistic,
+    required DanmakuVersionFence fence,
+    required String episodeKey,
+    required String mediaCanonicalId,
+    DanmakuEpisodeBinding? boundEpisode,
+    DanmakuSeriesBinding? seriesBinding,
+    String? fileName,
+    String? fileHash16Mb,
+    int fileSizeBytes = 0,
+    String? mediaTitle,
+    int? episodeNumber,
+    List<String> extraTitles = const <String>[],
+    Duration? timeoutOverride,
+    bool allowSidecarWakeup = false,
+  }) async {
+    if (!matchesFence(fence) || !isSourceEnabled(sourceId) || !canQuerySidecar) {
+      return;
+    }
+    final client = _sidecarClient;
+    if (client == null && _externalSourceFetcher == null) return;
+
+    if (isOpportunistic) {
+      // Opportunistic SWR only runs when the managed sidecar is already alive
+      // or an enabled missing source already woke the instance.
+      if (client != null &&
+          !client.isManagedRunning &&
+          !client.isRunningOrExternal) {
+        return;
+      }
+      _opportunisticRefreshCount++;
+    } else {
+      _firstScreenRemoteRequestCount++;
+      if (allowSidecarWakeup && client != null && _externalSourceFetcher == null) {
+        final ok = await ensureSidecarAvailable();
+        if (!ok || !matchesFence(fence) || !isSourceEnabled(sourceId)) return;
+      }
+    }
+
+    DanmuMatchFetchResult? fetched;
+    String? directPlatformId;
+    String? directTargetKey;
+    try {
+      final fetcher = _externalSourceFetcher;
+      if (fetcher != null &&
+          (sourceId != 'danmu_api' || client == null)) {
+        fetched = await fetcher(
+          sourceId,
+          episodeKey: episodeKey,
+          mediaCanonicalId: mediaCanonicalId,
+          timeoutOverride: timeoutOverride,
+        );
+      } else if (client != null) {
+        final restoredEntry = _restoredArchiveEntries[sourceId];
+        final canonicalTargetKey =
+            _sources[sourceId]?.canonicalTargetKey ??
+            restoredEntry?.bindingFingerprint ??
+            '';
+        final rebuildUrl = rebuildDirectUrlFromCanonicalTargetKey(
+          canonicalTargetKey,
+        );
+        if (rebuildUrl != null) {
+          final direct = await client.fetchCommentsByDirectUrl(
+            rebuildUrl,
+            sourceId: sourceId,
+            timeoutOverride: timeoutOverride,
+          );
+          if (direct.isSuccess && direct.comments.isNotEmpty) {
+            directPlatformId = direct.platformId;
+            directTargetKey = direct.canonicalTargetKey;
+            fetched = DanmuMatchFetchResult(
+              label: (direct.canonicalTargetKey ?? '').isNotEmpty
+                  ? '${direct.platformId ?? 'direct'} · ${direct.canonicalTargetKey}'
+                  : '${direct.platformId ?? '直链'} 弹幕',
+              episodeId: 0,
+              comments: direct.comments,
+              serverUrl: direct.serverUrl,
+              serverLabel: direct.serverLabel,
+            );
+          }
+        } else if (sourceId == 'danmu_api') {
+          if (boundEpisode != null) {
+            final comments = await client.fetchCommentsByEpisodeId(
+              boundEpisode.episodeId,
+              sourceId: 'danmu_api',
+              server: boundEpisode.serverUrl,
+              timeoutOverride: timeoutOverride,
+            );
+            if (comments.isNotEmpty) {
+              fetched = DanmuMatchFetchResult(
+                label: boundEpisode.label,
+                episodeId: boundEpisode.episodeId,
+                comments: comments,
+                serverUrl: boundEpisode.serverUrl,
+                serverLabel: boundEpisode.serverLabel,
+              );
+            }
+          }
+          if (fetched == null &&
+              seriesBinding != null &&
+              episodeNumber != null &&
+              episodeNumber > 0) {
+            fetched = await client.fetchEpisodeByBangumiId(
+              sourceId: 'danmu_api',
+              bangumiId: seriesBinding.bangumiId,
+              episodeNumber: episodeNumber,
+              bangumiTitle: seriesBinding.bangumiTitle,
+              serverUrl: seriesBinding.serverUrl,
+              serverLabel: seriesBinding.serverLabel,
+              deadlineOverride: timeoutOverride,
+            );
+          }
+          fetched ??= await client.matchAndFetch(
+            sourceId: 'danmu_api',
+            fileName: fileName ?? mediaTitle ?? episodeKey,
+            fileHash16Mb: fileHash16Mb,
+            fileSizeBytes: fileSizeBytes,
+            videoDurationSeconds: _mediaDuration.inSeconds,
+            fallbackTitle: mediaTitle,
+            fallbackEpisodeNumber: episodeNumber,
+            extraTitles: extraTitles,
+            deadlineOverride: timeoutOverride,
+          );
+        }
+      }
+    } catch (_) {
+      // Network, timeout, and parse errors never overwrite healthy archives.
+      return;
+    }
+
+    if (fetched == null || fetched.comments.isEmpty) {
+      // Empty response must never clobber an existing healthy archive.
+      return;
+    }
+    if (!matchesFence(fence) || !isSourceEnabled(sourceId) || !canQuerySidecar) {
+      return;
+    }
+
+    await applyRemoteArchiveComments(
+      episodeKey: episodeKey,
+      mediaCanonicalId: mediaCanonicalId,
+      expectedFence: fence,
+      comments: fetched.comments,
+      label: fetched.label,
+      serverUrl: fetched.serverUrl,
+      serverLabel: fetched.serverLabel,
+      episodeId: fetched.episodeId > 0 ? fetched.episodeId : null,
+      bangumiId: fetched.bangumiId,
+      bangumiTitle: fetched.bangumiTitle,
+      sourceId: sourceId,
+      platformId: directPlatformId,
+      canonicalTargetKey: directTargetKey,
     );
   }
 
@@ -719,11 +1707,44 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
 
   @override
   Future<void> setSourceEnabled(String sourceId, bool enabled) async {
+    _sourceRevision++;
+    _sourceEnabledStates[sourceId] = enabled;
     final bucket = _sources[sourceId];
-    if (bucket == null) return;
-    bucket.setInfo(enabled: enabled);
-    _rebuildMergedTimeline();
-    _emitSources();
+    if (bucket != null) {
+      bucket.setInfo(enabled: enabled);
+      _rebuildMergedTimeline();
+      _emitSources();
+      return;
+    }
+    // Re-enabling a source that was previously disabled at episode open:
+    // check offline archive locally with zero network before doing anything.
+    if (enabled && _offlineArchive != null && _activeEpisodeKey != null) {
+      final canonicalId = _normalizeCanonicalId(
+        _activeMediaCanonicalId,
+        _activeEpisodeKey!,
+      );
+      final bindingKey = DanmakuBindingKey(
+        mediaCanonicalId: canonicalId,
+        episodeKey: _activeEpisodeKey!,
+      );
+      final fence = currentFence;
+      final entries = await _safeListArchive(_offlineArchive, bindingKey);
+      if (!matchesFence(fence)) return;
+      for (final entry in entries) {
+        if (entry.sourceId != sourceId) continue;
+        final decoded = await _readAndDecodeArchiveEntry(_offlineArchive, entry);
+        if (!matchesFence(fence) || decoded == null || decoded.comments.isEmpty) {
+          return;
+        }
+        _applyRestoredArchiveBucket(entry, decoded);
+        _activeArchiveHashes.add(entry.sha256);
+        _restoredArchiveEntries[entry.sourceId] = entry;
+        _rebuildMergedTimeline();
+        _emitSources();
+        _scheduleTouchRestored([(episode: bindingKey, sourceId: entry.sourceId)]);
+        return;
+      }
+    }
   }
 
   @override
@@ -886,6 +1907,7 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
   }
 
   void _rebuildMergedTimeline({bool alignSources = true}) {
+    _debugTimelineRebuildCount++;
     if (alignSources) _updateSourceAlignment();
     final combined = <DanmakuComment>[];
     final convertedText = <String, String>{};
@@ -1051,6 +2073,13 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
   @override
   Future<void> clear() async {
     _episodeRevision++;
+    _sessionGeneration++;
+    _activeEpisodeKey = null;
+    _activeMediaCanonicalId = null;
+    _activeArchiveHashes.clear();
+    _restoredArchiveEntries.clear();
+    _lastRestoreDecision = null;
+    _firstTimelinePublishedDuration = null;
     if (_playbackAllowsRemote != null) _playbackAllowsRemote = false;
     final stopping = _sidecarClient?.stop();
     _sources.clear();
@@ -1081,5 +2110,369 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
     _timelineChanges.dispose();
     await _sidecarClient?.dispose();
     await _sourcesController.close();
+  }
+
+  Future<List<OfflineDanmakuIndexEntry>> _safeListArchive(
+    OfflineDanmakuArchive archive,
+    DanmakuBindingKey bindingKey,
+  ) async {
+    try {
+      return await archive.list(bindingKey);
+    } catch (_) {
+      return const <OfflineDanmakuIndexEntry>[];
+    }
+  }
+
+  Future<_DecodedArchiveBucket?> _readAndDecodeArchiveEntry(
+    OfflineDanmakuArchive archive,
+    OfflineDanmakuIndexEntry entry,
+  ) async {
+    try {
+      final Uint8List? rawBytes;
+      if (archive is FileOfflineDanmakuArchive) {
+        rawBytes = await archive.readDecompressed(entry);
+      } else {
+        final diskBytes = await archive.read(entry);
+        if (diskBytes == null) return null;
+        rawBytes = switch (entry.encoding) {
+          OfflineDanmakuBodyEncoding.raw => diskBytes,
+          OfflineDanmakuBodyEncoding.gzip => _safeGunzipBytes(diskBytes),
+        };
+      }
+      if (rawBytes == null || rawBytes.isEmpty) return null;
+      final input = (bytes: rawBytes, fallbackSourceId: entry.sourceId);
+      if (rawBytes.length > 32 * 1024) {
+        return await Isolate.run(() => _decodeArchiveBody(input));
+      }
+      return _decodeArchiveBody(input);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _archiveCommentsIfCurrent({
+    required DanmakuVersionFence fence,
+    required String mediaCanonicalId,
+    required String episodeKey,
+    required String sourceId,
+    required List<DanmakuComment> rawComments,
+    required String providerName,
+    required String label,
+    required String serverUrl,
+    required String serverLabel,
+    int? episodeId,
+    int? bangumiId,
+    String? bangumiTitle,
+    String? platformId,
+    String? canonicalTargetKey,
+  }) async {
+    final archive = _offlineArchive;
+    if (archive == null ||
+        rawComments.isEmpty ||
+        sourceId == 'user_local' ||
+        sourceId == 'local_sidecar' ||
+        mediaCanonicalId.trim().isEmpty ||
+        episodeKey.trim().isEmpty) {
+      return;
+    }
+    if (!matchesFence(fence) || !isSourceEnabled(sourceId)) return;
+    if (archive is FileOfflineDanmakuArchive &&
+        !archive.isWithinCommentBatchLimits(rawComments.map((c) => c.text))) {
+      return;
+    }
+
+    final bindingKey = DanmakuBindingKey(
+      mediaCanonicalId: mediaCanonicalId,
+      episodeKey: episodeKey,
+    );
+    if (!bindingKey.isValid) return;
+
+    final encodeInput = (
+      sourceId: sourceId,
+      providerName: providerName,
+      label: label,
+      serverUrl: serverUrl,
+      serverLabel: serverLabel,
+      episodeId: episodeId,
+      bangumiId: bangumiId,
+      bangumiTitle: bangumiTitle,
+      platformId: platformId,
+      canonicalTargetKey: canonicalTargetKey,
+      comments: List<DanmakuComment>.unmodifiable(rawComments),
+    );
+    final rawBody = rawComments.length > 500
+        ? await Isolate.run(() => _encodeArchiveBody(encodeInput))
+        : _encodeArchiveBody(encodeInput);
+
+    if (!matchesFence(fence) || !isSourceEnabled(sourceId)) return;
+
+    try {
+      final now = _clock();
+      final OfflineDanmakuIndexEntry written;
+      if (archive is FileOfflineDanmakuArchive) {
+        written = await archive.writeCompressed(
+          episode: bindingKey,
+          sourceId: sourceId,
+          rawBody: rawBody,
+          archivedAt: now,
+          encoding: OfflineDanmakuBodyEncoding.gzip,
+          lastAccessedAt: now,
+          validatedAt: now,
+          commentCount: rawComments.length,
+          providerKey: platformId ?? '',
+          bindingFingerprint: canonicalTargetKey ?? '',
+        );
+      } else {
+        final compressed = Uint8List.fromList(gzip.encode(rawBody));
+        written = OfflineDanmakuIndexEntry(
+          episode: bindingKey,
+          sourceId: sourceId,
+          sha256: sha256.convert(compressed).toString(),
+          byteCount: compressed.length,
+          archivedAt: now,
+          encoding: OfflineDanmakuBodyEncoding.gzip,
+          lastAccessedAt: now,
+          validatedAt: now,
+          commentCount: rawComments.length,
+          providerKey: platformId ?? '',
+          bindingFingerprint: canonicalTargetKey ?? '',
+        );
+        await archive.write(written, compressed);
+      }
+      if (matchesFence(fence)) {
+        _activeArchiveHashes.add(written.sha256);
+        _restoredArchiveEntries[sourceId] = written;
+      }
+      unawaited(_maybeEvictToLimit());
+    } catch (_) {
+      // Archive persistence failure must never crash active playback.
+    }
+  }
+
+  Future<void> _maybeEvictToLimit() async {
+    final archive = _offlineArchive;
+    if (_disposed || archive is! OfflineDanmakuArchiveManagement) return;
+    try {
+      final stats = await archive.stats(maxBytes: _offlineArchiveMaxBytes);
+      if (stats.uniquePhysicalBytes > _offlineArchiveMaxBytes) {
+        await archive.evictToLimit(
+          maxBytes: _offlineArchiveMaxBytes,
+          protectedSha256: Set<String>.of(_activeArchiveHashes),
+          targetFillRatio: 0.90,
+        );
+      }
+    } catch (_) {
+      // Best-effort background LRU eviction.
+    }
+  }
+
+  /// Reconstructs a canonical public HTTPS URL from a safe persisted
+  /// `canonicalTargetKey` when possible, returning `null` for opaque keys.
+  static String? rebuildDirectUrlFromCanonicalTargetKey(String key) {
+    final trimmed = key.trim();
+    if (trimmed.isEmpty) return null;
+    final parts = trimmed.split(':');
+    if (parts.length < 2) return null;
+    final String? candidate = switch (parts[0]) {
+      'bilibili' when parts.length == 3 && parts[1] == 'video' =>
+        'https://www.bilibili.com/video/${parts[2]}',
+      'bilibili'
+          when parts.length == 4 &&
+              parts[1] == 'video' &&
+              parts[3].startsWith('p') =>
+        'https://www.bilibili.com/video/${parts[2]}?p=${parts[3].substring(1)}',
+      'bilibili' when parts.length == 3 && parts[1] == 'bangumi' =>
+        'https://www.bilibili.com/bangumi/play/${parts[2]}',
+      'qq' when parts.length == 4 && parts[1] == 'cover' =>
+        'https://v.qq.com/x/cover/${parts[2]}/${parts[3]}.html',
+      'qq' when parts.length == 3 && parts[1] == 'cover' =>
+        'https://v.qq.com/x/cover/${parts[2]}.html',
+      'qq' when parts.length == 3 && parts[1] == 'page' =>
+        'https://v.qq.com/x/page/${parts[2]}.html',
+      'iqiyi' when parts.length == 3 =>
+        'https://www.iqiyi.com/${parts[1]}_${parts[2]}.html',
+      'youku' when parts.length == 2 =>
+        'https://v.youku.com/v_show/id_${parts[1]}.html',
+      'mgtv' when parts.length == 3 =>
+        'https://www.mgtv.com/b/${parts[1]}/${parts[2]}.html',
+      'bahamut' when parts.length == 3 && parts[1] == 'sn' =>
+        'https://ani.gamer.com.tw/animeVideo.php?sn=${parts[2]}',
+      'acfun' when parts.length == 2 =>
+        parts[1].startsWith('aa')
+            ? 'https://www.acfun.cn/bangumi/${parts[1]}'
+            : 'https://www.acfun.cn/v/${parts[1]}',
+      'youtube' when parts.length == 2 =>
+        'https://www.youtube.com/watch?v=${parts[1]}',
+      _ => null,
+    };
+    if (candidate == null) return null;
+    final validated = DanmakuDirectUrlPolicy.validate(candidate);
+    return validated.isAllowed ? validated.normalizedUrl : null;
+  }
+}
+
+typedef _ArchiveEncodeInput = ({
+  String sourceId,
+  String providerName,
+  String label,
+  String serverUrl,
+  String serverLabel,
+  int? episodeId,
+  int? bangumiId,
+  String? bangumiTitle,
+  String? platformId,
+  String? canonicalTargetKey,
+  List<DanmakuComment> comments,
+});
+
+typedef _DecodedArchiveBucket = ({
+  String sourceId,
+  String providerName,
+  String label,
+  String serverUrl,
+  String serverLabel,
+  int? episodeId,
+  int? bangumiId,
+  String? bangumiTitle,
+  String? platformId,
+  String? canonicalTargetKey,
+  List<DanmakuComment> comments,
+});
+
+Uint8List _encodeArchiveBody(_ArchiveEncodeInput input) {
+  final payload = <String, Object?>{
+    'v': 1,
+    'sourceId': input.sourceId,
+    'providerName': input.providerName,
+    'label': input.label,
+    'serverUrl': input.serverUrl,
+    'serverLabel': input.serverLabel,
+    if (input.episodeId != null) 'episodeId': input.episodeId,
+    if (input.bangumiId != null) 'bangumiId': input.bangumiId,
+    if (input.bangumiTitle != null) 'bangumiTitle': input.bangumiTitle,
+    if (input.platformId != null) 'platformId': input.platformId,
+    if (input.canonicalTargetKey != null)
+      'canonicalTargetKey': input.canonicalTargetKey,
+    'comments': <Map<String, Object?>>[
+      for (final c in input.comments)
+        <String, Object?>{
+          'id': c.id,
+          't': c.timestamp.inMilliseconds,
+          'm': c.mode.index,
+          'c': c.colorArgb,
+          's': c.fontSize,
+          'x': c.text,
+          if (c.isSelf) 'u': true,
+        },
+    ],
+  };
+  return Uint8List.fromList(utf8.encode(jsonEncode(payload)));
+}
+
+_DecodedArchiveBucket? _decodeArchiveBody(
+  ({Uint8List bytes, String fallbackSourceId}) input,
+) {
+  try {
+    final text = utf8.decode(input.bytes, allowMalformed: false);
+    if (text.trim().isEmpty) return null;
+    final decoded = jsonDecode(text);
+    if (decoded is Map<String, Object?> &&
+        (decoded['v'] == 1 || decoded['version'] == 1)) {
+      final rawComments = decoded['comments'];
+      if (rawComments is! List<Object?>) return null;
+      final sourceId =
+          (decoded['sourceId'] as String?)?.trim().isNotEmpty == true
+              ? (decoded['sourceId'] as String).trim()
+              : input.fallbackSourceId;
+      final comments = <DanmakuComment>[];
+      for (var i = 0; i < rawComments.length; i++) {
+        final item = rawComments[i];
+        if (item is! Map<Object?, Object?>) continue;
+        final commentText =
+            (item['x'] as String?) ?? (item['text'] as String?) ?? '';
+        if (commentText.trim().isEmpty) continue;
+        final tsRaw = item['t'] ?? item['timestampMs'];
+        if (tsRaw is! num || tsRaw.isNaN || tsRaw < 0) continue;
+        final modeRaw = item['m'] ?? item['mode'];
+        final mode = switch (modeRaw) {
+          final int idx when idx >= 0 && idx < DanmakuMode.values.length =>
+            DanmakuMode.values[idx],
+          final String name => DanmakuMode.values.firstWhere(
+            (m) => m.name == name,
+            orElse: () => DanmakuMode.scrollRtl,
+          ),
+          _ => DanmakuMode.scrollRtl,
+        };
+        final colorRaw = item['c'] ?? item['colorArgb'];
+        final sizeRaw = item['s'] ?? item['fontSize'];
+        comments.add(
+          DanmakuComment(
+            id: (item['id'] as String?) ?? '$sourceId#$i',
+            sourceId: sourceId,
+            timestamp: Duration(milliseconds: tsRaw.toInt()),
+            text: commentText,
+            mode: mode,
+            colorArgb: colorRaw is num ? colorRaw.toInt() : 0xFFFFFFFF,
+            fontSize: sizeRaw is num ? sizeRaw.toDouble() : 25.0,
+            isSelf: item['u'] == true || item['isSelf'] == true,
+          ),
+        );
+      }
+      if (comments.isEmpty) return null;
+      comments.sort((a, b) => a.timestamp.compareTo(b.timestamp));
+      return (
+        sourceId: sourceId,
+        providerName: (decoded['providerName'] as String?) ?? 'danmu_api',
+        label: (decoded['label'] as String?) ?? sourceId,
+        serverUrl: (decoded['serverUrl'] as String?) ?? '',
+        serverLabel: (decoded['serverLabel'] as String?) ?? '',
+        episodeId: (decoded['episodeId'] as num?)?.toInt(),
+        bangumiId: (decoded['bangumiId'] as num?)?.toInt(),
+        bangumiTitle: decoded['bangumiTitle'] as String?,
+        platformId: decoded['platformId'] as String?,
+        canonicalTargetKey: decoded['canonicalTargetKey'] as String?,
+        comments: List<DanmakuComment>.unmodifiable(comments),
+      );
+    }
+
+    final fallbackComments = DanmakuParser.parseJson(
+      text,
+      sourceId: input.fallbackSourceId,
+    );
+    if (fallbackComments.isEmpty) return null;
+    return (
+      sourceId: input.fallbackSourceId,
+      providerName: 'danmu_api',
+      label: input.fallbackSourceId,
+      serverUrl: '',
+      serverLabel: '',
+      episodeId: null,
+      bangumiId: null,
+      bangumiTitle: null,
+      platformId: null,
+      canonicalTargetKey: null,
+      comments: List<DanmakuComment>.unmodifiable(fallbackComments),
+    );
+  } catch (_) {
+    return null;
+  }
+}
+
+Uint8List? _safeGunzipBytes(Uint8List compressed) {
+  if (compressed.length < 18 ||
+      compressed.length > FileOfflineDanmakuArchive.defaultMaxCompressedBodyBytes ||
+      compressed[0] != 0x1f ||
+      compressed[1] != 0x8b ||
+      compressed[2] != 0x08) {
+    return null;
+  }
+  try {
+    final decoded = Uint8List.fromList(gzip.decode(compressed));
+    if (decoded.length > FileOfflineDanmakuArchive.defaultMaxDecompressedBodyBytes) {
+      return null;
+    }
+    return decoded;
+  } catch (_) {
+    return null;
   }
 }

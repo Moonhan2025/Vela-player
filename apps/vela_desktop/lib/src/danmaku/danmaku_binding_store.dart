@@ -88,6 +88,10 @@ class DiskDanmakuBindingStore
   Future<void>? _pendingWrite;
   bool _loaded = false;
   Map<String, Object?>? _danmakuPreferences;
+  List<DanmakuSourceStateEntry> _danmakuSourceStates =
+      const <DanmakuSourceStateEntry>[];
+  final Map<String, DanmakuDirectTargetBinding> _directTargets =
+      <String, DanmakuDirectTargetBinding>{};
 
   /// Confirmed identity evidence per binding, persisted in the same document.
   /// Lets a replaced file (BDrip swap, release-group rename) inherit its
@@ -97,20 +101,80 @@ class DiskDanmakuBindingStore
 
   Map<String, Object?>? get danmakuPreferences => _danmakuPreferences;
 
+  List<DanmakuSourceStateEntry> get danmakuSourceStates => _danmakuSourceStates;
+
   Future<void> saveDanmakuPreferences(Map<String, Object?> preferences) => _mutate(() async {
-    _danmakuPreferences = Map.unmodifiable(preferences);
-    if (repository == null) {
-      await _persist();
-    } else {
-      await withLibraryLock(
-        File(p.join(File(_filePath).parent.path, 'library', '.profile.lock')),
-        () => _fileStore.write({
-          'version': schemaVersion,
-          'danmakuPreferences': _danmakuPreferences,
-        }),
-      );
+    _danmakuPreferences = Map.unmodifiable(_sanitizeDanmakuPreferences(preferences));
+    await _persistDocumentMetaOnlyOrFull();
+  });
+
+  /// Persists per-source enable/disable states (`danmakuSourceStates`),
+  /// stripping invalid or risky entries.
+  Future<void> saveDanmakuSourceStates(List<DanmakuSourceStateEntry> states) =>
+      _mutate(() async {
+        _danmakuSourceStates = _sanitizeSourceStates(states);
+        await _persistDocumentMetaOnlyOrFull();
+      });
+
+  /// Updates or inserts one source toggle in [danmakuSourceStates].
+  Future<void> setDanmakuSourceEnabled(String sourceKey, bool enabled) =>
+      _mutate(() async {
+        final trimmed = sourceKey.trim();
+        if (!_isSafeSourceKey(trimmed)) return;
+        final next = <DanmakuSourceStateEntry>[
+          for (final entry in _danmakuSourceStates)
+            if (entry.sourceKey != trimmed) entry,
+          DanmakuSourceStateEntry(sourceKey: trimmed, enabled: enabled),
+        ];
+        _danmakuSourceStates = List<DanmakuSourceStateEntry>.unmodifiable(next);
+        await _persistDocumentMetaOnlyOrFull();
+      });
+
+  DanmakuDirectTargetBinding? getDirectTarget(DanmakuBindingKey key) {
+    if (!key.isValid) return null;
+    if (!_loaded) warmUp();
+    return _directTargets[key.storageKey];
+  }
+
+  /// Persists only safe platform identity (`platformId` + `canonicalTargetKey`)
+  /// for a direct URL load — never raw URLs, queries, or credentials.
+  Future<void> putDirectTarget(DanmakuDirectTargetBinding binding) =>
+      _mutate(() async {
+        if (!binding.isSafeToPersist) return;
+        _directTargets[binding.key.storageKey] = binding;
+        await _persistDocumentMetaOnlyOrFull();
+      });
+
+  Future<void> removeDirectTarget(DanmakuBindingKey key) => _mutate(() async {
+    if (!_loaded) await load();
+    if (_directTargets.remove(key.storageKey) != null) {
+      await _persistDocumentMetaOnlyOrFull();
     }
   });
+
+  Future<void> _persistDocumentMetaOnlyOrFull() async {
+    if (repository == null) {
+      await _persist();
+    } else if (persistToDisk || repository != null) {
+      await withLibraryLock(
+        File(p.join(File(_filePath).parent.path, 'library', '.profile.lock')),
+        () => _fileStore.write(_buildLibraryMetaPayload()),
+      );
+    }
+  }
+
+  Map<String, Object?> _buildLibraryMetaPayload() => <String, Object?>{
+    'version': schemaVersion,
+    'danmakuPreferences': ?_danmakuPreferences,
+    if (_danmakuSourceStates.isNotEmpty)
+      'danmakuSourceStates': [
+        for (final entry in _danmakuSourceStates) entry.toJson(),
+      ],
+    if (_directTargets.isNotEmpty)
+      'directTargetBindings': [
+        for (final entry in _directTargets.values) entry.toJson(),
+      ],
+  };
 
   /// Path of the JSON document backing this store.
   String get filePath => _filePath;
@@ -158,8 +222,15 @@ class DiskDanmakuBindingStore
         evidence: v is BindingEvidenceView
             ? await (v as BindingEvidenceView).bindingEvidence() : const <HistoryRow>[],
       ));
-      final prefs = (await _fileStore.read(sweepTemp: false))?['danmakuPreferences'];
-      if (prefs is Map<String, Object?>) _danmakuPreferences = Map.unmodifiable(prefs);
+      final metaDoc = await _fileStore.read(sweepTemp: false);
+      final prefs = metaDoc?['danmakuPreferences'];
+      if (prefs is Map<String, Object?>) {
+        _danmakuPreferences ??= Map.unmodifiable(_sanitizeDanmakuPreferences(prefs));
+      }
+      if (_danmakuSourceStates.isEmpty) {
+        _danmakuSourceStates = _parseSourceStates(metaDoc?['danmakuSourceStates']);
+      }
+      _importDirectTargets(metaDoc?['directTargetBindings']);
       final now = DateTime.now();
       _memory.importAll(saved.episodes.where((b) => !b.isExpired(now)));
       _memory.importAllSeries(saved.series.where((b) => !b.isExpired(now)));
@@ -179,8 +250,14 @@ class DiskDanmakuBindingStore
         if (decoded != null) {
           final preferences = decoded['danmakuPreferences'];
           if (preferences is Map<String, Object?>) {
-            _danmakuPreferences ??= Map.unmodifiable(preferences);
+            _danmakuPreferences ??=
+                Map.unmodifiable(_sanitizeDanmakuPreferences(preferences));
           }
+          if (_danmakuSourceStates.isEmpty) {
+            _danmakuSourceStates =
+                _parseSourceStates(decoded['danmakuSourceStates']);
+          }
+          _importDirectTargets(decoded['directTargetBindings']);
           final now = DateTime.now();
           final rawBindings = decoded['bindings'];
           if (rawBindings is List<Object?>) {
@@ -344,6 +421,7 @@ class DiskDanmakuBindingStore
     if (!_loaded) await load();
     await _memory.clear();
     _identityIndex.clear();
+    _directTargets.clear();
     await _persist();
   });
 
@@ -478,6 +556,14 @@ class DiskDanmakuBindingStore
       final payload = <String, Object?>{
         'version': schemaVersion,
         'danmakuPreferences': ?_danmakuPreferences,
+        if (_danmakuSourceStates.isNotEmpty)
+          'danmakuSourceStates': [
+            for (final entry in _danmakuSourceStates) entry.toJson(),
+          ],
+        if (_directTargets.isNotEmpty)
+          'directTargetBindings': [
+            for (final entry in _directTargets.values) entry.toJson(),
+          ],
         'bindings': bindings
             .map((binding) => binding.toJson())
             .toList(growable: false),
@@ -521,6 +607,23 @@ class DiskDanmakuBindingStore
     _identityIndex[storageKey] = record;
   }
 
+  void _importDirectTargets(Object? rawTargets) {
+    if (rawTargets is! List<Object?>) return;
+    final parsed = <String, DanmakuDirectTargetBinding>{};
+    for (final raw in rawTargets) {
+      final entry = DanmakuDirectTargetBinding.fromJson(raw);
+      if (entry != null && entry.isSafeToPersist) {
+        parsed[entry.key.storageKey] = entry;
+      }
+    }
+    if (parsed.isEmpty) return;
+    final inFlight = Map<String, DanmakuDirectTargetBinding>.of(_directTargets);
+    _directTargets
+      ..clear()
+      ..addAll(parsed)
+      ..addAll(inFlight);
+  }
+
   MediaEpisodeIdentity _mergedInheritedIdentity(
     DanmakuBindingKey key,
     MediaEpisodeIdentity query,
@@ -547,6 +650,156 @@ class DiskDanmakuBindingStore
               source.partialHash16Mb,
     );
   }
+}
+
+/// Safe, URL-free persisted identity for a direct-URL danmaku load.
+///
+/// Stores ONLY the sanitized `platformId` and `canonicalTargetKey` (e.g.
+/// `bilibili` + `bilibili:video:BV1...`), never raw URLs, queries, or secrets.
+class DanmakuDirectTargetBinding {
+  const DanmakuDirectTargetBinding({
+    required this.mediaCanonicalId,
+    required this.episodeKey,
+    required this.platformId,
+    required this.canonicalTargetKey,
+    required this.updatedAt,
+  });
+
+  final String mediaCanonicalId;
+  final String episodeKey;
+  final String platformId;
+  final String canonicalTargetKey;
+  final DateTime updatedAt;
+
+  DanmakuBindingKey get key => DanmakuBindingKey(
+    mediaCanonicalId: mediaCanonicalId,
+    episodeKey: episodeKey,
+  );
+
+  bool get isSafeToPersist =>
+      key.isValid &&
+      _safePlatformIdRegex.hasMatch(platformId.trim()) &&
+      _isSafeCanonicalTargetKey(canonicalTargetKey);
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'mediaCanonicalId': mediaCanonicalId,
+    'episodeKey': episodeKey,
+    'platformId': platformId.trim(),
+    'canonicalTargetKey': canonicalTargetKey.trim(),
+    'updatedAt': updatedAt.toUtc().toIso8601String(),
+  };
+
+  static DanmakuDirectTargetBinding? fromJson(Object? raw) {
+    if (raw is! Map<Object?, Object?>) return null;
+    final canonicalId = (raw['mediaCanonicalId'] as String?)?.trim() ?? '';
+    final episodeKey = (raw['episodeKey'] as String?)?.trim() ?? '';
+    final platformId = (raw['platformId'] as String?)?.trim() ?? '';
+    final targetKey = (raw['canonicalTargetKey'] as String?)?.trim() ?? '';
+    final updatedRaw = raw['updatedAt'] as String?;
+    final updatedAt = updatedRaw != null ? DateTime.tryParse(updatedRaw) : null;
+    if (episodeKey.isEmpty ||
+        !_safePlatformIdRegex.hasMatch(platformId) ||
+        !_isSafeCanonicalTargetKey(targetKey) ||
+        updatedAt == null) {
+      return null;
+    }
+    return DanmakuDirectTargetBinding(
+      mediaCanonicalId: canonicalId,
+      episodeKey: episodeKey,
+      platformId: platformId,
+      canonicalTargetKey: targetKey,
+      updatedAt: updatedAt,
+    );
+  }
+}
+
+final RegExp _safePlatformIdRegex = RegExp(r'^[a-z0-9_-]{1,32}$');
+final RegExp _safeSourceKeyRegex = RegExp(r'^[a-zA-Z0-9_.:-]{1,64}$');
+final RegExp _forbiddenPreferenceKeyRegex = RegExp(
+  r'proxy|token|secret|password|credential|cookie|auth|rawurl|directurl|endpointurl',
+  caseSensitive: false,
+);
+final RegExp _forbiddenUrlOrDriveValueRegex = RegExp(
+  r'https?://|socks[45]h?://|[a-zA-Z]:[/\\]|[\r\n]',
+  caseSensitive: false,
+);
+
+bool _isSafeCanonicalTargetKey(String raw) {
+  final trimmed = raw.trim();
+  if (trimmed.isEmpty) return true; // Opaque short link (e.g. b23.tv) stores platformId only.
+  if (trimmed.contains('?') ||
+      trimmed.contains('&') ||
+      trimmed.contains('=') ||
+      trimmed.contains('@') ||
+      trimmed.contains('\\') ||
+      trimmed.contains('://')) {
+    return false;
+  }
+  return RegExp(r'^[a-z0-9_-]+:[A-Za-z0-9_:=-]+$').hasMatch(trimmed);
+}
+
+bool _isSafeSourceKey(String key) =>
+    key.isNotEmpty &&
+    _safeSourceKeyRegex.hasMatch(key) &&
+    !_forbiddenPreferenceKeyRegex.hasMatch(key);
+
+Map<String, Object?> _sanitizeDanmakuPreferences(
+  Map<String, Object?> preferences,
+) {
+  final out = <String, Object?>{};
+  for (final entry in preferences.entries) {
+    final key = entry.key;
+    final value = entry.value;
+    if (_forbiddenPreferenceKeyRegex.hasMatch(key)) continue;
+    if (value is String && _forbiddenUrlOrDriveValueRegex.hasMatch(value)) {
+      continue;
+    }
+    switch (key) {
+      case 'inlineInteractionEnabled':
+      case 'hdrAdaptiveEnabled':
+        if (value is bool) out[key] = value;
+      case 'hdrAdaptiveStrength':
+        if (value is num && value.isFinite) {
+          out[key] = value.toDouble().clamp(0.0, 1.0);
+        }
+      case 'offlineArchiveMaxBytes':
+        if (value is int && value > 0) {
+          out[key] = value > kMaxOfflineArchiveMaxBytes
+              ? kMaxOfflineArchiveMaxBytes
+              : value;
+        }
+      default:
+        out[key] = value;
+    }
+  }
+  return out;
+}
+
+List<DanmakuSourceStateEntry> _parseSourceStates(Object? raw) {
+  if (raw is! List<Object?>) return const <DanmakuSourceStateEntry>[];
+  final parsed = <DanmakuSourceStateEntry>[];
+  for (final item in raw) {
+    final entry = DanmakuSourceStateEntry.fromJson(item);
+    if (entry != null && _isSafeSourceKey(entry.sourceKey)) {
+      parsed.add(entry);
+    }
+  }
+  return _sanitizeSourceStates(parsed);
+}
+
+List<DanmakuSourceStateEntry> _sanitizeSourceStates(
+  List<DanmakuSourceStateEntry> states,
+) {
+  final byKey = <String, DanmakuSourceStateEntry>{};
+  for (final entry in states) {
+    final key = entry.sourceKey.trim();
+    if (!_isSafeSourceKey(key)) continue;
+    byKey[key] = DanmakuSourceStateEntry(
+      sourceKey: key,
+      enabled: entry.enabled,
+    );
+  }
+  return List<DanmakuSourceStateEntry>.unmodifiable(byKey.values);
 }
 
 typedef _BindCandidate = ({

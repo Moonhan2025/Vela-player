@@ -12,6 +12,7 @@ import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
 import 'package:vela_desktop/src/danmaku/danmaku_binding_store.dart';
+import 'package:vela_desktop/src/danmaku/danmaku_block_rule_store.dart';
 import 'package:vela_desktop/src/danmaku/danmu_api_sidecar_client.dart';
 import 'package:vela_desktop/src/danmaku/vela_danmaku_pipeline.dart';
 
@@ -540,6 +541,119 @@ void main() {
       expect(batches, hasLength(1));
       expect(batches.single.single.bangumiId, 'fast-1');
       expect(results.single.bangumiId, 'fast-1');
+    });
+  });
+
+  group('M3 W3A store wiring (preferences, source states, direct targets, rule IDs)', () {
+    late Directory tempDir;
+
+    setUp(() async {
+      tempDir = await Directory.systemTemp.createTemp('vela_w3a_wiring_');
+    });
+
+    tearDown(() async {
+      if (await tempDir.exists()) {
+        await tempDir.delete(recursive: true);
+      }
+    });
+
+    test('DiskDanmakuBindingStore persists M3 prefs, source states, and safe direct targets while stripping secrets', () async {
+      final filePath = p.join(tempDir.path, 'vela_danmaku_bindings.json');
+      final store = DiskDanmakuBindingStore(filePath: filePath);
+      await store.load();
+      await store.saveDanmakuPreferences(<String, Object?>{
+        'opacity': 0.85,
+        'inlineInteractionEnabled': true,
+        'hdrAdaptiveEnabled': true,
+        'hdrAdaptiveStrength': 0.65,
+        'offlineArchiveMaxBytes': 64 * 1024 * 1024,
+        // Disallowed secret / proxy / URL keys must be stripped:
+        'proxyUrl': 'http://127.0.0.1:7890',
+        'apiToken': 'secret-token',
+        'directUrl': 'https://www.bilibili.com/video/BV1xx411c7mD?p=1',
+      });
+      await store.setDanmakuSourceEnabled('danmu_api', false);
+      await store.setDanmakuSourceEnabled('bilibili_direct', true);
+      await store.putDirectTarget(
+        DanmakuDirectTargetBinding(
+          mediaCanonicalId: 'frieren',
+          episodeKey: 'ep-1',
+          platformId: 'bilibili',
+          canonicalTargetKey: 'bilibili:video:BV1xx411c7mD:p2',
+          updatedAt: DateTime.utc(2026, 6, 1),
+        ),
+      );
+      // Unsafe raw URL target must be rejected cleanly.
+      await store.putDirectTarget(
+        DanmakuDirectTargetBinding(
+          mediaCanonicalId: 'frieren',
+          episodeKey: 'ep-2',
+          platformId: 'bilibili',
+          canonicalTargetKey: 'https://www.bilibili.com/video/BV1xx411c7mD?p=2',
+          updatedAt: DateTime.utc(2026, 6, 1),
+        ),
+      );
+
+      final rawDisk = await File(filePath).readAsString();
+      expect(rawDisk, isNot(contains('proxyUrl')));
+      expect(rawDisk, isNot(contains('secret-token')));
+      expect(rawDisk, isNot(contains('https://')));
+
+      final reloaded = DiskDanmakuBindingStore(filePath: filePath);
+      await reloaded.load();
+      expect(reloaded.danmakuPreferences?['inlineInteractionEnabled'], isTrue);
+      expect(reloaded.danmakuPreferences?['hdrAdaptiveEnabled'], isTrue);
+      expect(reloaded.danmakuPreferences?['hdrAdaptiveStrength'], 0.65);
+      expect(reloaded.danmakuPreferences?['offlineArchiveMaxBytes'], 64 * 1024 * 1024);
+      expect(reloaded.danmakuSourceStates, hasLength(2));
+      expect(
+        reloaded.danmakuSourceStates
+            .where((e) => e.sourceKey == 'danmu_api')
+            .single
+            .enabled,
+        isFalse,
+      );
+      final target = reloaded.getDirectTarget(
+        const DanmakuBindingKey(mediaCanonicalId: 'frieren', episodeKey: 'ep-1'),
+      );
+      expect(target?.platformId, 'bilibili');
+      expect(target?.canonicalTargetKey, 'bilibili:video:BV1xx411c7mD:p2');
+      expect(
+        reloaded.getDirectTarget(
+          const DanmakuBindingKey(mediaCanonicalId: 'frieren', episodeKey: 'ep-2'),
+        ),
+        isNull,
+      );
+    });
+
+    test('DanmakuBlockRuleStore addRuleWithId supports similar rules and targeted undo', () async {
+      final store = DanmakuBlockRuleStore(
+        file: File(p.join(tempDir.path, 'block_rules.json')),
+      );
+      await store.load();
+
+      final first = await store.addRuleWithId(
+        pattern: '前方高能 ×5',
+        kind: DanmakuBlockRuleKind.similar,
+        note: 'inline',
+      );
+      final second = await store.addRuleWithId(
+        pattern: '剧透警告',
+        kind: DanmakuBlockRuleKind.keyword,
+      );
+      expect(first.result.isValid, isTrue);
+      expect(first.ruleId, isNotNull);
+      expect(second.result.isValid, isTrue);
+      expect(second.ruleId, isNotNull);
+      expect(store.current.rules, hasLength(2));
+      expect(store.current.rules.first.kind, DanmakuBlockRuleKind.similar);
+      expect(store.current.rules.first.pattern, '前方高能');
+
+      // Undo first rule ONLY; second rule remains intact.
+      await store.removeRule(first.ruleId!);
+      expect(store.current.rules, hasLength(1));
+      expect(store.current.rules.single.id, second.ruleId);
+      expect(store.current.rules.single.pattern, '剧透警告');
     });
   });
 }
