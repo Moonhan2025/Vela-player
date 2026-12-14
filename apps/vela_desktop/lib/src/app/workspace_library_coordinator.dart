@@ -13,6 +13,7 @@ import '../media/local_library/local_library_scanner.dart';
 import '../media/recent_thumb_cache.dart';
 import '../media/remote/auth/playback_auth_session.dart';
 import '../media/remote/common/media_server_adapter_base.dart';
+import '../media/remote/common/media_server_auth.dart';
 import '../media/remote/common/remote_credentials.dart';
 import '../media/remote/emby/emby_media_source_adapter.dart';
 import '../media/remote/jellyfin/jellyfin_media_source_adapter.dart';
@@ -83,6 +84,7 @@ class WorkspaceLibraryCoordinator {
     RecentThumbCache? thumbCache,
     LocalLibraryScanner? localScanner,
     HeroBackdropBuilder? heroBackdropBuilder,
+    LibraryCoverResolver? coverResolver,
     RemoteAdapterFactory? remoteAdapterFactory,
     DateTime Function()? nowUtc,
     this._onSeriesPreferenceUpdated,
@@ -94,6 +96,7 @@ class WorkspaceLibraryCoordinator {
        _injectedThumbCache = thumbCache,
        _injectedScanner = localScanner,
        _injectedHeroBackdropBuilder = heroBackdropBuilder,
+       _injectedCoverResolver = coverResolver,
        _remoteAdapterFactory = remoteAdapterFactory ?? defaultRemoteAdapterFactory,
        _nowUtc = nowUtc ?? (() => DateTime.now().toUtc());
 
@@ -104,6 +107,7 @@ class WorkspaceLibraryCoordinator {
   final RecentThumbCache? _injectedThumbCache;
   final LocalLibraryScanner? _injectedScanner;
   final HeroBackdropBuilder? _injectedHeroBackdropBuilder;
+  LibraryCoverResolver? _injectedCoverResolver;
   final RemoteAdapterFactory _remoteAdapterFactory;
   final DateTime Function() _nowUtc;
   final FutureOr<void> Function(String resolvedSeriesId)?
@@ -168,11 +172,104 @@ class WorkspaceLibraryCoordinator {
       _injectedHeroBackdropBuilder ??
       (_ownedHeroBackdropBuilder ??= HeroBackdropBuilder());
 
+  @visibleForTesting
+  void overrideCoverResolverForTesting(LibraryCoverResolver? resolver) {
+    _injectedCoverResolver = resolver;
+  }
+
   LibraryCoverResolver getCoverResolver({String? libmpvPath}) =>
-      _ownedCoverResolver ??= LibraryCoverResolver(
+      _injectedCoverResolver ??
+      (_ownedCoverResolver ??= LibraryCoverResolver(
         thumbCache: thumbCache,
         libmpvPath: libmpvPath,
+        remoteCoverFetcher: fetchRemoteCover,
+      ));
+
+  /// Downloads a remote cover URL into [cache]. Emby/Jellyfin `/Items/<id>/Images/Primary`
+  /// URLs are fetched via authenticated header requests inside the endpoint's
+  /// transient credential lifecycle (M2-R05); all other URLs use [cache.ensureRemoteCover].
+  Future<File?> fetchRemoteCover(
+    RecentThumbCache cache,
+    String key,
+    String url,
+  ) async {
+    if (_disposed) return null;
+    final uri = Uri.tryParse(url);
+    if (uri != null && (uri.scheme == 'http' || uri.scheme == 'https')) {
+      final matched = await _findMediaServerImageTarget(uri);
+      if (matched != null) {
+        if (!matched.endpoint.enabled) return null;
+        final adapter = adapterForEndpoint(matched.endpoint);
+        if (adapter is! MediaServerAdapterBase) return null;
+        try {
+          final bytes = await adapter.fetchPrimaryImageBytes(
+            matched.itemId,
+            maxWidth: cache.maxImageDimension,
+          );
+          if (bytes == null || bytes.isEmpty || _disposed) return null;
+          return await cache.store(key, (tempPath) async {
+            await File(tempPath).writeAsBytes(bytes, flush: true);
+            return true;
+          });
+        } on PlaybackConnectionFailure {
+          return null;
+        } catch (_) {
+          return null;
+        }
+      }
+    }
+    return cache.ensureRemoteCover(key, url);
+  }
+
+  Future<({MediaSourceEndpoint endpoint, String itemId})?>
+      _findMediaServerImageTarget(Uri uri) async {
+    final direct = _matchMediaServerImageInEndpoints(uri, _endpointCache.values);
+    if (direct != null) return direct;
+    final repo = await ensureRepository();
+    if (repo == null || _disposed) return null;
+    final endpoints = await repo.readCatalogSnapshot((v) => v.endpoints());
+    for (final ep in endpoints) {
+      _endpointCache.putIfAbsent(ep.endpointId, () => ep);
+    }
+    return _matchMediaServerImageInEndpoints(uri, endpoints);
+  }
+
+  static ({MediaSourceEndpoint endpoint, String itemId})?
+      _matchMediaServerImageInEndpoints(
+    Uri uri,
+    Iterable<MediaSourceEndpoint> endpoints,
+  ) {
+    for (final ep in endpoints) {
+      if (ep.kind != MediaSourceKind.privateCloud ||
+          (ep.protocol != MediaSourceProtocol.emby &&
+              ep.protocol != MediaSourceProtocol.jellyfin)) {
+        continue;
+      }
+      final Uri baseHttp;
+      try {
+        baseHttp = MediaServerAuth.normalizeHttpBaseUri(ep.baseUri);
+      } on FormatException {
+        continue;
+      }
+      if (uri.scheme.toLowerCase() != baseHttp.scheme ||
+          uri.host.toLowerCase() != baseHttp.host.toLowerCase() ||
+          uri.port != baseHttp.port) {
+        continue;
+      }
+      final prefix = '${baseHttp.path}/Items/';
+      const suffix = '/Images/Primary';
+      if (!uri.path.startsWith(prefix) || !uri.path.endsWith(suffix)) {
+        continue;
+      }
+      final rawId = uri.path.substring(
+        prefix.length,
+        uri.path.length - suffix.length,
       );
+      if (rawId.isEmpty || rawId.contains('/')) continue;
+      return (endpoint: ep, itemId: rawId);
+    }
+    return null;
+  }
 
   LibraryCatalogRepository? get currentRepository =>
       _injectedRepository ?? _library?.catalogRepository;

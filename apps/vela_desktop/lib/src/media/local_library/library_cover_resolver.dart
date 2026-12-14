@@ -165,21 +165,36 @@ class LibraryCoverResolver {
   Future<void> _decoderLock = Future<void>.value();
   bool _disposed = false;
 
-  Future<ResolvedLibraryCover> resolveCover(LibraryCoverRequest request) {
+  Future<ResolvedLibraryCover> resolveCover(LibraryCoverRequest request) =>
+      _dedupResolve('cover', request, (frameKey) => _resolveInternal(request, frameKey));
+
+  /// Resolves strictly vertical/official poster artwork (manual cover or
+  /// Bangumi / media-server poster). Never extracts video frames.
+  Future<ResolvedLibraryCover> resolvePoster(LibraryCoverRequest request) =>
+      _dedupResolve('poster', request, (_) => _resolvePosterInternal(request));
+
+  /// Resolves strictly 16:9 video frame thumbnails (valid disk cache or
+  /// offscreen non-black frame extraction). Never downloads remote posters.
+  Future<ResolvedLibraryCover> resolveFrameThumbnail(
+    LibraryCoverRequest request,
+  ) => _dedupResolve(
+    'frame',
+    request,
+    (frameKey) => _resolveFrameInternal(request, frameKey),
+  );
+
+  Future<ResolvedLibraryCover> _dedupResolve(
+    String kind,
+    LibraryCoverRequest request,
+    Future<ResolvedLibraryCover> Function(String frameKey) runner,
+  ) {
     if (_disposed) {
-      return Future<ResolvedLibraryCover>.value(
-        ResolvedLibraryCover(
-          source: LibraryCoverSource.placeholderGradient,
-          placeholder: CoverGradientSpec.fromTitle(
-            request.seriesTitle,
-            fallbackKey: request.seriesCanonicalId,
-          ),
-        ),
-      );
+      return Future<ResolvedLibraryCover>.value(_placeholder(request));
     }
 
     final frameKey = _deriveFrameKey(request);
     final dedupKey = [
+      kind,
       frameKey,
       request.manualCoverUri ?? '',
       request.remotePosterUrl ?? '',
@@ -190,32 +205,44 @@ class LibraryCoverResolver {
 
     return _inFlight.putIfAbsent(dedupKey, () async {
       try {
-        return await _resolveInternal(request, frameKey);
+        return await runner(frameKey);
       } finally {
         _inFlight.remove(dedupKey);
       }
     });
   }
 
-  Future<ResolvedLibraryCover> _resolveInternal(
+  ResolvedLibraryCover _placeholder(LibraryCoverRequest request) =>
+      ResolvedLibraryCover(
+        source: LibraryCoverSource.placeholderGradient,
+        placeholder: CoverGradientSpec.fromTitle(
+          request.seriesTitle,
+          fallbackKey: request.seriesCanonicalId,
+        ),
+      );
+
+  Future<ResolvedLibraryCover> _resolvePosterInternal(
     LibraryCoverRequest request,
-    String frameKey,
   ) async {
-    // 1. Manual cover (`coverUri`: local path, file://, or http(s)://)
     final manual = await _tryResolveManual(
       request.manualCoverUri,
       allowRemoteFetch: request.allowRemoteFetch,
     );
     if (manual != null) return manual;
 
-    // 2. Server / Bangumi poster
     final remote = await _tryResolveRemotePoster(
       request.remotePosterUrl,
       allowRemoteFetch: request.allowRemoteFetch,
     );
     if (remote != null) return remote;
 
-    // 3. Valid disk cache (32 MiB / 720px LRU)
+    return _placeholder(request);
+  }
+
+  Future<ResolvedLibraryCover> _resolveFrameInternal(
+    LibraryCoverRequest request,
+    String frameKey,
+  ) async {
     final cached = await thumbCache.lookupUsableCover(frameKey);
     if (cached != null) {
       return ResolvedLibraryCover(
@@ -224,7 +251,6 @@ class LibraryCoverResolver {
       );
     }
 
-    // 4. Offscreen frame extraction with strict black-frame rejection
     if (request.allowFrameExtraction && !_disposed) {
       final videoPath = _normalizeLocalPath(request.localVideoPath);
       if (videoPath != null) {
@@ -237,14 +263,22 @@ class LibraryCoverResolver {
       }
     }
 
+    return _placeholder(request);
+  }
+
+  Future<ResolvedLibraryCover> _resolveInternal(
+    LibraryCoverRequest request,
+    String frameKey,
+  ) async {
+    // 1. Manual cover (`coverUri`: local path, file://, or http(s)://)
+    // 2. Server / Bangumi poster
+    final poster = await _resolvePosterInternal(request);
+    if (poster.file != null) return poster;
+
+    // 3. Valid disk cache (32 MiB / 720px LRU)
+    // 4. Offscreen frame extraction with strict black-frame rejection
     // 5. Title gradient placeholder card
-    return ResolvedLibraryCover(
-      source: LibraryCoverSource.placeholderGradient,
-      placeholder: CoverGradientSpec.fromTitle(
-        request.seriesTitle,
-        fallbackKey: request.seriesCanonicalId,
-      ),
-    );
+    return _resolveFrameInternal(request, frameKey);
   }
 
   Future<ResolvedLibraryCover?> _tryResolveManual(
@@ -257,7 +291,9 @@ class LibraryCoverResolver {
     final remoteUrl = MediaDisplayInfo.normalizeCoverUrl(trimmed);
     if (remoteUrl != null) {
       final key = deriveThumbnailCacheKey(remoteUrl);
-      final cached = await thumbCache.lookupUsableCover(key, bangumi: true);
+      final cached =
+          await thumbCache.lookupUsableCover(key, bangumi: true) ??
+          await thumbCache.lookupUsableCover(key);
       if (cached != null) {
         return ResolvedLibraryCover(
           source: LibraryCoverSource.manual,
@@ -303,7 +339,9 @@ class LibraryCoverResolver {
     final url = MediaDisplayInfo.normalizeCoverUrl(rawPosterUrl);
     if (url == null) return null;
     final key = deriveThumbnailCacheKey(url);
-    final cached = await thumbCache.lookupUsableCover(key, bangumi: true);
+    final cached =
+        await thumbCache.lookupUsableCover(key, bangumi: true) ??
+        await thumbCache.lookupUsableCover(key);
     if (cached != null) {
       return ResolvedLibraryCover(
         source: LibraryCoverSource.remotePoster,

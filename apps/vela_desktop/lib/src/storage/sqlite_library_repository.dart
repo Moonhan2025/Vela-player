@@ -149,6 +149,65 @@ final class SqliteLibraryRepository implements LibraryCatalogRepository, Library
       (await (view as _View)._query(
         'SELECT 1 FROM offline_danmaku_index WHERE sha256=? LIMIT 1', [hash],
       )).isNotEmpty);
+
+  /// Allowlist-only metadata patch for series cover & external Bangumi ID
+  /// (M2-R03). Never overwrites `display_title`, watch progress, completion,
+  /// manual bindings, display overrides, or per-series preferences.
+  Future<bool> patchSeriesCoverAndIdentity({
+    required String canonicalId,
+    String? coverUri,
+    String? bangumiId,
+    bool overwriteCover = false,
+    DateTime? updatedAt,
+  }) {
+    final trimmedCover = coverUri?.trim();
+    final nextCover =
+        trimmedCover != null && trimmedCover.isNotEmpty ? trimmedCover : null;
+    final trimmedBangumi = bangumiId?.trim();
+    final nextBangumi =
+        trimmedBangumi != null && trimmedBangumi.isNotEmpty
+            ? trimmedBangumi
+            : null;
+    if (nextCover == null && nextBangumi == null) {
+      return Future<bool>.value(false);
+    }
+    return catalogTransaction((tx) async {
+      final t = tx as _Transaction;
+      final rows = await t._query(
+        'SELECT cover_uri, external_ids FROM library_series WHERE canonical_id=?',
+        [canonicalId],
+      );
+      final row = rows.singleOrNull;
+      if (row == null) return false;
+      final currentCover = (row['cover_uri'] as String?)?.trim();
+      final effectiveCover =
+          (overwriteCover || currentCover == null || currentCover.isEmpty)
+              ? (nextCover ?? row['cover_uri'] as String?)
+              : (row['cover_uri'] as String?);
+      final currentIds = _json(row['external_ids']).cast<String, String>();
+      final nextIds = Map<String, String>.of(currentIds);
+      var idsChanged = false;
+      if (nextBangumi != null &&
+          (overwriteCover || (nextIds['bangumi']?.trim().isEmpty ?? true)) &&
+          nextIds['bangumi'] != nextBangumi) {
+        nextIds['bangumi'] = nextBangumi;
+        idsChanged = true;
+      }
+      final coverChanged = effectiveCover != (row['cover_uri'] as String?);
+      if (!coverChanged && !idsChanged) return false;
+      await t._query(
+        'UPDATE library_series SET cover_uri=?, external_ids=?, updated_at=? '
+        'WHERE canonical_id=?',
+        [
+          effectiveCover,
+          jsonEncode(nextIds),
+          (updatedAt ?? DateTime.now()).toUtc().toIso8601String(),
+          canonicalId,
+        ],
+      );
+      return true;
+    });
+  }
 }
 
 Map<String, Object?> _json(Object? text) => jsonDecode(text as String) as Map<String, Object?>;
