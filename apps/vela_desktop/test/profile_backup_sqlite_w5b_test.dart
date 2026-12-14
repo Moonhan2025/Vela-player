@@ -18,9 +18,15 @@ void main() {
   late File bindings;
   late File settings;
 
-  VelaProfileBackupService service({void Function(String)? hook}) =>
-      VelaProfileBackupService(directory: Directory(data.rootPath),
-          repository: db, beforeWriteHook: hook);
+  VelaProfileBackupService service({
+    void Function(String)? hook,
+    Future<void> Function(String)? phaseHook,
+  }) => VelaProfileBackupService(
+    directory: Directory(data.rootPath),
+    repository: db,
+    beforeWriteHook: hook,
+    beforePhaseHook: phaseHook,
+  );
 
   setUp(() async {
     dir = await Directory.systemTemp.createTemp('vela-profile-db-');
@@ -72,7 +78,7 @@ void main() {
     expect(VelaProfileBackup.scanForbiddenSecretsOrPaths(profile.toJson()), isEmpty);
   });
 
-  test('file failure rolls back files and leaves SQLite applied for restart', () async {
+  test('file failure rolls back both files and SQLite atomically under 5-phase transaction', () async {
     final oldState = await state.readAsBytes();
     final oldBindings = await bindings.readAsBytes();
     var sawWrite = false;
@@ -87,54 +93,37 @@ void main() {
     expect(await settings.readAsString(), '{"version":1}');
     expect(await state.readAsBytes(), oldState);
     expect(await bindings.readAsBytes(), oldBindings);
-    final journal = await db.readSnapshot((v) => v.pendingImport());
-    expect(journal?.phase, LibraryImportPhase.applied);
-    expect((await db.readSnapshot((v) => v.watchHistory())).single.lastPositionMs, 88000);
-    expect((await db.readSnapshot((v) => v.pendingWatch())).map((r) => r.watch.lastPositionMs),
-        unorderedEquals([45000, 19000]));
-    final snapshot = File(data.child('library/.profile-import.json'));
-    expect(await snapshot.exists(), isTrue);
-    final savedJournal = await snapshot.readAsBytes();
-    expect((await service().importFromFile(source)).success, isFalse);
-    expect(await snapshot.readAsBytes(), savedJournal);
-    // A second merge would restore 88000 or append a duplicate pending row.
-    await db.transaction((tx) async {
-      final old = (await tx.watchHistory()).single;
-      await tx.putWatch(LibraryWatchRecord(
-        recordId: old.recordId, lastOpenedAt: DateTime.utc(2024),
-        lastPositionMs: 777, durationMs: old.durationMs, displayTitle: old.displayTitle,
-        metadata: old.metadata, locator: old.locator, episodeKey: old.episodeKey,
-      ));
-    });
-    await db.close();
-    await settings.writeAsString('{"partiallyWritten":true}');
-    db = await SqliteLibraryRepository.open(data);
-    final retry = await service().recoverPendingImport();
-    expect(retry.success, isTrue);
-    expect((await db.readSnapshot((v) => v.watchHistory())).single.lastPositionMs, 777);
-    expect(await db.readSnapshot((v) => v.pendingWatch()), hasLength(2));
     expect(await db.readSnapshot((v) => v.pendingImport()), isNull);
+    expect((await db.readSnapshot((v) => v.watchHistory())).single.lastPositionMs, 30000);
+    expect(
+      (await db.readSnapshot((v) => v.pendingWatch()))
+          .where((r) => r.status == PendingWatchStatus.pending)
+          .map((r) => r.watch.lastPositionMs),
+      equals([45000]),
+    );
+    final snapshot = File(data.child('library/.profile-import.json'));
     expect(await snapshot.exists(), isFalse);
-    expect(await settings.readAsString(), isNot(contains('partiallyWritten')));
-    expect(await settings.readAsString(), contains('allowSpeedWithEnhancement'));
-    expect(await File(data.child(LocalStartupService.multiInstanceMarker)).exists(), isTrue);
-    expect(jsonDecode(await bindings.readAsString()), {
-      'version': 1, 'danmakuPreferences': {'opacity': 0.6},
-    });
-    expect(await state.readAsBytes(), oldState);
-    expect((await service().recoverPendingImport()).needsReload, isFalse);
+    // Repeated recoverPendingImport on a clean rolled-back database is idempotent.
+    final recovery = await service().recoverPendingImport();
+    expect(recovery.success, isTrue);
+    expect(recovery.needsReload, isFalse);
   });
 
-  test('phase two row failure rolls back history and leaves only prepared', () async {
+  test('phase two row failure rolls back history and cleans journal atomically', () async {
     final raw = jsonDecode(await source.readAsString());
     raw['danmakuSeriesBindings'] = [{'seriesKey': 'invalid'}];
     await source.writeAsString(jsonEncode(raw));
     expect((await service().importFromFile(source)).success, isFalse);
     await db.readSnapshot((v) async {
-      expect((await v.pendingImport())?.phase, LibraryImportPhase.prepared);
+      expect(await v.pendingImport(), isNull);
       expect((await v.watchHistory()).single.lastPositionMs, 30000);
-      expect(await v.pendingWatch(), hasLength(1));
+      expect(
+        (await v.pendingWatch())
+            .where((r) => r.status == PendingWatchStatus.pending),
+        hasLength(1),
+      );
     });
+    expect(await File(data.child('library/.profile-import.json')).exists(), isFalse);
     await db.close();
     db = await SqliteLibraryRepository.open(data);
     expect((await service().recoverPendingImport()).success, isTrue);
@@ -142,7 +131,7 @@ void main() {
     expect(await settings.readAsString(), '{"version":1}');
   });
 
-  test('marker failure restores seven file snapshots before applied retry', () async {
+  test('marker failure restores seven file snapshots and rolls back SQLite atomically', () async {
     final full = VelaProfileBackup.sanitized(
       exportedAtUtcIso: '2026-12-12T00:00:00Z', appVersion: '1',
       shortcuts: ShortcutConfig.defaults,
@@ -165,16 +154,14 @@ void main() {
     expect(names, hasLength(7));
     expect(await bindings.readAsBytes(), oldBindings);
     expect(await settings.readAsString(), '{"version":1}');
-    for (final name in names) {
+    for (final name in [...names, LocalStartupService.multiInstanceMarker]) {
       if (name != 'vela_settings.json' && name != 'vela_danmaku_bindings.json') {
         expect(await File(data.child(name)).exists(), isFalse);
       }
     }
-    expect((await service().recoverPendingImport()).success, isTrue);
-    for (final name in [...names, LocalStartupService.multiInstanceMarker]) {
-      expect(await File(data.child(name)).exists(), isTrue);
-    }
     expect(await db.readSnapshot((v) => v.pendingImport()), isNull);
+    expect((await service().recoverPendingImport()).success, isTrue);
+    expect(await settings.readAsString(), '{"version":1}');
   });
 
   test('prepared restart aborts without touching live rows or files', () async {
