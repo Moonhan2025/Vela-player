@@ -1,0 +1,335 @@
+import 'dart:async';
+
+// ignore: deprecated_member_use
+import 'package:flutter/material.dart';
+import 'package:vela_core/vela_core.dart';
+
+import 'appearance_tokens_ext.dart';
+import 'control_center/control_center_widgets.dart';
+
+String danmakuSourceHealthStateLabel(
+  DanmakuSourceHealthState state, {
+  int hitCount = 0,
+}) => switch (state) {
+  DanmakuSourceHealthState.unqueried => '未查询',
+  DanmakuSourceHealthState.querying => '查询中',
+  DanmakuSourceHealthState.hit => hitCount > 0 ? '命中 $hitCount' : '命中',
+  DanmakuSourceHealthState.notFound => '未找到',
+  DanmakuSourceHealthState.timeout => '超时',
+  DanmakuSourceHealthState.cooldown => '冷却',
+  DanmakuSourceHealthState.disabled => '关闭',
+  DanmakuSourceHealthState.unavailable => '状态不可用',
+};
+
+String danmakuSourceHealthLabel(DanmakuSourceStatusSnapshot snapshot) =>
+    danmakuSourceHealthStateLabel(snapshot.state, hitCount: snapshot.hitCount);
+
+Color danmakuSourceHealthColor(
+  BuildContext context,
+  DanmakuSourceHealthState state,
+) {
+  final accent = VelaAppearanceScope.of(context).accentColor;
+  return switch (state) {
+    DanmakuSourceHealthState.hit => accent,
+    DanmakuSourceHealthState.timeout ||
+    DanmakuSourceHealthState.cooldown => kControlCenterWarning,
+    DanmakuSourceHealthState.unavailable => kControlCenterDanger,
+    DanmakuSourceHealthState.disabled => Colors.white38,
+    DanmakuSourceHealthState.notFound ||
+    DanmakuSourceHealthState.querying ||
+    DanmakuSourceHealthState.unqueried => Colors.white60,
+  };
+}
+
+/// Derives unqueried/disabled status entries from currently loaded sources.
+List<DanmakuSourceStatusSnapshot> danmakuStatusSnapshotsFromSources(
+  List<DanmakuSourceInfo> sources,
+) {
+  final now = DateTime.now();
+  return <DanmakuSourceStatusSnapshot>[
+    for (final source in sources)
+      DanmakuSourceStatusSnapshot(
+        sourceKey: source.sourceId,
+        displayName: source.label.trim().isEmpty
+            ? source.sourceId
+            : source.label.trim(),
+        enabled: source.enabled,
+        state: !source.enabled
+            ? DanmakuSourceHealthState.disabled
+            : source.commentCount > 0
+            ? DanmakuSourceHealthState.hit
+            : DanmakuSourceHealthState.unqueried,
+        hitCount: source.commentCount,
+        updatedAt: now,
+      ),
+  ];
+}
+
+/// Compact state badge for one danmaku source.
+class DanmakuSourceStatusBadge extends StatelessWidget {
+  const DanmakuSourceStatusBadge({super.key, required this.snapshot});
+
+  final DanmakuSourceStatusSnapshot snapshot;
+
+  @override
+  Widget build(BuildContext context) {
+    final color = danmakuSourceHealthColor(context, snapshot.state);
+    final label = danmakuSourceHealthLabel(snapshot);
+    return Container(
+      key: key ?? ValueKey<String>('danmaku-source-badge-${snapshot.sourceKey}'),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.12),
+        borderRadius: VelaVisualTokensFlutterX.badgeRadius,
+        border: Border.all(color: color.withValues(alpha: 0.40)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Container(
+            width: 6,
+            height: 6,
+            decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+          ),
+          const SizedBox(width: 5),
+          Text(
+            label,
+            style: TextStyle(
+              color: color,
+              fontSize: VelaTypographyTokens.caption,
+              fontWeight: FontWeight.w600,
+              height: 1.2,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Wrapping strip of per-source state badges reused by the search dialog
+/// and the control center source section.
+class DanmakuSourceStatusBadgeStrip extends StatelessWidget {
+  const DanmakuSourceStatusBadgeStrip({
+    super.key,
+    required this.snapshots,
+    this.emptyText,
+  });
+
+  final List<DanmakuSourceStatusSnapshot> snapshots;
+  final String? emptyText;
+
+  @override
+  Widget build(BuildContext context) {
+    if (snapshots.isEmpty) {
+      final empty = emptyText;
+      if (empty == null) return const SizedBox.shrink();
+      return Text(empty, style: controlCenterSecondaryText);
+    }
+    return Wrap(
+      spacing: 6,
+      runSpacing: 6,
+      children: <Widget>[
+        for (final snapshot in snapshots)
+          DanmakuSourceStatusBadge(snapshot: snapshot),
+      ],
+    );
+  }
+}
+
+/// UI-level result of a dual-layer danmaku source breaker reset.
+class DanmakuSourceResetOutcome {
+  const DanmakuSourceResetOutcome({
+    this.clientReset = true,
+    this.serverReset = false,
+    this.externalUntouched = false,
+    this.statuses = const <DanmakuSourceStatusSnapshot>[],
+    this.message,
+  });
+
+  final bool clientReset;
+  final bool serverReset;
+  final bool externalUntouched;
+  final List<DanmakuSourceStatusSnapshot> statuses;
+  final String? message;
+
+  String get summaryText {
+    final custom = message?.trim();
+    if (custom != null && custom.isNotEmpty) return custom;
+    if (externalUntouched) {
+      return '外置弹幕服务的服务端状态不可控，已仅重置本机记录';
+    }
+    if (serverReset) return '已重置本机与弹幕服务端的来源状态';
+    if (clientReset) return '已重置本机来源状态';
+    return '暂时无法重置来源状态';
+  }
+}
+
+/// Source status list with single-source switches, offline-cache retention
+/// notice and the dual-layer breaker reset action.
+class DanmakuSourceStatusPanel extends StatefulWidget {
+  const DanmakuSourceStatusPanel({
+    super.key,
+    required this.snapshots,
+    this.onSourceEnabledChanged,
+    this.onResetBreakers,
+    this.externalServiceInUse = false,
+  });
+
+  final List<DanmakuSourceStatusSnapshot> snapshots;
+  final Future<void> Function(String sourceKey, bool enabled)?
+  onSourceEnabledChanged;
+  final Future<DanmakuSourceResetOutcome> Function()? onResetBreakers;
+  final bool externalServiceInUse;
+
+  @override
+  State<DanmakuSourceStatusPanel> createState() =>
+      _DanmakuSourceStatusPanelState();
+}
+
+class _DanmakuSourceStatusPanelState extends State<DanmakuSourceStatusPanel> {
+  bool _resetting = false;
+  DanmakuSourceResetOutcome? _outcome;
+
+  Future<void> _reset() async {
+    final reset = widget.onResetBreakers;
+    if (_resetting || reset == null) return;
+    setState(() {
+      _resetting = true;
+      _outcome = null;
+    });
+    try {
+      final outcome = await reset();
+      if (mounted) setState(() => _outcome = outcome);
+    } finally {
+      if (mounted) setState(() => _resetting = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final rows = <Widget>[
+      for (final snapshot in widget.snapshots)
+        _DanmakuSourceRow(
+          snapshot: snapshot,
+          onChanged: widget.onSourceEnabledChanged == null
+              ? null
+              : (enabled) => unawaited(
+                  widget.onSourceEnabledChanged!(snapshot.sourceKey, enabled),
+                ),
+        ),
+      if (widget.snapshots.isEmpty)
+        const Padding(
+          padding: EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          child: Text('尚未查询来源状态', style: controlCenterSecondaryText),
+        ),
+      const Padding(
+        padding: EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        child: Text(
+          '关闭来源只会停止后续查询，已缓存的离线弹幕仍会保留。',
+          key: ValueKey<String>('danmaku-source-offline-cache-note'),
+          style: controlCenterSecondaryText,
+        ),
+      ),
+      Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            ControlCenterActionButton(
+              buttonKey: const ValueKey<String>(
+                'danmaku-source-reset-breakers',
+              ),
+              variant: ControlCenterActionVariant.secondary,
+              icon: Icons.restart_alt_rounded,
+              label: _resetting ? '正在重置…' : '重置来源状态',
+              onPressed: _resetting || widget.onResetBreakers == null
+                  ? null
+                  : () => unawaited(_reset()),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              widget.externalServiceInUse
+                  ? '当前使用外置弹幕服务：服务端状态不可控，重置只清理本机记录。'
+                  : '重置仅清理本机记录；若使用外置弹幕服务，服务端状态不可控，本机无法重置。',
+              key: const ValueKey<String>('danmaku-source-external-note'),
+              style: controlCenterSecondaryText,
+            ),
+            if (_outcome != null) ...<Widget>[
+              const SizedBox(height: 6),
+              Semantics(
+                liveRegion: true,
+                child: Text(
+                  _outcome!.summaryText,
+                  key: const ValueKey<String>('danmaku-source-reset-result'),
+                  style: controlCenterSecondaryText.copyWith(
+                    color: _outcome!.externalUntouched || !_outcome!.clientReset
+                        ? kControlCenterWarning
+                        : VelaAppearanceScope.of(context).accentColor,
+                  ),
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    ];
+    return ControlCenterGroupedCard(children: rows);
+  }
+}
+
+class _DanmakuSourceRow extends StatelessWidget {
+  const _DanmakuSourceRow({required this.snapshot, this.onChanged});
+
+  final DanmakuSourceStatusSnapshot snapshot;
+  final ValueChanged<bool>? onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final badge = DanmakuSourceStatusBadge(snapshot: snapshot);
+    final name = Text(
+      snapshot.displayName,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: controlCenterSettingLabel,
+    );
+    final toggle = ControlCenterToggle(
+      switchKey: ValueKey<String>('danmaku-source-toggle-${snapshot.sourceKey}'),
+      value: snapshot.enabled,
+      onChanged: onChanged,
+    );
+    return Padding(
+      key: ValueKey<String>('danmaku-source-row-${snapshot.sourceKey}'),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          if (constraints.maxWidth < 300) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                Row(
+                  children: <Widget>[
+                    Expanded(child: name),
+                    const SizedBox(width: 8),
+                    toggle,
+                  ],
+                ),
+                const SizedBox(height: 4),
+                Align(alignment: Alignment.centerLeft, child: badge),
+              ],
+            );
+          }
+          return Row(
+            children: <Widget>[
+              Expanded(child: name),
+              const SizedBox(width: 8),
+              badge,
+              const SizedBox(width: 8),
+              toggle,
+            ],
+          );
+        },
+      ),
+    );
+  }
+}

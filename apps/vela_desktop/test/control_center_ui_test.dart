@@ -1549,7 +1549,8 @@ group('PlaybackSettingsPane (standalone)', () {
       );
       await tester.pump();
 
-      expect(find.text('弹幕设置'), findsOneWidget);
+      expect(find.byType(ControlCenterPaneHeader), findsNothing);
+      expect(find.text('弹幕设置'), findsNothing);
       for (final key in <String>[
         'danmaku-display-area-slider',
         'danmaku-opacity-slider',

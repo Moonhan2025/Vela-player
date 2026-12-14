@@ -73,6 +73,12 @@ void main() {
       final margin = find.text('底部避让边距');
       final description = find.text('防止底部固定弹幕遮挡字幕');
       expect(tester.getTopLeft(margin).dx, tester.getTopLeft(description).dx);
+      final bottomSlider = find.byKey(const ValueKey('danmaku-bottom-safe-margin-slider'));
+      final opacitySlider = find.byKey(const ValueKey('danmaku-opacity-slider'));
+      final bottomRect = tester.getRect(bottomSlider);
+      final opacityRect = tester.getRect(opacitySlider);
+      expect((bottomRect.left - opacityRect.left).abs(), lessThanOrEqualTo(0.5));
+      expect((bottomRect.right - opacityRect.right).abs(), lessThanOrEqualTo(0.5));
       expect(tester.takeException(), isNull);
     }
   });

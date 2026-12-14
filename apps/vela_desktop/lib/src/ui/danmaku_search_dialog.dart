@@ -2,10 +2,13 @@ import 'dart:async';
 
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:vela_core/vela_core.dart';
 
 import '../app/vela_player_controller.dart';
 import '../danmaku/danmu_api_sidecar_client.dart';
 import 'appearance_tokens_ext.dart';
+import 'control_center/control_center_widgets.dart';
+import 'danmaku_source_status_widgets.dart';
 
 /// Manual search-and-bind danmaku modal backed by the out-of-process
 /// `danmu_api` sidecar (`GET /api/v2/search/anime` + `GET /api/v2/bangumi/:id`).
@@ -22,12 +25,17 @@ class DanmakuSearchDialog extends StatefulWidget {
     required this.initialKeyword,
     this.guessedEpisodeNumber,
     this.triggeredAutomatically = false,
+    this.onFetchByDirectUrl,
+    this.sourceStatusSnapshots = const <DanmakuSourceStatusSnapshot>[],
   });
 
   final VelaPlayerController controller;
   final String initialKeyword;
   final int? guessedEpisodeNumber;
   final bool triggeredAutomatically;
+  final Future<DanmuDirectUrlFetchResult> Function(String rawUrl)?
+  onFetchByDirectUrl;
+  final List<DanmakuSourceStatusSnapshot> sourceStatusSnapshots;
 
   @override
   State<DanmakuSearchDialog> createState() => _DanmakuSearchDialogState();
@@ -47,6 +55,15 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
   late final TextEditingController _keywordCtrl = TextEditingController(
     text: widget.initialKeyword,
   );
+  final TextEditingController _directUrlCtrl = TextEditingController();
+  _SearchTab _tab = _SearchTab.keyword;
+  bool _directUrlBusy = false;
+  String? _directErrorText;
+  String? _directSuccessText;
+  int? _directHitCount;
+
+  static const String _directUrlWhitelistHint =
+      '支持哔哩哔哩、腾讯视频、爱奇艺、优酷、芒果TV、巴哈姆特动画疯、AcFun 与 YouTube 的公开视频链接';
 
   /// Episode fetch / bind busy flag; independent from the streaming search so
   /// the first streamed batch can close the full-area spinner immediately.
@@ -96,6 +113,7 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
     // this keeps the counter honest for late final continuations.
     _searchGeneration++;
     _keywordCtrl.dispose();
+    _directUrlCtrl.dispose();
     super.dispose();
   }
 
@@ -268,6 +286,9 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
 
   @override
   Widget build(BuildContext context) {
+    final sourceStatuses = widget.sourceStatusSnapshots.isNotEmpty
+        ? widget.sourceStatusSnapshots
+        : danmakuStatusSnapshotsFromSources(widget.controller.danmakuSources);
     return Dialog(
       backgroundColor: Colors.transparent,
       insetPadding: const EdgeInsets.symmetric(horizontal: 32, vertical: 28),
@@ -330,137 +351,393 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
                 ],
               ),
               const SizedBox(height: 12),
-              Row(
-                children: <Widget>[
-                  Expanded(
-                    child: TextField(
-                      controller: _keywordCtrl,
-                      autofocus: true,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 13,
-                      ),
-                      textInputAction: TextInputAction.search,
-                      onSubmitted: (_) => unawaited(_runAnimeSearch()),
-                      decoration: InputDecoration(
-                        isDense: true,
-                        filled: true,
-                        fillColor: const Color(0xFF0D0F14),
-                        hintText: '输入番剧名称（中文 / 罗马音 / 英文别名）…',
-                        hintStyle: const TextStyle(
-                          color: Colors.white38,
-                          fontSize: 12.5,
-                        ),
-                        contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 10,
-                        ),
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(10),
-                          borderSide: const BorderSide(
-                            color: Color(0x28FFFFFF),
-                          ),
-                        ),
-                        enabledBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(10),
-                          borderSide: const BorderSide(
-                            color: Color(0x28FFFFFF),
-                          ),
-                        ),
-                        focusedBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(10),
-                          borderSide: BorderSide(
-                            color: _accent,
-                          ),
-                        ),
-                      ),
-                    ),
+              _buildTabSelector(),
+              if (sourceStatuses.isNotEmpty) ...<Widget>[
+                const SizedBox(height: 10),
+                DanmakuSourceStatusBadgeStrip(
+                  key: const ValueKey<String>(
+                    'danmaku-dialog-source-statuses',
                   ),
-                  const SizedBox(width: 8),
-                  FilledButton.icon(
-                    style: FilledButton.styleFrom(
-                      backgroundColor: _accent,
-                      foregroundColor: Colors.white,
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 14,
-                        vertical: 11,
-                      ),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                    ),
-                    onPressed: _loading ? null : _runAnimeSearch,
-                    icon: const Icon(Icons.search_rounded, size: 16),
-                    label: const Text('搜索'),
-                  ),
-                ],
-              ),
+                  snapshots: sourceStatuses,
+                ),
+              ],
               const SizedBox(height: 12),
-              if (_selectedAnime != null)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 8),
-                  child: Row(
-                    children: <Widget>[
-                      TextButton.icon(
-                        onPressed: _loading || _binding
-                            ? null
-                            : _backToAnimeList,
-                        icon: const Icon(Icons.arrow_back_rounded, size: 15),
-                        label: const Text('返回番剧列表'),
-                      ),
-                      const SizedBox(width: 6),
-                      Expanded(
-                        child: Text(
-                          _selectedAnime!.animeTitle,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            color: _accent,
+              if (_tab == _SearchTab.keyword) ...<Widget>[
+                Row(
+                  children: <Widget>[
+                    Expanded(
+                      child: TextField(
+                        controller: _keywordCtrl,
+                        autofocus: true,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 13,
+                        ),
+                        textInputAction: TextInputAction.search,
+                        onSubmitted: (_) => unawaited(_runAnimeSearch()),
+                        decoration: InputDecoration(
+                          isDense: true,
+                          filled: true,
+                          fillColor: const Color(0xFF0D0F14),
+                          hintText: '输入番剧名称（中文 / 罗马音 / 英文别名）…',
+                          hintStyle: const TextStyle(
+                            color: Colors.white38,
                             fontSize: 12.5,
-                            fontWeight: FontWeight.w600,
+                          ),
+                          contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 10,
+                          ),
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(10),
+                            borderSide: const BorderSide(
+                              color: Color(0x28FFFFFF),
+                            ),
+                          ),
+                          enabledBorder: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(10),
+                            borderSide: const BorderSide(
+                              color: Color(0x28FFFFFF),
+                            ),
+                          ),
+                          focusedBorder: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(10),
+                            borderSide: BorderSide(
+                              color: _accent,
+                            ),
                           ),
                         ),
                       ),
-                    ],
-                  ),
+                    ),
+                    const SizedBox(width: 8),
+                    FilledButton.icon(
+                      style: FilledButton.styleFrom(
+                        backgroundColor: _accent,
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 11,
+                        ),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                      ),
+                      onPressed: _loading ? null : _runAnimeSearch,
+                      icon: const Icon(Icons.search_rounded, size: 16),
+                      label: const Text('搜索'),
+                    ),
+                  ],
                 ),
-              if (_selectedAnime != null)
-                _buildEpisodeCalibrationHint(_selectedAnime!),
-              if (_errorText != null)
-                Container(
-                  margin: const EdgeInsets.only(bottom: 8),
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 8,
-                  ),
-                  decoration: BoxDecoration(
-                    color: const Color(0x28FFCA58),
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: const Color(0x66FFCA58)),
-                  ),
-                  child: Text(
-                    _errorText!,
-                    style: const TextStyle(
-                      color: Color(0xFFFFCA58),
-                      fontSize: 12,
+                const SizedBox(height: 12),
+                if (_selectedAnime != null)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: Row(
+                      children: <Widget>[
+                        TextButton.icon(
+                          onPressed: _loading || _binding
+                              ? null
+                              : _backToAnimeList,
+                          icon: const Icon(Icons.arrow_back_rounded, size: 15),
+                          label: const Text('返回番剧列表'),
+                        ),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            _selectedAnime!.animeTitle,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: _accent,
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                   ),
+                if (_selectedAnime != null)
+                  _buildEpisodeCalibrationHint(_selectedAnime!),
+                if (_errorText != null)
+                  Container(
+                    margin: const EdgeInsets.only(bottom: 8),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 8,
+                    ),
+                    decoration: BoxDecoration(
+                      color: const Color(0x28FFCA58),
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: const Color(0x66FFCA58)),
+                    ),
+                    child: Text(
+                      _errorText!,
+                      style: const TextStyle(
+                        color: Color(0xFFFFCA58),
+                        fontSize: 12,
+                      ),
+                    ),
+                  ),
+                // Fixed-height result viewport: rows can never grow the modal
+                // and re-center it (that was the visible top-edge jump). The
+                // Flexible wrapper only kicks in on short windows so the dialog
+                // shrinks instead of overflowing.
+                Flexible(
+                  child: SizedBox(
+                    height: _resultViewportHeight,
+                    child: _buildResultViewport(),
+                  ),
                 ),
-              // Fixed-height result viewport: rows can never grow the modal
-              // and re-center it (that was the visible top-edge jump). The
-              // Flexible wrapper only kicks in on short windows so the dialog
-              // shrinks instead of overflowing.
-              Flexible(
-                child: SizedBox(
-                  height: _resultViewportHeight,
-                  child: _buildResultViewport(),
+              ] else
+                Flexible(
+                  child: SingleChildScrollView(child: _buildDirectUrlTab()),
                 ),
-              ),
             ],
           ),
         ),
       ),
     );
+  }
+
+  Widget _buildTabSelector() {
+    return Row(
+      children: <Widget>[
+        Expanded(
+          child: _DialogTabButton(
+            key: const ValueKey<String>('danmaku-search-tab-keyword'),
+            label: '关键词搜索',
+            icon: Icons.search_rounded,
+            selected: _tab == _SearchTab.keyword,
+            onTap: () => setState(() => _tab = _SearchTab.keyword),
+          ),
+        ),
+        const SizedBox(width: 8),
+        Expanded(
+          child: _DialogTabButton(
+            key: const ValueKey<String>('danmaku-search-tab-direct-url'),
+            label: '链接直取',
+            icon: Icons.link_rounded,
+            selected: _tab == _SearchTab.directUrl,
+            onTap: () => setState(() => _tab = _SearchTab.directUrl),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildDirectUrlTab() {
+    final rawText = _directUrlCtrl.text;
+    final trimmed = rawText.trim();
+    final validation = trimmed.isEmpty
+        ? null
+        : DanmakuDirectUrlPolicy.validate(rawText);
+    final liveError = validation != null && !validation.isAllowed
+        ? _directUrlErrorMessage(validation.errorCode)
+        : null;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        ControlCenterTextField(
+          fieldKey: const ValueKey<String>('danmaku-direct-url-input'),
+          controller: _directUrlCtrl,
+          enabled: !_directUrlBusy,
+          autocorrect: false,
+          textInputAction: TextInputAction.go,
+          outline: true,
+          labelText: '公开视频链接',
+          hintText: '粘贴视频页面链接，例如 https://www.bilibili.com/video/…',
+          errorText: liveError,
+          errorMaxLines: 2,
+          onChanged: (_) => setState(() {
+            _directErrorText = null;
+            _directSuccessText = null;
+            _directHitCount = null;
+          }),
+          onSubmitted: (_) => unawaited(_submitDirectUrl()),
+        ),
+        const SizedBox(height: 6),
+        const Text(
+          _directUrlWhitelistHint,
+          key: ValueKey<String>('danmaku-direct-url-whitelist'),
+          style: TextStyle(
+            color: Colors.white54,
+            fontSize: 11.5,
+            height: 1.35,
+          ),
+        ),
+        const SizedBox(height: 10),
+        Row(
+          children: <Widget>[
+            ControlCenterActionButton(
+              buttonKey: const ValueKey<String>('danmaku-direct-url-submit'),
+              variant: ControlCenterActionVariant.primary,
+              icon: Icons.link_rounded,
+              label: _directUrlBusy ? '正在获取…' : '直取弹幕',
+              onPressed: _directUrlBusy
+                  ? null
+                  : () => unawaited(_submitDirectUrl()),
+            ),
+            if (_directUrlBusy) ...<Widget>[
+              const SizedBox(width: 12),
+              SizedBox(
+                width: 14,
+                height: 14,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2,
+                  color: _accent,
+                ),
+              ),
+              const SizedBox(width: 8),
+              const Expanded(
+                child: Text(
+                  '正在获取链接弹幕…',
+                  style: TextStyle(color: Colors.white60, fontSize: 12),
+                ),
+              ),
+            ],
+          ],
+        ),
+        if (_directErrorText != null) ...<Widget>[
+          const SizedBox(height: 10),
+          Container(
+            key: const ValueKey<String>('danmaku-direct-url-error'),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            decoration: BoxDecoration(
+              color: const Color(0x28FFCA58),
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: const Color(0x66FFCA58)),
+            ),
+            child: Text(
+              _directErrorText!,
+              style: const TextStyle(
+                color: Color(0xFFFFCA58),
+                fontSize: 12,
+                height: 1.35,
+              ),
+            ),
+          ),
+        ],
+        if (_directSuccessText != null) ...<Widget>[
+          const SizedBox(height: 10),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            decoration: BoxDecoration(
+              color: _accent.withAlpha(0x1A),
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: _accent.withAlpha(0x4D)),
+            ),
+            child: Text(
+              _directSuccessText!,
+              key: const ValueKey<String>('danmaku-direct-url-result'),
+              style: TextStyle(
+                color: (_directHitCount ?? 0) == 0
+                    ? const Color(0xFFFFCA58)
+                    : _accent,
+                fontSize: 12.5,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+        ],
+        const SizedBox(height: 10),
+        const Text(
+          '直接粘贴公开视频页面链接即可获取对应弹幕，无需先搜索番剧。',
+          style: TextStyle(color: Colors.white38, fontSize: 11.5, height: 1.4),
+        ),
+      ],
+    );
+  }
+
+  static String _directUrlErrorMessage(String? code) => switch (code) {
+    'empty_url' => '请粘贴公开视频链接',
+    'invalid_characters' => '链接包含无效字符',
+    'path_traversal_forbidden' => '链接路径不受支持',
+    'batch_or_offset_forbidden' => '不支持合并多个链接或附带偏移参数',
+    'encoded_path_forbidden' => '链接包含不支持的编码字符',
+    'invalid_url' => '链接格式不正确',
+    'unsupported_scheme' => '仅支持 https 链接',
+    'userinfo_forbidden' => '链接不能包含账号信息',
+    'non_standard_port' => '仅支持标准 HTTPS 端口',
+    'disallowed_host' => '该网站不在支持的白名单内',
+    'forbidden_query_parameter' => '链接包含不允许的参数',
+    'invalid_query' => '链接参数格式不正确',
+    'disallowed_path' => '链接不是受支持的视频页面',
+    _ => '链接不符合支持范围',
+  };
+
+  static String _directResultErrorText(String? code) => switch (code) {
+    'pipeline_unavailable' || 'sidecar_unconfigured' =>
+      '弹幕服务暂时不可用，请稍后重试',
+    'superseded' => '链接请求已过期，请重新获取',
+    'timeout' => '获取链接弹幕超时，请稍后重试',
+    'circuit_open' || 'cooldown' => '该来源暂时冷却中，请稍后重试',
+    'disallowed_host' ||
+    'disallowed_path' ||
+    'unsupported_scheme' ||
+    'userinfo_forbidden' ||
+    'non_standard_port' ||
+    'forbidden_query_parameter' ||
+    'invalid_url' ||
+    'empty_url' ||
+    'invalid_characters' ||
+    'path_traversal_forbidden' ||
+    'batch_or_offset_forbidden' ||
+    'encoded_path_forbidden' ||
+    'invalid_query' ||
+    'invalid_direct_url' => _directUrlErrorMessage(code),
+    _ => '直取失败，弹幕服务暂时不可用或该链接暂不支持，请稍后重试',
+  };
+
+  Future<void> _submitDirectUrl() async {
+    if (_directUrlBusy) return;
+    final raw = _directUrlCtrl.text;
+    final validation = DanmakuDirectUrlPolicy.validate(raw);
+    if (!validation.isAllowed || validation.normalizedUrl == null) {
+      setState(() {
+        _directErrorText =
+            '${_directUrlErrorMessage(validation.errorCode)}。$_directUrlWhitelistHint';
+        _directSuccessText = null;
+        _directHitCount = null;
+      });
+      return;
+    }
+    setState(() {
+      _directUrlBusy = true;
+      _directErrorText = null;
+      _directSuccessText = null;
+      _directHitCount = null;
+    });
+    try {
+      final fetcher = widget.onFetchByDirectUrl;
+      final result = fetcher != null
+          ? await fetcher(raw)
+          : await widget.controller.danmakuSessionCoordinator
+                .loadCommentsByDirectUrl(raw);
+      if (!mounted) return;
+      if (!result.isSuccess) {
+        setState(() {
+          _directUrlBusy = false;
+          _directErrorText = _directResultErrorText(result.errorCode);
+        });
+        return;
+      }
+      final count = result.comments.length;
+      setState(() {
+        _directUrlBusy = false;
+        _directHitCount = count;
+        _directSuccessText = count > 0
+            ? '已命中 $count 条弹幕'
+            : '未找到可用弹幕（命中 0 条）';
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _directUrlBusy = false;
+        _directErrorText = '直取失败，弹幕服务暂时不可用，请稍后重试';
+      });
+    }
   }
 
   /// Guides the user to align the local file with the official episode list.
@@ -798,6 +1075,67 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
           ),
         );
       },
+    );
+  }
+}
+
+enum _SearchTab { keyword, directUrl }
+
+class _DialogTabButton extends StatelessWidget {
+  const _DialogTabButton({
+    super.key,
+    required this.label,
+    required this.icon,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String label;
+  final IconData icon;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final accent = VelaAppearanceScope.of(context).accentColor;
+    return Material(
+      color: selected ? accent.withAlpha(0x29) : const Color(0x14FFFFFF),
+      borderRadius: VelaVisualTokensFlutterX.controlRadius,
+      child: InkWell(
+        borderRadius: VelaVisualTokensFlutterX.controlRadius,
+        onTap: onTap,
+        child: Container(
+          height: 34,
+          padding: const EdgeInsets.symmetric(horizontal: 10),
+          decoration: BoxDecoration(
+            borderRadius: VelaVisualTokensFlutterX.controlRadius,
+            border: Border.all(
+              color: selected
+                  ? accent.withAlpha(0xB3)
+                  : const Color(0x24FFFFFF),
+            ),
+          ),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: <Widget>[
+              Icon(icon, size: 15, color: selected ? accent : Colors.white54),
+              const SizedBox(width: 6),
+              Flexible(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: selected ? Colors.white : Colors.white70,
+                    fontSize: 12.5,
+                    fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }
