@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parseBench, parseLog, scan, sentinels } from './checks.mjs';
+import { mockNas } from './mock_nas.mjs';
 import { manage, capture, proxy, exe, runner, ps } from './session.mjs';
 
 const str = { type: 'string', minLength: 1 }, bool = { type: 'boolean' };
@@ -61,6 +62,13 @@ register('vela_action', 'QA action. wait_until uses field and equals.', {
   path: str, ms: int(0, Number.MAX_SAFE_INTEGER), slot: { type: 'integer' }, rate: { type: 'number' },
   field: str, equals: { type: ['boolean','number','string'] }, timeoutMs: int(1, 30000),
 }, ['action'], proxy);
+register('vela_mock_nas', 'Fake WebDAV/Emby/Jellyfin NAS with fault injection.', {
+  action: choice('start stop status set_fault reset_state'),
+  mediaRoot: str,
+  fault: choice('none auth_401 http_500 missing_404 redirect_302 slow_bytes timeout drop_connection'),
+  scope: choice('all webdav emby jellyfin'),
+  delayMs: int(0, 30000),
+}, ['action'], mockNas);
 
 const server = new Server({ name: 'vela-qa', version: '1' }, { capabilities: { tools: {} } });
 server.setRequestHandler(ListToolsRequestSchema, () => ({ tools }));
@@ -76,5 +84,8 @@ server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
   }
   return { content: [{ type: 'text', text: JSON.stringify(result) }], structuredContent: result, isError: !!result.error };
 });
-server.onclose = () => { void manage({ action: 'stop' }).catch(() => {}); };
+server.onclose = () => {
+  void manage({ action: 'stop' }).catch(() => {});
+  void mockNas({ action: 'stop' }).catch(() => {});
+};
 await server.connect(new StdioServerTransport());
