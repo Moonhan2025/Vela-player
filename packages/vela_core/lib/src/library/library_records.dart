@@ -47,6 +47,10 @@ final class LibraryEpisodeRecord {
     this.lastPositionMs = 0,
     this.durationMs = 0,
     this.completed = false,
+    this.seasonNumber,
+    this.watchedMs,
+    this.lastWatchedAt,
+    this.revision = 0,
   });
 
   final String seriesCanonicalId;
@@ -58,7 +62,38 @@ final class LibraryEpisodeRecord {
   final int lastPositionMs;
   final int durationMs;
   final bool completed;
+  final int? seasonNumber;
+
+  /// Null preserves trusted pre-M2 progress. Scans never refresh watch recency.
+  final int? watchedMs;
+  final DateTime? lastWatchedAt;
+  final int revision;
   final DateTime updatedAt;
+}
+
+/// Use the resolved ID and an opaque, season-safe key. Existing v1 rows may
+/// still have number-only keys. Disambiguate them before entering M2 playback.
+@immutable
+final class LogicalEpisodeKey {
+  LogicalEpisodeKey(this.resolvedSeriesId, this.episodeKey) {
+    if (!isValid(resolvedSeriesId, episodeKey)) {
+      throw ArgumentError('Incomplete or ambiguous logical episode');
+    }
+  }
+
+  final String resolvedSeriesId;
+  final String episodeKey;
+
+  static final _number = RegExp(r'^[+-]?\p{Nd}+$', unicode: true);
+  static bool isValid(String series, String key) =>
+      series.trim().isNotEmpty && key.trim().isNotEmpty && !_number.hasMatch(key.trim());
+
+  @override
+  bool operator ==(Object other) => other is LogicalEpisodeKey &&
+      resolvedSeriesId == other.resolvedSeriesId && episodeKey == other.episodeKey;
+
+  @override
+  int get hashCode => Object.hash(resolvedSeriesId, episodeKey);
 }
 
 /// Structural equality avoids collisions between unescaped provider keys.

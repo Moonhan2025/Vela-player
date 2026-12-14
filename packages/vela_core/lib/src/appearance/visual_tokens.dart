@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:meta/meta.dart';
 
 import '../config/app_runtime_preferences.dart';
@@ -48,6 +50,10 @@ enum HomeBackgroundTexture {
   }
 }
 
+enum HomeLayoutMode { cinemaFocus, efficiencyGrid }
+
+enum WorkspaceStartTab { home, library, sources }
+
 @immutable
 final class AppearancePreferences {
   const AppearancePreferences({
@@ -56,6 +62,9 @@ final class AppearancePreferences {
     this.reduceMotion = false,
     this.backgroundTexture = HomeBackgroundTexture.precisionGrid,
     this.homeAmbientTintEnabled = true,
+    this.homeLayoutMode = HomeLayoutMode.efficiencyGrid,
+    this.defaultStartTab = WorkspaceStartTab.home,
+    this.minimalHideTopBar = false,
   });
 
   static const int currentSchemaVersion = 1;
@@ -66,6 +75,9 @@ final class AppearancePreferences {
   final bool reduceMotion;
   final HomeBackgroundTexture backgroundTexture;
   final bool homeAmbientTintEnabled;
+  final HomeLayoutMode homeLayoutMode;
+  final WorkspaceStartTab defaultStartTab;
+  final bool minimalHideTopBar;
 
   bool get effectiveHomeAmbientTint => homeAmbientTintEnabled && !oledPureBlack;
 
@@ -75,6 +87,9 @@ final class AppearancePreferences {
     bool? reduceMotion,
     HomeBackgroundTexture? backgroundTexture,
     bool? homeAmbientTintEnabled,
+    HomeLayoutMode? homeLayoutMode,
+    WorkspaceStartTab? defaultStartTab,
+    bool? minimalHideTopBar,
   }) {
     return AppearancePreferences(
       accent: accent ?? this.accent,
@@ -82,6 +97,9 @@ final class AppearancePreferences {
       reduceMotion: reduceMotion ?? this.reduceMotion,
       backgroundTexture: backgroundTexture ?? this.backgroundTexture,
       homeAmbientTintEnabled: homeAmbientTintEnabled ?? this.homeAmbientTintEnabled,
+      homeLayoutMode: homeLayoutMode ?? this.homeLayoutMode,
+      defaultStartTab: defaultStartTab ?? this.defaultStartTab,
+      minimalHideTopBar: minimalHideTopBar ?? this.minimalHideTopBar,
     );
   }
 
@@ -91,12 +109,20 @@ final class AppearancePreferences {
     'reduceMotion': reduceMotion,
     'backgroundTexture': backgroundTexture.storageKey,
     'homeAmbientTintEnabled': homeAmbientTintEnabled,
+    'homeLayoutMode': homeLayoutMode.name,
+    'defaultStartTab': defaultStartTab.name,
+    'minimalHideTopBar': minimalHideTopBar,
   };
 
   factory AppearancePreferences.fromJson(Object? raw) {
     if (raw is! Map<Object?, Object?>) return defaults;
     return AppearancePreferences(
       accent: VelaAccentPalette.fromStorage(raw['accent']),
+      homeLayoutMode: jsonEnum(raw['homeLayoutMode'], HomeLayoutMode.values) ??
+          defaults.homeLayoutMode,
+      defaultStartTab: jsonEnum(raw['defaultStartTab'], WorkspaceStartTab.values) ??
+          defaults.defaultStartTab,
+      minimalHideTopBar: jsonBool(raw['minimalHideTopBar']) ?? defaults.minimalHideTopBar,
       oledPureBlack: jsonBool(raw['oledPureBlack']) ?? defaults.oledPureBlack,
       reduceMotion: jsonBool(raw['reduceMotion']) ?? defaults.reduceMotion,
       backgroundTexture: HomeBackgroundTexture.fromStorage(
@@ -114,6 +140,9 @@ final class AppearancePreferences {
       oledPureBlack == other.oledPureBlack &&
       reduceMotion == other.reduceMotion &&
       backgroundTexture == other.backgroundTexture &&
+      homeLayoutMode == other.homeLayoutMode &&
+      defaultStartTab == other.defaultStartTab &&
+      minimalHideTopBar == other.minimalHideTopBar &&
       homeAmbientTintEnabled == other.homeAmbientTintEnabled;
 
   @override
@@ -122,11 +151,15 @@ final class AppearancePreferences {
     oledPureBlack,
     reduceMotion,
     backgroundTexture,
+    homeLayoutMode,
+    defaultStartTab,
+    minimalHideTopBar,
     homeAmbientTintEnabled,
   );
 }
 
 abstract final class VelaTypographyTokens {
+  static const double heroDisplay = 24.0;
   static const double display = 18.0;
   static const double title = 14.0;
   static const double body = 13.0;
@@ -150,15 +183,18 @@ final class VelaVisualTokens {
            : 0xFF000000 | (stageMaskArgb & 0x00FFFFFF);
 
   static const double fontSizeDisplay = VelaTypographyTokens.display;
+  static const double fontSizeHeroDisplay = VelaTypographyTokens.heroDisplay;
   static const double fontSizeTitle = VelaTypographyTokens.title;
   static const double fontSizeBody = VelaTypographyTokens.body;
   static const double fontSizeLabel = VelaTypographyTokens.label;
   static const double fontSizeCaption = VelaTypographyTokens.caption;
   static const double radiusCard = 12.0;
+  static const double radiusBadge = 6.0;
   static const double radiusControl = 8.0;
   static const double radiusDialog = 16.0;
 
   final int accentArgb;
+  int get onAccentArgb => computeAccessibleOnAccentArgb(accentArgb);
   final int accentSoftArgb;
   final int stageMaskArgb;
   final int surfaceArgb;
@@ -210,4 +246,26 @@ final class VelaVisualTokens {
     oledPureBlack,
     reduceMotion,
   );
+}
+
+/// WCAG relative luminance of opaque sRGB. Composite translucent inputs first.
+double wcagRelativeLuminance(int argb) {
+  double linear(int shift) {
+    final channel = ((argb >> shift) & 255) / 255;
+    return channel <= 0.04045
+        ? channel / 12.92
+        : math.pow((channel + 0.055) / 1.055, 2.4).toDouble();
+  }
+  return 0.2126 * linear(16) + 0.7152 * linear(8) + 0.0722 * linear(0);
+}
+
+double wcagContrastRatio(int a, int b) {
+  final x = wcagRelativeLuminance(a);
+  final y = wcagRelativeLuminance(b);
+  return (math.max(x, y) + 0.05) / (math.min(x, y) + 0.05);
+}
+
+int computeAccessibleOnAccentArgb(int accentArgb) {
+  final luminance = wcagRelativeLuminance(accentArgb) + 0.05;
+  return luminance / 0.05 >= 1.05 / luminance ? 0xFF000000 : 0xFFFFFFFF;
 }

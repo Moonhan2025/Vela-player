@@ -14,6 +14,7 @@ final class SeriesPreference {
     this.subtitleDelayMs,
     this.subtitleScale,
     this.danmakuEnabled,
+    this.danmakuOffsetMs,
     this.danmakuFilter,
     this.slotRef,
   });
@@ -23,6 +24,8 @@ final class SeriesPreference {
   final int? subtitleDelayMs;
   final double? subtitleScale;
   final bool? danmakuEnabled;
+  /// Null inherits the global value. Zero explicitly clears it for this series.
+  final int? danmakuOffsetMs;
   final DanmakuFilterConfig? danmakuFilter;
 
   /// Opaque ID, including custom IDs. Legacy built-ins use decimal strings.
@@ -34,6 +37,7 @@ final class SeriesPreference {
     'subtitleDelayMs': ?subtitleDelayMs,
     'subtitleScale': ?subtitleScale,
     'danmakuEnabled': ?danmakuEnabled,
+    'danmakuOffsetMs': ?danmakuOffsetMs,
     'danmakuFilter': ?danmakuFilter?.toJson(),
     'slotRef': ?slotRef,
   };
@@ -57,6 +61,7 @@ final class SeriesPreference {
         SubtitlePresentationConfig.maxScale,
       ),
       danmakuEnabled: jsonBool(raw['danmakuEnabled']),
+      danmakuOffsetMs: jsonInt(raw['danmakuOffsetMs']),
       danmakuFilter: filter is Map<String, Object?>
           ? DanmakuFilterConfig.fromJson(filter)
           : null,
@@ -64,3 +69,32 @@ final class SeriesPreference {
     );
   }
 }
+
+/// Read-time projection. Supply only active merge ancestors, newest sequence
+/// first. A revert simply removes that ancestor from the next projection.
+SeriesPreference resolveMergedSeriesPreference({
+  required SeriesPreference? target,
+  required Iterable<SeriesPreference> sources,
+}) {
+  var result = target ?? const SeriesPreference();
+  for (final source in sources) {
+    result = SeriesPreference(
+      audioLanguage: result.audioLanguage ?? source.audioLanguage,
+      subtitleLanguage: result.subtitleLanguage ?? source.subtitleLanguage,
+      subtitleDelayMs: result.subtitleDelayMs ?? source.subtitleDelayMs,
+      subtitleScale: result.subtitleScale ?? source.subtitleScale,
+      danmakuEnabled: result.danmakuEnabled ?? source.danmakuEnabled,
+      danmakuOffsetMs: result.danmakuOffsetMs ?? source.danmakuOffsetMs,
+      danmakuFilter: result.danmakuFilter ?? source.danmakuFilter,
+      slotRef: result.slotRef ?? source.slotRef,
+    );
+  }
+  return result;
+}
+
+/// Absolute value to write on each selection, never a delta to the last write.
+int resolveEffectiveDanmakuOffsetMs({
+  required int globalOffsetMs,
+  int? seriesOffsetMs,
+  int sourceAdjustmentMs = 0,
+}) => (seriesOffsetMs ?? globalOffsetMs) + sourceAdjustmentMs;
