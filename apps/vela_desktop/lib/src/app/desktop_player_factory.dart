@@ -122,8 +122,12 @@ final class _LazyOfflineDanmakuArchive
   SqliteLibraryRepository? _boundRepository;
   FileOfflineDanmakuArchive? _archive;
 
-  FileOfflineDanmakuArchive? _resolve() {
-    final repo = _library.repository;
+  Future<FileOfflineDanmakuArchive?> _resolve() async {
+    var repo = _library.repository;
+    if (repo == null) {
+      await _library.ready();
+      repo = _library.repository;
+    }
     if (repo == null) {
       _boundRepository = null;
       _archive = null;
@@ -138,14 +142,14 @@ final class _LazyOfflineDanmakuArchive
 
   @override
   Future<List<OfflineDanmakuIndexEntry>> list(DanmakuBindingKey episode) async {
-    final archive = _resolve();
+    final archive = await _resolve();
     if (archive == null) return const <OfflineDanmakuIndexEntry>[];
     return archive.list(episode);
   }
 
   @override
   Future<List<OfflineDanmakuIndexEntry>> listAllEntries() async {
-    final archive = _resolve();
+    final archive = await _resolve();
     if (archive == null) return const <OfflineDanmakuIndexEntry>[];
     return archive.listAllEntries();
   }
@@ -155,26 +159,26 @@ final class _LazyOfflineDanmakuArchive
     OfflineDanmakuIndexEntry entry,
     Uint8List body,
   ) async {
-    await _resolve()?.write(entry, body);
+    await (await _resolve())?.write(entry, body);
   }
 
   @override
   Future<Uint8List?> read(OfflineDanmakuIndexEntry entry) async {
-    final archive = _resolve();
+    final archive = await _resolve();
     if (archive == null) return null;
     return archive.read(entry);
   }
 
   @override
   Future<void> remove(DanmakuBindingKey episode, String sourceId) async {
-    await _resolve()?.remove(episode, sourceId);
+    await (await _resolve())?.remove(episode, sourceId);
   }
 
   @override
   Future<OfflineDanmakuArchiveStats> stats({
     int maxBytes = kDefaultOfflineArchiveMaxBytes,
   }) async {
-    final archive = _resolve();
+    final archive = await _resolve();
     if (archive == null) {
       return OfflineDanmakuArchiveStats(
         uniqueBodyCount: 0,
@@ -192,7 +196,7 @@ final class _LazyOfflineDanmakuArchive
     Iterable<({DanmakuBindingKey episode, String sourceId})> targets,
     DateTime accessedAt,
   ) async {
-    await _resolve()?.touch(targets, accessedAt);
+    await (await _resolve())?.touch(targets, accessedAt);
   }
 
   @override
@@ -201,7 +205,7 @@ final class _LazyOfflineDanmakuArchive
     Set<String> protectedSha256 = const <String>{},
     double targetFillRatio = 0.90,
   }) async {
-    final archive = _resolve();
+    final archive = await _resolve();
     if (archive == null) return 0;
     return archive.evictToLimit(
       maxBytes: maxBytes,
@@ -214,6 +218,6 @@ final class _LazyOfflineDanmakuArchive
   Future<void> clearAll({
     Set<String> protectedSha256 = const <String>{},
   }) async {
-    await _resolve()?.clearAll(protectedSha256: protectedSha256);
+    await (await _resolve())?.clearAll(protectedSha256: protectedSha256);
   }
 }
