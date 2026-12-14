@@ -112,7 +112,8 @@ void main() {
       of: pane,
       matching: find.textContaining('系统标题栏', skipOffstage: false),
     ), findsNothing);
-    expect(find.descendant(of: pane, matching: find.byType(Switch)), findsNWidgets(2));
+    // OLED pure black, home ambient tint, and minimalHideTopBar switches.
+    expect(find.descendant(of: pane, matching: find.byType(Switch)), findsNWidgets(3));
 
     await tester.runAsync(() => appearance.setOledPureBlack(true));
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
@@ -430,10 +431,13 @@ chain_1_rife=yes
       final controller = _controller(backend);
       await _mount(tester, controller);
 
-      final scrimFinder = find.byKey(const ValueKey<String>('custom-title-bar-scrim'));
-      expect(tester.getSize(scrimFinder).height, 48.0);
+      final topBarSurface = find.byKey(
+        const ValueKey<String>('workspace-top-bar-surface'),
+      );
+      expect(tester.getSize(topBarSurface).height, 48.0);
 
       await _open(tester, controller);
+      final scrimFinder = find.byKey(const ValueKey<String>('custom-title-bar-scrim'));
       expect(tester.getSize(scrimFinder).height, 72.0);
 
       final scrimBox = tester.widget<DecoratedBox>(scrimFinder).decoration as BoxDecoration;

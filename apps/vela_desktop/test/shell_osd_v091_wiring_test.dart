@@ -28,6 +28,7 @@ import 'package:vela_desktop/src/ui/vela_brand_mark.dart';
 import 'package:vela_desktop/src/ui/vela_micro_widgets.dart';
 import 'package:vela_desktop/src/ui/vela_shell_page.dart';
 import 'package:vela_desktop/src/ui/vela_toast.dart';
+import 'package:vela_desktop/src/ui/workspace/workspace.dart';
 
 const _runtimeConfig = VelaRuntimeConfig(
   ajiRuntimeRoot: '',
@@ -350,28 +351,39 @@ void main() {
         await tester.pumpWidget(VelaDesktopApp(controller: controller));
         await tester.pump(const Duration(milliseconds: 520));
 
-        // Empty state: titlebar is visible & interactive.
+        // Empty state: WorkspaceTopBar is visible & interactive (CustomTitleBar is playback-only).
+        expect(find.byType(WorkspaceTopBar), findsOneWidget);
+        expect(find.byType(CustomTitleBar), findsNothing);
+        expect(
+          find.byKey(const ValueKey<String>('workspace-top-bar-drag-area')),
+          findsOneWidget,
+        );
+
+        await controller.openMediaItem(_item, showToast: false);
+        await tester.pump(const Duration(milliseconds: 120));
+
+        // Playback state: CustomTitleBar replaces WorkspaceTopBar.
         expect(find.byType(CustomTitleBar), findsOneWidget);
+        expect(find.byType(WorkspaceTopBar), findsNothing);
         final titleOpacityFinder = find.byKey(
           const ValueKey<String>('shell-title-bar-opacity'),
         );
         expect(tester.widget<AnimatedOpacity>(titleOpacityFinder).opacity, 1.0);
 
-        await controller.openMediaItem(_item, showToast: false);
-        await tester.pump(const Duration(milliseconds: 120));
-
         // Let OSD auto-hide after 3s during playback, then close media back to home.
         await tester.pump(const Duration(seconds: 4));
         await tester.pump(const Duration(milliseconds: 240));
+        expect(tester.widget<AnimatedOpacity>(titleOpacityFinder).opacity, 0.0);
         await controller.closeCurrentMedia();
         await tester.pump(const Duration(milliseconds: 240));
 
-        // Back on empty home: titlebar is permanently visible & draggable.
-        expect(tester.widget<AnimatedOpacity>(titleOpacityFinder).opacity, 1.0);
-        final titleIgnore = tester.widget<IgnorePointer>(
-          find.byKey(const ValueKey<String>('shell-title-bar-hit')),
+        // Back on empty home: WorkspaceTopBar is permanently visible & draggable.
+        expect(find.byType(WorkspaceTopBar).hitTestable(), findsOneWidget);
+        expect(find.byType(CustomTitleBar), findsNothing);
+        expect(
+          find.byKey(const ValueKey<String>('workspace-top-bar-drag-area')),
+          findsOneWidget,
         );
-        expect(titleIgnore.ignoring, isFalse);
 
         // Open media and pause to reveal _PausedBadge.
         await controller.openMediaItem(_item, showToast: false);
@@ -1359,7 +1371,13 @@ void main() {
       await tester.pump(const Duration(milliseconds: 320));
       await tester.pump();
       expect(mark, findsNothing);
-      expect(find.byType(VelaBrandMark), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byType(EmptyStageHome),
+          matching: find.byType(VelaBrandMark),
+        ),
+        findsOneWidget,
+      );
       expect(controller.initialized, isTrue);
       expect(tester.takeException(), isNull);
     });

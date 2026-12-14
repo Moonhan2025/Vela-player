@@ -1,8 +1,10 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show ValueNotifier;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vela_core/vela_core.dart';
+import 'package:vela_desktop/src/app/appearance_store.dart';
 import 'package:vela_desktop/src/testing/vela_test_bridge.dart';
 
 import 'control_center_ui_test.dart' show ControlCenterFakePlayerBackend;
@@ -88,9 +90,17 @@ void main() {
     await send(401, auth: 'wrong', data: {'action': 'play_pause'});
     final state = await send(200, auth: token);
     expect(state.keys, containsAll(['route', 'mediaVisible', 'window', 'display',
-      'playback', 'mpv', 'quality', 'danmaku', 'library']));
+      'playback', 'mpv', 'quality', 'danmaku', 'library', 'workspace', 'sourcePlayback']));
     expect(state['mpv'].keys, containsAll(['vo', 'hwdec', 'fps', 'frameDropCount',
       'decoderFrameDropCount', 'targetPeak']));
+    expect(state['workspace'].keys, containsAll([
+      'activeTab', 'homeLayoutMode', 'minimalHideTopBar', 'seriesDrawerOpen',
+      'endpointCount', 'remoteEndpointCount', 'seriesCount', 'scanning',
+    ]));
+    expect(state['sourcePlayback'].keys, containsAll([
+      'hasActiveSession', 'protocol', 'candidateCount',
+      'failedSourceCount', 'watchedMs', 'eligible',
+    ]));
     expect(state['library']['historyReady'], false);
     final polled = await send(200, auth: token, data: {'action': 'poll_telemetry'});
     expect(polled['mpv']['fps'], 48);
@@ -171,5 +181,71 @@ void main() {
     await bridge.close();
     await pending;
     await (await ServerSocket.bind(ip, port)).close();
+  });
+
+  test('workspace and sourcePlayback snapshot project bounded primitives with zero secret leakage', () async {
+    final dir = await Directory.systemTemp.createTemp('vela-bridge-ws-');
+    addTearDown(() => dir.delete(recursive: true));
+    final appearance = AppearanceStore(directory: dir);
+    addTearDown(appearance.dispose);
+    await appearance.setHomeLayoutMode(HomeLayoutMode.cinemaFocus);
+    await appearance.setMinimalHideTopBar(true);
+
+    final wsState = ValueNotifier<WorkspaceBridgeState>(
+      const WorkspaceBridgeState(
+        activeTab: 'library',
+        seriesDrawerOpen: true,
+        endpointCount: 3,
+        remoteEndpointCount: 2,
+        seriesCount: 14,
+        scanning: true,
+        endpointProtocols: {'ep-secret-id': MediaSourceProtocol.emby},
+      ),
+    );
+    addTearDown(wsState.dispose);
+
+    final controller = buildOpenController(_Probe());
+    addTearDown(controller.dispose);
+    final bridge = VelaTestBridge(
+      controller,
+      appearanceStore: appearance,
+      workspaceState: wsState,
+    );
+    addTearDown(bridge.close);
+
+    final ip = InternetAddress.loopbackIPv4;
+    final socket = await ServerSocket.bind(ip, 0);
+    final port = socket.port;
+    await socket.close();
+    await bridge.start({'VELA_TEST_BRIDGE_PORT': '$port', 'VELA_TEST_BRIDGE_TOKEN': token});
+    if (!kVelaTestBridgeEnabled) return;
+
+    final client = _Loopback().createHttpClient(null)..findProxy = (_) => 'DIRECT';
+    addTearDown(() => client.close(force: true));
+    final req = await client.openUrl('GET', Uri.http('127.0.0.1:$port', '/state'));
+    req.headers.set('Authorization', 'Bearer $token');
+    final res = await req.close();
+    final body = await res.transform(utf8.decoder).join();
+    expect(res.statusCode, 200);
+    expect(body, isNot(contains('ep-secret-id')));
+    final decoded = jsonDecode(body) as Map<String, dynamic>;
+    expect(decoded['workspace'], {
+      'activeTab': 'library',
+      'homeLayoutMode': 'cinemaFocus',
+      'minimalHideTopBar': true,
+      'seriesDrawerOpen': true,
+      'endpointCount': 3,
+      'remoteEndpointCount': 2,
+      'seriesCount': 14,
+      'scanning': true,
+    });
+    expect(decoded['sourcePlayback'], {
+      'hasActiveSession': false,
+      'protocol': null,
+      'candidateCount': 0,
+      'failedSourceCount': 0,
+      'watchedMs': 0,
+      'eligible': false,
+    });
   });
 }
