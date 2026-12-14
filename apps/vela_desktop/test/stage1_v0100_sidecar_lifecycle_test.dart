@@ -205,6 +205,10 @@ void main() {
         mediaActive: true,
         danmakuEnabled: true,
       );
+      // M3 Ruling 1A: updatePlaybackActivity does not unconditionally spawn;
+      // an explicit demand starts the sidecar and rapid switches share it.
+      expect(sidecar.startedCount, 0);
+      final first = pipeline.ensureSidecarAvailable();
       await sidecar.startInvoked.future;
       await pipeline.loadLocalOnly(episodeKey: 'episode-one');
       await pipeline.updatePlaybackActivity(
@@ -217,6 +221,7 @@ void main() {
       sidecar.processes.add(process);
       sidecar.pendingStart!.complete(process);
 
+      expect(await first, isTrue);
       expect(await next, isTrue);
       expect(sidecar.startedCount, 1);
       await pipeline.updatePlaybackActivity(

@@ -135,6 +135,9 @@ void main() {
     await pipeline.refreshRuntimePreferences();
     await pumpEventQueue(times: 8);
     expect(pipeline.canQuerySidecar, isTrue);
+    // M3 Ruling 1A: exiting low-memory mode must NOT unconditionally prewarm/probe.
+    expect(probes, probesBeforeLowMemoryOpen);
+    expect(await pipeline.ensureSidecarAvailable(), isTrue);
     expect(probes, greaterThan(probesBeforeLowMemoryOpen));
     expect(client.state, SidecarLifecycleState.external);
 
