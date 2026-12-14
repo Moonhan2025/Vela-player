@@ -197,12 +197,7 @@ class _EnhancementCenterPaneState extends State<EnhancementCenterPane> {
     return ControlCenterPanelBody(
       key: const ValueKey<String>('control-center-enhancement-pane'),
       children: <Widget>[
-        const ControlCenterPaneHeader(
-          icon: Icons.auto_awesome_rounded,
-          title: 'NVIDIA AI 增强',
-          subtitle: '推荐配置 RTX 40 系列，RTX 20/30 系列可试运行，非 NVIDIA 显卡保持原画直通',
-        ),
-        const SizedBox(height: 14),
+        const ControlCenterSectionTitle(title: 'NVIDIA AI 增强'),
         if (status.isBypassed) ...<Widget>[
           _BypassBanner(message: EnhancementStatus.sourceOutOfRangeMessage),
           const SizedBox(height: 10),
@@ -248,25 +243,20 @@ class _EnhancementCenterPaneState extends State<EnhancementCenterPane> {
                       spacing: 14,
                       runSpacing: 4,
                       children: <Widget>[
-                        _MiniFact(
-                          icon: Icons.memory_rounded,
-                          text: status.gpuLabel.trim().isEmpty
-                              ? '显卡未检测到'
-                              : status.gpuLabel,
-                        ),
+                        if (!status.isActive &&
+                            status.gpuLabel.trim().isNotEmpty)
+                          _MiniFact(
+                            icon: Icons.memory_rounded,
+                            text: status.gpuLabel,
+                          ),
                         _MiniFact(
                           icon: Icons.verified_user_outlined,
                           text: _gpuTierLabel(status.gpuTier),
                         ),
                         _MiniFact(
-                          icon: Icons.folder_special_outlined,
-                          text: status.runtimeRootDisplay.trim().isEmpty
-                              ? '未绑定增强组件'
-                              : '组件位置 ${status.runtimeRootDisplay}',
-                        ),
-                        _MiniFact(
                           icon: Icons.layers_outlined,
-                          text: '当前生效 ${enhancementPresetPrimaryLabel(status.effectivePreset)}',
+                          text:
+                              '当前生效 ${enhancementPresetPrimaryLabel(status.effectivePreset)}',
                         ),
                       ],
                     ),
@@ -428,43 +418,32 @@ class _EnhancementCenterPaneState extends State<EnhancementCenterPane> {
                 spacing: 8,
                 runSpacing: 8,
                 children: <Widget>[
-                  FilledButton.icon(
-                    key: const ValueKey<String>('enhancement-import'),
-                    style: FilledButton.styleFrom(
-                      backgroundColor: VelaAppearanceScope.of(context).accentColor,
-                      foregroundColor: Colors.black,
-                    ),
+                  ControlCenterActionButton(
+                    buttonKey: const ValueKey<String>('enhancement-import'),
+                    variant: ControlCenterActionVariant.primary,
+                    icon: Icons.folder_open_rounded,
+                    label: '导入自备目录',
                     onPressed: _busy
                         ? null
-                        : () => unawaited(
-                              _run(widget.onImportRuntime),
-                            ),
-                    icon: const Icon(Icons.folder_open_rounded, size: 16),
-                    label: const Text('导入自备目录'),
+                        : () => unawaited(_run(widget.onImportRuntime)),
                   ),
-                  OutlinedButton.icon(
-                    key: const ValueKey<String>('enhancement-remove'),
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: Colors.white70,
-                      side: const BorderSide(color: Colors.white24),
-                    ),
+                  ControlCenterActionButton(
+                    buttonKey: const ValueKey<String>('enhancement-remove'),
+                    variant: ControlCenterActionVariant.secondary,
+                    icon: Icons.link_off_rounded,
+                    label: '移除绑定，恢复原画',
                     onPressed: _busy
                         ? null
-                        : () => unawaited(
-                              _run(widget.onRemoveRuntime),
-                            ),
-                    icon: const Icon(Icons.link_off_rounded, size: 16),
-                    label: const Text('移除绑定，恢复原画'),
+                        : () => unawaited(_run(widget.onRemoveRuntime)),
                   ),
-                  TextButton.icon(
-                    key: const ValueKey<String>('enhancement-refresh'),
+                  ControlCenterActionButton(
+                    buttonKey: const ValueKey<String>('enhancement-refresh'),
+                    variant: ControlCenterActionVariant.text,
+                    icon: Icons.refresh_rounded,
+                    label: '一键重新检测',
                     onPressed: _busy
                         ? null
-                        : () => unawaited(
-                              _run(widget.onRefreshPreflight),
-                            ),
-                    icon: const Icon(Icons.refresh_rounded, size: 16),
-                    label: const Text('一键重新检测'),
+                        : () => unawaited(_run(widget.onRefreshPreflight)),
                   ),
                 ],
               ),
@@ -658,15 +637,16 @@ class _CustomSlotWorkshopSectionState extends State<CustomSlotWorkshopSection> {
           style: TextStyle(fontSize: VelaTypographyTokens.body),
         ) : null,
         actions: [
-          TextButton(
-            style: TextButton.styleFrom(foregroundColor: tokens.accentColor),
+          ControlCenterActionButton(
+            variant: ControlCenterActionVariant.text,
+            label: '取消',
             onPressed: () => Navigator.pop(context, false),
-            child: const Text('取消'),
           ),
-          TextButton(
-            style: TextButton.styleFrom(foregroundColor: kControlCenterWarning),
+          ControlCenterActionButton(
+            variant: ControlCenterActionVariant.text,
+            foregroundColor: kControlCenterWarning,
+            label: '删除',
             onPressed: () => Navigator.pop(context, true),
-            child: const Text('删除'),
           ),
         ],
       ),
@@ -696,18 +676,18 @@ class _CustomSlotWorkshopSectionState extends State<CustomSlotWorkshopSection> {
             spacing: 8,
             runSpacing: 4,
             children: [
-              TextButton.icon(
-                key: const ValueKey('custom-slot-new'),
-                style: TextButton.styleFrom(foregroundColor: tokens.accentColor),
+              ControlCenterActionButton(
+                buttonKey: const ValueKey('custom-slot-new'),
+                variant: ControlCenterActionVariant.text,
+                icon: Icons.add,
+                label: '新建方案',
                 onPressed: canAdd ? () => unawaited(_run(_edit)) : null,
-                icon: const Icon(Icons.add, size: 16),
-                label: const Text('新建方案'),
               ),
-              TextButton(
-                key: const ValueKey('custom-slot-import'),
-                style: TextButton.styleFrom(foregroundColor: tokens.accentColor),
+              ControlCenterActionButton(
+                buttonKey: const ValueKey('custom-slot-import'),
+                variant: ControlCenterActionVariant.text,
+                label: '导入 JSON',
                 onPressed: canAdd ? () => unawaited(_run(_import)) : null,
-                child: const Text('导入 JSON'),
               ),
               SizedBox(
                 width: 160,
@@ -767,17 +747,17 @@ class _CustomSlotWorkshopSectionState extends State<CustomSlotWorkshopSection> {
               alignment: WrapAlignment.end,
               spacing: 4,
               children: [
-                TextButton(
-                  style: TextButton.styleFrom(foregroundColor: tokens.accentColor),
+                ControlCenterActionButton(
+                  variant: ControlCenterActionVariant.text,
+                  label: active ? '已启用' : '启用',
                   onPressed: enabled && !active
                       ? () => unawaited(_run(() => _controller.selectCustomSlot(slot.id)))
                       : null,
-                  child: Text(active ? '已启用' : '启用'),
                 ),
-                TextButton(
-                  style: TextButton.styleFrom(foregroundColor: tokens.accentColor),
+                ControlCenterActionButton(
+                  variant: ControlCenterActionVariant.text,
+                  label: '编辑',
                   onPressed: enabled ? () => unawaited(_run(() => _edit(slot))) : null,
-                  child: const Text('编辑'),
                 ),
                 ControlCenterActionMenu<_SlotAction>(
                   key: ValueKey('custom-slot-actions-${slot.id}'),
@@ -822,7 +802,7 @@ class _BypassBanner extends StatelessWidget {
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
         color: kControlCenterWarning.withValues(alpha: 0.10),
-        borderRadius: BorderRadius.circular(10),
+        borderRadius: VelaVisualTokensFlutterX.controlRadius,
         border: Border.all(color: kControlCenterWarning.withValues(alpha: 0.45)),
       ),
       child: Row(
@@ -890,7 +870,8 @@ class _PresetTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final color = selected ? VelaAppearanceScope.of(context).accentColor : Colors.white24;
+    final tokens = VelaAppearanceScope.of(context);
+    final color = selected ? tokens.accentColor : tokens.hairlineBorderColor;
     return MouseRegion(
       cursor: enabled ? SystemMouseCursors.click : MouseCursor.defer,
       child: GestureDetector(
@@ -900,15 +881,15 @@ class _PresetTile extends StatelessWidget {
           padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
           decoration: BoxDecoration(
             color: selected
-                ? VelaAppearanceScope.of(context).accentColor.withValues(alpha: 0.12)
-                : VelaAppearanceScope.of(context).insetSurfaceColor,
-            borderRadius: BorderRadius.circular(10),
+                ? tokens.accentColor.withValues(alpha: 0.14)
+                : tokens.insetSurfaceColor,
+            borderRadius: VelaVisualTokensFlutterX.controlRadius,
             border: Border.all(color: color),
           ),
           child: Text(
             enhancementPresetPrimaryLabel(preset),
             style: TextStyle(
-              color: selected ? VelaAppearanceScope.of(context).accentColor : Colors.white70,
+              color: selected ? tokens.accentColor : Colors.white70,
               fontSize: 12,
               fontWeight: FontWeight.w700,
             ),

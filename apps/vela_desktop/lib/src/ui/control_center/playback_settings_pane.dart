@@ -77,134 +77,164 @@ class _PlaybackSettingsPaneState extends State<PlaybackSettingsPane> {
         final prefs = controller.playbackPreferencesNotifier.value;
         final hwdec = controller.hwdecPolicyNotifier.value;
         final runtimePrefs = controller.runtimePreferencesListenable.value;
-        final tokens = VelaAppearanceScope.of(context);
         void save(PlaybackPreferences value) {
           unawaited(controller.setPlaybackPreferences(value));
         }
         PlaybackPreferences currentPreferences() =>
             controller.playbackPreferencesNotifier.value;
 
+        const rowPadding = EdgeInsets.symmetric(horizontal: 14, vertical: 10);
+        const switchPadding = EdgeInsets.symmetric(horizontal: 14, vertical: 2);
+
         return ControlCenterPanelBody(
           key: const ValueKey<String>('control-center-playback-pane'),
           children: <Widget>[
             const ControlCenterSectionTitle(title: '播放行为'),
-            ControlCenterSwitchRow(
-              label: '自动连播下一集',
-              description: '片尾无提示直接切换，默认开启',
-              value: controller.autoNextEnabled,
-              switchKey: const ValueKey<String>('playback-auto-next-switch'),
-              onChanged: (value) =>
-                  unawaited(controller.setAutoNextEnabled(value)),
-            ),
-            const SizedBox(height: 10),
-            ControlCenterSwitchRow(
-              label: '自动连播跳过非正片',
-              value: prefs.skipNonMainFeatureOnAutoNext,
-              switchKey: const ValueKey('playback-skip-non-main-feature-switch'),
-              onChanged: (value) => save(
-                currentPreferences().copyWith(skipNonMainFeatureOnAutoNext: value),
-              ),
-            ),
-            const SizedBox(height: 10),
-            ControlCenterSwitchRow(
-              label: '允许增强时倍速',
-              description: '超分或补帧激活时仍可调倍速，默认锁定 1.0x',
-              value: controller.allowSpeedWithEnhancement,
-              switchKey: const ValueKey<String>('playback-allow-speed-switch'),
-              onChanged: (value) => unawaited(
-                controller.setAllowSpeedWithEnhancement(value),
-              ),
-            ),
-            const SizedBox(height: 10),
-            ControlCenterSwitchRow(
-              label: '自动续播上次位置',
-              value: prefs.autoResumeLastPosition,
-              switchKey: const ValueKey('playback-auto-resume-switch'),
-              onChanged: (value) => save(prefs.copyWith(autoResumeLastPosition: value)),
-            ),
-            const SizedBox(height: 10),
-            ControlCenterSwitchRow(
-              label: '窗口最小化时自动暂停',
-              value: prefs.pauseOnMinimize,
-              switchKey: const ValueKey('playback-pause-on-minimize-switch'),
-              onChanged: (value) => save(prefs.copyWith(pauseOnMinimize: value)),
-            ),
-            const SizedBox(height: 10),
-            ControlCenterSwitchRow(
-              label: '音频设备断开时自动暂停',
-              value: prefs.pauseOnAudioDeviceDisconnect,
-              switchKey: const ValueKey('playback-pause-on-audio-disconnect-switch'),
-              onChanged: (value) => save(
-                currentPreferences().copyWith(pauseOnAudioDeviceDisconnect: value),
-              ),
-            ),
-            const SizedBox(height: 10),
-            ControlCenterSwitchRow(
-              label: '锁屏或系统休眠时自动暂停',
-              value: prefs.pauseOnSystemLock,
-              switchKey: const ValueKey('playback-pause-on-system-lock-switch'),
-              onChanged: (value) => save(
-                currentPreferences().copyWith(pauseOnSystemLock: value),
-              ),
-            ),
-            const SizedBox(height: 10),
-            ControlCenterSwitchRow(
-              label: '进度条缩略图预览',
-              description: '悬停或拖动进度条时显示预览画面',
-              value: prefs.seekThumbnailPreviewEnabled,
-              switchKey: const ValueKey('playback-thumbnail-preview-switch'),
-              onChanged: (value) => save(prefs.copyWith(seekThumbnailPreviewEnabled: value)),
-            ),
-            const SizedBox(height: 10),
-            ControlCenterSwitchRow(
-              label: '自动跳过片头 / 片尾',
-              value: prefs.autoSkipOpEd,
-              switchKey: const ValueKey('playback-auto-skip-op-ed-switch'),
-              onChanged: (value) => unawaited(controller.setAutoSkipOpEd(value)),
-            ),
-            const SizedBox(height: 10),
-            ControlCenterSwitchRow(
-              label: '允许双开',
-              description: '多实例会额外占用显存，端口可能冲突',
-              value: runtimePrefs.allowMultiInstance,
-              switchKey: const ValueKey('playback-allow-multi-instance'),
-              onChanged: (value) =>
-                  unawaited(controller.setAllowMultiInstance(value)),
-            ),
-            const SizedBox(height: 10),
-            ControlCenterSwitchRow(
-              label: '跳过启动动画',
-              description: '启动后直接进入主页',
-              value: runtimePrefs.skipStartupSplash,
-              switchKey: const ValueKey('playback-skip-startup-splash-switch'),
-              onChanged: (value) =>
-                  unawaited(controller.setSkipStartupSplash(value)),
-            ),
-            const SizedBox(height: 10),
-            ControlCenterCard(
-              padding: EdgeInsets.zero,
-              clipBehavior: Clip.antiAlias,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
+            FutureBuilder<UpdateInstallMode?>(
+              future: _installMode,
+              builder: (context, snapshot) => ControlCenterGroupedCard(
                 children: <Widget>[
+                  ControlCenterSwitchRow(
+                    label: '自动连播下一集',
+                    description: '片尾无提示直接切换，默认开启',
+                    value: controller.autoNextEnabled,
+                    switchKey: const ValueKey<String>(
+                      'playback-auto-next-switch',
+                    ),
+                    card: false,
+                    contentPadding: switchPadding,
+                    onChanged: (value) =>
+                        unawaited(controller.setAutoNextEnabled(value)),
+                  ),
+                  ControlCenterSwitchRow(
+                    label: '自动连播跳过非正片',
+                    value: prefs.skipNonMainFeatureOnAutoNext,
+                    switchKey: const ValueKey(
+                      'playback-skip-non-main-feature-switch',
+                    ),
+                    card: false,
+                    contentPadding: switchPadding,
+                    onChanged: (value) => save(
+                      currentPreferences().copyWith(
+                        skipNonMainFeatureOnAutoNext: value,
+                      ),
+                    ),
+                  ),
+                  ControlCenterSwitchRow(
+                    label: '允许增强时倍速',
+                    description: '超分或补帧激活时仍可调倍速，默认锁定 1.0x',
+                    value: controller.allowSpeedWithEnhancement,
+                    switchKey: const ValueKey<String>(
+                      'playback-allow-speed-switch',
+                    ),
+                    card: false,
+                    contentPadding: switchPadding,
+                    onChanged: (value) => unawaited(
+                      controller.setAllowSpeedWithEnhancement(value),
+                    ),
+                  ),
+                  ControlCenterSwitchRow(
+                    label: '自动续播上次位置',
+                    value: prefs.autoResumeLastPosition,
+                    switchKey: const ValueKey('playback-auto-resume-switch'),
+                    card: false,
+                    contentPadding: switchPadding,
+                    onChanged: (value) =>
+                        save(prefs.copyWith(autoResumeLastPosition: value)),
+                  ),
+                  ControlCenterSwitchRow(
+                    label: '窗口最小化时自动暂停',
+                    value: prefs.pauseOnMinimize,
+                    switchKey: const ValueKey(
+                      'playback-pause-on-minimize-switch',
+                    ),
+                    card: false,
+                    contentPadding: switchPadding,
+                    onChanged: (value) =>
+                        save(prefs.copyWith(pauseOnMinimize: value)),
+                  ),
+                  ControlCenterSwitchRow(
+                    label: '音频设备断开时自动暂停',
+                    value: prefs.pauseOnAudioDeviceDisconnect,
+                    switchKey: const ValueKey(
+                      'playback-pause-on-audio-disconnect-switch',
+                    ),
+                    card: false,
+                    contentPadding: switchPadding,
+                    onChanged: (value) => save(
+                      currentPreferences().copyWith(
+                        pauseOnAudioDeviceDisconnect: value,
+                      ),
+                    ),
+                  ),
+                  ControlCenterSwitchRow(
+                    label: '锁屏或系统休眠时自动暂停',
+                    value: prefs.pauseOnSystemLock,
+                    switchKey: const ValueKey(
+                      'playback-pause-on-system-lock-switch',
+                    ),
+                    card: false,
+                    contentPadding: switchPadding,
+                    onChanged: (value) => save(
+                      currentPreferences().copyWith(pauseOnSystemLock: value),
+                    ),
+                  ),
+                  ControlCenterSwitchRow(
+                    label: '进度条缩略图预览',
+                    description: '悬停或拖动进度条时显示预览画面',
+                    value: prefs.seekThumbnailPreviewEnabled,
+                    switchKey: const ValueKey(
+                      'playback-thumbnail-preview-switch',
+                    ),
+                    card: false,
+                    contentPadding: switchPadding,
+                    onChanged: (value) => save(
+                      prefs.copyWith(seekThumbnailPreviewEnabled: value),
+                    ),
+                  ),
+                  ControlCenterSwitchRow(
+                    label: '自动跳过片头 / 片尾',
+                    value: prefs.autoSkipOpEd,
+                    switchKey: const ValueKey(
+                      'playback-auto-skip-op-ed-switch',
+                    ),
+                    card: false,
+                    contentPadding: switchPadding,
+                    onChanged: (value) =>
+                        unawaited(controller.setAutoSkipOpEd(value)),
+                  ),
+                  ControlCenterSwitchRow(
+                    label: '允许双开',
+                    description: '多实例会额外占用显存，端口可能冲突',
+                    value: runtimePrefs.allowMultiInstance,
+                    switchKey: const ValueKey('playback-allow-multi-instance'),
+                    card: false,
+                    contentPadding: switchPadding,
+                    onChanged: (value) =>
+                        unawaited(controller.setAllowMultiInstance(value)),
+                  ),
+                  ControlCenterSwitchRow(
+                    label: '跳过启动动画',
+                    description: '启动后直接进入主页',
+                    value: runtimePrefs.skipStartupSplash,
+                    switchKey: const ValueKey(
+                      'playback-skip-startup-splash-switch',
+                    ),
+                    card: false,
+                    contentPadding: switchPadding,
+                    onChanged: (value) =>
+                        unawaited(controller.setSkipStartupSplash(value)),
+                  ),
                   ControlCenterToggle(
                     switchKey: const ValueKey('playback-low-memory-mode'),
                     title: const Text('低内存模式'),
                     subtitle: const Text('开播不自动匹配弹幕，手动搜索时才启动弹幕服务'),
                     value: runtimePrefs.lowMemoryMode,
-                    contentPadding: const EdgeInsets.symmetric(
-                      horizontal: 14,
-                      vertical: 2,
-                    ),
+                    contentPadding: switchPadding,
                     onChanged: (value) =>
                         unawaited(controller.setLowMemoryMode(value)),
                   ),
-                  if (runtimePrefs.lowMemoryMode) ...<Widget>[
-                    Divider(
-                      height: 1,
-                      thickness: 1,
-                      color: tokens.hairlineBorderColor,
-                    ),
+                  if (runtimePrefs.lowMemoryMode)
                     ControlCenterToggle(
                       switchKey: const ValueKey(
                         'playback-low-memory-reduce-motion',
@@ -217,151 +247,195 @@ class _PlaybackSettingsPaneState extends State<PlaybackSettingsPane> {
                         controller.setLowMemoryReduceMotion(value),
                       ),
                     ),
-                  ],
+                  if (snapshot.data == UpdateInstallMode.installer)
+                    Padding(
+                      padding: rowPadding,
+                      child: VelaSettingRow(
+                        label: '系统默认应用',
+                        control: Align(
+                          alignment: Alignment.centerRight,
+                          child: ControlCenterActionButton(
+                            buttonKey: const ValueKey(
+                              'playback-system-default-apps',
+                            ),
+                            variant: ControlCenterActionVariant.text,
+                            label: '打开 Windows 设置',
+                            onPressed: _openDefaultApps,
+                          ),
+                        ),
+                      ),
+                    ),
                 ],
               ),
             ),
-            FutureBuilder<UpdateInstallMode?>(
-              future: _installMode,
-              builder: (context, snapshot) {
-                if (snapshot.data != UpdateInstallMode.installer) {
-                  return const SizedBox.shrink();
-                }
-                return Padding(
-                  padding: const EdgeInsets.only(top: 10),
-                  child: ControlCenterCard(
-                    child: VelaSettingRow(
-                      label: '系统默认应用',
-                      control: Align(
-                        alignment: Alignment.centerRight,
-                        child: TextButton(
-                          key: const ValueKey('playback-system-default-apps'),
-                          style: TextButton.styleFrom(
-                            foregroundColor: tokens.accentColor,
-                            textStyle: const TextStyle(
+            const SizedBox(height: 14),
+            const ControlCenterSectionTitle(title: '视频'),
+            ControlCenterGroupedCard(
+              children: <Widget>[
+                ControlCenterSwitchRow(
+                  label: '硬件解码',
+                  value: prefs.hwdecEnabled,
+                  switchKey: const ValueKey('playback-hwdec-switch'),
+                  card: false,
+                  contentPadding: switchPadding,
+                  onChanged: (value) =>
+                      save(prefs.copyWith(hwdecEnabled: value)),
+                ),
+                Padding(
+                  padding: rowPadding,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: <Widget>[
+                      _PlaybackChoice<PlanBHwdecMode>(
+                        label: '解码器',
+                        value: prefs.hwdecMode,
+                        values: PlanBHwdecMode.values,
+                        displayLabel: (mode) => mode.displayLabel,
+                        onChanged: prefs.hwdecEnabled
+                            ? (mode) => save(prefs.copyWith(hwdecMode: mode))
+                            : null,
+                      ),
+                      if (hwdec.forcedByEnhancement &&
+                          controller.activeSlot != 0)
+                        const Padding(
+                          padding: EdgeInsets.only(top: 8),
+                          child: Text(
+                            'AI 增强运行中，已自动锁定 nvdec 防显存冲突；切回原画自动恢复',
+                            key: ValueKey('playback-hwdec-r1'),
+                            style: TextStyle(
+                              color: kControlCenterWarning,
                               fontSize: VelaTypographyTokens.label,
                             ),
                           ),
-                          onPressed: _openDefaultApps,
-                          child: const Text('打开 Windows 设置'),
+                        ),
+                    ],
+                  ),
+                ),
+                Padding(
+                  padding: rowPadding,
+                  child: _PlaybackChoice<VideoAspectPreset>(
+                    label: '默认视频画面比例',
+                    value: prefs.defaultAspectPreset,
+                    values: VideoAspectPreset.values,
+                    displayLabel: (preset) => preset.displayLabel,
+                    onChanged: (preset) =>
+                        save(prefs.copyWith(defaultAspectPreset: preset)),
+                  ),
+                ),
+                ControlCenterSwitchRow(
+                  label: '截图包含字幕',
+                  value: prefs.screenshotIncludeSubtitles,
+                  switchKey: const ValueKey(
+                    'playback-screenshot-subtitles-switch',
+                  ),
+                  card: false,
+                  contentPadding: switchPadding,
+                  onChanged: (value) => unawaited(
+                    controller.setScreenshotIncludeSubtitles(value),
+                  ),
+                ),
+                ControlCenterSwitchRow(
+                  label: '截图同时复制到系统剪贴板',
+                  value: prefs.screenshotCopyToClipboard,
+                  switchKey: const ValueKey(
+                    'playback-screenshot-copy-to-clipboard-switch',
+                  ),
+                  card: false,
+                  contentPadding: switchPadding,
+                  onChanged: (value) => save(
+                    currentPreferences().copyWith(
+                      screenshotCopyToClipboard: value,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 14),
+            const ControlCenterSectionTitle(title: '界面字体'),
+            ControlCenterGroupedCard(
+              children: <Widget>[
+                Padding(
+                  padding: rowPadding,
+                  child: _PlaybackChoice<AppFontPreset>(
+                    label: '全局字体',
+                    value: prefs.fontConfig.preset,
+                    values: AppFontPreset.values,
+                    displayLabel: (preset) =>
+                        preset == AppFontPreset.microsoftYaHeiUi
+                        ? '${preset.displayLabel}（默认）'
+                        : preset.displayLabel,
+                    onChanged: (preset) => save(
+                      prefs.copyWith(
+                        fontConfig: AppFontConfig(
+                          preset: preset,
+                          customFamilyName: prefs.fontConfig.customFamilyName,
                         ),
                       ),
                     ),
                   ),
-                );
-              },
-            ),
-            const SizedBox(height: 14),
-            const ControlCenterSectionTitle(title: '视频'),
-            ControlCenterSwitchRow(
-              label: '硬件解码',
-              value: prefs.hwdecEnabled,
-              switchKey: const ValueKey('playback-hwdec-switch'),
-              onChanged: (value) => save(prefs.copyWith(hwdecEnabled: value)),
-            ),
-            const SizedBox(height: 10),
-            _PlaybackChoice<PlanBHwdecMode>(
-              label: '解码器',
-              value: prefs.hwdecMode,
-              values: PlanBHwdecMode.values,
-              displayLabel: (mode) => mode.displayLabel,
-              onChanged: prefs.hwdecEnabled
-                  ? (mode) => save(prefs.copyWith(hwdecMode: mode))
-                  : null,
-            ),
-            if (hwdec.forcedByEnhancement && controller.activeSlot != 0)
-              const Padding(
-                padding: EdgeInsets.only(top: 8),
-                child: Text(
-                  'AI 增强运行中，已自动锁定 nvdec 防显存冲突；切回原画自动恢复',
-                  key: ValueKey('playback-hwdec-r1'),
-                  style: TextStyle(
-                    color: kControlCenterWarning,
-                    fontSize: VelaTypographyTokens.label,
-                  ),
                 ),
-              ),
-            const SizedBox(height: 10),
-            _PlaybackChoice<VideoAspectPreset>(
-              label: '默认视频画面比例',
-              value: prefs.defaultAspectPreset,
-              values: VideoAspectPreset.values,
-              displayLabel: (preset) => preset.displayLabel,
-              onChanged: (preset) => save(prefs.copyWith(defaultAspectPreset: preset)),
+                if (prefs.fontConfig.preset == AppFontPreset.custom)
+                  Padding(
+                    padding: rowPadding,
+                    child: _PlaybackTextSetting(
+                      key: const ValueKey('playback-custom-font'),
+                      label: '本机字体名',
+                      initialValue: prefs.fontConfig.customFamilyName,
+                      onApply: (family) => save(
+                        prefs.copyWith(
+                          fontConfig: AppFontConfig(
+                            preset: AppFontPreset.custom,
+                            customFamilyName: family.trim(),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
             ),
-            const SizedBox(height: 10),
-            ControlCenterSwitchRow(
-              label: '截图包含字幕',
-              value: prefs.screenshotIncludeSubtitles,
-              switchKey: const ValueKey('playback-screenshot-subtitles-switch'),
-              onChanged: (value) => unawaited(
-                controller.setScreenshotIncludeSubtitles(value),
-              ),
-            ),
-            const SizedBox(height: 10),
-            ControlCenterSwitchRow(
-              label: '截图同时复制到系统剪贴板',
-              value: prefs.screenshotCopyToClipboard,
-              switchKey: const ValueKey('playback-screenshot-copy-to-clipboard-switch'),
-              onChanged: (value) => save(
-                currentPreferences().copyWith(screenshotCopyToClipboard: value),
-              ),
-            ),
-            const SizedBox(height: 14),
-            const ControlCenterSectionTitle(title: '界面字体'),
-            _PlaybackChoice<AppFontPreset>(
-              label: '全局字体',
-              value: prefs.fontConfig.preset,
-              values: AppFontPreset.values,
-              displayLabel: (preset) => preset == AppFontPreset.microsoftYaHeiUi
-                  ? '${preset.displayLabel}（默认）'
-                  : preset.displayLabel,
-              onChanged: (preset) => save(prefs.copyWith(fontConfig: AppFontConfig(
-                preset: preset,
-                customFamilyName: prefs.fontConfig.customFamilyName,
-              ))),
-            ),
-            if (prefs.fontConfig.preset == AppFontPreset.custom) ...[
-              const SizedBox(height: 10),
-              _PlaybackTextSetting(
-                key: const ValueKey('playback-custom-font'),
-                label: '本机字体名',
-                initialValue: prefs.fontConfig.customFamilyName,
-                onApply: (family) => save(prefs.copyWith(fontConfig: AppFontConfig(
-                  preset: AppFontPreset.custom,
-                  customFamilyName: family.trim(),
-                ))),
-              ),
-            ],
             const SizedBox(height: 14),
             const ControlCenterSectionTitle(title: '音轨与字幕'),
-            ControlCenterSwitchRow(
-              label: '自动加载同目录 Fonts 字体',
-              description: '载入视频同级 Fonts/ 目录的字体，切换剧集时自动更新',
-              value: prefs.subtitlePresentation.autoLoadSiblingFonts,
-              switchKey: const ValueKey('playback-sibling-fonts'),
-              onChanged: (value) =>
-                  unawaited(controller.setAutoLoadSiblingFonts(value)),
-            ),
-            const SizedBox(height: 10),
-            _PlaybackTextSetting(
-              key: const ValueKey('playback-audio-languages'),
-              label: '默认音轨语言',
-              hint: 'jpn, zh, en',
-              initialValue: prefs.preferredAudioLanguages.join(', '),
-              onApply: (value) => save(prefs.copyWith(
-                preferredAudioLanguages: _parseLanguages(value),
-              )),
-            ),
-            const SizedBox(height: 10),
-            _PlaybackTextSetting(
-              key: const ValueKey('playback-subtitle-languages'),
-              label: '默认字幕语言',
-              hint: 'zh-Hans, zh-Hant, en',
-              initialValue: prefs.preferredSubtitleLanguages.join(', '),
-              onApply: (value) => save(prefs.copyWith(
-                preferredSubtitleLanguages: _parseLanguages(value),
-              )),
+            ControlCenterGroupedCard(
+              children: <Widget>[
+                ControlCenterSwitchRow(
+                  label: '自动加载同目录 Fonts 字体',
+                  description: '载入视频同级 Fonts/ 目录的字体，切换剧集时自动更新',
+                  value: prefs.subtitlePresentation.autoLoadSiblingFonts,
+                  switchKey: const ValueKey('playback-sibling-fonts'),
+                  card: false,
+                  contentPadding: switchPadding,
+                  onChanged: (value) =>
+                      unawaited(controller.setAutoLoadSiblingFonts(value)),
+                ),
+                Padding(
+                  padding: rowPadding,
+                  child: _PlaybackTextSetting(
+                    key: const ValueKey('playback-audio-languages'),
+                    label: '默认音轨语言',
+                    hint: 'jpn, zh, en',
+                    initialValue: prefs.preferredAudioLanguages.join(', '),
+                    onApply: (value) => save(
+                      prefs.copyWith(
+                        preferredAudioLanguages: _parseLanguages(value),
+                      ),
+                    ),
+                  ),
+                ),
+                Padding(
+                  padding: rowPadding,
+                  child: _PlaybackTextSetting(
+                    key: const ValueKey('playback-subtitle-languages'),
+                    label: '默认字幕语言',
+                    hint: 'zh-Hans, zh-Hant, en',
+                    initialValue: prefs.preferredSubtitleLanguages.join(', '),
+                    onApply: (value) => save(
+                      prefs.copyWith(
+                        preferredSubtitleLanguages: _parseLanguages(value),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
             ),
             const SizedBox(height: 8),
             const Text(
@@ -371,7 +445,7 @@ class _PlaybackSettingsPaneState extends State<PlaybackSettingsPane> {
                 fontSize: VelaTypographyTokens.label,
               ),
             ),
-            const SizedBox(height: 10),
+            const SizedBox(height: 14),
             const ControlCenterSectionTitle(title: '当前活动槽位'),
             ControlCenterCard(
               child: Column(
@@ -480,44 +554,31 @@ class _PlaybackTextSettingState extends State<_PlaybackTextSetting> {
 
   @override
   Widget build(BuildContext context) {
-    final tokens = VelaAppearanceScope.of(context);
     return VelaSettingRow(
       label: widget.label,
       control: Semantics(
         label: widget.label,
-        child: DecoratedBox(
-          decoration: BoxDecoration(
-            color: tokens.insetSurfaceColor,
-            borderRadius: VelaVisualTokensFlutterX.controlRadius,
-            border: Border.all(color: tokens.hairlineBorderColor),
+        child: ControlCenterTextField(
+          controller: _text,
+          hintText: widget.hint,
+          suffixIconConstraints: const BoxConstraints(
+            minWidth: 38,
+            minHeight: 38,
           ),
-          child: TextField(
-            controller: _text,
-            textAlignVertical: TextAlignVertical.center,
-            style: const TextStyle(fontSize: VelaTypographyTokens.label),
-            decoration: InputDecoration(
-              hintText: widget.hint,
-              isDense: true,
-              contentPadding: const EdgeInsets.symmetric(
-                horizontal: 10,
-                vertical: 10,
-              ),
-              border: InputBorder.none,
-              suffixIconConstraints: const BoxConstraints(
-                minWidth: 38,
-                minHeight: 38,
-              ),
-              suffixIcon: IconButton(
-                tooltip: '应用${widget.label}',
-                iconSize: 18,
-                padding: EdgeInsets.zero,
-                constraints: const BoxConstraints.tightFor(width: 38, height: 38),
-                icon: const Icon(Icons.check_rounded),
-                onPressed: () => widget.onApply(_text.text),
+          suffixIcon: IconButton(
+            tooltip: '应用${widget.label}',
+            iconSize: 18,
+            padding: EdgeInsets.zero,
+            constraints: const BoxConstraints.tightFor(width: 38, height: 38),
+            style: IconButton.styleFrom(
+              shape: const RoundedRectangleBorder(
+                borderRadius: VelaVisualTokensFlutterX.controlRadius,
               ),
             ),
-            onSubmitted: widget.onApply,
+            icon: const Icon(Icons.check_rounded),
+            onPressed: () => widget.onApply(_text.text),
           ),
+          onSubmitted: widget.onApply,
         ),
       ),
     );

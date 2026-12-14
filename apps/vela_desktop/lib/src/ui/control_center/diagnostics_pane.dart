@@ -206,124 +206,124 @@ class _DiagnosticsPaneState extends State<DiagnosticsPane> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: <Widget>[
                 const ControlCenterSectionTitle(title: '实时遥测'),
-                ControlCenterCard(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      if (widget.uiFps != null)
-                        ValueListenableBuilder<double>(
-                          valueListenable: widget.uiFps!,
-                          builder: (context, fps, _) => ControlCenterKeyValue(
+                ControlCenterGroupedCard(
+                  rowPadding: const EdgeInsets.all(14),
+                  children: <Widget>[
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        if (widget.uiFps != null)
+                          ValueListenableBuilder<double>(
+                            valueListenable: widget.uiFps!,
+                            builder: (context, fps, _) => ControlCenterKeyValue(
+                              label: 'UI 叠加层 FPS',
+                              value: '${fps.toStringAsFixed(1)} Hz',
+                              monospace: true,
+                            ),
+                          )
+                        else
+                          const ControlCenterKeyValue(
                             label: 'UI 叠加层 FPS',
-                            value: '${fps.toStringAsFixed(1)} Hz',
+                            value: 'n/a',
                             monospace: true,
                           ),
-                        )
-                      else
-                        const ControlCenterKeyValue(
-                          label: 'UI 叠加层 FPS',
-                          value: 'n/a',
+                        ControlCenterKeyValue(
+                          label: '渲染窗口句柄',
+                          value: '${ctrl.nativeWid ?? 'n/a'}',
                           monospace: true,
                         ),
-                      ControlCenterKeyValue(
-                        label: '渲染窗口句柄',
-                        value: '${ctrl.nativeWid ?? 'n/a'}',
-                        monospace: true,
-                      ),
-                      ControlCenterKeyValue(
-                        label: '活动槽位',
-                        value: 'S${ctrl.activeSlot} · ${ctrl.activeSlotSpec.name}',
-                        monospace: true,
-                      ),
-                      ControlCenterKeyValue(
-                        label: '热切耗时',
-                        value: ctrl.lastSwitchMs == null
-                            ? 'n/a'
-                            : '${ctrl.lastSwitchMs} ms',
-                        monospace: true,
-                      ),
-                      ControlCenterKeyValue(
-                        label: '滤镜状态',
-                        value: ctrl.qualityEngine.isFilterFailed
-                            ? 'FAILED（待重建）'
-                            : (ctrl.qualityEngine.isFilterAttached
-                                ? 'Attached'
-                                : 'Detached'),
-                        highlight: ctrl.qualityEngine.isFilterFailed,
-                        monospace: true,
-                      ),
-                      ControlCenterKeyValue(
-                        label: 'libmpv-2.dll',
-                        value: ctrl.runtimeConfig.resolveLibmpvPath() == null
-                            ? '未找到（请执行 inject_runtime.ps1）'
-                            : '存在',
-                        highlight: ctrl.runtimeConfig.resolveLibmpvPath() == null,
-                      ),
-                      ControlCenterKeyValue(
-                        label: '进度条缩略图',
-                        value: ctrl.readThumbnailDiagnostics?.call() ?? '未启用',
-                      ),
-                      ControlCenterKeyValue(
-                        label: '数据目录',
-                        value: ctrl.dataDirDisplay,
-                      ),
-                    ],
-                  ),
+                        ControlCenterKeyValue(
+                          label: '活动槽位',
+                          value: 'S${ctrl.activeSlot} · ${ctrl.activeSlotSpec.name}',
+                          monospace: true,
+                        ),
+                        ControlCenterKeyValue(
+                          label: '热切耗时',
+                          value: ctrl.lastSwitchMs == null
+                              ? 'n/a'
+                              : '${ctrl.lastSwitchMs} ms',
+                          monospace: true,
+                        ),
+                        ControlCenterKeyValue(
+                          label: '滤镜状态',
+                          value: ctrl.qualityEngine.isFilterFailed
+                              ? 'FAILED（待重建）'
+                              : (ctrl.qualityEngine.isFilterAttached
+                                  ? 'Attached'
+                                  : 'Detached'),
+                          highlight: ctrl.qualityEngine.isFilterFailed,
+                          monospace: true,
+                        ),
+                        ControlCenterKeyValue(
+                          label: 'libmpv-2.dll',
+                          value: ctrl.runtimeConfig.resolveLibmpvPath() == null
+                              ? '未找到（请执行 inject_runtime.ps1）'
+                              : '存在',
+                          highlight: ctrl.runtimeConfig.resolveLibmpvPath() == null,
+                        ),
+                        ControlCenterKeyValue(
+                          label: '进度条缩略图',
+                          value: ctrl.readThumbnailDiagnostics?.call() ?? '未启用',
+                        ),
+                        ControlCenterKeyValue(
+                          label: '数据目录',
+                          value: ctrl.dataDirDisplay,
+                        ),
+                      ],
+                    ),
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        ControlCenterKeyValue(
+                          label: 'vo / current',
+                          value: '${telemetry.vo} / ${telemetry.currentVo}',
+                          monospace: true,
+                        ),
+                        ControlCenterKeyValue(
+                          label: 'gpu-api',
+                          value: telemetry.gpuApi,
+                          monospace: true,
+                        ),
+                        ControlCenterKeyValue(
+                          label: 'hwdec',
+                          value: '${telemetry.hwdec} / ${telemetry.hwdecCurrent}',
+                          monospace: true,
+                        ),
+                        ControlCenterKeyValue(
+                          label: 'video-sync',
+                          value:
+                              '${telemetry.videoSync} / interp ${telemetry.interpolation}',
+                          monospace: true,
+                        ),
+                        ControlCenterKeyValue(
+                          label: 'estimated-vf-fps',
+                          value: telemetry.estimatedVfFps?.toStringAsFixed(3) ??
+                              'n/a',
+                          monospace: true,
+                        ),
+                        ControlCenterKeyValue(
+                          label: '掉帧 render/dec',
+                          value:
+                              '${telemetry.frameDropCount} / ${telemetry.decoderFrameDropCount}',
+                          highlight: telemetry.frameDropCount > 5,
+                          monospace: true,
+                        ),
+                        ControlCenterKeyValue(
+                          label: '输出分辨率',
+                          value: telemetry.outputWidth > 0
+                              ? '${telemetry.outputWidth}x${telemetry.outputHeight}'
+                              : 'n/a',
+                          monospace: true,
+                        ),
+                        ControlCenterKeyValue(
+                          label: '弹幕渲染',
+                          value: 'Flutter 叠加层',
+                        ),
+                      ],
+                    ),
+                  ],
                 ),
-                const SizedBox(height: 10),
-                ControlCenterCard(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      ControlCenterKeyValue(
-                        label: 'vo / current',
-                        value: '${telemetry.vo} / ${telemetry.currentVo}',
-                        monospace: true,
-                      ),
-                      ControlCenterKeyValue(
-                        label: 'gpu-api',
-                        value: telemetry.gpuApi,
-                        monospace: true,
-                      ),
-                      ControlCenterKeyValue(
-                        label: 'hwdec',
-                        value: '${telemetry.hwdec} / ${telemetry.hwdecCurrent}',
-                        monospace: true,
-                      ),
-                      ControlCenterKeyValue(
-                        label: 'video-sync',
-                        value:
-                            '${telemetry.videoSync} / interp ${telemetry.interpolation}',
-                        monospace: true,
-                      ),
-                      ControlCenterKeyValue(
-                        label: 'estimated-vf-fps',
-                        value: telemetry.estimatedVfFps?.toStringAsFixed(3) ??
-                            'n/a',
-                        monospace: true,
-                      ),
-                      ControlCenterKeyValue(
-                        label: '掉帧 render/dec',
-                        value:
-                            '${telemetry.frameDropCount} / ${telemetry.decoderFrameDropCount}',
-                        highlight: telemetry.frameDropCount > 5,
-                        monospace: true,
-                      ),
-                      ControlCenterKeyValue(
-                        label: '输出分辨率',
-                        value: telemetry.outputWidth > 0
-                            ? '${telemetry.outputWidth}x${telemetry.outputHeight}'
-                            : 'n/a',
-                        monospace: true,
-                      ),
-                      ControlCenterKeyValue(
-                        label: '弹幕渲染',
-                        value: 'Flutter 叠加层',
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 10),
+                const SizedBox(height: 14),
                 const ControlCenterSectionTitle(title: '日志尾部'),
                 ControlCenterCard(
                   child: logs.isEmpty
@@ -369,100 +369,100 @@ class _DiagnosticsPaneState extends State<DiagnosticsPane> {
                 const ControlCenterSectionTitle(
                   title: 'NVIDIA AI 增强',
                 ),
-                ControlCenterCard(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      Row(
-                        children: <Widget>[
-                          Icon(
-                            enhancementActivationIcon(status.activation),
-                            size: 14,
-                            color: accent,
-                          ),
-                          const SizedBox(width: 6),
-                          Expanded(
+                ControlCenterGroupedCard(
+                  rowPadding: const EdgeInsets.all(14),
+                  children: <Widget>[
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Row(
+                          children: <Widget>[
+                            Icon(
+                              enhancementActivationIcon(status.activation),
+                              size: 14,
+                              color: accent,
+                            ),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: Text(
+                                status.headline,
+                                key: const ValueKey<String>(
+                                  'diagnostics-enhancement-headline',
+                                ),
+                                style: TextStyle(
+                                  color: accent,
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 6),
+                        ControlCenterKeyValue(
+                          label: '底层字段',
+                          value: 'AJI Native CUDA + TensorRT Runtime',
+                        ),
+                        ControlCenterKeyValue(
+                          label: '请求 / 生效',
+                          value:
+                              '${status.requestedPreset.displayName} → ${status.effectivePreset.displayName}',
+                        ),
+                        ControlCenterKeyValue(
+                          label: 'GPU 分级',
+                          value: '${status.gpuLabel} · ${status.gpuTier.name}',
+                        ),
+                        ControlCenterKeyValue(
+                          label: '运行时来源',
+                          value: _runtimeSourceLabel(status.runtimeSource),
+                        ),
+                        ControlCenterKeyValue(
+                          label: '运行时',
+                          value: _redactedRuntimeRoot(status),
+                          monospace: true,
+                        ),
+                        ControlCenterKeyValue(
+                          label: '预检',
+                          value: status.preflight.summary,
+                          highlight: !status.preflight.ready,
+                        ),
+                        if (status.isBypassed)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 4),
                             child: Text(
-                              status.headline,
+                              EnhancementStatus.sourceOutOfRangeMessage,
                               key: const ValueKey<String>(
-                                'diagnostics-enhancement-headline',
+                                'diagnostics-bypass-message',
                               ),
-                              style: TextStyle(
-                                color: accent,
-                                fontSize: 11.5,
-                                fontWeight: FontWeight.w700,
+                              style: const TextStyle(
+                                color: kControlCenterWarning,
+                                fontSize: 11,
+                                height: 1.45,
                               ),
                             ),
                           ),
-                        ],
-                      ),
-                      const SizedBox(height: 6),
-                      ControlCenterKeyValue(
-                        label: '底层字段',
-                        value: 'AJI Native CUDA + TensorRT Runtime',
-                      ),
-                      ControlCenterKeyValue(
-                        label: '请求 / 生效',
-                        value:
-                            '${status.requestedPreset.displayName} → ${status.effectivePreset.displayName}',
-                      ),
-                      ControlCenterKeyValue(
-                        label: 'GPU 分级',
-                        value: '${status.gpuLabel} · ${status.gpuTier.name}',
-                      ),
-                      ControlCenterKeyValue(
-                        label: '运行时来源',
-                        value: _runtimeSourceLabel(status.runtimeSource),
-                      ),
-                      ControlCenterKeyValue(
-                        label: '运行时',
-                        value: _redactedRuntimeRoot(status),
-                        monospace: true,
-                      ),
-                      ControlCenterKeyValue(
-                        label: '预检',
-                        value: status.preflight.summary,
-                        highlight: !status.preflight.ready,
-                      ),
-                      if (status.isBypassed)
-                        Padding(
-                          padding: const EdgeInsets.only(top: 4),
-                          child: Text(
-                            EnhancementStatus.sourceOutOfRangeMessage,
-                            key: const ValueKey<String>(
-                              'diagnostics-bypass-message',
-                            ),
-                            style: const TextStyle(
-                              color: kControlCenterWarning,
-                              fontSize: 11,
-                              height: 1.45,
-                            ),
+                      ],
+                    ),
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        ControlCenterKeyValue(
+                          label: '官方清单',
+                          value: 'AnimeJaNai ${manifest.upstreamVersion}',
+                        ),
+                        ControlCenterKeyValue(
+                          label: '组件摘要',
+                          value: StartupDiagnosticsSummary.formatManifestSummary(
+                            manifest,
                           ),
                         ),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 10),
-                ControlCenterCard(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      ControlCenterKeyValue(
-                        label: '官方清单',
-                        value: 'AnimeJaNai ${manifest.upstreamVersion}',
-                      ),
-                      ControlCenterKeyValue(
-                        label: '组件摘要',
-                        value: StartupDiagnosticsSummary.formatManifestSummary(
-                          manifest,
+                        const ControlCenterKeyValue(
+                          label: '加速引擎',
+                          value: 'TensorRT 原生加速（禁用自动回退）',
                         ),
-                      ),
-                      const ControlCenterKeyValue(
-                        label: '加速引擎',
-                        value: 'TensorRT 原生加速（禁用自动回退）',
-                      ),
-                    ],
-                  ),
+                      ],
+                    ),
+                  ],
                 ),
               ],
             );
@@ -505,15 +505,12 @@ class _DiagnosticsPaneState extends State<DiagnosticsPane> {
               const SizedBox(height: 10),
               Align(
                 alignment: Alignment.centerLeft,
-                child: FilledButton.icon(
-                  key: const ValueKey<String>('diagnostics-copy-summary'),
-                  style: FilledButton.styleFrom(
-                    backgroundColor: VelaAppearanceScope.of(context).accentColor,
-                    foregroundColor: Colors.black,
-                  ),
+                child: ControlCenterActionButton(
+                  buttonKey: const ValueKey<String>('diagnostics-copy-summary'),
+                  variant: ControlCenterActionVariant.primary,
+                  icon: Icons.content_copy_rounded,
+                  label: _copying ? '正在生成…' : '一键复制脱敏摘要',
                   onPressed: _copying ? null : () => unawaited(_copySummary()),
-                  icon: const Icon(Icons.content_copy_rounded, size: 16),
-                  label: Text(_copying ? '正在生成…' : '一键复制脱敏摘要'),
                 ),
               ),
               if (_copyMessage != null)

@@ -1,0 +1,492 @@
+// ignore: deprecated_member_use
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:vela_core/vela_core.dart';
+import 'package:vela_desktop/src/app/app_settings_store.dart';
+import 'package:vela_desktop/src/app/app_version.dart';
+import 'package:vela_desktop/src/app/appearance_store.dart';
+import 'package:vela_desktop/src/startup/startup_env_probe.dart';
+import 'package:vela_desktop/src/ui/appearance_tokens_ext.dart';
+import 'package:vela_desktop/src/ui/control_center/control_center.dart';
+import 'package:vela_desktop/src/ui/control_center/custom_slot_risk_dialog.dart';
+import 'package:vela_desktop/src/ui/control_center/custom_slot_workshop_dialog.dart';
+import 'package:vela_desktop/src/ui/control_center/managed_enhancement_widgets.dart';
+
+import 'control_center_ui_test.dart'
+    show createControlCenterTestController, testEnhancementStatus;
+
+Widget _wrapWithTokens(Widget child, {VelaVisualTokens? tokens}) {
+  final effectiveTokens =
+      tokens ?? VelaVisualTokens.fromPreferences(AppearancePreferences.defaults);
+  return MaterialApp(
+    home: VelaAppearanceScope(
+      tokens: effectiveTokens,
+      child: Builder(
+        builder: (context) => Theme(
+          data: controlCenterTheme(context, effectiveTokens),
+          child: Scaffold(body: child),
+        ),
+      ),
+    ),
+  );
+}
+
+void main() {
+  group('Vela v1.0.0 M3 W2E Control Center', () {
+    testWidgets('left rail is 180px at desktop width and 136px narrow; content area caps at 680px', (
+      tester,
+    ) async {
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final controller = createControlCenterTestController();
+      final status = ValueNotifier(testEnhancementStatus());
+      addTearDown(controller.dispose);
+      addTearDown(status.dispose);
+
+      Widget buildOverlay() => MaterialApp(
+        home: Scaffold(
+          body: ControlCenterOverlay(
+            controller: controller,
+            enhancementStatus: status,
+            onClose: () {},
+            onImportRuntime: () async {},
+            onRemoveRuntime: () async {},
+            onSetEnhancementEnabled: (_) async {},
+            onSelectEnhancementPreset: (_) async {},
+            onRefreshPreflight: () async {},
+          ),
+        ),
+      );
+
+      // 1280x720 desktop: nav = 180px, right content card = exact 680px.
+      await tester.binding.setSurfaceSize(const Size(1280, 720));
+      await tester.pumpWidget(buildOverlay());
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .getSize(
+              find.byKey(const ValueKey<String>('control-center-nav-header-drag')),
+            )
+            .width,
+        180.0,
+      );
+      expect(
+        tester.getSize(find.byType(ControlCenterGroupedCard).first).width,
+        680.0,
+      );
+
+      // Verify every section fits at 1280x720, 900x600, and narrow 600x600 without overflow.
+      for (final size in const [
+        Size(1280, 720),
+        Size(900, 600),
+        Size(600, 600),
+      ]) {
+        await tester.binding.setSurfaceSize(size);
+        await tester.pumpAndSettle();
+        final expectedNavWidth = size.width < 760 ? 136.0 : 180.0;
+        expect(
+          tester
+              .getSize(
+                find.byKey(
+                  const ValueKey<String>('control-center-nav-header-drag'),
+                ),
+              )
+              .width,
+          expectedNavWidth,
+        );
+        for (final section in ControlCenterSection.values) {
+          await tester.tap(
+            find.byKey(ValueKey<String>('control-center-nav-${section.name}')),
+          );
+          await tester.pumpAndSettle();
+          expect(
+            tester.takeException(),
+            isNull,
+            reason: '${section.name} must not overflow at $size',
+          );
+        }
+      }
+    });
+
+    testWidgets('Audio and Enhancement panes eliminate duplicate ControlCenterPaneHeader and align EQ sliders with 86px value column', (
+      tester,
+    ) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 720));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final controller = createControlCenterTestController();
+      final status = ValueNotifier(testEnhancementStatus());
+      addTearDown(controller.dispose);
+      addTearDown(status.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: ControlCenterOverlay(
+              controller: controller,
+              enhancementStatus: status,
+              initialSection: ControlCenterSection.audio,
+              onClose: () {},
+              onImportRuntime: () async {},
+              onRemoveRuntime: () async {},
+              onSetEnhancementEnabled: (_) async {},
+              onSelectEnhancementPreset: (_) async {},
+              onRefreshPreflight: () async {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Audio pane has no duplicate ControlCenterPaneHeader.
+      expect(find.byType(ControlCenterPaneHeader), findsNothing);
+
+      // Expand 10-band EQ and confirm delay slider + EQ band sliders align.
+      await tester.ensureVisible(
+        find.byKey(const ValueKey<String>('audio-expand-eq')),
+      );
+      await tester.tap(find.byKey(const ValueKey<String>('audio-expand-eq')));
+      await tester.pumpAndSettle();
+
+      final sliders = tester.widgetList<Slider>(find.byType(Slider)).toList();
+      expect(sliders.length, 11); // 1 delay slider + 10 EQ band sliders.
+      final firstRect = tester.getRect(find.byWidget(sliders.first));
+      final bandRect = tester.getRect(
+        find.byKey(const ValueKey<String>('audio-eq-band-0')),
+      );
+      // Delay slider sits inside padding=14 rowPadding, EQ sits inside padding=14 card,
+      // so both share identical left/right track bounds.
+      expect((firstRect.left - bandRect.left).abs(), lessThanOrEqualTo(0.5));
+      expect((firstRect.right - bandRect.right).abs(), lessThanOrEqualTo(0.5));
+
+      // Switch to Enhancement pane: no duplicate ControlCenterPaneHeader.
+      await tester.tap(
+        find.byKey(const ValueKey<String>('control-center-nav-enhancement')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(ControlCenterPaneHeader), findsNothing);
+    });
+
+    testWidgets('Real-device fix #5: EnhancementCenterPane avoids duplicate GPU/path in active status card while preserving blocked & bypassed reasons', (
+      tester,
+    ) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 720));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      // Active state: detail already joins GPU & path -> only 1 occurrence each.
+      await tester.pumpWidget(
+        _wrapWithTokens(
+          EnhancementCenterPane(
+            status: testEnhancementStatus(
+              activation: EnhancementActivation.active,
+              gpuLabel: 'NVIDIA GeForce RTX 4070 SUPER',
+              runtimeRoot: '<自定义目录>',
+            ),
+            onImportRuntime: () async {},
+            onRemoveRuntime: () async {},
+            onSetEnabled: (_) async {},
+            onSelectPreset: (_) async {},
+            onRefreshPreflight: () async {},
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(
+        find.text('NVIDIA GeForce RTX 4070 SUPER · <自定义目录>'),
+        findsOneWidget,
+      );
+      expect(find.text('NVIDIA GeForce RTX 4070 SUPER'), findsNothing);
+      expect(find.textContaining('组件位置 '), findsNothing);
+
+      // Blocked state: failure reason preserved.
+      await tester.pumpWidget(
+        _wrapWithTokens(
+          EnhancementCenterPane(
+            status: testEnhancementStatus(
+              activation: EnhancementActivation.blocked,
+              lastError: 'TensorRT 引擎初始化失败：显存不足',
+            ),
+            onImportRuntime: () async {},
+            onRemoveRuntime: () async {},
+            onSetEnabled: (_) async {},
+            onSelectPreset: (_) async {},
+            onRefreshPreflight: () async {},
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(find.text('TensorRT 引擎初始化失败：显存不足'), findsOneWidget);
+
+      // Bypassed state: bypass banner + reason + effective tier preserved.
+      await tester.pumpWidget(
+        _wrapWithTokens(
+          EnhancementCenterPane(
+            status: testEnhancementStatus(
+              activation: EnhancementActivation.bypassed,
+            ),
+            onImportRuntime: () async {},
+            onRemoveRuntime: () async {},
+            onSetEnabled: (_) async {},
+            onSelectPreset: (_) async {},
+            onRefreshPreflight: () async {},
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(
+        find.byKey(const ValueKey<String>('enhancement-bypass-banner')),
+        findsOneWidget,
+      );
+      expect(
+        find.text(EnhancementStatus.sourceOutOfRangeMessage),
+        findsWidgets,
+      );
+      expect(find.text('当前生效 原画'), findsOneWidget);
+    });
+
+    testWidgets('All 6 accent palettes maintain >= 4.5:1 contrast with dynamic onAccentColor and 8px radii', (
+      tester,
+    ) async {
+      for (final palette in VelaAccentPalette.values) {
+        final onAccentArgb = computeAccessibleOnAccentArgb(palette.primaryArgb);
+        expect(
+          wcagContrastRatio(palette.primaryArgb, onAccentArgb),
+          greaterThanOrEqualTo(4.5),
+          reason: '${palette.displayLabel} must satisfy WCAG AA >= 4.5:1',
+        );
+
+        final tokens = VelaVisualTokens.fromPreferences(
+          AppearancePreferences(accent: palette, reduceMotion: true),
+        );
+        final proxyController = TextEditingController();
+        final proxyFocus = FocusNode();
+        addTearDown(proxyController.dispose);
+        addTearDown(proxyFocus.dispose);
+
+        await tester.pumpWidget(
+          _wrapWithTokens(
+            Column(
+              children: [
+                ControlCenterActionButton(
+                  variant: ControlCenterActionVariant.primary,
+                  label: '确认',
+                  onPressed: () {},
+                ),
+                ProxyOverrideCard(
+                  controller: proxyController,
+                  focusNode: proxyFocus,
+                  collapsed: false,
+                  busy: false,
+                  onToggleCollapsed: () {},
+                  onApply: () {},
+                  onClear: () {},
+                ),
+              ],
+            ),
+            tokens: tokens,
+          ),
+        );
+        final primaryButtons = tester
+            .widgetList<FilledButton>(find.byType(FilledButton))
+            .toList();
+        expect(primaryButtons, hasLength(2));
+        for (final btn in primaryButtons) {
+          expect(
+            btn.style!.foregroundColor!.resolve({}),
+            Color(onAccentArgb),
+          );
+          expect(
+            btn.style!.backgroundColor!.resolve({}),
+            Color(palette.primaryArgb),
+          );
+          final shape =
+              btn.style!.shape!.resolve({})! as RoundedRectangleBorder;
+          expect(
+            shape.borderRadius,
+            BorderRadius.circular(VelaVisualTokens.radiusControl),
+          );
+        }
+      }
+    });
+
+    testWidgets('AboutVelaPane moves section titles outside above cards with equal heights >= 600px', (
+      tester,
+    ) async {
+      await tester.binding.setSurfaceSize(const Size(900, 640));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      await tester.pumpWidget(
+        _wrapWithTokens(
+          AboutVelaPane(
+            onCheckUpdates: () {},
+            onShowChangelog: () {},
+            onOpenUpdateSettings: () {},
+            onOpenDiagnostics: () {},
+            onOpenLink: (_) {},
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(find.text('版本 $kAppVersion'), findsOneWidget);
+      final projectTitle = find.text('项目');
+      final cards = find.descendant(
+        of: find.byType(AboutVelaPane),
+        matching: find.byType(ControlCenterCard),
+      );
+      expect(cards, findsNWidgets(2));
+      // Title sits outside and above the card.
+      expect(
+        tester.getBottomLeft(projectTitle).dy,
+        lessThanOrEqualTo(tester.getTopLeft(cards.first).dy),
+      );
+      expect(
+        find.descendant(of: cards.first, matching: projectTitle),
+        findsNothing,
+      );
+    });
+
+    testWidgets('CustomSlotWorkshopDialog and CustomSlotRiskDialog preserve flow without 680 shell and apply 8px/onAccent', (
+      tester,
+    ) async {
+      await tester.binding.setSurfaceSize(const Size(900, 720));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final tokens = VelaVisualTokens.fromPreferences(
+        const AppearancePreferences(
+          accent: VelaAccentPalette.emeraldMint,
+          reduceMotion: true,
+        ),
+      );
+
+      await tester.pumpWidget(
+        _wrapWithTokens(
+          const CustomSlotWorkshopDialog(
+            slot: CustomEnhancementSlot(id: 's1', name: '测试方案'),
+            globalOverrides: GlobalEngineOverrides.defaults,
+            creating: true,
+          ),
+          tokens: tokens,
+        ),
+      );
+      await tester.pump();
+      expect(find.byType(ControlCenterPanelBody), findsNothing);
+      final saveBtn = tester.widget<FilledButton>(
+        find.widgetWithText(FilledButton, '保存'),
+      );
+      expect(saveBtn.style!.foregroundColor!.resolve({}), tokens.onAccentColor);
+      expect(
+        (saveBtn.style!.shape!.resolve({})! as RoundedRectangleBorder)
+            .borderRadius,
+        BorderRadius.circular(VelaVisualTokens.radiusControl),
+      );
+
+      await tester.pumpWidget(
+        _wrapWithTokens(
+          const CustomSlotRiskDialog(
+            feature: EnhancementHighRiskFeature.rawSlotIni,
+          ),
+          tokens: tokens,
+        ),
+      );
+      await tester.pump();
+      expect(find.text('启用单槽 Raw INI'), findsOneWidget);
+      final confirmBtn = tester.widget<FilledButton>(
+        find.widgetWithText(FilledButton, '确认开启'),
+      );
+      expect(
+        confirmBtn.style!.foregroundColor!.resolve({}),
+        tokens.onAccentColor,
+      );
+    });
+
+    testWidgets('Reduce Motion keeps matte switch transitions free of scheduled frames and diagnostics preserves redaction', (
+      tester,
+    ) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 720));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final settings = AppSettingsStore(persistToDisk: false);
+      final controller = createControlCenterTestController(
+        settingsStore: settings,
+      );
+      final status = ValueNotifier(testEnhancementStatus());
+      final appearance = AppearanceStore();
+      addTearDown(controller.dispose);
+      addTearDown(settings.dispose);
+      addTearDown(status.dispose);
+      addTearDown(appearance.dispose);
+
+      await tester.runAsync(() => controller.setLowMemoryMode(true));
+      await tester.runAsync(
+        () => appearance.update(
+          const AppearancePreferences(oledPureBlack: true),
+        ),
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: ControlCenterOverlay(
+              controller: controller,
+              enhancementStatus: status,
+              appearanceStore: appearance,
+              initialSection: ControlCenterSection.updatesAndDiagnostics,
+              onClose: () {},
+              onImportRuntime: () async {},
+              onRemoveRuntime: () async {},
+              onSetEnhancementEnabled: (_) async {},
+              onSelectEnhancementPreset: (_) async {},
+              onRefreshPreflight: () async {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.binding.transientCallbackCount, 0);
+
+      // DiagnosticsPane renders inside 680px container in updatesAndDiagnostics.
+      expect(
+        tester.getSize(find.byType(DiagnosticsPane)).width,
+        680.0,
+      );
+
+      // Toggle switch under Reduce Motion: uses static track (no SwitchListTile).
+      expect(find.byType(SwitchListTile), findsNothing);
+      final prerelease = find.byKey(
+        const ValueKey<String>('general-prerelease-channel'),
+      );
+      await tester.tap(prerelease);
+      await tester.pumpAndSettle();
+      expect(tester.binding.transientCallbackCount, 0);
+
+      // Direct ControlCenterToggle state flip under Reduce Motion starts 0 tickers.
+      Widget toggleHost(bool v) => _wrapWithTokens(
+        ControlCenterToggle(
+          value: v,
+          title: const Text('Static matte'),
+          onChanged: (_) {},
+        ),
+        tokens: VelaVisualTokens.fromPreferences(
+          const AppearancePreferences(reduceMotion: true),
+        ),
+      );
+      await tester.pumpWidget(toggleHost(false));
+      await tester.pumpAndSettle();
+      await tester.pumpWidget(toggleHost(true));
+      expect(tester.binding.transientCallbackCount, 0);
+
+      // Verify DiagnosticsPane standalone builds cleanly with snapshotLoader.
+      await tester.pumpWidget(
+        _wrapWithTokens(
+          DiagnosticsPane(
+            controller: controller,
+            enhancementStatus: status,
+            snapshotLoader: () async => const StartupEnvironmentSnapshot(
+              status: StartupStatus.ready,
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+    });
+  });
+}

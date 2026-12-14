@@ -514,6 +514,103 @@ void main() {
       expect(itemText.style?.height, triggerText.style?.height);
     }
   });
+
+  testWidgets('M3 frozen widgets enforce 680px body, 1px grouped dividers, 86px slider column, 8px radius, and matte switches', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(1280, 720));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    await tester.pumpWidget(
+      _host(
+        ControlCenterPanelBody(
+          children: [
+            const ControlCenterSectionTitle(title: 'Group'),
+            ControlCenterGroupedCard(
+              children: [
+                ControlCenterSwitchRow(
+                  label: 'Matte switch',
+                  value: true,
+                  card: false,
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 2),
+                  onChanged: _ignoreSelection<bool>,
+                ),
+                const Padding(
+                  padding: EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                  child: ControlCenterSliderRow(
+                    label: 'Gain',
+                    value: 0.5,
+                    min: 0,
+                    max: 1,
+                    displayValue: '50%',
+                    onChanged: _ignoreSelection<double>,
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                  child: Row(
+                    children: [
+                      ControlCenterActionButton(
+                        variant: ControlCenterActionVariant.primary,
+                        label: 'Apply',
+                        onPressed: () {},
+                      ),
+                      const SizedBox(width: 8),
+                      const Expanded(
+                        child: ControlCenterTextField(hintText: 'Input'),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // 680px effective content width (not subtracting 44px padding from 680).
+    expect(tester.getSize(find.byType(ControlCenterGroupedCard)).width, 680.0);
+
+    // Edge-to-edge 1px hairline dividers inside grouped card.
+    final dividers = tester.widgetList<Divider>(
+      find.descendant(
+        of: find.byType(ControlCenterGroupedCard),
+        matching: find.byType(Divider),
+      ),
+    );
+    expect(dividers, hasLength(2));
+    for (final divider in dividers) {
+      expect(divider.thickness, 1);
+      expect(divider.height, 1);
+      expect(divider.color, _oled.hairlineBorderColor);
+    }
+
+    // Matte switch has zero BoxShadow glow.
+    for (final box in tester.widgetList<DecoratedBox>(
+      find.descendant(
+        of: find.byType(ControlCenterToggle),
+        matching: find.byType(DecoratedBox),
+      ),
+    )) {
+      if (box.decoration case final BoxDecoration deco) {
+        expect(deco.boxShadow ?? const [], isEmpty);
+      }
+    }
+
+    // Slider value column is 86px with tabular figures.
+    final valueBox = find.ancestor(
+      of: find.text('50%'),
+      matching: find.byType(SizedBox),
+    ).first;
+    expect(tester.getSize(valueBox).width, 86.0);
+
+    // 8px radius on primary button.
+    final filled = tester.widget<FilledButton>(find.byType(FilledButton));
+    final shape = filled.style!.shape!.resolve({})! as RoundedRectangleBorder;
+    expect(shape.borderRadius, BorderRadius.circular(VelaVisualTokens.radiusControl));
+  });
 }
 
 void _ignoreSelection<T>(T _) {}

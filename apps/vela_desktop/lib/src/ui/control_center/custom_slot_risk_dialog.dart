@@ -64,18 +64,15 @@ class CustomSlotRiskDialog extends StatelessWidget {
         style: const TextStyle(fontSize: VelaTypographyTokens.body),
       ),
       actions: [
-        TextButton(
-          style: TextButton.styleFrom(foregroundColor: tokens.accentColor),
+        ControlCenterActionButton(
+          variant: ControlCenterActionVariant.text,
+          label: '取消',
           onPressed: () => Navigator.pop(context, false),
-          child: const Text('取消'),
         ),
-        FilledButton(
-          style: FilledButton.styleFrom(
-            backgroundColor: tokens.accentColor,
-            foregroundColor: tokens.surfaceColor,
-          ),
+        ControlCenterActionButton(
+          variant: ControlCenterActionVariant.primary,
+          label: '确认开启',
           onPressed: () => Navigator.pop(context, true),
-          child: const Text('确认开启'),
         ),
       ],
     );
