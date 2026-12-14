@@ -22,7 +22,7 @@ class _DanmakuSendCapsule extends StatelessWidget {
       height: 34,
       decoration: BoxDecoration(
         color: const Color(0x660B0D12),
-        borderRadius: BorderRadius.circular(999),
+        borderRadius: BorderRadius.circular(VelaVisualTokens.radiusControl),
         border: Border.all(
           color: focusNode.hasFocus
               ? accent.withAlpha(0xAA)
@@ -62,8 +62,8 @@ class _DanmakuSendCapsule extends StatelessWidget {
               padding: const EdgeInsets.symmetric(horizontal: 14),
               decoration: BoxDecoration(
                 color: accent,
-                borderRadius: const BorderRadius.horizontal(
-                  right: Radius.circular(999),
+                borderRadius: BorderRadius.horizontal(
+                  right: Radius.circular(VelaVisualTokens.radiusControl),
                 ),
               ),
               alignment: Alignment.center,
@@ -152,7 +152,7 @@ class _DanmakuSettingsPopoverState extends State<_DanmakuSettingsPopover> {
             alignment: Alignment.center,
             decoration: BoxDecoration(
               color: active ? _accent : const Color(0xFF2A2C33),
-              borderRadius: BorderRadius.circular(6),
+              borderRadius: BorderRadius.circular(VelaVisualTokens.radiusControl),
             ),
             child: Text(
               label,
@@ -261,7 +261,7 @@ class _DanmakuSettingsPopoverState extends State<_DanmakuSettingsPopover> {
               color: isActive
                   ? _accent
                   : const Color(0xFF2A2C33),
-              borderRadius: BorderRadius.circular(6),
+              borderRadius: BorderRadius.circular(VelaVisualTokens.radiusControl),
             ),
             child: Text(
               label,
@@ -475,22 +475,22 @@ class _DanmakuSettingsPopoverState extends State<_DanmakuSettingsPopover> {
               contentPadding:
                   const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
               border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(8),
+                borderRadius: BorderRadius.circular(VelaVisualTokens.radiusControl),
                 borderSide: const BorderSide(color: Color(0x22FFFFFF)),
               ),
               enabledBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(8),
+                borderRadius: BorderRadius.circular(VelaVisualTokens.radiusControl),
                 borderSide: const BorderSide(color: Color(0x22FFFFFF)),
               ),
               focusedBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(8),
+                borderRadius: BorderRadius.circular(VelaVisualTokens.radiusControl),
                 borderSide: BorderSide(color: _accent),
               ),
             ),
           ),
           const Divider(color: Colors.white12, height: 14),
           InkWell(
-            borderRadius: BorderRadius.circular(6),
+            borderRadius: BorderRadius.circular(VelaVisualTokens.radiusControl),
             onTap: () => setState(() => _showAdvanced = true),
             child: const Padding(
               padding: EdgeInsets.symmetric(vertical: 6),
@@ -565,7 +565,7 @@ class _DanmakuSettingsPopoverState extends State<_DanmakuSettingsPopover> {
                 padding: const EdgeInsets.symmetric(horizontal: 10),
                 decoration: BoxDecoration(
                   color: const Color(0xFF0D0F14),
-                  borderRadius: BorderRadius.circular(6),
+                  borderRadius: BorderRadius.circular(VelaVisualTokens.radiusControl),
                   border: Border.all(color: const Color(0x22FFFFFF)),
                 ),
                 child: DropdownButtonHideUnderline(
@@ -573,7 +573,7 @@ class _DanmakuSettingsPopoverState extends State<_DanmakuSettingsPopover> {
                     isExpanded: true,
                     value: fontValue,
                     dropdownColor: const Color(0xFF14161D),
-                    borderRadius: BorderRadius.circular(8),
+                    borderRadius: BorderRadius.circular(VelaVisualTokens.radiusControl),
                     icon: const Icon(
                       Icons.arrow_drop_down_rounded,
                       color: Colors.white54,
@@ -648,7 +648,7 @@ class _DanmakuSettingsPopoverState extends State<_DanmakuSettingsPopover> {
             side: const BorderSide(color: Color(0x33FFFFFF)),
             minimumSize: const Size.fromHeight(34),
             shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(8),
+              borderRadius: BorderRadius.circular(VelaVisualTokens.radiusControl),
             ),
           ),
           child: const Text('恢复默认设置', style: TextStyle(fontSize: 12)),
@@ -690,7 +690,7 @@ class _DanmakuSettingsPopoverState extends State<_DanmakuSettingsPopover> {
               padding: const EdgeInsets.all(8),
               decoration: BoxDecoration(
                 color: const Color(0x14FFFFFF),
-                borderRadius: BorderRadius.circular(8),
+                borderRadius: BorderRadius.circular(VelaVisualTokens.radiusControl),
               ),
               child: Row(
                 children: <Widget>[
@@ -790,7 +790,7 @@ class _DanmakuSettingsPopoverState extends State<_DanmakuSettingsPopover> {
           alignment: Alignment.center,
           decoration: BoxDecoration(
             color: active ? _accent : const Color(0xFF2A2C33),
-            borderRadius: BorderRadius.circular(6),
+            borderRadius: BorderRadius.circular(VelaVisualTokens.radiusControl),
           ),
           child: Text(
             label,
@@ -955,15 +955,15 @@ class _SendStylePopoverState extends State<_SendStylePopover> {
                     vertical: 9,
                   ),
                   border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(6),
+                    borderRadius: BorderRadius.circular(VelaVisualTokens.radiusControl),
                     borderSide: const BorderSide(color: Color(0x22FFFFFF)),
                   ),
                   enabledBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(6),
+                    borderRadius: BorderRadius.circular(VelaVisualTokens.radiusControl),
                     borderSide: const BorderSide(color: Color(0x22FFFFFF)),
                   ),
                   focusedBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(6),
+                    borderRadius: BorderRadius.circular(VelaVisualTokens.radiusControl),
                     borderSide: BorderSide(color: _accent),
                   ),
                 ),
@@ -976,7 +976,7 @@ class _SendStylePopoverState extends State<_SendStylePopover> {
               height: 32,
               decoration: BoxDecoration(
                 color: Color(widget.colorArgb),
-                borderRadius: BorderRadius.circular(6),
+                borderRadius: BorderRadius.circular(VelaVisualTokens.radiusControl),
                 border: Border.all(color: const Color(0x4DFFFFFF)),
               ),
             ),
@@ -1001,7 +1001,7 @@ class _SendStylePopoverState extends State<_SendStylePopover> {
           alignment: Alignment.center,
           decoration: BoxDecoration(
             color: active ? _accent : const Color(0xFF2A2C33),
-            borderRadius: BorderRadius.circular(6),
+            borderRadius: BorderRadius.circular(VelaVisualTokens.radiusControl),
           ),
           child: Text(
             label,
@@ -1025,7 +1025,7 @@ class _SendStylePopoverState extends State<_SendStylePopover> {
           height: 52,
           decoration: BoxDecoration(
             color: active ? _accent : const Color(0xFF2A2C33),
-            borderRadius: BorderRadius.circular(6),
+            borderRadius: BorderRadius.circular(VelaVisualTokens.radiusControl),
           ),
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
@@ -1063,7 +1063,7 @@ class _SendStylePopoverState extends State<_SendStylePopover> {
         height: 24,
         decoration: BoxDecoration(
           color: Color(argb),
-          borderRadius: BorderRadius.circular(4),
+          borderRadius: BorderRadius.circular(VelaVisualTokens.radiusControl),
           border: Border.all(
             color: selected ? Colors.white : const Color(0x33FFFFFF),
             width: selected ? 2 : 1,
@@ -1091,7 +1091,7 @@ class _DanmakuFilterChip extends StatelessWidget {
   Widget build(BuildContext context) {
     final accent = VelaAppearanceScope.of(context).accentColor;
     return InkWell(
-      borderRadius: BorderRadius.circular(10),
+      borderRadius: BorderRadius.circular(VelaVisualTokens.radiusControl),
       onTap: onTap,
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 160),
@@ -1100,7 +1100,7 @@ class _DanmakuFilterChip extends StatelessWidget {
         padding: const EdgeInsets.symmetric(vertical: 6),
         decoration: BoxDecoration(
           color: active ? accent.withAlpha(0x2E) : const Color(0x14FFFFFF),
-          borderRadius: BorderRadius.circular(8),
+          borderRadius: BorderRadius.circular(VelaVisualTokens.radiusControl),
           border: Border.all(
             color: active ? accent.withAlpha(0xAA) : const Color(0x18FFFFFF),
           ),

@@ -1,3 +1,5 @@
+import 'dart:io';
+
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -8,14 +10,21 @@ import 'package:vela_desktop/src/media/local_file_media_source_provider.dart';
 import 'package:vela_desktop/src/ui/episode_queue_drawer.dart';
 
 class _QueueController implements VelaPlayerController {
-  _QueueController(this.queue);
+  _QueueController(
+    this.queue, {
+    Map<String, MediaDisplayInfo> displayInfos =
+        const <String, MediaDisplayInfo>{},
+    this.recentEntries = const <String, RecentWatchEntry>{},
+  }) : displayInfoListenable = ValueNotifier<
+         Map<String, MediaDisplayInfo>
+       >(displayInfos);
 
   final PlaybackQueue queue;
+  final Map<String, RecentWatchEntry> recentEntries;
   final played = <int>[];
 
   @override
-  final ValueNotifier<Map<String, MediaDisplayInfo>> displayInfoListenable =
-      ValueNotifier({});
+  final ValueNotifier<Map<String, MediaDisplayInfo>> displayInfoListenable;
 
   @override
   String displayIdentityKeyFor(String path) => path;
@@ -27,7 +36,8 @@ class _QueueController implements VelaPlayerController {
   PlaybackQueue localQueueSnapshot() => queue;
 
   @override
-  RecentWatchEntry? recentEntryForLocator(String locator) => null;
+  RecentWatchEntry? recentEntryForLocator(String locator) =>
+      recentEntries[locator];
 
   @override
   Future<void> playLocalQueueIndex(int index) async => played.add(index);
@@ -73,9 +83,137 @@ void main() {
     expect(find.text('特典 / 非正片'), findsOneWidget);
     expect(find.descendant(of: row(1), matching: find.text('正在播放')),
         findsOneWidget);
+    // Missing metadata keeps the filename-derived title as a safe fallback and
+    // moves the raw filename into the hover tooltip.
+    expect(
+      find.descendant(of: row(0), matching: find.text('Show EP01')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: row(0), matching: find.text('Show EP01.mkv')),
+      findsNothing,
+    );
+    expect(
+      find.descendant(
+        of: row(0),
+        matching: find.byTooltip('Show EP01.mkv'),
+      ),
+      findsOneWidget,
+    );
     await tester.tap(row(3));
     await tester.tap(row(4));
     expect(controller.played, [3, 4]);
+  });
+
+  testWidgets('metadata title + tooltip prefer structured title over raw file', (
+    tester,
+  ) async {
+    const path = '/videos/[Fansub] Show - 03 [1080p].mkv';
+    final entry = _entry(path);
+    final controller = _QueueController(
+      PlaybackQueue(entries: [entry], currentIndex: 0),
+      displayInfos: <String, MediaDisplayInfo>{
+        path: const MediaDisplayInfo(
+          identityKey: path,
+          primaryTitle: '转生之始',
+          originalFileName: '[Fansub] Show - 03 [1080p].mkv',
+          source: DisplayTitleSource.bangumiMatched,
+          episodeNumber: 3,
+        ),
+      },
+    );
+    addTearDown(controller.displayInfoListenable.dispose);
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: EpisodeQueueDrawer(controller: controller, onClose: () {}),
+      ),
+    ));
+    await tester.pumpAndSettle();
+
+    final row = find.byKey(const ValueKey('queue-entry-0'));
+    expect(
+      find.descendant(of: row, matching: find.text('转生之始')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: row, matching: find.text('03')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(
+        of: row,
+        matching: find.byTooltip('[Fansub] Show - 03 [1080p].mkv'),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(
+        of: row,
+        matching: find.text('[Fansub] Show - 03 [1080p].mkv'),
+      ),
+      findsNothing,
+    );
+  });
+
+  test('episode drawer source carries no hardcoded legacy blue', () {
+    final source = File(
+      'lib/src/ui/episode_queue_drawer.dart',
+    ).readAsStringSync();
+    expect(source.contains('0xFF00AEEC'), isFalse);
+    expect(source.contains('00AEEC'), isFalse);
+  });
+
+  testWidgets('completed entry drops percent while in-progress keeps it', (
+    tester,
+  ) async {
+    const done = '/videos/Show EP01.mkv';
+    const partial = '/videos/Show EP02.mkv';
+    final controller = _QueueController(
+      PlaybackQueue(
+        entries: [_entry(done), _entry(partial)],
+        currentIndex: 1,
+      ),
+      recentEntries: <String, RecentWatchEntry>{
+        done: RecentWatchEntry(
+          locator: done,
+          displayTitle: 'Show EP01.mkv',
+          episodeKey: 'ep1',
+          lastPosition: const Duration(minutes: 24),
+          duration: const Duration(minutes: 24),
+          lastOpenedAt: DateTime(2026, 12, 14),
+        ),
+        partial: RecentWatchEntry(
+          locator: partial,
+          displayTitle: 'Show EP02.mkv',
+          episodeKey: 'ep2',
+          lastPosition: const Duration(minutes: 12),
+          duration: const Duration(minutes: 24),
+          lastOpenedAt: DateTime(2026, 12, 14),
+        ),
+      },
+    );
+    addTearDown(controller.displayInfoListenable.dispose);
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: EpisodeQueueDrawer(controller: controller, onClose: () {}),
+      ),
+    ));
+    await tester.pumpAndSettle();
+
+    final doneRow = find.byKey(const ValueKey('queue-entry-0'));
+    final partialRow = find.byKey(const ValueKey('queue-entry-1'));
+    expect(
+      find.descendant(of: doneRow, matching: find.text('已看完')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: doneRow, matching: find.textContaining('100%')),
+      findsNothing,
+    );
+    expect(
+      find.descendant(of: partialRow, matching: find.textContaining('50%')),
+      findsOneWidget,
+    );
   });
 
   test('auto-next skips a non-main tail while manual next opens it', () async {

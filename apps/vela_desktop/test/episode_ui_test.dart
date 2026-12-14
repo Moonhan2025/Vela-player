@@ -130,8 +130,13 @@ void main() {
       expect(find.textContaining('共 3 个视频'), findsOneWidget);
       expect(find.text('Show EP02'), findsOneWidget);
       expect(find.textContaining('正在播放'), findsOneWidget);
+      // Unfinished episode keeps its percentage and resume indicator.
       expect(find.textContaining('29%'), findsOneWidget);
-      expect(find.textContaining('已看完 · 100%'), findsOneWidget);
+      expect(find.textContaining('续播'), findsOneWidget);
+      // Completed episode shows a concise completion state without a percentage.
+      expect(find.text('已看完'), findsOneWidget);
+      expect(find.textContaining('已看完 ·'), findsNothing);
+      expect(find.textContaining('100%'), findsNothing);
 
       // Clicking the scrim only closes the drawer (no media action at all).
       await tester.tapAt(const Offset(20, 300));

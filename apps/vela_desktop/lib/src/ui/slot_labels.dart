@@ -3,7 +3,12 @@ import 'package:vela_core/vela_core.dart';
 /// Plain-language primary label for a quality slot (single source of truth).
 ///
 /// A Vela slot keeps its semantic label when the user replaces its chain.
+/// Custom slots always prefer the user's real custom name when present.
 String qualitySlotPrimaryLabel(QualitySlotSpec spec) {
+  final customName = spec.name.trim();
+  if (spec.customSlotId != null && customName.isNotEmpty) {
+    return customName;
+  }
   if (spec.slotIndex == 0 || (!spec.usesUpscale && !spec.usesRife)) {
     return QualityTierLabels.passthrough;
   }

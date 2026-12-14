@@ -90,7 +90,7 @@ class EpisodeQueueDrawer extends StatelessWidget {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: <Widget>[
-                        _buildHeader(queue),
+                        _buildHeader(context, queue),
                         const Divider(height: 1, color: Color(0x1AFFFFFF)),
                         Expanded(
                           child: queue.isEmpty
@@ -168,18 +168,19 @@ class EpisodeQueueDrawer extends StatelessWidget {
     return ['正片', ...main, '特典 / 非正片', ...extras];
   }
 
-  Widget _buildHeader(PlaybackQueue queue) {
+  Widget _buildHeader(BuildContext context, PlaybackQueue queue) {
     final subtitle = queue.isEmpty
         ? '本地播放队列'
         : '本地播放队列 · 共 ${queue.length} 个视频';
+    final accent = VelaAppearanceScope.of(context).accentColor;
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 14, 8, 12),
       child: Row(
         children: <Widget>[
-          const Icon(
+          Icon(
             Icons.playlist_play_rounded,
             size: 20,
-            color: Color(0xFFFB7299),
+            color: accent,
           ),
           const SizedBox(width: 8),
           Expanded(
@@ -252,6 +253,18 @@ class _EpisodeQueueTileState extends State<_EpisodeQueueTile> {
   String get _rawPath =>
       widget.entry.localPath ?? widget.entry.item.locator;
 
+  String get _rawFileName {
+    final base = p.basename(_rawPath).trim();
+    return base.isNotEmpty ? base : _rawPath.trim();
+  }
+
+  String get _fallbackTitle {
+    final stem = p.basenameWithoutExtension(_rawPath).trim();
+    if (stem.isNotEmpty) return stem;
+    final base = _rawFileName;
+    return base.isNotEmpty ? base : '未命名视频';
+  }
+
   @override
   void initState() {
     super.initState();
@@ -269,13 +282,15 @@ class _EpisodeQueueTileState extends State<_EpisodeQueueTile> {
     final controller = widget.controller;
     final identityKey = controller.displayIdentityKeyFor(_rawPath);
     final current = controller.displayInfoListenable.value[identityKey];
+    final resolvedInitial = current?.primaryTitle.trim();
     await showDialog<void>(
       context: context,
       builder: (ctx) => _RenameDisplayTitleDialog(
         controller: controller,
         identityKey: identityKey,
-        initialTitle: current?.primaryTitle ??
-            p.basenameWithoutExtension(_rawPath),
+        initialTitle: (resolvedInitial != null && resolvedInitial.isNotEmpty)
+            ? resolvedInitial
+            : _fallbackTitle,
       ),
     );
   }
@@ -285,13 +300,14 @@ class _EpisodeQueueTileState extends State<_EpisodeQueueTile> {
     final recent = widget.recent;
     final progress = recent?.progress ?? 0.0;
     final percent = (progress * 100).round();
-    final fallbackTitle = p.basenameWithoutExtension(_rawPath);
+    final fallbackTitle = _fallbackTitle;
     final current = widget.isCurrent;
+    final tokens = VelaAppearanceScope.of(context);
 
     final status = current
         ? (percent > 0 ? '正在播放 · 已看 $percent%' : '正在播放')
         : progress >= 0.98
-        ? '已看完 · $percent%'
+        ? '已看完'
         : percent > 0
         ? '续播 ${_formatClock(recent!.lastPosition)} · $percent%'
         : '未观看';
@@ -310,129 +326,116 @@ class _EpisodeQueueTileState extends State<_EpisodeQueueTile> {
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
           decoration: BoxDecoration(
             color: current
-                ? const Color(0x24FB7299)
+                ? tokens.accentColor.withValues(alpha: 0.14)
                 : (_hovered ? const Color(0x14FFFFFF) : Colors.transparent),
             borderRadius: BorderRadius.circular(9),
             border: Border.all(
               color: current
-                  ? const Color(0x88FB7299)
+                  ? tokens.accentColor.withValues(alpha: 0.53)
                   : (_hovered ? const Color(0x28FFFFFF) : Colors.transparent),
             ),
           ),
-          child: Row(
-            children: <Widget>[
-              Container(
-                width: 34,
-                padding: const EdgeInsets.symmetric(vertical: 3),
-                decoration: BoxDecoration(
-                  color: current
-                      ? const Color(0xFFFB7299)
-                      : const Color(0x1FFFFFFF),
-                  borderRadius: BorderRadius.circular(6),
-                ),
-                child: Text(
-                  (widget.index + 1).toString().padLeft(2, '0'),
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                    color: current ? Colors.white : Colors.white70,
-                    fontSize: 11,
-                    fontWeight: FontWeight.w700,
-                    fontFeatures: const <FontFeature>[
-                      FontFeature.tabularFigures(),
-                    ],
-                  ),
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
-                    // Only the title text node subscribes to the standalone
-                    // displayInfoListenable (backfills never notify the
-                    // controller, so the stage tree stays untouched).
-                    ValueListenableBuilder<Map<String, MediaDisplayInfo>>(
-                      valueListenable:
-                          widget.controller.displayInfoListenable,
-                      builder: (context, infos, _) {
-                        final identityKey = widget.controller
-                            .displayIdentityKeyFor(_rawPath);
-                        final info = infos[identityKey];
-                        // Filename fallback keeps the original stem-only title
-                        // (no extension); only resolved titles take over.
-                        final resolved = info != null &&
-                            info.source != DisplayTitleSource.filenameFallback;
-                        final subtitle =
-                            info != null && info.hasDistinctSubtitle
-                                ? info.originalFileName
-                                : null;
-                        return Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: <Widget>[
-                            Text(
-                              resolved ? info.primaryTitle : fallbackTitle,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                color: current
-                                    ? const Color(0xFFFB7299)
-                                    : Colors.white,
-                                fontSize: 12.5,
-                                fontWeight: current
-                                    ? FontWeight.w700
-                                    : FontWeight.w500,
-                              ),
-                            ),
-                            if (subtitle != null) ...<Widget>[
-                              const SizedBox(height: 2),
-                              Text(
-                                subtitle,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  color: Colors.white38,
-                                  fontSize: 10,
-                                ),
-                              ),
-                            ],
-                          ],
-                        );
-                      },
+          child: ValueListenableBuilder<Map<String, MediaDisplayInfo>>(
+            valueListenable: widget.controller.displayInfoListenable,
+            builder: (context, infos, _) {
+              final identityKey = widget.controller.displayIdentityKeyFor(
+                _rawPath,
+              );
+              final info = infos[identityKey];
+              final resolved = info != null &&
+                  info.source != DisplayTitleSource.filenameFallback &&
+                  info.primaryTitle.trim().isNotEmpty;
+              final episodeTitle = resolved
+                  ? info.primaryTitle.trim()
+                  : fallbackTitle;
+              final rawFileName =
+                  (info != null && info.originalFileName.trim().isNotEmpty)
+                  ? info.originalFileName.trim()
+                  : _rawFileName;
+              final structuredEpisode = info?.episodeNumber ??
+                  widget.entry.item.episodeIdentity?.episodeNumber;
+              final episodeNumber =
+                  structuredEpisode != null && structuredEpisode > 0
+                  ? structuredEpisode
+                  : widget.index + 1;
+              return Row(
+                children: <Widget>[
+                  Container(
+                    width: 34,
+                    padding: const EdgeInsets.symmetric(vertical: 3),
+                    decoration: BoxDecoration(
+                      color: current
+                          ? tokens.accentColor
+                          : const Color(0x1FFFFFFF),
+                      borderRadius: BorderRadius.circular(6),
                     ),
-                    const SizedBox(height: 4),
-                    Text(
-                      status,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
+                    child: Text(
+                      episodeNumber.toString().padLeft(2, '0'),
+                      textAlign: TextAlign.center,
                       style: TextStyle(
-                        color: current
-                            ? const Color(0xCCFB7299)
-                            : (progress >= 0.98
-                                  ? Colors.white38
-                                  : Colors.white54),
-                        fontSize: 10.5,
+                        color: current ? tokens.onAccentColor : Colors.white70,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        fontFeatures: const <FontFeature>[
+                          FontFeature.tabularFigures(),
+                        ],
                       ),
                     ),
-                    if (progress > 0.005) ...<Widget>[
-                      const SizedBox(height: 5),
-                      ClipRRect(
-                        borderRadius: BorderRadius.circular(3),
-                        child: LinearProgressIndicator(
-                          value: progress,
-                          minHeight: 2,
-                          backgroundColor: Colors.white12,
-                          valueColor: AlwaysStoppedAnimation<Color>(
-                            current
-                                ? const Color(0xFFFB7299)
-                                : const Color(0xFF00AEEC),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        VelaTooltip(
+                          message: rawFileName,
+                          child: Text(
+                            episodeTitle,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: current ? tokens.accentColor : Colors.white,
+                              fontSize: 12.5,
+                              fontWeight: current
+                                  ? FontWeight.w700
+                                  : FontWeight.w500,
+                            ),
                           ),
                         ),
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-            ],
+                        const SizedBox(height: 4),
+                        Text(
+                          status,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: current
+                                ? tokens.accentColor.withValues(alpha: 0.8)
+                                : (progress >= 0.98
+                                      ? Colors.white38
+                                      : Colors.white54),
+                            fontSize: 10.5,
+                          ),
+                        ),
+                        if (progress > 0.005) ...<Widget>[
+                          const SizedBox(height: 5),
+                          ClipRRect(
+                            borderRadius: BorderRadius.circular(3),
+                            child: LinearProgressIndicator(
+                              value: progress,
+                              minHeight: 2,
+                              backgroundColor: Colors.white12,
+                              valueColor: AlwaysStoppedAnimation<Color>(
+                                tokens.accentColor,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ],
+              );
+            },
           ),
         ),
       ),
@@ -512,6 +515,7 @@ class _RenameDisplayTitleDialogState extends State<_RenameDisplayTitleDialog> {
 
   @override
   Widget build(BuildContext context) {
+    final tokens = VelaAppearanceScope.of(context);
     return AlertDialog(
       backgroundColor: const Color(0xF014161D),
       title: const Text(
@@ -533,14 +537,14 @@ class _RenameDisplayTitleDialogState extends State<_RenameDisplayTitleDialog> {
               controller: _textController,
               autofocus: true,
               style: const TextStyle(color: Colors.white, fontSize: 13),
-              decoration: const InputDecoration(
+              decoration: InputDecoration(
                 hintText: '留空保存即恢复默认',
-                hintStyle: TextStyle(color: Colors.white24, fontSize: 12),
-                enabledBorder: UnderlineInputBorder(
+                hintStyle: const TextStyle(color: Colors.white24, fontSize: 12),
+                enabledBorder: const UnderlineInputBorder(
                   borderSide: BorderSide(color: Colors.white24),
                 ),
                 focusedBorder: UnderlineInputBorder(
-                  borderSide: BorderSide(color: Color(0xFFFB7299)),
+                  borderSide: BorderSide(color: tokens.accentColor),
                 ),
               ),
               onSubmitted: (value) => _save(value.trim()),
@@ -572,8 +576,8 @@ class _RenameDisplayTitleDialogState extends State<_RenameDisplayTitleDialog> {
         FilledButton(
           key: const ValueKey<String>('display-rename-save'),
           style: FilledButton.styleFrom(
-            backgroundColor: const Color(0xFFFB7299),
-            foregroundColor: Colors.white,
+            backgroundColor: tokens.accentColor,
+            foregroundColor: tokens.onAccentColor,
           ),
           onPressed: () => _save(_textController.text.trim()),
           child: const Text('保存', style: TextStyle(fontSize: 12.5)),

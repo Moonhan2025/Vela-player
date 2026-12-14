@@ -140,7 +140,7 @@ class _QualitySlotPopoverState extends State<_QualitySlotPopover> {
                               ),
                             for (final slot in custom)
                               _buildSlotTile(
-                                slot.name,
+                                qualitySlotPrimaryLabel(slot),
                                 selected: slot.slotIndex == enhancement.activeSlot,
                                 accent: tokens.accentColor,
                                 inactiveFill: tokens.insetSurfaceColor,

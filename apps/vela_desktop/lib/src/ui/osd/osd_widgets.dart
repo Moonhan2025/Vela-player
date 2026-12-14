@@ -71,7 +71,7 @@ class _VolumeCard extends StatelessWidget {
       padding: const EdgeInsets.symmetric(vertical: 10),
       decoration: BoxDecoration(
         color: const Color(0xE6111319),
-        borderRadius: BorderRadius.circular(20),
+        borderRadius: BorderRadius.circular(VelaVisualTokens.radiusControl),
         border: Border.all(color: const Color(0x2EFFFFFF)),
       ),
       child: Column(

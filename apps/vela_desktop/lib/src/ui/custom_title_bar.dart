@@ -264,7 +264,9 @@ class _CustomTitleBarState extends State<CustomTitleBar> {
                             padding: const EdgeInsets.symmetric(horizontal: 10),
                             tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                             visualDensity: VisualDensity.standard,
-                            shape: const StadiumBorder(),
+                            shape: const RoundedRectangleBorder(
+                              borderRadius: VelaVisualTokensFlutterX.controlRadius,
+                            ),
                             textStyle: const TextStyle(fontSize: 12),
                             iconSize: 16,
                           ),
@@ -337,7 +339,7 @@ class _TitleBarAction extends StatefulWidget {
     required this.onTap,
     this.iconSize = 16,
     this.hoverColor = const Color(0x1AFFFFFF),
-    this.hoverRadius = BorderRadius.zero,
+    this.hoverRadius = VelaVisualTokensFlutterX.controlRadius,
     this.active = false,
   });
 

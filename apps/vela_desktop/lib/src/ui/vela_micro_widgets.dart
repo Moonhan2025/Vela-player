@@ -4,6 +4,8 @@ import 'dart:math' as math;
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
+import 'package:vela_core/vela_core.dart' show VelaVisualTokens;
+
 import 'appearance_tokens_ext.dart';
 
 /// Hover tooltip styled like Stage 0's uosc (dark card, thin border), built on
@@ -191,7 +193,7 @@ class _VelaInteractiveIconButtonState extends State<VelaInteractiveIconButton> {
           padding: widget.padding,
           decoration: BoxDecoration(
             color: bgColor,
-            borderRadius: BorderRadius.circular(8),
+            borderRadius: BorderRadius.circular(VelaVisualTokens.radiusControl),
           ),
           child: reduceMotion ? icon : TweenAnimationBuilder<double>(
             tween: Tween<double>(begin: 1.0, end: targetScale),
@@ -297,7 +299,7 @@ class _VelaInteractivePillButtonState extends State<VelaInteractivePillButton> {
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
       decoration: BoxDecoration(
         color: bgColor,
-        borderRadius: BorderRadius.circular(10),
+        borderRadius: BorderRadius.circular(VelaVisualTokens.radiusControl),
         border: Border.all(color: borderColor),
       ),
       child: Row(
