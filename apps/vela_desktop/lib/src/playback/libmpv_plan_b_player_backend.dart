@@ -8,6 +8,9 @@ import 'package:media_kit/generated/libmpv/bindings.dart' as mpv;
 import 'package:media_kit/media_kit.dart' as mk;
 import 'package:vela_core/vela_core.dart';
 
+import '../media/remote/auth/playback_auth_session.dart';
+import '../media/remote/subtitles/secure_external_subtitle_loader.dart';
+
 /// [PlayerBackend] implementation powered by `libmpv` via `package:media_kit`
 /// running in Windows Plan B (`vo=gpu-next`, `gpu-api=vulkan`, `wid`).
 class LibmpvPlanBPlayerBackend implements PlaybackTelemetryControl {
@@ -72,6 +75,8 @@ class LibmpvPlanBPlayerBackend implements PlaybackTelemetryControl {
       <StreamSubscription<dynamic>>[];
 
   mk.Player? _player;
+  final _auth = PlaybackAuthSession();
+  SecureExternalSubtitleLoader? _subtitles;
   Timer? _telemetryTimer;
   bool _observed = false;
   PlaybackState _state = const PlaybackState();
@@ -139,6 +144,8 @@ class LibmpvPlanBPlayerBackend implements PlaybackTelemetryControl {
     _attachStreamListeners(player);
 
     await player.handle;
+    _native.onLoadHooks.add(_auth.onLoad);
+    _subtitles = SecureExternalSubtitleLoader();
     if (wid != null && wid > 0) {
       await _native.setProperty('wid', '$wid');
     }
@@ -319,10 +326,12 @@ class LibmpvPlanBPlayerBackend implements PlaybackTelemetryControl {
     _subscriptions.add(
       player.stream.log.listen((log) {
         if (_disposed) return;
+        final safe = _auth.log(log.prefix, log.text);
+        if (safe == null) return;
         final entry = BackendLogEntry(
           level: _parseLogLevel(log.level),
-          prefix: log.prefix,
-          message: log.text,
+          prefix: safe.prefix,
+          message: safe.message,
           timestamp: DateTime.now(),
         );
         if (!_logController.isClosed) {
@@ -416,7 +425,10 @@ class LibmpvPlanBPlayerBackend implements PlaybackTelemetryControl {
 
   void cancelPendingOpen() {
     // Invalidate even a request still preparing its track properties.
-    if (!_trackMediaReady) ++_trackMediaGeneration;
+    if (!_trackMediaReady) {
+      ++_trackMediaGeneration;
+      _auth.cancel();
+    }
     _cancelOpening?.call();
   }
 
@@ -491,13 +503,51 @@ class LibmpvPlanBPlayerBackend implements PlaybackTelemetryControl {
   @override
   Future<void> open(MediaOpenRequest request) async {
     cancelPendingOpen();
+    PlaybackAuthSession.evictIncoming(request.uri);
     final player = _ensureReady();
     final generation = ++_trackMediaGeneration;
     _trackMediaReady = false;
+    if (request.headers.isNotEmpty) {
+      // Hold a stable request through the asynchronous redirect checks.
+      request = MediaOpenRequest(uri: request.uri,
+          headers: Map.unmodifiable(request.headers), autoPlay: request.autoPlay,
+          startPosition: request.startPosition, externalSubtitles: request.externalSubtitles);
+    }
+    bool current() => !_disposed && generation == _trackMediaGeneration;
+    await _auth.ordered(() async {
+      if (!current()) return;
+      var opened = false;
+      try {
+        if (_auth.hasProtectedMedia) await player.stop();
+        await _subtitles?.cancel();
+        await _auth.reset(_native);
+        if (!current()) return;
+        final uri = PlaybackAuthSession.safeUri(request);
+        await _open(player, request, uri, generation, current);
+        opened = current();
+      } on PlaybackConnectionFailure {
+        if (current()) rethrow;
+      } catch (_) {
+        if (current()) throw StateError('Media open failed');
+      } finally {
+        if (!opened) {
+          _trackMediaReady = false;
+          try {
+            await player.stop();
+          } finally {
+            await _auth.reset(_native);
+          }
+        }
+      }
+    });
+  }
+
+  Future<void> _open(mk.Player player, MediaOpenRequest request, String uri,
+      int generation, bool Function() current) async {
     _emitState(
       PlaybackState(
         status: PlaybackStatus.opening,
-        currentUri: request.uri,
+        currentUri: uri,
         position: request.startPosition,
         duration: Duration.zero,
         buffered: Duration.zero,
@@ -513,16 +563,12 @@ class LibmpvPlanBPlayerBackend implements PlaybackTelemetryControl {
     await _native.setProperty('aid', 'auto');
     await _native.setProperty('sid', 'auto');
     if (_disposed || generation != _trackMediaGeneration) return;
-    await _load(
-      player,
-      mk.Media(
-        request.uri,
-        httpHeaders: request.headers.isEmpty ? null : request.headers,
-        start: request.startPosition > Duration.zero
-            ? request.startPosition
-            : null,
-      ),
-      request.autoPlay,
+    await _auth.load(
+      native: _native,
+      request: request,
+      uri: uri,
+      current: current,
+      open: (media) => _load(player, media, request.autoPlay),
     );
     if (_disposed || generation != _trackMediaGeneration) return;
     await refreshTargetPeak();
@@ -534,8 +580,12 @@ class LibmpvPlanBPlayerBackend implements PlaybackTelemetryControl {
     if (_disposed || generation != _trackMediaGeneration) return;
 
     for (final subPath in request.externalSubtitles) {
-      if (subPath.trim().isNotEmpty) {
-        await sendEngineCommand(<String>['sub-add', subPath, 'auto']);
+      if (subPath.trim().isNotEmpty && !subPath.contains('://')) {
+        try {
+          await sendEngineCommand(<String>['sub-add', subPath, 'auto']);
+        } catch (_) {
+          // An optional local track must not fail video playback.
+        }
         if (_disposed || generation != _trackMediaGeneration) return;
       }
     }
@@ -546,6 +596,36 @@ class LibmpvPlanBPlayerBackend implements PlaybackTelemetryControl {
       ),
     );
     await pollTelemetry();
+  }
+
+  Future<bool> loadExternalSubtitle({
+    required int generation,
+    required SubtitleFetchDescriptor descriptor,
+    required SubtitleIdentity? Function() current,
+    required Uri uri,
+    required Map<String, String> headers,
+  }) async {
+    final loader = _subtitles;
+    if (!_trackMediaReady || _disposed || loader == null) return false;
+    final media = _trackMediaGeneration;
+    return loader.load(
+      generation: generation, descriptor: descriptor, uri: uri, headers: headers,
+      current: () => !_disposed && _trackMediaReady && media == _trackMediaGeneration
+          ? current() : null,
+      mount: (path) async {
+        // NativePlayer.command silently logs negative mpv return codes.
+        final before = await _readProp('track-list/count');
+        if (media != _trackMediaGeneration || _disposed ||
+            current() != (generation: generation, sourceKey: descriptor.sourceKey,
+                version: descriptor.version)) {
+          throw StateError('Stale subtitle');
+        }
+        await sendEngineCommand(['sub-add', path, 'auto']);
+        if (before == await _readProp('track-list/count')) {
+          throw StateError('Subtitle unavailable');
+        }
+      },
+    );
   }
 
   PlayerBackendConfig? _peakConfig;
@@ -730,7 +810,14 @@ class LibmpvPlanBPlayerBackend implements PlaybackTelemetryControl {
     cancelPendingOpen();
     _trackMediaGeneration++;
     _trackMediaReady = false;
-    await _player?.stop();
+    await _auth.ordered(() async {
+      try {
+        await _player?.stop();
+      } finally {
+        await _subtitles?.cancel();
+        await _auth.reset(_native);
+      }
+    });
     _emitState(
       PlaybackState(
         status: PlaybackStatus.idle,
@@ -832,6 +919,7 @@ class LibmpvPlanBPlayerBackend implements PlaybackTelemetryControl {
     try {
       final native = _native;
       final value = await native.getProperty(name);
+      if (name.endsWith('http-header-fields') && value.isNotEmpty) return null;
       if (value.isEmpty && MpvPostProcessConfig.baselinePropertyNames.contains(name) &&
           (await native.getProperty('option-info/$name/type')).isEmpty) {
         return null;
@@ -977,8 +1065,14 @@ class LibmpvPlanBPlayerBackend implements PlaybackTelemetryControl {
     final player = _player;
     if (player != null) {
       try {
+        await _auth.ordered(() async {
+          await _subtitles?.dispose();
+          if (_initialized) await _auth.clear(_native);
+        });
         await (player.platform as mk.NativePlayer).command(<String>['quit']);
-      } catch (_) {}
+      } catch (_) {
+        // Even if the property or quit command failed, release the player.
+      }
       await player.dispose();
     }
     if (releaseSurfaceHost) await surfaceHost.dispose();
