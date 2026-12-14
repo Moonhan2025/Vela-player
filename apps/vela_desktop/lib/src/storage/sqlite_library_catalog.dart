@@ -99,6 +99,28 @@ SeriesPreference _preference(SqlRow r) => SeriesPreference.fromJson({
   ..._json(r['payload']), 'slotRef': r['slot_ref'],
 });
 
+OfflineDanmakuIndexEntry _offlineIndexEntry(
+  SqlRow r, {
+  DanmakuBindingKey? key,
+}) => OfflineDanmakuIndexEntry(
+  episode: key ??
+      DanmakuBindingKey(
+        mediaCanonicalId: r['media_id'] as String,
+        episodeKey: r['episode_key'] as String,
+      ),
+  sourceId: r['source_id'] as String,
+  sha256: r['sha256'] as String,
+  byteCount: r['byte_count'] as int,
+  archivedAt: _time(r['archived_at']),
+  bodyVersion: r['body_version'] as int,
+  encoding: OfflineDanmakuBodyEncoding.values.byName(r['encoding'] as String),
+  lastAccessedAt: _optionalTime(r['last_accessed_at']),
+  validatedAt: _optionalTime(r['validated_at']),
+  commentCount: r['comment_count'] as int,
+  providerKey: r['provider_key'] as String,
+  bindingFingerprint: r['binding_fingerprint'] as String,
+);
+
 SourceItemFacts _facts(SqlRow r) => SourceItemFacts(
   sourceKey: _key(r)!,
   availability: SourceItemAvailability.values.byName(r['availability'] as String),

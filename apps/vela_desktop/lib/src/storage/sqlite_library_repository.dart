@@ -12,7 +12,7 @@ import 'sqlite_database_isolate.dart';
 
 part 'sqlite_library_catalog.dart';
 
-final class SqliteLibraryRepository implements LibraryCatalogRepository, LibraryDataRoot {
+final class SqliteLibraryRepository implements LibraryM3Repository, LibraryDataRoot {
   SqliteLibraryRepository._(this.dataDir, this._db);
 
   @override
@@ -135,6 +135,14 @@ final class SqliteLibraryRepository implements LibraryCatalogRepository, Library
       _run<T, _Transaction>(_Transaction(_db), write);
 
   @override
+  Future<T> readM3Snapshot<T>(Future<T> Function(LibraryM3Snapshot) read) =>
+      _run<T, _View>(_View(_db), read);
+
+  @override
+  Future<T> m3Transaction<T>(Future<T> Function(LibraryM3Transaction) write) =>
+      _run<T, _Transaction>(_Transaction(_db), write);
+
+  @override
   Future<void> flush() => _enqueue(() async {
     await _db.query('flush');
   });
@@ -235,7 +243,7 @@ LibraryWatchRecord _watch(SqlRow row, {bool pending = false}) {
   );
 }
 
-class _View implements LibraryCatalogSnapshot, BindingEvidenceView {
+class _View implements LibraryM3Snapshot, BindingEvidenceView {
   _View(this._db);
   final SqliteDatabaseIsolate _db;
   bool _active = true;
@@ -439,13 +447,24 @@ class _View implements LibraryCatalogSnapshot, BindingEvidenceView {
   }
 
   @override
+  Future<Map<String, SeriesPreference>> allPreferences() async => {
+    for (final r in await _query('SELECT * FROM series_preferences'))
+      r['series_id'] as String: _preference(r),
+  };
+
+  @override
   Future<List<OfflineDanmakuIndexEntry>> offlineIndex(DanmakuBindingKey key) => _list(
     'SELECT * FROM offline_danmaku_index WHERE media_id=? AND episode_key=?',
-    (r) => OfflineDanmakuIndexEntry(
-      episode: key, sourceId: r['source_id'] as String,
-      sha256: r['sha256'] as String, byteCount: r['byte_count'] as int,
-      archivedAt: _time(r['archived_at']),
-    ), _episodeKey(key),
+    (r) => _offlineIndexEntry(r, key: key),
+    _episodeKey(key),
+  );
+
+  @override
+  Future<List<OfflineDanmakuIndexEntry>> allOfflineIndexEntries() => _list(
+    'SELECT * FROM offline_danmaku_index '
+    'ORDER BY coalesce(last_accessed_at, archived_at) ASC, archived_at ASC, '
+    'media_id ASC, episode_key ASC, source_id ASC',
+    _offlineIndexEntry,
   );
 
   @override
@@ -459,9 +478,18 @@ class _View implements LibraryCatalogSnapshot, BindingEvidenceView {
       phase: LibraryImportPhase.values.byName(r['phase'] as String),
     );
   }
+
+  @override
+  Future<String?> pendingImportRollbackSnapshot(String operationId) async {
+    final r = (await _query(
+      'SELECT rollback_snapshot FROM profile_import_journal WHERE operation_id=?',
+      [operationId],
+    )).singleOrNull;
+    return r?['rollback_snapshot'] as String?;
+  }
 }
 
-final class _Transaction extends _View implements LibraryCatalogTransaction, BindingEvidenceWriter {
+final class _Transaction extends _View implements LibraryM3Transaction, BindingEvidenceWriter {
   _Transaction(super.db);
 
   // Identifiers are internal constants. All domain values are bound.
@@ -776,12 +804,68 @@ final class _Transaction extends _View implements LibraryCatalogTransaction, Bin
     'source_id': entry.sourceId,
     'sha256': entry.sha256,
     'byte_count': entry.byteCount,
-    'archived_at': entry.archivedAt.toIso8601String(),
+    'archived_at': _stamp(entry.archivedAt),
+    'body_version': entry.bodyVersion,
+    'encoding': entry.encoding.name,
+    'last_accessed_at': _stamp(entry.lastAccessedAt),
+    'validated_at': _stamp(entry.validatedAt),
+    'comment_count': entry.commentCount,
+    'provider_key': entry.providerKey,
+    'binding_fingerprint': entry.bindingFingerprint,
   });
 
   @override
   Future<void> removeOfflineIndex(DanmakuBindingKey key, String sourceId) =>
       _delete('offline_danmaku_index', {..._bindingKey(key), 'source_id': sourceId});
+
+  @override
+  Future<void> touchOfflineIndex(
+    Iterable<({DanmakuBindingKey episode, String sourceId})> targets,
+    DateTime accessedAt,
+  ) async {
+    final unique = {
+      for (final target in targets)
+        (
+          mediaId: target.episode.mediaCanonicalId.trim().toLowerCase(),
+          episodeKey: target.episode.episodeKey.trim(),
+          sourceId: target.sourceId,
+        ),
+    }.toList();
+    if (unique.isEmpty) return;
+    final stamp = _stamp(accessedAt);
+    for (var i = 0; i < unique.length; i += 300) {
+      final chunk = unique.getRange(i, (i + 300).clamp(0, unique.length));
+      final tuples = List.filled(chunk.length, '(?,?,?)').join(',');
+      await _query(
+        'UPDATE offline_danmaku_index SET last_accessed_at=? '
+        'WHERE (media_id, episode_key, source_id) IN (VALUES $tuples)',
+        [
+          stamp,
+          for (final t in chunk) ...[t.mediaId, t.episodeKey, t.sourceId],
+        ],
+      );
+    }
+  }
+
+  @override
+  Future<int> clearOfflineIndex({
+    Set<String> protectedSha256 = const <String>{},
+  }) async {
+    final protected = {
+      for (final hash in protectedSha256) hash.trim().toLowerCase(),
+    }..removeWhere((hash) => hash.isEmpty);
+    if (protected.isEmpty) {
+      final rows = await _query('DELETE FROM offline_danmaku_index RETURNING 1');
+      return rows.length;
+    }
+    final rows = await _query(
+      'DELETE FROM offline_danmaku_index '
+      'WHERE sha256 NOT IN (SELECT value FROM json_each(?)) '
+      'RETURNING 1',
+      [jsonEncode(protected.toList())],
+    );
+    return rows.length;
+  }
 
   @override
   Future<void> prepareImport(String operationId, VelaProfileBackup profile) async {
@@ -803,6 +887,21 @@ final class _Transaction extends _View implements LibraryCatalogTransaction, Bin
   Future<void> markImportApplied(String operationId) async {
     final rows = await _query("UPDATE profile_import_journal SET phase='applied' "
         'WHERE operation_id=? RETURNING singleton', [operationId]);
+    if (rows.isEmpty) throw StateError('Missing import');
+  }
+
+  @override
+  Future<void> updateImportPhase(
+    String operationId,
+    LibraryImportPhase phase, {
+    String? rollbackSnapshotJson,
+  }) async {
+    final rows = await _query(
+      'UPDATE profile_import_journal '
+      'SET phase=?, rollback_snapshot=coalesce(?, rollback_snapshot) '
+      'WHERE operation_id=? RETURNING singleton',
+      [phase.name, rollbackSnapshotJson, operationId],
+    );
     if (rows.isEmpty) throw StateError('Missing import');
   }
 

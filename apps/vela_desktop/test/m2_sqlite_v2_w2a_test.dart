@@ -69,7 +69,7 @@ void main() {
     await repo.close();
     final after = sqlite3.open(path);
     try {
-      expect(after.userVersion, 2);
+      expect(after.userVersion, 3);
       expect(after.select('PRAGMA foreign_key_check'), isEmpty);
       for (final entry in original.entries) {
         final columns = entry.value.isEmpty ? '*' : entry.value.first.keys.join(',');

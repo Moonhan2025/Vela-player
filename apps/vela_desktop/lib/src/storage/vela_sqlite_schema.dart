@@ -11,7 +11,7 @@ final class LibraryCheckFailed implements Exception {
 
 void verifyLibrary(Database db) {
   final version = db.select('PRAGMA user_version').single.values.single as int;
-  if (version < 0 || version > 2) throw UnsupportedLibrarySchema(version);
+  if (version < 0 || version > 3) throw UnsupportedLibrarySchema(version);
   final check = db.select('PRAGMA quick_check(1)');
   if (check.length != 1 || check.single.values.single != 'ok') {
     throw const LibraryCheckFailed();
@@ -29,14 +29,20 @@ void initializeLibrarySchema(Database db) {
   db.execute('BEGIN IMMEDIATE');
   try {
     final version = db.select('PRAGMA user_version').single.values.single as int;
-    if (version == 0 || version == 1) {
-      if (version == 0) db.execute(_schema);
+    if (version == 0) {
+      db.execute(_schema);
       db.execute(_upgradeToV2);
-    } else if (version != 2) {
-      throw UnsupportedLibrarySchema(version);
-    } else {
+      db.execute(_upgradeToV3);
+    } else if (version == 1) {
+      db.execute(_upgradeToV2);
+      db.execute(_upgradeToV3);
+    } else if (version == 2) {
+      db.execute(_upgradeToV3);
+    } else if (version == 3) {
       // WAL may allow BEGIN IMMEDIATE even on a read-only connection.
       db.execute('UPDATE watch_history SET opened_us=opened_us WHERE 0');
+    } else {
+      throw UnsupportedLibrarySchema(version);
     }
     db.execute('COMMIT');
     db.execute('PRAGMA busy_timeout = 5000');
@@ -159,4 +165,29 @@ CREATE INDEX active_merge ON identity_overrides(from_id, sequence DESC)
 CREATE INDEX active_split ON identity_overrides(endpoint_id, provider_item_id, sequence DESC)
   WHERE reverted_at IS NULL AND kind='split';
 PRAGMA user_version = 2;
+''';
+
+const _upgradeToV3 = '''
+ALTER TABLE offline_danmaku_index ADD COLUMN body_version INTEGER NOT NULL DEFAULT 1 CHECK(body_version >= 1);
+ALTER TABLE offline_danmaku_index ADD COLUMN encoding TEXT NOT NULL DEFAULT 'raw' CHECK(encoding IN ('raw','gzip'));
+ALTER TABLE offline_danmaku_index ADD COLUMN last_accessed_at TEXT;
+ALTER TABLE offline_danmaku_index ADD COLUMN validated_at TEXT;
+ALTER TABLE offline_danmaku_index ADD COLUMN comment_count INTEGER NOT NULL DEFAULT 0 CHECK(comment_count >= 0);
+ALTER TABLE offline_danmaku_index ADD COLUMN provider_key TEXT NOT NULL DEFAULT '';
+ALTER TABLE offline_danmaku_index ADD COLUMN binding_fingerprint TEXT NOT NULL DEFAULT '';
+CREATE INDEX offline_lru ON offline_danmaku_index(last_accessed_at, archived_at);
+
+CREATE TABLE profile_import_journal_v3(
+  singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
+  operation_id TEXT NOT NULL,
+  payload TEXT NOT NULL CHECK(json_valid(payload)),
+  phase TEXT NOT NULL CHECK(phase IN ('prepared','applying','applied','committed','rollingBack')),
+  rollback_snapshot TEXT
+) STRICT;
+INSERT INTO profile_import_journal_v3(singleton, operation_id, payload, phase, rollback_snapshot)
+  SELECT singleton, operation_id, payload, phase, NULL FROM profile_import_journal;
+DROP TABLE profile_import_journal;
+ALTER TABLE profile_import_journal_v3 RENAME TO profile_import_journal;
+
+PRAGMA user_version = 3;
 ''';

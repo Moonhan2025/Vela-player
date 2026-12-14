@@ -162,7 +162,10 @@ void main() {
     try {
       await worker.query('write');
       await worker.query('PRAGMA ignore_check_constraints=ON');
-      await worker.query("INSERT INTO offline_danmaku_index VALUES ('a','b','c','x',-1,'x')");
+      await worker.query(
+        "INSERT INTO offline_danmaku_index(media_id,episode_key,source_id,sha256,byte_count,archived_at) "
+        "VALUES ('a','b','c','x',-1,'x')",
+      );
       await worker.query('PRAGMA ignore_check_constraints=OFF');
       await worker.query('COMMIT');
     } finally {
