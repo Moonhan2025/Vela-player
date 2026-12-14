@@ -39,6 +39,7 @@ class PlayerShutdownCoordinator {
     required this.markClosed,
     required this.busy,
     required this.readDrain,
+    this.onBeforeLibraryClose,
     this.closeLibrary,
   });
 
@@ -61,6 +62,7 @@ class PlayerShutdownCoordinator {
   final bool Function() busy;
   final Future<void> Function()? Function() readDrain;
 
+  final AsyncCallback? onBeforeLibraryClose;
   final AsyncCallback? closeLibrary;
   VelaSelfUpdateController? _selfUpdate;
   Future<void>? _updateShutdown;
@@ -97,6 +99,11 @@ class PlayerShutdownCoordinator {
       await playbackQueueCoordinator.persistCurrentWatchProgress(force: true);
     } catch (error) {
       debugPrint('Final progress write failed: ${error.runtimeType}');
+    }
+    try {
+      await onBeforeLibraryClose?.call();
+    } catch (error) {
+      debugPrint('Library session drain failed: ${error.runtimeType}');
     } finally {
       markClosed();
       await closeLibrary?.call();
@@ -163,6 +170,7 @@ class PlayerShutdownCoordinator {
       () async {
         try {
           await playbackQueueCoordinator.persistCurrentWatchProgress(force: true);
+          await onBeforeLibraryClose?.call();
         } finally {
           markClosed();
         }
@@ -198,7 +206,10 @@ class PlayerShutdownCoordinator {
     final audioShutdown = audioCoordinator.dispose();
     if (!closing && !updating) {
       final progress = playbackQueueCoordinator.persistCurrentWatchProgress(force: true);
-      unawaited(closeLibrary == null ? progress : progress.whenComplete(closeLibrary!));
+      final flushed = onBeforeLibraryClose == null
+          ? progress
+          : progress.whenComplete(() => onBeforeLibraryClose!());
+      unawaited(closeLibrary == null ? flushed : flushed.whenComplete(closeLibrary!));
     }
     playbackQueueCoordinator.dispose();
     enhancement.dispose();

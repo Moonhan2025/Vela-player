@@ -14,11 +14,15 @@ import '../danmaku/danmaku_style.dart';
 import '../danmaku/vela_danmaku_pipeline.dart';
 import '../media/bangumi_search_client.dart';
 import '../media/local_file_media_source_provider.dart';
+import '../media/local_library/hero_backdrop_builder.dart';
+import '../media/local_library/local_library_scanner.dart';
+import '../media/recent_thumb_cache.dart';
 import '../platform/win32_wake_lock.dart';
 import '../quality/enhancement_installer_service.dart';
 import '../quality/enhancement_service.dart';
 import '../quality/windows_proxy_resolver.dart';
 import '../startup/local_startup_service.dart';
+import '../storage/credentials/credential_store.dart';
 import '../ui/vela_toast.dart';
 import '../update/vela_self_update_controller.dart';
 import 'app_settings_store.dart';
@@ -27,7 +31,9 @@ import 'enhancement_coordinator.dart';
 import 'danmaku_session_coordinator.dart';
 import 'desktop_library.dart';
 import 'display_info_coordinator.dart';
+import 'multi_source_playback_coordinator.dart';
 import 'playback_queue_coordinator.dart';
+import 'series_preference_coordinator.dart';
 import 'system_watch_aids_coordinator.dart';
 
 import 'chapter_coordinator.dart';
@@ -38,10 +44,15 @@ import 'playback_session.dart';
 import 'player_shutdown_coordinator.dart';
 import 'player_startup_coordinator.dart';
 import 'track_presentation_coordinator.dart';
+import 'workspace_library_coordinator.dart';
 
 export 'enhancement_coordinator.dart'
     show shouldAnnounceExperimentalResumeFallback, shouldAnnounceUnknownResumeFallback;
+export 'multi_source_playback_coordinator.dart'
+    show MultiSourcePlaybackOutcome, MultiSourcePlaybackResult, MultiSourceSessionSnapshot;
 export 'player_startup_coordinator.dart' show MediaOpeningState;
+export 'workspace_library_coordinator.dart'
+    show EpisodePlaybackPlan, RemoteAdapterFactory, WorkspaceScanSummary;
 
 const kVelaTestBridgeEnabled = bool.fromEnvironment('VELA_TEST_BRIDGE');
 
@@ -75,6 +86,16 @@ class VelaPlayerController extends ChangeNotifier {
     Future<void> Function()? onRequestSystemSleep,
     Directory? screenshotDirectory,
     Directory? screenshotFallbackDirectory,
+    LibraryCatalogRepository? catalogRepository,
+    CredentialStore? credentialStore,
+    VelaDataDir? dataDir,
+    RecentThumbCache? thumbCache,
+    LocalLibraryScanner? localScanner,
+    HeroBackdropBuilder? heroBackdropBuilder,
+    RemoteAdapterFactory? remoteAdapterFactory,
+    ExternalSubtitleMountCallback? externalSubtitleMount,
+    int Function()? watchElapsedMs,
+    DateTime Function()? nowUtc,
   }) : enableLocalFontProbe = enableLocalFontProbe ??
            !(kDebugMode && Platform.environment.containsKey('FLUTTER_TEST')),
        _settingsStore = settingsStore ?? AppSettingsStore(persistToDisk: false) {
@@ -160,11 +181,25 @@ class VelaPlayerController extends ChangeNotifier {
       readDrain: () => kVelaTestBridgeEnabled
           ? _qaDrain()
           : drainHomeCoverJobsBeforeShutdown,
+      catalogRepository: catalogRepository,
+      credentialStore: credentialStore,
+      dataDir: dataDir,
+      thumbCache: thumbCache,
+      localScanner: localScanner,
+      heroBackdropBuilder: heroBackdropBuilder,
+      remoteAdapterFactory: remoteAdapterFactory,
+      externalSubtitleMount: externalSubtitleMount,
+      watchElapsedMs: watchElapsedMs,
+      nowUtc: nowUtc,
     );
     displayInfoCoordinator = _session.displayInfoCoordinator;
     playbackQueueCoordinator = _session.playbackQueueCoordinator;
     danmakuSessionCoordinator = _session.danmakuSessionCoordinator;
   }
+
+  WorkspaceLibraryCoordinator get workspaceLibrary => _session.workspaceLibraryCoordinator;
+  SeriesPreferenceCoordinator get seriesPreference => _session.seriesPreferenceCoordinator;
+  MultiSourcePlaybackCoordinator get multiSourcePlayback => _session.multiSourcePlaybackCoordinator;
 
   final DesktopLibrary? library;
 
@@ -799,6 +834,19 @@ class VelaPlayerController extends ChangeNotifier {
     bool showToast = true,
   }) => _session.openMediaItem(item, preferredSlot: preferredSlot, showToast: showToast);
 
+  Future<MultiSourcePlaybackResult> openSeriesAction(String seriesCanonicalId, {bool? isMovie, bool showToast = true}) =>
+      multiSourcePlayback.openSeriesAction(seriesCanonicalId, isMovie: isMovie, showToast: showToast);
+  Future<MultiSourcePlaybackResult> openLogicalEpisode(LogicalEpisodeKey episode, {int? startPositionMs, SourceItemRef? preferredSource, bool showToast = true}) =>
+      multiSourcePlayback.openLogicalEpisode(episode, startPositionMs: startPositionMs, preferredSource: preferredSource, showToast: showToast);
+  Future<MultiSourcePlaybackResult> switchEpisodeSource(SourceItemRef source, {bool showToast = true}) =>
+      multiSourcePlayback.switchActiveSource(source, showToast: showToast);
+  Future<void> saveSeriesPreference(String id, SeriesPreference? pref) =>
+      seriesPreference.saveSeriesPreference(id, pref);
+  Future<IdentityOverride> mergeSeries({required String fromId, required String toId}) =>
+      workspaceLibrary.mergeSeries(fromSeriesId: fromId, toSeriesId: toId);
+  Future<void> revertIdentityOverride(String overrideId) =>
+      workspaceLibrary.revertIdentityOverride(overrideId);
+
   Future<void> playPreviousLocalEpisode() => playbackQueueCoordinator.playPreviousLocalEpisode();
 
   Future<void> playNextLocalEpisode({
@@ -987,6 +1035,7 @@ class VelaPlayerController extends ChangeNotifier {
 
   Future<void> seekTo(Duration pos, {bool exact = false}) async {
     playbackQueueCoordinator.markManualSeek();
+    multiSourcePlayback.markSeekDiscontinuity();
     final pipeline = danmakuPipeline;
     if (pipeline is VelaDanmakuPipeline) pipeline.markPlaybackSeek();
     _events.syncClock(pos);
@@ -1128,6 +1177,8 @@ VelaPlayerController createDesktopVelaController(
     bangumiSearchClient: defaults.search,
     enhancementService: defaults.enhancement,
     enhancementInstaller: defaults.installer,
+    credentialStore: defaults.credentialStore,
+    thumbCache: defaults.thumbCache,
   );
   return controller;
 }

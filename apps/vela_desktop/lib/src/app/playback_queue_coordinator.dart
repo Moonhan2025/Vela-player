@@ -31,6 +31,7 @@ class PlaybackQueueCoordinator {
     required this._readPersistableSlot,
     required this._onChanged,
     bool Function()? skipNonMainFeatureOnAutoNext,
+    this._shouldPersistWatchProgress,
   }) : _openMediaItem = openMedia,
        _skipNonMainFeatureOnAutoNext = skipNonMainFeatureOnAutoNext ?? (() => true);
 
@@ -53,6 +54,7 @@ class PlaybackQueueCoordinator {
   final int Function() _readPersistableSlot;
   final VoidCallback _onChanged;
   final bool Function() _skipNonMainFeatureOnAutoNext;
+  final bool Function()? _shouldPersistWatchProgress;
 
   late final HomeShelfCoordinator<RecentWatchEntry> homeShelf =
       LocalHomeShelfCoordinator(
@@ -430,6 +432,9 @@ class PlaybackQueueCoordinator {
   Future<void> persistCurrentWatchProgress({required bool force}) async {
     final item = _currentItem;
     if (item == null || !_currentItemIsOpen) return;
+    if (_shouldPersistWatchProgress != null && !_shouldPersistWatchProgress()) {
+      return;
+    }
     final now = DateTime.now();
     if (!force &&
         now.difference(_lastHistoryPersistAt) < const Duration(seconds: 5)) {

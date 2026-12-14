@@ -6,12 +6,14 @@ import '../danmaku/danmaku_block_rule_store.dart';
 import '../danmaku/vela_danmaku_pipeline.dart';
 import '../media/bangumi_search_client.dart';
 import '../media/local_file_media_source_provider.dart';
+import '../media/recent_thumb_cache.dart';
 import '../playback/libmpv_plan_b_player_backend.dart';
 import '../playback/win32_plan_b_surface_host.dart';
 import '../quality/animejanai_quality_engine.dart';
 import '../quality/enhancement_installer_service.dart';
 import '../quality/enhancement_service.dart';
 import '../quality/managed_runtime_store.dart';
+import '../storage/credentials/win32_dpapi_credential_store.dart';
 import 'app_settings_store.dart';
 import 'desktop_library.dart';
 
@@ -31,6 +33,8 @@ abstract final class DesktopPlayerFactory {
     VelaEnhancementService enhancement,
     EnhancementInstallerService installer,
     Win32PlanBSurfaceHost surfaceHost,
+    Win32DpapiCredentialStore credentialStore,
+    RecentThumbCache thumbCache,
   }) createDefault(
     VelaRuntimeConfig config, {
     AppSettingsStore? settingsStore,
@@ -63,6 +67,8 @@ abstract final class DesktopPlayerFactory {
       onBeforeUninstall: onBeforeUninstall,
     );
     final library = DesktopLibrary(VelaDataDir.current());
+    final credentialStore = Win32DpapiCredentialStore(dataDir: library.dataDir);
+    final thumbCache = RecentThumbCache(dataDir: library.dataDir);
     final history = library.history;
     final media = LocalFileMediaSourceProvider(
       historyStore: history,
@@ -92,6 +98,8 @@ abstract final class DesktopPlayerFactory {
       enhancement: enhancement,
       installer: enhancementInstaller,
       surfaceHost: surfaceHost,
+      credentialStore: credentialStore,
+      thumbCache: thumbCache,
     );
   }
 }

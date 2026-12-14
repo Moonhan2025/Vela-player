@@ -1,0 +1,994 @@
+import 'dart:async';
+import 'dart:io';
+import 'dart:math' as math;
+
+import 'package:flutter/foundation.dart';
+import 'package:path/path.dart' as p;
+import 'package:vela_core/vela_core.dart';
+
+import '../config/vela_data_dir.dart';
+import '../media/local_library/hero_backdrop_builder.dart';
+import '../media/local_library/library_cover_resolver.dart';
+import '../media/local_library/local_library_scanner.dart';
+import '../media/recent_thumb_cache.dart';
+import '../media/remote/auth/playback_auth_session.dart';
+import '../media/remote/common/media_server_adapter_base.dart';
+import '../media/remote/common/remote_credentials.dart';
+import '../media/remote/emby/emby_media_source_adapter.dart';
+import '../media/remote/jellyfin/jellyfin_media_source_adapter.dart';
+import '../media/remote/sessions/playback_report_flush_service.dart';
+import '../media/remote/sessions/sessions_playback_reporter.dart';
+import '../media/remote/webdav/webdav_media_source_adapter.dart';
+import '../storage/credentials/credential_store.dart';
+import '../storage/credentials/win32_dpapi_credential_store.dart';
+import 'desktop_library.dart';
+
+typedef RemoteAdapterFactory = RemoteMediaSourceAdapter? Function(
+  MediaSourceEndpoint endpoint,
+  CredentialStore? credentialStore,
+);
+
+@immutable
+final class EpisodePlaybackPlan {
+  const EpisodePlaybackPlan({
+    required this.logicalKey,
+    required this.candidates,
+    required this.facts,
+    required this.endpointsById,
+    this.series,
+    this.episode,
+    this.preference,
+  });
+
+  final LogicalEpisodeKey logicalKey;
+  final List<SourceItemRef> candidates;
+  final Map<SourceItemKey, SourceItemFacts> facts;
+  final Map<String, MediaSourceEndpoint> endpointsById;
+  final LibrarySeriesRecord? series;
+  final LibraryEpisodeRecord? episode;
+  final SeriesPreference? preference;
+}
+
+@immutable
+final class WorkspaceScanSummary {
+  const WorkspaceScanSummary({
+    required this.endpointId,
+    required this.succeeded,
+    this.cancelled = false,
+    this.itemCount = 0,
+    this.connectionStatus,
+    this.message,
+  });
+
+  final String endpointId;
+  final bool succeeded;
+  final bool cancelled;
+  final int itemCount;
+  final ConnectionStatus? connectionStatus;
+  final String? message;
+}
+
+/// Lazy workspace coordinator owning M2 catalog queries, endpoint/credential
+/// management, incremental local/remote scans, cover/hero lazy builders,
+/// reversible 3A merge/split operations, and Sessions outbox flushing.
+///
+/// Cold-start safe: constructing this coordinator never opens SQLite, never
+/// reads credentials, never spawns isolates, and never performs network I/O.
+class WorkspaceLibraryCoordinator {
+  WorkspaceLibraryCoordinator({
+    DesktopLibrary? library,
+    LibraryCatalogRepository? catalogRepository,
+    CredentialStore? credentialStore,
+    VelaDataDir? dataDir,
+    RecentThumbCache? thumbCache,
+    LocalLibraryScanner? localScanner,
+    HeroBackdropBuilder? heroBackdropBuilder,
+    RemoteAdapterFactory? remoteAdapterFactory,
+    DateTime Function()? nowUtc,
+    this._onSeriesPreferenceUpdated,
+    this._onCatalogMutated,
+  }) : _library = library,
+       _injectedRepository = catalogRepository,
+       _injectedCredentialStore = credentialStore,
+       _dataDir = dataDir ?? library?.dataDir,
+       _injectedThumbCache = thumbCache,
+       _injectedScanner = localScanner,
+       _injectedHeroBackdropBuilder = heroBackdropBuilder,
+       _remoteAdapterFactory = remoteAdapterFactory ?? defaultRemoteAdapterFactory,
+       _nowUtc = nowUtc ?? (() => DateTime.now().toUtc());
+
+  final DesktopLibrary? _library;
+  final LibraryCatalogRepository? _injectedRepository;
+  final CredentialStore? _injectedCredentialStore;
+  final VelaDataDir? _dataDir;
+  final RecentThumbCache? _injectedThumbCache;
+  final LocalLibraryScanner? _injectedScanner;
+  final HeroBackdropBuilder? _injectedHeroBackdropBuilder;
+  final RemoteAdapterFactory _remoteAdapterFactory;
+  final DateTime Function() _nowUtc;
+  final FutureOr<void> Function(String resolvedSeriesId)?
+      _onSeriesPreferenceUpdated;
+  final void Function(List<String> seriesIds)? _onCatalogMutated;
+
+  CredentialStore? _ownedCredentialStore;
+  RecentThumbCache? _ownedThumbCache;
+  LocalLibraryScanner? _ownedScanner;
+  HeroBackdropBuilder? _ownedHeroBackdropBuilder;
+  LibraryCoverResolver? _ownedCoverResolver;
+  PlaybackReportFlushService? _flushService;
+  LibraryCatalogRepository? _flushRepo;
+
+  final Map<String, RemoteMediaSourceAdapter> _adapterCache =
+      <String, RemoteMediaSourceAdapter>{};
+  final Map<String, MediaSourceEndpoint> _endpointCache =
+      <String, MediaSourceEndpoint>{};
+  final Set<String> _cancelledRemoteScans = <String>{};
+  final ValueNotifier<int> _catalogRevision = ValueNotifier<int>(0);
+  int _remoteScanSeq = 0;
+  int _overrideSeqSalt = 0;
+  bool _disposed = false;
+
+  ValueListenable<int> get catalogRevisionListenable => _catalogRevision;
+
+  static RemoteMediaSourceAdapter? defaultRemoteAdapterFactory(
+    MediaSourceEndpoint endpoint,
+    CredentialStore? credentialStore,
+  ) {
+    if (endpoint.kind != MediaSourceKind.privateCloud) return null;
+    return switch (endpoint.protocol) {
+      MediaSourceProtocol.webdav => WebdavMediaSourceAdapter(
+        endpoint: endpoint,
+        credentialStore: credentialStore,
+      ),
+      MediaSourceProtocol.emby => EmbyMediaSourceAdapter(
+        endpoint: endpoint,
+        credentialStore: credentialStore,
+      ),
+      MediaSourceProtocol.jellyfin => JellyfinMediaSourceAdapter(
+        endpoint: endpoint,
+        credentialStore: credentialStore,
+      ),
+      _ => null,
+    };
+  }
+
+  VelaDataDir get _effectiveDataDir => _dataDir ?? VelaDataDir.current();
+
+  CredentialStore get credentialStore =>
+      _injectedCredentialStore ??
+      (_ownedCredentialStore ??= Win32DpapiCredentialStore(
+        dataDir: _effectiveDataDir,
+      ));
+
+  RecentThumbCache get thumbCache =>
+      _injectedThumbCache ??
+      (_ownedThumbCache ??= RecentThumbCache(dataDir: _effectiveDataDir));
+
+  HeroBackdropBuilder get heroBackdropBuilder =>
+      _injectedHeroBackdropBuilder ??
+      (_ownedHeroBackdropBuilder ??= HeroBackdropBuilder());
+
+  LibraryCoverResolver getCoverResolver({String? libmpvPath}) =>
+      _ownedCoverResolver ??= LibraryCoverResolver(
+        thumbCache: thumbCache,
+        libmpvPath: libmpvPath,
+      );
+
+  LibraryCatalogRepository? get currentRepository =>
+      _injectedRepository ?? _library?.catalogRepository;
+
+  Future<LibraryCatalogRepository?> ensureRepository() async {
+    if (_disposed) return null;
+    final direct = currentRepository;
+    if (direct != null) return direct;
+    final lib = _library;
+    if (lib == null) return null;
+    await lib.ready();
+    return _disposed ? null : lib.catalogRepository;
+  }
+
+  Future<LocalLibraryScanner?> ensureLocalScanner() async {
+    if (_disposed) return null;
+    if (_injectedScanner != null) return _injectedScanner;
+    if (_ownedScanner != null) return _ownedScanner;
+    final repo = await ensureRepository();
+    if (repo == null || _disposed) return null;
+    return _ownedScanner ??= LocalLibraryScanner(repository: repo);
+  }
+
+  RemoteMediaSourceAdapter? adapterForEndpoint(MediaSourceEndpoint endpoint) {
+    if (_disposed || endpoint.kind == MediaSourceKind.localFile) return null;
+    final cachedEndpoint = _endpointCache[endpoint.endpointId];
+    final cached = _adapterCache[endpoint.endpointId];
+    if (cached != null &&
+        cachedEndpoint != null &&
+        cachedEndpoint.baseUri == endpoint.baseUri &&
+        cachedEndpoint.protocol == endpoint.protocol &&
+        cachedEndpoint.credentialRef == endpoint.credentialRef &&
+        cachedEndpoint.enabled == endpoint.enabled) {
+      return cached;
+    }
+    final created = _remoteAdapterFactory(endpoint, credentialStore);
+    if (created != null) {
+      _endpointCache[endpoint.endpointId] = endpoint;
+      _adapterCache[endpoint.endpointId] = created;
+    }
+    return created;
+  }
+
+  Future<RemoteMediaSourceAdapter?> adapterForEndpointId(
+    String endpointId,
+  ) async {
+    final cached = _adapterCache[endpointId];
+    final cachedEndpoint = _endpointCache[endpointId];
+    if (cached != null && cachedEndpoint != null) return cached;
+    final repo = await ensureRepository();
+    if (repo == null) return null;
+    final endpoint = await repo.readCatalogSnapshot((view) async {
+      final all = await view.endpoints();
+      for (final ep in all) {
+        if (ep.endpointId == endpointId) return ep;
+      }
+      return null;
+    });
+    if (endpoint == null) return null;
+    return adapterForEndpoint(endpoint);
+  }
+
+  PlaybackReporter? reporterForEndpoint(MediaSourceEndpoint endpoint) {
+    final adapter = adapterForEndpoint(endpoint);
+    if (adapter is PlaybackReporter) return adapter as PlaybackReporter;
+    if (endpoint.kind == MediaSourceKind.privateCloud &&
+        (endpoint.protocol == MediaSourceProtocol.emby ||
+            endpoint.protocol == MediaSourceProtocol.jellyfin)) {
+      return SessionsPlaybackReporter(
+        endpoint: endpoint,
+        credentialStore: credentialStore,
+      );
+    }
+    return null;
+  }
+
+  PlaybackReporter? cachedReporterForEndpointId(String endpointId) {
+    final endpoint = _endpointCache[endpointId];
+    if (endpoint == null) return null;
+    return reporterForEndpoint(endpoint);
+  }
+
+  Future<PlaybackReporter?> reporterForEndpointId(String endpointId) async {
+    final cached = cachedReporterForEndpointId(endpointId);
+    if (cached != null) return cached;
+    final repo = await ensureRepository();
+    if (repo == null) return null;
+    final endpoint = await repo.readCatalogSnapshot((view) async {
+      final all = await view.endpoints();
+      for (final ep in all) {
+        if (ep.endpointId == endpointId) return ep;
+      }
+      return null;
+    });
+    if (endpoint == null) return null;
+    return reporterForEndpoint(endpoint);
+  }
+
+  Future<PlaybackReportFlushSummary?> flushPendingReports({
+    String? endpointId,
+  }) async {
+    if (_disposed) return null;
+    final repo = await ensureRepository();
+    if (repo == null) return null;
+    // Prime endpoint cache for any endpoint with pending reports without
+    // making any pre-existing network requests.
+    final endpoints = await repo.readCatalogSnapshot((v) => v.endpoints());
+    for (final ep in endpoints) {
+      if (ep.enabled) adapterForEndpoint(ep);
+    }
+    if (!identical(_flushRepo, repo) || _flushService == null) {
+      _flushRepo = repo;
+      _flushService = PlaybackReportFlushService(
+        repository: repo,
+        reporterForEndpoint: (id) {
+          final ep = _endpointCache[id];
+          if (ep == null || !ep.enabled) return null;
+          return reporterForEndpoint(ep);
+        },
+      );
+    }
+    return _flushService!.flushPending(endpointId: endpointId);
+  }
+
+  Future<List<MediaSourceEndpoint>> listEndpoints() async {
+    final repo = await ensureRepository();
+    if (repo == null) return const [];
+    return repo.readCatalogSnapshot((v) => v.endpoints());
+  }
+
+  Future<LibrarySeriesPage> querySeries(LibrarySeriesQuery query) async {
+    final repo = await ensureRepository();
+    if (repo == null) return LibrarySeriesPage(items: const []);
+    return repo.readCatalogSnapshot((v) => v.querySeries(query));
+  }
+
+  Future<List<LibraryEpisodeRecord>> episodesForResolvedSeries(
+    String seriesCanonicalId,
+  ) async {
+    final repo = await ensureRepository();
+    if (repo == null) return const [];
+    return repo.readCatalogSnapshot((view) async {
+      final overrides = await view.overrides();
+      final engine = IdentityResolutionEngine(overrides);
+      final resolvedId = engine.resolveSeries(seriesCanonicalId);
+      return _loadProjectedEpisodes(view, engine, resolvedId);
+    });
+  }
+
+  Future<List<SourceItemRef>> sourcesForEpisode(
+    String seriesCanonicalId,
+    String episodeKey,
+  ) async {
+    final repo = await ensureRepository();
+    if (repo == null) return const [];
+    return repo.readCatalogSnapshot(
+      (view) => view.sourcesForEpisode(seriesCanonicalId, episodeKey),
+    );
+  }
+
+  Future<SeriesPlaybackAction> resolveSeriesAction(
+    String seriesCanonicalId, {
+    bool? isMovie,
+    Set<SourceItemKey> failedSources = const {},
+  }) async {
+    final repo = await ensureRepository();
+    if (repo == null) {
+      return SeriesPlaybackActionResolver.resolve(
+        resolvedSeriesId: seriesCanonicalId,
+        episodes: [
+          LibraryEpisodeRecord(
+            seriesCanonicalId: seriesCanonicalId,
+            episodeKey: 'ep-unavailable',
+            title: '',
+            episodeNumber: 1,
+            updatedAt: _nowUtc(),
+          ),
+        ],
+        sources: const [],
+        selection: SourceSelectionPolicy(
+          identity: IdentityResolutionEngine(const []),
+        ),
+      );
+    }
+    return repo.readCatalogSnapshot((view) async {
+      final overrides = await view.overrides();
+      final engine = IdentityResolutionEngine(overrides);
+      final resolvedId = engine.resolveSeries(seriesCanonicalId);
+      final episodes = await _loadProjectedEpisodes(view, engine, resolvedId);
+      final allSources = await view.sourceItems();
+      final matchingSources = [
+        for (final item in allSources)
+          if (item.episodeKey != null && engine.resolve(item) == resolvedId) item,
+      ];
+      final facts = await view.factsForKeys(matchingSources.map((s) => s.key));
+      final endpoints = await view.endpoints();
+      final disabledEndpoints = {
+        for (final ep in endpoints)
+          if (!ep.enabled) ep.endpointId,
+      };
+      final movie = isMovie ??
+          (episodes.length == 1 &&
+              episodes.single.episodeNumber == null &&
+              episodes.single.episodeKey.startsWith('movie-'));
+      return SeriesPlaybackActionResolver.resolve(
+        resolvedSeriesId: resolvedId,
+        episodes: episodes,
+        sources: matchingSources,
+        isMovie: movie,
+        selection: SourceSelectionPolicy(
+          identity: engine,
+          facts: facts,
+          disabledEndpoints: disabledEndpoints,
+          failed: failedSources,
+        ),
+      );
+    });
+  }
+
+  Future<EpisodePlaybackPlan?> resolveEpisodePlaybackPlan(
+    String seriesCanonicalId,
+    String episodeKey, {
+    Set<SourceItemKey> failedSources = const {},
+    SourceItemRef? preferredSource,
+  }) async {
+    final repo = await ensureRepository();
+    if (repo == null) return null;
+    return repo.readCatalogSnapshot((view) async {
+      final overrides = await view.overrides();
+      final engine = IdentityResolutionEngine(overrides);
+      final resolvedId = engine.resolveSeries(seriesCanonicalId);
+      if (!LogicalEpisodeKey.isValid(resolvedId, episodeKey)) return null;
+      final logicalKey = LogicalEpisodeKey(resolvedId, episodeKey);
+      final allSeries = await view.series();
+      final series = allSeries
+          .where((s) => s.canonicalId == resolvedId)
+          .firstOrNull;
+      final episodes = await _loadProjectedEpisodes(view, engine, resolvedId);
+      final episode = episodes
+          .where((e) => e.episodeKey == episodeKey)
+          .firstOrNull;
+      final sources = await view.sourcesForEpisode(resolvedId, episodeKey);
+      final facts = await view.factsForKeys(sources.map((s) => s.key));
+      final endpoints = await view.endpoints();
+      final endpointsById = {
+        for (final ep in endpoints) ep.endpointId: ep,
+      };
+      final disabledEndpoints = {
+        for (final ep in endpoints)
+          if (!ep.enabled) ep.endpointId,
+      };
+      final candidates = SourceSelectionPolicy(
+        identity: engine,
+        facts: facts,
+        disabledEndpoints: disabledEndpoints,
+        failed: failedSources,
+      ).candidates(logicalKey, sources);
+      final ordered = _prioritizeCandidate(candidates, preferredSource);
+      final preference = await view.resolvedPreference(resolvedId);
+      return EpisodePlaybackPlan(
+        logicalKey: logicalKey,
+        candidates: ordered,
+        facts: facts,
+        endpointsById: endpointsById,
+        series: series,
+        episode: episode,
+        preference: preference,
+      );
+    });
+  }
+
+  Future<void> saveEndpoint(
+    MediaSourceEndpoint endpoint, {
+    RemoteCredentialPayload? credential,
+  }) async {
+    final repo = await ensureRepository();
+    if (repo == null) {
+      throw StateError('Library repository unavailable');
+    }
+    if (credential != null) {
+      final ref = endpoint.credentialRef;
+      if (ref == null || ref.trim().isEmpty) {
+        throw ArgumentError('Credential provided without credentialRef');
+      }
+      await writeEndpointCredential(credentialStore, ref, credential);
+    }
+    await repo.catalogTransaction((tx) => tx.putEndpoint(endpoint));
+    _adapterCache.remove(endpoint.endpointId);
+    _endpointCache[endpoint.endpointId] = endpoint;
+    _notifyCatalogChanged(const []);
+  }
+
+  Future<void> setEndpointEnabled(String endpointId, bool enabled) async {
+    final repo = await ensureRepository();
+    if (repo == null) return;
+    await repo.catalogTransaction((tx) async {
+      final endpoints = await tx.endpoints();
+      final existing = endpoints
+          .where((ep) => ep.endpointId == endpointId)
+          .firstOrNull;
+      if (existing == null || existing.enabled == enabled) return;
+      final updated = MediaSourceEndpoint(
+        endpointId: existing.endpointId,
+        kind: existing.kind,
+        displayName: existing.displayName,
+        baseUri: existing.baseUri,
+        readOnly: existing.readOnly,
+        supportsSearch: existing.supportsSearch,
+        supportsBrowse: existing.supportsBrowse,
+        credentialRef: existing.credentialRef,
+        protocol: existing.protocol,
+        enabled: enabled,
+        lastScannedAt: existing.lastScannedAt,
+      );
+      await tx.putEndpoint(updated);
+      _endpointCache[endpointId] = updated;
+      _adapterCache.remove(endpointId);
+    });
+    _notifyCatalogChanged(const []);
+  }
+
+  Future<void> removeEndpoint(
+    String endpointId, {
+    bool deleteCredential = true,
+  }) async {
+    final repo = await ensureRepository();
+    if (repo == null) return;
+    MediaSourceEndpoint? removed;
+    var refStillUsed = false;
+    await repo.catalogTransaction((tx) async {
+      final endpoints = await tx.endpoints();
+      removed = endpoints
+          .where((ep) => ep.endpointId == endpointId)
+          .firstOrNull;
+      if (removed == null) return;
+      await tx.removeEndpoint(endpointId);
+      if (removed!.credentialRef != null) {
+        refStillUsed = endpoints.any(
+          (ep) =>
+              ep.endpointId != endpointId &&
+              ep.credentialRef == removed!.credentialRef,
+        );
+      }
+    });
+    _adapterCache.remove(endpointId);
+    _endpointCache.remove(endpointId);
+    if (deleteCredential &&
+        !refStillUsed &&
+        removed?.credentialRef != null) {
+      try {
+        await credentialStore.delete(removed!.credentialRef!);
+      } catch (_) {
+        // Removing endpoint metadata must remain durable even if vault delete fails.
+      }
+    }
+    _notifyCatalogChanged(const []);
+  }
+
+  Future<ConnectionReport> testEndpointConnection(
+    MediaSourceEndpoint endpoint,
+  ) async {
+    if (endpoint.kind == MediaSourceKind.localFile) {
+      final sw = Stopwatch()..start();
+      try {
+        final dir = Directory.fromUri(endpoint.baseUri);
+        final exists = await dir.exists();
+        sw.stop();
+        return ConnectionReport(
+          status: exists ? ConnectionStatus.ok : ConnectionStatus.notFound,
+          latencyMs: sw.elapsedMilliseconds,
+        );
+      } catch (_) {
+        sw.stop();
+        return ConnectionReport(
+          status: ConnectionStatus.notFound,
+          latencyMs: sw.elapsedMilliseconds,
+        );
+      }
+    }
+    final adapter = adapterForEndpoint(endpoint);
+    if (adapter is ConnectionDiagnostics) {
+      return (adapter as ConnectionDiagnostics).testConnectionReport();
+    }
+    if (adapter != null) {
+      final sw = Stopwatch()..start();
+      try {
+        final ok = await adapter.testConnection();
+        sw.stop();
+        return ConnectionReport(
+          status: ok ? ConnectionStatus.ok : ConnectionStatus.unreachable,
+          latencyMs: sw.elapsedMilliseconds,
+        );
+      } on PlaybackConnectionFailure catch (error) {
+        return error.report;
+      } catch (_) {
+        return ConnectionReport(status: ConnectionStatus.unknown);
+      }
+    }
+    return ConnectionReport(status: ConnectionStatus.unsupported);
+  }
+
+  Future<WorkspaceScanSummary> scanEndpoint(String endpointId) async {
+    final repo = await ensureRepository();
+    if (repo == null) {
+      return WorkspaceScanSummary(
+        endpointId: endpointId,
+        succeeded: false,
+        message: '媒体库未就绪',
+      );
+    }
+    final endpoints = await repo.readCatalogSnapshot((v) => v.endpoints());
+    final endpoint = endpoints
+        .where((ep) => ep.endpointId == endpointId)
+        .firstOrNull;
+    if (endpoint == null) {
+      return WorkspaceScanSummary(
+        endpointId: endpointId,
+        succeeded: false,
+        connectionStatus: ConnectionStatus.notFound,
+        message: ConnectionStatus.notFound.safeMessage,
+      );
+    }
+    if (!endpoint.enabled) {
+      return WorkspaceScanSummary(
+        endpointId: endpointId,
+        succeeded: false,
+        message: '片源已禁用',
+      );
+    }
+    if (endpoint.kind == MediaSourceKind.localFile) {
+      final scanner = await ensureLocalScanner();
+      if (scanner == null) {
+        return WorkspaceScanSummary(
+          endpointId: endpointId,
+          succeeded: false,
+          message: '扫描器不可用',
+        );
+      }
+      final result = await scanner.scanEndpoint(
+        endpoint,
+        knownEndpoints: endpoints,
+      );
+      _notifyCatalogChanged(result.affectedSeriesIds);
+      return WorkspaceScanSummary(
+        endpointId: endpointId,
+        succeeded: result.completed && !result.cancelled,
+        cancelled: result.cancelled,
+        itemCount: result.scannedFiles,
+        message: result.cancelled
+            ? '已取消扫描'
+            : result.errorCode ?? (result.completed ? '扫描完成' : '扫描未完成'),
+      );
+    }
+
+    final adapter = adapterForEndpoint(endpoint);
+    if (adapter == null) {
+      return WorkspaceScanSummary(
+        endpointId: endpointId,
+        succeeded: false,
+        connectionStatus: ConnectionStatus.unsupported,
+        message: ConnectionStatus.unsupported.safeMessage,
+      );
+    }
+
+    _cancelledRemoteScans.remove(endpointId);
+    final scanSessionId =
+        'remote_${++_remoteScanSeq}_${_nowUtc().microsecondsSinceEpoch}';
+    try {
+      final List<LibrarySeriesRecord> series;
+      final List<LibraryScanBatch> batches;
+      final LibraryScanCompletion completion;
+      final int itemCount;
+      if (adapter is WebdavMediaSourceAdapter) {
+        final res = await adapter.scanToBatches(scanSessionId: scanSessionId);
+        series = res.series;
+        batches = res.batches;
+        completion = res.completion;
+        itemCount = res.videoCount;
+      } else if (adapter is MediaServerAdapterBase) {
+        final res = await adapter.scanToBatches(scanSessionId: scanSessionId);
+        series = res.series;
+        batches = res.batches;
+        completion = res.completion;
+        itemCount = res.itemCount;
+      } else {
+        return WorkspaceScanSummary(
+          endpointId: endpointId,
+          succeeded: false,
+          connectionStatus: ConnectionStatus.unsupported,
+          message: ConnectionStatus.unsupported.safeMessage,
+        );
+      }
+
+      if (_cancelledRemoteScans.remove(endpointId) || _disposed) {
+        await repo.catalogTransaction(
+          (tx) => tx.finishScan(
+            LibraryScanCompletion(
+              endpointId: endpointId,
+              scanSessionId: scanSessionId,
+              finishedAt: _nowUtc(),
+              complete: false,
+              cancelled: true,
+            ),
+          ),
+        );
+        return WorkspaceScanSummary(
+          endpointId: endpointId,
+          succeeded: false,
+          cancelled: true,
+          message: '已取消扫描',
+        );
+      }
+
+      final affected = <String>{};
+      await repo.catalogTransaction((tx) async {
+        final existingSeriesIds = (await tx.series())
+            .map((s) => s.canonicalId)
+            .toSet();
+        for (final record in series) {
+          if (existingSeriesIds.add(record.canonicalId)) {
+            await tx.putSeries(record);
+            affected.add(record.canonicalId);
+          }
+        }
+        for (final batch in batches) {
+          await tx.applyScanBatch(batch);
+          for (final item in batch.items) {
+            final sid = item.item.seriesCanonicalId;
+            if (sid != null) affected.add(sid);
+          }
+        }
+        await tx.finishScan(completion);
+      });
+      _notifyCatalogChanged(affected.toList(growable: false));
+      return WorkspaceScanSummary(
+        endpointId: endpointId,
+        succeeded: true,
+        itemCount: itemCount,
+        connectionStatus: ConnectionStatus.ok,
+        message: '扫描完成',
+      );
+    } on PlaybackConnectionFailure catch (error) {
+      return WorkspaceScanSummary(
+        endpointId: endpointId,
+        succeeded: false,
+        connectionStatus: error.report.status,
+        message: error.report.safeMessage,
+      );
+    } catch (_) {
+      return WorkspaceScanSummary(
+        endpointId: endpointId,
+        succeeded: false,
+        connectionStatus: ConnectionStatus.unknown,
+        message: ConnectionStatus.unknown.safeMessage,
+      );
+    }
+  }
+
+  Future<void> cancelEndpointScan(String endpointId) async {
+    _cancelledRemoteScans.add(endpointId);
+    final scanner = _injectedScanner ?? _ownedScanner;
+    if (scanner != null) {
+      await scanner.cancelEndpoint(endpointId);
+    }
+  }
+
+  /// Reversible 3A merge: maps [fromSeriesId] into [toSeriesId] without
+  /// deleting source preferences, history, episodes, or identity evidence.
+  Future<IdentityOverride> mergeSeries({
+    required String fromSeriesId,
+    required String toSeriesId,
+  }) async {
+    final repo = await ensureRepository();
+    if (repo == null) throw StateError('Library repository unavailable');
+    final decision = await repo.catalogTransaction((tx) async {
+      final existing = await tx.overrides();
+      final nextSeq = existing.isEmpty
+          ? 1
+          : existing.map((o) => o.sequence).reduce(math.max) + 1;
+      final now = _nowUtc();
+      final override = IdentityOverride(
+        overrideId: 'merge-${now.microsecondsSinceEpoch}-${++_overrideSeqSalt}',
+        sequence: nextSeq,
+        kind: IdentityOverrideKind.merge,
+        fromSeriesId: fromSeriesId,
+        toSeriesId: toSeriesId,
+        createdAt: now,
+      );
+      // Validate acyclic override graph before appending.
+      final engine = IdentityResolutionEngine([...existing, override]);
+      await tx.appendOverride(override);
+      return (override: override, resolvedTarget: engine.resolveSeries(toSeriesId));
+    });
+    await _onSeriesPreferenceUpdated?.call(decision.resolvedTarget);
+    _notifyCatalogChanged([fromSeriesId, toSeriesId, decision.resolvedTarget]);
+    return decision.override;
+  }
+
+  Future<IdentityOverride> splitSourceItem({
+    required SourceItemKey sourceKey,
+    required String fromSeriesId,
+    required String toSeriesId,
+    String? targetSeriesTitle,
+  }) async {
+    final repo = await ensureRepository();
+    if (repo == null) throw StateError('Library repository unavailable');
+    final decision = await repo.catalogTransaction((tx) async {
+      final allSeries = await tx.series();
+      if (!allSeries.any((s) => s.canonicalId == toSeriesId)) {
+        final now = _nowUtc();
+        await tx.putSeries(
+          LibrarySeriesRecord(
+            canonicalId: toSeriesId,
+            displayTitle:
+                (targetSeriesTitle?.trim().isNotEmpty ?? false)
+                    ? targetSeriesTitle!.trim()
+                    : p.basenameWithoutExtension(sourceKey.providerItemId),
+            createdAt: now,
+            updatedAt: now,
+          ),
+        );
+      }
+      final existing = await tx.overrides();
+      final nextSeq = existing.isEmpty
+          ? 1
+          : existing.map((o) => o.sequence).reduce(math.max) + 1;
+      final now = _nowUtc();
+      final override = IdentityOverride(
+        overrideId: 'split-${now.microsecondsSinceEpoch}-${++_overrideSeqSalt}',
+        sequence: nextSeq,
+        kind: IdentityOverrideKind.split,
+        fromSeriesId: fromSeriesId,
+        toSeriesId: toSeriesId,
+        sourceKey: sourceKey,
+        createdAt: now,
+      );
+      final engine = IdentityResolutionEngine([...existing, override]);
+      await tx.appendOverride(override);
+      return (override: override, resolvedTarget: engine.resolveSeries(toSeriesId));
+    });
+    await _onSeriesPreferenceUpdated?.call(decision.resolvedTarget);
+    _notifyCatalogChanged([fromSeriesId, toSeriesId, decision.resolvedTarget]);
+    return decision.override;
+  }
+
+  Future<void> revertIdentityOverride(String overrideId) async {
+    final repo = await ensureRepository();
+    if (repo == null) return;
+    final affected = await repo.catalogTransaction((tx) async {
+      final existing = await tx.overrides();
+      final target = existing
+          .where((o) => o.overrideId == overrideId)
+          .firstOrNull;
+      if (target == null) return const <String>[];
+      final now = _nowUtc();
+      final at = now.isBefore(target.createdAt) ? target.createdAt : now;
+      await tx.revertOverride(overrideId, at);
+      return <String>[target.fromSeriesId, target.toSeriesId];
+    });
+    for (final seriesId in affected) {
+      await _onSeriesPreferenceUpdated?.call(seriesId);
+    }
+    _notifyCatalogChanged(affected);
+  }
+
+  Future<SeriesPreference?> readResolvedPreference(
+    String seriesCanonicalId,
+  ) async {
+    final repo = await ensureRepository();
+    if (repo == null) return null;
+    return repo.readCatalogSnapshot(
+      (view) => view.resolvedPreference(seriesCanonicalId),
+    );
+  }
+
+  Future<SeriesPreference?> readRawPreference(String seriesCanonicalId) async {
+    final repo = await ensureRepository();
+    if (repo == null) return null;
+    return repo.readCatalogSnapshot((view) => view.preference(seriesCanonicalId));
+  }
+
+  Future<void> saveSeriesPreference(
+    String seriesCanonicalId,
+    SeriesPreference? preference,
+  ) async {
+    final repo = await ensureRepository();
+    if (repo == null) return;
+    final resolvedTarget = await repo.catalogTransaction((tx) async {
+      await tx.setPreference(seriesCanonicalId, preference);
+      final engine = IdentityResolutionEngine(await tx.overrides());
+      return engine.resolveSeries(seriesCanonicalId);
+    });
+    await _onSeriesPreferenceUpdated?.call(resolvedTarget);
+    _notifyCatalogChanged([seriesCanonicalId, resolvedTarget]);
+  }
+
+  void _notifyCatalogChanged(List<String> seriesIds) {
+    if (!_disposed) {
+      _catalogRevision.value++;
+      _onCatalogMutated?.call(seriesIds);
+    }
+  }
+
+  static List<SourceItemRef> _prioritizeCandidate(
+    List<SourceItemRef> candidates,
+    SourceItemRef? preferredSource,
+  ) {
+    if (preferredSource == null || candidates.length <= 1) return candidates;
+    final idx = candidates.indexWhere((c) => c.key == preferredSource.key);
+    if (idx <= 0) return candidates;
+    return List<SourceItemRef>.unmodifiable([
+      candidates[idx],
+      ...candidates.take(idx),
+      ...candidates.skip(idx + 1),
+    ]);
+  }
+
+  static Future<List<LibraryEpisodeRecord>> _loadProjectedEpisodes(
+    LibraryCatalogSnapshot view,
+    IdentityResolutionEngine engine,
+    String resolvedId,
+  ) async {
+    final allSeries = await view.series();
+    final memberIds = <String>{
+      resolvedId,
+      for (final s in allSeries)
+        if (engine.resolveSeries(s.canonicalId) == resolvedId) s.canonicalId,
+    };
+    final raw = <LibraryEpisodeRecord>[];
+    for (final id in memberIds) {
+      raw.addAll(await view.episodes(id));
+    }
+    return projectMergedEpisodes(resolvedId, raw);
+  }
+
+  @visibleForTesting
+  static List<LibraryEpisodeRecord> projectMergedEpisodes(
+    String resolvedSeriesId,
+    Iterable<LibraryEpisodeRecord> rawEpisodes,
+  ) {
+    final byKey = <String, List<LibraryEpisodeRecord>>{};
+    for (final ep in rawEpisodes) {
+      byKey.putIfAbsent(ep.episodeKey, () => <LibraryEpisodeRecord>[]).add(ep);
+    }
+    final projected = <LibraryEpisodeRecord>[];
+    for (final entry in byKey.entries) {
+      final group = entry.value;
+      if (group.length == 1 && group.single.seriesCanonicalId == resolvedSeriesId) {
+        projected.add(group.single);
+        continue;
+      }
+      group.sort(_compareEpisodeProgress);
+      final winner = group.last;
+      String title = winner.title;
+      int? seasonNumber = winner.seasonNumber;
+      int? episodeNumber = winner.episodeNumber;
+      int durationMs = winner.durationMs;
+      for (final candidate in group.reversed) {
+        if (title.trim().isEmpty && candidate.title.trim().isNotEmpty) {
+          title = candidate.title;
+        }
+        seasonNumber ??= candidate.seasonNumber;
+        episodeNumber ??= candidate.episodeNumber;
+        if (durationMs <= 0 && candidate.durationMs > 0) {
+          durationMs = candidate.durationMs;
+        }
+      }
+      projected.add(
+        LibraryEpisodeRecord(
+          seriesCanonicalId: resolvedSeriesId,
+          episodeKey: entry.key,
+          title: title,
+          episodeNumber: episodeNumber,
+          lastPositionMs: winner.lastPositionMs,
+          durationMs: durationMs,
+          completed: winner.completed,
+          seasonNumber: seasonNumber,
+          watchedMs: winner.watchedMs,
+          lastWatchedAt: winner.lastWatchedAt,
+          revision: winner.revision,
+          updatedAt: winner.updatedAt,
+        ),
+      );
+    }
+    return projected;
+  }
+
+  static int _compareEpisodeProgress(
+    LibraryEpisodeRecord a,
+    LibraryEpisodeRecord b,
+  ) {
+    final revCmp = a.revision.compareTo(b.revision);
+    if (revCmp != 0) return revCmp;
+    final aHasWatch = a.completed || a.lastPositionMs > 0 || a.lastWatchedAt != null;
+    final bHasWatch = b.completed || b.lastPositionMs > 0 || b.lastWatchedAt != null;
+    if (aHasWatch != bHasWatch) return aHasWatch ? 1 : -1;
+    final aTime = a.lastWatchedAt ?? a.updatedAt;
+    final bTime = b.lastWatchedAt ?? b.updatedAt;
+    return aTime.compareTo(bTime);
+  }
+
+  Future<void> dispose() async {
+    if (_disposed) return;
+    _disposed = true;
+    _cancelledRemoteScans.clear();
+    _adapterCache.clear();
+    _endpointCache.clear();
+    _catalogRevision.dispose();
+    if (_ownedScanner != null) {
+      await _ownedScanner!.dispose();
+      _ownedScanner = null;
+    }
+    if (_ownedCoverResolver != null) {
+      await _ownedCoverResolver!.dispose();
+      _ownedCoverResolver = null;
+    }
+    _ownedHeroBackdropBuilder?.clear();
+  }
+}
