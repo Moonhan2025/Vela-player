@@ -1,5 +1,6 @@
 import 'package:meta/meta.dart';
 
+import '../danmaku/danmaku_text_converter.dart';
 import '../text/text_similarity.dart';
 
 /// Origin of the display title shown in OSD / episode queue.
@@ -31,6 +32,9 @@ class FilenameMediaClaims {
     this.seasonNumber,
     this.episodeNumber,
     this.isSpecialOrExtra = false,
+    this.isMovieHint = false,
+    this.fractionalEpisodeNumber,
+    this.claimedYear,
     this.claimedResolution,
     this.claimedVideoCodec,
     this.claimedBitDepth,
@@ -49,6 +53,9 @@ class FilenameMediaClaims {
   final int? episodeNumber;
   final bool isSpecialOrExtra;
 
+  final bool isMovieHint;
+  final double? fractionalEpisodeNumber;
+  final int? claimedYear;
   final String? claimedResolution;
   final String? claimedVideoCodec;
   final String? claimedBitDepth;
@@ -344,7 +351,7 @@ abstract final class MediaTitleSanitizer {
 
   static const _englishFeatureTokens =
       'NCOP|NCED|OP|ED|PV|CM|Menu|Preview|Special|SP|OVA|OAD|'
-      'Bonus|Extra|Recap|Teaser|Trailer';
+      'Bonus|Extra|EX(?=\\d{2})|Tokuten|Recap|Teaser|Trailer';
   static const _chineseFeatureTokens =
       '剧场版特典|劇場版特典|映像特典|特典|花絮|预告|預告|先导|先導|'
       '菜单|菜單|番外|特别篇|特別篇|总集篇|總集篇|无字OP|无字ED|無字OP|無字ED|'
@@ -366,6 +373,7 @@ abstract final class MediaTitleSanitizer {
     r'(?:^|[\s\._\-])(?:'
     r'2160p|1440p|1080p|1080i|720p|576p|480p|4K|UHD|FHD|'
     r'HEVC|AVC|AV1|VP9|H\.?265|H\.?264|x265|x264|'
+    r'REMUX|Atmos|Dolby[\s.-]+Vision|MA10p|FLACx\d+|JPSC|JPTC|v\d+|简日双语内嵌|'
     r'10bit|8bit|Hi10P?|HDR10\+?|HDR|HLG|DoVi|'
     r'BDRip|Blu-?Ray|BDMV|BDRemux|WEB-?DL|WEBRip|TVRip|HDTV|DVDRip|'
     r'FLAC|AAC|AC3|EAC3|DDP|DTS(?:-HD)?|TrueHD|Opus|'
@@ -418,6 +426,53 @@ abstract final class MediaTitleSanitizer {
     caseSensitive: false,
   );
 
+  static final _movie = RegExp(
+    r'剧场版|劇場版|电影版|電影版|(?:^|[^a-z])(?:movie|gekijou?ban)(?![a-z])',
+    caseSensitive: false,
+  );
+  static final _year = RegExp(r'(?:^|[\s.(\[-])((?:19|20)\d{2})(?=$|[\s.)\]-])');
+  static final _releaseTail = RegExp(
+    r'(?:^|[\s.-])(?:[a-f0-9]{8}|\([a-f0-9]{8}\)|\[[a-f0-9]{8}\])$',
+    caseSensitive: false,
+  );
+  static final _releaseGroup = RegExp(
+    r'^(?:[a-f0-9]{8}|YYDM-11FANS|LoliHouse|[\w-]+(?:Raws|Subs|Fans))$',
+    caseSensitive: false,
+  );
+  static final _fraction = RegExp(
+    r'(?:^|[\s\[-]|第\s*|[Ee][Pp]?)(\d{1,3}\.5)(?=$|[\s\]話话集回「])',
+  );
+  static final _episodeSubtitle = RegExp(
+    r'(?:BD\s*)?第\s*(\d{1,4})\s*[集话話回]|\[(\d{1,3})\s+[^\]]+\]|'
+    r'(?<!season)\s(\d{2})\s+(?=[\u3400-\u9fff])',
+    caseSensitive: false,
+  );
+  static final _bracketSubtitle = RegExp(
+    r'^\d{1,3}(?:\s+\S.*|\.5)$',
+  );
+  static final _end = RegExp(r'(\d)\s+END$', caseSensitive: false);
+  static const _roman = ['I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X'];
+  static final _romanGlyph = RegExp('[Ⅰ-Ⅹ]');
+  static final _romanSuffix = RegExp(r'[\s.-]+(I{1,3}|IV|VI{0,3}|IX|X)$', caseSensitive: false);
+
+  static final _wideToken = RegExp('[０-９Ａ-Ｚａ-ｚ．]');
+  static String _expandRoman(Match m) => _roman[m[0]!.codeUnitAt(0) - 0x2160];
+
+  static String normalizeTitleSymbols(String title) =>
+      toHalfWidth(title).replaceAllMapped(_romanGlyph, _expandRoman);
+
+  static bool hasMovieHint(String raw) => _movie.hasMatch(toHalfWidth(raw));
+
+  /// For grouping within a caller-selected scope only, never an identity key.
+  static String normalizeSeriesGroupKey(String rawTitle) {
+    var title = normalizeTitleSymbols(rawTitle).replaceAll('_', ' ').trim();
+    final withoutYear = title.replaceAll(_year, ' ').replaceAll(RegExp(r'[\[\]()]'), ' ').trim();
+    if (withoutYear.isNotEmpty) title = withoutYear;
+    title = title.replaceFirst(_trailingSeason, '').replaceFirst(_romanSuffix, '');
+    return DanmakuTextConverter.convert(title, DanmakuScriptMode.toSimplified)
+        .toLowerCase().replaceAll(RegExp(r'[\s._-]+'), '');
+  }
+
   /// Strips any POSIX or Windows directory prefix and returns basename only.
   static String stripDirectory(String rawPathOrName) {
     final trimmed = rawPathOrName.trim();
@@ -457,7 +512,9 @@ abstract final class MediaTitleSanitizer {
     final baseName = hasBracketedSlash ? input : stripDirectory(input);
     final stem = stripVideoExtension(baseName);
     final normalized =
-        _normalizeFullwidthDigits(stem).replaceAll('_', ' ').trim();
+        stem.replaceAllMapped(_wideToken, (m) => toHalfWidth(m[0]!))
+            .replaceAllMapped(_romanGlyph, _expandRoman)
+            .replaceAll('_', ' ').trim();
 
     final resolution = _matchResolution(normalized);
     final videoCodec = _matchVideoCodec(normalized);
@@ -468,7 +525,18 @@ abstract final class MediaTitleSanitizer {
 
     int? season;
     int? episode;
-    var work = normalized;
+    final year = _year.firstMatch(normalized);
+    final fraction = _fraction.firstMatch(normalized);
+    final fractionalEpisode = double.tryParse(fraction?[1] ?? '');
+    var work = normalized.replaceFirst(_releaseTail, '').trim();
+    if (fraction != null) {
+      work = work.substring(0, fraction.start);
+    }
+    final subtitle = _episodeSubtitle.firstMatch(work);
+    if (subtitle != null) {
+      episode = int.parse(subtitle[1] ?? subtitle[2] ?? subtitle[3]!);
+      work = work.substring(0, subtitle.start);
+    }
 
     final sxe = RegExp(r'[Ss](\d{1,2})\s*[Ee](\d{1,4})').firstMatch(work);
     if (sxe != null) {
@@ -504,7 +572,9 @@ abstract final class MediaTitleSanitizer {
         .replaceAll(RegExp(r'【[^】]*】'), ' ')
         .replaceAllMapped(_parenSegmentRegex, (match) {
           final inner = (match[1] ?? match[2]!).trim();
-          if (_parenTechNoiseRegex.hasMatch(inner) ||
+          if (_bracketFeatureToken(inner) != null ||
+              _releaseGroup.hasMatch(inner) ||
+              _parenTechNoiseRegex.hasMatch(inner) ||
               _isReleaseOrVersionTag(inner) ||
               _isOnlyTechnicalNoise(inner)) {
             return ' ';
@@ -514,7 +584,9 @@ abstract final class MediaTitleSanitizer {
         .replaceAll(RegExp(r'\s+'), ' ')
         .trim();
 
-    if (episode == null) {
+    cleaned = cleaned.replaceAll(_trailingTechNoiseRegex, ' ').trim()
+        .replaceFirstMapped(_end, (m) => m[1]!);
+    if (episode == null && fractionalEpisode == null) {
       final epPattern = RegExp(
         r'(?:^|\s|[-_])(?:EP?|第)\s*(\d{1,4})(?:[话集話回])?(?:\s|$|v\d)',
         caseSensitive: false,
@@ -552,7 +624,6 @@ abstract final class MediaTitleSanitizer {
       }
     }
 
-    cleaned = cleaned.replaceAll(_trailingTechNoiseRegex, ' ');
     cleaned = sanitizeForNetworkQuery(cleaned);
     final bracketed = _parseBracketedTitle(
       normalized,
@@ -567,16 +638,30 @@ abstract final class MediaTitleSanitizer {
     }
 
     season ??= extractSeasonHint(cleaned);
-    final featureToken = _findFeatureToken(
-      toHalfWidth(normalized),
+    final featureToken = fraction?[1] ?? _findFeatureToken(
+      toHalfWidth(normalized).replaceFirst(_releaseTail, ''),
       hasNumberedEpisode: episode != null,
     );
+
+    if (featureToken != null && fraction == null) {
+      final suffix = RegExp(
+        r'(?:^|[\s._-]+)' + RegExp.escape(featureToken) + _featureNumber + r'$',
+        caseSensitive: false,
+      );
+      cleaned = sanitizeForNetworkQuery(cleaned.replaceFirst(suffix, ''));
+    }
+    if (subtitle != null || fraction != null) {
+      cleaned = cleaned.replaceFirst(_trailingSeason, '').trim();
+    }
 
     final claims = FilenameMediaClaims(
       rawFileName: baseName,
       cleanSeriesTitle: cleaned,
       seasonNumber: season,
       episodeNumber: episode,
+      isMovieHint: hasMovieHint(normalized),
+      claimedYear: int.tryParse(year?[1] ?? ''),
+      fractionalEpisodeNumber: fractionalEpisode,
       isSpecialOrExtra: featureToken != null,
       claimedResolution: resolution,
       claimedVideoCodec: videoCodec,
@@ -677,6 +762,7 @@ abstract final class MediaTitleSanitizer {
     for (final match in matches) {
       final segment = _bracketContent(match);
       if (_segmentSeparators.hasMatch(segment)) continue;
+      if (_bracketSubtitle.hasMatch(segment)) continue;
       if (_bracketFeatureToken(segment) != null) {
         continue;
       }
@@ -701,7 +787,8 @@ abstract final class MediaTitleSanitizer {
           continue;
         }
       }
-      if (_isOnlyTechnicalNoise(segment) ||
+      if (_releaseGroup.hasMatch(segment) ||
+          _isOnlyTechnicalNoise(segment) ||
           _isReleaseOrVersionTag(segment)) {
         continue;
       }
@@ -917,19 +1004,6 @@ abstract final class MediaTitleSanitizer {
     }
 
     return (episode: null, isExplicitRejection: false);
-  }
-
-  static String _normalizeFullwidthDigits(String input) {
-    if (input.isEmpty) return input;
-    final buffer = StringBuffer();
-    for (final unit in input.codeUnits) {
-      if (unit >= 0xFF10 && unit <= 0xFF19) {
-        buffer.writeCharCode(unit - 0xFF10 + 0x30);
-      } else {
-        buffer.writeCharCode(unit);
-      }
-    }
-    return buffer.toString();
   }
 
   static int? _parseChineseNumber(String rawToken) {
@@ -1277,7 +1351,7 @@ abstract final class MediaTitleSanitizer {
     return s;
   }
 
-  /// Extracts an explicit season number (>= 2) from a title string if present.
+  /// Extracts an explicit season number from a title string if present.
   static int? extractSeasonHint(String title) {
     final sDigit = RegExp(
       r'(?:season\s*|s)(\d{1,2})(?=$|[\s\W])',
@@ -1293,25 +1367,13 @@ abstract final class MediaTitleSanitizer {
     if (ordinal != null) {
       return int.tryParse(ordinal.group(1)!);
     }
-    final zhNum = RegExp(r'第\s*([2-9]|[二三四五六七八九])\s*[季期部]').firstMatch(title);
+    final roman = _romanSuffix.firstMatch(title);
+    if (roman != null) return _roman.indexOf(roman[1]!.toUpperCase()) + 1;
+    final zhNum = RegExp(r'第\s*([1-9]|[一二三四五六七八九])\s*[季期部]').firstMatch(title);
     if (zhNum != null) {
-      return _parseSmallZhNumber(zhNum.group(1)!);
+      return int.tryParse(zhNum[1]!) ?? _parseChineseNumber(zhNum[1]!);
     }
     return null;
-  }
-
-  static int? _parseSmallZhNumber(String token) {
-    return switch (token) {
-      '2' || '二' => 2,
-      '3' || '三' => 3,
-      '4' || '四' => 4,
-      '5' || '五' => 5,
-      '6' || '六' => 6,
-      '7' || '七' => 7,
-      '8' || '八' => 8,
-      '9' || '九' => 9,
-      _ => int.tryParse(token),
-    };
   }
 
   static String? _matchResolution(String s) {

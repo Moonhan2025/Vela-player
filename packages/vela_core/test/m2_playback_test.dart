@@ -64,7 +64,7 @@ void main() {
     expect(a.candidates, isEmpty);
     final b = resolve([...rows, episode(1, season: 2)]);
     expect(b.episode!.episodeKey, 's2e1');
-    expect(b.label, '待看第 1 集');
+    expect(b.label, '待看第 2 季 · 第 1 集');
     expect(b.showProgressBar, isFalse);
     expect(b.showInContinueWatching, isTrue);
   });
@@ -86,16 +86,19 @@ void main() {
     final a = resolve([episode(1, position: 25000), episode(2, done: true)]);
     expect(a.state, SeriesPlaybackState.watching);
     expect(a.startPositionMs, 25000);
-    expect(resolve([episode(1, done: true), episode(3, done: true)]).reason,
-        PlaybackUnavailableReason.missingEpisode);
+    expect(resolve([episode(1, done: true), episode(3, done: true)]).state,
+        SeriesPlaybackState.completed);
   });
 
-  test('gaps, ambiguous legacy keys and unavailable sources never play', () {
-    for (final rows in [
-      <LibraryEpisodeRecord>[], [episode(2)], [episode(1, done: true), episode(3)],
-    ]) {
-      expect(resolve(rows).reason, PlaybackUnavailableReason.missingEpisode);
-    }
+  test('late starts and gaps use the first available successor', () {
+    expect(resolve([episode(2)]).episode!.episodeKey, 's1e2');
+    final next = resolve([episode(1, done: true), episode(3)]);
+    expect(next.episode!.episodeKey, 's1e3');
+    expect(next.skippedGapCount, 1);
+  });
+
+  test('empty lists, ambiguous legacy keys and unavailable sources never play', () {
+    expect(resolve([]).reason, PlaybackUnavailableReason.missingEpisode);
     expect(resolve([episode(1, key: '1')]).reason, PlaybackUnavailableReason.ambiguousEpisode);
     final a = SeriesPlaybackActionResolver.resolve(
       resolvedSeriesId: 'B', episodes: [episode(1)], sources: [source('nas')],

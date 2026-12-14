@@ -1,5 +1,6 @@
 import 'package:meta/meta.dart';
 
+import '../media/media_display_info.dart';
 import 'effective_watch.dart';
 import 'library_records.dart';
 import 'source_selection.dart';
@@ -19,6 +20,9 @@ final class SeriesPlaybackAction {
     this.progress,
     this.remainingMs,
     this.reason,
+    this.skippedGapCount = 0,
+    this.skippedGapFromEpisode,
+    this.skippedGapToEpisode,
   });
 
   final SeriesPlaybackState state;
@@ -29,6 +33,12 @@ final class SeriesPlaybackAction {
   final double? progress;
   final int? remainingMs;
   final PlaybackUnavailableReason? reason;
+
+  /// Inclusive missing episode range immediately before the selected row.
+  final int skippedGapCount;
+  final int? skippedGapFromEpisode;
+  final int? skippedGapToEpisode;
+  bool get hasUnwatchedGap => skippedGapCount > 0;
 
   SeriesPlaybackActionKind get kind => switch (state) {
     SeriesPlaybackState.completed => SeriesPlaybackActionKind.openDrawer,
@@ -46,6 +56,23 @@ final class SeriesPlaybackAction {
 /// Input rows are the catalog's resolved projection, one per logical episode.
 /// A movie has one feature. Regular episode numbers are for ordering only.
 abstract final class SeriesPlaybackActionResolver {
+  // Local and remote scan batches use different special-key separators.
+  static bool _isFeature(LibraryEpisodeRecord row) =>
+      !row.episodeKey.startsWith('sp_') && !row.episodeKey.startsWith('sp-');
+
+  static bool inferIsMovie({
+    required Iterable<LibraryEpisodeRecord> episodes,
+    String? seriesTitle,
+  }) {
+    final features = episodes.where(_isFeature).take(2).toList();
+    if (features.length != 1) return false;
+    final row = features.single;
+    return row.episodeNumber == null && (row.episodeKey.startsWith('movie-') ||
+        (row.seasonNumber == null && row.episodeKey.startsWith('ep_')) ||
+        MediaTitleSanitizer.hasMovieHint(seriesTitle ?? '') ||
+        MediaTitleSanitizer.hasMovieHint(row.title));
+  }
+
   static bool _admitted(LibraryEpisodeRecord row) =>
       (row.completed || row.lastPositionMs > 0 || row.lastWatchedAt != null) &&
       (row.watchedMs == null || EffectiveWatchPolicy.eligible(
@@ -59,9 +86,12 @@ abstract final class SeriesPlaybackActionResolver {
 
   static bool _adjacent(LibraryEpisodeRecord current, LibraryEpisodeRecord next) {
     final season = current.seasonNumber ?? 1;
-    return (next.seasonNumber ?? 1) == season
-        ? next.episodeNumber == current.episodeNumber! + 1
-        : next.seasonNumber == season + 1 && next.episodeNumber == 1;
+    final nextSeason = next.seasonNumber ?? 1;
+    final n = current.episodeNumber;
+    if (n == null || next.episodeNumber == null) return true;
+    return (nextSeason == season && next.episodeNumber == n + 1) ||
+        (nextSeason == season + 1 &&
+            (next.episodeNumber == 1 || next.episodeNumber == n + 1));
   }
 
   static SeriesPlaybackAction resolve({
@@ -78,22 +108,32 @@ abstract final class SeriesPlaybackActionResolver {
       SeriesPlaybackState.unavailable, reason: PlaybackUnavailableReason.ambiguousEpisode,
     );
     final rows = episodes.where((e) => e.seriesCanonicalId == resolvedSeriesId &&
-        (isMovie || ((e.episodeNumber ?? 0) > 0 && (e.seasonNumber ?? 1) > 0)))
+        _isFeature(e) && (e.seasonNumber ?? 1) > 0 &&
+        (e.episodeNumber == null || e.episodeNumber! > 0))
         .toList();
     if (rows.isEmpty) return gap;
     if (isMovie && rows.length != 1) return ambiguous;
-    final keys = <String>{};
+    final order = <String, int>{};
     final numbers = <(int, int)>{};
     for (final e in rows) {
       if (!LogicalEpisodeKey.isValid(resolvedSeriesId, e.episodeKey) ||
-          !keys.add(e.episodeKey) ||
-          !numbers.add((e.seasonNumber ?? 1, e.episodeNumber ?? 0))) {
+          order.containsKey(e.episodeKey) ||
+          (e.episodeNumber != null &&
+              !numbers.add((e.seasonNumber ?? 1, e.episodeNumber!)))) {
         return ambiguous;
       }
+      order[e.episodeKey] = order.length;
     }
+    final multipleSeasons = rows.any((e) =>
+        (e.seasonNumber ?? 1) != (rows.first.seasonNumber ?? 1));
+    // Preserve catalog order among unnumbered features.
     rows.sort((a, b) {
       final season = (a.seasonNumber ?? 1).compareTo(b.seasonNumber ?? 1);
-      return season != 0 ? season : (a.episodeNumber ?? 0).compareTo(b.episodeNumber ?? 0);
+      if (season != 0) return season;
+      if (a.episodeNumber == null && b.episodeNumber == null) {
+        return order[a.episodeKey]!.compareTo(order[b.episodeKey]!);
+      }
+      return (a.episodeNumber ?? 0).compareTo(b.episodeNumber ?? 0);
     });
 
     var latest = -1;
@@ -117,26 +157,35 @@ abstract final class SeriesPlaybackActionResolver {
     var target = latest < 0 ? 0 : latest;
     var state = isMovie ? SeriesPlaybackState.movie : latest < 0
         ? SeriesPlaybackState.unwatched : SeriesPlaybackState.watching;
-    if (!isMovie) {
-      if (latest < 0 && rows.first.episodeNumber != 1) return gap;
-      while (_finished(rows[target])) {
-        final current = rows[target++];
-        if (target == rows.length) {
-          // Reaching the finale out of order does not complete the whole series.
-          if (rows.first.episodeNumber != 1) return gap;
-          for (var i = 1; i < rows.length; i++) {
-            if (!_adjacent(rows[i - 1], rows[i])) return gap;
-          }
-          target = unfinished >= 0 ? unfinished : rows.indexWhere((e) => !_finished(e));
-          if (target < 0) {
-            return const SeriesPlaybackAction._(SeriesPlaybackState.completed);
-          }
-        } else if (!_adjacent(current, rows[target])) {
-          return gap;
-        }
-        state = _admitted(rows[target])
-            ? SeriesPlaybackState.watching : SeriesPlaybackState.upNext;
+    int? gapFrom;
+    int? gapTo;
+    if (!isMovie && _finished(rows[target])) {
+      while (target < rows.length && _finished(rows[target])) {
+        target++;
       }
+      if (target == rows.length) {
+        // Reaching the finale out of order does not complete the whole series.
+        target = unfinished >= 0 ? unfinished : rows.indexWhere((e) => !_finished(e));
+        if (target < 0) {
+          return const SeriesPlaybackAction._(SeriesPlaybackState.completed);
+        }
+      } else {
+        final current = rows[target - 1];
+        final next = rows[target];
+        if (!_adjacent(current, next)) {
+          // A season jump alone cannot tell us how many files are missing.
+          final reset = (next.seasonNumber ?? 1) > (current.seasonNumber ?? 1) &&
+              next.episodeNumber! <= current.episodeNumber!;
+          final first = reset ? 1 : current.episodeNumber! + 1;
+          final last = next.episodeNumber! - 1;
+          if (first <= last) {
+            gapFrom = first;
+            gapTo = last;
+          }
+        }
+      }
+      state = _admitted(rows[target])
+          ? SeriesPlaybackState.watching : SeriesPlaybackState.upNext;
     }
     final row = rows[target];
     final key = LogicalEpisodeKey(resolvedSeriesId, row.episodeKey);
@@ -152,16 +201,23 @@ abstract final class SeriesPlaybackActionResolver {
     final ratio = resume && row.durationMs > 0 ? start / row.durationMs : null;
     final remaining = isMovie && row.durationMs > 0 && !done ? row.durationMs - start : null;
     final number = row.episodeNumber;
+    final season = row.seasonNumber ?? 1;
+    final prefix = multipleSeasons || season >= 2 ? '第 $season 季 · ' : '';
+    final title = number == null ? null : '$prefix第 $number 集';
+    final percent = ratio == null ? null : '${start * 100 ~/ row.durationMs}%';
     final label = switch (state) {
-      SeriesPlaybackState.watching => ratio == null
-          ? '第 $number 集' : '第 $number 集 · ${start * 100 ~/ row.durationMs}%',
-      SeriesPlaybackState.upNext => '待看第 $number 集',
+      SeriesPlaybackState.watching when title == null =>
+          percent == null ? '继续观看' : '已看 $percent',
+      SeriesPlaybackState.watching => percent == null ? title : '$title · $percent',
+      SeriesPlaybackState.upNext => title == null ? '待看下一集' : '待看$title',
       SeriesPlaybackState.movie when done => '已看完',
       SeriesPlaybackState.movie when remaining != null =>
           '剩余 ${(remaining / 60000).ceil()} 分钟',
       _ => null,
     };
     return SeriesPlaybackAction._(state, episode: row, candidates: candidates,
+      skippedGapCount: gapFrom == null ? 0 : gapTo! - gapFrom + 1,
+      skippedGapFromEpisode: gapFrom, skippedGapToEpisode: gapTo,
       startPositionMs: start, label: label, progress: ratio, remainingMs: remaining,
     );
   }

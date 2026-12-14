@@ -1,5 +1,6 @@
 import 'package:meta/meta.dart';
 
+import '../library/library_records.dart';
 import 'episode_feature_filter.dart';
 import 'media_source.dart';
 
@@ -18,9 +19,19 @@ class PlaybackQueueEntry {
     this.partialFileHash16Mb,
     this.duration,
     this.isNonMainFeatureOverride,
+    this.logicalEpisodeKey,
+    this.seasonNumber,
+    this.episodeNumber,
+    this.seriesDisplayTitle,
+    this.episodeDisplayTitle,
   });
 
   final MediaItem item;
+  final LogicalEpisodeKey? logicalEpisodeKey;
+  final int? seasonNumber;
+  final int? episodeNumber;
+  final String? seriesDisplayTitle;
+  final String? episodeDisplayTitle;
 
   /// Local file path when the entry was resolved from disk (Stage 2 seed).
   final String? localPath;

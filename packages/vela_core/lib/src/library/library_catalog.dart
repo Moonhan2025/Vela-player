@@ -281,3 +281,33 @@ abstract interface class LibraryM3Repository
     Future<T> Function(LibraryM3Transaction tx) write,
   );
 }
+
+/// Optional bulk reads. Shared IDs count distinct resolved series and exclude
+/// manual bindings. Map keys are Bangumi IDs, values are resolved series IDs.
+abstract interface class LibraryM4Snapshot implements LibraryM3Snapshot {
+  Future<List<LibraryEpisodeRecord>> allEpisodes();
+  Future<Map<String, List<String>>> findSharedAutoBangumiIds({
+    int minSeriesCount = 3,
+  });
+}
+
+/// Auto metadata changes must preserve manual bindings, display overrides,
+/// episode identity and watch progress. Reset only fields owned by auto matching.
+abstract interface class LibraryM4Transaction
+    implements LibraryM4Snapshot, LibraryM3Transaction {
+  Future<bool> patchAutoMatchedSeriesMetadata({
+    required String seriesCanonicalId,
+    required String displayTitle,
+    String? originalTitle,
+    String? coverUri,
+    int? bangumiId,
+    required DateTime updatedAt,
+  });
+
+  Future<int> resetAutoMatchedBangumiMetadata({required DateTime updatedAt});
+}
+
+abstract interface class LibraryM4Repository implements LibraryM3Repository {
+  Future<T> readM4Snapshot<T>(Future<T> Function(LibraryM4Snapshot view) read);
+  Future<T> m4Transaction<T>(Future<T> Function(LibraryM4Transaction tx) write);
+}

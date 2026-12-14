@@ -79,3 +79,77 @@ List<Duration> buildCoverCaptureSamplePositions(
         candidate,
   });
 }
+
+@immutable
+final class FrameQualityAssessment {
+  const FrameQualityAssessment({
+    required this.luma,
+    required this.lumaVariance,
+    required this.saturatedRatio,
+    required this.darkRatio,
+    required this.highlightRatio,
+  });
+
+  final FrameLumaMetrics luma;
+  final double lumaVariance;
+  final double saturatedRatio;
+  final double darkRatio;
+  final double highlightRatio;
+
+  // Mostly black, with almost all remaining pixels in white glyphs.
+  bool get isLikelyTextWarning => darkRatio >= .75 && highlightRatio > 0 &&
+      darkRatio + highlightRatio >= .93 && saturatedRatio < .03;
+
+  bool get isSuitableForHero => !luma.isNearBlack && lumaVariance >= 64 &&
+      !isLikelyTextWarning;
+}
+
+/// Samples packed RGBA (alpha ignored). A fixed histogram avoids sorting a
+/// high-resolution frame. The p95 value is rounded to the nearest luma level.
+FrameQualityAssessment? evaluateHeroFrameRgba(
+  List<int> bytes, {
+  required int width,
+  required int height,
+  int sampleStep = 4,
+}) {
+  final pixels = bytes.length ~/ 4;
+  if (width <= 0 || height <= 0 || sampleStep <= 0 || bytes.length % 4 != 0 ||
+      pixels % width != 0 || pixels ~/ width != height) {
+    return null;
+  }
+  final histogram = List<int>.filled(256, 0);
+  var count = 0;
+  var saturated = 0;
+  var dark = 0;
+  var bright = 0;
+  var sum = 0.0;
+  var squares = 0.0;
+  for (var i = 0; i < pixels; i += sampleStep) {
+    final r = bytes[i * 4].clamp(0, 255);
+    final g = bytes[i * 4 + 1].clamp(0, 255);
+    final b = bytes[i * 4 + 2].clamp(0, 255);
+    final y = .299 * r + .587 * g + .114 * b;
+    histogram[y.round()]++;
+    sum += y;
+    squares += y * y;
+    count++;
+    if (y < 24) dark++;
+    if (y >= 175) bright++;
+    if ((r - g).abs() >= 32 || (r - b).abs() >= 32 || (g - b).abs() >= 32) {
+      saturated++;
+    }
+  }
+  var rank = (count * .95).ceil();
+  var p95 = 0;
+  while (rank > histogram[p95]) {
+    rank -= histogram[p95++];
+  }
+  final mean = sum / count;
+  return FrameQualityAssessment(
+    luma: FrameLumaMetrics(meanLuma: mean, p95Luma: p95.toDouble()),
+    lumaVariance: (squares / count - mean * mean).clamp(0.0, double.infinity),
+    saturatedRatio: saturated / count,
+    darkRatio: dark / count,
+    highlightRatio: bright / count,
+  );
+}

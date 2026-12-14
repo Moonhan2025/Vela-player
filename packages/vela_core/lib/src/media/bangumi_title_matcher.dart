@@ -418,7 +418,9 @@ class BangumiTitleMatcher {
       return 0.0;
     }
 
-    final normalizedQuery = _normalizeSymbols(cleanQuery);
+    final normalizedQuery = _normalizeVersionSymbols(cleanQuery);
+    final queryVersions = _versions(normalizedQuery);
+    final candidateVersions = <String>{};
     final subtitle = _comparisonSubtitle(normalizedQuery);
     final hasSeriesPrefix = subtitle != normalizedQuery;
     final qNorm = _normalizeForCompare(subtitle, symbolsNormalized: true);
@@ -501,13 +503,12 @@ class BangumiTitleMatcher {
     void scoreRawName(String rawName, {required bool alreadyTrimmed}) {
       final trimmedRaw = alreadyTrimmed ? rawName : rawName.trim();
       if (trimmedRaw.isEmpty || isMergedTitle(trimmedRaw)) return;
-      final name = _normalizeSymbols(trimmedRaw);
+      final name = _normalizeVersionSymbols(trimmedRaw);
       final trimmedName = name.length == trimmedRaw.length
           ? name
           : name.trim();
-      if (cSeason == null && _mightHaveSeasonHint(trimmedName)) {
-        cSeason = MediaTitleSanitizer.extractSeasonHint(trimmedName);
-      }
+      candidateVersions.addAll(_versions(trimmedName));
+      cSeason ??= MediaTitleSanitizer.extractSeasonHint(trimmedName);
 
       scoreCandidateForm(
         hasSeriesPrefix
@@ -590,8 +591,12 @@ class BangumiTitleMatcher {
     }
 
     final resolvedCSeason = cSeason;
+    if (queryVersions.length != candidateVersions.length ||
+        !queryVersions.containsAll(candidateVersions)) {
+      return best * .4;
+    }
     final qSeason =
-        querySeasonNumber ?? MediaTitleSanitizer.extractSeasonHint(cleanQuery);
+        querySeasonNumber ?? MediaTitleSanitizer.extractSeasonHint(normalizedQuery);
     if (qSeason != null && qSeason >= 2) {
       if (resolvedCSeason == null || resolvedCSeason != qSeason) {
         best -= 0.35;
@@ -637,15 +642,23 @@ class BangumiTitleMatcher {
     return false;
   }
 
-  static bool _mightHaveSeasonHint(String title) {
-    for (var i = 0; i < title.length; i++) {
-      final c = title.codeUnitAt(i);
-      if ((c >= 0x30 && c <= 0x39) || c == 0x7B2C) {
-        return true;
-      }
-    }
-    return false;
-  }
+  static final _rootA = RegExp(r'√\s*A\b|\bRoot\s+A\b', caseSensitive: false);
+  static final _edition = RegExp(
+    r'(?:^|[\s.:\-])(re|ova|oad|sp)(?=$|[\s.:\-]|\d)|'
+    r'\b(?:part|cour)\s*(\d+)\b',
+    caseSensitive: false,
+  );
+
+  static String _normalizeVersionSymbols(String title) =>
+      _normalizeSymbols(MediaTitleSanitizer.normalizeTitleSymbols(title))
+          .replaceAll(_rootA, ' Root A');
+
+  static Set<String> _versions(String title) => {
+    if (MediaTitleSanitizer.hasMovieHint(title)) 'movie',
+    if (_rootA.hasMatch(title)) 'root-a',
+    for (final m in _edition.allMatches(title))
+      if (m[1] != null) m[1]!.toLowerCase() else 'part-${m[2]}',
+  };
 
   static double _scoreTitleVariant(
     String qNorm,
@@ -666,9 +679,11 @@ class BangumiTitleMatcher {
     final longer = qLen <= bLen ? bNorm : qNorm;
     if (longer.contains(shorter)) {
       final ratio = shorter.length / longer.length;
-      if (shorter.length >= 2 && ratio >= 0.6) {
-        return 0.80 + 0.15 * ratio;
+      // A common franchise prefix alone cannot identify a subtitle.
+      if (shorter.length < 6 || ratio < .82 || longer.startsWith(shorter)) {
+        return .7 * ratio;
       }
+      return 0.80 + 0.15 * ratio;
     }
 
     if (queryBigrams == null || bLen < 2) return 0.0;
@@ -711,14 +726,6 @@ class BangumiTitleMatcher {
     final len = latinNorm.length;
     if (len <= 3) return 0.0;
     if (len <= 5) {
-      final shorter = len <= bNorm.length ? latinNorm : bNorm;
-      final longer = len <= bNorm.length ? bNorm : latinNorm;
-      if (longer.contains(shorter)) {
-        final ratio = shorter.length / longer.length;
-        if (ratio >= 0.78) {
-          return 0.80 + 0.15 * ratio;
-        }
-      }
       if (latinBigrams == null || bNorm.length < 2) return 0.0;
       final dice = latinBigrams.diceWith(bNorm);
       return dice > 0.70 ? 0.70 : dice;
@@ -982,7 +989,7 @@ class BangumiTitleMatcher {
   }
 
   static final _seasonSuffix = RegExp(
-    r'(?:(?:[\s_\-]+(?:season\s*[2-9]|[2-9](?:nd|rd|th)\s+season|part\s*[12]))'
+    r'(?:(?:[\s_\-]+(?:s(?:eason\s*)?[2-9]|[2-9](?:nd|rd|th)\s+season|part\s*[12]|II?I?|IV|VI{0,3}|IX|X))'
     r'|(?:\s*第\s*[1-9一二三四五六七八九]\s*[季期部]))+[\s.!！。]*$',
     caseSensitive: false,
   );

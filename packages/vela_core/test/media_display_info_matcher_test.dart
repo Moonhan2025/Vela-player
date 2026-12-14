@@ -510,13 +510,15 @@ void main() {
         ), lessThan(0.78), reason: alias);
       }
       for (final part in [1, 2]) {
+        final candidate = BangumiSubjectCandidate(
+          id: 1, name: '原名', nameCn: '译名 第四季',
+          aliases: ['ReZERO Season 4 Part $part'],
+        );
         expect(BangumiTitleMatcher.scoreCandidate(
-          cleanQuery: 'ReZERO',
-          querySeasonNumber: 4,
-          candidate: BangumiSubjectCandidate(
-            id: 1, name: '原名', nameCn: '译名 第四季',
-            aliases: ['ReZERO Season 4 Part $part'],
-          ),
+          cleanQuery: 'ReZERO', querySeasonNumber: 4, candidate: candidate,
+        ), lessThan(0.78));
+        expect(BangumiTitleMatcher.scoreCandidate(
+          cleanQuery: 'ReZERO Season 4 Part $part', candidate: candidate,
         ), greaterThanOrEqualTo(0.78));
       }
     });
