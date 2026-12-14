@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parseBench, parseLog, scan, sentinels } from './checks.mjs';
 import { mockNas } from './mock_nas.mjs';
+import { runArchGuard as guard } from './arch_guard.mjs';
 import { manage, capture, proxy, exe, runner, ps } from './session.mjs';
 
 const str = { type: 'string', minLength: 1 }, bool = { type: 'boolean' };
@@ -25,7 +26,7 @@ register('vela_session', 'Manage one owned player.', {
   action: choice('start stop status'), exePath: str, isolated: bool, mpvLogFile: str, bridge: bool,
 }, ['action'], manage);
 register('vela_capture', 'Foreground PNG. Region = x,y,w,h relative pixels.', {
-  outputPath: str, mode: choice('window region'), region: list({ type: 'integer' }),
+  outputPath: str, mode: choice('window region'), region: list({ type: 'integer' }), sampleStats: bool,
 }, ['outputPath'], capture);
 register('vela_mpv_log', 'Surface, nits, failures and tail.', {
   logPath: str, tailLines: int(0, 500),
@@ -47,14 +48,19 @@ register('vela_sentinels', 'Snapshot or compare files.', {
   action: choice('snapshot verify'), paths: { ...list(str), minItems: 1 }, snapshotPath: str,
 }, ['action','paths'], a => sentinels({ snapshotPath: snapshot, ...a }));
 register('vela_package_audit', 'Scan tree and optionally run repository gates.', {
-  targetDir: str, runGates: bool,
-}, [], async ({ targetDir = runner, runGates }) => {
-  const hits = await scan(resolve(targetDir)), gates = {};
+  targetDir: str, runGates: bool, runArchGuard: bool,
+}, [], async ({ targetDir = runner, runGates, runArchGuard }) => {
+  const hits = await scan(resolve(targetDir)).catch(e => {
+    if (runArchGuard && e.code === 'ENOENT' && targetDir === runner) return ['missing Release'];
+    throw e;
+  }), gates = {};
+  const archGuard = runArchGuard ? guard() : undefined;
   if (runGates) for (const name of ['sqlite_assets','uosc_retire']) {
     gates[name] = await ps('packaging/test_' + name + '_gate.ps1', [], 120000)
       .then(() => 'PASS', () => 'FAIL');
   }
-  return { status: hits.length || Object.values(gates).includes('FAIL') ? 'FAIL' : 'PASS', hits, gates };
+  const failed = hits.length || archGuard?.status === 'FAIL' || Object.values(gates).includes('FAIL');
+  return { status: failed ? 'FAIL' : 'PASS', hits, gates, archGuard };
 });
 register('vela_state', 'QA state.', {}, [], () => proxy());
 register('vela_action', 'QA action. wait_until uses field and equals.', {

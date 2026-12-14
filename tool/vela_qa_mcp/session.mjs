@@ -73,9 +73,13 @@ export async function manage(a) {
     return status();
   } finally { changing = false; }
 }
-export async function capture({ outputPath, mode = 'window', region }) {
+export async function inspectPng(path) {
+  return JSON.parse(await ps('tool/vela_qa_mcp/window.ps1', ['-InspectPath', resolve(path)]));
+}
+export async function capture({ outputPath, mode = 'window', region, sampleStats = false }) {
   if (!session) return { error: 'no_session' };
   const args = ['-ProcessId', String(session.child.pid), '-OutputPath', resolve(outputPath)];
+  if (sampleStats) args.push('-SampleStats');
   if (mode === 'region') {
     if (!region || region.length !== 4) return { error: 'invalid_region' };
     args.push('-Region', region.join(','));

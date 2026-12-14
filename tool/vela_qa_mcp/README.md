@@ -45,6 +45,38 @@ flutter build windows --release --dart-define=VELA_TEST_BRIDGE=true
 - `vela_action` 使用 action 和对应字段。open_media 传本地绝对 path，seek_ms 传 ms，set_quality_slot 传 slot，set_rate 传 rate。close_media、play_pause、toggle_fullscreen、poll_telemetry 无附加参数。等待示例 `{"action":"wait_until","field":"mediaVisible","equals":true,"timeoutMs":10000}`。
 - `vela_mock_nas` 仅监听 `127.0.0.1:0` 动态空闲端口，提供离线 WebDAV（`/webdav`）、Emby（`/emby`）、Jellyfin（`/jellyfin`）测试靶场及热切换故障注入。常用 action：`start`（可选 `mediaRoot` 映射本地目录或 `sampleVideoPath` 指定样片，同步供 Emby/Jellyfin 真实样片流式播放与 `MediaSources[0].Size` 匹配）、`stop`、`status`、`reset_state`（清空 Scrobble 与播放进度）、`set_fault`（支持 `fault`: `none|auth_401|http_500|missing_404|redirect_302|slow_bytes|timeout|drop_connection`，`scope`: `all|webdav|emby|jellyfin`，`delayMs`: `0..30000`）。测试凭据固定为 `vela` / `test-pass`。
 
+### 架构守卫
+
+在仓库根目录运行 `node tool/vela_qa_mcp/arch_guard.mjs`。stdout 输出单行 JSON，含 `status`、`checks` 和 `violations`。通过退出 0，违规退出 1。每条违规提供规则、仓库相对路径、从 1 开始的行号和片段。邮箱和盘符命中仅显示类别。
+
+`vela_package_audit` 传 `{"runArchGuard":true}` 时，`archGuard` 返回同一份源码检查，任一失败会使总状态为 FAIL。源码根目录由脚本位置确定，`targetDir` 只影响产物扫描。缺少默认 Release 时仍返回源码结果并报告产物缺失。只检查源码可直接用 CLI。单测可调用 `runArchGuard({repoRoot})` 注入仓库副本。
+
+- `corePurity` 检查核心包 Dart 导入、导出、条件分支和 pubspec 运行时依赖，运行时仅允许 meta。
+- `noBackdropFilter` 检查 UI 代码。 `noUiJargon` 检查 UI 字符串，排除注释、常用内部键、诊断面板和脱敏诊断导出。扫描器按词法和上下文判断，不能推断运行时拼接的最终文案。
+- `noHardcodedSecretsOrDrives` 检查核心包、桌面端 lib 和 packaging 中的邮箱及绝对盘符，排除 noreply、注释、正则字符类和系统目录环境变量的标准兜底。
+- `controllerLineGuard` 返回物理行数和两个阈值。超过 1200 行应复核，超过 1350 行从第 1351 行起报错。
+
+### 截图亮度与 RGB
+
+`vela_capture` 默认省略统计。可在同一画面、同一窗口尺寸下固定物理像素区域，对比 SDR 与 HDR 的弹幕白点。例如截取窗口左上区域，输出路径须尚未存在。
+
+```json
+{"outputPath":"sample.png","mode":"region","region":[32,64,640,120],"sampleStats":true}
+```
+
+返回的 `stats` 来自保存前的同一位图。已有 PNG 可从仓库根目录只读复测，无需播放器或前台窗口。
+
+```sh
+pwsh -NoProfile -File tool/vela_qa_mcp/window.ps1 -InspectPath sample.png
+```
+
+两条路径均逐行批读 RGB，忽略 Alpha。按 8 位通道值计算 `0.2126R + 0.7152G + 0.0722B`。亮度和均值保留两位小数，`p50Luma`、`p95Luma` 取升序第 `ceil(p × 像素数)` 个值。`meanRgb`、`maxRgb` 均按红、绿、蓝排列。
+
+- `meanLuma` 反映区域平均亮度。对准字形检查 `maxLuma >= 240`，避免其他亮点干扰。截图记录桌面合成后的像素值，无法由此推算显示器实际尼特数。
+- `nonBlackRatio` 为未舍入亮度严格大于 8 的像素占比，保留四位小数。接近 0 时结合 `maxLuma <= 8` 判断全暗，避免极少亮点因比例舍入而被忽略。
+- 统计耗时只包含内存位图的锁定、计算和解锁。端到端调用另有 PowerShell 启动、类型编译、截图或 PNG 读写开销。
+
+
 ### 独立 CLI 启动 Fake NAS
 
 ```sh

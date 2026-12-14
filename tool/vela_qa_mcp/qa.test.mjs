@@ -2,13 +2,16 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { request as httpRequest, Agent as HttpAgent } from 'node:http';
-import { mkdtemp, rm, writeFile, unlink } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile, unlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { parseBench } from './checks.mjs';
+import { runArchGuard } from './arch_guard.mjs';
+import { inspectPng } from './session.mjs';
+import { crc32, deflateSync } from 'node:zlib';
 
 const client = new Client({ name: 'probe', version: '1' });
 const root = await mkdtemp(join(tmpdir(), 'vela-test-'));
@@ -30,11 +33,133 @@ test('stdio inventory and offline QA', async () => {
     'sentinels','package_audit','state','action','mock_nas'].map(n => 'vela_' + n));
   console.log('inventory bytes', Buffer.byteLength(JSON.stringify(tools)));
   assert.ok(JSON.stringify(tools).length < 4000);
+  assert.equal(tools.length, 9);
+  assert.equal((await call('capture', { outputPath: 'unused.png', sampleStats: true })).error, 'no_session');
+  assert.equal((await call('capture', { outputPath: 'unused.png', sampleStats: 1 })).error, 'invalid_arguments');
   assert.equal((await call('state')).error, 'bridge_unavailable');
   assert.equal((await call('action', { action: 'play_pause' })).error, 'bridge_unavailable');
   assert.equal((await call('session', { action: 'status' })).running, false);
   assert.equal((await call('mock_nas', { action: 'status' })).running, false);
 });
+
+test('architecture boundaries, nested comments, raw multiline strings and physical lines', async () => {
+  const repoRoot = await mkdtemp(join(root, 'guard-'));
+  const core = 'packages/vela_core', app = 'apps/vela_desktop/lib/src';
+  const pub = core + '/pubspec.yaml', lib = core + '/lib/a.dart';
+  const ui = app + '/ui/a.dart', controller = app + '/app/vela_player_controller.dart';
+  async function put(file, source) {
+    await mkdir(join(repoRoot, file, '..'), { recursive: true });
+    await writeFile(join(repoRoot, file), source);
+  }
+  const drive = 'H' + ':\\secret';
+  await put(pub, 'dependencies:\n  meta: any\ndev_dependencies:\n  test: any');
+  await put(lib, "// import 'dart:ffi';\nexport 'dart:async';");
+  await put(ui, [
+    "/* nested /* test */ BackdropFilter('侧车') */",
+    "final DPAPI = RegExp(r'^[A-Za-z]:[\\\\/]'); // BackdropFilter()",
+    "const k = ValueKey<String>('BYOR');",
+    "final time = RegExp(r'\\d:\\d');",
+    "final sys = Platform.environment['WINDIR'] ?? r'C" + ":\\Windows';",
+    "Text('https://example.org'); // 'DPAPI'",
+    "final text = 'BackdropFilter';",
+    "final redactedDiagnosticExport = 'DPAPI';",
+    "Text('用户 $BYOR');",
+  ].join('\n'));
+  await put(app + '/ui/diagnostics_pane.dart', "Text('侧车 DPAPI');");
+  await put('packaging/a.ps1', "# " + drive + "\n$x = \"$env:LOCALAPPDATA\\app\"\n'y@users.noreply.github.com'");
+  await put(controller, '// line\r\n'.repeat(1350));
+  const check = () => runArchGuard({ repoRoot });
+  assert.deepEqual(check().violations, []);
+  assert.deepEqual(check().checks.controllerLineGuard, { lines: 1350, warnThreshold: 1200, failThreshold: 1350 });
+  for (const [file, source, rule, lines] of [
+    [lib, "import 'dart:io';\nexport 'stub.dart'\n if (dart.library.io) 'package:http/http.dart';", 'corePurity', [1,3]],
+    [pub, "dependencies:\n  meta: any\n  flutter:\n    sdk: flutter", 'corePurity', [3]],
+    [pub, 'dependencies: { meta: any, sqlite3: any }', 'corePurity', [1]],
+    [ui, "// BackdropFilter\nBackdropFilter.blur();", 'noBackdropFilter', [2]],
+    [ui, "Text(r'''https://example.org\n侧车 /* raw */\nDPAPI''');", 'noUiJargon', [2,3]],
+    [ui, "Text('${ok ? 'DPAPI' : 'ok'}');", 'noUiJargon', [1]],
+    [ui, "final p = r'" + drive + "';", 'noHardcodedSecretsOrDrives', [1]],
+    [ui, "final p = RegExp(r'" + drive + "');", 'noHardcodedSecretsOrDrives', [1]],
+    [ui, "Text('VelaDataDir BYOR');\nText('Plan B');\nText('conf overlay');\nText('rehost');\n" +
+      "Text('M5b');\nText('backend=TensorRT');\nText('（Reduce Motion）');\nText('（Pre-release / RC / Beta）');",
+      'noUiJargon', [1,2,3,4,5,6,7,8]],
+    ['packaging/a.ps1', "# ok\n'person@example.org'", 'noHardcodedSecretsOrDrives', [2]],
+    [controller, '// line\n'.repeat(1350) + 'end', 'controllerLineGuard', [1351]],
+  ]) {
+    const path = join(repoRoot, file);
+    const original = await readFile(path);
+    await put(file, source);
+    const result = check();
+    assert.equal(result.status, 'FAIL', source.slice(0, 60));
+    assert.deepEqual(result.violations.map(v => [v.rule, v.file, v.line]), lines.map(n => [rule, file, n]));
+    assert.ok(result.violations.every(v => v.snippet));
+    await put(file, original);
+  }
+  assert.equal(check().status, 'PASS');
+  await unlink(join(repoRoot, controller));
+  assert.equal(check().status, 'FAIL');
+});
+
+test('audit runs the real repository guard separately from package hits', async () => {
+  const targetDir = await mkdtemp(join(root, 'package-'));
+  assert.equal((await call('package_audit', { targetDir })).archGuard, undefined);
+  const result = await call('package_audit', { targetDir, runArchGuard: true });
+  assert.equal(result.archGuard.status, 'PASS', JSON.stringify(result.archGuard));
+  assert.equal(result.status, 'PASS');
+  assert.ok(result.archGuard.checks.controllerLineGuard.lines > 0);
+  const defaults = await call('package_audit', { runArchGuard: true });
+  console.log('default audit', defaults.status, 'hits', defaults.hits.length);
+  assert.deepEqual(defaults.archGuard, result.archGuard);
+  await writeFile(join(targetDir, 'model.onnx'), '');
+  const badPackage = await call('package_audit', { targetDir, runArchGuard: true });
+  assert.equal(badPackage.status, 'FAIL');
+  assert.equal(badPackage.archGuard.status, 'PASS');
+  await unlink(join(targetDir, 'model.onnx'));
+});
+
+function png(rows, rgba = false) {
+  function chunk(name, data) {
+    const bytes = Buffer.alloc(data.length + 12);
+    bytes.writeUInt32BE(data.length);
+    bytes.write(name, 4);
+    data.copy(bytes, 8);
+    bytes.writeUInt32BE(crc32(bytes.subarray(4, -4)), bytes.length - 4);
+    return bytes;
+  }
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(rows[0].length, 0);
+  header.writeUInt32BE(rows.length, 4);
+  header.set([8, rgba ? 6 : 2], 8);
+  return Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), chunk('IHDR', header),
+    chunk('IDAT', deflateSync(Buffer.from(rows.flatMap(row => [0, ...row.flat()])))),
+    chunk('IEND', Buffer.alloc(0))]);
+}
+
+test('InspectPath reads odd-width padded RGB rows, RGBA and strict luma > 8', async () => {
+  async function sample(name, rows, rgba) {
+    const path = join(root, name + '.png');
+    await writeFile(path, png(rows, rgba));
+    const { width, height, stats } = await inspectPng(path);
+    assert.deepEqual([width,height], [rows[0].length, rows.length]);
+    return stats;
+  }
+  for (const n of [0,255]) {
+    const rgb = [n,n,n];
+    assert.deepEqual(await sample(String(n), [[[...rgb,255]]], true), {
+      meanLuma: n, p50Luma: n, p95Luma: n, maxLuma: n,
+      meanRgb: rgb, maxRgb: rgb, nonBlackRatio: n / 255,
+    });
+  }
+  const stripes = await sample('odd stripes', [0,1,2].map(i => Array(3).fill([0,1,2].map(j => i === j ? 255 : 0))));
+  assert.deepEqual(stripes, { meanRgb: [85,85,85], maxRgb: [255,255,255],
+    meanLuma: 85, p50Luma: 54.21, p95Luma: 182.38, maxLuma: 182.38, nonBlackRatio: 1 });
+  const edge = await sample('edge', [[[8,8,8],[9,9,9],[0,0,0]]]);
+  assert.equal(edge.nonBlackRatio, 0.3333);
+  const tail = await sample('tail', [[...Array(19).fill([20,20,20]), [255,255,255]]]);
+  assert.equal(tail.p95Luma, 20);
+  assert.equal(tail.maxLuma, 255);
+});
+
 
 test('surface modes, nits, independent severity and failure hits', async () => {
   const logPath = join(root, 'mpv.log');
@@ -83,7 +208,6 @@ test('mock_nas WebDAV auth, PROPFIND encoding, Range, traversal & mediaRoot', as
   const mediaDir = join(root, 'media');
   const outsideFile = join(root, 'secret.txt');
   await writeFile(outsideFile, 'TOP_SECRET');
-  const { mkdir } = await import('node:fs/promises');
   await mkdir(mediaDir, { recursive: true });
   await writeFile(join(mediaDir, 'local-sample.mkv'), 'REAL_LOCAL_BYTES_0123456789');
 
@@ -330,7 +454,6 @@ test('mock_nas faults, scope isolation, timeout/keep-alive fast stop & CLI', asy
 });
 
 test('mock_nas Emby & Jellyfin stream real sample MKV from mediaRoot with Range & Size', async () => {
-  const { mkdir } = await import('node:fs/promises');
   const realRoot = join(root, 'real-media-root');
   const nestedDir = join(realRoot, '番剧', '[Sub] 冰之城墙');
   await mkdir(nestedDir, { recursive: true });
