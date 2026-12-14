@@ -1,3 +1,8 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:vela_core/vela_core.dart';
+
 import 'danmu_api_models.dart';
 import 'sidecar_process_lifecycle.dart';
 
@@ -25,8 +30,22 @@ class _ServerBreaker {
   int _consecutiveFailures = 0;
   DateTime? _openedAt;
   bool _probeInFlight = false;
+  int _hitCount = 0;
+  DanmakuSourceHealthState _lastOutcome = DanmakuSourceHealthState.unqueried;
+  String? _lastErrorCode;
 
   bool get isOpen => _openedAt != null;
+  int get consecutiveFailures => _consecutiveFailures;
+  int get hitCount => _hitCount;
+  DanmakuSourceHealthState get lastOutcome => _lastOutcome;
+  String? get lastErrorCode => _lastErrorCode;
+
+  int cooldownRemainingMs() {
+    final openedAt = _openedAt;
+    if (openedAt == null) return 0;
+    final remaining = cooldown - clock().difference(openedAt);
+    return remaining > Duration.zero ? remaining.inMilliseconds : 0;
+  }
 
   bool tryAcquire() {
     final openedAt = _openedAt;
@@ -41,13 +60,22 @@ class _ServerBreaker {
     _consecutiveFailures = 0;
     _openedAt = null;
     _probeInFlight = false;
+    _lastErrorCode = null;
+    _hitCount++;
+    _lastOutcome = DanmakuSourceHealthState.hit;
   }
 
-  void recordFailure() {
+  void recordFailure(
+    String errorCode, {
+    DanmakuSourceHealthState outcome = DanmakuSourceHealthState.unavailable,
+  }) {
     _probeInFlight = false;
     _consecutiveFailures++;
+    _lastErrorCode = errorCode;
+    _lastOutcome = outcome;
     if (_consecutiveFailures >= failureThreshold) {
       _openedAt = clock();
+      _lastOutcome = DanmakuSourceHealthState.cooldown;
     }
   }
 }
@@ -79,9 +107,28 @@ class DanmuRequestPolicy {
 
   final Map<String, _ServerBreaker> _breakers = <String, _ServerBreaker>{};
   int _nextBreakerGeneration = 0;
+  int _policyGeneration = 0;
+  int _pauseDepth = 0;
 
-  int get generation => _lifecycle.generation;
-  bool isCurrent(int generation) => _lifecycle.isCurrent(generation);
+  bool get isAutoDispatchPaused => _pauseDepth > 0;
+
+  void pauseAutoDispatch() {
+    _pauseDepth++;
+  }
+
+  void resumeAutoDispatch() {
+    if (_pauseDepth > 0) _pauseDepth--;
+  }
+
+  int get generation => _lifecycle.generation + _policyGeneration;
+
+  int advanceGeneration() {
+    _policyGeneration++;
+    return generation;
+  }
+
+  bool isCurrent(int generation) =>
+      !_lifecycle.isDisposed && !isAutoDispatchPaused && generation == this.generation;
 
   static Duration discoveryDeadline(Duration deadline) =>
       deadline <= Duration.zero ? Duration.zero : deadline - deadline ~/ 4;
@@ -119,6 +166,51 @@ class DanmuRequestPolicy {
   bool isServerCircuitOpen(String serverUrl) =>
       _breakers[_breakerKey(serverUrl)]?.isOpen ?? false;
 
+  /// Read-only snapshot of [server]'s client-side endpoint breaker state.
+  DanmuEndpointBreakerSnapshot endpointBreakerSnapshot(DanmuServer server) {
+    final normalized = normalizeUrl(server.url);
+    final breaker = _breakers[normalized.toLowerCase()];
+    if (breaker == null) {
+      return DanmuEndpointBreakerSnapshot(
+        serverUrl: normalized,
+        serverLabel: server.label,
+      );
+    }
+    return DanmuEndpointBreakerSnapshot(
+      serverUrl: normalized,
+      serverLabel: server.label,
+      consecutiveFailures: breaker.consecutiveFailures,
+      cooldownRemainingMs: breaker.cooldownRemainingMs(),
+      isOpen: breaker.isOpen,
+      hitCount: breaker.hitCount,
+      lastOutcome: breaker.lastOutcome,
+      lastErrorCode: breaker.lastErrorCode,
+    );
+  }
+
+  /// Read-only snapshots for every configured endpoint in order.
+  List<DanmuEndpointBreakerSnapshot> allEndpointBreakerSnapshots(
+    Iterable<DanmuServer> servers,
+  ) {
+    final seen = <String>{};
+    final out = <DanmuEndpointBreakerSnapshot>[];
+    for (final server in servers) {
+      final key = _breakerKey(server.url);
+      if (key.isEmpty || !seen.add(key)) continue;
+      out.add(endpointBreakerSnapshot(server));
+    }
+    return out;
+  }
+
+  static String classifyErrorCode(Object error) {
+    if (error is DanmuHttpStatusException) return error.errorCode;
+    if (error is TimeoutException) return 'timeout';
+    if (error is SocketException) return 'network_error';
+    if (error is HttpException) return 'http_error';
+    if (error is FormatException) return 'parse_error';
+    return 'request_failed';
+  }
+
   /// Remaining wall-clock budget, capped by the per-request timeout.
   Duration remainingBudget(
     DateTime startedAt,
@@ -138,14 +230,17 @@ class DanmuRequestPolicy {
     int generation,
     DanmuServer server,
     Duration budget,
-    Future<T> Function(Duration budget) call,
-  ) async {
+    Future<T> Function(Duration budget) call, {
+    bool Function(Object error)? countsAsBreakerFailure,
+  }) async {
     if (!isCurrent(generation) || budget <= Duration.zero) {
       return DanmuServerOutcome<T>.skipped();
     }
     final key = _breakerKey(server.url);
     final breaker = _breakerFor(key);
-    if (!breaker.tryAcquire()) return DanmuServerOutcome<T>.skipped();
+    if (!breaker.tryAcquire()) {
+      return DanmuServerOutcome<T>.skipped(errorCode: breaker.lastErrorCode);
+    }
     bool ownsBreaker() => _breakers[key]?.generation == breaker.generation;
 
     _lifecycle.beginRequest();
@@ -154,12 +249,20 @@ class DanmuRequestPolicy {
       if (!isCurrent(generation)) return DanmuServerOutcome<T>.skipped();
       if (ownsBreaker()) breaker.recordSuccess();
       return DanmuServerOutcome<T>.success(value);
-    } catch (_) {
+    } catch (error) {
       if (!isCurrent(generation) || !ownsBreaker()) {
         return DanmuServerOutcome<T>.skipped();
       }
-      breaker.recordFailure();
-      return DanmuServerOutcome<T>.failure();
+      final code = classifyErrorCode(error);
+      final shouldCount = countsAsBreakerFailure?.call(error) ??
+          (error is! DanmuHttpStatusException || error.countsAsBreakerFailure);
+      if (shouldCount) {
+        final outcome = error is TimeoutException
+            ? DanmakuSourceHealthState.timeout
+            : DanmakuSourceHealthState.unavailable;
+        breaker.recordFailure(code, outcome: outcome);
+      }
+      return DanmuServerOutcome<T>.failure(errorCode: code);
     } finally {
       _lifecycle.endRequest();
     }

@@ -12,8 +12,23 @@ import 'danmu_search_service.dart';
 import 'sidecar_process_lifecycle.dart';
 
 export 'danmu_api_models.dart'
-    show DanmuServer, DanmuAnimeSearchResult, DanmuEpisodeInfo, DanmuMatchFetchResult;
-export 'sidecar_process_lifecycle.dart' show resolveSidecarServerEntry;
+    show
+        DanmuServer,
+        DanmuAnimeSearchResult,
+        DanmuEpisodeInfo,
+        DanmuMatchFetchResult,
+        DanmuDirectUrlFetchResult,
+        DanmuManagedSourceStatus,
+        DanmuManagedSourcesSnapshot,
+        DanmuEndpointBreakerSnapshot,
+        DanmuBreakerResetReport,
+        DanmuResolvedOutboundProxy,
+        DanmuProxyApplyResult,
+        DanmuHttpStatusException,
+        DanmuDirectUrlRejectedException,
+        DanmuAdminCapabilityUnsupportedException;
+export 'sidecar_process_lifecycle.dart'
+    show resolveSidecarServerEntry, SidecarProcessStarter;
 
 /// Out-of-process HTTP/IPC client for the AGPL-3.0 `danmu_api` sidecar and
 /// optional dandanplay-compatible servers.
@@ -38,10 +53,23 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
     Timer Function(Duration, void Function())? idleTimer,
     this._startProcess,
     this._probePort,
+    DanmakuOutboundProxyConfig initialOutboundProxy =
+        DanmakuOutboundProxyConfig.defaults,
+    Future<DanmuResolvedOutboundProxy> Function()? resolveSystemProxy,
+    SidecarProcessStarter? processStarter,
+    Map<String, String>? parentEnvironmentOverride,
+    IOSink Function(String logPath)? logSinkFactory,
+    String? sidecarLogPathOverride,
   })  : _client = httpClient ?? http.Client(),
         _servers = _normalizeServers(serverEndpoints, baseEndpoint),
         _clock = clock ?? DateTime.now,
-        _createIdleTimer = idleTimer ?? Timer.new;
+        _createIdleTimer = idleTimer ?? Timer.new,
+        _configuredInitialProxy = initialOutboundProxy,
+        _customSystemProxyResolver = resolveSystemProxy,
+        _customProcessStarter = processStarter,
+        _customParentEnvironment = parentEnvironmentOverride,
+        _customLogSinkFactory = logSinkFactory,
+        _customSidecarLogPath = sidecarLogPathOverride;
 
   final String baseEndpoint;
   final String launcherPath;
@@ -55,6 +83,13 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
   final Timer Function(Duration, void Function()) _createIdleTimer;
   final Future<Process?> Function()? _startProcess;
   final Future<bool> Function()? _probePort;
+  final DanmakuOutboundProxyConfig _configuredInitialProxy;
+  final Future<DanmuResolvedOutboundProxy> Function()? _customSystemProxyResolver;
+  final SidecarProcessStarter? _customProcessStarter;
+  final Map<String, String>? _customParentEnvironment;
+  final IOSink Function(String logPath)? _customLogSinkFactory;
+  final String? _customSidecarLogPath;
+  final Map<String, bool> _managedSourceEnabledOverrides = <String, bool>{};
 
   /// Per-endpoint timeout for a single anime search request.
   final Duration searchRequestTimeout;
@@ -92,6 +127,13 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
     resetBreaker: (url) => _policy.resetBreaker(url),
     clearBreakers: () => _policy.clearBreakers(),
     closeClient: _client.close,
+    initialOutboundProxy: _configuredInitialProxy,
+    resolveSystemProxy: _customSystemProxyResolver,
+    processStarter: _customProcessStarter,
+    onManagedStarted: _syncManagedSourceOverridesOnLaunch,
+    parentEnvironmentOverride: _customParentEnvironment,
+    logSinkFactory: _customLogSinkFactory,
+    sidecarLogPathOverride: _customSidecarLogPath,
   );
 
   late final _policy = DanmuRequestPolicy(
@@ -133,6 +175,22 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
   /// Where the direct node stdout/stderr mirror is written.
   @override
   String get sidecarLogPath => _lifecycle.sidecarLogPath;
+
+  DanmakuOutboundProxyConfig get currentOutboundProxy =>
+      _lifecycle.outboundProxy;
+  bool get isManagedRunning => _lifecycle.isManagedRunning;
+  bool get isRunningOrExternal => _lifecycle.isRunningOrExternal;
+  String? get adminToken => _lifecycle.adminToken;
+  String? get lastProxyWarningCode => _lifecycle.lastProxyWarningCode;
+  String? get lastProxyNotice => _lifecycle.lastProxyNotice;
+
+  String redactSensitiveText(String input) =>
+      _lifecycle.redactSensitiveText(input);
+
+  Future<DanmuProxyApplyResult> applyOutboundProxy(
+    DanmakuOutboundProxyConfig config,
+  ) =>
+      _lifecycle.applyOutboundProxy(config);
 
   static List<DanmuServer> _normalizeServers(
     List<DanmuServer>? input,
@@ -269,6 +327,296 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
         server: server,
         timeoutOverride: timeoutOverride,
       );
+
+  /// Fetches danmaku by a public streaming/video direct URL after strict
+  /// client-side policy validation and sidecar SSRF protection.
+  ///
+  /// Rejected URLs fail locally with zero network requests and zero sidecar wakeups.
+  Future<DanmuDirectUrlFetchResult> fetchCommentsByDirectUrl(
+    String rawUrl, {
+    required String sourceId,
+    Duration? timeoutOverride,
+  }) async {
+    final trimmed = rawUrl.trim();
+    _lifecycle.registerRedactedDirectUrl(trimmed);
+    final validation = DanmakuDirectUrlPolicy.validate(trimmed);
+    if (!validation.isAllowed || validation.normalizedUrl == null) {
+      return DanmuDirectUrlFetchResult(
+        platformId: validation.platformId,
+        canonicalTargetKey: validation.canonicalTargetKey,
+        isRebuildable: validation.isRebuildable,
+        errorCode: validation.errorCode ?? 'invalid_direct_url',
+      );
+    }
+    if (_servers.isEmpty) {
+      return DanmuDirectUrlFetchResult(
+        platformId: validation.platformId,
+        canonicalTargetKey: validation.canonicalTargetKey,
+        isRebuildable: validation.isRebuildable,
+        errorCode: 'sidecar_unconfigured',
+      );
+    }
+    final primary = _servers.first;
+    final budget = _policy.commentBudget(timeoutOverride);
+    final outcome = await _policy.guarded<List<DanmakuComment>>(
+      _policy.generation,
+      primary,
+      budget,
+      (timeout) => _transport.fetchCommentsByDirectUrl(
+        primary,
+        validation.normalizedUrl!,
+        sourceId: sourceId,
+        timeout: timeout,
+      ),
+      countsAsBreakerFailure: (err) =>
+          err is! DanmuDirectUrlRejectedException &&
+          (err is! DanmuHttpStatusException || err.countsAsBreakerFailure),
+    );
+    if (outcome.value != null) {
+      return DanmuDirectUrlFetchResult(
+        comments: outcome.value!,
+        platformId: validation.platformId,
+        canonicalTargetKey: validation.canonicalTargetKey,
+        isRebuildable: validation.isRebuildable,
+        serverUrl: primary.url,
+        serverLabel: primary.label,
+      );
+    }
+    return DanmuDirectUrlFetchResult(
+      platformId: validation.platformId,
+      canonicalTargetKey: validation.canonicalTargetKey,
+      isRebuildable: validation.isRebuildable,
+      serverUrl: primary.url,
+      serverLabel: primary.label,
+      errorCode: outcome.errorCode ?? 'direct_fetch_failed',
+    );
+  }
+
+  /// Collects local endpoint breaker states plus, when a managed sidecar is
+  /// currently running, Node provider health states without waking an idle child
+  /// or probing an `external` instance's private management surface.
+  Future<List<DanmakuSourceStatusSnapshot>> fetchSourceHealthSnapshots() async {
+    if (_servers.isEmpty || _lifecycle.isDisposed) {
+      return const <DanmakuSourceStatusSnapshot>[];
+    }
+    if (!_lifecycle.isManagedRunning) {
+      return _endpointSnapshotsOnly();
+    }
+    final token = _lifecycle.adminToken;
+    if (token == null || token.isEmpty) {
+      return _endpointSnapshotsOnly();
+    }
+    try {
+      final snap = await _transport.fetchManagedSourceStatuses(
+        _servers.first.url,
+        token,
+      );
+      return _buildMergedSnapshots(snap.sources);
+    } on DanmuAdminCapabilityUnsupportedException {
+      return _endpointSnapshotsOnly();
+    } catch (_) {
+      return _endpointSnapshotsOnly();
+    }
+  }
+
+  /// Persists the enable/disable state for a managed source and synchronizes it
+  /// immediately if the managed sidecar is running, or upon next managed launch.
+  Future<void> setManagedSourceEnabled(String sourceKey, bool enabled) async {
+    final key = sourceKey.trim();
+    if (key.isEmpty || _lifecycle.isDisposed) return;
+    _managedSourceEnabledOverrides[key] = enabled;
+    if (!_lifecycle.isManagedRunning || _servers.isEmpty) return;
+    final token = _lifecycle.adminToken;
+    if (token == null || token.isEmpty) return;
+    try {
+      await _transport.setManagedSourceEnabled(
+        _servers.first.url,
+        token,
+        key,
+        enabled,
+      );
+    } on DanmuAdminCapabilityUnsupportedException {
+      // Tolerate older sidecar builds; desired state remains tracked locally.
+    } catch (_) {
+      // Transient transport failure does not revert user toggle intent.
+    }
+  }
+
+  /// True dual-layer breaker reset & readback:
+  /// 1. Pause automatic dispatch;
+  /// 2. Advance policy generation so in-flight calls cannot re-poison state;
+  /// 3. Clear Dart endpoint circuit breakers;
+  /// 4. If a managed process is running, call `/_vela/admin/sources/reset`
+  ///    (or restart owned process if it lacks admin endpoints; never touch
+  ///    `external`, never wake `idle`/`stopped`) and read back snapshots;
+  /// 5. Resume automatic dispatch.
+  Future<DanmuBreakerResetReport> resetBreakersAndReadBack({
+    String? sourceKey,
+  }) async {
+    _policy.pauseAutoDispatch();
+    try {
+      _policy.advanceGeneration();
+      _policy.clearBreakers();
+
+      if (_lifecycle.isDisposed) {
+        return const DanmuBreakerResetReport(
+          clientReset: true,
+          serverReset: false,
+          externalUntouched: false,
+          statuses: <DanmakuSourceStatusSnapshot>[],
+          warningCode: 'disposed',
+        );
+      }
+
+      if (_servers.isEmpty) {
+        return const DanmuBreakerResetReport(
+          clientReset: true,
+          serverReset: false,
+          externalUntouched: false,
+          statuses: <DanmakuSourceStatusSnapshot>[],
+          warningCode: 'sidecar_unconfigured',
+        );
+      }
+
+      if (state == SidecarLifecycleState.external) {
+        return DanmuBreakerResetReport(
+          clientReset: true,
+          serverReset: false,
+          externalUntouched: true,
+          statuses: _endpointSnapshotsOnly(),
+          warningCode: 'external_sidecar_untouched',
+        );
+      }
+
+      if (!_lifecycle.isManagedRunning) {
+        return DanmuBreakerResetReport(
+          clientReset: true,
+          serverReset: false,
+          externalUntouched: false,
+          statuses: _endpointSnapshotsOnly(),
+        );
+      }
+
+      final token = _lifecycle.adminToken;
+      if (token == null || token.isEmpty) {
+        return DanmuBreakerResetReport(
+          clientReset: true,
+          serverReset: false,
+          externalUntouched: false,
+          statuses: _endpointSnapshotsOnly(),
+          warningCode: 'missing_admin_token',
+        );
+      }
+
+      try {
+        final snap = await _transport.resetManagedSourceBreakers(
+          _servers.first.url,
+          token,
+          sourceKey: sourceKey,
+        );
+        return DanmuBreakerResetReport(
+          clientReset: true,
+          serverReset: true,
+          externalUntouched: false,
+          statuses: _buildMergedSnapshots(snap.sources),
+        );
+      } on DanmuAdminCapabilityUnsupportedException {
+        final restarted = await _lifecycle.restartManagedProcess();
+        final statuses = await fetchSourceHealthSnapshots();
+        return DanmuBreakerResetReport(
+          clientReset: true,
+          serverReset: restarted,
+          externalUntouched: false,
+          statuses: statuses,
+          warningCode:
+              restarted ? 'restarted_legacy_sidecar' : 'legacy_restart_failed',
+        );
+      } catch (err) {
+        final statuses = await fetchSourceHealthSnapshots();
+        return DanmuBreakerResetReport(
+          clientReset: true,
+          serverReset: false,
+          externalUntouched: false,
+          statuses: statuses,
+          warningCode: DanmuRequestPolicy.classifyErrorCode(err),
+        );
+      }
+    } finally {
+      _policy.resumeAutoDispatch();
+    }
+  }
+
+  Future<void> _syncManagedSourceOverridesOnLaunch(String adminToken) async {
+    if (_servers.isEmpty || _managedSourceEnabledOverrides.isEmpty) return;
+    final primary = _servers.first.url;
+    for (final entry in _managedSourceEnabledOverrides.entries) {
+      try {
+        await _transport.setManagedSourceEnabled(
+          primary,
+          adminToken,
+          entry.key,
+          entry.value,
+        );
+      } catch (_) {
+        // Best-effort sync; individual source toggle stays independent.
+      }
+    }
+  }
+
+  List<DanmakuSourceStatusSnapshot> _endpointSnapshotsOnly() =>
+      _buildMergedSnapshots(const <DanmuManagedSourceStatus>[]);
+
+  List<DanmakuSourceStatusSnapshot> _buildMergedSnapshots(
+    List<DanmuManagedSourceStatus> managedSources,
+  ) {
+    final now = _clock();
+    final out = <DanmakuSourceStatusSnapshot>[];
+    final endpoints = _policy.allEndpointBreakerSnapshots(_servers);
+    for (var i = 0; i < endpoints.length; i++) {
+      final ep = endpoints[i];
+      final host = _sanitizedHost(ep.serverUrl);
+      final rawLabel = ep.serverLabel.trim().isEmpty ? host : ep.serverLabel.trim();
+      final displayName =
+          rawLabel == host ? rawLabel : '$rawLabel ($host)';
+      out.add(
+        DanmakuSourceStatusSnapshot(
+          sourceKey: 'endpoint:$i',
+          displayName: displayName.isEmpty ? 'endpoint:$i' : displayName,
+          providerManaged: false,
+          enabled: true,
+          state: ep.isOpen ? DanmakuSourceHealthState.cooldown : ep.lastOutcome,
+          hitCount: ep.hitCount,
+          consecutiveFailures: ep.consecutiveFailures,
+          cooldownRemainingMs: ep.cooldownRemainingMs,
+          errorCode: ep.lastErrorCode,
+          updatedAt: now,
+        ),
+      );
+    }
+    for (final s in managedSources) {
+      out.add(
+        DanmakuSourceStatusSnapshot(
+          sourceKey: s.sourceKey,
+          displayName: s.displayName,
+          providerManaged: true,
+          enabled: s.enabled,
+          state: s.state,
+          hitCount: s.hitCount,
+          consecutiveFailures: s.consecutiveFailures,
+          cooldownRemainingMs: s.cooldownRemainingMs,
+          errorCode: s.errorCode,
+          updatedAt: now,
+        ),
+      );
+    }
+    return out;
+  }
+
+  static String _sanitizedHost(String url) {
+    final uri = Uri.tryParse(url);
+    if (uri == null || uri.host.isEmpty) return 'local';
+    return uri.hasPort ? '${uri.host}:${uri.port}' : uri.host;
+  }
 
   /// Withdraw the current startup or reap this client's child. A listening
   /// endpoint discovered without an owned handle stays available to its owner.
