@@ -10,7 +10,9 @@ import 'legacy_library_migration.dart';
 import 'library_recovery.dart';
 import 'sqlite_database_isolate.dart';
 
-final class SqliteLibraryRepository implements LibraryRepository, LibraryDataRoot {
+part 'sqlite_library_catalog.dart';
+
+final class SqliteLibraryRepository implements LibraryCatalogRepository, LibraryDataRoot {
   SqliteLibraryRepository._(this.dataDir, this._db);
 
   @override
@@ -125,6 +127,14 @@ final class SqliteLibraryRepository implements LibraryRepository, LibraryDataRoo
       _run<T, _Transaction>(_Transaction(_db), write);
 
   @override
+  Future<T> readCatalogSnapshot<T>(Future<T> Function(LibraryCatalogSnapshot) read) =>
+      _run<T, _View>(_View(_db), read);
+
+  @override
+  Future<T> catalogTransaction<T>(Future<T> Function(LibraryCatalogTransaction) write) =>
+      _run<T, _Transaction>(_Transaction(_db), write);
+
+  @override
   Future<void> flush() => _enqueue(() async {
     await _db.query('flush');
   });
@@ -166,7 +176,7 @@ LibraryWatchRecord _watch(SqlRow row, {bool pending = false}) {
   );
 }
 
-class _View implements LibrarySnapshot, BindingEvidenceView {
+class _View implements LibraryCatalogSnapshot, BindingEvidenceView {
   _View(this._db);
   final SqliteDatabaseIsolate _db;
   bool _active = true;
@@ -181,16 +191,70 @@ class _View implements LibrarySnapshot, BindingEvidenceView {
       (await _query(sql, args)).map(decode).toList();
 
   @override
+  Future<LibrarySeriesPage> querySeries(LibrarySeriesQuery query) async {
+    final (sql, args) = _pageQuery(query);
+    final rows = await _list(sql, _series, args);
+    return LibrarySeriesPage(
+      items: rows.take(query.limit),
+      nextOffset: rows.length > query.limit ? query.offset + query.limit : null,
+    );
+  }
+
+  @override
+  Future<List<SourceItemRef>> sourcesForEpisode(String seriesCanonicalId, String episodeKey) =>
+      _list('''
+        $_projection
+        SELECT * FROM projected_sources
+        WHERE episode_key=? AND resolved_id=$_requestedRoot
+        ORDER BY endpoint_id, provider_item_id
+      ''', _source, [episodeKey, seriesCanonicalId, seriesCanonicalId]);
+
+  @override
+  Future<Map<SourceItemKey, SourceItemFacts>> factsForKeys(Iterable<SourceItemKey> keys) async {
+    final result = <SourceItemKey, SourceItemFacts>{};
+    final unique = keys.toSet().toList();
+    for (var i = 0; i < unique.length; i += 400) {
+      final chunk = unique.getRange(i, (i + 400).clamp(0, unique.length));
+      final tuples = List.filled(chunk.length, '(?,?)').join(',');
+      final rows = await _query('SELECT * FROM source_item_facts '
+          'WHERE (endpoint_id,provider_item_id) IN (VALUES $tuples)', [
+        for (final key in chunk) ...[key.endpointId, key.providerItemId],
+      ]);
+      for (final row in rows) {
+        final facts = _facts(row);
+        result[facts.sourceKey] = facts;
+      }
+    }
+    return result;
+  }
+
+  @override
+  Future<List<PendingPlaybackReport>> pendingPlaybackReports({String? endpointId}) {
+    final filter = endpointId == null ? '' : 'WHERE endpoint_id=? ';
+    return _list('SELECT * FROM pending_playback_reports ${filter}ORDER BY created_at, report_key',
+        _report, [?endpointId]);
+  }
+
+  @override
+  Future<SeriesPreference?> resolvedPreference(String seriesCanonicalId) async {
+    final rows = await _query('''
+      $_projection
+      SELECT p.*, m.sequence FROM series_preferences p
+      LEFT JOIN redirects m ON m.from_id=p.series_id
+      WHERE coalesce(m.root,p.series_id)=$_requestedRoot
+      ORDER BY m.sequence IS NULL DESC, m.sequence DESC
+    ''', [seriesCanonicalId, seriesCanonicalId]);
+    if (rows.isEmpty) return null;
+    final hasTarget = rows.first['sequence'] == null;
+    return resolveMergedSeriesPreference(
+      target: hasTarget ? _preference(rows.first) : null,
+      sources: rows.skip(hasTarget ? 1 : 0).map(_preference),
+    );
+  }
+
+  @override
   Future<List<LibrarySeriesRecord>> series() => _list(
-    'SELECT * FROM library_series', (r) => LibrarySeriesRecord(
-      canonicalId: r['canonical_id'] as String,
-      displayTitle: r['display_title'] as String,
-      originalTitle: r['original_title'] as String?,
-      coverUri: r['cover_uri'] as String?,
-      externalIds: _json(r['external_ids']).cast<String, String>(),
-      createdAt: _time(r['created_at']),
-      updatedAt: _time(r['updated_at']),
-    ),
+    'SELECT * FROM library_series', _series,
   );
 
   @override
@@ -202,6 +266,10 @@ class _View implements LibrarySnapshot, BindingEvidenceView {
       episodeNumber: r['episode_number'] as int?,
       lastPositionMs: r['position_ms'] as int,
       durationMs: r['duration_ms'] as int,
+      seasonNumber: r['season_number'] as int?,
+      watchedMs: r['watched_ms'] as int?,
+      lastWatchedAt: _optionalTime(r['last_watched_at']),
+      revision: r['revision'] as int,
       completed: r['completed'] == 1,
       updatedAt: _time(r['updated_at']),
     ), [seriesCanonicalId],
@@ -217,6 +285,10 @@ class _View implements LibrarySnapshot, BindingEvidenceView {
       readOnly: r['read_only'] == 1,
       supportsSearch: r['supports_search'] == 1,
       supportsBrowse: r['supports_browse'] == 1,
+      protocol: r['protocol'] == null ? null :
+          MediaSourceProtocol.values.byName(r['protocol'] as String),
+      enabled: r['enabled'] == 1,
+      lastScannedAt: _optionalTime(r['last_scanned_at']),
       credentialRef: r['credential_ref'] as String?,
     ),
   );
@@ -224,14 +296,7 @@ class _View implements LibrarySnapshot, BindingEvidenceView {
   @override
   Future<List<SourceItemRef>> sourceItems({String? seriesCanonicalId}) => _list(
     seriesCanonicalId == null ? 'SELECT * FROM source_items' :
-        'SELECT * FROM source_items WHERE series_id=?', (r) => SourceItemRef(
-      endpointId: r['endpoint_id'] as String,
-      providerItemId: r['provider_item_id'] as String,
-      kind: MediaSourceKind.values.byName(r['kind'] as String),
-      locator: r['locator'] as String?,
-      seriesCanonicalId: r['series_id'] as String?,
-      episodeKey: r['episode_key'] as String?,
-    ), [?seriesCanonicalId],
+        'SELECT * FROM source_items WHERE series_id=?', _source, [?seriesCanonicalId],
   );
 
   @override
@@ -311,9 +376,7 @@ class _View implements LibrarySnapshot, BindingEvidenceView {
   Future<SeriesPreference?> preference(String seriesCanonicalId) async {
     final r = (await _query('SELECT * FROM series_preferences WHERE series_id=?',
         [seriesCanonicalId])).singleOrNull;
-    return r == null ? null : SeriesPreference.fromJson({
-      ..._json(r['payload']), 'slotRef': r['slot_ref'],
-    });
+    return r == null ? null : _preference(r);
   }
 
   @override
@@ -339,7 +402,7 @@ class _View implements LibrarySnapshot, BindingEvidenceView {
   }
 }
 
-final class _Transaction extends _View implements LibraryTransaction, BindingEvidenceWriter {
+final class _Transaction extends _View implements LibraryCatalogTransaction, BindingEvidenceWriter {
   _Transaction(super.db);
 
   // Identifiers are internal constants. All domain values are bound.
@@ -355,6 +418,121 @@ final class _Transaction extends _View implements LibraryTransaction, BindingEvi
   Future<void> _delete(String table, Map<String, Object?> keys) async {
     final where = keys.keys.map((k) => '$k=?').join(' AND ');
     await _query('DELETE FROM $table WHERE $where', keys.values.toList());
+  }
+
+  @override
+  Future<void> applyScanBatch(LibraryScanBatch batch) async {
+    for (final (:item, :facts, :metadata) in batch.items) {
+      // Fill missing associations but never persist a manual projection over
+      // a known source. Do not attach an episode from a conflicting series.
+      final rows = await _query('''
+        INSERT INTO source_items(endpoint_id,provider_item_id,kind,locator,
+          series_id,episode_key,last_seen_scan_id) VALUES (?,?,?,?,?,?,?)
+        ON CONFLICT(endpoint_id,provider_item_id) DO UPDATE SET
+          kind=excluded.kind, locator=excluded.locator,
+          last_seen_scan_id=excluded.last_seen_scan_id,
+          series_id=coalesce(series_id,excluded.series_id),
+          episode_key=CASE WHEN series_id IS NULL OR series_id=excluded.series_id
+            THEN coalesce(episode_key,excluded.episode_key) ELSE episode_key END
+        RETURNING series_id,episode_key
+      ''', [item.endpointId, item.providerItemId, item.kind.name, _publicLocator(item),
+        item.seriesCanonicalId, item.episodeKey, batch.scanSessionId]);
+      await _put('source_item_facts', {
+        'endpoint_id': item.endpointId,
+        'provider_item_id': item.providerItemId,
+        'availability': facts.availability.name,
+        'container': facts.container,
+        'video_width': facts.videoWidth,
+        'video_height': facts.videoHeight,
+        'bitrate_bps': facts.bitrateBps,
+        'resolution_hint': facts.resolutionHint,
+        'file_size_bytes': facts.fileSizeBytes,
+        'modified_at': _stamp(facts.modifiedAt),
+        'etag': facts.etag,
+        'direct_play': facts.directPlay,
+        'season_number': facts.seasonNumber,
+        'episode_number': facts.episodeNumber,
+        'subtitles': jsonEncode([
+          for (final track in facts.subtitles) {
+            'id': track.trackId, 'format': track.format, 'language': track.language,
+            'label': track.label, 'forced': track.isForced,
+          },
+        ]),
+      });
+      if (metadata != null && rows.single['series_id'] == metadata.seriesCanonicalId &&
+          rows.single['episode_key'] == metadata.episodeKey) {
+        await patchEpisodeMetadata(metadata);
+      }
+    }
+  }
+
+  @override
+  Future<void> finishScan(LibraryScanCompletion completion) async {
+    await _query('UPDATE media_source_endpoints SET last_scanned_at=? WHERE endpoint_id=?',
+        [_stamp(completion.finishedAt), completion.endpointId]);
+    if (!completion.mayMarkMissing) return;
+    // Migrated sources may have neither a scan marker nor a facts row.
+    await _query('''
+      INSERT INTO source_item_facts(endpoint_id,provider_item_id,availability)
+      SELECT endpoint_id,provider_item_id,'missing' FROM source_items
+      WHERE endpoint_id=? AND last_seen_scan_id IS NOT ?
+      ON CONFLICT(endpoint_id,provider_item_id) DO UPDATE SET availability=excluded.availability
+    ''', [completion.endpointId, completion.scanSessionId]);
+  }
+
+  @override
+  Future<void> patchEpisodeMetadata(EpisodeMetadataPatch patch) async {
+    await _query('''
+      INSERT INTO library_episodes(series_id,episode_key,title,season_number,episode_number,
+        duration_ms,updated_at,position_ms,completed)
+      VALUES (?,?,coalesce(?,''),?,?,coalesce(?,0),?,0,0)
+      ON CONFLICT(series_id,episode_key) DO UPDATE SET
+        title=coalesce(?,title), season_number=coalesce(excluded.season_number,season_number),
+        episode_number=coalesce(excluded.episode_number,episode_number),
+        duration_ms=coalesce(?,duration_ms), updated_at=excluded.updated_at
+    ''', [patch.seriesCanonicalId, patch.episodeKey, patch.title, patch.seasonNumber,
+      patch.episodeNumber, patch.durationMs, _stamp(DateTime.now()), patch.title, patch.durationMs]);
+  }
+
+  @override
+  Future<void> commitProgress(ProgressCommit commit) async {
+    final stamp = _stamp(commit.updatedAt);
+    await _query('''
+      INSERT INTO library_episodes(series_id,episode_key,title,position_ms,duration_ms,
+        completed,watched_ms,last_watched_at,revision,updated_at)
+      VALUES (?,?,'',?,?,?,?,?,?,?)
+      ON CONFLICT(series_id,episode_key) DO UPDATE SET
+        position_ms=excluded.position_ms, duration_ms=excluded.duration_ms,
+        completed=excluded.completed, watched_ms=excluded.watched_ms,
+        last_watched_at=excluded.last_watched_at, revision=excluded.revision,
+        updated_at=excluded.updated_at
+      WHERE excluded.revision > library_episodes.revision
+    ''', [commit.episode.resolvedSeriesId, commit.episode.episodeKey, commit.positionMs,
+      commit.durationMs, commit.completed, commit.watchedMs, stamp, commit.revision, stamp]);
+  }
+
+  @override
+  Future<void> putPendingPlaybackReport(PendingPlaybackReport report) async {
+    await _query('''
+      INSERT INTO pending_playback_reports(report_key,endpoint_id,provider_item_id,
+        series_id,episode_key,event,position_ms,duration_ms,played,paused,revision,
+        created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+      ON CONFLICT(report_key) DO UPDATE SET
+        endpoint_id=excluded.endpoint_id, provider_item_id=excluded.provider_item_id,
+        series_id=excluded.series_id, episode_key=excluded.episode_key, event=excluded.event,
+        position_ms=excluded.position_ms, duration_ms=excluded.duration_ms,
+        played=excluded.played, paused=excluded.paused, revision=excluded.revision,
+        created_at=excluded.created_at, updated_at=excluded.updated_at
+      WHERE excluded.revision > pending_playback_reports.revision
+    ''', [report.reportKey, report.endpointId, report.providerItemId, report.seriesCanonicalId,
+      report.episodeKey, report.event.name, report.positionMs, report.durationMs,
+      report.played, report.paused, report.revision, _stamp(report.createdAt), _stamp(report.updatedAt)]);
+  }
+
+  @override
+  Future<void> ackPendingPlaybackReport(String reportKey, int ackedRevision) async {
+    await _query('DELETE FROM pending_playback_reports WHERE report_key=? AND revision<=?',
+        [reportKey, ackedRevision]);
   }
 
   @override
@@ -377,6 +555,10 @@ final class _Transaction extends _View implements LibraryTransaction, BindingEvi
     'position_ms': episode.lastPositionMs,
     'duration_ms': episode.durationMs,
     'completed': episode.completed,
+    'season_number': episode.seasonNumber,
+    'watched_ms': episode.watchedMs,
+    'last_watched_at': _stamp(episode.lastWatchedAt),
+    'revision': episode.revision,
     'updated_at': episode.updatedAt.toIso8601String(),
   });
 
@@ -390,6 +572,9 @@ final class _Transaction extends _View implements LibraryTransaction, BindingEvi
     'supports_search': endpoint.supportsSearch,
     'supports_browse': endpoint.supportsBrowse,
     'credential_ref': endpoint.credentialRef,
+    'protocol': endpoint.protocol?.name,
+    'enabled': endpoint.enabled,
+    'last_scanned_at': _stamp(endpoint.lastScannedAt),
   });
 
   @override
@@ -397,7 +582,7 @@ final class _Transaction extends _View implements LibraryTransaction, BindingEvi
     'endpoint_id': item.endpointId,
     'provider_item_id': item.providerItemId,
     'kind': item.kind.name,
-    'locator': item.locator,
+    'locator': _publicLocator(item),
     'series_id': item.seriesCanonicalId,
     'episode_key': item.episodeKey,
   });
@@ -610,3 +795,22 @@ MediaEpisodeIdentity _decodeEpisode(SqlRow row) => MediaEpisodeIdentity(
     externalIds: (row['externalIds'] as Map<String, Object?>).cast<String, String>(),
   ),
 );
+
+LibrarySeriesRecord _series(SqlRow r) => LibrarySeriesRecord(
+      canonicalId: r['canonical_id'] as String,
+      displayTitle: r['display_title'] as String,
+      originalTitle: r['original_title'] as String?,
+      coverUri: r['cover_uri'] as String?,
+      externalIds: _json(r['external_ids']).cast<String, String>(),
+      createdAt: _time(r['created_at']),
+      updatedAt: _time(r['updated_at']),
+    );
+
+SourceItemRef _source(SqlRow r) => SourceItemRef(
+      endpointId: r['endpoint_id'] as String,
+      providerItemId: r['provider_item_id'] as String,
+      kind: MediaSourceKind.values.byName(r['kind'] as String),
+      locator: r['locator'] as String?,
+      seriesCanonicalId: r['series_id'] as String?,
+      episodeKey: r['episode_key'] as String?,
+    );

@@ -11,7 +11,7 @@ final class LibraryCheckFailed implements Exception {
 
 void verifyLibrary(Database db) {
   final version = db.select('PRAGMA user_version').single.values.single as int;
-  if (version != 0 && version != 1) throw UnsupportedLibrarySchema(version);
+  if (version < 0 || version > 2) throw UnsupportedLibrarySchema(version);
   final check = db.select('PRAGMA quick_check(1)');
   if (check.length != 1 || check.single.values.single != 'ok') {
     throw const LibraryCheckFailed();
@@ -29,9 +29,10 @@ void initializeLibrarySchema(Database db) {
   db.execute('BEGIN IMMEDIATE');
   try {
     final version = db.select('PRAGMA user_version').single.values.single as int;
-    if (version == 0) {
-      db.execute(_schema);
-    } else if (version != 1) {
+    if (version == 0 || version == 1) {
+      if (version == 0) db.execute(_schema);
+      db.execute(_upgradeToV2);
+    } else if (version != 2) {
       throw UnsupportedLibrarySchema(version);
     } else {
       // WAL may allow BEGIN IMMEDIATE even on a read-only connection.
@@ -110,5 +111,52 @@ CREATE TABLE profile_import_journal(
   payload TEXT NOT NULL CHECK(json_valid(payload)),
   phase TEXT NOT NULL CHECK(phase IN ('prepared','applied'))
 ) STRICT;
-PRAGMA user_version = 1;
+''';
+
+// Fresh and existing databases share the same final DDL and version boundary.
+const _upgradeToV2 = '''
+ALTER TABLE media_source_endpoints ADD COLUMN protocol TEXT;
+ALTER TABLE media_source_endpoints ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE media_source_endpoints ADD COLUMN last_scanned_at TEXT;
+UPDATE media_source_endpoints SET protocol = CASE
+  WHEN kind='localFile' AND base_uri LIKE 'file:%' THEN 'localDirectory'
+  WHEN kind='privateCloud' AND lower(substr(base_uri,1,instr(base_uri,':')-1))
+    IN ('dav','davs','webdav','webdavs') THEN 'webdav' END;
+ALTER TABLE library_episodes ADD COLUMN season_number INTEGER;
+ALTER TABLE library_episodes ADD COLUMN watched_ms INTEGER;
+ALTER TABLE library_episodes ADD COLUMN last_watched_at TEXT;
+ALTER TABLE library_episodes ADD COLUMN revision INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE source_items ADD COLUMN last_seen_scan_id TEXT;
+
+CREATE TABLE source_item_facts(
+  endpoint_id TEXT, provider_item_id TEXT, availability TEXT NOT NULL,
+  container TEXT, video_width INTEGER, video_height INTEGER, bitrate_bps INTEGER,
+  resolution_hint TEXT, file_size_bytes INTEGER, modified_at TEXT, etag TEXT,
+  direct_play INTEGER, season_number INTEGER, episode_number INTEGER,
+  subtitles TEXT NOT NULL DEFAULT '[]' CHECK(json_valid(subtitles)),
+  PRIMARY KEY(endpoint_id, provider_item_id),
+  FOREIGN KEY(endpoint_id, provider_item_id)
+    REFERENCES source_items(endpoint_id, provider_item_id) ON DELETE CASCADE
+) STRICT;
+CREATE TABLE pending_playback_reports(
+  report_key TEXT PRIMARY KEY, endpoint_id TEXT NOT NULL, provider_item_id TEXT NOT NULL,
+  series_id TEXT NOT NULL, episode_key TEXT NOT NULL, event TEXT NOT NULL,
+  position_ms INTEGER NOT NULL, duration_ms INTEGER NOT NULL,
+  played INTEGER NOT NULL, paused INTEGER NOT NULL,
+  revision INTEGER NOT NULL CHECK(revision > 0),
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+) STRICT;
+CREATE INDEX report_endpoint ON pending_playback_reports(endpoint_id, created_at, report_key);
+CREATE INDEX series_title ON library_series(display_title COLLATE NOCASE, canonical_id);
+CREATE INDEX series_added ON library_series(created_at DESC, canonical_id);
+CREATE INDEX episode_scope ON library_episodes(episode_key, series_id);
+CREATE INDEX episode_recency ON library_episodes(series_id, last_watched_at DESC);
+CREATE INDEX endpoint_protocol ON media_source_endpoints(protocol, endpoint_id);
+CREATE INDEX source_endpoint_series ON source_items(endpoint_id, series_id, episode_key);
+CREATE INDEX source_episode ON source_items(episode_key, series_id);
+CREATE INDEX active_merge ON identity_overrides(from_id, sequence DESC)
+  WHERE reverted_at IS NULL AND kind='merge';
+CREATE INDEX active_split ON identity_overrides(endpoint_id, provider_item_id, sequence DESC)
+  WHERE reverted_at IS NULL AND kind='split';
+PRAGMA user_version = 2;
 ''';

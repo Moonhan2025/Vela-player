@@ -32,14 +32,14 @@ void main() {
     });
   });
 
-  test('v1 schema, per-connection pragmas, no secrets or body column, fail closed on v2', () async {
+  test('v2 schema, per-connection pragmas, no secrets or body column, fail closed on v3', () async {
     await db.close();
     final path = data.child(p.join('library', 'vela.db'));
     final worker = await SqliteDatabaseIsolate.open(path);
     try {
       await worker.query('write');
       for (final pair in {
-        'user_version': 1, 'journal_mode': 'wal', 'foreign_keys': 1,
+        'user_version': 2, 'journal_mode': 'wal', 'foreign_keys': 1,
         'synchronous': 1, 'busy_timeout': 5000,
       }.entries) {
         expect((await worker.query('PRAGMA ${pair.key}')).single.values.single, pair.value);
@@ -48,18 +48,18 @@ void main() {
           (await worker.query('PRAGMA table_info($table)')).map((r) => r['name']).toList();
       expect(await columns('media_source_endpoints'), [
         'endpoint_id', 'kind', 'display_name', 'base_uri', 'read_only',
-        'supports_search', 'supports_browse', 'credential_ref',
+        'supports_search', 'supports_browse', 'credential_ref', 'protocol', 'enabled', 'last_scanned_at',
       ]);
       expect(await columns('offline_danmaku_index'), [
         'media_id', 'episode_key', 'source_id', 'sha256', 'byte_count', 'archived_at',
       ]);
-      await worker.query('PRAGMA user_version = 2');
+      await worker.query('PRAGMA user_version = 3');
       await worker.query('COMMIT');
     } finally {
       await worker.close();
     }
     await expectLater(SqliteLibraryRepository.open(data),
-        throwsA(isA<UnsupportedLibrarySchema>().having((e) => e.version, 'version', 2)));
+        throwsA(isA<UnsupportedLibrarySchema>().having((e) => e.version, 'version', 3)));
     expect(await File(path).exists(), isTrue);
     await expectLater(SqliteLibraryRepository.open(
       VelaDataDir.resolve({'LOCALAPPDATA': 'relative'}),
