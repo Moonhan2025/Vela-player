@@ -13,17 +13,17 @@ This repository includes modified/unmodified source files from several third-par
 | **thumbfast** | `https://github.com/po5/thumbfast` | **MPL-2.0** | `packages/mpv-bootstrap/scripts/thumbfast.lua` | Unmodified script with MPL-2.0 header intact |
 | **OpenCC** (`ver.1.4.2` character mapping tables) | `https://github.com/BYVoid/OpenCC` | **Apache-2.0** (bundled as `LICENSES/OpenCC-APACHE-2.0.txt`; repository source [LICENSE-OpenCC](packages/vela_core/LICENSE-OpenCC)) | `packages/vela_core/lib/src/danmaku/danmaku_character_pairs.dart` | Derived from `STCharacters.txt` & `TSCharacters.txt` (`BYVoid/OpenCC v1.4.2`) for offline Simplified/Traditional danmaku conversion |
 
-## 2. External Base Runtime & Optional Sidecars (Not Bundled)
+## 2. External Base Runtime & Optional Sidecars
 
 | Component | Upstream / Origin | License | Integration Boundary |
 | :--- | :--- | :--- | :--- |
 | **mpv-AnimeJaNai / mpv.net (AJN)** | AnimeJaNai (official manifest pinned at `3.12.5`) & `422415/mpv.net` | **GPL-2.0** (upstream runtime packs: **TensorRT Runtime & RIFE licenses remain explicitly `unresolved`**) | Target runtime host; binaries, models, and managed scripts stay outside this repo (zero rehost). The official manifest pins AnimeJaNai `3.12.5` with 3/3 component SHA-256 digests verified and is not bundled in the app or installer; the portable installer bundles `libmpv` only (see section 3). |
-| **danmu_api** | `https://github.com/huangxd-/danmu_api` | **AGPL-3.0** | Optional external HTTP sidecar; portable launcher templates live in `sidecars/danmu-api/`; the portable package includes its source and LICENSE, and the repo mirrors the text in [AGPL-3.0.txt](LICENSES/AGPL-3.0.txt). |
+| **danmu_api** | `https://github.com/huangxd-/danmu_api` | **AGPL-3.0** | Independent Node process communicating over loopback HTTP. No sidecar code is linked into Flutter. The portable package includes the modified source and LICENSE. See [modifications](UPSTREAM.md) and [AGPL-3.0.txt](LICENSES/AGPL-3.0.txt). |
 | **mpv-handler** | `https://github.com/akiirui/mpv-handler` | **MIT** | Optional browser URL protocol helper; only config templates live in `sidecars/mpv-handler/` |
 
 ## 3. Bundled Runtime Binaries (Portable Installer)
 
-The GitHub Release installer and portable zip redistribute the following binaries. The repository itself does not commit them.
+The GitHub Release installer and portable zip redistribute the following components. M4 adds no runtime dependencies. The desktop adapter uses the MIT-licensed Dart `sqlite3` 3.x package. The underlying SQLite engine is public domain. The two entries below identify the locked versions separately.
 
 | Component | Version | License | Notice / Source |
 | :--- | :--- | :--- | :--- |

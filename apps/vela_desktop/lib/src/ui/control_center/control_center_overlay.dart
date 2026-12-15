@@ -12,6 +12,8 @@ import '../../app/appearance_store.dart';
 import '../../app/shortcut_coordinator.dart';
 import '../../app/vela_player_controller.dart';
 import '../../config/vela_profile_backup_service.dart';
+import '../../startup/issue_feedback_helper.dart';
+import '../../startup/startup_env_probe.dart';
 import '../appearance_tokens_ext.dart';
 import '../danmaku_source_status_widgets.dart';
 import '../vela_overlay_transition.dart';
@@ -108,6 +110,7 @@ class ControlCenterOverlay extends StatefulWidget {
     this.onBindSlot,
     this.onCheckUpdates,
     this.onOpenProjectLink,
+    this.snapshotLoader,
     this.onExportProfile,
     this.onImportProfile,
     this.shortcutCoordinator,
@@ -138,6 +141,7 @@ class ControlCenterOverlay extends StatefulWidget {
   final ValueListenable<double>? uiFps;
   final Future<void> Function()? onCheckUpdates;
   final Future<void> Function(Uri)? onOpenProjectLink;
+  final Future<StartupEnvironmentSnapshot> Function()? snapshotLoader;
   final Future<VelaProfileTransferResult?> Function()? onExportProfile;
   final Future<VelaProfileTransferResult?> Function()? onImportProfile;
   final ShortcutCoordinator? shortcutCoordinator;
@@ -236,6 +240,26 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
   void _openProjectLink(Uri uri) {
     final open = widget.onOpenProjectLink ?? widget.controller.openProjectLink;
     unawaited(open(uri));
+  }
+
+  Future<void> _reportIssue() async {
+    try {
+      final snapshot = await (widget.snapshotLoader?.call() ??
+          const StartupEnvironmentProbe().probe(
+            runtimeConfig: widget.controller.runtimeConfig,
+          ));
+      final summary = await IssueFeedbackHelper.buildRedactedIssueSummary(snapshot);
+      if (!mounted) return;
+      await Clipboard.setData(ClipboardData(text: summary));
+      if (!mounted) return;
+      _openProjectLink(IssueFeedbackHelper.buildGitHubIssueUri(
+        appVersion: kAppVersion,
+        environmentSummary: summary,
+      ));
+      widget.controller.pushToast('已复制脱敏诊断摘要，请在反馈页补充复现步骤');
+    } catch (_) {
+      if (mounted) widget.controller.pushToast('反馈未完成，请重试');
+    }
   }
 
   void _showChangelog() {
@@ -622,6 +646,8 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
             child: const SizedBox.shrink(),
           ),
           DiagnosticsPane(
+            snapshotLoader: widget.snapshotLoader,
+            onOpenLink: _openProjectLink,
             embedded: true,
             controller: widget.controller,
             enhancementStatus: widget.enhancementStatus,
@@ -630,6 +656,7 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
         ],
       ),
       ControlCenterSection.about => AboutVelaPane(
+        onReportIssue: _reportIssue,
         onCheckUpdates: _checkUpdates,
         onShowChangelog: _showChangelog,
         onOpenUpdateSettings: _showUpdates,

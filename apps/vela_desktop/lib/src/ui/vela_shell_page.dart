@@ -1735,7 +1735,12 @@ class _VelaShellPageState extends State<VelaShellPage>
               hideBrandMark: !_splashDone,
               onOpenControlCenter: () =>
                   _openControlCenter(ControlCenterSection.playback),
-              workspaceCoordinator: _workspaceCoordinator,
+              // A standalone player without a library cannot save sources.
+              workspaceCoordinator: ctrl.library == null &&
+                      ctrl.workspaceLibrary.currentRepository == null
+                  ? null
+                  : _workspaceCoordinator,
+              onOpenCommandPalette: _openCommandPalette,
               onImportTap: () =>
                   unawaited(_workspaceCoordinator.openImportDialog(context)),
             );

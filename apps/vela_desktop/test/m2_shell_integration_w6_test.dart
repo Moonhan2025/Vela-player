@@ -25,7 +25,6 @@ import 'package:vela_desktop/src/testing/vela_test_bridge.dart';
 import 'package:vela_desktop/src/ui/command_palette_overlay.dart';
 import 'package:vela_desktop/src/ui/control_center/control_center.dart';
 import 'package:vela_desktop/src/ui/custom_title_bar.dart';
-import 'package:vela_desktop/src/ui/empty_stage_home.dart';
 import 'package:vela_desktop/src/ui/media_stats_overlay.dart';
 import 'package:vela_desktop/src/ui/shell/shell_shortcut_dispatcher.dart';
 import 'package:vela_desktop/src/ui/workspace/workspace.dart';
@@ -616,6 +615,21 @@ Future<void> _seedSampleCatalog(
   });
 }
 
+/// Reuse the W6 in-memory catalog and shell backend for cold-start transitions.
+({VelaPlayerController controller, Future<void> Function() seed}) emptyShellFixture(
+  Directory directory,
+) {
+  final repo = _MemoryCatalogRepository();
+  return (
+    controller: _buildShellController(
+      tempDir: directory,
+      backend: _W6PlayerBackend(host: _RecordingSurfaceHost()),
+      catalogRepository: repo,
+    ),
+    seed: () => _seedSampleCatalog(repo, directory),
+  );
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -726,6 +740,7 @@ void main() {
       final controller = _buildShellController(
         tempDir: tempDir,
         backend: backend,
+        catalogRepository: _MemoryCatalogRepository(),
       );
       addTearDown(controller.dispose);
 
@@ -739,12 +754,12 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Empty state: WorkspaceTopBar only, CustomTitleBar absent, EmptyStageHome #0D0D0D.
+      // The first-run workspace keeps the opaque stage mask.
       expect(find.byType(WorkspaceTopBar), findsOneWidget);
       expect(find.byType(CustomTitleBar), findsNothing);
-      expect(find.byType(EmptyStageHome), findsOneWidget);
+      expect(find.byType(WorkspaceStarOrbitEmptyState), findsOneWidget);
       final mask = tester.widget<ColoredBox>(
-        find.byKey(const ValueKey<String>('empty-stage-mask')),
+        find.byKey(const ValueKey<String>('workspace-stage-mask')),
       );
       expect(mask.color, const Color(0xFF0D0D0D));
 

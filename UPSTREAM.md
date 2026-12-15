@@ -87,10 +87,16 @@ A commit hash can be added above once the snapshot is fetched with `git clone`
 ### Modified Upstream Files (portable hardening)
 
 - `danmu_api/utils/server-listen-util.js` — binds `127.0.0.1` by default (`DANMU_API_HOST` can still opt into `::` / `0.0.0.0`)
-- `danmu_api/server.js` — the unauthenticated 5321 URL forwarder only starts when `PROXY_URL` or `DANMU_API_ENABLE_PROXY=1` is set
+- `danmu_api/server.js` — the unauthenticated forwarder on port 5321 requires explicit `DANMU_API_ENABLE_PROXY=1`. Setting `PROXY_URL` alone no longer starts it.
+- M3 outbound requests use `VELA_OUTBOUND_PROXY_URL` independently of the forwarder. The HTTP adapter checks direct URLs and redirect hops against the allowlist and SSRF rules. HTTP, HTTPS and SOCKS5H proxies resolve hostnames remotely, so local DNS checks are skipped for those routes while forbidden hosts and literal addresses remain blocked. Direct and SOCKS5 routes use local DNS checks.
+- Local management routes under `/_vela/admin/` require a loopback client and the `x-vela-admin-token` header matching `VELA_ADMIN_TOKEN`. Log filtering redacts the token, proxy credentials and direct URLs.
 - `danmu_api/apis/dandan-api.js` — per-source 6s deadline (`DANMU_API_SOURCE_TIMEOUT_MS`) and a 10 minute breaker after two consecutive failures
 - `danmu_api/apis/dandan-api.js` — `/api/v2/search/anime` without `keyword` returns HTTP 400 instead of a server error
 - Build pruning — dev-only packages (`esbuild`, `drizzle-orm`, `@electric-sql/pglite`) and deploy manifests are dropped from the packaged copy
+
+### M4 managed launch (desktop adapter)
+
+`apps/vela_desktop/lib/src/danmaku/sidecar_process_lifecycle.dart` probes IPv4 and IPv6 loopback for conflicts and checks service identity before reusing an existing listener. On conflict it selects a free port and passes `DANMU_API_HOST=127.0.0.1` and a dynamic `DANMU_API_PORT` to the child. The launcher clears `PROXY_URL`, sets `DANMU_API_ENABLE_PROXY=0` and supplies the outbound proxy and management token through the child environment. The active endpoint is scoped to this run. Runtime JSON files stay unchanged.
 
 ---
 

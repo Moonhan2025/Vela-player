@@ -3,6 +3,7 @@ import 'dart:io' show File;
 
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/widgets.dart';
+import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
 
 import '../app/vela_player_controller.dart';
@@ -13,11 +14,7 @@ import 'workspace/workspace.dart';
 
 /// The workspace landing view mounted by the shell when no media is visible.
 ///
-/// Renders [EmptyStageHome] when on [WorkspaceTab.home] with an empty catalog
-/// (zero series and zero source endpoints), preserving the startup flying mark
-/// slot, drop-to-play, and legacy recent-watch fallback. Once sources or
-/// cataloged series exist (or when switching to `番剧库` / `片源`), renders
-/// the W5 decoupled workspace views below the 48px [WorkspaceTopBar].
+/// Keep the legacy shelf for recent files until a workspace source exists.
 class HomeLandingSlot extends StatelessWidget {
   const HomeLandingSlot({
     super.key,
@@ -30,6 +27,7 @@ class HomeLandingSlot extends StatelessWidget {
     this.ambientTintArgb,
     this.workspaceCoordinator,
     this.onImportTap,
+    this.onOpenCommandPalette,
   });
 
   final VelaPlayerController controller;
@@ -41,6 +39,23 @@ class HomeLandingSlot extends StatelessWidget {
   final ValueListenable<int?>? ambientTintArgb;
   final WorkspaceShellCoordinator? workspaceCoordinator;
   final VoidCallback? onImportTap;
+  final VoidCallback? onOpenCommandPalette;
+
+  Future<void> _addLocalDirectory(WorkspaceShellCoordinator ws) async {
+    ws.selectTab(WorkspaceTab.sources);
+    try {
+      final directory = await ws.pickLocalDirectory();
+      if (directory == null || directory.trim().isEmpty) return;
+      final name = p.basename(directory);
+      await ws.saveEndpointDraft(WorkspaceSourceDraft(
+        protocol: MediaSourceProtocol.localDirectory,
+        displayName: name.isEmpty ? '本地目录' : name,
+        location: directory,
+      ));
+    } catch (_) {
+      controller.pushToast('添加本地目录失败，请在片源页重试');
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -54,7 +69,8 @@ class HomeLandingSlot extends StatelessWidget {
         return ListenableBuilder(
           listenable: ws,
           builder: (context, _) {
-            if (ws.activeTab == WorkspaceTab.home && ws.isCatalogEmpty) {
+            if (ws.activeTab == WorkspaceTab.home && ws.isCatalogEmpty &&
+                controller.recentWatch.isNotEmpty) {
               return _buildLegacyEmptyHome(prefs);
             }
             final inheritedScope =
@@ -67,8 +83,18 @@ class HomeLandingSlot extends StatelessWidget {
                 );
             final topInset =
                 prefs.minimalHideTopBar ? 0.0 : WorkspaceTopBar.barHeight;
+            // A saved source may still be awaiting its first scan. Show the
+            // library's empty view until there are cards for the home feed.
+            final awaitingCards = !ws.isCatalogEmpty && ws.libraryItems.isEmpty &&
+                ws.continueItems.isEmpty && ws.heroItems.isEmpty;
             final content = switch (ws.activeTab) {
-              WorkspaceTab.home => WorkspaceHomeView(
+              WorkspaceTab.home when !awaitingCards => WorkspaceHomeView(
+                brandMarkKey: brandMarkKey,
+                hideBrandMark: hideBrandMark,
+                onOpenLocalVideo: onImportTap,
+                onAddLocalDirectory: () => unawaited(_addLocalDirectory(ws)),
+                onConnectMediaLibrary: () => ws.selectTab(WorkspaceTab.sources),
+                onOpenCommandPalette: onOpenCommandPalette,
                 layoutMode: prefs.homeLayoutMode,
                 continueItems: ws.continueItems,
                 libraryItems: ws.libraryItems,
@@ -96,7 +122,7 @@ class HomeLandingSlot extends StatelessWidget {
                 heroBackdropBuilder:
                     controller.workspaceLibrary.heroBackdropBuilder,
               ),
-              WorkspaceTab.library => WorkspaceLibraryView(
+              WorkspaceTab.home || WorkspaceTab.library => WorkspaceLibraryView(
                 items: ws.libraryItems,
                 hasNetworkSources: ws.hasNetworkSources,
                 activeFilter: ws.libraryFilter,

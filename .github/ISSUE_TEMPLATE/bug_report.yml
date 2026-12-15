@@ -1,0 +1,43 @@
+name: 问题反馈
+description: 报告播放、片库、弹幕或界面异常
+body:
+  - type: input
+    id: version
+    attributes:
+      label: Vela 版本
+      placeholder: "0.10.8"
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: 运行环境
+      description: 若未自动填入，请粘贴从「关于」或「运行诊断」点「反馈问题」时已复制的脱敏诊断摘要。也可手填系统和显卡信息。
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      description: 从打开 Vela 开始，按顺序描述操作，并注明复现频率。
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望行为
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: 实际行为
+    validations:
+      required: true
+  - type: checkboxes
+    id: compliance
+    attributes:
+      label: 公开提交前确认
+      options:
+        - label: 我已检查文字和附件，移除了本机路径、用户名、代理地址、凭据和令牌，且有权公开所附内容。
+          required: true
