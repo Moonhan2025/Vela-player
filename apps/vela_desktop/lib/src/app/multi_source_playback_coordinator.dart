@@ -12,6 +12,7 @@ import '../media/remote/common/remote_scan_batch_builder.dart';
 import '../media/remote/subtitles/secure_external_subtitle_loader.dart';
 import '../media/remote/webdav/webdav_media_source_adapter.dart';
 import '../playback/libmpv_plan_b_player_backend.dart';
+import '../startup/dropped_folder_scanner.dart';
 import '../storage/credentials/credential_store.dart';
 import '../ui/vela_toast.dart';
 import 'workspace_library_coordinator.dart';
@@ -66,6 +67,8 @@ final class MultiSourceSessionSnapshot {
 
 typedef PlaybackOpenWithContext = Future<bool> Function(
   MediaItem item, {
+  required PlaybackQueue queue,
+  required bool Function() isCurrentOperation,
   required MediaOpenRequest preResolvedRequest,
   required LogicalEpisodeKey logicalEpisode,
   required SourceItemRef sourceRef,
@@ -126,6 +129,7 @@ class MultiSourcePlaybackCoordinator {
       <LogicalEpisodeKey, Set<SourceItemKey>>{};
 
   int _logicalOperationSeq = 0;
+  bool _resolvingOpen = false;
   int? _activePlaybackGeneration;
   LogicalEpisodeKey? _activeLogicalEpisode;
   SourceItemRef? _activeSource;
@@ -160,6 +164,34 @@ class MultiSourcePlaybackCoordinator {
   bool get isCurrentWatchEligible => _activeTracker?.eligible() ?? false;
   Future<void> drainPendingCommits() => _commitTail ?? Future<void>.value();
 
+  // Closing or opening a standalone file also supersedes work that has not
+  // reached the backend generation fence yet (catalog, auth, subtitles).
+  bool Function() cancelPendingOpen() {
+    final seq = ++_logicalOperationSeq;
+    _resolvingOpen = false;
+    return () => !_disposed && seq == _logicalOperationSeq;
+  }
+
+  // Until a new generation takes over, EOF/error can still arrive from the
+  // old item. Such events must not supersede an explicit selection.
+  Future<MultiSourcePlaybackResult> _resolveOpen(
+    Future<MultiSourcePlaybackResult> Function(int) resolve, {
+    bool automatic = false,
+  }) async {
+    if (_disposed || (automatic && _resolvingOpen)) {
+      return const MultiSourcePlaybackResult(
+        outcome: MultiSourcePlaybackOutcome.cancelled,
+      );
+    }
+    final seq = ++_logicalOperationSeq;
+    _resolvingOpen = true;
+    try {
+      return await resolve(seq);
+    } finally {
+      if (seq == _logicalOperationSeq) _resolvingOpen = false;
+    }
+  }
+
   /// Suppresses legacy `watch_history` persistence while an M2 logical
   /// episode is active and has not yet satisfied the `1A` watch gate.
   bool get shouldAllowLegacyHistoryPersist {
@@ -188,16 +220,16 @@ class MultiSourcePlaybackCoordinator {
     String seriesCanonicalId, {
     bool? isMovie,
     bool showToast = true,
-  }) async {
-    if (_disposed) {
-      return const MultiSourcePlaybackResult(
-        outcome: MultiSourcePlaybackOutcome.cancelled,
-      );
-    }
+  }) => _resolveOpen((opSeq) async {
     final action = await _workspaceLibrary.resolveSeriesAction(
       seriesCanonicalId,
       isMovie: isMovie,
     );
+    if (_disposed || opSeq != _logicalOperationSeq) {
+      return const MultiSourcePlaybackResult(
+        outcome: MultiSourcePlaybackOutcome.cancelled,
+      );
+    }
     switch (action.kind) {
       case SeriesPlaybackActionKind.openDrawer:
         return MultiSourcePlaybackResult(
@@ -224,7 +256,7 @@ class MultiSourcePlaybackCoordinator {
           action: action,
         );
     }
-  }
+  });
 
   /// Opens [episode] using ordered candidates from [SourceSelectionPolicy],
   /// automatically failing over on candidate failure while preserving
@@ -236,21 +268,13 @@ class MultiSourcePlaybackCoordinator {
     bool showToast = true,
     bool retainTrackerOnSameEpisode = false,
     SeriesPlaybackAction? action,
-  }) async {
-    if (_disposed) {
-      return const MultiSourcePlaybackResult(
-        outcome: MultiSourcePlaybackOutcome.cancelled,
-      );
-    }
-    final opSeq = ++_logicalOperationSeq;
-    final failedSet = _failedByEpisode.putIfAbsent(
-      episode,
-      () => <SourceItemKey>{},
-    );
+    bool automatic = false,
+  }) => _resolveOpen((opSeq) async {
+    final previousFailures = _failedByEpisode[episode] ?? const <SourceItemKey>{};
     final plan = await _workspaceLibrary.resolveEpisodePlaybackPlan(
       episode.resolvedSeriesId,
       episode.episodeKey,
-      failedSources: failedSet,
+      failedSources: previousFailures,
       preferredSource: preferredSource,
     );
     if (_disposed || opSeq != _logicalOperationSeq) {
@@ -273,6 +297,14 @@ class MultiSourcePlaybackCoordinator {
       );
     }
 
+    episode = plan.logicalKey;
+    final failedSet = _failedByEpisode.putIfAbsent(episode, () => <SourceItemKey>{});
+    final siblings = await _queueSiblings(plan);
+    if (_disposed || opSeq != _logicalOperationSeq) {
+      return const MultiSourcePlaybackResult(
+        outcome: MultiSourcePlaybackOutcome.cancelled,
+      );
+    }
     final resumeMs = math.max(
       0,
       startPositionMs ??
@@ -292,6 +324,11 @@ class MultiSourcePlaybackCoordinator {
       await _flushPreviousSourceStopBeforeSwitch(
         nextSource: plan.candidates.first,
       );
+      if (_disposed || opSeq != _logicalOperationSeq) {
+        return const MultiSourcePlaybackResult(
+          outcome: MultiSourcePlaybackOutcome.cancelled,
+        );
+      }
       _activeTracker!.switchSource(episode);
       _pendingDiscontinuity = true;
     } else {
@@ -337,8 +374,18 @@ class MultiSourcePlaybackCoordinator {
       final request = resolved.request!;
       final item = _buildMediaItem(
         candidate: candidate,
-        plan: plan,
-        requestUri: request.uri,
+        logicalKey: episode,
+        series: plan.series,
+        episode: plan.episode,
+      );
+      final entries = [
+        ...siblings,
+        _queueEntry(episode, plan.episode, plan.series, item),
+      ];
+      mergeSort(entries, compare: _compareQueueEntries);
+      final queue = PlaybackQueue(
+        entries: entries,
+        currentIndex: entries.indexWhere((e) => e.logicalEpisodeKey == episode),
       );
 
       _activeLogicalEpisode = episode;
@@ -357,6 +404,8 @@ class MultiSourcePlaybackCoordinator {
       try {
         opened = await _openWithContext(
           item,
+          queue: queue,
+          isCurrentOperation: () => !_disposed && opSeq == _logicalOperationSeq,
           preResolvedRequest: request,
           logicalEpisode: episode,
           sourceRef: candidate,
@@ -365,6 +414,7 @@ class MultiSourcePlaybackCoordinator {
           showToast: showToast,
           suppressFailureUi: true,
           onGenerationAssigned: (gen) {
+            _resolvingOpen = false;
             _activePlaybackGeneration = gen;
             _setActiveSubtitleIdentity(
               generation: gen,
@@ -426,7 +476,7 @@ class MultiSourcePlaybackCoordinator {
       connectionStatus: lastFailure?.status ?? ConnectionStatus.unknown,
       message: safeMsg,
     );
-  }
+  }, automatic: automatic);
 
   /// Switches the currently playing logical episode to [nextSource] while
   /// retaining accumulated `watchedMs` (`EffectiveWatchTracker.switchSource`)
@@ -480,7 +530,7 @@ class MultiSourcePlaybackCoordinator {
     }
 
     if (state.status == PlaybackStatus.error) {
-      if (_activeOpened && !_failoverInProgress) {
+      if (_activeOpened && !_failoverInProgress && !_resolvingOpen) {
         unawaited(_handleMidPlaybackFailover(generation, source));
       }
       return;
@@ -757,14 +807,98 @@ class MultiSourcePlaybackCoordinator {
     return id.isEmpty ? null : id;
   }
 
+  /// Only project catalog metadata here. Actual file checks, authentication
+  /// and failover run when the user selects an episode, never for every row.
+  Future<List<PlaybackQueueEntry>> _queueSiblings(EpisodePlaybackPlan plan) async {
+    final id = plan.logicalKey.resolvedSeriesId;
+    final rows = await _workspaceLibrary.episodesForResolvedSeries(id);
+    final repo = _workspaceLibrary.currentRepository;
+    if (repo == null || _disposed) return const [];
+    return repo.readCatalogSnapshot((view) async {
+      final overrides = await view.overrides();
+      final identity = IdentityResolutionEngine(overrides);
+      // sourceItems filters by original series. A merge or split can bring
+      // in sources from another series, including sources with the same key.
+      final projected = overrides.any((o) =>
+          o.revertedAt == null && identity.resolveSeries(o.toSeriesId) == id);
+      final sources = await view.sourceItems(seriesCanonicalId: projected ? null : id);
+      final grouped = <String, List<SourceItemRef>>{};
+      for (final source in sources) {
+        final key = source.episodeKey;
+        if (key == null || key == plan.logicalKey.episodeKey ||
+            identity.resolve(source) != id) {
+          continue;
+        }
+        (grouped[key] ??= []).add(source);
+      }
+      final selection = SourceSelectionPolicy(
+        identity: identity,
+        facts: await view.factsForKeys([
+          for (final items in grouped.values)
+            for (final source in items) source.key,
+        ]),
+        disabledEndpoints: {
+          for (final endpoint in plan.endpointsById.values)
+            if (!endpoint.enabled) endpoint.endpointId,
+        },
+      );
+      final entries = <PlaybackQueueEntry>[];
+      for (final row in rows) {
+        final options = grouped[row.episodeKey];
+        if (options == null || !LogicalEpisodeKey.isValid(id, row.episodeKey)) continue;
+        final key = LogicalEpisodeKey(id, row.episodeKey);
+        final source = selection.candidates(key, options)
+            .where((s) => _failedByEpisode[key]?.contains(s.key) != true).firstOrNull;
+        if (source == null) continue;
+        final item = _buildMediaItem(
+          candidate: source, logicalKey: key, series: plan.series, episode: row,
+        );
+        entries.add(_queueEntry(key, row, plan.series, item));
+      }
+      return entries;
+    });
+  }
+
+  static PlaybackQueueEntry _queueEntry(
+    LogicalEpisodeKey key,
+    LibraryEpisodeRecord? row,
+    LibrarySeriesRecord? series,
+    MediaItem item,
+  ) => PlaybackQueueEntry(
+    item: item,
+    logicalEpisodeKey: key,
+    seasonNumber: row?.seasonNumber,
+    episodeNumber: row?.episodeNumber,
+    seriesDisplayTitle: series?.displayTitle,
+    episodeDisplayTitle: row?.title,
+    localPath: item.kind == MediaSourceKind.localFile ? item.locator : null,
+    duration: item.duration,
+    isNonMainFeatureOverride:
+        key.episodeKey.startsWith('sp_') || key.episodeKey.startsWith('sp-'),
+  );
+
+  static int _compareQueueEntries(PlaybackQueueEntry a, PlaybackQueueEntry b) {
+    if (a.isNonMainFeature != b.isNonMainFeature) return a.isNonMainFeature ? 1 : -1;
+    final season = (a.seasonNumber ?? 1).compareTo(b.seasonNumber ?? 1);
+    if (season != 0) return season;
+    final number = (a.episodeNumber ?? 0).compareTo(b.episodeNumber ?? 0);
+    if (number != 0 || a.episodeNumber != null) return number;
+    if (a.localPath == null || b.localPath == null) {
+      if (a.localPath == b.localPath) return 0;
+      return a.localPath == null ? 1 : -1;
+    }
+    return compareLocalDropPaths(a.localPath!, b.localPath!);
+  }
+
   MediaItem _buildMediaItem({
     required SourceItemRef candidate,
-    required EpisodePlaybackPlan plan,
-    required String requestUri,
+    required LogicalEpisodeKey logicalKey,
+    required LibrarySeriesRecord? series,
+    required LibraryEpisodeRecord? episode,
   }) {
-    final seriesTitle = plan.series?.displayTitle ?? '';
-    final episodeTitle = plan.episode?.title ?? '';
-    final epNum = plan.episode?.episodeNumber;
+    final seriesTitle = series?.displayTitle ?? '';
+    final episodeTitle = episode?.title ?? '';
+    final epNum = episode?.episodeNumber;
     final displayTitle = episodeTitle.trim().isNotEmpty
         ? episodeTitle.trim()
         : (seriesTitle.trim().isNotEmpty
@@ -772,21 +906,21 @@ class MultiSourcePlaybackCoordinator {
               : candidate.providerItemId);
     // Keep persistent locator free of any sensitive query/userinfo/headers.
     final safeLocator = candidate.kind == MediaSourceKind.localFile
-        ? (_resolveLocalFilePath(candidate) ?? requestUri)
+        ? (_resolveLocalFilePath(candidate) ?? candidate.providerItemId)
         : (candidate.locator ??
               'vela-source://${candidate.endpointId}/${candidate.providerItemId}');
 
     final identity = MediaEpisodeIdentity(
-      episodeKey: plan.logicalKey.episodeKey,
+      episodeKey: logicalKey.episodeKey,
       episodeIndex: epNum ?? 1,
       episodeNumber: epNum,
       episodeTitle: episodeTitle.trim().isEmpty ? null : episodeTitle,
       series: MediaIdentity(
-        canonicalId: plan.logicalKey.resolvedSeriesId,
-        librarySeriesId: plan.logicalKey.resolvedSeriesId,
+        canonicalId: logicalKey.resolvedSeriesId,
+        librarySeriesId: logicalKey.resolvedSeriesId,
         title: seriesTitle.isNotEmpty ? seriesTitle : displayTitle,
-        coverUri: plan.series?.coverUri,
-        externalIds: plan.series?.externalIds ?? const <String, String>{},
+        coverUri: series?.coverUri,
+        externalIds: series?.externalIds ?? const <String, String>{},
       ),
     );
     return MediaItem(
@@ -795,8 +929,8 @@ class MultiSourcePlaybackCoordinator {
       kind: candidate.kind,
       displayTitle: displayTitle,
       locator: safeLocator,
-      duration: (plan.episode?.durationMs ?? 0) > 0
-          ? Duration(milliseconds: plan.episode!.durationMs)
+      duration: (episode?.durationMs ?? 0) > 0
+          ? Duration(milliseconds: episode!.durationMs)
           : null,
       episodeIdentity: identity,
     );

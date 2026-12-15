@@ -77,7 +77,7 @@ class EpisodeQueueDrawer extends StatelessWidget {
                         clipBehavior: Clip.antiAlias,
                         decoration: BoxDecoration(
                           color: const Color(0xE814161D),
-                          borderRadius: BorderRadius.circular(14),
+                          borderRadius: BorderRadius.circular(8),
                           border: Border.all(color: const Color(0x26FFFFFF)),
                           boxShadow: const <BoxShadow>[
                             BoxShadow(
@@ -169,7 +169,11 @@ class EpisodeQueueDrawer extends StatelessWidget {
   }
 
   Widget _buildHeader(BuildContext context, PlaybackQueue queue) {
-    final subtitle = queue.isEmpty
+    final library = queue.current?.logicalEpisodeKey != null;
+    final series = queue.current?.seriesDisplayTitle?.trim() ?? '';
+    final subtitle = library
+        ? '选集队列 · 共 ${queue.length} 集'
+        : queue.isEmpty
         ? '本地播放队列'
         : '本地播放队列 · 共 ${queue.length} 个视频';
     final accent = VelaAppearanceScope.of(context).accentColor;
@@ -187,9 +191,11 @@ class EpisodeQueueDrawer extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
-                const Text(
-                  '选集',
-                  style: TextStyle(
+                Text(
+                  library && series.isNotEmpty ? series : '选集',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
                     color: Colors.white,
                     fontSize: 15,
                     fontWeight: FontWeight.w700,
@@ -265,9 +271,23 @@ class _EpisodeQueueTileState extends State<_EpisodeQueueTile> {
     return base.isNotEmpty ? base : '未命名视频';
   }
 
+  String _episodeBadge(MediaDisplayInfo? info) {
+    final entry = widget.entry;
+    if (entry.logicalEpisodeKey != null) {
+      if (entry.isNonMainFeature) return '特典';
+      final number = entry.episodeNumber;
+      if (number == null || number <= 0) return '正片';
+      return 'S${entry.seasonNumber ?? 1} · 第 $number 集';
+    }
+    final number = info?.episodeNumber ?? entry.item.episodeIdentity?.episodeNumber;
+    final index = number != null && number > 0 ? number : widget.index + 1;
+    return index.toString().padLeft(2, '0');
+  }
+
   @override
   void initState() {
     super.initState();
+    if (widget.entry.logicalEpisodeKey != null) return;
     // Only tiles actually built by the lazy ListView (i.e. visible to the
     // user) prime their display info, once per media session. Deferred to
     // post-frame so the ValueNotifier write never lands mid-build.
@@ -305,7 +325,7 @@ class _EpisodeQueueTileState extends State<_EpisodeQueueTile> {
     final tokens = VelaAppearanceScope.of(context);
 
     final status = current
-        ? (percent > 0 ? '正在播放 · 已看 $percent%' : '正在播放')
+        ? (percent > 0 && progress < 0.98 ? '正在播放 · 已看 $percent%' : '正在播放')
         : progress >= 0.98
         ? '已看完'
         : percent > 0
@@ -328,7 +348,7 @@ class _EpisodeQueueTileState extends State<_EpisodeQueueTile> {
             color: current
                 ? tokens.accentColor.withValues(alpha: 0.14)
                 : (_hovered ? const Color(0x14FFFFFF) : Colors.transparent),
-            borderRadius: BorderRadius.circular(9),
+            borderRadius: BorderRadius.circular(8),
             border: Border.all(
               color: current
                   ? tokens.accentColor.withValues(alpha: 0.53)
@@ -345,32 +365,31 @@ class _EpisodeQueueTileState extends State<_EpisodeQueueTile> {
               final resolved = info != null &&
                   info.source != DisplayTitleSource.filenameFallback &&
                   info.primaryTitle.trim().isNotEmpty;
-              final episodeTitle = resolved
+              final entry = widget.entry;
+              final library = entry.logicalEpisodeKey != null;
+              final title = entry.episodeDisplayTitle?.trim() ?? '';
+              final useDisplayInfo = resolved &&
+                  (!library || info.source == DisplayTitleSource.manualOverride);
+              final episodeTitle = useDisplayInfo
                   ? info.primaryTitle.trim()
-                  : fallbackTitle;
+                  : library ? (title.isNotEmpty ? title : entry.item.displayTitle) : fallbackTitle;
               final rawFileName =
-                  (info != null && info.originalFileName.trim().isNotEmpty)
+                  (!library && info != null && info.originalFileName.trim().isNotEmpty)
                   ? info.originalFileName.trim()
                   : _rawFileName;
-              final structuredEpisode = info?.episodeNumber ??
-                  widget.entry.item.episodeIdentity?.episodeNumber;
-              final episodeNumber =
-                  structuredEpisode != null && structuredEpisode > 0
-                  ? structuredEpisode
-                  : widget.index + 1;
               return Row(
                 children: <Widget>[
                   Container(
-                    width: 34,
-                    padding: const EdgeInsets.symmetric(vertical: 3),
+                    width: library ? null : 34,
+                    padding: EdgeInsets.symmetric(vertical: 3, horizontal: library ? 6 : 0),
                     decoration: BoxDecoration(
                       color: current
                           ? tokens.accentColor
                           : const Color(0x1FFFFFFF),
-                      borderRadius: BorderRadius.circular(6),
+                      borderRadius: BorderRadius.circular(8),
                     ),
                     child: Text(
-                      episodeNumber.toString().padLeft(2, '0'),
+                      _episodeBadge(info),
                       textAlign: TextAlign.center,
                       style: TextStyle(
                         color: current ? tokens.onAccentColor : Colors.white70,

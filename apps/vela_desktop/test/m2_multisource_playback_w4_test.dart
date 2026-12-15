@@ -40,7 +40,7 @@ final class _FakePlaybackClock {
   int call() => nowMs;
 }
 
-final class _MultiSourceBackend extends ControlCenterFakePlayerBackend {
+final class MultiSourceTestBackend extends ControlCenterFakePlayerBackend {
   final StreamController<PlaybackState> states =
       StreamController<PlaybackState>.broadcast(sync: true);
   final List<MediaOpenRequest> openRequests = <MediaOpenRequest>[];
@@ -351,7 +351,7 @@ void main() {
             uri: 'https://nas.example.test/Videos/${ref.providerItemId}/stream',
           ),
         );
-        final backend = _MultiSourceBackend();
+        final backend = MultiSourceTestBackend();
         final clock = _FakePlaybackClock();
         final history = LocalWatchHistoryStore(persistToDisk: false);
         final controller = VelaPlayerController(
@@ -617,7 +617,7 @@ void main() {
           'ep-d': adapterD,
         };
 
-        final backend = _MultiSourceBackend();
+        final backend = MultiSourceTestBackend();
         final clock = _FakePlaybackClock();
         final controller = VelaPlayerController(
           playerBackend: backend,
@@ -643,6 +643,11 @@ void main() {
         final res = await controller.openLogicalEpisode(logicalKey, showToast: false);
         expect(res.succeeded, isTrue);
         expect(res.activeSource?.key, srcC.key);
+        final remoteEntry = controller.localQueueSnapshot().entries.single;
+        expect(remoteEntry.logicalEpisodeKey, logicalKey);
+        expect(remoteEntry.item.providerId, srcC.endpointId);
+        expect(remoteEntry.localPath, isNull);
+        expect(remoteEntry.item.locator, isNot(backend.openRequests.last.uri));
         expect(controller.mediaVisible, isTrue);
         final snapAfterOpen = controller.multiSourcePlayback.activeSessionNotifier.value!;
         expect(snapAfterOpen.failedSources, containsAll([srcA.key, srcB.key]));
@@ -674,6 +679,16 @@ void main() {
             playingDelivered.complete(payload);
           }
         };
+        // activeSource changes before backend.open. Wait for the successful
+        // queue publication so the next samples belong to D's generation.
+        final openedD = Completer<void>();
+        void onQueueChanged() {
+          final current = controller.queueListenable.value.current;
+          if (!openedD.isCompleted && current?.item.providerId == srcD.endpointId) {
+            openedD.complete();
+          }
+        }
+        controller.queueListenable.addListener(onQueueChanged);
         backend.emitState(
           const PlaybackState(
             status: PlaybackStatus.error,
@@ -682,10 +697,10 @@ void main() {
             duration: Duration(minutes: 24),
           ),
         );
-        // Wait for async mid-playback failover to finish opening Remote D.
-        for (var i = 0; i < 40; i++) {
-          if (controller.multiSourcePlayback.activeSource?.key == srcD.key) break;
-          await Future<void>.delayed(const Duration(milliseconds: 5));
+        try {
+          await openedD.future.timeout(const Duration(seconds: 3));
+        } finally {
+          controller.queueListenable.removeListener(onQueueChanged);
         }
         expect(controller.multiSourcePlayback.activeSource?.key, srcD.key);
         expect(controller.multiSourcePlayback.activeWatchedMs, 20000);
@@ -717,6 +732,7 @@ void main() {
         await controller.multiSourcePlayback.drainPendingCommits();
 
         expect(controller.multiSourcePlayback.activeWatchedMs, 30000);
+        expect(controller.localQueueSnapshot().current!.item.providerId, srcD.endpointId);
         expect(controller.multiSourcePlayback.isCurrentWatchEligible, isTrue);
         expect(
           adapterD.receivedReports.map((r) => r.event).toList(),
@@ -862,6 +878,7 @@ void main() {
         expect(localWin.succeeded, isTrue);
         expect(localWin.activeSource?.kind, MediaSourceKind.localFile);
         expect(localWin.activeSource?.key, srcLocal.key);
+        expect(controller.localQueueSnapshot().current!.localPath, srcLocal.locator);
         await controller.closeCurrentMedia();
 
         // 6. All candidates failing returns structured failure and NEVER enters black stage.
@@ -970,7 +987,7 @@ void main() {
         await addEp('s-tv', 's1e2', 2, f2);
         await addEp('s-movie', 'm1', 1, fMovie);
 
-        final backend = _MultiSourceBackend();
+        final backend = MultiSourceTestBackend();
         final controller = VelaPlayerController(
           playerBackend: backend,
           runtimeConfig: kTestRuntimeConfig,
@@ -1264,7 +1281,7 @@ void main() {
         final mountReady = Completer<void>();
         var throwOnSubtitle = false;
 
-        final backend = _MultiSourceBackend();
+        final backend = MultiSourceTestBackend();
         final history = LocalWatchHistoryStore(persistToDisk: false);
         final controller = VelaPlayerController(
           playerBackend: backend,
@@ -1394,7 +1411,7 @@ void main() {
         var remoteFactoryCalls = 0;
         final library = DesktopLibrary(dataDir);
         final controller = VelaPlayerController(
-          playerBackend: _MultiSourceBackend(),
+          playerBackend: MultiSourceTestBackend(),
           runtimeConfig: kTestRuntimeConfig,
           qualityEngine: ControlCenterFakeQualityEngine(),
           danmakuPipeline: ControlCenterFakeDanmakuPipeline(),
