@@ -1,0 +1,271 @@
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:vela_core/vela_core.dart';
+import 'package:vela_desktop/src/config/vela_data_dir.dart';
+import 'package:vela_desktop/src/media/local_library/bangumi_negative_cache.dart';
+import 'package:vela_desktop/src/media/local_library/local_media_classifier.dart';
+import 'package:vela_desktop/src/storage/sqlite_library_repository.dart';
+
+LocalClassifiedMedia classify(String path, {String root = 'media'}) =>
+    LocalMediaClassifier.classify(filePath: '$root/$path.mkv', rootPath: root);
+
+void main() {
+  for (final (folder, names, numbers) in [
+    ('迷宫饭', ['Dungeon Meshi 01', 'Delicious in Dungeon 02'], [1, 2]),
+    ('不死者之王/第四季', ['Overlord IV 09', 'OVERLORD Ⅳ 11'], [9, 11]),
+    ('东京喰种/第一季', ['Tokyo Ghoul 01', 'Tokyo Ghoul 12 END'], [1, 12]),
+    ('FATE/FSF', ['Fate Strange Fake 10', '[11 苍白骑士]', '[12 逃避的尽头]', '[13 梦幻成现实]'],
+        [10, 11, 12, 13]),
+    for (final title in ['spice and wolf LWC', 'SAO GGO'])
+      (title == 'SAO GGO' ? '刀剑' : '狼与香辛料', [
+        for (var i = 1; i <= 12; i++)
+          '$title ${i.toString().padLeft(2, '0')} ${title == 'SAO GGO' ? '(DABEE342)' : '3D8EBFEC'}',
+      ], List.generate(12, (i) => i + 1)),
+  ]) {
+    test('B1 $folder keeps a single series and distinct episodes', () {
+      final rows = names.map((file) => classify('$folder/$file')).toList();
+      expect(rows.map((e) => e.seriesCanonicalId).toSet(), hasLength(1));
+      expect(rows.map((e) => e.episodeKey).toSet(), hasLength(rows.length));
+      expect(rows.map((e) => e.episodeNumber), numbers);
+      if (folder.endsWith('第四季')) {
+        expect(rows.map((e) => e.seasonNumber), everyElement(4));
+      }
+    });
+  }
+
+  test('B1 Chinese seasons and direct season folders retain season-local numbers', () {
+    final first = classify('进击的巨人/第一季/Attack on Titan 01');
+    for (final (season, name) in ['第一季', '第二季', '第三季'].indexed) {
+      for (var i = 1; i <= 21; i++) {
+        final row = classify('进击的巨人/$name/进击的巨人${name}BD第$i集');
+        expect(row.seriesCanonicalId, first.seriesCanonicalId);
+        expect((row.seasonNumber, row.episodeNumber), (season + 1, i));
+      }
+    }
+    for (final folder in ['Season 2', 'S2', 'Cour 2']) {
+      final row = classify('进击的巨人/$folder/25');
+      expect((row.seriesCanonicalId, row.episodeKey), (first.seriesCanonicalId, 's02e25'));
+    }
+  });
+
+  test('B1 release subfolders, credits and movie extras never split the card', () {
+    const folder = '异世界叔叔/[BDrip] Isekai Ojisan S01 [1080p]';
+    final base = classify('异世界叔叔/01');
+    for (var i = 1; i <= 13; i++) {
+      final row = classify('$folder/Isekai Ojisan - $i');
+      expect(row.seriesCanonicalId, base.seriesCanonicalId);
+      expect(row.episodeNumber, i);
+    }
+    for (final file in ['NCOP1', 'NCED2', '特典/01', 'SP/01', 'OVA/01',
+        'Extra/01', 'NCOP/01', 'NCED/01', 'Isekai Ojisan 08.5']) {
+      final row = classify('$folder/$file');
+      expect(row.seriesCanonicalId, base.seriesCanonicalId, reason: file);
+      expect(row.isSpecial, isTrue, reason: file);
+      expect(row.episodeKey, startsWith('sp_'));
+    }
+    final movie = classify('剧场版/Gekijouban Overlord Sei Oukoku Hen BluRay HEVC');
+    expect(movie.episodeKey, startsWith('ep_'));
+    expect(movie.episodeTitle, 'Gekijouban Overlord Sei Oukoku Hen');
+    for (var i = 1; i <= 14; i++) {
+      final row = classify('剧场版/Overlord - EX${i.toString().padLeft(2, '0')}');
+      expect((row.seriesCanonicalId, row.isSpecial), (movie.seriesCanonicalId, true));
+    }
+    expect(SeriesPlaybackActionResolver.inferIsMovie(episodes: [
+      LibraryEpisodeRecord(seriesCanonicalId: movie.seriesCanonicalId,
+          episodeKey: movie.episodeKey, seasonNumber: movie.seasonNumber,
+          episodeNumber: movie.episodeNumber, title: movie.episodeTitle,
+          updatedAt: DateTime.utc(2026)),
+    ]), isTrue);
+  });
+
+  test('B1 unnumbered CRC releases and single feature keep usable clean titles', () {
+    for (final name in ['spice and wolf LWC', 'SAO GGO']) {
+      final rows = [
+        for (var i = 0; i < 12; i++)
+          classify('$name/$name (${(0xdabee342 + i).toRadixString(16)})'),
+      ];
+      expect(rows.map((r) => r.seriesCanonicalId).toSet(), hasLength(1));
+      expect(rows.map((r) => r.episodeKey).toSet(), hasLength(12));
+      expect(rows.map((r) => r.episodeKey), everyElement(startsWith('ep_')));
+      expect(rows.map((r) => r.episodeTitle), everyElement(name));
+    }
+    final movie = classify('Your Name BluRay HEVC FLAC');
+    expect((movie.episodeTitle, movie.seriesDisplayTitle), ('Your Name', 'Your Name'));
+    expect(movie.episodeKey, startsWith('ep_'));
+  });
+
+  test('B1 flat normalization never erases the path of distinct series folders', () {
+    expect(classify('東京 Ghoul S01E01').seriesCanonicalId,
+        classify('东京_Ghoul S02E02').seriesCanonicalId);
+    final ids = [
+      for (final prefix in ['', 'A/FSF/', 'B/FSF/', 'B/FSF (2024)/'])
+        classify('${prefix}Fate 01').seriesCanonicalId,
+      classify('B/FSF/Fate 02', root: 'other').seriesCanonicalId,
+      classify('Other 01').seriesCanonicalId,
+    ];
+    expect(ids.toSet(), hasLength(ids.length));
+  });
+
+  final now = DateTime.utc(2026, 12, 15);
+  late VelaDataDir data;
+  setUp(() async {
+    final dir = await Directory.systemTemp.createTemp('vela-m4-');
+    addTearDown(() => dir.delete(recursive: true));
+    data = VelaDataDir.resolve({'LOCALAPPDATA': dir.path});
+  });
+
+  const key = (seriesCanonicalId: 'a', queryFingerprint: 'bc');
+  const other = (seriesCanonicalId: 'ab', queryFingerprint: 'c');
+  test('negative cache survives restart, separates queries, expires and evicts oldest', () async {
+    var time = now;
+    BangumiNegativeCache cache() =>
+        BangumiNegativeCache(dataDir: data, maxEntries: 2, clock: () => time);
+    await cache().recordMiss(key);
+    expect(await cache().isMiss(key), isTrue);
+    expect(await cache().isMiss(other), isFalse);
+    const changed = (seriesCanonicalId: 'a', queryFingerprint: 'new');
+    expect(await cache().isMiss(changed), isFalse);
+    time = time.add(const Duration(hours: 1));
+    await Future.wait([cache().recordMiss(other), cache().recordMiss(changed)]);
+    expect(await cache().isMiss(key), isFalse);
+    expect(await cache().isMiss(other), isTrue);
+    expect(await cache().isMiss(changed), isTrue);
+    time = time.add(const Duration(days: 7));
+    expect(await cache().isMiss(other), isFalse);
+  });
+
+  test('negative cache recovers corrupt files and serializes reset after record', () async {
+    final file = File(data.child('bangumi_negative_cache.json'));
+    await file.parent.create(recursive: true);
+    await file.writeAsBytes([255, 0]);
+    final cache = BangumiNegativeCache(dataDir: data);
+    expect(await cache.isMiss(key), isFalse);
+    await cache.recordMiss(key);
+    expect(await BangumiNegativeCache(dataDir: data).isMiss(key), isTrue);
+    await Future.wait([cache.recordMiss(other), cache.clearAll()]);
+    expect(await cache.isMiss(key), isFalse);
+    expect(await BangumiNegativeCache(dataDir: data).isMiss(other), isFalse);
+    expect(await File('${file.path}.tmp').exists(), isFalse);
+  });
+
+  Future<SqliteLibraryRepository> open() async {
+    final repo = await SqliteLibraryRepository.open(data);
+    addTearDown(repo.close);
+    return repo;
+  }
+
+  Future<bool> patch(LibraryM4Transaction tx, String id, {String title = '译名'}) =>
+      tx.patchAutoMatchedSeriesMetadata(seriesCanonicalId: id, displayTitle: title,
+          originalTitle: '原文', coverUri: 'https://lain.bgm.tv/poster.jpg',
+          bangumiId: 524707, updatedAt: now);
+
+  test('A1 reversible patch, rollback, legacy cleanup and progress preservation', () async {
+    final repo = await open();
+    await repo.m4Transaction((tx) async {
+      for (final id in ['auto', 'legacy', 'custom']) {
+        await tx.putSeries(LibrarySeriesRecord(
+          canonicalId: id, displayTitle: id, createdAt: now, updatedAt: now,
+          originalTitle: 'old',
+          coverUri: id == 'legacy' ? 'https://lain.bgm.tv/legacy' : 'file:///art.jpg',
+          externalIds: {'tmdb': '123', if (id == 'legacy') 'bangumi': '93714'},
+        ));
+      }
+      await tx.putEpisode(LibraryEpisodeRecord(seriesCanonicalId: 'auto',
+          episodeKey: 's01e01', title: 'raw', lastPositionMs: 123, watchedMs: 111,
+          revision: 9, completed: true, updatedAt: now));
+      await tx.putWatch(LibraryWatchRecord(recordId: 'watched', lastOpenedAt: now,
+          lastPositionMs: 123, durationMs: 200, displayTitle: 'raw', seriesCanonicalId: 'auto'));
+      await tx.setPreference('auto', const SeriesPreference(slotRef: 'slot'));
+      expect(await patch(tx, 'missing'), isFalse);
+      expect(await patch(tx, 'auto'), isTrue);
+      expect(await patch(tx, 'auto', title: '再译'), isTrue);
+      final row = (await tx.series()).firstWhere((s) => s.canonicalId == 'auto');
+      expect((row.displayTitle, row.originalTitle, row.externalIds['bangumi'],
+          row.coverUri), ('再译', '原文', '524707', 'https://lain.bgm.tv/poster.jpg'));
+    });
+    await expectLater(repo.m4Transaction<void>((tx) async {
+      expect(await tx.resetAutoMatchedBangumiMetadata(updatedAt: now), 2);
+      throw StateError('abort');
+    }), throwsStateError);
+    await repo.m4Transaction((tx) async {
+      expect((await tx.series()).where((s) => s.displayTitle == '再译'), hasLength(1));
+      expect(await tx.resetAutoMatchedBangumiMetadata(updatedAt: now), 2);
+      expect(await tx.resetAutoMatchedBangumiMetadata(updatedAt: now), 0);
+      for (final row in await tx.series()) {
+        expect((row.displayTitle, row.originalTitle), (row.canonicalId, 'old'));
+        expect(row.externalIds, {'tmdb': '123'});
+        expect(row.coverUri, row.canonicalId == 'legacy' ? isNull : 'file:///art.jpg');
+      }
+      final ep = (await tx.allEpisodes()).single;
+      expect((ep.lastPositionMs, ep.watchedMs, ep.revision, ep.completed), (123, 111, 9, true));
+      expect((await tx.watchHistory()).single.lastPositionMs, 123);
+      expect((await tx.allPreferences())['auto']?.slotRef, 'slot');
+    });
+  });
+
+  test('A1 a late manual binding fences both automatic writers and reset', () async {
+    final repo = await open();
+    await repo.m4Transaction((tx) async {
+      await tx.putSeries(LibrarySeriesRecord(
+          canonicalId: 'a', displayTitle: 'local', createdAt: now, updatedAt: now));
+      expect(await patch(tx, 'a'), isTrue);
+      await tx.setManualBangumiBinding('series:a', ManualBangumiSeriesBinding(
+          seriesScopeKey: 'series:a', bangumiSubjectId: 524707,
+          bangumiChineseTitle: '手动', updatedAtUtcIso: now.toIso8601String()));
+      expect(await patch(tx, 'a', title: 'late'), isFalse);
+      expect(await tx.resetAutoMatchedBangumiMetadata(updatedAt: now), 0);
+    });
+    expect(await repo.patchSeriesCoverAndIdentity(
+        canonicalId: 'a', bangumiId: '1', overwriteCover: true), isFalse);
+    await repo.readM4Snapshot((view) async {
+      final row = (await view.series()).single;
+      expect((row.externalIds['bangumi'], row.displayTitle), ('524707', '译名'));
+    });
+  });
+
+  test('A1 merge chains count once and protect every manual member in both directions', () async {
+    final repo = await open();
+    await repo.m4Transaction((tx) async {
+      for (final id in ['a', 'b', 'c', 'd', 'e', 'm', 'n', 'o', 'p', 'q', 'r']) {
+        await tx.putSeries(LibrarySeriesRecord(canonicalId: id, displayTitle: id,
+            externalIds: {'bangumi': '93714'}, createdAt: now, updatedAt: now));
+      }
+      var seq = 0;
+      for (final (from, to) in [('a', 'b'), ('b', 'c'), ('m', 'n'), ('o', 'p')]) {
+        await tx.appendOverride(IdentityOverride(overrideId: from, sequence: ++seq,
+            kind: IdentityOverrideKind.merge, fromSeriesId: from, toSeriesId: to, createdAt: now));
+      }
+      const path = 'media/番剧/第一季/01.mkv';
+      await tx.putEndpoint(MediaSourceEndpoint(endpointId: 'local', kind: MediaSourceKind.localFile,
+          displayName: 'local', baseUri: Uri.directory(data.rootPath)));
+      await tx.putSourceItem(SourceItemRef(endpointId: 'local', providerItemId: 'file',
+          kind: MediaSourceKind.localFile, locator: path, seriesCanonicalId: 'r', episodeKey: 's01e01'));
+      for (final scope in ['m', 'series:q', ManualBangumiSeriesBinding.buildScopeKey(
+          seriesFolderKey: 'media/番剧/第一季')]) {
+        await tx.setManualBangumiBinding(scope, ManualBangumiSeriesBinding(
+            seriesScopeKey: scope, bangumiSubjectId: 93714, bangumiChineseTitle: '手动',
+            updatedAtUtcIso: now.toIso8601String()));
+      }
+      await tx.setDisplayOverride('p', '自定义');
+      final folderScope = ManualBangumiSeriesBinding.buildScopeKey(
+          seriesFolderKey: 'media/番剧/第一季');
+      await tx.setDisplayOverride(folderScope, '同一路径');
+      expect(await tx.findSharedAutoBangumiIds(), {'93714': ['c', 'd', 'e', 'p']});
+      expect(await tx.findSharedAutoBangumiIds(minSeriesCount: 5), isEmpty);
+      expect(await tx.findSharedAutoBangumiIds(minSeriesCount: 4),
+          {'93714': ['c', 'd', 'e', 'p']});
+      for (final id in ['m', 'n', 'o', 'p', 'q', 'r']) {
+        expect(await patch(tx, id), isFalse, reason: id);
+      }
+      expect(await tx.resetAutoMatchedBangumiMetadata(updatedAt: now), 5);
+      for (final row in (await tx.series()).where((s) => 'mnopqr'.contains(s.canonicalId))) {
+        expect(row.externalIds['bangumi'], '93714');
+        expect(row.displayTitle, row.canonicalId);
+      }
+      expect(await tx.displayOverrides(), {'p': '自定义', folderScope: '同一路径'});
+      expect(await tx.manualBangumiBindings(), hasLength(3));
+      expect(await tx.overrides(), hasLength(4));
+    });
+  });
+}

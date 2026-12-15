@@ -35,7 +35,22 @@ final class LocalClassifiedMedia {
   final String? container;
 }
 
-abstract final class LocalMediaClassifier {
+typedef _FolderHints = ({
+  String? seriesTitle,
+  String? seriesFolderAnchor,
+  int? seasonNumber,
+  bool isSpecial,
+});
+
+final class LocalMediaClassifier {
+  LocalMediaClassifier.forRoot(this._rootPath);
+
+  final String _rootPath;
+  // The worker enumerates one directory at a time. Reuse only that directory's
+  // classification; never retain a path index across roots or scan sessions.
+  String? _parent;
+  late _FolderHints _hints;
+
   static final RegExp _pureDigits = RegExp(r'^[+-]?\p{Nd}+$', unicode: true);
   static final RegExp _bareEpisodeStem = RegExp(
     r'^0*(\d{1,4})(?:v\d+)?$',
@@ -49,12 +64,7 @@ abstract final class LocalMediaClassifier {
   );
   static final RegExp _specialFolder = RegExp(
     r'^(?:sp|sps|special|specials|ova|oad|extra|extras|bonus|'
-    r'ncop|nced|pv|cm|menu|特典|映像特典|番外|特别篇|特別篇)$',
-    caseSensitive: false,
-  );
-  static final RegExp _trailingSeasonSuffix = RegExp(
-    r'(?:[\s\-]+(?:S(?:eason\s*)?\d{1,2}|\d{1,2}(?:st|nd|rd|th)\s+Season)|'
-    r'\s*第\s*[\d零〇一二三四五六七八九十百兩两]+\s*[季期部])$',
+    r'ncop|nced|pv|cm|menu|tokuten|特典|映像特典|番外|特别篇|特別篇)$',
     caseSensitive: false,
   );
   static final RegExp _whitespace = RegExp(r'\s+', unicode: true);
@@ -68,7 +78,9 @@ abstract final class LocalMediaClassifier {
   static LocalClassifiedMedia classify({
     required String filePath,
     required String rootPath,
-  }) {
+  }) => LocalMediaClassifier.forRoot(rootPath).classifyFile(filePath);
+
+  LocalClassifiedMedia classifyFile(String filePath) {
     final normalizedPath = filePath.trim().replaceAll('\\', '/');
     final pathKey = localPathKey(normalizedPath);
     final providerItemId = 'lf_${deriveThumbnailCacheKey(pathKey)}';
@@ -82,10 +94,15 @@ abstract final class LocalMediaClassifier {
 
     final claims = MediaTitleSanitizer.parseFilename(fileName);
     final feature = EpisodeFeatureFilter.classify(fileName);
-    final folderHints = _inspectParentFolders(
-      filePath: normalizedPath,
-      rootPath: rootPath.replaceAll('\\', '/'),
-    );
+    final parent = p.dirname(normalizedPath);
+    if (_parent != parent) {
+      _hints = _inspectParentFolders(
+        filePath: normalizedPath,
+        rootPath: _rootPath.replaceAll('\\', '/'),
+      );
+      _parent = parent;
+    }
+    final folderHints = _hints;
 
     final isSpecial =
         claims.isSpecialOrExtra ||
@@ -112,45 +129,20 @@ abstract final class LocalMediaClassifier {
         ? rawSeason
         : (episodeNumber != null ? 1 : null);
 
-    var rawSeriesTitle = claims.cleanSeriesTitle.trim();
-    final isSpecialTokenOnlyTitle =
-        isSpecial &&
-        _isSpecialTokenOnlyTitle(
-          rawSeriesTitle,
-          matchedToken: feature.matchedToken,
-        );
-    final shouldFallbackToFolder =
-        folderHints.seriesFolderName != null &&
-        (rawSeriesTitle.isEmpty ||
-            _pureDigits.hasMatch(rawSeriesTitle) ||
-            isSpecialTokenOnlyTitle);
-    if (shouldFallbackToFolder) {
-      final folderClaims = MediaTitleSanitizer.parseFilename(
-        '${folderHints.seriesFolderName}.mkv',
-      );
-      final cleanedFolder = folderClaims.cleanSeriesTitle.trim();
-      rawSeriesTitle = cleanedFolder.isNotEmpty
-          ? cleanedFolder
-          : MediaTitleSanitizer.sanitizeForNetworkQuery(
-              folderHints.seriesFolderName!,
-            );
-    }
-    if (rawSeriesTitle.isEmpty) {
-      rawSeriesTitle = MediaTitleSanitizer.sanitizeForNetworkQuery(stem);
-    }
-
+    final cleaned = claims.cleanSeriesTitle.trim();
+    final folderTitle = folderHints.seriesTitle;
+    final unnumbered = !isSpecial && episodeNumber == null;
+    final movie = unnumbered && (claims.isMovieHint ||
+        MediaTitleSanitizer.hasMovieHint(folderTitle ?? ''));
+    final useFolder = folderTitle != null &&
+        (!movie || cleaned.isEmpty || _pureDigits.hasMatch(cleaned));
     final seriesDisplayTitle = sanitizeMetadataText(
-      rawSeriesTitle,
+      useFolder ? folderTitle : (cleaned.isEmpty
+          ? MediaTitleSanitizer.sanitizeForNetworkQuery(stem) : cleaned),
       fallback: '未命名番剧',
     );
-    final groupBaseTitle = (seasonNumber != null && seasonNumber >= 2)
-        ? seriesDisplayTitle.replaceFirst(_trailingSeasonSuffix, '').trim()
-        : seriesDisplayTitle;
-    final seriesGroupKey = _normalizeSeriesGroupKey(
-      groupBaseTitle.isEmpty ? seriesDisplayTitle : groupBaseTitle,
-    );
-    final seriesCanonicalId =
-        'local_series_${deriveThumbnailCacheKey(seriesGroupKey)}';
+    final seriesCanonicalId = folderHints.seriesFolderAnchor ??
+        _flatSeriesId(seriesDisplayTitle);
 
     final String episodeKey;
     if (!isSpecial && episodeNumber != null && episodeNumber > 0) {
@@ -163,7 +155,9 @@ abstract final class LocalMediaClassifier {
       episodeKey = 'ep_${deriveThumbnailCacheKey(pathKey)}';
     }
 
-    final rawEpisodeTitle = stem.trim().isNotEmpty ? stem.trim() : fileName;
+    final rawEpisodeTitle = unnumbered && cleaned.isNotEmpty
+        ? cleaned
+        : (stem.trim().isNotEmpty ? stem.trim() : fileName);
     final episodeTitle = sanitizeMetadataText(
       rawEpisodeTitle,
       fallback: episodeNumber != null ? '第 $episodeNumber 集' : '正片',
@@ -191,25 +185,6 @@ abstract final class LocalMediaClassifier {
     );
   }
 
-  static bool _isSpecialTokenOnlyTitle(
-    String rawTitle, {
-    required String? matchedToken,
-  }) {
-    if (rawTitle.isEmpty) return true;
-    if (_specialFolder.hasMatch(rawTitle)) return true;
-    var work = rawTitle;
-    if (matchedToken != null && matchedToken.isNotEmpty) {
-      work = work.replaceAll(
-        RegExp(RegExp.escape(matchedToken), caseSensitive: false),
-        ' ',
-      );
-    }
-    work = work
-        .replaceAll(RegExp(r'[\d\s._\-–—·vV]+'), '')
-        .trim();
-    return work.isEmpty;
-  }
-
   /// Ensures metadata strings never violate `validateSourceMetadata` in
   /// `vela_core` (e.g. malformed `%` sequences, `://`, or secret-like tokens).
   static String sanitizeMetadataText(String raw, {required String fallback}) {
@@ -226,8 +201,12 @@ abstract final class LocalMediaClassifier {
     return text.isEmpty ? fallback : text;
   }
 
-  static ({String? seriesFolderName, int? seasonNumber, bool isSpecial})
-  _inspectParentFolders({
+  static String _flatSeriesId(String title) {
+    final key = MediaTitleSanitizer.normalizeSeriesGroupKey(title);
+    return 'local_series_${deriveThumbnailCacheKey(key.isEmpty ? title : key)}';
+  }
+
+  static _FolderHints _inspectParentFolders({
     required String filePath,
     required String rootPath,
   }) {
@@ -235,14 +214,12 @@ abstract final class LocalMediaClassifier {
     final normalizedFile = normalizeLocalDirectoryPath(filePath).replaceAll('\\', '/');
     final rootKey = localPathKey(normalizedRoot);
     final fileKey = localPathKey(normalizedFile);
-    if (!isSameOrSubPathKey(fileKey, rootKey)) {
-      return (seriesFolderName: null, seasonNumber: null, isSpecial: false);
-    }
-    final prefixLen =
-        normalizedRoot.endsWith('/') ? normalizedRoot.length : normalizedRoot.length + 1;
-    if (normalizedFile.length <= prefixLen) {
-      return (seriesFolderName: null, seasonNumber: null, isSpecial: false);
-    }
+    const flat = (
+      seriesTitle: null, seriesFolderAnchor: null, seasonNumber: null, isSpecial: false,
+    );
+    if (!isSameOrSubPathKey(fileKey, rootKey)) return flat;
+    final prefixLen = normalizedRoot.length + (normalizedRoot.endsWith('/') ? 0 : 1);
+    if (normalizedFile.length <= prefixLen) return flat;
     final rel = normalizedFile.substring(prefixLen);
     final parts = rel.split('/');
     // Last segment is filename; walk directories from innermost to outermost.
@@ -267,15 +244,31 @@ abstract final class LocalMediaClassifier {
         }
         continue;
       }
+      // A tagged season release inside a series is packaging, not a new
+      // series. Never climb past an ordinary nested name (e.g. FATE/FSF).
+      if (i > 0 && name.startsWith('[')) {
+        final release = MediaTitleSanitizer.parseFilename('$name.mkv');
+        if (release.claimedSource != null && release.seasonNumber != null) {
+          seasonNumber ??= release.seasonNumber;
+          continue;
+        }
+      }
+      final relative = parts.take(i + 1).join('/');
+      final path = localPathKey('$normalizedRoot/$relative');
+      final key = MediaTitleSanitizer.normalizeSeriesGroupKey(name);
+      final anchor = deriveThumbnailCacheKey('folder\u0000$path\u0000$key');
+      final title = MediaTitleSanitizer.parseFilename('$name.mkv').cleanSeriesTitle.trim();
       return (
-        seriesFolderName: name,
+        seriesTitle: title.isEmpty ? name : title,
+        seriesFolderAnchor: 'local_series_$anchor',
         seasonNumber: seasonNumber,
         isSpecial: isSpecial,
       );
     }
 
     return (
-      seriesFolderName: null,
+      seriesTitle: null,
+      seriesFolderAnchor: null,
       seasonNumber: seasonNumber,
       isSpecial: isSpecial,
     );
@@ -297,16 +290,5 @@ abstract final class LocalMediaClassifier {
       '十' => 10,
       _ => null,
     };
-  }
-
-  static String _normalizeSeriesGroupKey(String title) {
-    final halfWidth = String.fromCharCodes(
-      title.runes.map(
-        (rune) => rune >= 0xff01 && rune <= 0xff5e ? rune - 0xfee0 : rune,
-      ),
-    ).replaceAll('\u3000', ' ');
-    final collapsed =
-        halfWidth.trim().toLowerCase().replaceAll(_whitespace, ' ');
-    return collapsed.isEmpty ? 'unnamed' : collapsed;
   }
 }

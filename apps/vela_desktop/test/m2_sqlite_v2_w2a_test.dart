@@ -265,6 +265,93 @@ void main() {
           kind: split == null ? IdentityOverrideKind.merge : IdentityOverrideKind.split,
           sourceKey: split, createdAt: now);
 
+  test('M4 bulk reads 249 distinct series even when episode keys coincide', () async {
+    final repo = await open();
+    await repo.transaction((tx) async {
+      for (var i = 0; i < 249; i++) {
+        await tx.putSeries(series('show$i'));
+        await tx.putEpisode(LibraryEpisodeRecord(
+          seriesCanonicalId: 'show$i', episodeKey: episode, title: 'row$i',
+          seasonNumber: 1, episodeNumber: 2, revision: i, completed: i.isEven,
+          lastPositionMs: i, watchedMs: i, durationMs: 500, lastWatchedAt: now,
+          updatedAt: now,
+        ));
+      }
+      await tx.setPreference('show1', const SeriesPreference(slotRef: 'test'));
+    });
+    await repo.readM4Snapshot((v) async {
+      final rows = await v.allEpisodes();
+      expect(rows, hasLength(249));
+      expect(rows.map((e) => e.seriesCanonicalId).toSet(), hasLength(249));
+      final row = rows.singleWhere((e) => e.seriesCanonicalId == 'show248');
+      expect((row.title, row.episodeKey, row.episodeNumber, row.seasonNumber),
+          ('row248', episode, 2, 1));
+      expect((row.lastPositionMs, row.watchedMs, row.durationMs, row.revision,
+          row.completed, row.lastWatchedAt), (248, 248, 500, 248, true, now));
+      expect((await v.allPreferences())['show1']?.slotRef, 'test');
+    });
+  });
+
+  test('M4 reset keeps v3 and all columns of protected tables across reopen', () async {
+    final repo = await open();
+    await repo.m4Transaction((tx) async {
+      for (final id in ['a', 'b', 'c', 'manual']) {
+        await tx.putSeries(series(id));
+      }
+      await tx.putEndpoint(endpoint('nas'));
+      await tx.applyScanBatch(scan('first'));
+      await tx.commitProgress(progress(1, 40000));
+      await tx.putWatch(LibraryWatchRecord(
+        recordId: 'watch', seriesCanonicalId: 'a', episodeKey: episode,
+        sourceKey: key, lastPositionMs: 40000, durationMs: 110000,
+        lastOpenedAt: now, displayTitle: 'Scan',
+      ));
+      await tx.appendOverride(decision(1, 'b', 'c'));
+      await tx.setPreference('a', const SeriesPreference(slotRef: 'slot'));
+      await tx.setDisplayOverride('manual', '人工标题');
+      await tx.setManualBangumiBinding('manual', ManualBangumiSeriesBinding(
+        seriesScopeKey: 'manual', bangumiSubjectId: 12, bangumiChineseTitle: '人工',
+        updatedAtUtcIso: now.toIso8601String(),
+      ));
+    });
+    await repo.close();
+
+    Map<String, List<Map<String, Object?>>> protectedRows() {
+      final db = sqlite3.open(path, mode: OpenMode.readOnly);
+      try {
+        expect(db.userVersion, 3);
+        expect(db.select('PRAGMA foreign_key_check'), isEmpty);
+        return {
+          for (final table in ['library_episodes', 'watch_history', 'series_preferences',
+              'manual_bangumi_bindings', 'display_overrides', 'identity_overrides',
+              'source_items', 'source_item_facts'])
+            table: db.select('SELECT * FROM $table ORDER BY rowid')
+                .map((row) => Map<String, Object?>.of(row)).toList(),
+        };
+      } finally {
+        db.close();
+      }
+    }
+
+    final before = protectedRows();
+    expect(before.values, everyElement(isNotEmpty));
+    final writer = await open();
+    await writer.m4Transaction((tx) async {
+      expect(await tx.patchAutoMatchedSeriesMetadata(
+        seriesCanonicalId: 'a', displayTitle: '译名', originalTitle: ' ',
+        bangumiId: 93714, coverUri: 'https://example.invalid/cover', updatedAt: now,
+      ), isTrue);
+      expect((await tx.series()).singleWhere((s) => s.canonicalId == 'a').originalTitle,
+          'Original a');
+    });
+    await writer.close();
+    final reset = await open();
+    expect(await reset.m4Transaction((tx) =>
+        tx.resetAutoMatchedBangumiMetadata(updatedAt: now)), 1);
+    await reset.close();
+    expect(protectedRows(), before);
+  });
+
   test('SQL pages resolve chains before limiting, combine filters and honor split undo', () async {
     final repo = await open();
     await repo.catalogTransaction((tx) async {

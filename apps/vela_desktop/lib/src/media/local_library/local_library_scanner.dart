@@ -1011,6 +1011,7 @@ final class _LocalScanWorkerHost {
     }
 
     final rootKey = localPathKey(rootPath);
+    final classifier = LocalMediaClassifier.forRoot(rootPath);
     final extSet = req.extensions.toSet();
     final visitedDirKeys = <String>{rootKey};
     final visitedCanonicalDirs = <String>{_canonicalDirKey(rootPath, rootKey)};
@@ -1094,10 +1095,7 @@ final class _LocalScanWorkerHost {
           }
           if (stat.type != FileSystemEntityType.file) continue;
 
-          final classified = LocalMediaClassifier.classify(
-            filePath: entity.path,
-            rootPath: rootPath,
-          );
+          final classified = classifier.classifyFile(entity.path);
           totalFiles++;
           batch.add(
             _ScannedFileDto(

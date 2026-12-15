@@ -47,6 +47,34 @@ void main() {
     }
   });
 
+  test('B1 groups aliases across batches, keeps specials and isolates sibling folders', () async {
+    final endpoint = localEndpoint('local', mediaRoot);
+    for (final path in [
+      '迷宫饭/Dungeon Meshi 01.mkv',
+      '迷宫饭/Season 2/Delicious in Dungeon 02.mkv',
+      '迷宫饭/Season 2/特典/01.mkv',
+      '别的目录/Dungeon Meshi 01.mkv',
+      'Dungeon Meshi 01.mkv',
+      'Delicious in Dungeon 02.mkv',
+    ]) {
+      writeVideoFile(p.join(mediaRoot.path, path));
+    }
+    await scanner.dispose();
+    scanner = LocalLibraryScanner(repository: repo, batchSize: 1);
+    final result = await scanner.scanEndpoint(endpoint);
+    expect(result.completed, isTrue);
+    expect(result.affectedSeriesIds, hasLength(4));
+    await repo.readCatalogSnapshot((v) async {
+      final rows = await v.series();
+      expect(rows, hasLength(4));
+      final group = rows.singleWhere((s) => s.displayTitle == '迷宫饭');
+      final episodes = await v.episodes(group.canonicalId);
+      expect(episodes.map((e) => e.episodeKey),
+          unorderedEquals(['s01e01', 's02e02', startsWith('sp_')]));
+    });
+    expect((await scanner.scanEndpoint(endpoint)).skippedUnchangedFiles, 6);
+  });
+
   test('recursively scans >2 levels and >500 files without truncation and reuses single resident isolate', () async {
     // Build 4-level deep files and 550 total videos (exceeding dropped_folder_scanner's 500/depth-2 caps).
     for (var i = 1; i <= 550; i++) {

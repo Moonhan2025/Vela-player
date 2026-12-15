@@ -1,5 +1,17 @@
 part of 'sqlite_library_repository.dart';
 
+const _autoKey = '_vela_auto_bangumi_v1';
+
+bool _serverSeries(LibrarySeriesRecord row) =>
+    row.canonicalId.startsWith('emby:') || row.canonicalId.startsWith('jellyfin:');
+
+bool _legacyBangumiCover(LibrarySeriesRecord row) {
+  final uri = Uri.tryParse(row.coverUri ?? '');
+  if (uri == null || (uri.scheme != 'https' && uri.scheme != 'http')) return false;
+  return uri.host == 'bgm.tv' || uri.host.endsWith('.bgm.tv') ||
+      uri.host == 'bangumi.tv' || uri.host.endsWith('.bangumi.tv');
+}
+
 // Match IdentityResolutionEngine: latest live decision wins, split before
 // merge. Walk backwards from sinks so each ancestor appears exactly once.
 // The source row itself keeps its original association for undo.
@@ -94,6 +106,21 @@ String? _stamp(DateTime? value) {
 }
 
 DateTime? _optionalTime(Object? value) => value == null ? null : _time(value);
+
+LibraryEpisodeRecord _episode(SqlRow r) => LibraryEpisodeRecord(
+  seriesCanonicalId: r['series_id'] as String,
+  episodeKey: r['episode_key'] as String,
+  title: r['title'] as String,
+  episodeNumber: r['episode_number'] as int?,
+  lastPositionMs: r['position_ms'] as int,
+  durationMs: r['duration_ms'] as int,
+  seasonNumber: r['season_number'] as int?,
+  watchedMs: r['watched_ms'] as int?,
+  lastWatchedAt: _optionalTime(r['last_watched_at']),
+  revision: r['revision'] as int,
+  completed: r['completed'] == 1,
+  updatedAt: _time(r['updated_at']),
+);
 
 SeriesPreference _preference(SqlRow r) => SeriesPreference.fromJson({
   ..._json(r['payload']), 'slotRef': r['slot_ref'],

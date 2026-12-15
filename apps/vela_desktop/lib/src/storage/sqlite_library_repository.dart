@@ -12,7 +12,7 @@ import 'sqlite_database_isolate.dart';
 
 part 'sqlite_library_catalog.dart';
 
-final class SqliteLibraryRepository implements LibraryM3Repository, LibraryDataRoot {
+final class SqliteLibraryRepository implements LibraryM4Repository, LibraryDataRoot {
   SqliteLibraryRepository._(this.dataDir, this._db);
 
   @override
@@ -143,6 +143,14 @@ final class SqliteLibraryRepository implements LibraryM3Repository, LibraryDataR
       _run<T, _Transaction>(_Transaction(_db), write);
 
   @override
+  Future<T> readM4Snapshot<T>(Future<T> Function(LibraryM4Snapshot) read) =>
+      _run<T, _View>(_View(_db), read);
+
+  @override
+  Future<T> m4Transaction<T>(Future<T> Function(LibraryM4Transaction) write) =>
+      _run<T, _Transaction>(_Transaction(_db), write);
+
+  @override
   Future<void> flush() => _enqueue(() async {
     await _db.query('flush');
   });
@@ -181,6 +189,9 @@ final class SqliteLibraryRepository implements LibraryM3Repository, LibraryDataR
     }
     return catalogTransaction((tx) async {
       final t = tx as _Transaction;
+      final guard = await t._matchGuard(onlySeries: canonicalId);
+      final root = guard.engine.resolveSeries(canonicalId);
+      if (guard.manual.contains(root) || guard.titles.contains(root)) return false;
       final rows = await t._query(
         'SELECT cover_uri, external_ids FROM library_series WHERE canonical_id=?',
         [canonicalId],
@@ -243,7 +254,7 @@ LibraryWatchRecord _watch(SqlRow row, {bool pending = false}) {
   );
 }
 
-class _View implements LibraryM3Snapshot, BindingEvidenceView {
+class _View implements LibraryM4Snapshot, BindingEvidenceView {
   _View(this._db);
   final SqliteDatabaseIsolate _db;
   bool _active = true;
@@ -325,22 +336,114 @@ class _View implements LibraryM3Snapshot, BindingEvidenceView {
   );
 
   @override
-  Future<List<LibraryEpisodeRecord>> episodes(String seriesCanonicalId) => _list(
-    'SELECT * FROM library_episodes WHERE series_id=?', (r) => LibraryEpisodeRecord(
-      seriesCanonicalId: seriesCanonicalId,
-      episodeKey: r['episode_key'] as String,
-      title: r['title'] as String,
-      episodeNumber: r['episode_number'] as int?,
-      lastPositionMs: r['position_ms'] as int,
-      durationMs: r['duration_ms'] as int,
-      seasonNumber: r['season_number'] as int?,
-      watchedMs: r['watched_ms'] as int?,
-      lastWatchedAt: _optionalTime(r['last_watched_at']),
-      revision: r['revision'] as int,
-      completed: r['completed'] == 1,
-      updatedAt: _time(r['updated_at']),
-    ), [seriesCanonicalId],
-  );
+  Future<List<LibraryEpisodeRecord>> episodes(String seriesCanonicalId) =>
+      _list('SELECT * FROM library_episodes WHERE series_id=?', _episode, [seriesCanonicalId]);
+
+  @override
+  Future<List<LibraryEpisodeRecord>> allEpisodes() =>
+      _list('SELECT * FROM library_episodes', _episode);
+
+  // Scope keys come from both the library and the local watch-history store.
+  // Project them through the same live merge journal as the cards. A manual
+  // decision on a hidden member protects the entire resolved series.
+  Future<({IdentityResolutionEngine engine, Set<String> manual, Set<String> titles})>
+      _matchGuard({String? onlySeries}) async {
+    final engine = IdentityResolutionEngine(await overrides());
+    final manual = <String>{};
+    final titles = <String>{};
+    final scopes = await _query('''
+      SELECT scope, 1 AS binding FROM manual_bangumi_bindings
+      UNION ALL SELECT scope, 0 FROM display_overrides
+    ''');
+    final manualScopes = <String>{};
+    final titleScopes = <String>{};
+    void protect(String scope, String root) {
+      if (manualScopes.contains(scope)) manual.add(root);
+      if (titleScopes.contains(scope)) titles.add(root);
+    }
+    for (final row in scopes) {
+      final scope = row['scope'] as String;
+      final binding = row['binding'] == 1;
+      (binding ? manualScopes : titleScopes).add(scope);
+      final target = binding ? manual : titles;
+      target.add(engine.resolveSeries(scope));
+      if (scope.startsWith('series:')) {
+        target.add(engine.resolveSeries(scope.substring(7)));
+      }
+    }
+    final keys = {...manualScopes, ...titleScopes};
+    if (keys.any((key) => key.startsWith('title:'))) {
+      for (final row in await _query('SELECT canonical_id, display_title FROM library_series')) {
+        final scope = ManualBangumiSeriesBinding.buildScopeKey(
+          normalizedSeriesTitle: row['display_title'] as String,
+        );
+        protect(scope, engine.resolveSeries(row['canonical_id'] as String));
+      }
+    }
+    if (titles.isNotEmpty) {
+      // Legacy title scopes can be persisted watch keys. Do not join a bare
+      // s01e01 to every series in the library.
+      for (final row in await _query('''
+        SELECT DISTINCT w.series_id FROM watch_history w
+        JOIN display_overrides d ON d.scope=json_extract(w.history, '\$.episodeKey')
+        WHERE w.series_id IS NOT NULL
+        UNION
+        SELECT min(e.series_id) FROM library_episodes e
+        JOIN display_overrides d ON d.scope=e.episode_key
+        GROUP BY e.episode_key HAVING count(*)=1
+      ''')) {
+        titles.add(engine.resolveSeries(row['series_id'] as String));
+      }
+    }
+    final useFolders = keys.any((key) => key.startsWith('folder:'));
+    final useItems = keys.any((key) => key.startsWith('item:'));
+    if (useFolders || useItems || keys.any((key) => key.contains('/'))) {
+      // For a single patch hash only that series' paths, not the entire
+      // catalog. Use the SQL projection to respect source-level splits.
+      final filter = onlySeries == null ? '' : 'AND resolved_id=?';
+      final folders = <String, String>{};
+      for (final row in await _query('''
+        $_projection
+        SELECT locator, resolved_id FROM projected_sources
+        WHERE kind=? AND locator IS NOT NULL AND resolved_id IS NOT NULL $filter
+      ''', [MediaSourceKind.localFile.name,
+        if (onlySeries != null) engine.resolveSeries(onlySeries)])) {
+        final root = row['resolved_id'] as String;
+        final path = (row['locator'] as String).trim().replaceAll('\\', '/').toLowerCase();
+        protect(path, root);
+        if (useFolders) {
+          final folder = p.posix.dirname(path);
+          final scope = folders.putIfAbsent(folder, () =>
+              ManualBangumiSeriesBinding.buildScopeKey(seriesFolderKey: folder));
+          protect(scope, root);
+        }
+        if (useItems) {
+          protect(ManualBangumiSeriesBinding.buildScopeKey(fallbackLocatorKey: path), root);
+        }
+      }
+    }
+    return (engine: engine, manual: manual, titles: titles);
+  }
+
+  @override
+  Future<Map<String, List<String>>> findSharedAutoBangumiIds({
+    int minSeriesCount = 3,
+  }) async {
+    final guard = await _matchGuard();
+    final groups = <String, Set<String>>{};
+    for (final row in await _query('SELECT canonical_id, external_ids FROM library_series')) {
+      final root = guard.engine.resolveSeries(row['canonical_id'] as String);
+      if (guard.manual.contains(root)) continue;
+      final id = _json(row['external_ids'])['bangumi']?.toString().trim();
+      if (id == null || id.isEmpty) continue;
+      (groups[id] ??= <String>{}).add(root);
+    }
+    return {
+      for (final group in groups.entries)
+        if (group.value.length >= minSeriesCount)
+          group.key: group.value.toList()..sort(),
+    };
+  }
 
   @override
   Future<List<MediaSourceEndpoint>> endpoints() => _list(
@@ -489,8 +592,87 @@ class _View implements LibraryM3Snapshot, BindingEvidenceView {
   }
 }
 
-final class _Transaction extends _View implements LibraryM3Transaction, BindingEvidenceWriter {
+final class _Transaction extends _View implements LibraryM4Transaction, BindingEvidenceWriter {
   _Transaction(super.db);
+
+  @override
+  Future<bool> patchAutoMatchedSeriesMetadata({
+    required String seriesCanonicalId,
+    required String displayTitle,
+    String? originalTitle,
+    String? coverUri,
+    int? bangumiId,
+    required DateTime updatedAt,
+  }) async {
+    final title = displayTitle.trim();
+    if (title.isEmpty || (bangumiId != null && bangumiId <= 0)) return false;
+    final guard = await _matchGuard(onlySeries: seriesCanonicalId);
+    final root = guard.engine.resolveSeries(seriesCanonicalId);
+    if (guard.manual.contains(root) || guard.titles.contains(root)) return false;
+    final rows = await _list(
+      'SELECT * FROM library_series WHERE canonical_id=?', _series, [root],
+    );
+    final row = rows.singleOrNull;
+    if (row == null) return false;
+    final original = originalTitle?.trim();
+    final cover = coverUri?.trim();
+    final ids = Map.of(row.externalIds);
+    // Retain the first pre-match values through retries and title corrections.
+    // The v3 external_ids column must remain a string-to-string map.
+    ids.putIfAbsent(_autoKey, () => jsonEncode({
+      'title': row.displayTitle,
+      'original': row.originalTitle,
+      'cover': _legacyBangumiCover(row) ? null : row.coverUri,
+      'bangumi': _serverSeries(row) ? ids['bangumi'] : null,
+    }));
+    if (bangumiId != null) ids['bangumi'] = '$bangumiId';
+    return _writeMatch(row, title,
+        original == null || original.isEmpty ? row.originalTitle : original,
+        cover == null || cover.isEmpty ? row.coverUri : cover, ids, updatedAt);
+  }
+
+  Future<bool> _writeMatch(LibrarySeriesRecord row, String title, String? original,
+      String? cover, Map<String, String> ids, DateTime updatedAt) async {
+    if (row.displayTitle == title && row.originalTitle == original &&
+        row.coverUri == cover && jsonEncode(row.externalIds) == jsonEncode(ids)) {
+      return false;
+    }
+    await _query('''
+      UPDATE library_series SET display_title=?, original_title=?, cover_uri=?,
+        external_ids=?, updated_at=? WHERE canonical_id=?
+    ''', [title, original, cover, jsonEncode(ids), _stamp(updatedAt), row.canonicalId]);
+    return true;
+  }
+
+  @override
+  Future<int> resetAutoMatchedBangumiMetadata({required DateTime updatedAt}) async {
+    final guard = await _matchGuard();
+    var count = 0;
+    for (final row in await series()) {
+      final root = guard.engine.resolveSeries(row.canonicalId);
+      if (guard.manual.contains(root) || guard.titles.contains(root)) continue;
+      final ids = Map.of(row.externalIds);
+      final saved = ids.remove(_autoKey);
+      var title = row.displayTitle;
+      var original = row.originalTitle;
+      var cover = row.coverUri;
+      if (saved != null) {
+        final before = _json(saved);
+        title = before['title'] as String;
+        original = before['original'] as String?;
+        cover = before['cover'] as String?;
+        ids.remove('bangumi');
+        if (before['bangumi'] case final String id) ids['bangumi'] = id;
+      } else {
+        // Before M4 only the ID and poster were backfilled. Preserve native
+        // media-server provider IDs, local artwork and unrelated metadata.
+        if (!_serverSeries(row)) ids.remove('bangumi');
+        if (_legacyBangumiCover(row)) cover = null;
+      }
+      if (await _writeMatch(row, title, original, cover, ids, updatedAt)) count++;
+    }
+    return count;
+  }
 
   // Identifiers are internal constants. All domain values are bound.
   Future<void> _put(String table, Map<String, Object?> fields,
