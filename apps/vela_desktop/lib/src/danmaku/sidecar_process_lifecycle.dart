@@ -35,15 +35,22 @@ typedef SidecarProcessStarter = Future<Process?> Function(
   bool includeParentEnvironment,
 });
 
+typedef SidecarPortOccupied = Future<bool> Function(InternetAddress, int);
+
+enum SidecarFailureKind { none, portConflict, launch, processExit, timeout }
+
 class SidecarProcessLifecycle implements SidecarLifecycle {
   SidecarProcessLifecycle({
     required this._primary,
+    this._otherServers = const [],
     required this.launcherPath,
     required this._transport,
     required this._clock,
     required Timer Function(Duration, void Function()) idleTimer,
     required this._startProcess,
     required this._probePort,
+    this._portOccupied,
+    this._startupTimeout = const Duration(seconds: 15),
     required this._resetBreaker,
     required this._clearBreakers,
     required this._closeClient,
@@ -65,6 +72,7 @@ class SidecarProcessLifecycle implements SidecarLifecycle {
         _sidecarLogPath = sidecarLogPathOverride ?? '';
 
   final String _primary;
+  final Iterable<DanmuServer> _otherServers;
   final String launcherPath;
   final DanmuApiTransport _transport;
   final void Function(String) _resetBreaker;
@@ -74,6 +82,8 @@ class SidecarProcessLifecycle implements SidecarLifecycle {
   final Timer Function(Duration, void Function()) _createIdleTimer;
   final Future<Process?> Function()? _startProcess;
   final Future<bool> Function()? _probePort;
+  final SidecarPortOccupied? _portOccupied;
+  final Duration _startupTimeout;
   final Future<DanmuResolvedOutboundProxy> Function()?
       _resolveSystemProxyOverride;
   final SidecarProcessStarter? _customProcessStarter;
@@ -98,6 +108,52 @@ class SidecarProcessLifecycle implements SidecarLifecycle {
   final Set<String> _redactedSensitiveTokens = <String>{};
   SidecarLifecycleState _state = SidecarLifecycleState.idle;
   int? _spawnExitCode;
+  int? _activePort;
+  bool _unhardened = false;
+  DateTime? _retryAt;
+  int _failureCount = 0;
+  SidecarFailureKind _failureKind = SidecarFailureKind.none;
+
+  int? get activePort => _activePort;
+  bool get usingFallbackPort =>
+      _spawnedProcess != null && _activePort != null && _activePort != _sidecarPort;
+  bool get unhardenedSidecarDetected => _unhardened;
+  bool get inFailureBackoff => _retryAt?.isAfter(_clock()) ?? false;
+  SidecarFailureKind get lastFailureKind => _failureKind;
+
+  // Keep configured URLs stable in bindings. Resolve the wire address only
+  // when dispatching a request, including requests from the binding cache.
+  String endpointFor(String url) {
+    final port = _activePort;
+    if (port == null || _spawnedProcess == null ||
+        url.toLowerCase() != _primary.toLowerCase()) {
+      return url;
+    }
+    return _managedEndpoint(port);
+  }
+
+  String _managedEndpoint(int port) => Uri(
+    scheme: 'http',
+    host: '127.0.0.1',
+    port: port,
+    path: Uri.parse(_primary).path,
+  ).toString();
+
+  void clearFailureBackoff() {
+    _retryAt = null;
+    _failureCount = 0;
+    _failureKind = SidecarFailureKind.none;
+    _lastError = '';
+  }
+
+  void _recordFailure(SidecarFailureKind kind, String reason) {
+    _failureKind = kind;
+    _lastError = reason;
+    _retryAt = _clock().add(Duration(seconds: 15 << min(_failureCount, 2)));
+    _failureCount++;
+    _setState(SidecarLifecycleState.stopped);
+    _appendLog('[vela] $reason');
+  }
   String _lastError = '';
   String _sidecarLogPath;
   DanmakuOutboundProxyConfig _outboundProxy;
@@ -219,6 +275,7 @@ class SidecarProcessLifecycle implements SidecarLifecycle {
     }
     final inFlight = _ensureFuture;
     if (inFlight != null) return inFlight;
+    if (inFailureBackoff) return Future<bool>.value(false);
     _setState(SidecarLifecycleState.starting);
     return _ensureFuture = _ensureSidecarAvailableImpl(_generation);
   }
@@ -228,75 +285,165 @@ class SidecarProcessLifecycle implements SidecarLifecycle {
   Future<bool> _ensureSidecarAvailableImpl(int generation) async {
     try {
       _lastError = '';
-      final reachable = await _transport.probeHealth(_primary) ||
-          (isCurrent(generation) && await _probeTcp());
+      _failureKind = SidecarFailureKind.none;
+      _activePort = null;
+      final primary = Uri.parse(_primary);
+      final local = primary.host == 'localhost' ||
+          InternetAddress.tryParse(primary.host)?.isLoopback == true;
+      final remoteOnly = !local && launcherPath.isEmpty && _startProcess == null;
+      String? healthyEndpoint;
+      if (await _transport.probeHealth(_primary, requireApi: !remoteOnly)) {
+        healthyEndpoint = _primary;
+      } else if (isCurrent(generation) && remoteOnly && _otherServers.isNotEmpty) {
+        // A remote-only installation has no child to start. One unreachable
+        // provider must not suppress the other configured search providers.
+        final replies = await Future.wait(_otherServers.map((server) async {
+          final uri = Uri.parse(server.url);
+          if (uri.host == 'localhost' ||
+              InternetAddress.tryParse(uri.host)?.isLoopback == true) {
+            return null;
+          }
+          return await _transport.probeHealth(server.url, requireApi: false)
+              ? server.url : null;
+        }));
+        healthyEndpoint = replies.nonNulls.firstOrNull;
+      }
       if (!isCurrent(generation)) return false;
-      if (reachable) {
-        _adminToken = null;
-        _resetBreaker(_primary);
+      if (healthyEndpoint != null) {
+        clearFailureBackoff();
+        _activePort = Uri.parse(healthyEndpoint).port;
+        _resetBreaker(healthyEndpoint);
         _setState(SidecarLifecycleState.external);
         return true;
       }
-      final launchToken = _generateAdminToken();
-      _adminToken = launchToken;
-      _registerSecret(launchToken, caseSensitive: true);
-      final started = await _launchAndWait(generation);
-      if (!isCurrent(generation)) return false;
-      if (!started || _spawnedProcess == null) {
-        _adminToken = null;
-        await _stopOwnedProcess();
-        if (isCurrent(generation)) _setState(SidecarLifecycleState.stopped);
+      if (remoteOnly) {
+        _recordFailure(SidecarFailureKind.launch, '远程弹幕服务未通过健康检查');
         return false;
       }
-      _resetBreaker(_primary);
-      final onManagedStarted = _managedStartedCallback;
-      if (onManagedStarted != null) {
-        try {
-          await onManagedStarted(launchToken);
-        } catch (_) {
-          // Best-effort post-launch sync; startup remains healthy.
-        }
+
+      // A port can be claimed after bind/close but before Node listens.
+      // Never revisit a failed candidate or run an unbounded spawn loop.
+      final excluded = <int>{5321};
+      final preferred = _sidecarPort;
+      final busy = preferred <= 0 || preferred > 65535 || excluded.contains(preferred) ||
+          await _isOccupied(preferred);
+      if (!isCurrent(generation)) return false;
+      excluded.add(preferred);
+      for (var attempt = 0; attempt < 3; attempt++) {
+        final port = attempt == 0 && !busy
+            ? preferred
+            : await _findFallback(generation, excluded);
         if (!isCurrent(generation)) return false;
+        if (port == null) break;
+        excluded.add(port);
+        final launchToken = _generateAdminToken();
+        _adminToken = launchToken;
+        _registerSecret(launchToken, caseSensitive: true);
+        final result = await _launchAndWait(generation, port);
+        if (!isCurrent(generation)) return false;
+        if (result == SidecarFailureKind.none && _spawnedProcess != null) {
+          _activePort = port;
+          _resetBreaker(endpointFor(_primary));
+          try {
+            await _managedStartedCallback?.call(launchToken);
+          } catch (_) {
+            // Best-effort source preferences are independent of readiness.
+          }
+          if (!isCurrent(generation)) return false;
+          if (_spawnedProcess != null) {
+            clearFailureBackoff();
+            _setState(SidecarLifecycleState.running);
+            _recordActivity();
+            return true;
+          }
+        }
+        await _stopOwnedProcess();
+        if (!isCurrent(generation)) return false;
+        if (result == SidecarFailureKind.portConflict) continue;
+        if (result == SidecarFailureKind.launch) {
+          _recordFailure(result, _lastError.isEmpty ? '无法启动弹幕服务进程' : _lastError);
+        } else if (result == SidecarFailureKind.timeout) {
+          _recordFailure(result, '启动超时，弹幕服务未通过健康检查');
+        } else {
+          _recordFailure(SidecarFailureKind.processExit, '弹幕服务进程异常退出（退出码 $_spawnExitCode）');
+        }
+        return false;
       }
-      _setState(SidecarLifecycleState.running);
-      _recordActivity();
-      return true;
+      _recordFailure(SidecarFailureKind.portConflict, '端口冲突，未能在可用回环端口启动服务');
+      return false;
+    } on Exception {
+      await _stopOwnedProcess();
+      if (isCurrent(generation)) {
+        _recordFailure(SidecarFailureKind.launch, '无法启动弹幕服务，请检查侧车配置');
+      }
+      return false;
     } finally {
       _ensureFuture = null;
     }
   }
 
-  Future<bool> _launchAndWait(int generation) async {
+  Future<SidecarFailureKind> _launchAndWait(int generation, int port) async {
     _spawnExitCode = null;
     final start = _startProcess;
-    final process = await (start == null ? _spawnSidecar(generation) : start());
-    if (process == null) return false;
+    final Process? process;
+    try {
+      process = await (start == null ? _spawnSidecar(generation, port) : start());
+    } on ProcessException catch (e) {
+      if (_addressInUse(e)) return SidecarFailureKind.portConflict;
+      rethrow;
+    }
+    if (process == null) return SidecarFailureKind.launch;
     _spawnedProcess = process;
-    _attachProcess(process, mirrorLogs: start == null);
+    var conflict = false;
+    final drained = _attachProcess(process, mirrorLogs: start == null,
+        onConflict: () => conflict = true);
     if (!isCurrent(generation)) {
       await _stopOwnedProcess();
-      return false;
+      return SidecarFailureKind.launch;
     }
     final startup = Stopwatch()..start();
-    while (startup.elapsed < const Duration(seconds: 15)) {
-      if (!isCurrent(generation)) return false;
-      if (!identical(_spawnedProcess, process)) break;
-      if (await _probeTcp()) return true;
-      if (!isCurrent(generation)) return false;
-      await Future<void>.delayed(const Duration(milliseconds: 200));
+    while (startup.elapsed < _startupTimeout && isCurrent(generation) &&
+        !conflict && identical(_spawnedProcess, process)) {
+      final probe = _probePort;
+      final remaining = _startupTimeout - startup.elapsed;
+      if (remaining <= Duration.zero) break;
+      final ready = await (probe != null
+          ? probe()
+          : _transport.probeHealth(_managedEndpoint(port)))
+          .timeout(remaining, onTimeout: () => false);
+      if (conflict || !identical(_spawnedProcess, process)) break;
+      if (ready) return SidecarFailureKind.none;
+      final pause = _startupTimeout - startup.elapsed;
+      if (pause > Duration.zero && isCurrent(generation)) {
+        await Future<void>.delayed(Duration(milliseconds: min(200, pause.inMilliseconds)));
+      }
     }
-    final exitSuffix =
-        _spawnExitCode == null ? '' : '（进程已退出，code=$_spawnExitCode）';
-    _lastError = 'danmu_api 未能在启动窗口内监听$exitSuffix';
-    _appendLog('[vela] $_lastError');
-    return false;
+    if (_spawnExitCode != null && !conflict) {
+      // Windows may publish exitCode before the final stderr chunk.
+      await drained.timeout(const Duration(milliseconds: 250), onTimeout: () {});
+    }
+    if (conflict || _spawnExitCode == 10048) return SidecarFailureKind.portConflict;
+    return _spawnExitCode == null
+        ? SidecarFailureKind.timeout : SidecarFailureKind.processExit;
   }
+
+  static bool _addressInUse(ProcessException e) =>
+      e.message.contains('EADDRINUSE') || e.errorCode == 10048;
 
   // Windows Process.kill terminates Node without running its signal handlers.
   // EOF on the owned child's stdin invokes the server's normal cleanup path,
   // even if the player exits before its Dart shutdown futures can finish.
   static const _nodeBootstrap = '''
 const { pathToFileURL } = require('node:url');
+// Legacy builds may load dotenv with override:true or unconditionally
+// listen on 5321. Refuse that listener even if the script ignores our env.
+const { Server } = require('node:net');
+const listen = Server.prototype.listen;
+Server.prototype.listen = function (options, ...args) {
+  const port = typeof options === 'object' ? options?.port : options;
+  if (Number(port) === 5321) throw new Error('Legacy proxy disabled by Vela');
+  return listen.call(this, options, ...args);
+};
 const ready = import(pathToFileURL(process.argv[1]).href);
 process.stdin.once('end', async () => {
   setTimeout(() => process.exit(1), 2500).unref();
@@ -310,7 +457,7 @@ ready.catch((error) => {
 });
 ''';
 
-  Future<Process?> _spawnSidecar(int generation) async {
+  Future<Process?> _spawnSidecar(int generation, int port) async {
     final launcher = launcherPath.trim();
     if (launcher.isEmpty || !await File(launcher).exists()) {
       _lastError = '未找到侧车启动器';
@@ -324,6 +471,10 @@ ready.catch((error) => {
       _lastError = '未找到 danmu_api/server.js';
       return null;
     }
+    final source = await File(server.serverEntry).readAsString();
+    if (!isCurrent(generation)) return null;
+    _unhardened = !source.contains('process.env.DANMU_API_ENABLE_PROXY') ||
+        source.contains('proxyConfigRaw.length > 0 ||');
     final envNode = (Platform.environment['VELA_NODE_BIN'] ?? '').trim();
     final candidates = <String>[
       p.join(sidecarDir, 'node.exe'),
@@ -331,7 +482,7 @@ ready.catch((error) => {
       'node.exe',
     ];
     var failedToStart = false;
-    final childEnv = await _buildChildEnvironment();
+    final childEnv = await _buildChildEnvironment(port);
     if (!isCurrent(generation)) return null;
     for (final candidate in candidates) {
       if (p.isAbsolute(candidate) && !await File(candidate).exists()) {
@@ -365,7 +516,8 @@ ready.catch((error) => {
           includeParentEnvironment: true,
           runInShell: false,
         );
-      } on ProcessException {
+      } on ProcessException catch (e) {
+        if (_addressInUse(e)) rethrow;
         failedToStart = true;
       }
     }
@@ -376,7 +528,10 @@ ready.catch((error) => {
     return null;
   }
 
-  void _attachProcess(Process process, {required bool mirrorLogs}) {
+  Future<void> _attachProcess(Process process, {
+    required bool mirrorLogs,
+    required void Function() onConflict,
+  }) {
     if (mirrorLogs) {
       if (_sidecarLogPath.isEmpty) {
         _sidecarLogPath =
@@ -393,28 +548,37 @@ ready.catch((error) => {
         _logSink = null;
       }
     }
-    process.stdout
-        .transform(const Utf8Decoder(allowMalformed: true))
-        .transform(const LineSplitter())
-        .listen((line) => _appendLog('[out] $line'));
-    process.stderr
-        .transform(const Utf8Decoder(allowMalformed: true))
-        .transform(const LineSplitter())
-        .listen((line) => _appendLog('[err] $line'));
+    Future<void> mirror(Stream<List<int>> stream, String name) async {
+      try {
+        await for (final line in stream
+            .transform(const Utf8Decoder(allowMalformed: true))
+            .transform(const LineSplitter())) {
+          if (line.contains('EADDRINUSE')) onConflict();
+          _appendLog('[$name] $line');
+        }
+      } on IOException {
+        // A closing pipe must not disrupt cleanup.
+      }
+    }
+    final streams = [mirror(process.stdout, 'out'), mirror(process.stderr, 'err')];
     unawaited(
       process.exitCode.then((code) {
         if (identical(_spawnedProcess, process)) {
           _spawnedProcess = null;
           _adminToken = null;
+          _activePort = null;
           _spawnExitCode = code;
           if (state == SidecarLifecycleState.running) {
+            _generation++;
+            _clearBreakers();
             _idleTimer?.cancel();
-            _setState(SidecarLifecycleState.stopped);
+            _recordFailure(SidecarFailureKind.processExit, '弹幕服务进程异常退出（退出码 $code）');
           }
         }
         _appendLog('[vela] sidecar exited code=$code');
       }),
     );
+    return Future.wait(streams).then<void>((_) {});
   }
 
   void _appendLog(String line) {
@@ -428,25 +592,47 @@ ready.catch((error) => {
     }
   }
 
-  Future<bool> _probeTcp() async {
-    final probe = _probePort;
-    if (probe != null) return probe();
+  Future<bool> _isOccupied(int port) async {
+    final check = _portOccupied;
+    // Older injected launchers model a single listener via probePort.
+    if (check == null && _probePort != null) return _probePort();
+    final probe = check ?? _bindOccupied;
+    final busy = await Future.wait([
+      probe(InternetAddress.loopbackIPv4, port),
+      probe(InternetAddress.loopbackIPv6, port),
+    ]);
+    return busy.any((value) => value);
+  }
+
+  static Future<bool> _bindOccupied(InternetAddress host, int port) async {
     try {
-      final socket = await Socket.connect(
-        _probeHost,
-        _sidecarPort,
-        timeout: const Duration(milliseconds: 600),
-      );
-      socket.destroy();
-      return true;
-    } catch (_) {
+      final socket = await ServerSocket.bind(host, port,
+          v6Only: host.type == InternetAddressType.IPv6);
+      await socket.close();
       return false;
+    } on SocketException catch (e) {
+      // An unavailable IPv6 stack cannot own a listener. Fail closed on
+      // permission errors, reserved ranges and other bind failures.
+      return host.type != InternetAddressType.IPv6 ||
+          !const {97, 99, 47, 49, 10047, 10049}.contains(e.osError?.errorCode);
     }
   }
 
-  String get _probeHost {
-    final uri = Uri.tryParse(_primary);
-    return (uri != null && uri.host.isNotEmpty) ? uri.host : '127.0.0.1';
+  Future<int?> _findFallback(int generation, Set<int> excluded) async {
+    for (var port = 9322; port <= 9340 && isCurrent(generation); port++) {
+      if (!excluded.contains(port) && !await _isOccupied(port)) return port;
+    }
+    for (var i = 0; i < 4 && isCurrent(generation); i++) {
+      try {
+        final socket = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+        final port = socket.port;
+        await socket.close();
+        if (!excluded.contains(port) && !await _isOccupied(port)) return port;
+      } on SocketException {
+        return null;
+      }
+    }
+    return null;
   }
 
   int get _sidecarPort {
@@ -805,7 +991,7 @@ ready.catch((error) => {
     return null;
   }
 
-  Future<Map<String, String>> _buildChildEnvironment() async {
+  Future<Map<String, String>> _buildChildEnvironment(int port) async {
     final env = <String, String>{};
     final parent = _parentEnvOverride ?? Platform.environment;
     for (final existingKey in parent.keys) {
@@ -820,7 +1006,6 @@ ready.catch((error) => {
       'https_proxy',
       'ALL_PROXY',
       'all_proxy',
-      'PROXY_URL',
       'proxy_url',
     ]) {
       env[key] = '';
@@ -828,6 +1013,9 @@ ready.catch((error) => {
     env['NO_PROXY'] = '127.0.0.1,localhost,::1';
     env['no_proxy'] = '127.0.0.1,localhost,::1';
     env['DANMU_API_ENABLE_PROXY'] = '0';
+    env['PROXY_URL'] = '';
+    env['DANMU_API_HOST'] = '127.0.0.1';
+    env['DANMU_API_PORT'] = '$port';
     env['VELA_ADMIN_TOKEN'] = _adminToken ?? '';
 
     final resolved = await resolveEffectiveOutboundProxy();
@@ -907,6 +1095,7 @@ ready.catch((error) => {
       );
     }
 
+    clearFailureBackoff();
     _outboundProxy = next;
     _lastProxyWarningCode = resolved.warningCode;
     _lastProxyNotice = resolved.notice;
@@ -923,7 +1112,7 @@ ready.catch((error) => {
     }
 
     final shouldRestartManaged = isManagedRunning ||
-        (_state == SidecarLifecycleState.starting && _spawnedProcess != null);
+        (_state == SidecarLifecycleState.starting && _adminToken != null);
     if (!shouldRestartManaged) {
       return DanmuProxyApplyResult(
         applied: true,
@@ -951,16 +1140,19 @@ ready.catch((error) => {
     if (_disposed || _state == SidecarLifecycleState.external) {
       return false;
     }
-    if (!isManagedRunning && _spawnedProcess == null) {
+    if (!isManagedRunning && _state != SidecarLifecycleState.starting) {
       return false;
     }
-    await stop();
-    if (_disposed) return false;
+    final stopping = stop();
+    final generation = _generation;
+    await stopping;
+    if (!isCurrent(generation)) return false;
     return ensureSidecarAvailable();
   }
 
   Future<void> _stopOwnedProcess() async {
     _adminToken = null;
+    _activePort = null;
     final process = _spawnedProcess;
     if (process == null) return;
     _spawnedProcess = null;
@@ -981,6 +1173,7 @@ ready.catch((error) => {
   Future<void> stop() {
     _generation++;
     _adminToken = null;
+    if (_disposed || _state != SidecarLifecycleState.external) _activePort = null;
     _clearBreakers();
     _idleTimer?.cancel();
     final stopping = _stopFuture;

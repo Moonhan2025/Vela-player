@@ -10,9 +10,11 @@ import 'danmu_api_models.dart';
 
 /// Borrows the sidecar client's HTTP connection pool.
 class DanmuApiTransport {
-  DanmuApiTransport(this._client);
+  DanmuApiTransport(this._client, {this._endpointFor});
 
   final http.Client _client;
+  final String Function(String)? _endpointFor;
+  String _endpoint(String url) => _endpointFor?.call(url) ?? url;
 
   static const Map<String, String> _jsonGetHeaders = <String, String>{
     'Accept': 'application/json',
@@ -25,12 +27,19 @@ class DanmuApiTransport {
     'User-Agent': 'mpv_danmaku/1.0',
   };
 
-  Future<bool> probeHealth(String primary) async {
+  Future<bool> probeHealth(String primary, {bool requireApi = true}) async {
     try {
-      final resp = await _client
-          .get(Uri.parse('$primary/api/v2/favorite/list'))
+      final request = http.Request('GET', Uri.parse('$primary/api/v2/favorite/list'))
+        ..followRedirects = false;
+      final resp = await _client.send(request).then(http.Response.fromStream)
           .timeout(const Duration(milliseconds: 1500));
-      return resp.statusCode >= 200 && resp.statusCode < 500;
+      // Remote dandanplay-compatible providers may omit the favorites API.
+      if (!requireApi && resp.statusCode == 404) return true;
+      if (resp.statusCode != 200) return false;
+      final data = jsonDecode(utf8.decode(resp.bodyBytes));
+      return data is List || (data is Map &&
+          (data['favorites'] is List || data['success'] == true ||
+           (!requireApi && data['animes'] is List)));
     } catch (_) {
       return false;
     }
@@ -114,7 +123,7 @@ class DanmuApiTransport {
     required Duration timeout,
   }) =>
       _request(
-        '${server.url}/api/v2/match',
+        '${_endpoint(server.url)}/api/v2/match',
         timeout,
         (data) => _parseMatches(data, body),
         body: body,
@@ -156,7 +165,7 @@ class DanmuApiTransport {
     required Duration timeout,
   }) =>
       _request(
-        '${server.url}/api/v2/search/anime?keyword=${Uri.encodeQueryComponent(keyword)}',
+        '${_endpoint(server.url)}/api/v2/search/anime?keyword=${Uri.encodeQueryComponent(keyword)}',
         timeout,
         (data) => _parseAnime(data, server),
       );
@@ -203,7 +212,7 @@ class DanmuApiTransport {
     required Duration timeout,
   }) =>
       _request(
-        '${server.url}/api/v2/bangumi/$bangumiId',
+        '${_endpoint(server.url)}/api/v2/bangumi/$bangumiId',
         timeout,
         _parseEpisodes,
       );
@@ -253,7 +262,7 @@ class DanmuApiTransport {
     required Duration timeout,
   }) =>
       _request(
-        '${server.url}/api/v2/comment/$episodeId?withRelated=true&chConvert=1',
+        '${_endpoint(server.url)}/api/v2/comment/$episodeId?withRelated=true&chConvert=1',
         timeout,
         (data) => DanmakuParser.parseJson(data, sourceId: sourceId),
       );
@@ -278,7 +287,7 @@ class DanmuApiTransport {
     }
     final Uri uri;
     try {
-      final base = Uri.parse('${server.url}/api/v2/comment');
+      final base = Uri.parse('${_endpoint(server.url)}/api/v2/comment');
       uri = base.replace(
         queryParameters: <String, String>{
           ...base.queryParameters,
@@ -379,7 +388,7 @@ class DanmuApiTransport {
     bool post = false,
     Map<String, Object?>? body,
   }) async {
-    final baseUri = Uri.tryParse(primary.trim());
+    final baseUri = Uri.tryParse(_endpoint(primary.trim()));
     if (baseUri == null || !baseUri.hasScheme || baseUri.host.isEmpty) {
       throw const FormatException('Invalid sidecar endpoint');
     }

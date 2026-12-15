@@ -335,7 +335,30 @@ class DanmakuSessionCoordinator {
   }
 
   /// Last danmu_api sidecar launch/probe error, empty when healthy.
-  String get danmakuSidecarError => sidecarLifecycle?.lastError ?? '';
+  String get danmakuSidecarError {
+    final reason = sidecarLifecycle?.lastError ?? '';
+    return reason.isEmpty ? '' : '弹幕服务启动失败 · $reason';
+  }
+
+  void _beginManualRetry() {
+    final client = sidecarLifecycle;
+    if (client is DanmuApiSidecarClient) client.clearFailureBackoff();
+  }
+
+  bool _reportStartupFailure() {
+    final client = sidecarLifecycle;
+    if (client is! DanmuApiSidecarClient ||
+        client.lastFailureKind == SidecarFailureKind.none) {
+      return false;
+    }
+    _publishToast(
+      '弹幕服务启动失败',
+      subtitle: client.lastError,
+      kind: VelaToastKind.warning,
+    );
+    return true;
+  }
+
   bool get danmakuVisible => _danmakuVisible;
   double get danmakuOpacity => danmakuFilterConfig.opacity;
   double get danmakuDisplayArea => danmakuFilterConfig.displayArea;
@@ -418,6 +441,7 @@ class DanmakuSessionCoordinator {
   }) async {
     final pipeline = danmakuPipeline;
     if (pipeline is VelaDanmakuPipeline) {
+      _beginManualRetry();
       return pipeline.searchSidecarAnime(
         keyword,
         onPartialResults: onPartialResults,
@@ -432,6 +456,7 @@ class DanmakuSessionCoordinator {
   }) async {
     final pipeline = danmakuPipeline;
     if (pipeline is VelaDanmakuPipeline) {
+      _beginManualRetry();
       return pipeline.fetchSidecarEpisodes(bangumiId, serverUrl: serverUrl);
     }
     return const <DanmuEpisodeInfo>[];
@@ -453,6 +478,7 @@ class DanmakuSessionCoordinator {
     final episodeKey = _currentIdentity?.episodeKey ?? item.id;
     final resolvedSeriesId = _resolvedSeriesId(item, _currentIdentity);
     pipeline.prepareEpisodeContext(mediaCanonicalId: resolvedSeriesId);
+    _beginManualRetry();
     final res = await pipeline.bindSidecarEpisode(
       episodeKey: episodeKey,
       episodeId: episodeId,
@@ -464,6 +490,7 @@ class DanmakuSessionCoordinator {
       mediaDuration: _playbackState.duration,
     );
     if (!_isCurrentMediaSession(generation)) return false;
+    if (_reportStartupFailure()) return false;
     if (bangumiId != null && bangumiId > 0) {
       _submitBangumi(generation, bangumiId);
       if (!_isCurrentMediaSession(generation)) return false;
@@ -540,6 +567,7 @@ class DanmakuSessionCoordinator {
     final episodeKey = identity?.episodeKey ?? item?.id ?? 'default-session';
     final resolvedSeriesId = _resolvedSeriesId(item, identity);
 
+    _beginManualRetry();
     final result = await pipeline.loadCommentsByDirectUrl(
       rawUrl,
       episodeKey: episodeKey,
@@ -583,6 +611,8 @@ class DanmakuSessionCoordinator {
         subtitle: safeSub,
         kind: VelaToastKind.success,
       );
+    } else if (result.errorCode == 'sidecar_unavailable' && _reportStartupFailure()) {
+      return result;
     } else if (!result.isSuccess) {
       _publishToast(
         '直链弹幕加载失败',
@@ -632,6 +662,7 @@ class DanmakuSessionCoordinator {
             !s.sourceId.startsWith('file_'))
           s.sourceId,
     };
+    _beginManualRetry();
     await pipeline.refreshArchiveSources(
       sourceIds: expectedSources,
       isOpportunistic: false,
@@ -650,6 +681,7 @@ class DanmakuSessionCoordinator {
       allowSidecarWakeup: true,
     );
     if (!_isCurrentMediaSession(generation)) return;
+    _reportStartupFailure();
     _danmakuSources = pipeline.currentSources;
     _densityBuckets = pipeline.currentDensityBuckets;
     await _syncAllSourceOffsets();
@@ -1481,20 +1513,17 @@ class DanmakuSessionCoordinator {
   }) async {
     // Fast path: the launch/probe already failed earlier in this load, so the
     // dialog must stay closed and no extra network work is needed.
-    var sidecarError = pipeline.sidecarLastError.trim();
-    var reachable = sidecarError.isEmpty;
-    if (reachable) {
-      reachable = await pipeline.ensureSidecarAvailable();
-      sidecarError = pipeline.sidecarLastError.trim();
-    }
+    final reachable = pipeline.sidecarLastError.trim().isEmpty &&
+        await pipeline.ensureSidecarAvailable();
 
-    if (_disposed || _currentItem?.locator != item.locator) return;
+    if (!_isCurrentMediaSession(sessionGeneration) || _currentItem?.locator != item.locator) return;
     if (generation != _danmakuAutoLoad.currentGeneration) return;
 
     if (!reachable) {
+      if (_reportStartupFailure()) return;
       _publishToast(
-        '未自动匹配到弹幕',
-        subtitle: sidecarError.isEmpty ? null : sidecarError,
+        '弹幕服务启动失败',
+        subtitle: '弹幕服务未就绪，请稍后重试',
         kind: VelaToastKind.warning,
       );
       return;
@@ -1541,6 +1570,7 @@ class DanmakuSessionCoordinator {
       }
     }
 
+    if (_reportStartupFailure()) return;
     _publishToast(
       '未自动匹配到弹幕',
       subtitle: '请通过本地 danmu_api 手动搜索绑定',

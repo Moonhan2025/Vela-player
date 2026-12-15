@@ -144,7 +144,8 @@ class DanmuRequestPolicy {
   static String normalizeUrl(String raw) =>
       raw.trim().replaceAll(RegExp(r'/+$'), '');
 
-  static String _breakerKey(String url) => normalizeUrl(url).toLowerCase();
+  String _breakerKey(String url) =>
+      _lifecycle.endpointFor(normalizeUrl(url)).toLowerCase();
 
   _ServerBreaker _breakerFor(String key) => _breakers.putIfAbsent(
         key,
@@ -168,7 +169,7 @@ class DanmuRequestPolicy {
 
   /// Read-only snapshot of [server]'s client-side endpoint breaker state.
   DanmuEndpointBreakerSnapshot endpointBreakerSnapshot(DanmuServer server) {
-    final normalized = normalizeUrl(server.url);
+    final normalized = _lifecycle.endpointFor(normalizeUrl(server.url));
     final breaker = _breakers[normalized.toLowerCase()];
     if (breaker == null) {
       return DanmuEndpointBreakerSnapshot(
