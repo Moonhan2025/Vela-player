@@ -28,7 +28,8 @@ export 'danmu_api_models.dart'
         DanmuDirectUrlRejectedException,
         DanmuAdminCapabilityUnsupportedException;
 export 'sidecar_process_lifecycle.dart'
-    show resolveSidecarServerEntry, SidecarProcessStarter;
+    show resolveSidecarServerEntry, SidecarProcessStarter, SidecarFailureKind,
+        SidecarPortOccupied;
 
 /// Out-of-process HTTP/IPC client for the AGPL-3.0 `danmu_api` sidecar and
 /// optional dandanplay-compatible servers.
@@ -53,6 +54,8 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
     Timer Function(Duration, void Function())? idleTimer,
     this._startProcess,
     this._probePort,
+    this._portOccupied,
+    this._startupTimeout = const Duration(seconds: 15),
     DanmakuOutboundProxyConfig initialOutboundProxy =
         DanmakuOutboundProxyConfig.defaults,
     Future<DanmuResolvedOutboundProxy> Function()? resolveSystemProxy,
@@ -74,7 +77,9 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
   final String baseEndpoint;
   final String launcherPath;
   final http.Client _client;
-  late final _transport = DanmuApiTransport(_client);
+  late final DanmuApiTransport _transport = DanmuApiTransport(
+    _client, endpointFor: (url) => _lifecycle.endpointFor(url),
+  );
   final List<DanmuServer> _servers;
 
   /// Injectable wall clock so deterministic tests can drive the deadline and
@@ -83,6 +88,8 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
   final Timer Function(Duration, void Function()) _createIdleTimer;
   final Future<Process?> Function()? _startProcess;
   final Future<bool> Function()? _probePort;
+  final SidecarPortOccupied? _portOccupied;
+  final Duration _startupTimeout;
   final DanmakuOutboundProxyConfig _configuredInitialProxy;
   final Future<DanmuResolvedOutboundProxy> Function()? _customSystemProxyResolver;
   final SidecarProcessStarter? _customProcessStarter;
@@ -118,12 +125,15 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
 
   late final SidecarProcessLifecycle _lifecycle = SidecarProcessLifecycle(
     primary: _servers.isEmpty ? '' : _servers.first.url,
+    otherServers: _servers.skip(1),
     launcherPath: launcherPath,
     transport: _transport,
     clock: _clock,
     idleTimer: _createIdleTimer,
     startProcess: _startProcess,
     probePort: _probePort,
+    portOccupied: _portOccupied,
+    startupTimeout: _startupTimeout,
     resetBreaker: (url) => _policy.resetBreaker(url),
     clearBreakers: () => _policy.clearBreakers(),
     closeClient: _client.close,
@@ -157,7 +167,9 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
   Duration get matchDiscoveryDeadline =>
       DanmuRequestPolicy.discoveryDeadline(matchDeadline);
 
-  List<DanmuServer> get servers => List<DanmuServer>.unmodifiable(_servers);
+  List<DanmuServer> get servers => List<DanmuServer>.unmodifiable(
+    _servers.map((s) => (url: _lifecycle.endpointFor(s.url), label: s.label)),
+  );
 
   bool get isConfigured => _servers.isNotEmpty;
 
@@ -179,6 +191,12 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
   DanmakuOutboundProxyConfig get currentOutboundProxy =>
       _lifecycle.outboundProxy;
   bool get isManagedRunning => _lifecycle.isManagedRunning;
+  int? get activePort => _lifecycle.activePort;
+  bool get usingFallbackPort => _lifecycle.usingFallbackPort;
+  bool get unhardenedSidecarDetected => _lifecycle.unhardenedSidecarDetected;
+  bool get inFailureBackoff => _lifecycle.inFailureBackoff;
+  SidecarFailureKind get lastFailureKind => _lifecycle.lastFailureKind;
+  void clearFailureBackoff() => _lifecycle.clearFailureBackoff();
   bool get isRunningOrExternal => _lifecycle.isRunningOrExternal;
   String? get adminToken => _lifecycle.adminToken;
   String? get lastProxyWarningCode => _lifecycle.lastProxyWarningCode;
@@ -411,6 +429,7 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
         _servers.first.url,
         token,
       );
+      if (token != _lifecycle.adminToken) return _endpointSnapshotsOnly();
       return _buildMergedSnapshots(snap.sources);
     } on DanmuAdminCapabilityUnsupportedException {
       return _endpointSnapshotsOnly();
@@ -457,6 +476,7 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
     try {
       _policy.advanceGeneration();
       _policy.clearBreakers();
+      clearFailureBackoff();
 
       if (_lifecycle.isDisposed) {
         return const DanmuBreakerResetReport(
@@ -508,12 +528,21 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
         );
       }
 
+      // A legacy 404 is permission to restart only the child we queried.
+      DanmuBreakerResetReport superseded() => DanmuBreakerResetReport(
+        clientReset: true,
+        serverReset: false,
+        externalUntouched: state == SidecarLifecycleState.external,
+        statuses: _endpointSnapshotsOnly(),
+        warningCode: 'superseded',
+      );
       try {
         final snap = await _transport.resetManagedSourceBreakers(
           _servers.first.url,
           token,
           sourceKey: sourceKey,
         );
+        if (token != _lifecycle.adminToken) return superseded();
         return DanmuBreakerResetReport(
           clientReset: true,
           serverReset: true,
@@ -521,6 +550,7 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
           statuses: _buildMergedSnapshots(snap.sources),
         );
       } on DanmuAdminCapabilityUnsupportedException {
+        if (token != _lifecycle.adminToken) return superseded();
         final restarted = await _lifecycle.restartManagedProcess();
         final statuses = await fetchSourceHealthSnapshots();
         return DanmuBreakerResetReport(
@@ -532,6 +562,7 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
               restarted ? 'restarted_legacy_sidecar' : 'legacy_restart_failed',
         );
       } catch (err) {
+        if (token != _lifecycle.adminToken) return superseded();
         final statuses = await fetchSourceHealthSnapshots();
         return DanmuBreakerResetReport(
           clientReset: true,
@@ -549,7 +580,8 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
   Future<void> _syncManagedSourceOverridesOnLaunch(String adminToken) async {
     if (_servers.isEmpty || _managedSourceEnabledOverrides.isEmpty) return;
     final primary = _servers.first.url;
-    for (final entry in _managedSourceEnabledOverrides.entries) {
+    for (final entry in _managedSourceEnabledOverrides.entries.toList()) {
+      if (adminToken != _lifecycle.adminToken) return;
       try {
         await _transport.setManagedSourceEnabled(
           primary,

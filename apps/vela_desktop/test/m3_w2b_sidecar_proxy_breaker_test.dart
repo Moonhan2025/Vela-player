@@ -168,6 +168,208 @@ Future<Directory> _createFakeSidecarLayout() async {
 }
 
 void main() {
+  test('M4 late legacy admin 404 cannot restart a replacement on a new port', () async {
+    final dir = await _createFakeSidecarLayout();
+    addTearDown(() => dir.delete(recursive: true));
+    final resetSent = Completer<void>();
+    final reply = Completer<http.Response>();
+    var launches = 0;
+    final client = DanmuApiSidecarClient(
+      baseEndpoint: 'http://127.0.0.1:9321',
+      launcherPath: p.join(dir.path, 'start_danmu_api.ps1'),
+      httpClient: MockClient((req) async {
+        if (req.url.path.endsWith('/reset')) {
+          resetSent.complete();
+          return reply.future;
+        }
+        return http.Response('', 503);
+      }),
+      logSinkFactory: (_) => _MemoryLogSink(),
+      portOccupied: (_, port) async => port <= 9321 + launches,
+      probePort: () async => true,
+      processStarter: (exe, args, {workingDirectory, environment,
+          includeParentEnvironment = true}) async {
+        launches++;
+        return _FakeProcess();
+      },
+    );
+    addTearDown(client.dispose);
+    expect(await client.ensureSidecarAvailable(), isTrue);
+    expect(client.activePort, 9322);
+    final reset = client.resetBreakersAndReadBack();
+    await resetSent.future;
+    await client.stop();
+    expect(await client.ensureSidecarAvailable(), isTrue);
+    reply.complete(http.Response('', 404));
+    final report = await reset;
+    expect(launches, 2);
+    expect(client.activePort, 9323);
+    expect(report.serverReset, isFalse);
+  });
+
+  test('M4 routes cached bindings, admin and breaker to the selected port until stop', () async {
+    final dir = await _createFakeSidecarLayout();
+    addTearDown(() => dir.delete(recursive: true));
+    const primary = 'http://127.0.0.1:9321/token';
+    const active = 'http://127.0.0.1:9323/token';
+    const remote = 'https://remote.invalid';
+    final calls = <http.Request>[];
+    final binds = <(String, int)>[];
+    final children = <_FakeProcess>[];
+    var conflict = true;
+    final client = DanmuApiSidecarClient(
+      baseEndpoint: primary,
+      serverEndpoints: const [(url: remote, label: 'other')],
+      launcherPath: p.join(dir.path, 'start_danmu_api.ps1'),
+      circuitFailureThreshold: 1,
+      httpClient: MockClient((req) async {
+        if (req.url.path.endsWith('/favorite/list')) return http.Response('', 503);
+        calls.add(req);
+        if (req.url.path.contains('/_vela/admin/')) {
+          return http.Response('{"apiVersion":1,"sources":[]}', 200);
+        }
+        return http.Response('{}', req.url.path.endsWith('/comment/7') ? 503 : 200);
+      }),
+      logSinkFactory: (_) => _MemoryLogSink(),
+      portOccupied: (host, port) async {
+        binds.add((host.address, port));
+        return conflict && ((host == InternetAddress.loopbackIPv4 && port == 9321) ||
+            (host == InternetAddress.loopbackIPv6 && port == 9322));
+      },
+      probePort: () async => true,
+      processStarter: (exe, args, {workingDirectory, environment,
+          includeParentEnvironment = true}) async {
+        final child = _FakeProcess();
+        children.add(child);
+        return child;
+      },
+    );
+    addTearDown(client.dispose);
+    await client.setManagedSourceEnabled('sample', false);
+    expect(await client.ensureSidecarAvailable(), isTrue);
+    expect(client.activePort, 9323);
+    expect(client.usingFallbackPort, isTrue);
+    expect(client.unhardenedSidecarDetected, isTrue);
+    expect(client.servers.first.url, active);
+    expect(binds, [
+      for (final port in [9321, 9322, 9323]) ...[('127.0.0.1', port), ('::1', port)],
+    ]);
+    await client.searchAnime('Orbit');
+    await client.matchAndFetch(sourceId: 'test', fileName: 'Orbit 01.mkv');
+    await client.fetchBangumiEpisodes('42', server: primary);
+    await client.fetchCommentsByDirectUrl('https://www.bilibili.com/video/BV1xx411c7mD',
+        sourceId: 'test');
+    await client.fetchCommentsByEpisodeId(7, sourceId: 'test', server: '$primary/');
+    expect(client.isServerCircuitOpen(primary), isTrue);
+    expect(client.isServerCircuitOpen(active), isTrue);
+    final health = await client.fetchSourceHealthSnapshots();
+    expect(health.first.displayName, contains('9323'));
+    expect(health.first.consecutiveFailures, 1);
+    expect((await client.resetBreakersAndReadBack()).serverReset, isTrue);
+    expect(client.isServerCircuitOpen(active), isFalse);
+    expect(calls.any((req) => req.url.host == 'remote.invalid'), isTrue);
+    final local = calls.where((r) => r.url.host != 'remote.invalid');
+    expect(local.map((r) => r.url.port), everyElement(9323));
+    expect(local.map((r) => r.url.path), containsAll([
+      '/token/api/v2/search/anime', '/token/api/v2/match',
+      '/token/api/v2/bangumi/42', '/token/api/v2/comment/7', '/token/api/v2/comment',
+      '/token/_vela/admin/sources/toggle', '/token/_vela/admin/sources',
+      '/token/_vela/admin/sources/reset',
+    ]));
+    for (final req in calls) {
+      expect(req.headers['X-Vela-Admin-Token'],
+          req.url.path.contains('/_vela/admin/') ? client.adminToken : null);
+    }
+    await client.stop();
+    expect(client.servers.first.url, primary);
+    expect(client.activePort, isNull);
+    conflict = false;
+    await File(p.join(dir.path, 'danmu_api', 'server.js')).writeAsString(
+      "const proxyEnabled = process.env.DANMU_API_ENABLE_PROXY === '1';",
+    );
+    expect(await client.ensureSidecarAvailable(), isTrue);
+    expect(client.activePort, 9321);
+    expect(client.usingFallbackPort, isFalse);
+    expect(client.unhardenedSidecarDetected, isFalse);
+    children.last.completeExit(1);
+    await pumpEventQueue();
+    expect(client.activePort, isNull);
+    expect(client.lastFailureKind, SidecarFailureKind.processExit);
+    expect(await client.ensureSidecarAvailable(), isFalse);
+    expect(children, hasLength(2));
+  });
+
+  test('M4 full range uses OS allocation, rejects first IPv6 collision, then times out', () async {
+    final dir = await _createFakeSidecarLayout();
+    addTearDown(() => dir.delete(recursive: true));
+    final ephemeral = <int>[];
+    String? selected;
+    final process = _FakeProcess();
+    final client = DanmuApiSidecarClient(
+      baseEndpoint: 'http://127.0.0.1:9321',
+      launcherPath: p.join(dir.path, 'start_danmu_api.ps1'),
+      httpClient: MockClient((_) async => http.Response('', 503)),
+      logSinkFactory: (_) => _MemoryLogSink(),
+      portOccupied: (host, port) async {
+        if (port >= 9321 && port <= 9340) return true;
+        if (host == InternetAddress.loopbackIPv4) return false;
+        ephemeral.add(port);
+        return ephemeral.length == 1;
+      },
+      startupTimeout: const Duration(milliseconds: 20),
+      probePort: () async => false,
+      processStarter: (exe, args, {workingDirectory, environment,
+          includeParentEnvironment = true}) async {
+        selected = environment!['DANMU_API_PORT'];
+        return process;
+      },
+    );
+    addTearDown(client.dispose);
+    expect(await client.ensureSidecarAvailable(), isFalse);
+    expect(ephemeral, hasLength(2));
+    expect(selected, ephemeral.last.toString());
+    expect(await process.exitCode, 0);
+    expect(client.lastFailureKind, SidecarFailureKind.timeout);
+    expect(client.inFailureBackoff, isTrue);
+    expect(client.adminToken, isNull);
+  });
+
+  for (final race in [false, true]) {
+    test(race ? 'M4 EADDRINUSE on launch reselects once' :
+        'M4 IPv6-only foreign listener is not an external API', () async {
+      final dir = await _createFakeSidecarLayout();
+      addTearDown(() => dir.delete(recursive: true));
+      final children = <_FakeProcess>[];
+      final ports = <String?>[];
+      final client = DanmuApiSidecarClient(
+        baseEndpoint: 'http://127.0.0.1:9321/token',
+        launcherPath: p.join(dir.path, 'start_danmu_api.ps1'),
+        httpClient: MockClient((_) async => http.Response('', 503)),
+        logSinkFactory: (_) => _MemoryLogSink(),
+        portOccupied: (host, port) async =>
+            !race && host == InternetAddress.loopbackIPv6 && port == 9321,
+        probePort: () async => !race || children.length > 1,
+        processStarter: (exe, args, {workingDirectory, environment,
+            includeParentEnvironment = true}) async {
+          final child = _FakeProcess();
+          children.add(child);
+          ports.add(environment?['DANMU_API_PORT']);
+          if (race && children.length == 1) {
+            Timer.run(() {
+              child.emitStderr('listen EADDRINUSE :::9321\n');
+              child.completeExit(1);
+            });
+          }
+          return child;
+        },
+      );
+      addTearDown(client.dispose);
+      expect(await client.ensureSidecarAvailable(), isTrue);
+      expect(client.state, SidecarLifecycleState.running);
+      expect(ports, [if (race) '9321', '9322']);
+    });
+  }
+
   group('M3 W2B Direct URL Policy & Transport', () {
     test('rejects unallowed/SSRF/local URLs before any HTTP or sidecar wake',
         () async {
@@ -315,6 +517,7 @@ void main() {
       final client = DanmuApiSidecarClient(
         baseEndpoint: 'http://127.0.0.1:9321',
         launcherPath: p.join(dir.path, 'start_danmu_api.ps1'),
+        httpClient: MockClient((_) async => http.Response('', 503)),
         initialOutboundProxy: DanmakuOutboundProxyConfig.defaults,
         parentEnvironmentOverride: const <String, String>{
           'HTTP_PROXY': 'http://inherited:secret@proxy.bad:7897',
@@ -360,6 +563,8 @@ void main() {
       expect(env['All_Proxy'], '');
       expect(env['ALL_PROXY'], '');
       expect(env['PROXY_URL'], '');
+      expect(env['DANMU_API_HOST'], '127.0.0.1');
+      expect(env['DANMU_API_PORT'], '9321');
       expect(env['proxy_url'], '');
       expect(env['NO_PROXY'], '127.0.0.1,localhost,::1');
       expect(env['DANMU_API_ENABLE_PROXY'], '0');
@@ -381,6 +586,7 @@ void main() {
       final client = DanmuApiSidecarClient(
         baseEndpoint: 'http://127.0.0.1:9321',
         launcherPath: p.join(dir.path, 'start_danmu_api.ps1'),
+        httpClient: MockClient((_) async => http.Response('', 503)),
         processStarter: (
           exe,
           args, {
@@ -471,7 +677,7 @@ void main() {
         baseEndpoint: 'http://127.0.0.1:9321',
         httpClient: MockClient((req) async {
           if (req.url.path == '/api/v2/favorite/list') {
-            return http.Response('{}', 200);
+            return http.Response('{"favorites":[]}', 200);
           }
           return http.Response('{}', 404);
         }),
@@ -816,7 +1022,7 @@ HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settin
             return http.Response('{}', 200);
           }
           if (req.url.path == '/api/v2/favorite/list') {
-            return http.Response('{}', 200);
+            return http.Response('{"favorites":[]}', 200);
           }
           return http.Response('err', 503);
         }),
