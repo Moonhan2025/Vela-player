@@ -6,11 +6,11 @@
   <img alt="Vela" src="docs/assets/wordmark-dark.svg" width="100%">
 </picture>
 
-为本地看番打造的 Windows 播放器：认剧集，不认文件名。原生 mpv / Vulkan 渲染，进度、弹幕与画质始终跟着这一集走。
+在 Windows 上按系列整理本地和远程番剧，接着上次的进度看。视频由 mpv / Vulkan 播放，弹幕和画质偏好按集保存。
 
-**[安装器](https://github.com/Moonhan2025/Vela-player/releases/download/v0.10.8/Vela-Setup-m5.exe)** &nbsp;·&nbsp; **[便携包](https://github.com/Moonhan2025/Vela-player/releases/download/v0.10.8/Vela-m5-portable.zip)** &nbsp;·&nbsp; [Release v0.10.8](https://github.com/Moonhan2025/Vela-player/releases/tag/v0.10.8) &nbsp;·&nbsp; [Changelog](CHANGELOG.md) &nbsp;·&nbsp; [License](LICENSE)
+**[安装器](https://github.com/Moonhan2025/Vela-player/releases/download/v1.0.0/Vela-Setup-1.0.0.exe)** &nbsp;·&nbsp; **[便携包](https://github.com/Moonhan2025/Vela-player/releases/download/v1.0.0/Vela-1.0.0-portable.zip)** &nbsp;·&nbsp; [Release v1.0.0](https://github.com/Moonhan2025/Vela-player/releases/tag/v1.0.0) &nbsp;·&nbsp; [Changelog](CHANGELOG.md) &nbsp;·&nbsp; [License](LICENSE)
 
-<sub>v0.10.8 &nbsp;·&nbsp; Windows 10 / 11 x64 &nbsp;·&nbsp; 需要 Vulkan 显卡驱动 &nbsp;·&nbsp; 免管理员安装</sub>
+<sub>v1.0.0 &nbsp;·&nbsp; Windows 10 / 11 x64 &nbsp;·&nbsp; 需要 Vulkan 显卡驱动 &nbsp;·&nbsp; 免管理员安装</sub>
 
 </div>
 
@@ -22,29 +22,25 @@
 
 ## 核心体验
 
-**认剧集，不认文件名。**
-Vela 用文件前 16 MiB 的内容哈希（与弹弹play 同方案）认出这一集。之后无论改名、挪文件夹，还是从 WEB 洗版到 BDRip、换了压制组，都能按已确认的 Bangumi 条目或同一季的集号精准接上；跨季与 SP 一律不猜。
+**把自己的片源放进同一个番剧库。**
+在「片源」中添加本地目录或连接 WebDAV、Emby、Jellyfin。用 Ctrl+K 搜索番剧和片源，按季选集，或在首页「继续观看」。Emby、Jellyfin 需要原片直放，暂不支持服务端转码或烧录字幕。
 
-```text
-[ANi] 化物語 - 12 [1080P][WEB].mkv
-  ↓ 改名、挪进新文件夹，或换压制组洗版
-[VCB-Studio] 化物語 [12][Ma10p_1080p].mkv    进度、画质档位与弹幕照旧
-```
+Vela 会结合本地文件前 16 MiB 的内容哈希、已确认的 Bangumi 条目、系列和集号来判断进度能否继承。
 
 中英混拼、别名繁杂的番名也能对上 Bangumi 中文名与官方封面；万一认错，在主页海报上右键，即可按整个系列修正。
 
 **弹幕永存，满屏也有秩序。**
-本地弹幕即开即出，远端多个来源在后台陆续补齐，并自动对齐彼此的时间轴。三层去重与刷屏折叠（`×N`）让高能段落依然可读，你发出的弹幕永远不会被合并。离线简繁转换、关键词 / 正则屏蔽、一键剧透防火墙与高能波峰直跳一应俱全；每一集的弹幕绑定都会被记住，下次打开直接加载。
+Vela 优先加载已保存的弹幕。自动匹配会核对篇章和集号，主来源稀疏时尝试从另一个来源补齐同一集。按 Ctrl+D 可手动选番或通过支持的视频链接导入。弹幕源的编号与 Bangumi 条目分别保存。
 
 **原画直通，按需越级。**
 默认原画直出，不强加任何滤镜。任何支持 Vulkan 的显卡都能开启去色带、锐化、色彩微调与 HDR 色调映射，或挂载自备 `.glsl` 着色器。NVIDIA RTX 用户可从官方源按需安装 AnimeJaNai 超分与 RIFE 补帧，组件可存放在任意磁盘；在「原画 / 超分 / 补帧 / 双擎」之外还能自由扩展画质槽，开启补帧时自动匹配音画同步。按住 <kbd>C</kbd> 随时对比原画，片源超出范围或组件缺失时自动退回原画。
 
 **开得快，看得静。**
-验证过的机器再次打开即刻可用；开启「跳过启动动画」后，复启到主页的总耗时实测 439.6 ms。主页铺着一层静止的黑曜石暗码底纹，最近观看以竖版海报呈现，最大化后展开为 `5×2` 海报墙。点开任意一集，整个页面像影院熄灯一样暗下，首帧就绪后再揭幕。拖入单集、多选几集或整个文件夹，都会排成自然序连播并跳过 NCOP / NCED 等非正片。原生 WASAPI 音频、双字幕、拔耳机或锁屏自动暂停、中文输入法下快捷键不弹候选框；不看弹幕时后台服务不常驻，安装版更新静默完成并自动重启。
+首页以海报展示最近添加与继续观看的番剧。选集时可以分开查看正片、特别篇和 OVA。画面、音频、字幕和弹幕都能在控制中心调整。
 
 ## 设计取舍
 
-- **不内置片源站点抓取规则。** 当前版本面向你自己的本地文件；将来的规则源接口也不会内置盗版或灰区站点。
+- **不内置片源站点抓取规则。** 可以使用自己的本地目录和媒体服务器。
 - **不随包分发 AI 模型与闭源运行时。** AnimeJaNai / RIFE 模型与 TensorRT / CUDA 运行库不进安装包，默认原画直通——体积可控，行为可预期。
 - **视频走独立原生窗口 + Vulkan。** Flutter 纹理共享在 Windows 下与 TensorRT 的 CUDA 上下文冲突，因此由独立原生窗口承接 `libmpv`，界面作为透明层叠在上方；代价是显卡驱动必须支持 Vulkan。
 - **弹幕聚合隔离在独立进程。** `danmu_api`（AGPL-3.0）作为独立进程运行，仅经本机 HTTP 通信，不与主程序混编，空闲或退回主页后自动关闭。
@@ -52,23 +48,14 @@ Vela 用文件前 16 MiB 的内容哈希（与弹弹play 同方案）认出这�
 
 ## 演进路线
 
-| | Stage 1 · v0.x — 已交付（当前 v0.10.8） | Stage 2 · v1.0+ — 规划中 |
-| :--- | :--- | :--- |
-| 片源 | 本地文件与文件夹，自然序连播并自动跳过非正片 | 私有云 / NAS（WebDAV、SMB、Emby、Jellyfin）、正版直链与开放的社区规则源 |
-| 剧集与弹幕 | 内容哈希认剧集与洗版继承、混拼番名识别、按系列手动修正 Bangumi；多源弹幕对齐、去重与屏蔽 | 统一元数据枢纽，自发弹幕跨设备同步 |
-| 画质 | 原画直通与纯 Vulkan 后处理；可选 AI 超分 / 补帧，组件可存放在任意磁盘 | 按实测帧耗时自动推荐画质档位 |
-| 播放 | 原生 Vulkan 渲染、原生 WASAPI 音频、双字幕、拔耳机 / 锁屏自动暂停 | 同一内核延伸至更多平台 |
-| 日常 | 黑曜石暗码主页、`5×2` 海报墙、影院熄灯转场、<kbd>Ctrl</kbd>+<kbd>K</kbd> 命令面板、配置一键脱敏备份、静默更新、极速冷启动 | 可自定义的主页与导航 |
-| 平台 | Windows 10 / 11 x64 | 逐步走向 macOS、Linux 与移动端 |
-
-完整蓝图见 [docs/ROADMAP.md](docs/ROADMAP.md)。
+v1.0 已提供统一番剧库、远程片源、跨季连播和离线弹幕。完整蓝图见 [docs/ROADMAP.md](docs/ROADMAP.md)。
 
 ## 下载与上手
 
 | 文件 | 大小 | 说明 |
 | :--- | ---: | :--- |
-| [`Vela-Setup-m5.exe`](https://github.com/Moonhan2025/Vela-player/releases/download/v0.10.8/Vela-Setup-m5.exe) | 68.0 MB | 推荐。免管理员，支持可选文件关联与原地更新 |
-| [`Vela-m5-portable.zip`](https://github.com/Moonhan2025/Vela-player/releases/download/v0.10.8/Vela-m5-portable.zip) | 100.7 MB | 便携版，解压即用，不写注册表 |
+| [`Vela-Setup-1.0.0.exe`](https://github.com/Moonhan2025/Vela-player/releases/download/v1.0.0/Vela-Setup-1.0.0.exe) | 69.23 MiB | 推荐。免管理员，支持可选文件关联与原地更新 |
+| [`Vela-1.0.0-portable.zip`](https://github.com/Moonhan2025/Vela-player/releases/download/v1.0.0/Vela-1.0.0-portable.zip) | 102.27 MiB | 便携版，解压即用，不写注册表 |
 
 | 系统要求 | |
 | :--- | :--- |
@@ -89,21 +76,23 @@ Vela 用文件前 16 MiB 的内容哈希（与弹弹play 同方案）认出这�
 **SHA256**
 
 ```text
-a272af88f24c214c1bdfa91edf92707de3488134b05b36d14cb8f1b26b79feca  Vela-Setup-m5.exe  71,353,645 bytes
-79bc978230b28494288c87f53f2c2b83ce6bf9c1eb7e0f2a14e1b3b34054a76e  Vela-m5-portable.zip  105,609,562 bytes
+7923440dbb1bb7f1e7b9cdbc4b79b968c4709449e1114e2a65a8c187e3489a35  Vela-Setup-1.0.0.exe  72,590,893 bytes
+ac6efbe2859f269f9895f9c7e250de9b76b2fdd704b14b6f25c12a678e441a41  Vela-1.0.0-portable.zip  107,235,787 bytes
 ```
 
-可用 `Get-FileHash .\Vela-Setup-m5.exe -Algorithm SHA256` 校验，或对照 Release 附带的 `SHA256SUMS.txt`。
+可用 `Get-FileHash .\Vela-Setup-1.0.0.exe -Algorithm SHA256` 校验，或对照 Release 附带的 `SHA256SUMS.txt`。
 
 **安装与更新**
 
-- 安装器尚未代码签名，SmartScreen 会提示“未知发布者”：选择「更多信息 → 仍要运行」即可。
-- 默认安装到 `%LOCALAPPDATA%\Programs\Vela`，仅写入当前用户级 `HKCU` 注册表项，卸载时完整清理快捷方式与关联项。
+- 安装器尚未代码签名。下载后请核对来源和文件摘要。
+- 默认安装到 `%LOCALAPPDATA%\Programs\Vela`，使用当前用户级 `HKCU` 注册表项。原版安装器在干净 Windows 环境下的安装、升级、文件关联和卸载流程尚未完整实测。
 - 观看记录、弹幕绑定与自发弹幕保存在 `%LOCALAPPDATA%\Vela`；便携版同样使用此目录，卸载与原地更新均不会删除。
 - 支持应用内检查更新与原地升级（含实验版通道），升级前强制校验 `SHA256SUMS.txt`。
 
 **已知限制**
 
+- 便携版原地升级后首次启动可能短暂无响应，请稍候。
+- 旧版安装目录里可能保留旧弹幕脚本及历史，新版默认不会加载这些脚本。若旧记录的海报有误，可在番剧卡片上手动修正。
 - 仅有 Microsoft Basic Display 的虚拟机或无 Vulkan 驱动的老机器无法播放。
 - 弹幕源可用性取决于网络；开启「低内存模式」后开播不自动匹配弹幕，手动搜索时才启动后台服务。
 - AI 超分 / 补帧依赖外部 AnimeJaNai 运行时，需在控制中心按需下载官方包或导入本地目录。
@@ -116,7 +105,7 @@ a272af88f24c214c1bdfa91edf92707de3488134b05b36d14cb8f1b26b79feca  Vela-Setup-m5.
 
 ## 开发者
 
-本页的源码和文档链接随当前分支或标签切换。查看正式发布版请选 `v0.10.8`，参与开发请先阅读 [贡献指南](CONTRIBUTING.md)。`main` 保留 Stage 0 的 uosc / Lua 插件栈作为历史参考。
+本页的源码和文档链接随当前分支或标签切换。查看正式发布版请选 `v1.0.0`，参与开发请先阅读 [贡献指南](CONTRIBUTING.md)。`main` 保留 Stage 0 的 uosc / Lua 插件栈作为历史参考。
 
 <details>
 <summary><b>技术架构</b></summary>
@@ -131,7 +120,7 @@ a272af88f24c214c1bdfa91edf92707de3488134b05b36d14cb8f1b26b79feca  Vela-Setup-m5.
 
 | 模块 | 实现 |
 | :--- | :--- |
-| 桌面外壳 | `apps/vela_desktop`：居中底栏、透明顶栏、分栏控制中心与极简主页（预留 `HomeLandingSlot` Stage 2 插槽）；`ShortcutCoordinator` / `EnhancementCoordinator` / `AudioCoordinator` / `HomeShelfCoordinator` 独立 `ValueNotifier` 局部刷新；诊断入口 <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>D</kbd>。 |
+| 桌面外壳 | `apps/vela_desktop`：居中底栏、透明顶栏、分栏控制中心与番剧库工作区；`ShortcutCoordinator` / `EnhancementCoordinator` / `AudioCoordinator` / `HomeShelfCoordinator` 独立 `ValueNotifier` 局部刷新；诊断入口 <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>D</kbd>。 |
 | 视频宿主与平台 | 独立 Win32 `wid` 窗口承接 `libmpv`（`vo=gpu-next`、`gpu-api=vulkan`、`hwdec=nvdec`），Flutter 只绘制透明叠层；`main.cpp` 单实例 `CreateMutexW` + UTF-8 回环转发、主线程 `SetThreadExecutionState` 防息屏与 `Win32ImeGuard`。见 [ADR-001 / AGENTS.md](AGENTS.md)。 |
 | 画质引擎 | 默认四档 + 最多 5 个自定义扩展槽；纯 Vulkan / `.glsl` 后处理带基线快照还原；AnimeJaNai 3.12.5 官方源增量下载与本地自备运行时只读预检、RIFE 音画同步自动切换，异常安全回落原画。 |
 | 音频与字幕 | 原生 `libmpv` / WASAPI 音频管线（设备延迟记忆、10 段 EQ、夜间均衡、独占与源码直通互斥）；双字幕、`Fonts/` 字体目录与 Windows 分号分隔 `sub-file-paths` 自动扫描。 |
@@ -170,6 +159,7 @@ flutter analyze
 flutter test
 
 # 打包静态预检
+cd ../..
 pwsh -NoProfile -File packaging/package_windows.ps1 -PlanOnly
 ```
 
@@ -198,8 +188,22 @@ Vela 主仓库代码以 **MIT** 授权。`danmu_api` 以 **AGPL-3.0** 作为独�
 
 </details>
 
+## 贡献者
+
+<p>
+  <a href="https://github.com/Moonhan2025"><img src="docs/assets/contributors/moonhan2025.svg" width="64" height="64" alt="Moonhan2025" title="Moonhan2025 · 开发与维护"></a>
+  <a href="https://gemini.google.com/"><img src="docs/assets/contributors/gemini.svg" width="64" height="64" alt="Gemini" title="Google Gemini · AI 协作"></a>
+  <a href="https://chatgpt.com/"><img src="docs/assets/contributors/chatgpt.svg" width="64" height="64" alt="ChatGPT" title="OpenAI ChatGPT · AI 协作"></a>
+</p>
+
+Vela 由 **[Moonhan2025](https://github.com/Moonhan2025)** 开发和维护，**[Gemini](https://gemini.google.com/)**（Google）与 **[ChatGPT](https://chatgpt.com/)**（OpenAI）协助开发和代码审查。感谢每一位参与实机测试、提交问题和贡献代码的朋友！
+
+## 致谢
+
+感谢提供测试环境的学校和参与试用的同学，也感谢以下开源项目及其维护者。
+
 <details>
-<summary><b>致谢</b></summary>
+<summary><b>开源项目与技术致谢</b></summary>
 
 <br>
 
@@ -209,7 +213,6 @@ Vela 主仓库代码以 **MIT** 授权。`danmu_api` 以 **AGPL-3.0** 作为独�
 - **[OpenCC](https://github.com/BYVoid/OpenCC)**（Apache-2.0）—— 离线简繁转换字符映射表；**7-Zip LZMA SDK (`7zr.exe`)**（Public Domain）—— 官方源组件的合规解包。
 - **[uosc](https://github.com/tomasklaen/uosc) / [uosc_danmaku](https://github.com/Tony15246/uosc_danmaku) / [thumbfast](https://github.com/po5/thumbfast)** —— Stage 0 的 B 站风 UI 与经典弹幕渲染；**[mpv.net](https://github.com/stax76/mpv.net)** —— 交互参考。
 - **[danmu_api](https://github.com/huangxd-/danmu_api)**（AGPL-3.0）及 **[弹弹play](https://www.dandanplay.com/)、[Bangumi](https://bgm.tv/)、[animeko](https://github.com/open-ani/animeko)** 等上游源 / API —— 弹幕与元数据聚合，在独立进程中运行。
-- **参与实机测试与反馈的同学、学校环境与社区贡献者** —— 让这些问题能被看见并修掉。
 
 致谢不替代许可。完整许可、修改清单与源码边界见 [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) 与 [UPSTREAM.md](UPSTREAM.md)。
 
