@@ -86,7 +86,10 @@ void main() {
     var probes = 0;
     final client = DanmuApiSidecarClient(
       baseEndpoint: 'http://sidecar.test',
-      httpClient: MockClient((request) async => http.Response('', 500)),
+      httpClient: MockClient((request) async {
+        probes++;
+        return http.Response('{"animes":[]}', 200);
+      }),
       probePort: () async {
         probes++;
         return true;

@@ -239,7 +239,7 @@ void main() {
 
       await controller.openMediaItem(_item, showToast: false);
       await _waitFor(
-        () => controller.activeToast?.title == '未自动匹配到弹幕',
+        () => controller.activeToast?.title == '弹幕服务启动失败',
       );
       await pumpEventQueue();
 
@@ -249,7 +249,7 @@ void main() {
       expect(pipeline.applyRemoteCalls, 0);
       // The launch failure stays visible as a warning instead of a dialog.
       expect(controller.activeToast?.kind, VelaToastKind.warning);
-      expect(controller.activeToast?.subtitle, contains('未找到侧车启动器'));
+      expect(controller.activeToast?.subtitle, '弹幕服务未就绪，请稍后重试');
     });
 
     test('a sidecar that never became reachable is not prompted', () async {
@@ -268,7 +268,7 @@ void main() {
 
       await controller.openMediaItem(_item, showToast: false);
       await _waitFor(
-        () => controller.activeToast?.title == '未自动匹配到弹幕',
+        () => controller.activeToast?.title == '弹幕服务启动失败',
       );
       await pumpEventQueue();
       await Future<void>.delayed(const Duration(milliseconds: 50));
@@ -276,7 +276,7 @@ void main() {
       expect(controller.danmakuSearchPromptVersion, 0,
           reason: 'an unreachable sidecar must never pop the search dialog');
       expect(controller.lastSearchPromptAuto, isFalse);
-      expect(controller.activeToast?.subtitle, isNull);
+      expect(controller.activeToast?.subtitle, '弹幕服务未就绪，请稍后重试');
     });
   });
 }

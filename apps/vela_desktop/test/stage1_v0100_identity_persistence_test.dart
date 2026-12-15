@@ -21,7 +21,7 @@ const _hashB = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
 const _hashC = 'cccccccccccccccccccccccccccccccc';
 const _hashD = 'dddddddddddddddddddddddddddddddd';
 
-final _openedAt = DateTime(2026, 12, 1, 10);
+final _openedAt = DateTime.now().subtract(const Duration(days: 1));
 
 MediaEpisodeIdentity _identity({
   String? hash,

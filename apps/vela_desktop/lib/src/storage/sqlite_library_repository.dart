@@ -191,7 +191,7 @@ final class SqliteLibraryRepository implements LibraryM4Repository, LibraryDataR
       final t = tx as _Transaction;
       final guard = await t._matchGuard(onlySeries: canonicalId);
       final root = guard.engine.resolveSeries(canonicalId);
-      if (guard.manual.contains(root) || guard.titles.contains(root)) return false;
+      if (guard.manual.contains(root)) return false;
       final rows = await t._query(
         'SELECT cover_uri, external_ids FROM library_series WHERE canonical_id=?',
         [canonicalId],
