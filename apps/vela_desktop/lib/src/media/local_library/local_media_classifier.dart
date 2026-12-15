@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/foundation.dart' show immutable;
 import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
@@ -77,6 +79,7 @@ final class LocalMediaClassifier {
     caseSensitive: false,
   );
   static final _releaseRange = RegExp(r'\[\d{1,3}-\d{1,3}\]');
+  static final _subtitleSuffix = RegExp(r'\[(?:CHS|CHT|GB|BIG5)\]$', caseSensitive: false);
   static final RegExp _whitespace = RegExp(r'\s+', unicode: true);
   static final RegExp _unsafeAssign = RegExp(
     r'(?:password|token|cookies?|secret|api[-_]?key|authorization)\s*[:=/]'
@@ -112,7 +115,14 @@ final class LocalMediaClassifier {
       );
       _parent = parent;
     }
-    final folderHints = _hints;
+    var folderHints = _hints;
+    if (folderHints.isSpecial && !claims.isSpecialOrExtra &&
+        !feature.isNonMainFeature && claims.episodeNumber != null &&
+        claims.claimedResolution != null && stem.startsWith('[') &&
+        stem == p.basename(parent) && _subtitleSuffix.hasMatch(stem)) {
+      folderHints = _matchingOvaRelease(parent, stem, p.extension(fileName),
+          claims.episodeNumber!) ?? folderHints;
+    }
 
     final isSpecial =
         claims.isSpecialOrExtra ||
@@ -214,6 +224,48 @@ final class LocalMediaClassifier {
   static String _flatSeriesId(String title) {
     final key = MediaTitleSanitizer.normalizeSeriesGroupKey(title);
     return 'local_series_${deriveThumbnailCacheKey(key.isEmpty ? title : key)}';
+  }
+
+  // A subtitle variant in Series/OVA/<single release> can duplicate an
+  // episode in Series/<arc>/<bundle>. Require the exact group, title, specs
+  // and episode on disk so discovery order cannot create a second identity.
+  _FolderHints? _matchingOvaRelease(
+    String parent, String stem, String extension, int episode,
+  ) {
+    final ova = p.dirname(parent);
+    if (p.basename(ova).toLowerCase() != 'ova') return null;
+    final series = p.dirname(ova);
+    final root = localPathKey(_rootPath);
+    final key = localPathKey(series);
+    if (key == root || !isSameOrSubPathKey(key, root)) return null;
+    final original = stem.replaceFirst(_subtitleSuffix, '');
+    final number = RegExp('\\[0*$episode\\]');
+    if (number.allMatches(original).length != 1) return null;
+    final bundle = original.replaceFirst(number, '');
+    _FolderHints? match;
+    try {
+      for (final arc in Directory(series).listSync(followLinks: false)) {
+        if (arc is! Directory || _specialFolder.hasMatch(p.basename(arc.path))) {
+          continue;
+        }
+        final dir = p.join(arc.path, bundle);
+        if (FileSystemEntity.typeSync(dir, followLinks: false) !=
+            FileSystemEntityType.directory) {
+          continue;
+        }
+        final file = p.join(dir, '$original$extension');
+        if (FileSystemEntity.typeSync(file, followLinks: false) !=
+            FileSystemEntityType.file) {
+          continue;
+        }
+        if (match != null) return null;
+        match = _inspectParentFolders(filePath: file, rootPath: _rootPath);
+        if (match.isSpecial) return null;
+      }
+    } on FileSystemException {
+      return null;
+    }
+    return match;
   }
 
   static _FolderHints _inspectParentFolders({

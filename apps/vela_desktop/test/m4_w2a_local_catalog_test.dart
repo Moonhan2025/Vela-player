@@ -11,6 +11,37 @@ LocalClassifiedMedia classify(String path, {String root = 'media'}) =>
     LocalMediaClassifier.classify(filePath: '$root/$path.mkv', rootPath: root);
 
 void main() {
+  test('W4 numbered OVA release joins only a unique matching main episode', () async {
+    final root = await Directory.systemTemp.createTemp('vela_ova_');
+    addTearDown(() => root.delete(recursive: true));
+    const title = '[Group] Racing - Road to the Top';
+    const tags = '[Webrip][1080P][HEVC_AAC]';
+    const episode = '$title [02]$tags';
+    const bundle = '$title $tags';
+    const variant = '$episode[CHS]';
+    LocalClassifiedMedia row(String path) => classify(path, root: root.path);
+    Future<void> create(String path) async {
+      await File('${root.path}/$path.mkv').create(recursive: true);
+    }
+
+    const copy = 'Series/OVA/$variant/$variant';
+    const main = 'Series/Arc/$bundle/$episode';
+    await create(copy);
+    await create('Other/Arc/$bundle/$episode');
+    await create('Series/Arc/$bundle/$title [01]$tags');
+    expect(row(copy).isSpecial, isTrue);
+    await create(main);
+    final alternate = row(copy);
+    expect(alternate.episodeKey, 's01e02');
+    expect(alternate.isSpecial, isFalse);
+    expect(alternate.seriesCanonicalId, row(main).seriesCanonicalId);
+    expect(alternate.seriesDisplayTitle, row(main).seriesDisplayTitle);
+    expect(alternate.providerItemId, isNot(row(main).providerItemId));
+    expect(row('Series/OVA/$variant/SP02').isSpecial, isTrue);
+    await create('Series/Another/$bundle/$episode');
+    expect(row(copy).isSpecial, isTrue);
+  });
+
   test('W4 compound extras share their parent and stay special', () {
     for (final name in ['特典映像', 'NCOP&NCED', 'SP＆OVA', 'SP+PV', 'NCOP_NCED']) {
       final row = classify('Series/$name/01');
