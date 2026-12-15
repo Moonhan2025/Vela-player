@@ -9,7 +9,7 @@ import '../media/local_file_media_source_provider.dart';
 import '../startup/dropped_folder_scanner.dart';
 import 'home_shelf_coordinator.dart';
 
-/// Owns the local episode queue and the watch history for the playback session.
+/// Owns the episode queue and the watch history for the playback session.
 class PlaybackQueueCoordinator {
   PlaybackQueueCoordinator({
     required this.historyStore,
@@ -18,6 +18,7 @@ class PlaybackQueueCoordinator {
     required Future<void> Function(
       MediaItem item, {bool showToast, RecentWatchEntry? recent, PlaybackQueue? localQueue}
     ) openMedia,
+    this._openLogicalEpisode,
     required this._isOpeningBlocked,
     required this._hasCurrentMedia,
     required this._attachDroppedFiles,
@@ -44,6 +45,9 @@ class PlaybackQueueCoordinator {
   final Future<void> Function(
     MediaItem item, {bool showToast, RecentWatchEntry? recent, PlaybackQueue? localQueue}
   ) _openMediaItem;
+  final Future<void> Function(
+    LogicalEpisodeKey, {required bool showToast, required bool automatic}
+  )? _openLogicalEpisode;
   final bool Function() _isOpeningBlocked;
   final bool Function(int) _hasCurrentMedia;
   final Future<void> Function(List<String>, List<String>, List<String>, int)
@@ -107,12 +111,15 @@ class PlaybackQueueCoordinator {
     _queue.value = const PlaybackQueue.empty();
   }
 
+  bool get isLibraryQueue => _queue.value.current?.logicalEpisodeKey != null;
+
   bool get hasPreviousLocalEpisode => _queue.value.hasPrevious;
   bool get hasNextLocalEpisode => _queue.value.hasNext;
   String? get previousLocalEpisodeTitle => _title(_queue.value.previous);
   String? get nextLocalEpisodeTitle => _title(_queue.value.next);
 
   String? _title(PlaybackQueueEntry? entry) {
+    if (entry?.logicalEpisodeKey != null) return entry!.item.displayTitle;
     final path = entry?.localPath;
     return path == null ? entry?.item.displayTitle : p.basenameWithoutExtension(path);
   }
@@ -120,7 +127,9 @@ class PlaybackQueueCoordinator {
   /// Keep provider identity and metadata when refreshing local history.
   PlaybackQueue localQueueSnapshot() {
     final queue = _queue.value;
-    if (queue.isEmpty) return queue;
+    // Library duration and identity belong to the resolved episode, not to
+    // the last file version seen by local history.
+    if (queue.isEmpty || isLibraryQueue) return queue;
     return PlaybackQueue(
       entries: queue.entries.map((entry) {
         final path = entry.localPath;
@@ -222,7 +231,7 @@ class PlaybackQueueCoordinator {
     if (videos.isNotEmpty) {
       videos.sort(compareLocalDropPaths);
       final first = videos.first;
-      final existing = localQueueSnapshot();
+      final existing = isLibraryQueue ? const PlaybackQueue.empty() : localQueueSnapshot();
       final useExplicitQueue = expandedDirectory || videos.length > 1;
       final seen = <String>{};
       final queue = useExplicitQueue
@@ -352,6 +361,11 @@ class PlaybackQueueCoordinator {
   }
 
   void setQueue(PlaybackQueue queue, String locator) {
+    // Logical identity already selected the index. Locators can be shared.
+    if (queue.current?.logicalEpisodeKey != null) {
+      _queue.value = queue;
+      return;
+    }
     // Preserve case-sensitive stream locators. Only local files use path keys.
     var index = queue.entries.indexWhere((entry) => entry.item.locator == locator);
     if (index < 0) {
@@ -391,34 +405,33 @@ class PlaybackQueueCoordinator {
   }) => _playLocalPlaylistIndex(
         respectSkipNonMainFeature ? nextAutoPlayIndex() : _queue.value.currentIndex + 1,
         silent: silent,
+        automatic: respectSkipNonMainFeature,
       );
 
   /// Opens an entry by index while retaining the active queue across folders.
-  Future<void> playLocalQueueIndex(int index) async {
-    if (_isOpeningBlocked() ||
-        index < 0 ||
-        index >= _queue.value.length ||
-        (index == _queue.value.currentIndex && _hasCurrentMedia(_mediaSessionGeneration))) {
-      return;
-    }
-    await _openMediaItem(
-      _queue.value.entries[index].item,
-      localQueue: localQueueSnapshot(),
-    );
-  }
+  Future<void> playLocalQueueIndex(int index) => _playLocalPlaylistIndex(index);
 
   Future<void> _playLocalPlaylistOffset(int delta) =>
       _playLocalPlaylistIndex(_queue.value.currentIndex + delta);
 
-  Future<void> _playLocalPlaylistIndex(int? target, {bool silent = false}) async {
+  Future<void> _playLocalPlaylistIndex(
+    int? target, {bool silent = false, bool automatic = false}
+  ) async {
     if (_isOpeningBlocked() ||
         target == null ||
         target < 0 ||
-        target >= _queue.value.length) {
+        target >= _queue.value.length ||
+        (target == _queue.value.currentIndex && _hasCurrentMedia(_mediaSessionGeneration))) {
+      return;
+    }
+    final entry = _queue.value.entries[target];
+    final logical = entry.logicalEpisodeKey;
+    if (logical != null) {
+      await _openLogicalEpisode?.call(logical, showToast: !silent, automatic: automatic);
       return;
     }
     await _openMediaItem(
-      _queue.value.entries[target].item,
+      entry.item,
       showToast: !silent,
       localQueue: localQueueSnapshot(),
     );
@@ -465,7 +478,7 @@ class PlaybackQueueCoordinator {
         episodeNumber: identity?.episodeNumber,
       ),
     );
-    if (_disposed || item.kind != MediaSourceKind.localFile) return;
+    if (_disposed || isLibraryQueue || item.kind != MediaSourceKind.localFile) return;
     final key = localQueuePathKey(item.locator);
     final entry = _queue.value.entries
         .where((entry) => entry.item.kind == MediaSourceKind.localFile &&

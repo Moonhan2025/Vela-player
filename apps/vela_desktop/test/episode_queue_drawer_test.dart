@@ -58,6 +58,41 @@ PlaybackQueueEntry _entry(String path) => PlaybackQueueEntry(
 );
 
 void main() {
+  testWidgets('logical rows keep catalog numbering and tap the underlying episode', (
+    tester,
+  ) async {
+    const file = 'Release 01.mkv';
+    final controller = _QueueController(PlaybackQueue(
+      entries: [
+        for (final n in [24, 25])
+          PlaybackQueueEntry(
+            item: _entry(file).item, localPath: file,
+            logicalEpisodeKey: LogicalEpisodeKey('show', 'ep_$n'),
+            seasonNumber: n == 24 ? 1 : 2, episodeNumber: n,
+            episodeDisplayTitle: '故事 $n', seriesDisplayTitle: '药屋少女的呢喃',
+          ),
+      ],
+      currentIndex: 0,
+    ), recentEntries: {
+      file: RecentWatchEntry(
+        locator: file, episodeKey: 'ep_24', displayTitle: file,
+        lastPosition: const Duration(minutes: 24),
+        duration: const Duration(minutes: 24), lastOpenedAt: DateTime.utc(2026),
+      ),
+    });
+    addTearDown(controller.displayInfoListenable.dispose);
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: EpisodeQueueDrawer(
+      controller: controller, onClose: () {},
+    ))));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('本地播放队列'), findsNothing);
+    expect(find.text('S1 · 第 24 集'), findsOneWidget);
+    expect(find.text('正在播放'), findsOneWidget);
+    expect(find.textContaining('100%'), findsNothing);
+    await tester.tap(find.text('故事 25'));
+    expect(controller.played, [1]);
+  });
+
   testWidgets('mixed groups keep original tap indices and current highlight', (
     tester,
   ) async {
