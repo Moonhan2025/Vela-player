@@ -264,6 +264,23 @@ void main() {
         'corruptDatabase');
   });
 
+  test('W4 transient writer during schema initialization retries after rollback', () async {
+    final writer = await SqliteDatabaseIsolate.open(file.path);
+    addTearDown(writer.close);
+    await writer.query('write');
+    final release = Future<void>.delayed(const Duration(milliseconds: 230),
+        () async { await writer.query('rollback'); });
+    try {
+      final reader = await SqliteDatabaseIsolate.open(file.path);
+      addTearDown(reader.close);
+      await reader.query('read');
+      expect((await reader.query('PRAGMA user_version')).single.values.single, 3);
+      await reader.query('rollback');
+    } finally {
+      await release;
+    }
+  });
+
   test('competing isolates wait on migration lock and see one complete transaction', () async {
     final raw = jsonDecode(await state.readAsString());
     await state.writeAsString(jsonEncode(raw['payload']));

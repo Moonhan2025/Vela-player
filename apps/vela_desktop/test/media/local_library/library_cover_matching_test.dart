@@ -114,7 +114,8 @@ void main() {
         }),
       );
       final decoder = _FakeFrameDecoder(
-        framesBySecond: {6 * 60: _solidRgba(320, 180, 110, 150, 210)},
+        framesBySecond: {6 * 60: _solidRgba(320, 180, 110, 150, 210)
+            ..setAll(320 * 90 * 4, _solidRgba(320, 90, 20, 30, 50))},
       );
       final resolver = LibraryCoverResolver(
         thumbCache: cache,

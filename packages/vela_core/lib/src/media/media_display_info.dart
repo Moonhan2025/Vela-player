@@ -440,7 +440,7 @@ abstract final class MediaTitleSanitizer {
     caseSensitive: false,
   );
   static final _fraction = RegExp(
-    r'(?:^|[\s\[-]|第\s*|[Ee][Pp]?)(\d{1,3}\.5)(?=$|[\s\]話话集回「])',
+    r'(?:^|[\s\[-]|第\s*|[Ee][Pp]?)(\d{1,3}\.5)(?=$|[\s\[\]話话集回「])',
   );
   static final _episodeSubtitle = RegExp(
     r'(?:BD\s*)?第\s*(\d{1,4})\s*[集话話回]|\[(\d{1,3})\s+[^\]]+\]|'
@@ -637,6 +637,10 @@ abstract final class MediaTitleSanitizer {
       cleaned = sanitizeForNetworkQuery(stem);
     }
 
+    if (sxe != null && year != null) {
+      final base = cleaned.replaceFirst(RegExp(r'\s+(?:19|20)\d{2}$'), '').trim();
+      if (base.isNotEmpty) cleaned = base;
+    }
     season ??= extractSeasonHint(cleaned);
     final featureToken = fraction?[1] ?? _findFeatureToken(
       toHalfWidth(normalized).replaceFirst(_releaseTail, ''),
@@ -1353,6 +1357,9 @@ abstract final class MediaTitleSanitizer {
 
   /// Extracts an explicit season number from a title string if present.
   static int? extractSeasonHint(String title) {
+    final revision = RegExp(r'(?<![a-z0-9])r([12])$', caseSensitive: false)
+        .firstMatch(title.trim());
+    if (revision != null) return int.parse(revision[1]!);
     final sDigit = RegExp(
       r'(?:season\s*|s)(\d{1,2})(?=$|[\s\W])',
       caseSensitive: false,

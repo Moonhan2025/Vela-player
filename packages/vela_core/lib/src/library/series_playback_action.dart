@@ -107,10 +107,14 @@ abstract final class SeriesPlaybackActionResolver {
     const ambiguous = SeriesPlaybackAction._(
       SeriesPlaybackState.unavailable, reason: PlaybackUnavailableReason.ambiguousEpisode,
     );
-    final rows = episodes.where((e) => e.seriesCanonicalId == resolvedSeriesId &&
-        _isFeature(e) && (e.seasonNumber ?? 1) > 0 &&
-        (e.episodeNumber == null || e.episodeNumber! > 0))
-        .toList();
+    final series = episodes.where((e) => e.seriesCanonicalId == resolvedSeriesId).toList();
+    // Decide before validating numbers. A malformed feature must not turn
+    // the remaining extras into the main program.
+    final hasFeatures = series.any(_isFeature);
+    final rows = hasFeatures
+        ? series.where((e) => _isFeature(e) && (e.seasonNumber ?? 1) > 0 &&
+            (e.episodeNumber == null || e.episodeNumber! > 0)).toList()
+        : series;
     if (rows.isEmpty) return gap;
     if (isMovie && rows.length != 1) return ambiguous;
     final order = <String, int>{};

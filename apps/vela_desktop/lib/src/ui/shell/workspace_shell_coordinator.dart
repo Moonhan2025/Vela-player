@@ -1974,7 +1974,7 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
     final negative = library.negativeCache;
     Future<File?> frame(bool hero) async {
       final key = (seriesCanonicalId: id,
-          queryFingerprint: 'frame:$hero:$path:$ms:${episode?.episodeKey}');
+          queryFingerprint: 'frame-v2:$hero:$path:$ms:${episode?.episodeKey}');
       if (await negative.isMiss(key) || !valid()) return null;
       final result = hero ? await resolver.resolveHeroBackdropFrame(request)
           : await resolver.resolveFrameThumbnail(request);
@@ -2062,7 +2062,9 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
     }
     for (final key in keysToTry) {
       final file = await thumbCache.lookupUsableCover(key);
-      if (file != null) return file;
+      if (file != null && await LibraryCoverResolver.isUsableHistoryFrame(file)) {
+        return file;
+      }
     }
     return null;
   }
@@ -2130,10 +2132,17 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
   ) async {
     final id = series.canonicalId;
     final canFetch = _effectiveAllowRemoteCoverFetch;
-    final hint = manual == null && _matchGeneration == 0
+    final claims = path == null ? null : MediaTitleSanitizer.parseFilename(path);
+    final season = claims?.seasonNumber ?? _targets[id]?.episode?.seasonNumber;
+    final previousSeason = MediaTitleSanitizer.extractSeasonHint(series.displayTitle) ??
+        MediaTitleSanitizer.extractSeasonHint(series.originalTitle ?? '');
+    final staleSeason = path != null && manual == null && season != null &&
+        (previousSeason ?? 1) != season && series.externalIds.containsKey('bangumi');
+    final hint = manual == null && _matchGeneration == 0 && (season ?? 1) == 1 &&
+        !staleSeason
         ? _findCachedBangumiHint(series: series, sources: sources)
         : (coverUrl: null, bangumiId: null);
-    final known = int.tryParse(series.externalIds['bangumi'] ?? '');
+    final known = staleSeason ? null : int.tryParse(series.externalIds['bangumi'] ?? '');
     final cached = known == null || hint.bangumiId == known ? hint.coverUrl : null;
     Future<File?> fetch(String? uri, String? poster) async {
       final result = await resolver.resolvePoster(LibraryCoverRequest(
@@ -2144,7 +2153,7 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
       return result.file;
     }
 
-    final uri = manual?.bangumiCoverUrl ?? series.coverUri;
+    final uri = manual?.bangumiCoverUrl ?? (staleSeason ? null : series.coverUri);
     File? file;
     if (uri != null || cached != null) file = await fetch(uri, cached);
     if (!valid() || manual != null || !canFetch || !_controller.canInspectRecentBangumi) {
@@ -2157,7 +2166,7 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
 
     final negative = _controller.workspaceLibrary.negativeCache;
     final key = (seriesCanonicalId: id,
-        queryFingerprint: 'match:${series.displayTitle}:${series.originalTitle}:$path:$known');
+        queryFingerprint: 'match-v2:$season:${series.displayTitle}:${series.originalTitle}:$path:$known');
     if (await negative.isMiss(key) || !valid()) return file;
     final subjectId = known ?? hint.bangumiId;
     BangumiSubjectCandidate? candidate;
@@ -2170,6 +2179,7 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
     }
     candidate ??= await _resolveBangumiPosterViaMatcher(
       series: series, sources: sources, localVideoPath: path, valid: valid,
+      season: season,
       onMiss: () => negative.recordMiss(key),
     );
     if (candidate == null || !valid()) return file;
@@ -2211,6 +2221,7 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
     required List<SourceItemRef> sources,
     required bool Function() valid,
     required Future<void> Function() onMiss,
+    required int? season,
     String? localVideoPath,
   }) async {
     final probes = <String>[];
@@ -2226,7 +2237,14 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
       );
       if (sanitized.runes.length < 2) return;
       if (seenQueries.add(sanitized.toLowerCase())) {
-        probes.add(trimmed);
+        // The controller accepts a locator only. Carry the representative
+        // season through title-only probes using the existing SxxEyy parser.
+        if (season != null && season > 1 && claims.seasonNumber == null) {
+          probes.add('$sanitized S${season}E01.mkv');
+        } else if (isPath || claims.seasonNumber == null || season == null ||
+            claims.seasonNumber == season) {
+          probes.add(trimmed);
+        }
       }
     }
 

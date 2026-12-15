@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart' show immutable;
@@ -193,6 +194,29 @@ class LibraryCoverResolver {
     request, deriveThumbnailCacheKey('hero-hd-v1:$key'), hero: true,
   ));
 
+  /// History frames predate quality filtering. Validate before exposing a
+  /// FileImage, even while new extraction is disabled or pending.
+  static Future<bool> isUsableHistoryFrame(File file) async {
+    ui.Codec? codec;
+    ui.Image? image;
+    try {
+      codec = await ui.instantiateImageCodec(await file.readAsBytes(),
+          targetWidth: 320, allowUpscaling: false);
+      image = (await codec.getNextFrame()).image;
+      final data = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
+      if (data == null) return false;
+      return evaluateHeroFrameRgba(
+        data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
+        width: image.width, height: image.height,
+      )?.isSuitableForHero ?? false;
+    } catch (_) {
+      return false;
+    } finally {
+      image?.dispose();
+      codec?.dispose();
+    }
+  }
+
   /// Inspect encoded dimensions without decoding a full poster into memory.
   static Future<({bool landscape, bool poster})> classifyHeroArtwork(File file) async {
     ui.ImmutableBuffer? buffer;
@@ -275,6 +299,9 @@ class LibraryCoverResolver {
   }) async {
     final cache = hero ? _heroCache : thumbCache;
     if (hero && cache.maxImageDimension < 960) return _placeholder(request);
+    // The cache deliberately preserves decodable entries on store. Use a
+    // separate key so a legacy warning frame cannot win a re-extraction.
+    if (!hero) frameKey = deriveThumbnailCacheKey('frame-quality-v2:$frameKey');
     final cached = await cache.lookupUsableCover(frameKey);
     if (cached != null) {
       return ResolvedLibraryCover(
@@ -440,32 +467,32 @@ class LibraryCoverResolver {
                 Duration(milliseconds: (duration.inMilliseconds * ratio).round()),
             ]
           : buildSamplePositions(mediaDuration: mediaDuration);
+      ({Uint8List pixels, FrameQualityAssessment quality, Duration position})? best;
       for (final pos in positions) {
         if (_disposed) return null;
         final rgba = await _decoder.decodeFrameAt(
           pos, width: width, height: height, exact: true,
         );
         if (rgba == null || rgba.length != width * height * 4) continue;
-        final FrameLumaMetrics? metrics;
-        if (hero) {
-          final quality = evaluateHeroFrameRgba(rgba, width: width, height: height);
-          if (quality == null || !quality.isSuitableForHero) continue;
-          metrics = quality.luma;
-        } else {
-          metrics = evaluateRgb0FrameLuma(rgba, width: width, height: height);
-          if (metrics == null || metrics.isNearBlack) continue;
+        final quality = evaluateHeroFrameRgba(rgba, width: width, height: height);
+        if (quality == null || !quality.isSuitableForHero) continue;
+        if (best == null || quality.lumaVariance > best.quality.lumaVariance) {
+          best = (pixels: rgba, quality: quality, position: pos);
         }
-        final cache = hero ? _heroCache : thumbCache;
-        final cachedFile = await cache.storeRgba(frameKey, rgba, width, height);
-        if (cachedFile == null) return null;
-        return ResolvedLibraryCover(
-          source: LibraryCoverSource.extractedFrame,
-          file: cachedFile,
-          lumaMetrics: metrics,
-          sampledPosition: pos,
-        );
+        // Keep the HD path's first-good policy. For low-contrast thumbnails
+        // compare later samples before committing a single cache entry.
+        if (hero || quality.lumaVariance >= 1600) break;
       }
-      return null;
+      if (best == null || _disposed) return null;
+      final cache = hero ? _heroCache : thumbCache;
+      final cachedFile = await cache.storeRgba(frameKey, best.pixels, width, height);
+      if (cachedFile == null) return null;
+      return ResolvedLibraryCover(
+        source: LibraryCoverSource.extractedFrame,
+        file: cachedFile,
+        lumaMetrics: best.quality.luma,
+        sampledPosition: best.position,
+      );
     } finally {
       await _decoder.close();
     }

@@ -17,6 +17,22 @@ double score(String query, String name, {List<String> aliases = const []}) =>
 void main() {
   final parse = MediaTitleSanitizer.parseFilename;
 
+  test('W4 R1 fractional recaps with bracketed subtitles cannot lead the card', () {
+    for (final recap in ['08.5[假面的軌跡]', '17.5[假面的真實]']) {
+      final claims = parse('Code Geass 反叛的魯路修 (YYDM-11FANS) -$recap.mp4');
+      expect(claims.isSpecialOrExtra, isTrue);
+      expect(claims.cleanSeriesTitle, 'Code Geass 反叛的魯路修');
+    }
+  });
+
+  test('W4 specials alone play in catalog order and retain progress', () {
+    final next = local('sp-second');
+    expect(resolve([local('sp_first'), next]).episode?.episodeKey, 'sp_first');
+    expect(resolve([local('sp_first', done: true), next]).episode, next);
+    expect(resolve([local('sp_resume', position: 29000)]).startPositionMs, 29000);
+    expect(resolve([next, episode(3)]).episode?.episodeNumber, 3);
+  });
+
   test('available local card and distinct unnumbered keys', () {
     final titan = local('ep_924416f76f9e082d', season: 2);
     expect(resolve([titan]).episode, titan);

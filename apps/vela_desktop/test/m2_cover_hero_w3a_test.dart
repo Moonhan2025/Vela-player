@@ -117,6 +117,28 @@ void main() {
     }
   });
 
+  test('W4 thumbnail bypasses cached warning, new warning and flat frames', () async {
+    final warning = _solidRgba(320, 180, 0, 0, 0)..fillRange(320 * 80 * 4, 320 * 99 * 4, 255);
+    final scene = _solidRgba(320, 180, 20, 40, 100)
+      ..setAll(320 * 90 * 4, _solidRgba(320, 90, 200, 190, 60));
+    final decoder = _FakeFrameDecoder(framesBySecond: {
+      25: warning, 40: _solidRgba(320, 180, 140, 110, 90), 55: scene,
+    });
+    final cache = RecentThumbCache(dataDir: dataDir);
+    await cache.storeRgba(deriveThumbnailCacheKey('legacy'), warning, 320, 180);
+    final resolver = LibraryCoverResolver(thumbCache: cache, frameDecoder: decoder);
+    addTearDown(resolver.dispose);
+    final request = LibraryCoverRequest(
+      seriesCanonicalId: 'one', seriesTitle: '示例', cacheKeySeed: 'legacy',
+      localVideoPath: p.join(tempRoot.path, 'episode.mkv'),
+      mediaDuration: const Duration(seconds: 100),
+    );
+    final result = await resolver.resolveFrameThumbnail(request);
+    expect(result.sampledPosition?.inSeconds, 55);
+    expect((await resolver.resolveFrameThumbnail(request)).source, LibraryCoverSource.diskCache);
+    expect(decoder.openCalls, 1);
+  });
+
   test('Hero sampling rejects black and warning screens and caches only HD separately', () async {
     final warning = _solidRgba(960, 540, 0, 0, 0);
     warning.fillRange(960 * 240 * 4, 960 * 270 * 4, 255);
@@ -165,7 +187,8 @@ void main() {
       }),
     );
     final decoder = _FakeFrameDecoder(
-      framesBySecond: {6 * 60: _solidRgba(320, 180, 120, 160, 200)},
+      framesBySecond: {6 * 60: _solidRgba(320, 180, 120, 160, 200)
+            ..setAll(320 * 90 * 4, _solidRgba(320, 90, 20, 30, 50))},
     );
     final resolver = LibraryCoverResolver(
       thumbCache: cache,
@@ -253,7 +276,8 @@ void main() {
     final mixedDecoder = _FakeFrameDecoder(
       framesBySecond: {
         360: _solidRgba(320, 180, 2, 2, 2), // 25% of 24m = 360s -> near black
-        576: _solidRgba(320, 180, 140, 110, 90), // 40% of 24m = 576s -> bright
+        576: _solidRgba(320, 180, 140, 110, 90)
+            ..setAll(320 * 90 * 4, _solidRgba(320, 90, 20, 30, 50)), // 40% of 24m = 576s -> bright
       },
     );
     final mixedResolver = LibraryCoverResolver(

@@ -112,8 +112,24 @@ void _serve((SendPort, String) init) {
       // the live handle but preserve the WAL if verification aborts opening.
       const noCheckpointOnClose = 1006; // SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE
       db.config.setIntConfig(noCheckpointOnClose, 1);
-      verifyLibrary(db);
-      initializeLibrarySchema(db);
+      // Install the handler before the first schema read. WAL negotiation
+      // and SQLITE_LOCKED can bypass it. Retry only a rolled-back startup,
+      // on this worker, without scheduling a late open after failure.
+      db.execute('PRAGMA busy_timeout = 150');
+      for (var attempt = 0; ; attempt++) {
+        try {
+          verifyLibrary(db);
+          initializeLibrarySchema(db);
+          break;
+        } on SqliteException catch (error) {
+          if ((error.resultCode != 5 && error.resultCode != 6) ||
+              !db.autocommit || attempt >= 3) {
+            rethrow;
+          }
+          sleep(Duration(milliseconds: 20 << attempt));
+        }
+      }
+      db.execute('PRAGMA busy_timeout = 5000');
       db.config.setIntConfig(noCheckpointOnClose, 0);
     } catch (_) {
       db.close();

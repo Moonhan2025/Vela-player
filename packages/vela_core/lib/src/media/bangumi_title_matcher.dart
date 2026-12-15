@@ -193,7 +193,7 @@ class BangumiTitleMatcher {
     final cacheKey = _buildSeriesCacheKey(
       seriesFolderKey: seriesFolderKey,
       cleanTitle: claims.cleanSeriesTitle,
-      seasonNumber: claims.seasonNumber,
+      seasonNumber: claims.seasonNumber ?? _parentSeason(rawPathOrFileName),
       folderQuery: _folderFallbackQuery(rawPathOrFileName, claims.cleanSeriesTitle),
     );
     final cached = _seriesCache[cacheKey];
@@ -289,7 +289,7 @@ class BangumiTitleMatcher {
     final cacheKey = _buildSeriesCacheKey(
       seriesFolderKey: seriesFolderKey,
       cleanTitle: cleanQuery,
-      seasonNumber: claims.seasonNumber,
+      seasonNumber: claims.seasonNumber ?? _parentSeason(rawPathOrFileName),
       folderQuery: folderQuery,
     );
 
@@ -324,7 +324,7 @@ class BangumiTitleMatcher {
     Future<_SeriesMatchResult> lookup() => _enqueueLookup(
       cacheKey: cacheKey,
       cleanQuery: cleanQuery,
-      seasonNumber: claims.seasonNumber,
+      seasonNumber: claims.seasonNumber ?? _parentSeason(rawPathOrFileName),
       folderQuery: folderQuery,
       excludedSubjectId: excludedSubjectId,
       coverInspection: coverInspection,
@@ -516,7 +516,8 @@ class BangumiTitleMatcher {
             : trimmedName,
       );
 
-      final baseName = trimmedName.replaceFirst(_seasonSuffix, '');
+      final baseName = trimmedName.replaceFirst(_seasonWithSubtitle, '')
+          .replaceFirst(_seasonSuffix, '');
       if (baseName != trimmedName) {
         scoreCandidateForm(
           hasSeriesPrefix
@@ -591,6 +592,7 @@ class BangumiTitleMatcher {
     }
 
     final resolvedCSeason = cSeason;
+    final namedEdition = queryVersions.contains('root-a') || queryVersions.contains('re');
     if (queryVersions.length != candidateVersions.length ||
         !queryVersions.containsAll(candidateVersions)) {
       return best * .4;
@@ -598,10 +600,11 @@ class BangumiTitleMatcher {
     final qSeason =
         querySeasonNumber ?? MediaTitleSanitizer.extractSeasonHint(normalizedQuery);
     if (qSeason != null && qSeason >= 2) {
-      if (resolvedCSeason == null || resolvedCSeason != qSeason) {
+      if (resolvedCSeason != qSeason && !(namedEdition && resolvedCSeason == null)) {
         best -= 0.35;
       }
-    } else if (resolvedCSeason != null && resolvedCSeason >= 2) {
+    } else if (resolvedCSeason != null && resolvedCSeason >= 2 &&
+        !(namedEdition && qSeason == null)) {
       best -= 0.35;
     }
 
@@ -771,7 +774,10 @@ class BangumiTitleMatcher {
         for (final candidateQuery in generatedCandidates) {
           addQuery(candidateQuery);
         }
+        final base = cleanQuery.replaceFirst(_numberedSeason, '').trim();
+        if (base != cleanQuery && base.length >= 2) addQuery(base);
         if (excludedSubjectId == null &&
+            _versions(_normalizeVersionSymbols(cleanQuery)).isEmpty &&
             folderQuery != null &&
             subtitle == cleanQuery) {
           addQuery(folderQuery);
@@ -782,8 +788,8 @@ class BangumiTitleMatcher {
           // directory as an alternate spelling of the series title.
           result = await _lookupQuery(
             query,
-            query == folderQuery ? folderQuery! : cleanQuery,
-            query == folderQuery ? seasonNumber ?? 1 : seasonNumber,
+            query == folderQuery || query == base ? query : cleanQuery,
+            seasonNumber,
             excludedSubjectId,
             coverInspection,
           );
@@ -817,8 +823,9 @@ class BangumiTitleMatcher {
     String scoringTitle,
     int? seasonNumber,
     int? excludedSubjectId,
-    Completer<void>? coverInspection,
-  ) async {
+    Completer<void>? coverInspection, {
+    bool allowTranslation = true,
+  }) async {
     if (_disposed || coverInspection?.isCompleted == true) {
       return _SeriesMatchResult.miss;
     }
@@ -865,6 +872,20 @@ class BangumiTitleMatcher {
       }
     }
     if (bestCandidate == null || bestScore < confidenceThreshold) {
+      // Some :re subjects lack the English alias. Use an exact, unversioned
+      // alias only to translate the query, never as the sequel's subject.
+      if (allowTranslation && _reSuffix.hasMatch(scoringTitle)) {
+        final base = scoringTitle.replaceFirst(_reSuffix, '').trim();
+        for (final candidate in candidates) {
+          final cn = MediaTitleSanitizer.sanitizeForNetworkQuery(candidate.nameCn);
+          if (cn.length < 2 || cn == base ||
+              scoreCandidate(cleanQuery: base, candidate: candidate) < .98) {
+            continue;
+          }
+          return _lookupQuery(cn, '$cn:re', seasonNumber, excludedSubjectId,
+              coverInspection, allowTranslation: false);
+        }
+      }
       return _SeriesMatchResult.miss;
     }
 
@@ -975,6 +996,13 @@ class BangumiTitleMatcher {
         '|a:${_normalizeForCompare(folderQuery ?? '')}';
   }
 
+  static int? _parentSeason(String locator) {
+    if (locator.contains('://')) return null;
+    final parts = locator.split(RegExp(r'[/\\]'));
+    if (parts.length < 2) return null;
+    return MediaTitleSanitizer.extractSeasonHint(parts[parts.length - 2]);
+  }
+
   static String? _folderFallbackQuery(String locator, String cleanQuery) {
     final path = locator.trim().replaceAll('\\', '/');
     final separator = path.lastIndexOf('/');
@@ -983,7 +1011,9 @@ class BangumiTitleMatcher {
     if (parent.contains(':')) return null;
     final query = MediaTitleSanitizer.sanitizeForNetworkQuery(parent);
     final normalized = _normalizeForCompare(query);
-    if (normalized.runes.length < 2 ||
+    if (RegExp(r'^(?:r[12]|s(?:eason)?\d{1,2}|第[一二三四五六七八九\d]+季)$')
+            .hasMatch(normalized) ||
+        normalized.runes.length < 2 ||
         normalized == _normalizeForCompare(cleanQuery) ||
         const {
           'download', 'downloads', 'video', 'videos', 'anime', 'animation',
@@ -993,6 +1023,15 @@ class BangumiTitleMatcher {
     }
     return query;
   }
+
+  static final _seasonWithSubtitle = RegExp(
+    r'(?:\s*:?\s+season\s*\d{1,2}|\s*第[一二三四五六七八九\d]+季)\s+[-–—].+$',
+    caseSensitive: false,
+  );
+  static final _numberedSeason = RegExp(
+    r'\s+s(?:eason\s*)?\d{1,2}$', caseSensitive: false,
+  );
+  static final _reSuffix = RegExp(r'[\s:]+re$', caseSensitive: false);
 
   static final _seasonSuffix = RegExp(
     r'(?:(?:[\s_\-]+(?:s(?:eason\s*)?[2-9]|[2-9](?:nd|rd|th)\s+season|part\s*[12]|II?I?|IV|VI{0,3}|IX|X))'

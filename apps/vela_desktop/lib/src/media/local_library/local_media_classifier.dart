@@ -64,9 +64,19 @@ final class LocalMediaClassifier {
   );
   static final RegExp _specialFolder = RegExp(
     r'^(?:sp|sps|special|specials|ova|oad|extra|extras|bonus|'
-    r'ncop|nced|pv|cm|menu|tokuten|特典|映像特典|番外|特别篇|特別篇)$',
+    r'ncop|nced|pv|cm|menu|tokuten|特典|特典映像|映像特典|番外|特别篇|特別篇)$',
     caseSensitive: false,
   );
+  static final _extraSeparator = RegExp(r'\s*[&＆+_]\s*');
+  static final _partFolder = RegExp(
+    r'^(?:part[\s._-]*\d+|[上下]半(?:段|部)?|[前后後终終]篇|final[\s._-]+season)$',
+    caseSensitive: false,
+  );
+  static final _numberedFolder = RegExp(
+    r'^(.*?)(第\s*[一二三四五六七八九十\d]+\s*[季期部]|[\s._-]+(?:season\s*|s)?\d{1,3})$',
+    caseSensitive: false,
+  );
+  static final _releaseRange = RegExp(r'\[\d{1,3}-\d{1,3}\]');
   static final RegExp _whitespace = RegExp(r'\s+', unicode: true);
   static final RegExp _unsafeAssign = RegExp(
     r'(?:password|token|cookies?|secret|api[-_]?key|authorization)\s*[:=/]'
@@ -228,7 +238,7 @@ final class LocalMediaClassifier {
     for (var i = parts.length - 2; i >= 0; i--) {
       final name = parts[i].trim();
       if (name.isEmpty) continue;
-      if (_specialFolder.hasMatch(name)) {
+      if (name.split(_extraSeparator).every(_specialFolder.hasMatch)) {
         isSpecial = true;
         continue;
       }
@@ -244,13 +254,27 @@ final class LocalMediaClassifier {
         }
         continue;
       }
-      // A tagged season release inside a series is packaging, not a new
-      // series. Never climb past an ordinary nested name (e.g. FATE/FSF).
-      if (i > 0 && name.startsWith('[')) {
-        final release = MediaTitleSanitizer.parseFilename('$name.mkv');
-        if (release.claimedSource != null && release.seasonNumber != null) {
-          seasonNumber ??= release.seasonNumber;
+      // Only cross a named boundary for a repeated parent title or
+      // identifiable packaging. Ordinary nested series (FATE/FSF) stay distinct.
+      if (i > 0) {
+        if (_partFolder.hasMatch(name)) continue;
+        final parent = parts[i - 1].trim();
+        final repeated = _numberedFolder.firstMatch(name);
+        if (repeated != null &&
+            MediaTitleSanitizer.normalizeSeriesGroupKey(repeated[1]!) ==
+            MediaTitleSanitizer.normalizeSeriesGroupKey(parent)) {
+          seasonNumber ??= MediaTitleSanitizer.extractSeasonHint(repeated[2]!);
           continue;
+        }
+        if (name.startsWith('[')) {
+          final release = MediaTitleSanitizer.parseFilename('$name.mkv');
+          if (_seasonFolder.hasMatch(parent) || _partFolder.hasMatch(parent) ||
+              (release.claimedSource != null && release.seasonNumber != null) ||
+              (release.claimedResolution != null && release.episodeNumber != null &&
+                  !_releaseRange.hasMatch(name))) {
+            seasonNumber ??= release.seasonNumber;
+            continue;
+          }
         }
       }
       final relative = parts.take(i + 1).join('/');

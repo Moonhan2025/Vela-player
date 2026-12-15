@@ -218,6 +218,48 @@ void main() {
     );
   }
 
+  test('W4 series fallback retains episode season and skips old warning thumbnail', () async {
+    final search = _FakeBangumiSearchClient((kw) async => kw == '碧蓝之海' ? const [
+      BangumiSubjectCandidate(id: 235130, name: 'ぐらんぶる', nameCn: '碧蓝之海'),
+      BangumiSubjectCandidate(id: 515880, name: 'ぐらんぶる Season 2', nameCn: '碧蓝之海 第二季'),
+    ] : []);
+    final h = await createHarness(searchClient: search,
+        coverHttpClient: MockClient((_) async => http.Response('', 404)));
+    addTearDown(() async {
+      h.shell.dispose();
+      h.controller.dispose();
+      await h.repo.close();
+    });
+    final now = DateTime.utc(2026);
+    final key = deriveThumbnailCacheKey('old-warning');
+    final warning = _solidRgba(320, 180, 0, 0, 0)..fillRange(320 * 80 * 4, 320 * 99 * 4, 255);
+    expect(await h.thumbCache.storeRgba(key, warning, 320, 180), isNotNull);
+    final path = p.join(tempRoot.path, 'S2', 'Unknown Show 01.mkv');
+    await h.repo.catalogTransaction((tx) async {
+      await tx.putEndpoint(MediaSourceEndpoint(endpointId: 'local', displayName: 'local',
+          kind: MediaSourceKind.localFile, protocol: MediaSourceProtocol.localDirectory,
+          baseUri: Uri.directory(tempRoot.path)));
+      await tx.putSeries(LibrarySeriesRecord(canonicalId: 'blue', displayTitle: '碧蓝之海',
+          createdAt: now, updatedAt: now));
+      await tx.putEpisode(LibraryEpisodeRecord(seriesCanonicalId: 'blue', episodeKey: 's02e01',
+          seasonNumber: 2, episodeNumber: 1, title: 'Unknown Show', lastPositionMs: 90000,
+          durationMs: 1440000, lastWatchedAt: now, updatedAt: now));
+      await tx.putSourceItem(SourceItemRef(endpointId: 'local', providerItemId: 'one',
+          kind: MediaSourceKind.localFile, locator: path, seriesCanonicalId: 'blue',
+          episodeKey: 's02e01'));
+    });
+    await h.historyStore.upsert(RecentWatchEntry(locator: path, displayTitle: 'Unknown Show',
+        episodeKey: 's02e01', lastPosition: const Duration(seconds: 90),
+        duration: const Duration(minutes: 24), lastOpenedAt: now,
+        thumbnailKey: key, seriesKey: 'blue'));
+    await h.shell.refresh();
+    h.shell.markSeriesVisible(['blue']);
+    await _pumpUntil(() => !h.shell.hasPendingMedia);
+    final row = await h.repo.readM4Snapshot((v) async => (await v.series()).single);
+    expect(row.externalIds['bangumi'], '515880', reason: search.queries.toString());
+    expect(h.shell.continueItems.single.thumbnailFile, isNull);
+  });
+
   test('portrait and wide art outrank newer placeholders with distinct previews', () async {
     final h = await createHarness(
       searchClient: _FakeBangumiSearchClient((_) async => []),
@@ -362,7 +404,8 @@ void main() {
 
       final frameDecoder = _FakeFrameDecoder(
         framesBySecond: {
-          6 * 60: _solidRgba(320, 180, 90, 160, 220),
+          6 * 60: _solidRgba(320, 180, 90, 160, 220)
+            ..setAll(320 * 90 * 4, _solidRgba(320, 90, 20, 30, 50)),
         },
       );
 
@@ -953,7 +996,8 @@ void main() {
       final frameKey = deriveThumbnailCacheKey('history-frame-seed');
       final frameFile = await thumbCache.storeRgba(
         frameKey,
-        _solidRgba(320, 180, 100, 150, 200),
+        _solidRgba(320, 180, 100, 150, 200)
+            ..setAll(320 * 90 * 4, _solidRgba(320, 90, 20, 30, 50)),
         320,
         180,
       );

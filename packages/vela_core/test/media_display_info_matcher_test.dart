@@ -25,6 +25,46 @@ class _FakeBangumiClient implements BangumiSearchClient {
 }
 
 void main() {
+  for (final (file, expected) in [
+    ('Grand Blue 2025 S02E01-[1080p][BDRIP][AV1.OPUS].mkv', 515880),
+    ('Code Geass 反叛的魯路修 - 01.mkv', 793),
+    ('Code Geass 反叛的魯路修 R2 - 01.mkv', 8),
+    ('我独自升级/第二季/我独自升级 - 01.mkv', 487630),
+    ('[MWBK][Tokyo Ghoul √A][01][GB][720P][MP4].mp4', 115292),
+    ('[jibaketa]Tokyo Ghoul Re - 01 (BD 1920x1080 x264 AAC).mkv', 148481),
+  ]) {
+    test('W4 season and edition match $file', () async {
+      final client = _FakeBangumiClient((q) async => [
+        const BangumiSubjectCandidate(id: 8, name: '反逆のルルーシュR2', nameCn: 'Code Geass 反叛的鲁路修R2'),
+        const BangumiSubjectCandidate(id: 793, name: '反逆のルルーシュ', nameCn: 'Code Geass 反叛的鲁路修'),
+        const BangumiSubjectCandidate(id: 235130, name: 'ぐらんぶる', nameCn: '碧蓝之海', aliases: ['GRAND BLUE']),
+        if (q == 'Grand Blue')
+          const BangumiSubjectCandidate(id: 515880, name: 'ぐらんぶる Season 2',
+              nameCn: '碧蓝之海 第二季', aliases: ['Grand Blue Season 2']),
+        const BangumiSubjectCandidate(id: 390353, name: '俺だけレベルアップな件', nameCn: '我独自升级'),
+        const BangumiSubjectCandidate(id: 487630, name: '俺だけレベルアップな件 Season 2 -Arise from the Shadow-',
+            nameCn: '我独自升级 第二季 -起于暗影-'),
+        const BangumiSubjectCandidate(id: 93714, name: '東京喰種トーキョーグール',
+            nameCn: '东京喰种', aliases: ['Tokyo Ghoul']),
+        const BangumiSubjectCandidate(id: 115292, name: '東京喰種トーキョーグール √A',
+            nameCn: '东京喰种√A', aliases: ['东京喰种 第二季', 'Tokyo Ghoul Root A']),
+        if (q.contains('东京喰种'))
+          const BangumiSubjectCandidate(id: 148481, name: '東京喰種トーキョーグール：re',
+              nameCn: '东京喰种:re', aliases: ['Tokyo Guru']),
+      ]);
+      final matcher = BangumiTitleMatcher(client: client, minRequestInterval: Duration.zero);
+      final result = await matcher.resolve(identityKey: file, rawPathOrFileName: file);
+      expect(result.bangumiSubjectId, expected, reason: client.queries.toString());
+      expect(result.confidence, greaterThanOrEqualTo(.78));
+    });
+  }
+
+  test('W4 R2 cannot absorb an unmarked first season', () {
+    expect(BangumiTitleMatcher.scoreCandidate(cleanQuery: 'Code Geass 反叛的鲁路修',
+        candidate: const BangumiSubjectCandidate(id: 8, name: '反逆のルルーシュR2',
+            nameCn: 'Code Geass 反叛的鲁路修R2')), lessThan(.78));
+  });
+
   test('cover metadata round-trips, copies and participates in equality', () {
     const url = 'https://images.example/frieren.jpg';
     const info = MediaDisplayInfo(

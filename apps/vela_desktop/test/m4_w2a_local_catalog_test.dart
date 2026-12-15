@@ -11,6 +11,32 @@ LocalClassifiedMedia classify(String path, {String root = 'media'}) =>
     LocalMediaClassifier.classify(filePath: '$root/$path.mkv', rootPath: root);
 
 void main() {
+  test('W4 compound extras share their parent and stay special', () {
+    for (final name in ['特典映像', 'NCOP&NCED', 'SP＆OVA', 'SP+PV', 'NCOP_NCED']) {
+      final row = classify('Series/$name/01');
+      expect(row.seriesCanonicalId, classify('Series/01').seriesCanonicalId, reason: name);
+      expect(row.isSpecial, isTrue);
+    }
+  });
+
+  test('W4 release and part directories retain title boundaries and season', () {
+    for (final sub in ['[Sakurato] Dungeon Meshi [01][HEVC-10bit 1080p AAC][CHS&CHT]',
+        '迷宮飯 20']) {
+      expect(classify('迷宫饭/$sub/01').seriesCanonicalId,
+          classify('迷宫饭/02').seriesCanonicalId, reason: sub);
+    }
+    for (final part in ['Part 1', 'Part 2', '上半', '下半段', '前篇', '后篇', 'Final Season',
+        '终篇/[BeanSub][Shingeki_no_Kyojin][91-94][GB][1080P][x264_AAC]']) {
+      final row = classify('进击的巨人/进击的巨人第四季/$part/79');
+      expect(row.seriesCanonicalId, classify('进击的巨人/进击的巨人第一季/01').seriesCanonicalId);
+      expect(row.episodeKey, 's04e79');
+    }
+    expect(classify('A/第一季/[Group]/01').seriesCanonicalId, classify('A/02').seriesCanonicalId);
+    expect(classify('A/B第一季/01').seriesCanonicalId, isNot(classify('A/01').seriesCanonicalId));
+    expect(classify('A/第一季/01').seriesCanonicalId, isNot(classify('B/第一季/01').seriesCanonicalId));
+    expect(classify('Foo 01').seriesCanonicalId, isNot(classify('Bar 01').seriesCanonicalId));
+  });
+
   for (final (folder, names, numbers) in [
     ('迷宫饭', ['Dungeon Meshi 01', 'Delicious in Dungeon 02'], [1, 2]),
     ('不死者之王/第四季', ['Overlord IV 09', 'OVERLORD Ⅳ 11'], [9, 11]),

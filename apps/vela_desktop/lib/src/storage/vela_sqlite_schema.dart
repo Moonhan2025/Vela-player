@@ -19,7 +19,6 @@ void verifyLibrary(Database db) {
 }
 
 void initializeLibrarySchema(Database db) {
-  db.execute('PRAGMA busy_timeout = 150');
   db.execute('PRAGMA foreign_keys = ON');
   if (db.select('PRAGMA journal_mode = WAL').single.values.single != 'wal' ||
       db.select('PRAGMA foreign_keys').single.values.single != 1) {
@@ -45,7 +44,6 @@ void initializeLibrarySchema(Database db) {
       throw UnsupportedLibrarySchema(version);
     }
     db.execute('COMMIT');
-    db.execute('PRAGMA busy_timeout = 5000');
   } catch (_) {
     if (!db.autocommit) db.execute('ROLLBACK');
     rethrow;
