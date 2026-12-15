@@ -104,7 +104,14 @@ WorkspaceDrawerModel _sampleDrawerModel({
             endpointName: '本地目录',
             protocol: MediaSourceProtocol.localDirectory,
             availability: SourceItemAvailability.available,
-            summaryLabel: '1080p',
+            summaryLabel: '1080p · BD · episode01.mkv',
+          ),
+          WorkspaceDrawerSourceOption(
+            sourceKey: (endpointId: 'local-1', providerItemId: 'item-1-hd'),
+            endpointName: '本地目录',
+            protocol: MediaSourceProtocol.localDirectory,
+            availability: SourceItemAvailability.available,
+            summaryLabel: '4K · Remux · episode01.mkv',
           ),
         ],
       ),
@@ -365,6 +372,8 @@ void main() {
       find.byKey(const ValueKey<String>('workspace-drawer-episode-ep-1')),
     );
     expect(playedEpisodes, ['ep-1']);
+    expect(find.textContaining('版本 1 · 1080p · BD'), findsOneWidget);
+    expect(find.textContaining('版本 2 · 4K · Remux'), findsOneWidget);
 
     // Escape closes drawer via independent FocusScope.
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);

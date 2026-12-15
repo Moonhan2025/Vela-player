@@ -239,6 +239,8 @@ List<WorkspaceSeriesCardModel> _sampleLibraryItems() {
     WorkspaceSeriesCardModel(
       canonicalId: 's-watching',
       title: '正在追的番剧',
+      originalTitle: 'Original Title',
+      alternateTitles: const ['別名'],
       episodeCount: 24,
       action: continueModels[0].action,
       protocols: const {MediaSourceProtocol.localDirectory},
@@ -674,6 +676,9 @@ void main() {
     addTearDown(() => tester.binding.setSurfaceSize(null));
 
     final items = _sampleLibraryItems();
+    var warning = true;
+    var resets = 0;
+    final seen = <String>{};
     var hasNetwork = false;
     var filter = WorkspaceSourceFilter.all;
     final played = <String>[];
@@ -687,7 +692,14 @@ void main() {
           child: Scaffold(
             body: StatefulBuilder(
               builder: (context, setState) => WorkspaceLibraryView(
-                items: items,
+                items: WorkspaceLibraryItems(items,
+                  showWarning: warning,
+                  markVisible: seen.addAll,
+                  filter: WorkspaceLibraryFilter.all,
+                  onFilter: (_) {},
+                  dismiss: () => setState(() => warning = false),
+                  reset: () async { resets++; },
+                ),
                 hasNetworkSources: hasNetwork,
                 activeFilter: filter,
                 onFilterChanged: (f) => setState(() => filter = f),
@@ -707,6 +719,23 @@ void main() {
 
     await pumpLibrary();
     expect(tester.takeException(), isNull);
+    expect(find.textContaining('多部番剧匹配到了同一作品'), findsOneWidget);
+    await tester.tap(find.text('重置自动匹配'));
+    expect(resets, 1);
+    await tester.tap(find.byTooltip('关闭提示'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('多部番剧匹配到了同一作品'), findsNothing);
+    expect(seen, contains('s-watching'));
+    for (final query in ['original title', '別名', '正在追']) {
+      await tester.enterText(find.byType(TextField), query);
+      await tester.pumpAndSettle();
+      expect(find.byType(VelaPosterCard), findsOneWidget);
+      expect(find.byKey(const ValueKey<String>(
+        'workspace-library-poster-s-watching',
+      )), findsOneWidget);
+    }
+    await tester.enterText(find.byType(TextField), '');
+    await tester.pumpAndSettle();
     // Local-only hides WebDAV / Emby / Jellyfin tabs.
     expect(find.text('全部'), findsOneWidget);
     expect(find.text('本地'), findsOneWidget);
@@ -744,6 +773,10 @@ void main() {
     expect(played, ['s-watching', 's-upnext']);
 
     // Unavailable shows clear reason + retry dialog, never calls onPlaySeries.
+    await tester.ensureVisible(
+      find.byKey(const ValueKey<String>('workspace-library-poster-s-unavail')),
+    );
+    await tester.pumpAndSettle();
     await tester.tap(
       find.byKey(const ValueKey<String>('workspace-library-poster-s-unavail')),
     );

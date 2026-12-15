@@ -117,6 +117,37 @@ void main() {
     }
   });
 
+  test('Hero sampling rejects black and warning screens and caches only HD separately', () async {
+    final warning = _solidRgba(960, 540, 0, 0, 0);
+    warning.fillRange(960 * 240 * 4, 960 * 270 * 4, 255);
+    final scene = _solidRgba(960, 540, 20, 40, 100);
+    scene.setAll(960 * 270 * 4, _solidRgba(960, 270, 200, 190, 60));
+    final decoder = _FakeFrameDecoder(framesBySecond: {
+      25: _solidRgba(960, 540, 0, 0, 0), 45: warning, 65: scene,
+    });
+    final resolver = LibraryCoverResolver(
+      thumbCache: RecentThumbCache(dataDir: dataDir), frameDecoder: decoder,
+      heroFrameCache: RecentThumbCache(dataDir: dataDir, maxImageDimension: 960),
+    );
+    addTearDown(resolver.dispose);
+    final request = LibraryCoverRequest(
+      seriesCanonicalId: 'one', seriesTitle: '示例',
+      localVideoPath: p.join(tempRoot.path, 'episode.mkv'),
+      mediaDuration: const Duration(seconds: 100),
+    );
+    final result = await resolver.resolveHeroBackdropFrame(request);
+    expect(decoder.decodedPositions.map((p) => p.inSeconds), [25, 45, 65]);
+    expect(result.sampledPosition?.inSeconds, 65);
+    final codec = await ui.instantiateImageCodec(await result.file!.readAsBytes());
+    final image = (await codec.getNextFrame()).image;
+    expect(image.width, greaterThanOrEqualTo(960));
+    image.dispose();
+    codec.dispose();
+    expect((await resolver.resolveHeroBackdropFrame(request)).file?.path, result.file!.path);
+    expect(decoder.openCalls, 1);
+    expect((await resolver.resolveFrameThumbnail(request)).file, isNull);
+  });
+
   test('cover priority: manual > remote poster > valid disk cache > frame > placeholder', () async {
     final manualFile = File(p.join(tempRoot.path, 'manual.png'));
     await _writeSolidPng(manualFile, 40, 60, const ui.Color(0xFF4488CC));

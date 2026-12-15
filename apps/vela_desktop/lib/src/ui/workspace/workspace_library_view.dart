@@ -123,7 +123,7 @@ Future<void> showWorkspaceUnavailableDialog(
 ///   [hasNetworkSources] is false.
 /// - Left-click obeys the 6-state playback table; hover `⋯` or right-click opens
 ///   the right-side drawer.
-class WorkspaceLibraryView extends StatelessWidget {
+class WorkspaceLibraryView extends StatefulWidget {
   const WorkspaceLibraryView({
     super.key,
     required this.items,
@@ -153,7 +153,21 @@ class WorkspaceLibraryView extends StatelessWidget {
   final ValueChanged<WorkspaceSeriesCardModel>? onRetryUnavailable;
   final VoidCallback? onImportTap;
 
-  List<WorkspaceSourceFilter> get _visibleFilters => hasNetworkSources
+  @override
+  State<WorkspaceLibraryView> createState() => _WorkspaceLibraryViewState();
+}
+
+class _WorkspaceLibraryViewState extends State<WorkspaceLibraryView> {
+  String _query = '';
+  WorkspaceLibraryFilter _localFilter = WorkspaceLibraryFilter.all;
+  WorkspaceLibraryItems? get _catalog {
+    final items = widget.items;
+    return items is WorkspaceLibraryItems ? items : null;
+  }
+
+  WorkspaceLibraryFilter get _filter => _catalog?.filter ?? _localFilter;
+
+  List<WorkspaceSourceFilter> get _visibleFilters => widget.hasNetworkSources
       ? WorkspaceSourceFilter.values
       : const <WorkspaceSourceFilter>[
           WorkspaceSourceFilter.all,
@@ -161,24 +175,15 @@ class WorkspaceLibraryView extends StatelessWidget {
         ];
 
   List<WorkspaceSeriesCardModel> _filteredAndSorted() {
-    final effectiveFilter =
-        !hasNetworkSources && activeFilter.isNetwork
-            ? WorkspaceSourceFilter.all
-            : activeFilter;
-    final protocol = effectiveFilter.protocol;
-    final filtered = protocol == null
-        ? List<WorkspaceSeriesCardModel>.of(items)
-        : items
-              .where((item) => item.protocols.contains(protocol))
-              .toList(growable: false);
+    final protocol = !widget.hasNetworkSources && widget.activeFilter.isNetwork
+        ? null : widget.activeFilter.protocol;
+    final filtered = widget.items.where((item) =>
+        (protocol == null || item.protocols.contains(protocol)) &&
+        _filter.accepts(item) && item.matchesQuery(_query)).toList();
 
     filtered.sort((a, b) {
-      return switch (sort) {
-        WorkspaceLibrarySort.lastWatched => (b.lastWatchedAt ??
-                DateTime.fromMillisecondsSinceEpoch(0))
-            .compareTo(
-              a.lastWatchedAt ?? DateTime.fromMillisecondsSinceEpoch(0),
-            ),
+      return switch (widget.sort) {
+        WorkspaceLibrarySort.lastWatched => WorkspaceSeriesCardModel.compareActivity(a, b),
         WorkspaceLibrarySort.recentlyAdded => (b.addedAt ??
                 DateTime.fromMillisecondsSinceEpoch(0))
             .compareTo(a.addedAt ?? DateTime.fromMillisecondsSinceEpoch(0)),
@@ -199,6 +204,17 @@ class WorkspaceLibraryView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final tokens = VelaAppearanceScope.of(context);
+    final activeFilter = widget.activeFilter;
+    final onFilterChanged = widget.onFilterChanged;
+    final sort = widget.sort;
+    final onSortChanged = widget.onSortChanged;
+    final viewMode = widget.viewMode;
+    final onViewModeChanged = widget.onViewModeChanged;
+    final onPlaySeries = widget.onPlaySeries;
+    final onOpenDrawer = widget.onOpenDrawer;
+    final onRetryUnavailable = widget.onRetryUnavailable;
+    final onImportTap = widget.onImportTap;
+    final catalog = _catalog;
     final visibleFilters = _visibleFilters;
     final effectiveFilter = visibleFilters.contains(activeFilter)
         ? activeFilter
@@ -293,6 +309,56 @@ class WorkspaceLibraryView extends StatelessWidget {
               ),
             ),
           ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(28, 0, 28, 10),
+            child: Row(children: [
+              Expanded(child: TextField(
+                onChanged: (query) => setState(() => _query = query),
+                style: const TextStyle(color: Colors.white, fontSize: VelaTypographyTokens.body),
+                decoration: InputDecoration(
+                  hintText: '搜索番剧、原名或别名',
+                  hintStyle: const TextStyle(color: Colors.white54),
+                  isDense: true, filled: true, fillColor: tokens.insetSurfaceColor,
+                  prefixIcon: const Icon(Icons.search, size: 18, color: Colors.white60),
+                  border: const OutlineInputBorder(
+                    borderRadius: VelaVisualTokensFlutterX.controlRadius,
+                    borderSide: BorderSide.none,
+                  ),
+                ),
+              )),
+              const SizedBox(width: 12),
+              SizedBox(width: 132, child: ControlCenterDropdown<WorkspaceLibraryFilter>(
+                label: '筛选番剧', value: _filter,
+                items: [
+                  for (final f in WorkspaceLibraryFilter.values)
+                    ControlCenterOption(f, f.label),
+                ],
+                onChanged: (filter) {
+                  if (catalog != null) {
+                    catalog.onFilter(filter);
+                  } else {
+                    setState(() => _localFilter = filter);
+                  }
+                },
+              )),
+              if (catalog != null && !catalog.showWarning)
+                IconButton(
+                  tooltip: '重置自动匹配', icon: const Icon(Icons.refresh, size: 18),
+                  color: Colors.white60, onPressed: catalog.reset,
+                ),
+            ]),
+          ),
+          if (catalog != null && catalog.showWarning)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 28),
+              child: Row(children: [
+                const Expanded(child: Text('多部番剧匹配到了同一作品，封面或标题可能有误。',
+                  style: TextStyle(color: Colors.white70, fontSize: VelaTypographyTokens.body))),
+                TextButton(onPressed: catalog.reset, child: const Text('重置自动匹配')),
+                IconButton(tooltip: '关闭提示', onPressed: catalog.dismiss,
+                    icon: const Icon(Icons.close, size: 16, color: Colors.white60)),
+              ]),
+            ),
           Expanded(
             child: filteredItems.isEmpty
                 ? Center(
@@ -338,6 +404,7 @@ class WorkspaceLibraryView extends StatelessWidget {
                         itemCount: filteredItems.length,
                         itemBuilder: (context, index) {
                           final item = filteredItems[index];
+                          catalog?.markVisible([item.canonicalId]);
                           return VelaPosterCard(
                             key: ValueKey<String>(
                               'workspace-library-poster-${item.canonicalId}',
@@ -370,6 +437,7 @@ class WorkspaceLibraryView extends StatelessWidget {
                     separatorBuilder: (_, _) => const SizedBox(height: 8),
                     itemBuilder: (context, index) {
                       final item = filteredItems[index];
+                      catalog?.markVisible([item.canonicalId]);
                       return _LibraryListRow(
                         key: ValueKey<String>(
                           'workspace-library-row-${item.canonicalId}',

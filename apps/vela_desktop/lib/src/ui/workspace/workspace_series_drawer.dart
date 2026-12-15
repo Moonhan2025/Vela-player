@@ -906,6 +906,8 @@ class _DrawerEpisodeRowState extends State<_DrawerEpisodeRow> {
   Widget build(BuildContext context) {
     final ep = widget.episode;
     final tokens = widget.tokens;
+    final versions = ep.sources
+        .where((s) => s.protocol == MediaSourceProtocol.localDirectory).toList();
     final numStr = ep.episodeNumber != null
         ? ep.episodeNumber!.toString().padLeft(2, '0')
         : 'SP';
@@ -1013,6 +1015,21 @@ class _DrawerEpisodeRowState extends State<_DrawerEpisodeRow> {
                     ),
                 ],
               ),
+              if (versions.length > 1)
+                for (final version in versions.indexed)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 5, left: 34),
+                    child: VelaTooltip(
+                      message: version.$2.summaryLabel,
+                      child: Text(
+                        '版本 ${version.$1 + 1} · ${version.$2.summaryLabel}',
+                        maxLines: 2, overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: Colors.white70, fontSize: VelaTypographyTokens.caption,
+                        ),
+                      ),
+                    ),
+                  ),
               if (progress != null && !ep.completed) ...<Widget>[
                 const SizedBox(height: 8),
                 ClipRRect(

@@ -7,6 +7,7 @@ import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
 
 import '../config/vela_data_dir.dart';
+import '../media/local_library/bangumi_negative_cache.dart';
 import '../media/local_library/hero_backdrop_builder.dart';
 import '../media/local_library/library_cover_resolver.dart';
 import '../media/local_library/local_library_scanner.dart';
@@ -181,6 +182,7 @@ class WorkspaceLibraryCoordinator {
       _injectedCoverResolver ??
       (_ownedCoverResolver ??= LibraryCoverResolver(
         thumbCache: thumbCache,
+        heroFrameCache: RecentThumbCache(dataDir: _effectiveDataDir, maxImageDimension: 960),
         libmpvPath: libmpvPath,
         remoteCoverFetcher: fetchRemoteCover,
       ));
@@ -269,6 +271,24 @@ class WorkspaceLibraryCoordinator {
       return (endpoint: ep, itemId: rawId);
     }
     return null;
+  }
+
+  late final negativeCache = BangumiNegativeCache(dataDir: _dataDir);
+  int _matchGeneration = 0;
+  int get matchGeneration => _matchGeneration;
+
+  Future<void> resetAutoMatchedMetadata() async {
+    final repo = await ensureRepository();
+    if (repo is! LibraryM4Repository || _disposed) return;
+    // Invalidate pending matches before the transaction can yield to SQLite.
+    _matchGeneration++;
+    try {
+      await repo.m4Transaction((tx) =>
+          tx.resetAutoMatchedBangumiMetadata(updatedAt: _nowUtc()));
+      await negativeCache.clearAll();
+    } finally {
+      if (!_disposed) _catalogRevision.value++;
+    }
   }
 
   LibraryCatalogRepository? get currentRepository =>
@@ -458,7 +478,10 @@ class WorkspaceLibraryCoordinator {
       final overrides = await view.overrides();
       final engine = IdentityResolutionEngine(overrides);
       final resolvedId = engine.resolveSeries(seriesCanonicalId);
-      final episodes = await _loadProjectedEpisodes(view, engine, resolvedId);
+      final allSeries = await view.series();
+      final episodes = await _loadProjectedEpisodes(
+        view, engine, resolvedId, series: allSeries,
+      );
       final allSources = await view.sourceItems();
       final matchingSources = [
         for (final item in allSources)
@@ -470,10 +493,10 @@ class WorkspaceLibraryCoordinator {
         for (final ep in endpoints)
           if (!ep.enabled) ep.endpointId,
       };
-      final movie = isMovie ??
-          (episodes.length == 1 &&
-              episodes.single.episodeNumber == null &&
-              episodes.single.episodeKey.startsWith('movie-'));
+      final series = allSeries.where((s) => s.canonicalId == resolvedId).firstOrNull;
+      final movie = isMovie ?? SeriesPlaybackActionResolver.inferIsMovie(
+        episodes: episodes, seriesTitle: series?.displayTitle,
+      );
       return SeriesPlaybackActionResolver.resolve(
         resolvedSeriesId: resolvedId,
         episodes: episodes,
@@ -990,9 +1013,10 @@ class WorkspaceLibraryCoordinator {
   static Future<List<LibraryEpisodeRecord>> _loadProjectedEpisodes(
     LibraryCatalogSnapshot view,
     IdentityResolutionEngine engine,
-    String resolvedId,
-  ) async {
-    final allSeries = await view.series();
+    String resolvedId, {
+    List<LibrarySeriesRecord>? series,
+  }) async {
+    final allSeries = series ?? await view.series();
     final memberIds = <String>{
       resolvedId,
       for (final s in allSeries)
@@ -1005,7 +1029,6 @@ class WorkspaceLibraryCoordinator {
     return projectMergedEpisodes(resolvedId, raw);
   }
 
-  @visibleForTesting
   static List<LibraryEpisodeRecord> projectMergedEpisodes(
     String resolvedSeriesId,
     Iterable<LibraryEpisodeRecord> rawEpisodes,

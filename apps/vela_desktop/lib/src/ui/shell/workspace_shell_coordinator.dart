@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:collection';
 import 'dart:io';
 import 'dart:math' as math;
 
@@ -16,9 +15,11 @@ import '../../app/appearance_store.dart';
 import '../../app/vela_player_controller.dart';
 import '../../media/local_file_media_source_provider.dart';
 import '../../media/local_library/library_cover_resolver.dart';
+import '../../media/local_library/local_media_classifier.dart';
 import '../../media/recent_thumb_cache.dart';
 import '../../media/remote/common/remote_credentials.dart';
-import '../../storage/sqlite_library_repository.dart';
+import '../../app/workspace_library_coordinator.dart';
+import '../../config/versioned_file_store.dart';
 import '../../testing/vela_test_bridge.dart';
 import '../appearance_tokens_ext.dart';
 import '../control_center/control_center_widgets.dart';
@@ -28,6 +29,7 @@ import '../workspace/workspace.dart';
 import 'shell_command_palette_helper.dart';
 
 typedef _CatalogProjectData = ({
+  Map<String, List<String>> shared,
   List<MediaSourceEndpoint> endpoints,
   List<IdentityOverride> overrides,
   List<LibrarySeriesRecord> allSeries,
@@ -57,6 +59,7 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
     this.allowFrameExtraction,
   }) {
     _controller = controller;
+    _matchGeneration = controller.workspaceLibrary.matchGeneration;
     _appearanceStore = appearanceStore;
     _activeTab = WorkspaceTab.fromStartTab(
       appearanceStore.preferences.defaultStartTab,
@@ -85,7 +88,18 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
   WorkspaceSourceFilter _libraryFilter = WorkspaceSourceFilter.all;
   WorkspaceLibrarySort _librarySort = WorkspaceLibrarySort.lastWatched;
   WorkspaceLibraryViewMode _libraryViewMode = WorkspaceLibraryViewMode.grid;
-  bool _applyingWorkspacePreferences = false;
+  final _editedPreferences = <String>{};
+  Future<void>? _pendingPreferences;
+  Future<void>? _savingPreferences;
+  Future<void>? _savingFilter;
+
+  Future<void> flushWorkspacePreferences() async {
+    await _pendingPreferences;
+    await _savingPreferences;
+    await _savingFilter;
+  }
+  WorkspaceLibraryFilter _practicalFilter = WorkspaceLibraryFilter.all;
+  int _filterRevision = 0;
   String? _selectedEndpointId;
   int _selectedHeroIndex = 0;
 
@@ -114,12 +128,18 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
       <String, List<SourceItemRef>>{};
   final Map<String, File> _resolvedPosters = <String, File>{};
   final Map<String, File> _resolvedThumbnails = <String, File>{};
-  final Map<String, String> _resolvedThumbnailKeys = <String, String>{};
-  final Set<String> _posterResolutionInFlight = <String>{};
-  final Set<String> _frameResolutionInFlight = <String>{};
-  final Set<String> _bangumiMatchAttempted = <String>{};
-  final Queue<Future<void> Function()> _pendingRemoteCoverJobs =
-      Queue<Future<void> Function()>();
+  final _targets = <String, ({
+    ManualBangumiSeriesBinding? manual, LibraryEpisodeRecord? episode, String? path,
+  })>{};
+  final _landscapes = <String, File>{};
+  final _heroPosters = <String, File>{};
+  final _heroFrames = <String, File>{};
+  final _matchedAliases = <String, List<String>>{};
+  final _pendingRemoteCoverJobs = <String>{};
+  final _running = <String, Object>{};
+  final _attempted = <String>{};
+  int _matchGeneration = 0;
+  bool _resetting = false;
   final Set<Completer<void>> _activeCoverAborts = <Completer<void>>{};
   int _activeRemoteCoverJobs = 0;
   final Set<String> _scanningEndpointIds = <String>{};
@@ -163,7 +183,12 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
   bool get isScanning => _scanningEndpointIds.isNotEmpty;
 
   List<WorkspaceContinueCardModel> get continueItems => _continueItems;
-  List<WorkspaceSeriesCardModel> get libraryItems => _libraryItems;
+  WorkspaceLibraryItems get libraryItems => WorkspaceLibraryItems(
+    _libraryItems, markVisible: markSeriesVisible,
+    reset: resetAutoMatchedMetadata, dismiss: dismissSharedBangumiWarning,
+    showWarning: showSharedBangumiWarning,
+    filter: _practicalFilter, onFilter: setPracticalFilter,
+  );
   List<WorkspaceHeroItem> get heroItems => _heroItems;
   List<WorkspaceSourceEndpointModel> get endpointModels => _endpointModels;
   List<WorkspaceCommandPaletteSeries> get paletteSeries => _paletteSeries;
@@ -197,6 +222,7 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
         );
         if (_activeTab != startTab) {
           _activeTab = startTab;
+          _scheduleLandingItems();
           _publishBridgeState();
           notifyListeners();
         }
@@ -216,8 +242,16 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
     if (lib != null) {
       await lib.ready();
       if (_disposed) return;
+      final revision = _filterRevision;
+      final extra = await _filterStore?.read();
+      if (_disposed || lib != _controller.library) return;
+      if (revision == _filterRevision && extra != null) {
+        _practicalFilter = WorkspaceLibraryFilter.values
+            .where((f) => f.name == extra['filter']).firstOrNull ??
+            WorkspaceLibraryFilter.all;
+      }
       await lib.loadWorkspacePreferences();
-      if (_disposed) return;
+      if (_disposed || lib != _controller.library) return;
       _applyWorkspacePreferences(lib.workspacePreferences);
     }
     if (_disposed) return;
@@ -244,33 +278,60 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
         .where((value) => value.name == prefs.libraryViewMode)
         .firstOrNull;
     if (filter == null && sort == null && viewMode == null) return;
-    final nextFilter = filter ?? _libraryFilter;
-    final nextSort = sort ?? _librarySort;
-    final nextViewMode = viewMode ?? _libraryViewMode;
-    if (_libraryFilter == nextFilter &&
-        _librarySort == nextSort &&
+    final nextFilter = _editedPreferences.contains('filter') ? _libraryFilter : filter ?? _libraryFilter;
+    final nextSort = _editedPreferences.contains('sort') ? _librarySort : sort ?? _librarySort;
+    final nextViewMode = _editedPreferences.contains('view') ? _libraryViewMode : viewMode ?? _libraryViewMode;
+    if (_libraryFilter == nextFilter && _librarySort == nextSort &&
         _libraryViewMode == nextViewMode) {
       return;
     }
-    _applyingWorkspacePreferences = true;
     _libraryFilter = nextFilter;
     _librarySort = nextSort;
     _libraryViewMode = nextViewMode;
-    _applyingWorkspacePreferences = false;
     notifyListeners();
   }
 
-  void _persistWorkspacePreferences() {
-    if (_applyingWorkspacePreferences) return;
+  // Coalesce edits while the initial read is pending. VersionedFileStore
+  // serializes the writes once the untouched fields have been restored.
+  void _persistWorkspacePreferences([String field = 'filter']) {
     final lib = _controller.library;
     if (lib == null) return;
-    final next = ProfileWorkspacePreferences(
-      libraryFilter: _libraryFilter.name,
-      librarySort: _librarySort.name,
-      libraryViewMode: _libraryViewMode.name,
+    _editedPreferences.add(field);
+    _pendingPreferences ??= lib.loadWorkspacePreferences().then((_) async {
+      if (lib != _controller.library) return;
+      if (!_disposed) _applyWorkspacePreferences(lib.workspacePreferences);
+      final old = lib.workspacePreferences;
+      final next = ProfileWorkspacePreferences(
+        libraryFilter: _editedPreferences.contains('filter') ? _libraryFilter.name : old.libraryFilter,
+        librarySort: _editedPreferences.contains('sort') ? _librarySort.name : old.librarySort,
+        libraryViewMode: _editedPreferences.contains('view') ? _libraryViewMode.name : old.libraryViewMode,
+      );
+      _editedPreferences.clear();
+      _pendingPreferences = null;
+      if (old != next) {
+        _savingPreferences = lib.saveWorkspacePreferences(next).catchError((Object _) {
+          if (!_disposed) _controller.pushToast('未能保存番剧库偏好');
+        });
+        await _savingPreferences;
+      }
+    });
+  }
+
+  VersionedFileStore? get _filterStore {
+    final dir = _controller.library?.dataDir;
+    return dir == null ? null : VersionedFileStore(
+      directory: Directory(dir.rootPath),
+      fileName: 'vela_library_filter.json', schemaVersion: 1,
     );
-    if (lib.workspacePreferences == next) return;
-    unawaited(lib.saveWorkspacePreferences(next));
+  }
+
+  void setPracticalFilter(WorkspaceLibraryFilter filter) {
+    _filterRevision++;
+    _practicalFilter = filter;
+    _savingFilter = _filterStore?.write({'filter': filter.name}).catchError((Object _) {
+      if (!_disposed) _controller.pushToast('未能保存筛选条件');
+    });
+    notifyListeners();
   }
 
   void rebind({
@@ -290,6 +351,10 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
         _onWorkspacePreferencesChanged,
       );
       VelaTestBridge.detachWorkspaceProbe(_controller, _bridgeState);
+      _refreshRevision++;
+      _editedPreferences.clear();
+      _pendingPreferences = null;
+      _practicalFilter = WorkspaceLibraryFilter.all;
       _controller = controller;
       _controller.workspaceLibrary.catalogRevisionListenable.addListener(
         _onCatalogRevisionChanged,
@@ -301,13 +366,11 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
       _controller.library?.workspacePreferencesListenable.addListener(
         _onWorkspacePreferencesChanged,
       );
-      _resolvedPosters.clear();
-      _resolvedThumbnails.clear();
-      _resolvedThumbnailKeys.clear();
-      _posterResolutionInFlight.clear();
-      _frameResolutionInFlight.clear();
-      _bangumiMatchAttempted.clear();
-      _pendingRemoteCoverJobs.clear();
+      _catalog = null;
+      _dismissedWarning = null;
+      _seriesById.clear();
+      _matchGeneration = controller.workspaceLibrary.matchGeneration;
+      _invalidateMedia();
       scheduleInitialSync();
     }
     _appearanceStore = appearanceStore;
@@ -320,6 +383,8 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
   }
 
   void _onCatalogRevisionChanged() {
+    if (_resetting) return;
+    _syncMatchGeneration();
     unawaited(refresh());
   }
 
@@ -337,6 +402,7 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
     _userSelectedTab = true;
     if (_activeTab == tab) return;
     _activeTab = tab;
+    _scheduleLandingItems();
     _publishBridgeState();
     notifyListeners();
   }
@@ -352,19 +418,20 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
     if (_librarySort == sort) return;
     _librarySort = sort;
     notifyListeners();
-    _persistWorkspacePreferences();
+    _persistWorkspacePreferences('sort');
   }
 
   void setLibraryViewMode(WorkspaceLibraryViewMode mode) {
     if (_libraryViewMode == mode) return;
     _libraryViewMode = mode;
     notifyListeners();
-    _persistWorkspacePreferences();
+    _persistWorkspacePreferences('view');
   }
 
   void selectEndpoint(String endpointId) {
     if (_selectedEndpointId == endpointId) return;
     _selectedEndpointId = endpointId;
+    _scheduleLandingItems();
     notifyListeners();
   }
 
@@ -525,7 +592,7 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
     if (_disposed || seriesId == null) return;
     await _controller.saveSeriesPreference(seriesId, nextPref);
     if (!_disposed && _drawerSeriesId == seriesId) {
-      await _reloadDrawerModel(seriesId);
+      await refresh();
     }
   }
 
@@ -707,28 +774,8 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
         );
       }
     });
-    _bangumiMatchAttempted.remove(seriesCanonicalId);
-    _posterResolutionInFlight.remove(seriesCanonicalId);
-    _resolvedPosters.remove(seriesCanonicalId);
+    _forgetMedia(seriesCanonicalId);
     _controller.displayInfoCoordinator.onManualBangumiBindingChanged();
-
-    if (coverUrl != null && !_disposed) {
-      final resolver = _controller.workspaceLibrary.getCoverResolver(
-        libmpvPath: _controller.runtimeConfig.resolveLibmpvPath(),
-      );
-      final resolved = await resolver.resolvePoster(
-        LibraryCoverRequest(
-          seriesCanonicalId: seriesCanonicalId,
-          seriesTitle: displayTitle,
-          manualCoverUri: coverUrl,
-          allowRemoteFetch: _effectiveAllowRemoteCoverFetch,
-          allowFrameExtraction: false,
-        ),
-      );
-      if (!_disposed && resolved.file != null) {
-        _resolvedPosters[seriesCanonicalId] = resolved.file!;
-      }
-    }
 
     await _controller.danmakuSessionCoordinator.invalidateAutoBindingsForSeries(
       seriesKeys: <String>[
@@ -1001,70 +1048,93 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
     }
   }
 
-  Future<void> _executeRefresh() async {
-    final repo = await _controller.workspaceLibrary.ensureRepository();
-    if (repo == null || _disposed) return;
-    final rev = ++_refreshRevision;
+  int _lastRefreshSnapshotCount = 0;
+  Duration _lastRefreshElapsed = Duration.zero;
+  int get lastRefreshSnapshotCount => _lastRefreshSnapshotCount;
+  Duration get lastRefreshElapsed => _lastRefreshElapsed;
+  _CatalogProjectData? _catalog;
+  String? _dismissedWarning;
 
-    final data = await repo.readCatalogSnapshot((view) async {
-      final endpoints = await view.endpoints();
+  String get _warningKey {
+    final ids = _catalog?.shared.keys.toList() ?? [];
+    return (ids..sort()).join(',');
+  }
+  bool get showSharedBangumiWarning =>
+      _warningKey.isNotEmpty && _warningKey != _dismissedWarning;
+
+  void dismissSharedBangumiWarning() {
+    _dismissedWarning = _warningKey;
+    notifyListeners();
+  }
+
+  Future<void> _executeRefresh() async {
+    final timer = Stopwatch()..start();
+    final rev = ++_refreshRevision;
+    final repo = await _controller.workspaceLibrary.ensureRepository();
+    if (repo == null || _disposed || rev != _refreshRevision) return;
+    var snapshots = 0;
+    Future<_CatalogProjectData> project(LibraryCatalogSnapshot view) async {
+      snapshots++;
       final overrides = await view.overrides();
       final engine = IdentityResolutionEngine(overrides);
-      final allSeries = await view.series();
-      final allSourceItems = await view.sourceItems();
-      final facts = allSourceItems.isEmpty
-          ? const <SourceItemKey, SourceItemFacts>{}
-          : await view.factsForKeys(allSourceItems.map((s) => s.key));
-      final manualBindings = await view.manualBangumiBindings();
-      final seriesBindings = await view.seriesBindings();
-      final episodeBindings = await view.episodeBindings();
-
-      final membersByRoot = <String, Set<String>>{};
-      for (final s in allSeries) {
-        final root = engine.resolveSeries(s.canonicalId);
-        membersByRoot.putIfAbsent(root, () => <String>{root}).add(s.canonicalId);
+      final sources = await view.sourceItems();
+      final rows = <String, List<LibraryEpisodeRecord>>{};
+      final series = await view.series();
+      // Legacy, non-SQLite catalog adapters only expose single-series reads.
+      final episodes = view is LibraryM4Snapshot
+          ? await view.allEpisodes()
+          : (await Future.wait(series.map((row) => view.episodes(row.canonicalId)))).expand((v) => v);
+      for (final ep in episodes) {
+        final root = engine.resolveSeries(ep.seriesCanonicalId);
+        (rows[root] ??= []).add(ep);
       }
-
-      final prefsByRoot = <String, SeriesPreference?>{};
-      for (final root in membersByRoot.keys) {
-        prefsByRoot[root] = await view.resolvedPreference(root);
+      final prefs = view is LibraryM3Snapshot ? await view.allPreferences() : {
+        for (final row in series)
+          row.canonicalId: ?await view.preference(row.canonicalId),
+      };
+      final inherited = <String, List<SeriesPreference>>{};
+      final seen = <String>{};
+      for (final o in overrides.toList()..sort((a, b) => b.sequence.compareTo(a.sequence))) {
+        if (o.revertedAt != null || o.kind != IdentityOverrideKind.merge ||
+            !seen.add(o.fromSeriesId)) {
+          continue;
+        }
+        final source = prefs[o.fromSeriesId];
+        if (source != null) {
+          (inherited[engine.resolveSeries(o.fromSeriesId)] ??= []).add(source);
+        }
       }
-
       return (
-        rootIds: membersByRoot.keys.toList(growable: false),
-        endpoints: endpoints,
+        endpoints: await view.endpoints(),
         overrides: overrides,
-        allSeries: allSeries,
-        allSourceItems: allSourceItems,
-        facts: facts,
-        manualBindings: manualBindings,
-        seriesBindings: seriesBindings,
-        episodeBindings: episodeBindings,
-        preferencesByResolvedSeries: prefsByRoot,
+        allSeries: series,
+        allSourceItems: sources,
+        facts: await view.factsForKeys(sources.map((s) => s.key)),
+        manualBindings: await view.manualBangumiBindings(),
+        seriesBindings: await view.seriesBindings(),
+        episodeBindings: await view.episodeBindings(),
+        episodesByResolvedSeries: rows.map((root, raw) => MapEntry(
+          root, WorkspaceLibraryCoordinator.projectMergedEpisodes(root, raw),
+        )),
+        preferencesByResolvedSeries: {
+          ...prefs,
+          for (final entry in inherited.entries)
+            entry.key: resolveMergedSeriesPreference(
+              target: prefs[entry.key], sources: entry.value,
+            ),
+        },
+        shared: view is LibraryM4Snapshot
+            ? await view.findSharedAutoBangumiIds(minSeriesCount: 3) : const <String, List<String>>{},
       );
-    });
-
-    if (_disposed || rev != _refreshRevision) return;
-    final episodesByRoot = <String, List<LibraryEpisodeRecord>>{};
-    for (final root in data.rootIds) {
-      if (_disposed || rev != _refreshRevision) return;
-      episodesByRoot[root] = await _controller.workspaceLibrary
-          .episodesForResolvedSeries(root);
     }
-
+    final data = repo is LibraryM4Repository
+        ? await repo.readM4Snapshot(project)
+        : await repo.readCatalogSnapshot(project);
     if (_disposed || rev != _refreshRevision) return;
-    _applyCatalogData((
-      endpoints: data.endpoints,
-      overrides: data.overrides,
-      allSeries: data.allSeries,
-      allSourceItems: data.allSourceItems,
-      facts: data.facts,
-      manualBindings: data.manualBindings,
-      seriesBindings: data.seriesBindings,
-      episodeBindings: data.episodeBindings,
-      episodesByResolvedSeries: episodesByRoot,
-      preferencesByResolvedSeries: data.preferencesByResolvedSeries,
-    ));
+    _catalog = data;
+    _lastRefreshSnapshotCount = snapshots;
+    _applyCatalogData(data);
+    _lastRefreshElapsed = timer.elapsed;
   }
 
   void _applyCatalogData(_CatalogProjectData data) {
@@ -1077,11 +1147,25 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
         if (!ep.enabled) ep.endpointId,
     };
 
+    final aliases = <String, Set<String>>{};
     final rootRecords = <String, LibrarySeriesRecord>{};
     for (final s in data.allSeries) {
       final rootId = engine.resolveSeries(s.canonicalId);
+      (aliases[rootId] ??= {}).addAll([
+        s.displayTitle, ?s.originalTitle,
+        for (final entry in s.externalIds.entries)
+          if (entry.key.toLowerCase().startsWith('alias')) entry.value,
+      ]);
       if (s.canonicalId == rootId || !rootRecords.containsKey(rootId)) {
         rootRecords[rootId] = s;
+      }
+    }
+    for (final old in _seriesById.entries) {
+      final next = rootRecords[old.key];
+      if (next == null || next.coverUri != old.value.coverUri ||
+          next.externalIds['bangumi'] != old.value.externalIds['bangumi'] ||
+          next.displayTitle != old.value.displayTitle) {
+        _forgetMedia(old.key);
       }
     }
     _seriesById
@@ -1105,16 +1189,19 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
     final seriesByEndpoint = <String, List<WorkspaceSeriesCardModel>>{};
     final episodesByEndpoint = <String, int>{};
 
+    final historyBindings = _controller.historyStore.manualBangumiBindings;
+    final previous = Map.of(_targets);
+    _targets.clear();
+    _attempted.clear();
     for (final entry in rootRecords.entries) {
       final rootId = entry.key;
       final series = entry.value;
       final episodes =
           data.episodesByResolvedSeries[rootId] ?? const <LibraryEpisodeRecord>[];
       final sources = sourcesByRoot[rootId] ?? const <SourceItemRef>[];
-      final isMovie =
-          episodes.length == 1 &&
-          episodes.single.episodeNumber == null &&
-          episodes.single.episodeKey.startsWith('movie-');
+      final isMovie = SeriesPlaybackActionResolver.inferIsMovie(
+        episodes: episodes, seriesTitle: series.displayTitle,
+      );
 
       final action = SeriesPlaybackActionResolver.resolve(
         resolvedSeriesId: rootId,
@@ -1157,6 +1244,24 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
       final originalRes = _formatResolutionLabel(preferredFacts);
       final pref = data.preferencesByResolvedSeries[rootId];
       final enhLabel = _formatEnhancementLabel(pref);
+      final repEpisode = action.episode ?? episodes.firstOrNull;
+      final repSource = _pickRepresentativeLocalSource(
+        sources: sources,
+        representativeEpisode: repEpisode,
+        preferredCandidate: preferredCandidate,
+      );
+      final manualBinding = _findManualBinding(
+        data.manualBindings, series: series, sources: sources,
+      ) ?? _findManualBinding(
+        historyBindings, series: series, sources: sources,
+      );
+      final old = previous[rootId];
+      if (old != null &&
+          (old.episode?.episodeKey != repEpisode?.episodeKey ||
+           old.path != repSource?.locator ||
+           old.manual?.bangumiSubjectId != manualBinding?.bangumiSubjectId)) {
+        _forgetMedia(rootId);
+      }
       final posterFile = _resolvedPosters[rootId];
       final thumbnailFile = _resolvedThumbnails[rootId];
       final gradient = CoverGradientSpec.fromTitle(
@@ -1164,7 +1269,24 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
         fallbackKey: rootId,
       );
 
+      final names = aliases[rootId]!
+        ..addAll(_matchedAliases[rootId] ?? const [])
+        ..addAll([
+          for (final ref in sources)
+            if (ref.kind == MediaSourceKind.localFile && ref.locator != null)
+              MediaTitleSanitizer.stripDirectory(ref.locator!),
+        ])
+        ..remove(series.displayTitle)
+        ..remove(series.originalTitle);
       final card = WorkspaceSeriesCardModel(
+        originalTitle: series.originalTitle,
+        alternateTitles: names,
+        isPureSpecialOnly: episodes.isNotEmpty && episodes.every((e) =>
+            e.episodeKey.startsWith('sp_') || e.episodeKey.startsWith('sp-')),
+        matchStatus: manualBinding != null ? WorkspaceMatchStatus.manual :
+            (series.externalIds['bangumi']?.isNotEmpty == true
+                ? WorkspaceMatchStatus.matched : WorkspaceMatchStatus.unmatched),
+        hasCover: series.coverUri?.trim().isNotEmpty == true,
         canonicalId: rootId,
         title: series.displayTitle,
         episodeCount: math.max(episodes.length, isMovie ? 1 : 0),
@@ -1206,23 +1328,8 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
         ));
       }
 
-      final repEpisode = action.episode ?? episodes.firstOrNull;
-      final repSource = _pickRepresentativeLocalSource(
-        sources: sources,
-        representativeEpisode: repEpisode,
-        preferredCandidate: preferredCandidate,
-      );
-      final manualBinding = _findManualBinding(
-        data.manualBindings,
-        series: series,
-        sources: sources,
-      );
-      _maybeScheduleCoverResolution(
-        series: series,
-        sources: sources,
-        manualBinding: manualBinding,
-        representativeEpisode: repEpisode,
-        representativeLocalVideoPath: repSource?.locator,
+      _targets[rootId] = (
+        manual: manualBinding, episode: repEpisode, path: repSource?.locator,
       );
     }
 
@@ -1235,17 +1342,14 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
       (a, b) => (b.watchedAt ?? DateTime.fromMillisecondsSinceEpoch(0))
           .compareTo(a.watchedAt ?? DateTime.fromMillisecondsSinceEpoch(0)),
     );
-    seriesList.sort((a, b) {
-      final aTime = a.lastWatchedAt ?? a.addedAt ?? DateTime.fromMillisecondsSinceEpoch(0);
-      final bTime = b.lastWatchedAt ?? b.addedAt ?? DateTime.fromMillisecondsSinceEpoch(0);
-      final cmp = bTime.compareTo(aTime);
-      return cmp != 0 ? cmp : a.canonicalId.compareTo(b.canonicalId);
-    });
+    seriesList.sort(WorkspaceSeriesCardModel.compareActivity);
 
     _continueItems = List<WorkspaceContinueCardModel>.unmodifiable(
       continueList.map((e) => e.card),
     );
-    _libraryItems = List<WorkspaceSeriesCardModel>.unmodifiable(seriesList);
+    _libraryItems = List.unmodifiable({
+      for (final item in seriesList) item.canonicalId: item,
+    }.values);
     _heroItems = _buildHeroItems(_continueItems, _libraryItems);
 
     _buildEndpointModels(
@@ -1268,17 +1372,7 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
       _selectedEndpointId = data.endpoints.firstOrNull?.endpointId;
     }
 
-    _paletteSeries = List<WorkspaceCommandPaletteSeries>.unmodifiable([
-      for (final s in _libraryItems)
-        WorkspaceCommandPaletteSeries(
-          canonicalId: s.canonicalId,
-          title: s.title,
-          subtitle: s.librarySubtitle,
-          badge: s.protocols.isEmpty
-              ? null
-              : s.protocols.map((p) => p.shortLabel).join(' / '),
-        ),
-    ]);
+    _updatePaletteSeries();
     _paletteSources = List<WorkspaceCommandPaletteSource>.unmodifiable([
       for (final ep in _endpointModels)
         WorkspaceCommandPaletteSource(
@@ -1288,13 +1382,25 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
           badge: ep.availability.displayLabel,
         ),
     ]);
-
+    _scheduleLandingItems();
     _publishBridgeState();
     notifyListeners();
-
     if (_drawerOpen && _drawerSeriesId != null) {
       unawaited(_reloadDrawerModel(_drawerSeriesId!));
     }
+  }
+
+  void _updatePaletteSeries() {
+    _paletteSeries = List<WorkspaceCommandPaletteSeries>.unmodifiable([
+      for (final s in _libraryItems)
+        WorkspaceCommandPaletteSeries(
+          canonicalId: s.canonicalId,
+          title: s.title,
+          subtitle: s.librarySubtitle,
+          keywords: s.searchTitles,
+          badge: s.protocols.isEmpty ? null : s.protocols.map((p) => p.shortLabel).join(' / '),
+        ),
+    ]);
   }
 
   List<WorkspaceHeroItem> _buildHeroItems(
@@ -1303,6 +1409,9 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
   ) {
     final seen = <String>{};
     final items = <WorkspaceHeroItem>[];
+    final previews = <String>{};
+    int rank(String id) => _landscapes.containsKey(id) ? 3 :
+        _heroPosters.containsKey(id) ? 2 : _heroFrames.containsKey(id) ? 1 : 0;
     final byId = {for (final s in libraryCards) s.canonicalId: s};
 
     void addFromSeries(WorkspaceSeriesCardModel s) {
@@ -1320,19 +1429,30 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
           statusText: s.action.label ?? s.librarySubtitle,
           primaryButtonLabel: buttonLabel,
           action: s.action,
-          landscapeBackdropFile: s.fallbackThumbnailFile,
-          posterOrThumbFile: s.posterFile,
-          switcherThumbFile: s.fallbackThumbnailFile ?? s.posterFile,
+          officialLandscapeBackdropFile: _landscapes[s.canonicalId],
+          highResPosterFile: _heroPosters[s.canonicalId],
+          qualifiedVideoFrameFile: _heroFrames[s.canonicalId],
+          switcherThumbFile: [
+            _landscapes[s.canonicalId], _heroPosters[s.canonicalId],
+            _heroFrames[s.canonicalId], s.posterFile, s.fallbackThumbnailFile,
+          ].whereType<File>().where((f) => previews.add(f.path)).firstOrNull,
           gradientPlaceholder: s.gradientPlaceholder,
         ),
       );
     }
 
-    for (final c in continueCards) {
-      final s = byId[c.seriesCanonicalId];
-      if (s != null) addFromSeries(s);
-    }
-    for (final s in libraryCards) {
+    final first = byId[continueCards.firstOrNull?.seriesCanonicalId];
+    if (first != null) addFromSeries(first);
+    final epoch = DateTime.fromMillisecondsSinceEpoch(0);
+    final ranked = byId.values.toList()..sort((a, b) {
+      final cmp = rank(b.canonicalId).compareTo(rank(a.canonicalId));
+      if (cmp != 0) return cmp;
+      final time = (b.lastWatchedAt ?? b.addedAt ?? epoch)
+          .compareTo(a.lastWatchedAt ?? a.addedAt ?? epoch);
+      return time != 0 ? time : a.canonicalId.compareTo(b.canonicalId);
+    });
+    for (final s in ranked) {
+      if (items.length == 4) break;
       addFromSeries(s);
     }
     return List<WorkspaceHeroItem>.unmodifiable(items);
@@ -1405,50 +1525,35 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
   }
 
   Future<void> _reloadDrawerModel(String seriesCanonicalId) async {
-    final repo = await _controller.workspaceLibrary.ensureRepository();
-    if (repo == null || _disposed) return;
+    if (_catalog == null) await refresh();
+    final data = _catalog;
+    if (data == null || _disposed || !_drawerOpen || _drawerSeriesId != seriesCanonicalId) return;
+    markSeriesVisible([seriesCanonicalId]);
 
-    final episodes = (await _controller.workspaceLibrary
-        .episodesForResolvedSeries(seriesCanonicalId))
-      ..sort((a, b) {
-        final season = (a.seasonNumber ?? 1).compareTo(b.seasonNumber ?? 1);
-        return season != 0
-            ? season
-            : (a.episodeNumber ?? 0).compareTo(b.episodeNumber ?? 0);
-      });
-    if (_disposed || !_drawerOpen || _drawerSeriesId != seriesCanonicalId) {
-      return;
-    }
-
-    final model = await repo.readCatalogSnapshot((view) async {
-      final overrides = await view.overrides();
+    WorkspaceDrawerModel? project() {
+      final overrides = data.overrides;
       final engine = IdentityResolutionEngine(overrides);
       final resolvedId = engine.resolveSeries(seriesCanonicalId);
-      final allSeries = await view.series();
-      final series = allSeries
-          .where((s) => s.canonicalId == resolvedId)
-          .firstOrNull;
+      final series = _seriesById[resolvedId];
       if (series == null) return null;
-
-      final allSources = await view.sourceItems();
-      final seriesSources = [
-        for (final item in allSources)
-          if (engine.resolve(item) == resolvedId) item,
-      ];
-      final facts = seriesSources.isEmpty
-          ? const <SourceItemKey, SourceItemFacts>{}
-          : await view.factsForKeys(seriesSources.map((s) => s.key));
-      final endpoints = await view.endpoints();
+      final episodes = [...?data.episodesByResolvedSeries[resolvedId]]
+        ..sort((a, b) {
+          final season = (a.seasonNumber ?? 1).compareTo(b.seasonNumber ?? 1);
+          return season != 0 ? season :
+              (a.episodeNumber ?? 0).compareTo(b.episodeNumber ?? 0);
+        });
+      final seriesSources = _sourcesBySeriesId[resolvedId] ?? const <SourceItemRef>[];
+      final facts = data.facts;
+      final endpoints = data.endpoints;
       final endpointMap = {for (final ep in endpoints) ep.endpointId: ep};
       final disabledEndpoints = {
         for (final ep in endpoints)
           if (!ep.enabled) ep.endpointId,
       };
 
-      final isMovie =
-          episodes.length == 1 &&
-          episodes.single.episodeNumber == null &&
-          episodes.single.episodeKey.startsWith('movie-');
+      final isMovie = SeriesPlaybackActionResolver.inferIsMovie(
+        episodes: episodes, seriesTitle: series.displayTitle,
+      );
       final primaryAction = SeriesPlaybackActionResolver.resolve(
         resolvedSeriesId: resolvedId,
         episodes: episodes,
@@ -1460,11 +1565,10 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
           disabledEndpoints: disabledEndpoints,
         ),
       );
-      final pref = await view.resolvedPreference(resolvedId) ??
-          const SeriesPreference();
-      final manualBindings = await view.manualBangumiBindings();
-      final seriesBindings = await view.seriesBindings();
-      final episodeBindings = await view.episodeBindings();
+      final pref = data.preferencesByResolvedSeries[resolvedId] ?? const SeriesPreference();
+      final manualBindings = data.manualBindings;
+      final seriesBindings = data.seriesBindings;
+      final episodeBindings = data.episodeBindings;
 
       final manualBinding = _findManualBinding(
         manualBindings,
@@ -1563,12 +1667,12 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
                       : MediaSourceProtocol.localDirectory,
                   availability: facts[s.key]?.availability ??
                       SourceItemAvailability.available,
-                  summaryLabel: _formatSourceOptionSummary(
+                  summaryLabel: _versionLabel(s, _formatSourceOptionSummary(
                     facts[s.key],
                     endpointMap[s.endpointId] != null
                         ? _effectiveProtocol(endpointMap[s.endpointId]!)
                         : MediaSourceProtocol.localDirectory,
-                  ),
+                  )),
                 ),
             ],
           ),
@@ -1623,7 +1727,8 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
                 : null),
         canRevertMerge: canRevertMerge,
       );
-    });
+    }
+    final model = project();
 
     if (_disposed || !_drawerOpen || _drawerSeriesId != seriesCanonicalId) {
       return;
@@ -1639,7 +1744,7 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
   }) {
     final direct =
         bindings['series:${series.canonicalId}'] ?? bindings[series.canonicalId];
-    if (direct != null) return direct;
+    if (direct != null || bindings.isEmpty) return direct;
     String? folderKey;
     String? fallbackLocator;
     for (final s in sources) {
@@ -1737,335 +1842,192 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
     return null;
   }
 
-  void _maybeScheduleCoverResolution({
-    required LibrarySeriesRecord series,
-    required List<SourceItemRef> sources,
-    ManualBangumiSeriesBinding? manualBinding,
-    LibraryEpisodeRecord? representativeEpisode,
-    String? representativeLocalVideoPath,
-  }) {
-    if (_disposed) return;
-    _schedulePosterResolution(
-      series: series,
-      sources: sources,
-      manualBinding: manualBinding,
-      localVideoPath: representativeLocalVideoPath,
-    );
-    _scheduleFrameResolution(
-      series: series,
-      sources: sources,
-      representativeEpisode: representativeEpisode,
-      representativeLocalVideoPath: representativeLocalVideoPath,
-    );
+  void _forgetMedia(String id) {
+    _running.remove(id);
+    _pendingRemoteCoverJobs.remove(id);
+    _attempted.remove(id);
+    _resolvedPosters.remove(id);
+    _resolvedThumbnails.remove(id);
+    _heroFrames.remove(id);
+    _heroPosters.remove(id);
+    _landscapes.remove(id);
+    _matchedAliases.remove(id);
   }
 
-  void _schedulePosterResolution({
-    required LibrarySeriesRecord series,
-    required List<SourceItemRef> sources,
-    ManualBangumiSeriesBinding? manualBinding,
-    String? localVideoPath,
-  }) {
-    final rootId = series.canonicalId;
-    if (_disposed ||
-        _resolvedPosters.containsKey(rootId) ||
-        !_posterResolutionInFlight.add(rootId)) {
-      return;
+  void _invalidateMedia() {
+    for (final abort in _activeCoverAborts.toList()) {
+      if (!abort.isCompleted) abort.complete();
     }
-    final resolver = _controller.workspaceLibrary.getCoverResolver(
+    _pendingRemoteCoverJobs.clear();
+    _running.clear();
+    _attempted.clear();
+    _targets.clear();
+    _resolvedPosters.clear();
+    _resolvedThumbnails.clear();
+    _heroFrames.clear();
+    _heroPosters.clear();
+    _landscapes.clear();
+    _matchedAliases.clear();
+  }
+
+  Future<void> resetAutoMatchedMetadata() async {
+    if (_disposed || _resetting) return;
+    _resetting = true;
+    _refreshRevision++;
+    _invalidateMedia();
+    try {
+      await _controller.workspaceLibrary.resetAutoMatchedMetadata();
+    } catch (_) {
+      if (!_disposed) _controller.pushToast('自动匹配未能完全重置，请重试');
+    } finally {
+      _resetting = false;
+      if (!_disposed) {
+        _syncMatchGeneration();
+        await refresh();
+      }
+    }
+  }
+
+  void _syncMatchGeneration() {
+    final generation = _controller.workspaceLibrary.matchGeneration;
+    if (generation == _matchGeneration) return;
+    _matchGeneration = generation;
+    _invalidateMedia();
+    _dismissedWarning = null;
+    _controller.displayInfoCoordinator.onManualBangumiBindingChanged();
+  }
+
+  void _scheduleLandingItems() {
+    if (_activeTab == WorkspaceTab.home) {
+      markSeriesVisible([
+        for (final h in _heroItems) h.seriesCanonicalId,
+        for (final c in _continueItems.take(4)) c.seriesCanonicalId,
+        for (final s in _libraryItems.take(14)) s.canonicalId,
+      ]);
+    } else if (_activeTab == WorkspaceTab.sources) {
+      markSeriesVisible([
+        for (final ep in _endpointModels)
+          if (ep.endpoint.endpointId == _selectedEndpointId)
+            for (final s in ep.previewSeries.take(8)) s.canonicalId,
+      ]);
+    }
+  }
+
+  bool get hasPendingMedia =>
+      _activeRemoteCoverJobs > 0 || _pendingRemoteCoverJobs.isNotEmpty;
+
+  void markSeriesVisible(Iterable<String> ids) {
+    if (_disposed || _resetting) return;
+    final visible = <String>{
+      for (final id in ids)
+        if (_targets.containsKey(id) && !_running.containsKey(id) &&
+            !_attempted.contains(id)) id,
+    };
+    if (visible.isEmpty) return;
+    final pending = {...visible, ..._pendingRemoteCoverJobs};
+    // Leave room for a full desktop viewport and a small prefetch band.
+    // Fast scrolling must not enqueue the entire catalog.
+    _pendingRemoteCoverJobs
+      ..clear()
+      ..addAll(pending.take(48));
+    _drainMediaJobs();
+  }
+
+  void _drainMediaJobs() {
+    while (!_disposed && !_resetting &&
+        _activeRemoteCoverJobs < _maxConcurrentRemoteCoverJobs &&
+        _pendingRemoteCoverJobs.isNotEmpty) {
+      final id = _pendingRemoteCoverJobs.first;
+      _pendingRemoteCoverJobs.remove(id);
+      if (!_targets.containsKey(id) || !_attempted.add(id)) continue;
+      final token = Object();
+      _running[id] = token;
+      _activeRemoteCoverJobs++;
+      unawaited(_resolveMedia(id, token).catchError((Object _) {
+        // A missing image or offline provider leaves the gradient in place.
+      }).whenComplete(() {
+        if (_running[id] == token) _running.remove(id);
+        _activeRemoteCoverJobs--;
+        _drainMediaJobs();
+      }));
+    }
+  }
+
+  Future<void> _resolveMedia(String id, Object token) async {
+    final target = _targets[id]!;
+    final series = _seriesById[id]!;
+    final sources = _sourcesBySeriesId[id] ?? const <SourceItemRef>[];
+    final library = _controller.workspaceLibrary;
+    bool valid() => !_disposed && _running[id] == token &&
+        library.matchGeneration == _matchGeneration;
+    final resolver = library.getCoverResolver(
       libmpvPath: _controller.runtimeConfig.resolveLibmpvPath(),
     );
-    final allowRemote = _effectiveAllowRemoteCoverFetch;
-    final cachedHint = _findCachedBangumiHint(series: series, sources: sources);
-    final historyManual = _findManualBinding(
-      _controller.historyStore.manualBangumiBindings,
-      series: series,
-      sources: sources,
+    final path = target.path;
+    final episode = target.episode;
+    final ms = episode?.durationMs ?? 0;
+    final request = LibraryCoverRequest(
+      seriesCanonicalId: id, seriesTitle: series.displayTitle,
+      localVideoPath: path, mediaDuration: ms > 0 ? Duration(milliseconds: ms) : null,
+      allowRemoteFetch: false, allowFrameExtraction: _effectiveAllowFrameExtraction,
     );
-    final effectiveManual = manualBinding ?? historyManual;
-    final rawSeriesCover = series.coverUri?.trim();
-    final manualCoverUri =
-        (rawSeriesCover != null && rawSeriesCover.isNotEmpty)
-            ? rawSeriesCover
-            : effectiveManual?.bangumiCoverUrl;
-    final knownBangumiId =
-        effectiveManual?.bangumiSubjectId ??
-        int.tryParse(series.externalIds['bangumi'] ?? '') ??
-        cachedHint.bangumiId;
-
-    unawaited(
-      _resolveSeriesPoster(
-        series: series,
-        sources: sources,
-        resolver: resolver,
-        manualCoverUri: manualCoverUri,
-        cachedPosterUrl: cachedHint.coverUrl,
-        knownBangumiId: knownBangumiId,
-        localVideoPath: localVideoPath,
-        allowRemoteFetch: allowRemote,
-      ).whenComplete(() {
-        _posterResolutionInFlight.remove(rootId);
-      }),
-    );
-  }
-
-  Future<void> _resolveSeriesPoster({
-    required LibrarySeriesRecord series,
-    required List<SourceItemRef> sources,
-    required LibraryCoverResolver resolver,
-    required String? manualCoverUri,
-    required String? cachedPosterUrl,
-    required int? knownBangumiId,
-    required String? localVideoPath,
-    required bool allowRemoteFetch,
-  }) async {
-    if (_disposed) return;
-    final rootId = series.canonicalId;
-
-    // 1. Zero-network check: local file, persisted URL disk hit, or cached bgm_*
-    //    from HomeShelfCoverCoordinator / DisplayInfoCoordinator / HistoryStore.
-    final diskHit = await resolver.resolvePoster(
-      LibraryCoverRequest(
-        seriesCanonicalId: rootId,
-        seriesTitle: series.displayTitle,
-        manualCoverUri: manualCoverUri,
-        remotePosterUrl: cachedPosterUrl,
-        allowRemoteFetch: false,
-        allowFrameExtraction: false,
-      ),
-    );
-    if (_disposed) return;
-    if (diskHit.file != null) {
-      String? patchedUri;
-      String? patchedBangumiId;
-      if ((series.coverUri == null || series.coverUri!.trim().isEmpty) &&
-          diskHit.uri != null &&
-          MediaDisplayInfo.normalizeCoverUrl(diskHit.uri) != null) {
-        patchedUri = diskHit.uri;
-        patchedBangumiId = knownBangumiId?.toString();
-        await _persistAllowlistedSeriesCover(
-          seriesCanonicalId: rootId,
-          coverUri: patchedUri,
-          bangumiId: patchedBangumiId,
-        );
+    final negative = library.negativeCache;
+    Future<File?> frame(bool hero) async {
+      final key = (seriesCanonicalId: id,
+          queryFingerprint: 'frame:$hero:$path:$ms:${episode?.episodeKey}');
+      if (await negative.isMiss(key) || !valid()) return null;
+      final result = hero ? await resolver.resolveHeroBackdropFrame(request)
+          : await resolver.resolveFrameThumbnail(request);
+      if (valid() && result.file == null && _effectiveAllowFrameExtraction) {
+        await negative.recordMiss(key);
       }
-      if (_disposed) return;
-      _resolvedPosters[rootId] = diskHit.file!;
-      _applyResolvedSeriesMedia(
-        rootId,
-        patchedCoverUri: patchedUri,
-        patchedBangumiId: patchedBangumiId,
+      return result.file;
+    }
+
+    if (!_resolvedThumbnails.containsKey(id)) {
+      final cached = await _lookupCachedHistoryFrame(
+        thumbCache: resolver.thumbCache, rootId: id, sources: sources,
+        representativeEpisodeKey: episode?.episodeKey,
+        representativeLocalVideoPath: path,
       );
-      return;
-    }
-
-    if (!allowRemoteFetch) return;
-    final hasKnownCoverUrl =
-        (manualCoverUri != null && manualCoverUri.isNotEmpty) ||
-        (cachedPosterUrl != null && cachedPosterUrl.isNotEmpty);
-    if (!hasKnownCoverUrl && _bangumiMatchAttempted.contains(rootId)) {
-      return;
-    }
-
-    await _enqueueRemoteCoverJob(() async {
-      if (_disposed || _resolvedPosters.containsKey(rootId)) return;
-
-      // 2a. Download already-known manual/server/cached cover URL.
-      if (hasKnownCoverUrl) {
-        final fetched = await resolver.resolvePoster(
-          LibraryCoverRequest(
-            seriesCanonicalId: rootId,
-            seriesTitle: series.displayTitle,
-            manualCoverUri: manualCoverUri,
-            remotePosterUrl: cachedPosterUrl,
-            allowRemoteFetch: true,
-            allowFrameExtraction: false,
-          ),
-        );
-        if (_disposed) return;
-        if (fetched.file != null) {
-          String? patchedUri;
-          String? patchedBangumiId;
-          if ((series.coverUri == null || series.coverUri!.trim().isEmpty) &&
-              fetched.uri != null &&
-              MediaDisplayInfo.normalizeCoverUrl(fetched.uri) != null) {
-            patchedUri = fetched.uri;
-            patchedBangumiId = knownBangumiId?.toString();
-            await _persistAllowlistedSeriesCover(
-              seriesCanonicalId: rootId,
-              coverUri: patchedUri,
-              bangumiId: patchedBangumiId,
-            );
-          }
-          if (_disposed) return;
-          _resolvedPosters[rootId] = fetched.file!;
-          _applyResolvedSeriesMedia(
-            rootId,
-            patchedCoverUri: patchedUri,
-            patchedBangumiId: patchedBangumiId,
-          );
-          return;
-        }
+      if (!valid()) return;
+      if (cached != null) {
+        _resolvedThumbnails[id] = cached;
+        _applyResolvedSeriesMedia(id);
       }
+    }
 
-      // 2b. Background Bangumi lookup/match (bounded <= 2, session negative dedup).
-      if (_bangumiMatchAttempted.contains(rootId)) return;
-      _bangumiMatchAttempted.add(rootId);
-      if (!_controller.canInspectRecentBangumi) return;
-
-      String? matchedCoverUrl;
-      int? matchedSubjectId = knownBangumiId;
-
-      if (knownBangumiId != null && knownBangumiId > 0) {
-        final lookup = await _withCoverAbort(
-          (abort) => _controller.lookupRecentBangumiSubject(
-            knownBangumiId,
-            abortTrigger: abort.future,
-          ),
-        );
-        if (_disposed) return;
-        final subject = lookup?.subject;
-        if (subject != null) {
-          final url = MediaDisplayInfo.normalizeCoverUrl(subject.coverUrl);
-          if (url != null) {
-            matchedCoverUrl = url;
-            matchedSubjectId = subject.id;
-          }
-        }
+    if (!_resolvedPosters.containsKey(id)) {
+      final file = await _resolvePoster(series, sources, target.manual, path, resolver, valid);
+      if (!valid()) return;
+      if (file != null) {
+        final type = await LibraryCoverResolver.classifyHeroArtwork(file);
+        if (!valid()) return;
+        _resolvedPosters[id] = file;
+        if (type.landscape) _landscapes[id] = file;
+        if (type.poster) _heroPosters[id] = file;
+        if (type.landscape || type.poster) _heroFrames.remove(id);
+        _applyResolvedSeriesMedia(id);
       }
-
-      if (matchedCoverUrl == null) {
-        final matched = await _resolveBangumiPosterViaMatcher(
-          series: series,
-          sources: sources,
-          localVideoPath: localVideoPath,
-        );
-        if (_disposed) return;
-        if (matched != null) {
-          matchedCoverUrl = matched.coverUrl;
-          matchedSubjectId = matched.bangumiId ?? matchedSubjectId;
-        }
+    }
+    if (path == null || !valid()) return;
+    if (!_landscapes.containsKey(id) && !_heroPosters.containsKey(id) &&
+        !_heroFrames.containsKey(id) &&
+        _heroItems.any((h) => h.seriesCanonicalId == id)) {
+      final hd = await frame(true);
+      if (!valid()) return;
+      if (hd != null) {
+        _heroFrames[id] = hd;
+        _applyResolvedSeriesMedia(id);
       }
-
-      if (matchedCoverUrl == null || _disposed) return;
-
-      final downloaded = await resolver.resolvePoster(
-        LibraryCoverRequest(
-          seriesCanonicalId: rootId,
-          seriesTitle: series.displayTitle,
-          remotePosterUrl: matchedCoverUrl,
-          allowRemoteFetch: true,
-          allowFrameExtraction: false,
-        ),
-      );
-      if (_disposed || downloaded.file == null) return;
-
-      final bangumiIdStr = matchedSubjectId?.toString();
-      await _persistAllowlistedSeriesCover(
-        seriesCanonicalId: rootId,
-        coverUri: matchedCoverUrl,
-        bangumiId: bangumiIdStr,
-      );
-      if (_disposed) return;
-      _resolvedPosters[rootId] = downloaded.file!;
-      _applyResolvedSeriesMedia(
-        rootId,
-        patchedCoverUri: matchedCoverUrl,
-        patchedBangumiId: bangumiIdStr,
-      );
-    });
-  }
-
-  void _scheduleFrameResolution({
-    required LibrarySeriesRecord series,
-    required List<SourceItemRef> sources,
-    LibraryEpisodeRecord? representativeEpisode,
-    String? representativeLocalVideoPath,
-  }) {
-    final rootId = series.canonicalId;
-    final frameTargetKey =
-        '${representativeEpisode?.episodeKey ?? ''}\n${representativeLocalVideoPath ?? ''}';
-    if (_disposed ||
-        (_resolvedThumbnails.containsKey(rootId) &&
-            _resolvedThumbnailKeys[rootId] == frameTargetKey) ||
-        !_frameResolutionInFlight.add(rootId)) {
-      return;
     }
-
-    final resolver = _controller.workspaceLibrary.getCoverResolver(
-      libmpvPath: _controller.runtimeConfig.resolveLibmpvPath(),
-    );
-    final allowExtract = _effectiveAllowFrameExtraction;
-    final mediaDuration =
-        representativeEpisode != null && representativeEpisode.durationMs > 0
-            ? Duration(milliseconds: representativeEpisode.durationMs)
-            : null;
-
-    unawaited(
-      _resolveSeriesFrame(
-        rootId: rootId,
-        seriesTitle: series.displayTitle,
-        sources: sources,
-        resolver: resolver,
-        representativeEpisodeKey: representativeEpisode?.episodeKey,
-        representativeLocalVideoPath: representativeLocalVideoPath,
-        mediaDuration: mediaDuration,
-        frameTargetKey: frameTargetKey,
-        allowFrameExtraction: allowExtract,
-      ).whenComplete(() {
-        _frameResolutionInFlight.remove(rootId);
-      }),
-    );
-  }
-
-  Future<void> _resolveSeriesFrame({
-    required String rootId,
-    required String seriesTitle,
-    required List<SourceItemRef> sources,
-    required LibraryCoverResolver resolver,
-    required String? representativeEpisodeKey,
-    required String? representativeLocalVideoPath,
-    required Duration? mediaDuration,
-    required String frameTargetKey,
-    required bool allowFrameExtraction,
-  }) async {
-    if (_disposed) return;
-
-    // 1. Reuse any existing 16:9 playback capture in RecentThumbCache.
-    final cachedEntryThumb = await _lookupCachedHistoryFrame(
-      thumbCache: resolver.thumbCache,
-      rootId: rootId,
-      sources: sources,
-      representativeEpisodeKey: representativeEpisodeKey,
-      representativeLocalVideoPath: representativeLocalVideoPath,
-    );
-    if (_disposed) return;
-    if (cachedEntryThumb != null) {
-      _resolvedThumbnails[rootId] = cachedEntryThumb;
-      _resolvedThumbnailKeys[rootId] = frameTargetKey;
-      _applyResolvedSeriesMedia(rootId);
-      return;
+    if (!_resolvedThumbnails.containsKey(id) &&
+        (!_resolvedPosters.containsKey(id) || episode?.lastWatchedAt != null)) {
+      final thumb = await frame(false);
+      if (!valid() || thumb == null) return;
+      _resolvedThumbnails[id] = thumb;
+      _applyResolvedSeriesMedia(id);
     }
-
-    if (representativeLocalVideoPath == null ||
-        representativeLocalVideoPath.trim().isEmpty) {
-      return;
-    }
-
-    // 2. Check frameKey on disk or extract non-black frame offscreen.
-    final resolved = await resolver.resolveFrameThumbnail(
-      LibraryCoverRequest(
-        seriesCanonicalId: rootId,
-        seriesTitle: seriesTitle,
-        localVideoPath: representativeLocalVideoPath,
-        mediaDuration: mediaDuration,
-        allowRemoteFetch: false,
-        allowFrameExtraction: allowFrameExtraction,
-      ),
-    );
-    if (_disposed || resolved.file == null) return;
-    _resolvedThumbnails[rootId] = resolved.file!;
-    _resolvedThumbnailKeys[rootId] = frameTargetKey;
-    _applyResolvedSeriesMedia(rootId);
   }
 
   Future<File?> _lookupCachedHistoryFrame({
@@ -2089,7 +2051,7 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
       final entryLoc = _normalizeTitleLocator(entry.locator);
       final matchesRep =
           (normalizedRep != null && entryLoc == normalizedRep) ||
-          (representativeEpisodeKey != null &&
+          (entry.seriesKey == rootId && representativeEpisodeKey != null &&
               entry.episodeKey == representativeEpisodeKey);
       if (matchesRep) {
         keysToTry.insert(0, thumbKey);
@@ -2110,55 +2072,145 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
     required List<SourceItemRef> sources,
   }) {
     final displayMap = _controller.displayInfoListenable.value;
-    final normalizedLocators = <String>{};
-    final folderKeys = <String>{};
-    final episodeKeys = <String>{};
-
-    for (final s in sources) {
-      if (s.episodeKey != null && s.episodeKey!.isNotEmpty) {
-        episodeKeys.add(s.episodeKey!);
-      }
-      final loc = s.locator?.trim();
-      if (loc != null && loc.isNotEmpty) {
-        normalizedLocators.add(_normalizeTitleLocator(loc));
-        if (s.kind == MediaSourceKind.localFile) {
-          final folder = LocalWatchHistoryStore.seriesFolderKeyFor(loc);
-          if (folder != null && folder.isNotEmpty) folderKeys.add(folder);
-        }
-        final dispKey = _controller.displayIdentityKeyFor(loc);
-        final info = displayMap[dispKey] ?? displayMap[_normalizeTitleLocator(loc)];
-        final url = MediaDisplayInfo.normalizeCoverUrl(info?.coverUrl);
-        if (url != null) {
-          return (coverUrl: url, bangumiId: info?.bangumiSubjectId);
-        }
-      }
-    }
-    for (final epKey in episodeKeys) {
-      final info = displayMap[epKey];
+    final normalizedLocators = <String>{
+      for (final s in sources)
+        if (s.locator?.trim().isNotEmpty == true) _normalizeTitleLocator(s.locator!),
+    };
+    // displayIdentityKeyFor may itself return a bare episode key. Never
+    // consult it here. Prefer exact scopes over an inferred folder match.
+    for (final key in ['series:${series.canonicalId}', ...normalizedLocators]) {
+      final info = displayMap[key];
       final url = MediaDisplayInfo.normalizeCoverUrl(info?.coverUrl);
-      if (url != null) {
-        return (coverUrl: url, bangumiId: info?.bangumiSubjectId);
-      }
+      if (url != null) return (coverUrl: url, bangumiId: info?.bangumiSubjectId);
     }
 
     for (final entry in _controller.historyStore.entries) {
       final url = MediaDisplayInfo.normalizeCoverUrl(entry.bangumiCoverUrl);
       if (url == null) continue;
       final entryLoc = _normalizeTitleLocator(entry.locator);
-      final entryFolder = LocalWatchHistoryStore.seriesFolderKeyFor(entry.locator);
-      if (entry.seriesKey == series.canonicalId ||
-          normalizedLocators.contains(entryLoc) ||
-          (entryFolder != null && folderKeys.contains(entryFolder)) ||
-          episodeKeys.contains(entry.episodeKey)) {
+      if (entry.seriesKey == series.canonicalId || normalizedLocators.contains(entryLoc)) {
         return (coverUrl: url, bangumiId: entry.bangumiSubjectId);
+      }
+    }
+    // A shared scan root is never a series folder. Require the scanner to
+    // independently assign the historical file to this very same series.
+    final roots = <String, String>{};
+    for (final source in sources) {
+      final locator = source.locator;
+      final uri = _endpointsById[source.endpointId]?.baseUri;
+      if (source.kind != MediaSourceKind.localFile || locator == null ||
+          uri == null || !uri.isScheme('file')) {
+        continue;
+      }
+      final root = p.normalize(uri.toFilePath());
+      final folder = p.dirname(p.normalize(locator));
+      if (p.isWithin(root, folder)) roots[_normalizeTitleLocator(folder)] = root;
+    }
+    if (roots.isNotEmpty) {
+      for (final entry in _controller.historyStore.entries) {
+        final root = roots[_normalizeTitleLocator(p.dirname(p.normalize(entry.locator)))];
+        final url = MediaDisplayInfo.normalizeCoverUrl(entry.bangumiCoverUrl);
+        if (root == null || url == null ||
+            (entry.seriesKey != null && entry.seriesKey != series.canonicalId)) {
+          continue;
+        }
+        final inferred = LocalMediaClassifier.classify(filePath: entry.locator, rootPath: root);
+        if (inferred.seriesCanonicalId == series.canonicalId) {
+          return (coverUrl: url, bangumiId: entry.bangumiSubjectId);
+        }
       }
     }
     return const (coverUrl: null, bangumiId: null);
   }
 
-  Future<({String coverUrl, int? bangumiId})?> _resolveBangumiPosterViaMatcher({
+  Future<File?> _resolvePoster(
+    LibrarySeriesRecord series, List<SourceItemRef> sources,
+    ManualBangumiSeriesBinding? manual, String? path,
+    LibraryCoverResolver resolver, bool Function() valid,
+  ) async {
+    final id = series.canonicalId;
+    final canFetch = _effectiveAllowRemoteCoverFetch;
+    final hint = manual == null && _matchGeneration == 0
+        ? _findCachedBangumiHint(series: series, sources: sources)
+        : (coverUrl: null, bangumiId: null);
+    final known = int.tryParse(series.externalIds['bangumi'] ?? '');
+    final cached = known == null || hint.bangumiId == known ? hint.coverUrl : null;
+    Future<File?> fetch(String? uri, String? poster) async {
+      final result = await resolver.resolvePoster(LibraryCoverRequest(
+        seriesCanonicalId: id, seriesTitle: series.displayTitle,
+        manualCoverUri: uri, remotePosterUrl: poster,
+        allowRemoteFetch: canFetch, allowFrameExtraction: false,
+      ));
+      return result.file;
+    }
+
+    final uri = manual?.bangumiCoverUrl ?? series.coverUri;
+    File? file;
+    if (uri != null || cached != null) file = await fetch(uri, cached);
+    if (!valid() || manual != null || !canFetch || !_controller.canInspectRecentBangumi) {
+      return file;
+    }
+    if (file != null && (series.originalTitle != null ||
+        (known == null && hint.bangumiId == null))) {
+      return file;
+    }
+
+    final negative = _controller.workspaceLibrary.negativeCache;
+    final key = (seriesCanonicalId: id,
+        queryFingerprint: 'match:${series.displayTitle}:${series.originalTitle}:$path:$known');
+    if (await negative.isMiss(key) || !valid()) return file;
+    final subjectId = known ?? hint.bangumiId;
+    BangumiSubjectCandidate? candidate;
+    if (subjectId != null && subjectId > 0) {
+      final lookup = await _withCoverAbort((abort) =>
+          _controller.lookupRecentBangumiSubject(subjectId, abortTrigger: abort.future));
+      if (!valid()) return null;
+      candidate = lookup?.subject;
+      if (candidate == null && file != null) return file;
+    }
+    candidate ??= await _resolveBangumiPosterViaMatcher(
+      series: series, sources: sources, localVideoPath: path, valid: valid,
+      onMiss: () => negative.recordMiss(key),
+    );
+    if (candidate == null || !valid()) return file;
+    final matchedId = candidate.id;
+    final cn = candidate.nameCn.trim();
+    final original = candidate.name.trim();
+    final title = cn.isEmpty ? original : cn;
+    final url = MediaDisplayInfo.normalizeCoverUrl(candidate.coverUrl);
+    final repo = _controller.workspaceLibrary.currentRepository;
+    if (repo is! LibraryM4Repository || title.isEmpty) return file;
+    final now = DateTime.now().toUtc();
+    final changed = await repo.m4Transaction((tx) async {
+      if (!valid()) return false;
+      return tx.patchAutoMatchedSeriesMetadata(
+        seriesCanonicalId: id, displayTitle: title, originalTitle: original,
+        coverUri: url, bangumiId: matchedId, updatedAt: now,
+      );
+    });
+    if (!valid()) return null;
+    if (changed) {
+      _seriesById[id] = LibrarySeriesRecord(
+        canonicalId: id, displayTitle: title,
+        originalTitle: original.isEmpty ? series.originalTitle : original,
+        coverUri: url ?? series.coverUri,
+        externalIds: {...series.externalIds, 'bangumi': '${candidate.id}'},
+        createdAt: series.createdAt, updatedAt: now,
+      );
+      _matchedAliases[id] = [series.displayTitle, ...candidate.aliases];
+      _applyResolvedSeriesMedia(id, metadataChanged: true);
+    } else if (known != candidate.id) {
+      return file;
+    }
+    if (url == null || (file != null && (url == uri || url == cached))) return file;
+    return await fetch(null, url) ?? file;
+  }
+
+  Future<BangumiSubjectCandidate?> _resolveBangumiPosterViaMatcher({
     required LibrarySeriesRecord series,
     required List<SourceItemRef> sources,
+    required bool Function() valid,
+    required Future<void> Function() onMiss,
     String? localVideoPath,
   }) async {
     final probes = <String>[];
@@ -2193,8 +2245,9 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
       addProbe(series.originalTitle!, isPath: false);
     }
 
+    var definitive = probes.isNotEmpty;
     for (final probe in probes) {
-      if (_disposed) return null;
+      if (!valid()) return null;
       final entry = RecentWatchEntry(
         locator: probe,
         displayTitle: series.displayTitle,
@@ -2210,8 +2263,11 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
           coverInspection: abort,
         ),
       );
-      if (_disposed || info == null) continue;
-      if (info.source != DisplayTitleSource.bangumiMatched) continue;
+      if (!valid() || info == null) return null;
+      if (info.source != DisplayTitleSource.bangumiMatched || info.bangumiSubjectId == null) {
+        if (info.failureReason != 'no_confident_bangumi_match') definitive = false;
+        continue;
+      }
       var coverUrl = MediaDisplayInfo.normalizeCoverUrl(info.coverUrl);
       if (coverUrl == null &&
           info.bangumiSubjectId != null &&
@@ -2224,10 +2280,12 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
         );
         coverUrl = MediaDisplayInfo.normalizeCoverUrl(lookup?.subject?.coverUrl);
       }
-      if (coverUrl != null) {
-        return (coverUrl: coverUrl, bangumiId: info.bangumiSubjectId);
-      }
+      return BangumiSubjectCandidate(
+        id: info.bangumiSubjectId!, name: info.originalTitle ?? info.primaryTitle,
+        nameCn: info.primaryTitle, aliases: info.alternateTitles, coverUrl: coverUrl,
+      );
     }
+    if (definitive && valid()) await onMiss();
     return null;
   }
 
@@ -2245,122 +2303,10 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
     }
   }
 
-  Future<void> _enqueueRemoteCoverJob(Future<void> Function() job) {
-    final completer = Completer<void>();
-    Future<void> wrapped() async {
-      try {
-        if (!_disposed) await job();
-      } catch (_) {
-        // Cover backfill failures degrade silently to frame/gradient fallback.
-      } finally {
-        if (!completer.isCompleted) completer.complete();
-      }
-    }
-
-    if (_activeRemoteCoverJobs < _maxConcurrentRemoteCoverJobs) {
-      _startRemoteCoverJob(wrapped);
-    } else {
-      _pendingRemoteCoverJobs.add(wrapped);
-    }
-    return completer.future;
-  }
-
-  void _startRemoteCoverJob(Future<void> Function() job) {
-    _activeRemoteCoverJobs++;
-    unawaited(
-      job().whenComplete(() {
-        _activeRemoteCoverJobs--;
-        while (!_disposed &&
-            _activeRemoteCoverJobs < _maxConcurrentRemoteCoverJobs &&
-            _pendingRemoteCoverJobs.isNotEmpty) {
-          final next = _pendingRemoteCoverJobs.removeFirst();
-          _startRemoteCoverJob(next);
-        }
-      }),
-    );
-  }
-
-  Future<void> _persistAllowlistedSeriesCover({
-    required String seriesCanonicalId,
-    String? coverUri,
-    String? bangumiId,
-  }) async {
+  void _applyResolvedSeriesMedia(String rootId, {bool metadataChanged = false}) {
     if (_disposed) return;
-    final repo = await _controller.workspaceLibrary.ensureRepository();
-    if (repo == null || _disposed) return;
-    if (repo is SqliteLibraryRepository) {
-      await repo.patchSeriesCoverAndIdentity(
-        canonicalId: seriesCanonicalId,
-        coverUri: coverUri,
-        bangumiId: bangumiId,
-      );
-      return;
-    }
-    await repo.catalogTransaction((tx) async {
-      final all = await tx.series();
-      final current =
-          all.where((s) => s.canonicalId == seriesCanonicalId).firstOrNull;
-      if (current == null) return;
-      final currentCover = current.coverUri?.trim();
-      final nextCover =
-          (currentCover == null || currentCover.isEmpty)
-              ? coverUri
-              : current.coverUri;
-      final nextExternal = Map<String, String>.of(current.externalIds);
-      if (bangumiId != null &&
-          bangumiId.isNotEmpty &&
-          (nextExternal['bangumi']?.trim().isEmpty ?? true)) {
-        nextExternal['bangumi'] = bangumiId;
-      }
-      if (nextCover == current.coverUri &&
-          nextExternal['bangumi'] == current.externalIds['bangumi']) {
-        return;
-      }
-      await tx.putSeries(
-        LibrarySeriesRecord(
-          canonicalId: current.canonicalId,
-          displayTitle: current.displayTitle,
-          originalTitle: current.originalTitle,
-          coverUri: nextCover,
-          externalIds: nextExternal,
-          createdAt: current.createdAt,
-          updatedAt: DateTime.now().toUtc(),
-        ),
-      );
-    });
-  }
-
-  void _applyResolvedSeriesMedia(
-    String rootId, {
-    String? patchedCoverUri,
-    String? patchedBangumiId,
-  }) {
-    if (_disposed) return;
-    final existingSeries = _seriesById[rootId];
-    if (existingSeries != null &&
-        (patchedCoverUri != null || patchedBangumiId != null)) {
-      final nextIds = Map<String, String>.of(existingSeries.externalIds);
-      if (patchedBangumiId != null &&
-          patchedBangumiId.isNotEmpty &&
-          (nextIds['bangumi']?.trim().isEmpty ?? true)) {
-        nextIds['bangumi'] = patchedBangumiId;
-      }
-      final currentCover = existingSeries.coverUri?.trim();
-      final nextCover =
-          (currentCover == null || currentCover.isEmpty)
-              ? (patchedCoverUri ?? existingSeries.coverUri)
-              : existingSeries.coverUri;
-      _seriesById[rootId] = LibrarySeriesRecord(
-        canonicalId: existingSeries.canonicalId,
-        displayTitle: existingSeries.displayTitle,
-        originalTitle: existingSeries.originalTitle,
-        coverUri: nextCover,
-        externalIds: nextIds,
-        createdAt: existingSeries.createdAt,
-        updatedAt: DateTime.now().toUtc(),
-      );
-    }
-
+    final series = _seriesById[rootId];
+    if (series == null) return;
     final posterFile = _resolvedPosters[rootId];
     final thumbnailFile = _resolvedThumbnails[rootId];
 
@@ -2369,7 +2315,12 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
             ? card
             : WorkspaceSeriesCardModel(
                 canonicalId: card.canonicalId,
-                title: card.title,
+                title: series.displayTitle,
+                originalTitle: series.originalTitle,
+                alternateTitles: {...card.alternateTitles, ...?_matchedAliases[rootId]},
+                isPureSpecialOnly: card.isPureSpecialOnly,
+                hasCover: card.hasCover || series.coverUri != null,
+                matchStatus: metadataChanged ? WorkspaceMatchStatus.matched : card.matchStatus,
                 episodeCount: card.episodeCount,
                 isMovie: card.isMovie,
                 movieYearOrDuration: card.movieYearOrDuration,
@@ -2396,7 +2347,9 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
       }
     }
     if (changed) {
+      if (metadataChanged) nextLibrary.sort(WorkspaceSeriesCardModel.compareActivity);
       _libraryItems = List<WorkspaceSeriesCardModel>.unmodifiable(nextLibrary);
+      if (metadataChanged) _updatePaletteSeries();
     }
 
     var continueChanged = false;
@@ -2407,7 +2360,7 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
         nextContinue.add(
           WorkspaceContinueCardModel(
             seriesCanonicalId: card.seriesCanonicalId,
-            title: card.title,
+            title: series.displayTitle,
             action: card.action,
             thumbnailFile: thumbnailFile ?? card.thumbnailFile,
             posterFile: posterFile ?? card.posterFile,
@@ -2451,45 +2404,9 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
       ]);
     }
 
-    if (_drawerOpen &&
-        _drawerSeriesId == rootId &&
-        _drawerModel != null &&
-        _drawerModel!.seriesCanonicalId == rootId) {
-      final dm = _drawerModel!;
-      final nextStatus =
-          (patchedBangumiId != null &&
-                  dm.matchStatus == WorkspaceMatchStatus.unmatched)
-              ? WorkspaceMatchStatus.matched
-              : dm.matchStatus;
-      final nextBangumiLabel =
-          (patchedBangumiId != null &&
-                  dm.matchStatus == WorkspaceMatchStatus.unmatched)
-              ? '已匹配 Bangumi · #$patchedBangumiId'
-              : dm.bangumiLabel;
-      _drawerModel = WorkspaceDrawerModel(
-        seriesCanonicalId: dm.seriesCanonicalId,
-        title: dm.title,
-        subtitle: dm.subtitle,
-        primaryActionLabel: dm.primaryActionLabel,
-        primaryAction: dm.primaryAction,
-        posterFile: posterFile ?? dm.posterFile,
-        fallbackThumbnailFile: thumbnailFile ?? dm.fallbackThumbnailFile,
-        gradientPlaceholder: dm.gradientPlaceholder,
-        matchStatus: nextStatus,
-        bangumiLabel: nextBangumiLabel,
-        danmakuSummary: dm.danmakuSummary,
-        preference: dm.preference,
-        availableQualitySlots: dm.availableQualitySlots,
-        availableAudioLanguages: dm.availableAudioLanguages,
-        availableSubtitleLanguages: dm.availableSubtitleLanguages,
-        episodes: dm.episodes,
-        availableSources: dm.availableSources,
-        selectedSourceKey: dm.selectedSourceKey,
-        canRevertMerge: dm.canRevertMerge,
-      );
-      changed = true;
+    if (_drawerOpen && _drawerSeriesId == rootId) {
+      unawaited(_reloadDrawerModel(rootId));
     }
-
     if (changed || continueChanged) {
       notifyListeners();
     }
@@ -2541,6 +2458,22 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
       return '超分';
     }
     return null;
+  }
+
+  static String _versionLabel(SourceItemRef source, String summary) {
+    final path = source.locator;
+    if (source.kind != MediaSourceKind.localFile || path == null || path.contains('://')) {
+      return summary;
+    }
+    final file = p.basename(path);
+    final parent = p.basename(p.dirname(path));
+    final root = p.rootPrefix(path);
+    return [
+      summary,
+      if (parent.isNotEmpty && parent != '.' && !root.contains(parent) &&
+          parent.toLowerCase() != Platform.environment['USERNAME']?.toLowerCase()) parent,
+      file,
+    ].join(' · ');
   }
 
   static String _formatSourceOptionSummary(

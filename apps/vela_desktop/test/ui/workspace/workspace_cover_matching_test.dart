@@ -23,6 +23,8 @@ import 'package:vela_desktop/src/storage/credentials/memory_credential_store.dar
 import 'package:vela_desktop/src/storage/sqlite_library_repository.dart';
 import 'package:vela_desktop/src/ui/shell/workspace_shell_coordinator.dart';
 
+import 'package:vela_desktop/src/ui/workspace/workspace_models.dart';
+
 import '../../control_center_ui_test.dart'
     show
         ControlCenterFakeDanmakuPipeline,
@@ -192,6 +194,7 @@ void main() {
       final customResolver = LibraryCoverResolver(
         thumbCache: thumbCache,
         frameDecoder: frameDecoder,
+        heroFrameCache: RecentThumbCache(dataDir: dataDir, maxImageDimension: 960),
         remoteCoverFetcher: controller.workspaceLibrary.fetchRemoteCover,
       );
       controller.workspaceLibrary.overrideCoverResolverForTesting(customResolver);
@@ -215,13 +218,120 @@ void main() {
     );
   }
 
+  test('portrait and wide art outrank newer placeholders with distinct previews', () async {
+    final h = await createHarness(
+      searchClient: _FakeBangumiSearchClient((_) async => []),
+      coverHttpClient: MockClient((_) async => http.Response('', 404)),
+      allowRemoteCoverFetch: false,
+    );
+    addTearDown(() async {
+      h.shell.dispose();
+      h.controller.dispose();
+      await h.repo.close();
+    });
+    final now = DateTime.utc(2026, 10, 1);
+    final covers = <File>[];
+    for (final size in [(720, 400), (480, 720), (320, 180), (320, 180)]) {
+      final file = File(p.join(tempRoot.path, 'cover${covers.length}.png'));
+      await file.writeAsBytes(await _encodeSolidPngBytes(
+        size.$1, size.$2, const ui.Color(0xff0088cc),
+      ));
+      covers.add(file);
+    }
+    await h.repo.m4Transaction((tx) async {
+      for (var i = 0; i < 5; i++) {
+        await tx.putSeries(LibrarySeriesRecord(
+          canonicalId: 'art$i', displayTitle: 'Art $i',
+          createdAt: now.add(Duration(days: i)), updatedAt: now,
+          coverUri: covers[i == 4 ? 2 : i].path,
+        ));
+      }
+    });
+    await h.shell.refresh();
+    await _pumpUntil(() => h.shell.libraryItems.every((item) => item.posterFile != null));
+    final heroes = h.shell.heroItems;
+    expect(heroes.map((e) => e.seriesCanonicalId), ['art0', 'art1', 'art4', 'art3']);
+    expect(heroes.first.officialLandscapeBackdropFile?.path, covers.first.path);
+    expect(heroes[1].highResPosterFile?.path, covers[1].path);
+    expect(heroes[2].landscapeBackdropFile, isNull);
+    expect(heroes.map((e) => e.switcherThumbFile?.path),
+        [covers[0].path, covers[1].path, covers[2].path, covers[3].path]);
+    await h.repo.m4Transaction((tx) async {
+      await tx.putEndpoint(MediaSourceEndpoint(
+        endpointId: 'local', displayName: 'Local', kind: MediaSourceKind.localFile,
+        baseUri: Uri.directory(tempRoot.path),
+      ));
+      await tx.putEpisode(LibraryEpisodeRecord(
+        seriesCanonicalId: 'art3', episodeKey: 's01e01', title: 'Episode',
+        episodeNumber: 1, durationMs: 1440000, lastPositionMs: 360000,
+        lastWatchedAt: now, updatedAt: now,
+      ));
+      for (final name in ['A', 'B']) {
+        await tx.putSourceItem(SourceItemRef(
+          endpointId: 'local', providerItemId: name, kind: MediaSourceKind.localFile,
+          seriesCanonicalId: 'art3', episodeKey: 's01e01',
+          locator: p.join(tempRoot.path, name, 'episode.mkv'),
+        ));
+      }
+    });
+    await h.shell.refresh();
+    expect(h.shell.continueItems.first.seriesCanonicalId, 'art3');
+    expect(h.shell.heroItems.first.seriesCanonicalId, 'art3');
+    await h.shell.openSeriesDrawer('art3');
+    final labels = h.shell.drawerModel!.episodes.single.sources.map((s) => s.summaryLabel);
+    expect(labels.toSet(), hasLength(2));
+    expect(labels.join(), isNot(contains(tempRoot.path)));
+    await _pumpUntil(() => !h.shell.hasPendingMedia);
+  });
+
+  test('only exposed series are matched and a new session skips the persisted miss', () async {
+    Future<void> session(bool initial) async {
+      final search = _FakeBangumiSearchClient((_) async => []);
+      final h = await createHarness(
+        searchClient: search,
+        coverHttpClient: MockClient((_) async => http.Response('', 404)),
+      );
+      try {
+        h.shell.selectTab(WorkspaceTab.library);
+        if (initial) {
+          final now = DateTime.utc(2026);
+          await h.repo.m4Transaction((tx) async {
+            for (var i = 0; i < 20; i++) {
+              await tx.putSeries(LibrarySeriesRecord(
+                canonicalId: 'id$i', displayTitle: 'UnknownShow$i',
+                createdAt: now, updatedAt: now,
+              ));
+            }
+          });
+        }
+        await h.shell.refresh();
+        expect(search.queries, isEmpty);
+        h.shell.markSeriesVisible(['id4', 'id4']);
+        await _pumpUntil(() => !h.shell.hasPendingMedia);
+        expect(search.queries, initial ? ['UnknownShow4'] : isEmpty);
+        if (!initial) {
+          await h.shell.resetAutoMatchedMetadata();
+          h.shell.markSeriesVisible(['id4']);
+          await _pumpUntil(() => !h.shell.hasPendingMedia);
+          expect(search.queries, ['UnknownShow4']);
+        }
+      } finally {
+        h.shell.dispose();
+        h.controller.dispose();
+        await h.repo.close();
+      }
+    }
+    await session(true);
+    await session(false);
+  });
+
   test(
     'backfills Bangumi poster for local scan series with null coverUri without overwriting progress or preferences, and separates posterFile vs thumbnailFile across all surfaces',
     () async {
       const bangumiPosterUrl = 'https://lain.bgm.tv/pic/cover/c/frieren_400600.jpg';
       final posterBytes = await _encodeSolidPngBytes(
-        80,
-        120,
+        480,
+        720,
         const ui.Color(0xFFE05288),
       );
       final videoFile = File(p.join(tempRoot.path, 'Frieren', 'Frieren - 01.mkv'));
@@ -283,7 +393,7 @@ void main() {
         await tx.putSeries(
           LibrarySeriesRecord(
             canonicalId: 'local:frieren',
-            displayTitle: '葬送的芙莉莲',
+            displayTitle: 'Frieren',
             coverUri: null,
             createdAt: now,
             updatedAt: now,
@@ -346,9 +456,13 @@ void main() {
       expect(continueCard.thumbnailFile?.path, seriesCard.fallbackThumbnailFile!.path);
       expect(continueCard.posterFile?.path, seriesCard.posterFile!.path);
 
-      expect(hero.landscapeBackdropFile?.path, seriesCard.fallbackThumbnailFile!.path);
+      expect(hero.landscapeBackdropFile, isNull);
+      expect(hero.highResPosterFile?.path, seriesCard.posterFile!.path);
+      expect(seriesCard.matchesQuery('Frieren'), isTrue);
+      expect(h.shell.paletteSeries.single.keywords, contains('葬送のフリーレン'));
+      expect(hero.qualifiedVideoFrameFile, isNull);
       expect(hero.posterOrThumbFile?.path, seriesCard.posterFile!.path);
-      expect(hero.switcherThumbFile?.path, seriesCard.fallbackThumbnailFile!.path);
+      expect(hero.switcherThumbFile?.path, seriesCard.posterFile!.path);
 
       // Drawer matches series card separation.
       await h.shell.openSeriesDrawer('local:frieren');
@@ -365,6 +479,7 @@ void main() {
         expect(persisted.coverUri, bangumiPosterUrl);
         expect(persisted.externalIds['bangumi'], '400600');
         expect(persisted.displayTitle, '葬送的芙莉莲');
+        expect(persisted.originalTitle, '葬送のフリーレン');
 
         final ep = (await view.episodes('local:frieren')).single;
         expect(ep.lastPositionMs, 360000);
@@ -374,6 +489,17 @@ void main() {
         final pref = await view.preference('local:frieren');
         expect(pref?.slotRef, '3');
         expect(pref?.danmakuOffsetMs, 250);
+      });
+      h.shell.closeDrawer();
+      h.shell.selectTab(WorkspaceTab.library);
+      await h.shell.resetAutoMatchedMetadata();
+      await h.repo.readM4Snapshot((view) async {
+        final series = (await view.series()).single;
+        expect(series.displayTitle, 'Frieren');
+        expect(series.coverUri, isNull);
+        expect(series.externalIds['bangumi'], isNull);
+        expect((await view.allEpisodes()).single.lastPositionMs, 360000);
+        expect((await view.allPreferences()).values.single.danmakuOffsetMs, 250);
       });
     },
   );
@@ -484,10 +610,28 @@ void main() {
         );
       });
 
+      await h.repo.catalogTransaction((tx) async {
+        await tx.putSeries(LibrarySeriesRecord(
+          canonicalId: 'other', displayTitle: 'Other', createdAt: now, updatedAt: now,
+        ));
+        await tx.putEpisode(LibraryEpisodeRecord(
+          seriesCanonicalId: 'other', episodeKey: 'ep-bocchi-1',
+          title: 'Other 01', updatedAt: now,
+        ));
+        await tx.putSourceItem(SourceItemRef(
+          endpointId: 'local-1', providerItemId: 'other',
+          kind: MediaSourceKind.localFile, seriesCanonicalId: 'other',
+          locator: p.join(tempRoot.path, 'Other', '01.mkv'),
+          episodeKey: 'ep-bocchi-1',
+        ));
+      });
       await h.shell.refresh();
-      await _pumpUntil(() => h.shell.libraryItems.firstOrNull?.posterFile != null);
-
-      expect(h.shell.libraryItems.single.posterFile?.path, preseeded!.path);
+      WorkspaceSeriesCardModel card(String id) =>
+          h.shell.libraryItems.singleWhere((s) => s.canonicalId == id);
+      await _pumpUntil(() => card('local:bocchi').posterFile != null);
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+      expect(card('other').posterFile, isNull);
+      expect(card('local:bocchi').posterFile?.path, preseeded!.path);
       expect(networkRequests, 0);
     },
   );
@@ -626,7 +770,8 @@ void main() {
       });
 
       await h.shell.refresh();
-      await _pumpUntil(() => activeDownloads > 0 && missSearchCount > 0);
+      h.shell.markSeriesVisible(h.shell.libraryItems.map((s) => s.canonicalId));
+      await _pumpUntil(() => activeDownloads > 0);
       // Let queued jobs attempt to start while gate is closed.
       await Future<void>.delayed(const Duration(milliseconds: 60));
       expect(maxActiveDownloads, lessThanOrEqualTo(2));
@@ -636,6 +781,7 @@ void main() {
           .where((s) => s.canonicalId.startsWith('webdav:batch-'))
           .every((s) => s.posterFile != null));
 
+      await _pumpUntil(() => missSearchCount > 0);
       final countAfterFirstRefresh = missSearchCount;
       expect(countAfterFirstRefresh, greaterThan(0));
 
@@ -644,12 +790,11 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 60));
       expect(missSearchCount, countAfterFirstRefresh);
 
-      // WebDAV series with Bangumi poster and no local video frame keeps
-      // Cinema Hero 32px stretch fallback (landscapeBackdropFile == null).
+      // Tiny downloaded posters remain library-only.
       final batchHero = h.shell.heroItems
           .firstWhere((e) => e.seriesCanonicalId == 'webdav:batch-1');
       expect(batchHero.landscapeBackdropFile, isNull);
-      expect(batchHero.posterOrThumbFile, isNotNull);
+      expect(batchHero.highResPosterFile, isNull);
 
       // Manual Bangumi rebind clears negative mark & immediately fetches new poster!
       await h.shell.openSeriesDrawer('webdav:unknown');
@@ -664,6 +809,8 @@ void main() {
         currentTitleForDanmakuInvalidation: '未知番剧XYZ',
       );
 
+      await _pumpUntil(() => h.shell.libraryItems
+          .firstWhere((s) => s.canonicalId == 'webdav:unknown').posterFile != null);
       final reboundCard = h.shell.libraryItems
           .firstWhere((s) => s.canonicalId == 'webdav:unknown');
       expect(reboundCard.title, '手动修正新番');

@@ -122,6 +122,7 @@ class LibraryCoverResolver {
   LibraryCoverResolver({
     required this.thumbCache,
     ThumbnailFrameDecoder? frameDecoder,
+    RecentThumbCache? heroFrameCache,
     String? libmpvPath,
     LocalImageValidator? localImageValidator,
     RemoteCoverFetcher? remoteCoverFetcher,
@@ -130,6 +131,8 @@ class LibraryCoverResolver {
     this.samplePercentages = defaultSamplePercentages,
     this.fallbackSamplePositions = defaultFallbackSamplePositions,
   }) : assert(frameWidth > 0 && frameHeight > 0),
+       _heroCache = heroFrameCache ?? (thumbCache.maxImageDimension >= 960
+           ? thumbCache : RecentThumbCache(maxImageDimension: 960)),
        _decoder =
            frameDecoder ?? LibmpvThumbnailFrameDecoder(libmpvPath: libmpvPath),
        _ownsDecoder = frameDecoder == null,
@@ -152,6 +155,7 @@ class LibraryCoverResolver {
   ];
 
   final RecentThumbCache thumbCache;
+  final RecentThumbCache _heroCache;
   final ThumbnailFrameDecoder _decoder;
   final bool _ownsDecoder;
   final LocalImageValidator _localImageValidator;
@@ -182,6 +186,31 @@ class LibraryCoverResolver {
     request,
     (frameKey) => _resolveFrameInternal(request, frameKey),
   );
+
+  Future<ResolvedLibraryCover> resolveHeroBackdropFrame(
+    LibraryCoverRequest request,
+  ) => _dedupResolve('hero', request, (key) => _resolveFrameInternal(
+    request, deriveThumbnailCacheKey('hero-hd-v1:$key'), hero: true,
+  ));
+
+  /// Inspect encoded dimensions without decoding a full poster into memory.
+  static Future<({bool landscape, bool poster})> classifyHeroArtwork(File file) async {
+    ui.ImmutableBuffer? buffer;
+    ui.ImageDescriptor? descriptor;
+    try {
+      buffer = await ui.ImmutableBuffer.fromFilePath(file.path);
+      descriptor = await ui.ImageDescriptor.encoded(buffer);
+      final w = descriptor.width;
+      final h = descriptor.height;
+      return (landscape: w >= 720 && h > 0 && w / h >= 1.4,
+          poster: h >= 600 && w >= 360 && h > w);
+    } catch (_) {
+      return (landscape: false, poster: false);
+    } finally {
+      descriptor?.dispose();
+      buffer?.dispose();
+    }
+  }
 
   Future<ResolvedLibraryCover> _dedupResolve(
     String kind,
@@ -241,9 +270,12 @@ class LibraryCoverResolver {
 
   Future<ResolvedLibraryCover> _resolveFrameInternal(
     LibraryCoverRequest request,
-    String frameKey,
-  ) async {
-    final cached = await thumbCache.lookupUsableCover(frameKey);
+    String frameKey, {
+    bool hero = false,
+  }) async {
+    final cache = hero ? _heroCache : thumbCache;
+    if (hero && cache.maxImageDimension < 960) return _placeholder(request);
+    final cached = await cache.lookupUsableCover(frameKey);
     if (cached != null) {
       return ResolvedLibraryCover(
         source: LibraryCoverSource.diskCache,
@@ -258,6 +290,7 @@ class LibraryCoverResolver {
           videoPath: videoPath,
           frameKey: frameKey,
           mediaDuration: request.mediaDuration,
+          hero: hero,
         );
         if (extracted != null) return extracted;
       }
@@ -363,6 +396,7 @@ class LibraryCoverResolver {
     required String videoPath,
     required String frameKey,
     required Duration? mediaDuration,
+    required bool hero,
   }) {
     final completer = Completer<ResolvedLibraryCover?>();
     _decoderLock = _decoderLock.then((_) async {
@@ -375,6 +409,7 @@ class LibraryCoverResolver {
           videoPath: videoPath,
           frameKey: frameKey,
           mediaDuration: mediaDuration,
+          hero: hero,
         );
         completer.complete(result);
       } catch (_) {
@@ -388,37 +423,40 @@ class LibraryCoverResolver {
     required String videoPath,
     required String frameKey,
     required Duration? mediaDuration,
+    required bool hero,
   }) async {
     final opened = await _decoder.open(videoPath);
     if (!opened) return null;
     try {
-      final positions = buildSamplePositions(mediaDuration: mediaDuration);
+      final width = hero ? 960 : frameWidth;
+      final height = hero ? 540 : frameHeight;
+      // Unscanned durations are common for new entries. Use a TV episode
+      // estimate only when the decoder has no duration in its public API.
+      final duration = mediaDuration != null && mediaDuration > Duration.zero
+          ? mediaDuration : const Duration(minutes: 24);
+      final positions = hero
+          ? [
+              for (final ratio in const [0.25, 0.45, 0.65])
+                Duration(milliseconds: (duration.inMilliseconds * ratio).round()),
+            ]
+          : buildSamplePositions(mediaDuration: mediaDuration);
       for (final pos in positions) {
         if (_disposed) return null;
         final rgba = await _decoder.decodeFrameAt(
-          pos,
-          width: frameWidth,
-          height: frameHeight,
-          exact: true,
+          pos, width: width, height: height, exact: true,
         );
-        if (rgba == null || rgba.length != frameWidth * frameHeight * 4) {
-          continue;
+        if (rgba == null || rgba.length != width * height * 4) continue;
+        final FrameLumaMetrics? metrics;
+        if (hero) {
+          final quality = evaluateHeroFrameRgba(rgba, width: width, height: height);
+          if (quality == null || !quality.isSuitableForHero) continue;
+          metrics = quality.luma;
+        } else {
+          metrics = evaluateRgb0FrameLuma(rgba, width: width, height: height);
+          if (metrics == null || metrics.isNearBlack) continue;
         }
-        final metrics = evaluateRgb0FrameLuma(
-          rgba,
-          width: frameWidth,
-          height: frameHeight,
-        );
-        // Strict rejection: never persist or return near-black frames.
-        if (metrics == null || metrics.isNearBlack) {
-          continue;
-        }
-        final cachedFile = await thumbCache.storeRgba(
-          frameKey,
-          rgba,
-          frameWidth,
-          frameHeight,
-        );
+        final cache = hero ? _heroCache : thumbCache;
+        final cachedFile = await cache.storeRgba(frameKey, rgba, width, height);
         if (cachedFile == null) return null;
         return ResolvedLibraryCover(
           source: LibraryCoverSource.extractedFrame,

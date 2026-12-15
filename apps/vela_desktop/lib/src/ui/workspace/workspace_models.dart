@@ -1,3 +1,4 @@
+import 'dart:collection';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart' show immutable;
@@ -40,6 +41,39 @@ enum WorkspaceSourceFilter {
   final MediaSourceProtocol? protocol;
 
   bool get isNetwork => protocol != null && protocol != MediaSourceProtocol.localDirectory;
+}
+
+enum WorkspaceLibraryFilter {
+  all('全部番剧'),
+  hideSpecialOnly('隐藏纯特典'),
+  unmatchedOnly('仅未匹配'),
+  noCoverOnly('仅无封面');
+
+  const WorkspaceLibraryFilter(this.label);
+  final String label;
+
+  bool accepts(WorkspaceSeriesCardModel item) => switch (this) {
+    all => true,
+    hideSpecialOnly => !item.isPureSpecialOnly,
+    unmatchedOnly => item.matchStatus == WorkspaceMatchStatus.unmatched,
+    noCoverOnly => !item.hasCover,
+  };
+}
+
+/// Read-only projection shared with the home shelf. Only the library wall
+/// needs the viewport and maintenance callbacks.
+final class WorkspaceLibraryItems extends UnmodifiableListView<WorkspaceSeriesCardModel> {
+  WorkspaceLibraryItems(super.source, {
+    required this.markVisible, required this.reset, required this.dismiss,
+    required this.showWarning, required this.filter, required this.onFilter,
+  });
+
+  final void Function(Iterable<String>) markVisible;
+  final Future<void> Function() reset;
+  final void Function() dismiss;
+  final bool showWarning;
+  final WorkspaceLibraryFilter filter;
+  final void Function(WorkspaceLibraryFilter) onFilter;
 }
 
 enum WorkspaceLibrarySort {
@@ -132,6 +166,11 @@ final class WorkspaceSeriesCardModel {
     required this.title,
     required this.episodeCount,
     required this.action,
+    this.originalTitle,
+    Iterable<String> alternateTitles = const [],
+    this.isPureSpecialOnly = false,
+    this.matchStatus = WorkspaceMatchStatus.unmatched,
+    bool hasCover = false,
     this.isMovie = false,
     this.movieYearOrDuration,
     Set<MediaSourceProtocol> protocols = const <MediaSourceProtocol>{},
@@ -142,7 +181,33 @@ final class WorkspaceSeriesCardModel {
     this.enhancementStatusLabel,
     this.lastWatchedAt,
     this.addedAt,
-  }) : protocols = Set.unmodifiable(protocols);
+  }) : protocols = Set.unmodifiable(protocols),
+       alternateTitles = List.unmodifiable(alternateTitles),
+       hasCover = hasCover || posterFile != null;
+
+  final String? originalTitle;
+  final List<String> alternateTitles;
+  final bool isPureSpecialOnly;
+  final WorkspaceMatchStatus matchStatus;
+  final bool hasCover;
+
+  List<String> get searchTitles => [title, ?originalTitle, ...alternateTitles];
+
+  bool matchesQuery(String query) {
+    final needle = query.trim().toLowerCase();
+    return needle.isEmpty || searchTitles.any((s) => s.toLowerCase().contains(needle));
+  }
+
+  static int compareActivity(WorkspaceSeriesCardModel a, WorkspaceSeriesCardModel b) {
+    int descending(DateTime? x, DateTime? y) =>
+        x == null ? (y == null ? 0 : 1) : (y == null ? -1 : y.compareTo(x));
+    final watched = descending(a.lastWatchedAt, b.lastWatchedAt);
+    if (watched != 0) return watched;
+    final added = descending(a.addedAt, b.addedAt);
+    if (added != 0) return added;
+    final title = a.title.compareTo(b.title);
+    return title != 0 ? title : a.canonicalId.compareTo(b.canonicalId);
+  }
 
   final String canonicalId;
   final String title;
@@ -176,11 +241,20 @@ final class WorkspaceHeroItem {
     required this.statusText,
     required this.primaryButtonLabel,
     required this.action,
-    this.landscapeBackdropFile,
-    this.posterOrThumbFile,
+    this.officialLandscapeBackdropFile,
+    this.highResPosterFile,
+    this.qualifiedVideoFrameFile,
+    File? landscapeBackdropFile,
+    File? posterOrThumbFile,
     this.switcherThumbFile,
     this.gradientPlaceholder,
-  });
+  }) : landscapeBackdropFile = officialLandscapeBackdropFile ??
+           qualifiedVideoFrameFile ?? landscapeBackdropFile,
+       posterOrThumbFile = highResPosterFile ?? posterOrThumbFile;
+
+  final File? officialLandscapeBackdropFile;
+  final File? highResPosterFile;
+  final File? qualifiedVideoFrameFile;
 
   final String seriesCanonicalId;
   final String title;
