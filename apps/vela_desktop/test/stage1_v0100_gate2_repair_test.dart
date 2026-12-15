@@ -333,7 +333,7 @@ void main() {
     await _pumpUntil(() => bindings.get(newKey)?.episodeId == 1001);
   });
 
-  test('a confirmed bangumiId backfills Tier 2 inheritance exactly once',
+  test('only a Bangumi subject match backfills Tier 2 inheritance exactly once',
       () async {
     final oldPath = await _videoFile(tempDir, 'WEB/Anime - 05.mkv', 21);
     final newPath =
@@ -349,6 +349,7 @@ void main() {
     final provider = LocalFileMediaSourceProvider(historyStore: history);
     final backend = _RecordingBackend();
     final settings = AppSettingsStore(persistToDisk: false);
+    final reply = Completer<void>();
     final controller = _controller(
       backend: backend,
       history: history,
@@ -357,6 +358,10 @@ void main() {
       pipeline:
           _pipeline(tempDir, settings, emptyCommentIds: const <int>{2002}),
       settings: settings,
+      titleMatcher: BangumiTitleMatcher(
+        client: _FakeBangumiClient(reply.future),
+        overrideStore: history,
+      ),
     );
     addTearDown(controller.dispose);
     await controller.initialize();
@@ -398,13 +403,17 @@ void main() {
         bangumiTitle: 'Anime',
       ),
       isFalse,
-      reason: 'the chosen episode has no comments, but its subject is known',
+      reason: 'the chosen episode has no comments',
     );
+    await pumpEventQueue();
+    expect(history.findByLocator(newPath)!.bangumiSubjectId, isNull);
+    expect(backend.seeks, isEmpty, reason: 'a sidecar ID cannot confirm a subject');
+    reply.complete();
 
     await _pumpUntil(
       () => history.findByLocator(newPath)?.lastPosition == _twelveMinutes,
     );
-    expect(backend.seeks, contains(_twelveMinutes));
+    expect(backend.seeks, [_twelveMinutes]);
     final newEntry = history.findByLocator(newPath)!;
     expect(newEntry.bangumiSubjectId, 21);
     expect(newEntry.seriesKey, 'Anime S1');
@@ -625,17 +634,20 @@ class _CountingHistoryStore extends LocalWatchHistoryStore {
 }
 
 class _FakeBangumiClient implements BangumiSearchClient {
-  const _FakeBangumiClient();
+  const _FakeBangumiClient([this.gate]);
+  final Future<void>? gate;
 
   @override
-  Future<List<BangumiSubjectCandidate>> searchAnime(String cleanKeyword) async =>
-      const <BangumiSubjectCandidate>[
+  Future<List<BangumiSubjectCandidate>> searchAnime(String cleanKeyword) async {
+    await gate;
+    return const <BangumiSubjectCandidate>[
         BangumiSubjectCandidate(
           id: 21,
           name: 'Anime S1',
           nameCn: 'Anime S1',
         ),
-      ];
+    ];
+  }
 }
 
 class _ClearRecordingPipeline extends VelaDanmakuPipeline {

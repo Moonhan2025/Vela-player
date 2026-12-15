@@ -248,12 +248,28 @@ void main() {
   test('one remote danmaku merge sends one shell notification', () async {
     final pipeline = _DelayedMatchPipeline();
     final bindings = DiskDanmakuBindingStore(persistToDisk: false);
-    final controller = _Controller(_Backend(), pipeline: pipeline, bindings: bindings);
+    final history = LocalWatchHistoryStore(persistToDisk: false);
+    final search = _BangumiSearch();
+    final controller = _Controller(
+      _Backend(), pipeline: pipeline, bindings: bindings, history: history,
+      matcher: BangumiTitleMatcher(
+        client: search, overrideStore: history, minRequestInterval: Duration.zero,
+      ),
+    );
     addTearDown(controller.dispose);
     await controller.initialize();
     await controller.openMediaItem(_episode, showToast: false);
     await pipeline.started.future;
+    const cover = 'https://lain.bgm.tv/pic/cover/l/ed/dc/590353_M0laM.jpg';
+    search.reply.complete(const [
+      BangumiSubjectCandidate(id: 590353, name: 'Frieren', nameCn: '葬送的芙莉莲', coverUrl: cover),
+    ]);
     await pumpEventQueue();
+    expect(controller.currentIdentity?.series.bangumiId, 590353);
+    await history.updateRecentMetadata(
+      _episode.locator, bangumiSubjectId: 590353, bangumiCoverUrl: cover,
+    );
+    expect(history.findByLocator(_episode.locator)?.bangumiCoverUrl, cover);
     var notifications = 0;
     controller.addListener(() => notifications++);
     pipeline.result.complete(const DanmuMatchFetchResult(
@@ -261,7 +277,7 @@ void main() {
       episodeId: 1,
       serverUrl: '',
       serverLabel: '',
-      bangumiId: 400602,
+      bangumiId: 19625,
       comments: [
         DanmakuComment(
           id: 'remote',
@@ -278,7 +294,11 @@ void main() {
     expect(bindings.get(const DanmakuBindingKey(
       mediaCanonicalId: 'frieren', episodeKey: 'ep1',
     ))?.episodeId, 1);
-    expect(bindings.getSeries('frieren')?.bangumiId, 400602);
+    expect(bindings.getSeries('frieren')?.bangumiId, 19625);
+    expect(controller.currentIdentity?.series.bangumiId, 590353);
+    expect(history.findByLocator(_episode.locator)?.bangumiSubjectId, 590353);
+    expect(history.findByLocator(_episode.locator)?.bangumiCoverUrl, cover);
+    expect(controller.displayInfoListenable.value['ep1']?.bangumiSubjectId, 590353);
     expect(notifications, 1);
   });
 

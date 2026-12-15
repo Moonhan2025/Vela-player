@@ -272,7 +272,6 @@ class PlaybackSession {
       readDisplayInfo: displayInfoCoordinator.infoForItem,
       readInterpolatedPosition: () => events.interpolatedPosition,
       seekTo: seekTo,
-      submitBangumi: (token, id) => _evidence?.confirm(token, id),
       publishToast: pushToast,
       publishActionToast: (
         title, {

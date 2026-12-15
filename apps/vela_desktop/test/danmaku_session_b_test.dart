@@ -192,7 +192,6 @@ void main() {
     late InMemoryDanmakuBindingCacheStore cache;
     late MediaItem item;
     late int generation;
-    late List<int> submissions;
     late List<String> toasts;
     late PlaybackState playback;
 
@@ -211,7 +210,6 @@ void main() {
         historyStore: LocalWatchHistoryStore(persistToDisk: false),
       );
       generation = 1;
-      submissions = [];
       toasts = [];
       playback = const PlaybackState(status: PlaybackStatus.playing);
       item = provider.createLocalPlaybackItem('${temp.path}/Show - 01.mkv');
@@ -240,7 +238,6 @@ void main() {
         readDisplayInfo: (_, _) => info,
         readInterpolatedPosition: () => Duration.zero,
         seekTo: (_) async {},
-        submitBangumi: (_, id) => submissions.add(id),
         publishToast: (text, {subtitle, kind = VelaToastKind.info}) =>
             toasts.add(text),
         onChanged: () {},
@@ -309,7 +306,8 @@ void main() {
           expect(pipeline.lastMatchedEpisodeId, 77);
           expect(cache.get(key)?.isManual, isTrue);
           expect(archive.writes, [key]);
-          expect(submissions, [91]);
+          expect(cache.exportAllSeries().single.bangumiId, 91);
+          expect(cache.exportAllSeries().single.isManual, isTrue);
           expect(session.danmakuSearchPromptVersion, 0);
         },
       );
@@ -339,7 +337,7 @@ void main() {
       expect(await bind(), isFalse);
       expect(cache.get(key)?.isManual, isFalse);
       expect(pipeline.lastMatchedEpisodeId, 101);
-      expect(submissions, isNot(contains(91)));
+      expect(cache.exportAllSeries().single.bangumiId, 88);
     });
 
     test('disabled sidecar is not woken on display info retry', () async {

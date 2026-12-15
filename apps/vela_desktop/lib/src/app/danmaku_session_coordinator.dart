@@ -17,6 +17,9 @@ import '../ui/vela_toast.dart';
 import 'display_info_coordinator.dart';
 
 /// Owns danmaku loading, presentation settings and bindings for the active media.
+///
+/// A sidecar's `bangumiId` can be its own `animeId`. Keep it in sidecar
+/// requests and bindings, never use it as a Bangumi subject ID.
 class DanmakuSessionCoordinator {
   DanmakuSessionCoordinator({
     required this.danmakuPipeline,
@@ -25,8 +28,6 @@ class DanmakuSessionCoordinator {
     required MediaDisplayInfo? Function(MediaItem, MediaEpisodeIdentity?) readDisplayInfo,
     required this._readInterpolatedPosition,
     required this._seekTo,
-    void Function(int, int)? submitBangumi,
-    void Function(int)? onConfirmedBangumi,
     required this._publishToast,
     this._publishActionToast,
     required this._onChanged,
@@ -35,9 +36,7 @@ class DanmakuSessionCoordinator {
     DanmakuAutoLoadCoordinator? autoLoad,
     DanmakuBlockRuleStore? blockRuleStore,
     DateTime Function()? clock,
-  }) : _submitBangumi = submitBangumi ??
-           ((_, id) => onConfirmedBangumi?.call(id)),
-       _displayInfoForItem = readDisplayInfo,
+  }) : _displayInfoForItem = readDisplayInfo,
        _danmakuBindingCache = bindingCache ?? InMemoryDanmakuBindingCacheStore(),
        _clock = clock ?? DateTime.now {
     final pipeline = danmakuPipeline;
@@ -62,7 +61,6 @@ class DanmakuSessionCoordinator {
   final MediaDisplayInfo? Function(MediaItem, MediaEpisodeIdentity?) _displayInfoForItem;
   final Duration Function() _readInterpolatedPosition;
   final Future<void> Function(Duration) _seekTo;
-  final void Function(int, int) _submitBangumi;
   final void Function(String, {String? subtitle, VelaToastKind kind}) _publishToast;
   final void Function(
     String, {
@@ -306,10 +304,7 @@ class DanmakuSessionCoordinator {
       }
       for (final seriesBinding in store.exportAllSeries()) {
         if (!seriesBinding.isManual &&
-            (seriesKeySet.contains(seriesBinding.seriesKey.trim().toLowerCase()) ||
-                (oldBangumiId != null &&
-                    oldBangumiId > 0 &&
-                    seriesBinding.bangumiId == oldBangumiId))) {
+            seriesKeySet.contains(seriesBinding.seriesKey.trim().toLowerCase())) {
           await store.removeSeries(seriesBinding.seriesKey);
           removed++;
         }
@@ -561,10 +556,6 @@ class DanmakuSessionCoordinator {
       _densityBuckets = res.densityBuckets;
       await _syncAllSourceOffsets();
       if (!current()) return false;
-      if (bangumiId != null && bangumiId > 0) {
-        _submitBangumi(generation, bangumiId);
-        if (!current()) return false;
-      }
       // A manual pick must survive the next auto-load even when the automatic
       // hash/filename match would resolve to a different episode. Persistence is
       // fire-and-forget: a slow disk must never delay closing the dialog or the
@@ -587,18 +578,6 @@ class DanmakuSessionCoordinator {
         kind: VelaToastKind.success,
       );
       return true;
-    }
-    // A user-confirmed subject can recover watch progress across releases
-    // even when this episode has no comments. Never replace a live pool or
-    // its binding with an empty response.
-    if (bangumiId != null && bangumiId > 0 &&
-        !commentRateLimited && !_hasMatchedRemoteDanmaku(pipeline) &&
-        pipeline.isSourceEnabled('danmu_api') &&
-        _danmakuBindingCache.get(DanmakuBindingKey(
-          mediaCanonicalId: resolvedSeriesId, episodeKey: episodeKey,
-        ))?.isManual != true) {
-      _submitBangumi(generation, bangumiId);
-      if (!current()) return false;
     }
     _publishToast(
       '该分集暂无可用弹幕',
@@ -1190,11 +1169,6 @@ class DanmakuSessionCoordinator {
           final fence = postLocalFence;
           if (fence != null && !pipeline.matchesFence(fence)) return;
           final matchedMeta = remote.fromBindingCache ? null : autoMatchedResult;
-          final matchedBangumiId = matchedMeta?.bangumiId;
-          if (matchedBangumiId != null && matchedBangumiId > 0) {
-            _submitBangumi(generation, matchedBangumiId);
-            if (!_isCurrentMediaSession(generation)) return;
-          }
           if (matchedMeta != null) {
             unawaited(
               _persistAutoDanmakuBindings(
@@ -1905,8 +1879,6 @@ class DanmakuSessionCoordinator {
     unawaited(_supplementIfSparse(
       pipeline, item, bindingKey, sessionGeneration, generation, matched: matched,
     ));
-    final id = matched.bangumiId;
-    if (id != null && id > 0) _submitBangumi(sessionGeneration, id);
     if (!current()) return;
     await _persistAutoDanmakuBindings(
       item: item,

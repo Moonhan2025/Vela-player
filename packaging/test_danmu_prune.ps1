@@ -127,10 +127,39 @@ try {
     $envExample = Join-Path $staged 'config/.env.example'
     if (Test-Path -LiteralPath $envExample -PathType Leaf) {
         if ((Get-FileHash -LiteralPath $envExample).Hash -ne
-            (Get-FileHash -LiteralPath (Join-Path $staged 'config/.env')).Hash) {
-            throw 'Staged environment does not match its upstream example.'
+            (Get-FileHash -LiteralPath (Join-Path $source 'config/.env.example')).Hash) {
+            throw 'The upstream environment example changed during staging.'
+        }
+        $generated = [IO.File]::ReadAllText((Join-Path $staged 'config/.env'))
+        if ($generated -match '(?m)^\s*(?:export\s+)?SOURCE_ORDER\s*=') {
+            throw 'Generated .env overrides the managed SOURCE_ORDER default.'
         }
     }
+
+    # Exercise the same staging branches without copying node_modules again.
+    $fixture = Join-Path $sandbox 'fixture.env'
+    $lines = @(" `texport  SOURCE_ORDER =custom", '# SOURCE_ORDER=comment', 'OTHER_SOURCE_ORDER=x',
+        'SOME_KEY=SOURCE_ORDER=literal', '', "source_order`t=second")
+    [IO.File]::WriteAllText($fixture, ($lines -join "`r`n"), [Text.UTF8Encoding]::new($true))
+    $fixtureFiles = @($sourceFiles | Where-Object { $_.Relative -notmatch '^config[/\\]\.env\.example$' })
+    $fixtureFiles += [pscustomobject]@{ Source = Get-Item -LiteralPath $fixture; Relative = 'config/.env.example' }
+    $fixtureStage = Join-Path $sandbox 'generated'
+    Stage-DanmuSidecar -SourceFiles $fixtureFiles -DependencyFiles @() -SidecarDir $fixtureStage `
+        -PwshExe (Get-Process -Id $PID).Path
+    $lines[0] = '# ' + $lines[0]
+    $lines[-1] = '# ' + $lines[-1]
+    $expected = Join-Path $sandbox 'expected.env'
+    [IO.File]::WriteAllText($expected, ($lines -join "`r`n"), [Text.UTF8Encoding]::new($true))
+    if ((Get-FileHash (Join-Path $fixtureStage 'config/.env')).Hash -ne (Get-FileHash $expected).Hash) {
+        throw 'Generated .env must comment only active SOURCE_ORDER lines and preserve BOM and CRLF.'
+    }
+    $explicitStage = Join-Path $sandbox 'explicit'
+    Stage-DanmuSidecar -SourceFiles $sourceFiles -DependencyFiles @() -SidecarDir $explicitStage `
+        -SidecarEnv $fixture -PwshExe (Get-Process -Id $PID).Path
+    if ((Get-FileHash (Join-Path $explicitStage 'config/.env')).Hash -ne (Get-FileHash $fixture).Hash) {
+        throw 'The explicit sidecar environment was modified during staging.'
+    }
+    Write-Host 'Managed SOURCE_ORDER, UTF-8 BOM, CRLF, export, whitespace, explicit override checks passed.'
 
     $sample = Join-Path $sandbox 'filter-sample'
     New-Item -ItemType Directory -Path (Join-Path $sample 'tests') | Out-Null

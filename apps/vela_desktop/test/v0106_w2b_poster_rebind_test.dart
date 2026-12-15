@@ -460,6 +460,17 @@ void main() {
         ),
       );
 
+      await store.putSeries(
+        DanmakuSeriesBinding(
+          seriesKey: 'other-series',
+          bangumiId: 999,
+          bangumiTitle: 'Same number, different catalog',
+          serverUrl: 'https://sidecar.example',
+          serverLabel: 'Sidecar',
+          updatedAt: _now,
+          isManual: false,
+        ),
+      );
       final removed = await store.invalidateAutoBindingsForSeries(
         episodeKeys: const ['ep-auto-1', 'ep-manual-3'],
         seriesKeys: const ['Frieren'],
@@ -494,6 +505,7 @@ void main() {
         3001,
       );
       expect(reloaded.getSeries('frieren'), isNull);
+      expect(reloaded.getSeries('other-series')?.bangumiId, 999);
       expect(reloaded.getSeries('frieren-manual')?.isManual, isTrue);
     });
   });

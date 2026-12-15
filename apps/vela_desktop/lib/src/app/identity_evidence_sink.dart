@@ -97,15 +97,6 @@ class IdentityEvidenceSink {
     _refreshBinding(_commit(id, corrected: true));
   }
 
-  void confirm(int token, int id) {
-    if (!_accepts(token) || id <= 0) return;
-    if (_manualId != null && _manualId != id) return;
-    final changed = _commit(id);
-    if (changed == null) return;
-    display.reflectSubject(item, changed);
-    _refreshBinding(changed);
-  }
-
   void _refreshBinding(MediaEpisodeIdentity? changed) {
     if (changed != null && isCurrent(generation) && identical(_identity, changed)) {
       danmaku.refreshIdentity(changed, generation);

@@ -517,9 +517,9 @@ class DiskDanmakuBindingStore
       final matchesSeries =
           seriesKeySet.contains(rawLower) ||
           (norm != null && seriesKeySet.contains(norm));
-      final matchesBangumi =
-          targetBangumiId != null && seriesBinding.bangumiId == targetBangumiId;
-      if (matchesSeries || matchesBangumi) {
+      // Series bindings carry a server-local anime ID. Only the episode
+      // identity index above carries a comparable Bangumi subject ID.
+      if (matchesSeries) {
         await _memory.removeSeries(seriesBinding.seriesKey);
         removedCount++;
       }

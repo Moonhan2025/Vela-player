@@ -275,7 +275,7 @@ void main() {
     expect(player.recentWatch.first.partialHash16Mb, 'hash-2');
   });
 
-  test('manual binding before the hash settles survives identity resolution', () async {
+  test('manual sidecar binding before the hash settles cannot set a subject', () async {
     final resolver = _DelayedResolver();
     final backend = _Backend();
     final player = await _start(backend, resolver: resolver, pipeline: _BindingPipeline());
@@ -285,9 +285,9 @@ void main() {
     expect(await _bind(player, 41), isTrue);
     resolver.pending.complete(_identity(1));
     await open.timeout(_limit);
-    expect(player.currentIdentity?.series.bangumiId, 41);
+    expect(player.currentIdentity?.series.bangumiId, isNull);
     expect(player.currentIdentity?.partialFileHash16Mb, 'hash-1');
-    expect(player.recentWatch.single.bangumiSubjectId, 41);
+    expect(player.recentWatch.single.bangumiSubjectId, isNull);
   });
 
   test('display backfill publishes once after session and history agree', () async {
@@ -312,7 +312,7 @@ void main() {
     expect(history.updates, 1);
   });
 
-  test('duplicate evidence updates history once and manual correction wins', () async {
+  test('repeated sidecar picks leave subject evidence to Bangumi and manual correction', () async {
     final history = _History();
     final player = await _start(_Backend(), pipeline: _BindingPipeline(), history: history);
     await player.openMediaItem(_episode(1));
@@ -324,7 +324,8 @@ void main() {
     expect(await _bind(player, 41), isTrue);
     await pumpEventQueue();
     expect(player.currentIdentity, same(identity));
-    expect(history.updates, 1);
+    expect(history.updates, 0);
+    expect(player.currentIdentity?.series.bangumiId, isNull);
     expect(shellUpdates, 0);
     expect(await player.rebindRecentSeriesBangumi(
       player.recentWatch.single,
@@ -403,7 +404,7 @@ void main() {
     expect(player.activeToast?.title, '文件不存在或已移动');
     expect(player.currentItem?.id, 'file1');
     expect(await _bind(player, 41), isTrue);
-    expect(player.currentIdentity?.series.bangumiId, 41);
+    expect(player.currentIdentity?.series.bangumiId, isNull);
   });
 
   test('dispose fences a pending open and its queued successor', () async {

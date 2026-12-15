@@ -48,7 +48,7 @@
 .PARAMETER SidecarEnvPath
   Optional explicit sidecar config to copy as danmu_api/config/.env. When omitted,
   the local checkout's .env is never bundled; the staged .env is generated from
-  the upstream .env.example (default loopback token) instead.
+  the upstream .env.example with SOURCE_ORDER commented out for managed startup.
 
 .PARAMETER Makensis
   makensis.exe. Falls back to MAKENSIS, PATH, then the default NSIS install dirs.
@@ -470,8 +470,14 @@ function Stage-DanmuSidecar {
         Copy-Item -LiteralPath $sidecarEnv -Destination $stagedEnv -Force
         Write-Step 'bundled explicit -SidecarEnvPath (review its contents before publishing)'
     } elseif (Test-Path -LiteralPath (Join-Path $stagedConfigDir '.env.example')) {
-        Copy-Item -LiteralPath (Join-Path $stagedConfigDir '.env.example') -Destination $stagedEnv -Force
-        Write-Step 'created config/.env from upstream .env.example (default loopback token, no local secrets)'
+        # A live example order looks like a user override to hasConfiguredSourceOrder.
+        # Keep the template's BOM, line endings and other defaults byte-for-byte.
+        $example = Join-Path $stagedConfigDir '.env.example'
+        $utf8 = [Text.UTF8Encoding]::new($false, $true)
+        $template = $utf8.GetString([IO.File]::ReadAllBytes($example))
+        $generated = $template -replace '(?m)^(\uFEFF?)(?=[ \t]*(?:export[ \t]+)?SOURCE_ORDER[ \t]*=)', '$1# '
+        [IO.File]::WriteAllText($stagedEnv, $generated, $utf8)
+        Write-Step 'created config/.env from upstream .env.example with managed SOURCE_ORDER left unset'
     } else {
         Write-Step 'no sidecar config/.env bundled; upstream defaults apply'
     }
