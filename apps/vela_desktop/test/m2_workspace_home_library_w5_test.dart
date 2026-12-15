@@ -258,6 +258,8 @@ List<WorkspaceSeriesCardModel> _sampleLibraryItems() {
     ),
     WorkspaceSeriesCardModel(
       canonicalId: 's-done',
+      matchStatus: WorkspaceMatchStatus.manual,
+      hasCover: true,
       title: '已完结神作',
       episodeCount: 12,
       action: continueModels[3].action,
@@ -267,6 +269,7 @@ List<WorkspaceSeriesCardModel> _sampleLibraryItems() {
     ),
     WorkspaceSeriesCardModel(
       canonicalId: 's-unwatched',
+      addedAt: now,
       title: '未开播新番',
       episodeCount: 13,
       action: unwatchedAction,
@@ -293,6 +296,8 @@ List<WorkspaceSeriesCardModel> _sampleLibraryItems() {
     ),
     WorkspaceSeriesCardModel(
       canonicalId: 's-extra-7',
+      isPureSpecialOnly: true,
+      matchStatus: WorkspaceMatchStatus.matched,
       title: '第七部新番',
       episodeCount: 24,
       action: continueModels[0].action,
@@ -676,6 +681,8 @@ void main() {
     addTearDown(() => tester.binding.setSurfaceSize(null));
 
     final items = _sampleLibraryItems();
+    var practical = WorkspaceLibraryFilter.all;
+    var order = WorkspaceLibrarySort.title;
     var warning = true;
     var resets = 0;
     final seen = <String>{};
@@ -695,16 +702,16 @@ void main() {
                 items: WorkspaceLibraryItems(items,
                   showWarning: warning,
                   markVisible: seen.addAll,
-                  filter: WorkspaceLibraryFilter.all,
-                  onFilter: (_) {},
+                  filter: practical,
+                  onFilter: (value) => setState(() => practical = value),
                   dismiss: () => setState(() => warning = false),
                   reset: () async { resets++; },
                 ),
                 hasNetworkSources: hasNetwork,
                 activeFilter: filter,
                 onFilterChanged: (f) => setState(() => filter = f),
-                sort: WorkspaceLibrarySort.title,
-                onSortChanged: (_) {},
+                sort: order,
+                onSortChanged: (value) => setState(() => order = value),
                 viewMode: WorkspaceLibraryViewMode.grid,
                 onViewModeChanged: (_) {},
                 onPlaySeries: (item) => played.add(item.canonicalId),
@@ -730,11 +737,34 @@ void main() {
       await tester.enterText(find.byType(TextField), query);
       await tester.pumpAndSettle();
       expect(find.byType(VelaPosterCard), findsOneWidget);
+      expect(find.text('1 / 7'), findsOneWidget);
       expect(find.byKey(const ValueKey<String>(
         'workspace-library-poster-s-watching',
       )), findsOneWidget);
     }
     await tester.enterText(find.byType(TextField), '');
+    await tester.pumpAndSettle();
+    expect(find.text('7 / 7'), findsOneWidget);
+    await tester.tap(find.text('本地'));
+    await tester.pumpAndSettle();
+    for (final (next, count) in [
+      (WorkspaceLibraryFilter.hideSpecialOnly, 4),
+      (WorkspaceLibraryFilter.unmatchedOnly, 3),
+      (WorkspaceLibraryFilter.noCoverOnly, 4),
+      (WorkspaceLibraryFilter.all, 5),
+    ]) {
+      await tester.tap(find.text(practical.label));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(next.label).last);
+      await tester.pumpAndSettle();
+      expect(find.text('$count / 7'), findsOneWidget);
+      await tester.enterText(find.byType(TextField), '別名');
+      await tester.pumpAndSettle();
+      expect(find.text('1 / 7'), findsOneWidget);
+      await tester.enterText(find.byType(TextField), '');
+      await tester.pumpAndSettle();
+    }
+    await tester.tap(find.text('全部'));
     await tester.pumpAndSettle();
     // Local-only hides WebDAV / Emby / Jellyfin tabs.
     expect(find.text('全部'), findsOneWidget);
@@ -793,6 +823,28 @@ void main() {
     expect(find.text('WebDAV'), findsOneWidget);
     expect(find.text('Emby'), findsOneWidget);
     expect(find.text('Jellyfin'), findsOneWidget);
+    for (final (next, first) in [
+      (WorkspaceLibrarySort.lastWatched, 's-watching'),
+      (WorkspaceLibrarySort.recentlyAdded, 's-unwatched'),
+      (WorkspaceLibrarySort.title, 's-upnext'),
+    ]) {
+      await tester.tap(find.text(order.label));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(next.label).last);
+      await tester.pumpAndSettle();
+      expect(tester.widget<VelaPosterCard>(find.byType(VelaPosterCard).first).key,
+          ValueKey('workspace-library-poster-$first'));
+    }
+    await tester.tap(find.text('WebDAV'));
+    await tester.pumpAndSettle();
+    expect(find.text('1 / 7'), findsOneWidget);
+    await tester.tap(find.text('全部'));
+    await tester.pumpAndSettle();
+    for (final width in [420.0, 680.0, 960.0]) {
+      await tester.binding.setSurfaceSize(Size(width, 540));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+    }
   });
 
   testWidgets('AppearanceSettingsPane and CommandPalette extensions preserve backward compatibility and dispatch new options', (

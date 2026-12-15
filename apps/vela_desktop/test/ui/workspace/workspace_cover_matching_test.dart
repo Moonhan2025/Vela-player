@@ -218,6 +218,45 @@ void main() {
     );
   }
 
+  test('post-frame repair replaces stale IDs, never uses a short folder as a probe', () async {
+    final search = _FakeBangumiSearchClient((_) async => const [
+      BangumiSubjectCandidate(id: 1, name: 'R-1', nameCn: 'Wrong'),
+      BangumiSubjectCandidate(id: 2, name: 'Example Story', nameCn: '故事'),
+      BangumiSubjectCandidate(id: 3, name: 'Example Story Part 2', nameCn: '故事 第2部分',
+          aliases: ['Another Alias']),
+    ]);
+    final h = await createHarness(searchClient: search,
+        coverHttpClient: MockClient((_) async => http.Response('', 404)));
+    addTearDown(() async {
+      h.shell.dispose();
+      h.controller.dispose();
+      await h.repo.close();
+    });
+    final now = DateTime.utc(2026);
+    await h.repo.m4Transaction((tx) async {
+      await tx.putEndpoint(MediaSourceEndpoint(endpointId: 'local', displayName: 'local',
+          kind: MediaSourceKind.localFile, protocol: MediaSourceProtocol.localDirectory,
+          baseUri: Uri.directory(tempRoot.path)));
+      for (final i in [1, 2]) {
+        final id = 'stale$i';
+        await tx.putSeries(LibrarySeriesRecord(canonicalId: id, displayTitle: 'R-1',
+            createdAt: now, updatedAt: now, externalIds: {'bangumi': '1'}));
+        await tx.putSourceItem(SourceItemRef(endpointId: 'local', providerItemId: id,
+            kind: MediaSourceKind.localFile, seriesCanonicalId: id, episodeKey: 'ep_$id',
+            locator: p.join(tempRoot.path, 'Series', '第二部分', 'Example Story 0$i.mkv')));
+      }
+    });
+    h.shell.scheduleInitialSync();
+    await _pumpUntil(() => h.shell.libraryItems.length == 1 && !h.shell.hasPendingMedia);
+    expect(search.queries, isNot(contains('R-1')));
+    expect(h.shell.libraryItems.single.title, '故事 第2部分');
+    await h.shell.refresh();
+    expect(h.shell.libraryItems.single.matchesQuery('another alias'), isTrue);
+    await h.repo.readM4Snapshot((v) async {
+      expect((await v.querySeries(LibrarySeriesQuery(search: 'Another Alias'))).items, hasLength(1));
+    });
+  });
+
   test('W4 series fallback retains episode season and skips old warning thumbnail', () async {
     final search = _FakeBangumiSearchClient((kw) async => kw == '碧蓝之海' ? const [
       BangumiSubjectCandidate(id: 235130, name: 'ぐらんぶる', nameCn: '碧蓝之海'),

@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:math' as math;
 
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/foundation.dart'
@@ -140,6 +139,9 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
   final _attempted = <String>{};
   int _matchGeneration = 0;
   bool _resetting = false;
+  bool _rematchLocal = false;
+  bool _upgradeAfterPlayback = false;
+  Iterator<String>? _backgroundMatches;
   final Set<Completer<void>> _activeCoverAborts = <Completer<void>>{};
   int _activeRemoteCoverJobs = 0;
   final Set<String> _scanningEndpointIds = <String>{};
@@ -255,7 +257,26 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
       _applyWorkspacePreferences(lib.workspacePreferences);
     }
     if (_disposed) return;
-    if (_controller.workspaceLibrary.currentRepository != null) {
+    await _upgradeAndRefresh();
+  }
+
+  Future<void> _upgradeAndRefresh() async {
+    final library = _controller.workspaceLibrary;
+    if (library.currentRepository != null) {
+      // A restored queue can already own logical keys when the shell mounts.
+      // Replacing them mid-session invalidates progress writes and auto-next.
+      _upgradeAfterPlayback = _controller.multiSourcePlayback.activeLogicalEpisode != null;
+      if (_upgradeAfterPlayback) {
+        await refresh();
+        return;
+      }
+      try {
+        await library.upgradeLocalLibrary();
+      } catch (_) {
+        if (!_disposed) _controller.pushToast('整理番剧库失败，请重新扫描片源');
+      }
+      if (_disposed || library != _controller.workspaceLibrary) return;
+      _syncMatchGeneration();
       await refresh();
     }
   }
@@ -367,6 +388,7 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
         _onWorkspacePreferencesChanged,
       );
       _catalog = null;
+      _upgradeAfterPlayback = false;
       _dismissedWarning = null;
       _seriesById.clear();
       _matchGeneration = controller.workspaceLibrary.matchGeneration;
@@ -394,7 +416,11 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
   }
 
   void _onPlaybackSessionChanged() {
-    if (_disposed || !_drawerOpen || _drawerSeriesId == null) return;
+    if (_disposed) return;
+    if (_upgradeAfterPlayback && _controller.multiSourcePlayback.activeLogicalEpisode == null) {
+      unawaited(_upgradeAndRefresh());
+    }
+    if (!_drawerOpen || _drawerSeriesId == null) return;
     unawaited(_reloadDrawerModel(_drawerSeriesId!));
   }
 
@@ -740,7 +766,9 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
     final displayTitle = cn.isNotEmpty ? cn : orig;
     if (displayTitle.isEmpty) return;
 
-    final scopeKey = await _resolveBangumiScopeKey(seriesCanonicalId);
+    // A single folder (especially the scan root) may hold unrelated shows.
+    // A manual correction belongs to the chosen card only.
+    final scopeKey = 'series:$seriesCanonicalId';
     final coverUrl = MediaDisplayInfo.normalizeCoverUrl(candidate.coverUrl);
     final binding = ManualBangumiSeriesBinding(
       seriesScopeKey: scopeKey,
@@ -760,13 +788,15 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
           .firstOrNull;
       if (current != null) {
         final nextExternal = Map<String, String>.of(current.externalIds)
+          ..remove('_vela_auto_bangumi_v1')
+          ..removeWhere((key, _) => key.startsWith('alias_auto_'))
           ..['bangumi'] = '${candidate.id}';
         await tx.putSeries(
           LibrarySeriesRecord(
             canonicalId: current.canonicalId,
             displayTitle: displayTitle,
-            originalTitle: current.originalTitle ?? (orig.isEmpty ? null : orig),
-            coverUri: coverUrl ?? current.coverUri,
+            originalTitle: orig.isEmpty ? null : orig,
+            coverUri: coverUrl,
             externalIds: nextExternal,
             createdAt: current.createdAt,
             updatedAt: now,
@@ -990,6 +1020,7 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
       _scanningEndpointIds.remove(endpointId);
       _scanProgressByEndpoint.remove(endpointId);
       if (!_disposed) {
+        _syncMatchGeneration();
         _publishBridgeState();
         await refresh();
       }
@@ -1278,18 +1309,19 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
         ])
         ..remove(series.displayTitle)
         ..remove(series.originalTitle);
+      final featureCount = episodes.where((e) =>
+          !e.episodeKey.startsWith('sp_') && !e.episodeKey.startsWith('sp-')).length;
       final card = WorkspaceSeriesCardModel(
         originalTitle: series.originalTitle,
         alternateTitles: names,
-        isPureSpecialOnly: episodes.isNotEmpty && episodes.every((e) =>
-            e.episodeKey.startsWith('sp_') || e.episodeKey.startsWith('sp-')),
+        isPureSpecialOnly: episodes.isNotEmpty && featureCount == 0,
         matchStatus: manualBinding != null ? WorkspaceMatchStatus.manual :
             (series.externalIds['bangumi']?.isNotEmpty == true
                 ? WorkspaceMatchStatus.matched : WorkspaceMatchStatus.unmatched),
-        hasCover: series.coverUri?.trim().isNotEmpty == true,
+        hasCover: (manualBinding?.bangumiCoverUrl ?? series.coverUri)?.trim().isNotEmpty == true,
         canonicalId: rootId,
         title: series.displayTitle,
-        episodeCount: math.max(episodes.length, isMovie ? 1 : 0),
+        episodeCount: featureCount == 0 ? episodes.length : featureCount,
         isMovie: isMovie,
         action: action,
         protocols: protocols,
@@ -1383,6 +1415,18 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
         ),
     ]);
     _scheduleLandingItems();
+    if (_rematchLocal && _effectiveAllowRemoteCoverFetch && _controller.canInspectRecentBangumi) {
+      _rematchLocal = false;
+      // Visible cards always take priority. Backfill only metadata for the
+      // rest so a reset never starts frame extraction for the whole library.
+      _backgroundMatches = [
+        for (final card in _libraryItems)
+          if (card.protocols.contains(MediaSourceProtocol.localDirectory) &&
+              !card.isPureSpecialOnly && card.matchStatus == WorkspaceMatchStatus.unmatched)
+            card.canonicalId,
+      ].iterator;
+      _drainMediaJobs();
+    }
     _publishBridgeState();
     notifyListeners();
     if (_drawerOpen && _drawerSeriesId != null) {
@@ -1570,7 +1614,7 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
       final seriesBindings = data.seriesBindings;
       final episodeBindings = data.episodeBindings;
 
-      final manualBinding = _findManualBinding(
+      final manualBinding = _targets[resolvedId]?.manual ?? _findManualBinding(
         manualBindings,
         series: series,
         sources: seriesSources,
@@ -1685,7 +1729,8 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
           '播放第 ${primaryAction.episode?.episodeNumber ?? 1} 集',
         SeriesPlaybackState.completed => '重温第 1 集',
         SeriesPlaybackState.movie => '播放电影',
-        SeriesPlaybackState.unwatched => '从第 1 集播放',
+        SeriesPlaybackState.unwatched => primaryAction.episode?.episodeNumber == null
+            ? '开始播放' : '从第 ${primaryAction.episode!.episodeNumber} 集播放',
         SeriesPlaybackState.unavailable => '暂不可播',
       };
 
@@ -1694,9 +1739,8 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
       return WorkspaceDrawerModel(
         seriesCanonicalId: resolvedId,
         title: series.displayTitle,
-        subtitle: isMovie
-            ? '电影'
-            : '共 ${episodes.length} 集',
+        subtitle: _libraryItems.where((s) => s.canonicalId == resolvedId)
+            .first.librarySubtitle,
         primaryActionLabel: primaryButtonLabel.trim(),
         primaryAction: primaryAction,
         posterFile: posterFile,
@@ -1745,40 +1789,20 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
     final direct =
         bindings['series:${series.canonicalId}'] ?? bindings[series.canonicalId];
     if (direct != null || bindings.isEmpty) return direct;
-    String? folderKey;
-    String? fallbackLocator;
-    for (final s in sources) {
-      if (s.kind == MediaSourceKind.localFile && s.locator != null) {
-        fallbackLocator ??= s.locator;
-        folderKey ??= LocalWatchHistoryStore.seriesFolderKeyFor(s.locator!);
-      }
-    }
-    final keys = ManualBangumiSeriesBinding.candidateScopeKeys(
-      seriesFolderKey: folderKey,
-      normalizedSeriesTitle: series.displayTitle,
-      fallbackLocatorKey: fallbackLocator,
-    );
+    final keys = <String>{
+      for (final s in sources)
+        if (s.kind == MediaSourceKind.localFile && s.locator != null)
+          ...ManualBangumiSeriesBinding.candidateScopeKeys(
+            seriesFolderKey: LocalWatchHistoryStore.seriesFolderKeyFor(s.locator!),
+            fallbackLocatorKey: s.locator,
+          ),
+      ManualBangumiSeriesBinding.buildScopeKey(normalizedSeriesTitle: series.displayTitle),
+    };
     for (final key in keys) {
       final hit = bindings[key];
       if (hit != null) return hit;
     }
     return null;
-  }
-
-  Future<String> _resolveBangumiScopeKey(String seriesCanonicalId) async {
-    final sources = _sourcesBySeriesId[seriesCanonicalId] ?? const [];
-    for (final s in sources) {
-      if (s.kind == MediaSourceKind.localFile && s.locator != null) {
-        final folder = LocalWatchHistoryStore.seriesFolderKeyFor(s.locator!);
-        final built = ManualBangumiSeriesBinding.buildScopeKey(
-          seriesFolderKey: folder,
-          normalizedSeriesTitle: _seriesById[seriesCanonicalId]?.displayTitle,
-          fallbackLocatorKey: s.locator,
-        );
-        if (built.isNotEmpty) return built;
-      }
-    }
-    return 'series:$seriesCanonicalId';
   }
 
   int _countMatchedDanmaku({
@@ -1859,6 +1883,7 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
       if (!abort.isCompleted) abort.complete();
     }
     _pendingRemoteCoverJobs.clear();
+    _backgroundMatches = null;
     _running.clear();
     _attempted.clear();
     _targets.clear();
@@ -1893,6 +1918,7 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
     if (generation == _matchGeneration) return;
     _matchGeneration = generation;
     _invalidateMedia();
+    _rematchLocal = true;
     _dismissedWarning = null;
     _controller.displayInfoCoordinator.onManualBangumiBindingChanged();
   }
@@ -1914,14 +1940,14 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
   }
 
   bool get hasPendingMedia =>
-      _activeRemoteCoverJobs > 0 || _pendingRemoteCoverJobs.isNotEmpty;
+      _activeRemoteCoverJobs > 0 || _pendingRemoteCoverJobs.isNotEmpty ||
+      _backgroundMatches != null;
 
   void markSeriesVisible(Iterable<String> ids) {
     if (_disposed || _resetting) return;
     final visible = <String>{
       for (final id in ids)
-        if (_targets.containsKey(id) && !_running.containsKey(id) &&
-            !_attempted.contains(id)) id,
+        if (_targets.containsKey(id) && !_attempted.contains(id)) id,
     };
     if (visible.isEmpty) return;
     final pending = {...visible, ..._pendingRemoteCoverJobs};
@@ -1935,15 +1961,33 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
 
   void _drainMediaJobs() {
     while (!_disposed && !_resetting &&
-        _activeRemoteCoverJobs < _maxConcurrentRemoteCoverJobs &&
-        _pendingRemoteCoverJobs.isNotEmpty) {
-      final id = _pendingRemoteCoverJobs.first;
-      _pendingRemoteCoverJobs.remove(id);
-      if (!_targets.containsKey(id) || !_attempted.add(id)) continue;
+        _activeRemoteCoverJobs < _maxConcurrentRemoteCoverJobs) {
+      final background = _pendingRemoteCoverJobs.isEmpty;
+      final String id;
+      if (background) {
+        final remaining = _backgroundMatches;
+        if (remaining == null || !remaining.moveNext()) {
+          _backgroundMatches = null;
+          break;
+        }
+        id = remaining.current;
+        if (_attempted.contains(id)) continue;
+      } else {
+        id = _pendingRemoteCoverJobs.first;
+        _pendingRemoteCoverJobs.remove(id);
+        if (_running.containsKey(id)) {
+          // A background lookup became visible. Finish it before requesting
+          // its artwork; starting a second lookup would race its metadata.
+          _pendingRemoteCoverJobs.add(id);
+          break;
+        }
+        if (!_attempted.add(id)) continue;
+      }
+      if (!_targets.containsKey(id) || _running.containsKey(id)) continue;
       final token = Object();
       _running[id] = token;
       _activeRemoteCoverJobs++;
-      unawaited(_resolveMedia(id, token).catchError((Object _) {
+      unawaited(_resolveMedia(id, token, background: background).catchError((Object _) {
         // A missing image or offline provider leaves the gradient in place.
       }).whenComplete(() {
         if (_running[id] == token) _running.remove(id);
@@ -1953,7 +1997,7 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
     }
   }
 
-  Future<void> _resolveMedia(String id, Object token) async {
+  Future<void> _resolveMedia(String id, Object token, {required bool background}) async {
     final target = _targets[id]!;
     final series = _seriesById[id]!;
     final sources = _sourcesBySeriesId[id] ?? const <SourceItemRef>[];
@@ -1982,6 +2026,12 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
         await negative.recordMiss(key);
       }
       return result.file;
+    }
+
+    if (background) {
+      await _resolvePoster(series, sources, target.manual, path, resolver, valid,
+          metadataOnly: true);
+      return;
     }
 
     if (!_resolvedThumbnails.containsKey(id)) {
@@ -2128,7 +2178,7 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
   Future<File?> _resolvePoster(
     LibrarySeriesRecord series, List<SourceItemRef> sources,
     ManualBangumiSeriesBinding? manual, String? path,
-    LibraryCoverResolver resolver, bool Function() valid,
+    LibraryCoverResolver resolver, bool Function() valid, {bool metadataOnly = false}
   ) async {
     final id = series.canonicalId;
     final canFetch = _effectiveAllowRemoteCoverFetch;
@@ -2138,7 +2188,12 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
         MediaTitleSanitizer.extractSeasonHint(series.originalTitle ?? '');
     final staleSeason = path != null && manual == null && season != null &&
         (previousSeason ?? 1) != season && series.externalIds.containsKey('bangumi');
-    final hint = manual == null && _matchGeneration == 0 && (season ?? 1) == 1 &&
+    final hasStem = BangumiTitleMatcher.canAutoMatch(series.displayTitle) ||
+        (claims != null && BangumiTitleMatcher.canAutoMatch(claims.cleanSeriesTitle));
+    // Old watch entries can outlive a reset and even a restart. Never
+    // resurrect their unverified poster on a classifier-owned card.
+    final hint = !id.startsWith('local_series_') && hasStem &&
+        manual == null && _matchGeneration == 0 && (season ?? 1) == 1 &&
         !staleSeason
         ? _findCachedBangumiHint(series: series, sources: sources)
         : (coverUrl: null, bangumiId: null);
@@ -2155,7 +2210,7 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
 
     final uri = manual?.bangumiCoverUrl ?? (staleSeason ? null : series.coverUri);
     File? file;
-    if (uri != null || cached != null) file = await fetch(uri, cached);
+    if (!metadataOnly && (uri != null || cached != null)) file = await fetch(uri, cached);
     if (!valid() || manual != null || !canFetch || !_controller.canInspectRecentBangumi) {
       return file;
     }
@@ -2164,11 +2219,14 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
       return file;
     }
 
+    if (!hasStem) return file;
     final negative = _controller.workspaceLibrary.negativeCache;
     final key = (seriesCanonicalId: id,
-        queryFingerprint: 'match-v2:$season:${series.displayTitle}:${series.originalTitle}:$path:$known');
+        queryFingerprint: 'match-v3:$season:${series.displayTitle}:${series.originalTitle}:$path:$known');
     if (await negative.isMiss(key) || !valid()) return file;
-    final subjectId = known ?? hint.bangumiId;
+    // A legacy history hint may provide a cached image but isn't evidence
+    // for persisting an ID. Resolve the actual release via the matcher.
+    final subjectId = known;
     BangumiSubjectCandidate? candidate;
     if (subjectId != null && subjectId > 0) {
       final lookup = await _withCoverAbort((abort) =>
@@ -2196,6 +2254,7 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
       return tx.patchAutoMatchedSeriesMetadata(
         seriesCanonicalId: id, displayTitle: title, originalTitle: original,
         coverUri: url, bangumiId: matchedId, updatedAt: now,
+        aliases: [series.displayTitle, ...candidate!.aliases],
       );
     });
     if (!valid()) return null;
@@ -2212,7 +2271,7 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
     } else if (known != candidate.id) {
       return file;
     }
-    if (url == null || (file != null && (url == uri || url == cached))) return file;
+    if (metadataOnly || url == null || (file != null && (url == uri || url == cached))) return file;
     return await fetch(null, url) ?? file;
   }
 
@@ -2226,6 +2285,15 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
   }) async {
     final probes = <String>[];
     final seenQueries = <String>{};
+    final folder = localVideoPath == null ? '' : p.basename(p.dirname(localVideoPath));
+    final part = RegExp(r'^(?:第([一二三四五六七八九\d]+)部分|(?:part|cour)[ ._-]*(\d+))$',
+        caseSensitive: false).firstMatch(folder);
+    final partToken = part?[1] ?? part?[2];
+    final partNumber = partToken == null ? null : int.tryParse(partToken) ??
+        MediaTitleSanitizer.extractSeasonHint('第$partToken季');
+    // A later block with no part number could be the second or third cour.
+    // Don't cache a first-part poster as the identity for that block.
+    if (folder == '下半部分') return null;
 
     void addProbe(String raw, {required bool isPath}) {
       final trimmed = raw.trim();
@@ -2235,8 +2303,14 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
       final sanitized = MediaTitleSanitizer.sanitizeForNetworkQuery(
         claims.cleanSeriesTitle,
       );
-      if (sanitized.runes.length < 2) return;
+      if (!BangumiTitleMatcher.canAutoMatch(sanitized)) return;
       if (seenQueries.add(sanitized.toLowerCase())) {
+        if (partNumber != null && partNumber > 1) {
+          final title = RegExp(r'\b(?:part|cour)\s*\d+\b', caseSensitive: false)
+              .hasMatch(sanitized) ? sanitized : '$sanitized Part $partNumber';
+          probes.add('$title S${season ?? 1}E01.mkv');
+          return;
+        }
         // The controller accepts a locator only. Carry the representative
         // season through title-only probes using the existing SxxEyy parser.
         if (season != null && season > 1 && claims.seasonNumber == null) {
@@ -2538,6 +2612,7 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
     if (_disposed) return;
     _disposed = true;
     _pendingRemoteCoverJobs.clear();
+    _backgroundMatches = null;
     for (final abort in _activeCoverAborts.toList(growable: false)) {
       if (!abort.isCompleted) abort.complete();
     }

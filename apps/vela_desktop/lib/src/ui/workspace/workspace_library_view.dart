@@ -182,13 +182,16 @@ class _WorkspaceLibraryViewState extends State<WorkspaceLibraryView> {
         _filter.accepts(item) && item.matchesQuery(_query)).toList();
 
     filtered.sort((a, b) {
-      return switch (widget.sort) {
+      final order = switch (widget.sort) {
         WorkspaceLibrarySort.lastWatched => WorkspaceSeriesCardModel.compareActivity(a, b),
         WorkspaceLibrarySort.recentlyAdded => (b.addedAt ??
                 DateTime.fromMillisecondsSinceEpoch(0))
             .compareTo(a.addedAt ?? DateTime.fromMillisecondsSinceEpoch(0)),
-        WorkspaceLibrarySort.title => a.title.compareTo(b.title),
+        WorkspaceLibrarySort.title => a.title.toLowerCase().compareTo(b.title.toLowerCase()),
       };
+      if (order != 0) return order;
+      final byTitle = a.title.compareTo(b.title);
+      return byTitle != 0 ? byTitle : a.canonicalId.compareTo(b.canonicalId);
     });
     return filtered;
   }
@@ -257,7 +260,7 @@ class _WorkspaceLibraryViewState extends State<WorkspaceLibraryView> {
                       ),
                       const SizedBox(width: 10),
                       Text(
-                        '${filteredItems.length}',
+                        '${filteredItems.length} / ${widget.items.length}',
                         style: const TextStyle(
                           color: Colors.white54,
                           fontSize: VelaTypographyTokens.title,
@@ -392,14 +395,17 @@ class _WorkspaceLibraryViewState extends State<WorkspaceLibraryView> {
                 ? LayoutBuilder(
                     builder: (context, constraints) {
                       final cols = _columnsForWidth(constraints.maxWidth);
+                      final width = (constraints.maxWidth - 56 - 14 * (cols - 1)) / cols;
+                      final text = MediaQuery.textScalerOf(context);
+                      final footer = 24 + (text.scale(13) + text.scale(11.5)) * 1.5;
                       return GridView.builder(
                         padding: const EdgeInsets.fromLTRB(28, 4, 28, 32),
                         gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
                           crossAxisCount: cols,
                           crossAxisSpacing: 14,
                           mainAxisSpacing: 16,
-                          // Vertical 0.72 poster + 2-line footer (title + count).
-                          childAspectRatio: 0.56,
+                          // The footer doesn't shrink in proportion to the poster.
+                          mainAxisExtent: math.max(width / .56, width / .72 + footer),
                         ),
                         itemCount: filteredItems.length,
                         itemBuilder: (context, index) {

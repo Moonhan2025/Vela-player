@@ -39,6 +39,79 @@ void main() {
     scanner = LocalLibraryScanner(repository: repo, batchSize: 50);
   });
 
+  test('scan repairs 249 stale groups on unchanged files, preserves intent and is idempotent', () async {
+    final endpoint = localEndpoint('stale', mediaRoot);
+    final now = DateTime.utc(2025);
+    final later = now.add(const Duration(hours: 1));
+    final files = [
+      for (var i = 1; i <= 249; i++)
+        writeVideoFile(p.join(mediaRoot.path, '作品', 'Show - ${i.toString().padLeft(3, '0')}.mkv')),
+    ];
+    LocalClassifiedMedia classify(File file) =>
+        LocalMediaClassifier.classify(filePath: file.path, rootPath: mediaRoot.path);
+    final target = classify(files.first).seriesCanonicalId;
+    const oldKey = DanmakuBindingKey(mediaCanonicalId: 'old1', episodeKey: 'ep_old1');
+    await repo.m4Transaction((tx) async {
+      await tx.putEndpoint(endpoint);
+      for (final (index, file) in files.indexed) {
+        final item = classify(file);
+        final id = 'old${index + 1}';
+        await tx.putSeries(LibrarySeriesRecord(canonicalId: id, displayTitle: 'R-1',
+            createdAt: now, updatedAt: now, externalIds: {'bangumi': '123'}));
+        await tx.putEpisode(LibraryEpisodeRecord(seriesCanonicalId: id, episodeKey: 'ep_$id',
+            title: 'fragment', lastPositionMs: 42000, watchedMs: 32000, durationMs: 90000,
+            lastWatchedAt: later, revision: 7, updatedAt: later));
+        await tx.putSourceItem(SourceItemRef(endpointId: endpoint.endpointId, providerItemId: item.providerItemId,
+            locator: item.locator, kind: MediaSourceKind.localFile, seriesCanonicalId: id, episodeKey: 'ep_$id'));
+      }
+      await tx.putSeries(LibrarySeriesRecord(canonicalId: target, displayTitle: '作品',
+          createdAt: now, updatedAt: now));
+      await tx.putEpisode(LibraryEpisodeRecord(seriesCanonicalId: target, episodeKey: 's01e01',
+          title: 'target', lastPositionMs: 44000, durationMs: 97000, completed: true,
+          lastWatchedAt: now, revision: 8, updatedAt: now));
+      await tx.setPreference('old1', const SeriesPreference(slotRef: 'keep'));
+      await tx.setDisplayOverride('old2', '保留');
+      await tx.setManualBangumiBinding('series:old3', ManualBangumiSeriesBinding(
+          seriesScopeKey: 'series:old3', bangumiSubjectId: 55, bangumiChineseTitle: '手动',
+          updatedAtUtcIso: now.toIso8601String()));
+      await tx.setEpisodeBinding(oldKey, DanmakuEpisodeBinding(mediaCanonicalId: 'old1',
+          episodeKey: 'ep_old1', episodeId: 23, label: '1', serverUrl: '', serverLabel: '',
+          updatedAt: now, isManual: true));
+      await tx.setSeriesBinding('old1', DanmakuSeriesBinding(seriesKey: 'old1', bangumiId: 3,
+          bangumiTitle: '弹幕', serverUrl: '', serverLabel: '', updatedAt: now, isManual: true));
+      await tx.putOfflineIndex(OfflineDanmakuIndexEntry(episode: oldKey, sourceId: 'd',
+          sha256: 'a' * 64, byteCount: 10, archivedAt: now, commentCount: 12));
+      await tx.putWatch(LibraryWatchRecord(recordId: 'watch', seriesCanonicalId: 'old1', episodeKey: 'ep_old1',
+          lastOpenedAt: now, lastPositionMs: 123, durationMs: 1000, displayTitle: 'history'));
+    });
+    for (var attempt = 0; attempt < 2; attempt++) {
+      final scan = await scanner.scanEndpoint(endpoint);
+      expect(scan.completed, isTrue);
+      if (attempt > 0) expect(scan.skippedUnchangedFiles, 249);
+      await repo.readM4Snapshot((v) async {
+        expect((await v.series()).map((s) => s.canonicalId), [target]);
+        expect((await v.sourceItems()).map((i) => i.seriesCanonicalId).toSet(), {target});
+        expect((await v.sourceItems()).length, 249);
+        final episodes = await v.allEpisodes();
+        expect(episodes.length, 249);
+        final e = episodes.singleWhere((row) => row.episodeKey == 's01e01');
+        expect((e.lastPositionMs, e.watchedMs, e.durationMs, e.completed, e.revision, e.lastWatchedAt),
+            (44000, 32000, 97000, true, 8, later));
+        expect((await v.preference(target))?.slotRef, 'keep');
+        expect((await v.displayOverrides())[target], '保留');
+        final binding = (await v.manualBangumiBindings())['series:$target']!;
+        expect((binding.seriesScopeKey, binding.bangumiSubjectId), ('series:$target', 55));
+        expect((await v.series()).single.externalIds['bangumi'], '55');
+        final key = DanmakuBindingKey(mediaCanonicalId: target, episodeKey: 's01e01');
+        expect((await v.episodeBindings()).single.key, key);
+        expect((await v.seriesBindings()).single.seriesKey, target);
+        expect((await v.offlineIndex(key)).single.commentCount, 12);
+        final watch = (await v.watchHistory()).single;
+        expect((watch.seriesCanonicalId, watch.episodeKey), (target, 's01e01'));
+      });
+    }
+  });
+
   tearDown(() async {
     await scanner.dispose();
     await repo.close();

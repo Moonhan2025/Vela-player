@@ -277,14 +277,29 @@ class WorkspaceLibraryCoordinator {
   int _matchGeneration = 0;
   int get matchGeneration => _matchGeneration;
 
+  // Called by the shell only after DesktopLibrary.ready (first frame +
+  // recovery). The common path is a read-only classifier revision check.
+  Future<void> upgradeLocalLibrary() async {
+    final repo = currentRepository;
+    if (_disposed || repo is! LocalLibraryMaintenance) return;
+    if (await (repo as LocalLibraryMaintenance).reclassifyLocalLibrary()) {
+      _matchGeneration++;
+      await negativeCache.clearAll();
+    }
+  }
+
   Future<void> resetAutoMatchedMetadata() async {
     final repo = await ensureRepository();
     if (repo is! LibraryM4Repository || _disposed) return;
     // Invalidate pending matches before the transaction can yield to SQLite.
     _matchGeneration++;
     try {
-      await repo.m4Transaction((tx) =>
-          tx.resetAutoMatchedBangumiMetadata(updatedAt: _nowUtc()));
+      if (repo is LocalLibraryMaintenance) {
+        await (repo as LocalLibraryMaintenance).reclassifyLocalLibrary(force: true, resetAll: true);
+      } else {
+        await repo.m4Transaction((tx) =>
+            tx.resetAutoMatchedBangumiMetadata(updatedAt: _nowUtc()));
+      }
       await negativeCache.clearAll();
     } finally {
       if (!_disposed) _catalogRevision.value++;
@@ -731,6 +746,9 @@ class WorkspaceLibraryCoordinator {
           message: '扫描器不可用',
         );
       }
+      // Fence old poster jobs before the scanner rewrites their source keys.
+      _matchGeneration++;
+      await negativeCache.clearAll();
       final result = await scanner.scanEndpoint(
         endpoint,
         knownEndpoints: endpoints,

@@ -1,18 +1,21 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
 
 import '../config/vela_data_dir.dart';
+import '../media/local_library/local_library_path_utils.dart';
+import '../media/local_library/local_media_classifier.dart';
 import 'legacy_library_migration.dart';
 import 'library_recovery.dart';
 import 'sqlite_database_isolate.dart';
 
 part 'sqlite_library_catalog.dart';
 
-final class SqliteLibraryRepository implements LibraryM4Repository, LibraryDataRoot {
+final class SqliteLibraryRepository implements LibraryM4Repository, LibraryDataRoot, LocalLibraryMaintenance {
   SqliteLibraryRepository._(this.dataDir, this._db);
 
   @override
@@ -149,6 +152,18 @@ final class SqliteLibraryRepository implements LibraryM4Repository, LibraryDataR
   @override
   Future<T> m4Transaction<T>(Future<T> Function(LibraryM4Transaction) write) =>
       _run<T, _Transaction>(_Transaction(_db), write);
+
+  @override
+  Future<bool> reclassifyLocalLibrary({bool force = false, bool resetAll = false}) async {
+    if (!force && !resetAll && await readSnapshot((v) => (v as _View)._classified())) {
+      return false;
+    }
+    return m4Transaction((tx) async {
+      final writer = tx as _Transaction;
+      if (!force && !resetAll && await writer._classified()) return false;
+      return writer._reclassify(resetAll: resetAll);
+    });
+  }
 
   @override
   Future<void> flush() => _enqueue(() async {
@@ -602,6 +617,7 @@ final class _Transaction extends _View implements LibraryM4Transaction, BindingE
     String? originalTitle,
     String? coverUri,
     int? bangumiId,
+    Iterable<String> aliases = const [],
     required DateTime updatedAt,
   }) async {
     final title = displayTitle.trim();
@@ -626,6 +642,12 @@ final class _Transaction extends _View implements LibraryM4Transaction, BindingE
       'bangumi': _serverSeries(row) ? ids['bangumi'] : null,
     }));
     if (bangumiId != null) ids['bangumi'] = '$bangumiId';
+    if (aliases.isNotEmpty) {
+      ids.removeWhere((key, _) => key.startsWith('alias_auto_'));
+      for (final (index, alias) in aliases.toSet().indexed) {
+        ids['alias_auto_$index'] = alias;
+      }
+    }
     return _writeMatch(row, title,
         original == null || original.isEmpty ? row.originalTitle : original,
         cover == null || cover.isEmpty ? row.coverUri : cover, ids, updatedAt);
@@ -646,13 +668,19 @@ final class _Transaction extends _View implements LibraryM4Transaction, BindingE
 
   @override
   Future<int> resetAutoMatchedBangumiMetadata({required DateTime updatedAt}) async {
+    return _resetMatches(updatedAt);
+  }
+
+  Future<int> _resetMatches(DateTime updatedAt, {Set<String>? local}) async {
     final guard = await _matchGuard();
     var count = 0;
     for (final row in await series()) {
+      if (local != null && !local.contains(row.canonicalId)) continue;
       final root = guard.engine.resolveSeries(row.canonicalId);
       if (guard.manual.contains(root) || guard.titles.contains(root)) continue;
       final ids = Map.of(row.externalIds);
       final saved = ids.remove(_autoKey);
+      ids.removeWhere((key, _) => key.startsWith('alias_auto_'));
       var title = row.displayTitle;
       var original = row.originalTitle;
       var cover = row.coverUri;

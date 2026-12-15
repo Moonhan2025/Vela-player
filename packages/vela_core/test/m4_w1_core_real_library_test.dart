@@ -15,6 +15,31 @@ double score(String query, String name, {List<String> aliases = const []}) =>
         nameCn: '', aliases: aliases));
 
 void main() {
+  test('codes and packaging cannot match even exact subject aliases or folder fallbacks', () async {
+    final client = _ShortCodeClient();
+    final matcher = BangumiTitleMatcher(client: client, minRequestInterval: Duration.zero);
+    for (final code in ['R-1', 'R1', 'R2', 'S1', 'SP', 'EX', 'BD', 'OVA', '01', 'PV',
+        '1932', 'R+1', 'OVA#2', 'S01E02', 'NCOP', 'EX01', 'Season 2', '第二部分', '剧场版', '1080P', 'HEVC']) {
+      await matcher.resolve(identityKey: code, rawPathOrFileName: 'Series/$code.mkv');
+    }
+    expect(client.requests, isEmpty);
+    expect(score('R-1', 'Formspiel', aliases: ['R-1']), 0);
+    expect(score('花物语', '花物语'), greaterThan(.9));
+    expect(score('mono', 'mono'), greaterThan(.9));
+  });
+
+  test('direct titles outrank unrelated franchise-season aliases, never another part', () {
+    expect(score('花物语', '花物语', aliases: ['某系列 第二季 +α']), greaterThan(.9));
+    expect(score('Show', 'Show', aliases: ['Show Season 2']), lessThan(.78));
+    expect(score('Show', 'Show 第2部分', aliases: ['Show']), lessThan(.78));
+    expect(score('Show', 'Show OVA', aliases: ['Show']), lessThan(.78));
+    expect(score('Show Part 2', 'Show 第2部分', aliases: ['Show Part 2']), greaterThan(.9));
+  });
+
+  test('movie and TV titles must not exchange covers via a plain alias', () {
+    expect(score('Show Movie', 'Show OVA', aliases: ['Show Movie']), lessThan(.78));
+    expect(score('某部作品', '某部作品 特别篇', aliases: ['某部作品']), lessThan(.78));
+  });
   final parse = MediaTitleSanitizer.parseFilename;
 
   test('W4 R1 fractional recaps with bracketed subtitles cannot lead the card', () {
@@ -266,4 +291,14 @@ void main() {
     expect(assess((i) => [i * 2, i, 180]).isSuitableForHero, isTrue);
     expect(evaluateHeroFrameRgba([], width: 1, height: 1), isNull);
   });
+}
+
+class _ShortCodeClient implements BangumiSearchClient {
+  final requests = <String>[];
+
+  @override
+  Future<List<BangumiSubjectCandidate>> searchAnime(String cleanKeyword) async {
+    requests.add(cleanKeyword);
+    return [BangumiSubjectCandidate(id: 42, name: cleanKeyword, nameCn: '')];
+  }
 }

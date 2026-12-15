@@ -276,7 +276,7 @@ class BangumiTitleMatcher {
     final cleanQuery = MediaTitleSanitizer.sanitizeForNetworkQuery(
       _normalizeSymbols(claims.cleanSeriesTitle),
     );
-    if (cleanQuery.runes.length < 2 || _disposed) {
+    if (!canAutoMatch(cleanQuery) || _disposed) {
       return MediaDisplayInfo.filenameFallback(
         identityKey: identityKey,
         rawPathOrFileName: rawPathOrFileName,
@@ -403,13 +403,35 @@ class BangumiTitleMatcher {
     );
   }
 
+  static final _generic = RegExp(
+    r'^(?:(?:s(?:eason)?|r|e(?:p(?:isode)?)?|part|cour|ncop|nced|sp|ova|oad|ex|pv|bd|cm|op|ed)'
+    r'\d*|s\d+e\d+|\d+p?|[a-f0-9]{8}|bluray|bdrip|hevc|h26[45]|x26[45]|webdl|webrip|'
+    r'movie|specials?|extras?|recap|menu|劇場版|剧场版|特典|动画|動畫|未命名番剧|'
+    r'第[一二三四五六七八九十\d]+(?:部分|季|集|期|部)|[上下]半(?:部分?|段)?)$',
+    caseSensitive: false,
+  );
+
+  static final _nonWord = RegExp(r'[^\p{L}\p{N}]', unicode: true);
+  static final _shortAscii = RegExp(r'^[a-z0-9]{1,3}$');
+  static final _letter = RegExp(r'\p{L}', unicode: true);
+
+  /// Apply to every automatic probe, including directory and cache fallback.
+  /// Explicit user searches and manual bindings bypass this gate.
+  static bool canAutoMatch(String title) {
+    final stem = _normalizeForCompare(title).replaceAll(_nonWord, '');
+    return stem.runes.length >= 2 && !_generic.hasMatch(stem) &&
+        !_shortAscii.hasMatch(stem) && _letter.hasMatch(stem);
+  }
+
   /// Deterministic confidence scorer exposed for direct verification.
   static double scoreCandidate({
     required String cleanQuery,
     required BangumiSubjectCandidate candidate,
     int? querySeasonNumber,
   }) {
-    if (candidate.type != 2 && candidate.type != 0) return 0.0;
+    if (!canAutoMatch(cleanQuery) || (candidate.type != 2 && candidate.type != 0)) {
+      return 0.0;
+    }
     final cn = candidate.nameCn.trim();
     // The live API leaves `name_cn` empty for many valid subjects (for
     // example 428735 and 454684), so an empty translation must fall back to
@@ -529,6 +551,11 @@ class BangumiTitleMatcher {
 
     scoreRawName(cn, alreadyTrimmed: true);
     scoreRawName(candidate.name, alreadyTrimmed: false);
+    // A primary title may have franchise-level aliases from another season.
+    // Keep explicit primary seasons authoritative when the work itself matches.
+    final primarySeason = cSeason;
+    final exactPrimary = [cn, candidate.name].any((name) =>
+        _normalizeForCompare(name) == qNorm);
     final aliases = candidate.aliases;
     for (var i = 0; i < aliases.length; i++) {
       final rawAlias = aliases[i];
@@ -591,7 +618,11 @@ class BangumiTitleMatcher {
       }
     }
 
-    final resolvedCSeason = cSeason;
+    final unrelatedAlias = exactPrimary && (querySeasonNumber ?? 1) == 1 &&
+        primarySeason == null && cSeason != null && !aliases.any((name) =>
+          MediaTitleSanitizer.extractSeasonHint(name) != null &&
+          _normalizeForCompare(name).contains(qNorm));
+    final resolvedCSeason = unrelatedAlias ? null : cSeason;
     final namedEdition = queryVersions.contains('root-a') || queryVersions.contains('re');
     if (queryVersions.length != candidateVersions.length ||
         !queryVersions.containsAll(candidateVersions)) {
@@ -660,6 +691,9 @@ class BangumiTitleMatcher {
   static Set<String> _versions(String title) => {
     if (MediaTitleSanitizer.hasMovieHint(title)) 'movie',
     if (_rootA.hasMatch(title)) 'root-a',
+    for (final m in RegExp(r'第\s*(\d+)\s*(?:部分|クール)').allMatches(title))
+      'part-${m[1]}',
+    if (RegExp(r'特[别別]篇|番外篇').hasMatch(title)) 'sp',
     for (final m in _edition.allMatches(title))
       if (m[1] != null)
         m[1]!.toLowerCase()
@@ -764,7 +798,7 @@ class BangumiTitleMatcher {
             MediaTitleSanitizer.buildSearchCandidates(cleanQuery);
         final queries = <String>[];
         void addQuery(String q) {
-          if (q.isEmpty || queries.contains(q) || queries.length >= 4) return;
+          if (queries.length >= 4 || queries.contains(q) || !canAutoMatch(q)) return;
           queries.add(q);
         }
 
@@ -1009,11 +1043,12 @@ class BangumiTitleMatcher {
     if (separator <= 0 || path.contains('://')) return null;
     final parent = MediaTitleSanitizer.stripDirectory(path.substring(0, separator));
     if (parent.contains(':')) return null;
+    if (parent.startsWith('[')) return null;
     final query = MediaTitleSanitizer.sanitizeForNetworkQuery(parent);
     final normalized = _normalizeForCompare(query);
     if (RegExp(r'^(?:r[12]|s(?:eason)?\d{1,2}|第[一二三四五六七八九\d]+季)$')
             .hasMatch(normalized) ||
-        normalized.runes.length < 2 ||
+        !canAutoMatch(query) ||
         normalized == _normalizeForCompare(cleanQuery) ||
         const {
           'download', 'downloads', 'video', 'videos', 'anime', 'animation',

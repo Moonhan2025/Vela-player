@@ -245,6 +245,12 @@ class LocalLibraryScanner {
       );
     }
 
+    // Do this before taking the incremental scan snapshot. In particular an
+    // unchanged file may still have a pre-upgrade series and episode key.
+    final maintenance = repository;
+    if (maintenance is LocalLibraryMaintenance) {
+      await (maintenance as LocalLibraryMaintenance).reclassifyLocalLibrary(force: true);
+    }
     final snapshotState = await repository.catalogTransaction((tx) async {
       final dbEndpoints = await tx.endpoints();
       final byId = <String, MediaSourceEndpoint>{

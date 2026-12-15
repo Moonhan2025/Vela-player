@@ -1,6 +1,8 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:sqlite3/sqlite3.dart';
+import 'package:vela_desktop/src/app/workspace_library_coordinator.dart';
 import 'package:vela_core/vela_core.dart';
 import 'package:vela_desktop/src/config/vela_data_dir.dart';
 import 'package:vela_desktop/src/media/local_library/bangumi_negative_cache.dart';
@@ -11,6 +13,50 @@ LocalClassifiedMedia classify(String path, {String root = 'media'}) =>
     LocalMediaClassifier.classify(filePath: '$root/$path.mkv', rootPath: root);
 
 void main() {
+  test('season codes, packaging and bonus reels derive the enclosing work', () {
+    expect(classify('系列/篇章(白).篇章(白)/Story 01').seriesDisplayTitle, '篇章(白)');
+    expect(classify('系列/篇章(白).后篇/Story 01').seriesDisplayTitle, '篇章(白).后篇');
+    const one = '[Group] Feature Name [HEVC-10bit 1080p AAC][CHS]';
+    expect(classify('作品/作品 剧场版 新故事/$one/$one').seriesDisplayTitle, '作品 剧场版 新故事');
+    final first = classify('作品标题/动画/-R1/Show -01');
+    final recap = classify('作品标题/动画/-R1/Show -08.5[总集篇]');
+    expect(first.seriesDisplayTitle, '作品标题');
+    expect(recap.seriesCanonicalId, first.seriesCanonicalId);
+    expect(recap.isSpecial, isTrue);
+    expect(classify('作品标题/动画/-R2/Show R2 -01').episodeKey, 's02e01');
+    expect(classify('作品标题/第四季/下半部分/Show 25').episodeKey, 's04e25');
+    expect(classify('作品标题/第二部分/Show 14').seriesDisplayTitle, '作品标题');
+    expect(classify('作品标题/Show_作品标题/Show 01').seriesCanonicalId,
+        classify('作品标题/[Group] Show II 01-12 [BD x264 1920x1080 AAC]/Show II - 01').seriesCanonicalId);
+    const pack = '作品标题/[Group][作品标题][01-13TV全集+SP+特典映像][1080P][BDRip]';
+    final bonus = classify('$pack/花絮/[Group][Some Title][Clip][01][1080P]');
+    expect(bonus.seriesCanonicalId, classify('$pack/[Group][Some Title][01][1080P]').seriesCanonicalId);
+    expect(bonus.isSpecial, isTrue);
+    expect(classify('$pack/[Group][Some Title extra story][1080P]').isSpecial, isTrue);
+    expect(classify('作品标题/[Group] Some Title [13-25+SP][WebRip 1080p]/Some Title - Side Story').isSpecial, isTrue);
+    expect(classify('作品标题/[Group][Some Title][01-12][1080p]/Some Title 01').seriesCanonicalId,
+        classify('作品标题/[Group] Some Title [13-25+SP][WebRip 1080p]/Some Title 13').seriesCanonicalId);
+    expect(classify('作品标题/第一季/Some Title [BD 1920x1080 HEVC]/Some Title 01').seriesCanonicalId,
+        classify('作品标题/第二季/Some Title 02').seriesCanonicalId);
+    expect(classify('作品标题/[Group] Show [00][1080p]').isSpecial, isTrue);
+    expect(classify('作品标题/终篇/[Group][Show][88-90][GB][1080P]').episodeKey, 's01e88');
+  });
+  test('only a unique season on both sides can bridge a different release group', () async {
+    final root = await Directory.systemTemp.createTemp('vela_bridge_');
+    addTearDown(() => root.delete(recursive: true));
+    final parent = '${root.path}/作品/第一季';
+    const bundle = '[Group] Story S2 [13-19] [1080p]';
+    await File('$parent/$bundle/[Group] Story S2 [19].mkv').create(recursive: true);
+    LocalClassifiedMedia row() => classify(
+        '作品/第一季/[Group][Story (2024)][20][GB][720P]', root: root.path);
+    expect(row().episodeKey, 's01e20');
+    await File('$parent/[Group] Story S2 [21].mkv').create();
+    expect(row().episodeKey, 's02e20');
+    await File('$parent/[Group] Story S3 [21].mkv').create();
+    expect(row().episodeKey, 's01e20');
+    expect(classify('作品/Story PROLOGUE [1080p]').isSpecial, isTrue);
+  });
+
   test('W4 numbered OVA release joins only a unique matching main episode', () async {
     final root = await Directory.systemTemp.createTemp('vela_ova_');
     addTearDown(() => root.delete(recursive: true));
@@ -216,6 +262,71 @@ void main() {
       tx.patchAutoMatchedSeriesMetadata(seriesCanonicalId: id, displayTitle: title,
           originalTitle: '原文', coverUri: 'https://lain.bgm.tv/poster.jpg',
           bangumiId: 524707, updatedAt: now);
+
+  test('upgrade rolls back all tables and marker, preserves locks and manual targets', () async {
+    final repo = await open();
+    final coordinator = WorkspaceLibraryCoordinator(catalogRepository: repo, dataDir: data);
+    addTearDown(coordinator.dispose);
+    final root = Directory(data.child('videos'));
+    final target = classify('Series/Show 01', root: root.path).seriesCanonicalId;
+    await repo.m4Transaction((tx) async {
+      await tx.putEndpoint(MediaSourceEndpoint(endpointId: 'disk', kind: MediaSourceKind.localFile,
+          protocol: MediaSourceProtocol.localDirectory, displayName: '本地', baseUri: Uri.directory(root.path)));
+      for (final id in ['stale', 'split', 'merged', 'sink', target]) {
+        await tx.putSeries(LibrarySeriesRecord(canonicalId: id, displayTitle: id,
+            createdAt: now, updatedAt: now));
+        if (id == target || id == 'sink') continue;
+        await tx.putEpisode(LibraryEpisodeRecord(seriesCanonicalId: id, episodeKey: 'ep_$id',
+            title: 'old', lastPositionMs: 3456, revision: 9, updatedAt: now));
+        await tx.putSourceItem(SourceItemRef(endpointId: 'disk', providerItemId: id,
+            kind: MediaSourceKind.localFile, locator: '${root.path}/Series/$id 01.mkv',
+            seriesCanonicalId: id, episodeKey: 'ep_$id'));
+      }
+      await tx.appendOverride(IdentityOverride(overrideId: 'split', sequence: 1,
+          kind: IdentityOverrideKind.split, fromSeriesId: 'split', toSeriesId: 'sink',
+          sourceKey: (endpointId: 'disk', providerItemId: 'split'), createdAt: now));
+      await tx.appendOverride(IdentityOverride(overrideId: 'merge', sequence: 2,
+          kind: IdentityOverrideKind.merge, fromSeriesId: 'merged', toSeriesId: 'sink', createdAt: now));
+      await tx.appendOverride(IdentityOverride(overrideId: 'undone', sequence: 3,
+          kind: IdentityOverrideKind.merge, fromSeriesId: 'stale', toSeriesId: 'sink',
+          createdAt: now, revertedAt: now));
+      for (final id in ['stale', target]) {
+        await tx.setDisplayOverride(id, id);
+        await tx.setPreference(id, SeriesPreference(slotRef: id,
+            audioLanguage: id == 'stale' ? 'ja' : null));
+      }
+      await tx.setManualBangumiBinding('series:$target', ManualBangumiSeriesBinding(
+          seriesScopeKey: 'series:$target', bangumiSubjectId: 77, bangumiChineseTitle: '保留',
+          updatedAtUtcIso: now.toIso8601String()));
+    });
+    final db = sqlite3.open(data.child('library/vela.db'));
+    addTearDown(db.close);
+    db.execute("CREATE TRIGGER stop BEFORE DELETE ON library_series "
+        "BEGIN SELECT raise(ABORT,'test rollback'); END");
+    await expectLater(coordinator.upgradeLocalLibrary(), throwsA(isA<Exception>()));
+    expect(db.select("SELECT * FROM sqlite_schema WHERE name='library_meta'"), isEmpty);
+    expect(db.select("SELECT series_id FROM source_items WHERE provider_item_id='stale'")
+        .single['series_id'], 'stale');
+    expect(db.select('SELECT sum(position_ms) AS pos FROM library_episodes').single['pos'], 3456 * 3);
+    db.execute('DROP TRIGGER stop');
+    await coordinator.upgradeLocalLibrary();
+    expect(coordinator.matchGeneration, 1);
+    await coordinator.upgradeLocalLibrary();
+    expect(coordinator.matchGeneration, 1);
+    await coordinator.resetAutoMatchedMetadata();
+    expect(db.userVersion, 3);
+    expect(db.select('PRAGMA foreign_key_check'), isEmpty);
+    await repo.readM4Snapshot((v) async {
+      final sources = {for (final s in await v.sourceItems()) s.providerItemId: s.seriesCanonicalId};
+      expect(sources, {'stale': target, 'split': 'split', 'merged': 'merged'});
+      expect((await v.episodes(target)).single.lastPositionMs, 3456);
+      expect((await v.preference(target))?.slotRef, target);
+      expect((await v.preference(target))?.audioLanguage, 'ja');
+      expect((await v.displayOverrides())[target], target);
+      expect((await v.manualBangumiBindings())['series:$target']!.bangumiSubjectId, 77);
+      expect(await v.overrides(), hasLength(3));
+    });
+  });
 
   test('A1 reversible patch, rollback, legacy cleanup and progress preservation', () async {
     final repo = await open();

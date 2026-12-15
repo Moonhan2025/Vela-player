@@ -301,10 +301,17 @@ abstract interface class LibraryM4Transaction
     String? originalTitle,
     String? coverUri,
     int? bangumiId,
+    Iterable<String> aliases = const [],
     required DateTime updatedAt,
   });
 
   Future<int> resetAutoMatchedBangumiMetadata({required DateTime updatedAt});
+}
+
+/// Optional local maintenance. A normal open only checks the classifier
+/// revision. Explicit scans and resets also repair restored older rows.
+abstract interface class LocalLibraryMaintenance {
+  Future<bool> reclassifyLocalLibrary({bool force = false, bool resetAll = false});
 }
 
 abstract interface class LibraryM4Repository implements LibraryM3Repository {

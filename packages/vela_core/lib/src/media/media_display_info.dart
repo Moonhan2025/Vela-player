@@ -1376,7 +1376,7 @@ abstract final class MediaTitleSanitizer {
     }
     final roman = _romanSuffix.firstMatch(title);
     if (roman != null) return _roman.indexOf(roman[1]!.toUpperCase()) + 1;
-    final zhNum = RegExp(r'第\s*([1-9]|[一二三四五六七八九])\s*[季期部]').firstMatch(title);
+    final zhNum = RegExp(r'第\s*([1-9]|[一二三四五六七八九])\s*(?:季|期|部(?!分))').firstMatch(title);
     if (zhNum != null) {
       return int.tryParse(zhNum[1]!) ?? _parseChineseNumber(zhNum[1]!);
     }
