@@ -101,8 +101,10 @@ class _EnhancementCenterPaneState extends State<EnhancementCenterPane> {
   @override
   void initState() {
     super.initState();
-    _proxyController = TextEditingController(
-      text: widget.managedRuntime.proxyOverride,
+    _proxyController = controlCenterDraftController(
+      context,
+      'managed-proxy-input',
+      () => widget.managedRuntime.proxyOverride,
     );
     _proxyFocusNode = FocusNode(debugLabel: 'enhancement-proxy-input');
   }
@@ -223,8 +225,8 @@ class _EnhancementCenterPaneState extends State<EnhancementCenterPane> {
                       key: const ValueKey<String>('enhancement-status-headline'),
                       style: TextStyle(
                         color: accent,
-                        fontSize: 13,
-                        fontWeight: FontWeight.w700,
+                        fontSize: 14,
+                        fontWeight: FontWeight.w500,
                       ),
                     ),
                     const SizedBox(height: 4),
@@ -234,8 +236,8 @@ class _EnhancementCenterPaneState extends State<EnhancementCenterPane> {
                           : status.detail,
                       style: const TextStyle(
                         color: Colors.white70,
-                        fontSize: 11.5,
-                        height: 1.45,
+                        fontSize: 12,
+                        height: 1.5,
                       ),
                     ),
                     const SizedBox(height: 8),
@@ -277,7 +279,7 @@ class _EnhancementCenterPaneState extends State<EnhancementCenterPane> {
           onChanged: (value) =>
               unawaited(_run(() => widget.onSetEnabled(value))),
         ),
-        const SizedBox(height: 12),
+        const SizedBox(height: 28),
         const ControlCenterSectionTitle(title: '画质档位'),
         Wrap(
           spacing: 8,
@@ -296,7 +298,7 @@ class _EnhancementCenterPaneState extends State<EnhancementCenterPane> {
               ),
           ],
         ),
-        const SizedBox(height: 14),
+        const SizedBox(height: 28),
         const ControlCenterSectionTitle(title: '增强链配置'),
         for (final slot in EnhancementConfigurableSlot.values)
           Padding(
@@ -312,7 +314,7 @@ class _EnhancementCenterPaneState extends State<EnhancementCenterPane> {
             ),
           ),
         ?widget.workshop,
-        const SizedBox(height: 6),
+        const SizedBox(height: 28),
         const ControlCenterSectionTitle(title: '组件来源'),
         RuntimeSourceSwitcherCard(
           managedRuntime: widget.managedRuntime,
@@ -323,7 +325,7 @@ class _EnhancementCenterPaneState extends State<EnhancementCenterPane> {
         ),
         if (widget.downloadState.phase !=
             EnhancementDownloadPhase.idle) ...<Widget>[
-          const SizedBox(height: 14),
+          const SizedBox(height: 28),
           const ControlCenterSectionTitle(title: '官方组件下载与安装进度'),
           DownloadProgressCard(
             downloadState: widget.downloadState,
@@ -339,7 +341,7 @@ class _EnhancementCenterPaneState extends State<EnhancementCenterPane> {
                 : _retryDownload,
           ),
         ],
-        const SizedBox(height: 14),
+        const SizedBox(height: 28),
         const ControlCenterSectionTitle(title: '官方内置组件'),
         ManagedRuntimeCard(
           managedRuntime: widget.managedRuntime,
@@ -399,7 +401,7 @@ class _EnhancementCenterPaneState extends State<EnhancementCenterPane> {
               ? null
               : () => unawaited(_clearProxy()),
         ),
-        const SizedBox(height: 14),
+        const SizedBox(height: 28),
         const ControlCenterSectionTitle(title: '本地自备目录'),
         ControlCenterCard(
           child: Column(
@@ -409,7 +411,7 @@ class _EnhancementCenterPaneState extends State<EnhancementCenterPane> {
                 '选择已解压的本地 AnimeJaNai 目录，Vela 仅读取校验，不会修改原目录文件。',
                 style: TextStyle(
                   color: Colors.white54,
-                  fontSize: 11,
+                  fontSize: 12,
                   height: 1.5,
                 ),
               ),
@@ -450,7 +452,7 @@ class _EnhancementCenterPaneState extends State<EnhancementCenterPane> {
             ],
           ),
         ),
-        const SizedBox(height: 14),
+        const SizedBox(height: 28),
         ControlCenterSectionTitle(
           title: '预检缺件对照表',
           trailing: Text(
@@ -459,18 +461,18 @@ class _EnhancementCenterPaneState extends State<EnhancementCenterPane> {
               color: status.preflight.ready
                   ? VelaAppearanceScope.of(context).accentColor
                   : kControlCenterWarning,
-              fontSize: 11.5,
-              fontWeight: FontWeight.w600,
+              fontSize: 13,
+              fontWeight: FontWeight.w500,
             ),
           ),
         ),
         _PreflightList(status: status),
-        const SizedBox(height: 14),
+        const SizedBox(height: 28),
         ControlCenterSectionTitle(
           title: '官方基线 AnimeJaNai ${manifest.upstreamVersion}',
           trailing: Text(
             'SHA-256 $verifiedCount/${manifest.components.length} 已验证',
-            style: const TextStyle(color: Colors.white54, fontSize: 11),
+            style: const TextStyle(color: Colors.white54, fontSize: 12),
           ),
         ),
         ControlCenterCard(
@@ -486,7 +488,7 @@ class _EnhancementCenterPaneState extends State<EnhancementCenterPane> {
                 'unresolved（未取得可复核 SPDX 声明，不在此处猜测）。',
                 style: const TextStyle(
                   color: Colors.white54,
-                  fontSize: 10.5,
+                  fontSize: 12,
                   height: 1.5,
                 ),
               ),
@@ -630,7 +632,7 @@ class _CustomSlotWorkshopSectionState extends State<CustomSlotWorkshopSection> {
           borderRadius: VelaVisualTokensFlutterX.dialogRadius,
         ),
         title: Text('删除「${slot.name}」？', style: const TextStyle(
-          fontSize: VelaTypographyTokens.title,
+          fontSize: 16, height: 1.5, fontWeight: FontWeight.w600,
         )),
         content: active ? const Text(
           '删除正在使用的方案后会自动回到原画（S0）。',
@@ -709,7 +711,7 @@ class _CustomSlotWorkshopSectionState extends State<CustomSlotWorkshopSection> {
           ),
           if (_full) const Text('最多可创建 5 个方案', style: TextStyle(
             color: Colors.white54,
-            fontSize: VelaTypographyTokens.caption,
+            fontSize: 12,
           )),
           for (final (index, slot) in slots.indexed)
             Padding(
@@ -819,8 +821,8 @@ class _BypassBanner extends StatelessWidget {
               message,
               style: const TextStyle(
                 color: kControlCenterWarning,
-                fontSize: 11.5,
-                height: 1.45,
+                fontSize: 12,
+                height: 1.5,
               ),
             ),
           ),
@@ -846,7 +848,7 @@ class _MiniFact extends StatelessWidget {
         Flexible(
           child: Text(
             text,
-            style: const TextStyle(color: Colors.white54, fontSize: 10.5),
+            style: const TextStyle(color: Colors.white54, fontSize: 12),
           ),
         ),
       ],
@@ -890,8 +892,8 @@ class _PresetTile extends StatelessWidget {
             enhancementPresetPrimaryLabel(preset),
             style: TextStyle(
               color: selected ? tokens.accentColor : Colors.white70,
-              fontSize: 12,
-              fontWeight: FontWeight.w700,
+              fontSize: 13,
+              fontWeight: FontWeight.w500,
             ),
           ),
         ),
@@ -916,8 +918,8 @@ class _PreflightList extends StatelessWidget {
               : '未发现缺件项。',
           style: const TextStyle(
             color: Colors.white54,
-            fontSize: 11.5,
-            height: 1.45,
+            fontSize: 12,
+            height: 1.5,
           ),
         ),
       );
@@ -958,8 +960,8 @@ class _PreflightList extends StatelessWidget {
                                   color: item.blocking
                                       ? kControlCenterDanger
                                       : kControlCenterWarning,
-                                  fontSize: 11.5,
-                                  fontWeight: FontWeight.w600,
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w500,
                                 ),
                               ),
                             ),
@@ -969,7 +971,7 @@ class _PreflightList extends StatelessWidget {
                                 color: item.blocking
                                     ? kControlCenterDanger
                                     : kControlCenterWarning,
-                                fontSize: 10,
+                                fontSize: 12,
                               ),
                             ),
                           ],
@@ -979,8 +981,8 @@ class _PreflightList extends StatelessWidget {
                           item.hint,
                           style: const TextStyle(
                             color: Colors.white54,
-                            fontSize: 10.5,
-                            height: 1.4,
+                            fontSize: 12,
+                            height: 1.5,
                           ),
                         ),
                       ],
@@ -1025,12 +1027,7 @@ class _ManifestComponentRow extends StatelessWidget {
                   component.fileName,
                   style: const TextStyle(
                     color: Colors.white,
-                    fontSize: 11.5,
-                    fontFamily: 'Consolas',
-                    fontFamilyFallback: <String>[
-                      'Microsoft YaHei UI',
-                      'sans-serif',
-                    ],
+                    fontSize: 12,
                   ),
                 ),
               ),
@@ -1040,7 +1037,7 @@ class _ManifestComponentRow extends StatelessWidget {
           Text(
             '${formatControlCenterBytes(component.sizeBytes)} · '
             '${component.digestStatus.name} · license=${component.license}',
-            style: const TextStyle(color: Colors.white54, fontSize: 10.5),
+            style: const TextStyle(color: Colors.white54, fontSize: 12),
           ),
           if (digest != null && digest.isNotEmpty) ...<Widget>[
             const SizedBox(height: 2),
@@ -1048,12 +1045,7 @@ class _ManifestComponentRow extends StatelessWidget {
               digest,
               style: const TextStyle(
                 color: Colors.white38,
-                fontSize: 9.5,
-                fontFamily: 'Consolas',
-                fontFamilyFallback: <String>[
-                  'Microsoft YaHei UI',
-                  'sans-serif',
-                ],
+                fontSize: 12,
               ),
             ),
           ],
@@ -1062,8 +1054,8 @@ class _ManifestComponentRow extends StatelessWidget {
             component.contentsNote,
             style: const TextStyle(
               color: Colors.white38,
-              fontSize: 10,
-              height: 1.4,
+              fontSize: 12,
+              height: 1.5,
             ),
           ),
         ],
@@ -1089,12 +1081,7 @@ class _ManifestLinkRow extends StatelessWidget {
             component.metadataUrl,
             style: TextStyle(
               color: VelaAppearanceScope.of(context).accentColor,
-              fontSize: 9.5,
-              fontFamily: 'Consolas',
-              fontFamilyFallback: <String>[
-                'Microsoft YaHei UI',
-                'sans-serif',
-              ],
+              fontSize: 12,
             ),
           ),
         ),

@@ -1,5 +1,8 @@
+import 'dart:async';
+
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../app/app_version.dart';
 import '../../startup/issue_feedback_helper.dart';
@@ -14,22 +17,19 @@ const _releaseDocs = '$_project/blob/v$kAppVersion';
 class AboutVelaPane extends StatelessWidget {
   const AboutVelaPane({
     super.key,
-    required this.onCheckUpdates,
     required this.onShowChangelog,
-    required this.onOpenUpdateSettings,
     required this.onOpenDiagnostics,
     required this.onOpenLink,
     this.onReportIssue,
   });
 
-  final VoidCallback onCheckUpdates;
   final VoidCallback onShowChangelog;
-  final VoidCallback onOpenUpdateSettings;
   final VoidCallback onOpenDiagnostics;
   final Future<void> Function()? onReportIssue;
   final ValueChanged<Uri> onOpenLink;
 
-  Widget _link(String label, String url) => _AboutAction(
+  Widget _link(IconData icon, String label, String url) => _AboutAction(
+    icon: icon,
     label: label,
     external: true,
     onPressed: () => onOpenLink(Uri.parse(url)),
@@ -39,43 +39,42 @@ class AboutVelaPane extends StatelessWidget {
   Widget build(BuildContext context) => ControlCenterPanelBody(
     key: const ValueKey('control-center-about-pane'),
     children: [
-      Row(
-        children: [
-          const VelaBrandMark(size: 54, showAmbientGlow: true),
-          const SizedBox(width: 14),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text('Vela', style: Theme.of(context).textTheme.headlineSmall),
-                const Text('版本 $kAppVersion'),
-              ],
-            ),
-          ),
-        ],
-      ),
-      const SizedBox(height: 12),
-      const Text('片源无关 × 弹幕永存 × 画质越级'),
       const SizedBox(height: 16),
-      Wrap(
-        spacing: 8,
-        runSpacing: 8,
+      const Center(child: VelaBrandMark(size: 76, showAmbientGlow: true)),
+      const SizedBox(height: 14),
+      Text(
+        'Vela',
+        textAlign: TextAlign.center,
+        style: Theme.of(context).textTheme.headlineMedium?.copyWith(
+          color: Colors.white,
+          fontWeight: FontWeight.w600,
+        ),
+      ),
+      const SizedBox(height: 4),
+      const _VersionLabel(),
+      const SizedBox(height: 12),
+      Text(
+        '片源无关 × 弹幕永存 × 画质越级',
+        textAlign: TextAlign.center,
+        style: Theme.of(context).textTheme.titleSmall?.copyWith(color: Colors.white70),
+      ),
+      const SizedBox(height: 22),
+      Row(
+        mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          ControlCenterActionButton(
-            buttonKey: const ValueKey('about-check-updates'),
-            variant: ControlCenterActionVariant.primary,
-            icon: Icons.refresh_rounded,
-            label: '检查更新',
-            onPressed: onCheckUpdates,
-          ),
-          ControlCenterActionButton(
-            variant: ControlCenterActionVariant.secondary,
+          Flexible(child: _AboutShortcut(
+            buttonKey: const ValueKey('about-show-changelog'),
+            icon: Icons.history_rounded,
             label: '更新日志',
             onPressed: onShowChangelog,
+          )),
+          const SizedBox(
+            height: 16,
+            child: VerticalDivider(width: 16, thickness: 1, color: Colors.white24),
           ),
-          ControlCenterActionButton(
+          Flexible(child: _AboutShortcut(
             buttonKey: const ValueKey('about-report-issue'),
-            variant: ControlCenterActionVariant.secondary,
+            icon: Icons.feedback_outlined,
             label: '反馈问题',
             onPressed: () async {
               final report = onReportIssue;
@@ -88,32 +87,42 @@ class AboutVelaPane extends StatelessWidget {
                 ));
               }
             },
-          ),
+          )),
         ],
       ),
-      const SizedBox(height: 20),
+      const SizedBox(height: 32),
       LayoutBuilder(
         builder: (context, constraints) {
-          const gap = 12.0;
-          final sideBySide = constraints.maxWidth >= 600;
+          const gap = 20.0;
+          final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
+          final sideBySide = constraints.maxWidth >= 600 &&
+              constraints.maxWidth >= 480 * scale;
           final projectCard = _AboutCard(
             title: '项目',
             expandCard: sideBySide,
             children: [
-              _link('源代码', '$_project/tree/v$kAppVersion'),
-              _link('项目主页', _project),
-              _link('问题反馈', '$_project/issues'),
-              _AboutAction(label: '更新设置', onPressed: onOpenUpdateSettings),
+              _link(Icons.menu_book_rounded, '使用指南', '$_project#下载与上手'),
+              _link(Icons.home_outlined, '项目主页', _project),
+              _link(Icons.code_rounded, '源代码', '$_project/tree/v$kAppVersion'),
+              _link(Icons.forum_outlined, '浏览已有问题', '$_project/issues'),
             ],
           );
           final supportCard = _AboutCard(
             title: '开源与支持',
             expandCard: sideBySide,
             children: [
-              _link('MIT 许可证', '$_releaseDocs/LICENSE'),
-              _link('第三方许可', '$_releaseDocs/THIRD_PARTY_LICENSES.md'),
-              _link('致谢', '$_releaseDocs/README.md'),
-              _AboutAction(label: '运行诊断摘要', onPressed: onOpenDiagnostics),
+              _link(Icons.balance_rounded, 'MIT 许可证', '$_releaseDocs/LICENSE'),
+              _link(
+                Icons.library_books_outlined,
+                '第三方许可',
+                '$_releaseDocs/THIRD_PARTY_LICENSES.md',
+              ),
+              _link(Icons.favorite_border_rounded, '致谢', '$_releaseDocs/README.md'),
+              _AboutAction(
+                icon: Icons.monitor_heart_outlined,
+                label: '运行诊断摘要',
+                onPressed: onOpenDiagnostics,
+              ),
             ],
           );
           if (sideBySide) {
@@ -142,6 +151,110 @@ class AboutVelaPane extends StatelessWidget {
   );
 }
 
+class _VersionLabel extends StatefulWidget {
+  const _VersionLabel();
+
+  @override
+  State<_VersionLabel> createState() => _VersionLabelState();
+}
+
+class _VersionLabelState extends State<_VersionLabel> {
+  static const _version = 'v$kAppVersion';
+  Timer? _reset;
+  bool _copied = false;
+
+  Future<void> _copy() async {
+    try {
+      await Clipboard.setData(const ClipboardData(text: _version));
+    } on PlatformException {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('复制版本号失败')),
+      );
+      return;
+    }
+    if (!mounted) return;
+    _reset?.cancel();
+    setState(() => _copied = true);
+    _reset = Timer(const Duration(milliseconds: 1500), () {
+      setState(() => _copied = false);
+    });
+  }
+
+  @override
+  void dispose() {
+    _reset?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Row(
+    mainAxisAlignment: MainAxisAlignment.center,
+    children: [
+      const SizedBox(width: 32),
+      Flexible(
+        child: Text(
+          _version,
+          textAlign: TextAlign.center,
+          style: Theme.of(context).textTheme.bodyMedium?.copyWith(color: Colors.white60),
+        ),
+      ),
+      SizedBox.square(
+        dimension: 32,
+        child: IconButton(
+          key: const ValueKey('about-copy-version'),
+          tooltip: _copied ? '已复制' : '复制版本号',
+          onPressed: _copy,
+          padding: EdgeInsets.zero,
+          color: _copied ? VelaAppearanceScope.of(context).accentColor : Colors.white60,
+          icon: Icon(_copied ? Icons.check_rounded : Icons.content_copy_rounded, size: 15),
+        ),
+      ),
+    ],
+  );
+}
+
+class _AboutShortcut extends StatelessWidget {
+  const _AboutShortcut({
+    required this.buttonKey,
+    required this.icon,
+    required this.label,
+    required this.onPressed,
+  });
+
+  final Key buttonKey;
+  final IconData icon;
+  final String label;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = VelaAppearanceScope.of(context);
+    final color = WidgetStateProperty.resolveWith<Color>((states) {
+      return states.contains(WidgetState.hovered) || states.contains(WidgetState.focused)
+          ? tokens.accentColor
+          : Colors.white70;
+    });
+    return TextButton(
+      key: buttonKey,
+      onPressed: onPressed,
+      style: TextButton.styleFrom(
+        textStyle: Theme.of(context).textTheme.titleSmall,
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+        animationDuration: controlCenterDuration(tokens, kThemeChangeDuration),
+      ).copyWith(foregroundColor: color, iconColor: color),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 18),
+          const SizedBox(width: 6),
+          Flexible(child: Text(label, textAlign: TextAlign.center)),
+        ],
+      ),
+    );
+  }
+}
+
 class _AboutCard extends StatelessWidget {
   const _AboutCard({
     required this.title,
@@ -168,33 +281,49 @@ class _AboutCard extends StatelessWidget {
 
 class _AboutAction extends StatelessWidget {
   const _AboutAction({
+    required this.icon,
     required this.label,
     required this.onPressed,
     this.external = false,
   });
 
+  final IconData icon;
   final String label;
   final VoidCallback onPressed;
   final bool external;
 
   @override
-  Widget build(BuildContext context) => TextButton(
-    onPressed: onPressed,
-    style: TextButton.styleFrom(
-      alignment: Alignment.centerLeft,
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-      shape: const RoundedRectangleBorder(
-        borderRadius: VelaVisualTokensFlutterX.controlRadius,
+  Widget build(BuildContext context) {
+    final tokens = VelaAppearanceScope.of(context);
+    return TextButton(
+      onPressed: onPressed,
+      style: TextButton.styleFrom(
+        foregroundColor: Colors.white,
+        textStyle: Theme.of(context).textTheme.titleSmall,
+        minimumSize: const Size(0, 48),
+        visualDensity: VisualDensity.standard,
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+        shape: const RoundedRectangleBorder(),
+        animationDuration: controlCenterDuration(tokens, kThemeChangeDuration),
+      ).copyWith(
+        iconColor: WidgetStateProperty.resolveWith((states) {
+          return states.contains(WidgetState.hovered) ||
+                  states.contains(WidgetState.focused)
+              ? tokens.accentColor
+              : Colors.white54;
+        }),
       ),
-    ),
-    child: Row(
-      children: [
-        Expanded(child: Text(label)),
-        Icon(
-          external ? Icons.open_in_new_rounded : Icons.chevron_right_rounded,
-          size: 16,
-        ),
-      ],
-    ),
-  );
+      child: Row(
+        children: [
+          Icon(icon, size: 18),
+          const SizedBox(width: 12),
+          Expanded(child: Text(label)),
+          Icon(
+            external ? Icons.open_in_new_rounded : Icons.chevron_right_rounded,
+            size: 16,
+          ),
+        ],
+      ),
+    );
+  }
 }

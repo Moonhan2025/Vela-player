@@ -310,6 +310,21 @@ abstract interface class LibraryM4Transaction
 
 /// Optional local maintenance. A normal open only checks the classifier
 /// revision. Explicit scans and resets also repair restored older rows.
+/// Confirmed official sort numbers are sparse when recap episodes are hidden.
+typedef ChapterMove = ({SourceItemRef source, int? sort, String chapter});
+
+abstract interface class ChapterGroupMaintenance {
+  Future<bool> applyChapterGroup({
+    required List<ChapterMove> moves,
+    required int season,
+    required String title,
+    required String original,
+    required String? poster,
+    required int subject,
+    required bool Function() valid,
+  });
+}
+
 abstract interface class LocalLibraryMaintenance {
   Future<bool> reclassifyLocalLibrary({bool force = false, bool resetAll = false});
 }

@@ -12,6 +12,80 @@ import 'package:vela_desktop/src/danmaku/danmu_search_terms.dart';
 const DanmuServer endpoint = (url: 'https://first.invalid', label: 'first');
 
 void main() {
+  for (final stage in ['bound', 'search', 'bangumi', 'comment']) {
+    test('a 429 during $stage blocks further automatic work until cooldown', () async {
+      var now = DateTime.utc(2026);
+      var blocked = false;
+      final leaked = <String>[];
+      final client = DanmuApiSidecarClient(
+        baseEndpoint: endpoint.url,
+        clock: () => now,
+        httpClient: MockClient((req) async {
+          final path = req.url.path;
+          if (blocked) leaked.add(path);
+          if (path.contains('/$stage/') || stage == 'bound') {
+            blocked = true;
+            return http.Response('', 429);
+          }
+          if (path.contains('/search/')) {
+            return http.Response('{"animes":[{"animeId":1,"animeTitle":"Orbit"}]}', 200);
+          }
+          if (path.contains('/bangumi/')) {
+            return http.Response('{"bangumi":{"episodes":[{"episodeId":2,"episodeNumber":"1"}]}}', 200);
+          }
+          return http.Response('{}', 200);
+        }),
+      );
+      addTearDown(client.dispose);
+      Future<void> load() async {
+        await client.matchAndFetch(sourceId: 'qa', fileName: 'Orbit [01].mkv',
+            fallbackTitle: 'Orbit', fallbackEpisodeNumber: 1);
+      }
+      if (stage == 'bound') {
+        await client.fetchCommentsByEpisodeId(2, sourceId: 'qa');
+      } else {
+        await load();
+      }
+      expect(blocked, isTrue);
+      await load();
+      expect(client.lastCommentRateLimited, isTrue);
+      expect(leaked, isEmpty);
+      expect(client.isServerCircuitOpen(endpoint.url), isFalse);
+      now = now.add(const Duration(seconds: 31));
+      await load();
+      expect(leaked, isNotEmpty);
+    });
+  }
+
+  test('comment rate limit is recoverable and is not an empty feed', () async {
+    var limited = true;
+    final client = DanmuApiSidecarClient(
+      baseEndpoint: endpoint.url,
+      httpClient: MockClient((_) async => limited
+          ? http.Response('', 429)
+          : http.Response('{"comments":[]}', 200)),
+    );
+    addTearDown(client.dispose);
+    for (var i = 0; i < 4; i++) {
+      await client.fetchCommentsByEpisodeId(1, sourceId: 'qa');
+      expect(client.lastCommentRateLimited, isTrue);
+      expect(client.isServerCircuitOpen(endpoint.url), isFalse);
+    }
+    limited = false;
+    await client.fetchCommentsByEpisodeId(1, sourceId: 'qa');
+    expect(client.lastCommentRateLimited, isFalse);
+  });
+
+  test('provider metadata does not erase names or admit spin-offs', () {
+    expect(DanmuSearchTerms.seasonOf('Gun Gale OnlineⅡ(2024)【TV动画】from dandan'), 2);
+    expect(DanmuSearchTerms.seasonOf('狼与香辛料II(2009)【TV动画】from dandan'), 2);
+    expect(DanmuSearchTerms.cleanProviderTitle('终物语（下）(2017)【TV动画】from animeko'), '终物语 下');
+    expect(DanmuSearchTerms.baseTitleOf('【我推的孩子】 第三季'), '我推的孩子');
+    for (final title in ['她来自深渊', '来自深渊 剧场版总集篇', '来自深渊 深沉灵魂的黎明']) {
+      expect(DanmuSearchTerms.similarTitle('来自深渊', title, []), isFalse);
+    }
+  });
+
   test('old import exposes all models and preserves partial vs final order', () async {
     const episode = DanmuEpisodeInfo(
       episodeId: 7, episodeTitle: 'Seven', episodeNumber: '7',

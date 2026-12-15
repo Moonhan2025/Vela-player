@@ -10,6 +10,20 @@ import '../control_center/control_center_widgets.dart';
 import '../vela_poster_card.dart';
 import 'workspace_models.dart';
 
+Future<void> confirmWorkspaceReset(BuildContext context, Future<void> Function() reset) async {
+  final proceed = await showDialog<bool>(context: context, builder: (ctx) => AlertDialog(
+    backgroundColor: VelaAppearanceScope.of(context).surfaceColor,
+    title: const Text('重置自动匹配？', style: controlCenterSettingLabel),
+    content: const Text('将清除自动匹配结果并重新获取番剧信息与封面。手动绑定和观看进度会保留。',
+        style: controlCenterSecondaryText),
+    actions: [
+      TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
+      TextButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('重新匹配')),
+    ],
+  ));
+  if (proceed == true && context.mounted) await reset();
+}
+
 /// Shared 6-state left-click handler for series poster cards across Home & Library:
 /// - `completed` -> opens the right-side drawer (never auto-replays)
 /// - `unavailable` -> shows a clear reason & retry dialog (never enters a black screen)
@@ -158,7 +172,22 @@ class WorkspaceLibraryView extends StatefulWidget {
 }
 
 class _WorkspaceLibraryViewState extends State<WorkspaceLibraryView> {
-  String _query = '';
+  late final TextEditingController _search;
+  String get _query => _search.text;
+
+  @override
+  void initState() {
+    super.initState();
+    final saved = PageStorage.maybeOf(context)?.readState(context,
+        identifier: 'workspace-library-search');
+    _search = TextEditingController(text: saved is String ? saved : '');
+  }
+
+  @override
+  void dispose() {
+    _search.dispose();
+    super.dispose();
+  }
   WorkspaceLibraryFilter _localFilter = WorkspaceLibraryFilter.all;
   WorkspaceLibraryItems? get _catalog {
     final items = widget.items;
@@ -241,14 +270,7 @@ class _WorkspaceLibraryViewState extends State<WorkspaceLibraryView> {
                   Row(
                     mainAxisSize: MainAxisSize.min,
                     children: <Widget>[
-                      Text(
-                        '//',
-                        style: TextStyle(
-                          color: tokens.accentColor,
-                          fontSize: VelaTypographyTokens.display,
-                          fontWeight: FontWeight.w800,
-                        ),
-                      ),
+                      Icon(Icons.video_library_outlined, size: 20, color: tokens.accentColor),
                       const SizedBox(width: 8),
                       const Text(
                         '番剧库',
@@ -260,7 +282,9 @@ class _WorkspaceLibraryViewState extends State<WorkspaceLibraryView> {
                       ),
                       const SizedBox(width: 10),
                       Text(
-                        '${filteredItems.length} / ${widget.items.length}',
+                        filteredItems.length == widget.items.length
+                            ? '${widget.items.length} 部'
+                            : '${filteredItems.length} / ${widget.items.length}',
                         style: const TextStyle(
                           color: Colors.white54,
                           fontSize: VelaTypographyTokens.title,
@@ -269,7 +293,50 @@ class _WorkspaceLibraryViewState extends State<WorkspaceLibraryView> {
                       ),
                     ],
                   ),
-                  Wrap(
+                  SizedBox(
+                    width: math.min(constraints.maxWidth, constraints.maxWidth >= 1150 ? 450 : 350),
+                    child: Row(children: [
+                      Expanded(child: TextField(
+                        controller: _search,
+                        onChanged: (query) {
+                          PageStorage.maybeOf(context)?.writeState(context, query,
+                              identifier: 'workspace-library-search');
+                          setState(() {});
+                        },
+                        style: const TextStyle(color: Colors.white, fontSize: VelaTypographyTokens.body),
+                        decoration: InputDecoration(
+                          hintText: '搜索番剧、原名或别名',
+                          hintStyle: const TextStyle(color: Colors.white54),
+                          isDense: true, filled: true, fillColor: tokens.insetSurfaceColor,
+                          prefixIcon: const Icon(Icons.search, size: 18, color: Colors.white60),
+                          border: const OutlineInputBorder(
+                            borderRadius: VelaVisualTokensFlutterX.controlRadius,
+                            borderSide: BorderSide.none,
+                          ),
+                        ),
+                      )),
+                      const SizedBox(width: 12),
+                      SizedBox(width: 132, child: ControlCenterDropdown<WorkspaceLibraryFilter>(
+                        label: '筛选番剧', value: _filter,
+                        items: [
+                          for (final f in WorkspaceLibraryFilter.values)
+                            if (f == _filter || f == WorkspaceLibraryFilter.all ||
+                                f == WorkspaceLibraryFilter.hideSpecialOnly ||
+                                f == WorkspaceLibraryFilter.unmatchedOnly ||
+                                f == WorkspaceLibraryFilter.noCoverOnly || widget.items.any(f.accepts))
+                              ControlCenterOption(f, f.label),
+                        ],
+                        onChanged: (filter) {
+                          if (catalog != null) {
+                            catalog.onFilter(filter);
+                          } else {
+                            setState(() => _localFilter = filter);
+                          }
+                        },
+                      )),
+                    ]),
+                  ),
+                  if (widget.hasNetworkSources) Wrap(
                     spacing: 8,
                     runSpacing: 8,
                     crossAxisAlignment: WrapCrossAlignment.center,
@@ -312,52 +379,14 @@ class _WorkspaceLibraryViewState extends State<WorkspaceLibraryView> {
               ),
             ),
           ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(28, 0, 28, 10),
-            child: Row(children: [
-              Expanded(child: TextField(
-                onChanged: (query) => setState(() => _query = query),
-                style: const TextStyle(color: Colors.white, fontSize: VelaTypographyTokens.body),
-                decoration: InputDecoration(
-                  hintText: '搜索番剧、原名或别名',
-                  hintStyle: const TextStyle(color: Colors.white54),
-                  isDense: true, filled: true, fillColor: tokens.insetSurfaceColor,
-                  prefixIcon: const Icon(Icons.search, size: 18, color: Colors.white60),
-                  border: const OutlineInputBorder(
-                    borderRadius: VelaVisualTokensFlutterX.controlRadius,
-                    borderSide: BorderSide.none,
-                  ),
-                ),
-              )),
-              const SizedBox(width: 12),
-              SizedBox(width: 132, child: ControlCenterDropdown<WorkspaceLibraryFilter>(
-                label: '筛选番剧', value: _filter,
-                items: [
-                  for (final f in WorkspaceLibraryFilter.values)
-                    ControlCenterOption(f, f.label),
-                ],
-                onChanged: (filter) {
-                  if (catalog != null) {
-                    catalog.onFilter(filter);
-                  } else {
-                    setState(() => _localFilter = filter);
-                  }
-                },
-              )),
-              if (catalog != null && !catalog.showWarning)
-                IconButton(
-                  tooltip: '重置自动匹配', icon: const Icon(Icons.refresh, size: 18),
-                  color: Colors.white60, onPressed: catalog.reset,
-                ),
-            ]),
-          ),
+
           if (catalog != null && catalog.showWarning)
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 28),
               child: Row(children: [
                 const Expanded(child: Text('多部番剧匹配到了同一作品，封面或标题可能有误。',
                   style: TextStyle(color: Colors.white70, fontSize: VelaTypographyTokens.body))),
-                TextButton(onPressed: catalog.reset, child: const Text('重置自动匹配')),
+                TextButton(onPressed: () => confirmWorkspaceReset(context, catalog.reset), child: const Text('重置自动匹配')),
                 IconButton(tooltip: '关闭提示', onPressed: catalog.dismiss,
                     icon: const Icon(Icons.close, size: 16, color: Colors.white60)),
               ]),
@@ -399,13 +428,14 @@ class _WorkspaceLibraryViewState extends State<WorkspaceLibraryView> {
                       final text = MediaQuery.textScalerOf(context);
                       final footer = 24 + (text.scale(13) + text.scale(11.5)) * 1.5;
                       return GridView.builder(
+                        key: const PageStorageKey("library-grid"),
                         padding: const EdgeInsets.fromLTRB(28, 4, 28, 32),
                         gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
                           crossAxisCount: cols,
                           crossAxisSpacing: 14,
                           mainAxisSpacing: 16,
                           // The footer doesn't shrink in proportion to the poster.
-                          mainAxisExtent: math.max(width / .56, width / .72 + footer),
+                          mainAxisExtent: width / .72 + footer,
                         ),
                         itemCount: filteredItems.length,
                         itemBuilder: (context, index) {
@@ -438,6 +468,7 @@ class _WorkspaceLibraryViewState extends State<WorkspaceLibraryView> {
                     },
                   )
                 : ListView.separated(
+                    key: const PageStorageKey("library-list"),
                     padding: const EdgeInsets.fromLTRB(28, 4, 28, 32),
                     itemCount: filteredItems.length,
                     separatorBuilder: (_, _) => const SizedBox(height: 8),

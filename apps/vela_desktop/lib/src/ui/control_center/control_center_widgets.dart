@@ -10,15 +10,78 @@ const Color kControlCenterWarning = Color(0xFFFFB74D);
 const Color kControlCenterDanger = Color(0xFFFF5252);
 const controlCenterSettingLabel = TextStyle(
   color: Colors.white,
-  fontSize: VelaTypographyTokens.body,
-  fontWeight: FontWeight.w600,
-  height: 1.3,
+  fontSize: 14,
+  fontWeight: FontWeight.w500,
+  height: 20 / 14,
 );
 const controlCenterSecondaryText = TextStyle(
   color: Colors.white60,
-  fontSize: VelaTypographyTokens.caption,
-  height: 1.4,
+  fontSize: VelaTypographyTokens.label,
+  height: 18 / 12,
+  fontWeight: FontWeight.w400,
 );
+
+/// Scoped to the control center so app fonts and their fallback chains survive
+/// Material defaults that replace the surrounding DefaultTextStyle.
+TextTheme controlCenterTextTheme(BuildContext context) {
+  final theme = Theme.of(context).textTheme;
+  final base = theme.bodyMedium!;
+  final input = base.copyWith(
+    fontSize: 13,
+    height: 18 / 13,
+    fontWeight: FontWeight.w400,
+    letterSpacing: 0,
+  );
+  final heading = input.copyWith(fontWeight: FontWeight.w600);
+  final control = input.copyWith(fontWeight: FontWeight.w500);
+  final row = input.merge(controlCenterSettingLabel);
+  final description = input.merge(controlCenterSecondaryText);
+  return theme.copyWith(
+    titleLarge: heading.copyWith(fontSize: 20, height: 28 / 20),
+    titleMedium: heading.copyWith(fontSize: 16, height: 24 / 16),
+    titleSmall: row,
+    bodyLarge: input,
+    bodyMedium: input,
+    bodySmall: description,
+    labelLarge: control,
+    labelMedium: control,
+    labelSmall: description,
+  );
+}
+
+/// The route's bucket must never retain proxy URLs after the panel closes.
+PageStorageBucket? controlCenterDrafts(BuildContext context) {
+  final storage = context.findAncestorWidgetOfExactType<PageStorage>();
+  return storage?.key == const ValueKey('control-center-drafts')
+      ? storage!.bucket
+      : null;
+}
+
+TextEditingController controlCenterDraftController(
+  BuildContext context,
+  Object identifier,
+  String Function() readSavedValue,
+) {
+  final initial = readSavedValue();
+  final bucket = controlCenterDrafts(context);
+  final saved = bucket?.readState(context, identifier: identifier);
+  final controller = TextEditingController(
+    text: saved is (String, String) && saved.$1 == initial ? saved.$2 : initial,
+  );
+  if (bucket != null) {
+    var previous = controller.text;
+    controller.addListener(() {
+      if (controller.text == previous) return;
+      previous = controller.text;
+      bucket.writeState(
+        context,
+        (readSavedValue(), previous),
+        identifier: identifier,
+      );
+    });
+  }
+  return controller;
+}
 
 Duration controlCenterDuration(
   VelaVisualTokens tokens,
@@ -63,6 +126,7 @@ ChipAnimationStyle controlCenterChipAnimation(VelaVisualTokens tokens) {
 
 ThemeData controlCenterTheme(BuildContext context, VelaVisualTokens tokens) {
   final theme = Theme.of(context);
+  final text = controlCenterTextTheme(context);
   final accent = tokens.accentColor;
   final onAccent = tokens.onAccentColor;
   final duration = controlCenterDuration(tokens, kThemeChangeDuration);
@@ -71,10 +135,31 @@ ThemeData controlCenterTheme(BuildContext context, VelaVisualTokens tokens) {
   );
   ButtonStyle withControlStyle(ButtonStyle? style) => (style ?? const ButtonStyle())
       .copyWith(
+        textStyle: WidgetStatePropertyAll(text.labelLarge),
+        minimumSize: const WidgetStatePropertyAll(Size(64, 32)),
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        padding: const WidgetStatePropertyAll(
+          EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        ),
         animationDuration: duration,
         shape: const WidgetStatePropertyAll<OutlinedBorder>(controlShape),
       );
   return theme.copyWith(
+    textTheme: text,
+    listTileTheme: theme.listTileTheme.copyWith(
+      titleTextStyle: text.titleSmall,
+      subtitleTextStyle: text.bodySmall,
+    ),
+    inputDecorationTheme: theme.inputDecorationTheme.copyWith(
+      labelStyle: text.bodyMedium,
+      floatingLabelStyle: text.bodyMedium,
+      hintStyle: text.bodyMedium!.copyWith(color: Colors.white54),
+      helperStyle: text.bodySmall,
+      errorStyle: text.bodySmall!.copyWith(color: theme.colorScheme.error),
+    ),
+    sliderTheme: theme.sliderTheme.copyWith(
+      valueIndicatorTextStyle: text.bodySmall,
+    ),
     colorScheme: theme.colorScheme.copyWith(
       primary: accent,
       onPrimary: onAccent,
@@ -177,13 +262,6 @@ Future<T?> showControlCenterDialog<T>({
   );
 }
 
-const _controlCenterDropdownTextStyle = TextStyle(
-  fontSize: VelaTypographyTokens.label,
-  fontWeight: FontWeight.w700,
-  height: 1.25,
-  letterSpacing: 0.0,
-);
-
 /// A selection control with a single-line trigger and a Material menu.
 class ControlCenterDropdown<T> extends StatelessWidget {
   const ControlCenterDropdown({
@@ -213,15 +291,14 @@ class ControlCenterDropdown<T> extends StatelessWidget {
     final style =
         OutlinedButton.styleFrom(
           padding: const EdgeInsets.symmetric(horizontal: 10),
-          minimumSize: const Size.fromHeight(40),
-          maximumSize: const Size.fromHeight(40),
+          minimumSize: const Size.fromHeight(32),
           tapTargetSize: MaterialTapTargetSize.shrinkWrap,
           shape: const RoundedRectangleBorder(
             borderRadius: VelaVisualTokensFlutterX.controlRadius,
           ),
           foregroundColor: Colors.white,
           disabledForegroundColor: Colors.white54,
-          textStyle: _controlCenterDropdownTextStyle,
+          textStyle: controlCenterTextTheme(context).labelLarge!,
         ).copyWith(
           animationDuration: controlCenterDuration(
             tokens,
@@ -263,7 +340,7 @@ class ControlCenterDropdown<T> extends StatelessWidget {
                 display,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: _controlCenterDropdownTextStyle.copyWith(
+                style: controlCenterTextTheme(context).labelLarge!.copyWith(
                   color: (!enabled || selected?.enabled == false)
                       ? Colors.white54
                       : Colors.white,
@@ -316,7 +393,7 @@ class ControlCenterDropdown<T> extends StatelessWidget {
               item.label,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: _controlCenterDropdownTextStyle.copyWith(
+              style: controlCenterTextTheme(context).labelLarge!.copyWith(
                 color: !item.enabled
                     ? Colors.white54
                     : item.value == value
@@ -408,6 +485,9 @@ class ControlCenterToggle extends StatelessWidget {
   Widget build(BuildContext context) {
     final tokens = VelaAppearanceScope.of(context);
     final duration = controlCenterDuration(tokens, kThemeChangeDuration);
+    final caption = subtitle == null
+        ? null
+        : Padding(padding: const EdgeInsets.only(top: 4), child: subtitle);
     final activeTrackColor = tokens.accentColor.withValues(alpha: 0.28);
     final inactiveTrackColor = tokens.insetSurfaceColor;
     final trackOutlineColor = WidgetStateProperty.resolveWith<Color?>((states) {
@@ -428,8 +508,8 @@ class ControlCenterToggle extends StatelessWidget {
         return Material(
           type: MaterialType.transparency,
           child: ListTileTheme.merge(
-            titleTextStyle: controlCenterSettingLabel,
-            subtitleTextStyle: controlCenterSecondaryText,
+            titleTextStyle: controlCenterTextTheme(context).titleSmall,
+            subtitleTextStyle: controlCenterTextTheme(context).bodySmall,
             child: SwitchTheme(
               data: SwitchTheme.of(context).copyWith(
                 trackOutlineColor: trackOutlineColor,
@@ -441,7 +521,7 @@ class ControlCenterToggle extends StatelessWidget {
                 key: switchKey,
                 contentPadding: contentPadding,
                 title: title,
-                subtitle: subtitle,
+                subtitle: caption,
                 value: value,
                 activeThumbColor: tokens.accentColor,
                 activeTrackColor: activeTrackColor,
@@ -489,9 +569,9 @@ class ControlCenterToggle extends StatelessWidget {
             key: switchKey,
             contentPadding: contentPadding,
             title: title,
-            subtitle: subtitle,
-            titleTextStyle: controlCenterSettingLabel,
-            subtitleTextStyle: controlCenterSecondaryText,
+            subtitle: caption,
+            titleTextStyle: controlCenterTextTheme(context).titleSmall,
+            subtitleTextStyle: controlCenterTextTheme(context).bodySmall,
             // Mirrors the 60x40 box `SwitchListTile` gives its shrink-wrapped
             // switch so card height and title baseline stay identical to the
             // animated branch.
@@ -655,11 +735,7 @@ class ControlCenterPaneHeader extends StatelessWidget {
             children: <Widget>[
               Text(
                 title,
-                style: TextStyle(
-                  color: Colors.white,
-                  fontSize: VelaTypographyTokens.display,
-                  fontWeight: FontWeight.w700,
-                ),
+                style: controlCenterTextTheme(context).titleLarge,
               ),
               const SizedBox(height: 4),
               Text(subtitle, style: controlCenterSecondaryText),
@@ -675,7 +751,7 @@ class ControlCenterCard extends StatelessWidget {
   const ControlCenterCard({
     super.key,
     required this.child,
-    this.padding = const EdgeInsets.all(14),
+    this.padding = const EdgeInsets.all(16),
     this.color,
     this.borderColor,
     this.clipBehavior = Clip.none,
@@ -778,20 +854,16 @@ class ControlCenterSectionTitle extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.only(bottom: 8, top: 2),
+      padding: const EdgeInsets.only(bottom: 8),
       child: Row(
         children: <Widget>[
           Expanded(
             child: Text(
               title,
-              style: TextStyle(
-                color: Colors.white70,
-                fontSize: VelaTypographyTokens.title,
-                fontWeight: FontWeight.w600,
-              ),
+              style: controlCenterTextTheme(context).titleMedium,
             ),
           ),
-          ?trailing,
+          if (trailing != null) Flexible(child: trailing!),
         ],
       ),
     );
@@ -816,11 +888,11 @@ class VelaSettingRow extends StatelessWidget {
     final text = _SettingLabel(
       label: label,
       description: description,
-      style: controlCenterSettingLabel,
+      style: controlCenterTextTheme(context).titleSmall!,
     );
     return LayoutBuilder(
       builder: (context, constraints) {
-        if (constraints.maxWidth < 360) {
+        if (constraints.maxWidth < 360 * MediaQuery.textScalerOf(context).scale(14) / 14) {
           return Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [text, const SizedBox(height: 6), control],
@@ -857,8 +929,8 @@ class _SettingLabel extends StatelessWidget {
       children: [
         Text(label, style: style),
         if (caption != null) ...[
-          const SizedBox(height: 3),
-          Text(caption, style: controlCenterSecondaryText),
+          const SizedBox(height: 4),
+          Text(caption, style: controlCenterTextTheme(context).bodySmall),
         ],
       ],
     );
@@ -897,7 +969,7 @@ class ControlCenterSwitchRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final effectivePadding = contentPadding ??
         (card
-            ? const EdgeInsets.symmetric(horizontal: 14, vertical: 2)
+            ? const EdgeInsets.symmetric(horizontal: 16, vertical: 2)
             : EdgeInsets.zero);
     final toggle = ControlCenterToggle(
       switchKey: switchKey,
@@ -981,33 +1053,30 @@ class ControlCenterSliderRow extends StatelessWidget {
         onChangeEnd: enabled ? onChangeEnd : null,
       ),
     );
+    final scaledWidth = valueWidth * MediaQuery.textScalerOf(context).scale(12) / 12;
     final valueText = SizedBox(
-      width: valueWidth,
+      width: scaledWidth,
       child: Text(
         displayValue,
         textAlign: TextAlign.right,
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
-        style: const TextStyle(
+        style: controlCenterTextTheme(context).bodySmall!.copyWith(
           color: Colors.white54,
-          fontSize: VelaTypographyTokens.caption,
-          fontFeatures: <FontFeature>[FontFeature.tabularFigures()],
+          fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
         ),
       ),
     );
     final labelWidget = _SettingLabel(
       label: label,
       description: description,
-      style: const TextStyle(
-        color: Colors.white70,
-        fontSize: VelaTypographyTokens.body,
-      ),
+      style: controlCenterTextTheme(context).titleSmall!,
     );
     return Padding(
       padding: const EdgeInsets.only(bottom: 6),
       child: LayoutBuilder(
         builder: (context, constraints) {
-          if (constraints.maxWidth < labelWidth + valueWidth + 48) {
+          if (constraints.maxWidth < labelWidth + scaledWidth + 48) {
             return Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: <Widget>[
@@ -1015,7 +1084,7 @@ class ControlCenterSliderRow extends StatelessWidget {
                   children: <Widget>[
                     Expanded(child: labelWidget),
                     const SizedBox(width: 8),
-                    valueText,
+                    Flexible(child: valueText),
                   ],
                 ),
                 slider,
@@ -1240,99 +1309,63 @@ class ControlCenterTextField extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final tokens = VelaAppearanceScope.of(context);
-    final textStyle = TextStyle(
+    final type = controlCenterTextTheme(context);
+    final textStyle = type.bodyMedium!.copyWith(
       color: enabled ? Colors.white : Colors.white54,
-      fontSize: VelaTypographyTokens.label,
-      fontFamily: monospace ? 'Consolas' : null,
-      fontFamilyFallback: monospace
-          ? const <String>['Microsoft YaHei UI', 'sans-serif']
-          : null,
+      fontFeatures: monospace ? const [FontFeature.tabularFigures()] : null,
     );
-    if (outline) {
-      return TextField(
-        key: fieldKey,
-        controller: controller,
-        focusNode: focusNode,
-        enabled: enabled,
-        readOnly: readOnly,
-        autocorrect: autocorrect,
-        maxLines: maxLines,
-        minLines: minLines,
-        textInputAction: textInputAction,
-        cursorColor: tokens.accentColor,
-        style: textStyle,
-        onChanged: onChanged,
-        onSubmitted: onSubmitted,
-        decoration: InputDecoration(
-          isDense: true,
-          contentPadding: const EdgeInsets.symmetric(
-            horizontal: 10,
-            vertical: 10,
-          ),
-          filled: true,
-          fillColor: tokens.insetSurfaceColor,
-          labelText: labelText,
-          hintText: hintText,
-          helperText: helperText,
-          helperMaxLines: 3,
-          errorText: errorText,
-          errorMaxLines: errorMaxLines,
-          hintStyle: const TextStyle(color: Colors.white54, fontSize: 11),
-          suffixIcon: suffixIcon,
-          suffixIconConstraints: suffixIconConstraints,
-          border: OutlineInputBorder(
-            borderRadius: VelaVisualTokensFlutterX.controlRadius,
-            borderSide: BorderSide(color: tokens.hairlineBorderColor),
-          ),
-          enabledBorder: OutlineInputBorder(
-            borderRadius: VelaVisualTokensFlutterX.controlRadius,
-            borderSide: BorderSide(color: tokens.hairlineBorderColor),
-          ),
-          focusedBorder: OutlineInputBorder(
-            borderRadius: VelaVisualTokensFlutterX.controlRadius,
-            borderSide: BorderSide(color: tokens.accentColor, width: 1.5),
-          ),
-        ),
-      );
-    }
-
+    final border = OutlineInputBorder(
+      borderRadius: VelaVisualTokensFlutterX.controlRadius,
+      borderSide: BorderSide(color: tokens.hairlineBorderColor),
+    );
+    final field = TextField(
+      key: fieldKey,
+      controller: controller,
+      focusNode: focusNode,
+      enabled: enabled,
+      readOnly: readOnly,
+      autocorrect: autocorrect,
+      maxLines: maxLines,
+      minLines: minLines,
+      textInputAction: textInputAction,
+      textAlignVertical: outline ? null : TextAlignVertical.center,
+      cursorColor: tokens.accentColor,
+      style: textStyle,
+      onChanged: onChanged,
+      onSubmitted: onSubmitted,
+      decoration: InputDecoration(
+        isDense: true,
+        contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+        filled: outline ? true : null,
+        fillColor: outline ? tokens.insetSurfaceColor : null,
+        labelText: labelText,
+        labelStyle: type.bodyMedium,
+        floatingLabelStyle: type.bodyMedium,
+        helperText: helperText,
+        helperStyle: type.bodySmall,
+        helperMaxLines: 3,
+        errorText: errorText,
+        errorMaxLines: errorMaxLines,
+        errorStyle: type.bodySmall!.copyWith(color: Theme.of(context).colorScheme.error),
+        hintText: hintText,
+        hintStyle: type.bodyMedium!.copyWith(color: Colors.white54),
+        border: outline ? border : InputBorder.none,
+        enabledBorder: outline ? border : null,
+        focusedBorder: outline
+            ? border.copyWith(borderSide: BorderSide(color: tokens.accentColor, width: 1.5))
+            : null,
+        suffixIcon: suffixIcon,
+        suffixIconConstraints: suffixIconConstraints,
+      ),
+    );
+    if (outline) return field;
     return DecoratedBox(
       decoration: BoxDecoration(
         color: tokens.insetSurfaceColor,
         borderRadius: VelaVisualTokensFlutterX.controlRadius,
         border: Border.all(color: tokens.hairlineBorderColor),
       ),
-      child: TextField(
-        key: fieldKey,
-        controller: controller,
-        focusNode: focusNode,
-        enabled: enabled,
-        readOnly: readOnly,
-        autocorrect: autocorrect,
-        maxLines: maxLines,
-        minLines: minLines,
-        textInputAction: textInputAction,
-        textAlignVertical: TextAlignVertical.center,
-        cursorColor: tokens.accentColor,
-        style: textStyle,
-        onChanged: onChanged,
-        onSubmitted: onSubmitted,
-        decoration: InputDecoration(
-          isDense: true,
-          contentPadding: const EdgeInsets.symmetric(
-            horizontal: 10,
-            vertical: 10,
-          ),
-          hintText: hintText,
-          hintStyle: const TextStyle(
-            color: Colors.white54,
-            fontSize: VelaTypographyTokens.label,
-          ),
-          border: InputBorder.none,
-          suffixIcon: suffixIcon,
-          suffixIconConstraints: suffixIconConstraints,
-        ),
-      ),
+      child: field,
     );
   }
 }
@@ -1360,14 +1393,9 @@ class ControlCenterKeyValue extends StatelessWidget {
     final caption = Text(label, style: controlCenterSecondaryText);
     final detail = Text(
       value.isEmpty ? 'n/a' : value,
-      style: TextStyle(
+      style: controlCenterTextTheme(context).bodySmall!.copyWith(
         color: highlight ? accent : Colors.white,
-        fontSize: VelaTypographyTokens.caption,
-        height: 1.4,
-        fontFamily: monospace ? 'Consolas' : null,
-        fontFamilyFallback: monospace
-            ? const ['Microsoft YaHei UI', 'sans-serif']
-            : null,
+        fontFeatures: monospace ? const [FontFeature.tabularFigures()] : null,
       ),
     );
     return Padding(
@@ -1383,6 +1411,7 @@ class ControlCenterKeyValue extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   SizedBox(width: labelWidth, child: caption),
+                  const SizedBox(width: 12),
                   Expanded(child: detail),
                 ],
               ),

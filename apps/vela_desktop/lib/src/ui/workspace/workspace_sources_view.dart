@@ -272,14 +272,7 @@ class _WorkspaceSourcesViewState extends State<WorkspaceSourcesView> {
                 Expanded(
                   child: Row(
                     children: <Widget>[
-                      Text(
-                        '//',
-                        style: TextStyle(
-                          color: tokens.accentColor,
-                          fontSize: VelaTypographyTokens.display,
-                          fontWeight: FontWeight.w800,
-                        ),
-                      ),
+                      Icon(Icons.dns_outlined, size: 20, color: tokens.accentColor),
                       const SizedBox(width: 8),
                       const Text(
                         '片源管理',

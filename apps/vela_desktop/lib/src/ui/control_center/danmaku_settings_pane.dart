@@ -117,8 +117,18 @@ class _DanmakuSettingsPaneState extends State<DanmakuSettingsPane> {
         widget.danmakuProxyConfig ??
         _fallbackClient?.currentOutboundProxy ??
         DanmakuOutboundProxyConfig.defaults;
-    _proxyMode = initialProxy.mode;
-    _proxyInput = TextEditingController(text: initialProxy.customProxyUrl ?? '');
+    final draftMode = controlCenterDrafts(context)?.readState(
+      context,
+      identifier: 'danmaku-proxy-mode',
+    );
+    _proxyMode = draftMode is DanmakuOutboundProxyMode ? draftMode : initialProxy.mode;
+    _proxyInput = controlCenterDraftController(
+      context,
+      'danmaku-proxy-url-input',
+      () => (widget.danmakuProxyConfig ?? _fallbackClient?.currentOutboundProxy)
+              ?.customProxyUrl ??
+          '',
+    );
     unawaited(_loadArchiveStats());
     unawaited(_loadSourceSnapshots());
   }
@@ -286,6 +296,13 @@ class _DanmakuSettingsPaneState extends State<DanmakuSettingsPane> {
     DanmakuSourceStatusSnapshot snapshot,
     bool enabled,
   ) async {
+    final callback = widget.onSourceEnabledChanged;
+    if (snapshot.providerManaged) {
+      if (callback == null && _fallbackClient == null) return;
+      // Invalidate in-flight loads before the asynchronous admin request.
+      final pipeline = controller.danmakuPipeline;
+      if (pipeline is VelaDanmakuPipeline) pipeline.advanceSourceRevision();
+    }
     final current = _effectiveSnapshots;
     final updated = <DanmakuSourceStatusSnapshot>[
       for (final item in current)
@@ -303,7 +320,6 @@ class _DanmakuSettingsPaneState extends State<DanmakuSettingsPane> {
     ];
     setState(() => _snapshotsOverride = updated);
     try {
-      final callback = widget.onSourceEnabledChanged;
       if (callback != null) {
         await callback(snapshot.sourceKey, enabled);
       } else if (snapshot.providerManaged) {
@@ -468,8 +484,8 @@ class _DanmakuSettingsPaneState extends State<DanmakuSettingsPane> {
             _fontOptions.containsValue(controller.danmakuFontFamily)
             ? controller.danmakuFontFamily
             : _fontOptions.values.first;
-        const rowPadding = EdgeInsets.symmetric(horizontal: 14, vertical: 10);
-        const switchPadding = EdgeInsets.symmetric(horizontal: 14, vertical: 2);
+        const rowPadding = EdgeInsets.symmetric(horizontal: 16, vertical: 10);
+        const switchPadding = EdgeInsets.symmetric(horizontal: 16, vertical: 2);
 
         final hdrEnabled = _hdrEnabled;
         final hdrStrength = _hdrStrength;
@@ -483,6 +499,13 @@ class _DanmakuSettingsPaneState extends State<DanmakuSettingsPane> {
         }.toList()..sort();
 
         final snapshots = _effectiveSnapshots;
+        const supplement = VelaDanmakuPipeline.supplementalSourceId;
+        final alignment = controller.danmakuAlignmentResults[supplement];
+        final pending = controller.danmakuSources.any(
+          (source) => source.sourceId == supplement && !source.enabled,
+        ) && (alignment == null ||
+            alignment.reason != null ||
+            (!filter.autoAlignEnabled && alignment.suggestedOffsetMs != 0));
         final externalServiceInUse =
             widget.externalDanmakuService ??
             (controller.sidecarLifecycle?.state ==
@@ -523,10 +546,7 @@ class _DanmakuSettingsPaneState extends State<DanmakuSettingsPane> {
                     children: <Widget>[
                       const Text(
                         '繁简转换',
-                        style: TextStyle(
-                          color: Colors.white70,
-                          fontSize: VelaTypographyTokens.body,
-                        ),
+                        style: controlCenterSettingLabel,
                       ),
                       const SizedBox(height: 8),
                       LayoutBuilder(
@@ -554,12 +574,11 @@ class _DanmakuSettingsPaneState extends State<DanmakuSettingsPane> {
                                           : null,
                                     ),
                                 textStyle: WidgetStateProperty.resolveWith(
-                                  (states) => TextStyle(
-                                    fontSize: VelaTypographyTokens.label,
+                                  (states) => controlCenterTextTheme(context).labelLarge!.copyWith(
                                     fontWeight: states.contains(
                                       WidgetState.selected,
                                     )
-                                        ? FontWeight.w700
+                                        ? FontWeight.w600
                                         : FontWeight.w400,
                                   ),
                                 ),
@@ -599,14 +618,22 @@ class _DanmakuSettingsPaneState extends State<DanmakuSettingsPane> {
                     (config) => config.copyWith(autoAlignEnabled: value),
                   ),
                 ),
-                if (controller.danmakuAlignmentResults.length > 1)
+                if (pending || controller.danmakuAlignmentResults.length > 1)
                   Padding(
                     padding: rowPadding,
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         for (final source in controller.danmakuSources)
-                          if (controller.danmakuAlignmentResults[source.sourceId]
+                          if (source.sourceId == supplement && pending)
+                            Text(
+                              '${source.label} · 待确认',
+                              style: const TextStyle(
+                                color: Colors.white70,
+                                fontSize: VelaTypographyTokens.label,
+                              ),
+                            )
+                          else if (controller.danmakuAlignmentResults[source.sourceId]
                               case final result?)
                             Text(
                               '${source.label} · ${result.appliedOffsetMs} ms'
@@ -631,7 +658,7 @@ class _DanmakuSettingsPaneState extends State<DanmakuSettingsPane> {
                 ),
               ],
             ),
-            const SizedBox(height: 14),
+            const SizedBox(height: 28),
             const ControlCenterSectionTitle(title: '屏内互动与显示'),
             ControlCenterGroupedCard(
               children: <Widget>[
@@ -658,7 +685,7 @@ class _DanmakuSettingsPaneState extends State<DanmakuSettingsPane> {
                   onChanged: (value) => unawaited(_setHdrEnabled(value)),
                 ),
                 Padding(
-                  padding: rowPadding,
+                  padding: rowPadding.copyWith(left: rowPadding.left + 20),
                   child: ControlCenterSliderRow(
                     label: '自适应强度',
                     value: hdrStrength,
@@ -674,7 +701,7 @@ class _DanmakuSettingsPaneState extends State<DanmakuSettingsPane> {
                 ),
               ],
             ),
-            const SizedBox(height: 14),
+            const SizedBox(height: 28),
             const ControlCenterSectionTitle(title: '显示与排版'),
             ControlCenterGroupedCard(
               children: <Widget>[
@@ -811,7 +838,7 @@ class _DanmakuSettingsPaneState extends State<DanmakuSettingsPane> {
                 ),
               ],
             ),
-            const SizedBox(height: 14),
+            const SizedBox(height: 28),
             const ControlCenterSectionTitle(title: '离线弹幕缓存'),
             ControlCenterGroupedCard(
               children: <Widget>[
@@ -909,7 +936,7 @@ class _DanmakuSettingsPaneState extends State<DanmakuSettingsPane> {
                 ),
               ],
             ),
-            const SizedBox(height: 14),
+            const SizedBox(height: 28),
             const ControlCenterSectionTitle(title: '弹幕服务与来源'),
             DanmakuSourceStatusPanel(
               key: const ValueKey<String>('danmaku-source-status-panel'),
@@ -924,7 +951,7 @@ class _DanmakuSettingsPaneState extends State<DanmakuSettingsPane> {
                 return _toggleSource(snapshot, enabled);
               },
             ),
-            const SizedBox(height: 14),
+            const SizedBox(height: 28),
             const ControlCenterSectionTitle(title: '弹幕网络代理'),
             ControlCenterGroupedCard(
               children: <Widget>[
@@ -1043,7 +1070,7 @@ class _DanmakuSettingsPaneState extends State<DanmakuSettingsPane> {
                 ),
               ],
             ),
-            const SizedBox(height: 14),
+            const SizedBox(height: 28),
             const ControlCenterSectionTitle(title: '过滤与去重'),
             ControlCenterGroupedCard(
               children: <Widget>[
@@ -1113,7 +1140,7 @@ class _DanmakuSettingsPaneState extends State<DanmakuSettingsPane> {
                         '去重强度',
                         style: TextStyle(
                           color: Colors.white70,
-                          fontSize: VelaTypographyTokens.caption,
+                          fontSize: VelaTypographyTokens.label,
                         ),
                       ),
                       const SizedBox(height: 6),
@@ -1144,7 +1171,7 @@ class _DanmakuSettingsPaneState extends State<DanmakuSettingsPane> {
                 ),
               ],
             ),
-            const SizedBox(height: 14),
+            const SizedBox(height: 28),
             const ControlCenterSectionTitle(title: '字体与描边'),
             ControlCenterGroupedCard(
               children: <Widget>[
@@ -1258,7 +1285,7 @@ class _DanmakuSettingsPaneState extends State<DanmakuSettingsPane> {
                 ),
               ],
             ),
-            const SizedBox(height: 14),
+            const SizedBox(height: 28),
             _BlockRuleEditor(controller: controller),
             const SizedBox(height: 14),
             const ControlCenterCard(
@@ -1266,7 +1293,7 @@ class _DanmakuSettingsPaneState extends State<DanmakuSettingsPane> {
                 '在播放控制栏的弹幕高级设置中搜索或导入弹幕',
                 style: TextStyle(
                   color: Colors.white54,
-                  fontSize: VelaTypographyTokens.caption,
+                  fontSize: VelaTypographyTokens.label,
                   height: 1.5,
                 ),
               ),
@@ -1279,6 +1306,11 @@ class _DanmakuSettingsPaneState extends State<DanmakuSettingsPane> {
 
   void _selectProxyMode(DanmakuOutboundProxyMode mode) {
     if (_proxyMode == mode) return;
+    controlCenterDrafts(context)?.writeState(
+      context,
+      mode,
+      identifier: 'danmaku-proxy-mode',
+    );
     setState(() {
       _proxyMode = mode;
       _proxyStatus = null;
@@ -1330,7 +1362,7 @@ class _FilterChip extends StatelessWidget {
             label,
             style: TextStyle(
               color: active ? Colors.white : Colors.white70,
-              fontSize: VelaTypographyTokens.label,
+              fontSize: VelaTypographyTokens.body,
               fontWeight: active ? FontWeight.w600 : FontWeight.w400,
             ),
           ),
@@ -1350,17 +1382,24 @@ class _BlockRuleEditor extends StatefulWidget {
 }
 
 class _BlockRuleEditorState extends State<_BlockRuleEditor> {
-  final _input = TextEditingController();
-  bool _isRegex = false;
+  late final _input = controlCenterDraftController(
+    context,
+    'danmaku-block-pattern',
+    () => '',
+  );
+  late bool _isRegex = controlCenterDrafts(context)?.readState(
+    context,
+    identifier: 'danmaku-block-regex',
+  ) == true;
   bool _saving = false;
   String? _saveError;
 
   static const _rowPadding = EdgeInsets.symmetric(
-    horizontal: 14,
+    horizontal: 16,
     vertical: 10,
   );
   static const _switchPadding = EdgeInsets.symmetric(
-    horizontal: 14,
+    horizontal: 16,
     vertical: 2,
   );
 
@@ -1430,6 +1469,7 @@ class _BlockRuleEditorState extends State<_BlockRuleEditor> {
                     TextField(
                       key: const ValueKey('danmaku-block-pattern'),
                       controller: _input,
+                      style: controlCenterTextTheme(context).bodyMedium,
                       readOnly: _saving,
                       cursorColor: accent,
                       textInputAction: TextInputAction.done,
@@ -1458,6 +1498,11 @@ class _BlockRuleEditorState extends State<_BlockRuleEditor> {
                               ? null
                               : (enabled) => setState(() {
                                   _isRegex = enabled;
+                                  controlCenterDrafts(context)?.writeState(
+                                    context,
+                                    enabled,
+                                    identifier: 'danmaku-block-regex',
+                                  );
                                   _saveError = null;
                                 }),
                         ),

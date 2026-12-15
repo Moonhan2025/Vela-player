@@ -5,6 +5,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/gestures.dart';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
@@ -52,7 +53,7 @@ SeriesPlaybackAction _resolveAction({
   );
 }
 
-List<WorkspaceContinueCardModel> _sampleContinueItems() {
+List<WorkspaceContinueCardModel> _sampleContinueItems({int positionMs = 710000}) {
   final now = DateTime.utc(2026, 12, 14);
   final watchingAction = _resolveAction(
     seriesId: 's-watching',
@@ -62,7 +63,7 @@ List<WorkspaceContinueCardModel> _sampleContinueItems() {
         episodeKey: 'ep-4',
         episodeNumber: 4,
         title: '第四话',
-        lastPositionMs: 710000,
+        lastPositionMs: positionMs,
         durationMs: 1000000,
         watchedMs: 60000,
         lastWatchedAt: now,
@@ -387,6 +388,14 @@ void main() {
 
     await tester.tap(find.text('番剧库'));
     expect(selectedTab, WorkspaceTab.library);
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.space);
+    expect(selectedTab, WorkspaceTab.home);
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    expect(selectedTab, WorkspaceTab.library);
 
     await tester.tap(find.byKey(const ValueKey<String>('workspace-top-bar-search-trigger')));
     expect(searches, 1);
@@ -432,7 +441,7 @@ void main() {
     );
   });
 
-  testWidgets('Efficiency Grid renders 3+5 cols at 1280x720, 4+7 cols at 1920x1080, 6-state continue cards & separate badges', (
+  testWidgets('Home shelves align sparse and full portrait rows, with hover badges', (
     tester,
   ) async {
     final continueItems = _sampleContinueItems();
@@ -440,10 +449,14 @@ void main() {
     final playedContinue = <String>[];
     final drawerContinue = <String>[];
 
-    Future<void> pumpAt(Size size) async {
+    Future<void> pumpAt(Size size, {double scale = 1}) async {
       await tester.binding.setSurfaceSize(size);
       await tester.pumpWidget(
         MaterialApp(
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(context).copyWith(textScaler: TextScaler.linear(scale)),
+            child: child!,
+          ),
           home: VelaAppearanceScope(
             tokens: VelaVisualTokens.fromPreferences(AppearancePreferences.defaults),
             child: Scaffold(
@@ -465,10 +478,26 @@ void main() {
 
     addTearDown(() => tester.binding.setSurfaceSize(null));
 
-    // 1280x720 -> 3 continue columns, 5 library columns
+    final recent = find.byWidgetPredicate((w) =>
+        w is VelaPosterCard && w.key is ValueKey<String> &&
+        (w.key as ValueKey<String>).value.startsWith('workspace-home-poster-'));
+    Rect cover(Finder card) => tester.getRect(
+        find.descendant(of: card, matching: find.byType(AspectRatio)));
+    void checkGrid(int count) {
+      final continuing = find.byType(WorkspaceContinueCard);
+      expect(continuing, findsNWidgets(count));
+      for (var i = 0; i < count; i++) {
+        final rect = cover(continuing.at(i));
+        expect(rect.width, lessThan(rect.height));
+        expect(rect.size, cover(recent.at(i)).size);
+        expect(rect.left, cover(recent.at(i)).left);
+        expect(rect.top, cover(continuing.first).top);
+      }
+    }
+
     await pumpAt(const Size(1280, 720));
     expect(tester.takeException(), isNull);
-    expect(find.byType(WorkspaceContinueCard), findsNWidgets(3));
+    checkGrid(3);
     // Completed series must NEVER appear in Continue Watching.
     expect(
       find.byKey(const ValueKey<String>('workspace-continue-card-s-done')),
@@ -490,8 +519,11 @@ void main() {
       findsOneWidget,
     );
     expect(find.descendant(of: watchingCard, matching: find.text('第 4 集 · 71%')), findsOneWidget);
-    expect(find.descendant(of: watchingCard, matching: find.text('1080p')), findsOneWidget);
-    expect(find.descendant(of: watchingCard, matching: find.text('超分')), findsOneWidget);
+    expect(find.text('1080p'), findsNothing);
+    expect(find.text('超分'), findsNothing);
+    expect(tester.getRect(find.descendant(of: watchingCard,
+        matching: find.byType(LinearProgressIndicator))).bottom,
+        cover(watchingCard).bottom);
     expect(
       find.descendant(
         of: upNextCard,
@@ -507,6 +539,12 @@ void main() {
     final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
     await mouse.addPointer(location: Offset.zero);
     addTearDown(mouse.removePointer);
+    await mouse.moveTo(tester.getCenter(watchingCard));
+    await tester.pumpAndSettle();
+    expect(find.descendant(of: watchingCard,
+        matching: find.byIcon(Icons.play_arrow_rounded)), findsNothing);
+    expect(find.descendant(of: watchingCard, matching: find.text('1080p')), findsOneWidget);
+    expect(find.descendant(of: watchingCard, matching: find.text('超分')), findsOneWidget);
     await mouse.moveTo(tester.getCenter(upNextCard));
     await tester.pumpAndSettle();
     await tester.tap(
@@ -521,19 +559,38 @@ void main() {
     // Library cards in Home also enforce zero progress bars.
     expect(
       find.descendant(
-        of: find.byType(VelaPosterCard),
+        of: recent,
         matching: find.byType(LinearProgressIndicator),
       ),
       findsNothing,
     );
 
-    // 1920x1080 -> 4 continue columns (3 admitted items fit in 1 row) & 7 library columns
+    for (var i = 0; i < 5; i++) {
+      continueItems.add(WorkspaceContinueCardModel(
+        seriesCanonicalId: 'long-$i',
+        title: 'Long series title ' * 10,
+        action: continueItems.first.action,
+      ));
+    }
+    await pumpAt(const Size(1280, 720));
+    checkGrid(5);
     await pumpAt(const Size(1920, 1080));
     expect(tester.takeException(), isNull);
-    expect(workspaceHomeContinueColumns(1920), 4);
+    checkGrid(7);
+    expect(workspaceHomeContinueColumns(1920), 7);
     expect(workspaceHomeLibraryColumns(1920), 7);
-    expect(find.byType(VelaPosterCard), findsNWidgets(7));
+    expect(recent, findsNWidgets(7));
     expect(tester.binding.transientCallbackCount, 0);
+
+    continueItems
+      ..clear()
+      ..add(_sampleContinueItems(positionMs: 0).first);
+    await pumpAt(const Size(680, 720), scale: 2);
+    checkGrid(1);
+    expect(find.text('第 4 集 · 0%'), findsOneWidget);
+    expect(tester.widget<LinearProgressIndicator>(
+        find.byType(LinearProgressIndicator)).value, 0);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('Cinema Focus Hero has zero BackdropFilter, zero tech param row, switcher never plays, and supports 32px backdrop', (
@@ -561,6 +618,10 @@ void main() {
     });
 
     final continueItems = _sampleContinueItems();
+    final watching = continueItems.first;
+    continueItems[0] = WorkspaceContinueCardModel(seriesCanonicalId: watching.seriesCanonicalId,
+        title: watching.title, action: watching.action, posterFile: posterFile,
+        thumbnailFile: File(p.join(dir.path, 'never-show-frame.jpg')));
     final heroItems = [
       WorkspaceHeroItem(
         seriesCanonicalId: 'h1',
@@ -568,7 +629,8 @@ void main() {
         statusText: '第 4 集 · 已看 71%',
         primaryButtonLabel: '继续播放',
         action: continueItems[0].action,
-        posterOrThumbFile: posterFile,
+        highResPosterFile: posterFile,
+        switcherThumbFile: posterFile,
         gradientPlaceholder: CoverGradientSpec.fromTitle('第一部焦点作品'),
       ),
       WorkspaceHeroItem(
@@ -601,6 +663,7 @@ void main() {
 
     await tester.pumpWidget(
       MaterialApp(
+        theme: ThemeData(fontFamily: 'VelaPrimary', fontFamilyFallback: const ['VelaCjk']),
         home: VelaAppearanceScope(
           tokens: VelaVisualTokens.fromPreferences(AppearancePreferences.defaults),
           child: Scaffold(
@@ -626,6 +689,13 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    final heroPoster = tester.widget<Image>(find.byKey(const ValueKey('workspace-hero-poster')));
+    expect(heroPoster.fit, BoxFit.contain);
+    final previews = tester.widgetList<Image>(find.descendant(
+        of: find.byType(WorkspaceContinueCard).first, matching: find.byType(Image)));
+    expect(previews.single.fit, BoxFit.cover);
+    expect(previews.map((image) => (image.image as FileImage).file.path),
+        everyElement(posterFile.path));
     for (var i = 0; i < 20; i++) {
       if (find
           .byKey(const ValueKey<String>('workspace-hero-32px-backdrop'))
@@ -658,7 +728,24 @@ void main() {
     expect(find.textContaining('超分开启'), findsNothing);
 
     // Clicking switcher card ONLY switches Hero focus, NEVER triggers playback.
-    await tester.tap(find.byKey(const ValueKey<String>('workspace-hero-switcher-1')));
+    final firstChip = find.byKey(const ValueKey('workspace-hero-switcher-0'));
+    // Tab past the play and details buttons, then the first and second chips.
+    for (var i = 0; i < 4; i++) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.pump();
+    }
+    await tester.sendKeyEvent(LogicalKeyboardKey.space);
+    expect(selectedIndex, 1);
+    expect(playedHero, isEmpty);
+    await tester.pumpAndSettle();
+    await tester.tap(firstChip);
+    await tester.pumpAndSettle();
+    final chip = find.byKey(const ValueKey('workspace-hero-switcher-1'));
+    expect(find.descendant(of: chip, matching: find.byType(Tooltip)), findsNothing);
+    await tester.tap(chip);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 80));
+    expect(find.byKey(const ValueKey('hero-title-in')), findsOneWidget);
     await tester.pumpAndSettle();
     expect(selectedIndex, 1);
     expect(
@@ -668,6 +755,13 @@ void main() {
       '第二部切换作品',
     );
     expect(playedHero, isEmpty);
+
+    for (final key in ['workspace-hero-primary-cta', 'workspace-hero-drawer-button']) {
+      final label = find.descendant(of: find.byKey(ValueKey(key)), matching: find.byType(Text));
+      final style = DefaultTextStyle.of(tester.element(label)).style;
+      expect(style.fontFamily, 'VelaPrimary');
+      expect(style.fontFamilyFallback, contains('VelaCjk'));
+    }
 
     // Clicking primary CTA triggers playback for newly focused Hero item.
     await tester.tap(find.byKey(const ValueKey<String>('workspace-hero-primary-cta')));
@@ -728,6 +822,15 @@ void main() {
     expect(tester.takeException(), isNull);
     expect(find.textContaining('多部番剧匹配到了同一作品'), findsOneWidget);
     await tester.tap(find.text('重置自动匹配'));
+    await tester.pumpAndSettle();
+    expect(resets, 0);
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(resets, 0);
+    await tester.tap(find.text('重置自动匹配'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('重新匹配'));
+    await tester.pumpAndSettle();
     expect(resets, 1);
     await tester.tap(find.byTooltip('关闭提示'));
     await tester.pumpAndSettle();
@@ -744,7 +847,10 @@ void main() {
     }
     await tester.enterText(find.byType(TextField), '');
     await tester.pumpAndSettle();
-    expect(find.text('7 / 7'), findsOneWidget);
+    expect(find.text('7 部'), findsOneWidget);
+    expect(find.text('本地'), findsNothing);
+    hasNetwork = true;
+    await pumpLibrary();
     await tester.tap(find.text('本地'));
     await tester.pumpAndSettle();
     for (final (next, count) in [
@@ -766,9 +872,10 @@ void main() {
     }
     await tester.tap(find.text('全部'));
     await tester.pumpAndSettle();
-    // Local-only hides WebDAV / Emby / Jellyfin tabs.
-    expect(find.text('全部'), findsOneWidget);
-    expect(find.text('本地'), findsOneWidget);
+    hasNetwork = false;
+    await pumpLibrary();
+    expect(find.text('全部'), findsNothing);
+    expect(find.text('本地'), findsNothing);
     expect(find.text('WebDAV'), findsNothing);
     expect(find.text('Emby'), findsNothing);
     expect(find.text('Jellyfin'), findsNothing);
@@ -782,7 +889,7 @@ void main() {
       findsNothing,
     );
     expect(find.text('共 24 集'), findsWidgets);
-    expect(find.text('2024 · 120 分钟'), findsOneWidget);
+    expect(find.text('电影 · 2024 · 120 分钟'), findsOneWidget);
     expect(find.textContaining('第 4 集'), findsNothing);
 
     // Completed series left-click opens drawer, NEVER plays.
@@ -1005,5 +1112,19 @@ void main() {
     await tester.tap(find.byIcon(Icons.more_horiz_rounded));
     expect(morePressed, 1);
     expect(tapped, 0);
+    await mouse.moveTo(Offset.zero);
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    expect(tapped, 1);
+    expect(find.byIcon(Icons.more_horiz_rounded), findsOneWidget);
+    expect(tester.getSemantics(find.byIcon(Icons.more_horiz_rounded)),
+        isSemantics(isButton: true, label: '更多操作', hasTapAction: true));
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.space);
+    expect(morePressed, 2);
+    expect(tapped, 1);
   });
 }

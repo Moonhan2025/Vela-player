@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:ui' as ui;
 
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
@@ -35,7 +36,20 @@ void main() {
     onOpenSeriesDrawer: (_) {},
   ));
 
-  testWidgets('official, portrait, frame and gradient take strict precedence', (tester) async {
+  testWidgets('official, frame, portrait and gradient take strict precedence', (tester) async {
+    // Precache real pixels so the async artwork gate can complete in fake time.
+    for (final path in ['wide.png', 'portrait.png', 'frame.png']) {
+      final recorder = ui.PictureRecorder();
+      ui.Canvas(recorder).drawColor(Colors.blue, ui.BlendMode.src);
+      final picture = recorder.endRecording();
+      final image = picture.toImageSync(16, 9);
+      picture.dispose();
+      final provider = FileImage(File(path));
+      PaintingBinding.instance.imageCache.putIfAbsent(provider,
+          () => OneFrameImageStreamCompleter(Future.value(ImageInfo(image: image))));
+      addTearDown(() => PaintingBinding.instance.imageCache.evict(provider));
+    }
+    await tester.pump();
     for (final tier in ['official', 'poster', 'frame', 'gradient']) {
       await tester.pumpWidget(host(WorkspaceCinemaHero(
         items: [
@@ -46,8 +60,8 @@ void main() {
             primaryButtonLabel: '播放',
             action: action,
             officialLandscapeBackdropFile: tier == 'official' ? File('wide.png') : null,
-            highResPosterFile: ['official', 'poster'].contains(tier) ? File('portrait.png') : null,
-            qualifiedVideoFrameFile: tier == 'gradient' ? null : File('frame.png'),
+            highResPosterFile: tier != 'gradient' ? File('portrait.png') : null,
+            qualifiedVideoFrameFile: ['gradient', 'poster'].contains(tier) ? null : File('frame.png'),
           ),
         ],
         selectedIndex: 0,
@@ -55,6 +69,8 @@ void main() {
         onPlay: (_) {},
         onOpenDrawer: (_) {},
       )));
+      await tester.pumpAndSettle();
+      expect(find.text('焦点推荐'), findsNothing);
       final layer = find.byKey(ValueKey('workspace-hero-$tier'));
       expect(layer, findsOneWidget);
       if (tier == 'poster') {

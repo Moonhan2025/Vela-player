@@ -15,8 +15,7 @@ import '../startup/startup_env_probe.dart';
 import 'installer_update_state.dart';
 import 'windows_update_handoff.dart';
 
-/// Runs only on explicit settings actions. Its listeners belong to the
-/// settings pane and live independently of the player and video stage.
+/// One shared channel and verified payload for settings and workspace notices.
 class VelaSelfUpdateController {
   VelaSelfUpdateController({
     required this._settings,
@@ -86,11 +85,6 @@ class VelaSelfUpdateController {
   bool _handedOff = false;
   bool _retainWorkspace = false;
 
-  bool get needsLocalConfirmation =>
-      _progress.value.origin == UpdatePackageOrigin.localImport &&
-      _progress.value.actualSha256 != null &&
-      _progress.value.expectedSha256 == null;
-
   Future<void> load() => _loading ??= _load();
 
   Future<void> _load() async {
@@ -127,6 +121,28 @@ class VelaSelfUpdateController {
       ));
     },
   );
+
+  /// Only a user gesture on this particular remote release grants permission
+  /// to install. A manual import, a failed check or a stale click cannot do so.
+  Future<void> updateNow({required bool Function() mayRestart}) async {
+    final release = _release;
+    final state = _progress.value;
+    if (_running || _disposed || release == null || !mayRestart() ||
+        state.origin != UpdatePackageOrigin.remoteRelease ||
+        state.targetVersion != release.tagName) {
+      return;
+    }
+    if (state.phase == UpdatePhase.available) await download();
+    final ready = _progress.value;
+    if (_disposed || !identical(release, _release) ||
+        ready.phase != UpdatePhase.readyToApply ||
+        ready.origin != UpdatePackageOrigin.remoteRelease ||
+        ready.targetVersion != release.tagName || ready.expectedSha256 == null ||
+        ready.actualSha256 != ready.expectedSha256 || !mayRestart()) {
+      return;
+    }
+    await apply(mayRestart: mayRestart);
+  }
 
   Future<void> download() {
     final selected = _release;
@@ -245,6 +261,11 @@ class VelaSelfUpdateController {
               p.basename(source.path),
             )
           : null;
+      if (expected == null) {
+        throw const _UpdateFailure(
+          'missingDigest', '请将包含此更新包校验值的官方 SHA256SUMS.txt 放在更新包同目录后重试。',
+        );
+      }
       final size = await source.length();
       if (size == 0) throw const FormatException('更新包为空');
       _emit(_progress.value.copyWith(
@@ -269,7 +290,7 @@ class VelaSelfUpdateController {
       _emit(_progress.value.copyWith(
         receivedBytes: await payload.length(), actualSha256: actual,
       ));
-      if (expected != null && actual != expected) {
+      if (actual != expected) {
         throw const _UpdateFailure('digestMismatch', '本地包 SHA-256 与旁侧校验清单不一致');
       }
       await _preparePayload(payload, work, mode, token);
@@ -307,17 +328,16 @@ class VelaSelfUpdateController {
   void cancel() => _cancelToken?.cancel();
   Future<void> retry() => _retry?.call() ?? Future<void>.value();
 
-  Future<void> apply({String? confirmedSha256}) {
+  Future<void> apply({bool Function()? mayRestart}) {
     final work = _work;
     final payload = _payloadPath;
     final snapshot = _progress.value;
     final shutdown = _shutdownPlayback;
-    if (work == null || payload == null ||
-        (needsLocalConfirmation && confirmedSha256 != snapshot.actualSha256)) {
+    if (work == null || payload == null) {
       return Future<void>.value();
     }
     return _run(
-      retry: () => apply(confirmedSha256: confirmedSha256),
+      retry: () => apply(mayRestart: mayRestart),
       action: () async {
         final digest = snapshot.expectedSha256;
         if (digest == null) {
@@ -339,10 +359,16 @@ class VelaSelfUpdateController {
           final plan = await _windows.prepare(
             mode: mode, work: work, payloadPath: payload, expectedSha256: digest,
           );
-          if (_disposed) return;
+          bool shouldDefer() {
+            if (mayRestart == null || mayRestart()) return false;
+            _retainWorkspace = false;
+            _emit(snapshot);
+            return true;
+          }
+          if (_disposed || shouldDefer()) return;
           _checkCancelled(token);
           await beforeShutdown?.call();
-          if (_disposed) return;
+          if (_disposed || shouldDefer()) return;
           _checkCancelled(token);
           await shutdown().timeout(const Duration(seconds: 25));
           if (_disposed) return;

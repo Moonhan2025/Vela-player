@@ -99,7 +99,7 @@ class _CustomSlotWorkshopDialogState extends State<CustomSlotWorkshopDialog> {
         ),
         title: Text(
           widget.creating ? '新建方案' : '编辑方案',
-          style: const TextStyle(fontSize: VelaTypographyTokens.title),
+          style: controlCenterTextTheme(context).titleMedium,
         ),
         content: SizedBox(
           width: 540,
@@ -150,10 +150,7 @@ class _CustomSlotWorkshopDialogState extends State<CustomSlotWorkshopDialog> {
   Widget _expansion(String title, List<Widget> children) => ExpansionTile(
     tilePadding: EdgeInsets.zero,
     maintainState: true,
-    title: Text(title, style: const TextStyle(
-      fontSize: VelaTypographyTokens.title,
-      fontWeight: FontWeight.w600,
-    )),
+    title: Text(title, style: controlCenterTextTheme(context).titleMedium),
     expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
     shape: const Border(),
     collapsedShape: const Border(),
@@ -205,7 +202,7 @@ class _CustomSlotWorkshopDialogState extends State<CustomSlotWorkshopDialog> {
     validator: validator == null ? null : (text) => validator(text ?? ''),
     maxLength: maxLength,
     cursorColor: _tokens.accentColor,
-    style: const TextStyle(fontSize: VelaTypographyTokens.body),
+    style: controlCenterTextTheme(context).bodyMedium,
     decoration: _inputDecoration(hint: hint),
   ));
 
@@ -473,7 +470,7 @@ class _CustomSlotWorkshopDialogState extends State<CustomSlotWorkshopDialog> {
         minLines: 3,
         maxLines: 6,
         cursorColor: _tokens.accentColor,
-        style: const TextStyle(fontSize: VelaTypographyTokens.body),
+        style: controlCenterTextTheme(context).bodyMedium,
         decoration: _inputDecoration(hint: 'key=value'),
       ),
       if (!raw.isValid)
@@ -482,13 +479,13 @@ class _CustomSlotWorkshopDialogState extends State<CustomSlotWorkshopDialog> {
           key: const ValueKey('custom-slot-raw-errors'),
           style: TextStyle(
             color: Theme.of(context).colorScheme.error,
-            fontSize: VelaTypographyTokens.caption,
+            fontSize: VelaTypographyTokens.label,
           ),
         ),
     ],
     _expansion('全局引擎参数', [
       const Text('应用后会重建增强滤镜链，影响所有 AI 方案。', style: TextStyle(
-        fontSize: VelaTypographyTokens.caption,
+        fontSize: VelaTypographyTokens.label,
       )),
       _globalChoice('保留帧复用', _global.reuseHeldFrames,
         (value) => _global.copyWith(reuseHeldFrames: value, clearReuseHeldFrames: value == null)),
@@ -642,7 +639,7 @@ class _WorkshopModelInputState extends State<_WorkshopModelInput> {
       onChanged: widget.onChanged,
       validator: (value) => (value ?? '').trim().isEmpty ? '请选择或输入模型' : null,
       cursorColor: tokens.accentColor,
-      style: const TextStyle(fontSize: VelaTypographyTokens.body),
+      style: controlCenterTextTheme(context).bodyMedium,
       decoration: InputDecoration(
         isDense: true,
         filled: true,

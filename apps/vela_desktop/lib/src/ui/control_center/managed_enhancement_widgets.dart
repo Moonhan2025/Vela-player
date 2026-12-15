@@ -45,7 +45,7 @@ class EnhancementSlotBindingCard extends StatelessWidget {
     final canChoose = onChanged != null && (options.isNotEmpty || optionId != null);
 
     return ControlCenterCard(
-      padding: const EdgeInsets.fromLTRB(14, 16, 14, 16),
+      padding: const EdgeInsets.all(16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
@@ -53,8 +53,8 @@ class EnhancementSlotBindingCard extends StatelessWidget {
             title,
             style: const TextStyle(
               color: Colors.white,
-              fontSize: 13,
-              fontWeight: FontWeight.w700,
+              fontSize: 14,
+              fontWeight: FontWeight.w500,
             ),
           ),
           const SizedBox(height: 6),
@@ -69,7 +69,7 @@ class EnhancementSlotBindingCard extends StatelessWidget {
                 summary,
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
-                style: TextStyle(color: color, fontSize: 11),
+                style: TextStyle(color: color, fontSize: 12),
               ),
             ),
             const SizedBox(height: 4),
@@ -122,7 +122,7 @@ class _SlotBadge extends StatelessWidget {
       ),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-        child: Text(label, style: const TextStyle(color: Colors.white70, fontSize: 10)),
+        child: Text(label, style: const TextStyle(color: Colors.white70, fontSize: 12)),
       ),
     );
   }
@@ -206,8 +206,8 @@ class RuntimeSourceSwitcherCard extends StatelessWidget {
               key: const ValueKey<String>('enhancement-source-both-note'),
               style: const TextStyle(
                 color: Colors.white54,
-                fontSize: 10.5,
-                height: 1.4,
+                fontSize: 12,
+                height: 1.5,
               ),
             ),
           ],
@@ -277,8 +277,8 @@ class _SourceOptionTile extends StatelessWidget {
                       title,
                       style: TextStyle(
                         color: active ? Colors.white : Colors.white70,
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w700,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w500,
                       ),
                     ),
                   ),
@@ -296,8 +296,8 @@ class _SourceOptionTile extends StatelessWidget {
                         '当前生效',
                         style: TextStyle(
                           color: tokens.accentColor,
-                          fontSize: 9.5,
-                          fontWeight: FontWeight.w700,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w500,
                         ),
                       ),
                     ),
@@ -308,8 +308,8 @@ class _SourceOptionTile extends StatelessWidget {
                 subtitle,
                 style: const TextStyle(
                   color: Colors.white54,
-                  fontSize: 10.5,
-                  height: 1.35,
+                  fontSize: 12,
+                  height: 1.5,
                 ),
               ),
             ],
@@ -438,8 +438,8 @@ class ManagedRuntimeCard extends StatelessWidget {
                     '原保存位置仍保留已安装的旧版本官方组件，可一键清理以释放原磁盘空间。',
                     style: TextStyle(
                       color: Colors.white70,
-                      fontSize: 10.5,
-                      height: 1.45,
+                      fontSize: 12,
+                      height: 1.5,
                     ),
                   ),
                   const SizedBox(height: 8),
@@ -464,9 +464,9 @@ class ManagedRuntimeCard extends StatelessWidget {
               '基础超分包（必选）：约 $baseSizeText，支持${QualityTierLabels.upscale}。',
               style: const TextStyle(
                 color: Colors.white,
-                fontSize: 11.5,
-                fontWeight: FontWeight.w600,
-                height: 1.45,
+                fontSize: 13,
+                fontWeight: FontWeight.w500,
+                height: 1.5,
               ),
             ),
             const SizedBox(height: 8),
@@ -508,8 +508,8 @@ class ManagedRuntimeCard extends StatelessWidget {
                               '同时安装 RIFE 4.26 补帧模型包（约 $rifeSizeText）',
                               style: const TextStyle(
                                 color: Colors.white,
-                                fontSize: 11.5,
-                                fontWeight: FontWeight.w600,
+                                fontSize: 13,
+                                fontWeight: FontWeight.w500,
                               ),
                             ),
                             const SizedBox(height: 2),
@@ -517,8 +517,8 @@ class ManagedRuntimeCard extends StatelessWidget {
                               '安装后可使用${QualityTierLabels.dualEngine}与${QualityTierLabels.interpolate}的默认链，也可稍后补装。',
                               style: TextStyle(
                                 color: Colors.white54,
-                                fontSize: 10.5,
-                                height: 1.4,
+                                fontSize: 12,
+                                height: 1.5,
                               ),
                             ),
                           ],
@@ -536,8 +536,8 @@ class ManagedRuntimeCard extends StatelessWidget {
               '下载完成后自动校验 SHA-256 摘要',
               style: const TextStyle(
                 color: Colors.white70,
-                fontSize: 10.5,
-                height: 1.45,
+                fontSize: 12,
+                height: 1.5,
               ),
             ),
             const SizedBox(height: 6),
@@ -548,8 +548,8 @@ class ManagedRuntimeCard extends StatelessWidget {
               key: ValueKey<String>('managed-license-notice'),
               style: TextStyle(
                 color: Colors.white54,
-                fontSize: 10.5,
-                height: 1.45,
+                fontSize: 12,
+                height: 1.5,
               ),
             ),
             const SizedBox(height: 10),
@@ -626,8 +626,8 @@ class ManagedRuntimeCard extends StatelessWidget {
                       '已安装基础超分包（${QualityTierLabels.upscale}可用，${QualityTierLabels.dualEngine}与${QualityTierLabels.interpolate}默认链需 RIFE 4.26）',
                       style: TextStyle(
                         color: Colors.white,
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w600,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w500,
                       ),
                     ),
                     const SizedBox(height: 4),
@@ -635,8 +635,8 @@ class ManagedRuntimeCard extends StatelessWidget {
                       '增量下载 RIFE 4.26 模型包（约 $rifeSizeText，自动校验摘要；component_rife 许可为 unresolved）。',
                       style: const TextStyle(
                         color: Colors.white60,
-                        fontSize: 10.5,
-                        height: 1.4,
+                        fontSize: 12,
+                        height: 1.5,
                       ),
                     ),
                     const SizedBox(height: 8),
@@ -674,8 +674,8 @@ class ManagedRuntimeCard extends StatelessWidget {
                       '发现新版本：${managedRuntime.installedBundleVersion} → ${managedRuntime.targetBundleVersion}',
                       style: TextStyle(
                         color: VelaAppearanceScope.of(context).accentColor,
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w700,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w500,
                       ),
                     ),
                     const SizedBox(height: 6),
@@ -784,8 +784,8 @@ class ManagedRuntimeCard extends StatelessWidget {
                     '确认卸载官方内置组件？此操作将删除当前保存位置内的官方组件文件，不会影响本地自备目录。',
                     style: TextStyle(
                       color: Colors.white,
-                      fontSize: 11,
-                      height: 1.45,
+                      fontSize: 12,
+                      height: 1.5,
                     ),
                   ),
                   const SizedBox(height: 8),
@@ -872,8 +872,8 @@ class DownloadProgressCard extends StatelessWidget {
                   _phaseLabel(phase),
                   style: TextStyle(
                     color: phaseColor,
-                    fontSize: 10.5,
-                    fontWeight: FontWeight.w700,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w500,
                   ),
                 ),
               ),
@@ -881,8 +881,8 @@ class DownloadProgressCard extends StatelessWidget {
                 _profileLabel(downloadState.profile),
                 style: const TextStyle(
                   color: Colors.white70,
-                  fontSize: 11.5,
-                  fontWeight: FontWeight.w600,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w500,
                 ),
               ),
             ],
@@ -895,12 +895,7 @@ class DownloadProgressCard extends StatelessWidget {
               overflow: TextOverflow.ellipsis,
               style: const TextStyle(
                 color: Colors.white,
-                fontSize: 11,
-                fontFamily: 'Consolas',
-                fontFamilyFallback: <String>[
-                  'Microsoft YaHei UI',
-                  'sans-serif',
-                ],
+                fontSize: 12,
               ),
             ),
           ],
@@ -925,18 +920,13 @@ class DownloadProgressCard extends StatelessWidget {
                 _progressMetricText(),
                 style: const TextStyle(
                   color: Colors.white70,
-                  fontSize: 10.5,
-                  fontFamily: 'Consolas',
-                  fontFamilyFallback: <String>[
-                    'Microsoft YaHei UI',
-                    'sans-serif',
-                  ],
+                  fontSize: 12,
                 ),
               ),
               if (downloadState.proxyDisplay.trim().isNotEmpty)
                 Text(
                   '通道：${downloadState.proxyDisplay.trim()}',
-                  style: const TextStyle(color: Colors.white54, fontSize: 10.5),
+                  style: const TextStyle(color: Colors.white54, fontSize: 12),
                 ),
             ],
           ),
@@ -965,12 +955,7 @@ class DownloadProgressCard extends StatelessWidget {
                       '${comp.source == null ? '' : ' · ${comp.source!.label}'}',
                       style: const TextStyle(
                         color: Colors.white54,
-                        fontSize: 9.5,
-                        fontFamily: 'Consolas',
-                        fontFamilyFallback: <String>[
-                          'Microsoft YaHei UI',
-                          'sans-serif',
-                        ],
+                        fontSize: 12,
                       ),
                     ),
                   ),
@@ -1192,7 +1177,7 @@ class ProxyOverrideCard extends StatelessWidget {
   Widget build(BuildContext context) {
     return ControlCenterCard(
       key: const ValueKey<String>('managed-proxy-card'),
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
@@ -1203,8 +1188,8 @@ class ProxyOverrideCard extends StatelessWidget {
                   '下载代理设置（可选）',
                   style: TextStyle(
                     color: Colors.white70,
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w600,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w500,
                   ),
                 ),
               ),
@@ -1225,7 +1210,7 @@ class ProxyOverrideCard extends StatelessWidget {
                 ),
                 label: Text(
                   collapsed ? '展开' : '收起',
-                  style: const TextStyle(color: Colors.white54, fontSize: 10.5),
+                  style: const TextStyle(color: Colors.white54, fontSize: 13),
                 ),
               ),
             ],
@@ -1321,8 +1306,8 @@ class _StatusChip extends StatelessWidget {
         label,
         style: TextStyle(
           color: color,
-          fontSize: 10.5,
-          fontWeight: FontWeight.w600,
+          fontSize: 13,
+          fontWeight: FontWeight.w500,
         ),
       ),
     );
@@ -1365,8 +1350,8 @@ class _InlineAlertBanner extends StatelessWidget {
                   title,
                   style: TextStyle(
                     color: color,
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w700,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w500,
                   ),
                 ),
                 const SizedBox(height: 2),
@@ -1374,8 +1359,8 @@ class _InlineAlertBanner extends StatelessWidget {
                   body,
                   style: const TextStyle(
                     color: Colors.white70,
-                    fontSize: 10.5,
-                    height: 1.45,
+                    fontSize: 12,
+                    height: 1.5,
                   ),
                 ),
               ],
@@ -1478,12 +1463,8 @@ class _StorageLocationRow extends StatelessWidget {
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     color: Colors.white,
-                    fontSize: VelaTypographyTokens.caption,
-                    height: 1.4,
-                    fontFamily: managedRuntime.isCustomLocation ? 'Consolas' : null,
-                    fontFamilyFallback: managedRuntime.isCustomLocation
-                        ? const <String>['Microsoft YaHei UI', 'sans-serif']
-                        : null,
+                    fontSize: 12,
+                    height: 1.5,
                   ),
                 ),
               ),

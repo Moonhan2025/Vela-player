@@ -192,14 +192,6 @@ class MultiSourcePlaybackCoordinator {
     }
   }
 
-  /// Suppresses legacy `watch_history` persistence while an M2 logical
-  /// episode is active and has not yet satisfied the `1A` watch gate.
-  bool get shouldAllowLegacyHistoryPersist {
-    final tracker = _activeTracker;
-    if (tracker == null) return true;
-    return tracker.eligible();
-  }
-
   void clearFailedSources([LogicalEpisodeKey? episode]) {
     if (episode == null) {
       _failedByEpisode.clear();
@@ -305,16 +297,17 @@ class MultiSourcePlaybackCoordinator {
         outcome: MultiSourcePlaybackOutcome.cancelled,
       );
     }
+    final resume = plan.episode == null ? null : _workspaceLibrary.resumeEpisode(plan.episode!);
     final resumeMs = math.max(
       0,
       startPositionMs ??
-          (plan.episode != null &&
-                  !plan.episode!.completed &&
+          (resume != null &&
+                  !resume.completed &&
                   EffectiveWatchPolicy.eligible(
-                    watchedMs: plan.episode!.watchedMs ?? 30000,
-                    durationMs: plan.episode!.durationMs,
+                    watchedMs: resume.watchedMs ?? 30000,
+                    durationMs: resume.durationMs,
                   )
-              ? plan.episode!.lastPositionMs
+              ? resume.lastPositionMs
               : 0),
     );
 
@@ -338,7 +331,6 @@ class MultiSourcePlaybackCoordinator {
           outcome: MultiSourcePlaybackOutcome.cancelled,
         );
       }
-      _activeTracker = EffectiveWatchTracker(episode);
       _lastCommittedRevision = 0;
       _lastReportedRemoteSource = null;
       _pendingDiscontinuity = false;
@@ -415,6 +407,7 @@ class MultiSourcePlaybackCoordinator {
           suppressFailureUi: true,
           onGenerationAssigned: (gen) {
             _resolvingOpen = false;
+            _activeTracker ??= EffectiveWatchTracker(episode);
             _activePlaybackGeneration = gen;
             _setActiveSubtitleIdentity(
               generation: gen,
@@ -439,6 +432,17 @@ class MultiSourcePlaybackCoordinator {
       if (opened) {
         _activeOpened = true;
         _publishSnapshot();
+        // Publish immediately, then finish the bounded history write before
+        // returning success. Closing right after opening must not lose it.
+        try {
+          await _workspaceLibrary.recordOpened(episode, _nowUtc(),
+              positionMs: resumeMs, durationMs: _lastKnownDurationMs, revision: plan.episode?.revision);
+        } catch (_) {
+          // Read-only data directories must not interrupt playback.
+        }
+        if (_disposed || opSeq != _logicalOperationSeq) {
+          return const MultiSourcePlaybackResult(outcome: MultiSourcePlaybackOutcome.cancelled);
+        }
         return MultiSourcePlaybackResult(
           outcome: MultiSourcePlaybackOutcome.playing,
           action: action,
@@ -553,9 +557,10 @@ class MultiSourcePlaybackCoordinator {
       state: state,
       discontinuity: discontinuity,
     );
-    _publishSnapshot();
-
-    if (events.isEmpty) return;
+    if (events.isEmpty) {
+      _publishSnapshot();
+      return;
+    }
     final eof = state.status == PlaybackStatus.completed;
     if (eof) _activeCompletedEof = true;
     final paused = state.status == PlaybackStatus.paused;
@@ -569,9 +574,14 @@ class MultiSourcePlaybackCoordinator {
       paused: paused,
       eof: eof,
     );
-    for (final event in events) {
-      await _enqueueCommit(() => _persistAndDispatch(snapshot, event));
-    }
+    // EOF can admit Playing and Stopped on the same tick. A synchronous
+    // snapshot listener can close the session, so enqueue both first.
+    final pending = Future.wait([
+      for (final event in events)
+        _enqueueCommit(() => _persistAndDispatch(snapshot, event)),
+    ]);
+    _publishSnapshot();
+    await pending;
   }
 
   /// Closes any active [EffectiveWatchTracker], persists final admitted
@@ -588,6 +598,7 @@ class MultiSourcePlaybackCoordinator {
     final record = _activeEpisodeRecord;
     final positionMs = _lastKnownPositionMs;
     final durationMs = _lastKnownDurationMs;
+    final wasOpened = _activeOpened;
     final reachedEof = _activeCompletedEof;
 
     _activeTracker = null;
@@ -637,6 +648,13 @@ class MultiSourcePlaybackCoordinator {
           eof: false,
         );
         await _enqueueCommit(() => _persistProgressOnly(snapshot));
+      } else if (wasOpened && !reachedEof && positionMs > 0) {
+        try {
+          await _workspaceLibrary.recordOpened(tracker.episode, _nowUtc(),
+              positionMs: positionMs, durationMs: durationMs, revision: record?.revision);
+        } catch (_) {
+          // A local bookmark must never prevent closing or switching media.
+        }
       }
     }
 
@@ -1097,6 +1115,7 @@ class MultiSourcePlaybackCoordinator {
     await repo.catalogTransaction((tx) async {
       await _writeProgressInTx(tx, snapshot);
     });
+    _workspaceLibrary.progressCommitted(snapshot.episode);
   }
 
   Future<void> _persistAndDispatch(
@@ -1156,6 +1175,7 @@ class MultiSourcePlaybackCoordinator {
       }
     });
 
+    _workspaceLibrary.progressCommitted(snapshot.episode);
     if (dispatchRemote && shouldQueueRemote && !_disposed) {
       unawaited(
         _workspaceLibrary
@@ -1184,6 +1204,26 @@ class MultiSourcePlaybackCoordinator {
     final existingEp = existingEpisodes
         .where((e) => e.episodeKey == snapshot.episode.episodeKey)
         .firstOrNull;
+    // The projection chooses the highest revision across all merge members.
+    // Read the live journal here, since another write can follow open().
+    var latestRevision = existingEp?.revision ?? 0;
+    final journal = await tx.overrides();
+    final identity = IdentityResolutionEngine(journal);
+    final root = snapshot.episode.resolvedSeriesId;
+    final members = {
+      for (final decision in journal)
+        if (decision.kind == IdentityOverrideKind.merge &&
+            decision.revertedAt == null &&
+            identity.resolveSeries(decision.fromSeriesId) == root)
+          decision.fromSeriesId,
+    };
+    for (final member in members) {
+      for (final row in await tx.episodes(member)) {
+        if (row.episodeKey == snapshot.episode.episodeKey) {
+          latestRevision = math.max(latestRevision, row.revision);
+        }
+      }
+    }
     final reportKey = _reportKeyFor(snapshot.source);
     final existingReports = await tx.pendingPlaybackReports(
       endpointId: snapshot.source.endpointId,
@@ -1193,7 +1233,7 @@ class MultiSourcePlaybackCoordinator {
         .firstOrNull;
     final nextRev = math.max(
           _lastCommittedRevision,
-          math.max(existingEp?.revision ?? 0, existingRep?.revision ?? 0),
+          math.max(latestRevision, existingRep?.revision ?? 0),
         ) +
         1;
     _lastCommittedRevision = nextRev;

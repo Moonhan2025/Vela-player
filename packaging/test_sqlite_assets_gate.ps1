@@ -28,6 +28,26 @@ try {
         Write-Output 'Rejected missing SQLite mapping'
     }
     Copy-Item -LiteralPath "$runnerDir/data/flutter_assets/NativeAssetsManifest.json" -Destination $assets -Force
+    $aot = "$fixture/data/app.so"
+    $exe = "$fixture/vela_desktop.exe"
+    # Emby/Jellyfin API paths are not local profile directories.
+    [IO.File]::WriteAllBytes($aot, [Text.Encoding]::UTF8.GetBytes('package:vela/main.dart /Users/ /Users/AuthenticateByName'))
+    foreach ($binary in $aot, $exe) {
+        $clean = [IO.File]::ReadAllBytes($binary)
+        foreach ($encoding in [Text.Encoding]::UTF8, [Text.Encoding]::Unicode) {
+            $profilePath = 'file:///' + [char]67 + ':/Users/TestUser/build/app.dart'
+            [IO.File]::WriteAllBytes($binary, [byte[]](@(1,0,2) + $encoding.GetBytes($profilePath)))
+            try {
+                Assert-RunnerPayload -Root $fixture
+                throw 'Accepted a binary containing a user profile path'
+            } catch {
+                if ($_.Exception.Message -notlike 'User profile path detected in *' -or
+                    $_.Exception.Message.Contains('TestUser')) { throw }
+                Write-Output "Rejected profile path in $(Split-Path $binary -Leaf) ($($encoding.WebName))"
+            }
+            [IO.File]::WriteAllBytes($binary, $clean)
+        }
+    }
     Invoke-PayloadHygiene -Root $fixture
     Assert-RunnerPayload -Root $fixture
     Write-Output 'PASS: verified Release SQLite asset after hygiene.'

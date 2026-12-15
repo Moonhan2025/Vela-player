@@ -299,6 +299,34 @@ void main() {
     expect(children, hasLength(2));
   });
 
+  test('managed startup respects config/.env source order', () async {
+    final dir = await _createFakeSidecarLayout();
+    addTearDown(() => dir.delete(recursive: true));
+    final config = await Directory(p.join(dir.path, 'config')).create();
+    await File(p.join(config.path, '.env')).writeAsString('SOURCE_ORDER=custom');
+    final process = _FakeProcess();
+    Map<String, String>? child;
+    final client = DanmuApiSidecarClient(
+      parentEnvironmentOverride: const {},
+      baseEndpoint: 'http://127.0.0.1:9321',
+      launcherPath: p.join(dir.path, 'start_danmu_api.ps1'),
+      httpClient: MockClient((_) async => http.Response('', 503)),
+      logSinkFactory: (_) => _MemoryLogSink(),
+      portOccupied: (_, _) async => false,
+      startupTimeout: const Duration(milliseconds: 20),
+      probePort: () async => false,
+      processStarter: (exe, args, {workingDirectory, environment,
+          includeParentEnvironment = true}) async {
+        child = environment;
+        return process;
+      },
+    );
+    addTearDown(client.dispose);
+    await client.ensureSidecarAvailable();
+    expect(child, isNotNull);
+    expect(child!.containsKey('SOURCE_ORDER'), isFalse);
+  });
+
   test('M4 full range uses OS allocation, rejects first IPv6 collision, then times out', () async {
     final dir = await _createFakeSidecarLayout();
     addTearDown(() => dir.delete(recursive: true));
@@ -306,6 +334,7 @@ void main() {
     String? selected;
     final process = _FakeProcess();
     final client = DanmuApiSidecarClient(
+      parentEnvironmentOverride: const {'SOURCE_ORDER': 'local'},
       baseEndpoint: 'http://127.0.0.1:9321',
       launcherPath: p.join(dir.path, 'start_danmu_api.ps1'),
       httpClient: MockClient((_) async => http.Response('', 503)),
@@ -320,6 +349,7 @@ void main() {
       probePort: () async => false,
       processStarter: (exe, args, {workingDirectory, environment,
           includeParentEnvironment = true}) async {
+        expect(environment?.containsKey('SOURCE_ORDER'), isFalse);
         selected = environment!['DANMU_API_PORT'];
         return process;
       },
@@ -556,6 +586,7 @@ void main() {
       expect(client.adminToken, matches(RegExp(r'^[0-9a-f]{64}$')));
 
       final env = capturedEnvs.single;
+      expect(env['SOURCE_ORDER'], 'animeko,dandan,douban,360,renren,hanjutv');
       expect(env['HTTP_PROXY'], '');
       expect(env['http_proxy'], '');
       expect(env['https_proxy'], '');

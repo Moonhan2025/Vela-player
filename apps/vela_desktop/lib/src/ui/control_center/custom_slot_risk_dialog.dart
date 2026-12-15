@@ -55,13 +55,15 @@ class CustomSlotRiskDialog extends StatelessWidget {
       shape: const RoundedRectangleBorder(
         borderRadius: VelaVisualTokensFlutterX.dialogRadius,
       ),
-      title: Text(title, style: const TextStyle(
-        color: kControlCenterWarning,
-        fontSize: VelaTypographyTokens.title,
-      )),
+      title: Text(
+        title,
+        style: controlCenterTextTheme(context).titleMedium!.copyWith(
+          color: kControlCenterWarning,
+        ),
+      ),
       content: Text(
         '$risk\n\n$reset 触发 R4 保护时会自动回退到原画（S0）。',
-        style: const TextStyle(fontSize: VelaTypographyTokens.body),
+        style: controlCenterTextTheme(context).bodyMedium,
       ),
       actions: [
         ControlCenterActionButton(

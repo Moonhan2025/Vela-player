@@ -193,6 +193,7 @@ void main() {
     final result = await outcome;
     expect(result.code, 0, reason: result.stderr);
     expect(await _version(target), 'new');
+    expect(await File(p.join(target.path, 'sqlite3.dll')).readAsString(), 'new');
     expect(await log.readAsString(), contains('Portable update installed (PID '));
     expect(await work.exists(), isFalse);
     expect(await _backups(sandbox), isEmpty);
@@ -283,6 +284,22 @@ void main() {
     lockingProcess.kill();
     await lockingProcess.exitCode;
   });
+
+  for (final unknown in [false, true]) {
+    test('portable preflight with legacy target and unknown entry = $unknown', () async {
+      await _makeApp(target, version: 'old', exe: _systemTool('where.exe'));
+      await File(p.join(target.path, 'sqlite3.dll')).delete();
+      final stage = await Directory(p.join(work.path, 'stage')).create();
+      await _makeApp(stage, version: 'new', exe: _systemTool('where.exe'));
+      if (unknown) {
+        await File(p.join(target.path, 'user.dll')).writeAsString('private');
+        await expectLater(_preparePortable(bridge(), work, stage), throwsFormatException);
+      } else {
+        await _preparePortable(bridge(), work, stage);
+      }
+      expect(await _version(target), 'old');
+    });
+  }
 
   test('preflight blocks a target containing a configured BYOR directory', () async {
     await _makeApp(target, version: 'old', exe: _systemTool('where.exe'));
@@ -419,6 +436,7 @@ Future<void> _makeApp(Directory folder, {required String version, File? exe}) as
     await exe.copy(binary.path);
   }
   await File(p.join(folder.path, 'vela_runtime.json')).writeAsString('{}');
+  await File(p.join(folder.path, 'sqlite3.dll')).writeAsString(version);
   final assets = await Directory(p.join(folder.path, 'data')).create();
   await File(p.join(assets.path, 'version')).writeAsString(version);
   if (version == 'old') {

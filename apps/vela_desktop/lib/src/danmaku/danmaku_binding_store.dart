@@ -24,10 +24,9 @@ import '../storage/library_recovery.dart';
 ///
 /// LRU eviction is delegated to [InMemoryDanmakuBindingCacheStore] so the
 /// on-disk file can never grow past `maxEntries` records. Corrupt or partially
-/// valid documents are tolerated: an unreadable file keeps whatever bindings
-/// were written while the load was in flight (it never wipes the cache) and
-/// individually malformed or expired records are dropped rather than failing
-/// the load.
+/// valid documents are tolerated. Cold-start reads preserve concurrent writes.
+/// Explicit reloads replace the snapshot, even if the file is missing or
+/// corrupt. Individually malformed or expired records are dropped.
 class DiskDanmakuBindingStore
     implements DanmakuBindingCacheStore, DanmakuSeriesBindingStore {
   DiskDanmakuBindingStore({
@@ -51,10 +50,11 @@ class DiskDanmakuBindingStore
   Future<void>? _closing;
 
   Future<T> _mutate<T>(Future<T> Function() action) {
-    if (repository == null) return action();
     if (_closing != null) return Future.error(StateError('Bindings closed'));
     final result = _mutations.then((_) async {
-      await load();
+      // Legacy writes register their pending temp file before _writeOnce
+      // awaits the cold read. Keep that ordering while serializing reloads.
+      if (repository != null) await load();
       return action();
     });
     _mutations = result.then<void>((_) {}, onError: (Object _) {});
@@ -107,6 +107,12 @@ class DiskDanmakuBindingStore
     _danmakuPreferences = Map.unmodifiable(_sanitizeDanmakuPreferences(preferences));
     await _persistDocumentMetaOnlyOrFull();
   });
+
+  /// The import transaction already wrote the merged document. Saving here
+  /// would overwrite the imported preferences with our pre-import snapshot.
+  void applyImportedSourceStates(List<DanmakuSourceStateEntry> states) {
+    _danmakuSourceStates = _sanitizeSourceStates(states);
+  }
 
   /// Persists per-source enable/disable states (`danmakuSourceStates`),
   /// stripping invalid or risky entries.
@@ -198,6 +204,21 @@ class DiskDanmakuBindingStore
   /// await from the controller before the first auto-load.
   Future<void> load() => _loadFuture ??= _loadFromDisk();
 
+  /// Bypass both the one-shot load and DesktopLibrary's ready future.
+  Future<void> reload() => _mutate(() async {
+    if (!persistToDisk && repository == null) return;
+    await _loadFuture;
+    await _pendingWrite;
+    await _loadFromDisk(replace: true);
+  });
+
+  void _resetMetadata() {
+    _danmakuPreferences = null;
+    _danmakuSourceStates = const [];
+    _directTargets.clear();
+    _identityIndex.clear();
+  }
+
   /// Starts the one-shot disk read without blocking the caller, so a cold
   /// start never waits on disk before showing local danmaku.
   void warmUp() {
@@ -214,7 +235,7 @@ class DiskDanmakuBindingStore
     for (final b in _memory.exportAllSeries()) b.seriesKey.trim().toLowerCase(): b,
   };
 
-  Future<void> _loadFromDisk() async {
+  Future<void> _loadFromDisk({bool replace = false}) async {
     if (repository case final repo?) {
       final saved = await repo.readSnapshot((v) async => (
         episodes: await v.episodeBindings(),
@@ -223,6 +244,7 @@ class DiskDanmakuBindingStore
             ? await (v as BindingEvidenceView).bindingEvidence() : const <HistoryRow>[],
       ));
       final metaDoc = await _fileStore.read(sweepTemp: false);
+      if (replace) _resetMetadata();
       final prefs = metaDoc?['danmakuPreferences'];
       if (prefs is Map<String, Object?>) {
         _danmakuPreferences ??= Map.unmodifiable(_sanitizeDanmakuPreferences(prefs));
@@ -247,6 +269,11 @@ class DiskDanmakuBindingStore
       try {
         // A write waiting for this initial load owns the existing temp file.
         final decoded = await _fileStore.read(sweepTemp: _pendingWrite == null);
+        if (replace) {
+          _resetMetadata();
+          _memory.importAll(const []);
+          _memory.importAllSeries(const []);
+        }
         if (decoded != null) {
           final preferences = decoded['danmakuPreferences'];
           if (preferences is Map<String, Object?>) {
@@ -310,11 +337,8 @@ class DiskDanmakuBindingStore
           }
         }
       } catch (_) {
-        // A corrupt bindings document must never block danmaku auto-load, and
-        // it must not wipe the cache either: nothing writes to `_memory`
-        // before `importAll`, so a concurrent `put` / `remove` that landed
-        // during the read survives untouched (an old snapshot must never
-        // resurrect an entry the caller just removed).
+        // A malformed record must never block auto-load. Never roll back to
+        // an old snapshot over writes made during the initial read.
       }
     }
     _loaded = true;

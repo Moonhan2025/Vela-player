@@ -9,6 +9,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
 import 'package:vela_desktop/src/app/app_settings_store.dart';
+import 'package:vela_desktop/src/app/vela_player_controller.dart';
+import 'package:vela_desktop/src/ui/update_notice.dart';
 import 'package:vela_desktop/src/app/release_update_check.dart';
 import 'package:vela_desktop/src/quality/enhancement_downloader.dart';
 import 'package:vela_desktop/src/quality/windows_proxy_resolver.dart';
@@ -24,7 +26,59 @@ final _package = utf8.encode('fixture installer');
 final _digest = sha256.convert(_package).toString();
 final _wrongDigest = sha256.convert([0]).toString();
 
+class _NoticePlayer extends ChangeNotifier implements VelaPlayerController {
+  _NoticePlayer(this.selfUpdate);
+
+  @override
+  final VelaSelfUpdateController selfUpdate;
+  @override
+  final ValueNotifier<MediaOpeningState> openingMediaNotifier = ValueNotifier(const MediaOpeningState());
+  @override
+  bool mediaVisible = true;
+  @override
+  WindowStateSnapshot get windowState => const WindowStateSnapshot();
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 void main() {
+  testWidgets('session checks once, waits for idle, and remembers later', (tester) async {
+    final player = (await tester.runAsync(() async {
+      final sandbox = await _sandbox();
+      final controller = await _controller(sandbox,
+          release: _release(Uri.parse('https://example.invalid/')));
+      await controller.load();
+      return _NoticePlayer(controller);
+    }))!;
+    addTearDown(player.dispose);
+    addTearDown(player.openingMediaNotifier.dispose);
+    Widget app() => MaterialApp(home: Scaffold(body: WorkspaceUpdateNotice(
+      controller: player, autoCheck: true, obscured: false, preview: false,
+      dismissPreview: () {}, onSettings: () {},
+    )));
+    await tester.pumpWidget(app());
+    await tester.pump(const Duration(seconds: 5));
+    expect(player.selfUpdate.progress.value.phase, UpdatePhase.idle);
+    await tester.pump(const Duration(seconds: 2));
+    // The settings store was loaded in runAsync and its completion crosses zones.
+    for (var i = 0; i < 10 &&
+        player.selfUpdate.progress.value.phase == UpdatePhase.checking; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 5)));
+      await tester.pump();
+    }
+    await tester.pumpAndSettle();
+    expect(player.selfUpdate.progress.value.phase, UpdatePhase.available);
+    expect(find.text('立即更新'), findsNothing);
+    player.mediaVisible = false;
+    await tester.pumpWidget(app());
+    await tester.pumpAndSettle();
+    expect(find.text('立即更新'), findsOneWidget);
+    await tester.tap(find.text('稍后'));
+    await tester.pumpWidget(app());
+    await tester.pump(const Duration(seconds: 10));
+    expect(find.text('立即更新'), findsNothing);
+  });
+
   testWidgets('saved UI mirror routes only payloads, retries restore progress, direct bypasses mirrors', (tester) async {
     final store = AppSettingsStore(persistToDisk: false);
     final seen = <Uri>[];
@@ -171,6 +225,38 @@ void main() {
       expect(server.requests, isEmpty);
     }, _DirectHttpOverrides()),
   );
+
+  for (final interrupted in [false, true]) {
+    test('one click only restarts when still idle after verification, interrupted=$interrupted', () =>
+        HttpOverrides.runWithHttpOverrides(() async {
+      final sandbox = await _sandbox();
+      final executable = await _target(sandbox, installer: true);
+      final server = await _releaseServer('$_digest  $_assetName');
+      final events = <String>[];
+      var idle = true;
+      final controller = VelaSelfUpdateController(
+        settings: AppSettingsStore(persistToDisk: false),
+        checker: _FixtureChecker(_release(server.base)),
+        windows: _RecordingInstaller(dataRoot: p.join(sandbox.path, 'VelaData'),
+          executablePath: executable.path, events: events),
+        beforeShutdown: () async { idle = !interrupted; },
+        shutdownPlayback: () async { events.add('shutdown'); },
+        exitApplication: () => events.add('exit'),
+      );
+      addTearDown(controller.dispose);
+      await controller.check();
+      expect(server.requests, isEmpty);
+      await controller.updateNow(mayRestart: () => idle);
+      expect(server.requests, ['/sums', '/package']);
+      expect(controller.progress.value.actualSha256, _digest);
+      if (interrupted) {
+        expect(events, isEmpty);
+        expect(controller.progress.value.phase, UpdatePhase.readyToApply);
+      } else {
+        expect(events, ['shutdown', 'detached', 'exit']);
+      }
+    }, _DirectHttpOverrides()));
+  }
 
   test('verified online download reuses streaming downloader and reports each phase', () =>
     HttpOverrides.runWithHttpOverrides(() async {
@@ -327,7 +413,6 @@ New-Item -ItemType Junction -Path $Path -Target $Target | Out-Null
     await sums.writeAsString('$_digest *vela-setup.exe');
     await controller.importPackage(installer.path);
     expect(controller.progress.value.phase, UpdatePhase.readyToApply);
-    expect(controller.needsLocalConfirmation, isFalse);
   });
 
   test('local ZIP selection stages a private verified copy', () async {
@@ -349,26 +434,27 @@ New-Item -ItemType Junction -Path $Path -Target $Target | Out-Null
     expect(windows.stagedBytes, _package);
     expect(controller.progress.value.phase, UpdatePhase.readyToApply);
     expect(controller.progress.value.installMode, UpdateInstallMode.portable);
-    expect(controller.needsLocalConfirmation, isFalse);
     expect(await zip.readAsBytes(), _package);
   });
 
-  test('a local package without a manifest digest cannot apply even after confirmation', () async {
+  test('missing or unrelated local checksums block staging until retry', () async {
     final sandbox = await _sandbox();
     final controller = await _controller(sandbox);
     final installer = await File(p.join(sandbox.path, 'Vela-Setup.exe')).writeAsBytes(_package);
     await controller.importPackage(installer.path);
-    expect(controller.progress.value.phase, UpdatePhase.readyToApply);
-    expect(controller.progress.value.actualSha256, _digest);
-    expect(controller.progress.value.expectedSha256, isNull);
-    expect(controller.needsLocalConfirmation, isTrue);
-
-    await controller.apply();
-    await controller.apply(confirmedSha256: _wrongDigest);
-    expect(controller.progress.value.phase, UpdatePhase.readyToApply);
-
-    await controller.apply(confirmedSha256: _digest);
+    expect(controller.progress.value.phase, UpdatePhase.failed);
     expect(controller.progress.value.errorCode, 'missingDigest');
+    expect(controller.progress.value.actualSha256, isNull);
+    expect(controller.progress.value.expectedSha256, isNull);
+    await controller.apply();
+    final sums = File(p.join(sandbox.path, 'SHA256SUMS.txt'));
+    await sums.writeAsString('$_digest  unrelated.exe');
+    await controller.retry();
+    expect(controller.progress.value.errorCode, 'missingDigest');
+    await sums.writeAsString('$_digest  Vela-Setup.exe');
+    await controller.retry();
+    expect(controller.progress.value.phase, UpdatePhase.readyToApply);
+    expect(controller.progress.value.expectedSha256, _digest);
   });
 
   test('installer startup failure redacts quoted spaced paths and credentials before storage', () async {

@@ -28,7 +28,7 @@ class CustomTitleBar extends StatefulWidget {
 
   final VelaPlayerController controller;
 
-  /// Injectable for tests; defaults to the real GitHub release lookup.
+  /// Optional lookup for standalone title bars.
   final ReleaseUpdateChecker? updateChecker;
 
   /// Invoked when the empty part of the title strip is clicked (not a button,
@@ -44,38 +44,19 @@ class CustomTitleBar extends StatefulWidget {
 }
 
 class _CustomTitleBarState extends State<CustomTitleBar> {
-  ReleaseUpdateChecker? _ownedChecker;
+  // The workspace shell owns the session check. Standalone title bars
+  // may still receive an explicit checker, e.g. in component tests.
   VelaReleaseInfo? _release;
-  bool _noticeShown = false;
 
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) {
-        unawaited(_checkForUpdate());
-      }
-    });
-  }
-
-  @override
-  void dispose() {
-    _ownedChecker?.close();
-    super.dispose();
-  }
-
-  /// Non-blocking: startup continues while the single HTTPS request runs.
-  Future<void> _checkForUpdate() async {
-    final checker =
-        widget.updateChecker ?? (_ownedChecker = ReleaseUpdateChecker());
-    final release = await checker.checkForUpdate();
-    if (!mounted || release == null) return;
-    setState(() => _release = release);
-    if (_noticeShown || widget.controller.mediaVisible) return;
-    _noticeShown = true;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _showUpdateNotice(release);
-    });
+    final checker = widget.updateChecker;
+    if (checker != null) {
+      unawaited(checker.checkForUpdate().then((release) {
+        if (mounted) setState(() => _release = release);
+      }));
+    }
   }
 
   void _showUpdateNotice(VelaReleaseInfo release) {

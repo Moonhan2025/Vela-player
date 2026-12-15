@@ -113,6 +113,19 @@ void main() {
     ));
     await tester.pump();
     expect(find.text('[warn] demux: visible log'), findsOneWidget);
+    backend.logs.add(BackendLogEntry(
+      level: BackendLogLevel.warn,
+      prefix: 'demux',
+      message: 'Authorization: Basic dTpw https://private.invalid/video',
+      timestamp: DateTime.utc(2026),
+    ));
+    await tester.pump();
+    expect(find.textContaining('dTpw'), findsNothing);
+    expect(find.textContaining('private.invalid'), findsNothing);
+    expect(find.textContaining('<redacted>'), findsOneWidget);
+    final report = controller.formatDiagnosticsReport(60);
+    expect(report, isNot(contains('dTpw')));
+    expect(report, isNot(contains('private.invalid')));
     expect(builds, beforeLog);
     await tester.pumpWidget(const SizedBox.shrink());
   });

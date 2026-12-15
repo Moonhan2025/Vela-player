@@ -107,6 +107,16 @@ class SemanticVersion implements Comparable<SemanticVersion> {
   int get hashCode => Object.hash(major, minor, patch, prerelease);
 }
 
+String _releaseSummary(Object? body) {
+  if (body is! String) return '';
+  final lines = body.split('\n').map((s) => s.trim())
+      .where((s) => s.isNotEmpty && !s.startsWith('#') &&
+          !s.startsWith('<') && !s.contains('://') && !s.startsWith('```'))
+      .map((s) => s.replaceFirst(RegExp(r'^[-*+]\s+'), '').replaceAll('**', ''))
+      .take(2).join(' · ');
+  return String.fromCharCodes(lines.runes.take(120));
+}
+
 /// A published release that is newer than the running build.
 class VelaReleaseInfo {
   const VelaReleaseInfo({
@@ -117,6 +127,7 @@ class VelaReleaseInfo {
     this.portable,
     this.checksums,
     this.isPrerelease = false,
+    this.summary = '',
   });
 
   final String tagName;
@@ -128,6 +139,7 @@ class VelaReleaseInfo {
   final VelaReleaseAsset? portable;
   final VelaReleaseAsset? checksums;
   final bool isPrerelease;
+  final String summary;
 
   VelaReleaseAsset? packageFor(UpdateInstallMode mode) =>
       mode == UpdateInstallMode.installer ? installer : portable;
@@ -288,6 +300,7 @@ class ReleaseUpdateChecker {
       version: version,
       htmlUrl: htmlUrl.trim(),
       isPrerelease: prerelease,
+      summary: _releaseSummary(entry['body']),
       installer: _selectAsset(parsed, '.exe', 'setup'),
       portable: _selectAsset(parsed, '.zip', 'portable'),
       checksums: parsed.where(

@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:vela_core/vela_core.dart';
 import 'package:vela_desktop/src/media/local_library/library_cover_resolver.dart';
 import 'package:vela_desktop/src/ui/appearance_tokens_ext.dart';
+import 'package:vela_desktop/src/ui/episode_groups.dart';
 import 'package:vela_desktop/src/ui/vela_poster_card.dart';
 import 'package:vela_desktop/src/ui/workspace/workspace.dart';
 
@@ -197,6 +198,59 @@ List<WorkspaceSourceEndpointModel> _sampleEndpoints() {
 }
 
 void main() {
+  testWidgets('season picker keeps original indices and opens the playing season', (tester) async {
+    final labels = <String>[
+      for (final (season, size) in [25, 12, 22, 24].indexed)
+        for (var i = 0; i < size; i++) EpisodeGroups.label('BD', season: season + 1),
+      EpisodeGroups.label('SP', special: true),
+      EpisodeGroups.label('小剧场', special: true),
+      EpisodeGroups.label('NCOP', special: true),
+    ];
+    int? played;
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: EpisodeGroups(
+      labels: labels, current: 30, builder: (indices) => TextButton(
+        onPressed: () => played = indices.first, child: Text('${indices.first} / ${indices.length}')),
+    ))));
+    await tester.pumpAndSettle();
+    expect(find.text('25 / 12'), findsOneWidget);
+    for (final (label, index, count) in [('第四季',59,24),('特典',83,1),('小剧场',84,1),('其他',85,1)]) {
+      await tester.tap(find.text(label));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('$index / $count'));
+      expect(played, index);
+    }
+  });
+
+  testWidgets('season switch keeps the episode key and separates extras', (tester) async {
+    final base = _sampleDrawerModel();
+    final model = WorkspaceDrawerModel(seriesCanonicalId: 'root', title: '作品',
+      subtitle: '4 季', primaryActionLabel: '播放', primaryAction: base.primaryAction,
+      episodes: [
+        for (final i in [1,2,3,4]) WorkspaceDrawerEpisodeModel(
+          episodeKey: 's0${i}e01', title: '篇章$i', seasonNumber: i, episodeNumber: 1,
+          isCurrent: i == 2, sources: base.episodes.last.sources),
+        WorkspaceDrawerEpisodeModel(episodeKey: 'sp_a', title: '特典 SP1'),
+      ]);
+    String? played;
+    await tester.pumpWidget(MaterialApp(home: VelaAppearanceScope(
+      tokens: VelaVisualTokens.fromPreferences(AppearancePreferences.defaults),
+      child: Scaffold(body: Stack(children: [WorkspaceSeriesDrawer(isOpen: true,
+        model: model, onClose: () {}, onPrimaryPlay: (_) {},
+        onPlayEpisode: (ep) => played = ep.episodeKey)])))));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('workspace-drawer-episode-s01e01')), findsNothing);
+    expect(find.byKey(const ValueKey('workspace-drawer-episode-s02e01')), findsOneWidget);
+    await tester.tap(find.text('第四季'));
+    await tester.pumpAndSettle();
+    final tile = find.byKey(const ValueKey('workspace-drawer-episode-s04e01'));
+    await tester.ensureVisible(tile);
+    await tester.tap(tile);
+    expect(played, 's04e01');
+    await tester.tap(find.text('特典'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('workspace-drawer-episode-sp_a')), findsOneWidget);
+  });
+
   testWidgets('SeriesDrawer anti-click-through: scrim blocks taps while open AND during close animation', (
     tester,
   ) async {

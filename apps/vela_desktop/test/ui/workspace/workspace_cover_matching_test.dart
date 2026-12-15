@@ -218,6 +218,246 @@ void main() {
     );
   }
 
+  test('series titles, seasons and animation movie types follow catalog evidence', () async {
+    final h = await createHarness(searchClient: _FakeBangumiSearchClient((_) async => []),
+      coverHttpClient: MockClient((_) async => http.Response('', 404)), allowRemoteCoverFetch: false);
+    addTearDown(() async { h.shell.dispose(); h.controller.dispose(); await h.repo.close(); });
+    final now = DateTime.utc(2026);
+    await h.repo.m4Transaction((tx) async {
+      await tx.putEndpoint(MediaSourceEndpoint(endpointId: 'local', displayName: 'local',
+        kind: MediaSourceKind.localFile, baseUri: Uri.directory(tempRoot.path)));
+      for (final (id, title, path) in [
+        ('multi','远航 第二季','远航/第一季'),
+        ('spin','远航 黎明','远航/剧场版'),
+        ('film','飞行','飞行'),
+        ('only','飞行 第二季','飞行/第二季'),
+      ]) {
+        await tx.putSeries(LibrarySeriesRecord(canonicalId: id, displayTitle: title, createdAt: now, updatedAt: now));
+        for (final season in id == 'multi' ? [1,2,3] : [id == 'only' ? 2 : 0]) {
+          final key = season == 0 ? 'movie-$id' : 's0${season}e01';
+          await tx.putEpisode(LibraryEpisodeRecord(seriesCanonicalId: id, episodeKey: key,
+            title: title, episodeNumber: season == 0 ? null : 1, seasonNumber: season == 0 ? null : season, updatedAt: now));
+          await tx.putSourceItem(SourceItemRef(endpointId: 'local', providerItemId: '$id-$key',
+            kind: MediaSourceKind.localFile, seriesCanonicalId: id, episodeKey: key,
+            locator: '${tempRoot.path}/动漫/$path/$key.mkv'));
+        }
+      }
+    });
+    await h.shell.refresh();
+    final cards = {for(final card in h.shell.libraryItems) card.canonicalId: card};
+    expect(cards['multi']!.title, '远航');
+    expect(cards['multi']!.librarySubtitle, '3 季 · 3 集');
+    expect(cards['spin']!.librarySubtitle, '剧场版');
+    expect(cards['film']!.librarySubtitle, '动画电影');
+    expect(cards['only']!.title, '飞行 第二季');
+    expect(cards['only']!.librarySubtitle, '共 1 集');
+    final key = LogicalEpisodeKey('multi', 's02e01');
+    final library = h.controller.workspaceLibrary;
+    await library.recordOpened(key, now);
+    await _pumpUntil(() => h.shell.continueItems.isNotEmpty);
+    expect(h.shell.continueItems.single.action.episode?.episodeKey, 's02e01');
+    expect((await h.shell.historyRows()).single.detail, '第 2 季 · 第 1 集');
+    await h.repo.catalogTransaction((tx) => tx.commitProgress(ProgressCommit(
+      episode: key, positionMs: 41000, durationMs: 1200000, watchedMs: 41000,
+      revision: 1, updatedAt: now)));
+    library.progressCommitted(key);
+    await _pumpUntil(() => h.shell.continueItems.isNotEmpty);
+    expect(h.shell.continueItems.single.action.episode?.episodeKey, 's02e01');
+    expect(h.shell.heroItems.first.seriesCanonicalId, 'multi');
+    await library.recordOpened(LogicalEpisodeKey('multi','s03e01'), now.add(const Duration(seconds: 1)));
+    final history = await h.shell.historyRows();
+    expect(history.map((e) => e.detail), ['第 3 季 · 第 1 集','第 2 季 · 第 1 集']);
+    await _pumpUntil(() => h.shell.continueItems.single.action.episode?.episodeKey == 's03e01');
+    expect((await library.resolveSeriesAction('multi')).episode?.episodeKey, 's03e01');
+    await library.recordOpened(LogicalEpisodeKey('film','movie-film'), now.add(const Duration(seconds: 2)));
+    await _pumpUntil(() => h.shell.heroItems.first.seriesCanonicalId == 'film');
+    expect(h.shell.continueItems.first.seriesCanonicalId, 'film');
+    await h.shell.refresh();
+    expect(h.shell.continueItems.first.seriesCanonicalId, 'film');
+    expect((await library.resolveSeriesAction('film')).showInContinueWatching, isTrue);
+  });
+
+  test('same-season chapter siblings only merge on complete official evidence', () async {
+    const title = '奇幻故事';
+    final h = await createHarness(searchClient: _FakeBangumiSearchClient((q) async =>
+        q == title ? const [BangumiSubjectCandidate(id: 987, name: 'Saga Season 2',
+          nameCn: '奇幻故事 第二季')] : []),
+        coverHttpClient: MockClient((_) async => http.Response('', 404)));
+    addTearDown(() async {
+      h.shell.dispose();
+      h.controller.dispose();
+      await h.repo.close();
+    });
+    var offline = true;
+    h.controller.workspaceLibrary.episodeLookupOverride = (id) async {
+      if (offline) throw const HttpException('unavailable');
+      return {
+        1: '开端 一', 2: '开端 二', 3: '转折 一', 4: '转折 二', 5: '结局 一', 6: '结局 二',
+      };
+    };
+    final now = DateTime.utc(2026);
+    await h.repo.m4Transaction((tx) async {
+      await tx.putEndpoint(MediaSourceEndpoint(endpointId: 'local', displayName: 'local',
+        kind: MediaSourceKind.localFile, protocol: MediaSourceProtocol.localDirectory,
+        baseUri: Uri.directory(tempRoot.path)));
+      for (final (index, chapter) in ['开端', '转折', '结局'].indexed) {
+        final id = 'local_series_$index';
+        await tx.putSeries(LibrarySeriesRecord(canonicalId: id, displayTitle: '开端.$chapter',
+            createdAt: now, updatedAt: now));
+        for (final n in [1, 2]) {
+          final key = 's01e0$n';
+          await tx.putEpisode(LibraryEpisodeRecord(seriesCanonicalId: id, episodeKey: key,
+            title: '$chapter $n', episodeNumber: n, seasonNumber: 1,
+            lastPositionMs: (index + 1) * 100, durationMs: 5000, updatedAt: now));
+          await tx.putSourceItem(SourceItemRef(endpointId: 'local', providerItemId: '$id-$n',
+            kind: MediaSourceKind.localFile, seriesCanonicalId: id, episodeKey: key,
+            locator: '${tempRoot.path}/$title/开端.$chapter/[Team] Story 0$n [BD].mkv'));
+        }
+      }
+    });
+    await h.shell.refresh();
+    await _pumpUntil(() => !h.shell.hasPendingMedia);
+    expect(h.shell.libraryItems, hasLength(3));
+    offline = false;
+    await h.shell.refresh();
+    await _pumpUntil(() => !h.shell.hasPendingMedia);
+    expect(h.shell.libraryItems, hasLength(1));
+    final episodes = await h.repo.readM4Snapshot((v) => v.allEpisodes());
+    expect(episodes.map((e) => e.episodeKey), unorderedEquals(
+      [for (var n = 1; n <= 6; n++) 's02e0$n']));
+    expect(episodes.map((e) => e.lastPositionMs), unorderedEquals([100,100,200,200,300,300]));
+  });
+
+  test('later cour uses sort ranges and single movie uses release subtitle', () async {
+    final h = await createHarness(searchClient: _FakeBangumiSearchClient((q) async =>
+        q.contains('Story') ? const [
+          BangumiSubjectCandidate(id: 41, name: 'Story', nameCn: '故事 第四季'),
+          BangumiSubjectCandidate(id: 42, name: 'Story Part 2', nameCn: '故事 第四季 第2部分'),
+          BangumiSubjectCandidate(id: 43, name: 'Story Part 3', nameCn: '故事 第四季 第3部分'),
+        ] : const [BangumiSubjectCandidate(id: 44, name: 'Movie', nameCn: '电影 奇妙故事！新开始')]),
+        coverHttpClient: MockClient((_) async => http.Response('', 404)));
+    addTearDown(() async {
+      h.shell.dispose();
+      h.controller.dispose();
+      await h.repo.close();
+    });
+    h.controller.workspaceLibrary.episodeLookupOverride = (id) async =>
+      {for (int n = 1; n <= 12; n++) (id - 41) * 12 + n: 'ep'};
+    final now = DateTime.utc(2026);
+    await h.repo.m4Transaction((tx) async {
+      await tx.putEndpoint(MediaSourceEndpoint(endpointId: 'local', displayName: 'local',
+          kind: MediaSourceKind.localFile, baseUri: Uri.directory(tempRoot.path)));
+      for (final id in ['series','movie']) {
+        await tx.putSeries(LibrarySeriesRecord(canonicalId: id,
+            displayTitle: id == 'series' ? '故事' : 'Magic Adventure Movie',
+            createdAt: now, updatedAt: now));
+        for (final n in id == 'series' ? [25,26] : [1]) {
+          final key = id == 'series' ? 's04e$n' : 'ep_movie';
+          final file = id == 'series' ? '故事/第四季/下半部分/Story $n.mkv' :
+              '奇妙故事/剧场版/新开始/[Release]/Magic Adventure Movie.mkv';
+          await tx.putEpisode(LibraryEpisodeRecord(seriesCanonicalId: id, episodeKey: key,
+              seasonNumber: id == 'series' ? 4 : null, title: key, updatedAt: now));
+          await tx.putSourceItem(SourceItemRef(endpointId: 'local', providerItemId: key,
+              kind: MediaSourceKind.localFile, seriesCanonicalId: id, episodeKey: key,
+              locator: '${tempRoot.path}/$file'));
+        }
+      }
+    });
+    await h.shell.refresh();
+    await _pumpUntil(() => !h.shell.hasPendingMedia);
+    final rows = await h.repo.readM4Snapshot((v) => v.series());
+    expect(rows.map((e) => e.externalIds['bangumi']), unorderedEquals(['43','44']));
+  });
+
+  test('legacy common poster upgrades to unscaled original without an episode frame', () async {
+    const url = 'https://lain.bgm.tv/r/400/pic/cover/l/ab/cd/47_pic.jpg';
+    final bytes = await _encodeSolidPngBytes(849, 1199, const ui.Color(0xff005588));
+    final decoder = _FakeFrameDecoder(framesBySecond: {});
+    final h = await createHarness(searchClient: _FakeBangumiSearchClient((_) async => []),
+      coverHttpClient: MockClient((req) async {
+        expect(req.url.path, '/pic/cover/l/ab/cd/47_pic.jpg');
+        return http.Response.bytes(bytes, 200);
+      }), frameDecoder: decoder, allowFrameExtraction: true);
+    addTearDown(() async {
+      h.shell.dispose();
+      h.controller.dispose();
+      await h.repo.close();
+    });
+    final now = DateTime.utc(2026);
+    await h.repo.m4Transaction((tx) async {
+      await tx.putSeries(LibrarySeriesRecord(canonicalId: 'series',
+        displayTitle: 'Example', coverUri: url, externalIds: {'bangumi':'47'},
+        createdAt: now, updatedAt: now));
+    });
+    await h.shell.refresh();
+    await _pumpUntil(() => !h.shell.hasPendingMedia);
+    final hero = h.shell.heroItems.single;
+    expect(hero.highResPosterFile, isNotNull);
+    expect(await hero.highResPosterFile!.readAsBytes(), bytes);
+    expect(hero.switcherThumbFile, hero.highResPosterFile);
+    expect(decoder.openCalls, 0);
+  });
+
+  test('numbered films use the first poster without sharing a subject ID', () async {
+    final h = await createHarness(searchClient: _FakeBangumiSearchClient((q) async =>
+        q == '系列电影' ? [for (final (n, name) in ['Ⅰ','Ⅱ','Ⅲ'].indexed)
+        BangumiSubjectCandidate(id: n+1, name: 'Film Part ${n+1}',
+          nameCn: '系列电影〈$name 旅途〉', episodeCount: 1,
+          coverUrl: 'https://images.example/${n+1}.jpg')] : []),
+        coverHttpClient: MockClient((_) async => http.Response('', 404)));
+    addTearDown(() async {
+      h.shell.dispose();
+      h.controller.dispose();
+      await h.repo.close();
+    });
+    final now = DateTime.utc(2026);
+    await h.repo.m4Transaction((tx) async {
+      await tx.putEndpoint(MediaSourceEndpoint(endpointId: 'local', displayName: 'local',
+        kind: MediaSourceKind.localFile, baseUri: Uri.directory(tempRoot.path)));
+      await tx.putSeries(LibrarySeriesRecord(canonicalId: 'films',
+        displayTitle: '系列电影', createdAt: now, updatedAt: now));
+      for (final n in [1,2,3]) {
+        await tx.putSourceItem(SourceItemRef(endpointId: 'local', providerItemId: 'movie$n',
+          kind: MediaSourceKind.localFile, seriesCanonicalId: 'films', episodeKey: 's01e0$n',
+          locator: '${tempRoot.path}/系列电影/Adventure 0$n.mkv'));
+      }
+    });
+    await h.shell.refresh();
+    await _pumpUntil(() => !h.shell.hasPendingMedia);
+    final row = await h.repo.readM4Snapshot((v) async => (await v.series()).single);
+    expect(row.externalIds['bangumi'], isNull);
+    expect(row.coverUri, 'https://images.example/1.jpg');
+    expect(row.displayTitle, '系列电影');
+  });
+
+  test('an unqualified franchise search cannot replace a distinctive release', () async {
+    final h = await createHarness(searchClient: _FakeBangumiSearchClient((q) async =>
+        q == 'Mobile Suit Gundam GQuuuuuuX' ? const [
+          BangumiSubjectCandidate(id: 2, name: 'Mobile Suit Gundam GQuuuuuuX',
+              nameCn: '机动战士高达 GQuuuuuuX')] : const [
+          BangumiSubjectCandidate(id: 1, name: 'Mobile Suit Gundam', nameCn: '机动战士高达')]),
+      coverHttpClient: MockClient((_) async => http.Response('', 404)));
+    addTearDown(() async {
+      h.shell.dispose();
+      h.controller.dispose();
+      await h.repo.close();
+    });
+    final now = DateTime.utc(2026);
+    await h.repo.m4Transaction((tx) async {
+      await tx.putEndpoint(MediaSourceEndpoint(endpointId: 'disk',
+          displayName: 'local', kind: MediaSourceKind.localFile, baseUri: Uri.directory(tempRoot.path)));
+      await tx.putSeries(LibrarySeriesRecord(canonicalId: 'g', displayTitle: '机动战士高达 GQuuuuuuX',
+        createdAt: now, updatedAt: now));
+      await tx.putSourceItem(SourceItemRef(endpointId: 'disk', providerItemId: 'release',
+          seriesCanonicalId: 'g', episodeKey: 's01e01', kind: MediaSourceKind.localFile,
+          locator: '${tempRoot.path}/机动战士高达 GQuuuuuuX/Mobile Suit Gundam GQuuuuuuX - 01.mkv'));
+    });
+    await h.shell.refresh();
+    await _pumpUntil(() => !h.shell.hasPendingMedia);
+    final row = await h.repo.readM4Snapshot((v) async => (await v.series()).single);
+    expect(row.externalIds['bangumi'], '2');
+  });
+
   test('post-frame repair replaces stale IDs, never uses a short folder as a probe', () async {
     final search = _FakeBangumiSearchClient((_) async => const [
       BangumiSubjectCandidate(id: 1, name: 'R-1', nameCn: 'Wrong'),
@@ -297,6 +537,36 @@ void main() {
     final row = await h.repo.readM4Snapshot((v) async => (await v.series()).single);
     expect(row.externalIds['bangumi'], '515880', reason: search.queries.toString());
     expect(h.shell.continueItems.single.thumbnailFile, isNull);
+  });
+
+  test('recent opens cannot displace the recent additions shelf from poster loading', () async {
+    final h = await createHarness(
+      searchClient: _FakeBangumiSearchClient((_) async => []),
+      coverHttpClient: MockClient((_) async => http.Response('', 404)),
+      allowRemoteCoverFetch: false,
+    );
+    addTearDown(() async { h.shell.dispose(); h.controller.dispose(); await h.repo.close(); });
+    final now = DateTime.utc(2026);
+    final poster = File(p.join(tempRoot.path, 'new.png'));
+    await poster.writeAsBytes(await _encodeSolidPngBytes(120, 180, const ui.Color(0xff2299aa)));
+    await h.repo.m4Transaction((tx) async {
+      for (var i = 0; i < 15; i++) {
+        await tx.putSeries(LibrarySeriesRecord(
+          canonicalId: 'show$i', displayTitle: 'Show $i',
+          createdAt: now.add(Duration(minutes: i)), updatedAt: now, coverUri: poster.path,
+        ));
+        await tx.putEpisode(LibraryEpisodeRecord(seriesCanonicalId: 'show$i', episodeKey: 'ep-1',
+            title: 'Episode', episodeNumber: 1, updatedAt: now));
+      }
+    });
+    for (var i = 0; i < 14; i++) {
+      await h.controller.workspaceLibrary.recordOpened(
+          LogicalEpisodeKey('show$i', 'ep-1'), now.add(Duration(hours: i + 1)));
+    }
+    await h.shell.refresh();
+    await _pumpUntil(() => !h.shell.hasPendingMedia);
+    expect(h.shell.libraryItems.last.canonicalId, 'show14');
+    expect(h.shell.libraryItems.last.posterFile?.path, poster.path);
   });
 
   test('portrait and wide art outrank newer placeholders with distinct previews', () async {
@@ -407,7 +677,7 @@ void main() {
   });
 
   test(
-    'backfills Bangumi poster for local scan series with null coverUri without overwriting progress or preferences, and separates posterFile vs thumbnailFile across all surfaces',
+    'backfills Bangumi poster for local scan series with null coverUri without overwriting progress or preferences, and uses a frame only in cinema mode',
     () async {
       const bangumiPosterUrl = 'https://lain.bgm.tv/pic/cover/c/frieren_400600.jpg';
       final posterBytes = await _encodeSolidPngBytes(
@@ -443,8 +713,8 @@ void main() {
 
       final frameDecoder = _FakeFrameDecoder(
         framesBySecond: {
-          6 * 60: _solidRgba(320, 180, 90, 160, 220)
-            ..setAll(320 * 90 * 4, _solidRgba(320, 90, 20, 30, 50)),
+          6 * 60: _solidRgba(960, 540, 90, 160, 220)
+            ..setAll(960 * 270 * 4, _solidRgba(960, 270, 20, 30, 50)),
         },
       );
 
@@ -461,6 +731,7 @@ void main() {
         await h.repo.close();
       });
 
+      await h.shell.appearanceStore.setHomeLayoutMode(HomeLayoutMode.cinemaFocus);
       final now = DateTime.utc(2026, 12, 10, 8);
       await h.repo.catalogTransaction((tx) async {
         await tx.putEndpoint(
@@ -516,43 +787,35 @@ void main() {
         final lib = h.shell.libraryItems.firstOrNull;
         final cont = h.shell.continueItems.firstOrNull;
         return lib?.posterFile != null &&
-            lib?.fallbackThumbnailFile != null &&
-            cont?.thumbnailFile != null &&
             cont?.posterFile != null;
       });
 
+      await _pumpUntil(() => h.shell.heroItems.single.qualifiedVideoFrameFile != null);
       final seriesCard = h.shell.libraryItems.single;
       final continueCard = h.shell.continueItems.single;
       final hero = h.shell.heroItems.single;
       final endpointPreview = h.shell.endpointModels.single.previewSeries.single;
 
-      // Vertical poster vs 16:9 frame MUST be distinct files!
+      expect(frameDecoder.openCalls, 1);
       expect(seriesCard.posterFile, isNotNull);
-      expect(seriesCard.fallbackThumbnailFile, isNotNull);
-      expect(
-        seriesCard.posterFile!.path,
-        isNot(seriesCard.fallbackThumbnailFile!.path),
-      );
+      expect(seriesCard.fallbackThumbnailFile, isNull);
       expect(endpointPreview.posterFile?.path, seriesCard.posterFile!.path);
 
-      expect(continueCard.thumbnailFile?.path, seriesCard.fallbackThumbnailFile!.path);
+      expect(continueCard.thumbnailFile, isNull);
       expect(continueCard.posterFile?.path, seriesCard.posterFile!.path);
 
-      expect(hero.landscapeBackdropFile, isNull);
+      expect(hero.landscapeBackdropFile, isNotNull);
       expect(hero.highResPosterFile?.path, seriesCard.posterFile!.path);
       expect(seriesCard.matchesQuery('Frieren'), isTrue);
       expect(h.shell.paletteSeries.single.keywords, contains('葬送のフリーレン'));
-      expect(hero.qualifiedVideoFrameFile, isNull);
+      expect(hero.qualifiedVideoFrameFile, isNotNull);
       expect(hero.posterOrThumbFile?.path, seriesCard.posterFile!.path);
-      expect(hero.switcherThumbFile?.path, seriesCard.posterFile!.path);
+      expect(hero.switcherThumbFile?.path, hero.qualifiedVideoFrameFile!.path);
 
       // Drawer matches series card separation.
       await h.shell.openSeriesDrawer('local:frieren');
       expect(h.shell.drawerModel?.posterFile?.path, seriesCard.posterFile!.path);
-      expect(
-        h.shell.drawerModel?.fallbackThumbnailFile?.path,
-        seriesCard.fallbackThumbnailFile!.path,
-      );
+      expect(h.shell.drawerModel?.fallbackThumbnailFile, isNull);
       expect(h.shell.drawerModel?.bangumiLabel, contains('400600'));
 
       // SQLite metadata backfilled without touching progress, title, or preferences.
@@ -719,7 +982,7 @@ void main() {
   );
 
   test(
-    'deduplicates Bangumi misses per session, caps background concurrency <= 2, and immediately refreshes poster after manual rebind',
+    'deduplicates Bangumi misses per session, caps CDN concurrency at four, and immediately refreshes poster after manual rebind',
     () async {
       const rebindPosterUrl = 'https://lain.bgm.tv/pic/cover/c/rebound_999.jpg';
       const batchPosterBase = 'https://lain.bgm.tv/pic/cover/c/batch_';
@@ -856,7 +1119,7 @@ void main() {
       await _pumpUntil(() => activeDownloads > 0);
       // Let queued jobs attempt to start while gate is closed.
       await Future<void>.delayed(const Duration(milliseconds: 60));
-      expect(maxActiveDownloads, lessThanOrEqualTo(2));
+      expect(maxActiveDownloads, 4);
       downloadGate.complete();
 
       await _pumpUntil(() => h.shell.libraryItems
@@ -1199,7 +1462,7 @@ void main() {
           .firstWhere((s) => s.seriesCanonicalId == 'local:miss');
       expect(missCard.posterFile, isNull);
       expect(missCard.fallbackThumbnailFile?.path, frameFile!.path);
-      expect(missContinue.thumbnailFile?.path, frameFile.path);
+      expect(missContinue.thumbnailFile, isNull);
       expect(missContinue.posterFile, isNull);
 
       final aveCard = shell.libraryItems

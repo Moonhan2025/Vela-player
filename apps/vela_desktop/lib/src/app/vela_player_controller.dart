@@ -619,10 +619,10 @@ class VelaPlayerController extends ChangeNotifier {
       await historyStore.load();
     } catch (_) {}
     try {
-      await danmakuSessionCoordinator.loadPreferences();
+      await danmakuSessionCoordinator.reloadAfterProfileImport();
     } catch (_) {}
     try {
-      await enhancementCoordinator.refreshAfterManagedInstall();
+      await enhancementCoordinator.reloadPreferences();
     } catch (_) {}
     if (_disposed) return;
     await _policy.applyHwdecPolicyIfAvailable();

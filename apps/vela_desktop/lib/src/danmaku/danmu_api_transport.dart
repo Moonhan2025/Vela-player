@@ -103,6 +103,13 @@ class DanmuApiTransport {
       post: body != null,
       body: body,
     );
+    if (resp.statusCode == 429) {
+      throw DanmuHttpStatusException(
+        statusCode: 429,
+        errorCode: 'http_429',
+        countsAsBreakerFailure: false,
+      );
+    }
     if (resp.statusCode >= 500) {
       throw DanmuHttpStatusException(
         statusCode: resp.statusCode,

@@ -25,6 +25,31 @@ class _FakeBangumiClient implements BangumiSearchClient {
 }
 
 void main() {
+  test('cover aliases preserve season, fractions and distinct subtitles', () {
+    for (final (query, season, title, alias) in [
+      ('Owarimonogatari S2', 2, '终物语（下）', 'Owarimonogatari Second Season'),
+      ('Ranma ½', 2, '乱马1/2 第二季', 'Ranma 1/2 (2024) 2nd Season'),
+      ('向山进发 Next Summit', 4, '向山进发 Next Summit', 'Yama no Susume: Next Summit'),
+    ]) {
+      expect(BangumiTitleMatcher.scoreCandidate(cleanQuery: query,
+        querySeasonNumber: season, candidate: BangumiSubjectCandidate(
+          id: 10, name: title, nameCn: title, aliases: [alias])),
+        greaterThanOrEqualTo(.78), reason: query);
+    }
+  });
+
+  test('cover searches share identical requests without serializing unrelated work', () async {
+    final client = _FakeBangumiClient((q) async {
+      await Future<void>.delayed(const Duration(milliseconds: 45));
+      return [];
+    });
+    final matcher = BangumiTitleMatcher(client: client, minRequestInterval: Duration.zero);
+    await Future.wait([for (final q in ['Alpha', 'Alpha', 'Beta'])
+      matcher.resolve(identityKey: q, rawPathOrFileName: '$q.mkv',
+        coverInspection: Completer<void>())]);
+    expect(client.maxConcurrent, 2);
+    expect(client.queries, unorderedEquals(['Alpha', 'Beta']));
+  });
   for (final (file, expected) in [
     ('Grand Blue 2025 S02E01-[1080p][BDRIP][AV1.OPUS].mkv', 515880),
     ('Code Geass 反叛的魯路修 - 01.mkv', 793),

@@ -7,6 +7,8 @@ Windows portable installer.
 | :--- | :--- |
 | `Node.LICENSE` | Node.js 22.23.5 (MIT) |
 | `NSIS.LICENSE` | NSIS 3.10 installer stub (zlib/libpng + bundled compression notices) |
+| `sqlite3-MIT.txt` | Dart sqlite3 package and its native asset distribution |
+| `7zr-LZMA-SDK.NOTICE.txt` | LZMA SDK standalone 7zr.exe extractor for managed enhancement downloads |
 | `GPL-2.0.txt` | mpv / libmpv / AnimeJaNai runtime and the FFmpeg build (GPL-2.0) |
 | `LGPL-2.1.txt` | libplacebo / uosc (LGPL-2.1) |
 | `AGPL-3.0.txt` | danmu_api sidecar (AGPL-3.0) — repository copy of the full FSF text |

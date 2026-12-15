@@ -165,8 +165,10 @@ class PlaybackSession {
           ? enhancementCoordinator.activeSlot : 0,
       skipNonMainFeatureOnAutoNext: () =>
           _playbackPreferences.value.skipNonMainFeatureOnAutoNext,
-      shouldPersistWatchProgress: () =>
-          multiSourcePlaybackCoordinator.shouldAllowLegacyHistoryPersist,
+      // The outgoing item owns admission. Its queue may already have been
+      // cleared on close and its tracker may have retired on a switch.
+      shouldPersistWatchProgress: () => !_currentItemIsLibrary ||
+          multiSourcePlaybackCoordinator.isCurrentWatchEligible,
       onChanged: notifyListeners,
     );
     policy = EnhancementPlaybackPolicy(
@@ -410,6 +412,7 @@ class PlaybackSession {
   String? _backendOpeningError;
   Duration _backendStartPosition = Duration.zero;
   bool _currentItemIsOpen = false;
+  bool _currentItemIsLibrary = false;
   final ValueNotifier<MediaOpeningState> _openingMediaNotifier =
       ValueNotifier<MediaOpeningState>(const MediaOpeningState());
 
@@ -608,7 +611,6 @@ class PlaybackSession {
     playbackQueueCoordinator.resetInheritance(hadDirectHistory: hadDirectHistory);
     playbackQueueCoordinator.clearPendingInheritance();
     final generation = _advanceMediaSession();
-    sourceContext?.onGenerationAssigned(generation);
     systemWatchAidsCoordinator.setSleepTimerAction(SleepTimerAction.off);
     if (!isCurrent(generation)) return false;
     _openingMediaNotifier.value = opening;
@@ -752,7 +754,9 @@ class PlaybackSession {
     if (!isCurrent(generation)) return null;
 
     await playbackQueueCoordinator.persistCurrentWatchProgress(force: true);
-    if (!isCurrent(generation)) return null;
+    if (!isCurrent(generation) || sourceContext?.isCurrentOperation() == false) return null;
+    // Activate the incoming tracker only after saving the outgoing item.
+    sourceContext?.onGenerationAssigned(generation);
 
     if (sourceContext != null) {
       await seriesPreferenceCoordinator.prepareForSeries(
@@ -882,6 +886,7 @@ class PlaybackSession {
     if (!isCurrent(generation) || sourceContext?.isCurrentOperation() == false) return null;
     final playbackError = _backendOpeningError;
     if (playbackError != null) throw StateError(playbackError);
+    _currentItemIsLibrary = sourceContext != null;
     _currentItemIsOpen = true;
     // Publish before completion listeners can advance a short episode.
     if (sourceContext != null) {

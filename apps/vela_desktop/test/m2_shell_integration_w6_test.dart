@@ -708,8 +708,20 @@ void main() {
       await tester.pump();
       expect(openCalls, 1);
 
+      const warning = '片库暂时不可用，本次使用临时存储';
+      expect(find.text(warning), findsNothing);
       openGate.completeError(StateError('aborted'));
       await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.text(warning), findsOneWidget);
+      expect(find.text('退出后，新的观看进度和弹幕绑定可能会丢失。'), findsOneWidget);
+      final warningId = controller.activeToast!.id;
+      await controller.ensureHistoryLoaded();
+      await tester.pump();
+      expect(controller.activeToast!.id, warningId);
+      await tester.pump(const Duration(seconds: 9));
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.text(warning), findsNothing);
       await tester.runAsync(() => library.close());
       await tester.pump();
     },
@@ -755,6 +767,7 @@ void main() {
       await tester.pumpAndSettle();
 
       // The first-run workspace keeps the opaque stage mask.
+      expect(find.text('片库暂时不可用，本次使用临时存储'), findsNothing);
       expect(find.byType(WorkspaceTopBar), findsOneWidget);
       expect(find.byType(CustomTitleBar), findsNothing);
       expect(find.byType(WorkspaceStarOrbitEmptyState), findsOneWidget);
@@ -924,11 +937,11 @@ void main() {
       expect(find.byType(WorkspaceLibraryView), findsOneWidget);
       expect(
         find.byKey(const ValueKey<String>('workspace-library-filter-all')),
-        findsOneWidget,
+        findsNothing,
       );
       expect(
         find.byKey(const ValueKey<String>('workspace-library-filter-local')),
-        findsOneWidget,
+        findsNothing,
       );
       expect(
         find.byKey(const ValueKey<String>('workspace-library-filter-emby')),

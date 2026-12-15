@@ -1,0 +1,500 @@
+import 'dart:async';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:vela_core/vela_core.dart';
+import 'package:vela_desktop/src/app/danmaku_session_coordinator.dart';
+import 'package:vela_desktop/src/danmaku/danmu_api_sidecar_client.dart';
+import 'package:vela_desktop/src/danmaku/vela_danmaku_pipeline.dart';
+import 'package:vela_desktop/src/media/local_file_media_source_provider.dart';
+import 'package:vela_desktop/src/ui/vela_toast.dart';
+
+List<DanmakuComment> _comments(int count, {bool openingOnly = false}) =>
+    List.generate(
+      count,
+      (i) => DanmakuComment(
+        id: 'comment-$i',
+        sourceId: 'danmu_api',
+        timestamp: Duration(seconds: openingOnly ? i % 60 : i * 3),
+        text: 'line $i',
+        mode: DanmakuMode.scrollRtl,
+        colorArgb: 0xffffffff,
+      ),
+    );
+
+class _SessionPipeline extends VelaDanmakuPipeline {
+  _SessionPipeline(String path) : super(userDanmakuDir: path);
+  final requested = Completer<void>();
+  final reply = Completer<DanmuMatchFetchResult?>();
+  int? queryEpisode;
+  int requests = 0;
+  @override
+  bool get canQuerySidecar => true;
+  @override
+  Future<bool> ensureSidecarAvailable() async => true;
+  @override
+  Future<DanmuMatchFetchResult?> matchSidecarEpisode({
+    required String fileName,
+    String? fileHash16Mb,
+    int fileSizeBytes = 0,
+    String? fallbackTitle,
+    int? fallbackEpisodeNumber,
+    List<String> extraTitles = const [],
+    Duration? deadlineOverride,
+  }) async {
+    queryEpisode = fallbackEpisodeNumber;
+    return DanmuMatchFetchResult(
+      label: 'primary',
+      episodeId: 101,
+      comments: _comments(14),
+      serverUrl: 'http://localhost',
+      serverLabel: 'test',
+      fetchSupplement: () {
+        requests++;
+        requested.complete();
+        return reply.future;
+      },
+    );
+  }
+}
+
+class _Archive implements OfflineDanmakuArchive {
+  final writes = <DanmakuBindingKey>[];
+  @override
+  Future<List<OfflineDanmakuIndexEntry>> list(
+    DanmakuBindingKey episode,
+  ) async => [];
+  @override
+  Future<void> write(OfflineDanmakuIndexEntry entry, Uint8List body) async {
+    writes.add(entry.episode);
+  }
+
+  @override
+  Future<Uint8List?> read(OfflineDanmakuIndexEntry entry) async => null;
+  @override
+  Future<void> remove(DanmakuBindingKey episode, String sourceId) async {}
+}
+
+class _Client extends DanmuApiSidecarClient {
+  _Client() : super(baseEndpoint: 'https://default.example');
+  int ensures = 0;
+  int matches = 0;
+  int supplements = 0;
+  int boundCalls = 0;
+  bool empty = false;
+  bool fail = false;
+  bool limited = false;
+  bool missingSupplement = false;
+  int poolSize = 14;
+  String? title;
+  final matching = Completer<void>();
+  final coldStart = Completer<bool>();
+  Completer<DanmuMatchFetchResult?>? recovery;
+  @override
+  bool get lastCommentRateLimited => limited && boundCalls > 0;
+  @override
+  Future<bool> ensureSidecarAvailable() async {
+    if (++ensures == 1 && recovery != null) return coldStart.future;
+    return true;
+  }
+
+  @override
+  Future<List<DanmakuComment>> fetchCommentsByEpisodeId(
+    int episodeId, {
+    required String sourceId,
+    String? server,
+    Duration? timeoutOverride,
+  }) async {
+    boundCalls++;
+    if (fail) throw TimeoutException('bound');
+    return empty || limited ? [] : _comments(20);
+  }
+
+  DanmuMatchFetchResult result(int id) => DanmuMatchFetchResult(
+    label: 'pool $id',
+    episodeId: id,
+    comments: _comments(poolSize),
+    serverUrl: baseEndpoint,
+    serverLabel: 'source',
+    bangumiId: 88,
+  );
+
+  @override
+  Future<DanmuMatchFetchResult?> matchAndFetch({
+    required String sourceId,
+    required String fileName,
+    String? fileHash16Mb,
+    int fileSizeBytes = 0,
+    int videoDurationSeconds = 0,
+    String? fallbackTitle,
+    int? fallbackEpisodeNumber,
+    int? fallbackSeasonNumber,
+    List<String> extraTitles = const [],
+    Duration? deadlineOverride,
+  }) async {
+    matches++;
+    title = fallbackTitle;
+    if (!matching.isCompleted) matching.complete();
+    if (recovery != null) return recovery!.future;
+    return result(100 + matches);
+  }
+
+  @override
+  Future<DanmuMatchFetchResult?> fetchSupplementFor(
+    DanmuMatchFetchResult primary, {
+    required String sourceId,
+    required String fileName,
+    required String fallbackTitle,
+    required int? episodeNumber,
+    required int? seasonNumber,
+    required List<String> extraTitles,
+  }) async {
+    supplements++;
+    if (missingSupplement) return null;
+    return result(200 + supplements);
+  }
+}
+
+class _BindingPipeline extends VelaDanmakuPipeline {
+  _BindingPipeline({
+    required super.sidecarClient,
+    required super.offlineArchive,
+    required super.userDanmakuDir,
+  });
+  final offsetStarted = Completer<void>();
+  Completer<void>? offsetGate;
+
+  @override
+  Future<void> setSourceOffset(String sourceId, Duration offset) async {
+    if (!offsetStarted.isCompleted) offsetStarted.complete();
+    if (offsetGate != null) await offsetGate!.future;
+    await super.setSourceOffset(sourceId, offset);
+  }
+}
+
+void main() {
+  group('binding and late remote work', () {
+    const key = DanmakuBindingKey(
+      mediaCanonicalId: 'series',
+      episodeKey: 'ep1',
+    );
+    const info = MediaDisplayInfo(
+      identityKey: 'series',
+      primaryTitle: 'Bangumi Title',
+      originalFileName: 'test.mkv',
+      source: DisplayTitleSource.bangumiMatched,
+    );
+    late _Client client;
+    late _Archive archive;
+    late _BindingPipeline pipeline;
+    late DanmakuSessionCoordinator session;
+    late InMemoryDanmakuBindingCacheStore cache;
+    late MediaItem item;
+    late int generation;
+    late List<int> submissions;
+    late List<String> toasts;
+    late PlaybackState playback;
+
+    setUp(() async {
+      final temp = await Directory.systemTemp.createTemp('vela_binding_');
+      addTearDown(() => temp.delete(recursive: true));
+      client = _Client();
+      archive = _Archive();
+      pipeline = _BindingPipeline(
+        sidecarClient: client,
+        offlineArchive: archive,
+        userDanmakuDir: temp.path,
+      );
+      addTearDown(pipeline.dispose);
+      final provider = LocalFileMediaSourceProvider(
+        historyStore: LocalWatchHistoryStore(persistToDisk: false),
+      );
+      generation = 1;
+      submissions = [];
+      toasts = [];
+      playback = const PlaybackState(status: PlaybackStatus.playing);
+      item = provider.createLocalPlaybackItem('${temp.path}/Show - 01.mkv');
+      cache = InMemoryDanmakuBindingCacheStore();
+      session = DanmakuSessionCoordinator(
+        danmakuPipeline: pipeline,
+        mediaProvider: provider,
+        bindingCache: cache,
+        autoLoad: DanmakuAutoLoadCoordinator(
+          bindingCache: cache,
+          budgets: const DanmakuLoadBudgetConfig(
+            totalRemoteBudget: Duration(milliseconds: 150),
+          ),
+        ),
+        readSession: () => (
+          generation: generation,
+          item: item,
+          identity: MediaEpisodeIdentity(
+            series: const MediaIdentity(canonicalId: 'series', title: 'Raw'),
+            episodeKey: 'ep$generation',
+            episodeIndex: generation,
+          ),
+          playback: playback,
+          visible: true,
+        ),
+        readDisplayInfo: (_, _) => info,
+        readInterpolatedPosition: () => Duration.zero,
+        seekTo: (_) async {},
+        submitBangumi: (_, id) => submissions.add(id),
+        publishToast: (text, {subtitle, kind = VelaToastKind.info}) =>
+            toasts.add(text),
+        onChanged: () {},
+        persistToDisk: false,
+      );
+      addTearDown(session.dispose);
+    });
+
+    Future<void> seed({bool manual = true}) => cache.put(
+      DanmakuEpisodeBinding(
+        mediaCanonicalId: key.mediaCanonicalId,
+        episodeKey: key.episodeKey,
+        episodeId: 77,
+        label: 'user',
+        serverUrl: 'https://bound.example',
+        serverLabel: 'bound',
+        updatedAt: DateTime.now(),
+        isManual: manual,
+      ),
+    );
+
+    Future<bool> bind() => session.bindDanmakuEpisode(
+      episodeId: 77,
+      label: 'user',
+      serverUrl: 'https://bound.example',
+      bangumiId: 91,
+    );
+
+    Future<void> settle() async {
+      await session.retryWithDisplayInfo(info: info, rawPath: item.locator);
+      await pumpEventQueue();
+    }
+
+    for (final mode in ['empty', 'throw', '429']) {
+      test(
+        'bound failure $mode never switches or archives another pool',
+        () async {
+          await seed(manual: mode != '429');
+          client.empty = mode == 'empty';
+          client.fail = mode == 'throw';
+          client.limited = mode == '429';
+          session.loadForCurrent(item, generation);
+          await settle();
+          expect(client.boundCalls, 1);
+          expect(client.matches, 0);
+          expect(cache.get(key)?.episodeId, 77);
+          expect(archive.writes, isEmpty);
+          expect(pipeline.lastMatchedEpisodeId, isNull);
+          expect(session.danmakuSearchPromptVersion, 0);
+          expect(toasts, isNotEmpty);
+        },
+      );
+    }
+
+    for (final success in [true, false]) {
+      test(
+        'manual pick wins during cold-start recovery, success=$success',
+        () async {
+          client.recovery = Completer<DanmuMatchFetchResult?>();
+          session.loadForCurrent(item, generation);
+          await client.matching.future.timeout(const Duration(seconds: 3));
+          expect(await bind(), isTrue);
+          client.recovery!.complete(success ? client.result(999) : null);
+          client.coldStart.complete(true);
+          await pumpEventQueue();
+          expect(pipeline.lastMatchedEpisodeId, 77);
+          expect(cache.get(key)?.isManual, isTrue);
+          expect(archive.writes, [key]);
+          expect(submissions, [91]);
+          expect(session.danmakuSearchPromptVersion, 0);
+        },
+      );
+    }
+
+    test(
+      'switching during offset sync drops stale binding and toast',
+      () async {
+        await session.setGlobalDanmakuOffsetMs(500);
+        pipeline.offsetGate = Completer<void>();
+        final pending = bind();
+        await pipeline.offsetStarted.future.timeout(const Duration(seconds: 3));
+        generation++;
+        session.cancelLoad();
+        pipeline.offsetGate!.complete();
+        expect(await pending, isFalse);
+        expect(cache.length, 0);
+        expect(cache.seriesLength, 0);
+        expect(toasts, isEmpty);
+      },
+    );
+
+    test('an empty manual response cannot bind the existing pool', () async {
+      session.loadForCurrent(item, generation);
+      await settle();
+      client.empty = true;
+      expect(await bind(), isFalse);
+      expect(cache.get(key)?.isManual, isFalse);
+      expect(pipeline.lastMatchedEpisodeId, 101);
+      expect(submissions, isNot(contains(91)));
+    });
+
+    test('disabled sidecar is not woken on display info retry', () async {
+      await pipeline.setSourceEnabled('danmu_api', false);
+      session.loadForCurrent(item, generation);
+      await settle();
+      expect(client.ensures, 0);
+      expect(client.matches, 0);
+    });
+
+    test(
+      'fresh sparse primary gets a new supplement and preferred title',
+      () async {
+        session.loadForCurrent(item, generation);
+        await settle();
+        expect(client.supplements, 1);
+        client.title = null;
+        await session.refreshCurrentDanmaku(reconsiderSparsePool: true);
+        await pumpEventQueue();
+        expect(pipeline.lastMatchedEpisodeId, 102);
+        expect(client.title, info.primaryTitle);
+        expect(client.supplements, 2);
+        expect(
+          pipeline.currentSources.map((s) => s.sourceId),
+          contains(VelaDanmakuPipeline.supplementalSourceId),
+        );
+      },
+    );
+
+    test(
+      'explicit refresh retries a missing supplement on the same primary',
+      () async {
+        client.missingSupplement = true;
+        session.loadForCurrent(item, generation);
+        await settle();
+        expect(client.supplements, 1);
+        client.missingSupplement = false;
+        await session.refreshCurrentDanmaku();
+        await pumpEventQueue();
+        expect(pipeline.lastMatchedEpisodeId, 101);
+        expect(client.supplements, 2);
+      },
+    );
+
+    test('explicit refresh stops on a bound endpoint rate limit', () async {
+      await seed(manual: false);
+      client.limited = true;
+      await session.refreshCurrentDanmaku();
+      expect(client.boundCalls, 1);
+      expect(client.matches, 0);
+      expect(archive.writes, isEmpty);
+    });
+
+    test(
+      'duration becoming known rechecks sparse coverage exactly once',
+      () async {
+        client.poolSize = 300;
+        session.loadForCurrent(item, generation);
+        await settle();
+        expect(client.supplements, 0);
+        playback = const PlaybackState(
+          status: PlaybackStatus.playing,
+          duration: Duration(hours: 2),
+        );
+        session.onPlaybackSample(playback);
+        session.onPlaybackSample(playback);
+        await pumpEventQueue();
+        expect(client.supplements, 1);
+      },
+    );
+  });
+
+  test('supplement depends on usable density and timeline coverage', () {
+    const duration = Duration(minutes: 24);
+    bool needs(List<DanmakuComment> pool) =>
+        DanmakuSessionCoordinator.needsSupplement(pool, duration);
+    expect(needs(_comments(19)), isTrue);
+    expect(needs(_comments(400, openingOnly: true)), isTrue);
+    expect(needs(_comments(400)), isFalse);
+    expect(
+      DanmakuSessionCoordinator.needsSupplement(
+        _comments(400),
+        const Duration(minutes: 120),
+      ),
+      isTrue,
+    );
+  });
+
+  for (final cancel in [false, true]) {
+    test(
+      'movie without confirmed number displays first source before supplement, cancel=$cancel',
+      () async {
+        final temp = await Directory.systemTemp.createTemp('vela_session_b_');
+        addTearDown(() => temp.delete(recursive: true));
+        final pipeline = _SessionPipeline(temp.path);
+        addTearDown(pipeline.dispose);
+        final provider = LocalFileMediaSourceProvider(
+          historyStore: LocalWatchHistoryStore(persistToDisk: false),
+        );
+        final item = provider.createLocalPlaybackItem(
+          '${temp.path}/[Feibanyama] Gekijouban Overlord Sei Oukoku Hen [BDRip 2160p HEVC-10bit FLAC&AC3].mkv',
+        );
+        const title = '剧场版 OVERLORD 圣王国篇';
+        const identity = MediaEpisodeIdentity(
+          episodeKey: 'feature',
+          series: MediaIdentity(canonicalId: 'feature', title: title),
+          episodeIndex: 1,
+        );
+        final session = DanmakuSessionCoordinator(
+          danmakuPipeline: pipeline,
+          mediaProvider: provider,
+          readSession: () => (
+            generation: 1,
+            item: item,
+            identity: identity,
+            playback: const PlaybackState(
+              status: PlaybackStatus.playing,
+              duration: Duration(minutes: 134),
+            ),
+            visible: true,
+          ),
+          readDisplayInfo: (_, _) => null,
+          readInterpolatedPosition: () => Duration.zero,
+          seekTo: (_) async {},
+          publishToast: (_, {subtitle, kind = VelaToastKind.info}) {},
+          onChanged: () {},
+          persistToDisk: false,
+        );
+        addTearDown(session.dispose);
+        session.attach();
+        session.onMediaOpening();
+        session.openManualDanmakuSearch();
+        expect(session.suggestedSearchKeyword, title);
+        session.loadForCurrent(item, 1);
+        await pipeline.requested.future.timeout(const Duration(seconds: 3));
+        expect(pipeline.queryEpisode, isNull);
+        expect(pipeline.totalMergedCount, greaterThan(0));
+        expect(pipeline.requests, 1);
+        if (cancel) session.cancelLoad();
+        pipeline.reply.complete(
+          DanmuMatchFetchResult(
+            label: 'reserve',
+            episodeId: 102,
+            comments: _comments(400),
+            serverUrl: 'http://localhost',
+            serverLabel: 'test',
+          ),
+        );
+        await Future<void>.delayed(Duration.zero);
+        final candidates = pipeline.currentSources.where(
+          (s) => s.sourceId == VelaDanmakuPipeline.supplementalSourceId,
+        );
+        expect(candidates, hasLength(cancel ? 0 : 1));
+        if (!cancel) expect(candidates.single.enabled, isFalse);
+      },
+    );
+  }
+}

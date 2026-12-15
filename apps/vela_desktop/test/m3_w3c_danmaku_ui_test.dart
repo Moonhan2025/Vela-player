@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vela_core/vela_core.dart';
 import 'package:vela_desktop/src/danmaku/danmu_api_models.dart';
+import 'package:vela_desktop/src/danmaku/vela_danmaku_pipeline.dart';
 import 'package:vela_desktop/src/ui/appearance_tokens_ext.dart';
 import 'package:vela_desktop/src/ui/control_center/control_center.dart';
 import 'package:vela_desktop/src/ui/danmaku_search_dialog.dart';
@@ -125,6 +126,77 @@ DanmuDirectUrlFetchResult _directResult(int count, {String? errorCode}) {
 
 void main() {
   group('W3C DanmakuSettingsPane', () {
+    testWidgets('only an unconfirmed supplement shows a pending label', (
+      tester,
+    ) async {
+      final pipeline = VelaDanmakuPipeline();
+      final controller = createControlCenterTestController(
+        danmakuPipeline: pipeline,
+      );
+      addTearDown(controller.dispose);
+      controller.danmakuSessionCoordinator.attach();
+      const extra = VelaDanmakuPipeline.supplementalSourceId;
+      for (final id in ['danmu_api', extra]) {
+        await pipeline.applyRemoteArchiveComments(
+          episodeKey: 'episode',
+          sourceId: id,
+          comments: [_comment(id)],
+          label: id,
+          serverUrl: 'https://example.org',
+          serverLabel: 'example',
+          persistToArchive: false,
+        );
+      }
+      await _pumpPane(tester, DanmakuSettingsPane(controller: controller));
+      expect(find.textContaining('待确认'), findsOneWidget);
+      await controller.toggleSourceEnabled(extra, true);
+      await tester.pump();
+      expect(find.textContaining('待确认'), findsNothing);
+    });
+
+    testWidgets('endpoint is read-only and managed toggles fence old requests', (
+      tester,
+    ) async {
+      final pipeline = VelaDanmakuPipeline();
+      final controller = createControlCenterTestController(
+        danmakuPipeline: pipeline,
+      );
+      addTearDown(controller.dispose);
+      final pending = Completer<void>();
+      final snapshots = [
+        DanmakuSourceStatusSnapshot(
+          sourceKey: 'endpoint:0',
+          displayName: '服务地址',
+          providerManaged: false,
+          enabled: true,
+          state: DanmakuSourceHealthState.unqueried,
+          updatedAt: DateTime(2026),
+        ),
+        _eightSnapshots().first,
+      ];
+      await _pumpPane(
+        tester,
+        DanmakuSettingsPane(
+          controller: controller,
+          sourceStatusSnapshots: snapshots,
+          onSourceEnabledChanged: (_, _) => pending.future,
+        ),
+      );
+      expect(find.text('服务地址'), findsOneWidget);
+      final old = pipeline.currentFence;
+      final toggle = find.byKey(const ValueKey('danmaku-source-toggle-s0'));
+      await tester.ensureVisible(toggle);
+      await tester.tap(toggle);
+      await tester.pump();
+      expect(pipeline.matchesFence(old), isFalse);
+      pending.complete();
+      await tester.pump();
+      expect(
+        find.byKey(const ValueKey('danmaku-source-toggle-endpoint:0')),
+        findsNothing,
+      );
+    });
+
     testWidgets(
       'unifies grouped cards, 86px slider columns and removes duplicate pane header',
       (tester) async {

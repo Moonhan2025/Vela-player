@@ -61,6 +61,16 @@ final class SafeRedirectGuard {
       return false;
     }
     final secrets = <String>[];
+    final shortSecrets = <String>{};
+    final numericPasswords = <String>{};
+    void addCredential(String value) {
+      if (value.length >= 8) {
+        secrets.add(value);
+      } else if (value.isNotEmpty) {
+        shortSecrets.add(value);
+      }
+    }
+
     final names = <String>{};
     for (final entry in headers.entries) {
       if (!names.add(entry.key.toLowerCase()) ||
@@ -72,7 +82,12 @@ final class SafeRedirectGuard {
       }
       final value = entry.value;
       if (value.isEmpty) return false;
-      secrets.add(value);
+      if (entry.key.toLowerCase() == 'x-emby-token' ||
+          entry.key.toLowerCase() == 'x-mediabrowser-token') {
+        addCredential(value);
+      } else {
+        secrets.add(value);
+      }
       if (entry.key.toLowerCase() == 'cookie' ||
           value.toLowerCase().startsWith('mediabrowser ')) {
         for (final match in _parts.allMatches(value)) {
@@ -82,15 +97,20 @@ final class SafeRedirectGuard {
       }
       if (value.toLowerCase().startsWith('basic ')) {
         final encoded = value.substring(6);
-        secrets.add(encoded);
+        addCredential(encoded);
         try {
           final decoded = utf8.decode(base64Decode(encoded));
-          secrets.add(decoded.substring(decoded.indexOf(':') + 1));
+          final password = decoded.substring(decoded.indexOf(':') + 1);
+          if (RegExp(r'^[0-9]$').hasMatch(password)) {
+            numericPasswords.add(password);
+          } else {
+            addCredential(password);
+          }
         } on FormatException {
           return false;
         }
       } else if (value.toLowerCase().startsWith('bearer ')) {
-        secrets.add(value.substring(7));
+        addCredential(value.substring(7).trim());
       }
     }
     var text = uri.toString();
@@ -98,6 +118,30 @@ final class SafeRedirectGuard {
       if (_sensitive.hasMatch(text) ||
           secrets.any((s) => s.isNotEmpty && text.contains(s))) {
         return false;
+      }
+      // Short credentials can be part of a legitimate host, port or filename.
+      // Still reject exact query values, including at each URL decoding layer.
+      final queryStart = text.indexOf('?');
+      if (queryStart >= 0 && (shortSecrets.isNotEmpty || numericPasswords.isNotEmpty)) {
+        // Match with delimiters intact. A decoded credential can itself
+        // contain '&', so splitting into fields first could hide a leak.
+        final query = '&${text.substring(queryStart + 1)}&';
+        bool containsValue(String q) {
+          if (shortSecrets.any(
+            (secret) => q.contains('=$secret&') || q.contains('&$secret&'),
+          )) {
+            return true;
+          }
+          // A one-digit Basic password often equals the season number.
+          // Keep rejecting the same value in every other parameter.
+          return numericPasswords.any((digit) => q.split('&').any((field) =>
+              field == digit ||
+              (field.endsWith('=$digit') && field != 'season=$digit')));
+        }
+        if (containsValue(query) ||
+            (query.contains('+') && containsValue(query.replaceAll('+', ' ')))) {
+          return false;
+        }
       }
       if (!_encoded.hasMatch(text)) return true;
       try {

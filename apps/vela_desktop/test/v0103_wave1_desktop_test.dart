@@ -77,7 +77,7 @@ void main() {
   });
 
   group('ControlCenterCard / Toggle / SwitchRow Wave 1 primitives', () {
-    testWidgets('ControlCenterToggle uses 13px/11px styles instead of 16px fallback', (tester) async {
+    testWidgets('ControlCenterToggle uses 14px/12px styles in both motion modes', (tester) async {
       for (final reduceMotion in [false, true]) {
         await tester.pumpWidget(
           MaterialApp(
@@ -102,8 +102,9 @@ void main() {
         final subtitleStyle = DefaultTextStyle.of(
           tester.element(find.text('测试开关副标题')),
         ).style;
-        expect(titleStyle.fontSize, VelaTypographyTokens.body);
-        expect(subtitleStyle.fontSize, VelaTypographyTokens.caption);
+        expect(titleStyle.fontSize, 14);
+        expect(titleStyle.fontWeight, FontWeight.w500);
+        expect(subtitleStyle.fontSize, VelaTypographyTokens.label);
       }
     });
 

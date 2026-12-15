@@ -16,7 +16,7 @@ typedef BangumiNegativeCacheKey = ({
 final class BangumiNegativeCache {
   BangumiNegativeCache({
     VelaDataDir? dataDir,
-    this.ttl = const Duration(days: 7),
+    this.ttl = const Duration(hours: 24),
     this.maxEntries = 2048,
     DateTime Function()? clock,
   }) : _clock = clock ?? DateTime.now,
@@ -87,6 +87,11 @@ final class BangumiNegativeCache {
     await _load(now);
     final stamp = _entries[_digest(key)];
     return stamp != null && _valid(stamp, now);
+  });
+
+  Future<void> forget(BangumiNegativeCacheKey key) => _serial(() async {
+    await _load(_clock().millisecondsSinceEpoch);
+    if (_entries.containsKey(_digest(key))) await _save(Map.of(_entries)..remove(_digest(key)));
   });
 
   Future<void> recordMiss(BangumiNegativeCacheKey key) => _serial(() async {

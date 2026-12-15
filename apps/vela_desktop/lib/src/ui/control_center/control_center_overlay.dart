@@ -17,9 +17,11 @@ import '../../startup/startup_env_probe.dart';
 import '../appearance_tokens_ext.dart';
 import '../danmaku_source_status_widgets.dart';
 import '../vela_overlay_transition.dart';
+import '../workspace/workspace_transition.dart';
 import 'about_vela_pane.dart';
 import 'appearance_settings_pane.dart';
 import 'audio_settings_pane.dart';
+import 'changelog_dialog.dart';
 import 'control_center_widgets.dart';
 import 'danmaku_settings_pane.dart';
 import 'diagnostics_pane.dart';
@@ -31,11 +33,15 @@ import 'shortcuts_settings_pane.dart';
 /// The left-rail destinations of the Vela control centre.
 enum ControlCenterSection {
   playback,
-  audio,
-  shortcuts,
-  danmaku,
+  startup,
   appearance,
+  video,
   enhancement,
+  audio,
+  subtitles,
+  danmaku,
+  shortcuts,
+  library,
   updatesAndDiagnostics,
   about,
 }
@@ -43,20 +49,43 @@ enum ControlCenterSection {
 extension ControlCenterSectionInfo on ControlCenterSection {
   String get label => switch (this) {
     ControlCenterSection.enhancement => '画质增强',
-    ControlCenterSection.playback => '基本与播放',
+    ControlCenterSection.playback => '播放',
+    ControlCenterSection.startup => '启动与窗口',
+    ControlCenterSection.video => '视频',
+    ControlCenterSection.subtitles => '字幕',
+    ControlCenterSection.library => '媒体库与历史',
     ControlCenterSection.audio => '音频',
     ControlCenterSection.danmaku => '弹幕',
     ControlCenterSection.shortcuts => '操作与快捷键',
-    ControlCenterSection.appearance => '外观设置',
+    ControlCenterSection.appearance => '界面与外观',
     ControlCenterSection.updatesAndDiagnostics => '更新与诊断',
     ControlCenterSection.about => '关于',
   };
 
+  String get keywords => switch (this) {
+    ControlCenterSection.playback => '自动续播上次位置 连播下一集 自动暂停 最小化 锁屏 断开 预览 进度条 缩略图 跳过片头 片尾 非正片',
+    ControlCenterSection.startup => '双开 启动动画 低内存 默认应用 多实例',
+    ControlCenterSection.appearance => '字体 主题 首页 布局 背景 强调色 黑色 OLED 动画',
+    ControlCenterSection.video => '硬解 硬件解码 画面比例 截图 倍速 槽位',
+    ControlCenterSection.enhancement => '超分 补帧 RIFE 模型 运行时 性能',
+    ControlCenterSection.audio => '声音 输出 音量 声道 均衡器 音轨语言',
+    ControlCenterSection.subtitles => '字幕语言 字体 Fonts',
+    ControlCenterSection.danmaku => '弹幕源 密度 透明度 屏蔽 缓存 代理 离线',
+    ControlCenterSection.shortcuts => '鼠标 键盘 快进 快退 热键',
+    ControlCenterSection.library => '最近观看 记录 番剧库 封面 重置自动匹配 Bangumi',
+    ControlCenterSection.updatesAndDiagnostics => '升级 日志 检查更新',
+    ControlCenterSection.about => '版本 许可 开源',
+  };
+
   IconData get icon => switch (this) {
+    ControlCenterSection.startup => Icons.power_settings_new_rounded,
+    ControlCenterSection.video => Icons.ondemand_video_rounded,
+    ControlCenterSection.library => Icons.video_library_outlined,
+    ControlCenterSection.subtitles => Icons.closed_caption_outlined,
     ControlCenterSection.enhancement => Icons.auto_awesome_rounded,
     ControlCenterSection.playback => Icons.play_circle_outline_rounded,
     ControlCenterSection.audio => Icons.graphic_eq_rounded,
-    ControlCenterSection.danmaku => Icons.subtitles_rounded,
+    ControlCenterSection.danmaku => Icons.forum_outlined,
     ControlCenterSection.shortcuts => Icons.keyboard_outlined,
     ControlCenterSection.appearance => Icons.palette_outlined,
     ControlCenterSection.updatesAndDiagnostics => Icons.system_update_alt_rounded,
@@ -83,6 +112,8 @@ class ControlCenterOverlay extends StatefulWidget {
     required this.controller,
     required this.enhancementStatus,
     this.initialSection = ControlCenterSection.playback,
+    this.onHistory,
+    this.onResetMatches,
     this.initialShowDiagnostics = false,
     required this.onClose,
     required this.onImportRuntime,
@@ -108,7 +139,6 @@ class ControlCenterOverlay extends StatefulWidget {
     this.availableChainOptions,
     this.slotBindings,
     this.onBindSlot,
-    this.onCheckUpdates,
     this.onOpenProjectLink,
     this.snapshotLoader,
     this.onExportProfile,
@@ -135,11 +165,12 @@ class ControlCenterOverlay extends StatefulWidget {
   final Future<void> Function() onImportRuntime;
   final Future<void> Function() onRemoveRuntime;
   final Future<void> Function(bool enabled) onSetEnhancementEnabled;
+  final VoidCallback? onHistory;
+  final VoidCallback? onResetMatches;
   final Future<void> Function(EnhancementPreset preset)
       onSelectEnhancementPreset;
   final Future<void> Function() onRefreshPreflight;
   final ValueListenable<double>? uiFps;
-  final Future<void> Function()? onCheckUpdates;
   final Future<void> Function(Uri)? onOpenProjectLink;
   final Future<StartupEnvironmentSnapshot> Function()? snapshotLoader;
   final Future<VelaProfileTransferResult?> Function()? onExportProfile;
@@ -195,6 +226,7 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
   bool _isRecordingShortcut = false;
   int _shortcutEditorRevision = 0;
   final _diagnosticsAnchor = GlobalKey();
+  final _drafts = PageStorageBucket();
   final FocusNode _overlayFocusNode = FocusNode(
     debugLabel: 'control-center-overlay',
   );
@@ -209,7 +241,7 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
   void didUpdateWidget(ControlCenterOverlay oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.initialSection != widget.initialSection) {
-      _section = widget.initialSection;
+      _selectSection(widget.initialSection);
     }
     if (widget.initialShowDiagnostics &&
         (!oldWidget.initialShowDiagnostics ||
@@ -226,15 +258,18 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
     });
   }
 
-  void _showUpdates({bool diagnostics = false}) {
-    setState(() => _section = ControlCenterSection.updatesAndDiagnostics);
-    if (diagnostics) _revealDiagnostics();
+  void _selectSection(ControlCenterSection section) {
+    if (_section == section) return;
+    if (_isRecordingShortcut) {
+      _isRecordingShortcut = false;
+      _shortcutEditorRevision++;
+    }
+    _section = section;
   }
 
-  void _checkUpdates() {
-    _showUpdates();
-    final check = widget.onCheckUpdates ?? widget.controller.selfUpdate.check;
-    unawaited(check());
+  void _showDiagnostics() {
+    setState(() => _selectSection(ControlCenterSection.updatesAndDiagnostics));
+    _revealDiagnostics();
   }
 
   void _openProjectLink(Uri uri) {
@@ -262,36 +297,13 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
     }
   }
 
-  void _showChangelog() {
+  void _showChangelog(BuildContext context) {
     unawaited(showControlCenterDialog<void>(
       context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Vela 更新日志'),
-        content: const Text(
-          'v$kAppVersion\n'
-          '新增控制中心独立音频页签（输出设备热切换、200% 音量增益、夜间动态均衡、分设备延迟记忆、'
-          'WASAPI 独占、源码直通与 10 段均衡器）；新增弹幕屏蔽规则中心、剧透防火墙、高能波峰热词预览与 B 键跳转、'
-          '播完本集睡眠定时，以及 Windows 文件拖放与全方括号命名识别等体验修复。\n\n'
-          '完整更新日志包含其余改动与历次版本记录。',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('关闭'),
-          ),
-          TextButton(
-            onPressed: () => _openProjectLink(Uri.parse(
-              'https://github.com/Moonhan2025/Vela-player/releases/tag/v$kAppVersion',
-            )),
-            child: const Text('当前版本发布说明'),
-          ),
-          FilledButton(
-            onPressed: () => _openProjectLink(Uri.parse(
-              'https://github.com/Moonhan2025/Vela-player/blob/v$kAppVersion/CHANGELOG.md',
-            )),
-            child: const Text('打开完整更新日志'),
-          ),
-        ],
+      builder: (_) => ChangelogDialog(
+        onOpenGitHub: () => _openProjectLink(Uri.parse(
+          'https://github.com/Moonhan2025/Vela-player/blob/v$kAppVersion/CHANGELOG.md',
+        )),
       ),
     ));
   }
@@ -473,7 +485,7 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
                             compact: narrow,
                             section: _section,
                             onSelect: (section) =>
-                                setState(() => _section = section),
+                                setState(() => _selectSection(section)),
                             onBeginDrag: () =>
                                 unawaited(widget.controller.beginWindowDrag()),
                             onToggleMaximize: () => unawaited(
@@ -505,11 +517,10 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
                                   color: tokens.hairlineBorderColor,
                                 ),
                                 Expanded(
-                                  child: KeyedSubtree(
-                                    key: ValueKey<String>(
-                                      'control-center-content-${_section.name}',
-                                    ),
-                                    child: _buildSectionWithMotion(tokens),
+                                  child: PageStorage(
+                                    key: const ValueKey('control-center-drafts'),
+                                    bucket: _drafts,
+                                    child: _buildSectionWithMotion(),
                                   ),
                                 ),
                               ],
@@ -529,15 +540,24 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
     );
   }
 
-  Widget _buildSectionWithMotion(VelaVisualTokens tokens) {
-    return VelaOverlayTransition(
-      key: ValueKey<String>('control-center-section-motion-${_section.name}'),
-      opacityOnly: true,
-      enterDuration: const Duration(milliseconds: 150),
-      exitDuration: const Duration(milliseconds: 110),
-      reduceMotionDuration: const Duration(milliseconds: 80),
-      child: _buildSection(),
-    );
+  Widget _buildSectionWithMotion() {
+    return ClipRect(child: LayoutBuilder(builder: (context, constraints) =>
+      WorkspaceTransition(
+        identity: _section,
+        index: _section.index,
+        alwaysFromRight: true,
+        distance: (constraints.maxWidth * .08).clamp(0.0, 72.0).toDouble(),
+        exitDistance: 16,
+        durationMs: 280,
+        child: KeyedSubtree(
+          key: ValueKey('control-center-content-${_section.name}'),
+          child: KeyedSubtree(
+            key: ValueKey('control-center-section-motion-${_section.name}'),
+            child: _buildSection(),
+          ),
+        ),
+      ),
+    ));
   }
 
   Widget _buildSection() {
@@ -605,10 +625,29 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
           ),
         ),
       ),
-      ControlCenterSection.playback => PlaybackSettingsPane(
-        controller: widget.controller,
-      ),
+      ControlCenterSection.playback => _preferences(PlaybackPage.playback),
+      ControlCenterSection.startup => _preferences(PlaybackPage.startup),
+      ControlCenterSection.video => _preferences(PlaybackPage.video),
+      ControlCenterSection.subtitles => _preferences(PlaybackPage.subtitles),
+      ControlCenterSection.library => ControlCenterPanelBody(children: [
+        const ControlCenterSectionTitle(title: '最近观看'),
+        ControlCenterCard(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          const Text('查看打开过的剧集，包括尚未达到续播条件的记录。', style: controlCenterSecondaryText),
+          const SizedBox(height: 10),
+          ControlCenterActionButton(label: '观看历史', icon: Icons.history_rounded,
+              onPressed: widget.onHistory),
+        ])),
+        const SizedBox(height: 14),
+        const ControlCenterSectionTitle(title: '番剧信息与封面'),
+        ControlCenterCard(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          const Text('重新匹配自动识别的番剧。手动绑定和观看进度会保留。', style: controlCenterSecondaryText),
+          const SizedBox(height: 10),
+          ControlCenterActionButton(label: '重置自动匹配', icon: Icons.refresh,
+              onPressed: widget.onResetMatches),
+        ])),
+      ]),
       ControlCenterSection.audio => AudioSettingsPane(
+        languageSettings: _preferences(PlaybackPage.audio),
         coordinator: widget.controller.audioCoordinator,
       ),
       ControlCenterSection.danmaku => DanmakuSettingsPane(
@@ -655,13 +694,13 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
           ),
         ],
       ),
-      ControlCenterSection.about => AboutVelaPane(
-        onReportIssue: _reportIssue,
-        onCheckUpdates: _checkUpdates,
-        onShowChangelog: _showChangelog,
-        onOpenUpdateSettings: _showUpdates,
-        onOpenDiagnostics: () => _showUpdates(diagnostics: true),
-        onOpenLink: _openProjectLink,
+      ControlCenterSection.about => Builder(
+        builder: (context) => AboutVelaPane(
+          onReportIssue: _reportIssue,
+          onShowChangelog: () => _showChangelog(context),
+          onOpenDiagnostics: _showDiagnostics,
+          onOpenLink: _openProjectLink,
+        ),
       ),
     };
   }
@@ -729,7 +768,12 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
         ),
       );
 
+  Widget _preferences(PlaybackPage page) => PlaybackSettingsPane(
+    key: ValueKey(page), controller: widget.controller, page: page,
+  );
+
   Widget _buildAppearance(AppearanceStore? store) => AppearanceSettingsPane(
+    fontSettings: _preferences(PlaybackPage.fonts),
     preferencesListenable: store?.preferencesListenable ?? _temporaryAppearance,
     onAccentChanged: (accent) {
       if (store != null) {
@@ -812,7 +856,7 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
   }
 }
 
-class _ControlCenterNav extends StatelessWidget {
+class _ControlCenterNav extends StatefulWidget {
   const _ControlCenterNav({
     required this.width,
     required this.compact,
@@ -830,7 +874,20 @@ class _ControlCenterNav extends StatelessWidget {
   final VoidCallback onToggleMaximize;
 
   @override
+  State<_ControlCenterNav> createState() => _ControlCenterNavState();
+}
+
+class _ControlCenterNavState extends State<_ControlCenterNav> {
+  String? _query;
+
+  @override
   Widget build(BuildContext context) {
+    final width = widget.width;
+    final compact = widget.compact;
+    final section = widget.section;
+    final q = _query?.trim().toLowerCase() ?? '';
+    final matches = ControlCenterSection.values.where((s) =>
+        '${s.label} ${s.keywords}'.toLowerCase().contains(q));
     final tokens = VelaAppearanceScope.of(context);
     return Container(
       width: width,
@@ -841,25 +898,27 @@ class _ControlCenterNav extends StatelessWidget {
           GestureDetector(
             key: const ValueKey<String>('control-center-nav-header-drag'),
             behavior: HitTestBehavior.opaque,
-            onPanStart: (_) => onBeginDrag(),
-            onDoubleTap: onToggleMaximize,
-            child: const SizedBox(
-              height: 46,
-              child: Padding(
-                padding: EdgeInsets.symmetric(horizontal: 14),
-                child: Align(
-                  alignment: Alignment.centerLeft,
-                  child: Text(
-                    '控制中心',
-                    style: TextStyle(
-                      color: Colors.white,
-                      fontSize: VelaTypographyTokens.title,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                ),
-              ),
-            ),
+            onPanStart: (_) => widget.onBeginDrag(),
+            onDoubleTap: widget.onToggleMaximize,
+            child: SizedBox(height: 46, child: Row(children: [
+              const SizedBox(width: 12),
+              Expanded(child: _query == null
+                  ? Text('控制中心', style: Theme.of(context).textTheme.titleMedium?.copyWith(color: Colors.white))
+                  : TextField(autofocus: true, style: Theme.of(context).textTheme.bodyMedium?.copyWith(color: Colors.white),
+                      decoration: InputDecoration(hintText: '搜索设置',
+                          hintStyle: Theme.of(context).textTheme.bodyMedium?.copyWith(color: Colors.white60), border: InputBorder.none),
+                      onChanged: (value) => setState(() => _query = value),
+                      onSubmitted: (_) {
+                        if (matches.isNotEmpty) {
+                          widget.onSelect(matches.first);
+                          setState(() => _query = null);
+                        }
+                      })),
+              IconButton(tooltip: _query == null ? '搜索设置' : '结束搜索',
+                  icon: Icon(_query == null ? Icons.search : Icons.close,
+                      size: 18, color: Colors.white70),
+                  onPressed: () => setState(() => _query = _query == null ? '' : null)),
+            ])),
           ),
           Divider(height: 1, color: tokens.hairlineBorderColor),
           Expanded(
@@ -868,13 +927,23 @@ class _ControlCenterNav extends StatelessWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: <Widget>[
-                  for (final item in ControlCenterSection.values)
+                  if (matches.isEmpty)
+                    const Padding(padding: EdgeInsets.all(12),
+                        child: Text('没有匹配的设置', style: controlCenterSecondaryText)),
+                  for (final item in matches) ...[
+                    if (q.isEmpty && (item == ControlCenterSection.video ||
+                        item == ControlCenterSection.shortcuts))
+                      Divider(indent: 14, endIndent: 14, color: tokens.hairlineBorderColor),
                     _NavItem(
                       section: item,
                       compact: compact,
                       active: section == item,
-                      onTap: () => onSelect(item),
+                      onTap: () {
+                        widget.onSelect(item);
+                        if (_query != null) setState(() => _query = null);
+                      },
                     ),
+                  ],
                 ],
               ),
             ),
@@ -910,15 +979,16 @@ class _NavItem extends StatelessWidget {
           onPressed: onTap,
           style: OutlinedButton.styleFrom(
             alignment: AlignmentDirectional.centerStart,
-            padding: EdgeInsets.symmetric(horizontal: compact ? 9 : 11, vertical: 9),
-            minimumSize: const Size.fromHeight(36),
+            padding: EdgeInsets.symmetric(horizontal: compact ? 9 : 11, vertical: 6),
+            visualDensity: VisualDensity.standard,
+            minimumSize: const Size.fromHeight(30),
             tapTargetSize: MaterialTapTargetSize.shrinkWrap,
             foregroundColor: accent,
             backgroundColor: active ? accent.withValues(alpha: 0.16) : Colors.transparent,
             shape: const RoundedRectangleBorder(borderRadius: VelaVisualTokensFlutterX.controlRadius),
           ).copyWith(
-            animationDuration: controlCenterDuration(
-              VelaAppearanceScope.of(context), const Duration(milliseconds: 120),
+            animationDuration: MediaQuery.disableAnimationsOf(context) ? Duration.zero : controlCenterDuration(
+              VelaAppearanceScope.of(context), const Duration(milliseconds: 160),
             ),
             side: WidgetStateProperty.resolveWith((states) {
               if (states.contains(WidgetState.focused)) return BorderSide(color: accent, width: 2);
@@ -934,10 +1004,9 @@ class _NavItem extends StatelessWidget {
                   section.label,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
+                  style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                     color: active ? Colors.white : Colors.white60,
-                    fontSize: compact ? 11 : 12,
-                    fontWeight: active ? FontWeight.w700 : FontWeight.w500,
+                    fontWeight: active ? FontWeight.w600 : FontWeight.w400,
                   ),
                 ),
               ),
@@ -977,24 +1046,28 @@ class _ContentHeader extends StatelessWidget {
               onDoubleTap: onToggleMaximize,
               child: Padding(
                 padding: const EdgeInsets.fromLTRB(18, 0, 8, 0),
-                child: Row(
-                  children: <Widget>[
-                    Icon(section.icon, size: 16, color: accent),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        section.label,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: VelaTypographyTokens.title,
-                          fontWeight: FontWeight.w600,
+                child: ClipRect(child: WorkspaceTransition(
+                  identity: section,
+                  index: section.index,
+                  alwaysFromRight: true,
+                  distance: 8,
+                  durationMs: 180,
+                  child: Row(
+                    children: <Widget>[
+                      Icon(section.icon, size: 16, color: accent),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          section.label,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.titleLarge
+                              ?.copyWith(color: Colors.white),
                         ),
                       ),
-                    ),
-                  ],
-                ),
+                    ],
+                  ),
+                )),
               ),
             ),
           ),

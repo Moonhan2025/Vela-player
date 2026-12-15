@@ -215,7 +215,7 @@ class _DiagnosticsPaneState extends State<DiagnosticsPane> {
       children: <Widget>[
         const ControlCenterSectionTitle(title: '运行诊断摘要'),
         _buildSummaryCard(context),
-        const SizedBox(height: 14),
+        const SizedBox(height: 28),
         ListenableBuilder(
           listenable: Listenable.merge([
             ctrl,
@@ -229,7 +229,7 @@ class _DiagnosticsPaneState extends State<DiagnosticsPane> {
               children: <Widget>[
                 const ControlCenterSectionTitle(title: '实时遥测'),
                 ControlCenterGroupedCard(
-                  rowPadding: const EdgeInsets.all(14),
+                  rowPadding: const EdgeInsets.all(16),
                   children: <Widget>[
                     Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -345,7 +345,7 @@ class _DiagnosticsPaneState extends State<DiagnosticsPane> {
                     ),
                   ],
                 ),
-                const SizedBox(height: 14),
+                const SizedBox(height: 28),
                 const ControlCenterSectionTitle(title: '日志尾部'),
                 ControlCenterCard(
                   child: logs.isEmpty
@@ -361,16 +361,13 @@ class _DiagnosticsPaneState extends State<DiagnosticsPane> {
                                 ? logs.sublist(logs.length - 8)
                                 : logs)
                               Text(
-                                '[${entry.level.name}] ${entry.prefix}: ${entry.message}',
+                                StartupDiagnosticsSummary.redact(
+                                  '[${entry.level.name}] ${entry.prefix}: ${entry.message}',
+                                ),
                                 style: const TextStyle(
                                   color: Colors.amberAccent,
-                                  fontSize: 10,
-                                  fontFamily: 'Consolas',
-                                  fontFamilyFallback: <String>[
-                                    'Microsoft YaHei UI',
-                                    'sans-serif',
-                                  ],
-                                  height: 1.35,
+                                  fontSize: 12,
+                                  height: 1.5,
                                 ),
                               ),
                           ],
@@ -380,7 +377,7 @@ class _DiagnosticsPaneState extends State<DiagnosticsPane> {
             );
           },
         ),
-        const SizedBox(height: 14),
+        const SizedBox(height: 28),
         ValueListenableBuilder<EnhancementStatus>(
           valueListenable: widget.enhancementStatus,
           builder: (context, status, _) {
@@ -392,7 +389,7 @@ class _DiagnosticsPaneState extends State<DiagnosticsPane> {
                   title: 'NVIDIA AI 增强',
                 ),
                 ControlCenterGroupedCard(
-                  rowPadding: const EdgeInsets.all(14),
+                  rowPadding: const EdgeInsets.all(16),
                   children: <Widget>[
                     Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -413,8 +410,8 @@ class _DiagnosticsPaneState extends State<DiagnosticsPane> {
                                 ),
                                 style: TextStyle(
                                   color: accent,
-                                  fontSize: 11.5,
-                                  fontWeight: FontWeight.w700,
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w500,
                                 ),
                               ),
                             ),
@@ -458,8 +455,8 @@ class _DiagnosticsPaneState extends State<DiagnosticsPane> {
                               ),
                               style: const TextStyle(
                                 color: kControlCenterWarning,
-                                fontSize: 11,
-                                height: 1.45,
+                                fontSize: 12,
+                                height: 1.5,
                               ),
                             ),
                           ),
@@ -559,8 +556,8 @@ class _DiagnosticsPaneState extends State<DiagnosticsPane> {
                     key: const ValueKey<String>('diagnostics-copy-status'),
                     style: TextStyle(
                       color: VelaAppearanceScope.of(context).accentColor,
-                      fontSize: 10.5,
-                      height: 1.45,
+                      fontSize: 12,
+                      height: 1.5,
                     ),
                   ),
                 ),

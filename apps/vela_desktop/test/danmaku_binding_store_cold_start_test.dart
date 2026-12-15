@@ -42,6 +42,68 @@ void main() {
     );
   }
 
+  for (final corrupt in [false, true]) {
+    test('explicit reload clears a ${corrupt ? 'corrupt' : 'missing'} legacy snapshot', () async {
+      final store = DiskDanmakuBindingStore(filePath: bindingFile);
+      final old = binding(episodeKey: 'ep-old', episodeId: 1001);
+      await store.put(old);
+      await store.putSeries(DanmakuSeriesBinding(
+        seriesKey: 'frieren',
+        bangumiId: 400602,
+        bangumiTitle: 'Frieren',
+        serverUrl: old.serverUrl,
+        serverLabel: old.serverLabel,
+        updatedAt: old.updatedAt,
+      ));
+      await store.saveDanmakuPreferences({'opacity': 0.5});
+      await store.setDanmakuSourceEnabled('danmu_api', false);
+      await store.putDirectTarget(DanmakuDirectTargetBinding(
+        mediaCanonicalId: old.mediaCanonicalId,
+        episodeKey: old.episodeKey,
+        platformId: 'bilibili',
+        canonicalTargetKey: 'bilibili:video:BV1xx411c7mD:p2',
+        updatedAt: old.updatedAt,
+      ));
+      expect(store.getDirectTarget(old.key), isNotNull);
+      if (corrupt) {
+        await File(bindingFile).writeAsString('{"bindings":[');
+      } else {
+        await File(bindingFile).delete();
+      }
+      await store.reload();
+      expect(store.get(old.key), isNull);
+      expect(store.seriesLength, 0);
+      expect(store.danmakuPreferences, isNull);
+      expect(store.danmakuSourceStates, isEmpty);
+      expect(store.getDirectTarget(old.key), isNull);
+      expect(await File('$bindingFile.corrupt.bak').exists(), corrupt);
+    });
+  }
+
+  test('legacy reload precedes a queued write and close drains both', () async {
+    final store = DiskDanmakuBindingStore(filePath: bindingFile);
+    final old = binding(episodeKey: 'ep-old', episodeId: 1001);
+    final imported = binding(episodeKey: 'ep-imported', episodeId: 2002);
+    final fresh = binding(episodeKey: 'ep-new', episodeId: 3003);
+    await store.put(old);
+    await File(bindingFile).writeAsString(jsonEncode({
+      'version': DiskDanmakuBindingStore.schemaVersion,
+      'bindings': [imported.toJson()],
+    }));
+    final reload = store.reload();
+    final write = store.put(fresh);
+    await store.close();
+    await Future.wait([reload, write]);
+    final reopened = DiskDanmakuBindingStore(filePath: bindingFile);
+    await reopened.load();
+    for (final snapshot in [store, reopened]) {
+      expect(snapshot.get(old.key), isNull);
+      expect(snapshot.get(imported.key)?.episodeId, 2002);
+      expect(snapshot.get(fresh.key)?.episodeId, 3003);
+    }
+    await expectLater(store.put(old), throwsStateError);
+  });
+
   test('a write landing during the cold-start read survives the import',
       () async {
     // Seed the document the way a previous session would have left it.

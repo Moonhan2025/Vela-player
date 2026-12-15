@@ -14,6 +14,7 @@ import '../../config/vela_profile_backup_service.dart';
 import '../../update/vela_self_update_controller.dart';
 import '../appearance_tokens_ext.dart';
 import 'control_center_widgets.dart';
+import '../update_notice.dart';
 
 class GeneralUpdatePane extends StatefulWidget {
   const GeneralUpdatePane({
@@ -75,43 +76,6 @@ class _GeneralUpdatePaneState extends State<GeneralUpdatePane> {
           ]))?.path
         : await pick();
     if (mounted && path != null) await _update.importPackage(path);
-  }
-
-  Future<void> _apply() async {
-    if (!_update.needsLocalConfirmation) {
-      await _update.apply();
-      return;
-    }
-    final digest = _update.progress.value.actualSha256!;
-    final confirmed = await showControlCenterDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('确认使用本地更新包'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text('没有适用的旁侧校验记录。请确认更新包来源后继续。'),
-          ],
-        ),
-        actions: [
-          ControlCenterActionButton(
-            variant: ControlCenterActionVariant.text,
-            label: '取消',
-            onPressed: () => Navigator.pop(context, false),
-          ),
-          ControlCenterActionButton(
-            buttonKey: const ValueKey('general-confirm-local-update'),
-            variant: ControlCenterActionVariant.primary,
-            label: '确认并重启安装',
-            onPressed: () => Navigator.pop(context, true),
-          ),
-        ],
-      ),
-    );
-    if (mounted && confirmed == true) {
-      await _update.apply(confirmedSha256: digest);
-    }
   }
 
   Future<void> _openDirectory(Directory directory) async {
@@ -235,7 +199,7 @@ class _GeneralUpdatePaneState extends State<GeneralUpdatePane> {
         UpdatePhase.staging || UpdatePhase.applying => true,
         _ => false,
       };
-      const metaPadding = EdgeInsets.symmetric(horizontal: 14, vertical: 4);
+      const metaPadding = EdgeInsets.symmetric(horizontal: 16, vertical: 4);
       return ControlCenterPanelBody(
         key: const ValueKey<String>('control-center-general-pane'),
         embedded: widget.embedded,
@@ -264,7 +228,7 @@ class _GeneralUpdatePaneState extends State<GeneralUpdatePane> {
                 value: channel == UpdateChannel.prerelease,
                 card: false,
                 contentPadding: const EdgeInsets.symmetric(
-                  horizontal: 14,
+                  horizontal: 16,
                   vertical: 2,
                 ),
                 onChanged: busy
@@ -278,7 +242,7 @@ class _GeneralUpdatePaneState extends State<GeneralUpdatePane> {
                         ),
               ),
               Padding(
-                padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
+                padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
                 child: Wrap(
                   spacing: 8,
                   runSpacing: 8,
@@ -296,13 +260,19 @@ class _GeneralUpdatePaneState extends State<GeneralUpdatePane> {
                       label: '导入本地安装包',
                       onPressed: busy ? null : () => unawaited(_import()),
                     ),
+                    if (isWorkspaceBuild)
+                      ControlCenterActionButton(
+                        label: '预览更新提示',
+                        icon: Icons.visibility_outlined,
+                        onPressed: () => const PreviewUpdateRequest().dispatch(context),
+                      ),
                   ],
                 ),
               ),
             ],
           ),
           if (progress.phase != UpdatePhase.idle) ...[
-            const SizedBox(height: 14),
+            const SizedBox(height: 28),
             const ControlCenterSectionTitle(title: '更新状态'),
             ControlCenterCard(
               child: Column(
@@ -317,7 +287,7 @@ class _GeneralUpdatePaneState extends State<GeneralUpdatePane> {
                         Text(
                           '发现新版本 ${release.version}（${release.tagName}）',
                           key: const ValueKey<String>('general-update-available'),
-                          style: const TextStyle(fontWeight: FontWeight.bold),
+                          style: controlCenterSettingLabel,
                         ),
                         Chip(
                           label: Text(release.isPrerelease ? '实验性版本' : '稳定版'),
@@ -379,8 +349,8 @@ class _GeneralUpdatePaneState extends State<GeneralUpdatePane> {
                         ControlCenterActionButton(
                           buttonKey: const ValueKey('general-apply-update'),
                           variant: ControlCenterActionVariant.primary,
-                          label: _update.needsLocalConfirmation ? '确认后重启安装' : '立即重启安装',
-                          onPressed: () => unawaited(_apply()),
+                          label: '立即重启安装',
+                          onPressed: () => unawaited(_update.apply()),
                         ),
                     ],
                   ),
@@ -389,7 +359,7 @@ class _GeneralUpdatePaneState extends State<GeneralUpdatePane> {
             ),
           ],
           if (installerFailure != null) ...[
-            const SizedBox(height: 14),
+            const SizedBox(height: 28),
             const ControlCenterSectionTitle(title: '安装异常处理'),
             ControlCenterCard(
               key: const ValueKey<String>('general-installer-failure'),
@@ -431,11 +401,11 @@ class _GeneralUpdatePaneState extends State<GeneralUpdatePane> {
             ),
           ],
           if (widget.onExportProfile != null || widget.onImportProfile != null) ...[
-            const SizedBox(height: 14),
+            const SizedBox(height: 28),
             const ControlCenterSectionTitle(title: '配置备份'),
             _buildProfileCard(context),
           ],
-          const SizedBox(height: 14),
+          const SizedBox(height: 28),
           const ControlCenterSectionTitle(title: '下载源'),
           ValueListenableBuilder<AppRuntimePreferences>(
             valueListenable: _update.runtimePreferences,
@@ -461,10 +431,20 @@ class _DownloadSourceCard extends StatefulWidget {
 }
 
 class _DownloadSourceCardState extends State<_DownloadSourceCard> {
-  late final _prefix = TextEditingController(text: widget.value.customMirrorPrefix);
+  late final TextEditingController _prefix;
   bool _saving = false;
   String? _error;
   bool _saved = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _prefix = controlCenterDraftController(
+      context,
+      'download-source-prefix',
+      () => widget.value.customMirrorPrefix ?? '',
+    );
+  }
 
   @override
   void didUpdateWidget(_DownloadSourceCard oldWidget) {
@@ -634,7 +614,7 @@ class _UpdateStatus extends StatelessWidget {
         if (digest != null) ...[
           const SizedBox(height: 6),
           Text(switch (progress.expectedSha256) {
-            null => '无法校验来源，需确认后继续',
+            null => '缺少 SHA256SUMS.txt，无法安装',
             final expected when expected == digest => 'SHA-256 校验通过',
             _ => 'SHA-256 校验失败',
           }),
@@ -663,11 +643,8 @@ class _UpdateMetaRow extends StatelessWidget {
       value.isEmpty ? 'n/a' : value,
       maxLines: 2,
       overflow: TextOverflow.ellipsis,
-      style: controlCenterSettingLabel.copyWith(
+      style: controlCenterTextTheme(context).bodySmall!.copyWith(
         color: highlight ? accent : Colors.white70,
-        fontWeight: FontWeight.w500,
-        fontFamily: 'Consolas',
-        fontFamilyFallback: const ['Microsoft YaHei UI', 'sans-serif'],
       ),
     );
     return Padding(

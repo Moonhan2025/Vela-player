@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 // ignore: deprecated_member_use
@@ -5,9 +6,11 @@ import 'package:flutter/material.dart';
 import 'package:vela_core/vela_core.dart';
 
 import '../app/app_version.dart';
+import '../app/vela_player_controller.dart';
 import '../app/release_update_check.dart';
 import 'appearance_tokens_ext.dart';
 import 'vela_micro_widgets.dart';
+import 'workspace/workspace_transition.dart';
 
 String _versionTag(String tag) => tag.startsWith('v') ? tag : 'v$tag';
 
@@ -188,4 +191,332 @@ Future<void> showUpdateNoticeDialog(
       );
     },
   );
+}
+
+/// A checkout build may otherwise be mistaken for a portable installation.
+final bool isWorkspaceBuild = Platform.resolvedExecutable.replaceAll('\\', '/')
+    .toLowerCase().contains('/vela_desktop/build/');
+
+class PreviewUpdateRequest extends Notification {
+  const PreviewUpdateRequest();
+}
+
+/// Lives above all workspace tabs. Only this instance schedules a check.
+class WorkspaceUpdateNotice extends StatefulWidget {
+  const WorkspaceUpdateNotice({super.key, required this.controller,
+    required this.obscured, required this.preview, this.autoCheck,
+    required this.dismissPreview, required this.onSettings});
+
+  final VelaPlayerController controller;
+  final bool? autoCheck;
+  final bool obscured;
+  final bool preview;
+  final VoidCallback dismissPreview;
+  final VoidCallback onSettings;
+
+  @override
+  State<WorkspaceUpdateNotice> createState() => _WorkspaceUpdateNoticeState();
+}
+
+class _WorkspaceUpdateNoticeState extends State<WorkspaceUpdateNotice> {
+  Timer? _timer;
+  bool _offered = false;
+  bool _started = false;
+  bool _collapsed = false;
+  bool _interrupted = false;
+  VelaReleaseInfo? _release;
+
+  bool get _occupied => widget.controller.mediaVisible ||
+      widget.controller.openingMediaNotifier.value.isOpening ||
+      widget.controller.windowState.isFullscreen;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.autoCheck ?? (Platform.isWindows && !isWorkspaceBuild &&
+        !Platform.environment.containsKey('FLUTTER_TEST'))) {
+      _timer = Timer(const Duration(seconds: 6), _check);
+    }
+  }
+
+  Future<void> _check() async {
+    final update = widget.controller.selfUpdate;
+    if (update.progress.value.phase != UpdatePhase.idle) return;
+    await update.check();
+    if (!mounted || update.progress.value.phase != UpdatePhase.available) return;
+    setState(() {
+      _release = update.release;
+      _offered = true;
+    });
+  }
+
+  Future<void> _start() async {
+    if (_occupied || isWorkspaceBuild) return;
+    final controller = widget.controller;
+    final updater = controller.selfUpdate;
+    if (!identical(_release, updater.release)) return;
+    _interrupted = false;
+    void observe() {
+      if (!mounted || _occupied) _interrupted = true;
+    }
+    controller.addListener(observe);
+    controller.openingMediaNotifier.addListener(observe);
+    setState(() => _started = true);
+    try {
+      await updater.updateNow(mayRestart: () => mounted && !_interrupted &&
+          !_occupied && !widget.obscured && ModalRoute.of(context)?.isCurrent != false);
+    } finally {
+      controller.removeListener(observe);
+      controller.openingMediaNotifier.removeListener(observe);
+    }
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (widget.obscured || _occupied) return const SizedBox.shrink();
+    if (widget.preview) return UpdatePreview(onDismiss: widget.dismissPreview);
+    if (!_offered || _release == null) return const SizedBox.shrink();
+    final update = widget.controller.selfUpdate;
+    return ValueListenableBuilder<UpdateProgressSnapshot>(
+      valueListenable: update.progress,
+      builder: (context, state, _) {
+        final release = _release!;
+        if (!identical(update.release, release) ||
+            state.origin != UpdatePackageOrigin.remoteRelease ||
+            state.targetVersion != release.tagName ||
+            (!_started && state.phase != UpdatePhase.available)) {
+          return const SizedBox.shrink();
+        }
+        final failed = state.phase == UpdatePhase.failed;
+        final downloading = state.phase == UpdatePhase.downloading ||
+            state.phase == UpdatePhase.verifying || state.phase == UpdatePhase.staging;
+        if (_collapsed && downloading) return const SizedBox.shrink();
+        // If the download ends during the collapse animation, mount the
+        // terminal state with a fresh entrance instead of leaving it hidden.
+        return _UpdateCard(
+          key: ValueKey(_collapsed),
+          state: state, summary: release.summary,
+          onDetails: () => unawaited(openTrustedReleaseUrl(release.htmlUrl)),
+          onDismiss: () => setState(() {
+            if (downloading) {
+              _collapsed = true;
+            } else {
+              _offered = false;
+            }
+          }),
+          onPrimary: failed ? widget.onSettings : () {
+            _collapsed = false;
+            unawaited(_start());
+          },
+          onCancel: update.cancel,
+        );
+      },
+    );
+  }
+}
+
+/// The preview has no controller, URL, clock, filesystem or install callback.
+class UpdatePreview extends StatefulWidget {
+  const UpdatePreview({super.key, required this.onDismiss});
+  final VoidCallback onDismiss;
+
+  @override
+  State<UpdatePreview> createState() => _UpdatePreviewState();
+}
+
+class _UpdatePreviewState extends State<UpdatePreview> {
+  int _step = 0;
+  bool _details = false;
+  @override
+  Widget build(BuildContext context) => _UpdateCard(
+    preview: true,
+    state: UpdateProgressSnapshot(
+      phase: const [UpdatePhase.available, UpdatePhase.downloading,
+          UpdatePhase.readyToApply][_step],
+      targetVersion: 'v1.0.1', receivedBytes: 28560000, totalBytes: 42000000,
+    ),
+    summary: _details ? '此处仅演示更新流程，无需联网，不会安装或重启。' :
+        '影院画面切换更流畅，选集列表更简洁。',
+    onDetails: () => setState(() => _details = !_details),
+    onDismiss: widget.onDismiss,
+    onCancel: () => setState(() => _step = 0),
+    onPrimary: () {
+      if (_step == 2) {
+        widget.onDismiss();
+      } else {
+        setState(() => _step++);
+      }
+    },
+  );
+}
+
+class _UpdateCard extends StatefulWidget {
+  const _UpdateCard({super.key, required this.state, required this.summary,
+    required this.onDismiss, required this.onPrimary, required this.onCancel,
+    this.onDetails, this.preview = false});
+  final UpdateProgressSnapshot state;
+  final String summary;
+  final VoidCallback onDismiss;
+  final VoidCallback onPrimary;
+  final VoidCallback onCancel;
+  final VoidCallback? onDetails;
+  final bool preview;
+
+  @override
+  State<_UpdateCard> createState() => _UpdateCardState();
+}
+
+class _UpdateCardState extends State<_UpdateCard> {
+  VoidCallback? _pendingDismiss;
+
+  void _dismiss() {
+    if (_pendingDismiss != null) return;
+    // Preserve the requested operation (collapse vs dismiss) even when the
+    // download finishes before the last frame of the exit.
+    setState(() => _pendingDismiss = widget.onDismiss);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final closing = _pendingDismiss != null;
+    final tokens = VelaAppearanceScope.of(context);
+    final reduced = tokens.reduceMotion || MediaQuery.disableAnimationsOf(context);
+    final content = WorkspaceTransition(
+      identity: widget.state.phase,
+      index: widget.state.phase.index,
+      distance: 0,
+      durationMs: 160,
+      expand: false,
+      sizeToIncoming: true,
+      child: _buildContent(tokens, reduced),
+    );
+    final surface = Material(
+      color: tokens.surfaceColor.withAlpha(255),
+      elevation: 12,
+      shadowColor: Colors.black87,
+      clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(14),
+        side: BorderSide(color: tokens.hairlineBorderColor),
+      ),
+      child: AnimatedSize(
+        duration: Duration(milliseconds: reduced ? 0 : 200),
+        alignment: Alignment.bottomCenter,
+        curve: Curves.easeOutCubic,
+        child: content,
+      ),
+    );
+    final slide = TweenAnimationBuilder<double>(
+      duration: Duration(milliseconds: reduced ? 80 : closing ? 220 : 320),
+      curve: closing ? Curves.easeInCubic : Curves.easeOutCubic,
+      tween: Tween(begin: 0, end: closing ? 0 : 1),
+      onEnd: _pendingDismiss,
+      builder: (_, t, child) => FractionalTranslation(
+        translation: Offset(reduced ? 0 : 1 - t, 0),
+        child: Opacity(opacity: t, child: child),
+      ),
+      child: Padding(padding: const EdgeInsets.all(24), child: surface),
+    );
+    return Align(
+      alignment: Alignment.bottomRight,
+      child: ExcludeFocus(
+        excluding: closing,
+        child: ExcludeSemantics(
+          excluding: closing,
+          child: IgnorePointer(ignoring: closing, child: slide),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildContent(VelaVisualTokens tokens, bool reduced) {
+    final state = widget.state;
+    final summary = widget.summary;
+    final preview = widget.preview;
+    final phase = state.phase;
+    final available = phase == UpdatePhase.available;
+    final ready = phase == UpdatePhase.readyToApply;
+    final failed = phase == UpdatePhase.failed;
+    final applying = phase == UpdatePhase.applying;
+    final busy = !available && !ready && !failed;
+    final total = state.totalBytes ?? 0;
+    final ratio = total <= 0 ? null : (state.receivedBytes / total).clamp(0.0, 1.0);
+    final (heading, icon) = switch (phase) {
+      UpdatePhase.available => ('发现新版本', Icons.system_update_alt_rounded),
+      UpdatePhase.downloading => ('正在下载更新', Icons.downloading_rounded),
+      UpdatePhase.verifying => ('正在校验更新', Icons.verified_outlined),
+      UpdatePhase.staging => ('正在准备更新', Icons.inventory_2_outlined),
+      UpdatePhase.readyToApply => ('更新已准备就绪', Icons.check_circle_outline),
+      UpdatePhase.applying => ('正在重启并安装', Icons.restart_alt_rounded),
+      _ => (state.errorCode == 'cancelled' ? '更新已取消' : '更新未完成', Icons.info_outline),
+    };
+    final accent = tokens.accentColor;
+    const small = TextStyle(color: Colors.white70, fontSize: VelaTypographyTokens.label, height: 1.5);
+    String mb(int bytes) => '${(bytes / 1000000).toStringAsFixed(1)} MB';
+    return SizedBox(width: 360, child: SingleChildScrollView(
+      padding: const EdgeInsets.fromLTRB(18, 12, 14, 16),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Row(children: [
+          Icon(icon, color: accent, size: 20), const SizedBox(width: 9),
+          Expanded(child: Text(heading, style: const TextStyle(
+              fontSize: VelaTypographyTokens.title, color: Colors.white, fontWeight: FontWeight.w700))),
+          if (preview) Text('样式预览', style: small.copyWith(color: accent)),
+          if (!applying) IconButton(onPressed: _dismiss,
+              tooltip: busy ? '收起' : '关闭', icon: const Icon(Icons.close, size: 17, color: Colors.white60)),
+        ]),
+        Text('Vela  ${state.targetVersion ?? ''}', style: const TextStyle(
+            color: Colors.white, fontSize: VelaTypographyTokens.body, fontWeight: FontWeight.w600)),
+        const SizedBox(height: 6),
+        if (available && summary.isNotEmpty)
+          Text(summary, maxLines: 2, overflow: TextOverflow.ellipsis, style: small),
+        if (available || ready)
+          Text(ready ? '安装完成后将自动重启 Vela。' : '更新完成后将自动重启 Vela。播放期间会暂缓安装。', style: small),
+        if (failed) Text(state.errorMessage ?? '请在更新与诊断中重试。', maxLines: 3, style: small),
+        if (busy) ...[
+          const SizedBox(height: 8),
+          TweenAnimationBuilder<double>(
+            tween: Tween(begin: 0, end: ratio ?? 0),
+            duration: Duration(milliseconds: reduced ? 0 : 160),
+            curve: Curves.easeOutCubic,
+            builder: (_, progress, _) => LinearProgressIndicator(
+              value: phase == UpdatePhase.downloading && ratio != null ? progress : null,
+              color: accent, backgroundColor: Colors.white12, minHeight: 4,
+              borderRadius: BorderRadius.circular(2))),
+          if (phase == UpdatePhase.downloading) ...[
+            const SizedBox(height: 6),
+            Row(children: [
+              Expanded(child: Text(total > 0 ? '${mb(state.receivedBytes)} / ${mb(total)}' :
+                  mb(state.receivedBytes), style: small)),
+              if (ratio != null) Text('${(ratio * 100).round()}%', style: small),
+            ]),
+          ],
+        ],
+        if (!applying) ...[
+          const SizedBox(height: 14),
+          Align(alignment: Alignment.centerRight, child: Wrap(
+            alignment: WrapAlignment.end, spacing: 6, runSpacing: 6, children: [
+              if (available && widget.onDetails != null)
+                TextButton(onPressed: widget.onDetails, child: Text('查看更新内容', style: small.copyWith(color: accent))),
+              if (phase != UpdatePhase.staging)
+                TextButton(onPressed: busy ? widget.onCancel : _dismiss,
+                  child: Text(busy ? '取消下载' : '稍后', style: small)),
+              if (!busy || preview)
+                FilledButton(style: FilledButton.styleFrom(backgroundColor: accent,
+                    foregroundColor: tokens.onAccentColor),
+                  onPressed: widget.onPrimary, child: Text(ready ? '重启并安装' :
+                      failed ? '更新与诊断' : busy ? '下一步' : '立即更新')),
+              if (busy && !preview)
+                TextButton(onPressed: _dismiss, child: const Text('收起', style: small)),
+            ],
+          )),
+        ],
+      ]),
+    ));
+  }
 }

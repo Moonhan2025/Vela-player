@@ -5,6 +5,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
 import 'package:vela_desktop/src/app/vela_player_controller.dart';
+import 'package:vela_desktop/src/config/vela_profile_backup_service.dart';
+import 'package:vela_desktop/src/danmaku/danmaku_binding_store.dart';
+import 'package:vela_desktop/src/danmaku/danmaku_block_rule_store.dart';
 import 'package:vela_desktop/src/config/vela_runtime_config.dart';
 import 'package:vela_desktop/src/media/local_file_media_source_provider.dart';
 import 'package:vela_desktop/src/playback/gpu_compat.dart';
@@ -132,6 +135,10 @@ void main() {
       identityResolver: media,
       historyStore: LocalWatchHistoryStore(persistToDisk: false),
       enhancementService: service,
+      danmakuBindingCache: DiskDanmakuBindingStore(
+        filePath: p.join(data.path, 'vela_danmaku_bindings.json'),
+      ),
+      danmakuBlockRuleStore: DanmakuBlockRuleStore(directory: data),
     );
     await controller.initialize();
     await controller.refreshEnhancementPreflight();
@@ -144,6 +151,56 @@ void main() {
       data: data,
     );
   }
+
+  for (final byor in [true, false]) {
+    test('profile reload preserves local runtime and reads slots (byor=$byor)', () async {
+      final ctx = await createContext();
+      addTearDown(ctx.controller.dispose);
+      if (byor) await ctx.controller.importEnhancementRuntime();
+      final local = ctx.service.preferences;
+      final file = File(p.join(ctx.data.path, 'in.vela-profile'));
+      await file.writeAsString(const VelaProfileBackup(
+        exportedAtUtcIso: '2026-12-12T00:00:00Z',
+        appVersion: '1.0.0',
+        enhancementEnabled: true,
+        enhancementPreset: 's2AjiBalanced',
+        customEnhancementSlots: [CustomEnhancementSlot(id: 'new-slot', name: 'New')],
+      ).encodePrettyJson());
+      final backup = VelaProfileBackupService(directory: ctx.data);
+      expect((await backup.importFromFile(file)).success, isTrue);
+      final disk = File(p.join(ctx.data.path, 'vela_enhancement.json'));
+      final before = await disk.readAsBytes();
+      await ctx.controller.reloadAfterProfileImport();
+      expect(ctx.service.preferences.runtimeSource, local.runtimeSource);
+      expect(ctx.service.preferences.byorRoot, local.byorRoot);
+      expect(ctx.service.preferences.enabled, isTrue);
+      expect(ctx.service.preferences.preset, EnhancementPreset.s2AjiBalanced);
+      expect(ctx.controller.customSlotsNotifier.value.single.id, 'new-slot');
+      final menu = ctx.controller.enhancementCoordinator.qualitySlotsNotifier;
+      expect(menu.value.where((slot) => slot.customSlotId != null)
+          .map((slot) => slot.customSlotId), ['new-slot']);
+      expect(await disk.readAsBytes(), before);
+    });
+  }
+
+  test('profile reload applies filters and block rules immediately', () async {
+    final ctx = await createContext();
+    addTearDown(ctx.controller.dispose);
+    final file = File(p.join(ctx.data.path, 'in.vela-profile'));
+    await file.writeAsString(const VelaProfileBackup(
+      exportedAtUtcIso: '2026-12-12T00:00:00Z',
+      appVersion: '1.0.0',
+      danmakuPreferences: {'opacity': 0.72},
+      danmakuBlockRules: DanmakuBlockListConfig(
+        rules: [DanmakuBlockRule(id: 'rule-a', pattern: 'blocked')],
+      ),
+    ).encodePrettyJson());
+    final backup = VelaProfileBackupService(directory: ctx.data);
+    expect((await backup.importFromFile(file)).success, isTrue);
+    await ctx.controller.reloadAfterProfileImport();
+    expect(ctx.controller.danmakuFilterConfig.opacity, 0.72);
+    expect(ctx.controller.danmakuBlockRuleStore.current.rules.single.pattern, 'blocked');
+  });
 
   group('controller enhancement API without a service', () {
     test('legacy controller stays inert and backward compatible', () async {

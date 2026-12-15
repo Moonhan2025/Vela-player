@@ -213,7 +213,7 @@ void main() {
 
   group('W4 G6 Multi-source playback, 1A watch gate, subtitles & security', () {
     test(
-      '1A watch gate misclick (10s + seek to 80% + close) leaves SQLite progress, Continue Watching order, legacy history, and remote Sessions untouched',
+      '1A watch gate misclick (10s + seek to 80% + close) leaves SQLite progress, catalog order, legacy history, and remote Sessions untouched',
       () async {
         final tempDir = await Directory.systemTemp.createTemp('vela_w4_1a_');
         addTearDown(() => tempDir.delete(recursive: true));
@@ -402,6 +402,8 @@ void main() {
           ),
         );
         await pumpEventQueue();
+        expect(await controller.workspaceLibrary.lastOpened(LogicalEpisodeKey('series-a','s1e2')), isNotNull);
+        expect(controller.workspaceLibrary.activityListenable.value?.committed, isFalse);
         expect(controller.multiSourcePlayback.activeWatchedMs, 10000);
         expect(controller.multiSourcePlayback.isCurrentWatchEligible, isFalse);
 
@@ -428,7 +430,7 @@ void main() {
         await controller.closeCurrentMedia();
         await pumpEventQueue();
 
-        // Verify zero SQLite mutation on s1e2, Continue Watching order intact,
+        // Verify zero SQLite mutation on s1e2, catalog order intact,
         // zero legacy history writes, and zero remote Sessions calls.
         final snapshot = await repo.readCatalogSnapshot((view) async {
           final order = await view.querySeries(
@@ -454,6 +456,12 @@ void main() {
         expect(snapshot.outbox, isEmpty);
         expect(fakeAdapter.receivedReports, isEmpty);
         expect(history.entries, isEmpty);
+        final next = await controller.workspaceLibrary.resolveSeriesAction('series-a');
+        expect(next.episode?.episodeKey, 's1e2');
+        expect(next.startPositionMs, 1152000);
+        await controller.openLogicalEpisode(LogicalEpisodeKey('series-a', 's1e2'), showToast: false);
+        expect(backend.openRequests.last.startPosition, const Duration(seconds: 1152));
+        await controller.closeCurrentMedia();
       },
     );
 
@@ -783,6 +791,7 @@ void main() {
         final epAfter = await repo.readCatalogSnapshot(
           (view) async => (await view.episodes('s-multi')).single,
         );
+        expect(controller.workspaceLibrary.activityListenable.value?.episode, logicalKey);
         expect(epAfter.lastPositionMs, 40000);
         expect(epAfter.watchedMs, 40000);
         expect(epAfter.completed, isFalse);

@@ -6,6 +6,7 @@ import 'package:vela_core/vela_core.dart';
 
 import '../media/local_library/library_cover_resolver.dart';
 import 'appearance_tokens_ext.dart';
+import 'vela_micro_widgets.dart';
 
 /// Reusable edge-to-edge vertical poster card shared across the home shelf and
 /// anime library poster wall.
@@ -15,6 +16,7 @@ class VelaPosterCard extends StatefulWidget {
     required this.title,
     required this.onTap,
     this.subtitle,
+    this.homeShelf = false,
     this.posterFile,
     this.fallbackThumbnailFile,
     this.progress,
@@ -28,6 +30,8 @@ class VelaPosterCard extends StatefulWidget {
     this.onSecondaryTapUp,
   });
 
+  /// Home clips just the artwork and leaves captions on the stage.
+  final bool homeShelf;
   final String title;
   final VoidCallback onTap;
   final String? subtitle;
@@ -52,6 +56,8 @@ class _VelaPosterCardState extends State<VelaPosterCard> {
 
   final GlobalKey _coverKey = GlobalKey();
   bool _hovered = false;
+  bool _focused = false;
+  bool get _showActions => _hovered || _focused;
   FileImage? _posterProvider;
   FileImage? _fallbackProvider;
 
@@ -121,15 +127,17 @@ class _VelaPosterCardState extends State<VelaPosterCard> {
                     ),
                   ),
                   const SizedBox(height: 8),
-                  Text(
-                    gradientSpec.title,
-                    maxLines: 3,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: VelaTypographyTokens.title,
-                      fontWeight: FontWeight.w700,
-                      height: 1.25,
+                  Flexible(
+                    child: Text(
+                      gradientSpec.title,
+                      maxLines: 3,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: VelaTypographyTokens.title,
+                        fontWeight: FontWeight.w700,
+                        height: 1.25,
+                      ),
                     ),
                   ),
                 ],
@@ -221,169 +229,202 @@ class _VelaPosterCardState extends State<VelaPosterCard> {
     final badgeText = widget.badgeText;
     final topRightBadge = widget.topRightBadge;
 
+    final home = widget.homeShelf;
+    final cover = AspectRatio(
+      key: _coverKey,
+      aspectRatio: home ? 3 / 4 : widget.posterAspectRatio,
+      child: Stack(
+        fit: StackFit.expand,
+        children: <Widget>[
+          _buildPosterVisual(),
+          if (home && _showActions) ...[
+            Positioned(
+              left: 8,
+              right: 8,
+              top: 8,
+              child: Wrap(
+                spacing: 6,
+                runSpacing: 4,
+                children: [
+                  if (badgeText != null && badgeText.isNotEmpty)
+                    _buildCoverBadge(badgeText),
+                  if (topRightBadge != null && topRightBadge.isNotEmpty)
+                    _buildCoverBadge(topRightBadge),
+                ],
+              ),
+            ),
+          ],
+          if (!home && badgeText != null && badgeText.isNotEmpty)
+            Positioned(top: 8, left: 8, child: _buildCoverBadge(badgeText)),
+          if (!home && topRightBadge != null && topRightBadge.isNotEmpty &&
+              !(_showActions && widget.onDelete != null))
+            Positioned(top: 8, right: 8, child: _buildCoverBadge(topRightBadge)),
+          if (home && progress != null)
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: 0,
+              child: LinearProgressIndicator(
+                value: progress.clamp(0.0, 1.0),
+                minHeight: 4,
+                backgroundColor: Colors.white24,
+                valueColor: AlwaysStoppedAnimation<Color>(tokens.accentColor),
+              ),
+            ),
+          if (_showActions && widget.onDelete != null)
+            Positioned(
+              top: 8,
+              right: 8,
+              child: VelaFocusableButton(
+                label: '移除',
+                onActivate: widget.onDelete,
+                child: GestureDetector(
+                  excludeFromSemantics: true,
+                  behavior: HitTestBehavior.opaque,
+                  onTap: widget.onDelete,
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: const Color(0x9E0D0F14),
+                      borderRadius:
+                          VelaVisualTokensFlutterX.controlRadius,
+                      border: Border.all(
+                        color: const Color(0x2EFFFFFF),
+                      ),
+                    ),
+                    child: const Padding(
+                      padding: EdgeInsets.all(5),
+                      child: Icon(
+                        Icons.close_rounded,
+                        size: 14,
+                        color: Colors.white70,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          if (_showActions && widget.onMorePressed != null)
+            Positioned(
+              bottom: 8,
+              right: 8,
+              child: VelaFocusableButton(
+                onActivate: widget.onMorePressed,
+                label: '更多操作',
+                child: MouseRegion(
+                  cursor: SystemMouseCursors.click,
+                  child: GestureDetector(
+                    excludeFromSemantics: true,
+                    behavior: HitTestBehavior.opaque,
+                    onTap: widget.onMorePressed,
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: const Color(0xC20D0F14),
+                        borderRadius:
+                            VelaVisualTokensFlutterX.controlRadius,
+                        border: Border.all(
+                          color: const Color(0x38FFFFFF),
+                        ),
+                      ),
+                      child: const Padding(
+                        padding: EdgeInsets.all(5),
+                        child: Icon(
+                          Icons.more_horiz_rounded,
+                          size: 16,
+                          color: Colors.white,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+
+    final caption = Padding(
+      padding: home
+          ? const EdgeInsets.only(top: 10)
+          : const EdgeInsets.fromLTRB(10, 8, 10, 10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Text(
+            widget.title,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: Colors.white,
+              fontSize: home ? VelaTypographyTokens.title : 13,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          if (subtitle != null && subtitle.isNotEmpty) ...<Widget>[
+            const SizedBox(height: 4),
+            Text(
+              subtitle,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: home ? Colors.white70 : Colors.white54,
+                fontSize: home ? VelaTypographyTokens.label : 11.5,
+              ),
+            ),
+          ],
+          if (!home && progress != null) ...<Widget>[
+            const SizedBox(height: 8),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(4),
+              child: LinearProgressIndicator(
+                value: progress.clamp(0.0, 1.0),
+                minHeight: 3,
+                backgroundColor: Colors.white12,
+                valueColor: AlwaysStoppedAnimation<Color>(
+                  tokens.accentColor,
+                ),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+
+    Widget frame(Widget child) => AnimatedContainer(
+      duration: tokens.effectiveDuration(const Duration(milliseconds: 140)),
+      decoration: BoxDecoration(
+        color: home ? null : _hovered ? const Color(0xFF1B1F2A) : tokens.surfaceColor,
+        borderRadius: _cardRadius,
+      ),
+      foregroundDecoration: BoxDecoration(
+        borderRadius: _cardRadius,
+        border: Border.all(
+          color: _hovered
+              ? tokens.accentColor.withAlpha(0x88)
+              : home ? Colors.transparent : tokens.hairlineBorderColor,
+        ),
+      ),
+      child: ClipRRect(borderRadius: _cardRadius, child: child),
+    );
+
+    final content = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [home ? frame(cover) : cover, caption],
+    );
     return MouseRegion(
       cursor: SystemMouseCursors.click,
       onEnter: (_) => setState(() => _hovered = true),
       onExit: (_) => setState(() => _hovered = false),
-      child: GestureDetector(
-        onTap: _handleTap,
-        onSecondaryTapUp: widget.onSecondaryTapUp,
-        child: AnimatedContainer(
-          duration: tokens.effectiveDuration(const Duration(milliseconds: 140)),
-          decoration: BoxDecoration(
-            color: _hovered ? const Color(0xFF1B1F2A) : tokens.surfaceColor,
-            borderRadius: _cardRadius,
-          ),
-          foregroundDecoration: BoxDecoration(
-            borderRadius: _cardRadius,
-            border: Border.all(
-              color: _hovered
-                  ? tokens.accentColor.withAlpha(0x88)
-                  : tokens.hairlineBorderColor,
-            ),
-          ),
-          child: ClipRRect(
-            borderRadius: _cardRadius,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                AspectRatio(
-                  key: _coverKey,
-                  aspectRatio: widget.posterAspectRatio,
-                  child: Stack(
-                    fit: StackFit.expand,
-                    children: <Widget>[
-                      _buildPosterVisual(),
-                      if (badgeText != null && badgeText.isNotEmpty)
-                        Positioned(
-                          top: 8,
-                          left: 8,
-                          child: _buildCoverBadge(badgeText),
-                        ),
-                      if (topRightBadge != null &&
-                          topRightBadge.isNotEmpty &&
-                          !(_hovered && widget.onDelete != null))
-                        Positioned(
-                          top: 8,
-                          right: 8,
-                          child: _buildCoverBadge(topRightBadge),
-                        ),
-                      if (_hovered && widget.onDelete != null)
-                        Positioned(
-                          top: 8,
-                          right: 8,
-                          child: MouseRegion(
-                            cursor: SystemMouseCursors.click,
-                            child: GestureDetector(
-                              behavior: HitTestBehavior.opaque,
-                              onTap: widget.onDelete,
-                              child: DecoratedBox(
-                                decoration: BoxDecoration(
-                                  color: const Color(0x9E0D0F14),
-                                  borderRadius:
-                                      VelaVisualTokensFlutterX.controlRadius,
-                                  border: Border.all(
-                                    color: const Color(0x2EFFFFFF),
-                                  ),
-                                ),
-                                child: const Padding(
-                                  padding: EdgeInsets.all(5),
-                                  child: Icon(
-                                    Icons.close_rounded,
-                                    size: 14,
-                                    color: Colors.white70,
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ),
-                        ),
-                      if (_hovered && widget.onMorePressed != null)
-                        Positioned(
-                          bottom: 8,
-                          right: 8,
-                          child: Semantics(
-                            button: true,
-                            label: '更多操作',
-                            child: MouseRegion(
-                              cursor: SystemMouseCursors.click,
-                              child: GestureDetector(
-                                behavior: HitTestBehavior.opaque,
-                                onTap: widget.onMorePressed,
-                                child: DecoratedBox(
-                                  decoration: BoxDecoration(
-                                    color: const Color(0xC20D0F14),
-                                    borderRadius:
-                                        VelaVisualTokensFlutterX.controlRadius,
-                                    border: Border.all(
-                                      color: const Color(0x38FFFFFF),
-                                    ),
-                                  ),
-                                  child: const Padding(
-                                    padding: EdgeInsets.all(5),
-                                    child: Icon(
-                                      Icons.more_horiz_rounded,
-                                      size: 16,
-                                      color: Colors.white,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(10, 8, 10, 10),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: <Widget>[
-                      Text(
-                        widget.title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 13,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                      if (subtitle != null && subtitle.isNotEmpty) ...<Widget>[
-                        const SizedBox(height: 4),
-                        Text(
-                          subtitle,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            color: Colors.white54,
-                            fontSize: 11.5,
-                          ),
-                        ),
-                      ],
-                      if (progress != null) ...<Widget>[
-                        const SizedBox(height: 8),
-                        ClipRRect(
-                          borderRadius: BorderRadius.circular(4),
-                          child: LinearProgressIndicator(
-                            value: progress.clamp(0.0, 1.0),
-                            minHeight: 3,
-                            backgroundColor: Colors.white12,
-                            valueColor: AlwaysStoppedAnimation<Color>(
-                              tokens.accentColor,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          ),
+      child: VelaFocusableButton(
+        onActivate: _handleTap,
+        onFocusChange: (focused) => setState(() => _focused = focused),
+        child: GestureDetector(
+          excludeFromSemantics: true,
+          behavior: home ? HitTestBehavior.opaque : null,
+          onTap: _handleTap,
+          onSecondaryTapUp: widget.onSecondaryTapUp,
+          child: home ? content : frame(content),
         ),
       ),
     );

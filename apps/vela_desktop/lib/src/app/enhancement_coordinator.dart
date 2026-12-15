@@ -475,6 +475,16 @@ class EnhancementCoordinator {
     return false;
   }
 
+  Future<void> reloadPreferences() async {
+    final service = _enhancementService;
+    if (_disposed || service == null) return;
+    await service.reloadPreferences();
+    if (_disposed) return;
+    // Menu slots are derived from the newly published custom preferences.
+    _publishEnhancementStatus(service.status);
+    await _syncQualityStateFromEngine();
+  }
+
   Future<void> refreshAfterManagedInstall() async {
     final service = _enhancementService;
     if (_disposed || service == null) return;

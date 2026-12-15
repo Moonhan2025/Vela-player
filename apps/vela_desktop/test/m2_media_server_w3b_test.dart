@@ -4,6 +4,8 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
 import 'package:vela_desktop/src/config/vela_data_dir.dart';
@@ -113,6 +115,46 @@ process.once('SIGTERM', () => { void shutdown(); });
 }
 
 void main() {
+  test('poster 401 refreshes once, retry stays header-only and bounded', () async {
+    final store = MemoryCredentialStore();
+    final endpoint = MediaSourceEndpoint(
+      endpointId: 'poster',
+      kind: MediaSourceKind.privateCloud,
+      displayName: 'Mock server',
+      baseUri: Uri.parse('https://nas.example.invalid'),
+      supportsSearch: true,
+      credentialRef: 'vault:poster',
+      protocol: MediaSourceProtocol.jellyfin,
+    );
+    await writeEndpointCredential(store, 'vault:poster', const RemoteCredentialPayload(
+      username: 'viewer', password: 'pass', userId: 'viewer', accessToken: 'expired-session',
+    ));
+    var refreshes = 0;
+    final tokens = <String?>[];
+    final adapter = JellyfinMediaSourceAdapter(
+      endpoint: endpoint,
+      credentialStore: store,
+      createClient: () => MockClient((request) async {
+        if (request.method == 'POST') {
+          expect(request.url.path, '/Users/AuthenticateByName');
+          expect(request.headers['X-Emby-Token'], isNull);
+          refreshes++;
+          return http.Response('{"AccessToken":"renewed-$refreshes","User":{"Id":"viewer"}}', 200);
+        }
+        expect(request.url.path, '/Items/episode/Images/Primary');
+        expect(request.url.queryParameters, {'maxWidth': '240'});
+        tokens.add(request.headers['X-Emby-Token']);
+        return http.Response('poster', tokens.length == 2 ? 200 : 401);
+      }),
+    );
+    expect(await adapter.fetchPrimaryImageBytes('episode', maxWidth: 240), utf8.encode('poster'));
+    expect(tokens, ['expired-session', 'renewed-1']);
+    await expectLater(adapter.fetchPrimaryImageBytes('episode', maxWidth: 240),
+        throwsA(isA<PlaybackConnectionFailure>()));
+    expect(tokens, ['expired-session', 'renewed-1', 'renewed-1', 'renewed-2']);
+    expect(refreshes, 2);
+  });
+
   group('M2-R06 Strict Direct Play validator (unit & adversarial)', () {
     final baseUri = Uri.parse('https://nas.example.invalid/emby');
 

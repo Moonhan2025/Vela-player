@@ -9,7 +9,8 @@ import '../appearance_tokens_ext.dart';
 import 'control_center_widgets.dart';
 
 class AudioSettingsPane extends StatefulWidget {
-  const AudioSettingsPane({super.key, required this.coordinator});
+  const AudioSettingsPane({super.key, required this.coordinator, this.languageSettings});
+  final Widget? languageSettings;
 
   final AudioCoordinator coordinator;
 
@@ -79,8 +80,8 @@ class _AudioSettingsPaneState extends State<AudioSettingsPane> {
       final preferences = _audio.preferencesNotifier.value;
       final resolution = _audio.resolutionNotifier.value;
       final dspEnabled = !resolution.dspGrayedByBitstream;
-      const rowPadding = EdgeInsets.symmetric(horizontal: 14, vertical: 10);
-      const switchPadding = EdgeInsets.symmetric(horizontal: 14, vertical: 2);
+      const rowPadding = EdgeInsets.symmetric(horizontal: 16, vertical: 10);
+      const switchPadding = EdgeInsets.symmetric(horizontal: 16, vertical: 2);
       return Theme(
         data: theme.copyWith(
           colorScheme: theme.colorScheme.copyWith(
@@ -91,6 +92,7 @@ class _AudioSettingsPaneState extends State<AudioSettingsPane> {
         child: ControlCenterPanelBody(
           key: const ValueKey('control-center-audio-pane'),
           children: [
+            if (widget.languageSettings != null) widget.languageSettings!,
             const ControlCenterSectionTitle(title: '输出设备'),
             ControlCenterGroupedCard(
               children: [
@@ -104,7 +106,7 @@ class _AudioSettingsPaneState extends State<AudioSettingsPane> {
                 ),
               ],
             ),
-            const SizedBox(height: 14),
+            const SizedBox(height: 28),
             const ControlCenterSectionTitle(title: '增益与声道'),
             ControlCenterGroupedCard(
               children: [
@@ -159,7 +161,7 @@ class _AudioSettingsPaneState extends State<AudioSettingsPane> {
                 ),
               ],
             ),
-            const SizedBox(height: 14),
+            const SizedBox(height: 28),
             const ControlCenterSectionTitle(title: '独占与直通'),
             ControlCenterGroupedCard(
               children: [
@@ -196,7 +198,7 @@ class _AudioSettingsPaneState extends State<AudioSettingsPane> {
                   _status('当前非 1.0x 倍速，源码直通已临时退回 PCM'),
               ],
             ),
-            const SizedBox(height: 14),
+            const SizedBox(height: 28),
             const ControlCenterSectionTitle(title: '软件音效'),
             if (!dspEnabled) _status('源码直通模式下已旁路软件音效'),
             ControlCenterGroupedCard(
@@ -272,7 +274,7 @@ class _AudioSettingsPaneState extends State<AudioSettingsPane> {
           '延迟按当前设备记忆',
           style: TextStyle(
             color: Colors.white54,
-            fontSize: VelaTypographyTokens.caption,
+            fontSize: VelaTypographyTokens.label,
           ),
         ),
         const SizedBox(height: 8),
@@ -311,12 +313,12 @@ class _AudioSettingsPaneState extends State<AudioSettingsPane> {
           enabled: enabled,
           value: eq.enabled,
           card: false,
-          contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 2),
+          contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 2),
           onChanged: (value) => unawaited(_audio.setEqEnabled(value)),
         ),
         Divider(height: 1, thickness: 1, color: tokens.hairlineBorderColor),
         Padding(
-          padding: const EdgeInsets.all(14),
+          padding: const EdgeInsets.all(16),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -382,7 +384,7 @@ class _AudioSettingsPaneState extends State<AudioSettingsPane> {
   }
 
   Widget _status(String message) => Padding(
-    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
     child: Text(message, style: const TextStyle(color: Colors.white70)),
   );
 }

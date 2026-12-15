@@ -1,4 +1,5 @@
 import 'dart:math' as math;
+import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart' show ValueListenable;
@@ -26,10 +27,20 @@ class HomeMatrixBackground extends StatefulWidget {
   const HomeMatrixBackground({
     super.key,
     this.ambientTintArgb,
+    this.workspaceIntensity,
+    this.cinemaHeroTint,
+    this.cinemaHeroLeftTint,
+    this.cinemaHeroEdge,
     this.child,
   });
 
   final ValueListenable<int?>? ambientTintArgb;
+  /// Null preserves legacy pointer-down behavior. Zero keeps just the glow.
+  final double? workspaceIntensity;
+  /// Only the precision cinema stage replaces the cipher field with film grain.
+  final double? cinemaHeroEdge;
+  final ValueListenable<int?>? cinemaHeroTint;
+  final ValueListenable<int?>? cinemaHeroLeftTint;
   final Widget? child;
 
   @override
@@ -44,6 +55,7 @@ class HomeMatrixBackgroundState extends State<HomeMatrixBackground>
   late final Ticker _ticker = createTicker(_onTick);
   final ValueNotifier<int> _paintRevision = ValueNotifier<int>(0);
   final _MatrixStaticCache _staticCache = _MatrixStaticCache();
+  ui.Image? _grain;
   final List<({Offset origin, int startedAtUs})> _ripples =
       <({Offset origin, int startedAtUs})>[];
 
@@ -120,12 +132,28 @@ class HomeMatrixBackgroundState extends State<HomeMatrixBackground>
     }
   }
 
-  void _handlePointerDown(PointerDownEvent event) {
-    if (_reduceMotion || _oledPureBlack) return;
+  @override
+  void didUpdateWidget(HomeMatrixBackground oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.cinemaHeroEdge == null && _grain != null) {
+      _grain!.dispose();
+      _grain = null;
+    }
+    if ((widget.workspaceIntensity == 0 ||
+        (widget.cinemaHeroEdge == null) != (oldWidget.cinemaHeroEdge == null)) &&
+        _ripples.isNotEmpty) {
+      _stopAndClearRipples();
+    }
+  }
+
+  void _startRipple(Offset position) {
+    if (_reduceMotion || _oledPureBlack || widget.workspaceIntensity == 0) {
+      return;
+    }
     if (_ripples.length >= _maxRipples) {
       _ripples.removeAt(0);
     }
-    _ripples.add((origin: event.localPosition, startedAtUs: _clockUs));
+    _ripples.add((origin: position, startedAtUs: _clockUs));
     if (!_ticker.isActive) {
       _ticker.start();
     }
@@ -138,6 +166,7 @@ class HomeMatrixBackgroundState extends State<HomeMatrixBackground>
     _ticker.dispose();
     _paintRevision.dispose();
     _staticCache.dispose();
+    _grain?.dispose();
     super.dispose();
   }
 
@@ -152,43 +181,215 @@ class HomeMatrixBackgroundState extends State<HomeMatrixBackground>
       final palette = AmbientTintColor.resolveHomeGlowPalette(
         ambientTintArgb: tintArgb,
       );
-      return Listener(
-        behavior: HitTestBehavior.translucent,
-        onPointerDown: tokens.reduceMotion ? null : _handlePointerDown,
-        child: Stack(
-          fit: StackFit.expand,
-          children: <Widget>[
+      final intensity = widget.workspaceIntensity;
+      final layers = Stack(
+        fit: StackFit.expand,
+        children: <Widget>[
+          if (widget.cinemaHeroEdge != null) ...[
+            const ColoredBox(color: Color(0xff0e1014)),
+            _cinemaLight(widget.cinemaHeroLeftTint, tokens.reduceMotion,
+                name: 'cinema-hero-left-light', x: -0.39, upper: true),
+            _cinemaLight(widget.cinemaHeroTint, tokens.reduceMotion,
+                name: 'cinema-hero-light', x: 0.36, upper: true),
+            _cinemaLight(widget.ambientTintArgb, tokens.reduceMotion,
+                name: 'cinema-recent-light', x: -0.39, upper: false),
+            RepaintBoundary(
+              key: const ValueKey('cinema-film-grain'),
+              child: RawImage(
+                image: _grain ??= _filmTile(),
+                repeat: ImageRepeat.repeat,
+                fit: BoxFit.none,
+                filterQuality: FilterQuality.none,
+              ),
+            ),
+            RepaintBoundary(
+              child: CustomPaint(
+                key: const ValueKey('cinema-ripple'),
+                painter: _CinemaDots(_paintRevision, _snapshotActiveRipples, tokens.accentColor),
+              ),
+            ),
+          ] else ...[
             RepaintBoundary(
               key: const ValueKey<String>('home-matrix-ambient-glow'),
-              child: CustomPaint(
-                painter: _HomeMatrixAmbientGlowPainter(palette: palette),
-              ),
+              child: intensity != null
+                  ? _workspaceGlow(palette, tokens.reduceMotion)
+                  : CustomPaint(
+                      painter: _HomeMatrixAmbientGlowPainter(palette: palette),
+                    ),
             ),
-            RepaintBoundary(
-              key: const ValueKey<String>('empty-stage-precision-grid'),
-              child: CustomPaint(
-                painter: _HomeMatrixPainter(
-                  cache: _staticCache,
-                  accentColor: tokens.accentColor,
-                  palette: palette,
-                  repaint: _paintRevision,
-                  activeRipples: _snapshotActiveRipples,
+            if (intensity != 0)
+              RepaintBoundary(
+                key: const ValueKey<String>('empty-stage-precision-grid'),
+                child: CustomPaint(
+                  painter: _HomeMatrixPainter(
+                    cache: _staticCache,
+                    intensity: intensity ?? 1,
+                    accentColor: tokens.accentColor,
+                    palette: palette,
+                    repaint: _paintRevision,
+                    activeRipples: _snapshotActiveRipples,
+                  ),
                 ),
               ),
-            ),
-            ?widget.child,
           ],
-        ),
+          ?widget.child,
+        ],
+      );
+      if (intensity != null) {
+        // Allow descendant cards, buttons and scroll drags to win the arena.
+        return GestureDetector(
+          excludeFromSemantics: true,
+          behavior: HitTestBehavior.opaque,
+          onTapUp: tokens.reduceMotion || intensity == 0
+              ? null
+              : (event) => _startRipple(event.localPosition),
+          child: layers,
+        );
+      }
+      return Listener(
+        behavior: HitTestBehavior.translucent,
+        onPointerDown: tokens.reduceMotion
+            ? null
+            : (event) => _startRipple(event.localPosition),
+        child: layers,
       );
     }
 
     final tintListenable = widget.ambientTintArgb;
-    if (tintListenable == null) return buildLayer(null);
+    if (tintListenable == null || widget.cinemaHeroEdge != null) return buildLayer(null);
     return ValueListenableBuilder<int?>(
       valueListenable: tintListenable,
       builder: (context, argb, _) => buildLayer(argb),
     );
   }
+
+  // Rasterize only a small tile, independent of viewport size and tint.
+  ui.Image _filmTile() {
+    const side = 160;
+    final recorder = ui.PictureRecorder();
+    final canvas = Canvas(recorder);
+    final random = math.Random(73);
+    final points = Float32List(side * side);
+    for (var i = 0; i < points.length; i++) {
+      points[i] = random.nextInt(side) + 0.5;
+    }
+    final paint = Paint()..strokeWidth = 1;
+    canvas.drawRawPoints(ui.PointMode.points, points, paint..color = const Color(0x06ffffff));
+    points.shuffle(random);
+    canvas.drawRawPoints(ui.PointMode.points, points, paint..color = const Color(0x28000000));
+    final picture = recorder.endRecording();
+    final tile = picture.toImageSync(side, side);
+    picture.dispose();
+    return tile;
+  }
+
+  Widget _cinemaLight(ValueListenable<int?>? tint, bool reduceMotion, {
+    required String name,
+    required double x,
+    required bool upper,
+  }) {
+    if (tint == null) return const SizedBox.shrink();
+    return RepaintBoundary(
+      child: ValueListenableBuilder<int?>(
+        valueListenable: tint,
+        builder: (context, argb, _) {
+          if (argb == null) return const SizedBox.shrink();
+          final target = Color(AmbientTintColor.clampAmbientTintArgb(argb))
+              .withValues(alpha: upper ? 0.38 : 0.27);
+          Widget light(Color color) {
+            return Stack(fit: StackFit.expand, children: [
+              Positioned(
+                left: 0, right: 0,
+                top: upper ? widget.cinemaHeroEdge! - 240 : null,
+                bottom: upper ? null : -200,
+                height: upper ? 520 : 660,
+                child: Transform.scale(
+                  scaleX: 1.75,
+                  child: DecoratedBox(
+                    key: ValueKey(name),
+                    decoration: BoxDecoration(
+                      gradient: RadialGradient(
+                        center: Alignment(x, 0),
+                        radius: 0.5,
+                        colors: [
+                          color,
+                          color.withValues(alpha: color.a * 0.48),
+                          color.withValues(alpha: 0),
+                        ],
+                        stops: const [0, 0.44, 1],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ]);
+          }
+          if (reduceMotion) return light(target);
+          return TweenAnimationBuilder<Color?>(
+            tween: ColorTween(begin: target.withValues(alpha: 0), end: target),
+            duration: const Duration(milliseconds: 600),
+            curve: Curves.easeInOut,
+            builder: (context, value, _) => light(value!),
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _workspaceGlow(HomeAmbientGlowPalette palette, bool reduceMotion) {
+    Widget glow(Color color) => DecoratedBox(
+      decoration: BoxDecoration(
+        gradient: RadialGradient(
+          // Keep the glow visible in the space between cinema and the shelves.
+          center: const Alignment(0, 0.38),
+          radius: 1.25,
+          stops: const [0, 0.5, 1],
+          colors: [color, color.withValues(alpha: color.a * 0.64), color.withValues(alpha: 0)],
+        ),
+      ),
+    );
+    final target = Color(palette.hasCoverTint ? palette.primaryGlowArgb : palette.bottomEdgeGlowArgb);
+    if (reduceMotion) return glow(target);
+    return TweenAnimationBuilder<Color?>(
+      tween: ColorTween(begin: target, end: target),
+      duration: const Duration(milliseconds: 600),
+      curve: Curves.easeInOut,
+      builder: (context, color, _) => glow(color!),
+    );
+  }
+}
+
+class _CinemaDots extends CustomPainter {
+  _CinemaDots(Listenable repaint, this.ripples, this.accent) : super(repaint: repaint);
+
+  final List<({Offset origin, double progress})> Function() ripples;
+  final Color accent;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    const step = 12.0;
+    const band = 42.0;
+    final ink = Paint();
+    final color = Color.lerp(Colors.white, accent, 0.55)!;
+    for (final (:origin, :progress) in ripples()) {
+      final radius = Curves.easeOutCubic.transform(progress) * 180;
+      final alpha = math.sin(math.pi * progress) * 0.62;
+      final bounds = Rect.fromCircle(center: origin, radius: radius + band)
+          .intersect(Offset.zero & size);
+      for (var y = (bounds.top / step).ceil() * step; y < bounds.bottom; y += step) {
+        for (var x = (bounds.left / step).ceil() * step; x < bounds.right; x += step) {
+          final point = Offset(x, y);
+          final weight = 1 - ((point - origin).distance - radius).abs() / band;
+          if (weight <= 0) continue;
+          ink.color = color.withValues(alpha: alpha * weight * weight);
+          canvas.drawCircle(point, 1, ink);
+        }
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(_CinemaDots oldDelegate) => oldDelegate.accent != accent;
 }
 
 class _HomeMatrixAmbientGlowPainter extends CustomPainter {
@@ -251,6 +452,7 @@ class _HomeMatrixAmbientGlowPainter extends CustomPainter {
 class _HomeMatrixPainter extends CustomPainter {
   _HomeMatrixPainter({
     required this.cache,
+    required this.intensity,
     required this.accentColor,
     required this.palette,
     required this.repaint,
@@ -258,6 +460,7 @@ class _HomeMatrixPainter extends CustomPainter {
   }) : super(repaint: repaint);
 
   final _MatrixStaticCache cache;
+  final double intensity;
   final Color accentColor;
   final HomeAmbientGlowPalette palette;
   final Listenable repaint;
@@ -267,7 +470,7 @@ class _HomeMatrixPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     if (size.isEmpty) return;
 
-    final staticPicture = cache.obtainPicture(size: size);
+    final staticPicture = cache.obtainPicture(size: size, intensity: intensity);
     canvas.drawPicture(staticPicture);
 
     final ripples = activeRipples();
@@ -362,6 +565,7 @@ class _HomeMatrixPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_HomeMatrixPainter oldDelegate) =>
+      oldDelegate.intensity != intensity ||
       oldDelegate.accentColor != accentColor ||
       oldDelegate.repaint != repaint ||
       (activeRipples().isNotEmpty && oldDelegate.palette != palette);
@@ -387,6 +591,7 @@ class _MatrixStaticCache {
 
   ui.Picture? _picture;
   Size _size = Size.zero;
+  double _intensity = 1;
   int _pictureBuildCount = 0;
   int _staticRowPainterCount = 0;
   Duration _lastBuildDuration = Duration.zero;
@@ -453,13 +658,14 @@ class _MatrixStaticCache {
     });
   }
 
-  ui.Picture obtainPicture({required Size size}) {
-    if (_picture != null && _size == size) {
+  ui.Picture obtainPicture({required Size size, required double intensity}) {
+    if (_picture != null && _size == size && _intensity == intensity) {
       return _picture!;
     }
     final sw = Stopwatch()..start();
     _picture?.dispose();
     _size = size;
+    _intensity = intensity;
     _pictureBuildCount++;
 
     final recorder = ui.PictureRecorder();
@@ -473,7 +679,7 @@ class _MatrixStaticCache {
     if (rows > 0 && cols > 0) {
       final letterSpacing = _resolveLetterSpacing();
       final rowStyle = TextStyle(
-        color: Colors.white,
+        color: Colors.white.withValues(alpha: intensity),
         fontSize: fontSize,
         height: 1.0,
         letterSpacing: letterSpacing,

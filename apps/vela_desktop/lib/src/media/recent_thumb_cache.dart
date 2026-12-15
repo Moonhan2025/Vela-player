@@ -21,6 +21,7 @@ import 'local_file_media_source_provider.dart';
 class RecentThumbCache {
   RecentThumbCache({
     VelaDataDir? dataDir,
+    this.heroFrames = false,
     this.maxEntries = 60,
     this.maxTotalBytes = RecentThumbCache.defaultMaxTotalBytes,
     this.maxImageDimension = RecentThumbCache.defaultMaxImageDimension,
@@ -42,19 +43,29 @@ class RecentThumbCache {
   static const int defaultMaxTotalBytes = 32 * 1024 * 1024;
   static const int defaultMaxImageDimension = 720;
 
-  static final _coverFileName = RegExp(r'^(?:bgm_)?[0-9a-f]{16}\.jpg$');
+  static final _coverFileName = RegExp(r'^(?:bgm_|hero_)?[0-9a-f]{16}\.jpg$');
   static final Future<File?> _nullFileFuture = Future<File?>.value();
   static int _tempSequence = 0;
 
   final Directory _directory;
   late final String _dirPrefix;
+  final bool heroFrames;
   final int maxEntries;
   final int maxTotalBytes;
   final int maxImageDimension;
   final http.Client? _coverClient;
   final Duration _coverTimeout;
   final _writes = <String, Future<File?>>{};
-  final _failedCoverUrls = <String>{};
+  final _failedCoverUrls = <String, DateTime>{};
+  Future<http.Client>? _sharedClient;
+  int _downloads = 0;
+  final _waiting = <Completer<void>>[];
+  int _posterWrites = 0;
+  void close() {
+    final owned = _sharedClient;
+    _sharedClient = null;
+    if (owned != null) unawaited(owned.then((c) => c.close()));
+  }
   final _verifiedCovers = <String, ({int size, int modifiedMs})>{};
 
   static bool _isValidHexKey(String key) {
@@ -69,7 +80,7 @@ class RecentThumbCache {
   }
 
   File? _fileFor(String key, {bool bangumi = false}) => _isValidHexKey(key)
-      ? File('$_dirPrefix${bangumi ? 'bgm_' : ''}$key.jpg')
+      ? File('$_dirPrefix${bangumi ? 'bgm_' : heroFrames ? 'hero_' : ''}$key.jpg')
       : null;
 
   /// Returns an existing decodable cover file from disk cache without writing
@@ -137,34 +148,33 @@ class RecentThumbCache {
     final file = _fileFor(key, bangumi: true);
     if (url == null || file == null) return null;
     final cover = await _store(file, (tempPath) async {
-      if (_failedCoverUrls.contains(url)) return false;
-      final clientFuture = _coverClient == null
-          ? HttpBangumiSearchClient.createProxiedClient()
-          : Future<http.Client>.value(_coverClient);
-      var expired = false;
+      if (_failedCoverUrls[url]?.isAfter(DateTime.now()) == true) return false;
+      if (_downloads >= 4) {
+        final ready = Completer<void>();
+        _waiting.add(ready);
+        await ready.future;
+      } else {
+        _downloads++;
+      }
       try {
-        final response = await clientFuture.then((client) async {
-          if (expired) return null;
-          return client.get(
-            Uri.parse(url),
-            headers: const {'User-Agent': HttpBangumiSearchClient.userAgent},
-          );
+        final client = _coverClient ?? await (_sharedClient ??=
+            HttpBangumiSearchClient.createProxiedClient());
+        final response = await client.get(Uri.parse(url), headers: const {
+          'User-Agent': HttpBangumiSearchClient.userAgent,
         }).timeout(_coverTimeout);
-        if (response == null ||
-            response.statusCode != 200 ||
-            response.bodyBytes.isEmpty) {
-          return false;
-        }
+        if (response.statusCode != 200 || response.bodyBytes.isEmpty) return false;
         await File(tempPath).writeAsBytes(response.bodyBytes, flush: true);
         return true;
       } finally {
-        expired = true;
-        if (_coverClient == null) {
-          unawaited(clientFuture.then((client) => client.close()));
+        if (_waiting.isEmpty) {
+          _downloads--;
+        } else {
+          _waiting.removeAt(0).complete();
         }
       }
     });
-    if (cover == null) _failedCoverUrls.add(url);
+    _failedCoverUrls.removeWhere((_, until) => until.isBefore(DateTime.now()));
+    if (cover == null) _failedCoverUrls[url] = DateTime.now().add(const Duration(seconds: 20));
     return cover;
   }
 
@@ -193,10 +203,11 @@ class RecentThumbCache {
       }
       await _directory.create(recursive: true);
       if (!await encode(temp.path)) return null;
+      final poster = p.basename(file.path).startsWith('bgm_');
       final result = await _prepareCover(
         temp.path,
         scaled.path,
-        maxImageDimension,
+        poster ? 4096 : maxImageDimension,
       );
       if (!result.ok) return null;
       if (result.downscaled) {
@@ -217,7 +228,7 @@ class RecentThumbCache {
       } on FileSystemException {
         // Best-effort verification memoization only.
       }
-      await _prune();
+      if (!poster || _posterWrites++ % 8 == 0) await _prune(poster);
       return file;
     } catch (_) {
       return null;
@@ -269,13 +280,18 @@ class RecentThumbCache {
     }
   }
 
-  Future<void> _prune() async {
+  Future<void> _prune(bool poster) async {
+    final entryLimit = poster ? 256 : heroFrames ? 12 : maxEntries;
+    final byteLimit = poster ? 96 * 1024 * 1024 : heroFrames ? 24 * 1024 * 1024 : maxTotalBytes;
     try {
       final covers = <({File file, DateTime accessed, int size})>[];
       await for (final entity in _directory.list(followLinks: false)) {
         if (entity is! File || !_coverFileName.hasMatch(p.basename(entity.path))) {
           continue;
         }
+        final name = p.basename(entity.path);
+        if (name.startsWith('bgm_') != poster ||
+            (!poster && name.startsWith('hero_') != heroFrames)) { continue; }
         final stat = entity.statSync();
         if (stat.type != FileSystemEntityType.file) continue;
         covers.add((file: entity, accessed: stat.modified, size: stat.size));
@@ -284,10 +300,10 @@ class RecentThumbCache {
       var kept = 0;
       var keptBytes = 0;
       for (final cover in covers) {
-        final withinEntries = kept < maxEntries;
+        final withinEntries = kept < entryLimit;
         // Always keep the newest entry so a single oversized cover is usable.
         final withinBytes =
-            kept == 0 || keptBytes + cover.size <= maxTotalBytes;
+            kept == 0 || keptBytes + cover.size <= byteLimit;
         if (withinEntries && withinBytes) {
           kept++;
           keptBytes += cover.size;

@@ -182,6 +182,7 @@ class DanmakuAutoLoadCoordinator {
     required Future<DanmakuRemoteFetchSnapshot?> Function(
       Duration remainingBudget,
     ) autoMatchRemote,
+    bool Function()? allowBoundFallback,
     required void Function(DanmakuAutoLoadUpdate update) onUpdate,
   }) {
     if (_disposed) {
@@ -276,6 +277,11 @@ class DanmakuAutoLoadCoordinator {
     // --- Phase 2: Remote background supplement (bounded by totalRemoteBudget) ---
     var remoteSettled = false;
 
+    DanmakuEpisodeBinding? activeBinding() {
+      final entry = bindingKey.isValid ? bindingCache?.get(bindingKey) : null;
+      return entry == null || entry.isExpired(_clock()) ? null : entry;
+    }
+
     void finishRemote(
       DanmakuRemoteFetchSnapshot? remote, {
       required bool timedOut,
@@ -290,7 +296,15 @@ class DanmakuAutoLoadCoordinator {
             }
             return;
           }
-          final hasRemote = remote != null && remote.comments.isNotEmpty;
+          // Local loading may have held this result while the user rebound.
+          final binding = activeBinding();
+          final hasRemote = remote != null &&
+              remote.comments.isNotEmpty &&
+              (binding == null ||
+                  !binding.isManual ||
+                  (remote.fromBindingCache &&
+                      remote.episodeId == binding.episodeId &&
+                      remote.serverUrl == binding.serverUrl));
           if (hasRemote) {
             onUpdate(
               DanmakuAutoLoadUpdate(
@@ -339,11 +353,9 @@ class DanmakuAutoLoadCoordinator {
         try {
           DanmakuRemoteFetchSnapshot? result;
           final cache = bindingCache;
-          final cached =
-              cache != null && bindingKey.isValid ? cache.get(bindingKey) : null;
-          final cachedValid = cached != null && !cached.isExpired(_clock());
+          final cached = activeBinding();
 
-          if (cachedValid) {
+          if (cached != null) {
             final budget = remainingRemoteBudget();
             if (budget > Duration.zero && _isCurrent(gen) && !remoteSettled) {
               try {
@@ -359,12 +371,17 @@ class DanmakuAutoLoadCoordinator {
                   );
                 }
               } catch (_) {
-                // Fall through to full auto-match if cached endpoint failed.
+                // Only automatic bindings may fall back after a failed fetch.
               }
             }
           }
 
-          if (result == null && _isCurrent(gen) && !remoteSettled) {
+          if (result == null &&
+              _isCurrent(gen) &&
+              !remoteSettled &&
+              cached?.isManual != true &&
+              activeBinding()?.isManual != true &&
+              (cached == null || (allowBoundFallback?.call() ?? true))) {
             final budget = remainingRemoteBudget();
             if (budget > Duration.zero) {
               try {

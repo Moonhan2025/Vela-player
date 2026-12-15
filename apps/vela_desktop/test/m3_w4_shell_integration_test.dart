@@ -577,6 +577,21 @@ void main() {
       final profile = await library.backup!.buildProfile();
       expect(profile.workspacePreferences, workspace);
       expect(profile.danmakuSourceStates, equals(states));
+
+      final imported = File(dataDir.child('reload.vela-profile'));
+      await imported.writeAsString(const VelaProfileBackup(
+        exportedAtUtcIso: '2026-12-12T00:00:00Z',
+        appVersion: '1.0.0',
+        danmakuPreferences: {'opacity': 0.72},
+        danmakuSourceStates: [
+          DanmakuSourceStateEntry(sourceKey: 'dandan', enabled: false),
+        ],
+      ).encodePrettyJson());
+      expect((await library.backup!.importFromFile(imported)).success, isTrue);
+      expect(library.bindings.danmakuSourceStates, hasLength(2));
+      await library.bindings.reload();
+      expect(library.bindings.danmakuPreferences?['opacity'], 0.72);
+      expect(library.bindings.danmakuSourceStates, hasLength(2));
     },
   );
 

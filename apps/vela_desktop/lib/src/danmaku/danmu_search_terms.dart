@@ -4,6 +4,130 @@ import 'package:vela_core/vela_core.dart';
 abstract final class DanmuSearchTerms {
   static const int _maxSearchKeywords = 4;
 
+  // Some catalogues put the feature marker only in the type field. Use
+  // this key exclusively for tagged films, never for TV or untyped hits.
+  static final movieTag = RegExp(r'【(?:3D)?(?:剧场版|劇場版|电影|電影)】', caseSensitive: false);
+  static final _featureYear = RegExp(r'(?:^|[\s.(\[-])((?:19|20)\d{2})(?=$|[\s.)\]-])');
+  static final _featureMarker = RegExp(r'剧场版|劇場版|\bgekijou?ban\b');
+  static final _featurePunctuation = RegExp(r'[\s\p{P}\u200b]+', unicode: true);
+
+  static String _featureTitle(String raw) => MediaTitleSanitizer.normalizeTitleSymbols(raw)
+      .toLowerCase()
+      .replaceFirst(RegExp(r'\bfrom\s+\S+\s*$'), '')
+      .replaceFirst(movieTag, '')
+      .trim();
+
+  static int? featureYear(String raw) =>
+      int.tryParse(_featureYear.firstMatch(_featureTitle(raw))?[1] ?? '');
+
+  static String featureName(String title) => _featureTitle(title)
+      .replaceFirst(_featureYear, '')
+      .replaceAll(_featureMarker, '')
+      .replaceAll(_featurePunctuation, '');
+
+  static bool sameFeature(String first, String other) =>
+      featureYear(first) == featureYear(other) &&
+      featureName(first).isNotEmpty && featureName(first) == featureName(other);
+
+  static bool matchesFilm(
+    String raw,
+    Iterable<String> titles, {
+    required int? year,
+    Iterable<String> aliases = const [],
+    bool requireTag = true,
+  }) {
+    if (year != null && featureYear(raw) != year) return false;
+    if (!movieTag.hasMatch(raw)) {
+      // Legacy untyped single-item catalogues require an intact exact name.
+      if (requireTag || RegExp(r'【(?:TV[^】]*|番剧|日番|WEB|网络放送|OVA|特典)】',
+          caseSensitive: false).hasMatch(raw)) {
+        return false;
+      }
+      final name = cleanProviderTitle(raw).toLowerCase();
+      return name.isNotEmpty && titles.any((t) => t.trim().toLowerCase() == name);
+    }
+    final keys = titles.map(featureName).where((key) => key.isNotEmpty).toSet();
+    return keys.contains(featureName(raw)) ||
+        aliases.any((alias) => keys.contains(featureName(alias)));
+  }
+
+  /// Keep an intact film title or a specific season subtitle when a UI
+  /// label contains only the franchise name. Never invent a translation.
+  static String preferredTitle(
+    String primary,
+    String fileName, [
+    List<String> extraTitles = const [],
+  ]) {
+    final title = primary.trim();
+    final file = MediaTitleSanitizer.parseFilename(fileName);
+    final options = [
+      title, ...extraTitles.map((t) => t.trim()), file.cleanSeriesTitle,
+    ].where((t) => t.isNotEmpty).toSet();
+    for (final option in options) {
+      if (MediaTitleSanitizer.hasMovieHint(option) &&
+          RegExp(r'[A-Za-z]{2,}').hasMatch(option) &&
+          RegExp(r'[\u3400-\u9fff]').hasMatch(option) &&
+          (title.isEmpty || option == title ||
+              MediaTitleSanitizer.buildSearchCandidates(option).contains(title))) {
+        return option;
+      }
+    }
+    final specific = options.where((t) =>
+        subtitleRoot(t) == title &&
+        MediaTitleSanitizer.extractSeasonHint(t) == null &&
+        !MediaTitleSanitizer.hasMovieHint(t)).toSet();
+    return specific.length == 1 ? specific.single : title;
+  }
+
+  // A shortened subtitle is a discovery hint only, never a scoring alias.
+  static String? latinSubtitleRoot(String raw) {
+    final parts = raw.trim().split(RegExp(r'[:：]'));
+    if (parts.length != 2 || parts.last.trim().length < 4) return null;
+    final root = parts.first.trim();
+    return RegExp(r"^[a-zA-Z][a-zA-Z0-9 .&'-]{3,}$").hasMatch(root)
+        ? root : null;
+  }
+
+  static bool sameFullTitle(String a, String b) =>
+      _titleKey(a).isNotEmpty && _titleKey(a) == _titleKey(b);
+
+  static String? subtitleRoot(String title) =>
+      RegExp(r'^((?:[a-zA-Z]+[:：])?[\u3400-\u9fff]+)[\s:：]+(?=[\u3400-\u9fff]{2,})')
+          .firstMatch(title.trim())?[1];
+
+  /// Some TV catalogues use only a subtitle to distinguish a sequel.
+  /// Accept the complete supplied name, never a franchise or an alias hit.
+  static bool exactNamedSeason(String raw, String primary, int expectedSeason) {
+    final name = cleanProviderTitle(raw);
+    if (expectedSeason <= 1 ||
+        name.toLowerCase() != cleanProviderTitle(primary).toLowerCase() ||
+        MediaTitleSanitizer.extractSeasonHint(name) != null ||
+        RegExp(r'第\s*[一二三四五六七八九十百\d]+\s*[季部]|\bS\d+\b',
+            caseSensitive: false).hasMatch(raw) ||
+        RegExp(r'剧场版|总集篇|【(?:电影|OVA|特典)】', caseSensitive: false).hasMatch(raw)) {
+      return false;
+    }
+    return MediaTitleSanitizer.splitMixedScriptTitle(name) != null ||
+        RegExp(r'\s(?:[中下]|\S+篇)$').hasMatch(name) ||
+        (subtitleRoot(name) != null && RegExp(r'【(?:TV动画|TV|日番)】').hasMatch(raw));
+  }
+
+  static final _partSuffix = RegExp(
+    r'(?:第\s*(\d+)\s*(?:部分|クール)|\b(?:part|cour)\s*(\d+))\s*$',
+    caseSensitive: false,
+  );
+
+  static ({String base, int? season, int? part}) edition(String title) {
+    final clean = cleanProviderTitle(title);
+    final suffix = _partSuffix.firstMatch(clean);
+    final stem = suffix == null ? clean : clean.substring(0, suffix.start).trim();
+    return (
+      base: baseTitleOf(stem),
+      season: MediaTitleSanitizer.extractSeasonHint(stem),
+      part: suffix == null ? null : int.tryParse(suffix[1] ?? suffix[2]!),
+    );
+  }
+
   static ({
     List<String> tier1,
     List<String> tier2,
@@ -15,7 +139,7 @@ abstract final class DanmuSearchTerms {
     String fileName, [
     List<String> extraTitles = const <String>[],
   ]) {
-    final trimmedPrimary = primary.trim();
+    final trimmedPrimary = preferredTitle(primary, fileName, extraTitles);
     final fileClaims = MediaTitleSanitizer.parseFilename(fileName);
     final parsedFileTitle = fileClaims.cleanSeriesTitle.trim();
 
@@ -50,6 +174,10 @@ abstract final class DanmuSearchTerms {
       }
     }
 
+    if (trimmedPrimary != primary.trim() ||
+        MediaTitleSanitizer.hasMovieHint(trimmedPrimary)) {
+      addKeyword(tier1, trimmedPrimary);
+    }
     if (cleanExtraTitles.isNotEmpty) {
       addKeyword(tier1, cleanExtraTitles.first);
     }
@@ -59,8 +187,12 @@ abstract final class DanmuSearchTerms {
     if (fileCandidates.isNotEmpty) {
       addKeyword(tier1, fileCandidates.first);
     }
+    addKeyword(tier1, subtitleRoot(cleanExtraTitles.firstOrNull ?? trimmedPrimary));
     for (final extra in cleanExtraTitles.skip(1)) {
       addKeyword(tier1, extra);
+    }
+    if (!MediaTitleSanitizer.hasMovieHint(trimmedPrimary)) {
+      addKeyword(tier1, latinSubtitleRoot(trimmedPrimary));
     }
 
     for (final candidate in primaryCandidates.skip(1)) {
@@ -111,6 +243,8 @@ abstract final class DanmuSearchTerms {
 
     final matchTitles = <String>[
       if (trimmedPrimary.isNotEmpty) trimmedPrimary,
+      if (trimmedPrimary != primary.trim() && primary.trim().isNotEmpty)
+        primary.trim(),
       ...queryAliases,
     ];
 
@@ -161,11 +295,20 @@ abstract final class DanmuSearchTerms {
 
   static String cleanProviderTitle(String raw) {
     var value = raw.trim();
+    // A leading lenticular bracket can be the actual name (【我推的孩子】).
+    value = value.replaceFirstMapped(
+      RegExp(r'^【([^】]+)】(?=\s*(?:$|第|\(|（|【))'),
+      (m) => m[1]!,
+    );
     value = value.replaceAll(RegExp(r'【[^】]*】'), ' ');
+    value = value.replaceAllMapped(
+      RegExp(r'[（(]([上中下])[）)]'),
+      (m) => ' ${m[1]}',
+    );
     value = value.replaceAll(RegExp(r'（[^）]*）'), ' ');
     value = value.replaceAll(RegExp(r'\([^)]*\)'), ' ');
     value = value.replaceAll(
-      RegExp(r'\bfrom\s+\S+', caseSensitive: false),
+      RegExp(r'\bfrom\s+\S+\s*$', caseSensitive: false),
       ' ',
     );
     return value.trim();
@@ -193,7 +336,14 @@ abstract final class DanmuSearchTerms {
   }
 
   static int seasonOf(String raw) {
-    final chinese = RegExp(r'第\s*([一二三四五六七八九十百\d]+)\s*[季部]')
+    final clean = cleanProviderTitle(raw);
+    final roman = RegExp(r'[Ⅰ-Ⅹ](?=\s|$)').firstMatch(clean);
+    if (roman != null) return roman[0]!.codeUnitAt(0) - 0x2160 + 1;
+    final trailing = RegExp(r'[\u3400-\u9fff](II|III|IV|VI{0,3}|IX)$').firstMatch(clean);
+    if (trailing != null) {
+      return MediaTitleSanitizer.extractSeasonHint('Series ${trailing[1]}') ?? 1;
+    }
+    final chinese = RegExp(r'第\s*([一二三四五六七八九十百\d]+)\s*(?:季|部(?!分))')
         .firstMatch(raw);
     if (chinese != null) {
       final parsed = _parseNumberToken(chinese.group(1)!);
@@ -205,7 +355,7 @@ abstract final class DanmuSearchTerms {
       final parsed = int.tryParse(latin.group(1)!);
       if (parsed != null && parsed > 0) return parsed;
     }
-    return 1;
+    return MediaTitleSanitizer.extractSeasonHint(clean) ?? 1;
   }
 
   static int _parseNumberToken(String token) {
@@ -234,6 +384,25 @@ abstract final class DanmuSearchTerms {
     return digits[token] ?? 0;
   }
 
+  // A translated cour can carry its part marker on the alias as well.
+  // Match the complete title, retaining seasons, subtitles and qualifiers.
+  static bool namesCour(String primary, String raw, List<String> aliases) {
+    final part = edition(raw).part;
+    if (part == null || part < 2 || edition(primary).part != null) return false;
+    final wanted = _titleKey(primary);
+    if (wanted.isEmpty) return false;
+    return [raw, ...aliases].any((title) {
+      final candidate = edition(title).part;
+      if (candidate != null && candidate != part) return false;
+      final stem = cleanProviderTitle(title).replaceFirst(_partSuffix, '');
+      return _titleKey(stem) == wanted;
+    });
+  }
+
+  static String _titleKey(String title) =>
+      MediaTitleSanitizer.normalizeTitleSymbols(title).toLowerCase()
+          .replaceAll(RegExp(r'[\s\p{P}\u200b△]+', unicode: true), '');
+
   static bool similarTitle(
     String queryBase,
     String candidateBase,
@@ -243,7 +412,10 @@ abstract final class DanmuSearchTerms {
     bool matches(String a, String b) {
       if (a.isEmpty || b.isEmpty) return false;
       if (a == b) return true;
-      return b.contains(a) || a.contains(b);
+      // Substrings also admit unrelated shows, sequels and film compilations.
+      // Keep script splitting below, but compare complete normalized names.
+      final left = _titleKey(a);
+      return left.isNotEmpty && left == _titleKey(b);
     }
 
     if (matches(queryBase, candidateBase)) return true;

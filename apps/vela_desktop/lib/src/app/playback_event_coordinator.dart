@@ -7,6 +7,8 @@ import 'package:vela_core/vela_core.dart';
 import '../config/vela_runtime_config.dart';
 import '../danmaku/vela_danmaku_pipeline.dart';
 import '../playback/libmpv_plan_b_player_backend.dart';
+import '../startup/startup_env_probe.dart';
+import 'app_version.dart';
 import 'audio_coordinator.dart';
 import 'enhancement_coordinator.dart';
 import 'danmaku_session_coordinator.dart';
@@ -311,7 +313,7 @@ class PlaybackEventCoordinator {
     final adapters = policy.adapters;
     final effectiveHwdec = policy.effectiveHwdec;
     final buf = StringBuffer()
-      ..writeln('=== Vela Stage 1 M3 · Plan B Vulkan wid + Flutter ===')
+      ..writeln('=== Vela $kAppVersion · Plan B Vulkan wid + Flutter ===')
       ..writeln('time: ${DateTime.now().toIso8601String()}')
       ..writeln('uptime: ${_uptime.elapsed.inSeconds}s')
       ..writeln('数据目录: $dataDirDisplay')
@@ -322,7 +324,7 @@ class PlaybackEventCoordinator {
       ..write(enhancementCoordinator.formatDiagnostics())
       ..writeln('filterAttached: ${qualityEngine.isFilterAttached}')
       ..writeln('filterFailed: ${qualityEngine.isFilterFailed}')
-      ..writeln('libmpv: ${runtimeConfig.resolveLibmpvPath() ?? 'NOT FOUND'}')
+      ..writeln('libmpv: ${runtimeConfig.resolveLibmpvPath() == null ? 'NOT FOUND' : 'present'}')
       ..writeln(
         'gpuAdapters: ${adapters.isEmpty ? 'n/a' : adapters.map((a) => a.label).join(' | ')}',
       )
@@ -331,10 +333,7 @@ class PlaybackEventCoordinator {
       )
       ..writeln('planBLog: ${p.join(dataDirDisplay, 'vela_planb.log')}')
       ..writeln('mpvLogLevel: ${runtimeConfig.mpvLogLevel.name}')
-      ..writeln(
-        'animejanai.conf: ${enhancementCoordinator.redactDiagnostics(runtimeConfig.animejanaiConfPath)} '
-        '(exists=${runtimeConfig.confExists})',
-      )
+      ..writeln('animejanai.conf: exists=${runtimeConfig.confExists}')
       ..writeln('display = $displayDiagnostics')
       ..writeln('thumbnail = ${thumbnailDiagnostics ?? 'inactive'}')
       ..writeln('downloadSource = $downloadSource')
@@ -361,17 +360,9 @@ class PlaybackEventCoordinator {
       ..writeln(
         'danmakuStyle = ${danmakuSessionCoordinator.danmakuScaleWithScreen ? "screen-scaled" : "fixed"} · font=${(danmakuSessionCoordinator.danmakuFontScale * 100).round()}% · speed=${danmakuSessionCoordinator.danmakuScrollSpeed.toStringAsFixed(2)}x · avoidSubs=${danmakuSessionCoordinator.danmakuAvoidSubtitles} · colored=${danmakuSessionCoordinator.danmakuFilterConfig.showColored}',
       )
+      ..writeln('danmuServerCount = ${runtimeConfig.danmuServers.length}')
       ..writeln(
-        'danmuServers = ${runtimeConfig.danmuServers.map((s) => s.url).join(', ')}',
-      )
-      ..writeln(
-        'danmuLastServer = ${danmakuPipeline is VelaDanmakuPipeline ? danmakuPipeline.lastMatchedServerUrl : "n/a"}',
-      )
-      ..writeln(
-        'danmuLastLabel = ${danmakuPipeline is VelaDanmakuPipeline ? danmakuPipeline.lastMatchedLabel : "n/a"}',
-      )
-      ..writeln(
-        'danmuSidecarLog = ${danmakuPipeline is VelaDanmakuPipeline ? danmakuPipeline.sidecarLogPath : "n/a"}',
+        'danmuMatched = ${danmakuPipeline is VelaDanmakuPipeline ? danmakuPipeline.lastMatchedServerUrl.isNotEmpty : "n/a"}',
       )
       ..writeln('danmuSidecarError = ${danmakuSessionCoordinator.danmakuSidecarError}')
       ..writeln('vf = ${enhancementCoordinator.redactDiagnostics(_telemetry.vf)}')
@@ -383,7 +374,7 @@ class PlaybackEventCoordinator {
         ),
       );
     }
-    return buf.toString();
+    return StartupDiagnosticsSummary.redact(buf.toString());
   }
 
   void dispose() {

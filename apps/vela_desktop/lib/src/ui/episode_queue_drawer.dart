@@ -10,6 +10,8 @@ import 'package:vela_core/vela_core.dart';
 import '../app/vela_player_controller.dart';
 import '../media/local_file_media_source_provider.dart';
 import 'appearance_tokens_ext.dart';
+import 'episode_groups.dart';
+import 'workspace/workspace_models.dart';
 import 'vela_micro_widgets.dart';
 
 /// Bilibili-style right-hand semi-transparent episode drawer.
@@ -31,7 +33,7 @@ class EpisodeQueueDrawer extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final queue = controller.localQueueSnapshot();
-    final rows = _queueRows(queue);
+
     return Stack(
       fit: StackFit.expand,
       children: <Widget>[
@@ -95,28 +97,20 @@ class EpisodeQueueDrawer extends StatelessWidget {
                         Expanded(
                           child: queue.isEmpty
                               ? const _EmptyQueueHint()
-                              : ListView.builder(
+                              : EpisodeGroups(
+                                  current: queue.currentIndex,
+                                  labels: [for (final e in queue.entries)
+                                    EpisodeGroups.label(
+                                      '${e.episodeDisplayTitle ?? e.item.displayTitle} ${p.basename(e.localPath ?? '')}',
+                                      season: e.seasonNumber, special: e.isNonMainFeature)],
+                                  builder: (rows) => ListView.builder(
                                   padding: const EdgeInsets.symmetric(
                                     horizontal: 10,
                                     vertical: 10,
                                   ),
                                   itemCount: rows.length,
                                   itemBuilder: (context, rowIndex) {
-                                    final row = rows[rowIndex];
-                                    if (row is String) {
-                                      return Padding(
-                                        padding: const EdgeInsets.fromLTRB(10, 4, 10, 6),
-                                        child: Text(
-                                          row,
-                                          style: TextStyle(
-                                            color: VelaAppearanceScope.of(context)
-                                                .accentColor.withValues(alpha: 0.85),
-                                            fontSize: VelaTypographyTokens.caption,
-                                          ),
-                                        ),
-                                      );
-                                    }
-                                    final index = row as int;
+                                    final index = rows[rowIndex];
                                     final entry = queue.entries[index];
                                     return _EpisodeQueueTile(
                                       key: ValueKey<String>(
@@ -141,7 +135,7 @@ class EpisodeQueueDrawer extends StatelessWidget {
                                       },
                                     );
                                   },
-                                ),
+                                )),
                         ),
                       ],
                     ),
@@ -157,20 +151,14 @@ class EpisodeQueueDrawer extends StatelessWidget {
     );
   }
 
-  List<Object> _queueRows(PlaybackQueue queue) {
-    final main = <int>[];
-    final extras = <int>[];
-    for (final (index, entry) in queue.entries.indexed) {
-      (entry.isNonMainFeature ? extras : main).add(index);
-    }
-    if (main.isEmpty) return extras;
-    if (extras.isEmpty) return main;
-    return ['正片', ...main, '特典 / 非正片', ...extras];
-  }
 
   Widget _buildHeader(BuildContext context, PlaybackQueue queue) {
     final library = queue.current?.logicalEpisodeKey != null;
-    final series = queue.current?.seriesDisplayTitle?.trim() ?? '';
+    final series = WorkspaceMediaType.seriesName(
+      queue.current?.seriesDisplayTitle?.trim() ?? '',
+      queue.entries.where((e) => !e.isNonMainFeature)
+          .map((e) => e.seasonNumber).whereType<int>().where((n) => n > 0).toSet().length,
+    );
     final subtitle = library
         ? '选集队列 · 共 ${queue.length} 集'
         : queue.isEmpty
@@ -277,7 +265,7 @@ class _EpisodeQueueTileState extends State<_EpisodeQueueTile> {
       if (entry.isNonMainFeature) return '特典';
       final number = entry.episodeNumber;
       if (number == null || number <= 0) return '正片';
-      return 'S${entry.seasonNumber ?? 1} · 第 $number 集';
+      return '第 $number 集';
     }
     final number = info?.episodeNumber ?? entry.item.episodeIdentity?.episodeNumber;
     final index = number != null && number > 0 ? number : widget.index + 1;
@@ -377,6 +365,9 @@ class _EpisodeQueueTileState extends State<_EpisodeQueueTile> {
                   (!library && info != null && info.originalFileName.trim().isNotEmpty)
                   ? info.originalFileName.trim()
                   : _rawFileName;
+              final compact = library && !useDisplayInfo &&
+                  EpisodeGroups.episodeName(episodeTitle, rawFileName, entry.episodeNumber,
+                      series: entry.seriesDisplayTitle) == null;
               return Row(
                 children: <Widget>[
                   Container(
@@ -403,7 +394,12 @@ class _EpisodeQueueTileState extends State<_EpisodeQueueTile> {
                   ),
                   const SizedBox(width: 10),
                   Expanded(
-                    child: Column(
+                    child: compact ? VelaTooltip(
+                      message: rawFileName,
+                      child: Text(status, textAlign: TextAlign.end,
+                        style: TextStyle(fontSize: 12,
+                          color: current ? tokens.accentColor : Colors.white60)),
+                    ) : Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: <Widget>[
                         VelaTooltip(

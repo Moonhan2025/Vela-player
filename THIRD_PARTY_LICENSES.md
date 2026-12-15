@@ -9,7 +9,7 @@ This repository includes modified/unmodified source files from several third-par
 | Component | Upstream Repository | License | Path in Repo | Notes |
 | :--- | :--- | :--- | :--- | :--- |
 | **uosc** (`5.13.0` baseline) | `https://github.com/tomasklaen/uosc` | **LGPL-2.1** (see [LICENSE.LGPL-2.1](packages/ui-bili-uosc/LICENSE.LGPL-2.1); contains `lib/fzy.lua` under MIT and `lib/utils.lua` FFI snippet from `thumbfast` under MPL-2.0) | `packages/ui-bili-uosc/scripts/uosc/` & `fonts/` | `bin/ziggy-*` binaries are excluded from Git and kept in the runtime directory |
-| **uosc_danmaku** | `https://github.com/Tony15246/uosc_danmaku` | **MIT** | `packages/danmaku-engine/scripts/uosc_danmaku/` | Preserves original `LICENSE` inside component folder |
+| **uosc_danmaku** | `https://github.com/Tony15246/uosc_danmaku` | **MIT** | `packages/danmaku-engine/scripts/uosc_danmaku/` | Legacy source retains its original `LICENSE`. Vela 1.0.0 excludes the Lua renderer, configuration and history file from Windows packages. |
 | **thumbfast** | `https://github.com/po5/thumbfast` | **MPL-2.0** | `packages/mpv-bootstrap/scripts/thumbfast.lua` | Unmodified script with MPL-2.0 header intact |
 | **OpenCC** (`ver.1.4.2` character mapping tables) | `https://github.com/BYVoid/OpenCC` | **Apache-2.0** (bundled as `LICENSES/OpenCC-APACHE-2.0.txt`; repository source [LICENSE-OpenCC](packages/vela_core/LICENSE-OpenCC)) | `packages/vela_core/lib/src/danmaku/danmaku_character_pairs.dart` | Derived from `STCharacters.txt` & `TSCharacters.txt` (`BYVoid/OpenCC v1.4.2`) for offline Simplified/Traditional danmaku conversion |
 
@@ -23,7 +23,7 @@ This repository includes modified/unmodified source files from several third-par
 
 ## 3. Bundled Runtime Binaries (Portable Installer)
 
-The GitHub Release installer and portable zip redistribute the following components. M4 adds no runtime dependencies. The desktop adapter uses the MIT-licensed Dart `sqlite3` 3.x package. The underlying SQLite engine is public domain. The two entries below identify the locked versions separately.
+The Vela 1.0.0 Windows installer and portable zip include the components listed below. The NSIS stub applies only to the installer. The desktop storage adapter uses the MIT-licensed Dart `sqlite3` package. Its underlying SQLite engine is public domain. The table lists their versions and notices separately.
 
 | Component | Version | License | Notice / Source |
 | :--- | :--- | :--- | :--- |

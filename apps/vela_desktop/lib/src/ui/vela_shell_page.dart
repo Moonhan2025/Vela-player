@@ -53,6 +53,7 @@ import 'shell/shell_shortcut_dispatcher.dart';
 import 'shell/shell_stage_badges.dart';
 import 'shell/workspace_shell_coordinator.dart';
 import 'vela_startup_splash.dart';
+import 'update_notice.dart';
 import 'vela_toast.dart';
 import 'workspace/workspace.dart';
 
@@ -102,6 +103,7 @@ class _VelaShellPageState extends State<VelaShellPage>
     with TickerProviderStateMixin, WidgetsBindingObserver {
   final GlobalKey _stageKey = GlobalKey();
   final GlobalKey _homeBrandMarkKey = GlobalKey();
+  final GlobalKey _topBrandKey = GlobalKey();
   final FocusNode _shellFocusNode = FocusNode();
   final FocusNode _danmakuFocusNode = FocusNode();
 
@@ -169,6 +171,7 @@ class _VelaShellPageState extends State<VelaShellPage>
   bool _searchDialogOpen = false;
   bool _queueDrawerOpen = false;
   bool _controlCenterOpen = false;
+  bool _previewUpdate = false;
   bool _commandPaletteOpen = false;
   ControlCenterSection _controlCenterSection = ControlCenterSection.playback;
   bool _showControlCenterDiagnostics = false;
@@ -308,11 +311,29 @@ class _VelaShellPageState extends State<VelaShellPage>
       if (!mounted) return;
       _syncImeWithFocus();
       _workspaceCoordinator.scheduleInitialSync();
+      if (_splashDone) unawaited(_warnIfStorageIsTemporary());
       unawaited(widget.controller.danmakuBlockRuleStore.load());
       if (_splashDone && widget.startupArgs.isEmpty) {
         unawaited(_warmUpAfterSkippedSplash());
       }
     });
+  }
+
+  Future<void> _warnIfStorageIsTemporary() async {
+    final controller = widget.controller;
+    final library = controller.library;
+    if (library == null) return;
+    await library.ready();
+    if (!mounted || widget.controller != controller ||
+        !library.takeTemporaryStorageWarning()) {
+      return;
+    }
+    controller.pushToast(
+      '片库暂时不可用，本次使用临时存储',
+      subtitle: '退出后，新的观看进度和弹幕绑定可能会丢失。',
+      kind: VelaToastKind.warning,
+      duration: const Duration(seconds: 8),
+    );
   }
 
   Future<void> _warmUpAfterSkippedSplash() async {
@@ -336,6 +357,7 @@ class _VelaShellPageState extends State<VelaShellPage>
     }
     _yieldedToOpening = widget.controller.openingMediaNotifier.value.isOpening;
     setState(() => _splashDone = true);
+    unawaited(_warnIfStorageIsTemporary());
     return true;
   }
 
@@ -766,6 +788,7 @@ class _VelaShellPageState extends State<VelaShellPage>
     }
     _syncFrameTicker();
     final visibilityChanged = mediaVisible != _lastMediaVisible;
+    if (visibilityChanged && !mediaVisible) _workspaceCoordinator.resumeHomeMedia();
     if (mediaVisible != _lastMediaVisible || isPlaying != _lastIsPlaying) {
       _lastMediaVisible = mediaVisible;
       _lastIsPlaying = isPlaying;
@@ -996,7 +1019,7 @@ class _VelaShellPageState extends State<VelaShellPage>
         builder: (ctx) => DanmakuSearchDialog(
           controller: widget.controller,
           initialKeyword: widget.controller.suggestedSearchKeyword,
-          guessedEpisodeNumber: widget.controller.currentIdentity?.episodeIndex,
+          guessedEpisodeNumber: widget.controller.currentIdentity?.episodeNumber,
           triggeredAutomatically: widget.controller.lastSearchPromptAuto,
           onFetchByDirectUrl: (rawUrl) => widget
               .controller
@@ -1485,6 +1508,9 @@ class _VelaShellPageState extends State<VelaShellPage>
                             listenable: _workspaceCoordinator,
                             builder: (context, _) => WorkspaceTopBar(
                               activeTab: _workspaceCoordinator.activeTab,
+                              brandTarget: _topBrandKey,
+                              hideBrand: !_splashDone && !appearance.minimalHideTopBar &&
+                                  (ctrl.library != null || ctrl.workspaceLibrary.currentRepository != null),
                               onTabSelected: _workspaceCoordinator.selectTab,
                               onSearchTap: _openCommandPalette,
                               onImportTap: () => unawaited(
@@ -1565,58 +1591,71 @@ class _VelaShellPageState extends State<VelaShellPage>
                 // owns its own focus scope and is the single settings entry.
                 if (_controlCenterOpen)
                   Positioned.fill(
-                    child: ControlCenterOverlay(
-                      controller: ctrl,
-                      shortcutCoordinator: _shortcuts,
-                      appearanceStore: _appearance,
-                      enhancementStatus: ctrl.enhancementStatus,
-                      initialSection: _controlCenterSection,
-                      initialShowDiagnostics: _showControlCenterDiagnostics,
-                      onClose: _closeControlCenter,
-                      onImportRuntime: ctrl.importEnhancementRuntime,
-                      onRemoveRuntime: ctrl.removeEnhancementRuntime,
-                      onSetEnhancementEnabled: ctrl.setEnhancementEnabled,
-                      onSelectEnhancementPreset: ctrl.setEnhancementPreset,
-                      onRefreshPreflight: ctrl.refreshEnhancementPreflight,
-                      uiFps: _uiFps,
-                      managedRuntimeState: ctrl.managedRuntimeState,
-                      enhancementDownloadState: ctrl.enhancementDownloadState,
-                      onStartManagedInstall: ctrl.startManagedRuntimeInstall,
-                      onInstallRifeAddon: ctrl.installManagedRifeAddon,
-                      onPauseManagedDownload: ctrl.pauseManagedRuntimeDownload,
-                      onResumeManagedDownload: ctrl.resumeManagedRuntimeDownload,
-                      onCancelManagedDownload: ctrl.cancelManagedRuntimeDownload,
-                      onSwitchRuntimeSource: ctrl.switchEnhancementRuntimeSource,
-                      onUninstallManagedRuntime: ctrl.uninstallManagedRuntime,
-                      onClearDownloadCache: ctrl.clearEnhancementDownloadCache,
-                      onSetProxyOverride: ctrl.setEnhancementProxyOverride,
-                      onExportProfile: _exportProfile,
-                      onImportProfile: _importProfile,
-                      availableChainOptions: ctrl.availableChainOptionsNotifier,
-                      slotBindings: ctrl.slotBindingsNotifier,
-                      onBindSlot: ctrl.setSlotBinding,
-                      danmakuProxyConfig:
-                          ctrl.settingsStore.danmakuOutboundProxy,
-                      onApplyDanmakuProxy: _applyDanmakuOutboundProxy,
-                      offlineArchiveMaxBytes: ctrl
-                          .danmakuSessionCoordinator
-                          .offlineArchiveMaxBytes,
-                      onSetOfflineArchiveMaxBytes: ctrl
-                          .danmakuSessionCoordinator
-                          .setOfflineArchiveMaxBytes,
-                      onClearOfflineArchive: ctrl
-                          .danmakuSessionCoordinator
-                          .clearOfflineArchive,
-                      onRefreshOfflineArchiveStats: ctrl
-                          .danmakuSessionCoordinator
-                          .getOfflineArchiveStats,
-                      onSetDanmakuSourceEnabled: _setDanmakuSourceEnabled,
-                      onResetDanmakuBreakers: _resetDanmakuBreakers,
-                      onRefreshDanmakuSourceStatuses:
-                          _loadDanmakuSourceStatuses,
-                      externalDanmakuService:
-                          ctrl.sidecarLifecycle?.state ==
-                          SidecarLifecycleState.external,
+                    child: NotificationListener<PreviewUpdateRequest>(
+                      onNotification: (_) {
+                        _closeControlCenter();
+                        setState(() => _previewUpdate = true);
+                        return true;
+                      },
+                      child: ControlCenterOverlay(
+                        onHistory: () {
+                          _closeControlCenter();
+                          unawaited(_workspaceCoordinator.showHistory(context));
+                        },
+                        onResetMatches: () => confirmWorkspaceReset(
+                          context, _workspaceCoordinator.resetAutoMatchedMetadata),
+                        controller: ctrl,
+                        shortcutCoordinator: _shortcuts,
+                        appearanceStore: _appearance,
+                        enhancementStatus: ctrl.enhancementStatus,
+                        initialSection: _controlCenterSection,
+                        initialShowDiagnostics: _showControlCenterDiagnostics,
+                        onClose: _closeControlCenter,
+                        onImportRuntime: ctrl.importEnhancementRuntime,
+                        onRemoveRuntime: ctrl.removeEnhancementRuntime,
+                        onSetEnhancementEnabled: ctrl.setEnhancementEnabled,
+                        onSelectEnhancementPreset: ctrl.setEnhancementPreset,
+                        onRefreshPreflight: ctrl.refreshEnhancementPreflight,
+                        uiFps: _uiFps,
+                        managedRuntimeState: ctrl.managedRuntimeState,
+                        enhancementDownloadState: ctrl.enhancementDownloadState,
+                        onStartManagedInstall: ctrl.startManagedRuntimeInstall,
+                        onInstallRifeAddon: ctrl.installManagedRifeAddon,
+                        onPauseManagedDownload: ctrl.pauseManagedRuntimeDownload,
+                        onResumeManagedDownload: ctrl.resumeManagedRuntimeDownload,
+                        onCancelManagedDownload: ctrl.cancelManagedRuntimeDownload,
+                        onSwitchRuntimeSource: ctrl.switchEnhancementRuntimeSource,
+                        onUninstallManagedRuntime: ctrl.uninstallManagedRuntime,
+                        onClearDownloadCache: ctrl.clearEnhancementDownloadCache,
+                        onSetProxyOverride: ctrl.setEnhancementProxyOverride,
+                        onExportProfile: _exportProfile,
+                        onImportProfile: _importProfile,
+                        availableChainOptions: ctrl.availableChainOptionsNotifier,
+                        slotBindings: ctrl.slotBindingsNotifier,
+                        onBindSlot: ctrl.setSlotBinding,
+                        danmakuProxyConfig:
+                            ctrl.settingsStore.danmakuOutboundProxy,
+                        onApplyDanmakuProxy: _applyDanmakuOutboundProxy,
+                        offlineArchiveMaxBytes: ctrl
+                            .danmakuSessionCoordinator
+                            .offlineArchiveMaxBytes,
+                        onSetOfflineArchiveMaxBytes: ctrl
+                            .danmakuSessionCoordinator
+                            .setOfflineArchiveMaxBytes,
+                        onClearOfflineArchive: ctrl
+                            .danmakuSessionCoordinator
+                            .clearOfflineArchive,
+                        onRefreshOfflineArchiveStats: ctrl
+                            .danmakuSessionCoordinator
+                            .getOfflineArchiveStats,
+                        onSetDanmakuSourceEnabled: _setDanmakuSourceEnabled,
+                        onResetDanmakuBreakers: _resetDanmakuBreakers,
+                        onRefreshDanmakuSourceStatuses:
+                            _loadDanmakuSourceStatuses,
+                        externalDanmakuService:
+                            ctrl.sidecarLifecycle?.state ==
+                            SidecarLifecycleState.external,
+                      ),
                     ),
                   ),
                 ListenableBuilder(
@@ -1677,6 +1716,21 @@ class _VelaShellPageState extends State<VelaShellPage>
                     builder: (context, toast, _) => VelaLeftSlideToast(toast: toast),
                   ),
                 ),
+                if (_splashDone)
+                  Positioned.fill(
+                    key: ObjectKey(ctrl.selfUpdate),
+                    child: ListenableBuilder(
+                      listenable: Listenable.merge([_workspaceCoordinator, ctrl.openingMediaNotifier]),
+                      builder: (context, _) => WorkspaceUpdateNotice(
+                        controller: ctrl,
+                        obscured: _controlCenterOpen || _commandPaletteOpen ||
+                            _workspaceCoordinator.isDrawerOpen,
+                        preview: _previewUpdate,
+                        dismissPreview: () => setState(() => _previewUpdate = false),
+                        onSettings: () => _openControlCenter(ControlCenterSection.updatesAndDiagnostics),
+                      ),
+                    ),
+                  ),
                 if (!_splashDone)
                   Positioned.fill(
                     child: IgnorePointer(
@@ -1686,7 +1740,11 @@ class _VelaShellPageState extends State<VelaShellPage>
                           skip: widget.startupArgs.isNotEmpty ||
                               ctrl.mediaVisible ||
                               runtimePrefs.effectiveSkipStartupSplash,
-                          destinationKey: _homeBrandMarkKey,
+                          destinationKey: !_appearance.preferences.minimalHideTopBar &&
+                              (ctrl.library != null || ctrl.workspaceLibrary.currentRepository != null)
+                              ? _topBrandKey : _homeBrandMarkKey,
+                          workspaceFlight: ctrl.library != null ||
+                              ctrl.workspaceLibrary.currentRepository != null,
                           prepareHome: (context) async {
                             await _homeCovers.prepareStartupCovers(
                               context,

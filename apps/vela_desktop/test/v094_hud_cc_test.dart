@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vela_core/vela_core.dart';
+import 'package:vela_desktop/src/app/app_settings_store.dart';
 import 'package:vela_desktop/src/app/appearance_store.dart';
 import 'package:vela_desktop/src/app/shortcut_coordinator.dart';
 import 'package:vela_desktop/src/app/vela_player_controller.dart';
@@ -17,7 +18,6 @@ import 'package:vela_desktop/src/ui/appearance_tokens_ext.dart';
 import 'package:vela_desktop/src/ui/control_center/control_center.dart';
 import 'package:vela_desktop/src/ui/custom_title_bar.dart';
 import 'package:vela_desktop/src/ui/playback_osd_overlay.dart';
-import 'package:vela_desktop/src/ui/vela_overlay_transition.dart';
 
 import 'control_center_ui_test.dart';
 
@@ -81,7 +81,10 @@ void main() {
 
   testWidgets('appearance updates the control center surface, border and accent',
       (tester) async {
-    final controller = createControlCenterTestController();
+    final settings = AppSettingsStore(persistToDisk: false);
+    addTearDown(settings.dispose);
+    await tester.runAsync(() => settings.load());
+    final controller = createControlCenterTestController(settingsStore: settings);
     final directory = Directory.systemTemp.createTempSync('vela-hud-cc-');
     final appearance = AppearanceStore(directory: directory);
     addTearDown(() => directory.delete(recursive: true));
@@ -109,6 +112,8 @@ void main() {
       reduceMotion: true,
     );
     await tester.runAsync(() => appearance.update(preferences));
+    // Runtime low-memory mode controls motion, independently of legacy prefs.
+    await tester.runAsync(() => controller.setLowMemoryMode(true));
     await tester.pump();
     expect(surface().color, appearance.tokens.stageMaskColor);
     expect(playbackIcon().color, Color(appearance.tokens.accentArgb));
@@ -123,11 +128,17 @@ void main() {
     await tester.pump();
     final pane = find.byType(AppearanceSettingsPane);
     expect(pane, findsOneWidget);
-    expect(find.ancestor(of: pane, matching: find.byWidgetPredicate(
-      (widget) => widget is VelaOverlayTransition &&
-          widget.effectiveEnterDuration(appearance.tokens) ==
-              const Duration(milliseconds: 80),
-    )), findsOneWidget);
+    final origin = tester.getTopLeft(pane);
+    double opacity() => tester.widget<Opacity>(
+      find.ancestor(of: pane, matching: find.byType(Opacity)).first,
+    ).opacity;
+    expect(opacity(), 0);
+    await tester.pump(const Duration(milliseconds: 40));
+    expect(tester.getTopLeft(pane), origin);
+    expect(opacity(), inExclusiveRange(0, 1));
+    await tester.pump(const Duration(milliseconds: 40));
+    expect(tester.getTopLeft(pane), origin);
+    expect(opacity(), 1);
   });
 
   testWidgets('playback switches and danmaku safe margin update preferences',
@@ -137,10 +148,12 @@ void main() {
     await tester.pumpWidget(_host(_center(controller, () {})));
     await tester.pumpAndSettle();
 
-    for (final key in [
-      'playback-auto-skip-op-ed-switch',
-      'playback-screenshot-subtitles-switch',
+    for (final (page, key) in [
+      ('playback', 'playback-auto-skip-op-ed-switch'),
+      ('video', 'playback-screenshot-subtitles-switch'),
     ]) {
+      await tester.tap(find.byKey(ValueKey('control-center-nav-$page')));
+      await tester.pumpAndSettle();
       final toggle = find.byKey(ValueKey(key));
       await tester.ensureVisible(toggle);
       await tester.tap(toggle);
@@ -164,6 +177,7 @@ void main() {
 
     await tester.tap(find.byKey(const ValueKey('control-center-nav-appearance')));
     await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('OLED 纯黑模式'));
     await tester.tap(find.text('OLED 纯黑模式'));
     await tester.pumpAndSettle();
     expect(

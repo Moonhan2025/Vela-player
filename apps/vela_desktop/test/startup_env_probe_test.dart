@@ -380,6 +380,36 @@ void main() {
   });
 
   group('StartupDiagnosticsSummary.redact', () {
+    test('removes whole Cookie headers and sidecar query and fragment data', () {
+      final out = StartupDiagnosticsSummary.redact(
+        'Request Cookie: sid=firstPrivate; pref=secondPrivate; x=thirdPrivate\r\n'
+        'ok=1 http://127.0.0.1:9321/api?x=fourthPrivate&sid=other#anchor\n'
+        'localhost:9321/search?name=fifthPrivate\n'
+        'http://[::1]:9321#sixthPrivate\n'
+        'http://localhost:9321/api?token=x&other=seventhPrivate\n'
+        'Set-Cookie: x=lastPrivate; path=/; HttpOnly\n'
+        'ok=2',
+      );
+      expect(out, isNot(contains('Private')));
+      expect(out, isNot(contains('anchor')));
+      expect(out, contains('ok=1 http://127.0.0.1:9321/api'));
+      expect(out, contains('localhost:9321/search'));
+      expect(out, contains('ok=2'));
+    });
+
+    test('masks Basic and short bearer credentials including padding', () {
+      final out = StartupDiagnosticsSummary.redact(
+        'Authorization: BASIC dXNlcjpwYXNzMQ==\n'
+        'proxy-authorization: basic\tdTpw\n'
+        'Authorization: Bearer abc~12\n'
+        'Basic a+b/c=',
+      );
+      for (final secret in ['dXNlcjpwYXNzMQ==', 'dTpw', 'abc~12', 'a+b/c=']) {
+        expect(out, isNot(contains(secret)));
+      }
+      expect(out, contains('<redacted>'));
+    });
+
     test('strips drive-letter paths from inline log lines', () {
       const line =
           r'[12:00:01.500] libmpv="C:\Users\alice\Vela\libmpv-2.dll" ok=1';

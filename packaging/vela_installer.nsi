@@ -1,13 +1,13 @@
-; Vela Stage 1 M5 单文件安装器（NSIS 3.10，免管理员，中文界面）
+; Vela 单文件安装器（NSIS 3.10，免管理员，中文界面）
 ;
 ; 构建（Git Bash 下必须禁用 MSYS 路径转换；推荐直接运行
 ; packaging/package_windows.ps1，由它注入全部 /D 参数）：
 ;   MSYS2_ARG_CONV_EXCL='*' makensis.exe /V3 /INPUTCHARSET UTF8 \
 ;     /DPAYLOAD_DIR="<staging/Vela>" \
-;     /DOUTPUT_FILE="<output-dir>/Vela-Setup-m5.exe" \
+;     /DOUTPUT_FILE="<output-dir>/Vela-Setup-1.0.0.exe" \
 ;     /DPAYLOAD_SIZE_KB=<kb> \
-;     /DAPP_VERSION=0.10.0 \
-;     /DAPP_VERSION_QUAD=0.10.0.0 \
+;     /DAPP_VERSION=1.0.0 \
+;     /DAPP_VERSION_QUAD=1.0.0.0 \
 ;     packaging/vela_installer.nsi
 ;
 ; 约束：
@@ -32,17 +32,17 @@ SetCompressor /SOLID lzma
 !ifndef PAYLOAD_DIR
   !error "缺少 /DPAYLOAD_DIR=<staging 目录>"
 !endif
-!ifndef OUTPUT_FILE
-  !define OUTPUT_FILE "Vela-Setup.exe"
-!endif
 !ifndef PAYLOAD_SIZE_KB
   !define PAYLOAD_SIZE_KB 0
 !endif
 !ifndef APP_VERSION
-  !define APP_VERSION "0.10.0"
+  !define APP_VERSION "1.0.0"
 !endif
 !ifndef APP_VERSION_QUAD
-  !define APP_VERSION_QUAD "0.10.0.0"
+  !define APP_VERSION_QUAD "1.0.0.0"
+!endif
+!ifndef OUTPUT_FILE
+  !define OUTPUT_FILE "Vela-Setup-${APP_VERSION}.exe"
 !endif
 !ifndef ICON_FILE
   !define ICON_FILE "..\apps\vela_desktop\windows\runner\resources\app_icon.ico"

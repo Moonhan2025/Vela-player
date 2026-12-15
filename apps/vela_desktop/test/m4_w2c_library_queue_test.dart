@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
 import 'package:vela_desktop/src/app/app_settings_store.dart';
+import 'package:vela_desktop/src/app/appearance_store.dart';
 import 'package:vela_desktop/src/app/vela_player_controller.dart';
 import 'package:vela_desktop/src/config/vela_data_dir.dart';
 import 'package:vela_desktop/src/media/local_file_media_source_provider.dart';
@@ -13,6 +14,7 @@ import 'package:vela_desktop/src/playback/win32_ime_guard.dart';
 import 'package:vela_desktop/src/storage/credentials/memory_credential_store.dart';
 import 'package:vela_desktop/src/storage/sqlite_library_repository.dart';
 import 'package:vela_desktop/src/ui/episode_queue_drawer.dart';
+import 'package:vela_desktop/src/ui/shell/workspace_shell_coordinator.dart';
 import 'package:vela_desktop/src/ui/vela_shell_page.dart';
 
 import 'control_center_ui_test.dart' show ControlCenterFakeDanmakuPipeline,
@@ -34,6 +36,8 @@ void main() {
   late bool closed;
   late MultiSourceTestBackend backend;
   late VelaPlayerController player;
+  late LocalWatchHistoryStore history;
+  late int elapsedMs;
 
   LibraryScanItem episode(String key, int season, int? number, {
     String series = _series, String? filename,
@@ -87,7 +91,8 @@ void main() {
         episode(_key(n).episodeKey, n <= 24 ? 1 : 2, n),
     ]);
     backend = MultiSourceTestBackend();
-    final history = LocalWatchHistoryStore(persistToDisk: false);
+    history = LocalWatchHistoryStore(persistToDisk: false);
+    elapsedMs = 0;
     final local = LocalFileMediaSourceProvider(historyStore: history);
     player = VelaPlayerController(
       playerBackend: backend, runtimeConfig: kTestRuntimeConfig,
@@ -96,6 +101,7 @@ void main() {
       mediaProvider: local, identityResolver: local, historyStore: history,
       settingsStore: AppSettingsStore(persistToDisk: false),
       catalogRepository: repo, credentialStore: MemoryCredentialStore(), dataDir: data,
+      watchElapsedMs: () => elapsedMs,
     );
     addTearDown(player.dispose);
     await player.initialize();
@@ -110,6 +116,197 @@ void main() {
     expect(queue.current!.localPath, backend.openRequests.last.uri);
     expect(player.seriesPreference.activeSeriesId, _series);
   }
+
+  test('P12 merged progress advances past a live transitive member revision', () async {
+    final now = DateTime.utc(2026);
+    await repo.catalogTransaction((tx) async {
+      for (final id in ['alias', 'middle']) {
+        await tx.putSeries(LibrarySeriesRecord(
+          canonicalId: id, displayTitle: id, createdAt: now, updatedAt: now,
+        ));
+      }
+    });
+    await player.mergeSeries(fromId: 'alias', toId: 'middle');
+    await player.mergeSeries(fromId: 'middle', toId: _series);
+    expect((await player.openLogicalEpisode(_key(1))).succeeded, isTrue);
+    // A late write after plan resolution must be visible inside the commit.
+    await repo.catalogTransaction((tx) => tx.commitProgress(ProgressCommit(
+      episode: LogicalEpisodeKey('alias', _key(1).episodeKey),
+      positionMs: 80000, durationMs: 1440000, watchedMs: 80000,
+      revision: 41, updatedAt: now,
+    )));
+    elapsedMs = 30000;
+    await player.multiSourcePlayback.onPlaybackState(
+      player.qaPlaybackGeneration,
+      backend.currentState.copyWith(position: const Duration(seconds: 30)),
+    );
+    final projected = await player.workspaceLibrary.episodesForResolvedSeries(_series);
+    final row = projected.singleWhere((e) => e.episodeKey == _key(1).episodeKey);
+    expect(row.revision, 42);
+    expect(row.lastPositionMs, 30000);
+    final original = await repo.readCatalogSnapshot((v) => v.episodes('alias'));
+    expect(original.single.lastPositionMs, 80000);
+    await player.closeCurrentMedia();
+  });
+
+  test('P12 a split source has playable episode metadata and remains reversible', () async {
+    final library = player.workspaceLibrary;
+    final key = _key(2).episodeKey;
+    final source = (await library.sourcesForEpisode(_series, key)).single;
+    final split = await library.splitSourceItem(
+      sourceKey: source.key, fromSeriesId: _series, toSeriesId: 'split',
+      targetSeriesTitle: 'Split',
+    );
+    final rows = await repo.readCatalogSnapshot((v) => v.episodes('split'));
+    expect(rows, hasLength(1));
+    expect(rows.single.episodeKey, key);
+    expect(rows.single.episodeNumber, 2);
+    expect(rows.single.seasonNumber, 1);
+    expect(rows.single.durationMs, 1440000);
+    expect((await player.openSeriesAction('split')).succeeded, isTrue);
+    expect(backend.openRequests.last.uri, source.locator);
+    await player.closeCurrentMedia();
+    await player.revertIdentityOverride(split.overrideId);
+    expect((await library.sourcesForEpisode(_series, key)).single.key, source.key);
+    expect(await library.sourcesForEpisode('split', key), isEmpty);
+    final page = await library.querySeries(LibrarySeriesQuery());
+    expect(page.items.map((s) => s.canonicalId), [_series]);
+    expect(await library.episodesForResolvedSeries(_series), hasLength(40));
+    expect((await library.querySeries(LibrarySeriesQuery(limit: 1))).hasMore, isFalse);
+    expect((await library.querySeries(LibrarySeriesQuery(search: 'Split'))).items, isEmpty);
+
+    await repo.catalogTransaction((tx) async {
+      await tx.patchEpisodeMetadata(EpisodeMetadataPatch(
+        seriesCanonicalId: 'split', episodeKey: key, title: 'Existing',
+      ));
+      await tx.commitProgress(ProgressCommit(
+        episode: LogicalEpisodeKey('split', key), positionMs: 90000,
+        durationMs: 1440000, watchedMs: 90000, revision: 9, updatedAt: DateTime.utc(2026),
+      ));
+    });
+    final repeated = await library.splitSourceItem(
+      sourceKey: source.key, fromSeriesId: _series, toSeriesId: 'split',
+    );
+    final existing = (await library.episodesForResolvedSeries('split')).single;
+    expect(existing.title, 'Existing');
+    expect(existing.revision, 9);
+    expect(existing.lastPositionMs, 90000);
+    await library.revertIdentityOverride(repeated.overrideId);
+    expect((await library.querySeries(LibrarySeriesQuery())).items.single.canonicalId, _series);
+    final saved = await repo.readCatalogSnapshot((v) => v.episodes('split'));
+    expect(saved.single.lastPositionMs, 90000);
+    expect(saved.single.revision, 9);
+  });
+
+  test('R2 grid and pages retain existing cards and follow nested splits and merges', () async {
+    final library = player.workspaceLibrary;
+    final shell = WorkspaceShellCoordinator(
+      controller: player,
+      appearanceStore: AppearanceStore(file: File(p.join(root.path, 'appearance.json'))),
+      allowRemoteCoverFetch: false, allowFrameExtraction: false,
+    );
+    addTearDown(shell.dispose);
+    final now = DateTime.utc(2026);
+    await repo.catalogTransaction((tx) => tx.putSeries(LibrarySeriesRecord(
+      canonicalId: 'empty', displayTitle: 'Empty', createdAt: now, updatedAt: now,
+    )));
+    final key = _key(2).episodeKey;
+    final source = (await library.sourcesForEpisode(_series, key)).single;
+    Future<IdentityOverride> split(String from, String to) => library.splitSourceItem(
+      sourceKey: source.key, fromSeriesId: from, toSeriesId: to, targetSeriesTitle: to,
+    );
+    Future<void> checkCards(List<String> expected) async {
+      await shell.refresh();
+      expect(shell.libraryItems.map((s) => s.canonicalId), unorderedEquals(expected));
+      expect(shell.seriesCount, expected.length);
+      final page = await library.querySeries(LibrarySeriesQuery());
+      expect(page.items.map((s) => s.canonicalId), unorderedEquals(expected));
+    }
+
+    final intoExisting = await split(_series, 'empty');
+    await library.revertIdentityOverride(intoExisting.overrideId);
+    await checkCards([_series, 'empty']);
+    final first = await split(_series, 'first');
+    await repo.catalogTransaction((tx) async {
+      final row = (await tx.series()).singleWhere((s) => s.canonicalId == 'first');
+      await tx.putSeries(row.renamed('Renamed', now));
+    });
+    await checkCards([_series, 'empty', 'first']);
+    final second = await split('first', 'second');
+    await checkCards([_series, 'empty', 'second']);
+    await library.revertIdentityOverride(second.overrideId);
+    await checkCards([_series, 'empty', 'first']);
+    final merge = await library.mergeSeries(fromSeriesId: _series, toSeriesId: 'first');
+    await library.revertIdentityOverride(first.overrideId);
+    await checkCards(['first', 'empty']);
+    await library.revertIdentityOverride(merge.overrideId);
+    await checkCards([_series, 'empty']);
+  });
+
+  test('P12 selecting a library episode saves the outgoing standalone file', () async {
+    final file = File(p.join(root.path, 'standalone.mkv'))..writeAsBytesSync([1]);
+    await player.openMediaItem(MediaItem(
+      id: 'standalone', providerId: 'local', kind: MediaSourceKind.localFile,
+      displayTitle: 'Standalone', locator: file.path,
+    ));
+    const position = Duration(seconds: 77);
+    backend.emitState(backend.currentState.copyWith(position: position));
+    expect(history.findByLocator(file.path)?.lastPosition, isNot(position));
+    expect((await player.openLogicalEpisode(_key(1))).succeeded, isTrue);
+    expect(history.findByLocator(file.path)?.lastPosition, position);
+    final first = backend.openRequests.last.uri;
+    expect((await player.openLogicalEpisode(_key(2))).succeeded, isTrue);
+    expect(history.findByLocator(first), isNull);
+    await player.closeCurrentMedia();
+  });
+
+  test('P12 closing on the admission tick waits for both EOF events', () async {
+    expect((await player.openLogicalEpisode(_key(1))).succeeded, isTrue);
+    final activity = player.workspaceLibrary.activityListenable;
+    final before = activity.value!.seq;
+    elapsedMs = 30000;
+    final eof = player.multiSourcePlayback.onPlaybackState(
+      player.qaPlaybackGeneration,
+      backend.currentState.copyWith(
+        status: PlaybackStatus.completed, position: const Duration(seconds: 30),
+      ),
+    );
+    await player.multiSourcePlayback.finishActiveSession();
+    final committedAtClose = activity.value!.seq - before;
+    await eof;
+    expect(committedAtClose, 2);
+    final rows = await repo.readCatalogSnapshot((v) => v.episodes(_series));
+    final row = rows.singleWhere((e) => e.episodeKey == _key(1).episodeKey);
+    expect(row.revision, 2);
+    expect(row.completed, isTrue);
+    await player.closeCurrentMedia();
+  });
+
+  test('P12 synchronous listener can close the session at EOF', () async {
+    expect((await player.openLogicalEpisode(_key(1))).succeeded, isTrue);
+    final playback = player.multiSourcePlayback;
+    final activity = player.workspaceLibrary.activityListenable;
+    final before = activity.value!.seq;
+    Future<int>? atClose;
+    void closeWhenEligible() {
+      if (playback.activeSessionNotifier.value?.eligible == true) {
+        atClose = playback.finishActiveSession().then((_) => activity.value!.seq - before);
+      }
+    }
+    playback.activeSessionNotifier.addListener(closeWhenEligible);
+    elapsedMs = 30000;
+    await playback.onPlaybackState(
+      player.qaPlaybackGeneration,
+      backend.currentState.copyWith(
+        status: PlaybackStatus.completed, position: const Duration(seconds: 30),
+      ),
+    );
+    playback.activeSessionNotifier.removeListener(closeWhenEligible);
+    expect(await atClose, 2);
+    final rows = await repo.readCatalogSnapshot((v) => v.episodes(_series));
+    expect(rows.singleWhere((e) => e.episodeKey == _key(1).episodeKey).revision, 2);
+    await player.closeCurrentMedia();
+  });
 
   test('series action builds all 40 logical entries across both folders', () async {
     expect((await player.openSeriesAction(_series)).succeeded, isTrue);
@@ -169,15 +366,19 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text(_title), findsOneWidget);
     expect(find.text('选集队列 · 共 40 集'), findsOneWidget);
-    expect(tester.widget<ListView>(find.byType(ListView)).childrenDelegate.estimatedChildCount, 40);
+    expect(tester.widget<ListView>(find.byType(ListView)).childrenDelegate.estimatedChildCount, 24);
     Finder row(int i) => find.byKey(ValueKey('queue-entry-$i'));
-    await tester.scrollUntilVisible(row(23), 300);
+    final list = find.descendant(of: find.byType(ListView), matching: find.byType(Scrollable)).first;
+    await tester.scrollUntilVisible(row(23), 300, scrollable: list);
     expect(find.descendant(of: row(23), matching: find.text('正在播放')), findsOneWidget);
+    await tester.tap(find.text('第二季'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<ListView>(find.byType(ListView)).childrenDelegate.estimatedChildCount, 16);
     await tester.ensureVisible(row(24));
-    expect(find.text('S2 · 第 25 集'), findsOneWidget);
+    expect(find.text('第 25 集'), findsOneWidget);
     expect(find.text('故事 s02e25'), findsOneWidget);
     expect(find.byTooltip('s02e25.mkv'), findsOneWidget);
-    await tester.scrollUntilVisible(row(39), 300);
+    await tester.scrollUntilVisible(row(39), 300, scrollable: list);
     expect(find.text('故事 s02e40'), findsOneWidget);
   });
 

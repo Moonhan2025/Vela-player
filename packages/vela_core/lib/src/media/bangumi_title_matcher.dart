@@ -15,6 +15,7 @@ class BangumiSubjectCandidate {
     required this.name,
     required this.nameCn,
     this.type = 2,
+    this.episodeCount,
     this.aliases = const <String>[],
     this.coverUrl,
   });
@@ -25,6 +26,7 @@ class BangumiSubjectCandidate {
 
   /// Bangumi subject type (`2` = Anime).
   final int type;
+  final int? episodeCount;
   final List<String> aliases;
   final String? coverUrl;
 }
@@ -132,6 +134,48 @@ class BangumiTitleMatcher {
   Future<void> _serialTail = Future<void>.value();
   DateTime? _lastRequestFinishedAt;
   int _cacheEpoch = 0;
+
+  // Share raw candidates only. Season, exclusions and scores belong to the
+  // individual caller. One cancelled card cannot abort another card's query.
+  final _coverRequests = <String, ({
+    Completer<void> cancel, Set<Completer<void>> users,
+    Future<List<BangumiSubjectCandidate>> result,
+  })>{};
+  final _recentQueries = <String, (DateTime, List<BangumiSubjectCandidate>)>{};
+
+  Future<List<BangumiSubjectCandidate>> _coverSearch(
+      String query, Completer<void> owner) async {
+    final key = query.toLowerCase().replaceAll(RegExp(r'\s+'), ' ');
+    final hit = _recentQueries[key];
+    if (hit != null && _clock().difference(hit.$1) < const Duration(seconds: 20)) {
+      return hit.$2;
+    }
+    final epoch = _cacheEpoch;
+    final job = _coverRequests.putIfAbsent(key, () {
+      final cancel = Completer<void>();
+      final client = _client;
+      final result = client is AbortableBangumiSearchClient
+          ? client.searchAnime(query, abortTrigger: cancel.future)
+          : client.searchAnime(query);
+      return (cancel: cancel, users: <Completer<void>>{}, result: result);
+    });
+    job.users.add(owner);
+    try {
+      final result = await Future.any([job.result,
+        owner.future.then((_) => const <BangumiSubjectCandidate>[])]);
+      if (epoch == _cacheEpoch && !owner.isCompleted && !_disposed) {
+        if (_recentQueries.length >= 96) _recentQueries.remove(_recentQueries.keys.first);
+        _recentQueries[key] = (_clock(), result);
+      }
+      return result;
+    } finally {
+      job.users.remove(owner);
+      if (job.users.isEmpty && _coverRequests[key] == job) {
+        _coverRequests.remove(key);
+        if (!job.cancel.isCompleted) job.cancel.complete();
+      }
+    }
+  }
   final _disposeSignal = Completer<void>();
   bool get _disposed => _disposeSignal.isCompleted;
 
@@ -139,6 +183,11 @@ class BangumiTitleMatcher {
   /// resolutions re-evaluate against updated manual bindings or remote results.
   void clearSeriesCache() {
     _cacheEpoch++;
+    _recentQueries.clear();
+    for (final job in _coverRequests.values) {
+      if (!job.cancel.isCompleted) job.cancel.complete();
+    }
+    _coverRequests.clear();
     _seriesCache.clear();
     _inFlight.clear();
   }
@@ -631,6 +680,21 @@ class BangumiTitleMatcher {
     final qSeason =
         querySeasonNumber ?? MediaTitleSanitizer.extractSeasonHint(normalizedQuery);
     if (qSeason != null && qSeason >= 2) {
+      // Treat an explicit ordinal alias as evidence only for the same full
+      // stem. A missing season on the primary name is not a contradiction.
+      final stem = _seasonStem(cleanQuery);
+      if (stem.length >= 4 && (primarySeason == null || primarySeason == qSeason)) {
+        for (final form in [cn, candidate.name, ...aliases]) {
+          if (_aliasSeason(form) == qSeason && _seasonStem(form) == stem) {
+            return concatenation ? .70 : .97;
+          }
+        }
+      }
+      if (resolvedCSeason == null && exactPrimary && split != null &&
+          split.cjkSegment.length >= 2 && split.latinSegment.length >= 6 &&
+          split.latinSegment.trim().contains(' ') && !concatenation) {
+        return .94;
+      }
       if (resolvedCSeason != qSeason && !(namedEdition && resolvedCSeason == null)) {
         best -= 0.35;
       }
@@ -675,6 +739,23 @@ class BangumiTitleMatcher {
     }
     return false;
   }
+
+  static final _ordinal = RegExp(
+      r'\b(first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|\d{1,2}(?:st|nd|rd|th))\s+season\b',
+      caseSensitive: false);
+  static int? _aliasSeason(String name) {
+    final ordinal = _ordinal.firstMatch(name)?[1]?.toLowerCase();
+    if (ordinal == null) return MediaTitleSanitizer.extractSeasonHint(name);
+    const words = ['first', 'second', 'third', 'fourth', 'fifth',
+        'sixth', 'seventh', 'eighth', 'ninth', 'tenth'];
+    return words.contains(ordinal) ? words.indexOf(ordinal) + 1 :
+        int.tryParse(ordinal.substring(0, ordinal.length - 2));
+  }
+
+  static String _seasonStem(String name) => _normalizeForCompare(
+      name.replaceAll('½', '1/2').replaceAll(_ordinal, '')
+        .replaceAll(RegExp(r'[(（](?:19|20)\d\d[)）]'), '')
+        .trim().replaceFirst(_seasonSuffix, ''));
 
   static final _rootA = RegExp(r'√\s*A\b|\bRoot\s+A\b', caseSensitive: false);
   static final _edition = RegExp(
@@ -791,7 +872,7 @@ class BangumiTitleMatcher {
   }) {
     final completer = Completer<_SeriesMatchResult>();
     final epoch = _cacheEpoch;
-    _serialTail = _serialTail.then((_) async {
+    Future<void> run() async {
       try {
         final subtitle = _comparisonSubtitle(cleanQuery);
         final generatedCandidates =
@@ -848,7 +929,13 @@ class BangumiTitleMatcher {
           _inFlight.remove(cacheKey);
         }
       }
-    });
+    }
+    if (coverInspection == null) {
+      _serialTail = _serialTail.then((_) => run());
+    } else {
+      // The HTTP adapter bounds concurrent starts across cover searches.
+      unawaited(run());
+    }
     return completer.future;
   }
 
@@ -864,7 +951,7 @@ class BangumiTitleMatcher {
       return _SeriesMatchResult.miss;
     }
     final lastRequest = _lastRequestFinishedAt;
-    if (lastRequest != null && minRequestInterval > Duration.zero) {
+    if (coverInspection == null && lastRequest != null && minRequestInterval > Duration.zero) {
       final remaining = minRequestInterval - _clock().difference(lastRequest);
       if (remaining > Duration.zero) {
         final pause = Completer<void>();
@@ -886,10 +973,10 @@ class BangumiTitleMatcher {
     }
 
     final client = _client;
-    final candidates = await (client is AbortableBangumiSearchClient
-        ? client.searchAnime(query, abortTrigger: coverInspection?.future)
-        : client.searchAnime(query));
-    _lastRequestFinishedAt = _clock();
+    final candidates = coverInspection != null
+        ? await _coverSearch(query, coverInspection)
+        : await client.searchAnime(query);
+    if (coverInspection == null) _lastRequestFinishedAt = _clock();
     if (coverInspection?.isCompleted == true) return _SeriesMatchResult.miss;
     BangumiSubjectCandidate? bestCandidate;
     var bestScore = 0.0;
@@ -1257,6 +1344,7 @@ class BangumiTitleMatcher {
       symbolsNormalized.toLowerCase().replaceAll(_compareStripRegex, '').trim();
 
   void dispose() {
+    clearSeriesCache();
     if (!_disposed) _disposeSignal.complete();
   }
 }

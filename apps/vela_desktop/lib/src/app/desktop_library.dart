@@ -41,6 +41,15 @@ final class DesktopLibrary {
   VelaProfileBackupService? get backup => _closing == null ? _backup : null;
   Future<void>? _loading;
   Future<void>? _closing;
+  bool _storageWarningPending = false;
+
+  /// Only a failed startup warrants a warning, never a pending or closed store.
+  bool takeTemporaryStorageWarning() {
+    if (_closing != null || !_storageWarningPending) return false;
+    _storageWarningPending = false;
+    return true;
+  }
+
   final _cancel = Completer<void>();
   final ValueNotifier<ProfileWorkspacePreferences> _workspacePreferences =
       ValueNotifier<ProfileWorkspacePreferences>(
@@ -144,8 +153,7 @@ final class DesktopLibrary {
             ? null
             : _bindings.danmakuSourceStates,
         onWorkspacePreferencesApplied: _applyWorkspacePreferencesFromProfile,
-        onDanmakuSourceStatesApplied: (states) =>
-            _bindings.saveDanmakuSourceStates(states),
+        onDanmakuSourceStatesApplied: _bindings.applyImportedSourceStates,
       );
       final recovery = await service.recoverPendingImport();
       if (!recovery.success) throw StateError('Pending import failed');
@@ -157,6 +165,7 @@ final class DesktopLibrary {
       timing.markHistoryReady();
     } catch (error) {
       _repository = null;
+      _storageWarningPending = true;
       final failure = '$phase.${classifyLibraryFailure(error).name}';
       timing.markHistoryReady(failure: failure);
       debugPrint('libraryFailure=$failure');

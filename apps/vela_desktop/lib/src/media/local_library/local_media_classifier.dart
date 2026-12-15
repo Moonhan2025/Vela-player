@@ -49,6 +49,68 @@ final class LocalMediaClassifier {
   LocalMediaClassifier.forRoot(this._rootPath);
 
   final String _rootPath;
+
+  /// A shared dotted prefix is only a proposal. Require a repeated anchor,
+  /// matching release signatures and independent numbering before querying.
+  static Iterable<({String title, Map<String, List<SourceItemRef>> arcs})>
+      chapterGroups(Iterable<SourceItemRef> sources) sync* {
+    final groups = <String, Map<String, List<SourceItemRef>>>{};
+    for (final s in sources) {
+      if (s.kind != MediaSourceKind.localFile || s.locator == null ||
+          s.seriesCanonicalId == null || s.episodeKey == null ||
+          s.seriesCanonicalId!.startsWith('local_series_arc_')) { continue; }
+      final folder = p.dirname(s.locator!);
+      final parts = p.basename(folder).split('.');
+      if (parts.length != 2 || parts.any((part) => part.trim().length < 2)) continue;
+      final key = '${s.endpointId}\n${p.dirname(folder)}\n${parts.first}';
+      ((groups[key] ??= {})[parts.last] ??= []).add(s);
+    }
+    for (final entry in groups.entries) {
+      final arcs = entry.value;
+      if (arcs.length < 2 || !arcs.containsKey(entry.key.split('\n').last)) continue;
+      final refs = arcs.values.expand((list) => list);
+      if (refs.map((s) => s.seriesCanonicalId).toSet().length != arcs.length ||
+          arcs.values.any((items) => !items.any((s) => s.episodeKey == 's01e01'))) { continue; }
+      final releases = refs.map((s) {
+        final name = p.basename(s.locator!);
+        return (RegExp(r'^\[[^\]]+\]').firstMatch(name)?[0], p.extension(name));
+      }).toSet();
+      if (releases.length != 1) continue;
+      final title = MediaTitleSanitizer.sanitizeForNetworkQuery(
+          p.basename(p.dirname(p.dirname(refs.first.locator!))));
+      if (BangumiTitleMatcher.canAutoMatch(title)) yield (title: title, arcs: arcs);
+    }
+  }
+
+  static List<ChapterMove>? mapChapters(Map<String, List<SourceItemRef>> arcs,
+      Map<int, String> episodes) {
+    String norm(String name) => name.toLowerCase()
+        .replaceAll(RegExp(r'[^\p{L}\p{N}]', unicode: true), '');
+    final result = <ChapterMove>[];
+    final used = <int>{};
+    for (final entry in arcs.entries) {
+      final matches = episodes.entries.where((e) =>
+          norm(e.value).startsWith(norm(entry.key))).map((e) => e.key).toList()..sort();
+      final regular = entry.value.where((s) => !s.episodeKey!.startsWith('sp_'));
+      if (matches.length != regular.length || matches.isEmpty) return null;
+      for (final item in entry.value) {
+        final key = item.episodeKey!;
+        int? sort;
+        if (!key.startsWith('sp_')) {
+          final n = int.tryParse(RegExp(r'^s01e(\d+)$').firstMatch(key)?[1] ?? '');
+          if (n == null || n < 1 || n > matches.length) return null;
+          sort = matches[n - 1];
+          if (!used.add(sort)) return null;
+        }
+        result.add((source: item, sort: sort, chapter: entry.key));
+      }
+    }
+    if (episodes.keys.any((n) => !used.contains(n) &&
+        !RegExp(r'总集篇|総集編|recap', caseSensitive: false).hasMatch(episodes[n]!))) {
+      return null;
+    }
+    return result;
+  }
   // The worker enumerates one directory at a time. Reuse only that directory's
   // classification; never retain a path index across roots or scan sessions.
   String? _parent;

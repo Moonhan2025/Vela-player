@@ -291,8 +291,16 @@ class SidecarProcessLifecycle implements SidecarLifecycle {
       final local = primary.host == 'localhost' ||
           InternetAddress.tryParse(primary.host)?.isLoopback == true;
       final remoteOnly = !local && launcherPath.isEmpty && _startProcess == null;
+      // A refused connection on Windows can consume the entire HTTP timeout.
+      // Only skip probing a known-free local port before a real managed launch.
+      final checkLocalPort = Platform.isWindows && primary.host == '127.0.0.1' &&
+          launcherPath.isNotEmpty && _startProcess == null &&
+          _customProcessStarter == null && _portOccupied == null &&
+          _probePort == null && primary.port > 0 && primary.port != 5321;
+      final knownFree = checkLocalPort && !await _isOccupied(primary.port);
+      if (!isCurrent(generation)) return false;
       String? healthyEndpoint;
-      if (await _transport.probeHealth(_primary, requireApi: !remoteOnly)) {
+      if (!knownFree && await _transport.probeHealth(_primary, requireApi: !remoteOnly)) {
         healthyEndpoint = _primary;
       } else if (isCurrent(generation) && remoteOnly && _otherServers.isNotEmpty) {
         // A remote-only installation has no child to start. One unreachable
@@ -326,7 +334,7 @@ class SidecarProcessLifecycle implements SidecarLifecycle {
       final excluded = <int>{5321};
       final preferred = _sidecarPort;
       final busy = preferred <= 0 || preferred > 65535 || excluded.contains(preferred) ||
-          await _isOccupied(preferred);
+          (!knownFree && await _isOccupied(preferred));
       if (!isCurrent(generation)) return false;
       excluded.add(preferred);
       for (var attempt = 0; attempt < 3; attempt++) {
@@ -409,7 +417,7 @@ class SidecarProcessLifecycle implements SidecarLifecycle {
       if (remaining <= Duration.zero) break;
       final ready = await (probe != null
           ? probe()
-          : _transport.probeHealth(_managedEndpoint(port)))
+          : _probeManaged(port))
           .timeout(remaining, onTimeout: () => false);
       if (conflict || !identical(_spawnedProcess, process)) break;
       if (ready) return SidecarFailureKind.none;
@@ -590,6 +598,21 @@ ready.catch((error) => {
     } catch (_) {
       // Log mirroring is best-effort.
     }
+  }
+
+  Future<bool> _probeManaged(int port) async {
+    // Avoid leaving a long HTTP request pending before Node starts listening.
+    // TCP alone must never mark an unrelated listener as a healthy sidecar.
+    if (Platform.isWindows && _startProcess == null && _customProcessStarter == null) {
+      try {
+        final socket = await Socket.connect(InternetAddress.loopbackIPv4, port,
+            timeout: const Duration(milliseconds: 100));
+        socket.destroy();
+      } on SocketException {
+        return false;
+      }
+    }
+    return _transport.probeHealth(_managedEndpoint(port));
   }
 
   Future<bool> _isOccupied(int port) async {
@@ -991,6 +1014,31 @@ ready.catch((error) => {
     return null;
   }
 
+  /// Share the same override check for child startup and candidate ranking.
+  /// An unreadable configuration is never permission to override it.
+  Future<bool> hasConfiguredSourceOrder() async {
+    final parent = _parentEnvOverride ?? Platform.environment;
+    if (parent.keys.any((key) => key.toUpperCase() == 'SOURCE_ORDER')) {
+      return true;
+    }
+    final root = p.dirname(launcherPath.trim());
+    final order = RegExp(r'^\s*(?:export\s+)?SOURCE_ORDER\s*=', multiLine: true,
+        caseSensitive: false);
+    try {
+      for (final path in [p.join(root, 'config', '.env'), p.join(root, '.env')]) {
+        final file = File(path);
+        if (await file.exists() && order.hasMatch(await file.readAsString())) {
+          return true;
+        }
+      }
+      return false;
+    } on FileSystemException {
+      return true;
+    } on FormatException {
+      return true;
+    }
+  }
+
   Future<Map<String, String>> _buildChildEnvironment(int port) async {
     final env = <String, String>{};
     final parent = _parentEnvOverride ?? Platform.environment;
@@ -1016,6 +1064,11 @@ ready.catch((error) => {
     env['PROXY_URL'] = '';
     env['DANMU_API_HOST'] = '127.0.0.1';
     env['DANMU_API_PORT'] = '$port';
+    // The generic sidecar defaults omit both anime catalogues. Only supply
+    // defaults to a managed child, never override a user's source selection.
+    if (!await hasConfiguredSourceOrder()) {
+      env['SOURCE_ORDER'] = 'animeko,dandan,douban,360,renren,hanjutv';
+    }
     env['VELA_ADMIN_TOKEN'] = _adminToken ?? '';
 
     final resolved = await resolveEffectiveOutboundProxy();

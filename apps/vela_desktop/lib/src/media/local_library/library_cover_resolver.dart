@@ -191,7 +191,7 @@ class LibraryCoverResolver {
   Future<ResolvedLibraryCover> resolveHeroBackdropFrame(
     LibraryCoverRequest request,
   ) => _dedupResolve('hero', request, (key) => _resolveFrameInternal(
-    request, deriveThumbnailCacheKey('hero-hd-v1:$key'), hero: true,
+    request, deriveThumbnailCacheKey('hero-hd-v2:$key'), hero: true,
   ));
 
   /// History frames predate quality filtering. Validate before exposing a
@@ -218,7 +218,7 @@ class LibraryCoverResolver {
   }
 
   /// Inspect encoded dimensions without decoding a full poster into memory.
-  static Future<({bool landscape, bool poster})> classifyHeroArtwork(File file) async {
+  static Future<({bool landscape, bool poster})> classifyHeroArtwork(File file, {bool official = false}) async {
     ui.ImmutableBuffer? buffer;
     ui.ImageDescriptor? descriptor;
     try {
@@ -227,7 +227,7 @@ class LibraryCoverResolver {
       final w = descriptor.width;
       final h = descriptor.height;
       return (landscape: w >= 720 && h > 0 && w / h >= 1.4,
-          poster: h >= 600 && w >= 360 && h > w);
+          poster: h >= (official ? 480 : 600) && w >= 360 && h > w);
     } catch (_) {
       return (landscape: false, poster: false);
     } finally {
@@ -341,6 +341,32 @@ class LibraryCoverResolver {
     return _resolveFrameInternal(request, frameKey);
   }
 
+  Future<File?> siblingPoster(String videoPath) async {
+    final parent = File(videoPath).parent;
+    // One directory, exact filenames, no recursive listing or network URLs.
+    for (final base in ['poster', 'cover', 'folder']) {
+      for (final ext in ['jpg', 'png', 'webp']) {
+        final file = File('${parent.path}${Platform.pathSeparator}$base.$ext');
+        if (await file.exists() && await _localImageValidator(file)) return file;
+      }
+    }
+    return null;
+  }
+
+  // Only canonical, unsigned Bangumi CDN paths can be upgraded without a
+  // subject lookup. Never rewrite arbitrary server or authenticated URLs.
+  static List<String> posterVariants(String url) {
+    final uri = Uri.tryParse(url);
+    if (uri == null || uri.host != 'lain.bgm.tv' || uri.scheme != 'https' ||
+        uri.hasQuery || uri.hasFragment || uri.userInfo.isNotEmpty ||
+        !RegExp(r'^/(?:r/\d+/)?pic/cover/l/[a-f0-9]{2}/[a-f0-9]{2}/[^/]+$')
+            .hasMatch(uri.path)) { return [url]; }
+    final path = uri.path.replaceFirst(RegExp(r'^/r/\d+/'), '/');
+    return {uri.replace(path: path).toString(),
+      for (final width in [800, 400]) uri.replace(path: '/r/$width$path').toString(),
+      url}.toList();
+  }
+
   Future<ResolvedLibraryCover?> _tryResolveManual(
     String? rawCoverUri, {
     required bool allowRemoteFetch,
@@ -398,25 +424,18 @@ class LibraryCoverResolver {
   }) async {
     final url = MediaDisplayInfo.normalizeCoverUrl(rawPosterUrl);
     if (url == null) return null;
-    final key = deriveThumbnailCacheKey(url);
-    final cached =
-        await thumbCache.lookupUsableCover(key, bangumi: true) ??
-        await thumbCache.lookupUsableCover(key);
-    if (cached != null) {
-      return ResolvedLibraryCover(
-        source: LibraryCoverSource.remotePoster,
-        file: cached,
-        uri: url,
-      );
+    for (final variant in posterVariants(url)) {
+      final key = deriveThumbnailCacheKey(variant);
+      final cached = await thumbCache.lookupUsableCover(key, bangumi: true) ??
+          await thumbCache.lookupUsableCover(key);
+      final file = cached ?? (allowRemoteFetch
+          ? await _remoteCoverFetcher(thumbCache, key, variant) : null);
+      if (file != null) {
+        return ResolvedLibraryCover(
+          source: LibraryCoverSource.remotePoster, file: file, uri: variant);
+      }
     }
-    if (!allowRemoteFetch) return null;
-    final fetched = await _remoteCoverFetcher(thumbCache, key, url);
-    if (fetched == null) return null;
-    return ResolvedLibraryCover(
-      source: LibraryCoverSource.remotePoster,
-      file: fetched,
-      uri: url,
-    );
+    return null;
   }
 
   Future<ResolvedLibraryCover?> _tryExtractNonBlackFrame({
@@ -455,8 +474,8 @@ class LibraryCoverResolver {
     final opened = await _decoder.open(videoPath);
     if (!opened) return null;
     try {
-      final width = hero ? 960 : frameWidth;
-      final height = hero ? 540 : frameHeight;
+      final width = hero ? (_heroCache.maxImageDimension >= 1920 ? 1920 : 960) : frameWidth;
+      final height = hero ? width * 9 ~/ 16 : frameHeight;
       // Unscanned durations are common for new entries. Use a TV episode
       // estimate only when the decoder has no duration in its public API.
       final duration = mediaDuration != null && mediaDuration > Duration.zero
@@ -468,20 +487,21 @@ class LibraryCoverResolver {
             ]
           : buildSamplePositions(mediaDuration: mediaDuration);
       ({Uint8List pixels, FrameQualityAssessment quality, Duration position})? best;
+      double bestScore = -1;
       for (final pos in positions) {
         if (_disposed) return null;
         final rgba = await _decoder.decodeFrameAt(
           pos, width: width, height: height, exact: true,
         );
         if (rgba == null || rgba.length != width * height * 4) continue;
-        final quality = evaluateHeroFrameRgba(rgba, width: width, height: height);
+        final quality = evaluateHeroFrameRgba(rgba, width: width, height: height, sampleStep: hero ? 32 : 4);
         if (quality == null || !quality.isSuitableForHero) continue;
-        if (best == null || quality.lumaVariance > best.quality.lumaVariance) {
+        final score = hero ? _sceneScore(rgba, width, height, quality) : quality.lumaVariance;
+        if (score > bestScore) {
+          bestScore = score;
           best = (pixels: rgba, quality: quality, position: pos);
         }
-        // Keep the HD path's first-good policy. For low-contrast thumbnails
-        // compare later samples before committing a single cache entry.
-        if (hero || quality.lumaVariance >= 1600) break;
+        if (!hero && quality.lumaVariance >= 1600) break;
       }
       if (best == null || _disposed) return null;
       final cache = hero ? _heroCache : thumbCache;
@@ -496,6 +516,24 @@ class LibraryCoverResolver {
     } finally {
       await _decoder.close();
     }
+  }
+
+  // Prefer detail in the central crop. Dense white outlines near the lower
+  // edge often indicate hard subtitles or credit cards.
+  static double _sceneScore(Uint8List pixels, int width, int height, FrameQualityAssessment q) {
+    var detail = 0;
+    var captions = 0;
+    for (int y = height ~/ 4; y < height * .95; y += 5) {
+      for (int x = width ~/ 8; x < width * .875; x += 5) {
+        final i = (y * width + x) * 4;
+        final diff = (pixels[i + 1] - pixels[i + 9]).abs();
+        if (y < height * .7 && diff > 28) detail++;
+        if (y > height * .78 && diff > 100 && pixels[i] > 205 &&
+            pixels[i + 1] > 205 && pixels[i + 2] > 205) { captions++; }
+      }
+    }
+    return (q.lumaVariance.clamp(0, 4000) / 4000 + q.saturatedRatio +
+        (detail - captions * 12) * 120 / (width * height) - q.darkRatio).clamp(0, 5).toDouble();
   }
 
   /// Generates ordered sample positions avoiding OP/ED segments.

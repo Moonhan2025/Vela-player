@@ -7,6 +7,8 @@ import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
 
 import '../config/vela_data_dir.dart';
+import '../config/versioned_file_store.dart';
+import '../media/bangumi_search_client.dart';
 import '../media/local_library/bangumi_negative_cache.dart';
 import '../media/local_library/hero_backdrop_builder.dart';
 import '../media/local_library/library_cover_resolver.dart';
@@ -127,9 +129,112 @@ class WorkspaceLibraryCoordinator {
       <String, RemoteMediaSourceAdapter>{};
   final Map<String, MediaSourceEndpoint> _endpointCache =
       <String, MediaSourceEndpoint>{};
-  final Set<String> _cancelledRemoteScans = <String>{};
+  final _activeScans = <int, String>{};
   final ValueNotifier<int> _catalogRevision = ValueNotifier<int>(0);
-  int _remoteScanSeq = 0;
+  final _activity = ValueNotifier<({LogicalEpisodeKey episode, int seq, bool committed})?>(null);
+  ValueListenable<({LogicalEpisodeKey episode, int seq, bool committed})?> get activityListenable => _activity;
+  void _notifyActivity(LogicalEpisodeKey key, {required bool committed}) {
+    if (!_disposed) {
+      _activity.value = (episode: key, seq: (_activity.value?.seq ?? 0) + 1, committed: committed);
+    }
+  }
+
+  void progressCommitted(LogicalEpisodeKey key) => _notifyActivity(key, committed: true);
+
+  // Bounded local bookmarks, independent of watch statistics and remote reports.
+  // v1 timestamp-only entries remain readable. Never persist stream URIs.
+  final _opened = <String, ({int at, int? position, int duration, int? revision})>{};
+  final _digests = <LogicalEpisodeKey, String>{};
+  late final _openedPath = _dataDir == null ? null : File(_effectiveDataDir.child('recent_opens.json'));
+  late final _openedFile = _openedPath == null ? null : VersionedFileStore(
+      fileName: 'recent_opens.json', schemaVersion: 1, file: _openedPath);
+  Future<void>? _loadedOpens;
+  Future<void> loadRecentOpens() => _loadedOpens ??= () async {
+    // A fresh profile can render its catalog without pending disk work.
+    if (_openedPath?.existsSync() != true) return;
+    final Map<String, Object?>? saved;
+    try {
+      saved = await _openedFile?.read();
+    } on FileSystemException {
+      return;
+    }
+    if (saved == null) return;
+    for (final entry in saved.entries.take(200)) {
+      final value = entry.value;
+      final at = value is Map ? value['at'] : value;
+      if (at is! int || at <= 0 || at > 8640000000000000) continue;
+      final pos = value is Map ? value['positionMs'] : null;
+      final dur = value is Map ? value['durationMs'] : null;
+      final revision = value is Map ? value['revision'] : null;
+      _opened[entry.key] = (
+        at: at, revision: revision is int ? revision : null,
+        position: pos is int && pos >= 0 ? pos : null,
+        duration: dur is int && dur > 0 ? dur : 0,
+      );
+    }
+  }();
+
+  String _openKey(LogicalEpisodeKey key) {
+    if (_digests.length >= 4096) _digests.clear();
+    return _digests.putIfAbsent(key, () => deriveThumbnailCacheKey(
+      '${key.resolvedSeriesId.length}:${key.resolvedSeriesId}${key.episodeKey}'));
+  }
+
+  Future<void> recordOpened(LogicalEpisodeKey key, DateTime at, {
+    int? positionMs, int durationMs = 0, int? revision,
+  }) async {
+    await loadRecentOpens();
+    final digest = _openKey(key);
+    _opened.remove(digest);
+    _opened[digest] = (at: at.millisecondsSinceEpoch, position: positionMs, duration: durationMs, revision: revision);
+    while (_opened.length > 200) { _opened.remove(_opened.keys.first); }
+    _notifyActivity(key, committed: false);
+    await _openedFile?.write(_opened.map((k, v) => MapEntry(k, v.position == null
+        ? v.at : {'at': v.at, 'positionMs': v.position, 'durationMs': v.duration, 'revision': v.revision})));
+  }
+
+  Future<DateTime? Function(LogicalEpisodeKey)> openedSnapshot() async {
+    await loadRecentOpens();
+    final opened = _opened.map((k, v) => MapEntry(k, v.at));
+    return (LogicalEpisodeKey key) {
+      final t = opened[_openKey(key)];
+      return t == null ? null : DateTime.fromMillisecondsSinceEpoch(t);
+    };
+  }
+
+  /// Read-only resume view. Never commit these rows or use them for reports.
+  /// A newer catalog commit (including completion) supersedes the bookmark.
+  List<LibraryEpisodeRecord> resumeProjection(List<LibraryEpisodeRecord> rows) {
+    if (_opened.isEmpty) return rows;
+    return rows.map(resumeEpisode).toList(growable: false);
+  }
+
+  LibraryEpisodeRecord resumeEpisode(LibraryEpisodeRecord row) {
+    if (_opened.isEmpty) return row;
+    final id = row.seriesCanonicalId;
+    if (!LogicalEpisodeKey.isValid(id, row.episodeKey)) return row;
+    final mark = _opened[_openKey(LogicalEpisodeKey(id, row.episodeKey))];
+    if (mark == null || (mark.revision != null && row.revision != mark.revision) ||
+        mark.at <= (row.lastWatchedAt?.millisecondsSinceEpoch ?? 0)) {
+      return row;
+    }
+    final duration = mark.duration > 0 ? mark.duration : row.durationMs;
+    final position = mark.position ?? (row.completed ? 0 : row.lastPositionMs);
+    // Scrubbing to the credits without watching cannot complete a feature.
+    final nearEnd = EffectiveWatchPolicy.completed(positionMs: position, durationMs: duration);
+    return LibraryEpisodeRecord(
+      seriesCanonicalId: id, episodeKey: row.episodeKey, title: row.title,
+      seasonNumber: row.seasonNumber, episodeNumber: row.episodeNumber,
+      updatedAt: row.updatedAt, revision: row.revision,
+      lastWatchedAt: DateTime.fromMillisecondsSinceEpoch(mark.at, isUtc: true),
+      lastPositionMs: nearEnd ? 0 : position, durationMs: duration,
+    );
+  }
+
+  Future<DateTime?> lastOpened(LogicalEpisodeKey key) async =>
+      (await openedSnapshot())(key);
+
+  int _scanSeq = 0;
   int _overrideSeqSalt = 0;
   bool _disposed = false;
 
@@ -182,7 +287,7 @@ class WorkspaceLibraryCoordinator {
       _injectedCoverResolver ??
       (_ownedCoverResolver ??= LibraryCoverResolver(
         thumbCache: thumbCache,
-        heroFrameCache: RecentThumbCache(dataDir: _effectiveDataDir, maxImageDimension: 960),
+        heroFrameCache: RecentThumbCache(dataDir: _effectiveDataDir, maxImageDimension: 1920, heroFrames: true),
         libmpvPath: libmpvPath,
         remoteCoverFetcher: fetchRemoteCover,
       ));
@@ -197,6 +302,7 @@ class WorkspaceLibraryCoordinator {
   ) async {
     if (_disposed) return null;
     final uri = Uri.tryParse(url);
+    if (uri?.host == 'lain.bgm.tv') return cache.ensureRemoteCover(key, url);
     if (uri != null && (uri.scheme == 'http' || uri.scheme == 'https')) {
       final matched = await _findMediaServerImageTarget(uri);
       if (matched != null) {
@@ -274,6 +380,14 @@ class WorkspaceLibraryCoordinator {
   }
 
   late final negativeCache = BangumiNegativeCache(dataDir: _dataDir);
+  HttpBangumiSearchClient? _chapterClient;
+  @visibleForTesting
+  Future<Map<int, String>> Function(int)? episodeLookupOverride;
+
+  Future<Map<int, String>> episodeTitles(int id, Future<void> abort) =>
+      episodeLookupOverride?.call(id) ??
+      (_chapterClient ??= HttpBangumiSearchClient()).episodeTitles(id, abortTrigger: abort);
+
   int _matchGeneration = 0;
   int get matchGeneration => _matchGeneration;
 
@@ -489,6 +603,7 @@ class WorkspaceLibraryCoordinator {
         ),
       );
     }
+    await loadRecentOpens();
     return repo.readCatalogSnapshot((view) async {
       final overrides = await view.overrides();
       final engine = IdentityResolutionEngine(overrides);
@@ -514,7 +629,7 @@ class WorkspaceLibraryCoordinator {
       );
       return SeriesPlaybackActionResolver.resolve(
         resolvedSeriesId: resolvedId,
-        episodes: episodes,
+        episodes: resumeProjection(episodes),
         sources: matchingSources,
         isMovie: movie,
         selection: SourceSelectionPolicy(
@@ -535,6 +650,7 @@ class WorkspaceLibraryCoordinator {
   }) async {
     final repo = await ensureRepository();
     if (repo == null) return null;
+    await loadRecentOpens();
     return repo.readCatalogSnapshot((view) async {
       final overrides = await view.overrides();
       final engine = IdentityResolutionEngine(overrides);
@@ -710,7 +826,37 @@ class WorkspaceLibraryCoordinator {
   }
 
   Future<WorkspaceScanSummary> scanEndpoint(String endpointId) async {
+    // Register before the first await. A retry gets its own ID even if an
+    // earlier request is still waiting for the repository or the network.
+    final scanId = ++_scanSeq;
+    _activeScans[scanId] = endpointId;
+    try {
+      return await _runEndpointScan(endpointId, scanId);
+    } catch (_) {
+      if (!_disposed && _activeScans.containsKey(scanId)) rethrow;
+      return WorkspaceScanSummary(
+        endpointId: endpointId,
+        succeeded: false,
+        cancelled: true,
+        message: '已取消扫描',
+      );
+    } finally {
+      _activeScans.remove(scanId);
+    }
+  }
+
+  Future<WorkspaceScanSummary> _runEndpointScan(
+    String endpointId,
+    int scanId,
+  ) async {
+    void checkActive() {
+      if (_disposed || !_activeScans.containsKey(scanId)) {
+        throw StateError('Scan cancelled');
+      }
+    }
+
     final repo = await ensureRepository();
+    checkActive();
     if (repo == null) {
       return WorkspaceScanSummary(
         endpointId: endpointId,
@@ -719,6 +865,7 @@ class WorkspaceLibraryCoordinator {
       );
     }
     final endpoints = await repo.readCatalogSnapshot((v) => v.endpoints());
+    checkActive();
     final endpoint = endpoints
         .where((ep) => ep.endpointId == endpointId)
         .firstOrNull;
@@ -739,6 +886,7 @@ class WorkspaceLibraryCoordinator {
     }
     if (endpoint.kind == MediaSourceKind.localFile) {
       final scanner = await ensureLocalScanner();
+      checkActive();
       if (scanner == null) {
         return WorkspaceScanSummary(
           endpointId: endpointId,
@@ -749,6 +897,7 @@ class WorkspaceLibraryCoordinator {
       // Fence old poster jobs before the scanner rewrites their source keys.
       _matchGeneration++;
       await negativeCache.clearAll();
+      checkActive();
       final result = await scanner.scanEndpoint(
         endpoint,
         knownEndpoints: endpoints,
@@ -775,9 +924,8 @@ class WorkspaceLibraryCoordinator {
       );
     }
 
-    _cancelledRemoteScans.remove(endpointId);
     final scanSessionId =
-        'remote_${++_remoteScanSeq}_${_nowUtc().microsecondsSinceEpoch}';
+        'remote_${scanId}_${_nowUtc().microsecondsSinceEpoch}';
     try {
       final List<LibrarySeriesRecord> series;
       final List<LibraryScanBatch> batches;
@@ -804,45 +952,33 @@ class WorkspaceLibraryCoordinator {
         );
       }
 
-      if (_cancelledRemoteScans.remove(endpointId) || _disposed) {
-        await repo.catalogTransaction(
-          (tx) => tx.finishScan(
-            LibraryScanCompletion(
-              endpointId: endpointId,
-              scanSessionId: scanSessionId,
-              finishedAt: _nowUtc(),
-              complete: false,
-              cancelled: true,
-            ),
-          ),
-        );
-        return WorkspaceScanSummary(
-          endpointId: endpointId,
-          succeeded: false,
-          cancelled: true,
-          message: '已取消扫描',
-        );
-      }
-
+      checkActive();
       final affected = <String>{};
       await repo.catalogTransaction((tx) async {
+        // The write can queue behind another transaction. Throwing before
+        // the callback returns also rolls back any partial batches.
+        checkActive();
         final existingSeriesIds = (await tx.series())
             .map((s) => s.canonicalId)
             .toSet();
+        checkActive();
         for (final record in series) {
           if (existingSeriesIds.add(record.canonicalId)) {
             await tx.putSeries(record);
+            checkActive();
             affected.add(record.canonicalId);
           }
         }
         for (final batch in batches) {
           await tx.applyScanBatch(batch);
+          checkActive();
           for (final item in batch.items) {
             final sid = item.item.seriesCanonicalId;
             if (sid != null) affected.add(sid);
           }
         }
         await tx.finishScan(completion);
+        checkActive();
       });
       _notifyCatalogChanged(affected.toList(growable: false));
       return WorkspaceScanSummary(
@@ -853,6 +989,7 @@ class WorkspaceLibraryCoordinator {
         message: '扫描完成',
       );
     } on PlaybackConnectionFailure catch (error) {
+      checkActive();
       return WorkspaceScanSummary(
         endpointId: endpointId,
         succeeded: false,
@@ -860,6 +997,7 @@ class WorkspaceLibraryCoordinator {
         message: error.report.safeMessage,
       );
     } catch (_) {
+      checkActive();
       return WorkspaceScanSummary(
         endpointId: endpointId,
         succeeded: false,
@@ -870,7 +1008,7 @@ class WorkspaceLibraryCoordinator {
   }
 
   Future<void> cancelEndpointScan(String endpointId) async {
-    _cancelledRemoteScans.add(endpointId);
+    _activeScans.removeWhere((_, id) => id == endpointId);
     final scanner = _injectedScanner ?? _ownedScanner;
     if (scanner != null) {
       await scanner.cancelEndpoint(endpointId);
@@ -909,6 +1047,10 @@ class WorkspaceLibraryCoordinator {
     return decision.override;
   }
 
+  // Only a newly created split target depends on projected sources for
+  // visibility. Existing catalog rows may legitimately have no sources.
+  static const splitTargetKey = '_vela_split_target_v1';
+
   Future<IdentityOverride> splitSourceItem({
     required SourceItemKey sourceKey,
     required String fromSeriesId,
@@ -924,6 +1066,7 @@ class WorkspaceLibraryCoordinator {
         await tx.putSeries(
           LibrarySeriesRecord(
             canonicalId: toSeriesId,
+            externalIds: const {splitTargetKey: '1'},
             displayTitle:
                 (targetSeriesTitle?.trim().isNotEmpty ?? false)
                     ? targetSeriesTitle!.trim()
@@ -948,6 +1091,29 @@ class WorkspaceLibraryCoordinator {
         createdAt: now,
       );
       final engine = IdentityResolutionEngine([...existing, override]);
+      final source = (await tx.sourceItems())
+          .where((item) => item.key == sourceKey)
+          .firstOrNull;
+      final key = source?.episodeKey;
+      if (source == null || key == null) {
+        throw StateError('Cannot split an item without an episode key');
+      }
+      // A split redirects just this source. Leave the original row intact
+      // for undo and never overwrite a target episode or its watch history.
+      final target = await tx.episodes(toSeriesId);
+      if (!target.any((row) => row.episodeKey == key)) {
+        final original = (await tx.episodes(source.seriesCanonicalId ?? fromSeriesId))
+            .where((row) => row.episodeKey == key)
+            .firstOrNull;
+        await tx.patchEpisodeMetadata(EpisodeMetadataPatch(
+          seriesCanonicalId: toSeriesId,
+          episodeKey: key,
+          title: original?.title,
+          seasonNumber: original?.seasonNumber,
+          episodeNumber: original?.episodeNumber,
+          durationMs: original?.durationMs,
+        ));
+      }
       await tx.appendOverride(override);
       return (override: override, resolvedTarget: engine.resolveSeries(toSeriesId));
     });
@@ -1115,10 +1281,15 @@ class WorkspaceLibraryCoordinator {
   Future<void> dispose() async {
     if (_disposed) return;
     _disposed = true;
-    _cancelledRemoteScans.clear();
+    final pendingEndpoints = _activeScans.values.toSet();
+    _activeScans.clear();
     _adapterCache.clear();
     _endpointCache.clear();
+    _activity.dispose();
     _catalogRevision.dispose();
+    if (_injectedScanner != null) {
+      await Future.wait(pendingEndpoints.map(_injectedScanner.cancelEndpoint));
+    }
     if (_ownedScanner != null) {
       await _ownedScanner!.dispose();
       _ownedScanner = null;
@@ -1127,6 +1298,8 @@ class WorkspaceLibraryCoordinator {
       await _ownedCoverResolver!.dispose();
       _ownedCoverResolver = null;
     }
+    (_ownedThumbCache ?? _injectedThumbCache)?.close();
+    _chapterClient?.close();
     _ownedHeroBackdropBuilder?.clear();
   }
 }

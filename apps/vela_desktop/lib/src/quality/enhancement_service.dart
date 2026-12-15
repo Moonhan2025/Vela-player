@@ -171,8 +171,20 @@ class VelaEnhancementService {
   /// Loads the persisted preferences once. Never throws on corrupt files.
   Future<void> load() => _loadFuture ??= _load();
 
-  Future<void> _load() async {
-    await _store.load();
+  /// A profile import changes preferences, never the machine's runtime source.
+  Future<void> reloadPreferences() => _loadFuture = _reloadAfter(_loadFuture);
+
+  Future<void> _reloadAfter(Future<void>? previous) async {
+    await previous;
+    ++_opGeneration;
+    _preparedRuntimeSignature = null;
+    _lastError = null;
+    _noChainsLatch = false;
+    await _load(reload: true);
+  }
+
+  Future<void> _load({bool reload = false}) async {
+    await (reload ? _store.reload() : _store.load());
     _preferences = _store.preferences;
     final managedStore = _managedStore;
     if (managedStore != null) {

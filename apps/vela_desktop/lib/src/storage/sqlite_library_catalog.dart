@@ -79,6 +79,13 @@ const _requestedRoot = 'coalesce((SELECT root FROM redirects WHERE from_id=?),?)
       WHERE ${filters.join(' AND ')}
     )''');
     args.addAll([?q.endpointId, ?q.protocol?.name]);
+  } else {
+    // Keep raw rows and progress for a later split. Filter before LIMIT,
+    // using the same resolved IDs as the endpoint and protocol filters.
+    where.add(r'''(
+      json_extract(s.external_ids, '$._vela_split_target_v1') IS NOT '1'
+      OR s.canonical_id IN (SELECT resolved_id FROM projected_sources)
+    )''');
   }
   final recency = q.order != LibrarySeriesOrder.lastWatched ? '' : '''
     LEFT JOIN (
@@ -205,7 +212,7 @@ String? _publicLocator(SourceItemRef item) {
 
 // Independent of SQLite user_version. Keep the marker and every data change
 // in the same transaction so a crash always leaves a retryable catalog.
-const _classifierVersion = 1;
+const _classifierVersion = 2;
 
 extension on _View {
   Future<bool> _classified() async {
@@ -236,6 +243,9 @@ Future<String> _classificationPlan(List<SqlRow> rows, Map<String, String> roots)
           continue;
         }
         final item = classifier.classifyFile(locator);
+        if (item.seriesCanonicalId == r['series_id'] && item.episodeKey == r['episode_key']) {
+          continue;
+        }
         plan.add([endpoint, r['provider_item_id'], item.seriesCanonicalId,
           item.episodeKey, item.seriesDisplayTitle, item.episodeTitle,
           item.seasonNumber, item.episodeNumber]);
@@ -252,8 +262,9 @@ extension on _Transaction {
     };
     final now = DateTime.now().toUtc();
     final rows = roots.isEmpty ? const <SqlRow>[] : await _query('''
-      SELECT endpoint_id,provider_item_id,locator FROM source_items i
+      SELECT endpoint_id,provider_item_id,locator,series_id,episode_key FROM source_items i
       WHERE kind='localFile' AND locator IS NOT NULL AND locator<>''
+        AND coalesce(i.series_id,'') NOT GLOB 'local_series_arc_*'
         AND NOT EXISTS (SELECT 1 FROM identity_overrides o WHERE reverted_at IS NULL
           AND (i.series_id IN (o.from_id,o.to_id) OR
             (i.endpoint_id=o.endpoint_id AND i.provider_item_id=o.provider_item_id)))
@@ -261,6 +272,16 @@ extension on _Transaction {
     ''');
     if (rows.isNotEmpty) {
       final plan = await _classificationPlan(rows, roots);
+      if (plan != '[]') await _movePlan(plan, now);
+    }
+    if (resetAll) await _resetMatches(now);
+    await _query('CREATE TABLE IF NOT EXISTS library_meta('
+        'key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT');
+    await _put('library_meta', {'key': 'local_classifier', 'value': '$_classifierVersion'});
+    return rows.isNotEmpty || resetAll;
+  }
+
+  Future<void> _movePlan(String plan, DateTime now, {int? expected}) async {
       await _query('''
         CREATE TEMP TABLE local_move AS
         SELECT i.endpoint_id,i.provider_item_id,i.series_id AS old_id,i.episode_key AS old_key,
@@ -276,7 +297,10 @@ extension on _Transaction {
       await _query('CREATE INDEX temp.move_new ON local_move(sid,ek)');
       final links = await _query('SELECT DISTINCT sid,old_id FROM local_move ORDER BY sid,old_id');
       final ids = {for (final row in links) ...[row['sid'] as String, ?row['old_id'] as String?]};
-      await _resetMatches(now, local: resetAll ? null : ids);
+      if (expected != null && (await _query('SELECT count(*) AS n FROM local_move')).single['n'] != expected) {
+        throw StateError('Incomplete chapter mapping');
+      }
+      await _resetMatches(now, local: ids);
       await _rebuildSeries(now);
       await _rebuildEpisodes(now);
       for (final table in ['source_items', 'source_item_facts']) {
@@ -316,13 +340,6 @@ extension on _Transaction {
             WHERE scope IN (s.canonical_id,'series:'||s.canonical_id))
       ''');
       await _query('DROP TABLE temp.local_move');
-    } else if (resetAll) {
-      await _resetMatches(now);
-    }
-    await _query('CREATE TABLE IF NOT EXISTS library_meta('
-        'key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT');
-    await _put('library_meta', {'key': 'local_classifier', 'value': '$_classifierVersion'});
-    return rows.isNotEmpty || resetAll;
   }
 
   Future<void> _rebuildSeries(DateTime now) async {

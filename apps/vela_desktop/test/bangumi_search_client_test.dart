@@ -15,6 +15,14 @@ http.Response _jsonUtf8(String body) => http.Response.bytes(
 
 void main() {
   group('HttpBangumiSearchClient', () {
+    test('a failed cover lookup is not a definitive miss', () async {
+      final client = HttpBangumiSearchClient(client: MockClient((_) async =>
+          http.Response('', 429, headers: {'retry-after': '1'})));
+      final matcher = BangumiTitleMatcher(client: client);
+      final info = await matcher.resolve(identityKey: 'a', rawPathOrFileName: 'Title.mkv',
+          coverInspection: Completer<void>());
+      expect(info.failureReason, 'bangumi_search_failed');
+    });
     // Relevant fields from POST /v0/search/subjects, with other hits omitted.
     const witchHat = '''
       {"id":377130,"type":2,"name":"とんがり帽子のアトリエ","name_cn":"尖帽子的魔法工房",
@@ -102,7 +110,7 @@ void main() {
       expect(result.aliases, ['Old title', 'English title', '中文译名', 'Romanized title']);
     });
 
-    test('chooses the first valid cover in common, medium, large, grid order', () async {
+    test('chooses the first valid cover in large, medium, common, grid order', () async {
       final images = [
         {'common': 'https://images.example/common.jpg', 'medium': 'https://images.example/medium.jpg'},
         {'common': 'file:///bad.jpg', 'medium': 'http://images.example/medium.jpg', 'large': 'https://images.example/large.jpg'},
@@ -124,8 +132,8 @@ void main() {
       final results = await client.searchAnime('Anime');
       expect(requests, 1);
       expect(results.map((result) => result.coverUrl), [
-        'https://images.example/common.jpg',
-        'http://images.example/medium.jpg',
+        'https://images.example/medium.jpg',
+        'https://images.example/large.jpg',
         'https://images.example/large.jpg',
         'https://images.example/grid.jpg',
         null,

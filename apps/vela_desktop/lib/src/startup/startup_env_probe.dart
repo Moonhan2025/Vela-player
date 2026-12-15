@@ -920,18 +920,33 @@ class StartupDiagnosticsSummary {
   static String redact(String input) {
     var text = input;
 
-    // 1. Authorization headers and bearer tokens.
-    text = text.replaceAll(
+    // A Cookie header can contain many values separated by semicolons.
+    // Remove it and sidecar URL parameters before key-value replacement
+    // inserts markers that would split a URL in the endpoint matcher.
+    text = text.replaceAllMapped(
+      RegExp(r'\b((?:set-)?cookie)[ \t]*:[^\r\n]*', caseSensitive: false),
+      (match) => '${match[1]}=<redacted>',
+    );
+    text = text.replaceAllMapped(
       RegExp(
-        r'\bBearer\s+[A-Za-z0-9._\-+/=]{8,}',
+        r'''((?:127\.0\.0\.1|localhost|\[::1\]):9321(?:/[^\s"'<>?#]*)?)[?#][^\s"'<>]*''',
         caseSensitive: false,
       ),
-      'Bearer <redacted>',
+      (match) => match[1]!,
+    );
+
+    // Redact the credential before the generic key-value matcher sees a scheme.
+    text = text.replaceAllMapped(
+      RegExp(
+        r'\b(Basic|Bearer)\s+[A-Za-z0-9._~\-+/=]+',
+        caseSensitive: false,
+      ),
+      (match) => '${match[1]} <redacted>',
     );
     // 2. key=value / key: value secrets (token, cookie, api key, password...).
     text = text.replaceAllMapped(
       RegExp(
-        r'''\b(access[_-]?token|refresh[_-]?token|token|api[_-]?key|apikey|secret|password|passwd|pwd|cookie|authorization|session[_-]?id|sign)\s*[:=]\s*("[^"]*"|'[^']*'|(?!Bearer\b)[^\s,;&]+)''',
+        r'''\b(access[_-]?token|refresh[_-]?token|token|api[_-]?key|apikey|secret|password|passwd|pwd|cookie|authorization|session[_-]?id|sign)\s*[:=]\s*("[^"]*"|'[^']*'|(?!(?:Basic|Bearer) <redacted>)[^\s,;&]+)''',
         caseSensitive: false,
       ),
       (match) => '${match.group(1)}=<redacted>',

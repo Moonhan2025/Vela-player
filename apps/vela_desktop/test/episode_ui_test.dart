@@ -487,10 +487,10 @@ void main() {
         find.byKey(const ValueKey<String>('control-center-playback-pane')),
         findsOneWidget,
       );
-      expect(find.text('基本与播放'), findsWidgets);
+      expect(find.text('播放'), findsWidgets);
       expect(find.text('自动连播下一集'), findsOneWidget);
-      expect(find.textContaining('片尾无提示直接切换'), findsOneWidget);
-      expect(find.text('允许增强时倍速'), findsOneWidget);
+      expect(find.text('自动暂停'), findsOneWidget);
+      expect(find.text('允许增强时倍速'), findsNothing);
       // No diagnostics telemetry may leak into the playback pane.
       expect(
         find.byKey(const ValueKey<String>('control-center-diagnostics-pane')),
@@ -516,6 +516,26 @@ void main() {
       expect(controller.autoNextEnabled, isFalse);
       expect(switchIn(autoNextSwitch).value, isFalse);
 
+      expect(find.text('自动连播跳过非正片'), findsNothing);
+      await tester.tap(find.byTooltip('搜索设置'));
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pump();
+      final search = find.descendant(of: find.byType(ControlCenterOverlay), matching: find.byType(TextField));
+      await tester.enterText(search, '硬解');
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(find.text('硬解'), findsOneWidget);
+      expect(find.byKey(const ValueKey('control-center-nav-subtitles')), findsNothing);
+
+      // Mount the incoming pane, then finish the 280 ms transition before
+      // checking which panels remain. Playback keeps scheduling frames.
+      Future<void> finishPaneSwitch() async {
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+      }
+
+      await tester.tap(find.byKey(const ValueKey('control-center-nav-video')));
+      await finishPaneSwitch();
+      expect(find.text('允许增强时倍速'), findsOneWidget);
       // The speed-lock permission defaults to off and writes through.
       expect(switchIn(allowSpeedSwitch).value, isFalse);
       await tester.tap(allowSpeedSwitch);
@@ -525,10 +545,11 @@ void main() {
 
       // The left rail is the only navigation: diagnostics is a sibling pane,
       // not a second drawer stacked on top of the settings one.
+      await tester.ensureVisible(find.byKey(const ValueKey('control-center-nav-updatesAndDiagnostics')));
       await tester.tap(
         find.byKey(const ValueKey<String>('control-center-nav-updatesAndDiagnostics')),
       );
-      await tester.pump(const Duration(milliseconds: 80));
+      await finishPaneSwitch();
       expect(
         find.byKey(const ValueKey<String>('control-center-diagnostics-pane')),
         findsOneWidget,
@@ -553,7 +574,7 @@ void main() {
       await tester.tap(
         find.byKey(const ValueKey<String>('control-center-nav-playback')),
       );
-      await tester.pump(const Duration(milliseconds: 80));
+      await finishPaneSwitch();
       expect(
         find.byKey(const ValueKey<String>('control-center-playback-pane')),
         findsOneWidget,
@@ -738,6 +759,10 @@ void main() {
       await tester.pump(const Duration(milliseconds: 240));
 
       expect(find.byType(DanmakuSearchDialog), findsOneWidget);
+      expect(controller.currentIdentity?.episodeIndex, 1);
+      expect(tester.widget<DanmakuSearchDialog>(
+        find.byType(DanmakuSearchDialog),
+      ).guessedEpisodeNumber, isNull);
       expect(find.text('画质'), findsNothing);
       expect(
         find.byKey(const ValueKey<String>('osd-popover-scrim')),
@@ -1116,6 +1141,10 @@ void main() {
       expect(find.textContaining('未搜到相关番剧'), findsOneWidget);
       expect(find.textContaining('中文关键词无结果时可尝试罗马音或英文别名'), findsOneWidget);
       expect(find.textContaining('Bocchi the Rock'), findsOneWidget);
+      expect(find.textContaining('输入关键词后按 Enter'), findsNothing);
+      await tester.tap(find.text('使用视频链接获取弹幕'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('未搜到相关番剧'), findsNothing);
     },
   );
 
@@ -1993,5 +2022,12 @@ class _FakeMediaSourceProvider
       null;
 
   @override
-  Future<MediaEpisodeIdentity?> resolveFromItem(MediaItem item) async => null;
+  Future<MediaEpisodeIdentity?> resolveFromItem(MediaItem item) async =>
+      item.id == 'shortcut-search-ep'
+          ? const MediaEpisodeIdentity(
+              episodeKey: 'film',
+              episodeIndex: 1,
+              series: MediaIdentity(canonicalId: 'film', title: 'Film'),
+            )
+          : null;
 }

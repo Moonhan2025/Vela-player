@@ -7,6 +7,7 @@ import 'package:vela_core/vela_core.dart';
 
 import '../../media/local_library/library_cover_resolver.dart';
 import '../appearance_tokens_ext.dart';
+import '../episode_groups.dart';
 import '../control_center/control_center_widgets.dart';
 import '../vela_micro_widgets.dart';
 import 'workspace_models.dart';
@@ -268,19 +269,30 @@ class WorkspaceSeriesDrawerState extends State<WorkspaceSeriesDrawer>
                           shape: Border(
                             left: BorderSide(color: tokens.hairlineBorderColor),
                           ),
-                          child: SingleChildScrollView(
-                            padding: const EdgeInsets.fromLTRB(20, 16, 20, 28),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: <Widget>[
-                                _buildHeader(context, tokens, model),
-                                const SizedBox(height: 16),
-                                _buildMatchAndDanmakuSection(tokens, model),
-                                const SizedBox(height: 16),
-                                _buildPreferencesSection(tokens, model),
-                                const SizedBox(height: 18),
-                                _buildEpisodesSection(tokens, model),
-                              ],
+                          child: EpisodeGroups(
+                            key: ValueKey(model.seriesCanonicalId),
+                            current: model.episodes.any((ep) => ep.isCurrent)
+                                ? model.episodes.indexWhere((ep) => ep.isCurrent)
+                                : model.episodes.indexWhere((ep) =>
+                                    ep.episodeKey == model.primaryAction.episode?.episodeKey),
+                            labels: [for (final ep in model.episodes)
+                              EpisodeGroups.label(ep.originalFileName ?? ep.title,
+                                season: ep.seasonNumber,
+                                special: ep.episodeKey.startsWith('sp_') || ep.episodeKey.startsWith('sp-'))],
+                            builder: (indices) => SingleChildScrollView(
+                              padding: const EdgeInsets.fromLTRB(20, 12, 20, 28),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: <Widget>[
+                                  _buildHeader(context, tokens, model),
+                                  const SizedBox(height: 16),
+                                  _buildEpisodesSection(tokens, model, indices),
+                                  const SizedBox(height: 16),
+                                  _buildMatchAndDanmakuSection(tokens, model),
+                                  const SizedBox(height: 16),
+                                  _buildPreferencesSection(tokens, model),
+                                ],
+                              ),
                             ),
                           ),
                         ),
@@ -754,6 +766,7 @@ class WorkspaceSeriesDrawerState extends State<WorkspaceSeriesDrawer>
   Widget _buildEpisodesSection(
     VelaVisualTokens tokens,
     WorkspaceDrawerModel model,
+    List<int> indices,
   ) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -761,7 +774,7 @@ class WorkspaceSeriesDrawerState extends State<WorkspaceSeriesDrawer>
         Row(
           children: <Widget>[
             Text(
-              '剧集 ${model.episodes.length}',
+              '剧集 ${indices.length}',
               style: const TextStyle(
                 color: Colors.white,
                 fontSize: VelaTypographyTokens.title,
@@ -787,7 +800,7 @@ class WorkspaceSeriesDrawerState extends State<WorkspaceSeriesDrawer>
           ],
         ),
         const SizedBox(height: 8),
-        for (final ep in model.episodes) ...<Widget>[
+        for (final ep in indices.map((index) => model.episodes[index])) ...<Widget>[
           _DrawerEpisodeRow(
             key: ValueKey<String>('workspace-drawer-episode-${ep.episodeKey}'),
             episode: ep,
@@ -913,8 +926,10 @@ class _DrawerEpisodeRowState extends State<_DrawerEpisodeRow> {
         : 'SP';
     final progress = ep.progress?.clamp(0.0, 1.0);
 
+    final name = EpisodeGroups.episodeName(ep.title, ep.originalFileName, ep.episodeNumber);
     Widget titleText = Text(
-      ep.title,
+      name ?? (ep.isCurrent ? '正在播放' : ep.completed ? '已看完' :
+          (progress ?? 0) > 0 ? '已看 ${(progress! * 100).round()}%' : '未观看'),
       maxLines: 1,
       overflow: TextOverflow.ellipsis,
       style: TextStyle(

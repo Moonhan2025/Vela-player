@@ -11,6 +11,7 @@ import 'appearance_tokens_ext.dart';
 import 'empty_stage_home.dart';
 import 'shell/workspace_shell_coordinator.dart';
 import 'workspace/workspace.dart';
+import 'workspace/workspace_transition.dart';
 
 /// The workspace landing view mounted by the shell when no media is visible.
 ///
@@ -96,6 +97,8 @@ class HomeLandingSlot extends StatelessWidget {
                 onConnectMediaLibrary: () => ws.selectTab(WorkspaceTab.sources),
                 onOpenCommandPalette: onOpenCommandPalette,
                 layoutMode: prefs.homeLayoutMode,
+                backgroundTexture: prefs.backgroundTexture,
+                ambientTintEnabled: prefs.effectiveHomeAmbientTint,
                 continueItems: ws.continueItems,
                 libraryItems: ws.libraryItems,
                 heroItems: ws.heroItems,
@@ -116,6 +119,7 @@ class HomeLandingSlot extends StatelessWidget {
                     unawaited(ws.openSeriesDrawer(item.seriesCanonicalId)),
                 onRetryUnavailable: (item) =>
                     unawaited(ws.retryUnavailableSeries(item)),
+                onHistory: () => unawaited(ws.showHistory(context)),
                 onViewAllLibrary: () => ws.selectTab(WorkspaceTab.library),
                 onImportTap: onImportTap,
                 onOpenSourcesTap: () => ws.selectTab(WorkspaceTab.sources),
@@ -170,7 +174,10 @@ class HomeLandingSlot extends StatelessWidget {
               color: tokens.stageMaskColor,
               child: Padding(
                 padding: EdgeInsets.only(top: topInset),
-                child: content,
+                child: WorkspaceTransition(
+                  identity: ws.activeTab, index: ws.activeTab.index,
+                  child: KeyedSubtree(key: PageStorageKey(ws.activeTab), child: content),
+                ),
               ),
             );
             return inheritedScope == null

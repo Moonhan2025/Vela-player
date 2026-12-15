@@ -18,12 +18,14 @@ class VelaStartupSplash extends StatefulWidget {
     super.key,
     required this.onFinished,
     this.skip = false,
+    this.workspaceFlight = false,
     this.destinationKey,
     this.prepareHome,
   });
 
   final VoidCallback onFinished;
   final bool skip;
+  final bool workspaceFlight;
   final GlobalKey? destinationKey;
   final Future<void> Function(BuildContext)? prepareHome;
 
@@ -114,7 +116,7 @@ class _VelaStartupSplashState extends State<VelaStartupSplash>
   void _initAndStartAnimation() {
     final controller = AnimationController(
       vsync: this,
-      duration: _totalDuration,
+      duration: widget.workspaceFlight ? const Duration(milliseconds: 1150) : _totalDuration,
     );
     _controller = controller;
     _scaleAnim = Tween<double>(begin: 0.78, end: 1.0).animate(
@@ -148,7 +150,7 @@ class _VelaStartupSplashState extends State<VelaStartupSplash>
     _fadeOutOpacity = Tween<double>(begin: 1.0, end: 0.0).animate(
       CurvedAnimation(
         parent: controller,
-        curve: const Interval(_flightStart, 1.0, curve: Curves.easeInCubic),
+        curve: const Interval(_flightStart, 1.0, curve: Curves.easeInOut),
       ),
     );
     controller.addListener(_checkLanding);

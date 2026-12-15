@@ -112,7 +112,8 @@ void main() {
       await tester.pump();
 
       const expectedOrder = [
-        'playback', 'audio', 'shortcuts', 'danmaku', 'appearance', 'enhancement',
+        'playback', 'startup', 'appearance', 'video', 'enhancement', 'audio',
+        'subtitles', 'danmaku', 'shortcuts', 'library',
         'updatesAndDiagnostics', 'about',
       ];
       expect(ControlCenterSection.values.map((section) => section.name), expectedOrder);
@@ -344,6 +345,7 @@ void main() {
       // Narrower still: rail collapses, every pane must stay overflow-free.
       await tester.binding.setSurfaceSize(const Size(640, 480));
       for (final section in ControlCenterSection.values) {
+        await tester.ensureVisible(find.byKey(ValueKey('control-center-nav-${section.name}')));
         await tester.tap(
           find.byKey(ValueKey<String>('control-center-nav-${section.name}')),
         );
@@ -1382,7 +1384,8 @@ group('PlaybackSettingsPane (standalone)', () {
       );
       await tester.pump();
 
-      expect(find.text('播放行为'), findsOneWidget);
+      expect(find.text('续播与连播'), findsOneWidget);
+      expect(find.text('自动暂停'), findsOneWidget);
       // Plain-language quality labels only: never `S0 · 直通` / tier enums.
       expect(find.text('原画'), findsOneWidget);
       expect(find.text('原画直通'), findsOneWidget);
@@ -1396,9 +1399,9 @@ group('PlaybackSettingsPane (standalone)', () {
       await tester.pump();
       expect(controller.autoNextEnabled, isFalse);
 
-      await tester.tap(
-        find.byKey(const ValueKey<String>('playback-allow-speed-switch')),
-      );
+      final speed = find.byKey(const ValueKey<String>('playback-allow-speed-switch'));
+      await tester.ensureVisible(speed);
+      await tester.tap(speed);
       await tester.pump();
       expect(controller.allowSpeedWithEnhancement, isTrue);
       expect(tester.takeException(), isNull);

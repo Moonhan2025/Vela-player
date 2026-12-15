@@ -15,7 +15,7 @@ import 'sqlite_database_isolate.dart';
 
 part 'sqlite_library_catalog.dart';
 
-final class SqliteLibraryRepository implements LibraryM4Repository, LibraryDataRoot, LocalLibraryMaintenance {
+final class SqliteLibraryRepository implements LibraryM4Repository, LibraryDataRoot, LocalLibraryMaintenance, ChapterGroupMaintenance {
   SqliteLibraryRepository._(this.dataDir, this._db);
 
   @override
@@ -152,6 +152,62 @@ final class SqliteLibraryRepository implements LibraryM4Repository, LibraryDataR
   @override
   Future<T> m4Transaction<T>(Future<T> Function(LibraryM4Transaction) write) =>
       _run<T, _Transaction>(_Transaction(_db), write);
+
+  @override
+  Future<bool> applyChapterGroup({
+    required List<ChapterMove> moves, required int season, required String title,
+    required String original, required String? poster, required int subject,
+    required bool Function() valid,
+  }) => m4Transaction((tx) async {
+    final writer = tx as _Transaction;
+    if (!valid() || moves.isEmpty || season < 1 || subject <= 0) return false;
+    final donors = moves.map((m) => m.source.seriesCanonicalId).toSet();
+    if (donors.length < 2 || donors.contains(null)) return false;
+    final sources = (await writer.sourceItems()).where((s) =>
+      donors.contains(s.seriesCanonicalId)).toList();
+    final byKey = {for (final m in moves) m.source.key: m};
+    if (sources.length != moves.length || byKey.length != moves.length) return false;
+    final guard = await writer._matchGuard();
+    if (donors.any((id) => guard.manual.contains(id) || guard.titles.contains(id))) return false;
+    final ids = donors.cast<String>().toList()..sort();
+    final sid = 'local_series_arc_${deriveThumbnailCacheKey(jsonEncode(ids))}';
+    if ((await writer.series()).any((row) => row.canonicalId == sid ||
+        (donors.contains(row.canonicalId) && row.externalIds.containsKey('bangumi')))) {
+      return false;
+    }
+    final plan = <List<Object?>>[];
+    final keys = <String>{};
+    for (final s in sources) {
+      final m = byKey[s.key];
+      if (m == null || s.kind != MediaSourceKind.localFile ||
+          m.source.seriesCanonicalId != s.seriesCanonicalId ||
+          m.source.episodeKey != s.episodeKey || m.source.locator != s.locator ||
+          s.episodeKey == null) { return false; }
+      final key = m.sort == null ? s.episodeKey! :
+          's${season.toString().padLeft(2, '0')}e${m.sort.toString().padLeft(2, '0')}';
+      if (!keys.add(key)) return false;
+      plan.add([s.endpointId, s.providerItemId, sid, key, title,
+        m.sort == null ? p.basenameWithoutExtension(s.locator!) : '${m.chapter} · ${m.sort}',
+        season, m.sort]);
+    }
+    final protected = await writer._query('''
+      SELECT 1 FROM identity_overrides o JOIN source_items i ON
+        i.series_id IN (o.from_id,o.to_id) OR
+        (i.endpoint_id=o.endpoint_id AND i.provider_item_id=o.provider_item_id)
+      WHERE o.reverted_at IS NULL AND i.series_id IN (SELECT value FROM json_each(?))
+      LIMIT 1
+    ''', [jsonEncode(ids)]);
+    if (protected.isNotEmpty || !valid()) return false;
+    final now = DateTime.now().toUtc();
+    await writer._movePlan(jsonEncode(plan), now, expected: moves.length);
+    if (!valid() || !await writer.patchAutoMatchedSeriesMetadata(
+        seriesCanonicalId: sid, displayTitle: title, originalTitle: original,
+        coverUri: poster, bangumiId: subject, updatedAt: now,
+        aliases: moves.map((m) => m.chapter).toSet())) {
+      throw StateError('Chapter evidence changed during migration');
+    }
+    return true;
+  });
 
   @override
   Future<bool> reclassifyLocalLibrary({bool force = false, bool resetAll = false}) async {

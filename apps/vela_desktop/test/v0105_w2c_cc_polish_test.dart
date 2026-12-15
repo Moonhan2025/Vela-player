@@ -264,7 +264,7 @@ void main() {
     );
 
     testWidgets(
-      'Corner case 3: GeneralUpdatePane unifies three-row typography at body size, simplifies labels, and renders without squeeze or overflow at 360px/760px',
+      'Corner case 3: GeneralUpdatePane aligns 14px labels and 12px data without overflow at 360px/420px/760px',
       (WidgetTester tester) async {
         addTearDown(() => tester.binding.setSurfaceSize(null));
 
@@ -308,12 +308,12 @@ void main() {
           expect(find.text('脱敏配置文件'), findsNothing);
           expect(find.text('导入本地 .exe / .zip'), findsNothing);
 
-          // Uniform body font size across all 3 rows + values
-          expect(renderedFontSize('当前版本'), VelaTypographyTokens.body);
-          expect(renderedFontSize('发布渠道'), VelaTypographyTokens.body);
-          expect(renderedFontSize('接收实验性版本'), VelaTypographyTokens.body);
-          expect(renderedFontSize('0.10.5'), VelaTypographyTokens.body);
-          expect(renderedFontSize('stable'), VelaTypographyTokens.body);
+          // Metadata labels match the switch title. Values use the data style.
+          expect(renderedFontSize('当前版本'), 14);
+          expect(renderedFontSize('发布渠道'), 14);
+          expect(renderedFontSize('接收实验性版本'), 14);
+          expect(renderedFontSize('0.10.5'), 12);
+          expect(renderedFontSize('stable'), 12);
 
           // Left labels align vertically
           final versionX = tester.getTopLeft(find.text('当前版本')).dx;

@@ -7,7 +7,9 @@ import '../appearance_tokens_ext.dart';
 import 'control_center_widgets.dart';
 
 class AppearanceSettingsPane extends StatelessWidget {
+  final Widget? fontSettings;
   const AppearanceSettingsPane({
+    this.fontSettings,
     super.key,
     required this.preferencesListenable,
     required this.onAccentChanged,
@@ -42,12 +44,13 @@ class AppearanceSettingsPane extends StatelessWidget {
           effectiveReduceMotion: inheritedScope?.tokens.reduceMotion,
         );
         final cardColor = tokens.insetSurfaceColor;
-        const rowPadding = EdgeInsets.symmetric(horizontal: 14, vertical: 10);
-        const switchPadding = EdgeInsets.symmetric(horizontal: 14, vertical: 2);
+        const rowPadding = EdgeInsets.symmetric(horizontal: 16, vertical: 10);
+        const switchPadding = EdgeInsets.symmetric(horizontal: 16, vertical: 2);
         return VelaAppearanceScope(
           tokens: tokens,
           child: ControlCenterPanelBody(
             children: [
+              ?fontSettings,
               const ControlCenterSectionTitle(title: '强调色'),
               ControlCenterCard(
                 color: cardColor,
@@ -96,7 +99,7 @@ class AppearanceSettingsPane extends StatelessWidget {
                   ],
                 ),
               ),
-              const SizedBox(height: 14),
+              const SizedBox(height: 28),
               const ControlCenterSectionTitle(title: '显示与纹理'),
               ControlCenterGroupedCard(
                 color: cardColor,
@@ -146,7 +149,7 @@ class AppearanceSettingsPane extends StatelessWidget {
               if (onHomeLayoutModeChanged != null ||
                   onDefaultStartTabChanged != null ||
                   onMinimalHideTopBarChanged != null) ...[
-                const SizedBox(height: 14),
+                const SizedBox(height: 28),
                 const ControlCenterSectionTitle(title: '工作台'),
                 ControlCenterGroupedCard(
                   color: cardColor,
@@ -240,7 +243,7 @@ class AppearanceSettingsPane extends StatelessWidget {
       label,
       style: TextStyle(
         color: selected ? Colors.white : Colors.white70,
-        fontSize: VelaTypographyTokens.label,
+        fontSize: VelaTypographyTokens.body,
         fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
       ),
     ),

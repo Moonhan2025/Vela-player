@@ -1,3 +1,5 @@
+import 'package:vela_core/vela_core.dart';
+
 import 'danmu_api_models.dart';
 import 'danmu_api_transport.dart';
 import 'danmu_request_policy.dart';
@@ -10,10 +12,16 @@ class DanmuSearchService {
   final DanmuApiTransport _transport;
   final DanmuRequestPolicy _policy;
 
+  static final _extra = RegExp(r'^(?:【[^】]+】\s*)?(?:S|SP|C)\d+\b');
+
   Future<List<DanmuEpisodeCandidate>> resolveViaSearch({
     required int generation,
     required List<String> titles,
     List<String>? matchTitles,
+    bool singleMovie = false,
+    bool requireMovieTag = false,
+    int? movieYear,
+    int? expectedSeason,
     required int episodeNumber,
     required DateTime startedAt,
     required Duration deadline,
@@ -28,33 +36,163 @@ class DanmuSearchService {
       for (final title in titles)
         for (final server in _servers) (title: title, server: server),
     ];
-    final searchOutcomes = await Future.wait(
-      queries.map((query) {
+    final searchTimeouts = <String>{};
+    final identities = matchTitles ?? titles;
+    final primary = identities.firstOrNull?.trim() ?? '';
+    final primaryIndex = queries.indexWhere((q) => q.title.trim() == primary);
+    final ordinaryTv = _servers.length == 1 &&
+        const {'localhost', '127.0.0.1', '::1'}.contains(
+          Uri.tryParse(_servers.single.url)?.host,
+        ) &&
+        primaryIndex >= 0 && primary.length >= 3 && queries.length > 1 &&
+        !singleMovie && !requireMovieTag && episodeNumber > 0 &&
+        (expectedSeason == null || expectedSeason == 1) &&
+        {...identities, ...titles}.every((name) {
+          final edition = DanmuSearchTerms.edition(name);
+          return edition.season == null && edition.part == null &&
+              !MediaTitleSanitizer.hasMovieHint(name) &&
+              DanmuSearchTerms.subtitleRoot(name) == null &&
+              !RegExp(r'[:：]|续篇|总集篇|特典|[上下中]篇|\b(?:OVA|SP)\b',
+                  caseSensitive: false).hasMatch(name);
+        });
+    bool sufficient(List<DanmuAnimeSearchResult> hits) {
+      if (hits.length < 2) return false;
+      final feeds = <String>{};
+      final ids = <int>{};
+      final tv = RegExp(r'(?:[（(](\d{4})[）)])?\s*【TV动画】from\s+(\S+)$');
+      final year = tv.firstMatch(hits.first.animeTitle)?[1];
+      for (final hit in hits) {
+        final id = int.tryParse(hit.bangumiId);
+        final tag = tv.firstMatch(hit.animeTitle);
+        if (id == null || id <= 0 || !ids.add(id) || tag == null ||
+            tag[1] != year ||
+            hit.animeTitle.substring(0, tag.start).trim() != primary ||
+            hit.episodeCount <= 1 || hit.episodeCount < episodeNumber ||
+            hit.episodeCount != hits.first.episodeCount) {
+          return false;
+        }
+        feeds.add(tag[2]!.toLowerCase());
+      }
+      return feeds.length > 1;
+    }
+
+    // Preserve the order and results of aliases that finished first. A
+    // discarded alias must neither trip nor reset the shared circuit.
+    var done = false;
+    final completed = <int, DanmuServerOutcome<List<DanmuAnimeSearchResult>>>{};
+    final requests = queries.indexed.map((item) async {
+        final (index, query) = item;
         final budget = _policy.remainingBudget(
           startedAt,
           deadline,
           _policy.searchRequestTimeout,
         );
-        return _policy.guarded(
+        final outcome = await _policy.guarded(
           generation,
           query.server,
           budget,
-          (timeout) =>
-              _transport.searchAnimeOn(query.server, query.title, timeout: timeout),
+          (timeout) async {
+            final hits = await _transport.searchAnimeOn(
+              query.server, query.title, timeout: timeout,
+            );
+            if (done) throw StateError('Alias no longer needed');
+            return hits;
+          },
+          countsAsBreakerFailure: (error) => !done &&
+              (error is! DanmuHttpStatusException || error.countsAsBreakerFailure),
+          timedOutEndpoints: searchTimeouts,
         );
-      }),
-    );
+        completed[index] = outcome;
+        return outcome;
+      }).toList(growable: false);
+    if (ordinaryTv && sufficient((await requests[primaryIndex]).value ?? const [])) {
+      done = true;
+    }
+    final searchOutcomes = done
+        ? [for (var i = 0; i < queries.length; i++)
+            completed[i] ?? DanmuServerOutcome<List<DanmuAnimeSearchResult>>.skipped()]
+        : await Future.wait(requests);
 
     if (_policy.isAutoDispatchPaused || !_policy.isCurrent(generation)) {
       return const <DanmuEpisodeCandidate>[];
     }
 
+    final root = identities.map(DanmuSearchTerms.subtitleRoot).nonNulls.firstOrNull;
+    final editions = identities.map(DanmuSearchTerms.edition)
+        .where((e) => e.base == root && e.season != null && e.part != null)
+        .toSet();
+    final split = !singleMovie && editions.length == 1 ? editions.single : null;
+    final exactTitles = identities.map((t) => t.trim().toLowerCase()).toSet();
+    final latinRoot = DanmuSearchTerms.latinSubtitleRoot(primary);
+    // A file may name a later season by its translated subtitle rather
+    // than by number. Only accept a specific, non-franchise query if two
+    // distinct TV catalogues return the very same localized installment.
+    final confirmed = <String>{};
+    if (!singleMovie && split == null && (expectedSeason ?? 0) > 1) {
+      for (var i = 0; i < queries.length; i++) {
+        final parts = queries[i].title.toLowerCase().split(RegExp(r'[:：]'));
+        if (parts.length != 2 || !exactTitles.contains(parts.first.trim()) ||
+            parts.last.trim().length < 4) {
+          continue;
+        }
+        final results = searchOutcomes[i].value ?? const <DanmuAnimeSearchResult>[];
+        if (results.length < 2) continue;
+        final names = results.map((a) =>
+            DanmuSearchTerms.cleanProviderTitle(a.animeTitle)).toSet();
+        if (names.length != 1 ||
+            !names.single.startsWith('${identities.first} ') ||
+            MediaTitleSanitizer.extractSeasonHint(names.single) != null) {
+          continue;
+        }
+        final feeds = results.where((a) => a.episodeCount > 1).map((a) =>
+            RegExp(r'【TV动画】from\s+(\S+)$').firstMatch(a.animeTitle)?[1])
+            .nonNulls.toSet();
+        if (feeds.length > 1) confirmed.add(names.single);
+      }
+    }
+    final localized = confirmed.length == 1 ? confirmed.single : null;
     final found = <({DanmuServer server, DanmuAnimeSearchResult anime})>[];
     final seen = <String>{};
     for (var i = 0; i < queries.length; i++) {
       final server = queries[i].server;
       for (final anime in searchOutcomes[i].value ??
           const <DanmuAnimeSearchResult>[]) {
+        final name = DanmuSearchTerms.cleanProviderTitle(anime.animeTitle);
+        // A broad query may also return earlier seasons and side stories.
+        // Its hits must prove the complete subtitle in this catalogue.
+        if (latinRoot != null && queries[i].title == latinRoot &&
+            !exactTitles.contains(latinRoot.toLowerCase()) &&
+            ![name, ...anime.aliases].any(
+              (alias) => DanmuSearchTerms.sameFullTitle(alias, primary),
+            )) {
+          continue;
+        }
+        // A TV alias may also be the exact name of an unrelated film.
+        if (!singleMovie &&
+            RegExp(r'剧场版|总集篇|【(?:电影|OVA|特典)】', caseSensitive: false)
+                .hasMatch(anime.animeTitle) &&
+            name.toLowerCase() != identities.firstOrNull?.trim().toLowerCase()) {
+          continue;
+        }
+        if (singleMovie) {
+          if (!DanmuSearchTerms.matchesFilm(
+            anime.animeTitle, identities, year: movieYear, aliases: anime.aliases,
+            requireTag: requireMovieTag || anime.episodeCount > 1,
+          )) {
+            continue;
+          }
+        } else if (split != null) {
+          final e = DanmuSearchTerms.edition(name);
+          final sameSeason = e.base == split.base && e.season == split.season;
+          final exactPart = e.part == split.part && exactTitles.contains(name.toLowerCase());
+          if (!(sameSeason || exactPart) || (e.part != null && e.part! > split.part!)) {
+            continue;
+          }
+        } else if (queries[i].title == root &&
+            (name == root || !exactTitles.contains(name.toLowerCase()))) {
+          // A franchise hit alone cannot identify a sequel or special.
+          continue;
+        }
         final key = '${server.url}|${anime.bangumiId}';
         if (seen.add(key)) {
           found.add((server: server, anime: anime));
@@ -69,7 +207,12 @@ class DanmuSearchService {
     // (covers the same show on another server).
     final directlyMatched = found
         .where(
-          (entry) => bases.any(
+          (entry) => DanmuSearchTerms.cleanProviderTitle(entry.anime.animeTitle) == localized ||
+              (expectedSeason == null &&
+                  (bases.contains(DanmuSearchTerms.edition(entry.anime.animeTitle).base) ||
+                      DanmuSearchTerms.namesCour(primary, entry.anime.animeTitle,
+                          entry.anime.aliases))) ||
+              bases.any(
             (base) => DanmuSearchTerms.similarTitle(
               base,
               DanmuSearchTerms.baseTitleOf(entry.anime.animeTitle),
@@ -89,9 +232,10 @@ class DanmuSearchService {
           ),
         )
         .toList(growable: false);
-    final pool = clustered.isNotEmpty
-        ? clustered
-        : (directlyMatched.isNotEmpty ? directlyMatched : found);
+    final pool = split != null || singleMovie
+        ? found
+        : (clustered.isNotEmpty ? clustered : directlyMatched);
+    if (pool.isEmpty) return const <DanmuEpisodeCandidate>[];
     // A localized alias found on one endpoint also identifies the same
     // season on peers that only return the canonical title.
     final aliasesByTitle = <String, Set<String>>{};
@@ -104,6 +248,7 @@ class DanmuSearchService {
       return const <DanmuEpisodeCandidate>[];
     }
 
+    final episodeTimeouts = <String>{};
     final episodeOutcomes = await Future.wait(
       pool.map((entry) {
         final budget =
@@ -117,6 +262,7 @@ class DanmuSearchService {
             entry.anime.bangumiId,
             timeout: timeout,
           ),
+          timedOutEndpoints: episodeTimeouts,
         );
       }),
     );
@@ -127,46 +273,188 @@ class DanmuSearchService {
     // Group by season and derive how many episodes precede each season so an
     // absolute number like 20 maps onto season 2 episode 6 when S1 has 14.
     final seasonOf = <int, int>{};
-    final seasonEpisodes = <int, int>{};
+    final absolute = split == null && expectedSeason == null && !singleMovie;
+    final seasonRuns = <int, Set<int>>{};
+    final parts = <int, Map<int, Set<int>>>{};
+    final partBefore = <(int, int), int>{};
+    final mainEpisodes = absolute
+        ? [for (final list in episodesPerAnime)
+            list.where((ep) => !_extra.hasMatch(ep.episodeTitle)).toList(growable: false)]
+        : episodesPerAnime;
     for (var i = 0; i < pool.length; i++) {
       final season = DanmuSearchTerms.seasonOf(pool[i].anime.animeTitle);
       seasonOf[i] = season;
-      // Official episodeCount excludes SP/OVA entries that inflate the
-      // bangumi episode array (animeko returns 16 items for a 14-ep season,
-      // which would otherwise shift absolute 20 to season-2 episode 4).
-      final count = pool[i].anime.episodeCount > 0
-          ? pool[i].anime.episodeCount
-          : episodesPerAnime[i].length;
-      final previous = seasonEpisodes[season] ?? 0;
-      if (count > previous) seasonEpisodes[season] = count;
+      if (!absolute) continue;
+      final runs = seasonRuns[season] ??= {};
+      final part = DanmuSearchTerms.edition(pool[i].anime.animeTitle).part;
+      final counts = part == null ? runs : ((parts[season] ??= {})[part] ??= {});
+      // Some catalogues count credits, others only main episodes. Neither
+      // declaration proves a complete run without a consistent 1..N list.
+      final declared = pool[i].anime.episodeCount;
+      final episodes = mainEpisodes[i];
+      final n = episodes.length;
+      if (n == 0 ||
+          (declared > 0 && declared != n && declared != episodesPerAnime[i].length)) {
+        continue;
+      }
+      final numbers = <int>{};
+      if (episodes.every((ep) {
+        final number = ep.parsedEpisodeNumber;
+        return number != null && number >= 1 && number <= n &&
+            numbers.add(number) && ep.matchesOrdinal(number);
+      })) {
+        counts.add(n);
+      }
     }
-    final seasons = seasonEpisodes.keys.toList()..sort();
+    // The current run may still be airing. Only its predecessors must be
+    // complete and agree across feeds before we can subtract their lengths.
     final cumulativeBefore = <int, int>{};
     var cumulative = 0;
-    for (final season in seasons) {
+    for (var season = 1; seasonRuns.containsKey(season); season++) {
       cumulativeBefore[season] = cumulative;
-      cumulative += seasonEpisodes[season] ?? 0;
+      final totals = seasonRuns[season]!;
+      final listings = parts[season];
+      if (listings != null) {
+        var total = 0;
+        for (var part = 1; part <= listings.length; part++) {
+          final counts = listings[part];
+          if (counts != null) partBefore[(season, part)] = total;
+          if (counts == null || counts.length != 1) {
+            total = 0;
+            break;
+          }
+          total += counts.single;
+        }
+        if (total == 0) break;
+        totals.add(total);
+      }
+      if (totals.length != 1) break;
+      cumulative += totals.single;
     }
 
+    // Only subtract a preceding run verified by both the declared count and
+    // continuous episode numbers, with an explicit season + part in metadata.
+    var prior = 0;
+    if (split != null && split.part! > 1) {
+      final previousRuns = <int>{};
+      final previousParts = <int, Set<int>>{};
+      for (var i = 0; i < pool.length; i++) {
+        final anime = pool[i].anime;
+        final part = DanmuSearchTerms.edition(anime.animeTitle).part;
+        if (part == split.part) continue;
+        final count = anime.episodeCount;
+        final numbers = episodesPerAnime[i].map((ep) => ep.parsedEpisodeNumber).toSet();
+        if (count > 0 && episodesPerAnime[i].length == count && numbers.length == count &&
+            (part != null || episodesPerAnime[i].every((e) =>
+                e.parsedEpisodeNumber != null && e.matchesOrdinal(e.parsedEpisodeNumber!))) &&
+            numbers.every((n) => n != null && n >= 1 && n <= count)) {
+          if (part == null) {
+            previousRuns.add(count);
+          } else if (part > 0) {
+            (previousParts[part] ??= {}).add(count);
+          }
+        }
+      }
+      if (previousParts.isNotEmpty) {
+        // All numbered parts are earlier than the requested one. Never
+        // extrapolate across a gap or conflicting lengths from peer feeds.
+        if (previousParts.length == split.part! - 1 &&
+            previousParts.values.every((counts) => counts.length == 1)) {
+          prior = previousParts.values.fold(0, (sum, counts) => sum + counts.single);
+        }
+      } else if (previousRuns.length == 1) {
+        // Compatibility with catalogues combining two complete 12-episode
+        // cours into a single 24-episode run before Part 3. The current
+        // part's length says nothing about the preceding run.
+        final count = previousRuns.single;
+        if (split.part == 2 || (split.part == 3 && count == 24)) prior = count;
+      }
+    }
     final out = <DanmuEpisodeCandidate>[];
     final addedEpisodes = <String>{};
     for (var i = 0; i < pool.length; i++) {
-      final episodes = episodesPerAnime[i];
+      final episodes = mainEpisodes[i];
       if (episodes.isEmpty) continue;
+      if (singleMovie && episodes.length != 1) {
+        // Some catalogues count opening credits and bonus clips as episodes.
+        // Require one explicitly labelled feature and no ambiguous extra.
+        final first = episodes.first.episodeTitle
+            .replaceFirst(RegExp(r'^【[^】]+】\s*'), '').trim();
+        final feature = DanmuSearchTerms.cleanProviderTitle(pool[i].anime.animeTitle);
+        final namedFeature = first.startsWith('第1话 ') &&
+            DanmuSearchTerms.featureName(first.substring(4)) ==
+                DanmuSearchTerms.featureName(feature);
+        if (episodes.first.parsedEpisodeNumber != 1 ||
+            (!namedFeature && !RegExp(r'^(?:剧场版|正片|电影)$').hasMatch(first)) ||
+            !episodes.skip(1).every((e) => _extra.hasMatch(e.episodeTitle))) {
+          continue;
+        }
+      }
+      if (split != null && DanmuSearchTerms.edition(pool[i].anime.animeTitle).part != split.part) {
+        continue;
+      }
       final season = seasonOf[i] ?? 1;
-      final seasonLocal =
-          episodeNumber - (cumulativeBefore[season] ?? 0);
+      final rawName = pool[i].anime.animeTitle;
+      final name = DanmuSearchTerms.cleanProviderTitle(rawName);
+      final primary = DanmuSearchTerms.cleanProviderTitle(identities.firstOrNull ?? '');
+      final sameName = name.toLowerCase() == primary.toLowerCase();
+      if (!singleMovie && expectedSeason == 1 && !sameName &&
+          RegExp(r'[（(]续篇[）)]').hasMatch(rawName)) {
+        continue;
+      }
+      if (!singleMovie && split == null && expectedSeason != null &&
+          season != expectedSeason) {
+        // A named sequel can use a subtitle or volume instead of a season.
+        final named = season == 1 &&
+            DanmuSearchTerms.exactNamedSeason(rawName, primary, expectedSeason);
+        if (!named && !(season == 1 && name == localized)) continue;
+      }
+      final part = DanmuSearchTerms.edition(rawName).part;
+      final partOffset = part == null ? 0 : partBefore[(season, part)];
+      final offset = absolute && cumulativeBefore[season] != null && partOffset != null
+          ? cumulativeBefore[season]! + partOffset
+          : null;
+      // An explicit season already gives a season-local episode number.
+      // Only an unqualified absolute number can span different seasons.
+      final seasonLocal = absolute
+          ? offset == null ? 0 : episodeNumber - offset
+          : prior > 0 && episodeNumber > prior
+              ? episodeNumber - prior
+              : episodeNumber;
       DanmuEpisodeInfo? direct;
-      for (final ep in episodes) {
-        if (ep.parsedEpisodeNumber == episodeNumber) {
-          direct = ep;
-          break;
+      if (absolute && offset != null && seasonLocal < 1) continue;
+      final laterPart = (part ?? 0) > 1;
+      // A later run starting at local E01 cannot prove an absolute ordinal,
+      // even when the preceding catalogue is missing. Still check its labels.
+      final localRun = absolute &&
+          (offset != null ? offset > 0 : (laterPart || season > 1) && !sameName) &&
+          episodes.any((item) => item.parsedEpisodeNumber == 1);
+      if (!localRun) {
+        for (final ep in episodes) {
+          if (ep.matchesOrdinal(episodeNumber)) {
+            direct = ep;
+            break;
+          }
         }
       }
       DanmuEpisodeInfo? local;
-      if (seasonLocal >= 1) {
+      // Animeko can number a cour locally from 1, while its labels retain
+      // the absolute TV numbers. An explicit unique label beats an offset.
+      var uniqueLabel = false;
+      if (direct == null && (split != null || season > 1 ||
+          (expectedSeason ?? 0) > 1 || laterPart)) {
+        final labelled = episodes.where((ep) =>
+            ep.parsedEpisodeNumber != null &&
+            ep.parsedEpisodeNumber != episodeNumber &&
+            ep.labelledNumber == episodeNumber);
+        if (labelled.length == 1) {
+          direct = labelled.single;
+          uniqueLabel = true;
+        }
+      }
+      if (seasonLocal >= 1 && direct == null) {
         for (final ep in episodes) {
-          if (ep.parsedEpisodeNumber == seasonLocal) {
+          if (ep.matchesOrdinal(seasonLocal)) {
             local = ep;
             break;
           }
@@ -175,17 +463,33 @@ class DanmuSearchService {
       for (final ep in <DanmuEpisodeInfo?>[direct, local]) {
         if (ep == null) continue;
         final key = '${pool[i].server.url}|${ep.episodeId}';
+        final aliases = aliasesByTitle[name.toLowerCase()]!.toList(growable: false);
+        final peer = singleMovie || direct != ep ? null : _courPeer(
+          pool, episodesPerAnime, i, ep, episodeNumber, identities, aliases,
+        );
+        // A full alias and a unique absolute TV label identify the episode
+        // on this feed alone. They do not authorize mapping a local peer.
+        if (laterPart && split == null && !sameName &&
+            ep.parsedEpisodeNumber != episodeNumber && peer == null &&
+            !(absolute && partOffset != null && partOffset > 0 && local == ep) &&
+            !(uniqueLabel && episodeNumber > episodes.length &&
+                rawName.contains('【TV动画】') &&
+                DanmuSearchTerms.namesCour(primary, rawName, pool[i].anime.aliases))) {
+          continue;
+        }
         if (!addedEpisodes.add(key)) continue;
         out.add(
           DanmuEpisodeCandidate(
             server: pool[i].server,
             episodeId: ep.episodeId,
+            providerEpisodeNumber: ep.parsedEpisodeNumber,
+            confirmedLocalized: name == localized,
+            provider: pool[i].anime.source,
             label: '${pool[i].anime.animeTitle} · ${ep.episodeTitle}',
             bangumiId: DanmuApiTransport.parseBangumiId(pool[i].anime.bangumiId),
             bangumiTitle: pool[i].anime.animeTitle,
-            aliases: aliasesByTitle[
-              DanmuSearchTerms.cleanProviderTitle(pool[i].anime.animeTitle).toLowerCase()
-            ]!.toList(growable: false),
+            aliases: aliases,
+            courPeer: peer,
             episodeNumber: episodeNumber,
             durationMs: ep.durationMs,
           ),
@@ -193,6 +497,111 @@ class DanmuSearchService {
       }
     }
     return out;
+  }
+
+  // Narrow evidence for two TV catalogues of the very same numbered cour.
+  // The existing resolver must already have selected the absolute label.
+  // Never infer a part offset from a count or a list position alone.
+  static DanmuEpisodeCandidate? _courPeer(
+    List<({DanmuServer server, DanmuAnimeSearchResult anime})> pool,
+    List<List<DanmuEpisodeInfo>> episodes,
+    int index,
+    DanmuEpisodeInfo anchor,
+    int number,
+    List<String> identities,
+    List<String> aliases,
+  ) {
+    final entry = pool[index];
+    final raw = entry.anime.animeTitle;
+    const suffix = '【TV动画】from animeko';
+    if (!raw.endsWith(suffix) || number <= episodes[index].length ||
+        (DanmuSearchTerms.edition(raw).part ?? 0) < 2) {
+      return null;
+    }
+    final release = raw.substring(0, raw.length - suffix.length);
+    final primary = identities.firstOrNull ?? '';
+    final namedByAlias = DanmuSearchTerms.namesCour(primary, raw, aliases);
+    if (!RegExp(r'\((?:19|20)\d{2}\)$').hasMatch(release) ||
+        (!identities.contains(DanmuSearchTerms.cleanProviderTitle(raw)) && !namedByAlias)) {
+      return null;
+    }
+    final peers = <int>[];
+    for (var i = 0; i < pool.length; i++) {
+      if (i == index || pool[i].server.url != entry.server.url) continue;
+      final title = pool[i].anime.animeTitle;
+      if (title == raw) return null;
+      if (title == '$release【TV动画】from dandan') peers.add(i);
+    }
+    if (peers.length != 1) return null;
+    final peer = peers.single;
+    final absolute = episodes[index];
+    final local = episodes[peer];
+    final n = absolute.length;
+    if (n < 2 || entry.anime.episodeCount != n ||
+        pool[peer].anime.episodeCount != local.length ||
+        (local.length != n && local.length != n + 2)) {
+      return null;
+    }
+    if (local.length > n &&
+        (local[n].episodeTitle != '【dandan】 C1 Opening' ||
+            local[n + 1].episodeTitle != '【dandan】 C2 Ending')) {
+      return null;
+    }
+    final selected = absolute.indexOf(anchor);
+    if (selected < 0) return null;
+    final start = number - selected;
+    if (start <= n) return null;
+    final ids = <int>{};
+    final left = <String>[];
+    final right = <String>[];
+    for (var i = 0; i < n; i++) {
+      final a = absolute[i];
+      final b = local[i];
+      final prefixA = '【animeko】 第${start + i}话 ';
+      final prefixB = '【dandan】 第${i + 1}话 ';
+      if (a.episodeNumber != '${i + 1}' || b.episodeNumber != a.episodeNumber ||
+          !ids.add(a.episodeId) || !ids.add(b.episodeId) ||
+          !a.episodeTitle.startsWith(prefixA) || !b.episodeTitle.startsWith(prefixB)) {
+        return null;
+      }
+      left.add(a.episodeTitle.substring(prefixA.length).trim());
+      right.add(b.episodeTitle.substring(prefixB.length).trim());
+    }
+
+    // Require distinct, literal multiword anchors. Repeated or displaced
+    // subtitles would allow more than one alignment, even on a complete list.
+    final phrase = RegExp(r'^[A-Za-z]{2,}(?: [A-Za-z]{2,})+$');
+    final generic = RegExp(
+      r'\b(?:episode|chapter|part|opening|ending|preview|credits?|special|recap|title|unknown title|to be announced|finale|prologue|epilogue)\b',
+      caseSensitive: false,
+    );
+    var matches = 0;
+    for (var i = 0; i < n; i++) {
+      final title = left[i];
+      if (!right.contains(title)) continue;
+      if (right[i] != title || left.lastIndexOf(title) != i ||
+          right.lastIndexOf(title) != i) {
+        return null;
+      }
+      if (title.length >= 10 && phrase.hasMatch(title) && !generic.hasMatch(title)) {
+        matches++;
+      }
+    }
+    if (matches < 2) return null;
+    final hit = local[selected];
+    final anime = pool[peer].anime;
+    return DanmuEpisodeCandidate(
+      server: entry.server,
+      episodeId: hit.episodeId,
+      label: '${anime.animeTitle} · ${hit.episodeTitle}',
+      bangumiId: DanmuApiTransport.parseBangumiId(anime.bangumiId),
+      bangumiTitle: anime.animeTitle,
+      providerEpisodeNumber: hit.parsedEpisodeNumber,
+      provider: anime.source,
+      aliases: aliases,
+      episodeNumber: number,
+      durationMs: hit.durationMs,
+    );
   }
 
   Future<List<DanmuAnimeSearchResult>> searchAnime(
@@ -218,12 +627,22 @@ class DanmuSearchService {
           _policy.searchDeadline,
           _policy.searchRequestTimeout,
         );
-        final outcome = await _policy.guarded(
+        var outcome = await _policy.guarded(
           generation,
           target,
           budget,
           (timeout) => _transport.searchAnimeOn(target, trimmed, timeout: timeout),
         );
+        final root = DanmuSearchTerms.subtitleRoot(trimmed);
+        if (root != null && outcome.value?.isEmpty == true &&
+            !_policy.isAutoDispatchPaused && _policy.isCurrent(generation)) {
+          outcome = await _policy.guarded(
+            generation,
+            target,
+            _policy.remainingBudget(startedAt, _policy.searchDeadline, _policy.searchRequestTimeout),
+            (timeout) => _transport.searchAnimeOn(target, root, timeout: timeout),
+          );
+        }
         if (_policy.isCurrent(generation)) {
           _emitBatch(target, outcome.value, onPartialResults);
         }

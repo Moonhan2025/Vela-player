@@ -108,6 +108,7 @@ void main() {
     frame.complete();
     await pending;
     expect(opens, 1);
+    expect(library.takeTemporaryStorageWarning(), isFalse);
     if (Platform.isWindows) expect(await _sqliteLoaded(), isTrue);
     final t = timing.snapshot();
     expect(t.sqliteOpenStartedMs!, greaterThanOrEqualTo(t.appFirstFrameMs!));
@@ -158,6 +159,8 @@ void main() {
       timing.markAppFirstFrame();
       await library.ready().timeout(const Duration(seconds: 6));
       expect(timing.snapshot().libraryFailure, 'open.busyLocked');
+      expect(library.takeTemporaryStorageWarning(), isTrue);
+      expect(library.takeTemporaryStorageWarning(), isFalse);
       expect(library.backup, isNull);
     } finally {
       await handle.close();

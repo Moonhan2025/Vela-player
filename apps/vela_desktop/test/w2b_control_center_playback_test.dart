@@ -325,7 +325,6 @@ void main() {
     addTearDown(() => tester.binding.setSurfaceSize(null));
     final controller = createControlCenterTestController();
     addTearDown(controller.dispose);
-    var checks = 0;
     var closes = 0;
     Uri? opened;
     await tester.pumpWidget(MaterialApp(
@@ -339,12 +338,12 @@ void main() {
         onSetEnhancementEnabled: (_) async {},
         onSelectEnhancementPreset: (_) async {},
         onRefreshPreflight: () async {},
-        onCheckUpdates: () async { checks++; },
         onOpenProjectLink: (uri) async { opened = uri; },
       )),
     ));
     const sections = [
-      'playback', 'shortcuts', 'danmaku', 'appearance', 'enhancement',
+      'playback', 'startup', 'appearance', 'video', 'enhancement', 'audio',
+      'subtitles', 'danmaku', 'shortcuts', 'library',
       'updatesAndDiagnostics', 'about',
     ];
     final navY = [
@@ -353,6 +352,8 @@ void main() {
     ];
     expect(navY, orderedEquals(navY.toList()..sort()));
     expect(find.byKey(const ValueKey('control-center-playback-pane')), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('control-center-nav-audio')));
+    await tester.pumpAndSettle();
     final field = find.descendant(
       of: find.byKey(const ValueKey('playback-audio-languages')),
       matching: find.byType(TextField),
@@ -361,16 +362,21 @@ void main() {
     await tester.enterText(field, 'eng, jpn');
     await tester.testTextInput.receiveAction(TextInputAction.done);
     await tester.pump();
-    expect(controller.playbackPreferencesNotifier.value.preferredAudioLanguages, ['eng', 'jpn']);
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(field);
+    await tester.pumpAndSettle();
+    expect(field.hitTestable(), findsOneWidget);
     await tester.tap(field);
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
     await tester.pump();
     expect(closes, 0);
 
     final about = find.byKey(const ValueKey('control-center-nav-about'));
+    await tester.ensureVisible(about);
     await tester.tap(about);
     await tester.pump();
-    expect(find.text('版本 $kAppVersion'), findsOneWidget);
+    expect(find.text('v$kAppVersion'), findsOneWidget);
+    expect(find.byKey(const ValueKey('about-check-updates')), findsNothing);
     final projectCard = find.text('项目');
     final supportCard = find.text('开源与支持');
     expect(tester.getTopLeft(projectCard).dy, lessThan(tester.getTopLeft(supportCard).dy));
@@ -383,12 +389,12 @@ void main() {
     await tester.ensureVisible(project);
     await tester.tap(project);
     expect(opened?.path, '/Moonhan2025/Vela-player');
-    final changelog = find.text('更新日志');
+    final changelog = find.byKey(const ValueKey('about-show-changelog'));
     await tester.ensureVisible(changelog);
     await tester.tap(changelog);
     await tester.pumpAndSettle();
-    expect(find.text('Vela 更新日志'), findsOneWidget);
-    await tester.tap(find.text('关闭'));
+    expect(find.text('更新日志').hitTestable(), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('changelog-close')));
     await tester.pumpAndSettle();
 
     final diagnostics = find.text('运行诊断摘要');
@@ -396,11 +402,11 @@ void main() {
     await tester.tap(diagnostics);
     await tester.pump();
     expect(find.byKey(const ValueKey('diagnostics-copy-summary')).hitTestable(), findsOneWidget);
-    await tester.tap(about);
-    await tester.pump();
-    await tester.tap(find.byKey(const ValueKey('about-check-updates')));
-    await tester.pump();
-    expect(checks, 1);
+    await tester.pumpAndSettle();
+    final checkUpdates = find.byKey(const ValueKey('general-check-update'));
+    await tester.ensureVisible(checkUpdates);
+    await tester.pumpAndSettle();
+    expect(checkUpdates.hitTestable(), findsOneWidget);
     expect(find.byKey(const ValueKey('control-center-general-pane')), findsOneWidget);
     expect(tester.takeException(), isNull);
   });

@@ -45,6 +45,16 @@ class DanmuEpisodeInfo {
   final String episodeNumber;
   final int? parsedEpisodeNumber;
   final int? durationMs;
+
+  // Aggregators may enumerate consecutive mirrors as 1..48 although each
+  // mirror labels its episodes 1..24. Never score an ordinal that contradicts
+  // its own title. A separately verified cour can still use the title itself.
+  int? get labelledNumber => MediaTitleSanitizer.parseEpisodeNumberFromLabel(
+    '', episodeTitle: episodeTitle,
+  );
+
+  bool matchesOrdinal(int number) =>
+      parsedEpisodeNumber == number && (labelledNumber ?? number) == number;
 }
 
 /// Resolved episode plus the server that owns its episode id.
@@ -57,6 +67,7 @@ class DanmuMatchFetchResult {
     required this.serverLabel,
     this.bangumiId,
     this.bangumiTitle,
+    this.fetchSupplement,
   });
 
   final String label;
@@ -66,6 +77,9 @@ class DanmuMatchFetchResult {
   final String serverLabel;
   final int? bangumiId;
   final String? bangumiTitle;
+
+  /// Optional one-shot lookup. The caller decides whether the first pool is sparse.
+  final Future<DanmuMatchFetchResult?> Function()? fetchSupplement;
 }
 
 /// Internal match payload shared by transport and aggregation.
@@ -87,6 +101,10 @@ class DanmuEpisodeCandidate {
     this.bangumiId,
     this.bangumiTitle,
     this.aliases = const [],
+    this.provider = '',
+    this.providerEpisodeNumber,
+    this.confirmedLocalized = false,
+    this.courPeer,
     this.episodeNumber,
     this.durationMs,
     this.hasHashMatch = false,
@@ -97,6 +115,12 @@ class DanmuEpisodeCandidate {
   final String label;
   final int? bangumiId;
   final String? bangumiTitle;
+  final String provider;
+  // Unlike episodeNumber, this has not been mapped to a season or cour.
+  final int? providerEpisodeNumber;
+  final bool confirmedLocalized;
+  // Cross-numbered equivalent for a managed local tie only, never a search hit.
+  final DanmuEpisodeCandidate? courPeer;
   final List<String> aliases;
   final int? episodeNumber;
   final int? durationMs;

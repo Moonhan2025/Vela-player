@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:vela_core/vela_core.dart';
 import 'package:vela_desktop/src/config/vela_data_dir.dart';
 import 'package:vela_desktop/src/config/vela_profile_backup_service.dart';
+import 'package:vela_desktop/src/danmaku/danmaku_binding_store.dart';
 import 'package:vela_desktop/src/startup/local_startup_service.dart';
 import 'package:vela_desktop/src/storage/sqlite_library_repository.dart';
 
@@ -49,6 +50,59 @@ void main() {
     raw['recentWatch'].add({'displayTitle': 'Other', 'lastPositionMs': 19000});
     source = await File(data.child('in.vela-profile')).writeAsString(jsonEncode(raw));
     expect(VelaProfileBackup.decodeAndValidate(await source.readAsString()).isValid, isTrue);
+  });
+
+  test('profile reload preserves SQLite metadata and merges source keys', () async {
+    final target = DanmakuDirectTargetBinding(
+      mediaCanonicalId: 'series',
+      episodeKey: 'ep-1',
+      platformId: 'bilibili',
+      canonicalTargetKey: 'bilibili:video:BV1xx411c7mD:p2',
+      updatedAt: DateTime.utc(2026, 6, 1),
+    );
+    final direct = [target.toJson()];
+    await bindings.writeAsString(jsonEncode({
+      'version': 1,
+      'directTargetBindings': direct,
+      'danmakuPreferences': {'opacity': 0.5},
+      'danmakuSourceStates': [
+        {'sourceKey': 'bili', 'enabled': false},
+        {'sourceKey': 'dandan', 'enabled': true},
+      ],
+    }));
+    final store = DiskDanmakuBindingStore(repository: db, persistToDisk: false);
+    await store.load();
+    expect(store.danmakuPreferences?['opacity'], 0.5);
+    await source.writeAsString(const VelaProfileBackup(
+      exportedAtUtcIso: '2026-12-12T00:00:00Z',
+      appVersion: '1.0.0',
+      danmakuPreferences: {'opacity': 0.72},
+      danmakuSourceStates: [DanmakuSourceStateEntry(sourceKey: 'dandan', enabled: false)],
+    ).encodePrettyJson());
+    expect((await service().importFromFile(source)).success, isTrue);
+    final saved = jsonDecode(await bindings.readAsString());
+    expect(saved['directTargetBindings'], direct);
+    expect(saved['danmakuPreferences']['opacity'], 0.72);
+    expect(saved['danmakuSourceStates'], unorderedEquals([
+      {'sourceKey': 'bili', 'enabled': false},
+      {'sourceKey': 'dandan', 'enabled': false},
+    ]));
+    await store.reload();
+    expect(store.danmakuPreferences?['opacity'], 0.72);
+    expect(store.danmakuSourceStates, hasLength(2));
+    expect(await service().readStoredDanmakuSourceStates(), store.danmakuSourceStates);
+    expect(store.danmakuSourceStates.every((state) => !state.enabled), isTrue);
+    expect(store.getDirectTarget(target.key)?.toJson(), target.toJson());
+    await source.writeAsString(const VelaProfileBackup(
+      exportedAtUtcIso: '2026-12-12T00:00:00Z',
+      appVersion: '1.0.0',
+      danmakuSourceStates: [],
+    ).encodePrettyJson());
+    expect((await service().importFromFile(source)).success, isTrue);
+    await store.reload();
+    expect(store.danmakuSourceStates, isEmpty);
+    expect(store.getDirectTarget(target.key)?.toJson(), target.toJson());
+    expect(store.danmakuPreferences?['opacity'], 0.72);
   });
 
   test('v1 export ignores stale JSON and includes pending progress and bindings', () async {

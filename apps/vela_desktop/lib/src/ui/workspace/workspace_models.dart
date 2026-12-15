@@ -43,8 +43,49 @@ enum WorkspaceSourceFilter {
   bool get isNetwork => protocol != null && protocol != MediaSourceProtocol.localDirectory;
 }
 
+/// Describes the shelf only. Playback identity and automatic-next rules stay
+/// attached to the original feature, even for multi-film collections.
+enum WorkspaceMediaType {
+  anime('番剧'), animation('动画电影'), theatrical('剧场版'),
+  ova('OVA / OAD'), special('特典'), shorts('小剧场'), tv('电视剧'),
+  movie('电影'), other('其他');
+  const WorkspaceMediaType(this.label);
+  final String label;
+
+  static String seriesName(String title, int seasons) {
+    if (seasons < 2) return title;
+    final stem = title.replaceFirst(RegExp(
+      r'\s*(?:第[一二三四五六七八九十百〇零0-9]+[季期]|(?:season\s*|s)\d{1,2}|\d+(?:st|nd|rd|th)\s+season)$',
+      caseSensitive: false), '').trim();
+    return stem.length < 2 ? title : stem;
+  }
+
+  static WorkspaceMediaType classify(String title, Iterable<String> paths, {
+    required bool film, required bool onlyExtras, required bool filmSet,
+    required bool related, required bool animationMatch,
+  }) {
+    final path = paths.firstOrNull?.replaceAll('\\', '/') ?? '';
+    final text = '$title/$path';
+    if (RegExp(r'小剧场|小劇場|mini[ _-]?theater', caseSensitive: false).hasMatch(text)) return shorts;
+    if (RegExp(r'\b(?:OVA|OAD)\b', caseSensitive: false).hasMatch(text)) return ova;
+    if (onlyExtras) return special;
+    if (RegExp(r'剧场版|劇場版|gekijouban|gekijōban',caseSensitive: false).hasMatch(text)) return theatrical;
+    if (RegExp(r'/(?:电视剧|美剧|英剧|韩剧|日剧|TV Shows)/',caseSensitive: false).hasMatch(path)) return tv;
+    final animated = animationMatch || RegExp(r'/(?:动漫|动画|动画电影|动画片|番剧|anime)/',
+      caseSensitive: false).hasMatch(path);
+    if (!animated && RegExp(r'/(?:电影|movies|真人电影)/',caseSensitive: false).hasMatch(path)) return movie;
+    if (filmSet || (film && related && animated)) return theatrical;
+    if (film) return animated ? animation : movie;
+    if (!animated && RegExp(r'/(?:其他|纪录片|综艺)/').hasMatch(path)) return other;
+    return anime;
+  }
+}
+
 enum WorkspaceLibraryFilter {
-  all('全部番剧'),
+  all('全部类型'),
+  anime('番剧'), animation('动画电影'), theatrical('剧场版'),
+  ova('OVA / OAD'), special('特典'), shorts('小剧场'),
+  tv('电视剧'), movie('电影'), other('其他'),
   hideSpecialOnly('隐藏纯特典'),
   unmatchedOnly('仅未匹配'),
   noCoverOnly('仅无封面');
@@ -54,6 +95,8 @@ enum WorkspaceLibraryFilter {
 
   bool accepts(WorkspaceSeriesCardModel item) => switch (this) {
     all => true,
+    anime || animation || theatrical || ova || special || shorts || tv || movie || other =>
+        item.type.name == name,
     hideSpecialOnly => !item.isPureSpecialOnly,
     unmatchedOnly => item.matchStatus == WorkspaceMatchStatus.unmatched,
     noCoverOnly => !item.hasCover,
@@ -172,6 +215,8 @@ final class WorkspaceSeriesCardModel {
     this.matchStatus = WorkspaceMatchStatus.unmatched,
     bool hasCover = false,
     this.isMovie = false,
+    this.seasonCount = 0,
+    this.mediaType,
     this.movieYearOrDuration,
     Set<MediaSourceProtocol> protocols = const <MediaSourceProtocol>{},
     this.posterFile,
@@ -198,6 +243,14 @@ final class WorkspaceSeriesCardModel {
     return needle.isEmpty || searchTitles.any((s) => s.toLowerCase().contains(needle));
   }
 
+  /// Use the same ordering for the rendered shelf and its cover requests.
+  static List<WorkspaceSeriesCardModel> recentAdditions(Iterable<WorkspaceSeriesCardModel> items) {
+    final ids = <String>{};
+    return items.where((item) => ids.add(item.canonicalId)).toList()
+      ..sort((a,b) => (b.addedAt?.millisecondsSinceEpoch ?? 0)
+          .compareTo(a.addedAt?.millisecondsSinceEpoch ?? 0));
+  }
+
   static int compareActivity(WorkspaceSeriesCardModel a, WorkspaceSeriesCardModel b) {
     int descending(DateTime? x, DateTime? y) =>
         x == null ? (y == null ? 0 : 1) : (y == null ? -1 : y.compareTo(x));
@@ -213,6 +266,9 @@ final class WorkspaceSeriesCardModel {
   final String title;
   final int episodeCount;
   final bool isMovie;
+  final int seasonCount;
+  final WorkspaceMediaType? mediaType;
+  WorkspaceMediaType get type => mediaType ?? (isMovie ? WorkspaceMediaType.movie : WorkspaceMediaType.anime);
   final String? movieYearOrDuration;
   final SeriesPlaybackAction action;
   final Set<MediaSourceProtocol> protocols;
@@ -225,11 +281,18 @@ final class WorkspaceSeriesCardModel {
   final DateTime? addedAt;
 
   /// Library posters never display progress bars or current episode numbers.
-  String get librarySubtitle => isMovie
-      ? (movieYearOrDuration?.trim().isNotEmpty == true
-          ? movieYearOrDuration!
-          : '电影')
-      : '共 $episodeCount 集';
+  String get librarySubtitle {
+    if (isMovie) {
+      final detail = movieYearOrDuration?.trim();
+      return detail == null || detail.isEmpty ? type.label : '${type.label} · $detail';
+    }
+    if (type == WorkspaceMediaType.theatrical) return '剧场版 · $episodeCount 部';
+    if (type != WorkspaceMediaType.anime && type != WorkspaceMediaType.tv) {
+      return '${type.label} · $episodeCount 集';
+    }
+    if (seasonCount > 1) return '$seasonCount 季 · $episodeCount 集';
+    return type == WorkspaceMediaType.tv ? '电视剧 · $episodeCount 集' : '共 $episodeCount 集';
+  }
 }
 
 /// Immutable view model for an item in Cinema Focus Hero and its 4-card switcher.

@@ -217,6 +217,301 @@ void main() {
   });
 
   group('DanmuApiSidecarClient two-tier mixed-script search & queryAliases scoring', () {
+    test('a shared alias deadline cannot lock out the next title', () async {
+      var calls = 0;
+      final client = DanmuApiSidecarClient(
+        baseEndpoint: 'http://localhost',
+        httpClient: MockClient((request) async {
+          if (request.url.path.endsWith('/match')) return _jsonUtf8({});
+          calls++;
+          if (request.url.queryParameters['keyword'] == 'Next') {
+            return _jsonUtf8({'animes': [{'animeId': 5, 'animeTitle': 'Next'}]});
+          }
+          throw TimeoutException('shared deadline');
+        }),
+      );
+      addTearDown(client.dispose);
+      await client.matchAndFetch(sourceId: 'qa', fileName: 'Movie Alpha.mkv',
+          fallbackTitle: 'Movie Alpha', extraTitles: ['Alpha', 'Beta', 'Gamma']);
+      expect(calls, greaterThanOrEqualTo(3));
+      expect(await client.searchAnime('Next'), hasLength(1));
+    });
+
+    test('theatrical title search starts before the slow filename miss settles', () async {
+      final gate = Completer<http.Response>();
+      var started = false;
+      final client = DanmuApiSidecarClient(
+        baseEndpoint: 'http://localhost',
+        httpClient: MockClient((request) async {
+          if (request.url.path.endsWith('/match')) return gate.future;
+          started = true;
+          return _jsonUtf8({'animes': <Object>[]});
+        }),
+      );
+      addTearDown(client.dispose);
+      final pending = client.matchAndFetch(sourceId: 'qa', fileName: 'Gekijouban Overlord.mkv',
+          fallbackTitle: '剧场版 OVERLORD 圣王国篇');
+      await Future<void>.delayed(Duration.zero);
+      final parallel = started;
+      gate.complete(_jsonUtf8({}));
+      await pending;
+      expect(parallel, isTrue);
+    });
+
+    test('do not fetch a different edition or a different show just because the episode exists', () async {
+      var commentCalls = 0;
+      final client = DanmuApiSidecarClient(
+        baseEndpoint: 'http://localhost',
+        httpClient: MockClient((request) async {
+          final path = request.url.path;
+          if (path.endsWith('/search/anime')) {
+            return _jsonUtf8({'animes': [
+              {'animeId': 1, 'animeTitle': 'Re：从零开始的异世界生活 新编集版(2020)【动漫】from 360'},
+              {'animeId': 2, 'animeTitle': '为美好的世界献上祝福(2016)【动漫】from 360'},
+              {'animeId': 3, 'animeTitle': '女子推理社 第三季(2026)【综艺】from hanjutv'},
+              {'animeId': 4, 'animeTitle': '来自深渊 剧场版总集篇(2020)【动漫】from 360',
+                'aliases': ['来自深渊']},
+            ]});
+          }
+          if (path.contains('/bangumi/')) {
+            return _jsonUtf8({'bangumi': {'episodes': [
+              {'episodeId': 111, 'episodeNumber': '1'},
+            ]}});
+          }
+          if (path.contains('/comment/')) {
+            commentCalls++;
+            return _jsonUtf8({'comments': [{'p': '1,1,16777215', 'm': 'wrong'}]});
+          }
+          return _jsonUtf8({});
+        }),
+      );
+      addTearDown(client.dispose);
+      for (final t in ['Re：从零开始的异世界生活 第四季 丧失篇', '为美好的世界献上祝福！第三季', '【我推的孩子】 第三季', '来自深渊']) {
+        final hit = await client.matchAndFetch(sourceId: 'qa', fileName: '$t 01.mkv',
+            fallbackTitle: t, fallbackEpisodeNumber: 1);
+        expect(hit, isNull, reason: t);
+      }
+      expect(commentCalls, 0);
+    });
+
+    test('local anime feeds use one quota slot after a hit and retry empty feeds', () async {
+      var emptyFirst = false;
+      final requested = <String>[];
+      final client = DanmuApiSidecarClient(
+        baseEndpoint: 'http://localhost',
+        httpClient: MockClient((request) async {
+          final path = request.url.path;
+          final id = request.url.pathSegments.last;
+          if (path.endsWith('/search/anime')) {
+            return _jsonUtf8({'animes': [
+              for (final i in [1, 2])
+                {'animeId': i, 'animeTitle': '彻夜之歌(2022)【TV动画】from feed$i'},
+              {'animeId': 3, 'animeTitle': '夜曲(2007)【电影】from 360'},
+            ]});
+          }
+          if (path.contains('/bangumi/')) {
+            return _jsonUtf8({'bangumi': {'episodes': [
+              {'episodeId': int.parse(id), 'episodeNumber': '1'},
+            ]}});
+          }
+          if (path.contains('/comment/')) {
+            requested.add(id);
+            return _jsonUtf8({'comments': [
+              if (!emptyFirst || id != '1') {'p': '1,1,16777215', 'm': 'ok'},
+            ]});
+          }
+          return _jsonUtf8({});
+        }),
+      );
+      addTearDown(client.dispose);
+      Future<DanmuMatchFetchResult?> load() => client.matchAndFetch(
+        sourceId: 'qa', fileName: '彻夜之歌 01.mkv', fallbackTitle: '彻夜之歌',
+        extraTitles: ['夜曲'], fallbackEpisodeNumber: 1, fallbackSeasonNumber: 1,
+      );
+      expect((await load())?.episodeId, 1);
+      expect(requested, ['1']);
+      emptyFirst = true;
+      expect((await load())?.episodeId, 2);
+      expect(requested, ['1', '1', '2']);
+    });
+
+    test('untagged filename accepts one explicit feature with tagged extras only', () async {
+      var extra = '【dandan】 C1 Opening';
+      const title = '赛马娘 Pretty Derby 新时代之门';
+      final client = DanmuApiSidecarClient(
+        baseEndpoint: 'http://localhost',
+        httpClient: MockClient((request) async {
+          final path = request.url.path;
+          if (path.endsWith('/search/anime')) {
+            return _jsonUtf8({'animes': [
+              {'animeId': 1, 'animeTitle': '$title(2024)【剧场版】from dandan', 'episodeCount': 2},
+            ]});
+          }
+          if (path.contains('/bangumi/')) {
+            return _jsonUtf8({'bangumi': {'episodes': [
+              {'episodeId': 100, 'episodeNumber': '1', 'episodeTitle': '【dandan】 剧场版'},
+              {'episodeId': 101, 'episodeNumber': '2', 'episodeTitle': extra},
+            ]}});
+          }
+          if (path.contains('/comment/')) {
+            return _jsonUtf8({'comments': [{'p': '1,1,16777215', 'm': 'ok'}]});
+          }
+          return _jsonUtf8({});
+        }),
+      );
+      addTearDown(client.dispose);
+      Future<DanmuMatchFetchResult?> load() => client.matchAndFetch(
+        sourceId: 'qa', fileName: 'Pretty Derby Beginning of a New Era.mkv',
+        fallbackTitle: title, extraTitles: [title],
+      );
+      expect((await load())?.episodeId, 100);
+      extra = '【dandan】 下篇';
+      expect(await load(), isNull);
+    });
+
+    test('a localized named season needs agreement on a specific subtitle', () async {
+      var agree = false;
+      final client = DanmuApiSidecarClient(
+        baseEndpoint: 'http://localhost',
+        httpClient: MockClient((request) async {
+          final path = request.url.path;
+          if (path.endsWith('/search/anime')) {
+            final keyword = request.url.queryParameters['keyword']!;
+            final named = keyword.contains('Retsujitsu');
+            return _jsonUtf8({'animes': [
+              for (final feed in ['animeko', 'dandan'])
+                if (!named || agree || feed == 'animeko')
+                  {'animeId': feed == 'animeko' ? 1 : 2, 'episodeCount': 12,
+                    'animeTitle': '来自深渊 烈日的黄金乡(2022)【TV动画】from $feed'},
+            ]});
+          }
+          if (path.contains('/bangumi/')) {
+            return _jsonUtf8({'bangumi': {'episodes': [
+              {'episodeId': 10, 'episodeNumber': '1'},
+            ]}});
+          }
+          if (path.contains('/comment/')) {
+            return _jsonUtf8({'comments': [{'p': '1,1,16777215', 'm': 'ok'}]});
+          }
+          return _jsonUtf8({});
+        }),
+      );
+      addTearDown(client.dispose);
+      Future<DanmuMatchFetchResult?> load(String name) => client.matchAndFetch(
+        sourceId: 'qa', fileName: name, fallbackTitle: '来自深渊',
+        extraTitles: ['来自深渊', 'メイドインアビス', 'Made in Abyss'],
+        fallbackEpisodeNumber: 1, fallbackSeasonNumber: 2,
+      );
+      const file = '[Sakurato] Made in Abyss： Retsujitsu no Ougonkyou [01][1080p].mp4';
+      expect(await load(file), isNull);
+      agree = true;
+      expect(await load('Made in Abyss 01.mkv'), isNull);
+      expect((await load(file))?.episodeId, 10);
+    });
+
+    test('subtitle fallback lists seasons but only binds a verified split cour', () async {
+      final keywords = <String>[];
+      final comments = <String>[];
+      var includePrior = true;
+      var priorCount = 24;
+      var numberedTitles = false;
+      final client = DanmuApiSidecarClient(
+        baseEndpoint: 'http://localhost',
+        httpClient: MockClient((request) async {
+          final path = request.url.path;
+          final id = request.url.pathSegments.last;
+          if (path.endsWith('/search/anime')) {
+            final kw = request.url.queryParameters['keyword']!;
+            keywords.add(kw);
+            return _jsonUtf8({'animes': [
+              if (kw == '石纪元') ...[
+                {'animeId': 1, 'animeTitle': '石纪元 第二季', 'episodeCount': 11},
+                if (includePrior)
+                  {'animeId': 2, 'animeTitle': '石纪元 第四季(2025)【日番】from a', 'episodeCount': priorCount},
+                {'animeId': 3, 'animeTitle': '石纪元 第四季 Part 3(2026)【动画】from b', 'episodeCount': 13},
+              ],
+            ]});
+          }
+          if (path.contains('/bangumi/')) {
+            return _jsonUtf8({'bangumi': {'episodes': [
+              for (var i = 1; i <= (id == '2' ? priorCount : 13); i++)
+                {
+                  'episodeId': int.parse(id) * 100 + i,
+                  'episodeNumber': '$i',
+                  if (numberedTitles) 'episodeTitle': '【animeko】 第${24 + i}话',
+                },
+            ]}});
+          }
+          if (path.contains('/comment/')) {
+            comments.add(id);
+            return _jsonUtf8({'comments': [{'p': '1,1,16777215', 'm': 'ok'}]});
+          }
+          return _jsonUtf8({});
+        }),
+      );
+      addTearDown(client.dispose);
+      const title = '石纪元 科学与未来';
+      expect(await client.searchAnime(title), hasLength(3));
+      expect(keywords, [title, '石纪元']);
+      keywords.clear();
+      Future<DanmuMatchFetchResult?> load(List<String> aliases) => client.matchAndFetch(
+        sourceId: 'danmu_api',
+        fileName: '[orion origin] Dr.Stone Science Future [25] [1080p] [H265 AAC] [CHS_JPN].mp4',
+        fallbackTitle: title,
+        fallbackEpisodeNumber: 25,
+        extraTitles: aliases,
+      );
+      const aliases = [title, 'Dr.STONE SCIENCE FUTURE', '新石纪 科学与未来', '石纪元 第四季 第3部分'];
+      expect((await load(aliases))?.episodeId, 301);
+      expect(keywords.length, lessThanOrEqualTo(4));
+      expect(comments, ['301']);
+      expect(await load([title]), isNull);
+      priorCount = 12;
+      expect(await load(aliases), isNull);
+      includePrior = false;
+      expect(await load(aliases), isNull);
+      expect(comments, ['301']);
+      numberedTitles = true;
+      expect((await load(aliases))?.episodeId, 301);
+      expect(comments, ['301', '301']);
+    });
+
+    test('unnumbered theatrical release requires a unique episode and exact title', () async {
+      const title = '来自深渊 深沉灵魂的黎明';
+      var count = 1;
+      final client = DanmuApiSidecarClient(
+        baseEndpoint: 'http://localhost',
+        httpClient: MockClient((request) async {
+          final path = request.url.path;
+          if (path.endsWith('/search/anime')) {
+            return _jsonUtf8({'animes': [
+              {'animeId': 1, 'animeTitle': '来自深渊', 'episodeCount': 1},
+              {'animeId': 2, 'animeTitle': '$title(2020)【动漫】from 360', 'episodeCount': count},
+            ]});
+          }
+          if (path.contains('/bangumi/')) {
+            return _jsonUtf8({'bangumi': {'episodes': [
+              for (var i = 1; i <= count; i++)
+                {'episodeId': path.endsWith('/2') ? 201 : 101, 'episodeNumber': '$i'},
+            ]}});
+          }
+          if (path.contains('/comment/')) {
+            return _jsonUtf8({'comments': [{'p': '1,1,16777215', 'm': 'ok'}]});
+          }
+          return _jsonUtf8({});
+        }),
+      );
+      addTearDown(client.dispose);
+      Future<DanmuMatchFetchResult?> load() => client.matchAndFetch(
+        sourceId: 'danmu_api',
+        fileName: '[SakuratoSub] Gekijouban Made in Abyss꞉ Fukaki Tamashii no Reimei.mkv',
+        fallbackTitle: title,
+      );
+      expect((await load())?.episodeId, 201);
+      count = 2;
+      expect(await load(), isNull);
+    });
+
     test('Tier 1 queries CJK/Bangumi titles first, passes queryAliases to scorer, and skips Tier 2 on high-confidence hit', () async {
       final searchKeywords = <String>[];
       final client = DanmuApiSidecarClient(
@@ -705,6 +1000,7 @@ void main() {
       // Manual search dialog must pre-fill Bangumi official title.
       danmaku.openManualDanmakuSearch();
       expect(danmaku.suggestedSearchKeyword, '住在拔作岛上的我该如何是好？');
+      expect(danmaku.danmakuSearchTitles, contains('ぬきたし THE ANIMATION'));
     });
 
     test('openManualDanmakuSearch falls back to buildSearchCandidates.first for mixed titles when Bangumi has not matched', () async {

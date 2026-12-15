@@ -511,11 +511,14 @@ base class MediaServerAdapterBase
         if (!session.report.ok || session.active == null) {
           return (report: session.report, value: null);
         }
-        final res = await _transport.send(
-          method: 'GET',
-          uri: uri,
-          serverName: _serverName,
-          headers: session.active!.mediaServerHeaders(deviceId: _deviceId),
+        final (res, _) = await _getWithSession(
+          session.active!,
+          (active) => _transport.send(
+            method: 'GET',
+            uri: uri,
+            serverName: _serverName,
+            headers: active.mediaServerHeaders(deviceId: _deviceId),
+          ),
         );
         if (res.report.status == ConnectionStatus.notFound) {
           return (
@@ -727,32 +730,14 @@ base class MediaServerAdapterBase
               if (!session.report.ok || session.active == null) {
                 return (report: session.report, value: null);
               }
-              var active = session.active!;
-              var result = await _sendJsonGet(
-                buildPath(active.userId!),
-                queryParams: queryParams,
-                credential: active,
-              );
-              if (result.report.status == ConnectionStatus.authFailed &&
-                  active.hasBasicCredentials) {
-                final refreshed = await MediaServerAuth.authenticateByName(
-                  transport: _transport,
-                  baseHttpUri: _baseHttpUri,
-                  serverName: _serverName,
+              final (result, _) = await _getWithSession(
+                session.active!,
+                (active) => _sendJsonGet(
+                  buildPath(active.userId!),
+                  queryParams: queryParams,
                   credential: active,
-                  deviceId: _deviceId,
-                  store: _credentialStore,
-                  credentialRef: endpoint.credentialRef,
-                );
-                if (refreshed.report.ok && refreshed.updated != null) {
-                  active = refreshed.updated!;
-                  result = await _sendJsonGet(
-                    buildPath(active.userId!),
-                    queryParams: queryParams,
-                    credential: active,
-                  );
-                }
-              }
+                ),
+              );
               if (!result.report.ok || result.response == null) {
                 return (report: result.report, value: null);
               }
@@ -770,6 +755,31 @@ base class MediaServerAdapterBase
               return (report: result.report, value: json);
             },
           );
+
+  /// Retry an authenticated GET at most once, rebuilding headers and any
+  /// user-specific path with the renewed session inside the credential scope.
+  Future<(RemoteHttpResult, RemoteCredentialPayload)> _getWithSession(
+    RemoteCredentialPayload active,
+    Future<RemoteHttpResult> Function(RemoteCredentialPayload) fetch,
+  ) async {
+    final result = await fetch(active);
+    if (result.report.status != ConnectionStatus.authFailed ||
+        !active.hasBasicCredentials) {
+      return (result, active);
+    }
+    final refreshed = await MediaServerAuth.authenticateByName(
+      transport: _transport,
+      baseHttpUri: _baseHttpUri,
+      serverName: _serverName,
+      credential: active,
+      deviceId: _deviceId,
+      store: _credentialStore,
+      credentialRef: endpoint.credentialRef,
+    );
+    final renewed = refreshed.updated;
+    if (!refreshed.report.ok || renewed == null) return (result, active);
+    return (await fetch(renewed), renewed);
+  }
 
   Future<RemoteHttpResult> _sendJsonGet(
     String subPath, {
@@ -837,7 +847,6 @@ base class MediaServerAdapterBase
     required String itemId,
     required RemoteCredentialPayload credential,
   }) async {
-    var active = credential;
     Future<RemoteHttpResult> fetch(RemoteCredentialPayload cred) =>
         _sendJsonGet(
           '/Users/${cred.userId!}/Items',
@@ -849,23 +858,7 @@ base class MediaServerAdapterBase
           credential: cred,
         );
 
-    var result = await fetch(active);
-    if (result.report.status == ConnectionStatus.authFailed &&
-        active.hasBasicCredentials) {
-      final refreshed = await MediaServerAuth.authenticateByName(
-        transport: _transport,
-        baseHttpUri: _baseHttpUri,
-        serverName: _serverName,
-        credential: active,
-        deviceId: _deviceId,
-        store: _credentialStore,
-        credentialRef: endpoint.credentialRef,
-      );
-      if (refreshed.report.ok && refreshed.updated != null) {
-        active = refreshed.updated!;
-        result = await fetch(active);
-      }
-    }
+    final (result, active) = await _getWithSession(credential, fetch);
     if (!result.report.ok || result.response == null) {
       return (report: result.report, item: null, activeCred: active);
     }

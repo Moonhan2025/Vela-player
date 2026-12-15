@@ -86,11 +86,31 @@ void main() {
     ))));
     await tester.pumpAndSettle();
     expect(find.textContaining('本地播放队列'), findsNothing);
-    expect(find.text('S1 · 第 24 集'), findsOneWidget);
+    expect(find.text('第 24 集'), findsOneWidget);
     expect(find.text('正在播放'), findsOneWidget);
     expect(find.textContaining('100%'), findsNothing);
+    expect(find.text('故事 25'), findsNothing);
+    await tester.tap(find.text('第二季'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('故事 25'));
     expect(controller.played, [1]);
+  });
+
+  testWidgets('release names stay in tooltip for catalog episodes', (tester) async {
+    const name = '[Group] 2.5-jigen no Ririsa - 01 [1080p].mkv';
+    final controller = _QueueController(PlaybackQueue(entries: [
+      PlaybackQueueEntry(item: _entry(name).item, localPath: name,
+          logicalEpisodeKey: LogicalEpisodeKey('show', 's01e01'),
+          seasonNumber: 1, episodeNumber: 1,
+          episodeDisplayTitle: name, seriesDisplayTitle: '动画'),
+    ], currentIndex: 0));
+    addTearDown(controller.displayInfoListenable.dispose);
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: EpisodeQueueDrawer(
+        controller: controller, onClose: () {}))));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('[Group]'), findsNothing);
+    expect(find.text('第 1 集'), findsOneWidget);
+    expect(find.byTooltip(name), findsOneWidget);
   });
 
   testWidgets('mixed groups keep original tap indices and current highlight', (
@@ -113,11 +133,15 @@ void main() {
     await tester.pumpAndSettle();
 
     Finder row(int index) => find.byKey(ValueKey('queue-entry-$index'));
-    expect(tester.getTopLeft(row(2)).dy, lessThan(tester.getTopLeft(row(1)).dy));
+    expect(row(2), findsNothing);
     expect(find.text('正片'), findsOneWidget);
-    expect(find.text('特典 / 非正片'), findsOneWidget);
+    expect(find.text('特典'), findsOneWidget);
+    expect(find.text('其他'), findsOneWidget);
     expect(find.descendant(of: row(1), matching: find.text('正在播放')),
         findsOneWidget);
+    await tester.tap(find.text('正片'));
+    await tester.pumpAndSettle();
+    expect(tester.getTopLeft(row(0)).dy, lessThan(tester.getTopLeft(row(2)).dy));
     // Missing metadata keeps the filename-derived title as a safe fallback and
     // moves the raw filename into the hover tooltip.
     expect(
@@ -135,7 +159,11 @@ void main() {
       ),
       findsOneWidget,
     );
+    await tester.tap(find.text('其他'));
+    await tester.pumpAndSettle();
     await tester.tap(row(3));
+    await tester.tap(find.text('特典'));
+    await tester.pumpAndSettle();
     await tester.tap(row(4));
     expect(controller.played, [3, 4]);
   });

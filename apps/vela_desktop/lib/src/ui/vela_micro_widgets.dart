@@ -3,10 +3,74 @@ import 'dart:math' as math;
 
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import 'package:vela_core/vela_core.dart' show VelaVisualTokens;
 
 import 'appearance_tokens_ext.dart';
+
+/// Adds desktop keyboard activation and a focus ring to a custom pointer
+/// control. The child retains its existing gestures, including secondary tap.
+class VelaFocusableButton extends StatelessWidget {
+  const VelaFocusableButton({
+    super.key,
+    required this.onActivate,
+    required this.child,
+    this.label,
+    this.selected,
+    this.onFocusChange,
+  });
+
+  final VoidCallback? onActivate;
+  final Widget child;
+  final String? label;
+  final bool? selected;
+  final ValueChanged<bool>? onFocusChange;
+
+  @override
+  Widget build(BuildContext context) {
+    final activate = onActivate;
+    return FocusableActionDetector(
+      includeFocusSemantics: false,
+      enabled: activate != null,
+      onFocusChange: onFocusChange,
+      shortcuts: const {
+        SingleActivator(LogicalKeyboardKey.enter): ActivateIntent(),
+        SingleActivator(LogicalKeyboardKey.numpadEnter): ActivateIntent(),
+        SingleActivator(LogicalKeyboardKey.space): ActivateIntent(),
+      },
+      actions: {
+        ActivateIntent: CallbackAction<ActivateIntent>(
+          onInvoke: (_) {
+            activate?.call();
+            return null;
+          },
+        ),
+      },
+      child: Builder(builder: (context) {
+        final focused = Focus.of(context).hasPrimaryFocus;
+        return Semantics(
+          container: true,
+          button: true,
+          focusable: activate != null,
+          focused: focused,
+          enabled: activate != null,
+          label: label,
+          selected: selected,
+          onTap: activate,
+          child: DecoratedBox(
+            position: DecorationPosition.foreground,
+            decoration: BoxDecoration(
+              borderRadius: VelaVisualTokensFlutterX.controlRadius,
+              border: focused ? Border.all(color: Colors.white, width: 2) : null,
+            ),
+            child: child,
+          ),
+        );
+      }),
+    );
+  }
+}
 
 /// Hover tooltip styled like Stage 0's uosc (dark card, thin border), built on
 /// the same [RawTooltip] machinery Material uses so the overlay stays a small

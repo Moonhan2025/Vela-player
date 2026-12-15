@@ -1,3 +1,5 @@
+import 'dart:io';
+
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -12,6 +14,7 @@ import 'package:vela_desktop/src/ui/control_center/control_center.dart';
 import 'package:vela_desktop/src/ui/control_center/custom_slot_risk_dialog.dart';
 import 'package:vela_desktop/src/ui/control_center/custom_slot_workshop_dialog.dart';
 import 'package:vela_desktop/src/ui/control_center/managed_enhancement_widgets.dart';
+import 'package:vela_desktop/src/ui/vela_brand_mark.dart';
 
 import 'control_center_ui_test.dart'
     show createControlCenterTestController, testEnhancementStatus;
@@ -308,6 +311,31 @@ void main() {
       }
     });
 
+    testWidgets('AboutVelaPane keeps actions usable with large text at narrow width', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(300, 640));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      var logs = 0;
+      var reports = 0;
+      await tester.pumpWidget(_wrapWithTokens(
+        MediaQuery(
+          data: const MediaQueryData(textScaler: TextScaler.linear(2)),
+          child: AboutVelaPane(
+            onShowChangelog: () => logs++,
+            onReportIssue: () async { reports++; },
+            onOpenDiagnostics: () {},
+            onOpenLink: (_) => fail('Unexpected external link'),
+          ),
+        ),
+      ));
+      for (final label in ['更新日志', '反馈问题']) {
+        await tester.ensureVisible(find.text(label));
+        await tester.tap(find.text(label));
+      }
+      expect(logs, 1);
+      expect(reports, 1);
+      expect(tester.takeException(), isNull);
+    });
+
     testWidgets('AboutVelaPane moves section titles outside above cards with equal heights >= 600px', (
       tester,
     ) async {
@@ -318,9 +346,7 @@ void main() {
       await tester.pumpWidget(
         _wrapWithTokens(
           AboutVelaPane(
-            onCheckUpdates: () {},
             onShowChangelog: () {},
-            onOpenUpdateSettings: () {},
             onOpenDiagnostics: () {},
             onOpenLink: (uri) => issue = uri,
           ),
@@ -328,11 +354,68 @@ void main() {
       );
       await tester.pump();
 
-      expect(find.text('版本 $kAppVersion'), findsOneWidget);
+      expect(find.text('v$kAppVersion'), findsOneWidget);
+      expect(find.text('检查更新'), findsNothing);
+      expect(find.text('更新设置'), findsNothing);
+      final messenger = tester.binding.defaultBinaryMessenger;
+      String? copied;
+      messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.setData') {
+          copied = (call.arguments as Map)['text'] as String;
+        }
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(SystemChannels.platform, null));
+      final copy = find.byKey(const ValueKey('about-copy-version'));
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pump();
+      expect(copied, 'v$kAppVersion');
+      expect(find.descendant(of: copy, matching: find.byIcon(Icons.check_rounded)), findsOneWidget);
+      await tester.pump(const Duration(seconds: 3));
+      expect(find.descendant(of: copy, matching: find.byIcon(Icons.content_copy_rounded)), findsOneWidget);
+      await tester.tap(find.text('使用指南'));
+      expect(issue?.path, '/Moonhan2025/Vela-player');
+      expect(Uri.decodeComponent(issue!.fragment), '下载与上手');
       await tester.tap(find.byKey(const ValueKey('about-report-issue')));
       expect(issue?.path, '/Moonhan2025/Vela-player/issues/new');
       expect(issue?.queryParameters['version'], kAppVersion);
-      expect(find.text('问题反馈'), findsOneWidget);
+      final issues = find.text('浏览已有问题');
+      await tester.tap(issues);
+      expect(issue?.path, '/Moonhan2025/Vela-player/issues');
+      final paneCenter = tester.getCenter(find.byType(AboutVelaPane)).dx;
+      final logo = find.byType(VelaBrandMark);
+      expect(tester.getCenter(logo).dx, closeTo(paneCenter, 1));
+      expect(tester.getSize(logo).width, greaterThan(54));
+      for (final label in ['Vela', 'v$kAppVersion', '片源无关 × 弹幕永存 × 画质越级']) {
+        expect(tester.getCenter(find.text(label)).dx, closeTo(paneCenter, 1));
+        expect(tester.widget<Text>(find.text(label)).textAlign, TextAlign.center);
+      }
+      final actions = find.descendant(
+        of: find.byType(ControlCenterGroupedCard),
+        matching: find.byType(TextButton),
+      );
+      expect(actions, findsNWidgets(8));
+      final accent = VelaAppearanceScope.of(tester.element(actions.first)).accentColor;
+      final divider = find.byType(VerticalDivider);
+      expect(tester.getCenter(divider).dx, closeTo(paneCenter, 1));
+      for (final key in ['about-show-changelog', 'about-report-issue']) {
+        final entry = find.byKey(ValueKey(key));
+        final button = tester.widget<TextButton>(entry);
+        expect(button.style!.foregroundColor!.resolve({WidgetState.hovered}), accent);
+        expect(find.descendant(of: entry, matching: find.byType(Icon)), findsOneWidget);
+        expect(tester.getCenter(entry).dy, closeTo(tester.getCenter(divider).dy, 1));
+      }
+      for (final button in tester.widgetList<TextButton>(actions)) {
+        final row = find.byWidget(button);
+        expect(tester.getSize(row).height, inInclusiveRange(44, 48));
+        final icons = find.descendant(of: row, matching: find.byType(Icon));
+        expect(icons, findsNWidgets(2));
+        expect(button.style!.foregroundColor!.resolve({}), Colors.white);
+        expect(button.style!.iconColor!.resolve({}), Colors.white54);
+        expect(button.style!.iconColor!.resolve({WidgetState.hovered}), accent);
+      }
       final projectTitle = find.text('项目');
       final cards = find.descendant(
         of: find.byType(AboutVelaPane),
@@ -414,7 +497,9 @@ void main() {
         settingsStore: settings,
       );
       final status = ValueNotifier(testEnhancementStatus());
-      final appearance = AppearanceStore();
+      final directory = Directory.systemTemp.createTempSync('vela-m3-cc-');
+      addTearDown(() => directory.deleteSync(recursive: true));
+      final appearance = AppearanceStore(directory: directory);
       addTearDown(controller.dispose);
       addTearDown(settings.dispose);
       addTearDown(status.dispose);

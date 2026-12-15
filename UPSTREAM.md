@@ -1,6 +1,6 @@
 # Upstream Baselines & Modification Manifest
 
-This document tracks the exact upstream versions and file-level modifications maintained in **Vela (`v0.10.8 / 0.10.8+25`)**, so future upstream merges remain auditable.
+This document records upstream baselines and local modifications for **Vela (`v1.0.0 / 1.0.0+26`)**. Sections 1–4 cover the legacy Lua sources kept in this repository. The Windows desktop packages exclude the legacy `uosc_danmaku` renderer, its configuration and its history file. See [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) for the Windows runtime inventory.
 
 ---
 
@@ -113,3 +113,10 @@ A commit hash can be added above once the snapshot is fetched with `git clone`
 - **Upstream**: AnimeJaNai official release manifest pinned at **`3.12.5`**
 - **Integrity & Distribution**: Records metadata and **3/3 verified SHA-256** digests only; no binaries, models, or runtime archives are bundled or rehosted (zero Rehost; on-demand download and local SHA-256 verification only).
 - **License Status**: **TensorRT Runtime and RIFE component licenses remain explicitly `unresolved`.**
+
+---
+
+## 8. SQLite (Windows desktop storage)
+
+- **Bindings**: [sqlite3 3.9.3](https://pub.dev/packages/sqlite3/versions/3.9.3), locked in `apps/vela_desktop/pubspec.lock` and used only by the desktop adapter. See [MIT license](LICENSES/sqlite3-MIT.txt).
+- **Native asset**: The package build hook supplies SQLite 3.54.1 for Windows x64. The packaging script checks both the SHA-256 of `sqlite3.dll` and its Flutter Native Assets mapping. The [runtime inventory](THIRD_PARTY_LICENSES.md) records the download URL, expected digest and public-domain notice.

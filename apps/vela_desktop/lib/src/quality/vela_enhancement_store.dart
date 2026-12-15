@@ -68,6 +68,13 @@ class VelaEnhancementStore {
   /// same future; a corrupt document never throws.
   Future<void> load() => _loadFuture ??= _loadFromDisk();
 
+  Future<void> reload() async {
+    await _loadFuture;
+    await flush();
+    _hasLocalWrite = false;
+    await (_loadFuture = _loadFromDisk());
+  }
+
   /// Starts the one-shot disk read without blocking the caller.
   void warmUp() {
     if (_loadFuture == null) {

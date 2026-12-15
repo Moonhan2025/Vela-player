@@ -11,6 +11,7 @@ import 'package:vela_core/vela_core.dart';
 import 'package:vela_desktop/src/app/vela_player_controller.dart';
 import 'package:vela_desktop/src/config/vela_data_dir.dart';
 import 'package:vela_desktop/src/config/vela_runtime_config.dart';
+import 'package:vela_desktop/src/danmaku/vela_danmaku_pipeline.dart';
 import 'package:vela_desktop/src/media/local_file_media_source_provider.dart';
 import 'package:vela_desktop/src/startup/startup_env_probe.dart';
 
@@ -19,7 +20,7 @@ const _runtimeConfig = VelaRuntimeConfig(
   animejanaiConfPath: '',
   defaultHwdec: 'nvdec',
   defaultMediaDir: '',
-  danmuApiEndpoint: '',
+  danmuApiEndpoint: 'https://private.invalid/api',
   danmuApiLauncherPath: '',
 );
 
@@ -46,6 +47,11 @@ void main() {
     addTearDown(controller.dispose);
 
     final report = controller.formatDiagnosticsReport(60.0);
+    expect(report, isNot(contains('Stage 1 M3')));
+    expect(report, isNot(contains('private.invalid')));
+    expect(report, isNot(contains('Watched episode')));
+    expect(report, isNot(contains('Secret Folder')));
+    expect(report, isNot(contains('server.invalid')));
     final dataDirLine = report
         .split('\n')
         .firstWhere((line) => line.startsWith('数据目录:'));
@@ -148,12 +154,15 @@ class _StubQualityEngine implements QualityProfileEngine {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
-class _StubDanmakuPipeline implements DanmakuPipeline {
+class _StubDanmakuPipeline extends VelaDanmakuPipeline {
   @override
-  Future<void> dispose() async {}
+  String get lastMatchedServerUrl => 'https://server.invalid/api';
 
   @override
-  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+  String get lastMatchedLabel => 'Watched episode';
+
+  @override
+  String get sidecarLogPath => '/tmp/A Secret Folder/log.txt';
 }
 
 class _StubMediaProvider implements MediaSourceProvider {

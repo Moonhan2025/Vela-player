@@ -255,7 +255,7 @@ void main() {
       expect(hub.activeTimerCount, 0);
     });
 
-    test('binding cache hit skips discovery and falls back if bound fetch is empty', () async {
+    test('an automatic binding falls back if the bound fetch is empty', () async {
       final hub = _FakeTimerHub();
       final cache = InMemoryDanmakuBindingCacheStore();
       const key = DanmakuBindingKey(
@@ -271,7 +271,7 @@ void main() {
           serverUrl: 'http://127.0.0.1:9321',
           serverLabel: 'local',
           updatedAt: hub.now,
-          isManual: true,
+          isManual: false,
         ),
       );
 
@@ -311,8 +311,7 @@ void main() {
         isTrue,
       );
 
-      // Second run: bound fetch returns empty -> falls back to autoMatch without
-      // clobbering the manual binding.
+      // Automatic cache entries can be replaced by a better match.
       final handle2 = coordinator.startLoad(
         bindingKey: key,
         loadLocal: () async => DanmakuLocalLoadSnapshot.empty,
@@ -327,8 +326,8 @@ void main() {
       await handle2.completed;
 
       expect(autoMatchCalls, 1);
-      expect(cache.get(key)?.episodeId, 3003);
-      expect(cache.get(key)?.isManual, isTrue);
+      expect(cache.get(key)?.episodeId, 4004);
+      expect(cache.get(key)?.isManual, isFalse);
       expect(hub.activeTimerCount, 0);
     });
   });

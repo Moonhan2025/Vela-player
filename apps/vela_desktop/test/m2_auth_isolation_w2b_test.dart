@@ -35,6 +35,42 @@ void main() {
     clean(anonymous);
   });
 
+  test('short credentials may coincide with URL syntax, hosts, ports or filenames', () {
+    const basicShort = {'Authorization': 'Basic dTpw'};
+    expect(SafeRedirectGuard.accepts(
+        Uri.parse('https://nas/film-dTpw.mkv'), basicShort), isTrue);
+    const digit = {'Authorization': 'Basic dTox'};
+    expect(SafeRedirectGuard.accepts(
+        Uri.parse('https://nas/play?season=1&position=25'), digit), isTrue);
+    for (final query in ['x=1', 'season=1&x=1', 'x=%2531', 'token=1',
+        'season=1&x=dTox', 'season=1&seasonKey=1']) {
+      expect(SafeRedirectGuard.accepts(
+          Uri.parse('https://nas/play?$query'), digit), isFalse);
+    }
+    final target = Uri.parse('http://nas:1234/episode.mkv?position=15');
+    for (final short in ['p', 'nas', '1234', 'mkv', 'episode']) {
+      final encoded = base64Encode(utf8.encode('user:$short'));
+      for (final auth in [
+        {'Authorization': 'Basic $encoded'},
+        {'Authorization': 'Bearer $short'},
+        {'X-Emby-Token': short},
+      ]) {
+        expect(SafeRedirectGuard.accepts(target, auth), isTrue);
+        expect(SafeRedirectGuard.accepts(Uri.parse('$target&x=$short'), auth), isFalse);
+        expect(SafeRedirectGuard.accepts(Uri.parse('$target&token=1'), auth), isFalse);
+      }
+    }
+    expect(SafeRedirectGuard.accepts(Uri.parse('$target&x=%2570'),
+        {'Authorization': 'Bearer p'}), isFalse);
+    final special = base64Encode(utf8.encode('user:p&q'));
+    expect(SafeRedirectGuard.accepts(Uri.parse('$target&x=p%2526q'),
+        {'Authorization': 'Basic $special'}), isFalse);
+    expect(SafeRedirectGuard.accepts(Uri.parse('$target&x=dTpw'),
+        {'Authorization': 'Basic dTpw'}), isFalse);
+    expect(SafeRedirectGuard.accepts(Uri.parse('https://nas/files/longpass.mkv'),
+        {'Authorization': 'Bearer longpass'}), isFalse);
+  });
+
   test('forbid credentials, disguised keys, controls, unsafe schemes and downgrade', () async {
     for (final raw in ['https://user:pass@example.invalid/', '$uri?api_key=a',
       '$uri?x-Emby-Token=a', '$uri?%2574oken=any', '$uri?PASSWORD=a',

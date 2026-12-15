@@ -95,6 +95,40 @@ DanmakuRemoteFetchSnapshot _remoteSnap(int epId) {
 }
 
 void main() {
+  for (final throws in [false, true]) {
+    test('failed manual binding never rematches, throws=$throws', () async {
+      final cache = InMemoryDanmakuBindingCacheStore();
+      await cache.put(
+        _binding(episodeId: 7007, isManual: true, updatedAt: DateTime.now()),
+      );
+      final coordinator = DanmakuAutoLoadCoordinator(bindingCache: cache);
+      addTearDown(coordinator.dispose);
+      var bound = 0;
+      var fallback = 0;
+      final updates = <DanmakuAutoLoadUpdate>[];
+      final handle = coordinator.startLoad(
+        bindingKey: _key,
+        loadLocal: () async => DanmakuLocalLoadSnapshot.empty,
+        queryRemote: true,
+        fetchBoundRemote: (_, _) async {
+          bound++;
+          if (throws) throw TimeoutException('bound fetch');
+          return null;
+        },
+        autoMatchRemote: (_) async {
+          fallback++;
+          return _remoteSnap(9999);
+        },
+        onUpdate: updates.add,
+      );
+      await handle.completed;
+      expect(bound, 1);
+      expect(fallback, 0);
+      expect(cache.get(_key)?.episodeId, 7007);
+      expect(updates.every((u) => u.remoteSnapshot == null), isTrue);
+    });
+  }
+
   test('a manual binding saved mid-flight is not overwritten by auto-match',
       () async {
     final hub = _FakeTimerHub();
@@ -132,14 +166,8 @@ void main() {
     expect(persisted!.episodeId, 7007,
         reason: 'the manual binding must win over the late auto-match');
     expect(persisted.isManual, isTrue);
-    // The remote comments still reach the timeline; only persistence is fenced.
-    expect(
-      updates
-          .firstWhere((u) => u.phase == DanmakuAutoLoadPhase.remoteSupplemented)
-          .remoteSnapshot
-          ?.episodeId,
-      9999,
-    );
+    // A late pool must not be displayed or archived under the manual key.
+    expect(updates.every((u) => u.remoteSnapshot == null), isTrue);
     expect(hub.activeTimerCount, 0);
   });
 }

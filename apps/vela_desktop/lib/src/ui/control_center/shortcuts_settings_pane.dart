@@ -153,7 +153,7 @@ class _ShortcutEditorState extends State<_ShortcutEditor> {
     Color cardColor,
   ) {
     final pane = widget.pane;
-    const rowPadding = EdgeInsets.symmetric(horizontal: 14, vertical: 10);
+    const rowPadding = EdgeInsets.symmetric(horizontal: 16, vertical: 10);
     return ControlCenterPanelBody(
       children: [
         const ControlCenterSectionTitle(title: '操控偏好'),
@@ -185,7 +185,7 @@ class _ShortcutEditorState extends State<_ShortcutEditor> {
             ),
           ],
         ),
-        const SizedBox(height: 14),
+        const SizedBox(height: 28),
         ControlCenterSectionTitle(
           title: '快捷键绑定',
           trailing: ControlCenterActionButton(
@@ -227,7 +227,7 @@ class _ShortcutEditorState extends State<_ShortcutEditor> {
     children: [
       Text(
         action.displayLabel,
-        style: const TextStyle(color: Colors.white, fontSize: 12.5),
+        style: controlCenterTextTheme(context).titleSmall,
       ),
       Wrap(
         crossAxisAlignment: WrapCrossAlignment.center,

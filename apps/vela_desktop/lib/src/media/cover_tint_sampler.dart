@@ -5,11 +5,13 @@ import 'dart:ui' as ui;
 
 import 'package:vela_core/vela_core.dart';
 
+typedef CoverTintPalette = ({int? whole, int? left, int? right});
+
 final class _TintCacheEntry {
   const _TintCacheEntry(this.modifiedMs, this.tint);
 
   final int modifiedMs;
-  final int? tint;
+  final CoverTintPalette? tint;
 }
 
 /// Samples local cover files on demand. Each revision is cached independently.
@@ -18,7 +20,7 @@ class CoverTintSampler {
 
   final int capacity;
   final _cache = <String, _TintCacheEntry>{};
-  final _pending = <(String, int), Future<int?>>{};
+  final _pending = <(String, int), Future<CoverTintPalette?>>{};
   String? _mruPath;
 
   /// Extracts an ambient tint directly from straight RGBA pixels without disk I/O.
@@ -31,7 +33,9 @@ class CoverTintSampler {
     if (_mruPath == path) _mruPath = null;
   }
 
-  Future<int?> sample(File file) async {
+  Future<int?> sample(File file) async => (await samplePalette(file))?.whole;
+
+  Future<CoverTintPalette?> samplePalette(File file) async {
     final path = file.path;
     final FileStat stat;
     try {
@@ -81,7 +85,7 @@ class CoverTintSampler {
     });
   }
 
-  Future<int?> _decode(File file) async {
+  Future<CoverTintPalette?> _decode(File file) async {
     ui.ImmutableBuffer? buffer;
     ui.ImageDescriptor? descriptor;
     ui.Codec? codec;
@@ -101,11 +105,23 @@ class CoverTintSampler {
       image = (await codec.getNextFrame()).image;
       final data = await image.toByteData(format: ui.ImageByteFormat.rawStraightRgba);
       if (data == null) return null;
-      return extractMutedAmbientTintFromRgba(
-        data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
-        image.width,
-        image.height,
-      );
+      final pixels = data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
+      final w = image.width;
+      final h = image.height;
+      final whole = sampleRgba(pixels, w, h);
+      // Keep both halves from this same 24px decode. Neutral regions borrow
+      // the full artwork's tint instead of inventing a complementary hue.
+      int? region(int start, int end) {
+        final stride = (end - start) * 4;
+        if (stride == 0 || end - start == w) return whole;
+        final bytes = Uint8List(stride * h);
+        for (var y = 0; y < h; y++) {
+          bytes.setRange(y * stride, (y + 1) * stride, pixels, (y * w + start) * 4);
+        }
+        return sampleRgba(bytes, end - start, h) ?? whole;
+      }
+
+      return (whole: whole, left: region(0, w ~/ 2), right: region(w ~/ 2, w));
     } catch (_) {
       return null;
     } finally {

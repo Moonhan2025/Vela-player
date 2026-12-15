@@ -66,6 +66,11 @@ final class LocalScanResult {
   final String? errorCode;
 }
 
+// Throwing inside a catalog transaction rolls back its uncommitted writes.
+final class _ScanCancelled implements Exception {
+  const _ScanCancelled();
+}
+
 /// Resident background-Isolate incremental scanner for local multi-directory
 /// library endpoints.
 ///
@@ -99,13 +104,12 @@ class LocalLibraryScanner {
     const LocalLibraryScanProgress(),
   );
   final _affectedSeriesController = StreamController<List<String>>.broadcast();
-  final _endpointQueues = <String, Future<LocalScanResult>>{};
+  final _endpointQueues = <String, Future<void>>{};
   final _activeJobsByEndpoint = <String, int>{};
   final _activeJobEndpoints = <int, String>{};
   final _cancelledJobs = <int>{};
   final _worker = _LocalScanWorkerHost();
 
-  int _nextSessionSeq = 0;
   int _nextJobId = 1;
   bool _disposed = false;
   Future<void>? _disposing;
@@ -137,33 +141,43 @@ class LocalLibraryScanner {
         ArgumentError('Endpoint ${endpoint.endpointId} is not a local directory'),
       );
     }
-    final previous =
-        _endpointQueues[endpoint.endpointId] ?? Future<void>.value();
+    // Register synchronously, even while an earlier scan owns the endpoint.
+    // Cancellation only applies to jobs already submitted, never to a retry.
+    final jobId = _nextJobId++;
+    final scanSessionId =
+        'scan_${jobId}_${DateTime.now().microsecondsSinceEpoch}';
+    final endpointId = endpoint.endpointId;
+    _activeJobEndpoints[jobId] = endpointId;
+    final previous = _endpointQueues[endpointId] ?? Future<void>.value();
     final completer = Completer<LocalScanResult>();
-    final chained = previous.then((_) async {
+    late final Future<void> chained;
+    chained = previous.then((_) async {
       try {
         final result = await _runEndpointScan(
           endpoint,
+          jobId: jobId,
+          scanSessionId: scanSessionId,
           knownEndpoints: knownEndpoints,
         );
         completer.complete(result);
-        return result;
+      } on _ScanCancelled {
+        completer.complete(LocalScanResult(
+          endpointId: endpointId,
+          scanSessionId: scanSessionId,
+          completed: false,
+          cancelled: true,
+        ));
       } catch (error, stack) {
         completer.completeError(error, stack);
-        return LocalScanResult(
-          endpointId: endpoint.endpointId,
-          scanSessionId: 'failed',
-          completed: false,
-          cancelled: false,
-          errorCode: 'scan_failed',
-        );
+      } finally {
+        _activeJobEndpoints.remove(jobId);
+        _cancelledJobs.remove(jobId);
+        if (identical(_endpointQueues[endpointId], chained)) {
+          _endpointQueues.remove(endpointId);
+        }
       }
     });
-    _endpointQueues[endpoint.endpointId] = chained.whenComplete(() {
-      if (identical(_endpointQueues[endpoint.endpointId], chained)) {
-        _endpointQueues.remove(endpoint.endpointId);
-      }
-    });
+    _endpointQueues[endpointId] = chained;
     return completer.future;
   }
 
@@ -192,17 +206,19 @@ class LocalLibraryScanner {
   }
 
   Future<void> cancelEndpoint(String endpointId) async {
-    final jobId = _activeJobsByEndpoint[endpointId];
-    if (jobId == null) return;
-    _cancelledJobs.add(jobId);
-    _worker.cancelJob(jobId);
+    for (final entry in _activeJobEndpoints.entries) {
+      if (entry.value == endpointId) _cancelJob(entry.key);
+    }
   }
 
   Future<void> cancelAll() async {
-    for (final jobId in _activeJobsByEndpoint.values.toList(growable: false)) {
-      _cancelledJobs.add(jobId);
-      _worker.cancelJob(jobId);
+    for (final jobId in _activeJobEndpoints.keys) {
+      _cancelJob(jobId);
     }
+  }
+
+  void _cancelJob(int jobId) {
+    if (_cancelledJobs.add(jobId)) _worker.cancelJob(jobId);
   }
 
   Future<void> dispose() => _disposing ??= _dispose();
@@ -223,18 +239,25 @@ class LocalLibraryScanner {
 
   Future<LocalScanResult> _runEndpointScan(
     MediaSourceEndpoint endpoint, {
+    required int jobId,
+    required String scanSessionId,
     required Iterable<MediaSourceEndpoint> knownEndpoints,
   }) async {
-    final scanSessionId =
-        'scan_${++_nextSessionSeq}_${DateTime.now().microsecondsSinceEpoch}';
-    if (_disposed) {
-      return LocalScanResult(
-        endpointId: endpoint.endpointId,
-        scanSessionId: scanSessionId,
-        completed: false,
-        cancelled: true,
-      );
+    bool isCancelled() => _disposed || _cancelledJobs.contains(jobId);
+    void checkCancelled() {
+      if (isCancelled()) throw const _ScanCancelled();
     }
+
+    // Recheck after waiting for the repository queue and before commit.
+    Future<T> transaction<T>(Future<T> Function(LibraryCatalogTransaction) write) =>
+        repository.catalogTransaction((tx) async {
+          checkCancelled();
+          final result = await write(tx);
+          checkCancelled();
+          return result;
+        });
+
+    checkCancelled();
     if (!endpoint.enabled) {
       return LocalScanResult(
         endpointId: endpoint.endpointId,
@@ -250,8 +273,9 @@ class LocalLibraryScanner {
     final maintenance = repository;
     if (maintenance is LocalLibraryMaintenance) {
       await (maintenance as LocalLibraryMaintenance).reclassifyLocalLibrary(force: true);
+      checkCancelled();
     }
-    final snapshotState = await repository.catalogTransaction((tx) async {
+    final snapshotState = await transaction((tx) async {
       final dbEndpoints = await tx.endpoints();
       final byId = <String, MediaSourceEndpoint>{
         for (final ep in dbEndpoints) ep.endpointId: ep,
@@ -259,6 +283,7 @@ class LocalLibraryScanner {
         endpoint.endpointId: endpoint,
       };
       if (!dbEndpoints.any((e) => e.endpointId == endpoint.endpointId)) {
+        checkCancelled();
         await tx.putEndpoint(endpoint);
       }
       final existingRefs = (await tx.sourceItems())
@@ -278,6 +303,7 @@ class LocalLibraryScanner {
       );
     });
 
+    checkCancelled();
     final ownershipMap = resolveLocalRootOwnership(snapshotState.allEndpoints);
     final ownership = ownershipMap[endpoint.endpointId];
     if (ownership == null) {
@@ -301,13 +327,14 @@ class LocalLibraryScanner {
     if (!ownership.ownsRoot) {
       // Another enabled endpoint with the identical root wins deterministically;
       // prune any superseded rows here so neither marks the other's files missing.
-      await repository.catalogTransaction((tx) async {
+      await transaction((tx) async {
         for (final ref in existingById.values) {
           final loc = ref.locator;
           if (loc != null && ownership.isDelegatedToOther(localPathKey(loc))) {
             await tx.removeSourceItem(ref.key);
           }
         }
+        checkCancelled();
         await tx.finishScan(
           LibraryScanCompletion(
             endpointId: endpoint.endpointId,
@@ -326,9 +353,7 @@ class LocalLibraryScanner {
       );
     }
 
-    final jobId = _nextJobId++;
     _activeJobsByEndpoint[endpoint.endpointId] = jobId;
-    _activeJobEndpoints[jobId] = endpoint.endpointId;
     _updateProgress(
       LocalLibraryScanProgress(
         isScanning: true,
@@ -348,6 +373,19 @@ class LocalLibraryScanner {
     var rootUnavailable = false;
     String? errorCode;
 
+    LocalScanResult incompleteResult() => LocalScanResult(
+      endpointId: endpoint.endpointId,
+      scanSessionId: scanSessionId,
+      completed: false,
+      cancelled: cancelled,
+      rootUnavailable: rootUnavailable,
+      scannedFiles: scannedFiles,
+      addedOrUpdatedFiles: addedOrUpdated,
+      skippedUnchangedFiles: skippedUnchanged,
+      affectedSeriesIds: List<String>.unmodifiable(allAffectedSeries),
+      errorCode: errorCode,
+    );
+
     try {
       final jobStream = _worker.runScanJob(
         _ScanJobRequest(
@@ -358,10 +396,11 @@ class LocalLibraryScanner {
           batchSize: _batchSize,
           batchDelayMs: workerBatchDelay?.inMilliseconds ?? 0,
         ),
+        checkCancelled: checkCancelled,
       );
 
       await for (final event in jobStream) {
-        if (_disposed || _cancelledJobs.contains(jobId)) {
+        if (isCancelled()) {
           cancelled = true;
           _worker.cancelJob(jobId);
           break;
@@ -369,10 +408,9 @@ class LocalLibraryScanner {
         switch (event) {
           case _ScanBatchMsg():
             if (event.entries.isEmpty) continue;
-            batchCount++;
-            scannedFiles = event.scannedFiles;
             final batchAffected = <String>{};
-            await repository.catalogTransaction((tx) async {
+            var batchSkipped = 0;
+            await transaction((tx) async {
               final batchItems = <LibraryScanItem>[];
               final newSeries = <LibrarySeriesRecord>[];
               final now = DateTime.now().toUtc();
@@ -403,7 +441,7 @@ class LocalLibraryScanner {
                     existingRef.locator == dto.locator;
 
                 if (isUnchanged) {
-                  skippedUnchanged++;
+                  batchSkipped++;
                   // Stamp last_seen_scan_id without re-parsing or touching
                   // library_episodes / library_series metadata.
                   batchItems.add((
@@ -421,7 +459,6 @@ class LocalLibraryScanner {
                   continue;
                 }
 
-                addedOrUpdated++;
                 final effectiveSeriesId =
                     existingRef?.seriesCanonicalId ?? dto.seriesCanonicalId;
                 final effectiveEpisodeKey =
@@ -449,6 +486,10 @@ class LocalLibraryScanner {
                   seriesCanonicalId: effectiveSeriesId,
                   episodeKey: effectiveEpisodeKey,
                 );
+                final chapter = effectiveSeriesId.startsWith('local_series_arc_')
+                    ? RegExp(r'^s(\d+)e(\d+)$').firstMatch(effectiveEpisodeKey) : null;
+                final season = chapter == null ? dto.seasonNumber : int.parse(chapter[1]!);
+                final number = chapter == null ? dto.episodeNumber : int.parse(chapter[2]!);
                 final facts = SourceItemFacts(
                   sourceKey: key,
                   availability: SourceItemAvailability.available,
@@ -457,15 +498,15 @@ class LocalLibraryScanner {
                   fileSizeBytes: dto.sizeBytes,
                   modifiedAt: modifiedUtc,
                   directPlay: true,
-                  seasonNumber: dto.seasonNumber,
-                  episodeNumber: dto.episodeNumber,
+                  seasonNumber: season,
+                  episodeNumber: number,
                 );
                 final patch = _buildSafeMetadataPatch(
                   seriesCanonicalId: effectiveSeriesId,
                   episodeKey: effectiveEpisodeKey,
                   title: dto.episodeTitle,
-                  seasonNumber: dto.seasonNumber,
-                  episodeNumber: dto.episodeNumber,
+                  seasonNumber: season,
+                  episodeNumber: number,
                 );
 
                 batchItems.add((item: itemRef, facts: facts, metadata: patch));
@@ -473,12 +514,13 @@ class LocalLibraryScanner {
                   effectiveSeriesId,
                 );
                 batchAffected.add(resolvedSeriesId);
-                allAffectedSeries.add(resolvedSeriesId);
               }
 
               for (final series in newSeries) {
+                checkCancelled();
                 await tx.putSeries(series);
               }
+              checkCancelled();
               await tx.applyScanBatch(
                 LibraryScanBatch(
                   endpointId: endpoint.endpointId,
@@ -488,7 +530,12 @@ class LocalLibraryScanner {
               );
             });
 
+            batchCount++;
+            scannedFiles = event.scannedFiles;
+            skippedUnchanged += batchSkipped;
+            addedOrUpdated += event.entries.length - batchSkipped;
             if (batchAffected.isNotEmpty) {
+              allAffectedSeries.addAll(batchAffected);
               _emitAffectedSeries(batchAffected.toList(growable: false));
             }
             _updateProgress(
@@ -507,13 +554,13 @@ class LocalLibraryScanner {
             if (event.totalFiles > scannedFiles) {
               scannedFiles = event.totalFiles;
             }
-            cancelled = event.cancelled || _cancelledJobs.contains(jobId);
+            cancelled = event.cancelled || isCancelled();
             rootUnavailable = event.rootUnavailable;
             errorCode = event.errorCode;
         }
       }
 
-      if (_disposed || _cancelledJobs.contains(jobId)) {
+      if (isCancelled()) {
         cancelled = true;
       }
 
@@ -527,22 +574,11 @@ class LocalLibraryScanner {
             cancelled: cancelled,
           ),
         );
-        return LocalScanResult(
-          endpointId: endpoint.endpointId,
-          scanSessionId: scanSessionId,
-          completed: false,
-          cancelled: cancelled,
-          rootUnavailable: rootUnavailable,
-          scannedFiles: scannedFiles,
-          addedOrUpdatedFiles: addedOrUpdated,
-          skippedUnchangedFiles: skippedUnchanged,
-          affectedSeriesIds: List<String>.unmodifiable(allAffectedSeries),
-          errorCode: errorCode,
-        );
+        return incompleteResult();
       }
 
       final missingAffected = <String>{};
-      await repository.catalogTransaction((tx) async {
+      await transaction((tx) async {
         for (final ref in existingById.values) {
           if (seenProviderItemIds.contains(ref.providerItemId)) continue;
           final loc = ref.locator;
@@ -559,10 +595,10 @@ class LocalLibraryScanner {
                 ref.seriesCanonicalId!,
               );
               missingAffected.add(resolvedId);
-              allAffectedSeries.add(resolvedId);
             }
           }
         }
+        checkCancelled();
         await tx.finishScan(
           LibraryScanCompletion(
             endpointId: endpoint.endpointId,
@@ -575,6 +611,7 @@ class LocalLibraryScanner {
       });
 
       if (missingAffected.isNotEmpty) {
+        allAffectedSeries.addAll(missingAffected);
         _emitAffectedSeries(missingAffected.toList(growable: false));
       }
 
@@ -589,10 +626,12 @@ class LocalLibraryScanner {
         markedMissingFiles: markedMissing,
         affectedSeriesIds: List<String>.unmodifiable(allAffectedSeries),
       );
+    } on _ScanCancelled {
+      cancelled = true;
+      markedMissing = 0;
+      return incompleteResult();
     } finally {
       _activeJobsByEndpoint.remove(endpoint.endpointId);
-      _activeJobEndpoints.remove(jobId);
-      _cancelledJobs.remove(jobId);
       _updateProgress(
         LocalLibraryScanProgress(
           isScanning: _activeJobsByEndpoint.isNotEmpty,
@@ -775,10 +814,21 @@ final class _LocalScanWorkerHost {
 
   bool get isRunning => _commandPort != null && !_disposed;
 
-  Stream<_WorkerEvent> runScanJob(_ScanJobRequest request) async* {
+  Stream<_WorkerEvent> runScanJob(
+    _ScanJobRequest request, {
+    required void Function() checkCancelled,
+  }) async* {
+    // The async generator starts after progress listeners have had a chance
+    // to cancel, and before there is a controller for cancelJob to close.
+    checkCancelled();
     final controller = StreamController<_WorkerEvent>();
     _jobControllers[request.jobId] = controller;
     final port = await _ensureWorker();
+    if (controller.isClosed) {
+      // Cancellation or worker loss while waiting for the handshake.
+      yield* controller.stream;
+      return;
+    }
     if (port == null || _disposed) {
       _jobControllers.remove(request.jobId);
       yield _ScanCompletedMsg(
@@ -789,7 +839,7 @@ final class _LocalScanWorkerHost {
         totalDirs: 0,
         errorCode: 'worker_unavailable',
       );
-      await controller.close();
+      unawaited(controller.close());
       return;
     }
     port.send(request);
@@ -797,9 +847,9 @@ final class _LocalScanWorkerHost {
   }
 
   void cancelJob(int jobId) {
-    _commandPort?.send(_CancelJobRequest(jobId));
     final controller = _jobControllers.remove(jobId);
     if (controller != null && !controller.isClosed) {
+      _commandPort?.send(_CancelJobRequest(jobId));
       controller.add(
         _ScanCompletedMsg(
           jobId,

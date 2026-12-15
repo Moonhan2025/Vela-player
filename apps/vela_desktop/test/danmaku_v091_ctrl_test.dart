@@ -816,7 +816,7 @@ class _RecordingDanmakuPipeline extends VelaDanmakuPipeline {
   }
 
   @override
-  Future<DanmakuLoadResult> applyRemoteComments({
+  Future<DanmakuLoadResult> applyRemoteArchiveComments({
     required String episodeKey,
     required List<DanmakuComment> comments,
     required String label,
@@ -826,9 +826,21 @@ class _RecordingDanmakuPipeline extends VelaDanmakuPipeline {
     int? bangumiId,
     String? bangumiTitle,
     String sourceId = 'danmu_api',
+    String? mediaCanonicalId,
+    DanmakuVersionFence? expectedFence,
+    String? platformId,
+    String? canonicalTargetKey,
+    bool persistToArchive = true,
+    bool manualBinding = false,
   }) {
     applyRemoteCount++;
-    return super.applyRemoteComments(
+    return super.applyRemoteArchiveComments(
+      mediaCanonicalId: mediaCanonicalId,
+      expectedFence: expectedFence,
+      platformId: platformId,
+      canonicalTargetKey: canonicalTargetKey,
+      persistToArchive: persistToArchive,
+      manualBinding: manualBinding,
       episodeKey: episodeKey,
       comments: comments,
       label: label,

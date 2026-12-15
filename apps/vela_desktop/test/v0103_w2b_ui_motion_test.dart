@@ -43,9 +43,7 @@ void main() {
         MaterialApp(
           home: Scaffold(
             body: AboutVelaPane(
-              onCheckUpdates: () {},
               onShowChangelog: () {},
-              onOpenUpdateSettings: () {},
               onOpenDiagnostics: () {},
               onOpenLink: (_) {},
             ),
@@ -220,16 +218,18 @@ void main() {
       );
       await tester.pumpAndSettle();
 
+      await tester.tap(find.byKey(const ValueKey('control-center-nav-startup')));
+      await tester.pumpAndSettle();
       final lowMemSwitch = find.byKey(const ValueKey('playback-low-memory-mode'));
       final subReduceMotion =
           find.byKey(const ValueKey('playback-low-memory-reduce-motion'));
       expect(lowMemSwitch, findsOneWidget);
       expect(subReduceMotion, findsNothing);
 
-      final playbackPaneFinder =
-          find.byKey(const ValueKey('control-center-playback-pane'));
+      final startupPaneFinder =
+          find.byKey(const ValueKey('control-center-startup-pane'));
       expect(
-        VelaAppearanceScope.of(tester.element(playbackPaneFinder)).reduceMotion,
+        VelaAppearanceScope.of(tester.element(startupPaneFinder)).reduceMotion,
         isFalse,
       );
 
@@ -244,7 +244,7 @@ void main() {
       );
       expect(subReduceMotion, findsOneWidget);
       expect(
-        VelaAppearanceScope.of(tester.element(playbackPaneFinder)).reduceMotion,
+        VelaAppearanceScope.of(tester.element(startupPaneFinder)).reduceMotion,
         isTrue,
       );
 
@@ -258,7 +258,7 @@ void main() {
         isFalse,
       );
       expect(
-        VelaAppearanceScope.of(tester.element(playbackPaneFinder)).reduceMotion,
+        VelaAppearanceScope.of(tester.element(startupPaneFinder)).reduceMotion,
         isFalse,
       );
     });
@@ -638,9 +638,6 @@ class _FakeUpdateController extends Fake implements VelaSelfUpdateController {
 
   @override
   VelaReleaseInfo? get release => null;
-
-  @override
-  bool get needsLocalConfirmation => false;
 
   @override
   Future<void> load() async {}

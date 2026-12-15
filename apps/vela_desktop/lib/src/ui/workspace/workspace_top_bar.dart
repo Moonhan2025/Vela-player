@@ -27,6 +27,8 @@ class WorkspaceTopBar extends StatefulWidget {
     this.isFullscreen = false,
     this.showWindowControls = true,
     this.minimalHideTopBar = false,
+    this.brandTarget,
+    this.hideBrand = false,
   });
 
   static const double barHeight = 48.0;
@@ -45,6 +47,8 @@ class WorkspaceTopBar extends StatefulWidget {
   final bool isFullscreen;
   final bool showWindowControls;
   final bool minimalHideTopBar;
+  final GlobalKey? brandTarget;
+  final bool hideBrand;
 
   @override
   State<WorkspaceTopBar> createState() => _WorkspaceTopBarState();
@@ -65,6 +69,11 @@ class _WorkspaceTopBarState extends State<WorkspaceTopBar> {
   Widget build(BuildContext context) {
     final tokens = VelaAppearanceScope.of(context);
     final barVisible = !widget.minimalHideTopBar || _hoveringBar;
+    final reduced = tokens.reduceMotion || MediaQuery.disableAnimationsOf(context);
+    final unit = MediaQuery.textScalerOf(context).scale(14);
+    double width(WorkspaceTab tab) => unit * tab.label.length;
+    final left = WorkspaceTab.values.take(widget.activeTab.index)
+        .fold<double>(14, (x, tab) => x + width(tab) + 32);
 
     final bar = DecoratedBox(
       key: const ValueKey<String>('workspace-top-bar-surface'),
@@ -79,7 +88,8 @@ class _WorkspaceTopBarState extends State<WorkspaceTopBar> {
         child: Row(
           children: <Widget>[
             const SizedBox(width: 16),
-            const VelaBrandMark(size: 24),
+            Opacity(key: widget.brandTarget, opacity: widget.hideBrand ? 0 : 1,
+                child: const VelaBrandMark(size: 24)),
             const SizedBox(width: 10),
             const Text(
               'Vela',
@@ -91,15 +101,27 @@ class _WorkspaceTopBarState extends State<WorkspaceTopBar> {
               ),
             ),
             const SizedBox(width: 24),
-            for (final tab in WorkspaceTab.values) ...<Widget>[
-              _WorkspaceTopTab(
-                tab: tab,
-                selected: widget.activeTab == tab,
-                accentColor: tokens.accentColor,
-                onTap: () => widget.onTabSelected(tab),
+            Stack(children: [
+              Row(mainAxisSize: MainAxisSize.min, children: [
+                for (final tab in WorkspaceTab.values) ...[
+                  SizedBox(width: width(tab) + 28, child: _WorkspaceTopTab(
+                    tab: tab, selected: widget.activeTab == tab,
+                    onTap: () => widget.onTabSelected(tab),
+                  )),
+                  const SizedBox(width: 4),
+                ],
+              ]),
+              AnimatedPositioned(
+                duration: Duration(milliseconds: reduced ? 0 : 240),
+                curve: Curves.easeOutCubic,
+                left: left, bottom: 0, width: width(widget.activeTab), height: 2,
+                child: IgnorePointer(child: DecoratedBox(
+                  key: ValueKey('workspace-tab-underline-${widget.activeTab.name}'),
+                  decoration: BoxDecoration(color: tokens.accentColor,
+                    borderRadius: const BorderRadius.vertical(top: Radius.circular(2))),
+                )),
               ),
-              const SizedBox(width: 4),
-            ],
+            ]),
             Expanded(
               child: Stack(
                 alignment: Alignment.center,
@@ -128,15 +150,22 @@ class _WorkspaceTopBarState extends State<WorkspaceTopBar> {
             ),
             _OutlinedImportButton(onTap: widget.onImportTap),
             const SizedBox(width: 8),
-            VelaInteractiveIconButton(
-              key: const ValueKey<String>('workspace-top-bar-settings-button'),
-              icon: Icons.settings_outlined,
-              iconSize: 18,
-              color: Colors.white70,
-              rotateOnHoverDegrees: -45,
-              tooltip: '设置与控制中心',
-              tooltipPreferBelow: true,
-              onTap: widget.onOpenSettings ?? () {},
+            VelaFocusableButton(
+              label: '设置与控制中心',
+              onActivate: widget.onOpenSettings,
+              child: ExcludeSemantics(
+                child: VelaInteractiveIconButton(
+                  key: const ValueKey<String>('workspace-top-bar-settings-button'),
+                  icon: Icons.settings_outlined,
+                  iconSize: 18,
+                  color: Colors.white70,
+                  rotateOnHoverDegrees: -45,
+                  tooltip: '设置与控制中心',
+                  tooltipPreferBelow: true,
+                  enabled: widget.onOpenSettings != null,
+                  onTap: widget.onOpenSettings ?? () {},
+                ),
+              ),
             ),
             if (widget.showWindowControls) ...<Widget>[
               const SizedBox(width: 4),
@@ -192,13 +221,11 @@ class _WorkspaceTopTab extends StatefulWidget {
   const _WorkspaceTopTab({
     required this.tab,
     required this.selected,
-    required this.accentColor,
     required this.onTap,
   });
 
   final WorkspaceTab tab;
   final bool selected;
-  final Color accentColor;
   final VoidCallback onTap;
 
   @override
@@ -210,49 +237,30 @@ class _WorkspaceTopTabState extends State<_WorkspaceTopTab> {
 
   @override
   Widget build(BuildContext context) {
-    return MouseRegion(
-      cursor: SystemMouseCursors.click,
-      onEnter: (_) => setState(() => _hovered = true),
-      onExit: (_) => setState(() => _hovered = false),
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: widget.onTap,
-        child: SizedBox(
-          height: WorkspaceTopBar.barHeight,
-          child: Stack(
-            alignment: Alignment.center,
-            children: <Widget>[
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 14),
-                child: Text(
-                  widget.tab.label,
-                  style: TextStyle(
-                    color: widget.selected
-                        ? Colors.white
-                        : (_hovered ? Colors.white : Colors.white60),
-                    fontSize: 13.5,
-                    fontWeight:
-                        widget.selected ? FontWeight.w700 : FontWeight.w500,
-                  ),
+    return VelaFocusableButton(
+      onActivate: widget.onTap,
+      selected: widget.selected,
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        onEnter: (_) => setState(() => _hovered = true),
+        onExit: (_) => setState(() => _hovered = false),
+        child: GestureDetector(
+          excludeFromSemantics: true,
+          behavior: HitTestBehavior.opaque,
+          onTap: widget.onTap,
+          child: SizedBox(
+            height: WorkspaceTopBar.barHeight,
+            child: Center(
+              child: AnimatedDefaultTextStyle(
+                duration: Duration(milliseconds: VelaAppearanceScope.of(context).reduceMotion ||
+                    MediaQuery.disableAnimationsOf(context) ? 0 : 160),
+                style: TextStyle(
+                  color: widget.selected || _hovered ? Colors.white : Colors.white60,
+                  fontSize: 13.5, fontWeight: widget.selected ? FontWeight.w700 : FontWeight.w500,
                 ),
+                child: Text(widget.tab.label, maxLines: 1, softWrap: false),
               ),
-              if (widget.selected)
-                Positioned(
-                  left: 14,
-                  right: 14,
-                  bottom: 0,
-                  child: Container(
-                    key: ValueKey<String>('workspace-tab-underline-${widget.tab.name}'),
-                    height: 2,
-                    decoration: BoxDecoration(
-                      color: widget.accentColor,
-                      borderRadius: const BorderRadius.vertical(
-                        top: Radius.circular(2),
-                      ),
-                    ),
-                  ),
-                ),
-            ],
+            ),
           ),
         ),
       ),
@@ -271,17 +279,19 @@ class _WorkspaceSearchTrigger extends StatefulWidget {
 }
 
 class _WorkspaceSearchTriggerState extends State<_WorkspaceSearchTrigger> {
+  static const _label = '搜索番剧、片源或命令';
   bool _hovered = false;
 
   @override
   Widget build(BuildContext context) {
     final tokens = VelaAppearanceScope.of(context);
-    return MouseRegion(
+    final button = MouseRegion(
       cursor: SystemMouseCursors.click,
       onEnter: (_) => setState(() => _hovered = true),
       onExit: (_) => setState(() => _hovered = false),
       child: GestureDetector(
         key: const ValueKey<String>('workspace-top-bar-search-trigger'),
+        excludeFromSemantics: true,
         behavior: HitTestBehavior.opaque,
         onTap: widget.onTap,
         child: DecoratedBox(
@@ -310,7 +320,7 @@ class _WorkspaceSearchTriggerState extends State<_WorkspaceSearchTrigger> {
                   const SizedBox(width: 8),
                   const Expanded(
                     child: Text(
-                      '搜索番剧、片源或命令',
+                      _label,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
@@ -345,6 +355,11 @@ class _WorkspaceSearchTriggerState extends State<_WorkspaceSearchTrigger> {
         ),
       ),
     );
+    return VelaFocusableButton(
+      label: _label,
+      onActivate: widget.onTap,
+      child: Semantics(hint: 'Ctrl+K', excludeSemantics: true, child: button),
+    );
   }
 }
 
@@ -363,12 +378,13 @@ class _OutlinedImportButtonState extends State<_OutlinedImportButton> {
   @override
   Widget build(BuildContext context) {
     final tokens = VelaAppearanceScope.of(context);
-    return MouseRegion(
+    final button = MouseRegion(
       cursor: SystemMouseCursors.click,
       onEnter: (_) => setState(() => _hovered = true),
       onExit: (_) => setState(() => _hovered = false),
       child: GestureDetector(
         key: const ValueKey<String>('workspace-top-bar-import-button'),
+        excludeFromSemantics: true,
         behavior: HitTestBehavior.opaque,
         onTap: widget.onTap,
         child: DecoratedBox(
@@ -403,6 +419,11 @@ class _OutlinedImportButtonState extends State<_OutlinedImportButton> {
           ),
         ),
       ),
+    );
+    return VelaFocusableButton(
+      label: '导入',
+      onActivate: widget.onTap,
+      child: ExcludeSemantics(child: button),
     );
   }
 }
@@ -441,7 +462,7 @@ class _Win11WindowButtonState extends State<_Win11WindowButton> {
   @override
   Widget build(BuildContext context) {
     final scale = _pressed ? 0.90 : (_hovered ? 1.08 : 1.0);
-    return VelaTooltip(
+    final button = VelaTooltip(
       message: widget.tooltip,
       preferBelow: true,
       waitDuration: const Duration(milliseconds: 400),
@@ -453,6 +474,7 @@ class _Win11WindowButtonState extends State<_Win11WindowButton> {
           _pressed = false;
         }),
         child: GestureDetector(
+          excludeFromSemantics: true,
           behavior: HitTestBehavior.opaque,
           onTapDown: (_) => setState(() => _pressed = true),
           onTapCancel: () => setState(() => _pressed = false),
@@ -480,6 +502,11 @@ class _Win11WindowButtonState extends State<_Win11WindowButton> {
           ),
         ),
       ),
+    );
+    return VelaFocusableButton(
+      label: widget.tooltip,
+      onActivate: widget.onTap,
+      child: ExcludeSemantics(child: button),
     );
   }
 }

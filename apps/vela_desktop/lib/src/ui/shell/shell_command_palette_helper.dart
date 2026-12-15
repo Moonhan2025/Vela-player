@@ -115,7 +115,7 @@ List<CommandPaletteEntry> buildShellCommandPaletteEntries(
         id: 'section:${section.name}',
         kind: CommandPaletteEntryKind.controlCenterSection,
         title: '设置 · ${section.label}',
-        keywords: [section.label],
+        keywords: [section.label, ...section.keywords.split(' ')],
       ),
   ];
 }

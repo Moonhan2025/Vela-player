@@ -104,6 +104,19 @@ class _DanmakuSettingsPopoverState extends State<_DanmakuSettingsPopover> {
     text: widget.controller.danmakuFilterConfig.blockedKeywords.join(', '),
   );
   bool _showAdvanced = false;
+  bool _refreshing = false;
+
+  Future<void> _refreshSources() async {
+    if (_refreshing) return;
+    setState(() => _refreshing = true);
+    try {
+      await _ctrl.danmakuSessionCoordinator.refreshCurrentDanmaku(
+        reconsiderSparsePool: true,
+      );
+    } finally {
+      if (mounted) setState(() => _refreshing = false);
+    }
+  }
 
   static const Map<String, String> _fontOptions = <String, String>{
     '黑体': 'Microsoft YaHei',
@@ -517,6 +530,26 @@ class _DanmakuSettingsPopoverState extends State<_DanmakuSettingsPopover> {
 
   Widget _buildAdvancedPage() {
     final stroke = _ctrl.danmakuStrokeStyle;
+    const supplement = VelaDanmakuPipeline.supplementalSourceId;
+    final sources = _ctrl.danmakuSources;
+    bool isRemote(DanmakuSourceInfo source) =>
+        source.sourceId == 'danmu_api' || source.sourceId == supplement;
+    final remote = sources.where(isRemote).toList();
+    final active = remote.where((s) => s.enabled && s.commentCount > 0).length;
+    final alignment = _ctrl.danmakuAlignmentResults[supplement];
+    final pending = remote.any((s) => s.sourceId == supplement && !s.enabled) &&
+        (alignment == null ||
+            alignment.reason != null ||
+            (!_ctrl.danmakuFilterConfig.autoAlignEnabled && alignment.suggestedOffsetMs != 0));
+    String sourceTitle(DanmakuSourceInfo source) {
+      final provider = switch (source.sourceId) {
+        'danmu_api' => '主源',
+        VelaDanmakuPipeline.supplementalSourceId => '补充源',
+        _ => source.providerName,
+      };
+      return '$provider · ${source.label}';
+    }
+
     final fontValue = _fontOptions.containsValue(_ctrl.danmakuFontFamily)
         ? _ctrl.danmakuFontFamily
         : _fontOptions.values.first;
@@ -654,9 +687,27 @@ class _DanmakuSettingsPopoverState extends State<_DanmakuSettingsPopover> {
           child: const Text('恢复默认设置', style: TextStyle(fontSize: 12)),
         ),
         const Divider(color: Colors.white12, height: 20),
-        const Text(
-          '弹幕源配置',
-          style: TextStyle(color: Colors.white70, fontSize: 12),
+        Row(
+          children: [
+            const Text(
+              '弹幕源配置',
+              style: TextStyle(color: Colors.white70, fontSize: 12),
+            ),
+            const Spacer(),
+            if (remote.any((s) => s.sourceId == 'danmu_api' && s.enabled))
+              IconButton(
+                tooltip: '重新获取弹幕',
+                visualDensity: VisualDensity.compact,
+                iconSize: 17,
+                onPressed: _refreshing ? null : _refreshSources,
+                icon: _refreshing
+                    ? const SizedBox.square(
+                        dimension: 14,
+                        child: CircularProgressIndicator(strokeWidth: 1.5),
+                      )
+                    : const Icon(Icons.refresh_rounded, color: Colors.white70),
+              ),
+          ],
         ),
         const SizedBox(height: 4),
         Row(
@@ -683,8 +734,16 @@ class _DanmakuSettingsPopoverState extends State<_DanmakuSettingsPopover> {
               style: TextStyle(color: Colors.white38, fontSize: 11),
             ),
           )
-        else
-          for (final source in _ctrl.danmakuSources)
+        else ...[
+          if (remote.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 6),
+              child: Text(
+                'Vela 聚合弹幕 · ${active > 1 ? '已融合 $active 个来源' : '已启用 $active 个来源'}',
+                style: const TextStyle(color: Colors.white, fontSize: 12),
+              ),
+            ),
+          for (final source in [...remote, ...sources.where((s) => !isRemote(s))])
             Container(
               margin: const EdgeInsets.only(bottom: 6),
               padding: const EdgeInsets.all(8),
@@ -708,15 +767,32 @@ class _DanmakuSettingsPopoverState extends State<_DanmakuSettingsPopover> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: <Widget>[
-                        Text(
-                          '${source.providerName} · ${source.label}',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 11.5,
+                        Tooltip(
+                          message: sourceTitle(source),
+                          child: Text(
+                            sourceTitle(source),
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 11.5,
+                            ),
                           ),
                         ),
+                        if (source.sourceId == supplement)
+                          Text(
+                            pending
+                                ? '时间轴待确认，未启用。核对后勾选或搜索绑定'
+                                : !source.enabled
+                                    ? '未启用'
+                                    : alignment?.autoApplied == true
+                                        ? '时间轴已自动对齐'
+                                        : '已启用，请核对时间轴',
+                            style: TextStyle(
+                              color: pending ? const Color(0xFFFFCF86) : Colors.white70,
+                              fontSize: 10.5,
+                            ),
+                          ),
                         Text(
                           '${source.commentCount} 条 · 偏移 ${(source.offset.inMilliseconds / 1000).toStringAsFixed(1)}s',
                           style: const TextStyle(
@@ -728,6 +804,8 @@ class _DanmakuSettingsPopoverState extends State<_DanmakuSettingsPopover> {
                     ),
                   ),
                   IconButton(
+                    visualDensity: VisualDensity.compact,
+                    tooltip: '提前 0.5 秒',
                     icon: const Icon(
                       Icons.remove,
                       size: 14,
@@ -741,6 +819,8 @@ class _DanmakuSettingsPopoverState extends State<_DanmakuSettingsPopover> {
                     ),
                   ),
                   IconButton(
+                    visualDensity: VisualDensity.compact,
+                    tooltip: '延后 0.5 秒',
                     icon: const Icon(
                       Icons.add,
                       size: 14,
@@ -756,6 +836,7 @@ class _DanmakuSettingsPopoverState extends State<_DanmakuSettingsPopover> {
                 ],
               ),
             ),
+        ],
       ],
     );
   }

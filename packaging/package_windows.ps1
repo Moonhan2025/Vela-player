@@ -101,8 +101,8 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-# Release channel label used in artifact names (m5 / 0.9.0).
-$channel = 'm5'
+# Match the release SemVer in app_version.dart for both Windows artifacts.
+$channel = '1.0.0'
 
 # Scheme 1A extractor lock: 7-Zip (r) 26.06 (x64), official LZMA SDK
 # lzma2606.7z -> bin/x64/7zr.exe. Both values are verified before the binary is
@@ -501,7 +501,8 @@ Modifications applied by `sidecars/danmu-api/apply_portable_hardening.ps1`
 1. `danmu_api/utils/server-listen-util.js` - bind to 127.0.0.1 by default
    (`DANMU_API_HOST` can still opt into `::` / `0.0.0.0`).
 2. `danmu_api/server.js` - the unauthenticated 5321 URL forwarder only starts
-   when `PROXY_URL` or `DANMU_API_ENABLE_PROXY=1` is set.
+   when `DANMU_API_ENABLE_PROXY=1` is explicitly set. `PROXY_URL` alone
+   does not start it.
 3. `danmu_api/apis/dandan-api.js` - per-source 6s deadline
    (`DANMU_API_SOURCE_TIMEOUT_MS`) plus a 10 minute breaker after two
    consecutive failures.
@@ -512,6 +513,14 @@ Modifications applied by `sidecars/danmu-api/apply_portable_hardening.ps1`
    esbuild is used for the forward-widget build. @dan-uni/dan-any (LGPL-3.0)
    is retained for its `pure` and `adapters` entry points, which skip its
    drizzle-orm and @electric-sql/pglite database stack.
+6. M3 outbound proxy selection uses `VELA_OUTBOUND_PROXY_URL` independently
+   of the forwarder. The HTTP adapter checks direct URLs and redirect hops
+   against the allowlist and SSRF rules. HTTP, HTTPS and SOCKS5H use remote
+   DNS while direct and SOCKS5 routes perform local DNS checks. Forbidden
+   hosts and literal addresses remain blocked.
+7. Management routes under `/_vela/admin/` require a loopback client and
+   the `x-vela-admin-token` header matching `VELA_ADMIN_TOKEN`. Log filtering
+   redacts the management token, proxy credentials and direct URLs.
 
 Per AGPL-3.0 section 5, the complete corresponding source of this modified
 sidecar is included in this folder; the license text is `danmu_api/LICENSE`.
@@ -535,6 +544,7 @@ fork of the AGPL-3.0 project https://github.com/huangxd-/danmu_api.
 '@
 
     $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    $modifications += "`nModified during packaging on $([DateTime]::UtcNow.ToString('yyyy-MM-dd')) UTC.`n"
     [System.IO.File]::WriteAllText((Join-Path $sidecarDir 'VELA-MODIFICATIONS.md'), $modifications, $utf8NoBom)
     [System.IO.File]::WriteAllText((Join-Path $sidecarDir 'VELA-AGPL-NOTICE.txt'), $agplNotice, $utf8NoBom)
     Write-Step 'wrote danmu_api/VELA-MODIFICATIONS.md + VELA-AGPL-NOTICE.txt'
@@ -561,6 +571,15 @@ function Assert-RunnerPayload {
     $entry = $assets.'native-assets'.windows_x64.'package:sqlite3/src/ffi/libsqlite3.g.dart'
     if ($entry.Count -ne 2 -or $entry[0] -cne 'absolute' -or $entry[1] -cne 'sqlite3.dll') {
         throw 'Invalid SQLite mapping in NativeAssetsManifest.json'
+    }
+    # Scan the runner and AOT image, including unaligned UTF-16LE strings.
+    # Do not print the matching string or the local build account.
+    foreach ($binary in 'data/app.so', 'vela_desktop.exe') {
+        $bytes = [IO.File]::ReadAllBytes((Join-Path $Root $binary))
+        $image = [Text.Encoding]::ASCII.GetString($bytes).Replace("`0", '')
+        if ($image -match '(?i)(?:[a-z](?::|%3a)|file:)(?:[\\/]|%2f|%5c)+(?:users|home)(?:[\\/]|%2f|%5c)') {
+            throw "User profile path detected in $binary. Rebuild from a neutral directory."
+        }
     }
 }
 
@@ -631,6 +650,10 @@ if ($MyInvocation.InvocationName -eq '.') { return }
 # Input resolution
 # ---------------------------------------------------------------------------
 Write-Section 'Inputs'
+
+if (Test-Path Env:VELA_TEST_BRIDGE) {
+    throw 'Unset VELA_TEST_BRIDGE before preparing release artifacts.'
+}
 
 if (-not (Test-Path -LiteralPath $pubspecPath)) {
     throw "pubspec.yaml not found: $pubspecPath"
@@ -784,7 +807,7 @@ if (-not (Test-Path -LiteralPath $licensesDir -PathType Container)) {
     $missing.Add('LICENSES/ (bundled runtime license texts)')
 } else {
     $licenseCount = (Get-ChildItem -LiteralPath $licensesDir -File).Count
-    foreach ($license in @('Node.LICENSE', 'NSIS.LICENSE', '7zr-LZMA-SDK.NOTICE.txt', 'GPL-2.0.txt', 'LGPL-2.1.txt', 'AGPL-3.0.txt', 'libmpv-FFmpeg-NOTICE.txt')) {
+    foreach ($license in @('Node.LICENSE', 'NSIS.LICENSE', '7zr-LZMA-SDK.NOTICE.txt', 'GPL-2.0.txt', 'LGPL-2.1.txt', 'AGPL-3.0.txt', 'libmpv-FFmpeg-NOTICE.txt', 'sqlite3-MIT.txt', 'OpenCC-APACHE-2.0.txt')) {
         if (-not (Test-Path -LiteralPath (Join-Path $licensesDir $license) -PathType Leaf)) {
             $missing.Add("LICENSES/$license")
         }

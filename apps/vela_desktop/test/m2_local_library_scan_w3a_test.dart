@@ -8,6 +8,34 @@ import 'package:vela_desktop/src/config/vela_data_dir.dart';
 import 'package:vela_desktop/src/media/local_library/local_library.dart';
 import 'package:vela_desktop/src/storage/sqlite_library_repository.dart';
 
+// Keep real SQLite transactions and trigger cancellation at precise boundaries.
+final class _ScanRepository extends Fake
+    implements LibraryCatalogRepository, LocalLibraryMaintenance {
+  _ScanRepository(this.repo, this.onStep);
+
+  final SqliteLibraryRepository repo;
+  final Future<void> Function(String step) onStep;
+  int transactions = 0;
+
+  @override
+  Future<bool> reclassifyLocalLibrary({bool force = false, bool resetAll = false}) async {
+    await onStep('maintenance');
+    return repo.reclassifyLocalLibrary(force: force, resetAll: resetAll);
+  }
+
+  @override
+  Future<T> catalogTransaction<T>(Future<T> Function(LibraryCatalogTransaction) write) {
+    // The root is empty on rescan, so there are no batch writes between these.
+    final step = ++transactions == 1 ? 'snapshot' : 'finish';
+    return repo.catalogTransaction((tx) async {
+      await onStep('before $step');
+      final result = await write(tx);
+      await onStep('after $step');
+      return result;
+    });
+  }
+}
+
 void main() {
   late Directory tempRoot;
   late Directory mediaRoot;
@@ -333,6 +361,89 @@ void main() {
       expect(facts[f1Item.key]?.fileSizeBytes, 'aaa-updated-length'.length);
       expect(facts[f2Item.key]?.availability, SourceItemAvailability.available);
     });
+  });
+
+  test('C2 cancels every already queued scan but leaves an immediate retry alone', () async {
+    final ep = localEndpoint('queued', mediaRoot);
+    writeVideoFile(p.join(mediaRoot.path, 'Show - 01.mkv'));
+    final first = scanner.scanEndpoint(ep);
+    final queued = scanner.scanEndpoint(ep);
+    final cancel = scanner.cancelEndpoint(ep.endpointId);
+    final retry = scanner.scanEndpoint(ep);
+    await cancel;
+    final results = await Future.wait([first, queued, retry]);
+    expect(results.map((r) => r.cancelled), [true, true, false]);
+    expect(results.map((r) => r.completed), [false, false, true]);
+    expect(results.map((r) => r.addedOrUpdatedFiles), [0, 0, 1]);
+    expect(results.map((r) => r.scanSessionId).toSet(), hasLength(3));
+    expect(scanner.progressNotifier.value.isScanning, isFalse);
+  });
+
+  for (final step in ['maintenance', 'before snapshot', 'after snapshot', 'before finish']) {
+    test('C2 cancel at $step preserves unseen files and stops further work', () async {
+      final ep = localEndpoint('cancel', mediaRoot);
+      final file = writeVideoFile(p.join(mediaRoot.path, 'Show - 01.mkv'));
+      expect((await scanner.scanEndpoint(ep)).scannedFiles, 1);
+      await file.rename(p.join(tempRoot.path, 'parked.mkv'));
+      await scanner.dispose();
+      final gated = _ScanRepository(repo, (current) async {
+        if (current == step) await scanner.cancelAll();
+      });
+      scanner = LocalLibraryScanner(repository: gated);
+      final result = await scanner.scanEndpoint(ep);
+      expect(result.cancelled, isTrue);
+      expect(result.completed, isFalse);
+      expect(result.markedMissingFiles, 0);
+      expect(result.affectedSeriesIds, isEmpty);
+      if (step == 'maintenance') expect(gated.transactions, 0);
+      if (step != 'before finish') expect(scanner.workerSpawnCount, 0);
+      await repo.readCatalogSnapshot((view) async {
+        final item = (await view.sourceItems()).single;
+        final facts = await view.factsForKeys([item.key]);
+        expect(facts[item.key]?.availability, SourceItemAvailability.available);
+      });
+    });
+  }
+
+  test('C2 cancellation queued by the progress listener precedes worker dispatch', () async {
+    final ep = localEndpoint('startup', mediaRoot);
+    writeVideoFile(p.join(mediaRoot.path, 'Show - 01.mkv'));
+    void cancelOnStart() {
+      if (scanner.progressNotifier.value.isScanning) {
+        scheduleMicrotask(() => scanner.cancelEndpoint(ep.endpointId));
+      }
+    }
+
+    scanner.progressNotifier.addListener(cancelOnStart);
+    final result = await scanner.scanEndpoint(ep);
+    scanner.progressNotifier.removeListener(cancelOnStart);
+    expect(result.cancelled, isTrue);
+    expect(scanner.workerSpawnCount, 0);
+    expect((await scanner.scanEndpoint(ep)).addedOrUpdatedFiles, 1);
+  });
+
+  test('C2 dispose during maintenance stops queued and pending scans', () async {
+    final ep = localEndpoint('dispose', mediaRoot);
+    await scanner.dispose();
+    final entered = Completer<void>();
+    final resume = Completer<void>();
+    final gated = _ScanRepository(repo, (step) async {
+      if (step == 'maintenance' && !entered.isCompleted) {
+        entered.complete();
+        await resume.future;
+      }
+    });
+    scanner = LocalLibraryScanner(repository: gated);
+    final pending = scanner.scanEndpoint(ep);
+    final queued = scanner.scanEndpoint(ep);
+    await entered.future;
+    final disposing = scanner.dispose();
+    resume.complete();
+    await disposing;
+    expect((await pending).cancelled, isTrue);
+    expect((await queued).cancelled, isTrue);
+    expect(gated.transactions, 0);
+    expect(scanner.workerSpawnCount, 0);
   });
 
   test('cancelling mid-scan and offline roots never falsely mark items missing; deletion + recovery works', () async {

@@ -65,6 +65,10 @@ class _ServerBreaker {
     _lastOutcome = DanmakuSourceHealthState.hit;
   }
 
+  void releaseProbe() {
+    _probeInFlight = false;
+  }
+
   void recordFailure(
     String errorCode, {
     DanmakuSourceHealthState outcome = DanmakuSourceHealthState.unavailable,
@@ -106,6 +110,12 @@ class DanmuRequestPolicy {
   final Duration circuitCooldown;
 
   final Map<String, _ServerBreaker> _breakers = <String, _ServerBreaker>{};
+  // Quota is shared across discovery, bound reads and automatic comments.
+  // Neither a successful sibling request nor a health probe restores quota.
+  final _limitedUntil = <String, DateTime>{};
+
+  bool rateLimited(DanmuServer server) =>
+      _limitedUntil[_breakerKey(server.url)]?.isAfter(clock()) ?? false;
   int _nextBreakerGeneration = 0;
   int _policyGeneration = 0;
   int _pauseDepth = 0;
@@ -161,7 +171,10 @@ class DanmuRequestPolicy {
   // Retire its breaker and never reuse a generation, even after a full clear.
   void resetBreaker(String url) => _breakers.remove(_breakerKey(url));
 
-  void clearBreakers() => _breakers.clear();
+  void clearBreakers() {
+    _breakers.clear();
+    _limitedUntil.clear();
+  }
 
   /// Whether [serverUrl] is currently circuit-open and therefore skipped.
   bool isServerCircuitOpen(String serverUrl) =>
@@ -233,11 +246,18 @@ class DanmuRequestPolicy {
     Duration budget,
     Future<T> Function(Duration budget) call, {
     bool Function(Object error)? countsAsBreakerFailure,
+    Set<String>? timedOutEndpoints,
+    bool explicitRetry = false,
+    bool supplement = false,
   }) async {
     if (!isCurrent(generation) || budget <= Duration.zero) {
       return DanmuServerOutcome<T>.skipped();
     }
     final key = _breakerKey(server.url);
+    if (!explicitRetry && rateLimited(server)) {
+      return DanmuServerOutcome<T>.skipped(errorCode: 'http_429');
+    }
+    final blockedAtStart = _limitedUntil[key];
     final breaker = _breakerFor(key);
     if (!breaker.tryAcquire()) {
       return DanmuServerOutcome<T>.skipped(errorCode: breaker.lastErrorCode);
@@ -248,20 +268,38 @@ class DanmuRequestPolicy {
     try {
       final value = await call(budget);
       if (!isCurrent(generation)) return DanmuServerOutcome<T>.skipped();
-      if (ownsBreaker()) breaker.recordSuccess();
+      if (ownsBreaker()) {
+        breaker.recordSuccess();
+        if (explicitRetry && identical(_limitedUntil[key], blockedAtStart)) {
+          _limitedUntil.remove(key);
+        }
+      }
       return DanmuServerOutcome<T>.success(value);
     } catch (error) {
       if (!isCurrent(generation) || !ownsBreaker()) {
         return DanmuServerOutcome<T>.skipped();
       }
       final code = classifyErrorCode(error);
+      if (code == 'http_429' && !supplement) {
+        final now = clock();
+        _limitedUntil.removeWhere((_, until) => !until.isAfter(now));
+        _limitedUntil[key] = now.add(circuitCooldown);
+      }
       final shouldCount = countsAsBreakerFailure?.call(error) ??
           (error is! DanmuHttpStatusException || error.countsAsBreakerFailure);
-      if (shouldCount) {
+      // Parallel aliases share one wall-clock deadline. Expiring that one
+      // deadline must not consume the endpoint's entire failure threshold.
+      final repeatedTimeout = error is TimeoutException &&
+          timedOutEndpoints != null && !timedOutEndpoints.add(key);
+      if (shouldCount && !repeatedTimeout) {
         final outcome = error is TimeoutException
             ? DanmakuSourceHealthState.timeout
             : DanmakuSourceHealthState.unavailable;
         breaker.recordFailure(code, outcome: outcome);
+      } else {
+        // A rejected request is not a transport failure. A half-open probe
+        // still has to release its slot for the next legitimate request.
+        breaker.releaseProbe();
       }
       return DanmuServerOutcome<T>.failure(errorCode: code);
     } finally {

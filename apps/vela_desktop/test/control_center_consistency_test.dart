@@ -461,20 +461,20 @@ void main() {
           tester.getTopLeft(triggers.last).dx,
         );
         expect(tester.getSize(triggers.first), tester.getSize(triggers.last));
-        expect(tester.getSize(triggers.first).height, 40);
+        expect(tester.getSize(triggers.first).height, 32);
         final selected = tester.widget<Text>(
           find.descendant(of: triggers.first, matching: find.text(label)),
         );
         expect(selected.maxLines, 1);
         expect(selected.overflow, TextOverflow.ellipsis);
-        expect(selected.style?.fontWeight, FontWeight.w700);
+        expect(selected.style?.fontWeight, FontWeight.w500);
         expect(selected.style?.letterSpacing, 0.0);
         expect(tester.takeException(), isNull);
       }
     },
   );
 
-  testWidgets('dropdown trigger and popup menu items share bold typography', (
+  testWidgets('dropdown trigger and popup menu items share medium typography', (
     tester,
   ) async {
     await tester.pumpWidget(
@@ -495,7 +495,7 @@ void main() {
         matching: find.text('系统默认设备（自动）'),
       ),
     );
-    expect(triggerText.style?.fontWeight, FontWeight.w700);
+    expect(triggerText.style?.fontWeight, FontWeight.w500);
 
     await tester.tap(find.byType(OutlinedButton));
     await tester.pumpAndSettle();

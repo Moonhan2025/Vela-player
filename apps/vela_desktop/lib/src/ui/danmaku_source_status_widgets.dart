@@ -293,6 +293,9 @@ class _DanmakuSourceRow extends StatelessWidget {
       overflow: TextOverflow.ellipsis,
       style: controlCenterSettingLabel,
     );
+    // Endpoint breaker snapshots report connectivity, not a source preference.
+    final endpoint = !snapshot.providerManaged &&
+        snapshot.sourceKey.startsWith('endpoint:');
     final toggle = ControlCenterToggle(
       switchKey: ValueKey<String>('danmaku-source-toggle-${snapshot.sourceKey}'),
       value: snapshot.enabled,
@@ -310,8 +313,7 @@ class _DanmakuSourceRow extends StatelessWidget {
                 Row(
                   children: <Widget>[
                     Expanded(child: name),
-                    const SizedBox(width: 8),
-                    toggle,
+                    if (!endpoint) ...[const SizedBox(width: 8), toggle],
                   ],
                 ),
                 const SizedBox(height: 4),
@@ -324,8 +326,7 @@ class _DanmakuSourceRow extends StatelessWidget {
               Expanded(child: name),
               const SizedBox(width: 8),
               badge,
-              const SizedBox(width: 8),
-              toggle,
+              if (!endpoint) ...[const SizedBox(width: 8), toggle],
             ],
           );
         },

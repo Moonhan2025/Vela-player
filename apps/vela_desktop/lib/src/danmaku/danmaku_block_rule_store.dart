@@ -31,6 +31,16 @@ final class DanmakuBlockRuleStore {
     return _load ??= _loadConfig();
   }
 
+  Future<void> reload() {
+    final next = _pendingUpdate.then((_) async {
+      await _load;
+      if (_disposed || _store == null) return;
+      await (_load = _loadConfig());
+    });
+    _pendingUpdate = next.then<void>((_) {}, onError: (Object _) {});
+    return next;
+  }
+
   Future<void> _loadConfig() async {
     final saved = await _store?.read();
     if (!_disposed) {

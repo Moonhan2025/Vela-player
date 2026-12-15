@@ -434,6 +434,7 @@ final class VelaProfileBackupService {
       _Config.enhancement,
     if (profile.audio != null) _Config.audio,
     if (profile.danmakuPreferences != null ||
+        profile.danmakuSourceStates != null ||
         (!hasRepository &&
             (profile.danmakuBindings.isNotEmpty ||
                 profile.danmakuSeriesBindings.isNotEmpty)))
@@ -506,6 +507,10 @@ final class VelaProfileBackupService {
             warnings,
           ),
       };
+      // Keep the portable partition and runtime metadata in the same commit.
+      if (writes[_Config.danmakuSourceStates] case final partition?) {
+        partition['states'] = writes[_Config.danmakuBindings]!['danmakuSourceStates'];
+      }
       if (repo != null) {
         final captured = await repo.readSnapshot(
           (v) => _adapter.captureBeforeImage(v, profile),
@@ -669,7 +674,7 @@ final class VelaProfileBackupService {
         profile.danmakuSourceStates != null) {
       try {
         await onDanmakuSourceStatesApplied?.call(
-          profile.danmakuSourceStates!,
+          _parseDanmakuSourceStates(writes[_Config.danmakuSourceStates]!['states'])!,
         );
       } catch (_) {}
     }
@@ -1195,13 +1200,6 @@ final class VelaProfileBackupService {
     _Config.settings => _mergeSettings(local, profile),
     _Config.enhancement => _mergeEnhancement(local, profile),
     _Config.audio => _mergeAudio(local, profile.audio!),
-    _Config.danmakuBindings when repository != null => <String, Object?>{
-      'version': _Config.danmakuBindings.version,
-      'danmakuPreferences': <String, Object?>{
-        ...?_map(local['danmakuPreferences']),
-        ...?profile.danmakuPreferences,
-      },
-    },
     _Config.danmakuBindings => <String, Object?>{
       ...local,
       'version': _Config.danmakuBindings.version,
@@ -1210,13 +1208,21 @@ final class VelaProfileBackupService {
           ...?_map(local['danmakuPreferences']),
           ...preferences,
         },
-      if (profile.danmakuBindings.isNotEmpty)
+      if (profile.danmakuSourceStates case final states?)
+        'danmakuSourceStates': states.isEmpty
+            ? const []
+            : _mergeBindings(
+                _rows(local['danmakuSourceStates']),
+                [for (final state in states) state.toJson()],
+                (row) => _text(row['sourceKey']),
+              ),
+      if (repository == null && profile.danmakuBindings.isNotEmpty)
         'bindings': _mergeBindings(
           _rows(local['bindings']),
           profile.danmakuBindings,
           _episodeBindingKey,
         ),
-      if (profile.danmakuSeriesBindings.isNotEmpty)
+      if (repository == null && profile.danmakuSeriesBindings.isNotEmpty)
         'seriesBindings': _mergeBindings(
           _rows(local['seriesBindings']),
           profile.danmakuSeriesBindings,

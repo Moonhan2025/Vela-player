@@ -159,7 +159,20 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
     circuitCooldown: circuitCooldown,
   );
   late final _search = DanmuSearchService(_servers, _transport, _policy);
-  late final _match = DanmuMatchService(_servers, _transport, _policy, _search);
+  late final _match = DanmuMatchService(
+    _servers, _transport, _policy, _search,
+    preferDandan: _canPreferDandan,
+  );
+
+  // An external server owns its ordering. For a packaged server, respect
+  // both inherited settings and the sidecar's config/.env. Never log values.
+  Future<bool> _canPreferDandan() async =>
+      launcherPath.trim().isNotEmpty &&
+      state != SidecarLifecycleState.external &&
+      !await _lifecycle.hasConfiguredSourceOrder() &&
+      state != SidecarLifecycleState.external;
+
+  bool get lastCommentRateLimited => _match.lastCommentRateLimited;
 
   /// Discovery work (search / hash match) stops before [matchDeadline] so a
   /// wedged endpoint cannot starve the episode/comment resolution of
@@ -255,6 +268,7 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
     int videoDurationSeconds = 0,
     String? fallbackTitle,
     int? fallbackEpisodeNumber,
+    int? fallbackSeasonNumber,
     List<String> extraTitles = const <String>[],
     Duration? deadlineOverride,
   }) =>
@@ -266,9 +280,29 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
         videoDurationSeconds: videoDurationSeconds,
         fallbackTitle: fallbackTitle,
         fallbackEpisodeNumber: fallbackEpisodeNumber,
+        fallbackSeasonNumber: fallbackSeasonNumber,
         extraTitles: extraTitles,
         deadlineOverride: deadlineOverride,
       );
+
+  /// Optional lookup for a verified pool restored from a binding or archive.
+  Future<DanmuMatchFetchResult?> fetchSupplementFor(
+    DanmuMatchFetchResult primary, {
+    required String sourceId,
+    required String fileName,
+    required String fallbackTitle,
+    required int? episodeNumber,
+    required int? seasonNumber,
+    required List<String> extraTitles,
+  }) => _match.fetchSupplementFor(
+    primary,
+    sourceId: sourceId,
+    fileName: fileName,
+    fallbackTitle: fallbackTitle,
+    episodeNumber: episodeNumber,
+    seasonNumber: seasonNumber,
+    extraTitles: extraTitles,
+  );
 
   /// Fetches danmaku directly for a known `(serverUrl, bangumiId, episodeNumber)`
   /// without running anime search.
