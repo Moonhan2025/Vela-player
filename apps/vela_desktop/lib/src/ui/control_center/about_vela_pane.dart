@@ -2,6 +2,7 @@
 import 'package:flutter/material.dart';
 
 import '../../app/app_version.dart';
+import '../../startup/issue_feedback_helper.dart';
 import '../appearance_tokens_ext.dart';
 import '../vela_brand_mark.dart';
 import 'control_center_widgets.dart';
@@ -18,12 +19,14 @@ class AboutVelaPane extends StatelessWidget {
     required this.onOpenUpdateSettings,
     required this.onOpenDiagnostics,
     required this.onOpenLink,
+    this.onReportIssue,
   });
 
   final VoidCallback onCheckUpdates;
   final VoidCallback onShowChangelog;
   final VoidCallback onOpenUpdateSettings;
   final VoidCallback onOpenDiagnostics;
+  final Future<void> Function()? onReportIssue;
   final ValueChanged<Uri> onOpenLink;
 
   Widget _link(String label, String url) => _AboutAction(
@@ -69,6 +72,22 @@ class AboutVelaPane extends StatelessWidget {
             variant: ControlCenterActionVariant.secondary,
             label: '更新日志',
             onPressed: onShowChangelog,
+          ),
+          ControlCenterActionButton(
+            buttonKey: const ValueKey('about-report-issue'),
+            variant: ControlCenterActionVariant.secondary,
+            label: '反馈问题',
+            onPressed: () async {
+              final report = onReportIssue;
+              if (report != null) {
+                await report();
+              } else {
+                onOpenLink(IssueFeedbackHelper.buildGitHubIssueUri(
+                  appVersion: kAppVersion,
+                  environmentSummary: '',
+                ));
+              }
+            },
           ),
         ],
       ),

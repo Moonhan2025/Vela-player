@@ -11,6 +11,7 @@ import 'workspace_cinema_hero.dart';
 import 'workspace_continue_card.dart';
 import 'workspace_library_view.dart';
 import 'workspace_models.dart';
+import 'workspace_star_orbit_empty_state.dart';
 
 /// Responsive column count for the Home "Continue Watching" row:
 /// - `1280x720` (`width >= 960`): 3 columns
@@ -54,6 +55,12 @@ class WorkspaceHomeView extends StatelessWidget {
     this.onViewAllLibrary,
     this.onImportTap,
     this.onOpenSourcesTap,
+    this.brandMarkKey,
+    this.hideBrandMark = false,
+    this.onOpenLocalVideo,
+    this.onAddLocalDirectory,
+    this.onConnectMediaLibrary,
+    this.onOpenCommandPalette,
     this.heroBackdropBuilder,
   });
 
@@ -73,11 +80,19 @@ class WorkspaceHomeView extends StatelessWidget {
   final VoidCallback? onViewAllLibrary;
   final VoidCallback? onImportTap;
   final VoidCallback? onOpenSourcesTap;
+  final GlobalKey? brandMarkKey;
+  final bool hideBrandMark;
+  final VoidCallback? onOpenLocalVideo;
+  final VoidCallback? onAddLocalDirectory;
+  final VoidCallback? onConnectMediaLibrary;
+  final VoidCallback? onOpenCommandPalette;
   final HeroBackdropBuilder? heroBackdropBuilder;
 
   @override
   Widget build(BuildContext context) {
     final tokens = VelaAppearanceScope.of(context);
+    final ids = <String>{};
+    final preview = libraryItems.where((item) => ids.add(item.canonicalId)).toList();
     final admittedContinue = continueItems
         .where((item) => item.action.showInContinueWatching)
         .toList(growable: false);
@@ -97,7 +112,13 @@ class WorkspaceHomeView extends StatelessWidget {
               heroItems.isEmpty;
 
           if (isEmpty) {
-            return _HomeEmptyNotice(
+            return WorkspaceStarOrbitEmptyState(
+              brandMarkKey: brandMarkKey,
+              hideBrandMark: hideBrandMark,
+              onOpenLocalVideo: onOpenLocalVideo,
+              onAddLocalDirectory: onAddLocalDirectory,
+              onConnectMediaLibrary: onConnectMediaLibrary,
+              onOpenCommandPalette: onOpenCommandPalette,
               onImportTap: onImportTap,
               onOpenSourcesTap: onOpenSourcesTap,
             );
@@ -147,7 +168,7 @@ class WorkspaceHomeView extends StatelessWidget {
                 if (libraryItems.isNotEmpty) ...<Widget>[
                   _SectionHeader(
                     title: '番剧库',
-                    count: libraryItems.length,
+                    count: preview.length,
                     accentColor: tokens.accentColor,
                     trailing: onViewAllLibrary == null
                         ? null
@@ -168,7 +189,7 @@ class WorkspaceHomeView extends StatelessWidget {
                     columns: libraryCols,
                     gap: 14,
                     children: <Widget>[
-                      for (final series in libraryItems.take(libraryCols * 2))
+                      for (final series in preview.take(libraryCols * 2))
                         VelaPosterCard(
                           key: ValueKey<String>(
                             'workspace-home-poster-${series.canonicalId}',
@@ -303,95 +324,6 @@ class _FixedColumnWrap extends StatelessWidget {
           children: rows,
         );
       },
-    );
-  }
-}
-
-class _HomeEmptyNotice extends StatelessWidget {
-  const _HomeEmptyNotice({this.onImportTap, this.onOpenSourcesTap});
-
-  final VoidCallback? onImportTap;
-  final VoidCallback? onOpenSourcesTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final tokens = VelaAppearanceScope.of(context);
-    return Center(
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 460),
-        child: Container(
-          padding: const EdgeInsets.all(28),
-          decoration: BoxDecoration(
-            color: tokens.surfaceColor,
-            borderRadius: VelaVisualTokensFlutterX.cardRadius,
-            border: Border.all(color: tokens.hairlineBorderColor),
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: <Widget>[
-              Icon(
-                Icons.video_library_outlined,
-                size: 36,
-                color: tokens.accentColor,
-              ),
-              const SizedBox(height: 12),
-              const Text(
-                '暂无可播放的番剧',
-                style: TextStyle(
-                  color: Colors.white,
-                  fontSize: VelaTypographyTokens.display,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-              const SizedBox(height: 6),
-              const Text(
-                '导入本地视频或添加本地目录与媒体库片源后，继续观看与番剧墙将自动呈现在这里。',
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                  color: Colors.white60,
-                  fontSize: VelaTypographyTokens.body,
-                  height: 1.45,
-                ),
-              ),
-              const SizedBox(height: 18),
-              Wrap(
-                spacing: 10,
-                runSpacing: 8,
-                alignment: WrapAlignment.center,
-                children: <Widget>[
-                  if (onImportTap != null)
-                    OutlinedButton.icon(
-                      style: OutlinedButton.styleFrom(
-                        foregroundColor: Colors.white,
-                        side: BorderSide(color: tokens.hairlineBorderColor),
-                        shape: const RoundedRectangleBorder(
-                          borderRadius:
-                              VelaVisualTokensFlutterX.controlRadius,
-                        ),
-                      ),
-                      onPressed: onImportTap,
-                      icon: const Icon(Icons.add_rounded, size: 16),
-                      label: const Text('导入文件'),
-                    ),
-                  if (onOpenSourcesTap != null)
-                    FilledButton(
-                      style: FilledButton.styleFrom(
-                        backgroundColor: tokens.accentColor,
-                        foregroundColor: tokens.onAccentColor,
-                        shape: const RoundedRectangleBorder(
-                          borderRadius:
-                              VelaVisualTokensFlutterX.controlRadius,
-                        ),
-                      ),
-                      onPressed: onOpenSourcesTap,
-                      child: const Text('管理片源'),
-                    ),
-                ],
-              ),
-            ],
-          ),
-        ),
-      ),
     );
   }
 }

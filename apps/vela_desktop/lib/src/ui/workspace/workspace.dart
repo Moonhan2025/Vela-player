@@ -8,4 +8,5 @@ export 'workspace_library_view.dart';
 export 'workspace_models.dart';
 export 'workspace_series_drawer.dart';
 export 'workspace_sources_view.dart';
+export 'workspace_star_orbit_empty_state.dart';
 export 'workspace_top_bar.dart';

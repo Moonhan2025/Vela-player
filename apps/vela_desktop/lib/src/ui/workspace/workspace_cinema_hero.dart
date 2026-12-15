@@ -18,8 +18,6 @@ import 'workspace_models.dart';
 ///   parameters).
 /// - Bottom-right 4-item switcher strip ONLY switches the focused Hero item and
 ///   NEVER starts playback.
-/// - Missing landscape art uses W3A [HeroBackdropBuilder] 32px bilinear stretch
-///   plus dual gradient scrims with zero `BackdropFilter`.
 class WorkspaceCinemaHero extends StatefulWidget {
   const WorkspaceCinemaHero({
     super.key,
@@ -68,16 +66,7 @@ class _WorkspaceCinemaHeroState extends State<WorkspaceCinemaHero> {
   @override
   void didUpdateWidget(covariant WorkspaceCinemaHero oldWidget) {
     super.didUpdateWidget(oldWidget);
-    final oldActive = oldWidget.items.isEmpty
-        ? null
-        : oldWidget.items[oldWidget.selectedIndex.clamp(0, oldWidget.items.length - 1)];
-    final newActive = _activeItem;
-    if (oldActive?.seriesCanonicalId != newActive?.seriesCanonicalId ||
-        oldActive?.landscapeBackdropFile?.path !=
-            newActive?.landscapeBackdropFile?.path ||
-        oldActive?.posterOrThumbFile?.path != newActive?.posterOrThumbFile?.path) {
-      _syncBackdrop();
-    }
+    _syncBackdrop();
   }
 
   @override
@@ -92,7 +81,8 @@ class _WorkspaceCinemaHeroState extends State<WorkspaceCinemaHero> {
   void _syncBackdrop() {
     final active = _activeItem;
     if (active == null ||
-        active.landscapeBackdropFile != null ||
+        active.officialLandscapeBackdropFile != null ||
+        (active.highResPosterFile == null && active.qualifiedVideoFrameFile != null) ||
         active.posterOrThumbFile == null) {
       _requestToken++;
       _activeImageKey = null;
@@ -103,7 +93,9 @@ class _WorkspaceCinemaHeroState extends State<WorkspaceCinemaHero> {
 
     final file = active.posterOrThumbFile!;
     final key = '${active.seriesCanonicalId}:${file.path}';
-    if (key == _activeImageKey && _stretchedBackdropImage != null) return;
+    if (key == _activeImageKey) return;
+    _stretchedBackdropImage?.dispose();
+    _stretchedBackdropImage = null;
     _activeImageKey = key;
     final token = ++_requestToken;
     unawaited(_loadStretchedBackdrop(file, key, token));
@@ -153,27 +145,61 @@ class _WorkspaceCinemaHeroState extends State<WorkspaceCinemaHero> {
       ),
     );
 
+    final official = active.officialLandscapeBackdropFile;
+    final poster = active.highResPosterFile;
+    final frame = active.qualifiedVideoFrameFile;
     final Widget base;
-    if (active.landscapeBackdropFile != null) {
+    if (official != null || (poster == null && frame != null)) {
       base = Image.file(
-        active.landscapeBackdropFile!,
+        official ?? frame!,
+        key: ValueKey(official != null ? 'workspace-hero-official' : 'workspace-hero-frame'),
         fit: BoxFit.cover,
         alignment: Alignment.centerRight,
         gaplessPlayback: true,
         errorBuilder: (_, _, _) => fallbackGradient,
       );
-    } else if (_stretchedBackdropImage != null) {
-      base = RawImage(
-        key: const ValueKey<String>('workspace-hero-32px-backdrop'),
-        image: _stretchedBackdropImage,
-        fit: BoxFit.cover,
-        filterQuality: FilterQuality.medium,
-      );
     } else {
-      base = fallbackGradient;
+      base = Stack(
+        fit: StackFit.expand,
+        children: [
+          if (poster == null)
+            KeyedSubtree(key: const ValueKey('workspace-hero-gradient'), child: fallbackGradient)
+          else
+            fallbackGradient,
+          if (_stretchedBackdropImage != null)
+            Opacity(
+              opacity: 0.28,
+              child: RawImage(
+                key: const ValueKey('workspace-hero-32px-backdrop'),
+                image: _stretchedBackdropImage,
+                fit: BoxFit.cover,
+                filterQuality: FilterQuality.medium,
+              ),
+            ),
+          if (poster != null)
+            FractionallySizedBox(
+              alignment: Alignment.centerRight,
+              widthFactor: 0.54,
+              child: ShaderMask(
+                blendMode: BlendMode.dstIn,
+                shaderCallback: (bounds) => const LinearGradient(
+                  colors: [Colors.transparent, Colors.white],
+                  stops: [0, 0.42],
+                ).createShader(bounds),
+                child: Image.file(
+                  poster,
+                  key: const ValueKey('workspace-hero-poster'),
+                  fit: BoxFit.cover,
+                  alignment: const Alignment(0, -0.25),
+                  gaplessPlayback: true,
+                  errorBuilder: (_, _, _) => fallbackGradient,
+                ),
+              ),
+            ),
+        ],
+      );
     }
 
-    // Dual gradient scrims only — zero BackdropFilter.
     return Stack(
       fit: StackFit.expand,
       children: <Widget>[

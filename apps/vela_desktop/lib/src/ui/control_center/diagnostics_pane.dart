@@ -7,6 +7,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:vela_core/vela_core.dart';
 
+import '../../app/app_version.dart';
+import '../../danmaku/danmu_api_sidecar_client.dart';
+import '../../startup/issue_feedback_helper.dart';
 import '../../app/vela_player_controller.dart';
 import '../../danmaku/vela_danmaku_pipeline.dart';
 import '../../quality/windows_proxy_resolver.dart';
@@ -31,6 +34,7 @@ class DiagnosticsPane extends StatefulWidget {
     required this.enhancementStatus,
     this.uiFps,
     this.snapshotLoader,
+    this.onOpenLink,
     this.embedded = false,
   });
 
@@ -38,6 +42,7 @@ class DiagnosticsPane extends StatefulWidget {
   final ValueListenable<EnhancementStatus> enhancementStatus;
   final ValueListenable<double>? uiFps;
   final bool embedded;
+  final ValueChanged<Uri>? onOpenLink;
 
   /// Test seam; production uses [StartupEnvironmentProbe] with the controller's
   /// runtime config.
@@ -88,8 +93,12 @@ class _DiagnosticsPaneState extends State<DiagnosticsPane> {
     );
   }
 
-  Future<String> _buildSummaryText(EnhancementStatus status) async {
+  Future<String> _buildSummaryText(
+    EnhancementStatus status, {bool report = false}
+  ) async {
     final snapshot = await _snapshot;
+    if (report) return IssueFeedbackHelper.buildRedactedIssueSummary(snapshot);
+    if (!mounted) return '';
     final base = await StartupDiagnosticsSummary.buildFor(
       snapshot,
       // Redacted kind only: never a proxy host/port. A controller without a
@@ -99,6 +108,7 @@ class _DiagnosticsPaneState extends State<DiagnosticsPane> {
       managedRuntimeDisplay:
           widget.controller.managedRuntimeState.value.managedRootDisplay,
     );
+    if (!mounted) return '';
     final extra = StringBuffer()
       ..writeln('display = ${widget.controller.displayDiagnostics}')
       ..writeln('thumbnail = ${widget.controller.readThumbnailDiagnostics?.call() ?? 'inactive'}')
@@ -137,25 +147,37 @@ class _DiagnosticsPaneState extends State<DiagnosticsPane> {
     return '$base\n${StartupDiagnosticsSummary.redact(extra.toString())}';
   }
 
-  Future<void> _copySummary() async {
+  Future<void> _copySummary({bool report = false}) async {
     if (_copying) return;
     setState(() {
       _copying = true;
       _copyMessage = null;
     });
     try {
-      final text = await _buildSummaryText(widget.enhancementStatus.value);
+      final text = await _buildSummaryText(widget.enhancementStatus.value, report: report);
+      if (!mounted) return;
       await Clipboard.setData(ClipboardData(text: text));
+      if (mounted && report) {
+        final uri = IssueFeedbackHelper.buildGitHubIssueUri(
+          appVersion: kAppVersion, environmentSummary: text,
+        );
+        final open = widget.onOpenLink;
+        if (open != null) {
+          open(uri);
+        } else {
+          await widget.controller.openProjectLink(uri);
+        }
+      }
       if (!mounted) return;
       setState(() {
         _copying = false;
-        _copyMessage = '已复制诊断摘要（本机路径与用户名已隐藏）';
+        _copyMessage = report ? '已复制脱敏诊断摘要并打开反馈页' : '已复制诊断摘要（本机路径与用户名已隐藏）';
       });
-    } catch (error) {
+    } catch (_) {
       if (!mounted) return;
       setState(() {
         _copying = false;
-        _copyMessage = '复制失败：$error';
+        _copyMessage = report ? '反馈未完成，请重试' : '复制失败，请重试';
       });
     }
   }
@@ -496,23 +518,39 @@ class _DiagnosticsPaneState extends State<DiagnosticsPane> {
               ),
               StreamBuilder<SidecarLifecycleState>(
                 stream: _sidecarChanges,
-                builder: (context, _) => ControlCenterKeyValue(
-                  key: const ValueKey('diagnostics-sidecar-state'),
-                  label: '弹幕服务',
-                  value: _sidecarLabel(widget.controller.sidecarLifecycle?.state),
-                ),
+                builder: (context, _) {
+                  final service = widget.controller.sidecarLifecycle;
+                  return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    ControlCenterKeyValue(
+                      key: const ValueKey('diagnostics-sidecar-state'),
+                      label: '弹幕服务',
+                      value: _sidecarLabel(service?.state),
+                    ),
+                    if (service is DanmuApiSidecarClient) ...[
+                      if (service.usingFallbackPort)
+                        Text('弹幕服务已自动切换备用端口${service.activePort == null ? '' : '（${service.activePort}）'}'),
+                      if (service.unhardenedSidecarDetected)
+                        const Text('当前外部弹幕服务未应用安全加固，建议更新内置服务'),
+                    ],
+                  ]);
+                },
               ),
               const SizedBox(height: 10),
-              Align(
-                alignment: Alignment.centerLeft,
-                child: ControlCenterActionButton(
+              Wrap(spacing: 8, runSpacing: 8, children: [
+                ControlCenterActionButton(
                   buttonKey: const ValueKey<String>('diagnostics-copy-summary'),
                   variant: ControlCenterActionVariant.primary,
                   icon: Icons.content_copy_rounded,
                   label: _copying ? '正在生成…' : '一键复制脱敏摘要',
                   onPressed: _copying ? null : () => unawaited(_copySummary()),
                 ),
-              ),
+                ControlCenterActionButton(
+                  buttonKey: const ValueKey('diagnostics-report-issue'),
+                  variant: ControlCenterActionVariant.secondary,
+                  label: '反馈问题',
+                  onPressed: _copying ? null : () => unawaited(_copySummary(report: true)),
+                ),
+              ]),
               if (_copyMessage != null)
                 Padding(
                   padding: const EdgeInsets.only(top: 8),

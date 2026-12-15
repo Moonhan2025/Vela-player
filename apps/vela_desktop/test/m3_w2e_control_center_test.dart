@@ -1,5 +1,6 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vela_core/vela_core.dart';
 import 'package:vela_desktop/src/app/app_settings_store.dart';
@@ -313,6 +314,7 @@ void main() {
       await tester.binding.setSurfaceSize(const Size(900, 640));
       addTearDown(() => tester.binding.setSurfaceSize(null));
 
+      Uri? issue;
       await tester.pumpWidget(
         _wrapWithTokens(
           AboutVelaPane(
@@ -320,13 +322,17 @@ void main() {
             onShowChangelog: () {},
             onOpenUpdateSettings: () {},
             onOpenDiagnostics: () {},
-            onOpenLink: (_) {},
+            onOpenLink: (uri) => issue = uri,
           ),
         ),
       );
       await tester.pump();
 
       expect(find.text('版本 $kAppVersion'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('about-report-issue')));
+      expect(issue?.path, '/Moonhan2025/Vela-player/issues/new');
+      expect(issue?.queryParameters['version'], kAppVersion);
+      expect(find.text('问题反馈'), findsOneWidget);
       final projectTitle = find.text('项目');
       final cards = find.descendant(
         of: find.byType(AboutVelaPane),
@@ -473,19 +479,44 @@ void main() {
       await tester.pumpWidget(toggleHost(true));
       expect(tester.binding.transientCallbackCount, 0);
 
-      // Verify DiagnosticsPane standalone builds cleanly with snapshotLoader.
+      final events = <String>[];
+      String? copied;
+      Uri? issue;
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.setData') {
+          copied = (call.arguments as Map)['text'] as String;
+          events.add('copy');
+        }
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(SystemChannels.platform, null));
       await tester.pumpWidget(
         _wrapWithTokens(
           DiagnosticsPane(
             controller: controller,
             enhancementStatus: status,
+            onOpenLink: (uri) {
+              issue = uri;
+              events.add('open');
+            },
             snapshotLoader: () async => const StartupEnvironmentSnapshot(
+              nativeError: 'https://alice:private@example.invalid token=secret',
               status: StartupStatus.ready,
             ),
           ),
         ),
       );
       await tester.pump();
+      final feedback = find.byKey(const ValueKey('diagnostics-report-issue'));
+      await tester.ensureVisible(feedback);
+      await tester.tap(feedback);
+      await tester.pumpAndSettle();
+      expect(events, ['copy', 'open']);
+      expect(copied, contains('检测结果: ready'));
+      expect(copied, isNot(contains('alice')));
+      expect(issue?.queryParameters['environment'], copied);
+      expect(find.text('已复制脱敏诊断摘要并打开反馈页'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
   });
