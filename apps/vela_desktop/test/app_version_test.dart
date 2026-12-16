@@ -32,11 +32,11 @@ void main() {
     );
     expect(semver, kAppVersion);
     expect(SemanticVersion.tryParse(kAppVersion), isNotNull);
-    expect(kAppVersion, '1.0.0');
-    expect(raw, '1.0.0+26');
+    expect(kAppVersion, '1.0.1');
+    expect(raw, '1.0.1+27');
   });
 
   test('release channel label is the packaging output tag', () {
-    expect(kAppReleaseChannel, '1.0.0');
+    expect(kAppReleaseChannel, '1.0.1');
   });
 }

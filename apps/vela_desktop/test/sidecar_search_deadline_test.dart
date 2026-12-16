@@ -296,7 +296,7 @@ void main() {
         _json(
           request,
           '{"isMatched":true,"matches":['
-          '{"episodeId":77,"animeTitle":"Koori","episodeTitle":"第2话"}]}',
+          '{"episodeId":77,"animeTitle":"Koori","episodeTitle":"第2话","matchType":"hash"}]}',
         );
         return;
       }
@@ -332,7 +332,7 @@ void main() {
     final result = await client.matchAndFetch(
       sourceId: 'danmu_api',
       fileName: 'Koori.mkv',
-      fileHash16Mb: 'aa',
+      fileHash16Mb: '0123456789abcdef0123456789abcdef',
       fallbackTitle: 'Koori',
     );
     watch.stop();

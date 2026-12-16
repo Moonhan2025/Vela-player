@@ -8,6 +8,7 @@ import 'media_source_endpoint.dart';
 enum ConnectionStatus {
   ok('连接成功'),
   authFailed('认证失败'),
+  forbidden('没有访问权限，请检查媒体库授权'),
   unreachable('无法连接服务器'),
   tlsError('安全连接失败'),
   timeout('连接超时'),

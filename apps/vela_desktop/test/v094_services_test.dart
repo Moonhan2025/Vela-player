@@ -384,19 +384,25 @@ void main() {
       expect(controller.activeToast?.title, '已加载外挂音轨');
     });
 
-    test('media blocked by a busy switch never dubs the previous episode', () async {
+    test('a drop during a switch waits and only dubs the new episode', () async {
       backend.chapterList = _chapterList;
       await controller.openMediaItem(_item('one.mkv'), preferredSlot: 1);
       final inFlight = Completer<void>();
       engine.compareBarrier = inFlight.future;
       final switching = controller.switchQualitySlot(0);
+      final drop = controller.handleDroppedPaths(['two.mkv', 'commentary.flac']);
       try {
-        await controller.handleDroppedPaths(['two.mkv', 'commentary.flac']);
+        await pumpEventQueue();
+        expect(backend.events, isNot(contains('open:two.mkv')));
         expect(backend.commands, isEmpty);
       } finally {
         inFlight.complete();
         await switching;
       }
+      await drop;
+      expect(backend.events, containsAllInOrder([
+        'open:two.mkv', 'audio-add:commentary.flac',
+      ]));
     });
 
     testWidgets('backend stop cancels comparison and blocks new hold requests',
@@ -713,6 +719,9 @@ class _ServiceQuality implements QualityProfileEngine {
 
   final List<String> events;
   Future<void>? compareBarrier;
+
+  @override
+  bool get isFilterFailed => false;
 
   @override
   int activeSlot = 0;

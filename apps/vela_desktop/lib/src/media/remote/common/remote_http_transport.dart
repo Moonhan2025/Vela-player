@@ -209,7 +209,8 @@ final class RemoteHttpTransport {
   }
 
   static ConnectionStatus mapHttpStatus(int statusCode) => switch (statusCode) {
-    401 || 403 => ConnectionStatus.authFailed,
+    401 => ConnectionStatus.authFailed,
+    403 => ConnectionStatus.forbidden,
     404 => ConnectionStatus.notFound,
     408 || 504 => ConnectionStatus.timeout,
     405 || 501 => ConnectionStatus.unsupported,

@@ -127,6 +127,36 @@ class VelaEnhancementService {
   int? physicalIndexForCustomSlot(String id) => _customSlotPhysicalIndices[id];
   int? physicalIndexForPreset(EnhancementPreset preset) => _resolveSlot(preset);
 
+  // Shortcuts, the OSD and restored physical slots can bypass the settings
+  // preflight. A verified replacement binding supersedes the original chain.
+  bool _isUnavailableTarget(EnhancementConfigurableSlot slot) {
+    if (_inspection == null) return false;
+    if (_preferences.slotBindings.optionIdFor(slot) != null) {
+      return !_boundChains.containsKey(slot);
+    }
+    return _inspection!.unavailableRifeSlots.contains(_slotTargets[slot]) ||
+        (_inspection!.defaultModelsDamaged && slot != EnhancementConfigurableSlot.interpolate);
+  }
+
+  bool isUnavailablePhysicalSlot(int index) {
+    if (index == 0) return false;
+    for (final entry in _slotTargets.entries) {
+      if (entry.value == index) return _isUnavailableTarget(entry.key);
+    }
+    // A saved series override can refer directly to a workshop slot.
+    for (final slot in _preferences.customSlots) {
+      if (_customSlotPhysicalIndices[slot.id] == index && slot.requiresAiRuntime) {
+        return !_customPreflight(slot).ready;
+      }
+    }
+    return _inspection?.unavailableRifeSlots.contains(index) ?? false;
+  }
+
+  bool isUnavailablePreset(EnhancementPreset preset) {
+    final slot = _configurableSlot(preset);
+    return slot != null && _isUnavailableTarget(slot);
+  }
+
   List<String> discoverAvailableUpscaleModels() => _upscaleModels;
   List<String> discoverAvailableRifeModels() => _rifeModels;
 
@@ -221,12 +251,49 @@ class VelaEnhancementService {
 
   /// Builds the native-first overlay config for controller startup.
   ///
-  /// Returns `null` when no runtime is bound or its conf is unreadable;
-  /// the controller then keeps the legacy `vela_runtime.json` config path.
-  Future<QualityRuntimeConfig?> prepareRuntimeConfig() async {
+  /// Legacy mixed profiles also need the overlay before the first mount.
+  Future<QualityRuntimeConfig?> prepareRuntimeConfig({
+    QualityRuntimeConfig? fallbackConfig,
+  }) async {
     await _ensureLoaded();
-    if (!_isRuntimeBound) return null;
     final generation = _opGeneration;
+    final bound = _isRuntimeBound ? await _prepareBoundRuntime(generation) : null;
+    if (bound != null || fallbackConfig == null || !persistToDisk) {
+      return bound ?? fallbackConfig;
+    }
+    return _serializeRuntime(() async {
+      if (_isStale(generation)) return null;
+      final String content;
+      try {
+        content = await File(fallbackConfig.animejanaiConfPath).readAsString();
+        if (!EnhancementConfOverlay.shouldProtectLegacy(
+          content, _preferences.customSlots,
+        )) {
+          return fallbackConfig;
+        }
+      } catch (_) {
+        return fallbackConfig;
+      }
+      // A known mixed profile must not silently mount the unsafe source
+      // if the separate Vela-owned destination is unavailable.
+      try {
+        return await _loadLegacySource(
+          fallbackConfig, generation, startupContent: content,
+        );
+      } catch (_) {
+        if (!_isStale(generation)) {
+          // Keep the read-only source available for a preflight retry. Never
+          // mount an unsafe fallback or expose local paths in the diagnostic.
+          _legacySourceConfig = fallbackConfig;
+          _lastError = '无法生成增强配置，已回退原画直通。';
+          _status = _computeStatus(legacyOverlayFailed: true);
+        }
+        return null;
+      }
+    });
+  }
+
+  Future<QualityRuntimeConfig?> _prepareBoundRuntime(int generation) async {
     await _inspect();
     return _serializeRuntime(() async {
       if (_isStale(generation)) return null;
@@ -569,10 +636,11 @@ class VelaEnhancementService {
   }) async {
     await _ensureLoaded();
     if (_preferences.customSlots.length >= kMaxCustomEnhancementSlots) return null;
+    final generation = _opGeneration;
     final source = fromCustomSlotId != null
         ? _preferences.customSlots.where((slot) => slot.id == fromCustomSlotId).firstOrNull
-        : fromBuiltInPreset == null ? null : _builtInSlot(fromBuiltInPreset);
-    if (source == null) return null;
+        : fromBuiltInPreset == null ? null : await _builtInSlot(fromBuiltInPreset);
+    if (source == null || _isStale(generation)) return null;
     String id;
     do {
       id = 'custom-${DateTime.now().microsecondsSinceEpoch}-${_nextCustomSlotId++}';
@@ -662,7 +730,7 @@ class VelaEnhancementService {
     );
   }
 
-  CustomEnhancementSlot? _builtInSlot(EnhancementPreset preset) {
+  Future<CustomEnhancementSlot?> _builtInSlot(EnhancementPreset preset) async {
     if (preset == EnhancementPreset.s0Passthrough) {
       return CustomEnhancementSlot(id: preset.name, name: preset.displayName);
     }
@@ -670,9 +738,8 @@ class VelaEnhancementService {
     final content = inspection?.confContent;
     final slotIndex = _resolveSlot(preset);
     if (inspection == null || content == null || slotIndex == null) return null;
-    final sections = AnimeJaNaiQualityEngine.readConfSections(
-      EnhancementConfOverlay.applyBindings(content, _boundChains, _slotTargets),
-    );
+    final preview = await _buildOverlay(inspection, preview: true);
+    final sections = AnimeJaNaiQualityEngine.readConfSections(preview.content);
     final fields = sections['slot_$slotIndex'];
     if (fields == null) return null;
     final chains = <CustomEnhancementChain>[];
@@ -941,10 +1008,7 @@ class VelaEnhancementService {
               currentSlot != 0 &&
               !_isBypassedByRange()) {
             // Legacy OSD slots can be active independently of the saved preset.
-            final unavailable = _slotTargets.entries.any((entry) =>
-                entry.value == currentSlot &&
-                _preferences.slotBindings.optionIdFor(entry.key) != null &&
-                !_boundChains.containsKey(entry.key));
+            final unavailable = isUnavailablePhysicalSlot(currentSlot);
             final available = slots.any((spec) => spec.slotIndex == currentSlot);
             if (unavailable ||
                 !available ||
@@ -983,7 +1047,10 @@ class VelaEnhancementService {
         await _safeSwitchTo(0);
         if (_isStale(generation)) return _status;
       }
-      _status = _computeStatus();
+      _status = _computeStatus(
+        legacyOverlayFailed: !_isRuntimeBound &&
+            _legacySourceConfig != null && overlayError != null,
+      );
       return _status;
     }
 
@@ -1187,21 +1254,36 @@ class VelaEnhancementService {
       return;
     }
     final source = _legacySourceConfig ?? engine.runtimeConfig;
-    if (source == null || source.animejanaiConfPath == normalizeRuntimePath(_overlayPath)) {
+    // A failed startup may have supplied the destination itself as source.
+    // Let the path guard reject it again instead of clearing the diagnostic.
+    if (source == null || (_legacySourceConfig == null &&
+        source.animejanaiConfPath == normalizeRuntimePath(_overlayPath))) {
       return;
     }
+    await _loadLegacySource(source, generation);
+  }
+
+  Future<QualityRuntimeConfig?> _loadLegacySource(
+    QualityRuntimeConfig source,
+    int generation, {
+    String? startupContent,
+  }) async {
+    final overrides = _preferences.globalEngineOverrides;
+    final customSlots = _preferences.customSlots;
     final roots = [p.dirname(source.animejanaiConfPath), _preferences.byorRoot];
     await _checkRuntimeWritePath(_overlayPath, roots);
     await _checkRuntimeWritePath(_statsLogPath, roots);
-    if (_isStale(generation)) return;
+    if (_isStale(generation)) return null;
     final overlay = await EnhancementConfOverlay.build(
       sourceConfPath: source.animejanaiConfPath,
+      sourceContent: startupContent,
       overlayPath: _overlayPath,
       customSlots: customSlots,
       globalEngineOverrides: overrides,
+      nativeFirst: false,
       persistToDisk: persistToDisk,
     );
-    if (_isStale(generation)) return;
+    if (_isStale(generation)) return null;
     final config = QualityRuntimeConfig(
       ajiDllPath: source.ajiDllPath,
       animejanaiConfPath: normalizeRuntimePath(overlay.overlayPath),
@@ -1211,11 +1293,18 @@ class VelaEnhancementService {
     );
     // Keep the original source even if loading is superseded by a refresh.
     _legacySourceConfig = source;
-    await _loadEngineProfile(config, overlay);
-    if (_isStale(generation)) return;
+    if (startupContent == null) {
+      await _loadEngineProfile(config, overlay);
+      if (_isStale(generation)) return null;
+    } else {
+      // The coordinator loads this profile once, before attaching S0.
+      _loadedGlobalOverrides = overrides;
+    }
+    final aiSlots = customSlots.where((slot) => slot.requiresAiRuntime).toList();
     _loadedLegacyOverlay = (config: config, aiSlots: aiSlots, overrides: overrides);
     _customSlotPhysicalIndices = overlay.customSlotPhysicalIndices;
     _activeRuntimeConfig = config;
+    return config;
   }
 
   Future<T> _serializeRuntime<T>(Future<T> Function() action) {
@@ -1225,24 +1314,32 @@ class VelaEnhancementService {
   }
 
   Future<EnhancementConfOverlayResult> _buildOverlay(
-    EnhancementRuntimeInspection inspection,
-  ) async {
+    EnhancementRuntimeInspection inspection, {
+    bool preview = false,
+  }) async {
     final roots = <String>[inspection.rootPath, _preferences.byorRoot];
     final bindings = _boundChains;
     final targets = _slotTargets;
-    await _checkRuntimeWritePath(_overlayPath, roots);
-    await _checkRuntimeWritePath(_statsLogPath, roots);
+    if (!preview) {
+      await _checkRuntimeWritePath(_overlayPath, roots);
+      await _checkRuntimeWritePath(_statsLogPath, roots);
+    }
     final result = await EnhancementConfOverlay.build(
       sourceConfPath: inspection.confPath,
       sourceContent: inspection.confContent,
+      verifiedManagedPerformance: inspection.verifiedManagedPerformance,
+      verifiedManagedBalanced: inspection.verifiedManagedBalanced,
+      managedModelDir: _preferences.runtimeSource == EnhancementRuntimeSource.managed
+          ? inspection.resolvedModelDir
+          : null,
       overlayPath: _overlayPath,
       bindings: bindings,
       targets: targets,
       customSlots: _preferences.customSlots,
       globalEngineOverrides: _preferences.globalEngineOverrides,
-      persistToDisk: persistToDisk,
+      persistToDisk: !preview && persistToDisk,
     );
-    _customSlotPhysicalIndices = result.customSlotPhysicalIndices;
+    if (!preview) _customSlotPhysicalIndices = result.customSlotPhysicalIndices;
     return result;
   }
 
@@ -1315,8 +1412,13 @@ class VelaEnhancementService {
             _discoverModels(active.resolvedRifeModelDir, rife: true),
           ).wait;
     if (_isStale(generation)) return;
-    _upscaleModels = upscaleModels;
-    _rifeModels = rifeModels;
+    final rejected = active?.rejectedUpscaleModels ?? const <String>{};
+    _upscaleModels = rejected.isEmpty
+        ? upscaleModels
+        : List.unmodifiable(upscaleModels.where((name) => !rejected.contains(name.toLowerCase())));
+    _rifeModels = active?.rejectedManagedRife426 == true
+        ? List.unmodifiable(rifeModels.where((name) => name != '426'))
+        : rifeModels;
     _inspection = active;
     final optionsById = <String, EnhancementChainOption>{
       for (final option in active?.chainOptions ?? const <EnhancementChainOption>[])
@@ -1470,17 +1572,27 @@ class VelaEnhancementService {
   }
 
   EnhancementRuntimeFiles _filesForPreset(EnhancementPreset preset) {
-    final files = _inspection?.files ?? EnhancementRuntimeFiles.none;
-    if (!_boundChains.containsKey(_configurableSlot(preset))) return files;
-    // The scanner already verified the exact selected chain's model files.
-    // Core preflight's preset-specific checks describe the default chains.
+    final inspection = _inspection;
+    if (inspection == null) return EnhancementRuntimeFiles.none;
+    final files = inspection.files;
+    final slot = _configurableSlot(preset);
+    final rebound = _boundChains.containsKey(slot);
+    if (!rebound && !preset.usesRife) return files;
+    // A binding replaces the original chains with one verified chain. An
+    // unbound slot can use several RIFE versions depending on source size.
+    final target = _slotTargets[slot];
+    final rifeReady = rebound ||
+        (!inspection.unavailableRifeSlots.contains(target) &&
+            (files.rife426ModelPresent || inspection.chainOptions.any(
+              (option) => option.sourceSlot == target && option.usesRife,
+            )));
     return EnhancementRuntimeFiles(
       ajiDllPresent: files.ajiDllPresent,
       nvinferPresent: files.nvinferPresent,
       confPresent: files.confPresent,
-      upscaleModelPresent: true,
-      rifeModelDirPresent: true,
-      rife426ModelPresent: true,
+      upscaleModelPresent: rebound || files.upscaleModelPresent,
+      rifeModelDirPresent: rebound || files.rifeModelDirPresent,
+      rife426ModelPresent: rifeReady,
     );
   }
 
@@ -1502,7 +1614,7 @@ class VelaEnhancementService {
     );
   }
 
-  EnhancementStatus _computeStatus() {
+  EnhancementStatus _computeStatus({bool legacyOverlayFailed = false}) {
     final custom = _preferences.activeCustomSlot;
     if (custom != null) {
       final preset = _presetForCustomSlot(custom);
@@ -1527,6 +1639,25 @@ class VelaEnhancementService {
       );
     }
     final preset = _preferences.preset;
+    // A legacy profile can be used independently of the global toggle.
+    // Surface this failure even when the normal disabled/S0 state would
+    // hide the cause. Keep the actual preference and the output at S0.
+    if (legacyOverlayFailed) {
+      final preflight = evaluateEnhancementPreflight(_preflightInput(preset));
+      return EnhancementStatus(
+        enabled: _preferences.enabled,
+        requestedPreset: preset,
+        effectivePreset: EnhancementPreset.s0Passthrough,
+        activation: EnhancementActivation.blocked,
+        gpuTier: preflight.gpuTier,
+        preflight: preflight,
+        runtimeSource: _preferences.runtimeSource,
+        gpuLabel: _gpuInfo().name,
+        runtimeRootDisplay: runtimeRootDisplay,
+        resolvedSlot: 0,
+        lastError: _lastError,
+      );
+    }
     final slot = _resolveSlot(preset);
     final hasError = _lastError != null && _lastError!.trim().isNotEmpty;
     final effectiveResolvedSlot =

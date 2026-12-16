@@ -68,6 +68,8 @@ class ManagedRuntimeStore {
     return inspectEnhancementRuntime(
       path,
       origin: EnhancementChainOrigin.managed,
+      overlaySha256: _index.activeRelease?.componentSha256s[EnhancementComponentIds.overlay],
+      rifeSha256: _index.activeRelease?.componentSha256s[EnhancementComponentIds.rife],
     );
   }
 
@@ -187,7 +189,15 @@ class ManagedRuntimeStore {
     _hasLocalWrite = true;
     _index = nextIndex;
     if (!persistToDisk) return;
-    await _persist();
+    await _persist(nextIndex);
+  }
+
+  /// Unlike best-effort housekeeping, activation must commit the new pointer
+  /// on disk before the old runtime may be removed or used by a new reader.
+  Future<void> publishActivation(ManagedRuntimeIndex nextIndex) async {
+    if (persistToDisk) await _persist(nextIndex, requireCommit: true);
+    _hasLocalWrite = true;
+    _index = nextIndex;
   }
 
   Future<void> flush() async {
@@ -374,16 +384,24 @@ class ManagedRuntimeStore {
     } catch (_) {}
   }
 
-  Future<void> _persist() async {
+  Future<void> _persist(
+    ManagedRuntimeIndex index, {
+    bool requireCommit = false,
+  }) async {
     final previous = _pendingWrite;
-    final next = (previous ?? Future<void>.value()).then((_) => _writeOnce());
+    final next = (previous ?? Future<void>.value()).then(
+      (_) => _writeOnce(index, requireCommit: requireCommit),
+    );
     _pendingWrite = next;
     await next.whenComplete(() {
       if (identical(_pendingWrite, next)) _pendingWrite = null;
     });
   }
 
-  Future<void> _writeOnce() async {
+  Future<void> _writeOnce(
+    ManagedRuntimeIndex index, {
+    required bool requireCommit,
+  }) async {
     try {
       final barrier = writeBarrier;
       if (barrier != null) {
@@ -392,12 +410,16 @@ class ManagedRuntimeStore {
       final file = File(indexPath);
       await file.parent.create(recursive: true);
       final payload =
-          const JsonEncoder.withIndent('  ').convert(_index.toJson());
+          const JsonEncoder.withIndent('  ').convert(index.toJson());
       final temp = File('$indexPath.tmp');
-      await temp.writeAsString(payload);
+      if (await FileSystemEntity.isLink(temp.path)) {
+        throw const FileSystemException('Unexpected runtime index link');
+      }
+      await temp.writeAsString(payload, flush: true);
       await temp.rename(indexPath);
     } catch (_) {
-      // Non-fatal persistence failure; in-memory state stays authoritative.
+      if (requireCommit) rethrow;
+      // Non-fatal housekeeping failure; the active release has not changed.
     }
   }
 

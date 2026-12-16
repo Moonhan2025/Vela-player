@@ -775,8 +775,49 @@ abstract final class EnhancementDownloadPolicy {
   /// The runtime resolves `chain_<n>_model_<m>_name` against `<model-dir>`, so
   /// the bare identifier is correct and a `.onnx` suffix makes the chain fail
   /// to load on the real BYOR layout.
-  static const String _upscaleModelName =
+  static const performanceModelName =
+      '2x_AnimeJaNai_HD_V3.1_Performance_SPANF3_b5f48_unshuffle_fp16';
+  static const balancedModelName =
       '2x_AnimeJaNai_HD_V3.1_Balanced_SPANF3_b8f64_unshuffle_fp16';
+
+  // Historical identifiers used to verify the P and B assets, respectively.
+  static String get defaultUpscaleModelName => performanceModelName;
+  static const previousUpscaleModelName = balancedModelName;
+
+  /// Resolve only Vela's shipped P/B, P/P and B/B templates. Keep explicit
+  /// chains, line endings and global options intact in the runtime copy.
+  /// Callers with the legacy single-model flag select only that model.
+  static String resolveManagedDefaults(
+    String source, {
+    required bool performance,
+    bool? balanced,
+  }) {
+    final hasBalanced = balanced ?? !performance;
+    if (!performance && !hasBalanced) return source;
+
+    String usePerformance(String text) => text
+        .replaceAll('V3.1 Balanced', 'V3.1 Performance')
+        .replaceAll(balancedModelName, performanceModelName);
+    String useBalanced(String text) => text
+        .replaceAll('V3.1 Performance', 'V3.1 Balanced')
+        .replaceAll(performanceModelName, balancedModelName);
+
+    final canonical = defaultManagedAnimeJaNaiConf().trim();
+    final normalized = source.replaceAll('\r\n', '\n').trim().replaceFirst(
+      'reuse_held_frames=yes', 'reuse_held_frames=no',
+    );
+    if (normalized != canonical &&
+        normalized != usePerformance(canonical) &&
+        normalized != useBalanced(canonical)) {
+      return source;
+    }
+    if (!hasBalanced) return usePerformance(source);
+    if (!performance) return useBalanced(source);
+
+    final split = source.indexOf('[slot_2]');
+    return usePerformance(source.substring(0, split)) +
+        useBalanced(source.substring(split));
+  }
 
   /// RIFE model selector understood by AnimeJaNai 3.12.5 (numeric, not a file).
   static const String _rifeModelSelector = '426';
@@ -786,6 +827,8 @@ abstract final class EnhancementDownloadPolicy {
   /// BYOR `animejanai.conf` that runs S1 at ~47.6 fps on 4K output) and with
   /// `AnimeJaNaiQualityEngine.parseAnimeJaNaiConf` /
   /// `EnhancementPresetResolver.resolveSlot`.
+  /// A live RIFE-to-upscale transition can invalidate held-frame comparisons.
+  /// Avoid the native frame-diff path in this mixed three-slot profile.
   static String defaultManagedAnimeJaNaiConf() {
     return '''[global]
 config_version=3
@@ -793,16 +836,16 @@ backend=${EnhancementNativeFirst.backend}
 native=${EnhancementNativeFirst.native}
 backend_auto_fallback=${EnhancementNativeFirst.backendAutoFallback}
 logging=yes
-reuse_held_frames=yes
+reuse_held_frames=no
 
 [slot_1]
-profile_name=AnimeJaNai V3.1 Balanced + RIFE 4.26
+profile_name=AnimeJaNai V3.1 Performance + RIFE 4.26
 chain_1_min_resolution=960x540
 chain_1_max_resolution=1920x1080
 chain_1_min_fps=0
 chain_1_max_fps=31
 chain_1_upscale=yes
-chain_1_model_1_name=$_upscaleModelName
+chain_1_model_1_name=$performanceModelName
 chain_1_rife=yes
 chain_1_rife_model=$_rifeModelSelector
 chain_1_rife_factor_numerator=2
@@ -818,7 +861,7 @@ chain_1_max_resolution=1920x1080
 chain_1_min_fps=0
 chain_1_max_fps=31
 chain_1_upscale=yes
-chain_1_model_1_name=$_upscaleModelName
+chain_1_model_1_name=$balancedModelName
 chain_1_rife=no
 chain_1_rife_model=
 chain_1_rife_factor_numerator=2

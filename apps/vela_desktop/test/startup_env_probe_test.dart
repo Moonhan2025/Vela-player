@@ -380,6 +380,17 @@ void main() {
   });
 
   group('StartupDiagnosticsSummary.redact', () {
+    test('strips sidecar AliID values and partial identifiers', () {
+      final summary = StartupDiagnosticsSummary.redact(
+        '[out] [renren] AliID 初始化完成: sampleIdentifier\n'
+        '[out] [renren] AliID 计数增加: 1/31 (当前ID: ...tail99)\n'
+        'AJI = disabled=1',
+      );
+      expect(summary, isNot(contains('sampleIdentifier')));
+      expect(summary, isNot(contains('tail99')));
+      expect(summary, contains('disabled=1'));
+    });
+
     test('removes whole Cookie headers and sidecar query and fragment data', () {
       final out = StartupDiagnosticsSummary.redact(
         'Request Cookie: sid=firstPrivate; pref=secondPrivate; x=thirdPrivate\r\n'

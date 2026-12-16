@@ -80,6 +80,7 @@ class HomeShelfCoverCoordinator {
   void dispose() {
     if (_disposed) return;
     _disposed = true;
+    _retryTimer?.cancel();
     _detachMetadataRevisionListener();
     _cancelInspection();
     unawaited(_drainCoverJobs());
@@ -89,6 +90,8 @@ class HomeShelfCoverCoordinator {
   }
 
   void onControllerChanged() {
+    _retryTimer?.cancel();
+    _inspectedLocators.clear();
     _detachMetadataRevisionListener();
     _cancelInspection();
     unawaited(selectAmbientCover(null));
@@ -109,6 +112,36 @@ class HomeShelfCoverCoordinator {
   Completer<void>? _homeInspection;
   Future<void>? _homeBackfill;
   final _inspectedLocators = <String>{};
+  Timer? _retryTimer;
+
+  bool _transient(String? reason) => const {
+    'bangumi_search_failed',
+    'bangumi_subject_unavailable',
+    'bangumi_cover_download_failed',
+  }.contains(reason);
+
+  void _scheduleCoverRetry(VelaPlayerController ctrl) {
+    _retryTimer?.cancel();
+    if (!_mounted || !identical(_readController(), ctrl) || ctrl.mediaVisible ||
+        !ctrl.canInspectRecentBangumi || ctrl.openingMediaNotifier.value.isOpening) {
+      return;
+    }
+    final now = _clock().toUtc();
+    DateTime? next;
+    for (final entry in ctrl.historyStore.entries) {
+      final due = entry.nextRetryAt;
+      if (due == null || !due.isAfter(now) || !_transient(entry.failureReason) ||
+          entry.retryCount > 2 || ctrl.historyStore.findManualBangumiBindingForEntry(entry) != null) {
+        continue;
+      }
+      if (next == null || due.isBefore(next)) next = due;
+    }
+    if (next != null) {
+      _retryTimer = Timer(next.difference(now), () {
+        if (_mounted && identical(ctrl, _readController())) unawaited(backfillHomeCovers());
+      });
+    }
+  }
   DateTime? _lastInspectionFinishedAt;
   Future<void>? _coverJobs;
   VelaPlayerController? _coverController;
@@ -298,6 +331,7 @@ class HomeShelfCoverCoordinator {
     }
     await (_homeBackfill = _backfillHomeCovers(ctrl).whenComplete(() {
       _homeBackfill = null;
+      _scheduleCoverRetry(ctrl);
     }));
   }
 
@@ -330,6 +364,12 @@ class HomeShelfCoverCoordinator {
         final priority = _inspectionPriority(a).compareTo(_inspectionPriority(b));
         return priority == 0 ? b.lastOpenedAt.compareTo(a.lastOpenedAt) : priority;
       });
+      for (final entry in recent) {
+        final due = entry.nextRetryAt;
+        if (_transient(entry.failureReason) && due != null && !due.isAfter(_clock())) {
+          _inspectedLocators.remove(_normalizeTitleLocator(entry.locator));
+        }
+      }
       for (final entry in recent) {
         if (!_canInspect(ctrl, inspection)) return;
         if (_inspectedLocators.length >= 5) break;
@@ -367,6 +407,22 @@ class HomeShelfCoverCoordinator {
                 ctrl.historyStore.findManualBangumiBindingForEntry(entry) !=
                     null)) {
           await _prepareBangumiCover(entry);
+        } else if (entry.bangumiSubjectId == null &&
+            entry.bangumiCoverUrl == null &&
+            ctrl.historyStore.findManualBangumiBindingForEntry(entry) == null) {
+          final poster = await ctrl.workspaceLibrary.thumbCache.matchedPoster(
+            entry, online: true,
+            allowCatalog: ctrl.canInspectRecentBangumi &&
+                ctrl.historyStore.findByLocator(entry.locator)?.failureReason == 'bangumi_search_failed',
+          );
+          final now = ctrl.historyStore.findByLocator(entry.locator);
+          if (poster != null && _canInspect(ctrl, inspection) && now != null &&
+              now.thumbnailSourceKey == entry.thumbnailSourceKey &&
+              now.rejectedBangumiSubjectId == null &&
+              now.bangumiCoverUrl == null && now.bangumiSubjectId == null &&
+              ctrl.historyStore.findManualBangumiBindingForEntry(now) == null) {
+            _rememberRecentThumbnails({'hint_${entry.thumbnailSourceKey}': poster});
+          }
         }
       }
     } finally {
@@ -379,7 +435,11 @@ class HomeShelfCoverCoordinator {
   bool _isSuspicious(RecentWatchEntry entry) =>
       entry.bangumiCoverUrl == null ||
       BangumiTitleMatcher.isMergedTitle(entry.bangumiChineseTitle ?? '') ||
-      entry.failureReason != null;
+      (entry.failureReason != null && !_onlyPosterFailed(entry));
+
+  bool _onlyPosterFailed(RecentWatchEntry entry) =>
+      entry.bangumiSubjectId != null && entry.bangumiCoverUrl != null &&
+      entry.failureReason == 'bangumi_cover_download_failed';
 
   int _inspectionPriority(RecentWatchEntry entry) {
     if (entry.bangumiSubjectId != null ||
@@ -517,7 +577,9 @@ class HomeShelfCoverCoordinator {
     String reason,
   ) async {
     if (store.findManualBangumiBindingForEntry(entry) != null) return;
-    const delays = [Duration(hours: 1), Duration(hours: 6), Duration(hours: 24)];
+    final delays = _transient(reason)
+        ? const [Duration(seconds: 30), Duration(minutes: 2), Duration(hours: 1)]
+        : const [Duration(hours: 1), Duration(hours: 6), Duration(hours: 24)];
     final attempt = (entry.retryCount + 1).clamp(1, delays.length);
     await store.updateRecentBangumi(
       entry,
@@ -552,6 +614,16 @@ class HomeShelfCoverCoordinator {
     }
     final file = await _recentThumbCache.ensureRemoteCover(key, url);
     if (!_mounted || file == null) return;
+    if (_onlyPosterFailed(entry)) {
+      final saved = await _readController().historyStore.updateRecentBangumi(
+        entry,
+        subjectId: entry.bangumiSubjectId,
+        chineseTitle: entry.bangumiChineseTitle,
+        coverUrl: url,
+        rejectedSubjectId: entry.rejectedBangumiSubjectId,
+      );
+      if (!_mounted || saved == null) return;
+    }
     _rememberRecentThumbnails({'bgm_$key': file});
   }
 

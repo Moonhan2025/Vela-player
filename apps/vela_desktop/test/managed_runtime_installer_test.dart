@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -251,13 +252,13 @@ Symbolic Link = C:\\Windows\\win.ini
       HttpServer server,
       EnhancementManifest manifest,
       Map<String, List<int>> archives,
-    })> startManifestServer({bool github = false}) async {
+    })> startManifestServer({bool github = false, List<String?>? pauseRanges}) async {
       final overlayBytes = utf8.encode('fake-overlay-7z');
       final trtBytes = utf8.encode('fake-trt-7z');
       final rifeBytes = utf8.encode('fake-rife-7z');
 
       final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-      addTearDown(server.close);
+      addTearDown(() => server.close(force: true));
       final baseUrl = github ? 'https://github.com/the-database/mpv-AnimeJaNai/releases/download/3.12.5' : 'http://${server.address.address}:${server.port}';
 
       final archives = <String, List<int>>{
@@ -271,6 +272,24 @@ Symbolic Link = C:\\Windows\\win.ini
           req.response.statusCode = HttpStatus.notFound;
           await req.response.close();
           return;
+        }
+        if (pauseRanges != null && req.uri.path == '/overlay.7z') {
+          final range = req.headers.value(HttpHeaders.rangeHeader);
+          pauseRanges.add(range);
+          if (pauseRanges.length == 1) {
+            req.response.bufferOutput = false;
+            req.response.add(data.sublist(0, 2));
+            await req.response.flush();
+            return;
+          }
+          if (range == 'bytes=2-') {
+            req.response.statusCode = HttpStatus.partialContent;
+            req.response.headers.set(
+                HttpHeaders.contentRangeHeader, 'bytes 2-${data.length - 1}/${data.length}');
+            req.response.add(data.sublist(2));
+            await req.response.close();
+            return;
+          }
         }
         req.response.statusCode = HttpStatus.ok;
         req.response.add(data);
@@ -386,6 +405,60 @@ Symbolic Link = C:\\Windows\\win.ini
       );
     }
 
+    for (final target in ['same', 'official', 'changed']) {
+      test('installer.pause then installer.resume with $target source', () async {
+        final ranges = <String?>[];
+        final srv = await startManifestServer(github: true, pauseRanges: ranges);
+        final prefs = AppSettingsStore(persistToDisk: false);
+        await prefs.setDownloadSourcePreferences(DownloadSourcePreferences(
+          customMirrorPrefix: 'https://first.example.org/',
+        ));
+        final seen = <Uri>[];
+        final store = ManagedRuntimeStore(rootDir: p.join(tempDir.path, 'resume'));
+        final downloader = EnhancementDownloader(
+          cacheDir: store.cacheDir,
+          progressMinBytes: 1,
+          httpClientFactory: () => LoopbackDownloadClient(srv.server, seen.add),
+        );
+        final installer = EnhancementInstallerService(
+          store: store, manifest: srv.manifest,
+          readDownloadSource: () => prefs.downloadSourcePreferences,
+          downloader: downloader,
+          extractor: buildValidFakeExtractor(srv.manifest),
+          diskSpaceProbe: _FakeDiskSpaceProbe(10 * 1024 * 1024 * 1024),
+        );
+        addTearDown(installer.dispose);
+        void pauseAfterProgress() {
+          final state = installer.downloadState.value;
+          if (state.canPause && state.receivedBytes == 2) unawaited(installer.pause());
+        }
+        installer.downloadState.addListener(pauseAfterProgress);
+        await installer.startInstall(includeRife: false).timeout(const Duration(seconds: 5));
+        installer.downloadState.removeListener(pauseAfterProgress);
+        expect(installer.downloadState.value.canResume, isTrue);
+        final overlay = srv.manifest.componentById(EnhancementComponentIds.overlay)!;
+        expect(await File(downloader.partArchivePath(overlay)).length(), 2);
+        if (target == 'official') {
+          await prefs.setDownloadSourcePreferences(DownloadSourcePreferences(
+            mode: DownloadSourceMode.officialDirect,
+          ));
+        } else if (target == 'changed') {
+          await prefs.setDownloadSourcePreferences(DownloadSourcePreferences(
+            customMirrorPrefix: 'https://second.example.org/',
+          ));
+        }
+        await installer.resume();
+        expect(installer.downloadState.value.phase, EnhancementDownloadPhase.completed);
+        final host = switch (target) {
+          'official' => 'github.com',
+          'changed' => 'second.example.org',
+          _ => 'first.example.org',
+        };
+        expect(seen.map((uri) => uri.host), ['first.example.org', host, host]);
+        expect(ranges, [null, target == 'same' ? 'bytes=2-' : null]);
+      });
+    }
+
     test('full, base and RIFE tasks share settings but freeze each active transfer', () async {
       final srv = await startManifestServer(github: true);
       final prefs = AppSettingsStore(persistToDisk: false);
@@ -422,9 +495,143 @@ Symbolic Link = C:\\Windows\\win.ini
       await prefs.setDownloadSourcePreferences(DownloadSourcePreferences.defaults);
       await installer.installRifeAddon();
       expect(installer.downloadState.value.phase, EnhancementDownloadPhase.completed);
-      expect(seen.last.host, 'ghfast.top');
+      expect(seen.last.host, 'gh-proxy.com');
       expect(seen.last.pathSegments.last, 'rife.7z');
       expect(installer.downloadState.value.components.single.source, DownloadHitSource.mirror);
+    });
+
+    test('failed index publication leaves the previous active release usable after restart', () async {
+      final srv = await startManifestServer();
+      final store = ManagedRuntimeStore(rootDir: p.join(tempDir.path, 'publication'));
+      final installer = EnhancementInstallerService(
+        store: store,
+        manifest: srv.manifest,
+        extractor: buildValidFakeExtractor(srv.manifest),
+        diskSpaceProbe: _FakeDiskSpaceProbe(10 * 1024 * 1024 * 1024),
+      );
+      addTearDown(installer.dispose);
+      await installer.startInstall(includeRife: false);
+      final original = store.activeReleasePath!;
+      final previous = await File(store.indexPath).readAsString();
+      final blockedTemp = Directory('${store.indexPath}.tmp');
+      await blockedTemp.create();
+      await installer.installRifeAddon();
+      expect(installer.downloadState.value.phase, EnhancementDownloadPhase.failed);
+      expect(store.activeReleasePath, original);
+      expect(await File(store.indexPath).readAsString(), previous);
+      expect(await Directory(store.releasesRootDir).list().length, 1);
+      final reopened = ManagedRuntimeStore(rootDir: store.rootDir);
+      await reopened.load();
+      expect(reopened.activeReleasePath, original);
+      expect((await reopened.inspectActiveRelease())!.ajiDllPresent, isTrue);
+      await blockedTemp.delete();
+      await installer.installRifeAddon();
+      expect(installer.downloadState.value.phase, EnhancementDownloadPhase.completed);
+      expect(store.activeReleasePath, isNot(original));
+    });
+
+    for (final phase in [
+      EnhancementDownloadPhase.inspecting,
+      EnhancementDownloadPhase.activating,
+    ]) {
+      test('cancelling before commit in $phase leaves the old runtime active', () async {
+        final srv = await startManifestServer();
+        final store = ManagedRuntimeStore(rootDir: p.join(tempDir.path, 'cancel'));
+        final installer = EnhancementInstallerService(
+          store: store,
+          manifest: srv.manifest,
+          extractor: buildValidFakeExtractor(srv.manifest),
+          diskSpaceProbe: _FakeDiskSpaceProbe(10 * 1024 * 1024 * 1024),
+        );
+        addTearDown(installer.dispose);
+        await installer.startInstall(includeRife: false);
+        final original = store.activeReleasePath!;
+        installer.downloadState.addListener(() {
+          if (installer.downloadState.value.phase == phase) {
+            unawaited(installer.cancel());
+          }
+        });
+        await installer.installRifeAddon();
+        expect(installer.downloadState.value.phase, EnhancementDownloadPhase.cancelled);
+        expect(store.activeReleasePath, original);
+        expect(await Directory(store.releasesRootDir).list().length, 1);
+        expect(await Directory(store.stagingRootDir).list().isEmpty, isTrue);
+      });
+    }
+
+    test('a rejected runtime switch restores the previous index before cleanup', () async {
+      final srv = await startManifestServer();
+      final store = ManagedRuntimeStore(rootDir: p.join(tempDir.path, 'switch'));
+      var reject = false;
+      final installer = EnhancementInstallerService(
+        store: store,
+        manifest: srv.manifest,
+        extractor: buildValidFakeExtractor(srv.manifest),
+        diskSpaceProbe: _FakeDiskSpaceProbe(10 * 1024 * 1024 * 1024),
+        onInstallActivated: () async {
+          if (reject) throw StateError('mock runtime switch failure');
+        },
+      );
+      addTearDown(installer.dispose);
+      await installer.startInstall(includeRife: false);
+      final original = store.activeReleasePath!;
+      reject = true;
+      await installer.installRifeAddon();
+      expect(installer.downloadState.value.phase, EnhancementDownloadPhase.failed);
+      expect(store.activeReleasePath, original);
+      final reopened = ManagedRuntimeStore(rootDir: store.rootDir);
+      await reopened.load();
+      expect(reopened.activeReleasePath, original);
+      expect(reopened.index.pendingCleanupIds, isEmpty);
+      expect((await reopened.inspectActiveRelease())!.ajiDllPresent, isTrue);
+    });
+
+    test('official managed defaults reject damaged nonempty P and unrelated models', () async {
+      final srv = await startManifestServer();
+      final store = ManagedRuntimeStore(rootDir: p.join(tempDir.path, 'tamper'));
+      final installer = EnhancementInstallerService(
+        store: store,
+        manifest: srv.manifest,
+        extractor: buildValidFakeExtractor(srv.manifest),
+        diskSpaceProbe: _FakeDiskSpaceProbe(10 * 1024 * 1024 * 1024),
+      );
+      addTearDown(installer.dispose);
+      await installer.startInstall(includeRife: false);
+      final record = store.index.activeRelease!;
+      final official = EnhancementManifest.official;
+      await store.save(ManagedRuntimeIndex(
+        schemaVersion: ManagedRuntimeIndex.currentSchemaVersion,
+        activeInstallId: record.installId,
+        releases: [
+          ManagedRuntimeReleaseRecord(
+            installId: record.installId,
+            installedAtIso: record.installedAtIso,
+            bundleVersion: official.upstreamVersion,
+            componentIds: record.componentIds,
+            componentSha256s: {
+              for (final id in record.componentIds) id: official.componentById(id)!.sha256!,
+            },
+          ),
+        ],
+        pendingCleanupIds: const [],
+      ));
+      final runtime = p.join(store.activeReleasePath!, 'animejanai');
+      final name = EnhancementDownloadPolicy.defaultUpscaleModelName;
+      final file = File(p.join(runtime, 'onnx', '$name.onnx'));
+      await file.writeAsBytes(List<int>.filled(740318, 1));
+      final damaged = (await store.inspectActiveRelease())!;
+      expect(damaged.upscaleModelPresent, isFalse);
+      expect(damaged.defaultModelsDamaged, isTrue);
+      expect(damaged.verifiedManagedPerformance, isFalse);
+      expect(damaged.verifiedManagedBalanced, isFalse);
+      expect((await installer.refreshState()).kind, ManagedRuntimeStateKind.corrupted);
+      await file.delete();
+      expect((await store.inspectActiveRelease())!.upscaleModelPresent, isFalse);
+      final conf = File(p.join(runtime, 'animejanai.conf'));
+      await conf.writeAsString((await conf.readAsString())
+          .replaceAll(name, 'upscale')
+          .replaceAll(EnhancementDownloadPolicy.balancedModelName, 'upscale'));
+      expect((await store.inspectActiveRelease())!.upscaleModelPresent, isTrue);
     });
 
     test('double start before initialization reserves a single install', () async {

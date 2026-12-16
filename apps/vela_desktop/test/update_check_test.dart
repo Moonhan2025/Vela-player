@@ -1,10 +1,13 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:vela_core/vela_core.dart';
 import 'package:vela_desktop/src/app/release_update_check.dart';
+import 'package:vela_desktop/src/quality/windows_proxy_resolver.dart';
 
 const String _htmlUrl =
     'https://github.com/Moonhan2025/Vela-player/releases/tag/v0.6.1';
@@ -49,6 +52,133 @@ ReleaseUpdateChecker _checker(
 }
 
 void main() {
+  test('release proxy credentials apply to CONNECT and never to a bypassed origin', () async {
+    // HttpServer rejects CONNECT authority-form targets. Observe that request
+    // directly and stop before any external connection or TLS handshake.
+    final proxy = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    final origin = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(proxy.close);
+    addTearDown(() => origin.close(force: true));
+    final proxied = <bool>[];
+    final direct = <bool>[];
+    final auth = 'Basic ${base64Encode(utf8.encode('reader:fixture:only'))}';
+    proxy.listen((socket) async {
+      final headers = StringBuffer();
+      await for (final bytes in socket) {
+        headers.write(ascii.decode(bytes));
+        final lines = headers.toString().split('\r\n');
+        if (!headers.toString().contains('\r\n\r\n')) continue;
+        proxied.add(lines.first.startsWith('CONNECT ') &&
+            lines.contains('proxy-authorization: $auth') &&
+            !lines.any((line) => line.toLowerCase().startsWith('authorization:')));
+        socket.write('HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n');
+        await socket.close();
+        break;
+      }
+    });
+    origin.listen((request) async {
+      direct.add(request.headers.value(HttpHeaders.proxyAuthorizationHeader) == null &&
+          request.headers.value(HttpHeaders.authorizationHeader) == null);
+      request.response.write('[]');
+      await request.response.close();
+    });
+    for (final bypass in [false, true]) {
+      final checker = ReleaseUpdateChecker(
+        baseUrl: '${bypass ? 'http' : 'https'}://127.0.0.1:${origin.port}',
+        proxyResolver: WindowsProxyResolver(
+          isWindowsOverride: false,
+          environment: {
+            'HTTPS_PROXY': 'http://reader:fixture%3Aonly@127.0.0.1:${proxy.port}',
+            if (bypass) 'NO_PROXY': '127.0.0.1',
+          },
+        ),
+      );
+      addTearDown(checker.close);
+      await checker.checkForUpdate();
+    }
+    expect(proxied, [true]);
+    expect(direct, [true]);
+  });
+
+  test('release discovery follows Windows proxy, bypass and reader fallback', () async {
+    final proxy = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final origin = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final seen = <String>[];
+    for (final server in [proxy, origin]) {
+      addTearDown(() => server.close(force: true));
+      server.listen((req) async {
+        seen.add('${server == proxy ? 'proxy' : 'origin'} ${req.uri.queryParameters['per_page']}');
+        req.response.write(jsonEncode([_release('v0.6.1')]));
+        await req.response.close();
+      });
+    }
+    var reads = 0;
+    final checker = ReleaseUpdateChecker(
+      currentVersion: '0.6.0',
+      baseUrl: 'http://127.0.0.1:${origin.port}',
+      proxyResolver: WindowsProxyResolver(
+        isWindowsOverride: true, environment: const {},
+        registryReader: () async {
+          reads++;
+          if (reads == 4) throw const FileSystemException('reader unavailable');
+          return WindowsRegistryProxySettings(
+            proxyEnable: true, proxyServer: '127.0.0.1:${proxy.port}',
+            proxyOverride: reads == 3 ? '127.*' : '',
+          );
+        },
+      ),
+    );
+    addTearDown(checker.close);
+    expect(reads, 0);
+    expect((await checker.checkForUpdate())?.tagName, 'v0.6.1');
+    expect((await checker.checkChannel(UpdateChannel.stable))?.tagName, 'v0.6.1');
+    await checker.checkForUpdate();
+    await checker.checkForUpdate();
+    expect(seen, ['proxy 10', 'proxy 100', 'origin 10', 'origin 10']);
+    expect(reads, 4);
+  });
+
+  test('closing during Windows proxy lookup prevents the request', () async {
+    final origin = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => origin.close(force: true));
+    var received = 0;
+    origin.listen((request) async {
+      received++;
+      request.response.write('[]');
+      await request.response.close();
+    });
+    final pending = Completer<WindowsRegistryProxySettings?>();
+    final checker = ReleaseUpdateChecker(
+      baseUrl: 'http://127.0.0.1:${origin.port}',
+      proxyResolver: WindowsProxyResolver(
+        isWindowsOverride: true, environment: const {},
+        registryReader: () => pending.future,
+      ),
+    );
+    final result = checker.checkForUpdate();
+    checker.close();
+    pending.complete(null);
+    expect(await result, isNull);
+    expect(received, 0);
+  });
+
+  test('proxy resolution shares the release check time budget', () async {
+    final pending = Completer<WindowsRegistryProxySettings?>();
+    final checker = ReleaseUpdateChecker(
+      baseUrl: 'http://127.0.0.1:0',
+      timeout: const Duration(milliseconds: 100),
+      proxyResolver: WindowsProxyResolver(
+        isWindowsOverride: true, environment: const {},
+        registryReader: () => pending.future,
+      ),
+    );
+    addTearDown(checker.close);
+    await expectLater(checker.checkChannel(UpdateChannel.stable),
+        throwsA(isA<TimeoutException>()));
+    expect(await checker.checkForUpdate(), isNull);
+    pending.complete(null);
+  });
+
   test('explicit stable channel ignores flagged releases and SemVer prereleases', () async {
     final checker = ReleaseUpdateChecker(
       currentVersion: '0.9.0-beta.1',

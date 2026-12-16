@@ -647,7 +647,11 @@ class _RecentWatchSection extends StatelessWidget {
             child: VelaPosterCard(
               title: entry.homeTitle,
               subtitle: _formatSubtitle(entry),
-              posterFile: thumbnails['bgm_${entry.bangumiCoverKey}'],
+              posterFile: thumbnails['bgm_${entry.bangumiCoverKey}'] ??
+                  (entry.bangumiSubjectId == null && entry.bangumiCoverUrl == null &&
+                          entry.rejectedBangumiSubjectId == null
+                      ? thumbnails['hint_${entry.thumbnailSourceKey}']
+                      : null),
               fallbackThumbnailFile: thumbnails[entry.thumbnailKey],
               progress: entry.progress,
               posterAspectRatio: gridLayout.posterAspectRatio,

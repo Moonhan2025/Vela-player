@@ -593,6 +593,33 @@ void main() {
       expect(updateSnap.hasUpdate, isTrue);
     });
 
+    test('managed defaults split P/B across upgrades and single-model fallback', () {
+      const p = EnhancementDownloadPolicy.performanceModelName;
+      const b = EnhancementDownloadPolicy.balancedModelName;
+      final pb = EnhancementDownloadPolicy.defaultManagedAnimeJaNaiConf();
+      final pp = pb.replaceAll(b, p).replaceAll('Balanced', 'Performance');
+      final bb = pb.replaceAll(p, b).replaceAll('Performance', 'Balanced');
+      const resolve = EnhancementDownloadPolicy.resolveManagedDefaults;
+      for (final source in [pp, pb, bb]) {
+        expect(resolve(source, performance: true, balanced: true), pb);
+        expect(resolve(source, performance: true, balanced: false), pp);
+        expect(resolve(source, performance: false, balanced: true), bb);
+        expect(resolve(source, performance: false, balanced: false), source);
+      }
+      final legacy = pp.replaceFirst('frames=no', 'frames=yes').replaceAll('\n', '\r\n');
+      expect(
+        resolve(legacy, performance: true, balanced: true),
+        pb.replaceFirst('frames=no', 'frames=yes').replaceAll('\n', '\r\n'),
+      );
+      for (final custom in [
+        pp.replaceFirst('chain_1_max_fps=31', 'chain_1_max_fps=30'),
+        bb.replaceFirst(b, 'user_model'),
+        '$pp[slot_4]\nprofile_name=custom\n',
+      ]) {
+        expect(resolve(custom, performance: true, balanced: true), custom);
+      }
+    });
+
     test('defaultManagedAnimeJaNaiConf emits native-first global and 3 verified slots', () {
       final conf = EnhancementDownloadPolicy.defaultManagedAnimeJaNaiConf();
       expect(conf, contains('[global]'));
@@ -601,13 +628,15 @@ void main() {
       expect(conf, contains('native=on'));
       expect(conf, contains('backend_auto_fallback=no'));
       expect(conf, contains('logging=yes'));
-      expect(conf, contains('reuse_held_frames=yes'));
+      // Mixed RIFE/SPAN profiles must not enable frame-diff reuse by default.
+      expect(conf, contains('reuse_held_frames=no'));
+      expect(conf, isNot(contains('reuse_held_frames=yes')));
 
       expect(conf, contains('[slot_1]'));
-      expect(conf, contains('profile_name=AnimeJaNai V3.1 Balanced + RIFE 4.26'));
+      expect(conf, contains('profile_name=AnimeJaNai V3.1 Performance + RIFE 4.26'));
 
       expect(conf, contains('[slot_2]'));
-      expect(conf, contains('profile_name=AnimeJaNai V3.1 Balanced'));
+      expect(conf, contains('[slot_2]\nprofile_name=AnimeJaNai V3.1 Balanced\n'));
 
       expect(conf, contains('[slot_3]'));
       expect(conf, contains('profile_name=RIFE 4.26 Only'));
@@ -626,13 +655,13 @@ void main() {
           isNot(contains('.onnx')),
           reason: '3.12.5 resolves bare model ids, never file names',
         );
-        expect(
-          RegExp(r'^chain_1_model_1_name=2x_AnimeJaNai_HD_V3\.1_Balanced_SPANF3_b8f64_unshuffle_fp16$', multiLine: true)
-              .allMatches(conf)
-              .length,
-          2,
-          reason: 'S1 and S2 both upscale with the V3.1 Balanced model',
-        );
+        final slots = conf.split('[slot_');
+        expect(slots[1], contains('chain_1_model_1_name=2x_AnimeJaNai_HD_V3.1_Performance_SPANF3_b5f48_unshuffle_fp16\n'));
+        expect(slots[1], contains('chain_1_rife=yes\nchain_1_rife_model=426\n'));
+        expect(slots[2], contains('chain_1_model_1_name=2x_AnimeJaNai_HD_V3.1_Balanced_SPANF3_b8f64_unshuffle_fp16\n'));
+        expect(slots[2], contains('chain_1_rife=no\nchain_1_rife_model=\n'));
+        expect(slots[3], contains('chain_1_upscale=no\n'));
+        expect(slots[3], contains('chain_1_rife=yes\nchain_1_rife_model=426\n'));
 
         // RIFE selector is the numeric `426`, exactly as upstream ships it.
         expect(

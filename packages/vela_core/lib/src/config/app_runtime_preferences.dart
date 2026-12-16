@@ -10,6 +10,7 @@ class AppRuntimePreferences {
     this.lowMemoryMode = false,
     this.lowMemoryReduceMotion = true,
     this.skipStartupSplash = false,
+    this.alternatePosters = true,
     this.downloadSource = DownloadSourcePreferences.defaults,
   });
 
@@ -19,6 +20,7 @@ class AppRuntimePreferences {
   final bool lowMemoryMode;
   final bool lowMemoryReduceMotion;
   final bool skipStartupSplash;
+  final bool alternatePosters;
   final DownloadSourcePreferences downloadSource;
 
   /// Effective reduce-motion switch: motion is only reduced when both low
@@ -47,6 +49,7 @@ class AppRuntimePreferences {
       lowMemoryReduceMotion: rawReduceMotion is bool ? rawReduceMotion : true,
       downloadSource: DownloadSourcePreferences.fromJson(raw['downloadSource']),
       skipStartupSplash: raw['skipStartupSplash'] == true,
+      alternatePosters: raw['alternatePosters'] != false,
     );
   }
 
@@ -55,6 +58,7 @@ class AppRuntimePreferences {
     bool? lowMemoryMode,
     bool? lowMemoryReduceMotion,
     bool? skipStartupSplash,
+    bool? alternatePosters,
     DownloadSourcePreferences? downloadSource,
   }) {
     return AppRuntimePreferences(
@@ -64,6 +68,7 @@ class AppRuntimePreferences {
           lowMemoryReduceMotion ?? this.lowMemoryReduceMotion,
       downloadSource: downloadSource ?? this.downloadSource,
       skipStartupSplash: skipStartupSplash ?? this.skipStartupSplash,
+      alternatePosters: alternatePosters ?? this.alternatePosters,
     );
   }
 
@@ -72,6 +77,7 @@ class AppRuntimePreferences {
     'lowMemoryMode': lowMemoryMode,
     'lowMemoryReduceMotion': lowMemoryReduceMotion,
     'skipStartupSplash': skipStartupSplash,
+    if (!alternatePosters) 'alternatePosters': false,
     if (downloadSource != DownloadSourcePreferences.defaults) 'downloadSource': downloadSource.toJson(),
   };
 
@@ -82,6 +88,7 @@ class AppRuntimePreferences {
       lowMemoryMode == other.lowMemoryMode &&
       lowMemoryReduceMotion == other.lowMemoryReduceMotion &&
       downloadSource == other.downloadSource &&
+      alternatePosters == other.alternatePosters &&
       skipStartupSplash == other.skipStartupSplash;
 
   @override
@@ -90,6 +97,7 @@ class AppRuntimePreferences {
     lowMemoryMode,
     lowMemoryReduceMotion,
     skipStartupSplash,
+    alternatePosters,
     downloadSource,
   );
 }

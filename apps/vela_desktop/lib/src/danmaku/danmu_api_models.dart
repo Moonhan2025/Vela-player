@@ -1,6 +1,8 @@
 import 'package:http/http.dart' as http;
 import 'package:vela_core/vela_core.dart';
 
+import 'danmu_search_terms.dart';
+
 /// One danmaku API endpoint (danmu_api sidecar or a dandanplay-compatible
 /// proxy configured at runtime).
 typedef DanmuServer = ({String url, String label});
@@ -13,6 +15,7 @@ class DanmuAnimeSearchResult {
     this.typeDescription = '',
     this.episodeCount = 0,
     this.source = '',
+    this.posterHintUrl,
     this.aliases = const <String>[],
     this.serverUrl = '',
     this.serverLabel = '',
@@ -23,6 +26,7 @@ class DanmuAnimeSearchResult {
   final String typeDescription;
   final int episodeCount;
   final String source;
+  final String? posterHintUrl;
   final List<String> aliases;
 
   /// Endpoint that produced this candidate; required to fetch its episodes.
@@ -49,13 +53,26 @@ class DanmuEpisodeInfo {
   // Aggregators may enumerate consecutive mirrors as 1..48 although each
   // mirror labels its episodes 1..24. Never score an ordinal that contradicts
   // its own title. A separately verified cour can still use the title itself.
-  int? get labelledNumber => MediaTitleSanitizer.parseEpisodeNumberFromLabel(
-    '', episodeTitle: episodeTitle,
-  );
+  int? get labelledNumber => DanmuSearchTerms.episodeEvidence(episodeTitle).number;
 
-  bool matchesOrdinal(int number) =>
-      parsedEpisodeNumber == number && (labelledNumber ?? number) == number;
+  bool matchesOrdinal(int number) {
+    if (parsedEpisodeNumber != number) return false;
+    final evidence = DanmuSearchTerms.episodeEvidence(episodeTitle);
+    return !evidence.conflict && (evidence.number ?? number) == number;
+  }
 }
+
+/// Pre-filter evidence from the fetched pool. Coverage is unknown until the
+/// media duration is known. Never use this to infer a work's identity.
+typedef DanmuPoolQuality = ({
+  int rawCount,
+  int effectiveCount,
+  int duplicateCount,
+  int invalidCount,
+  double? coverage,
+  int latencyMs,
+  int priorFailures,
+});
 
 /// Resolved episode plus the server that owns its episode id.
 class DanmuMatchFetchResult {
@@ -68,6 +85,8 @@ class DanmuMatchFetchResult {
     this.bangumiId,
     this.bangumiTitle,
     this.fetchSupplement,
+    this.quality,
+    this.posterHintUrl,
   });
 
   final String label;
@@ -80,6 +99,10 @@ class DanmuMatchFetchResult {
 
   /// Optional one-shot lookup. The caller decides whether the first pool is sparse.
   final Future<DanmuMatchFetchResult?> Function()? fetchSupplement;
+  final DanmuPoolQuality? quality;
+
+  /// Optional display fallback from the verified primary, never a subject ID.
+  final String? posterHintUrl;
 }
 
 /// Internal match payload shared by transport and aggregation.
@@ -88,6 +111,7 @@ typedef DanmuServerMatch = ({
   String animeTitle,
   String episodeTitle,
   int? bangumiId,
+  String? posterHintUrl,
   int? durationMs,
   bool hasHashMatch,
 });
@@ -102,6 +126,7 @@ class DanmuEpisodeCandidate {
     this.bangumiTitle,
     this.aliases = const [],
     this.provider = '',
+    this.posterHintUrl,
     this.providerEpisodeNumber,
     this.confirmedLocalized = false,
     this.courPeer,
@@ -116,6 +141,7 @@ class DanmuEpisodeCandidate {
   final int? bangumiId;
   final String? bangumiTitle;
   final String provider;
+  final String? posterHintUrl;
   // Unlike episodeNumber, this has not been mapped to a season or cour.
   final int? providerEpisodeNumber;
   final bool confirmedLocalized;

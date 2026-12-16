@@ -395,6 +395,137 @@ void main() {
     expect(backfills, 1);
   });
 
+  for (final action in ['drop', 'forward', 'close', 'override EOF']) {
+    test('local input waits through a quality transition: $action', () async {
+      final backend = _Backend();
+      final controller = _Controller(backend);
+      addTearDown(controller.dispose);
+      await controller.initialize();
+      await controller.handleDroppedPaths([_episode.locator, _nextEpisode.locator]);
+      final gate = backend.widthGate = Completer<void>();
+      final switching = controller.switchQualitySlot(1);
+      await pumpEventQueue();
+      expect(controller.busy, isTrue);
+      const file = 'Frieren - 03.mkv';
+      Future<void>? drop;
+      if (action == 'forward') {
+        controller.dispatchForwardedLaunch(SingleInstanceLaunchPayload([file]));
+        await Future<void>.delayed(const Duration(milliseconds: 400));
+      } else {
+        drop = controller.handleDroppedPaths([file]);
+      }
+      await pumpEventQueue();
+      Future<void>? next;
+      if (action == 'override EOF') {
+        backend.emit(backend.currentState.copyWith(status: PlaybackStatus.completed));
+        next = controller.playNextLocalEpisode(
+          silent: true, respectSkipNonMainFeature: true,
+        );
+      }
+      if (action == 'close') await controller.closeCurrentMedia();
+      expect(backend.openCount, 1);
+      gate.complete();
+      await switching;
+      await drop;
+      await next;
+      await pumpEventQueue();
+      expect(backend.openCount, action == 'close' ? 1 : 2);
+      if (action != 'close') expect(controller.currentItem?.locator, file);
+    });
+  }
+
+  for (final automatic in [false, true]) {
+    test('manual switch defers exactly one next episode, automatic=$automatic', () async {
+      final backend = _Backend();
+      final controller = _Controller(backend);
+      addTearDown(controller.dispose);
+      await controller.initialize();
+      await controller.handleDroppedPaths([
+        _episode.locator, _nextEpisode.locator, 'Frieren - 03.mkv',
+      ]);
+      final gate = backend.widthGate = Completer<void>();
+      final switching = controller.switchQualitySlot(1);
+      await pumpEventQueue();
+      expect(controller.busy, isTrue);
+      if (automatic) {
+        backend.emit(backend.currentState.copyWith(status: PlaybackStatus.completed));
+        expect(controller.autoNextEnabled, isTrue);
+      }
+      Future<void> next() => controller.playNextLocalEpisode(
+        silent: automatic,
+        respectSkipNonMainFeature: automatic,
+      );
+      final first = next();
+      final repeated = next();
+      await pumpEventQueue();
+      expect(backend.openCount, 1);
+      gate.complete();
+      await Future.wait([switching, first, repeated]);
+      expect(backend.openCount, 2);
+      expect(controller.queueListenable.value.current?.localPath, _nextEpisode.locator);
+    });
+  }
+
+  test('episode selection wins over completion through two manual switches', () async {
+    final backend = _Backend();
+    final controller = _Controller(backend);
+    addTearDown(controller.dispose);
+    await controller.initialize();
+    await controller.handleDroppedPaths([
+      _episode.locator, _nextEpisode.locator, 'Frieren - 03.mkv',
+    ]);
+    final firstGate = backend.widthGate = Completer<void>();
+    final first = controller.switchQualitySlot(1);
+    await pumpEventQueue();
+    final selection = controller.playLocalQueueIndex(2);
+    backend.emit(backend.currentState.copyWith(status: PlaybackStatus.completed));
+    final automatic = controller.playNextLocalEpisode(
+      silent: true, respectSkipNonMainFeature: true,
+    );
+    final secondGate = backend.widthGate = Completer<void>();
+    final second = controller.switchQualitySlot(1);
+    firstGate.complete();
+    await first;
+    await pumpEventQueue();
+    expect(backend.openCount, 1);
+    secondGate.complete();
+    await Future.wait([selection, automatic, second]);
+    expect(backend.openCount, 2);
+    expect(controller.queueListenable.value.currentIndex, 2);
+  });
+
+  for (final cancel in ['close', 'resume', 'disable auto-next', 'dispose']) {
+    test('manual switch drops a deferred auto-next on $cancel', () async {
+      final backend = _Backend();
+      final controller = _Controller(backend, settings: AppSettingsStore(persistToDisk: false));
+      addTearDown(controller.dispose);
+      await controller.initialize();
+      await controller.handleDroppedPaths([_episode.locator, _nextEpisode.locator]);
+      final gate = backend.widthGate = Completer<void>();
+      final switching = controller.switchQualitySlot(1);
+      await pumpEventQueue();
+      expect(controller.busy, isTrue);
+      final playing = backend.currentState;
+      backend.emit(playing.copyWith(status: PlaybackStatus.completed));
+      final next = controller.playNextLocalEpisode(
+        silent: true, respectSkipNonMainFeature: true,
+      );
+      switch (cancel) {
+        case 'close':
+          await controller.closeCurrentMedia();
+        case 'resume':
+          backend.emit(playing);
+        case 'disable auto-next':
+          await controller.setAutoNextEnabled(false);
+        case 'dispose':
+          controller.dispose();
+      }
+      gate.complete();
+      await Future.wait([switching, next]);
+      expect(backend.openCount, 1);
+    });
+  }
+
   test('queue listenable tracks duration and clears on return home', () async {
     final controller = _Controller(_Backend());
     addTearDown(controller.dispose);
@@ -530,6 +661,14 @@ class _Backend extends ControlCenterFakePlayerBackend {
   final _states = StreamController<PlaybackState>.broadcast(sync: true);
   PlaybackState _state = const PlaybackState();
   Completer<void>? stopGate;
+  Completer<void>? widthGate;
+  int openCount = 0;
+
+  @override
+  Future<String?> getEngineProperty(String name) async {
+    if (name == 'width') await widthGate?.future;
+    return super.getEngineProperty(name);
+  }
 
   @override
   NativeVideoSurfaceHost get surfaceHost => _host ?? super.surfaceHost;
@@ -546,12 +685,15 @@ class _Backend extends ControlCenterFakePlayerBackend {
   }
 
   @override
-  Future<void> open(MediaOpenRequest request) async => emit(PlaybackState(
-    currentUri: request.uri,
-    status: PlaybackStatus.playing,
-    position: const Duration(seconds: 5),
-    duration: const Duration(minutes: 20),
-  ));
+  Future<void> open(MediaOpenRequest request) async {
+    openCount++;
+    emit(PlaybackState(
+      currentUri: request.uri,
+      status: PlaybackStatus.playing,
+      position: const Duration(seconds: 5),
+      duration: const Duration(minutes: 20),
+    ));
+  }
 
   @override
   Future<void> stop() async {

@@ -53,6 +53,9 @@
 .PARAMETER Makensis
   makensis.exe. Falls back to MAKENSIS, PATH, then the default NSIS install dirs.
 
+.PARAMETER ClassicInstaller
+  Use the original NSIS Modern UI without compiling the native welcome screen.
+
 .PARAMETER OutputDir
   Artifact folder. Default: <repo>/dist (gitignored).
 
@@ -95,14 +98,12 @@ param(
     [ValidateRange(0.001, [int]::MaxValue)]
     [double]$MaxDanmuApiSizeMB = 25,
 
+    [switch]$ClassicInstaller,
     [switch]$PlanOnly,
     [switch]$SkipBuild
 )
 
 $ErrorActionPreference = 'Stop'
-
-# Match the release SemVer in app_version.dart for both Windows artifacts.
-$channel = '1.0.0'
 
 # Scheme 1A extractor lock: 7-Zip (r) 26.06 (x64), official LZMA SDK
 # lzma2606.7z -> bin/x64/7zr.exe. Both values are verified before the binary is
@@ -131,8 +132,6 @@ if ([string]::IsNullOrWhiteSpace($OutputDir)) {
 }
 $stagingRoot = Join-Path $distRoot 'staging'
 $stagingDir = Join-Path $stagingRoot 'Vela'
-$setupPath = Join-Path $distRoot "Vela-Setup-$channel.exe"
-$zipPath = Join-Path $distRoot "Vela-$channel-portable.zip"
 $sumsPath = Join-Path $distRoot 'SHA256SUMS.txt'
 
 # Text files worth scanning for leaked drive-letter paths.
@@ -145,6 +144,41 @@ $script:DriveLetterPattern = '(?<![A-Za-z])[A-Za-z]:[\\/]'
 # paths, so they are deliberately left in place for the drive-letter check.
 # (?i) keeps the file: exclusion case-insensitive so FILE:// cannot bypass it.
 $script:UrlPattern = '(?i)\b(?!file:)[A-Za-z][A-Za-z0-9+.-]*://\S*'
+
+function Get-WelcomeToolchain {
+    # NSIS 3 Unicode is an x86 process even for a 64-bit payload.
+    $locator = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+    if (-not (Test-Path -LiteralPath $locator)) { return }
+    $vs = & $locator -utf8 -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+    if (-not $vs) { return }
+    $vc = Get-ChildItem -LiteralPath "$vs/VC/Tools/MSVC" -Directory |
+        Where-Object { Test-Path -LiteralPath "$($_.FullName)/bin/Hostx64/x86/cl.exe" } |
+        Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1
+    $kit = (Get-ItemProperty 'HKLM:/SOFTWARE/Microsoft/Windows Kits/Installed Roots' -ErrorAction SilentlyContinue).KitsRoot10
+    if (-not $kit -or -not $vc) { return }
+    $sdk = Get-ChildItem -LiteralPath "$kit/Lib" -Directory |
+        Where-Object { Test-Path -LiteralPath "$($_.FullName)/um/x86/gdiplus.lib" } |
+        Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1
+    if ($sdk) {
+        return @{ VC=$vc.FullName; Include="$kit/Include/$($sdk.Name)"; Lib=$sdk.FullName }
+    }
+}
+
+function Build-WelcomePlugin {
+    param([hashtable]$Tools, [string]$Destination)
+    New-Item -ItemType Directory -Path $Destination -Force | Out-Null
+    $compiler = "$($Tools.VC)/bin/Hostx64/x86/cl.exe"
+    $options = @(
+        '/nologo', '/W4', '/WX', '/O2', '/MT', '/utf-8', '/EHsc', '/std:c++17',
+        '/LD', '/DUNICODE', '/D_UNICODE', '/guard:cf', "/I$($Tools.VC)/include",
+        "/I$($Tools.Include)/shared", "/I$($Tools.Include)/um", "/I$($Tools.Include)/ucrt", "/I$($Tools.Include)/winrt",
+        (Join-Path $PSScriptRoot 'vela_welcome.cpp'), '/link', '/OUT:VelaWelcome.dll',
+        '/DYNAMICBASE', '/NXCOMPAT', '/guard:cf', '/Brepro', "/LIBPATH:$($Tools.VC)/lib/x86",
+        "/LIBPATH:$($Tools.Lib)/ucrt/x86", "/LIBPATH:$($Tools.Lib)/um/x86",
+        'user32.lib', 'gdi32.lib', 'gdiplus.lib', 'shell32.lib', 'ole32.lib', 'uuid.lib'
+    )
+    Invoke-Native -FilePath $compiler -Arguments $options -WorkingDirectory $Destination
+}
 
 function Write-Section {
     param([string]$Text)
@@ -384,7 +418,10 @@ function Get-DanmuCopyFiles {
             if ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) {
                 throw "Unexpected link in sidecar copy: $($entry.FullName)"
             }
+            if ($entry.Name -in @('.gitattributes', '.gitignore')) { continue }
+            if ($Dependency -and $entry.Name -in @('.history', '.eslintrc')) { continue }
             if ($entry.PSIsContainer) {
+                if (-not $Dependency -and $relative -match '^danmu_api[/\\]tests$') { continue }
                 $directories.Push($entry)
                 continue
             }
@@ -408,6 +445,8 @@ function Get-DanmuDependencyFiles {
     $packages = Get-DanmuProductionPackages -Root $Root
     foreach ($name in $packages.Keys | Sort-Object) {
         foreach ($file in Get-DanmuCopyFiles -Root $packages[$name] -Dependency) {
+            if ($name -eq '@redis/client' -and
+                $file.Relative.Replace('\', '/') -eq 'dist/lib/opentelemetry/utils/test.util.js') { continue }
             $file.Relative = Join-Path "node_modules/$name" $file.Relative
             $file
         }
@@ -688,6 +727,9 @@ if (-not (Test-Path -LiteralPath $sidecarHardeningScript)) {
 }
 
 $appVersion = Get-AppVersion -Path $pubspecPath
+# Use the same release version for both filenames and NSIS product metadata.
+$setupPath = Join-Path $distRoot "Vela-Setup-$($appVersion.Version).exe"
+$zipPath = Join-Path $distRoot "Vela-$($appVersion.Version)-portable.zip"
 Write-Step "repo root       : $repoRoot"
 Write-Step "config          : $Config"
 Write-Step "app version     : $($appVersion.Version) (VIProductVersion $($appVersion.Quad))"
@@ -751,6 +793,7 @@ if (-not [string]::IsNullOrWhiteSpace($SidecarEnvPath)) {
     }
 }
 
+$welcomeTools = if (-not $ClassicInstaller) { Get-WelcomeToolchain }
 $makensisCandidates = @()
 foreach ($base in @(${env:ProgramFiles(x86)}, $env:ProgramFiles)) {
     if (-not [string]::IsNullOrWhiteSpace($base)) {
@@ -798,6 +841,9 @@ if (-not [string]::IsNullOrWhiteSpace($SidecarEnvPath) -and -not $sidecarEnv) {
 }
 if (-not $makensisPath) {
     $missing.Add('-Makensis / MAKENSIS / NSIS install dir (makensis.exe)')
+}
+if (-not $ClassicInstaller -and -not $welcomeTools) {
+    $missing.Add('MSVC x86 and Windows SDK for the welcome screen (or pass -ClassicInstaller)')
 }
 
 # Static payload inputs that the build never produces: fail (and report) here
@@ -917,7 +963,8 @@ if ($PlanOnly) {
     Write-Step '7. copy LICENSE, LICENSES/, THIRD_PARTY_LICENSES.md, UPSTREAM.md'
     Write-Step '8. remove vulkan-1.dll / vk_swiftshader.dll / *.pdb, run zero-Rehost and drive-letter scans, enforce the sidecar budget'
     Write-Step '9. write staging vela_runtime.json from packaging/portable_runtime.json'
-    Write-Step '10. makensis /DPAYLOAD_DIR /DOUTPUT_FILE /DPAYLOAD_SIZE_KB /DAPP_VERSION /DAPP_VERSION_QUAD /DICON_FILE'
+    if (-not $ClassicInstaller) { Write-Step '10a. compile x86 VelaWelcome.dll outside the portable payload' }
+    Write-Step '10b. makensis /DPAYLOAD_DIR /DOUTPUT_FILE /DPAYLOAD_SIZE_KB /DAPP_VERSION /DAPP_VERSION_QUAD /DICON_FILE'
     Write-Step '11. Compress-Archive portable zip + SHA256SUMS.txt'
     Write-Host ''
     # Scheme 1A extractor lock: the pinned 7zr.exe is the only binary Vela lets
@@ -1161,6 +1208,12 @@ Write-Step "payload size: $payloadSizeKb KB ($([math]::Round($payloadBytes / 1MB
 # Installer
 # ---------------------------------------------------------------------------
 Write-Section 'Installer'
+$pluginArg = @()
+if (-not $ClassicInstaller) {
+    $pluginDir = Join-Path $distRoot 'installer-ui'
+    Build-WelcomePlugin -Tools $welcomeTools -Destination $pluginDir
+    $pluginArg = @("/DVELA_UI_DIR=$pluginDir")
+}
 if (Test-Path -LiteralPath $setupPath) { Remove-Item -LiteralPath $setupPath -Force }
 $makensisArgs = @(
     '/V3',
@@ -1171,6 +1224,7 @@ $makensisArgs = @(
     "/DAPP_VERSION=$($appVersion.Version)",
     "/DAPP_VERSION_QUAD=$($appVersion.Quad)",
     "/DICON_FILE=$appIcon",
+    $pluginArg
     $installerScript
 )
 & $makensisPath @makensisArgs

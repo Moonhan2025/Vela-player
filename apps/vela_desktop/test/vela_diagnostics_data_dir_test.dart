@@ -47,6 +47,7 @@ void main() {
     addTearDown(controller.dispose);
 
     final report = controller.formatDiagnosticsReport(60.0);
+    expect(report, contains('AJI last=- active=0 attached=false failed=false'));
     expect(report, isNot(contains('Stage 1 M3')));
     expect(report, isNot(contains('private.invalid')));
     expect(report, isNot(contains('Watched episode')));
@@ -141,6 +142,9 @@ class _StubPlayerBackend implements PlayerBackend {
 }
 
 class _StubQualityEngine implements QualityProfileEngine {
+  @override
+  int get activeSlot => 0;
+
   @override
   bool get isFilterAttached => false;
 

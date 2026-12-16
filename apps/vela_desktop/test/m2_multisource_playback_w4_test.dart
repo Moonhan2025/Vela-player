@@ -47,6 +47,11 @@ final class MultiSourceTestBackend extends ControlCenterFakePlayerBackend {
   final Map<String, Object> failOpenByUri = <String, Object>{};
   PlaybackState _liveState = const PlaybackState(status: PlaybackStatus.idle);
   Duration defaultDuration = const Duration(minutes: 24);
+  String chaptersJson = '';
+
+  @override
+  Future<String?> getEngineProperty(String name) async =>
+      name == 'chapter-list' ? chaptersJson : super.getEngineProperty(name);
 
   @override
   PlaybackState get currentState => _liveState;
@@ -851,7 +856,7 @@ void main() {
           isEmpty,
         );
 
-        // 5. Local-first priority: once a valid local file is added, it wins over remote!
+        // 5. A reliable prior choice survives a rescan, but manual local wins.
         final localVideo = File(p.join(tempDir.path, 'Frieren_01.mkv'))
           ..writeAsBytesSync([0, 1, 2, 3]);
         final srcLocal = SourceItemRef(
@@ -882,8 +887,13 @@ void main() {
           ),
         );
         controller.multiSourcePlayback.clearFailedSources(logicalKey);
-        final localWin =
-            await controller.openLogicalEpisode(logicalKey, showToast: false);
+        final continued = await controller.openLogicalEpisode(logicalKey, showToast: false);
+        expect(continued.succeeded, isTrue);
+        expect(continued.activeSource?.key, srcD.key);
+        await controller.closeCurrentMedia();
+        final localWin = await controller.openLogicalEpisode(
+          logicalKey, preferredSource: srcLocal, showToast: false,
+        );
         expect(localWin.succeeded, isTrue);
         expect(localWin.activeSource?.kind, MediaSourceKind.localFile);
         expect(localWin.activeSource?.key, srcLocal.key);
@@ -1020,7 +1030,7 @@ void main() {
         expect(backend.openRequests.last.startPosition, Duration.zero);
         await controller.closeCurrentMedia();
 
-        // State 2: Watching EP01 at 320s -> resumes EP01 at 320s.
+        // State 2: Watching EP01 at 320s -> starts at 315s with bookmark intact.
         await repo.catalogTransaction((tx) async {
           await tx.commitProgress(
             ProgressCommit(
@@ -1038,11 +1048,16 @@ void main() {
         expect(r2.logicalEpisode, LogicalEpisodeKey('s-tv', 's1e1'));
         expect(
           backend.openRequests.last.startPosition,
-          const Duration(milliseconds: 320000),
+          const Duration(milliseconds: 315000),
         );
         await controller.closeCurrentMedia();
+        final bookmark = await controller.workspaceLibrary.resolveSeriesAction('s-tv');
+        expect(bookmark.startPositionMs, 320000);
+        await controller.openSeriesAction('s-tv', showToast: false);
+        expect(backend.openRequests.last.startPosition, const Duration(seconds: 320));
+        await controller.closeCurrentMedia();
 
-        // State 3: EP01 completed (>= 90%) -> plays EP02 from 0.
+        // State 3: EP01 completed (explicit EOF) -> plays EP02 from 0.
         await repo.catalogTransaction((tx) async {
           await tx.commitProgress(
             ProgressCommit(
@@ -1051,6 +1066,7 @@ void main() {
               durationMs: 1000000,
               watchedMs: 950000,
               revision: 2,
+              eof: true,
               updatedAt: t0.add(const Duration(minutes: 10)),
             ),
           );
@@ -1070,6 +1086,7 @@ void main() {
               durationMs: 1000000,
               watchedMs: 980000,
               revision: 1,
+              eof: true,
               updatedAt: t0.add(const Duration(minutes: 20)),
             ),
           );
@@ -1095,6 +1112,7 @@ void main() {
               durationMs: 1000000,
               watchedMs: 980000,
               revision: 1,
+              eof: true,
               updatedAt: t0.add(const Duration(minutes: 25)),
             ),
           );

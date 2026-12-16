@@ -126,17 +126,24 @@ void main() {
   test('runtime inspection returns nested scan results and parsed conf slots', () async {
     final aj = p.join(scratch.path, 'animejanai');
     final conf = File(p.join(aj, 'animejanai.conf'));
+    final rife = File(p.join(aj, 'rife', 'rife_v4.26.onnx'));
     const contents = '[slot_1]\nname=RIFE\nchain_1_rife=yes\n';
     for (final path in [
       p.join(aj, 'inference', 'aji.dll'),
       p.join(aj, 'runtime', 'packs', 'trt-runtime', '1', 'nvinfer_11.dll'),
       p.join(aj, 'onnx', 'nested', 'model.ONNX'),
-      p.join(aj, 'rife', 'rife_v4.26.onnx'),
+      rife.path,
     ]) {
       await File(path).create(recursive: true);
     }
     await conf.writeAsString(contents);
 
+    final empty = await inspectEnhancementRuntime(scratch.path);
+    expect(empty.verified, isFalse);
+    expect(empty.rife426ModelPresent, isFalse);
+    expect(empty.unavailableRifeSlots, contains(1));
+
+    await rife.writeAsBytes([1]);
     final result = await inspectEnhancementRuntime(scratch.path);
     expect(result.verified, isTrue);
     expect(result.confContent, contents);

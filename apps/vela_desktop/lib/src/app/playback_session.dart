@@ -152,10 +152,16 @@ class PlaybackSession {
           episode, showToast: showToast, automatic: automatic,
         );
       },
-      isOpeningBlocked: () => _disposed || enhancementCoordinator.busy,
+      isOpeningBlocked: () => _disposed || shutdown.updating ||
+          shutdown.closing || enhancementCoordinator.busy,
+      pendingManualSwitch: () => enhancementCoordinator.pendingManualSwitch,
+      allowDeferredAutoNext: () => _playbackPreferences.value.autoPlayNextEpisode &&
+          systemWatchAidsCoordinator.sleepTimerNotifier.value == SleepTimerAction.off &&
+          !systemWatchAidsCoordinator.sleepTimerRunning,
       attachDroppedFiles: _attachDroppedFiles,
       autoResume: () => _playbackPreferences.value.autoResumeLastPosition,
       seekToInheritedPosition: (position) {
+        policy.resetDropWindow();
         multiSourcePlaybackCoordinator.markSeekDiscontinuity();
         return playerBackend.seek(position, exact: true);
       },
@@ -261,6 +267,12 @@ class PlaybackSession {
     );
     danmakuSessionCoordinator = DanmakuSessionCoordinator(
       danmakuPipeline: danmakuPipeline,
+      rememberMatchedPoster: (item, url) {
+        final entry = historyStore.findByLocator(item.locator);
+        if (entry != null && historyStore.findManualBangumiBindingForEntry(entry) == null) {
+          workspaceLibraryCoordinator.thumbCache.rememberMatchedPoster(entry, url);
+        }
+      },
       mediaProvider: mediaProvider,
       readSession: () => (
         generation: _generation,
@@ -302,6 +314,8 @@ class PlaybackSession {
     );
     multiSourcePlaybackCoordinator = MultiSourcePlaybackCoordinator(
       workspaceLibrary: workspaceLibraryCoordinator,
+      preferences: () => _playbackPreferences.value,
+      chapters: () => chapters.chaptersListenable.value,
       playerBackend: playerBackend,
       openWithContext: _openMediaItemWithContext,
       closeCurrentSession: closeMedia,
@@ -395,6 +409,7 @@ class PlaybackSession {
     Duration duration,
     String? actionLabel,
     VoidCallback? onAction,
+    List<({String label, VoidCallback onPressed})> actions,
   }) pushToast;
   final void Function(String) setStatus;
   final AsyncCallback? _onRequestAppExit;
@@ -781,6 +796,7 @@ class PlaybackSession {
     _currentItemIsOpen = false;
     _evidence = IdentityEvidenceSink(
       item: item,
+      inheritPlayback: sourceContext == null,
       generation: generation,
       isCurrent: isCurrent,
       queue: playbackQueueCoordinator,
@@ -841,10 +857,13 @@ class PlaybackSession {
         await provider.resolvePlayable(item);
     if (!isCurrent(generation)) return null;
     final preferences = _playbackPreferences.value;
-    final request = sourceContext == null &&
-            item.kind == MediaSourceKind.localFile &&
-            !preferences.autoResumeLastPosition
+    final localResume = sourceContext == null && item.kind == MediaSourceKind.localFile;
+    final history = localResume ? playbackQueueCoordinator.historyStore.findByLocator(item.locator) : null;
+    final request = localResume && (history != null || !preferences.autoResumeLastPosition)
         ? MediaOpenRequest(
+            startPosition: Duration(milliseconds: preferences.resumeTargetMs(
+              resolved.startPosition.inMilliseconds, history?.lastOpenedAt, DateTime.now(),
+            )),
             uri: resolved.uri,
             headers: resolved.headers,
             autoPlay: resolved.autoPlay,
@@ -876,6 +895,9 @@ class PlaybackSession {
     _backendOpeningUri = request.uri;
     _backendOpeningError = null;
     _backendStartPosition = request.startPosition;
+    playbackQueueCoordinator.protectResume(
+      history == null || history.lastPosition <= Duration.zero ? null : request.startPosition,
+    );
     await tracks.resetEngineDelays(generation);
     if (!isCurrent(generation)) return null;
     await tracks.prepareSubtitlePresentation(item, generation);
@@ -919,7 +941,28 @@ class PlaybackSession {
 
   Future<MediaEpisodeIdentity?> _resolveOpeningIdentity(MediaItem item) {
     final identity = item.episodeIdentity;
-    if (identity != null) return Future.value(identity);
+    if (identity != null) {
+      if (item.kind != MediaSourceKind.localFile ||
+          identity.partialFileHash16Mb != null ||
+          identityResolver is! LocalFileMediaSourceProvider) {
+        return Future.value(identity);
+      }
+      // Only inspect the opened file. Keep the library's episode key, season
+      // and provider evidence even if the file is unreadable or was renamed.
+      return _identifyLocalMedia(item.locator).then((file) {
+        final hash = file?.partialFileHash16Mb;
+        if (hash == null) return identity;
+        return MediaEpisodeIdentity(
+          episodeKey: identity.episodeKey,
+          series: identity.series,
+          episodeIndex: identity.episodeIndex,
+          episodeNumber: identity.episodeNumber,
+          episodeTitle: identity.episodeTitle,
+          dandanEpisodeId: identity.dandanEpisodeId,
+          partialFileHash16Mb: hash,
+        );
+      }, onError: (Object _) => identity);
+    }
     if (item.kind == MediaSourceKind.localFile &&
         identityResolver is LocalFileMediaSourceProvider) {
       return _identifyLocalMedia(item.locator);
@@ -935,6 +978,7 @@ class PlaybackSession {
       if (!hasCurrentMedia(generation)) return;
       events.resetCompletion();
       events.syncClock(Duration.zero);
+      policy.resetDropWindow();
       multiSourcePlaybackCoordinator.markSeekDiscontinuity();
       await playerBackend.seek(Duration.zero, exact: true);
       if (!hasCurrentMedia(generation)) return;
@@ -962,6 +1006,7 @@ class PlaybackSession {
     if (!isCurrent(generation)) return generation;
     policy.cancelHoldCompareForMediaEnd();
     danmakuSessionCoordinator.onMediaClosing(generation);
+    multiSourcePlaybackCoordinator.captureClosingChapters();
     chapters.reset();
     tracks.resetDelay();
     if (isCurrent(generation)) _finishOpening();

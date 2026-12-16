@@ -47,6 +47,87 @@ void main() {
     );
   }
 
+  test('mirror setup budget covers slow headers; body uses read idle', () async {
+    final defaults = EnhancementDownloader(cacheDir: tempDir.path);
+    expect(defaults.mirrorTimeout, greaterThanOrEqualTo(const Duration(seconds: 12)));
+    expect(defaults.readIdleTimeout, const Duration(seconds: 30));
+  });
+
+  for (final scenario in ['slow body', 'resume', 'early EOF', 'cancel retry']) {
+    test('mirror transient $scenario stays on the same source', () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      final base = Uri.parse('http://127.0.0.1:${server.port}/');
+      final token = DownloadCancelToken();
+      final received = Completer<void>();
+      final seen = <String>[];
+      final hits = <DownloadHitSource>[];
+      const bytes = [1, 2, 3, 4];
+      final c = buildComponent(bytes, url: base.resolve('official').toString());
+      final cancel = scenario == 'cancel retry';
+      final d = EnhancementDownloader(
+        cacheDir: tempDir.path,
+        mirrorTimeout: const Duration(milliseconds: 150),
+        readIdleTimeout: scenario == 'slow body'
+            ? const Duration(seconds: 2)
+            : const Duration(milliseconds: 200),
+        retryBaseDelay: cancel ? const Duration(seconds: 5) : Duration.zero,
+        progressMinBytes: 1,
+      );
+      server.listen((r) async {
+        seen.add('${r.uri.path} ${r.headers.value('range')}');
+        if (seen.length == 1) {
+          r.response.bufferOutput = false;
+          r.response.add(bytes.take(2).toList());
+          await r.response.flush();
+          if (scenario == 'early EOF') {
+            await r.response.close();
+            return;
+          }
+          if (scenario != 'slow body') return;
+          await Future<void>.delayed(const Duration(milliseconds: 300));
+          r.response.add(bytes.sublist(2));
+        } else if (r.headers.value('range') == 'bytes=2-') {
+          r.response.statusCode = HttpStatus.partialContent;
+          r.response.headers.set('content-range', 'bytes 2-3/4');
+          r.response.add(bytes.sublist(2));
+        } else {
+          r.response.add(bytes);
+        }
+        await r.response.close();
+      });
+      final task = d.downloadComponent(
+        c,
+        candidateUris: [base.resolve('mirror')],
+        proxy: ResolvedProxy.direct,
+        cancelToken: token,
+        onSourceResolved: hits.add,
+        onProgress: ({required receivedBytes, required totalBytes,
+            required speedBytesPerSec, required resumed}) {
+          if (receivedBytes == 2 && !received.isCompleted) received.complete();
+        },
+      );
+      if (cancel) {
+        final cancelled = expectLater(task.timeout(const Duration(seconds: 3)),
+            throwsA(isA<EnhancementInstallerException>().having(
+                (e) => e.errorCode, 'code', EnhancementDownloadErrorCode.cancelled)));
+        await received.future.timeout(const Duration(seconds: 1));
+        await Future<void>.delayed(const Duration(milliseconds: 450));
+        token.cancel();
+        await cancelled;
+        expect(hits, isEmpty);
+        expect(await File(d.partArchivePath(c)).readAsBytes(), [1, 2]);
+      } else {
+        expect(await File(await task).readAsBytes(), bytes);
+        expect(hits, [DownloadHitSource.mirror]);
+      }
+      expect(seen, [
+        '/mirror null',
+        if (scenario == 'resume' || scenario == 'early EOF') '/mirror bytes=2-',
+      ]);
+    });
+  }
+
   for (final failure in [
     'headers',
     'body',
@@ -71,6 +152,8 @@ void main() {
       final downloader = EnhancementDownloader(
         cacheDir: tempDir.path,
         mirrorTimeout: const Duration(milliseconds: 150),
+        readIdleTimeout: const Duration(milliseconds: 200),
+        retryBaseDelay: Duration.zero,
       );
       server.listen((r) async {
         seen.add(r.uri.path);
@@ -133,8 +216,46 @@ void main() {
       }
       expect(seen, [
         '/mirror',
+        if (['headers', 'body', 'status'].contains(failure)) '/mirror',
         if (failure != 'ok' && failure != 'cancel') '/official',
       ]);
+    });
+  }
+
+  for (final saved in ['mirror2', 'official', 'removed']) {
+    test('restore a partial from $saved only if its exact source is still allowed', () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      final base = Uri.parse('http://127.0.0.1:${server.port}/');
+      const bytes = [1, 2, 3, 4];
+      final c = buildComponent(bytes, url: base.resolve('official').toString());
+      final d = EnhancementDownloader(cacheDir: tempDir.path);
+      await File(d.partArchivePath(c)).writeAsBytes(bytes.take(2).toList());
+      await File(d.metaPath(c)).writeAsString(jsonEncode({
+        'sourceId': sha256.convert(utf8.encode(base.resolve(saved).toString())).toString(),
+      }));
+      final requests = <String>[];
+      server.listen((r) async {
+        final range = r.headers.value('range');
+        requests.add('${r.uri.path} $range');
+        if (range == 'bytes=2-') {
+          r.response.statusCode = HttpStatus.partialContent;
+          r.response.headers.set('content-range', 'bytes 2-3/4');
+          r.response.add(bytes.sublist(2));
+        } else {
+          r.response.add(bytes);
+        }
+        await r.response.close();
+      });
+      final file = await d.downloadComponent(
+        c,
+        candidateUris: [base.resolve('mirror1'), base.resolve('mirror2')],
+        proxy: ResolvedProxy.direct,
+        cancelToken: DownloadCancelToken(),
+        onProgress: ({required receivedBytes, required totalBytes, required speedBytesPerSec, required resumed}) {},
+      );
+      expect(await File(file).readAsBytes(), bytes);
+      expect(requests, [saved == 'removed' ? '/mirror1 null' : '/$saved bytes=2-']);
     });
   }
 

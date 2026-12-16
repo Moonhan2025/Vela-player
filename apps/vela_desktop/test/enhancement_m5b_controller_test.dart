@@ -306,6 +306,148 @@ void main() {
     expect(notifications, 0);
   });
 
+  test('verified rejections affect workshop models, custom slots and explicit chains', () async {
+    final dataDir = Directory(p.join(tempDir.path, 'managed_rejection'))
+      ..createSync(recursive: true);
+    final srv = await startManifestServer();
+    final ctx = buildWiredController(dataDir: dataDir, manifest: srv.manifest);
+    addTearDown(() {
+      ctx.controller.dispose();
+      ctx.installer.dispose();
+    });
+    await ctx.controller.initialize();
+    await ctx.controller.startManagedRuntimeInstall(includeRife: true);
+    final release = ctx.managedStore.activeReleasePath!;
+    final models = p.join(release, 'animejanai', 'onnx');
+    final model = EnhancementDownloadPolicy.defaultUpscaleModelName;
+    const old = EnhancementDownloadPolicy.previousUpscaleModelName;
+    for (final name in [model, old]) {
+      await File(p.join(models, '$name.onnx')).writeAsBytes([1]);
+    }
+    await ctx.service.refreshAfterManagedInstall();
+    await ctx.service.setEnabled(true);
+    const slot = EnhancementConfigurableSlot.upscale;
+    const id = 'managed:s2:chain_1';
+    await ctx.service.setSlotBinding(slot, id);
+    final clone = (await ctx.service.cloneToCustomSlot(
+      fromBuiltInPreset: EnhancementPreset.s2AjiBalanced,
+    ))!;
+    final record = ctx.managedStore.index.activeRelease!;
+    final official = EnhancementManifest.official;
+    Future<void> verifyComponents(Iterable<String> components) =>
+        ctx.managedStore.save(ManagedRuntimeIndex(
+      schemaVersion: ManagedRuntimeIndex.currentSchemaVersion,
+      activeInstallId: record.installId,
+      releases: [
+        ManagedRuntimeReleaseRecord(
+          installId: record.installId,
+          installedAtIso: record.installedAtIso,
+          bundleVersion: official.upstreamVersion,
+          componentIds: record.componentIds,
+          componentSha256s: {
+            ...record.componentSha256s,
+            for (final key in components) key: official.componentById(key)!.sha256!,
+          },
+        ),
+      ],
+      pendingCleanupIds: const [],
+    ));
+    // An invalid optional component must not disable a healthy pure upscale chain.
+    await verifyComponents([EnhancementComponentIds.rife]);
+    await ctx.service.refreshAfterManagedInstall();
+    final damaged = await ctx.installer.refreshState();
+    expect(damaged.kind, ManagedRuntimeStateKind.corrupted);
+    expect(damaged.hasBase, isTrue);
+    expect(damaged.hasRife, isFalse);
+    await ctx.controller.switchQualitySlot(2);
+    expect(ctx.engine.activeSlot, 2);
+    for (final index in [1, 3]) {
+      await ctx.controller.switchQualitySlot(index);
+      expect(ctx.engine.activeSlot, 2);
+      await ctx.controller.enhancementCoordinator.switchQualitySlot(index, shortcut: false);
+      expect(ctx.engine.activeSlot, 2);
+    }
+    await ctx.controller.switchQualitySlot(0);
+    await verifyComponents(record.componentIds);
+    await ctx.service.refreshAfterManagedInstall();
+    final choices = ctx.service.discoverAvailableUpscaleModels();
+    expect(choices, isNot(contains(model)));
+    expect(choices, isNot(contains(old)));
+    expect(choices, contains('upscale'));
+    await ctx.service.setPreset(EnhancementPreset.s2AjiBalanced);
+    expect(ctx.service.preferences.slotBindings.optionIdFor(slot), id);
+    expect(ctx.service.status.preflight.ready, isFalse);
+    expect(ctx.engine.activeSlot, 0);
+    for (final shortcut in [true, false]) {
+      await ctx.controller.enhancementCoordinator.switchQualitySlot(2, shortcut: shortcut);
+      expect(ctx.engine.activeSlot, 0, reason: 'rejected bound model shortcut=$shortcut');
+    }
+    await ctx.service.setSlotBinding(slot, null);
+    for (final index in [1, 2]) {
+      await ctx.controller.switchQualitySlot(index);
+      expect(ctx.engine.activeSlot, 0, reason: 'rejected standard models S$index');
+    }
+    await ctx.controller.switchQualitySlot(3);
+    // This fixture reidentifies all three fake archives as official, so its
+    // synthetic RIFE model is rejected just like the two upscale models.
+    expect(ctx.engine.activeSlot, 0);
+    await ctx.controller.switchQualitySlot(0);
+    expect(ctx.engine.activeSlot, 0);
+    await ctx.service.selectCustomSlot(clone.id);
+    expect(ctx.service.status.preflight.ready, isFalse);
+    expect(ctx.engine.activeSlot, 0);
+    final physical = ctx.service.physicalIndexForCustomSlot(clone.id)!;
+    final result = await ctx.controller.enhancementCoordinator.switchEngineSlot(physical);
+    expect(result?.succeeded, isFalse);
+    expect(ctx.engine.activeSlot, 0);
+  });
+
+  test('managed P/P plays and clones P/B but an explicit S2 binding keeps P', () async {
+    final dataDir = Directory(p.join(tempDir.path, 'managed_clone'))
+      ..createSync(recursive: true);
+    final srv = await startManifestServer();
+    final ctx = buildWiredController(dataDir: dataDir, manifest: srv.manifest);
+    addTearDown(() {
+      ctx.controller.dispose();
+      ctx.installer.dispose();
+    });
+    await ctx.controller.initialize();
+    await ctx.controller.startManagedRuntimeInstall(includeRife: true);
+    final release = p.join(ctx.managedStore.activeReleasePath!, 'animejanai');
+    const performance = EnhancementDownloadPolicy.performanceModelName;
+    const balanced = EnhancementDownloadPolicy.balancedModelName;
+    for (final model in [performance, balanced]) {
+      await File(p.join(release, 'onnx', '$model.onnx')).writeAsBytes([1]);
+    }
+    final file = File(p.join(release, 'animejanai.conf'));
+    final current = EnhancementDownloadPolicy.defaultManagedAnimeJaNaiConf();
+    final prior = current.replaceAll('V3.1 Balanced', 'V3.1 Performance')
+        .replaceAll(balanced, performance);
+    await file.writeAsString(prior);
+    await ctx.service.refreshAfterManagedInstall();
+    await ctx.controller.setEnhancementEnabled(true);
+    await ctx.controller.setEnhancementPreset(EnhancementPreset.s2AjiBalanced);
+    final overlay = File(p.join(dataDir.path, 'vela_enhancement.conf'));
+    expect(await overlay.readAsString(), stringContainsInOrder([
+      '[slot_1]', performance, '[slot_2]', balanced, '[slot_3]',
+    ]));
+    for (final (preset, model) in [
+      (EnhancementPreset.s1UpscaleRife, performance),
+      (EnhancementPreset.s2AjiBalanced, balanced),
+    ]) {
+      final clone = await ctx.service.cloneToCustomSlot(fromBuiltInPreset: preset);
+      expect(clone!.chains.single.modelNames, [model]);
+    }
+    const slot = EnhancementConfigurableSlot.upscale;
+    await ctx.service.setSlotBinding(slot, 'managed:s2:chain_1');
+    final rebound = await ctx.service.cloneToCustomSlot(
+      fromBuiltInPreset: EnhancementPreset.s2AjiBalanced,
+    );
+    expect(rebound!.chains.single.modelNames, [performance]);
+    expect(ctx.service.preferences.customSlots[1].chains.single.modelNames, [balanced]);
+    expect(await file.readAsString(), prior);
+  });
+
   test(
       'managed install, RIFE add-on, source switch, and uninstall rebuild @aji cleanly and redact diagnostics',
       () async {

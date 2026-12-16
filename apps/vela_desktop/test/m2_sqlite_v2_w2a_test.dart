@@ -249,7 +249,7 @@ void main() {
     await (await open()).catalogTransaction((tx) async {
       final ep = (await tx.episodes('a')).single;
       expect((ep.revision, ep.lastPositionMs, ep.watchedMs, ep.completed, ep.lastWatchedAt),
-          (3, 91000, 30000, true, now));
+          (3, 91000, 30000, false, now));
       await tx.putPendingPlaybackReport(report(1, 1, host: 'other'));
       expect((await tx.pendingPlaybackReports()).map((r) => r.reportKey), ['other', 'nas']);
       final r = (await tx.pendingPlaybackReports(endpointId: 'nas')).single;

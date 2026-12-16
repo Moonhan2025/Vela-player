@@ -4,11 +4,16 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
+import 'package:vela_desktop/src/app/enhancement_coordinator.dart';
 import 'package:vela_desktop/src/playback/gpu_compat.dart';
 import 'package:vela_desktop/src/quality/animejanai_quality_engine.dart';
 import 'package:vela_desktop/src/quality/enhancement_runtime_inspector.dart';
 import 'package:vela_desktop/src/quality/enhancement_service.dart';
+import 'package:vela_desktop/src/quality/managed_runtime_store.dart';
 import 'package:vela_desktop/src/quality/vela_enhancement_store.dart';
+import 'package:vela_desktop/src/ui/vela_toast.dart';
+
+import 'control_center_ui_test.dart' show ControlCenterFakePlayerBackend;
 
 const String _sampleConf = '''
 [global]
@@ -170,8 +175,9 @@ void main() {
   Future<Directory> createByorTree({
     bool nvinfer = true,
     String conf = _sampleConf,
+    Directory? location,
   }) async {
-    final root = await Directory.systemTemp.createTemp('vela_service_byor_');
+    final root = location ?? await Directory.systemTemp.createTemp('vela_service_byor_');
     createdDirs.add(root);
     final animejanai = Directory(p.join(root.path, 'animejanai'))
       ..createSync(recursive: true);
@@ -203,6 +209,7 @@ void main() {
   })
   buildService({
     required Directory byorRoot,
+    ManagedRuntimeStore? managedStore,
     bool persistToDisk = true,
     Future<void> Function()? refreshBarrier,
   }) {
@@ -219,6 +226,7 @@ void main() {
     final overlayPath = p.join(dataDir.path, 'vela_enhancement.conf');
     final service = VelaEnhancementService(
       qualityEngine: engine,
+      managedStore: managedStore,
       store: VelaEnhancementStore(
         filePath: storePath,
         persistToDisk: persistToDisk,
@@ -237,6 +245,152 @@ void main() {
   }
 
   group('VelaEnhancementService · preflight and activation', () {
+    test('RIFE boolean flags match the engine and cannot hide a missing dependency', () async {
+      final root = await createByorTree(conf: '''
+[slot_1]
+chain_1_upscale=yes
+chain_1_model_1_name=model
+chain_1_rife=TrUe
+[slot_3]
+chain_1_upscale=TRUE
+chain_1_model_1_name=model
+chain_1_rife=1
+[slot_5]
+chain_1_rife=true
+chain_1_rife_model=426
+''');
+      final valid = await inspectEnhancementRuntime(root.path);
+      expect(valid.chainOptions.map((c) => c.slotCategory), [
+        EnhancementConfigurableSlot.dualEngine,
+        EnhancementConfigurableSlot.upscale,
+        EnhancementConfigurableSlot.interpolate,
+      ]);
+      final damaged = await inspectEnhancementRuntime(
+        root.path,
+        origin: EnhancementChainOrigin.managed,
+        rifeSha256: EnhancementManifest.official.componentById(EnhancementComponentIds.rife)!.sha256,
+      );
+      expect(damaged.unavailableRifeSlots, {1, 5});
+      expect(damaged.chainOptions.map((c) => c.sourceSlot), [3]);
+    });
+
+    for (final viaPreset in [false, true]) {
+      test('RIFE alternate model missing despite valid 426, preset=$viaPreset', () async {
+        final root = await createByorTree(conf: '''
+[slot_3]
+chain_1_upscale=yes
+chain_1_model_1_name=model
+[slot_5]
+chain_1_rife=yes
+chain_1_rife_model=426
+chain_7_rife=yes
+chain_7_rife_model=425
+''');
+        final ctx = buildService(byorRoot: root);
+        final service = ctx.service;
+        await service.load();
+        await service.importRuntime(root.path);
+        await service.setEnabled(true);
+        if (viaPreset) {
+          await service.setPreset(EnhancementPreset.s3RifeOnly);
+          expect(ctx.engine.activeSlot, 0);
+          expect(service.status.preflight.ready, isFalse);
+        } else {
+          expect(service.isUnavailablePhysicalSlot(5), isTrue);
+          expect(service.isUnavailablePhysicalSlot(3), isFalse);
+        }
+        // An explicit valid binding replaces both original chains with one.
+        await service.setSlotBinding(EnhancementConfigurableSlot.interpolate, 'byor:s5:chain_1');
+        await service.setPreset(EnhancementPreset.s3RifeOnly);
+        expect(service.isUnavailablePhysicalSlot(5), isFalse);
+        expect(service.status.preflight.ready, isTrue);
+        expect(ctx.engine.activeSlot, 5);
+      });
+    }
+
+    test('RIFE valid BYOR 425 slot works without the optional 426 file', () async {
+      final root = await createByorTree(conf: _sampleConf.replaceAll('=426', '=425'));
+      final models = p.join(root.path, 'animejanai', 'rife');
+      await File(p.join(models, 'rife_v4.26.onnx')).rename(p.join(models, 'rife_v4.25.onnx'));
+      final ctx = buildService(byorRoot: root);
+      await ctx.service.load();
+      await ctx.service.importRuntime(root.path);
+      await ctx.service.setEnabled(true);
+      await ctx.service.setPreset(EnhancementPreset.s3RifeOnly);
+      expect(ctx.service.isUnavailablePhysicalSlot(5), isFalse);
+      expect(ctx.service.status.preflight.ready, isTrue);
+      expect(ctx.engine.activeSlot, 5);
+    });
+
+    test('RIFE 426 rejects empty files without pinning BYOR to the official model', () async {
+      final tree = await createByorTree();
+      final rife = File(p.join(tree.path, 'animejanai', 'rife', 'rife_v4.26.onnx'));
+      expect((await inspectEnhancementRuntime(tree.path)).rife426ModelPresent, isTrue);
+      await rife.writeAsBytes([]);
+      expect((await inspectEnhancementRuntime(tree.path)).rife426ModelPresent, isFalse);
+    });
+
+    test('RIFE 426 damaged official component blocks only dependent chains and slots', () async {
+      final data = await Directory.systemTemp.createTemp('vela_rife_component_');
+      createdDirs.add(data);
+      final managed = ManagedRuntimeStore(rootDir: data.path, persistToDisk: false);
+      const id = 'with-rife';
+      const rife = EnhancementComponentIds.rife;
+      final manifest = EnhancementManifest.official;
+      await managed.save(ManagedRuntimeIndex(
+        schemaVersion: ManagedRuntimeIndex.currentSchemaVersion,
+        activeInstallId: id,
+        releases: [
+          ManagedRuntimeReleaseRecord(
+            installId: id,
+            installedAtIso: DateTime.utc(2026).toIso8601String(),
+            bundleVersion: manifest.upstreamVersion,
+            componentIds: const [
+              EnhancementComponentIds.overlay, EnhancementComponentIds.trtRuntime, rife,
+            ],
+            componentSha256s: {rife: manifest.componentById(rife)!.sha256!},
+          ),
+        ],
+        pendingCleanupIds: const [],
+      ));
+      final root = await createByorTree(location: Directory(managed.activeReleasePath!));
+      await File(p.join(root.path, 'animejanai', 'rife', 'rife_v4.7.onnx')).writeAsBytes([1]);
+      await File(p.join(root.path, 'animejanai', 'rife', 'rife_v4.26.trt')).writeAsBytes([1]);
+      final inventory = (await managed.inspectActiveRelease())!;
+      expect(inventory.rife426ModelPresent, isFalse);
+      expect(inventory.chainOptions.where((c) => c.usesRife), isEmpty);
+      final ctx = buildService(byorRoot: data, managedStore: managed);
+      final service = ctx.service;
+      await service.refreshAfterManagedInstall();
+      await service.setEnabled(true);
+      expect(service.discoverAvailableRifeModels(), ['47']);
+      for (final index in [1, 5]) {
+        expect(service.isUnavailablePhysicalSlot(index), isTrue);
+      }
+      for (final index in [0, 3]) {
+        expect(service.isUnavailablePhysicalSlot(index), isFalse);
+      }
+      for (final preset in [EnhancementPreset.s1UpscaleRife, EnhancementPreset.s3RifeOnly]) {
+        await service.setPreset(preset);
+        expect(service.status.preflight.ready, isFalse);
+      }
+      await service.setPreset(EnhancementPreset.s2AjiBalanced);
+      expect(service.status.preflight.ready, isTrue);
+      for (final model in ['426', '47']) {
+        final slot = CustomEnhancementSlot(
+          id: 'rife-$model',
+          name: 'RIFE $model',
+          chains: [CustomEnhancementChain(rife: true, rifeModel: model)],
+        );
+        await service.saveCustomSlot(slot);
+        await service.prepareRuntimeConfig();
+        expect(service.isUnavailablePhysicalSlot(service.physicalIndexForCustomSlot(slot.id)!),
+            model == '426');
+        await service.selectCustomSlot(slot.id);
+        expect(service.status.preflight.ready, model != '426');
+      }
+    });
+
     test('defaults are disabled S0 with no runtime bound', () async {
       final byor = await createByorTree();
       final ctx = buildService(byorRoot: byor);
@@ -306,12 +460,214 @@ void main() {
       expect(overlay, contains('backend=TensorRT'));
       expect(overlay, contains('native=on'));
       expect(overlay, contains('backend_auto_fallback=no'));
+      expect(overlay, contains('reuse_held_frames=no'));
       expect(
         File(p.join(byor.path, 'animejanai', 'animejanai.conf'))
             .readAsStringSync(),
         _sampleConf,
       );
     });
+
+    test('legacy mixed overlay collision blocks unsafe mount and reports it', () async {
+      final root = await createByorTree();
+      final ctx = buildService(byorRoot: root);
+      final source = File(p.join(root.path, 'animejanai', 'animejanai.conf'));
+      final backend = ControlCenterFakePlayerBackend();
+      final engine = AnimeJaNaiQualityEngine(backend: backend);
+      addTearDown(backend.dispose);
+      addTearDown(engine.dispose);
+      final service = VelaEnhancementService(
+        qualityEngine: engine,
+        store: VelaEnhancementStore(persistToDisk: false),
+        overlayPath: source.path,
+        statsLogPath: p.join(ctx.dataDir.path, 'stats.log'),
+      );
+      final config = await service.prepareRuntimeConfig(
+        fallbackConfig: QualityRuntimeConfig(
+          ajiDllPath: 'aji.dll',
+          animejanaiConfPath: normalizeRuntimePath(source.path),
+          modelDir: 'onnx',
+          rifeModelDir: 'rife',
+          statsLogPath: 'original.log',
+        ),
+      );
+      expect(config, isNull);
+      expect(service.status.lastError, contains('增强配置'));
+      expect(service.status.detail, contains('增强配置'));
+      expect(service.status.enabled, isFalse);
+      await service.refreshPreflight();
+      expect(service.status.lastError, contains('增强配置'));
+      expect(service.status.detail, contains('增强配置'));
+      expect(service.status.detail, isNot(contains(root.path)));
+      expect(await source.readAsString(), _sampleConf);
+    });
+
+    test('legacy copy failure is visible for S0 and clears on successful retry', () async {
+      final root = await createByorTree();
+      final ctx = buildService(byorRoot: root);
+      final source = File(p.join(root.path, 'animejanai', 'animejanai.conf'));
+      final backend = ControlCenterFakePlayerBackend();
+      final engine = AnimeJaNaiQualityEngine(backend: backend);
+      addTearDown(backend.dispose);
+      addTearDown(engine.dispose);
+      final blocker = await File(p.join(ctx.dataDir.path, 'blocked')).create(recursive: true);
+      final store = VelaEnhancementStore(filePath: ctx.storePath);
+      await store.save(EnhancementPreferences.defaults.copyWith(enabled: true));
+      final service = VelaEnhancementService(
+        qualityEngine: engine,
+        store: store,
+        overlayPath: p.join(blocker.path, 'runtime.conf'),
+        statsLogPath: p.join(ctx.dataDir.path, 'stats.log'),
+      );
+      final config = await service.prepareRuntimeConfig(
+        fallbackConfig: QualityRuntimeConfig(
+          ajiDllPath: 'aji.dll',
+          animejanaiConfPath: normalizeRuntimePath(source.path),
+          modelDir: 'onnx',
+          rifeModelDir: 'rife',
+          statsLogPath: 'original.log',
+        ),
+      );
+      expect(config, isNull);
+      expect(service.status.detail, contains('增强配置'));
+      await service.refreshPreflight();
+      expect(service.status.activation, EnhancementActivation.blocked);
+      expect(service.status.enabled, isTrue);
+      expect(service.status.detail, contains('增强配置'));
+      expect(service.status.detail, isNot(contains(blocker.path)));
+      await blocker.delete();
+      await service.refreshPreflight();
+      expect(service.status.activation, EnhancementActivation.ready);
+      expect(service.status.lastError, isNull);
+      expect(engine.runtimeConfig, isNotNull);
+      await service.setEnabled(false);
+      expect(service.status.activation, EnhancementActivation.disabled);
+      expect(service.status.detail, isNot(contains('增强配置')));
+      expect(await source.readAsString(), _sampleConf);
+    });
+
+    for (final backend in ['DirectML', 'other', 'TeNsOrRt', '']) {
+      test('legacy startup preserves backend policy ($backend)', () async {
+        final original = _sampleConf
+            .replaceFirst('backend=TensorRT', 'BACKEND=$backend')
+            .replaceFirst('native=on', 'native=off\nreuse_held_frames=yes');
+        final root = await createByorTree(conf: original);
+        final ctx = buildService(byorRoot: root);
+        final source = File(p.join(root.path, 'animejanai', 'animejanai.conf'));
+        final fallback = QualityRuntimeConfig(
+          ajiDllPath: 'aji.dll',
+          animejanaiConfPath: source.path,
+          modelDir: 'onnx',
+          rifeModelDir: 'rife',
+          statsLogPath: 'original.log',
+        );
+        final config = await ctx.service.prepareRuntimeConfig(fallbackConfig: fallback);
+        final overlay = File(ctx.overlayPath);
+        if (backend.isEmpty || backend.toLowerCase() == 'tensorrt') {
+          expect(config!.animejanaiConfPath, normalizeRuntimePath(overlay.path));
+          expect(await overlay.readAsString(),
+              original.replaceFirst('reuse_held_frames=yes', 'reuse_held_frames=no'));
+        } else {
+          expect(config, same(fallback));
+          expect(await overlay.exists(), isFalse);
+        }
+        expect(await source.readAsString(), original);
+      });
+    }
+
+    test('legacy startup accounts for saved workshop RIFE before first mount', () async {
+      const original = '[global]\nreuse_held_frames=yes\n[slot_1]\nchain_1_upscale=yes\n';
+      final root = await createByorTree(conf: original);
+      final ctx = buildService(byorRoot: root);
+      await VelaEnhancementStore(filePath: ctx.storePath).save(
+        EnhancementPreferences.defaults.copyWith(customSlots: const [
+          CustomEnhancementSlot(
+            id: 'test-rife',
+            name: 'RIFE',
+            chains: [CustomEnhancementChain(rife: true)],
+          ),
+        ]),
+      );
+      final source = File(p.join(root.path, 'animejanai', 'animejanai.conf'));
+      final config = await ctx.service.prepareRuntimeConfig(
+        fallbackConfig: QualityRuntimeConfig(
+          ajiDllPath: 'aji.dll',
+          animejanaiConfPath: source.path,
+          modelDir: 'onnx',
+          rifeModelDir: 'rife',
+          statsLogPath: 'original.log',
+        ),
+      );
+      expect(config!.animejanaiConfPath, normalizeRuntimePath(ctx.overlayPath));
+      final output = await File(ctx.overlayPath).readAsString();
+      expect(output, contains('reuse_held_frames=no'));
+      expect(output, contains('chain_1_rife=yes'));
+      expect(output, isNot(contains('backend=')));
+      expect(await source.readAsString(), original);
+    });
+
+    for (final mixed in [true, false]) {
+      test('legacy startup keeps its source immutable, mixed=$mixed', () async {
+        final original = (mixed ? _sampleConf : _confWithoutBalanced)
+            .replaceFirst('[global]', '[global]\nreuse_held_frames=yes');
+        final root = await createByorTree(conf: original);
+        final runtime = p.join(root.path, 'animejanai');
+        final source = File(p.join(runtime, 'animejanai.conf'));
+        final fallback = QualityRuntimeConfig(
+          ajiDllPath: p.join(runtime, 'inference', 'aji.dll'),
+          animejanaiConfPath: source.path,
+          modelDir: p.join(runtime, 'onnx'),
+          rifeModelDir: p.join(runtime, 'rife'),
+          statsLogPath: p.join(runtime, 'original.log'),
+        );
+        final data = await Directory.systemTemp.createTemp('vela_legacy_data_');
+        createdDirs.add(data);
+        final overlay = File(p.join(data.path, 'overlay.conf'));
+        final backend = ControlCenterFakePlayerBackend();
+        final engine = AnimeJaNaiQualityEngine(backend: backend);
+        addTearDown(backend.dispose);
+        addTearDown(engine.dispose);
+        final service = VelaEnhancementService(
+          qualityEngine: engine,
+          store: VelaEnhancementStore(persistToDisk: false),
+          overlayPath: overlay.path,
+          statsLogPath: p.join(data.path, 'stats.log'),
+        );
+        final coordinator = EnhancementCoordinator(
+          qualityEngine: engine,
+          playerBackend: backend,
+          enhancementService: service,
+          readMediaSession: () => (generation: 1, item: null, visible: false),
+          applyHwdecPolicy: () async {},
+          restoreHwdecPolicy: () async {},
+          prepareManualSwitch: () async {},
+          persistWatchProgress: () async {},
+          enforceSpeedLock: ({bool announce = false}) {},
+          setStatusMessage: (_) {},
+          publishToast: (_, {String? subtitle, VelaToastKind? kind, Duration? duration}) {},
+        )..attach();
+        addTearDown(coordinator.dispose);
+        await coordinator.initialize(fallback, [_rtx4070]);
+        if (mixed) {
+          expect(engine.runtimeConfig!.animejanaiConfPath, normalizeRuntimePath(overlay.path));
+          expect(engine.runtimeConfig!.modelDir, fallback.modelDir);
+          expect(engine.runtimeConfig!.rifeModelDir, fallback.rifeModelDir);
+          expect(await overlay.readAsString(), contains('reuse_held_frames=no'));
+          await service.updateGlobalEngineOverrides(
+            const GlobalEngineOverrides(reuseHeldFrames: true),
+          );
+          expect(await overlay.readAsString(), contains('reuse_held_frames=yes'));
+          await service.updateGlobalEngineOverrides(GlobalEngineOverrides.defaults);
+          expect(await overlay.readAsString(), contains('reuse_held_frames=no'));
+          expect(await overlay.readAsString(), contains('backend_auto_fallback=yes'));
+        } else {
+          expect(engine.runtimeConfig, same(fallback));
+          expect(await overlay.exists(), isFalse);
+        }
+        expect(await source.readAsString(), original);
+        expect(fallback.animejanaiConfPath, source.path);
+      });
+    }
 
     test('prepareRuntimeConfig returns null until a runtime is bound', () async {
       final byor = await createByorTree();

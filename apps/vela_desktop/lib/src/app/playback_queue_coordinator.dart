@@ -20,6 +20,8 @@ class PlaybackQueueCoordinator {
     ) openMedia,
     this._openLogicalEpisode,
     required this._isOpeningBlocked,
+    this._pendingManualSwitch,
+    this._allowDeferredAutoNext,
     required this._hasCurrentMedia,
     required this._attachDroppedFiles,
     // Source compatibility for standalone queue clients. Only the session
@@ -49,6 +51,8 @@ class PlaybackQueueCoordinator {
     LogicalEpisodeKey, {required bool showToast, required bool automatic}
   )? _openLogicalEpisode;
   final bool Function() _isOpeningBlocked;
+  final Future<void>? Function()? _pendingManualSwitch;
+  final bool Function()? _allowDeferredAutoNext;
   final bool Function(int) _hasCurrentMedia;
   final Future<void> Function(List<String>, List<String>, List<String>, int)
       _attachDroppedFiles;
@@ -73,6 +77,8 @@ class PlaybackQueueCoordinator {
   final _queue = ValueNotifier<PlaybackQueue>(const PlaybackQueue.empty());
   ValueListenable<PlaybackQueue> get queueListenable => _queue;
   Future<void>? _localDropTail;
+  int _navigationRequest = 0;
+  int? _manualNavigationGeneration;
   bool _disposed = false;
 
   int get _mediaSessionGeneration => _readSession().generation;
@@ -105,7 +111,14 @@ class PlaybackQueueCoordinator {
     _pendingInheritedDuration = null;
   }
 
-  void markManualSeek() => _manualSeekSinceOpen = true;
+  Duration? _protectedTarget;
+
+  void protectResume(Duration? target) => _protectedTarget = target;
+
+  void markManualSeek() {
+    _manualSeekSinceOpen = true;
+    _protectedTarget = null;
+  }
 
   void clearQueue() {
     _queue.value = const PlaybackQueue.empty();
@@ -229,6 +242,25 @@ class PlaybackQueueCoordinator {
 
     var generation = _mediaSessionGeneration;
     if (videos.isNotEmpty) {
+      // Drops and forwarded launches share this serialized input path. A
+      // user-selected file takes priority over an EOF from the outgoing item.
+      var pending = _pendingManualSwitch?.call();
+      if (pending != null) {
+        final request = ++_navigationRequest;
+        _manualNavigationGeneration = generation;
+        try {
+          while (pending != null) {
+            await pending;
+            if (!_isCurrentMediaSession(generation) ||
+                request != _navigationRequest) {
+              return;
+            }
+            pending = _pendingManualSwitch?.call();
+          }
+        } finally {
+          if (request == _navigationRequest) _manualNavigationGeneration = null;
+        }
+      }
       videos.sort(compareLocalDropPaths);
       final first = videos.first;
       final existing = isLibraryQueue ? const PlaybackQueue.empty() : localQueueSnapshot();
@@ -417,14 +449,54 @@ class PlaybackQueueCoordinator {
   Future<void> _playLocalPlaylistIndex(
     int? target, {bool silent = false, bool automatic = false}
   ) async {
-    if (_isOpeningBlocked() ||
+    if (_disposed ||
         target == null ||
         target < 0 ||
         target >= _queue.value.length ||
         (target == _queue.value.currentIndex && _hasCurrentMedia(_mediaSessionGeneration))) {
       return;
     }
+    if (automatic && _manualNavigationGeneration != null &&
+        _manualNavigationGeneration == _mediaSessionGeneration) {
+      return;
+    }
+    final request = ++_navigationRequest;
     final entry = _queue.value.entries[target];
+    var pending = _pendingManualSwitch?.call();
+    if (pending != null) {
+      final generation = _mediaSessionGeneration;
+      // The shell emits completion only once. Keep one navigation intent
+      // through a burst of manual slot changes, preferring explicit input.
+      final index = _queue.value.currentIndex;
+      if (!automatic) _manualNavigationGeneration = generation;
+      try {
+        while (pending != null) {
+          await pending;
+          if (!_isCurrentMediaSession(generation) ||
+              request != _navigationRequest ||
+              !_hasCurrentMedia(generation)) {
+            return;
+          }
+          pending = _pendingManualSwitch?.call();
+        }
+        final queue = _queue.value;
+        if (queue.currentIndex != index || target >= queue.length ||
+            !identical(queue.entries[target].item, entry.item) ||
+            queue.entries[target].logicalEpisodeKey != entry.logicalEpisodeKey) {
+          return;
+        }
+        if (automatic && (_playbackState.status != PlaybackStatus.completed ||
+            _allowDeferredAutoNext?.call() == false ||
+            target != nextAutoPlayIndex())) {
+          return;
+        }
+      } finally {
+        if (request == _navigationRequest) _manualNavigationGeneration = null;
+      }
+    } else {
+      _manualNavigationGeneration = null;
+    }
+    if (_isOpeningBlocked()) return;
     final logical = entry.logicalEpisodeKey;
     if (logical != null) {
       await _openLogicalEpisode?.call(logical, showToast: !silent, automatic: automatic);
@@ -447,6 +519,11 @@ class PlaybackQueueCoordinator {
     if (item == null || !_currentItemIsOpen) return;
     if (_shouldPersistWatchProgress != null && !_shouldPersistWatchProgress()) {
       return;
+    }
+    final target = _protectedTarget;
+    if (target != null) {
+      if (_playbackState.position <= target && _playbackState.status != PlaybackStatus.completed) return;
+      _protectedTarget = null;
     }
     final now = DateTime.now();
     if (!force &&

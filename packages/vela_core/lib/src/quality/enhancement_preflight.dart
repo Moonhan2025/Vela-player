@@ -306,10 +306,10 @@ EnhancementMissingItem _missingItem(
     ),
     EnhancementCheckId.rifeModelMissing => EnhancementMissingItem(
       id: id,
-      label: '缺少 RIFE 4.26 模型',
+      label: '补帧模型不可用',
       hint: runtimeSource == EnhancementRuntimeSource.managed
-          ? '当前仅安装基础超分组件；如需 S1/S3 补帧，请在控制中心安装可选 RIFE 4.26 扩展包（rife_v4.26.onnx）。'
-          : '运行时 rife 目录中未找到 rife_v4.26.onnx。',
+          ? '默认方案使用 RIFE 4.26，请在控制中心安装或修复补帧扩展包。自定义方案请检查指定的模型版本。'
+          : '请检查运行时 rife 目录中是否有当前方案指定版本的 RIFE 模型。',
       blocking: blocking,
     ),
     EnhancementCheckId.byorNotBound => EnhancementMissingItem(

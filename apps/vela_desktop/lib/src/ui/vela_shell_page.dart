@@ -1551,6 +1551,9 @@ class _VelaShellPageState extends State<VelaShellPage>
                             onPrimaryPlay: (model) => unawaited(
                               _workspaceCoordinator.playDrawerPrimary(model),
                             ),
+                            onPlayVersion: (ep, key) => unawaited(
+                              _workspaceCoordinator.playDrawerEpisode(ep, version: key),
+                            ),
                             onPlayEpisode: (ep) => unawaited(
                               _workspaceCoordinator.playDrawerEpisode(ep),
                             ),
@@ -1709,6 +1712,8 @@ class _VelaShellPageState extends State<VelaShellPage>
                     ),
                   ),
                 Positioned(
+                  // Keep the toast timer and animation when modal siblings change.
+                  key: const ValueKey('shell-toast'),
                   top: 56,
                   left: 18,
                   child: ValueListenableBuilder<VelaToastMessage?>(

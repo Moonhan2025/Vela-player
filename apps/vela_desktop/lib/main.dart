@@ -29,6 +29,13 @@ void main(List<String> args) {
   final runtimeConfig = VelaRuntimeConfig.load();
   final session = SingleInstanceIpc.nativeSession;
   final settings = AppSettingsStore();
+  // Do not dispatch optional requests before the stored opt-out is loaded.
+  RecentThumbCache.alternatePostersEnabled = false;
+  void syncPosterPolicy() {
+    RecentThumbCache.alternatePostersEnabled =
+        settings.runtimePreferences.alternatePosters;
+  }
+  settings.runtimePreferencesListenable.addListener(syncPosterPolicy);
   final appearance = AppearanceStore();
   final shortcuts = ShortcutCoordinator();
   final cacheStore = StartupEnvCacheStore();
@@ -42,7 +49,7 @@ void main(List<String> args) {
   }
   // Kick off independent store reads concurrently while the boot gate checks
   // the environment; each store's load() is idempotent and shares its Future.
-  unawaited(settings.load());
+  unawaited(settings.load().then((_) => syncPosterPolicy()));
   unawaited(
     settings.load().then((_) async {
       final pipeline = controller.danmakuPipeline;

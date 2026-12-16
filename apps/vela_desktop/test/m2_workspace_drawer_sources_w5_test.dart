@@ -331,6 +331,35 @@ void main() {
     expect(underlyingPlays, 1);
   });
 
+  testWidgets('episode title and exact version taps are independent', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1280, 720));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final events = <String>[];
+    await tester.pumpWidget(MaterialApp(
+      home: VelaAppearanceScope(
+        tokens: VelaVisualTokens.fromPreferences(AppearancePreferences.defaults),
+        child: Scaffold(body: Stack(children: [
+          WorkspaceSeriesDrawer(
+            isOpen: true,
+            model: _sampleDrawerModel(),
+            onClose: () {},
+            onPrimaryPlay: (_) {},
+            onPlayEpisode: (ep) => events.add(ep.episodeKey),
+            onPlayVersion: (ep, key) => events.add(key.providerItemId),
+          ),
+        ])),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    for (final text in ['版本 2 · 4K', '转生之始']) {
+      final target = find.textContaining(text);
+      await tester.ensureVisible(target);
+      await tester.pumpAndSettle();
+      await tester.tap(target);
+    }
+    expect(events, ['item-1-hd', 'ep-1']);
+  });
+
   testWidgets('SeriesDrawer renders match/danmaku sections, long filename tooltip, preference null vs 0, and Esc close', (
     tester,
   ) async {
@@ -438,6 +467,53 @@ void main() {
       final text = widget.data ?? '';
       for (final forbidden in _forbiddenJargon) {
         expect(text, isNot(contains(forbidden)));
+      }
+    }
+  });
+
+  testWidgets('SourcesView distinguishes 401, disabled and 403 in both labels', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(1280, 720));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final server = _sampleEndpoints().last;
+    final tokens = VelaVisualTokens.fromPreferences(AppearancePreferences.defaults);
+    for (final (status, enabled, label) in [
+      (ConnectionStatus.authFailed, true, '需要认证'),
+      (ConnectionStatus.forbidden, false, '已禁用'),
+      (ConnectionStatus.forbidden, true, '无访问权限'),
+    ]) {
+      final item = WorkspaceSourceEndpointModel(
+        endpoint: MediaSourceEndpoint.fromJson({
+          ...server.endpoint.toJson(),
+          'enabled': enabled,
+        }),
+        availability: SourceItemAvailability.authenticationRequired,
+        connectionReport: ConnectionReport(status: status),
+        seriesCount: server.seriesCount,
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: VelaAppearanceScope(
+            tokens: tokens,
+            child: Scaffold(
+              body: WorkspaceSourcesView(
+                endpoints: [item],
+                selectedEndpointId: item.endpoint.endpointId,
+                onSelectEndpoint: (_) {},
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text(label), findsOneWidget, reason: 'detail pill for $status');
+      expect(find.text('Emby · $label · 32 部'), findsOneWidget);
+      if (enabled) {
+        expect(find.textContaining(status.safeMessage), findsOneWidget);
+      }
+      if (status == ConnectionStatus.forbidden) {
+        expect(find.textContaining('需要认证'), findsNothing);
       }
     }
   });

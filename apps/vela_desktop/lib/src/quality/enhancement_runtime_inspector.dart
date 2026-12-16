@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'dart:isolate';
 
+import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
 
@@ -41,10 +42,16 @@ class EnhancementRuntimeInspection {
     this.nvinferPresent = false,
     this.nvinferPath,
     this.upscaleModelPresent = false,
+    this.verifiedManagedPerformance,
+    this.verifiedManagedBalanced,
+    this.defaultModelsDamaged = false,
+    this.rejectedUpscaleModels = const {},
     this.onnxModelCount = 0,
     this.modelDir,
     this.rifeModelDirPresent = false,
     this.rife426ModelPresent = false,
+    this.rejectedManagedRife426 = false,
+    this.unavailableRifeSlots = const {},
     this.rife426Path,
     this.statsLogPresent = false,
     this.statsLogPath,
@@ -75,11 +82,22 @@ class EnhancementRuntimeInspection {
   final String? nvinferPath;
 
   final bool upscaleModelPresent;
+  /// Independent checks for official default profiles. Null leaves model
+  /// discovery to releases without pinned file digests.
+  final bool? verifiedManagedPerformance;
+  final bool? verifiedManagedBalanced;
+  final bool defaultModelsDamaged;
+  /// Lowercase model stems rejected by the official managed bundle check.
+  final Set<String> rejectedUpscaleModels;
   final int onnxModelCount;
   final String? modelDir;
 
   final bool rifeModelDirPresent;
   final bool rife426ModelPresent;
+  /// A damaged official component cannot be rescued by another file with the same selector.
+  final bool rejectedManagedRife426;
+  /// Source slots using a missing or rejected RIFE model, before explicit bindings.
+  final Set<int> unavailableRifeSlots;
   final String? rife426Path;
 
   final bool statsLogPresent;
@@ -142,11 +160,34 @@ class EnhancementRuntimeInspection {
 Future<EnhancementRuntimeInspection> inspectEnhancementRuntime(
   String rootPath, {
   EnhancementChainOrigin origin = EnhancementChainOrigin.byor,
-}) => Isolate.run(() => _inspectEnhancementRuntime(rootPath, origin));
+  String? overlaySha256,
+  String? rifeSha256,
+}) => Isolate.run(() => _inspectEnhancementRuntime(rootPath, origin, overlaySha256, rifeSha256));
+
+// Only the verified 3.12.5 overlay has this pair of file digests. Other
+// releases and user-provided runtimes may legitimately use other models.
+const _pinnedOverlay =
+    '3196a71c3cad1821c26adc4d4f6c474c163e6099a6f3b8762522aba6dcbcbfe8';
+// The optional RIFE archive can be installed independently of the overlay.
+const _pinnedRife =
+    '6605c66e25286528854dbaa71b28b60ff67607d717ec10d4f253c90868e16d72';
+
+Future<bool> _verifiedModel(File file, int size, String digest) async {
+  try {
+    if (await FileSystemEntity.isLink(file.path) || await file.length() != size) {
+      return false;
+    }
+    return (await sha256.bind(file.openRead(0, size)).first).toString() == digest;
+  } on FileSystemException {
+    return false;
+  }
+}
 
 Future<EnhancementRuntimeInspection> _inspectEnhancementRuntime(
   String rootPath,
   EnhancementChainOrigin origin,
+  String? overlaySha256,
+  String? rifeSha256,
 ) async {
   final root = normalizeRuntimePath(rootPath);
   if (root.isEmpty) {
@@ -214,6 +255,37 @@ Future<EnhancementRuntimeInspection> _inspectEnhancementRuntime(
   final onnxCount = modelFiles
       .where((file) => file.path.toLowerCase().endsWith('.onnx'))
       .length;
+  bool? verifiedManagedPerformance;
+  bool? verifiedManagedBalanced;
+  var defaultModelsDamaged = false;
+  var selectableModels = modelFiles;
+  final rejectedModels = <String>{};
+  if (origin == EnhancementChainOrigin.managed &&
+      overlaySha256?.toLowerCase() == _pinnedOverlay) {
+    const pName = EnhancementDownloadPolicy.performanceModelName;
+    const bName = EnhancementDownloadPolicy.balancedModelName;
+    final pOk = await _verifiedModel(
+      File(p.join(modelDir.path, '$pName.onnx')),
+      740318,
+      '7b804d87320f37b7269d6e27796046fbd975e95e2aa1f65d5557f52a36282716',
+    );
+    final bOk = await _verifiedModel(
+      File(p.join(modelDir.path, '$bName.onnx')),
+      1971970,
+      'b308e93c3dda3c4f9f968295b2b7b8d1c0583a711bca53a08d51134d9d1cbd5c',
+    );
+    if (!pOk) rejectedModels.add(pName.toLowerCase());
+    if (!bOk) rejectedModels.add(bName.toLowerCase());
+    if (confContent != null &&
+        (EnhancementDownloadPolicy.resolveManagedDefaults(confContent, performance: true) != confContent ||
+         EnhancementDownloadPolicy.resolveManagedDefaults(confContent, performance: false) != confContent)) {
+      defaultModelsDamaged = !pOk && !bOk;
+      verifiedManagedPerformance = pOk;
+      verifiedManagedBalanced = bOk;
+    }
+    selectableModels = modelFiles.where((file) =>
+        !rejectedModels.contains(p.basenameWithoutExtension(file.path).toLowerCase())).toList();
+  }
 
   final rifeDir = Directory(p.join(animejanaiDir.path, 'rife'));
   var rifeModelDirPresent = false;
@@ -221,17 +293,26 @@ Future<EnhancementRuntimeInspection> _inspectEnhancementRuntime(
     rifeModelDirPresent = await rifeDir.exists();
   } catch (_) {}
   final rife426File = File(p.join(rifeDir.path, 'rife_v4.26.onnx'));
-  var rife426ModelPresent = false;
-  try {
-    rife426ModelPresent = await rife426File.exists();
-  } catch (_) {}
+  final pinnedRife = origin == EnhancementChainOrigin.managed &&
+      rifeSha256?.toLowerCase() == _pinnedRife;
+  final rife426ModelPresent = pinnedRife
+      ? await _verifiedModel(
+          rife426File,
+          11391702,
+          '3a683f91682a46021f715d7fdf3da46e0a37ee933c176efb0175728aafc977d0',
+        )
+      : await _hasModelBytes(rife426File);
+  final rejectedManagedRife426 = pinnedRife && !rife426ModelPresent;
+  final unavailableRifeSlots = <int>{};
   final chainOptions = confContent == null
       ? const <EnhancementChainOption>[]
       : await _readChainOptions(
           confContent,
           origin,
-          modelFiles,
+          selectableModels,
           await _listFilesBounded(rifeDir, maxDepth: 0),
+          rejectedManagedRife426,
+          unavailableRifeSlots,
         );
 
   final statsFile = File(
@@ -256,11 +337,17 @@ Future<EnhancementRuntimeInspection> _inspectEnhancementRuntime(
     nvinferPresent: nvinferFallback != null,
     nvinferPath:
         nvinferFallback == null ? null : normalizeRuntimePath(nvinferFallback),
-    upscaleModelPresent: onnxCount > 0,
+    upscaleModelPresent: onnxCount > 0 && !defaultModelsDamaged,
+    verifiedManagedPerformance: verifiedManagedPerformance,
+    verifiedManagedBalanced: verifiedManagedBalanced,
+    defaultModelsDamaged: defaultModelsDamaged,
+    rejectedUpscaleModels: Set.unmodifiable(rejectedModels),
     onnxModelCount: onnxCount,
     modelDir: normalizeRuntimePath(modelDir.path),
     rifeModelDirPresent: rifeModelDirPresent,
     rife426ModelPresent: rife426ModelPresent,
+    rejectedManagedRife426: rejectedManagedRife426,
+    unavailableRifeSlots: Set.unmodifiable(unavailableRifeSlots),
     rife426Path:
         rife426ModelPresent ? normalizeRuntimePath(rife426File.path) : null,
     statsLogPresent: statsLogPresent,
@@ -274,6 +361,8 @@ Future<List<EnhancementChainOption>> _readChainOptions(
   EnhancementChainOrigin origin,
   List<File> modelFiles,
   List<File> rifeFiles,
+  bool rejectedManagedRife426,
+  Set<int> unavailableRifeSlots,
 ) async {
   final models = _indexModels(modelFiles);
   final rifeModels = _indexModels(rifeFiles);
@@ -291,6 +380,12 @@ Future<List<EnhancementChainOption>> _readChainOptions(
     return false;
   }
 
+  // Match AnimeJaNaiQualityEngine's chain flags, including mixed case.
+  bool enabled(String? raw) => switch (raw?.trim().toLowerCase()) {
+    'yes' || 'true' => true,
+    _ => false,
+  };
+
   final options = <EnhancementChainOption>[];
   final sections = AnimeJaNaiQualityEngine.readConfSections(content);
   for (final section in sections.entries) {
@@ -307,9 +402,17 @@ Future<List<EnhancementChainOption>> _readChainOptions(
     }
     for (final entry in chains.entries) {
       final chain = entry.value;
-      final usesUpscale = chain['upscale']?.toLowerCase() == 'yes';
-      final usesRife = chain['rife']?.toLowerCase() == 'yes';
+      final usesUpscale = enabled(chain['upscale']);
+      final usesRife = enabled(chain['rife']);
       if (!usesUpscale && !usesRife) continue;
+      final rifeVersion = _rifeVersion(chain['rife_model']);
+      if (usesRife &&
+          (rifeVersion == null ||
+              (rifeVersion == '4.26' && rejectedManagedRife426) ||
+              !await hasModel(rifeModels, 'rife_v$rifeVersion'))) {
+        unavailableRifeSlots.add(slot);
+        continue;
+      }
 
       final modelNames = <String>[
         if (usesUpscale)
@@ -324,13 +427,6 @@ Future<List<EnhancementChainOption>> _readChainOptions(
                   .every((available) => available))) {
         continue;
       }
-      final rifeVersion = _rifeVersion(chain['rife_model']);
-      if (usesRife &&
-          (rifeVersion == null ||
-              !await hasModel(rifeModels, 'rife_v$rifeVersion'))) {
-        continue;
-      }
-
       final summary = <String>[
         for (final model in modelNames)
           if (_safeDisplayName(model) case final String name) name,
@@ -377,7 +473,7 @@ Map<String, List<File>> _indexModels(List<File> files) {
 
 Future<bool> _hasModelBytes(File file) async {
   try {
-    return await file.length() > 0;
+    return !await FileSystemEntity.isLink(file.path) && await file.length() > 0;
   } on FileSystemException {
     return false;
   }

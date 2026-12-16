@@ -311,7 +311,18 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
     _activeArchiveHashes.clear();
     _restoredArchiveEntries.clear();
     _lastRestoreDecision = null;
-    return ++_sessionGeneration;
+    _firstTimelinePublishedDuration = null;
+    _episodeRevision++;
+    final generation = ++_sessionGeneration;
+    // A new video can present before its identity lookup finishes. Invalidate
+    // both the render list and the painter's layout in this same call, while
+    // keeping the warm sidecar and keyed offline cache available.
+    _mediaDuration = Duration.zero;
+    if (_sources.isNotEmpty || _mergedComments.isNotEmpty ||
+        _densityBuckets.isNotEmpty || _lastMatchedEpisodeId != null) {
+      _clearTimeline();
+    }
+    return generation;
   }
 
   int advanceBindingRevision() => ++_bindingRevision;
@@ -2321,16 +2332,12 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
 
   @override
   Future<void> clear() async {
-    _episodeRevision++;
-    _sessionGeneration++;
-    _activeEpisodeKey = null;
-    _activeMediaCanonicalId = null;
-    _activeArchiveHashes.clear();
-    _restoredArchiveEntries.clear();
-    _lastRestoreDecision = null;
-    _firstTimelinePublishedDuration = null;
     if (_playbackAllowsRemote != null) _playbackAllowsRemote = false;
-    final stopping = _sidecarClient?.stop();
+    advanceSessionGeneration();
+    await _sidecarClient?.stop();
+  }
+
+  void _clearTimeline() {
     _sources.clear();
     _mergedComments = const <DanmakuComment>[];
     _mergeCountsById = const <String, int>{};
@@ -2347,7 +2354,6 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
     _lastMatchedBangumiTitle = null;
     _bumpTimelineRevision();
     _emitSources();
-    await stopping;
   }
 
   @override

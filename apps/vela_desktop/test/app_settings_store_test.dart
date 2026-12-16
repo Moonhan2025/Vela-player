@@ -79,6 +79,31 @@ void main() {
       expect(store.autoNextEpisode, isTrue);
     });
 
+    test('poster opt-out survives legacy settings, other edits and restart', () async {
+      await File(path).writeAsString('{"version":1,"runtime":{"allowMultiInstance":true}}');
+      final settings = AppSettingsStore(stateFilePath: path);
+      await settings.load();
+      expect(settings.runtimePreferences.alternatePosters, isTrue);
+      await settings.setAlternatePosters(false);
+      await settings.setSkipStartupSplash(true);
+      final restored = AppSettingsStore(stateFilePath: path);
+      await restored.load();
+      expect(restored.runtimePreferences.alternatePosters, isFalse);
+      expect(restored.allowMultiInstance, isTrue);
+      expect(restored.skipStartupSplash, isTrue);
+      await restored.setAlternatePosters(true);
+      await settings.reload();
+      expect(settings.runtimePreferences.alternatePosters, isTrue);
+    });
+
+    test('failed poster opt-out reports error and keeps this session private', () async {
+      final store = AppSettingsStore(stateFilePath: path);
+      await store.load();
+      await Directory(path).create();
+      await expectLater(store.setAlternatePosters(false), throwsA(isA<FileSystemException>()));
+      expect(store.runtimePreferences.alternatePosters, isFalse);
+    });
+
     test('a failed source save leaves the previous preference active', () async {
       final store = AppSettingsStore(stateFilePath: path);
       await store.load();

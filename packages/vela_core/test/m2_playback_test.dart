@@ -3,11 +3,11 @@ import 'package:vela_core/vela_core.dart';
 
 final now = DateTime.utc(2026);
 LibraryEpisodeRecord episode(int n, {
-  int season = 1, int position = 0, int? watched, bool done = false, String? key,
+  int season = 1, int position = 0, int? watched, bool done = false, bool ed = false, String? key,
 }) => LibraryEpisodeRecord(
   seriesCanonicalId: 'B', episodeKey: key ?? 's${season}e$n',
   title: 'Feature', updatedAt: now, episodeNumber: n, seasonNumber: season,
-  durationMs: 100000, lastPositionMs: position, completed: done, watchedMs: watched,
+  durationMs: 100000, lastPositionMs: position, completed: done, recommendNext: ed, watchedMs: watched,
 );
 
 SourceItemRef source(String name, {
@@ -43,8 +43,14 @@ void main() {
     expect(a.label, '第 2 集 · 29%');
   });
 
-  test('90 percent or credits selects next with no progress bar', () {
-    for (final first in [episode(1, position: 90000), episode(1, done: true)]) {
+  test('only a reliable ED or completion advances the home recommendation', () {
+    final late = episode(1, position: 90000);
+    expect(resolve([late, episode(2)]).startPositionMs, 90000);
+    final ed = episode(1, position: 90000, ed: true);
+    expect(ed.completed, isFalse);
+    expect(resolve([ed], movie: true).startPositionMs, 90000);
+    expect(resolve([ed]).startPositionMs, 90000);
+    for (final first in [ed, episode(1, done: true)]) {
       final a = resolve([first, episode(2)]);
       expect(a.kind, SeriesPlaybackActionKind.play);
       expect(a.state, SeriesPlaybackState.upNext);

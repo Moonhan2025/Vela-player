@@ -30,13 +30,13 @@ typedef ComponentDownloadProgressCallback = void Function({
 /// - `Range` resume with `ETag` / `Content-Range` consistency checks and clean
 ///   fallback to offset 0 on `200`, `416`, or `ETag` mismatch
 /// - 15s connect timeout, 30s read-idle timeout, up to 3 exponential-backoff
-///   retries on transient network/5xx errors
+///   retries on transient network/5xx errors (one retry per mirror)
 /// - Streaming SHA-256 verification via `package:crypto`
 class EnhancementDownloader {
   EnhancementDownloader({
     required String cacheDir,
     HttpClient Function()? httpClientFactory,
-    this.mirrorTimeout = const Duration(seconds: 4),
+    this.mirrorTimeout = const Duration(seconds: 15),
     this.connectTimeout = const Duration(seconds: 15),
     this.readIdleTimeout = const Duration(seconds: 30),
     this.maxRedirects = 8,
@@ -61,6 +61,7 @@ class EnhancementDownloader {
   }
 
   final HttpClient Function() _httpClientFactory;
+  /// Per mirror connection and response header budget, independent of body idle.
   final Duration mirrorTimeout;
   final Duration connectTimeout;
   final Duration readIdleTimeout;
@@ -232,18 +233,29 @@ class EnhancementDownloader {
       }
     }
 
-    final candidates = {...candidateUris}..remove(uri);
-    for (final candidate in [...candidates, uri]) {
-      final mirror = candidate != uri;
-      if (mirror &&
-          (candidate.host.isEmpty ||
-              candidate.userInfo.isNotEmpty ||
-              (candidate.scheme != 'https' &&
-                  !(candidate.scheme == 'http' &&
-                      uri.scheme == 'http' &&
-                      candidate.origin == uri.origin)))) {
-        continue;
+    final candidates = <Uri>[
+      for (final candidate in candidateUris.toSet())
+        if (candidate != uri &&
+            candidate.host.isNotEmpty &&
+            candidate.userInfo.isEmpty &&
+            (candidate.scheme == 'https' ||
+                (candidate.scheme == 'http' &&
+                    uri.scheme == 'http' &&
+                    candidate.origin == uri.origin)))
+          candidate,
+      uri,
+    ];
+    // A pause may have happened after a mirror failed. Try the same transfer
+    // first, but never add a URL from disk or override changed preferences.
+    if (candidates.length > 1 && await partFile.exists()) {
+      final saved = (await _readMeta(metadataFile))?.sourceId;
+      if (saved != null) {
+        final index = candidates.indexWhere((value) => _sourceId(value) == saved);
+        if (index > 0) candidates.insert(0, candidates.removeAt(index));
       }
+    }
+    for (final candidate in candidates) {
+      final mirror = candidate != uri;
       try {
         await _downloadCandidate(
           uri: candidate,
@@ -259,7 +271,7 @@ class EnhancementDownloader {
         );
       } on EnhancementInstallerException catch (error) {
         _checkCancelled(cancelToken);
-        if (!mirror ||
+        if (candidate == candidates.last ||
             error.isPause ||
             error.errorCode == EnhancementDownloadErrorCode.cancelled ||
             error.errorCode == EnhancementDownloadErrorCode.proxyError) {
@@ -279,6 +291,9 @@ class EnhancementDownloader {
     }
     throw StateError('Missing official download candidate');
   }
+
+  static String _sourceId(Uri uri) =>
+      sha256.convert(utf8.encode(uri.toString())).toString();
 
   Future<void> _downloadCandidate({
     required bool mirror,
@@ -337,7 +352,9 @@ class EnhancementDownloader {
             isPause: cancelToken.isPaused,
           );
         }
-        if (mirror || attempt >= maxRetries) {
+        // Reopen the same candidate through the normal source/Range checks.
+        // Bound retries so a dead mirror cannot consume the direct retry budget.
+        if (attempt >= maxRetries || (mirror && attempt >= 1)) {
           throw EnhancementInstallerException(
             transient.errorCode,
             transient.message,
@@ -394,7 +411,7 @@ class EnhancementDownloader {
       final meta = offset > 0 ? await _readMeta(metadataFile) : null;
       // A legacy partial was always direct. Never send its Range or ETag
       // to a mirror, nor mix partials from different mirrors after a pause.
-      final sourceId = sha256.convert(utf8.encode(initialUri.toString())).toString();
+      final sourceId = _sourceId(initialUri);
       if (offset > 0 && (meta?.sourceId == null ? mirror : meta!.sourceId != sourceId)) {
         await _deletePartAndMeta(partFile, metadataFile);
         offset = 0;
@@ -477,27 +494,7 @@ class EnhancementDownloader {
     _validateProxy(proxy);
     final client = _httpClientFactory();
     client.connectionTimeout = connectTimeout;
-    client.findProxy = proxy.findProxyString;
-    final proxyUri = proxy.proxyUri;
-    if (proxyUri != null && proxyUri.userInfo.isNotEmpty) {
-      final colon = proxyUri.userInfo.indexOf(':');
-      final user = colon >= 0
-          ? Uri.decodeComponent(proxyUri.userInfo.substring(0, colon))
-          : Uri.decodeComponent(proxyUri.userInfo);
-      final pass = colon >= 0
-          ? Uri.decodeComponent(proxyUri.userInfo.substring(colon + 1))
-          : '';
-      final port = proxyUri.hasPort
-          ? proxyUri.port
-          : (proxyUri.scheme == 'https' ? 443 : 80);
-      client.addProxyCredentials(
-        proxyUri.host,
-        port,
-        '',
-        HttpClientBasicCredentials(user, pass),
-      );
-    }
-
+    proxy.configureClient(client);
     return client;
   }
 
@@ -534,16 +531,24 @@ class EnhancementDownloader {
       );
 
       final status = response.statusCode;
+      // This client is closed in finally. Do not wait for an error body
+      // before retrying a transient failure or resetting a stale Range.
+      if (status >= 500) {
+        throw _RetryableTransferException(
+          EnhancementDownloadErrorCode.networkError,
+          '服务器错误 (HTTP $status)',
+        );
+      }
       if (mirror &&
           status != HttpStatus.ok &&
-          status != HttpStatus.partialContent) {
+          status != HttpStatus.partialContent &&
+          status != HttpStatus.requestedRangeNotSatisfiable) {
         throw EnhancementInstallerException(
           EnhancementDownloadErrorCode.networkError,
           'HTTP $status',
         );
       }
       if (status == HttpStatus.requestedRangeNotSatisfiable) {
-        await response.timeout(mirror ? mirrorTimeout : readIdleTimeout).drain<void>();
         if (offset == 0) {
           throw const EnhancementInstallerException(
             EnhancementDownloadErrorCode.rangeMismatch,
@@ -553,16 +558,7 @@ class EnhancementDownloader {
         return _TransferOutcome.restartFromZero;
       }
 
-      if (status >= 500) {
-        await response.timeout(mirror ? mirrorTimeout : readIdleTimeout).drain<void>();
-        throw _RetryableTransferException(
-          EnhancementDownloadErrorCode.networkError,
-          '服务器错误 (HTTP $status)',
-        );
-      }
-
       if (status >= 400) {
-        await response.timeout(mirror ? mirrorTimeout : readIdleTimeout).drain<void>();
         throw EnhancementInstallerException(
           EnhancementDownloadErrorCode.networkError,
           '下载失败 (HTTP $status)',
@@ -586,7 +582,6 @@ class EnhancementDownloader {
             responseEtag != null &&
             responseEtag.isNotEmpty &&
             recordedEtag != responseEtag) {
-          await response.timeout(mirror ? mirrorTimeout : readIdleTimeout).drain<void>();
           return _TransferOutcome.restartFromZero;
         }
         final contentRange = response.headers.value(
@@ -597,7 +592,6 @@ class EnhancementDownloader {
           expectedStart: offset,
           expectedTotal: expectedSize,
         )) {
-          await response.timeout(mirror ? mirrorTimeout : readIdleTimeout).drain<void>();
           return _TransferOutcome.restartFromZero;
         }
         writeOffset = offset;
@@ -613,7 +607,6 @@ class EnhancementDownloader {
         appendMode = false;
         resumed = false;
       } else {
-        await response.timeout(mirror ? mirrorTimeout : readIdleTimeout).drain<void>();
         throw _RetryableTransferException(
           EnhancementDownloadErrorCode.networkError,
           '意外的 HTTP 状态码: $status',
@@ -629,8 +622,7 @@ class EnhancementDownloader {
         ),
       );
 
-      await _streamResponseToPart(
-        mirror: mirror,
+      final received = await _streamResponseToPart(
         response: response,
         partFile: partFile,
         writeOffset: writeOffset,
@@ -640,6 +632,14 @@ class EnhancementDownloader {
         cancelToken: cancelToken,
         onProgress: onProgress,
       );
+      // A chunked response can end normally with an incomplete payload.
+      // Keep that prefix for the same bounded mirror retry as a socket loss.
+      if (mirror && received > 0 && received < expectedSize) {
+        throw const _RetryableTransferException(
+          EnhancementDownloadErrorCode.sizeMismatch,
+          '镜像返回的文件不完整',
+        );
+      }
       return _TransferOutcome.completed;
     } on TlsException {
       throw const _RetryableTransferException(
@@ -730,9 +730,7 @@ class EnhancementDownloader {
       }
 
       final location = response.headers.value(HttpHeaders.locationHeader);
-      await response
-          .timeout(mirror ? mirrorTimeout : readIdleTimeout)
-          .drain<void>();
+      await response.timeout(readIdleTimeout).drain<void>();
       if (location == null || location.trim().isEmpty) {
         throw EnhancementInstallerException(
           EnhancementDownloadErrorCode.networkError,
@@ -766,8 +764,7 @@ class EnhancementDownloader {
     );
   }
 
-  Future<void> _streamResponseToPart({
-    required bool mirror,
+  Future<int> _streamResponseToPart({
     required HttpClientResponse response,
     required File partFile,
     required int writeOffset,
@@ -796,7 +793,7 @@ class EnhancementDownloader {
     );
 
     final iterator = StreamIterator<List<int>>(
-      response.timeout(mirror ? mirrorTimeout : readIdleTimeout),
+      response.timeout(readIdleTimeout),
     );
     try {
       while (true) {
@@ -852,6 +849,7 @@ class EnhancementDownloader {
         speedBytesPerSec: finalSpeed,
         resumed: resumed,
       );
+      return received;
     } finally {
       try {
         await iterator.cancel();

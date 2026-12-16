@@ -66,6 +66,26 @@ Finder _removedDrawerType(String typeName) => find.byWidgetPredicate(
 );
 
 void main() {
+  testWidgets('library cover privacy switch updates the live preference', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1280, 720));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final controller = createControlCenterTestController();
+    addTearDown(controller.dispose);
+    await tester.pumpWidget(_app(controller));
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.tap(find.byKey(const ValueKey('empty-open-control-center')));
+    await tester.pump(const Duration(milliseconds: 200));
+    final library = find.byKey(const ValueKey('control-center-nav-library'));
+    await tester.ensureVisible(library);
+    await tester.tap(library);
+    await tester.pumpAndSettle();
+    final toggle = find.byKey(const ValueKey('library-alternate-posters'));
+    await tester.ensureVisible(toggle);
+    await tester.tap(toggle);
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(controller.runtimePreferencesListenable.value.alternatePosters, isFalse);
+  });
+
   testWidgets('empty workbench entry opens the playback section', (
     WidgetTester tester,
   ) async {

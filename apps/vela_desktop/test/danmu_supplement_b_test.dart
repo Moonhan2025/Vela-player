@@ -92,10 +92,14 @@ void main() {
 
   setUp(() => configure());
 
-  Future<DanmuMatchFetchResult?> load({String title = '彻夜之歌', int? ep = 1}) =>
+  Future<DanmuMatchFetchResult?> load({
+    String title = '彻夜之歌',
+    int? ep = 1,
+    int? year,
+  }) =>
       client.matchAndFetch(
         sourceId: 'qa',
-        fileName: '$title.mkv',
+        fileName: year == null ? '$title.mkv' : '$title ($year).mkv',
         fallbackTitle: title,
         fallbackEpisodeNumber: ep,
       );
@@ -104,7 +108,9 @@ void main() {
     'a reserve is lazy, one-shot, and skips duplicate feeds and remakes',
     () async {
       shows = ['${tv}a', '${tv}a', '彻夜之歌(2024)【TV动画】from b', '${tv}c'];
-      final primary = (await load())!;
+      expect(await load(), isNull);
+      expect(calls.where((p) => p.contains('/comment/')), isEmpty);
+      final primary = (await load(year: 2022))!;
       expect(primary.episodeId, 1);
       expect(calls.where((p) => p.contains('/comment/')), [
         '/api/v2/comment/1',
@@ -202,7 +208,7 @@ void main() {
   test(
     'managed default prefers Dandan only for identical editions and episodes',
     () async {
-      Future<int?> choose({String? order, int year = 2026}) async {
+      Future<int?> choose({String? order, int year = 2026, int? fileYear}) async {
         configure(launcher: 'managed', env: {'SOURCE_ORDER': ?order});
         shows = [
           '婚姻剧毒(2026)【TV动画】from animeko',
@@ -211,7 +217,7 @@ void main() {
         firstEpisode = secondEpisode = 3;
         firstLabel = '【animeko】 第3话 初次的对象';
         secondLabel = '【dandan】 第3话 初次的对象';
-        return (await load(title: '婚姻剧毒', ep: 3))?.episodeId;
+        return (await load(title: '婚姻剧毒', ep: 3, year: fileYear))?.episodeId;
       }
 
       expect(await choose(), 2);
@@ -219,7 +225,9 @@ void main() {
         '/api/v2/comment/2',
       ]);
       expect(await choose(order: 'animeko,dandan'), 1);
-      expect(await choose(year: 2027), 1);
+      expect(await choose(year: 2027), isNull);
+      expect(calls.where((p) => p.contains('/comment/')), isEmpty);
+      expect(await choose(year: 2027, fileYear: 2026), 1);
     },
   );
 
@@ -294,7 +302,9 @@ void main() {
       '$movie(2026)【电影】from b',
       '$movie(2002)【剧场版】from c',
     ];
-    final primary = (await load(title: movie, ep: null))!;
+    expect(await load(title: movie, ep: null), isNull);
+    expect(calls.where((p) => p.contains('/comment/')), isEmpty);
+    final primary = (await load(title: movie, ep: null, year: 2002))!;
     expect((await primary.fetchSupplement!())?.episodeId, 3);
   });
 
@@ -304,7 +314,9 @@ void main() {
       '星之声(2020)【剧场版】from b',
       '星之声(2002)【剧场版】from c',
     ];
-    final primary = (await load(title: '剧场版 星之声', ep: null))!;
+    expect(await load(title: '剧场版 星之声', ep: null), isNull);
+    expect(calls.where((p) => p.contains('/comment/')), isEmpty);
+    final primary = (await load(title: '剧场版 星之声', ep: null, year: 2002))!;
     expect((await primary.fetchSupplement!())?.episodeId, 3);
   });
 

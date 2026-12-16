@@ -857,14 +857,15 @@ void main() {
       // 3.12.5 resolves the upscale model id against `<model-dir>` and takes a
       // numeric RIFE selector: a `.onnx` suffix makes the chain fail to load.
       expect(conf, isNot(contains('.onnx')));
-      expect(
-        conf,
-        contains(
-          'chain_1_model_1_name='
-          '2x_AnimeJaNai_HD_V3.1_Balanced_SPANF3_b8f64_unshuffle_fp16',
-        ),
-      );
-      expect(conf, contains('chain_1_rife_model=426'));
+      final sections = AnimeJaNaiQualityEngine.readConfSections(conf);
+      expect(sections['slot_1']!['chain_1_model_1_name'],
+          '2x_AnimeJaNai_HD_V3.1_Performance_SPANF3_b5f48_unshuffle_fp16');
+      expect(sections['slot_1']!['chain_1_rife_model'], '426');
+      expect(sections['slot_2']!['chain_1_model_1_name'],
+          '2x_AnimeJaNai_HD_V3.1_Balanced_SPANF3_b8f64_unshuffle_fp16');
+      expect(sections['slot_2']!['chain_1_rife'], 'no');
+      expect(sections['slot_3']!['chain_1_upscale'], 'no');
+      expect(sections['slot_3']!['chain_1_rife_model'], '426');
     });
 
     test('redact masks bare loopback user proxies, keeps the sidecar and '

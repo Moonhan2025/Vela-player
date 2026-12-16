@@ -34,6 +34,205 @@ void main() {
   });
 
   group('EnhancementConfOverlay', () {
+    const balanced = '2x_AnimeJaNai_HD_V3.1_Balanced_SPANF3_b8f64_unshuffle_fp16';
+    const performance = '2x_AnimeJaNai_HD_V3.1_Performance_SPANF3_b5f48_unshuffle_fp16';
+    final current = EnhancementDownloadPolicy.defaultManagedAnimeJaNaiConf();
+    final old = current
+        .replaceAll('V3.1 Performance', 'V3.1 Balanced')
+        .replaceAll(performance, balanced)
+        .replaceFirst('reuse_held_frames=no', 'reuse_held_frames=yes');
+
+    final bothP = current
+        .replaceAll('V3.1 Balanced', 'V3.1 Performance')
+        .replaceAll(balanced, performance);
+    final split = old.replaceFirst(balanced, performance)
+        .replaceFirst('V3.1 Balanced', 'V3.1 Performance')
+        .replaceFirst('reuse_held_frames=yes', 'reuse_held_frames=no');
+
+    test('managed B/B, P/P and P/B default to P/B without rewriting the source', () async {
+      final file = File(p.join(tempDir.path, 'source.conf'));
+      final overlay = p.join(tempDir.path, 'overlay.conf');
+      await File(p.join(tempDir.path, '$performance.onnx')).writeAsBytes([1]);
+      await File(p.join(tempDir.path, '$balanced.onnx')).writeAsBytes([1]);
+      for (final content in [
+        old,
+        bothP,
+        split.replaceAll('\n', '\r\n'),
+      ]) {
+        await file.writeAsString(content);
+        for (var i = 0; i < 2; i++) {
+          final result = await EnhancementConfOverlay.build(
+            sourceConfPath: file.path,
+            overlayPath: overlay,
+            managedModelDir: tempDir.path,
+          );
+          expect(result.content.trim(), split.trim());
+          expect(await file.readAsString(), content);
+        }
+      }
+    });
+
+    test('missing P, empty P, BYOR and custom profiles keep their chains', () async {
+      Future<void> check(String source, String? dir) async {
+        final result = await EnhancementConfOverlay.build(
+          sourceConfPath: 'source.conf',
+          sourceContent: source,
+          managedModelDir: dir,
+          overlayPath: 'overlay.conf',
+          persistToDisk: false,
+        );
+        expect(balanced.allMatches(result.content).length, 2);
+      }
+      final model = File(p.join(tempDir.path, '$performance.onnx'));
+      await check(old, tempDir.path);
+      await model.create();
+      await check(old, tempDir.path);
+      await model.writeAsBytes([1]);
+      await check(old, null);
+      await check(old.replaceFirst('max_fps=31', 'max_fps=30'), tempDir.path);
+    });
+
+    test('managed defaults use the single available model and split after repair', () async {
+      for (final (hasP, hasB, first, second) in [
+        (false, true, balanced, balanced),
+        (true, false, performance, performance),
+        (true, true, performance, balanced),
+      ]) {
+        await File(p.join(tempDir.path, '$performance.onnx')).writeAsBytes(hasP ? [1] : []);
+        await File(p.join(tempDir.path, '$balanced.onnx')).writeAsBytes(hasB ? [1] : []);
+        final result = await EnhancementConfOverlay.build(
+          sourceConfPath: 'source.conf',
+          sourceContent: current,
+          managedModelDir: tempDir.path,
+          overlayPath: 'overlay.conf',
+          persistToDisk: false,
+        );
+        expect(result.content, stringContainsInOrder([
+          '[slot_1]', first, 'chain_1_rife_model=426',
+          '[slot_2]', second, 'chain_1_rife=no',
+          '[slot_3]', 'chain_1_upscale=no', 'chain_1_rife_model=426',
+        ]));
+      }
+    });
+
+    test('pinned decisions override non-empty but rejected models', () async {
+      for (final name in [performance, balanced]) {
+        await File(p.join(tempDir.path, '$name.onnx')).writeAsBytes([1]);
+      }
+      for (final (hasP, hasB, first, second) in [
+        (true, true, performance, balanced),
+        (true, false, performance, performance),
+        (false, true, balanced, balanced),
+      ]) {
+        final result = await EnhancementConfOverlay.build(
+          sourceConfPath: 'source.conf',
+          sourceContent: bothP,
+          managedModelDir: tempDir.path,
+          verifiedManagedPerformance: hasP,
+          verifiedManagedBalanced: hasB,
+          overlayPath: 'overlay.conf',
+          persistToDisk: false,
+        );
+        expect(result.content, stringContainsInOrder([
+          '[slot_1]', first, '[slot_2]', second, '[slot_3]',
+        ]));
+      }
+    });
+
+    test('an explicit S2 binding keeps B while unbound S1 gets P', () async {
+      await File(p.join(tempDir.path, '$performance.onnx')).writeAsBytes([1]);
+      const slot = EnhancementConfigurableSlot.upscale;
+      final result = await EnhancementConfOverlay.build(
+        sourceConfPath: 'source.conf',
+        sourceContent: old,
+        managedModelDir: tempDir.path,
+        overlayPath: 'overlay.conf',
+        persistToDisk: false,
+        bindings: const {
+          slot: EnhancementChainOption(
+            id: 'managed:s2:chain_1',
+            sourceSlot: 2,
+            chainKey: 'chain_1',
+            label: 'My Balanced',
+            slotCategory: slot,
+            origin: EnhancementChainOrigin.managed,
+            usesRife: false,
+          ),
+        },
+        targets: const {slot: 2},
+      );
+      expect(result.content, contains('profile_name=My Balanced'));
+      expect(result.content, stringContainsInOrder([performance, '[slot_2]', balanced]));
+    });
+
+    test('mixed RIFE and upscale slots default to no held frame reuse', () async {
+      const source = '[global]\nreuse_held_frames=yes\nREUSE_HELD_FRAMES=YES\n'
+          '[slot_8]\nchain_4_rife=yes\n[slot_12]\nchain_3_upscale=yes\n';
+      for (final choice in [null, true, false]) {
+        final output = await EnhancementConfOverlay.build(
+          sourceConfPath: 'source.conf',
+          sourceContent: source,
+          overlayPath: 'overlay.conf',
+          persistToDisk: false,
+          globalEngineOverrides: GlobalEngineOverrides(
+            reuseHeldFrames: choice, logging: true,
+          ),
+        );
+        final expected = choice == true ? 'yes' : 'no';
+        expect('reuse_held_frames=$expected'.allMatches(output.content), hasLength(2));
+        expect(output.content, contains('logging=yes'));
+      }
+    });
+
+    test('mixed multi-chain profiles disable reuse unless explicitly enabled', () {
+      for (final extra in ['', '[slot_2]\nchain_1_upscale=yes\n']) {
+        final source = '[global]\nreuse_held_frames=yes\n'
+            '[slot_1]\nchain_1_rife=yes\nchain_2_upscale=yes\n$extra';
+        expect(EnhancementConfOverlay.applyNativeFirst(source),
+            contains('reuse_held_frames=no'));
+        expect(EnhancementConfOverlay.applyNativeFirst(
+          source,
+          globalEngineOverrides: const GlobalEngineOverrides(reuseHeldFrames: true),
+        ), contains('reuse_held_frames=yes'));
+      }
+    });
+
+    test('mixed detection includes workshop chains after slot allocation', () async {
+      for (final choice in [null, true, false]) {
+        final result = await EnhancementConfOverlay.build(
+          sourceConfPath: 'source.conf',
+          sourceContent: '[global]\nreuse_held_frames=yes\n'
+              '[slot_1]\nchain_1_upscale=yes\nchain_7_upscale=yes\n',
+          overlayPath: 'overlay.conf',
+          customSlots: const [
+            CustomEnhancementSlot(
+              id: 'ai',
+              name: 'RIFE',
+              chains: [CustomEnhancementChain(rife: true)],
+            ),
+          ],
+          globalEngineOverrides: GlobalEngineOverrides(reuseHeldFrames: choice),
+          persistToDisk: false,
+        );
+        expect(result.customSlotPhysicalIndices['ai'], 2);
+        expect(result.content, contains(choice == true
+            ? 'reuse_held_frames=yes' : 'reuse_held_frames=no'));
+      }
+    });
+
+    test('profiles without a pure upscale chain preserve the source choice', () {
+      for (final extra in [
+        '',
+        '[slot_2]\nchain_1_rife=yes\n',
+        '[slot_2]\n# vela-custom-slot=user\nchain_1_rife=yes\n',
+      ]) {
+        final source = '[global]\nreuse_held_frames=yes\n'
+            '[slot_1]\nchain_1_rife=yes\nchain_1_upscale=yes\n$extra';
+        expect(EnhancementConfOverlay.applyNativeFirst(source),
+            contains('reuse_held_frames=yes'));
+      }
+    });
+
     test('overrides exactly the three native-first fields', () {
       final overlay = EnhancementConfOverlay.applyNativeFirst(_sourceConf);
 

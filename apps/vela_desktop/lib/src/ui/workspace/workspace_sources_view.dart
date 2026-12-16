@@ -576,11 +576,7 @@ class _WorkspaceSourcesViewState extends State<WorkspaceSourcesView> {
                         runSpacing: 4,
                         crossAxisAlignment: WrapCrossAlignment.center,
                         children: <Widget>[
-                          _AvailabilityPill(
-                            availability: ep.enabled
-                                ? selected.availability
-                                : SourceItemAvailability.disabled,
-                          ),
+                          _AvailabilityPill(item: selected),
                           if (protocol == MediaSourceProtocol.emby ||
                               protocol == MediaSourceProtocol.jellyfin)
                             Text(
@@ -1173,9 +1169,6 @@ class _SourceListTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final ep = item.endpoint;
-    final availability = ep.enabled
-        ? item.availability
-        : SourceItemAvailability.disabled;
 
     return MouseRegion(
       cursor: SystemMouseCursors.click,
@@ -1224,7 +1217,7 @@ class _SourceListTile extends StatelessWidget {
                     ),
                     const SizedBox(height: 3),
                     Text(
-                      '${item.effectiveProtocol.shortLabel} · ${availability.displayLabel} · ${item.seriesCount} 部',
+                      '${item.effectiveProtocol.shortLabel} · ${_availabilityLabel(item)} · ${item.seriesCount} 部',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
@@ -1290,13 +1283,24 @@ class _ProtocolTag extends StatelessWidget {
   }
 }
 
-class _AvailabilityPill extends StatelessWidget {
-  const _AvailabilityPill({required this.availability});
+String _availabilityLabel(WorkspaceSourceEndpointModel item) {
+  if (!item.endpoint.enabled) return SourceItemAvailability.disabled.displayLabel;
+  if (item.connectionReport?.status == ConnectionStatus.forbidden) {
+    return '无访问权限';
+  }
+  return item.availability.displayLabel;
+}
 
-  final SourceItemAvailability availability;
+class _AvailabilityPill extends StatelessWidget {
+  const _AvailabilityPill({required this.item});
+
+  final WorkspaceSourceEndpointModel item;
 
   @override
   Widget build(BuildContext context) {
+    final availability = item.endpoint.enabled
+        ? item.availability
+        : SourceItemAvailability.disabled;
     final color = switch (availability) {
       SourceItemAvailability.available => const Color(0xFF4ADE80),
       SourceItemAvailability.authenticationRequired ||
@@ -1316,7 +1320,7 @@ class _AvailabilityPill extends StatelessWidget {
         ),
         const SizedBox(width: 5),
         Text(
-          availability.displayLabel,
+          _availabilityLabel(item),
           style: const TextStyle(
             color: Colors.white70,
             fontSize: VelaTypographyTokens.caption,

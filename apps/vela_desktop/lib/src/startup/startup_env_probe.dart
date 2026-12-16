@@ -920,6 +920,11 @@ class StartupDiagnosticsSummary {
   static String redact(String input) {
     var text = input;
 
+    // The sidecar sometimes logs both an identifier and its trailing bytes.
+    text = text.replaceAll(
+      RegExp(r'\bAliID\b[^\r\n]*', caseSensitive: false),
+      'AliID=<redacted>',
+    );
     // A Cookie header can contain many values separated by semicolons.
     // Remove it and sidecar URL parameters before key-value replacement
     // inserts markers that would split a URL in the endpoint matcher.

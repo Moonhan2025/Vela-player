@@ -102,7 +102,6 @@ class EnhancementInstallerService {
   final bool Function()? readByorBound;
   final String Function()? readProxyOverride;
   final DownloadSourcePreferences Function()? readDownloadSource;
-  DownloadSourcePreferences? _pausedSource;
   final String Function()? readManagedRuntimeRoot;
   final Future<void> Function(String nextRoot)? onManagedRuntimeRootChanged;
   final Future<void> Function()? onRootChangedRefresh;
@@ -178,12 +177,10 @@ class EnhancementInstallerService {
 
     final probedExtractor = await extractor.probe();
     final active = store.index.activeRelease;
-    final activePath = store.activeReleasePath;
-
     var baseFilesVerified = false;
     var rifeFileVerified = false;
-    if (activePath != null) {
-      final inspection = await inspectEnhancementRuntime(activePath);
+    final inspection = await store.inspectActiveRelease();
+    if (inspection != null) {
       baseFilesVerified =
           inspection.error == null &&
           inspection.ajiDllPresent &&
@@ -191,6 +188,13 @@ class EnhancementInstallerService {
           inspection.confPresent &&
           inspection.upscaleModelPresent;
       rifeFileVerified = inspection.rife426ModelPresent;
+      if (inspection.defaultModelsDamaged) {
+        lastMessage ??= '默认超分模型缺失或校验失败，请重新安装增强运行时';
+      } else if (inspection.verifiedManagedPerformance == false) {
+        lastMessage ??= '性能模型不可用，已暂用均衡模型。可重新安装增强运行时恢复性能模型';
+      } else if (inspection.verifiedManagedBalanced == false) {
+        lastMessage ??= '均衡模型不可用，已暂用性能模型。可重新安装增强运行时恢复均衡模型';
+      }
     }
 
     final kind = EnhancementDownloadPolicy.evaluateManagedState(
@@ -262,7 +266,7 @@ class EnhancementInstallerService {
     final state = downloadState.value;
     if (state.isRunning) return;
     final profile = _lastProfile ?? state.profile;
-    await _runInstall(profile, resume: state.canResume);
+    await _runInstall(profile);
   }
 
   Future<void> cancel() async {
@@ -661,11 +665,11 @@ class EnhancementInstallerService {
     );
   }
 
-  Future<void> _runInstall(EnhancementInstallProfile profile, {bool resume = false}) async {
+  Future<void> _runInstall(EnhancementInstallProfile profile) async {
     if (_disposed || _activeCancelToken != null || downloadState.value.isRunning) return;
-    final source = (resume ? _pausedSource : null) ??
-        readDownloadSource?.call() ?? DownloadSourcePreferences.defaults;
-    _pausedSource = null;
+    // Freeze preferences for one run. Resume rechecks the allowed candidates
+    // before the downloader decides whether a saved Range is still usable.
+    final source = readDownloadSource?.call() ?? DownloadSourcePreferences.defaults;
 
     _lastProfile = profile;
     final token = DownloadCancelToken();
@@ -1040,7 +1044,31 @@ class EnhancementInstallerService {
         proxyDisplay: proxyDisplay,
       );
 
-      final inspection = await inspectEnhancementRuntime(stagingDir);
+      final inspection = await inspectEnhancementRuntime(
+        stagingDir,
+        origin: EnhancementChainOrigin.managed,
+        overlaySha256: profile == EnhancementInstallProfile.rifeAddonOnly
+            ? previousRecord?.componentSha256s[EnhancementComponentIds.overlay]
+            : manifest.componentById(EnhancementComponentIds.overlay)?.sha256,
+        rifeSha256: profile == EnhancementInstallProfile.baseOnly
+            ? null
+            : manifest.componentById(EnhancementComponentIds.rife)?.sha256,
+      );
+      if (token.isInterrupted) {
+        throw const EnhancementInstallerException(
+          EnhancementDownloadErrorCode.cancelled, '安装已取消',
+        );
+      }
+      // A new official base must contain both models. Adding RIFE to an
+      // existing base can keep using its single verified upscale model.
+      if (inspection.defaultModelsDamaged ||
+          (profile != EnhancementInstallProfile.rifeAddonOnly &&
+              inspection.rejectedUpscaleModels.isNotEmpty)) {
+        throw const EnhancementInstallerException(
+          EnhancementDownloadErrorCode.layoutInvalid,
+          '默认超分模型缺失或校验失败，请重新安装增强运行时',
+        );
+      }
       final baseOk =
           inspection.error == null &&
           inspection.ajiDllPresent &&
@@ -1096,7 +1124,35 @@ class EnhancementInstallerService {
         installedAtIso: DateTime.now().toUtc().toIso8601String(),
       );
 
-      // Delete consumed cache files immediately so disk isn't double-occupied.
+      final previousIndex = store.index;
+      final pending = <String>{
+        ...previousIndex.pendingCleanupIds,
+        if (previousRecord != null) previousRecord.installId,
+      }..remove(installId);
+      // Publish and notify before sweeping the old release. A full disk or
+      // failed callback must leave the last working installation recoverable.
+      try {
+        if (token.isInterrupted) {
+          throw const EnhancementInstallerException(
+            EnhancementDownloadErrorCode.cancelled, '安装已取消',
+          );
+        }
+        await store.publishActivation(ManagedRuntimeIndex(
+          schemaVersion: ManagedRuntimeIndex.currentSchemaVersion,
+          activeInstallId: installId,
+          releases: [newRecord],
+          pendingCleanupIds: pending.toList(),
+        ));
+        await onInstallActivated?.call();
+      } catch (_) {
+        if (store.index.activeInstallId == installId) {
+          await store.publishActivation(previousIndex);
+        }
+        await store.tryDeleteDirectory(Directory(releaseDir));
+        rethrow;
+      }
+
+      // Delete consumed cache files only after durable activation.
       for (final component in components) {
         await _deleteFileQuietly(File(downloader.finalArchivePath(component)));
         await _deleteFileQuietly(File(downloader.partArchivePath(component)));
@@ -1118,11 +1174,6 @@ class EnhancementInstallerService {
         ),
       );
       await store.flush();
-
-      final onActivated = onInstallActivated;
-      if (onActivated != null) {
-        await onActivated();
-      }
 
       emitState(
         phase: EnhancementDownloadPhase.completed,
@@ -1147,7 +1198,6 @@ class EnhancementInstallerService {
         _ => error.message,
       };
       if (error.isPause) {
-        _pausedSource = source;
         emitState(
           phase: EnhancementDownloadPhase.paused,
           requiredDiskBytes: requiredDiskBytes,

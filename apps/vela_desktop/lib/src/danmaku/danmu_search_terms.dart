@@ -4,6 +4,117 @@ import 'package:vela_core/vela_core.dart';
 abstract final class DanmuSearchTerms {
   static const int _maxSearchKeywords = 4;
 
+  // Inspect the original catalogue fields before cleanProviderTitle drops
+  // bracketed edition information. Unknown specials are left to manual search.
+  static final special = RegExp(
+    r'特典|总集篇|總集篇|総集編|总结篇|總結篇|特别篇|特別篇|番外篇|'
+    r'(?:^|[^a-z0-9])(?:ova|oad|sp|special|recap)(?:\s*\d+)?(?![a-z0-9])',
+    caseSensitive: false,
+  );
+  static final extraEpisode = RegExp(
+    r'^(?:【[^】]+】\s*)?(?:(?:S|SP|C|OVA|OAD)\s*\d+\b|'
+    r'特典|总集篇|總集篇|総集編|特别篇|特別篇|番外篇|(?:OVA|OAD|SP|Special|Recap)\b)',
+    caseSensitive: false,
+  );
+
+  // Provider prefixes may themselves be type tags (【SP】). A marker
+  // following the ordinal is equally significant, e.g. "第12话 总集篇".
+  static final _seasonTag = RegExp(
+    r'(?<![a-z0-9])(?:season\s*|s)\d{1,2}(?=e\d|\W|$)|'
+    r'第\s*[一二三四五六七八九十百\d]+\s*(?:季|期)|'
+    r'(?<!\d)\d{1,2}[x×]\d{1,3}(?!\d)',
+    caseSensitive: false,
+  );
+  static final _partialOrRange = RegExp(
+    r'(?:第\s*|(?<![a-z])(?:episode|ep|e)\s*|s\d{1,2}e)\d+\s*[.~～\-–—至]\s*(?:第|ep?)?\s*\d+|'
+    r'\d+\s*[.~～\-–—至]\s*\d+\s*[话集話回]',
+    caseSensitive: false,
+  );
+
+  static String episodeLabel(String label, String? catalogue) {
+    final prefix = '$catalogue · ';
+    return catalogue != null && label.startsWith(prefix)
+        ? label.substring(prefix.length)
+        : label;
+  }
+
+  static bool nonTvEpisode(String label, {required int season}) {
+    final text = MediaTitleSanitizer.normalizeTitleSymbols(label);
+    if (extraEpisode.hasMatch(text) || nonTv(text) ||
+        _sequel.hasMatch(text) || episodeEvidence(text).conflict) {
+      return true;
+    }
+    for (final tag in _seasonTag.allMatches(text)) {
+      final marker = tag[0]!;
+      final cross = RegExp(r'^(\d+)[x×]', caseSensitive: false).firstMatch(marker);
+      final explicit = cross == null ? seasonOf(marker) : int.parse(cross[1]!);
+      if (explicit != season) return true;
+    }
+    return false;
+  }
+
+  // The core parser reads one ordinal and expects whitespace around tokens.
+  // A catalogue can run its provider prefix directly into the ordinal, or
+  // put a second, contradictory one after a subtitle separator. Feed each
+  // explicit token to the same parser. A year or a film's part is not an EP.
+  static final _episodeToken = RegExp(
+    r'(?:第\s*)?(?:\d+|[零〇一二三四五六七八九十百兩两]+)\s*[话集話回]|'
+    r'第\s*\d+(?=$|[\s\]】):：·])|'
+    r'(?<![a-z0-9])(?:s\d{1,2}\s*e|ep?|episode\s*|\d{1,2}[x×])\s*\d+(?![a-z0-9])',
+    caseSensitive: false,
+  );
+
+  static ({int? number, bool conflict}) episodeEvidence(String label) {
+    final text = MediaTitleSanitizer.normalizeTitleSymbols(label);
+    if (_partialOrRange.hasMatch(text)) return (number: null, conflict: true);
+    int? number;
+    for (final token in _episodeToken.allMatches(text)) {
+      final part = token[0]!.replaceFirst(RegExp(r'^episode', caseSensitive: false), 'EP');
+      final value = MediaTitleSanitizer.parseEpisodeNumberFromLabel(
+        '', episodeTitle: part,
+      );
+      if (value == null || (number != null && number != value)) {
+        return (number: null, conflict: true);
+      }
+      number = value;
+    }
+    number ??= MediaTitleSanitizer.parseEpisodeNumberFromLabel('', episodeTitle: text);
+    return (number: number, conflict: false);
+  }
+
+  // Keep the whole episode label, including provider brackets and subtitles
+  // separated by " · ". A film marker itself is legitimate on a feature.
+  static bool featureEpisode(String label, {String? catalogue}) {
+    final raw = episodeLabel(label, catalogue);
+    final text = MediaTitleSanitizer.normalizeTitleSymbols(raw).trim();
+    if (incompatibleFilmType(text) || extraEpisode.hasMatch(text) || _seasonTag.hasMatch(text)) return false;
+    final evidence = episodeEvidence(text);
+    return !evidence.conflict && (evidence.number == null || evidence.number == 1);
+  }
+
+  static final _tvType = RegExp(
+    r'\bTV\b|TV动画|TV動畫|TV版|番剧|番劇',
+    caseSensitive: false,
+  );
+
+  static bool incompatibleFilmType(String type) {
+    final text = MediaTitleSanitizer.normalizeTitleSymbols(type);
+    return special.hasMatch(text) || _tvType.hasMatch(text) || _sequel.hasMatch(text);
+  }
+
+  static final _sequel = RegExp(r'[（(【\[]\s*(?:续篇|續篇|続編)\s*[)）】\]]');
+
+  static bool unrequestedSequel(String raw, String query, int? season) =>
+      (season ?? 1) <= 1 && _sequel.hasMatch(raw) && !_sequel.hasMatch(query);
+
+  static bool nonTv(String raw, [String type = '']) =>
+      movieTag.hasMatch(raw) ||
+      MediaTitleSanitizer.hasMovieHint(raw) ||
+      special.hasMatch(raw) ||
+      special.hasMatch(type) ||
+      RegExp(r'电影|電影|剧场|劇場|movie|film', caseSensitive: false)
+          .hasMatch(type);
+
   // Some catalogues put the feature marker only in the type field. Use
   // this key exclusively for tagged films, never for TV or untyped hits.
   static final movieTag = RegExp(r'【(?:3D)?(?:剧场版|劇場版|电影|電影)】', caseSensitive: false);
@@ -19,6 +130,9 @@ abstract final class DanmuSearchTerms {
 
   static int? featureYear(String raw) =>
       int.tryParse(_featureYear.firstMatch(_featureTitle(raw))?[1] ?? '');
+
+  static String releaseKey(String raw) =>
+      _titleKey(movieTag.hasMatch(raw) ? featureName(raw) : cleanProviderTitle(raw));
 
   static String featureName(String title) => _featureTitle(title)
       .replaceFirst(_featureYear, '')
@@ -37,6 +151,7 @@ abstract final class DanmuSearchTerms {
     bool requireTag = true,
   }) {
     if (year != null && featureYear(raw) != year) return false;
+    if (incompatibleFilmType(raw)) return false;
     if (!movieTag.hasMatch(raw)) {
       // Legacy untyped single-item catalogues require an intact exact name.
       if (requireTag || RegExp(r'【(?:TV[^】]*|番剧|日番|WEB|网络放送|OVA|特典)】',

@@ -72,7 +72,7 @@ extension ControlCenterSectionInfo on ControlCenterSection {
     ControlCenterSection.subtitles => '字幕语言 字体 Fonts',
     ControlCenterSection.danmaku => '弹幕源 密度 透明度 屏蔽 缓存 代理 离线',
     ControlCenterSection.shortcuts => '鼠标 键盘 快进 快退 热键',
-    ControlCenterSection.library => '最近观看 记录 番剧库 封面 重置自动匹配 Bangumi',
+    ControlCenterSection.library => '最近观看 记录 番剧库 封面 备用来源 隐私 重置自动匹配 Bangumi',
     ControlCenterSection.updatesAndDiagnostics => '升级 日志 检查更新',
     ControlCenterSection.about => '版本 许可 开源',
   };
@@ -639,6 +639,24 @@ class _ControlCenterOverlayState extends State<ControlCenterOverlay> {
         ])),
         const SizedBox(height: 14),
         const ControlCenterSectionTitle(title: '番剧信息与封面'),
+        ValueListenableBuilder<AppRuntimePreferences>(
+          valueListenable: widget.controller.runtimePreferencesListenable,
+          builder: (_, prefs, _) => ControlCenterSwitchRow(
+            label: '使用备用封面来源',
+            description: '官方封面不可用时，可从 jsDelivr 获取 bangumi-data 目录，在本机匹配片名，'
+                '或使用已匹配的弹幕海报。图片服务可见封面路径和 IP。关闭后保留本地缓存。',
+            value: prefs.alternatePosters,
+            switchKey: const ValueKey('library-alternate-posters'),
+            onChanged: (value) async {
+              try {
+                await widget.controller.settingsStore.setAlternatePosters(value);
+              } catch (_) {
+                if (mounted) widget.controller.pushToast('封面设置仅本次生效，未能保存到磁盘');
+              }
+            },
+          ),
+        ),
+        const SizedBox(height: 10),
         ControlCenterCard(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           const Text('重新匹配自动识别的番剧。手动绑定和观看进度会保留。', style: controlCenterSecondaryText),
           const SizedBox(height: 10),

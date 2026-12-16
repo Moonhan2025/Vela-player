@@ -42,6 +42,48 @@ class _NoticePlayer extends ChangeNotifier implements VelaPlayerController {
 }
 
 void main() {
+  testWidgets('standalone update pane borrows an externally provided checker', (tester) async {
+    final checker = _FixtureChecker(null);
+    addTearDown(checker.close);
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(body: GeneralUpdatePane(checker: checker)),
+    ));
+    await tester.pumpWidget(const SizedBox.shrink());
+    expect(checker.closed, isFalse);
+  });
+
+  test('release checker inherits controller proxy and stops when disposed during resolution', () async {
+    final pending = Completer<WindowsRegistryProxySettings?>();
+    final resolving = Completer<void>();
+    final sandbox = await _sandbox();
+    final controller = VelaSelfUpdateController(
+      settings: AppSettingsStore(persistToDisk: false),
+      windows: WindowsUpdateHandoff(dataRoot: sandbox.path),
+      proxyResolver: WindowsProxyResolver(
+        environment: const {},
+        isWindowsOverride: true,
+        registryReader: () {
+          resolving.complete();
+          return pending.future;
+        },
+      ),
+    );
+    var clients = 0;
+    await controller.load();
+    await HttpOverrides.runZoned(() async {
+      final checking = controller.check();
+      await Future.any([resolving.future, checking]);
+      controller.dispose();
+      pending.complete(null);
+      await checking;
+    }, createHttpClient: (_) {
+      clients++;
+      throw StateError('no outbound request permitted');
+    });
+    expect(resolving.isCompleted, isTrue);
+    expect(clients, 0);
+  });
+
   testWidgets('session checks once, waits for idle, and remembers later', (tester) async {
     final player = (await tester.runAsync(() async {
       final sandbox = await _sandbox();
@@ -116,7 +158,8 @@ void main() {
           checksums: VelaReleaseAsset('SHA256SUMS.txt', sums, 128),
         ),
         downloader: (path) => EnhancementDownloader(
-          cacheDir: path, httpClientFactory: () => LoopbackDownloadClient(server, seen.add),
+          cacheDir: path, retryBaseDelay: Duration.zero,
+          httpClientFactory: () => LoopbackDownloadClient(server, seen.add),
         ),
       );
     }, _DirectHttpOverrides())))!;
@@ -154,7 +197,8 @@ void main() {
     await download();
     expect(seen, [
       sums, Uri.parse('https://edge.example.org/fast/$asset'),
-      Uri.parse('https://ghfast.top/$asset'), Uri.parse('https://gh-proxy.com/$asset'), asset,
+      Uri.parse('https://gh-proxy.com/$asset'),
+      Uri.parse('https://ghfast.top/$asset'), Uri.parse('https://ghfast.top/$asset'), asset,
     ]);
     expect(phases, containsAllInOrder([UpdatePhase.verifying, UpdatePhase.downloading,
       UpdatePhase.verifying, UpdatePhase.readyToApply]));
@@ -761,6 +805,13 @@ Future<List<File>> _downloadArtifacts(Directory sandbox) => sandbox.list(recursi
 class _FixtureChecker extends ReleaseUpdateChecker {
   _FixtureChecker(this.release);
   final VelaReleaseInfo? release;
+  bool closed = false;
+
+  @override
+  void close() {
+    closed = true;
+    super.close();
+  }
 
   @override
   Future<VelaReleaseInfo?> checkChannel(UpdateChannel channel) async => release;

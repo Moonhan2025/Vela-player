@@ -104,7 +104,16 @@ try {
     $sourceEntry = Join-Path $source 'danmu_api/server.js'
     $sourceEntryHash = (Get-FileHash -LiteralPath $sourceEntry).Hash
     $sourceFiles = @(Get-DanmuCopyFiles -Root $source)
+    if ($sourceFiles | Where-Object { $_.Relative -match '^danmu_api[/\\]tests[/\\]' }) {
+        throw 'Upstream development tests included in the runtime.'
+    }
+    if ($sourceFiles | Where-Object { $_.Relative -match '(^|[/\\])\.(gitattributes|gitignore)$' }) {
+        throw 'Source control metadata included in the runtime.'
+    }
     $dependencies = @(Get-DanmuDependencyFiles -Root $source)
+    if ($dependencies | Where-Object {
+        $_.Relative.Replace('\', '/') -match '/\.history/|/\.(?:eslintrc|gitattributes|gitignore)$|^node_modules/@redis/client/dist/lib/opentelemetry/utils/test\.util\.js$'
+    }) { throw 'Dependency editor history or test-only helper included in the runtime.' }
     Stage-DanmuSidecar -SourceFiles $sourceFiles -DependencyFiles $dependencies `
         -SidecarDir $staged -PwshExe (Get-Process -Id $PID).Path
     Invoke-PayloadHygiene -Root $payload

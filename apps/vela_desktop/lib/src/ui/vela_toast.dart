@@ -24,6 +24,7 @@ class VelaToastMessage {
     this.duration = const Duration(milliseconds: 2800),
     this.actionLabel,
     this.onAction,
+    this.actions = const [],
   });
 
   final int id;
@@ -33,6 +34,7 @@ class VelaToastMessage {
   final Duration duration;
   final String? actionLabel;
   final VoidCallback? onAction;
+  final List<({String label, VoidCallback onPressed})> actions;
 }
 
 /// Stage 0 (`uosc_danmaku/modules/render.lua`) style left-sliding translucent
@@ -149,8 +151,29 @@ class _VelaLeftSlideToastState extends State<VelaLeftSlideToast>
     final accent = _accentColor(msg.kind, tokens.accentColor);
     final hasAction = msg.actionLabel != null && msg.onAction != null;
 
+    Widget actionButton(String label, VoidCallback onPressed) => TextButton(
+      onPressed: () {
+        if (_anim.status == AnimationStatus.reverse || _anim.isDismissed ||
+            _displayed?.id != msg.id) {
+          return;
+        }
+        _hideTimer?.cancel();
+        unawaited(_anim.reverse());
+        onPressed();
+      },
+      style: TextButton.styleFrom(
+        foregroundColor: tokens.accentColor,
+        side: BorderSide(color: tokens.accentColor.withValues(alpha: 0.45)),
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+        minimumSize: const Size(0, 28),
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        textStyle: const TextStyle(fontSize: 11.5),
+      ),
+      child: Text(label),
+    );
+
     return IgnorePointer(
-      ignoring: !hasAction,
+      ignoring: !hasAction && msg.actions.isEmpty,
       child: AnimatedBuilder(
         animation: _anim,
         builder: (context, child) {
@@ -164,7 +187,12 @@ class _VelaLeftSlideToastState extends State<VelaLeftSlideToast>
           );
         },
         child: ConstrainedBox(
-          constraints: const BoxConstraints(minWidth: 200, maxWidth: 480),
+          constraints: BoxConstraints(
+            minWidth: 200,
+            maxWidth: msg.actions.isEmpty
+                ? 480
+                : (MediaQuery.sizeOf(context).width - 36).clamp(200.0, 480.0),
+          ),
           child: ClipRRect(
             borderRadius: BorderRadius.circular(12),
             child: Container(
@@ -217,30 +245,23 @@ class _VelaLeftSlideToastState extends State<VelaLeftSlideToast>
                               ),
                             ),
                           ],
+                          if (msg.actions.isNotEmpty) ...[
+                            const SizedBox(height: 8),
+                            Wrap(
+                              spacing: 6,
+                              runSpacing: 6,
+                              children: [
+                                for (final action in msg.actions)
+                                  actionButton(action.label, action.onPressed),
+                              ],
+                            ),
+                          ],
                         ],
                       ),
                     ),
-                    if (hasAction) ...[
+                    if (hasAction && msg.actions.isEmpty) ...[
                       const SizedBox(width: 10),
-                      Center(
-                        child: TextButton(
-                          onPressed: () {
-                            if (_anim.status == AnimationStatus.reverse || _anim.isDismissed) return;
-                            _hideTimer?.cancel();
-                            unawaited(_anim.reverse());
-                            msg.onAction?.call();
-                          },
-                          style: TextButton.styleFrom(
-                            foregroundColor: tokens.accentColor,
-                            side: BorderSide(color: tokens.accentColor.withValues(alpha: 0.45)),
-                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                            minimumSize: Size.zero,
-                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                            textStyle: const TextStyle(fontSize: 11.5),
-                          ),
-                          child: Text(msg.actionLabel!),
-                        ),
-                      ),
+                      Center(child: actionButton(msg.actionLabel!, msg.onAction!)),
                     ],
                   ],
                 ),

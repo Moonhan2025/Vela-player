@@ -1,6 +1,6 @@
 # Upstream Baselines & Modification Manifest
 
-This document records upstream baselines and local modifications for **Vela (`v1.0.0 / 1.0.0+26`)**. Sections 1–4 cover the legacy Lua sources kept in this repository. The Windows desktop packages exclude the legacy `uosc_danmaku` renderer, its configuration and its history file. See [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) for the Windows runtime inventory.
+This document records upstream baselines and local modifications for **Vela (`v1.0.1 / 1.0.1+27`)**. Sections 1–4 cover the legacy Lua sources kept in this repository. The Windows desktop packages exclude the legacy `uosc_danmaku` renderer, its configuration and its history file. See [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) for the Windows runtime inventory.
 
 ---
 

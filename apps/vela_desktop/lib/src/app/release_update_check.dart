@@ -1,9 +1,12 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:http/http.dart' as http;
+import 'package:http/io_client.dart';
 import 'package:vela_core/vela_core.dart';
 
+import '../quality/windows_proxy_resolver.dart';
 import 'app_version.dart';
 
 /// Default GitHub API root for the lightweight release check.
@@ -178,15 +181,17 @@ bool isLaunchableReleaseUrl(String raw) {
 /// GitHub release metadata lookup for the title bar and update settings.
 class ReleaseUpdateChecker {
   ReleaseUpdateChecker({
-    http.Client? client,
+    this._client,
+    WindowsProxyResolver? proxyResolver,
     this.baseUrl = kUpdateBaseUrl,
     this.timeout = kUpdateCheckTimeout,
     this.currentVersion = kAppVersion,
-  }) : _client = client ?? http.Client(),
-       _ownsClient = client == null;
+  }) : _proxyResolver = proxyResolver ?? WindowsProxyResolver();
 
-  final http.Client _client;
-  final bool _ownsClient;
+  final WindowsProxyResolver _proxyResolver;
+  final http.Client? _client;
+  final _activeClients = <http.Client>{};
+  bool _closed = false;
 
   /// API root, overridable for tests.
   final String baseUrl;
@@ -225,6 +230,32 @@ class ReleaseUpdateChecker {
     UpdateChannel? channel,
   ) async {
     final stopwatch = Stopwatch()..start();
+    final injected = _client;
+    if (injected != null) {
+      return _readPages(injected, current, channel, stopwatch);
+    }
+    // Resolve once per check. The next manual check sees changed system
+    // settings, and registry reads count against the same budget as all pages.
+    if (_closed) throw StateError('Release checker closed');
+    final proxy = await _proxyResolver.resolve().timeout(timeout);
+    if (_closed) throw StateError('Release checker closed');
+    final transport = HttpClient();
+    final client = IOClient(transport);
+    _activeClients.add(client);
+    try {
+      proxy.configureClient(transport);
+      return await _readPages(client, current, channel, stopwatch);
+    } finally {
+      if (_activeClients.remove(client)) client.close();
+    }
+  }
+
+  Future<VelaReleaseInfo?> _readPages(
+    http.Client client,
+    SemanticVersion current,
+    UpdateChannel? channel,
+    Stopwatch stopwatch,
+  ) async {
     final acceptsPrereleases = channel == null
         ? current.isPrerelease
         : channel == UpdateChannel.prerelease;
@@ -242,7 +273,7 @@ class ReleaseUpdateChecker {
       final request = http.Request('GET', uri)
         ..followRedirects = false
         ..headers['Accept'] = 'application/vnd.github+json';
-      final response = await _client.send(request)
+      final response = await client.send(request)
           .then(http.Response.fromStream).timeout(remaining);
       if (response.statusCode != 200) {
         throw http.ClientException('GitHub Releases HTTP ${response.statusCode}');
@@ -267,7 +298,11 @@ class ReleaseUpdateChecker {
 
   /// Releases the client owned by this checker (no-op for injected clients).
   void close() {
-    if (_ownsClient) _client.close();
+    _closed = true;
+    for (final client in _activeClients) {
+      client.close();
+    }
+    _activeClients.clear();
   }
 
   VelaReleaseInfo? _parseEntry(

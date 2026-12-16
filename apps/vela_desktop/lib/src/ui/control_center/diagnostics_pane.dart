@@ -10,8 +10,11 @@ import 'package:vela_core/vela_core.dart';
 import '../../app/app_version.dart';
 import '../../danmaku/danmu_api_sidecar_client.dart';
 import '../../startup/issue_feedback_helper.dart';
+import '../../startup/session_events.dart';
 import '../../app/vela_player_controller.dart';
 import '../../danmaku/vela_danmaku_pipeline.dart';
+import '../../media/bangumi_search_client.dart';
+import '../../media/recent_thumb_cache.dart';
 import '../../quality/windows_proxy_resolver.dart';
 import '../../startup/startup_env_probe.dart';
 import '../enhancement_status_capsule.dart';
@@ -116,7 +119,12 @@ class _DiagnosticsPaneState extends State<DiagnosticsPane> {
         '弹幕服务: ${_sidecarLabel(widget.controller.sidecarLifecycle?.state)}',
       )
       ..writeln()
+      ..writeln('Bangumi API = ${HttpBangumiSearchClient.requestDiagnostics}')
+      ..writeln('Bangumi poster = ${RecentThumbCache.posterDiagnostics}')
+      ..writeln('--- 本次运行的近期事件（相对时间）---')
+      ..writeln(SessionEvents.summary)
       ..writeln('--- 增强状态（NVIDIA AI 增强 · AJI 原生加速）---')
+      ..writeln('AJI = ${widget.controller.enhancementCoordinator.filterDiagnostics}')
       ..writeln('激活: ${status.activation.name}')
       ..writeln('状态: ${status.headline}')
       ..writeln('详情: ${status.detail}')

@@ -321,6 +321,92 @@ void main() {
     expect(entries[24].duration, const Duration(minutes: 24));
   });
 
+  test('explicit edition beats same endpoint and remains preferred on drawer reopen', () async {
+    final first = _key(1).episodeKey;
+    await scan([episode(first, 1, 1, filename: 'Z - alternate.mkv')]);
+    final shell = WorkspaceShellCoordinator(
+      controller: player,
+      appearanceStore: AppearanceStore(file: File(p.join(root.path, 'appearance.json'))),
+      allowRemoteCoverFetch: false, allowFrameExtraction: false,
+    );
+    addTearDown(shell.dispose);
+    await shell.refresh();
+    await shell.openSeriesDrawer(_series);
+    final row = shell.drawerModel!.episodes.first;
+    expect(row.sources, hasLength(2));
+    final wanted = row.sources.last.sourceKey;
+    await shell.selectDrawerSource(wanted);
+    await shell.playDrawerEpisode(row);
+    expect(player.multiSourcePlayback.activeSource?.key, wanted);
+    await player.closeCurrentMedia();
+    await shell.openSeriesDrawer(_series);
+    await shell.playDrawerPrimary(shell.drawerModel!);
+    expect(player.multiSourcePlayback.activeSource?.key, wanted);
+    await player.closeCurrentMedia();
+  });
+
+  test('matching moved file supplies hash and identity without a second seek', () async {
+    final file = File(p.join(root.path, '第一季', 's01e01.mkv'));
+    await file.writeAsBytes([1, 2, 3, 4]);
+    final hash = await LocalFileMediaSourceProvider.computePartial16MbMd5(file.path);
+    expect(hash, isNotNull);
+    await history.upsert(RecentWatchEntry(
+      locator: p.join(root.path, 'old.mkv'), displayTitle: _title,
+      episodeKey: 'old', lastPosition: const Duration(seconds: 850),
+      duration: const Duration(minutes: 24), lastOpenedAt: DateTime.utc(2026),
+      partialHash16Mb: hash, bangumiSubjectId: 8675, episodeNumber: 1,
+    ));
+    await player.openLogicalEpisode(_key(1), startPositionMs: 321000);
+    expect(player.currentIdentity?.partialFileHash16Mb, hash);
+    expect(player.currentIdentity?.series.bangumiId, 8675);
+    expect(player.currentIdentity?.series.librarySeriesId, _series);
+    expect(backend.currentState.position, const Duration(seconds: 321));
+    await player.closeCurrentMedia();
+  });
+
+  test('legacy history observes auto resume while explicit targets remain exact', () async {
+    final legacy = (positionMs: 936000, at: DateTime.utc(2026));
+    await player.openLogicalEpisode(_key(1), legacyBookmark: legacy);
+    expect(backend.openRequests.last.startPosition, const Duration(seconds: 931));
+    await player.closeCurrentMedia();
+    await player.setPlaybackPreferences(
+        player.playbackPreferencesNotifier.value.copyWith(autoResumeLastPosition: false));
+    await player.openLogicalEpisode(_key(2), legacyBookmark: legacy);
+    expect(backend.openRequests.last.startPosition, Duration.zero);
+    await player.closeCurrentMedia();
+    await player.openLogicalEpisode(_key(2), startPositionMs: 321000);
+    expect(backend.openRequests.last.startPosition, const Duration(seconds: 321));
+    await player.closeCurrentMedia();
+  });
+
+  for (final tail in [false, true]) {
+    test('terminal ED survives close while keeping true position, later scene=$tail', () async {
+      backend.chaptersJson = '[{"title":"Main","time":0},{"title":"ED","time":1350}'
+          '${tail ? ',{"title":"Part C","time":1430}' : ''}]';
+      await player.openLogicalEpisode(_key(1));
+      await pumpEventQueue();
+      expect(player.chaptersListenable.value[1].kind, ChapterSegmentKind.ending);
+      await player.seekTo(const Duration(seconds: 1325));
+      for (final position in [1325, 1355]) {
+        elapsedMs += 30000;
+        await player.multiSourcePlayback.onPlaybackState(
+          player.qaPlaybackGeneration,
+          backend.currentState.copyWith(position: Duration(seconds: position)),
+        );
+      }
+      await player.closeCurrentMedia();
+      final row = (await repo.readCatalogSnapshot((v) => v.episodes(_series)))
+          .singleWhere((e) => e.episodeKey == _key(1).episodeKey);
+      expect(row.completed, isFalse);
+      expect(row.lastPositionMs, 1355000);
+      final action = await player.workspaceLibrary.resolveSeriesAction(_series);
+      expect(action.episode?.episodeKey, _key(tail ? 1 : 2).episodeKey);
+      await player.openLogicalEpisode(_key(1));
+      expect(backend.openRequests.last.startPosition, const Duration(seconds: 1355));
+      await player.closeCurrentMedia();
+    });
+  }
+
   test('next, previous and direct selection retain the logical session', () async {
     await player.saveSeriesPreference(_series, const SeriesPreference(audioLanguage: 'ja'));
     await repo.catalogTransaction((tx) => tx.commitProgress(ProgressCommit(
@@ -331,7 +417,9 @@ void main() {
     await player.playNextLocalEpisode();
     checkCurrent(25);
     expect(player.seriesPreference.activePreference?.audioLanguage, 'ja');
-    expect(backend.openRequests.last.startPosition, const Duration(seconds: 65));
+    expect(backend.openRequests.last.startPosition, const Duration(seconds: 60));
+    final saved = await repo.readCatalogSnapshot((view) => view.episodes(_series));
+    expect(saved.firstWhere((e) => e.episodeKey == _key(25).episodeKey).lastPositionMs, 65000);
     await player.playPreviousLocalEpisode();
     checkCurrent(24);
     await player.playLocalQueueIndex(39);

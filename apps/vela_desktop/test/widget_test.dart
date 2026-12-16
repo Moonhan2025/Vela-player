@@ -106,8 +106,8 @@ void main() {
     },
   );
 
-  testWidgets(
-    'Unmatched sidecar auto-opens DanmakuSearchDialog and binds selected episode',
+  void testUnmatched(String name, {required bool shortcuts}) => testWidgets(
+    name,
     (WidgetTester tester) async {
       await tester.binding.setSurfaceSize(const Size(1280, 720));
       addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -120,6 +120,7 @@ void main() {
             },
           );
 
+      var keywordRequests = 0;
       final mockHttp = MockClient((request) async {
         if (request.url.path.endsWith('/api/v2/favorite/list')) {
           return jsonUtf8('{"success":true}');
@@ -128,6 +129,7 @@ void main() {
           return jsonUtf8('{"isMatched":false,"matches":[]}');
         }
         if (request.url.path.endsWith('/api/v2/search/anime')) {
+          keywordRequests++;
           return jsonUtf8(
             '{"animes":[{"bangumiId":"999","animeTitle":"BanG Dream! Ave Mujica","typeDescription":"动漫","episodeCount":13}]}',
           );
@@ -191,9 +193,39 @@ void main() {
       await tester.pump(const Duration(milliseconds: 300));
       await tester.pump(const Duration(milliseconds: 100));
 
+      expect(find.byType(DanmakuSearchDialog), findsNothing);
+      expect(tester.testTextInput.isVisible, isFalse);
+      expect(controller.danmakuSearchPromptVersion, 0);
+      expect(keywordRequests, 0);
+      expect(find.text('手动搜索'), findsOneWidget);
+      if (shortcuts) {
+        for (final (key, slot) in [
+          (LogicalKeyboardKey.digit2, 1),
+          (LogicalKeyboardKey.digit3, 2),
+          (LogicalKeyboardKey.digit4, 3),
+          (LogicalKeyboardKey.digit1, 0),
+          (LogicalKeyboardKey.digit4, 3),
+          (LogicalKeyboardKey.digit2, 1),
+          (LogicalKeyboardKey.digit1, 0),
+        ]) {
+          await tester.sendKeyEvent(key);
+          await tester.pump();
+          expect(quality.activeSlot, slot);
+        }
+        expect(find.byType(DanmakuSearchDialog), findsNothing);
+        expect(keywordRequests, 0);
+        return;
+      }
+
+      await tester.tap(find.text('手动搜索'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
       expect(find.byType(DanmakuSearchDialog), findsOneWidget);
+      expect(tester.testTextInput.isVisible, isTrue);
+      expect(controller.lastSearchPromptAuto, isFalse);
       await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 30)));
       await tester.pump();
+      expect(keywordRequests, greaterThan(0));
       await tester.tap(find.text('BanG Dream! Ave Mujica'));
       await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 30)));
       await tester.pump();
@@ -209,6 +241,11 @@ void main() {
       expect(danmaku.mergedComments.single.text, 'Ave Mujica 启动');
     },
   );
+
+  testUnmatched('Unmatched sidecar keeps quality shortcuts working',
+      shortcuts: true);
+  testUnmatched('Unmatched sidecar offers manual search and binds on click',
+      shortcuts: false);
 }
 
 class _FakeSurfaceHost implements NativeVideoSurfaceHost {

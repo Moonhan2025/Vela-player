@@ -330,6 +330,28 @@ void main() {
       },
     );
 
+    test('switch clears the painted timeline before next metadata or HTTP', () async {
+      session.loadForCurrent(item, generation);
+      await settle();
+      expect(pipeline.totalMergedCount, greaterThan(0));
+      expect(pipeline.currentSources, isNotEmpty);
+      final before = pipeline.timelineRevision;
+      final old = pipeline.currentFence;
+      generation++;
+      session.cancelLoad();
+      session.onMediaOpening();
+      expect(pipeline.matchesFence(old), isFalse);
+      // First frame of the next video may beat identity lookup and local load.
+      expect(pipeline.mergedComments, isEmpty);
+      expect(pipeline.timelineRevision, greaterThan(before));
+      expect(pipeline.currentSources, isEmpty);
+      expect(pipeline.currentDensityBuckets, isEmpty);
+      expect(pipeline.lastMatchedEpisodeId, isNull);
+      expect(cache.get(key)?.episodeId, 101);
+      await pumpEventQueue();
+      expect(pipeline.totalMergedCount, 0);
+    });
+
     test('an empty manual response cannot bind the existing pool', () async {
       session.loadForCurrent(item, generation);
       await settle();

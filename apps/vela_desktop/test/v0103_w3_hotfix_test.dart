@@ -124,7 +124,10 @@ void main() {
         );
         await tester.pump(const Duration(milliseconds: 900));
 
-        expect(controller.runtimePreferencesListenable.value.lowMemoryMode, isFalse);
+        expect(
+          controller.runtimePreferencesListenable.value.lowMemoryMode,
+          isFalse,
+        );
         expect(appearance.preferences.reduceMotion, isTrue);
 
         final shellCtx = tester.element(find.byType(VelaShellPage));
@@ -143,7 +146,10 @@ void main() {
         // Enabling lowMemoryMode dynamically enables reduceMotion across the root tree.
         await tester.runAsync(() => controller.setLowMemoryMode(true));
         await tester.pump();
-        expect(controller.runtimePreferencesListenable.value.lowMemoryMode, isTrue);
+        expect(
+          controller.runtimePreferencesListenable.value.lowMemoryMode,
+          isTrue,
+        );
         expect(VelaAppearanceScope.of(shellCtx).reduceMotion, isTrue);
         expect(VelaAppearanceScope.of(homeCtx).reduceMotion, isTrue);
         expect(matrixState.isAnimating, isFalse);
@@ -151,7 +157,10 @@ void main() {
         // Disabling the nested reduceMotion sub-toggle restores full motion immediately.
         await tester.runAsync(() => controller.setLowMemoryReduceMotion(false));
         await tester.pump();
-        expect(controller.runtimePreferencesListenable.value.lowMemoryMode, isTrue);
+        expect(
+          controller.runtimePreferencesListenable.value.lowMemoryMode,
+          isTrue,
+        );
         expect(VelaAppearanceScope.of(shellCtx).reduceMotion, isFalse);
         expect(VelaAppearanceScope.of(homeCtx).reduceMotion, isFalse);
 
@@ -233,28 +242,35 @@ void main() {
     );
   });
 
-  group('NV-03: EnhancementCoordinator.switchEngineSlot updates lastSwitchMs', () {
-    test('records elapsedMs on successful switchEngineSlot and preserves prior value on failure', () async {
-      final engine = _ToggleResultQualityEngine()
-        ..nextSucceeded = true
-        ..nextElapsedMs = 37;
-      final controller = createControlCenterTestController(qualityEngine: engine);
-      addTearDown(controller.dispose);
+  group(
+    'NV-03: EnhancementCoordinator.switchEngineSlot updates lastSwitchMs',
+    () {
+      test('records elapsedMs on successful switchEngineSlot and preserves prior value on failure', () async {
+        final engine = _ToggleResultQualityEngine()
+          ..nextSucceeded = true
+          ..nextElapsedMs = 37;
+        final controller = createControlCenterTestController(
+          qualityEngine: engine,
+        );
+        addTearDown(controller.dispose);
 
-      expect(controller.enhancementCoordinator.lastSwitchMs, isNull);
+        expect(controller.enhancementCoordinator.lastSwitchMs, isNull);
 
-      final ok = await controller.enhancementCoordinator.switchEngineSlot(1);
-      expect(ok?.succeeded, isTrue);
-      expect(controller.enhancementCoordinator.lastSwitchMs, 37);
+        final ok = await controller.enhancementCoordinator.switchEngineSlot(1);
+        expect(ok?.succeeded, isTrue);
+        expect(controller.enhancementCoordinator.lastSwitchMs, 37);
 
-      engine
-        ..nextSucceeded = false
-        ..nextElapsedMs = 999;
-      final failed = await controller.enhancementCoordinator.switchEngineSlot(0);
-      expect(failed?.succeeded, isFalse);
-      expect(controller.enhancementCoordinator.lastSwitchMs, 37);
-    });
-  });
+        engine
+          ..nextSucceeded = false
+          ..nextElapsedMs = 999;
+        final failed = await controller.enhancementCoordinator.switchEngineSlot(
+          0,
+        );
+        expect(failed?.succeeded, isFalse);
+        expect(controller.enhancementCoordinator.lastSwitchMs, 37);
+      });
+    },
+  );
 
   group('NV-01: Danmaku & PiP resize transition regression', () {
     testWidgets(
@@ -343,9 +359,9 @@ void main() {
 
         await tester.pumpWidget(buildAt(const Size(970, 658)));
         await tester.pump();
-        final debug =
-            tester.state(find.byType(DanmakuCanvasOverlay))
-                as DanmakuCanvasOverlayDebugHandle;
+        final debug = tester.state(
+          find.byType(DanmakuCanvasOverlay),
+        ) as DanmakuCanvasOverlayDebugHandle;
         expect(debug.spriteCacheLength, greaterThan(0));
 
         // Shrink from standard window (970x658) directly to PiP (640x360).
@@ -360,10 +376,7 @@ void main() {
             .where((k) => k.endsWith('|${40 * 360 / 1080}'))
             .toList();
         expect(pipKeys.length, 10);
-        expect(
-          pipKeys.where((k) => k.startsWith('即将出现_')),
-          isEmpty,
-        );
+        expect(pipKeys.where((k) => k.startsWith('即将出现_')), isEmpty);
         // Dense catch-up places recent comments (past the first 48) on Frame 1.
         expect(
           pipKeys.any((k) {
@@ -394,23 +407,6 @@ void main() {
           await settings.load();
           await shortcuts.load();
           await appearance.load();
-          await pipeline.applyRemoteComments(
-            episodeKey: 'pip-ep',
-            comments: const [
-              DanmakuComment(
-                id: 'pip-c1',
-                sourceId: 'remote',
-                timestamp: Duration.zero,
-                text: '画中画弹幕可见',
-                mode: DanmakuMode.topFixed,
-                colorArgb: 0xFFFFFFFF,
-              ),
-            ],
-            label: 'remote',
-            serverUrl: '',
-            serverLabel: '',
-            sourceId: 'remote',
-          );
         });
         addTearDown(pipeline.dispose);
         addTearDown(shortcuts.dispose);
@@ -451,9 +447,36 @@ void main() {
             showToast: false,
           ),
         );
+        // Attach the current episode after open has retired the previous pool.
+        await tester.runAsync(() async {
+          await pipeline.applyRemoteComments(
+            episodeKey: 'pip-ep',
+            comments: const [
+              DanmakuComment(
+                id: 'pip-c1',
+                sourceId: 'remote',
+                timestamp: Duration.zero,
+                text: '画中画弹幕可见',
+                mode: DanmakuMode.topFixed,
+                colorArgb: 0xFFFFFFFF,
+              ),
+            ],
+            label: 'remote',
+            serverUrl: '',
+            serverLabel: '',
+            sourceId: 'remote',
+          );
+        });
         await tester.pump(const Duration(milliseconds: 100));
 
         expect(find.byTooltip('画中画'), findsOneWidget);
+        final beforePip = tester.state(
+          find.byType(DanmakuCanvasOverlay),
+        ) as DanmakuCanvasOverlayDebugHandle;
+        expect(
+          beforePip.spriteCacheKeys.any((k) => k.startsWith('画中画弹幕可见|')),
+          isTrue,
+        );
         expect(find.byTooltip('弹幕设置'), findsOneWidget);
 
         await tester.tap(find.byTooltip('画中画'));
@@ -465,9 +488,9 @@ void main() {
         expect(find.byTooltip('退出画中画'), findsOneWidget);
         expect(find.byTooltip('弹幕设置'), findsNothing);
 
-        final debug =
-            tester.state(find.byType(DanmakuCanvasOverlay))
-                as DanmakuCanvasOverlayDebugHandle;
+        final debug = tester.state(
+          find.byType(DanmakuCanvasOverlay),
+        ) as DanmakuCanvasOverlayDebugHandle;
         expect(
           debug.spriteCacheKeys.any((k) => k.startsWith('画中画弹幕可见|')),
           isTrue,

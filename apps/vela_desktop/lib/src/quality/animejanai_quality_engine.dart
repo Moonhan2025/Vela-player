@@ -3,6 +3,8 @@ import 'dart:io';
 
 import 'package:vela_core/vela_core.dart';
 
+import '../playback/libmpv_plan_b_player_backend.dart';
+
 /// [QualityProfileEngine] implementation managing AnimeJaNai TensorRT / RIFE
 /// slots, zero-rebuild `vf-command aji slot <N>` switching, `vf` failure
 /// self-healing, and [RifeSyncPolicy] coupling.
@@ -31,6 +33,13 @@ class AnimeJaNaiQualityEngine implements QualityProfileEngine {
   int _activeSlot = 0;
   bool _filterAttached = false;
   bool _filterFailed = false;
+  bool _cudaContextLost = false;
+  static const restartMessage = '显卡处理异常，请完全退出并重新打开 Vela 后再启用画质增强';
+
+  // Only a driver fault reported by the decoder or renderer establishes
+  // context loss. AJI disable/timeout and allocation failures can recover.
+  static bool reportsLostCudaContext(BackendLogEntry entry) =>
+      LibmpvPlanBPlayerBackend.reportsLostCudaContext(entry);
   bool? _lastRife;
   bool? _dllAvailable;
 
@@ -39,6 +48,41 @@ class AnimeJaNaiQualityEngine implements QualityProfileEngine {
 
   bool _disposed = false;
   Future<void> _pendingEngineWork = Future<void>.value();
+  // Native command completion precedes the renderer consuming the new
+  // frames. Give the previous transition time to settle before the next one.
+  static const _minimumSwitchGap = Duration(milliseconds: 350);
+  final _sinceSwitch = Stopwatch();
+  Completer<bool>? _settling;
+
+  bool get _liveMpv =>
+      _backend is LibmpvPlanBPlayerBackend && _backend.currentState.hasMedia;
+
+  void _recordSwitch() {
+    _sinceSwitch
+      ..reset()
+      ..start();
+  }
+
+  Future<void> _waitForPreviousSwitch() async {
+    while (_sinceSwitch.isRunning && _liveMpv) {
+      final remaining = _minimumSwitchGap - _sinceSwitch.elapsed;
+      if (remaining <= Duration.zero) return;
+      final gate = _settling = Completer<bool>();
+      final timer = Timer(
+        Duration(milliseconds: remaining.inMilliseconds + 1),
+        () => gate.complete(true),
+      );
+      final ready = await gate.future;
+      timer.cancel();
+      _settling = null;
+      if (!ready) throw StateError('AnimeJaNai switch interrupted.');
+    }
+  }
+
+  void _interruptWait() {
+    final gate = _settling;
+    if (gate != null && !gate.isCompleted) gate.complete(false);
+  }
 
   static const QualitySlotSpec passthroughSlot = QualitySlotSpec(
     slotIndex: 0,
@@ -121,7 +165,7 @@ class AnimeJaNaiQualityEngine implements QualityProfileEngine {
       _serializeEngine(() => _attachInitialFilter(initialSlot));
 
   Future<void> _attachInitialFilter(int initialSlot) async {
-    if (_runtimeConfig == null) return;
+    if (_runtimeConfig == null || _cudaContextLost) return;
     await _attachFilter(initialSlot);
     _activeSlot = initialSlot;
     await _applyRifeSync(initialSlot);
@@ -139,29 +183,35 @@ class AnimeJaNaiQualityEngine implements QualityProfileEngine {
       await _switchSlot(0);
       return;
     }
-    final currentVf = await _backend.getEngineProperty('vf') ?? '';
-    if (!currentVf.contains('@aji') ||
+    final currentVf = await _readVf();
+    if ((currentVf != null && !_hasAji(currentVf)) ||
         !_filterAttached ||
         _filterFailed ||
         _attachedSignature != _profileSignature) {
       await _rebuildFilterChain(_activeSlot);
       return;
     }
-    await _backend.sendEngineCommand(<String>[
-      'vf-command',
-      'aji',
-      'slot',
-      '$_activeSlot',
-    ]);
-    await _applyRifeSync(_activeSlot);
+    await _switchSlot(_activeSlot);
   }
 
   @override
   Future<QualitySwitchResult> switchSlot(int slotIndex) =>
       _serializeEngine(() => _switchSlot(slotIndex));
 
-  Future<QualitySwitchResult> _switchSlot(int slotIndex) async {
+  Future<QualitySwitchResult?> switchSlotIfCurrent(
+    int slot,
+    bool Function() isCurrent,
+  ) => _serializeEngine(() => _switchSlotIfCurrent(slot, isCurrent));
+
+  Future<QualitySwitchResult> _switchSlot(int slotIndex) async =>
+      (await _switchSlotIfCurrent(slotIndex, () => true))!;
+
+  Future<QualitySwitchResult?> _switchSlotIfCurrent(
+    int slotIndex,
+    bool Function() isCurrent,
+  ) async {
     final stopwatch = Stopwatch()..start();
+    if (!isCurrent()) return null;
     if (_disposed) {
       return QualitySwitchResult(
         targetSlot: slotIndex,
@@ -174,48 +224,106 @@ class AnimeJaNaiQualityEngine implements QualityProfileEngine {
     final config = _runtimeConfig;
     final runtimeAvailable =
         config != null && await _hasRuntime(config);
-    if (!runtimeAvailable && slotIndex != 0) {
+    if ((_cudaContextLost || !runtimeAvailable) && slotIndex != 0) {
       return QualitySwitchResult(
         targetSlot: slotIndex,
         succeeded: false,
         elapsedMs: stopwatch.elapsedMilliseconds,
-        errorMessage: 'AnimeJaNai runtime (aji.dll) not configured or missing.',
+        errorMessage: _cudaContextLost
+            ? restartMessage
+            : 'AnimeJaNai runtime (aji.dll) not configured or missing.',
       );
     }
 
     var rebuilt = false;
+    var transitioned = false;
     try {
-      // Allow passthrough slot 0 cleanly even when AnimeJaNai DLL is absent.
-      if (slotIndex == 0 &&
+      final clearOnly = slotIndex == 0 &&
           (!runtimeAvailable || !_filterAttached || _filterFailed ||
-              (_filterAttached && _attachedSignature != _profileSignature))) {
+              _attachedSignature != _profileSignature);
+      if (!clearOnly && _liveMpv && _sinceSwitch.isRunning) {
+        await _waitForPreviousSwitch();
+      }
+      if (!isCurrent()) return null;
+      if (_disposed) throw StateError('QualityProfileEngine is disposed.');
+      // Allow passthrough slot 0 cleanly even when AnimeJaNai DLL is absent.
+      if (clearOnly) {
         if (_attachedSignature != null) await _clearFilter();
       } else if (!_filterAttached ||
           _filterFailed ||
           _attachedSignature != _profileSignature) {
+        transitioned = _liveMpv;
         if (_attachedSignature != null || _filterFailed) await _clearFilter();
         await _attachFilter(slotIndex);
         rebuilt = true;
       } else if (_backend.currentState.hasMedia) {
+        // A cold S0 reassertion does not switch into or out of a chain.
+        transitioned = _liveMpv && (_activeSlot != 0 || slotIndex != 0);
         await _backend.sendEngineCommand(<String>[
           'vf-command',
           'aji',
           'slot',
           '$slotIndex',
         ]);
+        // A native command can complete without throwing when the labelled
+        // filter has gone away. Only retry a confirmed loss, at most once.
+        // An explicit disable log takes precedence and requires a new request.
+        final vf = await _readVf();
+        if (!_filterFailed && vf != null && !_hasAji(vf)) {
+          await _clearFilter();
+          if (slotIndex != 0) {
+            if (transitioned) {
+              _recordSwitch();
+              transitioned = false;
+              await _waitForPreviousSwitch();
+              if (_disposed || _filterFailed) {
+                throw StateError('AnimeJaNai reattachment interrupted.');
+              }
+              if (!isCurrent()) {
+                // The old chain is already gone. Restore its sync policy
+                // without ever mounting the superseded target.
+                await _applyRifeSync(0);
+                _activeSlot = 0;
+                _emitSlot(0);
+                return null;
+              }
+              transitioned = _liveMpv;
+            }
+            rebuilt = true;
+            await _attachFilter(slotIndex);
+          }
+        }
       }
 
       await _applyRifeSync(slotIndex);
       if (slotIndex != 0 && _filterFailed) {
         throw StateError('AnimeJaNai filter failed while switching slots.');
       }
-      _activeSlot = slotIndex;
-      _emitSlot(slotIndex);
-
-      if (!_backend.currentState.isPlaying && _backend.currentState.hasMedia) {
-        await _backend.sendEngineCommand(<String>['no-osd', 'seek', '0', 'exact']);
+      final playback = _backend.currentState;
+      // An intervening hotkey may have superseded this command during native
+      // work. Only the final selection needs to re-decode the paused frame.
+      if (playback.status == PlaybackStatus.paused && playback.hasMedia &&
+          isCurrent()) {
+        // Allow decoding to skip pre-roll only for this exact paused redraw.
+        // Keep the user's ordinary seek and frame-step policy unchanged.
+        const option = 'hr-seek-framedrop';
+        final previous = await _backend.getEngineProperty(option);
+        try {
+          if (previous == 'no') await _backend.setEngineProperty(option, 'yes');
+          if (isCurrent() && (slotIndex == 0 || !_filterFailed) &&
+              _backend.currentState.status == PlaybackStatus.paused) {
+            await _backend.sendEngineCommand(<String>['no-osd', 'seek', '0', 'exact']);
+          }
+        } finally {
+          if (previous == 'no') await _backend.setEngineProperty(option, previous!);
+        }
+        if (slotIndex != 0 && _filterFailed) {
+          throw StateError('AnimeJaNai filter failed during paused refresh.');
+        }
       }
 
+      _activeSlot = slotIndex;
+      _emitSlot(slotIndex);
       return QualitySwitchResult(
         targetSlot: slotIndex,
         succeeded: true,
@@ -224,7 +332,7 @@ class AnimeJaNaiQualityEngine implements QualityProfileEngine {
         appliedRifeSync: true,
       );
     } catch (error) {
-      if (slotIndex != 0) markFilterFailed();
+      if (!_disposed) await _recoverFailedSwitch();
       return QualitySwitchResult(
         targetSlot: slotIndex,
         succeeded: false,
@@ -232,6 +340,8 @@ class AnimeJaNaiQualityEngine implements QualityProfileEngine {
         rebuiltFilterChain: rebuilt,
         errorMessage: error.toString(),
       );
+    } finally {
+      if (transitioned) _recordSwitch();
     }
   }
 
@@ -242,6 +352,7 @@ class AnimeJaNaiQualityEngine implements QualityProfileEngine {
   Future<QualitySwitchResult> _rebuildFilterChain(int slotIndex) async {
     final stopwatch = Stopwatch()..start();
     final config = _runtimeConfig;
+    if (_cudaContextLost) return _switchSlot(slotIndex);
     if (config == null || !await _hasRuntime(config)) {
       if (slotIndex == 0) return _switchSlot(0);
       return QualitySwitchResult(
@@ -251,7 +362,12 @@ class AnimeJaNaiQualityEngine implements QualityProfileEngine {
         errorMessage: 'AnimeJaNai runtime not configured.',
       );
     }
+    if (_filterFailed && slotIndex == 0) return _switchSlot(0);
+    var transitioned = false;
     try {
+      if (_liveMpv && _sinceSwitch.isRunning) await _waitForPreviousSwitch();
+      if (_disposed) throw StateError('QualityProfileEngine is disposed.');
+      transitioned = _liveMpv && (_activeSlot != 0 || slotIndex != 0);
       await _clearFilter();
       await _attachFilter(slotIndex);
       await _applyRifeSync(slotIndex);
@@ -268,7 +384,7 @@ class AnimeJaNaiQualityEngine implements QualityProfileEngine {
         appliedRifeSync: true,
       );
     } catch (error) {
-      if (slotIndex != 0) markFilterFailed();
+      if (!_disposed) await _recoverFailedSwitch();
       return QualitySwitchResult(
         targetSlot: slotIndex,
         succeeded: false,
@@ -276,20 +392,43 @@ class AnimeJaNaiQualityEngine implements QualityProfileEngine {
         rebuiltFilterChain: true,
         errorMessage: error.toString(),
       );
+    } finally {
+      if (transitioned) _recordSwitch();
     }
   }
 
   @override
   void markFilterFailed() {
+    _interruptWait();
     _dllAvailable = null;
     _lastRife = null;
     _filterFailed = true;
     _filterAttached = false;
   }
 
+  // Run inside the current serialized operation. An in-flight S0 -> RIFE
+  // failure can leave the old slot at zero but the new sync policy applied.
+  Future<void> _recoverFailedSwitch() async {
+    markFilterFailed();
+    try {
+      if (_attachedSignature != null) await _clearFilter();
+    } catch (_) {
+      // Keep the signature for the next clear attempt. A failed vf write
+      // must not prevent restoring the independent sync properties.
+    }
+    try {
+      await _applyRifeSync(0);
+    } catch (_) {
+      // Preserve the original error and keep the chain invalid for retry.
+      markFilterFailed();
+    }
+    _activeSlot = 0;
+    _emitSlot(0);
+  }
+
   /// Clears the previous media's warning when a new session starts at S0.
   void clearFilterFailure() {
-    if (_activeSlot == 0) _filterFailed = false;
+    if (_activeSlot == 0 && !_cudaContextLost) _filterFailed = false;
   }
 
   @override
@@ -347,13 +486,35 @@ class AnimeJaNaiQualityEngine implements QualityProfileEngine {
     return null;
   }
 
+  // mpv serializes enabled filters as @aji:animejanai=... and disabled
+  // ones as @aji:!animejanai=... . The original spec uses ':' before options.
+  static final _enabledAji = RegExp(r'(?:^|,)\s*@aji:animejanai(?=[:=,]|$)');
+
+  static bool _hasAji(String vf) => _enabledAji.hasMatch(vf);
+
+  Future<String?> _readVf() async {
+    try {
+      return await _backend.getEngineProperty('vf');
+    } catch (_) {
+      // Match backends that return null when the property cannot be read.
+      return null;
+    }
+  }
+
   Future<void> _attachFilter(int slotIndex) async {
+    if (_cudaContextLost) throw StateError(restartMessage);
     final config = _runtimeConfig;
     if (config == null) return;
     final vfSpec = MpvOptionCodec.buildAnimeJaNaiVfSpec(config, slot: slotIndex);
     _attachedSignature = _profileSignature;
     _filterFailed = false;
     await _backend.setEngineProperty('vf', vfSpec);
+    if (slotIndex != 0) {
+      final vf = await _readVf();
+      if (vf != null && !_hasAji(vf) && _backend.currentState.hasMedia) {
+        throw StateError('mpv did not attach the AnimeJaNai filter.');
+      }
+    }
     if (_filterFailed) throw StateError('AnimeJaNai filter failed to attach.');
     _filterAttached = true;
   }
@@ -377,11 +538,16 @@ class AnimeJaNaiQualityEngine implements QualityProfileEngine {
   }
 
   void _onBackendLog(BackendLogEntry entry) {
-    if (entry.prefix == 'vf' &&
-        entry.message.startsWith('Disabling filter aji because it has failed')) {
+    final lost = reportsLostCudaContext(entry);
+    if (lost && _cudaContextLost) return;
+    if (lost) _cudaContextLost = true;
+    if (lost || (entry.prefix == 'vf' &&
+        entry.message.startsWith('Disabling filter aji because it has failed'))) {
       markFilterFailed();
       unawaited(_serializeEngine(() async {
-        if (_filterFailed && _activeSlot != 0 && !_disposed) {
+        if (_filterFailed &&
+            (_activeSlot != 0 || _attachedSignature != null) &&
+            !_disposed) {
           await _switchSlot(0);
         }
       }));
@@ -615,6 +781,7 @@ class AnimeJaNaiQualityEngine implements QualityProfileEngine {
   Future<void> dispose() async {
     if (_disposed) return;
     _disposed = true;
+    _interruptWait();
     await _logSub?.cancel();
     await _telemetrySub?.cancel();
     await _pendingEngineWork;

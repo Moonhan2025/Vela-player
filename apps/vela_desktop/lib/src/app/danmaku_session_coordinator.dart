@@ -13,6 +13,7 @@ import '../danmaku/danmaku_block_rule_store.dart';
 import '../danmaku/danmaku_style.dart';
 import '../danmaku/vela_danmaku_pipeline.dart';
 import '../media/local_file_media_source_provider.dart';
+import '../startup/startup_timing.dart';
 import '../ui/vela_toast.dart';
 import 'display_info_coordinator.dart';
 
@@ -30,6 +31,7 @@ class DanmakuSessionCoordinator {
     required this._seekTo,
     required this._publishToast,
     this._publishActionToast,
+    this._rememberMatchedPoster,
     required this._onChanged,
     required bool persistToDisk,
     DanmakuBindingCacheStore? bindingCache,
@@ -69,6 +71,7 @@ class DanmakuSessionCoordinator {
     required String actionLabel,
     required VoidCallback onAction,
   })? _publishActionToast;
+  final void Function(MediaItem, String)? _rememberMatchedPoster;
   final VoidCallback _onChanged;
   final DateTime Function() _clock;
 
@@ -174,6 +177,7 @@ class DanmakuSessionCoordinator {
   }
 
   void onMediaOpening() {
+    StartupTimingRecorder.instance.beginPlaybackTrace();
     final pipeline = danmakuPipeline;
     if (pipeline is VelaDanmakuPipeline) {
       unawaited(pipeline.updatePlaybackActivity(
@@ -941,6 +945,10 @@ class DanmakuSessionCoordinator {
     try {
       if (bindingKey.isValid &&
           _danmakuBindingCache.get(bindingKey)?.isManual != true) {
+        final poster = matched.posterHintUrl;
+        if (poster != null && item.kind == MediaSourceKind.localFile) {
+          _rememberMatchedPoster?.call(item, poster);
+        }
         await _persistDanmakuBinding(
           DanmakuEpisodeBinding(
             mediaCanonicalId: bindingKey.mediaCanonicalId,
@@ -1050,6 +1058,8 @@ class DanmakuSessionCoordinator {
 
   Future<void> _loadDanmakuForCurrent(MediaItem item, int generation) async {
     _danmakuLoadStartedForCurrentItem = true;
+    final timing = StartupTimingRecorder.instance;
+    timing.milestone('load');
     final previousLoad = _danmakuAutoLoad.currentGeneration;
     bool canStart() => _isCurrentMediaSession(generation) &&
         previousLoad == _danmakuAutoLoad.currentGeneration;
@@ -1219,9 +1229,7 @@ class DanmakuSessionCoordinator {
               (pipeline.lastRestoreDecision?.needsFirstScreenRemote ?? true)) {
             // Both phases came back with nothing. `canQuerySidecar` only proves
             // an endpoint is *configured*, so reachability still has to be
-            // confirmed asynchronously before the prompt may open; a missing
-            // launcher (or a cold start that never listened) must never pop the
-            // manual-search dialog.
+            // confirmed asynchronously before offering manual search.
             final starvedByWarmup = update.remoteTimedOut &&
                 (!warmupSettled || warmupElapsed >= const Duration(seconds: 6));
             unawaited(
@@ -1256,6 +1264,9 @@ class DanmakuSessionCoordinator {
             localSidecarPath: sidecarPath,
             mediaDuration: _playbackState.duration,
           );
+          if (_isCurrentMediaSession(generation)) {
+            timing.milestone('local', count: res.totalMergedCount);
+          }
           postLocalFence = pipeline.currentFence;
           if (!decisionCompleter.isCompleted) {
             decisionCompleter.complete(pipeline.lastRestoreDecision);
@@ -1308,10 +1319,12 @@ class DanmakuSessionCoordinator {
         }
         pipeline.recordFirstScreenRemoteRequest();
         final warmupStart = DateTime.now();
+        timing.milestone('sidecarStart');
         final ok = await pipeline.ensureSidecarAvailable();
         warmupElapsed = DateTime.now().difference(warmupStart);
         warmupSettled = true;
         if (!ok || !pipeline.matchesFence(fence)) return null;
+        timing.milestone('sidecarReady');
         final List<DanmakuComment> comments;
         try {
           comments = await pipeline.fetchSidecarComments(
@@ -1385,10 +1398,12 @@ class DanmakuSessionCoordinator {
         }
         pipeline.recordFirstScreenRemoteRequest();
         final warmupStart = DateTime.now();
+        timing.milestone('sidecarStart');
         final ok = await pipeline.ensureSidecarAvailable();
         warmupElapsed = DateTime.now().difference(warmupStart);
         warmupSettled = true;
         if (!ok || !pipeline.matchesFence(fence)) return null;
+        timing.milestone('sidecarReady');
         final activeIdentity = _currentIdentity ?? identity;
         final currentExtra = _extraTitlesFromDisplayInfo(
           _displayInfoForItem(item, activeIdentity),
@@ -1418,6 +1433,8 @@ class DanmakuSessionCoordinator {
             matched.comments.isEmpty) {
           return null;
         }
+        timing.milestone('matched', count: matched.comments.length,
+            fetchMs: matched.quality?.latencyMs);
         autoMatchedResult = matched;
         _scheduleExtraMissingAndStaleRefresh(
           pipeline: pipeline,
@@ -1614,7 +1631,7 @@ class DanmakuSessionCoordinator {
     }
   }
 
-  /// Opens the automatic manual-search prompt for the current episode only when
+  /// Offers manual search in a non-modal toast for the current episode only when
   /// the `danmu_api` sidecar really answered.
   ///
   /// [VelaDanmakuPipeline.canQuerySidecar] is a *configuration* check: it stays
@@ -1719,12 +1736,31 @@ class DanmakuSessionCoordinator {
       _reportRateLimit();
       return;
     }
-    _publishToast(
-      '未自动匹配到弹幕',
-      subtitle: '可改用别名搜索，或通过视频链接获取弹幕',
+    const title = '未自动匹配到弹幕';
+    const subtitle = '可改用别名搜索，或通过视频链接获取弹幕';
+    final actionToast = _publishActionToast;
+    if (actionToast == null) {
+      _publishToast(title, subtitle: subtitle, kind: VelaToastKind.warning);
+      return;
+    }
+    final promptVersion = _danmakuSearchPromptVersion;
+    actionToast(
+      title,
+      subtitle: subtitle,
       kind: VelaToastKind.warning,
+      actionLabel: '手动搜索',
+      onAction: () {
+        // An outgoing toast can remain clickable while the episode changes.
+        if (!current() ||
+            !_mediaVisible ||
+            _danmakuSearchPromptVersion != promptVersion ||
+            pipeline.totalMergedCount != 0 ||
+            _danmakuBindingCache.get(bindingKey)?.isManual == true) {
+          return;
+        }
+        openManualDanmakuSearch();
+      },
     );
-    openManualDanmakuSearch(automatic: true);
   }
 
   void _reportRateLimit() {
@@ -1925,6 +1961,7 @@ class DanmakuSessionCoordinator {
       bangumiTitle: bangumiTitle,
     );
     if (fence != null && !pipeline.matchesFence(fence)) return;
+    StartupTimingRecorder.instance.milestone('merged', count: pipeline.totalMergedCount);
     await _supplementIfSparse(
       pipeline, item, bindingKey, sessionGeneration, loadGeneration,
       matched: matched,
@@ -2030,6 +2067,9 @@ class DanmakuSessionCoordinator {
       await pipeline.applySupplementalComments(
         episodeKey: key.episodeKey, result: extra, expectedFence: fence,
       );
+      if (current()) {
+        StartupTimingRecorder.instance.milestone('supplement', count: pipeline.totalMergedCount);
+      }
     } catch (_) {
       // Optional enrichment must not fail playback or reopen the search dialog.
     } finally {

@@ -8,6 +8,7 @@ import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
 
 import '../app/app_settings_store.dart';
+import '../app/app_version.dart';
 import '../app/release_update_check.dart';
 import '../quality/enhancement_downloader.dart';
 import '../quality/windows_proxy_resolver.dart';
@@ -20,13 +21,17 @@ class VelaSelfUpdateController {
   VelaSelfUpdateController({
     required this._settings,
     ReleaseUpdateChecker? checker,
+    String currentVersion = kAppVersion,
     WindowsUpdateHandoff? windows,
     WindowsProxyResolver? proxyResolver,
     EnhancementDownloader Function(String cacheDir)? downloader,
     this._shutdownPlayback,
     this.beforeShutdown,
     void Function()? exitApplication,
-  }) : _checker = checker ?? ReleaseUpdateChecker(),
+  }) : _checker = checker ?? ReleaseUpdateChecker(
+         currentVersion: currentVersion,
+         proxyResolver: proxyResolver,
+       ),
        _ownsChecker = checker == null,
        _windows = windows ?? WindowsUpdateHandoff(),
        _proxyResolver = proxyResolver ?? WindowsProxyResolver(),
@@ -113,7 +118,10 @@ class VelaSelfUpdateController {
       _release = null;
       await _releaseWorkspace();
       await load();
-      _release = await _checker.checkChannel(_channel.value);
+      if (_disposed) return;
+      final release = await _checker.checkChannel(_channel.value);
+      if (_disposed) return;
+      _release = release;
       _emit(UpdateProgressSnapshot(
         phase: _release == null ? UpdatePhase.upToDate : UpdatePhase.available,
         targetVersion: _release?.tagName,

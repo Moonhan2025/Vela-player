@@ -179,6 +179,59 @@ void main() {
     expect(await configFile.readAsBytes(), configBytes);
   });
 
+  test('workshop effects survive a missing DLL when accepting a lighter slot', () async {
+    final root = await Directory.systemTemp.createTemp('vela-workshop-drop-');
+    addTearDown(() => root.delete(recursive: true));
+    final runtime = await Directory(p.join(root.path, 'runtime')).create();
+    final conf = File(p.join(runtime.path, 'animejanai.conf'));
+    await conf.writeAsString('[slot_1]\nprofile_name=RIFE\nchain_1_rife=yes\n');
+    await File(p.join(root.path, VelaRuntimeConfig.fileName)).writeAsString(jsonEncode({
+      'ajiRuntimeRoot': runtime.path,
+      'animejanaiConfPath': conf.path,
+      'defaultHwdec': 'no',
+    }));
+    final config = VelaRuntimeConfig.load(
+      resolvedExecutable: p.join(root.path, 'vela.exe'),
+      workingDirectory: root.path,
+    );
+    final dll = await File(config.ajiDllPath).create(recursive: true);
+    final backend = _SampledWorkshopBackend();
+    final engine = AnimeJaNaiQualityEngine(backend: backend);
+    final service = VelaEnhancementService(
+      qualityEngine: engine,
+      store: VelaEnhancementStore(persistToDisk: false),
+      overlayPath: p.join(root.path, 'user', 'overlay.conf'),
+      statsLogPath: p.join(root.path, 'user', 'stats.log'),
+    );
+    final controller = await _initializePlayer(backend, engine, service, runtimeConfig: config);
+    await controller.saveCustomSlot(_ai.copyWith(chains: const [
+      CustomEnhancementChain(upscale: true, modelNames: ['WorkshopModel'], rife: true),
+    ]));
+    await controller.openMediaItem(
+      const MediaItem(id: 'ep', providerId: 'fake', kind: MediaSourceKind.localFile,
+        displayTitle: 'Episode', locator: 'episode.mkv'),
+      showToast: false,
+    );
+    await controller.selectCustomSlot(_ai.id);
+    expect(backend.properties['sharpen'], '1.5');
+    final slot = engine.activeSlot;
+    for (var i = 0; i <= 4; i++) {
+      backend.states.add(backend.currentState.copyWith(position: Duration(milliseconds: i * 500)));
+      await pumpEventQueue();
+      backend.samples.add(PlaybackTelemetry(frameDropCount: i * 12));
+      await pumpEventQueue();
+    }
+    final choose = controller.activeToast!.actions.singleWhere((a) => a.label == '仅补帧');
+    await dll.delete();
+    await engine.loadProfile(engine.runtimeConfig!);
+    choose.onPressed();
+    await controller.enhancementCoordinator.pendingManualSwitch;
+    expect(engine.activeSlot, slot);
+    expect(backend.properties['sharpen'], '1.5');
+    expect(controller.activeCustomSlotIdNotifier.value, _ai.id);
+    expect(controller.activeToast!.title, contains('无法切换画质'));
+  });
+
   test('a persisted experimental slot still requires explicit selection after restart', () async {
     final (controller, backend) = await _pureController(experimentalSelected: true);
     expect(controller.activeSlot, 0);
@@ -474,6 +527,24 @@ Future<VelaPlayerController> _initializePlayer(
   addTearDown(controller.dispose);
   await controller.initialize();
   return controller;
+}
+
+class _SampledWorkshopBackend extends _WorkshopBackend {
+  final states = StreamController<PlaybackState>.broadcast();
+  final samples = StreamController<PlaybackTelemetry>.broadcast();
+
+  @override
+  Stream<PlaybackState> get stateStream => states.stream;
+
+  @override
+  Stream<PlaybackTelemetry> get telemetryStream => samples.stream;
+
+  @override
+  Future<void> dispose() async {
+    await states.close();
+    await samples.close();
+    await super.dispose();
+  }
 }
 
 class _WorkshopBackend extends ControlCenterFakePlayerBackend {

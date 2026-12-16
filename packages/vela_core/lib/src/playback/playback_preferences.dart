@@ -252,6 +252,8 @@ final class PlaybackPreferences {
       'zh',
     ],
     this.autoResumeLastPosition = true,
+    this.resumeRewindSeconds = 5,
+    this.preferQualitySource = false,
     this.autoPlayNextEpisode = true,
     this.pauseOnMinimize = false,
     this._holdBoostRate = 2.0,
@@ -274,6 +276,18 @@ final class PlaybackPreferences {
   final List<String> preferredAudioLanguages;
   final List<String> preferredSubtitleLanguages;
   final bool autoResumeLastPosition;
+  final int resumeRewindSeconds;
+  final bool preferQualitySource;
+
+  /// Only derive an opening target. Never use it as a saved bookmark.
+  int resumeTargetMs(int positionMs, DateTime? lastWatch, DateTime now) {
+    if (!autoResumeLastPosition || positionMs <= 0) return 0;
+    if (lastWatch == null || now.difference(lastWatch) < const Duration(minutes: 5)) {
+      return positionMs;
+    }
+    return (positionMs - resumeRewindSeconds.clamp(0, 120) * 1000)
+        .clamp(0, positionMs);
+  }
   final bool autoPlayNextEpisode;
   final bool pauseOnMinimize;
   final double _holdBoostRate;
@@ -296,6 +310,8 @@ final class PlaybackPreferences {
     List<String>? preferredAudioLanguages,
     List<String>? preferredSubtitleLanguages,
     bool? autoResumeLastPosition,
+    int? resumeRewindSeconds,
+    bool? preferQualitySource,
     bool? autoPlayNextEpisode,
     bool? pauseOnMinimize,
     double? holdBoostRate,
@@ -322,6 +338,8 @@ final class PlaybackPreferences {
       ),
       autoResumeLastPosition:
           autoResumeLastPosition ?? this.autoResumeLastPosition,
+      resumeRewindSeconds: resumeRewindSeconds ?? this.resumeRewindSeconds,
+      preferQualitySource: preferQualitySource ?? this.preferQualitySource,
       autoPlayNextEpisode: autoPlayNextEpisode ?? this.autoPlayNextEpisode,
       pauseOnMinimize: pauseOnMinimize ?? this.pauseOnMinimize,
       holdBoostRate: holdBoostRate ?? this.holdBoostRate,
@@ -345,6 +363,8 @@ final class PlaybackPreferences {
     'preferredAudioLanguages': <String>[...preferredAudioLanguages],
     'preferredSubtitleLanguages': <String>[...preferredSubtitleLanguages],
     'autoResumeLastPosition': autoResumeLastPosition,
+    'resumeRewindSeconds': resumeRewindSeconds,
+    'preferQualitySource': preferQualitySource,
     'autoPlayNextEpisode': autoPlayNextEpisode,
     'pauseOnMinimize': pauseOnMinimize,
     'holdBoostRate': holdBoostRate,
@@ -380,6 +400,11 @@ final class PlaybackPreferences {
       autoResumeLastPosition:
           _readBool(raw['autoResumeLastPosition']) ??
           defaults.autoResumeLastPosition,
+      preferQualitySource: _readBool(raw['preferQualitySource']) ?? false,
+      resumeRewindSeconds: switch (raw['resumeRewindSeconds']) {
+        int v when v >= 0 && v <= 120 => v,
+        _ => defaults.resumeRewindSeconds,
+      },
       // Older desktop settings used autoNextEpisode for the same preference.
       autoPlayNextEpisode:
           _readBool(raw['autoPlayNextEpisode']) ??
@@ -426,6 +451,8 @@ final class PlaybackPreferences {
         other.preferredSubtitleLanguages,
       ) &&
       autoResumeLastPosition == other.autoResumeLastPosition &&
+      resumeRewindSeconds == other.resumeRewindSeconds &&
+      preferQualitySource == other.preferQualitySource &&
       autoPlayNextEpisode == other.autoPlayNextEpisode &&
       pauseOnMinimize == other.pauseOnMinimize &&
       holdBoostRate == other.holdBoostRate &&
@@ -448,6 +475,7 @@ final class PlaybackPreferences {
     Object.hashAll(preferredAudioLanguages),
     Object.hashAll(preferredSubtitleLanguages),
     autoResumeLastPosition,
+    Object.hash(resumeRewindSeconds, preferQualitySource),
     autoPlayNextEpisode,
     pauseOnMinimize,
     holdBoostRate,

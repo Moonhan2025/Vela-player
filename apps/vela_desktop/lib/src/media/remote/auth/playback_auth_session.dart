@@ -198,9 +198,43 @@ final class PlaybackAuthSession {
     }
   }
 
+  // Keep the fatal signal intact across protected playback without forwarding
+  // the driver text. The backend also requires an error/fatal log level.
+  static const _cudaMarker = 'CUDA_ERROR_ILLEGAL_ADDRESS';
+  static const _driverSources = {'ffmpeg', 'ffmpeg/video', 'vo/gpu-next/cuda'};
+  static const _runtimeSources = {'animejanai', 'aji', 'vd', 'vo/gpu-next'};
+  static final _cudaRuntimeFailure = RegExp(
+    '^(?:cudaError 700|CUDA error 700|$_cudaMarker)'
+    r': an illegal memory access was encountered\.?$',
+    caseSensitive: false,
+  );
+  // Anchor the entire native call. A title, URL or file name can itself
+  // contain "failed -> CUDA_ERROR_ILLEGAL_ADDRESS".
+  static final _cudaDriverFailure = RegExp(
+    r'^(?:(?:CUDA: )?cu->cu|[a-z0-9_]+: decoder->cvdl->cuvid)'
+    r'[A-Z][A-Za-z0-9_]*\([a-zA-Z0-9._&|>()*, -]{0,384}\)'
+    ' failed -> $_cudaMarker'
+    r'(?:: [^\r\n]*)?$',
+  );
+
+  static bool isCudaContextLoss(String prefix, String message) {
+    final driver = _driverSources.contains(prefix);
+    if (!driver && !_runtimeSources.contains(prefix)) return false;
+    var text = message.trim();
+    if ((prefix == 'animejanai' || prefix == 'aji') && text.startsWith('[aji] ')) {
+      text = text.substring(6);
+    }
+    return text == _cudaMarker ||
+        _cudaRuntimeFailure.hasMatch(text) ||
+        (driver && _cudaDriverFailure.hasMatch(text));
+  }
+
   /// mpv debug messages include property values. Queued messages can outlive
   /// the open, so never re-enable arbitrary text after a protected request.
   ({String prefix, String message})? log(String prefix, String message) {
+    if (isCudaContextLoss(prefix, message)) {
+      return (prefix: prefix, message: _cudaMarker);
+    }
     if (!_protectedLogs) {
       if (_sensitiveLog.hasMatch(prefix) || _sensitiveLog.hasMatch(message)) return null;
       return (prefix: prefix, message: message);

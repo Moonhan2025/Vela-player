@@ -218,6 +218,8 @@ void main() {
         'preferredAudioLanguages': <String>['jpn', 'ja', 'zho', 'zh'],
         'preferredSubtitleLanguages': <String>['chs', 'zh-Hans', 'sc', 'zho', 'zh'],
         'autoResumeLastPosition': true,
+        'resumeRewindSeconds': 5,
+        'preferQualitySource': false,
         'autoPlayNextEpisode': true,
         'pauseOnMinimize': false,
         'holdBoostRate': 2.0,

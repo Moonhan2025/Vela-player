@@ -9,6 +9,7 @@ import 'package:vela_core/vela_core.dart';
 import '../config/vela_data_dir.dart';
 import '../config/versioned_file_store.dart';
 import '../media/bangumi_search_client.dart';
+import '../media/local_file_media_source_provider.dart';
 import '../media/local_library/bangumi_negative_cache.dart';
 import '../media/local_library/hero_backdrop_builder.dart';
 import '../media/local_library/library_cover_resolver.dart';
@@ -60,6 +61,8 @@ final class WorkspaceScanSummary {
     required this.succeeded,
     this.cancelled = false,
     this.itemCount = 0,
+    this.relinked = 0,
+    this.review = 0,
     this.connectionStatus,
     this.message,
   });
@@ -68,6 +71,8 @@ final class WorkspaceScanSummary {
   final bool succeeded;
   final bool cancelled;
   final int itemCount;
+  final int relinked;
+  final int review;
   final ConnectionStatus? connectionStatus;
   final String? message;
 }
@@ -143,7 +148,7 @@ class WorkspaceLibraryCoordinator {
 
   // Bounded local bookmarks, independent of watch statistics and remote reports.
   // v1 timestamp-only entries remain readable. Never persist stream URIs.
-  final _opened = <String, ({int at, int? position, int duration, int? revision})>{};
+  final _opened = <String, ({int at, int? position, int duration, int? revision, bool ed, String? source})>{};
   final _digests = <LogicalEpisodeKey, String>{};
   late final _openedPath = _dataDir == null ? null : File(_effectiveDataDir.child('recent_opens.json'));
   late final _openedFile = _openedPath == null ? null : VersionedFileStore(
@@ -168,6 +173,8 @@ class WorkspaceLibraryCoordinator {
       final revision = value is Map ? value['revision'] : null;
       _opened[entry.key] = (
         at: at, revision: revision is int ? revision : null,
+        ed: value is Map && value['terminalEd'] == true,
+        source: value is Map && value['source'] is String ? value['source'] as String : null,
         position: pos is int && pos >= 0 ? pos : null,
         duration: dur is int && dur > 0 ? dur : 0,
       );
@@ -180,17 +187,23 @@ class WorkspaceLibraryCoordinator {
       '${key.resolvedSeriesId.length}:${key.resolvedSeriesId}${key.episodeKey}'));
   }
 
+  String _sourceDigest(SourceItemKey key) => deriveThumbnailCacheKey(
+      '${key.endpointId.length}:${key.endpointId}${key.providerItemId}');
+
   Future<void> recordOpened(LogicalEpisodeKey key, DateTime at, {
-    int? positionMs, int durationMs = 0, int? revision,
+    int? positionMs, int durationMs = 0, int? revision, bool terminalEd = false,
+    SourceItemKey? source,
   }) async {
     await loadRecentOpens();
     final digest = _openKey(key);
-    _opened.remove(digest);
-    _opened[digest] = (at: at.millisecondsSinceEpoch, position: positionMs, duration: durationMs, revision: revision);
+    final previous = _opened.remove(digest);
+    _opened[digest] = (at: at.millisecondsSinceEpoch, position: positionMs, duration: durationMs, revision: revision, ed: terminalEd,
+      source: source == null ? previous?.source : _sourceDigest(source));
     while (_opened.length > 200) { _opened.remove(_opened.keys.first); }
     _notifyActivity(key, committed: false);
     await _openedFile?.write(_opened.map((k, v) => MapEntry(k, v.position == null
-        ? v.at : {'at': v.at, 'positionMs': v.position, 'durationMs': v.duration, 'revision': v.revision})));
+        ? v.at : {'at': v.at, 'positionMs': v.position, 'durationMs': v.duration, 'revision': v.revision, if (v.ed) 'terminalEd': true,
+          if (v.source != null) 'source': v.source})));
   }
 
   Future<DateTime? Function(LogicalEpisodeKey)> openedSnapshot() async {
@@ -215,7 +228,9 @@ class WorkspaceLibraryCoordinator {
     if (!LogicalEpisodeKey.isValid(id, row.episodeKey)) return row;
     final mark = _opened[_openKey(LogicalEpisodeKey(id, row.episodeKey))];
     if (mark == null || (mark.revision != null && row.revision != mark.revision) ||
-        mark.at <= (row.lastWatchedAt?.millisecondsSinceEpoch ?? 0)) {
+        mark.at < (row.lastWatchedAt?.millisecondsSinceEpoch ?? 0) ||
+        (mark.at == row.lastWatchedAt?.millisecondsSinceEpoch &&
+            !(mark.ed && mark.revision == row.revision && mark.position == row.lastPositionMs))) {
       return row;
     }
     final duration = mark.duration > 0 ? mark.duration : row.durationMs;
@@ -228,6 +243,7 @@ class WorkspaceLibraryCoordinator {
       updatedAt: row.updatedAt, revision: row.revision,
       lastWatchedAt: DateTime.fromMillisecondsSinceEpoch(mark.at, isUtc: true),
       lastPositionMs: nearEnd ? 0 : position, durationMs: duration,
+      recommendNext: mark.ed && !nearEnd && !row.completed,
     );
   }
 
@@ -439,7 +455,10 @@ class WorkspaceLibraryCoordinator {
     if (_ownedScanner != null) return _ownedScanner;
     final repo = await ensureRepository();
     if (repo == null || _disposed) return null;
-    return _ownedScanner ??= LocalLibraryScanner(repository: repo);
+    return _ownedScanner ??= LocalLibraryScanner(
+      repository: repo,
+      verifyMovedFile: LocalFileMediaSourceProvider.computePartial16MbMd5,
+    );
   }
 
   RemoteMediaSourceAdapter? adapterForEndpoint(MediaSourceEndpoint endpoint) {
@@ -647,6 +666,8 @@ class WorkspaceLibraryCoordinator {
     String episodeKey, {
     Set<SourceItemKey> failedSources = const {},
     SourceItemRef? preferredSource,
+    SourceItemRef? previousSource,
+    bool preferQuality = false,
   }) async {
     final repo = await ensureRepository();
     if (repo == null) return null;
@@ -675,17 +696,22 @@ class WorkspaceLibraryCoordinator {
         for (final ep in endpoints)
           if (!ep.enabled) ep.endpointId,
       };
+      final last = _opened[_openKey(logicalKey)]?.source;
       final candidates = SourceSelectionPolicy(
+        manualSource: preferredSource?.key,
+        lastSource: last == null ? null :
+            sources.where((s) => _sourceDigest(s.key) == last).firstOrNull?.key,
+        previousSource: previousSource,
+        preferQuality: preferQuality,
         identity: engine,
         facts: facts,
         disabledEndpoints: disabledEndpoints,
         failed: failedSources,
       ).candidates(logicalKey, sources);
-      final ordered = _prioritizeCandidate(candidates, preferredSource);
       final preference = await view.resolvedPreference(resolvedId);
       return EpisodePlaybackPlan(
         logicalKey: logicalKey,
-        candidates: ordered,
+        candidates: candidates,
         facts: facts,
         endpointsById: endpointsById,
         series: series,
@@ -908,6 +934,8 @@ class WorkspaceLibraryCoordinator {
         succeeded: result.completed && !result.cancelled,
         cancelled: result.cancelled,
         itemCount: result.scannedFiles,
+        relinked: result.relinkedFiles,
+        review: result.relinkReviewFiles,
         message: result.cancelled
             ? '已取消扫描'
             : result.errorCode ?? (result.completed ? '扫描完成' : '扫描未完成'),
@@ -1178,20 +1206,6 @@ class WorkspaceLibraryCoordinator {
       _catalogRevision.value++;
       _onCatalogMutated?.call(seriesIds);
     }
-  }
-
-  static List<SourceItemRef> _prioritizeCandidate(
-    List<SourceItemRef> candidates,
-    SourceItemRef? preferredSource,
-  ) {
-    if (preferredSource == null || candidates.length <= 1) return candidates;
-    final idx = candidates.indexWhere((c) => c.key == preferredSource.key);
-    if (idx <= 0) return candidates;
-    return List<SourceItemRef>.unmodifiable([
-      candidates[idx],
-      ...candidates.take(idx),
-      ...candidates.skip(idx + 1),
-    ]);
   }
 
   static Future<List<LibraryEpisodeRecord>> _loadProjectedEpisodes(

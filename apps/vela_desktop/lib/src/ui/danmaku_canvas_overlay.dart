@@ -13,6 +13,7 @@ import 'package:vela_core/vela_core.dart';
 import '../danmaku/danmaku_layout_engine.dart';
 import '../danmaku/danmaku_style.dart';
 import '../danmaku/vela_danmaku_pipeline.dart';
+import '../startup/startup_timing.dart';
 import 'appearance_tokens_ext.dart';
 import 'danmaku_inline_action_bar.dart';
 
@@ -1108,7 +1109,15 @@ class _DanmakuPainter extends CustomPainter {
       hasFormattedBurst: pipeline?.hasFormattedBurst,
       displayAreaFraction: style.area,
       maxVisibleLanes: style.lanes,
-      maxScreenDanmaku: style.active,
+      maxScreenDanmaku: style.active == 28
+          ? DanmakuLayoutEngine.balancedLimit(
+              width: size.width, height: size.height, font: baseFont,
+              lineHeight: config.lineHeightScale, area: style.area,
+              top: style.topPadding, lanes: style.lanes,
+              bottom: math.max(config.bottomSafeMarginPx,
+                  style.avoidSubs ? math.max(40.0, size.height * 0.15) : 0.0),
+            )
+          : style.active,
       baseFontSize: baseFont,
       laneHeight: baseFont * config.lineHeightScale,
       lineHeightScale: config.lineHeightScale,
@@ -1220,6 +1229,12 @@ class _DanmakuPainter extends CustomPainter {
       }
 
       _paintComment(canvas, item, sprite, x, item.y);
+      final timing = StartupTimingRecorder.instance;
+      if (timing.awaitingFirstPaint && clampedOpacity > 0 &&
+          x < canvasWidth && x + item.width > 0) {
+        timing.awaitingFirstPaint = false;
+        timing.milestone('firstPaint', mediaMs: now.inMilliseconds);
+      }
       item.lastPaintedFrame = frameSeq;
       item.paintedLeft = clippedLeft;
       item.paintedTop = clippedTop;

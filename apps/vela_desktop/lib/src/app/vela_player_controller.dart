@@ -772,6 +772,7 @@ class VelaPlayerController extends ChangeNotifier {
     Duration duration = const Duration(milliseconds: 2800),
     String? actionLabel,
     VoidCallback? onAction,
+    List<({String label, VoidCallback onPressed})> actions = const [],
   }) {
     if (_disposed) return;
     _statusMessage =
@@ -784,6 +785,7 @@ class VelaPlayerController extends ChangeNotifier {
       duration: duration,
       actionLabel: actionLabel,
       onAction: onAction,
+      actions: actions,
     );
   }
 
@@ -838,8 +840,11 @@ class VelaPlayerController extends ChangeNotifier {
 
   Future<MultiSourcePlaybackResult> openSeriesAction(String seriesCanonicalId, {bool? isMovie, bool showToast = true}) =>
       multiSourcePlayback.openSeriesAction(seriesCanonicalId, isMovie: isMovie, showToast: showToast);
-  Future<MultiSourcePlaybackResult> openLogicalEpisode(LogicalEpisodeKey episode, {int? startPositionMs, SourceItemRef? preferredSource, bool showToast = true}) =>
-      multiSourcePlayback.openLogicalEpisode(episode, startPositionMs: startPositionMs, preferredSource: preferredSource, showToast: showToast);
+  Future<MultiSourcePlaybackResult> openLogicalEpisode(LogicalEpisodeKey episode, {
+    int? startPositionMs, SourceItemRef? preferredSource, bool showToast = true,
+    ({int positionMs, DateTime at})? legacyBookmark,
+  }) => multiSourcePlayback.openLogicalEpisode(episode, startPositionMs: startPositionMs,
+      preferredSource: preferredSource, showToast: showToast, legacyBookmark: legacyBookmark);
   Future<MultiSourcePlaybackResult> switchEpisodeSource(SourceItemRef source, {bool showToast = true}) =>
       multiSourcePlayback.switchActiveSource(source, showToast: showToast);
   Future<void> saveSeriesPreference(String id, SeriesPreference? pref) =>
@@ -1041,6 +1046,7 @@ class VelaPlayerController extends ChangeNotifier {
     final pipeline = danmakuPipeline;
     if (pipeline is VelaDanmakuPipeline) pipeline.markPlaybackSeek();
     _events.syncClock(pos);
+    _policy.resetDropWindow();
     await playerBackend.seek(pos, exact: exact);
   }
 

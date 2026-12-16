@@ -8,6 +8,7 @@ import '../config/vela_runtime_config.dart';
 import '../danmaku/vela_danmaku_pipeline.dart';
 import '../playback/libmpv_plan_b_player_backend.dart';
 import '../startup/startup_env_probe.dart';
+import '../startup/session_events.dart';
 import 'app_version.dart';
 import 'audio_coordinator.dart';
 import 'enhancement_coordinator.dart';
@@ -102,6 +103,7 @@ class PlaybackEventCoordinator {
   void publish(PlaybackState state) {
     resetCompletion();
     _playbackState = state;
+    _resetDropSampling();
     _playbackPositionNotifier.value = state;
   }
 
@@ -115,10 +117,38 @@ class PlaybackEventCoordinator {
     );
   }
 
+  bool _statsVisible = false;
+  bool _sampling = false;
+
   void observeTelemetry(bool observed) {
+    _statsVisible = observed;
+    _syncTelemetryDemand();
+  }
+
+  void _resetDropSampling() {
+    SessionEvents.active(enhancementCoordinator.activeSlot, enhancementCoordinator.activeSlotSpec);
+    _lastDrops = null;
+    policy.resetDropWindow();
+    _syncTelemetryDemand();
+  }
+
+  (int, int)? _lastDrops;
+  final _sinceSample = Stopwatch();
+
+  void _recordDownload() =>
+      SessionEvents.download(enhancementCoordinator.downloadStateNotifier.value);
+
+  void _recordFilter() =>
+      SessionEvents.filter(enhancementCoordinator.filterFailedNotifier.value);
+
+  void _syncTelemetryDemand() {
+    if (_disposed) return;
     final backend = playerBackend;
-    if (!_disposed && backend is PlaybackTelemetryControl) {
-      backend.setTelemetryObserved(observed);
+    final needed = _statsVisible ||
+        (_playbackState.isPlaying && policy.needsDropSamples);
+    if (_sampling != needed && backend is PlaybackTelemetryControl) {
+      _sampling = needed;
+      backend.setTelemetryObserved(needed);
     }
   }
 
@@ -159,6 +189,9 @@ class PlaybackEventCoordinator {
   void attach() {
     if (_attached || _disposed) return;
     _attached = true;
+    enhancementCoordinator.activeSlotNotifier.addListener(_resetDropSampling);
+    enhancementCoordinator.downloadStateNotifier.addListener(_recordDownload);
+    enhancementCoordinator.filterFailedNotifier.addListener(_recordFilter);
     _subs.add(
       playerBackend.stateStream.listen((state) {
         if (_disposed) return;
@@ -187,6 +220,11 @@ class PlaybackEventCoordinator {
                 ? state.copyWith(status: PlaybackStatus.completed)
                 : state;
         _playbackState = effectiveState;
+        if (prev.status != effectiveState.status ||
+            prev.currentUri != effectiveState.currentUri ||
+            prev.rate != effectiveState.rate) {
+          _resetDropSampling();
+        }
         systemWatchAidsCoordinator.onPlaybackActiveChanged(
           effectiveState.isPlaying && matches,
         );
@@ -259,8 +297,15 @@ class PlaybackEventCoordinator {
       playerBackend.telemetryStream.listen((t) {
         if (_disposed) return;
         _telemetry = t;
+        final drops = (t.frameDropCount, t.decoderFrameDropCount);
+        if (_lastDrops == null || (_lastDrops != drops && _sinceSample.elapsedMilliseconds >= 2000)) {
+          SessionEvents.sample(t);
+          _lastDrops = drops;
+          _sinceSample..reset()..start();
+        }
         _telemetryNotifier.value = t;
         policy.maybeWarnSpeedDrops(t);
+        _syncTelemetryDemand();
       }),
     );
 
@@ -380,6 +425,13 @@ class PlaybackEventCoordinator {
   void dispose() {
     if (_disposed) return;
     _disposed = true;
+    enhancementCoordinator.activeSlotNotifier.removeListener(_resetDropSampling);
+    enhancementCoordinator.downloadStateNotifier.removeListener(_recordDownload);
+    enhancementCoordinator.filterFailedNotifier.removeListener(_recordFilter);
+    final backend = playerBackend;
+    if (_sampling && backend is PlaybackTelemetryControl) {
+      backend.setTelemetryObserved(false);
+    }
     for (final sub in _subs) {
       unawaited(sub.cancel());
     }

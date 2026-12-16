@@ -1,3 +1,4 @@
+import '../playback/chapter_model.dart';
 import '../playback/player_backend.dart';
 import 'library_records.dart';
 
@@ -17,8 +18,27 @@ abstract final class EffectiveWatchPolicy {
     required int durationMs,
     bool inCredits = false,
     bool eof = false,
-  }) => eof || inCredits ||
-      (durationMs > 0 && positionMs >= durationMs - durationMs ~/ 10);
+  }) => eof || (durationMs > 0 && positionMs >= durationMs);
+
+  /// Only a terminal, plausibly timed ED can advance the home card.
+  /// Any chapter after it, including an unlabelled scene, keeps this episode.
+  static bool recommendNext({
+    required List<MediaChapter> chapters,
+    required int positionMs,
+    required int durationMs,
+  }) {
+    if (durationMs < 300000 || durationMs > 3600000 || chapters.isEmpty) {
+      return false;
+    }
+    final ed = chapters.last;
+    final start = ed.start.inMilliseconds;
+    return ed.kind == ChapterSegmentKind.ending &&
+        start * 4 >= durationMs * 3 &&
+        durationMs - start >= 15000 &&
+        durationMs - start <= 180000 &&
+        (ed.end == null || ed.end!.inMilliseconds >= durationMs) &&
+        positionMs >= start && positionMs < durationMs;
+  }
 }
 
 /// One tracker per logical episode and viewing session. Feed a monotonic clock

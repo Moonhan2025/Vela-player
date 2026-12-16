@@ -1,12 +1,103 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 300" width="1280" height="300">
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 300" width="1280" height="300">
   <title>Vela</title>
   <polyline fill="none" stroke="#7CC4D4" stroke-opacity="0.07" stroke-width="1.5" stroke-linejoin="round" points="0,268 80,264 160,266 220,258 280,262 340,250 400,256 460,244 520,252 580,236 620,248 680,240 740,254 800,246 860,258 920,232 960,250 1020,258 1080,252 1140,262 1200,260 1280,266"/>
   <g transform="translate(-12 0)">
-    <g transform="translate(397 88) scale(0.58) translate(-58 -28)">
-      <rect x="58" y="28" width="10" height="200" rx="5" fill="#E8ECF2"/>
-      <path fill="#E8ECF2" fill-rule="evenodd" d="M80 40 Q176 70 216 140 Q150 168 80 216 Z M124 96 H162 A4 4 0 0 1 162 104 H124 A4 4 0 0 1 124 96 Z M104 122 H188 A4 4 0 0 1 188 130 H104 A4 4 0 0 1 104 122 Z M144 148 H160 A4 4 0 0 1 160 156 H144 A4 4 0 0 1 144 148 Z"/>
-      <path fill="none" stroke="#E8ECF2" stroke-width="8" stroke-linejoin="round" d="M80 40 Q176 70 216 140 Q150 168 80 216 Z"/>
-      <path fill="none" stroke="#7CC4D4" stroke-width="4" stroke-linecap="round" d="M220 126 H240"/>
+    <g transform="translate(371 73) scale(.148)">
+      <!-- デネブ、アルタイル、ベガ。ここは帆座。 -->
+      <defs>
+        <rect id="tile" x="27" y="27" width="946" height="946" rx="262"/>
+        <linearGradient id="glass" x2="1" y2="1">
+          <stop stop-color="#172b41"/><stop offset=".32" stop-color="#101623"/>
+          <stop offset=".67" stop-color="#131423"/><stop offset="1" stop-color="#38203d"/>
+        </linearGradient>
+        <radialGradient id="sea" cx="0" cy="1" r=".54">
+          <stop stop-color="#18dffa" stop-opacity=".58"/><stop offset="1" stop-color="#0f88b9" stop-opacity="0"/>
+        </radialGradient>
+        <radialGradient id="rose" cx=".94" cy="1.09" r=".52">
+          <stop stop-color="#ff747d"/><stop offset=".33" stop-color="#ed448f" stop-opacity=".46"/>
+          <stop offset="1" stop-color="#ad4989" stop-opacity="0"/>
+        </radialGradient>
+        <radialGradient id="iris" cx=".92" cy="-.19" r=".56">
+          <stop stop-color="#ad77ff" stop-opacity=".58"/><stop offset="1" stop-color="#4d2986" stop-opacity="0"/>
+        </radialGradient>
+        <radialGradient id="horizon" cx=".5" cy="1.2" r=".45">
+          <stop stop-color="#6884c9" stop-opacity=".45"/><stop offset="1" stop-color="#6682c8" stop-opacity="0"/>
+        </radialGradient>
+        <linearGradient id="rim" x1=".04" y1=".25" x2="1" y2=".74">
+          <stop stop-color="#427caa"/><stop offset=".13" stop-color="#62efff"/>
+          <stop offset=".32" stop-color="#497ebc"/><stop offset=".57" stop-color="#777de2"/>
+          <stop offset=".81" stop-color="#b488e5"/><stop offset=".94" stop-color="#ff8dc5"/>
+          <stop offset="1" stop-color="#ffdab3"/>
+        </linearGradient>
+        <radialGradient id="shade">
+          <stop stop-color="#06091b" stop-opacity=".8"/><stop offset="1" stop-color="#06091b" stop-opacity="0"/>
+        </radialGradient>
+        <!-- Two curved panels meet at the fold. The trailing edge is concave. -->
+        <path id="sail" d="M278 177 C309 169 355 183 397 201 C527 258 739 375 805 447 C863 509 831 536 741 591 C611 681 352 845 237 829 C205 824 224 782 243 741 C334 540 355 369 274 220 Q253 184 278 177Z"/>
+        <path id="face" d="M278 177 C309 169 355 183 397 201 C527 258 739 375 805 447 C863 509 831 536 741 591 C611 681 352 845 237 829 C305 825 421 630 431 479 C445 313 342 187 278 177Z"/>
+        <clipPath id="inside"><use xlink:href="#tile"/></clipPath>
+        <clipPath id="hem"><use xlink:href="#sail"/></clipPath>
+        <clipPath id="seam"><use xlink:href="#face"/></clipPath>
+        <filter id="bloom" color-interpolation-filters="sRGB">
+          <feGaussianBlur stdDeviation="14"/>
+        </filter>
+        <linearGradient id="back" x1=".34" y1=".02" x2=".62" y2="1">
+          <stop stop-color="#ffffff"/><stop offset=".18" stop-color="#a9b8d1"/>
+          <stop offset=".43" stop-color="#d6dfef"/><stop offset=".65" stop-color="#97a4be"/>
+          <stop offset=".9" stop-color="#cbd9eb"/><stop offset="1" stop-color="#ffffff"/>
+        </linearGradient>
+        <radialGradient id="fold" cx=".34" cy=".42" r=".31">
+          <stop stop-color="#56607e" stop-opacity=".71"/><stop offset="1" stop-color="#8593ac" stop-opacity="0"/>
+        </radialGradient>
+        <linearGradient id="frost" x1=".28" y1="0" x2=".67" y2=".88">
+          <stop stop-color="#ffffff"/><stop offset=".23" stop-color="#e9edfc"/>
+          <stop offset=".46" stop-color="#dae3f4"/><stop offset=".72" stop-color="#c2c1d2"/>
+          <stop offset=".87" stop-color="#ddd0de"/><stop offset="1" stop-color="#c6cede"/>
+        </linearGradient>
+        <radialGradient id="sheen" cx=".19" cy=".54" r=".55">
+          <stop stop-color="#ffffff" stop-opacity=".7"/><stop offset=".6" stop-color="#ffffff" stop-opacity=".12"/>
+          <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+        </radialGradient>
+        <linearGradient id="cyan">
+          <stop stop-color="#62d9fe" stop-opacity="0"/><stop offset=".12" stop-color="#69ddff" stop-opacity=".13"/>
+          <stop offset=".34" stop-color="#7ee4ff"/><stop offset="1" stop-color="#6bd1ef"/>
+        </linearGradient>
+        <linearGradient id="white">
+          <stop stop-color="#ebeefd" stop-opacity="0"/><stop offset=".31" stop-color="#f2f5ff" stop-opacity=".91"/>
+          <stop offset="1" stop-color="#fff"/>
+        </linearGradient>
+        <linearGradient id="pink">
+          <stop stop-color="#ff84c9" stop-opacity="0"/><stop offset=".29" stop-color="#ff75b2"/>
+          <stop offset="1" stop-color="#ff619e"/>
+        </linearGradient>
+      </defs>
+      <!-- Glass -->
+      <use xlink:href="#tile" fill="url(#glass)"/>
+      <use xlink:href="#tile" fill="url(#sea)"/>
+      <use xlink:href="#tile" fill="url(#rose)"/>
+      <use xlink:href="#tile" fill="url(#iris)"/>
+      <use xlink:href="#tile" fill="url(#horizon)"/>
+      <g clip-path="url(#inside)">
+        <use xlink:href="#tile" fill="none" stroke="url(#rim)" stroke-width="12" opacity=".4" filter="url(#bloom)"/>
+      </g>
+      <use xlink:href="#tile" fill="none" stroke="url(#rim)" stroke-width="4.5"/>
+      <ellipse cx="512" cy="535" rx="439" ry="427" fill="url(#shade)"/>
+      <!-- Sail -->
+      <use xlink:href="#sail" fill="url(#back)" fill-opacity=".94"/>
+      <use xlink:href="#sail" fill="url(#fold)"/>
+      <g clip-path="url(#hem)">
+        <use xlink:href="#sail" fill="none" stroke="#ecf5ff" stroke-width="25" opacity=".42" filter="url(#bloom)"/>
+      </g>
+      <rect x="85" y="373" width="824" height="32" rx="16" fill="url(#cyan)" opacity=".9"/>
+      <rect x="107" y="584" width="724" height="33" rx="16.5" fill="url(#pink)"/>
+      <use xlink:href="#face" fill="url(#frost)" fill-opacity=".74"/>
+      <use xlink:href="#face" fill="url(#sheen)"/>
+      <g clip-path="url(#seam)">
+        <use xlink:href="#face" fill="none" stroke="#fff" stroke-width="24" opacity=".8" filter="url(#bloom)"/>
+      </g>
+      <use xlink:href="#face" fill="none" stroke="#fff" stroke-opacity=".83" stroke-width="2"/>
+      <rect x="205" y="473" width="552" height="32" rx="16" fill="url(#white)" opacity=".81"/>
+      <use xlink:href="#sail" fill="none" stroke="#fff" stroke-opacity=".63" stroke-width="2"/>
     </g>
     <g fill="none" stroke="#E8ECF2" stroke-width="14" stroke-linecap="round" stroke-linejoin="round">
       <path d="M555 96 L597 200 L639 96"/>

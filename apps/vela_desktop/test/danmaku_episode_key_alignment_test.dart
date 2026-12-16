@@ -4,7 +4,7 @@
 //    manual rename must still refresh the UI when the raw path was never
 //    primed under that key.
 //  * Major 2 — phase 2 must merge the remote pool exactly once, and the
-//    automatic manual-search prompt is only allowed when a sidecar is both
+//    manual-search offer is only allowed when a sidecar is both
 //    configured and actually reachable (launcher missing / cold start that never
 //    listened must stay silent).
 //
@@ -203,7 +203,7 @@ void main() {
           reason: 'an unconfigured sidecar must never pop the search dialog');
     });
 
-    test('an empty but configured sidecar still earns the automatic prompt',
+    test('manual search offer expires on episode or source change',
         () async {
       final pipeline = _StubPipeline(
         userDanmakuDir: p.join(tempDir.path, 'user-danmaku'),
@@ -214,11 +214,37 @@ void main() {
       addTearDown(controller.dispose);
       await controller.initialize();
 
-      await controller.openMediaItem(_item, showToast: false);
-      await _waitFor(() => controller.danmakuSearchPromptVersion == 1);
+      Future<VelaToastMessage> offerFor(MediaItem item) async {
+        final previousId = controller.activeToast?.id;
+        await controller.openMediaItem(item, showToast: false);
+        await _waitFor(() =>
+            controller.activeToast?.id != previousId &&
+            controller.activeToast?.title == '未自动匹配到弹幕');
+        expect(controller.danmakuSearchPromptVersion, 0);
+        return controller.activeToast!;
+      }
+
+      MediaItem secondEpisode(String locator) => MediaItem(
+        id: 'ep2',
+        providerId: _item.providerId,
+        kind: _item.kind,
+        displayTitle: 'Frieren - 02',
+        locator: locator,
+      );
+
+      final first = await offerFor(_item);
+      final second = await offerFor(secondEpisode('Frieren - 02.mkv'));
+      first.onAction!();
+      expect(controller.danmakuSearchPromptVersion, 0);
+      final changed = await offerFor(secondEpisode('Frieren - 02.mp4'));
+      second.onAction!();
+      expect(controller.danmakuSearchPromptVersion, 0);
 
       expect(pipeline.applyRemoteCalls, 0);
-      expect(controller.lastSearchPromptAuto, isTrue);
+      changed.onAction!();
+      changed.onAction!();
+      expect(controller.danmakuSearchPromptVersion, 1);
+      expect(controller.lastSearchPromptAuto, isFalse);
     });
 
     test('a configured but unreachable sidecar never opens the search prompt',

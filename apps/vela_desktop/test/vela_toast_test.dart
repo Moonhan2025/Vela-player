@@ -38,6 +38,25 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('load warning exposes all choices and consumes only the first tap', (tester) async {
+    final calls = <String>[];
+    await show(tester, VelaToastMessage(
+      id: 10,
+      title: '画质增强持续掉帧',
+      subtitle: '选择较低负载的画质，或保持当前设置',
+      actions: [
+        for (final label in ['仅超分', '仅补帧', '保持当前'])
+          (label: label, onPressed: () => calls.add(label)),
+      ],
+    ));
+    expect(find.byType(TextButton), findsNWidgets(3));
+    await tester.tap(find.text('仅补帧'));
+    await tester.tap(find.text('仅超分'), warnIfMissed: false);
+    await tester.pumpAndSettle();
+    expect(calls, ['仅补帧']);
+    expect(find.byType(TextButton), findsNothing);
+  });
+
   testWidgets('rapid action taps fire once and immediately reverse the toast', (tester) async {
     var calls = 0;
     await show(tester, VelaToastMessage(id: 1, title: '截图已保存',

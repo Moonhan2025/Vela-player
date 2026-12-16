@@ -57,6 +57,28 @@ class ResolvedProxy {
   bool get isDirect =>
       source == ProxyResolutionSource.direct || proxyUri == null;
 
+  /// Register credentials on the proxy endpoint only. Dart omits proxy
+  /// authorization on direct connections and requests inside a TLS tunnel.
+  void configureClient(HttpClient client) {
+    client.findProxy = findProxyString;
+    final uri = proxyUri;
+    if (uri == null || uri.userInfo.isEmpty) return;
+    final colon = uri.userInfo.indexOf(':');
+    final user = colon >= 0
+        ? Uri.decodeComponent(uri.userInfo.substring(0, colon))
+        : Uri.decodeComponent(uri.userInfo);
+    final pass = colon >= 0
+        ? Uri.decodeComponent(uri.userInfo.substring(colon + 1))
+        : '';
+    final port = uri.hasPort ? uri.port : (uri.scheme == 'https' ? 443 : 80);
+    client.addProxyCredentials(
+      uri.host,
+      port,
+      '',
+      HttpClientBasicCredentials(user, pass),
+    );
+  }
+
   /// Returns `DIRECT` or `PROXY host:port` compatible with `HttpClient.findProxy`.
   String findProxyString(Uri targetUri) {
     final uri = proxyUri;

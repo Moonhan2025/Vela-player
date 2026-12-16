@@ -81,6 +81,19 @@ class DanmakuLayoutEngine {
         (_maxItemLifetimeSec * Duration.microsecondsPerSecond).ceil();
   }
 
+  /// Default only. Bound simultaneous comments by usable lanes and glyphs
+  /// per row. Collision checks and self-comment priority still apply.
+  static int balancedLimit({
+    required double width, required double height, required double font,
+    required double lineHeight, required double area, required int lanes,
+    required double top, required double bottom,
+  }) {
+    final available = math.max(0.0, height - top - bottom);
+    final rows = (available * area / math.max(1.0, font * lineHeight)).floor();
+    final capacity = math.min(rows, lanes) * width / math.max(1.0, font * 16);
+    return capacity.round().clamp(4, 28);
+  }
+
   static const defaultScrollDuration = Duration(seconds: 12);
   static const defaultFixedDuration = Duration(seconds: 5);
 

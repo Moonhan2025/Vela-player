@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -13,6 +14,7 @@ import 'package:vela_desktop/src/app/app_settings_store.dart';
 import 'package:vela_desktop/src/app/appearance_store.dart';
 import 'package:vela_desktop/src/app/vela_player_controller.dart';
 import 'package:vela_desktop/src/config/vela_data_dir.dart';
+import 'package:vela_desktop/src/media/bangumi_poster_catalog.dart';
 import 'package:vela_desktop/src/media/bangumi_search_client.dart';
 import 'package:vela_desktop/src/media/local_file_media_source_provider.dart';
 import 'package:vela_desktop/src/media/local_library/local_library.dart';
@@ -495,6 +497,103 @@ void main() {
     await h.repo.readM4Snapshot((v) async {
       expect((await v.querySeries(LibrarySeriesQuery(search: 'Another Alias'))).items, hasLength(1));
     });
+  });
+
+  test('scanned unplayed TV episode uses only fixed catalog and public subject ID when offline', () async {
+    final search = _FakeBangumiSearchClient((_) async => throw const HttpException('offline'));
+    final image = await _encodeSolidPngBytes(400, 600, const ui.Color(0xff005588));
+    final catalog = utf8.encode('{"items":[{"title":"Chobits","type":"tv","sites":[{"site":"bangumi","id":"12"}]}]}');
+    final routes = <String>[];
+    final h = await createHarness(searchClient: search, coverHttpClient: MockClient((r) async {
+      routes.add(r.url.toString());
+      expect(r.followRedirects, isFalse);
+      if (r.url.host == 'cdn.jsdelivr.net') return http.Response.bytes(catalog, 200);
+      if (r.url.host == 'bangumi.tv') {
+        return http.Response('<a href="/subject/12" property="v:itemreviewed">Chobits</a>'
+            '<a href="//lain.bgm.tv/pic/cover/l/c2/0a/12_a.jpg">', 200);
+      }
+      return http.Response.bytes(image, 200);
+    }));
+    addTearDown(() async {
+      h.shell.dispose();
+      h.controller.dispose();
+      await h.repo.close();
+    });
+    h.thumbCache.overridePosterCatalog(BangumiPosterCatalog.fixture(sha256.convert(catalog).toString()));
+    final now = DateTime.utc(2026);
+    final path = p.join(tempRoot.path, 'private', 'Chobits EP01.mkv');
+    await h.repo.catalogTransaction((tx) async {
+      await tx.putEndpoint(MediaSourceEndpoint(endpointId: 'local', displayName: 'local',
+          kind: MediaSourceKind.localFile, protocol: MediaSourceProtocol.localDirectory,
+          baseUri: Uri.directory(tempRoot.path)));
+      await tx.putSeries(LibrarySeriesRecord(canonicalId: 'chobits', displayTitle: 'Chobits',
+          createdAt: now, updatedAt: now));
+      await tx.putEpisode(LibraryEpisodeRecord(seriesCanonicalId: 'chobits', episodeKey: 's01e01',
+          seasonNumber: 1, episodeNumber: 1, title: 'Chobits', lastPositionMs: 0,
+          durationMs: 1440000, updatedAt: now));
+      await tx.putSourceItem(SourceItemRef(endpointId: 'local', providerItemId: 'one',
+          kind: MediaSourceKind.localFile, locator: path, seriesCanonicalId: 'chobits',
+          episodeKey: 's01e01'));
+    });
+    await h.shell.refresh();
+    h.shell.markSeriesVisible(['chobits']);
+    await _pumpUntil(() => !h.shell.hasPendingMedia);
+    expect(routes, [
+      'https://cdn.jsdelivr.net/npm/bangumi-data@0.3.240/dist/data.json',
+      'https://bangumi.tv/subject/12',
+      'https://lain.bgm.tv/pic/cover/l/c2/0a/12_a.jpg',
+    ]);
+    expect(h.shell.libraryItems.single.posterFile, isNotNull);
+    expect(h.historyStore.entries, isEmpty);
+    final row = await h.repo.readM4Snapshot((v) async => (await v.series()).single);
+    expect(row.externalIds['bangumi'], isNull);
+    expect(row.coverUri, isNull);
+  });
+
+  test('offline Bangumi search shows same-episode art without writing subject metadata', () async {
+    final search = _FakeBangumiSearchClient((_) async => throw const HttpException('offline'));
+    final bytes = await _encodeSolidPngBytes(400, 600, const ui.Color(0xff005588));
+    const url = 'https://assets.anixplayer.net/image/poster/medium/3-00000000000000000000000000000000.jpg';
+    final h = await createHarness(searchClient: search, coverHttpClient: MockClient((r) async {
+      expect(r.url.toString(), url);
+      return http.Response.bytes(bytes, 200);
+    }));
+    addTearDown(() async {
+      h.shell.dispose();
+      h.controller.dispose();
+      await h.repo.close();
+    });
+    final now = DateTime.utc(2026);
+    final path = p.join(tempRoot.path, 'S2', 'Unknown Show 01.mkv');
+    await h.repo.catalogTransaction((tx) async {
+      await tx.putEndpoint(MediaSourceEndpoint(endpointId: 'local', displayName: 'local',
+          kind: MediaSourceKind.localFile, protocol: MediaSourceProtocol.localDirectory,
+          baseUri: Uri.directory(tempRoot.path)));
+      await tx.putSeries(LibrarySeriesRecord(canonicalId: 'blue', displayTitle: '碧蓝之海',
+          createdAt: now, updatedAt: now));
+      await tx.putEpisode(LibraryEpisodeRecord(seriesCanonicalId: 'blue', episodeKey: 's02e01',
+          seasonNumber: 2, episodeNumber: 1, title: 'Unknown Show', lastPositionMs: 90000,
+          durationMs: 1440000, lastWatchedAt: now, updatedAt: now));
+      await tx.putSourceItem(SourceItemRef(endpointId: 'local', providerItemId: 'one',
+          kind: MediaSourceKind.localFile, locator: path, seriesCanonicalId: 'blue',
+          episodeKey: 's02e01'));
+    });
+    await h.historyStore.upsert(RecentWatchEntry(locator: path, displayTitle: 'Unknown Show',
+        episodeKey: 's02e01', lastPosition: const Duration(seconds: 90),
+        duration: const Duration(minutes: 24), lastOpenedAt: now,
+        seriesKey: 'blue'));
+    await h.shell.refresh();
+    h.shell.markSeriesVisible(['blue']);
+    await _pumpUntil(() => !h.shell.hasPendingMedia);
+    expect(search.queries, isNotEmpty);
+    expect(h.shell.libraryItems.single.posterFile, isNull);
+    h.thumbCache.rememberMatchedPoster(h.historyStore.findByLocator(path)!, url);
+    h.shell.resumeHomeMedia();
+    await _pumpUntil(() => !h.shell.hasPendingMedia);
+    expect(h.shell.libraryItems.single.posterFile, isNotNull);
+    final row = await h.repo.readM4Snapshot((v) async => (await v.series()).single);
+    expect(row.externalIds['bangumi'], isNull);
+    expect(row.coverUri, isNull);
   });
 
   test('W4 series fallback retains episode season and skips old warning thumbnail', () async {

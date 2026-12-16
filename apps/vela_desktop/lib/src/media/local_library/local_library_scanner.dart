@@ -49,6 +49,8 @@ final class LocalScanResult {
     this.addedOrUpdatedFiles = 0,
     this.skippedUnchangedFiles = 0,
     this.markedMissingFiles = 0,
+    this.relinkedFiles = 0,
+    this.relinkReviewFiles = 0,
     this.affectedSeriesIds = const [],
     this.errorCode,
   });
@@ -62,6 +64,8 @@ final class LocalScanResult {
   final int addedOrUpdatedFiles;
   final int skippedUnchangedFiles;
   final int markedMissingFiles;
+  final int relinkedFiles;
+  final int relinkReviewFiles;
   final List<String> affectedSeriesIds;
   final String? errorCode;
 }
@@ -69,6 +73,73 @@ final class LocalScanResult {
 // Throwing inside a catalog transaction rolls back its uncommitted writes.
 final class _ScanCancelled implements Exception {
   const _ScanCancelled();
+}
+
+typedef _MoveCandidate = ({
+  SourceItemRef source,
+  SourceItemFacts facts,
+  LibraryWatchRecord watch,
+  RecentWatchEntry entry,
+});
+
+// A size match only bounds the search. It never proves an identity. Collect
+// these once, lazily, when a scan actually discovers a previously unseen path.
+Future<Map<int, List<_MoveCandidate>>> _moveCandidates(
+  LibraryCatalogSnapshot view,
+) async {
+  final roots = <String, String>{
+    for (final endpoint in await view.endpoints())
+      if (endpoint.enabled) endpoint.endpointId: ?endpointRootPath(endpoint),
+  };
+  final byPath = <String, List<LibraryWatchRecord>>{};
+  for (final row in await view.watchHistory()) {
+    final path = row.locator;
+    if (path == null || !p.isAbsolute(path) ||
+        path.replaceAll('\\', '/').startsWith('//')) {
+      continue;
+    }
+    (byPath[localPathKey(path)] ??= []).add(row);
+  }
+  if (byPath.isEmpty) return {};
+  final sources = (await view.sourceItems()).where((s) =>
+      s.kind == MediaSourceKind.localFile && s.locator != null &&
+      s.seriesCanonicalId != null && s.episodeKey != null &&
+      byPath.containsKey(localPathKey(s.locator!))).toList();
+  final facts = await view.factsForKeys(sources.map((s) => s.key));
+  final result = <int, List<_MoveCandidate>>{};
+  for (final source in sources) {
+    final fact = facts[source.key];
+    final root = roots[source.endpointId];
+    if (root == null ||
+        !isSameOrSubPathKey(localPathKey(source.locator!), localPathKey(root))) {
+      continue;
+    }
+    if (fact == null || (fact.fileSizeBytes ?? 0) <= 0) continue;
+    for (final watch in byPath[localPathKey(source.locator!)]!) {
+      final entry = RecentWatchEntry.fromJson(watch.toHistoryRow());
+      if (entry == null ||
+          !RegExp(r'^[0-9a-fA-F]{32}$').hasMatch(entry.partialHash16Mb ?? '')) {
+        continue;
+      }
+      (result[fact.fileSizeBytes!] ??= []).add((
+        source: source, facts: fact, watch: watch, entry: entry,
+      ));
+    }
+  }
+  return result;
+}
+
+bool _conflictingMove(_MoveCandidate prior, _ScannedFileDto next) {
+  final (:source, :facts, :watch, :entry) = prior;
+  bool conflicts(Object? a, Object? b) => a != null && b != null && a != b;
+  return next.isSpecial || source.episodeKey!.startsWith('sp_') ||
+      conflicts(watch.sourceKey, source.key) ||
+      conflicts(watch.seriesCanonicalId, source.seriesCanonicalId) ||
+      conflicts(facts.seasonNumber, next.seasonNumber) ||
+      conflicts(facts.episodeNumber, next.episodeNumber) ||
+      conflicts(entry.episodeNumber, next.episodeNumber) ||
+      conflicts(entry.episodeNumber, facts.episodeNumber) ||
+      facts.modifiedAt?.isAfter(watch.lastOpenedAt) == true;
 }
 
 /// Resident background-Isolate incremental scanner for local multi-directory
@@ -79,7 +150,8 @@ final class _ScanCancelled implements Exception {
 /// - Full recursive traversal (no 500-file or depth-2 limits).
 /// - `followLinks: false` plus canonical path cycle guard (never follows
 ///   Windows NTFS Junctions or symlinks).
-/// - Zero 16 MiB partial hashing and zero video content reads during scan.
+/// - Discovery never reads video content. Optional move confirmation is
+///   bounded to four new candidates with prior playback evidence per scan.
 /// - Deterministic overlapping-root deduplication without false `missing` marks.
 /// - Allowlisted metadata writes only via `LibraryCatalogTransaction`.
 class LocalLibraryScanner {
@@ -88,6 +160,7 @@ class LocalLibraryScanner {
     int batchSize = 100,
     Set<String>? supportedExtensions,
     this.workerBatchDelay,
+    this.verifyMovedFile,
   }) : assert(batchSize > 0),
        _batchSize = batchSize,
        _extensions = Set<String>.unmodifiable(
@@ -99,6 +172,7 @@ class LocalLibraryScanner {
   final int _batchSize;
   final Set<String> _extensions;
   final Duration? workerBatchDelay;
+  final Future<String?> Function(String path)? verifyMovedFile;
 
   final _progressNotifier = ValueNotifier<LocalLibraryScanProgress>(
     const LocalLibraryScanProgress(),
@@ -321,6 +395,11 @@ class LocalLibraryScanner {
       for (final ref in snapshotState.existingRefs) ref.providerItemId: ref,
     };
     final existingFacts = snapshotState.existingFacts;
+    final knownEpisodes = {
+      for (final ref in existingById.values)
+        if (ref.seriesCanonicalId != null && ref.episodeKey != null)
+          (ref.seriesCanonicalId, ref.episodeKey),
+    };
     final knownSeriesIds = snapshotState.existingSeriesIds;
     final identityEngine = snapshotState.identityEngine;
 
@@ -368,6 +447,11 @@ class LocalLibraryScanner {
     var addedOrUpdated = 0;
     var skippedUnchanged = 0;
     var markedMissing = 0;
+    var relinkedFiles = 0;
+    var relinkReviewFiles = 0;
+    var remainingChecks = 4;
+    final stillPresent = <SourceItemKey>{};
+    Map<int, List<_MoveCandidate>>? moveCandidates;
     var batchCount = 0;
     var cancelled = false;
     var rootUnavailable = false;
@@ -410,10 +494,82 @@ class LocalLibraryScanner {
             if (event.entries.isEmpty) continue;
             final batchAffected = <String>{};
             var batchSkipped = 0;
+            final matches = <String, _MoveCandidate>{};
+            final review = <String>{};
+            final verify = verifyMovedFile;
+            if (verify != null) {
+              for (final dto in event.entries) {
+                final known = existingById[dto.providerItemId];
+                if (known != null) {
+                  final previousBytes = existingFacts[known.key]?.fileSizeBytes;
+                  if (previousBytes != null && previousBytes != dto.sizeBytes) {
+                    review.add(dto.providerItemId);
+                  }
+                  continue;
+                }
+                // A second edition may have a different cut. Keep the catalog
+                // episode intact and never infer a timeline from its filename.
+                if (knownEpisodes.contains((dto.seriesCanonicalId, dto.episodeKey))) {
+                  review.add(dto.providerItemId);
+                }
+                moveCandidates ??= await repository.readCatalogSnapshot(_moveCandidates);
+                final possible = moveCandidates?[dto.sizeBytes];
+                if (possible == null) continue;
+                if (possible.length != 1 || remainingChecks == 0) {
+                  review.add(dto.providerItemId);
+                  continue;
+                }
+                final prior = possible.single;
+                final old = prior.source;
+                if (stillPresent.contains(old.key)) continue;
+                if (old.endpointId == endpoint.endpointId &&
+                    seenProviderItemIds.contains(old.providerItemId)) {
+                  continue;
+                }
+                if (_conflictingMove(prior, dto)) {
+                  review.add(dto.providerItemId);
+                  continue;
+                }
+                checkCancelled();
+                // Never wait on file I/O with a catalog transaction held.
+                try {
+                  if (await FileSystemEntity.type(old.locator!, followLinks: false) !=
+                      FileSystemEntityType.notFound) {
+                    stillPresent.add(old.key);
+                    continue;
+                  }
+                  if (await FileSystemEntity.type(dto.locator, followLinks: false) !=
+                      FileSystemEntityType.file) {
+                    review.add(dto.providerItemId);
+                    continue;
+                  }
+                  remainingChecks--;
+                  final hash = await verify(dto.locator);
+                  final stat = await FileStat.stat(dto.locator);
+                  if (hash?.toLowerCase() != prior.entry.partialHash16Mb!.toLowerCase() ||
+                      await FileSystemEntity.type(old.locator!, followLinks: false) !=
+                          FileSystemEntityType.notFound ||
+                      stat.size != dto.sizeBytes ||
+                      stat.modified.millisecondsSinceEpoch != dto.modifiedMs) {
+                    review.add(dto.providerItemId);
+                    continue;
+                  }
+                  matches[dto.providerItemId] = prior;
+                } on FileSystemException {
+                  review.add(dto.providerItemId);
+                }
+              }
+            }
             await transaction((tx) async {
               final batchItems = <LibraryScanItem>[];
               final newSeries = <LibrarySeriesRecord>[];
               final now = DateTime.now().toUtc();
+              // A binding may have changed while the file was being read.
+              final current = matches.isEmpty ? null : await _moveCandidates(tx);
+              final splits = matches.isEmpty ? const <SourceItemKey>{} : {
+                for (final o in await tx.overrides())
+                  if (o.revertedAt == null && o.sourceKey != null) o.sourceKey!,
+              };
 
               for (final dto in event.entries) {
                 seenProviderItemIds.add(dto.providerItemId);
@@ -459,12 +615,29 @@ class LocalLibraryScanner {
                   continue;
                 }
 
-                final effectiveSeriesId =
-                    existingRef?.seriesCanonicalId ?? dto.seriesCanonicalId;
+                var move = matches[dto.providerItemId];
+                if (move != null) {
+                  final live = current![dto.sizeBytes]?.singleOrNull;
+                  final old = move.source;
+                  if (live == null || live.source.key != old.key ||
+                      live.source.locator != old.locator ||
+                      live.watch.recordId != move.watch.recordId ||
+                      live.facts.modifiedAt != move.facts.modifiedAt ||
+                      live.source.seriesCanonicalId != old.seriesCanonicalId ||
+                      live.source.episodeKey != old.episodeKey ||
+                      live.entry.partialHash16Mb != move.entry.partialHash16Mb ||
+                      _conflictingMove(live, dto) ||
+                      splits.contains(old.key) || splits.contains(key)) {
+                    move = null;
+                    review.add(dto.providerItemId);
+                  }
+                }
+                final effectiveSeriesId = existingRef?.seriesCanonicalId ??
+                    move?.source.seriesCanonicalId ?? dto.seriesCanonicalId;
                 final effectiveEpisodeKey =
                     (existingRef?.seriesCanonicalId == null ||
                             existingRef?.seriesCanonicalId == effectiveSeriesId)
-                        ? (existingRef?.episodeKey ?? dto.episodeKey)
+                        ? (existingRef?.episodeKey ?? move?.source.episodeKey ?? dto.episodeKey)
                         : dto.episodeKey;
 
                 if (knownSeriesIds.add(effectiveSeriesId)) {
@@ -488,8 +661,8 @@ class LocalLibraryScanner {
                 );
                 final chapter = effectiveSeriesId.startsWith('local_series_arc_')
                     ? RegExp(r'^s(\d+)e(\d+)$').firstMatch(effectiveEpisodeKey) : null;
-                final season = chapter == null ? dto.seasonNumber : int.parse(chapter[1]!);
-                final number = chapter == null ? dto.episodeNumber : int.parse(chapter[2]!);
+                final season = chapter == null ? move?.facts.seasonNumber ?? dto.seasonNumber : int.parse(chapter[1]!);
+                final number = chapter == null ? move?.facts.episodeNumber ?? dto.episodeNumber : int.parse(chapter[2]!);
                 final facts = SourceItemFacts(
                   sourceKey: key,
                   availability: SourceItemAvailability.available,
@@ -501,7 +674,22 @@ class LocalLibraryScanner {
                   seasonNumber: season,
                   episodeNumber: number,
                 );
-                final patch = _buildSafeMetadataPatch(
+                if (move != null) {
+                  review.remove(dto.providerItemId);
+                  await tx.appendEvidence(IdentityEvidence(
+                    evidenceId: 'move_$scanSessionId-$relinkedFiles',
+                    sourceKey: key,
+                    origin: 'local_relink',
+                    observedAt: now,
+                    episode: move.entry.episodeIdentity,
+                    seasonNumber: season,
+                  ));
+                  relinkedFiles++;
+                }
+                final preserveMetadata = move != null ||
+                    (review.contains(dto.providerItemId) &&
+                        knownEpisodes.contains((effectiveSeriesId, effectiveEpisodeKey)));
+                final patch = preserveMetadata ? null : _buildSafeMetadataPatch(
                   seriesCanonicalId: effectiveSeriesId,
                   episodeKey: effectiveEpisodeKey,
                   title: dto.episodeTitle,
@@ -531,6 +719,7 @@ class LocalLibraryScanner {
             });
 
             batchCount++;
+            relinkReviewFiles += review.length;
             scannedFiles = event.scannedFiles;
             skippedUnchanged += batchSkipped;
             addedOrUpdated += event.entries.length - batchSkipped;
@@ -624,6 +813,8 @@ class LocalLibraryScanner {
         addedOrUpdatedFiles: addedOrUpdated,
         skippedUnchangedFiles: skippedUnchanged,
         markedMissingFiles: markedMissing,
+        relinkedFiles: relinkedFiles,
+        relinkReviewFiles: relinkReviewFiles,
         affectedSeriesIds: List<String>.unmodifiable(allAffectedSeries),
       );
     } on _ScanCancelled {

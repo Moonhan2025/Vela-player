@@ -484,7 +484,7 @@ class _CustomSlotWorkshopDialogState extends State<CustomSlotWorkshopDialog> {
         ),
     ],
     _expansion('全局引擎参数', [
-      const Text('应用后会重建增强滤镜链，影响所有 AI 方案。', style: TextStyle(
+      const Text('应用后会重建增强滤镜链，影响所有 AI 方案。默认三档关闭保留帧复用，手动开启后从补帧切到超分可能导致滤镜失效。', style: TextStyle(
         fontSize: VelaTypographyTokens.label,
       )),
       _globalChoice('保留帧复用', _global.reuseHeldFrames,

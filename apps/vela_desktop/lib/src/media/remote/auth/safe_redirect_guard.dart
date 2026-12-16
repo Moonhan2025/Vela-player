@@ -214,7 +214,8 @@ final class SafeRedirectGuard {
         }
         await response.stream.listen(null).cancel();
         return ConnectionReport(status: switch (status) {
-          401 || 403 => ConnectionStatus.authFailed,
+          401 => ConnectionStatus.authFailed,
+          403 => ConnectionStatus.forbidden,
           404 => ConnectionStatus.notFound,
           _ => ConnectionStatus.protocolError,
         });

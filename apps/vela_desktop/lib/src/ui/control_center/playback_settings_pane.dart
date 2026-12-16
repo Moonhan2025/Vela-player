@@ -34,6 +34,7 @@ class PlaybackSettingsPane extends StatefulWidget {
 
 class _PlaybackSettingsPaneState extends State<PlaybackSettingsPane> {
   VelaPlayerController get controller => widget.controller;
+  bool _customRewind = false;
   late final _installMode = _detectInstallMode();
 
   Future<UpdateInstallMode?> _detectInstallMode() async {
@@ -104,6 +105,40 @@ class _PlaybackSettingsPaneState extends State<PlaybackSettingsPane> {
                     contentPadding: switchPadding,
                     onChanged: (value) =>
                         save(prefs.copyWith(autoResumeLastPosition: value)),
+                  ),
+                  if (prefs.autoResumeLastPosition) ...[
+                    _PlaybackChoice<int>(
+                      label: '续播回退',
+                      value: _customRewind || !const [0, 3, 5, 10].contains(prefs.resumeRewindSeconds)
+                          ? -1 : prefs.resumeRewindSeconds,
+                      values: const [0, 3, 5, 10, -1],
+                      displayLabel: (n) => n < 0 ? '自定义' : n == 0 ? '关闭' : '$n 秒',
+                      onChanged: (n) {
+                        setState(() => _customRewind = n < 0);
+                        if (n >= 0) save(currentPreferences().copyWith(resumeRewindSeconds: n));
+                      },
+                    ),
+                    if (_customRewind || !const [0, 3, 5, 10].contains(prefs.resumeRewindSeconds))
+                      _PlaybackTextSetting(
+                        label: '回退秒数',
+                        hint: '0–120',
+                        initialValue: '${prefs.resumeRewindSeconds}',
+                        onApply: (text) {
+                          final n = int.tryParse(text.trim());
+                          if (n == null || n < 0 || n > 120) {
+                            controller.pushToast('请输入 0 到 120 之间的整数秒数');
+                            return;
+                          }
+                          save(currentPreferences().copyWith(resumeRewindSeconds: n));
+                        },
+                      ),
+                  ],
+                  _PlaybackChoice<bool>(
+                    label: '多版本选源',
+                    value: prefs.preferQualitySource,
+                    values: const [false, true],
+                    displayLabel: (quality) => quality ? '画质优先' : '连续性优先',
+                    onChanged: (quality) => save(currentPreferences().copyWith(preferQualitySource: quality)),
                   ),
                   ControlCenterSwitchRow(
                     label: '自动连播下一集',

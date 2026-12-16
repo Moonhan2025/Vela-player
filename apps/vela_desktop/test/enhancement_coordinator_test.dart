@@ -15,6 +15,315 @@ import 'package:vela_desktop/src/quality/vela_enhancement_store.dart';
 import 'package:vela_desktop/src/ui/vela_toast.dart';
 
 void main() {
+  EnhancementCoordinator setupCoordinator(
+    _UnknownRangeService service,
+    _RapidEngine engine, {
+    int height = 1080,
+    _TestPlayerBackend? backend,
+  }) {
+    const item = MediaItem(
+      id: 'ep', providerId: 'test', kind: MediaSourceKind.localFile,
+      displayTitle: 'Episode', locator: 'ep.mkv',
+    );
+    final coordinator = EnhancementCoordinator(
+      qualityEngine: engine,
+      playerBackend: backend ?? _TestPlayerBackend((name) async =>
+        {'width': '1920', 'height': '$height', 'container-fps': '24'}[name]),
+      enhancementService: service,
+      readMediaSession: () => (generation: 1, item: item, visible: true),
+      applyHwdecPolicy: () async {},
+      restoreHwdecPolicy: () async {},
+      prepareManualSwitch: () async {},
+      persistWatchProgress: () async {},
+      enforceSpeedLock: ({bool announce = false}) {},
+      setStatusMessage: (_) {},
+      publishToast: (_, {String? subtitle, VelaToastKind? kind, Duration? duration}) {},
+    );
+    addTearDown(engine.dispose);
+    addTearDown(service.dispose);
+    addTearDown(coordinator.dispose);
+    return coordinator;
+  }
+
+  test('source reads overlap and a superseded series switch never publishes', () async {
+    final started = <String>[];
+    final width = Completer<String?>();
+    final backend = _TestPlayerBackend((key) async {
+      started.add(key);
+      if (key == 'width') return width.future;
+      return {'height': '1080', 'container-fps': '24'}[key];
+    });
+    final engine = _RapidEngine();
+    final coordinator = setupCoordinator(_UnknownRangeService(), engine, backend: backend);
+    final pending = coordinator.applySeriesSlotOverride('1', 1);
+    await Future<void>.delayed(Duration.zero);
+    final beforeWidth = started.toList();
+    await coordinator.applySeriesSlotOverride(null, 1, applyNow: false);
+    width.complete('1920');
+    await pending;
+    expect(engine.calls, isEmpty);
+    expect(beforeWidth, containsAll(['width', 'height', 'container-fps']));
+  });
+
+  for (final viaPanel in [true, false]) {
+    test('late series range retry cannot override manual passthrough (panel=$viaPanel)', () async {
+      final backend = _TestPlayerBackend(null);
+      final engine = _RapidEngine()..completeSwitch();
+      final service = _UnknownRangeService()..finishPanel.complete();
+      final coordinator = setupCoordinator(service, engine, backend: backend);
+      await coordinator.applySeriesSlotOverride('1', 1);
+      if (viaPanel) {
+        await coordinator.setEnhancementEnabled(false);
+      } else {
+        await coordinator.switchQualitySlot(0);
+      }
+      expect(engine.activeSlot, 0);
+      backend.properties.addAll({'width': '1920', 'height': '1080', 'container-fps': '24'});
+      await Future<void>.delayed(const Duration(milliseconds: 750));
+      expect(engine.activeSlot, 0);
+    });
+  }
+
+  test('series preset wins over the global workshop slot on compare release', () async {
+    const global = CustomEnhancementSlot(id: 'global', name: 'Global');
+    final service = _UnknownRangeService()
+      ..preferences = EnhancementPreferences.defaults.copyWith(
+        customSlots: [global], activeCustomSlotId: global.id,
+      );
+    final engine = _RapidEngine()..completeSwitch();
+    final coordinator = setupCoordinator(service, engine);
+    await coordinator.applySeriesSlotOverride('1', 1);
+    expect(engine.activeSlot, 1);
+    await coordinator.compareWithOriginal();
+    expect(engine.activeSlot, 0);
+    await coordinator.restoreAfterCompare(1);
+    expect(engine.activeSlot, 1);
+    expect(service.preferences.activeCustomSlotId, global.id);
+  });
+
+  test('manual preset clears series postprocessing without rewriting the scheme', () async {
+    const custom = CustomEnhancementSlot(
+      id: 'pure', name: 'Pure', postProcess: MpvPostProcessConfig(sharpen: 1.5),
+    );
+    final service = _UnknownRangeService()
+      ..preferences = EnhancementPreferences.defaults.copyWith(customSlots: [custom]);
+    final backend = _TestPlayerBackend(null)..properties['sharpen'] = '0.35';
+    final coordinator = setupCoordinator(service, _RapidEngine()..completeSwitch(), backend: backend);
+    await coordinator.applySeriesSlotOverride(custom.id, 1);
+    await coordinator.switchQualitySlot(1);
+    expect(backend.properties['sharpen'], '0.35');
+    expect(service.preferences.customSlots.single.id, custom.id);
+  });
+
+  test('series pure postprocessing resets its label on explicit original', () async {
+    const custom = CustomEnhancementSlot(
+      id: 'pure', name: 'Pure', postProcess: MpvPostProcessConfig(sharpen: 1.5),
+    );
+    final service = _UnknownRangeService()
+      ..preferences = EnhancementPreferences.defaults.copyWith(customSlots: [custom]);
+    final backend = _TestPlayerBackend(null)..properties['sharpen'] = '0.35';
+    final coordinator = setupCoordinator(service, _RapidEngine(), backend: backend);
+    await coordinator.applySeriesSlotOverride(custom.id, 1);
+    expect(coordinator.activeCustomSlotIdNotifier.value, custom.id);
+    await coordinator.applySeriesSlotOverride('0', 1);
+    expect(backend.properties['sharpen'], '0.35');
+    expect(coordinator.activeCustomSlotIdNotifier.value, isNull);
+  });
+
+  for (final fail in [true, false]) {
+    test('series AI postprocessing waits for slot confirmation (fail=$fail)', () async {
+      const custom = CustomEnhancementSlot(
+        id: 'series', name: 'Series',
+        chains: [CustomEnhancementChain(upscale: true, modelNames: ['TestModel'])],
+        postProcess: MpvPostProcessConfig(sharpen: 1.5),
+      );
+      final service = _UnknownRangeService()
+        ..preferences = EnhancementPreferences.defaults.copyWith(customSlots: [custom]);
+      final backend = _TestPlayerBackend(null)
+        ..properties.addAll({'width': '1920', 'height': '1080',
+          'container-fps': '24', 'sharpen': '0.35'});
+      final engine = _RapidEngine()..reject = fail;
+      final coordinator = setupCoordinator(service, engine, backend: backend);
+      final switched = coordinator.applySeriesSlotOverride(custom.id, 1);
+      await engine.switchStarted.future;
+      final pending = backend.properties['sharpen'];
+      engine.completeSwitch();
+      await switched;
+      expect(backend.properties['sharpen'], fail ? '0.35' : '1.5');
+      expect(pending, '0.35');
+      expect(coordinator.activeCustomSlotIdNotifier.value, fail ? isNull : custom.id);
+      if (!fail) {
+        coordinator.attach();
+        engine..current = 0..isFilterFailed = true;
+        engine.slots.add(0);
+        await Future<void>.delayed(Duration.zero);
+        expect(backend.properties['sharpen'], '0.35');
+        expect(coordinator.activeCustomSlotIdNotifier.value, isNull);
+      }
+    });
+  }
+
+  for (final preset in [true, false]) {
+    test('panel intent survives an in-flight manual switch: $preset', () async {
+      final service = _UnknownRangeService()..finishPanel.complete();
+      final engine = _RapidEngine();
+      final coordinator = setupCoordinator(service, engine);
+      final switching = coordinator.switchQualitySlot(1);
+      await engine.switchStarted.future;
+      final panel = preset
+          ? coordinator.setEnhancementPreset(EnhancementPreset.s0Passthrough)
+          : coordinator.setEnhancementEnabled(false);
+      expect(service.panelStarted.isCompleted, isFalse);
+      engine.completeSwitch();
+      await Future.wait([switching, panel]);
+      expect(service.panelStarted.isCompleted, isTrue);
+      if (!preset) expect(engine.current, 0);
+      expect(coordinator.pendingManualSwitch, isNull);
+    });
+
+    test('panel ${preset ? 'preset' : 'toggle'} blocks navigation until idle', () async {
+      final service = _UnknownRangeService();
+      final coordinator = setupCoordinator(service, _RapidEngine());
+      final work = preset
+          ? coordinator.setEnhancementPreset(EnhancementPreset.s0Passthrough)
+          : coordinator.setEnhancementEnabled(true);
+      final pending = coordinator.pendingManualSwitch;
+      await service.panelStarted.future;
+      final wasBusy = coordinator.busy;
+      service.finishPanel.complete();
+      await pending;
+      expect(wasBusy, isTrue);
+      expect(pending, isNotNull);
+      expect(coordinator.busy, isFalse);
+      expect(coordinator.pendingManualSwitch, isNull);
+      await work;
+    });
+  }
+
+  test('workshop edit queued behind a switch cannot erase its wait signal', () async {
+    final service = _UnknownRangeService();
+    final engine = _RapidEngine();
+    final coordinator = setupCoordinator(service, engine);
+    final switching = coordinator.switchQualitySlot(1);
+    await engine.switchStarted.future;
+    final first = coordinator.pendingManualSwitch;
+    final edit = coordinator.reorderCustomSlots(0, 1);
+    final tail = coordinator.pendingManualSwitch;
+    engine.completeSwitch();
+    await first;
+    await service.panelStarted.future;
+    final stillPending = coordinator.pendingManualSwitch;
+    service.finishPanel.complete();
+    await Future.wait([switching, edit]);
+    expect(tail, isNotNull);
+    expect(stillPending, same(tail));
+    await tail;
+    expect(coordinator.busy, isFalse);
+    expect(coordinator.pendingManualSwitch, isNull);
+  });
+
+  test('enabled S0 owns open instead of reasserting the previous slot', () async {
+    final service = _UnknownRangeService()
+      ..preferences = EnhancementPreferences.defaults.copyWith(enabled: true);
+    final engine = _RapidEngine()
+      ..current = 1
+      ..completeSwitch();
+    final coordinator = setupCoordinator(service, engine);
+    expect(coordinator.controlsMediaOpen, isTrue);
+    await coordinator.applyAfterOpen();
+    expect(engine.calls, [0]);
+  });
+
+  test('explicitly disabling a hand-picked legacy slot returns to S0', () async {
+    final service = _UnknownRangeService()..finishPanel.complete();
+    final engine = _RapidEngine()
+      ..current = 1
+      ..completeSwitch();
+    final coordinator = setupCoordinator(service, engine);
+    await coordinator.applyAfterOpen();
+    await coordinator.setEnhancementEnabled(false);
+    expect(engine.calls, [0]);
+    expect(coordinator.activeSlot, 0);
+    expect(coordinator.statusNotifier.value.isActive, isFalse);
+  });
+
+  test('panel error releases the navigation barrier without hiding the error', () async {
+    final service = _UnknownRangeService();
+    final coordinator = setupCoordinator(service, _RapidEngine());
+    final action = coordinator.setEnhancementPreset(EnhancementPreset.s1UpscaleRife);
+    final error = expectLater(action, throwsStateError);
+    await service.panelStarted.future;
+    final pending = coordinator.pendingManualSwitch;
+    service.finishPanel.completeError(StateError('test'));
+    await pending;
+    await error;
+    expect(pending, isNotNull);
+    expect(coordinator.busy, isFalse);
+    expect(coordinator.pendingManualSwitch, isNull);
+  });
+
+  for (final mode in ['legacy', 'unsupported', 'failed', 'series']) {
+    test('disabled passive probe preserves only valid legacy slots ($mode)', () async {
+      final service = _UnknownRangeService();
+      final engine = _RapidEngine()
+        ..current = 1
+        ..isFilterFailed = mode == 'failed'
+        ..completeSwitch();
+      final coordinator = setupCoordinator(
+        service, engine, height: mode == 'unsupported' ? 1200 : 1080,
+      );
+      expect(coordinator.controlsMediaOpen, isFalse);
+      if (mode == 'series') {
+        await coordinator.applySeriesSlotOverride('1', 1, applyNow: false);
+        await coordinator.applySeriesSlotOverride(null, 1, applyNow: false);
+      }
+      await coordinator.applyAfterOpen();
+      if (mode == 'legacy') {
+        expect(engine.calls, isEmpty);
+        expect(coordinator.activeSlot, 1);
+        expect(coordinator.statusNotifier.value.isActive, isTrue);
+      } else {
+        expect(engine.activeSlot, 0);
+      }
+    });
+  }
+
+  test('burst keeps only the latest queued manual slot after a running switch', () async {
+    final engine = _RapidEngine();
+    final controller = createTestPlayer(engine);
+    addTearDown(controller.dispose);
+    final first = controller.switchQualitySlot(1);
+    await engine.switchStarted.future;
+    final burst = [for (final slot in [2, 3, 0, 1, 2, 3, 0, 2])
+      controller.switchQualitySlot(slot)];
+    engine.completeSwitch();
+    await Future.wait([first, ...burst]);
+    expect(engine.calls, [1, 2]);
+    expect(controller.activeSlot, 2);
+    expect(controller.busy, isFalse);
+  });
+
+  test('superseded source probe cannot switch an intermediate slot', () async {
+    final engine = _RapidEngine()..completeSwitch();
+    final probing = Completer<void>();
+    final width = Completer<String?>();
+    final controller = createTestPlayer(engine, readProperty: (name) async {
+      if (name == 'width') {
+        if (!probing.isCompleted) probing.complete();
+        return width.future;
+      }
+      return {'height':'1080', 'container-fps':'24'}[name];
+    });
+    addTearDown(controller.dispose);
+    final first = controller.switchQualitySlot(3);
+    await probing.future;
+    final last = controller.switchQualitySlot(0);
+    width.complete('1920');
+    await Future.wait([first, last]);
+    expect(engine.calls, [0]);
+    expect(controller.activeSlot, 0);
+  });
+
   test('quality slot transitions publish without notifying the playback stage', () async {
     final engine = TestQualityEngine();
     final controller = createTestPlayer(engine);
@@ -127,9 +436,13 @@ void main() {
     final selecting = coordinator.selectCustomSlot(slot.id);
     await widthRead.future;
     expect(coordinator.busy, isTrue);
+    final customWait = coordinator.pendingManualSwitch;
     final passthrough = coordinator.switchQualitySlot(0);
     width.complete('1920');
     await Future.wait([selecting, passthrough]);
+    expect(customWait, isNotNull);
+    await customWait;
+    expect(coordinator.pendingManualSwitch, isNull);
 
     expect(coordinator.activeCustomSlotIdNotifier.value, isNull);
     expect(coordinator.activeSlot, 0);
@@ -253,6 +566,32 @@ class TestQualityEngine implements QualityProfileEngine {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
+class _RapidEngine extends TestQualityEngine {
+  _RapidEngine() : super(availableSlots: const [
+    AnimeJaNaiQualityEngine.passthroughSlot,
+    QualitySlotSpec(slotIndex: 1, name: 'AI', tier: QualityTier.flagship,
+      backend: QualityBackendKind.tensorRt, usesUpscale: true, usesRife: true),
+  ]);
+
+  final calls = <int>[];
+  bool reject = false;
+  int current = 0;
+
+  @override
+  int get activeSlot => current;
+
+  @override
+  Future<QualitySwitchResult> switchSlot(int slotIndex) async {
+    calls.add(slotIndex);
+    if (calls.length == 1) await super.switchSlot(slotIndex);
+    if (reject) {
+      return QualitySwitchResult(targetSlot: slotIndex, succeeded: false, elapsedMs: 1);
+    }
+    current = slotIndex;
+    return QualitySwitchResult(targetSlot: slotIndex, succeeded: true, elapsedMs: 1);
+  }
+}
+
 class _TestPlayerBackend implements PlayerBackend {
   _TestPlayerBackend(this.readProperty);
 
@@ -297,7 +636,43 @@ class _UnknownRangeService implements VelaEnhancementService {
   final _bindings = ValueNotifier(EnhancementSlotBindings.defaults);
 
   @override
-  EnhancementPreferences get preferences => EnhancementPreferences.defaults;
+  EnhancementPreferences preferences = EnhancementPreferences.defaults;
+
+  final panelStarted = Completer<void>();
+  final finishPanel = Completer<void>();
+
+  @override
+  EnhancementRangeStatus get rangeStatus => EnhancementRangeStatus.withinRange;
+
+  @override
+  int? physicalIndexForPreset(EnhancementPreset preset) => preset.index;
+
+  @override
+  int? physicalIndexForCustomSlot(String id) => 1;
+
+  @override
+  String? get effectiveCustomSlotId => null;
+
+  @override
+  bool isUnavailablePreset(EnhancementPreset preset) => false;
+
+  @override
+  bool isUnavailablePhysicalSlot(int index) => false;
+
+  @override
+  Future<EnhancementStatus> setEnabled(bool enabled) async {
+    panelStarted.complete();
+    await finishPanel.future;
+    return status;
+  }
+
+  @override
+  Future<EnhancementStatus> setPreset(EnhancementPreset preset) => setEnabled(true);
+
+  @override
+  Future<void> reorderCustomSlots(int oldIndex, int newIndex) async {
+    await setEnabled(true);
+  }
 
   @override
   EnhancementStatus get status => EnhancementStatus.initial;

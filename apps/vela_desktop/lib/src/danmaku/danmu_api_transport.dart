@@ -136,6 +136,26 @@ class DanmuApiTransport {
         body: body,
       );
 
+  static final _poster = RegExp(
+    r'^https://assets\.anixplayer\.net/image/poster/(?:small|medium|large)/'
+    r'([1-9][0-9]*)-[0-9a-fA-F]{32}\.jpg$',
+  );
+
+  // Check the unmodified wire value. Never forward credentials, query
+  // parameters, custom ports or a poster belonging to a different release.
+  static String? _posterHint(Map<Object?, Object?> raw, {bool direct = false}) {
+    final url = raw['imageUrl'];
+    final id = raw['animeId'];
+    if (url is! String || id is! int || _poster.firstMatch(url)?[1] != '$id') {
+      return null;
+    }
+    if (raw['bangumiId'] != null && '${raw['bangumiId']}' != '$id') return null;
+    // The sidecar's direct match DTO omits source but keeps the provider suffix.
+    if ((!direct || raw['source'] != null) && raw['source'] != 'dandan') return null;
+    final title = raw['animeTitle'];
+    return title is String && title.endsWith('from dandan') ? url : null;
+  }
+
   static List<DanmuServerMatch> _parseMatches(
     String data,
     Map<String, Object?> body,
@@ -157,6 +177,7 @@ class DanmuApiTransport {
           animeTitle: (raw['animeTitle'] as String? ?? '').trim(),
           episodeTitle: (raw['episodeTitle'] as String? ?? '').trim(),
           bangumiId: parseBangumiId(raw['bangumiId'] ?? raw['animeId']),
+          posterHintUrl: _posterHint(raw, direct: true),
           durationMs: parseBangumiId(raw['durationMs']),
           hasHashMatch: body['matchMode'] == 'hashAndFileName' &&
               (raw['hasHashMatch'] == true || raw['matchType'] == 'hash'),
@@ -199,6 +220,7 @@ class DanmuApiTransport {
         DanmuAnimeSearchResult(
           bangumiId: '$rawId',
           animeTitle: title,
+          posterHintUrl: _posterHint(raw),
           typeDescription:
               (raw['typeDescription'] as String? ?? raw['type'] as String? ?? '')
                   .trim(),

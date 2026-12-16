@@ -136,6 +136,23 @@ class _Context extends Fake implements BuildContext {}
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  test('a temporary API error can heal in the same home session', () async {
+    final history = LocalWatchHistoryStore(persistToDisk: false);
+    final entry = _entry(_mygoFile);
+    await history.upsert(entry);
+    var now = _now;
+    var offline = true;
+    final home = _home(history, (_) async => offline
+        ? http.Response('', 503)
+        : _search([_subject(17981, _mygo)]), clock: () => now);
+    await home.coordinator.backfillHomeCovers();
+    expect(history.findByLocator(entry.locator)!.failureReason, 'bangumi_search_failed');
+    offline = false;
+    now = now.add(const Duration(seconds: 35));
+    await home.coordinator.backfillHomeCovers();
+    expect(history.findByLocator(entry.locator)!.bangumiSubjectId, 17981);
+  });
+
   test(
     'repairs MyGO 17981 and Ave Mujica 548133 with single-work covers',
     () async {
@@ -412,6 +429,29 @@ void main() {
       );
     },
   );
+
+  test('known downloaded subject retries only its poster during a prior network backoff', () async {
+    final history = LocalWatchHistoryStore(persistToDisk: false);
+    final entry = _entry(_mygoFile);
+    await history.upsert(entry);
+    const url = 'https://lain.bgm.tv/pic/cover/l/01/23/428735_cover.jpg';
+    await history.updateRecentBangumi(
+      entry,
+      subjectId: 428735,
+      chineseTitle: _mygo,
+      coverUrl: url,
+      failureReason: 'bangumi_cover_download_failed',
+      retryCount: 2,
+      nextRetryAt: _now.add(const Duration(hours: 6)),
+    );
+    final calls = <String>[];
+    final home = _home(history, (_) async => fail('unnecessary API request'),
+        onCover: calls.add, clock: () => _now);
+    await home.coordinator.backfillHomeCovers();
+    expect(calls, [url]);
+    expect(history.findByLocator(entry.locator)!.failureReason, isNull);
+    expect(history.findByLocator(entry.locator)!.bangumiSubjectId, 428735);
+  });
 
   test(
     'persists the 1h, 6h and 24h backoff and retries only when due',

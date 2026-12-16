@@ -265,6 +265,8 @@ extension on _Transaction {
       SELECT endpoint_id,provider_item_id,locator,series_id,episode_key FROM source_items i
       WHERE kind='localFile' AND locator IS NOT NULL AND locator<>''
         AND coalesce(i.series_id,'') NOT GLOB 'local_series_arc_*'
+        AND NOT EXISTS (SELECT 1 FROM identity_evidence e WHERE e.origin='local_relink'
+          AND i.endpoint_id=e.endpoint_id AND i.provider_item_id=e.provider_item_id)
         AND NOT EXISTS (SELECT 1 FROM identity_overrides o WHERE reverted_at IS NULL
           AND (i.series_id IN (o.from_id,o.to_id) OR
             (i.endpoint_id=o.endpoint_id AND i.provider_item_id=o.provider_item_id)))

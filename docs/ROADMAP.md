@@ -72,7 +72,7 @@
   - 完整软硬件预检：RTX 40（sm89）为官方验证基线；RTX 20/30（sm75–sm86）放行试跑；非 NVIDIA 显卡拦截并保持原画直通；同时检查驱动、`aji*.dll` / `nvinfer_11.dll` / 模型 / `animejanai.conf` 齐备度与 BYOR 校验态。
   - BYOR（Bring Your Own Runtime）目录导入与只读校验；`vela_enhancement.json` 落 VelaDataDir 隔离存储，不写安装目录、不覆写 `%LOCALAPPDATA%\Vela\vela_runtime.json`。
   - native-first 参数固定 `backend=TensorRT` / `native=on` / `backend_auto_fallback=no`；缺件、损坏或预检失败 100% fail-open 至 S0 并给出结构化缺件清单。
-- **S0–S3 与直通可观测性**：S0 原画直通 / S1 超分 + RIFE 4.26 / S2 AnimeJaNai V3.1 Balanced / S3 纯 RIFE 4.26；严禁 `nc_test_only` 档。S1–S3 下片源超出 540p–1080p 或 >31fps 时自动原画直通，并在播放器、增强状态胶囊、i/T 信息页与诊断摘要同步提示「当前片源超出增强范围，已自动原画直通」。
+- **S0–S3 与直通可观测性**：S0 原画直通 / S1 双擎（AnimeJaNai HD V3.1 Performance + RIFE 4.26） / S2 纯超分（AnimeJaNai HD V3.1 Balanced） / S3 纯 RIFE 4.26；严禁 `nc_test_only` 档。S1–S3 下片源超出 540p–1080p 或 >31fps 时自动原画直通，并在播放器、增强状态胶囊、i/T 信息页与诊断摘要同步提示「当前片源超出增强范围，已自动原画直通」。
 - **倍速策略**：增强默认锁 1.0x，`allowSpeedWithEnhancement` 放开规则沿用。
 
 **M5b 交付（v0.9.0 已发布 / tag `v0.9.0`）**

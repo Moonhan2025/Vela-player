@@ -163,7 +163,12 @@ abstract final class SeriesPlaybackActionResolver {
         ? SeriesPlaybackState.unwatched : SeriesPlaybackState.watching;
     int? gapFrom;
     int? gapTo;
-    if (!isMovie && _finished(rows[target])) {
+    final terminalEd = !isMovie && target + 1 < rows.length &&
+        rows[target].recommendNext && _isFeature(rows[target]) &&
+        rows[target].episodeNumber != null && _adjacent(rows[target], rows[target + 1]) &&
+        !_finished(rows[target + 1]);
+    if (!isMovie && (_finished(rows[target]) || terminalEd)) {
+      if (terminalEd) target++;
       while (target < rows.length && _finished(rows[target])) {
         target++;
       }

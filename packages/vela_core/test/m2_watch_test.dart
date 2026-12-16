@@ -15,9 +15,10 @@ void main() {
       ), isTrue);
     }
     expect(EffectiveWatchPolicy.completed(positionMs: 89, durationMs: 100), isFalse);
-    expect(EffectiveWatchPolicy.completed(positionMs: 90, durationMs: 100), isTrue);
+    expect(EffectiveWatchPolicy.completed(positionMs: 90, durationMs: 100), isFalse);
+    expect(EffectiveWatchPolicy.completed(positionMs: 100, durationMs: 100), isTrue);
     expect(EffectiveWatchPolicy.completed(positionMs: 0, durationMs: 0), isFalse);
-    expect(EffectiveWatchPolicy.completed(positionMs: 0, durationMs: 0, inCredits: true), isTrue);
+    expect(EffectiveWatchPolicy.completed(positionMs: 0, durationMs: 0, inCredits: true), isFalse);
     expect(EffectiveWatchPolicy.completed(positionMs: 0, durationMs: 0, eof: true), isTrue);
   });
 

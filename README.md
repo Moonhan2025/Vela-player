@@ -8,9 +8,9 @@
 
 在 Windows 上按系列整理本地和远程番剧，接着上次的进度看。视频由 mpv / Vulkan 播放，弹幕和画质偏好按集保存。
 
-**[安装器](https://github.com/Moonhan2025/Vela-player/releases/download/v1.0.0/Vela-Setup-1.0.0.exe)** &nbsp;·&nbsp; **[便携包](https://github.com/Moonhan2025/Vela-player/releases/download/v1.0.0/Vela-1.0.0-portable.zip)** &nbsp;·&nbsp; [Release v1.0.0](https://github.com/Moonhan2025/Vela-player/releases/tag/v1.0.0) &nbsp;·&nbsp; [Changelog](CHANGELOG.md) &nbsp;·&nbsp; [License](LICENSE)
+**[安装器](https://github.com/Moonhan2025/Vela-player/releases/download/v1.0.1/Vela-Setup-1.0.1.exe)** &nbsp;·&nbsp; **[便携包](https://github.com/Moonhan2025/Vela-player/releases/download/v1.0.1/Vela-1.0.1-portable.zip)** &nbsp;·&nbsp; [Release v1.0.1](https://github.com/Moonhan2025/Vela-player/releases/tag/v1.0.1) &nbsp;·&nbsp; [Changelog](CHANGELOG.md) &nbsp;·&nbsp; [License](LICENSE)
 
-<sub>v1.0.0 &nbsp;·&nbsp; Windows 10 / 11 x64 &nbsp;·&nbsp; 需要 Vulkan 显卡驱动 &nbsp;·&nbsp; 免管理员安装</sub>
+<sub>v1.0.1 &nbsp;·&nbsp; Windows 10 / 11 x64 &nbsp;·&nbsp; 需要 Vulkan 显卡驱动 &nbsp;·&nbsp; 免管理员安装</sub>
 
 </div>
 
@@ -31,6 +31,8 @@ Vela 会结合本地文件前 16 MiB 的内容哈希、已确认的 Bangumi 条�
 
 **弹幕永存，满屏也有秩序。**
 Vela 优先加载已保存的弹幕。自动匹配会核对篇章和集号，主来源稀疏时尝试从另一个来源补齐同一集。按 Ctrl+D 可手动选番或通过支持的视频链接导入。弹幕源的编号与 Bangumi 条目分别保存。
+
+**备用封面与隐私**　可在「控制中心 → 媒体库与历史 → 使用备用封面来源」关闭。默认开启。官方查询不可用时，Vela 可通过 jsDelivr 获取固定版本的 [bangumi-data](https://github.com/bangumi-data/bangumi-data) 公开目录（[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)），在本机按标题查找条目。目录请求不含片名、文件名、路径、哈希或凭据。核对条目时 Bangumi 可见作品编号。取图时 Bangumi 或已匹配弹幕的图片服务 assets.anixplayer.net 可见相应图片路径。各服务可见网络连接的 IP。备用海报仅用于展示，不修改手动绑定。关闭后保留既有缓存，官方查询及独立的弹幕匹配仍按原设置运行。
 
 **原画直通，按需越级。**
 默认原画直出，不强加任何滤镜。任何支持 Vulkan 的显卡都能开启去色带、锐化、色彩微调与 HDR 色调映射，或挂载自备 `.glsl` 着色器。NVIDIA RTX 用户可从官方源按需安装 AnimeJaNai 超分与 RIFE 补帧，组件可存放在任意磁盘；在「原画 / 超分 / 补帧 / 双擎」之外还能自由扩展画质槽，开启补帧时自动匹配音画同步。按住 <kbd>C</kbd> 随时对比原画，片源超出范围或组件缺失时自动退回原画。
@@ -54,8 +56,8 @@ v1.0 已提供统一番剧库、远程片源、跨季连播和离线弹幕。完
 
 | 文件 | 大小 | 说明 |
 | :--- | ---: | :--- |
-| [`Vela-Setup-1.0.0.exe`](https://github.com/Moonhan2025/Vela-player/releases/download/v1.0.0/Vela-Setup-1.0.0.exe) | 69.23 MiB | 推荐。免管理员，支持可选文件关联与原地更新 |
-| [`Vela-1.0.0-portable.zip`](https://github.com/Moonhan2025/Vela-player/releases/download/v1.0.0/Vela-1.0.0-portable.zip) | 102.27 MiB | 便携版，解压即用，不写注册表 |
+| [`Vela-Setup-1.0.1.exe`](https://github.com/Moonhan2025/Vela-player/releases/download/v1.0.1/Vela-Setup-1.0.1.exe) | 69.92 MiB | 推荐。免管理员，支持可选文件关联与原地更新 |
+| [`Vela-1.0.1-portable.zip`](https://github.com/Moonhan2025/Vela-player/releases/download/v1.0.1/Vela-1.0.1-portable.zip) | 102.12 MiB | 便携版，解压即用，不写注册表 |
 
 | 系统要求 | |
 | :--- | :--- |
@@ -76,11 +78,11 @@ v1.0 已提供统一番剧库、远程片源、跨季连播和离线弹幕。完
 **SHA256**
 
 ```text
-7923440dbb1bb7f1e7b9cdbc4b79b968c4709449e1114e2a65a8c187e3489a35  Vela-Setup-1.0.0.exe  72,590,893 bytes
-ac6efbe2859f269f9895f9c7e250de9b76b2fdd704b14b6f25c12a678e441a41  Vela-1.0.0-portable.zip  107,235,787 bytes
+11f0bb4fb37d147963a1a52bd45292a8827c0bf383cc722911a6d754fcabebed  Vela-Setup-1.0.1.exe  73,313,600 bytes
+0e47854cb9387c80bad5a4936273fac1f727760657fa21e4d4016f2bca28dfe9  Vela-1.0.1-portable.zip  107,084,874 bytes
 ```
 
-可用 `Get-FileHash .\Vela-Setup-1.0.0.exe -Algorithm SHA256` 校验，或对照 Release 附带的 `SHA256SUMS.txt`。
+可用 `Get-FileHash .\Vela-Setup-1.0.1.exe -Algorithm SHA256` 校验，或对照 Release 附带的 `SHA256SUMS.txt`。
 
 **安装与更新**
 
@@ -105,7 +107,7 @@ ac6efbe2859f269f9895f9c7e250de9b76b2fdd704b14b6f25c12a678e441a41  Vela-1.0.0-por
 
 ## 开发者
 
-本页的源码和文档链接随当前分支或标签切换。查看正式发布版请选 `v1.0.0`，参与开发请先阅读 [贡献指南](CONTRIBUTING.md)。`main` 保留 Stage 0 的 uosc / Lua 插件栈作为历史参考。
+本页的源码和文档链接随当前分支或标签切换。查看正式发布版请选 `v1.0.1`，参与开发请先阅读 [贡献指南](CONTRIBUTING.md)。`main` 保留 Stage 0 的 uosc / Lua 插件栈作为历史参考。
 
 <details>
 <summary><b>技术架构</b></summary>

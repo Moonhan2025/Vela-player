@@ -125,6 +125,75 @@ void main() {
     return controller;
   }
 
+  for (final trigger in ['Ctrl+K', 'search button']) {
+    testWidgets('$trigger does not replay an expired playback toast', (tester) async {
+      final dir = tempDir();
+      final controller = buildController(_V0102Backend(), dir: dir);
+      final appearance = AppearanceStore(directory: dir);
+      final shortcuts = ShortcutCoordinator(directory: dir);
+      addTearDown(appearance.dispose);
+      addTearDown(shortcuts.dispose);
+      await tester.runAsync(() async {
+        await appearance.load();
+        await shortcuts.load();
+        await controller.initialize();
+      });
+      await tester.binding.setSurfaceSize(const Size(1280, 800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(VelaDesktopApp(
+        controller: controller,
+        startupArgs: const ['skip'],
+        appearanceStore: appearance,
+        shortcutCoordinator: shortcuts,
+      ));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+
+      const title = 'Playback finished';
+      controller.pushToast(title);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.text(title), findsOneWidget);
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.text(title), findsNothing);
+
+      Future<void> openSearch() async {
+        if (trigger == 'Ctrl+K') {
+          await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+          await tester.sendKeyEvent(LogicalKeyboardKey.keyK);
+          await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+        } else {
+          await tester.tap(
+            find.byKey(const ValueKey('workspace-top-bar-search-trigger')),
+          );
+        }
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(find.byType(CommandPaletteOverlay), findsOneWidget);
+      }
+
+      await openSearch();
+      expect(find.text(title), findsNothing);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.byType(CommandPaletteOverlay), findsNothing);
+      expect(find.text(title), findsNothing);
+
+      // A fresh event with identical text still shows for its original 2.8 s.
+      controller.pushToast(title);
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 2));
+      await openSearch();
+      expect(find.text(title), findsOneWidget);
+      await tester.pump(const Duration(milliseconds: 600));
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.text(title), findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
   testWidgets(
       'Ctrl+K opens on empty stage, swallows Space, strips paths, and Esc closes only palette',
       (tester) async {

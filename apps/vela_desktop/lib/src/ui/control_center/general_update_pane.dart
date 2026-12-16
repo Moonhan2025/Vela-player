@@ -56,7 +56,8 @@ class _GeneralUpdatePaneState extends State<GeneralUpdatePane> {
     if (widget.controller == null) {
       _ownedController = VelaSelfUpdateController(
         settings: AppSettingsStore(persistToDisk: false),
-        checker: widget.checker ?? ReleaseUpdateChecker(currentVersion: widget.currentVersion),
+        checker: widget.checker,
+        currentVersion: widget.currentVersion,
       );
     }
     unawaited(_update.load());

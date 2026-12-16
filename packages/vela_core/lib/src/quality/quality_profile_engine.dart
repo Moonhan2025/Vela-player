@@ -152,6 +152,10 @@ abstract final class MpvOptionCodec {
             ':rife-model-dir=${escapeLengthPrefixedPath(config.rifeModelDir)}',
           )
           ..write(':stats=${escapeLengthPrefixedPath(config.statsLogPath)}')
+          // AJI drains precomputed frames even after a slot change. Submit
+          // only the current frame so RIFE never receives a queued 4K frame
+          // from the previous upscale-only slot.
+          ..write(':queue-depth=1')
           ..write(':slot=$slot'))
         .toString();
   }

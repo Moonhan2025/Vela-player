@@ -217,7 +217,7 @@ http.createServer((req, res) => {
       expect(result.$1, healthy ? '未自动匹配到弹幕' : '弹幕服务启动失败');
       expect(result.$2, isNotEmpty);
       expect(result.$2, isNot(contains('token')));
-      expect(coordinator.danmakuSearchPromptVersion, healthy ? 1 : 0);
+      expect(coordinator.danmakuSearchPromptVersion, 0);
       if (!healthy) {
         expect(client.inFailureBackoff, isTrue);
         expect(coordinator.danmakuSidecarError, contains('弹幕服务启动失败'));

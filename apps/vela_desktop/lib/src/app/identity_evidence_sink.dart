@@ -19,8 +19,12 @@ class IdentityEvidenceSink {
     required this.display,
     required this.danmaku,
     required this.enqueue,
+    this.inheritPlayback = true,
   }) : _identity = item.episodeIdentity;
 
+  // A library open already has an authoritative target and slot. Exact
+  // identity evidence still applies, including late confirmations.
+  final bool inheritPlayback;
   final MediaItem item;
   final int generation;
   final bool Function(int) isCurrent;
@@ -61,7 +65,7 @@ class IdentityEvidenceSink {
           source: inherited);
     }
     _identity = merged;
-    if (inherited != null) await queue.applyInheritance(inherited, generation);
+    if (inheritPlayback && inherited != null) await queue.applyInheritance(inherited, generation);
     if (!isCurrent(generation)) return;
     display.alignResolvedIdentity(item, _identity, initialKey);
     if (isCurrent(generation)) display.reflectSubject(item, _identity);
@@ -124,7 +128,7 @@ class IdentityEvidenceSink {
         episodeNumber: merged.episodeNumber,
       ));
     }
-    if (inherited != null) {
+    if (inheritPlayback && inherited != null) {
       unawaited(enqueue(() async {
         if (!isCurrent(generation) || !identical(_identity, merged)) return;
         await queue.applyInheritance(inherited, generation);
@@ -160,6 +164,8 @@ class IdentityEvidenceSink {
         tmdbId: series.tmdbId,
         dandanAnimeId: series.dandanAnimeId,
         coverUri: series.coverUri,
+        librarySeriesId: series.librarySeriesId,
+        externalIds: series.externalIds,
       ),
       episodeIndex: source == null ? identity.episodeIndex : number ?? identity.episodeIndex,
       episodeNumber: number,

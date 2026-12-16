@@ -40,7 +40,9 @@ class AboutVelaPane extends StatelessWidget {
     key: const ValueKey('control-center-about-pane'),
     children: [
       const SizedBox(height: 16),
-      const Center(child: VelaBrandMark(size: 76, showAmbientGlow: true)),
+      const Center(
+        child: VelaBrandMark(size: 76, showAmbientGlow: true, floating: false),
+      ),
       const SizedBox(height: 14),
       Text(
         'Vela',

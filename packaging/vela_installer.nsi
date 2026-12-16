@@ -28,6 +28,7 @@ SetCompressor /SOLID lzma
 !include "LogicLib.nsh"
 !include "x64.nsh"
 !include "WinVer.nsh"
+!include "FileFunc.nsh"
 
 !ifndef PAYLOAD_DIR
   !error "缺少 /DPAYLOAD_DIR=<staging 目录>"
@@ -35,6 +36,11 @@ SetCompressor /SOLID lzma
 !ifndef PAYLOAD_SIZE_KB
   !define PAYLOAD_SIZE_KB 0
 !endif
+; Embed only the packaged paths. The same list drives preflight and uninstall.
+!tempfile VELA_PAYLOAD_LIST
+!system 'pwsh -NoProfile -File "vela_payload.ps1" -Payload "${PAYLOAD_DIR}" -IncludeFile "${VELA_PAYLOAD_LIST}"' = 0
+!include "${VELA_PAYLOAD_LIST}"
+!delfile "${VELA_PAYLOAD_LIST}"
 !ifndef APP_VERSION
   !define APP_VERSION "1.0.0"
 !endif
@@ -55,6 +61,7 @@ SetCompressor /SOLID lzma
 !define VIDEO_PROGID "Vela.Video"
 !define VIDEO_CLASS "Software\Classes\${VIDEO_PROGID}"
 !define CAPABILITIES "Software\Vela\Capabilities"
+!define PENDING_KEY "Software\Vela\PendingInstall"
 
 Var UpdateTarget
 
@@ -62,6 +69,9 @@ Name "${APP_NAME}"
 OutFile "${OUTPUT_FILE}"
 InstallDir "$LOCALAPPDATA\Programs\${APP_NAME}"
 InstallDirRegKey HKCU "${UNINST_KEY}" "InstallLocation"
+; Pass a root supplied via /D= through to CheckOwnedDirectory. Otherwise NSIS
+; silently substitutes the default directory instead of returning error 2.
+AllowRootDirInstall true
 
 ShowInstDetails show
 ShowUninstDetails show
@@ -87,11 +97,28 @@ VIAddVersionKey "LegalCopyright" "MIT License"
 !define MUI_FINISHPAGE_TEXT "Vela ${APP_VERSION} 已安装到：$\r$\n$INSTDIR$\r$\n$\r$\n观看记录保存在 %LOCALAPPDATA%\Vela，卸载时保留。"
 !define MUI_UNCONFIRMPAGE_TEXT_TOP "将删除 Vela 的程序文件、桌面与开始菜单快捷方式、卸载登记项。$\r$\n你的观看记录与用户弹幕（%LOCALAPPDATA%\Vela）会保留。"
 
+!ifdef VELA_UI_DIR
+  !addplugindir /x86-unicode "${VELA_UI_DIR}"
+  ManifestDPIAware true
+  Var VelaUI
+  !define MUI_PAGE_CUSTOMFUNCTION_SHOW VelaShowWelcome
+  !define MUI_PAGE_CUSTOMFUNCTION_LEAVE VelaWelcomeOptions
+!endif
 !insertmacro MUI_PAGE_WELCOME
 !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipUpdateDirectoryPage
 !insertmacro MUI_PAGE_DIRECTORY
+!ifdef VELA_UI_DIR
+  !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipVelaComponents
+!endif
 !insertmacro MUI_PAGE_COMPONENTS
+!ifdef VELA_UI_DIR
+  !define MUI_PAGE_CUSTOMFUNCTION_SHOW VelaShowProgress
+  !define MUI_PAGE_CUSTOMFUNCTION_LEAVE VelaLeaveProgress
+!endif
 !insertmacro MUI_PAGE_INSTFILES
+!ifdef VELA_UI_DIR
+  !define MUI_PAGE_CUSTOMFUNCTION_SHOW VelaShowFinish
+!endif
 !insertmacro MUI_PAGE_FINISH
 
 !insertmacro MUI_UNPAGE_CONFIRM
@@ -140,6 +167,9 @@ vulkan_ok:
 FunctionEnd
 
 Function SkipUpdateDirectoryPage
+  !ifdef VELA_UI_DIR
+    Call SkipVelaComponents
+  !endif
   ${If} $UpdateTarget != ""
     Abort
   ${EndIf}
@@ -167,6 +197,96 @@ FunctionEnd
 Function .onInstFailed
   SetErrorLevel 2
 FunctionEnd
+
+; Both wizards, /D= and /S converge in SecInstall. A copied uninstaller
+; (or _?= override) must never remove an unrelated directory.
+!macro TargetGuard PREFIX
+Function ${PREFIX}CheckPayloadEntry
+  System::Call 'kernel32::GetFileAttributesW(w r5) i.r7 ?e'
+  Pop $8
+  ${If} $7 == -1
+    StrCmp $8 2 allowed
+    StrCmp $8 3 allowed
+  ${Else}
+    IntOp $7 $7 & 0x410
+    StrCmp $7 $6 allowed
+  ${EndIf}
+  !insertmacro PrecheckFail "目录保护：路径存在重解析点、类型不匹配或不可访问。"
+  allowed:
+FunctionEnd
+
+Function ${PREFIX}CheckOwnedDirectory
+  ; NSIS GetFullPathName can fail for a directory that does not yet exist.
+  StrCpy $1 "$INSTDIR"
+  System::Call 'kernel32::GetFullPathNameW(w r1, i ${NSIS_MAX_STRLEN}, w .r4, p 0) i.r2'
+  ${If} $2 == 0
+  ${OrIf} $2 >= ${NSIS_MAX_STRLEN}
+  ${OrIf} $4 == ""
+    Goto unsafe
+  ${EndIf}
+  StrCpy $1 "$4"
+  ; Inspect even the ancestors of a not-yet-created directory. A leaf-only
+  ; check would allow a junction in the middle of the path to redirect writes.
+  StrCpy $5 "$1"
+  StrCpy $6 16
+  parents:
+    StrLen $2 "$5"
+    IntCmp $2 3 parentsDone parentsDone
+    Call ${PREFIX}CheckPayloadEntry
+    ${GetParent} "$5" $5
+    Goto parents
+  parentsDone:
+  System::Call 'shlwapi::PathIsRootW(w r1) i.r2'
+  ${If} $2 != 0
+  ${OrIf} $1 == "$PROFILE"
+  ${OrIf} $1 == "$DOCUMENTS"
+  ${OrIf} $1 == "$DESKTOP"
+  ${OrIf} $1 == "$APPDATA"
+  ${OrIf} $1 == "$LOCALAPPDATA"
+  ${OrIf} $1 == "$LOCALAPPDATA\Programs"
+  ${OrIf} $1 == "$WINDIR"
+  ${OrIf} $1 == "$SYSDIR"
+  ${OrIf} $1 == "$PROGRAMFILES"
+  ${OrIf} $1 == "$PROGRAMFILES64"
+    Goto unsafe
+  ${EndIf}
+  StrLen $2 "$LOCALAPPDATA\Vela\"
+  StrCpy $3 "$1\" $2
+  StrCmp $3 "$LOCALAPPDATA\Vela\" unsafe
+  System::Call 'kernel32::GetFileAttributesW(w r1) i.r2 ?e'
+  Pop $3
+  ${If} $2 == -1
+    !if "${PREFIX}" == ""
+      ; Only FILE_NOT_FOUND and PATH_NOT_FOUND allow a new directory.
+      StrCmp $3 2 valid
+      StrCmp $3 3 valid
+    !endif
+    Goto unsafe
+  ${EndIf}
+  IntOp $3 $2 & 0x410 ; DIRECTORY without REPARSE_POINT
+  IntCmp $3 0x10 0 unsafe unsafe
+  !if "${PREFIX}" == ""
+    System::Call 'shlwapi::PathIsDirectoryEmptyW(w r1) i.r3'
+    StrCmp $3 1 valid
+    ; This marker can only be set after an earlier successful directory check.
+    ReadRegStr $0 HKCU "${PENDING_KEY}" "$1"
+    StrCmp $0 "installing" valid
+  !endif
+  ReadRegStr $0 HKCU "${UNINST_KEY}" "InstallLocation"
+  StrCmp $0 "" unsafe
+  GetFullPathName $0 "$0"
+  StrCmp $0 $1 0 unsafe
+  IfFileExists "$1\${APP_EXE}" valid
+  IfFileExists "$1\uninstall.exe" valid
+  unsafe:
+    !insertmacro PrecheckFail "目录保护：请选择新的空目录，或使用已登记的 Vela 安装目录。"
+  valid:
+    StrCpy $INSTDIR "$1"
+    !insertmacro VelaCheckPayload "${PREFIX}"
+FunctionEnd
+!macroend
+!insertmacro TargetGuard ""
+!insertmacro TargetGuard "un."
 
 !macro VideoExtensions ACTION
   !insertmacro ${ACTION} ".mkv"
@@ -198,8 +318,16 @@ FunctionEnd
 Section "Vela" SecInstall
   SectionIn RO
   Call CheckUpdateTarget
+  Call CheckOwnedDirectory
   ClearErrors
   SetOutPath "$INSTDIR"
+  ${If} ${Errors}
+    !insertmacro PrecheckFail "安装失败：无法创建安装目录，请检查目录权限。"
+  ${EndIf}
+  WriteRegStr HKCU "${PENDING_KEY}" "$INSTDIR" "installing"
+  ${If} ${Errors}
+    !insertmacro PrecheckFail "安装失败：无法保存重试信息。"
+  ${EndIf}
   File /r "${PAYLOAD_DIR}\*"
   ${If} ${Errors}
     !insertmacro PrecheckFail "安装失败：无法覆盖程序文件，请关闭 Vela 后重试。"
@@ -208,8 +336,14 @@ Section "Vela" SecInstall
   CreateDirectory "$SMPROGRAMS\Vela"
   CreateShortcut "$SMPROGRAMS\Vela\Vela.lnk" "$INSTDIR\${APP_EXE}"
   CreateShortcut "$DESKTOP\Vela.lnk" "$INSTDIR\${APP_EXE}"
+  ${If} ${Errors}
+    !insertmacro PrecheckFail "安装失败：无法创建开始菜单或桌面快捷方式。"
+  ${EndIf}
 
   WriteUninstaller "$INSTDIR\uninstall.exe"
+  ${If} ${Errors}
+    !insertmacro PrecheckFail "安装失败：无法写入卸载器。"
+  ${EndIf}
 
   WriteRegStr HKCU "${UNINST_KEY}" "DisplayName" "${APP_NAME}"
   WriteRegStr HKCU "${UNINST_KEY}" "DisplayVersion" "${APP_VERSION}"
@@ -220,9 +354,15 @@ Section "Vela" SecInstall
   WriteRegDWORD HKCU "${UNINST_KEY}" "EstimatedSize" "${PAYLOAD_SIZE_KB}"
   WriteRegDWORD HKCU "${UNINST_KEY}" "NoModify" 1
   WriteRegDWORD HKCU "${UNINST_KEY}" "NoRepair" 1
+  ${If} ${Errors}
+    !insertmacro PrecheckFail "安装失败：无法登记当前用户的卸载信息。"
+  ${EndIf}
+  DeleteRegValue HKCU "${PENDING_KEY}" "$INSTDIR"
+  DeleteRegKey /ifempty HKCU "${PENDING_KEY}"
 SectionEnd
 
 Section /o "在「打开方式」和系统默认应用中显示 Vela" SecFileAssociations
+  ClearErrors
   WriteRegStr HKCU "${VIDEO_CLASS}" "" "Vela 视频"
   WriteRegStr HKCU "${VIDEO_CLASS}\DefaultIcon" "" '"$INSTDIR\${APP_EXE}",0'
   WriteRegStr HKCU "${VIDEO_CLASS}\shell\open\command" "" '"$INSTDIR\${APP_EXE}" "%1"'
@@ -230,16 +370,41 @@ Section /o "在「打开方式」和系统默认应用中显示 Vela" SecFileAss
   WriteRegStr HKCU "${CAPABILITIES}" "ApplicationDescription" "Vela 看番播放器"
   !insertmacro VideoExtensions RegisterVideoExtension
   WriteRegStr HKCU "Software\RegisteredApplications" "${APP_NAME}" "${CAPABILITIES}"
+  ${If} ${Errors}
+    !insertmacro PrecheckFail "安装失败：无法登记当前用户的文件关联。"
+  ${EndIf}
   !insertmacro RefreshFileAssociations
 SectionEnd
 
 Section "Uninstall"
   SetShellVarContext current
+  Call un.CheckOwnedDirectory
 
+  ; Keep the uninstaller and its registration until managed files are gone.
+  ; Unknown files (including old sidecar history) are left in place.
+  ClearErrors
+  !insertmacro VelaDeletePayload
+  ${If} ${Errors}
+    !insertmacro PrecheckFail "卸载失败：程序文件仍在使用，请关闭 Vela 后重新卸载。"
+  ${EndIf}
+  !insertmacro VelaRemoveEmptyDirectories
+  ClearErrors
   Delete "$DESKTOP\Vela.lnk"
-  RMDir /r "$SMPROGRAMS\Vela"
+  Delete "$SMPROGRAMS\Vela\Vela.lnk"
+  ${If} ${Errors}
+    !insertmacro PrecheckFail "卸载失败：无法移除快捷方式，请重试。"
+  ${EndIf}
+  RMDir "$SMPROGRAMS\Vela"
 
+  ClearErrors
+  Delete "$INSTDIR\uninstall.exe"
+  ${If} ${Errors}
+    !insertmacro PrecheckFail "卸载失败：无法移除卸载器，请重试。"
+  ${EndIf}
+  RMDir "$INSTDIR"
   DeleteRegKey HKCU "${UNINST_KEY}"
+  DeleteRegValue HKCU "${PENDING_KEY}" "$INSTDIR"
+  DeleteRegKey /ifempty HKCU "${PENDING_KEY}"
   DeleteRegValue HKCU "Software\RegisteredApplications" "${APP_NAME}"
   DeleteRegKey HKCU "${CAPABILITIES}"
   DeleteRegKey /ifempty HKCU "Software\Vela"
@@ -247,5 +412,8 @@ Section "Uninstall"
   DeleteRegKey HKCU "${VIDEO_CLASS}"
   !insertmacro RefreshFileAssociations
 
-  RMDir /r "$INSTDIR"
 SectionEnd
+
+!ifdef VELA_UI_DIR
+  !include "vela_welcome.nsh"
+!endif

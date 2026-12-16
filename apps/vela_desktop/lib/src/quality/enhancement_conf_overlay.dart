@@ -89,10 +89,22 @@ abstract final class EnhancementConfOverlay {
   static String applyBindings(
     String source,
     Map<EnhancementConfigurableSlot, EnhancementChainOption> bindings,
-    Map<EnhancementConfigurableSlot, int> targets,
-  ) {
-    if (bindings.isEmpty) return applyNativeFirst(source);
-    final sections = AnimeJaNaiQualityEngine.readConfSections(source);
+    Map<EnhancementConfigurableSlot, int> targets, {
+    GlobalEngineOverrides globalEngineOverrides = GlobalEngineOverrides.defaults,
+  }) => applyNativeFirst(
+    _bindSlots(source, bindings, targets),
+    globalEngineOverrides: globalEngineOverrides,
+  );
+
+  static String _bindSlots(
+    String source,
+    Map<EnhancementConfigurableSlot, EnhancementChainOption> bindings,
+    Map<EnhancementConfigurableSlot, int> targets, {
+    String? bindingSource,
+  }) {
+    if (bindings.isEmpty) return source;
+    // A saved binding points into the original inventory, even after upgrade.
+    final sections = AnimeJaNaiQualityEngine.readConfSections(bindingSource ?? source);
     final replacements = <String, List<String>>{};
     for (final entry in bindings.entries) {
       final option = entry.value;
@@ -138,18 +150,82 @@ abstract final class EnhancementConfOverlay {
         output.addAll(<String>['', '[${entry.key}]', ...entry.value]);
       }
     }
-    return applyNativeFirst(output.join('\n'));
+    return output.join('\n');
+  }
+
+  /// An unbound, externally configured runtime owns its backend policy.
+  static bool _legacyTensorRt(String source) {
+    final sections = AnimeJaNaiQualityEngine.readConfSections(source);
+    for (final section in sections.entries) {
+      if (section.key.toLowerCase() != 'global') continue;
+      for (final field in section.value.entries) {
+        if (field.key.toLowerCase() == 'backend' &&
+            field.value.isNotEmpty &&
+            field.value.toLowerCase() != 'tensorrt') {
+          return false;
+        }
+      }
+    }
+    return true;
+  }
+
+  static bool shouldProtectLegacy(
+    String source,
+    List<CustomEnhancementSlot> customSlots,
+  ) => _legacyTensorRt(source) &&
+      hasMixedPlaybackSlots(_appendCustomSlots(source, const {}, customSlots).content);
+
+  /// Check each selectable chain, including resolution-dependent alternatives
+  /// and workshop slots. A dual chain alone is not a pure upscale chain.
+  static bool hasMixedPlaybackSlots(String source) {
+    bool enabled(String? value) => switch (value?.toLowerCase()) {
+      'true' || 'yes' => true,
+      _ => false,
+    };
+    var hasRife = false;
+    var hasPureUpscale = false;
+    final sections = AnimeJaNaiQualityEngine.readConfSections(source);
+    for (final section in sections.entries) {
+      final match = AnimeJaNaiQualityEngine.slotHeaderPattern.firstMatch(section.key);
+      if (match == null || int.tryParse(match.group(1)!) == 0) continue;
+      final fields = section.value;
+      final chains = fields.keys
+          .map(AnimeJaNaiQualityEngine.chainKeyPattern.firstMatch)
+          .whereType<RegExpMatch>()
+          .map((match) => match.group(1)!)
+          .toSet();
+      for (final chain in chains) {
+        if (enabled(fields['${chain}_rife'])) {
+          hasRife = true;
+        } else if (enabled(fields['${chain}_upscale'])) {
+          hasPureUpscale = true;
+        }
+        if (hasRife && hasPureUpscale) return true;
+      }
+    }
+    return false;
   }
 
   /// Applies the native-first fields to [source] and returns the overlay text.
   static String applyNativeFirst(
     String source, {
     GlobalEngineOverrides globalEngineOverrides = GlobalEngineOverrides.defaults,
+  }) => _applyGlobals(source, globalEngineOverrides, nativeFirst: true);
+
+  static String _applyGlobals(
+    String source,
+    GlobalEngineOverrides globalEngineOverrides, {
+    required bool nativeFirst,
   }) {
     final values = {
+      if (globalEngineOverrides.reuseHeldFrames == null &&
+          (nativeFirst || _legacyTensorRt(source)) &&
+          hasMixedPlaybackSlots(source))
+        'reuse_held_frames': 'no',
       ...globalEngineOverrides.toGlobalIniEntries(),
-      ...nativeFirstValues,
+      if (nativeFirst) ...nativeFirstValues,
     };
+    if (values.isEmpty) return source;
     final lines = source.split(RegExp(r'\r?\n'));
     final output = <String>[];
     final seen = <String>{};
@@ -219,22 +295,12 @@ abstract final class EnhancementConfOverlay {
     return output.join('\n');
   }
 
-  /// Reads [sourceConfPath], builds the overlay and (when [persistToDisk])
-  /// atomically writes it to [overlayPath] through a `.tmp` sibling.
-  ///
-  /// The source file is only read, never written.
-  static Future<EnhancementConfOverlayResult> build({
-    required String sourceConfPath,
-    required String overlayPath,
-    String? sourceContent,
-    Map<EnhancementConfigurableSlot, EnhancementChainOption> bindings = const {},
-    Map<EnhancementConfigurableSlot, int> targets = const {},
-    List<CustomEnhancementSlot> customSlots = const [],
-    GlobalEngineOverrides globalEngineOverrides = GlobalEngineOverrides.defaults,
-    bool persistToDisk = true,
-  }) async {
-    final source = sourceContent ?? await File(sourceConfPath).readAsString();
-    final bindingsContent = applyBindings(source, bindings, targets);
+  static ({String content, Map<String, int> indices}) _appendCustomSlots(
+    String bindingsContent,
+    Map<EnhancementConfigurableSlot, int> targets,
+    List<CustomEnhancementSlot> customSlots,
+  ) {
+    if (customSlots.isEmpty) return (content: bindingsContent, indices: const {});
     final occupied = <int>{
       0,
       ...targets.values,
@@ -244,10 +310,7 @@ abstract final class EnhancementConfOverlay {
           .map((match) => int.parse(match.group(1)!)),
     };
     final indices = <String, int>{};
-    final output = StringBuffer(applyNativeFirst(
-      bindingsContent,
-      globalEngineOverrides: globalEngineOverrides,
-    ));
+    final output = StringBuffer(bindingsContent);
     var index = 1;
     for (final slot in customSlots) {
       if (!slot.requiresAiRuntime || indices.containsKey(slot.id)) continue;
@@ -262,7 +325,54 @@ abstract final class EnhancementConfOverlay {
         ..writeln('${AnimeJaNaiQualityEngine.speedPolicyComment}${slot.speedPolicy.name}')
         ..writeln(slot.toSlotIniLines().join('\n'));
     }
-    final content = output.toString();
+    return (content: output.toString(), indices: Map.unmodifiable(indices));
+  }
+
+  /// Reads [sourceConfPath], builds the overlay and (when [persistToDisk])
+  /// atomically writes it to [overlayPath] through a `.tmp` sibling.
+  ///
+  /// The source file is only read, never written.
+  static Future<EnhancementConfOverlayResult> build({
+    required String sourceConfPath,
+    required String overlayPath,
+    String? sourceContent,
+    String? managedModelDir,
+    bool? verifiedManagedPerformance,
+    bool? verifiedManagedBalanced,
+    Map<EnhancementConfigurableSlot, EnhancementChainOption> bindings = const {},
+    Map<EnhancementConfigurableSlot, int> targets = const {},
+    List<CustomEnhancementSlot> customSlots = const [],
+    GlobalEngineOverrides globalEngineOverrides = GlobalEngineOverrides.defaults,
+    bool nativeFirst = true,
+    bool persistToDisk = true,
+  }) async {
+    final source = sourceContent ?? await File(sourceConfPath).readAsString();
+    var defaults = source;
+    if (managedModelDir != null && managedModelDir.isNotEmpty) {
+      Future<bool> available(String stem) async {
+        final model = await File(p.join(managedModelDir, '$stem.onnx')).stat();
+        return model.type == FileSystemEntityType.file && model.size > 0;
+      }
+      // A failed digest cannot be overridden by a non-empty file on disk.
+      final pinned = verifiedManagedPerformance != null || verifiedManagedBalanced != null;
+      defaults = EnhancementDownloadPolicy.resolveManagedDefaults(
+        source,
+        performance: pinned
+            ? verifiedManagedPerformance == true
+            : await available(EnhancementDownloadPolicy.performanceModelName),
+        balanced: pinned
+            ? verifiedManagedBalanced == true
+            : await available(EnhancementDownloadPolicy.balancedModelName),
+      );
+    }
+    final slots = _appendCustomSlots(
+      _bindSlots(defaults, bindings, targets, bindingSource: source),
+      targets,
+      customSlots,
+    );
+    final content = _applyGlobals(
+      slots.content, globalEngineOverrides, nativeFirst: nativeFirst,
+    );
     if (persistToDisk) {
       if (p.equals(p.absolute(sourceConfPath), p.absolute(overlayPath))) {
         throw ArgumentError('The AnimeJaNai overlay needs a separate path.');
@@ -280,7 +390,7 @@ abstract final class EnhancementConfOverlay {
       content: content,
       overlayPath: overlayPath,
       written: persistToDisk,
-      customSlotPhysicalIndices: Map.unmodifiable(indices),
+      customSlotPhysicalIndices: slots.indices,
     );
   }
 }

@@ -31,6 +31,7 @@ class WorkspaceSeriesDrawer extends StatefulWidget {
     required this.onClose,
     required this.onPrimaryPlay,
     required this.onPlayEpisode,
+    this.onPlayVersion,
     this.onPlayFromFirst,
     this.onSelectSource,
     this.onPreferenceChanged,
@@ -47,6 +48,7 @@ class WorkspaceSeriesDrawer extends StatefulWidget {
   final VoidCallback onClose;
   final ValueChanged<WorkspaceDrawerModel> onPrimaryPlay;
   final ValueChanged<WorkspaceDrawerEpisodeModel> onPlayEpisode;
+  final void Function(WorkspaceDrawerEpisodeModel, SourceItemKey)? onPlayVersion;
   final ValueChanged<WorkspaceDrawerModel>? onPlayFromFirst;
   final ValueChanged<SourceItemKey>? onSelectSource;
   final ValueChanged<SeriesPreference>? onPreferenceChanged;
@@ -806,6 +808,9 @@ class WorkspaceSeriesDrawerState extends State<WorkspaceSeriesDrawer>
             episode: ep,
             tokens: tokens,
             onTap: () => widget.onPlayEpisode(ep),
+            onVersion: widget.onPlayVersion == null
+                ? null
+                : (key) => widget.onPlayVersion!(ep, key),
           ),
           const SizedBox(height: 6),
         ],
@@ -899,12 +904,14 @@ class _DrawerSecondaryChipButton extends StatelessWidget {
 class _DrawerEpisodeRow extends StatefulWidget {
   const _DrawerEpisodeRow({
     super.key,
+    required this.onVersion,
     required this.episode,
     required this.tokens,
     required this.onTap,
   });
 
   final WorkspaceDrawerEpisodeModel episode;
+  final ValueChanged<SourceItemKey>? onVersion;
   final VelaVisualTokens tokens;
   final VoidCallback onTap;
 
@@ -919,8 +926,7 @@ class _DrawerEpisodeRowState extends State<_DrawerEpisodeRow> {
   Widget build(BuildContext context) {
     final ep = widget.episode;
     final tokens = widget.tokens;
-    final versions = ep.sources
-        .where((s) => s.protocol == MediaSourceProtocol.localDirectory).toList();
+    final versions = ep.sources;
     final numStr = ep.episodeNumber != null
         ? ep.episodeNumber!.toString().padLeft(2, '0')
         : 'SP';
@@ -1036,11 +1042,17 @@ class _DrawerEpisodeRowState extends State<_DrawerEpisodeRow> {
                     padding: const EdgeInsets.only(top: 5, left: 34),
                     child: VelaTooltip(
                       message: version.$2.summaryLabel,
-                      child: Text(
-                        '版本 ${version.$1 + 1} · ${version.$2.summaryLabel}',
-                        maxLines: 2, overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          color: Colors.white70, fontSize: VelaTypographyTokens.caption,
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: widget.onVersion == null
+                            ? null
+                            : () => widget.onVersion!(version.$2.sourceKey),
+                        child: Text(
+                          '版本 ${version.$1 + 1} · ${version.$2.summaryLabel}',
+                          maxLines: 2, overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: Colors.white70, fontSize: VelaTypographyTokens.caption,
+                          ),
                         ),
                       ),
                     ),

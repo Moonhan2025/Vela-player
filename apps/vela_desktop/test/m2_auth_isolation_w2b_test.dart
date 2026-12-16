@@ -11,7 +11,23 @@ import 'package:media_kit/media_kit.dart' as mk;
 import 'package:vela_core/vela_core.dart';
 import 'package:vela_desktop/src/media/remote/auth/playback_auth_session.dart';
 import 'package:vela_desktop/src/media/remote/auth/safe_redirect_guard.dart';
+import 'package:vela_desktop/src/quality/animejanai_quality_engine.dart';
 import 'package:vela_desktop/src/storage/credentials/memory_credential_store.dart';
+
+class _AuthNative extends Fake implements mk.NativePlayer {
+  final properties = <String, String>{'log-file': ''};
+
+  @override
+  Future<String> getProperty(String property, {bool waitForInitialization = true}) async =>
+      properties[property] ?? 'mock';
+
+  @override
+  Future<void> setProperty(
+    String property, String value, {bool waitForInitialization = true}
+  ) async {
+    properties[property] = value;
+  }
+}
 
 void main() {
   final secret = 'a:/?&+${base64Url.encode(List.generate(24, (_) => Random.secure().nextInt(256)))}';
@@ -169,6 +185,102 @@ void main() {
     expect((await guard.preflight(uri, headers: headers)).report.status,
         ConnectionStatus.protocolError);
     expect(calls, 1);
+  });
+
+  test('CUDA driver call failures from G4 and G7 are recognized', () {
+    const end = ' failed -> CUDA_ERROR_ILLEGAL_ADDRESS: '
+        'an illegal memory access was encountered';
+    for (final (prefix, call) in [
+      ('vo/gpu-next/cuda', 'cu->cuImportExternalMemory(&evk->mem, &ext_desc)'),
+      ('ffmpeg', 'CUDA: cu->cuMemFree((CUdeviceptr)data)'),
+      ('ffmpeg', 'CUDA: cu->cuMemAlloc(&data, size)'),
+      ('ffmpeg/video', 'hevc: decoder->cvdl->cuvidMapVideoFrame('
+          'decoder->decoder, cf->idx, &devptr, &pitch, &vpp)'),
+    ]) {
+      expect(PlaybackAuthSession.isCudaContextLoss(prefix, '$call$end'), isTrue);
+    }
+  });
+
+  test('CUDA text in titles, URLs and malformed events cannot trip the latch', () {
+    const marker = 'CUDA_ERROR_ILLEGAL_ADDRESS';
+    const fatal = 'cudaError 700: an illegal memory access was encountered';
+    for (final text in [
+      '700', 'cudaError 700', 'cudaError 700: PRIVATE_DATA',
+      'cudaError 7000: an illegal memory access was encountered',
+      'an illegal memory access was encountered', 'episode $fatal',
+      '$fatal.mkv', 'https://example.invalid/$fatal', 'title: $marker',
+      '$marker.mkv', '$marker: trailer.mkv', 'filename failed -> $marker',
+      'https://example.invalid/cu->cuEventDestroy(...) failed -> $marker',
+      'title\n$fatal', '$fatal\nsubtitle', 'CUDA_ERROR_OUT_OF_MEMORY',
+    ]) {
+      for (final prefix in ['aji', 'animejanai', 'vd', 'vo/gpu-next', 'ffmpeg']) {
+        expect(PlaybackAuthSession.isCudaContextLoss(prefix, text), isFalse,
+            reason: '$prefix $text');
+      }
+    }
+    for (final prefix in ['vf', 'cplayer', 'aji/other', 'vd ', 'vo/gpu-next2']) {
+      expect(PlaybackAuthSession.isCudaContextLoss(prefix, fatal), isFalse);
+    }
+  });
+
+  test('CUDA context loss survives protected playback only as a safe marker', () async {
+    final auth = PlaybackAuthSession();
+    final native = _AuthNative();
+    const marker = 'CUDA_ERROR_ILLEGAL_ADDRESS';
+    final detail = 'cu->cuEventDestroy(...) failed -> $marker: $secret';
+    void verify() {
+      const fatal = 'cudaError 700: an illegal memory access was encountered';
+      for (final prefix in ['animejanai', 'aji', 'vd', 'vo/gpu-next']) {
+        for (final text in [
+          fatal, '$fatal.\n', marker,
+          if (prefix == 'animejanai') '[aji] $fatal',
+        ]) {
+          final safe = auth.log(prefix, text);
+          expect(safe, (prefix: prefix, message: marker));
+          for (final level in BackendLogLevel.values) {
+            final entry = BackendLogEntry(level: level, prefix: safe!.prefix,
+                message: safe.message, timestamp: DateTime.now());
+            expect(AnimeJaNaiQualityEngine.reportsLostCudaContext(entry),
+                level == BackendLogLevel.error || level == BackendLogLevel.fatal);
+          }
+        }
+        expect(auth.log(prefix, 'cudaError 700: $secret'), isNull);
+      }
+      for (final prefix in ['ffmpeg', 'ffmpeg/video', 'vo/gpu-next/cuda']) {
+        final safe = auth.log(prefix, detail);
+        clean(safe);
+        expect(safe, (prefix: prefix, message: marker));
+        bool lost(BackendLogLevel level) => AnimeJaNaiQualityEngine.reportsLostCudaContext(
+          BackendLogEntry(level: level, prefix: safe!.prefix, message: safe.message,
+              timestamp: DateTime.now()),
+        );
+        expect(lost(BackendLogLevel.error), isTrue);
+        expect(lost(BackendLogLevel.warn), isFalse);
+      }
+      for (final prefix in ['vf', 'ffmpeg/$secret', 'vo/gpu-next/cuda$secret']) {
+        expect(auth.log(prefix, detail), isNull);
+      }
+      expect(auth.log('ffmpeg', '${marker}_OTHER $secret'), isNull);
+      expect(auth.log('ffmpeg/video', 'CUDA_ERROR_OUT_OF_MEMORY $secret'), isNull);
+      expect(auth.log('ffmpeg', 'https://example.invalid/$marker?token=$secret'), isNull);
+    }
+
+    await http.runWithClient(
+      () => auth.load(
+        native: native,
+        request: MediaOpenRequest(uri: '$uri', headers: headers),
+        uri: '$uri',
+        current: () => true,
+        open: (media) async {
+          native.properties['path'] = media.uri;
+          await auth.onLoad();
+          verify();
+        },
+      ),
+      () => MockClient((_) async => http.Response('x', 206)),
+    );
+    await auth.reset(native);
+    verify();
   });
 
   test('log labels and echoed credentials cannot enter raw diagnostics', () {

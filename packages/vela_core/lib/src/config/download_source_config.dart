@@ -87,7 +87,7 @@ final class DownloadSourcePreferences {
 }
 
 abstract final class DownloadMirrorRouter {
-  static const _prefixes = ['https://ghfast.top/', 'https://gh-proxy.com/'];
+  static const _prefixes = ['https://gh-proxy.com/', 'https://ghfast.top/'];
 
   static bool isReleaseAsset(Uri uri) {
     if (uri.scheme != 'https' ||

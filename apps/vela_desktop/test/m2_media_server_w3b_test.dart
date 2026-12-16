@@ -115,6 +115,31 @@ process.once('SIGTERM', () => { void shutdown(); });
 }
 
 void main() {
+  test('poster 403 is a permission denial, never a login retry', () async {
+    final store = MemoryCredentialStore();
+    final endpoint = MediaSourceEndpoint(
+      endpointId: 'poster', kind: MediaSourceKind.privateCloud,
+      displayName: 'Mock server', baseUri: Uri.parse('https://nas.example.invalid'),
+      supportsSearch: true, credentialRef: 'vault:poster',
+      protocol: MediaSourceProtocol.jellyfin,
+    );
+    await writeEndpointCredential(store, 'vault:poster', const RemoteCredentialPayload(
+      username: 'viewer', password: 'pass', userId: 'viewer', accessToken: 'valid',
+    ));
+    final requests = <String>[];
+    final adapter = JellyfinMediaSourceAdapter(
+      endpoint: endpoint, credentialStore: store,
+      createClient: () => MockClient((request) async {
+        requests.add(request.method);
+        return http.Response('private diagnostic', 403);
+      }),
+    );
+    await expectLater(adapter.fetchPrimaryImageBytes('episode', maxWidth: 240),
+        throwsA(isA<PlaybackConnectionFailure>().having(
+          (e) => e.report.safeMessage, 'message', '没有访问权限，请检查媒体库授权')));
+    expect(requests, ['GET']);
+  });
+
   test('poster 401 refreshes once, retry stays header-only and bounded', () async {
     final store = MemoryCredentialStore();
     final endpoint = MediaSourceEndpoint(

@@ -129,6 +129,7 @@ void main() {
         ':model-dir=%11%C:/aji/onnx'
         ':rife-model-dir=%11%C:/aji/rife'
         ':stats=%16%C:/aji/stats.log'
+        ':queue-depth=1'
         ':slot=1',
       );
     });

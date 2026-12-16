@@ -47,6 +47,7 @@ final class LibraryEpisodeRecord {
     this.lastPositionMs = 0,
     this.durationMs = 0,
     this.completed = false,
+    this.recommendNext = false,
     this.seasonNumber,
     this.watchedMs,
     this.lastWatchedAt,
@@ -62,6 +63,9 @@ final class LibraryEpisodeRecord {
   final int lastPositionMs;
   final int durationMs;
   final bool completed;
+
+  /// Local resume projection only. Never transmitted as watch completion.
+  final bool recommendNext;
   final int? seasonNumber;
 
   /// Null preserves trusted pre-M2 progress. Scans never refresh watch recency.

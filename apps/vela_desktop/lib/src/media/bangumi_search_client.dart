@@ -8,6 +8,7 @@ import 'package:vela_core/vela_core.dart';
 
 import '../app/app_version.dart';
 import '../quality/windows_proxy_resolver.dart';
+import '../startup/session_events.dart';
 
 typedef BangumiSubjectLookup = ({
   BangumiSubjectCandidate? subject,
@@ -47,7 +48,7 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
 
   /// Descriptive User-Agent as required by the Bangumi API usage policy.
   static const String userAgent =
-      'VelaPlayer/$kAppVersion (https://github.com/Moonhan2025/Vela-player)';
+      'Moonhan2025/VelaPlayer/$kAppVersion (https://github.com/Moonhan2025/Vela-player)';
 
   /// The exact endpoint queried; exposed so tests can assert the contract.
   Uri get searchUri => Uri.parse('$baseUrl/v0/search/subjects?limit=10');
@@ -153,6 +154,11 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
 
   // Share the production budget between search, subject and episode requests.
   static final _budget = _BangumiBudget();
+  static String? _lastRequest;
+  static DateTime? _searchUnavailableUntil;
+  static bool get searchUnavailable =>
+      _searchUnavailableUntil?.isAfter(DateTime.now()) ?? false;
+  static String get requestDiagnostics => _lastRequest ?? 'idle';
   final _testBudget = _BangumiBudget(spacing: Duration.zero);
 
   Future<({int status, Map<Object?, Object?>? body})> _readResponse(
@@ -163,6 +169,23 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
     if (!await budget.enter(abort)) return (status: 0, body: null);
     try {
       final result = await _send(request, budget);
+      if (_ownsClient) {
+        final endpoint = request.method == 'POST' ? 'search' :
+            request.url.path.endsWith('/episodes') ? 'episodes' : 'subject';
+        final code = result.status == 0 ? 'transport-or-invalid' : 'http-${result.status}';
+        _lastRequest = '$endpoint/$code';
+        SessionEvents.network(switch (endpoint) {
+          'search' => NetworkStage.search,
+          'episodes' => NetworkStage.episodes,
+          _ => NetworkStage.subject,
+        }, result.status);
+        if (endpoint == 'search') {
+          // No alternate search on a genuine empty result, 4xx or throttle.
+          _searchUnavailableUntil = result.status == 0 || result.status >= 500
+              ? DateTime.now().add(const Duration(minutes: 2))
+              : null;
+        }
+      }
       budget.observe(result.status);
       return result;
     } finally {

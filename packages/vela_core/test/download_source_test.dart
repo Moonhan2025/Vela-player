@@ -12,7 +12,9 @@ void main() {
     expect(prefs.customMirrorPrefix, 'https://cdn.example.org/base/');
     final chain = DownloadMirrorRouter.buildCandidateUris(official, prefs);
     expect(chain.first.toString(), 'https://cdn.example.org/base/$official');
-    expect(chain.length, greaterThanOrEqualTo(4));
+    expect(chain.map((uri) => uri.host), [
+      'cdn.example.org', 'gh-proxy.com', 'ghfast.top', 'github.com',
+    ]);
     expect(chain.toSet(), hasLength(chain.length));
     expect(chain.last, official);
     expect(

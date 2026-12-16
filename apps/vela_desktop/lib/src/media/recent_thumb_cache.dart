@@ -11,6 +11,8 @@ import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
 
 import '../config/vela_data_dir.dart';
+import '../startup/session_events.dart';
+import 'bangumi_poster_catalog.dart';
 import 'bangumi_search_client.dart';
 import 'local_file_media_source_provider.dart';
 
@@ -57,11 +59,89 @@ class RecentThumbCache {
   final Duration _coverTimeout;
   final _writes = <String, Future<File?>>{};
   final _failedCoverUrls = <String, DateTime>{};
+
+  // Local episode evidence only. Never persist this URL or treat the
+  // sidecar's anime ID as a Bangumi subject ID.
+  final _matchedPosters = <String, String>{};
+  static bool get alternatePostersEnabled => BangumiPosterCatalog.enabled;
+  static set alternatePostersEnabled(bool value) => BangumiPosterCatalog.enabled = value;
+  var _catalog = BangumiPosterCatalog();
+  @visibleForTesting
+  void overridePosterCatalog(BangumiPosterCatalog catalog) {
+    _catalog.close();
+    _catalog = catalog;
+  }
+  bool hasMatchedPoster(RecentWatchEntry entry) =>
+      _matchedPosters.containsKey(entry.thumbnailSourceKey);
+
+  void rememberMatchedPoster(RecentWatchEntry entry, String url) {
+    final key = entry.thumbnailSourceKey;
+    _matchedPosters.remove(key);
+    _matchedPosters[key] = url;
+    while (_matchedPosters.length > maxEntries) {
+      _matchedPosters.remove(_matchedPosters.keys.first);
+    }
+  }
+
+  Future<File?> matchedPoster(RecentWatchEntry entry, {
+    required bool online,
+    int? expectedSeason,
+    bool allowCatalog = false,
+  }) async {
+    if (_closed || entry.bangumiSubjectId != null || entry.bangumiCoverUrl != null ||
+        entry.rejectedBangumiSubjectId != null ||
+        entry.locator.replaceAll('\\', '/').startsWith('//') ||
+        entry.locator.contains('://')) {
+      return null;
+    }
+    // Check identity before using either a disk hit or an in-memory hint.
+    final claims = MediaTitleSanitizer.parseFilename(entry.locator);
+    final folderSeason = MediaTitleSanitizer.extractSeasonHint(p.basename(p.dirname(entry.locator)));
+    final season = claims.seasonNumber ?? folderSeason ?? 1;
+    if ((expectedSeason != null && expectedSeason != season) ||
+        (folderSeason != null && folderSeason != season) || claims.isSpecialOrExtra) {
+      return null;
+    }
+    final generation = BangumiPosterCatalog.generation;
+    final key = deriveThumbnailCacheKey('matched-poster:${entry.thumbnailSourceKey}');
+    final cached = await lookupUsableCover(key, bangumi: true);
+    if (_closed || generation != BangumiPosterCatalog.generation) return null;
+    if (cached != null || !online || !alternatePostersEnabled) return cached;
+    final hint = _matchedPosters[entry.thumbnailSourceKey];
+    if (hint != null) return _downloadCover(key, hint, alternate: true);
+    if (!allowCatalog || !p.isAbsolute(entry.locator) ||
+        season != (claims.seasonNumber ?? 1) ||
+        !BangumiTitleMatcher.canAutoMatch(claims.cleanSeriesTitle)) {
+      return null;
+    }
+    final client = _coverClient ?? await (_sharedClient ??=
+        HttpBangumiSearchClient.createProxiedClient());
+    if (_closed || generation != BangumiPosterCatalog.generation) return null;
+    final url = await _catalog.lookup(client, claims,
+        recordEvents: _coverClient == null);
+    if (_closed || url == null || generation != BangumiPosterCatalog.generation ||
+        _matchedPosters.containsKey(entry.thumbnailSourceKey)) {
+      return null;
+    }
+    return _downloadCover(key, url, alternate: true);
+  }
   Future<http.Client>? _sharedClient;
   int _downloads = 0;
   final _waiting = <Completer<void>>[];
+  final _requests = <Completer<void>>{};
+  bool _closed = false;
   int _posterWrites = 0;
   void close() {
+    if (_closed) return;
+    _closed = true;
+    for (final request in _requests) {
+      if (!request.isCompleted) request.complete();
+    }
+    for (final waiter in _waiting) {
+      waiter.complete();
+    }
+    _waiting.clear();
+    _catalog.close();
     final owned = _sharedClient;
     _sharedClient = null;
     if (owned != null) unawaited(owned.then((c) => c.close()));
@@ -143,28 +223,115 @@ class RecentThumbCache {
     });
   }
 
-  Future<File?> ensureRemoteCover(String key, String coverUrl) async {
+  // Only public subject artwork has a verified equivalent on the website.
+  // Match the raw string to reject userinfo, ports, signed or escaped paths.
+  static final _officialPoster = RegExp(
+    r'^https://lain\.bgm\.tv/(?:r/\d+/)?(pic/cover/l/[a-f0-9]{2}/[a-f0-9]{2}/\d+(?:_[A-Za-z0-9_-]+)?\.jpg)$',
+  );
+
+  static String? _lastPosterResult;
+  static String get posterDiagnostics => _lastPosterResult ?? 'idle';
+
+  Future<File?> ensureRemoteCover(String key, String coverUrl) =>
+      _downloadCover(key, coverUrl);
+
+  Future<File?> _downloadCover(String key, String coverUrl, {bool alternate = false}) async {
+    final generation = BangumiPosterCatalog.generation;
+    bool cancelled() => _closed || (alternate && (!alternatePostersEnabled ||
+        generation != BangumiPosterCatalog.generation));
+    if (cancelled()) return null;
     final url = MediaDisplayInfo.normalizeCoverUrl(coverUrl);
     final file = _fileFor(key, bangumi: true);
     if (url == null || file == null) return null;
+    final path = _officialPoster.firstMatch(url)?.group(1);
+    // Share a failed connection's cooldown across resized variants. A
+    // suppressed lookup must never extend the original failure deadline.
+    var failureKey = url;
+    var attempted = false;
     final cover = await _store(file, (tempPath) async {
-      if (_failedCoverUrls[url]?.isAfter(DateTime.now()) == true) return false;
+      if (cancelled()) return false;
+      final now = DateTime.now();
+      _failedCoverUrls.removeWhere((_, until) => !until.isAfter(now));
+      if (_failedCoverUrls.containsKey(url) || _failedCoverUrls.containsKey(path)) return false;
       if (_downloads >= 4) {
         final ready = Completer<void>();
         _waiting.add(ready);
         await ready.future;
+        if (_closed) return false;
       } else {
         _downloads++;
       }
       try {
+        if (cancelled()) return false;
+        attempted = true;
         final client = _coverClient ?? await (_sharedClient ??=
             HttpBangumiSearchClient.createProxiedClient());
-        final response = await client.get(Uri.parse(url), headers: const {
-          'User-Agent': HttpBangumiSearchClient.userAgent,
-        }).timeout(_coverTimeout);
-        if (response.statusCode != 200 || response.bodyBytes.isEmpty) return false;
-        await File(tempPath).writeAsBytes(response.bodyBytes, flush: true);
-        return true;
+        final original = Uri.parse(url);
+        final routes = [
+          original,
+          if (path != null) ...[Uri.https('bgm.tv', '/$path'), Uri.https('bangumi.tv', '/$path')],
+        ];
+        final results = <String>[];
+        void record(int index, String outcome, {bool shared = false}) {
+          if (path == null) return;
+          if (shared) failureKey = path;
+          results.add('${routes[index].host}=$outcome');
+          _lastPosterResult = results.join(', ');
+        }
+        final clock = Stopwatch()..start();
+        for (var i = 0; i < routes.length; i++) {
+          if (cancelled()) return false;
+          final route = routes[i].toString();
+          if (i > 0 && _failedCoverUrls.containsKey(route)) continue;
+          final left = _coverTimeout - clock.elapsed;
+          if (left <= Duration.zero) break;
+          final limit = i == routes.length - 1 ? left : left ~/ 2;
+          var accepted = false;
+          final abort = Completer<void>();
+          _requests.add(abort);
+          if (alternate) BangumiPosterCatalog.track(abort);
+          final request = http.AbortableRequest('GET', routes[i], abortTrigger: abort.future)
+            ..followRedirects = !alternate && path == null && original.host != 'assets.anixplayer.net'
+            ..headers['User-Agent'] = HttpBangumiSearchClient.userAgent;
+          try {
+            final response = await _readCover(client, request).timeout(limit);
+            if (cancelled()) return false;
+            if (_coverClient == null && (alternate || path != null)) {
+              SessionEvents.network(alternate || i > 0
+                  ? NetworkStage.alternatePoster : NetworkStage.poster, response.status);
+            }
+            final bytes = response.bytes;
+            if (bytes == null || bytes.isEmpty) {
+              final status = response.status;
+              record(i, 'http-$status', shared: status == 429 || (i == 0 && status >= 500));
+              if (status == 429) break;
+              continue;
+            }
+            await File(tempPath).writeAsBytes(bytes, flush: true);
+            if ((path != null || alternate) && !await _coverIsDecodable(tempPath)) {
+              record(i, 'invalid-image');
+              continue;
+            }
+            if (cancelled()) return false;
+            accepted = true;
+            record(i, 'ok');
+            return true;
+          } on TimeoutException {
+            record(i, 'timeout', shared: i == 0);
+          } on http.ClientException {
+            record(i, 'transport', shared: i == 0);
+          } on IOException {
+            record(i, 'io', shared: i == 0);
+          } finally {
+            if (alternate) BangumiPosterCatalog.untrack(abort);
+            _requests.remove(abort);
+            if (!abort.isCompleted) abort.complete();
+            if (i > 0 && !accepted) {
+              _failedCoverUrls[route] = DateTime.now().add(const Duration(seconds: 20));
+            }
+          }
+        }
+        return false;
       } finally {
         if (_waiting.isEmpty) {
           _downloads--;
@@ -173,9 +340,29 @@ class RecentThumbCache {
         }
       }
     });
-    _failedCoverUrls.removeWhere((_, until) => until.isBefore(DateTime.now()));
-    if (cover == null) _failedCoverUrls[url] = DateTime.now().add(const Duration(seconds: 20));
+    if (cancelled()) return null;
+    if (attempted && cover == null) {
+      _failedCoverUrls[failureKey] = DateTime.now().add(const Duration(seconds: 20));
+    }
     return cover;
+  }
+
+  Future<({int status, Uint8List? bytes})> _readCover(
+    http.Client client, http.AbortableRequest request,
+  ) async {
+    final response = await client.send(request);
+    final status = response.statusCode;
+    const maxBytes = 16 * 1024 * 1024;
+    if (status != 200 || (response.contentLength ?? 0) > maxBytes) {
+      unawaited(response.stream.listen((_) {}).cancel());
+      return (status: status, bytes: null);
+    }
+    final data = BytesBuilder(copy: false);
+    await for (final chunk in response.stream) {
+      if (data.length + chunk.length > maxBytes) return (status: status, bytes: null);
+      data.add(chunk);
+    }
+    return (status: status, bytes: data.takeBytes());
   }
 
   Future<File?> _store(

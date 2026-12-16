@@ -100,6 +100,8 @@ class MultiSourcePlaybackCoordinator {
     required this._pushToast,
     this._localMediaProvider,
     this._externalSubtitleMount,
+    this._preferences,
+    this._chapters,
     int Function()? elapsedMs,
     DateTime Function()? nowUtc,
   }) : _nowUtc = nowUtc ?? (() => DateTime.now().toUtc()) {
@@ -121,6 +123,15 @@ class MultiSourcePlaybackCoordinator {
   final ExternalSubtitleMountCallback? _externalSubtitleMount;
   late final int Function() _elapsedMs;
   final DateTime Function() _nowUtc;
+  final PlaybackPreferences Function()? _preferences;
+  final List<MediaChapter> Function()? _chapters;
+  int? _restoreBookmarkMs;
+  int _restoreTargetMs = 0;
+  List<MediaChapter>? _closingChapters;
+
+  void captureClosingChapters() {
+    if (_activeOpened) _closingChapters ??= _chapters?.call();
+  }
 
   final ValueNotifier<MultiSourceSessionSnapshot?> _activeSessionNotifier =
       ValueNotifier<MultiSourceSessionSnapshot?>(null);
@@ -257,6 +268,7 @@ class MultiSourcePlaybackCoordinator {
     LogicalEpisodeKey episode, {
     int? startPositionMs,
     SourceItemRef? preferredSource,
+    ({int positionMs, DateTime at})? legacyBookmark,
     bool showToast = true,
     bool retainTrackerOnSameEpisode = false,
     SeriesPlaybackAction? action,
@@ -267,6 +279,8 @@ class MultiSourcePlaybackCoordinator {
       episode.resolvedSeriesId,
       episode.episodeKey,
       failedSources: previousFailures,
+      previousSource: _activeLogicalEpisode?.resolvedSeriesId == episode.resolvedSeriesId ? _activeSource : null,
+      preferQuality: _preferences?.call().preferQualitySource ?? false,
       preferredSource: preferredSource,
     );
     if (_disposed || opSeq != _logicalOperationSeq) {
@@ -298,9 +312,11 @@ class MultiSourcePlaybackCoordinator {
       );
     }
     final resume = plan.episode == null ? null : _workspaceLibrary.resumeEpisode(plan.episode!);
-    final resumeMs = math.max(
+    final legacy = resume?.lastWatchedAt == null && resume?.completed != true
+        ? legacyBookmark : null;
+    final bookmarkMs = math.max(
       0,
-      startPositionMs ??
+      startPositionMs ?? legacy?.positionMs ??
           (resume != null &&
                   !resume.completed &&
                   EffectiveWatchPolicy.eligible(
@@ -311,6 +327,11 @@ class MultiSourcePlaybackCoordinator {
               : 0),
     );
 
+    final autoResume = startPositionMs == null || action != null;
+    final prefs = _preferences?.call() ?? PlaybackPreferences.defaults;
+    final resumeMs = autoResume
+        ? prefs.resumeTargetMs(bookmarkMs, legacy?.at ?? resume?.lastWatchedAt, _nowUtc())
+        : bookmarkMs;
     final sameEpisode =
         retainTrackerOnSameEpisode && _activeTracker?.episode == episode;
     if (sameEpisode) {
@@ -380,6 +401,7 @@ class MultiSourcePlaybackCoordinator {
         currentIndex: entries.indexWhere((e) => e.logicalEpisodeKey == episode),
       );
 
+      _closingChapters = null;
       _activeLogicalEpisode = episode;
       _activeSource = candidate;
       _activeFacts = plan.facts[candidate.key];
@@ -387,6 +409,8 @@ class MultiSourcePlaybackCoordinator {
       _activeCandidates = plan.candidates;
       _activeExpectedUri = request.uri;
       _lastKnownPositionMs = resumeMs;
+      _restoreTargetMs = resumeMs;
+      _restoreBookmarkMs = autoResume && bookmarkMs > 0 ? bookmarkMs : null;
       _lastKnownDurationMs = plan.episode?.durationMs ?? 0;
       _activeOpened = false;
       _activeCompletedEof = false;
@@ -436,7 +460,8 @@ class MultiSourcePlaybackCoordinator {
         // returning success. Closing right after opening must not lose it.
         try {
           await _workspaceLibrary.recordOpened(episode, _nowUtc(),
-              positionMs: resumeMs, durationMs: _lastKnownDurationMs, revision: plan.episode?.revision);
+              positionMs: bookmarkMs, durationMs: _lastKnownDurationMs,
+              revision: plan.episode?.revision, source: candidate.key);
         } catch (_) {
           // Read-only data directories must not interrupt playback.
         }
@@ -544,6 +569,9 @@ class MultiSourcePlaybackCoordinator {
         state.status == PlaybackStatus.playing ||
         state.status == PlaybackStatus.paused) {
       _lastKnownPositionMs = math.max(0, state.position.inMilliseconds);
+      if (_lastKnownPositionMs > _restoreTargetMs || (_activeOpened && _pendingDiscontinuity)) {
+        _restoreBookmarkMs = null;
+      }
     }
     if (state.duration.inMilliseconds > 0) {
       _lastKnownDurationMs = state.duration.inMilliseconds;
@@ -600,7 +628,14 @@ class MultiSourcePlaybackCoordinator {
     final durationMs = _lastKnownDurationMs;
     final wasOpened = _activeOpened;
     final reachedEof = _activeCompletedEof;
+    final restoreBookmark = _restoreBookmarkMs;
+    final terminalEd = tracker != null && tracker.eligible() && !reachedEof &&
+        EffectiveWatchPolicy.recommendNext(
+          chapters: _closingChapters ?? _chapters?.call() ?? const [],
+          positionMs: positionMs, durationMs: durationMs,
+        );
 
+    _closingChapters = null;
     _activeTracker = null;
     _activePlaybackGeneration = null;
     _activeLogicalEpisode = null;
@@ -648,12 +683,21 @@ class MultiSourcePlaybackCoordinator {
           eof: false,
         );
         await _enqueueCommit(() => _persistProgressOnly(snapshot));
-      } else if (wasOpened && !reachedEof && positionMs > 0) {
+      } else if (wasOpened && !reachedEof && positionMs > 0 && restoreBookmark == null) {
         try {
           await _workspaceLibrary.recordOpened(tracker.episode, _nowUtc(),
               positionMs: positionMs, durationMs: durationMs, revision: record?.revision);
         } catch (_) {
           // A local bookmark must never prevent closing or switching media.
+        }
+      }
+      if (terminalEd && _lastCommittedRevision > 0) {
+        try {
+          await _workspaceLibrary.recordOpened(tracker.episode, _nowUtc(),
+              positionMs: positionMs, durationMs: durationMs,
+              revision: _lastCommittedRevision, terminalEd: true, source: source.key);
+        } catch (_) {
+          // Keep committed progress even if this optional projection fails.
         }
       }
     }

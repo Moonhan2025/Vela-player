@@ -119,6 +119,36 @@ final class StartupTimingRecorder {
     _maybeEmitBenchLine();
   }
 
+  // Opt-in, process-local milestones. No media identifiers or comment text.
+  late final String? _benchPath = Platform.environment['VELA_STARTUP_BENCH_LOG']?.trim();
+  Future<void> _writes = Future<void>.value();
+  int _opening = 0;
+  bool awaitingFirstPaint = false;
+
+  void beginPlaybackTrace() {
+    _opening++;
+    awaitingFirstPaint = _benchPath?.isNotEmpty == true;
+    milestone('opening');
+  }
+
+  void milestone(String event, {int? count, int? mediaMs, int? fetchMs}) {
+    final path = _benchPath;
+    if (path == null || path.isEmpty) return;
+    final line = jsonEncode({
+      'opening': _opening, 'event': event, 'ms': elapsedMs,
+      'count': ?count,
+      'mediaMs': ?mediaMs,
+      'fetchMs': ?fetchMs,
+    });
+    _writes = _writes.then((_) async {
+      try {
+        await File('$path.danmaku').writeAsString('$line\n', mode: FileMode.append);
+      } on FileSystemException {
+        // Diagnostics must never block transport or paint.
+      }
+    });
+  }
+
   int? _gateReadyMs;
   int? _appFirstFrameMs;
   int? _homePostersReadyMs;

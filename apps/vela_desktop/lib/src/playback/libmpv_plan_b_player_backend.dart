@@ -1161,6 +1161,10 @@ class LibmpvPlanBPlayerBackend
     }
   }
 
+  static bool reportsLostCudaContext(BackendLogEntry entry) =>
+      entry.level.index >= BackendLogLevel.error.index &&
+      PlaybackAuthSession.isCudaContextLoss(entry.prefix, entry.message);
+
   static mk.MPVLogLevel _mapLogLevel(BackendLogLevel level) {
     return switch (level) {
       BackendLogLevel.trace => mk.MPVLogLevel.trace,

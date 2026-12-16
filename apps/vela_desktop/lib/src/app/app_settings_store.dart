@@ -263,6 +263,14 @@ class AppSettingsStore {
     (current) => current.copyWith(lowMemoryReduceMotion: value),
   );
 
+  Future<void> setAlternatePosters(bool value) async {
+    if (persistToDisk) await load();
+    _runtimePreferences = _runtimePreferences.copyWith(alternatePosters: value);
+    _publishRuntimePreferences();
+    // Keep an opt-out effective even when the disk is temporarily read-only.
+    await _persist(reportFailure: true);
+  }
+
   Future<void> setSkipStartupSplash(bool value) => _updateRuntimePreferences(
     (current) => current.copyWith(skipStartupSplash: value),
   );
@@ -296,6 +304,7 @@ class AppSettingsStore {
 
   // Playback and update settings share one atomic file and one writer.
   Future<void> _persist({
+    bool reportFailure = false,
     UpdateChannel? updateChannel,
     WindowRectBounds? windowBounds,
     DownloadSourcePreferences? downloadSource,
@@ -324,7 +333,7 @@ class AppSettingsStore {
     }
     final write = _lastWrite?.then((_) => writeSettings()) ?? writeSettings();
     final settled = _lastWrite = write.then<void>((_) {}, onError: (Object _) {});
-    if (updateChannel != null || downloadSource != null) {
+    if (reportFailure || updateChannel != null || downloadSource != null) {
       await write;
     } else {
       await settled;

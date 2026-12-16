@@ -139,6 +139,7 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
       <String, LibrarySeriesRecord>{};
   final Map<String, List<SourceItemRef>> _sourcesBySeriesId =
       <String, List<SourceItemRef>>{};
+  final _episodePreviews = <String>{};
   final Map<String, File> _resolvedPosters = <String, File>{};
   final Map<String, File> _resolvedThumbnails = <String, File>{};
   final _targets = <String, ({
@@ -473,6 +474,12 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
             representativeEpisode: next.episode, preferredCandidate: next.candidates.firstOrNull);
         final target = _targets[root];
         if (target != null && rep?.locator != target.path) {
+          if (_episodePreviews.contains(root)) {
+            _forgetMedia(root);
+          } else {
+            _running.remove(root);
+            _attempted.remove(root);
+          }
           _targets[root] = (manual: target.manual, episode: next.episode, path: rep?.locator);
           _heroFrames.remove(root);
           _sceneAttempts.remove(root);
@@ -630,8 +637,8 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
           result['${entry.key.length}:${entry.key}${ep.episodeKey}'] = (
             title: names[entry.key] ?? ep.title, detail: detail, at: dates.last,
             open: () => unawaited(_controller.openLogicalEpisode(key,
-              startPositionMs: ep.lastWatchedAt == null && old != null && old.lastPosition > Duration.zero
-                ? old.lastPosition.inMilliseconds : null)));
+              legacyBookmark: ep.lastWatchedAt == null && old != null && old.lastPosition > Duration.zero
+                ? (positionMs: old.lastPosition.inMilliseconds, at: old.lastOpenedAt) : null)));
         }
       }
     }
@@ -706,14 +713,14 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
     if (_disposed) return;
     final preferred = _resolvePreferredSourceRef(
       model.seriesCanonicalId,
-      model.selectedSourceKey,
+      _drawerSelectedSourceKey,
+      episodeKey: model.primaryAction.episode?.episodeKey,
     );
     if (model.primaryAction.kind == SeriesPlaybackActionKind.play &&
         model.primaryAction.episode != null) {
       final ep = model.primaryAction.episode!;
       final res = await _controller.openLogicalEpisode(
         LogicalEpisodeKey(model.seriesCanonicalId, ep.episodeKey),
-        startPositionMs: model.primaryAction.startPositionMs,
         preferredSource: preferred,
       );
       if (res.succeeded) closeDrawer();
@@ -733,20 +740,23 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
   Future<void> playDrawerEpisode(
     WorkspaceDrawerEpisodeModel episode, {
     int? startPositionMs,
+    SourceItemKey? version,
   }) async {
     final seriesId = _drawerSeriesId;
     if (_disposed || seriesId == null) return;
-    SourceItemRef? preferred;
-    final selectedKey = _drawerSelectedSourceKey;
-    if (selectedKey != null) {
-      final sources = _sourcesBySeriesId[seriesId] ?? const <SourceItemRef>[];
-      for (final s in sources) {
-        if (s.episodeKey == episode.episodeKey &&
-            (s.key == selectedKey || s.endpointId == selectedKey.endpointId)) {
-          preferred = s;
-          break;
-        }
-      }
+    final preferred = _resolvePreferredSourceRef(
+      seriesId, version ?? _drawerSelectedSourceKey, episodeKey: episode.episodeKey,
+    );
+    if (version != null && preferred?.key != version) {
+      _controller.pushToast('该版本已不可用，请重新选择');
+      return;
+    }
+    if (version != null && preferred != null &&
+        _controller.multiSourcePlayback.activeLogicalEpisode ==
+            LogicalEpisodeKey(seriesId, episode.episodeKey)) {
+      final result = await _controller.switchEpisodeSource(preferred);
+      if (result.succeeded) closeDrawer();
+      return;
     }
     final res = await _controller.openLogicalEpisode(
       LogicalEpisodeKey(seriesId, episode.episodeKey),
@@ -768,7 +778,7 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
     await _reloadDrawerModel(seriesId);
     final activeEp = _controller.multiSourcePlayback.activeLogicalEpisode;
     if (activeEp != null && activeEp.resolvedSeriesId == seriesId) {
-      final ref = _resolvePreferredSourceRef(seriesId, sourceKey);
+      final ref = _resolvePreferredSourceRef(seriesId, sourceKey, episodeKey: activeEp.episodeKey);
       if (ref != null) {
         await _controller.switchEpisodeSource(ref);
       }
@@ -1173,6 +1183,14 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
       final summary = await _controller.workspaceLibrary.scanEndpoint(
         endpointId,
       );
+      if (!_disposed && summary.succeeded && (summary.relinked > 0 || summary.review > 0)) {
+        _controller.pushToast(
+          '扫描完成，已恢复 ${summary.relinked} 个文件的关联',
+          subtitle: summary.review > 0
+              ? '${summary.review} 个文件需核对剧集和时间轴，请在选集中确认版本'
+              : null,
+        );
+      }
       if (!_disposed && !summary.succeeded && summary.message != null) {
         _controller.pushToast(
           summary.cancelled ? '已取消扫描' : '扫描失败',
@@ -1775,7 +1793,7 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
     if (report != null) {
       return switch (report.status) {
         ConnectionStatus.ok => SourceItemAvailability.available,
-        ConnectionStatus.authFailed =>
+        ConnectionStatus.authFailed || ConnectionStatus.forbidden =>
           SourceItemAvailability.authenticationRequired,
         ConnectionStatus.notFound => SourceItemAvailability.missing,
         ConnectionStatus.unreachable ||
@@ -2050,16 +2068,16 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
 
   SourceItemRef? _resolvePreferredSourceRef(
     String seriesCanonicalId,
-    SourceItemKey? selectedKey,
-  ) {
-    if (selectedKey == null) return null;
+    SourceItemKey? selectedKey, {
+    required String? episodeKey,
+  }) {
+    if (selectedKey == null || episodeKey == null) return null;
     final sources = _sourcesBySeriesId[seriesCanonicalId] ?? const [];
-    for (final s in sources) {
-      if (s.key == selectedKey || s.endpointId == selectedKey.endpointId) {
-        return s;
-      }
-    }
-    return null;
+    final sameEndpoint = sources.where((s) => s.episodeKey == episodeKey &&
+        s.endpointId == selectedKey.endpointId);
+    // An endpoint is only an unambiguous preference if it has one edition.
+    return sameEndpoint.where((s) => s.key == selectedKey).firstOrNull ??
+        sameEndpoint.singleOrNull;
   }
 
   static SourceItemRef? _pickRepresentativeLocalSource({
@@ -2095,6 +2113,7 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
     _running.remove(id);
     _pendingRemoteCoverJobs.remove(id);
     _attempted.remove(id);
+    _episodePreviews.remove(id);
     _resolvedPosters.remove(id);
     _resolvedThumbnails.remove(id);
     _sceneAttempts.remove(id);
@@ -2121,6 +2140,7 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
     _running.clear();
     _attempted.clear();
     _targets.clear();
+    _episodePreviews.clear();
     _resolvedPosters.clear();
     _resolvedThumbnails.clear();
     _sceneAttempts.clear();
@@ -2228,7 +2248,18 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
   bool _sceneBusy = false;
 
   // A single low priority decoder, separate from the four cover jobs.
-  void resumeHomeMedia() => _scheduleLandingItems();
+  void resumeHomeMedia() {
+    // Playback can supply a poster after the shelf already chose a frame.
+    final cache = _controller.workspaceLibrary.thumbCache;
+    _attempted.removeWhere((id) {
+      final target = _targets[id];
+      final path = target?.path;
+      if (path == null || target?.manual != null || _resolvedPosters.containsKey(id)) return false;
+      final entry = _controller.historyStore.findByLocator(path);
+      return entry != null && cache.hasMatchedPoster(entry);
+    });
+    _scheduleLandingItems();
+  }
 
   void _scheduleScenes() {
     if (_disposed || _resetting || _sceneBusy || !_effectiveAllowFrameExtraction ||
@@ -2383,9 +2414,16 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
       return;
     }
 
-    Future<void> publish(File file, {bool trusted = false}) async {
+    Future<void> publish(File file, {bool trusted = false, bool Function()? previewValid}) async {
       final type = await LibraryCoverResolver.classifyHeroArtwork(file, official: trusted);
       if (!valid()) return;
+      if (previewValid != null) {
+        if (!previewValid()) return;
+        _episodePreviews.add(id);
+      } else if (_episodePreviews.remove(id)) {
+        _heroPosters.remove(id);
+        _landscapes.remove(id);
+      }
       _resolvedPosters[id] = file;
       if (type.landscape) _landscapes[id] = file;
       if (type.poster) _heroPosters[id] = file;
@@ -2394,7 +2432,7 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
       _applyResolvedSeriesMedia(id);
     }
 
-    if (!_resolvedPosters.containsKey(id) || _retryCounts.containsKey(id)) {
+    if (!_resolvedPosters.containsKey(id) || _episodePreviews.contains(id) || _retryCounts.containsKey(id)) {
       final url = target.manual?.bangumiCoverUrl ?? series.coverUri;
       File? local;
       if (url == null && path != null && target.manual == null) {
@@ -2402,9 +2440,14 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
         if (!valid()) return;
         if (local != null) await publish(local);
       }
-      final file = await _resolvePoster(series, sources, target.manual, path, resolver, valid,
-        metadataOnly: local != null,
-        onPreview: (f) => publish(f, trusted: true));
+      File? file;
+      try {
+        file = await _resolvePoster(series, sources, target.manual, path, resolver, valid,
+          metadataOnly: local != null,
+          onPreview: (f) => publish(f, trusted: true));
+      } on HttpException {
+        if (valid()) _retryLater(id);
+      }
       if (!valid()) return;
       if (file != null) {
         await publish(file, trusted: p.basename(file.path).startsWith('bgm_'));
@@ -2414,6 +2457,46 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
       }
     }
     if (!valid() || _heroPosters.containsKey(id) || _landscapes.containsKey(id)) return;
+    // A verified episode poster is a preview only. It must not win over a
+    // binding, poison the Bangumi metadata cache or stop later API retries.
+    final current = _seriesById[id];
+    if (path != null && target.manual == null && current != null &&
+        current.coverUri == null && !current.externalIds.containsKey('bangumi') &&
+        !_resolvedPosters.containsKey(id)) {
+      final history = _controller.historyStore;
+      final previous = history.findByLocator(path);
+      // A visible, newly scanned TV episode has no playback history yet.
+      // Keep this preview request transient. Never invent a watched episode.
+      final entry = previous ?? RecentWatchEntry(
+        locator: path, displayTitle: series.displayTitle,
+        episodeKey: episode?.episodeKey ?? 'series:$id', seriesKey: id,
+        lastOpenedAt: DateTime.fromMillisecondsSinceEpoch(0, isUtc: true),
+        lastPosition: Duration.zero, duration: Duration.zero,
+      );
+      if (history.findManualBangumiBindingForEntry(entry) == null) {
+        final poster = await library.thumbCache.matchedPoster(
+          entry, online: _effectiveAllowRemoteCoverFetch,
+          expectedSeason: episode?.seasonNumber,
+          allowCatalog: _retryCounts.containsKey(id) &&
+              sources.any((s) => s.kind == MediaSourceKind.localFile && s.locator == path),
+        );
+        if (!valid()) return;
+        if (poster != null) {
+          await publish(poster, previewValid: () {
+            final now = history.findByLocator(path) ?? (previous == null ? entry : null);
+            final row = _seriesById[id];
+            return _targets[id]?.path == path && _targets[id]?.manual == null &&
+                _targets[id]?.episode?.seasonNumber == episode?.seasonNumber &&
+                row != null && row.coverUri == null && !row.externalIds.containsKey('bangumi') &&
+                now != null && now.thumbnailSourceKey == entry.thumbnailSourceKey &&
+                now.rejectedBangumiSubjectId == null &&
+                now.bangumiSubjectId == null && now.bangumiCoverUrl == null &&
+                history.findManualBangumiBindingForEntry(now) == null;
+          });
+          return;
+        }
+      }
+    }
     if (!_resolvedPosters.containsKey(id) && !_resolvedThumbnails.containsKey(id)) {
       final cached = await _lookupCachedHistoryFrame(
         thumbCache: resolver.thumbCache, rootId: id, sources: sources,
