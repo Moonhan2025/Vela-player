@@ -1,9 +1,61 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1000 1000" width="256" height="256">
   <title>Vela</title>
-  <g transform="translate(128 128) scale(0.9) translate(-150 -128)">
-    <rect x="58" y="28" width="10" height="200" rx="5" fill="#E8ECF2"/>
-    <path fill="#E8ECF2" fill-rule="evenodd" d="M80 40 Q176 70 216 140 Q150 168 80 216 Z M124 96 H162 A4 4 0 0 1 162 104 H124 A4 4 0 0 1 124 96 Z M104 122 H188 A4 4 0 0 1 188 130 H104 A4 4 0 0 1 104 122 Z M144 148 H160 A4 4 0 0 1 160 156 H144 A4 4 0 0 1 144 148 Z"/>
-    <path fill="none" stroke="#E8ECF2" stroke-width="8" stroke-linejoin="round" d="M80 40 Q176 70 216 140 Q150 168 80 216 Z"/>
-    <path fill="none" stroke="#7CC4D4" stroke-width="4" stroke-linecap="round" d="M220 126 H240"/>
+  <!-- デネブ、アルタイル、ベガ。ここは帆座。 -->
+  <defs>
+    <!-- Two curved panels meet at the fold. The trailing edge is concave. -->
+    <path id="sail" d="M278 177 C309 169 355 183 397 201 C527 258 739 375 805 447 C863 509 831 536 741 591 C611 681 352 845 237 829 C205 824 224 782 243 741 C334 540 355 369 274 220 Q253 184 278 177Z"/>
+    <path id="face" d="M278 177 C309 169 355 183 397 201 C527 258 739 375 805 447 C863 509 831 536 741 591 C611 681 352 845 237 829 C305 825 421 630 431 479 C445 313 342 187 278 177Z"/>
+    <clipPath id="hem"><use xlink:href="#sail"/></clipPath>
+    <clipPath id="seam"><use xlink:href="#face"/></clipPath>
+    <filter id="bloom" color-interpolation-filters="sRGB">
+      <feGaussianBlur stdDeviation="14"/>
+    </filter>
+    <linearGradient id="back" x1=".34" y1=".02" x2=".62" y2="1">
+      <stop stop-color="#ffffff"/><stop offset=".18" stop-color="#a9b8d1"/>
+      <stop offset=".43" stop-color="#d6dfef"/><stop offset=".65" stop-color="#97a4be"/>
+      <stop offset=".9" stop-color="#cbd9eb"/><stop offset="1" stop-color="#ffffff"/>
+    </linearGradient>
+    <radialGradient id="fold" cx=".34" cy=".42" r=".31">
+      <stop stop-color="#56607e" stop-opacity=".71"/><stop offset="1" stop-color="#8593ac" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="frost" x1=".28" y1="0" x2=".67" y2=".88">
+      <stop stop-color="#ffffff"/><stop offset=".23" stop-color="#e9edfc"/>
+      <stop offset=".46" stop-color="#dae3f4"/><stop offset=".72" stop-color="#c2c1d2"/>
+      <stop offset=".87" stop-color="#ddd0de"/><stop offset="1" stop-color="#c6cede"/>
+    </linearGradient>
+    <radialGradient id="sheen" cx=".19" cy=".54" r=".55">
+      <stop stop-color="#ffffff" stop-opacity=".7"/><stop offset=".6" stop-color="#ffffff" stop-opacity=".12"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="cyan">
+      <stop stop-color="#62d9fe" stop-opacity="0"/><stop offset=".12" stop-color="#69ddff" stop-opacity=".13"/>
+      <stop offset=".34" stop-color="#7ee4ff"/><stop offset="1" stop-color="#6bd1ef"/>
+    </linearGradient>
+    <linearGradient id="white">
+      <stop stop-color="#ebeefd" stop-opacity="0"/><stop offset=".31" stop-color="#f2f5ff" stop-opacity=".91"/>
+      <stop offset="1" stop-color="#fff"/>
+    </linearGradient>
+    <linearGradient id="pink">
+      <stop stop-color="#ff84c9" stop-opacity="0"/><stop offset=".29" stop-color="#ff75b2"/>
+      <stop offset="1" stop-color="#ff619e"/>
+    </linearGradient>
+  </defs>
+  <g transform="translate(-75 -75) scale(1.15)">
+    <use xlink:href="#sail" fill="none" stroke="#465578" stroke-width="11" opacity=".55"/>
+    <use xlink:href="#sail" fill="url(#back)" fill-opacity=".94"/>
+    <use xlink:href="#sail" fill="url(#fold)"/>
+    <g clip-path="url(#hem)">
+      <use xlink:href="#sail" fill="none" stroke="#ecf5ff" stroke-width="25" opacity=".42" filter="url(#bloom)"/>
+    </g>
+    <rect x="85" y="373" width="824" height="32" rx="16" fill="url(#cyan)"/>
+    <rect x="107" y="584" width="724" height="33" rx="16.5" fill="url(#pink)"/>
+    <use xlink:href="#face" fill="url(#frost)" fill-opacity=".74"/>
+    <use xlink:href="#face" fill="url(#sheen)"/>
+    <g clip-path="url(#seam)">
+      <use xlink:href="#face" fill="none" stroke="#fff" stroke-width="24" opacity=".8" filter="url(#bloom)"/>
+    </g>
+    <use xlink:href="#face" fill="none" stroke="#fff" stroke-opacity=".83" stroke-width="2"/>
+    <rect stroke="#63749a" stroke-width="1.5" stroke-opacity=".52" x="205" y="473" width="552" height="32" rx="16" fill="url(#white)" opacity=".92"/>
+    <use xlink:href="#sail" fill="none" stroke="#fff" stroke-opacity=".63" stroke-width="2"/>
   </g>
 </svg>
