@@ -12,6 +12,7 @@ import { parseBench, pixelDiff } from './checks.mjs';
 import { runArchGuard } from './arch_guard.mjs';
 import { inspectPng } from './session.mjs';
 import { crc32, deflateSync } from 'node:zlib';
+import { png } from './fixtures.mjs';
 
 const client = new Client({ name: 'probe', version: '1' });
 const root = await mkdtemp(join(tmpdir(), 'vela-test-'));
@@ -20,6 +21,7 @@ const call = async (name, args = {}) =>
 
 test.before(() => client.connect(new StdioClientTransport({
   command: process.execPath, args: [join(import.meta.dirname, 'index.mjs')],
+  env: { TMPDIR: root, TMP: root, TEMP: root }, // clean default sentinel snapshots with the test root
 })));
 test.after(async () => {
   await call('mock_nas', { action: 'stop' }).catch(() => {});
@@ -103,7 +105,7 @@ test('architecture boundaries, nested comments, raw multiline strings and physic
 test('audit runs the real repository guard separately from package hits', async () => {
   const targetDir = await mkdtemp(join(root, 'package-'));
   assert.equal((await call('package_audit', { targetDir })).archGuard, undefined);
-  const result = await call('package_audit', { targetDir, runArchGuard: true });
+  const result = await call('package_audit', { targetDir, runArchGuard: true, scanOnly: true });
   assert.equal(result.archGuard.status, 'PASS', JSON.stringify(result.archGuard));
   assert.equal(result.status, 'PASS');
   assert.ok(result.archGuard.checks.controllerLineGuard.lines > 0);
@@ -116,24 +118,6 @@ test('audit runs the real repository guard separately from package hits', async 
   assert.equal(badPackage.archGuard.status, 'PASS');
   await unlink(join(targetDir, 'model.onnx'));
 });
-
-function png(rows, rgba = false) {
-  function chunk(name, data) {
-    const bytes = Buffer.alloc(data.length + 12);
-    bytes.writeUInt32BE(data.length);
-    bytes.write(name, 4);
-    data.copy(bytes, 8);
-    bytes.writeUInt32BE(crc32(bytes.subarray(4, -4)), bytes.length - 4);
-    return bytes;
-  }
-  const header = Buffer.alloc(13);
-  header.writeUInt32BE(rows[0].length, 0);
-  header.writeUInt32BE(rows.length, 4);
-  header.set([8, rgba ? 6 : 2], 8);
-  return Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), chunk('IHDR', header),
-    chunk('IDAT', deflateSync(Buffer.from(rows.flatMap(row => [0, ...row.flat()])))),
-    chunk('IEND', Buffer.alloc(0))]);
-}
 
 test('InspectPath reads odd-width padded RGB rows, RGBA and strict luma > 8', async () => {
   async function sample(name, rows, rgba) {
@@ -194,7 +178,7 @@ test('same length tamper, missing file, no overwrite', async () => {
 });
 
 test('audit ignores case, bench preserves missing warm P95', async () => {
-  const audit = () => call('package_audit', { targetDir: root });
+  const audit = () => call('package_audit', { targetDir: root, scanOnly: true });
   assert.equal((await audit()).status, 'PASS');
   for (const name of ['AJI.dll','nvinfer_10.dll','net.ONNX','a.engine','a.trt','a.7z','.qoder','uosc_danmaku.conf'])
     await writeFile(join(root, name), '');

@@ -376,10 +376,10 @@ async function handleMediaServer(req, res, brand, subPath, url) {
   return sendJson(404, { error: 'unknown_route' });
 }
 
-function applyFault(req, res, scopeName, url) {
-  if (state.fault === 'none' || (state.scope !== 'all' && state.scope !== scopeName)) return false;
-  if (state.fault === 'redirect_302' && url.searchParams.get('_redirected') === '1') return false;
-  switch (state.fault) {
+function applyFault(req, res, scopeName, url, options = state) {
+  if (options.fault === 'none' || (options.scope !== 'all' && options.scope !== scopeName)) return false;
+  if (options.fault === 'redirect_302' && url.searchParams.get('_redirected') === '1') return false;
+  switch (options.fault) {
     case 'auth_401':
       res.writeHead(401, scopeName === 'webdav' ? { 'WWW-Authenticate': 'Basic realm="vela-mock-nas"' } : {});
       res.end('Injected 401');
@@ -404,12 +404,12 @@ function applyFault(req, res, scopeName, url) {
       req.socket.destroy();
       return true;
     case 'timeout': {
-      const timer = addTimer(() => { if (!res.writableEnded && !res.destroyed) { res.writeHead(504); res.end('Injected timeout'); } }, state.delayMs || 30000);
+      const timer = addTimer(() => { if (!res.writableEnded && !res.destroyed) { res.writeHead(504); res.end('Injected timeout'); } }, options.delayMs || 30000);
       res.once('close', () => { clearTimeout(timer); state.timers.delete(timer); });
       return true;
     }
     case 'slow_bytes': {
-      const payload = Buffer.from('vela-slow-stream-chunk-payload'), stepMs = Math.max(1, Math.floor((state.delayMs || 100) / 3)), chunkLen = Math.ceil(payload.length / 3);
+      const payload = Buffer.from('vela-slow-stream-chunk-payload'), stepMs = Math.max(1, Math.floor((options.delayMs || 100) / 3)), chunkLen = Math.ceil(payload.length / 3);
       res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': payload.length });
       let offset = 0, activeTimer;
       const pump = () => {
@@ -428,8 +428,13 @@ function applyFault(req, res, scopeName, url) {
   }
 }
 
-async function onRequest(req, res) {
+async function onRequest(req, res, labRoute) {
   const url = new URL(req.url || '/', `http://${HOST}:${state.port ?? 80}`);
+  // Only an in-process caller may supply an isolated route. No MCP parameter is added.
+  if (labRoute) return labRoute(req, res, url, {
+    sendBodyOrFile, addTimer,
+    timeout: () => applyFault(req, res, 'lab', url, { scope: 'lab', fault: 'timeout', delayMs: 1500 }),
+  });
   const rawPath = (req.url || '/').split('?')[0];
   const scopeName = rawPath === '/webdav' || rawPath.startsWith('/webdav/') ? 'webdav'
     : rawPath.startsWith('/emby/') ? 'emby' : rawPath.startsWith('/jellyfin/') ? 'jellyfin' : null;
@@ -439,7 +444,38 @@ async function onRequest(req, res) {
   return handleMediaServer(req, res, scopeName, url.pathname.slice(scopeName.length + 1) || '/', url);
 }
 
-export async function mockNas({ action, mediaRoot, sampleVideoPath, fault, scope, delayMs } = {}) {
+// Windows can use a custom ephemeral range starting at 1024. Some TCP
+// allocations cannot be used by Fetch. Never advertise one to an HTTP client.
+const restricted = new Set([1719,1720,1723,2049,3659,4045,5060,5061,6000,
+  6566,6665,6666,6667,6668,6669,6697,10080]);
+
+async function listenHttp(server) {
+  for (let n=0; n<16; n++) {
+    await new Promise((resolve,reject)=>{
+      server.once('error',reject);
+      server.listen(0,HOST,()=>{
+        server.off('error',reject);
+        resolve();
+      });
+    });
+    const port=server.address().port;
+    if (port>=1024 && !restricted.has(port)) return port;
+    await new Promise(resolve=>server.close(resolve));
+  }
+  throw Object.assign(Error('no_http_port'),{code:'no_http_port'});
+}
+
+// Serialize transitions, including starts awaiting filesystem I/O and the listen callback.
+// A rejected start must not prevent the next caller from stopping or retrying.
+let pending = Promise.resolve();
+export function mockNas(options, labRoute) {
+  const job = pending.then(() => dispatch(options, labRoute));
+  pending = job.catch(() => {});
+  return job;
+}
+
+async function dispatch({ action, mediaRoot, sampleVideoPath, fault, scope, delayMs } = {}, labRoute) {
+  if (state.server && state.labRoute !== labRoute && action !== 'status') return { error: 'nas_in_use' };
   if (action === 'status') return statusPayload();
   if (action === 'reset_state') {
     state.scrobbleEvents.length = 0;
@@ -457,17 +493,17 @@ export async function mockNas({ action, mediaRoot, sampleVideoPath, fault, scope
   }
   if (action === 'start') {
     if (state.server) return statusPayload();
-    if (mediaRoot) {
-      const resolved = await safeReal(mediaRoot);
-      if (!(await stat(resolved)).isDirectory()) throw new Error('mediaRoot_not_directory');
-      state.mediaRoot = resolved;
-    }
-    state.sampleVideo = await resolveSampleVideo({ sampleVideoPath, mediaRoot: state.mediaRoot });
-    const server = createServer((req, res) => { void onRequest(req, res).catch(() => { if (!res.headersSent) res.writeHead(500); if (!res.destroyed) res.end(); }); });
+    const root = mediaRoot ? await safeReal(mediaRoot) : null;
+    if (root && !(await stat(root)).isDirectory()) throw new Error('mediaRoot_not_directory');
+    const sample = await resolveSampleVideo({ sampleVideoPath, mediaRoot: root });
+    const server = createServer((req, res) => { void onRequest(req, res, labRoute).catch(() => { if (!res.headersSent) res.writeHead(500); if (!res.destroyed) res.end(); }); });
     server.on('connection', sock => { state.sockets.add(sock); sock.once('close', () => state.sockets.delete(sock)); });
-    await new Promise((resL, rejL) => { server.once('error', rejL); server.listen(0, HOST, resL); });
+    const port = await listenHttp(server);
+    state.mediaRoot = root;
+    state.sampleVideo = sample;
+    state.labRoute = labRoute;
     state.server = server;
-    state.port = server.address().port;
+    state.port = port;
     return statusPayload();
   }
   if (action === 'stop') {
@@ -483,7 +519,8 @@ export async function mockNas({ action, mediaRoot, sampleVideoPath, fault, scope
       server.closeAllConnections?.();
       await new Promise(resC => server.close(() => resC()));
     }
-    return statusPayload();
+    state.labRoute = undefined;
+    return dispatch({ action: 'reset_state' });
   }
   return { error: 'invalid_action' };
 }

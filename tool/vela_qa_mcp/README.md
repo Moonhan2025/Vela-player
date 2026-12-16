@@ -1,10 +1,14 @@
-# Vela QA MCP
+# Vela DevTools v0.5.0
 
-在仓库根目录执行 `cd tool/vela_qa_mcp`、`npm ci --ignore-scripts`、`npm test`。使用 Node 22+ 和 PowerShell 7。仅本地可信客户端使用，具备启动程序、读取日志和写入截图的权限。唯一直接依赖是 MIT 的 MCP SDK，工具目录独立于 Flutter 和发布载荷。
+用于 v1.0.1 日常开发的私有 Node 工具。先看 [使用指南与能力矩阵](FIELD_GUIDE.md)。无需启动播放器即可做环境检查、离线回归及 MCP 状态查询。工具、测试数据和专用 QA 构建均禁止随播放器分发。
+
+[离线 DevTools CLI 与合成夹具](DEVTOOLS.md) 覆盖 Doctor、场景、指标对照、媒体库审计、Trace 和批量 PNG 回归。可先运行 `node dev.mjs doctor`。
+
+在仓库根目录执行 `cd tool/vela_qa_mcp`、`npm ci --ignore-scripts`、`npm test`。建议使用 Node 22.23.5 和 PowerShell 7。若 npm 子进程找不到 node，可在当前 PowerShell 运行 `$env:Path = (Split-Path (Get-Command node.exe).Source) + ";" + $env:Path` 后重试。测试只收集工具目录顶层的 *.test.mjs，排除历史 runs。仅本地可信客户端使用，具备启动程序、读取日志和写入截图的权限。唯一直接依赖是 MIT 的 MCP SDK，工具目录独立于 Flutter 和发布载荷。
 
 将下方 `<repo>` 换成仓库绝对路径，使用正斜杠。客户端通过 stdio 直接启动 Node。
 
-**Codex** 在 config.toml 添加
+**Codex** 在已信任项目的本机 .codex/config.toml 中合并以下配置。不要提交绝对路径或更改信任策略。若 PATH 缺少 Node，将 command 换成本机可执行文件的绝对路径。
 
 ```toml
 [mcp_servers.vela_qa]
@@ -26,21 +30,24 @@ args = ["<repo>/tool/vela_qa_mcp/index.mjs"]
 
 ## 使用
 
-普通 Release 可直接用前六项。仅 QA 构建支持后两项。在独立检出目录的 apps/vela_desktop 下确认目标进程退出，再执行
+在工具目录运行 `node dev.mjs doctor`。新客户端先核对 10 个工具，再用 `vela_mock_nas` 和 `vela_session` 的 `{"action":"status"}` 检查服务。只有 `vela_state` 和 `vela_action` 要求 QA Bridge。独立构建见 [真机与失败恢复](FIELD_GUIDE.md#真机与失败恢复)。
 
-```sh
-pwsh -NoProfile -File scripts/link_plugins.ps1
-flutter build windows --release --dart-define=VELA_TEST_BRIDGE=true
+**启动前先核验独立 QA。** 省略 `exePath` 时默认 runner 可能是普通播放器。禁止用默认路径试启动，禁止指向用户版。仅在获准使用桌面、GPU 且没有其他 Vela 实例时，核对 `runs/eval/build.json`、EXE 和 AOT 摘要，将 `<repo>` 换成构建所在检出的绝对路径，再向 `vela_session` 传入
+
+```json
+{"action":"start","exePath":"<repo>/tool/vela_qa_mcp/runs/q/apps/vela_desktop/build/windows/x64/runner/Release/vela_desktop.exe","isolated":true,"bridge":true}
 ```
 
-沿用本地运行库注入流程。QA 构建禁止分发。正式构建省略 define。不要把 token 写入客户端配置。
+启动后通过 `vela_state` 确认 Bridge 响应。结束时在同一服务调用 `vela_session` 的 `stop`，核实所属进程退出。缺少构建或收据时停止操作。
 
-- `vela_session` 传 `{"action":"start","isolated":true,"bridge":true}`，可指定 exePath，默认 x64 Release。仅管理当前服务启动的子进程。先退出其他实例以免启动被转发。status 仅表示进程存活。结束时调用 stop，先请求关闭，必要时强制退出。隔离目录保留供检查，重定向 LOCALAPPDATA、APPDATA、TEMP、TMP，不隔离 BYOR 或 exe 旁的配置。mpvLogFile 通过 VELA_MPV_LOG_FILE 传入，已有 JSON 配置优先。
+**禁止在正式用户环境运行 `vela_bench_cold_start`。** 它默认可能启动普通 Release，不隔离用户配置。即使指定 QA 路径，也只可在独立测试账户或一次性虚拟机内运行。
+
+- `vela_session` 仅管理当前服务启动的子进程。若有其他实例，等待空闲，避免启动转发。status 仅表示进程存活。结束时调用 stop，先请求关闭，必要时强制退出。隔离目录保留供检查，重定向 LOCALAPPDATA、APPDATA、TEMP、TMP、USERPROFILE，不隔离 BYOR 或 exe 旁的配置。mpvLogFile 通过 VELA_MPV_LOG_FILE 传入，已有 JSON 配置优先。
 - `vela_capture` 要求前台、单屏、无遮挡。outputPath 使用新文件，region 模式附 `"region":[x,y,width,height]`，相对窗口左上角，单位为物理像素。截屏前后检查窗口，采样瞬间仍应避免切窗和通知。
 - `vela_mpv_log` 传 logPath，可用 tailLines=0 省略尾部。命中行和尾部可能含本地信息，仅使用隔离日志。
-- `vela_bench_cold_start` 在播放器退出后运行，可传 runs、exePath、extraArgs，例如 `["-Warmup","-MediaPath","<sample>","-TimeoutSeconds","30"]`。沿用脚本剔除首轮后的 P95，缺样本返回 null。
+- `vela_bench_cold_start` 仅限上述专用测试环境，须显式传入测试 exePath，可传 runs 和 extraArgs，例如 `["-Warmup","-MediaPath","<sample>","-TimeoutSeconds","30"]`。沿用脚本剔除首轮后的 P95，缺样本返回 null。
 - `vela_sentinels` 给出相同 paths，依次 snapshot 和 verify。默认每个 MCP 进程一个临时快照，跨进程请传相同 snapshotPath。只创建新文件。
-- `vela_package_audit` 扫描 targetDir（默认 Release），不跟随链接，发现链接也报 FAIL。runGates 另跑仓库 SQLite 与 uosc 门禁，脚本自带夹具及默认路径。
+- `vela_package_audit` 默认核对 targetDir（默认 Release）的普通构建身份、文件集和禁用项。显式 `scanOnly:true` 仅查禁用项，releaseStatus 为 NOT_RUN。两种模式均拒绝链接。缺可信普通构建收据不能证明关桥，由可信流水线在包外提供 VELA_RELEASE_RECEIPT 绝对路径及独立固定的 VELA_RELEASE_RECEIPT_SHA256。收据 JSON 要求 schema=1、build=windows-release、define=VELA_TEST_BRIDGE=false，files 将每个相对路径（正斜杠）映射到文件 SHA-256。不可从待审包自签收据。runGates 另跑仓库 SQLite 与 uosc 门禁，脚本自带夹具及默认路径。
 - `vela_state` 在 QA 进程就绪后查询。未启用桥或还在启动时返回 bridge_unavailable。除 Stage 1 字段外，增量返回只读有限原语节点 `workspace`（`activeTab`、`homeLayoutMode`、`minimalHideTopBar`、`seriesDrawerOpen`、`endpointCount`、`remoteEndpointCount`、`seriesCount`、`scanning`）与 `sourcePlayback`（`hasActiveSession`、`protocol`、`candidateCount`、`failedSourceCount`、`watchedMs`、`eligible`），严禁暴露 URI、路径、凭据或标题。
 - `vela_action` 使用 action 和对应字段。open_media 传本地绝对 path，seek_ms 传 ms，set_quality_slot 传 slot，set_rate 传 rate。close_media、play_pause、toggle_fullscreen、poll_telemetry 无附加参数。等待示例 `{"action":"wait_until","field":"mediaVisible","equals":true,"timeoutMs":10000}`。
 - `vela_mock_nas` 仅监听 `127.0.0.1:0` 动态空闲端口，提供离线 WebDAV（`/webdav`）、Emby（`/emby`）、Jellyfin（`/jellyfin`）测试靶场及热切换故障注入。常用 action：`start`（可选 `mediaRoot` 映射本地目录或 `sampleVideoPath` 指定样片，同步供 Emby/Jellyfin 真实样片流式播放与 `MediaSources[0].Size` 匹配）、`stop`、`status`、`reset_state`（清空 Scrobble 与播放进度）、`set_fault`（支持 `fault`: `none|auth_401|http_500|missing_404|redirect_302|slow_bytes|timeout|drop_connection`，`scope`: `all|webdav|emby|jellyfin`，`delayMs`: `0..30000`）。测试凭据固定为 `vela` / `test-pass`。

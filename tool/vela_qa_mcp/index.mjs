@@ -5,7 +5,7 @@ import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprot
 import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { parseBench, parseLog, pixelDiff, scan, sentinels } from './checks.mjs';
+import { auditPackage, parseBench, parseLog, pixelDiff, sentinels } from './checks.mjs';
 import { mockNas } from './mock_nas.mjs';
 import { runArchGuard as guard } from './arch_guard.mjs';
 import { manage, capture, proxy, exe, runner, ps } from './session.mjs';
@@ -22,7 +22,7 @@ function register(name, description, properties, required, handler) {
   tools.push({ name, description, inputSchema });
   handlers.set(name, { handler, validate: validator.getValidator(inputSchema) });
 }
-register('vela_session', 'Manage one owned player.', {
+register('vela_session', 'Start only with absolute QA exePath, isolated:true, bridge:true. Default may run ordinary Release.', {
   action: choice('start stop status'), exePath: str, isolated: bool, mpvLogFile: str, bridge: bool,
 }, ['action'], manage);
 register('vela_capture', 'Foreground PNG. Region = x,y,w,h relative pixels.', {
@@ -31,7 +31,7 @@ register('vela_capture', 'Foreground PNG. Region = x,y,w,h relative pixels.', {
 register('vela_mpv_log', 'Surface, nits, failures and tail.', {
   logPath: str, tailLines: int(0, 500),
 }, ['logPath'], parseLog);
-register('vela_bench_cold_start', 'Cold start runs and warm P95.', {
+register('vela_bench_cold_start', 'Unisolated cold start. Default may run ordinary Release. Never run in a real user profile.', {
   runs: int(1, 100), exePath: str, extraArgs: list(str),
 }, [], async ({ runs = 5, exePath = exe, extraArgs = [] }) => {
   const args = ['-Runs', String(runs), '-ExePath', resolve(exePath)];
@@ -47,20 +47,23 @@ register('vela_bench_cold_start', 'Cold start runs and warm P95.', {
 register('vela_sentinels', 'Snapshot or compare files.', {
   action: choice('snapshot verify'), paths: { ...list(str), minItems: 1 }, snapshotPath: str,
 }, ['action','paths'], a => sentinels({ snapshotPath: snapshot, ...a }));
-register('vela_package_audit', 'Scan tree and optionally run repository gates.', {
-  targetDir: str, runGates: bool, runArchGuard: bool,
-}, [], async ({ targetDir = runner, runGates, runArchGuard }) => {
-  const hits = await scan(resolve(targetDir)).catch(e => {
-    if (runArchGuard && e.code === 'ENOENT' && targetDir === runner) return ['missing Release'];
-    throw e;
-  }), gates = {};
+register('vela_package_audit', 'Audit artifacts.', {
+  targetDir: str, runGates: bool, runArchGuard: bool, scanOnly: bool,
+}, [], async ({ targetDir = runner, runGates, runArchGuard, scanOnly }) => {
+  const audit = await auditPackage(resolve(targetDir), scanOnly).catch(e => ({
+    scope: scanOnly ? 'scanOnly' : 'release', releaseStatus: scanOnly ? 'NOT_RUN' : 'FAIL',
+    hits: [e.code === 'ENOENT' ? 'missing Release' : 'unreadable Release'],
+    code: 'artifact_scan_failed',
+  })), gates = {};
   const archGuard = runArchGuard ? guard() : undefined;
   if (runGates) for (const name of ['sqlite_assets','uosc_retire']) {
     gates[name] = await ps('packaging/test_' + name + '_gate.ps1', [], 120000)
       .then(() => 'PASS', () => 'FAIL');
   }
-  const failed = hits.length || archGuard?.status === 'FAIL' || Object.values(gates).includes('FAIL');
-  return { status: failed ? 'FAIL' : 'PASS', hits, gates, archGuard };
+  const failed = audit.hits.length || archGuard?.status === 'FAIL' || Object.values(gates).includes('FAIL');
+  if (failed && !scanOnly) audit.releaseStatus = 'FAIL';
+  const status = failed ? 'FAIL' : scanOnly ? 'PASS' : audit.releaseStatus;
+  return { status, ...audit, gates, archGuard };
 });
 register('vela_state', 'QA state.', {}, [], () => proxy());
 register('vela_action', 'QA action. wait_until uses field and equals.', {
@@ -90,7 +93,7 @@ register('vela_pixel_diff', 'Read-only 8-bit PNG pixel diff.', {
 }, ['baselinePath', 'candidatePath'], ({ baselinePath, candidatePath, roi }) =>
   pixelDiff({ baselinePath: resolve(baselinePath), candidatePath: resolve(candidatePath), roi }));
 
-const server = new Server({ name: 'vela-qa', version: '1' }, { capabilities: { tools: {} } });
+const server = new Server({ name: 'vela-qa', version: '0.5.0' }, { capabilities: { tools: {} } });
 server.setRequestHandler(ListToolsRequestSchema, () => ({ tools }));
 server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
   const name = params.name, args = params.arguments ?? {};

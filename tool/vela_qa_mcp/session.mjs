@@ -23,6 +23,23 @@ export const ps = async (script, args = [], timeout = 30000) =>
     resolve(root, script), ...args], { windowsHide: true, timeout, env: childEnv() })).stdout;
 
 let session, changing = false;
+async function guardOwner(child) {
+  const watch = spawn('pwsh', ['-NoProfile','-NonInteractive','-File',join(import.meta.dirname,'watch.ps1'),
+    '-Owner',String(process.pid),'-Child',String(child.pid)],
+    { windowsHide:true, stdio:['ignore','pipe','ignore'], env:childEnv() });
+  try {
+    const ready = await Promise.race([
+      once(watch.stdout, 'data', {signal:AbortSignal.timeout(7000)}).then(([b])=>b.toString().trim()),
+      once(watch, 'exit').then(()=>null),
+    ]);
+    if (ready !== 'ready') throw Error('guard_not_ready');
+    watch.stdout.destroy();
+    watch.unref();
+  } catch {
+    if (child.exitCode == null && child.signalCode == null) child.kill();
+    throw Object.assign(Error('owner_guard_failed'),{code:'owner_guard_failed'});
+  }
+}
 async function allocate() {
   const socket = createServer();
   socket.listen(0, host);
@@ -48,7 +65,7 @@ async function stop() {
   }
   return { ...status(), forced };
 }
-export async function manage(a) {
+export async function manage(a, probePort) {
   if (a.action === 'status') return status();
   if (changing) return { error: 'session_busy' };
   changing = true;
@@ -60,7 +77,17 @@ export async function manage(a) {
     const env = childEnv();
     for (const key in env) if (/^VELA_TEST_BRIDGE_/i.test(key)) delete env[key];
     const dir = a.isolated ? await mkdtemp(join(tmpdir(), 'vela-qa-')) : undefined;
-    if (dir) Object.assign(env, { LOCALAPPDATA: dir, APPDATA: dir, TEMP: dir, TMP: dir });
+    if (dir) Object.assign(env, { LOCALAPPDATA: dir, APPDATA: dir, TEMP: dir, TMP: dir, USERPROFILE: dir });
+    const protectedQA = (dir || (process.env.USERPROFILE===process.env.TEMP &&
+      process.env.USERPROFILE?.startsWith(join(import.meta.dirname,'runs')+'\\'))) && a.bridge && process.platform === 'win32' &&
+      path === resolve(import.meta.dirname,'runs/q/apps/vela_desktop/build/windows/x64/runner/Release/vela_desktop.exe');
+    if (protectedQA) for (const key of Object.keys(env)) if (/^VELA_/i.test(key)) delete env[key];
+    // Internal diagnostic only. No user-supplied URL or extra MCP field.
+    if (probePort !== undefined) {
+      if (!protectedQA || !Number.isInteger(probePort) || probePort<1024 || probePort>65535)
+        throw Error('invalid_qa_probe');
+      env.VELA_DANMU_API_ENDPOINT='http://127.0.0.1:'+probePort+'/qa';
+    }
     if (a.mpvLogFile) env.VELA_MPV_LOG_FILE = resolve(a.mpvLogFile);
     const auth = a.bridge ? await allocate() : null;
     if (auth) Object.assign(env, {
@@ -69,6 +96,8 @@ export async function manage(a) {
     const child = spawn(path, [], { env, cwd: dirname(path), stdio: 'ignore' });
     child.once('exit', () => { if (session?.child === child) session = undefined; });
     await once(child, 'spawn');
+    if (protectedQA) await guardOwner(child);
+    if (child.exitCode != null || child.signalCode != null) return { error:'child_exited' };
     session = { child, path, dir, auth };
     return status();
   } finally { changing = false; }
@@ -84,7 +113,14 @@ export async function capture({ outputPath, mode = 'window', region, sampleStats
     if (!region || region.length !== 4) return { error: 'invalid_region' };
     args.push('-Region', region.join(','));
   }
-  return JSON.parse(await ps('tool/vela_qa_mcp/window.ps1', args));
+  try {
+    return JSON.parse(await ps('tool/vela_qa_mcp/window.ps1', args));
+  } catch (e) {
+    const failure = ['Occluded','Not foreground','Off screen','Window moved','Invalid crop']
+      .find(s=>e.stderr?.includes(s));
+    if (failure) e.code = failure.toLowerCase().replaceAll(' ','_');
+    throw e;
+  }
 }
 
 export async function proxy(action) {

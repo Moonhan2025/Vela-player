@@ -1,0 +1,14 @@
+[
+  { "atMs": 0, "state": { "route": "home", "mediaVisible": false, "library": { "failed": false } } },
+  { "atMs": 100, "state": {
+    "route": "player", "mediaVisible": true,
+    "playback": { "status": "opening", "generation": 1, "positionMs": 0 },
+    "mpv": { "frameDropCount": 0, "decoderFrameDropCount": 0 }
+  } },
+  { "atMs": 30100, "state": {
+    "route": "player", "mediaVisible": true,
+    "playback": { "status": "playing", "generation": 1, "positionMs": 30000 },
+    "mpv": { "frameDropCount": 0, "decoderFrameDropCount": 0 },
+    "sourcePlayback": { "eligible": true, "protocol": "webdav", "watchedMs": 30000 }
+  } }
+]

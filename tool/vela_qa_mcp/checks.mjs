@@ -1,8 +1,8 @@
 import { createReadStream } from 'node:fs';
-import { open, readFile, readdir, writeFile } from 'node:fs/promises';
+import { lstat, open, readFile, readdir, realpath, stat, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { createInterface } from 'node:readline';
-import { join, resolve, relative } from 'node:path';
+import { isAbsolute, join, resolve, relative, sep } from 'node:path';
 import { crc32, inflateSync } from 'node:zlib';
 
 export async function parseLog({ logPath, tailLines = 20 }) {
@@ -26,13 +26,16 @@ export async function parseLog({ logPath, tailLines = 20 }) {
   return { surface, targetNits, cudaErrors, disabledAji, errors, tail };
 }
 
-async function fingerprint(path) {
+async function fingerprint(path, inspect) {
   try {
     const file = await open(path, 'r');
     try {
       const before = await file.stat({ bigint: true });
       const hash = createHash('sha256');
-      for await (const data of file.createReadStream({ autoClose: false })) hash.update(data);
+      for await (const data of file.createReadStream({ autoClose: false })) {
+        hash.update(data);
+        inspect?.(data);
+      }
       const after = await file.stat({ bigint: true });
       if (before.mtimeNs !== after.mtimeNs || before.size !== after.size) throw Error('changed');
       return { bytes: Number(after.size), mtimeNs: String(after.mtimeNs), sha256: hash.digest('hex') };
@@ -66,7 +69,8 @@ export async function sentinels({ action, paths, snapshotPath }) {
   return { results, pass: results.every(r => r.status === 'UNCHANGED') };
 }
 
-export async function scan(root) {
+export async function scan(root, files) {
+  if (!(await lstat(root)).isDirectory()) return ['invalid root'];
   const hits = [];
   async function walk(dir) {
     for (const entry of await readdir(dir, { withFileTypes: true })) {
@@ -75,10 +79,67 @@ export async function scan(root) {
           /^(?:(?:aji.*|nvinfer_.*)\.dll|.*\.(?:onnx|engine|trt|7z)|\.qoder|.*uosc_danmaku.*)$/i.test(entry.name)) {
         hits.push(relative(root, path));
       } else if (entry.isDirectory()) await walk(path);
+      else if (entry.isFile()) files?.add(relative(root, path).split(sep).join('/'));
+      else hits.push(relative(root, path));
     }
   }
   await walk(root);
   return hits;
+}
+
+// Trust is provisioned by the server operator, never by MCP request arguments.
+// The digest must come from the ordinary release builder independently of this tree.
+async function releaseReceipt(root) {
+  const path = process.env.VELA_RELEASE_RECEIPT;
+  const pin = process.env.VELA_RELEASE_RECEIPT_SHA256;
+  if (!path || !pin) return null;
+  if (!isAbsolute(path) || !/^[a-f0-9]{64}$/i.test(pin)) throw Error('receipt');
+  const fromRoot = relative(await realpath(root), await realpath(path));
+  if (!isAbsolute(fromRoot) && !fromRoot.startsWith('..' + sep)) throw Error('receipt');
+  const bytes = await readFile(path);
+  if (createHash('sha256').update(bytes).digest('hex') !== pin.toLowerCase()) throw Error('digest');
+  const receipt = JSON.parse(bytes.toString('utf8').replace(/^\uFEFF/, ''));
+  if (receipt.schema !== 1 || receipt.build !== 'windows-release' ||
+      receipt.define !== 'VELA_TEST_BRIDGE=false' || !receipt.files ||
+      typeof receipt.files !== 'object' || Array.isArray(receipt.files)) throw Error('receipt');
+  return receipt.files;
+}
+
+const requiredArtifacts = ['vela_desktop.exe', 'data/app.so', 'libmpv-2.dll',
+  'flutter_windows.dll', 'data/icudtl.dat', 'sqlite3.dll'];
+
+export async function auditPackage(root, scanOnly = false) {
+  const scope = scanOnly ? 'scanOnly' : 'release';
+  const files = new Set();
+  const hits = await scan(root, files);
+  if (scanOnly) return { scope, hits, releaseStatus: 'NOT_RUN' };
+  const fail = (code, extra) => ({ scope, hits, releaseStatus: 'FAIL', code, ...extra });
+  if (hits.length) return fail('forbidden_artifacts');
+  const missing = requiredArtifacts.filter(name => !files.has(name));
+  if (missing.length) return fail('missing_artifacts', { missing });
+
+  // Positive markers exclude the known QA AOT. Their absence is not proof.
+  let qa = false, carry = Buffer.alloc(0);
+  const aot = await fingerprint(join(root, 'data/app.so'), chunk => {
+    const bytes = Buffer.concat([carry, chunk]);
+    qa ||= bytes.includes('VELA_TEST_BRIDGE_TOKEN') || bytes.includes('VELA_TEST_BRIDGE_PORT');
+    carry = bytes.subarray(-32);
+  });
+  if (qa) return fail('qa_bridge_marker');
+  let expected;
+  try { expected = await releaseReceipt(root); }
+  catch { return fail('invalid_release_receipt'); }
+  if (!expected) return { scope, hits, releaseStatus: 'REVIEW', code: 'unverified_origin' };
+  if (Object.keys(expected).length !== files.size) return fail('file_set_mismatch');
+  for (const name of files) {
+    if (!Object.hasOwn(expected, name)) return fail('file_set_mismatch');
+    const actual = name === 'data/app.so' ? aot : await fingerprint(join(root, name));
+    if (!actual || (!actual.bytes && requiredArtifacts.includes(name)) ||
+        typeof expected[name] !== 'string' || actual.sha256 !== expected[name].toLowerCase()) {
+      return fail('artifact_mismatch');
+    }
+  }
+  return { scope, hits, releaseStatus: 'PASS', verifiedFiles: files.size };
 }
 
 export function parseBench(stdout) {
@@ -94,6 +155,9 @@ export function parseBench(stdout) {
 }
 
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+// Allow UHD 8K screenshots, while bounding compressed data, scanlines and RGB/luma arrays.
+const MAX_PNG_BYTES = 160 * 1024 * 1024;
+const MAX_PIXELS = 32 * 1024 * 1024;
 const PNG_CHANNELS = { 0: 1, 2: 3, 4: 2, 6: 4 };
 
 function pngError(message, code = 'invalid_png') {
@@ -113,6 +177,7 @@ function paethPredictor(left, up, upLeft) {
 }
 
 export function decodePng(buffer) {
+  if (buffer.byteLength > MAX_PNG_BYTES) throw pngError('PNG exceeds file size limit.');
   const bytes = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer);
   if (bytes.length < 8 || !bytes.subarray(0, 8).equals(PNG_SIGNATURE)) {
     throw pngError('File is not a PNG image.');
@@ -142,6 +207,9 @@ export function decodePng(buffer) {
         throw pngError('Unsupported PNG compression, filter or interlace method.');
       }
       if (width === 0 || height === 0) throw pngError('Invalid PNG dimensions.');
+      if (width > 32768 || height > 32768 || width * height > MAX_PIXELS) {
+        throw pngError('PNG exceeds pixel limit.');
+      }
       if (bitDepth !== 8) throw pngError(`Unsupported PNG bit depth ${bitDepth}.`);
       if (!(colorType in PNG_CHANNELS)) {
         throw pngError(`Unsupported PNG color type ${colorType}.`);
@@ -155,16 +223,16 @@ export function decodePng(buffer) {
     }
   }
   if (!sawIhdr || !sawIend || idat.length === 0) throw pngError('Incomplete PNG image.');
-  let raw;
-  try {
-    raw = inflateSync(Buffer.concat(idat));
-  } catch {
-    throw pngError('Corrupt PNG compressed data.');
-  }
   const channels = PNG_CHANNELS[colorType];
   const stride = width * channels;
   const expectedLength = (stride + 1) * height;
-  if (raw.length < expectedLength) throw pngError('PNG pixel data is truncated.');
+  let raw;
+  try {
+    raw = inflateSync(Buffer.concat(idat), { maxOutputLength: expectedLength });
+  } catch {
+    throw pngError('Corrupt or oversized PNG compressed data.');
+  }
+  if (raw.length !== expectedLength) throw pngError('Invalid PNG pixel data length.');
   const pixels = Buffer.alloc(stride * height);
   let previousRow = Buffer.alloc(stride);
   for (let y = 0; y < height; y++) {
@@ -242,7 +310,7 @@ function lumaStats(image, region) {
       if (luma > maximum) maximum = luma;
     }
   }
-  const sorted = Array.from(samples).sort((a, b) => a - b);
+  const sorted = samples.sort();
   const p95Index = Math.min(
     sorted.length - 1,
     Math.max(0, Math.ceil(0.95 * sorted.length) - 1),
@@ -255,12 +323,12 @@ function lumaStats(image, region) {
 }
 
 export async function pixelDiff({ baselinePath, candidatePath, roi }) {
-  const [baselineBytes, candidateBytes] = await Promise.all([
-    readFile(baselinePath),
-    readFile(candidatePath),
-  ]);
-  const baseline = decodePng(baselineBytes);
-  const candidate = decodePng(candidateBytes);
+  async function readPng(path) {
+    if ((await stat(path)).size > MAX_PNG_BYTES) throw pngError('PNG exceeds file size limit.');
+    return decodePng(await readFile(path));
+  }
+  const baseline = await readPng(baselinePath);
+  const candidate = await readPng(candidatePath);
   if (baseline.width !== candidate.width || baseline.height !== candidate.height) {
     throw pngError(
       `Image size mismatch: ${baseline.width}x${baseline.height} vs ` +
