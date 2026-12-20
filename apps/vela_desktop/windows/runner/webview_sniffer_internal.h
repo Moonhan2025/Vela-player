@@ -50,8 +50,9 @@ inline constexpr UINT kMsgControllerCreated = WM_APP + 0x302;
 inline constexpr UINT kMsgComplete = WM_APP + 0x303;
 inline constexpr UINT kMsgScriptResult = WM_APP + 0x304;
 inline constexpr UINT kMsgCookiesReady = WM_APP + 0x305;
+inline constexpr UINT kMsgBlankReady = WM_APP + 0x306;
 inline constexpr UINT kMsgMin = kMsgEnvCreated;
-inline constexpr UINT kMsgMax = kMsgCookiesReady;
+inline constexpr UINT kMsgMax = kMsgBlankReady;
 
 inline constexpr UINT_PTR kTimeoutTimerId = 0x5B01;
 inline constexpr UINT_PTR kPollTimerId = 0x5B02;
@@ -78,6 +79,10 @@ struct UiPost {
 
 struct PostedPayload {
   virtual ~PostedPayload() = default;
+};
+
+struct BlankPayload : PostedPayload {
+  uint64_t generation = 0;
 };
 
 struct EnvPayload : PostedPayload {
@@ -164,13 +169,29 @@ struct WebViewSnifferHost::Impl {
     struct Frame {
       ComPtr<ICoreWebView2Frame2> view;
       ComPtr<ICoreWebView2Frame7> nested;
-      EventRegistrationToken created{}, starting{};
+      EventRegistrationToken created{}, starting{}, destroyed_token{};
       bool listening = false, watching = false, pending = false;
+      bool has_destroyed = false;
       int revision = 0;
       Snapshot snapshot;
+      bool IsAlive() const {
+        BOOL destroyed = TRUE;
+        return view && SUCCEEDED(view->IsDestroyed(&destroyed)) && !destroyed;
+      }
+      // A dead frame cannot even revoke its handlers. Drop both interfaces
+      // so neither erase nor a late script result can use them again.
+      void MarkDestroyed() {
+        listening = watching = has_destroyed = pending = false;
+        nested.Reset();
+        view.Reset();
+      }
       ~Frame() {
-        if (listening) nested->remove_FrameCreated(created);
-        if (watching) view->remove_NavigationStarting(starting);
+        if (IsAlive()) {
+          if (listening && nested) nested->remove_FrameCreated(created);
+          if (watching) view->remove_NavigationStarting(starting);
+          if (has_destroyed) view->remove_Destroyed(destroyed_token);
+        }
+        MarkDestroyed();
       }
     };
     std::map<int, Frame> frames;
@@ -269,6 +290,7 @@ struct WebViewSnifferHost::Impl {
   ComPtr<ICoreWebView2> blank_view;
   EventRegistrationToken blank_token{};
   bool blank_pending = false;
+  void DetachBlankHandler();
   void DropIdle();
   bool Park(Session* session);
   void ResumeIdle(Session* session);

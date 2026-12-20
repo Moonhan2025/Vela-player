@@ -165,7 +165,7 @@ void WebViewSnifferHost::Impl::RequestCompletion(
   result[Value("htmlLength")] = Value(session->html_length);
   session->completing = true;
   KillTimers(session);
-  if (session->webview) session->webview->Stop();
+  // Park/Close stops the view after the current WebView2 callback unwinds.
   if (session->hwnd != nullptr &&
       session->challenge_window_visible) {
     ShowWindow(session->hwnd, SW_HIDE);
@@ -282,7 +282,7 @@ void WebViewSnifferHost::Impl::OnWebResourceRequested(
     ICoreWebView2* /*sender*/,
     ICoreWebView2WebResourceRequestedEventArgs* args) {
   Session* session = FindSession(session_id);
-  if (session == nullptr || session->completing || session->media_found) {
+  if (!args || !session || session->completing || session->media_found) {
     return;
   }
   COREWEBVIEW2_WEB_RESOURCE_CONTEXT context =
@@ -338,7 +338,7 @@ void WebViewSnifferHost::Impl::OnWebResourceResponseReceived(
     ICoreWebView2WebResourceResponseReceivedEventArgs* args) {
   (void)sender;
   Session* session = FindSession(session_id);
-  if (session == nullptr || session->completing || session->media_found) {
+  if (!args || !session || session->completing || session->media_found) {
     return;
   }
   ComPtr<ICoreWebView2WebResourceRequest> request;
@@ -433,14 +433,14 @@ void WebViewSnifferHost::Impl::OnNavigationCompleted(
     ICoreWebView2NavigationCompletedEventArgs* args) {
   (void)sender;
   Session* session = FindSession(session_id);
-  if (session == nullptr || session->completing || session->media_found) {
+  if (!args || !session || session->completing || session->media_found) {
     return;
   }
   UINT64 id = 0;
   if (FAILED(args->get_NavigationId(&id)) || id != session->navigation_id ||
       session->document_uri.empty()) return;
   ComPtr<ICoreWebView2NavigationCompletedEventArgs2> extended;
-  if (SUCCEEDED(args->QueryInterface(IID_PPV_ARGS(&extended)))) {
+  if (SUCCEEDED(args->QueryInterface(IID_PPV_ARGS(&extended))) && extended) {
     extended->get_HttpStatusCode(&session->document_status);
   }
   BOOL success = FALSE;
@@ -578,7 +578,8 @@ void WebViewSnifferHost::Impl::RunPageCaptureScript(Session* session) {
 
 void WebViewSnifferHost::Impl::ObserveFrame(
     Session* session, ICoreWebView2FrameCreatedEventArgs* args) {
-  if (session->capture_html || session->completing || session->media_found) return;
+  if (!session || !args || session->capture_html || session->completing ||
+      session->media_found) return;
   const int key = ++session->frames_created;
   session->quiet_after = GetTickCount64() + 1800;
   ComPtr<ICoreWebView2Frame> frame;
@@ -590,12 +591,27 @@ void WebViewSnifferHost::Impl::ObserveFrame(
   }
   auto& record = session->frames[key];
   record.view = std::move(scriptable);
-  // Callbacks own neither frame nor session. Record destruction revokes both.
+  if (!record.IsAlive()) {
+    record.MarkDestroyed();
+    session->frames.erase(key);
+    return;
+  }
+  // Frame keys are unique only within a document. Never capture the record.
   auto current = [this, post = ui, id = session->id, epoch = session->epoch,
                   key]() -> Session* {
     auto* s = post->alive ? FindSession(id) : nullptr;
     return s && s->epoch == epoch && s->frames.count(key) ? s : nullptr;
   };
+  auto destroyed = Microsoft::WRL::Callback<ICoreWebView2FrameDestroyedEventHandler>(
+      [current, key](ICoreWebView2Frame*, IUnknown*) -> HRESULT {
+        if (auto* s = current()) {
+          s->frames.at(key).MarkDestroyed();
+          s->frames.erase(key);
+        }
+        return S_OK;
+      });
+  record.has_destroyed = SUCCEEDED(record.view->add_Destroyed(
+      destroyed.Get(), &record.destroyed_token));
   auto starting = Microsoft::WRL::Callback<ICoreWebView2FrameNavigationStartingEventHandler>(
       [current, key](ICoreWebView2Frame*, ICoreWebView2NavigationStartingEventArgs*) -> HRESULT {
         if (auto* s = current()) {
@@ -608,7 +624,7 @@ void WebViewSnifferHost::Impl::ObserveFrame(
         return S_OK;
       });
   record.watching = SUCCEEDED(record.view->add_NavigationStarting(starting.Get(), &record.starting));
-  if (SUCCEEDED(frame.As(&record.nested))) {
+  if (SUCCEEDED(frame.As(&record.nested)) && record.nested) {
     auto child = Microsoft::WRL::Callback<ICoreWebView2FrameChildFrameCreatedEventHandler>(
         [this, current](ICoreWebView2Frame*, ICoreWebView2FrameCreatedEventArgs* event) -> HRESULT {
           if (auto* s = current()) ObserveFrame(s, event);
@@ -641,8 +657,8 @@ void WebViewSnifferHost::Impl::RunMediaScript(Session* session) {
   if (session->poll_ticks >= 4) session->webview->ExecuteScript(kFramePlayScript, nullptr);
   for (auto it = session->frames.begin(); it != session->frames.end();) {
     auto& frame = it->second;
-    BOOL destroyed = TRUE;
-    if (FAILED(frame.view->IsDestroyed(&destroyed)) || destroyed) {
+    if (!frame.IsAlive()) {
+      frame.MarkDestroyed();
       it = session->frames.erase(it);
       continue;
     }

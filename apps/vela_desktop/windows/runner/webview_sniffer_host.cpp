@@ -116,18 +116,12 @@ void DeleteUserDataDirAsync(std::wstring folder) {
 
 void PostPayload(const std::shared_ptr<UiPost>& ui, UINT message,
                  PostedPayload* payload) {
-  if (!ui) {
-    delete payload;
-    return;
-  }
+  std::unique_ptr<PostedPayload> pending(payload);
+  if (!ui) return;
   std::lock_guard<std::mutex> lock(ui->mutex);
-  if (!ui->alive || ui->hwnd == nullptr || !IsWindow(ui->hwnd)) {
-    delete payload;
-    return;
-  }
-  if (!PostMessageW(ui->hwnd, message, 0,
-                    reinterpret_cast<LPARAM>(payload))) {
-    delete payload;
+  if (ui->alive && ui->hwnd && IsWindow(ui->hwnd) &&
+      PostMessageW(ui->hwnd, message, 0, reinterpret_cast<LPARAM>(payload))) {
+    pending.release();
   }
 }
 
@@ -219,6 +213,14 @@ LRESULT CALLBACK WebViewSnifferHost::Impl::DispatcherProc(
         self->OnCookiesReady(std::move(payload));
         return 0;
       }
+      case kMsgBlankReady: {
+        std::unique_ptr<BlankPayload> payload(reinterpret_cast<BlankPayload*>(lparam));
+        if (self->shut_down || !self->blank_pending || !self->idle_controller ||
+            payload->generation != self->parked_generation) return 0;
+        self->DetachBlankHandler();
+        if (!self->sessions.empty()) self->ResumeIdle(self->sessions.begin()->second.get());
+        return 0;
+      }
       default:
         break;
     }
@@ -284,25 +286,25 @@ LRESULT CALLBACK WebViewSnifferHost::Impl::SessionProc(
 void WebViewSnifferHost::Impl::Shutdown() {
   if (shut_down) return;
   shut_down = true;
-  DropIdle();
-  std::vector<std::string> ids;
-  for (const auto& entry : sessions) ids.push_back(entry.first);
-  for (const auto& id : ids) CleanupSession(id);
   HWND to_destroy = nullptr;
   {
     std::lock_guard<std::mutex> lock(ui->mutex);
     ui->alive = false;
     to_destroy = ui->hwnd;
     ui->hwnd = nullptr;
-    if (to_destroy != nullptr) {
-      MSG msg{};
-      while (PeekMessageW(&msg, to_destroy, kMsgMin, kMsgMax,
-                          PM_REMOVE)) {
-        delete reinterpret_cast<PostedPayload*>(msg.lParam);
-      }
-    }
   }
-  if (to_destroy != nullptr) DestroyWindow(to_destroy);
+  // Close the posting gate first. Releasing COM payloads can run callbacks.
+  std::vector<std::string> ids;
+  for (const auto& entry : sessions) ids.push_back(entry.first);
+  for (const auto& id : ids) CleanupSession(id);
+  DropIdle();
+  if (to_destroy != nullptr) {
+    MSG msg{};
+    while (PeekMessageW(&msg, to_destroy, kMsgMin, kMsgMax, PM_REMOVE)) {
+      delete reinterpret_cast<PostedPayload*>(msg.lParam);
+    }
+    DestroyWindow(to_destroy);
+  }
   dispatcher = nullptr;
   shared_environment.Reset();
   environment_creating = false;
@@ -591,6 +593,7 @@ void WebViewSnifferHost::Impl::StartController(Session* session) {
   ComPtr<ICoreWebView2ControllerOptions> options;
   HRESULT hr = shared_environment.As(&environment);
   if (SUCCEEDED(hr)) hr = environment->CreateCoreWebView2ControllerOptions(&options);
+  if (SUCCEEDED(hr) && !options) hr = E_POINTER;
   if (SUCCEEDED(hr)) hr = options->put_IsInPrivateModeEnabled(TRUE);
   if (SUCCEEDED(hr)) {
     hr = environment->CreateCoreWebView2ControllerWithOptions(
@@ -629,9 +632,9 @@ void WebViewSnifferHost::Impl::OnControllerCreated(
   const bool created = creating_id == payload->session_id;
   if (created) creating_id.clear();
   Session* session = FindSession(payload->session_id);
-  if (session == nullptr || session->completing) {
+  if (shut_down || !session || session->completing) {
     if (payload->controller) payload->controller->Close();
-    if (created && !sessions.empty() && !sessions.begin()->second->waiting_environment)
+    if (!shut_down && created && !sessions.empty() && !sessions.begin()->second->waiting_environment)
       StartController(sessions.begin()->second.get());
     return;
   }
@@ -664,7 +667,7 @@ void WebViewSnifferHost::Impl::OnControllerCreated(
           requested_handler.Get(), &session->token_requested))) {
     session->has_token_requested = true;
   }
-  if (FAILED(session->webview.As(&session->webview22)) ||
+  if (FAILED(session->webview.As(&session->webview22)) || !session->webview22 ||
       FAILED(session->webview22->AddWebResourceRequestedFilterWithRequestSourceKinds(
           L"*", COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
           COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL))) {
@@ -679,7 +682,7 @@ void WebViewSnifferHost::Impl::OnControllerCreated(
       [this, post = ui, session_id](ICoreWebView2*,
           ICoreWebView2NavigationStartingEventArgs* args) -> HRESULT {
         auto* s = post->alive ? FindSession(session_id) : nullptr;
-        if (!s || s->completing) return S_OK;
+        if (!args || !s || s->completing) return S_OK;
         LPWSTR raw = nullptr;
         args->get_Uri(&raw);
         std::wstring uri = raw ? raw : L"";
@@ -743,7 +746,8 @@ void WebViewSnifferHost::Impl::OnControllerCreated(
       [this, post = ui, session_id](ICoreWebView2*, ICoreWebView2NavigationStartingEventArgs* args) -> HRESULT {
         if (auto* s = post->alive ? FindSession(session_id) : nullptr) {
           UINT64 id = 0;
-          if (SUCCEEDED(args->get_NavigationId(&id))) s->loading_frames.insert(id);
+          if (args && !s->completing && SUCCEEDED(args->get_NavigationId(&id)))
+            s->loading_frames.insert(id);
         }
         return S_OK;
       });
@@ -751,7 +755,8 @@ void WebViewSnifferHost::Impl::OnControllerCreated(
       [this, post = ui, session_id](ICoreWebView2*, ICoreWebView2NavigationCompletedEventArgs* args) -> HRESULT {
         if (auto* s = post->alive ? FindSession(session_id) : nullptr) {
           UINT64 id = 0;
-          if (SUCCEEDED(args->get_NavigationId(&id)) && s->loading_frames.erase(id))
+          if (args && !s->completing && SUCCEEDED(args->get_NavigationId(&id)) &&
+              s->loading_frames.erase(id))
             s->quiet_after = GetTickCount64() + 1800;
         }
         return S_OK;
@@ -819,7 +824,7 @@ void WebViewSnifferHost::Impl::OnControllerCreated(
     auto ready = Microsoft::WRL::Callback<ICoreWebView2AddScriptToExecuteOnDocumentCreatedCompletedHandler>(
         [this, post = ui, session_id](HRESULT, LPCWSTR) -> HRESULT {
           auto* s = post->alive ? FindSession(session_id) : nullptr;
-          if (s && !s->completing && !s->epoch &&
+          if (s && s->webview && !s->completing && !s->epoch &&
               FAILED(s->webview->Navigate(s->target_url.c_str()))) {
             RequestCompletion(s, ErrorMap("navigation_failed"));
           }
@@ -890,12 +895,16 @@ WebViewSnifferHost::Impl::Session* WebViewSnifferHost::Impl::FindCaller(
   return active->caller_id == caller_id ? active : nullptr;
 }
 
+void WebViewSnifferHost::Impl::DetachBlankHandler() {
+  auto view = std::move(blank_view);
+  if (std::exchange(blank_pending, false) && view)
+    view->remove_NavigationCompleted(blank_token);
+}
+
 void WebViewSnifferHost::Impl::DropIdle() {
   if (idle_timer) KillTimer(dispatcher, idle_timer);
   idle_timer = 0;
-  if (blank_pending) blank_view->remove_NavigationCompleted(blank_token);
-  blank_pending = false;
-  blank_view.Reset();
+  DetachBlankHandler();
   if (idle_controller) idle_controller->Close();
   idle_controller.Reset();
   if (idle_hwnd) DestroyWindow(idle_hwnd);
@@ -914,7 +923,7 @@ bool WebViewSnifferHost::Impl::Park(Session* session) {
   auto handler = Microsoft::WRL::Callback<ICoreWebView2NavigationCompletedEventHandler>(
       [post = ui, this, epoch = generation](ICoreWebView2* sender,
           ICoreWebView2NavigationCompletedEventArgs* args) -> HRESULT {
-        if (!post->alive || !blank_pending || sender != blank_view.Get() ||
+        if (!post->alive || !sender || !args || !blank_pending || sender != blank_view.Get() ||
             epoch != parked_generation) return S_OK;
         BOOL ok = FALSE;
         LPWSTR url = nullptr;
@@ -923,10 +932,10 @@ bool WebViewSnifferHost::Impl::Park(Session* session) {
         const bool blank = ok && url && std::wcscmp(url, L"about:blank") == 0;
         CoTaskMemFree(url);
         if (!blank) return S_OK;
-        blank_pending = false;
-        sender->remove_NavigationCompleted(blank_token);
-        blank_view.Reset();
-        if (!sessions.empty()) ResumeIdle(sessions.begin()->second.get());
+        // Keep the gate closed until the dispatcher leaves this event stack.
+        auto* payload = new BlankPayload();
+        payload->generation = epoch;
+        PostPayload(post, kMsgBlankReady, payload);
         return S_OK;
       });
   if (FAILED(view->add_NavigationCompleted(handler.Get(), &blank_token))) return false;
@@ -947,7 +956,8 @@ bool WebViewSnifferHost::Impl::Park(Session* session) {
 }
 
 void WebViewSnifferHost::Impl::ResumeIdle(Session* session) {
-  if (session->completing || !idle_controller) return;
+  if (shut_down || !session || session->completing || !idle_controller ||
+      !idle_hwnd || session->hwnd != idle_hwnd) return;
   if (idle_timer) KillTimer(dispatcher, idle_timer);
   idle_timer = 0;
   if (blank_pending) return;
@@ -970,7 +980,8 @@ void WebViewSnifferHost::Impl::CleanupSession(const std::string& id) {
   raw->frames.clear();
   if (raw->webview) {
     if (raw->has_starting) raw->webview->remove_NavigationStarting(raw->starting);
-    if (raw->has_frame_created) raw->webview4->remove_FrameCreated(raw->frame_created);
+    if (raw->has_frame_created && raw->webview4)
+      raw->webview4->remove_FrameCreated(raw->frame_created);
     if (raw->has_frame_start) raw->webview->remove_FrameNavigationStarting(raw->frame_start);
     if (raw->has_frame_end) raw->webview->remove_FrameNavigationCompleted(raw->frame_end);
     if (raw->webview22) {
@@ -1009,6 +1020,7 @@ void WebViewSnifferHost::Impl::CleanupSession(const std::string& id) {
   raw->webview.Reset();
   raw->webview2.Reset();
   raw->webview4.Reset();
+  raw->webview22.Reset();
   if (raw->hwnd != nullptr) {
     SetWindowLongPtrW(raw->hwnd, GWLP_USERDATA, 0);
     DestroyWindow(raw->hwnd);
