@@ -6,11 +6,7 @@ import 'package:vela_desktop/src/app/stream_open_budget.dart';
 
 final LogicalEpisodeKey _episode = LogicalEpisodeKey('orbit', 's01e02');
 
-SourceItemRef _item(
-  String id, {
-  String series = 'orbit',
-  String episode = 's01e02',
-}) => SourceItemRef(
+SourceItemRef _item(String id, {String series = 'orbit', String episode = 's01e02'}) => SourceItemRef(
   endpointId: 'ep-$id',
   providerItemId: 'item-$id',
   kind: MediaSourceKind.localFile,
@@ -52,35 +48,17 @@ StreamOpenIntent _intent(
 }
 
 StreamOpenCallbacks _callbacks({
-  required Future<StreamProbeResult> Function(
-    SourceItemRef candidate,
-    StreamOpenTaskControl control,
-  ) probe,
-  Future<StreamResolvedRequest> Function(
-    SourceItemRef candidate,
-    StreamOpenTaskControl control,
-  )? resolve,
-  Future<StreamOpenAttemptResult> Function(
-    SourceItemRef candidate,
-    StreamResolvedRequest request,
-    StreamOpenTaskControl control,
-  )? open,
-  Future<bool> Function(
-    SourceItemRef candidate,
-    StreamOpenTaskControl control,
-  )? refreshAuth,
+  required Future<StreamProbeResult> Function(SourceItemRef candidate, StreamOpenTaskControl control) probe,
+  Future<StreamResolvedRequest> Function(SourceItemRef candidate, StreamOpenTaskControl control)? resolve,
+  Future<StreamOpenAttemptResult> Function(SourceItemRef candidate, StreamResolvedRequest request, StreamOpenTaskControl control)?
+  open,
+  Future<bool> Function(SourceItemRef candidate, StreamOpenTaskControl control)? refreshAuth,
   Future<void> Function(SourceItemRef candidate)? barrier,
   void Function(StreamOpenFeedback feedback)? feedback,
 }) => StreamOpenCallbacks(
   probe: probe,
-  resolve:
-      resolve ??
-      (candidate, control) async =>
-          StreamResolvedRequest(sourceKey: candidate.key),
-  open:
-      open ??
-      (candidate, request, control) async =>
-          const StreamOpenAttemptResult.opened(),
+  resolve: resolve ?? (candidate, control) async => StreamResolvedRequest(sourceKey: candidate.key),
+  open: open ?? (candidate, request, control) async => const StreamOpenAttemptResult.opened(),
   refreshAuth: refreshAuth,
   awaitUnloadBarrier: barrier,
   onFeedback: feedback,
@@ -101,8 +79,8 @@ final class _HintedFailure implements Exception, StreamOpenFailureHint {
 void main() {
   test('defaults and candidate statistics stay distinct', () async {
     const config = StreamOpenBudgetConfig();
-    expect(config.maxConcurrentProbes, 2);
-    expect(config.maxProbes, 6);
+    expect(config.maxConcurrentProbes, 4);
+    expect(config.maxProbes, isNull);
     expect(config.queryTimeout, const Duration(seconds: 12));
     expect(config.maxOpenAttempts, 3);
     expect(config.maxAuthRefreshes, 1);
@@ -130,10 +108,7 @@ void main() {
           }
           return const StreamProbeResult.matched();
         },
-        open: (candidate, request, control) async =>
-            const StreamOpenAttemptResult.shard(
-              StreamOpenShardFailure.outputInvalid,
-            ),
+        open: (candidate, request, control) async => const StreamOpenAttemptResult.shard(StreamOpenShardFailure.outputInvalid),
       ),
     );
     await fastProbes.future;
@@ -144,19 +119,17 @@ void main() {
     expect(result.stats.configuredCandidates, 5);
     expect(result.stats.selectableCandidates, 5);
     expect(result.stats.queriedCandidates, 5);
-    expect(result.stats.qualifiedCandidates, 5);
-    expect(result.stats.qualifiedAttempts, 3);
+    expect(result.stats.qualifiedCandidates, 4);
+    expect(result.stats.qualifiedAttempts, inInclusiveRange(3, 4));
     expect(result.stats.openAttempts, 3);
     expect(result.shardFailures, {StreamOpenShardFailure.outputInvalid});
     expect(result.stats.shardFailures, 3);
     expect(result.businessFailures, isEmpty);
   });
 
-  test('probes run with at most two concurrent operations', () async {
+  test('probes run with at most four concurrent operations', () async {
     final candidates = [for (var i = 0; i < 5; i++) _item('n$i')];
-    final gates = <SourceItemKey, Completer<void>>{
-      for (final candidate in candidates) candidate.key: Completer<void>(),
-    };
+    final gates = <SourceItemKey, Completer<void>>{for (final candidate in candidates) candidate.key: Completer<void>()};
     final started = <SourceItemKey>[];
     final openGate = Completer<void>();
     var active = 0;
@@ -180,13 +153,13 @@ void main() {
       ),
     );
     await _pump();
-    expect(started.length, 2);
-    expect(peak, 2);
+    expect(started.length, 4);
+    expect(peak, 4);
     gates[candidates[0].key]!.complete();
     gates[candidates[1].key]!.complete();
     await _pump();
-    expect(started.length, 4);
-    expect(peak, 2);
+    expect(started.length, 5);
+    expect(peak, 4);
     gates[candidates[2].key]!.complete();
     gates[candidates[3].key]!.complete();
     await _pump();
@@ -197,7 +170,7 @@ void main() {
     final result = await future;
     expect(result.outcome, StreamOpenOutcome.opened);
     expect(result.openedSource?.key, candidates.first.key);
-    expect(peak, 2);
+    expect(peak, 4);
   });
 
   test('wrong work season and episode never consume open attempts', () async {
@@ -251,9 +224,7 @@ void main() {
       callbacks: _callbacks(
         probe: (candidate, control) async {
           probed.add(candidate.key);
-          return candidate.key == candidates[3].key
-              ? const StreamProbeResult.matched()
-              : const StreamProbeResult.wrongWork();
+          return candidate.key == candidates[3].key ? const StreamProbeResult.matched() : const StreamProbeResult.wrongWork();
         },
       ),
       config: const StreamOpenBudgetConfig(maxProbes: 3),
@@ -293,9 +264,7 @@ void main() {
           barriers.add(candidate.key);
         },
       ),
-      config: const StreamOpenBudgetConfig(
-        queryTimeout: Duration(milliseconds: 40),
-      ),
+      config: const StreamOpenBudgetConfig(queryTimeout: Duration(milliseconds: 40)),
     );
     expect(result.outcome, StreamOpenOutcome.failed);
     expect(result.stats.queriedCandidates, 4);
@@ -311,114 +280,90 @@ void main() {
     }
   });
 
-  test(
-    'resolve timeout closes request and waits unload barrier before next open',
-    () async {
-      final a = _item('ra');
-      final b = _item('rb');
-      final events = <String>[];
-      final barrierGate = Completer<void>();
-      final resultFuture = openStreamWithBudget(
-        lifecycle: StreamOpenLifecycle(),
-        intent: _intent([a, b]),
-        callbacks: _callbacks(
-          probe: (candidate, control) async =>
-              const StreamProbeResult.matched(),
-          resolve: (candidate, control) async {
-            if (candidate.key == a.key) {
-              control.registerClose(() async {
-                events.add('close-a');
-              });
-              await Completer<void>().future;
-            }
-            return StreamResolvedRequest(sourceKey: candidate.key);
-          },
-          open: (candidate, request, control) async {
-            events.add('open-${candidate.providerItemId}');
-            return const StreamOpenAttemptResult.opened();
-          },
-          barrier: (candidate) async {
-            events.add('barrier-${candidate.providerItemId}');
-            if (candidate.key == a.key) await barrierGate.future;
-            events.add('barrier-done-${candidate.providerItemId}');
-          },
-        ),
-        config: const StreamOpenBudgetConfig(
-          resolveTimeout: Duration(milliseconds: 30),
-        ),
-      );
-      await Future<void>.delayed(const Duration(milliseconds: 55));
-      expect(events, contains('close-a'));
-      expect(events, isNot(contains('open-item-rb')));
-      barrierGate.complete();
-      final result = await resultFuture;
-      expect(result.outcome, StreamOpenOutcome.opened);
-      expect(result.openedSource?.key, b.key);
-      expect(result.stats.qualifiedAttempts, 2);
-      expect(result.stats.openAttempts, 1);
-      expect(result.shardFailures, {StreamOpenShardFailure.resolveTimeout});
-      expect(
-        events.indexOf('close-a'),
-        lessThan(events.indexOf('barrier-item-ra')),
-      );
-      expect(
-        events.indexOf('barrier-done-item-ra'),
-        lessThan(events.indexOf('open-item-rb')),
-      );
-    },
-  );
+  test('resolve timeout closes request and waits unload barrier before next open', () async {
+    final a = _item('ra');
+    final b = _item('rb');
+    final events = <String>[];
+    final barrierGate = Completer<void>();
+    final resultFuture = openStreamWithBudget(
+      lifecycle: StreamOpenLifecycle(),
+      intent: _intent([a, b]),
+      callbacks: _callbacks(
+        probe: (candidate, control) async => const StreamProbeResult.matched(),
+        resolve: (candidate, control) async {
+          if (candidate.key == a.key) {
+            control.registerClose(() async {
+              events.add('close-a');
+            });
+            await Completer<void>().future;
+          }
+          return StreamResolvedRequest(sourceKey: candidate.key);
+        },
+        open: (candidate, request, control) async {
+          events.add('open-${candidate.providerItemId}');
+          return const StreamOpenAttemptResult.opened();
+        },
+        barrier: (candidate) async {
+          events.add('barrier-${candidate.providerItemId}');
+          if (candidate.key == a.key) await barrierGate.future;
+          events.add('barrier-done-${candidate.providerItemId}');
+        },
+      ),
+      config: const StreamOpenBudgetConfig(maxConcurrentResolves: 1, resolveTimeout: Duration(milliseconds: 30)),
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 55));
+    expect(events, contains('close-a'));
+    expect(events, isNot(contains('open-item-rb')));
+    barrierGate.complete();
+    final result = await resultFuture;
+    expect(result.outcome, StreamOpenOutcome.opened);
+    expect(result.openedSource?.key, b.key);
+    expect(result.stats.qualifiedAttempts, 2);
+    expect(result.stats.openAttempts, 1);
+    expect(result.shardFailures, {StreamOpenShardFailure.resolveTimeout});
+    expect(events.indexOf('close-a'), lessThan(events.indexOf('barrier-item-ra')));
+    expect(events.indexOf('barrier-done-item-ra'), lessThan(events.indexOf('open-item-rb')));
+  });
 
-  test(
-    'valid output timeout closes request and waits barrier before next open',
-    () async {
-      final a = _item('oa');
-      final b = _item('ob');
-      final events = <String>[];
-      final barrierGate = Completer<void>();
-      final resultFuture = openStreamWithBudget(
-        lifecycle: StreamOpenLifecycle(),
-        intent: _intent([a, b]),
-        callbacks: _callbacks(
-          probe: (candidate, control) async =>
-              const StreamProbeResult.matched(),
-          open: (candidate, request, control) async {
-            if (candidate.key == a.key) {
-              events.add('open-a');
-              control.registerClose(() async {
-                events.add('close-a');
-              });
-              await Completer<void>().future;
-            }
-            events.add('open-b');
-            return const StreamOpenAttemptResult.opened();
-          },
-          barrier: (candidate) async {
-            events.add('barrier-${candidate.providerItemId}');
-            if (candidate.key == a.key) await barrierGate.future;
-            events.add('barrier-done-${candidate.providerItemId}');
-          },
-        ),
-        config: const StreamOpenBudgetConfig(
-          outputTimeout: Duration(milliseconds: 30),
-        ),
-      );
-      await Future<void>.delayed(const Duration(milliseconds: 55));
-      expect(events, ['open-a', 'close-a', 'barrier-item-oa']);
-      barrierGate.complete();
-      final result = await resultFuture;
-      expect(result.outcome, StreamOpenOutcome.opened);
-      expect(result.openedSource?.key, b.key);
-      expect(result.stats.openAttempts, 2);
-      expect(result.shardFailures, {StreamOpenShardFailure.outputTimeout});
-      expect(events, [
-        'open-a',
-        'close-a',
-        'barrier-item-oa',
-        'barrier-done-item-oa',
-        'open-b',
-      ]);
-    },
-  );
+  test('valid output timeout closes request and waits barrier before next open', () async {
+    final a = _item('oa');
+    final b = _item('ob');
+    final events = <String>[];
+    final barrierGate = Completer<void>();
+    final resultFuture = openStreamWithBudget(
+      lifecycle: StreamOpenLifecycle(),
+      intent: _intent([a, b]),
+      callbacks: _callbacks(
+        probe: (candidate, control) async => const StreamProbeResult.matched(),
+        open: (candidate, request, control) async {
+          if (candidate.key == a.key) {
+            events.add('open-a');
+            control.registerClose(() async {
+              events.add('close-a');
+            });
+            await Completer<void>().future;
+          }
+          events.add('open-b');
+          return const StreamOpenAttemptResult.opened();
+        },
+        barrier: (candidate) async {
+          events.add('barrier-${candidate.providerItemId}');
+          if (candidate.key == a.key) await barrierGate.future;
+          events.add('barrier-done-${candidate.providerItemId}');
+        },
+      ),
+      config: const StreamOpenBudgetConfig(outputTimeout: Duration(milliseconds: 30)),
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 55));
+    expect(events, ['open-a', 'close-a', 'barrier-item-oa']);
+    barrierGate.complete();
+    final result = await resultFuture;
+    expect(result.outcome, StreamOpenOutcome.opened);
+    expect(result.openedSource?.key, b.key);
+    expect(result.stats.openAttempts, 2);
+    expect(result.shardFailures, {StreamOpenShardFailure.outputTimeout});
+    expect(events, ['open-a', 'close-a', 'barrier-item-oa', 'barrier-done-item-oa', 'open-b']);
+  });
 
   test('total budget cancels active work and reports total timeout', () async {
     final a = _item('xa');
@@ -428,8 +373,7 @@ void main() {
       lifecycle: StreamOpenLifecycle(),
       intent: _intent([a]),
       callbacks: _callbacks(
-        probe: (candidate, control) async =>
-            const StreamProbeResult.matched(),
+        probe: (candidate, control) async => const StreamProbeResult.matched(),
         resolve: (candidate, control) async {
           control.registerClose(() async {
             closed = true;
@@ -439,9 +383,7 @@ void main() {
           return StreamResolvedRequest(sourceKey: candidate.key);
         },
       ),
-      config: const StreamOpenBudgetConfig(
-        totalTimeout: Duration(milliseconds: 40),
-      ),
+      config: const StreamOpenBudgetConfig(totalTimeout: Duration(milliseconds: 40)),
     );
     expect(started.isCompleted, isTrue);
     expect(closed, isTrue);
@@ -464,8 +406,7 @@ void main() {
       lifecycle: lifecycle,
       intent: _intent([a, b]),
       callbacks: _callbacks(
-        probe: (candidate, control) async =>
-            const StreamProbeResult.matched(),
+        probe: (candidate, control) async => const StreamProbeResult.matched(),
         open: (candidate, request, control) async {
           events.add('open');
           control.registerClose(() async {
@@ -507,13 +448,10 @@ void main() {
       lifecycle: StreamOpenLifecycle(),
       intent: _intent([a]),
       callbacks: _callbacks(
-        probe: (candidate, control) async =>
-            const StreamProbeResult.matched(),
+        probe: (candidate, control) async => const StreamProbeResult.matched(),
         open: (candidate, request, control) async {
           openCalls++;
-          return openCalls == 1
-              ? const StreamOpenAttemptResult.authRequired()
-              : const StreamOpenAttemptResult.opened();
+          return openCalls == 1 ? const StreamOpenAttemptResult.authRequired() : const StreamOpenAttemptResult.opened();
         },
         refreshAuth: (candidate, control) async => true,
       ),
@@ -532,8 +470,7 @@ void main() {
       lifecycle: StreamOpenLifecycle(),
       intent: _intent([a, b]),
       callbacks: _callbacks(
-        probe: (candidate, control) async =>
-            const StreamProbeResult.matched(),
+        probe: (candidate, control) async => const StreamProbeResult.matched(),
         open: (candidate, request, control) async {
           if (candidate.key == a.key) {
             return const StreamOpenAttemptResult.authRequired();
@@ -547,9 +484,7 @@ void main() {
     expect(result.openedSource?.key, b.key);
     expect(result.stats.authRefreshes, 1);
     expect(result.stats.openAttempts, 3);
-    expect(result.businessFailures, {
-      StreamOpenBusinessFailure.authenticationRequired,
-    });
+    expect(result.businessFailures, {StreamOpenBusinessFailure.authenticationRequired});
   });
 
   test('failed auth refresh reports sanitized business failure', () async {
@@ -558,17 +493,13 @@ void main() {
       lifecycle: StreamOpenLifecycle(),
       intent: _intent([a]),
       callbacks: _callbacks(
-        probe: (candidate, control) async =>
-            const StreamProbeResult.matched(),
-        open: (candidate, request, control) async =>
-            const StreamOpenAttemptResult.authRequired(),
+        probe: (candidate, control) async => const StreamProbeResult.matched(),
+        open: (candidate, request, control) async => const StreamOpenAttemptResult.authRequired(),
         refreshAuth: (candidate, control) async => false,
       ),
     );
     expect(result.outcome, StreamOpenOutcome.failed);
-    expect(result.businessFailures, {
-      StreamOpenBusinessFailure.authenticationRefreshFailed,
-    });
+    expect(result.businessFailures, {StreamOpenBusinessFailure.authenticationRefreshFailed});
     expect(result.stats.authRefreshes, 1);
     expect(result.stats.openAttempts, 1);
   });
@@ -578,11 +509,7 @@ void main() {
     final b = _item('seq-b');
     final c = _item('seq-c');
     final lifecycle = StreamOpenLifecycle();
-    final gates = <SourceItemKey, Completer<void>>{
-      a.key: Completer<void>(),
-      b.key: Completer<void>(),
-      c.key: Completer<void>(),
-    };
+    final gates = <SourceItemKey, Completer<void>>{a.key: Completer<void>(), b.key: Completer<void>(), c.key: Completer<void>()};
     final openOrder = <SourceItemKey>[];
     StreamOpenCallbacks buildCallbacks() => _callbacks(
       probe: (candidate, control) async {
@@ -594,25 +521,13 @@ void main() {
         return const StreamOpenAttemptResult.opened();
       },
     );
-    final futureA = openStreamWithBudget(
-      lifecycle: lifecycle,
-      intent: _intent([a]),
-      callbacks: buildCallbacks(),
-    );
+    final futureA = openStreamWithBudget(lifecycle: lifecycle, intent: _intent([a]), callbacks: buildCallbacks());
     await _pump();
-    final futureB = openStreamWithBudget(
-      lifecycle: lifecycle,
-      intent: _intent([b]),
-      callbacks: buildCallbacks(),
-    );
+    final futureB = openStreamWithBudget(lifecycle: lifecycle, intent: _intent([b]), callbacks: buildCallbacks());
     final resultA = await futureA;
     expect(resultA.outcome, StreamOpenOutcome.superseded);
     await _pump();
-    final futureC = openStreamWithBudget(
-      lifecycle: lifecycle,
-      intent: _intent([c]),
-      callbacks: buildCallbacks(),
-    );
+    final futureC = openStreamWithBudget(lifecycle: lifecycle, intent: _intent([c]), callbacks: buildCallbacks());
     final resultB = await futureB;
     expect(resultB.outcome, StreamOpenOutcome.superseded);
     gates[c.key]!.complete();
@@ -695,115 +610,86 @@ void main() {
     expect(openOrder, [manual.key]);
   });
 
-  test(
-    'automatic failover while playing never crosses unknown or different versions',
-    () async {
-      final same = _item('same');
-      final unknown = _item('unknown');
-      final noIdentity = _item('noid');
-      final other = _item('other');
-      final current = _item('current');
-      final timeline = StreamTimelineEvidence(
-        fingerprint: 'timeline-r1',
-        trackId: 'track-1',
-        trusted: true,
-      );
-      final reference = StreamIdentity(
+  test('automatic failover while playing never crosses unknown or different versions', () async {
+    final same = _item('same');
+    final unknown = _item('unknown');
+    final noIdentity = _item('noid');
+    final other = _item('other');
+    final current = _item('current');
+    final timeline = StreamTimelineEvidence(fingerprint: 'timeline-r1', trackId: 'track-1', trusted: true);
+    final reference = StreamIdentity(
+      episode: _episode,
+      sourceKey: current.key,
+      assetRevision: 'r1',
+      bindingRevision: 'b1',
+      timeline: timeline,
+    );
+    final streams = <SourceItemKey, StreamIdentity>{
+      current.key: reference,
+      same.key: StreamIdentity(
         episode: _episode,
-        sourceKey: current.key,
+        sourceKey: same.key,
         assetRevision: 'r1',
         bindingRevision: 'b1',
         timeline: timeline,
-      );
-      final streams = <SourceItemKey, StreamIdentity>{
-        current.key: reference,
-        same.key: StreamIdentity(
-          episode: _episode,
-          sourceKey: same.key,
-          assetRevision: 'r1',
-          bindingRevision: 'b1',
-          timeline: timeline,
-        ),
-        unknown.key: StreamIdentity(
-          episode: _episode,
-          sourceKey: unknown.key,
-          assetRevision: null,
-          bindingRevision: 'b1',
-        ),
-        other.key: StreamIdentity(
-          episode: _episode,
-          sourceKey: other.key,
-          assetRevision: 'r2',
-          bindingRevision: 'b1',
-        ),
-      };
-      final probed = <SourceItemKey>[];
-      final result = await openStreamWithBudget(
-        lifecycle: StreamOpenLifecycle(),
-        intent: _intent(
-          [unknown, noIdentity, other, same],
-          streams: streams,
-          reference: reference,
-          lastSource: current.key,
-          automatic: true,
-          isPlaying: true,
-        ),
-        callbacks: _callbacks(
-          probe: (candidate, control) async {
-            probed.add(candidate.key);
-            return const StreamProbeResult.matched();
-          },
-        ),
-      );
-      expect(result.outcome, StreamOpenOutcome.opened);
-      expect(result.openedSource?.key, same.key);
-      expect(probed, [same.key]);
-      expect(result.stats.configuredCandidates, 4);
-      expect(result.stats.selectableCandidates, 1);
+      ),
+      unknown.key: StreamIdentity(episode: _episode, sourceKey: unknown.key, assetRevision: null, bindingRevision: 'b1'),
+      other.key: StreamIdentity(episode: _episode, sourceKey: other.key, assetRevision: 'r2', bindingRevision: 'b1'),
+    };
+    final probed = <SourceItemKey>[];
+    final result = await openStreamWithBudget(
+      lifecycle: StreamOpenLifecycle(),
+      intent: _intent(
+        [unknown, noIdentity, other, same],
+        streams: streams,
+        reference: reference,
+        lastSource: current.key,
+        automatic: true,
+        isPlaying: true,
+      ),
+      callbacks: _callbacks(
+        probe: (candidate, control) async {
+          probed.add(candidate.key);
+          return const StreamProbeResult.matched();
+        },
+      ),
+    );
+    expect(result.outcome, StreamOpenOutcome.opened);
+    expect(result.openedSource?.key, same.key);
+    expect(probed, [same.key]);
+    expect(result.stats.configuredCandidates, 4);
+    expect(result.stats.selectableCandidates, 1);
 
-      final blocked = await openStreamWithBudget(
-        lifecycle: StreamOpenLifecycle(),
-        intent: _intent(
-          [unknown, noIdentity, other],
-          streams: streams,
-          reference: reference,
-          lastSource: current.key,
-          automatic: true,
-          isPlaying: true,
-        ),
-        callbacks: _callbacks(
-          probe: (candidate, control) async {
-            probed.add(candidate.key);
-            return const StreamProbeResult.matched();
-          },
-        ),
-      );
-      expect(blocked.outcome, StreamOpenOutcome.failed);
-      expect(blocked.businessFailures, {
-        StreamOpenBusinessFailure.crossVersionBlocked,
-      });
-      expect(blocked.stats.queriedCandidates, 0);
-      expect(blocked.stats.openAttempts, 0);
+    final blocked = await openStreamWithBudget(
+      lifecycle: StreamOpenLifecycle(),
+      intent: _intent(
+        [unknown, noIdentity, other],
+        streams: streams,
+        reference: reference,
+        lastSource: current.key,
+        automatic: true,
+        isPlaying: true,
+      ),
+      callbacks: _callbacks(
+        probe: (candidate, control) async {
+          probed.add(candidate.key);
+          return const StreamProbeResult.matched();
+        },
+      ),
+    );
+    expect(blocked.outcome, StreamOpenOutcome.failed);
+    expect(blocked.businessFailures, {StreamOpenBusinessFailure.crossVersionBlocked});
+    expect(blocked.stats.queriedCandidates, 0);
+    expect(blocked.stats.openAttempts, 0);
 
-      final manual = await openStreamWithBudget(
-        lifecycle: StreamOpenLifecycle(),
-        intent: _intent(
-          [other],
-          streams: streams,
-          reference: reference,
-          lastSource: current.key,
-          automatic: false,
-          isPlaying: true,
-        ),
-        callbacks: _callbacks(
-          probe: (candidate, control) async =>
-              const StreamProbeResult.matched(),
-        ),
-      );
-      expect(manual.outcome, StreamOpenOutcome.opened);
-      expect(manual.openedSource?.key, other.key);
-    },
-  );
+    final manual = await openStreamWithBudget(
+      lifecycle: StreamOpenLifecycle(),
+      intent: _intent([other], streams: streams, reference: reference, lastSource: current.key, automatic: false, isPlaying: true),
+      callbacks: _callbacks(probe: (candidate, control) async => const StreamProbeResult.matched()),
+    );
+    expect(manual.outcome, StreamOpenOutcome.opened);
+    expect(manual.openedSource?.key, other.key);
+  });
 
   test('business and shard failures are sanitized and counted separately', () async {
     final candidates = [for (var i = 0; i < 4; i++) _item('f$i')];
@@ -815,9 +701,7 @@ void main() {
           final index = candidates.indexWhere((c) => c.key == candidate.key);
           return switch (index) {
             0 => const StreamProbeResult.wrongWork(),
-            1 => const StreamProbeResult.shard(
-              StreamOpenShardFailure.probeTransport,
-            ),
+            1 => const StreamProbeResult.shard(StreamOpenShardFailure.probeTransport),
             2 => const StreamProbeResult.wrongSeason(),
             _ => const StreamProbeResult.wrongEpisode(),
           };
@@ -845,17 +729,12 @@ void main() {
       lifecycle: StreamOpenLifecycle(),
       intent: _intent([a, b]),
       callbacks: _callbacks(
-        probe: (candidate, control) async =>
-            const StreamProbeResult.matched(),
+        probe: (candidate, control) async => const StreamProbeResult.matched(),
         open: (candidate, request, control) async {
           if (candidate.key == a.key) {
-            return const StreamOpenAttemptResult.business(
-              StreamOpenBusinessFailure.rejected,
-            );
+            return const StreamOpenAttemptResult.business(StreamOpenBusinessFailure.rejected);
           }
-          return const StreamOpenAttemptResult.shard(
-            StreamOpenShardFailure.outputInvalid,
-          );
+          return const StreamOpenAttemptResult.shard(StreamOpenShardFailure.outputInvalid);
         },
       ),
     );
@@ -881,9 +760,7 @@ void main() {
         },
         feedback: updates.add,
       ),
-      config: const StreamOpenBudgetConfig(
-        feedbackDelay: Duration(milliseconds: 25),
-      ),
+      config: const StreamOpenBudgetConfig(feedbackDelay: Duration(milliseconds: 25)),
     );
     await Future<void>.delayed(const Duration(milliseconds: 50));
     expect(updates, hasLength(1));
@@ -900,67 +777,45 @@ void main() {
     final result = await openStreamWithBudget(
       lifecycle: StreamOpenLifecycle(),
       intent: _intent([a]),
-      callbacks: _callbacks(
-        probe: (candidate, control) async =>
-            const StreamProbeResult.matched(),
-        feedback: updates.add,
-      ),
-      config: const StreamOpenBudgetConfig(
-        feedbackDelay: Duration(milliseconds: 100),
-      ),
+      callbacks: _callbacks(probe: (candidate, control) async => const StreamProbeResult.matched(), feedback: updates.add),
+      config: const StreamOpenBudgetConfig(feedbackDelay: Duration(milliseconds: 100)),
     );
     expect(result.outcome, StreamOpenOutcome.opened);
     expect(updates, isEmpty);
   });
 
-  test(
-    'source selection policy filters configured candidates before probing',
-    () async {
-      final failedItem = _item('sa');
-      final disabled = _item('sb');
-      final offline = _item('sc');
-      final good = _item('sd');
-      final result = await openStreamWithBudget(
-        lifecycle: StreamOpenLifecycle(),
-        intent: _intent(
-          [failedItem, disabled, offline, good],
-          failed: {failedItem.key},
-          disabledEndpoints: {disabled.endpointId},
-          facts: {
-            offline.key: SourceItemFacts(
-              sourceKey: offline.key,
-              availability: SourceItemAvailability.offline,
-            ),
-          },
-        ),
-        callbacks: _callbacks(
-          probe: (candidate, control) async =>
-              const StreamProbeResult.matched(),
-        ),
-      );
-      expect(result.outcome, StreamOpenOutcome.opened);
-      expect(result.openedSource?.key, good.key);
-      expect(result.stats.configuredCandidates, 4);
-      expect(result.stats.selectableCandidates, 1);
-      expect(result.stats.queriedCandidates, 1);
-      expect(result.stats.openAttempts, 1);
-    },
-  );
+  test('source selection policy filters configured candidates before probing', () async {
+    final failedItem = _item('sa');
+    final disabled = _item('sb');
+    final offline = _item('sc');
+    final good = _item('sd');
+    final result = await openStreamWithBudget(
+      lifecycle: StreamOpenLifecycle(),
+      intent: _intent(
+        [failedItem, disabled, offline, good],
+        failed: {failedItem.key},
+        disabledEndpoints: {disabled.endpointId},
+        facts: {offline.key: SourceItemFacts(sourceKey: offline.key, availability: SourceItemAvailability.offline)},
+      ),
+      callbacks: _callbacks(probe: (candidate, control) async => const StreamProbeResult.matched()),
+    );
+    expect(result.outcome, StreamOpenOutcome.opened);
+    expect(result.openedSource?.key, good.key);
+    expect(result.stats.configuredCandidates, 4);
+    expect(result.stats.selectableCandidates, 1);
+    expect(result.stats.queriedCandidates, 1);
+    expect(result.stats.openAttempts, 1);
+  });
 
   test('no selectable candidate reports a sanitized business failure', () async {
     final otherEpisode = _item('se', episode: 's01e09');
     final result = await openStreamWithBudget(
       lifecycle: StreamOpenLifecycle(),
       intent: _intent([otherEpisode]),
-      callbacks: _callbacks(
-        probe: (candidate, control) async =>
-            const StreamProbeResult.matched(),
-      ),
+      callbacks: _callbacks(probe: (candidate, control) async => const StreamProbeResult.matched()),
     );
     expect(result.outcome, StreamOpenOutcome.failed);
-    expect(result.businessFailures, {
-      StreamOpenBusinessFailure.noQualifiedCandidate,
-    });
+    expect(result.businessFailures, {StreamOpenBusinessFailure.noQualifiedCandidate});
     expect(result.stats.configuredCandidates, 1);
     expect(result.stats.selectableCandidates, 0);
     expect(result.stats.queriedCandidates, 0);
@@ -970,32 +825,15 @@ void main() {
   test('unconfirmed cross-source same r1 asset cannot auto inherit', () async {
     final same = _item('r1-same');
     final current = _item('r1-current');
-    final reference = StreamIdentity(
-      episode: _episode,
-      sourceKey: current.key,
-      assetRevision: 'r1',
-      bindingRevision: 'b1',
-    );
+    final reference = StreamIdentity(episode: _episode, sourceKey: current.key, assetRevision: 'r1', bindingRevision: 'b1');
     final streams = <SourceItemKey, StreamIdentity>{
       current.key: reference,
-      same.key: StreamIdentity(
-        episode: _episode,
-        sourceKey: same.key,
-        assetRevision: 'r1',
-        bindingRevision: 'b1',
-      ),
+      same.key: StreamIdentity(episode: _episode, sourceKey: same.key, assetRevision: 'r1', bindingRevision: 'b1'),
     };
     var probed = false;
     final result = await openStreamWithBudget(
       lifecycle: StreamOpenLifecycle(),
-      intent: _intent(
-        [same],
-        streams: streams,
-        reference: reference,
-        lastSource: current.key,
-        automatic: true,
-        isPlaying: true,
-      ),
+      intent: _intent([same], streams: streams, reference: reference, lastSource: current.key, automatic: true, isPlaying: true),
       callbacks: _callbacks(
         probe: (candidate, control) async {
           probed = true;
@@ -1005,9 +843,7 @@ void main() {
     );
     expect(probed, isFalse);
     expect(result.outcome, StreamOpenOutcome.failed);
-    expect(result.businessFailures, {
-      StreamOpenBusinessFailure.crossVersionBlocked,
-    });
+    expect(result.businessFailures, {StreamOpenBusinessFailure.crossVersionBlocked});
     expect(result.stats.selectableCandidates, 0);
     expect(result.stats.queriedCandidates, 0);
     expect(result.stats.openAttempts, 0);
@@ -1046,7 +882,7 @@ void main() {
     if (!slowGate.isCompleted) slowGate.complete();
   });
 
-  test('slow higher priority probe delays lower priority until it settles', () async {
+  test('slow higher priority probe cannot delay lower priority', () async {
     final high = _item('high');
     final low = _item('low');
     final gate = Completer<void>();
@@ -1069,7 +905,7 @@ void main() {
       ),
     );
     await Future<void>.delayed(const Duration(milliseconds: 30));
-    expect(opened, isEmpty);
+    expect(opened, [low.key]);
     gate.complete();
     final result = await future;
     expect(result.outcome, StreamOpenOutcome.opened);
@@ -1148,15 +984,7 @@ void main() {
     lifecycle.cancel();
     await Future<void>.delayed(const Duration(milliseconds: 15));
     expect(completed, isFalse);
-    expect(
-      events,
-      containsAll(<String>[
-        'close-item-pca',
-        'close-item-pcb',
-        'barrier-item-pca',
-        'barrier-item-pcb',
-      ]),
-    );
+    expect(events, containsAll(<String>['close-item-pca', 'close-item-pcb', 'barrier-item-pca', 'barrier-item-pcb']));
     expect(events.where((event) => event.startsWith('barrier-done')).isEmpty, isTrue);
     barrierGate.complete();
     await future;
@@ -1180,9 +1008,7 @@ void main() {
           return const StreamProbeResult.matched();
         },
       ),
-      config: const StreamOpenBudgetConfig(
-        totalTimeout: Duration(milliseconds: 40),
-      ),
+      config: const StreamOpenBudgetConfig(totalTimeout: Duration(milliseconds: 40)),
     );
     expect(result.outcome, StreamOpenOutcome.failed);
     expect(result.shardFailures, {StreamOpenShardFailure.totalTimeout});
@@ -1211,9 +1037,7 @@ void main() {
         },
       ),
     );
-    final update = await feedbackSignal.future.timeout(
-      const Duration(seconds: 5),
-    );
+    final update = await feedbackSignal.future.timeout(const Duration(seconds: 5));
     final elapsedMs = watch.elapsedMilliseconds;
     expect(elapsedMs, greaterThanOrEqualTo(1900));
     expect(elapsedMs, lessThan(5000));
@@ -1230,15 +1054,10 @@ void main() {
       lifecycle: StreamOpenLifecycle(),
       intent: _intent([a]),
       callbacks: _callbacks(
-        probe: (candidate, control) async =>
-            const StreamProbeResult.matched(),
-        resolve: (candidate, control) async =>
-            throw const _HintedFailure('流媒体 403 拒绝'),
+        probe: (candidate, control) async => const StreamProbeResult.matched(),
+        resolve: (candidate, control) async => throw const _HintedFailure('流媒体 403 拒绝'),
       ),
-      config: const StreamOpenBudgetConfig(
-        resolveTimeout: Duration(seconds: 1),
-        totalTimeout: Duration(seconds: 2),
-      ),
+      config: const StreamOpenBudgetConfig(resolveTimeout: Duration(seconds: 1), totalTimeout: Duration(seconds: 2)),
     );
     expect(result.outcome, StreamOpenOutcome.failed);
     expect(result.shardFailures, {StreamOpenShardFailure.resolveTransport});

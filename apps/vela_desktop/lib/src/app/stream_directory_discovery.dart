@@ -1,0 +1,1119 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart';
+import 'package:vela_core/vela_core.dart';
+
+import '../media/remote/auth/stream_transport.dart';
+import '../quality/windows_proxy_resolver.dart';
+import '../media/stream_episode_match.dart';
+import '../media/stream_rule_adapter.dart';
+import '../media/stream_rule_resolution.dart';
+import '../media/webview_media_sniffer.dart';
+import 'stream_open_budget.dart';
+export '../media/stream_episode_match.dart' show stripStreamSeasonBaseAlias;
+
+@immutable
+final class StreamPlayChapter {
+  const StreamPlayChapter({
+    required this.episode,
+    required this.query,
+    required this.displayTitle,
+    required this.seriesTitle,
+    this.subjectId,
+    this.resolveLocalEpisode,
+    this.seasonNumber,
+    this.episodeNumber,
+    this.isNonMainFeature = false,
+    this.duration,
+  });
+
+  final LogicalEpisodeKey episode;
+  final StreamEpisodeQuery query;
+  final String displayTitle;
+  final String seriesTitle;
+  final int? subjectId;
+  final Future<LogicalEpisodeKey?> Function()? resolveLocalEpisode;
+  final int? seasonNumber;
+  final int? episodeNumber;
+  final bool isNonMainFeature;
+  final Duration? duration;
+}
+
+/// Expands aliases by placing stripped base aliases first, then raw trimmed
+/// aliases, preserving order and uniqueness.
+List<String> expandStreamSearchAliases(Iterable<String?> rawAliases) {
+  final values = rawAliases.toList(growable: false);
+  final seen = <String>{};
+  final aliases = <String>[];
+  void add(String? value) {
+    final trimmed = value?.trim();
+    if (trimmed == null || trimmed.isEmpty) return;
+    if (seen.add(trimmed)) aliases.add(trimmed);
+  }
+
+  for (final raw in values) {
+    add(stripStreamSeasonBaseAlias(raw));
+  }
+  for (final raw in values) {
+    add(raw);
+  }
+  return List<String>.unmodifiable(aliases);
+}
+
+String encodeStreamRuleSourceId(String ruleId, String version) =>
+    'stream-rule:${Uri.encodeComponent(ruleId)}:${Uri.encodeComponent(version)}';
+
+({String ruleId, String version})? decodeStreamRuleSourceId(String? sourceId) {
+  if (sourceId == null) return null;
+  const prefix = 'stream-rule:';
+  if (!sourceId.startsWith(prefix)) return null;
+  final rest = sourceId.substring(prefix.length);
+  final split = rest.indexOf(':');
+  if (split <= 0 || split >= rest.length - 1) return null;
+  try {
+    final ruleId = Uri.decodeComponent(rest.substring(0, split));
+    final version = Uri.decodeComponent(rest.substring(split + 1));
+    if (ruleId.trim().isEmpty || version.trim().isEmpty) return null;
+    return (ruleId: ruleId, version: version);
+  } catch (_) {
+    return null;
+  }
+}
+
+String encodeStreamRoadRouteId(String roadName) => 'stream-road:${base64Url.encode(utf8.encode(roadName.trim()))}';
+
+String? decodeStreamRoadRouteId(String? routeId) {
+  if (routeId == null || !routeId.startsWith('stream-road:')) return null;
+  try {
+    final value = utf8.decode(base64Url.decode(base64Url.normalize(routeId.substring('stream-road:'.length)))).trim();
+    return value.isEmpty ? null : value;
+  } catch (_) {
+    return null;
+  }
+}
+
+@immutable
+base class StreamEpisodeProbeInput {
+  StreamEpisodeProbeInput({
+    required Iterable<CompiledStreamRule> rules,
+    required this.work,
+    required this.episode,
+    this.manualRuleId,
+    this.manualRoadName,
+    this.manualRoadIndex,
+    this.manualWorkKeyword,
+    this.manualWorkIndex,
+    this.manualWorkItem,
+    this.confirmedRuleId,
+    this.onRoads,
+    this.httpClient,
+    this.transport,
+    this.addressPolicy = const StreamAddressPolicy.desktop(),
+    this.resolveProxyForTesting,
+    this.budgetConfig = const StreamOpenBudgetConfig(),
+    this.clock,
+    this.webViewTimeout = const Duration(seconds: 90),
+    this.onWebViewChallengeRequired,
+    this.httpRequestTimeout,
+    this.next,
+  }) : rules = List<CompiledStreamRule>.unmodifiable(rules);
+  final List<CompiledStreamRule> rules;
+  final StreamEpisodeQuery work;
+  final LogicalEpisodeKey episode;
+  final String? manualRuleId;
+  final String? manualRoadName;
+  final int? manualRoadIndex;
+  final String? manualWorkKeyword;
+  final int? manualWorkIndex;
+  final StreamRuleSearchItem? manualWorkItem;
+  final String? confirmedRuleId;
+  final void Function(String, List<StreamRuleChapterRoad>)? onRoads;
+  final StreamRuleHttpClient? httpClient;
+  final StreamTransport? transport;
+  final StreamAddressPolicy addressPolicy;
+  final Future<ResolvedProxy> Function()? resolveProxyForTesting;
+  final StreamOpenBudgetConfig budgetConfig;
+  final DateTime Function()? clock;
+  final Duration webViewTimeout;
+  final WebViewChallengeCallback? onWebViewChallengeRequired;
+  final Duration? httpRequestTimeout;
+  final ({LogicalEpisodeKey episode, StreamEpisodeQuery work})? next;
+}
+
+/// Shared static pipeline. Foreground calls can additionally supply a sniffer.
+final class StreamEpisodeProbe {
+  StreamEpisodeProbe(this.request, this.sniffer);
+  final StreamEpisodeProbeInput request;
+  final StreamWebViewSniffer? sniffer;
+
+  Future<StreamRuleResolutionResult> resolvePage(
+    StreamProbeSource b,
+    StreamEpisodeProbeMatch match,
+    StreamRuleChapterSelection selection,
+    StreamRequestCancellation cancellation, {
+    bool force = false,
+    bool silent = false,
+  }) async {
+    final rule = match.rule;
+    final timeout = request.httpRequestTimeout ?? request.budgetConfig.resolveTimeout;
+    const fast = Duration(milliseconds: 2500);
+    Future<StreamRuleResolutionResult> run(StreamWebViewSniffer? web, bool sniff) =>
+        StreamRuleResolver(
+          adapter: const StreamRuleAdapter(preferDirectMedia: true),
+          transport: b.session._client,
+          approvedHosts: b.approvedHosts,
+          requestTimeout: rule.requiresWebview && timeout > fast ? fast : timeout,
+          clock: request.clock,
+          webViewSniffer: web,
+          webViewTimeout: request.webViewTimeout,
+          onWebViewChallengeRequired: silent ? null : request.onWebViewChallengeRequired,
+        ).resolve(
+          rule: rule,
+          keyword: match.keyword,
+          workMatchIndex: StreamRuleCallbackWorkMatchIndex((_) => match.workIndex),
+          chapterSelection: selection,
+          cancellation: cancellation,
+          forceWebViewSniff: sniff,
+          preloadedWorkItem: match.selectedItem,
+          preloadedChapterRoads: match.chapterRoads,
+        );
+    // With a sniffer installed the existing resolver bypasses HTTP for
+    // WebView-only rules. Give the static path one bounded chance first.
+    if (silent) return run(null, false);
+    if (!force && rule.requiresWebview && sniffer != null) {
+      final staticResult = await run(null, false);
+      if (staticResult.ok || cancellation.isCancelled) return staticResult;
+    }
+    return run(sniffer, force || rule.requiresWebview);
+  }
+
+  Future<StreamEpisodeProbeOutcome> runProbe(StreamProbeSource binding, StreamRequestCancellation cancellation) =>
+      _discover(binding, cancellation);
+
+  StreamEpisodeProbeMatch selectRoad(StreamEpisodeProbeMatch match, StreamRuleChapterSelection selection) {
+    final road = match.chapterRoads[selection.roadIndex];
+    final chapter = road.episodes[selection.episodeIndex];
+    final remaining = [match.chapterSelection, ...match.fallbackChapterSelections].skipWhile((e) => e != selection).skip(1);
+    return StreamEpisodeProbeMatch(
+      rule: match.rule,
+      keyword: match.keyword,
+      workIndex: match.workIndex,
+      selectedItem: match.selectedItem,
+      chapterRoads: match.chapterRoads,
+      chapterSelection: selection,
+      preloadedHit: match.preloadedHit,
+      chapterMs: match.chapterMs,
+      fallbackChapterSelections: remaining.toList(),
+      sourceRef: _buildSourceRef(
+        rule: match.rule,
+        selected: match.selectedItem,
+        road: road,
+        roadIndex: selection.roadIndex,
+        chapter: chapter,
+        chapterIndex: selection.episodeIndex,
+      ),
+    );
+  }
+
+  SourceItemRef _buildSourceRef({
+    required CompiledStreamRule rule,
+    required StreamRuleSearchItem selected,
+    required StreamRuleChapterRoad road,
+    required int roadIndex,
+    required StreamRuleChapter chapter,
+    required int chapterIndex,
+  }) {
+    final workIdentity = _stableWorkIdentity(selected);
+    final sourceItemId = (selected.source ?? selected.id ?? '').trim();
+    final roadIdentity = _stableRoadIdentity(road, roadIndex);
+    final chapterIdentity = _stableChapterIdentity(chapter, chapterIndex);
+    final seed = <String>['v1', rule.document.id, workIdentity, sourceItemId, roadIdentity, chapterIdentity].join('\u0000');
+    return SourceItemRef(
+      endpointId: 'stream-rule:${rule.document.id}',
+      providerItemId: 'stream:${streamIdentityDigest(seed)}',
+      kind: MediaSourceKind.communityExtension,
+      locator: null,
+      seriesCanonicalId: request.episode.resolvedSeriesId,
+      episodeKey: request.episode.episodeKey,
+    );
+  }
+
+  Future<StreamRuleHttpResult> _fetchForProbe(
+    StreamProbeSource binding,
+    StreamRuleTransportRequest request,
+    StreamRequestCancellation cancellation,
+    Duration timeout,
+  ) {
+    final blocked = binding.session._client.validateOutbound(request);
+    if (blocked != null) {
+      return Future<StreamRuleHttpResult>.value(StreamRuleHttpResult.failure(blocked));
+    }
+    if (cancellation.isCancelled) {
+      return Future<StreamRuleHttpResult>.value(const StreamRuleHttpResult.failure(StreamFetchStatus.cancelled));
+    }
+    final local = StreamRequestCancellation();
+    unawaited(cancellation.whenCancelled.then((_) => local.cancel()));
+    final completer = Completer<StreamRuleHttpResult>();
+    final timer = Timer(timeout, () {
+      if (completer.isCompleted) return;
+      local.cancel();
+      completer.complete(const StreamRuleHttpResult.failure(StreamFetchStatus.timeout));
+    });
+    unawaited(
+      cancellation.whenCancelled.then((_) {
+        if (completer.isCompleted) return;
+        timer.cancel();
+        completer.complete(const StreamRuleHttpResult.failure(StreamFetchStatus.cancelled));
+      }),
+    );
+    Future<StreamRuleHttpResult>.sync(() => binding.session._client.send(request, cancellation: local)).then(
+      (result) {
+        if (completer.isCompleted) return;
+        timer.cancel();
+        completer.complete(result);
+      },
+      onError: (Object error, StackTrace stackTrace) {
+        if (completer.isCompleted) return;
+        timer.cancel();
+        completer.complete(const StreamRuleHttpResult.failure(StreamFetchStatus.protocolError));
+      },
+    );
+    return completer.future;
+  }
+
+  Future<_ProbeStageFetchResult> _fetchForProbeStage(
+    StreamProbeSource binding,
+    StreamRuleTransportRequest request,
+    StreamRequestCancellation cancellation,
+    Duration timeout,
+    StreamRuleResponseFormat responseFormat, {
+    required bool allowWebViewCapture,
+  }) async {
+    final initial = await _fetchForProbe(binding, request, cancellation, timeout);
+    final canUseWebView = binding.rule.requiresWebview || sniffer != null;
+    if (!canUseWebView || !allowWebViewCapture || !_probeBlocked(initial, request)) {
+      return _ProbeStageFetchResult(initial);
+    }
+    final captured = await _captureForProbeStage(binding, request, cancellation, timeout, responseFormat);
+    return _ProbeStageFetchResult(captured, usedWebView: true);
+  }
+
+  Future<StreamRuleHttpResult> _captureForProbeStage(
+    StreamProbeSource binding,
+    StreamRuleTransportRequest request,
+    StreamRequestCancellation cancellation,
+    Duration timeout,
+    StreamRuleResponseFormat responseFormat,
+  ) async {
+    if (sniffer == null || cancellation.isCancelled) {
+      return const StreamRuleHttpResult.failure(StreamFetchStatus.protocolError);
+    }
+    final capture = await captureStreamRulePage(
+      sniffer: sniffer,
+      url: request.uri,
+      approvedHosts: binding.approvedHosts,
+      preferText: responseFormat == StreamRuleResponseFormat.api,
+      headers: request.headers,
+      timeout: this.request.webViewTimeout,
+      cancel: cancellation,
+      sessionId: nextPageCaptureSessionId(binding.rule),
+      onChallengeRequired: this.request.onWebViewChallengeRequired,
+    );
+    if (capture.ok) return StreamRuleHttpResult.success(capture.response!);
+    final status = capture.status;
+    if (status == StreamRuleResolutionStatus.timeout) {
+      return const StreamRuleHttpResult.failure(StreamFetchStatus.timeout);
+    }
+    if (status == StreamRuleResolutionStatus.cancelled) {
+      return const StreamRuleHttpResult.failure(StreamFetchStatus.cancelled);
+    }
+    if (status == StreamRuleResolutionStatus.challengeDetected || status == StreamRuleResolutionStatus.siteBlocked) {
+      return const StreamRuleHttpResult.failure(StreamFetchStatus.httpError);
+    }
+    return const StreamRuleHttpResult.failure(StreamFetchStatus.protocolError);
+  }
+
+  bool _probeBlocked(StreamRuleHttpResult result, StreamRuleTransportRequest request) {
+    if (request.method.toUpperCase() != 'GET') return false;
+    if (result.ok && result.response != null) {
+      final response = result.response!;
+      if (_isWebViewFallbackHttpStatus(response.statusCode)) {
+        return true;
+      }
+      return streamRuleLooksLikeChallenge(response.headers, response.bodyText);
+    }
+    final statusCode = result.statusCode;
+    if (statusCode != null && _isWebViewFallbackHttpStatus(statusCode)) {
+      return true;
+    }
+    return result.status == StreamFetchStatus.tlsError ||
+        result.status == StreamFetchStatus.unreachable ||
+        result.status == StreamFetchStatus.protocolError;
+  }
+
+  static bool _isWebViewFallbackHttpStatus(int statusCode) =>
+      statusCode == 403 ||
+      statusCode == 429 ||
+      statusCode == 503 ||
+      statusCode == 520 ||
+      statusCode == 521 ||
+      statusCode == 522 ||
+      statusCode == 525;
+}
+
+base class StreamProbeSource {
+  StreamProbeSource(StreamEpisodeProbeInput request, this.rule) {
+    final transport =
+        request.transport ??
+        StreamTransport(
+          allowedHosts: approvedHosts,
+          addressPolicy: request.addressPolicy,
+          resolveProxyForTesting: request.resolveProxyForTesting,
+        );
+    final client = request.httpClient ?? StreamTransportRuleHttpClient(transport);
+    session = StreamRuleHttpSession._(
+      approvedHosts: approvedHosts,
+      transport: transport,
+      ownsTransport: request.transport == null,
+      client: _RuleScopedHttpClient(client, approvedHosts, rule.stages[StreamRuleStageKind.play]),
+    );
+  }
+  final CompiledStreamRule rule;
+  late final Set<String> approvedHosts = _ruleApprovedHosts(rule);
+  late final StreamRuleHttpSession session;
+  final chapter = Stopwatch();
+}
+
+final class StreamRuleHttpSession {
+  StreamRuleHttpSession._({
+    required this.approvedHosts,
+    required this._client,
+    required this.transport,
+    required this.ownsTransport,
+  });
+
+  final Set<String> approvedHosts;
+  final _RuleScopedHttpClient _client;
+  set directoryControl(StreamOpenTaskControl control) => _client.directoryControl = control;
+  final StreamTransport transport;
+  final bool ownsTransport;
+  bool _leaseTransferred = false;
+  bool _closed = false;
+
+  bool get hasTransferredLease => _leaseTransferred;
+
+  void markLeaseTransferred() {
+    _leaseTransferred = true;
+  }
+
+  void closeOwnedOnce() {
+    if (_closed) return;
+    _closed = true;
+    if (ownsTransport) transport.close();
+  }
+}
+
+final class _RuleScopedHttpClient implements StreamRuleHttpClient {
+  StreamOpenTaskControl? directoryControl;
+  _RuleScopedHttpClient(this._inner, this._approvedHosts, this.play);
+  final CompiledStreamRuleStage? play;
+
+  final StreamRuleHttpClient _inner;
+  final Set<String> _approvedHosts;
+  final Map<String, StreamRuleHttpResult> _cache = <String, StreamRuleHttpResult>{};
+
+  StreamFetchStatus? validateOutbound(StreamRuleTransportRequest request) {
+    if (request.method != 'GET' && request.method != 'POST') {
+      return StreamFetchStatus.invalidRequest;
+    }
+    final uri = request.uri;
+    final scheme = uri.scheme.toLowerCase();
+    if (scheme != 'http' && scheme != 'https') {
+      return StreamFetchStatus.schemeNotAllowed;
+    }
+    if (uri.hasFragment || uri.userInfo.isNotEmpty || !StreamRuleUrlGuard.isSafeUri(uri)) {
+      return StreamFetchStatus.invalidRequest;
+    }
+    final host = uri.host.toLowerCase();
+    if (host.endsWith('.') || !_approvedHosts.contains(host)) {
+      return StreamFetchStatus.hostNotAllowed;
+    }
+    for (final entry in request.headers.entries) {
+      try {
+        StreamRuleSafety.validateHeader(entry.key, entry.value);
+      } on StreamRuleFormatException {
+        return StreamFetchStatus.blockedHeader;
+      }
+    }
+    return null;
+  }
+
+  @override
+  Future<StreamRuleHttpResult> send(StreamRuleTransportRequest request, {required StreamRequestCancellation cancellation}) {
+    if (cancellation.isCancelled) {
+      return Future<StreamRuleHttpResult>.value(const StreamRuleHttpResult.failure(StreamFetchStatus.cancelled));
+    }
+    final invalid = validateOutbound(request);
+    if (invalid != null) {
+      return Future<StreamRuleHttpResult>.value(StreamRuleHttpResult.failure(invalid));
+    }
+    final cacheable = request.stage == StreamRuleStageKind.search || request.stage == StreamRuleStageKind.chapter;
+    final key = cacheable ? _requestKey(request) : null;
+    if (key != null) {
+      final cached = _cache[key];
+      if (cached != null) {
+        return Future<StreamRuleHttpResult>.value(cached);
+      }
+    }
+    if (cacheable && directoryControl?.reserveDirectoryRequest(request.stage == StreamRuleStageKind.search) == false) {
+      return Future.value(const StreamRuleHttpResult.failure(StreamFetchStatus.cancelled));
+    }
+    return Future<StreamRuleHttpResult>.sync(() => _inner.send(request, cancellation: cancellation)).then((result) {
+      final checked = _checkFinalAuthority(request, result);
+      // Non-declarative resolver pages bypass parsePlayResponse. Feed the
+      // same validated candidate through its HTML5 media and lease checks.
+      final response = checked.response;
+      if (request.stage == StreamRuleStageKind.play &&
+          response != null &&
+          play?.listPlan == null &&
+          (play?.fieldPlans.isEmpty ?? true) &&
+          !streamRuleLooksLikeChallenge(response.headers, response.bodyText)) {
+        final direct = const StreamRuleAdapter().directMediaUri(response, baseUri: request.uri);
+        if (direct != null) {
+          final url = const HtmlEscape(HtmlEscapeMode.attribute).convert(direct.toString());
+          return StreamRuleHttpResult.success(
+            StreamRuleTransportResponse(
+              statusCode: response.statusCode,
+              bodyText: '<video src="$url"></video>',
+              headers: response.headers,
+              finalUri: response.finalUri,
+            ),
+          );
+        }
+      }
+      if (key != null && checked.ok) _cache[key] = checked;
+      return checked;
+    }, onError: (Object error, StackTrace stackTrace) => const StreamRuleHttpResult.failure(StreamFetchStatus.protocolError));
+  }
+
+  StreamRuleHttpResult _checkFinalAuthority(StreamRuleTransportRequest request, StreamRuleHttpResult result) {
+    if (!result.ok || result.response == null) return result;
+    final response = result.response!;
+    final finalUri = response.finalUri ?? request.uri;
+    final finalScheme = finalUri.scheme.toLowerCase();
+    if ((finalScheme != 'http' && finalScheme != 'https') || finalUri.userInfo.isNotEmpty || finalUri.hasFragment) {
+      return const StreamRuleHttpResult.failure(StreamFetchStatus.blockedRedirect);
+    }
+    final host = finalUri.host.toLowerCase();
+    if (host.endsWith('.') || !_approvedHosts.contains(host)) {
+      return const StreamRuleHttpResult.failure(StreamFetchStatus.blockedRedirect);
+    }
+    return result;
+  }
+
+  static String _requestKey(StreamRuleTransportRequest request) {
+    final headers = request.headers.entries.map((entry) => '${entry.key.toLowerCase()}:${entry.value}').toList(growable: false)
+      ..sort();
+    return <String>[
+      request.stage.name,
+      request.format.name,
+      request.method,
+      request.uri.toString(),
+      headers.join(';'),
+      request.bodyText ?? '',
+    ].join('\u0000');
+  }
+}
+
+final class _ProbeStageFetchResult {
+  const _ProbeStageFetchResult(this.result, {this.usedWebView = false});
+
+  final StreamRuleHttpResult result;
+  final bool usedWebView;
+}
+
+final class StreamEpisodeProbeMatch {
+  const StreamEpisodeProbeMatch({
+    required this.rule,
+    required this.keyword,
+    required this.workIndex,
+    required this.selectedItem,
+    required this.chapterRoads,
+    required this.chapterSelection,
+    required this.sourceRef,
+    this.fallbackChapterSelections = const <StreamRuleChapterSelection>[],
+    this.preloadedHit = false,
+    this.chapterMs = 0,
+  });
+
+  final CompiledStreamRule rule;
+  final String keyword;
+  final int workIndex;
+  final StreamRuleSearchItem selectedItem;
+  final List<StreamRuleChapterRoad> chapterRoads;
+  final StreamRuleChapterSelection chapterSelection;
+  final SourceItemRef sourceRef;
+  final List<StreamRuleChapterSelection> fallbackChapterSelections;
+  final bool preloadedHit;
+  final int chapterMs;
+}
+
+final class _SelectedWorkMatch {
+  const _SelectedWorkMatch({required this.keyword, required this.index, required this.item, required this.confirmedSeasonNumber});
+
+  final String keyword;
+  final int index;
+  final StreamRuleSearchItem item;
+  final int? confirmedSeasonNumber;
+}
+
+final class StreamEpisodeProbeOutcome {
+  const StreamEpisodeProbeOutcome._(this.probe, this.match);
+
+  const StreamEpisodeProbeOutcome.failure(StreamProbeResult result) : this._(result, null);
+  const StreamEpisodeProbeOutcome.matched(StreamEpisodeProbeMatch match) : this._(const StreamProbeResult.matched(), match);
+
+  final StreamProbeResult probe;
+  final StreamEpisodeProbeMatch? match;
+}
+
+Set<String> _ruleApprovedHosts(CompiledStreamRule rule) {
+  final hosts = <String>{};
+  final baseUri = rule.baseUri;
+  if (baseUri != null) {
+    final host = baseUri.host.toLowerCase();
+    if (_isValidHost(host)) hosts.add(host);
+  }
+  for (final stage in rule.stages.values) {
+    final templateHost = _literalTemplateHost(stage.urlTemplate);
+    if (templateHost != null) hosts.add(templateHost);
+    final itemHost = _literalTemplateHost(stage.itemUrlTemplate);
+    if (itemHost != null) hosts.add(itemHost);
+  }
+  return Set<String>.unmodifiable(hosts);
+}
+
+String? _literalTemplateHost(String? template) {
+  if (template == null) return null;
+  final trimmed = template.trim();
+  if (trimmed.isEmpty) return null;
+  final match = RegExp(r'^([A-Za-z][A-Za-z0-9+.-]*)://([^/?#]+)').firstMatch(trimmed);
+  if (match == null) return null;
+  final scheme = match.group(1)!.toLowerCase();
+  if (scheme != 'https' && scheme != 'http') return null;
+  final authority = match.group(2)!;
+  if (authority.contains('{') ||
+      authority.contains('}') ||
+      authority.contains('@') ||
+      authority.contains('\\') ||
+      authority.contains('%')) {
+    return null;
+  }
+  final uri = Uri.tryParse('$scheme://$authority');
+  if (uri == null || uri.host.isEmpty) return null;
+  final host = uri.host.toLowerCase();
+  if (!_isValidHost(host)) return null;
+  return host;
+}
+
+bool _isValidHost(String host) {
+  if (host.isEmpty ||
+      host.length > 253 ||
+      host.endsWith('.') ||
+      host.contains(':') ||
+      host.contains('/') ||
+      host.contains('@') ||
+      host.contains(' ')) {
+    return false;
+  }
+  final labelPattern = RegExp(r'^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$');
+  return host.split('.').every(labelPattern.hasMatch);
+}
+
+String _stableWorkIdentity(StreamRuleSearchItem item) {
+  final parts = <String>[
+    (item.id ?? '').trim(),
+    (item.source ?? '').trim(),
+    _stablePath(item.url),
+    item.name.trim(),
+  ].where((part) => part.isNotEmpty).toList(growable: false);
+  return parts.join('|');
+}
+
+String _stableRoadIdentity(StreamRuleChapterRoad road, int roadIndex) {
+  final name = road.name.trim();
+  return <String>[name.isNotEmpty ? name : 'road:$roadIndex', '${road.number}'].join('|');
+}
+
+String _stableChapterIdentity(StreamRuleChapter chapter, int chapterIndex) {
+  final id = (chapter.id ?? '').trim();
+  final name = chapter.name.trim();
+  final path = _stablePathFromRaw(chapter.rawUrl);
+  final resolvedPath = _stablePath(chapter.url);
+  final parts = <String>[if (id.isNotEmpty) id, if (name.isNotEmpty) name, if (path.isNotEmpty) path else resolvedPath];
+  if (parts.isEmpty) parts.add('chapter:$chapterIndex');
+  return parts.join('|');
+}
+
+String _stablePath(Uri? uri) {
+  if (uri == null) return '';
+  return uri.path.trim();
+}
+
+String _stablePathFromRaw(String? raw) {
+  if (raw == null) return '';
+  final trimmed = raw.trim();
+  if (trimmed.isEmpty) return '';
+  final parsed = Uri.tryParse(trimmed);
+  if (parsed == null) return '';
+  return parsed.path.trim();
+}
+
+String streamIdentityDigest(String value) => sha256.convert(utf8.encode(value)).toString().substring(0, 24);
+
+List<String> _alternateTitles(StreamRuleSearchItem item) {
+  final titles = <String>[];
+  for (final key in const <String>['aliases', 'alternateTitles', 'alternativeTitles', 'otherNames']) {
+    final raw = item.extra[key];
+    if (raw == null) continue;
+    for (final part in raw.split(RegExp(r'[|;,，；]'))) {
+      final trimmed = part.trim();
+      if (trimmed.isNotEmpty) titles.add(trimmed);
+    }
+  }
+  return titles;
+}
+
+int? _candidateYear(StreamRuleSearchItem item) => int.tryParse(item.extra['year']?.trim() ?? '');
+
+int? _confirmedSearchSeason(StreamSearchMatch match, StreamEpisodeQuery work) {
+  final expectedSeason = work.seasonNumber ?? 1;
+  final parsed = match.parsedSeasonNumber;
+  if (parsed != null) return parsed == expectedSeason ? parsed : null;
+  return expectedSeason == 1 ? 1 : null;
+}
+
+int? _confirmedLockedWorkSeason(StreamRuleSearchItem item, StreamEpisodeQuery work) {
+  final expectedSeason = work.seasonNumber ?? 1;
+  final explicitSeasons = extractExplicitStreamSeasonNumbers(item.name);
+  if (explicitSeasons.length > 1) return null;
+  if (explicitSeasons.length == 1 && explicitSeasons.single != expectedSeason) {
+    return null;
+  }
+  return expectedSeason;
+}
+
+StreamProbeResult _probeFetchFailure(StreamFetchStatus status) {
+  if (status == StreamFetchStatus.timeout) {
+    return const StreamProbeResult.shard(StreamOpenShardFailure.probeTimeout);
+  }
+  if (status == StreamFetchStatus.httpError) {
+    return StreamProbeResult.business(StreamOpenBusinessFailure.unavailable);
+  }
+  return const StreamProbeResult.shard(StreamOpenShardFailure.probeTransport);
+}
+
+StreamOpenBusinessFailure _classifySearchFailure(StreamSearchMatchResult result) {
+  if (result.ambiguousIndexes.isNotEmpty) return StreamOpenBusinessFailure.selectionRequired;
+  if (result.matches.any(
+    (match) =>
+        match.reason == StreamMatchReason.seasonMismatch ||
+        match.reason == StreamMatchReason.seasonUnconfirmed ||
+        match.reason == StreamMatchReason.seasonConflict,
+  )) {
+    return StreamOpenBusinessFailure.wrongSeason;
+  }
+  if (result.matches.any((match) => match.reason == StreamMatchReason.queryInvalid)) {
+    return StreamOpenBusinessFailure.rejected;
+  }
+  return StreamOpenBusinessFailure.wrongWork;
+}
+
+StreamOpenBusinessFailure _classifyChapterFailure(List<StreamRoadMatchResult> roads) {
+  if (roads.any(
+    (road) =>
+        road.tier == StreamMatchTier.ambiguousConfirm &&
+        (road.numberingConflict ||
+            road.allowedChapterIndexes.length > 1 ||
+            road.matches.any(
+              (m) => m.reason == StreamMatchReason.seasonUnconfirmed || m.reason == StreamMatchReason.episodeNumberConflict,
+            )),
+  )) {
+    return StreamOpenBusinessFailure.selectionRequired;
+  }
+  final reasons = <StreamMatchReason>[
+    for (final road in roads)
+      for (final match in road.matches) match.reason,
+  ];
+  if (reasons.any(
+    (reason) =>
+        reason == StreamMatchReason.seasonMismatch ||
+        reason == StreamMatchReason.seasonUnconfirmed ||
+        reason == StreamMatchReason.seasonConflict,
+  )) {
+    return StreamOpenBusinessFailure.wrongSeason;
+  }
+  if (reasons.contains(StreamMatchReason.queryInvalid)) {
+    return StreamOpenBusinessFailure.rejected;
+  }
+  return StreamOpenBusinessFailure.wrongEpisode;
+}
+
+extension _DirectoryDiscovery on StreamEpisodeProbe {
+  Future<StreamEpisodeProbeOutcome> _discover(StreamProbeSource binding, StreamRequestCancellation cancellation) async {
+    final rule = binding.rule;
+    if (!rule.compatible ||
+        (!rule.playReady && !rule.requiresWebview) ||
+        !rule.stages.containsKey(StreamRuleStageKind.search) ||
+        !rule.stages.containsKey(StreamRuleStageKind.chapter) ||
+        binding.approvedHosts.isEmpty) {
+      return StreamEpisodeProbeOutcome.failure(StreamProbeResult.business(StreamOpenBusinessFailure.rejected));
+    }
+    final lockedKeyword = request.manualWorkKeyword?.trim();
+    final lockedWorkIndex = request.manualWorkIndex;
+    final hasLockedWork =
+        lockedKeyword != null &&
+        lockedKeyword.isNotEmpty &&
+        lockedWorkIndex != null &&
+        lockedWorkIndex >= 0 &&
+        rule.document.id == (request.manualRuleId ?? request.confirmedRuleId);
+    final timeout = request.httpRequestTimeout ?? request.budgetConfig.queryTimeout;
+    final seen = <String>{};
+    final lockedItem = hasLockedWork ? request.manualWorkItem : null;
+    final preload = lockedItem != null && (lockedItem.url != null || (lockedItem.source ?? '').trim().isNotEmpty);
+    final aliases = hasLockedWork ? [lockedKeyword] : _keywords(request.work.aliases);
+    if (aliases.isEmpty) {
+      return StreamEpisodeProbeOutcome.failure(const StreamProbeResult.business(StreamOpenBusinessFailure.rejected));
+    }
+    var webViewCapturesUsed = 0;
+    var best = const StreamProbeResult.wrongWork();
+    int priority(StreamProbeResult result) {
+      if (result.shardFailure != null) return 6;
+      return switch (result.businessFailure) {
+        StreamOpenBusinessFailure.selectionRequired => 5,
+        StreamOpenBusinessFailure.unavailable || StreamOpenBusinessFailure.rejected => 4,
+        StreamOpenBusinessFailure.wrongEpisode => 3,
+        StreamOpenBusinessFailure.wrongSeason => 2,
+        _ => 1,
+      };
+    }
+
+    void remember(StreamProbeResult result) {
+      if (priority(result) > priority(best)) best = result;
+    }
+
+    final search = rule.stages[StreamRuleStageKind.search]!;
+    final paged =
+        !hasLockedWork &&
+        RegExp(r'@page\b|\{\s*page\s*\}').hasMatch([search.urlTemplate, search.queryTemplate, search.bodyTemplate].join(' '));
+    for (final (i, alias) in aliases.indexed) {
+      for (var page = 1; page <= (paged && i == 0 ? 2 : 1); page++) {
+        if (cancellation.isCancelled || seen.length >= 3) break;
+        List<StreamRuleSearchItem> items;
+        if (preload) {
+          items = [lockedItem];
+        } else {
+          try {
+            items = await _search(
+              binding,
+              cancellation,
+              alias,
+              page,
+              timeout,
+              webViewCapturesUsed == 0,
+              () => webViewCapturesUsed++,
+            );
+          } on StreamProbeResult catch (failure) {
+            remember(failure);
+            break;
+          } on StreamRuleFormatException {
+            remember(const StreamProbeResult.business(StreamOpenBusinessFailure.rejected));
+            break;
+          }
+        }
+        final choices = <_SelectedWorkMatch>[];
+        if (hasLockedWork) {
+          if (!preload && lockedWorkIndex >= items.length) break;
+          final item = items[preload ? 0 : lockedWorkIndex];
+          final season = _confirmedLockedWorkSeason(item, request.work);
+          if (season == null) return StreamEpisodeProbeOutcome.failure(const StreamProbeResult.wrongSeason());
+          choices.add(_SelectedWorkMatch(keyword: alias, index: lockedWorkIndex, item: item, confirmedSeasonNumber: season));
+        } else {
+          final result = matchStreamSearchResults(
+            work: request.work,
+            candidates: [
+              for (final item in items)
+                StreamSearchCandidate(title: item.name, alternateTitles: _alternateTitles(item), year: _candidateYear(item)),
+            ],
+          );
+          final unconfirmed =
+              result.matches.where((e) => e.reason == StreamMatchReason.seasonUnconfirmed && e.strength >= 200).toList()
+                ..sort((a, b) => b.strength.compareTo(a.strength));
+          for (final index in [...result.rankedAllowedIndexes, ...unconfirmed.map((e) => e.index)]) {
+            choices.add(
+              _SelectedWorkMatch(
+                keyword: alias,
+                index: index,
+                item: items[index],
+                confirmedSeasonNumber: _confirmedSearchSeason(result.matches[index], request.work),
+              ),
+            );
+          }
+          if (choices.isEmpty) remember(StreamProbeResult.business(_classifySearchFailure(result)));
+        }
+        for (final choice in choices) {
+          if (cancellation.isCancelled || seen.length >= 3) break;
+          if (!seen.add([choice.item.id, choice.item.source, choice.item.url, choice.item.name].join('|'))) continue;
+          final found = await _chapters(binding, cancellation, choice, preload, timeout);
+          if (found.match != null) return found;
+          remember(found.probe);
+        }
+        if (choices.any((c) => c.confirmedSeasonNumber != null)) break;
+      }
+    }
+    return StreamEpisodeProbeOutcome.failure(best);
+  }
+
+  Future<List<StreamRuleSearchItem>> _search(
+    StreamProbeSource binding,
+    StreamRequestCancellation cancellation,
+    String alias,
+    int page,
+    Duration timeout,
+    bool allowCapture,
+    void Function() capturedPage,
+  ) async {
+    const adapter = StreamRuleAdapter();
+    final rule = binding.rule;
+    final searchRequest = adapter.buildSearchRequest(rule, keyword: alias, page: page);
+    final searchStage = await _fetchForProbeStage(
+      binding,
+      searchRequest,
+      cancellation,
+      timeout,
+      rule.stages[StreamRuleStageKind.search]?.responseFormat ?? StreamRuleResponseFormat.xpath,
+      allowWebViewCapture: allowCapture,
+    );
+    if (searchStage.usedWebView) capturedPage();
+    final searchOutcome = searchStage.result;
+    if (!searchOutcome.ok || searchOutcome.response == null) {
+      throw _probeFetchFailure(searchOutcome.status);
+    }
+    final searchResponse = searchOutcome.response!;
+    if (searchResponse.statusCode < 200 || searchResponse.statusCode >= 300) {
+      throw const StreamProbeResult.business(StreamOpenBusinessFailure.unavailable);
+    }
+    var items = <StreamRuleSearchItem>[];
+    try {
+      items = adapter.parseSearchResponse(rule, searchResponse);
+    } on StreamRuleFormatException catch (error) {
+      throw StreamProbeResult.business(
+        error.code == 'challenge_detected' ? StreamOpenBusinessFailure.unavailable : StreamOpenBusinessFailure.rejected,
+      );
+    }
+    if (items.isEmpty && rule.requiresWebview && !searchStage.usedWebView && allowCapture) {
+      capturedPage();
+      final captured = await _captureForProbeStage(
+        binding,
+        searchRequest,
+        cancellation,
+        timeout,
+        rule.stages[StreamRuleStageKind.search]?.responseFormat ?? StreamRuleResponseFormat.xpath,
+      );
+      final capturedResponse = captured.response;
+      if (captured.ok && capturedResponse != null && capturedResponse.statusCode >= 200 && capturedResponse.statusCode < 300) {
+        try {
+          final reparsed = adapter.parseSearchResponse(rule, capturedResponse);
+          if (reparsed.isNotEmpty) items = reparsed;
+        } catch (_) {}
+      }
+    }
+    return items;
+  }
+
+  Future<StreamEpisodeProbeOutcome> _chapters(
+    StreamProbeSource binding,
+    StreamRequestCancellation cancellation,
+    _SelectedWorkMatch workMatch,
+    bool preloadedHit,
+    Duration timeout,
+  ) async {
+    final rule = binding.rule;
+    const adapter = StreamRuleAdapter();
+    final selected = workMatch.item;
+    final chapterWatch = binding.chapter..start();
+    final StreamRuleTransportRequest chapterRequest;
+    try {
+      chapterRequest = adapter.buildChapterRequest(
+        rule,
+        source: selected.source,
+        detailUrl: selected.url,
+        keyword: workMatch.keyword,
+      );
+    } on StreamRuleFormatException {
+      return StreamEpisodeProbeOutcome.failure(StreamProbeResult.business(StreamOpenBusinessFailure.rejected));
+    } catch (_) {
+      return StreamEpisodeProbeOutcome.failure(const StreamProbeResult.shard(StreamOpenShardFailure.probeTransport));
+    }
+    final chapterStage = await _fetchForProbeStage(
+      binding,
+      chapterRequest,
+      cancellation,
+      timeout,
+      rule.stages[StreamRuleStageKind.chapter]?.responseFormat ?? StreamRuleResponseFormat.xpath,
+      allowWebViewCapture: true,
+    );
+    final chapterOutcome = chapterStage.result;
+    if (!chapterOutcome.ok || chapterOutcome.response == null) {
+      return StreamEpisodeProbeOutcome.failure(_probeFetchFailure(chapterOutcome.status));
+    }
+    final chapterResponse = chapterOutcome.response!;
+    if (chapterResponse.statusCode < 200 || chapterResponse.statusCode >= 300) {
+      return StreamEpisodeProbeOutcome.failure(StreamProbeResult.business(StreamOpenBusinessFailure.unavailable));
+    }
+    var roads = <StreamRuleChapterRoad>[];
+    try {
+      roads = adapter.parseChapterRoadsResponse(rule, chapterResponse);
+    } on StreamRuleFormatException catch (error) {
+      return StreamEpisodeProbeOutcome.failure(
+        error.code == 'challenge_detected'
+            ? StreamProbeResult.business(StreamOpenBusinessFailure.unavailable)
+            : const StreamProbeResult.business(StreamOpenBusinessFailure.rejected),
+      );
+    } catch (_) {
+      return StreamEpisodeProbeOutcome.failure(const StreamProbeResult.shard(StreamOpenShardFailure.probeTransport));
+    }
+    if (roads.isEmpty && rule.requiresWebview && !chapterStage.usedWebView) {
+      final captured = await _captureForProbeStage(
+        binding,
+        chapterRequest,
+        cancellation,
+        timeout,
+        rule.stages[StreamRuleStageKind.chapter]?.responseFormat ?? StreamRuleResponseFormat.xpath,
+      );
+      final capturedResponse = captured.response;
+      if (captured.ok && capturedResponse != null && capturedResponse.statusCode >= 200 && capturedResponse.statusCode < 300) {
+        try {
+          final reparsed = adapter.parseChapterRoadsResponse(rule, capturedResponse);
+          if (reparsed.isNotEmpty) roads = reparsed;
+        } catch (_) {}
+      }
+    }
+    chapterWatch.stop();
+    final chapterMs = chapterWatch.elapsedMilliseconds;
+    if (roads.isEmpty) {
+      return StreamEpisodeProbeOutcome.failure(StreamProbeResult.business(StreamOpenBusinessFailure.wrongEpisode));
+    }
+    final chapterRoads = <StreamChapterRoad>[
+      for (var i = 0; i < roads.length; i++)
+        StreamChapterRoad(
+          roadIndex: i,
+          roadNumber: roads[i].number,
+          roadName: roads[i].name,
+          chapterNames: <String>[for (final episode in roads[i].episodes) episode.name],
+        ),
+    ];
+    if (!cancellation.isCancelled) request.onRoads?.call(rule.document.id, List.unmodifiable(roads));
+    final roadMatches = matchStreamChapterRoads(
+      work: request.work,
+      roads: chapterRoads,
+      confirmedSeasonNumber: workMatch.confirmedSeasonNumber,
+    );
+    final qualifying = <({int roadIndex, int episodeIndex})>[];
+    for (final result in roadMatches) {
+      if (result.tier == StreamMatchTier.exactAllowed) {
+        final episodeIndex = result.uniqueAllowedChapterIndex;
+        if (episodeIndex != null) {
+          qualifying.add((roadIndex: result.roadIndex, episodeIndex: episodeIndex));
+        }
+      }
+    }
+    ({int roadIndex, int episodeIndex})? selectedChapter;
+    qualifying.sort((a, b) {
+      int score(({int roadIndex, int episodeIndex}) e) => roadMatches[e.roadIndex].matches[e.episodeIndex].strength;
+      final order = score(b).compareTo(score(a));
+      return order == 0 ? a.roadIndex.compareTo(b.roadIndex) : order;
+    });
+    final manualIndex = request.manualRoadIndex;
+    final manualName = request.manualRoadName?.trim();
+    if (manualIndex != null) {
+      final index = qualifying.indexWhere((entry) => entry.roadIndex == manualIndex);
+      if (index < 0) {
+        return StreamEpisodeProbeOutcome.failure(StreamProbeResult.business(_classifyChapterFailure(roadMatches)));
+      }
+      selectedChapter = qualifying[index];
+    } else if (manualName != null && manualName.isNotEmpty) {
+      final wanted = manualName.toLowerCase();
+      final names = <int>[];
+      for (var i = 0; i < roads.length; i++) {
+        if (roads[i].name.trim().toLowerCase() == wanted) names.add(i);
+      }
+      if (names.length != 1) {
+        return StreamEpisodeProbeOutcome.failure(StreamProbeResult.business(StreamOpenBusinessFailure.wrongEpisode));
+      }
+      final index = qualifying.indexWhere((entry) => entry.roadIndex == names.single);
+      if (index < 0) {
+        return StreamEpisodeProbeOutcome.failure(StreamProbeResult.business(_classifyChapterFailure(roadMatches)));
+      }
+      selectedChapter = qualifying[index];
+    } else if (qualifying.isNotEmpty) {
+      selectedChapter = qualifying.first;
+    }
+    if (selectedChapter == null) {
+      return StreamEpisodeProbeOutcome.failure(StreamProbeResult.business(_classifyChapterFailure(roadMatches)));
+    }
+    final isManualRoad = manualIndex != null || (manualName != null && manualName.isNotEmpty);
+    final fallbackChapterSelections = isManualRoad
+        ? const <StreamRuleChapterSelection>[]
+        : qualifying
+              .skip(1)
+              .take(2)
+              .map((entry) => StreamRuleChapterSelection(roadIndex: entry.roadIndex, episodeIndex: entry.episodeIndex))
+              .toList(growable: false);
+    final selectedRoad = roads[selectedChapter.roadIndex];
+    final selectedEpisode = selectedRoad.episodes[selectedChapter.episodeIndex];
+    final sourceRef = _buildSourceRef(
+      rule: rule,
+      selected: selected,
+      road: selectedRoad,
+      roadIndex: selectedChapter.roadIndex,
+      chapter: selectedEpisode,
+      chapterIndex: selectedChapter.episodeIndex,
+    );
+    return StreamEpisodeProbeOutcome.matched(
+      StreamEpisodeProbeMatch(
+        rule: rule,
+        keyword: workMatch.keyword,
+        workIndex: workMatch.index,
+        selectedItem: selected,
+        chapterRoads: List<StreamRuleChapterRoad>.unmodifiable(roads),
+        chapterSelection: StreamRuleChapterSelection(
+          roadIndex: selectedChapter.roadIndex,
+          episodeIndex: selectedChapter.episodeIndex,
+        ),
+        sourceRef: sourceRef,
+        fallbackChapterSelections: fallbackChapterSelections,
+        preloadedHit: preloadedHit,
+        chapterMs: chapterMs,
+      ),
+    );
+  }
+}
+
+List<String> _keywords(List<String> aliases) {
+  final raw = aliases.map((e) => e.trim()).where((e) => e.isNotEmpty).toList();
+  if (raw.isEmpty) return [];
+  final original = raw.first;
+  final base = stripStreamSeasonBaseAlias(original) ?? original;
+  final clean = base.replaceAll(RegExp(r'[^\p{L}\p{N}\s]', unicode: true), '').trim();
+  return <String>{
+    original,
+    base,
+    ...raw,
+    clean,
+    DanmakuTextConverter.convert(clean, DanmakuScriptMode.toSimplified),
+    DanmakuTextConverter.convert(clean, DanmakuScriptMode.toTraditional),
+  }.where((e) => e.isNotEmpty).take(3).toList();
+}

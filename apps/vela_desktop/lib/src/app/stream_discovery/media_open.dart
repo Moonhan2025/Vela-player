@@ -1,0 +1,440 @@
+part of 'playback_session_runtime.dart';
+
+extension _MediaOpen on PlaybackSession {
+  Future<bool> _openMediaItemWithContext(
+    MediaItem item, {
+    required PlaybackQueue queue,
+    required bool Function() isCurrentOperation,
+    required MediaOpenRequest preResolvedRequest,
+    required LogicalEpisodeKey logicalEpisode,
+    required SourceItemRef sourceRef,
+    required int startPositionMs,
+    required void Function(int generation) onGenerationAssigned,
+    SeriesPreference? preloadedPreference,
+    int? preferredSlot,
+    bool showToast = true,
+    bool suppressFailureUi = false,
+  }) => _openMediaItem(
+    item,
+    preferredSlot: preferredSlot,
+    showToast: showToast,
+    sourceContext: (
+      queue: queue,
+      isCurrentOperation: isCurrentOperation,
+      preResolvedRequest: preResolvedRequest,
+      logicalEpisode: logicalEpisode,
+      sourceRef: sourceRef,
+      startPositionMs: startPositionMs,
+      onGenerationAssigned: onGenerationAssigned,
+      preloadedPreference: preloadedPreference,
+      suppressFailureUi: suppressFailureUi,
+    ),
+  );
+
+  Future<bool> _openMediaItem(
+    MediaItem item, {
+    int? preferredSlot,
+    bool showToast = true,
+    RecentWatchEntry? recent,
+    PlaybackQueue? localQueue,
+    _MultiSourceOpenContext? sourceContext,
+  }) async {
+    if (_disposed || enhancementCoordinator.busy || shutdown.updating || shutdown.closing) {
+      return false;
+    }
+    // Direct URLs can arrive via the file entry point. History also relies
+    // on the kind to decide whether it should stat a local file revision.
+    if (item.kind == MediaSourceKind.localFile && DanmakuSessionCoordinator.isOnline(item)) {
+      item = MediaItem(
+        id: item.id,
+        providerId: item.providerId,
+        kind: MediaSourceKind.communityExtension,
+        displayTitle: item.displayTitle,
+        locator: item.locator,
+        duration: item.duration,
+        episodeIdentity: item.episodeIdentity,
+        metadata: item.metadata,
+      );
+    }
+    final initialGeneration = _generation;
+    final operationCurrent = sourceContext?.isCurrentOperation ?? multiSourcePlaybackCoordinator.cancelPendingOpen();
+    bool canOpen() => isCurrent(initialGeneration) && operationCurrent() && !shutdown.updating && !shutdown.closing;
+    if (library != null) {
+      await startup.ensureHistoryLoaded();
+      if (!canOpen()) return false;
+    }
+    final opening = MediaOpeningState(isOpening: true, displayTitle: DisplayInfoCoordinator.openingTitle(item), phaseLabel: '正在打开');
+    // A missing recent file is a declined request. Do not detach the
+    // currently playing episode from its generation or its binding sink.
+    if (recent != null && !DanmakuSessionCoordinator.isOnline(item)) {
+      // The home curtain must start on the tap, before asynchronous IO.
+      _openingMediaNotifier.value = opening;
+      final exists = await File(item.locator).exists();
+      if (!identical(_openingMediaNotifier.value, opening)) return false;
+      if (!canOpen()) {
+        _finishOpening();
+        return false;
+      }
+      if (!exists) {
+        _finishOpening();
+        if (!canOpen()) return false;
+        pushToast('文件不存在或已移动', subtitle: item.locator, kind: VelaToastKind.error);
+        return false;
+      }
+    }
+    if (sourceContext == null && multiSourcePlaybackCoordinator.hasActiveSession) {
+      await multiSourcePlaybackCoordinator.finishActiveSession(flushRemote: true);
+      if (!canOpen()) return false;
+    }
+    policy.cancelHoldCompare();
+    final hadDirectHistory = playbackQueueCoordinator.historyStore.findByLocator(item.locator) != null;
+    playbackQueueCoordinator.resetInheritance(hadDirectHistory: hadDirectHistory);
+    playbackQueueCoordinator.clearPendingInheritance();
+    final generation = _advanceMediaSession();
+    systemWatchAidsCoordinator.setSleepTimerAction(SleepTimerAction.off);
+    if (!isCurrent(generation)) return false;
+    _openingMediaNotifier.value = opening;
+    if (!isCurrent(generation)) return false;
+    await streamSessionBinding.prepareForMediaOpen();
+    if (!isCurrent(generation) || !operationCurrent() || shutdown.updating || shutdown.closing) {
+      _finishOpening();
+      return false;
+    }
+    enhancementCoordinator.resetRangeRetry();
+    danmakuSessionCoordinator.cancelLoad();
+
+    if (!isCurrent(generation)) return false;
+    // Hash and sibling enumeration overlap the open, but never hold the
+    // backend queue while waiting for slow storage.
+    _OpeningWork? work;
+    PlaybackConnectionFailure? connectionFailure;
+    var opened = false;
+    try {
+      await enqueue(() async {
+        try {
+          work = await _executeOpen(item, generation, preferredSlot, recent, localQueue, sourceContext);
+          opened = work != null && _currentItemIsOpen && isCurrent(generation);
+        } on PlaybackConnectionFailure catch (failure) {
+          connectionFailure = failure;
+          if (!isCurrent(generation)) return;
+          if (sourceContext?.suppressFailureUi != true) {
+            _reportOpenFailure(item);
+          }
+          if (!isCurrent(generation)) return;
+          if (!_currentItemIsOpen && identical(_currentItem, item) && sourceContext?.suppressFailureUi != true) {
+            // Already inside the queue. Never await a second queued entry.
+            final recovery = _beginClose();
+            await _executeClose(recovery, preserveQueue: true);
+          }
+        } catch (_) {
+          if (!isCurrent(generation)) return;
+          if (sourceContext?.suppressFailureUi != true) {
+            _reportOpenFailure(item);
+          }
+          if (!isCurrent(generation)) return;
+          if (!_currentItemIsOpen && identical(_currentItem, item) && sourceContext?.suppressFailureUi != true) {
+            // Already inside the queue. Never await a second queued entry.
+            final recovery = _beginClose();
+            await _executeClose(recovery, preserveQueue: true);
+          }
+        }
+      });
+      if (connectionFailure != null && sourceContext?.suppressFailureUi == true) {
+        throw connectionFailure!;
+      }
+      final pending = work;
+      if (pending == null || !opened || !isCurrent(generation)) return false;
+      if (showToast) {
+        pushToast('正在播放', subtitle: item.displayTitle, kind: VelaToastKind.info);
+      }
+      if (!isCurrent(generation)) return true;
+      // Close/dispose also release the caller (including the serial drop
+      // consumer) when filesystem work outlives the episode.
+      final cancelled = _cancelMetadata = Completer<void>();
+      final metadata = await Future.any<(MediaEpisodeIdentity?, List<String>?)?>([
+        (pending.identity, pending.playlist ?? Future<List<String>?>.value()).wait,
+        cancelled.future.then((_) => null),
+      ]);
+      if (!isCurrent(generation) || metadata == null) return true;
+      _cancelMetadata = null;
+      final (resolved, siblings) = metadata;
+      // The open command has left the queue. Resume/slot writes are a new
+      // guarded command, never concurrent with the next open or close.
+      await enqueue(() async {
+        if (!isCurrent(generation) || sourceContext?.isCurrentOperation() == false) return;
+        if (localQueue != null) {
+          playbackQueueCoordinator.setQueue(localQueue, item.locator);
+        } else if (sourceContext == null) {
+          playbackQueueCoordinator.setLocalPlaylist(siblings ?? const [], item.locator);
+        }
+        if (!isCurrent(generation)) return;
+        await _evidence!.resolve(resolved, pending.initialDisplayKey);
+        if (!isCurrent(generation)) return;
+        if (sourceContext == null) {
+          final resolvedSeriesId = resolved == null
+              ? null
+              : DanmakuSessionCoordinator.seriesIdFor(item, _currentIdentity ?? resolved);
+          if (resolvedSeriesId != null && workspaceLibraryCoordinator.currentRepository != null) {
+            await seriesPreferenceCoordinator.prepareForSeries(seriesId: resolvedSeriesId, generation: generation, applyLive: true);
+          }
+          if (!isCurrent(generation)) return;
+        }
+        await playbackQueueCoordinator.persistCurrentWatchProgress(force: true);
+        if (!isCurrent(generation) || sourceContext?.isCurrentOperation() == false) {
+          return;
+        }
+        void loadDanmaku() {
+          if (isCurrent(generation)) {
+            danmakuSessionCoordinator.loadForCurrent(item, generation);
+          }
+        }
+
+        if (sourceContext != null && item.kind == MediaSourceKind.communityExtension) {
+          unawaited(streamSessionBinding.whenVerifiedOutput(generation, loadDanmaku));
+        } else {
+          loadDanmaku();
+        }
+        unawaited(enhancementCoordinator.refreshRecommendation(events.telemetry));
+        notifyListeners();
+      });
+      return true;
+    } on PlaybackConnectionFailure {
+      rethrow;
+    } catch (_) {
+      if (isCurrent(generation) && sourceContext?.suppressFailureUi != true) {
+        _reportOpenFailure(item);
+      }
+      return false;
+    } finally {
+      if (isCurrent(generation) && identical(_openingMediaNotifier.value, opening)) {
+        _finishOpening();
+      }
+    }
+  }
+
+  void _reportOpenFailure(MediaItem item) {
+    pushToast('打开媒体失败', subtitle: DisplayInfoCoordinator.openingTitle(item), kind: VelaToastKind.error);
+  }
+
+  Future<_OpeningWork?> _executeOpen(
+    MediaItem item,
+    int generation,
+    int? preferredSlot,
+    RecentWatchEntry? recent,
+    PlaybackQueue? localQueue,
+    _MultiSourceOpenContext? sourceContext,
+  ) async {
+    final provider = mediaProvider;
+    final localProvider =
+        !DanmakuSessionCoordinator.isOnline(item) &&
+            provider is LocalFileMediaSourceProvider &&
+            item.kind == MediaSourceKind.localFile
+        ? provider
+        : null;
+    if (!isCurrent(generation)) return null;
+
+    await playbackQueueCoordinator.persistCurrentWatchProgress(force: true);
+    if (!isCurrent(generation) || sourceContext?.isCurrentOperation() == false) return null;
+    // Activate the incoming tracker only after saving the outgoing item.
+    sourceContext?.onGenerationAssigned(generation);
+    if (sourceContext != null && item.kind == MediaSourceKind.communityExtension) {
+      _streamTelemetryVideo = false;
+      await streamSessionBinding.onStreamGenerationAssigned(generation, startPositionMs: sourceContext.startPositionMs);
+      if (!isCurrent(generation)) return null;
+    }
+
+    if (sourceContext != null) {
+      final logicalId = sourceContext.logicalEpisode.resolvedSeriesId;
+      final seriesId = DanmakuSessionCoordinator.isOnline(item)
+          ? DanmakuSessionCoordinator.seriesIdFor(item, item.episodeIdentity)
+          : logicalId;
+      await seriesPreferenceCoordinator.prepareForSeries(
+        seriesId: seriesId,
+        generation: generation,
+        preloadedPreference: seriesId == logicalId ? sourceContext.preloadedPreference : null,
+        applyLive: false,
+      );
+    } else {
+      await seriesPreferenceCoordinator.resetToGlobalDefaults(generation, applyLive: false);
+    }
+    if (!isCurrent(generation)) return null;
+
+    // A new file has no logical siblings. Even a failed file open must not
+    // preserve the library queue through local error recovery.
+    if (sourceContext == null && playbackQueueCoordinator.isLibraryQueue) {
+      playbackQueueCoordinator.clearQueue();
+      if (!isCurrent(generation)) return null;
+    }
+    _currentItemIsOpen = false;
+    _evidence = IdentityEvidenceSink(
+      item: item,
+      inheritPlayback: sourceContext == null,
+      generation: generation,
+      isCurrent: isCurrent,
+      queue: playbackQueueCoordinator,
+      display: displayInfoCoordinator,
+      danmaku: danmakuSessionCoordinator,
+      enqueue: enqueue,
+    );
+    events.publish(
+      PlaybackState(
+        status: PlaybackStatus.opening,
+        currentUri: item.locator,
+        rate: _playbackState.rate,
+        volume: _playbackState.volume,
+        isMuted: _playbackState.isMuted,
+      ),
+    );
+    if (!isCurrent(generation)) return null;
+    notifyListeners();
+    if (!isCurrent(generation)) return null;
+    chapters.reset();
+    tracks.resetSelection();
+    displayInfoCoordinator.reset();
+    final initialDisplayKey = displayInfoCoordinator.prime(item.locator, identity: item.episodeIdentity);
+    if (!isCurrent(generation)) return null;
+    setStatus('正在打开 ${DisplayInfoCoordinator.openingTitle(item)}…');
+
+    final identity = _resolveOpeningIdentity(item).then<MediaEpisodeIdentity?>((value) => value, onError: (Object _) => null);
+    Future<List<String>>? playlist;
+    if (localProvider != null && localQueue == null && sourceContext == null) {
+      playlist = playbackQueueCoordinator.findLocalPlaylist(item, localProvider).catchError((Object _) => const <String>[]);
+    }
+    if (localProvider != null) {
+      unawaited(tracks.discoverOpeningSubtitles(localProvider, item.locator, generation));
+    }
+    danmakuSessionCoordinator.onMediaOpening();
+
+    final host = playerBackend.surfaceHost;
+    if (host is Win32PlanBSurfaceHost) {
+      await stage.reveal(generation);
+    }
+    if (!isCurrent(generation)) return null;
+    if (!startup.initialized) await startup.ensureBackendWarmedUp();
+    if (!isCurrent(generation)) return null;
+    if (!startup.initialized) throw StateError(startup.initError ?? '播放器初始化失败');
+    if (host is! Win32PlanBSurfaceHost) {
+      await stage.reveal(generation);
+      if (!isCurrent(generation)) return null;
+    }
+
+    final slot = recent != null ? enhancementCoordinator.resumeSlotFor(recent) : preferredSlot;
+    final resolved =
+        sourceContext?.preResolvedRequest ??
+        localProvider?.resolveLocalPlaybackStart(item) ??
+        (provider is LocalFileMediaSourceProvider && DanmakuSessionCoordinator.isOnline(item)
+            ? MediaOpenRequest(uri: item.locator)
+            : await provider.resolvePlayable(item));
+    if (!isCurrent(generation)) return null;
+    final preferences = _playbackPreferences.value;
+    final localResume =
+        sourceContext == null && item.kind == MediaSourceKind.localFile && !DanmakuSessionCoordinator.isOnline(item);
+    final history = localResume ? playbackQueueCoordinator.historyStore.findByLocator(item.locator) : null;
+    final request = localResume && (history != null || !preferences.autoResumeLastPosition)
+        ? MediaOpenRequest(
+            startPosition: Duration(
+              milliseconds: preferences.resumeTargetMs(
+                resolved.startPosition.inMilliseconds,
+                history?.lastOpenedAt,
+                DateTime.now(),
+              ),
+            ),
+            uri: resolved.uri,
+            headers: resolved.headers,
+            autoPlay: resolved.autoPlay,
+            externalSubtitles: resolved.externalSubtitles,
+          )
+        : resolved;
+    await stage.setVideoAspectPreset(preferences.defaultAspectPreset);
+    if (!isCurrent(generation)) return null;
+    final backend = playerBackend;
+    if (backend is LibmpvPlanBPlayerBackend) {
+      await backend.setPreferredTrackLanguages(tracks.effectiveTrackLanguagePreferences(preferences));
+    }
+    if (!isCurrent(generation)) return null;
+
+    events.syncClock(Duration.zero, reset: true);
+    final enhancementControlled = enhancementCoordinator.controlsMediaOpen;
+    if (enhancementControlled && enhancementCoordinator.qualityEngine.activeSlot != 0) {
+      await enhancementCoordinator.switchEngineSlot(0, isCurrent: () => isCurrent(generation));
+      if (!isCurrent(generation)) return null;
+    }
+
+    enhancementCoordinator.clearFilterFailure();
+    _backendOpeningGeneration = generation;
+    _backendOpeningUri = request.uri;
+    _backendOpeningError = null;
+    _backendStartPosition = request.startPosition;
+    playbackQueueCoordinator.protectResume(history == null || history.lastPosition <= Duration.zero ? null : request.startPosition);
+    await tracks.resetEngineDelays(generation);
+    if (!isCurrent(generation)) return null;
+    await tracks.prepareSubtitlePresentation(item, generation);
+    if (!isCurrent(generation)) return null;
+    if (sourceContext?.isCurrentOperation() == false) return null;
+    await playerBackend.open(request);
+    if (!isCurrent(generation) || sourceContext?.isCurrentOperation() == false) return null;
+    final playbackError = _backendOpeningError;
+    if (playbackError != null) throw StateError(playbackError);
+    _currentItemIsLibrary = sourceContext != null;
+    _currentItemIsOpen = true;
+    // Publish before completion listeners can advance a short episode.
+    if (sourceContext != null) {
+      playbackQueueCoordinator.setQueue(sourceContext.queue, item.locator);
+      if (!isCurrent(generation)) return null;
+    }
+    _maybeRunSleepTimer();
+    unawaited(chapters.load(generation, retryIfEmpty: true));
+    _finishOpening();
+    if (!isCurrent(generation)) return null;
+    await tracks.restoreSeriesTracks(generation);
+    if (!isCurrent(generation)) return null;
+
+    if (host is Win32PlanBSurfaceHost) {
+      await stage.reassert(host, generation);
+      if (!isCurrent(generation)) return null;
+    }
+
+    if (!enhancementControlled) {
+      await enhancementCoordinator.restoreLegacySlotAfterOpen(slot, generation);
+      if (!isCurrent(generation)) return null;
+    }
+    policy.enforceSpeedLock();
+    await enhancementCoordinator.applyAfterOpen();
+    if (isCurrent(generation)) policy.enforceSpeedLock();
+    if (sourceContext != null && isCurrent(generation)) {
+      unawaited(multiSourcePlaybackCoordinator.onMediaOpened(generation));
+    }
+    return (identity: identity, playlist: playlist, initialDisplayKey: initialDisplayKey);
+  }
+
+  Future<MediaEpisodeIdentity?> _resolveOpeningIdentity(MediaItem item) {
+    final identity = item.episodeIdentity;
+    if (DanmakuSessionCoordinator.isOnline(item)) return Future.value(identity);
+    if (identity != null) {
+      if (item.kind != MediaSourceKind.localFile ||
+          identity.partialFileHash16Mb != null ||
+          identityResolver is! LocalFileMediaSourceProvider) {
+        return Future.value(identity);
+      }
+      // Only inspect the opened file. Keep the library's episode key, season
+      // and provider evidence even if the file is unreadable or was renamed.
+      return _identifyLocalMedia(item.locator).then((file) {
+        final hash = file?.partialFileHash16Mb;
+        if (hash == null) return identity;
+        return MediaEpisodeIdentity(
+          episodeKey: identity.episodeKey,
+          series: identity.series,
+          episodeIndex: identity.episodeIndex,
+          episodeNumber: identity.episodeNumber,
+          episodeTitle: identity.episodeTitle,
+          dandanEpisodeId: identity.dandanEpisodeId,
+          partialFileHash16Mb: hash,
+        );
+      }, onError: (Object _) => identity);
+    }
+    if (item.kind == MediaSourceKind.localFile && identityResolver is LocalFileMediaSourceProvider) {
+      return _identifyLocalMedia(item.locator);
+    }
+    return identityResolver.resolveFromItem(item);
+  }
+}

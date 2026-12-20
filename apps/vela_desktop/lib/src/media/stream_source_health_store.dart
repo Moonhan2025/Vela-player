@@ -1,3 +1,5 @@
+enum StreamSourceFailure { catalogMiss, network, rule, playback }
+
 /// Process-local statistics. No URL, title, header or startup I/O.
 final class StreamSourceHealthStore {
   StreamSourceHealthStore({DateTime Function()? clock}) : _clock = clock ?? DateTime.now;
@@ -49,7 +51,13 @@ final class StreamSourceHealthStore {
     }
   }
 
-  void record(String ruleId, {required bool succeeded, required int elapsedMs}) {
+  void record(
+    String ruleId, {
+    required bool succeeded,
+    required int elapsedMs,
+    StreamSourceFailure failure = StreamSourceFailure.network,
+  }) {
+    if (!succeeded && failure == StreamSourceFailure.catalogMiss) return;
     final h = _history.putIfAbsent(ruleId, _History.new);
     h.samples.add((ok: succeeded, ms: elapsedMs < 0 ? 0 : elapsedMs));
     if (h.samples.length > 10) h.samples.removeAt(0);
@@ -75,10 +83,11 @@ final class StreamSourceHealthStore {
   }
 
   /// Use the original preference order for ties. Read the clock only once.
-  List<T> rank<T>(Iterable<T> items, String Function(T) ruleId) {
+  List<T> rank<T>(Iterable<T> items, String Function(T) ruleId, {String? preferredRuleId}) {
     final now = _clock();
     final entries = [
-      for (final (i, item) in items.indexed) (index: i, value: item, score: _snapshot(ruleId(item), now).score),
+      for (final (i, item) in items.indexed)
+        (index: i, value: item, score: _snapshot(ruleId(item), now).score + (preferredRuleId == ruleId(item) ? 2 : 0)),
     ]..sort((a, b) => a.score == b.score ? a.index.compareTo(b.index) : b.score.compareTo(a.score));
     return [for (final entry in entries) entry.value];
   }
@@ -100,8 +109,5 @@ final class StreamSourceHealth {
   // a penalty only, so a single configured source remains available.
   double get score => attempts == 0
       ? 0.65
-      : successRate -
-            medianMs.clamp(0, 10000) / 12000 -
-            consecutiveFailures.clamp(0, 10) * 0.04 -
-            (cooldownUntil == null ? 0 : 3);
+      : successRate - medianMs.clamp(0, 10000) / 12000 - consecutiveFailures.clamp(0, 10) * 0.04 - (cooldownUntil == null ? 0 : 3);
 }

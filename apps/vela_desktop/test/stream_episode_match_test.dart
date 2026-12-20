@@ -110,7 +110,7 @@ void main() {
       ],
     );
     expect(result.tier, StreamMatchTier.exactAllowed);
-    expect(result.uniqueAllowedIndex, 0);
+    expect(result.uniqueAllowedIndex, 1);
   });
 
   test('search strips status words and keeps bracketed titles', () {
@@ -1016,8 +1016,8 @@ void main() {
       ],
       confirmedSeasonNumber: 2,
     ).single;
-    expect(both.tier, StreamMatchTier.exactAllowed);
-    expect(both.uniqueAllowedChapterIndex, 0);
+    expect(both.tier, StreamMatchTier.ambiguousConfirm);
+    expect(both.uniqueAllowedChapterIndex, isNull);
     expect(both.matches[0].parsedEpisodeNumber, 1);
     expect(both.matches[1].parsedEpisodeNumber, 29);
   });

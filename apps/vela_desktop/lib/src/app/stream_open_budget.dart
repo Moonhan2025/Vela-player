@@ -6,6 +6,7 @@ import 'package:vela_core/vela_core.dart';
 enum StreamOpenOutcome { opened, failed, cancelled, superseded }
 
 enum StreamOpenBusinessFailure {
+  selectionRequired,
   wrongWork,
   wrongSeason,
   wrongEpisode,
@@ -34,8 +35,10 @@ enum StreamOpenFeedbackPhase { querying, resolving, opening }
 @immutable
 final class StreamOpenBudgetConfig {
   const StreamOpenBudgetConfig({
-    this.maxConcurrentProbes = 2,
-    this.maxProbes = 6,
+    this.maxConcurrentProbes = 4,
+    this.maxProbes,
+    this.maxConcurrentResolves = 2,
+    this.maxDirectoryRequests = 256,
     this.queryTimeout = const Duration(seconds: 12),
     this.maxOpenAttempts = 3,
     this.maxAuthRefreshes = 1,
@@ -43,13 +46,16 @@ final class StreamOpenBudgetConfig {
     this.outputTimeout = const Duration(seconds: 18),
     this.totalTimeout = const Duration(seconds: 30),
     this.feedbackDelay = const Duration(seconds: 2),
-  }) : assert(maxConcurrentProbes > 0 && maxConcurrentProbes <= 2),
-       assert(maxProbes > 0),
+  }) : assert(maxConcurrentProbes > 0),
+       assert(maxProbes == null || maxProbes > 0),
+       assert(maxDirectoryRequests > 0),
+       assert(maxConcurrentResolves > 0 && maxConcurrentResolves <= 2),
        assert(maxOpenAttempts > 0 && maxOpenAttempts <= 3),
        assert(maxAuthRefreshes >= 0 && maxAuthRefreshes <= 1);
 
   final int maxConcurrentProbes;
-  final int maxProbes;
+  final int? maxProbes;
+  final int maxConcurrentResolves, maxDirectoryRequests;
   final Duration queryTimeout;
   final int maxOpenAttempts;
   final int maxAuthRefreshes;
@@ -65,6 +71,9 @@ final class StreamOpenStats {
     required this.configuredCandidates,
     required this.selectableCandidates,
     required this.queriedCandidates,
+    this.completedProbes = 0,
+    this.startedProbes = 0,
+    this.directoryRequests = 0,
     required this.qualifiedCandidates,
     required this.qualifiedAttempts,
     required this.openAttempts,
@@ -76,6 +85,10 @@ final class StreamOpenStats {
   final int configuredCandidates;
   final int selectableCandidates;
   final int queriedCandidates;
+  final int completedProbes, startedProbes, directoryRequests;
+  int get unattemptedCandidates => selectableCandidates - startedProbes;
+  int get unfinishedCandidates => startedProbes - completedProbes;
+  int get failedProbes => completedProbes - qualifiedCandidates;
   final int qualifiedCandidates;
   final int qualifiedAttempts;
   final int openAttempts;
@@ -94,23 +107,14 @@ final class StreamOpenFeedback {
 
 @immutable
 final class StreamProbeResult {
-  const StreamProbeResult._({
-    this.matched = false,
-    this.businessFailure,
-    this.shardFailure,
-  });
+  const StreamProbeResult._({this.matched = false, this.businessFailure, this.shardFailure});
 
   const StreamProbeResult.matched() : this._(matched: true);
-  const StreamProbeResult.wrongWork()
-    : this._(businessFailure: StreamOpenBusinessFailure.wrongWork);
-  const StreamProbeResult.wrongSeason()
-    : this._(businessFailure: StreamOpenBusinessFailure.wrongSeason);
-  const StreamProbeResult.wrongEpisode()
-    : this._(businessFailure: StreamOpenBusinessFailure.wrongEpisode);
-  const StreamProbeResult.business(StreamOpenBusinessFailure failure)
-    : this._(businessFailure: failure);
-  const StreamProbeResult.shard(StreamOpenShardFailure failure)
-    : this._(shardFailure: failure);
+  const StreamProbeResult.wrongWork() : this._(businessFailure: StreamOpenBusinessFailure.wrongWork);
+  const StreamProbeResult.wrongSeason() : this._(businessFailure: StreamOpenBusinessFailure.wrongSeason);
+  const StreamProbeResult.wrongEpisode() : this._(businessFailure: StreamOpenBusinessFailure.wrongEpisode);
+  const StreamProbeResult.business(StreamOpenBusinessFailure failure) : this._(businessFailure: failure);
+  const StreamProbeResult.shard(StreamOpenShardFailure failure) : this._(shardFailure: failure);
 
   final bool matched;
   final StreamOpenBusinessFailure? businessFailure;
@@ -129,16 +133,10 @@ enum StreamOpenAttemptKind { opened, authRequired, businessFailure, shardFailure
 
 @immutable
 final class StreamOpenAttemptResult {
-  const StreamOpenAttemptResult._(
-    this.kind, {
-    this.businessFailure,
-    this.shardFailure,
-  });
+  const StreamOpenAttemptResult._(this.kind, {this.businessFailure, this.shardFailure});
 
-  const StreamOpenAttemptResult.opened()
-    : this._(StreamOpenAttemptKind.opened);
-  const StreamOpenAttemptResult.authRequired()
-    : this._(StreamOpenAttemptKind.authRequired);
+  const StreamOpenAttemptResult.opened() : this._(StreamOpenAttemptKind.opened);
+  const StreamOpenAttemptResult.authRequired() : this._(StreamOpenAttemptKind.authRequired);
   const StreamOpenAttemptResult.business(StreamOpenBusinessFailure failure)
     : this._(StreamOpenAttemptKind.businessFailure, businessFailure: failure);
   const StreamOpenAttemptResult.shard(StreamOpenShardFailure failure)
@@ -196,9 +194,49 @@ final class StreamOpenTaskControl {
   StreamOpenTaskControl._(this._session);
 
   final _StreamOpenSession _session;
-  final List<Future<void> Function()> _closers =
-      <Future<void> Function()>[];
+  final List<Future<void> Function()> _closers = <Future<void> Function()>[];
   bool _closed = false;
+  bool _searched = false;
+  bool _opened = false;
+  bool beginPlayerOpen() {
+    if (cancelled) return false;
+    if (!_opened) {
+      _session._stats.openAttempts++;
+      _opened = true;
+    }
+    return true;
+  }
+
+  bool get timedOut => _timedOut;
+  bool _timedOut = false;
+  void Function(bool)? _pauseDeadline;
+  Future<void> waitForSlot(Future<void> available) async {
+    _pauseDeadline?.call(true);
+    try {
+      await available;
+    } finally {
+      _pauseDeadline?.call(false);
+    }
+  }
+
+  void Function()? _enterNative;
+  void enterNativeResolution() => _enterNative?.call();
+  Future<bool> Function()? _resume;
+  Future<bool> resumeStaticResolution() async => await _resume?.call() ?? !cancelled;
+
+  /// Count only an outbound cache miss, and count a source once across aliases and pages.
+  bool reserveDirectoryRequest(bool search) {
+    if (cancelled || _session._stats.directoryRequests >= _session.config.maxDirectoryRequests) return false;
+    _session._stats.directoryRequests++;
+    if (search) markSearchStarted();
+    return true;
+  }
+
+  void markSearchStarted() {
+    if (_searched || cancelled) return;
+    _searched = true;
+    _session._stats.queriedCandidates++;
+  }
 
   bool get cancelled => _closed || _session.isStopped;
 
@@ -221,33 +259,19 @@ final class StreamOpenTaskControl {
   }
 }
 
-typedef StreamProbeCallback =
-    Future<StreamProbeResult> Function(
-      SourceItemRef candidate,
-      StreamOpenTaskControl control,
-    );
+typedef StreamProbeCallback = Future<StreamProbeResult> Function(SourceItemRef candidate, StreamOpenTaskControl control);
 
-typedef StreamResolveCallback =
-    Future<StreamResolvedRequest> Function(
-      SourceItemRef candidate,
-      StreamOpenTaskControl control,
-    );
+typedef StreamResolveCallback = Future<StreamResolvedRequest> Function(SourceItemRef candidate, StreamOpenTaskControl control);
 
-typedef StreamOpenCallback =
-    Future<StreamOpenAttemptResult> Function(
-      SourceItemRef candidate,
-      StreamResolvedRequest request,
-      StreamOpenTaskControl control,
-    );
+typedef StreamOpenCallback = Future<StreamOpenAttemptResult> Function(
+  SourceItemRef candidate,
+  StreamResolvedRequest request,
+  StreamOpenTaskControl control,
+);
 
-typedef StreamAuthRefreshCallback =
-    Future<bool> Function(
-      SourceItemRef candidate,
-      StreamOpenTaskControl control,
-    );
+typedef StreamAuthRefreshCallback = Future<bool> Function(SourceItemRef candidate, StreamOpenTaskControl control);
 
-typedef StreamUnloadBarrierCallback =
-    Future<void> Function(SourceItemRef candidate);
+typedef StreamUnloadBarrierCallback = Future<void> Function(SourceItemRef candidate);
 
 typedef StreamFeedbackCallback = void Function(StreamOpenFeedback feedback);
 
@@ -258,10 +282,15 @@ final class StreamOpenCallbacks {
     required this.resolve,
     required this.open,
     this.refreshAuth,
+    this.trackHttpSearch = false,
+    this.deferPlayerAttempt = false,
+    this.hasRemainingRoad,
     this.awaitUnloadBarrier,
     this.onFeedback,
   });
 
+  final bool trackHttpSearch, deferPlayerAttempt;
+  final bool Function(SourceItemRef)? hasRemainingRoad;
   final StreamProbeCallback probe;
   final StreamResolveCallback resolve;
   final StreamOpenCallback open;
@@ -288,10 +317,7 @@ final class StreamOpenLifecycle {
     cancel();
   }
 
-  _StreamOpenSession? _begin(
-    StreamOpenBudgetConfig config,
-    StreamOpenCallbacks callbacks,
-  ) {
+  _StreamOpenSession? _begin(StreamOpenBudgetConfig config, StreamOpenCallbacks callbacks) {
     if (_disposed) return null;
     Future<void> priorCleanup = Future<void>.value();
     final previous = _active;
@@ -300,12 +326,7 @@ final class StreamOpenLifecycle {
       priorCleanup = previous.cleanup();
     }
     _generation++;
-    final session = _StreamOpenSession(
-      lifecycle: this,
-      config: config,
-      callbacks: callbacks,
-      priorCleanup: priorCleanup,
-    );
+    final session = _StreamOpenSession(lifecycle: this, config: config, callbacks: callbacks, priorCleanup: priorCleanup);
     _active = session;
     return session;
   }
@@ -346,25 +367,17 @@ Future<StreamOpenResult> openStreamWithBudget({
   if (intent.automatic && intent.isPlaying) {
     final reference =
         intent.selection.referenceStream ??
-        (intent.selection.lastSource == null
-            ? null
-            : intent.selection.streamIdentities[intent.selection.lastSource]);
+        (intent.selection.lastSource == null ? null : intent.selection.streamIdentities[intent.selection.lastSource]);
     final allowed = <SourceItemRef>[];
     if (reference != null) {
       for (final candidate in selected) {
         final stream = intent.selection.streamIdentities[candidate.key];
         if (stream == null) continue;
-        final decision = intent.selection.streamAdmission.decide(
-          target: stream,
-          reference: reference,
-        );
+        final decision = intent.selection.streamAdmission.decide(target: stream, reference: reference);
         if (!decision.admitted || !decision.exactInheritance) continue;
-        final trustedTimeline =
-            decision.reason == StreamAdmissionReason.trustedSameTimeline;
+        final trustedTimeline = decision.reason == StreamAdmissionReason.trustedSameTimeline;
         final sameSourceAsset =
-            decision.reason ==
-                StreamAdmissionReason.sameAssetImmutableRevision &&
-            stream.sourceKey == reference.sourceKey;
+            decision.reason == StreamAdmissionReason.sameAssetImmutableRevision && stream.sourceKey == reference.sourceKey;
         if (trustedTimeline || sameSourceAsset) {
           allowed.add(candidate);
         }
@@ -374,9 +387,7 @@ Future<StreamOpenResult> openStreamWithBudget({
   }
   session._stats.selectableCandidates = selected.length;
   if (selected.isEmpty) {
-    if (intent.automatic &&
-        intent.isPlaying &&
-        intent.candidates.isNotEmpty) {
+    if (intent.automatic && intent.isPlaying && intent.candidates.isNotEmpty) {
       session._recordBusiness(StreamOpenBusinessFailure.crossVersionBlocked);
     } else {
       session._recordBusiness(StreamOpenBusinessFailure.noQualifiedCandidate);
@@ -384,213 +395,170 @@ Future<StreamOpenResult> openStreamWithBudget({
     return session._finishWith(StreamOpenOutcome.failed);
   }
 
-  final probes = selected.take(config.maxProbes).toList(growable: false);
-  final probeStates = List<_ProbeState>.filled(
-    probes.length,
-    _ProbeState.pending,
-  );
+  final probes = config.maxProbes == null ? selected : selected.take(config.maxProbes!).toList();
+  // Leave time for later batches even if every initial server hangs.
+  final batches = (probes.length / config.maxConcurrentProbes).ceil();
+  final slice = batches > 1 ? config.queryTimeout ~/ batches : null;
   final signal = _ProbeSignal();
-  final queryStop = Completer<void>();
-  final probeAbort = Completer<void>();
-  var queryExpired = false;
-  Timer? queryTimer;
-  queryTimer = Timer(config.queryTimeout, () {
-    if (queryStop.isCompleted) return;
-    queryExpired = true;
-    queryStop.complete();
-    signal.fire();
-  });
-  var cursor = 0;
-
+  final done = Completer<void>();
+  final expired = Completer<void>();
+  final queryTimer = Timer(config.queryTimeout, expired.complete);
+  final matched = <SourceItemRef>[];
+  final ready = <(SourceItemRef, StreamResolvedRequest)>[];
+  var cursor = 0, probing = 0, resolving = 0, native = 0;
+  var manualPending = probes.first.key == intent.selection.manualSource;
+  var opening = false;
+  bool stopped() => session.isStopped || done.isCompleted;
   Future<void> probeWorker() async {
-    while (true) {
-      if (session.isStopped || queryStop.isCompleted || probeAbort.isCompleted) {
-        return;
-      }
-      if (cursor >= probes.length) return;
-      final index = cursor++;
-      final candidate = probes[index];
-      if (session.isStopped || queryStop.isCompleted || probeAbort.isCompleted) {
-        probeStates[index] = _ProbeState.failed;
-        signal.fire();
-        return;
-      }
-      session._stats.queriedCandidates++;
-      final op = session._newOp(candidate);
-      final probeFuture = Future<StreamProbeResult>.sync(
-        () => callbacks.probe(candidate, op.control),
-      );
-      final race = await _race<StreamProbeResult>(
-        probeFuture,
-        stops: [session.stopFuture, queryStop.future, probeAbort.future],
-      );
-      if (session.isStopped) {
-        session._releaseOp(op);
-        probeStates[index] = _ProbeState.failed;
-        signal.fire();
-        return;
-      }
-      if (race.isStopped) {
-        await op.abort();
-        session._releaseOp(op);
-        if (session.isStopped) {
-          probeStates[index] = _ProbeState.failed;
+    probing++;
+    try {
+      while (!stopped() &&
+          !expired.isCompleted &&
+          cursor < probes.length &&
+          session._stats.directoryRequests < config.maxDirectoryRequests) {
+        final candidate = probes[cursor++];
+        session._stats.startedProbes++;
+        final op = session._newOp(candidate);
+        if (!callbacks.trackHttpSearch) op.control.markSearchStarted();
+        final race = await _race(
+          Future.sync(() => callbacks.probe(candidate, op.control)),
+          stops: [session.stopFuture, done.future, expired.future],
+          timeout: cursor < probes.length ? slice : null,
+        );
+        if (race.isStopped || race.isTimeout || stopped()) {
+          op.control._timedOut = !stopped();
+          await op.abort();
+          session._releaseOp(op);
+          if (!stopped()) session._recordShard(StreamOpenShardFailure.probeTimeout);
+          if (candidate.key == intent.selection.manualSource) manualPending = false;
           signal.fire();
-          return;
+          if (race.isTimeout) continue;
+          break;
         }
-        if (queryExpired) {
-          session._recordShard(StreamOpenShardFailure.probeTimeout);
+        session._releaseOp(op);
+        session._stats.completedProbes++;
+        if (candidate.key == intent.selection.manualSource) manualPending = false;
+        final result = race.value;
+        if (result?.matched == true) {
+          session._stats.qualifiedCandidates++;
+          matched.add(candidate);
+        } else if (result?.businessFailure != null) {
+          session._recordBusiness(result!.businessFailure!);
+        } else {
+          session._recordShard(result?.shardFailure ?? StreamOpenShardFailure.probeTransport);
         }
-        probeStates[index] = _ProbeState.failed;
         signal.fire();
-        return;
       }
-      session._releaseOp(op);
-      if (race.isFailure) {
-        session._recordShard(StreamOpenShardFailure.probeTransport);
-        probeStates[index] = _ProbeState.failed;
-        signal.fire();
-        continue;
-      }
-      if (race.isTimeout) {
-        session._recordShard(StreamOpenShardFailure.probeTimeout);
-        probeStates[index] = _ProbeState.failed;
-        signal.fire();
-        continue;
-      }
-      final result = race.value!;
-      if (result.matched) {
-        session._stats.qualifiedCandidates++;
-        probeStates[index] = _ProbeState.matched;
-      } else if (result.businessFailure != null) {
-        session._recordBusiness(result.businessFailure!);
-        probeStates[index] = _ProbeState.failed;
-      } else if (result.shardFailure != null) {
-        session._recordShard(result.shardFailure!);
-        probeStates[index] = _ProbeState.failed;
-      } else {
-        session._recordShard(StreamOpenShardFailure.unexpected);
-        probeStates[index] = _ProbeState.failed;
-      }
+    } finally {
+      probing--;
       signal.fire();
     }
   }
 
-  final workerFutures = <Future<void>>[
-    for (var i = 0; i < config.maxConcurrentProbes; i++) probeWorker(),
-  ];
+  Future<void> resolve(SourceItemRef candidate) async {
+    resolving++;
+    session._stats.qualifiedAttempts++;
+    if (!opening) session.phase = StreamOpenFeedbackPhase.resolving;
+    final op = session._newOp(candidate);
+    var inWebView = false;
+    op.control._enterNative = () {
+      if (inWebView || stopped()) return;
+      inWebView = true;
+      native++;
+      signal.fire();
+    };
+    op.control._resume = () async {
+      if (!inWebView) return !stopped() && !op.control.cancelled;
+      while (!stopped() && !op.control.cancelled && resolving - native >= (opening ? 1 : config.maxConcurrentResolves)) {
+        await Future.any([signal.take(), done.future, session.stopFuture]);
+      }
+      if (stopped() || op.control.cancelled) return false;
+      native--;
+      inWebView = false;
+      return true;
+    };
+    try {
+      final race = await _race(
+        Future.sync(() => callbacks.resolve(candidate, op.control)),
+        stops: [session.stopFuture, done.future],
+        timeout: config.resolveTimeout,
+        control: op.control,
+      );
+      if (stopped() || race.isTimeout) {
+        op.control._timedOut = race.isTimeout && !stopped();
+        await op.abort();
+        if (!stopped()) session._recordShard(StreamOpenShardFailure.resolveTimeout);
+        return;
+      }
+      if (race.isFailure) {
+        session._recordShard(StreamOpenShardFailure.resolveTransport);
+        if (race.error case final StreamOpenFailureHint error) session._recordFailureHint(error.userHint);
+        return;
+      }
+      final request = race.value!;
+      if (request.sourceKey != candidate.key) {
+        session._recordShard(StreamOpenShardFailure.outputInvalid);
+        await op.abort();
+        return;
+      }
+      op.barrier = null;
+      ready.add((candidate, request));
+      signal.fire();
+      // Apply backpressure until the player has taken this lease.
+      while (!stopped() && ready.any((e) => identical(e.$2, request))) {
+        await Future.any([signal.take(), done.future, session.stopFuture]);
+      }
+      if (ready.any((e) => identical(e.$2, request))) await op.abort();
+    } finally {
+      session._releaseOp(op);
+      if (inWebView) native--;
+      resolving--;
+      signal.fire();
+    }
+  }
+
+  final workers = <Future<void>>[for (var i = 0; i < config.maxConcurrentProbes && i < probes.length; i++) probeWorker()];
+  Future<void> schedule() async {
+    await session.priorCleanup;
+    while (!stopped()) {
+      while (matched.isNotEmpty &&
+          (!manualPending || probing == 0) &&
+          resolving - native < config.maxConcurrentResolves &&
+          (!opening || resolving - native < 1) &&
+          ready.length < (opening ? 1 : 2) &&
+          !stopped()) {
+        final manual = matched.indexWhere((c) => c.key == intent.selection.manualSource);
+        workers.add(resolve(matched.removeAt(manual < 0 ? 0 : manual)));
+      }
+      await Future.any([signal.take(), done.future, session.stopFuture]);
+    }
+  }
+
+  final scheduler = schedule();
 
   Future<void> stopProbesAndWait() async {
-    queryTimer?.cancel();
-    if (!probeAbort.isCompleted) probeAbort.complete();
+    queryTimer.cancel();
+    if (!done.isCompleted) done.complete();
     signal.fire();
-    await Future.wait<void>(workerFutures);
+    await scheduler;
+    await Future.wait(workers);
     await session.cleanup();
   }
 
   Future<StreamOpenResult> finishStopped() async {
-    queryTimer?.cancel();
-    if (!probeAbort.isCompleted) probeAbort.complete();
-    signal.fire();
-    await Future.wait<void>(workerFutures);
-    await session.cleanup();
+    await stopProbesAndWait();
     return session._stopResult();
   }
 
-  _ProbeState effectiveProbeState(int index) {
-    final state = probeStates[index];
-    if (state == _ProbeState.pending && queryExpired) {
-      return _ProbeState.failed;
-    }
-    return state;
-  }
-
-  bool hasPendingProbe() {
-    for (var i = 0; i < probes.length; i++) {
-      if (effectiveProbeState(i) == _ProbeState.pending) return true;
-    }
-    return false;
-  }
-
-  int? pickNextCandidate() {
-    for (var i = 0; i < probes.length; i++) {
-      final state = effectiveProbeState(i);
-      if (state == _ProbeState.pending) return null;
-      if (state == _ProbeState.matched) return i;
-    }
-    return null;
-  }
-
-  var priorHandled = false;
-
-  while (true) {
-    if (session.isStopped) return finishStopped();
-    if (session._stats.qualifiedAttempts >= config.maxOpenAttempts ||
-        session._stats.openAttempts >= config.maxOpenAttempts) {
-      await stopProbesAndWait();
-      if (session.isStopped) return session._stopResult();
-      return session._finishWith(StreamOpenOutcome.failed);
-    }
-    final nextIndex = pickNextCandidate();
-    if (nextIndex == null) {
-      if (hasPendingProbe()) {
-        final wait = signal.take();
-        await Future.any<void>([wait, session.stopFuture]);
-        continue;
-      }
-      break;
-    }
-    final candidate = probes[nextIndex];
-    probeStates[nextIndex] = _ProbeState.failed;
-    if (!priorHandled) {
-      priorHandled = true;
-      final priorRace = await _race<void>(
-        session.priorCleanup,
-        stops: [session.stopFuture],
-      );
-      if (session.isStopped) return finishStopped();
-      if (priorRace.isFailure) {
-        session._recordShard(StreamOpenShardFailure.unloadBarrierFailed);
-      }
-    }
-    if (session.isStopped) return finishStopped();
-    session._stats.qualifiedAttempts++;
-    session.phase = StreamOpenFeedbackPhase.resolving;
-    final resolveOp = session._newOp(candidate);
-    final resolveFuture = Future<StreamResolvedRequest>.sync(
-      () => callbacks.resolve(candidate, resolveOp.control),
-    );
-    final resolveRace = await _race<StreamResolvedRequest>(
-      resolveFuture,
-      stops: [session.stopFuture],
-      timeout: config.resolveTimeout,
-    );
-    if (session.isStopped) {
-      session._releaseOp(resolveOp);
-      return finishStopped();
-    }
-    if (resolveRace.isTimeout) {
-      await resolveOp.abort();
-      session._releaseOp(resolveOp);
-      if (session.isStopped) return finishStopped();
-      session._recordShard(StreamOpenShardFailure.resolveTimeout);
+  while (!session.isStopped && session._stats.openAttempts < config.maxOpenAttempts) {
+    if (ready.isEmpty) {
+      if (probing == 0 && matched.isEmpty && resolving == 0) break;
+      await Future.any([signal.take(), session.stopFuture]);
       continue;
     }
-    session._releaseOp(resolveOp);
-    if (resolveRace.isFailure) {
-      session._recordShard(StreamOpenShardFailure.resolveTransport);
-      final error = resolveRace.error;
-      if (error is StreamOpenFailureHint) {
-        session._recordFailureHint(error.userHint);
-      }
-      continue;
-    }
-    final request = resolveRace.value!;
-    if (request.sourceKey != candidate.key) {
-      session._recordShard(StreamOpenShardFailure.outputInvalid);
-      continue;
-    }
-
+    final (candidate, request) = ready.removeAt(0);
+    opening = true;
+    signal.fire();
     session.phase = StreamOpenFeedbackPhase.opening;
     var candidateFinished = false;
     while (!candidateFinished) {
@@ -599,21 +567,16 @@ Future<StreamOpenResult> openStreamWithBudget({
         candidateFinished = true;
         break;
       }
-      session._stats.openAttempts++;
       final openOp = session._newOp(candidate);
-      final openFuture = Future<StreamOpenAttemptResult>.sync(
-        () => callbacks.open(candidate, request, openOp.control),
-      );
-      final openRace = await _race<StreamOpenAttemptResult>(
-        openFuture,
-        stops: [session.stopFuture],
-        timeout: config.outputTimeout,
-      );
+      if (!callbacks.deferPlayerAttempt) openOp.control.beginPlayerOpen();
+      final openFuture = Future<StreamOpenAttemptResult>.sync(() => callbacks.open(candidate, request, openOp.control));
+      final openRace = await _race<StreamOpenAttemptResult>(openFuture, stops: [session.stopFuture], timeout: config.outputTimeout);
       if (session.isStopped) {
         session._releaseOp(openOp);
         return finishStopped();
       }
       if (openRace.isTimeout) {
+        openOp.control._timedOut = true;
         await openOp.abort();
         session._releaseOp(openOp);
         if (session.isStopped) return finishStopped();
@@ -635,10 +598,7 @@ Future<StreamOpenResult> openStreamWithBudget({
       if (attempt.kind == StreamOpenAttemptKind.opened) {
         await stopProbesAndWait();
         if (session.isStopped) return session._stopResult();
-        return session._finishWith(
-          StreamOpenOutcome.opened,
-          openedSource: candidate,
-        );
+        return session._finishWith(StreamOpenOutcome.opened, openedSource: candidate);
       }
       if (attempt.kind == StreamOpenAttemptKind.authRequired) {
         final canRefresh =
@@ -646,22 +606,14 @@ Future<StreamOpenResult> openStreamWithBudget({
             callbacks.refreshAuth != null &&
             session._stats.openAttempts < config.maxOpenAttempts;
         if (!canRefresh) {
-          session._recordBusiness(
-            StreamOpenBusinessFailure.authenticationRequired,
-          );
+          session._recordBusiness(StreamOpenBusinessFailure.authenticationRequired);
           candidateFinished = true;
           break;
         }
         session._stats.authRefreshes++;
         final refreshOp = session._newOp(candidate);
-        final refreshFuture = Future<bool>.sync(
-          () => callbacks.refreshAuth!(candidate, refreshOp.control),
-        );
-        final refreshRace = await _race<bool>(
-          refreshFuture,
-          stops: [session.stopFuture],
-          timeout: config.resolveTimeout,
-        );
+        final refreshFuture = Future<bool>.sync(() => callbacks.refreshAuth!(candidate, refreshOp.control));
+        final refreshRace = await _race<bool>(refreshFuture, stops: [session.stopFuture], timeout: config.resolveTimeout);
         if (session.isStopped) {
           session._releaseOp(refreshOp);
           return finishStopped();
@@ -670,50 +622,45 @@ Future<StreamOpenResult> openStreamWithBudget({
           await refreshOp.abort();
           session._releaseOp(refreshOp);
           if (session.isStopped) return finishStopped();
-          session._recordBusiness(
-            StreamOpenBusinessFailure.authenticationRefreshFailed,
-          );
+          session._recordBusiness(StreamOpenBusinessFailure.authenticationRefreshFailed);
           candidateFinished = true;
           break;
         }
         session._releaseOp(refreshOp);
         final refreshed = !refreshRace.isFailure && refreshRace.value == true;
         if (!refreshed) {
-          session._recordBusiness(
-            StreamOpenBusinessFailure.authenticationRefreshFailed,
-          );
+          session._recordBusiness(StreamOpenBusinessFailure.authenticationRefreshFailed);
           candidateFinished = true;
           break;
         }
         continue;
       }
       if (attempt.kind == StreamOpenAttemptKind.businessFailure) {
-        session._recordBusiness(
-          attempt.businessFailure ?? StreamOpenBusinessFailure.rejected,
-        );
+        session._recordBusiness(attempt.businessFailure ?? StreamOpenBusinessFailure.rejected);
         candidateFinished = true;
         break;
       }
-      session._recordShard(
-        attempt.shardFailure ?? StreamOpenShardFailure.unexpected,
-      );
+      session._recordShard(attempt.shardFailure ?? StreamOpenShardFailure.unexpected);
       candidateFinished = true;
       break;
     }
+    opening = false;
+    if (!session.isStopped &&
+        session._stats.openAttempts < config.maxOpenAttempts &&
+        callbacks.hasRemainingRoad?.call(candidate) == true) {
+      matched.add(candidate);
+    }
+    signal.fire();
   }
 
   if (session.isStopped) return finishStopped();
   await stopProbesAndWait();
   if (session.isStopped) return session._stopResult();
-  if (session._stats.qualifiedCandidates == 0 &&
-      session._businessFailures.isEmpty &&
-      session._shardFailures.isEmpty) {
+  if (session._stats.qualifiedCandidates == 0 && session._businessFailures.isEmpty && session._shardFailures.isEmpty) {
     session._recordBusiness(StreamOpenBusinessFailure.noQualifiedCandidate);
   }
   return session._finishWith(StreamOpenOutcome.failed);
 }
-
-enum _ProbeState { pending, matched, failed }
 
 final class _ProbeSignal {
   Completer<void>? _completer;
@@ -752,15 +699,23 @@ Future<_RaceOutcome<T>> _race<T>(
   Future<T> operation, {
   List<Future<void>> stops = const <Future<void>>[],
   Duration? timeout,
+  StreamOpenTaskControl? control,
 }) {
   final completer = Completer<_RaceOutcome<T>>();
   Timer? timer;
   if (timeout != null) {
-    timer = Timer(timeout, () {
-      if (!completer.isCompleted) {
-        completer.complete(_RaceOutcome<T>.timeout());
-      }
-    });
+    void arm(bool paused) {
+      timer?.cancel();
+      if (paused || completer.isCompleted) return;
+      timer = Timer(timeout, () {
+        if (!completer.isCompleted) {
+          completer.complete(_RaceOutcome<T>.timeout());
+        }
+      });
+    }
+
+    control?._pauseDeadline = arm;
+    arm(false);
   }
   unawaited(
     operation.then(
@@ -789,15 +744,11 @@ Future<_RaceOutcome<T>> _race<T>(
 }
 
 final class _ActiveOp {
-  _ActiveOp({
-    required this.session,
-    required this.candidate,
-    required this.barrier,
-  });
+  _ActiveOp({required this.session, required this.candidate, required this.barrier});
 
   final _StreamOpenSession session;
   final SourceItemRef candidate;
-  final StreamUnloadBarrierCallback? barrier;
+  StreamUnloadBarrierCallback? barrier;
   late final StreamOpenTaskControl control = StreamOpenTaskControl._(session);
   Future<void>? _abortFuture;
 
@@ -816,12 +767,7 @@ final class _ActiveOp {
 }
 
 final class _StreamOpenSession {
-  _StreamOpenSession({
-    required this.lifecycle,
-    required this.config,
-    required this.callbacks,
-    required this.priorCleanup,
-  }) {
+  _StreamOpenSession({required this.lifecycle, required this.config, required this.callbacks, required this.priorCleanup}) {
     _totalTimer = Timer(config.totalTimeout, () {
       requestStop(_StopReason.totalTimeout);
     });
@@ -834,10 +780,8 @@ final class _StreamOpenSession {
   final Future<void> priorCleanup;
 
   final _stats = _StatsCounter();
-  final Set<StreamOpenBusinessFailure> _businessFailures =
-      <StreamOpenBusinessFailure>{};
-  final Set<StreamOpenShardFailure> _shardFailures =
-      <StreamOpenShardFailure>{};
+  final Set<StreamOpenBusinessFailure> _businessFailures = <StreamOpenBusinessFailure>{};
+  final Set<StreamOpenShardFailure> _shardFailures = <StreamOpenShardFailure>{};
   String? _failureHint;
 
   void _recordFailureHint(String hint) {
@@ -845,6 +789,7 @@ final class _StreamOpenSession {
     if (trimmed.isEmpty) return;
     _failureHint ??= trimmed;
   }
+
   final Completer<void> _stopCompleter = Completer<void>();
   final List<_ActiveOp> _activeOps = <_ActiveOp>[];
   _StopReason? _stopReason;
@@ -862,11 +807,7 @@ final class _StreamOpenSession {
   Future<void> cleanup() => _cleanupFuture ?? Future<void>.value();
 
   _ActiveOp _newOp(SourceItemRef candidate) {
-    final op = _ActiveOp(
-      session: this,
-      candidate: candidate,
-      barrier: callbacks.awaitUnloadBarrier,
-    );
+    final op = _ActiveOp(session: this, candidate: candidate, barrier: callbacks.awaitUnloadBarrier);
     if (isStopped) {
       final previous = _cleanupFuture ?? Future<void>.value();
       _cleanupFuture = _joinCleanup(previous, op.abort());
@@ -892,9 +833,7 @@ final class _StreamOpenSession {
 
   void _emitFeedback() {
     if (_completed || isStopped) return;
-    callbacks.onFeedback?.call(
-      StreamOpenFeedback(phase: phase, stats: _stats.snapshot()),
-    );
+    callbacks.onFeedback?.call(StreamOpenFeedback(phase: phase, stats: _stats.snapshot()));
   }
 
   void requestStop(_StopReason reason) {
@@ -904,9 +843,7 @@ final class _StreamOpenSession {
     _feedbackTimer?.cancel();
     final ops = List<_ActiveOp>.of(_activeOps);
     _activeOps.clear();
-    _cleanupFuture = Future.wait<void>([
-      for (final op in ops) _ignoreErrors(op.abort()),
-    ]);
+    _cleanupFuture = Future.wait<void>([for (final op in ops) _ignoreErrors(op.abort())]);
     if (!_stopCompleter.isCompleted) _stopCompleter.complete();
   }
 
@@ -921,17 +858,10 @@ final class _StreamOpenSession {
       _recordShard(StreamOpenShardFailure.totalTimeout);
       return _finishWith(StreamOpenOutcome.failed);
     }
-    return _finishWith(
-      reason == _StopReason.superseded
-          ? StreamOpenOutcome.superseded
-          : StreamOpenOutcome.cancelled,
-    );
+    return _finishWith(reason == _StopReason.superseded ? StreamOpenOutcome.superseded : StreamOpenOutcome.cancelled);
   }
 
-  StreamOpenResult _finishWith(
-    StreamOpenOutcome outcome, {
-    SourceItemRef? openedSource,
-  }) {
+  StreamOpenResult _finishWith(StreamOpenOutcome outcome, {SourceItemRef? openedSource}) {
     if (!_completed) {
       _completed = true;
       _totalTimer?.cancel();
@@ -943,9 +873,7 @@ final class _StreamOpenSession {
       outcome: outcome,
       openedSource: openedSource,
       stats: _stats.snapshot(),
-      businessFailures: Set<StreamOpenBusinessFailure>.unmodifiable(
-        _businessFailures,
-      ),
+      businessFailures: Set<StreamOpenBusinessFailure>.unmodifiable(_businessFailures),
       shardFailures: Set<StreamOpenShardFailure>.unmodifiable(_shardFailures),
       failureHint: _failureHint,
     );
@@ -955,7 +883,7 @@ final class _StreamOpenSession {
 final class _StatsCounter {
   int configuredCandidates = 0;
   int selectableCandidates = 0;
-  int queriedCandidates = 0;
+  int queriedCandidates = 0, startedProbes = 0, completedProbes = 0, directoryRequests = 0;
   int qualifiedCandidates = 0;
   int qualifiedAttempts = 0;
   int openAttempts = 0;
@@ -967,6 +895,9 @@ final class _StatsCounter {
     configuredCandidates: configuredCandidates,
     selectableCandidates: selectableCandidates,
     queriedCandidates: queriedCandidates,
+    startedProbes: startedProbes,
+    completedProbes: completedProbes,
+    directoryRequests: directoryRequests,
     qualifiedCandidates: qualifiedCandidates,
     qualifiedAttempts: qualifiedAttempts,
     openAttempts: openAttempts,
