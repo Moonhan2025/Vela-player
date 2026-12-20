@@ -41,7 +41,7 @@ mixin K1Compilation on RuleCompilation {
         const <String>['searchResult'],
       );
       if (listRaw == null || nameRaw == null || resultRaw == null) {
-        reportError('missing_selector', '搜索选择器缺少字段');
+        reportError('missing_selector', '请补全搜索结果列表、名称和详情链接的查找方式');
         return null;
       }
       final listPlan = compileSelector(listRaw, StreamRuleResponseFormat.xpath);
@@ -53,11 +53,21 @@ mixin K1Compilation on RuleCompilation {
       if (listPlan == null || namePlan == null || urlPlan == null) return null;
       if (diagnostics.length != before) return null;
       final rawUsePost = payload['usePost'];
-      if (rawUsePost != null && rawUsePost is! bool) {
-        reportError('invalid_field', 'usePost 字段类型无效');
+      final usePost = switch (rawUsePost) {
+        null || false || 0 => false,
+        true || 1 => true,
+        String s => switch (s.trim().toLowerCase()) {
+          '' || 'false' || '0' => false,
+          'true' || '1' => true,
+          _ => null,
+        },
+        _ => null,
+      };
+      if (usePost == null) {
+        reportError('invalid_field', '搜索提交方式只能设为开启或关闭');
         return null;
       }
-      final method = rawUsePost == true ? 'POST' : 'GET';
+      final method = usePost ? 'POST' : 'GET';
       return CompiledStreamRuleStage(
         kind: StreamRuleStageKind.search,
         requestFormat: StreamRuleRequestFormat.xpath,
@@ -227,7 +237,7 @@ mixin K1Compilation on RuleCompilation {
         const <String>['chapterResult'],
       );
       if (roadsRaw == null || resultRaw == null) {
-        reportError('missing_selector', '章节选择器缺少字段');
+        reportError('missing_selector', '请补全播放线路和分集链接的查找方式');
         return null;
       }
       final roadsPlan = compileSelector(

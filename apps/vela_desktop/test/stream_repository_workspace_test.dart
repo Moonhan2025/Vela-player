@@ -324,14 +324,14 @@ Future<void> _flushRepo(
 }
 
 void main() {
-  test('repository default transport uses desktop address policy', () {
+  test('repository default transport uses strict address policy', () {
     final transport = StreamRepositoryBindingView.defaultTransportForHost(
-      'raw.githubusercontent.com',
+      'rules.example.invalid',
     );
     addTearDown(transport.close);
-    expect(transport.allowedHosts, <String>{'raw.githubusercontent.com'});
-    expect(transport.addressPolicy.allowTunFakeIp, isTrue);
-    expect(transport.addressPolicy.useSystemProxy, isTrue);
+    expect(transport.allowedHosts, <String>{'rules.example.invalid'});
+    expect(transport.addressPolicy.allowTunFakeIp, isFalse);
+    expect(transport.addressPolicy.useSystemProxy, isFalse);
     expect(transport.addressPolicy.isLoopbackTest, isFalse);
   });
 

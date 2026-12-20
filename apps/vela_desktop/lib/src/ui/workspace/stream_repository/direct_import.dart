@@ -289,7 +289,7 @@ mixin DirectImportActions on RepositoryBindingState {
       }
       final messages = <String>[
         for (final diagnostic in entry.diagnostics)
-          if (diagnostic.message.trim().isNotEmpty) diagnostic.message,
+          if (diagnostic.userMessage.trim().isNotEmpty) diagnostic.userMessage,
       ];
       entries.add(
         _DirectPreviewEntry(
@@ -549,6 +549,7 @@ mixin DirectImportActions on RepositoryBindingState {
             repoContinueAfterSourceAdded &&
             widget.onContinueOriginalIntent != null;
         setState(() {
+          health = {};
           repoDocument = updated ?? repoDocument;
           repoInstallResult = StreamRepositoryResult(
             title: '直导结果',

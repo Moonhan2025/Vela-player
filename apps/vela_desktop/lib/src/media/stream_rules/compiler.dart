@@ -20,6 +20,56 @@ final class StreamRuleCompiler {
 final class _CompileState extends RuleCompilation with K1Compilation {
   _CompileState(super.document);
 
+  @override
+  late final Map<String, Object?> payload = _normalize(document.payload);
+
+  Map<String, Object?> _normalize(Map<String, Object?> raw) {
+    const fields = [
+      'baseUrl',
+      'searchURL',
+      'searchList',
+      'searchName',
+      'searchResult',
+      'searchMode',
+      'searchApiConfig',
+      'chapterMode',
+      'chapterURL',
+      'chapterRoads',
+      'chapterResult',
+      'chapterApiConfig',
+      'usePost',
+      'userAgent',
+      'referer',
+    ];
+    final names = {
+      for (final field in fields) field.toLowerCase(): field,
+      'searchlink': 'searchResult',
+      'chapterlist': 'chapterRoads',
+    };
+    final result = {...raw};
+    for (final entry in raw.entries) {
+      final key = entry.key.toLowerCase().replaceAll('_', '');
+      if (const {'script', 'customscript', 'javascript', 'js'}.contains(key) &&
+          entry.value != null &&
+          entry.value != '') {
+        reportError('dangerous_field', '不支持自定义脚本，请使用无需运行脚本的规则。');
+      }
+      final name = names[key];
+      if (name == null) continue;
+      if (result.containsKey(name) && result[name] != entry.value) {
+        reportError('invalid_field', '同一设置填写了不同的值，请删除重复项。');
+      } else {
+        result[name] = entry.value;
+      }
+    }
+    for (final key in ['searchMode', 'chapterMode']) {
+      if (result[key] != null && result[key] is! String) {
+        reportError('invalid_field', '搜索或分集方式填写有误，请选择网页或接口方式。');
+      }
+    }
+    return result;
+  }
+
   StreamRuleCompileResult compile() {
     final baseUri = _parseBaseUri();
     final commonHeaders = _commonHeaders();
@@ -93,7 +143,7 @@ final class _CompileState extends RuleCompilation with K1Compilation {
     try {
       return StreamRuleUrlGuard.parseBaseUrl(raw);
     } on StreamRuleFormatException {
-      reportError('invalid_base_url', '规则基础地址无效');
+      reportError('invalid_base_url', '站点地址无效，请使用 HTTP 或 HTTPS 地址');
       return null;
     }
   }

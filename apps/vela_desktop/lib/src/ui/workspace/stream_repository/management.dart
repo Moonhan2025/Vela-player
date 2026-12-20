@@ -38,7 +38,11 @@ mixin RepositoryManagement on RepositoryBindingState, InstallPreviewActions {
   Future<void> toggleRepository(String id, bool enabled) async {
     if (repoBusy) return;
     try {
-      final next = setRepositoryEnabled(repoCollection, id, enabled);
+      var next = setRepositoryEnabled(repoCollection, id, enabled);
+      if (enabled &&
+          repoAggregate.workPreferences.containsKey('subscription.$id')) {
+        next = setRepositoryUpdatesStopped(next, id, false);
+      }
       await commitCollection(next, notice: enabled ? '已启用仓库。' : '已停用仓库。');
     } on StreamSourceCollectionException catch (error) {
       if (mounted) setState(() => repoErrorMessage = error.message);
@@ -64,10 +68,23 @@ mixin RepositoryManagement on RepositoryBindingState, InstallPreviewActions {
         repositoryId: id,
         choice: choice,
       );
-      if (action != StreamRepositoryRemovalAction.disableRepository) {
-        repoSessions.remove(id);
+      final deleting =
+          action != StreamRepositoryRemovalAction.disableRepository;
+      if (await commitCollection(
+            next,
+            preferences: deleting
+                ? (Map.of(repoAggregate.workPreferences)
+                    ..remove('subscription.$id'))
+                : null,
+            notice: '已处理仓库移除要求。',
+          ) &&
+          deleting) {
+        setState(() {
+          repoSessions.remove(id);
+          repoStatus.remove(id);
+          repoStatusMessage.remove(id);
+        });
       }
-      await commitCollection(next, notice: '已处理仓库移除要求。');
     } on StreamSourceCollectionException catch (error) {
       if (mounted) setState(() => repoErrorMessage = error.message);
     }

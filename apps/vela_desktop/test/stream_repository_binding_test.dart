@@ -440,6 +440,7 @@ Future<void> _pumpBinding(
   _Harness harness,
   _FakeFetcher fetcher, {
   Key? key,
+  Future<int> Function(Uri, StreamRequestCancellation)? healthRequest,
   StreamRepositoryTab initialTab = StreamRepositoryTab.discover,
   Future<List<String>?> Function()? pickDirectRuleFiles,
   Future<String?> Function()? pasteDirectRuleText,
@@ -457,9 +458,9 @@ Future<void> _pumpBinding(
         child: Scaffold(
           body: StreamRepositoryBindingView(
             key: key,
-            repositoryResolver:
-                repositoryResolver ?? () async => harness.repo,
+            repositoryResolver: repositoryResolver ?? () async => harness.repo,
             repositoryFetcher: fetcher,
+            healthRequestForTesting: healthRequest,
             repositoryCapabilities: const StreamRepositoryCapabilities(
               supported: <String>{
                 'nativeplayer',
@@ -529,6 +530,160 @@ Future<String> _commitExternalPreference(_Harness harness) async {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   EditableText.debugDeterministicCursor = true;
+
+  testWidgets('R1 health disables only dead sources in shared snapshot', (
+    tester,
+  ) async {
+    final h = (await tester.runAsync(_openHarness))!;
+    addTearDown(() async {
+      await h.repo.close();
+      await h.root.delete(recursive: true);
+    });
+    final rules = StreamRuleBindingSnapshot(
+      rules: [_storedDirectRule('Dead'), _storedDirectRule('Limited')],
+    );
+    await tester.runAsync(
+      () => _seedSnapshot(
+        h,
+        StreamSourceSnapshotAggregate.empty().copyWith(
+          ruleBinding: rules,
+          collection: importDirectSourceRule(
+            StreamSourceCollectionSnapshot.empty(),
+            ruleJson: jsonEncode(_ruleJson('Legacy')),
+          ),
+        ),
+      ),
+    );
+    var calls = 0;
+    await _pumpBinding(
+      tester,
+      h,
+      _FakeFetcher({}),
+      initialTab: StreamRepositoryTab.manage,
+      healthRequest: (url, token) async =>
+          url.host.startsWith('legacy.') || calls++ == 0 ? 410 : 403,
+    );
+    await _tapVisible(tester, find.text('一键本地测活'));
+    expect(find.textContaining('受限 ·'), findsOneWidget);
+    expect(find.textContaining('失效 ·'), findsNWidgets(2));
+
+    await _tapVisible(tester, find.text('停用全部失效来源'));
+    final saved = await tester.runAsync(
+      () => h.repo.latestStreamRuleSnapshot(kStreamSourceSnapshotScopeKey),
+    );
+    final after = StreamSourceSnapshotCodec.decode(jsonEncode(saved!.rules));
+    expect(after.ruleBinding.rules.map((r) => r.enabled), [false, true]);
+    expect(after.collection.directItems.single.enabled, isFalse);
+  });
+
+  test('R1 template roundtrip and digest rejection', () async {
+    const root = '../../docs/templates/vela-rules-repo';
+    final index = File('$root/index.json.example').readAsStringSync();
+    final rule = File('$root/rules/example_rule.json').readAsStringSync();
+    final f = _FakeFetcher({
+      '${_baseA}index.json': index,
+      '${_baseA}example_rule.json': rule,
+    });
+    final client = StreamRepositoryClient(fetcher: f);
+    final snapshot = await client.loadIndex(_baseA);
+    final result = (await client.downloadRules(snapshot)).results.single;
+    expect(
+      result.status,
+      StreamRepositoryRuleStatus.pendingConfirmation,
+      reason: result.message,
+    );
+    f.routes['${_baseA}example_rule.json'] = '$rule ';
+    expect(
+      (await client.downloadRules(snapshot)).results.single.code,
+      'digestMismatch',
+    );
+  });
+
+  testWidgets(
+    'R1 two subscriptions deduplicate, restore after frame and isolate failures',
+    (tester) async {
+      final h = (await tester.runAsync(_openHarness))!;
+      addTearDown(() async {
+        await h.repo.close();
+        await h.root.delete(recursive: true);
+      });
+      const b = 'https://rules.example.invalid/b/';
+      final f = _FakeFetcher({..._routes(_baseA), ..._routes(b)});
+      await _pumpBinding(tester, h, f, initialTab: StreamRepositoryTab.manage);
+      Future<void> add(String url) async {
+        await tester.enterText(
+          find.byKey(const ValueKey('repository-https-field')),
+          url,
+        );
+        await _tapVisible(tester, find.text('添加订阅'));
+      }
+
+      for (final url in [_baseA, b]) {
+        await add(url);
+        await _tapVisible(
+          tester,
+          find.byKey(const ValueKey('repository-network-confirm')),
+        );
+      }
+      await add('${_baseA}index.json');
+      expect(f.requests, hasLength(2));
+      expect(find.textContaining('已添加这个仓库'), findsWidgets);
+      f.requests.clear();
+      f.failOnce.add('${_baseA}index.json');
+      await _pumpBinding(
+        tester,
+        h,
+        f,
+        key: const ValueKey('restart'),
+        initialTab: StreamRepositoryTab.manage,
+      );
+      expect(f.requests, isEmpty);
+      expect(find.text('编辑订阅'), findsNWidgets(2));
+      await tester.pump(const Duration(seconds: 6));
+      await tester.pump();
+      expect(f.requests, hasLength(2));
+      expect(find.textContaining('fixture failure'), findsNothing);
+      expect(find.textContaining('已检查'), findsOneWidget);
+      await _tapVisible(
+        tester,
+        find.byKey(const ValueKey('repository-toggle-repo-1')),
+      );
+      f.requests.clear();
+      await _pumpBinding(
+        tester,
+        h,
+        f,
+        key: const ValueKey('again'),
+        initialTab: StreamRepositoryTab.manage,
+      );
+      await tester.pump(const Duration(seconds: 6));
+      expect(f.requests.single.toString(), '${b}index.json');
+      const moved = 'https://rules.example.invalid/new/';
+      f.routes.addAll(_routes(moved));
+      await _tapVisible(tester, find.text('编辑订阅').last);
+      await tester.enterText(find.byType(TextFormField), moved);
+      await _tapVisible(tester, find.text('继续'));
+      await _tapVisible(
+        tester,
+        find.byKey(const ValueKey('repository-network-confirm')),
+      );
+      expect(f.requests.last.toString(), '${moved}index.json');
+      await _tapVisible(
+        tester,
+        find.byKey(const ValueKey('repository-remove-repo-1')),
+      );
+      await _tapVisible(
+        tester,
+        find.byKey(const ValueKey('repository-remove-all')),
+      );
+      final saved = await tester.runAsync(
+        () => h.repo.latestStreamRuleSnapshot(kStreamSourceSnapshotScopeKey),
+      );
+      final after = StreamSourceSnapshotCodec.decode(jsonEncode(saved!.rules));
+      expect(after.collection.repositories.single.upstreamId, moved);
+      expect(after.workPreferences.containsKey('subscription.repo-1'), false);
+    },
+  );
 
   testWidgets(
     'HTTPS input requires explicit scope confirmation, previews selected rules, confirms with CAS, persists and restarts',

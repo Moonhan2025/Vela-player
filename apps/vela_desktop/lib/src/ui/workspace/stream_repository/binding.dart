@@ -22,6 +22,7 @@ class StreamRepositoryBindingView extends StatefulWidget {
     super.key,
     required this.repositoryResolver,
     this.repositoryFetcher,
+    this.healthRequestForTesting,
     this.repositoryCapabilities = const StreamRepositoryCapabilities.standard(),
     this.pickDirectRuleFiles,
     this.pasteDirectRuleText,
@@ -37,6 +38,8 @@ class StreamRepositoryBindingView extends StatefulWidget {
 
   final Future<SqliteLibraryRepository?> Function() repositoryResolver;
   final StreamRepositoryFetcher? repositoryFetcher;
+  final Future<int> Function(Uri, StreamRequestCancellation)?
+  healthRequestForTesting;
   final StreamRepositoryCapabilities repositoryCapabilities;
   final Future<List<String>?> Function()? pickDirectRuleFiles;
   final Future<String?> Function()? pasteDirectRuleText;
@@ -52,7 +55,7 @@ class StreamRepositoryBindingView extends StatefulWidget {
   static StreamTransport defaultTransportForHost(String host) =>
       StreamTransport(
         allowedHosts: <String>{host},
-        addressPolicy: const StreamAddressPolicy.desktop(),
+        addressPolicy: const StreamAddressPolicy.production(),
       );
 
   @override
@@ -108,6 +111,7 @@ class _StreamRepositoryBindingViewState extends RepositoryBindingState
     final updated = await repoSnapshotBinding.read();
     if (repoDisposed || !mounted) return;
     setState(() {
+      health = {};
       repoDocument = updated ?? repoDocument;
     });
   }
@@ -133,12 +137,11 @@ class _StreamRepositoryBindingViewState extends RepositoryBindingState
 
   // -------------------------------------------------------------- view model
 
-  StreamRepositoryViewModel _buildViewModel() {
+  StreamRepositoryViewModel _buildViewModel(
+    StreamRuleBindingSnapshot topSnapshot,
+  ) {
     final aggregate = repoAggregate;
     final collection = aggregate.collection;
-    final topSnapshot = StreamRuleBindingSnapshot.parseSnapshot(
-      StreamSourceSnapshotCodec.encode(aggregate),
-    );
     final topVersionById = <String, String>{
       for (final rule in topSnapshot.rules)
         rule.document.id: rule.document.version,
@@ -416,10 +419,16 @@ class _StreamRepositoryBindingViewState extends RepositoryBindingState
 
   @override
   Widget build(BuildContext context) {
-    final viewModel = _buildViewModel();
+    final topSnapshot = StreamRuleBindingSnapshot.parseSnapshot(
+      StreamSourceSnapshotCodec.encode(repoAggregate),
+    );
+    final viewModel = _buildViewModel(topSnapshot);
     return StreamRepositoryView(
       key: ValueKey<String>('stream-repository-binding-view-$repoViewRevision'),
       model: viewModel,
+      onSubscribe: (raw) => unawaited(subscribe(raw)),
+      onEditSubscription: (id) => unawaited(editSubscription(id)),
+      healthPanel: healthPanel(topSnapshot),
       onReviewHttpsRepository: (value) => unawaited(reviewHttps(value)),
       onPickDirectRuleFiles: () => unawaited(repoPickDirectRuleFiles()),
       onPasteDirectRuleText: () => unawaited(repoPasteDirectRuleText()),

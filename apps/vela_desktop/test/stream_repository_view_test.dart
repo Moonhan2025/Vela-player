@@ -236,7 +236,7 @@ void main() {
       await _tapVisible(tester, find.byKey(const ValueKey<String>('repository-help-toggle')));
       final help = find.byKey(const ValueKey<String>('repository-help-panel'));
       expect(help, findsOneWidget);
-      expect(find.descendant(of: help, matching: find.textContaining('K1 冻结索引')), findsOneWidget);
+      expect(find.descendant(of: help, matching: find.textContaining('订阅后会自动检查更新')), findsOneWidget);
       expect(find.descendant(of: help, matching: find.textContaining('<name>.json')), findsOneWidget);
       expect(find.descendant(of: help, matching: find.textContaining('不提供默认仓库或推荐')), findsOneWidget);
     },

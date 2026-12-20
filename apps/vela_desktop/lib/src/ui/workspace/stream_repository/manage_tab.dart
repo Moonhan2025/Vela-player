@@ -38,6 +38,7 @@ mixin RepositoryManageTab on RepositoryViewState {
         children.add(const SizedBox(height: 8));
       }
     }
+    if (widget.healthPanel != null) children.add(widget.healthPanel!);
     children.add(buildAddRepositoryCard(tokens));
     children.add(const SizedBox(height: 14));
     children.add(_buildShareCard(tokens));
@@ -84,7 +85,7 @@ mixin RepositoryManageTab on RepositoryViewState {
               ),
               tag(tokens, repository.enabled ? '启用中' : '已停用'),
               tag(tokens, repository.status.label, color: statusColor),
-              tag(tokens, '索引 ${repository.entries.length} 项'),
+              tag(tokens, '已安装 ${repository.entries.length} 项'),
             ],
           ),
           const SizedBox(height: 4),
@@ -135,6 +136,13 @@ mixin RepositoryManageTab on RepositoryViewState {
                           widget.onRefreshRepository!(repository.repositoryId),
                 child: const Text('手动刷新'),
               ),
+              if (widget.onEditSubscription != null &&
+                  repository.locationLabel.startsWith('https://'))
+                TextButton(
+                  onPressed: () =>
+                      widget.onEditSubscription!(repository.repositoryId),
+                  child: const Text('编辑订阅'),
+                ),
               OutlinedButton(
                 key: ValueKey<String>(
                   'repository-toggle-${repository.repositoryId}',
@@ -264,6 +272,12 @@ mixin RepositoryManageTab on RepositoryViewState {
                 icon: const Icon(Icons.travel_explore_rounded, size: 16),
                 label: const Text('确认范围并读取'),
               ),
+              if (widget.onSubscribe != null)
+                FilledButton(
+                  onPressed: () =>
+                      widget.onSubscribe!(repoHttpsController.text),
+                  child: const Text('添加订阅'),
+                ),
               OutlinedButton.icon(
                 key: const ValueKey<String>('repository-direct-pick-file'),
                 style: secondaryStyle(tokens),
@@ -315,8 +329,7 @@ mixin RepositoryManageTab on RepositoryViewState {
           ),
           SizedBox(height: 6),
           Text(
-            'K1 冻结索引为 13 项平铺 JSON 数组，字段固定为 name、version、'
-            'useNativePlayer、antiCrawlerEnabled、author、lastUpdate。',
+            '订阅后会自动检查更新。仅想查看内容时，请选择“确认范围并读取”。',
             style: controlCenterSecondaryText,
           ),
           SizedBox(height: 4),
@@ -326,7 +339,7 @@ mixin RepositoryManageTab on RepositoryViewState {
           ),
           SizedBox(height: 4),
           Text(
-            '不提供默认仓库或推荐，不发起外站请求，不注册系统协议；'
+            '不提供默认仓库或推荐。只有主动测活时才会请求站点首页。'
             '请仅使用自行确认合法的仓库与播放来源。',
             style: controlCenterSecondaryText,
           ),

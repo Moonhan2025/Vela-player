@@ -61,6 +61,22 @@ int _probeStatusRank(StreamSourceProbeStatus status) => switch (status) {
   StreamSourceProbeStatus.failed => 3,
 };
 
+enum SourceHealth {
+  available('可用'),
+  slow('慢'),
+  restricted('受限'),
+  dead('失效');
+
+  const SourceHealth(this.label);
+  final String label;
+}
+
+typedef SourceHealthResult = ({
+  SourceHealth status,
+  int elapsedMs,
+  String reason,
+});
+
 /// Reusable bounded-concurrency multi-source search pool.
 ///
 /// Pure media layer with zero UI coupling and zero WebView2 usage during
@@ -86,6 +102,118 @@ final class StreamSourceProbePool {
   final StreamTransport? transport;
   final StreamAddressPolicy addressPolicy;
   final Future<ResolvedProxy> Function()? resolveProxyForTesting;
+
+  // Check the declared landing page only. Never run rule code or follow links.
+  Future<Map<String, SourceHealthResult>> checkHealth(
+    Map<String, Uri?> targets, {
+    required StreamRequestCancellation cancellation,
+    Future<int> Function(Uri, StreamRequestCancellation)? requestForTesting,
+  }) async {
+    final results = <String, SourceHealthResult>{};
+    final queue = targets.entries.iterator;
+    final active = <StreamRequestCancellation>{};
+    unawaited(
+      cancellation.whenCancelled.then((_) {
+        for (final token in active.toList()) {
+          token.cancel();
+        }
+      }),
+    );
+    Future<int> request(Uri uri, StreamRequestCancellation token) async {
+      if (requestForTesting != null) return requestForTesting(uri, token);
+      final client = StreamTransport(
+        allowedHosts: {uri.host},
+        timeout: requestTimeout,
+      );
+      try {
+        final response = await client.getNoRedirect(
+          uri,
+          maxBytes: 512 * 1024,
+          cancellation: token,
+        );
+        if (response.ok) {
+          final page = response.response!;
+          if (streamRuleLooksLikeChallenge(page.headers, page.text)) return 403;
+          return page.statusCode;
+        }
+        if (response.status == StreamFetchStatus.httpError &&
+            response.statusCode != null) {
+          return response.statusCode!;
+        }
+        throw response.status;
+      } finally {
+        client.close();
+      }
+    }
+
+    Future<void> worker() async {
+      while (!cancellation.isCancelled && queue.moveNext()) {
+        final entry = queue.current;
+        final watch = Stopwatch()..start();
+        final token = StreamRequestCancellation();
+        active.add(token);
+        var status = SourceHealth.restricted;
+        var reason = '';
+        try {
+          final uri = entry.value;
+          if (uri == null ||
+              uri.scheme != 'https' ||
+              uri.host.isEmpty ||
+              uri.port != 443 ||
+              uri.userInfo.isNotEmpty) {
+            reason = '缺少可安全访问的 HTTPS 站点地址';
+          } else {
+            final code = await Future.any([
+              request(uri, token),
+              token.whenCancelled.then<int>(
+                (_) => throw StreamFetchStatus.cancelled,
+              ),
+            ]).timeout(requestTimeout);
+            if (code >= 200 && code < 300) {
+              status = watch.elapsedMilliseconds >= 1500
+                  ? SourceHealth.slow
+                  : SourceHealth.available;
+            } else {
+              if (code == 404 || code == 410 || code >= 500 && code != 503) {
+                status = SourceHealth.dead;
+              }
+              reason = code == 403 ? '站点拒绝访问或要求验证' : '站点返回 $code';
+            }
+          }
+        } on TimeoutException {
+          status = SourceHealth.dead;
+          reason = '连接超时';
+        } on StreamFetchStatus catch (error) {
+          if ({
+            StreamFetchStatus.timeout,
+            StreamFetchStatus.unreachable,
+            StreamFetchStatus.tlsError,
+          }.contains(error)) {
+            status = SourceHealth.dead;
+          }
+          reason = error.safeMessage;
+        } catch (_) {
+          status = SourceHealth.dead;
+          reason = '无法连接站点';
+        } finally {
+          active.remove(token);
+          token.cancel();
+        }
+        if (!cancellation.isCancelled) {
+          results[entry.key] = (
+            status: status,
+            elapsedMs: watch.elapsedMilliseconds,
+            reason: reason,
+          );
+        }
+      }
+    }
+
+    await Future.wait(
+      List.generate(maxConcurrency.clamp(1, 32), (_) => worker()),
+    );
+    return results;
+  }
 
   /// Normalizes and deduplicates probe keywords, capping at [maxKeywords].
   static List<String> normalizeKeywords(
@@ -120,7 +248,9 @@ final class StreamSourceProbePool {
       if (cancellation.isCancelled) {
         effectiveCancel.cancel();
       } else {
-        unawaited(cancellation.whenCancelled.then((_) => effectiveCancel.cancel()));
+        unawaited(
+          cancellation.whenCancelled.then((_) => effectiveCancel.cancel()),
+        );
       }
     }
     controller.onCancel = effectiveCancel.cancel;
@@ -140,7 +270,9 @@ final class StreamSourceProbePool {
         return;
       }
       var nextIndex = 0;
-      final workerCount = rules.length < concurrency ? rules.length : concurrency;
+      final workerCount = rules.length < concurrency
+          ? rules.length
+          : concurrency;
 
       Future<void> worker() async {
         while (!effectiveCancel.isCancelled) {
@@ -242,8 +374,7 @@ final class StreamSourceProbePool {
                 resolveProxyForTesting: resolveProxyForTesting,
               )
             : null);
-    final client =
-        httpClient ?? StreamTransportRuleHttpClient(localTransport!);
+    final client = httpClient ?? StreamTransportRuleHttpClient(localTransport!);
     const adapter = StreamRuleAdapter();
 
     try {
@@ -392,7 +523,9 @@ final class StreamSourceProbePool {
       (result) {
         if (completer.isCompleted) return;
         timer.cancel();
-        completer.complete(_checkFinalAuthority(request, result, approvedHosts));
+        completer.complete(
+          _checkFinalAuthority(request, result, approvedHosts),
+        );
       },
       onError: (Object _, StackTrace _) {
         if (completer.isCompleted) return;
@@ -496,9 +629,8 @@ final class StreamSourceProbePool {
     if (template == null) return null;
     final trimmed = template.trim();
     if (trimmed.isEmpty) return null;
-    final match = RegExp(
-      r'^([A-Za-z][A-Za-z0-9+.-]*)://([^/?#]+)',
-    ).firstMatch(trimmed);
+    final match = RegExp(r'^([A-Za-z][A-Za-z0-9+.-]*)://([^/?#]+)')
+        .firstMatch(trimmed);
     if (match == null) return null;
     final scheme = match.group(1)!.toLowerCase();
     if (scheme != 'https' && scheme != 'http') return null;

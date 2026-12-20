@@ -15,6 +15,9 @@ class StreamRepositoryView extends StatefulWidget {
     super.key,
     required this.model,
     this.onReviewHttpsRepository,
+    this.onSubscribe,
+    this.onEditSubscription,
+    this.healthPanel,
     this.onPickDirectRuleFiles,
     this.onPasteDirectRuleText,
     this.onRefreshRepository,
@@ -45,6 +48,9 @@ class StreamRepositoryView extends StatefulWidget {
 
   final StreamRepositoryViewModel model;
   final ValueChanged<String>? onReviewHttpsRepository;
+  final ValueChanged<String>? onSubscribe;
+  final ValueChanged<String>? onEditSubscription;
+  final Widget? healthPanel;
   final VoidCallback? onPickDirectRuleFiles;
   final VoidCallback? onPasteDirectRuleText;
   final ValueChanged<String>? onRefreshRepository;
@@ -104,7 +110,8 @@ class _StreamRepositoryViewState extends RepositoryViewState
       const SizedBox(height: 12),
       _feedbackBanner(tokens, model.actionErrorMessage!, error: true),
     ],
-    if (model.actionNoticeMessage != null) ...<Widget>[
+    if (model.actionErrorMessage == null &&
+        model.actionNoticeMessage != null) ...<Widget>[
       const SizedBox(height: 12),
       _feedbackBanner(tokens, model.actionNoticeMessage!, error: false),
     ],

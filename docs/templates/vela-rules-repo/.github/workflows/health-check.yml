@@ -1,0 +1,66 @@
+name: Rule health
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 3 * * *'
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify published files and check public HTTPS homepages
+        run: |
+          python3 -I - <<'PY'
+          import hashlib, http.client, ipaddress, json, pathlib, socket, sys, time
+          from urllib.parse import urlsplit
+          root = pathlib.Path('rules')
+          report = []
+          try:
+              groups = json.loads((root/'index.json').read_bytes())['collections']
+              for entries in groups.values():
+                  for item in entries:
+                      row = {'name': item['name'], 'ok': False}
+                      report.append(row)
+                      start = time.monotonic()
+                      try:
+                          file = root / (item['name'] + '.json')
+                          if file.resolve().parent != root.resolve() or file.is_symlink():
+                              raise ValueError('path')
+                          raw = file.read_bytes()
+                          rule = json.loads(raw)
+                          if hashlib.sha256(raw).hexdigest() != item['sha256'].lower():
+                              raise ValueError('digest')
+                          if rule['name'] != item['name'] or str(rule['version']) != str(item['version']):
+                              raise ValueError('identity')
+                          url = urlsplit(rule['baseURL'])
+                          if url.scheme != 'https' or url.username is not None or url.port not in (443, None) or not url.hostname:
+                              raise ValueError('origin')
+                          ips = [ipaddress.ip_address(a[4][0]) for a in socket.getaddrinfo(url.hostname, 443, socket.AF_INET, socket.SOCK_STREAM)]
+                          if not ips or any(not ip.is_global or ip.is_multicast for ip in ips):
+                              raise ValueError('address')
+                          conn = http.client.HTTPSConnection(url.hostname, timeout=6)
+                          # Pin the checked address while keeping TLS hostname verification.
+                          conn._create_connection = lambda *args, **kw: socket.create_connection((str(ips[0]), 443), 6)
+                          try:
+                              conn.request('GET', url.path or '/')
+                              row['status'] = conn.getresponse().status
+                              row['ok'] = 200 <= row['status'] < 300
+                          finally:
+                              conn.close()
+                      except Exception as exc:
+                          row['error'] = type(exc).__name__
+                      row['ms'] = round((time.monotonic()-start)*1000)
+          finally:
+              pathlib.Path('health.json').write_text(json.dumps(report, indent=2))
+          sys.exit(not all(row['ok'] for row in report))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: health-report
+          path: health.json

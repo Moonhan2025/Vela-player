@@ -7,10 +7,12 @@ import 'package:vela_core/vela_core.dart';
 import '../../../media/remote/auth/stream_transport.dart';
 import '../../../media/stream_repository_index.dart';
 import '../../../media/stream_source_collection.dart';
+import '../../../media/stream_source_probe_pool.dart';
 import '../../../storage/sqlite_library_repository.dart';
 import '../../appearance_tokens_ext.dart';
 import '../../control_center/control_center_widgets.dart';
 import '../stream_repository_view.dart';
+import '../stream_rule_binding.dart';
 import '../stream_source_snapshot_binding.dart';
 import 'binding.dart';
 
@@ -68,6 +70,10 @@ abstract class RepositoryBindingState
     extends State<StreamRepositoryBindingView> {
   late final StreamSourceSnapshotBinding repoSnapshotBinding;
   StreamSourceSnapshotDocument? repoDocument;
+  Timer? backgroundTimer;
+  StreamRequestCancellation? backgroundToken;
+  StreamRequestCancellation? healthToken;
+  Map<String, SourceHealthResult> health = {};
   bool repoLoading = true;
   bool repoBusy = false;
   String? repoLoadingStage;
@@ -111,6 +117,9 @@ abstract class RepositoryBindingState
 
   @override
   void dispose() {
+    backgroundTimer?.cancel();
+    backgroundToken?.cancel();
+    healthToken?.cancel();
     repoDisposed = true;
     repoGeneration += 1;
     repoCancellation?.cancel();
@@ -139,6 +148,16 @@ abstract class RepositoryBindingState
       repoDocument = document;
       repoLoading = false;
     });
+    if (repoCollection.repositories.any(isSubscribed)) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          backgroundTimer = Timer(
+            const Duration(seconds: 5),
+            () => unawaited(checkSubscriptions()),
+          );
+        }
+      });
+    }
   }
 
   void finishBusy({String? error, String? notice}) {
@@ -168,12 +187,18 @@ abstract class RepositoryBindingState
     String? notice,
     bool preservePendingInstall = false,
     int? guardToken,
+    StreamRuleBindingSnapshot? rules,
+    Map<String, Object?>? preferences,
   }) async {
     if (repoDisposed || (guardToken != null && guardToken != repoGeneration)) {
       return false;
     }
     final base = repoDocument;
-    final aggregate = repoAggregate.copyWith(collection: nextCollection);
+    final aggregate = repoAggregate.copyWith(
+      collection: nextCollection,
+      ruleBinding: rules,
+      workPreferences: preferences,
+    );
     final preview = repoSnapshotBinding.previewFrom(base, aggregate);
     if (repoDisposed || (guardToken != null && guardToken != repoGeneration)) {
       return false;
@@ -187,6 +212,7 @@ abstract class RepositoryBindingState
     final updated = await repoSnapshotBinding.read();
     if (repoDisposed) return false;
     setState(() {
+      health = {};
       repoDocument = updated ?? repoDocument;
       if (!preservePendingInstall) {
         repoPendingInstall = null;
@@ -337,6 +363,10 @@ abstract class RepositoryBindingState
         existingRepositoryId: repositoryId,
       );
       repoSessions[session.repositoryId] = session;
+      if (repositoryId == null &&
+          repoCollection.repositoryOrNull(session.repositoryId) != null) {
+        repoStatusMessage[session.repositoryId] = updateSummary(session);
+      }
       repoNetworkFailure = false;
       repoLastFailedLocation = null;
       repoLastFailedRepositoryId = null;
@@ -344,7 +374,7 @@ abstract class RepositoryBindingState
       repoInstallPreview = null;
       if (repositoryId != null) {
         repoStatus[repositoryId] = StreamRepositoryStatus.ready;
-        repoStatusMessage.remove(repositoryId);
+        repoStatusMessage[repositoryId] = updateSummary(session);
       }
       if (!cancelAfter) {
         finishBusy(notice: '已读取索引 ${index.entries.length} 项；索引不代表可播放，请选择后预览。');
@@ -406,6 +436,7 @@ abstract class RepositoryBindingState
           final existingIds = repo.collections
               .map((item) => item.collectionId)
               .toSet();
+          existingIds.addAll(collectionIds.values);
           localId = _allocateId(existingIds, 'collection');
         }
         collectionIds[r1Collection.name] = localId;
@@ -418,11 +449,17 @@ abstract class RepositoryBindingState
         collectionIds: collectionIds,
       );
     }
+    final previous = repoSessions.values
+        .where((s) => s.location.directoryUri == location.directoryUri)
+        .firstOrNull;
     final repoIds = <String>{
       for (final repo in collection.repositories) repo.repositoryId,
       for (final session in repoSessions.values) session.repositoryId,
     };
-    final repositoryId = _allocateId(repoIds, 'repo');
+    final repositoryId =
+        existingRepositoryId ??
+        previous?.repositoryId ??
+        _allocateId(repoIds, 'repo');
     var probe = collection;
     final repoName = _suggestName(location);
     probe = addSourceRepository(
@@ -518,5 +555,305 @@ abstract class RepositoryBindingState
       );
     }
     return snapshot;
+  }
+
+  bool isSubscribed(StreamSourceRepository repo) =>
+      repo.enabled &&
+      !repo.detached &&
+      !repo.updatesStopped &&
+      repo.upstreamId != null &&
+      repoAggregate.workPreferences['subscription.${repo.repositoryId}'] ==
+          repo.upstreamId;
+
+  String updateSummary(RepositoryRemoteSession session) {
+    final repo = repoCollection.repositoryOrNull(session.repositoryId);
+    final versions = {
+      for (final group in repo?.collections ?? <StreamSourceCollection>[])
+        for (final item in group.items)
+          (group.upstreamId, item.upstreamId): item.version,
+    };
+    final changed = session.index.entries.where((e) {
+      final installed = versions[(e.collection, e.name)];
+      return installed != null && installed != e.version;
+    }).length;
+    final rejected = session.index.rejectedEntries;
+    return '已检查 ${session.index.entries.length} 项，$changed 项版本有变化。'
+        '${rejected.isEmpty ? '' : '已跳过 ${rejected.length} 项：${rejected.first.message}'}';
+  }
+
+  Future<void> checkSubscriptions() async {
+    final token = backgroundToken = StreamRequestCancellation();
+    for (final repo
+        in repoCollection.repositories.where(isSubscribed).toList()) {
+      if (repoDisposed || token.isCancelled || repoBusy) return;
+      final base = repoDocument;
+      final generation = repoGeneration;
+      if (repoCollection.repositoryOrNull(repo.repositoryId) != repo) continue;
+      try {
+        final location = StreamRepositoryLocation.parse(repo.upstreamId!);
+        final index = await clientFor(location)
+            .loadIndex(repo.upstreamId!, cancellation: token);
+        if (repoDisposed ||
+            token.isCancelled ||
+            repoBusy ||
+            repoDocument != base ||
+            generation != repoGeneration ||
+            repoPendingInstall != null) {
+          return;
+        }
+        final session = _prepareSession(
+          location: location,
+          index: index,
+          existingRepositoryId: repo.repositoryId,
+        );
+        setState(() {
+          repoSessions[repo.repositoryId] = session;
+          repoStatusMessage[repo.repositoryId] = updateSummary(session);
+        });
+      } catch (_) {
+        // A failed background refresh leaves the last good session untouched.
+      }
+    }
+  }
+
+  Future<void> editSubscription(String id) async {
+    if (repoBusy) return;
+    var value = repoCollection.repositoryOrNull(id)?.upstreamId ?? '';
+    final raw = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('编辑订阅地址'),
+        content: TextFormField(
+          initialValue: value,
+          onChanged: (s) => value = s,
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, value),
+            child: const Text('继续'),
+          ),
+        ],
+      ),
+    );
+    if (raw != null && mounted) await subscribe(raw, id: id);
+  }
+
+  Future<void> subscribe(String raw, {String? id}) async {
+    if (repoBusy || repoLoading) return;
+    final base = repoDocument;
+    final StreamRepositoryLocation location;
+    try {
+      location = StreamRepositoryLocation.parse(raw);
+    } on StreamRepositoryException catch (e) {
+      setState(() => repoErrorMessage = e.message);
+      return;
+    }
+    final url = location.directoryUri.toString();
+    if (url.length > 128) {
+      setState(() => repoErrorMessage = '请使用不超过 128 个字符的仓库目录地址。');
+      return;
+    }
+    if (repoCollection.repositories.any(
+      (r) => r.repositoryId != id && r.upstreamId == url,
+    )) {
+      setState(() => repoErrorMessage = '已添加这个仓库，请在原仓库上检查更新或编辑订阅。');
+      return;
+    }
+    if (await confirmScope([
+              location,
+            ], title: '订阅后，每次打开来源页将自动检查更新。已安装的规则需手动确认更新。') !=
+            true ||
+        !mounted ||
+        base != repoDocument ||
+        repoBusy) {
+      return;
+    }
+    final token = ++repoGeneration;
+    final cancel = repoCancellation = StreamRequestCancellation();
+    setState(() {
+      repoBusy = true;
+      repoLoadingStage = '正在检查订阅…';
+    });
+    try {
+      final index = await clientFor(location)
+          .loadIndex(url, cancellation: cancel);
+      if (repoDisposed || token != repoGeneration) return;
+      if (base != repoDocument) {
+        finishBusy(error: '配置已改变，请重试。');
+        return;
+      }
+      final session = _prepareSession(
+        location: location,
+        index: index,
+        existingRepositoryId: id,
+      );
+      final key = session.repositoryId;
+      final old = repoCollection.repositoryOrNull(key);
+
+      final next = old == null
+          ? withShells(repoCollection, session)
+          : repoCollection.copyWith(
+              revision: repoCollection.revision + 1,
+              repositories: [
+                for (final r in repoCollection.repositories)
+                  if (r == old)
+                    r.copyWith(
+                      upstreamId: url,
+                      sourceOrigin: index.origin,
+                      name: _suggestName(location),
+                      clearLastIndexDigest: true,
+                      clearSafeVersion: true,
+                      updatesStopped: false,
+                      detached: false,
+                    )
+                  else
+                    r,
+              ],
+            );
+      if (!await commitCollection(
+        next,
+        guardToken: token,
+        preferences: {
+          ...repoAggregate.workPreferences,
+          'subscription.$key': url,
+        },
+      )) {
+        return;
+      }
+      repoSessions.removeWhere(
+        (_, s) => s.location.directoryUri == location.directoryUri,
+      );
+      repoSessions[key] = session;
+      repoNetworkFailure = false;
+      repoLastFailedLocation = null;
+      repoLastFailedRepositoryId = null;
+      repoStatus[key] = StreamRepositoryStatus.ready;
+      repoStatusMessage[key] = updateSummary(session);
+      finishBusy(notice: '已保存订阅，请在发现页选择要安装的来源。');
+    } catch (e) {
+      if (mounted && token == repoGeneration) {
+        finishBusy(
+          error: e is StreamRepositoryException
+              ? e.message
+              : '订阅保存失败，请检查仓库地址和索引内容。',
+        );
+      }
+    }
+  }
+
+  Future<void> runHealth(Map<String, Uri?> targets) async {
+    if (healthToken != null || repoBusy) return;
+    final base = repoDocument;
+    final cancel = StreamRequestCancellation();
+    setState(() {
+      healthToken = cancel;
+      health = {};
+    });
+    try {
+      final result = await const StreamSourceProbePool().checkHealth(
+        targets,
+        cancellation: cancel,
+        requestForTesting: widget.healthRequestForTesting,
+      );
+      if (mounted && !cancel.isCancelled && base == repoDocument) {
+        setState(() => health = result);
+      }
+    } finally {
+      cancel.cancel();
+      if (mounted) setState(() => healthToken = null);
+    }
+  }
+
+  Future<void> disableDead() async {
+    if (repoBusy) return;
+    final dead = health.keys
+        .where((k) => health[k]?.status == SourceHealth.dead)
+        .toSet();
+    var next = repoCollection;
+    final rules = repoAggregate.ruleBinding;
+    for (final repo in repoCollection.repositories) {
+      for (final group in repo.collections) {
+        for (final item in group.items) {
+          final id = StreamSourceSnapshotCodec.projectedRepositoryRuleId(
+            repositoryId: repo.repositoryId,
+            collectionId: group.collectionId,
+            itemId: item.itemId,
+          );
+          if (dead.contains(id)) {
+            next = setSourceItemEnabled(
+              next,
+              repo.repositoryId,
+              group.collectionId,
+              item.itemId,
+              false,
+            );
+          }
+        }
+      }
+    }
+    bool deadDirect(StreamSourceItem item) => dead.contains(
+      StreamSourceSnapshotCodec.projectedDirectRuleId(item.itemId),
+    );
+    if (next.directItems.any(deadDirect)) {
+      next = next.copyWith(
+        revision: next.revision + 1,
+        directItems: [
+          for (final item in next.directItems)
+            deadDirect(item) ? item.copyWith(enabled: false) : item,
+        ],
+      );
+    }
+    await commitCollection(
+      next,
+      rules: rules.copyWith(
+        rules: [
+          for (final rule in rules.rules)
+            dead.contains(rule.ruleId) ? rule.copyWith(enabled: false) : rule,
+        ],
+      ),
+      notice: '已停用 ${dead.length} 个失效来源。',
+    );
+  }
+
+  Widget healthPanel(StreamRuleBindingSnapshot snapshot) {
+    final targets = {
+      for (final r in snapshot.rules)
+        if (r.enabled) r.ruleId: r,
+    };
+    if (targets.isEmpty) return const SizedBox.shrink();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Text(
+          '仅请求已启用来源的站点首页，不验证视频播放。每项最多 6 秒。',
+          style: controlCenterSecondaryText,
+        ),
+        Wrap(
+          children: [
+            TextButton(
+              onPressed:
+                  healthToken?.cancel ??
+                  () => runHealth({
+                    for (final r in targets.values)
+                      r.ruleId: r.compiled.baseUri,
+                  }),
+              child: Text(healthToken == null ? '一键本地测活' : '取消测活'),
+            ),
+            if (health.values.any((r) => r.status == SourceHealth.dead))
+              TextButton(onPressed: disableDead, child: const Text('停用全部失效来源')),
+          ],
+        ),
+        for (final e in health.entries)
+          if (targets.containsKey(e.key))
+            Text(
+              '${targets[e.key]!.document.name} · ${e.value.status.label} · ${e.value.elapsedMs} 毫秒 ${e.value.reason}',
+              style: controlCenterSecondaryText,
+            ),
+      ],
+    );
   }
 }

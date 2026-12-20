@@ -138,6 +138,17 @@ final class StreamRepositoryLocation {
       throw const StreamRepositoryException('portNotAllowed', '仓库地址仅支持 443 端口');
     }
 
+    final host = uri.host.toLowerCase();
+    if (!RegExp(r'^[a-z0-9-]+(?:\.[a-z0-9-]+)+$').hasMatch(host) ||
+        host.endsWith('.localhost') ||
+        host.endsWith('.local') ||
+        RegExp(r'^(?:0x[0-9a-f]+|[0-9]+)(?:\.(?:0x[0-9a-f]+|[0-9]+))*$')
+            .hasMatch(host)) {
+      throw const StreamRepositoryException(
+        'blockedAddress',
+        '请使用公网 HTTPS 域名，不能使用本机、内网或数字地址。',
+      );
+    }
     final rawPath = _rawUrlPath(trimmed);
     if (rawPath.isEmpty) {
       throw const StreamRepositoryException('invalidRepositoryUrl', '仓库地址无效');
@@ -382,7 +393,10 @@ abstract final class StreamRepositoryPayloadClassifier {
       'chapter',
       'play',
     };
-    return keys.any(map.containsKey);
+    final normalized = keys.map((k) => k.toLowerCase()).toSet();
+    return map.keys.whereType<String>().any(
+      (k) => normalized.contains(k.toLowerCase().replaceAll('_', '')),
+    );
   }
 }
 
@@ -693,8 +707,14 @@ final class StreamRepositoryIndexParser {
     }
 
     final rawName = raw['name'];
-    if (rawName is! String || !StreamRepositoryLocation.isSafeRuleName(rawName)) {
+    if (rawName is! String ||
+        !StreamRepositoryLocation.isSafeRuleName(rawName)) {
       throw const _InvalidRepositoryEntry('unsafeRuleName', '规则名称不安全');
+    }
+    if (raw.containsKey('sha256') &&
+        (raw['sha256'] is! String ||
+            !RegExp(r'^[a-fA-F0-9]{64}$').hasMatch(raw['sha256'] as String))) {
+      throw const _InvalidRepositoryEntry('invalidDigest', '文件校验值格式有误');
     }
     final version = _parseVersion(raw['version']);
     final useNativePlayer = _parseBoolField(raw, 'useNativePlayer');
@@ -1667,7 +1687,7 @@ final class StreamRepositoryClient {
         entry,
         StreamRepositoryRuleStatus.disabledUnknownCapability,
         code: 'unknownCapability',
-        message: '存在未知必需能力，已禁用',
+        message: '规则需要无法识别的功能，已停用。',
         requiredCapabilities: entryCapabilities,
         unknownCapabilities: preVerdict.unknown,
       );
@@ -1677,7 +1697,7 @@ final class StreamRepositoryClient {
         entry,
         StreamRepositoryRuleStatus.disabledUnsupportedCapability,
         code: 'unsupportedCapability',
-        message: '当前版本不支持所需能力，已禁用',
+        message: '当前版本不支持这条规则需要的功能，已停用。',
         requiredCapabilities: entryCapabilities,
         unsupportedCapabilities: preVerdict.unsupported,
       );
@@ -1753,6 +1773,18 @@ final class StreamRepositoryClient {
     }
 
     final digest = sha256.convert(decoded).toString();
+    final expected = entry.extra['sha256'];
+    if (expected is String && expected.toLowerCase() != digest) {
+      return _result(
+        entry,
+        StreamRepositoryRuleStatus.rejected,
+        code: 'digestMismatch',
+        message: '文件与仓库公布的内容不一致，已拒绝安装。',
+        ruleUri: ruleUri,
+        digest: digest,
+        byteLength: decoded.length,
+      );
+    }
     final contentType = _header(fetched.headers, 'content-type');
     final kind = StreamRepositoryPayloadClassifier.classifyBytes(
       decoded,
@@ -1825,7 +1857,9 @@ final class StreamRepositoryClient {
         entry,
         StreamRepositoryRuleStatus.rejected,
         code: code,
-        message: '规则导入校验失败',
+        message: importEntry.diagnostics.isEmpty
+            ? '无法读取规则，请检查文件格式。'
+            : importEntry.diagnostics.first.userMessage,
         ruleUri: ruleUri,
         digest: digest,
         byteLength: decoded.length,
@@ -1877,7 +1911,7 @@ final class StreamRepositoryClient {
         entry,
         StreamRepositoryRuleStatus.disabledUnknownCapability,
         code: 'unknownCapability',
-        message: '存在未知必需能力，已禁用',
+        message: '规则需要无法识别的功能，已停用。',
         ruleUri: ruleUri,
         digest: digest,
         byteLength: decoded.length,
@@ -1891,7 +1925,7 @@ final class StreamRepositoryClient {
         entry,
         StreamRepositoryRuleStatus.disabledUnsupportedCapability,
         code: 'unsupportedCapability',
-        message: '当前版本不支持所需能力，已禁用',
+        message: '当前版本不支持这条规则需要的功能，已停用。',
         ruleUri: ruleUri,
         digest: digest,
         byteLength: decoded.length,
@@ -1905,7 +1939,7 @@ final class StreamRepositoryClient {
         entry,
         StreamRepositoryRuleStatus.rejected,
         code: 'notPlayableDeclaratively',
-        message: '规则未形成可播放声明能力',
+        message: '缺少可用的分集或播放设置，请联系维护者补全规则。',
         ruleUri: ruleUri,
         digest: digest,
         byteLength: decoded.length,

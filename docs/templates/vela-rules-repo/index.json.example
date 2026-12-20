@@ -1,0 +1,15 @@
+{
+  "collections": {
+    "default": [
+      {
+        "name": "example_rule",
+        "version": "1",
+        "sha256": "8940bb4cbadf2323b9837cfc12b883218cce683f34e2e2dcbd54c509867b86b5",
+        "author": "示例维护者",
+        "useNativePlayer": true,
+        "antiCrawlerEnabled": false,
+        "requiredCapabilities": ["xpath"]
+      }
+    ]
+  }
+}

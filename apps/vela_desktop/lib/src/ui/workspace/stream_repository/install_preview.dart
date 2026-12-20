@@ -291,7 +291,6 @@ mixin InstallPreviewActions on RepositoryBindingState {
             : [
                 result.status.label,
                 if (result.message.trim().isNotEmpty) result.message.trim(),
-                if (result.code.trim().isNotEmpty) result.code.trim(),
               ].join(' · ');
         entries.add(
           _mapChange(
@@ -317,8 +316,8 @@ mixin InstallPreviewActions on RepositoryBindingState {
       for (final rejected in session.index.rejectedEntries) {
         if (rejected.collection != r1Collection.name) continue;
         final message = rejected.message.trim().isEmpty
-            ? rejected.code
-            : '${rejected.message.trim()} · ${rejected.code}';
+            ? '无法读取这条规则'
+            : rejected.message.trim();
         entries.add(
           StreamRepositoryPreviewEntry(
             kind: rejected.code == 'duplicateEntry'
