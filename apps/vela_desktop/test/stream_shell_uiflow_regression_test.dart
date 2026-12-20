@@ -696,7 +696,8 @@ StreamPlayIntent _directIntent(
   );
 }
 
-Future<void> _seedLocalSource(_ShellFlowHarness h) async {  final now = DateTime.utc(2026, 12, 17, 12);
+Future<void> _seedLocalSource(_ShellFlowHarness h, {int season = 1}) async {
+  final now = DateTime.utc(2026, 12, 17, 12);
   const endpointId = 'ep-local';
   const seriesId = 'local-8';
   final mediaFile = File('${h.root.path}/media/local/ep1.mkv');
@@ -729,7 +730,7 @@ Future<void> _seedLocalSource(_ShellFlowHarness h) async {  final now = DateTime
     kind: MediaSourceKind.localFile,
     locator: '${h.root.path}/media/local/ep1.mkv',
     seriesCanonicalId: seriesId,
-    episodeKey: 's01e01',
+    episodeKey: 's0${season}e01',
   );
   await h.repo.catalogTransaction((tx) async {
     await tx.applyScanBatch(
@@ -744,14 +745,14 @@ Future<void> _seedLocalSource(_ShellFlowHarness h) async {  final now = DateTime
               availability: SourceItemAvailability.available,
               container: 'mkv',
               directPlay: true,
-              seasonNumber: 1,
+              seasonNumber: season,
               episodeNumber: 1,
             ),
             metadata: EpisodeMetadataPatch(
               seriesCanonicalId: seriesId,
-              episodeKey: 's01e01',
+              episodeKey: 's0${season}e01',
               title: '本地第1集',
-              seasonNumber: 1,
+              seasonNumber: season,
               episodeNumber: 1,
               durationMs: 1440000,
             ),
@@ -1347,6 +1348,79 @@ void main() {
       }
     },
     timeout: const Timeout(Duration(seconds: 45)),
+  );
+
+  testWidgets(
+    'Frieren S2 chapter 29 plays again across return refresh and shell rebuild',
+    (tester) async {
+      final h = await tester.runAsync(_ShellFlowHarness.start);
+      if (h == null) fail('Failed to start harness');
+      final returns = ValueNotifier(0);
+      final targets = <StreamLocalPlaybackTarget>[];
+      final controller = StreamWorkspaceController()
+        ..openSubject(const BangumiSubjectCandidate(
+          id: 8, name: '葬送のフリーレン 第2期', nameCn: '葬送的芙莉莲 第二季',
+        ));
+      final store = BangumiDiscoveryStore(
+        client: HttpBangumiSearchClient(client: MockClient((request) async {
+          if (request.url.path != '/v0/episodes') return http.Response('', 404);
+          return _json({
+            'total': 2,
+            'data': [
+              {'id': 801, 'type': 0, 'sort': 29, 'name': 'Ep29'},
+              {'id': 802, 'type': 0, 'sort': 30, 'name': 'Ep30'},
+            ],
+          });
+        })),
+      );
+      Widget shell() => MaterialApp(
+        theme: velaDesktopTheme(),
+        home: VelaAppearanceScope(
+          tokens: VelaVisualTokens.fromPreferences(
+            const AppearancePreferences(reduceMotion: true),
+          ),
+          child: Scaffold(
+            body: StreamWorkspace(
+              controller: controller,
+              repositoryResolver: () async => h.repo,
+              localBinding: StreamLocalBinding.repository(h.repo),
+              storeFactory: () => store,
+              returnRefreshListenable: returns,
+              onPlayLocalTarget: (target) async => targets.add(target),
+            ),
+          ),
+        ),
+      );
+      try {
+        await tester.runAsync(() => _seedLocalSource(h, season: 2));
+        await tester.binding.setSurfaceSize(const Size(1280, 720));
+        await tester.pumpWidget(shell());
+        await _pumpUntil(tester, () => find.byKey(_chapterFinderKey).evaluate().isNotEmpty,
+            reason: 'chapter 29');
+        final detail = tester.widget<WorkDetailView>(find.byType(WorkDetailView));
+        expect(detail.model.allChapters.first.episodeNumber, 29);
+        expect(detail.model.allChapters.first.sources.any((s) => s.isLocal), isTrue);
+        await _tapVisible(
+          tester,
+          find.byKey(const ValueKey<String>('work-detail-mode-localOnly')),
+        );
+        for (var count = 1; count <= 2; count++) {
+          await _tapVisible(tester, find.byKey(_chapterFinderKey));
+          await _pumpUntil(tester, () => targets.length == count,
+              reason: 'local play $count');
+          expect(targets.last.source.providerItemId, 'local-ep1');
+          expect(find.textContaining('本地来源不可用'), findsNothing);
+          if (count == 1) {
+            returns.value++;
+            await _pumpCycles(tester, cycles: 8);
+            await tester.pumpWidget(shell());
+          }
+        }
+      } finally {
+        await _disposeShell(tester, h);
+        returns.dispose();
+      }
+    },
   );
 
   testWidgets(

@@ -1000,18 +1000,15 @@ final class StreamResumeBinding {
   Future<Map<LogicalEpisodeKey, String>> _localChapterKeyMap(
     int subjectId,
   ) async {
-    final store = _metadataStore;
     final local = _localBinding;
-    if (store == null || local == null) {
-      return const <LogicalEpisodeKey, String>{};
-    }
-    final snapshot = store.readEpisodeCatalog(subjectId);
-    final catalog = snapshot?.value;
-    if (catalog == null) return const <LogicalEpisodeKey, String>{};
+    if (local == null) return const {};
+    final cached = local.cachedCatalog(subjectId);
+    final catalog = _metadataStore?.readEpisodeCatalog(subjectId)?.value;
     try {
       final targets = await local.playbackTargets(subjectId,
-        catalog: StreamEpisodeCatalog.fromCatalog(catalog,
-          subjectId: subjectId, season: local.targetSeason(subjectId)));
+        catalog: cached != null && cached.isNotEmpty ? cached :
+            StreamEpisodeCatalog.fromCatalog(catalog,
+              subjectId: subjectId, season: local.targetSeason(subjectId)));
       return {
         for (final entry in targets.entries) entry.value.logicalEpisodeKey: entry.key.$1,
       };

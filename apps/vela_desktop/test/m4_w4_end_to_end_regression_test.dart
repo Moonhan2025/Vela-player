@@ -25,6 +25,76 @@ import 'control_center_ui_test.dart'
 import 'm2_shell_integration_w6_test.dart' show emptyShellFixture;
 
 void main() {
+  testWidgets('sources and drawer open unified detail for bound series', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1280, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final dir = Directory.systemTemp.createTempSync('vela_detail_');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final fixture = emptyShellFixture(dir);
+    final controller = fixture.controller;
+    addTearDown(controller.dispose);
+    await fixture.seed();
+    final repo = (await controller.workspaceLibrary.ensureRepository())!;
+    final now = DateTime.utc(2026);
+    await repo.catalogTransaction((tx) async {
+      await tx.putSeries(LibrarySeriesRecord(
+        canonicalId: 's-watching', displayTitle: '狼与香辛料',
+        externalIds: const {'bangumi': '282'}, createdAt: now, updatedAt: now,
+      ));
+      for (final season in [1, 2]) {
+        await tx.putEpisode(LibraryEpisodeRecord(
+          seriesCanonicalId: 's-watching', episodeKey: 's0${season}e02',
+          episodeNumber: 2, seasonNumber: season, title: 'E2', updatedAt: now,
+        ));
+      }
+    });
+    final appearance = AppearanceStore(directory: dir);
+    addTearDown(appearance.dispose);
+    final ws = WorkspaceShellCoordinator(controller: controller,
+        appearanceStore: appearance, allowRemoteCoverFetch: false,
+        allowFrameExtraction: false);
+    addTearDown(ws.dispose);
+    final thumbs = ValueNotifier(<String, File>{});
+    addTearDown(thumbs.dispose);
+    final opened = <int>[];
+    await ws.refresh();
+    ws.selectTab(WorkspaceTab.sources);
+    ws.selectSourcesSegment(WorkspaceSourcesSegment.local);
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: Stack(children: [
+      HomeLandingSlot(controller: controller,
+        appearance: appearance.preferencesListenable, thumbnails: thumbs,
+        brandMarkKey: GlobalKey(), hideBrandMark: false,
+        onOpenControlCenter: () {}, workspaceCoordinator: ws,
+        onOpenDiscoverySubject: (s) => opened.add(s.id)),
+      ListenableBuilder(listenable: ws, builder: (_, _) => WorkspaceSeriesDrawer(
+        isOpen: ws.isDrawerOpen, model: ws.drawerModel,
+        onClose: ws.closeDrawer, onPrimaryPlay: (_) {}, onPlayEpisode: (_) {},
+      )),
+    ]))));
+    await tester.pumpAndSettle();
+    final preview = tester.widget<WorkspaceSourcesView>(find.byType(WorkspaceSourcesView));
+    final card = preview.endpoints.expand((e) => e.previewSeries)
+        .firstWhere((s) => s.canonicalId == 's-watching');
+    expect(card.seasonCount, 2);
+    preview.onOpenPreviewDrawer!(card);
+    expect(opened, [282]);
+    expect(ws.isDrawerOpen, isFalse);
+    await repo.catalogTransaction((tx) => tx.setManualBangumiBinding(
+      'series:s-watching', ManualBangumiSeriesBinding(
+        seriesScopeKey: 'series:s-watching', bangumiSubjectId: 1512,
+        bangumiChineseTitle: '狼与香辛料 第二季', bangumiOriginalTitle: '狼と香辛料Ⅱ',
+        updatedAtUtcIso: now.toIso8601String(),
+      )));
+    await ws.refresh();
+    await ws.openSeriesDrawer('s-watching');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('查看详情'));
+    await tester.pumpAndSettle();
+    expect(opened, [282, 1512]);
+    expect(ws.isDrawerOpen, isFalse);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('fresh shell routes orbit actions and retires it after import', (tester) async {
     await tester.binding.setSurfaceSize(const Size(1280, 720));
     addTearDown(() => tester.binding.setSurfaceSize(null));

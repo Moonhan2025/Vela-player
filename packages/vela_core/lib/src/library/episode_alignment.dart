@@ -75,7 +75,8 @@ final class EpisodeAlignment {
         .where(
           (e) =>
               targetSeasonNumber == null ||
-              e.seasonNumber == null ||
+              (e.seasonNumber == null &&
+                  !(targetSeasonNumber == 1 && localSeasons.length > 1)) ||
               e.seasonNumber == targetSeasonNumber ||
               (defaultSeason && e.seasonNumber == 1 && !e.isSpecial),
         )

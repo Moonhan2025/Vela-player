@@ -25,6 +25,9 @@ import 'work_detail_view.dart';
 /// - Per-series preferences strictly preserve `null` (follow global) vs `0`
 ///   (explicit zero offset).
 class WorkspaceSeriesDrawer extends StatefulWidget {
+  // The shell mounts this drawer as a sibling of HomeLandingSlot. Associate
+  // its detail action with the projected model, scoped to that model's life.
+  static final detailActions = Expando<VoidCallback>();
   const WorkspaceSeriesDrawer({
     super.key,
     required this.isOpen,
@@ -312,6 +315,12 @@ class WorkspaceSeriesDrawerState extends State<WorkspaceSeriesDrawer>
   }
 
   void _openDetail(WorkspaceDrawerModel series) {
+    final open = WorkspaceSeriesDrawer.detailActions[series];
+    if (open != null) {
+      widget.onClose();
+      open();
+      return;
+    }
     final play = widget.onPlayEpisode;
     final tokens = VelaAppearanceScope.of(context);
     final detail = WorkDetailViewModel(

@@ -23,10 +23,12 @@ final class StreamLocalPlaybackTarget {
 /// second database and no durable state beyond the caller's repository.
 final class StreamLocalBinding {
   StreamLocalBinding({required WorkspaceLibraryCoordinator workspaceLibrary})
-    : _repositoryResolver = workspaceLibrary.ensureRepository;
+    : _repositoryResolver = workspaceLibrary.ensureRepository,
+      _catalogs = _byOwner[workspaceLibrary] ??= {};
 
   StreamLocalBinding.repository(LibraryCatalogRepository repository)
-    : _repositoryResolver = (() async => repository);
+    : _repositoryResolver = (() async => repository),
+      _catalogs = _byOwner[repository] ??= {};
 
   final Future<LibraryCatalogRepository?> Function() _repositoryResolver;
 
@@ -34,16 +36,37 @@ final class StreamLocalBinding {
 
   // Keep only the catalogue evidence. Binding, overrides and availability
   // must be read again at playback time.
-  final _catalogs = <int, StreamEpisodeCatalog>{};
+  // The shell rebuilds the binding on playback return. Scope evidence to
+  // the library lifetime, never to a process-wide Bangumi ID.
+  static final _byOwner = Expando<Map<int, StreamEpisodeCatalog>>();
+  final Map<int, StreamEpisodeCatalog> _catalogs;
+
+  StreamEpisodeCatalog? cachedCatalog(int subjectId) => _catalogs[subjectId];
+
+  StreamEpisodeCatalog _context(int id, StreamEpisodeCatalog incoming) {
+    final saved = _catalogs[id];
+    if (saved == null || saved.isEmpty) return incoming;
+    if (incoming.isEmpty) return saved;
+    // Recents have only a bare episode snapshot. Preserve detail evidence
+    // for reverse lookup, including season links and absolute numbering.
+    if ((incoming.subject == null && saved.subject != null) ||
+        (!incoming.alignment.catalogComplete && saved.alignment.catalogComplete)) {
+      final rows = {for (final e in saved) e.externalId: (e.rawSort, e.type)};
+      if (incoming.every((e) => rows[e.externalId] == (e.rawSort, e.type))) {
+        return saved;
+      }
+    }
+    return incoming;
+  }
 
   Future<List<WorkChapterViewData>> _loadLocalChapters(
     BangumiSubjectCandidate subject,
     List<BangumiEpisodeEntry> catalog,
     Future<void>? abortTrigger,
   ) async {
-    final context = catalog is StreamEpisodeCatalog
+    final context = _context(subject.id, catalog is StreamEpisodeCatalog
         ? catalog
-        : StreamEpisodeCatalog(catalog, season: streamSubjectSeason(subject));
+        : StreamEpisodeCatalog(catalog, season: streamSubjectSeason(subject)));
     final projection = await _readProjection(
       subject.id,
       context,
@@ -51,7 +74,10 @@ final class StreamLocalBinding {
       includeViews: true,
     );
     if (projection == null) return const [];
-    _catalogs[subject.id] = context;
+    // Recheck after the async snapshot in case a richer load won the race.
+    if (catalog.isNotEmpty || _catalogs[subject.id]?.isNotEmpty != true) {
+      _catalogs[subject.id] = _context(subject.id, context);
+    }
     return projection.chapters;
   }
 
@@ -66,7 +92,7 @@ final class StreamLocalBinding {
     final repository = await _repositoryResolver();
     if (repository == null) return null;
     final states = await repository.readCatalogSnapshot(
-      (view) => _readSubjectStates(view, subjectId),
+      (view) => _readSubjectStates(view, subjectId, catalog),
     );
     if (await probe.settled()) return null;
     return _buildLocalChapters(
@@ -82,7 +108,7 @@ final class StreamLocalBinding {
     StreamEpisodeCatalog? catalog,
     Future<void>? abortTrigger,
   }) async {
-    final context = catalog ?? _catalogs[subjectId];
+    final context = catalog == null ? _catalogs[subjectId] : _context(subjectId, catalog);
     if (context == null) return const {};
     final projection = await _readProjection(subjectId, context, abortTrigger);
     return projection?.targets ?? const {};
@@ -178,6 +204,7 @@ final class _SubjectLocalState {
 Future<List<_SubjectLocalState>> _readSubjectStates(
   LibraryCatalogSnapshot view,
   int subjectId,
+  StreamEpisodeCatalog catalog,
 ) async {
   final overrides = await view.overrides();
   final engine = IdentityResolutionEngine(overrides);
@@ -197,7 +224,10 @@ Future<List<_SubjectLocalState>> _readSubjectStates(
     (sourcesByRoot[root] ??= <SourceItemRef>[]).add(source);
   }
 
-  final matches = <({String rootId, List<LibrarySeriesRecord> members})>[];
+  final season = catalog.alignment.targetSeasonNumber;
+  final direct = <String>[];
+  final linked = <String>[];
+  final unbound = <String>[];
   for (final entry in membersByRoot.entries) {
     final binding = _resolveEffectiveBinding(
       rootId: entry.key,
@@ -207,26 +237,61 @@ Future<List<_SubjectLocalState>> _readSubjectStates(
     );
     if (binding.ambiguous) continue;
     if (binding.subjectId == subjectId) {
-      matches.add((rootId: entry.key, members: entry.value));
+      direct.add(entry.key);
+    } else if (season != null && catalog.relations?.ids.contains(binding.subjectId) == true) {
+      linked.add(entry.key);
+    } else if (season != null && binding.subjectId == null &&
+        catalog.subject != null && entry.value.every((m) =>
+            (m.externalIds['bangumi'] ?? '').trim().isEmpty)) {
+      unbound.add(entry.key);
     }
   }
-  if (matches.isEmpty) return const [];
-  final endpoints = await view.endpoints();
-  final states = <_SubjectLocalState>[];
-  for (final matched in matches) {
-    final root = matched.rootId;
+  Future<List<LibraryEpisodeRecord>> readEpisodes(String root) async {
     final memberIds = {
-      for (final member in matched.members) member.canonicalId,
+      for (final member in membersByRoot[root]!) member.canonicalId,
       root,
     };
     final rawEpisodes = <LibraryEpisodeRecord>[];
     for (final id in memberIds) {
       rawEpisodes.addAll(await view.episodes(id));
     }
-    final episodes = WorkspaceLibraryCoordinator.projectMergedEpisodes(
-      root,
-      rawEpisodes,
-    );
+    return WorkspaceLibraryCoordinator.projectMergedEpisodes(root, rawEpisodes);
+  }
+
+  final matches = <String, List<LibraryEpisodeRecord>>{
+    for (final root in direct) root: await readEpisodes(root),
+  };
+  bool regular(LibraryEpisodeRecord e) =>
+      !_isSpecialLocalEpisode(e) && LogicalEpisodeKey.isValid(e.seriesCanonicalId, e.episodeKey);
+  bool hasSeason(List<LibraryEpisodeRecord> rows) =>
+      rows.any((e) => regular(e) && _seasonOf(e) == season);
+
+  if (season != null && !matches.values.any(hasSeason)) {
+    for (final (roots, byTitle) in [(linked, false), (unbound, true)]) {
+      final candidates = <String, List<LibraryEpisodeRecord>>{};
+      for (final root in roots) {
+        if (byTitle && !_matchesTitle(membersByRoot[root]!, catalog)) continue;
+        final rows = await readEpisodes(root);
+        if (!hasSeason(rows)) continue;
+        if (!byTitle && !rows.where(regular).map(_seasonOf).whereType<int>()
+            .any((s) => s > 0 && s != season)) {
+          continue;
+        }
+        candidates[root] = rows.where((e) => _seasonOf(e) == season).toList();
+        if (candidates.length > 1) return const [];
+      }
+      if (candidates.isNotEmpty) {
+        matches..clear()..addAll(candidates);
+        break;
+      }
+    }
+  }
+  if (matches.isEmpty) return const [];
+  final endpoints = await view.endpoints();
+  final states = <_SubjectLocalState>[];
+  for (final entry in matches.entries) {
+    final root = entry.key;
+    final episodes = entry.value;
     final projectedSources = <SourceItemRef>[
       for (final source in sourcesByRoot[root] ?? const <SourceItemRef>[])
         if (source.episodeKey != null &&
@@ -254,6 +319,33 @@ Future<List<_SubjectLocalState>> _readSubjectStates(
     );
   }
   return states;
+}
+
+int? _seasonOf(LibraryEpisodeRecord e) => e.seasonNumber ??
+    int.tryParse(RegExp(r'^s(\d+)e\d+$', caseSensitive: false)
+        .firstMatch(e.episodeKey)?[1] ?? '');
+
+final _titleYear = RegExp(r'(?<!\d)(?:19|20)\d{2}(?!\d)');
+
+bool _matchesTitle(List<LibrarySeriesRecord> members, StreamEpisodeCatalog catalog) {
+  final season = catalog.alignment.targetSeasonNumber;
+  final titles = <String>{};
+  for (final member in members) {
+    final names = [member.displayTitle, ?member.originalTitle,
+      for (final e in member.externalIds.entries)
+        if (e.key.toLowerCase().startsWith('alias')) e.value];
+    for (final value in [...names, ?member.externalIds['year']]) {
+      if (_titleYear.allMatches(value).any((m) => m[0] != catalog.year)) return false;
+    }
+    titles.addAll(names);
+  }
+  return titles.any((title) {
+    final hint = MediaTitleSanitizer.extractSeasonHint(title);
+    if (hint != null && hint != season) return false;
+    return BangumiTitleMatcher.scoreCandidate(
+      cleanQuery: title, candidate: catalog.subject!, querySeasonNumber: season,
+    ) >= .94;
+  });
 }
 
 _EffectiveBinding _resolveEffectiveBinding({
@@ -358,15 +450,7 @@ _LocalProjection _buildLocalChapters(
         if (LogicalEpisodeKey.isValid(state.rootId, e.episodeKey))
           (
             episodeKey: LogicalEpisodeKey(state.rootId, e.episodeKey),
-            seasonNumber:
-                e.seasonNumber ??
-                int.tryParse(
-                  RegExp(
-                        r'^s(\d+)e\d+$',
-                        caseSensitive: false,
-                      ).firstMatch(e.episodeKey)?[1] ??
-                      '',
-                ),
+            seasonNumber: _seasonOf(e),
             episodeNumber: e.episodeNumber,
             isSpecial: _isSpecialLocalEpisode(e),
           ),

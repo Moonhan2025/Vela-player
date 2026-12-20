@@ -217,6 +217,11 @@ abstract class StreamNavigationState extends StreamPlaybackState {
     try {
       final detailReady = _loadSubjectDetail(subject.id, generation, abort);
       final localBinding = widget.localBinding;
+      final previous = localBinding?.cachedCatalog(subject.id);
+      final relationsReady = localBinding != null && subject.id > 0 &&
+              widget.storeFactory == null && previous?.relations == null
+          ? loadStreamSeasonRelations(store.client, subject.id, abortTrigger: abort.future)
+          : null;
       final repository = await resolveRepo();
       final resumeBinding = repository == null
           ? null
@@ -273,6 +278,7 @@ abstract class StreamNavigationState extends StreamPlaybackState {
 
       final fallback = subject.id <= 0 ? fallbackSelection : null;
       await detailReady;
+      final relations = await relationsReady;
       if (!mounted || generation != workGeneration) return null;
       final fallbackChapters = fallback == null
           ? null
@@ -284,6 +290,8 @@ abstract class StreamNavigationState extends StreamPlaybackState {
             );
       final model = await loadStreamWorkDetail(
         subjectDetail: activeSubjectDetail,
+        relations: relations,
+        previousCatalog: previous,
         isMovie: activeSubjectDetail?.isMovie ?? false,
         store: store,
         subject: subject,

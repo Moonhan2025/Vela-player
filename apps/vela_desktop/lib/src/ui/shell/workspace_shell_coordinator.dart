@@ -138,6 +138,7 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
   String? _drawerSeriesId;
   SourceItemKey? _drawerSelectedSourceKey;
   WorkspaceDrawerModel? _drawerModel;
+  ValueChanged<BangumiSubjectCandidate>? onOpenDiscoverySubject;
 
   List<WorkspaceContinueCardModel> _continueItems =
       const <WorkspaceContinueCardModel>[];
@@ -1753,8 +1754,8 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
           bgmSubjectId != null && bgmSubjectId > 0
           ? BangumiSubjectCandidate(
               id: bgmSubjectId,
-              name: (series.originalTitle ?? shelfName).trim(),
-              nameCn: shelfName.trim(),
+              name: (manualBinding?.bangumiOriginalTitle ?? series.originalTitle ?? shelfName).trim(),
+              nameCn: (manualBinding?.bangumiChineseTitle ?? shelfName).trim(),
               coverUrl: resolvedRemoteCoverUrl ??
                   manualBinding?.bangumiCoverUrl ??
                   series.coverUri,
@@ -2669,6 +2670,15 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
 
     if (_disposed || !_drawerOpen || _drawerSeriesId != seriesCanonicalId) {
       return;
+    }
+    if (model != null) {
+      final subject = _libraryItems
+          .firstWhere((s) => s.canonicalId == model.seriesCanonicalId)
+          .discoverySubject;
+      if (subject != null) {
+        WorkspaceSeriesDrawer.detailActions[model] =
+            () => onOpenDiscoverySubject?.call(subject);
+      }
     }
     _drawerModel = model;
     notifyListeners();
@@ -3646,6 +3656,7 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
     final posterFile = _resolvedPosters[rootId];
     final thumbnailFile = _resolvedThumbnails[rootId];
 
+    final matchedId = int.tryParse(series.externalIds['bangumi']?.trim() ?? '');
     WorkspaceSeriesCardModel updateSeriesCard(WorkspaceSeriesCardModel card) =>
         card.canonicalId != rootId
             ? card
@@ -3668,7 +3679,15 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
                 posterFile: posterFile ?? card.posterFile,
                 fallbackThumbnailFile:
                     thumbnailFile ?? card.fallbackThumbnailFile,
-                discoverySubject: card.discoverySubject,
+                discoverySubject: metadataChanged && card.matchStatus != WorkspaceMatchStatus.manual &&
+                        matchedId != null && matchedId > 0
+                    ? BangumiSubjectCandidate(
+                        id: matchedId,
+                        name: series.originalTitle ?? series.displayTitle,
+                        nameCn: series.displayTitle,
+                        coverUrl: series.coverUri,
+                      )
+                    : card.discoverySubject,
                 remoteCoverUrl: card.remoteCoverUrl,
                 isOnlineOnly: card.isOnlineOnly,
                 gradientPlaceholder: card.gradientPlaceholder,
@@ -3873,6 +3892,7 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
   void dispose() {
     if (_disposed) return;
     _disposed = true;
+    onOpenDiscoverySubject = null;
     _appearanceStore.preferencesListenable.removeListener(_scheduleScenes);
     _cancelRetries();
     _pendingRemoteCoverJobs.clear();

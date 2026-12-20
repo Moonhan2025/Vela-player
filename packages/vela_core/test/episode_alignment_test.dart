@@ -26,6 +26,15 @@ void main() {
     targetSeasonNumber: season,
   );
 
+  test('mixed seasons exclude unseasoned files and extras from S1', () {
+    final result = align([row(7, 7), row(8, 8)], season: 1).match<String>([
+      local(8, season: 1), local(7), local(7, season: null),
+      local(9, season: null, special: true), local(9, season: 1),
+    ]);
+    expect(result.byEpisodeKey, {'s1-8': 8});
+    expect(result.extras, ['s1-9']);
+  });
+
   test('complete offset maps all ten, sparse and absolute files both ways', () {
     final alignment = align(rows.reversed);
     expect(alignment.catalogComplete, isTrue);

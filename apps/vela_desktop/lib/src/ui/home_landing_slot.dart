@@ -158,6 +158,7 @@ class HomeLandingSlot extends StatelessWidget {
         if (ws == null) {
           return _buildLegacyEmptyHome(prefs);
         }
+        ws.onOpenDiscoverySubject = onOpenDiscoverySubject;
         return ListenableBuilder(
           listenable: ws,
           builder: (context, _) {
@@ -317,8 +318,14 @@ class HomeLandingSlot extends StatelessWidget {
                   onPlayPreviewSeries: (item) => unawaited(
                     ws.playSeries(item.canonicalId, isMovie: item.isMovie),
                   ),
-                  onOpenPreviewDrawer: (item) =>
-                      unawaited(ws.openSeriesDrawer(item.canonicalId)),
+                  onOpenPreviewDrawer: (item) {
+                    final subject = item.discoverySubject;
+                    if (subject != null) {
+                      onOpenDiscoverySubject?.call(subject);
+                      return;
+                    }
+                    unawaited(ws.openSeriesDrawer(item.canonicalId));
+                  },
                   onViewLibraryForEndpoint: ws.viewLibraryForEndpoint,
                   onOpenOnlineSources: onlineSourcesBuilder == null
                       ? null

@@ -1,5 +1,7 @@
 import 'dart:collection';
+import 'dart:convert';
 
+import 'package:http/http.dart' as http;
 import 'package:vela_core/vela_core.dart';
 
 import '../../media/bangumi_search_client.dart';
@@ -16,7 +18,58 @@ String streamWorkSeasonKey(int subjectId) => 'bangumi:$subjectId:season';
 String streamWorkChapterKey(int subjectId, int episodeId) =>
     'bangumi:$subjectId:ep:$episodeId';
 
-int? streamSubjectSeason(BangumiSubjectCandidate subject, [BangumiSubjectDetail? detail]) {
+// Bangumi serves relations separately from /v0/subjects/{id}. Only anime
+// season links count. Adaptations, remakes and spin-offs are distinct works.
+typedef StreamSeasonRelations = ({Set<int> ids, bool hasPrequel});
+
+Future<StreamSeasonRelations?> loadStreamSeasonRelations(
+  HttpBangumiSearchClient client,
+  int subjectId, {
+  Future<void>? abortTrigger,
+  http.Client? transport,
+}) async {
+  if (subjectId <= 0) return null;
+  http.Client? owned;
+  try {
+    final connection = transport ??
+        (owned = await HttpBangumiSearchClient.createProxiedClient());
+    final request = http.AbortableRequest(
+      'GET',
+      Uri.parse('${client.baseUrl}/v0/subjects/$subjectId/subjects'),
+      abortTrigger: abortTrigger,
+    )..headers['User-Agent'] = HttpBangumiSearchClient.userAgent;
+    final response = await connection.send(request)
+        .then(http.Response.fromStream)
+        .timeout(client.timeout);
+    if (response.statusCode != 200) return null;
+    final rows = jsonDecode(utf8.decode(response.bodyBytes));
+    if (rows is! List) return null;
+    final ids = <int>{};
+    var prequel = false;
+    for (final row in rows.whereType<Map<String, Object?>>()) {
+      final id = row['id'];
+      if (row['type'] != 2 || id is! int || id <= 0 || id == subjectId) continue;
+      switch (row['relation']?.toString().trim().toLowerCase()) {
+        case '前传' || '前傳' || 'prequel':
+          prequel = true;
+          ids.add(id);
+        case '续集' || '續集' || '续作' || 'sequel' || '关联系列' || 'series':
+          ids.add(id);
+      }
+    }
+    return (ids: Set<int>.unmodifiable(ids), hasPrequel: prequel);
+  } catch (_) {
+    return null;
+  } finally {
+    owned?.close();
+  }
+}
+
+int? streamSubjectSeason(BangumiSubjectCandidate subject, [
+  BangumiSubjectDetail? detail,
+  Iterable<BangumiEpisodeEntry> episodes = const [],
+  StreamSeasonRelations? relations,
+]) {
   final primary = [subject.name, subject.nameCn, ?detail?.name, ?detail?.nameCn];
   for (final titles in [primary, [...subject.aliases, ...?detail?.aliases]]) {
     final hints = titles
@@ -26,7 +79,20 @@ int? streamSubjectSeason(BangumiSubjectCandidate subject, [BangumiSubjectDetail?
         .toSet();
     if (hints.isNotEmpty) return hints.length == 1 ? hints.single : null;
   }
-  return null;
+  if (relations?.hasPrequel == true || detail?.isMovie == true) return null;
+  final sequel = RegExp(
+    r'[续續続][集篇作編编]|^続|[后後]篇|最[终終]季|完[结結]篇|[Ⅱ-Ⅻ]'
+    r'|\b(?:sequel|final season|ii|iii|iv|v)\b',
+    caseSensitive: false,
+  );
+  if ([...primary, ...subject.aliases, ...?detail?.aliases].any(sequel.hasMatch)) {
+    return null;
+  }
+  final regular = episodes.where((e) => e.type == 0);
+  return regular.any((e) => e.rawSort == 1) &&
+          regular.every((e) => e.rawSort >= 1)
+      ? 1
+      : null;
 }
 
 String? streamSubjectYear(BangumiSubjectDetail? detail) =>
@@ -38,6 +104,9 @@ final class StreamEpisodeCatalog extends UnmodifiableListView<BangumiEpisodeEntr
   StreamEpisodeCatalog(List<BangumiEpisodeEntry> episodes, {
     required int? season,
     bool complete = false,
+    this.subject,
+    this.year,
+    this.relations,
   }) : alignment = EpisodeAlignment(
     catalog: episodes.map((e) => (externalEpisodeId: e.externalId, rawSort: e.rawSort, kind: e.type)),
     isCatalogComplete: complete,
@@ -46,16 +115,25 @@ final class StreamEpisodeCatalog extends UnmodifiableListView<BangumiEpisodeEntr
 
   factory StreamEpisodeCatalog.fromCatalog(BangumiEpisodeCatalog? catalog, {
     required int subjectId, required int? season,
+    BangumiSubjectCandidate? subject,
+    String? year,
+    StreamSeasonRelations? relations,
   }) {
     final valid = catalog != null && catalog.subjectId == subjectId;
     return StreamEpisodeCatalog(valid ? catalog.episodes : const [],
       season: season,
+      subject: subject,
+      year: year,
+      relations: relations,
       complete: valid && catalog.isComplete && catalog.issue == null &&
           (catalog.expectedTotal == null || catalog.expectedTotal == catalog.episodes.length),
     );
   }
 
   final EpisodeAlignment alignment;
+  final BangumiSubjectCandidate? subject;
+  final String? year;
+  final StreamSeasonRelations? relations;
 }
 
 typedef StreamWorkLocalChaptersLoader = Future<List<WorkChapterViewData>> Function(
@@ -362,6 +440,8 @@ Future<WorkDetailViewModel> loadStreamWorkDetail({
   List<String> metadata = const <String>[],
   Future<void>? abortTrigger,
   BangumiSubjectDetail? subjectDetail,
+  StreamSeasonRelations? relations,
+  StreamEpisodeCatalog? previousCatalog,
   StreamWorkLocalChaptersLoader? localChaptersLoader,
   StreamWorkSourcesLoader? sourcesLoader,
   StreamWorkResumeLoader? resumeLoader,
@@ -387,8 +467,28 @@ Future<WorkDetailViewModel> loadStreamWorkDetail({
       ? (attemptedCatalog ?? cachedCatalog)
       : (cachedCatalog ?? attemptedCatalog);
   final detail = subjectDetail?.subjectId == subject.id ? subjectDetail : null;
-  final episodes = StreamEpisodeCatalog.fromCatalog(catalog,
-    subjectId: subject.id, season: streamSubjectSeason(subject, detail));
+  final previous = previousCatalog?.subject?.id == subject.id ? previousCatalog : null;
+  final links = relations ?? previous?.relations;
+  final entries = catalog?.subjectId == subject.id ? catalog!.episodes : const <BangumiEpisodeEntry>[];
+  final candidate = BangumiSubjectCandidate(
+    id: subject.id,
+    name: subject.name,
+    nameCn: subject.nameCn,
+    type: subject.type,
+    aliases: [...subject.aliases, ?detail?.name, ?detail?.nameCn, ...?detail?.aliases],
+  );
+  final keepPrevious = previous != null && previous.isNotEmpty &&
+      (entries.isEmpty || (catalog?.isComplete != true && previous.alignment.catalogComplete));
+  final episodes = keepPrevious
+      ? previous
+      : StreamEpisodeCatalog.fromCatalog(
+          catalog,
+          subjectId: subject.id,
+          season: streamSubjectSeason(subject, detail, entries, links),
+          subject: candidate,
+          year: streamSubjectYear(detail),
+          relations: links,
+        );
   final alignment = episodes.alignment;
   final original = (detail?.name.trim().isNotEmpty ?? false)
       ? detail!.name.trim() : subject.name.trim();

@@ -296,6 +296,149 @@ Future<StreamLocalPlaybackTarget?> _resolve(
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  Future<_Fixture> wolfLibrary() async {
+    final f = await _Fixture.create();
+    await f.seedEndpoint('ep-local');
+    await f.seedSeries('wolf', title: '狼与香辛料', bangumiId: 282);
+    for (final s in [1, 2]) {
+      for (var n = 1; n <= (s == 1 ? 13 : 12); n++) {
+        if (s == 1 && n == 7) continue;
+        final key = 's0${s}e${n.toString().padLeft(2, '0')}';
+        await f.seedSource(seriesId: 'wolf', episodeKey: key,
+            providerItemId: key, seasonNumber: s, episodeNumber: n);
+      }
+    }
+    return f;
+  }
+
+  BangumiDiscoveryStore episodes(int count, {int start = 1}) {
+    final client = HttpBangumiSearchClient(client: MockClient((_) async =>
+        http.Response(jsonEncode({'total': count, 'data': [
+          for (var n = start; n < start + count; n++)
+            {'id': 100 + n, 'sort': n, 'type': 0, 'name': 'Ep$n'},
+        ]}), 200)));
+    addTearDown(client.close);
+    return BangumiDiscoveryStore(client: client);
+  }
+
+  test('wolf 282 infers S1, 13 cards and 12 local, never fills E07', () async {
+    final f = await wolfLibrary();
+    final model = await loadStreamWorkDetail(
+      store: episodes(13), subject: _subject(282, title: '狼与香辛料'),
+      subjectDetail: BangumiSubjectDetail(subjectId: 282, name: '狼と香辛料'),
+      localChaptersLoader: f.binding.localChaptersLoader,
+    );
+    expect(model.allChapters, hasLength(13));
+    for (final row in model.allChapters) {
+      final n = row.episodeNumber!;
+      expect(row.seasonNumber, 1);
+      expect(row.chapterKey, streamWorkChapterKey(282, 100 + n));
+      if (n == 7) {
+        expect(row.sources, isEmpty);
+      } else {
+        expect((await _resolve(f, 282, row))!.source.providerItemId,
+            's01e${n.toString().padLeft(2, '0')}');
+      }
+    }
+  });
+
+  test('wolf 1512 links only prequel 282 and reverses all twelve S2 files', () async {
+    final f = await wolfLibrary();
+    final store = episodes(12);
+    final links = await loadStreamSeasonRelations(store.client, 1512,
+        transport: MockClient((request) async {
+          expect(request.url.path, '/v0/subjects/1512/subjects');
+          return http.Response.bytes(utf8.encode(jsonEncode([
+            {'type': 2, 'relation': '前传', 'id': 282},
+            {'type': 2, 'relation': '不同演绎', 'id': 372010},
+            {'type': 1, 'relation': '前传', 'id': 123},
+          ])), 200);
+        }));
+    expect(links?.ids, {282});
+    expect(streamSubjectSeason(_subject(1512), null, [_entry(1)], links), isNull);
+    expect(streamSubjectSeason(_subject(282), null, [_entry(1)]), 1);
+    expect(streamSubjectSeason(_subject(282), null, [_entry(1, sort: 29)]), isNull);
+    for (final suffix in ['续篇', '续集', 'Final Season']) {
+      final sequel = _subject(282, title: '狼与香辛料 $suffix');
+      expect(streamSubjectSeason(sequel, null, [_entry(1)]), isNull);
+    }
+    final subject = _subject(1512, title: '狼与香辛料 第二季');
+    Future<WorkDetailViewModel> load() => loadStreamWorkDetail(
+      store: store, subject: subject, relations: links,
+      localChaptersLoader: f.binding.localChaptersLoader,
+    );
+    final model = await load();
+    expect(model.allChapters, hasLength(12));
+    for (final row in model.allChapters) {
+      final n = row.episodeNumber!;
+      expect(row.sources, hasLength(1));
+      expect((await _resolve(f, 1512, row))!.source.providerItemId,
+          's02e${n.toString().padLeft(2, '0')}');
+    }
+    await f.seedSeries('other', bangumiId: 1512);
+    await f.seedSource(seriesId: 'other', episodeKey: 's01e01',
+        providerItemId: 'wrong', seasonNumber: 1, episodeNumber: 1);
+    expect((await _resolve(f, 1512, model.allChapters.first))!.source.providerItemId, 's02e01');
+    await f.seedSource(seriesId: 'other', episodeKey: 's02e01',
+        providerItemId: 'direct', seasonNumber: 2, episodeNumber: 1);
+    expect(await _resolve(f, 1512, model.allChapters.first), isNull);
+    expect((await _resolve(f, 1512, (await load()).allChapters.first))!.source.providerItemId, 'direct');
+    await f.setBangumiId('other', 282);
+    expect(await f.binding.playbackTargets(1512), isEmpty);
+  });
+
+  test('unbound title fallback requires a unique compatible season and year', () async {
+    final f = await _Fixture.create();
+    await f.seedEndpoint('ep-local');
+    Future<void> add(String root, {int? id, String? year}) async {
+      await f.seedSeries(root, title: '狼与香辛料', bangumiId: id,
+          externalIds: {'year': ?year});
+      await f.seedSource(seriesId: root, episodeKey: 's02e01',
+          providerItemId: root, seasonNumber: 2, episodeNumber: 1);
+    }
+    await add('remake', year: '2024');
+    await add('conflict', id: 999);
+    await add('right');
+    final model = await loadStreamWorkDetail(
+      store: episodes(12), subject: _subject(1512, title: '狼と香辛料Ⅱ'),
+      subjectDetail: BangumiSubjectDetail(subjectId: 1512, date: '2009-07-08',
+          aliases: const ['狼与香辛料 第二季']),
+      localChaptersLoader: f.binding.localChaptersLoader,
+    );
+    final first = model.allChapters.first;
+    expect(first.sources, hasLength(1));
+    expect((await _resolve(f, 1512, first))!.source.providerItemId, 'right');
+    await add('another');
+    expect(await _resolve(f, 1512, first), isNull);
+  });
+
+  test('Frieren S2 E29 survives empty refresh and binding recreation', () async {
+    final f = await _Fixture.create();
+    await f.seedEndpoint('ep-local');
+    await f.seedSeries('frieren', bangumiId: 42);
+    await f.seedSource(seriesId: 'frieren', episodeKey: 's02e01',
+        providerItemId: 'first', seasonNumber: 2, episodeNumber: 1);
+    final subject = _subject(42, title: '葬送的芙莉莲 第二季');
+    final binding = StreamLocalBinding.repository(f.repo);
+    final model = await loadStreamWorkDetail(store: episodes(10, start: 29),
+        subject: subject, localChaptersLoader: binding.localChaptersLoader);
+    final row = model.allChapters.first;
+    expect(row.episodeNumber, 29);
+    Future<void> play(StreamLocalBinding b) async {
+      final target = await b.resolvePlaybackTarget(subjectId: 42,
+          chapterKey: row.chapterKey, sourceId: row.preferredSourceId,
+          routeId: row.preferredRouteId);
+      expect(target?.source.providerItemId, 'first');
+    }
+    await play(binding);
+    await binding.localChaptersLoader(subject, const [], null);
+    await play(binding);
+    final rebuilt = StreamLocalBinding.repository(f.repo);
+    await play(rebuilt);
+    await f.disableEndpoint('ep-local');
+    expect(await rebuilt.playbackTargets(42), isEmpty);
+  });
+
   test('maps bound local episodes, multiple sources and specials with reverse lookup', () async {
     final fixture = await _Fixture.create();
     await fixture.seedEndpoint('ep-local', name: '本地目录');
