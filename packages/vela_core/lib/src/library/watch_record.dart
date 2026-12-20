@@ -21,8 +21,7 @@ final class LibraryWatchRecord {
     Map<String, Object?> metadata = const {},
   }) : metadata = Map.unmodifiable({
     for (final entry in metadata.entries)
-      if (_fields.contains(entry.key) &&
-          (entry.value is String || entry.value is int))
+      if (_fields.contains(entry.key) && _isValidMetadataValue(entry.key, entry.value))
         entry.key: entry.value,
   });
 
@@ -30,7 +29,54 @@ final class LibraryWatchRecord {
     'md5', 'partialHash16Mb', 'bangumiSubjectId', 'seriesKey', 'episodeNumber',
     'lastSlot', 'bangumiChineseTitle', 'bangumiCoverUrl', 'thumbnailKey',
     'failureReason', 'nextRetryAt', 'retryCount', 'rejectedBangumiSubjectId',
+    'localFileRevision', 'strongVersionKey', 'versionConfirmationDigests',
   };
+
+  static final _opaqueRevisionPattern = RegExp(r'^[A-Za-z0-9][A-Za-z0-9:._-]{0,159}$');
+  static final _confirmationDigestPattern = RegExp(r'^[a-f0-9]{64}$');
+
+  static bool isValidLocalFileRevision(Object? value) =>
+      _isValidOpaqueToken(value);
+
+  static bool isValidStrongVersionKey(Object? value) =>
+      _isValidOpaqueToken(value);
+
+  static bool isValidConfirmationDigests(Object? value) {
+    if (value is! String || value.isEmpty) return false;
+    final parts = value.split(',');
+    if (parts.length > 8) return false;
+    String? previous;
+    for (final part in parts) {
+      if (!_confirmationDigestPattern.hasMatch(part)) return false;
+      if (previous != null && part.compareTo(previous) <= 0) return false;
+      previous = part;
+    }
+    return true;
+  }
+
+  static bool _isValidOpaqueToken(Object? value) {
+    if (value is! String) return false;
+    if (value.contains('..') ||
+        RegExp(r'^[A-Za-z]:').hasMatch(value) ||
+        !_opaqueRevisionPattern.hasMatch(value)) {
+      return false;
+    }
+    return true;
+  }
+
+  static bool _isValidMetadataValue(String key, Object? value) {
+    if (value is! String && value is! int) return false;
+    switch (key) {
+      case 'localFileRevision':
+        return isValidLocalFileRevision(value);
+      case 'strongVersionKey':
+        return isValidStrongVersionKey(value);
+      case 'versionConfirmationDigests':
+        return isValidConfirmationDigests(value);
+      default:
+        return true;
+    }
+  }
 
   /// Stable row key, including when a v1 import has neither locator nor episode.
   final String recordId;

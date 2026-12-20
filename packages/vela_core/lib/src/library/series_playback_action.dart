@@ -25,6 +25,19 @@ final class SeriesPlaybackAction {
     this.skippedGapToEpisode,
   });
 
+  const SeriesPlaybackAction.online({
+    required this.state,
+    this.label,
+    this.progress,
+    this.startPositionMs = 0,
+    this.remainingMs,
+  }) : episode = null,
+       candidates = const <SourceItemRef>[],
+       reason = null,
+       skippedGapCount = 0,
+       skippedGapFromEpisode = null,
+       skippedGapToEpisode = null;
+
   final SeriesPlaybackState state;
   final LibraryEpisodeRecord? episode;
   final List<SourceItemRef> candidates;

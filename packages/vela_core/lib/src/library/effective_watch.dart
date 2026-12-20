@@ -1,6 +1,7 @@
 import '../playback/chapter_model.dart';
 import '../playback/player_backend.dart';
 import 'library_records.dart';
+import 'source_selection.dart';
 
 enum PlaybackReportEvent { playing, progress, stopped }
 
@@ -10,7 +11,8 @@ abstract final class EffectiveWatchPolicy {
     required int watchedMs,
     required int durationMs,
     bool force = false,
-  }) => watchedMs >= 30000 ||
+  }) =>
+      watchedMs >= 30000 ||
       (durationMs > 0 && watchedMs >= (durationMs - 1) ~/ 50 + 1);
 
   static bool completed({
@@ -37,7 +39,8 @@ abstract final class EffectiveWatchPolicy {
         durationMs - start >= 15000 &&
         durationMs - start <= 180000 &&
         (ed.end == null || ed.end!.inMilliseconds >= durationMs) &&
-        positionMs >= start && positionMs < durationMs;
+        positionMs >= start &&
+        positionMs < durationMs;
   }
 }
 
@@ -45,9 +48,21 @@ abstract final class EffectiveWatchPolicy {
 /// and all transport transitions. Signal seeks (including restore) explicitly.
 /// A position change alone never advances the watch clock.
 final class EffectiveWatchTracker {
-  EffectiveWatchTracker(this.episode);
+  EffectiveWatchTracker(
+    this.episode, {
+    StreamIdentity? stream,
+    StreamAdmissionPolicy? streamAdmission,
+  }) : _stream = stream,
+       _streamAdmission = streamAdmission ?? StreamAdmissionPolicy() {
+    if (stream != null && stream.episode != episode) {
+      throw ArgumentError('Stream identity belongs to another episode');
+    }
+  }
 
   final LogicalEpisodeKey episode;
+  final StreamAdmissionPolicy _streamAdmission;
+  StreamIdentity? _stream;
+  StreamIdentity? get streamIdentity => _stream;
   int _watchedMs = 0;
   int get watchedMs => _watchedMs;
   int? _previousMs;
@@ -60,14 +75,79 @@ final class EffectiveWatchTracker {
   bool _closed = false;
 
   bool eligible({bool force = false}) => EffectiveWatchPolicy.eligible(
-    watchedMs: watchedMs, durationMs: _durationMs, force: force,
+    watchedMs: watchedMs,
+    durationMs: _durationMs,
+    force: force,
   );
 
   /// Retain time, but never bridge two sources with one measured interval.
-  void switchSource(LogicalEpisodeKey next) {
-    if (next != episode || _closed) throw StateError('Different or closed session');
+  /// When [identity] is supplied the shared admission policy decides whether
+  /// timing may be retained or must reset for a new stream version.
+  void switchSource(
+    LogicalEpisodeKey next, {
+    StreamIdentity? identity,
+    bool hasOwnBreakpoint = false,
+    bool explicitNearbyAttempt = false,
+  }) {
+    if (next != episode || _closed) {
+      throw StateError('Different or closed session');
+    }
+    if (identity == null) {
+      if (_stream != null) {
+        throw StateError('Stream identity required for tracked stream');
+      }
+      _previousMs = null;
+      _status = null;
+      return;
+    }
+    if (identity.episode != episode) {
+      throw ArgumentError('Stream identity belongs to another episode');
+    }
+    final decision = _streamAdmission.decide(
+      target: identity,
+      reference: _stream,
+      hasOwnBreakpoint: hasOwnBreakpoint,
+      explicitNearbyAttempt: explicitNearbyAttempt,
+    );
+    if (!decision.admitted) throw StateError('Isolated stream identity');
+    _applySwitch(identity, decision);
+  }
+
+  /// Admit [next] using the same policy as source selection and resume.
+  StreamAdmissionDecision switchStream(
+    StreamIdentity next, {
+    bool hasOwnBreakpoint = false,
+    bool explicitNearbyAttempt = false,
+  }) {
+    if (_closed || next.episode != episode) {
+      throw StateError('Different or closed session');
+    }
+    final decision = _streamAdmission.decide(
+      target: next,
+      reference: _stream,
+      hasOwnBreakpoint: hasOwnBreakpoint,
+      explicitNearbyAttempt: explicitNearbyAttempt,
+    );
+    if (decision.admitted) _applySwitch(next, decision);
+    return decision;
+  }
+
+  void _applySwitch(StreamIdentity next, StreamAdmissionDecision decision) {
+    if (decision.retainTracker) {
+      _previousMs = null;
+      _status = null;
+      _stream = next;
+      return;
+    }
+    _stream = next;
+    _watchedMs = 0;
     _previousMs = null;
     _status = null;
+    _positionMs = 0;
+    _durationMs = 0;
+    _lastReportMs = 0;
+    _started = false;
+    _paused = false;
   }
 
   /// Returned events are ordered. Persist admitted progress and pending events
@@ -84,12 +164,17 @@ final class EffectiveWatchTracker {
     }
     final eof = state.status == PlaybackStatus.completed;
     final position = state.position.inMilliseconds;
-    if (previous != null && _status == PlaybackStatus.playing &&
-        (state.isPlaying || eof) && !discontinuity && position > _positionMs) {
+    if (previous != null &&
+        _status == PlaybackStatus.playing &&
+        (state.isPlaying || eof) &&
+        !discontinuity &&
+        position > _positionMs) {
       final delta = elapsedMs - previous;
       // Ignore implausible forward jumps even if a seek notification was lost.
       final advanced = position - _positionMs;
-      if (state.rate.isFinite && state.rate > 0 && advanced <= delta * state.rate + 250) {
+      if (state.rate.isFinite &&
+          state.rate > 0 &&
+          advanced <= delta * state.rate + 250) {
         _watchedMs += (advanced / state.rate).clamp(0, delta).floor();
       }
     }
@@ -107,7 +192,8 @@ final class EffectiveWatchTracker {
         _started = true;
         events.add(PlaybackReportEvent.playing);
       } else if ((state.status == PlaybackStatus.paused && !_paused) ||
-          (state.isPlaying && (_paused || watchedMs - _lastReportMs >= 10000))) {
+          (state.isPlaying &&
+              (_paused || watchedMs - _lastReportMs >= 10000))) {
         events.add(PlaybackReportEvent.progress);
       }
       if (events.isNotEmpty) _lastReportMs = watchedMs;
@@ -122,6 +208,7 @@ final class EffectiveWatchTracker {
     if (_closed) return const [];
     _closed = true;
     return _started && eligible(force: true)
-        ? const [PlaybackReportEvent.stopped] : const [];
+        ? const [PlaybackReportEvent.stopped]
+        : const [];
   }
 }

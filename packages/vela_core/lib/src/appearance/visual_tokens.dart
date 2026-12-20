@@ -52,7 +52,9 @@ enum HomeBackgroundTexture {
 
 enum HomeLayoutMode { cinemaFocus, efficiencyGrid }
 
-enum WorkspaceStartTab { home, library, sources }
+enum WorkspaceStartTab { home, discovery, library, sources }
+
+enum WorkspaceNavLayout { sidebar, topBar }
 
 @immutable
 final class AppearancePreferences {
@@ -62,9 +64,10 @@ final class AppearancePreferences {
     this.reduceMotion = false,
     this.backgroundTexture = HomeBackgroundTexture.precisionGrid,
     this.homeAmbientTintEnabled = true,
-    this.homeLayoutMode = HomeLayoutMode.efficiencyGrid,
+    this.homeLayoutMode = HomeLayoutMode.cinemaFocus,
     this.defaultStartTab = WorkspaceStartTab.home,
     this.minimalHideTopBar = false,
+    this.navLayout = WorkspaceNavLayout.sidebar,
   });
 
   static const int currentSchemaVersion = 1;
@@ -78,6 +81,7 @@ final class AppearancePreferences {
   final HomeLayoutMode homeLayoutMode;
   final WorkspaceStartTab defaultStartTab;
   final bool minimalHideTopBar;
+  final WorkspaceNavLayout navLayout;
 
   bool get effectiveHomeAmbientTint => homeAmbientTintEnabled && !oledPureBlack;
 
@@ -90,6 +94,7 @@ final class AppearancePreferences {
     HomeLayoutMode? homeLayoutMode,
     WorkspaceStartTab? defaultStartTab,
     bool? minimalHideTopBar,
+    WorkspaceNavLayout? navLayout,
   }) {
     return AppearancePreferences(
       accent: accent ?? this.accent,
@@ -100,6 +105,7 @@ final class AppearancePreferences {
       homeLayoutMode: homeLayoutMode ?? this.homeLayoutMode,
       defaultStartTab: defaultStartTab ?? this.defaultStartTab,
       minimalHideTopBar: minimalHideTopBar ?? this.minimalHideTopBar,
+      navLayout: navLayout ?? this.navLayout,
     );
   }
 
@@ -112,6 +118,7 @@ final class AppearancePreferences {
     'homeLayoutMode': homeLayoutMode.name,
     'defaultStartTab': defaultStartTab.name,
     'minimalHideTopBar': minimalHideTopBar,
+    'navLayout': navLayout.name,
   };
 
   factory AppearancePreferences.fromJson(Object? raw) {
@@ -123,6 +130,8 @@ final class AppearancePreferences {
       defaultStartTab: jsonEnum(raw['defaultStartTab'], WorkspaceStartTab.values) ??
           defaults.defaultStartTab,
       minimalHideTopBar: jsonBool(raw['minimalHideTopBar']) ?? defaults.minimalHideTopBar,
+      navLayout: jsonEnum(raw['navLayout'], WorkspaceNavLayout.values) ??
+          defaults.navLayout,
       oledPureBlack: jsonBool(raw['oledPureBlack']) ?? defaults.oledPureBlack,
       reduceMotion: jsonBool(raw['reduceMotion']) ?? defaults.reduceMotion,
       backgroundTexture: HomeBackgroundTexture.fromStorage(
@@ -143,6 +152,7 @@ final class AppearancePreferences {
       homeLayoutMode == other.homeLayoutMode &&
       defaultStartTab == other.defaultStartTab &&
       minimalHideTopBar == other.minimalHideTopBar &&
+      navLayout == other.navLayout &&
       homeAmbientTintEnabled == other.homeAmbientTintEnabled;
 
   @override
@@ -154,6 +164,7 @@ final class AppearancePreferences {
     homeLayoutMode,
     defaultStartTab,
     minimalHideTopBar,
+    navLayout,
     homeAmbientTintEnabled,
   );
 }
@@ -188,10 +199,12 @@ final class VelaVisualTokens {
   static const double fontSizeBody = VelaTypographyTokens.body;
   static const double fontSizeLabel = VelaTypographyTokens.label;
   static const double fontSizeCaption = VelaTypographyTokens.caption;
-  static const double radiusCard = 12.0;
-  static const double radiusBadge = 6.0;
-  static const double radiusControl = 8.0;
-  static const double radiusDialog = 16.0;
+  static const double radiusCard = 14.0;
+  static const double radiusPoster = 16.0;
+  static const double radiusBadge = 8.0;
+  static const double radiusControl = 10.0;
+  static const double radiusDialog = 18.0;
+  static const double radiusStage = 18.0;
 
   final int accentArgb;
   int get onAccentArgb => computeAccessibleOnAccentArgb(accentArgb);

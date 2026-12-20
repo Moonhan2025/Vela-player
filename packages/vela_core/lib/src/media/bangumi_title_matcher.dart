@@ -18,6 +18,8 @@ class BangumiSubjectCandidate {
     this.episodeCount,
     this.aliases = const <String>[],
     this.coverUrl,
+    this.score,
+    this.rank,
   });
 
   final int id;
@@ -29,6 +31,8 @@ class BangumiSubjectCandidate {
   final int? episodeCount;
   final List<String> aliases;
   final String? coverUrl;
+  final double? score;
+  final int? rank;
 }
 
 /// Pluggable network adapter implemented in `apps/vela_desktop`.
