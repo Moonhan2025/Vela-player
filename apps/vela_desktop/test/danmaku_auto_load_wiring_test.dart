@@ -229,6 +229,11 @@ void main() {
       await store.putSeries(
         DanmakuSeriesBinding(
           seriesKey: 'bocchi',
+          seasonNumber: 2,
+          partNumber: 1,
+          numberingMode: 'absolute',
+          episodeOffset: -25,
+          mappingEvidence: 'manual',
           bangumiId: 328609,
           bangumiTitle: '孤独摇滚！',
           serverUrl: 'http://127.0.0.1:9321',
@@ -256,7 +261,12 @@ void main() {
       await reopened.load();
       expect(reopened.length, 1);
       expect(reopened.seriesLength, 2);
-      expect(reopened.getSeries('bocchi')?.bangumiId, 328609);
+      final mapped = reopened.getSeries('bocchi')!;
+      expect(mapped.bangumiId, 328609);
+      expect(mapped.mappingEvidence, 'manual');
+      expect(mapped.mapEpisode(27, season: 2, part: 1), 2);
+      expect(mapped.mapEpisode(27, season: 2, part: 1, nonMain: true), isNull);
+      expect(mapped.mapEpisode(27, season: 3, part: 1), isNull);
       expect(reopened.getSeries('ave-mujica')?.bangumiTitle, 'Ave Mujica');
 
       await reopened.removeSeries('bocchi');
@@ -288,7 +298,12 @@ void main() {
       final dir = p.join(tempDir.path, 'user-danmaku');
       await Directory(dir).create(recursive: true);
       final safe = episodeKey.replaceAll(RegExp(r'[^a-zA-Z0-9._-]'), '_');
-      await File(p.join(dir, '$safe.json')).writeAsString(jsonEncode(entries));
+      await File(p.join(dir, '$safe.json')).writeAsString(
+        jsonEncode([
+          for (final row in entries)
+            {...row, 'mediaCanonicalId': episodeKey, 'episodeKey': episodeKey},
+        ]),
+      );
     }
 
     Future<String> writeLocalSidecar(List<List<String>> pItems) async {

@@ -115,6 +115,11 @@ class DanmakuSeriesBinding {
     required this.serverUrl,
     required this.serverLabel,
     required this.updatedAt,
+    this.seasonNumber,
+    this.partNumber,
+    this.numberingMode,
+    this.episodeOffset,
+    this.mappingEvidence,
     this.isManual = false,
   });
 
@@ -124,7 +129,37 @@ class DanmakuSeriesBinding {
   final String serverUrl;
   final String serverLabel;
   final DateTime updatedAt;
+  final int? seasonNumber;
+  final int? partNumber;
+  final String? numberingMode;
+  final int? episodeOffset;
+  final String? mappingEvidence;
   final bool isManual;
+
+  /// Offsets apply exactly once to the selected input clock. An unversioned
+  /// binding retains the original (absolute) numbering semantics.
+  int? mapEpisode(
+    int number, {
+    int? season,
+    int? part,
+    int? seasonEpisode,
+    bool nonMain = false,
+  }) {
+    if (nonMain ||
+        number <= 0 ||
+        (seasonNumber != null && seasonNumber != season) ||
+        (partNumber != null && partNumber != part)) {
+      return null;
+    }
+    final base = switch (numberingMode) {
+      null || 'absolute' => number,
+      'season' => seasonEpisode,
+      _ => null,
+    };
+    if (base == null || base <= 0) return null;
+    final target = base + (episodeOffset ?? 0);
+    return target > 0 ? target : null;
+  }
 
   bool isExpired(
     DateTime now, {
@@ -136,14 +171,19 @@ class DanmakuSeriesBinding {
   }
 
   Map<String, Object?> toJson() => <String, Object?>{
-        'seriesKey': seriesKey,
-        'bangumiId': bangumiId,
-        'bangumiTitle': bangumiTitle,
-        'serverUrl': serverUrl,
-        'serverLabel': serverLabel,
-        'updatedAt': updatedAt.toUtc().toIso8601String(),
-        'isManual': isManual,
-      };
+    'seriesKey': seriesKey,
+    'bangumiId': bangumiId,
+    'bangumiTitle': bangumiTitle,
+    'serverUrl': serverUrl,
+    'serverLabel': serverLabel,
+    'updatedAt': updatedAt.toUtc().toIso8601String(),
+    if (seasonNumber != null) 'seasonNumber': seasonNumber,
+    if (partNumber != null) 'partNumber': partNumber,
+    if (numberingMode != null) 'numberingMode': numberingMode,
+    if (episodeOffset != null) 'episodeOffset': episodeOffset,
+    if (mappingEvidence != null) 'mappingEvidence': mappingEvidence,
+    'isManual': isManual,
+  };
 
   static DanmakuSeriesBinding? fromJson(Object? raw) {
     if (raw is! Map<Object?, Object?>) return null;
@@ -171,6 +211,19 @@ class DanmakuSeriesBinding {
       serverUrl: serverUrl,
       serverLabel: serverLabel,
       updatedAt: updatedAt,
+      seasonNumber: raw['seasonNumber'] is int
+          ? raw['seasonNumber'] as int
+          : null,
+      partNumber: raw['partNumber'] is int ? raw['partNumber'] as int : null,
+      numberingMode: raw['numberingMode'] is String
+          ? raw['numberingMode'] as String
+          : null,
+      episodeOffset: raw['episodeOffset'] is int
+          ? raw['episodeOffset'] as int
+          : null,
+      mappingEvidence: raw['mappingEvidence'] is String
+          ? raw['mappingEvidence'] as String
+          : null,
       isManual: raw['isManual'] == true,
     );
   }

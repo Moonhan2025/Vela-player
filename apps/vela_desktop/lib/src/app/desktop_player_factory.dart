@@ -25,6 +25,10 @@ import 'desktop_library.dart';
 
 /// Assembles one shared production dependency graph per desktop player.
 abstract final class DesktopPlayerFactory {
+  static BoundedOfflineDanmakuArchive createOfflineArchive(
+    DesktopLibrary library,
+  ) => _LazyOfflineDanmakuArchive(library);
+
   static ({
     LibmpvPlanBPlayerBackend backend,
     AnimeJaNaiQualityEngine quality,
@@ -84,7 +88,7 @@ abstract final class DesktopPlayerFactory {
     final danmaku = VelaDanmakuPipeline(
       blockRuleStore: blockRuleStore,
       runtimeSettings: settings,
-      offlineArchive: _LazyOfflineDanmakuArchive(library),
+      offlineArchive: createOfflineArchive(library),
       sidecarClient: DanmuApiSidecarClient(
         baseEndpoint: config.danmuApiEndpoint,
         launcherPath: config.danmuApiLauncherPath,
@@ -115,7 +119,7 @@ abstract final class DesktopPlayerFactory {
 /// Binds the offline danmaku archive to the shared desktop SQLite repository
 /// only after the library finishes its first-frame deferred open.
 final class _LazyOfflineDanmakuArchive
-    implements OfflineDanmakuArchiveManagement {
+    implements OfflineDanmakuArchiveManagement, BoundedOfflineDanmakuArchive {
   _LazyOfflineDanmakuArchive(this._library);
 
   final DesktopLibrary _library;
@@ -138,6 +142,47 @@ final class _LazyOfflineDanmakuArchive
       _archive = FileOfflineDanmakuArchive(repo);
     }
     return _archive;
+  }
+
+  @override
+  Future<bool> isWithinCommentBatchLimits(
+    Iterable<String> commentTexts,
+  ) async =>
+      (await _resolve())?.isWithinCommentBatchLimits(commentTexts) ?? false;
+
+  @override
+  Future<Uint8List?> readDecompressed(OfflineDanmakuIndexEntry entry) async =>
+      (await _resolve())?.readDecompressed(entry);
+
+  @override
+  Future<OfflineDanmakuIndexEntry> writeCompressed({
+    required DanmakuBindingKey episode,
+    required String sourceId,
+    required Uint8List rawBody,
+    required DateTime archivedAt,
+    int bodyVersion = 1,
+    OfflineDanmakuBodyEncoding encoding = OfflineDanmakuBodyEncoding.gzip,
+    DateTime? lastAccessedAt,
+    DateTime? validatedAt,
+    int commentCount = 0,
+    String providerKey = '',
+    String bindingFingerprint = '',
+  }) async {
+    final archive = await _resolve();
+    if (archive == null) throw StateError('Archive unavailable');
+    return archive.writeCompressed(
+      episode: episode,
+      sourceId: sourceId,
+      rawBody: rawBody,
+      archivedAt: archivedAt,
+      bodyVersion: bodyVersion,
+      encoding: encoding,
+      lastAccessedAt: lastAccessedAt,
+      validatedAt: validatedAt,
+      commentCount: commentCount,
+      providerKey: providerKey,
+      bindingFingerprint: bindingFingerprint,
+    );
   }
 
   @override

@@ -101,6 +101,39 @@ void main() {
       expect(custom.totalRemoteBudget, const Duration(milliseconds: 5500));
     });
 
+    test('14 seconds of startup leave all 12 seconds for content', () async {
+      final hub = _FakeTimerHub();
+      final ready = Completer<bool>();
+      final coordinator = DanmakuAutoLoadCoordinator(
+        clock: () => hub.now,
+        timerFactory: hub.create,
+      );
+      final updates = <DanmakuAutoLoadUpdate>[];
+      Duration? available;
+      final handle = coordinator.startLoad(
+        bindingKey: const DanmakuBindingKey(
+          mediaCanonicalId: 'A',
+          episodeKey: '01',
+        ),
+        queryRemote: true,
+        loadLocal: () async => DanmakuLocalLoadSnapshot.empty,
+        prepareRemote: () => ready.future,
+        fetchBoundRemote: (_, _) async => null,
+        autoMatchRemote: (remaining) async {
+          available = remaining;
+          return _remoteSnap(1, 'ok');
+        },
+        onUpdate: updates.add,
+      );
+      await hub.advance(const Duration(seconds: 14));
+      expect(updates.single.phase, DanmakuAutoLoadPhase.localReady);
+      ready.complete(true);
+      await handle.completed;
+      expect(available, const Duration(seconds: 12));
+      expect(updates.last.remoteSnapshot?.episodeId, 1);
+      expect(hub.activeTimerCount, 0);
+    });
+
     test('returns local sidecar immediately and supplements remote within 12s', () async {
       final hub = _FakeTimerHub();
       final cache = InMemoryDanmakuBindingCacheStore();

@@ -10,13 +10,18 @@ import 'danmaku_pipeline.dart';
 class DanmakuLoadBudgetConfig {
   const DanmakuLoadBudgetConfig({
     this.localSidecarBudget = const Duration(milliseconds: 2500),
+    this.sidecarReadyBudget = const Duration(seconds: 15),
     this.totalRemoteBudget = const Duration(milliseconds: 12000),
   });
 
   /// Maximum wait before Phase 1 (local user + sidecar) returns immediately.
   final Duration localSidecarBudget;
 
-  /// Hard end-to-end wall-clock budget for remote background supplement.
+  /// Waiting for local archive selection and service readiness is independent
+  /// of the subsequent content deadline.
+  final Duration sidecarReadyBudget;
+
+  /// Content lookup and comment fetch share this budget.
   final Duration totalRemoteBudget;
 }
 
@@ -181,7 +186,9 @@ class DanmakuAutoLoadCoordinator {
     ) fetchBoundRemote,
     required Future<DanmakuRemoteFetchSnapshot?> Function(
       Duration remainingBudget,
-    ) autoMatchRemote,
+    )
+    autoMatchRemote,
+    Future<bool> Function()? prepareRemote,
     bool Function()? allowBoundFallback,
     required void Function(DanmakuAutoLoadUpdate update) onUpdate,
   }) {
@@ -195,7 +202,7 @@ class DanmakuAutoLoadCoordinator {
 
     final gen = ++_generation;
     _cancelAllTimers();
-    final startedAt = _clock();
+    var startedAt = _clock();
 
     final localReadyCompleter = Completer<void>();
     final completedCompleter = Completer<void>();
@@ -344,13 +351,31 @@ class DanmakuAutoLoadCoordinator {
       return left <= Duration.zero ? Duration.zero : left;
     }
 
-    final remoteTimer = _registerTimer(budgets.totalRemoteBudget, () {
-      finishRemote(null, timedOut: true);
-    });
+    var remoteTimer = _registerTimer(
+      prepareRemote == null
+          ? budgets.totalRemoteBudget
+          : budgets.sidecarReadyBudget,
+      () {
+        finishRemote(null, timedOut: true);
+      },
+    );
 
     unawaited(
       Future<void>(() async {
         try {
+          if (prepareRemote != null) {
+            final ready = await prepareRemote();
+            if (!_isCurrent(gen) || remoteSettled) return;
+            _cancelTimer(remoteTimer);
+            if (!ready) {
+              finishRemote(null, timedOut: false);
+              return;
+            }
+            startedAt = _clock();
+            remoteTimer = _registerTimer(budgets.totalRemoteBudget, () {
+              finishRemote(null, timedOut: true);
+            });
+          }
           DanmakuRemoteFetchSnapshot? result;
           final cache = bindingCache;
           final cached = activeBinding();

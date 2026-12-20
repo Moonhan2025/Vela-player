@@ -1,9 +1,11 @@
+import 'dart:collection';
 import 'dart:math' as math;
 
 import 'package:meta/meta.dart';
 
 import '../text/text_similarity.dart';
 import 'danmaku_pipeline.dart';
+import 'danmaku_text_converter.dart';
 
 /// Tuning parameters for a given [DanmakuDedupStrength].
 @immutable
@@ -202,10 +204,18 @@ abstract final class DanmakuDeduplicator {
     final crossThreshold = options.crossSourceSimilarityThreshold;
 
     final modeCount = DanmakuMode.values.length;
-    final exactByMode = List<Map<String, _DedupCluster>?>.filled(modeCount, null);
-    final nearByMode = List<Map<String, _DedupCluster>?>.filled(modeCount, null);
-    final fuzzyByMode =
-        List<Map<int, List<_DedupCluster>>?>.filled(modeCount, null);
+    final exactByMode = List<Map<String, _DedupCluster>?>.filled(
+      modeCount,
+      null,
+    );
+    final nearByMode = List<Map<String, _DedupCluster>?>.filled(
+      modeCount,
+      null,
+    );
+    final fuzzyByMode = List<Map<int, Queue<_DedupCluster>>?>.filled(
+      modeCount,
+      null,
+    );
 
     final output = <DanmakuComment>[];
     final countsById = <String, int>{};
@@ -215,6 +225,7 @@ abstract final class DanmakuDeduplicator {
     var crossSourceMerged = 0;
     var selfPreserved = 0;
     var visitStamp = 0;
+    final active = Queue<(String, _DedupCluster)>();
 
     for (var i = 0; i < sorted.length; i++) {
       final c = sorted[i];
@@ -226,10 +237,28 @@ abstract final class DanmakuDeduplicator {
         continue;
       }
 
+      while (active.isNotEmpty &&
+          c.timestamp - active.first.$2.rep.timestamp > maxWindow) {
+        final (key, old) = active.removeFirst();
+        final mode = old.rep.mode.index;
+        final exact = exactByMode[mode];
+        final near = nearByMode[mode];
+        if (identical(exact?[key], old)) exact!.remove(key);
+        if (identical(near?[old.nearKey], old)) near!.remove(old.nearKey);
+        final index = fuzzyByMode[mode];
+        for (final bg in old.bigrams.keys.take(8)) {
+          final queue = index![bg]!;
+          queue.removeFirst();
+          if (queue.isEmpty) index.remove(bg);
+        }
+      }
+      final comparison = DanmakuTextConverter.convert(
+        c.text,
+        DanmakuScriptMode.toSimplified,
+      );
       final modeIdx = c.mode.index;
-      final exactClusters =
-          exactByMode[modeIdx] ??= <String, _DedupCluster>{};
-      final exactKey = normalizeExact(c.text);
+      final exactClusters = exactByMode[modeIdx] ??= <String, _DedupCluster>{};
+      final exactKey = normalizeExact(comparison);
 
       // Layer 1: Exact match within exactWindow (or Layer 3 if different source).
       final exactHit = exactClusters[exactKey];
@@ -248,7 +277,7 @@ abstract final class DanmakuDeduplicator {
         }
       }
 
-      final nearKey = normalizeNear(c.text);
+      final nearKey = normalizeNear(comparison);
 
       // Layer 2a / Layer 3a: Normalized near-exact match (O(1)).
       Map<String, _DedupCluster>? nearClusters;
@@ -290,20 +319,7 @@ abstract final class DanmakuDeduplicator {
             if (probed++ >= 8) break;
             final bucket = modeIndex[bg];
             if (bucket == null || bucket.isEmpty) continue;
-            var expired = 0;
-            while (expired < bucket.length &&
-                c.timestamp - bucket[expired].rep.timestamp > maxWindow) {
-              expired++;
-            }
-            if (expired == bucket.length) {
-              bucket.clear();
-              continue;
-            }
-            if (expired > 0) {
-              bucket.removeRange(0, expired);
-            }
-            for (var bIdx = 0; bIdx < bucket.length; bIdx++) {
-              final candidate = bucket[bIdx];
+            for (final candidate in bucket) {
               if (candidate.lastVisited == visitStamp) continue;
               candidate.lastVisited = visitStamp;
 
@@ -359,17 +375,18 @@ abstract final class DanmakuDeduplicator {
         totalBigrams: nearLen > 1 ? nearLen - 1 : 0,
       );
       output.add(c);
+      active.add((exactKey, cluster));
       exactClusters[exactKey] = cluster;
       if (nearClusters != null) {
         nearClusters[nearKey] = cluster;
       }
       if (bigrams != null && bigrams.isNotEmpty) {
-        final modeIndex =
-            fuzzyByMode[modeIdx] ??= <int, List<_DedupCluster>>{};
+        final modeIndex = fuzzyByMode[modeIdx] ??=
+            <int, Queue<_DedupCluster>>{};
         var inserted = 0;
         for (final bg in bigrams.keys) {
           if (inserted++ >= 8) break;
-          modeIndex.putIfAbsent(bg, () => <_DedupCluster>[]).add(cluster);
+          modeIndex.putIfAbsent(bg, () => Queue<_DedupCluster>()).add(cluster);
         }
       }
     }

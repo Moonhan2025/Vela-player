@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:meta/meta.dart';
@@ -199,4 +200,25 @@ abstract interface class OfflineDanmakuArchiveManagement
   });
 
   Future<void> clearAll({Set<String> protectedSha256 = const <String>{}});
+}
+
+/// Storage capability retained by lazy adapters. File implementations check
+/// both compressed and expanded sizes before returning the decoded body.
+abstract interface class BoundedOfflineDanmakuArchive
+    implements OfflineDanmakuArchive {
+  FutureOr<bool> isWithinCommentBatchLimits(Iterable<String> commentTexts);
+  Future<Uint8List?> readDecompressed(OfflineDanmakuIndexEntry entry);
+  Future<OfflineDanmakuIndexEntry> writeCompressed({
+    required DanmakuBindingKey episode,
+    required String sourceId,
+    required Uint8List rawBody,
+    required DateTime archivedAt,
+    int bodyVersion = 1,
+    OfflineDanmakuBodyEncoding encoding = OfflineDanmakuBodyEncoding.gzip,
+    DateTime? lastAccessedAt,
+    DateTime? validatedAt,
+    int commentCount = 0,
+    String providerKey = '',
+    String bindingFingerprint = '',
+  });
 }

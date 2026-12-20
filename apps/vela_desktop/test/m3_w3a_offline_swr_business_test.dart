@@ -309,213 +309,224 @@ void main() {
       );
     });
 
-    test('stale complete archive with idle sidecar still publishes locally with 0 wakeups/HTTP', () async {
-      final harness = _SidecarHarness();
-      final staleTime = harness.clock.now.subtract(const Duration(days: 10));
-      final seeded = await seedCompressedArchive(
-        key: bindingKey,
-        sourceId: 'danmu_api',
-        comments: sampleComments('stale-idle', count: 4),
-        archivedAt: staleTime,
-        validatedAt: staleTime,
-        lastAccessedAt: staleTime,
+    for (final route in ['local', 'stream']) {
+      final media = route == 'local' ? testItem : const MediaItem(
+        id: epKey,
+        providerId: 'stream',
+        kind: MediaSourceKind.communityExtension,
+        displayTitle: 'Frieren',
+        locator: 'vela-stream://series/01',
+        episodeIdentity: testIdentity,
       );
+      test('$route stale complete archive with idle sidecar still publishes locally with 0 wakeups/HTTP', () async {
+        final harness = _SidecarHarness();
+        final staleTime = harness.clock.now.subtract(const Duration(days: 10));
+        final seeded = await seedCompressedArchive(
+          key: bindingKey,
+          sourceId: 'danmu_api',
+          comments: sampleComments('stale-idle', count: 4),
+          archivedAt: staleTime,
+          validatedAt: staleTime,
+          lastAccessedAt: staleTime,
+        );
 
-      final pipeline = VelaDanmakuPipeline(
-        userDanmakuDir: p.join(tempDir.path, 'user_danmaku'),
-        sidecarClient: harness.client,
-        offlineArchive: archive,
-        clock: () => harness.clock.now,
-      );
-      final coordinator = _buildCoordinator(
-        pipeline: pipeline,
-        item: testItem,
-        identity: testIdentity,
-        tempDir: tempDir,
-      );
-      addTearDown(() async {
-        coordinator.dispose();
-        await pipeline.dispose();
+        final pipeline = VelaDanmakuPipeline(
+          userDanmakuDir: p.join(tempDir.path, 'user_danmaku'),
+          sidecarClient: harness.client,
+          offlineArchive: archive,
+          clock: () => harness.clock.now,
+        );
+        final coordinator = _buildCoordinator(
+          pipeline: pipeline,
+          item: media,
+          identity: testIdentity,
+          tempDir: tempDir,
+        );
+        addTearDown(() async {
+          coordinator.dispose();
+          await pipeline.dispose();
+        });
+
+        coordinator.attach();
+        coordinator.loadForCurrent(media, 1);
+        await waitUntil(() => pipeline.totalMergedCount == 4);
+        await pumpEventQueue(times: 5);
+
+        expect(
+          pipeline.lastRestoreDecision?.status,
+          OfflineArchiveRestoreStatus.staleComplete,
+        );
+        expect(pipeline.firstScreenRemoteRequestCount, 0);
+        expect(pipeline.opportunisticRefreshCount, 0);
+        expect(harness.startCount, 0);
+        expect(harness.probeCount, 0);
+        expect(harness.httpRequests, isEmpty);
+
+        final updated = (await archive.list(bindingKey)).single;
+        expect(updated.validatedAt?.toUtc(), seeded.validatedAt?.toUtc());
+        expect(updated.lastAccessedAt!.isAfter(seeded.lastAccessedAt!), isTrue);
       });
 
-      coordinator.attach();
-      coordinator.loadForCurrent(testItem, 1);
-      await waitUntil(() => pipeline.totalMergedCount == 4);
-      await pumpEventQueue(times: 5);
+      test('$route stale complete archive with running managed sidecar runs opportunistic SWR (separate counter) and upgrades raw -> gzip', () async {
+        final harness = _SidecarHarness(
+          onRequest: (req) {
+            if (req.url.path.contains('/comment/')) {
+              return http.Response(
+                jsonEncode([
+                  {'timestampMs': 3000, 'text': 'Fresh from SWR 1'},
+                  {'timestampMs': 6000, 'text': 'Fresh from SWR 2'},
+                ]),
+                200,
+              );
+            }
+            return http.Response('{"animes":[]}', 200);
+          },
+        );
 
-      expect(
-        pipeline.lastRestoreDecision?.status,
-        OfflineArchiveRestoreStatus.staleComplete,
-      );
-      expect(pipeline.firstScreenRemoteRequestCount, 0);
-      expect(pipeline.opportunisticRefreshCount, 0);
-      expect(harness.startCount, 0);
-      expect(harness.probeCount, 0);
-      expect(harness.httpRequests, isEmpty);
+        final staleTime = harness.clock.now.subtract(const Duration(days: 10));
+        await seedRawArchive(
+          key: bindingKey,
+          sourceId: 'danmu_api',
+          comments: sampleComments('legacy-raw', count: 3),
+          archivedAt: staleTime,
+          validatedAt: staleTime,
+        );
 
-      final updated = (await archive.list(bindingKey)).single;
-      expect(updated.validatedAt?.toUtc(), seeded.validatedAt?.toUtc());
-      expect(updated.lastAccessedAt!.isAfter(seeded.lastAccessedAt!), isTrue);
-    });
+        final pipeline = VelaDanmakuPipeline(
+          userDanmakuDir: p.join(tempDir.path, 'user_danmaku'),
+          sidecarClient: harness.client,
+          offlineArchive: archive,
+          clock: () => harness.clock.now,
+        );
+        final store = DiskDanmakuBindingStore(
+          filePath: p.join(tempDir.path, 'bindings.json'),
+        );
+        await store.load();
+        await store.put(
+          DanmakuEpisodeBinding(
+            mediaCanonicalId: seriesId,
+            episodeKey: epKey,
+            episodeId: 1001,
+            label: 'Ep1',
+            serverUrl: 'http://sidecar.test',
+            serverLabel: 'default',
+            updatedAt: staleTime,
+          ),
+        );
+        final coordinator = _buildCoordinator(
+          pipeline: pipeline,
+          item: media,
+          identity: testIdentity,
+          tempDir: tempDir,
+          bindingCache: store,
+        );
+        addTearDown(() async {
+          coordinator.dispose();
+          await pipeline.dispose();
+        });
 
-    test('stale complete archive with running managed sidecar runs opportunistic SWR (separate counter) and upgrades raw -> gzip', () async {
-      final harness = _SidecarHarness(
-        onRequest: (req) {
-          if (req.url.path.contains('/comment/')) {
-            return http.Response(
-              jsonEncode([
-                {'timestampMs': 3000, 'text': 'Fresh from SWR 1'},
-                {'timestampMs': 6000, 'text': 'Fresh from SWR 2'},
-              ]),
-              200,
-            );
-          }
-          return http.Response('{"animes":[]}', 200);
-        },
-      );
+        // Bring managed sidecar up for a genuine explicit user action beforehand.
+        await pipeline.updatePlaybackActivity(
+          mediaActive: true,
+          danmakuEnabled: true,
+        );
+        expect(await pipeline.ensureSidecarAvailable(), isTrue);
+        expect(harness.client.isManagedRunning, isTrue);
+        final startsBeforeRewatch = harness.startCount;
+        final probesBeforeRewatch = harness.probeCount;
+        harness.httpRequests.clear();
 
-      final staleTime = harness.clock.now.subtract(const Duration(days: 10));
-      await seedRawArchive(
-        key: bindingKey,
-        sourceId: 'danmu_api',
-        comments: sampleComments('legacy-raw', count: 3),
-        archivedAt: staleTime,
-        validatedAt: staleTime,
-      );
+        coordinator.attach();
+        coordinator.loadForCurrent(media, 1);
 
-      final pipeline = VelaDanmakuPipeline(
-        userDanmakuDir: p.join(tempDir.path, 'user_danmaku'),
-        sidecarClient: harness.client,
-        offlineArchive: archive,
-        clock: () => harness.clock.now,
-      );
-      final store = DiskDanmakuBindingStore(
-        filePath: p.join(tempDir.path, 'bindings.json'),
-      );
-      await store.load();
-      await store.put(
-        DanmakuEpisodeBinding(
-          mediaCanonicalId: seriesId,
-          episodeKey: epKey,
-          episodeId: 1001,
-          label: 'Ep1',
-          serverUrl: 'http://sidecar.test',
-          serverLabel: 'default',
-          updatedAt: staleTime,
-        ),
-      );
-      final coordinator = _buildCoordinator(
-        pipeline: pipeline,
-        item: testItem,
-        identity: testIdentity,
-        tempDir: tempDir,
-        bindingCache: store,
-      );
-      addTearDown(() async {
-        coordinator.dispose();
-        await pipeline.dispose();
-      });
+        // Background opportunistic refresh should finish and upgrade raw -> gzip.
+        await waitUntil(() async {
+          if (pipeline.opportunisticRefreshCount < 1) return false;
+          final entries = await archive.list(bindingKey);
+          return entries.any(
+            (e) =>
+                e.sourceId == 'danmu_api' &&
+                e.encoding == OfflineDanmakuBodyEncoding.gzip &&
+                e.commentCount == 2,
+          );
+        });
+        await pumpEventQueue(times: 5);
 
-      // Bring managed sidecar up for a genuine explicit user action beforehand.
-      await pipeline.updatePlaybackActivity(
-        mediaActive: true,
-        danmakuEnabled: true,
-      );
-      expect(await pipeline.ensureSidecarAvailable(), isTrue);
-      expect(harness.client.isManagedRunning, isTrue);
-      final startsBeforeRewatch = harness.startCount;
-      final probesBeforeRewatch = harness.probeCount;
-      harness.httpRequests.clear();
+        expect(harness.startCount, startsBeforeRewatch);
+        expect(harness.probeCount, probesBeforeRewatch);
+        expect(pipeline.firstScreenRemoteRequestCount, 0);
+        expect(pipeline.opportunisticRefreshCount, 1);
+        expect(pipeline.totalMergedCount, 2);
 
-      coordinator.attach();
-      coordinator.loadForCurrent(testItem, 1);
-
-      // Background opportunistic refresh should finish and upgrade raw -> gzip.
-      await waitUntil(() async {
-        if (pipeline.opportunisticRefreshCount < 1) return false;
-        final entries = await archive.list(bindingKey);
-        return entries.any(
-          (e) =>
-              e.sourceId == 'danmu_api' &&
-              e.encoding == OfflineDanmakuBodyEncoding.gzip &&
-              e.commentCount == 2,
+        final upgraded = (await archive.list(bindingKey)).single;
+        expect(upgraded.encoding, OfflineDanmakuBodyEncoding.gzip);
+        expect(
+          upgraded.validatedAt!.toUtc(),
+          harness.clock.now.toUtc(),
         );
       });
-      await pumpEventQueue(times: 5);
 
-      expect(harness.startCount, startsBeforeRewatch);
-      expect(harness.probeCount, probesBeforeRewatch);
-      expect(pipeline.firstScreenRemoteRequestCount, 0);
-      expect(pipeline.opportunisticRefreshCount, 1);
-      expect(pipeline.totalMergedCount, 2);
+      test('$route partial hit restores cached source first and fetches only missing enabled source', () async {
+        final harness = _SidecarHarness();
+        final t0 = harness.clock.now.subtract(const Duration(hours: 1));
+        await seedCompressedArchive(
+          key: bindingKey,
+          sourceId: 'danmu_api',
+          comments: sampleComments('cached-main', count: 2),
+          archivedAt: t0,
+        );
+        final fetchedSources = <String>[];
 
-      final upgraded = (await archive.list(bindingKey)).single;
-      expect(upgraded.encoding, OfflineDanmakuBodyEncoding.gzip);
-      expect(
-        upgraded.validatedAt!.toUtc(),
-        harness.clock.now.toUtc(),
-      );
-    });
+        final pipeline = VelaDanmakuPipeline(
+          userDanmakuDir: p.join(tempDir.path, 'user_danmaku'),
+          sidecarClient: harness.client,
+          offlineArchive: archive,
+          clock: () => harness.clock.now,
+          expectedExternalSourceIdsProvider: () => const ['danmu_api', 'extra_src'],
+          externalSourceFetcher: (
+            sourceId, {
+            required String episodeKey,
+            required String mediaCanonicalId,
+            Duration? timeoutOverride,
+          }) async {
+            fetchedSources.add(sourceId);
+            return DanmuMatchFetchResult(
+              comments: sampleComments('fetched-extra', count: 4, sourceId: sourceId),
+              label: 'Extra Source',
+              serverUrl: 'http://extra.test',
+              serverLabel: 'extra',
+              episodeId: 2002,
+            );
+          },
+        );
+        final coordinator = _buildCoordinator(
+          pipeline: pipeline,
+          item: media,
+          identity: testIdentity,
+          tempDir: tempDir,
+        );
+        addTearDown(() async {
+          coordinator.dispose();
+          await pipeline.dispose();
+        });
 
-    test('partial hit restores cached source first and fetches only missing enabled source', () async {
-      final harness = _SidecarHarness();
-      final t0 = harness.clock.now.subtract(const Duration(hours: 1));
-      await seedCompressedArchive(
-        key: bindingKey,
-        sourceId: 'danmu_api',
-        comments: sampleComments('cached-main', count: 2),
-        archivedAt: t0,
-      );
-      final fetchedSources = <String>[];
+        coordinator.attach();
+        coordinator.loadForCurrent(media, 1);
+        await waitUntil(() => pipeline.totalMergedCount == 6);
+        await waitUntil(() async => (await archive.list(bindingKey)).length == 2);
+        await pumpEventQueue(times: 5);
 
-      final pipeline = VelaDanmakuPipeline(
-        userDanmakuDir: p.join(tempDir.path, 'user_danmaku'),
-        sidecarClient: harness.client,
-        offlineArchive: archive,
-        clock: () => harness.clock.now,
-        expectedExternalSourceIdsProvider: () => const ['danmu_api', 'extra_src'],
-        externalSourceFetcher: (
-          sourceId, {
-          required String episodeKey,
-          required String mediaCanonicalId,
-          Duration? timeoutOverride,
-        }) async {
-          fetchedSources.add(sourceId);
-          return DanmuMatchFetchResult(
-            comments: sampleComments('fetched-extra', count: 4, sourceId: sourceId),
-            label: 'Extra Source',
-            serverUrl: 'http://extra.test',
-            serverLabel: 'extra',
-            episodeId: 2002,
-          );
-        },
-      );
-      final coordinator = _buildCoordinator(
-        pipeline: pipeline,
-        item: testItem,
-        identity: testIdentity,
-        tempDir: tempDir,
-      );
-      addTearDown(() async {
-        coordinator.dispose();
-        await pipeline.dispose();
+        expect(
+          pipeline.lastRestoreDecision?.status,
+          OfflineArchiveRestoreStatus.partial,
+        );
+        expect(fetchedSources, ['extra_src']);
+        expect(pipeline.firstScreenRemoteRequestCount, 1);
+        // Cached main source was never re-fetched.
+        expect(harness.httpRequests, isEmpty);
       });
 
-      coordinator.attach();
-      coordinator.loadForCurrent(testItem, 1);
-      await waitUntil(() => pipeline.totalMergedCount == 6);
-      await waitUntil(() async => (await archive.list(bindingKey)).length == 2);
-      await pumpEventQueue(times: 5);
-
-      expect(
-        pipeline.lastRestoreDecision?.status,
-        OfflineArchiveRestoreStatus.partial,
-      );
-      expect(fetchedSources, ['extra_src']);
-      expect(pipeline.firstScreenRemoteRequestCount, 1);
-      // Cached main source was never re-fetched.
-      expect(harness.httpRequests, isEmpty);
-    });
+    }
 
     test('corrupted archive body is safely ignored without crashing and falls back cleanly', () async {
       final harness = _SidecarHarness();

@@ -14,6 +14,95 @@ class DanmuSearchService {
 
   static final _extra = DanmuSearchTerms.extraEpisode;
 
+  /// Require exact work, explicit type, consistent ordinal and one result.
+  Future<DanmuEpisodeCandidate?> resolveSpecial({
+    required int generation,
+    required List<DanmuServer> targets,
+    required String kind,
+    required int number,
+    required String title,
+    required DateTime startedAt,
+    required Duration deadline,
+    required bool Function() active,
+  }) async {
+    String base(String name) =>
+        DanmuSearchTerms.cleanProviderTitle(name)
+            .replaceAll(DanmuSearchTerms.specialToken, '')
+            .trim()
+            .toLowerCase();
+    final query = base(title);
+    if (query.isEmpty) return null;
+    DanmuEpisodeCandidate? hit;
+    for (final server in targets) {
+      final budget = _policy.remainingBudget(
+        startedAt,
+        deadline,
+        _policy.searchRequestTimeout,
+      );
+      if (!active() || budget <= Duration.zero) return null;
+      final result = await _policy.guarded(
+        generation,
+        server,
+        budget,
+        (timeout) => _transport.searchAnimeOn(server, query, timeout: timeout),
+      );
+      if (result.value == null) return null;
+      for (final anime in result.value!) {
+        if (base(anime.animeTitle) != query) continue;
+        final catalogue = '${anime.animeTitle} ${anime.typeDescription}';
+        if (DanmuSearchTerms.special.hasMatch(catalogue) &&
+            DanmuSearchTerms.specialKind(catalogue) != kind) {
+          continue;
+        }
+        final left = _policy.remainingBudget(
+          startedAt,
+          deadline,
+          _policy.episodeRequestTimeout,
+        );
+        if (!active() || left <= Duration.zero) return null;
+        final episodes = await _policy.guarded(
+          generation,
+          server,
+          left,
+          (timeout) => _transport.fetchEpisodesOn(
+            server,
+            anime.bangumiId,
+            timeout: timeout,
+          ),
+        );
+        if (episodes.value == null) return null;
+        for (final episode in episodes.value!) {
+          final label = episode.episodeTitle;
+          if (DanmuSearchTerms.specialKind('$catalogue $label') != kind) {
+            continue;
+          }
+          final explicit = DanmuSearchTerms.specialToken
+              .allMatches(label)
+              .map((m) => int.tryParse(m[2] ?? ''))
+              .nonNulls
+              .toSet();
+          final evidence = DanmuSearchTerms.episodeEvidence(label);
+          if (evidence.conflict) continue;
+          if (evidence.number != null) explicit.add(evidence.number!);
+          if (episode.parsedEpisodeNumber != null) {
+            explicit.add(episode.parsedEpisodeNumber!);
+          }
+          if (explicit.length != 1 || explicit.single != number) continue;
+          if (hit != null &&
+              (hit.server != server || hit.episodeId != episode.episodeId)) {
+            return null;
+          }
+          hit = DanmuEpisodeCandidate(
+            server: server,
+            episodeId: episode.episodeId,
+            label: '${anime.animeTitle} · $label',
+          );
+        }
+      }
+    }
+    return hit;
+  }
+
   Future<List<DanmuEpisodeCandidate>> resolveViaSearch({
     required int generation,
     required List<String> titles,
@@ -23,6 +112,7 @@ class DanmuSearchService {
     int? movieYear,
     int? requestedYear,
     void Function(String)? observeRelease,
+    DanmuSearchContext? context,
     int? requiredLocalOrdinal,
     int? expectedSeason,
     required int episodeNumber,
@@ -330,7 +420,14 @@ class DanmuSearchService {
       for (var i = 0; i < pool.length; i++)
         i: DanmuSearchTerms.seasonOf(pool[i].anime.animeTitle),
     };
-    final absolute = split == null && expectedSeason == null && !singleMovie;
+    final dual =
+        context?.absolute == episodeNumber &&
+        context?.seasonEpisode != null &&
+        requiredLocalOrdinal != null &&
+        context?.seasonEpisode == requiredLocalOrdinal &&
+        expectedSeason != null;
+    final absolute =
+        split == null && (expectedSeason == null || dual) && !singleMovie;
     final seasonRuns = <int, Set<int>>{};
     final parts = <int, Map<int, Set<int>>>{};
     final partBefore = <(int, int), int>{};
@@ -505,14 +602,32 @@ class DanmuSearchService {
         if (!named && !(season == 1 && name == localized)) continue;
       }
       final part = DanmuSearchTerms.edition(rawName).part;
+      if (context?.part != null && context!.part != part) continue;
       final partOffset = part == null ? 0 : partBefore[(season, part)];
       final offset = absolute && cumulativeBefore[season] != null && partOffset != null
           ? cumulativeBefore[season]! + partOffset
           : null;
       // An explicit season already gives a season-local episode number.
       // Only an unqualified absolute number can span different seasons.
-      final seasonLocal = absolute
-          ? offset == null ? 0 : episodeNumber - offset
+      final predecessorConflict = seasonRuns.entries.any(
+        (run) => run.key < season && run.value.length > 1,
+      );
+      final verifiedOffset =
+          dual &&
+          !predecessorConflict &&
+          season == expectedSeason &&
+          (offset != null
+              ? episodeNumber - offset == requiredLocalOrdinal
+              : context?.complete == true);
+      if (dual && (predecessorConflict || offset != null && !verifiedOffset)) {
+        continue;
+      }
+      final seasonLocal = verifiedOffset
+          ? requiredLocalOrdinal
+          : absolute
+          ? offset == null
+                ? 0
+                : episodeNumber - offset
           : prior > 0 && episodeNumber > prior
               ? episodeNumber - prior
               : episodeNumber;
@@ -524,9 +639,16 @@ class DanmuSearchService {
       final localRun = absolute &&
           (offset != null ? offset > 0 : (laterPart || season > 1) && !sameName) &&
           episodes.any((item) => item.parsedEpisodeNumber == 1);
-      if (!localRun) {
+      if (!localRun && !verifiedOffset) {
         for (final ep in episodes) {
           if (ep.matchesOrdinal(episodeNumber)) {
+            if (dual &&
+                episodes
+                        .where((item) => item.matchesOrdinal(episodeNumber))
+                        .length !=
+                    1) {
+              break;
+            }
             direct = ep;
             break;
           }
@@ -550,6 +672,13 @@ class DanmuSearchService {
       if (seasonLocal >= 1 && direct == null) {
         for (final ep in episodes) {
           if (ep.matchesOrdinal(seasonLocal)) {
+            if (dual &&
+                episodes
+                        .where((item) => item.matchesOrdinal(seasonLocal))
+                        .length !=
+                    1) {
+              break;
+            }
             local = ep;
             break;
           }
@@ -561,8 +690,10 @@ class DanmuSearchService {
         // either a verified earlier run or a unique absolute episode label.
         if (requiredLocalOrdinal != null &&
             (ep.parsedEpisodeNumber != requiredLocalOrdinal ||
-                !(uniqueLabel && laterPart ||
-                    prior > 0 && episodeNumber - prior == requiredLocalOrdinal))) {
+                !(verifiedOffset ||
+                    uniqueLabel && (laterPart || dual) ||
+                    prior > 0 &&
+                        episodeNumber - prior == requiredLocalOrdinal))) {
           continue;
         }
         final key = '${pool[i].server.url}|${ep.episodeId}';

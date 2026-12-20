@@ -284,17 +284,18 @@ class DanmuApiTransport {
     return list;
   }
 
+  // Keep provider text intact for original-script display. Comparison and
+  // presentation conversions run independently in the timeline worker.
   Future<List<DanmakuComment>> fetchCommentsOn(
     DanmuServer server,
     int episodeId, {
     required String sourceId,
     required Duration timeout,
-  }) =>
-      _request(
-        '${_endpoint(server.url)}/api/v2/comment/$episodeId?withRelated=true&chConvert=1',
-        timeout,
-        (data) => DanmakuParser.parseJson(data, sourceId: sourceId),
-      );
+  }) => _request(
+    '${_endpoint(server.url)}/api/v2/comment/$episodeId?withRelated=true&chConvert=0',
+    timeout,
+    (data) => DanmakuParser.parseJson(data, sourceId: sourceId),
+  );
 
   /// Fetches danmaku for an already-validated public HTTPS [validatedUrl] via
   /// `GET /api/v2/comment?url=...&format=json`.

@@ -80,6 +80,24 @@ class _Client extends DanmuApiSidecarClient {
   _Client() : super(baseEndpoint: 'https://default.example');
   int ensures = 0;
   int matches = 0;
+  int emptyMatches = 0;
+  int? seriesNumber;
+  final boundRequests = <(int, String?)>[];
+
+  @override
+  Future<DanmuMatchFetchResult?> fetchEpisodeByBangumiId({
+    required String sourceId,
+    required int bangumiId,
+    required int episodeNumber,
+    String? bangumiTitle,
+    String? serverUrl,
+    String? serverLabel,
+    Duration? deadlineOverride,
+  }) async {
+    seriesNumber = episodeNumber;
+    return result(900 + episodeNumber);
+  }
+
   int supplements = 0;
   int boundCalls = 0;
   bool empty = false;
@@ -106,6 +124,7 @@ class _Client extends DanmuApiSidecarClient {
     String? server,
     Duration? timeoutOverride,
   }) async {
+    boundRequests.add((episodeId, server));
     boundCalls++;
     if (fail) throw TimeoutException('bound');
     return empty || limited ? [] : _comments(20);
@@ -134,6 +153,7 @@ class _Client extends DanmuApiSidecarClient {
     Duration? deadlineOverride,
   }) async {
     matches++;
+    if (matches <= emptyMatches) return null;
     title = fallbackTitle;
     if (!matching.isCompleted) matching.complete();
     if (recovery != null) return recovery!.future;
@@ -221,17 +241,23 @@ void main() {
         autoLoad: DanmakuAutoLoadCoordinator(
           bindingCache: cache,
           budgets: const DanmakuLoadBudgetConfig(
+            sidecarReadyBudget: Duration(milliseconds: 150),
             totalRemoteBudget: Duration(milliseconds: 150),
           ),
         ),
         readSession: () => (
           generation: generation,
           item: item,
-          identity: MediaEpisodeIdentity(
-            series: const MediaIdentity(canonicalId: 'series', title: 'Raw'),
-            episodeKey: 'ep$generation',
-            episodeIndex: generation,
-          ),
+          identity:
+              item.episodeIdentity ??
+              MediaEpisodeIdentity(
+                series: const MediaIdentity(
+                  canonicalId: 'series',
+                  title: 'Raw',
+                ),
+                episodeKey: 'ep$generation',
+                episodeIndex: generation,
+              ),
           playback: playback,
           visible: true,
         ),
@@ -270,6 +296,135 @@ void main() {
       await session.retryWithDisplayInfo(info: info, rawPath: item.locator);
       await pumpEventQueue();
     }
+
+    MediaItem online(int number, {bool special = false}) => MediaItem(
+      id: 'ep$number',
+      providerId: 'stream',
+      kind: MediaSourceKind.communityExtension,
+      locator: 'vela-stream://series/$number',
+      displayTitle: 'Orbit',
+      metadata: {
+        'seasonNumber': '2',
+        'seasonEpisodeNumber': '${number - 25}',
+        if (special) 'nonMain': 'true',
+      },
+      episodeIdentity: MediaEpisodeIdentity(
+        series: const MediaIdentity(canonicalId: 'series', title: 'Orbit'),
+        episodeNumber: number,
+        episodeIndex: number,
+        episodeKey: 'ep$number',
+        episodeTitle: special ? 'OVA 1' : '第$number话',
+      ),
+    );
+
+    test('D10 only confirms local saves after a successful write', () async {
+      session.loadForCurrent(item, generation);
+      await settle();
+      await session.sendDanmaku(text: 'saved');
+      expect(toasts.last, '已保存到本地');
+      final file = File(item.locator).parent.listSync().whereType<File>().single;
+      final original = await file.readAsString();
+      await Directory('${file.path}.tmp').create();
+      toasts.clear();
+      await session.sendDanmaku(text: 'unsaved');
+      expect(toasts, ['弹幕保存失败，请重试']);
+      expect(await file.readAsString(), original);
+      expect(pipeline.mergedComments.where((c) => c.isSelf).single.text, 'saved');
+    });
+
+    test('manual 26 to 1 carries to 27 but not OVA', () async {
+      item = online(26);
+      expect(
+        await session.bindDanmakuEpisode(
+          episodeId: 77,
+          label: '第1话',
+          serverUrl: 'https://bound.example',
+          bangumiId: 91,
+          providerEpisodeNumber: 1,
+        ),
+        isTrue,
+      );
+      await pumpEventQueue();
+      expect(cache.getSeries('series')?.episodeOffset, -25);
+      session.cancelLoad();
+      item = online(27);
+      session.loadForCurrent(item, ++generation);
+      await settle();
+      expect(client.seriesNumber, 2);
+      session.cancelLoad();
+      client.seriesNumber = null;
+      item = online(28, special: true);
+      session.loadForCurrent(item, ++generation);
+      await settle();
+      expect(client.seriesNumber, isNull);
+    });
+
+    test('empty speculative match is retried by formal stream load', () async {
+      item = online(26);
+      client.emptyMatches = 1;
+      session.preloadStream(item, () => true);
+      session.loadForCurrent(item, generation);
+      await client.matching.future.timeout(const Duration(seconds: 2));
+      await pumpEventQueue();
+      expect(client.matches, 2);
+      expect(pipeline.lastMatchedEpisodeId, 102);
+    });
+
+    test('late stream display metadata can rescue once', () async {
+      item = online(26);
+      client.emptyMatches = 3;
+      session.loadForCurrent(item, generation);
+      await settle();
+      await settle();
+      expect(client.matches, 2);
+    });
+
+    test(
+      'manual cold timeout only retries the original endpoint and id',
+      () async {
+        await seed();
+        client.recovery = Completer();
+        session.loadForCurrent(item, generation);
+        await Future<void>.delayed(const Duration(milliseconds: 230));
+        client.coldStart.complete(true);
+        await pumpEventQueue();
+        expect(client.boundRequests, [(77, 'https://bound.example')]);
+        expect(client.matches, 0);
+        expect(pipeline.lastMatchedEpisodeId, 77);
+        expect(cache.get(key)?.isManual, isTrue);
+      },
+    );
+
+    test('turning comments back on reacquires a missing pool', () async {
+      session.toggleDanmakuVisible();
+      session.loadForCurrent(item, generation);
+      await settle();
+      expect(client.matches, 0);
+      session.toggleDanmakuVisible();
+      await client.matching.future.timeout(const Duration(seconds: 2));
+      await pumpEventQueue();
+      expect(client.matches, 1);
+      expect(generation, 1);
+    });
+
+    test(
+      'refresh distinguishes additions, current pool and fallback',
+      () async {
+        await seed();
+        final added = await session.refreshCurrentDanmaku();
+        expect(added.addedEffectiveCount, 20);
+        expect(added.isLatest, isFalse);
+        final current = await session.refreshCurrentDanmaku();
+        expect(current.isLatest, isTrue);
+        expect(current.lastUpdatedAt, isNotNull);
+        client.empty = true;
+        final failed = await session.refreshCurrentDanmaku();
+        expect(failed.usedFallback, isTrue);
+        expect(failed.failed, isTrue);
+        expect(failed.isLatest, isFalse);
+        expect(failed.lastUpdatedAt, current.lastUpdatedAt);
+      },
+    );
 
     for (final mode in ['empty', 'throw', '429']) {
       test(
@@ -359,7 +514,8 @@ void main() {
       expect(await bind(), isFalse);
       expect(cache.get(key)?.isManual, isFalse);
       expect(pipeline.lastMatchedEpisodeId, 101);
-      expect(cache.exportAllSeries().single.bangumiId, 88);
+      // The stub returns an unscored pool, so only the episode may be cached.
+      expect(cache.exportAllSeries(), isEmpty);
     });
 
     test('disabled sidecar is not woken on display info retry', () async {

@@ -9,7 +9,7 @@ import 'package:vela_core/vela_core.dart';
 import 'sqlite_library_repository.dart';
 
 final class FileOfflineDanmakuArchive
-    implements OfflineDanmakuArchiveManagement {
+    implements OfflineDanmakuArchiveManagement, BoundedOfflineDanmakuArchive {
   FileOfflineDanmakuArchive(
     this._repository, {
     this.maxCompressedBodyBytes = defaultMaxCompressedBodyBytes,
@@ -94,6 +94,7 @@ final class FileOfflineDanmakuArchive
 
   /// Validates comment batch count and per-comment length limits before
   /// encoding an offline danmaku body.
+  @override
   bool isWithinCommentBatchLimits(Iterable<String> commentTexts) {
     var count = 0;
     for (final text in commentTexts) {
@@ -128,6 +129,7 @@ final class FileOfflineDanmakuArchive
   /// Reads an archived body, verifying on-disk length & SHA-256 and safely
   /// decoding [OfflineDanmakuBodyEncoding.gzip] with a strict decompressed byte
   /// cap. Returns `null` if missing, corrupted, truncated, or over limit.
+  @override
   Future<Uint8List?> readDecompressed(OfflineDanmakuIndexEntry entry) async {
     final diskBytes = await read(entry);
     if (diskBytes == null) return null;
@@ -197,6 +199,7 @@ final class FileOfflineDanmakuArchive
   /// Encodes [rawBody] using [encoding] (defaulting to gzip), computes SHA-256
   /// and byteCount over the actual on-disk bytes, and atomically persists both
   /// the content-addressed body and SQLite index metadata.
+  @override
   Future<OfflineDanmakuIndexEntry> writeCompressed({
     required DanmakuBindingKey episode,
     required String sourceId,

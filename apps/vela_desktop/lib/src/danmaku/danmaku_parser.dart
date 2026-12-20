@@ -253,6 +253,7 @@ abstract final class DanmakuParser {
     List<DanmakuComment> comments, {
     required Duration duration,
     int segments = 120,
+    Map<String, int> burstCounts = const {},
   }) {
     if (segments <= 0 || comments.isEmpty) {
       return const <DanmakuDensityBucket>[];
@@ -262,12 +263,16 @@ abstract final class DanmakuParser {
         ? duration
         : comments.last.timestamp + const Duration(seconds: 10);
     final totalUs = math.max(1, effectiveDuration.inMicroseconds);
-    final counts = List<int>.filled(segments, 0);
+    final counts = List<double>.filled(segments, 0);
 
     for (final c in comments) {
+      if (c.timestamp.isNegative || c.timestamp >= effectiveDuration) continue;
       final rawIdx = (c.timestamp.inMicroseconds * segments) ~/ totalUs;
       final idx = rawIdx.clamp(0, segments - 1);
-      counts[idx]++;
+      final count = burstCounts[c.id] ?? 1;
+      counts[idx] += count <= 1
+          ? 1
+          : 1 + math.min(4, math.log(count) / math.ln2);
     }
 
     // Stage 0 light 3-tap smoothing so waves stay organic while keeping climax spikes sharp.
@@ -296,7 +301,7 @@ abstract final class DanmakuParser {
           bucketIndex: i,
           start: Duration(microseconds: startUs),
           end: Duration(microseconds: endUs),
-          count: counts[i],
+          count: counts[i].round(),
           normalizedIntensity: intensity,
         ),
       );

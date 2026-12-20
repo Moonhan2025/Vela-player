@@ -1,8 +1,55 @@
+import 'dart:collection';
+
 import 'package:vela_core/vela_core.dart';
+
+/// The sidecar facade forwards extraTitles unchanged. This read-only list
+/// carries local matching evidence without adding synthetic HTTP keywords.
+final class DanmuSearchContext extends UnmodifiableListView<String> {
+  DanmuSearchContext(
+    Iterable<String> names, {
+    this.absolute,
+    this.seasonEpisode,
+    this.season,
+    this.part,
+    this.complete = false,
+    this.nonMain = false,
+    this.episodeTitle = '',
+  }) : super(List<String>.unmodifiable(names));
+
+  final int? absolute;
+  final int? seasonEpisode;
+  final int? season;
+  final int? part;
+  final bool complete;
+  final bool nonMain;
+  final String episodeTitle;
+
+  int? mapped(DanmakuSeriesBinding binding, int number) => binding.mapEpisode(
+    number,
+    season: season,
+    part: part,
+    seasonEpisode: seasonEpisode,
+    nonMain: nonMain,
+  );
+}
 
 /// Pure title expansion and comparison for sidecar searches.
 abstract final class DanmuSearchTerms {
-  static const int _maxSearchKeywords = 4;
+  static const int _maxSearchKeywords = 6;
+
+  static final specialToken = RegExp(
+    r'(?<![a-z0-9])(ova|oad|sp|special)\s*0*(\d+)?(?![a-z0-9])',
+    caseSensitive: false,
+  );
+  static String? specialKind(String text) {
+    final kinds = specialToken
+        .allMatches(text)
+        .map(
+          (m) => m[1]!.toLowerCase() == 'special' ? 'sp' : m[1]!.toLowerCase(),
+        )
+        .toSet();
+    return kinds.length == 1 ? kinds.single : null;
+  }
 
   // Inspect the original catalogue fields before cleanProviderTitle drops
   // bracketed edition information. Unknown specials are left to manual search.
@@ -271,7 +318,11 @@ abstract final class DanmuSearchTerms {
     final seenKeywords = <String>{};
 
     bool addKeyword(List<String> target, String? raw) {
-      if (seenKeywords.length >= _maxSearchKeywords) return false;
+      if (seenKeywords.length >= _maxSearchKeywords ||
+          (identical(target, tier1) && tier1.length >= 4) ||
+          (identical(target, tier2) && tier2.length >= 2)) {
+        return false;
+      }
       final trimmed = (raw ?? '').trim();
       if (trimmed.isEmpty) return false;
       if (!seenKeywords.add(trimmed.toLowerCase())) return false;
@@ -299,6 +350,13 @@ abstract final class DanmuSearchTerms {
     if (primaryCandidates.isNotEmpty) {
       addKeyword(tier1, primaryCandidates.first);
     }
+    // Preserve native-script titles even after a long list of localized aliases.
+    final kana = RegExp(r'[\u3040-\u30ff]');
+    final latin = RegExp(r'^[a-zA-Z][a-zA-Z0-9 .:!?\-]+$');
+    final original = cleanExtraTitles.where(kana.hasMatch).firstOrNull;
+    addKeyword(tier1, original);
+    final romanized = cleanExtraTitles.where(latin.hasMatch).firstOrNull;
+    if (!latin.hasMatch(trimmedPrimary)) addKeyword(tier1, romanized);
     if (fileCandidates.isNotEmpty) {
       addKeyword(tier1, fileCandidates.first);
     }
@@ -310,6 +368,13 @@ abstract final class DanmuSearchTerms {
       addKeyword(tier1, latinSubtitleRoot(trimmedPrimary));
     }
 
+    addKeyword(tier2, original);
+    addKeyword(tier2, romanized);
+    if (extraTitles is DanmuSearchContext || original != null) {
+      for (final extra in cleanExtraTitles) {
+        addKeyword(tier2, extra);
+      }
+    }
     for (final candidate in primaryCandidates.skip(1)) {
       addKeyword(tier2, candidate);
     }
