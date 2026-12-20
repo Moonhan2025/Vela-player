@@ -27,6 +27,9 @@ import 'package:vela_core/vela_core.dart'
 
 import '../app/appearance_store.dart';
 import '../app/shortcut_coordinator.dart';
+import '../app/stream_session_binding.dart';
+import '../media/stream_source_probe_pool.dart';
+import 'workspace/work_source_probe_sheet.dart';
 import '../app/vela_player_controller.dart';
 import '../config/vela_profile_backup_service.dart';
 import '../danmaku/danmu_api_sidecar_client.dart';
@@ -199,6 +202,7 @@ class _VelaShellPageState extends State<VelaShellPage>
   bool _showControlCenterDiagnostics = false;
   bool _autoHideLockedBeforeQueue = false;
   String? _autoAdvancedCompletionKey;
+  String? _advancingKey;
   Rect? _lastScheduledRect;
   double? _lastScheduledDpr;
   bool? _lastScheduledVisible;
@@ -313,6 +317,7 @@ class _VelaShellPageState extends State<VelaShellPage>
     _lastShellGeneration = widget.controller.qaPlaybackGeneration;
     _isPausedNotifier.value = !widget.controller.playbackState.isPlaying;
     widget.controller.addListener(_onControllerChanged);
+    _bindNavigation(widget.controller);
     widget.controller.displayInfoListenable
         .addListener(_homeCovers.persistRecentTitle);
     widget.controller.skipSuggestionListenable
@@ -482,6 +487,9 @@ class _VelaShellPageState extends State<VelaShellPage>
       _prewarmedThumbLocator = null;
       previous.observeTelemetry(false);
       previous.removeListener(_onControllerChanged);
+      previous.playbackQueueCoordinator.onLogicalNavigation = null;
+      _bindNavigation(current);
+      _advancingKey = null;
       previous.displayInfoListenable.removeListener(_homeCovers.persistRecentTitle);
       previous.skipSuggestionListenable.removeListener(_onSkipSuggestionChanged);
       _unlistenForThumbnailChanges(previous);
@@ -550,6 +558,7 @@ class _VelaShellPageState extends State<VelaShellPage>
     _inlineInteractionSuppressed.dispose();
     _displayHdrState.dispose();
     widget.controller.removeListener(_onControllerChanged);
+    widget.controller.playbackQueueCoordinator.onLogicalNavigation = null;
     widget.controller.displayInfoListenable
         .removeListener(_homeCovers.persistRecentTitle);
     widget.controller.skipSuggestionListenable
@@ -789,6 +798,26 @@ class _VelaShellPageState extends State<VelaShellPage>
     if (mounted) setState(() {});
   }
 
+  void _bindNavigation(VelaPlayerController controller) {
+    controller.playbackQueueCoordinator.onLogicalNavigation =
+        controller.danmakuSessionCoordinator.cancelLoad;
+  }
+
+  Future<void> _advanceCompleted(VelaPlayerController controller, String key) async {
+    _advancingKey = key;
+    try {
+      await controller.playNextLocalEpisode(silent: true, respectSkipNonMainFeature: true);
+    } finally {
+      if (mounted && widget.controller == controller && _advancingKey == key) {
+        setState(() {
+          _advancingKey = null;
+          _autoAdvancedCompletionKey = key;
+        });
+        _syncPlaybackCursor();
+      }
+    }
+  }
+
   void _onControllerChanged() {
     final mediaVisible = widget.controller.mediaVisible;
     _mediaVisibleNotifier.value = mediaVisible;
@@ -896,20 +925,14 @@ class _VelaShellPageState extends State<VelaShellPage>
     final playbackStatus = widget.controller.playbackState.status;
     if (playbackStatus == PlaybackStatus.completed &&
         widget.controller.autoNextEnabled &&
-        widget.controller.hasNextLocalEpisode) {
-      final completionKey = widget.controller.playbackState.currentUri ??
-          widget.controller.currentItem?.locator ??
-          '';
-      if (_autoAdvancedCompletionKey != completionKey) {
-        _autoAdvancedCompletionKey = completionKey;
-        unawaited(widget.controller.playNextLocalEpisode(
-          silent: true,
-          respectSkipNonMainFeature: true,
-        ));
+        widget.controller.playbackEndState?.canAutoAdvance == true) {
+      final completionKey = '$generation:${widget.controller.playbackState.currentUri}';
+      if (_autoAdvancedCompletionKey != completionKey && _advancingKey != completionKey) {
+        unawaited(_advanceCompleted(widget.controller, completionKey));
       }
-    } else if (playbackStatus != PlaybackStatus.completed ||
-        !widget.controller.autoNextEnabled) {
+    } else if (playbackStatus != PlaybackStatus.completed || !widget.controller.autoNextEnabled) {
       _autoAdvancedCompletionKey = null;
+      _advancingKey = null;
     }
 
     final promptVersion = widget.controller.danmakuSearchPromptVersion;
@@ -1470,8 +1493,7 @@ class _VelaShellPageState extends State<VelaShellPage>
   bool _isPlaybackEndPageVisible(VelaPlayerController ctrl) {
     final endState = ctrl.playbackEndState;
     if (endState == null) return false;
-    final autoAdvance = ctrl.autoNextEnabled && endState.canAutoAdvance;
-    return !autoAdvance;
+    return !ctrl.autoNextEnabled || !endState.canAutoAdvance || _advancingKey == null;
   }
 
   void _syncPlaybackCursor({int? deviceId, bool forceRefresh = false}) {
@@ -2027,6 +2049,7 @@ class _VelaShellPageState extends State<VelaShellPage>
                         )
                       : const SizedBox.shrink(),
                 ),
+                _episodeFeedback(ctrl),
                 if (_commandPaletteOpen)
                   Positioned.fill(
                     child: CommandPaletteOverlay(
@@ -2160,13 +2183,183 @@ class _VelaShellPageState extends State<VelaShellPage>
     );
   }
 
+  Future<void> _chooseEpisodeSource(
+    VelaPlayerController ctrl,
+    StreamPlayIntent intent,
+    StreamPlayChapter chapter,
+  ) async {
+    final binding = ctrl.streamPlaybackSession.streamSessionBinding;
+    final attempt = binding.attempt;
+    await showDialog<void>(
+      context: context,
+      builder: (_) => WorkSourceProbeSheet(
+        workTitle: chapter.seriesTitle,
+        rules: intent.rules,
+        keywords: chapter.query.aliases,
+        probePool: const StreamSourceProbePool(),
+        onPlayItem: (choice) async {
+          bool current() =>
+              mounted &&
+              widget.controller == ctrl &&
+              binding.attempt == attempt &&
+              identical(binding.lastIntent, intent);
+          if (!current()) return;
+          final q = chapter.query;
+          bool? useSeason;
+          if (q.seasonEpisodeNumber != null && q.seasonEpisodeNumber != q.episodeNumber) {
+            useSeason = await showDialog<bool>(
+              context: context,
+              builder: (ctx) => SimpleDialog(
+                title: const Text('确认此来源的集号'),
+                children: [
+                  for (final relative in [false, true])
+                    SimpleDialogOption(
+                      onPressed: () => Navigator.pop(ctx, relative),
+                      child: Text(
+                        '第${relative ? q.seasonEpisodeNumber : q.episodeNumber}集（${relative ? "本季" : "连续"}编号）',
+                      ),
+                    ),
+                ],
+              ),
+            );
+            if (useSeason == null || !current()) return;
+          }
+          await binding.navigate(
+            StreamPlayIntent(
+              useSeasonNumbering: useSeason,
+              workId: intent.workId,
+              chapters: intent.chapters,
+              selectedEpisode: intent.selectedEpisode,
+              rules: intent.rules,
+              sourceMode: intent.sourceMode,
+              manualRuleId: choice.ruleId,
+              manualWorkKeyword: choice.keyword,
+              manualWorkIndex: choice.workIndex,
+              manualWorkItem: choice.item,
+              recentResumeGuard: intent.recentResumeGuard,
+              onVerifiedPlayback: intent.onVerifiedPlayback,
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _episodeFeedback(VelaPlayerController ctrl) {
+    final session = ctrl.streamPlaybackSession;
+    final binding = session.streamSessionBinding;
+    return ListenableBuilder(
+      listenable: Listenable.merge([session.streamPlayPhase, binding.navigationResult, binding.challenge]),
+      builder: (context, _) {
+        final phase = session.streamPlayPhase.value;
+        final result = binding.navigationResult.value;
+        final intent = binding.lastIntent;
+        final failed =
+            result?.outcome == StreamSessionOutcome.failed || result?.outcome == StreamSessionOutcome.selectionRequired;
+        final detached =
+            binding.confirmedIntent != null &&
+            (!ctrl.mediaVisible || ctrl.playbackState.status == PlaybackStatus.error);
+        final ended =
+            detached && intent?.automatic == true && (failed || result?.outcome == StreamSessionOutcome.cancelled);
+        if (intent == null || (!failed && !ended && (phase == null || (!ctrl.mediaVisible && !detached)))) {
+          return const SizedBox.shrink();
+        }
+        final chapter = intent.chapters.where((c) => c.episode == intent.selectedEpisode).firstOrNull;
+        if (chapter == null) return const SizedBox.shrink();
+        final tokens = VelaAppearanceScope.of(context);
+        final label =
+            phase?.label ??
+            result?.message ??
+            (result?.outcome == StreamSessionOutcome.cancelled ? '已取消切集' : '切集失败，请重试或换源');
+        final feedback = Align(
+          alignment: const Alignment(0, -0.65),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Material(
+              key: const ValueKey('stream-episode-feedback'),
+              color: tokens.insetSurfaceColor.withValues(alpha: .97),
+              borderRadius: BorderRadius.circular(24),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                child: Wrap(
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  alignment: WrapAlignment.center,
+                  children: [
+                    if (phase != null)
+                      const SizedBox.square(dimension: 14, child: CircularProgressIndicator(strokeWidth: 2)),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      child: Text(
+                        '${chapter.displayTitle} · $label',
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(color: Colors.white),
+                      ),
+                    ),
+                    if (binding.challenge.value != null)
+                      TextButton(onPressed: binding.openWebViewChallengeWindow, child: const Text('打开验证')),
+                    if (phase != null) TextButton(onPressed: ctrl.cancelPendingStreamPlay, child: const Text('取消')),
+                    if (failed || ended) ...[
+                      TextButton(onPressed: () => binding.navigate(intent), child: const Text('重试')),
+                      if (intent.sourceMode != StreamSourceMode.localOnly && intent.rules.isNotEmpty)
+                        TextButton(
+                          onPressed: () => _chooseEpisodeSource(ctrl, intent, chapter),
+                          child: Text(result?.outcome == StreamSessionOutcome.selectionRequired ? '确认季集 / 换源' : '换源'),
+                        ),
+                      IconButton(
+                        tooltip: '关闭提示',
+                        onPressed: binding.dismissNavigationResult,
+                        icon: const Icon(Icons.close, size: 16),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+        if (!ended) return feedback;
+        // The backend stopped. Resolve fresh leases from the last confirmed catalogue.
+        final previous = binding.confirmedIntent!;
+        final finished = previous.chapters.firstWhere((c) => c.episode == previous.selectedEpisode);
+        return Stack(
+          fit: StackFit.expand,
+          children: [
+            PlaybackEndOverlay(
+              currentTitle: finished.displayTitle,
+              onReplay: () => binding.openLogicalEpisode(finished.episode, automatic: false),
+              onHome: () {
+                binding.dismissNavigationResult();
+                if (ctrl.mediaVisible) unawaited(ctrl.closeCurrentMedia());
+              },
+              onOpenQueue: () => showDialog<void>(
+                context: context,
+                builder: (ctx) => SimpleDialog(
+                  title: const Text('选集'),
+                  children: [
+                    for (final row in previous.chapters)
+                      SimpleDialogOption(
+                        onPressed: () {
+                          Navigator.pop(ctx);
+                          unawaited(binding.openLogicalEpisode(row.episode, automatic: false));
+                        },
+                        child: Text(row.displayTitle),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+            feedback,
+          ],
+        );
+      },
+    );
+  }
+
   Widget _buildPlaybackStage(VelaPlayerController ctrl) {
     final state = ctrl.playbackState;
-        final endState = ctrl.playbackEndState;
-        final completed = endState != null;
-        final hasNextEpisode = endState?.canAutoAdvance ?? false;
-        final autoAdvance = ctrl.autoNextEnabled && hasNextEpisode;
-        final showEndPage = completed && !autoAdvance;
+        final autoAdvance = _advancingKey != null;
+        final showEndPage = _isPlaybackEndPageVisible(ctrl);
 
         return ValueListenableBuilder<bool>(
           valueListenable: _cursorController.shouldHideListenable,

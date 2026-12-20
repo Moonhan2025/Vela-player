@@ -53,31 +53,29 @@ List<StreamPlayChapter> buildStreamRecentChapters(
   final year = streamSubjectYear(detail);
   final seriesTitle = official.firstOrNull ?? streamWorkTitle(metadata?.title) ??
       storedTitles.firstOrNull ?? '';
-  final prepared =
-      <({LogicalEpisodeKey episode, String title, StreamEpisodeKind kind, int? episodeNumber, RecentWatchEntry candidate})>[];
-  final seenEpisodes = <String>{};
-  for (final candidate in candidates) {
-    final parsed = parseStreamRecentLocator(candidate.locator)!;
-    if (!seenEpisodes.add(parsed.episodeKey)) continue;
-    final episode = LogicalEpisodeKey(parsed.seriesId, parsed.episodeKey);
-    final title = candidate.episodeTitle.isNotEmpty ? candidate.episodeTitle : parsed.episodeKey;
-    final kind = detail?.isMovie == true ? StreamEpisodeKind.movie : StreamEpisodeKind.episode;
-    final episodeNumber = kind == StreamEpisodeKind.movie ? null : candidate.episodeNumber;
-    prepared.add((episode: episode, title: title, kind: kind, episodeNumber: episodeNumber, candidate: candidate));
-  }
+  // Catalogue order is the same order used by the detail page. Sparse
+  // history can enrich a row but cannot establish a successor.
+  final historyByKey = {for (final item in candidates.reversed) item.episodeKey: item};
+  final trusted = subjectId != null && byKey.containsKey(selected.episodeKey) &&
+      byKey.length == rows.length && rows.every((row) => row.externalId > 0) &&
+      catalog!.isComplete && catalog.issue == null &&
+      (catalog.expectedTotal == null || catalog.expectedTotal == rows.length);
   final chapters = <StreamPlayChapter>[];
-  for (final item in prepared) {
-    final episode = item.episode;
-    final title = item.title;
-    final row = byKey[episode.episodeKey];
-    final kind = row != null && row.type != 0 ? StreamEpisodeKind.special : item.kind;
+  for (final key in trusted ? byKey.keys : [selected.episodeKey]) {
+    final candidate = historyByKey[key];
+    final episode = LogicalEpisodeKey(selected.resolvedSeriesId, key);
+    final row = byKey[key];
+    final title = streamWorkTitle(row?.title) ?? candidate?.episodeTitle ??
+        row?.displayNumber ?? key;
+    final kind = row != null && row.type != 0 ? StreamEpisodeKind.special :
+        detail?.isMovie == true ? StreamEpisodeKind.movie : StreamEpisodeKind.episode;
     final absolute = alignment.absoluteEpisodeNumbers[row?.externalId];
     final ordinal = alignment.seasonEpisodeNumbers[row?.externalId];
-    final episodeNumber = absolute ?? item.episodeNumber;
+    final episodeNumber = kind == StreamEpisodeKind.movie ? null : absolute ?? candidate?.episodeNumber;
     chapters.add(
       StreamPlayChapter(
         episode: episode,
-        subjectId: item.candidate.streamSubjectId,
+        subjectId: subjectId,
         catalogComplete: row != null && alignment.catalogComplete,
         year: year,
         originalTitle: streamWorkTitle(detail?.name),
@@ -99,18 +97,10 @@ List<StreamPlayChapter> buildStreamRecentChapters(
         seasonNumber: season,
         episodeNumber: episodeNumber,
         isNonMainFeature: kind != StreamEpisodeKind.episode,
-        duration: item.candidate.duration > Duration.zero ? item.candidate.duration : null,
+        duration: candidate != null && candidate.duration > Duration.zero ? candidate.duration : null,
       ),
     );
   }
-  chapters.sort((a, b) {
-    final an = a.episodeNumber;
-    final bn = b.episodeNumber;
-    if (an != null && bn != null && an != bn) return an.compareTo(bn);
-    if (an != null && bn == null) return -1;
-    if (an == null && bn != null) return 1;
-    return a.episode.episodeKey.compareTo(b.episode.episodeKey);
-  });
   return List<StreamPlayChapter>.unmodifiable(chapters);
 }
 
@@ -143,16 +133,29 @@ extension _RecentPlayback on PlaybackSession {
     }
     final subjectId = entry.streamSubjectId;
     final store = _recentCatalogs;
-    BangumiEpisodeCatalog? catalog;
+    final cached = subjectId == null ? null :
+        StreamLocalBinding(workspaceLibrary: workspaceLibraryCoordinator).cachedCatalog(subjectId);
+    BangumiEpisodeCatalog? catalog = subjectId == null ? null : store?.readEpisodeCatalog(subjectId)?.value;
+    bool coversSelected(BangumiEpisodeCatalog? value) => subjectId != null &&
+        value != null && value.subjectId == subjectId && value.isComplete && value.issue == null &&
+        (value.expectedTotal == null || value.expectedTotal == value.episodes.length) &&
+        value.episodes.any((row) => streamWorkChapterKey(subjectId, row.externalId) == episode.episodeKey);
+    if (!coversSelected(catalog) && subjectId != null && cached != null &&
+        cached.alignment.catalogComplete && (cached.subject == null || cached.subject!.id == subjectId)) {
+      catalog = BangumiEpisodeCatalog(subjectId: subjectId, episodes: cached,
+          status: BangumiFetchStatus.complete, issue: null);
+    }
     BangumiSubjectDetail? detail;
-    final fetchCatalog = store != null && subjectId != null && episode.episodeKey.startsWith('bangumi:$subjectId:ep:');
-    if (fetchCatalog) {
+    final fetchCatalog = store != null && subjectId != null;
+    if (fetchCatalog && (!coversSelected(catalog) || entry.seriesTitle == null)) {
       final abort = Completer<void>();
       try {
         await Future.wait([
-          store.refreshEpisodeCatalog(subjectId, abortTrigger: abort.future).then((refresh) {
-            catalog = refresh.snapshot?.value ?? refresh.attemptedValue;
-          }),
+          if (!coversSelected(catalog))
+            store.refreshEpisodeCatalog(subjectId, abortTrigger: abort.future).then((refresh) {
+              final attempted = refresh.attemptedValue;
+              catalog = coversSelected(attempted) ? attempted : refresh.snapshot?.value ?? attempted ?? catalog;
+            }),
           streamSubjectDetail(store.client, subjectId, abortTrigger: abort.future).then((value) {
             if (value?.subjectId == subjectId) detail = value;
           }),
@@ -176,7 +179,10 @@ extension _RecentPlayback on PlaybackSession {
       playbackQueueCoordinator.historyStore.entries,
       entry,
       episode,
-      metadata: fetchCatalog ? null : await _resolveStreamRecentSubjectMetadata(entry, episode),
+      metadata: cached?.subject != null && cached!.subject!.id == subjectId
+          ? (aliases: cached.subject!.aliases, title: streamSubjectTitle(cached.subject!),
+              season: cached.alignment.targetSeasonNumber)
+          : fetchCatalog ? null : await _resolveStreamRecentSubjectMetadata(entry, episode),
       subjectDetail: detail,
       catalog: catalog,
       resumePreferredRuleId: preferredRule,
@@ -195,6 +201,7 @@ extension _RecentPlayback on PlaybackSession {
     }
     final intent = StreamPlayIntent(
       workId: episode.resolvedSeriesId,
+      sourceMode: StreamSourceMode.localFirst,
       chapters: chapters,
       selectedEpisode: selected.episode,
       rules: rules,

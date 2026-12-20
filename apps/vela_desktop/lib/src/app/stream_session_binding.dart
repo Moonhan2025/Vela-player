@@ -114,6 +114,17 @@ final class StreamSessionBinding {
   _ActiveStreamPlayback? _activePlayback;
   StreamPlayIntent? _lastIntent;
   StreamPlayIntent? _contextIntent;
+  int? _localAttempt;
+  String? _currentRuleId;
+  final navigationResult = ValueNotifier<StreamSessionResult?>(null);
+  final challenge = ValueNotifier<WebViewChallengeEvent?>(null);
+
+  void dismissNavigationResult() => navigationResult.value = null;
+
+  void _notifyChallenge(WebViewChallengeEvent? event) {
+    if (!_disposed) challenge.value = event;
+    _onWebViewChallengeChanged?.call(event);
+  }
   StreamOpenFeedbackPhase? _lastFeedbackPhase;
   String? _attemptRejectionMessage;
   WebViewChallengeEvent? _activeWebViewChallenge;
@@ -124,6 +135,7 @@ final class StreamSessionBinding {
   final List<StreamStartupTimingRecord> _startupDiagnostics = <StreamStartupTimingRecord>[];
 
   StreamPlayIntent? get lastIntent => _lastIntent;
+  StreamPlayIntent? get confirmedIntent => _contextIntent;
   bool get hasPendingOpen => _pendingHandoff != null || _opening;
   bool get hasActivePlayback => _activePlayback != null;
   int get attempt => _attemptSeq;
@@ -182,7 +194,7 @@ final class StreamSessionBinding {
     _webViewChallengeWindowShown = false;
     _activeWebViewChallenge = null;
     _webViewChallengeAttempt = null;
-    _onWebViewChallengeChanged?.call(null);
+    _notifyChallenge(null);
   }
 
   Future<void> hideWebViewChallengeWindow() async {
@@ -219,7 +231,7 @@ final class StreamSessionBinding {
     _activeWebViewChallenge = event;
     _webViewChallengeAttempt = attempt;
     _webViewChallengeWindowShown = false;
-    _onWebViewChallengeChanged?.call(event);
+    _notifyChallenge(event);
   }
 
   void _handleWebViewSessionEnded(String sessionId) {
@@ -229,7 +241,7 @@ final class StreamSessionBinding {
     _activeWebViewChallenge = null;
     _webViewChallengeAttempt = null;
     _webViewChallengeWindowShown = false;
-    _onWebViewChallengeChanged?.call(null);
+    _notifyChallenge(null);
   }
 
   void _cancelActiveWebViewSession() {
@@ -240,7 +252,7 @@ final class StreamSessionBinding {
     _webViewChallengeAttempt = null;
     _webViewChallengeWindowShown = false;
     if (challenge != null) {
-      _onWebViewChallengeChanged?.call(null);
+      _notifyChallenge(null);
       if (shown) {
         unawaited(_ignoreAsync(sniffer.hideChallengeWindow(challenge.sessionId)));
       }
@@ -254,27 +266,41 @@ final class StreamSessionBinding {
     } catch (_) {}
   }
 
-  Future<StreamSessionResult> play(StreamPlayIntent intent) async {
+  Future<StreamSessionResult> play(StreamPlayIntent intent) => _play(intent);
+
+  Future<StreamSessionResult>? _settling;
+  int _navigationSeq = 0;
+
+  Future<StreamSessionResult> _play(StreamPlayIntent intent, {bool navigating = false}) {
+    final operation = _runPlay(intent, navigating: navigating);
+    _settling = operation;
+    return operation.whenComplete(() {
+      if (identical(_settling, operation)) _settling = null;
+    });
+  }
+
+  Future<StreamSessionResult> _runPlay(StreamPlayIntent intent, {required bool navigating}) async {
     if (_disposed) {
       return const StreamSessionResult(outcome: StreamSessionOutcome.cancelled, message: '播放器已关闭');
     }
     // Revoke the outgoing request before waiting for its lease. Another tap
     // during release owns the newer attempt even if this await finishes last.
     final attempt = _advanceAttempt();
-    final previousPending = _pendingHandoff;
-    _pendingHandoff = null;
-    if (previousPending != null) {
-      previousPending.completeOutput(false);
-      await previousPending.releaseOnce();
-      if (_disposed || attempt != _attemptSeq) {
-        return const StreamSessionResult(outcome: StreamSessionOutcome.superseded);
-      }
-    }
-    if (_opening) {
+    navigationResult.value = null;
+    if (_opening || _pendingHandoff != null) {
       _lifecycle?.cancel();
       _coordinator.cancelPendingOpen();
     }
     _cancelActiveWebViewSession();
+    _opening = true;
+    final previousPending = _pendingHandoff;
+    _pendingHandoff = null;
+    if (previousPending != null) {
+      await _terminatePending(previousPending, stopBackend: previousPending.generation != null);
+      if (_disposed || attempt != _attemptSeq) {
+        return const StreamSessionResult(outcome: StreamSessionOutcome.superseded);
+      }
+    }
 
     _lastStats = null;
     _lastConfigDuration = Duration.zero;
@@ -284,35 +310,13 @@ final class StreamSessionBinding {
       ..reset()
       ..start();
     _lastIntent = intent;
-    final previousContext = _contextIntent;
-    _contextIntent = intent;
     _lastFeedbackPhase = null;
-    _opening = true;
-
     final chapter = _chapterFor(intent, intent.selectedEpisode);
     if (chapter == null) {
       _opening = false;
       _clearPlayPhase();
-      if (_activePlayback == null && previousContext != null) {
-        _contextIntent = previousContext;
-      }
       return const StreamSessionResult(outcome: StreamSessionOutcome.failed, message: '未找到对应的完整章节');
     }
-    final selection = _selectRules(intent);
-    if (selection.failureOutcome != null) {
-      _opening = false;
-      _clearPlayPhase();
-      if (_activePlayback == null && previousContext != null) {
-        _contextIntent = previousContext;
-      }
-      return StreamSessionResult(outcome: selection.failureOutcome!, message: selection.failureMessage);
-    }
-    final rules = selection.rules;
-    final manualRuleId = selection.manualRuleId;
-    final lifecycle = StreamOpenLifecycle();
-    _lifecycle = lifecycle;
-    final effectiveBudget = _effectiveBudget(rules);
-    _activeAttemptBudget = effectiveBudget;
     _publishPlayPhase(
       StreamPlayPhaseState(
         workId: intent.workId,
@@ -327,35 +331,84 @@ final class StreamSessionBinding {
         !_disposed &&
         attempt == _attemptSeq &&
         (_opening || (_activePlayback?.attempt == attempt && _activePlayback?.invalidated == false));
-    // The optional catalog projection is shared by the preload and handoff.
-    // Network matching never blocks the media request or mutates the queue.
-    Future<LogicalEpisodeKey?> prepare() async {
-      LogicalEpisodeKey? local;
+    Future<LogicalEpisodeKey?> projectLocal() async {
+      final initial = intent.initialLocalTarget;
+      if (initial != null) return initial.episode;
       try {
         final resolve = chapter.resolveLocalEpisode;
+        if (resolve != null) return await resolve();
         final subject = _subjectId(chapter, intent.workId);
-        if (resolve != null) {
-          local = await resolve();
-        } else if (subject != null) {
-          local = await _lookupLocalEpisode?.call(chapter, subject);
-        }
+        if (subject != null) return await _lookupLocalEpisode?.call(chapter, subject);
       } catch (_) {
-        // No confirmed local mapping. Retain the online subject identity.
+        // Only a verified projection can be used for local playback.
       }
-      if (current()) {
-        _preloadDanmaku?.call(_queueEntry(chapter, intent.workId, local: local).item, current);
-      }
-      return local;
+      return null;
     }
 
-    final projection = prepare();
+    final projection = projectLocal();
+    if (intent.sourceMode == StreamSourceMode.localOnly ||
+        (intent.initialLocalTarget != null && intent.sourceMode == StreamSourceMode.localFirst) ||
+        (navigating && intent.sourceMode == StreamSourceMode.localFirst && intent.manualRuleId == null)) {
+      final local = await projection;
+      if (!current()) return const StreamSessionResult(outcome: StreamSessionOutcome.superseded);
+      if (local != null) {
+        _localAttempt = attempt;
+        MultiSourcePlaybackResult? opened;
+        try {
+          opened = await _coordinator.openLogicalEpisode(local,
+            preferredSource: intent.initialLocalTarget?.source,
+            automatic: intent.automatic,
+            showToast: false,
+            localCatalogue: PlaybackQueue(
+              entries: [for (final c in intent.chapters) _queueEntry(c, intent.workId)],
+              currentIndex: intent.chapters.indexOf(chapter),
+            ),
+          );
+        } catch (_) {
+          // A missing file may still be served by an enabled online source.
+        } finally {
+          if (_localAttempt == attempt) _localAttempt = null;
+        }
+        if (!current()) return const StreamSessionResult(outcome: StreamSessionOutcome.superseded);
+        if (opened?.succeeded == true || opened?.outcome == MultiSourcePlaybackOutcome.cancelled) {
+          _opening = false;
+          _clearPlayPhase();
+          if (!opened!.succeeded) return const StreamSessionResult(outcome: StreamSessionOutcome.cancelled);
+          if (!navigating) _currentRuleId = null;
+          _contextIntent = intent;
+          return StreamSessionResult(outcome: StreamSessionOutcome.opened, openedSource: opened.activeSource);
+        }
+      }
+      if (intent.sourceMode == StreamSourceMode.localOnly) {
+        _opening = false;
+        _clearPlayPhase();
+        return const StreamSessionResult(outcome: StreamSessionOutcome.failed, message: '仅本地模式下，本集没有可用的本地文件');
+      }
+    }
+    final selection = _selectRules(intent);
+    if (selection.failureOutcome != null) {
+      _opening = false;
+      _clearPlayPhase();
+      return StreamSessionResult(outcome: selection.failureOutcome!, message: selection.failureMessage);
+    }
+    final rules = selection.rules;
+    final manualRuleId = selection.manualRuleId;
+    final lifecycle = StreamOpenLifecycle();
+    _lifecycle = lifecycle;
+    final effectiveBudget = _effectiveBudget(rules);
+    _activeAttemptBudget = effectiveBudget;
+    unawaited(projection.then((local) {
+      if (current()) _preloadDanmaku?.call(_queueEntry(chapter, intent.workId, local: local).item, current);
+    }));
     final skipExtras = skipNonMainFeatureOnAutoNext?.call() ?? true;
     final following = intent.chapters
         .skip(intent.chapters.indexOf(chapter) + 1)
         .where((candidate) => !skipExtras || !candidate.isNonMainFeature)
         .firstOrNull;
     _roads.clear();
-    final resumeRule = chapter.resumePreferredRuleId;
+    final primary = navigating && manualRuleId == null
+        ? rules.where((r) => r.document.id == _currentRuleId).firstOrNull : null;
+    final resumeRule = primary?.document.id ?? chapter.resumePreferredRuleId;
     String? preferred = manualRuleId == null && rules.any((rule) => rule.document.id == resumeRule)
         ? resumeRule : null;
     if (preferred == null && manualRuleId == null && rules.length > 1 && preferredRuleForWork != null) {
@@ -373,7 +426,23 @@ final class StreamSessionBinding {
         (intent.manualWorkIndex == null || (intent.manualWorkIndex == saved.index && intent.manualWorkKeyword == saved.keyword)) &&
         (manualRuleId == null || manualRuleId == saved.rule) &&
         rules.any((r) => r.document.id == saved.rule && r.document.version == saved.version);
-    final request = StreamPlayRequest(
+    StreamEpisodeQuery queryFor(StreamPlayChapter target) {
+      final query = target.query;
+      final relative = query.seasonEpisodeNumber;
+      final choice = intent.useSeasonNumbering;
+      if (choice == null || relative == null || manualRuleId == null ||
+          query.seasonNumber != chapter.query.seasonNumber) {
+        return query;
+      }
+      return StreamEpisodeQuery(
+        aliases: query.aliases, seasonNumber: query.seasonNumber, kind: query.kind,
+        episodeNumber: choice ? relative : query.episodeNumber,
+        episodeTitle: query.episodeTitle, episodeTitleAliases: query.episodeTitleAliases,
+        segmentPart: query.segmentPart, segmentNumber: query.segmentNumber, year: query.year,
+      );
+    }
+
+    StreamPlayRequest requestFor(List<CompiledStreamRule> candidates) => StreamPlayRequest(
       confirmedRuleId: reuse && manualRuleId == null ? saved.rule : null,
       onWinner: (winner) {
         if (!current()) return;
@@ -396,10 +465,10 @@ final class StreamSessionBinding {
         if (current()) _roads[id] = roads;
       },
       prefetcher: prefetcher,
-      next: following == null ? null : (episode: following.episode, work: following.query),
+      next: following == null ? null : (episode: following.episode, work: queryFor(following)),
       lifecycle: lifecycle,
-      rules: rules,
-      work: chapter.query,
+      rules: candidates,
+      work: queryFor(chapter),
       episode: chapter.episode,
       open: (handoff) async => _handleHandoff(
         local: await projection,
@@ -427,8 +496,14 @@ final class StreamSessionBinding {
         _publishPlayPhase(phase.copyWith(detailLabel: '($index/$total) $name'));
       },
       onFeedback: (feedback) => _handleFeedback(attempt, feedback),
-      awaitUnloadBarrier: _handleUnloadBarrier,
-      onCancel: _handleOpenCancel,
+      awaitUnloadBarrier: (candidate) async {
+        if (_pendingHandoff?.attempt == attempt || _terminatingHandoff?.attempt == attempt) {
+          await _handleUnloadBarrier(candidate, attempt);
+        }
+      },
+      onCancel: (candidate) {
+        if (attempt == _attemptSeq) _handleOpenCancel(candidate);
+      },
       budgetConfig: effectiveBudget,
       clock: _clock,
       webViewSniffer: _webViewSniffer,
@@ -449,7 +524,15 @@ final class StreamSessionBinding {
       ..start();
     StreamOpenResult result;
     try {
-      result = await openStreamPlayRequest(request);
+      result = await openStreamPlayRequest(requestFor(primary == null ? rules : [primary]));
+      if (primary != null && rules.length > 1 && current() &&
+          result.outcome == StreamOpenOutcome.failed && _attemptRejectionMessage == null) {
+        final remaining = rules.where((r) => r.document.id != primary.document.id).toList();
+        if (remaining.isNotEmpty) {
+          _attemptWatch.reset();
+          result = await openStreamPlayRequest(requestFor(remaining));
+        }
+      }
     } catch (_) {
       if (attempt == _attemptSeq) {
         _discardDanmakuPreload?.call();
@@ -496,9 +579,6 @@ final class StreamSessionBinding {
     };
     if (outcome != StreamSessionOutcome.opened) {
       _discardDanmakuPreload?.call();
-      if (_activePlayback == null && previousContext != null) {
-        _contextIntent = previousContext;
-      }
       return StreamSessionResult(
         outcome: outcome,
         message: outcome == StreamSessionOutcome.selectionRequired
@@ -510,6 +590,8 @@ final class StreamSessionBinding {
         stats: result.stats,
       );
     }
+    _contextIntent = intent;
+    _currentRuleId = _ruleForSource(rules, result.openedSource!)?.document.id;
     return StreamSessionResult(outcome: StreamSessionOutcome.opened, openedSource: result.openedSource, stats: result.stats);
   }
 
@@ -554,7 +636,9 @@ final class StreamSessionBinding {
     final ownHandoff = _pendingHandoff?.attempt == attempt;
     await _releaseActive();
     if (_disposed || _attemptSeq != attempt) return;
-    if (!ownHandoff) {
+    if (!ownHandoff && _localAttempt != attempt) {
+      navigationResult.value = null;
+      _currentRuleId = null;
       _cancelActiveWebViewSession();
       _cancelledAttempt = _attemptSeq;
       _advanceAttempt();
@@ -695,24 +779,39 @@ final class StreamSessionBinding {
     }
     await _releaseActive();
     if (clearContext) {
+      navigationResult.value = null;
+      _currentRuleId = null;
       _contextIntent = null;
       _lastIntent = null;
     }
   }
 
   Future<bool> openLogicalEpisode(LogicalEpisodeKey episode, {required bool automatic}) async {
+    // Backend output can be visible a turn before the resolver transfers
+    // its winning lease. Finish that transfer before using the new queue.
+    final navigation = ++_navigationSeq;
+    final settling = _settling;
+    final active = _activePlayback;
+    if (settling != null && active != null && active.confirmed && active.attempt == _attemptSeq) {
+      await settling;
+      if (_disposed || _attemptSeq != active.attempt || navigation != _navigationSeq) return true;
+    }
     final context = _contextIntent;
     if (_disposed || context == null) return false;
     final chapter = _chapterFor(context, episode);
     if (chapter == null) return false;
+    // Explicit retries and source selection can also originate outside the queue.
+    if (automatic && hasPendingOpen) return true;
     final sameSeason = _chapterFor(context, context.selectedEpisode)?.query.seasonNumber == chapter.query.seasonNumber;
     final next = StreamPlayIntent(
       workId: context.workId,
+      sourceMode: context.sourceMode,
       chapters: context.chapters,
       selectedEpisode: episode,
       rules: context.rules,
       autoSelectSource: context.autoSelectSource,
       manualRuleId: context.manualRuleId,
+      useSeasonNumbering: sameSeason ? context.useSeasonNumbering : null,
       manualRoadName: context.manualRoadName,
       manualRoadIndex: context.manualRoadIndex,
       manualWorkKeyword: sameSeason ? context.manualWorkKeyword : null,
@@ -725,8 +824,25 @@ final class StreamSessionBinding {
       onVerifiedPlayback: context.onVerifiedPlayback,
       recentResumeGuard: context.recentResumeGuard,
     );
-    await play(next);
+    await navigate(next);
     return true;
+  }
+
+  // PlaybackSession's bool indicates ownership only. Publish the complete
+  // outcome separately so HUD, drawer and EOF all observe the same result.
+  Future<StreamSessionResult> navigate(StreamPlayIntent intent) async {
+    final expected = _attemptSeq + 1;
+    final result = await _play(intent, navigating: true);
+    if (_disposed) return result;
+    if (_cancelledAttempt == expected && _attemptSeq == expected + 1 && identical(_lastIntent, intent)) {
+      const cancelled = StreamSessionResult(outcome: StreamSessionOutcome.cancelled);
+      navigationResult.value = cancelled;
+      return cancelled;
+    }
+    if (_attemptSeq == expected && result.outcome != StreamSessionOutcome.superseded) {
+      navigationResult.value = result;
+    }
+    return result;
   }
 
   void dispose() {
@@ -736,6 +852,8 @@ final class StreamSessionBinding {
       _onPlayPhaseChanged?.call(null);
     }
     _disposed = true;
+    navigationResult.dispose();
+    challenge.dispose();
     _confirmed = null;
     _roads.clear();
     prefetcher?.dispose();
@@ -863,7 +981,7 @@ final class StreamSessionBinding {
     if (!identical(_pendingHandoff, pending) || _disposed || attempt != _attemptSeq || pending.aborted || !result.succeeded) {
       if (identical(_pendingHandoff, pending)) _pendingHandoff = null;
       _invalidateActiveFor(pending);
-      await _terminatePending(pending, stopBackend: result.succeeded && pending.generation != null);
+      await _terminatePending(pending, stopBackend: pending.generation != null);
       return false;
     }
     final remaining = _remainingAttemptBudget();
@@ -946,8 +1064,8 @@ final class StreamSessionBinding {
     if (identical(_terminatingHandoff, pending)) _terminatingHandoff = null;
   }
 
-  Future<void> _handleUnloadBarrier(SourceItemRef candidate) async {
-    final pending = _pendingHandoff ?? _terminatingHandoff;
+  Future<void> _handleUnloadBarrier(SourceItemRef candidate, int attempt) async {
+    final pending = _pendingHandoff?.attempt == attempt ? _pendingHandoff : _terminatingHandoff;
     if (pending == null || _disposed) return;
     if (pending.handoff.source.key != candidate.key && pending.handoff.source.endpointId != candidate.endpointId) {
       return;

@@ -10,6 +10,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
+import 'package:vela_desktop/main.dart' show VelaDesktopApp;
 import 'package:vela_desktop/src/app/app_settings_store.dart';
 import 'package:vela_desktop/src/app/playback_session.dart' show buildStreamRecentChapters;
 import 'package:vela_desktop/src/app/stream_open_budget.dart';
@@ -780,6 +781,321 @@ final streamFixtures = (
 );
 
 void main() {
+  for (final mode in StreamSourceMode.values) {
+    test('Q12-14 local and online catalogue transitions: $mode', () async {
+      final h = await _Harness.start();
+      addTearDown(h.close);
+      final now = DateTime.utc(2026);
+      final files = <int, SourceItemRef>{};
+      await h.repo.catalogTransaction((tx) async {
+        await tx.putEndpoint(
+          MediaSourceEndpoint(
+            endpointId: 'disk',
+            kind: MediaSourceKind.localFile,
+            protocol: MediaSourceProtocol.localDirectory,
+            displayName: 'disk',
+            baseUri: Uri.directory(h.root.path),
+          ),
+        );
+        await tx.putSeries(
+          LibrarySeriesRecord(canonicalId: 'local-p1', displayTitle: 'Local P1', createdAt: now, updatedAt: now),
+        );
+        for (final n in [1, 3]) {
+          final file = File(p.join(h.root.path, 'episode-$n.mkv'))..writeAsStringSync('fixture$n');
+          final source = files[n] = SourceItemRef(
+            endpointId: 'disk',
+            providerItemId: 'item$n',
+            kind: MediaSourceKind.localFile,
+            locator: file.path,
+            seriesCanonicalId: 'local-p1',
+            episodeKey: 'ep$n',
+          );
+          await tx.applyScanBatch(
+            LibraryScanBatch(
+              endpointId: 'disk',
+              scanSessionId: 'scan$n',
+              items: [
+                (
+                  item: source,
+                  facts: SourceItemFacts(
+                    sourceKey: source.key,
+                    availability: SourceItemAvailability.available,
+                    directPlay: true,
+                  ),
+                  metadata: EpisodeMetadataPatch(
+                    seriesCanonicalId: 'local-p1',
+                    episodeKey: 'ep$n',
+                    title: 'Local episode $n',
+                    episodeNumber: n,
+                    durationMs: 1440000,
+                  ),
+                ),
+              ],
+            ),
+          );
+        }
+      });
+      LogicalEpisodeKey local(int n) => LogicalEpisodeKey('local-p1', 'ep$n');
+      final chapters = [
+        for (var n = 1; n <= 3; n++)
+          _chapter(
+            catalogId: 800 + n,
+            episodeNumber: n,
+            title: '第二季 第$n集',
+            resolveLocal: () async => files.containsKey(n) ? local(n) : null,
+          ),
+      ];
+      final intent = StreamPlayIntent(
+        workId: _seriesId,
+        chapters: chapters,
+        selectedEpisode: chapters.first.episode,
+        rules: [_compileRule(name: 'P1 mixed', host: 'alpha')],
+        sourceMode: mode,
+        initialLocalTarget: mode == StreamSourceMode.onlineOnly ? null : (episode: local(1), source: files[1]!),
+      );
+      final initial = mode == StreamSourceMode.onlineOnly
+          ? await _openWithVideoOutput(h, intent)
+          : await h.controller.openStreamPlay(intent);
+      expect(initial.opened, isTrue, reason: initial.message);
+      expect(h.controller.localQueueSnapshot().length, 3);
+      for (final n in [2, 3]) {
+        h.server.episodeName = '第二季 第$n集';
+        final next = h.controller.playNextLocalEpisode();
+        if (mode == StreamSourceMode.localOnly) {
+          await next;
+          expect(h.controller.localQueueSnapshot().currentIndex, 0);
+          expect(h.server.requests, isEmpty);
+          expect(
+            h.controller.streamPlaybackSession.streamSessionBinding.navigationResult.value!.message,
+            contains('仅本地'),
+          );
+          break;
+        }
+        await _waitUntil(() => h.backend.openRequests.length == n);
+        h.backend.emitState(_videoState(h.backend.openRequests.last.uri, const Duration(seconds: 1)));
+        await next;
+        final queue = h.controller.localQueueSnapshot();
+        expect(queue.currentIndex, n - 1);
+        expect(queue.current!.logicalEpisodeKey, chapters[n - 1].episode);
+        expect(
+          queue.current!.item.kind,
+          n == 3 && mode == StreamSourceMode.localFirst
+              ? MediaSourceKind.localFile
+              : MediaSourceKind.communityExtension,
+        );
+      }
+    });
+  }
+
+  Future<(_Harness, RecentWatchEntry)> recentQueue(bool sparse) async {
+    final h = await _Harness.start(
+      bangumiSearchClient: HttpBangumiSearchClient(
+        client: MockClient((request) async {
+          if (request.url.path == '/v0/episodes') {
+            return _json({
+              'total': 12,
+              'data': [
+                for (var n = 1; n <= 12; n++) {'id': 800 + n, 'type': 0, 'sort': n, 'name': 'Ep$n', 'name_cn': '第$n集'},
+              ],
+            });
+          }
+          return _json({
+            'id': 88001,
+            'type': 2,
+            'name': 'Target Work Season 2',
+            'name_cn': 'Target Work 第二季',
+            'eps': 12,
+          });
+        }),
+      ),
+    );
+    await _seedStreamRuleSnapshot(h, _compileRule(name: 'Alpha Rule', host: 'alpha'));
+    RecentWatchEntry entry(int number) {
+      final key = LogicalEpisodeKey('bangumi:88001', 'bangumi:88001:ep:${800 + number}');
+      return RecentWatchEntry(
+        locator: encodeStreamRecentLocator(key),
+        displayTitle: '第$number集',
+        episodeKey: key.episodeKey,
+        episodeNumber: number,
+        lastPosition: Duration.zero,
+        duration: const Duration(minutes: 24),
+        lastOpenedAt: DateTime.utc(2026),
+        bangumiSubjectId: 88001,
+        bangumiChineseTitle: 'Target Work 第二季',
+      );
+    }
+
+    final first = entry(1);
+    await h.controller.historyStore.upsert(first);
+    if (sparse) {
+      for (final n in [4, 9]) {
+        await h.controller.historyStore.upsert(entry(n));
+      }
+    }
+    return (h, first);
+  }
+
+  testWidgets('Q06 natural EOF from recent playback advances verified EP02 output', (tester) async {
+    final (h, first) = (await tester.runAsync(() => recentQueue(false)))!;
+    try {
+      await tester.binding.setSurfaceSize(const Size(1280, 720));
+      await tester.pumpWidget(VelaDesktopApp(controller: h.controller, disposeController: false));
+      await _pumpAsync(tester);
+      final open = h.controller.openRecentEntry(first);
+      Future<void> waitFor(bool Function() predicate) async {
+        for (var i = 0; i < 200 && !predicate(); i++) {
+          await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+          await tester.pump(const Duration(milliseconds: 10));
+        }
+        expect(predicate(), isTrue);
+      }
+
+      await waitFor(() => h.backend.openRequests.isNotEmpty);
+      final uri = h.backend.openRequests.single.uri;
+      h.backend.emitState(_videoState(uri, const Duration(seconds: 1)));
+      final binding = h.controller.streamPlaybackSession.streamSessionBinding;
+      await waitFor(() => binding.confirmedIntent != null);
+      await open;
+      h.server.episodeName = '第二季 第2集';
+      h.backend.emitState(
+        PlaybackState(
+          status: PlaybackStatus.completed,
+          currentUri: uri,
+          position: const Duration(minutes: 24),
+          duration: const Duration(minutes: 24),
+          tracks: _videoTrack,
+        ),
+      );
+      await waitFor(() => h.backend.openRequests.length == 2);
+      h.backend.emitState(_videoState(h.backend.openRequests.last.uri, const Duration(seconds: 2)));
+      await waitFor(() => binding.navigationResult.value?.opened == true);
+      expect(h.controller.localQueueSnapshot().currentIndex, 1);
+      expect(h.controller.localQueueSnapshot().length, 12);
+      expect(h.controller.playbackState.position, const Duration(seconds: 2));
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.runAsync(h.close);
+      await tester.binding.setSurfaceSize(null);
+    }
+  });
+
+  for (final sparse in [false, true]) {
+    test('Q01-03 recent history ($sparse) joins 12 catalogue IDs and advances to EP02', () async {
+      final (h, first) = await recentQueue(sparse);
+      addTearDown(h.close);
+      final open = h.controller.openRecentEntry(first);
+      await _waitUntil(() => h.backend.openRequests.isNotEmpty);
+      h.backend.emitState(_videoState(h.backend.openRequests.single.uri, const Duration(seconds: 1)));
+      await open;
+      final queue = h.controller.localQueueSnapshot();
+      expect(queue.entries.map((e) => e.logicalEpisodeKey?.episodeKey), [
+        for (var n = 1; n <= 12; n++) 'bangumi:88001:ep:${800 + n}',
+      ]);
+      expect(queue.next?.logicalEpisodeKey?.episodeKey, 'bangumi:88001:ep:802');
+      expect(h.controller.playbackQueueCoordinator.nextAutoPlayIndex(), 1);
+      h.server.episodeName = '第二季 第2集';
+      final next = h.controller.playNextLocalEpisode(respectSkipNonMainFeature: true);
+      await _waitUntil(() => h.backend.openRequests.length == 2);
+      h.backend.emitState(_videoState(h.backend.openRequests.last.uri, const Duration(seconds: 1)));
+      await next;
+      expect(h.controller.localQueueSnapshot().currentIndex, 1);
+      expect(h.controller.localQueueSnapshot().length, 12);
+      expect(h.leases.released, [1]);
+    });
+  }
+
+  test('Q08 ambiguity returns selectionRequired without opening the wrong season', () async {
+    final h = await _Harness.start();
+    addTearDown(h.close);
+    final rule = _compileRule(name: 'P1 season', host: 'alpha');
+    expect((await _openWithVideoOutput(h, _intent(rules: [rule]))).opened, isTrue);
+    h.server.searchTitle = 'Target Work';
+    h.server.episodeName = '第2集';
+    await h.controller.playNextLocalEpisode();
+    final binding = h.controller.streamPlaybackSession.streamSessionBinding;
+    expect(binding.navigationResult.value?.outcome, StreamSessionOutcome.selectionRequired);
+    expect(binding.navigationResult.value?.message, contains('确认'));
+    expect(binding.confirmedIntent!.selectedEpisode.episodeKey, _chapter1Key);
+    expect(binding.lastIntent!.selectedEpisode.episodeKey, _chapter2Key);
+    expect(h.backend.openRequests, hasLength(1));
+    expect(h.leases.issued, 1);
+  });
+
+  for (final mode in ['reuse', 'fallback', 'locked']) {
+    test('Q07 current source first, $mode', () async {
+      final h = await _Harness.start();
+      addTearDown(h.close);
+      final rules = [
+        for (final name in ['alpha', 'beta', 'gamma']) _compileRule(name: 'P1 $name $mode', host: name),
+      ];
+      final first = await _openWithVideoOutput(
+        h,
+        _intent(rules: rules, manualRuleId: mode == 'locked' ? rules.first.document.id : null),
+      );
+      expect(first.opened, isTrue);
+      final host = rules
+          .singleWhere((r) => first.openedSource!.endpointId == 'stream-rule:${r.document.id}')
+          .baseUri!
+          .host;
+      h.server.requests.clear();
+      h.server.episodeName = '第二季 第2集';
+      h.server.failSearch = mode != 'reuse';
+      h.server.failSearchHost = host;
+      final next = h.controller.playNextLocalEpisode();
+      if (mode != 'locked') {
+        await _waitUntil(() => h.backend.openRequests.length == 2);
+        h.backend.emitState(_videoState(h.backend.openRequests.last.uri, const Duration(seconds: 1)));
+      }
+      await next;
+      final result = h.controller.streamPlaybackSession.streamSessionBinding.navigationResult.value!;
+      expect(result.opened, mode != 'locked');
+      expect(h.server.requests.first.uri.host, host);
+      expect(h.server.requests.map((r) => r.uri.host).toSet().length, mode == 'fallback' ? greaterThan(1) : equals(1));
+      if (mode == 'locked') {
+        expect(result.message, isNotEmpty);
+        expect(h.controller.localQueueSnapshot().currentIndex, 0);
+        expect(h.leases.issued, 1);
+      }
+    });
+  }
+
+  test('Q15-17 duplicate target coalesces, explicit EP03 beats pending EP02 and stale EOF', () async {
+    final h = await _Harness.start();
+    addTearDown(h.close);
+    final chapters = [..._twoChapters(), _chapter(catalogId: 804, episodeNumber: 3, title: '第二季 第3集')];
+    expect(
+      (await _openWithVideoOutput(
+        h,
+        _intent(
+          rules: [_compileRule(name: 'Alpha Rule', host: 'alpha')],
+          chapters: chapters,
+        ),
+      )).opened,
+      isTrue,
+    );
+    final gate = h.server.gate = Completer<void>();
+    final initial = h.server.requests.length;
+    final pending = h.controller.playNextLocalEpisode();
+    await _waitUntil(() => h.server.requests.length > initial);
+    final token = h.server.lastCancellation!;
+    await h.controller.playNextLocalEpisode();
+    expect(token.isCancelled, isFalse);
+    h.server.gate = null;
+    h.server.episodeName = '第二季 第3集';
+    final winner = h.controller.playLocalQueueIndex(2);
+    await h.controller.playNextLocalEpisode(silent: true, respectSkipNonMainFeature: true);
+    await _waitUntil(() => token.isCancelled);
+    gate.complete();
+    await _waitUntil(() => h.backend.openRequests.length == 2);
+    h.backend.emitState(_videoState(h.backend.openRequests.last.uri, const Duration(seconds: 1)));
+    await Future.wait([pending, winner]);
+    expect(h.controller.localQueueSnapshot().currentIndex, 2);
+    expect(h.leases.releaseCalls, 1);
+    expect(h.controller.historyStore.entries.any((e) => e.episodeKey == _chapter2Key), isFalse);
+    await h.controller.closeCurrentMedia();
+    expect(h.leases.releaseCalls, 2);
+  });
+
   testWidgets('episode 52 history preserves series and official Hero replaces a stale candidate', (tester) async {
     const series = '药屋少女的呢喃 第三季';
     const episode = '最后一册';

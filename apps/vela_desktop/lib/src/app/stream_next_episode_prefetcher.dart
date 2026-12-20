@@ -69,7 +69,10 @@ final class StreamNextEpisodePrefetcher {
   PreparedStreamEpisode? _ready;
   StreamEpisodeProbeInput? _next;
   Timer? _expiry;
-  bool _started = false;
+  StreamEpisodeProbeMatch? _directory;
+  bool _warmed = false;
+  bool _refreshRequested = false;
+  DateTime? _retryAfter;
 
   void cancel() {
     _flight?.cancel();
@@ -77,7 +80,10 @@ final class StreamNextEpisodePrefetcher {
     _expiry?.cancel();
     _expiry = null;
     _next = null;
-    _started = false;
+    _warmed = false;
+    _directory = null;
+    _retryAfter = null;
+    _refreshRequested = false;
     _ready = null;
   }
 
@@ -88,6 +94,7 @@ final class StreamNextEpisodePrefetcher {
   }
 
   void arm(StreamEpisodeProbeInput request, CompiledStreamRule rule, {StreamRuleSearchItem? selectedItem}) {
+    cancel();
     final next = request.next;
     if (next == null ||
         _disabled ||
@@ -121,25 +128,40 @@ final class StreamNextEpisodePrefetcher {
     );
   }
 
-  Future<void> prefetch() async {
+  Future<void> prefetch({bool refresh = true}) async {
     final request = _next;
-    if (_started || _disabled || request == null) return;
-    _started = true;
+    if (_disabled || request == null || (!refresh && _warmed)) return;
+    _refreshRequested |= refresh;
+    if (_flight != null) return;
+    final now = (request.clock ?? DateTime.now)();
+    if (_retryAfter?.isAfter(now) == true) return;
+    final ready = _ready;
+    if (ready != null && ready.lease.isValid &&
+        ready.lease.expiresAt.difference(now) > const Duration(seconds: 6)) {
+      return;
+    }
+    _warmed = true;
+    _retryAfter = now.add(const Duration(seconds: 8));
     final token = _flight = StreamRequestCancellation();
     final timeout = Timer(const Duration(seconds: 8), token.cancel);
     StreamProbeSource? source;
     try {
       final state = StreamEpisodeProbe(request, null);
       final b = source = StreamProbeSource(request, request.rules.single);
-      final match = (await state.runProbe(b, token)).match;
+      final match = _directory ?? (await state.runProbe(b, token)).match;
       if (match == null || token.isCancelled || _disabled) return;
+      _directory = match;
+      _retryAfter = null;
+      if (!_refreshRequested) return;
+      _retryAfter = now.add(const Duration(seconds: 12));
       final result = await resolveStreamSelection(
         state, b, match, match.chapterSelection, token,
         mode: StreamResolutionMode.staticOnly,
       );
       if (token.isCancelled || _disabled || !result.ok || result.lease?.isValid != true) return;
       _ready = PreparedStreamEpisode(match, result);
-      _expiry = Timer(const Duration(seconds: 30), () {
+      _expiry?.cancel();
+      _expiry = Timer(result.lease!.expiresAt.difference((request.clock ?? DateTime.now)()), () {
         _ready = null;
       });
     } catch (_) {

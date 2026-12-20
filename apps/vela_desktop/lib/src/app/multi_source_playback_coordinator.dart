@@ -381,6 +381,9 @@ class MultiSourcePlaybackCoordinator {
     if (request.uri.trim().isEmpty) {
       throw ArgumentError.value(request.uri, 'request', 'Empty playback URI');
     }
+    // A fresh, verified lease is a new attempt even if the stable source
+    // key previously failed. Retry policy belongs to the stream resolver.
+    _failedByEpisode[episode]?.remove(source.key);
     final plan = EpisodePlaybackPlan(
       logicalKey: episode,
       candidates: <SourceItemRef>[source],
@@ -416,10 +419,12 @@ class MultiSourcePlaybackCoordinator {
     SeriesPlaybackAction? action,
     bool automatic = false,
     bool explicitNearbyAttempt = false,
+    PlaybackQueue? localCatalogue,
   }) => _openLogicalEpisodeAdmitted(
     episode,
     startPositionMs: startPositionMs,
     preferredSource: preferredSource,
+    localCatalogue: localCatalogue,
     legacyBookmark: legacyBookmark,
     legacySourceKey: legacySourceKey,
     showToast: showToast,
@@ -440,6 +445,7 @@ class MultiSourcePlaybackCoordinator {
     SeriesPlaybackAction? action,
     bool automatic = false,
     bool explicitNearbyAttempt = false,
+    PlaybackQueue? localCatalogue,
     EpisodePlaybackPlan? providedPlan,
     List<PlaybackQueueEntry>? providedQueue,
     StreamIdentity? providedIdentity,
@@ -469,7 +475,8 @@ class MultiSourcePlaybackCoordinator {
         outcome: MultiSourcePlaybackOutcome.cancelled,
       );
     }
-    if (plan == null || plan.candidates.isEmpty) {
+    if (plan == null || plan.candidates.isEmpty ||
+        (localCatalogue != null && !plan.candidates.any((c) => c.kind == MediaSourceKind.localFile))) {
       final message = _unavailableMessage(
         PlaybackUnavailableReason.noPlayableSource,
       );
@@ -488,7 +495,7 @@ class MultiSourcePlaybackCoordinator {
     final failedSet =
         _failedByEpisode.putIfAbsent(episode, () => <SourceItemKey>{});
     final siblings =
-        providedQueue != null
+        providedQueue != null || localCatalogue != null
             ? const <PlaybackQueueEntry>[]
             : await _queueSiblings(plan);
     if (_disposed || opSeq != _logicalOperationSeq) {
@@ -561,6 +568,7 @@ class MultiSourcePlaybackCoordinator {
           outcome: MultiSourcePlaybackOutcome.cancelled,
         );
       }
+      if (localCatalogue != null && candidate.kind != MediaSourceKind.localFile) continue;
       if (failedSet.contains(candidate.key)) continue;
 
       StreamIdentity? resolvedIdentity;
@@ -813,16 +821,33 @@ class MultiSourcePlaybackCoordinator {
           series: plan.series,
           episode: plan.episode,
         );
-        final entries = [
-          ...siblings,
-          _queueEntry(episode, plan.episode, plan.series, item),
-        ];
-        mergeSort(entries, compare: _compareQueueEntries);
-        queue = PlaybackQueue(
-          entries: entries,
-          currentIndex:
-              entries.indexWhere((e) => e.logicalEpisodeKey == episode),
-        );
+        if (localCatalogue != null) {
+          // The player and progress tracker use the actual file identity.
+          // Navigation retains the catalogue key, including on a return trip.
+          final entries = localCatalogue.entries.toList();
+          final row = localCatalogue.current!;
+          entries[localCatalogue.currentIndex] = PlaybackQueueEntry(
+            item: item,
+            localPath: item.locator,
+            logicalEpisodeKey: row.logicalEpisodeKey,
+            seasonNumber: row.seasonNumber,
+            episodeNumber: row.episodeNumber,
+            seriesDisplayTitle: row.seriesDisplayTitle,
+            episodeDisplayTitle: row.episodeDisplayTitle,
+            isNonMainFeatureOverride: row.isNonMainFeature,
+          );
+          queue = PlaybackQueue(entries: entries, currentIndex: localCatalogue.currentIndex);
+        } else {
+          final entries = [
+            ...siblings,
+            _queueEntry(episode, plan.episode, plan.series, item),
+          ];
+          mergeSort(entries, compare: _compareQueueEntries);
+          queue = PlaybackQueue(
+            entries: entries,
+            currentIndex: entries.indexWhere((e) => e.logicalEpisodeKey == episode),
+          );
+        }
       }
 
       _closingChapters = null;

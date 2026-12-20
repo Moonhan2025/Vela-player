@@ -112,6 +112,7 @@ final class _AutoFixtureServer {
   late final Map<String, String> _hlsByEpisode;
   late final String _word;
   late HttpServer _server;
+  bool failRules = false;
   int mediaVersion = 1;
   int _leaseSeq = 0;
   final Map<String, String> _leaseTokens = <String, String>{};
@@ -131,6 +132,7 @@ final class _AutoFixtureServer {
   }
 
   void reset() {
+    failRules = false;
     mediaVersion = 1;
     _leaseTokens.clear();
     ruleRequests.clear();
@@ -424,6 +426,10 @@ final class _AutoFixtureServer {
       final ruleMatch = RegExp(r'^/k([1-5])/(.+)$').firstMatch(path);
       if (ruleMatch == null) {
         return await _json(request, 404, <String, Object?>{'error': 'not_found'});
+      }
+      if (failRules) {
+        ruleRequests.add('failure');
+        return await _json(request, 503, {});
       }
       final ruleIndex = int.parse(ruleMatch.group(1)!);
       final rest = ruleMatch.group(2)!;
@@ -1205,6 +1211,99 @@ void main() {
     },
     timeout: const Timeout(Duration(seconds: 30)),
   );
+
+  testWidgets('Q09 output failure after handoff keeps an actionable end page', (tester) async {
+    final h = (await tester.runAsync(() => _AutoHarness.start(_server)))!;
+    try {
+      await _mountApp(tester, h);
+      final intent = _intent();
+      final chosen = StreamPlayIntent(
+        workId: intent.workId,
+        selectedEpisode: intent.selectedEpisode,
+        chapters: intent.chapters,
+        rules: intent.rules,
+        manualRuleId: intent.rules[3].document.id,
+      );
+      expect((await _openWithVideoOutputWidget(tester, h, chosen)).opened, isTrue);
+      final first = h.backend.openRequests.single.uri;
+      h.backend.emitState(_completedState(first));
+      await _pumpUntil(tester, () => h.backend.openRequests.length == 2);
+      h.backend.emitState(
+        PlaybackState(
+          status: PlaybackStatus.error,
+          currentUri: h.backend.openRequests.last.uri,
+          errorMessage: 'fixture rejected output',
+        ),
+      );
+      await _pumpUntil(
+        tester,
+        () => h.controller.streamPlaybackSession.streamSessionBinding.navigationResult.value != null,
+        reason: 'unconfirmed handoff result',
+      );
+      await _settleWidgetFrames(tester);
+      expect(find.byKey(const ValueKey('playback-end-overlay')), findsOneWidget);
+      expect(find.text('重试'), findsOneWidget);
+      expect(find.text('换源'), findsOneWidget);
+      expect(h.leases.releaseCalls, h.leases.issued);
+    } finally {
+      await _disposeWidgetHarness(tester, h);
+    }
+  });
+
+  for (final action in ['hud', 'drawer', 'eof failure']) {
+    testWidgets('Q04-09 $action uses the live stream queue', (tester) async {
+      final h = (await tester.runAsync(() => _AutoHarness.start(_server)))!;
+      try {
+        await _mountApp(tester, h);
+        expect((await _openWithVideoOutputWidget(tester, h, _intent())).opened, isTrue);
+        await tester.pump(const Duration(milliseconds: 350));
+        final uri = h.backend.openRequests.single.uri;
+        if (action == 'eof failure') {
+          _server.failRules = true;
+          for (final seconds in [1435, 1437]) {
+            h.backend.emitState(_videoState(uri, Duration(seconds: seconds)));
+            await tester.pump();
+          }
+          h.backend.emitState(_completedState(uri, position: const Duration(milliseconds: 1438500)));
+          await _pumpUntil(
+            tester,
+            () => find.byKey(const ValueKey('playback-end-overlay')).evaluate().isNotEmpty,
+            reason: 'end page after failed auto advance',
+          );
+          expect(find.text('换源'), findsOneWidget);
+          final requests = _server.ruleRequests.length;
+          h.backend.emitState(_completedState(uri));
+          await tester.pump(const Duration(seconds: 1));
+          expect(_server.ruleRequests.length, requests);
+          expect(h.backend.openRequests.length, 1);
+          _server.failRules = false;
+          await tester.tap(find.text('重试'));
+        } else if (action == 'drawer') {
+          await tester.tap(find.byKey(const ValueKey('osd-episode-queue')));
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 350));
+          await tester.tap(find.byKey(const ValueKey('queue-entry-0')));
+        } else {
+          await tester.tap(find.byIcon(Icons.skip_next_rounded).hitTestable().last);
+        }
+        await tester.pump();
+        await _pumpUntil(tester, () => h.backend.openRequests.length == 2, reason: 'target open');
+        expect(find.byKey(const ValueKey('stream-episode-feedback')), findsOneWidget);
+        expect(find.text('取消'), findsWidgets);
+        h.backend.emitState(_videoState(h.backend.openRequests.last.uri, const Duration(seconds: 1)));
+        await _pumpUntil(
+          tester,
+          () => h.controller.streamPlaybackSession.streamSessionBinding.navigationResult.value?.opened == true,
+        );
+        expect(h.controller.localQueueSnapshot().currentIndex, action == 'drawer' ? 0 : 2);
+        expect(h.controller.localQueueSnapshot().length, 3);
+        expect(h.backend.openRequests, hasLength(2));
+        expect(find.byKey(const ValueKey('stream-episode-feedback')), findsNothing);
+      } finally {
+        await _disposeWidgetHarness(tester, h);
+      }
+    });
+  }
 
   testWidgets(
     'natural completion advances S2E2 to S2E3 exactly once and stops at last episode',

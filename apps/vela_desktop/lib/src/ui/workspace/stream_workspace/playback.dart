@@ -219,7 +219,8 @@ abstract class StreamPlaybackState extends StreamSessionState {
       armedAutoContinue = null;
     }
     final sourceId = request.sourceId;
-    if (sourceId != null && sourceId.startsWith('ls:')) {
+    if (model.sourceMode != WorkSourceMode.onlineOnly &&
+        (sourceId?.startsWith('ls:') == true || request.routeId?.startsWith('lr:') == true)) {
       final binding = widget.localBinding;
       final callback = widget.onPlayLocalTarget;
       if (binding == null || callback == null) {
@@ -238,7 +239,31 @@ abstract class StreamPlaybackState extends StreamSessionState {
         return;
       }
       setState(() => notice = null);
-      await callback(target);
+      final shell = context.findAncestorWidgetOfExactType<VelaShellPage>();
+      final chapters = _buildPlayChapters(subject, model);
+      final selected = chapters.where((c) => c.episode.episodeKey == request.chapterKey).firstOrNull;
+      if (shell == null || selected == null) {
+        await callback(target);
+        return;
+      }
+      final snapshot = model.sourceMode == WorkSourceMode.localOnly
+          ? StreamRuleBindingSnapshot.empty()
+          : StreamRuleBindingSnapshot.parseSnapshot(await readRuleSnapshotString());
+      if (!mounted || request.generation != workGeneration) return;
+      await shell.controller.openStreamPlay(StreamPlayIntent(
+        workId: model.workId,
+        selectedEpisode: selected.episode,
+        chapters: chapters,
+        rules: playableRulesFromSnapshot(snapshot),
+        autoSelectSource: snapshot.autoSelectSource,
+        sourceMode: StreamSourceMode.values.byName(model.sourceMode.name),
+        initialLocalTarget: (episode: target.logicalEpisodeKey, source: target.source),
+        onVerifiedPlayback: _recordVerifiedPlayback,
+      ));
+      return;
+    }
+    if (model.sourceMode == WorkSourceMode.localOnly) {
+      setState(() => notice = '本集没有可用的本地文件');
       return;
     }
     final snapshot = StreamRuleBindingSnapshot.parseSnapshot(
@@ -319,6 +344,7 @@ abstract class StreamPlaybackState extends StreamSessionState {
         ? int.tryParse(request.routeId!.split(':').last)
         : null;
     final intent = StreamPlayIntent(
+      sourceMode: StreamSourceMode.values.byName(model.sourceMode.name),
       manualWorkKeyword: choice?.keyword,
       manualWorkIndex: choice?.workIndex,
       manualWorkItem: choice?.item,
@@ -557,6 +583,7 @@ abstract class StreamPlaybackState extends StreamSessionState {
       selectedEpisode: selected.episode,
       rules: playable,
       autoSelectSource: false,
+      sourceMode: StreamSourceMode.values.byName(model.sourceMode.name),
       manualRuleId: selection.ruleId,
       manualWorkKeyword: selection.keyword,
       manualWorkIndex: selection.workIndex,
@@ -581,7 +608,7 @@ abstract class StreamPlaybackState extends StreamSessionState {
     final seriesTitle = streamWorkTitle(model.title) ?? subjectLabel(subject);
     final chapters = <StreamPlayChapter>[];
     for (final chapter in model.allChapters) {
-      if (chapter.chapterKey.startsWith('local:') ||
+      if ((chapter.chapterKey.startsWith('local:') && model.sourceMode != WorkSourceMode.localOnly) ||
           !seen.add(chapter.chapterKey)) {
         continue;
       }

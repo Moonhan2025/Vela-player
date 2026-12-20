@@ -83,6 +83,8 @@ class PlaybackQueueCoordinator {
   Future<void>? _localDropTail;
   int _navigationRequest = 0;
   int? _manualNavigationGeneration;
+  (int, LogicalEpisodeKey)? _pendingLogical;
+  VoidCallback? onLogicalNavigation;
   bool _disposed = false;
 
   int get _mediaSessionGeneration => _readSession().generation;
@@ -501,8 +503,11 @@ class PlaybackQueueCoordinator {
         _manualNavigationGeneration == _mediaSessionGeneration) {
       return;
     }
-    final request = ++_navigationRequest;
     final entry = _queue.value.entries[target];
+    final logical = entry.logicalEpisodeKey;
+    if (logical != null && _pendingLogical == (_mediaSessionGeneration, logical)) return;
+    _pendingLogical = null;
+    final request = ++_navigationRequest;
     var pending = _pendingManualSwitch?.call();
     if (pending != null) {
       final generation = _mediaSessionGeneration;
@@ -538,9 +543,19 @@ class PlaybackQueueCoordinator {
       _manualNavigationGeneration = null;
     }
     if (_isOpeningBlocked()) return;
-    final logical = entry.logicalEpisodeKey;
     if (logical != null) {
-      await _openLogicalEpisode?.call(logical, showToast: !silent, automatic: automatic);
+      final generation = _mediaSessionGeneration;
+      if (!automatic) _manualNavigationGeneration = generation;
+      _pendingLogical = (generation, logical);
+      try {
+        if (isStreamRecentLocator(entry.item.locator)) onLogicalNavigation?.call();
+        await _openLogicalEpisode?.call(logical, showToast: !silent, automatic: automatic);
+      } finally {
+        if (request == _navigationRequest) {
+          _pendingLogical = null;
+          _manualNavigationGeneration = null;
+        }
+      }
       return;
     }
     await _openMediaItem(

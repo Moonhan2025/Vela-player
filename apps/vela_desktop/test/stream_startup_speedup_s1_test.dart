@@ -373,6 +373,34 @@ void main() {
     expect(reached(801, status: PlaybackStatus.paused), isFalse);
     expect(reached(900, duration: 0), isFalse);
   });
+  test('Q10 24 minute playback renews the grant without repeating the directory', () async {
+    final pre = StreamNextEpisodePrefetcher();
+    addTearDown(pre.dispose);
+    final s = Scenario()..prefetcher = pre;
+    final rules = [rule('renew')];
+    expect((await openStreamPlayRequest(s.request(rules))).opened, isTrue);
+    s.client.requests.clear();
+    await pre.prefetch(refresh: false);
+    final warm = s.client.requests.length;
+    expect(warm, greaterThan(0));
+    expect(s.client.requests.any((url) => url.path == '/play/2'), isFalse);
+    s.now = s.now.add(const Duration(seconds: 173));
+    for (var second = 1325; second < 1440; second += 5) {
+      await pre.prefetch();
+      s.now = s.now.add(const Duration(seconds: 5));
+    }
+    final refreshes = s.client.requests.skip(warm);
+    expect(refreshes.length, inInclusiveRange(4, 5));
+    expect(refreshes.every((r) => r.path == '/play/2'), isTrue);
+    s.client.requests.clear();
+    expect((await openStreamPlayRequest(s.request(rules, episode: 2))).opened, isTrue);
+    expect(s.client.requests, isEmpty);
+    expect(s.timings.last.preloadedHit, isTrue);
+    for (final handoff in s.handoffs) {
+      await handoff.release();
+    }
+  });
+
   test('single flight, no sniff or real lease, one-shot consumption then normal reopen', () async {
     final pre = StreamNextEpisodePrefetcher();
     addTearDown(pre.dispose);

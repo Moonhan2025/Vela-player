@@ -8,6 +8,8 @@ import '../stream_open_budget.dart';
 
 enum StreamSessionOutcome { opened, failed, cancelled, superseded, selectionRequired }
 
+enum StreamSourceMode { localFirst, onlineOnly, localOnly }
+
 @immutable
 final class StreamSessionResult {
   const StreamSessionResult({required this.outcome, this.message, this.openedSource, this.stats});
@@ -27,8 +29,11 @@ final class StreamPlayIntent {
     required List<StreamPlayChapter> chapters,
     required this.selectedEpisode,
     required List<CompiledStreamRule> rules,
+    this.sourceMode = StreamSourceMode.onlineOnly,
+    this.initialLocalTarget,
     this.autoSelectSource = true,
     this.manualRuleId,
+    this.useSeasonNumbering,
     this.manualRoadName,
     this.manualRoadIndex,
     this.manualWorkKeyword,
@@ -47,8 +52,11 @@ final class StreamPlayIntent {
   final List<StreamPlayChapter> chapters;
   final LogicalEpisodeKey selectedEpisode;
   final List<CompiledStreamRule> rules;
+  final StreamSourceMode sourceMode;
+  final ({LogicalEpisodeKey episode, SourceItemRef source})? initialLocalTarget;
   final bool autoSelectSource;
   final String? manualRuleId;
+  final bool? useSeasonNumbering;
   final String? manualRoadName;
   final int? manualRoadIndex;
   final String? manualWorkKeyword;

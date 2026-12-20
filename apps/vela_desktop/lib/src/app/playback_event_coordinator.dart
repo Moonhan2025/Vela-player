@@ -75,8 +75,7 @@ class PlaybackEventCoordinator {
   final void Function(int, PlaybackState) onOpeningSample;
   final void Function(int, PlaybackState)? onPlaybackStateSample;
 
-  final VoidCallback? onStreamPrefetch;
-  int? _prefetchGeneration;
+  final void Function({bool refresh})? onStreamPrefetch;
 
   static bool reachedPrefetchPoint(PlaybackState state) =>
       state.isPlaying && state.duration > Duration.zero &&
@@ -213,7 +212,9 @@ class PlaybackEventCoordinator {
 
   Duration _tailEofTolerance(Duration duration) {
     final onePercentMs = (duration.inMilliseconds / 100).ceil();
-    final boundedMs = math.min(1000, math.max(500, onePercentMs));
+    // Allow a delayed final position sample only after continuous tail
+    // output. A lone seek, short clip or truncated stream gets no extra slack.
+    final boundedMs = math.min(_trustedTailProgress ? 2000 : 1000, math.max(500, onePercentMs));
     return Duration(milliseconds: boundedMs);
   }
 
@@ -535,10 +536,11 @@ class PlaybackEventCoordinator {
         if (effectiveState.isPlaying && !prev.isPlaying) stage.pauseIfMinimized();
         _playbackPositionNotifier.value = effectiveState;
         if (_disposed || readSession().generation != session.generation) return;
-        if (online && session.open && onStreamPrefetch != null &&
-            _prefetchGeneration != session.generation && reachedPrefetchPoint(effectiveState)) {
-          _prefetchGeneration = session.generation;
-          onStreamPrefetch!();
+        if (online && session.open && onStreamPrefetch != null && reachedPrefetchPoint(effectiveState)) {
+          final duration = effectiveState.duration;
+          final position = effectiveState.position;
+          onStreamPrefetch!(refresh: position.inMicroseconds * 100 >= duration.inMicroseconds * 92 ||
+              duration - position <= const Duration(seconds: 90));
         }
         if (matches) onOpeningSample(session.generation, effectiveState);
         if (_disposed || readSession().generation != session.generation) return;

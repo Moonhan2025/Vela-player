@@ -78,6 +78,10 @@ void main() {
       expect(sidecar.requests.keys, [1]);
       expect(pipeline.mergedComments.single.text, 'episode 1');
       if (hit) {
+        await f.wait(() => h.server.requests.length >= before + 2);
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+        expect(h.server.requests.length, before + 2, reason: '80% only warms the directory');
+        progress(1325);
         await f.wait(() => h.server.requests.last.uri.path.contains('/play/'));
         await Future<void>.delayed(Duration.zero);
         final prepared = h.server.requests.length;

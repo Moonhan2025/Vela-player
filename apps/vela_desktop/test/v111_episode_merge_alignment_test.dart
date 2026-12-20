@@ -22,7 +22,7 @@ void main() {
       lastOpenedAt: DateTime.utc(2026),
     );
     for (final total in [12, 13]) {
-      final chapter = buildStreamRecentChapters(
+      final chapters = buildStreamRecentChapters(
         [entry],
         entry,
         key,
@@ -48,7 +48,9 @@ void main() {
           date: '2026-01-01',
           name: 'Show Season 3',
         ),
-      ).single;
+      );
+      expect(chapters.length, total == 12 ? 12 : 1);
+      final chapter = chapters.singleWhere((c) => c.episode == key);
       expect(chapter.catalogComplete, total == 12);
       expect(chapter.seasonEpisodeNumber, total == 12 ? 2 : null);
       expect(chapter.query.seasonEpisodeNumber, total == 12 ? 2 : null);
