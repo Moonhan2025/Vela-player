@@ -5,8 +5,6 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vela_core/vela_core.dart';
-// ignore: implementation_imports
-import 'package:vela_core/src/library/series_guide.dart';
 import 'package:vela_desktop/src/media/series_exception_reader.dart';
 import 'package:vela_desktop/src/ui/appearance_tokens_ext.dart';
 import 'package:vela_desktop/src/ui/workspace/series_guide_view.dart';

@@ -578,6 +578,9 @@ void main() {
     await tester.tap(upNextCard);
     expect(drawerContinue, ['s-watching', 's-upnext']);
     expect(playedContinue, isEmpty);
+    await tester.longPress(watchingCard);
+    expect(playedContinue, ['s-watching']);
+    expect(drawerContinue, ['s-watching', 's-upnext']);
 
     // Library cards in Home also enforce zero progress bars.
     expect(

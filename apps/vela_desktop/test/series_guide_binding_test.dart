@@ -7,8 +7,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:vela_core/vela_core.dart';
-// ignore: implementation_imports
-import 'package:vela_core/src/library/series_guide.dart';
 import 'package:vela_desktop/src/config/vela_data_dir.dart';
 import 'package:vela_desktop/src/media/bangumi_search_client.dart';
 import 'package:vela_desktop/src/storage/sqlite_library_repository.dart';

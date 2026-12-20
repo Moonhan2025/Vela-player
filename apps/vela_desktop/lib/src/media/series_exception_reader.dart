@@ -4,8 +4,6 @@ import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
 import 'package:vela_core/vela_core.dart';
-// ignore: implementation_imports
-import 'package:vela_core/src/library/series_guide.dart';
 
 enum SeriesExceptionReadFailure {
   missingFile,

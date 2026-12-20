@@ -6,8 +6,6 @@ import 'package:file_selector/file_selector.dart';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:vela_core/vela_core.dart';
-// ignore: implementation_imports
-import 'package:vela_core/src/library/series_guide.dart';
 
 import '../../media/bangumi_search_client.dart';
 import '../../media/series_exception_reader.dart';

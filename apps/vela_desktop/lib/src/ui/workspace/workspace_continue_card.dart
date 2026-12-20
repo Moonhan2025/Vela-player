@@ -23,7 +23,7 @@ class WorkspaceContinueCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final action = model.action;
-    return VelaPosterCard(
+    final card = VelaPosterCard(
       homeShelf: true,
       title: model.title,
       subtitle: action.label,
@@ -36,6 +36,9 @@ class WorkspaceContinueCard extends StatelessWidget {
       persistentBadgeText: model.isOnlineOnly ? '在线' : null,
       onTap: onTap,
       onSecondaryTapUp: (_) => onOpenDrawer(),
+      onQuickPlay: onQuickPlay,
     );
+    if (onQuickPlay == null) return card;
+    return GestureDetector(onLongPress: onQuickPlay, child: card);
   }
 }

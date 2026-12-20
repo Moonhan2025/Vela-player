@@ -1,8 +1,6 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:vela_core/vela_core.dart';
-// ignore: implementation_imports
-import 'package:vela_core/src/library/series_guide.dart';
 
 import '../appearance_tokens_ext.dart';
 import '../control_center/control_center_widgets.dart';

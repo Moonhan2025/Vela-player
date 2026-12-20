@@ -207,6 +207,7 @@ class WorkspaceHomeView extends StatelessWidget {
                           ),
                           model: item,
                           onTap: () => onOpenContinueDrawer(item),
+                          onQuickPlay: () => onPlayContinue(item),
                           onOpenDrawer: () => onOpenContinueDrawer(item),
                         ),
                     ],

@@ -1,0 +1,628 @@
+// ignore: deprecated_member_use
+import 'package:flutter/material.dart';
+import 'package:vela_core/vela_core.dart';
+
+import '../../appearance_tokens_ext.dart';
+import '../../control_center/control_center_widgets.dart';
+import 'models.dart';
+import 'view_state.dart';
+import 'manage_tab.dart';
+
+mixin RepositorySourceTabs on RepositoryViewState, RepositoryManageTab {
+  Widget buildDiscoverTab(
+    VelaVisualTokens tokens,
+    StreamRepositoryViewModel model,
+    StreamRepositorySourceState state,
+  ) {
+    final children = <Widget>[];
+    if (state == StreamRepositorySourceState.noConfiguration) {
+      children.add(buildAddRepositoryCard(tokens));
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: children,
+      );
+    }
+    if (state == StreamRepositorySourceState.allDisabled) {
+      children.add(
+        emptyCard(
+          tokens,
+          key: const ValueKey<String>('repository-discover-all-disabled'),
+          text: '所有仓库已停用，启用后会在这里展示索引条目。',
+        ),
+      );
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: children,
+      );
+    }
+
+    children.add(
+      Container(
+        key: const ValueKey<String>('repository-index-notice'),
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: tokens.insetSurfaceColor,
+          borderRadius: VelaVisualTokensFlutterX.controlRadius,
+          border: Border.all(color: tokens.hairlineBorderColor),
+        ),
+        child: const Text(
+          '索引说明：按仓库冻结索引原序展示，不按热度排序；索引不代表可播放。'
+          '播放来源文件位于同目录 <name>.json。',
+          style: controlCenterSecondaryText,
+        ),
+      ),
+    );
+    children.add(const SizedBox(height: 10));
+
+    final candidates = <StreamRepositorySourceViewData>[
+      for (final source in model.sources)
+        if (isRepositoryEnabled(model, source.repositoryId)) source,
+    ];
+    if (candidates.isEmpty) {
+      children.add(
+        emptyCard(
+          tokens,
+          key: const ValueKey<String>('repository-discover-empty'),
+          text: '当前启用的仓库没有发现条目。',
+        ),
+      );
+    } else {
+      children.add(_buildSelectionBar(tokens, candidates));
+      children.add(const SizedBox(height: 8));
+      for (final source in candidates) {
+        children.add(_buildCandidateCard(tokens, source));
+        children.add(const SizedBox(height: 8));
+      }
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: children,
+    );
+  }
+
+  Widget _buildSelectionBar(
+    VelaVisualTokens tokens,
+    List<StreamRepositorySourceViewData> candidates,
+  ) {
+    final eligible = candidates.where((source) => source.eligible).toList();
+    return Wrap(
+      spacing: 8,
+      runSpacing: 8,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: <Widget>[
+        Text(
+          '已选 ${repoSelected.length} 项',
+          key: const ValueKey<String>('repository-selected-count'),
+          style: const TextStyle(
+            color: Colors.white70,
+            fontSize: VelaTypographyTokens.label,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+        OutlinedButton(
+          key: const ValueKey<String>('repository-select-all-eligible'),
+          style: secondaryStyle(tokens),
+          onPressed: eligible.isEmpty ? null : selectAllEligible,
+          child: const Text('全选合格'),
+        ),
+        OutlinedButton(
+          key: const ValueKey<String>('repository-clear-selection'),
+          style: secondaryStyle(tokens),
+          onPressed: repoSelected.isEmpty ? null : clearSelection,
+          child: const Text('清空选择'),
+        ),
+        FilledButton(
+          key: const ValueKey<String>('repository-preview-selected'),
+          style: FilledButton.styleFrom(
+            backgroundColor: tokens.accentColor,
+            foregroundColor: tokens.onAccentColor,
+            shape: const RoundedRectangleBorder(
+              borderRadius: VelaVisualTokensFlutterX.controlRadius,
+            ),
+          ),
+          onPressed: repoSelected.isEmpty || widget.onPreviewSelection == null
+              ? null
+              : requestPreview,
+          child: const Text('预览安装/更新'),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildCandidateCard(
+    VelaVisualTokens tokens,
+    StreamRepositorySourceViewData source,
+  ) {
+    final key = source.candidateKey;
+    final selected = repoSelected.contains(key);
+    final eligibilityReason = source.blocked
+        ? '已撤权或危险项，暂不可安装'
+        : source.eligible
+        ? null
+        : !source.repositoryEnabled
+        ? '仓库已停用，暂不可安装'
+        : source.compatible
+        ? '播放来源配置不完整，暂不可安装'
+        : '不兼容，暂不可安装';
+    return Container(
+      key: ValueKey<String>('repository-candidate-$key'),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: tokens.surfaceColor,
+        borderRadius: VelaVisualTokensFlutterX.cardRadius,
+        border: Border.all(
+          color: selected ? tokens.accentColor : tokens.hairlineBorderColor,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Checkbox(
+                key: ValueKey<String>('repository-select-$key'),
+                value: selected,
+                activeColor: tokens.accentColor,
+                onChanged: source.eligible
+                    ? (_) => toggleSelection(source)
+                    : null,
+              ),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: <Widget>[
+                        Text(
+                          source.name,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: VelaTypographyTokens.title,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        tag(tokens, 'v${source.version}'),
+                        tag(
+                          tokens,
+                          source.installed
+                              ? '已安装 ${source.installedVersion}'
+                              : '未安装',
+                          color: source.installed
+                              ? const Color(0xFF4ADE80)
+                              : Colors.white54,
+                        ),
+                        if (source.updateAvailable)
+                          tag(tokens, '可更新', color: tokens.accentSoftColor),
+                      ],
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      '仓库：${source.repositoryName}'
+                      '${source.collectionName.isEmpty ? '' : ' · 集合：${source.collectionName}'}'
+                      ' · 索引更新：${source.entry.lastUpdate ?? ''}',
+                      style: const TextStyle(
+                        color: Colors.white60,
+                        fontSize: VelaTypographyTokens.caption,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      '原生播放器声明：${source.entry.useNativePlayer ? '是' : '否'} · '
+                      '反爬声明：${source.entry.antiCrawlerEnabled ? '是' : '否'}',
+                      style: const TextStyle(
+                        color: Colors.white54,
+                        fontSize: VelaTypographyTokens.caption,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          _buildFourColumns(
+            tokens,
+            prefix: 'repository',
+            sourceKey: key,
+            source: source,
+          ),
+          const SizedBox(height: 8),
+          Container(
+            key: ValueKey<String>('repository-rule-file-$key'),
+            child: Text(
+              '播放来源文件：${source.entry.name}.json',
+              style: const TextStyle(
+                color: Colors.white60,
+                fontSize: VelaTypographyTokens.caption,
+              ),
+            ),
+          ),
+          if (eligibilityReason != null) ...<Widget>[
+            const SizedBox(height: 4),
+            Text(
+              eligibilityReason,
+              style: const TextStyle(
+                color: kControlCenterWarning,
+                fontSize: VelaTypographyTokens.caption,
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildFourColumns(
+    VelaVisualTokens tokens, {
+    required String prefix,
+    required String sourceKey,
+    required StreamRepositorySourceViewData source,
+  }) {
+    final declaration = source.maintainerDeclaration.trim().isEmpty
+        ? '未提供声明'
+        : source.maintainerDeclaration.trim();
+    final author = source.entry.author?.trim();
+    final authorText = author == null || author.isEmpty ? '未声明' : author;
+    final recentText = source.lastPlayedAt == null
+        ? '暂无实播'
+        : formatDateTime(source.lastPlayedAt!);
+    return Wrap(
+      spacing: 10,
+      runSpacing: 8,
+      children: <Widget>[
+        _infoCell(
+          tokens,
+          key: ValueKey<String>('$prefix-maintainer-$sourceKey'),
+          label: '维护者声明',
+          value: '$authorText · $declaration',
+          width: 240,
+        ),
+        _infoCell(
+          tokens,
+          key: ValueKey<String>('$prefix-compatible-$sourceKey'),
+          label: '兼容性',
+          value: source.compatible ? '兼容' : '不兼容',
+          width: 120,
+          color: source.compatible
+              ? const Color(0xFF4ADE80)
+              : kControlCenterWarning,
+        ),
+        _infoCell(
+          tokens,
+          key: ValueKey<String>('$prefix-authorized-$sourceKey'),
+          label: '授权状态',
+          value: source.authorizationText,
+          width: 120,
+          color: source.authorized
+              ? const Color(0xFF4ADE80)
+              : kControlCenterWarning,
+        ),
+        _infoCell(
+          tokens,
+          key: ValueKey<String>('$prefix-recent-$sourceKey'),
+          label: '最近实播',
+          value: recentText,
+          width: 160,
+          color: source.lastPlayedAt == null
+              ? Colors.white54
+              : tokens.accentSoftColor,
+        ),
+      ],
+    );
+  }
+
+  Widget _infoCell(
+    VelaVisualTokens tokens, {
+    required Key key,
+    required String label,
+    required String value,
+    required double width,
+    Color? color,
+  }) {
+    return SizedBox(
+      width: width,
+      child: Container(
+        key: key,
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+        decoration: BoxDecoration(
+          color: tokens.insetSurfaceColor,
+          borderRadius: VelaVisualTokensFlutterX.controlRadius,
+          border: Border.all(color: tokens.hairlineBorderColor),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Text(
+              label,
+              style: const TextStyle(
+                color: Colors.white54,
+                fontSize: VelaTypographyTokens.caption,
+              ),
+            ),
+            const SizedBox(height: 2),
+            Text(
+              value,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: color ?? Colors.white,
+                fontSize: VelaTypographyTokens.label,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget buildInstalledTab(
+    VelaVisualTokens tokens,
+    StreamRepositoryViewModel model,
+  ) {
+    final items = model.installed;
+    final collections = model.collections;
+    final children = <Widget>[];
+    if (collections.isNotEmpty) {
+      children.add(const ControlCenterSectionTitle(title: '集合'));
+      for (final collection in collections) {
+        children.add(_buildCollectionRow(tokens, collection));
+        children.add(const SizedBox(height: 8));
+      }
+      children.add(const SizedBox(height: 4));
+    }
+    if (items.isEmpty) {
+      children.add(
+        emptyCard(
+          tokens,
+          key: const ValueKey<String>('repository-installed-empty'),
+          text: '尚未安装任何来源。',
+        ),
+      );
+    } else {
+      children.add(
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: <Widget>[
+            const Text(
+              '集合批量',
+              style: TextStyle(
+                color: Colors.white70,
+                fontSize: VelaTypographyTokens.label,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            OutlinedButton(
+              key: const ValueKey<String>('repository-pause-all'),
+              style: secondaryStyle(tokens),
+              onPressed: widget.onPauseAllInstalled,
+              child: const Text('暂停全部'),
+            ),
+            OutlinedButton(
+              key: const ValueKey<String>('repository-resume-all'),
+              style: secondaryStyle(tokens),
+              onPressed: widget.onResumeAllInstalled,
+              child: const Text('恢复全部'),
+            ),
+            OutlinedButton(
+              key: const ValueKey<String>('repository-update-all'),
+              style: secondaryStyle(tokens),
+              onPressed: widget.onUpdateAllInstalled,
+              child: const Text('更新全部'),
+            ),
+          ],
+        ),
+      );
+      children.add(const SizedBox(height: 10));
+      for (final (index, item) in items.indexed) {
+        children.add(
+          _buildInstalledItemCard(tokens, item, index, items.length),
+        );
+        children.add(const SizedBox(height: 8));
+      }
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: children,
+    );
+  }
+
+  Widget _buildCollectionRow(
+    VelaVisualTokens tokens,
+    StreamRepositoryCollectionViewData collection,
+  ) {
+    final ref = StreamRepositoryCollectionRef(
+      repositoryId: collection.repositoryId,
+      collectionId: collection.collectionId,
+    );
+    return Container(
+      key: ValueKey<String>('repository-collection-${ref.key}'),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: tokens.insetSurfaceColor,
+        borderRadius: VelaVisualTokensFlutterX.controlRadius,
+        border: Border.all(color: tokens.hairlineBorderColor),
+      ),
+      child: Row(
+        children: <Widget>[
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  children: <Widget>[
+                    Text(
+                      collection.name,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: VelaTypographyTokens.body,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    tag(tokens, '仓库：${collection.repositoryName}'),
+                    tag(
+                      tokens,
+                      collection.paused ? '已暂停' : '启用中',
+                      color: collection.paused
+                          ? kControlCenterWarning
+                          : const Color(0xFF4ADE80),
+                    ),
+                    tag(tokens, '${collection.itemCount} 项'),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          OutlinedButton(
+            key: ValueKey<String>('repository-collection-toggle-${ref.key}'),
+            style: secondaryStyle(tokens),
+            onPressed: widget.onToggleCollectionPaused == null
+                ? null
+                : () => widget.onToggleCollectionPaused!(
+                    collection.repositoryId,
+                    collection.collectionId,
+                    !collection.paused,
+                  ),
+            child: Text(collection.paused ? '恢复集合' : '暂停集合'),
+          ),
+          const SizedBox(width: 6),
+          OutlinedButton(
+            key: ValueKey<String>('repository-collection-update-${ref.key}'),
+            style: secondaryStyle(tokens),
+            onPressed: widget.onUpdateCollection == null
+                ? null
+                : () => widget.onUpdateCollection!(
+                    collection.repositoryId,
+                    collection.collectionId,
+                  ),
+            child: const Text('更新集合'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildInstalledItemCard(
+    VelaVisualTokens tokens,
+    StreamRepositorySourceViewData item,
+    int index,
+    int total,
+  ) {
+    final key = item.installedKey;
+    final ref = item.itemRef;
+    final manage = item.manageable && ref != null && !item.readOnly;
+    return Container(
+      key: ValueKey<String>('repository-installed-$key'),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: tokens.surfaceColor,
+        borderRadius: VelaVisualTokensFlutterX.cardRadius,
+        border: Border.all(color: tokens.hairlineBorderColor),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Wrap(
+            spacing: 6,
+            runSpacing: 4,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: <Widget>[
+              Text(
+                item.name,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: VelaTypographyTokens.title,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              tag(tokens, 'v${item.version}'),
+              tag(
+                tokens,
+                item.repositoryName.isEmpty
+                    ? '直导'
+                    : '仓库：${item.repositoryName}',
+              ),
+              if (item.collectionName.isNotEmpty)
+                tag(tokens, '集合：${item.collectionName}'),
+              tag(
+                tokens,
+                item.paused ? '已暂停' : '启用中',
+                color: item.paused
+                    ? kControlCenterWarning
+                    : const Color(0xFF4ADE80),
+              ),
+              if (item.preferred)
+                tag(tokens, '已覆盖', color: tokens.accentSoftColor),
+              if (item.readOnly) tag(tokens, '直导播放来源'),
+              if (manage) tag(tokens, '排序 ${index + 1}'),
+            ],
+          ),
+          const SizedBox(height: 8),
+          _buildFourColumns(
+            tokens,
+            prefix: 'repository-installed',
+            sourceKey: key,
+            source: item,
+          ),
+          if (manage) ...<Widget>[
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: <Widget>[
+                OutlinedButton(
+                  key: ValueKey<String>('repository-installed-toggle-$key'),
+                  style: secondaryStyle(tokens),
+                  onPressed: widget.onToggleInstalledPaused == null
+                      ? null
+                      : () =>
+                            widget.onToggleInstalledPaused!(ref, !item.paused),
+                  child: Text(item.paused ? '恢复' : '暂停'),
+                ),
+                OutlinedButton(
+                  key: ValueKey<String>('repository-installed-override-$key'),
+                  style: secondaryStyle(tokens),
+                  onPressed: widget.onOverrideInstalled == null
+                      ? null
+                      : () => widget.onOverrideInstalled!(ref),
+                  child: const Text('单项覆盖'),
+                ),
+                IconButton(
+                  key: ValueKey<String>('repository-installed-up-$key'),
+                  tooltip: '上移',
+                  iconSize: 16,
+                  visualDensity: VisualDensity.compact,
+                  onPressed: index == 0 || widget.onMoveInstalled == null
+                      ? null
+                      : () => widget.onMoveInstalled!(ref, index - 1),
+                  icon: const Icon(Icons.arrow_upward_rounded),
+                ),
+                IconButton(
+                  key: ValueKey<String>('repository-installed-down-$key'),
+                  tooltip: '下移',
+                  iconSize: 16,
+                  visualDensity: VisualDensity.compact,
+                  onPressed:
+                      index == total - 1 || widget.onMoveInstalled == null
+                      ? null
+                      : () => widget.onMoveInstalled!(ref, index + 1),
+                  icon: const Icon(Icons.arrow_downward_rounded),
+                ),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}

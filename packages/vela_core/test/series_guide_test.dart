@@ -1,5 +1,4 @@
 import 'package:test/test.dart';
-import 'package:vela_core/src/library/series_guide.dart';
 import 'package:vela_core/vela_core.dart';
 
 void main() {

@@ -31,6 +31,7 @@ export 'src/library/library_records.dart';
 export 'src/library/library_repository.dart';
 export 'src/library/media_source_endpoint.dart' hide validateSourceMetadata;
 export 'src/library/remote_capabilities.dart';
+export 'src/library/series_guide.dart';
 export 'src/library/series_playback_action.dart';
 export 'src/library/series_preference.dart';
 export 'src/library/source_selection.dart';
