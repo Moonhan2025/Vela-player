@@ -1,0 +1,591 @@
+import 'dart:async';
+import 'dart:math' as math;
+
+// ignore: deprecated_member_use
+import 'package:flutter/material.dart';
+
+import '../../../app/stream_session_binding.dart';
+import '../../control_center/control_center_widgets.dart';
+
+import 'models.dart';
+import 'source_picker.dart';
+import 'view.dart';
+
+enum WorkDetailSectionTab {
+  episodes('选集'),
+  characters('角色'),
+  staff('制作人员'),
+  relations('关联系列');
+
+  const WorkDetailSectionTab(this.label);
+  final String label;
+}
+
+class ResolvedSelection {
+  const ResolvedSelection(
+    this.source,
+    this.route,
+    this.scope, {
+    required this.explicit,
+  });
+
+  final WorkPlaySourceViewData source;
+  final WorkPlayRouteViewData route;
+  final WorkSourcePickScope scope;
+  final bool explicit;
+}
+
+abstract class WorkSelectionState extends State<WorkDetailView> {
+  late ScrollController scrollController;
+  String? _selectedSeasonKey;
+  String? _selectedChapterKey;
+  final Map<String, WorkSourceChoice> _sessionChoices =
+      <String, WorkSourceChoice>{};
+  bool handlingImport = false;
+  String? localNotice;
+  WorkDetailSectionTab sectionTab = WorkDetailSectionTab.episodes;
+  bool episodeGridView = true;
+  bool synopsisExpanded = false;
+  Timer? _phaseTimer;
+  int _phaseElapsedSeconds = 0;
+  String? hoveredChapterKey;
+  final GlobalKey activePhaseCardKey = GlobalKey();
+  final GlobalKey viewportKey = GlobalKey();
+
+  double get currentScrollOffset => scrollController.hasClients
+      ? scrollController.offset
+      : widget.model.initialScrollOffset;
+
+  String? get selectedSeasonKey => _selectedSeasonKey;
+  String? get selectedChapterKey => _selectedChapterKey;
+
+  WorkSeasonViewData? get selectedSeason =>
+      widget.model.seasonByKey(_selectedSeasonKey) ??
+      widget.model.seasons.firstOrNull;
+
+  WorkChapterViewData? get selectedChapter =>
+      widget.model.chapterByKey(_selectedChapterKey);
+
+  StreamPlayPhaseState? get activePlayPhaseForWork {
+    final phase = widget.playPhase;
+    if (phase == null || phase.workId != widget.model.workId) return null;
+    return phase;
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    scrollController = ScrollController(
+      initialScrollOffset: widget.model.initialScrollOffset,
+    )..addListener(_onScroll);
+    _syncSelectionFromModel();
+    _syncPlayPhaseTimer();
+  }
+
+  @override
+  void didUpdateWidget(covariant WorkDetailView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.playPhase != widget.playPhase ||
+        oldWidget.model.workId != widget.model.workId) {
+      _syncPlayPhaseTimer();
+    }
+    if (oldWidget.model.workId != widget.model.workId) {
+      _sessionChoices.clear();
+      handlingImport = false;
+      localNotice = null;
+      sectionTab = WorkDetailSectionTab.episodes;
+      synopsisExpanded = false;
+      _syncSelectionFromModel();
+      final workId = widget.model.workId;
+      final targetOffset = widget.model.initialScrollOffset;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted ||
+            widget.model.workId != workId ||
+            !scrollController.hasClients) {
+          return;
+        }
+        final target = targetOffset.clamp(
+          0.0,
+          scrollController.position.maxScrollExtent,
+        );
+        if (scrollController.offset != target) {
+          scrollController.jumpTo(target);
+        }
+      });
+      return;
+    }
+
+    final model = widget.model;
+    if (model.selectedChapterKey != null &&
+        model.selectedChapterKey != _selectedChapterKey &&
+        model.selectedChapterKey != oldWidget.model.selectedChapterKey) {
+      final chapter = model.chapterByKey(model.selectedChapterKey);
+      if (chapter != null) {
+        _selectedChapterKey = chapter.chapterKey;
+        _selectedSeasonKey =
+            model.seasonKeyOfChapter(chapter.chapterKey) ??
+            model.selectedSeasonKey ??
+            _selectedSeasonKey;
+        return;
+      }
+    }
+    if (model.selectedSeasonKey != null &&
+        model.selectedSeasonKey != _selectedSeasonKey &&
+        model.selectedSeasonKey != oldWidget.model.selectedSeasonKey) {
+      final season = model.seasonByKey(model.selectedSeasonKey);
+      if (season != null) {
+        _selectedSeasonKey = season.seasonKey;
+        _selectedChapterKey = season.chapters.firstOrNull?.chapterKey;
+        return;
+      }
+    }
+    if (model.chapterByKey(_selectedChapterKey) == null) {
+      final season =
+          model.seasonByKey(_selectedSeasonKey) ?? model.seasons.firstOrNull;
+      _selectedSeasonKey = season?.seasonKey;
+      _selectedChapterKey = season?.chapters.firstOrNull?.chapterKey;
+    }
+  }
+
+  @override
+  void dispose() {
+    _phaseTimer?.cancel();
+    _phaseTimer = null;
+    scrollController.removeListener(_onScroll);
+    scrollController.dispose();
+    super.dispose();
+  }
+
+  void _syncPlayPhaseTimer() {
+    final phase = activePlayPhaseForWork;
+    if (phase == null) {
+      _phaseTimer?.cancel();
+      _phaseTimer = null;
+      _phaseElapsedSeconds = 0;
+      return;
+    }
+    final elapsed = math.max(
+      0,
+      DateTime.now().difference(phase.startedAt).inSeconds,
+    );
+    _phaseElapsedSeconds = elapsed;
+    _phaseTimer ??= Timer.periodic(const Duration(seconds: 1), (_) {
+      if (!mounted) return;
+      final active = activePlayPhaseForWork;
+      if (active == null) {
+        _phaseTimer?.cancel();
+        _phaseTimer = null;
+        return;
+      }
+      final nextSeconds = math.max(
+        0,
+        DateTime.now().difference(active.startedAt).inSeconds,
+      );
+      if (nextSeconds != _phaseElapsedSeconds) {
+        setState(() => _phaseElapsedSeconds = nextSeconds);
+      }
+    });
+  }
+
+  void _syncSelectionFromModel() {
+    final model = widget.model;
+    final chapter = model.chapterByKey(model.selectedChapterKey);
+    if (chapter != null) {
+      _selectedChapterKey = chapter.chapterKey;
+      _selectedSeasonKey =
+          model.seasonKeyOfChapter(chapter.chapterKey) ??
+          model.selectedSeasonKey ??
+          model.seasons.firstOrNull?.seasonKey;
+      return;
+    }
+    final season =
+        model.seasonByKey(model.selectedSeasonKey) ?? model.seasons.firstOrNull;
+    _selectedSeasonKey = season?.seasonKey;
+    _selectedChapterKey = season?.chapters.firstOrNull?.chapterKey;
+  }
+
+  void _onScroll() {
+    _emitIntent();
+  }
+
+  void _emitIntent() {
+    final callback = widget.onIntentChanged;
+    if (callback == null) return;
+    callback(
+      WorkDetailIntent(
+        workId: widget.model.workId,
+        seasonKey: _selectedSeasonKey,
+        chapterKey: _selectedChapterKey,
+        scrollOffset: currentScrollOffset,
+      ),
+    );
+  }
+
+  void selectSeason(WorkSeasonViewData season) {
+    final currentStillInSeason = season.chapters.any(
+      (chapter) => chapter.chapterKey == _selectedChapterKey,
+    );
+    setState(() {
+      _selectedSeasonKey = season.seasonKey;
+      if (!currentStillInSeason) {
+        _selectedChapterKey = season.chapters.firstOrNull?.chapterKey;
+      }
+    });
+    _emitIntent();
+  }
+
+  void _selectChapter(WorkChapterViewData chapter) {
+    final seasonKey = widget.model.seasonKeyOfChapter(chapter.chapterKey);
+    setState(() {
+      _selectedChapterKey = chapter.chapterKey;
+      if (seasonKey != null) _selectedSeasonKey = seasonKey;
+    });
+    _emitIntent();
+  }
+
+  List<WorkPlaySourceViewData> _sourcesForMode(WorkChapterViewData chapter) {
+    final all = chapter.sources;
+    switch (widget.model.sourceMode) {
+      case WorkSourceMode.localOnly:
+        return all.where((source) => source.isLocal).toList(growable: false);
+      case WorkSourceMode.onlineOnly:
+        return all.where((source) => !source.isLocal).toList(growable: false);
+      case WorkSourceMode.localFirst:
+        return <WorkPlaySourceViewData>[
+          ...all.where((source) => source.isLocal),
+          ...all.where((source) => !source.isLocal),
+        ];
+    }
+  }
+
+  bool _sourceUsable(WorkPlaySourceViewData source) =>
+      source.isPlayable &&
+      source.effectiveRoutes.any((route) => route.available);
+
+  ResolvedSelection? resolveSelection(WorkChapterViewData chapter) {
+    final candidates = _sourcesForMode(chapter);
+    final session = _sessionChoices[chapter.chapterKey];
+    if (session != null) {
+      for (final source in candidates) {
+        if (source.sourceId != session.sourceId) continue;
+        if (!_sourceUsable(source)) break;
+        final route = source.effectiveRoutes
+            .where((item) => item.routeId == session.routeId && item.available)
+            .firstOrNull;
+        if (route != null) {
+          return ResolvedSelection(
+            source,
+            route,
+            session.scope,
+            explicit: true,
+          );
+        }
+        break;
+      }
+    }
+
+    if (chapter.preferredSourceId != null) {
+      for (final source in candidates) {
+        if (source.sourceId != chapter.preferredSourceId) continue;
+        if (!_sourceUsable(source)) break;
+        final route =
+            source.effectiveRoutes
+                .where(
+                  (item) =>
+                      item.routeId == chapter.preferredRouteId &&
+                      item.available,
+                )
+                .firstOrNull ??
+            source.effectiveRoutes.where((item) => item.available).firstOrNull;
+        if (route != null) {
+          return ResolvedSelection(
+            source,
+            route,
+            WorkSourcePickScope.workPreference,
+            explicit: true,
+          );
+        }
+        break;
+      }
+    }
+
+    for (final source in candidates) {
+      if (!_sourceUsable(source)) continue;
+      final route = source.effectiveRoutes
+          .where((item) => item.available)
+          .firstOrNull;
+      if (route != null) {
+        return ResolvedSelection(
+          source,
+          route,
+          WorkSourcePickScope.thisTime,
+          explicit: false,
+        );
+      }
+    }
+    return null;
+  }
+
+  int _defaultStartPositionMs(WorkChapterViewData chapter) {
+    final resume = widget.model.resume;
+    if (resume.chapterKey != chapter.chapterKey || !resume.hasProgress) {
+      return 0;
+    }
+    return resume.knownCut ? resume.positionMs : 0;
+  }
+
+  WorkChapterViewData? get _continueChapter =>
+      widget.model.chapterByKey(widget.model.resume.chapterKey) ??
+      selectedChapter ??
+      widget.model.allChapters.firstOrNull;
+
+  String get continueLabel {
+    final chapter = _continueChapter;
+    final resume = widget.model.resume;
+    if (chapter == null) return '开始播放';
+    if (resume.chapterKey == chapter.chapterKey && resume.hasProgress) {
+      return resume.knownCut
+          ? '继续播放 · ${formatWorkTime(resume.positionMs)}'
+          : '从头播放';
+    }
+    return '开始播放';
+  }
+
+  bool get canContinue {
+    final chapter = _continueChapter;
+    return chapter != null &&
+        widget.onPlayChapter != null &&
+        resolveSelection(chapter) != null;
+  }
+
+  void handleContinue() {
+    final chapter = _continueChapter;
+    if (chapter == null) return;
+    _selectChapter(chapter);
+    _playChapter(chapter, reason: WorkPlayReason.continueWatching);
+  }
+
+  void handleStartFromBeginning() {
+    final chapter = _continueChapter;
+    if (chapter == null) return;
+    _selectChapter(chapter);
+    _playChapter(
+      chapter,
+      reason: WorkPlayReason.startFromBeginning,
+      startPositionMs: 0,
+    );
+  }
+
+  void handleNearby() {
+    final resume = widget.model.resume;
+    final chapter = widget.model.chapterByKey(resume.chapterKey);
+    final nearby = resume.nearbyPositionMs;
+    if (chapter == null || nearby == null) return;
+    _selectChapter(chapter);
+    _playChapter(
+      chapter,
+      reason: WorkPlayReason.explicitNearby,
+      startPositionMs: nearby,
+    );
+  }
+
+  void _playChapter(
+    WorkChapterViewData chapter, {
+    required WorkPlayReason reason,
+    int? startPositionMs,
+  }) {
+    final selection = resolveSelection(chapter);
+    if (selection == null) return;
+    final request = WorkPlayRequest(
+      workId: widget.model.workId,
+      seasonKey:
+          widget.model.seasonKeyOfChapter(chapter.chapterKey) ??
+          _selectedSeasonKey,
+      chapterKey: chapter.chapterKey,
+      generation: widget.model.generation,
+      sourceId: selection.explicit ? selection.source.sourceId : null,
+      routeId: selection.route.routeId,
+      startPositionMs: startPositionMs ?? _defaultStartPositionMs(chapter),
+      reason: reason,
+      scope: selection.scope,
+    );
+    widget.onPlayChapter?.call(request);
+  }
+
+  void tapChapter(WorkChapterViewData chapter) {
+    _selectChapter(chapter);
+    _playChapter(chapter, reason: WorkPlayReason.chapterTap);
+  }
+
+  Future<void> openSourcePicker(WorkChapterViewData chapter) async {
+    _selectChapter(chapter);
+    final current = resolveSelection(chapter);
+    final result = await showControlCenterDialog<SourcePickerResult>(
+      context: context,
+      builder: (_) => SourcePickerDialog(
+        chapter: chapter,
+        sources: _sourcesForMode(chapter),
+        initialSourceId: current?.source.sourceId ?? chapter.preferredSourceId,
+        initialRouteId: current?.route.routeId ?? chapter.preferredRouteId,
+        initialScope: _initialScopeIsWorkPreference(chapter, current)
+            ? WorkSourcePickScope.workPreference
+            : WorkSourcePickScope.thisTime,
+      ),
+    );
+    if (!mounted || result == null) return;
+    if (result.addSource) {
+      await handleAddPlaySource();
+      return;
+    }
+    final sourceId = result.sourceId;
+    final routeId = result.routeId;
+    if (sourceId == null || routeId == null) return;
+    final choice = WorkSourceChoice(
+      workId: widget.model.workId,
+      seasonKey: widget.model.seasonKeyOfChapter(chapter.chapterKey),
+      chapterKey: chapter.chapterKey,
+      sourceId: sourceId,
+      routeId: routeId,
+      scope: result.scope,
+    );
+    setState(() {
+      _sessionChoices[chapter.chapterKey] = choice;
+    });
+    widget.onSourceSelected?.call(choice);
+  }
+
+  bool _initialScopeIsWorkPreference(
+    WorkChapterViewData chapter,
+    ResolvedSelection? current,
+  ) =>
+      chapter.preferredSourceId != null &&
+      current?.source.sourceId == chapter.preferredSourceId;
+
+  Future<void> handleAddPlaySource() async {
+    final chapter = selectedChapter;
+    final callback = widget.onAddPlaySource;
+    if (chapter == null || callback == null || handlingImport) return;
+
+    final workId = widget.model.workId;
+    final generation = widget.model.generation;
+    final originalSeasonKey = _selectedSeasonKey;
+    final originalChapterKey = _selectedChapterKey;
+    final originalScrollOffset = currentScrollOffset;
+    final startPositionMs = _defaultStartPositionMs(chapter);
+
+    setState(() {
+      handlingImport = true;
+      localNotice = null;
+    });
+
+    WorkSourceImportOutcome outcome;
+    try {
+      outcome = await callback(
+        WorkSourceImportRequest(
+          workId: workId,
+          seasonKey: originalSeasonKey,
+          chapterKey: chapter.chapterKey,
+          generation: generation,
+        ),
+      );
+    } catch (_) {
+      outcome = WorkSourceImportOutcome.failed;
+    }
+    if (!mounted) return;
+
+    final sameGeneration =
+        widget.model.workId == workId && widget.model.generation == generation;
+    if (!sameGeneration) {
+      setState(() {
+        handlingImport = false;
+      });
+      return;
+    }
+
+    if (outcome == WorkSourceImportOutcome.succeeded) {
+      final currentChapter = widget.model.chapterByKey(originalChapterKey);
+      setState(() {
+        handlingImport = false;
+        localNotice = null;
+      });
+      if (currentChapter != null) {
+        final selection = resolveSelection(currentChapter);
+        widget.onPlayChapter?.call(
+          WorkPlayRequest(
+            workId: workId,
+            seasonKey:
+                widget.model.seasonKeyOfChapter(currentChapter.chapterKey) ??
+                originalSeasonKey,
+            chapterKey: currentChapter.chapterKey,
+            generation: generation,
+            sourceId: selection != null && selection.explicit
+                ? selection.source.sourceId
+                : null,
+            routeId: selection?.route.routeId,
+            startPositionMs: startPositionMs,
+            reason: WorkPlayReason.autoContinueAfterImport,
+            scope: selection?.scope ?? WorkSourcePickScope.thisTime,
+          ),
+        );
+      }
+      return;
+    }
+
+    setState(() {
+      handlingImport = false;
+      _selectedSeasonKey = originalSeasonKey;
+      _selectedChapterKey = originalChapterKey;
+      localNotice = outcome == WorkSourceImportOutcome.cancelled
+          ? '已取消添加播放来源，已返回原位置。'
+          : '添加播放来源失败，已返回原位置。';
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (scrollController.hasClients) {
+        final target = originalScrollOffset.clamp(
+          0.0,
+          scrollController.position.maxScrollExtent,
+        );
+        scrollController.jumpTo(target);
+      }
+      _emitIntent();
+    });
+  }
+
+  String chapterLeadingLabel(WorkChapterViewData chapter) {
+    final mainCount = widget.model.allChapters
+        .where((item) => item.kind == WorkChapterKind.main)
+        .length;
+    final singleMovie = widget.model.isMovie && mainCount <= 1;
+    switch (chapter.kind) {
+      case WorkChapterKind.recap:
+        return '总';
+      case WorkChapterKind.special:
+        return '特';
+      case WorkChapterKind.main:
+        if (singleMovie) return '';
+    }
+    final number = chapter.episodeNumber;
+    return number == null ? '--' : number.toString().padLeft(2, '0');
+  }
+
+  String sourceSummary(WorkChapterViewData chapter) {
+    final selection = resolveSelection(chapter);
+    if (selection != null) {
+      return '来源：${selection.source.displayName} · ${selection.route.label}';
+    }
+    if (chapter.sources.isEmpty) return '暂无播放来源';
+    if (_sourcesForMode(chapter).isEmpty) return '当前来源策略下无可用来源';
+    return '当前来源暂不可用';
+  }
+
+  String formatCount(int value) {
+    if (value >= 10000) {
+      return '${(value / 10000).toStringAsFixed(1)}万';
+    }
+    return '$value';
+  }
+
+  String phaseProgressText(StreamPlayPhaseState phase) =>
+      '${phase.label} · ${_phaseElapsedSeconds}s';
+}

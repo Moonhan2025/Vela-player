@@ -1,0 +1,72 @@
+import 'dart:async';
+
+import 'package:vela_core/vela_core.dart';
+
+enum StreamDiscoverySection {
+  currentSeason('当季'),
+  calendar('时间表'),
+  popular('热门'),
+  favorites('追番/收藏'),
+  search('在线搜索');
+
+  const StreamDiscoverySection(this.label);
+  final String label;
+}
+
+enum StreamDiscoveryPageStatus { complete, partial, failed, cancelled }
+
+class StreamDiscoveryPageRequest {
+  const StreamDiscoveryPageRequest({
+    required this.section,
+    required this.page,
+    required this.pageSize,
+    required this.query,
+    required this.refresh,
+    required this.abortTrigger,
+  });
+
+  final StreamDiscoverySection section;
+  final int page;
+  final int pageSize;
+  final String query;
+  final bool refresh;
+  final Future<void> abortTrigger;
+
+  int get offset => page * pageSize;
+}
+
+class StreamDiscoveryCalendarDay {
+  const StreamDiscoveryCalendarDay({
+    required this.label,
+    required this.items,
+    this.subtitle,
+  });
+
+  final String label;
+  final String? subtitle;
+  final List<BangumiSubjectCandidate> items;
+}
+
+class StreamDiscoveryPageResult {
+  const StreamDiscoveryPageResult({
+    required this.items,
+    required this.status,
+    this.hasMore = false,
+    this.stale = false,
+    this.offline = false,
+    this.calendarDays = const <StreamDiscoveryCalendarDay>[],
+    this.message,
+  });
+
+  final List<BangumiSubjectCandidate> items;
+  final StreamDiscoveryPageStatus status;
+  final bool hasMore;
+  final bool stale;
+  final bool offline;
+  final List<StreamDiscoveryCalendarDay> calendarDays;
+  final String? message;
+}
+
+typedef StreamDiscoveryPageLoader = Future<StreamDiscoveryPageResult> Function(
+  StreamDiscoveryPageRequest request,
+);

@@ -1,0 +1,632 @@
+import 'dart:async';
+
+// ignore: deprecated_member_use
+import 'package:flutter/foundation.dart' show ValueListenable;
+// ignore: deprecated_member_use
+import 'package:flutter/material.dart';
+import 'package:vela_core/vela_core.dart';
+// ignore: implementation_imports
+import 'package:vela_core/src/library/series_guide.dart';
+
+import '../../../app/stream_session_binding.dart';
+import '../../../media/bangumi_search_client.dart';
+import '../../../media/stream_repository_index.dart';
+import '../../../media/stream_source_probe_pool.dart';
+import '../../../media/webview_media_sniffer.dart';
+import '../../../storage/sqlite_library_repository.dart';
+import '../../appearance_tokens_ext.dart';
+import '../stream_discovery_view.dart';
+import '../stream_local_binding.dart';
+import '../stream_repository_binding.dart';
+import '../stream_repository_view.dart';
+import '../stream_rule_binding.dart';
+import '../stream_rule_diagnostic.dart';
+import '../series_guide_binding.dart';
+import '../work_detail_view.dart';
+
+import 'navigation.dart';
+import 'session.dart';
+import 'store.dart';
+
+enum StreamWorkspaceDestination { discovery, rules }
+
+/// Imperative bridge allowing the shell to open a subject directly inside an
+/// embedded [StreamWorkspace] (even before its first mount) and route Escape.
+final class StreamWorkspaceController {
+  void Function(BangumiSubjectCandidate subject)? _openSubjectHandler;
+  bool Function()? _handleEscapeHandler;
+  BangumiSubjectCandidate? _pendingSubject;
+
+  void openSubject(BangumiSubjectCandidate subject) {
+    final handler = _openSubjectHandler;
+    if (handler != null) {
+      _pendingSubject = null;
+      handler(subject);
+    } else {
+      _pendingSubject = subject;
+    }
+  }
+
+  bool handleEscape() => _handleEscapeHandler?.call() ?? false;
+
+  BangumiSubjectCandidate? _takePendingSubject() {
+    final pending = _pendingSubject;
+    _pendingSubject = null;
+    return pending;
+  }
+
+  void _attach({
+    required void Function(BangumiSubjectCandidate subject) onOpenSubject,
+    required bool Function() onHandleEscape,
+  }) {
+    _openSubjectHandler = onOpenSubject;
+    _handleEscapeHandler = onHandleEscape;
+  }
+
+  void _detach(void Function(BangumiSubjectCandidate subject) onOpenSubject) {
+    if (identical(_openSubjectHandler, onOpenSubject)) {
+      _openSubjectHandler = null;
+      _handleEscapeHandler = null;
+    }
+  }
+}
+
+class StreamWorkspace extends StatefulWidget {
+  const StreamWorkspace({
+    super.key,
+    this.onClose,
+    this.onWorkBack,
+    this.embedded = false,
+    this.controller,
+    this.onOpenOnlineSources,
+    this.initialDestination = StreamWorkspaceDestination.discovery,
+    this.repositoryResolver,
+    this.workspaceStore,
+    this.storeFactory,
+    this.pickRuleJsonFiles,
+    this.onPlayRequest,
+    this.localBinding,
+    this.onPlayIntent,
+    this.onPlayLocalTarget,
+    this.onPlaybackVerified,
+    this.initialDiscoverySection = StreamDiscoverySection.currentSeason,
+    this.initialSearchQuery,
+    this.repositoryFetcher,
+    this.repositoryCapabilities = const StreamRepositoryCapabilities.standard(),
+    this.pasteDirectRuleText,
+    this.shareEntry,
+    this.clock,
+    this.webViewChallengeListenable,
+    this.onOpenWebViewChallenge,
+    this.onCancelWebViewChallenge,
+    this.playPhaseListenable,
+    this.onCancelPlayPhase,
+    this.onFavoritesChanged,
+    this.returnRefreshListenable,
+    this.sourceProbePool,
+    this.topSafeInset = 0.0,
+  });
+
+  final VoidCallback? onClose;
+  final VoidCallback? onWorkBack;
+  final bool embedded;
+  final StreamWorkspaceController? controller;
+  final VoidCallback? onOpenOnlineSources;
+  final StreamWorkspaceDestination initialDestination;
+  final Future<SqliteLibraryRepository?> Function()? repositoryResolver;
+  final StreamWorkspaceStore? workspaceStore;
+  final BangumiDiscoveryStore Function()? storeFactory;
+  final Future<List<String>?> Function()? pickRuleJsonFiles;
+  final ValueChanged<WorkPlayRequest>? onPlayRequest;
+  final StreamLocalBinding? localBinding;
+  final Future<void> Function(StreamPlayIntent intent)? onPlayIntent;
+  final Future<void> Function(StreamLocalPlaybackTarget target)?
+  onPlayLocalTarget;
+  final VoidCallback? onPlaybackVerified;
+  final StreamDiscoverySection initialDiscoverySection;
+  final String? initialSearchQuery;
+  final StreamRepositoryFetcher? repositoryFetcher;
+  final StreamRepositoryCapabilities repositoryCapabilities;
+  final Future<String?> Function()? pasteDirectRuleText;
+  final ValueChanged<String>? shareEntry;
+  final DateTime Function()? clock;
+  final ValueListenable<WebViewChallengeEvent?>? webViewChallengeListenable;
+  final VoidCallback? onOpenWebViewChallenge;
+  final VoidCallback? onCancelWebViewChallenge;
+  final ValueListenable<StreamPlayPhaseState?>? playPhaseListenable;
+  final VoidCallback? onCancelPlayPhase;
+  final VoidCallback? onFavoritesChanged;
+  final ValueListenable<int>? returnRefreshListenable;
+  final StreamSourceProbePool? sourceProbePool;
+  final double topSafeInset;
+
+  @override
+  State<StreamWorkspace> createState() => _StreamWorkspaceState();
+}
+
+class _StreamWorkspaceState extends StreamNavigationState {
+  @override
+  void initState() {
+    super.initState();
+    pane = widget.initialDestination == StreamWorkspaceDestination.rules
+        ? StreamPane.rules
+        : StreamPane.discovery;
+    discoveryBuilt = pane == StreamPane.discovery;
+    rulesBuilt = pane == StreamPane.rules;
+    webViewChallenge = widget.webViewChallengeListenable?.value;
+    playPhase = widget.playPhaseListenable?.value;
+    widget.webViewChallengeListenable?.addListener(_onWebViewChallengeChanged);
+    widget.playPhaseListenable?.addListener(_onPlayPhaseChanged);
+    widget.returnRefreshListenable?.addListener(_onPlaybackReturnRefresh);
+    widget.controller?._attach(
+      onOpenSubject: openSubject,
+      onHandleEscape: _handleEscape,
+    );
+    final pendingSubject = widget.controller?._takePendingSubject();
+    if (pendingSubject != null) {
+      openSubject(pendingSubject, notify: false);
+    }
+    if (widget.workspaceStore != null || widget.repositoryResolver != null) {
+      unawaited(loadLocalState());
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant StreamWorkspace oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller) {
+      oldWidget.controller?._detach(openSubject);
+      widget.controller?._attach(
+        onOpenSubject: openSubject,
+        onHandleEscape: _handleEscape,
+      );
+      final pendingSubject = widget.controller?._takePendingSubject();
+      if (pendingSubject != null) {
+        openSubject(pendingSubject);
+      }
+    }
+    if (oldWidget.webViewChallengeListenable !=
+        widget.webViewChallengeListenable) {
+      oldWidget.webViewChallengeListenable?.removeListener(
+        _onWebViewChallengeChanged,
+      );
+      widget.webViewChallengeListenable?.addListener(
+        _onWebViewChallengeChanged,
+      );
+      _onWebViewChallengeChanged();
+    }
+    if (oldWidget.playPhaseListenable != widget.playPhaseListenable) {
+      oldWidget.playPhaseListenable?.removeListener(_onPlayPhaseChanged);
+      widget.playPhaseListenable?.addListener(_onPlayPhaseChanged);
+      _onPlayPhaseChanged();
+    }
+    if (oldWidget.returnRefreshListenable != widget.returnRefreshListenable) {
+      oldWidget.returnRefreshListenable?.removeListener(
+        _onPlaybackReturnRefresh,
+      );
+      widget.returnRefreshListenable?.addListener(_onPlaybackReturnRefresh);
+    }
+  }
+
+  bool _handleEscape() {
+    if (!mounted) return false;
+    if (seriesGuideOpen) {
+      closeSeriesGuide();
+      return true;
+    }
+    if (pane == StreamPane.work) {
+      backFromWork();
+      return true;
+    }
+    if (pane == StreamPane.rules && rulesReturn != null) {
+      backFromRules();
+      return true;
+    }
+    return false;
+  }
+
+  void _onPlaybackReturnRefresh() {
+    if (!mounted || pane != StreamPane.work) return;
+    final subject = activeSubject;
+    final model = workModel;
+    if (subject == null || model == null) return;
+    final generation = workGeneration;
+    final abort = Completer<void>();
+    unawaited(
+      loadWorkDetail(
+        subject,
+        generation,
+        abort,
+        selectedChapterKey: model.selectedChapterKey,
+      ),
+    );
+  }
+
+  void _onWebViewChallengeChanged() {
+    final event = widget.webViewChallengeListenable?.value;
+    if (!mounted) return;
+    if (event?.sessionId == webViewChallenge?.sessionId &&
+        event?.url == webViewChallenge?.url) {
+      return;
+    }
+    webViewChallenge = event;
+    final current = workModel;
+    if (current == null) return;
+    setState(() {
+      workModel = copyWorkModel(
+        current,
+        challenge: _challengeViewData(event),
+        clearChallenge: event == null,
+      );
+    });
+  }
+
+  void _onPlayPhaseChanged() {
+    final next = widget.playPhaseListenable?.value;
+    if (!mounted || next == playPhase) return;
+    setState(() => playPhase = next);
+  }
+
+  WorkChallengeViewData? _challengeViewData(WebViewChallengeEvent? event) {
+    if (event == null) return null;
+    return WorkChallengeViewData(
+      sessionId: event.sessionId,
+      url: event.url?.toString() ?? '',
+    );
+  }
+
+  @override
+  void dispose() {
+    widget.controller?._detach(openSubject);
+    widget.webViewChallengeListenable?.removeListener(
+      _onWebViewChallengeChanged,
+    );
+    widget.playPhaseListenable?.removeListener(_onPlayPhaseChanged);
+    widget.returnRefreshListenable?.removeListener(_onPlaybackReturnRefresh);
+    workAbort?.complete();
+    workAbort = null;
+    pendingWorkImportRequest = null;
+    armedAutoContinue = null;
+    completePendingRuleImport(WorkSourceImportOutcome.cancelled);
+    storeInstance?.client.close();
+    super.dispose();
+  }
+
+  Widget _buildWorkPane() {
+    final model = workModel;
+    if (model == null) return const SizedBox.shrink();
+    return WorkDetailView(
+      key: ValueKey<String>('stream-work-${model.workId}-${model.generation}'),
+      model: model,
+      onBack: backFromWork,
+      playPhase: playPhase,
+      onCancelPlayPhase: widget.onCancelPlayPhase,
+      onPlayChapter: (request) {
+        final external = widget.onPlayRequest;
+        if (external != null) {
+          external(request);
+          return;
+        }
+        unawaited(handleWorkPlay(request));
+      },
+      onSourceModeChanged: (mode) {
+        final current = workModel;
+        if (current == null) return;
+        setState(() => workModel = copyWorkModel(current, sourceMode: mode));
+      },
+      onFavoriteChanged: onWorkFavoriteChanged,
+      onOpenSeriesGuide: openSeriesGuide,
+      onIntentChanged: (intent) {
+        selectedWorkChapterKey = intent.chapterKey;
+      },
+      onAddPlaySource: handleAddPlaySource,
+      onCancelLoading: model.isLoading ? cancelWorkLoading : null,
+      onRetryLoading: model.failureMessage != null && activeSubject != null
+          ? retryWorkLoading
+          : null,
+      onOpenChallengeWindow: widget.onOpenWebViewChallenge,
+      onCancelChallenge: widget.onCancelWebViewChallenge,
+      enabledOnlineSourceCount: enabledOnlineSourceCount,
+      onOpenSourceProbeSheet: openWorkSourceProbeSheet,
+    );
+  }
+
+  String _sourcesTabLabel(SourcesTab tab) => switch (tab) {
+    SourcesTab.local => '本地规则',
+    SourcesTab.discover => '发现来源',
+    SourcesTab.installed => '已安装',
+    SourcesTab.manage => '管理仓库',
+  };
+
+  StreamRepositoryTab _repositoryTabFor(SourcesTab tab) => switch (tab) {
+    SourcesTab.local => StreamRepositoryTab.discover,
+    SourcesTab.discover => StreamRepositoryTab.discover,
+    SourcesTab.installed => StreamRepositoryTab.installed,
+    SourcesTab.manage => StreamRepositoryTab.manage,
+  };
+
+  Future<void> _runRuleDiagnostic(
+    StreamRuleStoredRule stored,
+    StreamRuleDiagnosticInput input,
+    StreamRuleDiagnosticProgress onProgress,
+  ) async {
+    final sniffer = MethodChannelWebViewSniffer();
+    try {
+      await runStreamRuleDiagnostic(
+        rule: stored.compiled,
+        input: input,
+        onProgress: onProgress,
+        webViewSniffer: sniffer,
+      );
+    } finally {
+      await sniffer.dispose();
+    }
+  }
+
+  Widget _buildRulesPane() {
+    final tokens = VelaAppearanceScope.of(context);
+    final showRulesHeader =
+        !widget.embedded ||
+        widget.initialDestination != StreamWorkspaceDestination.rules ||
+        rulesReturn != null;
+    return Column(
+      children: <Widget>[
+        if (showRulesHeader)
+          _StreamPaneHeader(
+            paneKey: 'stream-workspace-back-rules',
+            title: '播放来源设置',
+            onBack: backFromRules,
+          ),
+        Container(
+          padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+          decoration: BoxDecoration(
+            color: tokens.surfaceColor.withValues(alpha: 0.72),
+            border: Border(
+              bottom: BorderSide(color: tokens.hairlineBorderColor),
+            ),
+          ),
+          child: Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: <Widget>[
+              for (final tab in SourcesTab.values)
+                ChoiceChip(
+                  key: ValueKey<String>('stream-sources-tab-${tab.name}'),
+                  label: Text(_sourcesTabLabel(tab)),
+                  selected: sourcesTab == tab,
+                  onSelected: (_) {
+                    if (sourcesTab == tab) return;
+                    setState(() {
+                      sourcesTab = tab;
+                      repositoryViewRevision++;
+                    });
+                  },
+                ),
+            ],
+          ),
+        ),
+        Expanded(
+          child: sourcesTab == SourcesTab.local
+              ? KeyedSubtree(
+                  key: ValueKey<String>('stream-rules-rev-$rulesViewRevision'),
+                  child: StreamRuleBindingView(
+                    key: const ValueKey<String>('stream-workspace-rules'),
+                    readSnapshot: readRuleSnapshotString,
+                    writeSnapshot: writeRuleSnapshotString,
+                    onPickJsonFiles: widget.pickRuleJsonFiles,
+                    onEnabledSourcesChanged: (_) =>
+                        unawaited(refreshConfiguredSources()),
+                    onImportResult: (saved) {
+                      if (saved) {
+                        unawaited(refreshConfiguredSources());
+                      }
+                    },
+                    onRunRuleDiagnostic: _runRuleDiagnostic,
+                    clock: widget.clock,
+                  ),
+                )
+              : KeyedSubtree(
+                  key: ValueKey<String>(
+                    'stream-repository-${sourcesTab.name}-$repositoryViewRevision',
+                  ),
+                  child: StreamRepositoryBindingView(
+                    key: const ValueKey<String>('stream-workspace-repository'),
+                    repositoryResolver: resolveRepo,
+                    repositoryFetcher: widget.repositoryFetcher,
+                    repositoryCapabilities: widget.repositoryCapabilities,
+                    pickDirectRuleFiles: widget.pickRuleJsonFiles == null
+                        ? null
+                        : () async {
+                            final payloads = await widget.pickRuleJsonFiles!
+                                .call();
+                            return payloads
+                                ?.map(normalizeDirectRuleText)
+                                .toList(growable: false);
+                          },
+                    pasteDirectRuleText: widget.pasteDirectRuleText == null
+                        ? null
+                        : () async {
+                            final text = await widget.pasteDirectRuleText!
+                                .call();
+                            return text == null
+                                ? null
+                                : normalizeDirectRuleText(text);
+                          },
+                    shareEntry: widget.shareEntry,
+                    onContinueOriginalIntent: onRepositoryContinueIntent,
+                    clock: widget.clock,
+                    initialTab: _repositoryTabFor(sourcesTab),
+                  ),
+                ),
+        ),
+      ],
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = VelaAppearanceScope.of(context);
+    return Material(
+      color: widget.topSafeInset > 0
+          ? Colors.transparent
+          : tokens.stageMaskColor,
+      child: Stack(
+        fit: StackFit.expand,
+        children: <Widget>[
+          if (discoveryBuilt)
+            Offstage(
+              offstage: pane != StreamPane.discovery,
+              child: TickerMode(
+                enabled: pane == StreamPane.discovery,
+                child: Padding(
+                  padding: EdgeInsets.only(top: widget.topSafeInset),
+                  child: StreamDiscoveryView(
+                    key: const ValueKey<String>('stream-discovery-view'),
+                    onOpenSubject: openSubject,
+                    onManageSources:
+                        widget.onOpenOnlineSources ??
+                        () => openRules(
+                          returnTo: StreamPane.discovery,
+                          tab: SourcesTab.discover,
+                        ),
+                    onBack: widget.embedded ? null : widget.onClose,
+                    loadCurrentSeason: loadCurrentSeason,
+                    loadCalendar: loadCalendar,
+                    loadPopular: loadPopular,
+                    loadFavorites: loadFavorites,
+                    loadSearch: loadSearch,
+                    favoriteIds: favoriteIds,
+                    onToggleFavorite: onDiscoveryToggleFavorite,
+                    hasConfiguredSources: hasConfiguredSources,
+                    initialSection: widget.initialDiscoverySection,
+                    initialSearchQuery: widget.initialSearchQuery,
+                  ),
+                ),
+              ),
+            ),
+          if (workBuilt && workModel != null)
+            Offstage(
+              offstage: pane != StreamPane.work,
+              child: TickerMode(
+                enabled: pane == StreamPane.work,
+                child: _buildWorkPane(),
+              ),
+            ),
+          if (rulesBuilt)
+            Offstage(
+              offstage: pane != StreamPane.rules,
+              child: TickerMode(
+                enabled: pane == StreamPane.rules,
+                child: Padding(
+                  padding: EdgeInsets.only(top: widget.topSafeInset),
+                  child: _buildRulesPane(),
+                ),
+              ),
+            ),
+          if (notice != null)
+            Positioned(
+              top: 44,
+              right: 24,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 420),
+                child: Container(
+                  key: const ValueKey<String>('stream-workspace-notice'),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 9,
+                  ),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF2B2012).withValues(alpha: 0.96),
+                    borderRadius: VelaVisualTokensFlutterX.controlRadius,
+                    border: Border.all(color: const Color(0x70FFB74D)),
+                    boxShadow: const <BoxShadow>[
+                      BoxShadow(
+                        color: Color(0x66000000),
+                        blurRadius: 16,
+                        offset: Offset(0, 6),
+                      ),
+                    ],
+                  ),
+                  child: Text(
+                    notice!,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: VelaTypographyTokens.label,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          if (seriesGuideOpen &&
+              seriesGuideRepository != null &&
+              seriesGuideWorkId != null)
+            Positioned.fill(
+              child: SeriesGuideProductionView(
+                key: const ValueKey<String>('stream-workspace-series-guide'),
+                scope: SeriesGuideScope(
+                  SeriesGuideScopeKind.work,
+                  seriesGuideWorkId!,
+                ),
+                repository: seriesGuideRepository!,
+                bangumiStore: store,
+                onOpenChapter: handleGuideOpenChapter,
+                onOpenWork: handleGuideOpenWork,
+                onClose: closeSeriesGuide,
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _StreamPaneHeader extends StatelessWidget {
+  const _StreamPaneHeader({
+    required this.paneKey,
+    required this.title,
+    required this.onBack,
+  });
+
+  final String paneKey;
+  final String title;
+  final VoidCallback onBack;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = VelaAppearanceScope.of(context);
+    return Container(
+      height: 44,
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+      decoration: BoxDecoration(
+        color: tokens.surfaceColor,
+        border: Border(bottom: BorderSide(color: tokens.hairlineBorderColor)),
+      ),
+      child: Row(
+        children: <Widget>[
+          TextButton.icon(
+            key: ValueKey<String>(paneKey),
+            onPressed: onBack,
+            icon: const Icon(Icons.arrow_back_rounded, size: 18),
+            label: const Text('返回'),
+            style: TextButton.styleFrom(foregroundColor: Colors.white70),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: VelaTypographyTokens.title,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}

@@ -1,0 +1,491 @@
+import 'dart:async';
+
+// ignore: deprecated_member_use
+import 'package:flutter/material.dart';
+import 'package:vela_core/vela_core.dart';
+
+import '../../../app/stream_session_binding.dart';
+import '../../../media/bangumi_search_client.dart';
+import '../stream_discovery_binding.dart';
+import '../stream_resume_binding.dart';
+import '../stream_rule_binding.dart';
+import '../series_guide_binding.dart';
+import '../work_detail_view.dart';
+
+import 'playback.dart';
+import 'session.dart';
+
+abstract class StreamNavigationState extends StreamPlaybackState {
+  void openRules({
+    required StreamPane returnTo,
+    SourcesTab tab = SourcesTab.local,
+  }) {
+    repositoryViewRevision++;
+    setState(() {
+      rulesReturn = returnTo;
+      rulesBuilt = true;
+      sourcesTab = tab;
+      pane = StreamPane.rules;
+    });
+  }
+
+  void backFromRules() {
+    workAbort?.complete();
+    workAbort = null;
+    pendingWorkImportRequest = null;
+    armedAutoContinue = null;
+    completePendingRuleImport(WorkSourceImportOutcome.cancelled);
+    final target = rulesReturn;
+    if (target == null) {
+      widget.onClose?.call();
+      return;
+    }
+    setState(() {
+      pane = target;
+      rulesReturn = null;
+    });
+    if (target == StreamPane.discovery) {
+      unawaited(refreshConfiguredSources());
+    }
+  }
+
+  // --------------------------------------------------------------------- work
+
+  void openSubject(BangumiSubjectCandidate subject, {bool notify = true}) {
+    completePendingRuleImport(WorkSourceImportOutcome.cancelled);
+    pendingWorkImportRequest = null;
+    armedAutoContinue = null;
+    final generation = ++workGeneration;
+    workAbort?.complete();
+    final abort = Completer<void>();
+    workAbort = abort;
+    final favorite = favoriteIds.contains(subject.id);
+    void apply() {
+      activeSubject = subject;
+      activeSubjectDetail = null;
+      activeEpisodeStills = const <int, String>{};
+      workModel = buildStreamWorkLoadingModel(
+        subject: subject,
+        isFavorite: favorite,
+        generation: generation,
+      );
+      workBuilt = true;
+      pane = StreamPane.work;
+      notice = null;
+      seriesGuideOpen = false;
+      seriesGuideWorkId = null;
+      seriesGuideRepository = null;
+    }
+
+    if (notify) {
+      setState(apply);
+    } else {
+      apply();
+    }
+    unawaited(loadWorkDetail(subject, generation, abort));
+    unawaited(_loadSubjectDetail(subject.id, generation, abort));
+    unawaited(_loadEpisodeStills(subject, generation, abort));
+  }
+
+  Future<void> _loadSubjectDetail(
+    int subjectId,
+    int generation,
+    Completer<void> abort,
+  ) async {
+    final client = store.client;
+    try {
+      final detail = await client.fetchSubjectDetail(
+        subjectId,
+        abortTrigger: abort.future,
+      );
+      if (!mounted ||
+          detail == null ||
+          generation != workGeneration ||
+          activeSubject?.id != subjectId) {
+        return;
+      }
+      activeSubjectDetail = detail;
+      final current = workModel;
+      if (current == null) return;
+      setState(() {
+        workModel = copyWorkModel(current, subjectDetail: detail);
+      });
+    } catch (_) {}
+  }
+
+  Future<void> _loadEpisodeStills(
+    BangumiSubjectCandidate subject,
+    int generation,
+    Completer<void> abort,
+  ) async {
+    try {
+      final stills = await store.client.fetchEpisodeStills(
+        subject.id,
+        name: subject.name,
+        nameCn: subject.nameCn,
+        abortTrigger: abort.future,
+      );
+      if (!mounted ||
+          stills.isEmpty ||
+          generation != workGeneration ||
+          activeSubject?.id != subject.id) {
+        return;
+      }
+      activeEpisodeStills = stills;
+      final current = workModel;
+      if (current == null) return;
+      setState(() {
+        workModel = copyWorkModel(current, episodeStills: stills);
+      });
+    } catch (_) {}
+  }
+
+  Future<WorkDetailViewModel?> loadWorkDetail(
+    BangumiSubjectCandidate subject,
+    int generation,
+    Completer<void> abort, {
+    String? selectedChapterKey,
+  }) async {
+    try {
+      final localBinding = widget.localBinding;
+      final repository = await resolveRepo();
+      final resumeBinding = repository == null
+          ? null
+          : StreamResumeBinding.repository(
+              repository,
+              localBinding: localBinding,
+              metadataStore: store,
+            );
+      final rawRuleSnapshot = await readRuleSnapshotString();
+      final ruleSnapshot = StreamRuleBindingSnapshot.parseSnapshot(
+        rawRuleSnapshot,
+      );
+      final ruleSources = _buildRuleSources(ruleSnapshot);
+      final localChapters = <String, WorkChapterViewData>{};
+      Future<List<WorkChapterViewData>> loadLocalChapters(
+        BangumiSubjectCandidate s,
+        List<BangumiEpisodeEntry> catalog,
+        Future<void>? abortTrigger,
+      ) async {
+        if (localBinding == null) return const <WorkChapterViewData>[];
+        final loaded = await localBinding.localChaptersLoader(
+          s,
+          catalog,
+          abortTrigger,
+        );
+        for (final chapter in loaded) {
+          localChapters[chapter.chapterKey] = chapter;
+        }
+        return loaded;
+      }
+
+      Future<List<WorkPlaySourceViewData>> loadSources(
+        BangumiSubjectCandidate s,
+        BangumiEpisodeEntry episode,
+        Future<void>? abortTrigger,
+      ) async {
+        final key = streamWorkChapterKey(s.id, episode.externalId);
+        final local =
+            localChapters[key]?.sources ?? const <WorkPlaySourceViewData>[];
+        if (ruleSources.isEmpty) return local;
+        return <WorkPlaySourceViewData>[...local, ...ruleSources];
+      }
+
+      final model = await loadStreamWorkDetail(
+        store: store,
+        subject: subject,
+        generation: generation,
+        isFavorite: favoriteIds.contains(subject.id),
+        abortTrigger: abort.future,
+        localChaptersLoader: localBinding == null ? null : loadLocalChapters,
+        sourcesLoader: loadSources,
+        resumeLoader: resumeBinding?.workResumeLoader,
+        selectedChapterKey: selectedChapterKey,
+      );
+      if (!mounted ||
+          generation != workGeneration ||
+          activeSubject?.id != subject.id) {
+        return null;
+      }
+      final loadedModel = copyWorkModel(
+        model,
+        isFavorite: favoriteIds.contains(subject.id),
+        subjectDetail: activeSubjectDetail,
+        episodeStills: activeEpisodeStills,
+      );
+      final enabledCount = playableRulesFromSnapshot(ruleSnapshot).length;
+      setState(() {
+        hasConfiguredSources = hasConfiguredSourcesIn(rawRuleSnapshot);
+        enabledOnlineSourceCount = enabledCount;
+        selectedWorkChapterKey =
+            loadedModel.selectedChapterKey ??
+            loadedModel.allChapters.firstOrNull?.chapterKey;
+        workModel = loadedModel;
+        workAbort = null;
+      });
+      return loadedModel;
+    } catch (_) {
+      if (!mounted ||
+          generation != workGeneration ||
+          activeSubject?.id != subject.id) {
+        return null;
+      }
+      final previous = workModel;
+      if (previous == null) return null;
+      setState(() {
+        workModel = copyWorkModel(
+          previous,
+          isLoading: false,
+          clearLoadingStage: true,
+          failureMessage: '作品详情加载失败，请重试',
+        );
+        workAbort = null;
+      });
+      return null;
+    }
+  }
+
+  List<WorkPlaySourceViewData> _buildRuleSources(
+    StreamRuleBindingSnapshot snapshot,
+  ) {
+    return <WorkPlaySourceViewData>[
+      for (final source in snapshot.enabledSources)
+        WorkPlaySourceViewData(
+          sourceId: encodeStreamRuleSourceId(source.ruleId, source.version),
+          displayName: source.name.trim().isEmpty
+              ? source.ruleId
+              : source.name.trim(),
+          detailLabel:
+              source.compiled.compatible &&
+                  (source.compiled.playReady || source.compiled.requiresWebview)
+              ? '在线播放'
+              : '不可用',
+          isLocal: false,
+          availability:
+              source.compiled.compatible &&
+                  (source.compiled.playReady || source.compiled.requiresWebview)
+              ? SourceItemAvailability.available
+              : SourceItemAvailability.disabled,
+          routes: const <WorkPlayRouteViewData>[
+            WorkPlayRouteViewData(routeId: 'stream-auto', label: '自动线路'),
+          ],
+        ),
+    ];
+  }
+
+  Future<void> openSeriesGuide() async {
+    final model = workModel;
+    if (model == null) return;
+    final repository = await resolveRepo();
+    if (!mounted) return;
+    if (repository == null) {
+      setState(() => notice = '系列指南需要本地片库');
+      return;
+    }
+    setState(() {
+      seriesGuideOpen = true;
+      seriesGuideWorkId = model.workId;
+      seriesGuideRepository = repository;
+      notice = null;
+    });
+  }
+
+  void closeSeriesGuide() {
+    if (!seriesGuideOpen) return;
+    setState(() {
+      seriesGuideOpen = false;
+      seriesGuideWorkId = null;
+      seriesGuideRepository = null;
+    });
+  }
+
+  Future<void> handleGuideOpenChapter(
+    SeriesGuideChapterOpenRequest request,
+  ) async {
+    final model = workModel;
+    if (model == null) {
+      closeSeriesGuide();
+      return;
+    }
+    final chapter = model.chapterByKey(request.episodeKey);
+    closeSeriesGuide();
+    if (chapter == null) {
+      if (mounted) setState(() => notice = '指南章节已返回作品详情');
+      return;
+    }
+    await handleWorkPlay(
+      WorkPlayRequest(
+        workId: model.workId,
+        seasonKey:
+            model.seasonKeyOfChapter(chapter.chapterKey) ??
+            model.selectedSeasonKey,
+        chapterKey: chapter.chapterKey,
+        generation: model.generation,
+        startPositionMs: 0,
+        reason: WorkPlayReason.chapterTap,
+      ),
+    );
+  }
+
+  Future<void> handleGuideOpenWork(String localWorkId) async {
+    final model = workModel;
+    closeSeriesGuide();
+    if (model == null || localWorkId == model.workId) return;
+    if (mounted) setState(() => notice = '已返回当前作品详情');
+  }
+
+  void backFromWork() {
+    workAbort?.complete();
+    workAbort = null;
+    completePendingRuleImport(WorkSourceImportOutcome.cancelled);
+    pendingWorkImportRequest = null;
+    armedAutoContinue = null;
+    setState(() {
+      workGeneration++;
+      workBuilt = false;
+      activeSubject = null;
+      activeSubjectDetail = null;
+      activeEpisodeStills = const <int, String>{};
+      workModel = null;
+      seriesGuideOpen = false;
+      seriesGuideWorkId = null;
+      seriesGuideRepository = null;
+      if (!discoveryBuilt) discoveryBuilt = true;
+      pane = StreamPane.discovery;
+    });
+    widget.onWorkBack?.call();
+  }
+
+  void cancelWorkLoading() {
+    workAbort?.complete();
+    workAbort = null;
+    final model = workModel;
+    if (!mounted || model == null) return;
+    setState(() {
+      workModel = copyWorkModel(
+        model,
+        isLoading: false,
+        clearLoadingStage: true,
+        failureMessage: '已取消加载',
+      );
+    });
+  }
+
+  void retryWorkLoading() {
+    final subject = activeSubject;
+    if (subject == null) return;
+    completePendingRuleImport(WorkSourceImportOutcome.cancelled);
+    pendingWorkImportRequest = null;
+    armedAutoContinue = null;
+    final generation = ++workGeneration;
+    workAbort?.complete();
+    final abort = Completer<void>();
+    workAbort = abort;
+    setState(() {
+      activeSubjectDetail = null;
+      activeEpisodeStills = const <int, String>{};
+      workModel = buildStreamWorkLoadingModel(
+        subject: subject,
+        isFavorite: favoriteIds.contains(subject.id),
+        generation: generation,
+      );
+    });
+    unawaited(loadWorkDetail(subject, generation, abort));
+    unawaited(_loadSubjectDetail(subject.id, generation, abort));
+    unawaited(_loadEpisodeStills(subject, generation, abort));
+  }
+
+  void onWorkFavoriteChanged(bool value) {
+    final subject = activeSubject;
+    if (subject == null) return;
+    unawaited(setFavorite(subject, value));
+  }
+
+  Future<WorkSourceImportOutcome> handleAddPlaySource(
+    WorkSourceImportRequest request,
+  ) {
+    final model = workModel;
+    if (pane != StreamPane.work ||
+        request.generation != workGeneration ||
+        activeSubject == null ||
+        model == null ||
+        model.workId != request.workId ||
+        model.chapterByKey(request.chapterKey) == null) {
+      return Future<WorkSourceImportOutcome>.value(
+        WorkSourceImportOutcome.cancelled,
+      );
+    }
+    completePendingRuleImport(WorkSourceImportOutcome.cancelled);
+    armedAutoContinue = null;
+    pendingWorkImportRequest = request;
+    final completer = Completer<WorkSourceImportOutcome>();
+    pendingRuleImport = completer;
+    openRules(returnTo: StreamPane.work, tab: SourcesTab.discover);
+    return completer.future;
+  }
+
+  void onRepositoryContinueIntent() {
+    unawaited(_handleContinueOriginalIntent());
+  }
+
+  Future<void> _handleContinueOriginalIntent() async {
+    final request = pendingWorkImportRequest;
+    final pending = pendingRuleImport;
+    if (request == null || pending == null || pending.isCompleted) return;
+    if (!mounted ||
+        pane != StreamPane.rules ||
+        rulesReturn != StreamPane.work ||
+        request.generation != workGeneration ||
+        activeSubject == null ||
+        workModel?.chapterByKey(request.chapterKey) == null) {
+      completePendingRuleImport(WorkSourceImportOutcome.cancelled);
+      return;
+    }
+    final subject = activeSubject!;
+    final generation = request.generation;
+    workAbort?.complete();
+    final abort = Completer<void>();
+    workAbort = abort;
+    final loaded = await loadWorkDetail(subject, generation, abort);
+    if (!mounted ||
+        generation != workGeneration ||
+        pendingWorkImportRequest != request ||
+        pendingRuleImport != pending ||
+        pending.isCompleted) {
+      if (mounted &&
+          pendingWorkImportRequest == request &&
+          pendingRuleImport == pending &&
+          !pending.isCompleted) {
+        completePendingRuleImport(WorkSourceImportOutcome.cancelled);
+      }
+      return;
+    }
+    if (loaded == null) {
+      setState(() {
+        pane = StreamPane.work;
+        rulesReturn = null;
+      });
+      completePendingRuleImport(WorkSourceImportOutcome.failed);
+      return;
+    }
+    final token = AutoContinueToken(
+      generation: generation,
+      workId: request.workId,
+      chapterKey: request.chapterKey,
+    );
+    armedAutoContinue = token;
+    setState(() {
+      pane = StreamPane.work;
+      rulesReturn = null;
+    });
+    await WidgetsBinding.instance.endOfFrame;
+    if (!mounted ||
+        pendingWorkImportRequest != request ||
+        pendingRuleImport != pending ||
+        pending.isCompleted) {
+      if (identical(armedAutoContinue, token)) armedAutoContinue = null;
+      return;
+    }
+    completePendingRuleImport(WorkSourceImportOutcome.succeeded);
+  }
+}

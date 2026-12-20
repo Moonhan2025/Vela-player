@@ -1,0 +1,215 @@
+import 'dart:async';
+
+// ignore: deprecated_member_use
+import 'package:flutter/material.dart';
+import 'package:vela_core/vela_core.dart';
+
+import '../../../app/stream_session_binding.dart';
+import '../../appearance_tokens_ext.dart';
+
+import 'chapters.dart';
+import 'models.dart';
+import 'selection.dart';
+
+class WorkDetailView extends StatefulWidget {
+  const WorkDetailView({
+    super.key,
+    required this.model,
+    this.onBack,
+    this.playPhase,
+    this.onCancelPlayPhase,
+    this.onPlayChapter,
+    this.onSourceModeChanged,
+    this.onFavoriteChanged,
+    this.onOpenSeriesGuide,
+    this.onIntentChanged,
+    this.onSourceSelected,
+    this.onAddPlaySource,
+    this.onCorrect,
+    this.onCorrectionLockChanged,
+    this.onUndoCorrection,
+    this.onCancelLoading,
+    this.onRetryLoading,
+    this.onOpenChallengeWindow,
+    this.onCancelChallenge,
+    this.enabledOnlineSourceCount,
+    this.onOpenSourceProbeSheet,
+  });
+
+  final WorkDetailViewModel model;
+  final VoidCallback? onBack;
+  final StreamPlayPhaseState? playPhase;
+  final VoidCallback? onCancelPlayPhase;
+  final ValueChanged<WorkPlayRequest>? onPlayChapter;
+  final ValueChanged<WorkSourceMode>? onSourceModeChanged;
+  final ValueChanged<bool>? onFavoriteChanged;
+  final VoidCallback? onOpenSeriesGuide;
+  final ValueChanged<WorkDetailIntent>? onIntentChanged;
+  final ValueChanged<WorkSourceChoice>? onSourceSelected;
+  final Future<WorkSourceImportOutcome> Function(WorkSourceImportRequest)?
+  onAddPlaySource;
+  final VoidCallback? onCorrect;
+  final ValueChanged<bool>? onCorrectionLockChanged;
+  final VoidCallback? onUndoCorrection;
+  final VoidCallback? onCancelLoading;
+  final VoidCallback? onRetryLoading;
+  final VoidCallback? onOpenChallengeWindow;
+  final VoidCallback? onCancelChallenge;
+  final int? enabledOnlineSourceCount;
+  final VoidCallback? onOpenSourceProbeSheet;
+
+  @override
+  State<WorkDetailView> createState() => WorkDetailViewState();
+}
+
+class WorkDetailViewState extends WorkChaptersState {
+  @override
+  Widget build(BuildContext context) {
+    final tokens = VelaAppearanceScope.of(context);
+    final model = widget.model;
+    final selectedSeason = this.selectedSeason;
+    final selectedChapter = this.selectedChapter;
+    final chapters = selectedSeason?.chapters ?? const <WorkChapterViewData>[];
+    final activePhase = activePlayPhaseForWork;
+
+    return Material(
+      key: viewportKey,
+      color: tokens.surfaceColor,
+      child: Stack(
+        children: <Widget>[
+          SingleChildScrollView(
+            key: const ValueKey<String>('work-detail-scroll'),
+            controller: scrollController,
+            padding: const EdgeInsets.only(bottom: 48),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                buildAtmosphericHeroSection(tokens, model),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(28, 8, 28, 0),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: <Widget>[
+                      if (model.isLoading) ...<Widget>[
+                        buildLoadingCard(tokens, model),
+                        const SizedBox(height: 14),
+                      ],
+                      if (model.failureMessage != null) ...<Widget>[
+                        buildFailureCard(tokens, model),
+                        const SizedBox(height: 14),
+                      ],
+                      buildMiddleControlBar(tokens, model),
+                      const SizedBox(height: 14),
+                      if (sectionTab ==
+                          WorkDetailSectionTab.episodes) ...<Widget>[
+                        if (model.seasons.isNotEmpty) ...<Widget>[
+                          buildSeasonSection(tokens, model, selectedSeason),
+                          const SizedBox(height: 14),
+                        ],
+                        buildChaptersSection(
+                          tokens,
+                          model,
+                          chapters,
+                          selectedChapter,
+                          activePhase,
+                        ),
+                      ] else
+                        buildSecondaryTabPlaceholder(tokens, sectionTab),
+                      const SizedBox(height: 20),
+                      buildFooterToolsStrip(tokens, model, selectedChapter),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+          if (activePhase != null)
+            Positioned(
+              left: 20,
+              right: 20,
+              bottom: 20,
+              child: Center(
+                child: _buildFloatingPlayPhaseCapsule(tokens, activePhase),
+              ),
+            ),
+          if (model.challenge != null)
+            Positioned.fill(
+              child: buildChallengeOverlay(tokens, model.challenge!),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildFloatingPlayPhaseCapsule(
+    VelaVisualTokens tokens,
+    StreamPlayPhaseState phase,
+  ) {
+    final epPrefix = phase.episodeNumber != null
+        ? '第 ${phase.episodeNumber} 集 · '
+        : '';
+    return Material(
+      color: Colors.transparent,
+      child: Container(
+        key: const ValueKey<String>('work-detail-floating-play-phase'),
+        padding: const EdgeInsets.fromLTRB(14, 8, 8, 8),
+        decoration: BoxDecoration(
+          color: tokens.insetSurfaceColor.withValues(alpha: 0.96),
+          borderRadius: BorderRadius.circular(999),
+          border: Border.all(color: tokens.accentColor.withValues(alpha: 0.55)),
+          boxShadow: const <BoxShadow>[
+            BoxShadow(
+              color: Color(0x88000000),
+              blurRadius: 20,
+              offset: Offset(0, 8),
+            ),
+          ],
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            SizedBox(
+              width: 14,
+              height: 14,
+              child: CircularProgressIndicator(
+                strokeWidth: 2,
+                valueColor: AlwaysStoppedAnimation<Color>(tokens.accentColor),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Text(
+              '$epPrefix${phaseProgressText(phase)}',
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: VelaTypographyTokens.label,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            if (widget.onCancelPlayPhase != null) ...<Widget>[
+              const SizedBox(width: 8),
+              TextButton(
+                key: const ValueKey<String>(
+                  'work-detail-floating-cancel-phase',
+                ),
+                onPressed: widget.onCancelPlayPhase,
+                style: TextButton.styleFrom(
+                  foregroundColor: tokens.accentSoftColor,
+                  minimumSize: const Size(0, 28),
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                child: const Text(
+                  '取消',
+                  style: TextStyle(
+                    fontSize: VelaTypographyTokens.caption,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
