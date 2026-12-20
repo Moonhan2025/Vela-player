@@ -601,7 +601,7 @@ class PlaybackQueueCoordinator {
     final stream = parseStreamRecentLocator(item.locator) != null;
     final titles = stream ? StreamWatchTitles(
       seriesTitle: queued?.item.locator == item.locator
-          ? queued?.seriesDisplayTitle
+          ? streamWorkTitle(queued?.seriesDisplayTitle)
           : null,
       episodeTitle: item.episodeIdentity?.episodeTitle ?? item.displayTitle,
     ) : null;
@@ -631,6 +631,17 @@ class PlaybackQueueCoordinator {
             : partitionPrevious?.strongVersionKey,
       ),
     );
+    // The legacy upsert suppresses a retired ID. Only lift a known false
+    // filename rejection after the verified stream actually supplied a title.
+    if (partitionPrevious != null && partitionPrevious.hasSweepRejection &&
+        partitionPrevious.episodeKey == identity?.episodeKey &&
+        partitionPrevious.streamSubjectId == identity?.series.bangumiId &&
+        titles?.seriesTitle != null &&
+        historyStore.getManualTitle(partitionPrevious.episodeKey) == null) {
+      await historyStore.updateRecentBangumi(partitionPrevious,
+          subjectId: partitionPrevious.streamSubjectId,
+          chineseTitle: titles!.seriesTitle, coverUrl: partitionPrevious.bangumiCoverUrl);
+    }
     if (_disposed || isLibraryQueue || item.kind != MediaSourceKind.localFile) return;
     final key = localQueuePathKey(item.locator);
     final entry = _queue.value.entries

@@ -136,6 +136,33 @@ class _Context extends Fake implements BuildContext {}
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  test('T05 T18 sweep ignores online records and still inspects local files', () async {
+    final history = LocalWatchHistoryStore(persistToDisk: false);
+    final entry = RecentWatchEntry(
+      locator: 'vela-stream://bangumi%3A568244/bangumi%3A568244%3Aep%3A1738550',
+      episodeKey: 'bangumi:568244:ep:1738550',
+      displayTitle: '最后一册', bangumiChineseTitle: '药屋少女的呢喃 第三季',
+      bangumiSubjectId: 568244, episodeNumber: 52,
+      lastPosition: const Duration(minutes: 4),
+      duration: const Duration(minutes: 24), lastOpenedAt: _now,
+    );
+    await history.upsert(entry);
+    await history.upsert(_entry(_mygoFile));
+    final requests = <String>[];
+    final home = _home(history, (request) async {
+      requests.add(request.url.path);
+      return request.method == 'GET'
+          ? _json(_subject(568244, '药屋少女的呢喃 第三季'))
+          : _search([_subject(17981, _mygo)]);
+    });
+    await home.coordinator.backfillHomeCovers();
+    expect(history.findByLocator(entry.locator)!.toJson(), entry.toJson());
+    expect(history.findByLocator(_mygoFile)!.bangumiSubjectId, 17981);
+    expect(requests, ['/v0/search/subjects']);
+    expect(await home.controller.resolveRecentDisplayInfo(entry), isNull);
+    expect(requests, hasLength(1));
+  });
+
   test('a temporary API error can heal in the same home session', () async {
     final history = LocalWatchHistoryStore(persistToDisk: false);
     final entry = _entry(_mygoFile);

@@ -301,6 +301,31 @@ void main() {
       }
     });
 
+    test('T17 history preserves each online chapter and home uses the most recent progress', () async {
+      for (final number in [51, 52]) {
+        final key = 'bangumi:568244:ep:$number';
+        await controller.historyStore.upsert(RecentWatchEntry(
+          locator: encodeStreamRecentLocator(LogicalEpisodeKey('bangumi:568244', key)),
+          episodeKey: key, episodeNumber: number,
+          displayTitle: number == 52 ? '最后一册' : '上一册',
+          bangumiChineseTitle: number == 51 ? '药屋少女的呢喃 第三季' : null,
+          lastPosition: Duration(minutes: number - 50),
+          duration: const Duration(minutes: 10),
+          lastOpenedAt: now.add(Duration(minutes: number)),
+        ));
+      }
+      await shell.refresh();
+      final rows = await shell.historyRows();
+      expect(rows, hasLength(2));
+      expect(rows.map((e) => e.title), everyElement('药屋少女的呢喃 第三季'));
+      expect(rows.first.detail, '第 52 集 · 最后一册 · 20%');
+      expect(rows.last.detail, '第 51 集 · 上一册 · 10%');
+      expect(shell.continueItems.single.title, rows.first.title);
+      expect(shell.continueItems.single.discoverySubject!.nameCn, rows.first.title);
+      expect(shell.continueItems.single.action.progress, .2);
+      expect(shell.paletteSeries.single.title, rows.first.title);
+    });
+
     test(
       'merges online favorites & vela-stream history while deduplicating local-first by Bangumi ID and normalized title',
       () async {

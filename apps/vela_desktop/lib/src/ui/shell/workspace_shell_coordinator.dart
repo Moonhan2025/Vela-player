@@ -11,6 +11,8 @@ import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
 
 import '../../app/appearance_store.dart';
+import '../../app/stream_discovery/history_titles.dart';
+import '../../media/bangumi_data_fallback_client.dart';
 import '../../app/stream_session_binding.dart';
 import '../../app/vela_player_controller.dart';
 import '../../media/bangumi_discovery_cache.dart';
@@ -64,6 +66,7 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
     this.allowFrameExtraction,
     this.onlineDiscoveryHeroLoader,
     this.discoveryCache,
+    this.offlineData,
     this.clock,
   }) {
     _controller = controller;
@@ -81,6 +84,40 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
   final Future<List<BangumiSubjectCandidate>> Function()?
       onlineDiscoveryHeroLoader;
   final BangumiDiscoveryCache? discoveryCache;
+  final BangumiDataFallbackClient? offlineData;
+  StreamHistoryTitles? _historyTitles;
+  Map<int, BangumiSubjectCandidate> _onlineSubjects = const {};
+
+  Future<void> _restoreTitles() async {
+    final resolver = _historyTitles ??= StreamHistoryTitles(
+      _controller.historyStore,
+      discovery: discoveryCache ?? BangumiDiscoveryCache.instance,
+      offline: offlineData ?? BangumiDataFallbackClient.shared,
+      client: _controller.streamPlaybackSession.streamSubjectClient,
+    );
+    final result = await resolver.restore(
+      favorites: _streamFavorites,
+      library: _catalog?.allSeries ?? const [],
+      onRecovered: (subject) {
+        final data = _catalog;
+        if (!_disposed && data != null && identical(_historyTitles, resolver)) {
+          _onlineSubjects = Map.unmodifiable({..._onlineSubjects, subject.id: subject});
+          _applyCatalogData(data);
+        }
+      },
+    );
+    if (!_disposed && identical(_historyTitles, resolver)) {
+      _onlineSubjects = result;
+    }
+  }
+
+  String? _entryTitle(RecentWatchEntry entry) {
+    final store = _controller.historyStore;
+    return streamWorkTitle(store.getManualTitle(entry.episodeKey)) ??
+        streamWorkTitle(store.findManualBangumiBindingForEntry(entry)?.displayTitle) ??
+        entry.seriesTitle;
+  }
+
   final DateTime Function()? clock;
 
   bool get _effectiveAllowRemoteCoverFetch =>
@@ -392,6 +429,7 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
     List<BangumiSubjectCandidate> subjects,
     DateTime now,
   ) {
+    (discoveryCache ?? BangumiDiscoveryCache.instance).rememberSubjects(subjects);
     final quarter = ((now.month - 1) ~/ 3) + 1;
     final seasonName = switch (quarter) {
       1 => '冬',
@@ -404,10 +442,8 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
     final seenIds = <int>{};
     for (final subject in subjects) {
       if (subject.id <= 0 || !seenIds.add(subject.id)) continue;
-      final title = subject.nameCn.trim().isNotEmpty
-          ? subject.nameCn.trim()
-          : subject.name.trim();
-      if (title.isEmpty) continue;
+      final title = streamSubjectTitle(subject);
+      if (title == null) continue;
       final statusParts = <String>[
         seasonLabel,
         if (subject.episodeCount != null && subject.episodeCount! > 0)
@@ -560,6 +596,9 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
       _editedPreferences.clear();
       _pendingPreferences = null;
       _practicalFilter = WorkspaceLibraryFilter.all;
+      _historyTitles?.dispose();
+      _historyTitles = null;
+      _onlineSubjects = const {};
       _controller = controller;
       _controller.workspaceLibrary.activityListenable.addListener(_onActivity);
       _controller.workspaceLibrary.catalogRevisionListenable.addListener(
@@ -776,10 +815,14 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
   Future<List<({String title, String detail, DateTime at, VoidCallback open})>>
       historyRows() async {
     final result = <String, ({String title, String detail, DateTime at, VoidCallback open})>{};
-    final data = _catalog;
     final library = _controller.workspaceLibrary;
     final openedAt = await library.openedSnapshot();
     final paths = <String, Set<LogicalEpisodeKey>>{};
+    if (_catalog == null) await refresh();
+    if (_controller.recentWatch.any((e) => e.streamSubjectId != null && e.seriesTitle == null)) {
+      await _restoreTitles();
+    }
+    final data = _catalog;
     final legacy = _controller.recentWatch;
     final exact = <LogicalEpisodeKey, RecentWatchEntry>{};
     final names = {for (final card in _libraryItems) card.canonicalId: card.title};
@@ -794,6 +837,24 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
       }
     }
     for (final item in legacy) {
+      if (isStreamRecentLocator(item.locator)) {
+        final parsed = parseStreamRecentLocator(item.locator);
+        if (parsed == null || parsed.episodeKey != item.episodeKey) continue;
+        final id = item.streamSubjectId;
+        final subject = _onlineSubjects[id];
+        final title = _entryTitle(item) ?? (subject == null ? null : streamSubjectTitle(subject)) ??
+            (id != null ? 'Bangumi #$id' : parsed.seriesId);
+        final number = item.episodeNumber;
+        final detail = [
+          if (number != null && number > 0 && (number != 1 || subject?.episodeCount != 1))
+            '第 $number 集',
+          if (item.episodeTitle.isNotEmpty && item.episodeTitle != title) item.episodeTitle,
+          if (item.duration > Duration.zero) '${(item.progress * 100).round()}%',
+        ].join(' · ');
+        result[item.locator] = (title: title, detail: detail, at: item.lastOpenedAt,
+          open: () => unawaited(_controller.openRecentEntry(item)));
+        continue;
+      }
       final path = _normalizeTitleLocator(item.locator);
       final key = paths[path]?.singleOrNull;
       if (key != null) {
@@ -1538,6 +1599,8 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
     if (_disposed || rev != _refreshRevision) return;
     _streamFavorites = streamFavorites;
     _catalog = data;
+    await _restoreTitles();
+    if (_disposed || rev != _refreshRevision) return;
     _lastRefreshSnapshotCount = snapshots;
     _applyCatalogData(data);
     _lastRefreshElapsed = timer.elapsed;
@@ -2081,59 +2144,6 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
       .toLowerCase()
       .replaceAll(RegExp(r'[\s\-_·:：!！?？,，.。/\\()（）\[\]【】「」『』]+'), '');
 
-  static int? _parseBangumiIdFromWorkId(String workId) {
-    const prefix = 'bangumi:';
-    if (!workId.startsWith(prefix)) return null;
-    final id = int.tryParse(workId.substring(prefix.length).trim());
-    return id != null && id > 0 ? id : null;
-  }
-
-  static String? _parseStreamSeriesIdFromLocator(String locator) {
-    if (!locator.startsWith(kStreamRecentLocatorPrefix)) return null;
-    final rest = locator.substring(kStreamRecentLocatorPrefix.length);
-    final slash = rest.indexOf('/');
-    final encoded = slash < 0 ? rest : rest.substring(0, slash);
-    if (encoded.isEmpty) return null;
-    try {
-      return Uri.decodeComponent(encoded);
-    } catch (_) {
-      return encoded;
-    }
-  }
-
-  static BangumiSubjectCandidate? _subjectFromStreamFavorite(
-    StreamFavorite favorite,
-  ) {
-    final id = _parseBangumiIdFromWorkId(favorite.workId);
-    if (id == null) return null;
-    final payload = favorite.payload;
-    final nameRaw = payload['name'];
-    final label = favorite.label.trim();
-    final fallbackName = label.isNotEmpty ? label : '未命名作品';
-    final name = nameRaw is String && nameRaw.trim().isNotEmpty
-        ? nameRaw.trim()
-        : fallbackName;
-    final nameCnRaw = payload['nameCn'];
-    final nameCn = nameCnRaw is String ? nameCnRaw.trim() : '';
-    final typeRaw = payload['type'];
-    final episodeCountRaw = payload['episodeCount'];
-    final coverRaw = payload['coverUrl'];
-    final aliasesRaw = payload['aliases'];
-    return BangumiSubjectCandidate(
-      id: id,
-      name: name,
-      nameCn: nameCn,
-      type: typeRaw is int ? typeRaw : 2,
-      episodeCount: episodeCountRaw is int ? episodeCountRaw : null,
-      aliases: aliasesRaw is List
-          ? aliasesRaw.whereType<String>().toList(growable: false)
-          : const <String>[],
-      coverUrl: coverRaw is String && coverRaw.trim().isNotEmpty
-          ? coverRaw.trim()
-          : null,
-    );
-  }
-
   void _mergeOnlineEntries({
     required Map<String, LibrarySeriesRecord> rootRecords,
     required Map<String, ManualBangumiSeriesBinding> manualBindings,
@@ -2155,7 +2165,10 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
     for (final series in rootRecords.values) {
       final bgmRaw = series.externalIds['bangumi'];
       final bgmId = bgmRaw != null ? int.tryParse(bgmRaw.trim()) : null;
-      if (bgmId != null && bgmId > 0) localBangumiIds.add(bgmId);
+      if (bgmId != null && bgmId > 0) {
+        localBangumiIds.add(bgmId);
+        continue;
+      }
       final titleKey = _normalizeOnlineTitleKey(series.displayTitle);
       if (titleKey.isNotEmpty) localTitleKeys.add(titleKey);
       final origKey = _normalizeOnlineTitleKey(series.originalTitle ?? '');
@@ -2170,6 +2183,7 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
       }
     }
     for (final card in seriesList) {
+      if (card.discoverySubject != null) continue;
       for (final title in card.searchTitles) {
         final key = _normalizeOnlineTitleKey(title);
         if (key.isNotEmpty) localTitleKeys.add(key);
@@ -2179,7 +2193,7 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
     // 1. Index online favorites by canonical key (`bangumi:<id>`).
     final favByKey = <String, ({StreamFavorite fav, BangumiSubjectCandidate subject})>{};
     for (final fav in _streamFavorites) {
-      final subject = _subjectFromStreamFavorite(fav);
+      final subject = streamFavoriteSubject(fav);
       if (subject == null) continue;
       favByKey['bangumi:${subject.id}'] = (fav: fav, subject: subject);
     }
@@ -2188,16 +2202,15 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
     final recentByKey = <String, RecentWatchEntry>{};
     for (final entry in _controller.recentWatch) {
       if (!entry.locator.startsWith(kStreamRecentLocatorPrefix)) continue;
-      final seriesId = _parseStreamSeriesIdFromLocator(entry.locator);
-      final bgmId =
-          entry.bangumiSubjectId ??
-          (seriesId != null ? _parseBangumiIdFromWorkId(seriesId) : null);
-      final key = bgmId != null && bgmId > 0
-          ? 'bangumi:$bgmId'
-          : (seriesId != null && seriesId.isNotEmpty
-                ? 'stream:$seriesId'
-                : null);
-      if (key == null) continue;
+      final parsed = parseStreamRecentLocator(entry.locator);
+      if (parsed == null || parsed.episodeKey != entry.episodeKey) continue;
+      // Legacy opaque chapters can display their own stored name, but
+      // cannot donate a title or authorize automatic repairs.
+      final legacyId = streamWorkSubjectId(parsed.seriesId);
+      final id = entry.streamSubjectId ??
+          (!parsed.episodeKey.startsWith('bangumi:') && entry.bangumiSubjectId == legacyId
+              ? legacyId : null);
+      final key = id == null ? 'stream:${parsed.seriesId}' : 'bangumi:$id';
       final prev = recentByKey[key];
       if (prev == null || entry.lastOpenedAt.isAfter(prev.lastOpenedAt)) {
         recentByKey[key] = entry;
@@ -2208,47 +2221,38 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
     for (final key in allKeys) {
       final favPair = favByKey[key];
       final recent = recentByKey[key];
-      final subjectId =
-          favPair?.subject.id ??
-          recent?.bangumiSubjectId ??
-          _parseBangumiIdFromWorkId(key);
-
-      final rawTitle =
-          (favPair != null && favPair.subject.nameCn.trim().isNotEmpty
-              ? favPair.subject.nameCn.trim()
-              : null) ??
-          (favPair != null && favPair.subject.name.trim().isNotEmpty
-              ? favPair.subject.name.trim()
-              : null) ??
-          recent?.seriesTitle ??
-          '在线番剧';
+      final subjectId = streamWorkSubjectId(key);
+      final resolved = _onlineSubjects[subjectId] ?? favPair?.subject;
+      final title = (recent == null ? null : _entryTitle(recent)) ??
+          (resolved == null ? null : streamSubjectTitle(resolved));
+      final rawTitle = title ?? (subjectId == null ? key : 'Bangumi #$subjectId');
 
       // Deduplicate against local library (local always wins).
       if (subjectId != null && localBangumiIds.contains(subjectId)) continue;
       final normTitle = _normalizeOnlineTitleKey(rawTitle);
-      if (normTitle.isNotEmpty && localTitleKeys.contains(normTitle)) continue;
-      if (favPair != null) {
+      if (recent == null && normTitle.isNotEmpty && localTitleKeys.contains(normTitle)) continue;
+      if (recent == null && favPair != null) {
         final origNorm = _normalizeOnlineTitleKey(favPair.subject.name);
         if (origNorm.isNotEmpty && localTitleKeys.contains(origNorm)) continue;
       }
 
       final rawCoverUrl =
-          favPair?.subject.coverUrl?.trim() ??
+          resolved?.coverUrl?.trim() ??
           recent?.bangumiCoverUrl?.trim();
       final coverUrl = (rawCoverUrl != null && rawCoverUrl.isNotEmpty)
           ? rawCoverUrl
           : (subjectId != null && subjectId > 0
                 ? 'https://api.bgm.tv/v0/subjects/$subjectId/image?type=large'
                 : null);
-      final candidate =
-          favPair?.subject ??
-          recent?.streamSubject(subjectId ?? 0, coverUrl: coverUrl) ??
-          BangumiSubjectCandidate(
-            id: subjectId ?? 0,
-            name: rawTitle,
-            nameCn: rawTitle,
-            coverUrl: coverUrl,
-          );
+      final candidate = BangumiSubjectCandidate(
+        id: subjectId ?? 0,
+        name: streamWorkTitle(resolved?.name) ?? title ?? '',
+        nameCn: title ?? '',
+        coverUrl: coverUrl,
+        aliases: resolved?.aliases.map(streamWorkTitle).whereType<String>().toList() ?? const [],
+        episodeCount: resolved?.episodeCount,
+        score: resolved?.score, rank: resolved?.rank,
+      );
 
       double? progress;
       String? actionLabel;
@@ -2282,9 +2286,9 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
         WorkspaceSeriesCardModel(
           canonicalId: key,
           title: rawTitle,
-          originalTitle: favPair?.subject.name,
-          alternateTitles: favPair?.subject.aliases ?? const <String>[],
-          episodeCount: favPair?.subject.episodeCount ?? 0,
+          originalTitle: candidate.name,
+          alternateTitles: candidate.aliases,
+          episodeCount: candidate.episodeCount ?? 0,
           action: action,
           remoteCoverUrl: coverUrl,
           discoverySubject: candidate,
@@ -3123,7 +3127,7 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
     // A verified episode poster is a preview only. It must not win over a
     // binding, poison the Bangumi metadata cache or stop later API retries.
     final current = _seriesById[id];
-    if (path != null && target.manual == null && current != null &&
+    if (path != null && !isStreamRecentLocator(path) && target.manual == null && current != null &&
         current.coverUri == null && !current.externalIds.containsKey('bangumi') &&
         !_resolvedPosters.containsKey(id)) {
       final history = _controller.historyStore;
@@ -3199,6 +3203,7 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
     };
     final keysToTry = <String>[];
     for (final entry in _controller.historyStore.entries) {
+      if (isStreamRecentLocator(entry.locator)) continue;
       final thumbKey = entry.thumbnailKey;
       if (thumbKey == null) continue;
       final entryLoc = _normalizeTitleLocator(entry.locator);
@@ -3240,6 +3245,7 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
     }
 
     for (final entry in _controller.historyStore.entries) {
+      if (isStreamRecentLocator(entry.locator)) continue;
       final url = MediaDisplayInfo.normalizeCoverUrl(entry.bangumiCoverUrl);
       if (url == null) continue;
       final entryLoc = _normalizeTitleLocator(entry.locator);
@@ -3263,6 +3269,7 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
     }
     if (roots.isNotEmpty) {
       for (final entry in _controller.historyStore.entries) {
+        if (isStreamRecentLocator(entry.locator)) continue;
         final root = roots[_normalizeTitleLocator(p.dirname(p.normalize(entry.locator)))];
         final url = MediaDisplayInfo.normalizeCoverUrl(entry.bangumiCoverUrl);
         if (root == null || url == null ||
@@ -3547,7 +3554,7 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
 
     void addProbe(String raw, {required bool isPath}) {
       final trimmed = raw.trim();
-      if (trimmed.isEmpty) return;
+      if (trimmed.isEmpty || isStreamRecentLocator(trimmed)) return;
       final claims = MediaTitleSanitizer.parseFilename(trimmed);
       if (isPath && claims.isSpecialOrExtra) return;
       final sanitized = MediaTitleSanitizer.sanitizeForNetworkQuery(
@@ -3893,6 +3900,7 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
   void dispose() {
     if (_disposed) return;
     _disposed = true;
+    _historyTitles?.dispose();
     onOpenDiscoverySubject = null;
     _appearanceStore.preferencesListenable.removeListener(_scheduleScenes);
     _cancelRetries();

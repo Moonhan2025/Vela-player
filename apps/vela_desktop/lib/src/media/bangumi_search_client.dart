@@ -912,7 +912,12 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
       )..followRedirects = false;
       final response = await _readResponse(request);
       if (response.status != 200 || response.body == null) return null;
-      final detail = BangumiSubjectDetail.tryParse(response.body);
+      final body = response.body!;
+      if (body['id'] != subjectId ||
+          (body.containsKey('type') && body['type'] != 2)) {
+        return null;
+      }
+      final detail = BangumiSubjectDetail.tryParse(body);
       if (detail != null && detail.subjectId == subjectId) {
         _malIds.remove(subjectId);
         final mal = _linkedMalId(response.body!);

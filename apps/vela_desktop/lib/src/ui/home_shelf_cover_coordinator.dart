@@ -6,6 +6,7 @@ import 'package:flutter/scheduler.dart';
 import 'package:flutter/widgets.dart';
 import 'package:vela_core/vela_core.dart';
 
+import '../app/stream_discovery/session_models.dart';
 import '../app/vela_player_controller.dart';
 import '../media/cover_tint_sampler.dart';
 import '../media/local_file_media_source_provider.dart';
@@ -129,6 +130,7 @@ class HomeShelfCoverCoordinator {
     final now = _clock().toUtc();
     DateTime? next;
     for (final entry in ctrl.historyStore.entries) {
+      if (isStreamRecentLocator(entry.locator)) continue;
       final due = entry.nextRetryAt;
       if (due == null || !due.isAfter(now) || !_transient(entry.failureReason) ||
           entry.retryCount > 2 || ctrl.historyStore.findManualBangumiBindingForEntry(entry) != null) {
@@ -272,7 +274,10 @@ class HomeShelfCoverCoordinator {
     _attachMetadataRevisionListener(ctrl);
     final targetLocator =
         locator ?? (ctrl.mediaVisible ? ctrl.currentItem?.locator : null);
-    if (targetLocator == null || targetLocator.trim().isEmpty) return;
+    if (targetLocator == null || targetLocator.trim().isEmpty ||
+        isStreamRecentLocator(targetLocator)) {
+      return;
+    }
     final entry = ctrl.recentEntryForLocator(targetLocator);
     if (entry != null &&
         locator != null &&
@@ -354,6 +359,7 @@ class HomeShelfCoverCoordinator {
           ? ctrl.historyStore.entries
               .where(
                 (entry) =>
+                    !isStreamRecentLocator(entry.locator) &&
                     _isSuspicious(entry) &&
                     ctrl.historyStore.findManualBangumiBindingForEntry(entry) ==
                         null,
@@ -402,6 +408,10 @@ class HomeShelfCoverCoordinator {
       }
       for (final entry in visibleEntries) {
         if (!_canInspect(ctrl, inspection)) return;
+        if (isStreamRecentLocator(entry.locator)) {
+          await _prepareBangumiCover(entry);
+          continue;
+        }
         if (entry.bangumiCoverUrl != null &&
             (!_isSuspicious(entry) ||
                 ctrl.historyStore.findManualBangumiBindingForEntry(entry) !=
@@ -614,7 +624,7 @@ class HomeShelfCoverCoordinator {
     }
     final file = await _recentThumbCache.ensureRemoteCover(key, url);
     if (!_mounted || file == null) return;
-    if (_onlyPosterFailed(entry)) {
+    if (!isStreamRecentLocator(entry.locator) && _onlyPosterFailed(entry)) {
       final saved = await _readController().historyStore.updateRecentBangumi(
         entry,
         subjectId: entry.bangumiSubjectId,

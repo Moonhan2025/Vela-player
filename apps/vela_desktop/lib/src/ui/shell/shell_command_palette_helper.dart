@@ -6,7 +6,9 @@ import 'package:flutter/foundation.dart' show ValueChanged, immutable;
 import 'package:vela_core/vela_core.dart'
     show CommandPaletteEntry, CommandPaletteEntryKind, MediaTitleSanitizer;
 
+import '../../app/stream_discovery/session_models.dart';
 import '../../app/vela_player_controller.dart';
+import '../../media/local_file_media_source_provider.dart' show RecentWatchEntry;
 import '../../config/vela_profile_backup_service.dart';
 import '../control_center/control_center.dart';
 
@@ -60,14 +62,21 @@ List<CommandPaletteEntry> buildShellCommandPaletteEntries(
       const <WorkspaceCommandPaletteSource>[],
   Iterable<CommandPaletteEntry> extraEntries = const <CommandPaletteEntry>[],
 }) {
+  String recentTitle(RecentWatchEntry entry) {
+    if (!isStreamRecentLocator(entry.locator)) return entry.displayTitle;
+    return entry.seriesTitle ?? streamWorkTitle(entry.episodeTitle) ?? '网络媒体';
+  }
+
   final activeSpec = controller.activeSlotSpec;
   return [
     for (final entry in controller.recentWatch.take(8))
       CommandPaletteEntry(
         id: 'recent:${entry.locator}',
         kind: CommandPaletteEntryKind.recentWatch,
-        title: '继续观看 · ${entry.displayTitle}',
-        subtitle: MediaTitleSanitizer.stripDirectory(entry.locator),
+        title: '继续观看 · ${recentTitle(entry)}',
+        subtitle: isStreamRecentLocator(entry.locator)
+            ? (entry.seriesTitle == null ? '' : streamWorkTitle(entry.episodeTitle) ?? '')
+            : MediaTitleSanitizer.stripDirectory(entry.locator),
         keywords: const ['续播', '最近观看'],
       ),
     for (final series in seriesItems)

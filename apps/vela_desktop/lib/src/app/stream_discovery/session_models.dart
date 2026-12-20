@@ -94,11 +94,57 @@ String encodeStreamRecentLocator(LogicalEpisodeKey episode) =>
   }
 }
 
+int? streamWorkSubjectId(String workId) {
+  final match = RegExp(r'^bangumi:([1-9]\d*)$').firstMatch(workId);
+  return int.tryParse(match?[1] ?? '');
+}
+
+String? streamWorkTitle(Object? value) {
+  if (value is! String) return null;
+  final name = value.trim();
+  if (name.isEmpty || name == '在线番剧' || name == '未命名作品' ||
+      RegExp(r'^Bangumi #\d+$').hasMatch(name)) {
+    return null;
+  }
+  return name;
+}
+
+String? streamSubjectTitle(BangumiSubjectCandidate subject) =>
+    streamWorkTitle(subject.nameCn) ?? streamWorkTitle(subject.name);
+
 /// Stream history uses the existing JSON slots for work and episode.
 /// A legacy displayTitle alone is never evidence of the work name.
 extension StreamRecentTitles on RecentWatchEntry {
+  /// Require independent work and chapter keys before automatic repair.
+  int? get streamSubjectId {
+    final parsed = parseStreamRecentLocator(locator);
+    if (parsed == null || parsed.episodeKey != episodeKey) return null;
+    final id = streamWorkSubjectId(parsed.seriesId);
+    if (id == null || (bangumiSubjectId != null && bangumiSubjectId != id)) return null;
+    final chapter = RegExp(r'^bangumi:([1-9]\d*):ep:([1-9]\d*)$').firstMatch(episodeKey);
+    if (chapter == null || chapter[1] != '$id' || int.tryParse(chapter[2]!) == null) return null;
+    final key = seriesKey?.trim() ?? '';
+    if (key.startsWith('bangumi:') && key != parsed.seriesId) return null;
+    if (int.tryParse(key) != null && key != '$id') return null;
+    return id;
+  }
+
+  // Older routes used opaque chapter keys. They can be opened as saved,
+  // but never establish a Bangumi identity for metadata recovery.
+  bool get hasStreamIdentityConflict {
+    final parsed = parseStreamRecentLocator(locator);
+    if (parsed == null || parsed.episodeKey != episodeKey) return true;
+    if (episodeKey.startsWith('bangumi:')) return streamSubjectId == null;
+    final id = streamWorkSubjectId(parsed.seriesId);
+    return id != null && bangumiSubjectId != null && bangumiSubjectId != id;
+  }
+
+  bool get hasSweepRejection => rejectedBangumiSubjectId != null &&
+      rejectedBangumiSubjectId == streamSubjectId &&
+      failureReason == 'no_confident_bangumi_match';
+
   StreamWatchTitles get streamTitles => StreamWatchTitles(
-    seriesTitle: bangumiChineseTitle,
+    seriesTitle: streamWorkTitle(bangumiChineseTitle),
     episodeTitle: displayTitle,
   );
 
@@ -106,7 +152,7 @@ extension StreamRecentTitles on RecentWatchEntry {
   String get episodeTitle => streamTitles.episodeTitle;
 
   BangumiSubjectCandidate streamSubject(int subjectId, {String? coverUrl}) {
-    final title = seriesTitle ?? '在线番剧';
+    final title = seriesTitle ?? '';
     return BangumiSubjectCandidate(
       id: subjectId, name: title, nameCn: title, coverUrl: coverUrl,
     );

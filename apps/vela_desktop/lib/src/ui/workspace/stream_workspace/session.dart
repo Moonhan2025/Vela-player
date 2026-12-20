@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:vela_core/vela_core.dart';
 
 import '../../../app/stream_session_binding.dart';
+import '../../../app/stream_discovery/history_titles.dart';
 import '../../../media/bangumi_discovery_cache.dart';
 import '../../../media/local_library/library_cover_resolver.dart';
 import '../../../media/bangumi_search_client.dart';
@@ -241,7 +242,7 @@ abstract class StreamSessionState extends State<StreamWorkspace> {
       final subjects = <int, BangumiSubjectCandidate>{};
       for (final favorite in favorites) {
         if (favorite.chapterKey.isNotEmpty) continue;
-        final subject = _favoriteSubject(favorite);
+        final subject = streamFavoriteSubject(favorite);
         if (subject == null) continue;
         ids.add(subject.id);
         subjects[subject.id] = subject;
@@ -333,6 +334,10 @@ abstract class StreamSessionState extends State<StreamWorkspace> {
   }
 
   Future<void> setFavorite(BangumiSubjectCandidate subject, bool add) async {
+    if (add && streamSubjectTitle(subject) == null) {
+      if (mounted) setState(() => notice = '作品名称尚未加载，请稍后重试');
+      return;
+    }
     final wasFavorite = favoriteIds.contains(subject.id);
     if (wasFavorite == add) return;
     void apply(bool value) {
@@ -395,57 +400,20 @@ abstract class StreamSessionState extends State<StreamWorkspace> {
     }
   }
 
-  String subjectLabel(BangumiSubjectCandidate subject) {
-    final cn = subject.nameCn.trim();
-    if (cn.isNotEmpty) return cn;
-    final name = subject.name.trim();
-    return name.isNotEmpty ? name : '未命名作品';
-  }
+  String subjectLabel(BangumiSubjectCandidate subject) =>
+      streamSubjectTitle(subject) ?? '';
 
   Map<String, Object?> _subjectPayload(BangumiSubjectCandidate subject) =>
       <String, Object?>{
         'bangumiId': subject.id,
-        'name': subject.name,
-        'nameCn': subject.nameCn,
+        'name': streamWorkTitle(subject.name) ?? '',
+        'nameCn': streamWorkTitle(subject.nameCn) ?? '',
         if (subject.type != 2) 'type': subject.type,
         if (subject.episodeCount != null) 'episodeCount': subject.episodeCount,
-        if (subject.aliases.isNotEmpty) 'aliases': subject.aliases,
+        if (subject.aliases.isNotEmpty) 'aliases': subject.aliases.map(streamWorkTitle).whereType<String>().toList(),
         if (subject.coverUrl != null && subject.coverUrl!.trim().isNotEmpty)
           'coverUrl': subject.coverUrl,
       };
-
-  BangumiSubjectCandidate? _favoriteSubject(StreamFavorite favorite) {
-    if (!favorite.workId.startsWith(_favoriteWorkPrefix)) return null;
-    final idText = favorite.workId.substring(_favoriteWorkPrefix.length);
-    final id = int.tryParse(idText);
-    if (id == null || id <= 0) return null;
-    final payload = favorite.payload;
-    final nameRaw = payload['name'];
-    final label = favorite.label.trim();
-    final fallbackName = label.isNotEmpty ? label : '未命名作品';
-    final name = nameRaw is String && nameRaw.trim().isNotEmpty
-        ? nameRaw.trim()
-        : fallbackName;
-    final nameCnRaw = payload['nameCn'];
-    final nameCn = nameCnRaw is String ? nameCnRaw.trim() : '';
-    final typeRaw = payload['type'];
-    final episodeCountRaw = payload['episodeCount'];
-    final coverRaw = payload['coverUrl'];
-    final aliasesRaw = payload['aliases'];
-    return BangumiSubjectCandidate(
-      id: id,
-      name: name,
-      nameCn: nameCn,
-      type: typeRaw is int ? typeRaw : 2,
-      episodeCount: episodeCountRaw is int ? episodeCountRaw : null,
-      aliases: aliasesRaw is List
-          ? aliasesRaw.whereType<String>().toList(growable: false)
-          : const <String>[],
-      coverUrl: coverRaw is String && coverRaw.trim().isNotEmpty
-          ? coverRaw.trim()
-          : null,
-    );
-  }
 
   void completePendingRuleImport(WorkSourceImportOutcome outcome) {
     final pending = pendingRuleImport;

@@ -21,8 +21,7 @@ List<StreamPlayChapter> buildStreamRecentChapters(
     if (parsed == null || parsed.seriesId != selected.resolvedSeriesId) {
       return;
     }
-    final episodeKey = candidate.episodeKey.trim();
-    if (episodeKey.isNotEmpty && episodeKey != parsed.episodeKey) return;
+    if (candidate.hasStreamIdentityConflict || candidate.streamSubjectId != entry.streamSubjectId) return;
     candidates.add(candidate);
   }
 
@@ -30,17 +29,17 @@ List<StreamPlayChapter> buildStreamRecentChapters(
   for (final item in history) {
     addCandidate(item);
   }
-  final subjectId = _streamRecentSubjectId(entry, selected);
+  final subjectId = entry.streamSubjectId;
   final detail = subjectDetail?.subjectId == subjectId ? subjectDetail : null;
   final subject = detail == null ? null : BangumiSubjectCandidate(
       id: detail.subjectId, name: detail.name, nameCn: detail.nameCn, aliases: detail.aliases);
   final storedTitles = candidates.map((item) => item.seriesTitle).whereType<String>();
   final official = [detail?.nameCn, detail?.name].whereType<String>()
-      .map((name) => name.trim()).where((name) => name.isNotEmpty);
+      .map(streamWorkTitle).whereType<String>();
   final aliases = expandStreamSearchAliases([
     ...official, ...?detail?.aliases, ...?metadata?.aliases,
     if (official.isEmpty) ...storedTitles,
-  ]);
+  ].map(streamWorkTitle));
   final season = (subject == null ? null : streamSubjectSeason(subject)) ??
       metadata?.season ??
       (official.isEmpty ? storedTitles.map(MediaTitleSanitizer.extractSeasonHint)
@@ -52,7 +51,7 @@ List<StreamPlayChapter> buildStreamRecentChapters(
       for (final row in rows) streamWorkChapterKey(subjectId, row.externalId): row,
   };
   final year = streamSubjectYear(detail);
-  final seriesTitle = official.firstOrNull ?? metadata?.title?.trim() ??
+  final seriesTitle = official.firstOrNull ?? streamWorkTitle(metadata?.title) ??
       storedTitles.firstOrNull ?? '';
   final prepared =
       <({LogicalEpisodeKey episode, String title, StreamEpisodeKind kind, int? episodeNumber, RecentWatchEntry candidate})>[];
@@ -78,10 +77,10 @@ List<StreamPlayChapter> buildStreamRecentChapters(
     chapters.add(
       StreamPlayChapter(
         episode: episode,
-        subjectId: _streamRecentSubjectId(item.candidate, episode),
+        subjectId: item.candidate.streamSubjectId,
         catalogComplete: row != null && alignment.catalogComplete,
         year: year,
-        originalTitle: detail?.name.trim(),
+        originalTitle: streamWorkTitle(detail?.name),
         absoluteEpisodeNumber: absolute,
         seasonEpisodeNumber: ordinal,
         resumePreferredRuleId: episode == selected ? resumePreferredRuleId : null,
@@ -115,28 +114,13 @@ List<StreamPlayChapter> buildStreamRecentChapters(
   return List<StreamPlayChapter>.unmodifiable(chapters);
 }
 
-int? _streamRecentSubjectId(RecentWatchEntry entry, LogicalEpisodeKey episode) {
-  final direct = entry.bangumiSubjectId;
-  if (direct != null && direct > 0) return direct;
-  final numeric = int.tryParse(episode.resolvedSeriesId);
-  if (numeric != null && numeric > 0) return numeric;
-  for (final raw in <String?>[entry.seriesKey, episode.resolvedSeriesId, entry.episodeKey]) {
-    final match = RegExp(r'^bangumi:(\d+)(?::|$)').firstMatch(raw?.trim() ?? '');
-    if (match == null) continue;
-    final id = int.tryParse(match.group(1)!);
-    if (id != null && id > 0) return id;
-  }
-  return null;
-}
-
 extension _RecentPlayback on PlaybackSession {
   Future<void> _openStreamRecentEntry(RecentWatchEntry entry) async {
     if (_disposed || enhancementCoordinator.busy || shutdown.updating || shutdown.closing) {
       return;
     }
     final parsed = parseStreamRecentLocator(entry.locator);
-    final entryEpisode = entry.episodeKey.trim();
-    if (parsed == null || (entryEpisode.isNotEmpty && entryEpisode != parsed.episodeKey)) {
+    if (parsed == null || entry.hasStreamIdentityConflict) {
       _reportStreamRecentFailure('最近观看记录无效，无法继续在线播放');
       return;
     }
@@ -157,7 +141,7 @@ extension _RecentPlayback on PlaybackSession {
       _reportStreamRecentFailure('没有可用的在线播放来源，请先在播放来源设置中启用规则');
       return;
     }
-    final subjectId = _streamRecentSubjectId(entry, episode);
+    final subjectId = entry.streamSubjectId;
     final store = _recentCatalogs;
     BangumiEpisodeCatalog? catalog;
     BangumiSubjectDetail? detail;
@@ -169,7 +153,7 @@ extension _RecentPlayback on PlaybackSession {
           store.refreshEpisodeCatalog(subjectId, abortTrigger: abort.future).then((refresh) {
             catalog = refresh.snapshot?.value ?? refresh.attemptedValue;
           }),
-          store.client.fetchSubjectDetail(subjectId, abortTrigger: abort.future).then((value) {
+          streamSubjectDetail(store.client, subjectId, abortTrigger: abort.future).then((value) {
             if (value?.subjectId == subjectId) detail = value;
           }),
         ]).timeout(const Duration(seconds: 2));
@@ -260,7 +244,7 @@ extension _RecentPlayback on PlaybackSession {
     if (!hasSeriesCore) {
       for (final other in playbackQueueCoordinator.historyStore.entries) {
         final parsed = parseStreamRecentLocator(other.locator);
-        if (parsed == null || parsed.seriesId != episode.resolvedSeriesId) {
+        if (parsed == null || parsed.seriesId != episode.resolvedSeriesId || other.streamSubjectId != entry.streamSubjectId) {
           continue;
         }
         if (_streamRecentHasSeriesCore(other)) {
@@ -270,7 +254,7 @@ extension _RecentPlayback on PlaybackSession {
       }
     }
     if (hasSeriesCore) return null;
-    final subjectId = _streamRecentSubjectId(entry, episode);
+    final subjectId = entry.streamSubjectId;
     if (subjectId == null) return null;
     final abort = Completer<void>();
     try {

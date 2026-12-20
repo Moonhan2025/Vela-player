@@ -291,7 +291,11 @@ extension _MediaOpen on PlaybackSession {
     chapters.reset();
     tracks.resetSelection();
     displayInfoCoordinator.reset();
-    final initialDisplayKey = displayInfoCoordinator.prime(item.locator, identity: item.episodeIdentity);
+    // A structured URI has no filename evidence. Supplying its existing
+    // episode key also prevents alignResolvedIdentity from priming it later.
+    final initialDisplayKey = isStreamRecentLocator(item.locator)
+        ? item.episodeIdentity?.episodeKey
+        : displayInfoCoordinator.prime(item.locator, identity: item.episodeIdentity);
     if (!isCurrent(generation)) return null;
     setStatus('正在打开 ${DisplayInfoCoordinator.openingTitle(item)}…');
 

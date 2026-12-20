@@ -28,6 +28,68 @@ final class BangumiDataFallbackClient {
   File get _file =>
       cache ?? File(VelaDataDir.current().child('bangumi_data.json'));
 
+  Future<Map<int, BangumiSubjectCandidate>>? _index;
+  (String, int, DateTime)? _indexedFile;
+
+  /// All seasons and movies. Never invokes the broadcast updater.
+  Future<Map<int, BangumiSubjectCandidate>> offlineSubjects() async {
+    try {
+      final file = _file;
+      final stat = await file.stat();
+      if (stat.size <= 0 || stat.size > _limit) return const {};
+      final stamp = (file.path, stat.size, stat.modified);
+      if (stamp != _indexedFile) {
+        _indexedFile = stamp;
+        _index = _readIndex(file);
+      }
+      return await _index!;
+    } catch (_) {
+      return const {};
+    }
+  }
+
+  static Future<Map<int, BangumiSubjectCandidate>> _readIndex(File file) async {
+    final bytes = await file.readAsBytes();
+    if (bytes.length > _limit) return const {};
+    return Isolate.run(() {
+      final data = jsonDecode(utf8.decode(bytes));
+      if (data is! Map || data['items'] is! List) {
+        return const <int, BangumiSubjectCandidate>{};
+      }
+      final result = <int, BangumiSubjectCandidate>{};
+      for (final item
+          in (data['items'] as List).whereType<Map<String, Object?>>()) {
+        final sites = item['sites'];
+        if (sites is! List) continue;
+        final translations = item['titleTranslate'];
+        final names = <String>[
+          if (translations is Map)
+            for (final lang in ['zh-Hans', 'zh-Hant'])
+              if (translations[lang] case final List<Object?> list)
+                for (final name in list.whereType<String>())
+                  if (name.trim().isNotEmpty) name.trim(),
+        ];
+        final original = item['title'];
+        final title = original is String ? original.trim() : '';
+        if (title.isEmpty && names.isEmpty) continue;
+        for (final site in sites.whereType<Map<String, Object?>>()) {
+          if (site['site'] != 'bangumi') continue;
+          final raw = site['id'].toString();
+          final id = int.tryParse(raw);
+          if (id == null || id <= 0 || '$id' != raw) continue;
+          result[id] ??= BangumiSubjectCandidate(
+            id: id,
+            name: title,
+            nameCn: names.firstOrNull ?? '',
+            aliases: List.unmodifiable(names.skip(1)),
+            episodeCount: item['type'] == 'movie' ? 1 : null,
+          );
+        }
+      }
+      return Map<int, BangumiSubjectCandidate>.unmodifiable(result);
+    });
+  }
+
   Future<List<BroadcastEntry>> load({DateTime? now}) {
     final date = now ?? DateTime.now();
     final key = (
@@ -110,6 +172,7 @@ final class BangumiDataFallbackClient {
           return [];
         }
         temp.renameSync(file.path);
+        _indexedFile = null;
       } on FileSystemException {
         // Read-only profiles can still use the downloaded schedule.
       }

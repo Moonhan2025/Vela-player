@@ -435,11 +435,7 @@ abstract class StreamPlaybackState extends StreamSessionState {
     BangumiSubjectCandidate subject,
     WorkDetailViewModel model,
   ) {
-    final primary = model.title.trim().isNotEmpty
-        ? model.title.trim()
-        : (subject.nameCn.trim().isNotEmpty
-              ? subject.nameCn.trim()
-              : subject.name.trim());
+    final primary = streamWorkTitle(model.title) ?? subjectLabel(subject);
     final stripped = stripStreamSeasonBaseAlias(primary);
     final fallbackOriginal = subject.name.trim();
     return StreamSourceProbePool.normalizeKeywords(<String?>[
@@ -447,7 +443,7 @@ abstract class StreamPlaybackState extends StreamSessionState {
       stripped,
       fallbackOriginal,
       ...?activeSubjectDetail?.aliases,
-    ]);
+    ].map(streamWorkTitle).whereType<String>().toList());
   }
 
   Future<void> openWorkSourceProbeSheet() async {
@@ -582,9 +578,7 @@ abstract class StreamPlaybackState extends StreamSessionState {
     final aliases = _workAliases(subject, model);
     final explicitSeason = streamSubjectSeason(subject, activeSubjectDetail);
     final seen = <String>{};
-    final seriesTitle = model.title.trim().isNotEmpty
-        ? model.title.trim()
-        : subjectLabel(subject);
+    final seriesTitle = streamWorkTitle(model.title) ?? subjectLabel(subject);
     final chapters = <StreamPlayChapter>[];
     for (final chapter in model.allChapters) {
       if (chapter.chapterKey.startsWith('local:') ||
@@ -670,7 +664,7 @@ abstract class StreamPlaybackState extends StreamSessionState {
       ...?activeSubjectDetail?.aliases,
       model.title,
       model.originalTitle,
-    ]).toList();
+    ].map(streamWorkTitle)).toList();
     if (aliases.isEmpty) {
       final fallback = subjectLabel(subject).trim();
       if (fallback.isNotEmpty) aliases.add(fallback);

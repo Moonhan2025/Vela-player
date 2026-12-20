@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:vela_core/vela_core.dart';
 
 import '../../../app/stream_session_binding.dart';
+import '../../../app/stream_discovery/history_titles.dart';
 import '../../../media/bangumi_search_client.dart';
 import '../../../media/stream_source_probe_pool.dart';
 import '../work_source_probe_sheet.dart';
@@ -128,7 +129,7 @@ abstract class StreamNavigationState extends StreamPlaybackState {
     if (subjectId <= 0) return;
     final client = store.client;
     try {
-      final detail = await client.fetchSubjectDetail(
+      final detail = await streamSubjectDetail(client,
         subjectId,
         abortTrigger: abort.future,
       );

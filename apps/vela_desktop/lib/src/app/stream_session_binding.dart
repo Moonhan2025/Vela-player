@@ -1033,9 +1033,8 @@ final class StreamSessionBinding {
     final structured = RegExp(r'^s([0-9]+)e([0-9]+)$', caseSensitive: false).firstMatch(target.episode.episodeKey);
     final season = target.seasonNumber ?? target.query.seasonNumber ?? int.tryParse(structured?[1] ?? '');
     final number = target.episodeNumber ?? target.query.episodeNumber ?? int.tryParse(structured?[2] ?? '');
-    final seriesTitle = target.seriesTitle.trim().isNotEmpty
-        ? target.seriesTitle.trim()
-        : target.originalTitle?.trim() ?? '';
+    final seriesTitle = streamWorkTitle(target.seriesTitle) ??
+        streamWorkTitle(target.originalTitle) ?? '';
     final episodeTitle = target.query.episodeTitle?.trim();
     final label = target.displayTitle.trim();
     final title = episodeTitle == null || episodeTitle.isEmpty
@@ -1048,10 +1047,10 @@ final class StreamSessionBinding {
       displayTitle: title,
       locator: encodeStreamRecentLocator(target.episode),
       metadata: Map.unmodifiable({
-        'aliases': jsonEncode(target.query.aliases),
+        'aliases': jsonEncode(target.query.aliases.map(streamWorkTitle).whereType<String>().toList()),
         'catalogComplete': target.catalogComplete.toString(),
         if (target.year case final year? when RegExp(r'^[1-9]\d{3}$').hasMatch(year)) 'year': year,
-        if (target.originalTitle?.trim() case final original? when original.isNotEmpty) 'originalTitle': original,
+        'originalTitle': ?streamWorkTitle(target.originalTitle),
         if (season != null && season > 0) 'seasonNumber': '$season',
         if (target.seasonEpisodeNumber ?? target.query.seasonEpisodeNumber case final ordinal? when ordinal > 0)
           'seasonEpisodeNumber': '$ordinal',

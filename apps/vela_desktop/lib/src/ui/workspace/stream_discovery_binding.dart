@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 import 'package:vela_core/vela_core.dart';
 
+import '../../app/stream_discovery/session_models.dart';
 import '../../media/bangumi_search_client.dart';
 import '../../media/bangumi_data_fallback_client.dart';
 import 'stream_discovery_view.dart';
@@ -20,8 +21,8 @@ BangumiSubjectCandidate resolveStreamSubject(
   if (detail == null || detail.subjectId != subject.id || subject.id <= 0) {
     return subject;
   }
-  final original = detail.name.trim();
-  final chinese = detail.nameCn.trim();
+  final original = streamWorkTitle(detail.name) ?? '';
+  final chinese = streamWorkTitle(detail.nameCn) ?? '';
   final hasName = original.isNotEmpty || chinese.isNotEmpty;
   return BangumiSubjectCandidate(
     id: subject.id,
@@ -294,6 +295,12 @@ extension BangumiDiscoveryStoreStreamLoaders on BangumiDiscoveryStore {
     var cancelled = false;
     request.abortTrigger.then((_) => cancelled = true);
     final primary = await fetch(this);
+    if (!cancelled) {
+      diskCache?.rememberSubjects(primary.items);
+      for (final day in primary.calendarDays) {
+        diskCache?.rememberSubjects(day.items);
+      }
+    }
     if (!primary.offline || cancelled) return primary;
     final calendar = request.section == StreamDiscoverySection.calendar;
     if (cancelled ||
@@ -748,14 +755,11 @@ String _workIdFor(BangumiSubjectCandidate subject, String? workId) {
 }
 
 String _displayTitle(BangumiSubjectCandidate subject) {
-  final cn = subject.nameCn.trim();
-  if (cn.isNotEmpty) return cn;
-  final name = subject.name.trim();
-  return name.isNotEmpty ? name : '未命名作品';
+  return streamSubjectTitle(subject) ?? '';
 }
 
 String? _originalTitle(BangumiSubjectCandidate subject) {
-  final name = subject.name.trim();
-  if (name.isEmpty) return null;
+  final name = streamWorkTitle(subject.name);
+  if (name == null) return null;
   return name == _displayTitle(subject) ? null : name;
 }

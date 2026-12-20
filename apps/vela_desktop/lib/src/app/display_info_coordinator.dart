@@ -6,6 +6,7 @@ import 'package:vela_core/vela_core.dart';
 import '../media/bangumi_search_client.dart';
 import '../media/local_file_media_source_provider.dart';
 import '../ui/vela_toast.dart';
+import 'stream_discovery/session_models.dart';
 
 /// Owns display metadata and the matching work shared by playback and home.
 class DisplayInfoCoordinator {
@@ -65,7 +66,7 @@ class DisplayInfoCoordinator {
     RecentWatchEntry entry, {
     Completer<void>? coverInspection,
   }) async {
-    if (!canInspectRecentBangumi) return null;
+    if (!canInspectRecentBangumi || isStreamRecentLocator(entry.locator)) return null;
     return _titleMatcher.resolve(
       identityKey: entry.episodeKey,
       rawPathOrFileName: entry.locator,
@@ -259,7 +260,7 @@ class DisplayInfoCoordinator {
   String? prime(String rawPath, {MediaEpisodeIdentity? identity}) {
     if (_disposed) return null;
     final trimmed = rawPath.trim();
-    if (trimmed.isEmpty) return null;
+    if (trimmed.isEmpty || isStreamRecentLocator(trimmed)) return null;
     final key = identity?.episodeKey ?? displayIdentityKeyFor(trimmed);
     _displayRawPaths[key] = trimmed;
     final folderKey = seriesFolderKeyFor(trimmed);
@@ -374,6 +375,26 @@ class DisplayInfoCoordinator {
     MediaItem item,
     MediaEpisodeIdentity? identity,
   ) {
+    if (isStreamRecentLocator(item.locator)) {
+      final recent = _historyStore.findByLocator(item.locator);
+      final episode = identity ?? item.episodeIdentity;
+      final key = episode?.episodeKey ?? recent?.episodeKey ?? item.locator;
+      final manual = _historyStore.getManualTitle(key);
+      final title = manual ?? recent?.seriesTitle ??
+          streamWorkTitle(episode?.series.title);
+      if (title == null) return null;
+      return MediaDisplayInfo(
+        identityKey: key,
+        primaryTitle: title,
+        originalFileName: item.displayTitle,
+        source: manual != null
+            ? DisplayTitleSource.manualOverride
+            : DisplayTitleSource.bangumiMatched,
+        bangumiSubjectId: recent?.bangumiSubjectId ?? episode?.series.bangumiId,
+        episodeNumber: episode?.episodeNumber,
+        coverUrl: recent?.bangumiCoverUrl,
+      );
+    }
     final map = _displayInfo.value;
     final episodeKey = identity?.episodeKey;
     final byEpisode = episodeKey != null ? map[episodeKey] : null;
@@ -410,6 +431,10 @@ class DisplayInfoCoordinator {
   int get homeMetadataRevision => _homeMetadataRevision.value;
 
   static String openingTitle(MediaItem item) {
+    if (isStreamRecentLocator(item.locator)) {
+      return streamWorkTitle(item.episodeIdentity?.series.title) ??
+          streamWorkTitle(item.displayTitle) ?? '网络媒体';
+    }
     final title = item.displayTitle.trim();
     final uri = Uri.tryParse(title);
     if (uri != null && uri.hasAuthority) {

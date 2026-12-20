@@ -823,7 +823,8 @@ void main() {
     expect(entry.episodeNumber, 52);
     expect(entry.streamSubject(8).nameCn, series);
     final legacy = RecentWatchEntry.fromJson(entry.toJson()..remove('bangumiChineseTitle'))!;
-    expect(legacy.streamSubject(8).name, '在线番剧');
+    expect(legacy.streamSubject(8).name, isEmpty);
+    expect(legacy.streamSubject(8).nameCn, isEmpty);
     final offline = buildStreamRecentChapters(
       [legacy], legacy, LogicalEpisodeKey(_seriesId, _chapter1Key),
     ).single;

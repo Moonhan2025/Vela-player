@@ -95,6 +95,7 @@ final class BangumiDiscoveryCache {
 
   Future<void> writeSubjectPage(String key, BangumiSubjectPage page) async {
     if (page.status != BangumiFetchStatus.complete) return;
+    rememberSubjects(page.items);
     await _writeEnvelope(key, _encodeSubjectPage(page));
   }
 
@@ -118,7 +119,55 @@ final class BangumiDiscoveryCache {
 
   Future<void> writeCalendar(String key, BangumiCalendarResult calendar) async {
     if (!calendar.isComplete) return;
+    rememberSubjects(calendar.days.expand((day) => day.items));
     await _writeEnvelope(key, _encodeCalendar(calendar));
+  }
+
+  final _memory = <int, BangumiSubjectCandidate>{};
+  Future<Map<int, BangumiSubjectCandidate>>? _diskIndex;
+
+  void rememberSubjects(Iterable<BangumiSubjectCandidate> subjects) {
+    for (final subject in subjects) {
+      if (subject.id > 0 &&
+          subject.type == 2 &&
+          (subject.name.trim().isNotEmpty ||
+              subject.nameCn.trim().isNotEmpty)) {
+        _memory[subject.id] = subject;
+      }
+    }
+  }
+
+  /// Warm once per profile, including expired pages for offline display.
+  Future<Map<int, BangumiSubjectCandidate>> offlineSubjects() async {
+    final disk = await (_diskIndex ??= _readIndex());
+    return Map.unmodifiable({...disk, ..._memory});
+  }
+
+  Future<Map<int, BangumiSubjectCandidate>> _readIndex() async {
+    final subjects = <int, BangumiSubjectCandidate>{};
+    final dates = <int, DateTime>{};
+    try {
+      await for (final file in directory.list(followLinks: false)) {
+        if (file is! File || !file.path.endsWith('.json')) continue;
+        final envelope = await _readFile(file);
+        final payload = envelope?.payload;
+        if (envelope == null || payload is! Map<Object?, Object?>) continue;
+        final items =
+            _decodeSubjectPage(payload)?.items ??
+            _decodeCalendar(payload)?.days.expand((day) => day.items);
+        if (items == null) continue;
+        for (final item in items) {
+          if (item.type != 2) continue;
+          final date = dates[item.id];
+          if (date != null && !envelope.cachedAt.isAfter(date)) continue;
+          dates[item.id] = envelope.cachedAt;
+          subjects[item.id] = item;
+        }
+      }
+    } on FileSystemException {
+      // Empty or read-only profile.
+    }
+    return subjects;
   }
 
   Future<BangumiDiscoveryCacheStats> stats() async {
@@ -143,6 +192,8 @@ final class BangumiDiscoveryCache {
   }
 
   Future<void> clear() async {
+    _memory.clear();
+    _diskIndex = null;
     try {
       if (!await directory.exists()) return;
       await for (final entity in directory.list(followLinks: false)) {
@@ -156,15 +207,24 @@ final class BangumiDiscoveryCache {
   }
 
   Future<({DateTime cachedAt, DateTime expiresAt, Object? payload})?>
-  _readEnvelope(String key) async {
+  _readEnvelope(String key) => _readFile(_fileForKey(key), key);
+
+  Future<({DateTime cachedAt, DateTime expiresAt, Object? payload})?> _readFile(
+    File file, [
+    String? key,
+  ]) async {
     try {
-      final file = _fileForKey(key);
       if (!await file.exists()) return null;
       final text = await file.readAsString();
       final decoded = jsonDecode(text);
       if (decoded is! Map<Object?, Object?>) return null;
       if (decoded['version'] != _schemaVersion) return null;
-      if (decoded['key'] != key) return null;
+      final actual = decoded['key'];
+      if (actual is! String ||
+          (key != null && key != actual) ||
+          file.path != _fileForKey(actual).path) {
+        return null;
+      }
       final cachedMs = decoded['cachedAtEpochMs'];
       final expiresMs = decoded['expiresAtEpochMs'];
       if (cachedMs is! int || expiresMs is! int) return null;

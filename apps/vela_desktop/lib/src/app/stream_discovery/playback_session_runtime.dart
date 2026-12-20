@@ -31,6 +31,7 @@ import '../../ui/workspace/stream_local_binding.dart';
 import '../../ui/workspace/stream_rule_binding.dart';
 import '../../ui/workspace/work_detail_view.dart' show WorkChapterKind;
 import '../../ui/workspace/stream_source_snapshot_binding.dart';
+import 'history_titles.dart';
 import '../app_settings_store.dart';
 import '../audio_coordinator.dart';
 import '../chapter_coordinator.dart';
@@ -443,6 +444,7 @@ class PlaybackSession {
   }
 
   BangumiDiscoveryStore? _recentCatalogs;
+  HttpBangumiSearchClient? get streamSubjectClient => _recentCatalogs?.client;
   late final WorkspaceLibraryCoordinator workspaceLibraryCoordinator;
   late final SeriesPreferenceCoordinator seriesPreferenceCoordinator;
   late final MultiSourcePlaybackCoordinator multiSourcePlaybackCoordinator;
