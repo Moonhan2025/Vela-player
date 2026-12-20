@@ -7,6 +7,7 @@ Windows portable installer.
 | :--- | :--- |
 | `Node.LICENSE` | Node.js 22.23.5 (MIT) |
 | `NSIS.LICENSE` | NSIS 3.10 installer stub (zlib/libpng + bundled compression notices) |
+| `WebView2-LICENSE.txt` and `WebView2-NOTICE.txt` | Microsoft WebView2 SDK 1.0.4402.50 static loader and notices |
 | `sqlite3-MIT.txt` | Dart sqlite3 package and its native asset distribution |
 | `7zr-LZMA-SDK.NOTICE.txt` | LZMA SDK standalone 7zr.exe extractor for managed enhancement downloads |
 | `GPL-2.0.txt` | mpv / libmpv / AnimeJaNai runtime and the FFmpeg build (GPL-2.0) |

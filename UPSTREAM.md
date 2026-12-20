@@ -128,3 +128,9 @@ A commit hash can be added above once the snapshot is fetched with `git clone`
 - **Packages**: `html 0.15.7` and its `csslib 1.0.2` dependency, locked in `apps/vela_desktop/pubspec.lock` and resolved from the Dart Pub cache.
 - **License**: **BSD-3-Clause** style terms (see each package's `LICENSE`; html is Copyright 2006-2012 The Authors / Google LLC Dart port, csslib is Copyright 2013 the Dart project authors).
 - **Usage**: Read-only tolerant HTML5 DOM parsing for user-supplied stream rule pages, feeding the unified lightweight XPath evaluator; no script execution, no external site content is bundled.
+
+---
+
+## 10. Microsoft WebView2 Loader
+
+The Windows runner links `WebView2LoaderStatic.lib` from [Microsoft.Web.WebView2 1.0.4402.50](https://www.nuget.org/packages/Microsoft.Web.WebView2/1.0.4402.50) to handle pages that require a browser. The WebView2 Runtime is supplied separately by the system. The SDK license and notices are reproduced in `LICENSES/WebView2-LICENSE.txt` and `LICENSES/WebView2-NOTICE.txt`.
