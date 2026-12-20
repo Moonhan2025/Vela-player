@@ -185,6 +185,7 @@ class DanmakuSeriesBinding {
 
   Map<String, Object?> toJson() => <String, Object?>{
     'seriesKey': seriesKey,
+    if (seasonNumber != null || partNumber != null) 'storageKey': storageKey,
     'bangumiId': bangumiId,
     'bangumiTitle': bangumiTitle,
     'serverUrl': serverUrl,

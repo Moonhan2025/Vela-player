@@ -411,6 +411,13 @@ extension on _Transaction {
   }
 
   Future<void> _moveLinkedRows() async {
+    // Resolve legacy bare keys on both sides before checking target conflicts.
+    for (final row in await _query('''
+      SELECT series_key,payload FROM danmaku_series_bindings
+      WHERE series_key IN (SELECT lower(old_id) FROM local_move UNION SELECT lower(sid) FROM local_move)
+    ''')) {
+      await _rekeyLegacySeriesBinding(row);
+    }
     // On fan-out copy to all destinations. Keep the donor when a destination
     // already has a value, or when e.g. a remote source still uses it.
     for (final (table, column, jsonField) in [
@@ -423,7 +430,10 @@ extension on _Transaction {
     ]) {
       final episode = column == 'media_id';
       final scope = column == 'scope';
-      final match = scope ? "b.scope IN (m.old_id,'series:'||m.old_id)" : 'b.$column=m.old_id';
+      final seriesBinding = table == 'danmaku_series_bindings';
+      final match = seriesBinding
+          ? r"trim(json_extract(b.payload,'$.seriesKey'))=m.old_id COLLATE NOCASE"
+          : scope ? "b.scope IN (m.old_id,'series:'||m.old_id)" : 'b.$column=m.old_id';
       final extra = episode ? 'AND b.episode_key=m.old_key' : '';
       final keep = episode ? 'AND i.episode_key=m.old_key' : '';
       final destination = episode ? 'm.ek' : 'NULL';
@@ -451,7 +461,13 @@ extension on _Transaction {
         final prefix = scope && (fields[column] as String).startsWith('series:');
         fields[column] = prefix ? 'series:$id' : id;
         if (episode) fields['episode_key'] = key;
-        if (jsonField != null) {
+        if (seriesBinding) {
+          final payload = {..._json(fields['payload']), 'seriesKey': id};
+          final binding = DanmakuSeriesBinding.fromJson(payload)!;
+          fields[column] = binding.storageKey;
+          if (payload.containsKey('storageKey')) payload['storageKey'] = binding.storageKey;
+          fields['payload'] = jsonEncode(payload);
+        } else if (jsonField != null) {
           fields['payload'] = jsonEncode({
             ..._json(fields['payload']), jsonField: fields[column],
             if (episode) 'episodeKey': key,

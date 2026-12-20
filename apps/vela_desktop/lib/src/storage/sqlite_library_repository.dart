@@ -1097,22 +1097,24 @@ final class _Transaction extends _View implements LibraryM4Transaction, BindingE
     );
   }
 
+  // A pre-scope database can store S2 under the bare key. Free that key
+  // before an unscoped write or delete, without replacing a canonical row.
+  Future<void> _rekeyLegacySeriesBinding(SqlRow row) async {
+    final binding = DanmakuSeriesBinding.fromJson(_json(row['payload']))!;
+    if (binding.storageKey == row['series_key']) return;
+    await _query('UPDATE danmaku_series_bindings SET series_key=? WHERE series_key=?',
+        [binding.storageKey, row['series_key']]);
+  }
+
   @override
   Future<void> setSeriesBinding(String seriesKey, DanmakuSeriesBinding? value) async {
-    final key = value?.storageKey ?? seriesKey;
-    // Legacy rows can already contain a season in their JSON payload.
-    // Retire only the row belonging to this exact scope on update or removal.
+    final key = value?.storageKey ?? seriesKey.trim().toLowerCase();
     final suffix = key.lastIndexOf('::season=');
-    if (suffix > 0) {
-      final base = key.substring(0, suffix);
-      final rows = await _query(
-        'SELECT payload FROM danmaku_series_bindings WHERE series_key=?', [base],
-      );
-      if (rows.isNotEmpty &&
-          DanmakuSeriesBinding.fromJson(_json(rows.first['payload']))?.storageKey == key) {
-        await _delete('danmaku_series_bindings', {'series_key': base});
-      }
-    }
+    final base = suffix > 0 ? key.substring(0, suffix) : key;
+    final rows = await _query(
+      'SELECT series_key,payload FROM danmaku_series_bindings WHERE series_key=?', [base],
+    );
+    if (rows.isNotEmpty) await _rekeyLegacySeriesBinding(rows.single);
     if (value == null) {
       await _delete('danmaku_series_bindings', {'series_key': key});
     } else {

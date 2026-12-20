@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:meta/meta.dart';
 
 import '../appearance/visual_tokens.dart';
+import '../danmaku/danmaku_binding_cache.dart';
 import '../danmaku/danmaku_block_rules.dart';
 import '../danmaku/danmaku_pipeline.dart';
 import '../danmaku/danmaku_source_health.dart';
@@ -1014,12 +1015,27 @@ const _episodeBindingShape = <String, Object?>{
   'updatedAt': '',
   'isManual': false,
 };
-const _seriesBindingShape = <String, Object?>{
+bool _positiveOrdinal(Object? value) =>
+    value is int && value > 0 && value <= 0x7fffffff;
+
+bool _signedOffset(Object? value) =>
+    value is int && value >= -0x80000000 && value <= 0x7fffffff;
+
+final _scopedSeriesSuffix = RegExp(r'::season=\d*::part=\d*$', caseSensitive: false);
+
+final _seriesBindingShape = <String, Object?>{
   'key': '',
   'storageKey': '',
   'seriesKey': '',
   'bangumiId': 0,
   'bangumiTitle': '',
+  'seasonNumber': _positiveOrdinal,
+  'partNumber': _positiveOrdinal,
+  'startEpisode': _positiveOrdinal,
+  'labelOffset': _signedOffset,
+  'episodeOffset': _signedOffset,
+  'numberingMode': (Object? v) => v == 'absolute' || v == 'season',
+  'mappingEvidence': (Object? v) => v == 'manual' || v == 'verifiedCatalogue',
   'serverUrl': '',
   'serverLabel': '',
   'updatedAt': '',
@@ -1194,6 +1210,25 @@ bool _matchesShape(Object? value, Object? sample) => switch (sample) {
 };
 
 bool _portableSections(Map<String, Object?> raw, int version) {
+  if (raw['danmakuSeriesBindings'] case final List<Object?> rows) {
+    for (final row in rows.cast<Map<String, Object?>>()) {
+      // An unscoped base must never impersonate a different row's storage key.
+      if (row['seriesKey'] case final String base
+          when _scopedSeriesSuffix.hasMatch(base.trim())) {
+        return false;
+      }
+      // Legacy profiles may contain partial, unscoped rows. New scopes must
+      // be complete and any redundant key must agree with their coordinates.
+      if (row.containsKey('seasonNumber') || row.containsKey('partNumber')) {
+        final binding = DanmakuSeriesBinding.fromJson(row);
+        if (binding == null ||
+            (row.containsKey('storageKey') &&
+                row['storageKey'] != binding.storageKey)) {
+          return false;
+        }
+      }
+    }
+  }
   if (raw['shortcuts'] case {'bindings': final Map<String, Object?> bindings}) {
     for (final entry in bindings.values.cast<Map<String, Object?>>()) {
       for (final chord in entry.values.nonNulls) {

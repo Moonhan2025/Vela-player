@@ -1226,7 +1226,8 @@ final class VelaProfileBackupService {
         'seriesBindings': _mergeBindings(
           _rows(local['seriesBindings']),
           profile.danmakuSeriesBindings,
-          (row) => _text(row['seriesKey'])?.toLowerCase(),
+          _seriesBindingKey,
+          mergeRow: _mergeSeriesRow,
         ),
     },
     _Config.danmakuFilters => profile.danmakuBlockRules!.toJson(),
@@ -1674,6 +1675,34 @@ Map<String, Object?> _mergeAudio(
   };
 }
 
+String? _seriesBindingKey(Map<String, Object?> row) {
+  final base = _text(row['seriesKey']);
+  if (base == null) return null;
+  return DanmakuSeriesBinding.scopedKey(
+    base,
+    row['seasonNumber'] as int?,
+    row['partNumber'] as int?,
+  );
+}
+
+Map<String, Object?> _mergeSeriesRow(
+  Map<String, Object?>? local,
+  Map<String, Object?> imported,
+) {
+  // A complete binding replaces its entire mapping, including absent offsets.
+  // Keep local server fields stripped by portable export and support partial
+  // legacy rows that only patch an existing binding.
+  if (local == null) return imported;
+  if (DanmakuSeriesBinding.fromJson(imported) == null) {
+    return {...local, ...imported};
+  }
+  return {
+    'serverUrl': ?local['serverUrl'],
+    'serverLabel': ?local['serverLabel'],
+    ...imported,
+  };
+}
+
 String? _episodeBindingKey(Map<String, Object?> row) {
   final episode = _text(row['episodeKey']);
   if (episode == null) return null;
@@ -1686,15 +1715,16 @@ String? _episodeBindingKey(Map<String, Object?> row) {
 List<Map<String, Object?>> _mergeBindings(
   List<Map<String, Object?>> local,
   List<Map<String, Object?>> imported,
-  String? Function(Map<String, Object?>) keyOf,
-) {
+  String? Function(Map<String, Object?>) keyOf, {
+  HistoryRow Function(HistoryRow?, HistoryRow)? mergeRow,
+}) {
   final byKey = {
     for (final row in local) ?keyOf(row): row,
   };
   for (final row in imported) {
     if (keyOf(row) case final key?) {
       final previous = byKey.remove(key);
-      byKey[key] = {...?previous, ...row};
+      byKey[key] = mergeRow?.call(previous, row) ?? {...?previous, ...row};
     }
   }
   return byKey.values.toList();
@@ -1834,18 +1864,18 @@ Future<void> _applyLibrary(
   }
   if (profile.danmakuSeriesBindings.isNotEmpty) {
     final local = {
-      for (final b in await tx.seriesBindings()) b.seriesKey.toLowerCase(): b,
+      for (final b in await tx.seriesBindings()) b.storageKey: b,
     };
     for (final row in profile.danmakuSeriesBindings) {
-      final key = _text(row['seriesKey'])?.toLowerCase();
-      final binding = DanmakuSeriesBinding.fromJson({
-        ...?local[key]?.toJson(),
-        ...row,
-      });
+      final key = _seriesBindingKey(row);
+      final binding = DanmakuSeriesBinding.fromJson(
+        _mergeSeriesRow(local[key]?.toJson(), row),
+      );
       if (binding == null || key == null) {
         throw const FormatException('Invalid series binding');
       }
-      await tx.setSeriesBinding(key, binding);
+      local[key] = binding;
+      await tx.setSeriesBinding(binding.storageKey, binding);
     }
   }
 }

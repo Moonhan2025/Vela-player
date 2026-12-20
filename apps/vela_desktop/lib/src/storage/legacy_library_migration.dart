@@ -103,7 +103,7 @@ Future<void> migrateLegacyLibrary(LibraryTransaction tx, LegacyLibrary legacy) a
   for (final item in bindings['seriesBindings'] as List? ?? const []) {
     final binding = DanmakuSeriesBinding.fromJson(item);
     if (binding == null) throw const FormatException('Invalid series binding');
-    await tx.setSeriesBinding(binding.seriesKey.toLowerCase(), binding);
+    await tx.setSeriesBinding(binding.storageKey, binding);
   }
   for (final item in bindings['identityIndex'] as List? ?? const []) {
     final row = item as HistoryRow;

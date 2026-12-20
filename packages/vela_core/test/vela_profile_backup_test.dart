@@ -20,6 +20,38 @@ VelaProfileValidationResult _decode(Map<String, Object?> fields) =>
     VelaProfileBackup.decodeAndValidate(jsonEncode(_envelope(fields)));
 
 void main() {
+  for (final version in [1, 2]) {
+    test('v$version validates scoped binding clocks and preserves legacy rows', () {
+      final legacy = DanmakuSeriesBinding(
+        seriesKey: 'Orbit', bangumiId: 42, bangumiTitle: 'Orbit',
+        serverUrl: _publicEndpoint, serverLabel: 'Public',
+        updatedAt: DateTime.parse(_timestamp),
+      ).toJson();
+      final scoped = {
+        ...legacy, 'seasonNumber': 2, 'partNumber': 1, 'startEpisode': 13,
+        'numberingMode': 'absolute', 'episodeOffset': -12, 'labelOffset': 12,
+        'mappingEvidence': 'manual', 'isManual': true,
+        'storageKey': 'orbit::season=2::part=1',
+      };
+      VelaProfileValidationResult decode(Map<String, Object?> row) => _decode({
+        'schemaVersion': version, 'danmakuSeriesBindings': [legacy, row],
+      });
+      final decoded = decode(scoped);
+      expect(decoded.isValid, isTrue, reason: decoded.errorMessage);
+      expect(decoded.profile!.danmakuSeriesBindings, [legacy, scoped]);
+      expect(decode({...legacy, 'seriesKey': scoped['storageKey']}).isValid, isFalse);
+      for (final invalid in [
+        {'seasonNumber': -1}, {'seasonNumber': '2'}, {'partNumber': 0},
+        {'startEpisode': 0}, {'episodeOffset': 1.5}, {'labelOffset': '12'},
+        {'episodeOffset': 0x80000000}, {'labelOffset': -0x80000001},
+        {'numberingMode': 'other'}, {'mappingEvidence': 'unknown'},
+        {'storageKey': 'orbit'}, {'unrecognized': 1},
+      ]) {
+        expect(decode({...scoped, ...invalid}).isValid, isFalse, reason: '$invalid');
+      }
+    });
+  }
+
   test('portable profile round-trips all configured sections', () {
     final profile = VelaProfileBackup.sanitized(
       exportedAtUtcIso: _timestamp,

@@ -621,22 +621,16 @@ final class ProfileBackupRecoveryAdapter {
     }
 
     // 4. Restore danmaku_series_bindings.
-    final beforeSeriesByKey = <String, DanmakuSeriesBinding>{
-      for (final row in snapshot.seriesBindings)
-        row.seriesKey.trim().toLowerCase(): row,
+    final beforeSeriesKeys = {
+      for (final row in snapshot.seriesBindings) row.storageKey,
     };
     for (final current in await tx.seriesBindings()) {
-      final key = current.seriesKey.trim().toLowerCase();
-      if (!beforeSeriesByKey.containsKey(key)) {
-        await tx.setSeriesBinding(key, null);
-        await tx.setSeriesBinding(current.seriesKey, null);
+      if (!beforeSeriesKeys.contains(current.storageKey)) {
+        await tx.setSeriesBinding(current.storageKey, null);
       }
     }
     for (final original in snapshot.seriesBindings) {
-      await tx.setSeriesBinding(
-        original.seriesKey.trim().toLowerCase(),
-        original,
-      );
+      await tx.setSeriesBinding(original.storageKey, original);
     }
 
     // 5. Restore manual_bangumi_bindings.
@@ -806,12 +800,10 @@ final class ProfileBackupRecoveryAdapter {
     }
 
     final currentSeriesBindings = {
-      for (final b in await tx.seriesBindings())
-        b.seriesKey.trim().toLowerCase(): b.toJson(),
+      for (final b in await tx.seriesBindings()) b.storageKey: b.toJson(),
     };
     final beforeSeriesBindings = {
-      for (final b in snapshot.seriesBindings)
-        b.seriesKey.trim().toLowerCase(): b.toJson(),
+      for (final b in snapshot.seriesBindings) b.storageKey: b.toJson(),
     };
     if (!deepEquals.equals(currentSeriesBindings, beforeSeriesBindings)) {
       return false;
