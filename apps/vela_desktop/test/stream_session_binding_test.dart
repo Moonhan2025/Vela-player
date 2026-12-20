@@ -16,6 +16,9 @@ import 'package:vela_desktop/src/app/stream_play_request.dart';
 import 'package:vela_desktop/src/app/stream_session_binding.dart';
 import 'package:vela_desktop/src/app/vela_player_controller.dart';
 import 'package:vela_desktop/src/config/vela_data_dir.dart';
+import 'package:vela_desktop/src/danmaku/danmu_api_sidecar_client.dart';
+import 'package:vela_desktop/src/danmaku/vela_danmaku_pipeline.dart';
+import 'package:vela_desktop/src/storage/file_offline_danmaku_archive.dart';
 import 'package:vela_desktop/src/media/bangumi_search_client.dart';
 import 'package:vela_desktop/src/media/local_file_media_source_provider.dart';
 import 'package:vela_desktop/src/media/remote/auth/stream_transport.dart';
@@ -221,12 +224,14 @@ StreamPlayChapter _chapter({
   required int catalogId,
   required int episodeNumber,
   required String title,
+  Future<LogicalEpisodeKey?> Function()? resolveLocal,
   bool nonMain = false,
   StreamEpisodeKind kind = StreamEpisodeKind.episode,
 }) {
   final logical = LogicalEpisodeKey(_seriesId, 'bangumi:8:ep:$catalogId');
   return StreamPlayChapter(
     episode: logical,
+    resolveLocalEpisode: resolveLocal,
     query: StreamEpisodeQuery(
       aliases: const <String>['Target Work', 'Target Work CN'],
       seasonNumber: 2,
@@ -339,6 +344,84 @@ final class _IntClock {
   int call() => nowMs;
 }
 
+final class _DelayedSidecar extends DanmuApiSidecarClient {
+  _DelayedSidecar() : super(baseEndpoint: 'https://fixture.invalid');
+  final requests = <int, Completer<DanmuMatchFetchResult?>>{};
+  final names = <String>[];
+  final seasons = <int?>[];
+  final titles = <String>[];
+
+  @override
+  Future<bool> ensureSidecarAvailable() async {
+    probes++;
+    return true;
+  }
+
+  int probes = 0;
+  int supplements = 0;
+  DateTime now = DateTime.utc(2026);
+  bool warm = false;
+  @override
+  bool get isManagedRunning => warm;
+  @override
+  SidecarLifecycleState get state =>
+      warm ? SidecarLifecycleState.running : super.state;
+
+  @override
+  Future<DanmuMatchFetchResult?> fetchSupplementFor(
+    DanmuMatchFetchResult primary, {
+    required String sourceId,
+    required String fileName,
+    required String fallbackTitle,
+    required int? episodeNumber,
+    required int? seasonNumber,
+    required List<String> extraTitles,
+  }) async {
+    supplements++;
+    return null;
+  }
+
+  @override
+  Future<DanmuMatchFetchResult?> matchAndFetch({
+    required String sourceId,
+    required String fileName,
+    String? fileHash16Mb,
+    int fileSizeBytes = 0,
+    int videoDurationSeconds = 0,
+    String? fallbackTitle,
+    int? fallbackEpisodeNumber,
+    int? fallbackSeasonNumber,
+    List<String> extraTitles = const [],
+    Duration? deadlineOverride,
+  }) {
+    names.add(fileName);
+    seasons.add(fallbackSeasonNumber);
+    titles.addAll(extraTitles);
+    return (requests[fallbackEpisodeNumber!] = Completer()).future;
+  }
+
+  void finish(int number) {
+    requests[number]?.complete(
+      DanmuMatchFetchResult(
+        label: 'pool',
+        episodeId: number,
+        serverUrl: baseEndpoint,
+        serverLabel: 'fixture',
+        comments: [
+          DanmakuComment(
+            id: 'c$number',
+            sourceId: 'danmu_api',
+            timestamp: const Duration(seconds: 1),
+            text: 'episode $number',
+            mode: DanmakuMode.scrollRtl,
+            colorArgb: 0xffffffff,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 final class _Harness {
   _Harness._({
     required this.root,
@@ -366,6 +449,7 @@ final class _Harness {
     StreamOpenBudgetConfig? budgetConfig,
     BangumiSearchClient? bangumiSearchClient,
     StreamWebViewSniffer? sniffer,
+    DanmuApiSidecarClient? sidecar,
   }) async {
     final root = await Directory.systemTemp.createTemp('vela-i3-');
     final dataDir = VelaDataDir.resolve(<String, String>{
@@ -380,7 +464,14 @@ final class _Harness {
       playerBackend: backend,
       runtimeConfig: kTestRuntimeConfig,
       qualityEngine: ControlCenterFakeQualityEngine(),
-      danmakuPipeline: ControlCenterFakeDanmakuPipeline(),
+      danmakuPipeline: sidecar == null
+          ? ControlCenterFakeDanmakuPipeline()
+          : VelaDanmakuPipeline(
+              sidecarClient: sidecar,
+              clock: sidecar is _DelayedSidecar ? () => sidecar.now : null,
+              userDanmakuDir: p.join(root.path, 'danmaku'),
+              offlineArchive: FileOfflineDanmakuArchive(repo),
+            ),
       mediaProvider: ControlCenterFakeMediaProvider(),
       identityResolver: ControlCenterFakeMediaProvider(),
       historyStore: LocalWatchHistoryStore(persistToDisk: false),
@@ -669,6 +760,318 @@ final class _MemoryWorkspaceStore implements StreamWorkspaceStore {
 }
 
 void main() {
+  test(
+    'D1 cancelled unconfirmed handoff never mounts or archives the pool',
+    () async {
+      final sidecar = _DelayedSidecar();
+      final h = await _Harness.start(sidecar: sidecar);
+      final pipeline = h.controller.danmakuPipeline as VelaDanmakuPipeline;
+      try {
+        final open = h.controller.openStreamPlay(
+          _intent(
+            rules: [_compileRule(name: 'Alpha Rule', host: 'alpha')],
+          ),
+        );
+        await _waitUntil(
+          () =>
+              sidecar.requests.containsKey(1) &&
+              h.backend.openRequests.isNotEmpty,
+        );
+        sidecar.finish(1);
+        await _settle(150);
+        final beforeCancel = pipeline.totalMergedCount;
+        h.controller.cancelPendingStreamPlay();
+        expect((await open).opened, isFalse);
+        await _settle(60);
+        expect(beforeCancel, 0);
+        expect(pipeline.mergedComments, isEmpty);
+        expect(
+          await FileOfflineDanmakuArchive(h.repo).listAllEntries(),
+          isEmpty,
+        );
+      } finally {
+        await h.close();
+      }
+    },
+  );
+
+  test(
+    'D1 replay without a detail route reuses the unique local catalog mapping',
+    () async {
+      final sidecar = _DelayedSidecar();
+      final h = await _Harness.start(sidecar: sidecar);
+      const root = 'local-anime';
+      const ep = 's02e01';
+      try {
+        final now = DateTime.utc(2026);
+        final ref = SourceItemRef(
+          endpointId: 'library',
+          providerItemId: 'file',
+          kind: MediaSourceKind.localFile,
+          seriesCanonicalId: root,
+          episodeKey: ep,
+          locator: p.join(h.root.path, 'local.mkv'),
+        );
+        await h.repo.catalogTransaction((tx) async {
+          await tx.putEndpoint(
+            MediaSourceEndpoint(
+              endpointId: 'library',
+              kind: MediaSourceKind.localFile,
+              protocol: MediaSourceProtocol.localDirectory,
+              displayName: 'Library',
+              baseUri: h.root.uri,
+              enabled: true,
+            ),
+          );
+          await tx.putSeries(
+            LibrarySeriesRecord(
+              canonicalId: root,
+              displayTitle: 'Target Work',
+              externalIds: const {'bangumi': '8'},
+              createdAt: now,
+              updatedAt: now,
+            ),
+          );
+          await tx.applyScanBatch(
+            LibraryScanBatch(
+              endpointId: 'library',
+              scanSessionId: '1',
+              items: [
+                (
+                  item: ref,
+                  facts: SourceItemFacts(
+                    sourceKey: ref.key,
+                    availability: SourceItemAvailability.available,
+                    directPlay: true,
+                    seasonNumber: 2,
+                    episodeNumber: 1,
+                  ),
+                  metadata: EpisodeMetadataPatch(
+                    seriesCanonicalId: root,
+                    episodeKey: ep,
+                    seasonNumber: 2,
+                    episodeNumber: 1,
+                  ),
+                ),
+              ],
+            ),
+          );
+          await tx.setPreference(
+            root,
+            const SeriesPreference(danmakuOffsetMs: 422),
+          );
+        });
+        final pipeline = h.controller.danmakuPipeline as VelaDanmakuPipeline;
+        await pipeline.applyRemoteArchiveComments(
+          mediaCanonicalId: root,
+          episodeKey: ep,
+          comments: const [
+            DanmakuComment(
+              id: 'local',
+              sourceId: 'danmu_api',
+              timestamp: Duration(seconds: 2),
+              text: 'local episode',
+              mode: DanmakuMode.scrollRtl,
+              colorArgb: 0xffffffff,
+            ),
+          ],
+          label: 'local',
+          serverUrl: sidecar.baseEndpoint,
+          serverLabel: 'fixture',
+          episodeId: 9,
+        );
+        pipeline.advanceSessionGeneration();
+        sidecar.warm = true;
+        for (var i = 1; i <= 2; i++) {
+          if (i == 2) sidecar.now = sidecar.now.add(const Duration(days: 10));
+          final open = h.controller.openStreamPlay(
+            _intent(
+              rules: [_compileRule(name: 'Alpha Rule', host: 'alpha')],
+            ),
+          );
+          await _waitUntil(() => h.backend.openRequests.length == i);
+          final request = h.backend.openRequests.last;
+          await _settle(50);
+          h.backend.emitState(
+            _videoState(request.uri, Duration(seconds: 2 * i)),
+          );
+          final result = await open;
+          expect(result.opened, isTrue, reason: 'open $i: ${result.outcome}');
+          expect(h.controller.seriesPreference.activeSeriesId, root);
+          await _waitUntil(() => pipeline.totalMergedCount > 0);
+          expect(pipeline.mergedComments.single.text, 'local episode');
+          expect(
+            pipeline.currentSources
+                .singleWhere((s) => s.sourceId == 'danmu_api')
+                .offset
+                .inMilliseconds,
+            422,
+          );
+          expect(
+            pipeline.lastRestoreDecision?.status,
+            i == 1
+                ? OfflineArchiveRestoreStatus.freshComplete
+                : OfflineArchiveRestoreStatus.staleComplete,
+          );
+          await pumpEventQueue();
+          expect(sidecar.supplements, 0);
+          expect(sidecar.probes, 0);
+          expect(sidecar.names, isEmpty);
+          await h.controller.closeCurrentMedia();
+        }
+      } finally {
+        await h.close();
+      }
+    },
+  );
+
+  for (final disabled in [false, true]) {
+    test(
+      'D1 projected library key and preference before route disabled=$disabled',
+      () async {
+        final sidecar = _DelayedSidecar();
+        final h = await _Harness.start(sidecar: sidecar);
+        final pipeline = h.controller.danmakuPipeline as VelaDanmakuPipeline;
+        final gate = h.server.gate = Completer<void>();
+        const root = 'library-root';
+        const episode = 's02e01';
+        try {
+          await h.controller.saveSeriesPreference(
+            root,
+            SeriesPreference(danmakuOffsetMs: 347, danmakuEnabled: !disabled),
+          );
+          if (!disabled) {
+            await pipeline.applyRemoteArchiveComments(
+              mediaCanonicalId: root,
+              episodeKey: episode,
+              comments: const [
+                DanmakuComment(
+                  id: 'a',
+                  sourceId: 'danmu_api',
+                  timestamp: Duration(seconds: 2),
+                  text: 'local',
+                  mode: DanmakuMode.scrollRtl,
+                  colorArgb: 0xffffffff,
+                ),
+              ],
+              label: 'cached',
+              serverUrl: sidecar.baseEndpoint,
+              serverLabel: 'fixture',
+              episodeId: 9,
+            );
+            pipeline.advanceSessionGeneration();
+          }
+          final intent = _intent(
+            rules: [_compileRule(name: 'Alpha Rule', host: 'alpha')],
+            chapters: [
+              _chapter(
+                catalogId: 801,
+                episodeNumber: 1,
+                title: '第二季 第1集',
+                resolveLocal: () async => LogicalEpisodeKey(root, episode),
+              ),
+            ],
+          );
+          final open = h.controller.openStreamPlay(intent);
+          await _waitUntil(() => h.server.requests.isNotEmpty);
+          await _settle(100);
+          expect(sidecar.probes, 0);
+          gate.complete();
+          await _waitUntil(() => h.backend.openRequests.isNotEmpty);
+          h.backend.emitState(
+            _videoState(
+              h.backend.openRequests.single.uri,
+              const Duration(seconds: 1),
+            ),
+          );
+          expect((await open).opened, isTrue);
+          expect(h.controller.seriesPreference.activeSeriesId, root);
+          expect(h.controller.currentIdentity?.episodeKey, _chapter1Key);
+          if (!disabled) {
+            await _waitUntil(() => pipeline.mergedComments.isNotEmpty);
+            expect(pipeline.mergedComments.single.text, 'local');
+            expect(
+              pipeline.currentSources
+                  .singleWhere((s) => s.sourceId == 'danmu_api')
+                  .offset
+                  .inMilliseconds,
+              347,
+            );
+          }
+          expect(h.controller.danmakuVisible, !disabled);
+          expect(sidecar.probes, 0);
+        } finally {
+          if (!gate.isCompleted) gate.complete();
+          await h.close();
+        }
+      },
+    );
+  }
+
+  for (final replace in [false, true]) {
+    test('D1 pending route replace=$replace drops late pool', () async {
+      final sidecar = _DelayedSidecar();
+      final h = await _Harness.start(sidecar: sidecar);
+      final pipeline = h.controller.danmakuPipeline as VelaDanmakuPipeline;
+      final gate = h.server.gate = Completer<void>();
+      final rule = _compileRule(name: 'Alpha Rule', host: 'alpha');
+      final first = h.controller.openStreamPlay(_intent(rules: [rule]));
+      try {
+        await _waitUntil(() => h.server.requests.isNotEmpty);
+        await _waitUntil(() => sidecar.requests.containsKey(1));
+        expect(sidecar.requests.keys, [1]);
+        expect(sidecar.names.single, contains('Target Work'));
+        expect(sidecar.seasons, [2]);
+        expect(sidecar.titles, contains('Target Work CN'));
+        expect(pipeline.mergedComments, isEmpty);
+        if (replace) {
+          h.server.gate = null;
+          h.server.episodeName = '第二季 第2集';
+          final second = h.controller.openStreamPlay(
+            _intent(
+              rules: [rule],
+              selected: LogicalEpisodeKey(_seriesId, _chapter2Key),
+            ),
+          );
+          await _waitUntil(() => sidecar.requests.containsKey(2));
+          sidecar.finish(2);
+          await _waitUntil(() => h.backend.openRequests.isNotEmpty);
+          h.backend.emitState(
+            _videoState(
+              h.backend.openRequests.single.uri,
+              const Duration(seconds: 1),
+            ),
+          );
+          expect((await second).opened, isTrue);
+          await _waitUntil(() => pipeline.mergedComments.isNotEmpty);
+        } else {
+          h.controller.cancelPendingStreamPlay();
+        }
+        gate.complete();
+        sidecar.finish(1);
+        await first;
+        await _settle(100);
+        expect(
+          pipeline.mergedComments.map((c) => c.text),
+          replace ? ['episode 2'] : isEmpty,
+        );
+        expect(sidecar.names, hasLength(replace ? 2 : 1));
+        expect(
+          await FileOfflineDanmakuArchive(h.repo).list(
+            const DanmakuBindingKey(
+              mediaCanonicalId: _seriesId,
+              episodeKey: 's02e01',
+            ),
+          ),
+          isEmpty,
+        );
+      } finally {
+        if (!gate.isCompleted) gate.complete();
+        await h.close();
+      }
+    });
+  }
+
   test('shared stream season alias helpers strip suffixes and expand bases', () {
     expect(stripStreamSeasonBaseAlias('星 海&+ S2'), '星 海&+');
     expect(stripStreamSeasonBaseAlias('Target Work 第二季'), 'Target Work');
@@ -839,6 +1242,13 @@ void main() {
 
         final queue = h.controller.localQueueSnapshot();
         expect(queue.length, 2);
+        for (final entry in queue.entries) {
+          final series = entry.item.episodeIdentity!.series;
+          expect(series.externalIds['bangumi'], '8');
+          expect(series.bangumiId, 8);
+          expect(entry.item.metadata['seasonNumber'], '2');
+          expect(entry.item.metadata['aliases'], contains('Target Work CN'));
+        }
         expect(queue.currentIndex, 0);
         expect(queue.current?.logicalEpisodeKey?.episodeKey, _chapter1Key);
         expect(
@@ -849,8 +1259,9 @@ void main() {
           ),
           isTrue,
         );
-        final queuedLocators =
-            queue.entries.map((entry) => entry.item.locator).toList();
+        final queuedLocators = queue.entries
+            .map((entry) => entry.item.locator)
+            .toList();
         expect(
           queuedLocators.any(
             (locator) =>

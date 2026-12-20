@@ -110,6 +110,8 @@ final class StreamPlayChapter {
     required this.query,
     required this.displayTitle,
     required this.seriesTitle,
+    this.subjectId,
+    this.resolveLocalEpisode,
     this.seasonNumber,
     this.episodeNumber,
     this.isNonMainFeature = false,
@@ -120,6 +122,8 @@ final class StreamPlayChapter {
   final StreamEpisodeQuery query;
   final String displayTitle;
   final String seriesTitle;
+  final int? subjectId;
+  final Future<LogicalEpisodeKey?> Function()? resolveLocalEpisode;
   final int? seasonNumber;
   final int? episodeNumber;
   final bool isNonMainFeature;
@@ -378,6 +382,9 @@ final class StreamSessionBinding {
   StreamSessionBinding({
     required MultiSourcePlaybackCoordinator coordinator,
     required void Function(String message) onFeedback,
+    this._lookupLocalEpisode,
+    this._discardDanmakuPreload,
+    void Function(MediaItem, bool Function())? preloadDanmaku,
     StreamRuleHttpClient? httpClient,
     StreamPlayLeaseFactory? leaseFactory,
     StreamTransport? transport,
@@ -392,6 +399,7 @@ final class StreamSessionBinding {
     void Function(StreamPlayPhaseState? state)? onPlayPhaseChanged,
   }) : _coordinator = coordinator,
        _onFeedback = onFeedback,
+       _preloadDanmaku = preloadDanmaku,
        _httpClient = httpClient,
        _leaseFactory = leaseFactory,
        _transport = transport,
@@ -407,6 +415,10 @@ final class StreamSessionBinding {
 
   final MultiSourcePlaybackCoordinator _coordinator;
   final void Function(String message) _onFeedback;
+  final Future<LogicalEpisodeKey?> Function(StreamPlayChapter, int)?
+  _lookupLocalEpisode;
+  final void Function(MediaItem, bool Function())? _preloadDanmaku;
+  final VoidCallback? _discardDanmakuPreload;
   final StreamRuleHttpClient? _httpClient;
   final StreamPlayLeaseFactory? _leaseFactory;
   final StreamTransport? _transport;
@@ -422,6 +434,12 @@ final class StreamSessionBinding {
   final void Function(StreamPlayPhaseState? state)? _onPlayPhaseChanged;
 
   int _attemptSeq = 0;
+
+  int _advanceAttempt() {
+    _discardDanmakuPreload?.call();
+    return ++_attemptSeq;
+  }
+
   int? _cancelledAttempt;
   bool _disposed = false;
   bool _opening = false;
@@ -456,11 +474,15 @@ final class StreamSessionBinding {
   WebViewChallengeEvent? get activeWebViewChallenge => _activeWebViewChallenge;
   StreamPlayPhaseState? get activePlayPhase => _activePlayPhase;
 
-  static int? _parseBangumiSubjectId(String workId) {
-    const prefix = 'bangumi:';
-    if (!workId.startsWith(prefix)) return null;
-    final parsed = int.tryParse(workId.substring(prefix.length));
-    return parsed != null && parsed > 0 ? parsed : null;
+  static int? _subjectId(StreamPlayChapter chapter, String workId) {
+    final explicit = chapter.subjectId;
+    if (explicit != null && explicit > 0) return explicit;
+    for (final raw in [chapter.episode.resolvedSeriesId, workId]) {
+      final digits = RegExp(r'^(?:bangumi:)?([0-9]+)$').firstMatch(raw.trim());
+      final id = int.tryParse(digits?[1] ?? '');
+      if (id != null && id > 0) return id;
+    }
+    return null;
   }
 
   void _publishPlayPhase(StreamPlayPhaseState? next) {
@@ -587,19 +609,26 @@ final class StreamSessionBinding {
         message: '播放器已关闭',
       );
     }
+    // Revoke the outgoing request before waiting for its lease. Another tap
+    // during release owns the newer attempt even if this await finishes last.
+    final attempt = _advanceAttempt();
     final previousPending = _pendingHandoff;
     _pendingHandoff = null;
     if (previousPending != null) {
       previousPending.completeOutput(false);
       await previousPending.releaseOnce();
+      if (_disposed || attempt != _attemptSeq) {
+        return const StreamSessionResult(
+          outcome: StreamSessionOutcome.superseded,
+        );
+      }
     }
     if (_opening) {
       _lifecycle?.cancel();
       _coordinator.cancelPendingOpen();
     }
     _cancelActiveWebViewSession();
-    _attemptSeq++;
-    final attempt = _attemptSeq;
+
     _lastStats = null;
     _lastConfigDuration = Duration.zero;
     _lastSearchDuration = Duration.zero;
@@ -649,16 +678,48 @@ final class StreamSessionBinding {
         chapterKey: intent.selectedEpisode.episodeKey,
         phase: StreamPlayPhase.matchingRoute,
         startedAt: (_clock ?? DateTime.now)(),
-        subjectId: _parseBangumiSubjectId(intent.workId),
-        episodeNumber: chapter.episodeNumber,
+        subjectId: _subjectId(chapter, intent.workId),
+        episodeNumber: chapter.episodeNumber ?? chapter.query.episodeNumber,
       ),
     );
+    bool current() =>
+        !_disposed &&
+        attempt == _attemptSeq &&
+        (_opening ||
+            (_activePlayback?.attempt == attempt &&
+                _activePlayback?.invalidated == false));
+    // The optional catalog projection is shared by the preload and handoff.
+    // Network matching never blocks the media request or mutates the queue.
+    Future<LogicalEpisodeKey?> prepare() async {
+      LogicalEpisodeKey? local;
+      try {
+        final resolve = chapter.resolveLocalEpisode;
+        final subject = _subjectId(chapter, intent.workId);
+        if (resolve != null) {
+          local = await resolve();
+        } else if (subject != null) {
+          local = await _lookupLocalEpisode?.call(chapter, subject);
+        }
+      } catch (_) {
+        // No confirmed local mapping. Retain the online subject identity.
+      }
+      if (current()) {
+        _preloadDanmaku?.call(
+          _queueEntry(chapter, intent.workId, local: local).item,
+          current,
+        );
+      }
+      return local;
+    }
+
+    final projection = prepare();
     final request = StreamPlayRequest(
       lifecycle: lifecycle,
       rules: rules,
       work: chapter.query,
       episode: chapter.episode,
-      open: (handoff) => _handleHandoff(
+      open: (handoff) async => _handleHandoff(
+        local: await projection,
         handoff: handoff,
         attempt: attempt,
         intent: intent,
@@ -705,6 +766,7 @@ final class StreamSessionBinding {
       result = await openStreamPlayRequest(request);
     } catch (_) {
       if (attempt == _attemptSeq) {
+        _discardDanmakuPreload?.call();
         _attemptWatch.stop();
         _lastSearchDuration = _attemptWatch.elapsed;
       }
@@ -754,6 +816,7 @@ final class StreamSessionBinding {
       StreamOpenOutcome.failed => StreamSessionOutcome.failed,
     };
     if (outcome != StreamSessionOutcome.opened) {
+      _discardDanmakuPreload?.call();
       if (_activePlayback == null && previousContext != null) {
         _contextIntent = previousContext;
       }
@@ -794,7 +857,7 @@ final class StreamSessionBinding {
     if (_disposed) return;
     _cancelActiveWebViewSession();
     _cancelledAttempt = _attemptSeq;
-    _attemptSeq++;
+    _advanceAttempt();
     final pending = _pendingHandoff;
     if (pending != null) {
       pending.aborted = true;
@@ -819,13 +882,14 @@ final class StreamSessionBinding {
   /// Called from PlaybackSession before any media session replacement.
   Future<void> prepareForMediaOpen() async {
     if (_disposed) return;
-    final ownHandoff =
-        _pendingHandoff != null && _pendingHandoff!.attempt == _attemptSeq;
+    final attempt = _attemptSeq;
+    final ownHandoff = _pendingHandoff?.attempt == attempt;
     await _releaseActive();
+    if (_disposed || _attemptSeq != attempt) return;
     if (!ownHandoff) {
       _cancelActiveWebViewSession();
       _cancelledAttempt = _attemptSeq;
-      _attemptSeq++;
+      _advanceAttempt();
       final pending = _pendingHandoff;
       _pendingHandoff = null;
       if (pending != null) {
@@ -878,6 +942,28 @@ final class StreamSessionBinding {
       outputUri: pending.rule?.baseUri,
       onVerifiedPlayback: pending.onVerifiedPlayback,
     );
+  }
+
+  // Wait outside the backend command queue: output confirmation itself
+  // depends on the open command returning. Never retag a retired attempt.
+  Future<void> whenVerifiedOutput(int generation, VoidCallback publish) async {
+    final active = _activePlayback;
+    if (active == null || active.generation != generation) return;
+    if (!active.confirmed) {
+      final pending = _pendingHandoff;
+      if (pending == null ||
+          pending.generation != generation ||
+          !await pending.output.future) {
+        return;
+      }
+    }
+    if (!_disposed &&
+        identical(active, _activePlayback) &&
+        active.confirmed &&
+        !active.invalidated &&
+        active.attempt == _attemptSeq) {
+      publish();
+    }
   }
 
   Future<void> onVerifiedOutput(int generation) async {
@@ -938,7 +1024,7 @@ final class StreamSessionBinding {
     _cancelActiveWebViewSession();
     if (cancelPending) {
       _cancelledAttempt = _attemptSeq;
-      _attemptSeq++;
+      _advanceAttempt();
     }
     final pending = _pendingHandoff;
     _pendingHandoff = null;
@@ -998,7 +1084,7 @@ final class StreamSessionBinding {
     }
     _disposed = true;
     _cancelActiveWebViewSession();
-    _attemptSeq++;
+    _advanceAttempt();
     final pending = _pendingHandoff;
     _pendingHandoff = null;
     if (pending != null) {
@@ -1047,6 +1133,7 @@ final class StreamSessionBinding {
 
   Future<bool> _handleHandoff({
     required StreamPlayOpenHandoff handoff,
+    required LogicalEpisodeKey? local,
     required int attempt,
     required StreamPlayIntent intent,
     required StreamPlayChapter chapter,
@@ -1094,7 +1181,7 @@ final class StreamSessionBinding {
         currentPhase.copyWith(phase: StreamPlayPhase.openingStream),
       );
     }
-    final queue = _buildQueue(intent, chapter, handoff.source);
+    final queue = _buildQueue(intent, chapter, handoff.source, local);
     MultiSourcePlaybackResult result;
     try {
       result = await _coordinator.openStreamCandidate(
@@ -1370,56 +1457,71 @@ final class StreamSessionBinding {
     StreamPlayIntent intent,
     StreamPlayChapter selected,
     SourceItemRef source,
-  ) {
-    final entries = <PlaybackQueueEntry>[];
-    var selectedFound = false;
-    for (final chapter in intent.chapters) {
-      final isSelected = chapter.episode == selected.episode;
-      if (isSelected) selectedFound = true;
-      entries.add(_queueEntry(chapter, source, isSelected: isSelected));
-    }
-    if (!selectedFound) {
-      entries.insert(
-        0,
-        _queueEntry(selected, source, isSelected: true, logical: selected),
-      );
-    }
-    return List<PlaybackQueueEntry>.unmodifiable(entries);
-  }
+    LogicalEpisodeKey? local,
+  ) => List<PlaybackQueueEntry>.unmodifiable([
+    for (final chapter in intent.chapters)
+      if (chapter.episode == selected.episode)
+        _queueEntry(chapter, intent.workId, source: source, local: local)
+      else
+        _queueEntry(chapter, intent.workId),
+  ]);
 
   PlaybackQueueEntry _queueEntry(
-    StreamPlayChapter chapter,
-    SourceItemRef source, {
-    required bool isSelected,
-    StreamPlayChapter? logical,
+    StreamPlayChapter target,
+    String workId, {
+    SourceItemRef? source,
+    LogicalEpisodeKey? local,
   }) {
-    final target = logical ?? chapter;
     final seriesId = target.episode.resolvedSeriesId;
+    final subjectId = _subjectId(target, workId);
+    final structured = RegExp(
+      r'^s([0-9]+)e([0-9]+)$',
+      caseSensitive: false,
+    ).firstMatch(target.episode.episodeKey);
+    final season =
+        target.seasonNumber ??
+        target.query.seasonNumber ??
+        int.tryParse(structured?[1] ?? '');
+    final number =
+        target.episodeNumber ??
+        target.query.episodeNumber ??
+        int.tryParse(structured?[2] ?? '');
     final seriesTitle = target.seriesTitle.trim().isNotEmpty
         ? target.seriesTitle.trim()
         : target.displayTitle.trim();
     final title = target.displayTitle.trim().isNotEmpty
         ? target.displayTitle.trim()
         : target.episode.episodeKey;
-    final locator =
-        'vela-stream://${Uri.encodeComponent(seriesId)}/'
-        '${Uri.encodeComponent(target.episode.episodeKey)}';
     final item = MediaItem(
-      id: isSelected ? source.providerItemId : target.episode.episodeKey,
-      providerId: isSelected ? source.endpointId : 'stream-rule:queue',
+      id: source?.providerItemId ?? target.episode.episodeKey,
+      providerId: source?.endpointId ?? 'stream-rule:queue',
       kind: MediaSourceKind.communityExtension,
       displayTitle: title,
-      locator: locator,
+      locator: encodeStreamRecentLocator(target.episode),
+      metadata: Map.unmodifiable({
+        'aliases': jsonEncode(target.query.aliases),
+        if (season != null) 'seasonNumber': '$season',
+        if (target.query.seasonEpisodeNumber case final ordinal?)
+          'seasonEpisodeNumber': '$ordinal',
+        if (target.query.kind != StreamEpisodeKind.episode ||
+            target.isNonMainFeature)
+          'nonMain': 'true',
+        if (local != null) 'danmakuEpisodeKey': local.episodeKey,
+      }),
       duration: target.duration,
       episodeIdentity: MediaEpisodeIdentity(
         episodeKey: target.episode.episodeKey,
         series: MediaIdentity(
           canonicalId: seriesId,
           title: seriesTitle.isEmpty ? title : seriesTitle,
-          externalIds: const <String, String>{},
+          librarySeriesId: local?.resolvedSeriesId,
+          bangumiId: subjectId,
+          externalIds: Map.unmodifiable({
+            if (subjectId != null) 'bangumi': '$subjectId',
+          }),
         ),
-        episodeIndex: target.episodeNumber ?? 1,
-        episodeNumber: target.episodeNumber,
+        episodeIndex: number ?? 1,
+        episodeNumber: number,
         episodeTitle: title,
       ),
     );
@@ -1428,8 +1530,8 @@ final class StreamSessionBinding {
       duration: target.duration,
       isNonMainFeatureOverride: target.isNonMainFeature,
       logicalEpisodeKey: target.episode,
-      seasonNumber: target.seasonNumber,
-      episodeNumber: target.episodeNumber,
+      seasonNumber: season,
+      episodeNumber: number,
       seriesDisplayTitle: seriesTitle,
       episodeDisplayTitle: title,
     );

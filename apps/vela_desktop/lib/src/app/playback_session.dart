@@ -25,7 +25,9 @@ import '../startup/local_startup_service.dart';
 import '../storage/credentials/credential_store.dart';
 import '../storage/sqlite_library_repository.dart';
 import '../ui/vela_toast.dart';
+import '../ui/workspace/stream_local_binding.dart';
 import '../ui/workspace/stream_rule_binding.dart';
+import '../ui/workspace/work_detail_view.dart' show WorkChapterKind;
 import '../ui/workspace/stream_source_snapshot_binding.dart';
 import 'app_settings_store.dart';
 import 'audio_coordinator.dart';
@@ -466,6 +468,7 @@ class PlaybackSession {
       ),
       onChanged: notifyListeners,
       persistToDisk: settings.persistToDisk,
+      readSeriesPreference: workspaceLibraryCoordinator.readResolvedPreference,
       bindingCache: danmakuBindingCache,
       autoLoad: danmakuAutoLoad,
       blockRuleStore: danmakuBlockRuleStore,
@@ -520,6 +523,9 @@ class PlaybackSession {
       coordinator: multiSourcePlaybackCoordinator,
       onFeedback: (message) =>
           pushToast(message, kind: VelaToastKind.info),
+      lookupLocalEpisode: _lookupLocalEpisode,
+      preloadDanmaku: danmakuSessionCoordinator.preloadStream,
+      discardDanmakuPreload: danmakuSessionCoordinator.discardStreamPreload,
       httpClient: streamHttpClient,
       leaseFactory: streamLeaseFactory,
       transport: streamTransport,
@@ -867,6 +873,46 @@ class PlaybackSession {
     int? preferredSlot,
     bool showToast = true,
   }) => _openMediaItem(item, preferredSlot: preferredSlot, showToast: showToast);
+
+  // Recents have no detail-page route token. Reuse the same read-only
+  // catalog projection, including manual overrides and merge ambiguity.
+  Future<LogicalEpisodeKey?> _lookupLocalEpisode(
+    StreamPlayChapter chapter,
+    int subjectId,
+  ) async {
+    final number = chapter.episodeNumber ?? chapter.query.episodeNumber;
+    final movie = chapter.query.kind == StreamEpisodeKind.movie;
+    if (!movie &&
+        (chapter.query.kind != StreamEpisodeKind.episode ||
+            chapter.isNonMainFeature ||
+            number == null ||
+            number <= 0)) {
+      return null;
+    }
+    final binding = StreamLocalBinding(
+      workspaceLibrary: workspaceLibraryCoordinator,
+    );
+    final chapters = await binding.localChaptersLoader(
+      BangumiSubjectCandidate(
+        id: subjectId,
+        name: chapter.seriesTitle,
+        nameCn: chapter.seriesTitle,
+      ),
+      const [],
+      null,
+    );
+    final matches = chapters.where(
+      (row) => row.kind == WorkChapterKind.main && row.episodeNumber == number,
+    );
+    if (_disposed || matches.length != 1) return null;
+    final row = matches.single;
+    final target = await binding.resolvePlaybackTarget(
+      subjectId: subjectId,
+      chapterKey: row.chapterKey,
+      routeId: row.preferredRouteId,
+    );
+    return target?.logicalEpisodeKey;
+  }
 
   Future<StreamSessionResult> openStreamPlay(StreamPlayIntent intent) async {
     if (_disposed) {
@@ -1235,6 +1281,7 @@ class PlaybackSession {
       chapters.add(
         StreamPlayChapter(
           episode: episode,
+          subjectId: _streamRecentSubjectId(item.candidate, episode),
           query: StreamEpisodeQuery(
             aliases: aliases,
             seasonNumber: season,
@@ -1272,6 +1319,8 @@ class PlaybackSession {
   ) {
     final direct = entry.bangumiSubjectId;
     if (direct != null && direct > 0) return direct;
+    final numeric = int.tryParse(episode.resolvedSeriesId);
+    if (numeric != null && numeric > 0) return numeric;
     for (final raw in <String?>[
       entry.seriesKey,
       episode.resolvedSeriesId,
@@ -1436,6 +1485,21 @@ class PlaybackSession {
     if (_disposed || enhancementCoordinator.busy || shutdown.updating || shutdown.closing) {
       return false;
     }
+    // Direct URLs can arrive via the file entry point. History also relies
+    // on the kind to decide whether it should stat a local file revision.
+    if (item.kind == MediaSourceKind.localFile &&
+        DanmakuSessionCoordinator.isOnline(item)) {
+      item = MediaItem(
+        id: item.id,
+        providerId: item.providerId,
+        kind: MediaSourceKind.communityExtension,
+        displayTitle: item.displayTitle,
+        locator: item.locator,
+        duration: item.duration,
+        episodeIdentity: item.episodeIdentity,
+        metadata: item.metadata,
+      );
+    }
     final initialGeneration = _generation;
     final operationCurrent = sourceContext?.isCurrentOperation ??
         multiSourcePlaybackCoordinator.cancelPendingOpen();
@@ -1452,7 +1516,7 @@ class PlaybackSession {
     );
     // A missing recent file is a declined request. Do not detach the
     // currently playing episode from its generation or its binding sink.
-    if (recent != null) {
+    if (recent != null && !DanmakuSessionCoordinator.isOnline(item)) {
       // The home curtain must start on the tap, before asynchronous IO.
       _openingMediaNotifier.value = opening;
       final exists = await File(item.locator).exists();
@@ -1572,8 +1636,12 @@ class PlaybackSession {
         await _evidence!.resolve(resolved, pending.initialDisplayKey);
         if (!isCurrent(generation)) return;
         if (sourceContext == null) {
-          final resolvedSeriesId =
-              resolved?.series.librarySeriesId ?? resolved?.series.canonicalId;
+          final resolvedSeriesId = resolved == null
+              ? null
+              : DanmakuSessionCoordinator.seriesIdFor(
+                  item,
+                  _currentIdentity ?? resolved,
+                );
           if (resolvedSeriesId != null &&
               workspaceLibraryCoordinator.currentRepository != null) {
             await seriesPreferenceCoordinator.prepareForSeries(
@@ -1585,8 +1653,24 @@ class PlaybackSession {
           if (!isCurrent(generation)) return;
         }
         await playbackQueueCoordinator.persistCurrentWatchProgress(force: true);
-        if (!isCurrent(generation)) return;
-        danmakuSessionCoordinator.loadForCurrent(item, generation);
+        if (!isCurrent(generation) ||
+            sourceContext?.isCurrentOperation() == false) {
+          return;
+        }
+        void loadDanmaku() {
+          if (isCurrent(generation)) {
+            danmakuSessionCoordinator.loadForCurrent(item, generation);
+          }
+        }
+
+        if (sourceContext != null &&
+            item.kind == MediaSourceKind.communityExtension) {
+          unawaited(
+            streamSessionBinding.whenVerifiedOutput(generation, loadDanmaku),
+          );
+        } else {
+          loadDanmaku();
+        }
         unawaited(enhancementCoordinator.refreshRecommendation(events.telemetry));
         notifyListeners();
       });
@@ -1622,7 +1706,9 @@ class PlaybackSession {
     _MultiSourceOpenContext? sourceContext,
   ) async {
     final provider = mediaProvider;
-    final localProvider = provider is LocalFileMediaSourceProvider &&
+    final localProvider =
+        !DanmakuSessionCoordinator.isOnline(item) &&
+            provider is LocalFileMediaSourceProvider &&
             item.kind == MediaSourceKind.localFile
         ? provider
         : null;
@@ -1643,10 +1729,16 @@ class PlaybackSession {
     }
 
     if (sourceContext != null) {
+      final logicalId = sourceContext.logicalEpisode.resolvedSeriesId;
+      final seriesId = DanmakuSessionCoordinator.isOnline(item)
+          ? DanmakuSessionCoordinator.seriesIdFor(item, item.episodeIdentity)
+          : logicalId;
       await seriesPreferenceCoordinator.prepareForSeries(
-        seriesId: sourceContext.logicalEpisode.resolvedSeriesId,
+        seriesId: seriesId,
         generation: generation,
-        preloadedPreference: sourceContext.preloadedPreference,
+        preloadedPreference: seriesId == logicalId
+            ? sourceContext.preloadedPreference
+            : null,
         applyLive: false,
       );
     } else {
@@ -1697,7 +1789,7 @@ class PlaybackSession {
       (value) => value, onError: (Object _) => null,
     );
     Future<List<String>>? playlist;
-    if (localQueue == null && sourceContext == null) {
+    if (localProvider != null && localQueue == null && sourceContext == null) {
       playlist = playbackQueueCoordinator.findLocalPlaylist(item, localProvider)
           .catchError((Object _) => const <String>[]);
     }
@@ -1724,10 +1816,16 @@ class PlaybackSession {
         : preferredSlot;
     final resolved = sourceContext?.preResolvedRequest ??
         localProvider?.resolveLocalPlaybackStart(item) ??
-        await provider.resolvePlayable(item);
+        (provider is LocalFileMediaSourceProvider &&
+                DanmakuSessionCoordinator.isOnline(item)
+            ? MediaOpenRequest(uri: item.locator)
+            : await provider.resolvePlayable(item));
     if (!isCurrent(generation)) return null;
     final preferences = _playbackPreferences.value;
-    final localResume = sourceContext == null && item.kind == MediaSourceKind.localFile;
+    final localResume =
+        sourceContext == null &&
+        item.kind == MediaSourceKind.localFile &&
+        !DanmakuSessionCoordinator.isOnline(item);
     final history = localResume ? playbackQueueCoordinator.historyStore.findByLocator(item.locator) : null;
     final request = localResume && (history != null || !preferences.autoResumeLastPosition)
         ? MediaOpenRequest(
@@ -1811,6 +1909,7 @@ class PlaybackSession {
 
   Future<MediaEpisodeIdentity?> _resolveOpeningIdentity(MediaItem item) {
     final identity = item.episodeIdentity;
+    if (DanmakuSessionCoordinator.isOnline(item)) return Future.value(identity);
     if (identity != null) {
       if (item.kind != MediaSourceKind.localFile ||
           identity.partialFileHash16Mb != null ||

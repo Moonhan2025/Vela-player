@@ -328,9 +328,21 @@ abstract class StreamPlaybackState extends StreamSessionState {
           ? relativeEpisodeNumber
           : null;
       final title = chapter.displayTitle;
+      final binding = widget.localBinding;
+      final route = chapter.preferredRouteId;
       chapters.add(
         StreamPlayChapter(
           episode: LogicalEpisodeKey(model.workId, chapter.chapterKey),
+          subjectId: subject.id,
+          resolveLocalEpisode: () async {
+            if (binding == null || route == null) return null;
+            final target = await binding.resolvePlaybackTarget(
+              subjectId: subject.id,
+              chapterKey: chapter.chapterKey,
+              routeId: route,
+            );
+            return target?.logicalEpisodeKey;
+          },
           query: StreamEpisodeQuery(
             aliases: aliases,
             seasonNumber: season,
