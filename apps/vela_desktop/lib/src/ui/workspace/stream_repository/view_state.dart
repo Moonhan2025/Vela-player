@@ -10,7 +10,20 @@ import 'models.dart';
 import 'view.dart';
 
 abstract class RepositoryViewState extends State<StreamRepositoryView> {
-  late StreamRepositoryTab repoTab;
+  late StreamRepositoryTab _standaloneTab;
+
+  StreamRepositoryTab get repoTab =>
+      widget.onTabChanged == null ? _standaloneTab : widget.model.initialTab;
+
+  void selectRepositoryTab(StreamRepositoryTab tab) {
+    final onTabChanged = widget.onTabChanged;
+    if (onTabChanged != null) {
+      onTabChanged(tab);
+    } else {
+      setState(() => _standaloneTab = tab);
+    }
+  }
+
   final Set<String> repoSelected = <String>{};
   final TextEditingController repoHttpsController = TextEditingController();
   bool repoHelpExpanded = false;
@@ -21,7 +34,7 @@ abstract class RepositoryViewState extends State<StreamRepositoryView> {
   @override
   void initState() {
     super.initState();
-    repoTab = widget.model.initialTab;
+    _standaloneTab = widget.model.initialTab;
     _previewSignature = _signatureOf(widget.model);
   }
 

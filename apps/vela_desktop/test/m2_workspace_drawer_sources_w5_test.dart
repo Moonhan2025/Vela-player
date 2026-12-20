@@ -8,6 +8,7 @@ import 'package:vela_desktop/src/ui/appearance_tokens_ext.dart';
 import 'package:vela_desktop/src/ui/episode_groups.dart';
 import 'package:vela_desktop/src/ui/vela_poster_card.dart';
 import 'package:vela_desktop/src/ui/workspace/workspace.dart';
+import 'package:vela_desktop/src/ui/workspace/work_detail_view.dart';
 
 const _forbiddenJargon = <String>[
   'VelaDataDir',
@@ -358,6 +359,19 @@ void main() {
       await tester.tap(target);
     }
     expect(events, ['item-1-hd', 'ep-1']);
+    await tester.ensureVisible(find.text('查看详情'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('查看详情'));
+    await tester.pumpAndSettle();
+    final detail = tester.widget<WorkDetailView>(find.byType(WorkDetailView));
+    expect(detail.model.title, _sampleDrawerModel().title);
+    expect(detail.model.allChapters.length, _sampleDrawerModel().episodes.length);
+    final episode = find.byKey(const ValueKey('work-detail-chapter-ep-1'));
+    await tester.ensureVisible(episode);
+    await tester.pumpAndSettle();
+    await tester.tap(episode);
+    await tester.pumpAndSettle();
+    expect(events, ['item-1-hd', 'ep-1', 'ep-1']);
   });
 
   testWidgets('SeriesDrawer renders match/danmaku sections, long filename tooltip, preference null vs 0, and Esc close', (

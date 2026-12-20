@@ -143,10 +143,7 @@ mixin InstallPreviewActions on RepositoryBindingState {
       repoPendingInstall = pending;
       repoInstallPreview = pending.viewPreview;
       if (repoForcedTab != StreamRepositoryTab.discover && mounted) {
-        setState(() {
-          repoForcedTab = StreamRepositoryTab.discover;
-          repoViewRevision += 1;
-        });
+        setState(() => forceTab(StreamRepositoryTab.discover));
       }
       finishBusy(notice: '预览已生成，确认前不会写入配置。');
     } on StreamRepositoryException catch (error) {

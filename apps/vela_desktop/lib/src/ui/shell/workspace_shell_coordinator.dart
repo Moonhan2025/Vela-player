@@ -2263,14 +2263,12 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
                 : null);
       final candidate =
           favPair?.subject ??
-          (subjectId != null && subjectId > 0
-              ? BangumiSubjectCandidate(
-                  id: subjectId,
-                  name: rawTitle,
-                  nameCn: rawTitle,
-                  coverUrl: coverUrl,
-                )
-              : null);
+          BangumiSubjectCandidate(
+            id: subjectId ?? 0,
+            name: rawTitle,
+            nameCn: rawTitle,
+            coverUrl: coverUrl,
+          );
 
       double? progress;
       String? actionLabel;

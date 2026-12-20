@@ -92,6 +92,7 @@ abstract class StreamNavigationState extends StreamPlaybackState {
     int generation,
     Completer<void> abort,
   ) async {
+    if (subjectId <= 0) return;
     final client = store.client;
     try {
       final detail = await client.fetchSubjectDetail(
@@ -119,6 +120,7 @@ abstract class StreamNavigationState extends StreamPlaybackState {
     Completer<void> abort,
   ) async {
     try {
+      if (subject.id <= 0) return;
       final stills = await store.client.fetchEpisodeStills(
         subject.id,
         name: subject.name,
@@ -199,7 +201,7 @@ abstract class StreamNavigationState extends StreamPlaybackState {
         abortTrigger: abort.future,
         localChaptersLoader: localBinding == null ? null : loadLocalChapters,
         sourcesLoader: loadSources,
-        resumeLoader: resumeBinding?.workResumeLoader,
+        resumeLoader: subject.id > 0 ? resumeBinding?.workResumeLoader : null,
         selectedChapterKey: selectedChapterKey,
       );
       if (!mounted ||

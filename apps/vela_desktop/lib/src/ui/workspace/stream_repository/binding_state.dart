@@ -172,6 +172,10 @@ abstract class RepositoryBindingState
   }
 
   void forceTab(StreamRepositoryTab tab) {
+    if (widget.onTabChanged != null) {
+      widget.onTabChanged!(tab);
+      return;
+    }
     repoForcedTab = tab;
     repoViewRevision += 1;
   }
@@ -819,12 +823,23 @@ abstract class RepositoryBindingState
     );
   }
 
-  Widget healthPanel(StreamRuleBindingSnapshot snapshot) {
+  String? healthLabel(String id) {
+    final result = health[id];
+    return result == null
+        ? null
+        : '${result.status.label} · ${result.elapsedMs} 毫秒 ${result.reason}'
+              .trimRight();
+  }
+
+  Widget healthPanel(
+    StreamRuleBindingSnapshot snapshot, {
+    bool showResults = true,
+  }) {
     final targets = {
       for (final r in snapshot.rules)
         if (r.enabled) r.ruleId: r,
     };
-    if (targets.isEmpty) return const SizedBox.shrink();
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -832,27 +847,34 @@ abstract class RepositoryBindingState
           '仅请求已启用来源的站点首页，不验证视频播放。每项最多 6 秒。',
           style: controlCenterSecondaryText,
         ),
+        if (healthToken != null) ...[
+          Text('正在检查 ${targets.length} 个来源', style: controlCenterSecondaryText),
+          const LinearProgressIndicator(),
+        ],
         Wrap(
           children: [
-            TextButton(
+            FilledButton(
               onPressed:
                   healthToken?.cancel ??
-                  () => runHealth({
-                    for (final r in targets.values)
-                      r.ruleId: r.compiled.baseUri,
-                  }),
+                  (targets.isEmpty || repoBusy
+                      ? null
+                      : () => runHealth({
+                          for (final r in targets.values)
+                            r.ruleId: r.compiled.baseUri,
+                        })),
               child: Text(healthToken == null ? '一键本地测活' : '取消测活'),
             ),
             if (health.values.any((r) => r.status == SourceHealth.dead))
               TextButton(onPressed: disableDead, child: const Text('停用全部失效来源')),
           ],
         ),
-        for (final e in health.entries)
-          if (targets.containsKey(e.key))
-            Text(
-              '${targets[e.key]!.document.name} · ${e.value.status.label} · ${e.value.elapsedMs} 毫秒 ${e.value.reason}',
-              style: controlCenterSecondaryText,
-            ),
+        if (showResults)
+          for (final e in health.entries)
+            if (targets.containsKey(e.key))
+              Text(
+                '${targets[e.key]!.document.name} · ${healthLabel(e.key)}',
+                style: controlCenterSecondaryText,
+              ),
       ],
     );
   }

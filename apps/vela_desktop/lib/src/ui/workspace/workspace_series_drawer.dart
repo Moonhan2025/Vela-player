@@ -11,6 +11,7 @@ import '../episode_groups.dart';
 import '../control_center/control_center_widgets.dart';
 import '../vela_micro_widgets.dart';
 import 'workspace_models.dart';
+import 'work_detail_view.dart';
 
 /// Right-side series drawer (`top: 48`, width `clamp(360, 30vw, 420)`).
 ///
@@ -310,6 +311,57 @@ class WorkspaceSeriesDrawerState extends State<WorkspaceSeriesDrawer>
     );
   }
 
+  void _openDetail(WorkspaceDrawerModel series) {
+    final play = widget.onPlayEpisode;
+    final tokens = VelaAppearanceScope.of(context);
+    final detail = WorkDetailViewModel(
+      workId: series.seriesCanonicalId,
+      title: series.title,
+      subtitle: series.subtitle,
+      posterFile: series.posterFile,
+      fallbackThumbnailFile: series.fallbackThumbnailFile,
+      gradientPlaceholder: series.gradientPlaceholder,
+      selectedChapterKey: series.episodes.where((e) => e.isCurrent).firstOrNull?.episodeKey,
+      seasons: [
+        WorkSeasonViewData(
+          seasonKey: series.seriesCanonicalId,
+          label: '全部剧集',
+          chapters: [
+            for (final episode in series.episodes)
+              WorkChapterViewData(
+                chapterKey: episode.episodeKey,
+                episodeNumber: episode.episodeNumber,
+                title: episode.title,
+                progress: episode.progress,
+                durationLabel: episode.durationLabel,
+                completed: episode.completed,
+                isCurrent: episode.isCurrent,
+                sources: const [
+                  WorkPlaySourceViewData(sourceId: 'library', displayName: '番剧库', isLocal: true),
+                ],
+              ),
+          ],
+        ),
+      ],
+    );
+    Navigator.of(context).push(MaterialPageRoute<void>(
+      builder: (route) => VelaAppearanceScope(
+        tokens: tokens,
+        child: Scaffold(
+          backgroundColor: tokens.surfaceColor,
+          body: WorkDetailView(
+            model: detail,
+            onBack: () => Navigator.pop(route),
+            onPlayChapter: (request) {
+              Navigator.pop(route);
+              play(series.episodes.firstWhere((e) => e.episodeKey == request.chapterKey));
+            },
+          ),
+        ),
+      ),
+    ));
+  }
+
   Widget _buildHeader(
     BuildContext context,
     VelaVisualTokens tokens,
@@ -380,6 +432,11 @@ class WorkspaceSeriesDrawerState extends State<WorkspaceSeriesDrawer>
                     ),
                   ),
                   const SizedBox(height: 10),
+                  FilledButton.icon(
+                    onPressed: () => _openDetail(model),
+                    icon: const Icon(Icons.info_outline_rounded, size: 16),
+                    label: const Text('查看详情'),
+                  ),
                   if (model.availableSources.isNotEmpty)
                     ControlCenterDropdown<SourceItemKey>(
                       value: selectedKey,

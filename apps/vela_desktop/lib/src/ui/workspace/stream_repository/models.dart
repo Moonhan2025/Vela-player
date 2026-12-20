@@ -159,6 +159,7 @@ final class StreamRepositorySourceViewData {
     this.collectionId = 'default',
     this.collectionName = '',
     this.itemId,
+    this.healthLabel,
     this.maintainerDeclaration = '',
     this.compatible = false,
     this.authorized = false,
@@ -179,6 +180,7 @@ final class StreamRepositorySourceViewData {
   final String collectionId;
   final String collectionName;
   final String? itemId;
+  final String? healthLabel;
   final String maintainerDeclaration;
   final bool compatible;
   final bool authorized;

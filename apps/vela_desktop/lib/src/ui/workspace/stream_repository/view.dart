@@ -17,6 +17,8 @@ class StreamRepositoryView extends StatefulWidget {
     this.onReviewHttpsRepository,
     this.onSubscribe,
     this.onEditSubscription,
+    this.onTabChanged,
+    this.installedHealthPanel,
     this.healthPanel,
     this.onPickDirectRuleFiles,
     this.onPasteDirectRuleText,
@@ -50,6 +52,8 @@ class StreamRepositoryView extends StatefulWidget {
   final ValueChanged<String>? onReviewHttpsRepository;
   final ValueChanged<String>? onSubscribe;
   final ValueChanged<String>? onEditSubscription;
+  final ValueChanged<StreamRepositoryTab>? onTabChanged;
+  final Widget? installedHealthPanel;
   final Widget? healthPanel;
   final VoidCallback? onPickDirectRuleFiles;
   final VoidCallback? onPasteDirectRuleText;
@@ -101,7 +105,7 @@ class _StreamRepositoryViewState extends RepositoryViewState
   }) => <Widget>[
     _buildHeader(tokens),
     const SizedBox(height: 12),
-    _buildTabs(tokens),
+    if (widget.onTabChanged == null) _buildTabs(tokens),
     if (model.isLoading) ...<Widget>[
       const SizedBox(height: 12),
       _buildLoadingCard(tokens, model),
@@ -159,6 +163,7 @@ class _StreamRepositoryViewState extends RepositoryViewState
     return ColoredBox(
       color: tokens.stageMaskColor,
       child: SingleChildScrollView(
+        key: ValueKey(repoTab),
         padding: const EdgeInsets.fromLTRB(24, 18, 24, 28),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -304,7 +309,7 @@ class _StreamRepositoryViewState extends RepositoryViewState
             chipAnimationStyle: controlCenterChipAnimation(tokens),
             selectedColor: tokens.accentColor.withValues(alpha: 0.24),
             checkmarkColor: tokens.accentColor,
-            onSelected: (_) => setState(() => repoTab = tab),
+            onSelected: (_) => selectRepositoryTab(tab),
           ),
       ],
     );
@@ -335,8 +340,7 @@ class _StreamRepositoryViewState extends RepositoryViewState
           actions: <Widget>[
             OutlinedButton(
               key: const ValueKey<String>('repository-open-manage'),
-              onPressed: () =>
-                  setState(() => repoTab = StreamRepositoryTab.manage),
+              onPressed: () => selectRepositoryTab(StreamRepositoryTab.manage),
               child: const Text('前往管理仓库'),
             ),
           ],

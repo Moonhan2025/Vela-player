@@ -286,6 +286,51 @@ void main() {
     },
   );
 
+  testWidgets('embedded repository keeps a single controlled tab strip', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1280, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(_host(StreamWorkspace(
+      initialDestination: StreamWorkspaceDestination.rules,
+      workspaceStore: memoryStore,
+    )));
+    await _pumpAsync(tester);
+    for (final tab in ['discover', 'installed', 'manage', 'installed']) {
+      final chip = find.byKey(ValueKey('stream-sources-tab-$tab'));
+      await _tapVisible(tester, chip);
+      expect(tester.widget<ChoiceChip>(chip).selected, isTrue);
+      expect(find.byKey(ValueKey('repository-tab-$tab')), findsNothing);
+      if (tab == 'installed') {
+        expect(find.text('一键本地测活'), findsOneWidget);
+        expect(find.byKey(const ValueKey('repository-installed-empty')), findsOneWidget);
+      }
+    }
+  });
+
+  for (final id in [0, 876]) {
+    testWidgets('detail retains metadata and source search without catalog ($id)', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 900));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final controller = StreamWorkspaceController()
+        ..openSubject(BangumiSubjectCandidate(id: id, name: 'Offline', nameCn: '离线作品',
+            coverUrl: 'https://example.test/poster.jpg'));
+      await tester.pumpWidget(_host(StreamWorkspace(
+        controller: controller,
+        workspaceStore: memoryStore,
+        storeFactory: () => BangumiDiscoveryStore(client: HttpBangumiSearchClient(
+          client: MockClient((_) async => http.Response('offline', 503)),
+        )),
+      )));
+      await _pumpAsync(tester);
+      final model = tester.widget<WorkDetailView>(find.byType(WorkDetailView)).model;
+      expect(model.isLoading, isFalse);
+      expect(model.title, '离线作品');
+      expect(model.posterUrl, 'https://example.test/poster.jpg');
+      expect(model.workId, isNot('bangumi:0'));
+      expect(find.byKey(const ValueKey('work-detail-open-source-probe')), findsOneWidget);
+      if (id > 0) expect(model.failureMessage, isNotNull);
+    });
+  }
+
   testWidgets('HomeLandingSlot renders cleanly without floating StreamHomeEntry pill', (
     tester,
   ) async {

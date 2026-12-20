@@ -64,7 +64,7 @@ final class StreamWorkspaceController {
   }
 
   void _detach(void Function(BangumiSubjectCandidate subject) onOpenSubject) {
-    if (identical(_openSubjectHandler, onOpenSubject)) {
+    if (_openSubjectHandler == onOpenSubject) {
       _openSubjectHandler = null;
       _handleEscapeHandler = null;
     }
@@ -314,8 +314,10 @@ class _StreamWorkspaceState extends StreamNavigationState {
         if (current == null) return;
         setState(() => workModel = copyWorkModel(current, sourceMode: mode));
       },
-      onFavoriteChanged: onWorkFavoriteChanged,
-      onOpenSeriesGuide: openSeriesGuide,
+      onFavoriteChanged: (activeSubject?.id ?? 0) > 0
+          ? onWorkFavoriteChanged
+          : null,
+      onOpenSeriesGuide: (activeSubject?.id ?? 0) > 0 ? openSeriesGuide : null,
       onIntentChanged: (intent) {
         selectedWorkChapterKey = intent.chapterKey;
       },
@@ -401,7 +403,6 @@ class _StreamWorkspaceState extends StreamNavigationState {
                     if (sourcesTab == tab) return;
                     setState(() {
                       sourcesTab = tab;
-                      repositoryViewRevision++;
                     });
                   },
                 ),
@@ -434,7 +435,7 @@ class _StreamWorkspaceState extends StreamNavigationState {
                   )
                 : KeyedSubtree(
                     key: ValueKey<String>(
-                      'stream-repository-${sourcesTab.name}-$repositoryViewRevision',
+                      'stream-repository-$repositoryViewRevision',
                     ),
                     child: StreamRepositoryBindingView(
                       key: const ValueKey<String>(
@@ -465,6 +466,9 @@ class _StreamWorkspaceState extends StreamNavigationState {
                       onContinueOriginalIntent: onRepositoryContinueIntent,
                       clock: widget.clock,
                       initialTab: _repositoryTabFor(sourcesTab),
+                      onTabChanged: (tab) => setState(() {
+                        sourcesTab = SourcesTab.values.byName(tab.name);
+                      }),
                     ),
                   ),
           ),

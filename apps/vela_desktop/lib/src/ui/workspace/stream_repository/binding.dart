@@ -33,6 +33,7 @@ class StreamRepositoryBindingView extends StatefulWidget {
     this.sharePolicies = const <String, StreamShareSourcePolicy>{},
     this.onContinueOriginalIntent,
     this.clock,
+    this.onTabChanged,
     this.initialTab = StreamRepositoryTab.discover,
   });
 
@@ -50,6 +51,7 @@ class StreamRepositoryBindingView extends StatefulWidget {
   final Map<String, StreamShareSourcePolicy> sharePolicies;
   final VoidCallback? onContinueOriginalIntent;
   final DateTime Function()? clock;
+  final ValueChanged<StreamRepositoryTab>? onTabChanged;
   final StreamRepositoryTab initialTab;
 
   static StreamTransport defaultTransportForHost(String host) =>
@@ -193,6 +195,7 @@ class _StreamRepositoryBindingViewState extends RepositoryBindingState
               collectionId: col.collectionId,
               collectionName: col.name,
               itemId: item.itemId,
+              healthLabel: healthLabel(projectedId),
               maintainerDeclaration: '作者自述，未获 Vela 审核',
               compatible: !item.isBlocked,
               authorized: false,
@@ -256,6 +259,7 @@ class _StreamRepositoryBindingViewState extends RepositoryBindingState
           collectionId: 'direct',
           collectionName: '直导播放来源',
           itemId: rule.document.id,
+          healthLabel: healthLabel(rule.ruleId),
           maintainerDeclaration: '作者自述，未获 Vela 审核',
           compatible:
               rule.compiled.compatible &&
@@ -428,7 +432,9 @@ class _StreamRepositoryBindingViewState extends RepositoryBindingState
       model: viewModel,
       onSubscribe: (raw) => unawaited(subscribe(raw)),
       onEditSubscription: (id) => unawaited(editSubscription(id)),
+      onTabChanged: widget.onTabChanged,
       healthPanel: healthPanel(topSnapshot),
+      installedHealthPanel: healthPanel(topSnapshot, showResults: false),
       onReviewHttpsRepository: (value) => unawaited(reviewHttps(value)),
       onPickDirectRuleFiles: () => unawaited(repoPickDirectRuleFiles()),
       onPasteDirectRuleText: () => unawaited(repoPasteDirectRuleText()),

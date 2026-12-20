@@ -367,13 +367,8 @@ mixin RepositorySourceTabs on RepositoryViewState, RepositoryManageTab {
     final items = model.installed;
     final collections = model.collections;
     final children = <Widget>[];
-    if (collections.isNotEmpty) {
-      children.add(const ControlCenterSectionTitle(title: '集合'));
-      for (final collection in collections) {
-        children.add(_buildCollectionRow(tokens, collection));
-        children.add(const SizedBox(height: 8));
-      }
-      children.add(const SizedBox(height: 4));
+    if (widget.installedHealthPanel != null) {
+      children.add(widget.installedHealthPanel!);
     }
     if (items.isEmpty) {
       children.add(
@@ -420,6 +415,16 @@ mixin RepositorySourceTabs on RepositoryViewState, RepositoryManageTab {
         ),
       );
       children.add(const SizedBox(height: 10));
+    }
+    if (collections.isNotEmpty) {
+      children.add(const ControlCenterSectionTitle(title: '集合'));
+      for (final collection in collections) {
+        children.add(_buildCollectionRow(tokens, collection));
+        children.add(const SizedBox(height: 8));
+      }
+      children.add(const SizedBox(height: 4));
+    }
+    if (items.isNotEmpty) {
       for (final (index, item) in items.indexed) {
         children.add(
           _buildInstalledItemCard(tokens, item, index, items.length),
@@ -545,6 +550,8 @@ mixin RepositorySourceTabs on RepositoryViewState, RepositoryManageTab {
                 ),
               ),
               tag(tokens, 'v${item.version}'),
+              if (item.healthLabel case final label?)
+                tag(tokens, label, key: ValueKey('repository-health-$key')),
               tag(
                 tokens,
                 item.repositoryName.isEmpty

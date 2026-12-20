@@ -254,16 +254,23 @@ Future<WorkDetailViewModel> loadStreamWorkDetail({
   StreamWorkResumeLoader? resumeLoader,
 }) async {
   final seasonKey = streamWorkSeasonKey(subject.id);
-  final refresh = await store.refreshEpisodeCatalog(
-    subject.id,
-    pageSize: episodePageSize,
-    maxPages: maxEpisodePages,
-    abortTrigger: abortTrigger,
-  );
-  final cancelled = refresh.issue == BangumiFetchIssue.cancelled;
-  final cachedCatalog = refresh.snapshot?.value;
-  final attemptedCatalog = refresh.attemptedValue;
-  final catalog = refresh.status == BangumiFetchStatus.complete
+  BangumiDiscoveryRefresh<BangumiEpisodeCatalog>? refresh;
+  if (subject.id > 0) {
+    try {
+      refresh = await store.refreshEpisodeCatalog(
+        subject.id,
+        pageSize: episodePageSize,
+        maxPages: maxEpisodePages,
+        abortTrigger: abortTrigger,
+      );
+    } catch (_) {
+      // Keep local chapters and title-based source search available offline.
+    }
+  }
+  final cancelled = refresh?.issue == BangumiFetchIssue.cancelled;
+  final cachedCatalog = refresh?.snapshot?.value;
+  final attemptedCatalog = refresh?.attemptedValue;
+  final catalog = refresh?.status == BangumiFetchStatus.complete
       ? (attemptedCatalog ?? cachedCatalog)
       : (cachedCatalog ?? attemptedCatalog);
   final episodes = List<BangumiEpisodeEntry>.unmodifiable(
@@ -272,14 +279,14 @@ Future<WorkDetailViewModel> loadStreamWorkDetail({
   String? failure;
   if (cancelled) {
     failure = '已取消加载';
-  } else if (refresh.status == BangumiFetchStatus.partial) {
+  } else if (refresh?.status == BangumiFetchStatus.partial) {
     failure = '章节未能完整加载，请重试';
-  } else if (refresh.status == BangumiFetchStatus.failed) {
+  } else if (refresh?.status == BangumiFetchStatus.failed) {
     failure = _detailFailureMessage(
-      refresh.issue,
+      refresh!.issue,
       hasCached: cachedCatalog != null,
     );
-  } else if (catalog == null) {
+  } else if (catalog == null && subject.id > 0) {
     failure = '章节加载失败，请重试';
   }
 
@@ -442,7 +449,9 @@ String _workIdFor(BangumiSubjectCandidate subject, String? workId) {
   final trimmed = workId?.trim();
   return trimmed != null && trimmed.isNotEmpty
       ? trimmed
-      : 'bangumi:${subject.id}';
+      : subject.id > 0
+      ? 'bangumi:${subject.id}'
+      : 'stream:${Uri.encodeComponent(_displayTitle(subject))}';
 }
 
 String _displayTitle(BangumiSubjectCandidate subject) {

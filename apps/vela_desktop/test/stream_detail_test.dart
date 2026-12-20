@@ -10,6 +10,7 @@ import 'package:vela_desktop/src/ui/appearance_tokens_ext.dart';
 import 'package:vela_desktop/src/ui/workspace/stream_rule_diagnostic.dart';
 import 'package:vela_desktop/src/ui/workspace/stream_rule_view.dart';
 import 'package:vela_desktop/src/ui/workspace/work_detail_view.dart';
+import 'package:vela_desktop/src/ui/workspace/stream_cover_image.dart';
 
 const _localSource = WorkPlaySourceViewData(
   sourceId: 'local-1',
@@ -189,6 +190,23 @@ StreamRuleManagerViewModel _ruleModel({
 }
 
 void main() {
+  testWidgets('missing still keeps poster and 16:9 grid geometry', (tester) async {
+    const poster = 'https://example.test/cover.jpg';
+    await tester.pumpWidget(MaterialApp(home: VelaAppearanceScope(
+      tokens: VelaVisualTokens.fromPreferences(AppearancePreferences.defaults),
+      child: Scaffold(body: WorkDetailView(model: WorkDetailViewModel(
+      workId: 'series', title: '作品', posterUrl: poster,
+      seasons: [WorkSeasonViewData(seasonKey: 'main', label: '正片', chapters: [
+        WorkChapterViewData(chapterKey: '37', title: '尾声', episodeNumber: 37),
+      ])],
+    ))))));
+    await tester.pump();
+    final size = tester.getSize(find.byKey(const ValueKey('work-detail-chapter-37')));
+    expect(size.aspectRatio, closeTo(16 / 9, .001));
+    expect(tester.widget<StreamCoverImage>(
+      find.byKey(const ValueKey('work-detail-chapter-still-37')),
+    ).url, poster);
+  });
   group('WorkDetailView', () {
     testWidgets(
       'negative: no-source movie stays usable and omits 01 while selection can add a source',

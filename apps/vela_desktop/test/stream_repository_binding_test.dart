@@ -555,18 +555,34 @@ void main() {
       ),
     );
     var calls = 0;
+    var hold = true;
     await _pumpBinding(
       tester,
       h,
       _FakeFetcher({}),
-      initialTab: StreamRepositoryTab.manage,
-      healthRequest: (url, token) async =>
-          url.host.startsWith('legacy.') || calls++ == 0 ? 410 : 403,
+      initialTab: StreamRepositoryTab.installed,
+      healthRequest: (url, token) async {
+        if (hold) await token.whenCancelled;
+        return url.host.startsWith('legacy.') || calls++ == 0 ? 410 : 403;
+      },
     );
+    await tester.tap(find.text('一键本地测活'));
+    await tester.pump();
+    expect(find.byType(LinearProgressIndicator), findsOneWidget);
+    await tester.tap(find.text('取消测活'));
+    await tester.pump();
+    expect(find.text('停用全部失效来源'), findsNothing);
+    hold = false;
+    calls = 0;
+    await _tapVisible(tester, find.byKey(const ValueKey('repository-tab-manage')));
     await _tapVisible(tester, find.text('一键本地测活'));
     expect(find.textContaining('受限 ·'), findsOneWidget);
     expect(find.textContaining('失效 ·'), findsNWidgets(2));
 
+    await _tapVisible(tester, find.byKey(const ValueKey('repository-tab-installed')));
+    expect(find.text('一键本地测活'), findsOneWidget);
+    expect(find.textContaining('受限 ·'), findsOneWidget);
+    expect(find.textContaining('失效 ·'), findsOneWidget);
     await _tapVisible(tester, find.text('停用全部失效来源'));
     final saved = await tester.runAsync(
       () => h.repo.latestStreamRuleSnapshot(kStreamSourceSnapshotScopeKey),
