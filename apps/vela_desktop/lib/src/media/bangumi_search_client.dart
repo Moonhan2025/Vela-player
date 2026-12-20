@@ -7,10 +7,15 @@ import 'package:http/io_client.dart';
 import 'package:vela_core/vela_core.dart';
 
 import '../app/app_version.dart';
+import '../quality/network_acceleration_policy.dart';
 import '../quality/network_settings.dart';
 import '../quality/windows_proxy_resolver.dart';
 import '../startup/session_events.dart';
 import 'bangumi_discovery_cache.dart';
+import 'remote/auth/stream_transport/http_hop_client.dart' show HttpHopClient;
+import 'remote/auth/stream_transport/request_context.dart' show RequestContext;
+import 'remote/auth/stream_transport/transport_types.dart'
+    show StreamAddressPolicy, TransportFailure;
 import 'stream_episode_match.dart' show stripStreamSeasonBaseAlias;
 
 typedef BangumiSubjectLookup = ({
@@ -643,6 +648,7 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
     try {
       final client = await _ensureClient();
       final request = http.Request('GET', Uri.parse('$baseUrl/calendar'))
+        ..followRedirects = false
         ..headers['User-Agent'] = userAgent
         ..headers['Accept'] = 'application/json';
       final response = await client.send(request).timeout(effectiveTimeout);
@@ -668,19 +674,19 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
         elapsedMs: stopwatch.elapsedMilliseconds,
         errorMessage: '请求超时（>${effectiveTimeout.inSeconds}s）',
       );
-    } on SocketException catch (error) {
+    } on SocketException {
       stopwatch.stop();
       return BangumiConnectivityResult(
         ok: false,
         elapsedMs: stopwatch.elapsedMilliseconds,
-        errorMessage: '网络连接失败：${error.message}',
+        errorMessage: '网络连接失败',
       );
-    } catch (error) {
+    } catch (_) {
       stopwatch.stop();
       return BangumiConnectivityResult(
         ok: false,
         elapsedMs: stopwatch.elapsedMilliseconds,
-        errorMessage: '连接异常：$error',
+        errorMessage: '连接异常',
       );
     }
   }
@@ -1314,7 +1320,7 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
     try {
       ({int status, Object? body}) result;
       try {
-        result = await _send(request, budget);
+        result = await _sendWithFallback(request, budget, abort);
       } on SocketException {
         if (rethrowTransportErrors) rethrow;
         result = (status: 0, body: null);
@@ -1346,6 +1352,71 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
     }
   }
 
+  Future<({int status, Object? body})> _sendWithFallback(
+    http.BaseRequest request, _BangumiBudget budget, Future<void>? abort,
+  ) async {
+    final backup = NetworkAccelerationPolicy(
+      VelaNetworkSettingsStore.instance.value,
+    ).backup;
+    if (backup == null || _explicitBaseUrl != null ||
+        request.url.origin != VelaNetworkSettings.defaultBangumiBaseUrl) {
+      return _send(request, budget);
+    }
+    final watcher = _AbortWatcher(abort);
+    ({int status, Object? body}) primary;
+    try {
+      primary = await _send(request, budget, reportTransport: true);
+      if (primary.status < 500 || primary.status >= 600) return primary;
+    } catch (error) {
+      if (error is http.RequestAbortedException) return (status: 0, body: null);
+      if (error is! TimeoutException && error is! IOException &&
+          error is! http.ClientException) {
+        rethrow;
+      }
+      primary = (status: 0, body: null);
+    }
+    if (await watcher.settled()) return primary;
+    final url = Uri.parse('$backup${request.url.path}'
+        '${request.url.hasQuery ? '?${request.url.query}' : ''}');
+    final retry = http.AbortableRequest(request.method, url, abortTrigger: abort)
+      ..followRedirects = false;
+    if (request is http.Request) {
+      final type = request.headers['content-type'];
+      if (type != null) retry.headers['Content-Type'] = type;
+      retry.bodyBytes = request.bodyBytes;
+    }
+    final context = RequestContext(null);
+    IOClient? pinned;
+    try {
+      if (_ownsClient) {
+        // Pin the verified public address for direct TLS and proxy CONNECT.
+        final hop = HttpHopClient(const StreamAddressPolicy.production(), null, null);
+        final target = await hop.resolveHopTarget(url, context, repository: true)
+            .timeout(timeout);
+        if (target.pinned == null || await watcher.settled()) return primary;
+        pinned = IOClient(hop.createHopClient(
+          target: target,
+          context: context,
+          requestTimeout: timeout,
+          autoUncompress: true,
+        ));
+      }
+      final result = await _send(retry, budget, clientOverride: pinned);
+      return result.status == 200 ? result : primary;
+    } on TransportFailure {
+      return primary;
+    } on IOException {
+      return primary;
+    } on TimeoutException {
+      return primary;
+    } on http.ClientException {
+      return primary;
+    } finally {
+      pinned?.close();
+      context.abort();
+    }
+  }
+
   static http.BaseRequest? _cloneRequest(http.BaseRequest request) {
     if (request is http.AbortableRequest) {
       return http.AbortableRequest(
@@ -1371,14 +1442,16 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
   }
 
   Future<({int status, Object? body})> _send(
-    http.BaseRequest request, _BangumiBudget budget,
-  ) async {
+    http.BaseRequest request, _BangumiBudget budget, {
+    bool reportTransport = false,
+    http.Client? clientOverride,
+  }) async {
     request.headers.addAll(const {
       'User-Agent': userAgent,
       'Accept': 'application/json',
     });
     try {
-      final client = await _ensureClient();
+      final client = clientOverride ?? await _ensureClient();
       return await client.send(request).then((response) async {
         if (response.statusCode != 200) {
           if (response.statusCode == 429) budget.throttle(response.headers['retry-after']);
@@ -1393,7 +1466,8 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
       rethrow;
     } on http.ClientException {
       rethrow;
-    } catch (_) {
+    } catch (error) {
+      if (reportTransport && (error is TimeoutException || error is IOException)) rethrow;
       return (status: 0, body: null);
     }
   }

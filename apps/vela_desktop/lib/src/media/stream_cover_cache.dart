@@ -7,6 +7,8 @@ import 'package:http/http.dart' as http;
 import 'package:vela_core/vela_core.dart';
 
 import '../config/vela_data_dir.dart';
+import '../quality/network_acceleration_policy.dart';
+import '../quality/network_settings.dart';
 import 'bangumi_search_client.dart';
 
 /// Discovery and detail pages share the original cover URL and disk cache key.
@@ -20,7 +22,7 @@ String streamDiscoveryCoverUrl(String? raw) {
 final class StreamCoverCache {
   StreamCoverCache({
     this.dataDir,
-    this.urlRewriter,
+    this.urlRewriter = _rewriteCover,
     this.clientFactory,
     ProxyAwareHttpClientProvider? proxyProvider,
     this.maxConcurrentDownloads = 6,
@@ -29,6 +31,11 @@ final class StreamCoverCache {
   }) : _proxyProvider = clientFactory == null
            ? (proxyProvider ?? ProxyAwareHttpClientProvider())
            : null;
+
+  static Uri _rewriteCover(Uri original) {
+    final policy = NetworkAccelerationPolicy(VelaNetworkSettingsStore.instance.value);
+    return Uri.parse(policy.cover(original.toString())!);
+  }
 
   static StreamCoverCache instance = StreamCoverCache();
 

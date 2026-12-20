@@ -206,6 +206,7 @@ void main() {
         '/third.mp4',
       ]);
       expect(web.requests, hasLength(2));
+      expect(web.requests.first.excludedUrls, isEmpty);
       expect(
         web.requests.last.excludedUrls,
         s.grants.take(2).map((e) => e.toString()).toSet(),

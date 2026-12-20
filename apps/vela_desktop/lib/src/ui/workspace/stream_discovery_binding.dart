@@ -4,8 +4,6 @@ import 'package:vela_core/vela_core.dart';
 
 import '../../media/bangumi_search_client.dart';
 import '../../media/bangumi_data_fallback_client.dart';
-import '../../quality/network_settings.dart';
-import '../../quality/network_acceleration_policy.dart';
 import 'stream_discovery_view.dart';
 import 'stream_workspace/episodes.dart' show parseStreamSeasonText;
 import 'work_detail_view.dart';
@@ -165,14 +163,6 @@ extension BangumiDiscoveryStoreStreamLoaders on BangumiDiscoveryStore {
     request.abortTrigger.then((_) => cancelled = true);
     final primary = await fetch(this);
     if (!primary.offline || cancelled) return primary;
-    final result = await _recover(
-      this,
-      primary,
-      true,
-      fetch,
-      (page) => page.status == StreamDiscoveryPageStatus.failed,
-    );
-    if (!identical(result, primary)) return result;
     final calendar = request.section == StreamDiscoverySection.calendar;
     if (cancelled ||
         request.page != 0 ||
@@ -209,32 +199,6 @@ extension BangumiDiscoveryStoreStreamLoaders on BangumiDiscoveryStore {
 bool _unavailable<T>(BangumiDiscoveryRefresh<T> refresh) =>
     refresh.issue == BangumiFetchIssue.offline ||
     (refresh.httpStatus ?? 0) >= 500;
-
-Future<T> _recover<T>(
-  BangumiDiscoveryStore store,
-  T primary,
-  bool unavailable,
-  Future<T> Function(BangumiDiscoveryStore) fetch,
-  bool Function(T) failed,
-) {
-  final policy = NetworkAccelerationPolicy(
-    VelaNetworkSettingsStore.instance.value,
-  );
-  return policy.recover(
-    primaryUrl: store.client.baseUrl,
-    primary: primary,
-    unavailable: unavailable,
-    failed: failed,
-    retry: (root) async {
-      final client = HttpBangumiSearchClient(baseUrl: root);
-      try {
-        return await fetch(BangumiDiscoveryStore(client: client));
-      } finally {
-        client.close();
-      }
-    },
-  );
-}
 
 StreamDiscoveryPageResult _mapSubjectRefresh(
   BangumiDiscoveryRefresh<BangumiSubjectPage> refresh,
@@ -366,7 +330,7 @@ WorkDetailViewModel buildStreamWorkLoadingModel({
     originalTitle: _originalTitle(subject),
     subtitle: subtitle ?? '',
     metadata: metadata,
-    posterUrl: NetworkAccelerationPolicy(VelaNetworkSettingsStore.instance.value).cover(subject.coverUrl),
+    posterUrl: subject.coverUrl,
     isFavorite: isFavorite,
     sourceMode: sourceMode,
     selectedChapterKey: selectedChapterKey,
@@ -406,21 +370,11 @@ Future<WorkDetailViewModel> loadStreamWorkDetail({
   BangumiDiscoveryRefresh<BangumiEpisodeCatalog>? refresh;
   if (subject.id > 0) {
     try {
-      Future<BangumiDiscoveryRefresh<BangumiEpisodeCatalog>> fetch(
-        BangumiDiscoveryStore target,
-      ) => target.refreshEpisodeCatalog(
+      refresh = await store.refreshEpisodeCatalog(
         subject.id,
         pageSize: episodePageSize,
         maxPages: maxEpisodePages,
         abortTrigger: abortTrigger,
-      );
-      final primary = await fetch(store);
-      refresh = await _recover<BangumiDiscoveryRefresh<BangumiEpisodeCatalog>>(
-        store,
-        primary,
-        _unavailable(primary),
-        fetch,
-        (value) => value.status == BangumiFetchStatus.failed,
       );
     } catch (_) {
       // Keep local chapters and title-based source search available offline.
@@ -538,7 +492,7 @@ Future<WorkDetailViewModel> loadStreamWorkDetail({
     originalTitle: _originalTitle(subject),
     subtitle: subtitle ?? '',
     metadata: metadata,
-    posterUrl: NetworkAccelerationPolicy(VelaNetworkSettingsStore.instance.value).cover(subject.coverUrl),
+    posterUrl: subject.coverUrl,
     isFavorite: isFavorite,
     sourceMode: sourceMode,
     seasons: <WorkSeasonViewData>[season],

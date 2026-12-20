@@ -5,7 +5,10 @@ import 'dart:io';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:vela_desktop/src/config/vela_data_dir.dart';
+import 'package:vela_desktop/src/media/stream_cover_cache.dart';
 import 'package:vela_core/vela_core.dart';
 import 'package:vela_desktop/src/media/bangumi_data_fallback_client.dart';
 import 'package:vela_desktop/src/media/bangumi_search_client.dart';
@@ -56,6 +59,126 @@ Widget wrap(Widget child) => MaterialApp(
 );
 
 void main() {
+  group('live network routes', () {
+    late VelaNetworkSettingsStore store;
+    setUp(() {
+      final old = VelaNetworkSettingsStore.instance;
+      addTearDown(() => VelaNetworkSettingsStore.instance = old);
+      VelaNetworkSettingsStore.instance = store = VelaNetworkSettingsStore(
+        initial: settings.copyWith(
+          bangumiFallbackBaseUrl: 'https://mirror.invalid/api',
+        ),
+        persistToDisk: false,
+      );
+    });
+    test('calendar retries only once and probes stay independent', () async {
+      final hosts = <String>[];
+      final client = HttpBangumiSearchClient(
+        client: MockClient((r) async {
+          hosts.add(r.url.host);
+          if (hosts.length > 2) {
+            throw const SocketException('sensitive proxy details');
+          }
+          return http.Response('', hosts.length == 1 ? 503 : 502);
+        }),
+      );
+      expect((await client.fetchCalendar()).httpStatus, 503);
+      expect(hosts, ['api.bgm.tv', 'mirror.invalid']);
+      final probe = await client.testConnectivity();
+      expect(probe.ok, isFalse);
+      expect(probe.errorMessage, isNot(contains('sensitive')));
+      expect(hosts.last, 'api.bgm.tv');
+      expect(hosts, hasLength(3));
+    });
+    for (final mode in [
+      'timeout',
+      'socket',
+      '503',
+      '429',
+      '404',
+      'invalid',
+      'cancel',
+      'private',
+      'disabled',
+    ]) {
+      test('search fallback $mode', () async {
+        if (mode == 'private') {
+          VelaNetworkSettingsStore.instance = VelaNetworkSettingsStore(
+            initial: settings.copyWith(
+              bangumiFallbackBaseUrl: 'https://127.0.0.1',
+            ),
+            persistToDisk: false,
+          );
+        }
+        if (mode == 'disabled') {
+          await store.update(settings.copyWith(bangumiAutoFallback: false));
+        }
+        final calls = <http.Request>[];
+        final client = HttpBangumiSearchClient(
+          client: MockClient((r) async {
+            calls.add(r);
+            if (calls.length == 1) {
+              switch (mode) {
+                case 'timeout':
+                  throw TimeoutException('timeout');
+                case 'socket':
+                  throw const SocketException('offline');
+                case 'cancel':
+                  throw http.RequestAbortedException(r.url);
+                case 'invalid':
+                  return http.Response('invalid', 200);
+                default:
+                  return http.Response('', int.tryParse(mode) ?? 503);
+              }
+            }
+            return http.Response('{"data":[{"id":42,"name":"Example"}]}', 200);
+          }),
+        );
+        final items = await client.searchAnime('Example', bypassCache: true);
+        final retry = ['timeout', 'socket', '503'].contains(mode);
+        expect(calls.length, retry ? 2 : 1);
+        if (retry) {
+          expect(items.single.id, 42);
+          expect(
+            calls.last.url.toString(),
+            'https://mirror.invalid/api/v0/search/subjects?limit=10',
+          );
+          expect(calls.last.bodyBytes, calls.first.bodyBytes);
+          expect(calls.last.followRedirects, isFalse);
+          expect(
+            calls.last.headers.containsKey('proxy-authorization'),
+            isFalse,
+          );
+        }
+      });
+    }
+    test(
+      'cover downloads follow updates while cache keys retain original URLs',
+      () async {
+        final dir = await Directory.systemTemp.createTemp();
+        addTearDown(() => dir.delete(recursive: true));
+        final calls = <String>[];
+        final cache = StreamCoverCache(
+          dataDir: VelaDataDir.resolve({'LOCALAPPDATA': dir.path}),
+          clientFactory: () async => MockClient((r) async {
+            calls.add(r.url.toString());
+            return http.Response('bytes', 200);
+          }),
+        );
+        addTearDown(cache.close);
+        const first = 'https://lain.bgm.tv/a.jpg';
+        expect(await cache.resolve(first), isNotNull);
+        await store.update(VelaNetworkSettings.defaults);
+        expect(await cache.resolve(first), isNotNull);
+        await cache.resolve('https://lain.bgm.tv/b.jpg');
+        expect(calls, [
+          'https://example.invalid/covers/a.jpg',
+          'https://lain.bgm.tv/b.jpg',
+        ]);
+      },
+    );
+  });
+
   test('legacy defaults, normalization and public routes', () {
     expect(
       VelaNetworkSettings.fromJson({}).effectiveBangumiBaseUrl,

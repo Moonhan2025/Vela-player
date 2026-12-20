@@ -317,7 +317,11 @@ final class _OpenState {
         b.sniff.start();
         final cached = b.cached;
         final useCache = cached != null && cached.lease.isValid && !force && selection == match.chapterSelection;
-        final result = useCache ? cached.result : await _probeFor(b).resolvePage(b, match, selection, cancellation, force: force);
+        final result = useCache ? cached.result : await _probeFor(b).resolvePage(
+          b, match, selection, cancellation,
+          force: force,
+          excludedMediaUrls: b.failedMedia.map((uri) => uri.toString()).toSet(),
+        );
         b.sniff.stop();
         b.sniffCode = result.diagnosticCode ?? b.sniffCode;
         if (cancellation.isCancelled) break;
@@ -1008,7 +1012,7 @@ final class _ExclusiveSniffer extends StreamWebViewSniffer {
         sessionId: r.sessionId,
         url: r.url,
         headers: r.headers,
-        excludedUrls: {...r.excludedUrls, ...source.failedMedia.map((uri) => uri.toString())},
+        excludedUrls: r.excludedUrls,
         interactiveChallengeAllowed: r.interactiveChallengeAllowed,
         timeoutMs: _limit.inMilliseconds.clamp(1, r.timeoutMs),
       ),
