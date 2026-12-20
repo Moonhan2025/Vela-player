@@ -7,6 +7,7 @@ import 'package:vela_core/vela_core.dart';
 import '../../../app/stream_session_binding.dart';
 import '../../appearance_tokens_ext.dart';
 
+import '../workspace_transition.dart';
 import 'chapters.dart';
 import 'models.dart';
 import 'selection.dart';
@@ -123,21 +124,54 @@ class WorkDetailViewState extends WorkChaptersState {
               ],
             ),
           ),
-          if (activePhase != null)
-            Positioned(
-              left: 20,
-              right: 20,
-              bottom: 20,
-              child: Center(
-                child: _buildFloatingPlayPhaseCapsule(tokens, activePhase),
-              ),
-            ),
+          Positioned(
+            left: 20,
+            right: 20,
+            bottom: 20,
+            child: Center(child: _buildPhaseFade(tokens, activePhase)),
+          ),
           if (model.challenge != null)
             Positioned.fill(
               child: buildChallengeOverlay(tokens, model.challenge!),
             ),
         ],
       ),
+    );
+  }
+
+  Widget? _lastCapsule;
+
+  Widget _buildPhaseFade(VelaVisualTokens tokens, StreamPlayPhaseState? phase) {
+    final disabled = workspaceMotionDisabled(context);
+    final visible = phase != null;
+    if (visible) {
+      _lastCapsule = _buildFloatingPlayPhaseCapsule(tokens, phase);
+    } else if (disabled) {
+      _lastCapsule = null;
+    }
+    return TweenAnimationBuilder<double>(
+      key: ValueKey((widget.model.workId, disabled)),
+      duration: disabled ? Duration.zero : const Duration(milliseconds: 160),
+      curve: Curves.easeOutCubic,
+      tween: Tween(begin: disabled && visible ? 1 : 0, end: visible ? 1 : 0),
+      onEnd: () {
+        if (!visible) _lastCapsule = null;
+      },
+      builder: (context, alpha, child) {
+        if (!visible && alpha == 0) return const SizedBox.shrink();
+        return ExcludeFocus(
+          excluding: !visible,
+          child: IgnorePointer(
+            ignoring: !visible,
+            child: Opacity(
+              key: const ValueKey('work-detail-phase-opacity'),
+              opacity: alpha,
+              child: child,
+            ),
+          ),
+        );
+      },
+      child: _lastCapsule,
     );
   }
 
@@ -171,9 +205,12 @@ class WorkDetailViewState extends WorkChaptersState {
             SizedBox(
               width: 14,
               height: 14,
-              child: CircularProgressIndicator(
-                strokeWidth: 2,
-                valueColor: AlwaysStoppedAnimation<Color>(tokens.accentColor),
+              child: ExcludeSemantics(
+                child: CircularProgressIndicator(
+                  value: .75,
+                  strokeWidth: 2,
+                  valueColor: AlwaysStoppedAnimation<Color>(tokens.accentColor),
+                ),
               ),
             ),
             const SizedBox(width: 10),

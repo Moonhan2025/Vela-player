@@ -4,6 +4,7 @@ import 'dart:io' show File;
 import 'package:flutter/foundation.dart' show ValueListenable;
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
 
@@ -455,20 +456,9 @@ class _UnifiedSourcesPaneState extends State<_UnifiedSourcesPane> {
                     borderRadius: VelaVisualTokensFlutterX.controlRadius,
                     border: Border.all(color: tokens.hairlineBorderColor),
                   ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: <Widget>[
-                      for (final seg in WorkspaceSourcesSegment.values)
-                        _SegmentPillButton(
-                          key: ValueKey<String>(
-                            'workspace-sources-segment-${seg.name}',
-                          ),
-                          label: seg.label,
-                          selected: activeSegment == seg,
-                          tokens: tokens,
-                          onTap: () => widget.onSelectSegment(seg),
-                        ),
-                    ],
+                  child: SourcesSegmentStrip(
+                    segment: activeSegment,
+                    onSelectSegment: widget.onSelectSegment,
                   ),
                 ),
               ],
@@ -501,6 +491,86 @@ class _UnifiedSourcesPaneState extends State<_UnifiedSourcesPane> {
   }
 }
 
+class SourcesSegmentStrip extends StatelessWidget {
+  const SourcesSegmentStrip({
+    super.key,
+    required this.segment,
+    required this.onSelectSegment,
+  });
+  final WorkspaceSourcesSegment segment;
+  final ValueChanged<WorkspaceSourcesSegment> onSelectSegment;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = VelaAppearanceScope.of(context);
+    final disabled = workspaceMotionDisabled(context);
+    return TweenAnimationBuilder<double>(
+      key: ValueKey(disabled),
+      duration: disabled ? Duration.zero : const Duration(milliseconds: 180),
+      curve: Curves.easeOutCubic,
+      tween: Tween(end: segment.index.toDouble()),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          for (final seg in WorkspaceSourcesSegment.values)
+            _SegmentPillButton(
+              key: ValueKey<String>('workspace-sources-segment-${seg.name}'),
+              label: seg.label,
+              selected: segment == seg,
+              tokens: tokens,
+              onTap: () => onSelectSegment(seg),
+            ),
+        ],
+      ),
+      builder: (context, position, child) =>
+          _SegmentBackground(position, tokens.accentColor, child!),
+    );
+  }
+}
+
+class _SegmentBackground extends SingleChildRenderObjectWidget {
+  const _SegmentBackground(this.position, this.color, Widget child)
+    : super(child: child);
+  final double position;
+  final Color color;
+
+  @override
+  RenderProxyBox createRenderObject(BuildContext context) =>
+      _SegmentPaint(position, color);
+
+  @override
+  void updateRenderObject(BuildContext context, _SegmentPaint renderObject) {
+    renderObject
+      ..position = position
+      ..color = color
+      ..markNeedsPaint();
+  }
+}
+
+class _SegmentPaint extends RenderProxyBox {
+  _SegmentPaint(this.position, this.color);
+  double position;
+  Color color;
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    // Follow the actual button bounds because the labels have different widths.
+    final row = child! as RenderFlex;
+    Rect bounds(RenderBox item) =>
+        (offset + (item.parentData! as FlexParentData).offset) & item.size;
+    final rect = Rect.lerp(
+      bounds(row.firstChild!),
+      bounds(row.lastChild!),
+      position,
+    )!;
+    context.canvas.drawRRect(
+      VelaVisualTokensFlutterX.badgeRadius.toRRect(rect),
+      Paint()..color = color,
+    );
+    super.paint(context, offset);
+  }
+}
+
 class _SegmentPillButton extends StatelessWidget {
   const _SegmentPillButton({
     super.key,
@@ -522,12 +592,8 @@ class _SegmentPillButton extends StatelessWidget {
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: onTap,
-        child: Container(
+        child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
-          decoration: BoxDecoration(
-            color: selected ? tokens.accentColor : Colors.transparent,
-            borderRadius: VelaVisualTokensFlutterX.badgeRadius,
-          ),
           child: Text(
             label,
             style: TextStyle(

@@ -5,6 +5,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vela_core/vela_core.dart';
+import 'package:vela_desktop/src/app/stream_session_binding.dart';
+import 'package:vela_desktop/src/ui/home_landing_slot.dart';
 import 'package:vela_desktop/src/ui/workspace/stream_workspace/view.dart';
 import 'package:vela_desktop/src/ui/workspace/work_detail_view.dart';
 import 'package:vela_desktop/src/app/vela_player_controller.dart';
@@ -106,6 +108,85 @@ void main() {
         ),
       ),
     );
+    testWidgets('$mode segment pill tracks unequal button bounds', (t) async {
+      Widget strip(WorkspaceSourcesSegment segment) => host(
+        Center(
+          child: SourcesSegmentStrip(segment: segment, onSelectSegment: (_) {}),
+        ),
+      );
+      final target = find.byType(SourcesSegmentStrip);
+      Rect bounds(String name) => t
+          .getRect(find.byKey(ValueKey('workspace-sources-segment-$name')))
+          .shift(-t.getTopLeft(target));
+      void check(double progress) {
+        final rect = Rect.lerp(bounds('online'), bounds('local'), progress)!;
+        expect(
+          target,
+          paints..rrect(
+            rrect: VelaVisualTokensFlutterX.badgeRadius.toRRect(rect),
+            color: tokens.accentColor,
+          ),
+        );
+      }
+
+      await t.pumpWidget(strip(WorkspaceSourcesSegment.online));
+      check(0);
+      await t.pumpWidget(strip(WorkspaceSourcesSegment.local));
+      check(reduced ? 1 : 0);
+      if (reduced) expect(t.binding.transientCallbackCount, 0);
+      await t.pump(ms(90));
+      check(reduced ? 1 : Curves.easeOutCubic.transform(.5));
+      await t.pump(ms(90));
+      check(1);
+      await quiet(t);
+    });
+    testWidgets('$mode floating phase fades both ways and stays idle', (
+      t,
+    ) async {
+      final phase = StreamPlayPhaseState(
+        workId: 'a',
+        chapterKey: 'c',
+        phase: StreamPlayPhase.sniffingStream,
+        startedAt: DateTime.now(),
+      );
+      Widget detail(bool active) => host(
+        WorkDetailView(
+          model: WorkDetailViewModel(workId: 'a', title: 'A'),
+          playPhase: active ? phase : null,
+          onCancelPlayPhase: () {},
+        ),
+      );
+      final fade = find.byKey(const ValueKey('work-detail-phase-opacity'));
+      double alpha() => t.widget<Opacity>(fade).opacity;
+      await t.pumpWidget(detail(false));
+      await t.pumpAndSettle();
+      await t.pumpWidget(detail(true));
+      expect(alpha(), reduced ? 1 : 0);
+      if (reduced) expect(t.binding.transientCallbackCount, 0);
+      await t.pump(ms(80));
+      expect(alpha(), reduced ? equals(1) : inExclusiveRange(0, 1));
+      await t.pump(ms(80));
+      expect(alpha(), 1);
+      await quiet(t);
+      await t.pumpWidget(detail(false));
+      if (reduced) {
+        expect(fade, findsNothing);
+        expect(t.binding.transientCallbackCount, 0);
+      } else {
+        expect(alpha(), 1);
+        expect(
+          find
+              .byKey(const ValueKey('work-detail-floating-cancel-phase'))
+              .hitTestable(),
+          findsNothing,
+        );
+      }
+      await t.pump(ms(80));
+      if (!reduced) expect(alpha(), inExclusiveRange(0, 1));
+      await t.pump(ms(80));
+      expect(fade, findsNothing);
+      await quiet(t);
+    });
     testWidgets('$mode source strip follows selection in 180 ms', (t) async {
       Widget strip(int index) => host(
         Center(
