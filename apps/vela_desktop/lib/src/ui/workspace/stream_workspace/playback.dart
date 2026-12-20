@@ -12,11 +12,11 @@ import '../../../media/stream_episode_match.dart';
 import '../../../media/stream_rule_adapter.dart';
 import '../../../media/stream_source_probe_pool.dart';
 import '../../../storage/sqlite_library_repository.dart';
+import '../stream_discovery_binding.dart';
 import '../stream_rule_binding.dart';
 import '../work_detail_view.dart';
 import '../work_source_probe_sheet.dart';
 
-import 'episodes.dart';
 import 'session.dart';
 
 abstract class StreamPlaybackState extends StreamSessionState {
@@ -85,8 +85,8 @@ abstract class StreamPlaybackState extends StreamSessionState {
     final query = StreamEpisodeQuery(
       aliases: [subject.name],
       episodeNumber: 1,
-      seasonNumber:
-          extractExplicitStreamSeasonNumbers(subject.name).firstOrNull ?? 1,
+      seasonNumber: extractExplicitStreamSeasonNumbers(subject.name)
+          .firstOrNull,
     );
     final roads = await _roads(
       rule,
@@ -265,7 +265,9 @@ abstract class StreamPlaybackState extends StreamSessionState {
         }
         return;
       }
-    } else if (autoContinue && playable.isNotEmpty) {
+    } else if (autoContinue &&
+        !snapshot.autoSelectSource &&
+        playable.isNotEmpty) {
       manualRuleId = playable.last.document.id;
     } else if (subject.id <= 0 && fallbackSelection != null) {
       manualRuleId = (_confirmed[model.workId] ?? fallbackSelection!).ruleId;
@@ -283,11 +285,10 @@ abstract class StreamPlaybackState extends StreamSessionState {
         (subject.id <= 0 ? fallbackSelection : null);
     final choice =
         remembered != null &&
-            (manualRuleId == null || manualRuleId == remembered.ruleId) &&
+            manualRuleId == remembered.ruleId &&
             playable.any((r) => r.document.id == remembered.ruleId)
         ? remembered
         : null;
-    manualRuleId ??= choice?.ruleId;
     final chapters = _buildPlayChapters(subject, model, ruleId: manualRuleId);
     StreamPlayChapter? selected;
     for (final chapter in chapters) {
@@ -545,7 +546,6 @@ abstract class StreamPlaybackState extends StreamSessionState {
         break;
       }
     }
-    selected ??= chapters.firstOrNull;
     if (selected == null) {
       if (mounted) setState(() => notice = '该章节暂不支持在线播放');
       return;
@@ -580,48 +580,52 @@ abstract class StreamPlaybackState extends StreamSessionState {
     String? ruleId,
   }) {
     final aliases = _workAliases(subject, model);
-    final seasonEpisodeOrdinals = buildSeasonEpisodeOrdinals(
-      <({String key, int? episodeNumber, StreamEpisodeKind kind})>[
-        for (final chapter in model.allChapters)
-          (
-            key: chapter.chapterKey,
-            episodeNumber: chapter.episodeNumber,
-            kind: _streamEpisodeKind(chapter, model.isMovie),
-          ),
-      ],
-    );
+    final explicitSeason = streamSubjectSeason(subject, activeSubjectDetail);
+    final seen = <String>{};
     final seriesTitle = model.title.trim().isNotEmpty
         ? model.title.trim()
         : subjectLabel(subject);
     final chapters = <StreamPlayChapter>[];
     for (final chapter in model.allChapters) {
-      final season = _inferSeason(subject, model, chapter: chapter);
+      if (chapter.chapterKey.startsWith('local:') ||
+          !seen.add(chapter.chapterKey)) {
+        continue;
+      }
+      final season = chapter.seasonNumber ?? explicitSeason;
       final kind = _streamEpisodeKind(chapter, model.isMovie);
       final episodeNumber = kind == StreamEpisodeKind.movie
           ? null
           : chapter.episodeNumber;
-      final relativeEpisodeNumber =
-          season >= 2 &&
-              kind == StreamEpisodeKind.episode &&
-              episodeNumber != null
-          ? (chapter.seasonEpisodeNumber ??
-                seasonEpisodeOrdinals[chapter.chapterKey])
+      final ordinal = kind == StreamEpisodeKind.episode
+          ? chapter.seasonEpisodeNumber
           : null;
-      final seasonEpisodeNumber =
-          relativeEpisodeNumber != null &&
-              relativeEpisodeNumber != episodeNumber
-          ? relativeEpisodeNumber
-          : null;
+      final seasonEpisodeNumber = ordinal != episodeNumber ? ordinal : null;
       final numbering = ruleId == null
           ? null
-          : _relative[(model.workId, ruleId, season)];
+          : _relative[(model.workId, ruleId, season ?? 1)];
       final title = chapter.displayTitle;
       final binding = widget.localBinding;
-      final route = chapter.preferredRouteId;
+      final local = chapter.sources
+          .where(
+            (s) =>
+                s.sourceId.startsWith('ls:') &&
+                s.routes.any((r) => r.available),
+          )
+          .firstOrNull;
+      final route = local?.routes
+          .where((r) => r.available)
+          .firstOrNull
+          ?.routeId;
       chapters.add(
         StreamPlayChapter(
           episode: LogicalEpisodeKey(model.workId, chapter.chapterKey),
           subjectId: subject.id,
+          catalogComplete: chapter.catalogComplete,
+          year: chapter.year,
+          originalTitle: chapter.originalTitle,
+          absoluteEpisodeNumber: chapter.absoluteEpisodeNumber,
+          seasonEpisodeNumber: ordinal,
+          resumePreferredRuleId: chapter.resumePreferredRuleId,
           resolveLocalEpisode: () async {
             if (binding == null || route == null) return null;
             final target = await binding.resolvePlaybackTarget(
@@ -633,6 +637,7 @@ abstract class StreamPlaybackState extends StreamSessionState {
           },
           query: StreamEpisodeQuery(
             aliases: aliases,
+            year: int.tryParse(chapter.year ?? ''),
             seasonNumber: season,
             kind: kind,
             episodeNumber: numbering == true
@@ -695,12 +700,6 @@ abstract class StreamPlaybackState extends StreamSessionState {
       WorkChapterKind.special => StreamEpisodeKind.special,
     };
   }
-
-  int _inferSeason(
-    BangumiSubjectCandidate subject,
-    WorkDetailViewModel model, {
-    WorkChapterViewData? chapter,
-  }) => inferStreamSeason(subject, model, chapter: chapter);
 
   Duration? _parseDuration(String? label) {
     final text = label?.trim();

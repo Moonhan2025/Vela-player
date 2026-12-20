@@ -1213,9 +1213,14 @@ void main() {
       final fixture = await _Fixture.create();
       final workId = 'bangumi:90';
       final chapterKey = streamWorkChapterKey(90, 901);
-      final chapter = _chapter(
-        chapterKey,
+      final chapter = WorkChapterViewData(
+        chapterKey: chapterKey,
         title: '第一话',
+        stillUrl: 'https://example.test/still.jpg',
+        thumbnailFile: File('thumb.jpg'),
+        catalogComplete: true,
+        absoluteEpisodeNumber: 49,
+        seasonEpisodeNumber: 1,
         sources: <WorkPlaySourceViewData>[
           _ruleSource('xpath-miss', 'xpath-miss'),
         ],
@@ -1244,6 +1249,13 @@ void main() {
       expect(projection.resume.knownCut, isTrue);
       expect(projection.toEntry().toWorkResumeViewData().knownCut, isTrue);
       expect(projection.resume.positionMs, 23300);
+      final projected = projection.chapters.single;
+      expect(projected.resumePreferredRuleId, 'xpath-miss');
+      expect(projected.stillUrl, chapter.stillUrl);
+      expect(projected.thumbnailFile, same(chapter.thumbnailFile));
+      expect(projected.catalogComplete, isTrue);
+      expect(projected.absoluteEpisodeNumber, 49);
+      expect(projected.seasonEpisodeNumber, 1);
       expect(
         projection.preferredSourceId,
         encodeStreamRuleSourceId('xpath-miss', '1'),
@@ -1252,6 +1264,8 @@ void main() {
       expect(projection.options.single.available, isTrue);
       expect(projection.options.single.label, 'xpath-miss');
       expect(projection.continueAttempt()?.startPositionMs, 23300);
+      expect(projection.continueAttempt()!.sourceId, isNull);
+      expect(projection.continueAttempt()!.resumePreferredRuleId, 'xpath-miss');
 
       final disabled = await binding.resolveWorkDetail(
         subjectId: 90,

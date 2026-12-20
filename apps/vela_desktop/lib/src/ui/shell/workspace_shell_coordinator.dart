@@ -168,8 +168,6 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
   final _heroFrames = <String, File>{};
   final _matchedAliases = <String, List<String>>{};
   final Map<String, String> _backfilledLocalCoverUrls = <String, String>{};
-  final Map<String, BangumiSubjectCandidate> _backfilledLocalSubjects =
-      <String, BangumiSubjectCandidate>{};
   final Set<String> _localCoverBackfillAttempted = <String>{};
   final List<({String canonicalId, String title})> _localCoverBackfillQueue =
       <({String canonicalId, String title})>[];
@@ -1762,7 +1760,7 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
                   series.coverUri,
               episodeCount: featureCount == 0 ? episodes.length : featureCount,
             )
-          : _backfilledLocalSubjects[rootId];
+          : null;
       final card = WorkspaceSeriesCardModel(
         seasonCount: seasons.length,
         mediaType: _category(series, isMovie, episodes.isNotEmpty && featureCount == 0),
@@ -1971,37 +1969,22 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
         abortTrigger: abort.future,
       );
       if (_disposed || results.isEmpty) return;
-      BangumiSubjectCandidate? picked;
       String? coverUrl;
       for (final candidate in results) {
         if (_isHttpCoverUrl(candidate.coverUrl)) {
-          picked = candidate;
           coverUrl = candidate.coverUrl!.trim();
           break;
         }
         if (candidate.id > 0) {
-          picked = candidate;
           coverUrl = _bangumiSubjectLargeCoverUrl(candidate.id);
           break;
         }
       }
-      if (picked == null || coverUrl == null) return;
+      if (coverUrl == null) return;
       _backfilledLocalCoverUrls[job.canonicalId] = coverUrl;
-      final resolvedSubject = _isHttpCoverUrl(picked.coverUrl)
-          ? picked
-          : BangumiSubjectCandidate(
-              id: picked.id,
-              name: picked.name,
-              nameCn: picked.nameCn,
-              type: picked.type,
-              coverUrl: coverUrl,
-              episodeCount: picked.episodeCount,
-              aliases: picked.aliases,
-              score: picked.score,
-              rank: picked.rank,
-            );
-      _backfilledLocalSubjects[job.canonicalId] = resolvedSubject;
-      _applyBackfilledLocalCover(job.canonicalId, coverUrl, resolvedSubject);
+      // Search results are artwork hints only. Only a confirmed binding
+      // may change where clicking the card navigates.
+      _applyBackfilledLocalCover(job.canonicalId, coverUrl);
     } catch (_) {
       // Fail-open: keep gradient placeholder when offline or unmatched.
     } finally {
@@ -2017,7 +2000,6 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
   void _applyBackfilledLocalCover(
     String canonicalId,
     String coverUrl,
-    BangumiSubjectCandidate subject,
   ) {
     if (_disposed) return;
     var changed = false;
@@ -2045,7 +2027,7 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
             protocols: card.protocols,
             posterFile: card.posterFile,
             remoteCoverUrl: coverUrl,
-            discoverySubject: card.discoverySubject ?? subject,
+            discoverySubject: card.discoverySubject,
             isOnlineOnly: card.isOnlineOnly,
             fallbackThumbnailFile: card.fallbackThumbnailFile,
             gradientPlaceholder: card.gradientPlaceholder,
@@ -2073,7 +2055,7 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
             thumbnailFile: card.thumbnailFile,
             posterFile: card.posterFile,
             remoteCoverUrl: coverUrl,
-            discoverySubject: card.discoverySubject ?? subject,
+            discoverySubject: card.discoverySubject,
             isOnlineOnly: card.isOnlineOnly,
             gradientPlaceholder: card.gradientPlaceholder,
             originalResolutionLabel: card.originalResolutionLabel,
@@ -3686,6 +3668,9 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
                 posterFile: posterFile ?? card.posterFile,
                 fallbackThumbnailFile:
                     thumbnailFile ?? card.fallbackThumbnailFile,
+                discoverySubject: card.discoverySubject,
+                remoteCoverUrl: card.remoteCoverUrl,
+                isOnlineOnly: card.isOnlineOnly,
                 gradientPlaceholder: card.gradientPlaceholder,
                 originalResolutionLabel: card.originalResolutionLabel,
                 enhancementStatusLabel: card.enhancementStatusLabel,

@@ -14,6 +14,7 @@ import '../stream_rule_binding.dart';
 import '../series_guide_binding.dart';
 import '../work_detail_view.dart';
 
+import 'episodes.dart' show applyStreamEpisodeStills;
 import 'playback.dart';
 import 'session.dart';
 
@@ -149,6 +150,30 @@ abstract class StreamNavigationState extends StreamPlaybackState {
     } catch (_) {}
   }
 
+  // Artwork projection owns only the URL. Preserve catalogue evidence
+  // and resume identity even when the still mapper rebuilds chapter rows.
+  WorkDetailViewModel _withStills(
+    WorkDetailViewModel model,
+    Map<int, String> stills,
+  ) {
+    final mapped = applyStreamEpisodeStills(model.seasons, stills);
+    if (identical(mapped, model.seasons)) return model;
+    final originals = {
+      for (final row in model.allChapters) row.chapterKey: row,
+    };
+    return model.withSeasons([
+      for (final season in mapped)
+        WorkSeasonViewData(
+          seasonKey: season.seasonKey,
+          label: season.label,
+          chapters: [
+            for (final row in season.chapters)
+              originals[row.chapterKey]!.copyWith(stillUrl: row.stillUrl),
+          ],
+        ),
+    ]);
+  }
+
   Future<void> _loadEpisodeStills(
     BangumiSubjectCandidate subject,
     int generation,
@@ -172,7 +197,7 @@ abstract class StreamNavigationState extends StreamPlaybackState {
       final current = workModel;
       if (current == null) return;
       setState(() {
-        workModel = copyWorkModel(current, episodeStills: stills);
+        workModel = _withStills(current, stills);
       });
     } catch (_) {}
   }
@@ -241,6 +266,7 @@ abstract class StreamNavigationState extends StreamPlaybackState {
               ruleSources,
             );
       final model = await loadStreamWorkDetail(
+        subjectDetail: activeSubjectDetail,
         isMovie: activeSubjectDetail?.isMovie ?? false,
         store: store,
         subject: subject,
@@ -262,10 +288,9 @@ abstract class StreamNavigationState extends StreamPlaybackState {
         return null;
       }
       final loadedModel = copyWorkModel(
-        model,
+        _withStills(model, activeEpisodeStills),
         isFavorite: favoriteIds.contains(subject.id),
         subjectDetail: activeSubjectDetail,
-        episodeStills: activeEpisodeStills,
       );
       final enabledCount = playableRulesFromSnapshot(ruleSnapshot).length;
       setState(() {

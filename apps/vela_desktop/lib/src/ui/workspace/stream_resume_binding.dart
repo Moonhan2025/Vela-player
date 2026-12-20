@@ -46,6 +46,7 @@ class StreamResumeAttempt {
     required this.explicitNearbyAttempt,
     required this.knownCut,
     this.sourceId,
+    this.resumePreferredRuleId,
     this.optionId,
   });
 
@@ -55,6 +56,7 @@ class StreamResumeAttempt {
   final bool explicitNearbyAttempt;
   final bool knownCut;
   final String? sourceId;
+  final String? resumePreferredRuleId;
   final String? optionId;
 
   bool get fromBeginning => startPositionMs == 0 && !explicitNearbyAttempt;
@@ -122,13 +124,15 @@ class StreamResumeEntry {
         positionMs <= 0) {
       return null;
     }
+    final rule = decodeStreamRuleSourceId(preferredSourceId);
     return StreamResumeAttempt(
       workId: workId,
       chapterKey: chapterKey,
       startPositionMs: positionMs,
       explicitNearbyAttempt: false,
       knownCut: true,
-      sourceId: preferredSourceId,
+      sourceId: rule == null ? preferredSourceId : null,
+      resumePreferredRuleId: rule?.ruleId,
     );
   }
 
@@ -307,11 +311,21 @@ final class StreamResumeBinding {
       );
     }
     final repo = await _repository();
+    var localTargets = const <(String, String), StreamLocalPlaybackTarget>{};
+    final id = subjectId ?? _subjectIdFromWorkId(trimmedWorkId);
+    if (id != null && _localBinding != null &&
+        chapters.any((c) => c.sources.any((s) => s.sourceId.startsWith('ls:')))) {
+      try {
+        localTargets = await _localBinding.playbackTargets(id);
+      } catch (_) {
+        // Online progress is independent of local library availability.
+      }
+    }
     final infos = <_ChapterProjectionInfo>[];
     for (var index = 0; index < chapters.length; index++) {
       final info = await _projectChapter(
         repo: repo,
-        subjectId: subjectId,
+        localTargets: localTargets,
         workId: trimmedWorkId,
         chapter: chapters[index],
         chapterIndex: index,
@@ -561,7 +575,7 @@ final class StreamResumeBinding {
 
   Future<_ChapterProjectionInfo> _projectChapter({
     required SqliteLibraryRepository? repo,
-    required int? subjectId,
+    required Map<(String, String), StreamLocalPlaybackTarget> localTargets,
     required String workId,
     required WorkChapterViewData chapter,
     required int chapterIndex,
@@ -578,20 +592,7 @@ final class StreamResumeBinding {
       SourceItemKey? ruleKey;
       String? ruleEndpoint;
       if (source.sourceId.startsWith('ls:')) {
-        if (subjectId != null && _localBinding != null) {
-          try {
-            target = await _localBinding.resolvePlaybackTarget(
-              subjectId: subjectId,
-              chapterKey: chapter.chapterKey,
-              sourceId: source.sourceId,
-              routeId: source.routes.isEmpty
-                  ? null
-                  : source.routes.first.routeId,
-            );
-          } catch (_) {
-            target = null;
-          }
-        }
+        target = localTargets[(chapter.chapterKey, source.sourceId)];
       } else {
         final decoded = decodeStreamRuleSourceId(source.sourceId);
         if (decoded != null) {
@@ -838,12 +839,9 @@ final class StreamResumeBinding {
         preferredRouteId = _preferredRouteId(match);
       }
     }
-    return WorkChapterViewData(
-      chapterKey: chapter.chapterKey,
-      title: chapter.title,
-      episodeNumber: chapter.episodeNumber,
-      seasonEpisodeNumber: chapter.seasonEpisodeNumber,
-      kind: chapter.kind,
+    return chapter.copyWith(
+      resumePreferredRuleId: state == StreamResumeState.ready
+          ? decodeStreamRuleSourceId(candidateSourceId)?.ruleId : null,
       durationLabel: preferred != null && preferred.durationMs > 0
           ? formatWorkTime(preferred.durationMs)
           : chapter.durationLabel,
@@ -1011,30 +1009,12 @@ final class StreamResumeBinding {
     final catalog = snapshot?.value;
     if (catalog == null) return const <LogicalEpisodeKey, String>{};
     try {
-      final chapters = await local.localChaptersLoader(
-        BangumiSubjectCandidate(id: subjectId, name: '', nameCn: ''),
-        catalog.episodes,
-        null,
-      );
-      final result = <LogicalEpisodeKey, String>{};
-      for (final chapter in chapters) {
-        for (final source in chapter.sources) {
-          if (!source.sourceId.startsWith('ls:')) continue;
-          final routeId = source.routes.isEmpty
-              ? null
-              : source.routes.first.routeId;
-          final target = await local.resolvePlaybackTarget(
-            subjectId: subjectId,
-            chapterKey: chapter.chapterKey,
-            sourceId: source.sourceId,
-            routeId: routeId,
-          );
-          if (target != null) {
-            result[target.logicalEpisodeKey] = chapter.chapterKey;
-          }
-        }
-      }
-      return result;
+      final targets = await local.playbackTargets(subjectId,
+        catalog: StreamEpisodeCatalog.fromCatalog(catalog,
+          subjectId: subjectId, season: local.targetSeason(subjectId)));
+      return {
+        for (final entry in targets.entries) entry.value.logicalEpisodeKey: entry.key.$1,
+      };
     } catch (_) {
       return const <LogicalEpisodeKey, String>{};
     }
@@ -1156,20 +1136,7 @@ WorkChapterViewData _withCurrent(
   WorkChapterViewData chapter, {
   required bool isCurrent,
 }) =>
-    WorkChapterViewData(
-      chapterKey: chapter.chapterKey,
-      title: chapter.title,
-      episodeNumber: chapter.episodeNumber,
-      seasonEpisodeNumber: chapter.seasonEpisodeNumber,
-      kind: chapter.kind,
-      durationLabel: chapter.durationLabel,
-      progress: chapter.progress,
-      completed: chapter.completed,
-      isCurrent: isCurrent,
-      preferredSourceId: chapter.preferredSourceId,
-      preferredRouteId: chapter.preferredRouteId,
-      sources: chapter.sources,
-    );
+    chapter.copyWith(isCurrent: isCurrent);
 
 WorkPlaySourceViewData? _chapterSource(
   WorkChapterViewData chapter,

@@ -34,6 +34,15 @@ class ResolvedSelection {
   final WorkPlayRouteViewData route;
   final WorkSourcePickScope scope;
   final bool explicit;
+
+  String? requestSourceId(WorkChapterViewData chapter) =>
+      explicit ||
+          (source.isLocal && chapter.preferredSourceId == source.sourceId)
+      ? source.sourceId
+      : null;
+
+  String? get requestRouteId =>
+      explicit || source.isLocal ? route.routeId : null;
 }
 
 abstract class WorkSelectionState extends State<WorkDetailView> {
@@ -313,7 +322,7 @@ abstract class WorkSelectionState extends State<WorkDetailView> {
             source,
             route,
             WorkSourcePickScope.workPreference,
-            explicit: true,
+            explicit: false,
           );
         }
         break;
@@ -330,7 +339,7 @@ abstract class WorkSelectionState extends State<WorkDetailView> {
           source,
           route,
           WorkSourcePickScope.thisTime,
-          explicit: false,
+          explicit: widget.model.sourceMode == WorkSourceMode.localOnly,
         );
       }
     }
@@ -414,8 +423,8 @@ abstract class WorkSelectionState extends State<WorkDetailView> {
           _selectedSeasonKey,
       chapterKey: chapter.chapterKey,
       generation: widget.model.generation,
-      sourceId: selection.explicit ? selection.source.sourceId : null,
-      routeId: selection.route.routeId,
+      sourceId: selection.requestSourceId(chapter),
+      routeId: selection.requestRouteId,
       startPositionMs: startPositionMs ?? _defaultStartPositionMs(chapter),
       reason: reason,
       scope: selection.scope,
@@ -534,10 +543,8 @@ abstract class WorkSelectionState extends State<WorkDetailView> {
                 originalSeasonKey,
             chapterKey: currentChapter.chapterKey,
             generation: generation,
-            sourceId: selection != null && selection.explicit
-                ? selection.source.sourceId
-                : null,
-            routeId: selection?.route.routeId,
+            sourceId: selection?.requestSourceId(currentChapter),
+            routeId: selection?.requestRouteId,
             startPositionMs: startPositionMs,
             reason: WorkPlayReason.autoContinueAfterImport,
             scope: selection?.scope ?? WorkSourcePickScope.thisTime,
@@ -586,12 +593,16 @@ abstract class WorkSelectionState extends State<WorkDetailView> {
   }
 
   String sourceSummary(WorkChapterViewData chapter) {
+    final visible = _sourcesForMode(chapter);
+    final local = visible.where((s) => s.isLocal).length;
+    final online = visible.length - local;
+    if (local > 0 && online > 0) return '本地 $local / 在线 $online';
     final selection = resolveSelection(chapter);
     if (selection != null) {
       return '来源：${selection.source.displayName} · ${selection.route.label}';
     }
     if (chapter.sources.isEmpty) return '暂无播放来源';
-    if (_sourcesForMode(chapter).isEmpty) return '当前来源策略下无可用来源';
+    if (visible.isEmpty) return '当前来源策略下无可用来源';
     return '当前来源暂不可用';
   }
 

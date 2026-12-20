@@ -355,8 +355,10 @@ final class StreamSessionBinding {
         .where((candidate) => !skipExtras || !candidate.isNonMainFeature)
         .firstOrNull;
     _roads.clear();
-    String? preferred;
-    if (manualRuleId == null && rules.length > 1 && preferredRuleForWork != null) {
+    final resumeRule = chapter.resumePreferredRuleId;
+    String? preferred = manualRuleId == null && rules.any((rule) => rule.document.id == resumeRule)
+        ? resumeRule : null;
+    if (preferred == null && manualRuleId == null && rules.length > 1 && preferredRuleForWork != null) {
       try {
         preferred = await preferredRuleForWork!(intent.workId).timeout(const Duration(milliseconds: 250));
       } catch (_) {}
@@ -1041,8 +1043,13 @@ final class StreamSessionBinding {
       locator: encodeStreamRecentLocator(target.episode),
       metadata: Map.unmodifiable({
         'aliases': jsonEncode(target.query.aliases),
-        if (season != null) 'seasonNumber': '$season',
-        if (target.query.seasonEpisodeNumber case final ordinal?) 'seasonEpisodeNumber': '$ordinal',
+        'catalogComplete': target.catalogComplete.toString(),
+        if (target.year case final year? when RegExp(r'^[1-9]\d{3}$').hasMatch(year)) 'year': year,
+        if (target.originalTitle?.trim() case final original? when original.isNotEmpty) 'originalTitle': original,
+        if (season != null && season > 0) 'seasonNumber': '$season',
+        if (target.seasonEpisodeNumber ?? target.query.seasonEpisodeNumber case final ordinal? when ordinal > 0)
+          'seasonEpisodeNumber': '$ordinal',
+        if (target.absoluteEpisodeNumber case final absolute? when absolute > 0) 'absoluteEpisodeNumber': '$absolute',
         if (target.query.kind != StreamEpisodeKind.episode || target.isNonMainFeature) 'nonMain': 'true',
         if (local != null) 'danmakuEpisodeKey': local.episodeKey,
       }),

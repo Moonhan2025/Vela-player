@@ -151,6 +151,12 @@ class WorkChapterViewData {
     required this.chapterKey,
     required this.title,
     this.episodeNumber,
+    this.catalogComplete = false,
+    this.year,
+    this.originalTitle,
+    this.seasonNumber,
+    this.absoluteEpisodeNumber,
+    this.resumePreferredRuleId,
     this.seasonEpisodeNumber,
     this.kind = WorkChapterKind.main,
     this.durationLabel,
@@ -167,6 +173,12 @@ class WorkChapterViewData {
   final String chapterKey;
   final String title;
   final int? episodeNumber;
+  final bool catalogComplete;
+  final String? year;
+  final String? originalTitle;
+  final int? seasonNumber;
+  final int? absoluteEpisodeNumber;
+  final String? resumePreferredRuleId;
   final int? seasonEpisodeNumber;
   final WorkChapterKind kind;
   final String? durationLabel;
@@ -178,6 +190,39 @@ class WorkChapterViewData {
   final String? preferredSourceId;
   final String? preferredRouteId;
   final List<WorkPlaySourceViewData> sources;
+
+  WorkChapterViewData copyWith({
+    String? stillUrl,
+    String? durationLabel,
+    double? progress,
+    bool? completed,
+    bool? isCurrent,
+    String? preferredSourceId,
+    String? preferredRouteId,
+    String? resumePreferredRuleId,
+    List<WorkPlaySourceViewData>? sources,
+  }) => WorkChapterViewData(
+    chapterKey: chapterKey,
+    title: title,
+    episodeNumber: episodeNumber,
+    catalogComplete: catalogComplete,
+    year: year,
+    originalTitle: originalTitle,
+    seasonNumber: seasonNumber,
+    absoluteEpisodeNumber: absoluteEpisodeNumber,
+    seasonEpisodeNumber: seasonEpisodeNumber,
+    kind: kind,
+    durationLabel: durationLabel ?? this.durationLabel,
+    stillUrl: stillUrl ?? this.stillUrl,
+    thumbnailFile: thumbnailFile,
+    progress: progress ?? this.progress,
+    completed: completed ?? this.completed,
+    isCurrent: isCurrent ?? this.isCurrent,
+    preferredSourceId: preferredSourceId ?? this.preferredSourceId,
+    preferredRouteId: preferredRouteId ?? this.preferredRouteId,
+    resumePreferredRuleId: resumePreferredRuleId ?? this.resumePreferredRuleId,
+    sources: sources ?? this.sources,
+  );
 
   String get displayTitle => title.trim().isEmpty ? kind.label : title.trim();
 }
@@ -251,6 +296,35 @@ class WorkDetailViewModel {
   final WorkCorrectionViewData correction;
   final WorkChallengeViewData? challenge;
   final BangumiSubjectDetail? subjectDetail;
+
+  WorkDetailViewModel withSeasons(List<WorkSeasonViewData> seasons) =>
+      WorkDetailViewModel(
+        workId: workId,
+        title: title,
+        originalTitle: originalTitle,
+        subtitle: subtitle,
+        metadata: metadata,
+        posterFile: posterFile,
+        fallbackThumbnailFile: fallbackThumbnailFile,
+        posterUrl: posterUrl,
+        gradientPlaceholder: gradientPlaceholder,
+        isFavorite: isFavorite,
+        sourceMode: sourceMode,
+        seasons: seasons,
+        selectedSeasonKey: selectedSeasonKey,
+        selectedChapterKey: selectedChapterKey,
+        initialScrollOffset: initialScrollOffset,
+        resume: resume,
+        isMovie: isMovie,
+        generation: generation,
+        isLoading: isLoading,
+        loadingStageLabel: loadingStageLabel,
+        loadingProgress: loadingProgress,
+        failureMessage: failureMessage,
+        correction: correction,
+        challenge: challenge,
+        subjectDetail: subjectDetail,
+      );
 
   Iterable<WorkChapterViewData> get allChapters =>
       seasons.expand((season) => season.chapters);

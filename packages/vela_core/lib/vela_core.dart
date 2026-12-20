@@ -25,6 +25,7 @@ export 'src/danmaku/sidecar_lifecycle.dart';
 export 'src/input/command_palette_matcher.dart';
 export 'src/input/shortcut_config.dart';
 export 'src/library/effective_watch.dart';
+export 'src/library/episode_alignment.dart';
 export 'src/library/identity_resolution_engine.dart';
 export 'src/library/library_catalog.dart';
 export 'src/library/library_records.dart';

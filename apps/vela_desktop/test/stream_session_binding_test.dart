@@ -1348,6 +1348,54 @@ void main() {
     timeout: const Timeout(Duration(seconds: 30)),
   );
 
+  test('resume prioritizes one of twelve rules and retains both numbers after manual numbering', () async {
+    final h = await _Harness.start();
+    try {
+      final rules = [
+        for (var i = 0; i < 12; i++)
+          _compileRule(name: 'Race $i', host: 'race$i'),
+      ];
+      final base = _twoChapters().first;
+      final chapter = StreamPlayChapter(
+        episode: base.episode,
+        query: base.query,
+        displayTitle: base.displayTitle,
+        seriesTitle: base.seriesTitle,
+        catalogComplete: true,
+        year: '2026',
+        originalTitle: 'Original',
+        seasonNumber: 2,
+        absoluteEpisodeNumber: 29,
+        seasonEpisodeNumber: 1,
+        episodeNumber: 29,
+        resumePreferredRuleId: rules.last.document.id,
+      );
+      h.server.failSearch = true;
+      h.server.failSearchHost = 'race11.example.test';
+      final result = await _openWithVideoOutput(
+        h,
+        _intent(rules: rules, chapters: [chapter], startPositionMs: 131005),
+      );
+      expect(result.opened, isTrue);
+      expect(result.stats!.configuredCandidates, 12);
+      expect(h.server.requests.first.uri.host, 'race11.example.test');
+      expect(h.backend.openRequests.single.startPosition, Duration.zero);
+      final metadata = h.controller.localQueueSnapshot().current!.item.metadata;
+      for (final field in {
+        'catalogComplete': 'true',
+        'year': '2026',
+        'originalTitle': 'Original',
+        'seasonNumber': '2',
+        'absoluteEpisodeNumber': '29',
+        'seasonEpisodeNumber': '1',
+      }.entries) {
+        expect(metadata[field.key], field.value);
+      }
+    } finally {
+      await h.close();
+    }
+  });
+
   test(
     'manual rule and line selection are forwarded with aliases, season and episode while auto preference is respected',
     () async {

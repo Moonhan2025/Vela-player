@@ -23,6 +23,12 @@ final class StreamPlayChapter {
     required this.seriesTitle,
     this.subjectId,
     this.resolveLocalEpisode,
+    this.catalogComplete = false,
+    this.year,
+    this.originalTitle,
+    this.seasonEpisodeNumber,
+    this.absoluteEpisodeNumber,
+    this.resumePreferredRuleId,
     this.seasonNumber,
     this.episodeNumber,
     this.isNonMainFeature = false,
@@ -35,6 +41,12 @@ final class StreamPlayChapter {
   final String seriesTitle;
   final int? subjectId;
   final Future<LogicalEpisodeKey?> Function()? resolveLocalEpisode;
+  final bool catalogComplete;
+  final String? year;
+  final String? originalTitle;
+  final int? seasonEpisodeNumber;
+  final int? absoluteEpisodeNumber;
+  final String? resumePreferredRuleId;
   final int? seasonNumber;
   final int? episodeNumber;
   final bool isNonMainFeature;
@@ -155,6 +167,7 @@ final class StreamEpisodeProbe {
     StreamRequestCancellation cancellation, {
     bool force = false,
     bool silent = false,
+    Set<String> excludedMediaUrls = const {},
   }) async {
     final rule = match.rule;
     final timeout = request.httpRequestTimeout ?? request.budgetConfig.resolveTimeout;
@@ -176,6 +189,7 @@ final class StreamEpisodeProbe {
           chapterSelection: selection,
           cancellation: cancellation,
           forceWebViewSniff: sniff,
+          excludedMediaUrls: excludedMediaUrls,
           preloadedWorkItem: match.selectedItem,
           preloadedChapterRoads: match.chapterRoads,
         );

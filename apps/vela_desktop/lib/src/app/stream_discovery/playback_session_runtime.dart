@@ -9,6 +9,7 @@ import 'package:vela_core/vela_core.dart';
 import '../../config/vela_data_dir.dart';
 import '../../config/vela_runtime_config.dart';
 import '../../danmaku/danmaku_block_rule_store.dart';
+import '../../media/bangumi_search_client.dart';
 import '../../media/local_file_media_source_provider.dart';
 import '../../media/local_library/hero_backdrop_builder.dart';
 import '../../media/local_library/local_library_scanner.dart';
@@ -25,6 +26,7 @@ import '../../startup/local_startup_service.dart';
 import '../../storage/credentials/credential_store.dart';
 import '../../storage/sqlite_library_repository.dart';
 import '../../ui/vela_toast.dart';
+import '../../ui/workspace/stream_discovery_binding.dart';
 import '../../ui/workspace/stream_local_binding.dart';
 import '../../ui/workspace/stream_rule_binding.dart';
 import '../../ui/workspace/work_detail_view.dart' show WorkChapterKind;
@@ -140,6 +142,9 @@ class PlaybackSession {
       nowUtc: nowUtc,
       onSeriesPreferenceUpdated: (seriesId) => seriesPreferenceCoordinator.refreshIfActive(seriesId),
     );
+    if (bangumiSearchClient is HttpBangumiSearchClient) {
+      _recentCatalogs = BangumiDiscoveryStore(client: bangumiSearchClient);
+    }
     displayInfoCoordinator = DisplayInfoCoordinator(
       historyStore: historyStore,
       searchClient: bangumiSearchClient,
@@ -437,6 +442,7 @@ class PlaybackSession {
     );
   }
 
+  BangumiDiscoveryStore? _recentCatalogs;
   late final WorkspaceLibraryCoordinator workspaceLibraryCoordinator;
   late final SeriesPreferenceCoordinator seriesPreferenceCoordinator;
   late final MultiSourcePlaybackCoordinator multiSourcePlaybackCoordinator;
@@ -717,12 +723,16 @@ class PlaybackSession {
       return null;
     }
     final binding = StreamLocalBinding(workspaceLibrary: workspaceLibraryCoordinator);
+    final catalog = StreamEpisodeCatalog.fromCatalog(
+      _recentCatalogs?.readEpisodeCatalog(subjectId)?.value,
+      subjectId: subjectId, season: chapter.seasonNumber ?? chapter.query.seasonNumber);
     final chapters = await binding.localChaptersLoader(
       BangumiSubjectCandidate(id: subjectId, name: chapter.seriesTitle, nameCn: chapter.seriesTitle),
-      const [],
+      catalog,
       null,
     );
-    final matches = chapters.where((row) => row.kind == WorkChapterKind.main && row.episodeNumber == number);
+    final matches = chapters.where((row) => row.kind == WorkChapterKind.main &&
+        (catalog.isNotEmpty ? row.chapterKey == chapter.episode.episodeKey : row.episodeNumber == number));
     if (_disposed || matches.length != 1) return null;
     final row = matches.single;
     final target = await binding.resolvePlaybackTarget(

@@ -329,9 +329,9 @@ class _SourcePickerDialogState extends State<SourcePickerDialog> {
     final usable = _sourceUsable(source);
     final selected = _sourceId == source.sourceId;
     final details = <String>[
+      source.isLocal ? '本地' : '在线',
       if (source.detailLabel != null && source.detailLabel!.trim().isNotEmpty)
         source.detailLabel!.trim(),
-      source.isLocal ? '本地' : '在线',
       source.availabilityLabel,
     ];
     return InkWell(

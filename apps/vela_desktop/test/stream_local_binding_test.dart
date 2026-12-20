@@ -1,6 +1,9 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
 import 'package:vela_desktop/src/app/workspace_library_coordinator.dart';
@@ -583,6 +586,169 @@ void main() {
         routeId: tvChapters.single.sources.single.routes.single.routeId,
       ),
       isNull,
+    );
+  });
+
+  for (final numbers in [
+    [2, 4, 9],
+    [for (var i = 1; i <= 10; i++) i],
+  ]) {
+    test('S2 complete catalogue merges and reverses $numbers', () async {
+      final fixture = await _Fixture.create();
+      await fixture.seedEndpoint('ep-local');
+      await fixture.seedSeries('root', bangumiId: 42);
+      for (final n in numbers) {
+        await fixture.seedSource(
+          seriesId: 'root',
+          episodeKey: 's02e$n',
+          providerItemId: 'source$n',
+          seasonNumber: 2,
+          episodeNumber: n,
+        );
+      }
+      final client = HttpBangumiSearchClient(
+        client: MockClient(
+          (_) async => http.Response(
+            jsonEncode({
+              'total': 10,
+              'data': [
+                for (var n = 29; n <= 38; n++)
+                  {'id': 100 + n, 'sort': n, 'type': 0, 'name': 'Ep$n'},
+              ],
+            }),
+            200,
+          ),
+        ),
+      );
+      addTearDown(client.close);
+      final model = await loadStreamWorkDetail(
+        store: BangumiDiscoveryStore(client: client),
+        subject: _subject(42, title: 'Show S2'),
+        subjectDetail: BangumiSubjectDetail(
+          subjectId: 42,
+          date: '2026-01-10',
+          name: 'Original',
+        ),
+        generation: 1,
+        localChaptersLoader: fixture.binding.localChaptersLoader,
+      );
+      expect(model.allChapters, hasLength(10));
+      for (final chapter in model.allChapters) {
+        final n = chapter.episodeNumber! - 28;
+        expect(chapter.catalogComplete, isTrue);
+        expect(chapter.year, '2026');
+        expect(chapter.originalTitle, 'Original');
+        expect(chapter.seasonNumber, 2);
+        expect(chapter.absoluteEpisodeNumber, 28 + n);
+        expect(chapter.seasonEpisodeNumber, n);
+        if (numbers.contains(n)) {
+          final target = await _resolve(fixture, 42, chapter);
+          expect(
+            target!.logicalEpisodeKey,
+            LogicalEpisodeKey('root', 's02e$n'),
+          );
+        } else {
+          expect(chapter.sources, isEmpty);
+        }
+      }
+    });
+  }
+
+  test('S1 excludes a lone S2E07 and combines verified roots', () async {
+    final fixture = await _Fixture.create();
+    await fixture.seedEndpoint('ep-local');
+    for (final root in ['one', 'two']) {
+      await fixture.seedSeries(root, bangumiId: 42);
+      await fixture.seedSource(
+        seriesId: root,
+        episodeKey: 's01e08',
+        providerItemId: root,
+        seasonNumber: 1,
+        episodeNumber: 8,
+        locator: '[$root] Show S01E08 1080p HEVC.mkv',
+      );
+    }
+    await fixture.seedSource(
+      seriesId: 'one',
+      episodeKey: 's02e07',
+      providerItemId: 'wrong',
+      seasonNumber: 2,
+      episodeNumber: 7,
+    );
+    final chapters = await fixture.binding.localChaptersLoader(
+      _subject(42, title: 'Show S1'),
+      [_entry(7, sort: 7), _entry(8, sort: 8)],
+      null,
+    );
+    expect(chapters, hasLength(1));
+    final row = chapters.single;
+    expect(row.chapterKey, streamWorkChapterKey(42, 8));
+    expect(row.sources, hasLength(2));
+    expect(row.sources.map((s) => s.detailLabel).toSet(), hasLength(2));
+    for (var i = 0; i < 2; i++) {
+      final target = await _resolve(fixture, 42, row, sourceIndex: i);
+      expect(
+        target!.logicalEpisodeKey.resolvedSeriesId,
+        target.source.providerItemId,
+      );
+    }
+    expect(
+      await fixture.binding.resolvePlaybackTarget(
+        subjectId: 42,
+        chapterKey: streamWorkChapterKey(42, 7),
+        sourceId: row.sources.first.sourceId,
+      ),
+      isNull,
+    );
+  });
+
+  test(
+    'S2 binding accepts default S1 only until a second season appears',
+    () async {
+      final fixture = await _Fixture.create();
+      await fixture.seedEndpoint('ep-local');
+      await fixture.seedSeries('root', title: 'Show Season 2', bangumiId: 42);
+      final subject = _subject(42, title: 'Show Season 2');
+      for (final season in [1, 2]) {
+        await fixture.seedSource(
+          seriesId: 'root',
+          episodeKey: 's0${season}e01',
+          providerItemId: 'file$season',
+          locator: 'disc$season/ep1.mkv',
+          seasonNumber: season,
+          episodeNumber: 1,
+        );
+        final chapters = await fixture.binding.localChaptersLoader(subject, [
+          _entry(11),
+        ], null);
+        final row = chapters.single;
+        expect(row.sources, hasLength(1));
+        expect(
+          (await _resolve(fixture, 42, row))!.logicalEpisodeKey,
+          LogicalEpisodeKey('root', 's0${season}e01'),
+        );
+      }
+    },
+  );
+
+  test('explicit S1 never appends a lone S2E07', () async {
+    final fixture = await _Fixture.create();
+    await fixture.seedEndpoint('ep-local');
+    await fixture.seedSeries('one', bangumiId: 42);
+    await fixture.seedSource(
+      seriesId: 'one',
+      episodeKey: 's02e07',
+      providerItemId: 'wrong',
+      seasonNumber: 2,
+      episodeNumber: 7,
+    );
+    expect(
+      await fixture.binding.localChaptersLoader(
+        _subject(42, title: 'Show S1'),
+        [_entry(7, sort: 7)],
+        null,
+      ),
+      isEmpty,
     );
   });
 

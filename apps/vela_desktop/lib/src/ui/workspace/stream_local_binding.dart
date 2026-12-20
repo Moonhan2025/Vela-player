@@ -23,32 +23,73 @@ final class StreamLocalPlaybackTarget {
 /// second database and no durable state beyond the caller's repository.
 final class StreamLocalBinding {
   StreamLocalBinding({required WorkspaceLibraryCoordinator workspaceLibrary})
-      : _repositoryResolver = workspaceLibrary.ensureRepository;
+    : _repositoryResolver = workspaceLibrary.ensureRepository;
 
   StreamLocalBinding.repository(LibraryCatalogRepository repository)
-      : _repositoryResolver = (() async => repository);
+    : _repositoryResolver = (() async => repository);
 
   final Future<LibraryCatalogRepository?> Function() _repositoryResolver;
 
   StreamWorkLocalChaptersLoader get localChaptersLoader => _loadLocalChapters;
+
+  // Keep only the catalogue evidence. Binding, overrides and availability
+  // must be read again at playback time.
+  final _catalogs = <int, StreamEpisodeCatalog>{};
 
   Future<List<WorkChapterViewData>> _loadLocalChapters(
     BangumiSubjectCandidate subject,
     List<BangumiEpisodeEntry> catalog,
     Future<void>? abortTrigger,
   ) async {
-    final probe = _LocalAbortProbe(abortTrigger);
-    if (await probe.settled()) return const <WorkChapterViewData>[];
-    final repository = await _repositoryResolver();
-    if (repository == null) return const <WorkChapterViewData>[];
-    final chapters = await repository.readCatalogSnapshot((view) async {
-      if (await probe.settled()) return const <WorkChapterViewData>[];
-      final state = await _readSubjectState(view, subject.id);
-      if (state == null) return const <WorkChapterViewData>[];
-      return _buildLocalChapters(subject, catalog, state);
-    });
-    return await probe.settled() ? const <WorkChapterViewData>[] : chapters;
+    final context = catalog is StreamEpisodeCatalog
+        ? catalog
+        : StreamEpisodeCatalog(catalog, season: streamSubjectSeason(subject));
+    final projection = await _readProjection(
+      subject.id,
+      context,
+      abortTrigger,
+      includeViews: true,
+    );
+    if (projection == null) return const [];
+    _catalogs[subject.id] = context;
+    return projection.chapters;
   }
+
+  Future<_LocalProjection?> _readProjection(
+    int subjectId,
+    StreamEpisodeCatalog catalog,
+    Future<void>? abortTrigger, {
+    bool includeViews = false,
+  }) async {
+    final probe = _LocalAbortProbe(abortTrigger);
+    if (await probe.settled()) return null;
+    final repository = await _repositoryResolver();
+    if (repository == null) return null;
+    final states = await repository.readCatalogSnapshot(
+      (view) => _readSubjectStates(view, subjectId),
+    );
+    if (await probe.settled()) return null;
+    return _buildLocalChapters(
+      subjectId,
+      catalog,
+      states,
+      includeViews: includeViews,
+    );
+  }
+
+  Future<Map<(String, String), StreamLocalPlaybackTarget>> playbackTargets(
+    int subjectId, {
+    StreamEpisodeCatalog? catalog,
+    Future<void>? abortTrigger,
+  }) async {
+    final context = catalog ?? _catalogs[subjectId];
+    if (context == null) return const {};
+    final projection = await _readProjection(subjectId, context, abortTrigger);
+    return projection?.targets ?? const {};
+  }
+
+  int? targetSeason(int subjectId) =>
+      _catalogs[subjectId]?.alignment.targetSeasonNumber;
 
   Future<StreamLocalPlaybackTarget?> resolvePlaybackTarget({
     required int subjectId,
@@ -57,112 +98,38 @@ final class StreamLocalBinding {
     String? routeId,
     Future<void>? abortTrigger,
   }) async {
-    final probe = _LocalAbortProbe(abortTrigger);
-    if (await probe.settled()) return null;
-    final catalogKey = _decodeCatalogChapterKey(chapterKey);
-    final localKey = _decodeLocalChapterKey(chapterKey);
-    if (catalogKey == null && localKey == null) return null;
-    if (catalogKey != null && catalogKey.subjectId != subjectId) return null;
-    if (localKey != null && localKey.subjectId != subjectId) return null;
-    final route = routeId == null ? null : _decodeRouteToken(routeId);
-    if (routeId != null && route == null) return null;
-    if (route != null && route.chapterKey != chapterKey) return null;
-    if (localKey != null &&
-        route != null &&
-        localKey.logicalKey != route.logicalKey) {
+    if (sourceId == null &&
+        routeId == null &&
+        !chapterKey.startsWith('local:')) {
       return null;
     }
-    final expectedLogicalKey = route?.logicalKey ?? localKey?.logicalKey;
-    final decodedSource = sourceId == null ? null : _decodeSourceKey(sourceId);
-    if (sourceId != null && decodedSource == null) return null;
-    if (expectedLogicalKey == null && decodedSource == null) return null;
-
-    final repository = await _repositoryResolver();
-    if (repository == null) return null;
-    final target = await repository.readCatalogSnapshot((view) async {
-      if (await probe.settled()) return null;
-      final state = await _readSubjectState(view, subjectId);
-      if (state == null) return null;
-      if (expectedLogicalKey != null &&
-          (expectedLogicalKey.resolvedSeriesId != state.rootId ||
-              !state.episodesByKey.containsKey(
-                expectedLogicalKey.episodeKey,
-              ))) {
-        return null;
+    final targets = await playbackTargets(
+      subjectId,
+      abortTrigger: abortTrigger,
+    );
+    for (final entry in targets.entries) {
+      if (entry.key.$1 != chapterKey ||
+          (sourceId != null && sourceId != entry.key.$2)) {
+        continue;
       }
-      SourceItemRef? source;
-      if (decodedSource != null) {
-        for (final candidate in state.projectedSources) {
-          if (candidate.key == decodedSource) {
-            source = candidate;
-            break;
-          }
-        }
-        if (source == null) return null;
-      } else {
-        final logicalKey = expectedLogicalKey!;
-        final episode = state.episodesByKey[logicalKey.episodeKey];
-        if (episode == null) return null;
-        final episodeSources =
-            state.sourcesByEpisode[episode.episodeKey] ??
-            const <SourceItemRef>[];
-        final ordered = _orderedEpisodeSources(
-          state,
-          logicalKey,
-          episodeSources,
-        );
-        for (final candidate in ordered) {
-          if (_isUsableSource(state, candidate)) {
-            source = candidate;
-            break;
-          }
-        }
-        if (source == null) return null;
+      if (routeId != null &&
+          routeId !=
+              _encodeRouteToken(
+                chapterKey: chapterKey,
+                logicalKey: entry.value.logicalEpisodeKey,
+              )) {
+        continue;
       }
-      final episodeKey = source.episodeKey;
-      if (episodeKey == null ||
-          !LogicalEpisodeKey.isValid(state.rootId, episodeKey)) {
-        return null;
-      }
-      final currentLogical = LogicalEpisodeKey(state.rootId, episodeKey);
-      if (expectedLogicalKey != null && currentLogical != expectedLogicalKey) {
-        return null;
-      }
-      if (state.engine.resolve(source) != state.rootId) return null;
-      final episode = state.episodesByKey[episodeKey];
-      if (episode == null) return null;
-      if (catalogKey != null) {
-        if (_isSpecialLocalEpisode(episode)) return null;
-        final number = episode.episodeNumber;
-        if (number != null && number > 0) {
-          final peers = state.episodes
-              .where(
-                (e) => !_isSpecialLocalEpisode(e) && e.episodeNumber == number,
-              )
-              .length;
-          if (peers != 1) return null;
-        } else if (number == null) {
-          final features = state.episodes
-              .where(
-                (e) => !_isSpecialLocalEpisode(e) && e.episodeNumber == null,
-              )
-              .length;
-          if (features != 1) return null;
-        } else {
-          return null;
-        }
-      } else if (localKey != null && localKey.logicalKey != currentLogical) {
-        return null;
-      }
-      if (!_isUsableSource(state, source)) return null;
-      return StreamLocalPlaybackTarget(
-        logicalEpisodeKey: currentLogical,
-        source: source,
-      );
-    });
-    return await probe.settled() ? null : target;
+      return entry.value;
+    }
+    return null;
   }
 }
+
+typedef _LocalProjection = ({
+  List<WorkChapterViewData> chapters,
+  Map<(String, String), StreamLocalPlaybackTarget> targets,
+});
 
 final class _LocalAbortProbe {
   _LocalAbortProbe(Future<void>? trigger) : _trigger = trigger {
@@ -192,25 +159,23 @@ final class _SubjectLocalState {
     required this.rootId,
     required this.engine,
     required this.episodes,
-    required this.projectedSources,
     required this.sourcesByEpisode,
     required this.facts,
     required this.endpointsById,
   }) : episodesByKey = <String, LibraryEpisodeRecord>{
-          for (final episode in episodes) episode.episodeKey: episode,
-        };
+         for (final episode in episodes) episode.episodeKey: episode,
+       };
 
   final String rootId;
   final IdentityResolutionEngine engine;
   final List<LibraryEpisodeRecord> episodes;
-  final List<SourceItemRef> projectedSources;
   final Map<String, List<SourceItemRef>> sourcesByEpisode;
   final Map<SourceItemKey, SourceItemFacts> facts;
   final Map<String, MediaSourceEndpoint> endpointsById;
   final Map<String, LibraryEpisodeRecord> episodesByKey;
 }
 
-Future<_SubjectLocalState?> _readSubjectState(
+Future<List<_SubjectLocalState>> _readSubjectStates(
   LibraryCatalogSnapshot view,
   int subjectId,
 ) async {
@@ -245,49 +210,50 @@ Future<_SubjectLocalState?> _readSubjectState(
       matches.add((rootId: entry.key, members: entry.value));
     }
   }
-  if (matches.length != 1) return null;
-
-  final matched = matches.single;
-  final root = matched.rootId;
-  final memberIds = <String>[];
-  final seenIds = <String>{};
-  for (final member in matched.members) {
-    if (seenIds.add(member.canonicalId)) memberIds.add(member.canonicalId);
-  }
-  if (seenIds.add(root)) memberIds.add(root);
-  final rawEpisodes = <LibraryEpisodeRecord>[];
-  for (final id in memberIds) {
-    rawEpisodes.addAll(await view.episodes(id));
-  }
-  final episodes = WorkspaceLibraryCoordinator.projectMergedEpisodes(
-    root,
-    rawEpisodes,
-  );
-  final projectedSources = <SourceItemRef>[
-    for (final source in sourcesByRoot[root] ?? const <SourceItemRef>[])
-      if (source.episodeKey != null &&
-          LogicalEpisodeKey.isValid(root, source.episodeKey!))
-        source,
-  ]..sort(_compareSources);
-  final sourcesByEpisode = <String, List<SourceItemRef>>{};
-  for (final source in projectedSources) {
-    (sourcesByEpisode[source.episodeKey!] ??= <SourceItemRef>[]).add(source);
-  }
-  final facts = await view.factsForKeys(
-    projectedSources.map((source) => source.key),
-  );
+  if (matches.isEmpty) return const [];
   final endpoints = await view.endpoints();
-  return _SubjectLocalState(
-    rootId: root,
-    engine: engine,
-    episodes: episodes,
-    projectedSources: projectedSources,
-    sourcesByEpisode: sourcesByEpisode,
-    facts: facts,
-    endpointsById: <String, MediaSourceEndpoint>{
-      for (final endpoint in endpoints) endpoint.endpointId: endpoint,
-    },
-  );
+  final states = <_SubjectLocalState>[];
+  for (final matched in matches) {
+    final root = matched.rootId;
+    final memberIds = {
+      for (final member in matched.members) member.canonicalId,
+      root,
+    };
+    final rawEpisodes = <LibraryEpisodeRecord>[];
+    for (final id in memberIds) {
+      rawEpisodes.addAll(await view.episodes(id));
+    }
+    final episodes = WorkspaceLibraryCoordinator.projectMergedEpisodes(
+      root,
+      rawEpisodes,
+    );
+    final projectedSources = <SourceItemRef>[
+      for (final source in sourcesByRoot[root] ?? const <SourceItemRef>[])
+        if (source.episodeKey != null &&
+            LogicalEpisodeKey.isValid(root, source.episodeKey!))
+          source,
+    ]..sort(_compareSources);
+    final sourcesByEpisode = <String, List<SourceItemRef>>{};
+    for (final source in projectedSources) {
+      (sourcesByEpisode[source.episodeKey!] ??= <SourceItemRef>[]).add(source);
+    }
+    final facts = await view.factsForKeys(
+      projectedSources.map((source) => source.key),
+    );
+    states.add(
+      _SubjectLocalState(
+        rootId: root,
+        engine: engine,
+        episodes: episodes,
+        sourcesByEpisode: sourcesByEpisode,
+        facts: facts,
+        endpointsById: <String, MediaSourceEndpoint>{
+          for (final endpoint in endpoints) endpoint.endpointId: endpoint,
+        },
+      ),
+    );
+  }
+  return states;
 }
 
 _EffectiveBinding _resolveEffectiveBinding({
@@ -379,95 +345,83 @@ _EffectiveBinding _resolveEffectiveBinding({
   return const _EffectiveBinding();
 }
 
-List<WorkChapterViewData> _buildLocalChapters(
-  BangumiSubjectCandidate subject,
-  List<BangumiEpisodeEntry> catalog,
-  _SubjectLocalState state,
-) {
-  final mainCatalog = <BangumiEpisodeEntry>[];
-  final catalogByNumber = <int, List<BangumiEpisodeEntry>>{};
-  for (final entry in catalog) {
-    if (entry.type != 0) continue;
-    mainCatalog.add(entry);
-    final number = _positiveIntegerSort(entry.rawSort);
-    if (number != null) {
-      (catalogByNumber[number] ??= <BangumiEpisodeEntry>[]).add(entry);
-    }
-  }
-  final localByNumber = <int, List<LibraryEpisodeRecord>>{};
-  final unnumberedFeatures = <LibraryEpisodeRecord>[];
-  for (final episode in state.episodes) {
-    if (_isSpecialLocalEpisode(episode)) continue;
-    final number = episode.episodeNumber;
-    if (number != null && number > 0) {
-      (localByNumber[number] ??= <LibraryEpisodeRecord>[]).add(episode);
-    } else if (number == null) {
-      unnumberedFeatures.add(episode);
-    }
-  }
-
-  final matchedByCatalogId =
-      <int, ({LibraryEpisodeRecord episode, String chapterKey, LogicalEpisodeKey logicalKey})>{};
-  final matchedLocalKeys = <String>{};
-  for (final entry in mainCatalog) {
-    final number = _positiveIntegerSort(entry.rawSort);
-    if (number == null) continue;
-    final catalogGroup = catalogByNumber[number] ?? const <BangumiEpisodeEntry>[];
-    final localGroup = localByNumber[number] ?? const <LibraryEpisodeRecord>[];
-    if (catalogGroup.length != 1 || localGroup.length != 1) continue;
-    final episode = localGroup.single;
-    final logicalKey = LogicalEpisodeKey(state.rootId, episode.episodeKey);
-    final chapterKey = streamWorkChapterKey(subject.id, entry.externalId);
-    matchedByCatalogId[entry.externalId] = (
-      episode: episode,
-      chapterKey: chapterKey,
-      logicalKey: logicalKey,
-    );
-    matchedLocalKeys.add(episode.episodeKey);
-  }
-  if (unnumberedFeatures.length == 1 && mainCatalog.length == 1) {
-    final entry = mainCatalog.single;
-    final episode = unnumberedFeatures.single;
-    if (!matchedByCatalogId.containsKey(entry.externalId) &&
-        !matchedLocalKeys.contains(episode.episodeKey)) {
-      final logicalKey = LogicalEpisodeKey(state.rootId, episode.episodeKey);
-      final chapterKey = streamWorkChapterKey(subject.id, entry.externalId);
-      matchedByCatalogId[entry.externalId] = (
-        episode: episode,
-        chapterKey: chapterKey,
-        logicalKey: logicalKey,
-      );
-      matchedLocalKeys.add(episode.episodeKey);
-    }
-  }
-
+_LocalProjection _buildLocalChapters(
+  int subjectId,
+  StreamEpisodeCatalog catalog,
+  List<_SubjectLocalState> states, {
+  required bool includeViews,
+}) {
+  final byRoot = {for (final state in states) state.rootId: state};
+  final matches = catalog.alignment.match<LogicalEpisodeKey>([
+    for (final state in states)
+      for (final e in state.episodes)
+        if (LogicalEpisodeKey.isValid(state.rootId, e.episodeKey))
+          (
+            episodeKey: LogicalEpisodeKey(state.rootId, e.episodeKey),
+            seasonNumber:
+                e.seasonNumber ??
+                int.tryParse(
+                  RegExp(
+                        r'^s(\d+)e\d+$',
+                        caseSensitive: false,
+                      ).firstMatch(e.episodeKey)?[1] ??
+                      '',
+                ),
+            episodeNumber: e.episodeNumber,
+            isSpecial: _isSpecialLocalEpisode(e),
+          ),
+  ]);
   final chapters = <WorkChapterViewData>[];
-  for (final entry in catalog) {
-    final hit = matchedByCatalogId[entry.externalId];
-    if (hit == null) continue;
-    chapters.add(_chapterView(
-      state: state,
-      episode: hit.episode,
-      chapterKey: hit.chapterKey,
-      logicalKey: hit.logicalKey,
-    ));
+  final targets = <(String, String), StreamLocalPlaybackTarget>{};
+  LibraryEpisodeRecord record(LogicalEpisodeKey key) =>
+      byRoot[key.resolvedSeriesId]!.episodesByKey[key.episodeKey]!;
+
+  void append(String chapterKey, List<LogicalEpisodeKey> keys) {
+    final views = <WorkChapterViewData>[];
+    for (final key in keys) {
+      final state = byRoot[key.resolvedSeriesId]!;
+      final sources = _orderedEpisodeSources(
+        state,
+        key,
+        state.sourcesByEpisode[key.episodeKey] ?? const [],
+      );
+      for (final source in sources) {
+        if (!_isUsableSource(state, source)) continue;
+        targets[(chapterKey, _encodeSourceKey(source.key))] =
+            StreamLocalPlaybackTarget(logicalEpisodeKey: key, source: source);
+      }
+      if (!includeViews) continue;
+      views.add(
+        _chapterView(
+          state: state,
+          episode: record(key),
+          chapterKey: chapterKey,
+          logicalKey: key,
+          sources: sources,
+        ),
+      );
+    }
+    if (!includeViews) return;
+    final preferred =
+        views.where((v) => v.preferredSourceId != null).firstOrNull ??
+        views.first;
+    chapters.add(
+      preferred.copyWith(sources: views.expand((v) => v.sources).toList()),
+    );
   }
-  final extras = <LibraryEpisodeRecord>[
-    for (final episode in state.episodes)
-      if (!matchedLocalKeys.contains(episode.episodeKey) &&
-          LogicalEpisodeKey.isValid(state.rootId, episode.episodeKey))
-        episode,
-  ]..sort(_compareLocalExtras);
-  for (final episode in extras) {
-    final logicalKey = LogicalEpisodeKey(state.rootId, episode.episodeKey);
-    chapters.add(_chapterView(
-      state: state,
-      episode: episode,
-      chapterKey: _encodeLocalChapterKey(subject.id, logicalKey),
-      logicalKey: logicalKey,
-    ));
+
+  for (final row in catalog) {
+    final keys = matches.byExternalId[row.externalId];
+    if (keys != null) {
+      append(streamWorkChapterKey(subjectId, row.externalId), keys);
+    }
   }
-  return chapters;
+  final extras = matches.extras.toList()
+    ..sort((a, b) => _compareLocalExtras(record(a), record(b)));
+  for (final key in extras) {
+    append(_encodeLocalChapterKey(subjectId, key), [key]);
+  }
+  return (chapters: chapters, targets: targets);
 }
 
 WorkChapterViewData _chapterView({
@@ -475,16 +429,15 @@ WorkChapterViewData _chapterView({
   required LibraryEpisodeRecord episode,
   required String chapterKey,
   required LogicalEpisodeKey logicalKey,
+  required List<SourceItemRef> sources,
 }) {
-  final logical = LogicalEpisodeKey(state.rootId, episode.episodeKey);
-  final episodeSources =
-      state.sourcesByEpisode[episode.episodeKey] ?? const <SourceItemRef>[];
-  final sourceViews = _sourceViews(
-    state: state,
-    logicalKey: logical,
+  final route = _encodeRouteToken(
     chapterKey: chapterKey,
-    episodeSources: episodeSources,
+    logicalKey: logicalKey,
   );
+  final sourceViews = [
+    for (final source in sources) _sourceView(state, source, route),
+  ];
   WorkPlaySourceViewData? preferred;
   for (final view in sourceViews) {
     if (view.availability == SourceItemAvailability.available &&
@@ -499,9 +452,11 @@ WorkChapterViewData _chapterView({
     chapterKey: chapterKey,
     title: title.isNotEmpty ? title : (special ? '特典' : '正片'),
     episodeNumber: episode.episodeNumber,
+    seasonNumber: episode.seasonNumber,
     kind: special ? WorkChapterKind.special : WorkChapterKind.main,
-    durationLabel:
-        episode.durationMs > 0 ? formatWorkTime(episode.durationMs) : null,
+    durationLabel: episode.durationMs > 0
+        ? formatWorkTime(episode.durationMs)
+        : null,
     progress: episode.durationMs > 0 && episode.lastPositionMs > 0
         ? (episode.lastPositionMs / episode.durationMs).clamp(0.0, 1.0)
         : null,
@@ -513,23 +468,6 @@ WorkChapterViewData _chapterView({
         : preferred.routes.first.routeId,
     sources: sourceViews,
   );
-}
-
-List<WorkPlaySourceViewData> _sourceViews({
-  required _SubjectLocalState state,
-  required LogicalEpisodeKey logicalKey,
-  required String chapterKey,
-  required List<SourceItemRef> episodeSources,
-}) {
-  if (episodeSources.isEmpty) return const <WorkPlaySourceViewData>[];
-  final ordered = _orderedEpisodeSources(state, logicalKey, episodeSources);
-  final routeToken = _encodeRouteToken(
-    chapterKey: chapterKey,
-    logicalKey: logicalKey,
-  );
-  return <WorkPlaySourceViewData>[
-    for (final source in ordered) _sourceView(state, source, routeToken),
-  ];
 }
 
 WorkPlaySourceViewData _sourceView(
@@ -550,8 +488,20 @@ WorkPlaySourceViewData _sourceView(
   final displayName = endpointName.isNotEmpty
       ? endpointName
       : (isLocal ? '本地文件' : '媒体来源');
-  final detail = _detailLabel(fact);
-  final available = availability == SourceItemAvailability.available;
+  final claims = isLocal && source.locator != null
+      ? MediaTitleSanitizer.parseFilename(source.locator!)
+      : null;
+  final group = RegExp(r'^\[([^\[\]/\:]{1,32})\]')
+      .firstMatch(claims?.rawFileName ?? '')?[1];
+  final labels = <String>{
+    ?group,
+    ?claims?.claimedResolution,
+    ?claims?.claimedVideoCodec,
+    ?claims?.claimedBitDepth,
+    ?_detailLabel(fact),
+  };
+  final detail = labels.isEmpty ? null : labels.join(' \u00b7 ');
+  final available = _isUsableSource(state, source);
   return WorkPlaySourceViewData(
     sourceId: _encodeSourceKey(source.key),
     displayName: displayName,
@@ -561,7 +511,7 @@ WorkPlaySourceViewData _sourceView(
     routes: <WorkPlayRouteViewData>[
       WorkPlayRouteViewData(
         routeId: routeToken,
-        label: isLocal ? '本地文件' : displayName,
+        label: isLocal ? detail ?? '本地文件' : displayName,
         detailLabel: detail,
         available: available,
       ),
@@ -606,16 +556,11 @@ bool _isSpecialLocalEpisode(LibraryEpisodeRecord episode) {
   return key.startsWith('sp_') || key.startsWith('sp-');
 }
 
-int? _positiveIntegerSort(num rawSort) {
-  if (!rawSort.isFinite || rawSort <= 0) return null;
-  if (rawSort != rawSort.truncate()) return null;
-  final value = rawSort.toInt();
-  return value > 0 ? value : null;
-}
-
 int _compareSources(SourceItemRef a, SourceItemRef b) {
   final endpoint = a.endpointId.compareTo(b.endpointId);
-  return endpoint != 0 ? endpoint : a.providerItemId.compareTo(b.providerItemId);
+  return endpoint != 0
+      ? endpoint
+      : a.providerItemId.compareTo(b.providerItemId);
 }
 
 int _compareLocalExtras(LibraryEpisodeRecord a, LibraryEpisodeRecord b) {
@@ -659,27 +604,6 @@ String _encodeSourceKey(SourceItemKey key) {
   return 'ls:${base64Url.encode(utf8.encode(payload)).replaceAll('=', '')}';
 }
 
-SourceItemKey? _decodeSourceKey(String? token) {
-  if (token == null || !token.startsWith('ls:')) return null;
-  try {
-    final raw = jsonDecode(
-      utf8.decode(base64Url.decode(_padBase64(token.substring(3)))),
-    );
-    if (raw is! List<Object?> ||
-        raw.length != 2 ||
-        raw[0] is! String ||
-        raw[1] is! String) {
-      return null;
-    }
-    final endpoint = (raw[0] as String).trim();
-    final provider = (raw[1] as String).trim();
-    if (endpoint.isEmpty || provider.isEmpty) return null;
-    return (endpointId: endpoint, providerItemId: provider);
-  } catch (_) {
-    return null;
-  }
-}
-
 String _encodeRouteToken({
   required String chapterKey,
   required LogicalEpisodeKey logicalKey,
@@ -692,33 +616,6 @@ String _encodeRouteToken({
   return 'lr:${base64Url.encode(utf8.encode(payload)).replaceAll('=', '')}';
 }
 
-({String chapterKey, LogicalEpisodeKey logicalKey})? _decodeRouteToken(
-  String? token,
-) {
-  if (token == null || !token.startsWith('lr:')) return null;
-  try {
-    final raw = jsonDecode(
-      utf8.decode(base64Url.decode(_padBase64(token.substring(3)))),
-    );
-    if (raw is! Map<Object?, Object?>) return null;
-    final chapterKey = raw['c'];
-    final rootId = raw['r'];
-    final episodeKey = raw['e'];
-    if (chapterKey is! String ||
-        rootId is! String ||
-        episodeKey is! String ||
-        !LogicalEpisodeKey.isValid(rootId, episodeKey)) {
-      return null;
-    }
-    return (
-      chapterKey: chapterKey,
-      logicalKey: LogicalEpisodeKey(rootId, episodeKey),
-    );
-  } catch (_) {
-    return null;
-  }
-}
-
 String _encodeLocalChapterKey(int subjectId, LogicalEpisodeKey logicalKey) {
   final payload = jsonEncode(<String>[
     logicalKey.resolvedSeriesId,
@@ -726,50 +623,4 @@ String _encodeLocalChapterKey(int subjectId, LogicalEpisodeKey logicalKey) {
   ]);
   final token = base64Url.encode(utf8.encode(payload)).replaceAll('=', '');
   return 'local:$subjectId:$token';
-}
-
-({int subjectId, LogicalEpisodeKey logicalKey})? _decodeLocalChapterKey(
-  String chapterKey,
-) {
-  final parts = chapterKey.split(':');
-  if (parts.length != 3 || parts[0] != 'local') return null;
-  final subjectId = int.tryParse(parts[1]);
-  if (subjectId == null || subjectId <= 0) return null;
-  try {
-    final raw = jsonDecode(
-      utf8.decode(base64Url.decode(_padBase64(parts[2]))),
-    );
-    if (raw is! List<Object?> ||
-        raw.length != 2 ||
-        raw[0] is! String ||
-        raw[1] is! String ||
-        !LogicalEpisodeKey.isValid(raw[0] as String, raw[1] as String)) {
-      return null;
-    }
-    return (
-      subjectId: subjectId,
-      logicalKey: LogicalEpisodeKey(raw[0] as String, raw[1] as String),
-    );
-  } catch (_) {
-    return null;
-  }
-}
-
-({int subjectId, int episodeId})? _decodeCatalogChapterKey(String chapterKey) {
-  final match = RegExp(r'^bangumi:(\d+):ep:(\d+)$').firstMatch(chapterKey);
-  if (match == null) return null;
-  final subjectId = int.tryParse(match.group(1)!);
-  final episodeId = int.tryParse(match.group(2)!);
-  if (subjectId == null ||
-      subjectId <= 0 ||
-      episodeId == null ||
-      episodeId <= 0) {
-    return null;
-  }
-  return (subjectId: subjectId, episodeId: episodeId);
-}
-
-String _padBase64(String value) {
-  final remainder = value.length % 4;
-  return remainder == 0 ? value : value.padRight(value.length + 4 - remainder, '=');
 }

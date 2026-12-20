@@ -1,7 +1,10 @@
+import 'dart:collection';
+
 import 'package:vela_core/vela_core.dart';
 
 import '../../media/bangumi_search_client.dart';
 import 'stream_discovery_view.dart';
+import 'stream_workspace/episodes.dart' show parseStreamSeasonText;
 import 'work_detail_view.dart';
 
 /// Stateless binding helpers between F1 (`BangumiDiscoveryStore`), F2
@@ -11,6 +14,48 @@ String streamWorkSeasonKey(int subjectId) => 'bangumi:$subjectId:season';
 
 String streamWorkChapterKey(int subjectId, int episodeId) =>
     'bangumi:$subjectId:ep:$episodeId';
+
+int? streamSubjectSeason(BangumiSubjectCandidate subject, [BangumiSubjectDetail? detail]) {
+  final primary = [subject.name, subject.nameCn, ?detail?.name, ?detail?.nameCn];
+  for (final titles in [primary, [...subject.aliases, ...?detail?.aliases]]) {
+    final hints = titles
+        .map((title) => MediaTitleSanitizer.extractSeasonHint(title) ?? parseStreamSeasonText(title))
+        .whereType<int>()
+        .where((n) => n > 0)
+        .toSet();
+    if (hints.isNotEmpty) return hints.length == 1 ? hints.single : null;
+  }
+  return null;
+}
+
+String? streamSubjectYear(BangumiSubjectDetail? detail) =>
+    RegExp(r'^([1-9]\d{3})(?:-|$)').firstMatch(detail?.date.trim() ?? '')?.group(1);
+
+/// Carries completeness through the existing list-based loader contract.
+/// A bare list has no page evidence and only allows direct matches.
+final class StreamEpisodeCatalog extends UnmodifiableListView<BangumiEpisodeEntry> {
+  StreamEpisodeCatalog(List<BangumiEpisodeEntry> episodes, {
+    required int? season,
+    bool complete = false,
+  }) : alignment = EpisodeAlignment(
+    catalog: episodes.map((e) => (externalEpisodeId: e.externalId, rawSort: e.rawSort, kind: e.type)),
+    isCatalogComplete: complete,
+    targetSeasonNumber: season,
+  ), super(List<BangumiEpisodeEntry>.unmodifiable(episodes));
+
+  factory StreamEpisodeCatalog.fromCatalog(BangumiEpisodeCatalog? catalog, {
+    required int subjectId, required int? season,
+  }) {
+    final valid = catalog != null && catalog.subjectId == subjectId;
+    return StreamEpisodeCatalog(valid ? catalog.episodes : const [],
+      season: season,
+      complete: valid && catalog.isComplete && catalog.issue == null &&
+          (catalog.expectedTotal == null || catalog.expectedTotal == catalog.episodes.length),
+    );
+  }
+
+  final EpisodeAlignment alignment;
+}
 
 typedef StreamWorkLocalChaptersLoader = Future<List<WorkChapterViewData>> Function(
   BangumiSubjectCandidate subject,
@@ -250,6 +295,7 @@ Future<WorkDetailViewModel> loadStreamWorkDetail({
   String? subtitle,
   List<String> metadata = const <String>[],
   Future<void>? abortTrigger,
+  BangumiSubjectDetail? subjectDetail,
   StreamWorkLocalChaptersLoader? localChaptersLoader,
   StreamWorkSourcesLoader? sourcesLoader,
   StreamWorkResumeLoader? resumeLoader,
@@ -274,9 +320,12 @@ Future<WorkDetailViewModel> loadStreamWorkDetail({
   final catalog = refresh?.status == BangumiFetchStatus.complete
       ? (attemptedCatalog ?? cachedCatalog)
       : (cachedCatalog ?? attemptedCatalog);
-  final episodes = List<BangumiEpisodeEntry>.unmodifiable(
-    catalog?.episodes ?? const <BangumiEpisodeEntry>[],
-  );
+  final detail = subjectDetail?.subjectId == subject.id ? subjectDetail : null;
+  final episodes = StreamEpisodeCatalog.fromCatalog(catalog,
+    subjectId: subject.id, season: streamSubjectSeason(subject, detail));
+  final alignment = episodes.alignment;
+  final original = (detail?.name.trim().isNotEmpty ?? false)
+      ? detail!.name.trim() : subject.name.trim();
   String? failure;
   if (cancelled) {
     failure = '已取消加载';
@@ -295,32 +344,25 @@ Future<WorkDetailViewModel> loadStreamWorkDetail({
   if (!cancelled && localChaptersLoader != null) {
     try {
       final loaded = await localChaptersLoader(subject, episodes, abortTrigger);
-      localChapters = List<WorkChapterViewData>.unmodifiable(loaded);
+      final season = alignment.targetSeasonNumber;
+      localChapters = List<WorkChapterViewData>.unmodifiable(
+        loaded.where((row) => season == null || row.seasonNumber == null || row.seasonNumber == season),
+      );
     } catch (_) {
       failure ??= '部分本地数据加载失败';
     }
   }
 
+  final year = streamSubjectYear(detail);
   final localByKey = <String, WorkChapterViewData>{};
   for (final chapter in localChapters) {
     localByKey.putIfAbsent(chapter.chapterKey, () => chapter);
   }
   final chapters = <WorkChapterViewData>[];
   final catalogKeys = <String>{};
-  final mainEpisodes = <BangumiEpisodeEntry>[
-    for (final entry in episodes)
-      if (entry.type == 0) entry,
-  ]..sort((a, b) {
-      final bySort = a.rawSort.compareTo(b.rawSort);
-      return bySort != 0 ? bySort : a.externalId.compareTo(b.externalId);
-    });
-  final seasonEpisodeOrdinals = <int, int>{
-    for (var index = 0; index < mainEpisodes.length; index++)
-      mainEpisodes[index].externalId: index + 1,
-  };
   for (final entry in episodes) {
     final key = streamWorkChapterKey(subject.id, entry.externalId);
-    catalogKeys.add(key);
+    if (!catalogKeys.add(key)) continue;
     final local = localByKey[key];
     var sources = local?.sources ?? const <WorkPlaySourceViewData>[];
     if (!cancelled && sourcesLoader != null) {
@@ -337,7 +379,9 @@ Future<WorkDetailViewModel> loadStreamWorkDetail({
       entry: entry,
       local: local,
       sources: List<WorkPlaySourceViewData>.unmodifiable(sources),
-      seasonEpisodeNumber: seasonEpisodeOrdinals[entry.externalId],
+      alignment: alignment,
+      year: year,
+      originalTitle: original.isEmpty ? null : original,
     ));
   }
   final emittedKeys = <String>{...catalogKeys};
@@ -401,7 +445,9 @@ WorkChapterViewData _mergeCatalogChapter({
   required BangumiEpisodeEntry entry,
   required WorkChapterViewData? local,
   required List<WorkPlaySourceViewData> sources,
-  int? seasonEpisodeNumber,
+  required EpisodeAlignment alignment,
+  required String? year,
+  required String? originalTitle,
 }) {
   final catalogTitle = entry.title.trim();
   final localTitle = local?.title.trim() ?? '';
@@ -412,7 +458,14 @@ WorkChapterViewData _mergeCatalogChapter({
     chapterKey: chapterKey,
     title: title,
     episodeNumber: _strictEpisodeNumber(entry.rawSort),
-    seasonEpisodeNumber: seasonEpisodeNumber,
+    catalogComplete: alignment.catalogComplete,
+    year: year,
+    originalTitle: originalTitle,
+    seasonNumber: alignment.targetSeasonNumber,
+    absoluteEpisodeNumber: alignment.absoluteEpisodeNumbers[entry.externalId],
+    seasonEpisodeNumber: alignment.seasonEpisodeNumbers[entry.externalId],
+    stillUrl: local?.stillUrl,
+    thumbnailFile: local?.thumbnailFile,
     kind: entry.type == 0 ? WorkChapterKind.main : WorkChapterKind.special,
     durationLabel: local?.durationLabel,
     progress: local?.progress,

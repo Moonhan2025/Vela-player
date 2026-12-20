@@ -364,7 +364,7 @@ abstract class WorkChaptersState extends WorkHeroState {
                           ],
                         ],
                       ),
-                      if (fallback && chapter.sources.isNotEmpty)
+                      if (chapter.sources.isNotEmpty)
                         Text(
                           sourceSummary(chapter),
                           key: ValueKey<String>(
