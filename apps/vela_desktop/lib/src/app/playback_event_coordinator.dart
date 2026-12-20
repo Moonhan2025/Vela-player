@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
@@ -19,6 +20,7 @@ import 'system_watch_aids_coordinator.dart';
 import 'chapter_coordinator.dart';
 import 'playback_stage_coordinator.dart';
 import 'track_presentation_coordinator.dart';
+import '../ui/vela_toast.dart';
 
 /// An immutable capture for a single backend sample. Synchronous listeners
 /// can start a new transaction before the sample has finished dispatching.
@@ -85,6 +87,20 @@ class PlaybackEventCoordinator {
 
   PlaybackState _playbackState = const PlaybackState();
   bool _completionLatched = false;
+  bool _outputConfirmed = false;
+  bool _hasObservedPosition = false;
+  Duration _lastObservedPosition = Duration.zero;
+  Duration _knownDuration = Duration.zero;
+  bool _seekDiscontinuity = false;
+  Duration? _tailAnchor;
+  bool _trustedTailProgress = false;
+  int? _admissionGeneration;
+  String? _admissionUri;
+  int? _acceptedNaturalEofGeneration;
+  String? _acceptedNaturalEofUri;
+  int? _onlineFailedGeneration;
+  String? _onlineFailedUri;
+  String? _lastRejectionNoticeKey;
   PlaybackTelemetry _telemetry = const PlaybackTelemetry();
   // Monotonic phase-locked clock for silky 120Hz+ danmaku interpolation.
   final Stopwatch _playbackStopwatch = Stopwatch()..start();
@@ -98,6 +114,20 @@ class PlaybackEventCoordinator {
 
   void resetCompletion() {
     _completionLatched = false;
+    _outputConfirmed = false;
+    _hasObservedPosition = false;
+    _lastObservedPosition = Duration.zero;
+    _knownDuration = Duration.zero;
+    _seekDiscontinuity = false;
+    _tailAnchor = null;
+    _trustedTailProgress = false;
+    _admissionGeneration = null;
+    _admissionUri = null;
+    _acceptedNaturalEofGeneration = null;
+    _acceptedNaturalEofUri = null;
+    _onlineFailedGeneration = null;
+    _onlineFailedUri = null;
+    _lastRejectionNoticeKey = null;
   }
 
   void publish(PlaybackState state) {
@@ -108,12 +138,209 @@ class PlaybackEventCoordinator {
   }
 
   void syncClock(Duration position, {double? rate, bool reset = false}) {
+    if (!reset && rate == null) {
+      _seekDiscontinuity = true;
+      _tailAnchor = null;
+      _trustedTailProgress = false;
+      if (_hasObservedPosition) {
+        _lastObservedPosition = position;
+      }
+    }
     _clockPll.hardSync(
       position: reset ? Duration.zero : _clampClockPosition(position),
       monotonicElapsedUs: _playbackStopwatch.elapsedMicroseconds,
       rate: rate ?? _playbackState.rate,
       isPlaying: !reset && _playbackState.isPlaying,
       duration: reset ? Duration.zero : _playbackState.duration,
+    );
+  }
+
+  bool _isOnlineStreamSession() {
+    final current = playbackQueueCoordinator.localQueueSnapshot().current;
+    return current?.item.kind == MediaSourceKind.communityExtension;
+  }
+
+  bool _matchesSessionKey(
+    int? generation,
+    String? uri,
+    int sessionGeneration,
+    String? sessionUri,
+  ) =>
+      generation == sessionGeneration &&
+      uri != null &&
+      sessionUri != null &&
+      uri == sessionUri;
+
+  void _ensureAdmissionKey(int generation, String uri) {
+    if (_admissionGeneration == generation && _admissionUri == uri) return;
+    _admissionGeneration = generation;
+    _admissionUri = uri;
+    _outputConfirmed = false;
+    _hasObservedPosition = false;
+    _lastObservedPosition = Duration.zero;
+    _knownDuration = Duration.zero;
+    _seekDiscontinuity = false;
+    _tailAnchor = null;
+    _trustedTailProgress = false;
+  }
+
+  Duration _tailWindow(Duration duration) {
+    final rawMs = (duration.inMilliseconds * 0.02).round();
+    final boundedMs = rawMs < 2000 ? 2000 : (rawMs > 30000 ? 30000 : rawMs);
+    return Duration(milliseconds: boundedMs);
+  }
+
+  Duration _maxTrustedJump(Duration duration) {
+    final rawMs = (duration.inMilliseconds * 0.05).round();
+    final boundedMs = rawMs < 5000 ? 5000 : (rawMs > 60000 ? 60000 : rawMs);
+    return Duration(milliseconds: boundedMs);
+  }
+
+  bool _durationCompatible(Duration duration, Duration known) {
+    if (known <= Duration.zero) return true;
+    final difference = (duration - known).abs();
+    final toleranceMs = math.max(2000, (known.inMilliseconds * 0.02).round());
+    return difference.inMilliseconds <= toleranceMs;
+  }
+
+  Duration _tailEofTolerance(Duration duration) {
+    final onePercentMs = (duration.inMilliseconds / 100).ceil();
+    final boundedMs = math.min(1000, math.max(500, onePercentMs));
+    return Duration(milliseconds: boundedMs);
+  }
+
+  bool _hasVideoOutputEvidence(PlaybackState state) =>
+      state.tracks.any((track) => track.type == TrackType.video) ||
+      (_telemetry.outputWidth > 0 && _telemetry.outputHeight > 0);
+
+  void _observePlaybackEvidence(
+    BackendSessionSnapshot session,
+    PlaybackState state, {
+    required bool matches,
+  }) {
+    if (!matches || state.currentUri == null) return;
+    _ensureAdmissionKey(session.generation, state.currentUri!);
+    if (state.duration > Duration.zero) {
+      _knownDuration = state.duration;
+    }
+    final duration =
+        state.duration > Duration.zero ? state.duration : _knownDuration;
+    final previous = _lastObservedPosition;
+    final hadPrevious = _hasObservedPosition;
+    if (state.isPlaying) {
+      if (hadPrevious) {
+        final delta = state.position - previous;
+        if (delta < -const Duration(milliseconds: 500) ||
+            delta > _maxTrustedJump(duration)) {
+          _seekDiscontinuity = true;
+          _tailAnchor = null;
+          _trustedTailProgress = false;
+        }
+      }
+      if (duration > Duration.zero &&
+          state.position >= Duration.zero &&
+          state.position < duration) {
+        final tailStart = duration - _tailWindow(duration);
+        if (state.position >= tailStart) {
+          final anchor = _tailAnchor;
+          if (anchor == null) {
+            _tailAnchor = state.position;
+          } else if (state.position > anchor) {
+            _trustedTailProgress = true;
+            _tailAnchor = state.position;
+          } else if (state.position < anchor) {
+            _tailAnchor = state.position;
+          }
+        } else {
+          _tailAnchor = null;
+          _trustedTailProgress = false;
+        }
+      }
+      if (_hasVideoOutputEvidence(state) && state.position > previous) {
+        _outputConfirmed = true;
+      }
+    }
+    _lastObservedPosition = state.position;
+    _hasObservedPosition = true;
+  }
+
+  ({bool admitted, String message}) _admitOnlineCompletion(
+    BackendSessionSnapshot session,
+    PlaybackState state, {
+    required bool current,
+    required bool matches,
+    required String? stateUri,
+  }) {
+    if (!current ||
+        !matches ||
+        !session.open ||
+        session.generation == 0 ||
+        stateUri == null ||
+        stateUri != session.uri) {
+      return (
+        admitted: false,
+        message: '当前播放会话已失效，已忽略过期的结束信号',
+      );
+    }
+    final rawError = state.errorMessage?.trim();
+    if (rawError != null && rawError.isNotEmpty) {
+      return (
+        admitted: false,
+        message: '播放被中断或读取不完整，已保留当前进度',
+      );
+    }
+    if (state.duration <= Duration.zero) {
+      return (
+        admitted: false,
+        message: '无法确认视频完整时长，已保留当前进度',
+      );
+    }
+    if (_knownDuration > Duration.zero &&
+        !_durationCompatible(state.duration, _knownDuration)) {
+      return (
+        admitted: false,
+        message: '视频时长信息异常，已保留当前进度',
+      );
+    }
+    if (!_outputConfirmed) {
+      return (
+        admitted: false,
+        message: '尚未确认在线视频有效输出，已保留当前进度',
+      );
+    }
+    if (state.position < state.duration - _tailEofTolerance(state.duration)) {
+      return (
+        admitted: false,
+        message: '尚未播放到可信尾段，已保留当前进度',
+      );
+    }
+    if (_seekDiscontinuity && !_trustedTailProgress) {
+      return (
+        admitted: false,
+        message: '跳转后尚未确认可靠尾段进展，已保留当前进度',
+      );
+    }
+    return (admitted: true, message: '');
+  }
+
+  void _markOnlineFailed(int generation, String uri) {
+    _onlineFailedGeneration = generation;
+    _onlineFailedUri = uri;
+  }
+
+  void _notifyOnlineRejectionOnce(
+    int generation,
+    String uri,
+    String message,
+  ) {
+    final key = '$generation|$uri';
+    if (_lastRejectionNoticeKey == key) return;
+    _lastRejectionNoticeKey = key;
+    policy.pushToast(
+      '在线播放未正常结束',
+      subtitle: message,
+      kind: VelaToastKind.warning,
+      duration: const Duration(seconds: 5),
     );
   }
 
@@ -203,22 +430,90 @@ class PlaybackEventCoordinator {
             (state.status == PlaybackStatus.completed && (!matches || !session.open))) {
           return;
         }
+        final stateUri = state.currentUri ?? session.uri;
+        final online = matches && _isOnlineStreamSession();
+        if (online &&
+            stateUri != null &&
+            (_matchesSessionKey(
+                  _acceptedNaturalEofGeneration,
+                  _acceptedNaturalEofUri,
+                  session.generation,
+                  stateUri,
+                ) ||
+                _matchesSessionKey(
+                  _onlineFailedGeneration,
+                  _onlineFailedUri,
+                  session.generation,
+                  stateUri,
+                ))) {
+          return;
+        }
+        if (matches && state.currentUri != null) {
+          _ensureAdmissionKey(session.generation, state.currentUri!);
+          if (state.status != PlaybackStatus.completed &&
+              state.status != PlaybackStatus.error &&
+              state.status != PlaybackStatus.idle) {
+            _observePlaybackEvidence(session, state, matches: matches);
+          }
+        }
+        if (online && state.status == PlaybackStatus.error && stateUri != null) {
+          _markOnlineFailed(session.generation, stateUri);
+        }
+
         // media_kit emits completed=true, then buffering=false; the backend
         // maps that trailing event to paused and would erase the end state.
-        // Latch completed until a new open/play/idle/error transition.
+        // Latch completed until a new open/play/idle/error transition, except
+        // online completions must pass unified natural-EOF admission first.
+        PlaybackState effectiveState;
         if (state.status == PlaybackStatus.completed) {
-          _completionLatched = true;
-        } else if (state.status == PlaybackStatus.opening ||
-            state.status == PlaybackStatus.idle ||
-            state.status == PlaybackStatus.playing ||
-            state.status == PlaybackStatus.error) {
-          _completionLatched = false;
+          if (online) {
+            final fresh = readSession();
+            final stillCurrent =
+                fresh.generation == session.generation &&
+                fresh.openingGeneration == fresh.generation &&
+                fresh.open;
+            final admission = _admitOnlineCompletion(
+              session,
+              state,
+              current: current && stillCurrent,
+              matches: matches,
+              stateUri: stateUri,
+            );
+            if (!admission.admitted) {
+              _markOnlineFailed(session.generation, stateUri ?? '');
+              _completionLatched = false;
+              effectiveState = state.copyWith(
+                status: PlaybackStatus.error,
+                errorMessage: admission.message,
+              );
+              _notifyOnlineRejectionOnce(
+                session.generation,
+                stateUri ?? '',
+                admission.message,
+              );
+            } else {
+              _acceptedNaturalEofGeneration = session.generation;
+              _acceptedNaturalEofUri = stateUri;
+              _completionLatched = true;
+              effectiveState = state;
+            }
+          } else {
+            _completionLatched = true;
+            effectiveState = state;
+          }
+        } else {
+          if (state.status == PlaybackStatus.opening ||
+              state.status == PlaybackStatus.idle ||
+              state.status == PlaybackStatus.playing ||
+              state.status == PlaybackStatus.error) {
+            _completionLatched = false;
+          }
+          effectiveState =
+              _completionLatched && state.status != PlaybackStatus.completed
+                  ? state.copyWith(status: PlaybackStatus.completed)
+                  : state;
         }
         final prev = _playbackState;
-        final effectiveState =
-            _completionLatched && state.status != PlaybackStatus.completed
-                ? state.copyWith(status: PlaybackStatus.completed)
-                : state;
         _playbackState = effectiveState;
         if (prev.status != effectiveState.status ||
             prev.currentUri != effectiveState.currentUri ||
@@ -232,7 +527,7 @@ class PlaybackEventCoordinator {
         if (effectiveState.isPlaying && !prev.isPlaying) stage.pauseIfMinimized();
         _playbackPositionNotifier.value = effectiveState;
         if (_disposed || readSession().generation != session.generation) return;
-        if (matches) onOpeningSample(session.generation, state);
+        if (matches) onOpeningSample(session.generation, effectiveState);
         if (_disposed || readSession().generation != session.generation) return;
         if (matches ||
             (current &&
@@ -256,8 +551,8 @@ class PlaybackEventCoordinator {
           );
         }
         if (session.open && current) {
-          if (state.status == PlaybackStatus.idle ||
-              state.status == PlaybackStatus.error) {
+          if (effectiveState.status == PlaybackStatus.idle ||
+              effectiveState.status == PlaybackStatus.error) {
             policy.cancelHoldCompare();
             chapters.reset();
           } else if (matches && clockChanged) {
@@ -297,6 +592,13 @@ class PlaybackEventCoordinator {
       playerBackend.telemetryStream.listen((t) {
         if (_disposed) return;
         _telemetry = t;
+        if (t.outputWidth > 0 &&
+            t.outputHeight > 0 &&
+            _admissionGeneration != null &&
+            (_playbackState.isPlaying ||
+                _playbackState.status == PlaybackStatus.paused)) {
+          _outputConfirmed = true;
+        }
         final drops = (t.frameDropCount, t.decoderFrameDropCount);
         if (_lastDrops == null || (_lastDrops != drops && _sinceSample.elapsedMilliseconds >= 2000)) {
           SessionEvents.sample(t);

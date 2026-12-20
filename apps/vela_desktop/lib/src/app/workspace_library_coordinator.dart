@@ -54,6 +54,18 @@ final class EpisodePlaybackPlan {
   final SeriesPreference? preference;
 }
 
+final class LegacyLocalResumeProof {
+  const LegacyLocalResumeProof({
+    required this.sourceKey,
+    this.positionMs,
+    this.at,
+  });
+
+  final SourceItemKey sourceKey;
+  final int? positionMs;
+  final DateTime? at;
+}
+
 @immutable
 final class WorkspaceScanSummary {
   const WorkspaceScanSummary({
@@ -596,6 +608,71 @@ class WorkspaceLibraryCoordinator {
     return repo.readCatalogSnapshot(
       (view) => view.sourcesForEpisode(seriesCanonicalId, episodeKey),
     );
+  }
+
+  /// Read-only proof for strict local/private resume: only a previously
+  /// recorded source digest, an explicit preferred source, or a unique
+  /// local/private source can supply a legacy bookmark. Ambiguous multi-source
+  /// chapters without source proof intentionally return null.
+  Future<LegacyLocalResumeProof?> resolveLegacyLocalResumeSource(
+    LogicalEpisodeKey episode, {
+    SourceItemRef? preferredSource,
+    bool preferPreferredSource = false,
+  }) async {
+    final repo = await ensureRepository();
+    if (repo == null) return null;
+    await loadRecentOpens();
+    return repo.readCatalogSnapshot((view) async {
+      final overrides = await view.overrides();
+      final engine = IdentityResolutionEngine(overrides);
+      final resolvedId = engine.resolveSeries(episode.resolvedSeriesId);
+      if (!LogicalEpisodeKey.isValid(resolvedId, episode.episodeKey)) {
+        return null;
+      }
+      final key = LogicalEpisodeKey(resolvedId, episode.episodeKey);
+      final episodes = await _loadProjectedEpisodes(view, engine, resolvedId);
+      final episodeRow = episodes
+          .where((row) => row.episodeKey == episode.episodeKey)
+          .firstOrNull;
+      final sources = (await view.sourcesForEpisode(
+        resolvedId,
+        episode.episodeKey,
+      )).where((source) =>
+          source.kind == MediaSourceKind.localFile ||
+          source.kind == MediaSourceKind.privateCloud).toList(growable: false);
+      if (sources.isEmpty) return null;
+      SourceItemKey? sourceKey;
+      if (preferPreferredSource &&
+          preferredSource != null &&
+          (preferredSource.kind == MediaSourceKind.localFile ||
+              preferredSource.kind == MediaSourceKind.privateCloud) &&
+          sources.any((source) => source.key == preferredSource.key)) {
+        sourceKey = preferredSource.key;
+      }
+      final openedSource = _opened[_openKey(key)]?.source;
+      if (sourceKey == null && openedSource != null) {
+        sourceKey = sources
+            .where((source) => _sourceDigest(source.key) == openedSource)
+            .firstOrNull
+            ?.key;
+      }
+      sourceKey ??= sources.length == 1 ? sources.single.key : null;
+      if (sourceKey == null) return null;
+      final projected = episodeRow == null ? null : resumeEpisode(episodeRow);
+      int? positionMs;
+      DateTime? at;
+      if (projected != null &&
+          !projected.completed &&
+          projected.lastPositionMs > 0) {
+        positionMs = projected.lastPositionMs;
+        at = projected.lastWatchedAt ?? projected.updatedAt;
+      }
+      return LegacyLocalResumeProof(
+        sourceKey: sourceKey,
+        positionMs: positionMs,
+        at: at,
+      );
+    });
   }
 
   Future<SeriesPlaybackAction> resolveSeriesAction(

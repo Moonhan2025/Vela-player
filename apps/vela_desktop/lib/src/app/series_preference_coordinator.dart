@@ -35,6 +35,7 @@ class SeriesPreferenceCoordinator {
 
   String? _activeSeriesId;
   SeriesPreference? _activePreference;
+  int? _activeGeneration;
   bool _disposed = false;
 
   String? get activeSeriesId => _activeSeriesId;
@@ -48,6 +49,7 @@ class SeriesPreferenceCoordinator {
     required int generation,
     SeriesPreference? preloadedPreference,
     bool applyLive = false,
+    bool sameVerifiedTrack = true,
   }) async {
     if (_disposed || !_isCurrent(generation)) return null;
     final trimmed = seriesId?.trim();
@@ -68,6 +70,7 @@ class SeriesPreferenceCoordinator {
       preference: resolved,
       generation: generation,
       applyLive: applyLive,
+      sameVerifiedTrack: sameVerifiedTrack,
     );
     return resolved;
   }
@@ -79,14 +82,29 @@ class SeriesPreferenceCoordinator {
     required SeriesPreference? preference,
     required int generation,
     required bool applyLive,
+    bool sameVerifiedTrack = true,
   }) async {
     if (_disposed || !_isCurrent(generation)) return;
-    final seriesChanged = _activeSeriesId != seriesId;
+    final previousSeries = _activeSeriesId;
+    final generationChanged =
+        _activeGeneration != null && _activeGeneration != generation;
+    final identityChanged =
+        previousSeries != null && previousSeries != seriesId;
+    final explicitSeriesSwitch =
+        generationChanged || identityChanged || !sameVerifiedTrack;
+    final preserveSessionOverrides = !explicitSeriesSwitch;
+    final seriesChanged = previousSeries != seriesId;
     _activeSeriesId = seriesId;
     _activePreference = preference;
+    _activeGeneration = generation;
 
     if (applyLive) {
-      await _tracks.applyLiveSeriesPreferences(preference, generation);
+      await _tracks.applyLiveSeriesPreferences(
+        preference,
+        generation,
+        preserveSessionOverrides: preserveSessionOverrides,
+        sameVerifiedTrack: sameVerifiedTrack,
+      );
     } else {
       _tracks.setSeriesPreferences(preference);
     }
@@ -95,6 +113,8 @@ class SeriesPreferenceCoordinator {
     await _danmaku.applySeriesDanmakuPreferences(
       preference,
       clearSourceAdjustments: seriesChanged,
+      explicitSeriesSwitch: explicitSeriesSwitch,
+      sameVerifiedTrack: sameVerifiedTrack,
     );
     if (_disposed || !_isCurrent(generation)) return;
 
@@ -109,6 +129,7 @@ class SeriesPreferenceCoordinator {
   Future<void> resetToGlobalDefaults(
     int generation, {
     bool applyLive = false,
+    bool sameVerifiedTrack = true,
   }) async {
     if (_disposed) return;
     await _applyResolved(
@@ -116,12 +137,16 @@ class SeriesPreferenceCoordinator {
       preference: null,
       generation: generation,
       applyLive: applyLive,
+      sameVerifiedTrack: sameVerifiedTrack,
     );
   }
 
   /// Refreshes active series preferences if [seriesCanonicalId] (or its merged
   /// root) is currently playing.
-  Future<void> refreshIfActive(String seriesCanonicalId) async {
+  Future<void> refreshIfActive(
+    String seriesCanonicalId, {
+    bool sameVerifiedTrack = true,
+  }) async {
     if (_disposed) return;
     final active = _activeSeriesId;
     if (active == null) return;
@@ -148,6 +173,7 @@ class SeriesPreferenceCoordinator {
       preference: resolvedTarget.pref,
       generation: generation,
       applyLive: true,
+      sameVerifiedTrack: sameVerifiedTrack,
     );
   }
 
@@ -174,5 +200,6 @@ class SeriesPreferenceCoordinator {
     _disposed = true;
     _activeSeriesId = null;
     _activePreference = null;
+    _activeGeneration = null;
   }
 }

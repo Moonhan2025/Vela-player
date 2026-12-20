@@ -1,0 +1,320 @@
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+
+import '../config/vela_data_dir.dart';
+import '../config/versioned_file_store.dart';
+import '../media/remote/auth/stream_transport.dart';
+
+/// Unified outbound proxy mode for all Vela desktop HTTP/streaming consumers.
+enum VelaProxyMode { system, direct, custom }
+
+/// Validation result for a custom Bangumi API base URL.
+@immutable
+final class BangumiBaseUrlValidation {
+  const BangumiBaseUrlValidation._({
+    required this.isValid,
+    this.normalizedUrl,
+    this.errorMessage,
+  });
+
+  const BangumiBaseUrlValidation.valid(String normalizedUrl)
+    : this._(isValid: true, normalizedUrl: normalizedUrl);
+
+  const BangumiBaseUrlValidation.invalid(String errorMessage)
+    : this._(isValid: false, errorMessage: errorMessage);
+
+  final bool isValid;
+  final String? normalizedUrl;
+  final String? errorMessage;
+}
+
+/// Immutable unified network & data-source settings persisted locally.
+@immutable
+final class VelaNetworkSettings {
+  const VelaNetworkSettings({
+    this.proxyMode = VelaProxyMode.system,
+    this.customProxyUrl = '',
+    this.bangumiBaseUrl = '',
+  });
+
+  static const String defaultBangumiBaseUrl = 'https://api.bgm.tv';
+  static const VelaNetworkSettings defaults = VelaNetworkSettings();
+
+  final VelaProxyMode proxyMode;
+  final String customProxyUrl;
+
+  /// Empty string means the official [defaultBangumiBaseUrl].
+  /// Non-empty values must be validated HTTPS public URLs.
+  final String bangumiBaseUrl;
+
+  /// Effective Bangumi API root without trailing slash. Falls back safely to
+  /// [defaultBangumiBaseUrl] whenever empty or invalid.
+  String get effectiveBangumiBaseUrl {
+    final trimmed = bangumiBaseUrl.trim();
+    if (trimmed.isEmpty) {
+      return defaultBangumiBaseUrl;
+    }
+    final validation = validateBangumiBaseUrl(trimmed);
+    if (!validation.isValid ||
+        validation.normalizedUrl == null ||
+        validation.normalizedUrl!.isEmpty) {
+      return defaultBangumiBaseUrl;
+    }
+    return validation.normalizedUrl!;
+  }
+
+  bool get usesCustomBangumiBaseUrl => bangumiBaseUrl.trim().isNotEmpty;
+
+  VelaNetworkSettings copyWith({
+    VelaProxyMode? proxyMode,
+    String? customProxyUrl,
+    String? bangumiBaseUrl,
+  }) {
+    return VelaNetworkSettings(
+      proxyMode: proxyMode ?? this.proxyMode,
+      customProxyUrl: customProxyUrl ?? this.customProxyUrl,
+      bangumiBaseUrl: bangumiBaseUrl ?? this.bangumiBaseUrl,
+    );
+  }
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'proxyMode': proxyMode.name,
+    'customProxyUrl': customProxyUrl,
+    'bangumiBaseUrl': bangumiBaseUrl,
+  };
+
+  factory VelaNetworkSettings.fromJson(Object? raw) {
+    if (raw is! Map<Object?, Object?>) {
+      return defaults;
+    }
+    final rawMode = raw['proxyMode'];
+    final mode = VelaProxyMode.values
+        .where((item) => item.name == rawMode)
+        .firstOrNull;
+    final rawCustomProxy = raw['customProxyUrl'];
+    final customProxy = rawCustomProxy is String ? rawCustomProxy.trim() : '';
+    final rawBangumi = raw['bangumiBaseUrl'];
+    var bangumi = '';
+    if (rawBangumi is String && rawBangumi.trim().isNotEmpty) {
+      final validation = validateBangumiBaseUrl(rawBangumi);
+      if (validation.isValid && validation.normalizedUrl != null) {
+        bangumi = validation.normalizedUrl!;
+      }
+    }
+    return VelaNetworkSettings(
+      proxyMode: mode ?? VelaProxyMode.system,
+      customProxyUrl: customProxy,
+      bangumiBaseUrl: bangumi,
+    );
+  }
+
+  /// Validates a custom proxy URL (`http://host:port` or `https://host:port`).
+  /// Returns an error message when invalid, or `null` when valid.
+  static String? validateCustomProxyUrl(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) {
+      return '请输入代理地址，例如 http://127.0.0.1:7897';
+    }
+    if (trimmed.contains(RegExp(r'\s'))) {
+      return '代理地址不能包含空格';
+    }
+    final uri = Uri.tryParse(trimmed);
+    if (uri == null) {
+      return '代理地址格式无效，仅支持 http://host:port 或 https://host:port';
+    }
+    final scheme = uri.scheme.toLowerCase();
+    if (scheme != 'http' && scheme != 'https') {
+      return '代理地址格式无效，仅支持 http:// 或 https:// 协议';
+    }
+    if (!uri.hasAuthority || uri.host.trim().isEmpty) {
+      return '代理地址缺少主机名';
+    }
+    if (uri.hasPort && (uri.port <= 0 || uri.port > 65535)) {
+      return '代理端口必须在 1 到 65535 之间';
+    }
+    return null;
+  }
+
+  /// Validates a custom Bangumi API base URL with strict HTTPS and
+  /// SSRF / private-network host checks.
+  static BangumiBaseUrlValidation validateBangumiBaseUrl(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) {
+      return const BangumiBaseUrlValidation.valid('');
+    }
+    if (trimmed.contains(RegExp(r'\s'))) {
+      return const BangumiBaseUrlValidation.invalid('镜像地址不能包含空格');
+    }
+    final uri = Uri.tryParse(trimmed);
+    if (uri == null) {
+      return const BangumiBaseUrlValidation.invalid('请输入合法的 HTTPS 地址');
+    }
+    if (uri.scheme.toLowerCase() != 'https') {
+      return const BangumiBaseUrlValidation.invalid('自定义 Bangumi 地址必须使用 https:// 协议');
+    }
+    if (!uri.hasAuthority || uri.host.trim().isEmpty) {
+      return const BangumiBaseUrlValidation.invalid('地址缺少有效域名');
+    }
+    if (uri.userInfo.isNotEmpty) {
+      return const BangumiBaseUrlValidation.invalid('地址不允许包含用户名或密码');
+    }
+    if (uri.hasQuery || uri.hasFragment) {
+      return const BangumiBaseUrlValidation.invalid('地址不能包含查询参数或锚点');
+    }
+    if (uri.hasPort && (uri.port <= 0 || uri.port > 65535)) {
+      return const BangumiBaseUrlValidation.invalid('端口必须在 1 到 65535 之间');
+    }
+    final host = uri.host.trim().toLowerCase();
+    if (_isPrivateOrLocalHost(host)) {
+      return const BangumiBaseUrlValidation.invalid(
+        '出于安全限制，不允许使用本机或内网私有地址',
+      );
+    }
+    var normalizedPath = uri.path;
+    while (normalizedPath.endsWith('/')) {
+      normalizedPath = normalizedPath.substring(0, normalizedPath.length - 1);
+    }
+    final normalized = uri
+        .replace(scheme: 'https', host: host, path: normalizedPath)
+        .toString();
+    return BangumiBaseUrlValidation.valid(normalized);
+  }
+
+  static bool _isPrivateOrLocalHost(String host) {
+    if (host.isEmpty || host.endsWith('.')) {
+      return true;
+    }
+    if (host == 'localhost' ||
+        host.endsWith('.localhost') ||
+        host.endsWith('.local') ||
+        host.endsWith('.internal') ||
+        host.endsWith('.lan') ||
+        host.endsWith('.home.arpa')) {
+      return true;
+    }
+    final unbracketed = host.startsWith('[') && host.endsWith(']')
+        ? host.substring(1, host.length - 1)
+        : host;
+    final parsedIp = InternetAddress.tryParse(unbracketed);
+    if (parsedIp != null) {
+      return !StreamAddressPolicy.isPublicAddress(parsedIp);
+    }
+    if (!host.contains('.')) {
+      return true;
+    }
+    return false;
+  }
+
+  @override
+  bool operator ==(Object other) {
+    if (identical(this, other)) return true;
+    return other is VelaNetworkSettings &&
+        other.proxyMode == proxyMode &&
+        other.customProxyUrl == customProxyUrl &&
+        other.bangumiBaseUrl == bangumiBaseUrl;
+  }
+
+  @override
+  int get hashCode => Object.hash(proxyMode, customProxyUrl, bangumiBaseUrl);
+}
+
+/// Global listenable store for [VelaNetworkSettings], backed by
+/// [VersionedFileStore] in the machine-local Vela data directory.
+final class VelaNetworkSettingsStore {
+  VelaNetworkSettingsStore({
+    String? filePath,
+    this.persistToDisk = true,
+    VelaNetworkSettings initial = VelaNetworkSettings.defaults,
+  }) : _fileStore = VersionedFileStore(
+         file: File(filePath ?? defaultFilePath()),
+         fileName: 'vela_network_settings.json',
+         schemaVersion: 1,
+       ),
+       _notifier = ValueNotifier<VelaNetworkSettings>(initial);
+
+  static VelaNetworkSettingsStore instance = VelaNetworkSettingsStore();
+
+  static String defaultFilePath() {
+    return VelaDataDir.current().child('vela_network_settings.json');
+  }
+
+  final VersionedFileStore _fileStore;
+  final bool persistToDisk;
+  final ValueNotifier<VelaNetworkSettings> _notifier;
+  Future<void>? _loadFuture;
+  int _revision = 0;
+
+  VelaNetworkSettings get value => _notifier.value;
+  ValueListenable<VelaNetworkSettings> get listenable => _notifier;
+
+  /// Monotonically increasing counter bumped on every applied change so
+  /// long-lived HTTP clients hot-reload immediately without waiting for TTL.
+  int get revision => _revision;
+
+  Future<void> load() async {
+    if (!persistToDisk) return;
+    await (_loadFuture ??= _load());
+  }
+
+  Future<void> _load() async {
+    try {
+      final doc = await _fileStore.read();
+      if (doc != null) {
+        final loaded = VelaNetworkSettings.fromJson(doc);
+        if (loaded != _notifier.value) {
+          _revision++;
+          _notifier.value = loaded;
+        }
+      }
+    } catch (_) {
+      // Corrupted network settings must never block startup.
+    }
+  }
+
+  Future<void> update(VelaNetworkSettings next) async {
+    final normalizedBangumi = next.bangumiBaseUrl.trim();
+    if (normalizedBangumi.isNotEmpty) {
+      final validation = VelaNetworkSettings.validateBangumiBaseUrl(
+        normalizedBangumi,
+      );
+      if (!validation.isValid) {
+        throw ArgumentError.value(
+          next.bangumiBaseUrl,
+          'bangumiBaseUrl',
+          validation.errorMessage ?? '无效的 Bangumi 镜像地址',
+        );
+      }
+      next = next.copyWith(bangumiBaseUrl: validation.normalizedUrl ?? '');
+    } else if (next.bangumiBaseUrl.isNotEmpty) {
+      next = next.copyWith(bangumiBaseUrl: '');
+    }
+    final normalizedProxy = next.customProxyUrl.trim();
+    if (normalizedProxy != next.customProxyUrl) {
+      next = next.copyWith(customProxyUrl: normalizedProxy);
+    }
+    if (persistToDisk) {
+      await load();
+    }
+    _revision++;
+    _notifier.value = next;
+    if (!persistToDisk) return;
+    await _fileStore.write(next.toJson());
+  }
+
+  Future<void> setProxyMode(VelaProxyMode mode) =>
+      update(value.copyWith(proxyMode: mode));
+
+  Future<void> setCustomProxyUrl(String url) =>
+      update(value.copyWith(customProxyUrl: url.trim()));
+
+  Future<void> setBangumiBaseUrl(String url) =>
+      update(value.copyWith(bangumiBaseUrl: url.trim()));
+
+  Future<void> resetBangumiBaseUrl() =>
+      update(value.copyWith(bangumiBaseUrl: ''));
+
+  void dispose() {
+    _notifier.dispose();
+  }
+}

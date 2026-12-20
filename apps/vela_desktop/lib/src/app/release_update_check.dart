@@ -237,7 +237,7 @@ class ReleaseUpdateChecker {
     // Resolve once per check. The next manual check sees changed system
     // settings, and registry reads count against the same budget as all pages.
     if (_closed) throw StateError('Release checker closed');
-    final proxy = await _proxyResolver.resolve().timeout(timeout);
+    final proxy = await _proxyResolver.resolveFromSettings().timeout(timeout);
     if (_closed) throw StateError('Release checker closed');
     final transport = HttpClient();
     final client = IOClient(transport);

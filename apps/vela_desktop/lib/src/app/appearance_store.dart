@@ -57,6 +57,9 @@ final class AppearanceStore {
   Future<void> setMinimalHideTopBar(bool enabled) =>
       _update((current) => current.copyWith(minimalHideTopBar: enabled));
 
+  Future<void> setNavLayout(WorkspaceNavLayout layout) =>
+      _update((current) => current.copyWith(navLayout: layout));
+
   /// Re-reads the persisted preferences after a `.vela-profile` import.
   Future<void> reload() async {
     final saved = await _store.read();

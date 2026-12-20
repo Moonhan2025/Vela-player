@@ -686,9 +686,15 @@ class LocalLibraryScanner {
                   ));
                   relinkedFiles++;
                 }
+                final boundExisting =
+                    existingRef?.seriesCanonicalId != null &&
+                        existingRef?.episodeKey != null;
                 final preserveMetadata = move != null ||
+                    boundExisting ||
                     (review.contains(dto.providerItemId) &&
-                        knownEpisodes.contains((effectiveSeriesId, effectiveEpisodeKey)));
+                        knownEpisodes.contains(
+                          (effectiveSeriesId, effectiveEpisodeKey),
+                        ));
                 final patch = preserveMetadata ? null : _buildSafeMetadataPatch(
                   seriesCanonicalId: effectiveSeriesId,
                   episodeKey: effectiveEpisodeKey,
@@ -934,6 +940,16 @@ final class _ScannedFileDto {
     this.episodeNumber,
     this.resolutionHint,
     this.container,
+    this.releaseEpisodeNumber,
+    this.specialType = LocalSpecialType.none,
+    this.episodeStart,
+    this.episodeEnd,
+    this.fractionalEpisodeNumber,
+    this.segmentIndex,
+    this.segmentCount,
+    this.discNumber,
+    this.packageOrder,
+    this.conflictReasons = const <String>[],
   });
 
   final String providerItemId;
@@ -949,6 +965,16 @@ final class _ScannedFileDto {
   final int? episodeNumber;
   final String? resolutionHint;
   final String? container;
+  final String? releaseEpisodeNumber;
+  final LocalSpecialType specialType;
+  final int? episodeStart;
+  final int? episodeEnd;
+  final double? fractionalEpisodeNumber;
+  final int? segmentIndex;
+  final int? segmentCount;
+  final int? discNumber;
+  final int? packageOrder;
+  final List<String> conflictReasons;
 }
 
 sealed class _WorkerEvent {
@@ -1359,6 +1385,16 @@ final class _LocalScanWorkerHost {
               episodeNumber: classified.episodeNumber,
               resolutionHint: classified.resolutionHint,
               container: classified.container,
+              releaseEpisodeNumber: classified.releaseEpisodeNumber,
+              specialType: classified.specialType,
+              episodeStart: classified.episodeStart,
+              episodeEnd: classified.episodeEnd,
+              fractionalEpisodeNumber: classified.fractionalEpisodeNumber,
+              segmentIndex: classified.segmentIndex,
+              segmentCount: classified.segmentCount,
+              discNumber: classified.discNumber,
+              packageOrder: classified.packageOrder,
+              conflictReasons: classified.conflictReasons,
             ),
           );
 

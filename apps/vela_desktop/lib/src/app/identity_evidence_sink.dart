@@ -38,6 +38,7 @@ class IdentityEvidenceSink {
   bool _resolved = false;
   int? _confirmedId;
   int? _manualId;
+  bool _manualBindingExplicit = false;
 
   bool _accepts(int token) => token == generation && isCurrent(token);
 
@@ -47,22 +48,54 @@ class IdentityEvidenceSink {
     if (!isCurrent(generation) || _resolved) return;
     _resolved = true;
     final info = display.infoForItem(item, result);
-    final recent = queue.historyStore.findByLocator(item.locator);
-    if (recent != null) {
-      _manualId = queue.historyStore.findManualBangumiBindingForEntry(recent)
-          ?.bangumiSubjectId;
+    final itemRevision = item.metadata['localFileRevision'];
+    var recent = queue.historyStore.findByLocator(
+      item.locator,
+      fileRevision: itemRevision,
+      partialHash16Mb: result?.partialFileHash16Mb,
+    );
+    if (recent == null && itemRevision == null) {
+      recent = queue.historyStore.findByLocator(item.locator);
     }
-    final id = _manualId ?? _confirmedId ?? info?.bangumiSubjectId;
+    if (!_manualBindingExplicit) {
+      _manualId = recent == null
+          ? null
+          : queue.historyStore.findManualBangumiBindingForEntry(recent)
+              ?.bangumiSubjectId;
+      if (_manualId != null) _manualBindingExplicit = true;
+    }
+    final id = _manualBindingExplicit
+        ? _manualId
+        : (_confirmedId ?? info?.bangumiSubjectId);
     var merged = result;
     if (merged != null && id != null && id > 0) {
       merged = _merge(merged, id);
     }
+    if (recent != null &&
+        merged != null &&
+        recent.conflictsWithEpisodeIdentity(merged)) {
+      await queue.discardConflictingDirectResume(generation);
+      if (!isCurrent(generation)) return;
+    }
     final inherited = merged == null ? null : queue.claimInheritance(
       item, merged, generation, lateConfirmation: false,
     );
-    if (merged != null && inherited != null) {
-      merged = _merge(merged, merged.series.bangumiId ?? inherited.bangumiSubjectId,
-          source: inherited);
+    final metadataInherited = merged == null ||
+            (_manualBindingExplicit && _manualId == null)
+        ? null
+        : inherited ??
+            queue.historyStore
+                .findMetadataBindingInheritance(
+                  merged,
+                  excludeLocator: item.locator,
+                )
+                ?.entry;
+    if (merged != null && metadataInherited != null) {
+      merged = _merge(
+        merged,
+        merged.series.bangumiId ?? metadataInherited.bangumiSubjectId,
+        source: metadataInherited,
+      );
     }
     _identity = merged;
     if (inheritPlayback && inherited != null) await queue.applyInheritance(inherited, generation);
@@ -80,7 +113,7 @@ class IdentityEvidenceSink {
       return;
     }
     final id = info.bangumiSubjectId;
-    if (_manualId != null && _manualId != id) return;
+    if ((_manualBindingExplicit || _manualId != null) && _manualId != id) return;
     final changed = id != null && id > 0 ? _commit(id) : null;
     final subject = _identity?.series.bangumiId;
     display.publishBackfill(id == null && subject != null
@@ -98,6 +131,7 @@ class IdentityEvidenceSink {
   void correct(int token, int? id) {
     if (!_accepts(token)) return;
     _manualId = id;
+    _manualBindingExplicit = true;
     _refreshBinding(_commit(id, corrected: true));
   }
 
@@ -116,11 +150,33 @@ class IdentityEvidenceSink {
     final inherited = !_resolved || id == null ? null : queue.claimInheritance(
       item, merged, generation, lateConfirmation: true,
     );
-    if (inherited != null) merged = _merge(merged, id, source: inherited);
+    final metadataInherited = inherited ??
+        (!corrected && id != null
+            ? queue.historyStore
+                .findMetadataBindingInheritance(
+                  merged,
+                  excludeLocator: item.locator,
+                )
+                ?.entry
+            : null);
+    if (metadataInherited != null) {
+      merged = _merge(
+        merged,
+        id ?? metadataInherited.bangumiSubjectId,
+        source: metadataInherited,
+      );
+    }
     _identity = merged;
     if (!_resolved) return null;
 
-    if (!corrected && queue.historyStore.findByLocator(item.locator) != null) {
+    final recent = queue.historyStore.findByLocator(
+      item.locator,
+      fileRevision: item.metadata['localFileRevision'],
+      partialHash16Mb: merged.partialFileHash16Mb,
+    );
+    if (!corrected &&
+        recent != null &&
+        !recent.conflictsWithEpisodeIdentity(merged)) {
       unawaited(queue.historyStore.updateRecentMetadata(
         item.locator,
         bangumiSubjectId: id,
@@ -128,13 +184,14 @@ class IdentityEvidenceSink {
         episodeNumber: merged.episodeNumber,
       ));
     }
-    if (inheritPlayback && inherited != null) {
+    if (inheritPlayback && (inherited != null || !corrected)) {
       unawaited(enqueue(() async {
         if (!isCurrent(generation) || !identical(_identity, merged)) return;
-        await queue.applyInheritance(inherited, generation);
-        if (isCurrent(generation)) {
-          await queue.persistCurrentWatchProgress(force: true);
+        if (inherited != null) {
+          await queue.applyInheritance(inherited, generation);
+          if (!isCurrent(generation)) return;
         }
+        await queue.persistCurrentWatchProgress(force: true);
       }));
     }
     return merged;

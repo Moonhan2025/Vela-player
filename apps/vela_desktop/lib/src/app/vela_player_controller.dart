@@ -17,6 +17,7 @@ import '../media/local_file_media_source_provider.dart';
 import '../media/local_library/hero_backdrop_builder.dart';
 import '../media/local_library/local_library_scanner.dart';
 import '../media/recent_thumb_cache.dart';
+import '../media/webview_media_sniffer.dart';
 import '../platform/win32_wake_lock.dart';
 import '../quality/enhancement_installer_service.dart';
 import '../quality/enhancement_service.dart';
@@ -34,6 +35,7 @@ import 'display_info_coordinator.dart';
 import 'multi_source_playback_coordinator.dart';
 import 'playback_queue_coordinator.dart';
 import 'series_preference_coordinator.dart';
+import 'stream_controller_actions.dart';
 import 'system_watch_aids_coordinator.dart';
 
 import 'chapter_coordinator.dart';
@@ -58,7 +60,7 @@ const kVelaTestBridgeEnabled = bool.fromEnvironment('VELA_TEST_BRIDGE');
 
 /// Top-level application coordinator sitting strictly on top of `vela_core`
 /// contracts. Keeps all widgets free of `MethodChannel`, `HWND`, or `libmpv`.
-class VelaPlayerController extends ChangeNotifier {
+class VelaPlayerController extends ChangeNotifier with StreamControllerActions {
   VelaPlayerController({
     required this.runtimeConfig,
     required this.playerBackend,
@@ -96,6 +98,15 @@ class VelaPlayerController extends ChangeNotifier {
     ExternalSubtitleMountCallback? externalSubtitleMount,
     int Function()? watchElapsedMs,
     DateTime Function()? nowUtc,
+    StreamPartitionBinding? streamPartitionBinding,
+    StreamRuleHttpClient? streamHttpClient,
+    StreamPlayLeaseFactory? streamLeaseFactory,
+    StreamTransport? streamTransport,
+    StreamAddressPolicy streamAddressPolicy = const StreamAddressPolicy.desktop(),
+    StreamOpenBudgetConfig streamBudgetConfig = const StreamOpenBudgetConfig(),
+    DateTime Function()? streamClock,
+    StreamIdentityResolver? streamIdentityResolver,
+    StreamWebViewSniffer? streamWebViewSniffer,
   }) : enableLocalFontProbe = enableLocalFontProbe ??
            !(kDebugMode && Platform.environment.containsKey('FLUTTER_TEST')),
        _settingsStore = settingsStore ?? AppSettingsStore(persistToDisk: false) {
@@ -170,6 +181,7 @@ class VelaPlayerController extends ChangeNotifier {
       droppedFiles: _droppedFilesStream,
       notifyListeners: notifyListeners,
       pushToast: pushToast,
+      dismissToast: dismissToast,
       seekTo: seekTo,
       readEngineProperty: readEngineProperty,
       updatePlaybackPreference: _updatePlaybackPreference,
@@ -191,6 +203,15 @@ class VelaPlayerController extends ChangeNotifier {
       externalSubtitleMount: externalSubtitleMount,
       watchElapsedMs: watchElapsedMs,
       nowUtc: nowUtc,
+      streamPartitionBinding: streamPartitionBinding,
+      streamHttpClient: streamHttpClient,
+      streamLeaseFactory: streamLeaseFactory,
+      streamTransport: streamTransport,
+      streamAddressPolicy: streamAddressPolicy,
+      streamBudgetConfig: streamBudgetConfig,
+      streamClock: streamClock,
+      streamIdentityResolver: streamIdentityResolver,
+      streamWebViewSniffer: streamWebViewSniffer,
     );
     displayInfoCoordinator = _session.displayInfoCoordinator;
     playbackQueueCoordinator = _session.playbackQueueCoordinator;
@@ -207,6 +228,8 @@ class VelaPlayerController extends ChangeNotifier {
   Future<void> shutdownForUpdate() => _shutdown.shutdownPlaybackForUpdate();
 
   late final PlaybackSession _session;
+  @override
+  PlaybackSession get streamPlaybackSession => _session;
   EnhancementPlaybackPolicy get _policy => _session.policy;
   PlaybackStageCoordinator get _stage => _session.stage;
   ChapterCoordinator get _chapters => _session.chapters;
@@ -765,6 +788,9 @@ class VelaPlayerController extends ChangeNotifier {
 
   Future<void> ensureHistoryLoaded() => _startup.ensureHistoryLoaded();
 
+  bool get webViewPrewarmAllowed => !_disposed && !kVelaTestBridgeEnabled;
+  Future<void> prewarmWebView() => _session.streamWebViewSniffer.prewarm();
+
   void pushToast(
     String title, {
     String? subtitle,
@@ -787,6 +813,14 @@ class VelaPlayerController extends ChangeNotifier {
       onAction: onAction,
       actions: actions,
     );
+  }
+
+  void dismissToast([String? title]) {
+    if (_disposed) return;
+    final current = _toast.value;
+    if (current == null) return;
+    if (title != null && current.title != title) return;
+    _toast.value = null;
   }
 
   void openManualDanmakuSearch({bool automatic = false}) =>
@@ -827,44 +861,12 @@ class VelaPlayerController extends ChangeNotifier {
   Future<void> handleDroppedPaths(List<String> rawPaths) =>
       playbackQueueCoordinator.handleDroppedPaths(rawPaths);
 
-  Future<void> openRecentEntry(RecentWatchEntry entry) =>
-      playbackQueueCoordinator.openRecentEntry(entry);
-
-  Future<void> removeRecentEntry(String locator) => playbackQueueCoordinator.removeRecentEntry(locator);
-
-  Future<void> openMediaItem(
-    MediaItem item, {
-    int? preferredSlot,
-    bool showToast = true,
-  }) => _session.openMediaItem(item, preferredSlot: preferredSlot, showToast: showToast);
-
-  Future<MultiSourcePlaybackResult> openSeriesAction(String seriesCanonicalId, {bool? isMovie, bool showToast = true}) =>
-      multiSourcePlayback.openSeriesAction(seriesCanonicalId, isMovie: isMovie, showToast: showToast);
-  Future<MultiSourcePlaybackResult> openLogicalEpisode(LogicalEpisodeKey episode, {
-    int? startPositionMs, SourceItemRef? preferredSource, bool showToast = true,
-    ({int positionMs, DateTime at})? legacyBookmark,
-  }) => multiSourcePlayback.openLogicalEpisode(episode, startPositionMs: startPositionMs,
-      preferredSource: preferredSource, showToast: showToast, legacyBookmark: legacyBookmark);
-  Future<MultiSourcePlaybackResult> switchEpisodeSource(SourceItemRef source, {bool showToast = true}) =>
-      multiSourcePlayback.switchActiveSource(source, showToast: showToast);
   Future<void> saveSeriesPreference(String id, SeriesPreference? pref) =>
       seriesPreference.saveSeriesPreference(id, pref);
   Future<IdentityOverride> mergeSeries({required String fromId, required String toId}) =>
       workspaceLibrary.mergeSeries(fromSeriesId: fromId, toSeriesId: toId);
   Future<void> revertIdentityOverride(String overrideId) =>
       workspaceLibrary.revertIdentityOverride(overrideId);
-
-  Future<void> playPreviousLocalEpisode() => playbackQueueCoordinator.playPreviousLocalEpisode();
-
-  Future<void> playNextLocalEpisode({
-    bool silent = false,
-    bool respectSkipNonMainFeature = false,
-  }) => playbackQueueCoordinator.playNextLocalEpisode(
-    silent: silent,
-    respectSkipNonMainFeature: respectSkipNonMainFeature,
-  );
-
-  Future<void> playLocalQueueIndex(int index) => playbackQueueCoordinator.playLocalQueueIndex(index);
 
   /// Replays the current episode without tearing down the Plan B host: seek
   /// back to zero, then resume only when the engine is no longer playing.

@@ -73,12 +73,48 @@ class TrackPresentationCoordinator {
   String? _seriesSubtitleLanguage;
   int? _seriesSubtitleDelayMs;
   double? _seriesSubtitleScale;
+  int? _delayGeneration;
+  double? _manualSubDelaySeconds;
 
   void setSeriesPreferences(SeriesPreference? pref) {
     _seriesAudioLanguage = _cleanLang(pref?.audioLanguage);
     _seriesSubtitleLanguage = _cleanLang(pref?.subtitleLanguage);
     _seriesSubtitleDelayMs = pref?.subtitleDelayMs;
     _seriesSubtitleScale = pref?.subtitleScale;
+  }
+
+  String? _selectedSubtitleTrackId() {
+    final playbackTracks = readPlayback().tracks;
+    final tracks = playbackTracks.isNotEmpty
+        ? playbackTracks
+        : playerBackend.currentState.tracks;
+    for (final track in tracks) {
+      if (track.type == TrackType.subtitle && track.isSelected) {
+        return track.id;
+      }
+    }
+    return null;
+  }
+
+  double _baselineSubtitleDelaySeconds() {
+    final seriesDelayMs = _seriesSubtitleDelayMs;
+    final clampedSeconds = seriesDelayMs == null
+        ? 0.0
+        : (seriesDelayMs / 1000.0).clamp(-30.0, 30.0).toDouble();
+    return clampedSeconds == 0 ? 0.0 : clampedSeconds;
+  }
+
+  Future<void> _writeSubtitleDelaySeconds(int generation, double seconds) async {
+    _subDelaySeconds.value = seconds;
+    if (!isCurrent(generation)) return;
+    try {
+      await playerBackend.setEngineProperty(
+        'sub-delay',
+        seconds == 0 ? '0' : seconds.toString(),
+      );
+    } catch (_) {
+      // Subtitle delay overrides are optional on alternate backends.
+    }
   }
 
   static String? _cleanLang(String? raw) {
@@ -112,8 +148,10 @@ class TrackPresentationCoordinator {
 
   Future<void> applyLiveSeriesPreferences(
     SeriesPreference? pref,
-    int generation,
-  ) async {
+    int generation, {
+    bool preserveSessionOverrides = true,
+    bool sameVerifiedTrack = true,
+  }) async {
     final prevAudio = _seriesAudioLanguage;
     final prevSub = _seriesSubtitleLanguage;
     setSeriesPreferences(pref);
@@ -128,7 +166,10 @@ class TrackPresentationCoordinator {
     final effectiveScale = _seriesSubtitleScale ?? config.scale;
     await _setSubtitleProperty('sub-scale', '$effectiveScale');
     if (!isCurrent(generation)) return;
-    await resetEngineDelays(generation);
+    await resetEngineDelays(
+      generation,
+      preserveUserOverride: preserveSessionOverrides && sameVerifiedTrack,
+    );
     if (!isCurrent(generation)) return;
     final backend = playerBackend;
     if (backend is LibmpvPlanBPlayerBackend) {
@@ -137,7 +178,10 @@ class TrackPresentationCoordinator {
       );
     }
     if (isCurrent(generation) && isOpen()) {
-      await restoreSeriesTracks(generation);
+      await restoreSeriesTracks(
+        generation,
+        sameVerifiedTrack: sameVerifiedTrack,
+      );
     }
   }
   ValueListenable<String?> get secondarySubtitleTrackIdNotifier =>
@@ -331,6 +375,7 @@ class TrackPresentationCoordinator {
 
   void resetDelay() {
     _subDelaySeconds.value = 0;
+    _manualSubDelaySeconds = null;
   }
 
   Future<void> clearPresentation() async {
@@ -418,22 +463,22 @@ class TrackPresentationCoordinator {
     }
   }
 
-  Future<void> resetEngineDelays(int generation) async {
-    final seriesDelayMs = _seriesSubtitleDelayMs;
-    final clampedSeconds = seriesDelayMs == null
-        ? 0.0
-        : (seriesDelayMs / 1000.0).clamp(-30.0, 30.0).toDouble();
-    final effectiveSeconds = clampedSeconds == 0 ? 0.0 : clampedSeconds;
-    _subDelaySeconds.value = effectiveSeconds;
-    if (!isCurrent(generation)) return;
-    try {
-      await playerBackend.setEngineProperty(
-        'sub-delay',
-        effectiveSeconds == 0 ? '0' : effectiveSeconds.toString(),
-      );
-    } catch (_) {
-      // Subtitle delay overrides are optional on alternate backends.
+  Future<void> resetEngineDelays(
+    int generation, {
+    bool preserveUserOverride = true,
+  }) async {
+    if (_delayGeneration != generation) {
+      _delayGeneration = generation;
+      _manualSubDelaySeconds = null;
     }
+    if (!preserveUserOverride) {
+      _manualSubDelaySeconds = null;
+    }
+    final manual = _delayGeneration == generation
+        ? _manualSubDelaySeconds
+        : null;
+    final effectiveSeconds = manual ?? _baselineSubtitleDelaySeconds();
+    await _writeSubtitleDelaySeconds(generation, effectiveSeconds);
     if (isCurrent(generation)) {
       await audioCoordinator.onMediaOpened(generation);
     }
@@ -495,6 +540,10 @@ class TrackPresentationCoordinator {
       }
       if (!hasCurrentMedia(generation)) return;
       seconds.value = next;
+      if (property == 'sub-delay') {
+        _delayGeneration = generation;
+        _manualSubDelaySeconds = next;
+      }
       final sign = next > 0 ? '+' : '';
       pushToast('$label $sign${next.toStringAsFixed(2)} s');
     });
@@ -588,14 +637,23 @@ class TrackPresentationCoordinator {
     return jsonEncode([...metadata, track.isExternal]);
   }
 
-  Future<void> restoreSeriesTracks(int generation) async {
-    await _restoreSeriesTracksCore(generation);
+  Future<void> restoreSeriesTracks(
+    int generation, {
+    bool sameVerifiedTrack = true,
+  }) async {
+    await _restoreSeriesTracksCore(
+      generation,
+      sameVerifiedTrack: sameVerifiedTrack,
+    );
     await _reconcileAvoidanceAfterTracksChanged(generation);
   }
 
-  Future<void> _restoreSeriesTracksCore(int generation) async {
+  Future<void> _restoreSeriesTracksCore(
+    int generation, {
+    bool sameVerifiedTrack = true,
+  }) async {
     final item = readItem();
-    if (item == null || !isCurrent(generation)) return;
+    if (item == null || !isCurrent(generation) || !sameVerifiedTrack) return;
     final tracks = playerBackend.currentState.tracks;
 
     Future<bool> applySeriesLanguage(TrackType type, String? preferredLang) async {
@@ -738,6 +796,9 @@ class TrackPresentationCoordinator {
       return;
     }
     final remember = item != null && type != TrackType.video;
+    final previousSubtitleTrackId = type == TrackType.subtitle
+        ? _selectedSubtitleTrackId()
+        : null;
     final track = readPlayback().tracks
         .where((track) => track.type == type && track.id == id)
         .firstOrNull;
@@ -751,6 +812,17 @@ class TrackPresentationCoordinator {
       if (!isCurrent(generation)) return;
     }
     await playerBackend.selectTrack(type, id);
+    if (type == TrackType.subtitle &&
+        id != previousSubtitleTrackId &&
+        _manualSubDelaySeconds != null &&
+        isCurrent(generation)) {
+      _manualSubDelaySeconds = null;
+      _delayGeneration = generation;
+      await _writeSubtitleDelaySeconds(
+        generation,
+        _baselineSubtitleDelaySeconds(),
+      );
+    }
     if (type == TrackType.subtitle && id == 'auto' && isCurrent(generation)) {
       final secondary = _secondarySubtitleTrackId.value;
       if (secondary != null && secondary == await _readPrimarySubtitleTrackId() &&

@@ -110,6 +110,8 @@ class DanmakuSessionCoordinator {
   final Set<String> _appliedExplicitOffsetSources = <String>{};
   final Map<String, int> _lastWrittenOffsetMs = <String, int>{};
   bool _syncingSourceOffsets = false;
+  int? _offsetSessionGeneration;
+  String? _offsetIdentityKey;
   DanmakuPresentationStyle _danmakuStyle = defaultDanmakuPresentationStyle;
   DanmakuPresentationExtension _presentationExtension =
       DanmakuPresentationExtension.defaults;
@@ -252,6 +254,7 @@ class DanmakuSessionCoordinator {
   }
 
   void refreshIdentity(MediaEpisodeIdentity identity, int generation) {
+    _observeIdentityForOffsets(identity, generation);
     final bindingStore = _danmakuBindingCache;
     if (bindingStore is! DiskDanmakuBindingStore) return;
     final key = DanmakuBindingKey(
@@ -2284,9 +2287,58 @@ class DanmakuSessionCoordinator {
 
   Future<void> setGlobalDanmakuOffsetMs(int offsetMs) async {
     if (_disposed || _globalDanmakuOffsetMs == offsetMs) return;
+    _syncOffsetGeneration();
     _globalDanmakuOffsetMs = offsetMs;
     _lastWrittenOffsetMs.clear();
     await _syncAllSourceOffsets();
+  }
+
+  String? _identityKeyForOffsets(MediaEpisodeIdentity? identity) {
+    if (identity == null) return null;
+    return <Object?>[
+      identity.episodeKey,
+      identity.series.canonicalId,
+      identity.series.bangumiId,
+      identity.series.seriesKey,
+      identity.partialFileHash16Mb,
+    ].join('|');
+  }
+
+  bool _syncOffsetGeneration() {
+    final generation = _mediaSessionGeneration;
+    if (_offsetSessionGeneration == null) {
+      _offsetSessionGeneration = generation;
+      _offsetIdentityKey = _identityKeyForOffsets(_currentIdentity);
+      return false;
+    }
+    if (_offsetSessionGeneration == generation) return false;
+    _offsetSessionGeneration = generation;
+    _offsetIdentityKey = _identityKeyForOffsets(_currentIdentity);
+    _sourceAdjustmentsMs.clear();
+    _lastWrittenOffsetMs.clear();
+    return true;
+  }
+
+  void _observeIdentityForOffsets(
+    MediaEpisodeIdentity? identity,
+    int generation,
+  ) {
+    final nextKey = _identityKeyForOffsets(identity);
+    if (_offsetSessionGeneration == null || _offsetSessionGeneration != generation) {
+      _offsetSessionGeneration = generation;
+      _offsetIdentityKey = nextKey;
+      return;
+    }
+    final previousKey = _offsetIdentityKey;
+    if (previousKey == null) {
+      _offsetIdentityKey = nextKey;
+      return;
+    }
+    if (nextKey == previousKey) return;
+    _offsetIdentityKey = nextKey;
+    _sourceAdjustmentsMs.clear();
+    _lastWrittenOffsetMs.clear();
+    unawaited(_syncAllSourceOffsets());
   }
 
   /// Applies single-series danmaku overrides ephemerally without modifying
@@ -2295,9 +2347,14 @@ class DanmakuSessionCoordinator {
   Future<void> applySeriesDanmakuPreferences(
     SeriesPreference? pref, {
     bool clearSourceAdjustments = true,
+    bool explicitSeriesSwitch = false,
+    bool sameVerifiedTrack = true,
   }) async {
     if (_disposed) return;
-    if (clearSourceAdjustments) {
+    final generationChanged = _syncOffsetGeneration();
+    final shouldClear =
+        generationChanged || explicitSeriesSwitch || !sameVerifiedTrack;
+    if (shouldClear) {
       _sourceAdjustmentsMs.clear();
     }
     _lastWrittenOffsetMs.clear();
@@ -2532,6 +2589,8 @@ class DanmakuSessionCoordinator {
   }
 
   Future<void> adjustSourceOffset(String sourceId, Duration delta) async {
+    _syncOffsetGeneration();
+    _observeIdentityForOffsets(_currentIdentity, _mediaSessionGeneration);
     final source = _danmakuSources.where((s) => s.sourceId == sourceId).firstOrNull;
     if (source == null) return;
     final base = resolveEffectiveDanmakuOffsetMs(
@@ -2561,6 +2620,7 @@ class DanmakuSessionCoordinator {
 
   Future<void> _syncAllSourceOffsets() async {
     if (_disposed || _syncingSourceOffsets) return;
+    _syncOffsetGeneration();
     _syncingSourceOffsets = true;
     try {
       for (final source in _danmakuSources.toList(growable: false)) {

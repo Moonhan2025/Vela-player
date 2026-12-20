@@ -54,7 +54,11 @@ final class SafeRedirectGuard {
     r'(?:^|[,;]\s*)(?:[^=;,]+)=\s*"?([^";,]+)', caseSensitive: false,
   );
 
-  static bool accepts(Uri uri, Map<String, String> headers) {
+  static bool accepts(
+    Uri uri,
+    Map<String, String> headers, {
+    bool allowSensitiveQuery = false,
+  }) {
     if (!{'http', 'https'}.contains(uri.scheme) || uri.host.isEmpty ||
         uri.userInfo.isNotEmpty || uri.hasFragment || uri.port <= 0 ||
         uri.port > 65535 || uri.host.contains('%')) {
@@ -115,13 +119,16 @@ final class SafeRedirectGuard {
     }
     var text = uri.toString();
     for (var depth = 0; depth < 8; depth++) {
-      if (_sensitive.hasMatch(text) ||
+      final queryStart = text.indexOf('?');
+      final sensitiveText = allowSensitiveQuery && queryStart >= 0
+          ? text.substring(0, queryStart)
+          : text;
+      if (_sensitive.hasMatch(sensitiveText) ||
           secrets.any((s) => s.isNotEmpty && text.contains(s))) {
         return false;
       }
       // Short credentials can be part of a legitimate host, port or filename.
       // Still reject exact query values, including at each URL decoding layer.
-      final queryStart = text.indexOf('?');
       if (queryStart >= 0 && (shortSecrets.isNotEmpty || numericPasswords.isNotEmpty)) {
         // Match with delimiters intact. A decoded credential can itself
         // contain '&', so splitting into fields first could hide a leak.
@@ -177,8 +184,13 @@ final class SafeRedirectGuard {
     final report = await safeConnectionReport(() async {
       final visited = <Uri>{};
       for (var hop = 0; hop <= 5; hop++) {
-        if (!accepts(uri, headers) || !visited.add(uri) ||
-            (crossed && (!allowPublic || uri.hasQuery))) {
+        if (!accepts(
+              uri,
+              headers,
+              allowSensitiveQuery: crossed && allowPublic,
+            ) ||
+            !visited.add(uri) ||
+            (crossed && !allowPublic)) {
           break;
         }
         final request = http.Request('GET', uri)..followRedirects = false;

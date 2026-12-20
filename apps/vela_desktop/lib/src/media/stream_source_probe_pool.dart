@@ -1,0 +1,521 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+
+import '../quality/windows_proxy_resolver.dart';
+import 'remote/auth/stream_transport.dart';
+import 'stream_rule_adapter.dart';
+import 'stream_rule_resolution.dart';
+
+/// Lifecycle status of a single rule inside [StreamSourceProbePool].
+enum StreamSourceProbeStatus { probing, hit, empty, failed }
+
+/// Streaming status snapshot emitted for a single rule during multi-source
+/// probing.
+@immutable
+final class StreamSourceProbeUpdate {
+  StreamSourceProbeUpdate({
+    required this.ruleId,
+    required this.ruleName,
+    required this.ruleVersion,
+    required this.priorityIndex,
+    required this.status,
+    List<StreamRuleSearchItem> items = const <StreamRuleSearchItem>[],
+    this.matchedKeyword,
+    this.elapsedMs = 0,
+    this.failureReason,
+  }) : items = List<StreamRuleSearchItem>.unmodifiable(items);
+
+  final String ruleId;
+  final String ruleName;
+  final String ruleVersion;
+  final int priorityIndex;
+  final StreamSourceProbeStatus status;
+  final List<StreamRuleSearchItem> items;
+  final String? matchedKeyword;
+  final int elapsedMs;
+  final String? failureReason;
+
+  bool get isDone => status != StreamSourceProbeStatus.probing;
+}
+
+/// Dynamic sort order for probe results:
+/// `hit` -> `probing` -> `empty` -> `failed`, preserving rule priority order
+/// within the same status bucket.
+int compareStreamSourceProbeUpdates(
+  StreamSourceProbeUpdate a,
+  StreamSourceProbeUpdate b,
+) {
+  final rankA = _probeStatusRank(a.status);
+  final rankB = _probeStatusRank(b.status);
+  if (rankA != rankB) {
+    return rankA.compareTo(rankB);
+  }
+  return a.priorityIndex.compareTo(b.priorityIndex);
+}
+
+int _probeStatusRank(StreamSourceProbeStatus status) => switch (status) {
+  StreamSourceProbeStatus.hit => 0,
+  StreamSourceProbeStatus.probing => 1,
+  StreamSourceProbeStatus.empty => 2,
+  StreamSourceProbeStatus.failed => 3,
+};
+
+/// Reusable bounded-concurrency multi-source search pool.
+///
+/// Pure media layer with zero UI coupling and zero WebView2 usage during
+/// search probing: HTTP 403/503 or challenge pages fail fast with a concise
+/// reason instead of launching hidden WebView2 controllers.
+final class StreamSourceProbePool {
+  const StreamSourceProbePool({
+    this.maxConcurrency = defaultMaxConcurrency,
+    this.requestTimeout = defaultRequestTimeout,
+    this.httpClient,
+    this.transport,
+    this.addressPolicy = const StreamAddressPolicy.desktop(),
+    this.resolveProxyForTesting,
+  });
+
+  static const int defaultMaxConcurrency = 4;
+  static const Duration defaultRequestTimeout = Duration(seconds: 6);
+  static const int defaultMaxKeywords = 2;
+
+  final int maxConcurrency;
+  final Duration requestTimeout;
+  final StreamRuleHttpClient? httpClient;
+  final StreamTransport? transport;
+  final StreamAddressPolicy addressPolicy;
+  final Future<ResolvedProxy> Function()? resolveProxyForTesting;
+
+  /// Normalizes and deduplicates probe keywords, capping at [maxKeywords].
+  static List<String> normalizeKeywords(
+    Iterable<String?> rawKeywords, {
+    int maxKeywords = defaultMaxKeywords,
+  }) {
+    final limit = maxKeywords < 1 ? 1 : maxKeywords;
+    final seen = <String>{};
+    final out = <String>[];
+    for (final raw in rawKeywords) {
+      final trimmed = raw?.trim();
+      if (trimmed == null || trimmed.isEmpty) continue;
+      if (seen.add(trimmed)) {
+        out.add(trimmed);
+        if (out.length >= limit) break;
+      }
+    }
+    return List<String>.unmodifiable(out);
+  }
+
+  /// Probes all [rules] concurrently with a fixed worker pool ceiling and
+  /// streams per-rule [StreamSourceProbeUpdate] transitions as they occur.
+  Stream<StreamSourceProbeUpdate> probeAll({
+    required List<CompiledStreamRule> rules,
+    required List<String> keywords,
+    StreamRequestCancellation? cancellation,
+    int? maxConcurrency,
+  }) {
+    final controller = StreamController<StreamSourceProbeUpdate>();
+    final effectiveCancel = StreamRequestCancellation();
+    if (cancellation != null) {
+      if (cancellation.isCancelled) {
+        effectiveCancel.cancel();
+      } else {
+        unawaited(cancellation.whenCancelled.then((_) => effectiveCancel.cancel()));
+      }
+    }
+    controller.onCancel = effectiveCancel.cancel;
+
+    final normalizedKeywords = normalizeKeywords(keywords);
+    final concurrency = (maxConcurrency ?? this.maxConcurrency).clamp(1, 32);
+
+    void safeAdd(StreamSourceProbeUpdate update) {
+      if (!controller.isClosed && !effectiveCancel.isCancelled) {
+        controller.add(update);
+      }
+    }
+
+    Future<void> run() async {
+      if (rules.isEmpty || effectiveCancel.isCancelled) {
+        if (!controller.isClosed) await controller.close();
+        return;
+      }
+      var nextIndex = 0;
+      final workerCount = rules.length < concurrency ? rules.length : concurrency;
+
+      Future<void> worker() async {
+        while (!effectiveCancel.isCancelled) {
+          final index = nextIndex;
+          if (index >= rules.length) return;
+          nextIndex = index + 1;
+
+          final rule = rules[index];
+          safeAdd(
+            StreamSourceProbeUpdate(
+              ruleId: rule.document.id,
+              ruleName: _ruleDisplayName(rule),
+              ruleVersion: rule.document.version,
+              priorityIndex: index,
+              status: StreamSourceProbeStatus.probing,
+            ),
+          );
+          final update = await probeSingle(
+            rule,
+            keywords: normalizedKeywords,
+            priorityIndex: index,
+            cancellation: effectiveCancel,
+          );
+          safeAdd(update);
+        }
+      }
+
+      try {
+        await Future.wait<void>(
+          List<Future<void>>.generate(workerCount, (_) => worker()),
+        );
+      } finally {
+        if (!controller.isClosed) {
+          await controller.close();
+        }
+      }
+    }
+
+    unawaited(run());
+    return controller.stream;
+  }
+
+  /// Probes a single [rule] across up to [defaultMaxKeywords] search keywords
+  /// without ever starting WebView2.
+  Future<StreamSourceProbeUpdate> probeSingle(
+    CompiledStreamRule rule, {
+    required List<String> keywords,
+    int priorityIndex = 0,
+    StreamRequestCancellation? cancellation,
+  }) async {
+    final watch = Stopwatch()..start();
+    final ruleId = rule.document.id;
+    final ruleName = _ruleDisplayName(rule);
+    final ruleVersion = rule.document.version;
+
+    StreamSourceProbeUpdate finish({
+      required StreamSourceProbeStatus status,
+      List<StreamRuleSearchItem> items = const <StreamRuleSearchItem>[],
+      String? matchedKeyword,
+      String? failureReason,
+    }) {
+      watch.stop();
+      return StreamSourceProbeUpdate(
+        ruleId: ruleId,
+        ruleName: ruleName,
+        ruleVersion: ruleVersion,
+        priorityIndex: priorityIndex,
+        status: status,
+        items: items,
+        matchedKeyword: matchedKeyword,
+        elapsedMs: watch.elapsedMilliseconds,
+        failureReason: failureReason,
+      );
+    }
+
+    final approvedHosts = _approvedHostsForRule(rule);
+    if (!rule.compatible ||
+        (!rule.playReady && !rule.requiresWebview) ||
+        !rule.stages.containsKey(StreamRuleStageKind.search) ||
+        approvedHosts.isEmpty) {
+      return finish(
+        status: StreamSourceProbeStatus.failed,
+        failureReason: '解析失败',
+      );
+    }
+
+    final normalizedKeywords = normalizeKeywords(keywords);
+    if (normalizedKeywords.isEmpty) {
+      return finish(status: StreamSourceProbeStatus.empty);
+    }
+
+    final ownsTransport = httpClient == null && transport == null;
+    final localTransport =
+        transport ??
+        (httpClient == null
+            ? StreamTransport(
+                allowedHosts: approvedHosts,
+                addressPolicy: addressPolicy,
+                resolveProxyForTesting: resolveProxyForTesting,
+              )
+            : null);
+    final client =
+        httpClient ?? StreamTransportRuleHttpClient(localTransport!);
+    const adapter = StreamRuleAdapter();
+
+    try {
+      for (final keyword in normalizedKeywords) {
+        if (cancellation?.isCancelled ?? false) {
+          return finish(
+            status: StreamSourceProbeStatus.failed,
+            failureReason: '已取消',
+          );
+        }
+
+        final StreamRuleTransportRequest request;
+        try {
+          request = adapter.buildSearchRequest(rule, keyword: keyword);
+        } on StreamRuleFormatException {
+          return finish(
+            status: StreamSourceProbeStatus.failed,
+            failureReason: '解析失败',
+          );
+        } catch (_) {
+          return finish(
+            status: StreamSourceProbeStatus.failed,
+            failureReason: '解析失败',
+          );
+        }
+
+        final outboundError = _validateOutboundUri(request.uri, approvedHosts);
+        if (outboundError != null) {
+          return finish(
+            status: StreamSourceProbeStatus.failed,
+            failureReason: '站点拦截',
+          );
+        }
+
+        final fetchResult = await _sendWithTimeout(
+          client: client,
+          request: request,
+          approvedHosts: approvedHosts,
+          timeout: requestTimeout,
+          cancellation: cancellation,
+        );
+
+        if (!fetchResult.ok || fetchResult.response == null) {
+          return finish(
+            status: StreamSourceProbeStatus.failed,
+            failureReason: _reasonForFetchFailure(
+              fetchResult.status,
+              statusCode: fetchResult.statusCode,
+            ),
+          );
+        }
+
+        final response = fetchResult.response!;
+        if (response.statusCode == 403 || response.statusCode == 503) {
+          return finish(
+            status: StreamSourceProbeStatus.failed,
+            failureReason: '需要验证/被拦截',
+          );
+        }
+        if (response.statusCode < 200 || response.statusCode >= 300) {
+          return finish(
+            status: StreamSourceProbeStatus.failed,
+            failureReason: '网络异常',
+          );
+        }
+        if (streamRuleLooksLikeChallenge(response.headers, response.bodyText)) {
+          return finish(
+            status: StreamSourceProbeStatus.failed,
+            failureReason: '需要验证/被拦截',
+          );
+        }
+
+        final List<StreamRuleSearchItem> items;
+        try {
+          items = adapter.parseSearchResponse(rule, response);
+        } on StreamRuleFormatException catch (error) {
+          return finish(
+            status: StreamSourceProbeStatus.failed,
+            failureReason: error.code == 'challenge_detected'
+                ? '需要验证/被拦截'
+                : '解析失败',
+          );
+        } catch (_) {
+          return finish(
+            status: StreamSourceProbeStatus.failed,
+            failureReason: '解析失败',
+          );
+        }
+
+        if (items.isNotEmpty) {
+          return finish(
+            status: StreamSourceProbeStatus.hit,
+            items: items,
+            matchedKeyword: keyword,
+          );
+        }
+      }
+
+      return finish(status: StreamSourceProbeStatus.empty);
+    } finally {
+      if (ownsTransport && localTransport != null) {
+        localTransport.close();
+      }
+    }
+  }
+
+  static Future<StreamRuleHttpResult> _sendWithTimeout({
+    required StreamRuleHttpClient client,
+    required StreamRuleTransportRequest request,
+    required Set<String> approvedHosts,
+    required Duration timeout,
+    required StreamRequestCancellation? cancellation,
+  }) {
+    if (cancellation?.isCancelled ?? false) {
+      return Future<StreamRuleHttpResult>.value(
+        const StreamRuleHttpResult.failure(StreamFetchStatus.cancelled),
+      );
+    }
+    final local = StreamRequestCancellation();
+    if (cancellation != null) {
+      unawaited(cancellation.whenCancelled.then((_) => local.cancel()));
+    }
+    final completer = Completer<StreamRuleHttpResult>();
+    final timer = Timer(timeout, () {
+      if (completer.isCompleted) return;
+      local.cancel();
+      completer.complete(
+        const StreamRuleHttpResult.failure(StreamFetchStatus.timeout),
+      );
+    });
+    if (cancellation != null) {
+      unawaited(
+        cancellation.whenCancelled.then((_) {
+          if (completer.isCompleted) return;
+          timer.cancel();
+          completer.complete(
+            const StreamRuleHttpResult.failure(StreamFetchStatus.cancelled),
+          );
+        }),
+      );
+    }
+
+    Future<StreamRuleHttpResult>.sync(
+      () => client.send(request, cancellation: local),
+    ).then(
+      (result) {
+        if (completer.isCompleted) return;
+        timer.cancel();
+        completer.complete(_checkFinalAuthority(request, result, approvedHosts));
+      },
+      onError: (Object _, StackTrace _) {
+        if (completer.isCompleted) return;
+        timer.cancel();
+        completer.complete(
+          const StreamRuleHttpResult.failure(StreamFetchStatus.protocolError),
+        );
+      },
+    );
+
+    return completer.future;
+  }
+
+  static StreamRuleHttpResult _checkFinalAuthority(
+    StreamRuleTransportRequest request,
+    StreamRuleHttpResult result,
+    Set<String> approvedHosts,
+  ) {
+    if (!result.ok || result.response == null) return result;
+    final finalUri = result.response!.finalUri ?? request.uri;
+    final error = _validateOutboundUri(finalUri, approvedHosts);
+    if (error != null) {
+      return StreamRuleHttpResult.failure(error);
+    }
+    return result;
+  }
+
+  static StreamFetchStatus? _validateOutboundUri(
+    Uri uri,
+    Set<String> approvedHosts,
+  ) {
+    final scheme = uri.scheme.toLowerCase();
+    if (scheme != 'http' && scheme != 'https') {
+      return StreamFetchStatus.schemeNotAllowed;
+    }
+    if (uri.userInfo.isNotEmpty || uri.hasFragment) {
+      return StreamFetchStatus.blockedRedirect;
+    }
+    if (!StreamRuleUrlGuard.isSafeUri(uri)) {
+      return StreamFetchStatus.blockedAddress;
+    }
+    final host = uri.host.toLowerCase();
+    if (host.isEmpty || host.endsWith('.') || !approvedHosts.contains(host)) {
+      return StreamFetchStatus.hostNotAllowed;
+    }
+    return null;
+  }
+
+  static String _reasonForFetchFailure(
+    StreamFetchStatus status, {
+    int? statusCode,
+  }) {
+    if (statusCode == 403 || statusCode == 503) {
+      return '需要验证/被拦截';
+    }
+    return switch (status) {
+      StreamFetchStatus.timeout => '超时',
+      StreamFetchStatus.cancelled => '已取消',
+      StreamFetchStatus.hostNotAllowed ||
+      StreamFetchStatus.schemeNotAllowed ||
+      StreamFetchStatus.portNotAllowed ||
+      StreamFetchStatus.blockedAddress ||
+      StreamFetchStatus.blockedRedirect ||
+      StreamFetchStatus.tooManyRedirects ||
+      StreamFetchStatus.redirectLoop ||
+      StreamFetchStatus.blockedHeader ||
+      StreamFetchStatus.blockedPostTemplate ||
+      StreamFetchStatus.invalidRequest => '站点拦截',
+      StreamFetchStatus.httpError ||
+      StreamFetchStatus.tlsError ||
+      StreamFetchStatus.unreachable ||
+      StreamFetchStatus.closed ||
+      StreamFetchStatus.protocolError ||
+      StreamFetchStatus.responseTooLarge ||
+      StreamFetchStatus.ok => '网络异常',
+    };
+  }
+
+  static String _ruleDisplayName(CompiledStreamRule rule) {
+    final name = rule.document.name.trim();
+    return name.isEmpty ? rule.document.id : name;
+  }
+
+  static Set<String> _approvedHostsForRule(CompiledStreamRule rule) {
+    final hosts = <String>{};
+    final baseUri = rule.baseUri;
+    if (baseUri != null) {
+      final host = baseUri.host.toLowerCase();
+      if (_isValidHost(host)) hosts.add(host);
+    }
+    for (final stage in rule.stages.values) {
+      final templateHost = _literalTemplateHost(stage.urlTemplate);
+      if (templateHost != null) hosts.add(templateHost);
+      final itemHost = _literalTemplateHost(stage.itemUrlTemplate);
+      if (itemHost != null) hosts.add(itemHost);
+    }
+    return Set<String>.unmodifiable(hosts);
+  }
+
+  static String? _literalTemplateHost(String? template) {
+    if (template == null) return null;
+    final trimmed = template.trim();
+    if (trimmed.isEmpty) return null;
+    final match = RegExp(
+      r'^([A-Za-z][A-Za-z0-9+.-]*)://([^/?#]+)',
+    ).firstMatch(trimmed);
+    if (match == null) return null;
+    final scheme = match.group(1)!.toLowerCase();
+    if (scheme != 'https' && scheme != 'http') return null;
+    final authority = match.group(2)!;
+    if (authority.contains('{') ||
+        authority.contains('}') ||
+        authority.contains('@') ||
+        authority.contains('\\') ||
+        authority.contains('%')) {
+      return null;
+    }
+    final uri = Uri.tryParse('$scheme://$authority');
+    if (uri == null || uri.host.isEmpty) return null;
+    final host = uri.host.toLowerCase();
+    return _isValidHost(host) ? host : null;
+  }
+
+  static bool _isValidHost(String host) =>
+      host.isNotEmpty && !host.endsWith('.') && !host.contains(' ');
+}

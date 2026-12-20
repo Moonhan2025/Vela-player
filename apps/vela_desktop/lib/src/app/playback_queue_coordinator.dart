@@ -8,6 +8,7 @@ import 'package:vela_core/vela_core.dart';
 import '../media/local_file_media_source_provider.dart';
 import '../startup/dropped_folder_scanner.dart';
 import 'home_shelf_coordinator.dart';
+import 'stream_session_binding.dart';
 
 /// Owns the episode queue and the watch history for the playback session.
 class PlaybackQueueCoordinator {
@@ -19,6 +20,7 @@ class PlaybackQueueCoordinator {
       MediaItem item, {bool showToast, RecentWatchEntry? recent, PlaybackQueue? localQueue}
     ) openMedia,
     this._openLogicalEpisode,
+    this._openStreamRecentEntry,
     required this._isOpeningBlocked,
     this._pendingManualSwitch,
     this._allowDeferredAutoNext,
@@ -50,6 +52,8 @@ class PlaybackQueueCoordinator {
   final Future<void> Function(
     LogicalEpisodeKey, {required bool showToast, required bool automatic}
   )? _openLogicalEpisode;
+  final Future<void> Function(RecentWatchEntry entry)?
+  _openStreamRecentEntry;
   final bool Function() _isOpeningBlocked;
   final Future<void>? Function()? _pendingManualSwitch;
   final bool Function()? _allowDeferredAutoNext;
@@ -314,8 +318,17 @@ class PlaybackQueueCoordinator {
   /// Opens a [RecentWatchEntry] from the empty-home card list.
   Future<void> openRecentEntry(RecentWatchEntry entry) => homeShelf.open(entry);
 
-  Future<void> _openRecentEntry(RecentWatchEntry entry) =>
-      _openMediaItem(_localPlaybackItem(entry.locator, recent: entry), recent: entry);
+  Future<void> _openRecentEntry(RecentWatchEntry entry) {
+    if (isStreamRecentLocator(entry.locator)) {
+      final openStream = _openStreamRecentEntry;
+      if (openStream == null) return Future<void>.value();
+      return openStream(entry);
+    }
+    return _openMediaItem(
+      _localPlaybackItem(entry.locator, recent: entry),
+      recent: entry,
+    );
+  }
 
   Future<void> removeRecentEntry(String locator) => homeShelf.remove(locator);
 
@@ -341,18 +354,46 @@ class PlaybackQueueCoordinator {
     final match = historyStore.findExactIdentityInheritance(
       identity,
       excludeLocator: item.locator,
+      queryLocator: item.locator,
+      queryFileRevision: item.metadata['localFileRevision'],
+      queryStrongVersionKey: item.metadata['strongVersionKey'],
     );
-    if (match == null ||
-        (lateConfirmation && match.tier != MediaEpisodeMatchTier.bangumiEpisode)) {
+    if (match == null) {
       return null;
     }
     _exactInheritanceHit = true;
     return match.entry;
   }
 
+  Future<void> discardConflictingDirectResume(int generation) async {
+    if (!_isCurrentMediaSession(generation) || !_currentItemIsOpen) return;
+    if (_manualSeekSinceOpen) return;
+    final playback = _playbackState;
+    if (playback.position <= Duration.zero ||
+        playback.status == PlaybackStatus.completed ||
+        playback.status == PlaybackStatus.error) {
+      return;
+    }
+    _pendingInheritedPosition = null;
+    _pendingInheritedDuration = null;
+    _protectedTarget = null;
+    _exactInheritanceHit = true;
+    try {
+      await _seekToInheritedPosition(Duration.zero);
+    } catch (_) {
+      // A rejected correction must keep the original saved entry untouched.
+    }
+  }
+
   Future<void> applyInheritance(RecentWatchEntry entry, int generation) async {
     if (!_isCurrentMediaSession(generation) || _manualSeekSinceOpen) return;
     if (!_autoResume()) return;
+    final playback = _playbackState;
+    if (playback.position > Duration.zero ||
+        playback.status == PlaybackStatus.completed ||
+        playback.status == PlaybackStatus.error) {
+      return;
+    }
 
     var resumeAt = entry.lastPosition;
     final duration = _playbackState.duration > Duration.zero
@@ -533,6 +574,21 @@ class PlaybackQueueCoordinator {
     _lastHistoryPersistAt = now;
     final previous = historyStore.findByLocator(item.locator);
     final identity = _currentIdentity;
+    if (previous != null &&
+        identity != null &&
+        previous.conflictsWithEpisodeMetadata(identity)) {
+      return;
+    }
+    final itemRevision = item.metadata['localFileRevision'] ??
+        (item.kind == MediaSourceKind.localFile
+            ? LocalFileMediaSourceProvider.localFileRevisionFor(item.locator)
+            : null);
+    final itemStrong = item.metadata['strongVersionKey']?.trim();
+    final partitionPrevious = historyStore.findByLocator(
+      item.locator,
+      fileRevision: itemRevision,
+      partialHash16Mb: identity?.partialFileHash16Mb,
+    );
     final position = _pendingInheritedPosition ?? _playbackState.position;
     final duration = _playbackState.duration > Duration.zero
         ? _playbackState.duration
@@ -543,16 +599,23 @@ class PlaybackQueueCoordinator {
       RecentWatchEntry(
         locator: item.locator,
         displayTitle: item.displayTitle,
-        episodeKey: identity?.episodeKey ?? previous?.episodeKey ?? item.id,
+        episodeKey: identity?.episodeKey ??
+            partitionPrevious?.episodeKey ??
+            previous?.episodeKey ??
+            item.id,
         lastPosition: position,
         duration: duration,
         lastOpenedAt: now,
         lastSlot: _readPersistableSlot(),
         partialHash16Mb: identity?.partialFileHash16Mb ??
-            previous?.partialHash16Mb,
+            partitionPrevious?.partialHash16Mb,
         bangumiSubjectId: identity?.series.bangumiId,
         seriesKey: identity?.series.seriesKey,
         episodeNumber: identity?.episodeNumber,
+        localFileRevision: itemRevision ?? partitionPrevious?.localFileRevision,
+        strongVersionKey: (itemStrong != null && itemStrong.isNotEmpty)
+            ? itemStrong
+            : partitionPrevious?.strongVersionKey,
       ),
     );
     if (_disposed || isLibraryQueue || item.kind != MediaSourceKind.localFile) return;

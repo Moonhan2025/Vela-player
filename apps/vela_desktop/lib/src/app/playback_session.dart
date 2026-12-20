@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 
@@ -13,11 +14,19 @@ import '../media/local_library/hero_backdrop_builder.dart';
 import '../media/local_library/local_library_scanner.dart';
 import '../media/recent_thumb_cache.dart';
 import '../media/remote/auth/playback_auth_session.dart';
+import '../media/remote/auth/stream_transport.dart';
+import '../media/stream_episode_match.dart';
+import '../media/stream_rule_adapter.dart';
+import '../media/stream_rule_resolution.dart';
+import '../media/webview_media_sniffer.dart';
 import '../playback/libmpv_plan_b_player_backend.dart';
 import '../playback/win32_plan_b_surface_host.dart';
 import '../startup/local_startup_service.dart';
 import '../storage/credentials/credential_store.dart';
+import '../storage/sqlite_library_repository.dart';
 import '../ui/vela_toast.dart';
+import '../ui/workspace/stream_rule_binding.dart';
+import '../ui/workspace/stream_source_snapshot_binding.dart';
 import 'app_settings_store.dart';
 import 'audio_coordinator.dart';
 import 'chapter_coordinator.dart';
@@ -33,6 +42,10 @@ import 'playback_stage_coordinator.dart';
 import 'player_shutdown_coordinator.dart';
 import 'player_startup_coordinator.dart';
 import 'series_preference_coordinator.dart';
+import 'stream_open_budget.dart';
+import 'stream_partition_binding.dart';
+import 'stream_play_request.dart';
+import 'stream_session_binding.dart';
 import 'system_watch_aids_coordinator.dart';
 import 'track_presentation_coordinator.dart';
 import 'workspace_library_coordinator.dart';
@@ -58,6 +71,131 @@ typedef _MultiSourceOpenContext = ({
   bool suppressFailureUi,
 });
 
+String _streamRecentSeriesCore(String? raw) {
+  final text = raw?.trim() ?? '';
+  if (text.isEmpty) return '';
+  final claims = MediaTitleSanitizer.parseFilename(text);
+  var working = claims.cleanSeriesTitle.trim().isNotEmpty
+      ? claims.cleanSeriesTitle.trim()
+      : text;
+  working = working.replaceAll(
+    RegExp(r'\b(?:episode|ep)\s*[._-]?\s*\d{1,4}\b', caseSensitive: false),
+    ' ',
+  );
+  working = working.replaceAll(
+    RegExp(r'第\s*(?:\d{1,4}|[零〇一二两三四五六七八九十百]+)\s*[话話集回]'),
+    ' ',
+  );
+  while (true) {
+    final base = stripStreamSeasonBaseAlias(working);
+    if (base == null || base == working) break;
+    working = base;
+  }
+  return working.replaceAll(RegExp(r'[\s._\-–—·:：()\[\]【】]+'), ' ').trim();
+}
+
+bool _streamRecentHasSeriesCore(RecentWatchEntry entry) {
+  for (final raw in <String?>[
+    entry.bangumiChineseTitle,
+    entry.homeTitle,
+    entry.titleClaims.cleanSeriesTitle,
+    entry.displayTitle,
+  ]) {
+    if (_streamRecentSeriesCore(raw).isNotEmpty) return true;
+  }
+  return false;
+}
+
+List<String> _streamRecentAliases(
+  RecentWatchEntry entry,
+  Iterable<RecentWatchEntry> sameSeries,
+) {
+  final rawAliases = <String?>[];
+  void addTitle(String? raw) {
+    final trimmed = raw?.trim();
+    if (trimmed == null || trimmed.isEmpty) return;
+    rawAliases.add(trimmed);
+    final clean = MediaTitleSanitizer.parseFilename(
+      trimmed,
+    ).cleanSeriesTitle.trim();
+    if (clean.isNotEmpty) rawAliases.add(clean);
+  }
+
+  for (final item in <RecentWatchEntry>[entry, ...sameSeries]) {
+    addTitle(item.bangumiChineseTitle);
+    addTitle(item.homeTitle);
+    addTitle(item.titleClaims.cleanSeriesTitle);
+    addTitle(item.displayTitle);
+  }
+  var aliases = expandStreamSearchAliases(rawAliases);
+  if (aliases.isEmpty) {
+    aliases = expandStreamSearchAliases(<String?>[
+      entry.displayTitle,
+      entry.episodeKey,
+    ]);
+  }
+  return aliases;
+}
+
+int? _streamRecentSeason(
+  RecentWatchEntry entry,
+  Iterable<RecentWatchEntry> sameSeries,
+) {
+  final sources = <RecentWatchEntry>[entry, ...sameSeries];
+  for (final item in sources) {
+    final season = item.titleClaims.seasonNumber;
+    if (season != null && season > 0) return season;
+  }
+  for (final item in sources) {
+    for (final raw in <String?>[
+      item.bangumiChineseTitle,
+      item.homeTitle,
+      item.displayTitle,
+    ]) {
+      final text = raw?.trim();
+      if (text == null || text.isEmpty) continue;
+      final season = MediaTitleSanitizer.extractSeasonHint(text);
+      if (season != null && season > 0) return season;
+    }
+  }
+  return null;
+}
+
+String _streamRecentSeriesTitle(
+  RecentWatchEntry entry,
+  Iterable<RecentWatchEntry> sameSeries,
+  List<String> aliases,
+) {
+  for (final item in <RecentWatchEntry>[entry, ...sameSeries]) {
+    final chinese = item.bangumiChineseTitle?.trim();
+    if (chinese != null && chinese.isNotEmpty) return chinese;
+    final clean = item.titleClaims.cleanSeriesTitle.trim();
+    if (clean.isNotEmpty) return clean;
+    final home = item.homeTitle.trim();
+    if (home.isNotEmpty) return home;
+  }
+  if (aliases.isNotEmpty) return aliases.first;
+  return entry.episodeKey;
+}
+
+StreamEpisodeKind _streamRecentEpisodeKind(
+  FilenameMediaClaims claims,
+  String title,
+) {
+  if (RegExp(r'总集|回顾|recap', caseSensitive: false).hasMatch(title)) {
+    return StreamEpisodeKind.recap;
+  }
+  if (RegExp(r'\b(?:ova|oad)\b', caseSensitive: false).hasMatch(title) ||
+      RegExp(r'特典|番外').hasMatch(title) ||
+      claims.isSpecialOrExtra) {
+    return StreamEpisodeKind.ova;
+  }
+  if (RegExp(r'剧场版|电影|全片').hasMatch(title) || claims.isMovieHint) {
+    return StreamEpisodeKind.movie;
+  }
+  return StreamEpisodeKind.episode;
+}
+
 /// Single owner of the media fence, backend transitions and episode evidence.
 /// Coordinators get read-only snapshots or narrow event/command callbacks.
 class PlaybackSession {
@@ -71,6 +209,7 @@ class PlaybackSession {
     required this._playbackPreferences,
     required this.notifyListeners,
     required this.pushToast,
+    this.dismissToast,
     required this.setStatus,
     required this._onRequestAppExit,
     required VelaRuntimeConfig runtimeConfig,
@@ -103,7 +242,17 @@ class PlaybackSession {
     ExternalSubtitleMountCallback? externalSubtitleMount,
     int Function()? watchElapsedMs,
     DateTime Function()? nowUtc,
+    StreamPartitionBinding? streamPartitionBinding,
+    StreamRuleHttpClient? streamHttpClient,
+    StreamPlayLeaseFactory? streamLeaseFactory,
+    StreamTransport? streamTransport,
+    StreamAddressPolicy streamAddressPolicy = const StreamAddressPolicy.desktop(),
+    StreamOpenBudgetConfig streamBudgetConfig = const StreamOpenBudgetConfig(),
+    DateTime Function()? streamClock,
+    StreamIdentityResolver? streamIdentityResolver,
+    StreamWebViewSniffer? streamWebViewSniffer,
   }) {
+    _nowUtc = nowUtc ?? () => DateTime.now().toUtc();
     workspaceLibraryCoordinator = WorkspaceLibraryCoordinator(
       library: library,
       catalogRepository: catalogRepository,
@@ -148,10 +297,18 @@ class PlaybackSession {
       hasCurrentMedia: hasCurrentMedia,
       openMedia: _openMediaItem,
       openLogicalEpisode: (episode, {required showToast, required automatic}) async {
-        await multiSourcePlaybackCoordinator.openLogicalEpisode(
-          episode, showToast: showToast, automatic: automatic,
+        final handled = await streamSessionBinding.openLogicalEpisode(
+          episode,
+          automatic: automatic,
+        );
+        if (handled) return;
+        await _openLocalLogicalEpisode(
+          episode,
+          showToast: showToast,
+          automatic: automatic,
         );
       },
+      openStreamRecentEntry: _openStreamRecentEntry,
       isOpeningBlocked: () => _disposed || shutdown.updating ||
           shutdown.closing || enhancementCoordinator.busy,
       pendingManualSwitch: () => enhancementCoordinator.pendingManualSwitch,
@@ -265,6 +422,15 @@ class PlaybackSession {
       onPlaybackStateSample: (generation, state) =>
           unawaited(multiSourcePlaybackCoordinator.onPlaybackState(generation, state)),
     );
+    _streamTelemetryListener = () {
+      final telemetry = events.telemetry;
+      if (_currentItem?.kind == MediaSourceKind.communityExtension &&
+          telemetry.outputWidth > 0 &&
+          telemetry.outputHeight > 0) {
+        _streamTelemetryVideo = true;
+      }
+    };
+    events.telemetryListenable.addListener(_streamTelemetryListener);
     danmakuSessionCoordinator = DanmakuSessionCoordinator(
       danmakuPipeline: danmakuPipeline,
       rememberMatchedPoster: (item, url) {
@@ -312,13 +478,26 @@ class PlaybackSession {
       readGeneration: () => _generation,
       isCurrent: isCurrent,
     );
+    final binding = streamPartitionBinding ??
+        StreamPartitionBinding(
+          repositoryResolver: () async {
+            final lib = library;
+            if (lib != null) {
+              final resolved = await lib.resolveRepository();
+              if (resolved != null) return resolved;
+            }
+            final repo = await workspaceLibraryCoordinator.ensureRepository();
+            return repo is SqliteLibraryRepository ? repo : null;
+          },
+        );
+    streamPartitionBindingRef = binding;
     multiSourcePlaybackCoordinator = MultiSourcePlaybackCoordinator(
       workspaceLibrary: workspaceLibraryCoordinator,
-      preferences: () => _playbackPreferences.value,
+      preferences: _effectivePlaybackPreferences,
       chapters: () => chapters.chaptersListenable.value,
       playerBackend: playerBackend,
       openWithContext: _openMediaItemWithContext,
-      closeCurrentSession: closeMedia,
+      closeCurrentSession: _closeCurrentSessionForCoordinator,
       pushToast: pushToast,
       localMediaProvider: mediaProvider is LocalFileMediaSourceProvider
           ? mediaProvider as LocalFileMediaSourceProvider
@@ -326,6 +505,31 @@ class PlaybackSession {
       externalSubtitleMount: externalSubtitleMount,
       elapsedMs: watchElapsedMs,
       nowUtc: nowUtc,
+      resolveStreamIdentity:
+          streamIdentityResolver ?? binding.resolveStreamIdentity,
+      readStreamPartition: binding.readStreamPartition,
+      writeStreamPartition: binding.writeStreamPartition,
+    );
+    final providedWebViewSniffer = streamWebViewSniffer;
+    _ownsStreamWebViewSniffer = providedWebViewSniffer == null;
+    this.streamWebViewSniffer =
+        providedWebViewSniffer ?? MethodChannelWebViewSniffer();
+    _streamWebViewChallenge = ValueNotifier<WebViewChallengeEvent?>(null);
+    _streamPlayPhase = ValueNotifier<StreamPlayPhaseState?>(null);
+    streamSessionBinding = StreamSessionBinding(
+      coordinator: multiSourcePlaybackCoordinator,
+      onFeedback: (message) =>
+          pushToast(message, kind: VelaToastKind.info),
+      httpClient: streamHttpClient,
+      leaseFactory: streamLeaseFactory,
+      transport: streamTransport,
+      addressPolicy: streamAddressPolicy,
+      budgetConfig: streamBudgetConfig,
+      clock: streamClock,
+      abortUnconfirmedPlayback: _abortUnconfirmedStreamPlayback,
+      webViewSniffer: this.streamWebViewSniffer,
+      onWebViewChallengeChanged: _onStreamWebViewChallengeChanged,
+      onPlayPhaseChanged: _onStreamPlayPhaseChanged,
     );
     startup = PlayerStartupCoordinator(
       playerBackend: playerBackend,
@@ -380,6 +584,101 @@ class PlaybackSession {
   late final WorkspaceLibraryCoordinator workspaceLibraryCoordinator;
   late final SeriesPreferenceCoordinator seriesPreferenceCoordinator;
   late final MultiSourcePlaybackCoordinator multiSourcePlaybackCoordinator;
+  late final StreamPartitionBinding streamPartitionBindingRef;
+  late final StreamSessionBinding streamSessionBinding;
+  late final StreamWebViewSniffer streamWebViewSniffer;
+  late final bool _ownsStreamWebViewSniffer;
+  late final ValueNotifier<WebViewChallengeEvent?> _streamWebViewChallenge;
+  late final ValueNotifier<StreamPlayPhaseState?> _streamPlayPhase;
+  late final DateTime Function() _nowUtc;
+  PlaybackPreferences? _openPreferencesOverride;
+
+  ValueListenable<WebViewChallengeEvent?> get streamWebViewChallenge =>
+      _streamWebViewChallenge;
+
+  ValueListenable<StreamPlayPhaseState?> get streamPlayPhase =>
+      _streamPlayPhase;
+
+  void _onStreamPlayPhaseChanged(StreamPlayPhaseState? phase) {
+    if (_disposed) return;
+    if (_streamPlayPhase.value == phase) return;
+    _streamPlayPhase.value = phase;
+  }
+
+  Future<void> openStreamWebViewChallenge() =>
+      streamSessionBinding.openWebViewChallengeWindow();
+
+  Future<void> hideStreamWebViewChallenge() =>
+      streamSessionBinding.hideWebViewChallengeWindow();
+
+  static const String _streamChallengeToastTitle = '目标站点需要手动人机验证';
+  static const Duration _streamChallengeDebounce = Duration(milliseconds: 1500);
+  Timer? _streamWebViewChallengeTimer;
+  WebViewChallengeEvent? _pendingStreamWebViewChallenge;
+  bool _streamChallengeToastShown = false;
+
+  void _onStreamWebViewChallengeChanged(WebViewChallengeEvent? event) {
+    _streamWebViewChallengeTimer?.cancel();
+    _streamWebViewChallengeTimer = null;
+    if (event == null) {
+      _clearStreamWebViewChallenge();
+      return;
+    }
+    _pendingStreamWebViewChallenge = event;
+    _streamWebViewChallengeTimer = Timer(_streamChallengeDebounce, () {
+      _streamWebViewChallengeTimer = null;
+      if (_disposed) return;
+      final pending = _pendingStreamWebViewChallenge;
+      if (pending == null ||
+          pending.sessionId != event.sessionId ||
+          pending.url != event.url) {
+        return;
+      }
+      final active = streamSessionBinding.activeWebViewChallenge;
+      if (active == null || active.sessionId != event.sessionId) {
+        _pendingStreamWebViewChallenge = null;
+        return;
+      }
+      if (streamSessionBinding.hasActivePlayback || _mediaVisible) {
+        _clearStreamWebViewChallenge();
+        return;
+      }
+      _pendingStreamWebViewChallenge = null;
+      final current = _streamWebViewChallenge.value;
+      if (current != null &&
+          current.sessionId == event.sessionId &&
+          current.url == event.url) {
+        return;
+      }
+      _streamWebViewChallenge.value = event;
+      if (_streamChallengeToastShown) return;
+      _streamChallengeToastShown = true;
+      pushToast(
+        _streamChallengeToastTitle,
+        subtitle: '在独立验证窗口中完成验证后将继续播放',
+        kind: VelaToastKind.warning,
+        duration: const Duration(seconds: 8),
+        actionLabel: '打开验证窗口',
+        onAction: () => unawaited(openStreamWebViewChallenge()),
+      );
+    });
+  }
+
+  void _clearStreamWebViewChallenge() {
+    _streamWebViewChallengeTimer?.cancel();
+    _streamWebViewChallengeTimer = null;
+    _pendingStreamWebViewChallenge = null;
+    if (_streamWebViewChallenge.value != null) {
+      _streamWebViewChallenge.value = null;
+    }
+    if (_streamChallengeToastShown) {
+      _streamChallengeToastShown = false;
+      dismissToast?.call(_streamChallengeToastTitle);
+    }
+  }
+
+  PlaybackPreferences _effectivePlaybackPreferences() =>
+      _openPreferencesOverride ?? _playbackPreferences.value;
 
   late final EnhancementPlaybackPolicy policy;
   late final PlaybackStageCoordinator stage;
@@ -411,6 +710,7 @@ class PlaybackSession {
     VoidCallback? onAction,
     List<({String label, VoidCallback onPressed})> actions,
   }) pushToast;
+  final void Function(String title)? dismissToast;
   final void Function(String) setStatus;
   final AsyncCallback? _onRequestAppExit;
   bool _disposed = false;
@@ -427,6 +727,8 @@ class PlaybackSession {
   Duration _backendStartPosition = Duration.zero;
   bool _currentItemIsOpen = false;
   bool _currentItemIsLibrary = false;
+  bool _streamTelemetryVideo = false;
+  late final VoidCallback _streamTelemetryListener;
   final ValueNotifier<MediaOpeningState> _openingMediaNotifier =
       ValueNotifier<MediaOpeningState>(const MediaOpeningState());
 
@@ -501,10 +803,34 @@ class PlaybackSession {
     }
   }
 
+  bool _hasVideoOutputEvidence(PlaybackState state) {
+    if (state.tracks.any((track) => track.type == TrackType.video)) {
+      return true;
+    }
+    return _streamTelemetryVideo;
+  }
+
   void _onOpeningSample(int generation, PlaybackState state) {
     if (!isCurrent(generation)) return;
+    final streamItem =
+        _currentItem?.kind == MediaSourceKind.communityExtension;
     final advanced = state.isPlaying && state.position > _backendStartPosition;
-    if (advanced) library?.timing.markFirstPlayback();
+    final verifiedStream =
+        streamItem && advanced && _hasVideoOutputEvidence(state);
+    if (advanced && (!streamItem || verifiedStream)) {
+      library?.timing.markFirstPlayback();
+    }
+    if (verifiedStream) {
+      unawaited(streamSessionBinding.onVerifiedOutput(generation));
+    }
+    if (streamItem) {
+      final failed = state.status == PlaybackStatus.error ||
+          (state.status == PlaybackStatus.completed &&
+              (state.errorMessage?.trim().isNotEmpty ?? false));
+      if (failed) {
+        unawaited(streamSessionBinding.onPlaybackFailure(generation));
+      }
+    }
     if (_currentItemIsOpen) return;
     if (state.status == PlaybackStatus.error) {
       _backendOpeningError = state.errorMessage ?? '播放引擎无法打开媒体';
@@ -541,6 +867,533 @@ class PlaybackSession {
     int? preferredSlot,
     bool showToast = true,
   }) => _openMediaItem(item, preferredSlot: preferredSlot, showToast: showToast);
+
+  Future<StreamSessionResult> openStreamPlay(StreamPlayIntent intent) async {
+    if (_disposed) {
+      return const StreamSessionResult(
+        outcome: StreamSessionOutcome.cancelled,
+        message: '播放器已关闭',
+      );
+    }
+    final result = await streamSessionBinding.play(intent);
+    if (result.opened) {
+      _clearStreamWebViewChallenge();
+    } else if (!_disposed) {
+      _reportStreamOpenFailure(result, retry: true);
+    }
+    return result;
+  }
+
+  Future<StreamSessionResult> retryStreamPlay() async {
+    if (_disposed) {
+      return const StreamSessionResult(
+        outcome: StreamSessionOutcome.cancelled,
+        message: '播放器已关闭',
+      );
+    }
+    final result = await streamSessionBinding.retryLast();
+    if (!_disposed && !result.opened) {
+      _reportStreamOpenFailure(result, retry: true);
+    }
+    return result;
+  }
+
+  void cancelPendingStreamPlay() => streamSessionBinding.cancelPending();
+
+  Future<MultiSourcePlaybackResult> openLogicalEpisode(
+    LogicalEpisodeKey episode, {
+    int? startPositionMs,
+    SourceItemRef? preferredSource,
+    bool showToast = true,
+    ({int positionMs, DateTime at})? legacyBookmark,
+    SourceItemKey? legacySourceKey,
+  }) => _openLocalLogicalEpisode(
+    episode,
+    startPositionMs: startPositionMs,
+    preferredSource: preferredSource,
+    showToast: showToast,
+    legacyBookmark: legacyBookmark,
+    legacySourceKey: legacySourceKey,
+  );
+
+  Future<MultiSourcePlaybackResult> openSeriesAction(
+    String seriesCanonicalId, {
+    bool? isMovie,
+    bool showToast = true,
+  }) async {
+    final startGeneration = _generation;
+    final action = await workspaceLibraryCoordinator.resolveSeriesAction(
+      seriesCanonicalId,
+      isMovie: isMovie,
+    );
+    if (_disposed || _generation != startGeneration) {
+      return const MultiSourcePlaybackResult(
+        outcome: MultiSourcePlaybackOutcome.cancelled,
+      );
+    }
+    switch (action.kind) {
+      case SeriesPlaybackActionKind.openDrawer:
+        return MultiSourcePlaybackResult(
+          outcome: MultiSourcePlaybackOutcome.openDrawer,
+          action: action,
+        );
+      case SeriesPlaybackActionKind.unavailable:
+        final message = switch (action.reason) {
+          PlaybackUnavailableReason.noPlayableSource => '没有可播放的片源',
+          PlaybackUnavailableReason.ambiguousEpisode => '剧集信息不明确，无法播放',
+          _ => '缺少可播放的剧集',
+        };
+        if (showToast) pushToast(message, kind: VelaToastKind.warning);
+        return MultiSourcePlaybackResult(
+          outcome: MultiSourcePlaybackOutcome.unavailable,
+          action: action,
+          message: message,
+        );
+      case SeriesPlaybackActionKind.play:
+        final ep = action.episode!;
+        final key = LogicalEpisodeKey(ep.seriesCanonicalId, ep.episodeKey);
+        return _openLocalLogicalEpisode(key, showToast: showToast);
+    }
+  }
+
+  Future<MultiSourcePlaybackResult> _openLocalLogicalEpisode(
+    LogicalEpisodeKey episode, {
+    int? startPositionMs,
+    SourceItemRef? preferredSource,
+    ({int positionMs, DateTime at})? legacyBookmark,
+    SourceItemKey? legacySourceKey,
+    bool showToast = true,
+    bool automatic = false,
+  }) async {
+    if (_disposed) {
+      return const MultiSourcePlaybackResult(
+        outcome: MultiSourcePlaybackOutcome.cancelled,
+      );
+    }
+    var requestedStart = startPositionMs;
+    var bookmark = legacyBookmark;
+    var proofKey = legacySourceKey;
+    PlaybackPreferences? preferenceOverride;
+    final explicitResume = requestedStart != null && requestedStart > 0;
+    final proof = await workspaceLibraryCoordinator
+        .resolveLegacyLocalResumeSource(
+          episode,
+          preferredSource: explicitResume ? preferredSource : null,
+          preferPreferredSource: explicitResume,
+        );
+    if (explicitResume && (proof != null || proofKey != null)) {
+      bookmark = (positionMs: requestedStart, at: _nowUtc());
+      proofKey ??= proof!.sourceKey;
+      preferenceOverride = _playbackPreferences.value.copyWith(
+        autoResumeLastPosition: true,
+      );
+      requestedStart = null;
+    } else if (bookmark != null) {
+      proofKey ??= proof?.sourceKey;
+    } else if (proof?.positionMs != null && proof!.positionMs! > 0) {
+      bookmark = (positionMs: proof.positionMs!, at: proof.at ?? _nowUtc());
+      proofKey = proof.sourceKey;
+    }
+    _openPreferencesOverride = preferenceOverride;
+    try {
+      return await multiSourcePlaybackCoordinator.openLogicalEpisode(
+        episode,
+        startPositionMs: requestedStart,
+        preferredSource: preferredSource,
+        showToast: showToast,
+        automatic: automatic,
+        legacyBookmark: bookmark,
+        legacySourceKey: proofKey,
+      );
+    } finally {
+      _openPreferencesOverride = null;
+    }
+  }
+
+  Future<void> _abortUnconfirmedStreamPlayback(
+    int generation,
+    Duration timeout,
+  ) async {
+    if (_disposed || !isCurrent(generation)) return;
+    final bounded = timeout <= Duration.zero
+        ? const Duration(milliseconds: 100)
+        : timeout;
+    try {
+      await _closeCurrentSessionForCoordinator().timeout(bounded);
+    } catch (_) {}
+  }
+
+  void _reportStreamOpenFailure(
+    StreamSessionResult result, {
+    required bool retry,
+  }) {
+    if (result.outcome == StreamSessionOutcome.cancelled ||
+        result.outcome == StreamSessionOutcome.superseded) {
+      return;
+    }
+    if (result.outcome == StreamSessionOutcome.selectionRequired) {
+      pushToast('请选择播放来源', kind: VelaToastKind.warning);
+      return;
+    }
+    final message = result.message?.trim();
+    pushToast(
+      '在线播放失败',
+      subtitle: message == null || message.isEmpty ? '请稍后重试' : message,
+      kind: VelaToastKind.error,
+      actionLabel: retry ? '重试' : null,
+      onAction: retry ? () => unawaited(retryStreamPlay()) : null,
+    );
+  }
+
+  Future<void> _openStreamRecentEntry(RecentWatchEntry entry) async {
+    if (_disposed ||
+        enhancementCoordinator.busy ||
+        shutdown.updating ||
+        shutdown.closing) {
+      return;
+    }
+    final parsed = parseStreamRecentLocator(entry.locator);
+    final entryEpisode = entry.episodeKey.trim();
+    if (parsed == null ||
+        (entryEpisode.isNotEmpty && entryEpisode != parsed.episodeKey)) {
+      _reportStreamRecentFailure('最近观看记录无效，无法继续在线播放');
+      return;
+    }
+    final episode = LogicalEpisodeKey(parsed.seriesId, parsed.episodeKey);
+    final repo = await _resolveStreamRecentRepository();
+    if (_disposed) return;
+    if (repo == null) {
+      _reportStreamRecentFailure('没有可用的在线播放来源，请先在播放来源设置中启用规则');
+      return;
+    }
+    final snapshot = await _readStreamRecentRuleSnapshot(repo);
+    if (_disposed) return;
+    final rules = <CompiledStreamRule>[
+      for (final source in snapshot.enabledSources)
+        if (source.compiled.compatible &&
+            (source.compiled.playReady || source.compiled.requiresWebview))
+          source.compiled,
+    ];
+    if (rules.isEmpty) {
+      _reportStreamRecentFailure('没有可用的在线播放来源，请先在播放来源设置中启用规则');
+      return;
+    }
+    final chapters = _buildStreamRecentChapters(
+      entry,
+      episode,
+      metadata: await _resolveStreamRecentSubjectMetadata(entry, episode),
+    );
+    if (_disposed) return;
+    StreamPlayChapter? selected;
+    for (final chapter in chapters) {
+      if (chapter.episode == episode) {
+        selected = chapter;
+        break;
+      }
+    }
+    if (selected == null) {
+      _reportStreamRecentFailure('未找到对应的完整章节，无法继续在线播放');
+      return;
+    }
+    final intent = StreamPlayIntent(
+      workId: episode.resolvedSeriesId,
+      chapters: chapters,
+      selectedEpisode: selected.episode,
+      rules: rules,
+      autoSelectSource: snapshot.autoSelectSource,
+      explicitNearbyAttempt: false,
+      automatic: false,
+      isPlaying: false,
+      startPositionMs: null,
+      recentResumeGuard: _guardStreamRecentVersion,
+      onVerifiedPlayback: _recordStreamRecentVerifiedPlayback,
+    );
+    await openStreamPlay(intent);
+  }
+
+  Future<SqliteLibraryRepository?> _resolveStreamRecentRepository() async {
+    final direct = workspaceLibraryCoordinator.currentRepository;
+    if (direct is SqliteLibraryRepository) return direct;
+    try {
+      final ensured = await workspaceLibraryCoordinator.ensureRepository();
+      if (ensured is SqliteLibraryRepository) return ensured;
+    } catch (_) {}
+    try {
+      final resolved = await library?.resolveRepository();
+      if (resolved is SqliteLibraryRepository) return resolved;
+    } catch (_) {}
+    return null;
+  }
+
+  Future<StreamRuleBindingSnapshot> _readStreamRecentRuleSnapshot(
+    SqliteLibraryRepository repo,
+  ) async {
+    try {
+      final latest = await repo.latestStreamRuleSnapshot(
+        kStreamSourceSnapshotScopeKey,
+      );
+      if (latest == null) return StreamRuleBindingSnapshot.empty();
+      return StreamRuleBindingSnapshot.parseSnapshot(
+        jsonEncode(latest.rules),
+      );
+    } catch (_) {
+      return StreamRuleBindingSnapshot.empty();
+    }
+  }
+
+  List<StreamPlayChapter> _buildStreamRecentChapters(
+    RecentWatchEntry entry,
+    LogicalEpisodeKey selected, {
+    ({List<String> aliases, String? title, int? season})? metadata,
+  }) {
+    final candidates = <RecentWatchEntry>[];
+    final seenLocators = <String>{};
+    void addCandidate(RecentWatchEntry candidate) {
+      if (!seenLocators.add(candidate.locator)) return;
+      final parsed = parseStreamRecentLocator(candidate.locator);
+      if (parsed == null || parsed.seriesId != selected.resolvedSeriesId) {
+        return;
+      }
+      final episodeKey = candidate.episodeKey.trim();
+      if (episodeKey.isNotEmpty && episodeKey != parsed.episodeKey) return;
+      candidates.add(candidate);
+    }
+
+    addCandidate(entry);
+    for (final item in playbackQueueCoordinator.historyStore.entries) {
+      addCandidate(item);
+    }
+    final storedAliases = _streamRecentAliases(entry, candidates);
+    final aliases = expandStreamSearchAliases(<String?>[
+      ...?metadata?.aliases,
+      ...storedAliases,
+    ]);
+    final season =
+        metadata?.season ?? _streamRecentSeason(entry, candidates);
+    final metadataTitle = metadata?.title?.trim();
+    final seriesTitle =
+        metadataTitle != null && metadataTitle.isNotEmpty
+        ? metadataTitle
+        : _streamRecentSeriesTitle(entry, candidates, aliases);
+    final prepared = <({
+      LogicalEpisodeKey episode,
+      String title,
+      StreamEpisodeKind kind,
+      int? episodeNumber,
+      RecentWatchEntry candidate,
+    })>[];
+    final seenEpisodes = <String>{};
+    for (final candidate in candidates) {
+      final parsed = parseStreamRecentLocator(candidate.locator)!;
+      if (!seenEpisodes.add(parsed.episodeKey)) continue;
+      final episode = LogicalEpisodeKey(parsed.seriesId, parsed.episodeKey);
+      final title = candidate.displayTitle.trim().isNotEmpty
+          ? candidate.displayTitle.trim()
+          : parsed.episodeKey;
+      final claims = candidate.titleClaims;
+      final kind = _streamRecentEpisodeKind(claims, title);
+      final episodeNumber = kind == StreamEpisodeKind.movie
+          ? null
+          : (candidate.episodeNumber ?? claims.episodeNumber);
+      prepared.add((
+        episode: episode,
+        title: title,
+        kind: kind,
+        episodeNumber: episodeNumber,
+        candidate: candidate,
+      ));
+    }
+    final seasonEpisodeOrdinals = buildSeasonEpisodeOrdinals(<({
+      String key,
+      int? episodeNumber,
+      StreamEpisodeKind kind,
+    })>[
+      for (final item in prepared)
+        (
+          key: item.episode.episodeKey,
+          episodeNumber: item.episodeNumber,
+          kind: item.kind,
+        ),
+    ]);
+    final chapters = <StreamPlayChapter>[];
+    for (final item in prepared) {
+      final episode = item.episode;
+      final title = item.title;
+      final kind = item.kind;
+      final episodeNumber = item.episodeNumber;
+      final relativeEpisodeNumber = season != null &&
+              season >= 2 &&
+              kind == StreamEpisodeKind.episode &&
+              episodeNumber != null
+          ? seasonEpisodeOrdinals[episode.episodeKey]
+          : null;
+      final seasonEpisodeNumber =
+          relativeEpisodeNumber != null &&
+                  relativeEpisodeNumber != episodeNumber
+              ? relativeEpisodeNumber
+              : null;
+      chapters.add(
+        StreamPlayChapter(
+          episode: episode,
+          query: StreamEpisodeQuery(
+            aliases: aliases,
+            seasonNumber: season,
+            kind: kind,
+            episodeNumber: episodeNumber,
+            seasonEpisodeNumber: seasonEpisodeNumber,
+            episodeTitle: title,
+            segmentPart: StreamSegmentPart.none,
+          ),
+          displayTitle: title,
+          seriesTitle: seriesTitle,
+          seasonNumber: season,
+          episodeNumber: episodeNumber,
+          isNonMainFeature: kind != StreamEpisodeKind.episode,
+          duration: item.candidate.duration > Duration.zero
+              ? item.candidate.duration
+              : null,
+        ),
+      );
+    }
+    chapters.sort((a, b) {
+      final an = a.episodeNumber;
+      final bn = b.episodeNumber;
+      if (an != null && bn != null && an != bn) return an.compareTo(bn);
+      if (an != null && bn == null) return -1;
+      if (an == null && bn != null) return 1;
+      return a.episode.episodeKey.compareTo(b.episode.episodeKey);
+    });
+    return List<StreamPlayChapter>.unmodifiable(chapters);
+  }
+
+  int? _streamRecentSubjectId(
+    RecentWatchEntry entry,
+    LogicalEpisodeKey episode,
+  ) {
+    final direct = entry.bangumiSubjectId;
+    if (direct != null && direct > 0) return direct;
+    for (final raw in <String?>[
+      entry.seriesKey,
+      episode.resolvedSeriesId,
+      entry.episodeKey,
+    ]) {
+      final match = RegExp(
+        r'^bangumi:(\d+)(?::|$)',
+      ).firstMatch(raw?.trim() ?? '');
+      if (match == null) continue;
+      final id = int.tryParse(match.group(1)!);
+      if (id != null && id > 0) return id;
+    }
+    return null;
+  }
+
+  Future<({List<String> aliases, String? title, int? season})?>
+  _resolveStreamRecentSubjectMetadata(
+    RecentWatchEntry entry,
+    LogicalEpisodeKey episode,
+  ) async {
+    if (_disposed || !displayInfoCoordinator.canInspectRecentBangumi) {
+      return null;
+    }
+    var hasSeriesCore = _streamRecentHasSeriesCore(entry);
+    if (!hasSeriesCore) {
+      for (final other in playbackQueueCoordinator.historyStore.entries) {
+        final parsed = parseStreamRecentLocator(other.locator);
+        if (parsed == null || parsed.seriesId != episode.resolvedSeriesId) {
+          continue;
+        }
+        if (_streamRecentHasSeriesCore(other)) {
+          hasSeriesCore = true;
+          break;
+        }
+      }
+    }
+    if (hasSeriesCore) return null;
+    final subjectId = _streamRecentSubjectId(entry, episode);
+    if (subjectId == null) return null;
+    final abort = Completer<void>();
+    try {
+      final lookup = await displayInfoCoordinator
+          .lookupRecentBangumiSubject(subjectId, abortTrigger: abort.future)
+          .timeout(
+            const Duration(seconds: 2),
+            onTimeout: () {
+              if (!abort.isCompleted) abort.complete();
+              return null;
+            },
+          );
+      final subject = lookup?.subject;
+      if (subject == null) return null;
+      final rawNames = <String?>[
+        subject.nameCn,
+        subject.name,
+        ...subject.aliases,
+      ];
+      final names = expandStreamSearchAliases(rawNames);
+      if (names.isEmpty) return null;
+      final subjectTitle = subject.nameCn.trim().isNotEmpty
+          ? subject.nameCn.trim()
+          : subject.name.trim().isNotEmpty
+          ? subject.name.trim()
+          : names.last;
+      return (
+        aliases: names,
+        title: subjectTitle,
+        season: MediaTitleSanitizer.extractSeasonHint(
+          rawNames.whereType<String>().join(' '),
+        ),
+      );
+    } catch (_) {
+      if (!abort.isCompleted) abort.complete();
+      return null;
+    }
+  }
+
+  Future<String?> _guardStreamRecentVersion(StreamIdentity identity) async {
+    final asset = identity.assetRevision;
+    if (asset == null || asset.trim().isEmpty) return null;
+    final repo = await _resolveStreamRecentRepository();
+    if (repo == null) return null;
+    try {
+      final own = await repo.readStreamProgress(identity);
+      if (own != null) return null;
+      final existing = await repo.readStreamContinueProgress(identity.episode);
+      if (existing == null) return null;
+      if (existing.positionMs <= 0 && !existing.completed) return null;
+      final oldSource = existing.sourceKey;
+      if (oldSource == null || oldSource != identity.sourceKey) return null;
+      return '播放版本已变化，无法安全沿用上次断点，请从头播放或重新选择播放来源';
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _recordStreamRecentVerifiedPlayback(
+    String ruleId,
+    String ruleVersion,
+    Uri _,
+  ) async {
+    final repo = await _resolveStreamRecentRepository();
+    if (repo == null) return;
+    try {
+      await StreamSourceSnapshotBinding(
+        repositoryResolver: () async => repo,
+        clock: () => _nowUtc(),
+      ).recordVerifiedPlayback(
+        ruleId: ruleId,
+        ruleVersion: ruleVersion,
+        playedAt: _nowUtc(),
+      );
+    } catch (_) {}
+  }
+
+  void _reportStreamRecentFailure(String message) {
+    pushToast(
+      '在线播放失败',
+      subtitle: message,
+      kind: VelaToastKind.error,
+    );
+  }
 
   Future<bool> _openMediaItemWithContext(
     MediaItem item, {
@@ -629,6 +1482,14 @@ class PlaybackSession {
     if (!isCurrent(generation)) return false;
     _openingMediaNotifier.value = opening;
     if (!isCurrent(generation)) return false;
+    await streamSessionBinding.prepareForMediaOpen();
+    if (!isCurrent(generation) ||
+        !operationCurrent() ||
+        shutdown.updating ||
+        shutdown.closing) {
+      _finishOpening();
+      return false;
+    }
     enhancementCoordinator.resetRangeRetry();
     danmakuSessionCoordinator.cancelLoad();
 
@@ -771,6 +1632,15 @@ class PlaybackSession {
     if (!isCurrent(generation) || sourceContext?.isCurrentOperation() == false) return null;
     // Activate the incoming tracker only after saving the outgoing item.
     sourceContext?.onGenerationAssigned(generation);
+    if (sourceContext != null &&
+        item.kind == MediaSourceKind.communityExtension) {
+      _streamTelemetryVideo = false;
+      await streamSessionBinding.onStreamGenerationAssigned(
+        generation,
+        startPositionMs: sourceContext.startPositionMs,
+      );
+      if (!isCurrent(generation)) return null;
+    }
 
     if (sourceContext != null) {
       await seriesPreferenceCoordinator.prepareForSeries(
@@ -989,14 +1859,40 @@ class PlaybackSession {
     });
   }
 
-  Future<void> closeMedia() {
+  Future<void> closeMedia() => _closeMedia(fromCoordinator: false);
+
+  Future<void>? _coordinatorCloseFuture;
+
+  Future<void> _closeCurrentSessionForCoordinator() {
+    final existing = _coordinatorCloseFuture;
+    if (existing != null) return existing;
+    late final Future<void> future;
+    future = _closeMedia(fromCoordinator: true).whenComplete(() {
+      if (identical(_coordinatorCloseFuture, future)) {
+        _coordinatorCloseFuture = null;
+      }
+    });
+    _coordinatorCloseFuture = future;
+    return future;
+  }
+
+  Future<void> _closeMedia({required bool fromCoordinator}) {
     if (_disposed || shutdown.updating || shutdown.closing) {
       return Future<void>.value();
+    }
+    if (!fromCoordinator) {
+      streamSessionBinding.cancelPending();
     }
     multiSourcePlaybackCoordinator.cancelPendingOpen();
     playbackQueueCoordinator.clearQueue();
     final generation = _beginClose();
-    return enqueue(() => _executeClose(generation, preserveQueue: false));
+    return enqueue(
+      () => _executeClose(
+        generation,
+        preserveQueue: false,
+        fromCoordinator: fromCoordinator,
+      ),
+    );
   }
 
   int _beginClose() {
@@ -1015,7 +1911,11 @@ class PlaybackSession {
 
   /// Internal execution only. A rejected stop must not leave a transparent
   /// stage on the home screen. Attempt independent cleanup steps in order.
-  Future<void> _executeClose(int generation, {required bool preserveQueue}) async {
+  Future<void> _executeClose(
+    int generation, {
+    required bool preserveQueue,
+    bool fromCoordinator = false,
+  }) async {
     if (!isCurrent(generation)) return;
     enhancementCoordinator.resetRangeRetry();
     events.resetCompletion();
@@ -1034,6 +1934,10 @@ class PlaybackSession {
         playerBackend.stop,
         tracks.clearPresentation,
       ],
+      () => streamSessionBinding.releaseForClose(
+        cancelPending: !fromCoordinator,
+        clearContext: !fromCoordinator,
+      ),
       danmakuSessionCoordinator.danmakuPipeline.clear,
     ]) {
       if (!isCurrent(generation)) return;
@@ -1096,9 +2000,11 @@ class PlaybackSession {
   void dispose() {
     if (_disposed) return;
     _disposed = true;
+    streamSessionBinding.dispose();
     _advanceMediaSession();
     stage.hide();
     _finishOpening();
+    events.telemetryListenable.removeListener(_streamTelemetryListener);
     events.dispose();
     // Shutdown takes the last progress snapshot before releasing the queue.
     shutdown.dispose();
@@ -1110,5 +2016,15 @@ class PlaybackSession {
     tracks.dispose();
     displayInfoCoordinator.dispose();
     _openingMediaNotifier.dispose();
+    _streamWebViewChallengeTimer?.cancel();
+    _streamWebViewChallengeTimer = null;
+    _streamWebViewChallenge.dispose();
+    _streamPlayPhase.dispose();
+    if (_ownsStreamWebViewSniffer) {
+      final sniffer = streamWebViewSniffer;
+      if (sniffer is MethodChannelWebViewSniffer) {
+        unawaited(sniffer.dispose());
+      }
+    }
   }
 }

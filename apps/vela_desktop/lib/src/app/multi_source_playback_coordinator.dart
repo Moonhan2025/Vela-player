@@ -17,6 +17,72 @@ import '../storage/credentials/credential_store.dart';
 import '../ui/vela_toast.dart';
 import 'workspace_library_coordinator.dart';
 
+/// Resolves the authoritative immutable identity of [source]. Implementations
+/// must use explicit asset/binding revisions or trusted timeline evidence,
+/// never locators, URLs or weak fingerprints.
+typedef StreamIdentityResolver = StreamIdentity? Function(
+  LogicalEpisodeKey episode,
+  SourceItemRef source,
+  SourceItemFacts? facts,
+);
+
+@immutable
+final class StreamPartitionProgress {
+  const StreamPartitionProgress({
+    this.positionMs = 0,
+    this.durationMs = 0,
+    this.watchedMs = 0,
+    this.completed = false,
+    this.recommendNext = false,
+    this.lastWatchedAt,
+  });
+
+  final int positionMs;
+  final int durationMs;
+  final int watchedMs;
+  final bool completed;
+  final bool recommendNext;
+  final DateTime? lastWatchedAt;
+
+  bool get hasBreakpoint => positionMs > 0;
+}
+
+@immutable
+final class StreamPartitionWrite {
+  const StreamPartitionWrite({
+    required this.episode,
+    required this.source,
+    required this.positionMs,
+    required this.durationMs,
+    required this.watchedMs,
+    required this.completed,
+    required this.eof,
+    required this.recommendNext,
+    required this.paused,
+    required this.at,
+  });
+
+  final LogicalEpisodeKey episode;
+  final SourceItemRef source;
+  final int positionMs;
+  final int durationMs;
+  final int watchedMs;
+  final bool completed;
+  final bool eof;
+  final bool recommendNext;
+  final bool paused;
+  final DateTime at;
+}
+
+typedef StreamPartitionReader = Future<StreamPartitionProgress?> Function(
+  StreamIdentity identity,
+);
+
+typedef StreamPartitionWriter = Future<void> Function(
+  StreamIdentity identity,
+  StreamPartitionWrite write,
+);
+
 enum MultiSourcePlaybackOutcome {
   playing,
   openDrawer,
@@ -34,6 +100,8 @@ final class MultiSourcePlaybackResult {
     this.activeSource,
     this.connectionStatus,
     this.message,
+    this.admission,
+    this.streamIdentity,
   });
 
   final MultiSourcePlaybackOutcome outcome;
@@ -42,6 +110,8 @@ final class MultiSourcePlaybackResult {
   final SourceItemRef? activeSource;
   final ConnectionStatus? connectionStatus;
   final String? message;
+  final StreamAdmissionDecision? admission;
+  final StreamIdentity? streamIdentity;
 
   bool get succeeded => outcome == MultiSourcePlaybackOutcome.playing;
 }
@@ -55,6 +125,8 @@ final class MultiSourceSessionSnapshot {
     required this.failedSources,
     required this.watchedMs,
     required this.eligible,
+    this.admission,
+    this.streamIdentity,
   });
 
   final LogicalEpisodeKey logicalEpisode;
@@ -63,6 +135,8 @@ final class MultiSourceSessionSnapshot {
   final Set<SourceItemKey> failedSources;
   final int watchedMs;
   final bool eligible;
+  final StreamAdmissionDecision? admission;
+  final StreamIdentity? streamIdentity;
 }
 
 typedef PlaybackOpenWithContext = Future<bool> Function(
@@ -102,9 +176,14 @@ class MultiSourcePlaybackCoordinator {
     this._externalSubtitleMount,
     this._preferences,
     this._chapters,
+    StreamAdmissionPolicy? streamAdmissionPolicy,
+    this.resolveStreamIdentity,
+    this.readStreamPartition,
+    this.writeStreamPartition,
     int Function()? elapsedMs,
     DateTime Function()? nowUtc,
-  }) : _nowUtc = nowUtc ?? (() => DateTime.now().toUtc()) {
+  }) : _nowUtc = nowUtc ?? (() => DateTime.now().toUtc()),
+       _streamAdmission = streamAdmissionPolicy ?? StreamAdmissionPolicy() {
     if (elapsedMs != null) {
       _elapsedMs = elapsedMs;
     } else {
@@ -121,6 +200,10 @@ class MultiSourcePlaybackCoordinator {
       _pushToast;
   final LocalFileMediaSourceProvider? _localMediaProvider;
   final ExternalSubtitleMountCallback? _externalSubtitleMount;
+  final StreamAdmissionPolicy _streamAdmission;
+  final StreamIdentityResolver? resolveStreamIdentity;
+  final StreamPartitionReader? readStreamPartition;
+  final StreamPartitionWriter? writeStreamPartition;
   late final int Function() _elapsedMs;
   final DateTime Function() _nowUtc;
   final PlaybackPreferences Function()? _preferences;
@@ -152,8 +235,12 @@ class MultiSourcePlaybackCoordinator {
   int _lastKnownDurationMs = 0;
   bool _activeOpened = false;
   bool _activeCompletedEof = false;
+  bool _activeFailed = false;
   bool _failoverInProgress = false;
   bool _pendingDiscontinuity = false;
+  StreamIdentity? _activeStreamIdentity;
+  StreamIdentity? _activePartitionIdentity;
+  StreamAdmissionDecision? _activeAdmission;
 
   EffectiveWatchTracker? _activeTracker;
   int _lastCommittedRevision = 0;
@@ -169,6 +256,9 @@ class MultiSourcePlaybackCoordinator {
 
   LogicalEpisodeKey? get activeLogicalEpisode => _activeLogicalEpisode;
   SourceItemRef? get activeSource => _activeSource;
+  StreamIdentity? get activeStreamIdentity => _activeStreamIdentity;
+  StreamIdentity? get activePartitionIdentity => _activePartitionIdentity;
+  StreamAdmissionDecision? get activeAdmission => _activeAdmission;
   bool get hasActiveSession =>
       _activeTracker != null || _activeLogicalEpisode != null;
   int get activeWatchedMs => _activeTracker?.watchedMs ?? 0;
@@ -264,25 +354,116 @@ class MultiSourcePlaybackCoordinator {
   /// Opens [episode] using ordered candidates from [SourceSelectionPolicy],
   /// automatically failing over on candidate failure while preserving
   /// `watchedMs` across same-episode source switches.
+  /// Opens one already-qualified community candidate without querying the
+  /// local library catalog. The caller supplies the single-candidate plan data
+  /// and a queue built without ephemeral playback URLs.
+  Future<MultiSourcePlaybackResult> openStreamCandidate({
+    required LogicalEpisodeKey episode,
+    required SourceItemRef source,
+    required StreamIdentity identity,
+    required MediaOpenRequest request,
+    required List<PlaybackQueueEntry> queue,
+    required String title,
+    bool automatic = false,
+    bool explicitNearbyAttempt = false,
+    int? startPositionMs,
+  }) {
+    if (source.kind != MediaSourceKind.communityExtension) {
+      throw ArgumentError.value(
+        source.kind,
+        'source',
+        'Community stream candidate must use communityExtension',
+      );
+    }
+    if (identity.episode != episode || identity.sourceKey != source.key) {
+      throw ArgumentError('Stream identity does not match community candidate');
+    }
+    if (request.uri.trim().isEmpty) {
+      throw ArgumentError.value(request.uri, 'request', 'Empty playback URI');
+    }
+    final plan = EpisodePlaybackPlan(
+      logicalKey: episode,
+      candidates: <SourceItemRef>[source],
+      facts: const <SourceItemKey, SourceItemFacts>{},
+      endpointsById: const <String, MediaSourceEndpoint>{},
+      series: null,
+      episode: null,
+      preference: null,
+    );
+    return _openLogicalEpisodeAdmitted(
+      episode,
+      startPositionMs: startPositionMs,
+      showToast: false,
+      retainTrackerOnSameEpisode: true,
+      automatic: automatic,
+      explicitNearbyAttempt: explicitNearbyAttempt,
+      providedPlan: plan,
+      providedQueue: List<PlaybackQueueEntry>.unmodifiable(queue),
+      providedIdentity: identity,
+      providedRequest: request,
+      providedTitle: title,
+    );
+  }
+
   Future<MultiSourcePlaybackResult> openLogicalEpisode(
     LogicalEpisodeKey episode, {
     int? startPositionMs,
     SourceItemRef? preferredSource,
     ({int positionMs, DateTime at})? legacyBookmark,
+    SourceItemKey? legacySourceKey,
     bool showToast = true,
     bool retainTrackerOnSameEpisode = false,
     SeriesPlaybackAction? action,
     bool automatic = false,
+    bool explicitNearbyAttempt = false,
+  }) => _openLogicalEpisodeAdmitted(
+    episode,
+    startPositionMs: startPositionMs,
+    preferredSource: preferredSource,
+    legacyBookmark: legacyBookmark,
+    legacySourceKey: legacySourceKey,
+    showToast: showToast,
+    retainTrackerOnSameEpisode: retainTrackerOnSameEpisode,
+    action: action,
+    automatic: automatic,
+    explicitNearbyAttempt: explicitNearbyAttempt,
+  );
+
+  Future<MultiSourcePlaybackResult> _openLogicalEpisodeAdmitted(
+    LogicalEpisodeKey episode, {
+    int? startPositionMs,
+    SourceItemRef? preferredSource,
+    ({int positionMs, DateTime at})? legacyBookmark,
+    SourceItemKey? legacySourceKey,
+    bool showToast = true,
+    bool retainTrackerOnSameEpisode = false,
+    SeriesPlaybackAction? action,
+    bool automatic = false,
+    bool explicitNearbyAttempt = false,
+    EpisodePlaybackPlan? providedPlan,
+    List<PlaybackQueueEntry>? providedQueue,
+    StreamIdentity? providedIdentity,
+    MediaOpenRequest? providedRequest,
+    String? providedTitle,
   }) => _resolveOpen((opSeq) async {
-    final previousFailures = _failedByEpisode[episode] ?? const <SourceItemKey>{};
-    final plan = await _workspaceLibrary.resolveEpisodePlaybackPlan(
-      episode.resolvedSeriesId,
-      episode.episodeKey,
-      failedSources: previousFailures,
-      previousSource: _activeLogicalEpisode?.resolvedSeriesId == episode.resolvedSeriesId ? _activeSource : null,
-      preferQuality: _preferences?.call().preferQualitySource ?? false,
-      preferredSource: preferredSource,
-    );
+    final resolver = resolveStreamIdentity;
+    final strictAdmission = providedIdentity != null || resolver != null;
+    final legacyIdentityMode = !strictAdmission;
+    final previousFailures =
+        _failedByEpisode[episode] ?? const <SourceItemKey>{};
+    final plan =
+        providedPlan ??
+        await _workspaceLibrary.resolveEpisodePlaybackPlan(
+          episode.resolvedSeriesId,
+          episode.episodeKey,
+          failedSources: previousFailures,
+          previousSource: _activeLogicalEpisode?.resolvedSeriesId ==
+                  episode.resolvedSeriesId
+              ? _activeSource
+              : null,
+          preferQuality: _preferences?.call().preferQualitySource ?? false,
+          preferredSource: preferredSource,
+        );
     if (_disposed || opSeq != _logicalOperationSeq) {
       return const MultiSourcePlaybackResult(
         outcome: MultiSourcePlaybackOutcome.cancelled,
@@ -304,48 +485,64 @@ class MultiSourcePlaybackCoordinator {
     }
 
     episode = plan.logicalKey;
-    final failedSet = _failedByEpisode.putIfAbsent(episode, () => <SourceItemKey>{});
-    final siblings = await _queueSiblings(plan);
+    final failedSet =
+        _failedByEpisode.putIfAbsent(episode, () => <SourceItemKey>{});
+    final siblings =
+        providedQueue != null
+            ? const <PlaybackQueueEntry>[]
+            : await _queueSiblings(plan);
     if (_disposed || opSeq != _logicalOperationSeq) {
       return const MultiSourcePlaybackResult(
         outcome: MultiSourcePlaybackOutcome.cancelled,
       );
     }
-    final resume = plan.episode == null ? null : _workspaceLibrary.resumeEpisode(plan.episode!);
-    final legacy = resume?.lastWatchedAt == null && resume?.completed != true
-        ? legacyBookmark : null;
-    final bookmarkMs = math.max(
-      0,
-      startPositionMs ?? legacy?.positionMs ??
-          (resume != null &&
-                  !resume.completed &&
-                  EffectiveWatchPolicy.eligible(
-                    watchedMs: resume.watchedMs ?? 30000,
-                    durationMs: resume.durationMs,
-                  )
-              ? resume.lastPositionMs
-              : 0),
-    );
-
-    final autoResume = startPositionMs == null || action != null;
     final prefs = _preferences?.call() ?? PlaybackPreferences.defaults;
-    final resumeMs = autoResume
-        ? prefs.resumeTargetMs(bookmarkMs, legacy?.at ?? resume?.lastWatchedAt, _nowUtc())
-        : bookmarkMs;
-    final sameEpisode =
-        retainTrackerOnSameEpisode && _activeTracker?.episode == episode;
-    if (sameEpisode) {
-      await _flushPreviousSourceStopBeforeSwitch(
-        nextSource: plan.candidates.first,
-      );
-      if (_disposed || opSeq != _logicalOperationSeq) {
-        return const MultiSourcePlaybackResult(
-          outcome: MultiSourcePlaybackOutcome.cancelled,
-        );
-      }
-      _activeTracker!.switchSource(episode);
-      _pendingDiscontinuity = true;
-    } else {
+    final initialDurationMs = plan.episode?.durationMs ?? 0;
+    final sameEpisodeActive = _activeTracker?.episode == episode;
+    StreamIdentity? referenceIdentity = sameEpisodeActive
+        ? (_activeTracker!.streamIdentity ?? _activeStreamIdentity)
+        : null;
+    StreamIdentity? referencePartitionIdentity =
+        sameEpisodeActive ? _activePartitionIdentity : null;
+    StreamPartitionProgress? referenceProgress;
+    final legacyResume = legacyIdentityMode && plan.episode != null
+        ? _workspaceLibrary.resumeEpisode(plan.episode!)
+        : null;
+    final legacyMark = legacyIdentityMode &&
+            legacyResume?.lastWatchedAt == null &&
+            legacyResume?.completed != true
+        ? legacyBookmark
+        : null;
+    final legacyBookmarkMs = legacyIdentityMode
+        ? math.max(
+            0,
+            startPositionMs ??
+                legacyMark?.positionMs ??
+                (legacyResume != null &&
+                        !legacyResume.completed &&
+                        EffectiveWatchPolicy.eligible(
+                          watchedMs: legacyResume.watchedMs ?? 30000,
+                          durationMs: legacyResume.durationMs,
+                        )
+                    ? legacyResume.lastPositionMs
+                    : 0),
+          )
+        : 0;
+    final legacyAutoResume = legacyIdentityMode
+        ? (startPositionMs == null || action != null)
+        : true;
+    final legacyResumeMs = legacyIdentityMode
+        ? (legacyAutoResume
+            ? prefs.resumeTargetMs(
+                legacyBookmarkMs,
+                legacyMark?.at ?? legacyResume?.lastWatchedAt,
+                _nowUtc(),
+              )
+            : legacyBookmarkMs)
+        : 0;
+    var sessionPrepared = !sameEpisodeActive;
+    var retainedActiveSession = false;
+    if (!sameEpisodeActive) {
       await finishActiveSession(flushRemote: true);
       if (_disposed || opSeq != _logicalOperationSeq) {
         return const MultiSourcePlaybackResult(
@@ -358,48 +555,275 @@ class MultiSourcePlaybackCoordinator {
     }
 
     ConnectionReport? lastFailure;
-    for (var i = 0; i < plan.candidates.length; i++) {
+    for (final candidate in plan.candidates) {
       if (_disposed || opSeq != _logicalOperationSeq) {
         return const MultiSourcePlaybackResult(
           outcome: MultiSourcePlaybackOutcome.cancelled,
         );
       }
-      final candidate = plan.candidates[i];
       if (failedSet.contains(candidate.key)) continue;
 
-      final resolved = await _resolveCandidateRequest(
-        candidate: candidate,
-        endpointsById: plan.endpointsById,
-        startPositionMs: resumeMs,
-      );
+      StreamIdentity? resolvedIdentity;
+      if (!legacyIdentityMode) {
+        try {
+          resolvedIdentity = providedIdentity != null &&
+                  candidate.key == providedIdentity.sourceKey
+              ? providedIdentity
+              : resolver?.call(
+                  episode,
+                  candidate,
+                  plan.facts[candidate.key],
+                );
+        } catch (_) {
+          resolvedIdentity = null;
+        }
+        if (resolvedIdentity != null &&
+            (resolvedIdentity.episode != episode ||
+                resolvedIdentity.sourceKey != candidate.key)) {
+          failedSet.add(candidate.key);
+          lastFailure ??= ConnectionReport(status: ConnectionStatus.unknown);
+          _publishSnapshot();
+          continue;
+        }
+      }
+      final StreamIdentity? policyIdentity = legacyIdentityMode
+          ? null
+          : resolvedIdentity ??
+              StreamIdentity(episode: episode, sourceKey: candidate.key);
+      final StreamIdentity? partitionIdentity =
+          legacyIdentityMode ? null : resolvedIdentity;
+      final ownPartition = legacyIdentityMode
+          ? null
+          : await _readExactPartition(partitionIdentity);
       if (_disposed || opSeq != _logicalOperationSeq) {
         return const MultiSourcePlaybackResult(
           outcome: MultiSourcePlaybackOutcome.cancelled,
         );
       }
-      if (resolved.request == null) {
-        failedSet.add(candidate.key);
-        lastFailure = resolved.failure;
-        _publishSnapshot();
-        continue;
+      final hasOwnBreakpoint =
+          ownPartition != null && ownPartition.hasBreakpoint;
+      final nearbyAttempt = explicitNearbyAttempt || preferredSource != null;
+      final StreamAdmissionDecision? decision = legacyIdentityMode
+          ? null
+          : _streamAdmission.decide(
+              target: policyIdentity!,
+              reference: referenceIdentity,
+              hasOwnBreakpoint: hasOwnBreakpoint,
+              explicitNearbyAttempt: nearbyAttempt,
+            );
+      if (decision != null && !decision.admitted) continue;
+
+      var inheritedFromActive = false;
+      StreamPartitionProgress? inheritedProgress;
+      if (decision?.inheritProgress ?? false) {
+        if (sameEpisodeActive &&
+            _activeTracker != null &&
+            referenceIdentity ==
+                (_activeTracker!.streamIdentity ?? _activeStreamIdentity)) {
+          inheritedFromActive = true;
+        } else if (referenceProgress != null) {
+          inheritedProgress = referenceProgress;
+        } else if (referencePartitionIdentity != null) {
+          inheritedProgress = await _readExactPartition(
+            referencePartitionIdentity,
+          );
+          if (_disposed || opSeq != _logicalOperationSeq) {
+            return const MultiSourcePlaybackResult(
+              outcome: MultiSourcePlaybackOutcome.cancelled,
+            );
+          }
+        }
       }
 
-      final request = resolved.request!;
-      final item = _buildMediaItem(
-        candidate: candidate,
-        logicalKey: episode,
-        series: plan.series,
-        episode: plan.episode,
-      );
-      final entries = [
-        ...siblings,
-        _queueEntry(episode, plan.episode, plan.series, item),
-      ];
-      mergeSort(entries, compare: _compareQueueEntries);
-      final queue = PlaybackQueue(
-        entries: entries,
-        currentIndex: entries.indexWhere((e) => e.logicalEpisodeKey == episode),
-      );
+      var bookmarkMs = 0;
+      DateTime? bookmarkAt;
+      var autoResume = true;
+      var inheritedCompleted = false;
+      var inheritedRecommendNext = false;
+      var inheritedWatchedMs = 0;
+      if (legacyIdentityMode) {
+        bookmarkMs = legacyBookmarkMs;
+        bookmarkAt = legacyMark?.at ?? legacyResume?.lastWatchedAt;
+        autoResume = legacyAutoResume;
+      } else if (inheritedFromActive) {
+        bookmarkMs = math.max(0, _lastKnownPositionMs);
+        bookmarkAt = null;
+        autoResume = false;
+        inheritedCompleted = _activeCompletedEof;
+        inheritedWatchedMs = _activeTracker?.watchedMs ?? 0;
+      } else if (inheritedProgress != null) {
+        inheritedCompleted = inheritedProgress.completed;
+        inheritedRecommendNext = inheritedProgress.recommendNext;
+        inheritedWatchedMs = inheritedProgress.watchedMs;
+        if (!inheritedProgress.completed) {
+          bookmarkMs = math.max(0, inheritedProgress.positionMs);
+          bookmarkAt = inheritedProgress.lastWatchedAt;
+        }
+      } else if ((decision?.useOwnBreakpoint ?? false) &&
+          ownPartition != null) {
+        inheritedCompleted = ownPartition.completed;
+        inheritedRecommendNext = ownPartition.recommendNext;
+        if (!ownPartition.completed) {
+          bookmarkMs = math.max(0, ownPartition.positionMs);
+          bookmarkAt = ownPartition.lastWatchedAt;
+        }
+      }
+      if (!legacyIdentityMode) {
+        final startMs = startPositionMs;
+        final explicitStartAllowed =
+            startMs != null &&
+            action == null &&
+            (startMs <= 0 ||
+                (!retainTrackerOnSameEpisode &&
+                    (decision?.inheritProgress ?? false)));
+        if (explicitStartAllowed) {
+          bookmarkMs = math.max(0, startMs);
+          bookmarkAt = null;
+          autoResume = false;
+        }
+        final legacySourceMatches = legacyBookmark != null &&
+            legacySourceKey != null &&
+            legacySourceKey == candidate.key &&
+            (partitionIdentity == null ||
+                partitionIdentity.sourceKey == legacySourceKey);
+        final hasUsableOwnBreakpoint =
+            (decision?.useOwnBreakpoint ?? false) &&
+            ownPartition != null &&
+            ownPartition.hasBreakpoint &&
+            !ownPartition.completed;
+        if (legacySourceMatches &&
+            !(decision?.inheritProgress ?? false) &&
+            !hasUsableOwnBreakpoint) {
+          bookmarkMs = math.max(0, legacyBookmark.positionMs);
+          bookmarkAt = legacyBookmark.at;
+          autoResume = true;
+          inheritedCompleted = false;
+        }
+      }
+      final resumeMs = legacyIdentityMode
+          ? legacyResumeMs
+          : (autoResume
+              ? prefs.resumeTargetMs(bookmarkMs, bookmarkAt, _nowUtc())
+              : bookmarkMs);
+
+      if (!sessionPrepared) {
+        final canRetain = legacyIdentityMode
+            ? sameEpisodeActive &&
+                retainTrackerOnSameEpisode &&
+                _activeTracker != null
+            : (decision?.retainTracker ?? false) &&
+                retainTrackerOnSameEpisode &&
+                _activeTracker != null &&
+                _activeTracker!.episode == episode;
+        if (canRetain) {
+          if (legacyIdentityMode) {
+            _activeTracker!.switchSource(episode);
+          } else {
+            final tracker = _activeTracker!;
+            if (tracker.streamIdentity != policyIdentity) {
+              tracker.switchStream(
+                policyIdentity!,
+                hasOwnBreakpoint: hasOwnBreakpoint,
+                explicitNearbyAttempt: nearbyAttempt,
+              );
+            }
+          }
+          await _flushPreviousSourceStopBeforeSwitch(nextSource: candidate);
+          if (_disposed || opSeq != _logicalOperationSeq) {
+            return const MultiSourcePlaybackResult(
+              outcome: MultiSourcePlaybackOutcome.cancelled,
+            );
+          }
+          _pendingDiscontinuity = true;
+          retainedActiveSession = true;
+        } else {
+          await finishActiveSession(flushRemote: true);
+          if (_disposed || opSeq != _logicalOperationSeq) {
+            return const MultiSourcePlaybackResult(
+              outcome: MultiSourcePlaybackOutcome.cancelled,
+            );
+          }
+          _lastCommittedRevision = 0;
+          _lastReportedRemoteSource = null;
+          _pendingDiscontinuity = false;
+          retainedActiveSession = false;
+        }
+        sessionPrepared = true;
+      } else if (!legacyIdentityMode &&
+          retainedActiveSession &&
+          !((decision?.retainTracker ?? false) &&
+              retainTrackerOnSameEpisode)) {
+        await finishActiveSession(flushRemote: true);
+        if (_disposed || opSeq != _logicalOperationSeq) {
+          return const MultiSourcePlaybackResult(
+            outcome: MultiSourcePlaybackOutcome.cancelled,
+          );
+        }
+        _lastCommittedRevision = 0;
+        _lastReportedRemoteSource = null;
+        _pendingDiscontinuity = false;
+        retainedActiveSession = false;
+      }
+
+      final MediaOpenRequest request;
+      if (providedRequest != null) {
+        request = MediaOpenRequest(
+          uri: providedRequest.uri,
+          headers: providedRequest.headers,
+          startPosition: Duration(milliseconds: math.max(0, resumeMs)),
+          autoPlay: providedRequest.autoPlay,
+          externalSubtitles: providedRequest.externalSubtitles,
+        );
+      } else {
+        final resolved = await _resolveCandidateRequest(
+          candidate: candidate,
+          endpointsById: plan.endpointsById,
+          startPositionMs: resumeMs,
+        );
+        if (_disposed || opSeq != _logicalOperationSeq) {
+          return const MultiSourcePlaybackResult(
+            outcome: MultiSourcePlaybackOutcome.cancelled,
+          );
+        }
+        if (resolved.request == null) {
+          failedSet.add(candidate.key);
+          lastFailure = resolved.failure;
+          _publishSnapshot();
+          continue;
+        }
+        request = resolved.request!;
+      }
+
+      final MediaItem item;
+      final PlaybackQueue queue;
+      if (providedQueue != null) {
+        final index = _providedQueueIndex(providedQueue, episode, candidate);
+        item = index >= 0
+            ? providedQueue[index].item
+            : _buildCommunityItem(
+                candidate: candidate,
+                logicalKey: episode,
+                title: providedTitle ?? candidate.providerItemId,
+              );
+        queue = PlaybackQueue(entries: providedQueue, currentIndex: index);
+      } else {
+        item = _buildMediaItem(
+          candidate: candidate,
+          logicalKey: episode,
+          series: plan.series,
+          episode: plan.episode,
+        );
+        final entries = [
+          ...siblings,
+          _queueEntry(episode, plan.episode, plan.series, item),
+        ];
+        mergeSort(entries, compare: _compareQueueEntries);
+        queue = PlaybackQueue(
+          entries: entries,
+          currentIndex:
+              entries.indexWhere((e) => e.logicalEpisodeKey == episode),
+        );
+      }
 
       _closingChapters = null;
       _activeLogicalEpisode = episode;
@@ -411,17 +835,22 @@ class MultiSourcePlaybackCoordinator {
       _lastKnownPositionMs = resumeMs;
       _restoreTargetMs = resumeMs;
       _restoreBookmarkMs = autoResume && bookmarkMs > 0 ? bookmarkMs : null;
-      _lastKnownDurationMs = plan.episode?.durationMs ?? 0;
+      _lastKnownDurationMs = initialDurationMs;
       _activeOpened = false;
       _activeCompletedEof = false;
+      _activeFailed = false;
       _pendingDiscontinuity = true;
+      _activeStreamIdentity = policyIdentity;
+      _activePartitionIdentity = partitionIdentity;
+      _activeAdmission = decision;
 
       var opened = false;
       try {
         opened = await _openWithContext(
           item,
           queue: queue,
-          isCurrentOperation: () => !_disposed && opSeq == _logicalOperationSeq,
+          isCurrentOperation: () =>
+              !_disposed && opSeq == _logicalOperationSeq,
           preResolvedRequest: request,
           logicalEpisode: episode,
           sourceRef: candidate,
@@ -431,7 +860,25 @@ class MultiSourcePlaybackCoordinator {
           suppressFailureUi: true,
           onGenerationAssigned: (gen) {
             _resolvingOpen = false;
-            _activeTracker ??= EffectiveWatchTracker(episode);
+            if (legacyIdentityMode) {
+              _activeTracker ??= EffectiveWatchTracker(episode);
+            } else {
+              final existingTracker = _activeTracker;
+              if (existingTracker == null ||
+                  existingTracker.episode != episode) {
+                _activeTracker = EffectiveWatchTracker(
+                  episode,
+                  stream: policyIdentity!,
+                  streamAdmission: _streamAdmission,
+                );
+              } else if (existingTracker.streamIdentity != policyIdentity) {
+                existingTracker.switchStream(
+                  policyIdentity!,
+                  hasOwnBreakpoint: hasOwnBreakpoint,
+                  explicitNearbyAttempt: nearbyAttempt,
+                );
+              }
+            }
             _activePlaybackGeneration = gen;
             _setActiveSubtitleIdentity(
               generation: gen,
@@ -455,24 +902,50 @@ class MultiSourcePlaybackCoordinator {
       }
       if (opened) {
         _activeOpened = true;
+        _activeFailed = false;
         _publishSnapshot();
-        // Publish immediately, then finish the bounded history write before
-        // returning success. Closing right after opening must not lose it.
+        await _writeExactPartition(
+          identity: partitionIdentity,
+          episode: episode,
+          source: candidate,
+          positionMs: bookmarkMs,
+          durationMs: _lastKnownDurationMs,
+          watchedMs: _activeTracker?.watchedMs ?? inheritedWatchedMs,
+          completed: inheritedCompleted,
+          eof: false,
+          recommendNext: inheritedRecommendNext,
+          paused: false,
+          at: _nowUtc(),
+        );
+        if (_disposed || opSeq != _logicalOperationSeq) {
+          return const MultiSourcePlaybackResult(
+            outcome: MultiSourcePlaybackOutcome.cancelled,
+          );
+        }
         try {
-          await _workspaceLibrary.recordOpened(episode, _nowUtc(),
-              positionMs: bookmarkMs, durationMs: _lastKnownDurationMs,
-              revision: plan.episode?.revision, source: candidate.key);
+          await _workspaceLibrary.recordOpened(
+            episode,
+            _nowUtc(),
+            positionMs: bookmarkMs,
+            durationMs: _lastKnownDurationMs,
+            revision: plan.episode?.revision,
+            source: candidate.key,
+          );
         } catch (_) {
           // Read-only data directories must not interrupt playback.
         }
         if (_disposed || opSeq != _logicalOperationSeq) {
-          return const MultiSourcePlaybackResult(outcome: MultiSourcePlaybackOutcome.cancelled);
+          return const MultiSourcePlaybackResult(
+            outcome: MultiSourcePlaybackOutcome.cancelled,
+          );
         }
         return MultiSourcePlaybackResult(
           outcome: MultiSourcePlaybackOutcome.playing,
           action: action,
           logicalEpisode: episode,
           activeSource: candidate,
+          admission: decision,
+          streamIdentity: partitionIdentity,
         );
       }
 
@@ -480,12 +953,30 @@ class MultiSourcePlaybackCoordinator {
       lastFailure ??= ConnectionReport(status: ConnectionStatus.unknown);
       _activeSubtitleIdentity = null;
       _activeOpened = false;
-      _activeTracker?.switchSource(episode);
+      _activeFailed = true;
+      if (legacyIdentityMode) {
+        _activeTracker?.switchSource(episode);
+      } else {
+        if (!retainedActiveSession) {
+          _activeTracker = null;
+        }
+        if (referenceIdentity == null) {
+          referenceIdentity = policyIdentity;
+          referencePartitionIdentity = partitionIdentity;
+          referenceProgress = StreamPartitionProgress(
+            positionMs: resumeMs,
+            durationMs: initialDurationMs,
+            watchedMs: inheritedWatchedMs,
+            completed: inheritedCompleted,
+            recommendNext: inheritedRecommendNext,
+            lastWatchedAt: bookmarkAt,
+          );
+        }
+      }
       _pendingDiscontinuity = true;
       _publishSnapshot();
     }
 
-    // All candidates failed: clean up and never leave a black stage.
     await finishActiveSession(flushRemote: false);
     if (_disposed || opSeq != _logicalOperationSeq) {
       return const MultiSourcePlaybackResult(
@@ -493,7 +984,8 @@ class MultiSourcePlaybackCoordinator {
       );
     }
     await _closeCurrentSession();
-    final safeMsg = lastFailure?.safeMessage ??
+    final safeMsg =
+        lastFailure?.safeMessage ??
         _unavailableMessage(PlaybackUnavailableReason.noPlayableSource);
     if (showToast) {
       _pushToast('无法播放', subtitle: safeMsg, kind: VelaToastKind.error);
@@ -528,6 +1020,7 @@ class MultiSourcePlaybackCoordinator {
       preferredSource: nextSource,
       showToast: showToast,
       retainTrackerOnSameEpisode: true,
+      explicitNearbyAttempt: true,
     );
   }
 
@@ -558,7 +1051,11 @@ class MultiSourcePlaybackCoordinator {
       return;
     }
 
-    if (state.status == PlaybackStatus.error) {
+    final erroneousCompletion =
+        state.status == PlaybackStatus.completed &&
+        (state.errorMessage?.trim().isNotEmpty ?? false);
+    if (state.status == PlaybackStatus.error || erroneousCompletion) {
+      _activeFailed = true;
       if (_activeOpened && !_failoverInProgress && !_resolvingOpen) {
         unawaited(_handleMidPlaybackFailover(generation, source));
       }
@@ -601,6 +1098,7 @@ class MultiSourcePlaybackCoordinator {
       watchedMs: tracker.watchedMs,
       paused: paused,
       eof: eof,
+      streamIdentity: _activePartitionIdentity,
     );
     // EOF can admit Playing and Stopped on the same tick. A synchronous
     // snapshot listener can close the session, so enqueue both first.
@@ -629,6 +1127,8 @@ class MultiSourcePlaybackCoordinator {
     final wasOpened = _activeOpened;
     final reachedEof = _activeCompletedEof;
     final restoreBookmark = _restoreBookmarkMs;
+    final partitionIdentity = _activePartitionIdentity;
+    final failedSession = _activeFailed;
     final terminalEd = tracker != null && tracker.eligible() && !reachedEof &&
         EffectiveWatchPolicy.recommendNext(
           chapters: _closingChapters ?? _chapters?.call() ?? const [],
@@ -646,7 +1146,11 @@ class MultiSourcePlaybackCoordinator {
     _activeExpectedUri = null;
     _activeOpened = false;
     _activeCompletedEof = false;
+    _activeFailed = false;
     _pendingDiscontinuity = false;
+    _activeStreamIdentity = null;
+    _activePartitionIdentity = null;
+    _activeAdmission = null;
     _publishSnapshot();
 
     if (tracker != null && source != null) {
@@ -661,6 +1165,7 @@ class MultiSourcePlaybackCoordinator {
           watchedMs: tracker.watchedMs,
           paused: false,
           eof: false,
+          streamIdentity: partitionIdentity,
         );
         for (final event in stopEvents) {
           await _enqueueCommit(
@@ -681,6 +1186,7 @@ class MultiSourcePlaybackCoordinator {
           watchedMs: tracker.watchedMs,
           paused: false,
           eof: false,
+          streamIdentity: partitionIdentity,
         );
         await _enqueueCommit(() => _persistProgressOnly(snapshot));
       } else if (wasOpened && !reachedEof && positionMs > 0 && restoreBookmark == null) {
@@ -699,6 +1205,30 @@ class MultiSourcePlaybackCoordinator {
         } catch (_) {
           // Keep committed progress even if this optional projection fails.
         }
+      }
+      final naturalEof = reachedEof && !failedSession;
+      if (partitionIdentity != null &&
+          (wasOpened ||
+              positionMs > 0 ||
+              tracker.watchedMs > 0 ||
+              naturalEof)) {
+        await _writeExactPartition(
+          identity: partitionIdentity,
+          episode: tracker.episode,
+          source: source,
+          positionMs: positionMs,
+          durationMs: durationMs,
+          watchedMs: tracker.watchedMs,
+          completed: naturalEof ||
+              EffectiveWatchPolicy.completed(
+                positionMs: positionMs,
+                durationMs: durationMs,
+              ),
+          eof: naturalEof,
+          recommendNext: terminalEd,
+          paused: false,
+          at: _nowUtc(),
+        );
       }
     }
 
@@ -753,6 +1283,7 @@ class MultiSourcePlaybackCoordinator {
       watchedMs: tracker.watchedMs,
       paused: false,
       eof: false,
+      streamIdentity: _activePartitionIdentity,
     );
     await _enqueueCommit(
       () => _persistAndDispatch(snapshot, PlaybackReportEvent.stopped),
@@ -775,7 +1306,10 @@ class MultiSourcePlaybackCoordinator {
       _failedByEpisode
           .putIfAbsent(episode, () => <SourceItemKey>{})
           .add(failedSource.key);
-      _activeTracker?.switchSource(episode);
+      _activeFailed = true;
+      if (_activeStreamIdentity == null) {
+        _activeTracker?.switchSource(episode);
+      }
       _pendingDiscontinuity = true;
       await openLogicalEpisode(
         episode,
@@ -785,6 +1319,61 @@ class MultiSourcePlaybackCoordinator {
       );
     } finally {
       _failoverInProgress = false;
+    }
+  }
+
+  Future<StreamPartitionProgress?> _readExactPartition(
+    StreamIdentity? identity,
+  ) async {
+    final reader = readStreamPartition;
+    if (_disposed || identity == null || reader == null) return null;
+    try {
+      return await reader(identity);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _writeExactPartition({
+    required StreamIdentity? identity,
+    required LogicalEpisodeKey episode,
+    required SourceItemRef source,
+    required int positionMs,
+    required int durationMs,
+    required int watchedMs,
+    required bool completed,
+    required bool eof,
+    required bool recommendNext,
+    required bool paused,
+    required DateTime at,
+  }) async {
+    final writer = writeStreamPartition;
+    if (_disposed || identity == null || writer == null) return;
+    if (positionMs <= 0 &&
+        watchedMs <= 0 &&
+        !completed &&
+        !eof &&
+        !recommendNext) {
+      return;
+    }
+    try {
+      await writer(
+        identity,
+        StreamPartitionWrite(
+          episode: episode,
+          source: source,
+          positionMs: math.max(0, positionMs),
+          durationMs: math.max(0, durationMs),
+          watchedMs: math.max(0, watchedMs),
+          completed: completed,
+          eof: eof,
+          recommendNext: recommendNext,
+          paused: paused,
+          at: at,
+        ),
+      );
+    } catch (_) {
+      // Exact partition persistence must never interrupt legacy persistence.
     }
   }
 
@@ -919,6 +1508,55 @@ class MultiSourcePlaybackCoordinator {
       }
       return entries;
     });
+  }
+
+  static int _providedQueueIndex(
+    List<PlaybackQueueEntry> entries,
+    LogicalEpisodeKey episode,
+    SourceItemRef source,
+  ) {
+    var index = entries.indexWhere(
+      (entry) =>
+          entry.logicalEpisodeKey == episode &&
+          entry.item.providerId == source.endpointId &&
+          entry.item.id == source.providerItemId,
+    );
+    if (index >= 0) return index;
+    index = entries.indexWhere((entry) => entry.logicalEpisodeKey == episode);
+    if (index >= 0) return index;
+    return entries.indexWhere(
+      (entry) =>
+          entry.item.providerId == source.endpointId &&
+          entry.item.id == source.providerItemId,
+    );
+  }
+
+  MediaItem _buildCommunityItem({
+    required SourceItemRef candidate,
+    required LogicalEpisodeKey logicalKey,
+    required String title,
+  }) {
+    final safeLocator =
+        candidate.locator ??
+        'vela-source://${candidate.endpointId}/${candidate.providerItemId}';
+    return MediaItem(
+      id: candidate.providerItemId,
+      providerId: candidate.endpointId,
+      kind: candidate.kind,
+      displayTitle: title,
+      locator: safeLocator,
+      episodeIdentity: MediaEpisodeIdentity(
+        episodeKey: logicalKey.episodeKey,
+        episodeIndex: 1,
+        episodeTitle: title,
+        series: MediaIdentity(
+          canonicalId: logicalKey.resolvedSeriesId,
+          librarySeriesId: logicalKey.resolvedSeriesId,
+          title: title,
+          externalIds: const <String, String>{},
+        ),
+      ),
+    );
   }
 
   static PlaybackQueueEntry _queueEntry(
@@ -1145,6 +1783,7 @@ class MultiSourcePlaybackCoordinator {
       int watchedMs,
       bool paused,
       bool eof,
+      StreamIdentity? streamIdentity,
     }) snapshot,
   ) async {
     if (_disposed) return;
@@ -1155,11 +1794,34 @@ class MultiSourcePlaybackCoordinator {
       return;
     }
     final repo = await _workspaceLibrary.ensureRepository();
-    if (repo == null || _disposed) return;
-    await repo.catalogTransaction((tx) async {
-      await _writeProgressInTx(tx, snapshot);
-    });
-    _workspaceLibrary.progressCommitted(snapshot.episode);
+    if (!_disposed && repo != null) {
+      try {
+        await repo.catalogTransaction((tx) async {
+          await _writeProgressInTx(tx, snapshot);
+        });
+      } catch (_) {
+        // The global library projection is optional for external streams.
+      }
+    }
+    if (_disposed) return;
+    await _writeExactPartition(
+      identity: snapshot.streamIdentity,
+      episode: snapshot.episode,
+      source: snapshot.source,
+      positionMs: snapshot.positionMs,
+      durationMs: snapshot.durationMs,
+      watchedMs: snapshot.watchedMs,
+      completed: EffectiveWatchPolicy.completed(
+        positionMs: snapshot.positionMs,
+        durationMs: snapshot.durationMs,
+        eof: snapshot.eof,
+      ),
+      eof: snapshot.eof,
+      recommendNext: false,
+      paused: snapshot.paused,
+      at: _nowUtc(),
+    );
+    if (!_disposed) _workspaceLibrary.progressCommitted(snapshot.episode);
   }
 
   Future<void> _persistAndDispatch(
@@ -1172,6 +1834,7 @@ class MultiSourcePlaybackCoordinator {
       int watchedMs,
       bool paused,
       bool eof,
+      StreamIdentity? streamIdentity,
     }) snapshot,
     PlaybackReportEvent event, {
     bool dispatchRemote = true,
@@ -1184,42 +1847,66 @@ class MultiSourcePlaybackCoordinator {
       return;
     }
     final repo = await _workspaceLibrary.ensureRepository();
-    if (repo == null || _disposed) return;
-
-    final shouldQueueRemote =
-        snapshot.source.kind != MediaSourceKind.localFile &&
-        (await _workspaceLibrary.reporterForEndpointId(
-              snapshot.source.endpointId,
-            )) !=
-            null;
-    await repo.catalogTransaction((tx) async {
-      final nextRev = await _writeProgressInTx(tx, snapshot);
-      if (shouldQueueRemote) {
-        final played = EffectiveWatchPolicy.completed(
-          positionMs: snapshot.positionMs,
-          durationMs: snapshot.durationMs,
-          eof: snapshot.eof,
-        );
-        final report = PendingPlaybackReport(
-          reportKey: _reportKeyFor(snapshot.source),
-          endpointId: snapshot.source.endpointId,
-          providerItemId: snapshot.source.providerItemId,
-          seriesCanonicalId: snapshot.episode.resolvedSeriesId,
-          episodeKey: snapshot.episode.episodeKey,
-          event: event,
-          positionMs: snapshot.positionMs,
-          durationMs: snapshot.durationMs,
-          played: played,
-          paused: snapshot.paused,
-          revision: nextRev,
-          updatedAt: _nowUtc(),
-        );
-        await tx.putPendingPlaybackReport(report);
-        _lastReportedRemoteSource = snapshot.source;
+    var shouldQueueRemote = false;
+    if (!_disposed && repo != null) {
+      try {
+        shouldQueueRemote =
+            snapshot.source.kind != MediaSourceKind.localFile &&
+            (await _workspaceLibrary.reporterForEndpointId(
+                  snapshot.source.endpointId,
+                )) !=
+                null;
+        await repo.catalogTransaction((tx) async {
+          final nextRev = await _writeProgressInTx(tx, snapshot);
+          if (shouldQueueRemote) {
+            final played = EffectiveWatchPolicy.completed(
+              positionMs: snapshot.positionMs,
+              durationMs: snapshot.durationMs,
+              eof: snapshot.eof,
+            );
+            final report = PendingPlaybackReport(
+              reportKey: _reportKeyFor(snapshot.source),
+              endpointId: snapshot.source.endpointId,
+              providerItemId: snapshot.source.providerItemId,
+              seriesCanonicalId: snapshot.episode.resolvedSeriesId,
+              episodeKey: snapshot.episode.episodeKey,
+              event: event,
+              positionMs: snapshot.positionMs,
+              durationMs: snapshot.durationMs,
+              played: played,
+              paused: snapshot.paused,
+              revision: nextRev,
+              updatedAt: _nowUtc(),
+            );
+            await tx.putPendingPlaybackReport(report);
+            _lastReportedRemoteSource = snapshot.source;
+          }
+        });
+      } catch (_) {
+        // The global library/outbox projection is optional for external streams.
       }
-    });
+    }
+    if (_disposed) return;
 
-    _workspaceLibrary.progressCommitted(snapshot.episode);
+    await _writeExactPartition(
+      identity: snapshot.streamIdentity,
+      episode: snapshot.episode,
+      source: snapshot.source,
+      positionMs: snapshot.positionMs,
+      durationMs: snapshot.durationMs,
+      watchedMs: snapshot.watchedMs,
+      completed: EffectiveWatchPolicy.completed(
+        positionMs: snapshot.positionMs,
+        durationMs: snapshot.durationMs,
+        eof: snapshot.eof,
+      ),
+      eof: snapshot.eof,
+      recommendNext: false,
+      paused: snapshot.paused,
+      at: _nowUtc(),
+    );
+
+    if (!_disposed) _workspaceLibrary.progressCommitted(snapshot.episode);
     if (dispatchRemote && shouldQueueRemote && !_disposed) {
       unawaited(
         _workspaceLibrary
@@ -1240,6 +1927,7 @@ class MultiSourcePlaybackCoordinator {
       int watchedMs,
       bool paused,
       bool eof,
+      StreamIdentity? streamIdentity,
     }) snapshot,
   ) async {
     final existingEpisodes = await tx.episodes(
@@ -1343,6 +2031,8 @@ class MultiSourcePlaybackCoordinator {
       ),
       watchedMs: _activeTracker?.watchedMs ?? 0,
       eligible: _activeTracker?.eligible() ?? false,
+      admission: _activeAdmission,
+      streamIdentity: _activeStreamIdentity,
     );
   }
 

@@ -1,4 +1,14 @@
+import 'dart:io';
+
+import 'package:path/path.dart' as p;
 import 'package:sqlite3/sqlite3.dart';
+
+const int currentLibrarySchemaVersion = 4;
+const int preStreamLibrarySchemaVersion = 3;
+
+const String profileImportJournalReason = 'profile_import_journal';
+const String legacyProfileJournalReason = 'legacy_profile_journal';
+const String legacyLibraryMigrationReason = 'legacy_library_migration';
 
 final class UnsupportedLibrarySchema implements Exception {
   const UnsupportedLibrarySchema(this.version);
@@ -9,46 +19,530 @@ final class LibraryCheckFailed implements Exception {
   const LibraryCheckFailed();
 }
 
+final class LibraryMigrationDeferred implements Exception {
+  const LibraryMigrationDeferred(this.reasons, {this.version = preStreamLibrarySchemaVersion});
+  final List<String> reasons;
+  final int version;
+
+  @override
+  String toString() => 'LibraryMigrationDeferred($version, ${reasons.join(',')})';
+}
+
+final class LibraryMigrationFault implements Exception {
+  const LibraryMigrationFault(this.stage, {this.resultCode = 1});
+  final String stage;
+  final int resultCode;
+
+  @override
+  String toString() => 'LibraryMigrationFault($stage, $resultCode)';
+}
+
+final class LibrarySnapshotFailure implements Exception {
+  const LibrarySnapshotFailure(this.stage, {this.resultCode = 1});
+  final String stage;
+  final int resultCode;
+
+  @override
+  String toString() => 'LibrarySnapshotFailure($stage, $resultCode)';
+}
+
+final class LibraryMigrationRace implements Exception {
+  const LibraryMigrationRace(this.stage);
+  final String stage;
+
+  @override
+  String toString() => 'LibraryMigrationRace($stage)';
+}
+
+final class LibrarySchemaStatus {
+  const LibrarySchemaStatus({
+    required this.version,
+    this.deferredReasons = const <String>[],
+    this.snapshotPath,
+  });
+
+  final int version;
+  final List<String> deferredReasons;
+  final String? snapshotPath;
+
+  bool get isCurrent =>
+      version == currentLibrarySchemaVersion && deferredReasons.isEmpty;
+}
+
+enum LibrarySchemaFault {
+  firstLaunchInterrupted,
+  upgradeInterrupted,
+  upgradeAfterMapInterrupted,
+  upgradeDiskFull,
+}
+
+enum LibraryBackupFault { afterTempWrite, beforeVerify, beforeRename }
+
+final class LibrarySchemaFaultPlan {
+  const LibrarySchemaFaultPlan({
+    this.schema,
+    this.backup,
+    this.resultCode = 1,
+    this.raceBeforeLockSql,
+  });
+  final LibrarySchemaFault? schema;
+  final LibraryBackupFault? backup;
+  final int resultCode;
+  final String? raceBeforeLockSql;
+}
+
 void verifyLibrary(Database db) {
   final version = db.select('PRAGMA user_version').single.values.single as int;
-  if (version < 0 || version > 3) throw UnsupportedLibrarySchema(version);
+  if (version < 0 || version > currentLibrarySchemaVersion) {
+    throw UnsupportedLibrarySchema(version);
+  }
   final check = db.select('PRAGMA quick_check(1)');
   if (check.length != 1 || check.single.values.single != 'ok') {
     throw const LibraryCheckFailed();
   }
 }
 
-void initializeLibrarySchema(Database db) {
+LibrarySchemaStatus initializeLibrarySchema(
+  Database db, {
+  LibrarySchemaFaultPlan? faults,
+}) {
   db.execute('PRAGMA foreign_keys = ON');
   if (db.select('PRAGMA journal_mode = WAL').single.values.single != 'wal' ||
       db.select('PRAGMA foreign_keys').single.values.single != 1) {
     throw StateError('WAL and foreign keys required');
   }
   db.execute('PRAGMA synchronous = NORMAL');
-  db.execute('BEGIN IMMEDIATE');
-  try {
-    final version = db.select('PRAGMA user_version').single.values.single as int;
-    if (version == 0) {
-      db.execute(_schema);
-      db.execute(_upgradeToV2);
-      db.execute(_upgradeToV3);
-    } else if (version == 1) {
-      db.execute(_upgradeToV2);
-      db.execute(_upgradeToV3);
-    } else if (version == 2) {
-      db.execute(_upgradeToV3);
-    } else if (version == 3) {
-      // WAL may allow BEGIN IMMEDIATE even on a read-only connection.
-      db.execute('UPDATE watch_history SET opened_us=opened_us WHERE 0');
-    } else {
-      throw UnsupportedLibrarySchema(version);
+
+  final path = _mainDatabasePath(db);
+  for (var attempt = 0; ; attempt++) {
+    final initialVersion = _userVersion(db);
+    if (initialVersion < 0 || initialVersion > currentLibrarySchemaVersion) {
+      throw UnsupportedLibrarySchema(initialVersion);
     }
-    db.execute('COMMIT');
-  } catch (_) {
-    if (!db.autocommit) db.execute('ROLLBACK');
+    if (initialVersion == currentLibrarySchemaVersion) {
+      db.execute('BEGIN IMMEDIATE');
+      try {
+        if (_userVersion(db) != currentLibrarySchemaVersion) {
+          db.execute('ROLLBACK');
+          if (attempt >= _maxMigrationAttempts) {
+            throw const LibraryMigrationRace('version_changed');
+          }
+          continue;
+        }
+        db.execute('UPDATE watch_history SET opened_us=opened_us WHERE 0');
+        db.execute('COMMIT');
+        return const LibrarySchemaStatus(version: currentLibrarySchemaVersion);
+      } catch (_) {
+        if (!db.autocommit) db.execute('ROLLBACK');
+        rethrow;
+      }
+    }
+    if (initialVersion == 0) {
+      _runSecondConnectionSqlOnce(path, faults, attempt);
+      db.execute('BEGIN IMMEDIATE');
+      try {
+        if (_userVersion(db) != 0) {
+          db.execute('ROLLBACK');
+          if (attempt >= _maxMigrationAttempts) {
+            throw const LibraryMigrationRace('version_changed');
+          }
+          continue;
+        }
+        db.execute(_schema);
+        db.execute(_upgradeToV2);
+        db.execute(_upgradeToV3);
+        final blockers = _recoveryBlockers(db, path, 3);
+        if (blockers.isNotEmpty) {
+          db.execute('COMMIT');
+          return LibrarySchemaStatus(
+            version: 3,
+            deferredReasons: List.unmodifiable(blockers),
+          );
+        }
+        _applyUpgradeToV4(db, faults, freshDatabase: true);
+        db.execute('COMMIT');
+        return const LibrarySchemaStatus(version: currentLibrarySchemaVersion);
+      } catch (_) {
+        if (!db.autocommit) db.execute('ROLLBACK');
+        rethrow;
+      }
+    }
+
+    final preliminaryBlockers = _recoveryBlockers(db, path, initialVersion);
+    final dataVersionBefore = _dataVersion(db);
+    final needsSnapshot = initialVersion < 3 || preliminaryBlockers.isEmpty;
+    String? snapshotPath;
+    if (needsSnapshot) {
+      snapshotPath = _createPreMigrationSnapshot(db, path, initialVersion, faults);
+    }
+    _runSecondConnectionSqlOnce(path, faults, attempt);
+    try {
+      db.execute('BEGIN IMMEDIATE');
+    } on SqliteException catch (error) {
+      if (db.autocommit && _isBusyResultCode(error.resultCode)) {
+        _deleteSnapshotFile(snapshotPath);
+      }
+      rethrow;
+    }
+    try {
+      final version = _userVersion(db);
+      final dataVersion = _dataVersion(db);
+      final blockers = _recoveryBlockers(db, path, version);
+      final versionChanged = version != initialVersion;
+      final snapshotStale = needsSnapshot && dataVersion != dataVersionBefore;
+      final blockersVanished = snapshotPath == null && blockers.isEmpty;
+      if (versionChanged || snapshotStale || blockersVanished) {
+        db.execute('ROLLBACK');
+        _deleteSnapshotFile(snapshotPath);
+        if (attempt >= _maxMigrationAttempts) {
+          throw const LibraryMigrationRace('concurrent_upgrade_state_changed');
+        }
+        continue;
+      }
+
+      var current = version;
+      if (current == 1) {
+        db.execute(_upgradeToV2);
+        current = 2;
+      }
+      if (current == 2) {
+        db.execute(_upgradeToV3);
+        current = 3;
+      }
+      final blockersNow = _recoveryBlockers(db, path, current);
+      if (blockersNow.isNotEmpty) {
+        db.execute('COMMIT');
+        return LibrarySchemaStatus(
+          version: current,
+          deferredReasons: List.unmodifiable(blockersNow),
+          snapshotPath: snapshotPath,
+        );
+      }
+      if (snapshotPath == null) {
+        db.execute('ROLLBACK');
+        if (attempt >= _maxMigrationAttempts) {
+          throw const LibraryMigrationRace('missing_verified_snapshot');
+        }
+        continue;
+      }
+      _applyUpgradeToV4(db, faults, freshDatabase: false);
+      db.execute('COMMIT');
+      return LibrarySchemaStatus(
+        version: currentLibrarySchemaVersion,
+        snapshotPath: snapshotPath,
+      );
+    } catch (_) {
+      if (!db.autocommit) db.execute('ROLLBACK');
+      rethrow;
+    }
+  }
+}
+
+const int _maxMigrationAttempts = 3;
+
+void _deleteSnapshotFile(String? path) {
+  if (path == null) return;
+  try {
+    final file = File(path);
+    if (file.existsSync()) file.deleteSync();
+  } catch (_) {}
+}
+
+bool _isBusyResultCode(int resultCode) {
+  final primary = resultCode & 0xff;
+  return primary == 5 || primary == 6;
+}
+
+int _userVersion(Database db) =>
+    db.select('PRAGMA user_version').single.values.single as int;
+
+int _dataVersion(Database db) =>
+    db.select('PRAGMA data_version').single.values.single as int;
+
+void _runSecondConnectionSqlOnce(
+  String dbPath,
+  LibrarySchemaFaultPlan? faults,
+  int attempt,
+) {
+  if (attempt != 0) return;
+  final sql = faults?.raceBeforeLockSql;
+  if (dbPath.isEmpty || sql == null || sql.trim().isEmpty) return;
+  final other = sqlite3.open(dbPath);
+  try {
+    other.execute('PRAGMA busy_timeout = 5000');
+    other.execute(sql);
+  } finally {
+    other.close();
+  }
+}
+
+String _mainDatabasePath(Database db) {
+  for (final row in db.select('PRAGMA database_list')) {
+    if (row['name'] == 'main') return (row['file'] as String?) ?? '';
+  }
+  return '';
+}
+
+List<String> _recoveryBlockers(Database db, String dbPath, int version) {
+  final blockers = <String>[];
+  if (version >= 1) {
+    final hasJournalTable = db.select(
+      "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='profile_import_journal'",
+    ).isNotEmpty;
+    if (hasJournalTable &&
+        db.select('SELECT 1 FROM profile_import_journal LIMIT 1').isNotEmpty) {
+      blockers.add(profileImportJournalReason);
+    }
+  }
+  if (dbPath.isEmpty) return blockers;
+  final libraryDir = p.dirname(dbPath);
+  if (File(p.join(libraryDir, '.profile-import.json')).existsSync()) {
+    blockers.add(legacyProfileJournalReason);
+  }
+  final hasLegacyMarker = db.select(
+    "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='legacy_migration'",
+  ).isNotEmpty;
+  final dataRoot = p.dirname(libraryDir);
+  final hasLegacyFiles =
+      File(p.join(dataRoot, 'vela_state.json')).existsSync() ||
+      File(p.join(dataRoot, 'vela_danmaku_bindings.json')).existsSync();
+  if (!hasLegacyMarker && hasLegacyFiles) {
+    blockers.add(legacyLibraryMigrationReason);
+  }
+  return blockers;
+}
+
+String? _createPreMigrationSnapshot(
+  Database db,
+  String dbPath,
+  int sourceVersion,
+  LibrarySchemaFaultPlan? faults,
+) {
+  if (dbPath.isEmpty) return null;
+  final directory = p.dirname(dbPath);
+  final base = p.basename(dbPath);
+  final stamp = DateTime.now().microsecondsSinceEpoch;
+  final tempPath = p.join(directory, '.$base.pre-v4-$stamp.tmp');
+  final finalPath = p.join(directory, '$base.pre-v4-$stamp.snapshot');
+  try {
+    Directory(directory).createSync(recursive: true);
+    final escaped = tempPath.replaceAll("'", "''");
+    db.execute("VACUUM INTO '$escaped'");
+    if (faults?.backup == LibraryBackupFault.afterTempWrite) {
+      throw LibrarySnapshotFailure(
+        'after_temp_write',
+        resultCode: faults!.resultCode,
+      );
+    }
+    _normalizeSnapshotJournal(tempPath);
+    if (faults?.backup == LibraryBackupFault.beforeVerify) {
+      throw LibrarySnapshotFailure('before_verify', resultCode: faults!.resultCode);
+    }
+    _verifySnapshot(tempPath, sourceVersion, db);
+    if (faults?.backup == LibraryBackupFault.beforeRename) {
+      throw LibrarySnapshotFailure('before_rename', resultCode: faults!.resultCode);
+    }
+    File(tempPath).renameSync(finalPath);
+    return finalPath;
+  } catch (error) {
+    for (final suffix in const ['', '-wal', '-shm', '-journal']) {
+      try {
+        final file = File('$tempPath$suffix');
+        if (file.existsSync()) file.deleteSync();
+      } catch (_) {}
+    }
+    if (error is SqliteException) {
+      if (error.resultCode == 3 || error.resultCode == 8) rethrow;
+      throw LibrarySnapshotFailure(
+        'snapshot_sqlite',
+        resultCode: error.resultCode,
+      );
+    }
     rethrow;
   }
 }
+
+void _normalizeSnapshotJournal(String path) {
+  final db = sqlite3.open(path);
+  try {
+    final mode = db.select('PRAGMA journal_mode').single.values.single as String;
+    if (mode != 'delete') {
+      db.execute('PRAGMA journal_mode = DELETE');
+    }
+  } finally {
+    db.close();
+  }
+  for (final suffix in const ['-wal', '-shm']) {
+    final file = File('$path$suffix');
+    if (file.existsSync()) file.deleteSync();
+  }
+}
+
+void _verifySnapshot(String snapshotPath, int expectedVersion, Database source) {
+  final snapshot = sqlite3.open(snapshotPath, mode: OpenMode.readOnly);
+  try {
+    final check = snapshot.select('PRAGMA quick_check(1)');
+    if (check.length != 1 || check.single.values.single != 'ok') {
+      throw const LibrarySnapshotFailure('verify_quick_check');
+    }
+    final version = snapshot.select('PRAGMA user_version').single.values.single as int;
+    if (version != expectedVersion) {
+      throw const LibrarySnapshotFailure('verify_version');
+    }
+    final sourceTables = _userTables(source);
+    final snapshotTables = _userTables(snapshot);
+    if (sourceTables.length != snapshotTables.length) {
+      throw const LibrarySnapshotFailure('verify_schema');
+    }
+    for (var i = 0; i < sourceTables.length; i++) {
+      if (sourceTables[i] != snapshotTables[i]) {
+        throw const LibrarySnapshotFailure('verify_schema');
+      }
+      final table = sourceTables[i];
+      final quoted = table.replaceAll('"', '""');
+      final sourceCount = source
+          .select('SELECT count(*) AS n FROM "$quoted"')
+          .single['n'] as int;
+      final snapshotCount = snapshot
+          .select('SELECT count(*) AS n FROM "$quoted"')
+          .single['n'] as int;
+      if (sourceCount != snapshotCount) {
+        throw const LibrarySnapshotFailure('verify_rows');
+      }
+      snapshot.select('SELECT * FROM "$quoted" LIMIT 1');
+    }
+  } on SqliteException catch (error) {
+    throw LibrarySnapshotFailure('verify_sqlite', resultCode: error.resultCode);
+  } finally {
+    snapshot.close();
+  }
+}
+
+List<String> _userTables(Database db) => db
+    .select(
+      "SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+    )
+    .map((row) => row['name'] as String)
+    .toList();
+
+void _applyUpgradeToV4(
+  Database db,
+  LibrarySchemaFaultPlan? faults, {
+  required bool freshDatabase,
+}) {
+  final now = DateTime.now().toUtc().toIso8601String();
+  db.execute(_upgradeToV4);
+  if (faults?.schema == LibrarySchemaFault.upgradeInterrupted) {
+    throw LibraryMigrationFault(
+      'upgrade_after_ddl',
+      resultCode: faults!.resultCode,
+    );
+  }
+  _insertLegacyMap(db, now);
+  if (faults?.schema == LibrarySchemaFault.upgradeAfterMapInterrupted) {
+    throw LibraryMigrationFault(
+      'upgrade_after_map',
+      resultCode: faults!.resultCode,
+    );
+  }
+  if (faults?.schema == LibrarySchemaFault.firstLaunchInterrupted &&
+      freshDatabase) {
+    throw LibraryMigrationFault(
+      'first_launch_after_ddl',
+      resultCode: faults!.resultCode,
+    );
+  }
+  if (faults?.schema == LibrarySchemaFault.upgradeDiskFull) {
+    throw const LibraryMigrationFault('upgrade_disk_full', resultCode: 13);
+  }
+  db.execute('PRAGMA user_version = 4');
+}
+
+void _insertLegacyMap(Database db, String mappedAt) {
+  db.execute(_legacyMapSql, [mappedAt, mappedAt, mappedAt]);
+}
+
+const _legacyMapSql = r'''
+INSERT INTO stream_legacy_map(
+  source_table, source_key, work_id, chapter_key,
+  destination_kind, destination_table, destination_key,
+  evidence_status, reason, mapped_at
+)
+SELECT
+  'library_episodes',
+  json_array(e.series_id, coalesce(e.episode_key, '')),
+  e.series_id,
+  e.episode_key,
+  CASE
+    WHEN e.series_id IS NULL OR e.series_id = '' OR
+         e.episode_key IS NULL OR e.episode_key = ''
+    THEN 'unmatched'
+    ELSE 'legacy_preserved'
+  END,
+  'library_episodes',
+  json_array(e.series_id, coalesce(e.episode_key, '')),
+  'missing',
+  CASE
+    WHEN e.series_id IS NULL OR e.series_id = '' OR
+         e.episode_key IS NULL OR e.episode_key = ''
+    THEN 'missing_identity'
+    ELSE 'missing_asset_evidence'
+  END,
+  ?
+FROM library_episodes e
+UNION ALL
+SELECT
+  'watch_history',
+  json_array(w.record_id),
+  w.series_id,
+  CAST(CASE WHEN json_valid(w.history)
+    THEN json_extract(w.history, '$.episodeKey') END AS TEXT),
+  CASE
+    WHEN w.series_id IS NULL OR w.series_id = '' OR
+         coalesce(CAST(CASE WHEN json_valid(w.history)
+           THEN json_extract(w.history, '$.episodeKey') END AS TEXT), '') = ''
+    THEN 'unmatched'
+    ELSE 'legacy_preserved'
+  END,
+  'watch_history',
+  json_array(w.record_id),
+  'missing',
+  CASE
+    WHEN w.series_id IS NULL OR w.series_id = '' OR
+         coalesce(CAST(CASE WHEN json_valid(w.history)
+           THEN json_extract(w.history, '$.episodeKey') END AS TEXT), '') = ''
+    THEN 'missing_identity'
+    ELSE 'missing_asset_evidence'
+  END,
+  ?
+FROM watch_history w
+UNION ALL
+SELECT
+  'pending_watch',
+  json_array(pw.record_id),
+  pw.series_id,
+  CAST(CASE WHEN json_valid(pw.history)
+    THEN json_extract(pw.history, '$.episodeKey') END AS TEXT),
+  CASE
+    WHEN pw.series_id IS NULL OR pw.series_id = '' OR
+         coalesce(CAST(CASE WHEN json_valid(pw.history)
+           THEN json_extract(pw.history, '$.episodeKey') END AS TEXT), '') = ''
+    THEN 'unmatched'
+    ELSE 'legacy_preserved'
+  END,
+  'pending_watch',
+  json_array(pw.record_id),
+  'missing',
+  CASE
+    WHEN pw.series_id IS NULL OR pw.series_id = '' OR
+         coalesce(CAST(CASE WHEN json_valid(pw.history)
+           THEN json_extract(pw.history, '$.episodeKey') END AS TEXT), '') = ''
+    THEN 'missing_identity'
+    ELSE 'missing_asset_evidence'
+  END,
+  ?
+FROM pending_watch pw
+''';
 
 // Only live source rows depend on endpoint lifetime. Journal and history
 // keys are historical facts, including after retirement or re-admission.
@@ -188,4 +682,94 @@ DROP TABLE profile_import_journal;
 ALTER TABLE profile_import_journal_v3 RENAME TO profile_import_journal;
 
 PRAGMA user_version = 3;
+''';
+
+const _upgradeToV4 = '''
+CREATE TABLE stream_legacy_map(
+  source_table TEXT NOT NULL CHECK(source_table IN ('library_episodes','watch_history','pending_watch')),
+  source_key TEXT NOT NULL,
+  work_id TEXT,
+  chapter_key TEXT,
+  destination_kind TEXT NOT NULL CHECK(destination_kind IN ('stream_progress','legacy_preserved','unmatched','conflict')),
+  destination_table TEXT,
+  destination_key TEXT,
+  evidence_status TEXT NOT NULL CHECK(evidence_status IN ('missing','partial','present')),
+  reason TEXT NOT NULL,
+  mapped_at TEXT NOT NULL,
+  PRIMARY KEY(source_table, source_key)
+) STRICT;
+CREATE INDEX stream_legacy_work ON stream_legacy_map(work_id, chapter_key);
+CREATE INDEX stream_legacy_destination ON stream_legacy_map(destination_kind, destination_table);
+
+CREATE TABLE stream_progress(
+  work_id TEXT NOT NULL CHECK(work_id <> ''),
+  chapter_key TEXT NOT NULL CHECK(chapter_key <> ''),
+  timeline_kind TEXT NOT NULL CHECK(timeline_kind IN ('timeline','source_revision')),
+  timeline_ref TEXT NOT NULL CHECK(timeline_ref <> ''),
+  part_key TEXT NOT NULL CHECK(part_key <> ''),
+  binding_revision INTEGER NOT NULL CHECK(binding_revision >= 0),
+  position_ms INTEGER NOT NULL CHECK(position_ms >= 0),
+  duration_ms INTEGER NOT NULL CHECK(duration_ms >= 0),
+  watched_ms INTEGER NOT NULL CHECK(watched_ms >= 0),
+  completed INTEGER NOT NULL CHECK(completed IN (0,1)),
+  revision INTEGER NOT NULL CHECK(revision > 0),
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY(work_id, chapter_key, timeline_kind, timeline_ref, part_key, binding_revision)
+) STRICT;
+CREATE INDEX stream_progress_recent ON stream_progress(updated_at DESC);
+
+CREATE TABLE stream_bindings(
+  binding_id TEXT PRIMARY KEY CHECK(binding_id <> ''),
+  resource_id TEXT NOT NULL CHECK(resource_id <> ''),
+  resource_revision TEXT NOT NULL CHECK(resource_revision <> ''),
+  work_id TEXT NOT NULL CHECK(work_id <> ''),
+  chapter_key TEXT NOT NULL CHECK(chapter_key <> ''),
+  part_key TEXT NOT NULL CHECK(part_key <> ''),
+  segment_start_ms INTEGER,
+  segment_end_ms INTEGER,
+  binding_revision INTEGER NOT NULL CHECK(binding_revision >= 0),
+  evidence_kind TEXT NOT NULL CHECK(evidence_kind <> ''),
+  evidence_ref TEXT NOT NULL DEFAULT '',
+  evidence_json TEXT NOT NULL DEFAULT '{}' CHECK(json_valid(evidence_json)),
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  retired_at TEXT,
+  CHECK (
+    (segment_start_ms IS NULL AND segment_end_ms IS NULL)
+    OR (
+      segment_start_ms IS NOT NULL
+      AND segment_end_ms IS NOT NULL
+      AND segment_start_ms >= 0
+      AND segment_end_ms >= segment_start_ms
+    )
+  ),
+  UNIQUE(resource_id, resource_revision, work_id, chapter_key, part_key, binding_revision)
+) STRICT;
+CREATE INDEX stream_bindings_resource ON stream_bindings(resource_id, resource_revision);
+CREATE INDEX stream_bindings_chapter ON stream_bindings(work_id, chapter_key, part_key);
+
+CREATE TABLE stream_rule_snapshots(
+  snapshot_id TEXT PRIMARY KEY CHECK(snapshot_id <> ''),
+  scope_key TEXT NOT NULL CHECK(scope_key <> ''),
+  rule_version TEXT NOT NULL CHECK(rule_version <> ''),
+  digest TEXT NOT NULL CHECK(digest <> ''),
+  rules_json TEXT NOT NULL CHECK(json_valid(rules_json)),
+  source_label TEXT NOT NULL DEFAULT '',
+  observed_at TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  UNIQUE(scope_key, rule_version, digest)
+) STRICT;
+CREATE INDEX stream_rule_snapshots_scope ON stream_rule_snapshots(scope_key, created_at DESC);
+
+CREATE TABLE stream_favorites(
+  favorite_id TEXT PRIMARY KEY CHECK(favorite_id <> ''),
+  work_id TEXT NOT NULL CHECK(work_id <> ''),
+  chapter_key TEXT NOT NULL DEFAULT '',
+  label TEXT NOT NULL DEFAULT '',
+  payload_json TEXT NOT NULL DEFAULT '{}' CHECK(json_valid(payload_json)),
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE(work_id, chapter_key)
+) STRICT;
+CREATE INDEX stream_favorites_recent ON stream_favorites(updated_at DESC);
 ''';

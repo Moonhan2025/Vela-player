@@ -123,6 +123,15 @@ final class DesktopLibrary {
     }
   }
 
+  Future<SqliteLibraryRepository?> resolveRepository() async {
+    if (_closing != null) return null;
+    final current = _repository;
+    if (current != null) return current;
+    final loading = _loading;
+    if (loading != null) await loading;
+    return repository;
+  }
+
   Future<void> ready() {
     if (_cancel.isCompleted) return Future.value();
     return _loading ??= _load();
@@ -157,6 +166,8 @@ final class DesktopLibrary {
       );
       final recovery = await service.recoverPendingImport();
       if (!recovery.success) throw StateError('Pending import failed');
+      phase = 'upgradeSchema';
+      await repo.ensureCurrentSchema();
       phase = 'stores';
       _repository = repo;
       await _history.readLibrary();

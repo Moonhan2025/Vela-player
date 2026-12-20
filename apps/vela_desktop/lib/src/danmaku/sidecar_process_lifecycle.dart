@@ -6,6 +6,7 @@ import 'dart:math';
 import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
 
+import '../quality/network_settings.dart';
 import '../quality/windows_proxy_resolver.dart';
 import 'danmu_api_models.dart';
 import 'danmu_api_transport.dart';
@@ -865,55 +866,30 @@ ready.catch((error) => {
   }
 
   Future<DanmuResolvedOutboundProxy> _defaultResolveSystemProxy() async {
-    final env = _parentEnvOverride ?? Platform.environment;
-    for (final key in const <String>[
-      'HTTPS_PROXY',
-      'https_proxy',
-      'HTTP_PROXY',
-      'http_proxy',
-      'ALL_PROXY',
-      'all_proxy',
-    ]) {
-      final raw = _lookupCaseInsensitiveEnv(env, key);
-      if (raw == null || raw.trim().isEmpty) continue;
-      _registerProxySecrets(raw);
-      final normalized = _normalizeFlexibleProxyUrl(raw);
-      if (normalized == null) {
-        return const DanmuResolvedOutboundProxy(
-          warningCode: 'invalid_system_proxy',
-          notice: '系统代理环境变量格式不受支持，已安全回退为直连。',
-        );
-      }
-      if (normalized.userInfo.isNotEmpty) {
-        return const DanmuResolvedOutboundProxy(
-          warningCode: 'proxy_auth_unsupported',
-          notice: '系统代理包含认证凭据（当前不支持代理认证），已安全回退为直连。',
-        );
-      }
-      return DanmuResolvedOutboundProxy(proxyUrl: normalized.toString());
-    }
-
-    if (!Platform.isWindows) {
+    final globalSettings = VelaNetworkSettingsStore.instance.value;
+    if (globalSettings.proxyMode == VelaProxyMode.direct) {
       return const DanmuResolvedOutboundProxy();
     }
-
-    try {
-      final result = await Process.run(
-        'reg',
-        const <String>[
-          'query',
-          WindowsProxyResolver.internetSettingsRegistryKey,
-        ],
-        runInShell: false,
+    final resolver = WindowsProxyResolver(environment: _parentEnvOverride);
+    final resolved = await resolver.resolveFromSettings(globalSettings);
+    if (resolved.hasError) {
+      return DanmuResolvedOutboundProxy(
+        warningCode: 'invalid_system_proxy',
+        notice: resolved.validationError ?? '全局代理配置格式无效，已安全回退为直连。',
       );
-      if (result.exitCode != 0) {
-        return const DanmuResolvedOutboundProxy();
-      }
-      final stdoutText = '${result.stdout}';
-      return parseWindowsRegistrySystemProxyOutput(stdoutText);
-    } catch (_) {
+    }
+    final uri = resolved.proxyUri;
+    if (resolved.isDirect || uri == null) {
       return const DanmuResolvedOutboundProxy();
     }
+    _registerProxySecrets(uri.toString());
+    if (uri.userInfo.isNotEmpty) {
+      return const DanmuResolvedOutboundProxy(
+        warningCode: 'proxy_auth_unsupported',
+        notice: '系统代理包含认证凭据（当前不支持代理认证），已安全回退为直连。',
+      );
+    }
+    return DanmuResolvedOutboundProxy(proxyUrl: uri.toString());
   }
 
   /// Parses `reg query HKCU\...\Internet Settings` stdout, detecting PAC scripts,
@@ -998,20 +974,6 @@ ready.catch((error) => {
     }
     if (parsed.port <= 0 || parsed.port > 65535) return null;
     return parsed.replace(scheme: scheme, host: parsed.host.toLowerCase());
-  }
-
-  static String? _lookupCaseInsensitiveEnv(
-    Map<String, String> env,
-    String targetKey,
-  ) {
-    if (env.containsKey(targetKey)) return env[targetKey];
-    final upper = targetKey.toUpperCase();
-    for (final entry in env.entries) {
-      if (entry.key.toUpperCase() == upper) {
-        return entry.value;
-      }
-    }
-    return null;
   }
 
   /// Share the same override check for child startup and candidate ranking.

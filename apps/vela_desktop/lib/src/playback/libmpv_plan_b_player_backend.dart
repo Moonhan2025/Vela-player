@@ -98,6 +98,8 @@ class LibmpvPlanBPlayerBackend
   int _trackMediaGeneration = 0;
   int _trackReadRevision = 0;
   bool _trackMediaReady = false;
+  bool _eofCompleted = false;
+  _SanitizedLogMirror? _logMirror;
 
   Map<String, String> get appliedSubtitleGuardOptions =>
       _appliedSubtitleGuardOptions;
@@ -208,11 +210,8 @@ class LibmpvPlanBPlayerBackend
     );
 
     if (mpvLogFile.trim().isNotEmpty) {
-      try {
-        await _native.setProperty('log-file', _normalizePath(mpvLogFile));
-      } catch (_) {
-        // Non-fatal: diagnostics log mirroring is best-effort.
-      }
+      final mirror = _SanitizedLogMirror(_normalizePath(mpvLogFile));
+      if (await mirror.start()) _logMirror = mirror;
     }
 
     // The first VO created at media load drops libass subtitle compositions on
@@ -241,6 +240,15 @@ class LibmpvPlanBPlayerBackend
         _emitState(_state.copyWith(rate: rate));
       }
     });
+    await _native.observeProperty('eof-reached', (value) async {
+      if (_disposed) return;
+      final normalized = value.trim().toLowerCase();
+      if (normalized == 'yes' || normalized == 'true') {
+        _publishNaturalEof();
+      } else if (normalized == 'no' || normalized == 'false') {
+        _eofCompleted = false;
+      }
+    });
     _emitState(_state.copyWith(status: PlaybackStatus.idle));
   }
 
@@ -267,6 +275,11 @@ class LibmpvPlanBPlayerBackend
     _subscriptions.add(
       player.stream.playing.listen((playing) {
         if (_disposed || !_trackMediaReady) return;
+        if (!playing && player.state.completed) {
+          _publishNaturalEof();
+          return;
+        }
+        if (playing) _eofCompleted = false;
         final status = _state.currentUri == null
             ? PlaybackStatus.idle
             : (playing ? PlaybackStatus.playing : PlaybackStatus.paused);
@@ -277,6 +290,14 @@ class LibmpvPlanBPlayerBackend
     _subscriptions.add(
       player.stream.buffering.listen((buffering) {
         if (_disposed || !_trackMediaReady || _state.currentUri == null) return;
+        if (_eofCompleted && player.state.completed) {
+          if (!buffering) _publishNaturalEof();
+          return;
+        }
+        if (!buffering && player.state.completed) {
+          _publishNaturalEof();
+          return;
+        }
         if (buffering) {
           _emitState(_state.copyWith(status: PlaybackStatus.buffering));
         } else {
@@ -290,11 +311,12 @@ class LibmpvPlanBPlayerBackend
 
     _subscriptions.add(
       player.stream.completed.listen((completed) {
-        if (_disposed || !_trackMediaReady || !completed ||
-            !player.state.completed) {
+        if (_disposed || !_trackMediaReady) return;
+        if (!completed) {
+          _eofCompleted = false;
           return;
         }
-        _emitState(_state.copyWith(status: PlaybackStatus.completed));
+        if (player.state.completed) _publishNaturalEof();
       }),
     );
 
@@ -344,12 +366,15 @@ class LibmpvPlanBPlayerBackend
         if (_disposed) return;
         final safe = _auth.log(log.prefix, log.text);
         if (safe == null) return;
+        final sanitized = _sanitizeLogEntry(safe.prefix, safe.message);
+        if (sanitized == null) return;
         final entry = BackendLogEntry(
           level: _parseLogLevel(log.level),
-          prefix: safe.prefix,
-          message: safe.message,
+          prefix: sanitized.prefix,
+          message: sanitized.message,
           timestamp: DateTime.now(),
         );
+        _logMirror?.add(_formatMirrorLine(entry));
         if (!_logController.isClosed) {
           _logController.add(entry);
         }
@@ -523,6 +548,7 @@ class LibmpvPlanBPlayerBackend
     final player = _ensureReady();
     final generation = ++_trackMediaGeneration;
     _trackMediaReady = false;
+    _eofCompleted = false;
     if (request.headers.isNotEmpty) {
       // Hold a stable request through the asynchronous redirect checks.
       request = MediaOpenRequest(uri: request.uri,
@@ -751,6 +777,7 @@ class LibmpvPlanBPlayerBackend
   @override
   Future<void> seek(Duration position, {bool exact = false}) async {
     final player = _ensureReady();
+    _eofCompleted = false;
     final clamped = position < Duration.zero ? Duration.zero : position;
     if (exact) {
       await _native.command(<String>[
@@ -842,6 +869,7 @@ class LibmpvPlanBPlayerBackend
     cancelPendingOpen();
     _trackMediaGeneration++;
     _trackMediaReady = false;
+    _eofCompleted = false;
     await _auth.ordered(() async {
       try {
         await _player?.stop();
@@ -1152,6 +1180,42 @@ class LibmpvPlanBPlayerBackend
     return player;
   }
 
+  void _publishNaturalEof() {
+    if (_disposed || !_trackMediaReady) return;
+    final current = _state;
+    if (current.currentUri == null ||
+        current.status == PlaybackStatus.idle ||
+        current.status == PlaybackStatus.error ||
+        current.status == PlaybackStatus.opening ||
+        (current.errorMessage?.trim().isNotEmpty ?? false)) {
+      return;
+    }
+    final playerState = _player?.state;
+    final duration = current.duration > Duration.zero
+        ? current.duration
+        : (playerState?.duration ?? Duration.zero);
+    final playerPosition = playerState?.position ?? Duration.zero;
+    final position = playerPosition > current.position
+        ? playerPosition
+        : current.position;
+    if (_eofCompleted && current.status == PlaybackStatus.completed) {
+      if (position != current.position || duration != current.duration) {
+        _emitState(
+          current.copyWith(position: position, duration: duration),
+        );
+      }
+      return;
+    }
+    _eofCompleted = true;
+    _emitState(
+      current.copyWith(
+        status: PlaybackStatus.completed,
+        position: position,
+        duration: duration,
+      ),
+    );
+  }
+
   void _emitState(PlaybackState next) {
     final changed = _state.isPlaying != next.isPlaying;
     _state = next;
@@ -1164,6 +1228,64 @@ class LibmpvPlanBPlayerBackend
   static bool reportsLostCudaContext(BackendLogEntry entry) =>
       entry.level.index >= BackendLogLevel.error.index &&
       PlaybackAuthSession.isCudaContextLoss(entry.prefix, entry.message);
+
+  static final RegExp _logUrlPattern = RegExp(
+    r'''(?:https?|wss?|ftp)://[^\s"'<>]+''',
+    caseSensitive: false,
+  );
+  static final RegExp _logQueryPattern = RegExp(
+    r'''[^\s"'<>]+\?[^\s"'<>]+''',
+  );
+  static final RegExp _logLongPathTokenPattern = RegExp(
+    r'''/[A-Za-z0-9_-]{24,}(?=[/\s"'<>]|$)''',
+  );
+  static final RegExp _logOpaqueTokenPattern = RegExp(
+    r'\b[A-Za-z0-9_-]{32,}\b',
+  );
+  static final RegExp _credentialLogPattern = RegExp(
+    r'http-header-fields|proxy-authorization|authorization|x-emby-token|'
+    r'x-mediabrowser-token|cookie|set-cookie|\b(?:basic|bearer)\s+|'
+    r'\b(?:token|password|passwd|secret|api[-_]?key)\b|'
+    r'https?://[^/\s]*@',
+    caseSensitive: false,
+  );
+  static const int _maxMirrorMessageLength = 2048;
+
+  static ({String prefix, String message})? _sanitizeLogEntry(
+    String prefix,
+    String message,
+  ) {
+    if (_credentialLogPattern.hasMatch(prefix) ||
+        _credentialLogPattern.hasMatch(message)) {
+      return null;
+    }
+    final safePrefix = _redactLogText(prefix);
+    var safeMessage = _redactLogText(message);
+    if (_credentialLogPattern.hasMatch(safePrefix) ||
+        _credentialLogPattern.hasMatch(safeMessage)) {
+      return null;
+    }
+    if (safeMessage.length > _maxMirrorMessageLength) {
+      safeMessage =
+          '${safeMessage.substring(0, _maxMirrorMessageLength)}...[truncated]';
+    }
+    return (prefix: safePrefix, message: safeMessage);
+  }
+
+  static String _redactLogText(String input) {
+    var text = input;
+    text = text.replaceAll(_logUrlPattern, '<redacted-url>');
+    text = text.replaceAll(_logQueryPattern, '<redacted-url>');
+    text = text.replaceAll(_logLongPathTokenPattern, '/<redacted>');
+    text = text.replaceAll(_logOpaqueTokenPattern, '<redacted>');
+    return text;
+  }
+
+  static String _formatMirrorLine(BackendLogEntry entry) {
+    final prefix = entry.prefix.isEmpty ? '' : '[${entry.prefix}] ';
+    return '${entry.timestamp.toUtc().toIso8601String()} '
+        '[${entry.level.name.toUpperCase()}] $prefix${entry.message}\n';
+  }
 
   static mk.MPVLogLevel _mapLogLevel(BackendLogLevel level) {
     return switch (level) {
@@ -1218,10 +1340,95 @@ class LibmpvPlanBPlayerBackend
       await player.dispose();
     }
     _supportedSubtitleOptions.clear();
+    final mirror = _logMirror;
+    _logMirror = null;
+    await mirror?.close();
     if (releaseSurfaceHost) await surfaceHost.dispose();
     await _stateController.close();
     await _telemetryController.close();
     await _logController.close();
     await _displayHdrStateController.close();
+  }
+}
+
+final class _SanitizedLogMirror {
+  _SanitizedLogMirror(this._path);
+
+  static const int _maxPendingLines = 128;
+  static const int _maxBytes = 2 * 1024 * 1024;
+
+  final String _path;
+  IOSink? _sink;
+  Future<void> _tail = Future<void>.value();
+  int _pending = 0;
+  int _reservedBytes = 0;
+  bool _closed = false;
+  bool _failed = false;
+
+  Future<bool> start() async {
+    try {
+      final file = File(_path);
+      final parent = file.parent;
+      if (!await parent.exists()) {
+        await parent.create(recursive: true);
+      }
+      await file.writeAsString('', flush: true);
+      final sink = file.openWrite(mode: FileMode.append, encoding: utf8);
+      sink.done.then<void>(
+        (_) {},
+        onError: (Object _) {
+          _failed = true;
+        },
+      );
+      _sink = sink;
+      return true;
+    } catch (_) {
+      _sink = null;
+      _failed = true;
+      return false;
+    }
+  }
+
+  void add(String line) {
+    if (_closed || _failed || _sink == null) return;
+    if (_pending >= _maxPendingLines) return;
+    final bytes = utf8.encode(line);
+    if (_reservedBytes + bytes.length > _maxBytes) {
+      _failed = true;
+      return;
+    }
+    _pending++;
+    _reservedBytes += bytes.length;
+    _tail = _tail
+        .then((_) async {
+          _pending--;
+          final sink = _sink;
+          if (_failed || sink == null) return;
+          try {
+            sink.write(line);
+          } catch (_) {
+            _failed = true;
+          }
+        })
+        .catchError((Object _) {
+          _failed = true;
+        });
+  }
+
+  Future<void> close() async {
+    if (_closed) return;
+    _closed = true;
+    try {
+      await _tail;
+    } catch (_) {}
+    final sink = _sink;
+    _sink = null;
+    if (sink == null) return;
+    try {
+      await sink.flush();
+    } catch (_) {}
+    try {
+      await sink.close();
+    } catch (_) {}
   }
 }

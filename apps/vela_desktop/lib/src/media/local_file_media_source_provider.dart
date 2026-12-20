@@ -10,7 +10,6 @@ import 'package:vela_core/vela_core.dart';
 
 import '../config/vela_data_dir.dart';
 import '../config/versioned_file_store.dart';
-import '../storage/legacy_library_migration.dart';
 
 /// Recent watch entry stored locally for resume playback and empty-home cards.
 class RecentWatchEntry {
@@ -33,6 +32,8 @@ class RecentWatchEntry {
     this.nextRetryAt,
     this.retryCount = 0,
     this.rejectedBangumiSubjectId,
+    this.localFileRevision,
+    this.strongVersionKey,
     this._manualTitle,
   });
 
@@ -52,6 +53,12 @@ class RecentWatchEntry {
   final DateTime? nextRetryAt;
   final int retryCount;
   final int? rejectedBangumiSubjectId;
+  /// Original source file revision (size + filesystem timestamps) used only
+  /// for single unchanged source compatibility and replacement detection.
+  final String? localFileRevision;
+  /// Existing trusted same-version evidence supplied by a strong source or
+  /// explicit user confirmation, never derived from partial MD5 alone.
+  final String? strongVersionKey;
   final String? _manualTitle;
 
   Object get _bangumiMetadata => (
@@ -90,6 +97,60 @@ class RecentWatchEntry {
     '${partialHash16Mb ?? ''}\n${LocalWatchHistoryStore._normalizeLocator(locator)}',
   );
 
+  String get versionToken => _localVersionToken(
+        locator: locator,
+        fileRevision: localFileRevision,
+        partialHash16Mb: partialHash16Mb,
+      );
+
+  String? get normalizedStrongVersionKey {
+    final key = strongVersionKey?.trim();
+    return key == null || key.isEmpty ? null : key;
+  }
+
+  bool conflictsWithEpisodeMetadata(MediaEpisodeIdentity? identity) {
+    if (identity == null) return false;
+    final entryNumber = _positiveIdentityId(episodeNumber);
+    final queryNumber = _positiveIdentityId(identity.episodeNumber);
+    if (entryNumber != null && queryNumber != null && entryNumber != queryNumber) {
+      return true;
+    }
+    final entrySubject = _positiveIdentityId(bangumiSubjectId);
+    final querySubject = _positiveIdentityId(identity.series.bangumiId);
+    if (entrySubject != null &&
+        querySubject != null &&
+        entrySubject != querySubject) {
+      return true;
+    }
+    final entrySeries = _normalizedSeriesKey(seriesKey);
+    final querySeries = _normalizedSeriesKey(identity.series.seriesKey);
+    if (entrySeries != null && querySeries != null && entrySeries != querySeries) {
+      return true;
+    }
+    final entryKey = episodeKey.trim();
+    final queryKey = identity.episodeKey.trim();
+    if (entryKey.isNotEmpty && queryKey.isNotEmpty && entryKey != queryKey) {
+      final sameEpisodeEvidence =
+          entryNumber != null &&
+          queryNumber != null &&
+          entryNumber == queryNumber &&
+          ((entrySubject != null && entrySubject == querySubject) ||
+              (entrySeries != null && querySeries != null && entrySeries == querySeries));
+      if (!sameEpisodeEvidence) return true;
+    }
+    return false;
+  }
+
+  bool conflictsWithEpisodeIdentity(MediaEpisodeIdentity? identity) {
+    if (identity == null) return false;
+    final entryHash = _normalizedPartialHash(partialHash16Mb);
+    final queryHash = _normalizedPartialHash(identity.partialFileHash16Mb);
+    if (entryHash != null && queryHash != null) {
+      return entryHash != queryHash;
+    }
+    return conflictsWithEpisodeMetadata(identity);
+  }
+
   /// Identity view for [matchExactMediaEpisode]. Only stored evidence is
   /// exposed: unconfirmed fields stay unset instead of defaulting to episode 1.
   MediaEpisodeIdentity get episodeIdentity => MediaEpisodeIdentity(
@@ -120,6 +181,8 @@ class RecentWatchEntry {
     int? retryCount,
     int? rejectedBangumiSubjectId,
     String? manualTitle,
+    String? localFileRevision,
+    String? strongVersionKey,
   }) => RecentWatchEntry(
     locator: locator,
     displayTitle: displayTitle,
@@ -144,6 +207,8 @@ class RecentWatchEntry {
     rejectedBangumiSubjectId: replaceBangumi
         ? rejectedBangumiSubjectId
         : this.rejectedBangumiSubjectId ?? rejectedBangumiSubjectId,
+    localFileRevision: localFileRevision ?? this.localFileRevision,
+    strongVersionKey: strongVersionKey ?? this.strongVersionKey,
     manualTitle: manualTitle,
   );
 
@@ -172,6 +237,10 @@ class RecentWatchEntry {
         if (retryCount > 0) 'retryCount': retryCount,
         if (rejectedBangumiSubjectId != null)
           'rejectedBangumiSubjectId': rejectedBangumiSubjectId,
+        if (localFileRevision != null)
+          'localFileRevision': localFileRevision,
+        if (strongVersionKey != null)
+          'strongVersionKey': strongVersionKey,
       };
 
   static RecentWatchEntry? fromJson(Object? raw) {
@@ -203,6 +272,18 @@ class RecentWatchEntry {
     final retryAt = raw['nextRetryAt'];
     final count = raw['retryCount'];
     final rejectedId = raw['rejectedBangumiSubjectId'];
+    final rawRevision = raw['localFileRevision'];
+    final rawStrong = raw['strongVersionKey'];
+    final localFileRevision =
+        rawRevision is String &&
+                LibraryWatchRecord.isValidLocalFileRevision(rawRevision.trim())
+            ? rawRevision.trim()
+            : null;
+    final strongVersionKey =
+        rawStrong is String &&
+                LibraryWatchRecord.isValidStrongVersionKey(rawStrong.trim())
+            ? rawStrong.trim()
+            : null;
     return RecentWatchEntry(
       locator: locator,
       displayTitle: displayTitle,
@@ -225,6 +306,8 @@ class RecentWatchEntry {
           : null,
       retryCount: count is int && count > 0 ? count.clamp(1, 3) : 0,
       rejectedBangumiSubjectId: rejectedId is int && rejectedId > 0 ? rejectedId : null,
+      localFileRevision: localFileRevision,
+      strongVersionKey: strongVersionKey,
     );
   }
 }
@@ -242,6 +325,8 @@ class LocalWatchHistoryStore
 
   final LibraryRepository? repository;
   Map<String, RecentWatchEntry> _savedEntries = {};
+  Map<String, String> _savedRecordIds = {};
+  Map<String, String> _savedEntryDigests = {};
   Map<String, String> _savedTitles = {};
   Map<String, ManualBangumiSeriesBinding> _savedManual = {};
   final String _stateFilePath;
@@ -250,6 +335,9 @@ class LocalWatchHistoryStore
   final Map<String, String> _displayOverrides = <String, String>{};
   final Map<String, ManualBangumiSeriesBinding> _manualBangumiBindings =
       <String, ManualBangumiSeriesBinding>{};
+  final Set<String> _versionConfirmations = <String>{};
+  final Map<String, Set<String>> _confirmationDigestsByToken =
+      <String, Set<String>>{};
   Future<void> _saveTail = Future<void>.value();
 
   /// Schema 2 adds the confirmed `seriesKey`/`episodeNumber` evidence inside
@@ -488,22 +576,43 @@ class LocalWatchHistoryStore
 
   Future<void> load() => _ordered(() async {
     if (repository case final repo?) {
+      _versionConfirmations.clear();
+      _confirmationDigestsByToken.clear();
       final saved = await repo.readSnapshot((v) async => (
         history: await v.watchHistory(),
         titles: await v.displayOverrides(),
         manual: await v.manualBangumiBindings(),
       ));
-      _entries
-        ..clear()
-        ..addAll(saved.history.map((w) => RecentWatchEntry.fromJson(w.toHistoryRow()))
-            .whereType<RecentWatchEntry>());
+      _entries.clear();
+      _savedRecordIds.clear();
+      _savedEntryDigests.clear();
+      for (final row in saved.history) {
+        final entry = RecentWatchEntry.fromJson(row.toHistoryRow());
+        if (entry == null) continue;
+        _entries.add(entry);
+        final key = _storagePartitionKey(entry);
+        _savedRecordIds[key] = row.recordId;
+        final rawDigests = row.metadata['versionConfirmationDigests'];
+        if (rawDigests is String &&
+            LibraryWatchRecord.isValidConfirmationDigests(rawDigests)) {
+          _savedEntryDigests[key] = rawDigests;
+          final tokenDigests = _confirmationDigestsByToken.putIfAbsent(
+            entry.versionToken,
+            () => <String>{},
+          );
+          for (final digest in rawDigests.split(',')) {
+            _versionConfirmations.add(digest);
+            tokenDigests.add(digest);
+          }
+        }
+      }
       _displayOverrides
         ..clear()
         ..addAll(saved.titles);
       _manualBangumiBindings
         ..clear()
         ..addAll(saved.manual);
-      _savedEntries = _byLocator();
+      _savedEntries = _byPartition();
       _savedTitles = saved.titles;
       _savedManual = saved.manual;
       return;
@@ -511,6 +620,8 @@ class LocalWatchHistoryStore
     _entries.clear();
     _displayOverrides.clear();
     _manualBangumiBindings.clear();
+    _versionConfirmations.clear();
+    _confirmationDigestsByToken.clear();
     if (!persistToDisk) return;
     // VersionedFileStore returns the payload of either the versioned envelope
     // or a legacy envelope-less document, and archives only real corruption.
@@ -553,26 +664,128 @@ class LocalWatchHistoryStore
         }
       }
     }
+    final confirmations = decoded['versionConfirmations'];
+    if (confirmations is List<Object?>) {
+      for (final item in confirmations) {
+        if (item is! String) continue;
+        for (final digest in item.split(',')) {
+          if (LibraryWatchRecord.isValidConfirmationDigests(digest)) {
+            _versionConfirmations.add(digest);
+          }
+        }
+      }
+    }
   });
 
-  RecentWatchEntry? findByLocator(String locator) {
+  RecentWatchEntry? findByLocator(
+    String locator, {
+    String? fileRevision,
+    String? partialHash16Mb,
+  }) {
     final normalized = _normalizeLocator(locator);
+    final revision = fileRevision?.trim();
+    final queryHash = _normalizedPartialHash(partialHash16Mb);
     for (final entry in _entries) {
-      if (_normalizeLocator(entry.locator) == normalized) {
-        return entry;
+      if (_normalizeLocator(entry.locator) != normalized) continue;
+      if (revision != null && revision.isNotEmpty) {
+        final storedRevision = entry.localFileRevision?.trim();
+        if (storedRevision != null &&
+            storedRevision.isNotEmpty &&
+            storedRevision != revision) {
+          continue;
+        }
       }
+      if (queryHash != null) {
+        final storedHash = _normalizedPartialHash(entry.partialHash16Mb);
+        if (storedHash != null && storedHash != queryHash) continue;
+      }
+      return entry;
     }
     return null;
   }
 
-  /// Finds the history entry that is exactly the same episode as [query].
+  /// Finds breakpoint/slot inheritance with strong same-version evidence.
   ///
-  /// Uses the frozen `matchExactMediaEpisode` tiers over every other entry:
-  /// identical content hash, confirmed `(bangumiId, episodeNumber)`, then a
-  /// season-scoped `(seriesKey, episodeNumber)`. Ambiguity returns `null`
-  /// instead of guessing across seasons, SP/OVA records or subject conflicts.
+  /// Same-chapter metadata alone, partial MD5, size, duration or timestamps
+  /// never prove two locators contain the same cut. A match requires either
+  /// an identical explicit [RecentWatchEntry.strongVersionKey] or an explicit
+  /// unordered user confirmation for the two version tokens.
   ({RecentWatchEntry entry, MediaEpisodeMatchTier tier})?
       findExactIdentityInheritance(
+    MediaEpisodeIdentity query, {
+    String? excludeLocator,
+    String? queryLocator,
+    String? queryFileRevision,
+    String? queryStrongVersionKey,
+  }) {
+    final excluded =
+        excludeLocator == null ? null : _normalizeLocator(excludeLocator);
+    final currentLocator =
+        queryLocator == null ? null : _normalizeLocator(queryLocator);
+    final strongKey = _normalizeStrongVersionKey(queryStrongVersionKey);
+    final queryToken = queryLocator == null
+        ? null
+        : _localVersionToken(
+            locator: queryLocator,
+            fileRevision: queryFileRevision,
+            partialHash16Mb: query.partialFileHash16Mb,
+          );
+    final metadataQuery = MediaEpisodeIdentity(
+      episodeKey: query.episodeKey,
+      series: query.series,
+      episodeIndex: query.episodeIndex,
+      episodeNumber: query.episodeNumber,
+      episodeTitle: query.episodeTitle,
+      dandanEpisodeId: query.dandanEpisodeId,
+      partialFileHash16Mb: null,
+    );
+    final queryScope = chapterScopeFor(metadataQuery);
+    final candidates = _entries
+        .where((entry) {
+          final locator = _normalizeLocator(entry.locator);
+          if (excluded != null && locator == excluded) return false;
+          if (currentLocator != null && locator == currentLocator) return false;
+          final strongMatch = strongKey != null &&
+              entry.normalizedStrongVersionKey == strongKey;
+          final confirmed = queryToken != null &&
+              _versionConfirmations.contains(
+                _versionConfirmationDigest(
+                  firstToken: queryToken,
+                  firstScope: queryScope,
+                  secondToken: entry.versionToken,
+                  secondScope: chapterScopeFor(entry.episodeIdentity),
+                ),
+              );
+          return strongMatch || confirmed;
+        })
+        .toList()
+      ..sort((a, b) => b.lastOpenedAt.compareTo(a.lastOpenedAt));
+    final eligible = candidates
+        .map(
+          (entry) => (entry: entry, identity: entry.episodeIdentity),
+        )
+        .toList(growable: false);
+    if (eligible.isEmpty) return null;
+    final logical = _newestDistinctCandidates(
+      eligible,
+      (candidate) => candidate.identity,
+      _logicalEpisodeKey,
+    );
+    final chapter = matchExactMediaEpisode(
+      metadataQuery,
+      logical.map((candidate) => candidate.identity),
+    );
+    if (chapter == null) return null;
+    return (
+      entry: _candidateWithIdentity(logical, chapter.episode),
+      tier: chapter.tier,
+    );
+  }
+
+  /// Metadata bindings can follow confirmed episode metadata across cuts;
+  /// progress and slot inheritance must use [findExactIdentityInheritance].
+  ({RecentWatchEntry entry, MediaEpisodeMatchTier tier})?
+      findMetadataBindingInheritance(
     MediaEpisodeIdentity query, {
     String? excludeLocator,
   }) {
@@ -587,8 +800,260 @@ class LocalWatchHistoryStore
     return match == null ? null : (entry: match.candidate, tier: match.tier);
   }
 
+  String versionTokenFor({
+    required String locator,
+    String? fileRevision,
+    String? partialHash16Mb,
+  }) =>
+      _localVersionToken(
+        locator: locator,
+        fileRevision: fileRevision,
+        partialHash16Mb: partialHash16Mb,
+      );
+
+  String chapterScopeFor(MediaEpisodeIdentity identity) {
+    final subject = _positiveIdentityId(identity.series.bangumiId);
+    final series = _normalizedSeriesKey(identity.series.seriesKey);
+    final number = _positiveIdentityId(identity.episodeNumber);
+    if (subject != null && number != null) return 'bgm:$subject:ep:$number';
+    if (series != null && number != null) return 'series:$series:ep:$number';
+    if (subject != null) return 'bgm:$subject';
+    if (series != null) return 'series:$series';
+    final key = identity.episodeKey.trim().toLowerCase();
+    return key.isEmpty ? '' : 'key:$key';
+  }
+
+  String? _confirmationChapterScope({
+    required String? explicit,
+    required String locator,
+    required String? fileRevision,
+    required String? partialHash16Mb,
+  }) {
+    final scope = explicit?.trim();
+    if (scope != null && scope.isNotEmpty) return scope;
+    final entry = findByLocator(
+      locator,
+      fileRevision: fileRevision,
+      partialHash16Mb: partialHash16Mb,
+    );
+    if (entry == null) return null;
+    final derived = chapterScopeFor(entry.episodeIdentity);
+    return derived.isEmpty ? null : derived;
+  }
+
+  bool _validConfirmationSide({
+    required String locator,
+    required String? fileRevision,
+    required String? partialHash16Mb,
+    required String? chapterScope,
+  }) {
+    if (!_isLocalConfirmationLocator(locator)) return false;
+    if (!LibraryWatchRecord.isValidLocalFileRevision(fileRevision?.trim())) {
+      return false;
+    }
+    if (partialHash16Mb != null &&
+        partialHash16Mb.trim().isNotEmpty &&
+        _normalizedPartialHash(partialHash16Mb) == null) {
+      return false;
+    }
+    return chapterScope != null && chapterScope.isNotEmpty;
+  }
+
+  String? _resolvedConfirmationDigest({
+    required String firstLocator,
+    String? firstFileRevision,
+    String? firstPartialHash16Mb,
+    String? firstChapterScope,
+    required String secondLocator,
+    String? secondFileRevision,
+    String? secondPartialHash16Mb,
+    String? secondChapterScope,
+  }) {
+    final firstRev = firstFileRevision?.trim();
+    final secondRev = secondFileRevision?.trim();
+    final firstScope = _confirmationChapterScope(
+      explicit: firstChapterScope,
+      locator: firstLocator,
+      fileRevision: firstRev,
+      partialHash16Mb: firstPartialHash16Mb,
+    );
+    final secondScope = _confirmationChapterScope(
+      explicit: secondChapterScope,
+      locator: secondLocator,
+      fileRevision: secondRev,
+      partialHash16Mb: secondPartialHash16Mb,
+    );
+    if (!_validConfirmationSide(
+          locator: firstLocator,
+          fileRevision: firstRev,
+          partialHash16Mb: firstPartialHash16Mb,
+          chapterScope: firstScope,
+        ) ||
+        !_validConfirmationSide(
+          locator: secondLocator,
+          fileRevision: secondRev,
+          partialHash16Mb: secondPartialHash16Mb,
+          chapterScope: secondScope,
+        )) {
+      return null;
+    }
+    if (firstScope != secondScope) return null;
+    final firstToken = versionTokenFor(
+      locator: firstLocator,
+      fileRevision: firstRev,
+      partialHash16Mb: firstPartialHash16Mb,
+    );
+    final secondToken = versionTokenFor(
+      locator: secondLocator,
+      fileRevision: secondRev,
+      partialHash16Mb: secondPartialHash16Mb,
+    );
+    if (firstToken == secondToken) return null;
+    return _versionConfirmationDigest(
+      firstToken: firstToken,
+      firstScope: firstScope!,
+      secondToken: secondToken,
+      secondScope: secondScope!,
+    );
+  }
+
+  Future<void> confirmSameVersion({
+    required String firstLocator,
+    String? firstFileRevision,
+    String? firstPartialHash16Mb,
+    String? firstChapterScope,
+    required String secondLocator,
+    String? secondFileRevision,
+    String? secondPartialHash16Mb,
+    String? secondChapterScope,
+  }) => _ordered(() async {
+    final digest = _resolvedConfirmationDigest(
+      firstLocator: firstLocator,
+      firstFileRevision: firstFileRevision,
+      firstPartialHash16Mb: firstPartialHash16Mb,
+      firstChapterScope: firstChapterScope,
+      secondLocator: secondLocator,
+      secondFileRevision: secondFileRevision,
+      secondPartialHash16Mb: secondPartialHash16Mb,
+      secondChapterScope: secondChapterScope,
+    );
+    if (digest == null || !_versionConfirmations.add(digest)) return;
+    final firstToken = versionTokenFor(
+      locator: firstLocator,
+      fileRevision: firstFileRevision,
+      partialHash16Mb: firstPartialHash16Mb,
+    );
+    final secondToken = versionTokenFor(
+      locator: secondLocator,
+      fileRevision: secondFileRevision,
+      partialHash16Mb: secondPartialHash16Mb,
+    );
+    _confirmationDigestsByToken
+        .putIfAbsent(firstToken, () => <String>{})
+        .add(digest);
+    _confirmationDigestsByToken
+        .putIfAbsent(secondToken, () => <String>{})
+        .add(digest);
+    await _save();
+  });
+
+  Future<void> revokeSameVersion({
+    required String firstLocator,
+    String? firstFileRevision,
+    String? firstPartialHash16Mb,
+    String? firstChapterScope,
+    required String secondLocator,
+    String? secondFileRevision,
+    String? secondPartialHash16Mb,
+    String? secondChapterScope,
+  }) => _ordered(() async {
+    final digest = _resolvedConfirmationDigest(
+      firstLocator: firstLocator,
+      firstFileRevision: firstFileRevision,
+      firstPartialHash16Mb: firstPartialHash16Mb,
+      firstChapterScope: firstChapterScope,
+      secondLocator: secondLocator,
+      secondFileRevision: secondFileRevision,
+      secondPartialHash16Mb: secondPartialHash16Mb,
+      secondChapterScope: secondChapterScope,
+    );
+    if (digest == null || !_versionConfirmations.remove(digest)) return;
+    for (final digests in _confirmationDigestsByToken.values) {
+      digests.remove(digest);
+    }
+    _confirmationDigestsByToken.removeWhere((_, digests) => digests.isEmpty);
+    await _save();
+  });
+
+  bool isSameVersionConfirmed({
+    required String firstLocator,
+    String? firstFileRevision,
+    String? firstPartialHash16Mb,
+    String? firstChapterScope,
+    required String secondLocator,
+    String? secondFileRevision,
+    String? secondPartialHash16Mb,
+    String? secondChapterScope,
+  }) {
+    final digest = _resolvedConfirmationDigest(
+      firstLocator: firstLocator,
+      firstFileRevision: firstFileRevision,
+      firstPartialHash16Mb: firstPartialHash16Mb,
+      firstChapterScope: firstChapterScope,
+      secondLocator: secondLocator,
+      secondFileRevision: secondFileRevision,
+      secondPartialHash16Mb: secondPartialHash16Mb,
+      secondChapterScope: secondChapterScope,
+    );
+    return digest != null && _versionConfirmations.contains(digest);
+  }
+
+  Set<String> _confirmationDigestsForEntry(RecentWatchEntry entry) {
+    final digests = <String>{
+      ...?_confirmationDigestsByToken[entry.versionToken],
+    };
+    for (final other in _entries) {
+      if (other.versionToken == entry.versionToken) continue;
+      final digest = _versionConfirmationDigest(
+        firstToken: entry.versionToken,
+        firstScope: chapterScopeFor(entry.episodeIdentity),
+        secondToken: other.versionToken,
+        secondScope: chapterScopeFor(other.episodeIdentity),
+      );
+      if (_versionConfirmations.contains(digest)) digests.add(digest);
+    }
+    return digests;
+  }
+
+  void _revokeTokenConfirmations(String token) {
+    final digests = _confirmationDigestsByToken.remove(token);
+    if (digests == null) return;
+    for (final digest in digests) {
+      _versionConfirmations.remove(digest);
+      for (final values in _confirmationDigestsByToken.values) {
+        values.remove(digest);
+      }
+    }
+    _confirmationDigestsByToken.removeWhere((_, values) => values.isEmpty);
+  }
+
   Future<void> upsert(RecentWatchEntry entry) => _ordered(() async {
-    final previous = findByLocator(entry.locator);
+    final normalized = _normalizeLocator(entry.locator);
+    int? previousIndex;
+    for (var i = 0; i < _entries.length; i++) {
+      final candidate = _entries[i];
+      if (_normalizeLocator(candidate.locator) == normalized &&
+          _sameVersionPartition(candidate, entry)) {
+        previousIndex = i;
+        break;
+      }
+    }
+    final previous = previousIndex == null ? null : _entries[previousIndex];
+    final previousToken = previous?.versionToken;
+    if (previous != null &&
+        previous.conflictsWithEpisodeIdentity(entry.episodeIdentity)) {
+      return;
+    }
     if (previous != null &&
         (previous.partialHash16Mb == null ||
             entry.partialHash16Mb == null ||
@@ -614,10 +1079,7 @@ class LocalWatchHistoryStore
         rejectedBangumiSubjectId: previous.rejectedBangumiSubjectId,
       );
     } else if (previous == null) {
-      // A replaced file (BDrip swap, moved folder, renamed release) inherits
-      // the exact episode's confirmed evidence. The caller's new hash is kept,
-      // so the next open takes the fast hash tier instead of falling back.
-      final inherited = findExactIdentityInheritance(
+      final inherited = findMetadataBindingInheritance(
         entry.episodeIdentity,
         excludeLocator: entry.locator,
       );
@@ -650,8 +1112,17 @@ class LocalWatchHistoryStore
         rejectedBangumiSubjectId: null,
       );
     }
-    final normalized = _normalizeLocator(entry.locator);
-    _entries.removeWhere((e) => _normalizeLocator(e.locator) == normalized);
+    if (previousToken != null && previousToken != entry.versionToken) {
+      _revokeTokenConfirmations(previousToken);
+    }
+    if (previousIndex != null) {
+      _entries.removeAt(previousIndex);
+    } else {
+      _entries.removeWhere((e) {
+        return _normalizeLocator(e.locator) == normalized &&
+            _sameVersionPartition(e, entry);
+      });
+    }
     _entries.insert(0, entry);
     if (repository == null && _entries.length > 24) {
       _entries.removeRange(24, _entries.length);
@@ -676,6 +1147,16 @@ class LocalWatchHistoryStore
     final entry = _entries[index];
     if (expectedThumbnailSourceKey != null &&
         entry.thumbnailSourceKey != expectedThumbnailSourceKey) {
+      return;
+    }
+    if (seriesKey != null &&
+        entry.seriesKey != null &&
+        _normalizedSeriesKey(seriesKey) != _normalizedSeriesKey(entry.seriesKey)) {
+      return;
+    }
+    if (episodeNumber != null &&
+        entry.episodeNumber != null &&
+        episodeNumber != entry.episodeNumber) {
       return;
     }
     final manualSeries = findManualBangumiBindingForEntry(entry);
@@ -748,49 +1229,144 @@ class LocalWatchHistoryStore
 
   Future<void> remove(String locator) => _ordered(() async {
     final normalized = _normalizeLocator(locator);
+    final removedTokens = <String>{
+      for (final entry in _entries)
+        if (_normalizeLocator(entry.locator) == normalized) entry.versionToken,
+    };
     _entries.removeWhere((e) => _normalizeLocator(e.locator) == normalized);
+    for (final token in removedTokens) {
+      _revokeTokenConfirmations(token);
+    }
     await _save();
   });
 
-  Map<String, RecentWatchEntry> _byLocator() => {
-    for (final entry in _entries.reversed) locatorKey(entry.locator): entry,
+  String _storagePartitionKey(RecentWatchEntry entry) =>
+      '${_normalizeLocator(entry.locator)}'
+      '\u0000${entry.localFileRevision?.trim() ?? ''}'
+      '\u0000${_normalizedPartialHash(entry.partialHash16Mb) ?? ''}';
+
+  Map<String, RecentWatchEntry> _byPartition() => {
+    for (final entry in _entries) _storagePartitionKey(entry): entry,
   };
+
+  String _allocateStableRecordId(RecentWatchEntry entry) {
+    final revision = entry.localFileRevision?.trim() ?? '';
+    final basis = revision.isNotEmpty
+        ? '${_normalizeLocator(entry.locator)}\u0000$revision'
+        : '${_normalizeLocator(entry.locator)}\u0000'
+            '${_normalizedPartialHash(entry.partialHash16Mb) ?? entry.episodeKey}';
+    final digest = sha256
+        .convert(utf8.encode('vela-watch-partition-v1\u0000$basis'))
+        .toString();
+    return 'local-r-$digest';
+  }
 
   // Persist only the changes made here. A stale cache must not replace
   // unrelated rows committed by another instance or a profile import.
   Future<void> _saveLibrary(LibraryRepository repo) async {
-    final entries = _byLocator();
-    final titles = displayOverrides;
-    final manual = manualBangumiBindings;
-    final changed = {...entries.keys, ..._savedEntries.keys}
-        .where((k) => entries[k] != _savedEntries[k]).toList();
-    await repo.transaction((tx) async {
-      if (changed.isNotEmpty) {
-        final existing = {
-          for (final w in (await tx.watchHistory()).reversed)
-            if (w.locator != null) locatorKey(w.locator!): w,
-        };
-        for (final key in changed) {
-          final entry = entries[key];
-          final old = existing[key];
-          if (entry == null) {
-            if (old != null) await tx.removeWatch(old.recordId);
-          } else {
-            final row = entry.toJson();
-            if (old != null) {
-              row['md5'] = old.metadata['md5'];
-              if (old.lastOpenedAt.isAfter(entry.lastOpenedAt)) {
-                row.addAll({
-                  'lastOpenedAt': old.lastOpenedAt.toIso8601String(),
-                  'lastPositionMs': old.lastPositionMs,
-                  'durationMs': old.durationMs,
-                  'lastSlot': old.metadata['lastSlot'],
-                });
-              }
-            }
-            await tx.putWatch(locatedWatch(row, previous: old));
+    final entries = _byPartition();
+    final digestsByKey = <String, String>{
+      for (final entry in entries.entries)
+        entry.key: (_confirmationDigestsForEntry(entry.value).toList()..sort())
+            .join(','),
+    };
+    final recordIds = <String, String>{};
+    final consumedSavedKeys = <String>{};
+    final usedRecordIds = <String>{};
+    for (final key in entries.keys) {
+      final entry = entries[key]!;
+      String? recordId = _savedRecordIds[key];
+      if (recordId == null) {
+        for (final savedKey in _savedEntries.keys) {
+          if (consumedSavedKeys.contains(savedKey)) continue;
+          final savedId = _savedRecordIds[savedKey];
+          if (savedId == null) continue;
+          final saved = _savedEntries[savedKey]!;
+          if (_normalizeLocator(saved.locator) !=
+              _normalizeLocator(entry.locator)) {
+            continue;
+          }
+          final savedRevision = saved.localFileRevision?.trim();
+          final entryRevision = entry.localFileRevision?.trim();
+          if ((savedRevision == null || savedRevision.isEmpty) &&
+              entryRevision != null &&
+              entryRevision.isNotEmpty &&
+              _sameVersionPartition(saved, entry)) {
+            recordId = savedId;
+            consumedSavedKeys.add(savedKey);
+            break;
           }
         }
+      }
+      var allocated = recordId ?? _allocateStableRecordId(entry);
+      if (usedRecordIds.contains(allocated)) {
+        allocated = _allocateStableRecordId(entry);
+      }
+      usedRecordIds.add(allocated);
+      recordIds[key] = allocated;
+    }
+    final removedKeys = _savedEntries.keys
+        .where((key) => !entries.containsKey(key) && !consumedSavedKeys.contains(key))
+        .toList();
+    final titles = displayOverrides;
+    final manual = manualBangumiBindings;
+    final changedKeys = <String>[
+      for (final key in entries.keys)
+        if (_savedEntries[key] != entries[key] ||
+            (_savedEntryDigests[key] ?? '') != (digestsByKey[key] ?? '') ||
+            _savedRecordIds[key] != recordIds[key])
+          key,
+    ];
+    await repo.transaction((tx) async {
+      final existing = await tx.watchHistory();
+      final existingById = {for (final row in existing) row.recordId: row};
+      for (final key in removedKeys) {
+        final id = _savedRecordIds[key];
+        if (id == null || usedRecordIds.contains(id)) continue;
+        if (existingById.containsKey(id)) await tx.removeWatch(id);
+      }
+      for (final key in changedKeys) {
+        final entry = entries[key]!;
+        final recordId = recordIds[key]!;
+        final old = existingById[recordId];
+        final row = Map<String, Object?>.of(entry.toJson());
+        final digests = digestsByKey[key] ?? '';
+        if (digests.isNotEmpty) {
+          row['versionConfirmationDigests'] = digests;
+        } else {
+          row.remove('versionConfirmationDigests');
+        }
+        if (old != null) {
+          if (old.metadata['md5'] != null) {
+            row['md5'] = old.metadata['md5'];
+          }
+          if (old.lastOpenedAt.isAfter(entry.lastOpenedAt)) {
+            row.addAll({
+              'lastOpenedAt': old.lastOpenedAt.toIso8601String(),
+              'lastPositionMs': old.lastPositionMs,
+              'durationMs': old.durationMs,
+              'lastSlot': old.metadata['lastSlot'],
+            });
+          }
+        }
+        await tx.putWatch(LibraryWatchRecord(
+          recordId: recordId,
+          sourceKey: old?.sourceKey,
+          seriesCanonicalId: old?.seriesCanonicalId,
+          locator: entry.locator,
+          episodeKey: row['episodeKey'] as String?,
+          displayTitle: row['displayTitle'] as String? ?? entry.displayTitle,
+          lastOpenedAt:
+              DateTime.tryParse(row['lastOpenedAt'] as String? ?? '') ??
+                  entry.lastOpenedAt,
+          lastPositionMs:
+              (row['lastPositionMs'] as num?)?.toInt() ??
+                  entry.lastPosition.inMilliseconds,
+          durationMs:
+              (row['durationMs'] as num?)?.toInt() ??
+                  entry.duration.inMilliseconds,
+          metadata: row,
+        ));
       }
       for (final key in {...titles.keys, ..._savedTitles.keys}) {
         if (titles[key] != _savedTitles[key]) await tx.setDisplayOverride(key, titles[key]);
@@ -800,6 +1376,8 @@ class LocalWatchHistoryStore
       }
     });
     _savedEntries = entries;
+    _savedRecordIds = recordIds;
+    _savedEntryDigests = digestsByKey;
     _savedTitles = titles;
     _savedManual = manual;
   }
@@ -838,6 +1416,8 @@ class LocalWatchHistoryStore
           for (final entry in _manualBangumiBindings.entries)
             entry.key: entry.value.toJson(),
         },
+        if (_versionConfirmations.isNotEmpty)
+          'versionConfirmations': _versionConfirmations.toList()..sort(),
       });
     } catch (_) {
       // Non-fatal persistence failure.
@@ -937,6 +1517,101 @@ String? _logicalEpisodeKey(MediaEpisodeIdentity identity) {
 
 final _partialHashPattern = RegExp(r'^[0-9a-f]{32}$');
 final _seriesWhitespacePattern = RegExp(r'\s+', unicode: true);
+
+String? _normalizeStrongVersionKey(String? value) {
+  final key = value?.trim();
+  if (key == null || key.isEmpty) return null;
+  return LibraryWatchRecord.isValidStrongVersionKey(key) ? key : null;
+}
+
+bool _isLocalConfirmationLocator(String locator) {
+  final trimmed = locator.trim();
+  if (trimmed.isEmpty || trimmed.contains('://')) return false;
+  final scheme = RegExp(r'^([A-Za-z][A-Za-z0-9+.-]*):').firstMatch(trimmed);
+  if (scheme != null && scheme.group(1)!.length > 1) return false;
+  return true;
+}
+
+String _localVersionToken({
+  required String locator,
+  String? fileRevision,
+  String? partialHash16Mb,
+}) =>
+    '${LocalWatchHistoryStore._normalizeLocator(locator)}'
+    '|${fileRevision?.trim() ?? ''}'
+    '|${_normalizedPartialHash(partialHash16Mb) ?? ''}';
+
+String _versionConfirmationDigest({
+  required String firstToken,
+  required String firstScope,
+  required String secondToken,
+  required String secondScope,
+}) {
+  final sides = <String>[
+    '$firstToken\u0000$firstScope',
+    '$secondToken\u0000$secondScope',
+  ]..sort();
+  return sha256
+      .convert(
+        utf8.encode(
+          'vela-local-version-confirmation-v1\u0000'
+          '${sides[0]}\u0000${sides[1]}',
+        ),
+      )
+      .toString();
+}
+
+bool _sameVersionPartition(RecentWatchEntry first, RecentWatchEntry second) {
+  final firstRevision = first.localFileRevision?.trim();
+  final secondRevision = second.localFileRevision?.trim();
+  if (firstRevision != null &&
+      firstRevision.isNotEmpty &&
+      secondRevision != null &&
+      secondRevision.isNotEmpty &&
+      firstRevision != secondRevision) {
+    return false;
+  }
+  final firstHash = _normalizedPartialHash(first.partialHash16Mb);
+  final secondHash = _normalizedPartialHash(second.partialHash16Mb);
+  if (firstHash != null &&
+      secondHash != null &&
+      firstHash != secondHash) {
+    return false;
+  }
+  final firstEpisode = _positiveIdentityId(first.episodeNumber);
+  final secondEpisode = _positiveIdentityId(second.episodeNumber);
+  if (firstEpisode != null &&
+      secondEpisode != null &&
+      firstEpisode != secondEpisode) {
+    return false;
+  }
+  final firstSubject = _positiveIdentityId(first.bangumiSubjectId);
+  final secondSubject = _positiveIdentityId(second.bangumiSubjectId);
+  if (firstSubject != null &&
+      secondSubject != null &&
+      firstSubject != secondSubject) {
+    return false;
+  }
+  final firstSeries = _normalizedSeriesKey(first.seriesKey);
+  final secondSeries = _normalizedSeriesKey(second.seriesKey);
+  if (firstSeries != null &&
+      secondSeries != null &&
+      firstSeries != secondSeries) {
+    return false;
+  }
+  if (firstRevision != null &&
+      firstRevision.isNotEmpty &&
+      firstRevision == secondRevision) {
+    return true;
+  }
+  if (firstHash != null && firstHash == secondHash) return true;
+  final firstKey = first.episodeKey.trim();
+  final secondKey = second.episodeKey.trim();
+  if (firstKey.isNotEmpty && secondKey.isNotEmpty && firstKey != secondKey) {
+    return false;
+  }
+  return true;
+}
 
 String? _normalizedPartialHash(String? value) {
   final hash = value?.trim().toLowerCase();
@@ -1088,9 +1763,17 @@ class LocalFileMediaSourceProvider
   MediaItem createLocalPlaybackItem(
     String filePath, {
     MediaEpisodeIdentity? identity,
+    String? strongVersionKey,
   }) {
     final normalized = filePath.trim().replaceAll('\\', '/');
-    final recent = _recentForLocator(normalized, identity);
+    final revision = localFileRevisionFor(normalized);
+    final strongKey = _normalizeStrongVersionKey(strongVersionKey);
+    final recent = _recentForLocator(
+      normalized,
+      identity,
+      fileRevision: revision,
+      strongVersionKey: strongKey,
+    );
 
     return MediaItem(
       id: identity?.episodeKey ?? normalized,
@@ -1105,6 +1788,8 @@ class LocalFileMediaSourceProvider
         if (identity != null) 'episodeIndex': '${identity.episodeIndex}',
         if (identity?.partialFileHash16Mb != null)
           'partialHash16Mb': identity!.partialFileHash16Mb!,
+        'localFileRevision': ?revision,
+        'strongVersionKey': ?strongKey,
       },
     );
   }
@@ -1192,7 +1877,17 @@ class LocalFileMediaSourceProvider
 
   /// The player can open immediately and attach discovered subtitles later.
   MediaOpenRequest resolveLocalPlaybackStart(MediaItem item) {
-    final recent = _recentForLocator(item.locator, item.episodeIdentity);
+    final fileRevision = item.metadata['localFileRevision'] ??
+        (item.kind == MediaSourceKind.localFile
+            ? localFileRevisionFor(item.locator)
+            : null);
+    final strongVersionKey = item.metadata['strongVersionKey'];
+    final recent = _recentForLocator(
+      item.locator,
+      item.episodeIdentity,
+      fileRevision: fileRevision,
+      strongVersionKey: strongVersionKey,
+    );
     var resumeAt = recent?.lastPosition ?? Duration.zero;
     if (recent != null &&
         recent.duration > const Duration(seconds: 30) &&
@@ -1207,15 +1902,42 @@ class LocalFileMediaSourceProvider
     );
   }
 
-  /// Exact path first; a replaced file (BDrip swap, moved folder, renamed
-  /// release) falls back to the frozen exact episode matcher.
+  /// Exact unchanged source revision first; cross-locator inheritance needs
+  /// explicit strong evidence or user confirmation, never partial MD5 alone.
   RecentWatchEntry? _recentForLocator(
     String locator,
-    MediaEpisodeIdentity? identity,
-  ) {
-    final exact = _historyStore.findByLocator(locator);
-    if (exact != null || identity == null) return exact;
-    return _historyStore.findExactIdentityInheritance(identity)?.entry;
+    MediaEpisodeIdentity? identity, {
+    String? fileRevision,
+    String? strongVersionKey,
+  }) {
+    final exact = _historyStore.findByLocator(
+      locator,
+      fileRevision: fileRevision,
+      partialHash16Mb: identity?.partialFileHash16Mb,
+    );
+    if (identity == null) return exact;
+    if (exact != null && !exact.conflictsWithEpisodeIdentity(identity)) {
+      return exact;
+    }
+    return _historyStore
+        .findExactIdentityInheritance(
+          identity,
+          excludeLocator: locator,
+          queryLocator: locator,
+          queryFileRevision: fileRevision,
+          queryStrongVersionKey: strongVersionKey,
+        )
+        ?.entry;
+  }
+
+  static String? localFileRevisionFor(String filePath) {
+    try {
+      final stat = File(filePath).statSync();
+      if (stat.type != FileSystemEntityType.file) return null;
+      return 'size:${stat.size}:modified:${stat.modified.microsecondsSinceEpoch}:changed:${stat.changed.microsecondsSinceEpoch}';
+    } catch (_) {
+      return null;
+    }
   }
 
   /// Discovers external subtitle tracks in the same folder matching the video basename.

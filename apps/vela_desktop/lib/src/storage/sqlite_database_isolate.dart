@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:collection';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 
@@ -26,6 +27,12 @@ final class LibrarySqliteFailure implements Exception {
 typedef SqlRow = Map<String, Object?>;
 typedef _Request = (String, List<Object?>);
 
+final class _WorkerHandshake {
+  const _WorkerHandshake(this.commands, this.status);
+  final SendPort commands;
+  final LibrarySchemaStatus status;
+}
+
 /// One mailbox and ordered replies. No native objects or application
 /// callbacks cross the isolate boundary.
 final class SqliteDatabaseIsolate {
@@ -34,16 +41,26 @@ final class SqliteDatabaseIsolate {
   final _pending = Queue<Completer<List<SqlRow>>>();
   final _exited = Completer<void>();
   late final SendPort _commands;
+  int _schemaVersion = 0;
+  List<String> _deferredReasons = const <String>[];
+  String? _snapshotPath;
 
   SqliteDatabaseIsolate._();
 
-  static Future<SqliteDatabaseIsolate> open(String path) async {
+  int get schemaVersion => _schemaVersion;
+  List<String> get deferredUpgradeReasons => List.unmodifiable(_deferredReasons);
+  String? get preUpgradeSnapshotPath => _snapshotPath;
+
+  static Future<SqliteDatabaseIsolate> open(
+    String path, {
+    LibrarySchemaFaultPlan? faults,
+  }) async {
     if (!p.isAbsolute(path)) throw ArgumentError('Absolute database path required');
     final worker = SqliteDatabaseIsolate._();
     final port = worker._events.sendPort;
     worker._events.listen(worker._receive);
     try {
-      await Isolate.spawn(_serve, (port, path), onExit: port, onError: port,
+      await Isolate.spawn(_serve, (port, path, faults), onExit: port, onError: port,
           debugName: 'Vela SQLite');
     } catch (_) {
       worker._events.close();
@@ -59,7 +76,12 @@ final class SqliteDatabaseIsolate {
   }
 
   void _receive(dynamic event) {
-    if (event == null || event is List<dynamic> && event is! List<SqlRow>) {
+    if (event is _WorkerHandshake) {
+      _schemaVersion = event.status.version;
+      _deferredReasons = List.unmodifiable(event.status.deferredReasons);
+      _snapshotPath = event.status.snapshotPath;
+      _ready.complete(event.commands);
+    } else if (event == null || event is List<dynamic> && event is! List<SqlRow>) {
       final error = StateError('SQLite worker exited unexpectedly');
       if (!_ready.isCompleted) _ready.completeError(error);
       while (_pending.isNotEmpty) {
@@ -69,8 +91,6 @@ final class SqliteDatabaseIsolate {
         _events.close();
         _exited.complete();
       }
-    } else if (event is SendPort) {
-      _ready.complete(event);
     } else if (event case (Object error, StackTrace trace)) {
       final target = _ready.isCompleted ? _pending.removeFirst() : _ready;
       target.completeError(error, trace);
@@ -87,6 +107,24 @@ final class SqliteDatabaseIsolate {
     return reply.future;
   }
 
+  Future<({int version, List<String> deferredReasons, String? snapshotPath})>
+      upgradeSchema() async {
+    final rows = await query('upgrade');
+    final row = rows.single;
+    final version = row['version'] as int;
+    final reasons = (jsonDecode(row['deferred_reasons'] as String) as List)
+        .cast<String>();
+    final snapshotPath = row['snapshot_path'] as String?;
+    _schemaVersion = version;
+    _deferredReasons = List.unmodifiable(reasons);
+    _snapshotPath = snapshotPath ?? _snapshotPath;
+    return (
+      version: version,
+      deferredReasons: _deferredReasons,
+      snapshotPath: _snapshotPath,
+    );
+  }
+
   Future<void> close() async {
     try {
       await query('close');
@@ -96,14 +134,15 @@ final class SqliteDatabaseIsolate {
   }
 }
 
-void _serve((SendPort, String) init) {
-  final (reply, path) = init;
+void _serve((SendPort, String, LibrarySchemaFaultPlan?) init) {
+  final (reply, path, faults) = init;
   final requests = ReceivePort();
   void fail(Object error, StackTrace trace) {
     reply.send((error is SqliteException ? LibrarySqliteFailure(error) : error, trace));
   }
 
   late final Database db;
+  late final LibrarySchemaStatus status;
   try {
     File(path).parent.createSync(recursive: true);
     db = sqlite3.open(path);
@@ -119,7 +158,7 @@ void _serve((SendPort, String) init) {
       for (var attempt = 0; ; attempt++) {
         try {
           verifyLibrary(db);
-          initializeLibrarySchema(db);
+          status = initializeLibrarySchema(db, faults: faults);
           break;
         } on SqliteException catch (error) {
           if ((error.resultCode != 5 && error.resultCode != 6) ||
@@ -140,7 +179,7 @@ void _serve((SendPort, String) init) {
     fail(error, trace);
     return;
   }
-  reply.send(requests.sendPort);
+  reply.send(_WorkerHandshake(requests.sendPort, status));
   requests.cast<_Request>().listen((request) {
     final (sql, args) = request;
     try {
@@ -163,6 +202,16 @@ void _serve((SendPort, String) init) {
           db.execute('BEGIN IMMEDIATE');
         case 'rollback':
           if (!db.autocommit) db.execute('ROLLBACK');
+        case 'upgrade':
+          final updated = initializeLibrarySchema(db);
+          reply.send([
+            {
+              'version': updated.version,
+              'deferred_reasons': jsonEncode(updated.deferredReasons),
+              'snapshot_path': updated.snapshotPath,
+            },
+          ]);
+          return;
         default:
           // Some SQLite failures automatically abort a transaction. Never
           // let a queued statement then run as an implicit autocommit.

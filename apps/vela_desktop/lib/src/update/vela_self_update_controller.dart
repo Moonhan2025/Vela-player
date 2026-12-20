@@ -186,7 +186,7 @@ class VelaSelfUpdateController {
       );
     }
     _emit(_progress.value.copyWith(installMode: mode, totalBytes: asset.size));
-    final proxy = await _proxyResolver.resolve();
+    final proxy = await _proxyResolver.resolveFromSettings();
     final checksumText = await _downloader(_windows.updates.path).readSmallText(
       manifest.url, proxy: proxy, cancelToken: token,
     );

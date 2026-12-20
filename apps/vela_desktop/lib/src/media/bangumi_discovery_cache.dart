@@ -1,0 +1,341 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+import 'package:path/path.dart' as p;
+import 'package:vela_core/vela_core.dart';
+
+import '../config/vela_data_dir.dart';
+import 'bangumi_search_client.dart';
+
+/// Disk cache snapshot for a Bangumi discovery payload.
+@immutable
+final class BangumiDiscoveryCacheEntry<T> {
+  const BangumiDiscoveryCacheEntry({
+    required this.value,
+    required this.cachedAt,
+    required this.expiresAt,
+  });
+
+  final T value;
+  final DateTime cachedAt;
+  final DateTime expiresAt;
+
+  bool isExpiredAt(DateTime now) => !now.isBefore(expiresAt);
+}
+
+/// Summary of discovery cache disk usage for the Control Center.
+@immutable
+final class BangumiDiscoveryCacheStats {
+  const BangumiDiscoveryCacheStats({
+    required this.entryCount,
+    required this.totalBytes,
+  });
+
+  static const BangumiDiscoveryCacheStats empty = BangumiDiscoveryCacheStats(
+    entryCount: 0,
+    totalBytes: 0,
+  );
+
+  final int entryCount;
+  final int totalBytes;
+}
+
+/// Persistent 6-hour JSON disk cache for Bangumi discovery feeds
+/// (current season / weekly calendar / popular).
+///
+/// Expired entries remain readable so offline fallback can render stale data
+/// instead of an error screen.
+final class BangumiDiscoveryCache {
+  BangumiDiscoveryCache({
+    Directory? directory,
+    DateTime Function()? clock,
+    this.ttl = defaultTtl,
+  }) : _directoryOverride = directory,
+       _clock = clock ?? DateTime.now;
+
+  static const Duration defaultTtl = Duration(hours: 6);
+  static const int _schemaVersion = 1;
+
+  static BangumiDiscoveryCache instance = BangumiDiscoveryCache();
+
+  final Directory? _directoryOverride;
+  final DateTime Function() _clock;
+  final Duration ttl;
+  int _tempSeq = 0;
+
+  Directory get directory =>
+      _directoryOverride ??
+      Directory(VelaDataDir.current().child('bangumi_discovery_cache'));
+
+  File _fileForKey(String key) {
+    final hash = deriveThumbnailCacheKey(key);
+    return File(p.join(directory.path, '$hash.json'));
+  }
+
+  Future<BangumiDiscoveryCacheEntry<BangumiSubjectPage>?> readSubjectPage(
+    String key,
+  ) async {
+    final envelope = await _readEnvelope(key);
+    if (envelope == null) return null;
+    final payload = envelope.payload;
+    if (payload is! Map<Object?, Object?>) return null;
+    final page = _decodeSubjectPage(payload);
+    if (page == null) return null;
+    return BangumiDiscoveryCacheEntry<BangumiSubjectPage>(
+      value: page,
+      cachedAt: envelope.cachedAt,
+      expiresAt: envelope.expiresAt,
+    );
+  }
+
+  Future<void> writeSubjectPage(String key, BangumiSubjectPage page) async {
+    if (page.status != BangumiFetchStatus.complete) return;
+    await _writeEnvelope(key, _encodeSubjectPage(page));
+  }
+
+  Future<BangumiDiscoveryCacheEntry<BangumiCalendarResult>?> readCalendar(
+    String key,
+  ) async {
+    final envelope = await _readEnvelope(key);
+    if (envelope == null) return null;
+    final payload = envelope.payload;
+    if (payload is! Map<Object?, Object?>) return null;
+    final calendar = _decodeCalendar(payload);
+    if (calendar == null) return null;
+    return BangumiDiscoveryCacheEntry<BangumiCalendarResult>(
+      value: calendar,
+      cachedAt: envelope.cachedAt,
+      expiresAt: envelope.expiresAt,
+    );
+  }
+
+  Future<void> writeCalendar(String key, BangumiCalendarResult calendar) async {
+    if (!calendar.isComplete) return;
+    await _writeEnvelope(key, _encodeCalendar(calendar));
+  }
+
+  Future<BangumiDiscoveryCacheStats> stats() async {
+    try {
+      if (!await directory.exists()) {
+        return BangumiDiscoveryCacheStats.empty;
+      }
+      var count = 0;
+      var bytes = 0;
+      await for (final entity in directory.list(followLinks: false)) {
+        if (entity is! File) continue;
+        if (!entity.path.toLowerCase().endsWith('.json')) continue;
+        try {
+          bytes += await entity.length();
+          count++;
+        } catch (_) {}
+      }
+      return BangumiDiscoveryCacheStats(entryCount: count, totalBytes: bytes);
+    } catch (_) {
+      return BangumiDiscoveryCacheStats.empty;
+    }
+  }
+
+  Future<void> clear() async {
+    try {
+      if (!await directory.exists()) return;
+      await for (final entity in directory.list(followLinks: false)) {
+        if (entity is File) {
+          try {
+            await entity.delete();
+          } catch (_) {}
+        }
+      }
+    } catch (_) {}
+  }
+
+  Future<({DateTime cachedAt, DateTime expiresAt, Object? payload})?>
+  _readEnvelope(String key) async {
+    try {
+      final file = _fileForKey(key);
+      if (!await file.exists()) return null;
+      final text = await file.readAsString();
+      final decoded = jsonDecode(text);
+      if (decoded is! Map<Object?, Object?>) return null;
+      if (decoded['version'] != _schemaVersion) return null;
+      if (decoded['key'] != key) return null;
+      final cachedMs = decoded['cachedAtEpochMs'];
+      final expiresMs = decoded['expiresAtEpochMs'];
+      if (cachedMs is! int || expiresMs is! int) return null;
+      return (
+        cachedAt: DateTime.fromMillisecondsSinceEpoch(cachedMs),
+        expiresAt: DateTime.fromMillisecondsSinceEpoch(expiresMs),
+        payload: decoded['payload'],
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _writeEnvelope(String key, Map<String, Object?> payload) async {
+    try {
+      await directory.create(recursive: true);
+      final now = _clock();
+      final doc = <String, Object?>{
+        'version': _schemaVersion,
+        'key': key,
+        'cachedAtEpochMs': now.millisecondsSinceEpoch,
+        'expiresAtEpochMs': now.add(ttl).millisecondsSinceEpoch,
+        'payload': payload,
+      };
+      final target = _fileForKey(key);
+      final temp = File('${target.path}.tmp.${++_tempSeq}');
+      await temp.writeAsString(jsonEncode(doc), flush: true);
+      try {
+        await temp.rename(target.path);
+      } catch (_) {
+        if (await target.exists()) {
+          await target.delete();
+        }
+        await temp.rename(target.path);
+      }
+    } catch (_) {
+      // Cache write failure is always fail-open.
+    }
+  }
+
+  static Map<String, Object?> _encodeCandidate(BangumiSubjectCandidate item) =>
+      <String, Object?>{
+        'id': item.id,
+        'name': item.name,
+        'nameCn': item.nameCn,
+        if (item.episodeCount != null) 'episodeCount': item.episodeCount,
+        'type': item.type,
+        'aliases': item.aliases,
+        if (item.coverUrl != null) 'coverUrl': item.coverUrl,
+        if (item.score != null) 'score': item.score,
+        if (item.rank != null) 'rank': item.rank,
+      };
+
+  static BangumiSubjectCandidate? _decodeCandidate(Object? raw) {
+    if (raw is! Map<Object?, Object?>) return null;
+    final id = raw['id'];
+    final name = raw['name'];
+    if (id is! int || id <= 0 || name is! String) return null;
+    final nameCn = raw['nameCn'] is String ? raw['nameCn'] as String : '';
+    final episodeCount = raw['episodeCount'] is int
+        ? raw['episodeCount'] as int
+        : null;
+    final type = raw['type'] is int ? raw['type'] as int : 2;
+    final aliasesRaw = raw['aliases'];
+    final aliases = <String>[
+      if (aliasesRaw is List<Object?>)
+        for (final entry in aliasesRaw)
+          if (entry is String && entry.isNotEmpty) entry,
+    ];
+    final coverUrl = raw['coverUrl'] is String
+        ? raw['coverUrl'] as String
+        : null;
+    final rawScore = raw['score'];
+    final score = rawScore is num && rawScore.isFinite && rawScore > 0
+        ? rawScore.toDouble()
+        : null;
+    final rawRank = raw['rank'];
+    final rank = rawRank is int && rawRank > 0 ? rawRank : null;
+    return BangumiSubjectCandidate(
+      id: id,
+      name: name,
+      nameCn: nameCn,
+      episodeCount: episodeCount,
+      type: type,
+      aliases: List<String>.unmodifiable(aliases),
+      coverUrl: coverUrl,
+      score: score,
+      rank: rank,
+    );
+  }
+
+  static Map<String, Object?> _encodeSubjectPage(BangumiSubjectPage page) =>
+      <String, Object?>{
+        'total': page.total,
+        'offset': page.offset,
+        'limit': page.limit,
+        'items': <Map<String, Object?>>[
+          for (final item in page.items) _encodeCandidate(item),
+        ],
+      };
+
+  static BangumiSubjectPage? _decodeSubjectPage(Map<Object?, Object?> raw) {
+    final total = raw['total'];
+    final offset = raw['offset'];
+    final limit = raw['limit'];
+    final itemsRaw = raw['items'];
+    if (total is! int ||
+        offset is! int ||
+        limit is! int ||
+        itemsRaw is! List<Object?>) {
+      return null;
+    }
+    final items = <BangumiSubjectCandidate>[];
+    for (final entry in itemsRaw) {
+      final candidate = _decodeCandidate(entry);
+      if (candidate != null) items.add(candidate);
+    }
+    return BangumiSubjectPage(
+      items: List<BangumiSubjectCandidate>.unmodifiable(items),
+      total: total,
+      offset: offset,
+      limit: limit,
+      status: BangumiFetchStatus.complete,
+      issue: null,
+    );
+  }
+
+  static Map<String, Object?> _encodeCalendar(BangumiCalendarResult calendar) =>
+      <String, Object?>{
+        'days': <Map<String, Object?>>[
+          for (final day in calendar.days)
+            <String, Object?>{
+              'weekdayId': day.weekdayId,
+              'weekdayCn': day.weekdayCn,
+              'weekdayEn': day.weekdayEn,
+              'weekdayJa': day.weekdayJa,
+              'items': <Map<String, Object?>>[
+                for (final item in day.items) _encodeCandidate(item),
+              ],
+            },
+        ],
+      };
+
+  static BangumiCalendarResult? _decodeCalendar(Map<Object?, Object?> raw) {
+    final daysRaw = raw['days'];
+    if (daysRaw is! List<Object?>) return null;
+    final days = <BangumiCalendarDay>[];
+    for (final rawDay in daysRaw) {
+      if (rawDay is! Map<Object?, Object?>) return null;
+      final weekdayId = rawDay['weekdayId'];
+      final itemsRaw = rawDay['items'];
+      if (weekdayId is! int || itemsRaw is! List<Object?>) return null;
+      final items = <BangumiSubjectCandidate>[];
+      for (final rawItem in itemsRaw) {
+        final candidate = _decodeCandidate(rawItem);
+        if (candidate != null) items.add(candidate);
+      }
+      days.add(
+        BangumiCalendarDay(
+          weekdayId: weekdayId,
+          weekdayCn: rawDay['weekdayCn'] is String
+              ? rawDay['weekdayCn'] as String
+              : '',
+          weekdayEn: rawDay['weekdayEn'] is String
+              ? rawDay['weekdayEn'] as String
+              : '',
+          weekdayJa: rawDay['weekdayJa'] is String
+              ? rawDay['weekdayJa'] as String
+              : '',
+          items: List<BangumiSubjectCandidate>.unmodifiable(items),
+        ),
+      );
+    }
+    return BangumiCalendarResult(
+      days: List<BangumiCalendarDay>.unmodifiable(days),
+      status: BangumiFetchStatus.complete,
+      issue: null,
+    );
+  }
+}

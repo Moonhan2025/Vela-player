@@ -12,8 +12,10 @@ import '../media/local_library/local_media_classifier.dart';
 import 'legacy_library_migration.dart';
 import 'library_recovery.dart';
 import 'sqlite_database_isolate.dart';
+import 'vela_sqlite_schema.dart';
 
 part 'sqlite_library_catalog.dart';
+part 'stream_repository.dart';
 
 final class SqliteLibraryRepository implements LibraryM4Repository, LibraryDataRoot, LocalLibraryMaintenance, ChapterGroupMaintenance {
   SqliteLibraryRepository._(this.dataDir, this._db);
@@ -22,6 +24,13 @@ final class SqliteLibraryRepository implements LibraryM4Repository, LibraryDataR
   final VelaDataDir dataDir;
   LibraryRecoveryReport? _recovery;
   LibraryRecoveryReport? get recovery => _recovery;
+  int _schemaVersion = 0;
+  List<String> _deferredUpgradeReasons = const <String>[];
+  String? _preUpgradeSnapshotPath;
+  int get schemaVersion => _schemaVersion;
+  List<String> get deferredUpgradeReasons => List.unmodifiable(_deferredUpgradeReasons);
+  bool get needsSchemaUpgrade => _schemaVersion < currentLibrarySchemaVersion;
+  String? get preUpgradeSnapshotPath => _preUpgradeSnapshotPath;
   int? _initialMigrationMs;
   int? get initialMigrationMs => _initialMigrationMs;
   bool _migrated = false;
@@ -30,7 +39,10 @@ final class SqliteLibraryRepository implements LibraryM4Repository, LibraryDataR
   Future<void> _tail = Future.value();
   Future<void>? _closing;
 
-  static Future<SqliteLibraryRepository> open(VelaDataDir dataDir) async {
+  static Future<SqliteLibraryRepository> open(
+    VelaDataDir dataDir, {
+    LibrarySchemaFaultPlan? faults,
+  }) async {
     final path = p.normalize(dataDir.child(p.join('library', 'vela.db')));
     if (!p.isAbsolute(path)) throw ArgumentError('Absolute data root required');
     final lock = File(dataDir.child(p.join('library', '.migration.lock')));
@@ -52,10 +64,15 @@ final class SqliteLibraryRepository implements LibraryM4Repository, LibraryDataR
       LibraryRecoveryReport? recovery;
       for (var attempt = 0; ; attempt++) {
         try {
-          final worker = await SqliteDatabaseIsolate.open(path);
-          final repo = SqliteLibraryRepository._(dataDir, worker).._recovery = recovery;
+          final worker = await SqliteDatabaseIsolate.open(path, faults: faults);
+          final repo = SqliteLibraryRepository._(dataDir, worker)
+            .._recovery = recovery
+            .._schemaVersion = worker.schemaVersion
+            .._deferredUpgradeReasons = worker.deferredUpgradeReasons
+            .._preUpgradeSnapshotPath = worker.preUpgradeSnapshotPath;
           try {
             await repo._migrate();
+            await repo._autoUpgradeAfterLegacyMigration();
             return repo;
           } catch (_) {
             await repo.close();
@@ -96,6 +113,36 @@ final class SqliteLibraryRepository implements LibraryM4Repository, LibraryDataR
       return legacy != null;
     });
     if (_migrated) _initialMigrationMs = timer.elapsedMilliseconds;
+  }
+
+  Future<void> ensureCurrentSchema() {
+    if (_closing != null) return Future.error(StateError('Repository closed'));
+    return _enqueue(() async {
+      if (_schemaVersion >= currentLibrarySchemaVersion) return;
+      await _upgradeSchemaWorker();
+      if (_schemaVersion < currentLibrarySchemaVersion) {
+        throw LibraryMigrationDeferred(
+          List.unmodifiable(_deferredUpgradeReasons),
+          version: _schemaVersion,
+        );
+      }
+    });
+  }
+
+  Future<void> _autoUpgradeAfterLegacyMigration() async {
+    if (_schemaVersion >= currentLibrarySchemaVersion) return;
+    final remaining = _deferredUpgradeReasons
+        .where((reason) => reason != legacyLibraryMigrationReason)
+        .toList();
+    if (remaining.isNotEmpty) return;
+    await _upgradeSchemaWorker();
+  }
+
+  Future<void> _upgradeSchemaWorker() async {
+    final result = await _db.upgradeSchema();
+    _schemaVersion = result.version;
+    _deferredUpgradeReasons = List.unmodifiable(result.deferredReasons);
+    _preUpgradeSnapshotPath = result.snapshotPath ?? _preUpgradeSnapshotPath;
   }
 
   Future<T> _enqueue<T>(Future<T> Function() action) {

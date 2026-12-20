@@ -13,11 +13,18 @@ import 'enhancement_runtime_inspector.dart';
 import 'enhancement_service.dart'
     show EnhancementDirectoryPicker, pickEnhancementRuntimeDirectory;
 import 'managed_runtime_store.dart';
+import 'network_settings.dart';
 import 'seven_zip_extractor.dart';
 import 'windows_proxy_resolver.dart';
 
 /// Writability probe seam for unit-testing permission rejections on Windows.
 typedef DirectoryWritableProbe = Future<bool> Function(String directoryPath);
+
+/// Directory rename seam for unit-testing transient Windows sharing failures.
+typedef DirectoryRenameFn = Future<void> Function(
+  Directory source,
+  String destination,
+);
 
 /// Structured outcome from changing, resetting, or cleaning a managed root.
 @immutable
@@ -60,6 +67,7 @@ class EnhancementInstallerService {
     String? executableDir,
     EnhancementDirectoryPicker? directoryPicker,
     DirectoryWritableProbe? writableProbe,
+    DirectoryRenameFn? renameDirectory,
     this.readActiveSource,
     this.readByorBound,
     this.readProxyOverride,
@@ -79,7 +87,8 @@ class EnhancementInstallerService {
        _executableDir = executableDir ?? _defaultExecutableDir(),
        // ignore: prefer_initializing_formals
        _directoryPicker = directoryPicker,
-       _writableProbe = writableProbe ?? _defaultWritableProbe {
+       _writableProbe = writableProbe ?? _defaultWritableProbe,
+       _renameDirectory = renameDirectory ?? _defaultRenameDirectory {
     _defaultRootDir = defaultRootDir ?? this.store.rootDir;
     this.downloader =
         downloader ?? EnhancementDownloader(cacheDir: this.store.cacheDir);
@@ -96,6 +105,7 @@ class EnhancementInstallerService {
   final String _executableDir;
   final EnhancementDirectoryPicker? _directoryPicker;
   final DirectoryWritableProbe _writableProbe;
+  final DirectoryRenameFn _renameDirectory;
 
   /// Optional hooks supplied by [VelaPlayerController] / [VelaEnhancementService].
   final EnhancementRuntimeSource Function()? readActiveSource;
@@ -216,8 +226,7 @@ class EnhancementInstallerService {
       activeSource: readActiveSource?.call() ?? EnhancementRuntimeSource.none,
       installedBundleVersion: active?.bundleVersion ?? '',
       targetBundleVersion: manifest.upstreamVersion,
-      installedComponentIds:
-          active?.componentIds ?? const <String>[],
+      installedComponentIds: active?.componentIds ?? const <String>[],
       hasBase: (active?.hasBase ?? false) && baseFilesVerified,
       hasRife: (active?.hasRife ?? false) && rifeFileVerified,
       hasPendingCleanup: store.index.pendingCleanupIds.isNotEmpty,
@@ -311,10 +320,7 @@ class EnhancementInstallerService {
   /// Opens the OS folder picker and changes the managed runtime directory.
   Future<ManagedRootChangeResult> pickAndChangeManagedRoot() async {
     if (_disposed) {
-      return const ManagedRootChangeResult(
-        changed: false,
-        message: '安装服务已释放',
-      );
+      return const ManagedRootChangeResult(changed: false, message: '安装服务已释放');
     }
     if (downloadState.value.isRunning || downloadState.value.canResume) {
       const msg = '下载或安装任务进行中，请先完成或取消后再更改保存位置。';
@@ -336,10 +342,7 @@ class EnhancementInstallerService {
     String rawSelectedDir,
   ) async {
     if (_disposed) {
-      return const ManagedRootChangeResult(
-        changed: false,
-        message: '安装服务已释放',
-      );
+      return const ManagedRootChangeResult(changed: false, message: '安装服务已释放');
     }
     if (downloadState.value.isRunning || downloadState.value.canResume) {
       const msg = '下载或安装任务进行中，请先完成或取消后再更改保存位置。';
@@ -412,10 +415,11 @@ class EnhancementInstallerService {
       );
     }
 
-    final persistedValue = ManagedRuntimePathPolicy.isSameDirectory(
-      resolution.resolvedRootPath,
-      _defaultRootDir,
-    )
+    final persistedValue =
+        ManagedRuntimePathPolicy.isSameDirectory(
+          resolution.resolvedRootPath,
+          _defaultRootDir,
+        )
         ? ''
         : resolution.resolvedRootPath;
 
@@ -440,10 +444,7 @@ class EnhancementInstallerService {
   /// after switching away from an installed directory.
   Future<ManagedRootChangeResult> uninstallPreviousManagedRoot() async {
     if (_disposed) {
-      return const ManagedRootChangeResult(
-        changed: false,
-        message: '安装服务已释放',
-      );
+      return const ManagedRootChangeResult(changed: false, message: '安装服务已释放');
     }
     if (downloadState.value.isRunning || downloadState.value.canResume) {
       const msg = '下载或安装任务进行中，请先完成或取消后再清理旧目录。';
@@ -480,10 +481,7 @@ class EnhancementInstallerService {
     required bool reusedExistingDir,
   }) async {
     if (_disposed) {
-      return const ManagedRootChangeResult(
-        changed: false,
-        message: '安装服务已释放',
-      );
+      return const ManagedRootChangeResult(changed: false, message: '安装服务已释放');
     }
     if (downloadState.value.isRunning || downloadState.value.canResume) {
       const msg = '下载或安装任务进行中，请先完成或取消后再更改保存位置。';
@@ -538,7 +536,10 @@ class EnhancementInstallerService {
     }
 
     if (previousHadInstalled &&
-        !ManagedRuntimePathPolicy.isSameDirectory(previousRoot, targetRootPath)) {
+        !ManagedRuntimePathPolicy.isSameDirectory(
+          previousRoot,
+          targetRootPath,
+        )) {
       _previousRootPendingUninstall = previousRoot;
     } else if (_previousRootPendingUninstall != null &&
         ManagedRuntimePathPolicy.isSameDirectory(
@@ -583,8 +584,8 @@ class EnhancementInstallerService {
     final msg = snap.kind == ManagedRuntimeStateKind.corrupted
         ? '已切换保存位置，但该目录内的官方组件不完整，请重新下载修复'
         : previousHadInstalled
-            ? '已更改保存位置，请在新位置重新下载官方组件；原位置旧文件可按需清理'
-            : '已更改保存位置，请在新位置下载官方组件';
+        ? '已更改保存位置，请在新位置重新下载官方组件；原位置旧文件可按需清理'
+        : '已更改保存位置，请在新位置下载官方组件';
     await refreshState(lastMessage: msg);
     return ManagedRootChangeResult(
       changed: true,
@@ -666,10 +667,15 @@ class EnhancementInstallerService {
   }
 
   Future<void> _runInstall(EnhancementInstallProfile profile) async {
-    if (_disposed || _activeCancelToken != null || downloadState.value.isRunning) return;
+    if (_disposed ||
+        _activeCancelToken != null ||
+        downloadState.value.isRunning) {
+      return;
+    }
     // Freeze preferences for one run. Resume rechecks the allowed candidates
     // before the downloader decides whether a saved Range is still usable.
-    final source = readDownloadSource?.call() ?? DownloadSourcePreferences.defaults;
+    final source =
+        readDownloadSource?.call() ?? DownloadSourcePreferences.defaults;
 
     _lastProfile = profile;
     final token = DownloadCancelToken();
@@ -707,7 +713,8 @@ class EnhancementInstallerService {
       double extractFraction = 0.0,
       int requiredDiskBytes = 0,
       int? availableDiskBytes,
-      EnhancementDownloadErrorCode errorCode = EnhancementDownloadErrorCode.none,
+      EnhancementDownloadErrorCode errorCode =
+          EnhancementDownloadErrorCode.none,
       String? errorMessage,
       String proxyDisplay = '',
     }) {
@@ -746,7 +753,10 @@ class EnhancementInstallerService {
       await _ensureInitialized();
       if (_disposed) return;
       if (token.isInterrupted) {
-        throw const EnhancementInstallerException(EnhancementDownloadErrorCode.cancelled, '下载已取消');
+        throw const EnhancementInstallerException(
+          EnhancementDownloadErrorCode.cancelled,
+          '下载已取消',
+        );
       }
       // Validate manifest completeness.
       if (components.length != expectedCount ||
@@ -788,10 +798,14 @@ class EnhancementInstallerService {
         );
       }
 
-      // Resolve 3-tier proxy.
-      final proxy = await proxyResolver.resolve(
-        proxyOverride: readProxyOverride?.call() ?? '',
-      );
+      // Inherit unified network settings when no module-specific proxy is set.
+      final moduleOverride = (readProxyOverride?.call() ?? '').trim();
+      final proxy = moduleOverride.isNotEmpty
+          ? await proxyResolver.resolve(
+              mode: VelaProxyMode.custom,
+              proxyOverride: moduleOverride,
+            )
+          : await proxyResolver.resolveFromSettings();
       _lastProxyMode = proxy.diagnosticMode;
       proxyDisplay = switch (proxy.diagnosticMode) {
         DiagnosticProxyMode.custom => '自定义代理',
@@ -861,34 +875,36 @@ class EnhancementInstallerService {
         final archivePath = await downloader.downloadComponent(
           component,
           candidateUris: DownloadMirrorRouter.buildCandidateUris(
-            Uri.parse(component.downloadUrl.trim()), source,
+            Uri.parse(component.downloadUrl.trim()),
+            source,
           ),
           onSourceResolved: (value) => hit = value,
           proxy: proxy,
           cancelToken: token,
-          onProgress: ({
-            required int receivedBytes,
-            required int totalBytes,
-            required int speedBytesPerSec,
-            required bool resumed,
-          }) {
-            componentStates[component.id] = EnhancementComponentProgress(
-              componentId: component.id,
-              fileName: component.fileName,
-              phase: EnhancementDownloadPhase.downloading,
-              receivedBytes: receivedBytes,
-              totalBytes: totalBytes,
-              resumed: resumed,
-            );
-            emitState(
-              phase: EnhancementDownloadPhase.downloading,
-              activeComponentId: component.id,
-              speedBytesPerSec: speedBytesPerSec,
-              requiredDiskBytes: requiredDiskBytes,
-              availableDiskBytes: availableDiskBytes,
-              proxyDisplay: proxyDisplay,
-            );
-          },
+          onProgress:
+              ({
+                required int receivedBytes,
+                required int totalBytes,
+                required int speedBytesPerSec,
+                required bool resumed,
+              }) {
+                componentStates[component.id] = EnhancementComponentProgress(
+                  componentId: component.id,
+                  fileName: component.fileName,
+                  phase: EnhancementDownloadPhase.downloading,
+                  receivedBytes: receivedBytes,
+                  totalBytes: totalBytes,
+                  resumed: resumed,
+                );
+                emitState(
+                  phase: EnhancementDownloadPhase.downloading,
+                  activeComponentId: component.id,
+                  speedBytesPerSec: speedBytesPerSec,
+                  requiredDiskBytes: requiredDiskBytes,
+                  availableDiskBytes: availableDiskBytes,
+                  proxyDisplay: proxyDisplay,
+                );
+              },
           onVerifying: () {
             componentStates[component.id] = EnhancementComponentProgress(
               componentId: component.id,
@@ -1056,7 +1072,8 @@ class EnhancementInstallerService {
       );
       if (token.isInterrupted) {
         throw const EnhancementInstallerException(
-          EnhancementDownloadErrorCode.cancelled, '安装已取消',
+          EnhancementDownloadErrorCode.cancelled,
+          '安装已取消',
         );
       }
       // A new official base must contain both models. Adding RIFE to an
@@ -1096,7 +1113,7 @@ class EnhancementInstallerService {
 
       await Directory(store.releasesRootDir).create(recursive: true);
       final releaseDir = store.releaseDirFor(installId);
-      await stagingDirectory.rename(releaseDir);
+      await _activateStagingDirectory(stagingDirectory, releaseDir, token);
       stagingDir = null; // Ownership transferred to releases/<installId>.
 
       final mergedComponentIds = <String>[
@@ -1134,15 +1151,18 @@ class EnhancementInstallerService {
       try {
         if (token.isInterrupted) {
           throw const EnhancementInstallerException(
-            EnhancementDownloadErrorCode.cancelled, '安装已取消',
+            EnhancementDownloadErrorCode.cancelled,
+            '安装已取消',
           );
         }
-        await store.publishActivation(ManagedRuntimeIndex(
-          schemaVersion: ManagedRuntimeIndex.currentSchemaVersion,
-          activeInstallId: installId,
-          releases: [newRecord],
-          pendingCleanupIds: pending.toList(),
-        ));
+        await store.publishActivation(
+          ManagedRuntimeIndex(
+            schemaVersion: ManagedRuntimeIndex.currentSchemaVersion,
+            activeInstallId: installId,
+            releases: [newRecord],
+            pendingCleanupIds: pending.toList(),
+          ),
+        );
         await onInstallActivated?.call();
       } catch (_) {
         if (store.index.activeInstallId == installId) {
@@ -1256,9 +1276,7 @@ class EnhancementInstallerService {
 
     final inferenceDir = Directory(p.join(animejanaiDir, 'inference'));
     await inferenceDir.create(recursive: true);
-    final ajiRuntimeFile = File(
-      p.join(inferenceDir.path, 'aji-runtime.json'),
-    );
+    final ajiRuntimeFile = File(p.join(inferenceDir.path, 'aji-runtime.json'));
     await ajiRuntimeFile.writeAsString(
       const JsonEncoder.withIndent('  ').convert(<String, Object?>{
         'format': 1,
@@ -1270,9 +1288,8 @@ class EnhancementInstallerService {
     await runtimeDir.create(recursive: true);
     final storeFile = File(p.join(runtimeDir.path, 'store.json'));
     await storeFile.writeAsString(
-      const JsonEncoder.withIndent('  ').convert(<String, Object?>{
-        'format': 1,
-      }),
+      const JsonEncoder.withIndent('  ')
+          .convert(<String, Object?>{'format': 1}),
     );
   }
 
@@ -1304,15 +1321,16 @@ class EnhancementInstallerService {
     Directory destDir,
     String stripPrefix,
   ) async {
-    final normalized = stripPrefix.replaceAll('\\', '/').replaceAll(
-      RegExp(r'^/+|/+$'),
-      '',
-    );
+    final normalized = stripPrefix
+        .replaceAll('\\', '/')
+        .replaceAll(RegExp(r'^/+|/+$'), '');
     if (normalized.isEmpty ||
         !EnhancementDownloadPolicy.isSafeArchiveRelativePath(normalized)) {
       return;
     }
-    final wrapper = Directory(p.joinAll(<String>[destDir.path, ...normalized.split('/')]));
+    final wrapper = Directory(
+      p.joinAll(<String>[destDir.path, ...normalized.split('/')]),
+    );
     if (!await wrapper.exists()) {
       return;
     }
@@ -1344,6 +1362,78 @@ class EnhancementInstallerService {
       }
     }
     await source.delete(recursive: true);
+  }
+
+  static Future<void> _defaultRenameDirectory(
+    Directory source,
+    String destination,
+  ) async {
+    await source.rename(destination);
+  }
+
+  static const int _stagingRenameMaxAttempts = 9;
+  static const Duration _stagingRenameRetryDelay = Duration(milliseconds: 50);
+
+  Future<void> _activateStagingDirectory(
+    Directory stagingDirectory,
+    String releaseDir,
+    DownloadCancelToken token,
+  ) async {
+    final destination = Directory(releaseDir);
+    for (var attempt = 1; attempt <= _stagingRenameMaxAttempts; attempt++) {
+      _throwIfInterrupted(token);
+      if (await destination.exists()) {
+        throw FileSystemException(
+          'Activation destination already exists',
+          releaseDir,
+        );
+      }
+      try {
+        await _renameDirectory(stagingDirectory, releaseDir);
+        return;
+      } on FileSystemException catch (error) {
+        _throwIfInterrupted(token);
+        if (!_isRetryableStagingRename(error) ||
+            attempt >= _stagingRenameMaxAttempts) {
+          rethrow;
+        }
+        if (!await _waitForStagingRenameRetry(token)) {
+          _throwIfInterrupted(token);
+        }
+      }
+    }
+  }
+
+  static bool _isRetryableStagingRename(FileSystemException error) {
+    if (!Platform.isWindows) return false;
+    final code = error.osError?.errorCode;
+    return code == 5 || code == 32 || code == 33;
+  }
+
+  static Future<bool> _waitForStagingRenameRetry(DownloadCancelToken token) {
+    if (token.isInterrupted) return Future<bool>.value(false);
+    final completer = Completer<bool>();
+    void onInterrupted() {
+      if (!completer.isCompleted) completer.complete(false);
+    }
+
+    token.addListener(onInterrupted);
+    final timer = Timer(_stagingRenameRetryDelay, () {
+      if (!completer.isCompleted) completer.complete(!token.isInterrupted);
+    });
+    return completer.future.whenComplete(() {
+      timer.cancel();
+      token.removeListener(onInterrupted);
+    });
+  }
+
+  static void _throwIfInterrupted(DownloadCancelToken token) {
+    if (!token.isInterrupted) return;
+    throw EnhancementInstallerException(
+      EnhancementDownloadErrorCode.cancelled,
+      token.isPaused ? '下载已暂停' : '安装已取消',
+      isPause: token.isPaused,
+    );
   }
 
   String _nextInstallId() {
