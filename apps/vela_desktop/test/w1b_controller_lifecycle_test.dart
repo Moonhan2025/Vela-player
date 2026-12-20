@@ -5,7 +5,6 @@ import 'dart:io';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:vela_desktop/src/danmaku/danmu_match_service.dart';
-import 'package:vela_desktop/src/danmaku/danmu_search_terms.dart';
 
 import 'package:flutter/widgets.dart';
 // ignore: deprecated_member_use
@@ -281,7 +280,7 @@ void main() {
     final verified = await client.matchAndFetch(
       sourceId: 'danmu_api', fileName: 'Frieren', fallbackTitle: 'Frieren',
       fallbackEpisodeNumber: 1,
-      extraTitles: DanmuSearchContext(
+      context: DanmuSearchContext(
         ['Frieren'], absolute: 1, season: 1, seasonEpisode: 1, complete: true,
       ),
     );
@@ -785,6 +784,7 @@ class _DelayedBindingPipeline extends VelaDanmakuPipeline {
 
   @override
   Future<DanmakuLoadResult> bindSidecarEpisode({
+    DanmuMatchRun? execution,
     required String episodeKey,
     required int episodeId,
     required String label,
@@ -808,12 +808,13 @@ class _DelayedMatchPipeline extends VelaDanmakuPipeline {
 
   @override
   Future<DanmuMatchFetchResult?> matchSidecarEpisode({
+    DanmuMatchRun? execution,
     required String fileName,
     String? fileHash16Mb,
     int fileSizeBytes = 0,
     String? fallbackTitle,
     int? fallbackEpisodeNumber,
-    List<String> extraTitles = const [],
+    DanmuSearchContext? context,
     Duration? deadlineOverride,
   }) {
     if (!started.isCompleted) started.complete();

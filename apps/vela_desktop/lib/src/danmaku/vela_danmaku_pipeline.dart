@@ -562,7 +562,7 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
     int fileSizeBytes = 0,
     Duration? mediaDuration,
     bool querySidecarApi = true,
-    List<String> extraTitles = const <String>[],
+    DanmuSearchContext? context,
   }) =>
       loadEpisodeWithArchive(
         episodeKey: episodeKey,
@@ -575,7 +575,7 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
         fileSizeBytes: fileSizeBytes,
         mediaDuration: mediaDuration,
         querySidecarApi: querySidecarApi,
-        extraTitles: extraTitles,
+        context: context,
       );
 
   /// Archive-aware variant of [loadForEpisode] that accepts explicit
@@ -592,7 +592,7 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
     int fileSizeBytes = 0,
     Duration? mediaDuration,
     bool querySidecarApi = true,
-    List<String> extraTitles = const <String>[],
+    DanmuSearchContext? context,
     Iterable<String>? expectedSourceIds,
   }) async {
     final stopwatch = Stopwatch()..start();
@@ -643,7 +643,7 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
         fileSizeBytes: fileSizeBytes,
         mediaTitle: mediaTitle,
         episodeNumber: episodeNumber,
-        extraTitles: extraTitles,
+        context: context,
         allowSidecarWakeup: true,
       );
       if (_isCurrentLoad(revision, fence) &&
@@ -662,7 +662,7 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
             fileSizeBytes: fileSizeBytes,
             mediaTitle: mediaTitle,
             episodeNumber: episodeNumber,
-            extraTitles: extraTitles,
+            context: context,
             allowSidecarWakeup: false,
           ),
         );
@@ -682,7 +682,7 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
           fileSizeBytes: fileSizeBytes,
           mediaTitle: mediaTitle,
           episodeNumber: episodeNumber,
-          extraTitles: extraTitles,
+          context: context,
           allowSidecarWakeup: false,
         ),
       );
@@ -1119,7 +1119,7 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
     required String fallbackTitle,
     required int? episodeNumber,
     required int? seasonNumber,
-    required List<String> extraTitles,
+    required DanmuSearchContext context,
   }) async {
     if (!canQuerySidecar || _disposed) return null;
     return _sidecarClient?.fetchSupplementFor(
@@ -1128,7 +1128,8 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
       fallbackTitle: fallbackTitle,
       episodeNumber: episodeNumber,
       seasonNumber: seasonNumber,
-      extraTitles: extraTitles,
+      extraTitles: context.aliases,
+      context: context,
       sourceId: 'danmu_api',
     );
   }
@@ -1449,6 +1450,7 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
   /// caller's remaining C2 budget).
   Future<List<DanmakuComment>> fetchSidecarComments(
     int episodeId, {
+    DanmuMatchRun? execution,
     String? serverUrl,
     Duration? timeoutOverride,
   }) async {
@@ -1458,6 +1460,7 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
     }
     return client.fetchCommentsByEpisodeId(
       episodeId,
+      execution: execution,
       sourceId: 'danmu_api',
       server: serverUrl,
       timeoutOverride: timeoutOverride,
@@ -1473,17 +1476,19 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
 
   /// Runs the automatic hash/filename match, capped by [deadlineOverride].
   Future<DanmuMatchFetchResult?> matchSidecarEpisode({
+    DanmuMatchRun? execution,
     required String fileName,
     String? fileHash16Mb,
     int fileSizeBytes = 0,
     String? fallbackTitle,
     int? fallbackEpisodeNumber,
-    List<String> extraTitles = const <String>[],
+    DanmuSearchContext? context,
     Duration? deadlineOverride,
   }) async {
     final client = _sidecarClient;
     if (client == null || !canQuerySidecar) return null;
     return client.matchAndFetch(
+      execution: execution,
       sourceId: 'danmu_api',
       fileName: fileName,
       fileHash16Mb: fileHash16Mb,
@@ -1492,7 +1497,7 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
       fallbackTitle: fallbackTitle,
       fallbackEpisodeNumber: fallbackEpisodeNumber,
       fallbackSeasonNumber: _seasonForEpisode(_activeEpisodeKey),
-      extraTitles: extraTitles,
+      context: context,
       deadlineOverride: deadlineOverride,
     );
   }
@@ -1500,6 +1505,7 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
   /// Fetches episode danmaku directly for a series-bound bangumi without
   /// running anime search.
   Future<DanmuMatchFetchResult?> fetchSeriesBoundSidecarEpisode({
+    DanmuMatchRun? execution,
     required int bangumiId,
     required int episodeNumber,
     String? bangumiTitle,
@@ -1510,6 +1516,7 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
     final client = _sidecarClient;
     if (client == null || !canQuerySidecar) return null;
     return client.fetchEpisodeByBangumiId(
+      execution: execution,
       sourceId: 'danmu_api',
       bangumiId: bangumiId,
       episodeNumber: episodeNumber,
@@ -1557,6 +1564,7 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
 
   /// Fetches and binds a manually selected episode from `danmu_api`.
   Future<DanmakuLoadResult> bindSidecarEpisode({
+    DanmuMatchRun? execution,
     required String episodeKey,
     required int episodeId,
     required String label,
@@ -1582,6 +1590,7 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
         _isCurrentLoad(revision, fence)) {
       final comments = await client.fetchCommentsByEpisodeId(
         episodeId,
+        execution: execution,
         sourceId: 'danmu_api',
         server: serverUrl,
       );
@@ -1710,6 +1719,7 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
   /// Single-flight background/partial fetch across [sourceIds], guarded by
   /// [fence]. Never overwrites healthy archives on network/parse/empty errors.
   Future<bool> refreshArchiveSources({
+    DanmuMatchRun? execution,
     required Set<String> sourceIds,
     required bool isOpportunistic,
     required DanmakuVersionFence fence,
@@ -1722,7 +1732,7 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
     int fileSizeBytes = 0,
     String? mediaTitle,
     int? episodeNumber,
-    List<String> extraTitles = const <String>[],
+    DanmuSearchContext? context,
     Duration? timeoutOverride,
     bool allowSidecarWakeup = false,
   }) async {
@@ -1744,6 +1754,7 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
       late final Future<bool> flight;
       flight =
           _refreshSingleArchiveSource(
+            execution: execution,
             sourceId: sourceId,
             isOpportunistic: isOpportunistic,
             fence: fence,
@@ -1756,7 +1767,7 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
             fileSizeBytes: fileSizeBytes,
             mediaTitle: mediaTitle,
             episodeNumber: episodeNumber,
-            extraTitles: extraTitles,
+            context: context,
             timeoutOverride: timeoutOverride,
             allowSidecarWakeup: allowSidecarWakeup,
           ).catchError((Object _) => false).whenComplete(() {
@@ -1778,6 +1789,7 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
   }
 
   Future<bool> _refreshSingleArchiveSource({
+    DanmuMatchRun? execution,
     required String sourceId,
     required bool isOpportunistic,
     required DanmakuVersionFence fence,
@@ -1790,14 +1802,15 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
     int fileSizeBytes = 0,
     String? mediaTitle,
     int? episodeNumber,
-    List<String> extraTitles = const <String>[],
+    DanmuSearchContext? context,
     Duration? timeoutOverride,
     bool allowSidecarWakeup = false,
   }) async {
+    execution ??= DanmuMatchRun();
     final mappedNumber = seriesBinding == null || episodeNumber == null
         ? null
-        : extraTitles is DanmuSearchContext
-        ? extraTitles.mapped(seriesBinding, episodeNumber)
+        : context != null
+        ? context.mapped(seriesBinding, episodeNumber)
         : seriesBinding.mapEpisode(episodeNumber);
     if (mappedNumber == null) seriesBinding = null;
     // Supplemental matches are scheduled by the session after the primary.
@@ -1889,6 +1902,7 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
           if (boundEpisode != null) {
             final comments = await client.fetchCommentsByEpisodeId(
               boundEpisode.episodeId,
+              execution: execution,
               sourceId: 'danmu_api',
               server: boundEpisode.serverUrl,
               timeoutOverride: timeoutOverride,
@@ -1905,7 +1919,7 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
           }
           if (fetched == null &&
               boundEpisode != null &&
-              (isOpportunistic || boundEpisode.isManual || client.lastCommentRateLimited)) {
+              (isOpportunistic || boundEpisode.isManual || execution.rateLimited)) {
             return false;
           }
           if (fetched == null &&
@@ -1913,6 +1927,7 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
               episodeNumber != null &&
               episodeNumber > 0) {
             fetched = await client.fetchEpisodeByBangumiId(
+              execution: execution,
               sourceId: 'danmu_api',
               bangumiId: seriesBinding.bangumiId,
               episodeNumber: mappedNumber!,
@@ -1925,11 +1940,12 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
           }
           if (fetched == null &&
               seriesBinding != null &&
-              (seriesBinding.isManual || client.lastCommentRateLimited)) {
+              (seriesBinding.isManual || execution.rateLimited)) {
             return false;
           }
           if (fetched == null) {
             fetched = await client.matchAndFetch(
+            execution: execution,
             sourceId: 'danmu_api',
             fileName: fileName ?? mediaTitle ?? episodeKey,
             fileHash16Mb: fileHash16Mb,
@@ -1938,7 +1954,7 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
             fallbackTitle: mediaTitle,
             fallbackEpisodeNumber: episodeNumber,
             fallbackSeasonNumber: _seasonForEpisode(episodeKey),
-            extraTitles: extraTitles,
+            context: context,
             deadlineOverride: timeoutOverride,
             );
             if (fetched?.trusted != true) return false;

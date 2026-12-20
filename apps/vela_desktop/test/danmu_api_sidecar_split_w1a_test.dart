@@ -37,8 +37,10 @@ void main() {
         }),
       );
       addTearDown(client.dispose);
+      late DanmuMatchRun run;
       Future<void> load() async {
-        await client.matchAndFetch(sourceId: 'qa', fileName: 'Orbit [01].mkv',
+        run = DanmuMatchRun();
+        await client.matchAndFetch(execution: run, sourceId: 'qa', fileName: 'Orbit [01].mkv',
             fallbackTitle: 'Orbit', fallbackEpisodeNumber: 1);
       }
       if (stage == 'bound') {
@@ -48,7 +50,7 @@ void main() {
       }
       expect(blocked, isTrue);
       await load();
-      expect(client.lastCommentRateLimited, isTrue);
+      expect(run.rateLimited, isTrue);
       expect(leaked, isEmpty);
       expect(client.isServerCircuitOpen(endpoint.url), isFalse);
       now = now.add(const Duration(seconds: 31));
@@ -66,14 +68,15 @@ void main() {
           : http.Response('{"comments":[]}', 200)),
     );
     addTearDown(client.dispose);
+    late DanmuMatchRun run;
     for (var i = 0; i < 4; i++) {
-      await client.fetchCommentsByEpisodeId(1, sourceId: 'qa');
-      expect(client.lastCommentRateLimited, isTrue);
+      await client.fetchCommentsByEpisodeId(1, sourceId: 'qa', execution: run = DanmuMatchRun());
+      expect(run.rateLimited, isTrue);
       expect(client.isServerCircuitOpen(endpoint.url), isFalse);
     }
     limited = false;
-    await client.fetchCommentsByEpisodeId(1, sourceId: 'qa');
-    expect(client.lastCommentRateLimited, isFalse);
+    await client.fetchCommentsByEpisodeId(1, sourceId: 'qa', execution: run = DanmuMatchRun());
+    expect(run.rateLimited, isFalse);
   });
 
   test('provider metadata does not erase names or admit spin-offs', () {

@@ -92,7 +92,8 @@ void main() {
     final opening = openStreamPlayRequest(s.request(rules));
     await tester.pump();
     await tester.pump(const Duration(seconds: 7));
-    expect(web.attempts.single.timeoutMs, 90000);
+    // The configured resolve slice, not a new 90s timer at the channel.
+    expect(web.attempts.single.timeoutMs, inInclusiveRange(9000, 10000));
     expect(web.cancelled, isEmpty);
     s.lifecycle.cancel();
     await tester.pump();

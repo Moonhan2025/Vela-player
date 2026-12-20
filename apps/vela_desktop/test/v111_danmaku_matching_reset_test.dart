@@ -11,6 +11,60 @@ import 'package:vela_desktop/src/danmaku/danmu_api_sidecar_client.dart';
 import 'package:vela_desktop/src/danmaku/danmu_search_terms.dart';
 
 void main() {
+  test('context snapshots aliases and retains explicit identity and budget', () {
+    final names = ['Alias'];
+    final context = DanmuSearchContext(names, title: 'Orbit', originalTitle: '軌道',
+        absolute: 29, seasonEpisode: 1, season: 2, bangumiId: 42,
+        year: 2026, complete: true, budget: const Duration(seconds: 3));
+    names.clear();
+    expect(context, isNot(isA<List<String>>()));
+    expect(context.title, 'Orbit');
+    expect(context.aliases, ['Alias', '軌道']);
+    expect(() => context.aliases.clear(), throwsUnsupportedError);
+    expect((context.absolute, context.seasonEpisode, context.bangumiId,
+        context.budget?.inSeconds), (29, 1, 42, 3));
+  });
+
+  test('concurrent current and preload matches keep independent 429 outcomes', () async {
+    final both = Completer<void>();
+    final release = Completer<void>();
+    final waiting = <String>{};
+    final client = DanmuApiSidecarClient(
+      baseEndpoint: 'https://mock.invalid',
+      httpClient: MockClient((req) async {
+        final path = req.url.path;
+        if (path.contains('/search/')) {
+          return http.Response('{"animes":[{"animeId":2,"animeTitle":"Orbit","episodeCount":2}]}', 200);
+        }
+        if (path.contains('/bangumi/')) {
+          return http.Response('{"bangumi":{"episodes":[{"episodeId":1,"episodeNumber":1},{"episodeId":2,"episodeNumber":2}]}}', 200);
+        }
+        if (path.contains('/comment/')) {
+          waiting.add(path);
+          if (waiting.length == 2) both.complete();
+          if (path.endsWith('/2')) return http.Response('', 429);
+          await release.future;
+          return http.Response('[{"timestampMs":1,"text":"ok"}]', 200);
+        }
+        return http.Response('{}', 200);
+      }),
+    );
+    addTearDown(client.dispose);
+    final current = DanmuMatchRun(), preload = DanmuMatchRun();
+    Future<DanmuMatchFetchResult?> match(int number, DanmuMatchRun run) =>
+        client.matchAndFetch(sourceId: 'qa', execution: run,
+            fileName: 'Orbit [0$number].mkv', fallbackTitle: 'Orbit',
+            fallbackEpisodeNumber: number);
+    final first = match(1, current);
+    final second = match(2, preload);
+    await both.future.timeout(const Duration(seconds: 3));
+    expect(await second, isNull);
+    release.complete();
+    expect((await first)?.episodeId, 1);
+    expect(current.rateLimited, isFalse);
+    expect(preload.rateLimited, isTrue);
+  });
+
   test('Frieren primary wins without dispatching slow aliases', () async {
     const title = '葬送的芙莉莲 第二季';
     const original = '葬送のフリーレン 第2期';
@@ -59,7 +113,7 @@ void main() {
       fileName: 'Sousou no Frieren S2 - 29.mkv',
       fallbackTitle: title,
       fallbackEpisodeNumber: 29,
-      extraTitles: DanmuSearchContext(
+      context: DanmuSearchContext(
         [title, original, 'Sousou no Frieren 2nd Season', 'Sousou no Frieren S2'],
         absolute: 29,
         seasonEpisode: 1,
@@ -117,7 +171,7 @@ void main() {
         fileName: 'Orbit',
         fallbackTitle: 'Orbit S2',
         fallbackEpisodeNumber: 29,
-        extraTitles: DanmuSearchContext(
+        context: DanmuSearchContext(
           ['Orbit S2'],
           absolute: 29,
           seasonEpisode: 1,
@@ -204,7 +258,7 @@ void main() {
       fileName: '狼与香辛料',
       fallbackEpisodeNumber: 1,
       fallbackTitle: '狼与香辛料',
-      extraTitles: DanmuSearchContext(['狼与香辛料'], year: year),
+      context: DanmuSearchContext(['狼与香辛料'], year: year),
     );
     expect(await find(null), isNull);
     for (final year in [2008, 2024]) {
@@ -261,7 +315,7 @@ void main() {
         fileName: 'Orbit S2',
         fallbackTitle: 'Orbit S2',
         fallbackEpisodeNumber: 29,
-        extraTitles: DanmuSearchContext(
+        context: DanmuSearchContext(
           ['Orbit S2'],
           season: 2,
           absolute: 29,
@@ -313,7 +367,7 @@ void main() {
       fallbackTitle: 'Orbit S2',
       fileHash16Mb: 'ab0123456789ab0123456789abcdef12',
       fallbackEpisodeNumber: 29,
-      extraTitles: DanmuSearchContext(
+      context: DanmuSearchContext(
         ['Orbit S2'],
         season: 2,
         absolute: 29,

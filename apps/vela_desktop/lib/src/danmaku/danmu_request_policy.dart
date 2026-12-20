@@ -90,6 +90,15 @@ class _ServerBreaker {
   }
 }
 
+/// One lookup owns this signal, including its parallel endpoint requests.
+/// Only server cooldowns and lifecycle generations belong to the policy.
+final class DanmuMatchRun {
+  DanmuMatchRun({this._isCurrent});
+  final bool Function()? _isCurrent;
+  bool get active => _isCurrent?.call() ?? true;
+  bool rateLimited = false;
+}
+
 class DanmuRequestPolicy {
   DanmuRequestPolicy({
     required this._lifecycle,
@@ -119,6 +128,10 @@ class DanmuRequestPolicy {
   // Quota is shared across discovery, bound reads and automatic comments.
   // Neither a successful sibling request nor a health probe restores quota.
   final _limitedUntil = <String, DateTime>{};
+  final _supplementUntil = <String, DateTime>{};
+
+  bool supplementLimited(DanmuServer server) =>
+      _supplementUntil[_breakerKey(server.url)]?.isAfter(clock()) ?? false;
 
   bool rateLimited(DanmuServer server) =>
       _limitedUntil[_breakerKey(server.url)]?.isAfter(clock()) ?? false;
@@ -180,6 +193,7 @@ class DanmuRequestPolicy {
   void clearBreakers() {
     _breakers.clear();
     _limitedUntil.clear();
+    _supplementUntil.clear();
   }
 
   /// Whether [serverUrl] is currently circuit-open and therefore skipped.
@@ -255,12 +269,14 @@ class DanmuRequestPolicy {
     Set<String>? timedOutEndpoints,
     bool explicitRetry = false,
     bool supplement = false,
+    DanmuMatchRun? run,
   }) async {
-    if (!isCurrent(generation) || budget <= Duration.zero) {
+    if (run?.active == false || !isCurrent(generation) || budget <= Duration.zero) {
       return DanmuServerOutcome<T>.skipped();
     }
     final key = _breakerKey(server.url);
     if (!explicitRetry && rateLimited(server)) {
+      run?.rateLimited = true;
       return DanmuServerOutcome<T>.skipped(errorCode: 'http_429');
     }
     final blockedAtStart = _limitedUntil[key];
@@ -286,7 +302,13 @@ class DanmuRequestPolicy {
         return DanmuServerOutcome<T>.skipped();
       }
       final code = classifyErrorCode(error);
+      if (code == 'http_429' && supplement) {
+        final now = clock();
+        _supplementUntil.removeWhere((_, until) => !until.isAfter(now));
+        _supplementUntil[key] = now.add(circuitCooldown);
+      }
       if (code == 'http_429' && !supplement) {
+        run?.rateLimited = true;
         final now = clock();
         _limitedUntil.removeWhere((_, until) => !until.isAfter(now));
         _limitedUntil[key] = now.add(circuitCooldown);

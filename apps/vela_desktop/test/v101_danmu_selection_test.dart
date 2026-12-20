@@ -107,6 +107,7 @@ void main() {
   });
   Future<DanmuMatchFetchResult?> load(
     DanmuApiSidecarClient client, {
+    DanmuMatchRun? execution,
     String name = '来自深渊',
     String? file,
     int? number = 12,
@@ -114,6 +115,7 @@ void main() {
     List<String> aliases = const [],
     String? hash,
   }) => client.matchAndFetch(
+    execution: execution,
     sourceId: 'qa',
     fileName: file ?? '$name.mkv',
     fallbackTitle: name,
@@ -709,8 +711,10 @@ void main() {
       started[112] = Completer<void>();
       pools[112] = [];
       final client = create(local: true);
-      final old = load(client);
+      var current = true;
+      final old = load(client, execution: DanmuMatchRun(isCurrent: () => current));
       await started[112]!.future;
+      current = false;
       expect((await load(client, number: 11))?.episodeId, 111);
       delayed[112]!.complete();
       expect(await old, isNull);

@@ -22,6 +22,7 @@ enum StreamRuleResolutionStatus {
   siteBlocked('目标站点拦截访问'),
   httpError('服务器返回错误状态'),
   parseFailed('规则响应解析失败'),
+  browserFailure('浏览器不可用或执行失败'),
   transportFailure('请求失败'),
   cancelled('请求已取消'),
   timeout('请求超时');
@@ -30,6 +31,21 @@ enum StreamRuleResolutionStatus {
 
   final String safeMessage;
 }
+
+/// The next permitted transition belongs to the resolver, including lease
+/// rejection. Consumers exhaust alternatives before following it.
+enum StreamResolutionMode { automatic, staticOnly, browserRecovery }
+
+enum StreamResolutionPhase { staticPage, browser }
+
+/// Only bounded metadata crosses the diagnostic boundary.
+typedef StreamResolutionTrace = void Function(
+  StreamResolutionPhase phase,
+  StreamRuleResolutionStatus status,
+  int? httpStatus,
+  StreamFetchStatus? fetchStatus,
+  String? code,
+);
 
 enum StreamMediaLeaseConsumeStatus {
   granted('已授予媒体租约'),
@@ -183,9 +199,14 @@ final class StreamMediaLeaseGrant {
       final uri = option.mediaUri;
       if (!option.found || uri == null || !seen.add(uri)) continue;
       yield StreamMediaLeaseGrant._(
-        mediaUri: uri, kind: option.mediaKind!, headers: option.headers,
-        workName: workName, roadName: roadName, chapterName: chapterName,
-        expiresAt: expiresAt, alternatives: const [],
+        mediaUri: uri,
+        kind: option.mediaKind!,
+        headers: option.headers,
+        workName: workName,
+        roadName: roadName,
+        chapterName: chapterName,
+        expiresAt: expiresAt,
+        alternatives: const [],
       );
     }
   }
@@ -294,8 +315,10 @@ final class StreamRuleResolutionResult {
     this.httpStatusCode,
     this.diagnosticCode,
     this.lease,
+    this.afterLeaseRejection,
   });
 
+  final StreamResolutionMode? afterLeaseRejection;
   final StreamRuleResolutionStatus status;
   final String safeMessage;
   final StreamFetchStatus? fetchStatus;
@@ -420,6 +443,8 @@ final class StreamRuleResolver {
     StreamRequestCancellation? cancellation,
     Set<String> excludedMediaUrls = const {},
     bool forceWebViewSniff = false,
+    StreamResolutionMode mode = StreamResolutionMode.automatic,
+    StreamResolutionTrace? onPhase,
     StreamRuleSearchItem? preloadedWorkItem,
     List<StreamRuleChapterRoad>? preloadedChapterRoads,
   }) {
@@ -453,7 +478,8 @@ final class StreamRuleResolver {
       chapterSelection: chapterSelection,
       cancel: internalCancel,
       excludedMediaUrls: Set.unmodifiable(excludedMediaUrls),
-      forceWebViewSniff: forceWebViewSniff,
+      mode: forceWebViewSniff ? StreamResolutionMode.browserRecovery : mode,
+      onPhase: onPhase,
       preloadedWorkItem: preloadedWorkItem,
       preloadedChapterRoads: preloadedChapterRoads,
     ).execute();
@@ -637,8 +663,8 @@ Future<StreamRulePageCaptureResult> captureStreamRulePage({
   }
   if (sniffer == null) {
     return const StreamRulePageCaptureResult.failure(
-      StreamRuleResolutionStatus.transportFailure,
-      diagnosticCode: kWebViewRuntimeMissingErrorCode,
+      StreamRuleResolutionStatus.browserFailure,
+      diagnosticCode: 'browser_unavailable',
     );
   }
   final request = WebViewPageRequest(
@@ -706,17 +732,19 @@ Future<StreamRulePageCaptureResult> captureStreamRulePage({
       ),
     );
   }, onError: (Object _) {});
-  timeoutTimer = Timer(timeout, () {
-    if (completer.isCompleted) return;
-    cancelRemote();
-    completeWith(
-      const StreamRulePageCaptureResult.failure(
-        StreamRuleResolutionStatus.timeout,
-        fetchStatus: StreamFetchStatus.timeout,
-        diagnosticCode: 'webview_timeout',
-      ),
-    );
-  });
+  if (sniffer is! BudgetedWebViewSniffer) {
+    timeoutTimer = Timer(timeout, () {
+      if (completer.isCompleted) return;
+      cancelRemote();
+      completeWith(
+        const StreamRulePageCaptureResult.failure(
+          StreamRuleResolutionStatus.timeout,
+          fetchStatus: StreamFetchStatus.timeout,
+          diagnosticCode: 'webview_timeout',
+        ),
+      );
+    });
+  }
   unawaited(
     cancel.whenCancelled.then((_) {
       if (completer.isCompleted) return;
@@ -781,11 +809,13 @@ Future<StreamRulePageCaptureResult> captureStreamRulePage({
           finalUri = rawFinal;
         }
         if (rawFinal != null && finalUri == null) {
-          completeWith(const StreamRulePageCaptureResult.failure(
-            StreamRuleResolutionStatus.transportFailure,
-            fetchStatus: StreamFetchStatus.invalidRequest,
-            diagnosticCode: 'invalid_page_url',
-          ));
+          completeWith(
+            const StreamRulePageCaptureResult.failure(
+              StreamRuleResolutionStatus.transportFailure,
+              fetchStatus: StreamFetchStatus.invalidRequest,
+              diagnosticCode: 'invalid_page_url',
+            ),
+          );
           return;
         }
         completeWith(
@@ -826,11 +856,11 @@ Future<StreamRulePageCaptureResult> captureStreamRulePage({
         ),
         kWebViewRuntimeMissingErrorCode =>
           const StreamRulePageCaptureResult.failure(
-            StreamRuleResolutionStatus.transportFailure,
+            StreamRuleResolutionStatus.browserFailure,
             diagnosticCode: kWebViewRuntimeMissingErrorCode,
           ),
         _ => StreamRulePageCaptureResult.failure(
-          StreamRuleResolutionStatus.transportFailure,
+          StreamRuleResolutionStatus.browserFailure,
           diagnosticCode: code,
         ),
       };
@@ -841,7 +871,7 @@ Future<StreamRulePageCaptureResult> captureStreamRulePage({
       cancelRemote();
       completeWith(
         const StreamRulePageCaptureResult.failure(
-          StreamRuleResolutionStatus.transportFailure,
+          StreamRuleResolutionStatus.browserFailure,
           diagnosticCode: 'webview_page_failed',
         ),
       );

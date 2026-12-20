@@ -6,7 +6,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:vela_core/vela_core.dart';
 import 'package:vela_desktop/src/app/danmaku_session_coordinator.dart';
 import 'package:vela_desktop/src/danmaku/danmu_api_sidecar_client.dart';
-import 'package:vela_desktop/src/danmaku/danmu_search_terms.dart';
 import 'package:vela_desktop/src/danmaku/vela_danmaku_pipeline.dart';
 import 'package:vela_desktop/src/media/local_file_media_source_provider.dart';
 import 'package:vela_desktop/src/ui/vela_toast.dart';
@@ -36,12 +35,13 @@ class _SessionPipeline extends VelaDanmakuPipeline {
   Future<bool> ensureSidecarAvailable() async => true;
   @override
   Future<DanmuMatchFetchResult?> matchSidecarEpisode({
+    DanmuMatchRun? execution,
     required String fileName,
     String? fileHash16Mb,
     int fileSizeBytes = 0,
     String? fallbackTitle,
     int? fallbackEpisodeNumber,
-    List<String> extraTitles = const [],
+    DanmuSearchContext? context,
     Duration? deadlineOverride,
   }) async {
     queryEpisode = fallbackEpisodeNumber;
@@ -88,6 +88,7 @@ class _Client extends DanmuApiSidecarClient {
 
   @override
   Future<DanmuMatchFetchResult?> fetchEpisodeByBangumiId({
+    DanmuMatchRun? execution,
     int? labelOffset,
     required String sourceId,
     required int bangumiId,
@@ -115,8 +116,6 @@ class _Client extends DanmuApiSidecarClient {
   final coldStart = Completer<bool>();
   Completer<DanmuMatchFetchResult?>? recovery;
   @override
-  bool get lastCommentRateLimited => limited && boundCalls > 0;
-  @override
   Future<bool> ensureSidecarAvailable() async {
     if (++ensures == 1 && recovery != null) return coldStart.future;
     return true;
@@ -125,12 +124,14 @@ class _Client extends DanmuApiSidecarClient {
   @override
   Future<List<DanmakuComment>> fetchCommentsByEpisodeId(
     int episodeId, {
+    DanmuMatchRun? execution,
     required String sourceId,
     String? server,
     Duration? timeoutOverride,
   }) async {
     boundRequests.add((episodeId, server));
     boundCalls++;
+    execution?.rateLimited = limited;
     if (fail) throw TimeoutException('bound');
     return empty || limited ? [] : _comments(20);
   }
@@ -148,6 +149,8 @@ class _Client extends DanmuApiSidecarClient {
 
   @override
   Future<DanmuMatchFetchResult?> matchAndFetch({
+    DanmuSearchContext? context,
+    DanmuMatchRun? execution,
     required String sourceId,
     required String fileName,
     String? fileHash16Mb,
@@ -170,6 +173,7 @@ class _Client extends DanmuApiSidecarClient {
   @override
   Future<DanmuMatchFetchResult?> fetchSupplementFor(
     DanmuMatchFetchResult primary, {
+    DanmuSearchContext? context,
     required String sourceId,
     required String fileName,
     required String fallbackTitle,
@@ -352,8 +356,9 @@ void main() {
           episodeKey: 's02e01',
         ),
       );
-      final titles = session.danmakuSearchTitles as DanmuSearchContext;
-      expect(titles, containsAll(['Original', 'Alias A', 'Alias B']));
+      final titles = session.danmakuSearchContext!;
+      expect(titles.bangumiId, 42);
+      expect(titles.aliases, containsAll(['Original', 'Alias A', 'Alias B']));
       expect((titles.season, titles.seasonEpisode, titles.absolute), (2, 1, 29));
       expect(titles.complete, isTrue);
       expect(titles.year, 2024);

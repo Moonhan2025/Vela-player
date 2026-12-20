@@ -64,6 +64,12 @@ final class StreamOpenBudgetConfig {
   final Duration totalTimeout;
   final Duration feedbackDelay;
 
+  Duration staticPageBudget(Duration? requested, bool reserveBrowser) {
+    final slice = reserveBrowser ? resolveTimeout ~/ 4 : resolveTimeout;
+    final limit = requested == null || requested > slice ? slice : requested;
+    return limit > Duration.zero ? limit : const Duration(microseconds: 1);
+  }
+
   StreamOpenBudgetConfig forAutomaticWebView() {
     const normal = StreamOpenBudgetConfig();
     Duration cap(Duration value, Duration limit) => value > limit ? limit : value;
@@ -223,6 +229,28 @@ final class StreamOpenTaskControl {
 
   bool get timedOut => _timedOut;
   bool _timedOut = false;
+  Duration Function()? _remainingStage;
+
+  /// Sample only after native admission. Queue time counts against total
+  /// elapsed time but never against the active resolve slice.
+  ({Duration active, Duration verification, bool shorter}) browserBudget(
+    Duration requested, {
+    required bool competing,
+    required StreamOpenBudgetConfig? interactive,
+  }) {
+    final total = _session._totalLimit - _session._elapsed.elapsed;
+    final stage = _remainingStage?.call() ?? _session.config.queryTimeout;
+    Duration min(Duration a, Duration b) => a < b ? a : b;
+    // Reserve one third of a resolve slice for a lease or recovery while
+    // another source competes. A lone source can use the full active slice.
+    final share = competing ? _session.config.resolveTimeout * 2 ~/ 3 : requested;
+    final outer = min(stage, total);
+    final active = min(outer, min(requested, share));
+    final verification = interactive == null ? active : min(requested,
+        min(interactive.resolveTimeout, interactive.totalTimeout - _session._elapsed.elapsed));
+    return (active: active, verification: verification, shorter: active < outer);
+  }
+
   void Function(bool)? _pauseDeadline;
   void Function(Duration)? _extendStage;
 
@@ -232,6 +260,7 @@ final class StreamOpenTaskControl {
     if (cancelled || _session._verification) return;
     _session._verification = true;
     if (interactive.totalTimeout > _session.config.totalTimeout) {
+      _session._totalLimit = interactive.totalTimeout;
       _session._totalTimer?.cancel();
       _session._totalTimer = Timer(interactive.totalTimeout - _session._elapsed.elapsed,
           () => _session.requestStop(_StopReason.totalTimeout));
@@ -461,10 +490,12 @@ Future<StreamOpenResult> openStreamWithBudget({
         session._stats.startedProbes++;
         final op = session._newOp(candidate);
         if (!callbacks.trackHttpSearch) op.control.markSearchStarted();
+        op.control._remainingStage = () => config.queryTimeout - queryWatch.elapsed;
         final race = await _race(
           Future.sync(() => callbacks.probe(candidate, op.control)),
           stops: [session.stopFuture, done.future, expired.future],
           timeout: cursor < probes.length ? slice : null,
+          control: op.control,
         );
         if (race.isStopped || race.isTimeout || stopped()) {
           op.control._timedOut = !stopped();
@@ -764,6 +795,7 @@ Future<_RaceOutcome<T>> _race<T>(
       limit = duration;
       arm(control._waiting > 0);
     };
+    control?._remainingStage = () => limit - active.elapsed;
     control?._pauseDeadline = arm;
     arm((control?._waiting ?? 0) > 0);
   }
@@ -849,6 +881,7 @@ final class _StreamOpenSession {
   final _elapsed = Stopwatch()..start();
   bool _verification = false;
   void Function(Duration)? _extendQuery;
+  late Duration _totalLimit = config.totalTimeout;
   Timer? _totalTimer;
   Timer? _feedbackTimer;
   bool _completed = false;

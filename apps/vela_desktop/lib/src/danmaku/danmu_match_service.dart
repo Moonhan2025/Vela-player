@@ -36,16 +36,7 @@ class DanmuMatchService {
   final DanmuApiTransport _transport;
   final DanmuRequestPolicy _policy;
   final DanmuSearchService _search;
-  int _attempt = 0;
-  bool _rateLimited = false;
-  DateTime? _supplementBlockedUntil;
   final _supplemented = Expando<bool>();
-  bool get lastCommentRateLimited => _rateLimited;
-
-  int _beginAttempt() {
-    _rateLimited = false;
-    return ++_attempt;
-  }
 
   // The transport parser already returns chronological comments. Count
   // standard-window duplicates without running the full fuzzy layout pass
@@ -122,12 +113,15 @@ class DanmuMatchService {
     int? fallbackEpisodeNumber,
     int? fallbackSeasonNumber,
     List<String> extraTitles = const <String>[],
+    DanmuSearchContext? context,
     Duration? deadlineOverride,
+    DanmuMatchRun? execution,
   }) async {
     if (_servers.isEmpty) return null;
-    final attempt = _beginAttempt();
+    final run = execution ?? DanmuMatchRun();
     final generation = _policy.generation;
-    bool active() => attempt == _attempt && _policy.isCurrent(generation);
+    bool active() => run.active && _policy.isCurrent(generation);
+    if (!active()) return null;
     final cache = <(String, String), List<DanmuEpisodeInfo>>{};
     final priorFailures = {
       for (final server in _servers)
@@ -139,20 +133,22 @@ class DanmuMatchService {
     final targets = _servers.where((s) => !_policy.rateLimited(s)).take(4).toList();
     bool exhausted() => targets.every(_policy.rateLimited);
     if (exhausted()) {
-      _rateLimited = true;
+      run.rateLimited = true;
       return null;
     }
 
     // One wall-clock budget covers search, hash fallback and the comment fetch
     // so a wedged proxy can never stack the old 15 s + 10 s + 20 s worst case.
-    final effectiveDeadline = deadlineOverride ?? _policy.matchDeadline;
+    extraTitles = context?.aliases ?? List.unmodifiable(extraTitles);
+    final requested = deadlineOverride ?? _policy.matchDeadline;
+    final budget = context?.budget;
+    final effectiveDeadline = budget != null && budget < requested ? budget : requested;
     final effectiveDiscoveryDeadline =
         DanmuRequestPolicy.discoveryDeadline(effectiveDeadline);
     final startedAt = _policy.clock();
-    final title = (fallbackTitle ?? '').trim();
-    final plan = DanmuSearchTerms.buildSearchPlan(title, fileName, extraTitles);
+    final title = (fallbackTitle ?? context?.title ?? '').trim();
+    final plan = DanmuSearchTerms.buildSearchPlan(title, fileName, extraTitles, context);
     final file = MediaTitleSanitizer.parseFilename(fileName);
-    final context = extraTitles is DanmuSearchContext ? extraTitles : null;
     final requestedYear = context?.year ?? file.claimedYear;
     final labels = '$title $fileName ${context?.episodeTitle ?? ''}';
     if (DanmuSearchTerms.special.hasMatch(labels)) {
@@ -167,6 +163,7 @@ class DanmuMatchService {
         return null;
       }
       final candidate = await _search.resolveSpecial(
+        run: run,
         generation: generation,
         targets: targets,
         kind: kind,
@@ -195,7 +192,7 @@ class DanmuMatchService {
         ),
       );
       if (!active()) return null;
-      _rateLimited = response.errorCode == 'http_429';
+      run.rateLimited = response.errorCode == 'http_429';
       final comments = response.value;
       if (comments == null || comments.isEmpty) return null;
       return DanmuMatchFetchResult(
@@ -397,9 +394,8 @@ class DanmuMatchService {
             ),
             timedOutEndpoints: commentTimeouts,
           );
-          if (attempt == _attempt && outcome.errorCode == 'http_429') {
-            _rateLimited = true;
-            _coolDownSupplement(candidate.server);
+          if (outcome.errorCode == 'http_429') {
+            run.rateLimited = true;
           }
           if (!active()) return;
           final comments = outcome.value ?? const <DanmakuComment>[];
@@ -473,6 +469,7 @@ class DanmuMatchService {
         );
         if (budget <= Duration.zero) break;
         final candidates = await _search.resolveViaSearch(
+          run: run,
           targets: targets,
           episodeCache: cache,
           isActive: active,
@@ -518,6 +515,7 @@ class DanmuMatchService {
       ];
       final discovery = await Future.wait([
         _matchAcrossServers(
+          run: run,
           targets: targets,
           generation: generation,
           fileName: fileName,
@@ -528,6 +526,7 @@ class DanmuMatchService {
           deadline: effectiveDiscoveryDeadline,
         ),
         if (movie) _search.resolveViaSearch(
+          run: run,
           targets: targets,
           episodeCache: cache,
           isActive: active,
@@ -596,12 +595,9 @@ class DanmuMatchService {
     if (!active()) return null;
     final best = bestFromPool();
     if (best == null || best.comments.isEmpty || ambiguous(best.candidate)) {
-      if (attempt == _attempt && _servers.any(_policy.rateLimited)) {
-        _rateLimited = true;
-      }
       return null;
     }
-    if (attempt == _attempt) _rateLimited = false;
+    run.rateLimited = false;
     final primary = best.candidate;
     final unique = confidence.entries.every((entry) =>
         identical(entry.key, primary) || entry.value < best.score.totalScore - 0.03);
@@ -632,9 +628,10 @@ class DanmuMatchService {
       // A missing callback denotes an archived/bound result. An unverified
       // automatic result must never retry through that less informed path.
       fetchSupplement: () async {
-        if (!eligible || attempt != _attempt || !_policy.isCurrent(generation)) return null;
+        if (!eligible || !active()) return null;
         return _supplement(
           result,
+          execution: run,
           sourceId: sourceId,
           episodeNumber: requestedEpisode,
           seasonNumber: expectedSeason,
@@ -665,12 +662,6 @@ class DanmuMatchService {
   static bool _isLoopback(String url) {
     final host = Uri.tryParse(url)?.host;
     return host == 'localhost' || host == '127.0.0.1' || host == '::1';
-  }
-
-  void _coolDownSupplement(DanmuServer server) {
-    if (_isLoopback(server.url)) {
-      _supplementBlockedUntil = _policy.clock().add(_policy.circuitCooldown);
-    }
   }
 
   static final _movieTag = DanmuSearchTerms.movieTag;
@@ -753,6 +744,7 @@ class DanmuMatchService {
     required int? episodeNumber,
     required int? seasonNumber,
     required List<String> extraTitles,
+    DanmuSearchContext? context,
   }) async {
     final file = MediaTitleSanitizer.parseFilename(fileName);
     if (episodeNumber == null && file.claimedYear != null &&
@@ -760,7 +752,6 @@ class DanmuMatchService {
             primary.bangumiTitle ?? primary.label.split(' · ').first)) {
       return null;
     }
-    final context = extraTitles is DanmuSearchContext ? extraTitles : null;
     final ordinals = {
       ?episodeNumber,
       if (context?.complete == true) ...[?context?.absolute, ?context?.seasonEpisode],
@@ -772,7 +763,8 @@ class DanmuMatchService {
             (file.episodeNumber != null && !ordinals.contains(file.episodeNumber)))) {
       return null;
     }
-    final plan = DanmuSearchTerms.buildSearchPlan(fallbackTitle, fileName, extraTitles);
+    extraTitles = context?.aliases ?? extraTitles;
+    final plan = DanmuSearchTerms.buildSearchPlan(fallbackTitle, fileName, extraTitles, context);
     return _supplement(
       primary,
       sourceId: sourceId,
@@ -789,6 +781,7 @@ class DanmuMatchService {
     required int? episodeNumber,
     required int? seasonNumber,
     required List<String> titles,
+    DanmuMatchRun? execution,
     String provider = '',
     List<String> aliases = const [],
     List<DanmuEpisodeCandidate> reserves = const [],
@@ -799,14 +792,14 @@ class DanmuMatchService {
         _isLoopback(s.url) &&
         s.url == DanmuRequestPolicy.normalizeUrl(primary.serverUrl)).firstOrNull;
     final generation = _policy.generation;
-    final attempt = _attempt;
     final start = _policy.clock();
     final deadline = _policy.matchDeadline < const Duration(seconds: 4)
         ? _policy.matchDeadline : const Duration(seconds: 4);
-    bool active() => attempt == _attempt && _policy.isCurrent(generation) &&
-        !(_supplementBlockedUntil?.isAfter(_policy.clock()) ?? false) &&
+    if (server == null) return null;
+    bool active() => execution?.active != false && _policy.isCurrent(generation) &&
+        !_policy.supplementLimited(server) && !_policy.rateLimited(server) &&
         _policy.clock().difference(start) < deadline;
-    if (server == null || !active() || _supplemented[primary] == true) return null;
+    if (!active() || _supplemented[primary] == true) return null;
     _supplemented[primary] = true;
 
     final raw = primary.bangumiTitle ?? primary.label.split(' · ').first;
@@ -848,7 +841,6 @@ class DanmuMatchService {
         generation, server, _policy.remainingBudget(start, deadline, cap), call,
         supplement: true,
       );
-      if (outcome.errorCode == 'http_429') _coolDownSupplement(server);
       return active() ? outcome.value : null;
     }
 
@@ -986,9 +978,10 @@ class DanmuMatchService {
     String? serverUrl,
     String? serverLabel,
     Duration? deadlineOverride,
+    DanmuMatchRun? execution,
   }) async {
     if (_servers.isEmpty || bangumiId <= 0 || episodeNumber <= 0) return null;
-    final attempt = _beginAttempt();
+    final run = execution ?? DanmuMatchRun();
     final title = (bangumiTitle ?? '').trim();
     final movie = _movieTag.hasMatch(title) || MediaTitleSanitizer.hasMovieHint(title);
     if (DanmuSearchTerms.special.hasMatch(title) ||
@@ -1012,10 +1005,10 @@ class DanmuMatchService {
       (timeout) => _transport.fetchEpisodesOn(target, '$bangumiId', timeout: timeout),
     );
     final episodes = episodesOutcome.value ?? const <DanmuEpisodeInfo>[];
-    if (attempt == _attempt && episodesOutcome.errorCode == 'http_429') {
-      _rateLimited = true;
+    if (episodesOutcome.errorCode == 'http_429') {
+      run.rateLimited = true;
     }
-    if (episodes.isEmpty) return null;
+    if (!run.active || episodes.isEmpty) return null;
 
     DanmuEpisodeInfo? matchedEpisode;
     for (final ep in episodes) {
@@ -1053,11 +1046,10 @@ class DanmuMatchService {
       ),
     );
     final comments = commentsOutcome.value ?? const <DanmakuComment>[];
-    if (attempt == _attempt && commentsOutcome.errorCode == 'http_429') {
-      _rateLimited = true;
-      _coolDownSupplement(target);
+    if (commentsOutcome.errorCode == 'http_429') {
+      run.rateLimited = true;
     }
-    if (comments.isEmpty || !_policy.isCurrent(generation)) return null;
+    if (!run.active || comments.isEmpty || !_policy.isCurrent(generation)) return null;
 
     final label = title.isEmpty
         ? matchedEpisode.episodeTitle
@@ -1090,6 +1082,7 @@ class DanmuMatchService {
   }
 
   Future<List<DanmuEpisodeCandidate>> _matchAcrossServers({
+    required DanmuMatchRun run,
     required List<DanmuServer> targets,
     required int generation,
     required String fileName,
@@ -1124,6 +1117,7 @@ class DanmuMatchService {
 
     final out = <DanmuEpisodeCandidate>[];
     for (var i = 0; i < targets.length; i++) {
+      if (outcomes[i].errorCode == 'http_429') run.rateLimited = true;
       final server = targets[i];
       for (final match in outcomes[i].value ?? const <DanmuServerMatch>[]) {
         final evidence = DanmuSearchTerms.episodeEvidence(match.episodeTitle);
@@ -1159,9 +1153,10 @@ class DanmuMatchService {
     required String sourceId,
     String? server,
     Duration? timeoutOverride,
+    DanmuMatchRun? execution,
   }) async {
     if (_servers.isEmpty) return const <DanmakuComment>[];
-    final attempt = _beginAttempt();
+    final run = execution ?? DanmuMatchRun();
     final target = (url: (server != null && server.trim().isNotEmpty)
         ? DanmuRequestPolicy.normalizeUrl(server)
         : _servers.first.url, label: '');
@@ -1179,10 +1174,9 @@ class DanmuMatchService {
       // The automatic binding path supplies its remaining session budget.
       explicitRetry: timeoutOverride == null,
     );
-    if (attempt == _attempt && outcome.errorCode == 'http_429') {
-      _rateLimited = true;
-      _coolDownSupplement(target);
+    if (outcome.errorCode == 'http_429') {
+      run.rateLimited = true;
     }
-    return outcome.value ?? const <DanmakuComment>[];
+    return run.active ? outcome.value ?? const <DanmakuComment>[] : const <DanmakuComment>[];
   }
 }

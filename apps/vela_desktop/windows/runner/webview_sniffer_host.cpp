@@ -1,4 +1,5 @@
 #include "webview_sniffer_internal.h"
+#include "webview_sniffer_scripts.h"
 #include <WebView2EnvironmentOptions.h>
 
 namespace vela_sniffer {
@@ -371,7 +372,10 @@ void WebViewSnifferHost::Impl::OnChallengeWindowClosed(Session* session) {
     session->challenge_required_emitted = false;
     if (session->hwnd != nullptr) {
       ShowWindow(session->hwnd, SW_HIDE);
-      if (SetTimer(session->hwnd, session->TimerId(kTimeoutTimerId), kChallengeResumeTimeoutMs,
+      const auto now = GetTickCount64();
+      const auto left = session->hard_deadline > now ? session->hard_deadline - now : 1;
+      if (SetTimer(session->hwnd, session->TimerId(kTimeoutTimerId),
+                   static_cast<UINT>(std::min<ULONGLONG>(left, kChallengeResumeTimeoutMs)),
                    nullptr) != 0) {
         session->timeout_timer_active = true;
       }
@@ -695,7 +699,7 @@ void WebViewSnifferHost::Impl::OnControllerCreated(
         ++s->epoch;
         s->document_uri = s->last_page_url = uri;
         s->document_loaded = false;
-        s->playback = "no_video";
+        s->playback = "observing";
         s->document_status = s->poll_ticks = s->http_block_poll_ticks = 0;
         s->capture_started = 0;
         s->capture_stable_ticks = s->html_length = 0;
@@ -707,7 +711,11 @@ void WebViewSnifferHost::Impl::OnControllerCreated(
         s->challenge_script_in_flight = false;
         s->loading_frames.clear();
         s->frames.clear();
-        s->frame_scripts_pending = 0;
+        s->main = {};
+        s->frames_created = s->frame_failures = s->script_failures = s->frame_samples = 0;
+        s->videos = s->blobs = s->streams = s->ready = s->mse = 0;
+        s->loaded_at = 0;
+        s->discovered.clear();
         s->truncated = false;
         s->active_media.clear();
         EnsurePollTimer(s);
@@ -723,15 +731,7 @@ void WebViewSnifferHost::Impl::OnControllerCreated(
     auto created_handler = Microsoft::WRL::Callback<ICoreWebView2FrameCreatedEventHandler>(
         [this, post = ui, session_id](ICoreWebView2*, ICoreWebView2FrameCreatedEventArgs* args) -> HRESULT {
           if (auto* s = post->alive ? FindSession(session_id) : nullptr) {
-            ++s->frames_created;
-            ComPtr<ICoreWebView2Frame> frame;
-            ComPtr<ICoreWebView2Frame2> scriptable;
-            if (!s->capture_html && s->frames.size() < 16 &&
-                SUCCEEDED(args->get_Frame(&frame)) && frame &&
-                SUCCEEDED(frame.As(&scriptable))) {
-              s->frames.push_back(std::move(scriptable));
-            }
-            s->quiet_after = GetTickCount64() + 1500;
+            ObserveFrame(s, args);
           }
           return S_OK;
         });
@@ -812,6 +812,22 @@ void WebViewSnifferHost::Impl::OnControllerCreated(
   }
 
   PlanBLog(L"webview sniffer navigate session=%s", Utf8ToWide(session_id).c_str());
+  if (created) {
+    // Wait for document-start registration before the very first navigation.
+    // Warm controllers already have this stateless script. No callback can
+    // navigate a replacement session even if the public id was reused.
+    auto ready = Microsoft::WRL::Callback<ICoreWebView2AddScriptToExecuteOnDocumentCreatedCompletedHandler>(
+        [this, post = ui, session_id](HRESULT, LPCWSTR) -> HRESULT {
+          auto* s = post->alive ? FindSession(session_id) : nullptr;
+          if (s && !s->completing && !s->epoch &&
+              FAILED(s->webview->Navigate(s->target_url.c_str()))) {
+            RequestCompletion(s, ErrorMap("navigation_failed"));
+          }
+          return S_OK;
+        });
+    if (SUCCEEDED(session->webview->AddScriptToExecuteOnDocumentCreated(
+            kMediaSourceScript, ready.Get()))) return;
+  }
   if (FAILED(session->webview->Navigate(session->target_url.c_str()))) {
     RequestCompletion(session, ErrorMap("navigation_failed"));
   }
@@ -1075,8 +1091,7 @@ void WebViewSnifferHost::Impl::Sniff(
   if (timeout_ms < 10) timeout_ms = 10;
   if (timeout_ms > kMaxSniffTimeoutMs) timeout_ms = kMaxSniffTimeoutMs;
   const int initial_timeout_ms = std::clamp(
-      ReadIntArg(args, "initialTimeoutMs", kSilentSniffTimeoutCapMs),
-      10, std::min(timeout_ms, kSilentSniffTimeoutCapMs));
+      ReadIntArg(args, "initialTimeoutMs", timeout_ms), 10, timeout_ms);
 
   const std::filesystem::path base = ResolveVelaDataDir();
   if (base.empty()) {
@@ -1093,9 +1108,10 @@ void WebViewSnifferHost::Impl::Sniff(
   session->visited_iframe_urls.insert(url_utf8);
   session->referer = referer;
   session->user_agent = user_agent;
-  session->full_timeout_ms = timeout_ms;
   const auto now = GetTickCount64();
-  session->hard_deadline = now + std::min(timeout_ms, kSilentSniffTimeoutCapMs + 6000);
+  session->hard_deadline = now + timeout_ms;
+  session->verification_deadline = now + std::clamp(
+      ReadIntArg(args, "verificationTimeoutMs", timeout_ms), timeout_ms, kMaxSniffTimeoutMs);
   session->stage_deadline = now + initial_timeout_ms;
   const auto excluded = args.find(flutter::EncodableValue("excludedUrls"));
   if (excluded != args.end()) {
@@ -1152,13 +1168,14 @@ bool WebViewSnifferHost::Impl::ShowChallenge(
   }
   session->challenge_window_visible = true;
   session->http_block_poll_ticks = 0;
-  if (!session->capture_html && session->blocked_static_resource) {
-    session->blocked_static_resource = false;
-    if (session->webview) session->webview->Reload();
-  }
-  if (SetTimer(session->hwnd, session->TimerId(kTimeoutTimerId),
-               static_cast<UINT>(session->full_timeout_ms), nullptr) != 0) {
-    session->timeout_timer_active = true;
+  // The interactive allowance starts at admission too. Reopening the
+  // window cannot reset or extend either absolute deadline.
+  const auto now = GetTickCount64();
+  if (session->verification_deadline > session->hard_deadline &&
+      session->verification_deadline > now &&
+      SetTimer(session->hwnd, session->TimerId(kTimeoutTimerId),
+               static_cast<UINT>(session->verification_deadline - now), nullptr)) {
+    session->stage_deadline = session->hard_deadline = session->verification_deadline;
   }
   return true;
 }

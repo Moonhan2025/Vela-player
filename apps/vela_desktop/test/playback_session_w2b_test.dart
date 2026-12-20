@@ -1,3 +1,4 @@
+import 'package:vela_desktop/src/danmaku/danmu_api_sidecar_client.dart' show DanmuMatchRun;
 import 'dart:async';
 
 import 'package:flutter/widgets.dart';
@@ -110,6 +111,7 @@ class _BindingPipeline extends VelaDanmakuPipeline {
 
   @override
   Future<DanmakuLoadResult> bindSidecarEpisode({
+    DanmuMatchRun? execution,
     required String episodeKey,
     required int episodeId,
     required String label,

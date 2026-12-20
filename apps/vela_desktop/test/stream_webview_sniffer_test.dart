@@ -182,6 +182,7 @@ Future<void> _waitFor(bool Function() condition) async {
 
 Future<StreamRuleResolutionResult> _resolve(
   CompiledStreamRule rule, {
+  StreamResolutionTrace? onPhase,
   required _Responder responder,
   required StreamWebViewSniffer? sniffer,
   WebViewChallengeCallback? onChallenge,
@@ -196,6 +197,7 @@ Future<StreamRuleResolutionResult> _resolve(
     onWebViewChallengeRequired: onChallenge,
   );
   return resolver.resolve(
+    onPhase: onPhase,
     rule: rule,
     keyword: 'Target Work',
     workMatchIndex: const _FixedMatchIndex(0),
@@ -209,6 +211,34 @@ Future<StreamRuleResolutionResult> _resolve(
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  for (final cause in [StreamFetchStatus.tlsError, StreamFetchStatus.hostNotAllowed]) {
+    test('preserves static transport cause and gates browser for $cause', () async {
+      final sniffer = _FakeSniffer();
+      addTearDown(sniffer.dispose);
+      final phases = <StreamResolutionPhase>[];
+      await _resolve(
+        _compileRule(),
+        responder: (req) => req.uri.path == '/r1/play/1'
+            ? StreamRuleHttpResult.failure(cause)
+            : _staticResponder()(req),
+        sniffer: sniffer,
+        onPhase: (phase, status, http, fetch, code) {
+          phases.add(phase);
+          if (phase == StreamResolutionPhase.staticPage) {
+            expect(fetch, cause);
+            expect(status, StreamRuleResolutionStatus.transportFailure);
+          }
+        },
+      );
+      final allowed = cause == StreamFetchStatus.tlsError;
+      expect(phases, [
+        StreamResolutionPhase.staticPage,
+        if (allowed) StreamResolutionPhase.browser,
+      ]);
+      expect(sniffer.requests, hasLength(allowed ? 1 : 0));
+    });
+  }
 
   group('Dart WebView media sniffer bridge', () {
     test('classifies https media and filters blob, images, ads', () {
@@ -921,7 +951,7 @@ void main() {
         sniffer: sniffer,
       );
       expect(result.ok, isFalse);
-      expect(result.status, StreamRuleResolutionStatus.transportFailure);
+      expect(result.status, StreamRuleResolutionStatus.browserFailure);
       expect(result.diagnosticCode, 'webview_runtime_missing');
 
       final noSniffer = await _resolve(
@@ -930,7 +960,8 @@ void main() {
         sniffer: null,
       );
       expect(noSniffer.ok, isFalse);
-      expect(noSniffer.diagnosticCode, 'webview_runtime_missing');
+      expect(noSniffer.status, StreamRuleResolutionStatus.noMedia);
+      expect(noSniffer.diagnosticCode, isNull);
     });
   });
 
@@ -1188,7 +1219,7 @@ void main() {
       await sniffer.prewarm();
     });
 
-    test('requiresWebview without declarative play rules skips static play-page HTTP fetch when sniffer is present', () async {
+    test('requiresWebview runs static play page once before native fallback', () async {
       final rule = _compileRule(webview: true);
       final transport = _FakeTransport(_staticResponder());
       final sniffer = _FakeSniffer(
@@ -1215,7 +1246,7 @@ void main() {
       expect(result.ok, isTrue);
       expect(
         transport.requests.where((r) => r.stage == StreamRuleStageKind.play),
-        isEmpty,
+        hasLength(1),
       );
       expect(sniffer.requests, hasLength(1));
       expect(

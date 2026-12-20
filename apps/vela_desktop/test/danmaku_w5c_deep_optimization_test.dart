@@ -171,6 +171,7 @@ void main() {
     final plan = DanmuSearchTerms.buildSearchPlan(
       '蓝箱',
       '蓝箱',
+      const [],
       DanmuSearchContext([
         '蓝箱',
         '青之箱',
@@ -229,7 +230,7 @@ void main() {
             fileName: 'Orbit',
             fallbackTitle: 'Orbit S2',
             fallbackEpisodeNumber: 26,
-            extraTitles: DanmuSearchContext(
+            context: DanmuSearchContext(
               ['Orbit S2'],
               absolute: 26,
               season: 2,

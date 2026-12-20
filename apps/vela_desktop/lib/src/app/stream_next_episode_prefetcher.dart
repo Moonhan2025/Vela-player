@@ -7,9 +7,49 @@ import '../media/remote/auth/stream_transport.dart';
 import '../media/stream_episode_match.dart';
 import '../media/stream_rule_adapter.dart';
 import '../media/stream_rule_resolution.dart';
+import '../media/webview_media_sniffer.dart';
 import 'stream_directory_discovery.dart';
 
 export 'stream_directory_discovery.dart';
+
+/// Playback, diagnostics and prefetch all enter the resolver here. Directory
+/// selection is already complete, so never repeat a search or synthesize HTML.
+Future<StreamRuleResolutionResult> resolveStreamSelection(
+  StreamEpisodeProbe probe,
+  StreamProbeSource source,
+  StreamEpisodeProbeMatch match,
+  StreamRuleChapterSelection selection,
+  StreamRequestCancellation cancellation, {
+  required StreamResolutionMode mode,
+  Set<String> excluded = const {},
+  StreamResolutionTrace? onPhase,
+}) {
+  final request = probe.request;
+  final StreamWebViewSniffer? browser = probe.sniffer;
+  return StreamRuleResolver(
+    adapter: const StreamRuleAdapter(preferDirectMedia: true),
+    transport: request.httpClient ?? StreamTransportRuleHttpClient(source.session.transport),
+    approvedHosts: source.approvedHosts,
+    requestTimeout: request.budgetConfig.staticPageBudget(
+      request.httpRequestTimeout, browser != null && match.rule.requiresWebview,
+    ),
+    clock: request.clock,
+    webViewSniffer: browser,
+    webViewTimeout: request.webViewTimeout,
+    onWebViewChallengeRequired: request.onWebViewChallengeRequired,
+  ).resolve(
+    rule: match.rule,
+    keyword: match.keyword,
+    workMatchIndex: StreamRuleCallbackWorkMatchIndex((_) => match.workIndex),
+    chapterSelection: selection,
+    cancellation: cancellation,
+    mode: mode,
+    excludedMediaUrls: excluded,
+    preloadedWorkItem: match.selectedItem,
+    preloadedChapterRoads: match.chapterRoads,
+    onPhase: onPhase,
+  );
+}
 
 /// One per playback session. Only cache the resolver's short-lived,
 /// single-use media lease. Never create a range/HLS server in the background.
@@ -93,7 +133,10 @@ final class StreamNextEpisodePrefetcher {
       final b = source = StreamProbeSource(request, request.rules.single);
       final match = (await state.runProbe(b, token)).match;
       if (match == null || token.isCancelled || _disabled) return;
-      final result = await state.resolvePage(b, match, match.chapterSelection, token, silent: true);
+      final result = await resolveStreamSelection(
+        state, b, match, match.chapterSelection, token,
+        mode: StreamResolutionMode.staticOnly,
+      );
       if (token.isCancelled || _disabled || !result.ok || result.lease?.isValid != true) return;
       _ready = PreparedStreamEpisode(match, result);
       _expiry = Timer(const Duration(seconds: 30), () {

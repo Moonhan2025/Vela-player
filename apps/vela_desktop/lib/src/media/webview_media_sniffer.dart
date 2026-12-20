@@ -168,6 +168,7 @@ final class WebViewSniffRequest {
     this.headers = const <String, String>{},
     this.excludedUrls = const {},
     this.timeoutMs = 30000,
+    this.verificationTimeoutMs,
     this.interactiveChallengeAllowed = true,
   });
 
@@ -176,6 +177,7 @@ final class WebViewSniffRequest {
   final Map<String, String> headers;
   final Set<String> excludedUrls;
   final int timeoutMs;
+  final int? verificationTimeoutMs;
   final bool interactiveChallengeAllowed;
 
   Map<String, Object?> toChannelArguments() => <String, Object?>{
@@ -184,7 +186,9 @@ final class WebViewSniffRequest {
     ..._proxyArguments(),
     'headers': sanitizeWebViewSniffHeaders(headers),
     'excludedUrls': excludedUrls.take(32).toList(),
-    'initialTimeoutMs': (timeoutMs * 3 ~/ 4).clamp(10, 18000),
+    'initialTimeoutMs': timeoutMs,
+    if (verificationTimeoutMs != null)
+      'verificationTimeoutMs': verificationTimeoutMs,
     'timeoutMs': timeoutMs,
     'interactiveChallengeAllowed': interactiveChallengeAllowed,
   };
@@ -247,6 +251,7 @@ final class WebViewPageRequest {
     required this.url,
     this.headers = const <String, String>{},
     this.timeoutMs = 30000,
+    this.verificationTimeoutMs,
     this.interactiveChallengeAllowed = true,
   });
 
@@ -254,6 +259,7 @@ final class WebViewPageRequest {
   final Uri url;
   final Map<String, String> headers;
   final int timeoutMs;
+  final int? verificationTimeoutMs;
   final bool interactiveChallengeAllowed;
 
   Map<String, Object?> toChannelArguments() => <String, Object?>{
@@ -263,7 +269,9 @@ final class WebViewPageRequest {
     'headers': sanitizeWebViewSniffHeaders(headers),
     'timeoutMs': timeoutMs,
     'interactiveChallengeAllowed': interactiveChallengeAllowed,
-    'initialTimeoutMs': (timeoutMs * 2 ~/ 3).clamp(10, 9000),
+    'initialTimeoutMs': timeoutMs,
+    if (verificationTimeoutMs != null)
+      'verificationTimeoutMs': verificationTimeoutMs,
     'captureHtml': true,
   };
 }
@@ -326,11 +334,16 @@ typedef WebViewChallengeCallback = FutureOr<void> Function(
   WebViewChallengeEvent event,
 );
 
+/// Owns queue admission and timeout cancellation after admission.
+abstract interface class BudgetedWebViewSniffer
+    implements StreamWebViewSniffer {}
+
 abstract class StreamWebViewSniffer {
   Stream<WebViewChallengeEvent> get challengeRequired =>
       const Stream<WebViewChallengeEvent>.empty();
 
   Stream<String> get challengeWindowClosed => const Stream<String>.empty();
+  Stream<String> get challengeWindowShown => const Stream<String>.empty();
 
   Future<void> prewarm() async {}
 
@@ -359,6 +372,7 @@ final class MethodChannelWebViewSniffer extends StreamWebViewSniffer {
       <(BinaryMessenger, String), Map<String, MethodChannelWebViewSniffer>>{};
   (BinaryMessenger, String)? _key;
   final _windowShown = StreamController<String>.broadcast();
+  @override
   Stream<String> get challengeWindowShown => _windowShown.stream;
   bool _disposed = false;
   Future<void>? _disposeFuture;
@@ -501,6 +515,20 @@ final class MethodChannelWebViewSniffer extends StreamWebViewSniffer {
       for (final key in [
         'iframeDiscovered',
         'framesCreated',
+        'framesScriptable',
+        'framesObserved',
+        'framesRecursive',
+        'frameFailures',
+        'frameSamples',
+        'scriptFailures',
+        'videoElementCount',
+        'blobCount',
+        'mseCount',
+        'srcObjectCount',
+        'videoReadyState',
+        'navigationEpoch',
+        'originalStatus',
+        'originalFrames',
         'followAttempted',
         'navigationCommitted',
         'candidateCount',
@@ -509,6 +537,9 @@ final class MethodChannelWebViewSniffer extends StreamWebViewSniffer {
         if (raw[key] is int) key: raw[key] as int,
       if (const {
         'no_video',
+        'initializing',
+        'paused',
+        'observing',
         'play_started',
         'play_rejected',
         'activation_required',

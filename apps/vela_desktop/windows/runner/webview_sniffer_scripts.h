@@ -12,6 +12,28 @@ namespace vela_sniffer {
 using vela_webview_internal::AsciiLower;
 using vela_webview_internal::IsBlockedWebViewHost;
 
+// Installed once on a fresh controller. The bounded registry belongs to
+// the document, including cross-origin children, and dies on navigation.
+// No source objects, bytes, cookies or session identifiers are retained.
+constexpr wchar_t kMediaSourceScript[] = LR"(
+  (() => {
+    if (!window.MediaSource || !URL.createObjectURL) return;
+    const urls = new Set();
+    const create = URL.createObjectURL;
+    URL.createObjectURL = new Proxy(create, {
+      apply(target, receiver, args) {
+        const url = Reflect.apply(target, receiver, args);
+        if (args[0] instanceof MediaSource) {
+          if (urls.size >= 64) urls.delete(urls.values().next().value);
+          urls.add(url);
+        }
+        return url;
+      }
+    });
+    window.__velaIsMediaSource = url => urls.has(url);
+  })()
+)";
+
 constexpr wchar_t kMediaScript[] =
     L"(function(){"
     L"var out=[],iframeUrls=[];"
@@ -44,8 +66,8 @@ constexpr wchar_t kMediaScript[] =
     L"var hasKey=/(player|play|video|embed|jx|parse|m3u8|dplayer|artplayer)/i.test(meta);"
     L"var rect=el.getBoundingClientRect?el.getBoundingClientRect():{width:0,height:0};"
     L"var w=rect&&rect.width?rect.width:0;var h=rect&&rect.height?rect.height:0;"
-    L"if(!hasKey&&(w<80||h<80))continue;"
-    L"scored.push({u:resolved,s:(hasKey?1000000:0)+Math.min(w*h,900000)});"
+    L"if(!hasKey||w<80||h<80)continue;"
+    L"scored.push({u:resolved,s:Math.min(w*h,900000)});"
     L"}catch(e){}}"
     L"scored.sort(function(a,b){return b.s-a.s;});"
     L"for(var si=0;si<scored.length&&si<16;si++){iframeUrls.push(scored[si].u);add(scored[si].u);}"
@@ -55,10 +77,18 @@ constexpr wchar_t kMediaScript[] =
     L"try{var res=performance.getEntriesByType('resource')||[];"
     L"for(var r=0;r<res.length;r++){var n=res[r]&&res[r].name;"
     L"if(typeof n==='string'&&/[.](m3u8|mp4|webm|flv)([?#]|$)/i.test(n))add(n);}}catch(e){}"
-    L"return {mediaUrls:out,iframeUrls:iframeUrls,playback:"
-    L"Array.from(document.querySelectorAll('video')).some(v=>!v.paused)?'play_started':"
-    L"String(window.__velaPlayback||'no_video').slice(0,32)};"
-    L"})()";
+    LR"(
+      const list=Array.from(videos);
+      const blobs=list.filter(v=>/^blob:/i.test(v.currentSrc||v.src)).length;
+      const streams=list.filter(v=>!!v.srcObject).length;
+      const mse=list.filter(v=>(window.MediaSource && v.srcObject instanceof MediaSource) ||
+          window.__velaIsMediaSource?.(v.currentSrc||v.src)).length;
+      const ready=list.reduce((n,v)=>Math.max(n,v.readyState),0);
+      const state=!list.length?'no_video':list.some(v=>!v.paused)?'play_started':
+        list.find(v=>v.__velaOutcome)?.__velaOutcome || (ready?'paused':'initializing');
+      return {mediaUrls:out,iframeUrls:iframeUrls,playback:state,
+        video:[list.length,blobs,streams,ready,mse].map(String)};
+    })())";
 
 constexpr wchar_t kPageCaptureScript[] =
     L"(function(){try{"
@@ -74,24 +104,22 @@ constexpr wchar_t kPageCaptureScript[] =
 
 constexpr wchar_t kFramePlayScript[] =
     LR"((function(){
-      const rejected = e => window.__velaPlayback =
-          e && e.name === 'NotAllowedError' ? 'activation_required' : 'play_rejected';
       for (const video of document.querySelectorAll('video')) {
-        if (!video.paused) continue;
-        try { video.play().then(() => window.__velaPlayback='play_started', rejected); }
-        catch (error) { rejected(error); }
+        const src=video.currentSrc||video.src||video.srcObject||'';
+        if (!video.paused || video.__velaAttempted===src) continue;
+        video.__velaAttempted=src;
+        video.__velaOutcome=undefined;
+        const rejected = e => {
+          if (video.__velaAttempted===src) video.__velaOutcome =
+            e && e.name === 'NotAllowedError' ? 'activation_required' : 'play_rejected';
+        };
+        try { video.play().catch(rejected); } catch (error) { rejected(error); }
       }
     })())";
 
 constexpr wchar_t kPlayPromptScript[] =
     L"(function(){"
     L"var clicked=0;"
-    L"function rejected(e){window.__velaPlayback=e&&e.name==='NotAllowedError'?"
-    L"'activation_required':'play_rejected';}"
-    L"try{var videos=document.querySelectorAll('video');"
-    L"for(var v=0;v<videos.length;v++){try{if(videos[v].paused&&videos[v].play){"
-    L"var p=videos[v].play();if(p)p.then(()=>window.__velaPlayback='play_started',rejected);"
-    L"clicked++;}}catch(e){rejected(e);}}}catch(e){}"
     L"try{var nodes=document.querySelectorAll('button,[role=button],a,div,span');"
     L"var count=0;"
     L"for(var i=0;i<nodes.length&&count<4;i++){var el=nodes[i];"
@@ -298,7 +326,8 @@ inline bool ParseJsonStringArray(const std::wstring& json,
 inline bool ParseMediaResult(const std::wstring& json,
                              std::vector<std::wstring>* media,
                              std::vector<std::wstring>* frames,
-                             std::wstring* playback) {
+                             std::wstring* playback,
+                             std::vector<std::wstring>* video) {
   size_t i = 0;
   auto take = [&](wchar_t c) {
     SkipJsonWhitespace(json, &i);
@@ -320,6 +349,13 @@ inline bool ParseMediaResult(const std::wstring& json,
     } else if (field == L"playback" && !(seen & 4)) {
       if (!ParseJsonStringAt(json, &i, playback)) return false;
       seen |= 4;
+    } else if (field == L"video" && !(seen & 8)) {
+      if (!ParseJsonStringArray(json, video, &i) || video->size() != 5) return false;
+      for (const auto& value : *video) {
+        if (value.empty() || value.size() > 6 ||
+            value.find_first_not_of(L"0123456789") != std::wstring::npos) return false;
+      }
+      seen |= 8;
     } else {
       return false;
     }
@@ -327,7 +363,7 @@ inline bool ParseMediaResult(const std::wstring& json,
     if (i >= json.size() || json[i] != L',') break;
     ++i;
   } while (true);
-  return take(L'}') && seen == 7;
+  return take(L'}') && seen == 15;
 }
 
 inline bool ParseJsonStringLiteral(const std::wstring& json, std::wstring* out) {

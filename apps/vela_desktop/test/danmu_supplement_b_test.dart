@@ -94,11 +94,13 @@ void main() {
   setUp(() => configure());
 
   Future<DanmuMatchFetchResult?> load({
+    DanmuMatchRun? execution,
     String title = '彻夜之歌',
     int? ep = 1,
     int? year,
   }) =>
       client.matchAndFetch(
+        execution: execution,
         sourceId: 'qa',
         fileName: year == null ? '$title.mkv' : '$title ($year).mkv',
         fallbackTitle: title,
@@ -145,7 +147,9 @@ void main() {
   test(
     'an older attempt cannot dispatch and a 429 only pauses supplements',
     () async {
-      final old = (await load())!;
+      var current = true;
+      final old = (await load(execution: DanmuMatchRun(isCurrent: () => current)))!;
+      current = false;
       final primary = (await load())!;
       calls.clear();
       expect(await old.fetchSupplement!(), isNull);

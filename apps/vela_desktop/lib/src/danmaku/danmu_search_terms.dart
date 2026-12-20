@@ -1,12 +1,13 @@
-import 'dart:collection';
-
 import 'package:vela_core/vela_core.dart';
 
-/// The sidecar facade forwards extraTitles unchanged. This read-only list
-/// carries local matching evidence without adding synthetic HTTP keywords.
-final class DanmuSearchContext extends UnmodifiableListView<String> {
+/// Verified catalogue evidence travels separately from the query strings.
+final class DanmuSearchContext {
   DanmuSearchContext(
     Iterable<String> names, {
+    this.title = '',
+    this.originalTitle = '',
+    this.bangumiId,
+    this.budget,
     this.year,
     this.absolute,
     this.seasonEpisode,
@@ -15,7 +16,31 @@ final class DanmuSearchContext extends UnmodifiableListView<String> {
     this.complete = false,
     this.nonMain = false,
     this.episodeTitle = '',
-  }) : super(List<String>.unmodifiable(names));
+  }) : aliases = List<String>.unmodifiable({
+         ...names,
+         if (originalTitle.isNotEmpty) originalTitle,
+       });
+
+  final List<String> aliases;
+  final String title, originalTitle;
+  final int? bangumiId;
+  final Duration? budget;
+
+  DanmuSearchContext withBudget(Duration remaining) => DanmuSearchContext(
+    aliases,
+    title: title,
+    originalTitle: originalTitle,
+    bangumiId: bangumiId,
+    budget: budget != null && budget! < remaining ? budget : remaining,
+    year: year,
+    absolute: absolute,
+    seasonEpisode: seasonEpisode,
+    season: season,
+    part: part,
+    complete: complete,
+    nonMain: nonMain,
+    episodeTitle: episodeTitle,
+  );
 
   final int? year;
   final int? absolute;
@@ -303,7 +328,9 @@ abstract final class DanmuSearchTerms {
     String primary,
     String fileName, [
     List<String> extraTitles = const <String>[],
+    DanmuSearchContext? context,
   ]) {
+    extraTitles = context?.aliases ?? extraTitles;
     final trimmedPrimary = preferredTitle(primary, fileName, extraTitles);
     final fileClaims = MediaTitleSanitizer.parseFilename(fileName);
     final parsedFileTitle = fileClaims.cleanSeriesTitle.trim();
@@ -371,12 +398,12 @@ abstract final class DanmuSearchTerms {
       addKeyword(tier1, latinSubtitleRoot(trimmedPrimary));
     }
 
-    if (extraTitles is DanmuSearchContext && (extraTitles.season ?? 1) > 1) {
+    if (context != null && (context.season ?? 1) > 1) {
       addKeyword(tier2, baseTitleOf(trimmedPrimary));
     }
     addKeyword(tier2, original);
     addKeyword(tier2, romanized);
-    if (extraTitles is DanmuSearchContext || original != null) {
+    if (context != null || original != null) {
       for (final extra in cleanExtraTitles) {
         addKeyword(tier2, extra);
       }

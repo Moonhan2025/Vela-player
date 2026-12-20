@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:vela_desktop/src/media/remote/auth/stream_transport.dart';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -87,6 +89,7 @@ void main() {
           onProgress: steps.add,
           webViewSniffer: web,
           httpClient: client,
+          leaseFactory: Scenario().request([rule('fixture')]).leaseFactory,
         );
         expect(steps.first.detail, contains('403'));
         expect(steps.first.detail, contains('203'));
@@ -100,11 +103,88 @@ void main() {
           '/work',
           if (episode == 1) '/play/1',
         ]);
-        expect(web.requests, isEmpty);
+        expect(web.requests, hasLength(episode == 1 ? 1 : 0));
+        if (episode == 1) {
+          expect(steps[3].detail, contains('staticPage noMedia HTTP 200'));
+          expect(steps[3].detail, contains('browser ok'));
+          expect(steps[4].detail, contains('未验证播放器输出'));
+        }
         if (episode == 9) expect(steps[3].detail, contains('跳过'));
       },
     );
   }
+  test('diagnostic and playback share HTTP, sniff and lease recovery', () async {
+    final source = rule('same', web: true);
+    Future<Scenario> exercise(bool diagnostic) async {
+      final s = Scenario()..sniffer = _RecordingSniffer();
+      s.client.page = (_) => '<html></html>';
+      s.wait = (uri) async {
+        if (uri.path != '/third.mp4') throw StateError('bad media');
+      };
+      final request = s.request([source]);
+      if (diagnostic) {
+        final steps = <StreamRuleDiagnosticStep>[];
+        await runStreamRuleDiagnostic(
+          rule: source,
+          input: const StreamRuleDiagnosticInput(title: 'Example', season: 1, episode: 1),
+          onProgress: steps.add,
+          webViewSniffer: s.sniffer,
+          httpClient: s.client,
+          leaseFactory: request.leaseFactory,
+        );
+        expect(steps[3].detail, contains('staticPage noMedia HTTP 200'));
+        expect(steps[3].detail, isNot(contains('transportFailure')));
+        expect(steps[4].detail, contains('租约已建立'));
+      } else {
+        expect((await openStreamPlayRequest(request)).opened, isTrue);
+        await s.handoffs.single.release();
+      }
+      return s;
+    }
+
+    final live = await exercise(false);
+    final diagnostic = await exercise(true);
+    expect(diagnostic.client.requests, live.client.requests);
+    expect(diagnostic.grants, live.grants);
+    expect(diagnostic.released, live.released);
+    expect(diagnostic.grants, hasLength(3));
+    expect(diagnostic.client.requests.where((u) => u.path == '/play/1'), hasLength(1));
+    expect((diagnostic.sniffer! as _RecordingSniffer).requests.last.excludedUrls,
+        (live.sniffer! as _RecordingSniffer).requests.last.excludedUrls);
+  });
+
+  test('static timeout leaves browser the remaining resolution budget', () async {
+    final gate = Completer<void>();
+    addTearDown(gate.complete);
+    final web = _RecordingSniffer();
+    final s = Scenario()..sniffer = web;
+    s.client.wait = (uri) async {
+      if (uri.path == '/play/1') await gate.future;
+    };
+    final source = rule('timed', web: true);
+    final sample = s.request([source]);
+    final phases = <StreamRuleResolutionStatus>[];
+    final result = await openStreamPlayRequest(StreamPlayRequest(
+      rules: [source],
+      work: sample.work,
+      episode: sample.episode,
+      lifecycle: sample.lifecycle,
+      open: sample.open,
+      httpClient: s.client,
+      webViewSniffer: web,
+      leaseFactory: sample.leaseFactory,
+      onResolutionPhase: (_, status, _, _, _) => phases.add(status),
+      httpRequestTimeout: const Duration(milliseconds: 50),
+      budgetConfig: const StreamOpenBudgetConfig(
+        resolveTimeout: Duration(milliseconds: 600),
+      ),
+    ));
+    expect(phases, [StreamRuleResolutionStatus.timeout, StreamRuleResolutionStatus.ok]);
+    expect(result.opened, isTrue);
+    expect(web.requests.single.timeoutMs, inInclusiveRange(1, 600));
+    await s.handoffs.single.release();
+  });
+
   test('automatic WebView budget is bounded and manual budget survives', () {
     final source = rule('demo', web: true);
     final sample = Scenario().request([source]);

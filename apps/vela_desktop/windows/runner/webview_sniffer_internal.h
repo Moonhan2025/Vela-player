@@ -63,11 +63,10 @@ inline constexpr UINT kPendingMediaFallbackMs = 800;
 inline constexpr UINT kCookieFetchTimeoutMs = 450;
 inline constexpr UINT kChallengeResumeTimeoutMs = 8000;
 inline constexpr int kDefaultSniffTimeoutMs = 30000;
-inline constexpr int kSilentSniffTimeoutCapMs = 18000;
 inline constexpr int kMaxSniffTimeoutMs = 600000;
 inline constexpr int kHttpBlockPollTicksThreshold = 10;
-inline constexpr int kIframeFollowPollTicksThreshold = 5;
-inline constexpr int kMaxIframeFollowDepth = 3;
+inline constexpr int kIframeFollowPollTicksThreshold = 12;
+inline constexpr int kMaxIframeFollowDepth = 1;
 inline constexpr size_t kMaxCookieHeaderLength = 4096;
 inline constexpr int64_t kLargeMediaStreamMinBytes = 5LL * 1024 * 1024;
 
@@ -102,7 +101,8 @@ struct CompletePayload : PostedPayload {
 struct ScriptPayload : PostedPayload {
   std::string session_id;
   UINT64 epoch = 0;
-  bool child_frame = false;
+  int frame_id = 0;
+  int revision = 0;
   bool challenge = false;
   bool page_capture = false;
   bool play_prompt = false;
@@ -155,8 +155,30 @@ struct WebViewSnifferHost::Impl {
     UINT64 navigation_id = 0, epoch = 0, follow_id = 0;
     bool follow_pending = false;
     int follow_attempts = 0, frames_created = 0;
-    std::vector<ComPtr<ICoreWebView2Frame2>> frames;
-    size_t frame_scripts_pending = 0;
+    struct Snapshot {
+      bool valid = false;
+      int videos = 0, blobs = 0, streams = 0, ready = 0, mse = 0;
+      std::string state = "no_video";
+      std::wstring player;
+    };
+    struct Frame {
+      ComPtr<ICoreWebView2Frame2> view;
+      ComPtr<ICoreWebView2Frame7> nested;
+      EventRegistrationToken created{}, starting{};
+      bool listening = false, watching = false, pending = false;
+      int revision = 0;
+      Snapshot snapshot;
+      ~Frame() {
+        if (listening) nested->remove_FrameCreated(created);
+        if (watching) view->remove_NavigationStarting(starting);
+      }
+    };
+    std::map<int, Frame> frames;
+    Snapshot main;
+    int frame_failures = 0, script_failures = 0, frame_samples = 0;
+    int videos = 0, blobs = 0, streams = 0, ready = 0, mse = 0;
+    int original_status = 0, original_frames = 0;
+    ULONGLONG loaded_at = 0;
     std::set<std::wstring> discovered;
     std::set<UINT64> loading_frames;
     std::multiset<std::wstring> active_media;
@@ -164,7 +186,7 @@ struct WebViewSnifferHost::Impl {
     ULONGLONG quiet_after = 0, capture_started = 0;
     int html_length = 0;
     bool truncated = false;
-    std::string playback = "no_video";
+    std::string playback = "observing";
     bool waiting_environment = false;
     EventRegistrationToken token_requested{};
     EventRegistrationToken token_response{};
@@ -187,7 +209,6 @@ struct WebViewSnifferHost::Impl {
     bool challenge_required_emitted = false;
     bool challenge_was_required = false;
     bool challenge_window_visible = false;
-    bool blocked_static_resource = false;
     bool challenge_resume_attempted = false;
     bool page_has_video = false;
     std::wstring capture_stable_url;
@@ -205,7 +226,6 @@ struct WebViewSnifferHost::Impl {
     std::set<std::wstring> visited_iframe_urls;
     bool poll_timer_active = false;
     bool timeout_timer_active = false;
-    int full_timeout_ms = vela_sniffer::kDefaultSniffTimeoutMs;
     int poll_ticks = 0;
     int http_block_poll_ticks = 0;
     std::wstring fallback_iframe_url;
@@ -221,7 +241,7 @@ struct WebViewSnifferHost::Impl {
     };
     std::vector<Candidate> candidates;
     std::set<std::wstring> excluded;
-    ULONGLONG hard_deadline = 0;
+    ULONGLONG hard_deadline = 0, verification_deadline = 0;
     ULONGLONG stage_deadline = 0;
     bool cookie_fetch_pending = false;
     bool cookie_timer_active = false;
@@ -306,6 +326,7 @@ struct WebViewSnifferHost::Impl {
   void RunPageScripts(Session* session);
   void RunPlayPromptScript(Session* session);
   void RunPageCaptureScript(Session* session);
+  void ObserveFrame(Session* session, ICoreWebView2FrameCreatedEventArgs* args);
   void RunMediaScript(Session* session);
   void RunChallengeScript(Session* session);
   void OnScriptResult(std::unique_ptr<ScriptPayload> payload);

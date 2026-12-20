@@ -59,6 +59,8 @@ final class StreamPlayRequest extends StreamEpisodeProbeInput {
     super.onWebViewChallengeRequired,
     super.httpRequestTimeout,
     this.onStartupTiming,
+    this.onResolutionPhase,
+    this.onProbeMatch,
     this.onSourceAttempt,
     this.onWebViewSessionEnded,
     this.healthStore,
@@ -90,6 +92,8 @@ final class StreamPlayRequest extends StreamEpisodeProbeInput {
   final StreamPlayCancelCallback? onCancel;
   final StreamWebViewSniffer? webViewSniffer;
   final StreamStartupTimingCallback? onStartupTiming;
+  final StreamResolutionTrace? onResolutionPhase;
+  final void Function(StreamEpisodeProbeMatch)? onProbeMatch;
   final void Function(String name, int index, int total)? onSourceAttempt;
   final void Function(String sessionId)? onWebViewSessionEnded;
   final StreamSourceHealthStore? healthStore;
@@ -234,10 +238,12 @@ final class _OpenState {
 
     final id = b.rule.document.id;
     // A superseded request is not a failed source.
-    if (error != 'cancelled') {
+    if (error != 'cancelled' && !(error == 'noMedia' && b.rule.requiresWebview) &&
+        error != 'webview_no_media' && error != 'browser_unavailable' &&
+        error != kWebViewRuntimeMissingErrorCode) {
       final failure = switch (error) {
         'wrongWork' || 'wrongSeason' || 'wrongEpisode' || 'selectionRequired' => StreamSourceFailure.catalogMiss,
-        'rejected' || 'parseFailed' || 'invalidRule' => StreamSourceFailure.rule,
+        'noMedia' || 'rejected' || 'parseFailed' || 'invalidRule' => StreamSourceFailure.rule,
         'open_failed' => StreamSourceFailure.playback,
         _ => StreamSourceFailure.network,
       };
@@ -298,6 +304,7 @@ final class _OpenState {
     }
     if (b.match != null) {
       _matches[candidate.key] = b.match!;
+      request.onProbeMatch?.call(b.match!);
     } else if (!control.cancelled) {
       _report(b, false, result.businessFailure?.name ?? result.shardFailure?.name);
     }
@@ -310,17 +317,22 @@ final class _OpenState {
     _ResolveFailure? failure;
     String? code;
     for (final selection in [match.chapterSelection, ...match.fallbackChapterSelections]) {
-      var force = false;
-      while (!cancellation.isCancelled) {
+      // Each road gets one discovery and at most one recovery with the
+      // failed grants excluded. A stale cache entry is consumed only once.
+      final cached = b.cached;
+      final prepared = cached != null && cached.lease.isValid &&
+          selection == match.chapterSelection ? cached.result : null;
+      StreamResolutionMode? mode = prepared == null
+          ? StreamResolutionMode.automatic : StreamResolutionMode.staticOnly;
+      while (mode != null && !cancellation.isCancelled) {
         if (!await b.resolution!.resumeStaticResolution()) break;
-        if (!force) _announce(b, '静态解析');
+        if (mode == StreamResolutionMode.automatic) _announce(b, '静态解析');
         b.sniff.start();
-        final cached = b.cached;
-        final useCache = cached != null && cached.lease.isValid && !force && selection == match.chapterSelection;
-        final result = useCache ? cached.result : await _probeFor(b).resolvePage(
-          b, match, selection, cancellation,
-          force: force,
-          excludedMediaUrls: b.failedMedia.map((uri) => uri.toString()).toSet(),
+        final result = mode == StreamResolutionMode.staticOnly ? prepared! : await resolveStreamSelection(
+          _probeFor(b), b, match, selection, cancellation,
+          mode: mode,
+          onPhase: request.onResolutionPhase,
+          excluded: b.failedMedia.map((uri) => uri.toString()).toSet(),
         );
         b.sniff.stop();
         b.sniffCode = result.diagnosticCode ?? b.sniffCode;
@@ -403,11 +415,7 @@ final class _OpenState {
             if (!b.issued.isCompleted) b.issued.complete();
           }
         }
-        if (!force && match.rule.requiresWebview && request.webViewSniffer != null) {
-          force = true;
-          continue;
-        }
-        if (!useCache) break;
+        mode = result.afterLeaseRejection;
       }
       if (cancellation.isCancelled) throw const _ResolveFailure(StreamRuleResolutionStatus.cancelled);
     }
@@ -734,6 +742,7 @@ String _resolutionFailureHint(StreamRuleResolutionStatus status, {String? diagno
     StreamRuleResolutionStatus.unsafeMedia => '媒体地址受限',
     StreamRuleResolutionStatus.httpError => '站点返回错误（403/503）',
     StreamRuleResolutionStatus.parseFailed => '响应解析失败',
+    StreamRuleResolutionStatus.browserFailure => '浏览器执行失败',
     StreamRuleResolutionStatus.transportFailure => '网络请求失败',
     StreamRuleResolutionStatus.invalidRule => '规则无效',
     StreamRuleResolutionStatus.invalidSelection => '章节选择无效',
@@ -919,14 +928,12 @@ Future<StreamPlayIssuedLease> _defaultLeaseFactory(
 
 // A second rule can still succeed statically while a page is being sniffed.
 // Neither a probe capture nor a resolver may open a second native session.
-final class _ExclusiveSniffer extends StreamWebViewSniffer {
+final class _ExclusiveSniffer extends StreamWebViewSniffer implements BudgetedWebViewSniffer {
   _ExclusiveSniffer(this.inner, this.owner, this.source);
   // The native host is shared across playback generations.
   static Future<void>? _webTail;
   final _OpenState owner;
   final _RuleCandidate source;
-  Duration get _limit =>
-      owner._order.length > 1 ? const Duration(milliseconds: 6500) - source.nativeTime.elapsed : owner.request.webViewTimeout;
   Completer<void>? _stopped;
   final StreamWebViewSniffer inner;
   String? active;
@@ -954,7 +961,7 @@ final class _ExclusiveSniffer extends StreamWebViewSniffer {
 
   // Queue only native operations. HTTP probes and static extraction remain
   // concurrent, and time spent waiting does not consume the native deadline.
-  Future<T> _run<T>(String id, Future<T> Function() start, T timeout) async {
+  Future<T> _run<T>(String id, Future<T> Function(int, int) start, T timeout) async {
     final stopped = _stopped = Completer<void>();
     active = id;
     final previous = _webTail;
@@ -963,28 +970,42 @@ final class _ExclusiveSniffer extends StreamWebViewSniffer {
     StreamSubscription<String>? shown;
     if (previous != null) owner._announce(source, '排队');
     final control = source.resolution;
-    if (control != null) {
-      control.enterNativeResolution();
-      if (previous != null) await control.waitForSlot(previous);
-    } else if (previous != null) {
-      await previous;
-    }
     try {
+      control?.enterNativeResolution();
+      if (previous != null) {
+        await (control ?? source.directory)!.waitForSlot(previous);
+      }
       if (source.cancel.isCancelled || stopped.isCompleted) return timeout;
-      final remaining = _limit;
+      final interactive = owner._order.length == 1 ? owner.request._interactiveBudget : null;
+      final budget = (control ?? source.directory)!.browserBudget(
+        owner.request.webViewTimeout,
+        competing: owner._order.any((other) => other != source &&
+            !other.cancel.isCancelled && other.watch.isRunning),
+        interactive: interactive,
+      );
+      final remaining = budget.active;
       if (remaining <= Duration.zero) return timeout;
       final channel = inner;
-      if (channel is MethodChannelWebViewSniffer && owner._order.length == 1) {
+      if (interactive != null) {
         shown = channel.challengeWindowShown.listen((session) {
           if (session == id && active == id && !stopped.isCompleted) {
-            (control ?? source.directory)?.allowVerification(owner.request._interactiveBudget);
+            (control ?? source.directory)?.allowVerification(interactive);
           }
         });
       }
       _started = true;
       source.nativeTime.start();
       owner._announce(source, source.resolution == null ? '目录抓页' : '嗅探');
-      return await Future.any([start(), stopped.future.then((_) => timeout)]).timeout(
+      final running = Future.any([
+        start(remaining.inMilliseconds.clamp(1, 600000), budget.verification.inMilliseconds.clamp(1, 600000)),
+        stopped.future.then((_) => timeout),
+      ]);
+      // Stage/total cancellation is authoritative. Only a shorter caller
+      // limit or a competing source needs an earlier native cancellation.
+      if (!budget.shorter) {
+        return await running;
+      }
+      return await running.timeout(
         remaining,
         onTimeout: () async {
           try {
@@ -1007,14 +1028,15 @@ final class _ExclusiveSniffer extends StreamWebViewSniffer {
   @override
   Future<WebViewSniffResult> sniff(WebViewSniffRequest r) => _run(
     r.sessionId,
-    () => inner.sniff(
+    (activeMs, verificationMs) => inner.sniff(
       WebViewSniffRequest(
         sessionId: r.sessionId,
         url: r.url,
         headers: r.headers,
         excludedUrls: r.excludedUrls,
         interactiveChallengeAllowed: r.interactiveChallengeAllowed,
-        timeoutMs: _limit.inMilliseconds.clamp(1, r.timeoutMs),
+        timeoutMs: activeMs,
+        verificationTimeoutMs: verificationMs,
       ),
     ),
     const WebViewSniffResult.error(errorCode: 'timeout'),
@@ -1023,13 +1045,14 @@ final class _ExclusiveSniffer extends StreamWebViewSniffer {
   @override
   Future<WebViewPageResult> capturePage(WebViewPageRequest r) => _run(
     r.sessionId,
-    () => inner.capturePage(
+    (activeMs, verificationMs) => inner.capturePage(
       WebViewPageRequest(
         sessionId: r.sessionId,
         url: r.url,
         headers: r.headers,
         interactiveChallengeAllowed: r.interactiveChallengeAllowed,
-        timeoutMs: _limit.inMilliseconds.clamp(1, r.timeoutMs),
+        timeoutMs: activeMs,
+        verificationTimeoutMs: verificationMs,
       ),
     ),
     const WebViewPageResult.error(errorCode: 'timeout'),

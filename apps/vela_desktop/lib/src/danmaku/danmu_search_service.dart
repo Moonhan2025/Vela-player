@@ -17,6 +17,7 @@ class DanmuSearchService {
   /// Require exact work, explicit type, consistent ordinal and one result.
   Future<DanmuEpisodeCandidate?> resolveSpecial({
     required int generation,
+    DanmuMatchRun? run,
     required List<DanmuServer> targets,
     required String kind,
     required int number,
@@ -45,6 +46,7 @@ class DanmuSearchService {
         server,
         budget,
         (timeout) => _transport.searchAnimeOn(server, query, timeout: timeout),
+        run: run,
       );
       if (result.value == null) return null;
       for (final anime in result.value!) {
@@ -69,6 +71,7 @@ class DanmuSearchService {
             anime.bangumiId,
             timeout: timeout,
           ),
+          run: run,
         );
         if (episodes.value == null) return null;
         for (final episode in episodes.value!) {
@@ -105,6 +108,7 @@ class DanmuSearchService {
 
   Future<List<DanmuEpisodeCandidate>> resolveViaSearch({
     required int generation,
+    DanmuMatchRun? run,
     required List<String> titles,
     List<String>? matchTitles,
     bool singleMovie = false,
@@ -198,6 +202,7 @@ class DanmuSearchService {
           countsAsBreakerFailure: (error) => !done &&
               (error is! DanmuHttpStatusException || error.countsAsBreakerFailure),
           timedOutEndpoints: searchTimeouts,
+          run: run,
         );
         completed[index] = outcome;
         return outcome;
@@ -424,6 +429,7 @@ class DanmuSearchService {
             timeout: timeout,
           ),
           timedOutEndpoints: episodeTimeouts,
+          run: run,
         );
         if (outcome.value case final episodes?) {
           episodesPerAnime[i] = cache[key] = episodes;
@@ -712,19 +718,9 @@ class DanmuSearchService {
           (offset != null ? offset > 0 : (laterPart || season > 1) && !sameName) &&
           episodes.any((item) => item.parsedEpisodeNumber == 1);
       if (!localRun && !verifiedOffset) {
-        for (final ep in episodes) {
-          if (ep.matchesOrdinal(episodeNumber)) {
-            if (dual &&
-                episodes
-                        .where((item) => item.matchesOrdinal(episodeNumber))
-                        .length !=
-                    1) {
-              break;
-            }
-            direct = ep;
-            break;
-          }
-        }
+        final hits = episodes.where((ep) => ep.matchesOrdinal(episodeNumber));
+        if (hits.length > 1) continue;
+        direct = hits.firstOrNull;
       }
       DanmuEpisodeInfo? local;
       // Animeko can number a cour locally from 1, while its labels retain
@@ -742,19 +738,9 @@ class DanmuSearchService {
         }
       }
       if (seasonLocal >= 1 && direct == null) {
-        for (final ep in episodes) {
-          if (ep.matchesOrdinal(seasonLocal)) {
-            if (dual &&
-                episodes
-                        .where((item) => item.matchesOrdinal(seasonLocal))
-                        .length !=
-                    1) {
-              break;
-            }
-            local = ep;
-            break;
-          }
-        }
+        final hits = episodes.where((ep) => ep.matchesOrdinal(seasonLocal));
+        if (hits.length > 1) continue;
+        local = hits.firstOrNull;
       }
       for (final ep in <DanmuEpisodeInfo?>[direct, local]) {
         if (ep == null) continue;

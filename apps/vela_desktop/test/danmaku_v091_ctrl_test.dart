@@ -751,6 +751,7 @@ class _RecordingDanmakuPipeline extends VelaDanmakuPipeline {
   @override
   Future<List<DanmakuComment>> fetchSidecarComments(
     int episodeId, {
+    DanmuMatchRun? execution,
     String? serverUrl,
     Duration? timeoutOverride,
   }) async =>
@@ -758,6 +759,7 @@ class _RecordingDanmakuPipeline extends VelaDanmakuPipeline {
 
   @override
   Future<DanmuMatchFetchResult?> fetchSeriesBoundSidecarEpisode({
+    DanmuMatchRun? execution,
     required int bangumiId,
     required int episodeNumber,
     String? bangumiTitle,
@@ -773,14 +775,16 @@ class _RecordingDanmakuPipeline extends VelaDanmakuPipeline {
 
   @override
   Future<DanmuMatchFetchResult?> matchSidecarEpisode({
+    DanmuMatchRun? execution,
     required String fileName,
     String? fileHash16Mb,
     int fileSizeBytes = 0,
     String? fallbackTitle,
     int? fallbackEpisodeNumber,
-    List<String> extraTitles = const <String>[],
+    DanmuSearchContext? context,
     Duration? deadlineOverride,
   }) async {
+    final extraTitles = context?.aliases ?? const <String>[];
     matchCalls.add(List<String>.of(extraTitles));
     final handler = onMatch;
     if (handler != null) return handler(extraTitles);
@@ -789,6 +793,7 @@ class _RecordingDanmakuPipeline extends VelaDanmakuPipeline {
 
   @override
   Future<DanmakuLoadResult> bindSidecarEpisode({
+    DanmuMatchRun? execution,
     required String episodeKey,
     required int episodeId,
     required String label,

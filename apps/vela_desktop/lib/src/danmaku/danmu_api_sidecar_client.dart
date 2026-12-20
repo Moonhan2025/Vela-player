@@ -8,9 +8,13 @@ import 'danmu_api_models.dart';
 import 'danmu_api_transport.dart';
 import 'danmu_match_service.dart';
 import 'danmu_request_policy.dart';
+import 'danmu_search_terms.dart';
+
 import 'danmu_search_service.dart';
 import 'sidecar_process_lifecycle.dart';
 
+export 'danmu_request_policy.dart' show DanmuMatchRun;
+export 'danmu_search_terms.dart' show DanmuSearchContext;
 export 'danmu_api_models.dart'
     show
         DanmuServer,
@@ -172,7 +176,6 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
       !await _lifecycle.hasConfiguredSourceOrder() &&
       state != SidecarLifecycleState.external;
 
-  bool get lastCommentRateLimited => _match.lastCommentRateLimited;
 
   /// Discovery work (search / hash match) stops before [matchDeadline] so a
   /// wedged endpoint cannot starve the episode/comment resolution of
@@ -261,6 +264,8 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
   /// example the C2 auto-load coordinator's remaining 5.5 s) shrink or extend
   /// this flow so the two budgets never stack.
   Future<DanmuMatchFetchResult?> matchAndFetch({
+    DanmuSearchContext? context,
+    DanmuMatchRun? execution,
     required String sourceId,
     required String fileName,
     String? fileHash16Mb,
@@ -273,6 +278,7 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
     Duration? deadlineOverride,
   }) =>
       _match.matchAndFetch(
+        execution: execution,
         sourceId: sourceId,
         fileName: fileName,
         fileHash16Mb: fileHash16Mb,
@@ -281,6 +287,7 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
         fallbackTitle: fallbackTitle,
         fallbackEpisodeNumber: fallbackEpisodeNumber,
         fallbackSeasonNumber: fallbackSeasonNumber,
+        context: context,
         extraTitles: extraTitles,
         deadlineOverride: deadlineOverride,
       );
@@ -288,6 +295,7 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
   /// Optional lookup for a verified pool restored from a binding or archive.
   Future<DanmuMatchFetchResult?> fetchSupplementFor(
     DanmuMatchFetchResult primary, {
+    DanmuSearchContext? context,
     required String sourceId,
     required String fileName,
     required String fallbackTitle,
@@ -301,12 +309,14 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
     fallbackTitle: fallbackTitle,
     episodeNumber: episodeNumber,
     seasonNumber: seasonNumber,
+    context: context,
     extraTitles: extraTitles,
   );
 
   /// Fetches danmaku directly for a known `(serverUrl, bangumiId, episodeNumber)`
   /// without running anime search.
   Future<DanmuMatchFetchResult?> fetchEpisodeByBangumiId({
+    DanmuMatchRun? execution,
     int? labelOffset,
     required String sourceId,
     required int bangumiId,
@@ -317,6 +327,7 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
     Duration? deadlineOverride,
   }) =>
       _match.fetchEpisodeByBangumiId(
+        execution: execution,
         labelOffset: labelOffset,
         sourceId: sourceId,
         bangumiId: bangumiId,
@@ -371,12 +382,14 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
   /// keeps the existing behaviour exactly.
   Future<List<DanmakuComment>> fetchCommentsByEpisodeId(
     int episodeId, {
+    DanmuMatchRun? execution,
     required String sourceId,
     String? server,
     Duration? timeoutOverride,
   }) =>
       _match.fetchCommentsByEpisodeId(
         episodeId,
+        execution: execution,
         sourceId: sourceId,
         server: server,
         timeoutOverride: timeoutOverride,

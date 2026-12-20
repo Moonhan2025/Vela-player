@@ -320,12 +320,8 @@ void main() {
       sessionId: 'demo',
       url: url,
     ).toChannelArguments();
-    expect(dom['initialTimeoutMs'], isA<int>());
-    expect(
-      dom['initialTimeoutMs'] as int,
-      lessThan(play['initialTimeoutMs'] as int),
-    );
-    expect(play['initialTimeoutMs'] as int, lessThan(play['timeoutMs'] as int));
+    expect(dom['initialTimeoutMs'], dom['timeoutMs']);
+    expect(play['initialTimeoutMs'], play['timeoutMs']);
   });
   test('B08 reject fragments, redirects and ads, consume backup', () async {
     const channel = MethodChannel('fixture');

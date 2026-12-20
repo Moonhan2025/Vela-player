@@ -126,23 +126,6 @@ int64_t ParseLargeStreamBytes(ICoreWebView2HttpResponseHeaders* headers) {
   return total;
 }
 
-bool ShouldBlockStaticResource(COREWEBVIEW2_WEB_RESOURCE_CONTEXT context,
-                               const std::wstring& uri) {
-  if (ClassifyMediaUrl(uri, L"").has_value() || IsLikelyMediaSegmentPath(uri)) {
-    return false;
-  }
-  if (context == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE ||
-      context == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_STYLESHEET ||
-      context == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FONT) {
-    return true;
-  }
-  if (context == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT &&
-      IsAdOrTrackerUrl(uri)) {
-    return true;
-  }
-  return false;
-}
-
 }  // namespace vela_sniffer
 
 using namespace vela_sniffer;
@@ -154,6 +137,25 @@ void WebViewSnifferHost::Impl::RequestCompletion(
   using Value = flutter::EncodableValue;
   result[Value("iframeDiscovered")] = Value(static_cast<int>(session->discovered.size()));
   result[Value("framesCreated")] = Value(session->frames_created);
+  int observed = 0, nested = 0;
+  for (const auto& item : session->frames) {
+    observed += item.second.snapshot.valid;
+    nested += item.second.listening;
+  }
+  result[Value("framesScriptable")] = Value(static_cast<int>(session->frames.size()));
+  result[Value("framesObserved")] = Value(observed);
+  result[Value("framesRecursive")] = Value(nested);
+  result[Value("frameFailures")] = Value(session->frame_failures);
+  result[Value("frameSamples")] = Value(session->frame_samples);
+  result[Value("scriptFailures")] = Value(session->script_failures);
+  result[Value("videoElementCount")] = Value(session->videos);
+  result[Value("mseCount")] = Value(session->mse);
+  result[Value("blobCount")] = Value(session->blobs);
+  result[Value("srcObjectCount")] = Value(session->streams);
+  result[Value("videoReadyState")] = Value(session->ready);
+  result[Value("navigationEpoch")] = Value(static_cast<int64_t>(session->epoch));
+  result[Value("originalStatus")] = Value(session->original_status);
+  result[Value("originalFrames")] = Value(session->original_frames);
   result[Value("followAttempted")] = Value(session->follow_attempts);
   result[Value("navigationCommitted")] = Value(session->iframe_follow_count);
   result[Value("playback")] = Value(session->playback);
@@ -292,18 +294,6 @@ void WebViewSnifferHost::Impl::OnWebResourceRequested(
   if (FAILED(request->get_Uri(&raw_uri)) || raw_uri == nullptr) return;
   std::wstring uri(raw_uri);
   CoTaskMemFree(raw_uri);
-
-  if (!session->capture_html && !session->challenge_window_visible &&
-      shared_environment && ShouldBlockStaticResource(context, uri)) {
-    ComPtr<ICoreWebView2WebResourceResponse> empty_response;
-    if (SUCCEEDED(shared_environment->CreateWebResourceResponse(
-            nullptr, 204, L"No Content", L"", &empty_response)) &&
-        empty_response) {
-      session->blocked_static_resource = true;
-      args->put_Response(empty_response.Get());
-      return;
-    }
-  }
 
   if (!session->capture_html &&
       (context == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA ||
@@ -487,6 +477,7 @@ void WebViewSnifferHost::Impl::OnNavigationCompleted(
     NoteProgress(session);
   }
   session->document_loaded = true;
+  session->loaded_at = GetTickCount64();
   if (session->capture_html) {
     session->poll_ticks = 0;
     session->play_prompt_attempted = false;
@@ -585,6 +576,48 @@ void WebViewSnifferHost::Impl::RunPageCaptureScript(Session* session) {
   if (FAILED(hr)) session->page_script_in_flight = false;
 }
 
+void WebViewSnifferHost::Impl::ObserveFrame(
+    Session* session, ICoreWebView2FrameCreatedEventArgs* args) {
+  if (session->capture_html || session->completing || session->media_found) return;
+  const int key = ++session->frames_created;
+  session->quiet_after = GetTickCount64() + 1800;
+  ComPtr<ICoreWebView2Frame> frame;
+  ComPtr<ICoreWebView2Frame2> scriptable;
+  if (session->frames.size() >= 64 || FAILED(args->get_Frame(&frame)) ||
+      !frame || FAILED(frame.As(&scriptable))) {
+    ++session->frame_failures;
+    return;
+  }
+  auto& record = session->frames[key];
+  record.view = std::move(scriptable);
+  // Callbacks own neither frame nor session. Record destruction revokes both.
+  auto current = [this, post = ui, id = session->id, epoch = session->epoch,
+                  key]() -> Session* {
+    auto* s = post->alive ? FindSession(id) : nullptr;
+    return s && s->epoch == epoch && s->frames.count(key) ? s : nullptr;
+  };
+  auto starting = Microsoft::WRL::Callback<ICoreWebView2FrameNavigationStartingEventHandler>(
+      [current, key](ICoreWebView2Frame*, ICoreWebView2NavigationStartingEventArgs*) -> HRESULT {
+        if (auto* s = current()) {
+          auto& f = s->frames.at(key);
+          ++f.revision;
+          f.pending = false;
+          f.snapshot = {};
+          s->quiet_after = GetTickCount64() + 1800;
+        }
+        return S_OK;
+      });
+  record.watching = SUCCEEDED(record.view->add_NavigationStarting(starting.Get(), &record.starting));
+  if (SUCCEEDED(frame.As(&record.nested))) {
+    auto child = Microsoft::WRL::Callback<ICoreWebView2FrameChildFrameCreatedEventHandler>(
+        [this, current](ICoreWebView2Frame*, ICoreWebView2FrameCreatedEventArgs* event) -> HRESULT {
+          if (auto* s = current()) ObserveFrame(s, event);
+          return S_OK;
+        });
+    record.listening = SUCCEEDED(record.nested->add_FrameCreated(child.Get(), &record.created));
+  }
+}
+
 void WebViewSnifferHost::Impl::RunMediaScript(Session* session) {
   if (session->media_script_in_flight) return;
   session->media_script_in_flight = true;
@@ -604,35 +637,43 @@ void WebViewSnifferHost::Impl::RunMediaScript(Session* session) {
         PostPayload(post, kMsgScriptResult, payload);
         return S_OK;
       });
-  // Frame2 can execute in a child document even when contentDocument is
-  // inaccessible to the parent. One-shot scripts leave no registered code
-  // on a parked controller. Only the main snapshot can initiate a follow.
-  if (!session->frame_scripts_pending && !session->frames.empty() &&
-      (session->poll_ticks < kIframeFollowPollTicksThreshold ||
-       session->poll_ticks % 2 == 0)) {
+  // One in-flight snapshot per document. A slow child never blocks siblings.
+  if (session->poll_ticks >= 4) session->webview->ExecuteScript(kFramePlayScript, nullptr);
+  for (auto it = session->frames.begin(); it != session->frames.end();) {
+    auto& frame = it->second;
+    BOOL destroyed = TRUE;
+    if (FAILED(frame.view->IsDestroyed(&destroyed)) || destroyed) {
+      it = session->frames.erase(it);
+      continue;
+    }
+    const int key = it++->first;
+    if (frame.pending) continue;
     auto frame_handler = Microsoft::WRL::Callback<ICoreWebView2ExecuteScriptCompletedHandler>(
-        [post, session_id, epoch = session->epoch](HRESULT hr, LPCWSTR json) -> HRESULT {
+        [post, session_id, epoch = session->epoch, key, revision = frame.revision]
+        (HRESULT hr, LPCWSTR json) -> HRESULT {
           auto* payload = new ScriptPayload();
           payload->session_id = session_id;
           payload->epoch = epoch;
-          payload->child_frame = true;
+          payload->frame_id = key;
+          payload->revision = revision;
           payload->hr = hr;
           if (SUCCEEDED(hr) && json) payload->json = json;
           PostPayload(post, kMsgScriptResult, payload);
           return S_OK;
         });
-    for (const auto& frame : session->frames) {
-      BOOL destroyed = TRUE;
-      if (FAILED(frame->IsDestroyed(&destroyed)) || destroyed) continue;
-      if (!session->play_prompt_attempted && session->poll_ticks >= 4)
-        frame->ExecuteScript(kFramePlayScript, nullptr);
-      if (SUCCEEDED(frame->ExecuteScript(kMediaScript, frame_handler.Get())))
-        ++session->frame_scripts_pending;
+    if (session->poll_ticks >= 4) frame.view->ExecuteScript(kFramePlayScript, nullptr);
+    frame.pending = SUCCEEDED(frame.view->ExecuteScript(kMediaScript, frame_handler.Get()));
+    if (!frame.pending) {
+      frame.snapshot.valid = false;
+      ++session->script_failures;
     }
   }
   const HRESULT hr =
       session->webview->ExecuteScript(kMediaScript, handler.Get());
-  if (FAILED(hr)) session->media_script_in_flight = false;
+  if (FAILED(hr)) {
+    session->media_script_in_flight = session->main.valid = false;
+    ++session->script_failures;
+  }
 }
 
 void WebViewSnifferHost::Impl::RunChallengeScript(Session* session) {
@@ -742,7 +783,7 @@ void WebViewSnifferHost::Impl::OnScriptResult(
     if (ParseJsonStringLiteral(payload->json, &text)) {
       const bool has_video =
           text.size() >= 2 && text[0] == L'1' && text[1] == L'\n';
-      session->page_has_video = has_video;
+      session->page_has_video = has_video || session->videos > 0;
       if (has_video) {
         session->http_block_poll_ticks = 0;
       }
@@ -758,49 +799,81 @@ void WebViewSnifferHost::Impl::OnScriptResult(
     }
     return;
   }
-  if (payload->child_frame) {
-    if (session->frame_scripts_pending) --session->frame_scripts_pending;
+  auto* snapshot = &session->main;
+  if (payload->frame_id) {
+    auto it = session->frames.find(payload->frame_id);
+    if (it == session->frames.end() || it->second.revision != payload->revision) return;
+    it->second.pending = false;
+    snapshot = &it->second.snapshot;
   } else {
     session->media_script_in_flight = false;
   }
-  if (session->completing || session->media_found || FAILED(payload->hr)) {
+  if (session->completing || session->media_found) return;
+  std::vector<std::wstring> urls, frames, video;
+  std::wstring playback;
+  if (FAILED(payload->hr) ||
+      !ParseMediaResult(payload->json, &urls, &frames, &playback, &video)) {
+    snapshot->valid = false;
+    ++session->script_failures;
     return;
   }
-  std::vector<std::wstring> urls;
-  std::vector<std::wstring> frames;
-  std::wstring playback;
-  if (!ParseMediaResult(payload->json, &urls, &frames, &playback)) return;
-  for (const auto* state : {L"no_video", L"play_started", L"play_rejected", L"activation_required"}) {
-    if (playback == state && playback != L"no_video" && session->playback != "play_started")
-      session->playback = WideToUtf8(playback);
-  }
+  if (payload->frame_id) ++session->frame_samples;
+  *snapshot = {true, _wtoi(video[0].c_str()), _wtoi(video[1].c_str()),
+               _wtoi(video[2].c_str()), _wtoi(video[3].c_str()),
+               _wtoi(video[4].c_str()), WideToUtf8(playback), {}};
   for (const auto& url : urls) {
     const auto match = ClassifyMediaUrl(url, L"");
     if (match) {
       Offer(session, {url, *match, 10, 0, {}, {}, {}, {}});
     }
   }
-  if (payload->child_frame || session->follow_pending) return;
-  // Revalidate the current DOM snapshot before a destructive top-level navigation.
-  session->fallback_iframe_url.clear();
   for (const auto& url : frames) {
     if (!ValidateFollowIframeUrl(url, session->document_uri)) continue;
     if (session->discovered.size() < 64 && session->discovered.insert(url).second)
       session->quiet_after = GetTickCount64() + 1800;
-    if (session->fallback_iframe_url.empty() && !session->visited_iframe_urls.count(url))
-      session->fallback_iframe_url = url;
+    if (snapshot->player.empty() && !session->visited_iframe_urls.count(url))
+      snapshot->player = url;
   }
-  if (session->fallback_iframe_url.empty() || !session->document_loaded ||
+
+  session->videos = session->blobs = session->streams = session->ready = session->mse = 0;
+  session->fallback_iframe_url.clear();
+  bool complete = !session->media_script_in_flight && !session->frame_failures;
+  static const std::vector<std::string> states{"no_video", "initializing", "paused",
+      "play_rejected", "activation_required", "play_started"};
+  int best = 0;
+  auto merge = [&](const Session::Snapshot& sample) {
+    complete &= sample.valid;
+    if (!sample.valid) return;
+    session->videos += sample.videos;
+    session->blobs += sample.blobs;
+    session->streams += sample.streams;
+    session->mse += sample.mse;
+    session->ready = std::max(session->ready, sample.ready);
+    if (session->fallback_iframe_url.empty()) session->fallback_iframe_url = sample.player;
+    const auto it = std::find(states.begin(), states.end(), sample.state);
+    if (it != states.end()) best = std::max(best, static_cast<int>(it - states.begin()));
+  };
+  merge(session->main);
+  for (const auto& item : session->frames) {
+    complete &= !item.second.pending && item.second.watching && item.second.listening;
+    merge(item.second.snapshot);
+  }
+  session->playback = states[best];
+  if (!complete && !best) session->playback = "observing";
+  if (!session->has_frame_created || !complete || session->videos || session->page_has_video || best ||
+      session->fallback_iframe_url.empty() || !session->document_loaded ||
       session->follow_pending || session->follow_attempts >= kMaxIframeFollowDepth ||
       session->poll_ticks < kIframeFollowPollTicksThreshold ||
+      GetTickCount64() < session->loaded_at + 4500 ||
       session->challenge_window_visible || session->challenge_required_emitted ||
-      session->frame_scripts_pending || session->play_prompt_in_flight ||
-      session->playback == "play_started" ||
+      session->play_prompt_in_flight ||
       session->pending_media_active || !session->candidates.empty() ||
       !session->active_media.empty() || !session->loading_frames.empty() ||
       GetTickCount64() < session->quiet_after) return;
   const auto url = session->fallback_iframe_url;
   session->visited_iframe_urls.insert(url);
+  session->original_status = session->document_status;
+  session->original_frames = session->frames_created;
   ++session->follow_attempts;
   if (SUCCEEDED(session->webview->Navigate(url.c_str()))) {
     session->follow_pending = true;

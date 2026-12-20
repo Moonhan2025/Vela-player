@@ -378,6 +378,7 @@ class _StubPipeline extends VelaDanmakuPipeline {
   @override
   Future<List<DanmakuComment>> fetchSidecarComments(
     int episodeId, {
+    DanmuMatchRun? execution,
     String? serverUrl,
     Duration? timeoutOverride,
   }) async =>
@@ -385,12 +386,13 @@ class _StubPipeline extends VelaDanmakuPipeline {
 
   @override
   Future<DanmuMatchFetchResult?> matchSidecarEpisode({
+    DanmuMatchRun? execution,
     required String fileName,
     String? fileHash16Mb,
     int fileSizeBytes = 0,
     String? fallbackTitle,
     int? fallbackEpisodeNumber,
-    List<String> extraTitles = const <String>[],
+    DanmuSearchContext? context,
     Duration? deadlineOverride,
   }) async =>
       matchResult;

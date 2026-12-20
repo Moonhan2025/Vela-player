@@ -375,6 +375,7 @@ final class _DelayedSidecar extends DanmuApiSidecarClient {
   @override
   Future<DanmuMatchFetchResult?> fetchSupplementFor(
     DanmuMatchFetchResult primary, {
+    DanmuSearchContext? context,
     required String sourceId,
     required String fileName,
     required String fallbackTitle,
@@ -388,6 +389,8 @@ final class _DelayedSidecar extends DanmuApiSidecarClient {
 
   @override
   Future<DanmuMatchFetchResult?> matchAndFetch({
+    DanmuSearchContext? context,
+    DanmuMatchRun? execution,
     required String sourceId,
     required String fileName,
     String? fileHash16Mb,
@@ -401,7 +404,7 @@ final class _DelayedSidecar extends DanmuApiSidecarClient {
   }) {
     names.add(fileName);
     seasons.add(fallbackSeasonNumber);
-    titles.addAll(extraTitles);
+    titles.addAll(context?.aliases ?? extraTitles);
     return (requests[fallbackEpisodeNumber!] = Completer()).future;
   }
 
