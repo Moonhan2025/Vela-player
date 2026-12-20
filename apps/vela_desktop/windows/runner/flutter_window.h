@@ -26,7 +26,7 @@ struct StoredWindowBounds {
 };
 
 std::vector<RECT> GetMonitorWorkAreas();
-bool CanRestoreWindowBounds(const RECT& rect);
+std::optional<RECT> NormalizeWindowBoundsForMonitor(const RECT& rect);
 
 // Hosts the transparent Flutter overlay window and coordinates the backing
 // Plan B Win32 video host window underneath it.
@@ -49,6 +49,7 @@ class FlutterWindow : public Win32Window {
   bool Show();
   std::optional<StoredWindowBounds> GetWindowBounds() const;
   bool SetWindowBounds(const StoredWindowBounds& bounds);
+  void CheckRestoredWindow();
   void EnableTransparentBackdrop();
   void SetupSurfaceChannel();
   void SetupWebViewSnifferChannel();
@@ -111,6 +112,7 @@ class FlutterWindow : public Win32Window {
   bool last_emitted_pip_ = false;
   bool has_emitted_state_ = false;
 
+  std::optional<RECT> normal_before_maximize_;
   LONG_PTR saved_style_ = 0;
   WINDOWPLACEMENT saved_placement_{sizeof(WINDOWPLACEMENT)};
   WINDOWPLACEMENT pip_saved_placement_{sizeof(WINDOWPLACEMENT)};

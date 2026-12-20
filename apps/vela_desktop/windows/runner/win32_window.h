@@ -43,6 +43,8 @@ class Win32Window {
   RECT GetClientArea();
 
  protected:
+  void SyncChildContentToClient();
+
   virtual LRESULT MessageHandler(HWND window,
                                  UINT const message,
                                  WPARAM const wparam,
@@ -67,6 +69,7 @@ class Win32Window {
   bool quit_on_close_ = false;
   HWND window_handle_ = nullptr;
   HWND child_content_ = nullptr;
+  bool syncing_child_ = false;
 };
 
 #endif  // RUNNER_WIN32_WINDOW_H_

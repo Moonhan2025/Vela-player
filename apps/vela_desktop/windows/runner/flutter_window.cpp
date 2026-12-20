@@ -22,6 +22,7 @@
 #include "flutter/generated_plugin_registrant.h"
 #include "utils.h"
 #include "vulkan_probe.h"
+#include "window_bounds_guard.h"
 
 namespace {
 constexpr UINT_PTR kVideoRepaintTimerId = 0xB17;
@@ -289,20 +290,13 @@ std::vector<RECT> GetMonitorWorkAreas() {
   return areas;
 }
 
-bool CanRestoreWindowBounds(const RECT& rect) {
-  const auto width = static_cast<int64_t>(rect.right) - rect.left;
-  const auto height = static_cast<int64_t>(rect.bottom) - rect.top;
-  if (width < 640 || height < 360 ||
-      width > std::numeric_limits<LONG>::max() ||
-      height > std::numeric_limits<LONG>::max()) return false;
-  // Match resolveRestorableWindowBounds in vela_core.
-  for (const RECT& area : GetMonitorWorkAreas()) {
-    const auto left = std::max(rect.left, area.left);
-    const auto right = std::min(rect.right - 144, area.right);
-    if (rect.top >= area.top && static_cast<int64_t>(rect.top) + 32 <= area.bottom &&
-        static_cast<int64_t>(right) - left >= 96) return true;
-  }
-  return false;
+std::optional<RECT> NormalizeWindowBoundsForMonitor(const RECT& rect) {
+  // Largest intersection, or the nearest remaining screen after unplugging.
+  const auto monitor = MonitorFromRect(&rect, MONITOR_DEFAULTTONEAREST);
+  MONITORINFO info{sizeof(MONITORINFO)};
+  if (!monitor || !GetMonitorInfoW(monitor, &info)) return std::nullopt;
+  return NormalizeNormalWindowRect(rect, info.rcWork,
+                                   FlutterDesktopGetDpiForMonitor(monitor));
 }
 
 FlutterWindow::FlutterWindow(
@@ -328,9 +322,8 @@ std::optional<StoredWindowBounds> FlutterWindow::GetWindowBounds() const {
   if (is_fullscreen_) placement = saved_placement_;
   if (is_pip_) placement = pip_saved_placement_;
   RECT rect = placement.rcNormalPosition;
-  const HMONITOR monitor = is_fullscreen_ || is_pip_
-      ? MonitorFromRect(&rect, MONITOR_DEFAULTTONEAREST)
-      : MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+  // A maximized window can move independently of its normal placement.
+  const HMONITOR monitor = MonitorFromRect(&rect, MONITOR_DEFAULTTONEAREST);
   MONITORINFO info{sizeof(MONITORINFO)};
   if (!GetMonitorInfoW(monitor, &info)) return std::nullopt;
   // Non-tool-window placement is in workspace coordinates. Persist the
@@ -344,15 +337,50 @@ std::optional<StoredWindowBounds> FlutterWindow::GetWindowBounds() const {
 
 bool FlutterWindow::SetWindowBounds(const StoredWindowBounds& bounds) {
   const HWND hwnd = GetHandle();
-  if (hwnd == nullptr || is_fullscreen_ || is_pip_ ||
-      !CanRestoreWindowBounds(bounds.rect)) return false;
+  if (!hwnd || is_fullscreen_ || is_pip_) return false;
+  const auto normal = NormalizeWindowBoundsForMonitor(bounds.rect);
+  if (!normal) return false;
   if (IsZoomed(hwnd) || IsIconic(hwnd)) ShowWindow(hwnd, SW_RESTORE);
-  const RECT& rect = bounds.rect;
+  const RECT& rect = *normal;
   if (!SetWindowPos(hwnd, nullptr, rect.left, rect.top,
                     rect.right - rect.left, rect.bottom - rect.top,
                     SWP_NOZORDER | SWP_NOACTIVATE)) return false;
+  CheckRestoredWindow();
   if (bounds.maximized) ShowWindow(hwnd, SW_MAXIMIZE);
   return true;
+}
+
+void FlutterWindow::CheckRestoredWindow() {
+  const HWND hwnd = GetHandle();
+  if (!hwnd || is_fullscreen_ || is_pip_ || IsZoomed(hwnd) || IsIconic(hwnd) ||
+      in_size_move_) {
+    return;
+  }
+
+  // Keep Windows' actual placement (including Snap and monitor changes).
+  // Only fall back to the pre-maximize rectangle for an unusable result.
+  RECT actual{};
+  const bool valid = GetWindowRect(hwnd, &actual) && !IsRectEmpty(&actual);
+  if (!valid && !normal_before_maximize_) return;
+  const auto normal = NormalizeWindowBoundsForMonitor(
+      valid ? actual : *normal_before_maximize_);
+  normal_before_maximize_.reset();
+  if (!normal) return;
+
+  RECT client{};
+  const bool stale_frame = valid && GetClientRect(hwnd, &client) &&
+      (client.right != actual.right - actual.left ||
+       client.bottom != actual.bottom - actual.top);
+  if (!valid || !EqualRect(&actual, &*normal) || stale_frame) {
+    UINT flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+    if (stale_frame) flags |= SWP_FRAMECHANGED;
+    if (!SetWindowPos(hwnd, nullptr, normal->left, normal->top,
+                      normal->right - normal->left, normal->bottom - normal->top,
+                      flags)) {
+      PlanBLog(L"normal window restore failed error=%lu", GetLastError());
+    }
+  }
+  SyncChildContentToClient();
 }
 
 bool FlutterWindow::OnCreate() {
@@ -382,6 +410,8 @@ bool FlutterWindow::OnCreate() {
     }
   }
 
+  // Also cap the default 1280x720 logical size on small high-DPI screens.
+  CheckRestoredWindow();
   EnableTransparentBackdrop();
   RECT frame = GetClientArea();
   const int initial_width = frame.right - frame.left;
@@ -633,23 +663,30 @@ void FlutterWindow::SetupSurfaceChannel() {
               WINDOWPLACEMENT wp{sizeof(WINDOWPLACEMENT)};
               if (GetMonitorInfoW(monitor, &mi) &&
                   GetWindowPlacement(hwnd, &wp)) {
-                const int normal_w = std::max<int>(
-                    640, wp.rcNormalPosition.right - wp.rcNormalPosition.left);
-                const int normal_h = std::max<int>(
-                    400, wp.rcNormalPosition.bottom - wp.rcNormalPosition.top);
-                const int work_w =
-                    std::max<int>(1, mi.rcWork.right - mi.rcWork.left);
+                const auto normal = NormalizeNormalWindowRect(
+                    wp.rcNormalPosition, mi.rcWork,
+                    FlutterDesktopGetDpiForMonitor(monitor));
+                if (!normal) {
+                  ReleaseCapture();
+                  SynthesizeChildPointerRelease();
+                  return;
+                }
+                const LONG normal_w = normal->right - normal->left;
+                const LONG normal_h = normal->bottom - normal->top;
+                const LONG work_w = mi.rcWork.right - mi.rcWork.left;
                 const double ratio = std::clamp(
                     static_cast<double>(cursor.x - mi.rcWork.left) / work_w,
                     0.15, 0.85);
-                const int new_left =
-                    static_cast<int>(cursor.x - normal_w * ratio);
-                const int new_top =
-                    std::max<int>(mi.rcWork.top, cursor.y - 18);
+                const LONG new_left = std::clamp(
+                    static_cast<LONG>(cursor.x - normal_w * ratio),
+                    mi.rcWork.left, mi.rcWork.right - normal_w);
+                const LONG new_top = std::clamp(
+                    cursor.y - 18, mi.rcWork.top, mi.rcWork.bottom - normal_h);
                 ShowWindow(hwnd, SW_RESTORE);
                 SetWindowPos(hwnd, nullptr, new_left, new_top, normal_w,
                              normal_h,
                              SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+                CheckRestoredWindow();
                 SyncVideoHost();
                 EmitWindowStateIfChanged();
               }
@@ -680,11 +717,17 @@ void FlutterWindow::SetupSurfaceChannel() {
             }
             if (IsZoomed(hwnd)) {
               ShowWindow(hwnd, SW_RESTORE);
-              maximized = false;
+              CheckRestoredWindow();
             } else {
+              RECT before{};
+              normal_before_maximize_.reset();
+              if (!is_fullscreen_ && !is_pip_ && !IsIconic(hwnd) &&
+                  GetWindowRect(hwnd, &before)) {
+                normal_before_maximize_ = NormalizeWindowBoundsForMonitor(before);
+              }
               ShowWindow(hwnd, SW_MAXIMIZE);
-              maximized = true;
             }
+            maximized = IsZoomed(hwnd) != FALSE;
             EmitWindowStateIfChanged();
           }
           result->Success(flutter::EncodableValue(maximized));
@@ -1286,6 +1329,9 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
         flutter_controller_->HandleTopLevelWindowProc(hwnd, message, wparam,
                                                       lparam);
     if (result) {
+      if (message == WM_SIZE || message == WM_WINDOWPOSCHANGED) {
+        SyncChildContentToClient();
+      }
       return *result;
     }
   }
@@ -1426,6 +1472,11 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
 
   const LRESULT base_result =
       Win32Window::MessageHandler(hwnd, message, wparam, lparam);
+
+  if (message == WM_SYSCOMMAND && (wparam & 0xfff0) == SC_RESTORE) {
+    CheckRestoredWindow();
+    EmitWindowStateIfChanged();
+  }
 
   if (message == WM_WINDOWPOSCHANGED && surface_channel_ && !in_size_move_ &&
       !is_fullscreen_ && !is_pip_ && IsWindowVisible(hwnd) && !IsIconic(hwnd)) {

@@ -185,13 +185,15 @@ Win32Window::MessageHandler(HWND hwnd,
 
       return 0;
     }
-    case WM_SIZE: {
-      RECT rect = GetClientArea();
-      if (child_content_ != nullptr) {
-        MoveWindow(child_content_, rect.left, rect.top, rect.right - rect.left,
-                   rect.bottom - rect.top, TRUE);
-      }
+    case WM_SIZE:
+      SyncChildContentToClient();
       return 0;
+
+    case WM_WINDOWPOSCHANGED: {
+      // Let DefWindowProc send WM_SIZE/WM_MOVE before the final check.
+      const LRESULT result = DefWindowProc(hwnd, message, wparam, lparam);
+      SyncChildContentToClient();
+      return result;
     }
 
     case WM_MOUSEACTIVATE:
@@ -234,12 +236,33 @@ Win32Window* Win32Window::GetThisFromHandle(HWND const window) noexcept {
 void Win32Window::SetChildContent(HWND content) {
   child_content_ = content;
   SetParent(content, window_handle_);
-  RECT frame = GetClientArea();
-
-  MoveWindow(content, frame.left, frame.top, frame.right - frame.left,
-             frame.bottom - frame.top, true);
-
+  SyncChildContentToClient();
   SetFocus(child_content_);
+}
+
+void Win32Window::SyncChildContentToClient() {
+  if (!window_handle_ || !child_content_ || syncing_child_ ||
+      IsIconic(window_handle_)) {
+    return;
+  }
+  RECT client{};
+  RECT child{};
+  if (!GetClientRect(window_handle_, &client) ||
+      !GetWindowRect(child_content_, &child)) {
+    return;
+  }
+  POINT origin{child.left, child.top};
+  if (!ScreenToClient(window_handle_, &origin)) return;
+  if (origin.x == 0 && origin.y == 0 &&
+      child.right - child.left == client.right &&
+      child.bottom - child.top == client.bottom) {
+    return;
+  }
+  syncing_child_ = true;
+  if (!MoveWindow(child_content_, 0, 0, client.right, client.bottom, TRUE)) {
+    OutputDebugStringW(L"Vela: failed to resize Flutter child window\n");
+  }
+  syncing_child_ = false;
 }
 
 RECT Win32Window::GetClientArea() {

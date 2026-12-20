@@ -213,6 +213,58 @@ void main() {
         restored.toJson());
   });
 
+  test('native state and settled events only persist normalized bounds', () async {
+    const channel = MethodChannel('vela/w1a_geometry_events');
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final calls = <String>[];
+    final settings = AppSettingsStore(
+      stateFilePath: p.join(scratch.path, 'vela_settings.json'),
+    );
+    var maximized = true;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call.method);
+      if (call.method == 'getWindowBounds') {
+        return WindowRectBounds(
+          left: 756, top: 265, width: 2568, height: 1444, maximized: maximized,
+        ).toJson();
+      }
+      if (call.method == 'getMonitorWorkAreas') {
+        return [
+          {'left': 0, 'top': 0, 'width': 2560, 'height': 1368},
+        ];
+      }
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final host = Win32PlanBSurfaceHost(channel: channel);
+    final media = ControlCenterFakeMediaProvider();
+    final controller = _makeController(
+      _RecordingBackend(surface: host), media, media, settings: settings,
+    );
+    addTearDown(controller.dispose);
+    await controller.initialize();
+    for (final event in [
+      const MethodCall('onWindowStateChanged', {'isMaximized': true}),
+      const MethodCall('onWindowGeometrySettled'),
+    ]) {
+      calls.clear();
+      await messenger.handlePlatformMessage(
+        channel.name, channel.codec.encodeMethodCall(event), (_) {},
+      );
+      final expected = WindowRectBounds(
+        left: 0, top: 0, width: 2560, height: 1368, maximized: maximized,
+      );
+      // Wait for the real 300 ms debounce and asynchronous settings write.
+      for (var i = 0; i < 100 && settings.windowBounds != expected; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+      expect(calls, containsAllInOrder(['getWindowBounds', 'getMonitorWorkAreas']));
+      expect(calls, isNot(contains('setWindowBounds')));
+      expect(settings.windowBounds, expected);
+      maximized = false;
+    }
+  });
+
   test('closing waits for signed window placement to reach settings', () async {
     const channel = MethodChannel('vela/w1a_close_test');
     final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;

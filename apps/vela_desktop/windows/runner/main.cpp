@@ -193,34 +193,6 @@ class SettingsReader {
   std::string_view input_;
 };
 
-struct RestorableMonitorMatch {
-  RECT rect{};
-  HMONITOR monitor = nullptr;
-  MONITORINFO info{sizeof(MONITORINFO)};
-};
-
-BOOL CALLBACK FindRestorableMonitorProc(HMONITOR monitor,
-                                        HDC,
-                                        LPRECT,
-                                        LPARAM data) {
-  auto* match = reinterpret_cast<RestorableMonitorMatch*>(data);
-  MONITORINFO info{sizeof(MONITORINFO)};
-  if (!GetMonitorInfoW(monitor, &info)) {
-    return TRUE;
-  }
-  const RECT& area = info.rcWork;
-  const auto left = std::max(match->rect.left, area.left);
-  const auto right = std::min(match->rect.right - 144, area.right);
-  if (match->rect.top >= area.top &&
-      static_cast<int64_t>(match->rect.top) + 32 <= area.bottom &&
-      static_cast<int64_t>(right) - left >= 96) {
-    match->monitor = monitor;
-    match->info = info;
-    return FALSE;
-  }
-  return TRUE;
-}
-
 std::optional<StoredWindowBounds> ReadInitialWindowBounds(
     const std::filesystem::path& data_dir) {
   if (data_dir.empty()) return std::nullopt;
@@ -236,41 +208,11 @@ std::optional<StoredWindowBounds> ReadInitialWindowBounds(
     return std::nullopt;
   }
   auto bounds = SettingsReader(contents).Read();
-  if (!bounds || !CanRestoreWindowBounds(bounds->rect)) {
-    return std::nullopt;
-  }
-  if (!bounds->maximized) {
-    RestorableMonitorMatch match{bounds->rect};
-    EnumDisplayMonitors(nullptr, nullptr, FindRestorableMonitorProc,
-                        reinterpret_cast<LPARAM>(&match));
-    if (match.monitor != nullptr) {
-      const UINT dpi = ::FlutterDesktopGetDpiForMonitor(match.monitor);
-      const double scale = dpi > 0 ? (dpi / 96.0) : 1.0;
-      const RECT& work = match.info.rcWork;
-      const LONG work_w = std::max<LONG>(1, work.right - work.left);
-      const LONG work_h = std::max<LONG>(1, work.bottom - work.top);
-      const LONG min_w =
-          std::min<LONG>(static_cast<LONG>(1280 * scale), work_w);
-      const LONG min_h =
-          std::min<LONG>(static_cast<LONG>(720 * scale), work_h);
-      const LONG cur_w = bounds->rect.right - bounds->rect.left;
-      const LONG cur_h = bounds->rect.bottom - bounds->rect.top;
-      const LONG target_w = std::max(cur_w, min_w);
-      const LONG target_h = std::max(cur_h, min_h);
-      if (target_w != cur_w || target_h != cur_h) {
-        const LONG max_left =
-            target_w <= work_w ? work.right - target_w : work.left;
-        const LONG max_top =
-            target_h <= work_h ? work.bottom - target_h : work.top;
-        const LONG new_left =
-            std::clamp(bounds->rect.left, work.left, max_left);
-        const LONG new_top =
-            std::clamp(bounds->rect.top, work.top, max_top);
-        bounds->rect = {new_left, new_top, new_left + target_w,
-                        new_top + target_h};
-      }
-    }
-  }
+  if (!bounds) return std::nullopt;
+  // SW_SHOWMAXIMIZED still needs a safe normal placement for SW_RESTORE.
+  const auto normal = NormalizeWindowBoundsForMonitor(bounds->rect);
+  if (!normal) return std::nullopt;
+  bounds->rect = *normal;
   return bounds;
 }
 
@@ -496,8 +438,8 @@ extern "C" __declspec(dllexport) void VelaActivatePrimaryFromLaunch() {
   ::EnumWindows(ActivateLaunchWindow, ::GetCurrentProcessId());
 }
 
-int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
-                      _In_ wchar_t *command_line, _In_ int show_command) {
+int APIENTRY wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE,
+                      _In_ wchar_t*, _In_ int) {
   const auto data_dir = ResolveVelaDataDir();
   auto command_line_arguments = GetCommandLineArguments();
   StartupInstanceGuard instance_guard;

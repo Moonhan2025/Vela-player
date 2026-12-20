@@ -21,8 +21,8 @@ void main() {
     for (final bounds in [
       null,
       saved,
-      const WindowRectBounds(left: 0, top: 0, width: 899, height: 600),
-      const WindowRectBounds(left: 0, top: 0, width: 900, height: 599),
+      const WindowRectBounds(left: 0, top: 0, width: 639, height: 600),
+      const WindowRectBounds(left: 0, top: 0, width: 900, height: 359),
     ]) {
       expect(resolveRestorableWindowBounds(
         saved: bounds, activeWorkAreas: [primary],
@@ -38,11 +38,42 @@ void main() {
       );
     }
 
-    expect(resolve(1824, 1008), isNotNull);
+    expect(resolve(1824, 1008),
+        const WindowRectBounds(left: 1020, top: 440, width: 900, height: 600));
     expect(resolve(1825, 1008), isNull);
     expect(resolve(1824, 1009), isNull);
     expect(resolve(0, -1), isNull);
     expect(resolve(-800, 0), isNull);
+  });
+
+  test('both startup modes persist a fully visible normal rect without drift', () {
+    for (final maximized in [false, true]) {
+      for (final height in [1392, 1368]) {
+        final area = MonitorWorkArea(left: 0, top: 0, width: 2560, height: height);
+        var rect = WindowRectBounds(
+          left: 756, top: 265, width: 2568, height: 1444, maximized: maximized,
+        );
+        for (var i = 0; i < 100; i++) {
+          rect = resolveRestorableWindowBounds(
+            saved: rect, activeWorkAreas: [area],
+          )!;
+          expect(rect, WindowRectBounds(
+            left: 0, top: 0, width: 2560, height: height, maximized: maximized,
+          ));
+        }
+      }
+    }
+  });
+
+  test('uses the largest overlap across eligible screens and accepts legacy sizes', () {
+    expect(resolveRestorableWindowBounds(
+      saved: const WindowRectBounds(left: -1200, top: 0, width: 1500, height: 720),
+      activeWorkAreas: [primary, secondary],
+    ), const WindowRectBounds(left: -1500, top: -260, width: 1500, height: 720));
+    const legacy = WindowRectBounds(left: 0, top: 0, width: 640, height: 360);
+    expect(resolveRestorableWindowBounds(
+      saved: legacy, activeWorkAreas: [primary],
+    ), legacy);
   });
 
   test('corrupt stored coordinates fail validation', () {

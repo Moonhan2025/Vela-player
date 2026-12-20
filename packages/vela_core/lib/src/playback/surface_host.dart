@@ -126,12 +126,13 @@ const int kPipWindowMinLogicalHeight = 360;
 }
 
 /// Requires a 96×32 px title-bar grip on a single active display.
-/// The rightmost 144 px are reserved for the window controls.
+/// Exclude 144 px of window controls, then fit the entire normal rectangle
+/// inside the best matching work area. The host applies its DPI minimum.
 WindowRectBounds? resolveRestorableWindowBounds({
   required WindowRectBounds? saved,
   required List<MonitorWorkArea> activeWorkAreas,
-  int minWidth = 900,
-  int minHeight = 600,
+  int minWidth = kPipWindowMinLogicalWidth,
+  int minHeight = kPipWindowMinLogicalHeight,
   int? liftMinWidth,
   int? liftMinHeight,
 }) {
@@ -139,44 +140,41 @@ WindowRectBounds? resolveRestorableWindowBounds({
       saved.width < minWidth || saved.height < minHeight) {
     return null;
   }
-  final gripRight = saved.left + saved.width - 144;
+  final right = saved.left + saved.width;
+  final bottom = saved.top + saved.height;
+  MonitorWorkArea? target;
+  var largestOverlap = 0;
   for (final area in activeWorkAreas) {
-    final overlapLeft = saved.left > area.left ? saved.left : area.left;
     final areaRight = area.left + area.width;
-    final overlapRight = gripRight < areaRight ? gripRight : areaRight;
-    if (saved.top >= area.top && saved.top + 32 <= area.top + area.height &&
-        overlapRight - overlapLeft >= 96) {
-      if (liftMinWidth == null && liftMinHeight == null) {
-        return saved;
-      }
-      final clampedMin = computeClampedMinWindowSize(
-        targetMinWidthPx: liftMinWidth ?? minWidth,
-        targetMinHeightPx: liftMinHeight ?? minHeight,
-        workArea: area,
-      );
-      final targetWidth =
-          saved.width < clampedMin.width ? clampedMin.width : saved.width;
-      final targetHeight =
-          saved.height < clampedMin.height ? clampedMin.height : saved.height;
-      if (targetWidth == saved.width && targetHeight == saved.height) {
-        return saved;
-      }
-      final maxLeft = targetWidth <= area.width
-          ? area.left + area.width - targetWidth
-          : area.left;
-      final maxTop = targetHeight <= area.height
-          ? area.top + area.height - targetHeight
-          : area.top;
-      return WindowRectBounds(
-        left: saved.left.clamp(area.left, maxLeft),
-        top: saved.top.clamp(area.top, maxTop),
-        width: targetWidth,
-        height: targetHeight,
-        maximized: saved.maximized,
-      );
+    final areaBottom = area.top + area.height;
+    final left = saved.left > area.left ? saved.left : area.left;
+    final gripRight = right - 144 < areaRight ? right - 144 : areaRight;
+    if (saved.top < area.top || saved.top + 32 > areaBottom ||
+        gripRight - left < 96) {
+      continue;
+    }
+    final width = (right < areaRight ? right : areaRight) - left;
+    final height = (bottom < areaBottom ? bottom : areaBottom) - saved.top;
+    if (width * height > largestOverlap) {
+      largestOverlap = width * height;
+      target = area;
     }
   }
-  return null;
+  if (target == null) return null;
+  final minimum = computeClampedMinWindowSize(
+    targetMinWidthPx: liftMinWidth ?? minWidth,
+    targetMinHeightPx: liftMinHeight ?? minHeight,
+    workArea: target,
+  );
+  final width = saved.width.clamp(minimum.width, target.width);
+  final height = saved.height.clamp(minimum.height, target.height);
+  return WindowRectBounds(
+    left: saved.left.clamp(target.left, target.left + target.width - width),
+    top: saved.top.clamp(target.top, target.top + target.height - height),
+    width: width,
+    height: height,
+    maximized: saved.maximized,
+  );
 }
 
 /// Logical rectangle in Flutter logical pixels describing the video stage box.
