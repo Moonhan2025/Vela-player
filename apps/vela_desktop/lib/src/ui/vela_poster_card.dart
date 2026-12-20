@@ -8,6 +8,7 @@ import '../media/local_library/library_cover_resolver.dart';
 import 'appearance_tokens_ext.dart';
 import 'vela_micro_widgets.dart';
 import 'workspace/stream_cover_image.dart';
+import 'workspace/workspace_transition.dart';
 
 /// Reusable edge-to-edge vertical poster card shared across the home shelf and
 /// anime library poster wall.
@@ -248,125 +249,112 @@ class _VelaPosterCardState extends State<VelaPosterCard> {
     final topRightBadge = widget.topRightBadge;
 
     final home = widget.homeShelf;
-    final cover = AspectRatio(
-      key: _coverKey,
-      aspectRatio: home ? 3 / 4 : widget.posterAspectRatio,
-      child: Stack(
-        fit: StackFit.expand,
-        children: <Widget>[
-          _buildPosterVisual(),
-          if (widget.persistentBadgeText case final badge?
-              when badge.trim().isNotEmpty)
-            Positioned(
-              left: 8,
-              top: 8,
-              child: _buildCoverBadge(badge.trim()),
+    final motionDisabled = workspaceMotionDisabled(context);
+    final artwork = Stack(
+      fit: StackFit.expand,
+      children: <Widget>[
+        _buildPosterVisual(),
+        if (widget.persistentBadgeText case final badge?
+            when badge.trim().isNotEmpty)
+          Positioned(left: 8, top: 8, child: _buildCoverBadge(badge.trim())),
+        if (home && _showActions) ...[
+          Positioned(
+            left: 8,
+            right: 8,
+            top: widget.persistentBadgeText?.trim().isNotEmpty == true ? 34 : 8,
+            child: Wrap(
+              spacing: 6,
+              runSpacing: 4,
+              children: [
+                if (badgeText != null && badgeText.isNotEmpty)
+                  _buildCoverBadge(badgeText),
+                if (topRightBadge != null && topRightBadge.isNotEmpty)
+                  _buildCoverBadge(topRightBadge),
+              ],
             ),
-          if (home && _showActions) ...[
-            Positioned(
-              left: 8,
-              right: 8,
-              top: widget.persistentBadgeText?.trim().isNotEmpty == true
-                  ? 34
-                  : 8,
-              child: Wrap(
-                spacing: 6,
-                runSpacing: 4,
-                children: [
-                  if (badgeText != null && badgeText.isNotEmpty)
-                    _buildCoverBadge(badgeText),
-                  if (topRightBadge != null && topRightBadge.isNotEmpty)
-                    _buildCoverBadge(topRightBadge),
-                ],
+          ),
+        ],
+        if (!home && badgeText != null && badgeText.isNotEmpty)
+          Positioned(top: 8, left: 8, child: _buildCoverBadge(badgeText)),
+        if (!home &&
+            topRightBadge != null &&
+            topRightBadge.isNotEmpty &&
+            !(_showActions && widget.onDelete != null))
+          Positioned(top: 8, right: 8, child: _buildCoverBadge(topRightBadge)),
+        if (home && progress != null)
+          Positioned(
+            left: 0,
+            right: 0,
+            bottom: 0,
+            child: LinearProgressIndicator(
+              value: progress.clamp(0.0, 1.0),
+              minHeight: 4,
+              backgroundColor: Colors.white24,
+              valueColor: AlwaysStoppedAnimation<Color>(tokens.accentColor),
+            ),
+          ),
+        if (_showActions && widget.onDelete != null)
+          Positioned(
+            top: 8,
+            right: 8,
+            child: VelaFocusableButton(
+              label: '移除',
+              onActivate: widget.onDelete,
+              child: GestureDetector(
+                excludeFromSemantics: true,
+                behavior: HitTestBehavior.opaque,
+                onTap: widget.onDelete,
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: const Color(0x9E0D0F14),
+                    borderRadius: VelaVisualTokensFlutterX.controlRadius,
+                    border: Border.all(color: const Color(0x2EFFFFFF)),
+                  ),
+                  child: const Padding(
+                    padding: EdgeInsets.all(5),
+                    child: Icon(
+                      Icons.close_rounded,
+                      size: 14,
+                      color: Colors.white70,
+                    ),
+                  ),
+                ),
               ),
             ),
-          ],
-          if (!home && badgeText != null && badgeText.isNotEmpty)
-            Positioned(top: 8, left: 8, child: _buildCoverBadge(badgeText)),
-          if (!home && topRightBadge != null && topRightBadge.isNotEmpty &&
-              !(_showActions && widget.onDelete != null))
-            Positioned(top: 8, right: 8, child: _buildCoverBadge(topRightBadge)),
-          if (home && progress != null)
-            Positioned(
-              left: 0,
-              right: 0,
-              bottom: 0,
-              child: LinearProgressIndicator(
-                value: progress.clamp(0.0, 1.0),
-                minHeight: 4,
-                backgroundColor: Colors.white24,
-                valueColor: AlwaysStoppedAnimation<Color>(tokens.accentColor),
-              ),
-            ),
-          if (_showActions && widget.onDelete != null)
-            Positioned(
-              top: 8,
-              right: 8,
-              child: VelaFocusableButton(
-                label: '移除',
-                onActivate: widget.onDelete,
+          ),
+        if (!home && _showActions && widget.onMorePressed != null)
+          Positioned(
+            bottom: 8,
+            right: 8,
+            child: VelaFocusableButton(
+              onActivate: widget.onMorePressed,
+              label: '更多操作',
+              child: MouseRegion(
+                cursor: SystemMouseCursors.click,
                 child: GestureDetector(
                   excludeFromSemantics: true,
                   behavior: HitTestBehavior.opaque,
-                  onTap: widget.onDelete,
+                  onTap: widget.onMorePressed,
                   child: DecoratedBox(
                     decoration: BoxDecoration(
-                      color: const Color(0x9E0D0F14),
-                      borderRadius:
-                          VelaVisualTokensFlutterX.controlRadius,
-                      border: Border.all(
-                        color: const Color(0x2EFFFFFF),
-                      ),
+                      color: const Color(0xC20D0F14),
+                      borderRadius: VelaVisualTokensFlutterX.controlRadius,
+                      border: Border.all(color: const Color(0x38FFFFFF)),
                     ),
                     child: const Padding(
                       padding: EdgeInsets.all(5),
                       child: Icon(
-                        Icons.close_rounded,
-                        size: 14,
-                        color: Colors.white70,
+                        Icons.more_horiz_rounded,
+                        size: 16,
+                        color: Colors.white,
                       ),
                     ),
                   ),
                 ),
               ),
             ),
-          if (!home && _showActions && widget.onMorePressed != null)
-            Positioned(
-              bottom: 8,
-              right: 8,
-              child: VelaFocusableButton(
-                onActivate: widget.onMorePressed,
-                label: '更多操作',
-                child: MouseRegion(
-                  cursor: SystemMouseCursors.click,
-                  child: GestureDetector(
-                    excludeFromSemantics: true,
-                    behavior: HitTestBehavior.opaque,
-                    onTap: widget.onMorePressed,
-                    child: DecoratedBox(
-                      decoration: BoxDecoration(
-                        color: const Color(0xC20D0F14),
-                        borderRadius:
-                            VelaVisualTokensFlutterX.controlRadius,
-                        border: Border.all(
-                          color: const Color(0x38FFFFFF),
-                        ),
-                      ),
-                      child: const Padding(
-                        padding: EdgeInsets.all(5),
-                        child: Icon(
-                          Icons.more_horiz_rounded,
-                          size: 16,
-                          color: Colors.white,
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-        ],
-      ),
+          ),
+      ],
     );
 
     final caption = Padding(
@@ -407,9 +395,7 @@ class _VelaPosterCardState extends State<VelaPosterCard> {
                 value: progress.clamp(0.0, 1.0),
                 minHeight: 3,
                 backgroundColor: Colors.white12,
-                valueColor: AlwaysStoppedAnimation<Color>(
-                  tokens.accentColor,
-                ),
+                valueColor: AlwaysStoppedAnimation<Color>(tokens.accentColor),
               ),
             ),
           ],
@@ -418,9 +404,21 @@ class _VelaPosterCardState extends State<VelaPosterCard> {
     );
 
     Widget frame(Widget child) => AnimatedContainer(
-      duration: tokens.effectiveDuration(const Duration(milliseconds: 140)),
+      duration: motionDisabled
+          ? Duration.zero
+          : const Duration(milliseconds: 140),
+      curve: Curves.easeOutCubic,
+      transform: Matrix4.translationValues(
+        0,
+        _hovered && !motionDisabled ? -2 : 0,
+        0,
+      ),
       decoration: BoxDecoration(
-        color: home ? null : _hovered ? const Color(0xFF1B1F2A) : tokens.surfaceColor,
+        color: home
+            ? null
+            : _hovered
+            ? const Color(0xFF1B1F2A)
+            : tokens.surfaceColor,
         borderRadius: _cardRadius,
       ),
       foregroundDecoration: BoxDecoration(
@@ -428,16 +426,23 @@ class _VelaPosterCardState extends State<VelaPosterCard> {
         border: Border.all(
           color: _hovered
               ? tokens.accentColor.withAlpha(0x88)
-              : home ? Colors.transparent : tokens.hairlineBorderColor,
+              : home
+              ? Colors.transparent
+              : tokens.hairlineBorderColor,
         ),
       ),
       child: ClipRRect(borderRadius: _cardRadius, child: child),
     );
 
+    final cover = AspectRatio(
+      key: _coverKey,
+      aspectRatio: home ? 3 / 4 : widget.posterAspectRatio,
+      child: home ? frame(artwork) : artwork,
+    );
     final content = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
-      children: [home ? frame(cover) : cover, caption],
+      children: [cover, caption],
     );
     return MouseRegion(
       cursor: SystemMouseCursors.click,

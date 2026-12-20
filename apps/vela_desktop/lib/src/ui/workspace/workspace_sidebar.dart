@@ -6,6 +6,7 @@ import '../appearance_tokens_ext.dart';
 import '../vela_brand_mark.dart';
 import '../vela_micro_widgets.dart';
 import 'workspace_models.dart';
+import 'workspace_transition.dart';
 
 /// Frameless 68px narrow left sidebar navigation rail (default layout in v1.2.0).
 ///
@@ -85,10 +86,7 @@ class WorkspaceSidebar extends StatelessWidget {
               child: Center(
                 child: Opacity(
                   opacity: hideBrand ? 0 : 1,
-                  child: VelaBrandMark(
-                    key: brandTarget,
-                    size: 28,
-                  ),
+                  child: VelaBrandMark(key: brandTarget, size: 28),
                 ),
               ),
             ),
@@ -110,28 +108,52 @@ class WorkspaceSidebar extends StatelessWidget {
           Expanded(
             child: SingleChildScrollView(
               physics: const ClampingScrollPhysics(),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: <Widget>[
-                  for (final item in _navItems)
-                    Padding(
+              child: Stack(
+                children: [
+                  Positioned.fill(
+                    child: WorkspacePill(
+                      vertical: true,
+                      count: _navItems.length,
+                      index: _navItems.indexWhere(
+                        (item) => item.tab == activeTab,
+                      ),
                       padding: const EdgeInsets.symmetric(
                         horizontal: 8,
                         vertical: 3,
                       ),
-                      child: _SidebarNavItem(
-                        key: ValueKey<String>(
-                          'workspace-sidebar-tab-${item.tab.name}',
+                      decoration: BoxDecoration(
+                        color: tokens.accentColor.withValues(alpha: .16),
+                        borderRadius: VelaVisualTokensFlutterX.cardRadius,
+                        border: Border.all(
+                          color: tokens.accentColor.withValues(alpha: .34),
                         ),
-                        tab: item.tab,
-                        icon: activeTab == item.tab
-                            ? item.activeIcon
-                            : item.icon,
-                        active: activeTab == item.tab,
-                        tokens: tokens,
-                        onTap: () => onTabSelected(item.tab),
                       ),
                     ),
+                  ),
+                  Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      for (final item in _navItems)
+                        Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 3,
+                          ),
+                          child: _SidebarNavItem(
+                            key: ValueKey<String>(
+                              'workspace-sidebar-tab-${item.tab.name}',
+                            ),
+                            tab: item.tab,
+                            icon: activeTab == item.tab
+                                ? item.activeIcon
+                                : item.icon,
+                            active: activeTab == item.tab,
+                            tokens: tokens,
+                            onTap: () => onTabSelected(item.tab),
+                          ),
+                        ),
+                    ],
+                  ),
                 ],
               ),
             ),
@@ -260,7 +282,7 @@ class _SidebarNavItemState extends State<_SidebarNavItem> {
     final active = widget.active;
     final tokens = widget.tokens;
     final bgColor = active
-        ? tokens.accentColor.withValues(alpha: 0.16)
+        ? Colors.transparent
         : (_hovered
               ? Colors.white.withValues(alpha: 0.06)
               : Colors.transparent);
@@ -280,20 +302,15 @@ class _SidebarNavItemState extends State<_SidebarNavItem> {
           behavior: HitTestBehavior.opaque,
           onTap: widget.onTap,
           child: AnimatedContainer(
-            duration: tokens.effectiveDuration(
-              const Duration(milliseconds: 140),
-            ),
+            duration: workspaceMotionDisabled(context)
+                ? Duration.zero
+                : tokens.effectiveDuration(const Duration(milliseconds: 140)),
             curve: Curves.easeOutCubic,
             width: 52,
             padding: const EdgeInsets.symmetric(vertical: 8),
             decoration: BoxDecoration(
               color: bgColor,
               borderRadius: VelaVisualTokensFlutterX.cardRadius,
-              border: active
-                  ? Border.all(
-                      color: tokens.accentColor.withValues(alpha: 0.34),
-                    )
-                  : null,
             ),
             child: Column(
               mainAxisSize: MainAxisSize.min,

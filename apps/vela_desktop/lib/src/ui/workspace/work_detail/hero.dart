@@ -676,14 +676,10 @@ abstract class WorkHeroState extends WorkControlsState {
                   child: SizedBox(
                     width: 256,
                     height: 58,
-                    child: CustomPaint(
-                      key: const ValueKey<String>(
-                        'work-detail-rating-histogram',
-                      ),
-                      painter: RatingDistributionPainter(
-                        counts: rating.counts,
-                        barColor: tokens.accentColor,
-                      ),
+                    child: RatingHistogram(
+                      workId: widget.model.workId,
+                      counts: rating.counts,
+                      barColor: tokens.accentColor,
                     ),
                   ),
                 ),

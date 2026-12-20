@@ -2,6 +2,7 @@
 import 'package:flutter/material.dart';
 import 'package:vela_core/vela_core.dart';
 
+import '../workspace_transition.dart';
 import '../../appearance_tokens_ext.dart';
 import '../../vela_micro_widgets.dart';
 import '../../../media/local_library/library_cover_resolver.dart';
@@ -121,9 +122,9 @@ class _SubjectCardState extends State<SubjectCard> {
     final favoriteButton = onToggleFavorite == null
         ? null
         : AnimatedOpacity(
-            duration: tokens.effectiveDuration(
-              const Duration(milliseconds: 140),
-            ),
+            duration: workspaceMotionDisabled(context)
+                ? Duration.zero
+                : const Duration(milliseconds: 140),
             opacity: isFavorite || _hovered ? 1.0 : 0.0,
             alwaysIncludeSemantics: true,
             child: VelaFocusableButton(
@@ -175,8 +176,14 @@ class _SubjectCardState extends State<SubjectCard> {
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
           AnimatedContainer(
-            duration: tokens.effectiveDuration(
-              const Duration(milliseconds: 140),
+            duration: workspaceMotionDisabled(context)
+                ? Duration.zero
+                : const Duration(milliseconds: 140),
+            curve: Curves.easeOutCubic,
+            transform: Matrix4.translationValues(
+              0,
+              _hovered && !workspaceMotionDisabled(context) ? -2 : 0,
+              0,
             ),
             decoration: BoxDecoration(
               borderRadius: posterRadius,
@@ -475,7 +482,15 @@ class _CalendarHorizontalCardState extends State<CalendarHorizontalCard> {
         behavior: HitTestBehavior.opaque,
         onTap: widget.onOpen,
         child: AnimatedContainer(
-          duration: tokens.effectiveDuration(const Duration(milliseconds: 140)),
+          duration: workspaceMotionDisabled(context)
+              ? Duration.zero
+              : const Duration(milliseconds: 140),
+          curve: Curves.easeOutCubic,
+          transform: Matrix4.translationValues(
+            0,
+            _hovered && !workspaceMotionDisabled(context) ? -2 : 0,
+            0,
+          ),
           height: 132,
           padding: const EdgeInsets.all(10),
           decoration: BoxDecoration(

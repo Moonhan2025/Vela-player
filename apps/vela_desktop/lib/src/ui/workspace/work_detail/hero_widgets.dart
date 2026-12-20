@@ -9,6 +9,7 @@ import 'package:flutter/material.dart';
 import '../../../media/local_library/library_cover_resolver.dart';
 import '../../../media/stream_cover_cache.dart';
 import '../../appearance_tokens_ext.dart';
+import '../workspace_transition.dart';
 
 class CollectionStatCell extends StatelessWidget {
   const CollectionStatCell({
@@ -168,11 +169,49 @@ class _AtmosphericBackdropState extends State<AtmosphericBackdrop> {
   }
 }
 
+class RatingHistogram extends StatelessWidget {
+  const RatingHistogram({
+    super.key,
+    required this.workId,
+    required this.counts,
+    required this.barColor,
+  });
+  final String workId;
+  final Map<int, int> counts;
+  final Color barColor;
+
+  @override
+  Widget build(BuildContext context) {
+    final disabled = workspaceMotionDisabled(context);
+    return TweenAnimationBuilder<double>(
+      key: ValueKey((workId, disabled)),
+      duration: disabled ? Duration.zero : const Duration(milliseconds: 360),
+      tween: Tween(begin: disabled ? 1 : 0, end: 1),
+      builder: (context, progress, _) => CustomPaint(
+        key: const ValueKey<String>('work-detail-rating-histogram'),
+        painter: RatingDistributionPainter(
+          counts: counts,
+          barColor: barColor,
+          progress: progress,
+        ),
+      ),
+    );
+  }
+}
+
 class RatingDistributionPainter extends CustomPainter {
   const RatingDistributionPainter({
     required this.counts,
     required this.barColor,
+    this.progress = 1,
   });
+  final double progress;
+
+  double growth(int index) => Interval(
+    index * .04,
+    .64 + index * .04,
+    curve: Curves.easeOutCubic,
+  ).transform(progress);
 
   final Map<int, int> counts;
   final Color barColor;
@@ -202,7 +241,9 @@ class RatingDistributionPainter extends CustomPainter {
       final count = counts[i] ?? 0;
       final ratio = count / maxCount;
       final isPeak = count == maxCount && count > 0;
-      final barHeight = count > 0 ? math.max(3.5, chartHeight * ratio) : 2.5;
+      final barHeight =
+          (count > 0 ? math.max(3.5, chartHeight * ratio) : 2.5) *
+          growth(index);
 
       final fillPaint = Paint()
         ..color = isPeak
@@ -241,7 +282,9 @@ class RatingDistributionPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant RatingDistributionPainter oldDelegate) =>
-      oldDelegate.barColor != barColor || oldDelegate.counts != counts;
+      oldDelegate.progress != progress ||
+      oldDelegate.barColor != barColor ||
+      oldDelegate.counts != counts;
 }
 
 class WorkTag extends StatelessWidget {

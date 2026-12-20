@@ -132,10 +132,11 @@ void main() {
     double opacity() => tester.widget<Opacity>(
       find.ancestor(of: pane, matching: find.byType(Opacity)).first,
     ).opacity;
-    expect(opacity(), 0);
+    // Reduced motion cuts directly to the selected pane.
+    expect(opacity(), 1);
     await tester.pump(const Duration(milliseconds: 40));
     expect(tester.getTopLeft(pane), origin);
-    expect(opacity(), inExclusiveRange(0, 1));
+    expect(opacity(), 1);
     await tester.pump(const Duration(milliseconds: 40));
     expect(tester.getTopLeft(pane), origin);
     expect(opacity(), 1);

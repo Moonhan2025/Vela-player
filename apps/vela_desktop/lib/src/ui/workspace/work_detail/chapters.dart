@@ -4,6 +4,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:vela_core/vela_core.dart';
 
+import '../workspace_transition.dart';
 import '../../../app/stream_session_binding.dart';
 import '../stream_cover_image.dart';
 import '../../appearance_tokens_ext.dart';
@@ -14,6 +15,15 @@ import 'hero_widgets.dart';
 import 'models.dart';
 
 abstract class WorkChaptersState extends WorkHeroState {
+  // The adjacent phase label conveys status. This static arc is decorative.
+  Widget _phaseMark(VelaVisualTokens tokens) => ExcludeSemantics(
+    child: CircularProgressIndicator(
+      value: .75,
+      strokeWidth: 1.8,
+      color: tokens.accentColor,
+    ),
+  );
+
   Widget buildSeasonSection(
     VelaVisualTokens tokens,
     WorkDetailViewModel model,
@@ -142,7 +152,16 @@ abstract class WorkChaptersState extends WorkHeroState {
           onSecondaryTapUp: (_) => unawaited(openSourcePicker(chapter)),
           child: AspectRatio(
             aspectRatio: 16 / 9,
-            child: Container(
+            child: AnimatedContainer(
+              duration: workspaceMotionDisabled(context)
+                  ? Duration.zero
+                  : const Duration(milliseconds: 140),
+              curve: Curves.easeOutCubic,
+              transform: Matrix4.translationValues(
+                0,
+                isHovered && !workspaceMotionDisabled(context) ? -2 : 0,
+                0,
+              ),
               decoration: BoxDecoration(
                 color: tokens.insetSurfaceColor,
                 borderRadius: VelaVisualTokensFlutterX.cardRadius,
@@ -152,7 +171,7 @@ abstract class WorkChaptersState extends WorkHeroState {
                       : (selected
                             ? tokens.accentColor.withValues(alpha: 0.72)
                             : (isHovered
-                                  ? Colors.white.withValues(alpha: 0.24)
+                                  ? tokens.accentColor.withValues(alpha: 0.48)
                                   : tokens.hairlineBorderColor)),
                   width: isLoadingPhase || selected ? 1.4 : 1.0,
                 ),
@@ -230,9 +249,9 @@ abstract class WorkChaptersState extends WorkHeroState {
                             ),
                           ),
                         AnimatedOpacity(
-                          duration: tokens.effectiveDuration(
-                            const Duration(milliseconds: 120),
-                          ),
+                          duration: workspaceMotionDisabled(context)
+                              ? Duration.zero
+                              : const Duration(milliseconds: 140),
                           opacity: isHovered ? 1.0 : 0.0,
                           alwaysIncludeSemantics: true,
                           child: IgnorePointer(
@@ -339,12 +358,7 @@ abstract class WorkChaptersState extends WorkHeroState {
                               SizedBox(
                                 width: 12,
                                 height: 12,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 1.8,
-                                  valueColor: AlwaysStoppedAnimation<Color>(
-                                    tokens.accentColor,
-                                  ),
-                                ),
+                                child: _phaseMark(tokens),
                               ),
                               const SizedBox(width: 6),
                               Expanded(
@@ -505,12 +519,7 @@ abstract class WorkChaptersState extends WorkHeroState {
                     SizedBox(
                       width: 12,
                       height: 12,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 1.8,
-                        valueColor: AlwaysStoppedAnimation<Color>(
-                          tokens.accentColor,
-                        ),
-                      ),
+                      child: _phaseMark(tokens),
                     ),
                     const SizedBox(width: 6),
                     Expanded(
@@ -669,12 +678,7 @@ abstract class WorkChaptersState extends WorkHeroState {
                             SizedBox(
                               width: 12,
                               height: 12,
-                              child: CircularProgressIndicator(
-                                strokeWidth: 1.8,
-                                valueColor: AlwaysStoppedAnimation<Color>(
-                                  tokens.accentColor,
-                                ),
-                              ),
+                              child: _phaseMark(tokens),
                             ),
                             const SizedBox(width: 6),
                             Text(

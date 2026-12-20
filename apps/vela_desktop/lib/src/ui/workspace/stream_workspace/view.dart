@@ -4,6 +4,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart' show ValueListenable;
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:vela_core/vela_core.dart';
 
 import '../../../app/stream_session_binding.dart';
@@ -21,6 +22,7 @@ import '../stream_rule_binding.dart';
 import '../stream_rule_diagnostic.dart';
 import '../series_guide_binding.dart';
 import '../work_detail_view.dart';
+import '../workspace_transition.dart';
 
 import 'navigation.dart';
 import 'session.dart';
@@ -383,15 +385,18 @@ class _StreamWorkspaceState extends StreamNavigationState {
               bottom: BorderSide(color: tokens.hairlineBorderColor),
             ),
           ),
-          child: Wrap(
-            spacing: 8,
-            runSpacing: 8,
+          child: SourceTabStrip(
+            index: sourcesTab.index,
             children: <Widget>[
               for (final tab in SourcesTab.values)
                 ChoiceChip(
                   key: ValueKey<String>('stream-sources-tab-${tab.name}'),
                   label: Text(_sourcesTabLabel(tab)),
                   selected: sourcesTab == tab,
+                  chipAnimationStyle: ChipAnimationStyle(
+                    selectAnimation: AnimationStyle.noAnimation,
+                    avatarDrawerAnimation: AnimationStyle.noAnimation,
+                  ),
                   onSelected: (_) {
                     if (sourcesTab == tab) return;
                     setState(() {
@@ -404,58 +409,65 @@ class _StreamWorkspaceState extends StreamNavigationState {
           ),
         ),
         Expanded(
-          child: sourcesTab == SourcesTab.local
-              ? KeyedSubtree(
-                  key: ValueKey<String>('stream-rules-rev-$rulesViewRevision'),
-                  child: StreamRuleBindingView(
-                    key: const ValueKey<String>('stream-workspace-rules'),
-                    readSnapshot: readRuleSnapshotString,
-                    writeSnapshot: writeRuleSnapshotString,
-                    onPickJsonFiles: widget.pickRuleJsonFiles,
-                    onEnabledSourcesChanged: (_) =>
-                        unawaited(refreshConfiguredSources()),
-                    onImportResult: (saved) {
-                      if (saved) {
-                        unawaited(refreshConfiguredSources());
-                      }
-                    },
-                    onRunRuleDiagnostic: _runRuleDiagnostic,
-                    clock: widget.clock,
+          child: WorkspaceEntrance(
+            identity: sourcesTab,
+            child: sourcesTab == SourcesTab.local
+                ? KeyedSubtree(
+                    key: ValueKey<String>(
+                      'stream-rules-rev-$rulesViewRevision',
+                    ),
+                    child: StreamRuleBindingView(
+                      key: const ValueKey<String>('stream-workspace-rules'),
+                      readSnapshot: readRuleSnapshotString,
+                      writeSnapshot: writeRuleSnapshotString,
+                      onPickJsonFiles: widget.pickRuleJsonFiles,
+                      onEnabledSourcesChanged: (_) =>
+                          unawaited(refreshConfiguredSources()),
+                      onImportResult: (saved) {
+                        if (saved) {
+                          unawaited(refreshConfiguredSources());
+                        }
+                      },
+                      onRunRuleDiagnostic: _runRuleDiagnostic,
+                      clock: widget.clock,
+                    ),
+                  )
+                : KeyedSubtree(
+                    key: ValueKey<String>(
+                      'stream-repository-${sourcesTab.name}-$repositoryViewRevision',
+                    ),
+                    child: StreamRepositoryBindingView(
+                      key: const ValueKey<String>(
+                        'stream-workspace-repository',
+                      ),
+                      repositoryResolver: resolveRepo,
+                      repositoryFetcher: widget.repositoryFetcher,
+                      repositoryCapabilities: widget.repositoryCapabilities,
+                      pickDirectRuleFiles: widget.pickRuleJsonFiles == null
+                          ? null
+                          : () async {
+                              final payloads = await widget.pickRuleJsonFiles!
+                                  .call();
+                              return payloads
+                                  ?.map(normalizeDirectRuleText)
+                                  .toList(growable: false);
+                            },
+                      pasteDirectRuleText: widget.pasteDirectRuleText == null
+                          ? null
+                          : () async {
+                              final text = await widget.pasteDirectRuleText!
+                                  .call();
+                              return text == null
+                                  ? null
+                                  : normalizeDirectRuleText(text);
+                            },
+                      shareEntry: widget.shareEntry,
+                      onContinueOriginalIntent: onRepositoryContinueIntent,
+                      clock: widget.clock,
+                      initialTab: _repositoryTabFor(sourcesTab),
+                    ),
                   ),
-                )
-              : KeyedSubtree(
-                  key: ValueKey<String>(
-                    'stream-repository-${sourcesTab.name}-$repositoryViewRevision',
-                  ),
-                  child: StreamRepositoryBindingView(
-                    key: const ValueKey<String>('stream-workspace-repository'),
-                    repositoryResolver: resolveRepo,
-                    repositoryFetcher: widget.repositoryFetcher,
-                    repositoryCapabilities: widget.repositoryCapabilities,
-                    pickDirectRuleFiles: widget.pickRuleJsonFiles == null
-                        ? null
-                        : () async {
-                            final payloads = await widget.pickRuleJsonFiles!
-                                .call();
-                            return payloads
-                                ?.map(normalizeDirectRuleText)
-                                .toList(growable: false);
-                          },
-                    pasteDirectRuleText: widget.pasteDirectRuleText == null
-                        ? null
-                        : () async {
-                            final text = await widget.pasteDirectRuleText!
-                                .call();
-                            return text == null
-                                ? null
-                                : normalizeDirectRuleText(text);
-                          },
-                    shareEntry: widget.shareEntry,
-                    onContinueOriginalIntent: onRepositoryContinueIntent,
-                    clock: widget.clock,
-                    initialTab: _repositoryTabFor(sourcesTab),
-                  ),
-                ),
+          ),
         ),
       ],
     );
@@ -476,28 +488,31 @@ class _StreamWorkspaceState extends StreamNavigationState {
               offstage: pane != StreamPane.discovery,
               child: TickerMode(
                 enabled: pane == StreamPane.discovery,
-                child: Padding(
-                  padding: EdgeInsets.only(top: widget.topSafeInset),
-                  child: StreamDiscoveryView(
-                    key: const ValueKey<String>('stream-discovery-view'),
-                    onOpenSubject: openSubject,
-                    onManageSources:
-                        widget.onOpenOnlineSources ??
-                        () => openRules(
-                          returnTo: StreamPane.discovery,
-                          tab: SourcesTab.discover,
-                        ),
-                    onBack: widget.embedded ? null : widget.onClose,
-                    loadCurrentSeason: loadCurrentSeason,
-                    loadCalendar: loadCalendar,
-                    loadPopular: loadPopular,
-                    loadFavorites: loadFavorites,
-                    loadSearch: loadSearch,
-                    favoriteIds: favoriteIds,
-                    onToggleFavorite: onDiscoveryToggleFavorite,
-                    hasConfiguredSources: hasConfiguredSources,
-                    initialSection: widget.initialDiscoverySection,
-                    initialSearchQuery: widget.initialSearchQuery,
+                child: WorkspaceEntrance(
+                  identity: StreamPane.discovery,
+                  child: Padding(
+                    padding: EdgeInsets.only(top: widget.topSafeInset),
+                    child: StreamDiscoveryView(
+                      key: const ValueKey<String>('stream-discovery-view'),
+                      onOpenSubject: openSubject,
+                      onManageSources:
+                          widget.onOpenOnlineSources ??
+                          () => openRules(
+                            returnTo: StreamPane.discovery,
+                            tab: SourcesTab.discover,
+                          ),
+                      onBack: widget.embedded ? null : widget.onClose,
+                      loadCurrentSeason: loadCurrentSeason,
+                      loadCalendar: loadCalendar,
+                      loadPopular: loadPopular,
+                      loadFavorites: loadFavorites,
+                      loadSearch: loadSearch,
+                      favoriteIds: favoriteIds,
+                      onToggleFavorite: onDiscoveryToggleFavorite,
+                      hasConfiguredSources: hasConfiguredSources,
+                      initialSection: widget.initialDiscoverySection,
+                      initialSearchQuery: widget.initialSearchQuery,
+                    ),
                   ),
                 ),
               ),
@@ -507,7 +522,10 @@ class _StreamWorkspaceState extends StreamNavigationState {
               offstage: pane != StreamPane.work,
               child: TickerMode(
                 enabled: pane == StreamPane.work,
-                child: _buildWorkPane(),
+                child: WorkspaceEntrance(
+                  identity: workModel!.workId,
+                  child: _buildWorkPane(),
+                ),
               ),
             ),
           if (rulesBuilt)
@@ -515,9 +533,12 @@ class _StreamWorkspaceState extends StreamNavigationState {
               offstage: pane != StreamPane.rules,
               child: TickerMode(
                 enabled: pane == StreamPane.rules,
-                child: Padding(
-                  padding: EdgeInsets.only(top: widget.topSafeInset),
-                  child: _buildRulesPane(),
+                child: WorkspaceEntrance(
+                  identity: StreamPane.rules,
+                  child: Padding(
+                    padding: EdgeInsets.only(top: widget.topSafeInset),
+                    child: _buildRulesPane(),
+                  ),
                 ),
               ),
             ),
@@ -625,6 +646,83 @@ class _StreamPaneHeader extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+/// Keep chip widths and wrapping under text scaling. Paint the moving accent
+/// from the actual chip bounds, without measuring in a post-frame callback.
+class SourceTabStrip extends StatelessWidget {
+  const SourceTabStrip({
+    super.key,
+    required this.index,
+    required this.children,
+  });
+  final int index;
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) {
+    final disabled = workspaceMotionDisabled(context);
+    final color = VelaAppearanceScope.of(context).accentColor;
+    return TweenAnimationBuilder<double>(
+      key: ValueKey(disabled),
+      tween: Tween(end: index.toDouble()),
+      curve: Curves.easeOutCubic,
+      duration: disabled ? Duration.zero : const Duration(milliseconds: 180),
+      child: Wrap(spacing: 8, runSpacing: 8, children: children),
+      builder: (context, position, child) =>
+          _SourceIndicator(position, color, child!),
+    );
+  }
+}
+
+class _SourceIndicator extends SingleChildRenderObjectWidget {
+  const _SourceIndicator(this.position, this.color, Widget child)
+    : super(child: child);
+  final double position;
+  final Color color;
+
+  @override
+  RenderProxyBox createRenderObject(BuildContext context) =>
+      _SourcePaint(position, color);
+
+  @override
+  void updateRenderObject(BuildContext context, _SourcePaint renderObject) {
+    renderObject
+      ..position = position
+      ..color = color
+      ..markNeedsPaint();
+  }
+}
+
+class _SourcePaint extends RenderProxyBox {
+  _SourcePaint(this.position, this.color);
+  double position;
+  Color color;
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    super.paint(context, offset);
+    final wrap = child! as RenderWrap;
+    final items = wrap.getChildrenAsList();
+    Rect bounds(int index) {
+      final item = items[index];
+      final origin = (item.parentData! as BoxParentData).offset;
+      return (offset + origin) & item.size;
+    }
+
+    final rect = Rect.lerp(
+      bounds(position.floor()),
+      bounds(position.ceil()),
+      position % 1,
+    )!;
+    context.canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        Rect.fromLTWH(rect.left + 8, rect.bottom - 3, rect.width - 16, 3),
+        const Radius.circular(1.5),
+      ),
+      Paint()..color = color,
     );
   }
 }
