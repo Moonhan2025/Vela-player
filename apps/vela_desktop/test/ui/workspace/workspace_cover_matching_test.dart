@@ -19,6 +19,7 @@ import 'package:vela_desktop/src/media/bangumi_search_client.dart';
 import 'package:vela_desktop/src/media/local_file_media_source_provider.dart';
 import 'package:vela_desktop/src/media/local_library/local_library.dart';
 import 'package:vela_desktop/src/media/recent_thumb_cache.dart';
+import 'package:vela_desktop/src/media/remote/common/remote_credentials.dart';
 import 'package:vela_desktop/src/media/remote/emby/emby_media_source_adapter.dart';
 import 'package:vela_desktop/src/playback/thumbnail_preview_service.dart';
 import 'package:vela_desktop/src/storage/credentials/memory_credential_store.dart';
@@ -1274,14 +1275,19 @@ void main() {
         const ui.Color(0xFF5577FF),
       );
       final credStore = MemoryCredentialStore();
-      await credStore.write(
-        'cred-emby-ws',
-        utf8.encode(
-          jsonEncode(<String, Object?>{
-            'accessToken': secretToken,
-            'userId': 'u-42',
-          }),
-        ),
+      final endpoint = MediaSourceEndpoint(
+        endpointId: 'emby-ws',
+        kind: MediaSourceKind.privateCloud,
+        protocol: MediaSourceProtocol.emby,
+        displayName: 'Emby Server',
+        baseUri: Uri.parse('http://emby.local:8096'),
+        credentialRef: 'cred-emby-ws',
+      );
+      await writeEndpointCredential(
+        credStore,
+        endpoint.credentialRef!,
+        const RemoteCredentialPayload(accessToken: secretToken, userId: 'u-42'),
+        endpoint: endpoint,
       );
 
       final h = await createHarness(
@@ -1311,16 +1317,7 @@ void main() {
 
       final now = DateTime.utc(2026, 12, 10, 11);
       await h.repo.catalogTransaction((tx) async {
-        await tx.putEndpoint(
-          MediaSourceEndpoint(
-            endpointId: 'emby-ws',
-            kind: MediaSourceKind.privateCloud,
-            protocol: MediaSourceProtocol.emby,
-            displayName: 'Emby Server',
-            baseUri: Uri.parse('http://emby.local:8096'),
-            credentialRef: 'cred-emby-ws',
-          ),
-        );
+        await tx.putEndpoint(endpoint);
         await tx.putSeries(
           LibrarySeriesRecord(
             canonicalId: 'emby:emby-ws:series-1',

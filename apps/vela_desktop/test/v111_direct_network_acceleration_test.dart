@@ -314,6 +314,7 @@ void main() {
         addTearDown(() => dir.delete(recursive: true));
         final calls = <String>[];
         final cache = StreamCoverCache(
+          resolveHostForTesting: (_) async => [InternetAddress('8.8.8.8')],
           dataDir: VelaDataDir.resolve({'LOCALAPPDATA': dir.path}),
           clientFactory: () async => MockClient((r) async {
             calls.add(r.url.toString());

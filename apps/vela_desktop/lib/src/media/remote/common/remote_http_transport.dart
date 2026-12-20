@@ -43,7 +43,7 @@ final class RemoteHttpTransport {
     http.Client Function()? createClient,
     this.timeout = const Duration(seconds: 8),
     this.maxRedirects = 5,
-  }) : _createClient = createClient ?? VelaHttpClientFactory.create;
+  }) : _createClient = createClient ?? VelaHttpClientFactory.privateMedia;
 
   final http.Client Function() _createClient;
   final Duration timeout;

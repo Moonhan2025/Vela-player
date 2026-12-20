@@ -15,10 +15,15 @@ final class StreamAddressPolicy {
     this._allowTunFakeIp = false,
     this._useSystemProxy = false,
     this.useRepositoryProxy = false,
+    this.useGlobalRoute = false,
   });
 
   const StreamAddressPolicy.production()
     : this._(false, false, useRepositoryProxy: true);
+
+  /// Public artwork follows global settings, independently of rule routing.
+  const StreamAddressPolicy.artwork()
+    : this._(false, false, useSystemProxy: true, useGlobalRoute: true);
 
   const StreamAddressPolicy.desktop({
     bool allowTunFakeIp = true,
@@ -43,6 +48,7 @@ final class StreamAddressPolicy {
   /// Opt into the user's proxy for HTTPS no-redirect fetches only.
   /// Ordinary production playback keeps its direct-only policy.
   final bool useRepositoryProxy;
+  final bool useGlobalRoute;
 
   bool get isLoopbackTest => _loopbackTest;
   bool get allowsInsecureHttp => _loopbackTest && _allowInsecureHttp;

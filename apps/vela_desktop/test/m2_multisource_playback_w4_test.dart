@@ -1259,11 +1259,13 @@ void main() {
           credStore,
           'cred-dav-fail',
           RemoteCredentialPayload(username: username, password: secretPass),
+          endpoint: epFail,
         );
         await writeEndpointCredential(
           credStore,
           'cred-dav-ok',
           RemoteCredentialPayload(username: username, password: secretPass),
+          endpoint: epOk,
         );
         await _seedEndpoint(repo, epFail);
         await _seedEndpoint(repo, epOk);

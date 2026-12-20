@@ -515,6 +515,7 @@ void main() {
       const url = 'https://example.org/still.jpg';
       final requests = <Uri>[];
       final cache = StreamCoverCache.instance = StreamCoverCache(
+        resolveHostForTesting: (_) async => [InternetAddress('8.8.8.8')],
         dataDir: VelaDataDir.resolve({'LOCALAPPDATA': temp.path}),
         urlRewriter: (uri) => uri.replace(host: 'mirror.example.org'),
         clientFactory: () async => MockClient((request) async {

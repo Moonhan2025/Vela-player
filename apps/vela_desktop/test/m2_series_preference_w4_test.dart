@@ -728,7 +728,9 @@ void main() {
             password: sentinelSecret,
           ),
         );
-        expect(await creds.contains('cred-ep-w6'), isTrue);
+        final ref = (await controller.workspaceLibrary.listEndpoints()).single.credentialRef!;
+        expect(ref, isNot('cred-ep-w6'));
+        expect(await creds.contains(ref), isTrue);
 
         await controller.workspaceLibrary.setEndpointEnabled('ep-w6', false);
         final disabled = (await controller.workspaceLibrary.listEndpoints())
@@ -740,7 +742,7 @@ void main() {
           deleteCredential: true,
         );
         expect(await controller.workspaceLibrary.listEndpoints(), isEmpty);
-        expect(await creds.contains('cred-ep-w6'), isFalse);
+        expect(await creds.contains(ref), isFalse);
       },
     );
 

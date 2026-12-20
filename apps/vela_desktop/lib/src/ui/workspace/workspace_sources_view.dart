@@ -4,6 +4,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:vela_core/vela_core.dart';
 
+import '../../media/remote/common/remote_credentials.dart';
 import '../appearance_tokens_ext.dart';
 import '../control_center/control_center_widgets.dart';
 import '../vela_poster_card.dart';
@@ -181,6 +182,14 @@ class _WorkspaceSourcesViewState extends State<WorkspaceSourcesView> {
 
     final username = _usernameController.text.trim();
     final secret = _secretController.text;
+    final existing = widget.endpoints.where((model) =>
+        model.endpoint.endpointId == _editingEndpointId).firstOrNull?.endpoint;
+    if (_formProtocol.isNetwork && existing?.credentialRef != null &&
+        !matchesCredentialScope(existing!, _formProtocol, Uri.parse(location)) &&
+        secret.isEmpty) {
+      setState(() => _formError = '服务器或服务类型已更改，请重新输入凭据');
+      return;
+    }
     widget.onSaveEndpoint?.call(
       WorkspaceSourceDraft(
         endpointId: _editingEndpointId,
@@ -1041,7 +1050,7 @@ class _WorkspaceSourcesViewState extends State<WorkspaceSourcesView> {
                 ),
                 controller: _usernameController,
                 label: '用户名（可选）',
-                hintText: isEdit ? '留空保持原有设置' : '输入访问账号',
+                hintText: isEdit ? '同一服务器可留空保留原凭据' : '输入访问账号',
               ),
               const SizedBox(height: 12),
               _buildTextField(
@@ -1054,7 +1063,7 @@ class _WorkspaceSourcesViewState extends State<WorkspaceSourcesView> {
                     ? '密码 / 应用密钥'
                     : '密码 / API 令牌',
                 hintText: isEdit
-                    ? '已加密保存，留空则保持不变'
+                    ? '更换服务器、协议或端口需重新输入'
                     : '输入密码或令牌（仅安全存储，不明文回显）',
                 obscureText: true,
               ),

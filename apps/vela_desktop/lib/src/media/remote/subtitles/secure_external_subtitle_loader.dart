@@ -20,7 +20,7 @@ final class SecureExternalSubtitleLoader {
     VelaDataDir? dataDir,
     http.Client Function()? createClient,
   }) : _root = Directory(p.join((dataDir ?? VelaDataDir.current()).child('temp'), 'subtitles')),
-       _createClient = createClient ?? VelaHttpClientFactory.create {
+       _createClient = createClient ?? VelaHttpClientFactory.privateMedia {
     _startup = _sweep();
   }
 

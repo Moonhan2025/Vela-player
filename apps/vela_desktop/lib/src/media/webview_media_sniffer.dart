@@ -140,23 +140,21 @@ Map<String, String> safeWebViewResponseHeaders(Object? raw) {
   return Map<String, String>.unmodifiable(sanitized);
 }
 
+bool get _invalidCustomProxy {
+  final settings = VelaNetworkSettingsStore.instance.value;
+  return settings.streamRuleRoute == VelaProxyMode.custom &&
+      settings.safeCustomProxyUrl.isEmpty;
+}
+
+const _proxyMessage = 'WebView2 需要无认证的代理地址，请检查网络设置';
+
 Map<String, String> _proxyArguments() {
   final settings = VelaNetworkSettingsStore.instance.value;
-  final custom = settings.streamRuleRoute == VelaProxyMode.custom;
-  final uri = custom ? Uri.tryParse(settings.customProxyUrl.trim()) : null;
+  final safe = settings.safeCustomProxyUrl;
   return {
     'proxyMode': settings.streamRuleRoute.name,
-    if (custom)
-      'proxyUrl':
-          uri != null &&
-              const {'http', 'https'}.contains(uri.scheme) &&
-              uri.host.isNotEmpty &&
-              uri.userInfo.isEmpty &&
-              !uri.hasQuery &&
-              !uri.hasFragment &&
-              (uri.path.isEmpty || uri.path == '/')
-          ? uri.origin
-          : '',
+    if (settings.streamRuleRoute == VelaProxyMode.custom && safe.isNotEmpty)
+      'proxyUrl': Uri.parse(safe).origin,
   };
 }
 
@@ -475,6 +473,12 @@ final class MethodChannelWebViewSniffer extends StreamWebViewSniffer {
     if (!_validSessionId(request.sessionId)) {
       return const WebViewSniffResult.error(errorCode: 'invalid_session');
     }
+    if (_invalidCustomProxy) {
+      return const WebViewSniffResult.error(
+        errorCode: 'invalid_proxy',
+        message: _proxyMessage,
+      );
+    }
     final sniffScheme = request.url.scheme.toLowerCase();
     if ((sniffScheme != 'http' && sniffScheme != 'https') ||
         request.url.host.isEmpty ||
@@ -608,6 +612,12 @@ final class MethodChannelWebViewSniffer extends StreamWebViewSniffer {
   Future<WebViewPageResult> capturePage(WebViewPageRequest request) async {
     if (!_validSessionId(request.sessionId)) {
       return const WebViewPageResult.error(errorCode: 'invalid_session');
+    }
+    if (_invalidCustomProxy) {
+      return const WebViewPageResult.error(
+        errorCode: 'invalid_proxy',
+        message: _proxyMessage,
+      );
     }
     final captureScheme = request.url.scheme.toLowerCase();
     if ((captureScheme != 'http' && captureScheme != 'https') ||

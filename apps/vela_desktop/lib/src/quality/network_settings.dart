@@ -57,6 +57,10 @@ final class VelaNetworkSettings {
       : proxyMode;
 
   final String customProxyUrl;
+  String get safeCustomProxyUrl =>
+      validateCustomProxyUrl(customProxyUrl) == null
+      ? customProxyUrl.trim()
+      : '';
 
   /// Empty string means the official [defaultBangumiBaseUrl].
   /// Non-empty values must be validated HTTPS public URLs.
@@ -117,7 +121,7 @@ final class VelaNetworkSettings {
   Map<String, Object?> toJson() => <String, Object?>{
     'streamRuleProxyMode': streamRuleProxyMode.name,
     'proxyMode': proxyMode.name,
-    'customProxyUrl': customProxyUrl,
+    'customProxyUrl': safeCustomProxyUrl,
     'bangumiBaseUrl': bangumiBaseUrl,
     'ruleRepositoryAcceleratorPrefix': ruleRepositoryAcceleratorPrefix,
     'bangumiImageFollowApi': bangumiImageFollowApi,
@@ -142,7 +146,11 @@ final class VelaNetworkSettings {
         .where((item) => item.name == rawMode)
         .firstOrNull;
     final rawCustomProxy = raw['customProxyUrl'];
-    final customProxy = rawCustomProxy is String ? rawCustomProxy.trim() : '';
+    final customProxy =
+        rawCustomProxy is String &&
+            validateCustomProxyUrl(rawCustomProxy) == null
+        ? rawCustomProxy.trim()
+        : '';
     final rawBangumi = raw['bangumiBaseUrl'];
     var bangumi = '';
     if (rawBangumi is String && rawBangumi.trim().isNotEmpty) {
@@ -189,6 +197,21 @@ final class VelaNetworkSettings {
     }
     if (!uri.hasAuthority || uri.host.trim().isEmpty) {
       return '代理地址缺少主机名';
+    }
+    if (uri.userInfo.isNotEmpty ||
+        trimmed.contains('@') ||
+        uri.host.contains('%')) {
+      return '自定义代理不支持账号密码，请使用无认证的代理地址';
+    }
+    if (uri.hasQuery ||
+        uri.hasFragment ||
+        (uri.path.isNotEmpty && uri.path != '/') ||
+        trimmed.contains(String.fromCharCode(92)) ||
+        !RegExp(
+          r'^https?://[^/?#]+/?$',
+          caseSensitive: false,
+        ).hasMatch(trimmed)) {
+      return '代理地址只能包含协议、主机和端口';
     }
     if (uri.hasPort && (uri.port <= 0 || uri.port > 65535)) {
       return '代理端口必须在 1 到 65535 之间';
@@ -347,6 +370,14 @@ final class VelaNetworkSettingsStore {
           _revision++;
           _notifier.value = loaded;
         }
+        // Keep custom mode to avoid silently selecting another route.
+        if (doc.containsKey('customProxyUrl') &&
+            doc['customProxyUrl'] != loaded.customProxyUrl) {
+          await _fileStore.write({
+            ...doc,
+            'customProxyUrl': loaded.customProxyUrl,
+          });
+        }
       }
     } catch (_) {
       // Corrupted network settings must never block startup.
@@ -384,6 +415,10 @@ final class VelaNetworkSettingsStore {
       next = next.copyWith(bangumiBaseUrl: '');
     }
     final normalizedProxy = next.customProxyUrl.trim();
+    if (normalizedProxy.isNotEmpty) {
+      final error = VelaNetworkSettings.validateCustomProxyUrl(normalizedProxy);
+      if (error != null) throw ArgumentError(error);
+    }
     if (normalizedProxy != next.customProxyUrl) {
       next = next.copyWith(customProxyUrl: normalizedProxy);
     }

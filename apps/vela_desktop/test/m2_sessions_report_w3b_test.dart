@@ -182,11 +182,13 @@ void main() {
         credStore,
         'vault:emby-rep',
         RemoteCredentialPayload(username: username, password: password),
+        endpoint: embyEp,
       );
       await writeEndpointCredential(
         credStore,
         'vault:jf-rep',
         RemoteCredentialPayload(username: username, password: password),
+        endpoint: jfEp,
       );
 
       final embyAdapter = EmbyMediaSourceAdapter(endpoint: embyEp, credentialStore: credStore);
@@ -276,6 +278,7 @@ void main() {
         credStore,
         'vault:emby-outbox',
         RemoteCredentialPayload(username: username, password: password),
+        endpoint: embyEp,
       );
       final reporter = SessionsPlaybackReporter(
         endpoint: embyEp,
@@ -384,6 +387,7 @@ void main() {
         credStore,
         'vault:emby-sentinel',
         RemoteCredentialPayload(accessToken: secretToken, userId: 'user-vela'),
+        endpoint: ep,
       );
       final reporter = SessionsPlaybackReporter(endpoint: ep, credentialStore: credStore);
       await nas.call({'action': 'set_fault', 'fault': 'auth_401', 'scope': 'emby'});

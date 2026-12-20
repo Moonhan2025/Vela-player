@@ -338,7 +338,7 @@ void main() {
       expect(result.status, StreamFetchStatus.blockedAddress);
     });
 
-    test('desktop transport routes through injected proxy without local target DNS', () async {
+    test('desktop transport routes through injected proxy with pinned target DNS', () async {
       final proxy = await _rawProxyServer();
       final proxyUri = Uri.parse('http://127.0.0.1:${proxy.server.port}');
       var dnsCalls = 0;
@@ -349,7 +349,7 @@ void main() {
         resolveProxyForTesting: () async => _resolvedProxy(proxyUri),
         resolveHostForTesting: (_) async {
           dnsCalls++;
-          return const <InternetAddress>[];
+          return [InternetAddress('8.8.8.8')];
         },
       );
       addTearDown(transport.close);
@@ -357,11 +357,11 @@ void main() {
         Uri.parse('https://example.com/index.json'),
       );
       expect(result.status, isNot(StreamFetchStatus.blockedAddress));
-      expect(dnsCalls, 0);
+      expect(dnsCalls, 1);
       expect(proxy.requests, isNotEmpty);
       expect(
         proxy.requests.first,
-        startsWith('CONNECT example.com:443 HTTP/1.1'),
+        startsWith('CONNECT 8.8.8.8:443 HTTP/1.1'),
       );
 
       final range = await transport.openRange(
@@ -370,7 +370,7 @@ void main() {
         end: 15,
       );
       expect(range.status, isNot(StreamFetchStatus.blockedAddress));
-      expect(dnsCalls, 0);
+      expect(dnsCalls, 2);
       expect(proxy.requests.length, greaterThanOrEqualTo(2));
     });
 
@@ -478,9 +478,8 @@ void main() {
       expect(defaultRequest.addressPolicy.allowTunFakeIp, isTrue);
       expect(defaultRequest.addressPolicy.useSystemProxy, isTrue);
 
-      final hits = <String>[];
       final proxy = await _rawProxyServer();
-      final baseUrl = 'https://fakeip.example';
+      final baseUrl = 'https://unresolvable.invalid';
       final payload = <String, Object?>{
         'name': 'Proxy Policy Rule',
         'version': '1',
@@ -517,12 +516,8 @@ void main() {
         ),
       );
       expect(result.opened, isFalse);
-      expect(proxy.requests, isNotEmpty);
-      expect(
-        proxy.requests.first,
-        startsWith('CONNECT fakeip.example:443 HTTP/1.1'),
-      );
-      expect(hits, isEmpty);
+      // An unresolvable rule origin cannot be delegated to the proxy.
+      expect(proxy.requests, isEmpty);
     });
   });
 
@@ -538,7 +533,7 @@ void main() {
           Uri.parse('http://127.0.0.1:${proxy.server.port}'),
         ),
         resolveHostForTesting: (_) async {
-          throw StateError('proxy path must not resolve target DNS');
+          return [InternetAddress('8.8.4.4')];
         },
       );
       addTearDown(transport.close);
@@ -556,9 +551,10 @@ void main() {
       expect(result.status, isNot(StreamFetchStatus.blockedHeader));
       expect(proxy.requests, isNotEmpty);
       final request = proxy.requests.first;
-      expect(request, startsWith('CONNECT cdn.other.example.test:443 HTTP/1.1'));
+      expect(request, startsWith('CONNECT 8.8.4.4:443 HTTP/1.1'));
+      expect((await transport.get(Uri.parse('http://cdn.other.example.test/video.mp4'))).status,
+          StreamFetchStatus.schemeNotAllowed);
       for (final uri in const <String>[
-        'http://cdn.other.example.test/video.mp4',
         'https://cdn.other.example.test:8443/video.mp4',
       ]) {
         final allowed = await transport.get(Uri.parse(uri));
@@ -619,15 +615,39 @@ void main() {
       }
     });
 
-    test('public HTTPS media policy allows only http downgrade redirects it permits', () {
+    test('proxy checks every DNS answer for public HLS and Range', () async {
+      final proxy = await _rawProxyServer();
+      var ips = <InternetAddress>[];
+      final transport = StreamTransport(
+        allowedHosts: const {},
+        addressPolicy: const StreamAddressPolicy.desktop(),
+        hostPolicy: StreamTransportHostPolicy.publicHttpsMediaOnly,
+        minimumRequestInterval: Duration.zero,
+        resolveProxyForTesting: () async => _resolvedProxy(
+          Uri.parse('http://127.0.0.1:${proxy.server.port}'),
+        ),
+        resolveHostForTesting: (_) async => ips,
+      );
+      addTearDown(transport.close);
+      final url = Uri.parse('https://cdn.example.test/segment.ts');
+      for (final ip in [null,'127.0.0.1','::1','192.168.1.1','169.254.169.254','fc00::1','198.18.0.1']) {
+        ips = ip == null ? [] : [InternetAddress('8.8.8.8'),InternetAddress(ip)];
+        expect((await transport.get(url)).status,StreamFetchStatus.blockedAddress);
+        expect((await transport.openRange(url,start:0,end:15)).status,StreamFetchStatus.blockedAddress);
+      }
+      expect(proxy.requests,isEmpty);
+      ips = [InternetAddress('198.18.0.8'), InternetAddress('fdfe:dcba:9876::1')];
+      await transport.get(url);
+      expect(proxy.requests.single,startsWith('CONNECT cdn.example.test:443 '));
+    });
+
+    test('public HTTPS media policy rejects downgrade redirects', () {
       final current = Uri.parse('https://cdn.example.test/video/master.m3u8');
-      final downgraded = StreamTransport.resolveRedirectForPolicy(
+      expect(() => StreamTransport.resolveRedirectForPolicy(
         current,
         'http://edge.example.test:8080/video/seg.ts',
         hostPolicy: StreamTransportHostPolicy.publicHttpsMediaOnly,
-      );
-      expect(downgraded.scheme, 'http');
-      expect(downgraded.host, 'edge.example.test');
+      ), throwsA(isA<Exception>()));
       expect(
         () => StreamTransport.resolveRedirectForPolicy(
           current,

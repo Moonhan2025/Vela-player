@@ -125,7 +125,7 @@ void main() {
     );
     await writeEndpointCredential(store, 'vault:poster', const RemoteCredentialPayload(
       username: 'viewer', password: 'pass', userId: 'viewer', accessToken: 'valid',
-    ));
+    ), endpoint: endpoint);
     final requests = <String>[];
     final adapter = JellyfinMediaSourceAdapter(
       endpoint: endpoint, credentialStore: store,
@@ -153,7 +153,7 @@ void main() {
     );
     await writeEndpointCredential(store, 'vault:poster', const RemoteCredentialPayload(
       username: 'viewer', password: 'pass', userId: 'viewer', accessToken: 'expired-session',
-    ));
+    ), endpoint: endpoint);
     var refreshes = 0;
     final tokens = <String?>[];
     final adapter = JellyfinMediaSourceAdapter(
@@ -318,6 +318,7 @@ void main() {
           credStore,
           'vault:$brand',
           RemoteCredentialPayload(username: username, password: password),
+          endpoint: ep,
         );
 
         final adapter = isJf
@@ -518,6 +519,7 @@ void main() {
         credStore,
         'vault:jf-transcode',
         RemoteCredentialPayload(accessToken: secretToken, userId: 'u1'),
+        endpoint: ep,
       );
       final adapter = JellyfinMediaSourceAdapter(
         endpoint: ep,
@@ -560,6 +562,7 @@ void main() {
           credStore,
           'vault:$scope-faults',
           RemoteCredentialPayload(username: username, password: password),
+          endpoint: ep,
         );
         final adapter = isJf
             ? JellyfinMediaSourceAdapter(endpoint: ep, credentialStore: credStore)
@@ -675,6 +678,7 @@ void main() {
           credStore,
           'vault:emby-cross',
           RemoteCredentialPayload(accessToken: secretPass, userId: 'u1'),
+          endpoint: crossEp,
         );
         final crossAdapter = EmbyMediaSourceAdapter(
           endpoint: crossEp,

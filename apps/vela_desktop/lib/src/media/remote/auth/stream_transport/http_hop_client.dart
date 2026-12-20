@@ -146,7 +146,8 @@ final class HttpHopClient {
   Future<List<InternetAddress>> _resolveVerified(
     Uri uri,
     RequestContext context, {
-    bool proxyRepository = false,
+    bool proxied = false,
+    bool trustedTun = false,
   }) async {
     final host = uri.host.toLowerCase();
     List<InternetAddress> addresses;
@@ -171,27 +172,32 @@ final class HttpHopClient {
     if (addresses.isEmpty) {
       throw const TransportFailure(StreamFetchStatus.blockedAddress);
     }
-    // A TUN may synthesize both A and AAAA records. These are never dialled
-    // or sent as CONNECT destinations. Require the IPv4 synthetic range and
+    // A TUN may synthesize both A and AAAA records. Require the IPv4 range and
     // reject mixed answers, ordinary ULA, and IPv6-only private answers.
-    if (proxyRepository &&
+    final synthetic =
+        literal == null &&
         host.contains('.') &&
         !host.endsWith('.local') &&
         !host.endsWith('.localhost') &&
         !host.endsWith('.internal') &&
+        !host.endsWith('.invalid') &&
+        !host.endsWith('.lan') &&
+        !host.endsWith('.home.arpa') &&
         addresses.any((a) => a.type == InternetAddressType.IPv4) &&
         addresses.every(
           (a) =>
               StreamAddressPolicy.isTunFakeIpAddress(a) &&
               (a.type == InternetAddressType.IPv4 ||
                   a.rawAddress.first == 0xfd),
-        )) {
-      return const [];
+        );
+    if (synthetic && trustedTun) return const [];
+    if (synthetic && !proxied && _addressPolicy.allowTunFakeIp) {
+      return addresses;
     }
     for (final address in addresses) {
-      if (proxyRepository
+      if (!_addressPolicy.isLoopbackTest
           ? !StreamAddressPolicy.isPublicAddress(address)
-          : !_addressPolicy.allowsAddress(address)) {
+          : !StreamAddressPolicy.isLoopbackAddress(address)) {
         throw const TransportFailure(StreamFetchStatus.blockedAddress);
       }
     }
@@ -210,8 +216,9 @@ final class HttpHopClient {
     final enabled = repository
         ? _addressPolicy.useRepositoryProxy
         : _addressPolicy.useSystemProxy &&
-              VelaNetworkSettingsStore.instance.value.streamRuleRoute !=
-                  VelaProxyMode.direct;
+              (_addressPolicy.useGlobalRoute ||
+                  VelaNetworkSettingsStore.instance.value.streamRuleRoute !=
+                      VelaProxyMode.direct);
     final resolved = enabled ? await _resolveProxy() : ResolvedProxy.direct;
     if (context.cancelled || context.aborted) throw const Cancelled();
     if (resolved.hasError) throw const ProxyUnavailable();
@@ -220,11 +227,22 @@ final class HttpHopClient {
       if (ProxyHealthGuard.unavailable(resolved.proxyUri!)) {
         throw const ProxyUnavailable();
       }
-      // Pin public DNS answers even on CONNECT. Only a synthetic TUN
-      // response requires name resolution by the configured proxy.
-      final pinned = repository
-          ? await _resolveVerified(uri, context, proxyRepository: true)
-          : <InternetAddress>[];
+      // Only an explicitly configured local TUN proxy may resolve a
+      // synthetic answer. A remote proxy must always receive a verified IP.
+      final localProxy =
+          InternetAddress.tryParse(endpoint.host)?.isLoopback ?? false;
+      final pinned = await _resolveVerified(
+        uri,
+        context,
+        proxied: true,
+        trustedTun:
+            uri.scheme == 'https' &&
+            localProxy &&
+            (repository || _addressPolicy.allowTunFakeIp),
+      );
+      if (uri.scheme != 'https') {
+        throw const TransportFailure(StreamFetchStatus.schemeNotAllowed);
+      }
       return HopTarget.proxy(resolved, endpoint, pinned: pinned);
     }
     final pinned = await _resolveVerified(uri, context);
@@ -257,7 +275,7 @@ final class HttpHopClient {
       if (testing != null) return await testing();
       return await WindowsProxyResolver().resolveFromSettings();
     } catch (_) {
-      return ResolvedProxy.direct;
+      throw const ProxyUnavailable();
     }
   }
 

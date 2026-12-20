@@ -135,6 +135,18 @@ void main() {
         await tester.pumpAndSettle();
         await tester.enterText(
           find.byKey(const ValueKey<String>('custom-proxy-input')),
+          'http://viewer:fixture@proxy.example.test:8080',
+        );
+        await tester.pump();
+        expect(find.textContaining('不支持账号密码'), findsOneWidget);
+        expect(tester.widget<TextField>(
+          find.byKey(const ValueKey<String>('custom-proxy-input')),
+        ).obscureText, isTrue);
+        await tester.tap(find.byKey(const ValueKey<String>('custom-proxy-apply')));
+        await tester.pump();
+        expect(store.value.customProxyUrl, isEmpty);
+        await tester.enterText(
+          find.byKey(const ValueKey<String>('custom-proxy-input')),
           'socks5://127.0.0.1:1080',
         );
         await tester.pump();

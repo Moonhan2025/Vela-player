@@ -71,7 +71,7 @@ class _NetworkSettingsPaneState extends State<NetworkSettingsPane> {
     super.initState();
     final current = _store.value;
     _customProxyController = TextEditingController(
-      text: current.customProxyUrl,
+      text: current.safeCustomProxyUrl,
     );
     _backup.text = current.bangumiFallbackBaseUrl;
     _image.text = current.bangumiImageMirrorBaseUrl;
@@ -99,9 +99,9 @@ class _NetworkSettingsPaneState extends State<NetworkSettingsPane> {
   void _onStoreChanged() {
     if (!mounted) return;
     final current = _store.value;
-    if (_customProxyController.text.trim() != current.customProxyUrl &&
+    if (_customProxyController.text.trim() != current.safeCustomProxyUrl &&
         current.proxyMode != VelaProxyMode.custom) {
-      _customProxyController.text = current.customProxyUrl;
+      _customProxyController.text = current.safeCustomProxyUrl;
     }
     if (current.usesCustomBangumiBaseUrl && !_customBangumiSelected) {
       _customBangumiSelected = true;
@@ -135,7 +135,7 @@ class _NetworkSettingsPaneState extends State<NetworkSettingsPane> {
       final raw = _customProxyController.text.trim();
       final err = VelaNetworkSettings.validateCustomProxyUrl(raw);
       await _store.update(
-        _store.value.copyWith(proxyMode: mode, customProxyUrl: raw),
+        _store.value.copyWith(proxyMode: mode, customProxyUrl: err == null ? raw : ''),
       );
       if (mounted) {
         setState(() => _proxyError = raw.isEmpty ? null : err);
@@ -425,6 +425,9 @@ class _NetworkSettingsPaneState extends State<NetworkSettingsPane> {
                       child: TextField(
                         key: const ValueKey<String>('custom-proxy-input'),
                         controller: _customProxyController,
+                        obscureText: _customProxyController.text.contains('@'),
+                        enableSuggestions: false,
+                        autocorrect: false,
                         style: const TextStyle(
                           color: Colors.white,
                           fontSize: 13,

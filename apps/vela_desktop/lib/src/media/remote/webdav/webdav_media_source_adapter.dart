@@ -35,7 +35,7 @@ final class WebdavMediaSourceAdapter
     this._credentialStore,
     http.Client Function()? createClient,
     this._timeout = const Duration(seconds: 8),
-  }) : _createClient = createClient ?? VelaHttpClientFactory.create,
+  }) : _createClient = createClient ?? VelaHttpClientFactory.privateMedia,
        _httpBaseUri = WebdavPath.toHttpBaseUri(endpoint.baseUri) {
     if (endpoint.kind != MediaSourceKind.privateCloud ||
         (endpoint.protocol != null &&

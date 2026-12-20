@@ -24,6 +24,7 @@ import 'package:vela_desktop/src/storage/file_offline_danmaku_archive.dart';
 import 'package:vela_desktop/src/media/bangumi_search_client.dart';
 import 'package:vela_desktop/src/media/local_file_media_source_provider.dart';
 import 'package:vela_desktop/src/media/remote/auth/stream_transport.dart';
+import 'package:vela_desktop/src/media/stream_cover_cache.dart';
 import 'package:vela_desktop/src/media/stream_episode_match.dart';
 import 'package:vela_desktop/src/media/stream_rule_adapter.dart';
 import 'package:vela_desktop/src/media/stream_rule_import.dart';
@@ -1511,6 +1512,22 @@ void main() {
           ),
         ],
       ).toJsonString();
+      // The detail backdrop also downloads artwork. Keep DNS offline and
+      // verify that a local answer cannot reach a client or block playback.
+      final previous = StreamCoverCache.instance;
+      var coverRequests = 0;
+      final cache = StreamCoverCache.instance = StreamCoverCache(
+        resolveHostForTesting: (_) async => [InternetAddress.loopbackIPv4],
+        clientFactory: () async => MockClient((_) async {
+          coverRequests++;
+          return http.Response('', 403);
+        }),
+      );
+      addTearDown(() {
+        StreamCoverCache.instance = previous;
+        cache.close();
+        expect(coverRequests, 0);
+      });
       StreamPlayIntent? captured;
       final requests = <String>[];
       await tester.pumpWidget(

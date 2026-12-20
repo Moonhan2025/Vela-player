@@ -15,7 +15,7 @@ final class JellyfinMediaSourceAdapter extends MediaServerAdapterBase {
     super.timeout,
     super.deviceId,
   }) : super(
-         createClient: createClient ?? VelaHttpClientFactory.create,
+         createClient: createClient ?? VelaHttpClientFactory.privateMedia,
          protocol: MediaSourceProtocol.jellyfin,
        );
 }

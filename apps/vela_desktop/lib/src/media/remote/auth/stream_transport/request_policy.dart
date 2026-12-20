@@ -168,12 +168,7 @@ final class RequestPolicy {
     }
     if (currentUri.scheme.toLowerCase() == 'https' &&
         next.scheme.toLowerCase() != 'https') {
-      final publicMediaHttpDowngrade =
-          hostPolicy == StreamTransportHostPolicy.publicHttpsMediaOnly &&
-          next.scheme.toLowerCase() == 'http';
-      if (!publicMediaHttpDowngrade) {
-        throw const TransportFailure(StreamFetchStatus.blockedRedirect);
-      }
+      throw const TransportFailure(StreamFetchStatus.blockedRedirect);
     }
     return next;
   }
@@ -235,7 +230,9 @@ final class RequestPolicy {
     final scheme = uri.scheme.toLowerCase();
     final publicMediaOnly =
         hostPolicy == StreamTransportHostPolicy.publicHttpsMediaOnly;
-    if (scheme != 'http' && scheme != 'https') {
+    if (scheme != 'https' &&
+        (scheme != 'http' ||
+            (publicMediaOnly && !_addressPolicy.allowsInsecureHttp))) {
       throw const TransportFailure(StreamFetchStatus.schemeNotAllowed);
     }
     if (uri.host.isEmpty ||
@@ -251,7 +248,20 @@ final class RequestPolicy {
         throw const TransportFailure(StreamFetchStatus.invalidRequest);
       }
       final literal = InternetAddress.tryParse(host);
-      if (literal != null && !_addressPolicy.allowsAddress(literal)) {
+      if (!_addressPolicy.isLoopbackTest &&
+          literal == null &&
+          (!host.contains('.') ||
+              host.endsWith('.local') ||
+              host.endsWith('.localhost') ||
+              host.endsWith('.lan') ||
+              host.endsWith('.internal') ||
+              host.endsWith('.home.arpa'))) {
+        throw const TransportFailure(StreamFetchStatus.blockedAddress);
+      }
+      if (literal != null &&
+          !(_addressPolicy.isLoopbackTest
+              ? StreamAddressPolicy.isLoopbackAddress(literal)
+              : StreamAddressPolicy.isPublicAddress(literal))) {
         throw const TransportFailure(StreamFetchStatus.blockedAddress);
       }
       if (RegExp(r'[\x00-\x20\x7f\\]').hasMatch(uri.toString())) {
@@ -275,7 +285,11 @@ final class RequestPolicy {
     if (host.isEmpty || host.length > 253) return false;
     final literal = InternetAddress.tryParse(host);
     if (literal != null) return true;
-    if (host.contains(':')) return false;
+    if (host.contains(':') ||
+        RegExp(r'^(?:0x[0-9a-f]+|[0-9]+)(?:\.(?:0x[0-9a-f]+|[0-9]+))*$')
+            .hasMatch(host)) {
+      return false;
+    }
     return host.split('.').every(_hostLabel.hasMatch);
   }
 }

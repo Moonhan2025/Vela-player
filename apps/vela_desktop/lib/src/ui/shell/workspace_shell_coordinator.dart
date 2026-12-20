@@ -1343,9 +1343,9 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
     final hasCredInput =
         (draft.username?.trim().isNotEmpty ?? false) ||
         (draft.secret?.isNotEmpty ?? false);
-    final credentialRef = isLocal
-        ? null
-        : (existing?.credentialRef ?? (hasCredInput ? 'cred-$endpointId' : null));
+    final credentialRef = existing != null && !isLocal && !hasCredInput &&
+        matchesCredentialScope(existing, draft.protocol, baseUri)
+        ? existing.credentialRef : null;
 
     final endpoint = MediaSourceEndpoint(
       endpointId: endpointId,

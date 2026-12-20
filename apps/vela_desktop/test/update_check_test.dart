@@ -109,7 +109,7 @@ void main() {
     });
     for (final bypass in [false, true]) {
       final checker = ReleaseUpdateChecker(
-        baseUrl: '${bypass ? 'http' : 'https'}://127.0.0.1:${origin.port}',
+        baseUrl: bypass ? 'http://127.0.0.1:${origin.port}' : 'https://release.example.test',
         proxyResolver: WindowsProxyResolver(
           isWindowsOverride: false,
           environment: {
@@ -138,27 +138,32 @@ void main() {
       });
     }
     var reads = 0;
-    final checker = ReleaseUpdateChecker(
-      currentVersion: '0.6.0',
-      baseUrl: 'http://127.0.0.1:${origin.port}',
-      proxyResolver: WindowsProxyResolver(
-        isWindowsOverride: true, environment: const {},
-        registryReader: () async {
-          reads++;
-          if (reads == 4) throw const FileSystemException('reader unavailable');
-          return WindowsRegistryProxySettings(
-            proxyEnable: true, proxyServer: '127.0.0.1:${proxy.port}',
-            proxyOverride: reads == 3 ? '127.*' : '',
-          );
-        },
-      ),
+    final resolver = WindowsProxyResolver(
+      isWindowsOverride: true, environment: const {},
+      registryReader: () async {
+        reads++;
+        if (reads == 4) throw const FileSystemException('reader unavailable');
+        return WindowsRegistryProxySettings(
+          proxyEnable: true, proxyServer: '127.0.0.1:${proxy.port}',
+          proxyOverride: reads == 3 ? '127.*' : '',
+        );
+      },
     );
-    addTearDown(checker.close);
+    ReleaseUpdateChecker checkerFor(String baseUrl) {
+      final checker = ReleaseUpdateChecker(
+        currentVersion: '0.6.0', baseUrl: baseUrl, proxyResolver: resolver,
+      );
+      addTearDown(checker.close);
+      return checker;
+    }
+
+    final checker = checkerFor('http://release.example.test');
+    final local = checkerFor('http://127.0.0.1:${origin.port}');
     expect(reads, 0);
     expect((await checker.checkForUpdate())?.tagName, 'v0.6.1');
     expect((await checker.checkChannel(UpdateChannel.stable))?.tagName, 'v0.6.1');
-    await checker.checkForUpdate();
-    await checker.checkForUpdate();
+    await local.checkForUpdate();
+    await local.checkForUpdate();
     expect(seen, ['proxy 10', 'proxy null', 'origin 10', 'origin 10']);
     expect(reads, 4);
   });

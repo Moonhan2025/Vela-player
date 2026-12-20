@@ -115,6 +115,7 @@ void main() {
       store,
       'vault:remote',
       const RemoteCredentialPayload(userId: 'viewer', accessToken: 'stub'),
+      endpoint: (await repo.readCatalogSnapshot((view) => view.endpoints())).singleWhere((ep) => ep.endpointId == 'remote'),
     );
     requested = Completer<void>();
     reply = Completer<http.Response>();

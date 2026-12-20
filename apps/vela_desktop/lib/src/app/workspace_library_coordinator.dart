@@ -806,17 +806,57 @@ class WorkspaceLibraryCoordinator {
     if (repo == null) {
       throw StateError('Library repository unavailable');
     }
-    if (credential != null) {
-      final ref = endpoint.credentialRef;
-      if (ref == null || ref.trim().isEmpty) {
-        throw ArgumentError('Credential provided without credentialRef');
+    // Only the SQLite commit publishes the new reference, including when
+    // concurrent edits target the same id. Never overwrite a live secret.
+    String? staged;
+    String? retired;
+    late MediaSourceEndpoint saved;
+    try {
+      if (credential != null) {
+        final random = math.Random.secure();
+        staged = 'cred-${List.generate(16, (_) =>
+            random.nextInt(256).toRadixString(16).padLeft(2, '0')).join()}';
+        await writeEndpointCredential(credentialStore, staged, credential,
+            endpoint: endpoint);
       }
-      await writeEndpointCredential(credentialStore, ref, credential);
+      await repo.catalogTransaction((tx) async {
+        final endpoints = await tx.endpoints();
+        final existing = endpoints.where((ep) =>
+            ep.endpointId == endpoint.endpointId).firstOrNull;
+        final previous = existing?.credentialRef;
+        if (credential == null && previous != null &&
+            endpoint.kind == MediaSourceKind.privateCloud &&
+            !matchesCredentialScope(existing!, endpoint.protocol, endpoint.baseUri)) {
+          throw ArgumentError('Credentials required for changed server');
+        }
+        // Never take a reference from an imported or stale draft.
+        final ref = staged ?? (endpoint.kind == MediaSourceKind.privateCloud
+            ? previous : null);
+        saved = MediaSourceEndpoint.fromJson({
+          ...endpoint.toJson(), 'credentialRef': ref,
+        });
+        await tx.putEndpoint(saved);
+        if (previous != null && previous != ref && !endpoints.any((ep) =>
+            ep.endpointId != endpoint.endpointId && ep.credentialRef == previous)) {
+          retired = previous;
+        }
+      });
+    } catch (_) {
+      if (staged != null) await _discardCredential(staged);
+      rethrow;
     }
-    await repo.catalogTransaction((tx) => tx.putEndpoint(endpoint));
     _adapterCache.remove(endpoint.endpointId);
-    _endpointCache[endpoint.endpointId] = endpoint;
+    _endpointCache[endpoint.endpointId] = saved;
+    if (retired != null) await _discardCredential(retired!);
     _notifyCatalogChanged(const []);
+  }
+
+  Future<void> _discardCredential(String ref) async {
+    try {
+      await retireEndpointCredential(credentialStore, ref);
+    } catch (_) {
+      // A vault cleanup error cannot undo a commit or mask its failure.
+    }
   }
 
   Future<void> setEndpointEnabled(String endpointId, bool enabled) async {
@@ -876,11 +916,7 @@ class WorkspaceLibraryCoordinator {
     if (deleteCredential &&
         !refStillUsed &&
         removed?.credentialRef != null) {
-      try {
-        await credentialStore.delete(removed!.credentialRef!);
-      } catch (_) {
-        // Removing endpoint metadata must remain durable even if vault delete fails.
-      }
+      await _discardCredential(removed!.credentialRef!);
     }
     _notifyCatalogChanged(const []);
   }

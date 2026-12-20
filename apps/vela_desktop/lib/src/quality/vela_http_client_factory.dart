@@ -228,8 +228,12 @@ abstract final class ProxyHealthGuard {
 abstract final class VelaHttpClientFactory {
   static http.Client create({
     WindowsProxyResolver? resolver,
-    bool bypassLoopback = false,
+    bool bypassLoopback = true,
   }) => _RevisionClient(resolver ?? WindowsProxyResolver(), bypassLoopback);
+
+  /// Split DNS, arbitrary LAN names and login secrets in POST bodies make
+  /// host or header sniffing insufficient. Keep private servers direct.
+  static http.Client privateMedia() => IOClient(open(ResolvedProxy.direct));
 
   static HttpClient open(
     ResolvedProxy proxy, {
@@ -286,7 +290,15 @@ final class _RevisionClient extends http.BaseClient {
         (host == 'localhost' ||
             host == 'localhost.' ||
             (InternetAddress.tryParse(host)?.isLoopback ?? false));
-    final proxy = local
+    // Authenticated playback preflights use the shared factory too.
+    final authenticated = request.headers.keys.any(
+      (key) => const {
+        'authorization',
+        'x-emby-token',
+        'x-mediabrowser-token',
+      }.contains(key.toLowerCase()),
+    );
+    final proxy = local || authenticated
         ? ResolvedProxy.direct
         : await _resolver.resolveFromSettings();
     if (_closed) throw http.ClientException('Closed');

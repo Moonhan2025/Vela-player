@@ -606,6 +606,16 @@ void main() {
     );
     expect(secretField.obscureText, isTrue);
     expect(secretField.controller!.text, isEmpty);
+    await tester.enterText(
+      find.byKey(const ValueKey<String>('workspace-source-location-field')),
+      'http://new-server.example',
+    );
+    final save = find.byKey(const ValueKey<String>('workspace-sources-save-button'));
+    await tester.ensureVisible(save);
+    await tester.tap(save);
+    await tester.pumpAndSettle();
+    expect(savedDrafts, isEmpty);
+    expect(find.textContaining('请重新输入凭据'), findsOneWidget);
 
     await tester.enterText(
       find.byKey(const ValueKey<String>('workspace-source-secret-field')),

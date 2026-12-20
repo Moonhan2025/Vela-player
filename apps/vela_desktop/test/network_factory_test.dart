@@ -153,7 +153,7 @@ void main() {
       expect(sniff.toChannelArguments()['proxyMode'], mode.name);
       expect(
         (await transport.get(url)).status,
-        isNot(StreamFetchStatus.blockedAddress),
+        StreamFetchStatus.blockedAddress,
       );
       await settings.setProxyMode(VelaProxyMode.direct);
       expect(sniff.toChannelArguments()['proxyMode'], 'direct');
@@ -189,10 +189,15 @@ void main() {
     addTearDown(client.close);
     final uri = Uri.parse('http://127.0.0.1:${servers.first.port}/');
     Future<String> read() async => (await client.get(uri)).body;
-    expect(await read(), 'system');
+    expect(await read(), 'origin');
+    expect((await client.get(Uri.parse('http://fixture.example/'))).body, 'system');
     bypass = '127.*:${uri.port + 1}';
-    expect(await read(), 'system');
-    bypass = '127.*:${uri.port}';
+    expect(await read(), 'origin');
+    expect((await client.get(Uri.parse('http://fixture.example/'))).body, 'system');
+    bypass = 'fixture.example:80';
+    final resolved = await resolver.resolveFromSettings();
+    expect(resolved.findProxyString(Uri.parse('http://fixture.example/')), 'DIRECT');
+    expect(resolved.findProxyString(Uri.parse('http://fixture.example:8080/')), startsWith('PROXY '));
     expect(await read(), 'origin');
     await settings.update(
       const VelaNetworkSettings(proxyMode: VelaProxyMode.direct),
@@ -206,7 +211,8 @@ void main() {
         customProxyUrl: proxy,
       ),
     );
-    expect(await read(), 'custom');
+    expect(await read(), 'origin');
+    expect((await client.get(Uri.parse('http://fixture.example/'))).body, 'custom');
     final local = VelaHttpClientFactory.create(bypassLoopback: true);
     addTearDown(local.close);
     expect((await local.get(uri)).body, 'origin');
@@ -216,6 +222,39 @@ void main() {
     );
     expect(ProxyHealthGuard.unavailable(Uri.parse(proxy)), isFalse);
   });
+  test('rejects proxy credentials, migrates disk, fails before WebView invocation', () async {
+    final root = await Directory.systemTemp.createTemp();
+    addTearDown(() => root.delete(recursive: true));
+    final file = File('${root.path}/network.json');
+    const raw = 'http://viewer:fixturePassword@proxy.example:8080';
+    const unsafe = VelaNetworkSettings(proxyMode: VelaProxyMode.custom, customProxyUrl: raw);
+    final store = VelaNetworkSettingsStore(filePath: file.path);
+    addTearDown(store.dispose);
+    expect(unsafe.toJson().toString(), isNot(contains('fixturePassword')));
+    await expectLater(store.update(unsafe), throwsArgumentError);
+    expect(await file.exists(), isFalse);
+    await file.writeAsString('{"proxyMode":"custom","customProxyUrl":"$raw"}');
+    await store.load();
+    expect(store.value.customProxyUrl, isEmpty);
+    expect(await file.readAsString(), isNot(contains('viewer')));
+    expect(await file.readAsString(), isNot(contains('fixturePassword')));
+    final old = VelaNetworkSettingsStore.instance;
+    VelaNetworkSettingsStore.instance = store;
+    addTearDown(() => VelaNetworkSettingsStore.instance = old);
+    final url = Uri.parse('https://fixture.example/path');
+    final request = WebViewSniffRequest(sessionId: 'test', url: url);
+    final page = WebViewPageRequest(sessionId: 'test', url: url);
+    final sniffer = MethodChannelWebViewSniffer();
+    addTearDown(sniffer.dispose);
+    expect((await sniffer.sniff(request)).errorCode, 'invalid_proxy');
+    expect((await sniffer.capturePage(page)).errorCode, 'invalid_proxy');
+    await store.setCustomProxyUrl('http://proxy.example:8080');
+    for (final args in [request.toChannelArguments(), page.toChannelArguments()]) {
+      expect(args['proxyUrl'], 'http://proxy.example:8080');
+      expect(args.toString(),isNot(contains('fixturePassword')));
+    }
+  });
+
   test('PAC is identified without fetching a script', () async {
     final resolver = WindowsProxyResolver(
       isWindowsOverride: true,
@@ -273,6 +312,7 @@ void main() {
       );
       final transport = StreamTransport(
         allowedHosts: {'example.org'},
+        resolveHostForTesting: (_) async => [InternetAddress('8.8.8.8')],
         addressPolicy: const StreamAddressPolicy.desktop(),
       );
       addTearDown(transport.close);

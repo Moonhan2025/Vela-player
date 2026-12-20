@@ -166,6 +166,12 @@ class ResolvedProxy {
   /// `127.*`, `*.example.com`, `.example.com`, and `<local>`).
   bool shouldBypass(Uri targetUri) {
     final host = targetUri.host.trim().toLowerCase();
+    if (host == 'localhost' ||
+        host == 'localhost.' ||
+        host.endsWith('.localhost') ||
+        (InternetAddress.tryParse(host)?.isLoopback ?? false)) {
+      return true;
+    }
     if (host.isEmpty || bypassHosts.isEmpty) {
       return false;
     }
@@ -349,6 +355,15 @@ class WindowsProxyResolver {
         displayLabel: '自定义代理（未填写）',
         diagnosticMode: DiagnosticProxyMode.custom,
         validationError: '请输入自定义代理地址，例如 http://127.0.0.1:7897',
+      );
+    }
+    final error = VelaNetworkSettings.validateCustomProxyUrl(rawOverride);
+    if (error != null) {
+      return ResolvedProxy(
+        source: ProxyResolutionSource.override,
+        displayLabel: '自定义代理',
+        diagnosticMode: DiagnosticProxyMode.custom,
+        validationError: error,
       );
     }
     final parsed = _parseValidatedHttpProxyUri(rawOverride);

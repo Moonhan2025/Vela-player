@@ -1,4 +1,3 @@
-import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
@@ -12,6 +11,7 @@ import 'package:vela_desktop/src/app/workspace_library_coordinator.dart';
 import 'package:vela_desktop/src/config/vela_data_dir.dart';
 import 'package:vela_desktop/src/media/local_library/local_library.dart';
 import 'package:vela_desktop/src/media/recent_thumb_cache.dart';
+import 'package:vela_desktop/src/media/remote/common/remote_credentials.dart';
 import 'package:vela_desktop/src/media/remote/emby/emby_media_source_adapter.dart';
 import 'package:vela_desktop/src/playback/thumbnail_preview_service.dart';
 import 'package:vela_desktop/src/storage/credentials/memory_credential_store.dart';
@@ -265,14 +265,11 @@ void main() {
         credentialRef: 'cred-emby-1',
       );
       await repo.catalogTransaction((tx) => tx.putEndpoint(endpoint));
-      await credStore.write(
-        'cred-emby-1',
-        utf8.encode(
-          jsonEncode(<String, Object?>{
-            'accessToken': tokenSentinel,
-            'userId': 'user-1',
-          }),
-        ),
+      await writeEndpointCredential(
+        credStore,
+        endpoint.credentialRef!,
+        const RemoteCredentialPayload(accessToken: tokenSentinel, userId: 'user-1'),
+        endpoint: endpoint,
       );
 
       final posterBytes = await _encodeSolidPngBytes(

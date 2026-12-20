@@ -48,6 +48,75 @@ final _png = base64Decode(
 );
 
 void main() {
+  test('untrusted artwork cannot reach local servers or send userinfo', () async {
+    final root = await Directory.systemTemp.createTemp();
+    addTearDown(() => root.delete(recursive: true));
+    final overrides = HttpOverrides.current;
+    HttpOverrides.global = null;
+    addTearDown(() => HttpOverrides.global = overrides);
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force:true));
+    var hits = 0;
+    server.listen((r) {
+      hits++;
+      r.response.add(_png);
+      r.response.close();
+    });
+    final cache = StreamCoverCache(dataDir: VelaDataDir.resolve({'LOCALAPPDATA': root.path}));
+    addTearDown(cache.close);
+    for (final host in ['127.0.0.1','localhost','[::1]','viewer@127.0.0.1']) {
+      expect(await cache.resolve('http://$host:${server.port}/still.jpg'),isNull);
+    }
+    expect(hits,0);
+    final isolated = StreamCoverCache(
+      dataDir: VelaDataDir.resolve({'LOCALAPPDATA': root.path}),
+      addressPolicy: const StreamAddressPolicy.isolatedLoopbackForTesting(
+        allowInsecureHttp: true,
+      ),
+    );
+    addTearDown(isolated.close);
+    expect(await isolated.resolve('http://127.0.0.1:${server.port}/still.jpg'),isNotNull);
+    expect(hits,1);
+  });
+
+  test('artwork validates mirror, DNS and redirects before sending', () async {
+    final root = await Directory.systemTemp.createTemp();
+    addTearDown(() => root.delete(recursive: true));
+    final hits = <Uri>[];
+    final cache = StreamCoverCache(
+      dataDir: VelaDataDir.resolve({'LOCALAPPDATA': root.path}),
+      resolveHostForTesting: (host) async => [
+        InternetAddress('8.8.8.8'),
+        if (host == 'mixed.example') InternetAddress('10.0.0.1'),
+      ],
+      urlRewriter: (uri) => uri.path == '/mirror' ? uri.replace(host:'127.0.0.1') : uri,
+      clientFactory: () async => MockClient((request) async {
+        hits.add(request.url);
+        final target = switch(request.url.path) {
+          '/downgrade' => 'http://public.example/image.jpg',
+          '/private' => 'https://192.168.1.5/image.jpg',
+          '/dns' => 'https://mixed.example/image.jpg',
+          '/ok' => '/image.jpg',
+          _ => null,
+        };
+        return target == null ? http.Response.bytes(_png,200) :
+          http.Response('',302,headers:{'location':target});
+      }),
+    );
+    addTearDown(cache.close);
+    for(final url in ['https://[::1]/a','https://169.254.169.254/b',
+        'https://user@public.example/c','https://public.example/mirror',
+        'https://mixed.example/d']) {
+      expect(await cache.resolve(url),isNull);
+    }
+    expect(hits,isEmpty);
+    for(final path in ['downgrade','private','dns']) {
+      expect(await cache.resolve('https://public.example/$path'),isNull);
+    }
+    expect(await cache.resolve('https://public.example/ok'),isNotNull);
+    expect(hits.map((uri)=>uri.path),['/downgrade','/private','/dns','/ok','/image.jpg']);
+  });
+
   for (final unmount in [true, false]) {
     testWidgets('${unmount ? "unmount" : "offstage"} cancels the last StreamCoverImage reader', (
       tester,
@@ -63,6 +132,7 @@ void main() {
         throw http.RequestAbortedException();
       });
       final cache = StreamCoverCache.instance = StreamCoverCache(
+        resolveHostForTesting: (_) async => [InternetAddress('8.8.8.8')],
         dataDir: VelaDataDir.resolve({'LOCALAPPDATA': root.path}),
         clientFactory: () async => client,
       );
@@ -110,6 +180,7 @@ void main() {
         );
       });
       final cache = StreamCoverCache(
+        resolveHostForTesting: (_) async => [InternetAddress('8.8.8.8')],
         dataDir: VelaDataDir.resolve({'LOCALAPPDATA': root.path}),
         clientFactory: () async => client,
       );
@@ -139,6 +210,7 @@ void main() {
       throw http.RequestAbortedException();
     });
     final cache = StreamCoverCache(
+      resolveHostForTesting: (_) async => [InternetAddress('8.8.8.8')],
       dataDir: VelaDataDir.resolve({'LOCALAPPDATA': root.path}),
       clientFactory: () async => client,
     );
@@ -211,6 +283,7 @@ void main() {
       );
     });
     final cache = StreamCoverCache(
+      resolveHostForTesting: (_) async => [InternetAddress('8.8.8.8')],
       dataDir: data,
       clientFactory: () async => client,
     );
@@ -229,6 +302,7 @@ void main() {
 
     var diskRequests = 0;
     final diskCache = StreamCoverCache(
+      resolveHostForTesting: (_) async => [InternetAddress('8.8.8.8')],
       dataDir: data,
       clientFactory: () async {
         diskRequests++;
@@ -258,6 +332,7 @@ void main() {
       return http.Response.bytes(_png, 200);
     });
     final cache = StreamCoverCache(
+      resolveHostForTesting: (_) async => [InternetAddress('8.8.8.8')],
       dataDir: data,
       clientFactory: () async => client,
       maxConcurrentDownloads: 2,
@@ -301,7 +376,8 @@ void main() {
       },
       isWindows: () => true,
     );
-    final cache = StreamCoverCache(dataDir: data, proxyProvider: provider);
+    final cache = StreamCoverCache(dataDir: data, proxyProvider: provider,
+        resolveHostForTesting: (_) async => [InternetAddress('8.8.8.8')]);
     addTearDown(cache.close);
 
     final file = await cache.resolve(

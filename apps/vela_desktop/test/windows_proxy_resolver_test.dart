@@ -18,7 +18,7 @@ void main() {
       );
 
       final resolved = await resolver.resolve(
-        proxyOverride: 'https://user:secret@proxy.example.test:8443',
+        proxyOverride: 'https://proxy.example.test:8443',
       );
 
       expect(resolved.source, ProxyResolutionSource.override);
@@ -52,6 +52,7 @@ void main() {
         '127.0.0.1:7890',
         'http://',
         'http://bad host:7890',
+        'https://user:secret@proxy.example.test:8443',
         'ftp://proxy.test:21',
       ]) {
         final resolved = await resolver.resolve(proxyOverride: bad);

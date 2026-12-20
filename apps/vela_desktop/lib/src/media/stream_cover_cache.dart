@@ -9,7 +9,9 @@ import 'package:vela_core/vela_core.dart';
 import '../config/vela_data_dir.dart';
 import '../quality/network_acceleration_policy.dart';
 import '../quality/network_settings.dart';
-import '../quality/vela_http_client_factory.dart';
+import 'remote/auth/stream_transport/http_hop_client.dart';
+import 'remote/auth/stream_transport/request_policy.dart';
+import 'remote/auth/stream_transport/transport_types.dart';
 import 'remote/auth/stream_transport/request_context.dart';
 import 'bangumi_search_client.dart';
 
@@ -32,6 +34,8 @@ final class StreamCoverCache {
     this.dataDir,
     this.urlRewriter = _rewriteCover,
     this.clientFactory,
+    @visibleForTesting this.resolveHostForTesting,
+    @visibleForTesting this.addressPolicy = const StreamAddressPolicy.artwork(),
     ProxyAwareHttpClientProvider? proxyProvider,
     this.maxConcurrentDownloads = 6,
     this.maxDiskBytes = 200 * 1024 * 1024,
@@ -62,7 +66,15 @@ final class StreamCoverCache {
   final Map<String, _CoverJob> _inFlight = {};
   final Map<String, DateTime> _failedUntil = <String, DateTime>{};
   final List<Completer<void>> _waiters = <Completer<void>>[];
-  final _idleClients = <http.Client>[];
+  final StreamAddressPolicy addressPolicy;
+  final Future<List<InternetAddress>> Function(String)? resolveHostForTesting;
+  late final _policy = RequestPolicy(
+    const {},
+    addressPolicy,
+    StreamTransportHostPolicy.publicHttpsMediaOnly,
+  );
+  late final _hops = HttpHopClient(addressPolicy, resolveHostForTesting, null);
+  static const _maxBytes = 8 * 1024 * 1024;
   http.Client? _client;
   Future<http.Client>? _clientFuture;
   int _activeDownloads = 0;
@@ -231,27 +243,21 @@ final class StreamCoverCache {
     try {
       if (token.isCancelled) return null;
       final abort = Completer<void>();
-      // Lease exclusively so cancellation also terminates DNS/connect/TLS
-      // before IOClient has obtained an abortable HttpClientRequest.
-      final owned = clientFactory == null && _proxyProvider == null
-          ? (_idleClients.isEmpty
-                ? VelaHttpClientFactory.create()
-                : _idleClients.removeLast())
-          : null;
+      final context = RequestContext(token);
       void stop() {
         if (!abort.isCompleted) abort.complete();
-        owned?.close();
+        context.abort();
       }
 
       final detach = token.addListener(stop);
       final timer = Timer(timeout, stop);
       try {
         return await Future.any([
-          _download(url, file, abort, owned),
+          _download(url, file, abort, context),
           abort.future.then<File?>((_) => null),
         ]);
       } finally {
-        if (owned != null && !abort.isCompleted) _idleClients.add(owned);
+        context.dispose();
         timer.cancel();
         detach();
       }
@@ -289,60 +295,95 @@ final class StreamCoverCache {
     return true;
   }
 
-  Future<http.StreamedResponse> _sendCoverRequest(
+  Future<Uint8List> _fetchCover(
     String url,
     Completer<void> abort,
-    http.Client? owned,
+    RequestContext context,
   ) async {
-    final client = owned ?? await _ensureClient();
+    const headers = {
+      'User-Agent': HttpBangumiSearchClient.userAgent,
+      'Accept': 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
+    };
     final original = Uri.parse(url);
-    if (abort.isCompleted) throw const FormatException();
-    final request =
-        http.AbortableRequest(
-            'GET',
-            urlRewriter?.call(original) ?? original,
-            abortTrigger: abort.future,
-          )
-          ..headers['User-Agent'] = HttpBangumiSearchClient.userAgent
-          ..headers['Accept'] =
-              'image/avif,image/webp,image/apng,image/*,*/*;q=0.8';
-    return client.send(request);
+    _policy.validateUri(original, headers);
+    var uri = urlRewriter?.call(original) ?? original;
+    for (var hop = 0; hop <= 2; hop++) {
+      _policy.validateUri(uri, headers);
+      if (abort.isCompleted) throw const Cancelled();
+      final target = await _hops.resolveHopTarget(uri, context);
+      if (abort.isCompleted) throw const Cancelled();
+      String? location;
+      if (clientFactory == null && _proxyProvider == null) {
+        // Use the verified IP for both direct sockets and CONNECT. A second
+        // DNS lookup by a generic HTTP client would allow rebinding.
+        final result = await _hops.sendHop(
+          method: 'GET',
+          uri: uri,
+          headers: headers,
+          body: null,
+          maxBytes: _maxBytes,
+          context: context,
+          target: target,
+          requestTimeout: timeout,
+          range: null,
+          allowShorterRange: false,
+        );
+        if (!result.redirect) return result.bodyBytes ?? Uint8List(0);
+        location = result.location;
+      } else {
+        // Injected clients exercise cache cancellation and retry behavior.
+        final client = await _ensureClient();
+        if (abort.isCompleted) throw const Cancelled();
+        final request =
+            http.AbortableRequest('GET', uri, abortTrigger: abort.future)
+              ..followRedirects = false
+              ..headers.addAll(headers);
+        final response = await client.send(request);
+        if (!redirectStatuses.contains(response.statusCode)) {
+          return _readCover(response);
+        }
+        await response.stream.listen(null).cancel();
+        location = response.headers['location'];
+      }
+      if (location == null) break;
+      uri = _policy.resolveRedirect(uri, location);
+    }
+    throw const FormatException();
+  }
+
+  Future<Uint8List> _readCover(http.StreamedResponse response) async {
+    if (response.statusCode < 200 ||
+        response.statusCode >= 300 ||
+        (response.contentLength ?? 0) > _maxBytes) {
+      await response.stream.listen(null).cancel();
+      return Uint8List(0);
+    }
+    final builder = BytesBuilder(copy: false);
+    await for (final chunk in response.stream) {
+      if (builder.length + chunk.length > _maxBytes) return Uint8List(0);
+      builder.add(chunk);
+    }
+    return builder.takeBytes();
   }
 
   Future<File?> _download(
     String url,
     File file,
     Completer<void> abort,
-    http.Client? owned,
+    RequestContext context,
   ) async {
     File? temp;
     try {
-      http.StreamedResponse response;
+      Uint8List bytes;
       try {
-        response = await _sendCoverRequest(url, abort, owned);
-      } on SocketException {
+        bytes = await _fetchCover(url, abort, context);
+      } on IOException {
         if (abort.isCompleted || !await _refreshProxyForRetry()) rethrow;
-        response = await _sendCoverRequest(url, abort, owned);
+        bytes = await _fetchCover(url, abort, context);
       } on http.ClientException {
         if (abort.isCompleted || !await _refreshProxyForRetry()) rethrow;
-        response = await _sendCoverRequest(url, abort, owned);
+        bytes = await _fetchCover(url, abort, context);
       }
-      final status = response.statusCode;
-      if (status < 200 || status >= 300) {
-        await response.stream.listen(null).cancel();
-        return null;
-      }
-      const maxBytes = 8 * 1024 * 1024;
-      if ((response.contentLength ?? 0) > maxBytes) {
-        await response.stream.listen(null).cancel();
-        return null;
-      }
-      final builder = BytesBuilder(copy: false);
-      await for (final chunk in response.stream) {
-        if (builder.length + chunk.length > maxBytes) return null;
-        builder.add(chunk);
-      }
-      final bytes = builder.takeBytes();
       if (abort.isCompleted || bytes.isEmpty) return null;
       await _directory.create(recursive: true);
       temp = File('${file.path}.$pid.${_tempSequence++}.tmp');
@@ -369,10 +410,7 @@ final class StreamCoverCache {
       job.cancellation.cancel();
     }
     _inFlight.clear();
-    for (final client in _idleClients) {
-      client.close();
-    }
-    _idleClients.clear();
+    _hops.close();
     _proxyProvider?.close();
     _client?.close();
     _client = null;

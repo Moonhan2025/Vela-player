@@ -245,6 +245,7 @@ void main() {
         credStore,
         'vault:dav-nas',
         RemoteCredentialPayload(username: username, password: password),
+        endpoint: endpoint,
       );
       adapter = WebdavMediaSourceAdapter(
         endpoint: endpoint,
@@ -411,11 +412,6 @@ void main() {
 
     test('wrong credentials return authFailed and anonymous endpoint sends empty headers', () async {
       final badStore = MemoryCredentialStore();
-      await writeEndpointCredential(
-        badStore,
-        'vault:dav-bad',
-        RemoteCredentialPayload(username: username, password: 'wrong-password'),
-      );
       final badEp = MediaSourceEndpoint(
         endpointId: 'dav-bad',
         kind: MediaSourceKind.privateCloud,
@@ -423,6 +419,12 @@ void main() {
         baseUri: Uri.parse(webdavUrl),
         credentialRef: 'vault:dav-bad',
         protocol: MediaSourceProtocol.webdav,
+      );
+      await writeEndpointCredential(
+        badStore,
+        'vault:dav-bad',
+        RemoteCredentialPayload(username: username, password: 'wrong-password'),
+        endpoint: badEp,
       );
       final badAdapter = WebdavMediaSourceAdapter(
         endpoint: badEp,
@@ -579,6 +581,7 @@ void main() {
         localCreds,
         'vault:dav-cross',
         RemoteCredentialPayload(username: username, password: secret),
+        endpoint: crossEp,
       );
       final crossAdapter = WebdavMediaSourceAdapter(
         endpoint: crossEp,
