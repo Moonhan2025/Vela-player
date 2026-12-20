@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:http/http.dart' as http;
 import 'package:vela_core/vela_core.dart';
 
+import '../quality/vela_http_client_factory.dart';
 import 'danmu_api_models.dart';
 import 'danmu_api_transport.dart';
 import 'danmu_match_service.dart';
@@ -67,7 +68,7 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
     Map<String, String>? parentEnvironmentOverride,
     IOSink Function(String logPath)? logSinkFactory,
     String? sidecarLogPathOverride,
-  })  : _client = httpClient ?? http.Client(),
+  })  : _client = httpClient ?? VelaHttpClientFactory.create(bypassLoopback: true),
         _servers = _normalizeServers(serverEndpoints, baseEndpoint),
         _clock = clock ?? DateTime.now,
         _createIdleTimer = idleTimer ?? Timer.new,

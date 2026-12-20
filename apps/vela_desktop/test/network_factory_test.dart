@@ -1,6 +1,11 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:vela_desktop/src/app/release_update_check.dart';
+import 'package:vela_desktop/src/media/bangumi_search_client.dart';
+import 'package:vela_desktop/src/media/webview_media_sniffer.dart';
+import 'package:vela_desktop/src/media/remote/auth/stream_media_lease.dart';
+import 'package:vela_desktop/src/media/remote/auth/stream_range_lease.dart';
 import 'package:vela_desktop/src/media/remote/auth/stream_transport.dart';
 import 'package:vela_desktop/src/media/stream_source_probe_pool.dart';
 import 'package:vela_desktop/src/media/stream_source_health_store.dart';
@@ -20,6 +25,145 @@ void main() {
       settings.dispose();
     });
   });
+  test('stream route defaults, round trips and increments revision', () async {
+    for (final json in [
+      <String, Object?>{},
+      {'streamRuleProxyMode': 'unknown'},
+    ]) {
+      expect(
+        VelaNetworkSettings.fromJson(json).streamRuleProxyMode,
+        StreamRuleProxyMode.followGlobal,
+      );
+    }
+    final next = settings.value.copyWith(
+      streamRuleProxyMode: StreamRuleProxyMode.direct,
+    );
+    expect(next, isNot(settings.value));
+    expect(VelaNetworkSettings.fromJson(next.toJson()), next);
+    final before = settings.revision;
+    await settings.update(next);
+    expect(settings.revision, before + 1);
+  });
+
+  for (final mode in [VelaProxyMode.system, VelaProxyMode.custom]) {
+    test('stream direct isolates probes, leases and WebView from ${mode.name}', () async {
+      final proxy = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => proxy.close(force: true));
+      final paths = <String>[];
+      proxy.listen((request) {
+        paths.add(request.uri.path);
+        request.response.write('[]');
+        request.response.close();
+      });
+      final endpoint = '127.0.0.1:${proxy.port}';
+      final resolver = WindowsProxyResolver(
+        isWindowsOverride: true,
+        registryReader: () async => WindowsRegistryProxySettings(
+          proxyEnable: true,
+          proxyServer: endpoint,
+          proxyOverride: '',
+        ),
+      );
+      final global = VelaNetworkSettings(
+        proxyMode: mode,
+        customProxyUrl: 'http://$endpoint',
+      );
+      await settings.update(global);
+      final url = Uri.parse('https://fixture.example/index.m3u8');
+      final sniff = WebViewSniffRequest(sessionId: 's', url: url);
+      expect(sniff.toChannelArguments()['proxyMode'], mode.name);
+      var resolutions = 0;
+      var lookups = 0;
+      Future<ResolvedProxy> resolve() async {
+        resolutions++;
+        return resolver.resolveFromSettings();
+      }
+
+      final transport = StreamTransport(
+        allowedHosts: {url.host},
+        addressPolicy: const StreamAddressPolicy.desktop(),
+        resolveProxyForTesting: resolve,
+        resolveHostForTesting: (_) async {
+          lookups++;
+          return [InternetAddress.loopbackIPv4];
+        },
+      );
+      addTearDown(transport.close);
+      await settings.update(
+        global.copyWith(streamRuleProxyMode: StreamRuleProxyMode.direct),
+      );
+      for (final args in [
+        sniff.toChannelArguments(),
+        WebViewPageRequest(sessionId: 'p', url: url).toChannelArguments(),
+      ]) {
+        expect(args['proxyMode'], 'direct');
+        expect(args.containsKey('proxyUrl'), isFalse);
+      }
+      final bangumi = ProxyAwareHttpClientProvider(
+        resolve: () => resolver.resolveFromSettings(),
+      );
+      addTearDown(bangumi.close);
+      await (await bangumi.acquire()).get(
+        Uri.parse('http://fixture.example/bangumi'),
+      );
+      await ReleaseUpdateChecker(
+        proxyResolver: resolver,
+        baseUrl: 'http://fixture.example',
+      ).checkForUpdate();
+      expect(paths, ['/bangumi', endsWith('/releases')]);
+
+      // Direct requests must reach local address validation before any socket.
+      expect(
+        (await transport.get(url)).status,
+        StreamFetchStatus.blockedAddress,
+      );
+      final ranges = StreamRangeLeaseManager(transport: transport);
+      addTearDown(ranges.close);
+      await expectLater(
+        ranges.open(sourceUri: url.resolve('video.mp4')),
+        throwsA(isA<StreamRangeLeaseException>()),
+      );
+      await expectLater(
+        StreamMediaLease.start(transport: transport, sourceUri: url),
+        throwsA(isA<StreamMediaLeaseException>()),
+      );
+      expect(lookups, greaterThanOrEqualTo(3));
+      Future<void> probe() async {
+        await StreamSourceProbePool(resolveProxyForTesting: resolve)
+            .checkHealth({
+              'probe': Uri.parse('https://localhost/'),
+            }, cancellation: StreamRequestCancellation());
+      }
+
+      await probe();
+      expect(resolutions, 0);
+      await transport.getNoRedirect(url);
+      expect(
+        resolutions,
+        1,
+        reason: 'repository still resolves the global proxy',
+      );
+      await settings.update(global);
+      await probe();
+      expect(
+        resolutions,
+        2,
+        reason: 'health probe follows the restored global route',
+      );
+      expect(sniff.toChannelArguments()['proxyMode'], mode.name);
+      expect(
+        (await transport.get(url)).status,
+        isNot(StreamFetchStatus.blockedAddress),
+      );
+      await settings.setProxyMode(VelaProxyMode.direct);
+      expect(sniff.toChannelArguments()['proxyMode'], 'direct');
+      expect(
+        (await transport.get(url)).status,
+        StreamFetchStatus.blockedAddress,
+      );
+    });
+  }
+
   test('revision switches system, direct and custom and respects changed bypass ports', () async {
     final servers = <HttpServer>[];
     for (final name in ['origin', 'system', 'custom']) {
@@ -63,6 +207,13 @@ void main() {
       ),
     );
     expect(await read(), 'custom');
+    final local = VelaHttpClientFactory.create(bypassLoopback: true);
+    addTearDown(local.close);
+    expect((await local.get(uri)).body, 'origin');
+    expect(
+      (await local.get(Uri.parse('http://fixture.example/'))).body,
+      'custom',
+    );
     expect(ProxyHealthGuard.unavailable(Uri.parse(proxy)), isFalse);
   });
   test('PAC is identified without fetching a script', () async {

@@ -75,7 +75,26 @@ int main() {
             "controller ready");
       return session;
     };
-    auto* first = start();
+    // Hold the old COM reference so a new controller cannot reuse its address.
+    auto* initial = start();
+    const auto initial_id = initial->id;
+    host.CleanupSession(initial_id);
+    const auto epoch = host.environment_epoch;
+    auto switch_route = [&](const char* mode, const wchar_t* expected) {
+      auto parked = host.idle_controller;
+      Check(parked.Get() != nullptr, "controller parked before proxy switch");
+      args[Value("proxyMode")] = Value(std::string(mode));
+      auto* next = start();
+      Check(host.proxy_arguments == expected &&
+            next->controller.Get() != parked.Get(),
+            "proxy switch replaces warm controller and browser arguments");
+      return next;
+    };
+    auto* direct = switch_route("direct", L"--no-proxy-server");
+    const auto direct_id = direct->id;
+    host.CleanupSession(direct_id);
+    auto* first = switch_route("system", L"");
+    Check(host.environment_epoch == epoch + 2, "distinct proxy environments");
     const auto old_id = first->id;
     const auto old_timeout = first->TimerId(kTimeoutTimerId);
     const auto hwnd = first->hwnd;

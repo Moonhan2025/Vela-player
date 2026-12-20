@@ -295,20 +295,28 @@ void main() {
       expect(auth.log('ffmpeg', 'https://example.invalid/$marker?token=$secret'), isNull);
     }
 
-    await http.runWithClient(
-      () => auth.load(
-        native: native,
-        request: MediaOpenRequest(uri: '$uri', headers: headers),
-        uri: '$uri',
-        current: () => true,
-        open: (media) async {
-          native.properties['path'] = media.uri;
-          await auth.onLoad();
-          verify();
-        },
-      ),
-      () => MockClient((_) async => http.Response('x', 206)),
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    final localUri = 'http://127.0.0.1:${server.port}/watch.mkv';
+    var hits = 0;
+    server.listen((request) {
+      hits++;
+      request.response.statusCode = 206;
+      request.response.write('x');
+      request.response.close();
+    });
+    await auth.load(
+      native: native,
+      request: MediaOpenRequest(uri: localUri, headers: headers),
+      uri: localUri,
+      current: () => true,
+      open: (media) async {
+        native.properties['path'] = media.uri;
+        await auth.onLoad();
+        verify();
+      },
     );
+    expect(hits, 1);
     await auth.reset(native);
     verify();
   });

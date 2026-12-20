@@ -103,6 +103,26 @@ void main() {
 
         expect(find.text('当前连接方式：跟随系统代理'), findsOneWidget);
 
+        expect(find.text('流媒体规则源网络'), findsOneWidget);
+        for (final mode in [StreamRuleProxyMode.direct, StreamRuleProxyMode.followGlobal]) {
+          final option = find.byKey(ValueKey('stream-rule-${mode.name}'));
+          await tester.ensureVisible(option);
+          await tester.tap(option);
+          await tester.pumpAndSettle();
+          expect(store.value.streamRuleProxyMode, mode);
+          expect(store.value.proxyMode, VelaProxyMode.system);
+          await tester.runAsync(() async {
+            final path = '${tempDir.path}/network.json';
+            final writer = VelaNetworkSettingsStore(filePath: path);
+            final reader = VelaNetworkSettingsStore(filePath: path);
+            await writer.update(store.value);
+            await reader.load();
+            expect(reader.value.streamRuleProxyMode, mode);
+            writer.dispose();
+            reader.dispose();
+          });
+        }
+        await tester.ensureVisible(find.byKey(const ValueKey<String>('proxy-mode-system')));
         // Switch to direct mode.
         await tester.tap(find.byKey(const ValueKey<String>('proxy-mode-direct')));
         await tester.pumpAndSettle();

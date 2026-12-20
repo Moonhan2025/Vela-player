@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 
+import '../quality/network_settings.dart';
 import '../quality/windows_proxy_resolver.dart';
 import 'remote/auth/stream_transport.dart';
 import 'stream_rule_adapter.dart';
@@ -126,7 +127,11 @@ final class StreamSourceProbePool {
         timeout: requestTimeout,
         addressPolicy: StreamAddressPolicy.desktop(
           allowTunFakeIp: false,
-          useSystemProxy: addressPolicy.useRepositoryProxy,
+          // Preserve the no-redirect DNS pinning policy even when following
+          // the global proxy. Each probe owns a fresh transport.
+          useSystemProxy: addressPolicy.useRepositoryProxy &&
+              VelaNetworkSettingsStore.instance.value.streamRuleRoute !=
+                  VelaProxyMode.direct,
         ),
         resolveProxyForTesting: resolveProxyForTesting,
       );

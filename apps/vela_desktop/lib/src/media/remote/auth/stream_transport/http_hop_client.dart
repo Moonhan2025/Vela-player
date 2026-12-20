@@ -209,7 +209,9 @@ final class HttpHopClient {
   }) async {
     final enabled = repository
         ? _addressPolicy.useRepositoryProxy
-        : _addressPolicy.useSystemProxy;
+        : _addressPolicy.useSystemProxy &&
+              VelaNetworkSettingsStore.instance.value.streamRuleRoute !=
+                  VelaProxyMode.direct;
     final resolved = enabled ? await _resolveProxy() : ResolvedProxy.direct;
     if (context.cancelled || context.aborted) throw const Cancelled();
     if (resolved.hasError) throw const ProxyUnavailable();

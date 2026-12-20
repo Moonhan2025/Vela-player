@@ -470,6 +470,36 @@ class _NetworkSettingsPaneState extends State<NetworkSettingsPane> {
           ),
         ),
         const SizedBox(height: 18),
+        const ControlCenterSectionTitle(title: '流媒体规则源网络'),
+        const SizedBox(height: 8),
+        ControlCenterCard(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              for (final mode in StreamRuleProxyMode.values) ...[
+                if (mode == StreamRuleProxyMode.direct)
+                  const SizedBox(height: 8),
+                _ModeOptionTile(
+                  tileKey: ValueKey('stream-rule-${mode.name}'),
+                  title: mode == StreamRuleProxyMode.direct
+                      ? '规则源始终直连'
+                      : '跟随全局代理',
+                  subtitle: mode == StreamRuleProxyMode.direct
+                      ? '番剧检索（Bangumi）、封面、更新与规则仓库仍按上方全局代理连接；流媒体规则抓取、嗅探与视频播放强制直连，避免代理节点导致国内片源无法播放。'
+                      : '规则源检索和视频播放使用上方的连接方式。',
+                  selected: settings.streamRuleProxyMode == mode,
+                  accent: accent,
+                  onTap: () => unawaited(
+                    _store.update(
+                      _store.value.copyWith(streamRuleProxyMode: mode),
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+        const SizedBox(height: 18),
         const ControlCenterSectionTitle(title: '访问加速 · Bangumi 数据源'),
         Text(
           '当前连接方式：${switch (settings.proxyMode) {

@@ -1,3 +1,4 @@
+import '../quality/network_settings.dart';
 import '../quality/vela_http_client_factory.dart';
 
 enum StreamSourceFailure {
@@ -69,6 +70,7 @@ final class StreamSourceHealthStore {
         (failure == StreamSourceFailure.catalogMiss ||
             failure == StreamSourceFailure.proxyUnavailable ||
             (failure == StreamSourceFailure.network &&
+                VelaNetworkSettingsStore.instance.value.streamRuleRoute != VelaProxyMode.direct &&
                 ProxyHealthGuard.currentRouteUnavailable))) {
       return;
     }

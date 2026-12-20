@@ -226,8 +226,10 @@ abstract final class ProxyHealthGuard {
 /// New backend implementations (e.g. ECH) enter here. Owners keep separate
 /// clients for private credentials, anonymous traffic and validated media.
 abstract final class VelaHttpClientFactory {
-  static http.Client create({WindowsProxyResolver? resolver}) =>
-      _RevisionClient(resolver ?? WindowsProxyResolver());
+  static http.Client create({
+    WindowsProxyResolver? resolver,
+    bool bypassLoopback = false,
+  }) => _RevisionClient(resolver ?? WindowsProxyResolver(), bypassLoopback);
 
   static HttpClient open(
     ResolvedProxy proxy, {
@@ -268,7 +270,8 @@ abstract final class VelaHttpClientFactory {
 }
 
 final class _RevisionClient extends http.BaseClient {
-  _RevisionClient(this._resolver);
+  _RevisionClient(this._resolver, this._bypassLoopback);
+  final bool _bypassLoopback;
   final WindowsProxyResolver _resolver;
   HttpClient? _transport;
   Object? _key;
@@ -277,7 +280,15 @@ final class _RevisionClient extends http.BaseClient {
   @override
   Future<http.StreamedResponse> send(http.BaseRequest request) async {
     final revision = VelaNetworkSettingsStore.instance.revision;
-    final proxy = await _resolver.resolveFromSettings();
+    final host = request.url.host.toLowerCase();
+    final local =
+        _bypassLoopback &&
+        (host == 'localhost' ||
+            host == 'localhost.' ||
+            (InternetAddress.tryParse(host)?.isLoopback ?? false));
+    final proxy = local
+        ? ResolvedProxy.direct
+        : await _resolver.resolveFromSettings();
     if (_closed) throw http.ClientException('Closed');
     final key = (revision, proxy.routeKey);
     if (key != _key) {

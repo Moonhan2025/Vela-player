@@ -142,10 +142,10 @@ Map<String, String> safeWebViewResponseHeaders(Object? raw) {
 
 Map<String, String> _proxyArguments() {
   final settings = VelaNetworkSettingsStore.instance.value;
-  final custom = settings.proxyMode == VelaProxyMode.custom;
+  final custom = settings.streamRuleRoute == VelaProxyMode.custom;
   final uri = custom ? Uri.tryParse(settings.customProxyUrl.trim()) : null;
   return {
-    'proxyMode': settings.proxyMode.name,
+    'proxyMode': settings.streamRuleRoute.name,
     if (custom)
       'proxyUrl':
           uri != null &&

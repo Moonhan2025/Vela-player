@@ -4,6 +4,7 @@ import 'package:http/http.dart' as http;
 import 'package:media_kit/media_kit.dart' as mk;
 import 'package:vela_core/vela_core.dart';
 
+import '../../../quality/vela_http_client_factory.dart';
 import 'safe_redirect_guard.dart';
 
 /// A safe, typed reason for rejecting one candidate during resolution.
@@ -151,7 +152,9 @@ final class PlaybackAuthSession {
     var injected = false;
     try {
       if (request.headers.isNotEmpty) {
-        final client = _probe = http.Client();
+        // Rule playback always enters through a loopback lease. Its transport
+        // selects the upstream route. Remote authenticated media stays global.
+        final client = _probe = VelaHttpClientFactory.create(bypassLoopback: true);
         late final RedirectDecision decision;
         try {
           decision = await SafeRedirectGuard(client).preflight(
