@@ -512,7 +512,7 @@ void main() {
       expect(await load(), isNull);
     });
 
-    test('Tier 1 queries CJK/Bangumi titles first, passes queryAliases to scorer, and skips Tier 2 on high-confidence hit', () async {
+    test('Primary CJK search scores Japanese aliases without querying them', () async {
       final searchKeywords = <String>[];
       final client = DanmuApiSidecarClient(
         baseEndpoint: 'http://127.0.0.1:9321',
@@ -576,8 +576,6 @@ void main() {
       expect(res.comments.single.text, '青蓝岛开幕');
       expect(searchKeywords, <String>[
         '住在拔作岛上的我该如何是好',
-        'ぬきたし THE ANIMATION',
-        'Nukitashi the Animation',
       ]);
       expect(searchKeywords.length, lessThanOrEqualTo(4));
       expect(searchKeywords, isNot(contains('NUKITASHI 住在拔作岛上的我该如何是好')));

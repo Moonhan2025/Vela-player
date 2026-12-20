@@ -50,8 +50,9 @@ void main() {
           return json({
             'animes': [
               for (var i = 0; i < shows.length; i++)
-                if (i == 0 || (secondVisible && (originalTitle.isEmpty ||
-                    request.url.queryParameters['keyword'] == 'Made in Abyss')))
+                // Exercise franchise fallback after a full-title miss.
+                if ((i == 0 || secondVisible) && (originalTitle.isEmpty ||
+                    request.url.queryParameters['keyword'] == 'Made in Abyss'))
                   {
                     'animeId': i + 1,
                     'animeTitle': shows[i],

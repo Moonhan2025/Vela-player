@@ -88,10 +88,10 @@ DanmakuRemoteFetchSnapshot _remoteSnap(int epId, String text) {
 
 void main() {
   group('DanmakuAutoLoadCoordinator (C2)', () {
-    test('uses 2.5s local and 12s remote default budgets with override support', () {
+    test('uses 2.5s local and 18s remote default budgets with override support', () {
       const defaults = DanmakuLoadBudgetConfig();
       expect(defaults.localSidecarBudget, const Duration(milliseconds: 2500));
-      expect(defaults.totalRemoteBudget, const Duration(milliseconds: 12000));
+      expect(defaults.totalRemoteBudget, const Duration(seconds: 18));
 
       const custom = DanmakuLoadBudgetConfig(
         localSidecarBudget: Duration(milliseconds: 1000),
@@ -101,7 +101,7 @@ void main() {
       expect(custom.totalRemoteBudget, const Duration(milliseconds: 5500));
     });
 
-    test('14 seconds of startup leave all 12 seconds for content', () async {
+    test('14 seconds of startup leave all 18 seconds for content', () async {
       final hub = _FakeTimerHub();
       final ready = Completer<bool>();
       final coordinator = DanmakuAutoLoadCoordinator(
@@ -129,12 +129,12 @@ void main() {
       expect(updates.single.phase, DanmakuAutoLoadPhase.localReady);
       ready.complete(true);
       await handle.completed;
-      expect(available, const Duration(seconds: 12));
+      expect(available, const Duration(seconds: 18));
       expect(updates.last.remoteSnapshot?.episodeId, 1);
       expect(hub.activeTimerCount, 0);
     });
 
-    test('returns local sidecar immediately and supplements remote within 12s', () async {
+    test('returns local sidecar immediately and supplements remote within 18s', () async {
       final hub = _FakeTimerHub();
       final cache = InMemoryDanmakuBindingCacheStore();
       final coordinator = DanmakuAutoLoadCoordinator(
@@ -176,7 +176,7 @@ void main() {
       ]);
       expect(updates.single.hasAnyExternalSource, isTrue);
 
-      // Remote completes at 4.0s (< 12s budget) and supplements in background.
+      // Remote completes at 4.0s (< 18s budget) and supplements in background.
       await hub.advance(const Duration(milliseconds: 3900));
       remoteDone.complete(_remoteSnap(1001, 'remote-hi'));
       await handle.completed;
@@ -190,7 +190,7 @@ void main() {
       expect(hub.activeTimerCount, 0);
     });
 
-    test('cuts off hung remote at 12s and drops late arrival without timer leak', () async {
+    test('cuts off hung remote at 18s and drops late arrival without timer leak', () async {
       final hub = _FakeTimerHub();
       final coordinator = DanmakuAutoLoadCoordinator(
         clock: () => hub.now,
@@ -216,7 +216,7 @@ void main() {
       );
 
       await handle.localReady;
-      await hub.advance(const Duration(milliseconds: 11999));
+      await hub.advance(const Duration(milliseconds: 17999));
       expect(updates.length, 1);
 
       await hub.advance(const Duration(milliseconds: 1));

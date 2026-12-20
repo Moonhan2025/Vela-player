@@ -454,13 +454,30 @@ class DanmuMatchService {
       // only trustworthy pool for TV episodes: server-side hash/filename
       // "matches" can point at a neighbouring episode (e.g. dandanplay episode
       // 4 vs the correct season-2 episode 6 for absolute 20).
-      if (plan.tier1.isNotEmpty) {
-        final tier1Candidates = await _search.resolveViaSearch(
+      // Dispatch one title at a time. A slow alias can saturate the local
+      // sidecar even if we stop awaiting its response. Keep all aliases as
+      // scoring evidence and retain parallel endpoints for each title.
+      final planned = plan.tier1.followedBy(plan.tier2);
+      final keywords = (context == null ? planned.take(4) : planned).toList();
+      for (final (index, keyword) in keywords.indexed) {
+        if (!active() || exhausted() || probes >= 6) break;
+        // Reserve the last third of discovery for a fallback if the
+        // primary request itself hangs. Episode/comment budgets stay intact.
+        final searchDeadline = index == 0 && keywords.length > 1
+            ? effectiveDiscoveryDeadline - effectiveDiscoveryDeadline ~/ 3
+            : effectiveDiscoveryDeadline;
+        final budget = _policy.remainingBudget(
+          startedAt,
+          searchDeadline,
+          _policy.searchRequestTimeout,
+        );
+        if (budget <= Duration.zero) break;
+        final candidates = await _search.resolveViaSearch(
           targets: targets,
           episodeCache: cache,
           isActive: active,
           generation: generation,
-          titles: plan.tier1,
+          titles: <String>[keyword],
           matchTitles: plan.matchTitles,
           expectedSeason: expectedSeason,
           requestedYear: requestedYear,
@@ -469,54 +486,17 @@ class DanmuMatchService {
           requiredLocalOrdinal: localOrdinal,
           episodeNumber: requestedEpisode,
           startedAt: startedAt,
-          deadline: effectiveDiscoveryDeadline,
+          deadline: searchDeadline,
           episodeDeadline: effectiveDeadline,
         );
-        await evaluateBatch(tier1Candidates);
-        if (ambiguousRelease) return null;
-      }
-
-      var currentBest = bestFromPool();
-      if ((currentBest == null || !currentBest.score.isHighConfidence) &&
-          active()) {
-        // Legacy filename-only callers retain the original four-request cap.
-        // The session supplies structured evidence for two further lookups.
-        final fallback = context == null
-            ? plan.tier2.take(4 - plan.tier1.length)
-            : plan.tier2;
-        for (final fallbackKeyword in fallback) {
-          if (!active() || exhausted() || probes >= 6) break;
-          final budget = _policy.remainingBudget(
-            startedAt,
-            effectiveDiscoveryDeadline,
-            _policy.searchRequestTimeout,
-          );
-          if (budget <= Duration.zero) break;
-          final tier2Candidates = await _search.resolveViaSearch(
-            targets: targets,
-            episodeCache: cache,
-            isActive: active,
-            generation: generation,
-            titles: <String>[fallbackKeyword],
-            matchTitles: plan.matchTitles,
-            expectedSeason: expectedSeason,
-            requestedYear: requestedYear,
-            observeRelease: observeRelease,
-            context: context,
-            requiredLocalOrdinal: localOrdinal,
-            episodeNumber: requestedEpisode,
-            startedAt: startedAt,
-            deadline: effectiveDiscoveryDeadline,
-            episodeDeadline: effectiveDeadline,
-          );
-          await evaluateBatch(tier2Candidates);
-          if (ambiguousRelease) return null;
-          currentBest = bestFromPool();
-          if (currentBest != null && currentBest.score.isHighConfidence) {
-            break;
-          }
+        await evaluateBatch(candidates);
+        final best = bestFromPool();
+        if (best != null && best.score.isHighConfidence &&
+            !ambiguous(best.candidate) && !ambiguousRelease) {
+          break;
         }
       }
+      if (ambiguousRelease) return null;
     }
 
     final validHash = fileHash16Mb != null &&

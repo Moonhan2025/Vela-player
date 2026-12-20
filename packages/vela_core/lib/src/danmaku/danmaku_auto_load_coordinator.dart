@@ -11,7 +11,7 @@ class DanmakuLoadBudgetConfig {
   const DanmakuLoadBudgetConfig({
     this.localSidecarBudget = const Duration(milliseconds: 2500),
     this.sidecarReadyBudget = const Duration(seconds: 15),
-    this.totalRemoteBudget = const Duration(milliseconds: 12000),
+    this.totalRemoteBudget = const Duration(seconds: 18),
   });
 
   /// Maximum wait before Phase 1 (local user + sidecar) returns immediately.

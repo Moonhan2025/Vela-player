@@ -11,6 +11,68 @@ import 'package:vela_desktop/src/danmaku/danmu_api_sidecar_client.dart';
 import 'package:vela_desktop/src/danmaku/danmu_search_terms.dart';
 
 void main() {
+  test('Frieren primary wins without dispatching slow aliases', () async {
+    const title = '葬送的芙莉莲 第二季';
+    const original = '葬送のフリーレン 第2期';
+    final searches = <String>[];
+    final client = DanmuApiSidecarClient(
+      baseEndpoint: 'http://localhost',
+      httpClient: MockClient((req) async {
+        http.Response json(Object body) =>
+            http.Response.bytes(utf8.encode(jsonEncode(body)), 200);
+        if (req.url.path.contains('/search/')) {
+          final keyword = req.url.queryParameters['keyword']!;
+          searches.add(keyword);
+          if (keyword == original) {
+            await Future<void>.delayed(const Duration(seconds: 10));
+          }
+          return json({
+            'animes': [
+              if (keyword == title)
+                {
+                  'animeId': 2,
+                  'animeTitle': '葬送的芙莉莲 第二季(2026)【TV动画】from bahamut',
+                  'episodeCount': 10,
+                },
+            ],
+          });
+        }
+        if (req.url.path.contains('/bangumi/')) {
+          return json({
+            'bangumi': {
+              'episodes': [
+                for (var i = 29; i <= 38; i++)
+                  {'episodeId': i, 'episodeNumber': i, 'episodeTitle': '第$i话'},
+              ],
+            },
+          });
+        }
+        if (req.url.path.endsWith('/comment/29')) {
+          return json([{'timestampMs': 1, 'text': 'ok'}]);
+        }
+        return json({});
+      }),
+    );
+    addTearDown(client.dispose);
+    final result = await client.matchAndFetch(
+      sourceId: 'test',
+      fileName: 'Sousou no Frieren S2 - 29.mkv',
+      fallbackTitle: title,
+      fallbackEpisodeNumber: 29,
+      extraTitles: DanmuSearchContext(
+        [title, original, 'Sousou no Frieren 2nd Season', 'Sousou no Frieren S2'],
+        absolute: 29,
+        seasonEpisode: 1,
+        season: 2,
+        complete: true,
+      ),
+    ).timeout(const Duration(seconds: 2));
+    expect(searches, [title]);
+    expect(result?.episodeId, 29);
+    expect(result?.trusted, isTrue);
+    expect(result?.comments, isNotEmpty);
+  });
+
   for (final (title, start, label, count, complete, want) in [
     ('Orbit S2', 1, 1, 10, true, 1),
     ('Orbit S2', 29, 29, 10, true, 29),
