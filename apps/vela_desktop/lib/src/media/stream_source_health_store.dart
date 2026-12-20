@@ -1,4 +1,12 @@
-enum StreamSourceFailure { catalogMiss, network, rule, playback }
+import '../quality/vela_http_client_factory.dart';
+
+enum StreamSourceFailure {
+  catalogMiss,
+  network,
+  rule,
+  playback,
+  proxyUnavailable,
+}
 
 /// Process-local statistics. No URL, title, header or startup I/O.
 final class StreamSourceHealthStore {
@@ -57,7 +65,13 @@ final class StreamSourceHealthStore {
     required int elapsedMs,
     StreamSourceFailure failure = StreamSourceFailure.network,
   }) {
-    if (!succeeded && failure == StreamSourceFailure.catalogMiss) return;
+    if (!succeeded &&
+        (failure == StreamSourceFailure.catalogMiss ||
+            failure == StreamSourceFailure.proxyUnavailable ||
+            (failure == StreamSourceFailure.network &&
+                ProxyHealthGuard.currentRouteUnavailable))) {
+      return;
+    }
     final h = _history.putIfAbsent(ruleId, _History.new);
     h.samples.add((ok: succeeded, ms: elapsedMs < 0 ? 0 : elapsedMs));
     if (h.samples.length > 10) h.samples.removeAt(0);

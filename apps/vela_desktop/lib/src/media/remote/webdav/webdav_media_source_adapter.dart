@@ -3,6 +3,7 @@ import 'dart:collection';
 import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
+import '../../../quality/vela_http_client_factory.dart';
 import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
 
@@ -34,7 +35,7 @@ final class WebdavMediaSourceAdapter
     this._credentialStore,
     http.Client Function()? createClient,
     this._timeout = const Duration(seconds: 8),
-  }) : _createClient = createClient ?? http.Client.new,
+  }) : _createClient = createClient ?? VelaHttpClientFactory.create,
        _httpBaseUri = WebdavPath.toHttpBaseUri(endpoint.baseUri) {
     if (endpoint.kind != MediaSourceKind.privateCloud ||
         (endpoint.protocol != null &&

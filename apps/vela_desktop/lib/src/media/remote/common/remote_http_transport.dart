@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
+import '../../../quality/vela_http_client_factory.dart';
 import 'package:vela_core/vela_core.dart';
 
 import '../auth/safe_redirect_guard.dart';
@@ -42,7 +43,7 @@ final class RemoteHttpTransport {
     http.Client Function()? createClient,
     this.timeout = const Duration(seconds: 8),
     this.maxRedirects = 5,
-  }) : _createClient = createClient ?? http.Client.new;
+  }) : _createClient = createClient ?? VelaHttpClientFactory.create;
 
   final http.Client Function() _createClient;
   final Duration timeout;

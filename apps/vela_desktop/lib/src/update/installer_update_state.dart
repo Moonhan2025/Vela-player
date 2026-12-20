@@ -74,7 +74,10 @@ class InstallerUpdateState {
           File(p.join(work.path, 'installer_failure.json')),
         ).read();
         if (stored?['message'] case final String value) {
-          message = StartupDiagnosticsSummary.redact(value);
+          message =
+              RegExp(r'Exception|runtimeType|[A-Za-z]+Error').hasMatch(value)
+              ? '安装未完成，请重新尝试'
+              : StartupDiagnosticsSummary.redact(value);
         }
       }
       if (message == null || message.isEmpty) return null;

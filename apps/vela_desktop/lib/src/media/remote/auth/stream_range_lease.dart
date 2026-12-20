@@ -751,78 +751,101 @@ final class StreamRangeLease {
       }
       final chunkEnd = min(cursor + _maxFetchBytes - 1, range.end);
       final expected = chunkEnd - cursor + 1;
-      StreamFetchResult result;
-      try {
-        result = await _transport.getRange(
-          sourceUri,
-          start: cursor,
-          end: chunkEnd,
-          headers: fixedHeaders,
-          maxBytes: expected,
-          cancellation: cancellation,
-          allowShorterRange: true,
-          allowSensitiveQuery: true,
-        );
-      } catch (_) {
-        result = StreamFetchResult.failure(StreamFetchStatus.protocolError);
-      }
-      if (cancellation.isCancelled || _released) {
-        socket.destroy();
-        return;
-      }
-      if (!result.ok || result.response == null) {
+      final result = await _transport.openRange(
+        sourceUri,
+        start: cursor,
+        end: chunkEnd,
+        headers: fixedHeaders,
+        maxBytes: expected,
+        cancellation: cancellation,
+        allowShorterRange: true,
+        allowSensitiveQuery: true,
+      );
+      final response = result.response;
+      if (response == null || cancellation.isCancelled || _released) {
         final reason = _mapFetchStatus(result.status, result.statusCode);
-        if (headersWritten) {
-          socket.destroy();
-        } else if (reason == StreamRangeLeaseError.timeout) {
-          await _writeError(socket, HttpStatus.gatewayTimeout, reason);
-        } else if (reason == StreamRangeLeaseError.cancelled) {
+        if (headersWritten || cancellation.isCancelled || _released) {
           socket.destroy();
         } else {
-          await _writeError(socket, HttpStatus.badGateway, reason);
+          await _writeError(
+            socket,
+            reason == StreamRangeLeaseError.timeout
+                ? HttpStatus.gatewayTimeout
+                : HttpStatus.badGateway,
+            reason,
+          );
         }
         return;
       }
-      final _ValidatedChunk chunk;
+      Future<void> forward(List<int> data) async {
+        if (!headersWritten) {
+          socket.add(
+            latin1.encode(
+              _partialResponseHead(
+                contentType: _metadata.contentType,
+                contentRange:
+                    'bytes ${range.start}-${range.end}/${_metadata.totalBytes}',
+                contentLength: range.length,
+              ),
+            ),
+          );
+          headersWritten = true;
+        }
+        await _writeChunk(
+          socket,
+          data is Uint8List ? data : Uint8List.fromList(data),
+          cancellation,
+          () => _released,
+        );
+      }
+
       try {
-        chunk = _validateRangeResponse(
-          result.response!,
+        final length = _validateRangeResponse(
+          response,
           _metadata,
           cursor,
           chunkEnd,
         );
-      } on _LeaseFailure catch (failure) {
+        // Never complete the declared range until upstream EOF confirms its
+        // exact length. Keep tiny probes atomic and stream larger reads.
+        final tail = BytesBuilder(copy: false);
+        var remaining = length;
+        await for (final bytes in response.body) {
+          remaining -= bytes.length;
+          if (remaining < 0) {
+            throw const _LeaseFailure(StreamRangeLeaseError.protocolError);
+          }
+          if (length <= _probeLength) {
+            tail.add(bytes);
+          } else if (remaining == 0 && bytes.isNotEmpty) {
+            if (bytes.length > 1) {
+              await forward(bytes.sublist(0, bytes.length - 1));
+            }
+            tail.addByte(bytes.last);
+          } else if (bytes.isNotEmpty) {
+            await forward(bytes);
+          }
+        }
+        if (remaining != 0) {
+          throw const _LeaseFailure(StreamRangeLeaseError.shortRead);
+        }
+        await forward(tail.takeBytes());
+        cursor += length;
+      } catch (error) {
+        cancellation.cancel();
         if (headersWritten) {
           socket.destroy();
         } else {
-          await _writeError(socket, HttpStatus.badGateway, failure.reason);
+          await _writeError(
+            socket,
+            HttpStatus.badGateway,
+            error is _LeaseFailure
+                ? error.reason
+                : StreamRangeLeaseError.protocolError,
+          );
         }
         return;
       }
-      if (!headersWritten) {
-        final head = _partialResponseHead(
-          contentType: _metadata.contentType,
-          contentRange:
-              'bytes ${range.start}-${range.end}/${_metadata.totalBytes}',
-          contentLength: range.length,
-        );
-        try {
-          socket.add(latin1.encode(head));
-        } catch (_) {
-          cancellation.cancel();
-          socket.destroy();
-          return;
-        }
-        headersWritten = true;
-      }
-      try {
-        await _writeChunk(socket, chunk.body, cancellation, () => _released);
-      } catch (_) {
-        cancellation.cancel();
-        socket.destroy();
-        return;
-      }
-      cursor += chunk.body.length;
     }
     if (!headersWritten) {
       await _writeError(
@@ -927,7 +950,7 @@ final class StreamRangeLease {
         throw const _LeaseCancelled();
       }
       final end = min(offset + _maxChunkBytes, bytes.length);
-      socket.add(bytes.sublist(offset, end));
+      socket.add(Uint8List.sublistView(bytes, offset, end));
       await socket.flush();
       offset = end;
     }

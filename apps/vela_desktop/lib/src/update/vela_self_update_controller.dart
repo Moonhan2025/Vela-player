@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
+import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
 
@@ -12,6 +13,7 @@ import '../app/app_version.dart';
 import '../app/release_update_check.dart';
 import '../quality/enhancement_downloader.dart';
 import '../quality/windows_proxy_resolver.dart';
+import '../quality/vela_http_client_factory.dart';
 import '../startup/startup_env_probe.dart';
 import 'installer_update_state.dart';
 import 'windows_update_handoff.dart';
@@ -30,6 +32,7 @@ class VelaSelfUpdateController {
     void Function()? exitApplication,
   }) : _checker = checker ?? ReleaseUpdateChecker(
          currentVersion: currentVersion,
+         sources: () => _settings.downloadSourcePreferences,
          proxyResolver: proxyResolver,
        ),
        _ownsChecker = checker == null,
@@ -114,12 +117,16 @@ class VelaSelfUpdateController {
   Future<void> check() => _run(
     retry: check,
     action: () async {
+      final token = _cancelToken = DownloadCancelToken();
+      token.addListener(_checker.cancel);
       _emit(const UpdateProgressSnapshot(phase: UpdatePhase.checking));
       _release = null;
       await _releaseWorkspace();
       await load();
       if (_disposed) return;
+      _checkCancelled(token);
       final release = await _checker.checkChannel(_channel.value);
+      _checkCancelled(token);
       if (_disposed) return;
       _release = release;
       _emit(UpdateProgressSnapshot(
@@ -187,8 +194,14 @@ class VelaSelfUpdateController {
     }
     _emit(_progress.value.copyWith(installMode: mode, totalBytes: asset.size));
     final proxy = await _proxyResolver.resolveFromSettings();
-    final checksumText = await _downloader(_windows.updates.path).readSmallText(
-      manifest.url, proxy: proxy, cancelToken: token,
+    final checksumText = await _downloader(_windows.updates.path).readChecksums(
+      manifest.url,
+      proxy: proxy,
+      cancelToken: token,
+      sources: source,
+      asset: asset.name,
+      manifestDigest: manifest.sha256,
+      packageDigest: asset.sha256,
     );
     final expected = Sha256SumsParser.lookup(
       Sha256SumsParser.parse(checksumText), asset.name,
@@ -408,14 +421,11 @@ class VelaSelfUpdateController {
       if (_payloadPath == null) await _releaseWorkspace();
       final cancelled = _cancelToken?.isCancelled ?? false;
       final (code, message) = _describeFailure(error);
-      final remote = _progress.value.origin == UpdatePackageOrigin.remoteRelease &&
-          _progress.value.phase != UpdatePhase.applying;
       _emit(_progress.value.copyWith(
         phase: UpdatePhase.failed,
         bytesPerSecond: null,
         errorCode: cancelled ? 'cancelled' : code,
-        errorMessage: cancelled ? '更新已取消，可以重试' : remote && error is! _UpdateFailure
-            ? '更新下载或校验失败（$code）' : message,
+        errorMessage: cancelled ? '更新已取消，可以重试' : message,
         canRetry: true,
       ));
     } finally {
@@ -428,11 +438,47 @@ class VelaSelfUpdateController {
   static (String, String) _describeFailure(Object error) {
     final (code, message) = switch (error) {
       _UpdateFailure() => (error.code, error.message),
-      EnhancementInstallerException() => (error.errorCode.name, error.message),
-      FormatException() => ('invalidUpdate', error.message),
-      TimeoutException() => ('timeout', '更新操作超时'),
-      FileSystemException() => ('updateFailed', '无法访问更新文件（系统错误 ${error.osError?.errorCode ?? '未知'}）'),
-      _ => ('updateFailed', '更新操作失败（${error.runtimeType}）'),
+      EnhancementInstallerException() => (
+        error.errorCode.name,
+        switch (error.errorCode) {
+          EnhancementDownloadErrorCode.proxyError => '无法连接代理，请检查代理设置或切换到直连',
+          EnhancementDownloadErrorCode.timeout => '下载超时，请检查网络后重试',
+          EnhancementDownloadErrorCode.digestMismatch ||
+          EnhancementDownloadErrorCode.sizeMismatch => '更新包或清单校验失败，已停止安装，请重新下载',
+          EnhancementDownloadErrorCode.insufficientDiskSpace => '磁盘空间不足，请清理后重试',
+          _ => '无法下载更新包，请检查网络或更换下载源',
+        },
+      ),
+      ProxyUnavailable() => ('proxyUnavailable', '代理无法连接，请启动代理服务或更改网络设置'),
+      ReleaseLookupFailure(:final cause) when cause is TimeoutException => (
+        'timeout',
+        '更新服务器响应超时，请检查网络后重试',
+      ),
+      ReleaseLookupFailure(:final cause) when cause is FormatException => (
+        'invalidRelease',
+        '版本信息异常，请稍后重新检查',
+      ),
+      ReleaseLookupFailure(cause: HttpException(message: 'HTTP 429')) => (
+        'rateLimit',
+        '检查更新过于频繁，请稍后重试',
+      ),
+      ReleaseLookupFailure(
+        cause: HttpException(message: 'HTTP 403'),
+        mirrors: false,
+      ) =>
+        ('forbidden', '更新服务拒绝访问，请稍后重试或开启自动镜像'),
+      ReleaseLookupFailure(mirrors: true) => (
+        'mirrorsUnavailable',
+        '更新镜像和官方源均不可用，请检查网络或稍后重试',
+      ),
+      ReleaseLookupFailure() ||
+      SocketException() ||
+      http.ClientException() => ('unreachable', '无法连接更新服务，请检查网络或切换代理'),
+      HttpException() => ('manifestUnavailable', '无法获取更新校验信息，请检查网络后重试'),
+      FormatException() => ('invalidUpdate', '更新信息格式异常，请重新获取版本或校验文件'),
+      TimeoutException() => ('timeout', '更新操作超时，请检查网络后重试'),
+      FileSystemException() => ('updateFailed', '无法访问更新文件，请检查磁盘空间和文件权限'),
+      _ => ('updateFailed', '暂时无法完成更新，请稍后重试或导入本地安装包'),
     };
     return (code, StartupDiagnosticsSummary.redact(message));
   }

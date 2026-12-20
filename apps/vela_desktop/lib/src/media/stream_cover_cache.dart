@@ -9,7 +9,15 @@ import 'package:vela_core/vela_core.dart';
 import '../config/vela_data_dir.dart';
 import '../quality/network_acceleration_policy.dart';
 import '../quality/network_settings.dart';
+import '../quality/vela_http_client_factory.dart';
+import 'remote/auth/stream_transport/request_context.dart';
 import 'bangumi_search_client.dart';
+
+final class _CoverJob {
+  final cancellation = StreamRequestCancellation();
+  late final Future<File?> result;
+  var readers = 0;
+}
 
 /// Discovery and detail pages share the original cover URL and disk cache key.
 String streamDiscoveryCoverUrl(String? raw) {
@@ -28,12 +36,12 @@ final class StreamCoverCache {
     this.maxConcurrentDownloads = 6,
     this.maxDiskBytes = 200 * 1024 * 1024,
     this.timeout = const Duration(seconds: 8),
-  }) : _proxyProvider = clientFactory == null
-           ? (proxyProvider ?? ProxyAwareHttpClientProvider())
-           : null;
+  }) : _proxyProvider = clientFactory == null ? proxyProvider : null;
 
   static Uri _rewriteCover(Uri original) {
-    final policy = NetworkAccelerationPolicy(VelaNetworkSettingsStore.instance.value);
+    final policy = NetworkAccelerationPolicy(
+      VelaNetworkSettingsStore.instance.value,
+    );
     return Uri.parse(policy.cover(original.toString())!);
   }
 
@@ -51,13 +59,15 @@ final class StreamCoverCache {
     (dataDir ?? VelaDataDir.current()).child('stream_covers'),
   );
   final Map<String, File> _memory = <String, File>{};
-  final Map<String, Future<File?>> _inFlight = <String, Future<File?>>{};
+  final Map<String, _CoverJob> _inFlight = {};
   final Map<String, DateTime> _failedUntil = <String, DateTime>{};
   final List<Completer<void>> _waiters = <Completer<void>>[];
+  final _idleClients = <http.Client>[];
   http.Client? _client;
   Future<http.Client>? _clientFuture;
   int _activeDownloads = 0;
   int _tempSequence = 0;
+  DateTime? _nextPrune;
   bool _pruneScheduled = false;
 
   String? _normalize(String? rawUrl) {
@@ -71,25 +81,11 @@ final class StreamCoverCache {
     return File('${_directory.path}${Platform.pathSeparator}$key.jpg');
   }
 
-  File? _memoryOrDisk(String url) {
-    final file = _fileFor(url);
-    final memory = _memory[url];
-    if (memory != null) {
-      if (memory.existsSync()) return memory;
-      _memory.remove(url);
-    }
-    if (file.existsSync()) {
-      _memory[url] = file;
-      return file;
-    }
-    return null;
-  }
-
   /// Synchronous hit used to render cached covers without a placeholder frame.
   File? peek(String? rawUrl) {
     final url = _normalize(rawUrl);
     if (url == null) return null;
-    return _memoryOrDisk(url);
+    return _memory[url];
   }
 
   Future<void> evict(String? rawUrl, {File? failedFile}) async {
@@ -105,27 +101,44 @@ final class StreamCoverCache {
     }
   }
 
-  Future<File?> resolve(String? rawUrl) {
+  Future<File?> resolve(
+    String? rawUrl, {
+    StreamRequestCancellation? cancellation,
+  }) async {
     final url = _normalize(rawUrl);
-    if (url == null) return Future<File?>.value();
-    final hit = _memoryOrDisk(url);
-    if (hit != null) return Future<File?>.value(hit);
-    final existing = _inFlight[url];
-    if (existing != null) return existing;
-    final future = _load(url).whenComplete(() {
-      _inFlight.remove(url);
+    if (url == null || (cancellation?.isCancelled ?? false)) return null;
+    final job = _inFlight.putIfAbsent(url, () {
+      final task = _CoverJob();
+      task.result = _load(url, task.cancellation).whenComplete(() {
+        if (identical(_inFlight[url], task)) _inFlight.remove(url);
+      });
+      return task;
     });
-    _inFlight[url] = future;
-    return future;
+    job.readers++;
+    final stopped = Completer<File?>();
+    final detach = cancellation?.addListener(() => stopped.complete(null));
+    try {
+      return await Future.any([job.result, stopped.future]);
+    } finally {
+      detach?.call();
+      if (--job.readers == 0 && identical(_inFlight[url], job)) {
+        _inFlight.remove(url);
+        job.cancellation.cancel();
+      }
+    }
   }
 
-  Future<File?> _load(String url) async {
+  Future<File?> _load(String url, StreamRequestCancellation token) async {
+    final file = _memory[url] ?? _fileFor(url);
+    if (await file.exists()) return _memory[url] = file;
+    _memory.remove(url);
+    if (token.isCancelled) return null;
     final failedUntil = _failedUntil[url];
     if (failedUntil != null && failedUntil.isAfter(DateTime.now())) {
       return null;
     }
-    final file = _fileFor(url);
-    final result = await _enqueueDownload(url, file);
+    final result = await _enqueueDownload(url, file, token);
+    if (token.isCancelled) return null;
     if (result == null) {
       _failedUntil[url] = DateTime.now().add(const Duration(seconds: 15));
       return null;
@@ -137,7 +150,9 @@ final class StreamCoverCache {
   }
 
   void _schedulePrune() {
-    if (_pruneScheduled) return;
+    final now = DateTime.now();
+    if (_pruneScheduled || (_nextPrune?.isAfter(now) ?? false)) return;
+    _nextPrune = now.add(const Duration(minutes: 2));
     _pruneScheduled = true;
     unawaited(() async {
       try {
@@ -161,11 +176,7 @@ final class StreamCoverCache {
           final stat = await entity.stat();
           if (stat.type != FileSystemEntityType.file) continue;
           total += stat.size;
-          entries.add((
-            file: entity,
-            size: stat.size,
-            modified: stat.modified,
-          ));
+          entries.add((file: entity, size: stat.size, modified: stat.modified));
         } catch (_) {}
       }
     } catch (_) {
@@ -187,15 +198,48 @@ final class StreamCoverCache {
   @visibleForTesting
   Future<void> pruneDiskNow() => _pruneDisk();
 
-  Future<File?> _enqueueDownload(String url, File file) async {
+  Future<File?> _enqueueDownload(
+    String url,
+    File file,
+    StreamRequestCancellation token,
+  ) async {
     if (_activeDownloads >= maxConcurrentDownloads) {
       final waiter = Completer<void>();
       _waiters.add(waiter);
+      final detach = token.addListener(() {
+        if (_waiters.remove(waiter)) waiter.complete();
+      });
       await waiter.future;
+      detach();
     }
     _activeDownloads++;
     try {
-      return await _download(url, file);
+      if (token.isCancelled) return null;
+      final abort = Completer<void>();
+      // Lease exclusively so cancellation also terminates DNS/connect/TLS
+      // before IOClient has obtained an abortable HttpClientRequest.
+      final owned = clientFactory == null && _proxyProvider == null
+          ? (_idleClients.isEmpty
+                ? VelaHttpClientFactory.create()
+                : _idleClients.removeLast())
+          : null;
+      void stop() {
+        if (!abort.isCompleted) abort.complete();
+        owned?.close();
+      }
+
+      final detach = token.addListener(stop);
+      final timer = Timer(timeout, stop);
+      try {
+        return await Future.any([
+          _download(url, file, abort, owned),
+          abort.future.then<File?>((_) => null),
+        ]);
+      } finally {
+        if (owned != null && !abort.isCompleted) _idleClients.add(owned);
+        timer.cancel();
+        detach();
+      }
     } finally {
       _activeDownloads--;
       if (_waiters.isNotEmpty) {
@@ -230,28 +274,43 @@ final class StreamCoverCache {
     return true;
   }
 
-  Future<http.StreamedResponse> _sendCoverRequest(String url) async {
-    final client = await _ensureClient();
+  Future<http.StreamedResponse> _sendCoverRequest(
+    String url,
+    Completer<void> abort,
+    http.Client? owned,
+  ) async {
+    final client = owned ?? await _ensureClient();
     final original = Uri.parse(url);
-    final request = http.Request('GET', urlRewriter?.call(original) ?? original)
-      ..headers['User-Agent'] = HttpBangumiSearchClient.userAgent
-      ..headers['Accept'] =
-          'image/avif,image/webp,image/apng,image/*,*/*;q=0.8';
-    return client.send(request).timeout(timeout);
+    if (abort.isCompleted) throw const FormatException();
+    final request =
+        http.AbortableRequest(
+            'GET',
+            urlRewriter?.call(original) ?? original,
+            abortTrigger: abort.future,
+          )
+          ..headers['User-Agent'] = HttpBangumiSearchClient.userAgent
+          ..headers['Accept'] =
+              'image/avif,image/webp,image/apng,image/*,*/*;q=0.8';
+    return client.send(request);
   }
 
-  Future<File?> _download(String url, File file) async {
+  Future<File?> _download(
+    String url,
+    File file,
+    Completer<void> abort,
+    http.Client? owned,
+  ) async {
     File? temp;
     try {
       http.StreamedResponse response;
       try {
-        response = await _sendCoverRequest(url);
+        response = await _sendCoverRequest(url, abort, owned);
       } on SocketException {
-        if (!await _refreshProxyForRetry()) rethrow;
-        response = await _sendCoverRequest(url);
+        if (abort.isCompleted || !await _refreshProxyForRetry()) rethrow;
+        response = await _sendCoverRequest(url, abort, owned);
       } on http.ClientException {
-        if (!await _refreshProxyForRetry()) rethrow;
-        response = await _sendCoverRequest(url);
+        if (abort.isCompleted || !await _refreshProxyForRetry()) rethrow;
+        response = await _sendCoverRequest(url, abort, owned);
       }
       final status = response.statusCode;
       if (status < 200 || status >= 300) {
@@ -264,15 +323,16 @@ final class StreamCoverCache {
         return null;
       }
       final builder = BytesBuilder(copy: false);
-      await for (final chunk in response.stream.timeout(timeout)) {
+      await for (final chunk in response.stream) {
         if (builder.length + chunk.length > maxBytes) return null;
         builder.add(chunk);
       }
       final bytes = builder.takeBytes();
-      if (bytes.isEmpty) return null;
+      if (abort.isCompleted || bytes.isEmpty) return null;
       await _directory.create(recursive: true);
       temp = File('${file.path}.$pid.${_tempSequence++}.tmp');
       await temp.writeAsBytes(bytes, flush: true);
+      if (abort.isCompleted) return null;
       if (await file.exists()) await file.delete();
       await temp.rename(file.path);
       temp = null;
@@ -290,6 +350,14 @@ final class StreamCoverCache {
 
   @visibleForTesting
   void close() {
+    for (final job in _inFlight.values) {
+      job.cancellation.cancel();
+    }
+    _inFlight.clear();
+    for (final client in _idleClients) {
+      client.close();
+    }
+    _idleClients.clear();
     _proxyProvider?.close();
     _client?.close();
     _client = null;

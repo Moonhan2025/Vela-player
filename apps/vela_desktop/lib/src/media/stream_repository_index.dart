@@ -1144,6 +1144,9 @@ final class StreamTransportRepositoryFetcher implements StreamRepositoryFetcher 
       maxBytes: maxBytes,
       cancellation: cancellation,
     );
+    if (result.proxyUnavailable) {
+      return StreamRepositoryFetchResponse.failure('proxyUnavailable', result.safeMessage);
+    }
     final response = result.response;
     if (!result.ok || response == null || result.redirects != 0) {
       final status = result.ok
@@ -1977,13 +1980,14 @@ final class StreamRepositoryClient {
     required int maxBytes,
     required StreamRequestCancellation? cancellation,
   }) async {
+    final watch = Stopwatch()..start();
     final accelerated = NetworkAccelerationPolicy(
       VelaNetworkSettingsStore.instance.value,
     ).repository(expectedUri);
     if (accelerated != expectedUri) {
       try {
         final response = await _checkedAttempt(
-          accelerated, maxBytes, cancellation, viaPrefix: true,
+          accelerated, maxBytes, cancellation, budget: limits.timeout ~/ 2, viaPrefix: true,
         );
         // Some accelerators return an HTML error page with HTTP 200.
         if (response.bodyBytes.isNotEmpty &&
@@ -1997,18 +2001,23 @@ final class StreamRepositoryClient {
         if (cancellation?.isCancelled ?? false) rethrow;
       }
     }
-    return _checkedAttempt(expectedUri, maxBytes, cancellation);
+    return _checkedAttempt(expectedUri, maxBytes, cancellation, budget: limits.timeout - watch.elapsed);
   }
 
   Future<StreamRepositoryFetchResponse> _checkedAttempt(
     Uri expectedUri,
     int maxBytes,
     StreamRequestCancellation? cancellation, {
+    required Duration budget,
     bool viaPrefix = false,
   }) async {
+    if (budget <= Duration.zero) {
+      throw const StreamRepositoryException('timeout', '请求超时');
+    }
     final response = await _fetchWithTimeout(
       expectedUri,
       viaPrefix: viaPrefix,
+      budget: budget,
       maxBytes: maxBytes,
       cancellation: cancellation,
     );
@@ -2037,12 +2046,15 @@ final class StreamRepositoryClient {
   Future<StreamRepositoryFetchResponse> _fetchWithTimeout(
     Uri uri, {
     required bool viaPrefix,
+    required Duration budget,
     required int maxBytes,
     required StreamRequestCancellation? cancellation,
   }) async {
     if (cancellation?.isCancelled ?? false) {
       return StreamRepositoryFetchResponse.failure('cancelled', '请求已取消');
     }
+    final token = StreamRequestCancellation();
+    final detach = cancellation?.addListener(token.cancel);
     StreamTransport? scoped;
     try {
       // Production binds the transport to the original repository host.
@@ -2058,11 +2070,13 @@ final class StreamRepositoryClient {
         target = StreamTransportRepositoryFetcher(scoped);
       }
       return await target
-          .fetch(uri, maxBytes: maxBytes, cancellation: cancellation)
+          .fetch(uri, maxBytes: maxBytes, cancellation: token)
           .timeout(
-            limits.timeout,
-            onTimeout: () =>
-                StreamRepositoryFetchResponse.failure('timeout', '请求超时'),
+            budget,
+            onTimeout: () {
+              token.cancel();
+              return StreamRepositoryFetchResponse.failure('timeout', '请求超时');
+            },
           );
     } catch (_) {
       if (cancellation?.isCancelled ?? false) {
@@ -2070,6 +2084,7 @@ final class StreamRepositoryClient {
       }
       return StreamRepositoryFetchResponse.failure('unreachable', '无法连接仓库');
     } finally {
+      detach?.call();
       scoped?.close();
     }
   }

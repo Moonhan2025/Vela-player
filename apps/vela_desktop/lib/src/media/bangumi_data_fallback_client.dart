@@ -7,7 +7,7 @@ import 'package:http/http.dart' as http;
 import 'package:vela_core/vela_core.dart';
 
 import '../config/vela_data_dir.dart';
-import 'bangumi_search_client.dart';
+import '../quality/vela_http_client_factory.dart';
 
 typedef BroadcastEntry = ({int weekday, BangumiSubjectCandidate subject});
 
@@ -63,7 +63,7 @@ final class BangumiDataFallbackClient {
   }
 
   static Future<Uint8List> _fetch() async {
-    final client = await HttpBangumiSearchClient.createProxiedClient();
+    final client = VelaHttpClientFactory.create();
     try {
       return await _read(client).timeout(const Duration(seconds: 10));
     } finally {

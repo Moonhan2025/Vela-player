@@ -51,12 +51,6 @@ final class _ContentRange {
   final int total;
 }
 
-final class _ValidatedChunk {
-  const _ValidatedChunk(this.body);
-
-  final Uint8List body;
-}
-
 final class _LeaseFailure implements Exception {
   const _LeaseFailure(this.reason);
 
@@ -339,8 +333,8 @@ _EntityMetadata _validateProbeResponse(StreamFetchResponse response) {
   );
 }
 
-_ValidatedChunk _validateRangeResponse(
-  StreamFetchResponse response,
+int _validateRangeResponse(
+  StreamRangeOpenResponse response,
   _EntityMetadata metadata,
   int start,
   int maxEnd,
@@ -366,18 +360,12 @@ _ValidatedChunk _validateRangeResponse(
     throw const _LeaseFailure(StreamRangeLeaseError.entityChanged);
   }
   _validateContentLength(headers['content-length'], expected);
-  if (response.bodyBytes.length < expected) {
-    throw const _LeaseFailure(StreamRangeLeaseError.shortRead);
-  }
-  if (response.bodyBytes.length > expected) {
-    throw const _LeaseFailure(StreamRangeLeaseError.protocolError);
-  }
   final mediaType = _parseMp4MediaType(headers['content-type'], probe: false);
   if (mediaType != metadata.upstreamContentType) {
     throw const _LeaseFailure(StreamRangeLeaseError.entityChanged);
   }
   _validateIdentityEncoding(headers['content-encoding']);
-  return _ValidatedChunk(response.bodyBytes);
+  return expected;
 }
 
 Map<String, String> _normalizeHeaders(Map<String, String> headers) {

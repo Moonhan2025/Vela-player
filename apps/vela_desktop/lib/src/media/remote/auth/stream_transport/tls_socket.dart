@@ -62,6 +62,13 @@ final class TlsSocketAdapter extends Stream<Uint8List> implements Socket {
     this._remoteAddress,
     this._remotePort,
   ) {
+    _controller.onPause = () => _secure.readEventsEnabled = false;
+    _controller.onResume = () {
+      if (!_destroyed && !_controller.isClosed) {
+        _secure.readEventsEnabled = true;
+        _drain();
+      }
+    };
     _subscription = _secure.listen(
       (event) {
         if (event == RawSocketEvent.read) {
@@ -100,7 +107,7 @@ final class TlsSocketAdapter extends Stream<Uint8List> implements Socket {
   bool _destroyed = false;
 
   void _drain() {
-    while (!_controller.isClosed) {
+    while (!_controller.isClosed && !_controller.isPaused) {
       final data = _secure.read();
       if (data == null || data.isEmpty) return;
       _controller.add(data);

@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -42,6 +44,36 @@ class _NoticePlayer extends ChangeNotifier implements VelaPlayerController {
 }
 
 void main() {
+  test(
+    'all release routes failed never exposes exception or endpoint',
+    () async {
+      final seen = <Uri>[];
+      final checker = ReleaseUpdateChecker(
+        client: MockClient((request) async {
+          seen.add(request.url);
+          throw http.ClientException('private');
+        }),
+      );
+      final controller = VelaSelfUpdateController(
+        settings: AppSettingsStore(persistToDisk: false),
+        checker: checker,
+      );
+      addTearDown(controller.dispose);
+      await controller.check();
+      expect(seen.map((e) => e.host), [
+        'gh-proxy.com',
+        'ghfast.top',
+        'api.github.com',
+      ]);
+      expect(seen.last.path, endsWith('/latest'));
+      final progress = controller.progress.value;
+      expect(progress.errorCode, 'mirrorsUnavailable');
+      expect(progress.errorMessage, contains('镜像'));
+      expect(progress.errorMessage, isNot(contains('ClientException')));
+      expect(progress.errorMessage, isNot(contains('private')));
+    },
+  );
+
   testWidgets('standalone update pane borrows an externally provided checker', (tester) async {
     final checker = _FixtureChecker(null);
     addTearDown(checker.close);
@@ -121,7 +153,7 @@ void main() {
     expect(find.text('立即更新'), findsNothing);
   });
 
-  testWidgets('saved UI mirror routes only payloads, retries restore progress, direct bypasses mirrors', (tester) async {
+  testWidgets('saved UI mirror routes checksums and payloads, retries restore progress, direct bypasses mirrors', (tester) async {
     final store = AppSettingsStore(persistToDisk: false);
     final seen = <Uri>[];
     final base = Uri.parse('https://github.com/Moonhan2025/Vela-player/releases/download/v1.0.0-rc.1/');
@@ -136,7 +168,7 @@ void main() {
       addTearDown(() => server.close(force: true));
       server.listen((r) async {
         final url = seen.last;
-        if (url == sums) {
+        if (url == sums || url.toString() == 'https://edge.example.org/fast/$sums') {
           r.response.write('$_digest  $_assetName');
         } else if (url.host == 'ghfast.top') {
           r.response.statusCode = 503;
@@ -155,7 +187,7 @@ void main() {
           tagName: 'v1.0.0-rc.1', version: SemanticVersion.tryParse('v1.0.0-rc.1')!,
           htmlUrl: _releaseUrl,
           installer: VelaReleaseAsset(_assetName, asset, _package.length),
-          checksums: VelaReleaseAsset('SHA256SUMS.txt', sums, 128),
+          checksums: VelaReleaseAsset('SHA256SUMS.txt', sums, 128, sha256: sha256.convert(utf8.encode('$_digest  $_assetName')).toString()),
         ),
         downloader: (path) => EnhancementDownloader(
           cacheDir: path, retryBaseDelay: Duration.zero,
@@ -196,7 +228,7 @@ void main() {
     await tester.runAsync(() => controller.check().timeout(const Duration(seconds: 5)));
     await download();
     expect(seen, [
-      sums, Uri.parse('https://edge.example.org/fast/$asset'),
+      Uri.parse('https://edge.example.org/fast/$sums'), Uri.parse('https://edge.example.org/fast/$asset'),
       Uri.parse('https://gh-proxy.com/$asset'),
       Uri.parse('https://ghfast.top/$asset'), Uri.parse('https://ghfast.top/$asset'), asset,
     ]);
@@ -204,12 +236,12 @@ void main() {
       UpdatePhase.verifying, UpdatePhase.readyToApply]));
     expect(find.text('下载来源 · 官方直连'), findsOneWidget);
     await download(reset: false);
-    expect(seen, [sums]);
+    expect(seen, [Uri.parse('https://edge.example.org/fast/$sums')]);
     expect(controller.progress.value.source, DownloadHitSource.cache);
     acceptMirror = true;
     await download();
     expect(controller.progress.value.source, DownloadHitSource.mirror);
-    expect(seen, [sums, Uri.parse('https://edge.example.org/fast/$asset')]);
+    expect(seen, [Uri.parse('https://edge.example.org/fast/$sums'), Uri.parse('https://edge.example.org/fast/$asset')]);
     corruptAll = true;
     await download();
     expect(controller.progress.value.errorCode, 'digestMismatch');
@@ -532,7 +564,8 @@ New-Item -ItemType Junction -Path $Path -Target $Target | Out-Null
     final failure = reloaded.installerFailure!;
     final persisted = await File(p.join(failure.directory.path, 'installer_failure.json')).readAsString();
     for (final message in [progressError, failure.summary, persisted]) {
-      expect(message, contains('Cannot release'));
+      expect(message, contains('更新信息格式异常'));
+      expect(message, isNot(contains('Cannot release')));
       expect(message, isNot(contains('Surname')));
       expect(message, isNot(contains('secret.dll')));
       expect(message, isNot(contains('proxyPassword')));

@@ -1,4 +1,7 @@
 import 'package:vela_core/vela_core.dart';
+import 'package:http/http.dart' as http;
+
+import '../../../quality/vela_http_client_factory.dart';
 
 import '../common/media_server_adapter_base.dart';
 
@@ -8,8 +11,11 @@ final class EmbyMediaSourceAdapter extends MediaServerAdapterBase {
   EmbyMediaSourceAdapter({
     required super.endpoint,
     super.credentialStore,
-    super.createClient,
+    http.Client Function()? createClient,
     super.timeout,
     super.deviceId,
-  }) : super(protocol: MediaSourceProtocol.emby);
+  }) : super(
+         createClient: createClient ?? VelaHttpClientFactory.create,
+         protocol: MediaSourceProtocol.emby,
+       );
 }

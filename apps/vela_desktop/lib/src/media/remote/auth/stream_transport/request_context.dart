@@ -18,7 +18,7 @@ final class StreamRequestCancellation {
     }
   }
 
-  void Function() _addListener(void Function() listener) {
+  void Function() addListener(void Function() listener) {
     if (_cancelled.isCompleted) {
       listener();
       return () {};
@@ -33,7 +33,7 @@ final class RequestContext {
     if (token?.isCancelled ?? false) {
       _aborted.complete();
     } else {
-      _removeListener = token?._addListener(abort);
+      _removeListener = token?.addListener(abort);
     }
   }
 

@@ -11,6 +11,7 @@ import 'package:vela_core/vela_core.dart';
 import 'package:vela_desktop/src/config/vela_data_dir.dart';
 import 'package:vela_desktop/src/media/bangumi_search_client.dart';
 import 'package:vela_desktop/src/media/stream_cover_cache.dart';
+import 'package:vela_desktop/src/media/remote/auth/stream_transport.dart';
 import 'package:vela_desktop/src/quality/windows_proxy_resolver.dart';
 import 'package:vela_desktop/src/ui/workspace/stream_cover_image.dart';
 
@@ -46,6 +47,36 @@ final _png = base64Decode(
 );
 
 void main() {
+  test('only the last offscreen subscriber aborts a shared cover', () async {
+    final root = await Directory.systemTemp.createTemp('r2-cover');
+    addTearDown(() => root.delete(recursive: true));
+    final sent = Completer<void>();
+    final aborted = Completer<void>();
+    final client = _CoverTrackingClient((request) async {
+      sent.complete();
+      await (request as http.AbortableRequest).abortTrigger;
+      aborted.complete();
+      throw http.RequestAbortedException();
+    });
+    final cache = StreamCoverCache(
+      dataDir: VelaDataDir.resolve({'LOCALAPPDATA': root.path}),
+      clientFactory: () async => client,
+    );
+    addTearDown(cache.close);
+    final a = StreamRequestCancellation(), b = StreamRequestCancellation();
+    const url = 'https://lain.bgm.tv/pic/cover/l/1.jpg';
+    final first = cache.resolve(url, cancellation: a);
+    final second = cache.resolve(url, cancellation: b);
+    await sent.future;
+    a.cancel();
+    expect(await first, isNull);
+    expect(aborted.isCompleted, isFalse);
+    b.cancel();
+    expect(await second, isNull);
+    await aborted.future.timeout(const Duration(seconds: 1));
+    expect(client.sends, 1);
+  });
+
   test('discovery cover url keeps the original high resolution asset', () {
     expect(
       streamDiscoveryCoverUrl(
@@ -125,7 +156,7 @@ void main() {
       },
     );
     addTearDown(diskCache.close);
-    expect(diskCache.peek(url)?.path, results[0]!.path);
+    expect(diskCache.peek(url), isNull);
     final fromDisk = await diskCache.resolve(url);
     expect(diskRequests, 0);
     expect(fromDisk?.path, results[0]!.path);
@@ -219,6 +250,7 @@ void main() {
     ).writeAsBytesSync(_png, flush: true);
     final previous = StreamCoverCache.instance;
     StreamCoverCache.instance = StreamCoverCache(dataDir: data);
+    await tester.runAsync(() => StreamCoverCache.instance.resolve(url));
     addTearDown(() {
       StreamCoverCache.instance = previous;
       if (root.existsSync()) root.deleteSync(recursive: true);

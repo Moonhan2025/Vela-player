@@ -52,6 +52,31 @@ ReleaseUpdateChecker _checker(
 }
 
 void main() {
+  test(
+    'failed official background lookup recovers through configured mirror',
+    () async {
+      final seen = <Uri>[];
+      final checker = ReleaseUpdateChecker(
+        currentVersion: '0.6.0',
+        sources: () => DownloadSourcePreferences(
+          customMirrorPrefix: 'https://edge.example.org/',
+        ),
+        client: MockClient((request) async {
+          seen.add(request.url);
+          if (request.url.host == 'api.github.com') {
+            throw http.ClientException('offline');
+          }
+          return http.Response(jsonEncode([_release('v0.6.1')]), 200);
+        }),
+      );
+      expect((await checker.checkForUpdate())?.tagName, 'v0.6.1');
+      expect(seen.map((uri) => uri.host), [
+        'api.github.com',
+        'edge.example.org',
+      ]);
+    },
+  );
+
   test('release proxy credentials apply to CONNECT and never to a bypassed origin', () async {
     // HttpServer rejects CONNECT authority-form targets. Observe that request
     // directly and stop before any external connection or TLS handshake.
@@ -134,7 +159,7 @@ void main() {
     expect((await checker.checkChannel(UpdateChannel.stable))?.tagName, 'v0.6.1');
     await checker.checkForUpdate();
     await checker.checkForUpdate();
-    expect(seen, ['proxy 10', 'proxy 100', 'origin 10', 'origin 10']);
+    expect(seen, ['proxy 10', 'proxy null', 'origin 10', 'origin 10']);
     expect(reads, 4);
   });
 

@@ -8,6 +8,7 @@ import 'package:vela_core/vela_core.dart';
 
 import 'download_cancel_token.dart';
 import 'windows_proxy_resolver.dart';
+import 'vela_http_client_factory.dart';
 
 export 'download_cancel_token.dart';
 
@@ -34,8 +35,8 @@ typedef ComponentDownloadProgressCallback = void Function({
 /// - Streaming SHA-256 verification via `package:crypto`
 class EnhancementDownloader {
   EnhancementDownloader({
-    required String cacheDir,
-    HttpClient Function()? httpClientFactory,
+    required this._cacheDir,
+    this._httpClientFactory,
     this.mirrorTimeout = const Duration(seconds: 15),
     this.connectTimeout = const Duration(seconds: 15),
     this.readIdleTimeout = const Duration(seconds: 30),
@@ -45,9 +46,7 @@ class EnhancementDownloader {
     this.progressInterval = const Duration(milliseconds: 100),
     this.progressMinBytes = 256 * 1024,
     this.rateWindowMs = 2000,
-  }) : _httpClientFactory = httpClientFactory ?? HttpClient.new,
-       // ignore: prefer_initializing_formals
-       _cacheDir = cacheDir;
+  });
 
   String _cacheDir;
   String get cacheDir => _cacheDir;
@@ -60,7 +59,8 @@ class EnhancementDownloader {
     }
   }
 
-  final HttpClient Function() _httpClientFactory;
+  final HttpClient Function()? _httpClientFactory;
+
   /// Per mirror connection and response header budget, independent of body idle.
   final Duration mirrorTimeout;
   final Duration connectTimeout;
@@ -250,7 +250,9 @@ class EnhancementDownloader {
     if (candidates.length > 1 && await partFile.exists()) {
       final saved = (await _readMeta(metadataFile))?.sourceId;
       if (saved != null) {
-        final index = candidates.indexWhere((value) => _sourceId(value) == saved);
+        final index = candidates.indexWhere(
+          (value) => _sourceId(value) == saved,
+        );
         if (index > 0) candidates.insert(0, candidates.removeAt(index));
       }
     }
@@ -412,7 +414,8 @@ class EnhancementDownloader {
       // A legacy partial was always direct. Never send its Range or ETag
       // to a mirror, nor mix partials from different mirrors after a pause.
       final sourceId = _sourceId(initialUri);
-      if (offset > 0 && (meta?.sourceId == null ? mirror : meta!.sourceId != sourceId)) {
+      if (offset > 0 &&
+          (meta?.sourceId == null ? mirror : meta!.sourceId != sourceId)) {
         await _deletePartAndMeta(partFile, metadataFile);
         offset = 0;
       }
@@ -443,6 +446,72 @@ class EnhancementDownloader {
       }
       await _deletePartAndMeta(partFile, metadataFile);
     }
+  }
+
+  /// An untrusted mirror cannot vouch for its own payload. Only metadata
+  /// obtained directly from GitHub may pin a digest. Older releases require
+  /// confirmation against the official manifest before installation.
+  Future<String> readChecksums(
+    Uri uri, {
+    required DownloadSourcePreferences sources,
+    required ResolvedProxy proxy,
+    required DownloadCancelToken cancelToken,
+    required String asset,
+    String? manifestDigest,
+    String? packageDigest,
+  }) async {
+    final routes = DownloadMirrorRouter.buildCandidateUris(uri, sources);
+    final clock = Stopwatch()..start();
+    var needsConfirmation = false;
+    for (final (index, route) in routes.indexed) {
+      _checkCancelled(cancelToken);
+      if (needsConfirmation && route != uri) continue;
+      final remaining = connectTimeout - clock.elapsed;
+      if (remaining <= Duration.zero) throw TimeoutException('Checksums');
+      final token = DownloadCancelToken();
+      cancelToken.addListener(token.cancel);
+      try {
+        final text =
+            await readSmallText(
+              route,
+              proxy: proxy,
+              cancelToken: token,
+            ).timeout(
+              remaining ~/ (routes.length - index),
+              onTimeout: () {
+                token.cancel();
+                throw TimeoutException('Checksums');
+              },
+            );
+        final digest = Sha256SumsParser.lookup(
+          Sha256SumsParser.parse(text),
+          asset,
+        );
+        if ((manifestDigest != null &&
+                sha256.convert(utf8.encode(text)).toString() !=
+                    manifestDigest) ||
+            (packageDigest != null && digest != packageDigest)) {
+          throw const EnhancementInstallerException(
+            EnhancementDownloadErrorCode.digestMismatch,
+            '校验清单与官方摘要不符',
+          );
+        }
+        if (route == uri ||
+            (digest != null &&
+                (manifestDigest != null || packageDigest != null))) {
+          return text;
+        }
+        needsConfirmation = digest != null;
+      } on ProxyUnavailable {
+        rethrow;
+      } on Exception {
+        _checkCancelled(cancelToken);
+        if (route == uri) rethrow;
+      } finally {
+        cancelToken.removeListener(token.cancel);
+      }
+    }
+    throw const FormatException();
   }
 
   /// A bounded metadata read shares the download client's proxy and redirects.
@@ -492,10 +561,11 @@ class EnhancementDownloader {
 
   HttpClient _createClient(ResolvedProxy proxy) {
     _validateProxy(proxy);
-    final client = _httpClientFactory();
-    client.connectionTimeout = connectTimeout;
-    proxy.configureClient(client);
-    return client;
+    return VelaHttpClientFactory.open(
+      proxy,
+      timeout: connectTimeout,
+      backend: _httpClientFactory,
+    );
   }
 
   Future<_TransferOutcome> _executeSingleTransfer({
@@ -641,6 +711,11 @@ class EnhancementDownloader {
         );
       }
       return _TransferOutcome.completed;
+    } on ProxyUnavailable {
+      throw const EnhancementInstallerException(
+        EnhancementDownloadErrorCode.proxyError,
+        '无法连接代理，请检查网络设置',
+      );
     } on TlsException {
       throw const _RetryableTransferException(
         EnhancementDownloadErrorCode.networkError,
@@ -696,6 +771,13 @@ class EnhancementDownloader {
     required DownloadCancelToken cancelToken,
   }) async {
     final timeout = mirror ? mirrorTimeout : connectTimeout;
+    final watch = Stopwatch()..start();
+    Duration remaining() {
+      final left = timeout - watch.elapsed;
+      if (left <= Duration.zero) throw TimeoutException('Headers');
+      return left;
+    }
+
     var currentUri = initialUri;
     final visited = <String>{};
 
@@ -716,7 +798,7 @@ class EnhancementDownloader {
         );
       }
 
-      final request = await client.getUrl(currentUri).timeout(timeout);
+      final request = await client.getUrl(currentUri).timeout(remaining());
       request.followRedirects = false;
       request.headers.set(HttpHeaders.userAgentHeader, 'VelaPlayer/0.9');
       request.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
@@ -724,13 +806,19 @@ class EnhancementDownloader {
         request.headers.set(HttpHeaders.rangeHeader, 'bytes=$offset-');
       }
 
-      final response = await request.close().timeout(timeout);
+      final response = await request.close().timeout(
+        remaining(),
+        onTimeout: () {
+          request.abort();
+          throw TimeoutException("Headers");
+        },
+      );
       if (!_redirectCodes.contains(response.statusCode)) {
         return response;
       }
 
       final location = response.headers.value(HttpHeaders.locationHeader);
-      await response.timeout(readIdleTimeout).drain<void>();
+      await response.listen(null).cancel();
       if (location == null || location.trim().isEmpty) {
         throw EnhancementInstallerException(
           EnhancementDownloadErrorCode.networkError,
@@ -741,14 +829,18 @@ class EnhancementDownloader {
       final nextUri = currentUri.resolve(location.trim());
       // Metadata stays on its source or GitHub's signed asset CDN. A
       // mirror cannot redirect to a different proxy, a LAN host or credentials.
-      final githubCdn = DownloadMirrorRouter.isReleaseAsset(nextUri) &&
+      final githubCdn =
+          DownloadMirrorRouter.isReleaseAsset(nextUri) &&
           nextUri.host != 'github.com' &&
           (mirror || DownloadMirrorRouter.isReleaseAsset(initialUri));
       if ((nextUri.scheme != 'https' && nextUri.scheme != 'http') ||
-          nextUri.host.isEmpty || nextUri.userInfo.isNotEmpty ||
+          nextUri.host.isEmpty ||
+          nextUri.userInfo.isNotEmpty ||
           nextUri.hasFragment ||
           (nextUri.origin != initialUri.origin && !githubCdn) ||
-          (!mirror && initialUri.host == 'github.com' && !githubCdn &&
+          (!mirror &&
+              initialUri.host == 'github.com' &&
+              !githubCdn &&
               nextUri.path != initialUri.path)) {
         throw const EnhancementInstallerException(
           EnhancementDownloadErrorCode.networkError,
@@ -993,7 +1085,11 @@ class EnhancementDownloader {
 enum _TransferOutcome { completed, restartFromZero }
 
 class _DownloadMeta {
-  const _DownloadMeta({required this.etag, required this.lastModified, required this.sourceId});
+  const _DownloadMeta({
+    required this.etag,
+    required this.lastModified,
+    required this.sourceId,
+  });
 
   final String? sourceId;
 

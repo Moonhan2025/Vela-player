@@ -3,7 +3,10 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart';
+
 import '../../../../quality/network_settings.dart';
+import '../../../../quality/vela_http_client_factory.dart';
 import '../../../../quality/windows_proxy_resolver.dart';
 import 'request_context.dart';
 import 'tls_socket.dart';
@@ -53,22 +56,27 @@ final class ProxyEndpoint {
 }
 
 final class HopTarget {
-  const HopTarget._({this.pinned, this.resolvedProxy, this.proxyEndpoint});
+  const HopTarget._({
+    this.addresses = const [],
+    this.resolvedProxy,
+    this.proxyEndpoint,
+  });
 
-  factory HopTarget.direct(InternetAddress pinned) =>
-      HopTarget._(pinned: pinned);
+  factory HopTarget.direct(List<InternetAddress> pinned) =>
+      HopTarget._(addresses: pinned);
 
   factory HopTarget.proxy(
     ResolvedProxy resolvedProxy,
     ProxyEndpoint endpoint, {
-    InternetAddress? pinned,
+    List<InternetAddress> pinned = const [],
   }) => HopTarget._(
     resolvedProxy: resolvedProxy,
     proxyEndpoint: endpoint,
-    pinned: pinned,
+    addresses: pinned,
   );
 
-  final InternetAddress? pinned;
+  final List<InternetAddress> addresses;
+  InternetAddress? get pinned => addresses.firstOrNull;
   final ResolvedProxy? resolvedProxy;
   final ProxyEndpoint? proxyEndpoint;
 }
@@ -135,7 +143,7 @@ final class HttpHopClient {
   DateTime? _proxyResolvedAt;
   int _proxySettingsRevision = -1;
 
-  Future<InternetAddress?> _resolveVerified(
+  Future<List<InternetAddress>> _resolveVerified(
     Uri uri,
     RequestContext context, {
     bool proxyRepository = false,
@@ -178,7 +186,7 @@ final class HttpHopClient {
               (a.type == InternetAddressType.IPv4 ||
                   a.rawAddress.first == 0xfd),
         )) {
-      return null;
+      return const [];
     }
     for (final address in addresses) {
       if (proxyRepository
@@ -187,10 +195,11 @@ final class HttpHopClient {
         throw const TransportFailure(StreamFetchStatus.blockedAddress);
       }
     }
-    for (final address in addresses) {
-      if (address.type == InternetAddressType.IPv4) return address;
-    }
-    return addresses.first;
+    // Keep resolver preference, but try the other family second.
+    final ordered = addresses.toSet().toList();
+    final alternate = ordered.indexWhere((ip) => ip.type != ordered.first.type);
+    if (alternate > 1) ordered.insert(1, ordered.removeAt(alternate));
+    return ordered;
   }
 
   Future<HopTarget> resolveHopTarget(
@@ -203,17 +212,21 @@ final class HttpHopClient {
         : _addressPolicy.useSystemProxy;
     final resolved = enabled ? await _resolveProxy() : ResolvedProxy.direct;
     if (context.cancelled || context.aborted) throw const Cancelled();
+    if (resolved.hasError) throw const ProxyUnavailable();
     final endpoint = _proxyForUri(resolved, uri);
     if (endpoint != null) {
+      if (ProxyHealthGuard.unavailable(resolved.proxyUri!)) {
+        throw const ProxyUnavailable();
+      }
       // Pin public DNS answers even on CONNECT. Only a synthetic TUN
       // response requires name resolution by the configured proxy.
       final pinned = repository
           ? await _resolveVerified(uri, context, proxyRepository: true)
-          : null;
+          : <InternetAddress>[];
       return HopTarget.proxy(resolved, endpoint, pinned: pinned);
     }
     final pinned = await _resolveVerified(uri, context);
-    return HopTarget.direct(pinned!);
+    return HopTarget.direct(pinned);
   }
 
   Future<ResolvedProxy> _resolveProxy() {
@@ -262,230 +275,195 @@ final class HttpHopClient {
     return ProxyEndpoint(host, port);
   }
 
+  // An idle client is checked out exclusively. Cancelling one stream can
+  // therefore tear down even an in-progress CONNECT without touching peers.
+  final _idle = <Object, HttpClient>{};
+  final _leased = <HttpClient, Object>{};
+  bool _closed = false;
+
+  void close() {
+    _closed = true;
+    for (final client in _idle.values) {
+      client.close(force: true);
+    }
+    _idle.clear();
+  }
+
+  void release(
+    HttpClient client,
+    RequestContext context, {
+    bool reusable = false,
+  }) {
+    final key = _leased.remove(client);
+    if (key == null) return;
+    context.detach(client);
+    if (!reusable || _closed || context.aborted) {
+      client.close(force: true);
+      return;
+    }
+    _idle.remove(key)?.close();
+    _idle[key] = client;
+    if (_idle.length > 24) _idle.remove(_idle.keys.first)?.close();
+  }
+
   HttpClient createHopClient({
+    Uri? uri,
+    Map<String, String> headers = const {},
     required HopTarget target,
     required RequestContext context,
     required Duration requestTimeout,
     required bool autoUncompress,
   }) {
-    final proxy = target.proxyEndpoint;
-    final resolvedProxy = target.resolvedProxy;
-    if (target.pinned != null) {
-      return _createPinnedClient(
-        pinned: target.pinned!,
-        proxy: proxy,
-        resolvedProxy: resolvedProxy,
-        context: context,
-        requestTimeout: requestTimeout,
-        autoUncompress: autoUncompress,
-      );
-    }
-    return _createProxyClient(
-      resolvedProxy: resolvedProxy!,
-      endpoint: proxy!,
-      context: context,
-      requestTimeout: requestTimeout,
-      autoUncompress: autoUncompress,
+    final proxy = target.resolvedProxy;
+    final key = (
+      VelaNetworkSettingsStore.instance.revision,
+      uri?.origin,
+      proxy?.routeKey,
+      target.addresses.map((a) => a.address).join(','),
+      autoUncompress,
+      requestTimeout,
+      sha256.convert(utf8.encode(jsonEncode(headers))).toString(),
     );
-  }
-
-  HttpClient _createProxyClient({
-    required ResolvedProxy resolvedProxy,
-    required ProxyEndpoint endpoint,
-    required RequestContext context,
-    required Duration requestTimeout,
-    required bool autoUncompress,
-  }) {
-    final client = HttpClient()
-      ..autoUncompress = autoUncompress
-      ..connectionTimeout = requestTimeout
-      ..idleTimeout = const Duration(seconds: 1);
-    resolvedProxy.configureClient(client);
-    client.connectionFactory = (uri, proxyHost, proxyPort) async {
-      if (context.aborted) {
-        throw const SocketException('Request aborted');
+    final existing = _idle.remove(key);
+    final client =
+        existing ??
+        VelaHttpClientFactory.open(
+          target.addresses.isEmpty ? proxy! : ResolvedProxy.direct,
+          timeout: requestTimeout,
+        );
+    _leased[client] = key;
+    context.attach(client);
+    if (existing != null) return client;
+    client.autoUncompress = autoUncompress;
+    if (target.addresses.isEmpty) return client;
+    client.connectionFactory = (url, host, port) async {
+      if (host != null ||
+          port != null ||
+          (uri != null && url.origin != uri.origin)) {
+        throw const SocketException('Invalid pinned origin');
       }
-      if (proxyHost == null || proxyPort == null) {
-        throw const SocketException('Proxy endpoint required');
-      }
-      if (!_proxyHostMatches(proxyHost, endpoint.host) ||
-          proxyPort != endpoint.port) {
-        throw const SocketException('Unexpected proxy endpoint');
-      }
-      final task = resolvedProxy.proxyUri!.scheme == 'https'
-          ? await SecureSocket.startConnect(proxyHost, proxyPort)
-          : await Socket.startConnect(proxyHost, proxyPort);
-      context.addCleanup(task.cancel);
-      final socket = await task.socket;
-      context.addCleanup(socket.destroy);
-      if (context.aborted) {
-        socket.destroy();
-        throw const SocketException('Request aborted');
-      }
-      return ConnectionTask.fromSocket(Future<Socket>.value(socket), () {
-        task.cancel();
-        socket.destroy();
-      });
+      final dial = RequestContext(null);
+      return ConnectionTask.fromSocket(
+        _connect(url, target, requestTimeout, dial),
+        dial.abort,
+      );
     };
     return client;
   }
 
-  static bool _proxyHostMatches(String actual, String expected) {
-    String normalize(String value) {
-      var host = value.trim().toLowerCase();
-      if (host.startsWith('[') && host.endsWith(']')) {
-        host = host.substring(1, host.length - 1);
+  Future<Socket> _connect(
+    Uri uri,
+    HopTarget target,
+    Duration budget,
+    RequestContext dial,
+  ) async {
+    final clock = Stopwatch()..start();
+    for (final (index, address) in target.addresses.indexed) {
+      if (dial.aborted) throw const Cancelled();
+      final left = budget - clock.elapsed;
+      if (left <= Duration.zero) throw TimeoutException('Connect');
+      final last = index == target.addresses.length - 1;
+      final attempt = RequestContext(null);
+      dial.addCleanup(attempt.abort);
+      try {
+        final slice = last ? left : left ~/ 2;
+        final task = await _dialPinned(
+          uri,
+          address,
+          target.proxyEndpoint,
+          target.resolvedProxy,
+          attempt,
+        ).timeout(slice);
+        final socket = await task.socket;
+        if (dial.aborted) {
+          socket.destroy();
+          throw const Cancelled();
+        }
+        return socket;
+      } catch (error) {
+        attempt.abort();
+        if (last || error is ProxyUnavailable || error is Cancelled) rethrow;
       }
-      return host;
     }
-
-    return normalize(actual) == normalize(expected);
+    throw const SocketException('No address');
   }
 
-  // CONNECT carries only the verified address. TLS and the HTTP Host header
-  // still use the original authority. No repository headers enter CONNECT.
-  Future<ConnectionTask<Socket>> _pinnedTunnel(
+  Future<ConnectionTask<Socket>> _dialPinned(
     Uri uri,
-    ProxyEndpoint endpoint,
-    ResolvedProxy proxy,
     InternetAddress pinned,
+    ProxyEndpoint? proxy,
+    ResolvedProxy? resolvedProxy,
     RequestContext context,
   ) async {
-    final task = proxy.proxyUri!.scheme == 'https'
-        ? await SecureSocket.startConnect(endpoint.host, endpoint.port)
-        : await Socket.startConnect(endpoint.host, endpoint.port);
+    if (context.aborted) {
+      throw const SocketException('Request aborted');
+    }
+    if (proxy != null && resolvedProxy != null) {
+      final task = await ProxyHealthGuard.tunnel(
+        resolvedProxy.proxyUri!,
+        uri,
+        pinned: pinned,
+      );
+      context.addCleanup(task.cancel);
+      final socket = await task.socket;
+      context.addCleanup(socket.destroy);
+      return ConnectionTask.fromSocket(Future.value(socket), task.cancel);
+    }
+    if (uri.scheme.toLowerCase() == 'https') {
+      final rawTask = await RawSocket.startConnect(pinned, uri.port);
+      context.addCleanup(rawTask.cancel);
+      final rawSocket = await rawTask.socket;
+      context.addCleanup(() {
+        unawaited(closeRawSocket(rawSocket));
+      });
+      if (context.aborted) {
+        unawaited(closeRawSocket(rawSocket));
+        throw const SocketException('Request aborted');
+      }
+      if (rawSocket.remoteAddress.address != pinned.address) {
+        unawaited(closeRawSocket(rawSocket));
+        throw const SocketException('Pinned address mismatch');
+      }
+      final localAddress = rawSocket.address;
+      final localPort = rawSocket.port;
+      final remoteAddress = rawSocket.remoteAddress;
+      final remotePort = rawSocket.remotePort;
+      final secure = await performRawTlsHandshake(rawSocket, uri.host, context);
+      if (context.aborted) {
+        unawaited(closeRawSocket(secure));
+        unawaited(closeRawSocket(rawSocket));
+        throw const SocketException('Request aborted');
+      }
+      final adapter = TlsSocketAdapter(
+        secure,
+        rawSocket,
+        localAddress,
+        localPort,
+        remoteAddress,
+        remotePort,
+      );
+      context.addCleanup(adapter.destroy);
+      return ConnectionTask.fromSocket(Future<Socket>.value(adapter), () {
+        rawTask.cancel();
+        adapter.destroy();
+      });
+    }
+    final task = await Socket.startConnect(pinned, uri.port);
     context.addCleanup(task.cancel);
     final socket = await task.socket;
     context.addCleanup(socket.destroy);
-    if (context.aborted) throw const Cancelled();
-    final host = pinned.type == InternetAddressType.IPv6
-        ? '[${pinned.address}]'
-        : pinned.address;
-    final target = '$host:${uri.port}';
-    final credentials = proxy.proxyUri!.userInfo;
-    socket.write('CONNECT $target HTTP/1.1\r\nHost: $target\r\n');
-    if (credentials.isNotEmpty) {
-      final basic = base64Encode(utf8.encode(Uri.decodeComponent(credentials)));
-      socket.write('Proxy-Authorization: Basic $basic\r\n');
+    if (context.aborted) {
+      socket.destroy();
+      throw const SocketException('Request aborted');
     }
-    socket.write('\r\n');
-    final ready = Completer<void>();
-    final header = BytesBuilder(copy: false);
-    void fail() {
-      if (!ready.isCompleted) {
-        ready.completeError(const SocketException('Proxy tunnel failed'));
-      }
+    if (socket.remoteAddress.address != pinned.address) {
+      socket.destroy();
+      throw const SocketException('Pinned address mismatch');
     }
-
-    late StreamSubscription<Uint8List> subscription;
-    subscription = socket.listen(
-      (bytes) {
-        header.add(bytes);
-        if (header.length > 16384) return fail();
-        final text = latin1.decode(header.toBytes());
-        if (!text.contains('\r\n\r\n')) return;
-        subscription.pause();
-        if (!RegExp(r'^HTTP/1\.[01] 200(?: |\r)').hasMatch(text)) return fail();
-        if (!ready.isCompleted) ready.complete();
-      },
-      onDone: fail,
-      onError: (Object _) => fail(),
-    );
-    context.addCleanup(fail);
-    await ready.future;
-    final secure = await SecureSocket.secure(socket, host: uri.host);
-    context.addCleanup(secure.destroy);
-    if (context.aborted) throw const Cancelled();
-    return ConnectionTask.fromSocket(
-      Future<Socket>.value(secure),
-      secure.destroy,
-    );
-  }
-
-  HttpClient _createPinnedClient({
-    required InternetAddress pinned,
-    required ProxyEndpoint? proxy,
-    required ResolvedProxy? resolvedProxy,
-    required RequestContext context,
-    required Duration requestTimeout,
-    required bool autoUncompress,
-  }) {
-    final client = HttpClient()
-      ..findProxy = ((_) => 'DIRECT')
-      ..autoUncompress = autoUncompress
-      ..connectionTimeout = requestTimeout
-      ..idleTimeout = const Duration(seconds: 1);
-    client.connectionFactory = (uri, proxyHost, proxyPort) async {
-      if (proxyHost != null || proxyPort != null) {
-        throw const SocketException('Proxy is disabled');
-      }
-      if (context.aborted) {
-        throw const SocketException('Request aborted');
-      }
-      if (proxy != null && resolvedProxy != null) {
-        return _pinnedTunnel(uri, proxy, resolvedProxy, pinned, context);
-      }
-      if (uri.scheme.toLowerCase() == 'https') {
-        final rawTask = await RawSocket.startConnect(pinned, uri.port);
-        context.addCleanup(rawTask.cancel);
-        final rawSocket = await rawTask.socket;
-        context.addCleanup(() {
-          unawaited(closeRawSocket(rawSocket));
-        });
-        if (context.aborted) {
-          unawaited(closeRawSocket(rawSocket));
-          throw const SocketException('Request aborted');
-        }
-        if (rawSocket.remoteAddress.address != pinned.address) {
-          unawaited(closeRawSocket(rawSocket));
-          throw const SocketException('Pinned address mismatch');
-        }
-        final localAddress = rawSocket.address;
-        final localPort = rawSocket.port;
-        final remoteAddress = rawSocket.remoteAddress;
-        final remotePort = rawSocket.remotePort;
-        final secure = await performRawTlsHandshake(
-          rawSocket,
-          uri.host,
-          context,
-        );
-        if (context.aborted) {
-          unawaited(closeRawSocket(secure));
-          unawaited(closeRawSocket(rawSocket));
-          throw const SocketException('Request aborted');
-        }
-        final adapter = TlsSocketAdapter(
-          secure,
-          rawSocket,
-          localAddress,
-          localPort,
-          remoteAddress,
-          remotePort,
-        );
-        context.addCleanup(adapter.destroy);
-        return ConnectionTask.fromSocket(Future<Socket>.value(adapter), () {
-          rawTask.cancel();
-          adapter.destroy();
-        });
-      }
-      final task = await Socket.startConnect(pinned, uri.port);
-      context.addCleanup(task.cancel);
-      final socket = await task.socket;
-      context.addCleanup(socket.destroy);
-      if (context.aborted) {
-        socket.destroy();
-        throw const SocketException('Request aborted');
-      }
-      if (socket.remoteAddress.address != pinned.address) {
-        socket.destroy();
-        throw const SocketException('Pinned address mismatch');
-      }
-      return ConnectionTask.fromSocket(Future<Socket>.value(socket), () {
-        task.cancel();
-        socket.destroy();
-      });
-    };
-    return client;
+    return ConnectionTask.fromSocket(Future<Socket>.value(socket), () {
+      task.cancel();
+      socket.destroy();
+    });
   }
 
   Future<HopResult> sendHop({
@@ -500,17 +478,19 @@ final class HttpHopClient {
     required RangeRequest? range,
     required bool allowShorterRange,
   }) async {
+    var reusable = false;
     final client = createHopClient(
+      uri: uri,
+      headers: headers,
       target: target,
       context: context,
       requestTimeout: requestTimeout,
       autoUncompress: range == null,
     );
-    context.attach(client);
     try {
       final request = await client.openUrl(method, uri);
       request.followRedirects = false;
-      request.persistentConnection = false;
+
       for (final entry in headers.entries) {
         request.headers.set(entry.key, entry.value);
       }
@@ -583,6 +563,7 @@ final class HttpHopClient {
       response.headers.forEach((name, values) {
         responseHeaders[name.toLowerCase()] = values.join(', ');
       });
+      reusable = true;
       return HopResult.success(
         status,
         responseHeaders,
@@ -591,6 +572,8 @@ final class HttpHopClient {
         rangeEnd: parsedRange?.end,
         totalBytes: parsedRange?.total,
       );
+    } on ProxyUnavailable {
+      rethrow;
     } on TransportFailure {
       rethrow;
     } on Cancelled {
@@ -619,8 +602,7 @@ final class HttpHopClient {
       if (context.aborted) throw const Cancelled();
       throw const TransportFailure(StreamFetchStatus.protocolError);
     } finally {
-      context.detach(client);
-      client.close(force: true);
+      release(client, context, reusable: reusable);
     }
   }
 

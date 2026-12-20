@@ -313,6 +313,9 @@ class _NetworkSettingsPaneState extends State<NetworkSettingsPane> {
       return '当前：直连';
     }
     if (resolved.hasError) {
+      if (resolved.pacUrl != null) {
+        return '检测到自动代理脚本，请指定代理或选择直连';
+      }
       return '当前：代理配置无效';
     }
     if (resolved.isDirect || resolved.proxyUri == null) {

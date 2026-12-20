@@ -123,6 +123,38 @@ bool _containsBytes(List<int> haystack, List<int> needle) {  if (needle.isEmpty)
 }
 
 void main() {
+  test(
+    'verified IPv6 fallback to IPv4 reuses one socket and revalidates DNS',
+    () async {
+      final ports = <int>[];
+      final server = await _serve((r) async {
+        ports.add(r.connectionInfo!.remotePort);
+        expect(r.persistentConnection, isTrue);
+        r.response.write('ok');
+        await r.response.close();
+      });
+      var resolves = 0;
+      final client = _loopback(
+        {'media.test'},
+        resolveHostForTesting: (_) async {
+          resolves++;
+          return [
+            InternetAddress.loopbackIPv6,
+            InternetAddress.loopbackIPv4,
+            if (resolves == 3) InternetAddress('10.0.0.1'),
+          ];
+        },
+      );
+      addTearDown(client.close);
+      final uri = Uri.parse('http://media.test:${server.port}/segment');
+      expect((await client.get(uri)).status, StreamFetchStatus.ok);
+      expect((await client.get(uri)).status, StreamFetchStatus.ok);
+      expect((await client.get(uri)).status, StreamFetchStatus.blockedAddress);
+      expect(ports, hasLength(2));
+      expect(ports.toSet(), hasLength(1));
+    },
+  );
+
   HttpOverrides.global = null;
 
   group('address policy', () {

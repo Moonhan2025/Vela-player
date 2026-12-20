@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import '../../../../quality/windows_proxy_resolver.dart';
+import '../../../../quality/vela_http_client_factory.dart';
 import 'http_hop_client.dart';
 import 'request_context.dart';
 import 'request_policy.dart';
@@ -15,15 +16,18 @@ final class StreamRangeOpenResult {
     this.response,
     this.redirects = 0,
     this.statusCode,
+    this.proxyUnavailable = false,
   });
 
   final StreamFetchStatus status;
   final StreamRangeOpenResponse? response;
   final int redirects;
   final int? statusCode;
+  final bool proxyUnavailable;
 
   bool get ok => status == StreamFetchStatus.ok;
-  String get safeMessage => status.safeMessage;
+  String get safeMessage =>
+      proxyUnavailable ? '当前代理无法连接，请检查网络设置' : status.safeMessage;
 }
 
 final class StreamFetchResult {
@@ -32,6 +36,7 @@ final class StreamFetchResult {
     this.response,
     this.redirects = 0,
     this.statusCode,
+    this.proxyUnavailable = false,
   });
 
   const StreamFetchResult.failure(
@@ -44,9 +49,11 @@ final class StreamFetchResult {
   final StreamFetchResponse? response;
   final int redirects;
   final int? statusCode;
+  final bool proxyUnavailable;
 
   bool get ok => status == StreamFetchStatus.ok;
-  String get safeMessage => status.safeMessage;
+  String get safeMessage =>
+      proxyUnavailable ? '当前代理无法连接，请检查网络设置' : status.safeMessage;
 
   @override
   String toString() =>
@@ -120,6 +127,7 @@ final class StreamTransport {
   void close() {
     _closed = true;
     _rateLimiter.close();
+    _hops.close();
     final contexts = _contexts.toList();
     for (final context in contexts) {
       context.abort();
@@ -228,6 +236,7 @@ final class StreamTransport {
     Uri uri, {
     bool allowSensitiveQuery = false,
     bool allowSequential = false,
+    bool allowShorterRange = false,
     required int start,
     required int end,
     Map<String, String> headers = const <String, String>{},
@@ -276,7 +285,7 @@ final class StreamTransport {
       _rateLimiter.release();
     }
 
-    void teardown() {
+    void teardown({bool reusable = false}) {
       releaseRate();
       final sub = subscription;
       subscription = null;
@@ -284,8 +293,7 @@ final class StreamTransport {
       final client = activeClient;
       activeClient = null;
       if (client != null) {
-        context.detach(client);
-        client.close(force: true);
+        _hops.release(client, context, reusable: reusable);
       }
       _contexts.remove(context);
       context.dispose();
@@ -341,17 +349,19 @@ final class StreamTransport {
           }
           rateHeld = true;
           final client = _hops.createHopClient(
+            uri: currentUri,
+            headers: activeHeaders,
             target: target,
             context: context,
             requestTimeout: effectiveTimeout,
             autoUncompress: false,
           );
           activeClient = client;
-          context.attach(client);
+
           try {
             final request = await client.openUrl('GET', currentUri);
             request.followRedirects = false;
-            request.persistentConnection = false;
+
             for (final entry in activeHeaders.entries) {
               request.headers.set(entry.key, entry.value);
             }
@@ -364,9 +374,9 @@ final class StreamTransport {
                 HttpHeaders.locationHeader,
               );
               await response.listen(null).cancel();
-              context.detach(client);
+              _hops.release(client, context);
               activeClient = null;
-              client.close(force: true);
+
               releaseRate();
               if (redirects >= _maxRedirects) {
                 throw const TransportFailure(
@@ -384,9 +394,9 @@ final class StreamTransport {
             }
             if (status < 200 || status >= 300) {
               await response.listen(null).cancel();
-              context.detach(client);
+              _hops.release(client, context);
               activeClient = null;
-              client.close(force: true);
+
               releaseRate();
               return StreamRangeOpenResult._(
                 status: StreamFetchStatus.httpError,
@@ -415,16 +425,21 @@ final class StreamTransport {
               await response.listen(null).cancel();
               throw const TransportFailure(StreamFetchStatus.protocolError);
             }
-            final expected = sequential ? response.contentLength : range.length;
+            final requested = sequential
+                ? response.contentLength
+                : range.length;
             final parsedRange = sequential
-                ? ParsedContentRange(0, expected - 1, expected)
+                ? ParsedContentRange(0, requested - 1, requested)
                 : parseContentRange(response.headers.value('content-range'));
             if (parsedRange == null ||
                 parsedRange.start != range.start ||
-                parsedRange.end != range.start + expected - 1) {
+                parsedRange.end >= range.start + requested ||
+                (!allowShorterRange &&
+                    parsedRange.end != range.start + requested - 1)) {
               await response.listen(null).cancel();
               throw const TransportFailure(StreamFetchStatus.protocolError);
             }
+            final expected = parsedRange.end - parsedRange.start + 1;
             final declared = response.contentLength;
             if (declared >= 0 && declared != expected) {
               await response.listen(null).cancel();
@@ -447,7 +462,7 @@ final class StreamTransport {
               if (!bodyController.isClosed) {
                 unawaited(bodyController.close());
               }
-              teardown();
+              teardown(reusable: error == null);
             }
 
             final sub = response
@@ -495,7 +510,7 @@ final class StreamTransport {
             subscription = sub;
             bodyController.onPause = sub.pause;
             bodyController.onResume = sub.resume;
-            bodyController.onCancel = teardown;
+            bodyController.onCancel = () => teardown();
             handedOff = true;
             return StreamRangeOpenResult._(
               status: StreamFetchStatus.ok,
@@ -512,10 +527,10 @@ final class StreamTransport {
             );
           } catch (_) {
             if (identical(activeClient, client)) {
-              context.detach(client);
+              _hops.release(client, context);
               activeClient = null;
             }
-            client.close(force: true);
+
             releaseRate();
             rethrow;
           }
@@ -529,6 +544,11 @@ final class StreamTransport {
             status: StreamFetchStatus.timeout,
           );
         },
+      );
+    } on ProxyUnavailable {
+      return const StreamRangeOpenResult._(
+        status: StreamFetchStatus.protocolError,
+        proxyUnavailable: true,
       );
     } on Cancelled {
       return const StreamRangeOpenResult._(status: StreamFetchStatus.cancelled);
@@ -679,6 +699,11 @@ final class StreamTransport {
           context.abort();
           return const StreamFetchResult.failure(StreamFetchStatus.timeout);
         },
+      );
+    } on ProxyUnavailable {
+      return const StreamFetchResult._(
+        status: StreamFetchStatus.protocolError,
+        proxyUnavailable: true,
       );
     } on Cancelled {
       return const StreamFetchResult.failure(StreamFetchStatus.cancelled);

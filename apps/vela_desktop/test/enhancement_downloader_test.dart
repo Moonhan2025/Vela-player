@@ -10,6 +10,8 @@ import 'package:vela_core/vela_core.dart';
 import 'package:vela_desktop/src/quality/enhancement_downloader.dart';
 import 'package:vela_desktop/src/quality/windows_proxy_resolver.dart';
 
+import 'loopback_download_client.dart';
+
 void main() {
   late Directory tempDir;
 
@@ -46,6 +48,46 @@ void main() {
       requiredForBase: true,
     );
   }
+
+  test(
+    'tampered mirror checksum cannot replace the independent package digest',
+    () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      final seen = <Uri>[];
+      final valid = sha256.convert([1]).toString();
+      final forged = sha256.convert([2]).toString();
+      server.listen((r) {
+        r.response.write(
+          '${seen.last.host == "github.com" ? valid : forged}  setup.exe',
+        );
+        r.response.close();
+      });
+      final downloader = EnhancementDownloader(
+        cacheDir: tempDir.path,
+        httpClientFactory: () => LoopbackDownloadClient(server, seen.add),
+      );
+      final uri = Uri.parse(
+        'https://github.com/Moonhan2025/Vela-player/releases/download/v1.0.0/SHA256SUMS.txt',
+      );
+      final text = await downloader.readChecksums(
+        uri,
+        sources: DownloadSourcePreferences.defaults,
+        proxy: ResolvedProxy.direct,
+        cancelToken: DownloadCancelToken(),
+        asset: 'setup.exe',
+        packageDigest: valid,
+      );
+      expect(
+        seen,
+        DownloadMirrorRouter.buildCandidateUris(
+          uri,
+          DownloadSourcePreferences.defaults,
+        ),
+      );
+      expect(text, '$valid  setup.exe');
+    },
+  );
 
   test('mirror setup budget covers slow headers; body uses read idle', () async {
     final defaults = EnhancementDownloader(cacheDir: tempDir.path);

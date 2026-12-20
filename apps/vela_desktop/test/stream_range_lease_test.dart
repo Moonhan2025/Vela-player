@@ -65,6 +65,7 @@ final class _RawUpstream {
   bool overwriteRangeWithHtml = false;
   int? mutateEtagOnCall;
   Completer<void>? gate;
+  Completer<void>? tailGate;
   bool observeCancellation = false;
   Completer<void>? cancelled;
   int calls = 0;
@@ -290,7 +291,14 @@ final class _RawUpstream {
     }
     head.write('Connection: close\r\n\r\n');
     socket.add(latin1.encode(head.toString()));
-    socket.add(body);
+    if (tailGate != null && body.length > 16) {
+      socket.add(body.sublist(0, 8));
+      await socket.flush();
+      await tailGate!.future;
+      socket.add(body.sublist(8));
+    } else {
+      socket.add(body);
+    }
     await socket.flush();
     await socket.close();
   }
@@ -1158,6 +1166,31 @@ void main() {
         expect(response.body, orderedEquals(_mp4.sublist(24, 40)));
         await started.lease.release();
         await started.manager.close();
+      }
+    });
+
+    test('seekable MP4 forwards first bytes before upstream completes', () async {
+      final upstream = await _startUpstream();
+      final started = await _startLease(upstream, maxFetchBytes: 64);
+      final gate = upstream.tailGate = Completer<void>();
+      final client = HttpClient()..findProxy = (_) => 'DIRECT';
+      try {
+        final request = await client.getUrl(started.lease.uri);
+        request.headers.set('Range', 'bytes=0-63');
+        final response = await request.close().timeout(const Duration(seconds: 2));
+        expect(response.statusCode, 206);
+        final body = StreamIterator(response);
+        expect(await body.moveNext().timeout(const Duration(seconds: 2)), isTrue);
+        expect(body.current, orderedEquals(_mp4.take(8)));
+        final bytes = [...body.current];
+        gate.complete();
+        while (await body.moveNext()) {
+          bytes.addAll(body.current);
+        }
+        expect(bytes, orderedEquals(_mp4));
+      } finally {
+        if (!gate.isCompleted) gate.complete();
+        client.close(force: true);
       }
     });
 

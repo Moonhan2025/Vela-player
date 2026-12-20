@@ -13,6 +13,7 @@ import 'package:vela_core/vela_core.dart';
 import '../config/vela_data_dir.dart';
 import '../startup/session_events.dart';
 import 'bangumi_poster_catalog.dart';
+import '../quality/vela_http_client_factory.dart';
 import 'bangumi_search_client.dart';
 import 'local_file_media_source_provider.dart';
 
@@ -115,7 +116,7 @@ class RecentThumbCache {
       return null;
     }
     final client = _coverClient ?? await (_sharedClient ??=
-        HttpBangumiSearchClient.createProxiedClient());
+        Future.value(VelaHttpClientFactory.create()));
     if (_closed || generation != BangumiPosterCatalog.generation) return null;
     final url = await _catalog.lookup(client, claims,
         recordEvents: _coverClient == null);
@@ -265,7 +266,7 @@ class RecentThumbCache {
         if (cancelled()) return false;
         attempted = true;
         final client = _coverClient ?? await (_sharedClient ??=
-            HttpBangumiSearchClient.createProxiedClient());
+            Future.value(VelaHttpClientFactory.create()));
         final original = Uri.parse(url);
         final routes = [
           original,

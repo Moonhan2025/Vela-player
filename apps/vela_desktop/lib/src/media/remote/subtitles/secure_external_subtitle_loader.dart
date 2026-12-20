@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:http/http.dart' as http;
+import '../../../quality/vela_http_client_factory.dart';
 import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
 
@@ -19,7 +20,7 @@ final class SecureExternalSubtitleLoader {
     VelaDataDir? dataDir,
     http.Client Function()? createClient,
   }) : _root = Directory(p.join((dataDir ?? VelaDataDir.current()).child('temp'), 'subtitles')),
-       _createClient = createClient ?? http.Client.new {
+       _createClient = createClient ?? VelaHttpClientFactory.create {
     _startup = _sweep();
   }
 

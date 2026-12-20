@@ -8,15 +8,27 @@ import 'network_settings.dart';
 typedef _GetProcessHeapNative = Pointer<Void> Function();
 typedef _GetProcessHeapDart = Pointer<Void> Function();
 
-typedef _HeapAllocNative =
-    Pointer<Void> Function(Pointer<Void> hHeap, Uint32 dwFlags, IntPtr dwBytes);
-typedef _HeapAllocDart =
-    Pointer<Void> Function(Pointer<Void> hHeap, int dwFlags, int dwBytes);
+typedef _HeapAllocNative = Pointer<Void> Function(
+  Pointer<Void> hHeap,
+  Uint32 dwFlags,
+  IntPtr dwBytes,
+);
+typedef _HeapAllocDart = Pointer<Void> Function(
+  Pointer<Void> hHeap,
+  int dwFlags,
+  int dwBytes,
+);
 
-typedef _HeapFreeNative =
-    Int32 Function(Pointer<Void> hHeap, Uint32 dwFlags, Pointer<Void> lpMem);
-typedef _HeapFreeDart =
-    int Function(Pointer<Void> hHeap, int dwFlags, Pointer<Void> lpMem);
+typedef _HeapFreeNative = Int32 Function(
+  Pointer<Void> hHeap,
+  Uint32 dwFlags,
+  Pointer<Void> lpMem,
+);
+typedef _HeapFreeDart = int Function(
+  Pointer<Void> hHeap,
+  int dwFlags,
+  Pointer<Void> lpMem,
+);
 
 typedef _RegOpenKeyExWNative = Int32 Function(
   IntPtr hKey,
@@ -66,16 +78,18 @@ class WindowsRegistryProxySettings {
     required this.proxyEnable,
     this.proxyServer = '',
     this.proxyOverride = '',
+    this.autoConfigUrl = '',
   });
 
   final bool proxyEnable;
   final String proxyServer;
   final String proxyOverride;
+  final String autoConfigUrl;
 }
 
 /// Injectable read-only Windows Registry proxy reader seam for unit tests.
-typedef WindowsRegistryProxyReader = Future<WindowsRegistryProxySettings?>
-    Function();
+typedef WindowsRegistryProxyReader =
+    Future<WindowsRegistryProxySettings?> Function();
 
 /// Immutable proxy resolution outcome for managed enhancement downloads.
 @immutable
@@ -87,6 +101,7 @@ class ResolvedProxy {
     required this.displayLabel,
     required this.diagnosticMode,
     this.validationError,
+    this.pacUrl,
   });
 
   static const ResolvedProxy direct = ResolvedProxy(
@@ -101,6 +116,9 @@ class ResolvedProxy {
   final String displayLabel;
   final DiagnosticProxyMode diagnosticMode;
   final String? validationError;
+  final Uri? pacUrl;
+  Object get routeKey =>
+      (source, proxyUri, bypassHosts.join(';'), pacUrl, hasError);
 
   bool get hasError =>
       validationError != null && validationError!.trim().isNotEmpty;
@@ -140,9 +158,7 @@ class ResolvedProxy {
       return 'DIRECT';
     }
     final host = uri.host;
-    final port = uri.hasPort
-        ? uri.port
-        : (uri.scheme == 'https' ? 443 : 80);
+    final port = uri.hasPort ? uri.port : (uri.scheme == 'https' ? 443 : 80);
     return 'PROXY $host:$port';
   }
 
@@ -154,10 +170,20 @@ class ResolvedProxy {
       return false;
     }
     for (final rawRule in bypassHosts) {
-      final rule = rawRule.trim().toLowerCase();
+      var rule = rawRule.trim().toLowerCase();
+      final port = RegExp(r'^(\[[^\]]+\]|[^:]+):(\d+)$').firstMatch(rule);
+      if (port != null) {
+        if (int.tryParse(port[2]!) != targetUri.port) continue;
+        rule = port[1]!;
+      }
+      if (rule.startsWith('[') && rule.endsWith(']')) {
+        rule = rule.substring(1, rule.length - 1);
+      }
       if (rule.isEmpty) continue;
       if (rule == '<local>') {
-        if (!host.contains('.') || host == 'localhost' || host == '::1') {
+        if ((!host.contains('.') && !host.contains(':')) ||
+            host == 'localhost' ||
+            host == '::1') {
           return true;
         }
         continue;
@@ -189,11 +215,7 @@ class ResolvedProxy {
         }
         continue;
       }
-      final colonIdx = rule.indexOf(':');
-      final ruleHost = colonIdx > 0 && !rule.startsWith('[')
-          ? rule.substring(0, colonIdx)
-          : rule;
-      if (host == ruleHost) {
+      if (host == rule) {
         return true;
       }
     }
@@ -258,10 +280,9 @@ class WindowsProxyResolver {
   );
   static final _RegQueryValueExWDart? _regQueryValueExW = _lookupOptional(
     _advapi32,
-    (lib) =>
-        lib.lookupFunction<_RegQueryValueExWNative, _RegQueryValueExWDart>(
-          'RegQueryValueExW',
-        ),
+    (lib) => lib.lookupFunction<_RegQueryValueExWNative, _RegQueryValueExWDart>(
+      'RegQueryValueExW',
+    ),
   );
   static final _RegCloseKeyDart? _regCloseKey = _lookupOptional(
     _advapi32,
@@ -361,7 +382,10 @@ class WindowsProxyResolver {
       return null;
     }
     final rawNoProxy = _firstNonEmptyEnv(env, const <String>['NO_PROXY']);
-    final bypassHosts = _parseBypassList(rawNoProxy ?? '', delimiters: const <String>[',', ';']);
+    final bypassHosts = _parseBypassList(
+      rawNoProxy ?? '',
+      delimiters: const <String>[',', ';'],
+    );
     return ResolvedProxy(
       source: ProxyResolutionSource.environment,
       proxyUri: parsed,
@@ -382,8 +406,25 @@ class WindowsProxyResolver {
     } catch (_) {
       return null;
     }
-    if (settings == null || !settings.proxyEnable) {
-      return null;
+    if (settings == null) return null;
+    final pac = Uri.tryParse(settings.autoConfigUrl.trim());
+    final script =
+        pac != null &&
+            const {'https', 'http'}.contains(pac.scheme) &&
+            pac.host.isNotEmpty &&
+            pac.userInfo.isEmpty
+        ? pac
+        : null;
+    if (!settings.proxyEnable) {
+      if (script == null) return null;
+      // Do not download/execute scripts or silently bypass a PAC policy.
+      return ResolvedProxy(
+        source: ProxyResolutionSource.windowsRegistry,
+        diagnosticMode: DiagnosticProxyMode.system,
+        pacUrl: script,
+        displayLabel: '系统自动代理',
+        validationError: '检测到自动代理脚本，请指定代理或选择直连',
+      );
     }
     final parsed = parseWindowsProxyServer(settings.proxyServer);
     if (parsed == null) {
@@ -396,6 +437,7 @@ class WindowsProxyResolver {
     return ResolvedProxy(
       source: ProxyResolutionSource.windowsRegistry,
       proxyUri: parsed,
+      pacUrl: script,
       bypassHosts: bypassHosts,
       displayLabel: '系统代理 (Windows · ${_sanitizedEndpoint(parsed)})',
       diagnosticMode: DiagnosticProxyMode.system,
@@ -443,10 +485,11 @@ class WindowsProxyResolver {
     var proxyEnable = false;
     var proxyServer = '';
     var proxyOverride = '';
+    var autoConfigUrl = '';
     var sawAnyValue = false;
 
     final linePattern = RegExp(
-      r'^\s*(ProxyEnable|ProxyServer|ProxyOverride)\s+REG_[A-Z_]+\s*(.*)$',
+      r'^\s*(ProxyEnable|ProxyServer|ProxyOverride|AutoConfigURL)\s+REG_[A-Z_]+\s*(.*)$',
       caseSensitive: false,
     );
 
@@ -464,6 +507,9 @@ class WindowsProxyResolver {
         case 'proxyserver':
           proxyServer = value;
           break;
+        case 'autoconfigurl':
+          autoConfigUrl = value;
+          break;
         case 'proxyoverride':
           proxyOverride = value;
           break;
@@ -477,6 +523,7 @@ class WindowsProxyResolver {
       proxyEnable: proxyEnable,
       proxyServer: proxyServer,
       proxyOverride: proxyOverride,
+      autoConfigUrl: autoConfigUrl,
     );
   }
 
@@ -487,11 +534,10 @@ class WindowsProxyResolver {
       if (existing != null) {
         return existing;
       }
-      final future = Future<WindowsRegistryProxySettings?>.sync(
-        customReader,
-      ).whenComplete(() {
-        _instanceRegistryInFlight = null;
-      });
+      final future = Future<WindowsRegistryProxySettings?>.sync(customReader)
+          .whenComplete(() {
+            _instanceRegistryInFlight = null;
+          });
       _instanceRegistryInFlight = future;
       return future;
     }
@@ -500,11 +546,11 @@ class WindowsProxyResolver {
     if (existing != null) {
       return existing;
     }
-    final future = Future<WindowsRegistryProxySettings?>.sync(
-      _queryWindowsRegistry,
-    ).whenComplete(() {
-      _defaultRegistryInFlight = null;
-    });
+    final future =
+        Future<WindowsRegistryProxySettings?>.sync(_queryWindowsRegistry)
+            .whenComplete(() {
+              _defaultRegistryInFlight = null;
+            });
     _defaultRegistryInFlight = future;
     return future;
   }
@@ -535,7 +581,59 @@ class WindowsProxyResolver {
   }
 
   static Future<WindowsRegistryProxySettings?> _queryWindowsRegistry() async {
-    return _queryWindowsRegistrySync();
+    final user = _queryWindowsRegistrySync();
+    if (user?.proxyEnable == true ||
+        (user?.autoConfigUrl.isNotEmpty ?? false)) {
+      return user;
+    }
+    return _winHttpDefaults() ?? user;
+  }
+
+  // Static machine defaults only. No network auto-discovery or PAC execution.
+  static WindowsRegistryProxySettings? _winHttpDefaults() {
+    if (!Platform.isWindows) return null;
+    try {
+      final read = _openLibrary('winhttp.dll')!
+          .lookupFunction<
+            Int32 Function(Pointer<_ProxyInfo>),
+            int Function(Pointer<_ProxyInfo>)
+          >('WinHttpGetDefaultProxyConfiguration');
+      final free = _kernel32!
+          .lookupFunction<
+            Pointer<Void> Function(Pointer<Void>),
+            Pointer<Void> Function(Pointer<Void>)
+          >('GlobalFree');
+      final heap = _getProcessHeap!();
+      final info = _heapAlloc!(
+        heap,
+        _heapZeroMemory,
+        sizeOf<_ProxyInfo>(),
+      ).cast<_ProxyInfo>();
+      if (info == nullptr) return null;
+      String decode(Pointer<Uint16> s) {
+        if (s == nullptr) return '';
+        var length = 0;
+        while (length < _maxRegistryStringBytes ~/ 2 && s[length] != 0) {
+          length++;
+        }
+        return String.fromCharCodes(s.asTypedList(length));
+      }
+
+      try {
+        if (read(info) == 0 || info.ref.access != 3) return null;
+        return WindowsRegistryProxySettings(
+          proxyEnable: true,
+          proxyServer: decode(info.ref.server),
+          proxyOverride: decode(info.ref.bypass),
+        );
+      } finally {
+        if (info.ref.server != nullptr) free(info.ref.server.cast());
+        if (info.ref.bypass != nullptr) free(info.ref.bypass.cast());
+        _heapFree!(heap, 0, info.cast());
+      }
+    } catch (_) {
+      return null;
+    }
   }
 
   static WindowsRegistryProxySettings? _queryWindowsRegistrySync() {
@@ -622,7 +720,16 @@ class WindowsProxyResolver {
           hKey,
           'ProxyOverride',
         );
-        if (enableDword == null &&
+        final pac = _readRegString(
+          heap,
+          heapAlloc,
+          heapFree,
+          regQueryValueExW,
+          hKey,
+          'AutoConfigURL',
+        );
+        if (pac == null &&
+            enableDword == null &&
             proxyServer == null &&
             proxyOverride == null) {
           return null;
@@ -631,6 +738,7 @@ class WindowsProxyResolver {
           proxyEnable: enableDword == 1,
           proxyServer: proxyServer ?? '',
           proxyOverride: proxyOverride ?? '',
+          autoConfigUrl: pac ?? '',
         );
       } finally {
         regCloseKey(hKey);
@@ -774,7 +882,11 @@ class WindowsProxyResolver {
       if (end <= 0) {
         return '';
       }
-      final units = List<int>.generate(end, (i) => utf16Ptr[i], growable: false);
+      final units = List<int>.generate(
+        end,
+        (i) => utf16Ptr[i],
+        growable: false,
+      );
       return String.fromCharCodes(units).trim();
     } finally {
       if (dataPtr != nullptr) heapFree(heap, 0, dataPtr.cast<Void>());
@@ -863,4 +975,11 @@ class WindowsProxyResolver {
     final host = uri.host;
     return uri.hasPort ? '$host:${uri.port}' : host;
   }
+}
+
+final class _ProxyInfo extends Struct {
+  @Uint32()
+  external int access;
+  external Pointer<Uint16> server;
+  external Pointer<Uint16> bypass;
 }
