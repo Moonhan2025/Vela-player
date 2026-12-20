@@ -4,12 +4,15 @@ import 'package:vela_core/vela_core.dart';
 
 import '../../appearance_tokens_ext.dart';
 
+import '../stream_workspace/navigation.dart';
 import 'cards.dart';
 import 'feedback.dart';
 import 'models.dart';
 import 'requests.dart';
 
 abstract class DiscoveryResultsState extends DiscoveryFeedbackState {
+  int? _countRequest;
+  Future<int>? _count;
   List<Widget> buildCalendarContent(
     StreamDiscoverySection section,
     SectionState state,
@@ -286,6 +289,36 @@ abstract class DiscoveryResultsState extends DiscoveryFeedbackState {
         Padding(
           padding: const EdgeInsets.only(top: 10),
           child: buildNoticeBanner(section, state, tokens),
+        ),
+      );
+    }
+    if ((!hasPayload || state.offline) &&
+        !state.busy &&
+        !state.errorIsCancelled &&
+        state.query.trim().isNotEmpty) {
+      final workspace = context
+          .findAncestorStateOfType<StreamNavigationState>();
+      if (_countRequest != state.requestId) {
+        _countRequest = state.requestId;
+        _count = workspace?.fallbackSourceCount();
+      }
+      children.add(
+        FutureBuilder<int>(
+          future: _count,
+          builder: (_, snapshot) {
+            final count = widget.fallbackSourceCount ?? snapshot.data ?? 0;
+            if (count == 0) return const SizedBox.shrink();
+            return Center(
+              child: FilledButton.icon(
+                icon: const Icon(Icons.travel_explore),
+                onPressed: () =>
+                    (widget.onFallbackSearch ?? workspace?.searchSources)?.call(
+                      state.query,
+                    ),
+                label: Text('在已启用的 $count 个播放来源中查找'),
+              ),
+            );
+          },
         ),
       );
     }

@@ -1,5 +1,11 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
+
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:vela_desktop/src/danmaku/danmu_match_service.dart';
+import 'package:vela_desktop/src/danmaku/danmu_search_terms.dart';
 
 import 'package:flutter/widgets.dart';
 // ignore: deprecated_member_use
@@ -245,6 +251,54 @@ void main() {
     expect(controller.currentIdentity?.series.bangumiId, isNull);
   });
 
+  test('a unique verified catalogue match also writes the series mapping', () async {
+    final client = DanmuApiSidecarClient(
+      baseEndpoint: 'https://mock.invalid',
+      httpClient: MockClient((request) async {
+        final path = request.url.path;
+        final Object body = switch (path) {
+          _ when path.contains('/search/') => {
+            'animes': [
+              {'animeId': 19625, 'animeTitle': 'Frieren', 'episodeCount': 1},
+            ],
+          },
+          _ when path.contains('/bangumi/') => {
+            'bangumi': {
+              'episodes': [
+                {'episodeId': 101, 'episodeNumber': '1', 'episodeTitle': '第1话'},
+              ],
+            },
+          },
+          _ when path.contains('/comment/') => [
+            {'timestampMs': 1, 'text': 'hello'},
+          ],
+          _ => {},
+        };
+        return http.Response.bytes(utf8.encode(jsonEncode(body)), 200);
+      }),
+    );
+    addTearDown(client.dispose);
+    final verified = await client.matchAndFetch(
+      sourceId: 'danmu_api', fileName: 'Frieren', fallbackTitle: 'Frieren',
+      fallbackEpisodeNumber: 1,
+      extraTitles: DanmuSearchContext(
+        ['Frieren'], absolute: 1, season: 1, seasonEpisode: 1, complete: true,
+      ),
+    );
+    expect(verified, isA<VerifiedSeriesMatch>());
+    final pipeline = _DelayedMatchPipeline();
+    final bindings = DiskDanmakuBindingStore(persistToDisk: false);
+    final controller = _Controller(_Backend(), pipeline: pipeline, bindings: bindings);
+    addTearDown(controller.dispose);
+    await controller.initialize();
+    await controller.openMediaItem(_episode, showToast: false);
+    await pipeline.started.future;
+    pipeline.result.complete(verified);
+    await pumpEventQueue();
+    expect(bindings.getSeries('frieren')?.bangumiId, 19625);
+    expect(bindings.getSeries('frieren')?.mappingEvidence, 'verifiedCatalogue');
+  });
+
   test('one remote danmaku merge sends one shell notification', () async {
     final pipeline = _DelayedMatchPipeline();
     final bindings = DiskDanmakuBindingStore(persistToDisk: false);
@@ -294,7 +348,8 @@ void main() {
     expect(bindings.get(const DanmakuBindingKey(
       mediaCanonicalId: 'frieren', episodeKey: 'ep1',
     ))?.episodeId, 1);
-    expect(bindings.getSeries('frieren')?.bangumiId, 19625);
+    // An unverified match can bind this episode only.
+    expect(bindings.getSeries('frieren'), isNull);
     expect(controller.currentIdentity?.series.bangumiId, 590353);
     expect(history.findByLocator(_episode.locator)?.bangumiSubjectId, 590353);
     expect(history.findByLocator(_episode.locator)?.bangumiCoverUrl, cover);

@@ -5,6 +5,9 @@ import 'package:flutter/material.dart';
 import 'package:vela_core/vela_core.dart';
 
 import '../../../app/stream_session_binding.dart';
+import '../../../app/stream_directory_discovery.dart';
+import '../../../media/remote/auth/stream_transport.dart';
+import '../../vela_shell_page.dart';
 import '../../../media/stream_episode_match.dart';
 import '../../../media/stream_rule_adapter.dart';
 import '../../../media/stream_source_probe_pool.dart';
@@ -17,6 +20,181 @@ import 'episodes.dart';
 import 'session.dart';
 
 abstract class StreamPlaybackState extends StreamSessionState {
+  WorkSourceProbePlaySelection? fallbackSelection;
+  void rememberFallback(
+    BangumiSubjectCandidate subject,
+    WorkSourceProbePlaySelection choice,
+  ) {
+    fallbackSelection = choice;
+    _confirmed.remove('stream:${Uri.encodeComponent(subject.name)}');
+  }
+
+  final _confirmed = <String, WorkSourceProbePlaySelection>{};
+  final _relative = <(String, String, int), bool>{};
+  final _lastRoad = <(String, String), int>{};
+
+  Future<List<StreamRuleChapterRoad>> _roads(
+    CompiledStreamRule rule,
+    LogicalEpisodeKey key,
+    StreamEpisodeQuery query,
+    WorkSourceProbePlaySelection? choice,
+  ) async {
+    final pool = widget.sourceProbePool ?? const StreamSourceProbePool();
+    var roads = <StreamRuleChapterRoad>[];
+    final input = StreamEpisodeProbeInput(
+      rules: [rule],
+      work: query,
+      episode: key,
+      manualRuleId: rule.document.id,
+      manualWorkKeyword: choice?.keyword,
+      manualWorkIndex: choice?.workIndex,
+      manualWorkItem: choice?.item,
+      httpClient: pool.httpClient,
+      transport: pool.transport,
+      addressPolicy: pool.addressPolicy,
+      resolveProxyForTesting: pool.resolveProxyForTesting,
+      httpRequestTimeout: pool.requestTimeout,
+      onRoads: (_, list) => roads = list,
+    );
+    final source = StreamProbeSource(input, rule);
+    final cancel = StreamRequestCancellation();
+    final timer = Timer(pool.requestTimeout * 2, cancel.cancel);
+    try {
+      final result = await StreamEpisodeProbe(
+        input,
+        null,
+      ).runProbe(source, cancel);
+      return result.match?.chapterRoads ?? roads;
+    } catch (_) {
+      return [];
+    } finally {
+      timer.cancel();
+      source.session.closeOwnedOnce();
+    }
+  }
+
+  Future<List<WorkChapterViewData>> buildFallbackChapters(
+    BangumiSubjectCandidate subject,
+    WorkSourceProbePlaySelection choice,
+    List<CompiledStreamRule> rules,
+    List<WorkPlaySourceViewData> sources,
+  ) async {
+    final rule = rules.where((r) => r.document.id == choice.ruleId).firstOrNull;
+    if (rule == null) return [];
+    final id = 'stream:${Uri.encodeComponent(subject.name)}';
+    final query = StreamEpisodeQuery(
+      aliases: [subject.name],
+      episodeNumber: 1,
+      seasonNumber:
+          extractExplicitStreamSeasonNumbers(subject.name).firstOrNull ?? 1,
+    );
+    final roads = await _roads(
+      rule,
+      LogicalEpisodeKey(id, 'ep1'),
+      query,
+      choice,
+    );
+    final episodes = roads.expand((road) => road.episodes);
+    final chapters = <WorkChapterViewData>[];
+    final seen = <int>{};
+    for (final entry in episodes) {
+      final number =
+          MediaTitleSanitizer.parseFilename(entry.name).episodeNumber ??
+          int.tryParse(entry.name.trim());
+      if (number == null || number <= 0 || !seen.add(number)) continue;
+      chapters.add(
+        WorkChapterViewData(
+          chapterKey: 'ep$number',
+          title: entry.name,
+          episodeNumber: number,
+          sources: sources,
+        ),
+      );
+    }
+    if (chapters.isEmpty && roads.any((road) => road.episodes.length == 1)) {
+      final only = roads
+          .firstWhere((road) => road.episodes.length == 1)
+          .episodes
+          .single;
+      chapters.add(
+        WorkChapterViewData(
+          chapterKey: 'ep1',
+          title: only.name,
+          episodeNumber: 1,
+          sources: sources,
+        ),
+      );
+    }
+    return chapters
+      ..sort((a, b) => a.episodeNumber!.compareTo(b.episodeNumber!));
+  }
+
+  Future<List<WorkPlayRouteViewData>> loadRoads(
+    String sourceId,
+    String chapterKey,
+  ) async {
+    final model = workModel;
+    final subject = activeSubject;
+    final source = decodeStreamRuleSourceId(sourceId);
+    if (model == null || subject == null || source == null) return [];
+    final rules = playableRulesFromSnapshot(
+      StreamRuleBindingSnapshot.parseSnapshot(await readRuleSnapshotString()),
+    );
+    final rule = rules
+        .where(
+          (r) =>
+              r.document.id == source.ruleId &&
+              r.document.version == source.version,
+        )
+        .firstOrNull;
+    if (rule == null || !mounted || model.generation != workGeneration) {
+      return [];
+    }
+    final chapter = _buildPlayChapters(
+      subject,
+      model,
+    ).where((e) => e.episode.episodeKey == chapterKey).firstOrNull;
+    if (chapter == null) return [];
+    final choice =
+        _confirmed[model.workId] ??
+        (subject.id <= 0 ? fallbackSelection : null);
+    final session = context
+        .findAncestorWidgetOfExactType<VelaShellPage>()
+        ?.controller
+        .streamPlaybackSession
+        .streamSessionBinding;
+    final previous = session?.lastIntent;
+    final cached =
+        previous != null &&
+            previous.workId == model.workId &&
+            previous.rules.any(
+              (r) =>
+                  r.document.id == source.ruleId &&
+                  r.document.version == source.version,
+            ) &&
+            (choice == null || identical(previous.manualWorkItem, choice.item))
+        ? session?.roads[source.ruleId]
+        : null;
+    final list =
+        cached ??
+        await _roads(
+          rule,
+          chapter.episode,
+          chapter.query,
+          choice?.ruleId == source.ruleId ? choice : null,
+        );
+    return [
+      for (final (i, road) in list.indexed)
+        WorkPlayRouteViewData(
+          routeId: 'stream-index:$i',
+          label: '线路 ${i + 1}',
+          available: road.episodes.isNotEmpty,
+          detailLabel:
+              '${road.episodes.length} 集${_lastRoad[(model.workId, source.ruleId)] == i ? " · 上次成功" : ""}',
+        ),
+    ];
+  }
+
   Future<void> handleWorkPlay(WorkPlayRequest request) async {
     final subject = activeSubject;
     final model = workModel;
@@ -89,11 +267,28 @@ abstract class StreamPlaybackState extends StreamSessionState {
       }
     } else if (autoContinue && playable.isNotEmpty) {
       manualRuleId = playable.last.document.id;
+    } else if (subject.id <= 0 && fallbackSelection != null) {
+      manualRuleId = (_confirmed[model.workId] ?? fallbackSelection!).ruleId;
+      if (!playable.any((r) => r.document.id == manualRuleId)) {
+        if (mounted) setState(() => notice = '该来源已停用，请重新选择');
+        return;
+      }
     } else if (!snapshot.autoSelectSource) {
       if (mounted) setState(() => notice = '请选择播放来源');
       return;
     }
-    final chapters = _buildPlayChapters(subject, model);
+    if (!mounted || workGeneration != request.generation) return;
+    final remembered =
+        _confirmed[model.workId] ??
+        (subject.id <= 0 ? fallbackSelection : null);
+    final choice =
+        remembered != null &&
+            (manualRuleId == null || manualRuleId == remembered.ruleId) &&
+            playable.any((r) => r.document.id == remembered.ruleId)
+        ? remembered
+        : null;
+    manualRuleId ??= choice?.ruleId;
+    final chapters = _buildPlayChapters(subject, model, ruleId: manualRuleId);
     StreamPlayChapter? selected;
     for (final chapter in chapters) {
       if (chapter.episode.episodeKey == request.chapterKey) {
@@ -119,7 +314,13 @@ abstract class StreamPlaybackState extends StreamSessionState {
         request.startPositionMs > 0 ? request.startPositionMs : null,
       WorkPlayReason.autoContinueAfterImport => null,
     };
+    final index = request.routeId?.startsWith('stream-index:') == true
+        ? int.tryParse(request.routeId!.split(':').last)
+        : null;
     final intent = StreamPlayIntent(
+      manualWorkKeyword: choice?.keyword,
+      manualWorkIndex: choice?.workIndex,
+      manualWorkItem: choice?.item,
       workId: model.workId,
       chapters: chapters,
       selectedEpisode: selected.episode,
@@ -127,15 +328,97 @@ abstract class StreamPlaybackState extends StreamSessionState {
       autoSelectSource: snapshot.autoSelectSource,
       manualRuleId: manualRuleId,
       manualRoadName: decodeStreamRoadRouteId(request.routeId),
-      manualRoadIndex: null,
+      manualRoadIndex: index,
       explicitNearbyAttempt: request.reason == WorkPlayReason.explicitNearby,
       automatic: false,
       isPlaying: false,
       startPositionMs: explicitStartMs,
-      onVerifiedPlayback: _recordVerifiedPlayback,
+      onVerifiedPlayback: (id, version, uri) {
+        if (index != null && id == manualRuleId) {
+          _lastRoad[(model.workId, id)] = index;
+        }
+        return _recordVerifiedPlayback(id, version, uri);
+      },
     );
-    if (mounted) setState(() => notice = null);
-    await callback(intent);
+    setState(() => notice = null);
+    final shell = context.findAncestorWidgetOfExactType<VelaShellPage>();
+    if (shell == null &&
+        callback is! Future<StreamSessionResult> Function(StreamPlayIntent)) {
+      await callback(intent);
+      return;
+    }
+    final result = shell != null
+        ? await shell.controller.openStreamPlay(intent)
+        : await (callback
+              as Future<StreamSessionResult> Function(StreamPlayIntent))(
+            intent,
+          );
+    if (!mounted ||
+        request.generation != workGeneration ||
+        result.outcome != StreamSessionOutcome.selectionRequired) {
+      return;
+    }
+    final q = selected.query;
+    final relative = q.seasonEpisodeNumber;
+    if (relative != null &&
+        relative != q.episodeNumber &&
+        manualRuleId != null) {
+      final useRelative = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => SimpleDialog(
+          title: Text('确认「${model.title}」在此来源的集号'),
+          children: [
+            for (final rel in [false, true])
+              SimpleDialogOption(
+                onPressed: () => Navigator.pop(ctx, rel),
+                child: Text(
+                  '第${rel ? relative : q.episodeNumber}集（${rel ? "本季" : "连续"}编号）',
+                ),
+              ),
+          ],
+        ),
+      );
+      if (!mounted ||
+          useRelative == null ||
+          request.generation != workGeneration) {
+        return;
+      }
+      _relative[(model.workId, manualRuleId, q.seasonNumber ?? 1)] =
+          useRelative;
+      await handleWorkPlay(request);
+      return;
+    }
+    setState(() => notice = '请选择对应的作品和季度');
+    await showDialog<void>(
+      context: context,
+      builder: (_) => WorkSourceProbeSheet(
+        workTitle: '确认作品与季度 · ${model.title}',
+        rules: playable,
+        keywords: _probeKeywordsForWork(subject, model),
+        probePool: widget.sourceProbePool ?? const StreamSourceProbePool(),
+        onPlayItem: (item) {
+          if (!mounted || request.generation != workGeneration) return;
+          _confirmed[model.workId] = item;
+          final rule = playable.firstWhere((r) => r.document.id == item.ruleId);
+          unawaited(
+            handleWorkPlay(
+              WorkPlayRequest(
+                workId: request.workId,
+                seasonKey: request.seasonKey,
+                chapterKey: request.chapterKey,
+                generation: request.generation,
+                startPositionMs: request.startPositionMs,
+                sourceId: encodeStreamRuleSourceId(
+                  item.ruleId,
+                  rule.document.version,
+                ),
+                reason: WorkPlayReason.chapterTap,
+              ),
+            ),
+          );
+        },
+      ),
+    );
   }
 
   List<CompiledStreamRule> playableRulesFromSnapshot(
@@ -162,6 +445,7 @@ abstract class StreamPlaybackState extends StreamSessionState {
       primary,
       stripped,
       fallbackOriginal,
+      ...?activeSubjectDetail?.aliases,
     ]);
   }
 
@@ -292,8 +576,9 @@ abstract class StreamPlaybackState extends StreamSessionState {
 
   List<StreamPlayChapter> _buildPlayChapters(
     BangumiSubjectCandidate subject,
-    WorkDetailViewModel model,
-  ) {
+    WorkDetailViewModel model, {
+    String? ruleId,
+  }) {
     final aliases = _workAliases(subject, model);
     final seasonEpisodeOrdinals = buildSeasonEpisodeOrdinals(
       <({String key, int? episodeNumber, StreamEpisodeKind kind})>[
@@ -327,6 +612,9 @@ abstract class StreamPlaybackState extends StreamSessionState {
               relativeEpisodeNumber != episodeNumber
           ? relativeEpisodeNumber
           : null;
+      final numbering = ruleId == null
+          ? null
+          : _relative[(model.workId, ruleId, season)];
       final title = chapter.displayTitle;
       final binding = widget.localBinding;
       final route = chapter.preferredRouteId;
@@ -347,8 +635,10 @@ abstract class StreamPlaybackState extends StreamSessionState {
             aliases: aliases,
             seasonNumber: season,
             kind: kind,
-            episodeNumber: episodeNumber,
-            seasonEpisodeNumber: seasonEpisodeNumber,
+            episodeNumber: numbering == true
+                ? seasonEpisodeNumber ?? episodeNumber
+                : episodeNumber,
+            seasonEpisodeNumber: numbering == null ? seasonEpisodeNumber : null,
             episodeTitle: title,
             segmentPart: StreamSegmentPart.none,
           ),
@@ -372,6 +662,7 @@ abstract class StreamPlaybackState extends StreamSessionState {
       subject.nameCn,
       subject.name,
       ...subject.aliases,
+      ...?activeSubjectDetail?.aliases,
       model.title,
       model.originalTitle,
     ]).toList();

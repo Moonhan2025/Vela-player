@@ -80,6 +80,7 @@ extension BangumiDiscoveryStoreStreamLoaders on BangumiDiscoveryStore {
   StreamDiscoveryPageLoader searchLoader() => (request) async {
         final refresh = await refreshSearchPage(
           request.query,
+          bypassCache: request.refresh,
           limit: request.pageSize,
           offset: request.offset,
           abortTrigger: request.abortTrigger,

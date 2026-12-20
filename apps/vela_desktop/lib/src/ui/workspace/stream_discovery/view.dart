@@ -21,6 +21,8 @@ class StreamDiscoveryView extends StatefulWidget {
     this.loadPopular,
     this.loadFavorites,
     this.loadSearch,
+    this.fallbackSourceCount,
+    this.onFallbackSearch,
     this.favoriteIds = const <int>{},
     this.onToggleFavorite,
     this.hasConfiguredSources = false,
@@ -43,6 +45,8 @@ class StreamDiscoveryView extends StatefulWidget {
   final StreamDiscoverySection initialSection;
   final String? initialSearchQuery;
   final int pageSize;
+  final int? fallbackSourceCount;
+  final ValueChanged<String>? onFallbackSearch;
 
   @override
   State<StreamDiscoveryView> createState() => _StreamDiscoveryViewState();

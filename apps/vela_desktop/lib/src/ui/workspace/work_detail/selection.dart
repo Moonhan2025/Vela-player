@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import '../../../app/stream_session_binding.dart';
 import '../../control_center/control_center_widgets.dart';
 
+import '../stream_workspace/playback.dart';
 import 'models.dart';
 import 'source_picker.dart';
 import 'view.dart';
@@ -269,9 +270,19 @@ abstract class WorkSelectionState extends State<WorkDetailView> {
       for (final source in candidates) {
         if (source.sourceId != session.sourceId) continue;
         if (!_sourceUsable(source)) break;
-        final route = source.effectiveRoutes
-            .where((item) => item.routeId == session.routeId && item.available)
-            .firstOrNull;
+        final index = session.routeId.startsWith('stream-index:')
+            ? int.tryParse(session.routeId.split(':').last)
+            : null;
+        final route = index != null && !source.isLocal
+            ? WorkPlayRouteViewData(
+                routeId: session.routeId,
+                label: '线路 ${index + 1}',
+              )
+            : source.effectiveRoutes
+                  .where(
+                    (item) => item.routeId == session.routeId && item.available,
+                  )
+                  .firstOrNull;
         if (route != null) {
           return ResolvedSelection(
             source,
@@ -420,9 +431,12 @@ abstract class WorkSelectionState extends State<WorkDetailView> {
   Future<void> openSourcePicker(WorkChapterViewData chapter) async {
     _selectChapter(chapter);
     final current = resolveSelection(chapter);
+    final workspace = context.findAncestorStateOfType<StreamPlaybackState>();
+    final generation = widget.model.generation;
     final result = await showControlCenterDialog<SourcePickerResult>(
       context: context,
       builder: (_) => SourcePickerDialog(
+        loadRoads: workspace?.loadRoads,
         chapter: chapter,
         sources: _sourcesForMode(chapter),
         initialSourceId: current?.source.sourceId ?? chapter.preferredSourceId,
@@ -432,7 +446,9 @@ abstract class WorkSelectionState extends State<WorkDetailView> {
             : WorkSourcePickScope.thisTime,
       ),
     );
-    if (!mounted || result == null) return;
+    if (!mounted || result == null || generation != widget.model.generation) {
+      return;
+    }
     if (result.addSource) {
       await handleAddPlaySource();
       return;

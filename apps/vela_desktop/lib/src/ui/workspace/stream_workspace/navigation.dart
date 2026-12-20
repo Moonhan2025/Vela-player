@@ -6,6 +6,8 @@ import 'package:vela_core/vela_core.dart';
 
 import '../../../app/stream_session_binding.dart';
 import '../../../media/bangumi_search_client.dart';
+import '../../../media/stream_source_probe_pool.dart';
+import '../work_source_probe_sheet.dart';
 import '../stream_discovery_binding.dart';
 import '../stream_resume_binding.dart';
 import '../stream_rule_binding.dart';
@@ -16,6 +18,38 @@ import 'playback.dart';
 import 'session.dart';
 
 abstract class StreamNavigationState extends StreamPlaybackState {
+  Future<int> fallbackSourceCount() async => playableRulesFromSnapshot(
+    StreamRuleBindingSnapshot.parseSnapshot(await readRuleSnapshotString()),
+  ).length;
+
+  Future<void> searchSources(String query) async {
+    final rules = playableRulesFromSnapshot(
+      StreamRuleBindingSnapshot.parseSnapshot(await readRuleSnapshotString()),
+    );
+    if (!mounted || rules.isEmpty || pane != StreamPane.discovery) return;
+    await showDialog<void>(
+      context: context,
+      builder: (_) => WorkSourceProbeSheet(
+        workTitle: query,
+        rules: rules,
+        keywords: [query],
+        probePool: widget.sourceProbePool ?? const StreamSourceProbePool(),
+        onPlayItem: (choice) {
+          if (!mounted || pane != StreamPane.discovery) return;
+          final title = choice.item.name.trim();
+          final subject = BangumiSubjectCandidate(
+            id: 0,
+            name: title.isEmpty ? query : title,
+            nameCn: '',
+            aliases: [query],
+          );
+          rememberFallback(subject, choice);
+          openSubject(subject);
+        },
+      ),
+    );
+  }
+
   void openRules({
     required StreamPane returnTo,
     SourcesTab tab = SourcesTab.local,
@@ -59,6 +93,7 @@ abstract class StreamNavigationState extends StreamPlaybackState {
     workAbort?.complete();
     final abort = Completer<void>();
     workAbort = abort;
+    if (subject.id > 0) fallbackSelection = null;
     final favorite = favoriteIds.contains(subject.id);
     void apply() {
       activeSubject = subject;
@@ -83,7 +118,7 @@ abstract class StreamNavigationState extends StreamPlaybackState {
       apply();
     }
     unawaited(loadWorkDetail(subject, generation, abort));
-    unawaited(_loadSubjectDetail(subject.id, generation, abort));
+
     unawaited(_loadEpisodeStills(subject, generation, abort));
   }
 
@@ -149,6 +184,7 @@ abstract class StreamNavigationState extends StreamPlaybackState {
     String? selectedChapterKey,
   }) async {
     try {
+      final detailReady = _loadSubjectDetail(subject.id, generation, abort);
       final localBinding = widget.localBinding;
       final repository = await resolveRepo();
       final resumeBinding = repository == null
@@ -193,13 +229,29 @@ abstract class StreamNavigationState extends StreamPlaybackState {
         return <WorkPlaySourceViewData>[...local, ...ruleSources];
       }
 
+      final fallback = subject.id <= 0 ? fallbackSelection : null;
+      await detailReady;
+      if (!mounted || generation != workGeneration) return null;
+      final fallbackChapters = fallback == null
+          ? null
+          : await buildFallbackChapters(
+              subject,
+              fallback,
+              playableRulesFromSnapshot(ruleSnapshot),
+              ruleSources,
+            );
       final model = await loadStreamWorkDetail(
+        isMovie: activeSubjectDetail?.isMovie ?? false,
         store: store,
         subject: subject,
         generation: generation,
         isFavorite: favoriteIds.contains(subject.id),
         abortTrigger: abort.future,
-        localChaptersLoader: localBinding == null ? null : loadLocalChapters,
+        localChaptersLoader: fallbackChapters != null
+            ? (_, _, _) async => fallbackChapters
+            : localBinding == null
+            ? null
+            : loadLocalChapters,
         sourcesLoader: loadSources,
         resumeLoader: subject.id > 0 ? resumeBinding?.workResumeLoader : null,
         selectedChapterKey: selectedChapterKey,
@@ -393,7 +445,7 @@ abstract class StreamNavigationState extends StreamPlaybackState {
       );
     });
     unawaited(loadWorkDetail(subject, generation, abort));
-    unawaited(_loadSubjectDetail(subject.id, generation, abort));
+
     unawaited(_loadEpisodeStills(subject, generation, abort));
   }
 

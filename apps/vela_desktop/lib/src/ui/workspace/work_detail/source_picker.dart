@@ -26,11 +26,13 @@ class SourcePickerDialog extends StatefulWidget {
     super.key,
     required this.chapter,
     required this.sources,
+    this.loadRoads,
     this.initialSourceId,
     this.initialRouteId,
     this.initialScope = WorkSourcePickScope.thisTime,
   });
 
+  final Future<List<WorkPlayRouteViewData>> Function(String, String)? loadRoads;
   final WorkChapterViewData chapter;
   final List<WorkPlaySourceViewData> sources;
   final String? initialSourceId;
@@ -57,8 +59,24 @@ class _SourcePickerDialogState extends State<SourcePickerDialog> {
     return null;
   }
 
-  List<WorkPlayRouteViewData> get _routes =>
-      _selectedSource?.effectiveRoutes ?? const <WorkPlayRouteViewData>[];
+  final _loaded = <String, List<WorkPlayRouteViewData>>{};
+  final _pending = <String>{};
+  List<WorkPlayRouteViewData> get _routes => [
+    ...?_selectedSource?.effectiveRoutes,
+    ...?_loaded[_sourceId],
+  ];
+
+  Future<void> _expand(String id) async {
+    if (!_pending.add(id)) return;
+    setState(() {});
+    try {
+      _loaded[id] = await widget.loadRoads!(id, widget.chapter.chapterKey);
+    } catch (_) {
+      _loaded[id] = [];
+    } finally {
+      if (mounted) setState(() => _pending.remove(id));
+    }
+  }
 
   bool get _canConfirm {
     final source = _selectedSource;
@@ -171,6 +189,21 @@ class _SourcePickerDialogState extends State<SourcePickerDialog> {
                     ),
                   ),
                   const SizedBox(height: 6),
+                  if (_selectedSource?.isLocal == false &&
+                      widget.loadRoads != null &&
+                      (_loaded[_sourceId]?.isEmpty ?? true))
+                    TextButton(
+                      onPressed: _pending.contains(_sourceId)
+                          ? null
+                          : () => _expand(_sourceId!),
+                      child: Text(
+                        _pending.contains(_sourceId)
+                            ? '正在查找线路…'
+                            : _loaded.containsKey(_sourceId)
+                            ? '暂无线路，重试'
+                            : '展开线路',
+                      ),
+                    ),
                   if (_selectedSource == null)
                     const Text('请选择可用来源', style: controlCenterSecondaryText)
                   else

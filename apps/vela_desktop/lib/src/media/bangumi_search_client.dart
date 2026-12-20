@@ -11,6 +11,7 @@ import '../quality/network_settings.dart';
 import '../quality/windows_proxy_resolver.dart';
 import '../startup/session_events.dart';
 import 'bangumi_discovery_cache.dart';
+import 'stream_episode_match.dart' show stripStreamSeasonBaseAlias;
 
 typedef BangumiSubjectLookup = ({
   BangumiSubjectCandidate? subject,
@@ -205,6 +206,7 @@ class BangumiSubjectDetail {
     this.name = '',
     this.nameCn = '',
     this.platform = '',
+    this.aliases = const [],
     this.summary = '',
     this.date = '',
     this.eps = 0,
@@ -219,6 +221,8 @@ class BangumiSubjectDetail {
   final String name;
   final String nameCn;
   final String platform;
+  final List<String> aliases;
+  bool get isMovie => const {'剧场版', '劇場版', '电影', '電影', 'movie'}.contains(platform.toLowerCase());
   final String summary;
   final String date;
   final int eps;
@@ -349,6 +353,7 @@ class BangumiSubjectDetail {
     }
 
     return BangumiSubjectDetail(
+      aliases: HttpBangumiSearchClient._parseCandidate(raw)?.aliases ?? const [],
       subjectId: subjectId,
       name: name,
       nameCn: nameCn,
@@ -705,9 +710,28 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
   Future<List<BangumiSubjectCandidate>> searchAnime(
     String cleanKeyword, {
     Future<void>? abortTrigger,
+    bool bypassCache = false,
   }) async {
     final keyword = cleanKeyword.trim();
     if (keyword.isEmpty) return const <BangumiSubjectCandidate>[];
+    final key = (baseUrl, keyword, 10, -1);
+    final cached = _cachedSearch(key, bypassCache);
+    if (cached != null) return cached.items;
+    var items = await _searchOnce(keyword, abortTrigger);
+    if (items != null && items.isEmpty) {
+      final variant = _variant(keyword);
+      if (variant != keyword) items = await _searchOnce(variant, abortTrigger);
+    }
+    if (items == null) return const [];
+    final page = BangumiSubjectPage(
+      items: List.unmodifiable(items), total: items.length, limit: 10,
+      offset: 0, status: BangumiFetchStatus.complete, issue: null,
+    );
+    _rememberSearch(key, page);
+    return page.items;
+  }
+
+  Future<List<BangumiSubjectCandidate>?> _searchOnce(String keyword, Future<void>? abortTrigger) async {
 
     final request = http.AbortableRequest(
       'POST',
@@ -724,7 +748,7 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
     if (data is! List<Object?>) {
       // A transport failure must not become a persisted negative match.
       if (abortTrigger != null) throw const HttpException('Bangumi unavailable');
-      return const <BangumiSubjectCandidate>[];
+      return null;
     }
     return [for (final entry in data) ?_parseCandidate(entry)];
   }
@@ -928,10 +952,31 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
     );
   }
 
-  /// Exact keyword search with explicit paging; the existing [searchAnime]
-  /// contract is unchanged.
+  // A negative offset distinguishes the title matcher's unpaged endpoint.
+  final _pages = <(String, String, int, int), (DateTime, BangumiSubjectPage, String)>{};
+
+  BangumiSubjectPage? _cachedSearch((String, String, int, int) key, bool bypass) {
+    final hit = _pages.remove(key);
+    if (bypass || hit == null || _clock().difference(hit.$1) >= const Duration(minutes: 10)) return null;
+    _pages[key] = hit;
+    return hit.$2;
+  }
+
+  void _rememberSearch((String, String, int, int) key, BangumiSubjectPage page, [String? term]) {
+    _pages[key] = (_clock(), page, term ?? key.$2);
+    if (_pages.length > 64) _pages.remove(_pages.keys.first);
+  }
+
+  static String _variant(String keyword) {
+    final base = stripStreamSeasonBaseAlias(keyword);
+    if (base != null && base.isNotEmpty && base != keyword) return base;
+    final simple = DanmakuTextConverter.convert(keyword, DanmakuScriptMode.toSimplified);
+    return simple != keyword ? simple : DanmakuTextConverter.convert(keyword, DanmakuScriptMode.toTraditional);
+  }
+
   Future<BangumiSubjectPage> searchAnimePage(
     String cleanKeyword, {
+    bool bypassCache = false,
     int limit = 20,
     int offset = 0,
     Future<void>? abortTrigger,
@@ -947,15 +992,38 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
         issue: BangumiFetchIssue.invalidArgument,
       ));
     }
-    return _fetchSubjectPage(
+    final key = (baseUrl, keyword, limit, offset);
+    final hit = _cachedSearch(key, bypassCache);
+    if (hit != null) return Future.value(hit);
+    Future<BangumiSubjectPage> fetch(String term) => _fetchSubjectPage(
       <String, Object?>{
-        'keyword': keyword,
+        'keyword': term,
         'filter': <String, Object?>{'type': <int>[2]},
       },
       limit: limit,
       offset: offset,
       abortTrigger: abortTrigger,
     );
+    // Subsequent pages must follow the same variant as the first page.
+    final firstPage = _pages[(baseUrl, keyword, limit, 0)];
+    var term = offset > 0 && firstPage != null && !bypassCache &&
+            _clock().difference(firstPage.$1) < const Duration(minutes: 10)
+        ? firstPage.$3 : keyword;
+    return fetch(term).then((first) async {
+      var page = first;
+      if (offset == 0 && first.isComplete && first.items.isEmpty) {
+        if (await _AbortWatcher(abortTrigger).settled()) return first;
+        term = _variant(keyword);
+        if (term != keyword) page = await fetch(term);
+      }
+      if (page.isComplete) {
+        if (offset == 0) {
+          _pages.removeWhere((k, _) => k.$1 == key.$1 && k.$2 == keyword && k.$3 == limit && k.$4 > 0);
+        }
+        _rememberSearch(key, page, term);
+      }
+      return page;
+    });
   }
 
   /// On-demand current-season discovery (quarter derived from [now]/clock).
@@ -1327,7 +1395,7 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
     }
   }
 
-  BangumiSubjectCandidate? _parseCandidate(Object? raw) {
+  static BangumiSubjectCandidate? _parseCandidate(Object? raw) {
     if (raw is! Map<Object?, Object?>) return null;
     final id = raw['id'];
     final name = raw['name'];
@@ -1852,6 +1920,7 @@ class BangumiDiscoveryStore {
 
   Future<BangumiDiscoveryRefresh<BangumiSubjectPage>> refreshSearchPage(
     String keyword, {
+    bool bypassCache = false,
     int limit = 20,
     int offset = 0,
     Future<void>? abortTrigger,
@@ -1861,6 +1930,7 @@ class BangumiDiscoveryStore {
       fetch: () async {
         final result = await client.searchAnimePage(
           keyword,
+          bypassCache: bypassCache,
           limit: limit,
           offset: offset,
           abortTrigger: abortTrigger,

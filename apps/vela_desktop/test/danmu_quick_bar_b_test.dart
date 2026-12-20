@@ -76,11 +76,12 @@ void main() {
     await tester.pump();
     await tester.ensureVisible(find.text('搜索绑定'));
     await tester.pump();
-    expect(find.byTooltip('重新获取弹幕'), findsOneWidget);
-    await tester.ensureVisible(find.byTooltip('重新获取弹幕'));
+    expect(find.byTooltip('更新弹幕'), findsOneWidget);
+    await tester.ensureVisible(find.byTooltip('更新弹幕'));
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('重新获取弹幕'));
+    await tester.tap(find.byTooltip('更新弹幕'));
     await tester.pumpAndSettle();
+    expect(find.text('暂时无法更新，请稍后重试'), findsOneWidget);
     expect(find.textContaining('时间轴待确认'), findsOneWidget);
     expect(find.text('Vela 聚合弹幕 · 已启用 1 个来源'), findsOneWidget);
     sources.publish(true);

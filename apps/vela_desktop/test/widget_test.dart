@@ -102,7 +102,7 @@ void main() {
       expect(danmaku.sentComments, hasLength(1));
       expect(danmaku.sentComments.single.text, '测试弹幕 120Hz');
       expect(find.byType(VelaLeftSlideToast), findsOneWidget);
-      expect(find.text('弹幕已发送（本地已保存）'), findsOneWidget);
+      expect(find.text('已保存到本地'), findsOneWidget);
     },
   );
 
@@ -232,6 +232,12 @@ void main() {
       await tester.pump(const Duration(milliseconds: 200));
 
       await tester.tap(find.text('第4话'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.text('应用范围'), findsOneWidget);
+      await tester.tap(find.text('确认匹配'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
       await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 30)));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
