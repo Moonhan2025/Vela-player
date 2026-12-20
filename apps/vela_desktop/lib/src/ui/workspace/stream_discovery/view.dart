@@ -5,6 +5,7 @@ import 'package:vela_core/vela_core.dart';
 import '../../appearance_tokens_ext.dart';
 import '../../vela_micro_widgets.dart';
 
+import '../../control_center/network_settings_pane.dart';
 import 'cards.dart';
 import 'models.dart';
 import 'requests.dart';
@@ -63,6 +64,49 @@ class _StreamDiscoveryViewState extends DiscoveryResultsState {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
         _buildHeader(tokens, compact: compact, horizontalPad: horizontalPad),
+        if (sections.values.any((state) => state.offline))
+          Padding(
+            padding: EdgeInsets.symmetric(horizontal: horizontalPad),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    sections.values.any(
+                          (state) =>
+                              state.offline &&
+                              !state.stale &&
+                              (state.items.isNotEmpty ||
+                                  state.calendarDays.isNotEmpty),
+                        )
+                        ? '暂时无法连接 Bangumi，已切换到离线放送表 · bangumi-data'
+                        : '暂时无法连接 Bangumi，仍可搜索播放来源和本地番剧库',
+                  ),
+                ),
+                TextButton(
+                  onPressed: () => showDialog<void>(
+                    context: context,
+                    builder: (ctx) => Dialog(
+                      child: SizedBox(
+                        width: 680,
+                        child: Column(
+                          children: [
+                            Align(
+                              alignment: Alignment.centerRight,
+                              child: CloseButton(
+                                onPressed: () => Navigator.pop(ctx),
+                              ),
+                            ),
+                            const Expanded(child: NetworkSettingsPane()),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                  child: const Text('前往网络设置'),
+                ),
+              ],
+            ),
+          ),
         if (!widget.hasConfiguredSources)
           _buildNoSourcesBanner(tokens, horizontalPad),
         _buildTabBar(tokens, horizontalPad),

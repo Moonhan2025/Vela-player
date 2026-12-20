@@ -10,8 +10,9 @@ import '../../quality/windows_proxy_resolver.dart';
 import '../appearance_tokens_ext.dart';
 import 'control_center_widgets.dart';
 
-typedef BangumiConnectivityTester =
-    Future<BangumiConnectivityResult> Function(VelaNetworkSettings settings);
+typedef BangumiConnectivityTester = Future<BangumiConnectivityResult> Function(
+  VelaNetworkSettings settings,
+);
 
 /// Control Center pane for unified outbound proxy mode, Bangumi API source,
 /// connectivity check, and discovery cache management.
@@ -46,6 +47,13 @@ class _NetworkSettingsPaneState extends State<NetworkSettingsPane> {
   late final TextEditingController _customProxyController;
   late final TextEditingController _bangumiUrlController;
 
+  final _backup = TextEditingController();
+  final _image = TextEditingController();
+  final _prefix = TextEditingController();
+  bool _auto = false;
+  bool _follow = false;
+  String? _error;
+  String? _diagnostics;
   bool _customBangumiSelected = false;
   String? _proxyError;
   String? _bangumiError;
@@ -62,7 +70,14 @@ class _NetworkSettingsPaneState extends State<NetworkSettingsPane> {
   void initState() {
     super.initState();
     final current = _store.value;
-    _customProxyController = TextEditingController(text: current.customProxyUrl);
+    _customProxyController = TextEditingController(
+      text: current.customProxyUrl,
+    );
+    _backup.text = current.bangumiFallbackBaseUrl;
+    _image.text = current.bangumiImageMirrorBaseUrl;
+    _prefix.text = current.ruleRepositoryAcceleratorPrefix;
+    _auto = current.bangumiAutoFallback;
+    _follow = current.bangumiImageFollowApi;
     _bangumiUrlController = TextEditingController(text: current.bangumiBaseUrl);
     _customBangumiSelected = current.usesCustomBangumiBaseUrl;
     _store.listenable.addListener(_onStoreChanged);
@@ -74,6 +89,9 @@ class _NetworkSettingsPaneState extends State<NetworkSettingsPane> {
   void dispose() {
     _store.listenable.removeListener(_onStoreChanged);
     _customProxyController.dispose();
+    _backup.dispose();
+    _image.dispose();
+    _prefix.dispose();
     _bangumiUrlController.dispose();
     super.dispose();
   }
@@ -181,36 +199,95 @@ class _NetworkSettingsPaneState extends State<NetworkSettingsPane> {
     widget.onToast?.call('已恢复 Bangumi 官方源');
   }
 
+  Future<void> _saveAcceleration() async {
+    for (final c in [_backup, _image, _prefix]) {
+      final check = VelaNetworkSettings.validateBangumiBaseUrl(c.text);
+      if (!check.isValid) {
+        setState(() => _error = check.errorMessage);
+        return;
+      }
+    }
+    if (_auto && _backup.text.trim().isEmpty) {
+      setState(() => _error = '请填写备用镜像地址');
+      return;
+    }
+    setState(() => _error = null);
+    await _store.update(
+      _store.value.copyWith(
+        bangumiFallbackBaseUrl: _backup.text,
+        bangumiAutoFallback: _auto,
+        bangumiImageMirrorBaseUrl: _image.text,
+        bangumiImageFollowApi: _follow,
+        ruleRepositoryAcceleratorPrefix: _prefix.text,
+      ),
+    );
+    widget.onToast?.call('访问加速设置已保存');
+  }
+
+  Widget _address(TextEditingController controller, String label, String key) =>
+      TextField(
+        key: ValueKey(key),
+        controller: controller,
+        decoration: InputDecoration(
+          labelText: label,
+          hintText: 'https://example.invalid',
+          helperText: '仅支持公网 HTTPS 地址，留空则直连',
+        ),
+      );
+
+  Future<BangumiConnectivityResult> _probe(VelaNetworkSettings settings) async {
+    final client = HttpBangumiSearchClient(
+      baseUrl: settings.effectiveBangumiBaseUrl,
+    );
+    try {
+      final tester = widget.onTestConnectivity;
+      return await (tester == null
+          ? client.testConnectivity()
+          : tester(settings));
+    } catch (_) {
+      return const BangumiConnectivityResult(
+        ok: false,
+        elapsedMs: 0,
+        errorMessage: '连接超时',
+      );
+    } finally {
+      client.close();
+    }
+  }
+
   Future<void> _runConnectivityTest() async {
     if (_testingConnectivity) return;
     setState(() {
       _testingConnectivity = true;
       _connectivityResult = null;
+      _diagnostics = null;
     });
-    BangumiConnectivityResult result;
-    try {
-      final tester = widget.onTestConnectivity;
-      if (tester != null) {
-        result = await tester(_store.value);
-      } else {
-        final client = HttpBangumiSearchClient();
-        try {
-          result = await client.testConnectivity();
-        } finally {
-          client.close();
-        }
-      }
-    } catch (error) {
-      result = BangumiConnectivityResult(
-        ok: false,
-        elapsedMs: 0,
-        errorMessage: '检测失败：$error',
-      );
-    }
+    final settings = _store.value;
+    final targets = {
+      if (settings.usesCustomBangumiBaseUrl) '自定义镜像': settings.bangumiBaseUrl,
+      '官方源': '',
+      if (settings.bangumiFallbackBaseUrl.isNotEmpty)
+        '备用镜像': settings.bangumiFallbackBaseUrl,
+    };
+    final results = await Future.wait(
+      targets.entries.map((entry) async {
+        final result = await _probe(
+          settings.copyWith(bangumiBaseUrl: entry.value),
+        );
+        return (label: entry.key, result: result);
+      }),
+    );
     if (!mounted) return;
     setState(() {
       _testingConnectivity = false;
-      _connectivityResult = result;
+      _connectivityResult = results.first.result;
+      _diagnostics = [
+        for (final row in results)
+          '${row.label} ${row.result.ok ? '可连接' : '连接失败'} · ${row.result.elapsedMs} ms',
+        if (settings.bangumiFallbackBaseUrl.isEmpty) '备用镜像未设置',
+        if (results.any((row) => !row.result.ok))
+          '没有代理时，可选择直连并设置可信的备用镜像，或在发现页直接搜索播放来源。',
+      ].join('  ');
     });
   }
 
@@ -336,15 +413,19 @@ class _NetworkSettingsPaneState extends State<NetworkSettingsPane> {
                       child: TextField(
                         key: const ValueKey<String>('custom-proxy-input'),
                         controller: _customProxyController,
-                        style: const TextStyle(color: Colors.white, fontSize: 13),
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 13,
+                        ),
                         decoration: InputDecoration(
                           isDense: true,
-                          hintText: 'http://127.0.0.1:7897',
+                          hintText: 'http://example.invalid:8080',
                           errorText: _proxyError,
                           filled: true,
                           fillColor: tokens.surfaceColor,
                           border: OutlineInputBorder(
-                            borderRadius: VelaVisualTokensFlutterX.controlRadius,
+                            borderRadius:
+                                VelaVisualTokensFlutterX.controlRadius,
                             borderSide: BorderSide(
                               color: tokens.hairlineBorderColor,
                             ),
@@ -377,7 +458,7 @@ class _NetworkSettingsPaneState extends State<NetworkSettingsPane> {
           ),
         ),
         const SizedBox(height: 18),
-        const ControlCenterSectionTitle(title: 'Bangumi 数据源'),
+        const ControlCenterSectionTitle(title: '访问加速 · Bangumi 数据源'),
         const SizedBox(height: 8),
         ControlCenterCard(
           child: Column(
@@ -386,7 +467,7 @@ class _NetworkSettingsPaneState extends State<NetworkSettingsPane> {
               _ModeOptionTile(
                 tileKey: const ValueKey<String>('bangumi-source-official'),
                 title: '官方源 (api.bgm.tv)',
-                subtitle: '使用官方 Bangumi API 获取当季、日历、热门及剧集目录。',
+                subtitle: '使用官方源获取当季、日历、热门及剧集目录。',
                 selected: !_customBangumiSelected,
                 accent: accent,
                 onTap: () => unawaited(_selectBangumiSource(custom: false)),
@@ -395,7 +476,7 @@ class _NetworkSettingsPaneState extends State<NetworkSettingsPane> {
               _ModeOptionTile(
                 tileKey: const ValueKey<String>('bangumi-source-custom'),
                 title: '自定义 HTTPS 地址',
-                subtitle: '填写自建反向代理或镜像站地址（仅允许公网 HTTPS）。',
+                subtitle: '始终使用你信任的镜像地址。',
                 selected: _customBangumiSelected,
                 accent: accent,
                 onTap: () => unawaited(_selectBangumiSource(custom: true)),
@@ -409,15 +490,19 @@ class _NetworkSettingsPaneState extends State<NetworkSettingsPane> {
                       child: TextField(
                         key: const ValueKey<String>('bangumi-custom-url-input'),
                         controller: _bangumiUrlController,
-                        style: const TextStyle(color: Colors.white, fontSize: 13),
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 13,
+                        ),
                         decoration: InputDecoration(
                           isDense: true,
-                          hintText: 'https://your-mirror.example.com',
+                          hintText: 'https://example.invalid',
                           errorText: _bangumiError,
                           filled: true,
                           fillColor: tokens.surfaceColor,
                           border: OutlineInputBorder(
-                            borderRadius: VelaVisualTokensFlutterX.controlRadius,
+                            borderRadius:
+                                VelaVisualTokensFlutterX.controlRadius,
                             borderSide: BorderSide(
                               color: tokens.hairlineBorderColor,
                             ),
@@ -434,8 +519,9 @@ class _NetworkSettingsPaneState extends State<NetworkSettingsPane> {
                                 trimmed,
                               );
                           setState(
-                            () => _bangumiError =
-                                check.isValid ? null : check.errorMessage,
+                            () => _bangumiError = check.isValid
+                                ? null
+                                : check.errorMessage,
                           );
                         },
                         onSubmitted: (_) => unawaited(_saveCustomBangumiUrl()),
@@ -459,6 +545,48 @@ class _NetworkSettingsPaneState extends State<NetworkSettingsPane> {
                 ),
               ],
             ],
+          ),
+        ),
+        const SizedBox(height: 18),
+        ControlCenterCard(
+          child: Material(
+            type: MaterialType.transparency,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                SwitchListTile(
+                  title: const Text('官方优先 · 超时自动切换备用镜像'),
+                  subtitle: Text(
+                    _customBangumiSelected ? '选择官方源后生效' : '没有代理时，可填写可信的备用地址。',
+                  ),
+                  value: _auto,
+                  onChanged: (v) => setState(() => _auto = v),
+                ),
+                _address(_backup, '备用镜像', 'network-backup'),
+                const SizedBox(height: 16),
+                const ControlCenterSectionTitle(title: '封面图加速'),
+                SwitchListTile(
+                  title: const Text('跟随自定义或备用镜像'),
+                  subtitle: const Text('在镜像域名前加上 lain.'),
+                  value: _follow,
+                  onChanged: (v) => setState(() => _follow = v),
+                ),
+                if (!_follow) _address(_image, '独立封面图镜像', 'network-image'),
+                const SizedBox(height: 16),
+                const ControlCenterSectionTitle(title: '规则仓库加速'),
+                _address(_prefix, 'GitHub 加速前缀', 'network-prefix'),
+                const Text('仅用于 GitHub 仓库，连接失败时会自动直连。'),
+                if (_error != null)
+                  Text(
+                    _error!,
+                    style: const TextStyle(color: kControlCenterDanger),
+                  ),
+                FilledButton(
+                  onPressed: _saveAcceleration,
+                  child: const Text('保存访问加速设置'),
+                ),
+              ],
+            ),
           ),
         ),
         const SizedBox(height: 18),
@@ -497,13 +625,14 @@ class _NetworkSettingsPaneState extends State<NetworkSettingsPane> {
                   ),
                 ],
               ),
+              if (_diagnostics != null) Text(_diagnostics!),
               if (_connectivityResult != null) ...<Widget>[
                 const SizedBox(height: 10),
                 Text(
                   key: const ValueKey<String>('network-connectivity-result'),
                   _connectivityResult!.ok
                       ? '连接成功 · 耗时 ${_connectivityResult!.elapsedMs} ms'
-                      : '连接失败 · ${_connectivityResult!.errorMessage ?? '未知错误'}'
+                      : '连接失败，请检查网络或更换镜像'
                             '（${_connectivityResult!.elapsedMs} ms）',
                   style: TextStyle(
                     fontSize: 12,
@@ -522,10 +651,7 @@ class _NetworkSettingsPaneState extends State<NetworkSettingsPane> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: <Widget>[
-                        const Text(
-                          '发现页本地缓存',
-                          style: controlCenterSettingLabel,
-                        ),
+                        const Text('发现页本地缓存', style: controlCenterSettingLabel),
                         const SizedBox(height: 2),
                         Text(
                           key: const ValueKey<String>('network-cache-stats'),

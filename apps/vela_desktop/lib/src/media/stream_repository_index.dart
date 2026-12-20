@@ -5,6 +5,8 @@ import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 
+import '../quality/network_acceleration_policy.dart';
+import '../quality/network_settings.dart';
 import 'remote/auth/stream_transport.dart';
 import 'stream_rule_adapter.dart';
 import 'stream_rule_import.dart';
@@ -1975,8 +1977,38 @@ final class StreamRepositoryClient {
     required int maxBytes,
     required StreamRequestCancellation? cancellation,
   }) async {
+    final accelerated = NetworkAccelerationPolicy(
+      VelaNetworkSettingsStore.instance.value,
+    ).repository(expectedUri);
+    if (accelerated != expectedUri) {
+      try {
+        final response = await _checkedAttempt(
+          accelerated, maxBytes, cancellation, viaPrefix: true,
+        );
+        // Some accelerators return an HTML error page with HTTP 200.
+        if (response.bodyBytes.isNotEmpty &&
+            StreamRepositoryPayloadClassifier.classifyBytes(
+              Uint8List.sublistView(response.bodyBytes, 0, response.bodyBytes.length.clamp(0, 512)),
+              contentType: _header(response.headers, 'content-type'),
+            ) != StreamRepositoryPayloadKind.webPage) {
+          return response;
+        }
+      } on StreamRepositoryException {
+        if (cancellation?.isCancelled ?? false) rethrow;
+      }
+    }
+    return _checkedAttempt(expectedUri, maxBytes, cancellation);
+  }
+
+  Future<StreamRepositoryFetchResponse> _checkedAttempt(
+    Uri expectedUri,
+    int maxBytes,
+    StreamRequestCancellation? cancellation, {
+    bool viaPrefix = false,
+  }) async {
     final response = await _fetchWithTimeout(
       expectedUri,
+      viaPrefix: viaPrefix,
       maxBytes: maxBytes,
       cancellation: cancellation,
     );
@@ -2004,14 +2036,28 @@ final class StreamRepositoryClient {
 
   Future<StreamRepositoryFetchResponse> _fetchWithTimeout(
     Uri uri, {
+    required bool viaPrefix,
     required int maxBytes,
     required StreamRequestCancellation? cancellation,
   }) async {
     if (cancellation?.isCancelled ?? false) {
       return StreamRepositoryFetchResponse.failure('cancelled', '请求已取消');
     }
+    StreamTransport? scoped;
     try {
-      return await fetcher
+      // Production binds the transport to the original repository host.
+      // Keep that allowlist intact and isolate only the configured prefix.
+      var target = fetcher;
+      if (viaPrefix && target is StreamTransportRepositoryFetcher &&
+          !target.transport.allowedHosts.contains(uri.host)) {
+        scoped = StreamTransport(
+          allowedHosts: {uri.host},
+          timeout: limits.timeout,
+          maxResponseBytes: maxBytes,
+        );
+        target = StreamTransportRepositoryFetcher(scoped);
+      }
+      return await target
           .fetch(uri, maxBytes: maxBytes, cancellation: cancellation)
           .timeout(
             limits.timeout,
@@ -2023,6 +2069,8 @@ final class StreamRepositoryClient {
         return StreamRepositoryFetchResponse.failure('cancelled', '请求已取消');
       }
       return StreamRepositoryFetchResponse.failure('unreachable', '无法连接仓库');
+    } finally {
+      scoped?.close();
     }
   }
 

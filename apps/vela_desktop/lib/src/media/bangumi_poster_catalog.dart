@@ -8,6 +8,8 @@ import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:http/http.dart' as http;
 import 'package:vela_core/vela_core.dart';
 
+import '../quality/network_acceleration_policy.dart';
+import '../quality/network_settings.dart';
 import '../startup/session_events.dart';
 import 'bangumi_search_client.dart';
 
@@ -80,7 +82,7 @@ class BangumiPosterCatalog {
     if (match == null || stopped()) return null;
     final (id, original) = match;
     final previous = _seen[id];
-    if (previous != null) return previous;
+    if (previous != null) return _cover(await previous);
     if ((_nextPage?.isAfter(DateTime.now()) ?? false) || _seen.length >= 32 ||
         (_retryAt?.isAfter(DateTime.now()) ?? false)) {
       return null;
@@ -94,8 +96,11 @@ class BangumiPosterCatalog {
       if (!stopped()) _retryAt = DateTime.now().add(const Duration(minutes: 1));
       return null;
     }
-    return result;
+    return _cover(result);
   }
+
+  String? _cover(String? url) =>
+      NetworkAccelerationPolicy(VelaNetworkSettingsStore.instance.value).cover(url);
 
   Future<_Index> _load(http.Client client, bool events) async {
     final bytes = await _read(client, _uri, 10 * 1024 * 1024, events);

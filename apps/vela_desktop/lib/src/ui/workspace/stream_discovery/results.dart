@@ -11,6 +11,52 @@ import 'models.dart';
 import 'requests.dart';
 
 abstract class DiscoveryResultsState extends DiscoveryFeedbackState {
+  int _localRequest = 0;
+  List<LibrarySeriesRecord>? _matches;
+  String? _localNotice;
+
+  Future<void> _searchLibrary(String query) async {
+    final id = ++_localRequest;
+    final workspace = context.findAncestorStateOfType<StreamNavigationState>();
+    setState(() {
+      _matches = null;
+      _localNotice = '正在搜索本地番剧库…';
+    });
+    try {
+      final repo = await workspace?.resolveRepo();
+      final rows = await repo?.readCatalogSnapshot((view) => view.series());
+      if (!mounted || id != _localRequest) return;
+      final key = _normalizeSearchText(query);
+      final matches = rows
+          ?.where(
+            (r) => [
+              r.displayTitle,
+              ?r.originalTitle,
+            ].any((name) => _normalizeSearchText(name).contains(key)),
+          )
+          .toList();
+      setState(() {
+        _matches = matches;
+        _localNotice = matches == null
+            ? '本地番剧库暂不可用'
+            : matches.isEmpty
+            ? '本地番剧库中没有找到匹配作品'
+            : '本地番剧库';
+      });
+    } catch (_) {
+      if (mounted && id == _localRequest) {
+        setState(() => _localNotice = '本地番剧库暂不可用');
+      }
+    }
+  }
+
+  void _directSearch(String query) {
+    if (query.isEmpty) return;
+    final workspace = context.findAncestorStateOfType<StreamNavigationState>();
+    _searchLibrary(query);
+    (widget.onFallbackSearch ?? workspace?.searchSources)?.call(query);
+  }
+
   int? _countRequest;
   Future<int>? _count;
   List<Widget> buildCalendarContent(
@@ -176,7 +222,8 @@ abstract class DiscoveryResultsState extends DiscoveryFeedbackState {
                       tokens: tokens,
                       isFavorite: favoriteIds.contains(item.id),
                       onOpen: () => widget.onOpenSubject(item),
-                      onToggleFavorite: widget.onToggleFavorite == null
+                      onToggleFavorite:
+                          item.id <= 0 || widget.onToggleFavorite == null
                           ? null
                           : () => toggleFavorite(item),
                     ),
@@ -224,7 +271,8 @@ abstract class DiscoveryResultsState extends DiscoveryFeedbackState {
                   tokens: tokens,
                   isFavorite: favoriteIds.contains(item.id),
                   onOpen: () => widget.onOpenSubject(item),
-                  onToggleFavorite: widget.onToggleFavorite == null
+                  onToggleFavorite:
+                      item.id <= 0 || widget.onToggleFavorite == null
                       ? null
                       : () => toggleFavorite(item),
                 ),
@@ -243,6 +291,38 @@ abstract class DiscoveryResultsState extends DiscoveryFeedbackState {
       buildToolbar(section, state, tokens, title: '在线搜索'),
       const SizedBox(height: 12),
       _buildSearchControls(tokens),
+      Wrap(
+        children: [
+          TextButton.icon(
+            onPressed: () => _directSearch(searchController.text.trim()),
+            icon: const Icon(Icons.travel_explore),
+            label: const Text('直搜播放来源和本地番剧库'),
+          ),
+          TextButton(
+            onPressed: () {
+              final query = searchController.text.trim();
+              if (query.isNotEmpty) _searchLibrary(query);
+            },
+            child: const Text('仅搜本地'),
+          ),
+        ],
+      ),
+      if (_localNotice != null) Text(_localNotice!),
+      for (final row in _matches ?? const <LibrarySeriesRecord>[])
+        Material(
+          type: MaterialType.transparency,
+          child: ListTile(
+            title: Text(row.displayTitle),
+            subtitle: Text(row.originalTitle ?? ''),
+            onTap: () => widget.onOpenSubject(
+              BangumiSubjectCandidate(
+                id: int.tryParse(row.externalIds['bangumi'] ?? '') ?? 0,
+                name: row.originalTitle ?? row.displayTitle,
+                nameCn: row.displayTitle,
+              ),
+            ),
+          ),
+        ),
     ];
     if (state.query.trim().isNotEmpty) {
       children.add(
@@ -387,6 +467,15 @@ abstract class DiscoveryResultsState extends DiscoveryFeedbackState {
     final field = TextField(
       key: const ValueKey<String>('stream-discovery-search-field'),
       controller: searchController,
+      onChanged: (_) {
+        if (_localNotice != null) {
+          setState(() {
+            _localRequest++;
+            _matches = null;
+            _localNotice = null;
+          });
+        }
+      },
       textInputAction: TextInputAction.search,
       onSubmitted: (_) => submitSearch(),
       cursorColor: tokens.accentColor,

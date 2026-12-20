@@ -5,6 +5,8 @@ import 'package:vela_core/vela_core.dart';
 import '../workspace_transition.dart';
 import '../../appearance_tokens_ext.dart';
 import '../../vela_micro_widgets.dart';
+import '../../../quality/network_settings.dart';
+import '../../../quality/network_acceleration_policy.dart';
 import '../../../media/local_library/library_cover_resolver.dart';
 import '../../../media/stream_cover_cache.dart';
 import '../stream_cover_image.dart';
@@ -265,7 +267,7 @@ class _SubjectCover extends StatelessWidget {
         child: Icon(Icons.movie_outlined, color: Colors.white24, size: 28),
       ),
     );
-    final url = streamDiscoveryCoverUrl(coverUrl);
+    final url = _cover(streamDiscoveryCoverUrl(coverUrl)) ?? '';
     if (url.isEmpty) return placeholder;
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -512,7 +514,7 @@ class _CalendarHorizontalCardState extends State<CalendarHorizontalCard> {
                   width: 82,
                   height: 112,
                   child: StreamCoverImage(
-                    url: subject.coverUrl,
+                    url: _cover(subject.coverUrl),
                     placeholder: DecoratedBox(
                       decoration: BoxDecoration(
                         gradient: LinearGradient(
@@ -646,3 +648,6 @@ IconData emptyIcon(StreamDiscoverySection section) => switch (section) {
   StreamDiscoverySection.favorites => Icons.bookmark_border_rounded,
   StreamDiscoverySection.search => Icons.search_off_rounded,
 };
+
+String? _cover(String? url) =>
+    NetworkAccelerationPolicy(VelaNetworkSettingsStore.instance.value).cover(url);

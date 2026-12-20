@@ -195,6 +195,7 @@ abstract class DiscoveryRequestState extends State<StreamDiscoveryView> {
     }
     if (!mounted || state.requestId != id) return;
     state.abort = null;
+    state.offline = result.offline;
     final more = request.page > 0;
     final hasPayload =
         result.items.isNotEmpty || result.calendarDays.isNotEmpty;

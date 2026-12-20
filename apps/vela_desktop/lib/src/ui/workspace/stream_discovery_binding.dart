@@ -3,6 +3,9 @@ import 'dart:collection';
 import 'package:vela_core/vela_core.dart';
 
 import '../../media/bangumi_search_client.dart';
+import '../../media/bangumi_data_fallback_client.dart';
+import '../../quality/network_settings.dart';
+import '../../quality/network_acceleration_policy.dart';
 import 'stream_discovery_view.dart';
 import 'stream_workspace/episodes.dart' show parseStreamSeasonText;
 import 'work_detail_view.dart';
@@ -92,38 +95,57 @@ typedef StreamWorkResumeLoader = Future<StreamWorkResumeOverlay> Function(
 
 /// F2 `StreamDiscoveryView` loader factories backed by F1's [BangumiDiscoveryStore].
 extension BangumiDiscoveryStoreStreamLoaders on BangumiDiscoveryStore {
-  StreamDiscoveryPageLoader currentSeasonLoader({DateTime? now}) =>
-      (request) async {
-        final refresh = await refreshCurrentSeason(
+  StreamDiscoveryPageLoader currentSeasonLoader({
+    DateTime? now,
+    BangumiDataFallbackClient? fallback,
+  }) =>
+      (request) => _route(
+        request,
+        (store) async {
+          final refresh = await store.refreshCurrentSeason(
+            limit: request.pageSize,
+            offset: request.offset,
+            now: now,
+            forceRefresh: request.refresh,
+            abortTrigger: request.abortTrigger,
+          );
+          return _mapSubjectRefresh(refresh);
+        },
+        now: now,
+        fallback: fallback,
+      );
+
+  StreamDiscoveryPageLoader calendarLoader({
+    BangumiDataFallbackClient? fallback,
+    DateTime? now,
+  }) =>
+      (request) => _route(
+        request,
+        (store) async {
+          final refresh = await store.refreshCalendar(
+            forceRefresh: request.refresh,
+            abortTrigger: request.abortTrigger,
+          );
+          return _mapCalendarRefresh(refresh);
+        },
+        now: now,
+        fallback: fallback,
+      );
+
+  StreamDiscoveryPageLoader popularLoader() =>
+      (request) => _route(request, (store) async {
+        final refresh = await store.refreshPopular(
           limit: request.pageSize,
           offset: request.offset,
-          now: now,
           forceRefresh: request.refresh,
           abortTrigger: request.abortTrigger,
         );
         return _mapSubjectRefresh(refresh);
-      };
+      });
 
-  StreamDiscoveryPageLoader calendarLoader() => (request) async {
-        final refresh = await refreshCalendar(
-          forceRefresh: request.refresh,
-          abortTrigger: request.abortTrigger,
-        );
-        return _mapCalendarRefresh(refresh);
-      };
-
-  StreamDiscoveryPageLoader popularLoader() => (request) async {
-        final refresh = await refreshPopular(
-          limit: request.pageSize,
-          offset: request.offset,
-          forceRefresh: request.refresh,
-          abortTrigger: request.abortTrigger,
-        );
-        return _mapSubjectRefresh(refresh);
-      };
-
-  StreamDiscoveryPageLoader searchLoader() => (request) async {
-        final refresh = await refreshSearchPage(
+  StreamDiscoveryPageLoader searchLoader() =>
+      (request) => _route(request, (store) async {
+        final refresh = await store.refreshSearchPage(
           request.query,
           bypassCache: request.refresh,
           limit: request.pageSize,
@@ -131,7 +153,87 @@ extension BangumiDiscoveryStoreStreamLoaders on BangumiDiscoveryStore {
           abortTrigger: request.abortTrigger,
         );
         return _mapSubjectRefresh(refresh);
-      };
+      });
+
+  Future<StreamDiscoveryPageResult> _route(
+    StreamDiscoveryPageRequest request,
+    Future<StreamDiscoveryPageResult> Function(BangumiDiscoveryStore) fetch, {
+    DateTime? now,
+    BangumiDataFallbackClient? fallback,
+  }) async {
+    var cancelled = false;
+    request.abortTrigger.then((_) => cancelled = true);
+    final primary = await fetch(this);
+    if (!primary.offline || cancelled) return primary;
+    final result = await _recover(
+      this,
+      primary,
+      true,
+      fetch,
+      (page) => page.status == StreamDiscoveryPageStatus.failed,
+    );
+    if (!identical(result, primary)) return result;
+    final calendar = request.section == StreamDiscoverySection.calendar;
+    if (cancelled ||
+        request.page != 0 ||
+        primary.items.isNotEmpty ||
+        primary.calendarDays.isNotEmpty ||
+        (!calendar &&
+            request.section != StreamDiscoverySection.currentSeason)) {
+      return primary;
+    }
+    final rows = await (fallback ?? BangumiDataFallbackClient.shared).load(
+      now: now,
+    );
+    if (rows.isEmpty || cancelled) return primary;
+    return StreamDiscoveryPageResult(
+      status: StreamDiscoveryPageStatus.complete,
+      offline: true,
+      items: calendar ? const [] : rows.map((r) => r.subject).toList(),
+      calendarDays: [
+        if (calendar)
+          for (var day = 1; day <= 7; day++)
+            if (rows.any((r) => r.weekday == day))
+              StreamDiscoveryCalendarDay(
+                label: '星期${'一二三四五六日'[day - 1]}',
+                items: [
+                  for (final row in rows)
+                    if (row.weekday == day) row.subject,
+                ],
+              ),
+      ],
+    );
+  }
+}
+
+bool _unavailable<T>(BangumiDiscoveryRefresh<T> refresh) =>
+    refresh.issue == BangumiFetchIssue.offline ||
+    (refresh.httpStatus ?? 0) >= 500;
+
+Future<T> _recover<T>(
+  BangumiDiscoveryStore store,
+  T primary,
+  bool unavailable,
+  Future<T> Function(BangumiDiscoveryStore) fetch,
+  bool Function(T) failed,
+) {
+  final policy = NetworkAccelerationPolicy(
+    VelaNetworkSettingsStore.instance.value,
+  );
+  return policy.recover(
+    primaryUrl: store.client.baseUrl,
+    primary: primary,
+    unavailable: unavailable,
+    failed: failed,
+    retry: (root) async {
+      final client = HttpBangumiSearchClient(baseUrl: root);
+      try {
+        return await fetch(BangumiDiscoveryStore(client: client));
+      } finally {
+        client.close();
+      }
+    },
+  );
 }
 
 StreamDiscoveryPageResult _mapSubjectRefresh(
@@ -162,7 +264,7 @@ StreamDiscoveryPageResult _mapSubjectRefresh(
       status: StreamDiscoveryPageStatus.partial,
       hasMore: page != null && _pageHasMore(page),
       stale: cached != null && refresh.stale,
-      offline: issue == BangumiFetchIssue.offline,
+      offline: _unavailable(refresh),
     );
   }
   final page = cached ?? attempted;
@@ -173,7 +275,7 @@ StreamDiscoveryPageResult _mapSubjectRefresh(
     status: StreamDiscoveryPageStatus.failed,
     hasMore: page != null && _pageHasMore(page),
     stale: items.isNotEmpty || refresh.stale,
-    offline: issue == BangumiFetchIssue.offline,
+    offline: _unavailable(refresh),
     message: _discoveryFailureMessage(issue, hasCached: hasCached),
   );
 }
@@ -208,7 +310,7 @@ StreamDiscoveryPageResult _mapCalendarRefresh(
         ? StreamDiscoveryPageStatus.complete
         : StreamDiscoveryPageStatus.failed,
     stale: !complete && cached != null,
-    offline: issue == BangumiFetchIssue.offline,
+    offline: _unavailable(refresh),
     message: complete
         ? null
         : _discoveryFailureMessage(issue, hasCached: cached != null),
@@ -264,7 +366,7 @@ WorkDetailViewModel buildStreamWorkLoadingModel({
     originalTitle: _originalTitle(subject),
     subtitle: subtitle ?? '',
     metadata: metadata,
-    posterUrl: subject.coverUrl,
+    posterUrl: NetworkAccelerationPolicy(VelaNetworkSettingsStore.instance.value).cover(subject.coverUrl),
     isFavorite: isFavorite,
     sourceMode: sourceMode,
     selectedChapterKey: selectedChapterKey,
@@ -304,11 +406,21 @@ Future<WorkDetailViewModel> loadStreamWorkDetail({
   BangumiDiscoveryRefresh<BangumiEpisodeCatalog>? refresh;
   if (subject.id > 0) {
     try {
-      refresh = await store.refreshEpisodeCatalog(
+      Future<BangumiDiscoveryRefresh<BangumiEpisodeCatalog>> fetch(
+        BangumiDiscoveryStore target,
+      ) => target.refreshEpisodeCatalog(
         subject.id,
         pageSize: episodePageSize,
         maxPages: maxEpisodePages,
         abortTrigger: abortTrigger,
+      );
+      final primary = await fetch(store);
+      refresh = await _recover<BangumiDiscoveryRefresh<BangumiEpisodeCatalog>>(
+        store,
+        primary,
+        _unavailable(primary),
+        fetch,
+        (value) => value.status == BangumiFetchStatus.failed,
       );
     } catch (_) {
       // Keep local chapters and title-based source search available offline.
@@ -426,7 +538,7 @@ Future<WorkDetailViewModel> loadStreamWorkDetail({
     originalTitle: _originalTitle(subject),
     subtitle: subtitle ?? '',
     metadata: metadata,
-    posterUrl: subject.coverUrl,
+    posterUrl: NetworkAccelerationPolicy(VelaNetworkSettingsStore.instance.value).cover(subject.coverUrl),
     isFavorite: isFavorite,
     sourceMode: sourceMode,
     seasons: <WorkSeasonViewData>[season],

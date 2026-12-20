@@ -36,6 +36,11 @@ final class VelaNetworkSettings {
     this.proxyMode = VelaProxyMode.system,
     this.customProxyUrl = '',
     this.bangumiBaseUrl = '',
+    this.ruleRepositoryAcceleratorPrefix = '',
+    this.bangumiImageFollowApi = false,
+    this.bangumiImageMirrorBaseUrl = '',
+    this.bangumiAutoFallback = false,
+    this.bangumiFallbackBaseUrl = '',
   });
 
   static const String defaultBangumiBaseUrl = 'https://api.bgm.tv';
@@ -47,6 +52,11 @@ final class VelaNetworkSettings {
   /// Empty string means the official [defaultBangumiBaseUrl].
   /// Non-empty values must be validated HTTPS public URLs.
   final String bangumiBaseUrl;
+  final String ruleRepositoryAcceleratorPrefix;
+  final bool bangumiImageFollowApi;
+  final String bangumiImageMirrorBaseUrl;
+  final bool bangumiAutoFallback;
+  final String bangumiFallbackBaseUrl;
 
   /// Effective Bangumi API root without trailing slash. Falls back safely to
   /// [defaultBangumiBaseUrl] whenever empty or invalid.
@@ -70,11 +80,26 @@ final class VelaNetworkSettings {
     VelaProxyMode? proxyMode,
     String? customProxyUrl,
     String? bangumiBaseUrl,
+    String? ruleRepositoryAcceleratorPrefix,
+    bool? bangumiImageFollowApi,
+    String? bangumiImageMirrorBaseUrl,
+    bool? bangumiAutoFallback,
+    String? bangumiFallbackBaseUrl,
   }) {
     return VelaNetworkSettings(
       proxyMode: proxyMode ?? this.proxyMode,
       customProxyUrl: customProxyUrl ?? this.customProxyUrl,
       bangumiBaseUrl: bangumiBaseUrl ?? this.bangumiBaseUrl,
+      ruleRepositoryAcceleratorPrefix:
+          ruleRepositoryAcceleratorPrefix ??
+          this.ruleRepositoryAcceleratorPrefix,
+      bangumiImageFollowApi:
+          bangumiImageFollowApi ?? this.bangumiImageFollowApi,
+      bangumiImageMirrorBaseUrl:
+          bangumiImageMirrorBaseUrl ?? this.bangumiImageMirrorBaseUrl,
+      bangumiAutoFallback: bangumiAutoFallback ?? this.bangumiAutoFallback,
+      bangumiFallbackBaseUrl:
+          bangumiFallbackBaseUrl ?? this.bangumiFallbackBaseUrl,
     );
   }
 
@@ -82,12 +107,24 @@ final class VelaNetworkSettings {
     'proxyMode': proxyMode.name,
     'customProxyUrl': customProxyUrl,
     'bangumiBaseUrl': bangumiBaseUrl,
+    'ruleRepositoryAcceleratorPrefix': ruleRepositoryAcceleratorPrefix,
+    'bangumiImageFollowApi': bangumiImageFollowApi,
+    'bangumiImageMirrorBaseUrl': bangumiImageMirrorBaseUrl,
+    'bangumiAutoFallback': bangumiAutoFallback,
+    'bangumiFallbackBaseUrl': bangumiFallbackBaseUrl,
   };
 
   factory VelaNetworkSettings.fromJson(Object? raw) {
     if (raw is! Map<Object?, Object?>) {
       return defaults;
     }
+    String readUrl(String key) {
+      final value = raw[key];
+      return value is String
+          ? validateBangumiBaseUrl(value).normalizedUrl ?? ''
+          : '';
+    }
+
     final rawMode = raw['proxyMode'];
     final mode = VelaProxyMode.values
         .where((item) => item.name == rawMode)
@@ -106,6 +143,13 @@ final class VelaNetworkSettings {
       proxyMode: mode ?? VelaProxyMode.system,
       customProxyUrl: customProxy,
       bangumiBaseUrl: bangumi,
+      ruleRepositoryAcceleratorPrefix: readUrl(
+        'ruleRepositoryAcceleratorPrefix',
+      ),
+      bangumiImageFollowApi: raw['bangumiImageFollowApi'] == true,
+      bangumiImageMirrorBaseUrl: readUrl('bangumiImageMirrorBaseUrl'),
+      bangumiAutoFallback: raw['bangumiAutoFallback'] == true,
+      bangumiFallbackBaseUrl: readUrl('bangumiFallbackBaseUrl'),
     );
   }
 
@@ -114,7 +158,7 @@ final class VelaNetworkSettings {
   static String? validateCustomProxyUrl(String raw) {
     final trimmed = raw.trim();
     if (trimmed.isEmpty) {
-      return '请输入代理地址，例如 http://127.0.0.1:7897';
+      return '请输入代理地址，例如 http://example.invalid:8080';
     }
     if (trimmed.contains(RegExp(r'\s'))) {
       return '代理地址不能包含空格';
@@ -151,7 +195,9 @@ final class VelaNetworkSettings {
       return const BangumiBaseUrlValidation.invalid('请输入合法的 HTTPS 地址');
     }
     if (uri.scheme.toLowerCase() != 'https') {
-      return const BangumiBaseUrlValidation.invalid('自定义 Bangumi 地址必须使用 https:// 协议');
+      return const BangumiBaseUrlValidation.invalid(
+        '自定义 Bangumi 地址必须使用 https:// 协议',
+      );
     }
     if (!uri.hasAuthority || uri.host.trim().isEmpty) {
       return const BangumiBaseUrlValidation.invalid('地址缺少有效域名');
@@ -167,9 +213,7 @@ final class VelaNetworkSettings {
     }
     final host = uri.host.trim().toLowerCase();
     if (_isPrivateOrLocalHost(host)) {
-      return const BangumiBaseUrlValidation.invalid(
-        '出于安全限制，不允许使用本机或内网私有地址',
-      );
+      return const BangumiBaseUrlValidation.invalid('出于安全限制，不允许使用本机或内网私有地址');
     }
     var normalizedPath = uri.path;
     while (normalizedPath.endsWith('/')) {
@@ -200,7 +244,11 @@ final class VelaNetworkSettings {
     if (parsedIp != null) {
       return !StreamAddressPolicy.isPublicAddress(parsedIp);
     }
-    if (!host.contains('.')) {
+    if (!host.contains('.') ||
+        !RegExp(r'^[a-z0-9.-]+$').hasMatch(host) ||
+        host.contains('..') ||
+        RegExp(r'^(?:0x[0-9a-f]+|[0-9]+)(?:\.(?:0x[0-9a-f]+|[0-9]+))*$')
+            .hasMatch(host)) {
       return true;
     }
     return false;
@@ -210,13 +258,28 @@ final class VelaNetworkSettings {
   bool operator ==(Object other) {
     if (identical(this, other)) return true;
     return other is VelaNetworkSettings &&
+        other.ruleRepositoryAcceleratorPrefix ==
+            ruleRepositoryAcceleratorPrefix &&
+        other.bangumiImageFollowApi == bangumiImageFollowApi &&
+        other.bangumiImageMirrorBaseUrl == bangumiImageMirrorBaseUrl &&
+        other.bangumiAutoFallback == bangumiAutoFallback &&
+        other.bangumiFallbackBaseUrl == bangumiFallbackBaseUrl &&
         other.proxyMode == proxyMode &&
         other.customProxyUrl == customProxyUrl &&
         other.bangumiBaseUrl == bangumiBaseUrl;
   }
 
   @override
-  int get hashCode => Object.hash(proxyMode, customProxyUrl, bangumiBaseUrl);
+  int get hashCode => Object.hash(
+    proxyMode,
+    ruleRepositoryAcceleratorPrefix,
+    bangumiImageFollowApi,
+    bangumiImageMirrorBaseUrl,
+    bangumiAutoFallback,
+    bangumiFallbackBaseUrl,
+    customProxyUrl,
+    bangumiBaseUrl,
+  );
 }
 
 /// Global listenable store for [VelaNetworkSettings], backed by
@@ -273,6 +336,19 @@ final class VelaNetworkSettingsStore {
   }
 
   Future<void> update(VelaNetworkSettings next) async {
+    String checked(String value) {
+      final result = VelaNetworkSettings.validateBangumiBaseUrl(value);
+      if (!result.isValid) throw ArgumentError(result.errorMessage);
+      return result.normalizedUrl!;
+    }
+
+    next = next.copyWith(
+      bangumiFallbackBaseUrl: checked(next.bangumiFallbackBaseUrl),
+      bangumiImageMirrorBaseUrl: checked(next.bangumiImageMirrorBaseUrl),
+      ruleRepositoryAcceleratorPrefix: checked(
+        next.ruleRepositoryAcceleratorPrefix,
+      ),
+    );
     final normalizedBangumi = next.bangumiBaseUrl.trim();
     if (normalizedBangumi.isNotEmpty) {
       final validation = VelaNetworkSettings.validateBangumiBaseUrl(

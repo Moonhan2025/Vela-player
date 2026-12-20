@@ -147,9 +147,11 @@ void main() {
         expect(find.textContaining('不允许使用本机或内网私有地址'), findsOneWidget);
 
         await tester.enterText(bangumiInput, 'https://mirror.example.test/');
-        await tester.tap(
-          find.byKey(const ValueKey<String>('bangumi-custom-url-apply')),
-        );
+        await tester.pumpAndSettle();
+        final apply = find.byKey(const ValueKey<String>('bangumi-custom-url-apply'));
+        await tester.ensureVisible(apply);
+        await tester.pumpAndSettle();
+        await tester.tap(apply);
         await tester.pumpAndSettle();
         expect(store.value.bangumiBaseUrl, 'https://mirror.example.test');
         expect(
