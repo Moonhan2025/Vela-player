@@ -622,6 +622,7 @@ class _TestJargonDanmakuPipeline extends VelaDanmakuPipeline {
   @override
   Future<List<DanmuAnimeSearchResult>> searchSidecarAnime(
     String keyword, {
+    DanmuManualQuery? query,
     void Function(List<DanmuAnimeSearchResult> batch)? onPartialResults,
   }) =>
       onSearch();

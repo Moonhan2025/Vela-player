@@ -99,6 +99,81 @@ final class DanmuMatchRun {
   bool rateLimited = false;
 }
 
+/// One manual lookup owns its deadline and feedback, never the shared pool.
+final class DanmuManualQuery extends DanmuMatchRun {
+  final _cancel = Completer<void>();
+  Future<void> get cancelled => _cancel.future;
+  @override
+  bool get active => !_cancel.isCompleted;
+  void cancel() {
+    if (active) _cancel.complete();
+  }
+
+  SidecarFailureKind? startupFailure;
+  bool preparing = true;
+  Duration _limit = const Duration(seconds: 15);
+  final _elapsed = Stopwatch();
+  void start(Duration budget) {
+    _limit = budget;
+    _elapsed.start();
+  }
+
+  // Let the request policy classify the timeout before the outer guard fires.
+  Duration cap(Duration timeout) {
+    final left = _limit - _elapsed.elapsed - const Duration(milliseconds: 100);
+    return left < timeout ? left : timeout;
+  }
+
+  bool unprotected = false;
+  bool unknownProtection = false;
+  bool timedOut = false;
+  bool failed = false;
+  int cooldownMs = 0;
+
+  void observe(DanmuServerOutcome<Object?> outcome, DanmuEndpointBreakerSnapshot snapshot) {
+    if (outcome.value != null) return;
+    if (snapshot.isOpen) recordCooldown(snapshot.cooldownRemainingMs);
+    if (outcome.errorCode == 'timeout') {
+      timedOut = true;
+    } else if (outcome.errorCode == 'http_429') {
+      rateLimited = true;
+    } else {
+      failed = true;
+    }
+  }
+
+  void recordCooldown(int ms) {
+    if (ms > cooldownMs) cooldownMs = ms;
+  }
+
+  String? notice({required bool hasResults}) {
+    final messages = <String>[];
+    if (unprotected) {
+      messages.add('当前弹幕服务缺少来源超时保护，弹幕代理可能不生效，请更新内置服务');
+    } else if (unknownProtection) {
+      messages.add('无法确认外部弹幕服务是否支持来源超时保护，请检查服务版本');
+    }
+    if (startupFailure != null) {
+      messages.add(switch (startupFailure!) {
+        SidecarFailureKind.rateLimited => '弹幕服务请求过于频繁，请稍后重试',
+        SidecarFailureKind.timeout => '弹幕服务未能响应，请稍后重试',
+        SidecarFailureKind.portConflict => '弹幕服务端口被占用，请关闭冲突的服务后重试',
+        _ => '弹幕服务启动失败，请检查服务文件',
+      });
+    } else if (rateLimited) {
+      messages.add('弹幕服务请求过于频繁，请稍后重试');
+    } else if (timedOut) {
+      messages.add(hasResults ? '部分弹幕来源超时，已显示可用结果' : '弹幕来源请求超时，请检查弹幕代理或稍后重试');
+    } else if (failed && cooldownMs == 0) {
+      messages.add(hasResults ? '部分弹幕来源暂不可用，已显示可用结果' : '弹幕服务暂不可用：请稍后重试');
+    }
+    if (cooldownMs > 0) {
+      messages.add('弹幕来源暂不可用，请在 ${(cooldownMs / 1000).ceil()} 秒后重试');
+    }
+    return messages.isEmpty ? null : messages.join('。');
+  }
+}
+
 class DanmuRequestPolicy {
   DanmuRequestPolicy({
     required this._lifecycle,
@@ -125,6 +200,9 @@ class DanmuRequestPolicy {
   final Duration circuitCooldown;
 
   final Map<String, _ServerBreaker> _breakers = <String, _ServerBreaker>{};
+  // A speculative lookup can have only milliseconds left. Its timeout must
+  // not consume a user's search attempts (or vice versa). Quota stays shared.
+  final _manualBreakers = <String, _ServerBreaker>{};
   // Quota is shared across discovery, bound reads and automatic comments.
   // Neither a successful sibling request nor a health probe restores quota.
   final _limitedUntil = <String, DateTime>{};
@@ -176,7 +254,7 @@ class DanmuRequestPolicy {
   String _breakerKey(String url) =>
       _lifecycle.endpointFor(normalizeUrl(url)).toLowerCase();
 
-  _ServerBreaker _breakerFor(String key) => _breakers.putIfAbsent(
+  _ServerBreaker _breakerFor(Map<String, _ServerBreaker> pool, String key) => pool.putIfAbsent(
         key,
         () => _ServerBreaker(
           generation: ++_nextBreakerGeneration,
@@ -188,10 +266,15 @@ class DanmuRequestPolicy {
 
   // Health checks can reset one endpoint without advancing the lifecycle.
   // Retire its breaker and never reuse a generation, even after a full clear.
-  void resetBreaker(String url) => _breakers.remove(_breakerKey(url));
+  void resetBreaker(String url) {
+    final key = _breakerKey(url);
+    _breakers.remove(key);
+    _manualBreakers.remove(key);
+  }
 
   void clearBreakers() {
     _breakers.clear();
+    _manualBreakers.clear();
     _limitedUntil.clear();
     _supplementUntil.clear();
   }
@@ -201,9 +284,9 @@ class DanmuRequestPolicy {
       _breakers[_breakerKey(serverUrl)]?.isOpen ?? false;
 
   /// Read-only snapshot of [server]'s client-side endpoint breaker state.
-  DanmuEndpointBreakerSnapshot endpointBreakerSnapshot(DanmuServer server) {
+  DanmuEndpointBreakerSnapshot endpointBreakerSnapshot(DanmuServer server, {bool manual = false}) {
     final normalized = _lifecycle.endpointFor(normalizeUrl(server.url));
-    final breaker = _breakers[normalized.toLowerCase()];
+    final breaker = (manual ? _manualBreakers : _breakers)[normalized.toLowerCase()];
     if (breaker == null) {
       return DanmuEndpointBreakerSnapshot(
         serverUrl: normalized,
@@ -271,6 +354,7 @@ class DanmuRequestPolicy {
     bool supplement = false,
     DanmuMatchRun? run,
   }) async {
+    if (budget <= Duration.zero && run is DanmuManualQuery) run.timedOut = true;
     if (run?.active == false || !isCurrent(generation) || budget <= Duration.zero) {
       return DanmuServerOutcome<T>.skipped();
     }
@@ -280,15 +364,20 @@ class DanmuRequestPolicy {
       return DanmuServerOutcome<T>.skipped(errorCode: 'http_429');
     }
     final blockedAtStart = _limitedUntil[key];
-    final breaker = _breakerFor(key);
+    final pool = run is DanmuManualQuery ? _manualBreakers : _breakers;
+    final breaker = _breakerFor(pool, key);
     if (!breaker.tryAcquire()) {
       return DanmuServerOutcome<T>.skipped(errorCode: breaker.lastErrorCode);
     }
-    bool ownsBreaker() => _breakers[key]?.generation == breaker.generation;
+    bool ownsBreaker() => pool[key]?.generation == breaker.generation;
 
     _lifecycle.beginRequest();
     try {
       final value = await call(budget);
+      if (run is DanmuManualQuery && !run.active) {
+        breaker.releaseProbe();
+        return DanmuServerOutcome<T>.skipped();
+      }
       if (!isCurrent(generation)) return DanmuServerOutcome<T>.skipped();
       if (ownsBreaker()) {
         breaker.recordSuccess();
@@ -298,6 +387,10 @@ class DanmuRequestPolicy {
       }
       return DanmuServerOutcome<T>.success(value);
     } catch (error) {
+      if (run is DanmuManualQuery && !run.active) {
+        breaker.releaseProbe();
+        return DanmuServerOutcome<T>.skipped();
+      }
       if (!isCurrent(generation) || !ownsBreaker()) {
         return DanmuServerOutcome<T>.skipped();
       }

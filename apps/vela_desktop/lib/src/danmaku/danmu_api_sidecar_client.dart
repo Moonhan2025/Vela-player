@@ -14,7 +14,7 @@ import 'danmu_search_terms.dart';
 import 'danmu_search_service.dart';
 import 'sidecar_process_lifecycle.dart';
 
-export 'danmu_request_policy.dart' show DanmuMatchRun;
+export 'danmu_request_policy.dart' show DanmuMatchRun, DanmuManualQuery;
 export 'danmu_search_terms.dart' show DanmuSearchContext;
 export 'danmu_api_models.dart'
     show
@@ -139,7 +139,10 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
     probePort: _probePort,
     portOccupied: _portOccupied,
     startupTimeout: _startupTimeout,
-    resetBreaker: (url) => _policy.resetBreaker(url),
+    resetBreaker: (url) {
+      _transport.retireSearches(url);
+      _policy.resetBreaker(url);
+    },
     clearBreakers: () => _policy.clearBreakers(),
     closeClient: _client.close,
     initialOutboundProxy: _configuredInitialProxy,
@@ -359,11 +362,13 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
   /// cheap; its exceptions are contained so UI errors cannot abort the fan-out.
   Future<List<DanmuAnimeSearchResult>> searchAnime(
     String keyword, {
+    DanmuManualQuery? query,
     String? server,
     void Function(List<DanmuAnimeSearchResult> batch)? onPartialResults,
   }) =>
       _search.searchAnime(
         keyword,
+        query: query,
         server: server,
         onPartialResults: onPartialResults,
       );
@@ -371,10 +376,12 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
   /// Fetches episode list for [bangumiId] via `GET /api/v2/bangumi/:id`.
   Future<List<DanmuEpisodeInfo>> fetchBangumiEpisodes(
     String bangumiId, {
+    DanmuManualQuery? query,
     String? server,
   }) =>
       _search.fetchBangumiEpisodes(
         bangumiId,
+        query: query,
         server: server,
       );
 
@@ -458,6 +465,29 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
       serverLabel: primary.label,
       errorCode: outcome.errorCode ?? 'direct_fetch_failed',
     );
+  }
+
+  /// The aggregate endpoint can succeed even though an upstream timed out.
+  /// Read managed source health only, never probe an external admin surface.
+  Future<void> readSearchHealth(DanmuManualQuery query) async {
+    final token = adminToken;
+    if (!query.active || !isManagedRunning || token == null || query.unprotected) return;
+    try {
+      final snapshot = await _transport.fetchManagedSourceStatuses(
+        _servers.first.url, token, timeout: const Duration(milliseconds: 300),
+        cancelled: query.cancelled,
+      );
+      if (!query.active || token != adminToken) return;
+      for (final source in snapshot.sources.where((s) => s.enabled)) {
+        if (source.state == DanmakuSourceHealthState.timeout) query.timedOut = true;
+        if (source.state == DanmakuSourceHealthState.unavailable) query.failed = true;
+        query.recordCooldown(source.cooldownRemainingMs);
+      }
+    } on DanmuAdminCapabilityUnsupportedException {
+      if (token == adminToken) query.unknownProtection = true;
+    } catch (_) {
+      // Optional health readback cannot invalidate a completed search.
+    }
   }
 
   /// Collects local endpoint breaker states plus, when a managed sidecar is

@@ -9,6 +9,7 @@ import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
 import 'package:vela_desktop/src/danmaku/danmu_api_sidecar_client.dart';
 import 'package:vela_desktop/src/danmaku/danmu_api_transport.dart';
+import 'package:vela_desktop/src/danmaku/vela_danmaku_pipeline.dart';
 import 'package:vela_desktop/src/danmaku/sidecar_process_lifecycle.dart';
 
 class _FakeProcess implements Process {
@@ -168,6 +169,62 @@ Future<Directory> _createFakeSidecarLayout() async {
 }
 
 void main() {
+  for (final hardened in [false, true]) {
+    test('D02 D09 D10 D12 managed protection=$hardened, proxy and aggregate health', () async {
+      final dir = await _createFakeSidecarLayout();
+      addTearDown(() => dir.delete(recursive: true));
+      if (hardened) {
+        for (final marker in {
+          'server.js': 'process.env.DANMU_API_ENABLE_PROXY',
+          'worker.js': '/_vela/admin/sources',
+          'apis/dandan-api.js': 'pipeline-deadline-v2',
+          'utils/http-util.js': 'process.env.VELA_OUTBOUND_PROXY_URL',
+          'utils/server-listen-util.js': "process.env.DANMU_API_HOST || '127.0.0.1'",
+        }.entries) {
+          final file = File(p.join(dir.path, 'danmu_api', marker.key));
+          await file.parent.create(recursive: true);
+          await file.writeAsString(marker.value);
+        }
+      }
+      Map<String, String>? child;
+      const proxy = 'socks5h://proxy.invalid:1234';
+      final client = DanmuApiSidecarClient(
+        baseEndpoint: 'http://127.0.0.1:9321',
+        launcherPath: p.join(dir.path, 'start_danmu_api.ps1'),
+        parentEnvironmentOverride: const {'Vela_Outbound_Proxy_Url': 'stale'},
+        initialOutboundProxy: const DanmakuOutboundProxyConfig(mode: DanmakuOutboundProxyMode.system),
+        resolveSystemProxy: () async => const DanmuResolvedOutboundProxy(proxyUrl: proxy),
+        httpClient: MockClient((req) async {
+          if (req.url.path.endsWith('/favorite/list')) return http.Response('', 503);
+          if (req.url.path.contains('/_vela/admin/')) {
+            return http.Response('{"apiVersion":1,"sources":[{"sourceKey":"bahamut","state":"timeout"}]}', 200);
+          }
+          return http.Response('{"animes":[{"animeId":1,"animeTitle":"Orbit","source":"renren"},'
+              '{"animeId":2,"animeTitle":"Orbit","source":"animeko"}]}', 200);
+        }),
+        logSinkFactory: (_) => _MemoryLogSink(),
+        portOccupied: (_, _) async => false,
+        probePort: () async => true,
+        processStarter: (exe, args, {workingDirectory, environment,
+            includeParentEnvironment = true}) async {
+          child = environment;
+          return _FakeProcess();
+        },
+      );
+      final pipeline = VelaDanmakuPipeline(sidecarClient: client);
+      addTearDown(pipeline.dispose);
+      final run = DanmuManualQuery();
+      final hits = await pipeline.searchSidecarAnime('Orbit', query: run);
+      expect(hits.map((h) => h.source), ['renren', 'animeko']);
+      expect(client.unhardenedSidecarDetected, !hardened);
+      expect(run.notice(hasResults: true), contains(hardened ? '已显示可用结果' : '缺少来源超时保护'));
+      expect(child!['VELA_OUTBOUND_PROXY_URL'], proxy);
+      expect(child!['Vela_Outbound_Proxy_Url'], proxy);
+      expect(child!['PROXY_URL'], isEmpty);
+      expect(child!['DANMU_API_ENABLE_PROXY'], '0');
+    });
+  }
+
   test('M4 late legacy admin 404 cannot restart a replacement on a new port', () async {
     final dir = await _createFakeSidecarLayout();
     addTearDown(() => dir.delete(recursive: true));
@@ -290,7 +347,8 @@ void main() {
     expect(await client.ensureSidecarAvailable(), isTrue);
     expect(client.activePort, 9321);
     expect(client.usingFallbackPort, isFalse);
-    expect(client.unhardenedSidecarDetected, isFalse);
+    // A proxy switch alone does not protect a search from a slow source.
+    expect(client.unhardenedSidecarDetected, isTrue);
     children.last.completeExit(1);
     await pumpEventQueue();
     expect(client.activePort, isNull);

@@ -45,7 +45,7 @@ class DanmuSearchService {
         generation,
         server,
         budget,
-        (timeout) => _transport.searchAnimeOn(server, query, timeout: timeout),
+        (timeout) => _transport.searchAnimeOn(server, query, timeout: timeout, generation: generation),
         run: run,
       );
       if (result.value == null) return null;
@@ -194,7 +194,7 @@ class DanmuSearchService {
           budget,
           (timeout) async {
             final hits = await _transport.searchAnimeOn(
-              query.server, query.title, timeout: timeout,
+              query.server, query.title, timeout: timeout, generation: generation,
             );
             if (done) throw StateError('Alias no longer needed');
             return hits;
@@ -901,6 +901,7 @@ class DanmuSearchService {
 
   Future<List<DanmuAnimeSearchResult>> searchAnime(
     String keyword, {
+    DanmuManualQuery? query,
     String? server,
     void Function(List<DanmuAnimeSearchResult> batch)? onPartialResults,
   }) async {
@@ -915,18 +916,24 @@ class DanmuSearchService {
           ]
         : _servers;
     final startedAt = _policy.clock();
+    const manualLimit = Duration(seconds: 8);
+    final limit = query != null && _policy.searchDeadline > manualLimit
+        ? manualLimit : _policy.searchDeadline;
+    final deadline = query?.cap(limit) ?? limit;
     final outcomes = await Future.wait(
       targets.map((target) async {
         final budget = _policy.remainingBudget(
           startedAt,
-          _policy.searchDeadline,
+          deadline,
           _policy.searchRequestTimeout,
         );
         var outcome = await _policy.guarded(
           generation,
           target,
           budget,
-          (timeout) => _transport.searchAnimeOn(target, trimmed, timeout: timeout),
+          (timeout) => _transport.searchAnimeOn(target, trimmed, timeout: timeout,
+              generation: generation, cancelled: query?.cancelled),
+          run: query,
         );
         final root = DanmuSearchTerms.subtitleRoot(trimmed);
         if (root != null && outcome.value?.isEmpty == true &&
@@ -934,17 +941,23 @@ class DanmuSearchService {
           outcome = await _policy.guarded(
             generation,
             target,
-            _policy.remainingBudget(startedAt, _policy.searchDeadline, _policy.searchRequestTimeout),
-            (timeout) => _transport.searchAnimeOn(target, root, timeout: timeout),
+            _policy.remainingBudget(startedAt, deadline, _policy.searchRequestTimeout),
+            (timeout) => _transport.searchAnimeOn(target, root, timeout: timeout,
+              generation: generation, cancelled: query?.cancelled),
+            run: query,
           );
         }
-        if (_policy.isCurrent(generation)) {
+        if (_policy.isCurrent(generation) && query?.active != false) {
+          query?.observe(outcome, _policy.endpointBreakerSnapshot(target, manual: true));
           _emitBatch(target, outcome.value, onPartialResults);
         }
         return outcome;
       }),
     );
-    if (!_policy.isCurrent(generation)) return const <DanmuAnimeSearchResult>[];
+    if (!_policy.isCurrent(generation) || query?.active == false) {
+      query?.failed = true;
+      return const <DanmuAnimeSearchResult>[];
+    }
     final out = <DanmuAnimeSearchResult>[];
     final seen = <String>{};
     for (var i = 0; i < targets.length; i++) {
@@ -983,6 +996,7 @@ class DanmuSearchService {
   /// Fetches episode list for [bangumiId] via `GET /api/v2/bangumi/:id`.
   Future<List<DanmuEpisodeInfo>> fetchBangumiEpisodes(
     String bangumiId, {
+    DanmuManualQuery? query,
     String? server,
   }) async {
     final trimmed = bangumiId.trim();
@@ -995,9 +1009,13 @@ class DanmuSearchService {
     final outcome = await _policy.guarded(
       _policy.generation,
       target,
-      _policy.episodeRequestTimeout,
-      (timeout) => _transport.fetchEpisodesOn(target, trimmed, timeout: timeout),
+      query?.cap(_policy.episodeRequestTimeout) ?? _policy.episodeRequestTimeout,
+      (timeout) => _transport.fetchEpisodesOn(target, trimmed,
+          timeout: timeout, cancelled: query?.cancelled),
+      run: query,
     );
+    query?.observe(outcome, _policy.endpointBreakerSnapshot(target, manual: true));
+    if (query != null) return outcome.value ?? const <DanmuEpisodeInfo>[];
     if (outcome.errorCode == 'http_403' || outcome.errorCode == 'http_404' ||
         outcome.errorCode == 'parse_error') {
       throw FormatException('分集目录请求失败 (${outcome.errorCode})');

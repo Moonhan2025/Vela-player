@@ -83,6 +83,8 @@ class _Client extends DanmuApiSidecarClient {
   int ensures = 0;
   int matches = 0;
   int emptyMatches = 0;
+  final matchBudgets = <Duration?>[];
+  Duration missDelay = Duration.zero;
   int? seriesNumber;
   final boundRequests = <(int, String?)>[];
 
@@ -163,7 +165,11 @@ class _Client extends DanmuApiSidecarClient {
     Duration? deadlineOverride,
   }) async {
     matches++;
-    if (matches <= emptyMatches) return null;
+    matchBudgets.add(deadlineOverride);
+    if (matches <= emptyMatches) {
+      if (missDelay > Duration.zero) await Future<void>.delayed(missDelay);
+      return null;
+    }
     title = fallbackTitle;
     if (!matching.isCompleted) matching.complete();
     if (recovery != null) return recovery!.future;
@@ -452,6 +458,17 @@ void main() {
       session.loadForCurrent(item, ++generation);
       await settle();
       expect(client.seriesNumber, isNull);
+    });
+
+    test('preload wait is deducted from the formal remote budget', () async {
+      item = online(26);
+      client.emptyMatches = 1;
+      client.missDelay = const Duration(milliseconds: 70);
+      session.preloadStream(item, () => true);
+      session.loadForCurrent(item, generation);
+      await client.matching.future.timeout(const Duration(seconds: 2));
+      expect(client.matchBudgets, hasLength(2));
+      expect(client.matchBudgets.last!.inMilliseconds, inInclusiveRange(1, 120));
     });
 
     test('empty speculative match is retried by formal stream load', () async {

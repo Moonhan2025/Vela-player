@@ -37,7 +37,7 @@ typedef SidecarProcessStarter = Future<Process?> Function(
 
 typedef SidecarPortOccupied = Future<bool> Function(InternetAddress, int);
 
-enum SidecarFailureKind { none, portConflict, launch, processExit, timeout }
+enum SidecarFailureKind { none, portConflict, launch, processExit, timeout, rateLimited }
 
 class SidecarProcessLifecycle implements SidecarLifecycle {
   SidecarProcessLifecycle({
@@ -257,13 +257,14 @@ class SidecarProcessLifecycle implements SidecarLifecycle {
     final inFlight = _ensureFuture;
     if (inFlight != null) return inFlight;
     if (inFailureBackoff) return Future<bool>.value(false);
+    final wasExternal = state == SidecarLifecycleState.external;
     _setState(SidecarLifecycleState.starting);
-    return _ensureFuture = _ensureSidecarAvailableImpl(_generation);
+    return _ensureFuture = _ensureSidecarAvailableImpl(_generation, wasExternal);
   }
 
   bool isCurrent(int generation) => !_disposed && _generation == generation;
 
-  Future<bool> _ensureSidecarAvailableImpl(int generation) async {
+  Future<bool> _ensureSidecarAvailableImpl(int generation, bool wasExternal) async {
     try {
       _lastError = '';
       _failureKind = SidecarFailureKind.none;
@@ -286,7 +287,9 @@ class SidecarProcessLifecycle implements SidecarLifecycle {
       final knownFree = checkLocalPort && !await _isOccupied(primary.port);
       if (!isCurrent(generation)) return false;
       String? healthyEndpoint;
-      if (!knownFree && await _transport.probeHealth(_primary, requireApi: !remoteOnly)) {
+      var limited = false;
+      if (!knownFree && await _transport.probeHealth(_primary,
+          requireApi: !remoteOnly, onRateLimited: () => limited = true)) {
         healthyEndpoint = _primary;
       } else if (isCurrent(generation) && remoteOnly && _otherServers.isNotEmpty) {
         // A remote-only installation has no child to start. One unreachable
@@ -297,7 +300,8 @@ class SidecarProcessLifecycle implements SidecarLifecycle {
             if (uri.host == 'localhost' || InternetAddress.tryParse(uri.host)?.isLoopback == true) {
               return null;
             }
-            return await _transport.probeHealth(server.url, requireApi: false) ? server.url : null;
+            return await _transport.probeHealth(server.url,
+                requireApi: false, onRateLimited: () => limited = true) ? server.url : null;
           }),
         );
         healthyEndpoint = replies.nonNulls.firstOrNull;
@@ -306,12 +310,18 @@ class SidecarProcessLifecycle implements SidecarLifecycle {
       if (healthyEndpoint != null) {
         clearFailureBackoff();
         _activePort = Uri.parse(healthyEndpoint).port;
-        _resetBreaker(healthyEndpoint);
+        // Re-probing a live external process must not erase its cooldown.
+        if (!wasExternal) _resetBreaker(healthyEndpoint);
+        _unhardened = false; // External ownership cannot be inferred from launcher files.
         _setState(SidecarLifecycleState.external);
         return true;
       }
-      if (remoteOnly) {
-        _recordFailure(SidecarFailureKind.launch, '远程弹幕服务未通过健康检查');
+      if (limited) {
+        _recordFailure(SidecarFailureKind.rateLimited, '弹幕服务请求过于频繁，请稍后重试');
+        return false;
+      }
+      if (launcherPath.isEmpty && _startProcess == null) {
+        _recordFailure(SidecarFailureKind.timeout, '弹幕服务未通过健康检查');
         return false;
       }
 
@@ -469,10 +479,28 @@ ready.catch((error) => {
       _lastError = '未找到 danmu_api/server.js';
       return null;
     }
-    final source = await File(server.serverEntry).readAsString();
+    // Check the exact tree Node will load. The old proxy switch alone also
+    // exists in builds without per-source deadlines or outbound proxy support.
+    final root = p.dirname(server.serverEntry);
+    Future<bool> supports(String path, String marker) async {
+      try {
+        final source = await File(p.join(root, path)).readAsString();
+        return source.contains(marker) && !source.contains('proxyConfigRaw.length > 0 ||');
+      } on FileSystemException {
+        return false;
+      } on FormatException {
+        return false;
+      }
+    }
+    final checks = await Future.wait([
+      supports('server.js', 'process.env.DANMU_API_ENABLE_PROXY'),
+      supports('apis/dandan-api.js', 'pipeline-deadline-v2'),
+      supports('utils/http-util.js', 'process.env.VELA_OUTBOUND_PROXY_URL'),
+      supports('utils/server-listen-util.js', "process.env.DANMU_API_HOST || '127.0.0.1'"),
+      supports('worker.js', '/_vela/admin/sources'),
+    ]);
     if (!isCurrent(generation)) return null;
-    _unhardened =
-        !source.contains('process.env.DANMU_API_ENABLE_PROXY') || source.contains('proxyConfigRaw.length > 0 ||');
+    _unhardened = checks.contains(false);
     final envNode = (Platform.environment['VELA_NODE_BIN'] ?? '').trim();
     final candidates = <String>[p.join(sidecarDir, 'node.exe'), if (envNode.isNotEmpty) envNode, 'node.exe'];
     var failedToStart = false;
@@ -996,7 +1024,17 @@ ready.catch((error) => {
     final resolved = await resolveEffectiveOutboundProxy();
     _lastProxyWarningCode = resolved.warningCode;
     _lastProxyNotice = resolved.notice;
-    env['VELA_OUTBOUND_PROXY_URL'] = resolved.proxyUrl ?? '';
+    // Node's dotenv restore gives process variables precedence. Windows
+    // treats mixed-case inherited keys as aliases of the canonical name.
+    final url = resolved.proxyUrl?.trim() ?? '';
+    for (final key in env.keys.where((k) => k.toUpperCase() == 'VELA_OUTBOUND_PROXY_URL')) {
+      env[key] = url;
+    }
+    env['VELA_OUTBOUND_PROXY_URL'] = url;
+    if (_unhardened && url.isNotEmpty) {
+      _lastProxyWarningCode = 'unsupported_outbound_proxy';
+      _lastProxyNotice = '当前弹幕服务可能不支持弹幕代理，请更新内置服务';
+    }
     return env;
   }
 

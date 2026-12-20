@@ -8,6 +8,14 @@ import 'package:vela_core/vela_core.dart';
 import 'danmaku_parser.dart';
 import 'danmu_api_models.dart';
 
+/// The last observer to leave closes the underlying request. A cancelled
+/// dialog cannot cancel a matching preload.
+final class _PendingSearch {
+  final abort = Completer<void>();
+  late final Future<List<DanmuAnimeSearchResult>> result;
+  int observers = 0;
+}
+
 /// Borrows the sidecar client's HTTP connection pool.
 class DanmuApiTransport {
   DanmuApiTransport(this._client, {this._endpointFor});
@@ -27,12 +35,14 @@ class DanmuApiTransport {
     'User-Agent': 'mpv_danmaku/1.0',
   };
 
-  Future<bool> probeHealth(String primary, {bool requireApi = true}) async {
+  Future<bool> probeHealth(String primary, {
+    bool requireApi = true,
+    void Function()? onRateLimited,
+  }) async {
     try {
-      final request = http.Request('GET', Uri.parse('$primary/api/v2/favorite/list'))
-        ..followRedirects = false;
-      final resp = await _client.send(request).then(http.Response.fromStream)
-          .timeout(const Duration(milliseconds: 1500));
+      final resp = await _sendUri(Uri.parse('$primary/api/v2/favorite/list'),
+          const Duration(milliseconds: 1500), followRedirects: false);
+      if (resp.statusCode == 429) onRateLimited?.call();
       // Remote dandanplay-compatible providers may omit the favorites API.
       if (!requireApi && resp.statusCode == 404) return true;
       if (resp.statusCode != 200) return false;
@@ -57,21 +67,32 @@ class DanmuApiTransport {
 
   Future<http.Response> _sendUri(
     Uri uri,
-    Duration timeout, {
+    Duration? timeout, {
     bool post = false,
+    bool followRedirects = true,
+    Future<void>? cancelled,
     Map<String, String>? headers,
     Map<String, Object?>? body,
   }) async {
     try {
-      final effectiveHeaders = headers ?? (post ? _jsonPostHeaders : _jsonGetHeaders);
-      final request = post
-          ? _client.post(
-              uri,
-              headers: effectiveHeaders,
-              body: jsonEncode(body ?? const <String, Object?>{}),
-            )
-          : _client.get(uri, headers: effectiveHeaders);
-      return await request.timeout(timeout);
+      final abort = Completer<void>();
+      final request = http.AbortableRequest(post ? 'POST' : 'GET', uri, abortTrigger: abort.future)
+        ..followRedirects = followRedirects
+        ..headers.addAll(headers ?? (post ? _jsonPostHeaders : _jsonGetHeaders));
+      if (post) request.body = jsonEncode(body ?? const <String, Object?>{});
+      final response = _client.send(request).then(http.Response.fromStream);
+      final pending = cancelled == null ? response : Future.any<http.Response>([
+        response,
+        cancelled.then<http.Response>((_) {
+          if (!abort.isCompleted) abort.complete();
+          throw http.RequestAbortedException();
+        }),
+      ]);
+      if (timeout == null) return await pending;
+      return await pending.timeout(timeout, onTimeout: () {
+        if (!abort.isCompleted) abort.complete();
+        throw TimeoutException('Sidecar request timed out', timeout);
+      });
     } on TimeoutException {
       throw TimeoutException('Sidecar request timed out', timeout);
     } on FormatException {
@@ -87,8 +108,9 @@ class DanmuApiTransport {
   // Never propagate request URLs, keywords, response bodies or socket details.
   Future<List<T>> _request<T>(
     String url,
-    Duration timeout,
+    Duration? timeout,
     List<T> Function(String) parse, {
+    Future<void>? cancelled,
     Map<String, Object?>? body,
   }) async {
     final Uri uri;
@@ -101,8 +123,12 @@ class DanmuApiTransport {
       uri,
       timeout,
       post: body != null,
+      cancelled: cancelled,
       body: body,
     );
+    if (resp.statusCode == 408 || resp.statusCode == 504) {
+      throw TimeoutException('Sidecar request timed out', timeout);
+    }
     if (resp.statusCode == 429) {
       throw DanmuHttpStatusException(
         statusCode: 429,
@@ -188,16 +214,47 @@ class DanmuApiTransport {
     return out;
   }
 
+  final _pending = <(String, String, int), _PendingSearch>{};
+
+  // A successful cold probe retires this endpoint's old breaker. New calls
+  // must not join an older request even if the lifecycle generation is equal.
+  void retireSearches(String endpoint) {
+    _pending.removeWhere((key, _) => key.$1.toLowerCase() == endpoint.toLowerCase());
+  }
+
   Future<List<DanmuAnimeSearchResult>> searchAnimeOn(
     DanmuServer server,
     String keyword, {
     required Duration timeout,
-  }) =>
-      _request(
-        '${_endpoint(server.url)}/api/v2/search/anime?keyword=${Uri.encodeQueryComponent(keyword)}',
-        timeout,
+    Future<void>? cancelled,
+    int generation = 0,
+  }) async {
+    final endpoint = _endpoint(server.url);
+    final key = (endpoint, keyword, generation);
+    final pending = _pending.putIfAbsent(key, () {
+      final entry = _PendingSearch();
+      entry.result = _request(
+        '$endpoint/api/v2/search/anime?keyword=${Uri.encodeQueryComponent(keyword)}',
+        null,
         (data) => _parseAnime(data, server),
+        cancelled: entry.abort.future,
       );
+      return entry;
+    });
+    pending.observers++;
+    try {
+      final result = cancelled == null ? pending.result : Future.any<List<DanmuAnimeSearchResult>>([
+        pending.result,
+        cancelled.then((_) => throw http.RequestAbortedException()),
+      ]);
+      return await result.timeout(timeout);
+    } finally {
+      if (--pending.observers == 0) {
+        if (identical(_pending[key], pending)) _pending.remove(key);
+        pending.abort.complete();
+      }
+    }
+  }
 
   static List<DanmuAnimeSearchResult> _parseAnime(String data, DanmuServer server) {
     final decoded = jsonDecode(data);
@@ -240,11 +297,13 @@ class DanmuApiTransport {
     DanmuServer server,
     String bangumiId, {
     required Duration timeout,
+    Future<void>? cancelled,
   }) =>
       _request(
         '${_endpoint(server.url)}/api/v2/bangumi/$bangumiId',
         timeout,
         _parseEpisodes,
+        cancelled: cancelled,
       );
 
   static List<DanmuEpisodeInfo> _parseEpisodes(String data) {
@@ -368,12 +427,14 @@ class DanmuApiTransport {
   Future<DanmuManagedSourcesSnapshot> fetchManagedSourceStatuses(
     String primary,
     String adminToken, {
+    Future<void>? cancelled,
     Duration timeout = _defaultAdminTimeout,
   }) =>
       _sendAdminJson(
         primary: primary,
         adminToken: adminToken,
         adminPath: '/_vela/admin/sources',
+        cancelled: cancelled,
         timeout: timeout,
       );
 
@@ -419,6 +480,7 @@ class DanmuApiTransport {
     required String primary,
     required String adminToken,
     required String adminPath,
+    Future<void>? cancelled,
     required Duration timeout,
     bool post = false,
     Map<String, Object?>? body,
@@ -443,6 +505,8 @@ class DanmuApiTransport {
       uri,
       timeout,
       post: post,
+      cancelled: cancelled,
+      followRedirects: false,
       headers: headers,
       body: body,
     );

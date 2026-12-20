@@ -861,7 +861,7 @@ class DanmuMatchService {
     // neither of which is safe for this optional lookup.
     if (candidate == null) {
       final hits = await request(_policy.searchRequestTimeout,
-          (t) => _transport.searchAnimeOn(server, title, timeout: t));
+          (t) => _transport.searchAnimeOn(server, title, timeout: t, generation: generation));
       final hit = hits?.where((h) {
         final id = DanmuApiTransport.parseBangumiId(h.bangumiId);
         return id != null && !triedShows.contains(id) &&

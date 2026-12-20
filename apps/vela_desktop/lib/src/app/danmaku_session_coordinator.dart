@@ -102,6 +102,7 @@ class DanmakuSessionCoordinator {
   final VoidCallback _onChanged;
   final DateTime Function() _clock;
 
+  int get mediaGeneration => _mediaSessionGeneration;
   int get _mediaSessionGeneration => _readSession().generation;
   MediaItem? get _currentItem => _readSession().item;
   MediaEpisodeIdentity? get _currentIdentity => _readSession().identity;
@@ -248,6 +249,7 @@ class DanmakuSessionCoordinator {
   }
 
   void cancelLoad() {
+    _cancelManualQueries();
     _sourceAdjustmentsMs.remove(VelaDanmakuPipeline.supplementalSourceId);
     _appliedExplicitOffsetSources.remove(VelaDanmakuPipeline.supplementalSourceId);
     _cancelAutomaticWork();
@@ -592,6 +594,57 @@ class DanmakuSessionCoordinator {
           );
   }
 
+  final _manualQueries = <DanmuManualQuery>{};
+
+  void _cancelManualQueries() {
+    for (final query in _manualQueries) {
+      query.cancel();
+    }
+    _manualQueries.clear();
+  }
+
+  Future<List<T>> _manualQuery<T>(
+    DanmuManualQuery run,
+    Future<List<T>> Function(VelaDanmakuPipeline pipeline) request,
+  ) async {
+    final pipeline = danmakuPipeline;
+    if (_disposed || !run.active || pipeline is! VelaDanmakuPipeline) {
+      run.startupFailure = SidecarFailureKind.launch;
+      return const [];
+    }
+    final media = _mediaSessionGeneration;
+    final lifecycle = sidecarLifecycle;
+    final warm = lifecycle is DanmuApiSidecarClient && lifecycle.isRunningOrExternal;
+    final budget = Duration(seconds: warm ? 8 : 15);
+    run.start(budget);
+    _manualQueries.add(run);
+    try {
+      _beginManualRetry();
+      final results = await Future.any<List<T>>([
+        request(pipeline),
+        run.cancelled.then<List<T>>((_) => const []),
+      ]).timeout(budget, onTimeout: () {
+        if (run.preparing) {
+          run.startupFailure = SidecarFailureKind.timeout;
+        } else {
+          run.timedOut = true;
+        }
+        run.cancel();
+        return const [];
+      });
+      if (!_isCurrentMediaSession(media)) {
+        run.cancel();
+        return const [];
+      }
+      if (run.preparing && run.startupFailure == null && lifecycle?.lastError.isNotEmpty == true) {
+        run.failed = true;
+      }
+      return results;
+    } finally {
+      _manualQueries.remove(run);
+    }
+  }
+
   /// Streams anime search candidates from the sidecar.
   ///
   /// [onPartialResults] receives one batch per endpoint as soon as that
@@ -601,29 +654,29 @@ class DanmakuSessionCoordinator {
   /// the Plan B host sync) once per endpoint.
   Future<List<DanmuAnimeSearchResult>> searchDanmakuAnime(
     String keyword, {
+    DanmuManualQuery? query,
     void Function(List<DanmuAnimeSearchResult> batch)? onPartialResults,
-  }) async {
-    final pipeline = danmakuPipeline;
-    if (pipeline is VelaDanmakuPipeline) {
-      _beginManualRetry();
-      return pipeline.searchSidecarAnime(
-        keyword,
-        onPartialResults: onPartialResults,
-      );
-    }
-    return const <DanmuAnimeSearchResult>[];
+  }) {
+    final run = query ?? DanmuManualQuery();
+    final media = _mediaSessionGeneration;
+    return _manualQuery(run, (pipeline) => pipeline.searchSidecarAnime(
+      keyword,
+      query: run,
+      onPartialResults: (batch) {
+        if (run.active && _isCurrentMediaSession(media)) onPartialResults?.call(batch);
+      },
+    ));
   }
 
   Future<List<DanmuEpisodeInfo>> fetchDanmakuEpisodes(
     String bangumiId, {
     String? serverUrl,
-  }) async {
-    final pipeline = danmakuPipeline;
-    if (pipeline is VelaDanmakuPipeline) {
-      _beginManualRetry();
-      return pipeline.fetchSidecarEpisodes(bangumiId, serverUrl: serverUrl);
-    }
-    return const <DanmuEpisodeInfo>[];
+    DanmuManualQuery? query,
+  }) {
+    final run = query ?? DanmuManualQuery();
+    return _manualQuery(run, (pipeline) => pipeline.fetchSidecarEpisodes(
+      bangumiId, serverUrl: serverUrl, query: run,
+    ));
   }
 
   Future<bool> bindDanmakuEpisode({
@@ -1987,6 +2040,8 @@ class DanmakuSessionCoordinator {
       },
       allowBoundFallback: () => _rateLimitedGeneration != handle.generation,
       fetchBoundRemote: (binding, remainingBudget) async {
+        final elapsed = Stopwatch()..start();
+        Duration remaining() => remainingBudget - elapsed.elapsed;
         final decision = await decisionCompleter.future;
         final fence = postLocalFence;
         if (!current() ||
@@ -2012,14 +2067,14 @@ class DanmakuSessionCoordinator {
               mediaTitle: mediaTitle,
               episodeNumber: episodeNumber,
               context: context,
-              budget: remainingBudget,
+              budget: remaining(),
               sessionGeneration: generation,
             );
           }
           return null;
         }
         final prefetched = await preload?.work;
-        if (!current() || !pipeline.matchesFence(fence)) return null;
+        if (!current() || !pipeline.matchesFence(fence) || remaining() <= Duration.zero) return null;
         final cached = prefetched?.status == _PreloadStatus.success
             ? prefetched?.result
             : null;
@@ -2036,6 +2091,8 @@ class DanmakuSessionCoordinator {
           );
         }
         pipeline.recordFirstScreenRemoteRequest();
+        final requestBudget = remaining();
+        if (requestBudget <= Duration.zero) return null;
         final execution = DanmuMatchRun(isCurrent: current);
         final List<DanmakuComment> comments;
         try {
@@ -2043,7 +2100,7 @@ class DanmakuSessionCoordinator {
             binding.episodeId,
             execution: execution,
             serverUrl: binding.serverUrl,
-            timeoutOverride: remainingBudget,
+            timeoutOverride: requestBudget,
           );
         } finally {
           if (current() && pipeline.matchesFence(fence) && execution.rateLimited) {
@@ -2067,7 +2124,7 @@ class DanmakuSessionCoordinator {
           mediaTitle: mediaTitle,
           episodeNumber: episodeNumber,
           context: context,
-          budget: remainingBudget,
+          budget: remaining(),
           boundEpisode: binding,
         );
         return DanmakuRemoteFetchSnapshot(
@@ -2080,6 +2137,8 @@ class DanmakuSessionCoordinator {
         );
       },
       autoMatchRemote: (remainingBudget) async {
+        final elapsed = Stopwatch()..start();
+        Duration remaining() => remainingBudget - elapsed.elapsed;
         final decision = await decisionCompleter.future;
         final fence = postLocalFence;
         if (!current() ||
@@ -2105,14 +2164,14 @@ class DanmakuSessionCoordinator {
               mediaTitle: mediaTitle,
               episodeNumber: episodeNumber,
               context: context,
-              budget: remainingBudget,
+              budget: remaining(),
               sessionGeneration: generation,
             );
           }
           return null;
         }
         final prefetched = await preload?.work;
-        if (!current() || !pipeline.matchesFence(fence)) return null;
+        if (!current() || !pipeline.matchesFence(fence) || remaining() <= Duration.zero) return null;
         pipeline.recordFirstScreenRemoteRequest();
         final usePreload =
             prefetched != null &&
@@ -2131,7 +2190,7 @@ class DanmakuSessionCoordinator {
         final effectiveTitle = resolvedExtra.aliases.isNotEmpty
             ? resolvedExtra.aliases.first
             : mediaTitle;
-        final matchBudget = remainingBudget;
+        final matchBudget = remaining();
         if (matchBudget <= Duration.zero) return null;
         final execution = DanmuMatchRun(isCurrent: current);
         final matched = usePreload
@@ -2175,7 +2234,7 @@ class DanmakuSessionCoordinator {
           mediaTitle: mediaTitle,
           episodeNumber: episodeNumber,
           context: resolvedExtra,
-          budget: remainingBudget,
+          budget: remaining(),
         );
         return DanmakuRemoteFetchSnapshot(
           persistBinding: false, // Session writes once with identity evidence.
@@ -2207,7 +2266,7 @@ class DanmakuSessionCoordinator {
     required Duration budget,
     required int sessionGeneration,
   }) async {
-    if (decision.missingEnabledSourceIds.isEmpty ||
+    if (budget <= Duration.zero || decision.missingEnabledSourceIds.isEmpty ||
         !_isCurrentMediaSession(sessionGeneration) ||
         !pipeline.matchesFence(fence)) {
       return;
@@ -2269,6 +2328,7 @@ class DanmakuSessionCoordinator {
     required Duration budget,
     DanmakuEpisodeBinding? boundEpisode,
   }) {
+    if (budget <= Duration.zero) return;
     final extraMissing = decision.missingEnabledSourceIds
         .where((id) => id != 'danmu_api')
         .toSet();
@@ -3533,6 +3593,7 @@ class DanmakuSessionCoordinator {
 
 
   void dispose() {
+    _cancelManualQueries();
     _clearPreview();
     if (_disposed) return;
     _disposed = true;

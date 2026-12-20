@@ -13,6 +13,90 @@ import 'package:vela_core/vela_core.dart';
 import 'package:vela_desktop/src/danmaku/danmu_api_sidecar_client.dart';
 
 void main() {
+  test('D01 D08 D13 cancelling manual search leaves shared TV match and episode 1 intact', () async {
+    const title = '黑暗召唤师在地下恋爱中';
+    final gate = Completer<http.Response>();
+    var searches = 0;
+    final client = DanmuApiSidecarClient(
+      baseEndpoint: 'https://fixture.invalid',
+      httpClient: MockClient((request) async {
+        final path = request.url.path;
+        if (path.contains('/search/')) {
+          searches++;
+          return gate.future;
+        }
+        if (path.contains('/bangumi/')) {
+          final id = path.endsWith('/42') ? 101 : 999;
+          return http.Response('{"bangumi":{"episodes":[{"episodeId":$id,"episodeNumber":1}]}}', 200);
+        }
+        return http.Response('[{"timestampMs":5,"text":"ok"}]', 200);
+      }),
+    );
+    addTearDown(client.dispose);
+    final automatic = client.matchAndFetch(sourceId: 'qa', fileName: '$title [01].mkv',
+        fallbackTitle: title, fallbackEpisodeNumber: 1);
+    await pumpEventQueue();
+    final run = DanmuManualQuery();
+    final manual = client.searchAnime(title, query: run);
+    await pumpEventQueue();
+    expect(searches, 1);
+    run.cancel();
+    expect(await manual, isEmpty);
+    gate.complete(http.Response.bytes(utf8.encode('{"animes":['
+        '{"animeId":41,"animeTitle":"$title 迷你剧场","episodeCount":12},'
+        '{"animeId":42,"animeTitle":"$title","episodeCount":12}]}'), 200));
+    final match = await automatic;
+    expect(match?.episodeId, 101);
+    expect(match?.comments.single.text, 'ok');
+    expect(client.isServerCircuitOpen(client.baseEndpoint), isFalse);
+  });
+
+  test('D08 D11 automatic timeout cannot exhaust manual breaker, retry observes cooldown', () async {
+    var calls = 0;
+    var now = DateTime.utc(2026);
+    final client = DanmuApiSidecarClient(
+      baseEndpoint: 'https://fixture.invalid',
+      circuitFailureThreshold: 1,
+      clock: () => now,
+      httpClient: MockClient((request) async {
+        calls++;
+        if (calls == 1) throw TimeoutException('private');
+        if (calls == 2) return http.Response('', 500);
+        return http.Response('{"animes":[]}', 200);
+      }),
+    );
+    addTearDown(client.dispose);
+    await client.searchAnime('auto');
+    expect(client.isServerCircuitOpen(client.baseEndpoint), isTrue);
+    Future<String?> manual() async {
+      final query = DanmuManualQuery();
+      await client.searchAnime('user', query: query);
+      return query.notice(hasResults: false);
+    }
+    expect(await manual(), contains('30 秒'));
+    now = now.add(const Duration(seconds: 8));
+    expect(await manual(), contains('22 秒'));
+    expect(calls, 2);
+    now = now.add(const Duration(seconds: 23));
+    expect(await manual(), isNull);
+    expect(calls, 3);
+  });
+
+  test('D14 last cancelled observer aborts HTTP without waiting for the server', () async {
+    final transport = _AbortObserver();
+    final client = DanmuApiSidecarClient(
+      baseEndpoint: 'https://fixture.invalid', httpClient: transport, circuitFailureThreshold: 1,
+    );
+    addTearDown(client.dispose);
+    final query = DanmuManualQuery();
+    final result = client.searchAnime('cancel', query: query);
+    await transport.sent.future;
+    query.cancel();
+    await transport.aborted.future.timeout(const Duration(seconds: 1));
+    expect(await result, isEmpty);
+    expect(client.isServerCircuitOpen(client.baseEndpoint), isFalse);
+  });
+
   test('lifecycle observes a shared probe and an externally owned endpoint', () async {
     final response = Completer<http.Response>();
     var requests = 0;
@@ -569,6 +653,18 @@ const String _fastHost = 'http://fast.invalid';
 Future<void> _flushMicrotasks() async {
   for (var i = 0; i < 32; i++) {
     await Future<void>.microtask(() {});
+  }
+}
+
+class _AbortObserver extends http.BaseClient {
+  final sent = Completer<void>();
+  final aborted = Completer<void>();
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) async {
+    sent.complete();
+    await (request as http.Abortable).abortTrigger!;
+    aborted.complete();
+    throw http.RequestAbortedException();
   }
 }
 

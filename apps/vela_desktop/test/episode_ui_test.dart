@@ -25,6 +25,147 @@ import 'package:vela_desktop/src/ui/media_stats_overlay.dart';
 import 'package:vela_desktop/src/ui/playback_osd_overlay.dart';
 
 void main() {
+  testWidgets('D04 cold readiness cannot restart the 15 second deadline', (tester) async {
+    final start = Completer<Process?>();
+    final client = DanmuApiSidecarClient(
+      baseEndpoint: 'http://127.0.0.1:9321',
+      httpClient: MockClient((_) async => http.Response('', 503)),
+      portOccupied: (_, _) async => false,
+      startProcess: () => start.future,
+    );
+    final controller = _buildSearchControllerFrom(client);
+    addTearDown(controller.dispose);
+    await tester.pumpWidget(MaterialApp(home: Scaffold(
+      body: DanmakuSearchDialog(controller: controller, initialKeyword: 'Orbit'),
+    )));
+    await tester.pump(const Duration(seconds: 14));
+    await tester.tap(find.text('搜索'));
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.textContaining('未能响应'), findsOneWidget);
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+    start.complete(null);
+    await tester.pump();
+    expect(find.textContaining('未能响应'), findsOneWidget);
+    await tester.tap(find.text('搜索'));
+    await tester.pump();
+    expect(find.textContaining('启动失败'), findsOneWidget);
+  });
+
+  testWidgets('D14 closing media withdraws a pending manual request', (tester) async {
+    final reply = Completer<http.Response>();
+    final controller = _buildSearchController(MockClient((req) async {
+      if (req.url.path.endsWith('/favorite/list')) return _jsonUtf8('{"success":true}');
+      return reply.future;
+    }));
+    addTearDown(controller.dispose);
+    await tester.pumpWidget(MaterialApp(home: Scaffold(
+      body: DanmakuSearchDialog(controller: controller, initialKeyword: 'Orbit'),
+    )));
+    await tester.pump();
+    controller.danmakuSessionCoordinator.cancelLoad();
+    await tester.pump();
+    expect(find.textContaining('已取消查询'), findsOneWidget);
+    reply.complete(_jsonUtf8('{"animes":[{"animeId":42,"animeTitle":"Old"}]}'));
+    await tester.pump();
+    expect(find.text('Old'), findsNothing);
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+  });
+
+  for (final code in [429, 504, 503]) {
+    testWidgets('D04 D10 D11 status $code is not a miss', (tester) async {
+      final controller = _buildSearchController(MockClient((req) async {
+        if (code != 503 && req.url.path.endsWith('/favorite/list')) return _jsonUtf8('{"success":true}');
+        return http.Response('SocketException: private', code);
+      }));
+      addTearDown(controller.dispose);
+      await tester.pumpWidget(MaterialApp(home: Scaffold(
+        body: DanmakuSearchDialog(controller: controller, initialKeyword: 'Orbit'),
+      )));
+      await tester.pump();
+      expect(find.textContaining(switch (code) {
+        429 => '请求过于频繁',
+        504 => '请求超时',
+        _ => '未能响应',
+      }), findsOneWidget);
+      expect(find.textContaining('未搜到'), findsNothing);
+      expect(find.textContaining('SocketException'), findsNothing);
+      expect(find.byType(CircularProgressIndicator), findsNothing);
+    });
+  }
+
+  testWidgets('D02 D03 late source timeout preserves both streamed candidates', (tester) async {
+    final client = DanmuApiSidecarClient(
+      baseEndpoint: 'http://127.0.0.1:9321/aggregate',
+      serverEndpoints: const [(url: 'https://bahamut.invalid', label: 'Bahamut')],
+      httpClient: MockClient((req) async {
+        if (req.url.path.endsWith('/favorite/list')) return _jsonUtf8('{"success":true}');
+        if (req.url.host == 'bahamut.invalid') return Completer<http.Response>().future;
+        return _jsonUtf8('{"animes":[{"animeId":1,"animeTitle":"人人视频"},'
+            '{"animeId":2,"animeTitle":"Animeko 镜像"}]}');
+      }),
+    );
+    final controller = _buildSearchControllerFrom(client);
+    addTearDown(controller.dispose);
+    await tester.pumpWidget(MaterialApp(home: Scaffold(
+      body: DanmakuSearchDialog(controller: controller, initialKeyword: 'Orbit'),
+    )));
+    await tester.pump();
+    expect(find.text('正在检索其余源…'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 8));
+    expect(find.textContaining('已显示可用结果'), findsOneWidget);
+    expect(find.text('人人视频'), findsOneWidget);
+    expect(find.text('Animeko 镜像'), findsOneWidget);
+    expect(find.text('正在检索其余源…'), findsNothing);
+  });
+
+  testWidgets('D04 D05 D06 D07 repeated searches, replacement, episode Enter and hard stop', (tester) async {
+    final old = Completer<http.Response>();
+    final episodes = Completer<http.Response>();
+    final queries = <String>[];
+    final controller = _buildSearchController(MockClient((request) async {
+      if (request.url.path.endsWith('/favorite/list')) return _jsonUtf8('{"success":true}');
+      if (request.url.path.contains('/bangumi/')) return episodes.future;
+      final keyword = request.url.queryParameters['keyword']!;
+      queries.add(keyword);
+      if (keyword == 'old') return old.future;
+      if (keyword == 'hang') return Completer<http.Response>().future;
+      return _jsonUtf8('{"animes":[{"animeId":2,"animeTitle":"新番"}]}');
+    }));
+    addTearDown(controller.dispose);
+    await tester.pumpWidget(MaterialApp(home: Scaffold(
+      body: DanmakuSearchDialog(controller: controller, initialKeyword: 'old'),
+    )));
+    for (var i = 0; i < 3; i++) {
+      await tester.tap(find.text('搜索'));
+      await tester.pump();
+    }
+    expect(queries, ['old']);
+    Future<void> submit(String keyword) async {
+      await tester.enterText(find.byType(TextField), keyword);
+      await tester.testTextInput.receiveAction(TextInputAction.search);
+      await tester.pump();
+    }
+    await submit('new');
+    old.complete(_jsonUtf8('{"animes":[{"animeId":1,"animeTitle":"旧番"}]}'));
+    await tester.pump();
+    expect(find.text('旧番'), findsNothing);
+    await tester.tap(find.text('新番'));
+    await tester.pump();
+    await submit('hang');
+    episodes.complete(_jsonUtf8('{"bangumi":{"episodes":[]}}'));
+    await tester.pump(const Duration(seconds: 2));
+    expect(find.textContaining('正在等待'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 6));
+    expect(find.textContaining('请求超时'), findsOneWidget);
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+    await submit('hang');
+    await tester.tap(find.text('取消'));
+    await tester.pump();
+    expect(find.textContaining('已取消'), findsOneWidget);
+    await submit('new');
+    expect(find.text('新番'), findsOneWidget);
+  });
+
   testWidgets(
     'episode drawer reuses sibling queue order, current index and progress',
     (WidgetTester tester) async {

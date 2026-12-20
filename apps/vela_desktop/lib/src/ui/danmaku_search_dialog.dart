@@ -111,14 +111,69 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
 
   /// Episode fetch / bind busy flag; independent from the streaming search so
   /// the first streamed batch can close the full-area spinner immediately.
-  bool _loading = false;
+  bool get _loading => _query != null && _activeKeyword == null;
   bool _binding = false;
 
   /// True while the sidecar fan-out is still settling. Drives the lightweight
   /// "still searching other sources" strip, never the full-area spinner once
   /// at least one batch has been painted.
-  bool _searchInFlight = false;
+  bool get _searchInFlight => _query != null && _activeKeyword != null;
   String? _emptyKeyword;
+  String? _activeKeyword;
+  DanmuManualQuery? _query;
+  Timer? _slowTimer;
+  bool _waiting = false;
+
+  void _invalidateQuery() {
+    _searchGeneration++;
+    _slowTimer?.cancel();
+    _query?.cancel();
+    _query = null;
+    _activeKeyword = null;
+    _waiting = false;
+  }
+
+  void _cancelQuery() {
+    setState(() {
+      _invalidateQuery();
+      _selectedAnime = null;
+      _errorText = '已取消查询';
+    });
+  }
+
+  DanmuManualQuery _startQuery({String? keyword}) {
+    _invalidateQuery();
+    final run = _query = DanmuManualQuery();
+    _activeKeyword = keyword;
+    _slowTimer = Timer(const Duration(milliseconds: 1500), () {
+      if (mounted && _query == run) setState(() => _waiting = true);
+    });
+    return run;
+  }
+
+  void _finishQuery(int generation, DanmuManualQuery run, {String? keyword}) {
+    if (!mounted || generation != _searchGeneration) return;
+    setState(() {
+      final empty = keyword == null ? _episodes.isEmpty : _animes.isEmpty;
+      _errorText = run.notice(hasResults: !empty);
+      if (!run.active && !run.timedOut && run.startupFailure == null) {
+        _animes = const [];
+        _episodes = const [];
+        _selectedAnime = null;
+        _errorText = '已取消查询';
+      } else if (empty && !run.timedOut && !run.failed && !run.rateLimited &&
+          run.cooldownMs == 0 && run.startupFailure == null) {
+        _emptyKeyword = keyword;
+        final miss = keyword == null ? '该番剧暂无可选分集'
+            : widget.controller.danmakuSessionCoordinator.danmakuSearchTitles.isNotEmpty
+            ? '当前来源未返回相关番剧，可尝试其他片名或视频链接'
+            : '未搜到相关番剧，中文关键词无结果时可尝试罗马音或英文别名'
+              '（如 Bocchi the Rock、Sousou no Frieren）';
+        _errorText = [miss, ?_errorText].join('。');
+      }
+      _invalidateQuery();
+    });
+  }
 
   /// Monotonic fence for the streamed search. Bumped by every new search, every
   /// anime pick (the list is left behind) and dispose; every partial batch and
@@ -142,16 +197,37 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
   @override
   void initState() {
     super.initState();
+    _mediaGeneration = widget.controller.danmakuSessionCoordinator.mediaGeneration;
+    widget.controller.addListener(_checkMedia);
     if (widget.initialKeyword.trim().isNotEmpty) {
       unawaited(_runAnimeSearch());
     }
   }
 
+  late int _mediaGeneration;
+
+  void _checkMedia() {
+    final current = widget.controller.danmakuSessionCoordinator.mediaGeneration;
+    if (!mounted || current == _mediaGeneration) return;
+    _mediaGeneration = current;
+    setState(() {
+      _invalidateQuery();
+      _binding = false;
+      _animes = const [];
+      _deferredSlowAnimes = const [];
+      _episodes = const [];
+      _selectedAnime = null;
+      _emptyKeyword = null;
+      _errorText = '播放内容已变化，请重新搜索';
+    });
+  }
+
   @override
   void dispose() {
+    widget.controller.removeListener(_checkMedia);
     // Fences any batch that is still in flight; `mounted` already guards it,
     // this keeps the counter honest for late final continuations.
-    _searchGeneration++;
+    _invalidateQuery();
     _keywordCtrl.dispose();
     _directUrlCtrl.dispose();
     super.dispose();
@@ -194,21 +270,20 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
   }
 
   void _backToAnimeList() {
-    _searchGeneration++;
+    _invalidateQuery();
     setState(() {
       _selectedAnime = null;
       _episodes = const <DanmuEpisodeInfo>[];
       _errorText = null;
-      _loading = false;
     });
   }
 
   Future<void> _runAnimeSearch() async {
     final kw = _keywordCtrl.text.trim();
-    if (kw.isEmpty) return;
-    final generation = ++_searchGeneration;
+    if (_binding || kw.isEmpty || kw == _activeKeyword) return;
+    final run = _startQuery(keyword: kw);
+    final generation = _searchGeneration;
     setState(() {
-      _searchInFlight = true;
       _emptyKeyword = null;
       _errorText = null;
       _selectedAnime = null;
@@ -218,37 +293,19 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
       _seenResultKeys.clear();
     });
     try {
-      final results = await widget.controller.searchDanmakuAnime(
+      final results = await widget.controller.danmakuSessionCoordinator.searchDanmakuAnime(
         kw,
+        query: run,
         // Batches arrive in endpoint completion order; the fence drops batches
         // from a superseded query and the key set keeps every row unique.
         onPartialResults: (batch) => _absorbBatch(generation, batch),
       );
       if (!mounted || generation != _searchGeneration) return;
-      setState(() {
-        _searchInFlight = false;
-        if (_animes.isEmpty && results.isNotEmpty) {
-          // Streaming callbacks can be absent (non-streaming pipeline); fill
-          // once from the aggregate. Painted rows are never replaced here.
-          _absorbSeenUnchecked(results);
-        }
-        if (_animes.isEmpty) {
-          _emptyKeyword = kw;
-          final sidecarError = widget.controller.danmakuSidecarError;
-          _errorText = sidecarError.trim().isNotEmpty
-              ? '弹幕服务暂不可用：$sidecarError'
-              : widget.controller.danmakuSessionCoordinator.danmakuSearchTitles.isNotEmpty
-              ? '当前来源未返回相关番剧，可尝试其他片名或视频链接'
-              : '未搜到相关番剧；中文关键词无结果时可尝试罗马音或英文别名'
-                    '（如 Bocchi the Rock、Sousou no Frieren）';
-        }
-      });
-    } catch (err) {
-      if (!mounted || generation != _searchGeneration) return;
-      setState(() {
-        _searchInFlight = false;
-        _errorText = '搜索失败：$err';
-      });
+      if (_animes.isEmpty && results.isNotEmpty) _absorbSeenUnchecked(results);
+    } catch (_) {
+      run.failed = true;
+    } finally {
+      _finishQuery(generation, run, keyword: kw);
     }
   }
 
@@ -270,31 +327,22 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
   }
 
   Future<void> _selectAnime(DanmuAnimeSearchResult anime) async {
-    // Leaving the candidate list supersedes any batch still in flight.
-    final generation = ++_searchGeneration;
+    final run = _startQuery();
+    final generation = _searchGeneration;
     setState(() {
       _selectedAnime = anime;
-      _searchInFlight = false;
-      _loading = true;
       _errorText = null;
-      _episodes = const <DanmuEpisodeInfo>[];
+      _episodes = const [];
     });
     try {
-      final eps = await widget.controller.fetchDanmakuEpisodes(anime.bangumiId, serverUrl: anime.serverUrl);
-      if (!mounted || generation != _searchGeneration) return;
-      setState(() {
-        _episodes = eps;
-        _loading = false;
-        if (eps.isEmpty) {
-          _errorText = '该番剧暂无可选分集';
-        }
-      });
-    } catch (err) {
-      if (!mounted || generation != _searchGeneration) return;
-      setState(() {
-        _loading = false;
-        _errorText = '获取分集失败：$err';
-      });
+      final eps = await widget.controller.danmakuSessionCoordinator.fetchDanmakuEpisodes(
+        anime.bangumiId, serverUrl: anime.serverUrl, query: run,
+      );
+      if (mounted && generation == _searchGeneration) _episodes = eps;
+    } catch (_) {
+      run.failed = true;
+    } finally {
+      _finishQuery(generation, run);
     }
   }
 
@@ -432,7 +480,10 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
                     TextButton(onPressed: _binding ? null : _restoreAuto, child: const Text('恢复自动匹配')),
                   IconButton(
                     tooltip: '关闭',
-                    onPressed: () => Navigator.of(context).pop(false),
+                    onPressed: () {
+                      _invalidateQuery();
+                      Navigator.of(context).pop(false);
+                    },
                     icon: const Icon(Icons.close_rounded, color: Colors.white60, size: 18),
                   ),
                 ],
@@ -480,6 +531,8 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
                       ),
                     ),
                     const SizedBox(width: 8),
+                    if (_query != null)
+                      TextButton(onPressed: _cancelQuery, child: const Text('取消')),
                     FilledButton.icon(
                       style: FilledButton.styleFrom(
                         backgroundColor: _accent,
@@ -487,7 +540,7 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
                         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
                         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                       ),
-                      onPressed: _loading ? null : _runAnimeSearch,
+                      onPressed: _binding ? null : _runAnimeSearch,
                       icon: const Icon(Icons.search_rounded, size: 16),
                       label: const Text('搜索'),
                     ),
@@ -563,7 +616,10 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
             label: '链接直取',
             icon: Icons.link_rounded,
             selected: _tab == _SearchTab.directUrl,
-            onTap: () => setState(() => _tab = _SearchTab.directUrl),
+            onTap: () {
+              if (_query != null) _cancelQuery();
+              setState(() => _tab = _SearchTab.directUrl);
+            },
           ),
         ),
       ],
@@ -815,7 +871,8 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
             CircularProgressIndicator(strokeWidth: 2.5, color: _accent),
             const SizedBox(height: 10),
             Text(
-              _binding ? '正在拉取并解析弹幕…' : '正在查询弹幕服务…',
+              _binding ? '正在拉取并解析弹幕…'
+                  : _waiting ? '正在等待弹幕来源响应…' : '正在查询弹幕服务…',
               style: const TextStyle(color: Colors.white60, fontSize: 12),
             ),
           ],

@@ -1534,13 +1534,29 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
   /// soon as that endpoint settles.
   Future<List<DanmuAnimeSearchResult>> searchSidecarAnime(
     String keyword, {
+    DanmuManualQuery? query,
     void Function(List<DanmuAnimeSearchResult> batch)? onPartialResults,
   }) async {
     final client = _sidecarClient;
-    if (client == null || !await _ensureManualSidecar(client)) {
-      return const <DanmuAnimeSearchResult>[];
+    final run = query ?? DanmuManualQuery();
+    if (!await _prepareQuery(client, run) || client == null || !run.active) return const [];
+    final results = await client.searchAnime(keyword, query: run, onPartialResults: onPartialResults);
+    if (run.active && !run.failed && !run.timedOut && !run.rateLimited && run.cooldownMs == 0) {
+      await client.readSearchHealth(run);
     }
-    return client.searchAnime(keyword, onPartialResults: onPartialResults);
+    return results;
+  }
+
+  Future<bool> _prepareQuery(DanmuApiSidecarClient? client, DanmuManualQuery run) async {
+    if (client == null || !await _ensureManualSidecar(client)) {
+      run.startupFailure = client?.lastFailureKind ?? SidecarFailureKind.launch;
+      return false;
+    }
+    run.preparing = false;
+    run.unprotected = client.unhardenedSidecarDetected;
+    run.unknownProtection = client.state == SidecarLifecycleState.external &&
+        const {'127.0.0.1', '::1', 'localhost'}.contains(Uri.tryParse(client.baseEndpoint)?.host);
+    return true;
   }
 
   Future<bool> _ensureManualSidecar(DanmuApiSidecarClient client) async {
@@ -1554,12 +1570,12 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
   Future<List<DanmuEpisodeInfo>> fetchSidecarEpisodes(
     String bangumiId, {
     String? serverUrl,
+    DanmuManualQuery? query,
   }) async {
     final client = _sidecarClient;
-    if (client == null || !await _ensureManualSidecar(client)) {
-      return const <DanmuEpisodeInfo>[];
-    }
-    return client.fetchBangumiEpisodes(bangumiId, server: serverUrl);
+    final run = query ?? DanmuManualQuery();
+    if (!await _prepareQuery(client, run) || client == null || !run.active) return const [];
+    return client.fetchBangumiEpisodes(bangumiId, server: serverUrl, query: run);
   }
 
   /// Fetches and binds a manually selected episode from `danmu_api`.
