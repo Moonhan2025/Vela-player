@@ -232,7 +232,12 @@ void main() {
         ),
       );
       final target = find.byKey(const ValueKey('work-detail-chapter-c'));
-      await t.ensureVisible(target);
+      await t.scrollUntilVisible(target, 180,
+        scrollable: find.descendant(
+          of: find.byKey(const ValueKey('work-detail-scroll')),
+          matching: find.byType(Scrollable),
+        ).first,
+      );
       await t.pumpAndSettle();
       final mouse = await t.createGesture(kind: PointerDeviceKind.mouse);
       await mouse.addPointer(location: Offset.zero);

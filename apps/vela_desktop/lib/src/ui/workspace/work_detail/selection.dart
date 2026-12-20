@@ -57,8 +57,7 @@ abstract class WorkSelectionState extends State<WorkDetailView> {
   bool episodeGridView = true;
   bool synopsisExpanded = false;
   Timer? _phaseTimer;
-  int _phaseElapsedSeconds = 0;
-  String? hoveredChapterKey;
+  final _phaseElapsedSeconds = ValueNotifier<int>(0);
   final GlobalKey activePhaseCardKey = GlobalKey();
   final GlobalKey viewportKey = GlobalKey();
 
@@ -150,10 +149,7 @@ abstract class WorkSelectionState extends State<WorkDetailView> {
       }
     }
     if (model.chapterByKey(_selectedChapterKey) == null) {
-      final season =
-          model.seasonByKey(_selectedSeasonKey) ?? model.seasons.firstOrNull;
-      _selectedSeasonKey = season?.seasonKey;
-      _selectedChapterKey = season?.chapters.firstOrNull?.chapterKey;
+      _syncSelectionFromModel();
     }
   }
 
@@ -161,6 +157,7 @@ abstract class WorkSelectionState extends State<WorkDetailView> {
   void dispose() {
     _phaseTimer?.cancel();
     _phaseTimer = null;
+    _phaseElapsedSeconds.dispose();
     scrollController.removeListener(_onScroll);
     scrollController.dispose();
     super.dispose();
@@ -171,14 +168,14 @@ abstract class WorkSelectionState extends State<WorkDetailView> {
     if (phase == null) {
       _phaseTimer?.cancel();
       _phaseTimer = null;
-      _phaseElapsedSeconds = 0;
+      _phaseElapsedSeconds.value = 0;
       return;
     }
     final elapsed = math.max(
       0,
       DateTime.now().difference(phase.startedAt).inSeconds,
     );
-    _phaseElapsedSeconds = elapsed;
+    _phaseElapsedSeconds.value = elapsed;
     _phaseTimer ??= Timer.periodic(const Duration(seconds: 1), (_) {
       if (!mounted) return;
       final active = activePlayPhaseForWork;
@@ -191,15 +188,16 @@ abstract class WorkSelectionState extends State<WorkDetailView> {
         0,
         DateTime.now().difference(active.startedAt).inSeconds,
       );
-      if (nextSeconds != _phaseElapsedSeconds) {
-        setState(() => _phaseElapsedSeconds = nextSeconds);
-      }
+      _phaseElapsedSeconds.value = nextSeconds;
     });
   }
 
   void _syncSelectionFromModel() {
     final model = widget.model;
-    final chapter = model.chapterByKey(model.selectedChapterKey);
+    final chapter =
+        model.chapterByKey(model.selectedChapterKey) ??
+        model.chapterByKey(model.resume.chapterKey) ??
+        model.chapterByKey(model.currentChapterKey);
     if (chapter != null) {
       _selectedChapterKey = chapter.chapterKey;
       _selectedSeasonKey =
@@ -232,9 +230,9 @@ abstract class WorkSelectionState extends State<WorkDetailView> {
   }
 
   void selectSeason(WorkSeasonViewData season) {
-    final currentStillInSeason = season.chapters.any(
-      (chapter) => chapter.chapterKey == _selectedChapterKey,
-    );
+    final currentStillInSeason =
+        widget.model.seasonKeyOfChapter(_selectedChapterKey) ==
+        season.seasonKey;
     setState(() {
       _selectedSeasonKey = season.seasonKey;
       if (!currentStillInSeason) {
@@ -576,17 +574,13 @@ abstract class WorkSelectionState extends State<WorkDetailView> {
   }
 
   String chapterLeadingLabel(WorkChapterViewData chapter) {
-    final mainCount = widget.model.allChapters
-        .where((item) => item.kind == WorkChapterKind.main)
-        .length;
-    final singleMovie = widget.model.isMovie && mainCount <= 1;
     switch (chapter.kind) {
       case WorkChapterKind.recap:
         return '总';
       case WorkChapterKind.special:
         return '特';
       case WorkChapterKind.main:
-        if (singleMovie) return '';
+        if (widget.model.isSingleMovie) return '';
     }
     final number = chapter.episodeNumber;
     return number == null ? '--' : number.toString().padLeft(2, '0');
@@ -613,6 +607,18 @@ abstract class WorkSelectionState extends State<WorkDetailView> {
     return '$value';
   }
 
-  String phaseProgressText(StreamPlayPhaseState phase) =>
-      '${phase.label} · ${_phaseElapsedSeconds}s';
+  Widget phaseText(
+    StreamPlayPhaseState phase, {
+    String prefix = '',
+    String suffix = '',
+    required TextStyle style,
+  }) => ValueListenableBuilder<int>(
+    valueListenable: _phaseElapsedSeconds,
+    builder: (_, seconds, _) => Text(
+      '$prefix${phase.label} · ${seconds}s$suffix',
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: style,
+    ),
+  );
 }

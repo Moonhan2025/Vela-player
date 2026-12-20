@@ -595,10 +595,23 @@ class PlaybackQueueCoordinator {
         : (_pendingInheritedDuration ?? Duration.zero);
     _pendingInheritedPosition = null;
     _pendingInheritedDuration = null;
+    // Only the structured stream queue owns the series name. Generic
+    // community items may have nothing but an episode display label.
+    final queued = _queue.value.current;
+    final stream = parseStreamRecentLocator(item.locator) != null;
+    final titles = stream ? StreamWatchTitles(
+      seriesTitle: queued?.item.locator == item.locator
+          ? queued?.seriesDisplayTitle
+          : null,
+      episodeTitle: item.episodeIdentity?.episodeTitle ?? item.displayTitle,
+    ) : null;
     await historyStore.upsert(
       RecentWatchEntry(
         locator: item.locator,
-        displayTitle: item.displayTitle,
+        displayTitle: titles?.episodeTitle.isNotEmpty == true
+            ? titles!.episodeTitle
+            : item.displayTitle,
+        bangumiChineseTitle: titles?.seriesTitle,
         episodeKey: identity?.episodeKey ??
             partitionPrevious?.episodeKey ??
             previous?.episodeKey ??

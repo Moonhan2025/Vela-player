@@ -86,6 +86,11 @@ extension StreamLibraryRepository on SqliteLibraryRepository {
     continuableOnly: continuableOnly,
   );
 
+  int get streamProgressWorkReadCount => streamQueries._progress.workReads;
+
+  Future<List<StreamProgress>> listStreamProgressForWorks(Set<String> ids) =>
+      streamQueries._progress.listStreamProgressForWorks(ids);
+
   Future<List<StreamProgress>> listStreamProgressForWork(
     String workId, {
     String? chapterKey,

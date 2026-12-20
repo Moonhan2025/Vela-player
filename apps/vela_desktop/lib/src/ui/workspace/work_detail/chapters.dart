@@ -17,7 +17,7 @@ import 'hero_widgets.dart';
 import 'models.dart';
 
 abstract class WorkChaptersState extends WorkHeroState {
-  final _cardKeys = <String, GlobalKey>{};
+  final _cards = <String, _GridCardState>{};
   final _frames = <String, File>{};
   final _attempted = <(String, String)>{};
   final _failedUrls = <String>{};
@@ -43,7 +43,6 @@ abstract class WorkChaptersState extends WorkHeroState {
     final generation = (widget.model.workId, widget.model.generation);
     if (generation != _generation) {
       _generation = generation;
-      _cardKeys.clear();
       _frames.clear();
       _attempted.clear();
       _failedUrls.clear();
@@ -70,7 +69,7 @@ abstract class WorkChaptersState extends WorkHeroState {
       return false;
     }
     final viewport = viewportKey.currentContext?.findRenderObject();
-    final card = _cardKeys[key]?.currentContext?.findRenderObject();
+    final card = _cards[key]?.context.findRenderObject();
     if (viewport is! RenderBox ||
         card is! RenderBox ||
         !card.attached ||
@@ -91,8 +90,11 @@ abstract class WorkChaptersState extends WorkHeroState {
   }
 
   Future<void> _loadVisibleFrames() async {
-    if (_cardKeys.isEmpty || _busy || !_visible ||
-        widget.model.isLoading || !episodeGridView) {
+    if (_cards.isEmpty ||
+        _busy ||
+        !_visible ||
+        widget.model.isLoading ||
+        !episodeGridView) {
       return;
     }
     final session = context.findAncestorStateOfType<StreamSessionState>();
@@ -103,25 +105,21 @@ abstract class WorkChaptersState extends WorkHeroState {
     _busy = true;
     _viewportChanged = false;
     try {
-      for (final chapter
-          in selectedSeason?.chapters ?? const <WorkChapterViewData>[]) {
+      for (final key in _cards.keys.toList(growable: false)) {
         if (!mounted ||
             generation != _generation ||
             !_visible ||
             (session != null && !session.framesReady)) {
           break;
         }
-        final key = chapter.chapterKey;
+        final chapter = widget.model.chapterByKey(key);
+        if (chapter == null) continue;
         bool current() =>
             mounted &&
             generation == _generation &&
             _inViewport(key) &&
             _needsFrame(widget.model.chapterByKey(key) ?? chapter);
-        if (!_cardKeys.containsKey(key) ||
-            !_needsFrame(chapter) ||
-            !current()) {
-          continue;
-        }
+        if (!current()) continue;
         final sources = chapter.sources.where(
           (s) =>
               s.isLocal &&
@@ -147,17 +145,16 @@ abstract class WorkChaptersState extends WorkHeroState {
           break;
         }
         if (file != null) {
-          final resolved = file;
-          if (session != null) {
-            session.applyChapterFrame(key, resolved);
-          } else {
-            setState(() => _frames[key] = resolved);
-          }
+          _frames[key] = file;
+          _cards[key]?.refresh();
         }
       }
     } finally {
       _busy = false;
-      if (mounted && _viewportChanged) setState(() {});
+      if (mounted && _viewportChanged) {
+        _scheduleFrames();
+        WidgetsBinding.instance.ensureVisualUpdate();
+      }
     }
   }
 
@@ -196,72 +193,119 @@ abstract class WorkChaptersState extends WorkHeroState {
     );
   }
 
+  int get chapterPageSize => 50;
+  (String, String?, String?)? _pageAnchor;
+  int? _pageOverride;
+
+  int _page(int count) {
+    final anchor = (widget.model.workId, selectedSeasonKey, selectedChapterKey);
+    if (_pageAnchor != anchor) {
+      _pageAnchor = anchor;
+      _pageOverride = null;
+    }
+    final index = widget.model.chapterIndex(selectedChapterKey) ?? 0;
+    return (_pageOverride ?? index ~/ chapterPageSize).clamp(
+      0,
+      (count - 1) ~/ chapterPageSize,
+    );
+  }
+
+  Widget buildChapterRanges(VelaVisualTokens tokens, int count) {
+    final page = _page(count);
+    return Wrap(
+      spacing: 6,
+      runSpacing: 4,
+      children: [
+        for (var start = 0; start < count; start += chapterPageSize)
+          ChoiceChip(
+            key: ValueKey('work-detail-range-$start'),
+            label: Text(
+              '${start + 1}-${(start + chapterPageSize).clamp(0, count)}',
+            ),
+            selected: page == start ~/ chapterPageSize,
+            showCheckmark: false,
+            visualDensity: VisualDensity.compact,
+            materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            chipAnimationStyle: controlCenterChipAnimation(tokens),
+            selectedColor: tokens.accentColor.withValues(alpha: 0.24),
+            onSelected: (_) =>
+                setState(() => _pageOverride = start ~/ chapterPageSize),
+          ),
+      ],
+    );
+  }
+
   Widget buildChaptersSection(
     VelaVisualTokens tokens,
-    WorkDetailViewModel model,
     List<WorkChapterViewData> chapters,
     WorkChapterViewData? selectedChapter,
     StreamPlayPhaseState? activePhase,
   ) {
     if (chapters.isEmpty) {
-      return Container(
-        padding: const EdgeInsets.all(20),
-        decoration: BoxDecoration(
-          color: tokens.insetSurfaceColor,
-          borderRadius: VelaVisualTokensFlutterX.cardRadius,
-          border: Border.all(color: tokens.hairlineBorderColor),
+      return SliverToBoxAdapter(
+        child: Container(
+          padding: const EdgeInsets.all(20),
+          decoration: BoxDecoration(
+            color: tokens.insetSurfaceColor,
+            borderRadius: VelaVisualTokensFlutterX.cardRadius,
+            border: Border.all(color: tokens.hairlineBorderColor),
+          ),
+          child: const Text('当前季度暂无可显示的章节。', style: controlCenterSecondaryText),
         ),
-        child: const Text('当前季度暂无可显示的章节。', style: controlCenterSecondaryText),
       );
     }
 
-    if (!episodeGridView) {
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
-          for (final chapter in chapters) ...<Widget>[
-            _buildChapterListRow(
+    final start = _page(chapters.length) * chapterPageSize;
+    final grid = episodeGridView;
+    final delegate = SliverChildBuilderDelegate(
+      (context, index) {
+        final chapter = chapters[start + index];
+        final selected = selectedChapter?.chapterKey == chapter.chapterKey;
+        final phase = activePhase?.chapterKey == chapter.chapterKey
+            ? activePhase
+            : null;
+        if (!grid) {
+          return Padding(
+            padding: const EdgeInsets.only(bottom: 4),
+            child: _buildChapterListRow(
               tokens,
               chapter,
-              selected: selectedChapter?.chapterKey == chapter.chapterKey,
-              activePhase: activePhase?.chapterKey == chapter.chapterKey
-                  ? activePhase
-                  : null,
+              selected: selected,
+              activePhase: phase,
             ),
-            const SizedBox(height: 4),
-          ],
-        ],
-      );
-    }
-
-    return LayoutBuilder(
+          );
+        }
+        return _GridCard(
+          key: ValueKey((widget.model.generation, chapter.chapterKey)),
+          owner: this,
+          chapterKey: chapter.chapterKey,
+          builder: (state) => _buildChapterGridCard(
+            tokens,
+            chapter,
+            state: state,
+            selected: selected,
+            activePhase: phase,
+          ),
+        );
+      },
+      childCount: (chapters.length - start).clamp(0, chapterPageSize),
+      addAutomaticKeepAlives: false,
+    );
+    if (!grid) return SliverList(delegate: delegate);
+    return SliverLayoutBuilder(
       builder: (context, constraints) {
-        final width = constraints.maxWidth;
+        final width = constraints.crossAxisExtent;
         final columns = width >= 1060
             ? 5
             : (width >= 780 ? 4 : (width >= 520 ? 3 : 2));
-        const spacing = 10.0;
-        final cardWidth = (width - spacing * (columns - 1)) / columns;
-        return Wrap(
-          spacing: spacing,
-          runSpacing: spacing,
-          children: <Widget>[
-            for (final chapter in chapters)
-              SizedBox(
-                key: chapter.sources.any((s) => s.isLocal && s.isPlayable)
-                    ? _cardKeys.putIfAbsent(chapter.chapterKey, GlobalKey.new)
-                    : null,
-                width: cardWidth,
-                child: _buildChapterGridCard(
-                  tokens,
-                  chapter,
-                  selected: selectedChapter?.chapterKey == chapter.chapterKey,
-                  activePhase: activePhase?.chapterKey == chapter.chapterKey
-                      ? activePhase
-                      : null,
-                ),
-              ),
-          ],
+        return SliverGrid(
+          delegate: delegate,
+          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+            crossAxisCount: columns,
+            mainAxisSpacing: 10,
+            crossAxisSpacing: 10,
+            childAspectRatio: 16 / 9,
+          ),
         );
       },
     );
@@ -270,6 +314,7 @@ abstract class WorkChaptersState extends WorkHeroState {
   Widget _buildChapterGridCard(
     VelaVisualTokens tokens,
     WorkChapterViewData chapter, {
+    required _GridCardState state,
     required bool selected,
     StreamPlayPhaseState? activePhase,
   }) {
@@ -303,14 +348,10 @@ abstract class WorkChaptersState extends WorkHeroState {
         ? model.posterFile ?? model.fallbackThumbnailFile
         : thumbnailFile;
 
-    final isHovered = hoveredChapterKey == chapter.chapterKey;
+    final isHovered = state.hovered;
     final card = MouseRegion(
-      onEnter: (_) => setState(() => hoveredChapterKey = chapter.chapterKey),
-      onExit: (_) {
-        if (hoveredChapterKey == chapter.chapterKey) {
-          setState(() => hoveredChapterKey = null);
-        }
-      },
+      onEnter: (_) => state.hover(true),
+      onExit: (_) => state.hover(false),
       child: GestureDetector(
         key: ValueKey<String>('work-detail-chapter-${chapter.chapterKey}'),
         behavior: HitTestBehavior.opaque,
@@ -354,12 +395,14 @@ abstract class WorkChaptersState extends WorkHeroState {
                       'work-detail-chapter-still-${chapter.chapterKey}',
                     ),
                     url: stillUrl,
+                    cacheWidth: 400,
                     onFailure: fallback
                         ? null
                         : () {
-                            if (mounted) {
-                              setState(() => _failedUrls.add(stillUrl));
-                            }
+                            if (!state.mounted) return;
+                            _failedUrls.add(stillUrl);
+                            state.refresh();
+                            _scheduleFrames();
                           },
                     fit: BoxFit.cover,
                     borderRadius: BorderRadius.zero,
@@ -549,10 +592,8 @@ abstract class WorkChaptersState extends WorkHeroState {
                             ),
                             const SizedBox(width: 6),
                             Expanded(
-                              child: Text(
-                                phaseProgressText(activePhase),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
+                              child: phaseText(
+                                activePhase,
                                 style: TextStyle(
                                   color: tokens.accentSoftColor,
                                   fontSize: 11,
@@ -704,8 +745,9 @@ abstract class WorkChaptersState extends WorkHeroState {
                               child: _phaseMark(tokens),
                             ),
                             const SizedBox(width: 6),
-                            Text(
-                              '${phaseProgressText(activePhase)} · 点击取消',
+                            phaseText(
+                              activePhase,
+                              suffix: ' · 点击取消',
                               style: TextStyle(
                                 color: tokens.accentSoftColor,
                                 fontSize: VelaTypographyTokens.caption,
@@ -918,4 +960,46 @@ abstract class WorkChaptersState extends WorkHeroState {
           borderRadius: VelaVisualTokensFlutterX.controlRadius,
         ),
       );
+}
+
+// Registration follows the sliver child lifecycle. Only mounted children
+// participate in visibility checks, including the small viewport cache.
+class _GridCard extends StatefulWidget {
+  const _GridCard({
+    super.key,
+    required this.owner,
+    required this.chapterKey,
+    required this.builder,
+  });
+
+  final WorkChaptersState owner;
+  final String chapterKey;
+  final Widget Function(_GridCardState) builder;
+
+  @override
+  State<_GridCard> createState() => _GridCardState();
+}
+
+class _GridCardState extends State<_GridCard> {
+  bool hovered = false;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.owner._cards[widget.chapterKey] = this;
+    widget.owner._scheduleFrames();
+  }
+
+  @override
+  void dispose() {
+    final cards = widget.owner._cards;
+    if (cards[widget.chapterKey] == this) cards.remove(widget.chapterKey);
+    super.dispose();
+  }
+
+  void hover(bool value) => setState(() => hovered = value);
+  void refresh() => setState(() {});
+
+  @override
+  Widget build(BuildContext context) => widget.builder(this);
 }

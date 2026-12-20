@@ -90,7 +90,6 @@ abstract class StreamNavigationState extends StreamPlaybackState {
     completePendingRuleImport(WorkSourceImportOutcome.cancelled);
     pendingWorkImportRequest = null;
     armedAutoContinue = null;
-    clearFrameTargets();
     final generation = ++workGeneration;
     workAbort?.complete();
     final abort = Completer<void>();
@@ -135,10 +134,13 @@ abstract class StreamNavigationState extends StreamPlaybackState {
       );
       if (!mounted ||
           detail == null ||
+          detail.subjectId != subjectId ||
+          abort.isCompleted ||
           generation != workGeneration ||
           activeSubject?.id != subjectId) {
         return;
       }
+      activeSubject = resolveStreamSubject(activeSubject!, detail);
       activeSubjectDetail = detail;
       final current = workModel;
       if (current == null) return;
@@ -215,6 +217,7 @@ abstract class StreamNavigationState extends StreamPlaybackState {
     String? selectedChapterKey,
   }) async {
     try {
+      clearFrameTargets();
       final detailReady = _loadSubjectDetail(subject.id, generation, abort);
       final localBinding = widget.localBinding;
       final previous = localBinding?.cachedCatalog(subject.id);
@@ -236,7 +239,6 @@ abstract class StreamNavigationState extends StreamPlaybackState {
       );
       final ruleSources = _buildRuleSources(ruleSnapshot);
       final dates = <int, DateTime?>{};
-      final localChapters = <String, WorkChapterViewData>{};
       Future<List<WorkChapterViewData>> loadLocalChapters(
         BangumiSubjectCandidate s,
         List<BangumiEpisodeEntry> catalog,
@@ -253,33 +255,13 @@ abstract class StreamNavigationState extends StreamPlaybackState {
           if (number > 0) dates[number] = entry.airDate;
         }
         if (localBinding == null) return const <WorkChapterViewData>[];
-        final loaded = await localBinding.localChaptersLoader(
-          s,
-          catalog,
-          abortTrigger,
-        );
-        for (final chapter in loaded) {
-          localChapters[chapter.chapterKey] = chapter;
-        }
-        return loaded;
-      }
-
-      Future<List<WorkPlaySourceViewData>> loadSources(
-        BangumiSubjectCandidate s,
-        BangumiEpisodeEntry episode,
-        Future<void>? abortTrigger,
-      ) async {
-        final key = streamWorkChapterKey(s.id, episode.externalId);
-        final local =
-            localChapters[key]?.sources ?? const <WorkPlaySourceViewData>[];
-        if (ruleSources.isEmpty) return local;
-        return <WorkPlaySourceViewData>[...local, ...ruleSources];
+        return localBinding.localChaptersLoader(s, catalog, abortTrigger);
       }
 
       final fallback = subject.id <= 0 ? fallbackSelection : null;
       await detailReady;
       final relations = await relationsReady;
-      if (!mounted || generation != workGeneration) return null;
+      if (!mounted || abort.isCompleted || generation != workGeneration) return null;
       final fallbackChapters = fallback == null
           ? null
           : await buildFallbackChapters(
@@ -301,11 +283,12 @@ abstract class StreamNavigationState extends StreamPlaybackState {
         localChaptersLoader: fallbackChapters != null
             ? (_, _, _) async => fallbackChapters
             : loadLocalChapters,
-        sourcesLoader: loadSources,
+        sharedSources: ruleSources,
         resumeLoader: subject.id > 0 ? resumeBinding?.workResumeLoader : null,
         selectedChapterKey: selectedChapterKey,
       );
       if (!mounted ||
+          abort.isCompleted ||
           generation != workGeneration ||
           activeSubject?.id != subject.id) {
         return null;
@@ -324,10 +307,11 @@ abstract class StreamNavigationState extends StreamPlaybackState {
             loadedModel.allChapters.firstOrNull?.chapterKey;
         workModel = loadedModel;
       });
-      unawaited(_loadEpisodeStills(subject, generation, abort, dates));
+      unawaited(_loadEpisodeStills(activeSubject!, generation, abort, dates));
       return loadedModel;
     } catch (_) {
       if (!mounted ||
+          abort.isCompleted ||
           generation != workGeneration ||
           activeSubject?.id != subject.id) {
         return null;
@@ -480,7 +464,6 @@ abstract class StreamNavigationState extends StreamPlaybackState {
     completePendingRuleImport(WorkSourceImportOutcome.cancelled);
     pendingWorkImportRequest = null;
     armedAutoContinue = null;
-    clearFrameTargets();
     final generation = ++workGeneration;
     workAbort?.complete();
     final abort = Completer<void>();

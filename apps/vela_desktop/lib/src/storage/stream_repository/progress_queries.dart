@@ -6,7 +6,10 @@ import 'models.dart';
 import 'validation.dart';
 
 final class ProgressQueries {
-  const ProgressQueries(this._db);
+  ProgressQueries(this._db);
+
+  int _workReads = 0;
+  int get workReads => _workReads;
 
   final StreamDatabase _db;
 
@@ -217,6 +220,23 @@ final class ProgressQueries {
     });
   }
 
+  /// One snapshot for the online work and every mapped library root.
+  /// Keep all partitions. The UI ranks candidates after matching sources.
+  Future<List<StreamProgress>> listStreamProgressForWorks(Set<String> ids) {
+    final works = [for (final id in ids) streamToken(id, 'work_id')];
+    if (works.isEmpty) return Future.value(const []);
+    final slots = List.filled(works.length, '?').join(',');
+    return _db.read<List<StreamProgress>>((view) async {
+      _workReads++;
+      final rows = await view.query(
+        'SELECT * FROM stream_progress WHERE work_id IN ($slots) '
+        'AND binding_revision=? AND $_streamProgressContinuableSql',
+        [...works, _streamProgressBindingRevisionColumn],
+      );
+      return rows.map(_streamProgressFromRow).toList(growable: false);
+    });
+  }
+
   Future<List<StreamProgress>> listStreamProgressForWork(
     String workId, {
     String? chapterKey,
@@ -238,6 +258,7 @@ final class ProgressQueries {
     }
     if (continuableOnly) where.add(_streamProgressContinuableSql);
     return _db.read<List<StreamProgress>>((view) async {
+      _workReads++;
       final rows = await view.query(
         'SELECT * FROM stream_progress WHERE ${where.join(' AND ')} '
         '$_streamProgressRecentOrderSql LIMIT ? OFFSET ?',

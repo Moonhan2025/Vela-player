@@ -13,6 +13,29 @@ import 'work_detail_view.dart';
 /// Stateless binding helpers between F1 (`BangumiDiscoveryStore`), F2
 /// (`StreamDiscoveryView`) and U1 (`WorkDetailView`). Keys embed the Bangumi
 /// subject ID so same-name works and movies never collide by title.
+BangumiSubjectCandidate resolveStreamSubject(
+  BangumiSubjectCandidate subject,
+  BangumiSubjectDetail? detail,
+) {
+  if (detail == null || detail.subjectId != subject.id || subject.id <= 0) {
+    return subject;
+  }
+  final original = detail.name.trim();
+  final chinese = detail.nameCn.trim();
+  final hasName = original.isNotEmpty || chinese.isNotEmpty;
+  return BangumiSubjectCandidate(
+    id: subject.id,
+    name: hasName ? (original.isEmpty ? chinese : original) : subject.name,
+    nameCn: hasName ? chinese : subject.nameCn,
+    type: subject.type,
+    episodeCount: detail.eps > 0 ? detail.eps : subject.episodeCount,
+    aliases: List.unmodifiable({...detail.aliases, ...subject.aliases}),
+    coverUrl: detail.coverUrl ?? subject.coverUrl,
+    score: subject.score,
+    rank: subject.rank,
+  );
+}
+
 String streamWorkSeasonKey(int subjectId) => 'bangumi:$subjectId:season';
 
 String streamWorkChapterKey(int subjectId, int episodeId) =>
@@ -134,6 +157,37 @@ final class StreamEpisodeCatalog extends UnmodifiableListView<BangumiEpisodeEntr
   final BangumiSubjectCandidate? subject;
   final String? year;
   final StreamSeasonRelations? relations;
+}
+
+/// Read the identifiers already projected by StreamLocalBinding. These keys
+/// are for display only. Opening media still requires resolvePlaybackTarget.
+typedef StreamLocalLink = ({LogicalEpisodeKey episode, SourceItemKey source});
+
+StreamLocalLink? streamLocalLink(
+  WorkChapterViewData chapter,
+  WorkPlaySourceViewData source,
+) {
+  if (!source.isPlayable || !source.sourceId.startsWith('ls:')) return null;
+  final route = source.routes.where((route) => route.available).firstOrNull;
+  if (route == null || !route.routeId.startsWith('lr:')) return null;
+  Object? decode(String token) =>
+      jsonDecode(utf8.decode(base64Url.decode(base64Url.normalize(token.substring(3)))));
+  try {
+    if (decode(source.sourceId) case [String endpoint, String provider]) {
+      if (decode(route.routeId) case {'c': String key, 'r': String root, 'e': String episode}) {
+        if (key == chapter.chapterKey && endpoint.isNotEmpty && provider.isNotEmpty &&
+            LogicalEpisodeKey.isValid(root, episode)) {
+          return (
+            episode: LogicalEpisodeKey(root, episode),
+            source: (endpointId: endpoint, providerItemId: provider),
+          );
+        }
+      }
+    }
+  } on FormatException {
+    return null;
+  }
+  return null;
 }
 
 typedef StreamWorkLocalChaptersLoader = Future<List<WorkChapterViewData>> Function(
@@ -444,6 +498,7 @@ Future<WorkDetailViewModel> loadStreamWorkDetail({
   StreamEpisodeCatalog? previousCatalog,
   StreamWorkLocalChaptersLoader? localChaptersLoader,
   StreamWorkSourcesLoader? sourcesLoader,
+  List<WorkPlaySourceViewData> sharedSources = const [],
   StreamWorkResumeLoader? resumeLoader,
 }) async {
   final seasonKey = streamWorkSeasonKey(subject.id);
@@ -470,13 +525,7 @@ Future<WorkDetailViewModel> loadStreamWorkDetail({
   final previous = previousCatalog?.subject?.id == subject.id ? previousCatalog : null;
   final links = relations ?? previous?.relations;
   final entries = catalog?.subjectId == subject.id ? catalog!.episodes : const <BangumiEpisodeEntry>[];
-  final candidate = BangumiSubjectCandidate(
-    id: subject.id,
-    name: subject.name,
-    nameCn: subject.nameCn,
-    type: subject.type,
-    aliases: [...subject.aliases, ?detail?.name, ?detail?.nameCn, ...?detail?.aliases],
-  );
+  final candidate = resolveStreamSubject(subject, detail);
   final keepPrevious = previous != null && previous.isNotEmpty &&
       (entries.isEmpty || (catalog?.isComplete != true && previous.alignment.catalogComplete));
   final episodes = keepPrevious
@@ -484,6 +533,8 @@ Future<WorkDetailViewModel> loadStreamWorkDetail({
       : StreamEpisodeCatalog.fromCatalog(
           catalog,
           subjectId: subject.id,
+          // A translated search result may carry the only season marker.
+          // Retain that evidence for alignment, never as the display name.
           season: streamSubjectSeason(subject, detail, entries, links),
           subject: candidate,
           year: streamSubjectYear(detail),
@@ -491,7 +542,7 @@ Future<WorkDetailViewModel> loadStreamWorkDetail({
         );
   final alignment = episodes.alignment;
   final original = (detail?.name.trim().isNotEmpty ?? false)
-      ? detail!.name.trim() : subject.name.trim();
+      ? detail!.name.trim() : candidate.name.trim();
   String? failure;
   if (cancelled) {
     failure = '已取消加载';
@@ -509,10 +560,8 @@ Future<WorkDetailViewModel> loadStreamWorkDetail({
   var localChapters = const <WorkChapterViewData>[];
   if (!cancelled && localChaptersLoader != null) {
     try {
-      final loaded = await localChaptersLoader(subject, episodes, abortTrigger);
-      final season = alignment.targetSeasonNumber;
-      localChapters = List<WorkChapterViewData>.unmodifiable(
-        loaded.where((row) => season == null || row.seasonNumber == null || row.seasonNumber == season),
+      localChapters = await SourceSelectionPolicy.withSharedFacts(
+        () => localChaptersLoader(candidate, episodes, abortTrigger),
       );
     } catch (_) {
       failure ??= '部分本地数据加载失败';
@@ -526,14 +575,17 @@ Future<WorkDetailViewModel> loadStreamWorkDetail({
   }
   final chapters = <WorkChapterViewData>[];
   final catalogKeys = <String>{};
+  final rules = WorkChapterViewData.freezeSources(sharedSources);
   for (final entry in episodes) {
     final key = streamWorkChapterKey(subject.id, entry.externalId);
     if (!catalogKeys.add(key)) continue;
+    // A catalogue key already passed EpisodeAlignment (including its
+    // single-root scanner default S1 rule). Filter only unmatched extras.
     final local = localByKey[key];
     var sources = local?.sources ?? const <WorkPlaySourceViewData>[];
     if (!cancelled && sourcesLoader != null) {
       try {
-        final loaded = await sourcesLoader(subject, entry, abortTrigger);
+        final loaded = await sourcesLoader(candidate, entry, abortTrigger);
         if (loaded.isNotEmpty) sources = loaded;
       } catch (_) {
         failure ??= '部分来源加载失败';
@@ -544,16 +596,22 @@ Future<WorkDetailViewModel> loadStreamWorkDetail({
       chapterKey: key,
       entry: entry,
       local: local,
-      sources: List<WorkPlaySourceViewData>.unmodifiable(sources),
+      sources: rules.isEmpty || cancelled
+          ? sources
+          : sources.isEmpty ? rules : [...sources, ...rules],
       alignment: alignment,
       year: year,
       originalTitle: original.isEmpty ? null : original,
     ));
   }
-  final emittedKeys = <String>{...catalogKeys};
-  for (final chapter in localChapters) {
+  final seasonNumber = alignment.targetSeasonNumber;
+  for (final chapter in localByKey.values) {
     if (catalogKeys.contains(chapter.chapterKey)) continue;
-    if (!emittedKeys.add(chapter.chapterKey)) continue;
+    if (seasonNumber != null &&
+        chapter.seasonNumber != null &&
+        chapter.seasonNumber != seasonNumber) {
+      continue;
+    }
     chapters.add(chapter);
   }
   final resolvedWorkId = _workIdFor(subject, workId);
@@ -562,7 +620,7 @@ Future<WorkDetailViewModel> loadStreamWorkDetail({
   if (!cancelled && resumeLoader != null) {
     try {
       final overlay = await resumeLoader(
-        subject,
+        candidate,
         resolvedWorkId,
         appliedChapters,
       );
@@ -588,11 +646,12 @@ Future<WorkDetailViewModel> loadStreamWorkDetail({
           : (orderedChapters.isEmpty ? null : orderedChapters.first.chapterKey));
   return WorkDetailViewModel(
     workId: resolvedWorkId,
-    title: _displayTitle(subject),
-    originalTitle: _originalTitle(subject),
+    title: _displayTitle(candidate),
+    originalTitle: _originalTitle(candidate),
+    subjectDetail: detail,
     subtitle: subtitle ?? '',
     metadata: metadata,
-    posterUrl: subject.coverUrl,
+    posterUrl: candidate.coverUrl,
     isFavorite: isFavorite,
     sourceMode: sourceMode,
     seasons: <WorkSeasonViewData>[season],

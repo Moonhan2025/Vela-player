@@ -90,51 +90,61 @@ class WorkDetailViewState extends WorkChaptersState {
       color: tokens.surfaceColor,
       child: Stack(
         children: <Widget>[
-          SingleChildScrollView(
+          CustomScrollView(
             key: const ValueKey<String>('work-detail-scroll'),
             controller: scrollController,
-            padding: const EdgeInsets.only(bottom: 48),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: <Widget>[
-                buildAtmosphericHeroSection(tokens, model),
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(28, 8, 28, 0),
+            slivers: [
+              SliverToBoxAdapter(
+                child: buildAtmosphericHeroSection(tokens, model),
+              ),
+              SliverPadding(
+                padding: const EdgeInsets.fromLTRB(28, 8, 28, 0),
+                sliver: SliverToBoxAdapter(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: <Widget>[
-                      if (model.isLoading) ...<Widget>[
+                    children: [
+                      if (model.isLoading) ...[
                         buildLoadingCard(tokens, model),
                         const SizedBox(height: 14),
                       ],
-                      if (model.failureMessage != null) ...<Widget>[
+                      if (model.failureMessage != null) ...[
                         buildFailureCard(tokens, model),
                         const SizedBox(height: 14),
                       ],
                       buildMiddleControlBar(tokens, model),
                       const SizedBox(height: 14),
-                      if (sectionTab ==
-                          WorkDetailSectionTab.episodes) ...<Widget>[
-                        if (model.seasons.isNotEmpty) ...<Widget>[
+                      if (sectionTab == WorkDetailSectionTab.episodes) ...[
+                        if (model.seasons.isNotEmpty) ...[
                           buildSeasonSection(tokens, model, selectedSeason),
                           const SizedBox(height: 14),
                         ],
-                        buildChaptersSection(
-                          tokens,
-                          model,
-                          chapters,
-                          selectedChapter,
-                          activePhase,
-                        ),
+                        if (chapters.length > chapterPageSize) ...[
+                          buildChapterRanges(tokens, chapters.length),
+                          const SizedBox(height: 14),
+                        ],
                       ] else
                         buildSecondaryTabPlaceholder(tokens, sectionTab),
-                      const SizedBox(height: 20),
-                      buildFooterToolsStrip(tokens, model, selectedChapter),
                     ],
                   ),
                 ),
-              ],
-            ),
+              ),
+              if (sectionTab == WorkDetailSectionTab.episodes)
+                SliverPadding(
+                  padding: const EdgeInsets.symmetric(horizontal: 28),
+                  sliver: buildChaptersSection(
+                    tokens,
+                    chapters,
+                    selectedChapter,
+                    activePhase,
+                  ),
+                ),
+              SliverPadding(
+                padding: const EdgeInsets.fromLTRB(28, 20, 28, 48),
+                sliver: SliverToBoxAdapter(
+                  child: buildFooterToolsStrip(tokens, model, selectedChapter),
+                ),
+              ),
+            ],
           ),
           Positioned(
             left: 20,
@@ -226,8 +236,9 @@ class WorkDetailViewState extends WorkChaptersState {
               ),
             ),
             const SizedBox(width: 10),
-            Text(
-              '$epPrefix${phaseProgressText(phase)}',
+            phaseText(
+              phase,
+              prefix: epPrefix,
               style: const TextStyle(
                 color: Colors.white,
                 fontSize: VelaTypographyTokens.label,

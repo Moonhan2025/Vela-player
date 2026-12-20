@@ -231,13 +231,15 @@ class _StreamWorkspaceState extends StreamNavigationState {
     final model = workModel;
     if (subject == null || model == null) return;
     final generation = workGeneration;
+    workAbort?.complete();
     final abort = Completer<void>();
+    workAbort = abort;
     unawaited(
       loadWorkDetail(
         subject,
         generation,
         abort,
-        selectedChapterKey: model.selectedChapterKey,
+        selectedChapterKey: selectedWorkChapterKey ?? model.selectedChapterKey,
       ),
     );
   }

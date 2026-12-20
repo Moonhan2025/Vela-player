@@ -20,6 +20,26 @@ void main() {
   final same = item('disk', '[Luna] Orbit - 02 [WEB-DL].mkv');
   final remote = item('nas', 'Orbit - 02 [BD][HEVC][HDR].mkv', local: false);
   final other = item('nas2', 'Orbit - 02 [2160p].mkv', local: false);
+  test('1200 policies share frozen facts only within a projection', () async {
+    final engine = IdentityResolutionEngine([]);
+    final facts = {low.key: SourceItemFacts(sourceKey: low.key)};
+    SourceSelectionPolicy policy() =>
+        SourceSelectionPolicy(identity: engine, facts: facts);
+    final first = await SourceSelectionPolicy.withSharedFacts(() async {
+      final snapshot = policy().facts;
+      await Future<void>.value();
+      for (var i = 1; i < 1200; i++) {
+        expect(identical(policy().facts, snapshot), isTrue);
+      }
+      return snapshot;
+    });
+    facts.clear();
+    expect(first, hasLength(1));
+    expect(first.clear, throwsUnsupportedError);
+    expect(policy().facts, isEmpty);
+    expect(await SourceSelectionPolicy.withSharedFacts(() async => policy().facts), isEmpty);
+  });
+
   List<SourceItemRef> choose({
     bool quality = false,
     SourceItemRef? manual,

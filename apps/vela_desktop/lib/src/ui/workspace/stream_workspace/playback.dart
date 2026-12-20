@@ -683,17 +683,6 @@ abstract class StreamPlaybackState extends StreamSessionState {
     bool isMovie,
   ) {
     if (isMovie) return StreamEpisodeKind.movie;
-    final title = chapter.displayTitle;
-    if (RegExp(r'总集|回顾|recap', caseSensitive: false).hasMatch(title)) {
-      return StreamEpisodeKind.recap;
-    }
-    if (RegExp(r'\b(?:ova|oad)\b', caseSensitive: false).hasMatch(title) ||
-        RegExp(r'特典|番外').hasMatch(title)) {
-      return StreamEpisodeKind.ova;
-    }
-    if (RegExp(r'剧场版|电影|全片').hasMatch(title)) {
-      return StreamEpisodeKind.movie;
-    }
     return switch (chapter.kind) {
       WorkChapterKind.main => StreamEpisodeKind.episode,
       WorkChapterKind.recap => StreamEpisodeKind.recap,

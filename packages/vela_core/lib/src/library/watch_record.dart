@@ -3,6 +3,19 @@ import 'package:meta/meta.dart';
 import '../json_fields.dart';
 import 'library_records.dart';
 
+/// A stream label has exactly one owner. Legacy JSON stores the episode
+/// under displayTitle and the work under bangumiChineseTitle. Missing work
+/// metadata stays unknown even when an episode label is available.
+@immutable
+final class StreamWatchTitles {
+  StreamWatchTitles({required String? seriesTitle, required String episodeTitle})
+      : seriesTitle = (seriesTitle?.trim().isEmpty ?? true) ? null : seriesTitle!.trim(),
+        episodeTitle = episodeTitle.trim();
+
+  final String? seriesTitle;
+  final String episodeTitle;
+}
+
 /// The local history row travels with the original flat legacy fields so
 /// migration does not discard retry state, thumbnail keys or binding hints.
 /// Only VelaProfileBackup.sanitized may turn these into portable rows.

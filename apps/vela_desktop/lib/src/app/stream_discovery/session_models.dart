@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:vela_core/vela_core.dart';
 
+import '../../media/local_file_media_source_provider.dart';
 import '../../media/stream_rule_adapter.dart';
 import '../stream_next_episode_prefetcher.dart' show StreamPlayChapter;
 import '../stream_open_budget.dart';
@@ -90,5 +91,24 @@ String encodeStreamRecentLocator(LogicalEpisodeKey episode) =>
     return (seriesId: seriesId, episodeKey: episodeKey);
   } catch (_) {
     return null;
+  }
+}
+
+/// Stream history uses the existing JSON slots for work and episode.
+/// A legacy displayTitle alone is never evidence of the work name.
+extension StreamRecentTitles on RecentWatchEntry {
+  StreamWatchTitles get streamTitles => StreamWatchTitles(
+    seriesTitle: bangumiChineseTitle,
+    episodeTitle: displayTitle,
+  );
+
+  String? get seriesTitle => streamTitles.seriesTitle;
+  String get episodeTitle => streamTitles.episodeTitle;
+
+  BangumiSubjectCandidate streamSubject(int subjectId, {String? coverUrl}) {
+    final title = seriesTitle ?? '在线番剧';
+    return BangumiSubjectCandidate(
+      id: subjectId, name: title, nameCn: title, coverUrl: coverUrl,
+    );
   }
 }

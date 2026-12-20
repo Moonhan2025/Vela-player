@@ -252,6 +252,48 @@ void main() {
   });
 
   group('work detail binding', () {
+    test('2000 episodes project once after paging and share immutable rules', () async {
+      var pages = 0;
+      var localLoads = 0;
+      var resumeLoads = 0;
+      final client = HttpBangumiSearchClient(client: MockClient((request) async {
+        final offset = int.parse(request.url.queryParameters['offset']!);
+        pages++;
+        return _json({
+          'total': 2000,
+          'data': [
+            for (var i = offset + 1; i <= offset + 100; i++) _ep(i, sort: i),
+          ],
+        });
+      }));
+      addTearDown(client.close);
+      final rules = [const WorkPlaySourceViewData(sourceId: 'rule', displayName: 'Rule')];
+      final model = await loadStreamWorkDetail(
+        store: BangumiDiscoveryStore(client: client),
+        subject: _candidate(11, name: '作品'),
+        subjectDetail: BangumiSubjectDetail(subjectId: 12, nameCn: '另一作品'),
+        sharedSources: rules,
+        localChaptersLoader: (_, catalog, _) async {
+          localLoads++;
+          expect(catalog, hasLength(2000));
+          return [];
+        },
+        resumeLoader: (_, _, chapters) async {
+          resumeLoads++;
+          return StreamWorkResumeOverlay(resume: const WorkResumeViewData(), chapters: chapters);
+        },
+      );
+      expect(model.title, '作品');
+      expect(model.subjectDetail, isNull);
+      expect((pages, localLoads, resumeLoads), (20, 1, 1));
+      expect(model.mainEpisodeCount, 2000);
+      rules.clear();
+      final first = model.allChapters.first.sources;
+      expect(first, hasLength(1));
+      expect(model.allChapters.last.sources, same(first));
+      expect(first.clear, throwsUnsupportedError);
+    });
+
     test('loads every catalogue page, keeps real numbers and merges local hooks',
         () async {
       final requests = <Uri>[];

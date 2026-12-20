@@ -1033,8 +1033,14 @@ final class StreamSessionBinding {
     final structured = RegExp(r'^s([0-9]+)e([0-9]+)$', caseSensitive: false).firstMatch(target.episode.episodeKey);
     final season = target.seasonNumber ?? target.query.seasonNumber ?? int.tryParse(structured?[1] ?? '');
     final number = target.episodeNumber ?? target.query.episodeNumber ?? int.tryParse(structured?[2] ?? '');
-    final seriesTitle = target.seriesTitle.trim().isNotEmpty ? target.seriesTitle.trim() : target.displayTitle.trim();
-    final title = target.displayTitle.trim().isNotEmpty ? target.displayTitle.trim() : target.episode.episodeKey;
+    final seriesTitle = target.seriesTitle.trim().isNotEmpty
+        ? target.seriesTitle.trim()
+        : target.originalTitle?.trim() ?? '';
+    final episodeTitle = target.query.episodeTitle?.trim();
+    final label = target.displayTitle.trim();
+    final title = episodeTitle == null || episodeTitle.isEmpty
+        ? (label.isEmpty ? target.episode.episodeKey : label)
+        : episodeTitle;
     final item = MediaItem(
       id: source?.providerItemId ?? target.episode.episodeKey,
       providerId: source?.endpointId ?? 'stream-rule:queue',
@@ -1058,7 +1064,7 @@ final class StreamSessionBinding {
         episodeKey: target.episode.episodeKey,
         series: MediaIdentity(
           canonicalId: seriesId,
-          title: seriesTitle.isEmpty ? title : seriesTitle,
+          title: seriesTitle,
           librarySeriesId: local?.resolvedSeriesId,
           bangumiId: subjectId,
           externalIds: Map.unmodifiable({if (subjectId != null) 'bangumi': '$subjectId'}),

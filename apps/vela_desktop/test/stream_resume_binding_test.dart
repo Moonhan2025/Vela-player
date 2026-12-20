@@ -378,6 +378,35 @@ BangumiDiscoveryStore _catalogStore(Map<int, List<BangumiEpisodeEntry>> data) {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  test('1200 chapters use one SQLite read with or without progress', () async {
+    final fixture = await _Fixture.create();
+    final binding = fixture.resumeBinding();
+    final chapters = [
+      for (var i = 1; i <= 1200; i++)
+        _chapter('ep$i', episodeNumber: i, sources: [_ruleSource('r', 'R')]),
+    ];
+    for (final populated in [false, true]) {
+      if (populated) {
+        for (var i = 1; i <= 1200; i++) {
+          await fixture.writeStreamProgress(
+            _identity(
+              episode: LogicalEpisodeKey('long', 'ep$i'),
+              sourceKey: (endpointId: 'stream-rule:r', providerItemId: 'r'),
+            ),
+            positionMs: 75000,
+            at: fixture.now.add(Duration(seconds: i == 1199 ? 1201 : i)),
+          );
+        }
+      }
+      final before = fixture.repo.streamProgressWorkReadCount;
+      final result = await binding.resolveWorkDetail(workId: 'long', chapters: chapters);
+      expect(fixture.repo.streamProgressWorkReadCount - before, 1);
+      expect(result.chapters, hasLength(1200));
+      expect(result.resume.chapterKey, populated ? 'ep1199' : null);
+      expect(result.chapters.where((c) => c.progress != null), hasLength(populated ? 1200 : 0));
+    }
+  });
+
   test('persists v4 progress across restart and fixes detail selection', () async {
     final fixture = await _Fixture.create();
     await fixture.seedEndpoint('ep-local', name: '本地目录');

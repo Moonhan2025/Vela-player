@@ -1643,6 +1643,11 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
       }
     }
     final historyBindings = _controller.historyStore.manualBangumiBindings;
+    final selection = SourceSelectionPolicy(
+      identity: engine,
+      facts: data.facts,
+      disabledEndpoints: disabledEndpoints,
+    );
     final previous = Map.of(_targets);
     _targets.clear();
     _attempted.clear();
@@ -1665,11 +1670,7 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
         episodes: episodes,
         sources: sources,
         isMovie: isMovie,
-        selection: SourceSelectionPolicy(
-          identity: engine,
-          facts: data.facts,
-          disabledEndpoints: disabledEndpoints,
-        ),
+        selection: selection,
       );
 
       final protocols = <MediaSourceProtocol>{};
@@ -2219,12 +2220,7 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
           (favPair != null && favPair.subject.name.trim().isNotEmpty
               ? favPair.subject.name.trim()
               : null) ??
-          (recent?.bangumiChineseTitle?.trim().isNotEmpty == true
-              ? recent!.bangumiChineseTitle!.trim()
-              : null) ??
-          (recent?.displayTitle.trim().isNotEmpty == true
-              ? recent!.displayTitle.trim()
-              : null) ??
+          recent?.seriesTitle ??
           '在线番剧';
 
       // Deduplicate against local library (local always wins).
@@ -2246,6 +2242,7 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
                 : null);
       final candidate =
           favPair?.subject ??
+          recent?.streamSubject(subjectId ?? 0, coverUrl: coverUrl) ??
           BangumiSubjectCandidate(
             id: subjectId ?? 0,
             name: rawTitle,
@@ -2570,6 +2567,12 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
         );
       }
 
+      final sourcesByEpisode = <String, List<SourceItemRef>>{};
+      for (final source in seriesSources) {
+        if (source.episodeKey case final key?) {
+          (sourcesByEpisode[key] ??= []).add(source);
+        }
+      }
       final drawerEpisodes = <WorkspaceDrawerEpisodeModel>[
         for (final ep in episodes)
           WorkspaceDrawerEpisodeModel(
@@ -2580,7 +2583,7 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
                 ? ep.title
                 : (ep.episodeNumber != null ? '第 ${ep.episodeNumber} 集' : '正片'),
             originalFileName: _firstOriginalFileName(
-              seriesSources.where((s) => s.episodeKey == ep.episodeKey),
+              sourcesByEpisode[ep.episodeKey] ?? const [],
             ),
             durationLabel: ep.durationMs > 0
                 ? _formatDurationClock(Duration(milliseconds: ep.durationMs))
@@ -2593,9 +2596,7 @@ final class WorkspaceShellCoordinator extends ChangeNotifier {
                 activeEpKey?.resolvedSeriesId == resolvedId &&
                 activeEpKey?.episodeKey == ep.episodeKey,
             sources: [
-              for (final s in seriesSources.where(
-                (src) => src.episodeKey == ep.episodeKey,
-              ))
+              for (final s in sourcesByEpisode[ep.episodeKey] ?? const <SourceItemRef>[])
                 WorkspaceDrawerSourceOption(
                   sourceKey: s.key,
                   endpointName:

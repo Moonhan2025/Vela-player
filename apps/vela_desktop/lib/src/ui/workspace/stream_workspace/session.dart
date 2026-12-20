@@ -15,7 +15,6 @@ import '../../../media/webview_media_sniffer.dart';
 import '../../../storage/sqlite_library_repository.dart';
 import '../../vela_shell_page.dart';
 import '../stream_discovery_binding.dart';
-import '../stream_local_binding.dart';
 import '../stream_discovery_view.dart';
 import '../stream_rule_binding.dart';
 import '../stream_source_snapshot_binding.dart';
@@ -64,48 +63,32 @@ abstract class StreamSessionState extends State<StreamWorkspace> {
   Completer<void>? workAbort;
   int workGeneration = 0;
 
-  // The shared chapter copyWith preserves thumbnailFile and cannot replace it.
-  void applyChapterFrame(String key, File file) {
-    final model = workModel;
-    if (model == null || !framesReady) return;
-    WorkChapterViewData attach(WorkChapterViewData row) => WorkChapterViewData(
-      chapterKey: row.chapterKey,
-      title: row.title,
-      episodeNumber: row.episodeNumber,
-      catalogComplete: row.catalogComplete,
-      year: row.year,
-      originalTitle: row.originalTitle,
-      seasonNumber: row.seasonNumber,
-      absoluteEpisodeNumber: row.absoluteEpisodeNumber,
-      resumePreferredRuleId: row.resumePreferredRuleId,
-      seasonEpisodeNumber: row.seasonEpisodeNumber,
-      kind: row.kind,
-      durationLabel: row.durationLabel,
-      thumbnailFile: file,
-      progress: row.progress,
-      completed: row.completed,
-      isCurrent: row.isCurrent,
-      preferredSourceId: row.preferredSourceId,
-      preferredRouteId: row.preferredRouteId,
-      sources: row.sources,
-    );
-    setState(() {
-      workModel = model.withSeasons([
-        for (final season in model.seasons)
-          WorkSeasonViewData(
-            seasonKey: season.seasonKey,
-            label: season.label,
-            chapters: [
-              for (final row in season.chapters)
-                row.chapterKey == key ? attach(row) : row,
-            ],
-          ),
-      ]);
+  final _frameRoots = <String, Future<Map<SourceItemKey, SourceItemRef>>>{};
+
+  void clearFrameTargets() => _frameRoots.clear();
+
+  // Resolve paths only for roots with visible local cards. Include original
+  // associations behind merges and splits, then verify the effective root.
+  Future<Map<SourceItemKey, SourceItemRef>> _frameSources(String root) async {
+    final repo = await resolveRepo();
+    if (repo == null) return const {};
+    return repo.readCatalogSnapshot((view) async {
+      final journal = await view.overrides();
+      final engine = IdentityResolutionEngine(journal);
+      final ids = {
+        root,
+        for (final decision in journal)
+          if (decision.revertedAt == null && engine.resolveSeries(decision.toSeriesId) == root)
+            decision.fromSeriesId,
+      };
+      return {
+        for (final id in ids)
+          for (final source in await view.sourceItems(seriesCanonicalId: id))
+            if (source.kind == MediaSourceKind.localFile && engine.resolve(source) == root)
+              source.key: source,
+      };
     });
   }
-
-  void clearFrameTargets() => _targets = null;
-  Future<Map<(String, String), StreamLocalPlaybackTarget>>? _targets;
 
   bool get framesReady =>
       mounted &&
@@ -138,11 +121,13 @@ abstract class StreamSessionState extends State<StreamWorkspace> {
         generation == workGeneration &&
         visible();
     if (!eligible()) return null;
-    final targets = await (_targets ??= widget.localBinding!.playbackTargets(
-      subject.id,
-    ));
+    final link = streamLocalLink(chapter, source);
+    if (link == null) return null;
+    final root = link.episode.resolvedSeriesId;
+    final targets = await _frameRoots.putIfAbsent(root, () => _frameSources(root));
     if (!eligible()) return null;
-    final target = targets[(chapter.chapterKey, source.sourceId)]?.source;
+    final target = targets[link.source];
+    if (target?.episodeKey != link.episode.episodeKey) return null;
     final path = target?.locator;
     if (target?.kind != MediaSourceKind.localFile ||
         path == null ||
@@ -489,39 +474,48 @@ abstract class StreamSessionState extends State<StreamWorkspace> {
     bool clearChallenge = false,
     BangumiSubjectDetail? subjectDetail,
     Map<int, String>? episodeStills,
-  }) => WorkDetailViewModel(
-    workId: model.workId,
-    title: model.title,
-    originalTitle: model.originalTitle,
-    subtitle: model.subtitle,
-    metadata: model.metadata,
-    posterFile: model.posterFile,
-    fallbackThumbnailFile: model.fallbackThumbnailFile,
-    posterUrl: model.posterUrl,
-    gradientPlaceholder: model.gradientPlaceholder,
-    isFavorite: isFavorite ?? model.isFavorite,
-    sourceMode: sourceMode ?? model.sourceMode,
-    seasons: _applyEpisodeStills(model.seasons, episodeStills),
-    selectedSeasonKey: model.selectedSeasonKey,
-    selectedChapterKey: model.selectedChapterKey,
-    initialScrollOffset: model.initialScrollOffset,
-    resume: model.resume,
-    isMovie: model.isMovie,
-    generation: model.generation,
-    isLoading: isLoading ?? model.isLoading,
-    loadingStageLabel: clearLoadingStage
-        ? loadingStageLabel
-        : (loadingStageLabel ?? model.loadingStageLabel),
-    loadingProgress: clearLoadingStage
-        ? loadingProgress
-        : (loadingProgress ?? model.loadingProgress),
-    failureMessage: clearFailureMessage
-        ? failureMessage
-        : (failureMessage ?? model.failureMessage),
-    correction: model.correction,
-    challenge: clearChallenge ? null : (challenge ?? model.challenge),
-    subjectDetail: subjectDetail ?? model.subjectDetail,
-  );
+  }) {
+    final subject = activeSubject;
+    final resolved = subject != null && subjectDetail?.subjectId == subject.id
+        ? resolveStreamSubject(subject, subjectDetail)
+        : null;
+    final title = resolved == null ? model.title : subjectLabel(resolved);
+    return WorkDetailViewModel(
+      workId: model.workId,
+      title: title,
+      originalTitle: resolved == null
+          ? model.originalTitle
+          : (resolved.name == title ? null : resolved.name),
+      subtitle: model.subtitle,
+      metadata: model.metadata,
+      posterFile: model.posterFile,
+      fallbackThumbnailFile: model.fallbackThumbnailFile,
+      posterUrl: model.posterUrl,
+      gradientPlaceholder: model.gradientPlaceholder,
+      isFavorite: isFavorite ?? model.isFavorite,
+      sourceMode: sourceMode ?? model.sourceMode,
+      seasons: _applyEpisodeStills(model.seasons, episodeStills),
+      selectedSeasonKey: model.selectedSeasonKey,
+      selectedChapterKey: model.selectedChapterKey,
+      initialScrollOffset: model.initialScrollOffset,
+      resume: model.resume,
+      isMovie: model.isMovie,
+      generation: model.generation,
+      isLoading: isLoading ?? model.isLoading,
+      loadingStageLabel: clearLoadingStage
+          ? loadingStageLabel
+          : (loadingStageLabel ?? model.loadingStageLabel),
+      loadingProgress: clearLoadingStage
+          ? loadingProgress
+          : (loadingProgress ?? model.loadingProgress),
+      failureMessage: clearFailureMessage
+          ? failureMessage
+          : (failureMessage ?? model.failureMessage),
+      correction: model.correction,
+      challenge: clearChallenge ? null : (challenge ?? model.challenge),
+      subjectDetail: resolved == null ? model.subjectDetail : subjectDetail,
+    );
+  }
 
   // --------------------------------------------------------------------- build
 }

@@ -1,94 +1,7 @@
 part of 'playback_session_runtime.dart';
 
-String _streamRecentSeriesCore(String? raw) {
-  final text = raw?.trim() ?? '';
-  if (text.isEmpty) return '';
-  final claims = MediaTitleSanitizer.parseFilename(text);
-  var working = claims.cleanSeriesTitle.trim().isNotEmpty ? claims.cleanSeriesTitle.trim() : text;
-  working = working.replaceAll(RegExp(r'\b(?:episode|ep)\s*[._-]?\s*\d{1,4}\b', caseSensitive: false), ' ');
-  working = working.replaceAll(RegExp(r'第\s*(?:\d{1,4}|[零〇一二两三四五六七八九十百]+)\s*[话話集回]'), ' ');
-  while (true) {
-    final base = stripStreamSeasonBaseAlias(working);
-    if (base == null || base == working) break;
-    working = base;
-  }
-  return working.replaceAll(RegExp(r'[\s._\-–—·:：()\[\]【】]+'), ' ').trim();
-}
-
-bool _streamRecentHasSeriesCore(RecentWatchEntry entry) {
-  for (final raw in <String?>[entry.bangumiChineseTitle, entry.homeTitle, entry.titleClaims.cleanSeriesTitle, entry.displayTitle]) {
-    if (_streamRecentSeriesCore(raw).isNotEmpty) return true;
-  }
-  return false;
-}
-
-List<String> _streamRecentAliases(RecentWatchEntry entry, Iterable<RecentWatchEntry> sameSeries) {
-  final rawAliases = <String?>[];
-  void addTitle(String? raw) {
-    final trimmed = raw?.trim();
-    if (trimmed == null || trimmed.isEmpty) return;
-    rawAliases.add(trimmed);
-    final clean = MediaTitleSanitizer.parseFilename(trimmed).cleanSeriesTitle.trim();
-    if (clean.isNotEmpty) rawAliases.add(clean);
-  }
-
-  for (final item in <RecentWatchEntry>[entry, ...sameSeries]) {
-    addTitle(item.bangumiChineseTitle);
-    addTitle(item.homeTitle);
-    addTitle(item.titleClaims.cleanSeriesTitle);
-    addTitle(item.displayTitle);
-  }
-  var aliases = expandStreamSearchAliases(rawAliases);
-  if (aliases.isEmpty) {
-    aliases = expandStreamSearchAliases(<String?>[entry.displayTitle, entry.episodeKey]);
-  }
-  return aliases;
-}
-
-int? _streamRecentSeason(RecentWatchEntry entry, Iterable<RecentWatchEntry> sameSeries) {
-  final sources = <RecentWatchEntry>[entry, ...sameSeries];
-  for (final item in sources) {
-    final season = item.titleClaims.seasonNumber;
-    if (season != null && season > 0) return season;
-  }
-  for (final item in sources) {
-    for (final raw in <String?>[item.bangumiChineseTitle, item.homeTitle, item.displayTitle]) {
-      final text = raw?.trim();
-      if (text == null || text.isEmpty) continue;
-      final season = MediaTitleSanitizer.extractSeasonHint(text);
-      if (season != null && season > 0) return season;
-    }
-  }
-  return null;
-}
-
-String _streamRecentSeriesTitle(RecentWatchEntry entry, Iterable<RecentWatchEntry> sameSeries, List<String> aliases) {
-  for (final item in <RecentWatchEntry>[entry, ...sameSeries]) {
-    final chinese = item.bangumiChineseTitle?.trim();
-    if (chinese != null && chinese.isNotEmpty) return chinese;
-    final clean = item.titleClaims.cleanSeriesTitle.trim();
-    if (clean.isNotEmpty) return clean;
-    final home = item.homeTitle.trim();
-    if (home.isNotEmpty) return home;
-  }
-  if (aliases.isNotEmpty) return aliases.first;
-  return entry.episodeKey;
-}
-
-StreamEpisodeKind _streamRecentEpisodeKind(FilenameMediaClaims claims, String title) {
-  if (RegExp(r'总集|回顾|recap', caseSensitive: false).hasMatch(title)) {
-    return StreamEpisodeKind.recap;
-  }
-  if (RegExp(r'\b(?:ova|oad)\b', caseSensitive: false).hasMatch(title) ||
-      RegExp(r'特典|番外').hasMatch(title) ||
-      claims.isSpecialOrExtra) {
-    return StreamEpisodeKind.ova;
-  }
-  if (RegExp(r'剧场版|电影|全片').hasMatch(title) || claims.isMovieHint) {
-    return StreamEpisodeKind.movie;
-  }
-  return StreamEpisodeKind.episode;
-}
+bool _streamRecentHasSeriesCore(RecentWatchEntry entry) =>
+    entry.seriesTitle != null;
 
 /// History may be sparse. Only an authoritative catalogue can supply season ordinals.
 List<StreamPlayChapter> buildStreamRecentChapters(
@@ -121,10 +34,17 @@ List<StreamPlayChapter> buildStreamRecentChapters(
   final detail = subjectDetail?.subjectId == subjectId ? subjectDetail : null;
   final subject = detail == null ? null : BangumiSubjectCandidate(
       id: detail.subjectId, name: detail.name, nameCn: detail.nameCn, aliases: detail.aliases);
-  final storedAliases = _streamRecentAliases(entry, candidates);
-  final aliases = expandStreamSearchAliases(<String?>[...?metadata?.aliases, detail?.nameCn, detail?.name, ...?detail?.aliases, ...storedAliases]);
+  final storedTitles = candidates.map((item) => item.seriesTitle).whereType<String>();
+  final official = [detail?.nameCn, detail?.name].whereType<String>()
+      .map((name) => name.trim()).where((name) => name.isNotEmpty);
+  final aliases = expandStreamSearchAliases([
+    ...official, ...?detail?.aliases, ...?metadata?.aliases,
+    if (official.isEmpty) ...storedTitles,
+  ]);
   final season = (subject == null ? null : streamSubjectSeason(subject)) ??
-      metadata?.season ?? _streamRecentSeason(entry, candidates);
+      metadata?.season ??
+      (official.isEmpty ? storedTitles.map(MediaTitleSanitizer.extractSeasonHint)
+          .whereType<int>().firstOrNull : null);
   final rows = StreamEpisodeCatalog.fromCatalog(catalog, subjectId: subjectId ?? 0, season: season);
   final alignment = rows.alignment;
   final byKey = {
@@ -132,11 +52,8 @@ List<StreamPlayChapter> buildStreamRecentChapters(
       for (final row in rows) streamWorkChapterKey(subjectId, row.externalId): row,
   };
   final year = streamSubjectYear(detail);
-  final metadataTitle = metadata?.title?.trim() ??
-      ((detail?.nameCn.trim().isNotEmpty ?? false) ? detail!.nameCn.trim() : detail?.name.trim());
-  final seriesTitle = metadataTitle != null && metadataTitle.isNotEmpty
-      ? metadataTitle
-      : _streamRecentSeriesTitle(entry, candidates, aliases);
+  final seriesTitle = official.firstOrNull ?? metadata?.title?.trim() ??
+      storedTitles.firstOrNull ?? '';
   final prepared =
       <({LogicalEpisodeKey episode, String title, StreamEpisodeKind kind, int? episodeNumber, RecentWatchEntry candidate})>[];
   final seenEpisodes = <String>{};
@@ -144,10 +61,9 @@ List<StreamPlayChapter> buildStreamRecentChapters(
     final parsed = parseStreamRecentLocator(candidate.locator)!;
     if (!seenEpisodes.add(parsed.episodeKey)) continue;
     final episode = LogicalEpisodeKey(parsed.seriesId, parsed.episodeKey);
-    final title = candidate.displayTitle.trim().isNotEmpty ? candidate.displayTitle.trim() : parsed.episodeKey;
-    final claims = candidate.titleClaims;
-    final kind = _streamRecentEpisodeKind(claims, title);
-    final episodeNumber = kind == StreamEpisodeKind.movie ? null : (candidate.episodeNumber ?? claims.episodeNumber);
+    final title = candidate.episodeTitle.isNotEmpty ? candidate.episodeTitle : parsed.episodeKey;
+    final kind = detail?.isMovie == true ? StreamEpisodeKind.movie : StreamEpisodeKind.episode;
+    final episodeNumber = kind == StreamEpisodeKind.movie ? null : candidate.episodeNumber;
     prepared.add((episode: episode, title: title, kind: kind, episodeNumber: episodeNumber, candidate: candidate));
   }
   final chapters = <StreamPlayChapter>[];
@@ -368,7 +284,7 @@ extension _RecentPlayback on PlaybackSession {
             },
           );
       final subject = lookup?.subject;
-      if (subject == null) return null;
+      if (subject == null || subject.id != subjectId) return null;
       final rawNames = <String?>[subject.nameCn, subject.name, ...subject.aliases];
       final names = expandStreamSearchAliases(rawNames);
       if (names.isEmpty) return null;

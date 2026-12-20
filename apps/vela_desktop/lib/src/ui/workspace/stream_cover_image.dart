@@ -13,7 +13,7 @@ class StreamCoverImage extends StatefulWidget {
     required this.url,
     this.placeholder,
     this.onFailure,
-    this.cacheWidth,
+    this.cacheWidth = 640,
     this.fit = BoxFit.cover,
     this.alignment = Alignment.topCenter,
     this.gaplessPlayback = true,
@@ -113,11 +113,7 @@ class _StreamCoverImageState extends State<StreamCoverImage> {
   }
 
   Widget _errorFallback() =>
-      widget.placeholder ??
-      _CoverSkeleton(
-        borderRadius: widget.borderRadius,
-        staticOnly: true,
-      );
+      widget.placeholder ?? _CoverSkeleton(borderRadius: widget.borderRadius);
 
   @override
   Widget build(BuildContext context) {
@@ -145,7 +141,11 @@ class _StreamCoverImageState extends State<StreamCoverImage> {
     } else {
       content = _CoverSkeleton(borderRadius: widget.borderRadius);
     }
-    if (_instantInitial) return content;
+    if (_instantInitial ||
+        VelaAppearanceScope.of(context).reduceMotion ||
+        (MediaQuery.maybeOf(context)?.disableAnimations ?? false)) {
+      return content;
+    }
     return AnimatedSwitcher(
       duration: const Duration(milliseconds: 180),
       switchInCurve: Curves.easeOut,
@@ -155,87 +155,22 @@ class _StreamCoverImageState extends State<StreamCoverImage> {
   }
 }
 
-class _CoverSkeleton extends StatefulWidget {
-  const _CoverSkeleton({
-    required this.borderRadius,
-    this.staticOnly = false,
-  });
-
+class _CoverSkeleton extends StatelessWidget {
+  const _CoverSkeleton({required this.borderRadius});
   final BorderRadius borderRadius;
-  final bool staticOnly;
 
   @override
-  State<_CoverSkeleton> createState() => _CoverSkeletonState();
-}
-
-class _CoverSkeletonState extends State<_CoverSkeleton>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _controller = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 1400),
-  );
-  bool _animating = false;
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    final reduceMotion =
-        VelaAppearanceScope.of(context).reduceMotion ||
-        (MediaQuery.maybeOf(context)?.disableAnimations ?? false);
-    final shouldAnimate = !widget.staticOnly && !reduceMotion;
-    if (shouldAnimate == _animating) return;
-    _animating = shouldAnimate;
-    if (shouldAnimate) {
-      _controller.repeat(reverse: true);
-    } else {
-      _controller.stop();
-      _controller.value = 0.35;
-    }
-  }
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return AnimatedBuilder(
-      animation: _controller,
-      builder: (context, child) {
-        final t = _animating
-            ? Curves.easeInOut.transform(_controller.value)
-            : 0.35;
-        final start = Color.lerp(
-          const Color(0xFF191C22),
-          const Color(0xFF242A34),
-          t,
-        )!;
-        final end = Color.lerp(
-          const Color(0xFF1F232B),
-          const Color(0xFF2C3440),
-          t,
-        )!;
-        return DecoratedBox(
-          decoration: BoxDecoration(
-            borderRadius: widget.borderRadius,
-            gradient: LinearGradient(
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-              colors: <Color>[start, end],
-            ),
-          ),
-          child: child,
-        );
-      },
-      child: Center(
-        child: Icon(
-          Icons.image_outlined,
-          color: Colors.white24,
-          size: 26,
-        ),
+  Widget build(BuildContext context) => DecoratedBox(
+    decoration: BoxDecoration(
+      borderRadius: borderRadius,
+      gradient: const LinearGradient(
+        begin: Alignment.topLeft,
+        end: Alignment.bottomRight,
+        colors: [Color(0xFF1D2128), Color(0xFF242933)],
       ),
-    );
-  }
+    ),
+    child: const Center(
+      child: Icon(Icons.image_outlined, color: Colors.white24, size: 26),
+    ),
+  );
 }

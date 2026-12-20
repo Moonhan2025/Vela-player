@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:meta/meta.dart';
 
 import '../media/media_display_info.dart';
@@ -354,6 +356,24 @@ String? _cleanToken(String? value) {
 /// Build from one snapshot. Preserve input order within a priority tier.
 /// Supply failed keys for this viewing session only, never persist them.
 final class SourceSelectionPolicy {
+  // A detail load can create many policies from the same read-only root.
+  // Freeze each facts map once inside that load, never across refreshes.
+  static final _snapshotKey = Object();
+
+  static Future<T> withSharedFacts<T>(Future<T> Function() project) =>
+      runZoned(project, zoneValues: {
+        _snapshotKey: Expando<Map<SourceItemKey, SourceItemFacts>>(),
+      });
+
+  static Map<SourceItemKey, SourceItemFacts> _freeze(
+    Map<SourceItemKey, SourceItemFacts> facts,
+  ) {
+    if (facts.isEmpty) return const {};
+    final cache = Zone.current[_snapshotKey] as Expando<Map<SourceItemKey, SourceItemFacts>>?;
+    if (cache == null) return Map.unmodifiable(facts);
+    return cache[facts] ??= Map.unmodifiable(facts);
+  }
+
   SourceSelectionPolicy({
     required this.identity,
     Map<SourceItemKey, SourceItemFacts> facts = const {},
@@ -366,7 +386,7 @@ final class SourceSelectionPolicy {
     StreamAdmissionPolicy? streamAdmission,
     Map<SourceItemKey, StreamIdentity> streamIdentities = const {},
     this.referenceStream,
-  }) : facts = Map.unmodifiable(facts),
+  }) : facts = _freeze(facts),
        disabledEndpoints = Set.unmodifiable(disabledEndpoints),
        failed = Set.unmodifiable(failed),
        streamAdmission = streamAdmission ?? StreamAdmissionPolicy(),

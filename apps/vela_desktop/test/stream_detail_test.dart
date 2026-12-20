@@ -163,6 +163,17 @@ Widget _detailHost(Widget detail, {double height = 860}) => Align(
 );
 
 Future<void> _tapVisible(WidgetTester tester, Finder finder) async {
+  if (finder.evaluate().isEmpty) {
+    final state = tester.state<WorkDetailViewState>(find.byType(WorkDetailView));
+    final controller = state.scrollController;
+    controller.jumpTo(0);
+    await tester.pumpAndSettle();
+    while (finder.evaluate().isEmpty &&
+        controller.offset < controller.position.maxScrollExtent) {
+      controller.jumpTo((controller.offset + 150).clamp(0, controller.position.maxScrollExtent));
+      await tester.pumpAndSettle();
+    }
+  }
   await tester.ensureVisible(finder);
   await tester.pumpAndSettle();
   await tester.tap(finder);
@@ -201,6 +212,8 @@ void main() {
       ])],
     ))))));
     await tester.pump();
+    await tester.drag(find.byKey(const ValueKey('work-detail-scroll')), const Offset(0, -450));
+    await tester.pumpAndSettle();
     final size = tester.getSize(find.byKey(const ValueKey('work-detail-chapter-37')));
     expect(size.aspectRatio, closeTo(16 / 9, .001));
     expect(tester.widget<StreamCoverImage>(
@@ -299,10 +312,10 @@ void main() {
           ),
         );
 
-        expect(find.text('选集'), findsOneWidget);
+        expect(find.text('继续播放 · 05:00', skipOffstage: false), findsOneWidget);
+        await _tapVisible(tester, find.text('选集'));
         expect(find.text('总集篇'), findsWidgets);
         expect(find.text('特典'), findsWidgets);
-        expect(find.text('继续播放 · 05:00'), findsOneWidget);
 
         await _tapVisible(
           tester,
@@ -341,7 +354,7 @@ void main() {
         expect(modes, <WorkSourceMode>[WorkSourceMode.onlineOnly]);
 
         await tester.drag(
-          find.byType(SingleChildScrollView).first,
+          find.byKey(const ValueKey('work-detail-scroll')),
           const Offset(0, -160),
         );
         await tester.pumpAndSettle();
@@ -892,7 +905,7 @@ void main() {
           find.byKey(const ValueKey<String>('work-detail-chapter-ep2')),
         );
         expect(state.selectedChapterKey, 'ep2');
-        await tester.drag(find.byType(SingleChildScrollView).first, const Offset(0, 80));
+        await tester.drag(find.byKey(const ValueKey('work-detail-scroll')), const Offset(0, 80));
         await tester.pumpAndSettle();
 
         failedCompleter.complete(WorkSourceImportOutcome.failed);

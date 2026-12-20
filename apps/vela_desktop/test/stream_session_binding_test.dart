@@ -11,6 +11,7 @@ import 'package:http/testing.dart';
 import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
 import 'package:vela_desktop/src/app/app_settings_store.dart';
+import 'package:vela_desktop/src/app/playback_session.dart' show buildStreamRecentChapters;
 import 'package:vela_desktop/src/app/stream_open_budget.dart';
 import 'package:vela_desktop/src/app/stream_play_request.dart';
 import 'package:vela_desktop/src/app/stream_session_binding.dart';
@@ -33,6 +34,8 @@ import 'package:vela_desktop/src/ui/appearance_tokens_ext.dart';
 import 'package:vela_desktop/src/ui/workspace/stream_rule_binding.dart';
 import 'package:vela_desktop/src/ui/workspace/stream_source_snapshot_binding.dart';
 import 'package:vela_desktop/src/ui/workspace/stream_workspace.dart';
+import 'package:vela_desktop/src/ui/workspace/stream_discovery_binding.dart';
+import 'package:vela_desktop/src/ui/workspace/work_detail_view.dart';
 
 import 'control_center_ui_test.dart'
     show
@@ -774,6 +777,73 @@ final streamFixtures = (
 );
 
 void main() {
+  testWidgets('episode 52 history preserves series and official Hero replaces a stale candidate', (tester) async {
+    const series = '药屋少女的呢喃 第三季';
+    const episode = '最后一册';
+    final entry = await tester.runAsync(() async {
+      final h = await _Harness.start();
+      try {
+        h.server
+          ..searchTitle = series
+          ..episodeName = '第三季 第52集';
+        final chapter = StreamPlayChapter(
+          episode: LogicalEpisodeKey(_seriesId, _chapter1Key),
+          subjectId: 8,
+          query: const StreamEpisodeQuery(
+            aliases: [series], seasonNumber: 3, episodeNumber: 52, episodeTitle: episode,
+          ),
+          displayTitle: episode,
+          seriesTitle: series,
+          seasonNumber: 3,
+          episodeNumber: 52,
+        );
+        final result = await _openWithVideoOutput(h, _intent(
+          rules: [_compileRule(name: 'Alpha Rule', host: 'alpha')],
+          chapters: [chapter],
+        ));
+        expect(result.opened, isTrue);
+        for (final seconds in [10, 22, 36]) {
+          h.elapsedMs = seconds * 1000;
+          h.backend.emitState(_videoState(h.backend.openRequests.last.uri, Duration(seconds: seconds)));
+          await _settle(80);
+          await h.controller.multiSourcePlayback.drainPendingCommits();
+        }
+        await h.controller.closeCurrentMedia();
+        final saved = h.controller.historyStore.entries.singleWhere((e) => e.episodeKey == _chapter1Key);
+        return RecentWatchEntry.fromJson(jsonDecode(jsonEncode(saved.toJson())))!;
+      } finally {
+        await h.close();
+      }
+    });
+    expect(entry!.seriesTitle, series);
+    expect(entry.episodeTitle, episode);
+    expect(entry.episodeNumber, 52);
+    expect(entry.streamSubject(8).nameCn, series);
+    final legacy = RecentWatchEntry.fromJson(entry.toJson()..remove('bangumiChineseTitle'))!;
+    expect(legacy.streamSubject(8).name, '在线番剧');
+    final offline = buildStreamRecentChapters(
+      [legacy], legacy, LogicalEpisodeKey(_seriesId, _chapter1Key),
+    ).single;
+    expect(offline.seriesTitle, isEmpty);
+    expect(offline.query.aliases, isNot(contains(episode)));
+    final detail = BangumiSubjectDetail(subjectId: 8, name: '薬屋のひとりごと 第3期', nameCn: series);
+    for (final subject in [
+      entry.streamSubject(8),
+      legacy.streamSubject(8),
+      const BangumiSubjectCandidate(id: 8, name: episode, nameCn: episode),
+    ]) {
+      final model = await loadStreamWorkDetail(
+        store: BangumiDiscoveryStore(client: HttpBangumiSearchClient(client: _discoveryClient([]))),
+        subject: subject, subjectDetail: detail,
+      );
+      expect(model.title, series);
+      await tester.pumpWidget(MaterialApp(home: WorkDetailView(model: model)));
+      await tester.pump();
+      expect(find.text(series), findsOneWidget);
+      expect(find.text(episode), findsNothing);
+    }
+  });
+
   test(
     'D1 cancelled unconfirmed handoff never mounts or archives the pool',
     () async {

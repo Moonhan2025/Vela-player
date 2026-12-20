@@ -311,21 +311,41 @@ final class StreamResumeBinding {
       );
     }
     final repo = await _repository();
-    var localTargets = const <(String, String), StreamLocalPlaybackTarget>{};
-    final id = subjectId ?? _subjectIdFromWorkId(trimmedWorkId);
-    if (id != null && _localBinding != null &&
-        chapters.any((c) => c.sources.any((s) => s.sourceId.startsWith('ls:')))) {
+    final localTargets = <String, Map<String, StreamLocalLink>>{};
+    final onlineOnly = Set<List<WorkPlaySourceViewData>>.identity();
+    for (final chapter in chapters) {
+      if (onlineOnly.contains(chapter.sources)) continue;
+      var hasLocal = false;
+      for (final source in chapter.sources) {
+        if (!source.sourceId.startsWith('ls:')) continue;
+        hasLocal = true;
+        final link = streamLocalLink(chapter, source);
+        if (link != null) {
+          (localTargets[chapter.chapterKey] ??= {})[source.sourceId] = link;
+        }
+      }
+      if (!hasLocal) onlineOnly.add(chapter.sources);
+    }
+    final progressByEpisode = <(String, String), List<StreamProgress>>{};
+    if (repo != null && chapters.isNotEmpty) {
       try {
-        localTargets = await _localBinding.playbackTargets(id);
+        final rows = await repo.listStreamProgressForWorks({
+          trimmedWorkId,
+          for (final links in localTargets.values)
+            for (final target in links.values) target.episode.resolvedSeriesId,
+        });
+        for (final row in rows) {
+          (progressByEpisode[(row.workId, row.chapterKey)] ??= []).add(row);
+        }
       } catch (_) {
-        // Online progress is independent of local library availability.
+        // Retain legacy progress when the database is unavailable.
       }
     }
     final infos = <_ChapterProjectionInfo>[];
     for (var index = 0; index < chapters.length; index++) {
-      final info = await _projectChapter(
-        repo: repo,
-        localTargets: localTargets,
+      final info = _projectChapter(
+        progressByEpisode: progressByEpisode,
+        localTargets: localTargets[chapters[index].chapterKey] ?? const {},
         workId: trimmedWorkId,
         chapter: chapters[index],
         chapterIndex: index,
@@ -422,7 +442,7 @@ final class StreamResumeBinding {
     if (repo == null) return null;
     final resolvedSubjectId = subjectId ?? _subjectIdFromWorkId(trimmed);
     try {
-      final progresses = await _listWorkProgress(repo, trimmed);
+      final progresses = await repo.listStreamProgressForWorks({trimmed});
       return await _directEntryFromProgresses(
         repo: repo,
         workId: trimmed,
@@ -528,26 +548,6 @@ final class StreamResumeBinding {
     return entries.take(limit).toList(growable: false);
   }
 
-  Future<List<StreamProgress>> _listWorkProgress(
-    SqliteLibraryRepository repo,
-    String workId,
-  ) async {
-    final progresses = <StreamProgress>[];
-    var offset = 0;
-    while (true) {
-      final page = await repo.listStreamProgressForWork(
-        workId,
-        limit: _progressPageSize,
-        offset: offset,
-        continuableOnly: true,
-      );
-      progresses.addAll(page);
-      if (page.length < _progressPageSize) break;
-      offset += page.length;
-    }
-    return progresses;
-  }
-
   Future<SqliteLibraryRepository?> _repository() async {
     try {
       return await _repositoryResolver();
@@ -573,13 +573,24 @@ final class StreamResumeBinding {
         preferredSourceId: null,
       );
 
-  Future<_ChapterProjectionInfo> _projectChapter({
-    required SqliteLibraryRepository? repo,
-    required Map<(String, String), StreamLocalPlaybackTarget> localTargets,
+  _ChapterProjectionInfo _projectChapter({
+    required Map<(String, String), List<StreamProgress>> progressByEpisode,
+    required Map<String, StreamLocalLink> localTargets,
     required String workId,
     required WorkChapterViewData chapter,
     required int chapterIndex,
-  }) async {
+  }) {
+    if (localTargets.isEmpty && !progressByEpisode.containsKey((workId, chapter.chapterKey)) &&
+        !chapter.completed && (chapter.progress ?? 0) <= 0) {
+      return _ChapterProjectionInfo(
+        chapterIndex: chapterIndex,
+        projectedChapter: chapter,
+        preferred: null,
+        state: StreamResumeState.none,
+        originalUnavailable: false,
+        options: const [],
+      );
+    }
     final sourceBindings = <_SourceBinding>[];
     final bySourceKey = <String, _SourceBinding>{};
     final byStreamRuleEndpoint = <String, _SourceBinding>{};
@@ -588,11 +599,11 @@ final class StreamResumeBinding {
               SourceItemAvailability.available &&
           (source.routes.isEmpty ||
               source.routes.any((route) => route.available));
-      StreamLocalPlaybackTarget? target;
+      StreamLocalLink? target;
       SourceItemKey? ruleKey;
       String? ruleEndpoint;
       if (source.sourceId.startsWith('ls:')) {
-        target = localTargets[(chapter.chapterKey, source.sourceId)];
+        target = localTargets[source.sourceId];
       } else {
         final decoded = decodeStreamRuleSourceId(source.sourceId);
         if (decoded != null) {
@@ -603,12 +614,12 @@ final class StreamResumeBinding {
           );
         }
       }
-      final key = target?.source.key ?? ruleKey;
+      final key = target?.source ?? ruleKey;
       final binding = _SourceBinding(
         source: source,
         available: available,
         sourceKey: key,
-        localEpisode: target?.logicalEpisodeKey,
+        localEpisode: target?.episode,
       );
       sourceBindings.add(binding);
       if (key != null) {
@@ -619,18 +630,17 @@ final class StreamResumeBinding {
       }
     }
 
-    final found = <String, StreamProgress>{};
-    if (repo != null) {
-      try {
-        await _collectChapterProgress(
-          repo: repo,
-          workId: workId,
-          chapterKey: chapter.chapterKey,
-          bindings: sourceBindings,
-          found: found,
-        );
-      } catch (_) {}
-    }
+    final episodes = {
+      (workId, chapter.chapterKey),
+      for (final binding in sourceBindings)
+        if (binding.localEpisode case final local?)
+          (local.resolvedSeriesId, local.episodeKey),
+    };
+    final found = <String, StreamProgress>{
+      for (final episode in episodes)
+        for (final progress in progressByEpisode[episode] ?? const <StreamProgress>[])
+          _partitionToken(progress.partition): progress,
+    };
 
     final candidates = <_ResumeCandidate>[];
     var fallbackIndex = 0;
@@ -725,49 +735,6 @@ final class StreamResumeBinding {
       originalUnavailable: originalUnavailable,
       options: options,
     );
-  }
-
-  Future<void> _collectChapterProgress({
-    required SqliteLibraryRepository repo,
-    required String workId,
-    required String chapterKey,
-    required List<_SourceBinding> bindings,
-    required Map<String, StreamProgress> found,
-  }) async {
-    final episodes = <String, LogicalEpisodeKey>{};
-    if (LogicalEpisodeKey.isValid(workId, chapterKey)) {
-      final episode = LogicalEpisodeKey(workId, chapterKey);
-      episodes[_episodeToken(episode)] = episode;
-    }
-    for (final binding in bindings) {
-      final episode = binding.localEpisode;
-      if (episode != null &&
-          LogicalEpisodeKey.isValid(
-            episode.resolvedSeriesId,
-            episode.episodeKey,
-          )) {
-        episodes.putIfAbsent(_episodeToken(episode), () => episode);
-      }
-    }
-
-    for (final episode in episodes.values) {
-      var offset = 0;
-      while (true) {
-        final page = await repo.listStreamProgressForWork(
-          episode.resolvedSeriesId,
-          chapterKey: episode.episodeKey,
-          limit: _progressPageSize,
-          offset: offset,
-          continuableOnly: true,
-        );
-        for (final progress in page) {
-          if (!progress.continuable) continue;
-          found[_partitionToken(progress.partition)] = progress;
-        }
-        if (page.length < _progressPageSize) break;
-        offset += page.length;
-      }
-    }
   }
 
   _ResumeCandidate? _legacyCandidate({
@@ -1097,7 +1064,6 @@ class _SourceBinding {
   final LogicalEpisodeKey? localEpisode;
 }
 
-const int _progressPageSize = 200;
 const int _recentPageSize = 100;
 const int _recentMaxPages = 2;
 
@@ -1133,7 +1099,7 @@ WorkChapterViewData _withCurrent(
   WorkChapterViewData chapter, {
   required bool isCurrent,
 }) =>
-    chapter.copyWith(isCurrent: isCurrent);
+    chapter.isCurrent == isCurrent ? chapter : chapter.copyWith(isCurrent: isCurrent);
 
 WorkPlaySourceViewData? _chapterSource(
   WorkChapterViewData chapter,
@@ -1198,9 +1164,6 @@ int? _parseDurationMs(String? label) {
 
 String _sourceKeyToken(SourceItemKey key) =>
     '${key.endpointId}\u0000${key.providerItemId}';
-
-String _episodeToken(LogicalEpisodeKey episode) =>
-    '${episode.resolvedSeriesId}\u0000${episode.episodeKey}';
 
 String _partitionToken(StreamProgressPartition partition) =>
     '${partition.workId}\u0000${partition.chapterKey}\u0000'

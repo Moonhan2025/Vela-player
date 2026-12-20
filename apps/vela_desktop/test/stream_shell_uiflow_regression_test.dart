@@ -1612,6 +1612,7 @@ void main() {
         final startOver = find.byKey(
           const ValueKey<String>('work-detail-start-over'),
         );
+        await _scrollWorkDetailToNonZero(tester);
         expect(startOver, findsOneWidget);
         h.server.episodeName = '第二季 第2集';
         await _tapVisible(tester, startOver);
@@ -1640,6 +1641,7 @@ void main() {
       try {
         await tester.runAsync(() => _seedStreamFavorite(h));
         await _openWorkDetail(tester, h);
+        await _scrollWorkDetailToNonZero(tester);
         await _tapVisible(
           tester,
           find.byKey(const ValueKey<String>('work-detail-series-guide')),

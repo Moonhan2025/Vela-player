@@ -1,3 +1,4 @@
+import 'dart:collection';
 import 'dart:io';
 
 // ignore: deprecated_member_use
@@ -145,6 +146,13 @@ class WorkChallengeViewData {
   final String message;
 }
 
+// Only lists frozen here are safe to share across all catalogue rows.
+final class _ChapterSources
+    extends UnmodifiableListView<WorkPlaySourceViewData> {
+  _ChapterSources(List<WorkPlaySourceViewData> values)
+    : super(List<WorkPlaySourceViewData>.of(values, growable: false));
+}
+
 @immutable
 class WorkChapterViewData {
   WorkChapterViewData({
@@ -168,7 +176,15 @@ class WorkChapterViewData {
     this.preferredSourceId,
     this.preferredRouteId,
     List<WorkPlaySourceViewData> sources = const <WorkPlaySourceViewData>[],
-  }) : sources = List.unmodifiable(sources);
+  }) : sources = freezeSources(sources);
+
+  static List<WorkPlaySourceViewData> freezeSources(
+    List<WorkPlaySourceViewData> values,
+  ) => values.isEmpty
+      ? const []
+      : values is _ChapterSources
+      ? values
+      : _ChapterSources(values);
 
   final String chapterKey;
   final String title;
@@ -269,7 +285,35 @@ class WorkDetailViewModel {
     this.challenge,
     this.subjectDetail,
   }) : metadata = List.unmodifiable(metadata),
-       seasons = List.unmodifiable(seasons);
+       seasons = List.unmodifiable(seasons) {
+    var count = 0;
+    String? currentKey;
+    for (final season in this.seasons) {
+      _seasons.putIfAbsent(season.seasonKey, () => season);
+      for (final (index, chapter) in season.chapters.indexed) {
+        _locations.putIfAbsent(chapter.chapterKey, () => (season, index));
+        if (chapter.isCurrent) currentKey ??= chapter.chapterKey;
+        if (chapter.kind != WorkChapterKind.main) continue;
+        count++;
+        final number = chapter.episodeNumber;
+        if (number != null) {
+          _mainByNumber.putIfAbsent((season.seasonKey, number), () => chapter);
+        }
+      }
+    }
+    mainEpisodeCount = count;
+    currentChapterKey = currentKey;
+  }
+
+  final _locations = <String, (WorkSeasonViewData, int)>{};
+  final _seasons = <String, WorkSeasonViewData>{};
+  final _mainByNumber = <(String, int), WorkChapterViewData>{};
+  late final int mainEpisodeCount;
+  late final String? currentChapterKey;
+  bool get isSingleMovie => isMovie && mainEpisodeCount <= 1;
+  WorkChapterViewData? mainEpisode(String seasonKey, int number) =>
+      _mainByNumber[(seasonKey, number)];
+  int? chapterIndex(String? key) => _locations[key]?.$2;
 
   final String workId;
   final String title;
@@ -329,31 +373,15 @@ class WorkDetailViewModel {
   Iterable<WorkChapterViewData> get allChapters =>
       seasons.expand((season) => season.chapters);
 
-  WorkSeasonViewData? seasonByKey(String? key) {
-    if (key == null) return null;
-    for (final season in seasons) {
-      if (season.seasonKey == key) return season;
-    }
-    return null;
-  }
+  WorkSeasonViewData? seasonByKey(String? key) => _seasons[key];
 
   WorkChapterViewData? chapterByKey(String? key) {
-    if (key == null) return null;
-    for (final chapter in allChapters) {
-      if (chapter.chapterKey == key) return chapter;
-    }
-    return null;
+    final location = _locations[key];
+    return location == null ? null : location.$1.chapters[location.$2];
   }
 
-  String? seasonKeyOfChapter(String? chapterKey) {
-    if (chapterKey == null) return null;
-    for (final season in seasons) {
-      for (final chapter in season.chapters) {
-        if (chapter.chapterKey == chapterKey) return season.seasonKey;
-      }
-    }
-    return null;
-  }
+  String? seasonKeyOfChapter(String? chapterKey) =>
+      _locations[chapterKey]?.$1.seasonKey;
 }
 
 @immutable
