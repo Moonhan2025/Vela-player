@@ -5,8 +5,6 @@ import 'package:flutter/foundation.dart' show ValueListenable;
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:vela_core/vela_core.dart';
-// ignore: implementation_imports
-import 'package:vela_core/src/library/series_guide.dart';
 
 import '../../../app/stream_session_binding.dart';
 import '../../../media/bangumi_search_client.dart';
