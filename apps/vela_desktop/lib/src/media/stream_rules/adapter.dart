@@ -4,6 +4,7 @@ import 'package:html/parser.dart' as html_parser;
 import 'package:xml/xml.dart';
 
 import 'diagnostics.dart';
+import 'direct_extract.dart';
 import 'dom.dart';
 import 'models.dart';
 import 'safety.dart';
@@ -12,6 +13,7 @@ import 'templates.dart';
 
 final class StreamRuleAdapter {
   const StreamRuleAdapter({
+    this.preferDirectMedia = false,
     this.maxResponseBytes = 2 * 1024 * 1024,
     this.maxXmlDepth = 32,
     this.maxJsonDepth = 32,
@@ -28,6 +30,9 @@ final class StreamRuleAdapter {
   final int maxResponseNodes;
   final int maxItems;
   final int maxChapters;
+  // Raw rule diagnostics must still report missing selectors. Only playback
+  // opts into bypassing them when a validated media URI is available.
+  final bool preferDirectMedia;
   final int maxPlayLines;
   final int maxExtractedText;
 
@@ -728,11 +733,31 @@ final class StreamRuleAdapter {
     return '';
   }
 
+  Uri? directMediaUri(StreamRuleTransportResponse response, {Uri? baseUri}) {
+    final body = response.bodyText;
+    if (response.statusCode < 200 ||
+        response.statusCode >= 300 ||
+        body.length > maxResponseBytes ||
+        utf8.encode(body).length > maxResponseBytes ||
+        _isChallenge(response.headers, body) ||
+        _entityDeclaration.hasMatch(body) ||
+        _systemDoctype.hasMatch(body)) {
+      return null;
+    }
+    return extractDirectMedia(body, response.finalUri ?? baseUri);
+  }
+
   List<StreamRulePlayLine> parsePlayResponse(
     CompiledStreamRule rule,
     StreamRuleTransportResponse response,
   ) {
     final stage = _stage(rule, StreamRuleStageKind.play);
+    final direct = preferDirectMedia
+        ? directMediaUri(response, baseUri: rule.baseUri)
+        : null;
+    if (direct != null && maxPlayLines > 0) {
+      return List.unmodifiable([StreamRulePlayLine(name: '默认', url: direct)]);
+    }
     final document = _parseDocument(stage, response);
     final baseUri = _baseUriFor(rule, response);
     final contexts = _extractContexts(document, stage);

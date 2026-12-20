@@ -184,6 +184,9 @@ LRESULT CALLBACK WebViewSnifferHost::Impl::DispatcherProc(
   }
   if (self != nullptr) {
     switch (message) {
+      case WM_TIMER:
+        if (self->idle_timer && wparam == self->idle_timer) self->DropIdle();
+        return 0;
       case kMsgEnvCreated: {
         std::unique_ptr<EnvPayload> payload(
             reinterpret_cast<EnvPayload*>(lparam));
@@ -248,19 +251,19 @@ LRESULT CALLBACK WebViewSnifferHost::Impl::SessionProc(
         }
         return 0;
       case WM_TIMER:
-        if (wparam == kTimeoutTimerId) {
+        if (wparam == session->TimerId(kTimeoutTimerId)) {
           session->host->OnTimeout(session);
           return 0;
         }
-        if (wparam == kPollTimerId) {
+        if (wparam == session->TimerId(kPollTimerId)) {
           session->host->RunPageScripts(session);
           return 0;
         }
-        if (wparam == kPendingMediaTimerId) {
+        if (wparam == session->TimerId(kPendingMediaTimerId)) {
           session->host->OnPendingMediaTimeout(session);
           return 0;
         }
-        if (wparam == kCookieTimerId) {
+        if (wparam == session->TimerId(kCookieTimerId)) {
           session->host->OnCookieFetchTimeout(session);
           return 0;
         }
@@ -279,6 +282,7 @@ LRESULT CALLBACK WebViewSnifferHost::Impl::SessionProc(
 void WebViewSnifferHost::Impl::Shutdown() {
   if (shut_down) return;
   shut_down = true;
+  DropIdle();
   std::vector<std::string> ids;
   for (const auto& entry : sessions) ids.push_back(entry.first);
   for (const auto& id : ids) CleanupSession(id);
@@ -321,7 +325,7 @@ WebViewSnifferHost::Impl::Session* WebViewSnifferHost::Impl::FindSession(
 void WebViewSnifferHost::Impl::CancelPendingMedia(Session* session) {
   if (session == nullptr) return;
   if (session->pending_media_timer_active && session->hwnd != nullptr) {
-    KillTimer(session->hwnd, kPendingMediaTimerId);
+    KillTimer(session->hwnd, session->TimerId(kPendingMediaTimerId));
   }
   session->pending_media_timer_active = false;
   session->pending_media_active = false;
@@ -330,15 +334,15 @@ void WebViewSnifferHost::Impl::CancelPendingMedia(Session* session) {
 void WebViewSnifferHost::Impl::KillTimers(Session* session) {
   if (session == nullptr || session->hwnd == nullptr) return;
   if (session->timeout_timer_active) {
-    KillTimer(session->hwnd, kTimeoutTimerId);
+    KillTimer(session->hwnd, session->TimerId(kTimeoutTimerId));
     session->timeout_timer_active = false;
   }
   if (session->poll_timer_active) {
-    KillTimer(session->hwnd, kPollTimerId);
+    KillTimer(session->hwnd, session->TimerId(kPollTimerId));
     session->poll_timer_active = false;
   }
   if (session->cookie_timer_active) {
-    KillTimer(session->hwnd, kCookieTimerId);
+    KillTimer(session->hwnd, session->TimerId(kCookieTimerId));
     session->cookie_timer_active = false;
   }
   CancelPendingMedia(session);
@@ -349,7 +353,7 @@ void WebViewSnifferHost::Impl::EmitChallengeWindowClosedAndComplete(
   if (session == nullptr || session->completing) return;
   flutter::EncodableMap event;
   event[flutter::EncodableValue("sessionId")] =
-      flutter::EncodableValue(session->id);
+      flutter::EncodableValue(session->caller_id);
   EmitEvent("challengeWindowClosed", std::move(event));
   RequestCompletion(session, ErrorMap("challenge_window_closed"));
 }
@@ -366,7 +370,7 @@ void WebViewSnifferHost::Impl::OnChallengeWindowClosed(Session* session) {
     session->challenge_required_emitted = false;
     if (session->hwnd != nullptr) {
       ShowWindow(session->hwnd, SW_HIDE);
-      if (SetTimer(session->hwnd, kTimeoutTimerId, kChallengeResumeTimeoutMs,
+      if (SetTimer(session->hwnd, session->TimerId(kTimeoutTimerId), kChallengeResumeTimeoutMs,
                    nullptr) != 0) {
         session->timeout_timer_active = true;
       }
@@ -522,6 +526,14 @@ void WebViewSnifferHost::Impl::StartController(Session* session) {
     RequestCompletion(session, ErrorMap("environment_failed"));
     return;
   }
+  if (idle_controller) {
+    ResumeIdle(session);
+    return;
+  }
+  // A cancelled asynchronous creation must finish and close before starting
+  // another one. Its completion will wake the current session.
+  if (!creating_id.empty()) return;
+  creating_id = session->id;
   const std::shared_ptr<UiPost> post = ui;
   const std::string session_id = session->id;
   auto handler = Microsoft::WRL::Callback<
@@ -540,6 +552,7 @@ void WebViewSnifferHost::Impl::StartController(Session* session) {
   const HRESULT hr = shared_environment->CreateCoreWebView2Controller(
       session->hwnd, handler.Get());
   if (FAILED(hr)) {
+    creating_id.clear();
     RequestCompletion(session, ErrorMap("controller_failed"));
   }
 }
@@ -557,9 +570,7 @@ void WebViewSnifferHost::Impl::ApplySettings(Session* session) {
 
   ComPtr<ICoreWebView2Settings2> settings2;
   if (SUCCEEDED(settings.As(&settings2)) && settings2) {
-    if (!session->user_agent.empty()) {
-      settings2->put_UserAgent(session->user_agent.c_str());
-    }
+    settings2->put_UserAgent(session->user_agent.c_str());
     LPWSTR ua = nullptr;
     if (SUCCEEDED(settings2->get_UserAgent(&ua)) && ua != nullptr) {
       session->effective_user_agent = ua;
@@ -570,9 +581,12 @@ void WebViewSnifferHost::Impl::ApplySettings(Session* session) {
 
 void WebViewSnifferHost::Impl::OnControllerCreated(
     std::unique_ptr<ControllerPayload> payload) {
+  const bool created = creating_id == payload->session_id;
+  if (created) creating_id.clear();
   Session* session = FindSession(payload->session_id);
   if (session == nullptr || session->completing) {
     if (payload->controller) payload->controller->Close();
+    if (created && !sessions.empty()) StartController(sessions.begin()->second.get());
     return;
   }
   if (FAILED(payload->hr) || !payload->controller) {
@@ -594,10 +608,10 @@ void WebViewSnifferHost::Impl::OnControllerCreated(
   const std::string session_id = session->id;
   auto requested_handler = Microsoft::WRL::Callback<
       ICoreWebView2WebResourceRequestedEventHandler>(
-      [this, session_id](ICoreWebView2* sender,
+      [this, post = ui, session_id](ICoreWebView2* sender,
                          ICoreWebView2WebResourceRequestedEventArgs* args)
           -> HRESULT {
-        OnWebResourceRequested(session_id, sender, args);
+        if (post->alive) OnWebResourceRequested(session_id, sender, args);
         return S_OK;
       });
   if (SUCCEEDED(session->webview->add_WebResourceRequested(
@@ -609,10 +623,10 @@ void WebViewSnifferHost::Impl::OnControllerCreated(
 
   auto navigation_handler = Microsoft::WRL::Callback<
       ICoreWebView2NavigationCompletedEventHandler>(
-      [this, session_id](
+      [this, post = ui, session_id](
           ICoreWebView2* sender,
           ICoreWebView2NavigationCompletedEventArgs* args) -> HRESULT {
-        OnNavigationCompleted(session_id, sender, args);
+        if (post->alive) OnNavigationCompleted(session_id, sender, args);
         return S_OK;
       });
   if (SUCCEEDED(session->webview->add_NavigationCompleted(
@@ -623,11 +637,11 @@ void WebViewSnifferHost::Impl::OnControllerCreated(
   if (session->webview2) {
     auto response_handler = Microsoft::WRL::Callback<
         ICoreWebView2WebResourceResponseReceivedEventHandler>(
-        [this, session_id](
+        [this, post = ui, session_id](
             ICoreWebView2* sender,
             ICoreWebView2WebResourceResponseReceivedEventArgs* args)
             -> HRESULT {
-          OnWebResourceResponseReceived(session_id, sender, args);
+          if (post->alive) OnWebResourceResponseReceived(session_id, sender, args);
           return S_OK;
         });
     if (SUCCEEDED(session->webview2->add_WebResourceResponseReceived(
@@ -658,7 +672,9 @@ void WebViewSnifferHost::Impl::OnControllerCreated(
   }
 
   PlanBLog(L"webview sniffer navigate session=%s", Utf8ToWide(session_id).c_str());
-  session->webview->Navigate(session->target_url.c_str());
+  if (FAILED(session->webview->Navigate(session->target_url.c_str()))) {
+    RequestCompletion(session, ErrorMap("navigation_failed"));
+  }
 }
 
 void WebViewSnifferHost::Impl::EnsurePollTimer(Session* session) {
@@ -666,7 +682,7 @@ void WebViewSnifferHost::Impl::EnsurePollTimer(Session* session) {
       session->poll_timer_active) {
     return;
   }
-  if (SetTimer(session->hwnd, kPollTimerId, kPollIntervalMs, nullptr) != 0) {
+  if (SetTimer(session->hwnd, session->TimerId(kPollTimerId), kPollIntervalMs, nullptr) != 0) {
     session->poll_timer_active = true;
   }
 }
@@ -703,12 +719,88 @@ void WebViewSnifferHost::Impl::MaybeEmitChallenge(Session* session) {
                                : session->target_url;
   flutter::EncodableMap event;
   event[flutter::EncodableValue("sessionId")] =
-      flutter::EncodableValue(session->id);
+      flutter::EncodableValue(session->caller_id);
   event[flutter::EncodableValue("url")] =
       flutter::EncodableValue(WideToUtf8(url));
   PlanBLog(L"webview sniffer challenge session=%s",
            Utf8ToWide(session->id).c_str());
   EmitEvent("challengeRequired", std::move(event));
+}
+
+WebViewSnifferHost::Impl::Session* WebViewSnifferHost::Impl::FindCaller(
+    const std::string& caller_id) const {
+  if (sessions.empty()) return nullptr;
+  auto* active = sessions.begin()->second.get();
+  return active->caller_id == caller_id ? active : nullptr;
+}
+
+void WebViewSnifferHost::Impl::DropIdle() {
+  if (idle_timer) KillTimer(dispatcher, idle_timer);
+  idle_timer = 0;
+  if (blank_pending) blank_view->remove_NavigationCompleted(blank_token);
+  blank_pending = false;
+  blank_view.Reset();
+  if (idle_controller) idle_controller->Close();
+  idle_controller.Reset();
+  if (idle_hwnd) DestroyWindow(idle_hwnd);
+  idle_hwnd = nullptr;
+}
+
+bool WebViewSnifferHost::Impl::Park(Session* session) {
+  if (shut_down || !session->controller || !session->webview ||
+      !session->hwnd || idle_controller) return false;
+  auto* view = session->webview.Get();
+  view->Stop();
+  session->controller->put_IsVisible(FALSE);
+  ShowWindow(session->hwnd, SW_HIDE);
+  SetWindowLongPtrW(session->hwnd, GWLP_USERDATA, 0);
+  // Do not attach a new session's resource listeners to the old document.
+  auto handler = Microsoft::WRL::Callback<ICoreWebView2NavigationCompletedEventHandler>(
+      [post = ui, this, epoch = generation](ICoreWebView2* sender,
+          ICoreWebView2NavigationCompletedEventArgs* args) -> HRESULT {
+        if (!post->alive || !blank_pending || sender != blank_view.Get() ||
+            epoch != parked_generation) return S_OK;
+        BOOL ok = FALSE;
+        LPWSTR url = nullptr;
+        args->get_IsSuccess(&ok);
+        sender->get_Source(&url);
+        const bool blank = ok && url && std::wcscmp(url, L"about:blank") == 0;
+        CoTaskMemFree(url);
+        if (!blank) return S_OK;
+        blank_pending = false;
+        sender->remove_NavigationCompleted(blank_token);
+        blank_view.Reset();
+        if (!sessions.empty()) ResumeIdle(sessions.begin()->second.get());
+        return S_OK;
+      });
+  if (FAILED(view->add_NavigationCompleted(handler.Get(), &blank_token))) return false;
+  blank_view = view;
+  blank_pending = true;
+  parked_generation = generation;
+  if (FAILED(view->Navigate(L"about:blank"))) {
+    DropIdle();
+    return false;
+  }
+  idle_hwnd = std::exchange(session->hwnd, nullptr);
+  idle_controller = std::move(session->controller);
+  // KillTimer does not remove already posted WM_TIMER messages.
+  idle_timer = SetTimer(dispatcher, static_cast<UINT_PTR>(generation),
+                        kWarmIdleMs, nullptr);
+  if (!idle_timer) DropIdle();
+  return true;
+}
+
+void WebViewSnifferHost::Impl::ResumeIdle(Session* session) {
+  if (session->completing || !idle_controller) return;
+  if (idle_timer) KillTimer(dispatcher, idle_timer);
+  idle_timer = 0;
+  if (blank_pending) return;
+  auto payload = std::make_unique<ControllerPayload>();
+  payload->session_id = session->id;
+  payload->controller = std::move(idle_controller);
+  payload->hr = S_OK;
+  idle_hwnd = nullptr;
+  OnControllerCreated(std::move(payload));
 }
 
 void WebViewSnifferHost::Impl::CleanupSession(const std::string& id) {
@@ -718,11 +810,10 @@ void WebViewSnifferHost::Impl::CleanupSession(const std::string& id) {
   sessions.erase(it);
   Session* raw = session.get();
   KillTimers(raw);
-  if (raw->pending_result) {
-    auto pending = std::move(raw->pending_result);
-    pending->Success(flutter::EncodableValue(ErrorMap("cancelled")));
-  }
+  auto pending = std::move(raw->pending_result);
   if (raw->webview) {
+    raw->webview->RemoveWebResourceRequestedFilter(
+        L"*", COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
     if (raw->has_token_requested) {
       raw->webview->remove_WebResourceRequested(raw->token_requested);
       raw->has_token_requested = false;
@@ -740,7 +831,11 @@ void WebViewSnifferHost::Impl::CleanupSession(const std::string& id) {
     raw->webview4->remove_DownloadStarting(raw->token_download);
     raw->has_token_download = false;
   }
-  if (raw->controller) {
+  if (idle_controller && raw->hwnd == idle_hwnd) {
+    // Cancellation while waiting for the blank navigation.
+    raw->hwnd = nullptr;
+    DropIdle();
+  } else if (!Park(raw) && raw->controller) {
     raw->controller->Close();
   }
   raw->controller.Reset();
@@ -752,6 +847,7 @@ void WebViewSnifferHost::Impl::CleanupSession(const std::string& id) {
     DestroyWindow(raw->hwnd);
     raw->hwnd = nullptr;
   }
+  if (pending) pending->Success(flutter::EncodableValue(ErrorMap("cancelled")));
 }
 
 void WebViewSnifferHost::Impl::Sniff(
@@ -782,7 +878,14 @@ void WebViewSnifferHost::Impl::Sniff(
     return;
   }
 
-  CleanupSession(session_id);
+  if (!sessions.empty()) {
+    auto* current = sessions.begin()->second.get();
+    if (!current->completing) {
+      result->Success(flutter::EncodableValue(ErrorMap("busy")));
+      return;
+    }
+    CleanupSession(current->id);
+  }
 
   std::wstring referer;
   std::wstring user_agent;
@@ -802,7 +905,9 @@ void WebViewSnifferHost::Impl::Sniff(
 
   auto session = std::make_unique<Session>();
   session->host = this;
-  session->id = session_id;
+  session->caller_id = session_id;
+  session->id = std::to_string(++generation);
+  session->timer_base = static_cast<UINT_PTR>(generation) * 8;
   session->target_url = url_utf8;
   session->visited_iframe_urls.insert(url_utf8);
   session->referer = referer;
@@ -811,15 +916,19 @@ void WebViewSnifferHost::Impl::Sniff(
   session->capture_html = ReadBoolArg(args, "captureHtml", false);
   session->interactive_challenge_allowed =
       ReadBoolArg(args, "interactiveChallengeAllowed", true);
-  if (!CreateSessionWindow(session.get())) {
+  if (idle_controller) {
+    session->hwnd = idle_hwnd;
+    SetWindowLongPtrW(idle_hwnd, GWLP_USERDATA,
+                      reinterpret_cast<LONG_PTR>(session.get()));
+  } else if (!CreateSessionWindow(session.get())) {
     result->Success(flutter::EncodableValue(ErrorMap("environment_failed")));
     return;
   }
   Session* raw = session.get();
   raw->pending_result = std::move(result);
-  sessions[session_id] = std::move(session);
+  sessions[raw->id] = std::move(session);
   if (raw->hwnd != nullptr) {
-    if (SetTimer(raw->hwnd, kTimeoutTimerId,
+    if (SetTimer(raw->hwnd, raw->TimerId(kTimeoutTimerId),
                  static_cast<UINT>(initial_timeout_ms), nullptr) != 0) {
       raw->timeout_timer_active = true;
     }
@@ -830,7 +939,7 @@ void WebViewSnifferHost::Impl::Sniff(
 bool WebViewSnifferHost::Impl::ShowChallenge(
     const flutter::EncodableMap& args) {
   const std::string session_id = ReadStringArg(args, "sessionId");
-  Session* session = FindSession(session_id);
+  Session* session = FindCaller(session_id);
   if (session == nullptr || session->completing ||
       session->hwnd == nullptr) {
     return false;
@@ -853,7 +962,7 @@ bool WebViewSnifferHost::Impl::ShowChallenge(
     session->blocked_static_resource = false;
     if (session->webview) session->webview->Reload();
   }
-  if (SetTimer(session->hwnd, kTimeoutTimerId,
+  if (SetTimer(session->hwnd, session->TimerId(kTimeoutTimerId),
                static_cast<UINT>(session->full_timeout_ms), nullptr) != 0) {
     session->timeout_timer_active = true;
   }
@@ -863,7 +972,7 @@ bool WebViewSnifferHost::Impl::ShowChallenge(
 bool WebViewSnifferHost::Impl::HideChallenge(
     const flutter::EncodableMap& args) {
   const std::string session_id = ReadStringArg(args, "sessionId");
-  Session* session = FindSession(session_id);
+  Session* session = FindCaller(session_id);
   if (session == nullptr) return false;
   if (session->hwnd != nullptr) ShowWindow(session->hwnd, SW_HIDE);
   session->challenge_window_visible = false;
@@ -872,7 +981,7 @@ bool WebViewSnifferHost::Impl::HideChallenge(
 
 bool WebViewSnifferHost::Impl::Cancel(const flutter::EncodableMap& args) {
   const std::string session_id = ReadStringArg(args, "sessionId");
-  Session* session = FindSession(session_id);
+  Session* session = FindCaller(session_id);
   if (session == nullptr) return true;
   if (!session->completing) {
     RequestCompletion(session, ErrorMap("cancelled"));

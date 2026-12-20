@@ -19,11 +19,9 @@ class LibmpvPlanBPlayerBackend
         DisplayHdrStateProvider,
         SubtitleAvoidanceControl {
   LibmpvPlanBPlayerBackend({
-    required this.surfaceHost,
-    this.mpvLogFile = '',
+    required this.surfaceHost, this.mpvLogFile = '',
     this._telemetryInterval = const Duration(milliseconds: 500),
   });
-
   @override
   final NativeVideoSurfaceHost surfaceHost;
 
@@ -43,14 +41,12 @@ class LibmpvPlanBPlayerBackend
   ///
   /// mpv separates path-list values with `;` on Windows because `:` appears
   /// in drive letters; POSIX hosts keep the default `:`.
-  static String subFilePaths({required bool isWindows}) =>
-      isWindows ? 'Subs;Subtitles;字幕' : 'Subs:Subtitles:字幕';
+  static String subFilePaths({required bool isWindows}) => isWindows ? 'Subs;Subtitles;字幕' : 'Subs:Subtitles:字幕';
 
   /// Probes each option before setting it so builds lacking experimental
   /// libmpv options skip cleanly without emitting `mpv` error logs.
   static Future<Map<String, String>> applyOptionalOptions({
-    required Map<String, String> options,
-    required Future<bool> Function(String name) supportsOption,
+    required Map<String, String> options, required Future<bool> Function(String name) supportsOption,
     required Future<void> Function(String name, String value) applyOption,
   }) async {
     final applied = <String, String>{};
@@ -66,20 +62,14 @@ class LibmpvPlanBPlayerBackend
     }
     return Map<String, String>.unmodifiable(applied);
   }
-
   final Duration _telemetryInterval;
-  final StreamController<PlaybackState> _stateController =
-      StreamController<PlaybackState>.broadcast();
-  final StreamController<PlaybackTelemetry> _telemetryController =
-      StreamController<PlaybackTelemetry>.broadcast();
-  final StreamController<BackendLogEntry> _logController =
-      StreamController<BackendLogEntry>.broadcast();
+  final StreamController<PlaybackState> _stateController = StreamController<PlaybackState>.broadcast();
+  final StreamController<PlaybackTelemetry> _telemetryController = StreamController<PlaybackTelemetry>.broadcast();
+  final StreamController<BackendLogEntry> _logController = StreamController<BackendLogEntry>.broadcast();
   final StreamController<DisplayHdrState> _displayHdrStateController =
       StreamController<DisplayHdrState>.broadcast();
   final Map<String, bool> _supportedSubtitleOptions = <String, bool>{};
-
-  final List<StreamSubscription<dynamic>> _subscriptions =
-      <StreamSubscription<dynamic>>[];
+  final List<StreamSubscription<dynamic>> _subscriptions = <StreamSubscription<dynamic>>[];
 
   mk.Player? _player;
   final _auth = PlaybackAuthSession();
@@ -101,67 +91,37 @@ class LibmpvPlanBPlayerBackend
   bool _eofCompleted = false;
   _SanitizedLogMirror? _logMirror;
 
-  Map<String, String> get appliedSubtitleGuardOptions =>
-      _appliedSubtitleGuardOptions;
+  Map<String, String> get appliedSubtitleGuardOptions => _appliedSubtitleGuardOptions;
 
   mk.NativePlayer get _native {
     final player = _player;
-    if (player == null) {
-      throw StateError('LibmpvPlanBPlayerBackend has not been initialized.');
-    }
+    if (player == null) throw StateError('LibmpvPlanBPlayerBackend has not been initialized.');
     return player.platform as mk.NativePlayer;
   }
+  @override PlaybackState get currentState => _state;
+  @override Stream<PlaybackState> get stateStream => _stateController.stream;
+  @override Stream<PlaybackTelemetry> get telemetryStream => _telemetryController.stream;
+  @override Stream<BackendLogEntry> get logStream => _logController.stream;
+  @override DisplayHdrState get displayHdrState => _displayHdrState;
+  @override Stream<DisplayHdrState> get displayHdrStateStream => _displayHdrStateController.stream;
 
-  @override
-  PlaybackState get currentState => _state;
-
-  @override
-  Stream<PlaybackState> get stateStream => _stateController.stream;
-
-  @override
-  Stream<PlaybackTelemetry> get telemetryStream => _telemetryController.stream;
-
-  @override
-  Stream<BackendLogEntry> get logStream => _logController.stream;
-
-  @override
-  DisplayHdrState get displayHdrState => _displayHdrState;
-
-  @override
-  Stream<DisplayHdrState> get displayHdrStateStream =>
-      _displayHdrStateController.stream;
-
-  @override
-  Future<void> initialize(PlayerBackendConfig config) async {
-    if (_disposed) {
-      throw StateError('Cannot initialize a disposed PlayerBackend.');
-    }
+  @override Future<void> initialize(PlayerBackendConfig config) async {
+    if (_disposed) throw StateError('Cannot initialize a disposed PlayerBackend.');
     if (_initialized) return;
     _vo = config.vo;
-
     mk.MediaKit.ensureInitialized(libmpv: config.libmpvPath);
-
     final wid = await surfaceHost.acquireNativeHandle();
-    if (surfaceHost.mode == VideoSurfaceMode.nativeWindowHost &&
-        (wid == null || wid == 0)) {
+    if (surfaceHost.mode == VideoSurfaceMode.nativeWindowHost && (wid == null || wid == 0)) {
       throw StateError('Plan B NativeVideoSurfaceHost returned wid=0.');
     }
-
-    final player = mk.Player(
-      configuration: mk.PlayerConfiguration(
-        vo: config.vo,
-        osc: false,
-        libass: true,
-        pitch: false,
-        logLevel: _mapLogLevel(config.logLevel),
-      ),
-    );
+    final player = mk.Player(configuration: mk.PlayerConfiguration(
+        vo: config.vo, osc: false, libass: true, pitch: false, logLevel: _mapLogLevel(config.logLevel),
+    ));
     _player = player;
-
     _attachStreamListeners(player);
-
     await player.handle;
     _native.onLoadHooks.add(_auth.onLoad);
+    _native.onLoadHooks.add(_applyNetworkOptions);
     _subtitles = SecureExternalSubtitleLoader();
     if (wid != null && wid > 0) {
       await _native.setProperty('wid', '$wid');
@@ -192,10 +152,7 @@ class LibmpvPlanBPlayerBackend
     _appliedSubtitleGuardOptions = await applyOptionalOptions(
       options: vramSafeSubtitleOptions,
       supportsOption: (name) async {
-        if (supportedProps.contains(name) ||
-            supportedProps.contains('options/$name')) {
-          return true;
-        }
+        if (supportedProps.contains(name) || supportedProps.contains('options/$name')) return true;
         final optType = await _readProp('option-info/$name/type');
         return optType.isNotEmpty;
       },
@@ -208,24 +165,19 @@ class LibmpvPlanBPlayerBackend
       'sub-file-paths',
       subFilePaths(isWindows: Platform.isWindows),
     );
-
     if (mpvLogFile.trim().isNotEmpty) {
       final mirror = _SanitizedLogMirror(_normalizePath(mpvLogFile));
       if (await mirror.start()) _logMirror = mirror;
     }
-
     // The first VO created at media load drops libass subtitle compositions on
     // Plan B (vo=gpu-next into a foreign wid). Pre-create it in idle and rebuild
     // once so playback starts on a healthy video output.
     await _hardenInitialVideoOutput();
-    await bindTargetPeak(config, (property, listener) =>
-        _native.observeProperty(property, listener));
-
+    await bindTargetPeak(config, (property, listener) => _native.observeProperty(property, listener));
     _initialized = true;
     _supportedSubtitleOptions.clear();
     for (final property in [
-      'aid',
-      'sid',
+      'aid', 'sid',
       'current-tracks/audio/id',
       'current-tracks/sub/id',
     ]) {
@@ -236,9 +188,7 @@ class LibmpvPlanBPlayerBackend
     });
     await _native.observeProperty('speed', (value) async {
       final rate = double.tryParse(value);
-      if (!_disposed && rate != null && rate != _state.rate) {
-        _emitState(_state.copyWith(rate: rate));
-      }
+      if (!_disposed && rate != null && rate != _state.rate) _emitState(_state.copyWith(rate: rate));
     });
     await _native.observeProperty('eof-reached', (value) async {
       if (_disposed) return;
@@ -251,7 +201,6 @@ class LibmpvPlanBPlayerBackend
     });
     _emitState(_state.copyWith(status: PlaybackStatus.idle));
   }
-
   @override
   void setTelemetryObserved(bool observed) {
     if (_disposed || observed == _observed) return;
@@ -272,115 +221,77 @@ class LibmpvPlanBPlayerBackend
   }
 
   void _attachStreamListeners(mk.Player player) {
-    _subscriptions.add(
-      player.stream.playing.listen((playing) {
-        if (_disposed || !_trackMediaReady) return;
-        if (!playing && player.state.completed) {
-          _publishNaturalEof();
-          return;
-        }
-        if (playing) _eofCompleted = false;
-        final status = _state.currentUri == null
-            ? PlaybackStatus.idle
-            : (playing ? PlaybackStatus.playing : PlaybackStatus.paused);
+    _subscriptions.add(player.stream.playing.listen((playing) {
+      if (_disposed || !_trackMediaReady) return;
+      if (!playing && player.state.completed) {
+        _publishNaturalEof();
+        return;
+      }
+      if (playing) _eofCompleted = false;
+      final status = _state.currentUri == null ? PlaybackStatus.idle
+          : (playing ? PlaybackStatus.playing : PlaybackStatus.paused);
+      _emitState(_state.copyWith(status: status));
+    }));
+    _subscriptions.add(player.stream.buffering.listen((buffering) {
+      if (_disposed || !_trackMediaReady || _state.currentUri == null) return;
+      if (_eofCompleted && player.state.completed) {
+        if (!buffering) _publishNaturalEof();
+        return;
+      }
+      if (!buffering && player.state.completed) {
+        _publishNaturalEof();
+        return;
+      }
+      if (buffering) {
+        _emitState(_state.copyWith(status: PlaybackStatus.buffering));
+      } else {
+        final status = player.state.playing ? PlaybackStatus.playing : PlaybackStatus.paused;
         _emitState(_state.copyWith(status: status));
-      }),
-    );
-
-    _subscriptions.add(
-      player.stream.buffering.listen((buffering) {
-        if (_disposed || !_trackMediaReady || _state.currentUri == null) return;
-        if (_eofCompleted && player.state.completed) {
-          if (!buffering) _publishNaturalEof();
-          return;
-        }
-        if (!buffering && player.state.completed) {
-          _publishNaturalEof();
-          return;
-        }
-        if (buffering) {
-          _emitState(_state.copyWith(status: PlaybackStatus.buffering));
-        } else {
-          final status = player.state.playing
-              ? PlaybackStatus.playing
-              : PlaybackStatus.paused;
-          _emitState(_state.copyWith(status: status));
-        }
-      }),
-    );
-
-    _subscriptions.add(
-      player.stream.completed.listen((completed) {
-        if (_disposed || !_trackMediaReady) return;
-        if (!completed) {
-          _eofCompleted = false;
-          return;
-        }
-        if (player.state.completed) _publishNaturalEof();
-      }),
-    );
-
-    _subscriptions.add(
-      player.stream.position.listen((position) {
-        if (_disposed || !_trackMediaReady) return;
-        _emitState(_state.copyWith(position: position));
-      }),
-    );
-
-    _subscriptions.add(
-      player.stream.duration.listen((duration) {
-        if (_disposed) return;
-        _emitState(_state.copyWith(duration: duration));
-      }),
-    );
-
-    _subscriptions.add(
-      player.stream.buffer.listen((buffered) {
-        if (_disposed) return;
-        _emitState(_state.copyWith(buffered: buffered));
-      }),
-    );
-
-    _subscriptions.add(
-      player.stream.volume.listen((volume) {
-        if (_disposed) return;
-        _emitState(
-          _state.copyWith(
-            volume: volume,
-            isMuted: _explicitlyMuted || volume <= 0.001,
-          ),
-        );
-      }),
-    );
-
-    _subscriptions.add(
-      player.stream.tracks.listen((_) => unawaited(_refreshTracks())),
-    );
-
-    _subscriptions.add(
-      player.stream.track.listen((_) => unawaited(_refreshTracks())),
-    );
-
-    _subscriptions.add(
-      player.stream.log.listen((log) {
-        if (_disposed) return;
-        final safe = _auth.log(log.prefix, log.text);
-        if (safe == null) return;
-        final sanitized = _sanitizeLogEntry(safe.prefix, safe.message);
-        if (sanitized == null) return;
-        final entry = BackendLogEntry(
-          level: _parseLogLevel(log.level),
-          prefix: sanitized.prefix,
-          message: sanitized.message,
-          timestamp: DateTime.now(),
-        );
-        _logMirror?.add(_formatMirrorLine(entry));
-        if (!_logController.isClosed) {
-          _logController.add(entry);
-        }
-      }),
-    );
-
+      }
+    }));
+    _subscriptions.add(player.stream.completed.listen((completed) {
+      if (_disposed || !_trackMediaReady) return;
+      if (!completed) {
+        _eofCompleted = false;
+        return;
+      }
+      if (player.state.completed) _publishNaturalEof();
+    }));
+    _subscriptions.add(player.stream.position.listen((position) {
+      if (_disposed || !_trackMediaReady) return;
+      _emitState(_state.copyWith(position: position));
+    }));
+    _subscriptions.add(player.stream.duration.listen((duration) {
+      if (_disposed) return;
+      _emitState(_state.copyWith(duration: duration));
+    }));
+    _subscriptions.add(player.stream.buffer.listen((buffered) {
+      if (_disposed) return;
+      _emitState(_state.copyWith(buffered: buffered));
+    }));
+    _subscriptions.add(player.stream.volume.listen((volume) {
+      if (_disposed) return;
+      _emitState(
+        _state.copyWith(
+          volume: volume, isMuted: _explicitlyMuted || volume <= 0.001,
+        ),
+      );
+    }));
+    _subscriptions.add(player.stream.tracks.listen((_) => unawaited(_refreshTracks())));
+    _subscriptions.add(player.stream.track.listen((_) => unawaited(_refreshTracks())));
+    _subscriptions.add(player.stream.log.listen((log) {
+      if (_disposed) return;
+      final safe = _auth.log(log.prefix, log.text);
+      if (safe == null) return;
+      final sanitized = _sanitizeLogEntry(safe.prefix, safe.message);
+      if (sanitized == null) return;
+      final entry = BackendLogEntry(
+        level: _parseLogLevel(log.level), prefix: sanitized.prefix, message: sanitized.message,
+        timestamp: DateTime.now(),
+      );
+      _logMirror?.add(_formatMirrorLine(entry));
+      if (!_logController.isClosed) _logController.add(entry);
+    }));
     // media_kit derives stream.error from unscoped logs including optional
     // decoders. Only a structured terminal event can fail a media open.
   }
@@ -390,19 +301,13 @@ class LibmpvPlanBPlayerBackend
     final revision = ++_trackReadRevision;
     final generation = _trackMediaGeneration;
     final player = _ensureReady();
-    bool isCurrent() => !_disposed &&
-        _trackMediaReady &&
-        revision == _trackReadRevision &&
+    bool isCurrent() => !_disposed && _trackMediaReady && revision == _trackReadRevision &&
         generation == _trackMediaGeneration;
     final tracks = await readSelectedTracks(
-      player.state.tracks,
-      videoId: player.state.track.video.id,
-      readProperty: getEngineProperty,
+      player.state.tracks, videoId: player.state.track.video.id, readProperty: getEngineProperty,
       isCurrent: isCurrent,
     );
-    if (tracks != null && isCurrent()) {
-      _emitState(_state.copyWith(tracks: tracks));
-    }
+    if (tracks != null && isCurrent()) _emitState(_state.copyWith(tracks: tracks));
   }
 
   @visibleForTesting
@@ -419,7 +324,6 @@ class LibmpvPlanBPlayerBackend
       // current-tracks redirects to the selected entry in mpv's track-list.
       return (await readProperty('current-tracks/$type/id'))?.trim();
     }
-
     final ids = await Future.wait([readId('aid', 'audio'), readId('sid', 'sub')]);
     if (!isCurrent()) return null;
     final [audioId, subtitleId] = ids;
@@ -427,39 +331,49 @@ class LibmpvPlanBPlayerBackend
       for (final v in tracks.video)
         if (v.id != 'auto' && v.id != 'no')
           TrackInfo(
-            id: v.id,
-            type: TrackType.video,
-            title: v.title,
-            language: v.language,
-            codec: v.codec,
-            isDefault: v.isDefault ?? false,
-            isSelected: v.id == videoId,
+            id: v.id, type: TrackType.video, title: v.title, language: v.language, codec: v.codec,
+            isDefault: v.isDefault ?? false, isSelected: v.id == videoId,
           ),
       for (final a in tracks.audio)
         if (a.id != 'auto' && a.id != 'no')
           TrackInfo(
-            id: a.id,
-            type: TrackType.audio,
-            title: a.title,
-            language: a.language,
-            codec: a.codec,
-            isDefault: a.isDefault ?? false,
-            isSelected: a.id == audioId,
-            isExternal: a.uri,
+            id: a.id, type: TrackType.audio, title: a.title, language: a.language, codec: a.codec,
+            isDefault: a.isDefault ?? false, isSelected: a.id == audioId, isExternal: a.uri,
           ),
       for (final s in tracks.subtitle)
         if (s.id != 'auto' && s.id != 'no')
           TrackInfo(
-            id: s.id,
-            type: TrackType.subtitle,
-            title: s.title,
-            language: s.language,
-            codec: s.codec,
-            isDefault: s.isDefault ?? false,
-            isSelected: s.id == subtitleId,
-            isExternal: s.uri || s.data,
+            id: s.id, type: TrackType.subtitle, title: s.title, language: s.language, codec: s.codec,
+            isDefault: s.isDefault ?? false, isSelected: s.id == subtitleId, isExternal: s.uri || s.data,
           ),
     ];
+  }
+
+  static Map<String, String> networkOptions(String? uri) {
+    if (uri == null || !RegExp(r'^https?://',caseSensitive: false).hasMatch(uri) ||
+        (Uri.tryParse(uri)?.host.isEmpty ?? true)) {
+      return const {};
+    }
+    return const {
+      'file-local-options/cache': 'yes',
+      'file-local-options/demuxer-max-bytes': '33554432',
+      'file-local-options/demuxer-readahead-secs': '4',
+      'file-local-options/network-timeout': '8',
+    };
+  }
+
+  // mpv restores file-local options on unload, including failed opens.
+  Future<void> _applyNetworkOptions() async {
+    final options = networkOptions(_state.currentUri);
+    if (options.isEmpty) return;
+    if (await _readProp('path') != _state.currentUri) return;
+    for (final option in options.entries) {
+      try {
+        await _native.setProperty(option.key, option.value);
+      } catch (_) {
+        // Optional tuning must never reject a playable stream.
+      }
+    }
   }
 
   VoidCallback? _cancelOpening;
@@ -485,9 +399,7 @@ class LibmpvPlanBPlayerBackend
     void finish([String? failure]) {
       if (!result.isCompleted) result.complete(failure);
     }
-
     void cancel() => finish();
-
     _cancelOpening = cancel;
     void drain(Pointer<Void> _) {
       while (!result.isCompleted) {
@@ -515,7 +427,6 @@ class LibmpvPlanBPlayerBackend
         }
       }
     }
-
     final wake = NativeCallable<Void Function(Pointer<Void>)>.listener(drain);
     final params = player.stream.videoParams.listen((value) {
       video = (value.w ?? 0) > 0;
@@ -541,8 +452,7 @@ class LibmpvPlanBPlayerBackend
     }
   }
 
-  @override
-  Future<void> open(MediaOpenRequest request) async {
+  @override Future<void> open(MediaOpenRequest request) async {
     cancelPendingOpen();
     PlaybackAuthSession.evictIncoming(request.uri);
     final player = _ensureReady();
@@ -586,30 +496,18 @@ class LibmpvPlanBPlayerBackend
 
   Future<void> _open(mk.Player player, MediaOpenRequest request, String uri,
       int generation, bool Function() current) async {
-    _emitState(
-      PlaybackState(
-        status: PlaybackStatus.opening,
-        currentUri: uri,
-        position: request.startPosition,
-        duration: Duration.zero,
-        buffered: Duration.zero,
-        rate: _state.rate,
-        volume: _state.volume,
-        isMuted: _state.isMuted,
-        tracks: const <TrackInfo>[],
-      ),
-    );
-
+    _emitState(PlaybackState(
+        status: PlaybackStatus.opening, currentUri: uri, position: request.startPosition,
+        duration: Duration.zero, buffered: Duration.zero, rate: _state.rate, volume: _state.volume,
+        isMuted: _state.isMuted, tracks: const <TrackInfo>[],
+    ));
     // A manual numeric selection can otherwise outlive a file with a similar
     // track list. Each new file starts with mpv selection before series memory.
     await _native.setProperty('aid', 'auto');
     await _native.setProperty('sid', 'auto');
     if (_disposed || generation != _trackMediaGeneration) return;
     await _auth.load(
-      native: _native,
-      request: request,
-      uri: uri,
-      current: current,
+      native: _native, request: request, uri: uri, current: current,
       open: (media) => _load(player, media, request.autoPlay),
     );
     if (_disposed || generation != _trackMediaGeneration) return;
@@ -618,9 +516,7 @@ class LibmpvPlanBPlayerBackend
     _trackMediaReady = true;
     _emitState(_state.copyWith(position: player.state.position));
     await _refreshTracks();
-
     if (_disposed || generation != _trackMediaGeneration) return;
-
     for (final subPath in request.externalSubtitles) {
       if (subPath.trim().isNotEmpty && !subPath.contains('://')) {
         try {
@@ -631,29 +527,22 @@ class LibmpvPlanBPlayerBackend
         if (_disposed || generation != _trackMediaGeneration) return;
       }
     }
-
-    _emitState(
-      _state.copyWith(
+    _emitState(_state.copyWith(
         status: request.autoPlay ? PlaybackStatus.playing : PlaybackStatus.paused,
-      ),
-    );
+    ));
     await pollTelemetry();
   }
 
   Future<bool> loadExternalSubtitle({
-    required int generation,
-    required SubtitleFetchDescriptor descriptor,
-    required SubtitleIdentity? Function() current,
-    required Uri uri,
-    required Map<String, String> headers,
+    required int generation, required SubtitleFetchDescriptor descriptor,
+    required SubtitleIdentity? Function() current, required Uri uri, required Map<String, String> headers,
   }) async {
     final loader = _subtitles;
     if (!_trackMediaReady || _disposed || loader == null) return false;
     final media = _trackMediaGeneration;
     return loader.load(
       generation: generation, descriptor: descriptor, uri: uri, headers: headers,
-      current: () => !_disposed && _trackMediaReady && media == _trackMediaGeneration
-          ? current() : null,
+      current: () => !_disposed && _trackMediaReady && media == _trackMediaGeneration ? current() : null,
       mount: (path) async {
         // NativePlayer.command silently logs negative mpv return codes.
         final before = await _readProp('track-list/count');
@@ -663,9 +552,7 @@ class LibmpvPlanBPlayerBackend
           throw StateError('Stale subtitle');
         }
         await sendEngineCommand(['sub-add', path, 'auto']);
-        if (before == await _readProp('track-list/count')) {
-          throw StateError('Subtitle unavailable');
-        }
+        if (before == await _readProp('track-list/count')) throw StateError('Subtitle unavailable');
       },
     );
   }
@@ -755,27 +642,22 @@ class LibmpvPlanBPlayerBackend
     }
   }
 
-  static String _normalizePath(String input) =>
-      input.trim().replaceAll('\\', '/');
+  static String _normalizePath(String input) => input.trim().replaceAll('\\', '/');
 
-  @override
-  Future<void> play() async {
+  @override Future<void> play() async {
     await _ensureReady().play();
   }
 
-  @override
-  Future<void> pause() async {
+  @override Future<void> pause() async {
     await _ensureReady().pause();
   }
 
-  @override
-  Future<void> togglePlayPause() async {
+  @override Future<void> togglePlayPause() async {
     if (!_state.hasMedia) return;
     await _ensureReady().playOrPause();
   }
 
-  @override
-  Future<void> seek(Duration position, {bool exact = false}) async {
+  @override Future<void> seek(Duration position, {bool exact = false}) async {
     final player = _ensureReady();
     _eofCompleted = false;
     final clamped = position < Duration.zero ? Duration.zero : position;
@@ -791,20 +673,15 @@ class LibmpvPlanBPlayerBackend
     }
   }
 
-  @override
-  Future<void> setRate(double rate) async {
+  @override Future<void> setRate(double rate) async {
     await _ensureReady().setRate(rate);
   }
 
-  @override
-  Future<void> setVolume(double volume) async {
-    if (volume.isFinite) {
-      await setEngineProperty('volume', volume.clamp(0.0, _volumeMax).toString());
-    }
+  @override Future<void> setVolume(double volume) async {
+    if (volume.isFinite) await setEngineProperty('volume', volume.clamp(0.0, _volumeMax).toString());
   }
 
-  @override
-  Future<void> setMuted(bool muted) async {
+  @override Future<void> setMuted(bool muted) async {
     await _native.setProperty('mute', muted ? 'yes' : 'no');
     if (!_disposed) _publishMute(muted);
   }
@@ -812,13 +689,10 @@ class LibmpvPlanBPlayerBackend
   void _publishMute(bool muted) {
     _explicitlyMuted = muted;
     final effectiveMute = muted || _state.volume <= 0.001;
-    if (_state.isMuted != effectiveMute) {
-      _emitState(_state.copyWith(isMuted: effectiveMute));
-    }
+    if (_state.isMuted != effectiveMute) _emitState(_state.copyWith(isMuted: effectiveMute));
   }
 
-  @override
-  Future<void> selectTrack(TrackType type, String trackId) async {
+  @override Future<void> selectTrack(TrackType type, String trackId) async {
     final player = _ensureReady();
     switch (type) {
       case TrackType.video:
@@ -827,9 +701,7 @@ class LibmpvPlanBPlayerBackend
         } else if (trackId == 'auto') {
           await player.setVideoTrack(mk.VideoTrack.auto());
         } else {
-          final match = player.state.tracks.video
-              .where((t) => t.id == trackId)
-              .firstOrNull;
+          final match = player.state.tracks.video.where((t) => t.id == trackId).firstOrNull;
           await player.setVideoTrack(match ?? mk.VideoTrack(trackId, null, null));
         }
       case TrackType.audio:
@@ -838,9 +710,7 @@ class LibmpvPlanBPlayerBackend
         } else if (trackId == 'auto') {
           await player.setAudioTrack(mk.AudioTrack.auto());
         } else {
-          final match = player.state.tracks.audio
-              .where((t) => t.id == trackId)
-              .firstOrNull;
+          final match = player.state.tracks.audio.where((t) => t.id == trackId).firstOrNull;
           await player.setAudioTrack(match ?? mk.AudioTrack(trackId, null, null));
         }
       case TrackType.subtitle:
@@ -849,22 +719,15 @@ class LibmpvPlanBPlayerBackend
         } else if (trackId == 'auto') {
           await player.setSubtitleTrack(mk.SubtitleTrack.auto());
         } else if (trackId.startsWith('uri:')) {
-          await player.setSubtitleTrack(
-            mk.SubtitleTrack.uri(trackId.substring(4)),
-          );
+          await player.setSubtitleTrack(mk.SubtitleTrack.uri(trackId.substring(4)));
         } else {
-          final match = player.state.tracks.subtitle
-              .where((t) => t.id == trackId)
-              .firstOrNull;
-          await player.setSubtitleTrack(
-            match ?? mk.SubtitleTrack(trackId, null, null),
-          );
+          final match = player.state.tracks.subtitle.where((t) => t.id == trackId).firstOrNull;
+          await player.setSubtitleTrack(match ?? mk.SubtitleTrack(trackId, null, null));
         }
     }
   }
 
-  @override
-  Future<void> stop() async {
+  @override Future<void> stop() async {
     if (!_initialized || _disposed) return;
     cancelPendingOpen();
     _trackMediaGeneration++;
@@ -878,14 +741,9 @@ class LibmpvPlanBPlayerBackend
         await _auth.reset(_native);
       }
     });
-    _emitState(
-      PlaybackState(
-        status: PlaybackStatus.idle,
-        rate: _state.rate,
-        volume: _state.volume,
-        isMuted: _state.isMuted,
-      ),
-    );
+    _emitState(PlaybackState(
+        status: PlaybackStatus.idle, rate: _state.rate, volume: _state.volume, isMuted: _state.isMuted,
+    ));
   }
 
   Future<void> setHwdec(String value, {bool waitForDecoder = false}) async {
@@ -895,20 +753,16 @@ class LibmpvPlanBPlayerBackend
       throw StateError('libmpv did not apply hwdec=$value');
     }
     if (!waitForDecoder || _disposed || !currentState.hasMedia) return;
-
     // mpv refreshes playback after changing hwdec. Let that seek drain old
     // frames before the caller activates the AnimeJaNai filter.
     var waiting = true;
     Future<void> waitForDecoderRestart() async {
       while (waiting && !_disposed && mediaGeneration == _trackMediaGeneration) {
         final decoder = await getEngineProperty('hwdec-current');
-        if (decoder == value && await getEngineProperty('seeking') == 'no') {
-          return;
-        }
+        if (decoder == value && await getEngineProperty('seeking') == 'no') return;
         await Future<void>.delayed(const Duration(milliseconds: 15));
       }
     }
-
     await waitForDecoderRestart().timeout(
       const Duration(milliseconds: 250),
       onTimeout: () {
@@ -924,18 +778,11 @@ class LibmpvPlanBPlayerBackend
   }
 
   Future<void> setPreferredTrackLanguages(PlaybackPreferences preferences) async {
-    await setEngineProperty(
-      'alang',
-      preferences.preferredAudioLanguages.join(','),
-    );
-    await setEngineProperty(
-      'slang',
-      preferences.preferredSubtitleLanguages.join(','),
-    );
+    await setEngineProperty('alang', preferences.preferredAudioLanguages.join(','));
+    await setEngineProperty('slang', preferences.preferredSubtitleLanguages.join(','));
   }
 
-  @override
-  Future<void> setEngineProperty(String name, String value) async {
+  @override Future<void> setEngineProperty(String name, String value) async {
     if (_disposed) return;
     await writeMpvProperty(name, value);
     if (_disposed || !_requiresPropertyReadback(name)) return;
@@ -944,24 +791,18 @@ class LibmpvPlanBPlayerBackend
     if (_disposed) return;
     final number = double.tryParse(value);
     final appliedNumber = double.tryParse(actual ?? '');
-    final sameNumber = number != null && appliedNumber != null &&
-        (number - appliedNumber).abs() < 0.00001;
-    if (actual != value && !sameNumber) {
-      throw StateError('mpv did not apply $name.');
-    }
-    if (name == 'volume-max' && appliedNumber != null &&
-        appliedNumber.isFinite && appliedNumber > 0) {
+    final sameNumber = number != null && appliedNumber != null && (number - appliedNumber).abs() < 0.00001;
+    if (actual != value && !sameNumber) throw StateError('mpv did not apply $name.');
+    if (name == 'volume-max' && appliedNumber != null && appliedNumber.isFinite && appliedNumber > 0) {
       _volumeMax = appliedNumber;
     }
   }
 
   @protected
-  Future<void> writeMpvProperty(String name, String value) =>
-      _native.setProperty(name, value);
+  Future<void> writeMpvProperty(String name, String value) => _native.setProperty(name, value);
 
   static bool _requiresPropertyReadback(String name) =>
-      MpvPostProcessConfig.baselinePropertyNames.contains(name) ||
-      const {
+      MpvPostProcessConfig.baselinePropertyNames.contains(name) || const {
         'secondary-sid', 'sub-scale', 'sub-pos', 'sub-fonts-dir',
         'sub-margin-y', 'sub-margin-y-offset',
         'secondary-sub-margin-y', 'secondary-sub-margin-y-offset',
@@ -979,9 +820,7 @@ class LibmpvPlanBPlayerBackend
     } catch (_) {
       supported = false;
     }
-    if (!_disposed) {
-      _supportedSubtitleOptions[optionName] = supported;
-    }
+    if (!_disposed) _supportedSubtitleOptions[optionName] = supported;
     return supported;
   }
 
@@ -995,39 +834,27 @@ class LibmpvPlanBPlayerBackend
     if (asDouble != null && asDouble.isFinite) return asDouble.round();
     return null;
   }
-
-  @override
-  Future<bool> supportsSubtitleMarginOffset() =>
-      _probeOptionSupported('sub-margin-y-offset');
-
-  @override
-  Future<int?> readSubtitleMarginY({required bool secondary}) =>
-      _readOptionalIntMarginProperty(
+  @override Future<bool> supportsSubtitleMarginOffset() => _probeOptionSupported('sub-margin-y-offset');
+  @override Future<int?> readSubtitleMarginY({required bool secondary}) => _readOptionalIntMarginProperty(
         secondary ? 'secondary-sub-margin-y' : 'sub-margin-y',
         probeOption: secondary,
       );
-
   @override
   Future<void> writeSubtitleMarginY({
-    required bool secondary,
-    required int value,
+    required bool secondary, required int value,
   }) => _writeOptionalIntMarginProperty(
     secondary ? 'secondary-sub-margin-y' : 'sub-margin-y',
     value,
     probeOption: secondary,
   );
-
   @override
-  Future<int?> readSubtitleMarginYOffset({required bool secondary}) =>
-      _readOptionalIntMarginProperty(
+  Future<int?> readSubtitleMarginYOffset({required bool secondary}) => _readOptionalIntMarginProperty(
         secondary ? 'secondary-sub-margin-y-offset' : 'sub-margin-y-offset',
         probeOption: true,
       );
-
   @override
   Future<void> writeSubtitleMarginYOffset({
-    required bool secondary,
-    required int value,
+    required bool secondary, required int value,
   }) => _writeOptionalIntMarginProperty(
     secondary ? 'secondary-sub-margin-y-offset' : 'sub-margin-y-offset',
     value,
@@ -1039,9 +866,7 @@ class LibmpvPlanBPlayerBackend
     required bool probeOption,
   }) async {
     if (_disposed) return null;
-    if (probeOption && !await _probeOptionSupported(prop)) {
-      return null;
-    }
+    if (probeOption && !await _probeOptionSupported(prop)) return null;
     try {
       return _parseIntProperty(await getEngineProperty(prop));
     } catch (_) {
@@ -1055,14 +880,10 @@ class LibmpvPlanBPlayerBackend
     required bool probeOption,
   }) async {
     if (_disposed) return;
-    if (probeOption && !await _probeOptionSupported(prop)) {
-      return;
-    }
+    if (probeOption && !await _probeOptionSupported(prop)) return;
     await setEngineProperty(prop, '$value');
   }
-
-  @override
-  Future<String?> readActiveSubtitleText({required bool secondary}) async {
+  @override Future<String?> readActiveSubtitleText({required bool secondary}) async {
     if (_disposed) return null;
     final prop = secondary ? 'secondary-sub-text' : 'sub-text';
     try {
@@ -1071,9 +892,7 @@ class LibmpvPlanBPlayerBackend
       return null;
     }
   }
-
-  @override
-  Future<String?> getEngineProperty(String name) async {
+  @override Future<String?> getEngineProperty(String name) async {
     if (_disposed || !_initialized) return null;
     if (name == 'audio-device-list') {
       // media_kit already observes this node property as structured data.
@@ -1096,12 +915,10 @@ class LibmpvPlanBPlayerBackend
     }
   }
 
-  @override
-  Future<void> sendEngineCommand(List<String> command) async {
+  @override Future<void> sendEngineCommand(List<String> command) async {
     if (_disposed) return;
     final native = _native;
-    if (command.length == 4 && command[0] == 'change-list' &&
-        command[1] == 'glsl-shaders' &&
+    if (command.length == 4 && command[0] == 'change-list' && command[1] == 'glsl-shaders' &&
         const {'append', 'remove'}.contains(command[2])) {
       final previous = await native.getProperty('glsl-shaders');
       await native.command(command);
@@ -1115,36 +932,24 @@ class LibmpvPlanBPlayerBackend
   }
 
   /// Polls live `libmpv` properties into [telemetryStream].
-  @override
-  Future<PlaybackTelemetry?> pollTelemetry() async {
+  @override Future<PlaybackTelemetry?> pollTelemetry() async {
     if (_disposed || !_initialized || _polling) return null;
     _polling = true;
     try {
       final [vo, currentVo, gpuApi, hwdec, hwdecCurrent, vf, videoSync,
-        interp, fpsRaw, dropsRaw, decDropsRaw, wRaw, hRaw] =
-          await Future.wait(const [
+        interp, fpsRaw, dropsRaw, decDropsRaw, wRaw, hRaw] = await Future.wait(const [
             'vo', 'current-vo', 'gpu-api', 'hwdec', 'hwdec-current', 'vf',
             'video-sync', 'interpolation', 'estimated-vf-fps', 'frame-drop-count',
             'decoder-frame-drop-count', 'video-out-params/w', 'video-out-params/h',
           ].map(_readProp));
       final telemetry = PlaybackTelemetry(
-        vo: vo,
-        currentVo: currentVo,
-        gpuApi: gpuApi,
-        hwdec: hwdec,
-        hwdecCurrent: hwdecCurrent,
-        vf: vf,
-        videoSync: videoSync,
-        interpolation: interp == 'yes' || interp == 'true',
-        estimatedVfFps: double.tryParse(fpsRaw),
-        frameDropCount: int.tryParse(dropsRaw) ?? 0,
-        decoderFrameDropCount: int.tryParse(decDropsRaw) ?? 0,
-        outputWidth: int.tryParse(wRaw) ?? 0,
+        vo: vo, currentVo: currentVo, gpuApi: gpuApi, hwdec: hwdec, hwdecCurrent: hwdecCurrent, vf: vf,
+        videoSync: videoSync, interpolation: interp == 'yes' || interp == 'true',
+        estimatedVfFps: double.tryParse(fpsRaw), frameDropCount: int.tryParse(dropsRaw) ?? 0,
+        decoderFrameDropCount: int.tryParse(decDropsRaw) ?? 0, outputWidth: int.tryParse(wRaw) ?? 0,
         outputHeight: int.tryParse(hRaw) ?? 0,
       );
-      if (!_telemetryController.isClosed) {
-        _telemetryController.add(telemetry);
-      }
+      if (!_telemetryController.isClosed) _telemetryController.add(telemetry);
       return telemetry;
     } finally {
       _polling = false;
@@ -1154,11 +959,7 @@ class LibmpvPlanBPlayerBackend
   Future<Set<String>> _readSupportedProperties() async {
     final raw = await _readProp('property-list');
     if (raw.trim().isEmpty) return const <String>{};
-    return raw
-        .split(',')
-        .map((e) => e.trim())
-        .where((e) => e.isNotEmpty)
-        .toSet();
+    return raw.split(',').map((e) => e.trim()).where((e) => e.isNotEmpty).toSet();
   }
 
   Future<String> _readProp(String key) async {
@@ -1170,78 +971,54 @@ class LibmpvPlanBPlayerBackend
   }
 
   mk.Player _ensureReady() {
-    if (_disposed) {
-      throw StateError('LibmpvPlanBPlayerBackend is disposed.');
-    }
+    if (_disposed) throw StateError('LibmpvPlanBPlayerBackend is disposed.');
     final player = _player;
-    if (player == null || !_initialized) {
-      throw StateError('LibmpvPlanBPlayerBackend is not initialized.');
-    }
+    if (player == null || !_initialized) throw StateError('LibmpvPlanBPlayerBackend is not initialized.');
     return player;
   }
 
   void _publishNaturalEof() {
     if (_disposed || !_trackMediaReady) return;
     final current = _state;
-    if (current.currentUri == null ||
-        current.status == PlaybackStatus.idle ||
-        current.status == PlaybackStatus.error ||
-        current.status == PlaybackStatus.opening ||
+    if (current.currentUri == null || current.status == PlaybackStatus.idle ||
+        current.status == PlaybackStatus.error || current.status == PlaybackStatus.opening ||
         (current.errorMessage?.trim().isNotEmpty ?? false)) {
       return;
     }
     final playerState = _player?.state;
-    final duration = current.duration > Duration.zero
-        ? current.duration
+    final duration = current.duration > Duration.zero ? current.duration
         : (playerState?.duration ?? Duration.zero);
     final playerPosition = playerState?.position ?? Duration.zero;
-    final position = playerPosition > current.position
-        ? playerPosition
-        : current.position;
+    final position = playerPosition > current.position ? playerPosition : current.position;
     if (_eofCompleted && current.status == PlaybackStatus.completed) {
       if (position != current.position || duration != current.duration) {
-        _emitState(
-          current.copyWith(position: position, duration: duration),
-        );
+        _emitState(current.copyWith(position: position, duration: duration));
       }
       return;
     }
     _eofCompleted = true;
-    _emitState(
-      current.copyWith(
-        status: PlaybackStatus.completed,
-        position: position,
-        duration: duration,
-      ),
-    );
+    _emitState(current.copyWith(
+        status: PlaybackStatus.completed, position: position, duration: duration,
+    ));
   }
 
   void _emitState(PlaybackState next) {
     final changed = _state.isPlaying != next.isPlaying;
     _state = next;
     if (changed) _syncTelemetryTimer();
-    if (!_stateController.isClosed) {
-      _stateController.add(next);
-    }
+    if (!_stateController.isClosed) _stateController.add(next);
   }
 
-  static bool reportsLostCudaContext(BackendLogEntry entry) =>
-      entry.level.index >= BackendLogLevel.error.index &&
+  static bool reportsLostCudaContext(BackendLogEntry entry) => entry.level.index >= BackendLogLevel.error.index &&
       PlaybackAuthSession.isCudaContextLoss(entry.prefix, entry.message);
 
   static final RegExp _logUrlPattern = RegExp(
     r'''(?:https?|wss?|ftp)://[^\s"'<>]+''',
     caseSensitive: false,
   );
-  static final RegExp _logQueryPattern = RegExp(
-    r'''[^\s"'<>]+\?[^\s"'<>]+''',
-  );
-  static final RegExp _logLongPathTokenPattern = RegExp(
-    r'''/[A-Za-z0-9_-]{24,}(?=[/\s"'<>]|$)''',
-  );
-  static final RegExp _logOpaqueTokenPattern = RegExp(
-    r'\b[A-Za-z0-9_-]{32,}\b',
-  );
+  static final RegExp _logQueryPattern = RegExp(r'''[^\s"'<>]+\?[^\s"'<>]+''');
+  static final RegExp _logLongPathTokenPattern = RegExp(r'''/[A-Za-z0-9_-]{24,}(?=[/\s"'<>]|$)''');
+  static final RegExp _logOpaqueTokenPattern = RegExp(r'\b[A-Za-z0-9_-]{32,}\b');
   static final RegExp _credentialLogPattern = RegExp(
     r'http-header-fields|proxy-authorization|authorization|x-emby-token|'
     r'x-mediabrowser-token|cookie|set-cookie|\b(?:basic|bearer)\s+|'
@@ -1255,19 +1032,14 @@ class LibmpvPlanBPlayerBackend
     String prefix,
     String message,
   ) {
-    if (_credentialLogPattern.hasMatch(prefix) ||
-        _credentialLogPattern.hasMatch(message)) {
-      return null;
-    }
+    if (_credentialLogPattern.hasMatch(prefix) || _credentialLogPattern.hasMatch(message)) return null;
     final safePrefix = _redactLogText(prefix);
     var safeMessage = _redactLogText(message);
-    if (_credentialLogPattern.hasMatch(safePrefix) ||
-        _credentialLogPattern.hasMatch(safeMessage)) {
+    if (_credentialLogPattern.hasMatch(safePrefix) || _credentialLogPattern.hasMatch(safeMessage)) {
       return null;
     }
     if (safeMessage.length > _maxMirrorMessageLength) {
-      safeMessage =
-          '${safeMessage.substring(0, _maxMirrorMessageLength)}...[truncated]';
+      safeMessage = '${safeMessage.substring(0, _maxMirrorMessageLength)}...[truncated]';
     }
     return (prefix: safePrefix, message: safeMessage);
   }
@@ -1309,9 +1081,7 @@ class LibmpvPlanBPlayerBackend
       _ => BackendLogLevel.info,
     };
   }
-
-  @override
-  Future<void> dispose() => _dispose(releaseSurfaceHost: true);
+  @override Future<void> dispose() => _dispose(releaseSurfaceHost: true);
 
   /// Keeps the window channel alive for a close request after mpv shuts down.
   Future<void> disposeKeepingSurfaceHost() => _dispose(releaseSurfaceHost: false);
@@ -1325,7 +1095,6 @@ class LibmpvPlanBPlayerBackend
       await sub.cancel();
     }
     _subscriptions.clear();
-
     final player = _player;
     if (player != null) {
       try {
@@ -1356,7 +1125,6 @@ final class _SanitizedLogMirror {
 
   static const int _maxPendingLines = 128;
   static const int _maxBytes = 2 * 1024 * 1024;
-
   final String _path;
   IOSink? _sink;
   Future<void> _tail = Future<void>.value();
@@ -1369,9 +1137,7 @@ final class _SanitizedLogMirror {
     try {
       final file = File(_path);
       final parent = file.parent;
-      if (!await parent.exists()) {
-        await parent.create(recursive: true);
-      }
+      if (!await parent.exists()) await parent.create(recursive: true);
       await file.writeAsString('', flush: true);
       final sink = file.openWrite(mode: FileMode.append, encoding: utf8);
       sink.done.then<void>(
@@ -1399,8 +1165,7 @@ final class _SanitizedLogMirror {
     }
     _pending++;
     _reservedBytes += bytes.length;
-    _tail = _tail
-        .then((_) async {
+    _tail = _tail.then((_) async {
           _pending--;
           final sink = _sink;
           if (_failed || sink == null) return;
@@ -1409,8 +1174,7 @@ final class _SanitizedLogMirror {
           } catch (_) {
             _failed = true;
           }
-        })
-        .catchError((Object _) {
+        }).catchError((Object _) {
           _failed = true;
         });
   }

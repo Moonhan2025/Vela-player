@@ -51,6 +51,7 @@ class PlaybackEventCoordinator {
     required this.readSession,
     required this.onOpeningSample,
     this.onPlaybackStateSample,
+    this.onStreamPrefetch,
   });
 
   final PlayerBackend playerBackend;
@@ -73,6 +74,13 @@ class PlaybackEventCoordinator {
   final BackendSessionSnapshot Function() readSession;
   final void Function(int, PlaybackState) onOpeningSample;
   final void Function(int, PlaybackState)? onPlaybackStateSample;
+
+  final VoidCallback? onStreamPrefetch;
+  int? _prefetchGeneration;
+
+  static bool reachedPrefetchPoint(PlaybackState state) =>
+      state.isPlaying && state.duration > Duration.zero &&
+      state.position.inMicroseconds * 5 >= state.duration.inMicroseconds * 4;
 
   final Stopwatch _uptime = Stopwatch()..start();
   final List<BackendLogEntry> _logs = <BackendLogEntry>[];
@@ -527,6 +535,11 @@ class PlaybackEventCoordinator {
         if (effectiveState.isPlaying && !prev.isPlaying) stage.pauseIfMinimized();
         _playbackPositionNotifier.value = effectiveState;
         if (_disposed || readSession().generation != session.generation) return;
+        if (online && session.open && onStreamPrefetch != null &&
+            _prefetchGeneration != session.generation && reachedPrefetchPoint(effectiveState)) {
+          _prefetchGeneration = session.generation;
+          onStreamPrefetch!();
+        }
         if (matches) onOpeningSample(session.generation, effectiveState);
         if (_disposed || readSession().generation != session.generation) return;
         if (matches ||

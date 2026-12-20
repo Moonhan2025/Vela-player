@@ -180,7 +180,7 @@ void WebViewSnifferHost::Impl::OnPendingMediaTimeout(Session* session) {
     return;
   }
   if (session->pending_media_timer_active && session->hwnd != nullptr) {
-    KillTimer(session->hwnd, kPendingMediaTimerId);
+    KillTimer(session->hwnd, session->TimerId(kPendingMediaTimerId));
   }
   session->pending_media_timer_active = false;
   if (!session->pending_media_active) return;
@@ -366,9 +366,9 @@ void WebViewSnifferHost::Impl::OnWebResourceRequested(
       session->pending_media_user_agent = pending_user_agent;
       session->pending_media_cookie = pending_cookie;
       if (session->pending_media_timer_active) {
-        KillTimer(session->hwnd, kPendingMediaTimerId);
+        KillTimer(session->hwnd, session->TimerId(kPendingMediaTimerId));
       }
-      if (SetTimer(session->hwnd, kPendingMediaTimerId,
+      if (SetTimer(session->hwnd, session->TimerId(kPendingMediaTimerId),
                    kPendingMediaFallbackMs, nullptr) != 0) {
         session->pending_media_timer_active = true;
       } else {
@@ -817,7 +817,7 @@ void WebViewSnifferHost::Impl::OnMediaFound(
         cookie_manager) {
       session->cookie_fetch_pending = true;
       if (session->hwnd != nullptr &&
-          SetTimer(session->hwnd, kCookieTimerId, kCookieFetchTimeoutMs,
+          SetTimer(session->hwnd, session->TimerId(kCookieTimerId), kCookieFetchTimeoutMs,
                    nullptr) != 0) {
         session->cookie_timer_active = true;
       }
@@ -873,7 +873,7 @@ void WebViewSnifferHost::Impl::OnMediaFound(
       }
       session->cookie_fetch_pending = false;
       if (session->cookie_timer_active && session->hwnd != nullptr) {
-        KillTimer(session->hwnd, kCookieTimerId);
+        KillTimer(session->hwnd, session->TimerId(kCookieTimerId));
         session->cookie_timer_active = false;
       }
     }
@@ -890,7 +890,7 @@ void WebViewSnifferHost::Impl::OnCookiesReady(
   }
   session->cookie_fetch_pending = false;
   if (session->cookie_timer_active && session->hwnd != nullptr) {
-    KillTimer(session->hwnd, kCookieTimerId);
+    KillTimer(session->hwnd, session->TimerId(kCookieTimerId));
     session->cookie_timer_active = false;
   }
   const std::wstring cookie =
@@ -907,7 +907,7 @@ void WebViewSnifferHost::Impl::OnCookieFetchTimeout(Session* session) {
   }
   session->cookie_fetch_pending = false;
   if (session->cookie_timer_active && session->hwnd != nullptr) {
-    KillTimer(session->hwnd, kCookieTimerId);
+    KillTimer(session->hwnd, session->TimerId(kCookieTimerId));
     session->cookie_timer_active = false;
   }
   FinishMediaFound(session, L"");
@@ -968,12 +968,8 @@ void WebViewSnifferHost::Impl::FinishMediaFound(
 void WebViewSnifferHost::Impl::OnComplete(
     std::unique_ptr<CompletePayload> payload) {
   Session* session = FindSession(payload->session_id);
-  if (session != nullptr) {
-    if (session->pending_result) {
-      auto result = std::move(session->pending_result);
-      result->Success(
-          flutter::EncodableValue(std::move(payload->result)));
-    }
-  }
+  if (!session) return;
+  auto result = std::move(session->pending_result);
   CleanupSession(payload->session_id);
+  if (result) result->Success(flutter::EncodableValue(std::move(payload->result)));
 }

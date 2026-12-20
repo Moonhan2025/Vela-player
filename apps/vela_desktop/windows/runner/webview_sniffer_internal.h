@@ -57,6 +57,7 @@ inline constexpr UINT_PTR kTimeoutTimerId = 0x5B01;
 inline constexpr UINT_PTR kPollTimerId = 0x5B02;
 inline constexpr UINT_PTR kPendingMediaTimerId = 0x5B03;
 inline constexpr UINT_PTR kCookieTimerId = 0x5B04;
+inline constexpr UINT kWarmIdleMs = 60000;
 inline constexpr UINT kPollIntervalMs = 400;
 inline constexpr UINT kPendingMediaFallbackMs = 800;
 inline constexpr UINT kCookieFetchTimeoutMs = 450;
@@ -134,7 +135,11 @@ struct WebViewSnifferHost::Impl {
 
   struct Session {
     Impl* host = nullptr;
+    // Internal, strictly increasing. The public channel id may be reused.
     std::string id;
+    std::string caller_id;
+    UINT_PTR timer_base = 0;
+    UINT_PTR TimerId(UINT_PTR kind) const { return timer_base + kind; }
     HWND hwnd = nullptr;
     ComPtr<ICoreWebView2Controller> controller;
     ComPtr<ICoreWebView2> webview;
@@ -207,6 +212,19 @@ struct WebViewSnifferHost::Impl {
   ComPtr<ICoreWebView2Environment> shared_environment;
   std::wstring shared_user_data_dir;
   bool environment_creating = false;
+  uint64_t generation = 0;
+  uint64_t parked_generation = 0;
+  std::string creating_id;
+  HWND idle_hwnd = nullptr;
+  UINT_PTR idle_timer = 0;
+  ComPtr<ICoreWebView2Controller> idle_controller;
+  ComPtr<ICoreWebView2> blank_view;
+  EventRegistrationToken blank_token{};
+  bool blank_pending = false;
+  void DropIdle();
+  bool Park(Session* session);
+  void ResumeIdle(Session* session);
+  Session* FindCaller(const std::string& caller_id) const;
   WebViewSnifferHost::EventCallback event_callback;
   bool shut_down = false;
 
