@@ -1,0 +1,276 @@
+#ifndef RUNNER_WEBVIEW_SNIFFER_SCRIPTS_H_
+#define RUNNER_WEBVIEW_SNIFFER_SCRIPTS_H_
+
+#include <cwchar>
+#include <string>
+#include <vector>
+
+#include "webview_media_url_classifier.h"
+
+namespace vela_sniffer {
+
+using vela_webview_internal::AsciiLower;
+using vela_webview_internal::IsBlockedWebViewHost;
+
+constexpr wchar_t kMediaScript[] =
+    L"(function(){"
+    L"var out=[];"
+    L"function add(u){if(typeof u!=='string')return;u=u.trim();"
+    L"if(/^https?:\\/\\//i.test(u)&&out.indexOf(u)<0)out.push(u);}"
+    L"var videos=document.querySelectorAll('video');"
+    L"for(var i=0;i<videos.length;i++){add(videos[i].currentSrc);"
+    L"add(videos[i].src);"
+    L"try{add(videos[i].getAttribute('src'));}catch(e){}"
+    L"var sources=videos[i].querySelectorAll('source');"
+    L"for(var j=0;j<sources.length;j++){add(sources[j].src);"
+    L"add(sources[j].getAttribute('src'));}}"
+    L"var tags=document.querySelectorAll('source');"
+    L"for(var k=0;k<tags.length;k++){add(tags[k].src);add(tags[k].getAttribute('src'));}"
+    L"var frames=document.querySelectorAll('iframe');var scored=[];"
+    L"for(var f=0;f<frames.length;f++){try{var el=frames[f];var src=el.src||'';"
+    L"var resolved='';if(src){try{resolved=new URL(src,location.href).href;}catch(e){resolved=src;}}"
+    L"if(src){try{var parsed=new URL(src,location.href);"
+    L"parsed.searchParams.forEach(function(v){add(v);});}catch(e){}}"
+    L"if(!/^https?:\\/\\//i.test(resolved))continue;"
+    L"var cls=(typeof el.className==='string')?el.className:'';"
+    L"var meta=(resolved+' '+(el.id||'')+' '+cls).toLowerCase();"
+    L"var hasKey=/(player|play|video|embed|jx|parse|m3u8|dplayer|artplayer)/i.test(meta);"
+    L"var rect=el.getBoundingClientRect?el.getBoundingClientRect():{width:0,height:0};"
+    L"var w=rect&&rect.width?rect.width:0;var h=rect&&rect.height?rect.height:0;"
+    L"if(!hasKey&&(w<80||h<80))continue;"
+    L"scored.push({u:resolved,s:(hasKey?1000000:0)+Math.min(w*h,900000)});"
+    L"}catch(e){}}"
+    L"scored.sort(function(a,b){return b.s-a.s;});"
+    L"for(var si=0;si<scored.length;si++){add(scored[si].u);}"
+    L"try{var media=document.querySelectorAll('video [data-src],a[data-src],div[data-url]');"
+    L"for(var d=0;d<media.length;d++){add(media[d].getAttribute('data-src'));"
+    L"add(media[d].getAttribute('data-url'));}}catch(e){}"
+    L"try{var res=performance.getEntriesByType('resource')||[];"
+    L"for(var r=0;r<res.length;r++){var n=res[r]&&res[r].name;"
+    L"if(typeof n==='string'&&/[.](m3u8|mp4|webm|flv|mpd)([?#]|$)/i.test(n))add(n);}}catch(e){}"
+    L"return out.slice(0,64);"
+    L"})()";
+
+constexpr wchar_t kPageCaptureScript[] =
+    L"(function(){try{"
+    L"var h=document.documentElement&&document.documentElement.outerHTML?"
+    L"String(document.documentElement.outerHTML):'';"
+    L"var t='';"
+    L"try{t=(document.title||'')+'\\n'+((document.body&&typeof document.body.innerText==='string')?"
+    L"document.body.innerText:((document.documentElement&&document.documentElement.textContent)||''));}"
+    L"catch(e){t=(document.title||'');}"
+    L"var r=String(document.readyState||'');"
+    L"return [h.slice(0,1048576),t.slice(0,1048576),r];"
+    L"}catch(e){return ['','',''];}})()";
+
+constexpr wchar_t kPlayPromptScript[] =
+    L"(function(){"
+    L"var clicked=0;"
+    L"try{var videos=document.querySelectorAll('video');"
+    L"for(var v=0;v<videos.length;v++){try{if(videos[v].paused&&videos[v].play){"
+    L"var p=videos[v].play();if(p&&typeof p.catch==='function')p.catch(function(){});"
+    L"clicked++;}}catch(e){}}}catch(e){}"
+    L"try{var nodes=document.querySelectorAll('button,[role=button],a,div,span');"
+    L"var count=0;"
+    L"for(var i=0;i<nodes.length&&count<4;i++){var el=nodes[i];"
+    L"if(!el||el.offsetParent===null)continue;"
+    L"var cls=(typeof el.className==='string')?el.className:'';"
+    L"var id=el.id||'';var aria=(el.getAttribute&&el.getAttribute('aria-label'))||'';"
+    L"var text=String(el.innerText||el.textContent||'').trim();"
+    L"if(text.length>20)continue;"
+    L"var marker=(cls+' '+id+' '+aria+' '+text).toLowerCase();"
+    L"if(/(play[-_ ]?(btn|button|icon)|big[-_]?play|player[-_]?play|video[-_]?play)/.test(marker)"
+    L"||text==='播放'||/^play$/i.test(text)){"
+    L"try{el.click();clicked++;count++;}catch(e){}}}}catch(e){}"
+    L"return clicked;})()";
+
+constexpr wchar_t kChallengeScript[] =
+    L"(function(){var t=(document.title||'');"
+    L"var b=(document.body&&document.body.innerText)?"
+    L"document.body.innerText.slice(0,4096):'';"
+    L"var v=(document.querySelector('video')!=null)?'1':'0';"
+    L"return v+'\\n'+t+'\\n'+b;})()";
+
+bool IsAdOrTrackerUrl(const std::wstring& uri);
+
+inline bool ValidateFollowIframeUrl(const std::wstring& url,
+                             const std::wstring& current_url) {
+  if (!vela_webview_internal::ValidateWebViewUrl(url) || url == current_url ||
+      IsAdOrTrackerUrl(url)) {
+    return false;
+  }
+  const std::wstring lower = AsciiLower(url);
+  static const wchar_t* const kStaticExt[] = {
+      L".js",  L".css", L".png", L".jpg", L".jpeg", L".gif",
+      L".webp", L".svg", L".ico", L".woff", L".woff2", L".ttf",
+      L".json", L".xml",
+  };
+  const size_t scheme_end = lower.find(L"://");
+  const size_t authority_start =
+      scheme_end == std::wstring::npos ? 8 : scheme_end + 3;
+  const size_t path_end = lower.find_first_of(L"?#", authority_start);
+  const std::wstring path = path_end == std::wstring::npos
+                                ? lower.substr(authority_start)
+                                : lower.substr(authority_start,
+                                               path_end - authority_start);
+  for (const wchar_t* ext : kStaticExt) {
+    const size_t len = wcslen(ext);
+    if (path.size() >= len && path.compare(path.size() - len, len, ext) == 0) {
+      return false;
+    }
+  }
+  std::wstring host;
+  if (!vela_webview_internal::ParseWebViewHost(url, &host) ||
+      IsBlockedWebViewHost(host)) {
+    return false;
+  }
+  return true;
+}
+
+inline bool ContainsChallengeMarker(const std::wstring& text) {
+  static const wchar_t* const kMarkers[] = {
+      L"just a moment",
+      L"checking your browser",
+      L"cf-chl",
+      L"challenge-platform",
+      L"g-recaptcha",
+      L"h-captcha",
+      L"verify you are human",
+      L"human verification",
+      L"attention required",
+      L"\u4EBA\u673A\u9A8C\u8BC1",
+      L"\u5B89\u5168\u9A8C\u8BC1",
+      L"\u8BBF\u95EE\u9A8C\u8BC1",
+      L"\u8BF7\u5B8C\u6210\u9A8C\u8BC1",
+  };
+  const std::wstring lower = AsciiLower(text);
+  for (const wchar_t* marker : kMarkers) {
+    if (lower.find(marker) != std::wstring::npos) return true;
+  }
+  return false;
+}
+
+inline bool ContainsHardBlockMarker(const std::wstring& text) {
+  static const wchar_t* const kMarkers[] = {
+      L"sorry, you have been blocked",
+      L"you are unable to access",
+      L"error 1020",
+  };
+  const std::wstring lower = AsciiLower(text);
+  for (const wchar_t* marker : kMarkers) {
+    if (lower.find(marker) != std::wstring::npos) return true;
+  }
+  return false;
+}
+
+inline bool ContainsVideoTag(const std::wstring& html) {
+  return AsciiLower(html).find(L"<video") != std::wstring::npos;
+}
+
+inline bool ParseJsonStringAt(const std::wstring& text, size_t* cursor,
+                       std::wstring* out) {
+  size_t i = *cursor;
+  if (i >= text.size() || text[i] != L'"') return false;
+  ++i;
+  std::wstring value;
+  while (i < text.size()) {
+    const wchar_t c = text[i++];
+    if (c == L'"') {
+      *cursor = i;
+      *out = std::move(value);
+      return true;
+    }
+    if (c != L'\\') {
+      value.push_back(c);
+      continue;
+    }
+    if (i >= text.size()) return false;
+    const wchar_t escape = text[i++];
+    switch (escape) {
+      case L'"':
+      case L'\\':
+      case L'/':
+        value.push_back(escape);
+        break;
+      case L'b':
+        value.push_back(L'\b');
+        break;
+      case L'f':
+        value.push_back(L'\f');
+        break;
+      case L'n':
+        value.push_back(L'\n');
+        break;
+      case L'r':
+        value.push_back(L'\r');
+        break;
+      case L't':
+        value.push_back(L'\t');
+        break;
+      case L'u': {
+        if (i + 4 > text.size()) return false;
+        unsigned code = 0;
+        for (int n = 0; n < 4; ++n) {
+          const wchar_t h = text[i++];
+          code <<= 4;
+          if (h >= L'0' && h <= L'9') {
+            code |= static_cast<unsigned>(h - L'0');
+          } else if (h >= L'a' && h <= L'f') {
+            code |= static_cast<unsigned>(h - L'a' + 10);
+          } else if (h >= L'A' && h <= L'F') {
+            code |= static_cast<unsigned>(h - L'A' + 10);
+          } else {
+            return false;
+          }
+        }
+        value.push_back(static_cast<wchar_t>(code));
+        break;
+      }
+      default:
+        value.push_back(escape);
+        break;
+    }
+  }
+  return false;
+}
+
+inline void SkipJsonWhitespace(const std::wstring& text, size_t* cursor) {
+  while (*cursor < text.size()) {
+    const wchar_t c = text[(*cursor)];
+    if (c != L' ' && c != L'\n' && c != L'\r' && c != L'\t') break;
+    ++(*cursor);
+  }
+}
+
+inline bool ParseJsonStringArray(const std::wstring& json,
+                          std::vector<std::wstring>* out) {
+  size_t i = 0;
+  SkipJsonWhitespace(json, &i);
+  if (i >= json.size() || json[i] != L'[') return false;
+  ++i;
+  while (i < json.size()) {
+    SkipJsonWhitespace(json, &i);
+    if (i < json.size() && json[i] == L']') return true;
+    std::wstring value;
+    if (!ParseJsonStringAt(json, &i, &value)) return false;
+    out->push_back(std::move(value));
+    SkipJsonWhitespace(json, &i);
+    if (i < json.size() && json[i] == L',') {
+      ++i;
+      continue;
+    }
+    if (i < json.size() && json[i] == L']') return true;
+    return false;
+  }
+  return false;
+}
+
+inline bool ParseJsonStringLiteral(const std::wstring& json, std::wstring* out) {
+  size_t i = 0;
+  SkipJsonWhitespace(json, &i);
+  return ParseJsonStringAt(json, &i, out);
+}
+
+}  // namespace vela_sniffer
+
+#endif  // RUNNER_WEBVIEW_SNIFFER_SCRIPTS_H_

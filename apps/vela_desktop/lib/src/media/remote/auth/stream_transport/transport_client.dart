@@ -1,0 +1,780 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import '../../../../quality/windows_proxy_resolver.dart';
+import 'http_hop_client.dart';
+import 'request_context.dart';
+import 'request_policy.dart';
+import 'transport_types.dart';
+
+final class StreamRangeOpenResult {
+  const StreamRangeOpenResult._({
+    required this.status,
+    this.response,
+    this.redirects = 0,
+    this.statusCode,
+  });
+
+  final StreamFetchStatus status;
+  final StreamRangeOpenResponse? response;
+  final int redirects;
+  final int? statusCode;
+
+  bool get ok => status == StreamFetchStatus.ok;
+  String get safeMessage => status.safeMessage;
+}
+
+final class StreamFetchResult {
+  const StreamFetchResult._({
+    required this.status,
+    this.response,
+    this.redirects = 0,
+    this.statusCode,
+  });
+
+  const StreamFetchResult.failure(
+    StreamFetchStatus status, {
+    int? statusCode,
+    int redirects = 0,
+  }) : this._(status: status, statusCode: statusCode, redirects: redirects);
+
+  final StreamFetchStatus status;
+  final StreamFetchResponse? response;
+  final int redirects;
+  final int? statusCode;
+
+  bool get ok => status == StreamFetchStatus.ok;
+  String get safeMessage => status.safeMessage;
+
+  @override
+  String toString() =>
+      'StreamFetchResult(status: ${status.name}, redirects: $redirects)';
+}
+
+/// Restricted HTTPS transport for explicit user domain allowlists. It is not
+/// a generic proxy and does not alter private-server playback or mpv.
+final class StreamTransport {
+  StreamTransport({
+    required Set<String> allowedHosts,
+    StreamAddressPolicy addressPolicy = const StreamAddressPolicy.production(),
+    this.hostPolicy = StreamTransportHostPolicy.explicitAllowlist,
+    this.timeout = const Duration(seconds: 10),
+    this.maxResponseBytes = 8 * 1024 * 1024,
+    int maxConcurrentRequests = 4,
+    Duration minimumRequestInterval = const Duration(milliseconds: 100),
+    Future<List<InternetAddress>> Function(String host)? resolveHostForTesting,
+    this.resolveProxyForTesting,
+  }) : _addressPolicy = addressPolicy,
+       _policy = RequestPolicy(allowedHosts, addressPolicy, hostPolicy),
+       _hops = HttpHopClient(
+         addressPolicy,
+         resolveHostForTesting,
+         resolveProxyForTesting,
+       ),
+       _rateLimiter = RequestRateLimiter(
+         _validateConcurrency(maxConcurrentRequests),
+         _validateInterval(minimumRequestInterval),
+       ) {
+    if (timeout <= Duration.zero) {
+      throw ArgumentError.value(timeout, 'timeout');
+    }
+    if (maxResponseBytes <= 0) {
+      throw ArgumentError.value(maxResponseBytes, 'maxResponseBytes');
+    }
+  }
+
+  final StreamAddressPolicy _addressPolicy;
+  final StreamTransportHostPolicy hostPolicy;
+  final RequestPolicy _policy;
+  final HttpHopClient _hops;
+  final Future<ResolvedProxy> Function()? resolveProxyForTesting;
+  final RequestRateLimiter _rateLimiter;
+  final Set<RequestContext> _contexts = <RequestContext>{};
+
+  final Duration timeout;
+  final int maxResponseBytes;
+  bool _closed = false;
+
+  StreamAddressPolicy get addressPolicy => _addressPolicy;
+
+  static const int _maxRedirects = 2;
+
+  Set<String> get allowedHosts => _policy.allowedHosts;
+
+  static int _validateConcurrency(int value) {
+    if (value <= 0 || value > 64) {
+      throw ArgumentError.value(value, 'maxConcurrentRequests');
+    }
+    return value;
+  }
+
+  static Duration _validateInterval(Duration value) {
+    if (value < Duration.zero) {
+      throw ArgumentError.value(value, 'minimumRequestInterval');
+    }
+    return value;
+  }
+
+  void close() {
+    _closed = true;
+    _rateLimiter.close();
+    final contexts = _contexts.toList();
+    for (final context in contexts) {
+      context.abort();
+    }
+  }
+
+  Future<StreamFetchResult> get(
+    Uri uri, {
+    Map<String, String> headers = const <String, String>{},
+    int? maxBytes,
+    StreamRequestCancellation? cancellation,
+  }) {
+    return _dispatch(
+      method: 'GET',
+      initialUri: uri,
+      headers: headers,
+      body: null,
+      maxBytes: maxBytes ?? maxResponseBytes,
+      cancellation: cancellation,
+    );
+  }
+
+  /// Repository-safe GET: never follows redirects. Any 3xx response fails
+  /// before a second hop is resolved or contacted. Origin, address, header,
+  /// timeout, cancellation and size policy match [get].
+  Future<StreamFetchResult> getNoRedirect(
+    Uri uri, {
+    Map<String, String> headers = const <String, String>{},
+    int? maxBytes,
+    StreamRequestCancellation? cancellation,
+  }) {
+    return _dispatch(
+      method: 'GET',
+      initialUri: uri,
+      headers: headers,
+      body: null,
+      maxBytes: maxBytes ?? maxResponseBytes,
+      cancellation: cancellation,
+      followRedirects: false,
+    );
+  }
+
+  /// Fetches exactly one explicit inclusive byte range. Rules cannot supply a
+  /// Range header; callers pass numeric bounds only. The request requires a
+  /// matching 206 response, identity encoding, bounded length and timeout.
+  Future<StreamFetchResult> getRange(
+    Uri uri, {
+    required int start,
+    required int end,
+    Map<String, String> headers = const <String, String>{},
+    int? maxBytes,
+    Duration? timeout,
+    StreamRequestCancellation? cancellation,
+    bool allowShorterRange = false,
+    bool allowSensitiveQuery = false,
+  }) {
+    if (_closed) {
+      return Future<StreamFetchResult>.value(
+        const StreamFetchResult.failure(StreamFetchStatus.closed),
+      );
+    }
+    if (start < 0 || end < start) {
+      return Future<StreamFetchResult>.value(
+        const StreamFetchResult.failure(StreamFetchStatus.invalidRequest),
+      );
+    }
+    final length = end - start + 1;
+    final limit = maxBytes ?? maxResponseBytes;
+    if (limit <= 0 || limit > maxResponseBytes || length > limit) {
+      return Future<StreamFetchResult>.value(
+        const StreamFetchResult.failure(StreamFetchStatus.invalidRequest),
+      );
+    }
+    if (timeout != null &&
+        (timeout <= Duration.zero || timeout > this.timeout)) {
+      return Future<StreamFetchResult>.value(
+        const StreamFetchResult.failure(StreamFetchStatus.invalidRequest),
+      );
+    }
+    if (!_rangeHeadersAllowed(headers)) {
+      return Future<StreamFetchResult>.value(
+        const StreamFetchResult.failure(StreamFetchStatus.blockedHeader),
+      );
+    }
+    return _dispatch(
+      method: 'GET',
+      initialUri: uri,
+      headers: headers,
+      body: null,
+      maxBytes: length,
+      cancellation: cancellation,
+      requestTimeout: timeout,
+      range: RangeRequest(start, end),
+      allowShorterRange: allowShorterRange,
+      allowSensitiveQuery: allowSensitiveQuery,
+    );
+  }
+
+  /// Opens one bounded single-range response and exposes its body as a stream,
+  /// matching lease callbacks that must not buffer a full chunk. Redirects,
+  /// DNS/IP validation, rate limiting, timeout and cancellation follow the
+  /// same transport rules as [getRange].
+  Future<StreamRangeOpenResult> openRange(
+    Uri uri, {
+    required int start,
+    required int end,
+    Map<String, String> headers = const <String, String>{},
+    int? maxBytes,
+    Duration? timeout,
+    StreamRequestCancellation? cancellation,
+  }) async {
+    if (_closed) {
+      return const StreamRangeOpenResult._(status: StreamFetchStatus.closed);
+    }
+    if (start < 0 || end < start) {
+      return const StreamRangeOpenResult._(
+        status: StreamFetchStatus.invalidRequest,
+      );
+    }
+    final range = RangeRequest(start, end);
+    final limit = maxBytes ?? maxResponseBytes;
+    if (limit <= 0 || limit > maxResponseBytes || range.length > limit) {
+      return const StreamRangeOpenResult._(
+        status: StreamFetchStatus.invalidRequest,
+      );
+    }
+    if (timeout != null &&
+        (timeout <= Duration.zero || timeout > this.timeout)) {
+      return const StreamRangeOpenResult._(
+        status: StreamFetchStatus.invalidRequest,
+      );
+    }
+    if (!_rangeHeadersAllowed(headers)) {
+      return const StreamRangeOpenResult._(
+        status: StreamFetchStatus.blockedHeader,
+      );
+    }
+    final effectiveTimeout = timeout ?? this.timeout;
+    final context = RequestContext(cancellation);
+    _contexts.add(context);
+    var rateHeld = false;
+    var handedOff = false;
+    HttpClient? activeClient;
+    StreamController<List<int>>? controller;
+    StreamSubscription<List<int>>? subscription;
+
+    void releaseRate() {
+      if (!rateHeld) return;
+      rateHeld = false;
+      _rateLimiter.release();
+    }
+
+    void teardown() {
+      releaseRate();
+      final sub = subscription;
+      subscription = null;
+      if (sub != null) unawaited(sub.cancel());
+      final client = activeClient;
+      activeClient = null;
+      if (client != null) {
+        context.detach(client);
+        client.close(force: true);
+      }
+      _contexts.remove(context);
+      context.dispose();
+    }
+
+    try {
+      final execution = () async {
+        var currentUri = uri;
+        var redirects = 0;
+        var crossed = false;
+        if (!_policy.headersValid(headers)) {
+          throw const TransportFailure(StreamFetchStatus.blockedHeader);
+        }
+        final initialHeaders = _policy.sanitizeOutgoingHeaders(headers);
+        final visited = <String>{};
+        while (true) {
+          if (context.cancelled) throw const Cancelled();
+          if (context.aborted) throw const Cancelled();
+          if (_closed) throw const TransportFailure(StreamFetchStatus.closed);
+          final activeHeaders = crossed
+              ? _policy.crossOriginHeaders(initialHeaders)
+              : initialHeaders;
+          try {
+            _policy.validateUri(currentUri, activeHeaders);
+          } on TransportFailure catch (error) {
+            if (redirects > 0) {
+              throw const TransportFailure(StreamFetchStatus.blockedRedirect);
+            }
+            throw TransportFailure(error.status);
+          }
+          if (!visited.add(currentUri.toString())) {
+            throw const TransportFailure(StreamFetchStatus.redirectLoop);
+          }
+          HopTarget target;
+          try {
+            target = await _hops.resolveHopTarget(currentUri, context);
+          } on TransportFailure catch (error) {
+            if (redirects > 0) {
+              throw const TransportFailure(StreamFetchStatus.blockedRedirect);
+            }
+            throw TransportFailure(error.status);
+          }
+          if (!await _rateLimiter.acquire(context)) {
+            if (_closed) {
+              throw const TransportFailure(StreamFetchStatus.closed);
+            }
+            if (context.cancelled) throw const Cancelled();
+            throw const TransportFailure(StreamFetchStatus.timeout);
+          }
+          rateHeld = true;
+          final client = _hops.createHopClient(
+            target: target,
+            context: context,
+            requestTimeout: effectiveTimeout,
+            autoUncompress: false,
+          );
+          activeClient = client;
+          context.attach(client);
+          try {
+            final request = await client.openUrl('GET', currentUri);
+            request.followRedirects = false;
+            request.persistentConnection = false;
+            for (final entry in activeHeaders.entries) {
+              request.headers.set(entry.key, entry.value);
+            }
+            request.headers.set(HttpHeaders.rangeHeader, range.headerValue);
+            request.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
+            final response = await request.close();
+            final status = response.statusCode;
+            if (redirectStatuses.contains(status)) {
+              final location = response.headers.value(
+                HttpHeaders.locationHeader,
+              );
+              await response.listen(null).cancel();
+              context.detach(client);
+              activeClient = null;
+              client.close(force: true);
+              releaseRate();
+              if (redirects >= _maxRedirects) {
+                throw const TransportFailure(
+                  StreamFetchStatus.tooManyRedirects,
+                );
+              }
+              if (location == null || location.trim().isEmpty) {
+                throw const TransportFailure(StreamFetchStatus.protocolError);
+              }
+              final next = _policy.resolveRedirect(currentUri, location);
+              if (next.origin != currentUri.origin) crossed = true;
+              currentUri = next;
+              redirects++;
+              continue;
+            }
+            if (status < 200 || status >= 300) {
+              await response.listen(null).cancel();
+              context.detach(client);
+              activeClient = null;
+              client.close(force: true);
+              releaseRate();
+              return StreamRangeOpenResult._(
+                status: StreamFetchStatus.httpError,
+                statusCode: status,
+                redirects: redirects,
+              );
+            }
+            if (status != 206) {
+              await response.listen(null).cancel();
+              throw const TransportFailure(StreamFetchStatus.protocolError);
+            }
+            final encoding = response.headers
+                .value(HttpHeaders.contentEncodingHeader)
+                ?.trim()
+                .toLowerCase();
+            if (encoding != null &&
+                encoding.isNotEmpty &&
+                encoding != 'identity') {
+              await response.listen(null).cancel();
+              throw const TransportFailure(StreamFetchStatus.protocolError);
+            }
+            final parsedRange = parseContentRange(
+              response.headers.value('content-range'),
+            );
+            if (parsedRange == null ||
+                parsedRange.start != range.start ||
+                parsedRange.end != range.end) {
+              await response.listen(null).cancel();
+              throw const TransportFailure(StreamFetchStatus.protocolError);
+            }
+            final declared = response.contentLength;
+            if (declared >= 0 && declared != range.length) {
+              await response.listen(null).cancel();
+              throw const TransportFailure(StreamFetchStatus.protocolError);
+            }
+            final responseHeaders = <String, String>{};
+            response.headers.forEach((name, values) {
+              responseHeaders[name.toLowerCase()] = values.join(', ');
+            });
+            final bodyController = StreamController<List<int>>();
+            controller = bodyController;
+            var received = 0;
+            var finished = false;
+            void finish({Object? error, StackTrace? stackTrace}) {
+              if (finished) return;
+              finished = true;
+              if (error != null && !bodyController.isClosed) {
+                bodyController.addError(error, stackTrace);
+              }
+              if (!bodyController.isClosed) {
+                unawaited(bodyController.close());
+              }
+              teardown();
+            }
+
+            final sub = response
+                .timeout(effectiveTimeout)
+                .listen(
+                  (chunk) {
+                    if (context.cancelled || context.aborted) {
+                      finish(error: const Cancelled());
+                      return;
+                    }
+                    received += chunk.length;
+                    if (received > range.length) {
+                      finish(
+                        error: const TransportFailure(
+                          StreamFetchStatus.responseTooLarge,
+                        ),
+                      );
+                      return;
+                    }
+                    if (!bodyController.isClosed) bodyController.add(chunk);
+                  },
+                  onError: (Object error, StackTrace stackTrace) {
+                    finish(
+                      error: context.cancelled ? const Cancelled() : error,
+                      stackTrace: stackTrace,
+                    );
+                  },
+                  onDone: () {
+                    if (context.cancelled || context.aborted) {
+                      finish(error: const Cancelled());
+                      return;
+                    }
+                    if (received != range.length) {
+                      finish(
+                        error: const TransportFailure(
+                          StreamFetchStatus.protocolError,
+                        ),
+                      );
+                      return;
+                    }
+                    finish();
+                  },
+                  cancelOnError: true,
+                );
+            subscription = sub;
+            bodyController.onCancel = teardown;
+            handedOff = true;
+            return StreamRangeOpenResult._(
+              status: StreamFetchStatus.ok,
+              response: StreamRangeOpenResponse(
+                statusCode: status,
+                headers: responseHeaders,
+                body: bodyController.stream,
+                rangeStart: parsedRange.start,
+                rangeEnd: parsedRange.end,
+                totalBytes: parsedRange.total,
+              ),
+              redirects: redirects,
+              statusCode: status,
+            );
+          } catch (_) {
+            if (identical(activeClient, client)) {
+              context.detach(client);
+              activeClient = null;
+            }
+            client.close(force: true);
+            releaseRate();
+            rethrow;
+          }
+        }
+      }();
+      return await execution.timeout(
+        effectiveTimeout,
+        onTimeout: () {
+          context.abort();
+          return const StreamRangeOpenResult._(
+            status: StreamFetchStatus.timeout,
+          );
+        },
+      );
+    } on Cancelled {
+      return const StreamRangeOpenResult._(status: StreamFetchStatus.cancelled);
+    } on TransportFailure catch (error) {
+      return StreamRangeOpenResult._(
+        status: context.cancelled ? StreamFetchStatus.cancelled : error.status,
+      );
+    } catch (_) {
+      if (context.cancelled) {
+        return const StreamRangeOpenResult._(
+          status: StreamFetchStatus.cancelled,
+        );
+      }
+      if (context.aborted) {
+        return const StreamRangeOpenResult._(status: StreamFetchStatus.timeout);
+      }
+      return const StreamRangeOpenResult._(
+        status: StreamFetchStatus.protocolError,
+      );
+    } finally {
+      if (!handedOff) {
+        final c = controller;
+        controller = null;
+        if (c != null && !c.isClosed) unawaited(c.close());
+        teardown();
+      }
+    }
+  }
+
+  bool _rangeHeadersAllowed(Map<String, String> headers) {
+    for (final name in headers.keys) {
+      if (name.toLowerCase() == 'accept-encoding') return false;
+    }
+    return true;
+  }
+
+  Future<StreamFetchResult> postTemplate({
+    required Uri uri,
+    required String bodyTemplate,
+    required Map<String, String> variables,
+    String contentType = 'application/x-www-form-urlencoded; charset=utf-8',
+    Map<String, String> headers = const <String, String>{},
+    int? maxBytes,
+    StreamRequestCancellation? cancellation,
+  }) async {
+    final String rendered;
+    try {
+      rendered = _policy.renderTemplate(bodyTemplate, variables, contentType);
+    } on TransportFailure catch (error) {
+      return StreamFetchResult.failure(error.status);
+    }
+    final postHeaders = <String, String>{};
+    for (final entry in headers.entries) {
+      if (entry.key.toLowerCase() == 'content-type') continue;
+      postHeaders[entry.key] = entry.value;
+    }
+    postHeaders['Content-Type'] = contentType;
+    return _dispatch(
+      method: 'POST',
+      initialUri: uri,
+      headers: postHeaders,
+      body: utf8.encode(rendered),
+      maxBytes: maxBytes ?? maxResponseBytes,
+      cancellation: cancellation,
+    );
+  }
+
+  Future<StreamFetchResult> _dispatch({
+    required String method,
+    required Uri initialUri,
+    required Map<String, String> headers,
+    required List<int>? body,
+    required int maxBytes,
+    required StreamRequestCancellation? cancellation,
+    Duration? requestTimeout,
+    RangeRequest? range,
+    bool followRedirects = true,
+    bool allowShorterRange = false,
+    bool allowSensitiveQuery = false,
+  }) async {
+    if (_closed) {
+      return const StreamFetchResult.failure(StreamFetchStatus.closed);
+    }
+    if (maxBytes <= 0) {
+      return const StreamFetchResult.failure(StreamFetchStatus.invalidRequest);
+    }
+    final effectiveTimeout = requestTimeout ?? timeout;
+    final context = RequestContext(cancellation);
+    _contexts.add(context);
+    try {
+      final execution = _executeWithRedirects(
+        method: method,
+        initialUri: initialUri,
+        headers: Map<String, String>.unmodifiable(headers),
+        body: body,
+        maxBytes: maxBytes,
+        context: context,
+        requestTimeout: effectiveTimeout,
+        range: range,
+        followRedirects: followRedirects,
+        allowShorterRange: allowShorterRange,
+        allowSensitiveQuery: allowSensitiveQuery,
+      );
+      return await execution.timeout(
+        effectiveTimeout,
+        onTimeout: () {
+          context.abort();
+          return const StreamFetchResult.failure(StreamFetchStatus.timeout);
+        },
+      );
+    } on Cancelled {
+      return const StreamFetchResult.failure(StreamFetchStatus.cancelled);
+    } on TransportFailure catch (error) {
+      return StreamFetchResult.failure(
+        context.cancelled ? StreamFetchStatus.cancelled : error.status,
+      );
+    } catch (_) {
+      if (context.cancelled) {
+        return const StreamFetchResult.failure(StreamFetchStatus.cancelled);
+      }
+      if (context.aborted) {
+        return const StreamFetchResult.failure(StreamFetchStatus.timeout);
+      }
+      return const StreamFetchResult.failure(StreamFetchStatus.protocolError);
+    } finally {
+      _contexts.remove(context);
+      context.dispose();
+    }
+  }
+
+  Future<StreamFetchResult> _executeWithRedirects({
+    required String method,
+    required Uri initialUri,
+    required Map<String, String> headers,
+    required List<int>? body,
+    required int maxBytes,
+    required RequestContext context,
+    required Duration requestTimeout,
+    required RangeRequest? range,
+    required bool followRedirects,
+    required bool allowShorterRange,
+    required bool allowSensitiveQuery,
+  }) async {
+    var currentUri = initialUri;
+    var redirects = 0;
+    var crossed = false;
+    if (!_policy.headersValid(headers)) {
+      throw const TransportFailure(StreamFetchStatus.blockedHeader);
+    }
+    final initialHeaders = _policy.sanitizeOutgoingHeaders(headers);
+    final visited = <String>{};
+    while (true) {
+      if (context.cancelled) throw const Cancelled();
+      if (context.aborted) throw const Cancelled();
+      if (_closed) throw const TransportFailure(StreamFetchStatus.closed);
+      final activeHeaders = crossed
+          ? _policy.crossOriginHeaders(initialHeaders)
+          : initialHeaders;
+      try {
+        _policy.validateUri(
+          currentUri,
+          activeHeaders,
+          allowSensitiveQuery: allowSensitiveQuery,
+        );
+      } on TransportFailure catch (error) {
+        if (redirects > 0) {
+          throw const TransportFailure(StreamFetchStatus.blockedRedirect);
+        }
+        throw TransportFailure(error.status);
+      }
+      if (!visited.add(currentUri.toString())) {
+        throw const TransportFailure(StreamFetchStatus.redirectLoop);
+      }
+      final HopTarget target;
+      try {
+        target = await _hops.resolveHopTarget(currentUri, context);
+      } on TransportFailure catch (error) {
+        if (redirects > 0) {
+          throw const TransportFailure(StreamFetchStatus.blockedRedirect);
+        }
+        throw TransportFailure(error.status);
+      }
+      if (context.cancelled || context.aborted) throw const Cancelled();
+      if (!await _rateLimiter.acquire(context)) {
+        if (_closed) throw const TransportFailure(StreamFetchStatus.closed);
+        if (context.cancelled) throw const Cancelled();
+        throw const TransportFailure(StreamFetchStatus.timeout);
+      }
+      try {
+        final hop = await _hops.sendHop(
+          method: method,
+          uri: currentUri,
+          headers: activeHeaders,
+          body: body,
+          maxBytes: maxBytes,
+          context: context,
+          target: target,
+          requestTimeout: requestTimeout,
+          range: range,
+          allowShorterRange: allowShorterRange,
+        );
+        if (hop.redirect) {
+          if (!followRedirects) {
+            throw const TransportFailure(StreamFetchStatus.blockedRedirect);
+          }
+          if (method != 'GET') {
+            final sameOriginPreserving =
+                (hop.statusCode == 307 || hop.statusCode == 308) &&
+                _policy.sameOriginForRedirect(hop.location, currentUri);
+            if (!sameOriginPreserving) {
+              throw const TransportFailure(StreamFetchStatus.blockedRedirect);
+            }
+          }
+          if (redirects >= _maxRedirects) {
+            throw const TransportFailure(StreamFetchStatus.tooManyRedirects);
+          }
+          final location = hop.location;
+          if (location == null || location.trim().isEmpty) {
+            throw const TransportFailure(StreamFetchStatus.protocolError);
+          }
+          final next = _policy.resolveRedirect(currentUri, location);
+          if (method != 'GET' && next.origin != currentUri.origin) {
+            throw const TransportFailure(StreamFetchStatus.blockedRedirect);
+          }
+          if (next.origin != currentUri.origin) crossed = true;
+          currentUri = next;
+          redirects++;
+          continue;
+        }
+        final statusCode = hop.statusCode;
+        if (statusCode >= 200 && statusCode < 300) {
+          return StreamFetchResult._(
+            status: StreamFetchStatus.ok,
+            response: StreamFetchResponse(
+              statusCode: statusCode,
+              headers: hop.headers ?? const <String, String>{},
+              bodyBytes: hop.bodyBytes ?? Uint8List(0),
+              uri: currentUri,
+              rangeStart: hop.rangeStart,
+              rangeEnd: hop.rangeEnd,
+              totalBytes: hop.totalBytes,
+            ),
+            redirects: redirects,
+            statusCode: statusCode,
+          );
+        }
+        return StreamFetchResult.failure(
+          StreamFetchStatus.httpError,
+          statusCode: statusCode,
+          redirects: redirects,
+        );
+      } finally {
+        _rateLimiter.release();
+      }
+    }
+  }
+
+  static Uri resolveRedirectForPolicy(
+    Uri currentUri,
+    String location, {
+    required StreamTransportHostPolicy hostPolicy,
+  }) => RequestPolicy.resolveRedirectForPolicy(
+    currentUri,
+    location,
+    hostPolicy: hostPolicy,
+  );
+}

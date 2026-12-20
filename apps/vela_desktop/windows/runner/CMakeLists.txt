@@ -9,6 +9,7 @@ add_executable(${BINARY_NAME} WIN32
   "video_host_window.cpp"
   "vulkan_probe.cpp"
   "webview_sniffer_host.cpp"
+  "webview_sniffer_session.cpp"
   "win32_window.cpp"
   "${FLUTTER_MANAGED_DIR}/generated_plugin_registrant.cc"
   "Runner.rc"

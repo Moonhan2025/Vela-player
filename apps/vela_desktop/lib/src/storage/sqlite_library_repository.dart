@@ -12,10 +12,13 @@ import '../media/local_library/local_media_classifier.dart';
 import 'legacy_library_migration.dart';
 import 'library_recovery.dart';
 import 'sqlite_database_isolate.dart';
+import 'stream_repository.dart' show StreamQueries;
+import 'stream_repository/database.dart';
 import 'vela_sqlite_schema.dart';
 
+export 'stream_repository.dart' hide StreamQueries;
+
 part 'sqlite_library_catalog.dart';
-part 'stream_repository.dart';
 
 final class SqliteLibraryRepository implements LibraryM4Repository, LibraryDataRoot, LocalLibraryMaintenance, ChapterGroupMaintenance {
   SqliteLibraryRepository._(this.dataDir, this._db);
@@ -38,6 +41,13 @@ final class SqliteLibraryRepository implements LibraryM4Repository, LibraryDataR
   final SqliteDatabaseIsolate _db;
   Future<void> _tail = Future.value();
   Future<void>? _closing;
+
+  late final streamQueries = StreamQueries(StreamDatabase(
+    read: <T>(action) => _run<T, _View>(_View(_db), (view) => action(view._streamSession)),
+    write: <T>(action) => _run<T, _Transaction>(_Transaction(_db), (tx) => action(tx._streamSession)),
+    stamp: _stamp,
+    time: _time,
+  ));
 
   static Future<SqliteLibraryRepository> open(
     VelaDataDir dataDir, {
@@ -376,6 +386,8 @@ class _View implements LibraryM4Snapshot, BindingEvidenceView {
   _View(this._db);
   final SqliteDatabaseIsolate _db;
   bool _active = true;
+
+  StreamSqlSession get _streamSession => (query: _query, matchGuard: _matchGuard);
 
   Future<List<SqlRow>> _query(String sql, [List<Object?> args = const []]) async {
     if (!_active) throw StateError('Expired library snapshot');

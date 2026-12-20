@@ -1,0 +1,284 @@
+#ifndef RUNNER_WEBVIEW_SNIFFER_INTERNAL_H_
+#define RUNNER_WEBVIEW_SNIFFER_INTERNAL_H_
+
+#include "webview_sniffer_host.h"
+
+#include <WebView2.h>
+#include <windows.h>
+#include <wrl.h>
+
+#include <algorithm>
+#include <climits>
+#include <cwchar>
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <filesystem>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <set>
+#include <string>
+#include <thread>
+#include <utility>
+#include <vector>
+
+#include "utils.h"
+#include "webview_media_url_classifier.h"
+
+namespace vela_sniffer {
+
+using Microsoft::WRL::ComPtr;
+using vela_webview_internal::AsciiLower;
+using vela_webview_internal::ClassifyMediaUrl;
+using vela_webview_internal::IsBlockedWebViewHost;
+using vela_webview_internal::IsControlOrSpace;
+using vela_webview_internal::IsSupportedMediaMatch;
+using vela_webview_internal::MediaMatch;
+using vela_webview_internal::ParseHttpsHost;
+using vela_webview_internal::ValidateHttpsUrl;
+using vela_webview_internal::ValidateWebViewUrl;
+
+inline constexpr wchar_t kDispatcherClassName[] = L"VELA_WEBVIEW_SNIFF_DISPATCHER";
+inline constexpr wchar_t kSessionClassName[] = L"VELA_WEBVIEW_SNIFF_HOST";
+inline constexpr wchar_t kSessionTitle[] =
+    L"\u4EBA\u673A\u9A8C\u8BC1 - Vela\uFF08\u5B8C\u6210\u540E\u81EA\u52A8\u7EE7\u7EED\uFF0C\u82E5\u5DF2\u8FDB\u7AD9\u53EF\u5173\u95ED\u7A97\u53E3\uFF09";
+
+inline constexpr UINT kMsgEnvCreated = WM_APP + 0x301;
+inline constexpr UINT kMsgControllerCreated = WM_APP + 0x302;
+inline constexpr UINT kMsgComplete = WM_APP + 0x303;
+inline constexpr UINT kMsgScriptResult = WM_APP + 0x304;
+inline constexpr UINT kMsgCookiesReady = WM_APP + 0x305;
+inline constexpr UINT kMsgMin = kMsgEnvCreated;
+inline constexpr UINT kMsgMax = kMsgCookiesReady;
+
+inline constexpr UINT_PTR kTimeoutTimerId = 0x5B01;
+inline constexpr UINT_PTR kPollTimerId = 0x5B02;
+inline constexpr UINT_PTR kPendingMediaTimerId = 0x5B03;
+inline constexpr UINT_PTR kCookieTimerId = 0x5B04;
+inline constexpr UINT kPollIntervalMs = 400;
+inline constexpr UINT kPendingMediaFallbackMs = 800;
+inline constexpr UINT kCookieFetchTimeoutMs = 450;
+inline constexpr UINT kChallengeResumeTimeoutMs = 8000;
+inline constexpr int kDefaultSniffTimeoutMs = 30000;
+inline constexpr int kSilentSniffTimeoutCapMs = 18000;
+inline constexpr int kMaxSniffTimeoutMs = 600000;
+inline constexpr int kHttpBlockPollTicksThreshold = 10;
+inline constexpr int kIframeFollowPollTicksThreshold = 5;
+inline constexpr int kMaxIframeFollowDepth = 3;
+inline constexpr size_t kMaxCookieHeaderLength = 4096;
+inline constexpr int64_t kLargeMediaStreamMinBytes = 5LL * 1024 * 1024;
+
+struct UiPost {
+  std::mutex mutex;
+  HWND hwnd = nullptr;
+  bool alive = false;
+};
+
+struct PostedPayload {
+  virtual ~PostedPayload() = default;
+};
+
+struct EnvPayload : PostedPayload {
+  std::string session_id;
+  HRESULT hr = E_FAIL;
+  ComPtr<ICoreWebView2Environment> env;
+};
+
+struct ControllerPayload : PostedPayload {
+  std::string session_id;
+  HRESULT hr = E_FAIL;
+  ComPtr<ICoreWebView2Controller> controller;
+};
+
+struct CompletePayload : PostedPayload {
+  std::string session_id;
+  flutter::EncodableMap result;
+};
+
+struct ScriptPayload : PostedPayload {
+  std::string session_id;
+  bool challenge = false;
+  bool page_capture = false;
+  bool play_prompt = false;
+  HRESULT hr = E_FAIL;
+  std::wstring json;
+};
+
+struct CookiesPayload : PostedPayload {
+  std::string session_id;
+  HRESULT hr = E_FAIL;
+  std::wstring cookie_header;
+};
+
+void PostPayload(const std::shared_ptr<UiPost>& ui, UINT message,
+                 PostedPayload* payload);
+std::string WideToUtf8(const std::wstring& wide);
+std::wstring Utf8ToWide(const std::string& utf8);
+bool IsSafeHeaderValue(const std::wstring& value);
+flutter::EncodableMap ErrorMap(const std::string& code);
+
+}  // namespace vela_sniffer
+
+struct WebViewSnifferHost::Impl {
+  using UiPost = vela_sniffer::UiPost;
+  using EnvPayload = vela_sniffer::EnvPayload;
+  using ControllerPayload = vela_sniffer::ControllerPayload;
+  using CompletePayload = vela_sniffer::CompletePayload;
+  using ScriptPayload = vela_sniffer::ScriptPayload;
+  using CookiesPayload = vela_sniffer::CookiesPayload;
+  using MediaMatch = vela_sniffer::MediaMatch;
+  template <typename T>
+  using ComPtr = Microsoft::WRL::ComPtr<T>;
+
+  struct Session {
+    Impl* host = nullptr;
+    std::string id;
+    HWND hwnd = nullptr;
+    ComPtr<ICoreWebView2Controller> controller;
+    ComPtr<ICoreWebView2> webview;
+    ComPtr<ICoreWebView2_2> webview2;
+    ComPtr<ICoreWebView2_4> webview4;
+    bool waiting_environment = false;
+    EventRegistrationToken token_requested{};
+    EventRegistrationToken token_response{};
+    EventRegistrationToken token_navigation{};
+    EventRegistrationToken token_download{};
+    bool has_token_requested = false;
+    bool has_token_response = false;
+    bool has_token_navigation = false;
+    bool has_token_download = false;
+    std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>
+        pending_result;
+    std::wstring target_url;
+    std::wstring referer;
+    std::wstring user_agent;
+    std::wstring effective_user_agent;
+    std::wstring document_uri;
+    std::wstring last_page_url;
+    int document_status = 0;
+    bool interactive_challenge_allowed = true;
+    bool challenge_required_emitted = false;
+    bool challenge_was_required = false;
+    bool challenge_window_visible = false;
+    bool blocked_static_resource = false;
+    bool challenge_resume_attempted = false;
+    bool page_has_video = false;
+    std::wstring capture_stable_url;
+    int capture_stable_ticks = 0;
+    bool document_loaded = false;
+    bool media_found = false;
+    bool completing = false;
+    bool media_script_in_flight = false;
+    bool challenge_script_in_flight = false;
+    bool page_script_in_flight = false;
+    bool play_prompt_in_flight = false;
+    bool play_prompt_attempted = false;
+    bool capture_html = false;
+    int iframe_follow_count = 0;
+    std::set<std::wstring> visited_iframe_urls;
+    bool poll_timer_active = false;
+    bool timeout_timer_active = false;
+    int full_timeout_ms = vela_sniffer::kDefaultSniffTimeoutMs;
+    int poll_ticks = 0;
+    int http_block_poll_ticks = 0;
+    std::wstring fallback_iframe_url;
+    bool pending_media_active = false;
+    bool pending_media_timer_active = false;
+    std::wstring pending_media_url;
+    MediaMatch pending_media_match;
+    std::wstring pending_media_referer;
+    std::wstring pending_media_origin;
+    std::wstring pending_media_user_agent;
+    std::wstring pending_media_cookie;
+    bool cookie_fetch_pending = false;
+    bool cookie_timer_active = false;
+    std::wstring found_media_url;
+    MediaMatch found_media_match;
+    std::wstring found_media_referer;
+    std::wstring found_media_origin;
+    std::wstring found_media_user_agent;
+  };
+
+  std::shared_ptr<UiPost> ui = std::make_shared<UiPost>();
+  HWND dispatcher = nullptr;
+  std::map<std::string, std::unique_ptr<Session>> sessions;
+  ComPtr<ICoreWebView2Environment> shared_environment;
+  std::wstring shared_user_data_dir;
+  bool environment_creating = false;
+  WebViewSnifferHost::EventCallback event_callback;
+  bool shut_down = false;
+
+  Impl();
+  ~Impl();
+  static void EnsureWindowClassRegistered();
+  static LRESULT CALLBACK DispatcherProc(HWND hwnd, UINT message,
+                                         WPARAM wparam, LPARAM lparam);
+  static LRESULT CALLBACK SessionProc(HWND hwnd, UINT message, WPARAM wparam,
+                                      LPARAM lparam);
+  void Shutdown();
+  void EmitEvent(const char* method, flutter::EncodableMap args);
+  Session* FindSession(const std::string& id) const;
+  void CancelPendingMedia(Session* session);
+  void KillTimers(Session* session);
+  void RequestCompletion(Session* session, flutter::EncodableMap result);
+  void EmitChallengeWindowClosedAndComplete(Session* session);
+  void OnChallengeWindowClosed(Session* session);
+  void OnTimeout(Session* session);
+  void OnPendingMediaTimeout(Session* session);
+  static void ReadRequestMediaHeaders(
+      ICoreWebView2WebResourceRequest* request,
+      std::wstring* referer,
+      std::wstring* origin,
+      std::wstring* user_agent,
+      std::wstring* cookie = nullptr);
+  bool CreateSessionWindow(Session* session);
+  void FailWaitingSessionsForEnvironment();
+  void StartSharedEnvironmentCreation(bool fail_waiting_on_error);
+  void Prewarm();
+  void CreateEnvironment(Session* session);
+  void OnEnvCreated(std::unique_ptr<EnvPayload> payload);
+  void StartController(Session* session);
+  void ApplySettings(Session* session);
+  void OnControllerCreated(std::unique_ptr<ControllerPayload> payload);
+  void OnDownloadStarting(const std::string& session_id,
+                          ICoreWebView2DownloadStartingEventArgs* args);
+  void EnsurePollTimer(Session* session);
+  void ResizeWebView(Session* session);
+  void OnWebResourceRequested(
+      const std::string& session_id, ICoreWebView2* /*sender*/,
+      ICoreWebView2WebResourceRequestedEventArgs* args);
+  void OnWebResourceResponseReceived(
+      const std::string& session_id, ICoreWebView2* sender,
+      ICoreWebView2WebResourceResponseReceivedEventArgs* args);
+  void OnNavigationCompleted(
+      const std::string& session_id, ICoreWebView2* sender,
+      ICoreWebView2NavigationCompletedEventArgs* args);
+  void RunPageScripts(Session* session);
+  void RunPlayPromptScript(Session* session);
+  void RunPageCaptureScript(Session* session);
+  void RunMediaScript(Session* session);
+  void RunChallengeScript(Session* session);
+  void OnScriptResult(std::unique_ptr<ScriptPayload> payload);
+  void MaybeEmitChallenge(Session* session);
+  void OnMediaFound(Session* session, const std::wstring& url,
+                    const MediaMatch& match,
+                    const std::wstring& request_referer = L"",
+                    const std::wstring& request_origin = L"",
+                    const std::wstring& request_user_agent = L"",
+                    const std::wstring& request_cookie = L"");
+  void OnCookiesReady(std::unique_ptr<CookiesPayload> payload);
+  void OnCookieFetchTimeout(Session* session);
+  void FinishMediaFound(Session* session, const std::wstring& cookie);
+  void OnComplete(std::unique_ptr<CompletePayload> payload);
+  void CleanupSession(const std::string& id);
+  void Sniff(const flutter::EncodableMap& args,
+             std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>
+                 result);
+  bool ShowChallenge(const flutter::EncodableMap& args);
+  bool HideChallenge(const flutter::EncodableMap& args);
+  bool Cancel(const flutter::EncodableMap& args);
+};
+
+#endif  // RUNNER_WEBVIEW_SNIFFER_INTERNAL_H_

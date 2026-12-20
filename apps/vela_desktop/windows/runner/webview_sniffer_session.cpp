@@ -1,0 +1,979 @@
+#include "webview_sniffer_internal.h"
+#include "webview_sniffer_scripts.h"
+
+namespace vela_sniffer {
+
+std::wstring UrlHost(const std::wstring& url) {
+  std::wstring host;
+  if (!ParseHttpsHost(url, &host)) return {};
+  return host;
+}
+
+bool SameOrigin(const std::wstring& left, const std::wstring& right) {
+  const std::wstring a = UrlHost(left);
+  const std::wstring b = UrlHost(right);
+  return !a.empty() && a == b;
+}
+
+bool IsSafeHeaderValue(const std::wstring& value) {
+  if (value.empty() || value.size() > 512) return false;
+  for (wchar_t c : value) {
+    if (c < 0x20 || c == 0x7f) return false;
+  }
+  return true;
+}
+
+bool IsSafeCookieValue(const std::wstring& value) {
+  if (value.empty() || value.size() > kMaxCookieHeaderLength) return false;
+  for (wchar_t c : value) {
+    if (c < 0x20 || c == 0x7f) return false;
+  }
+  return true;
+}
+
+bool IsAdOrTrackerUrl(const std::wstring& uri) {
+  static const wchar_t* const kAdMarkers[] = {
+      L"doubleclick",
+      L"googlesyndication",
+      L"adservice",
+      L"google-analytics",
+      L"googletagmanager",
+      L"hm.baidu.com",
+      L"cnzz.com",
+      L"51.la",
+      L"umeng.com",
+      L"pagead",
+      L"/ads/",
+      L"adserver",
+      L"taboola",
+      L"outbrain",
+      L"popads",
+      L"exoclick",
+  };
+  const std::wstring lower = AsciiLower(uri);
+  for (const wchar_t* marker : kAdMarkers) {
+    if (lower.find(marker) != std::wstring::npos) return true;
+  }
+  return false;
+}
+
+bool IsLikelyMediaSegmentPath(const std::wstring& uri) {
+  static const wchar_t* const kMediaExts[] = {
+      L".m3u8", L".mpd",      L".mp4", L".mknvideo", L".mkv",
+      L".m4v",  L".mov",      L".m4s", L".ts",       L".flv",
+      L".webm", L".key",      L".aac", L".vtt",
+  };
+  const std::wstring lower = AsciiLower(uri);
+  const size_t scheme_end = lower.find(L"://");
+  const size_t start = scheme_end == std::wstring::npos ? 0 : scheme_end + 3;
+  const size_t path_end = lower.find_first_of(L"?#", start);
+  const std::wstring path = path_end == std::wstring::npos
+                                ? lower.substr(start)
+                                : lower.substr(start, path_end - start);
+  for (const wchar_t* ext : kMediaExts) {
+    const size_t len = wcslen(ext);
+    if (path.size() >= len && path.compare(path.size() - len, len, ext) == 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool IsStaticOrScriptPath(const std::wstring& uri) {
+  static const wchar_t* const kNonMediaExts[] = {
+      L".js",   L".css",  L".png",  L".jpg",  L".jpeg", L".gif",
+      L".webp", L".svg",  L".ico",  L".woff", L".woff2", L".ttf",
+      L".json", L".html", L".htm",  L".map",  L".php",  L".asp",
+      L".aspx", L".jsp",  L".zip",  L".rar",  L".7z",   L".exe",
+      L".msi",  L".apk",  L".pdf",
+  };
+  const std::wstring lower = AsciiLower(uri);
+  const size_t scheme_end = lower.find(L"://");
+  const size_t start = scheme_end == std::wstring::npos ? 0 : scheme_end + 3;
+  const size_t path_end = lower.find_first_of(L"?#", start);
+  const std::wstring path = path_end == std::wstring::npos
+                                ? lower.substr(start)
+                                : lower.substr(start, path_end - start);
+  for (const wchar_t* ext : kNonMediaExts) {
+    const size_t len = wcslen(ext);
+    if (path.size() >= len && path.compare(path.size() - len, len, ext) == 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+int64_t ParseLargeStreamBytes(ICoreWebView2HttpResponseHeaders* headers) {
+  if (headers == nullptr) return 0;
+  int64_t total = 0;
+  LPWSTR raw_range = nullptr;
+  if (SUCCEEDED(headers->GetHeader(L"Content-Range", &raw_range)) &&
+      raw_range != nullptr) {
+    std::wstring range(raw_range);
+    CoTaskMemFree(raw_range);
+    const size_t slash = range.rfind(L'/');
+    if (slash != std::wstring::npos && slash + 1 < range.size()) {
+      const std::wstring total_str = range.substr(slash + 1);
+      wchar_t* end = nullptr;
+      const long long parsed = std::wcstoll(total_str.c_str(), &end, 10);
+      if (end != total_str.c_str() && parsed > 0) {
+        total = static_cast<int64_t>(parsed);
+      }
+    }
+  }
+  if (total > 0) return total;
+  LPWSTR raw_length = nullptr;
+  if (SUCCEEDED(headers->GetHeader(L"Content-Length", &raw_length)) &&
+      raw_length != nullptr) {
+    std::wstring len_str(raw_length);
+    CoTaskMemFree(raw_length);
+    wchar_t* end = nullptr;
+    const long long parsed = std::wcstoll(len_str.c_str(), &end, 10);
+    if (end != len_str.c_str() && parsed > 0) {
+      total = static_cast<int64_t>(parsed);
+    }
+  }
+  return total;
+}
+
+bool ShouldBlockStaticResource(COREWEBVIEW2_WEB_RESOURCE_CONTEXT context,
+                               const std::wstring& uri) {
+  if (ClassifyMediaUrl(uri, L"").has_value() || IsLikelyMediaSegmentPath(uri)) {
+    return false;
+  }
+  if (context == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE ||
+      context == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_STYLESHEET ||
+      context == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FONT) {
+    return true;
+  }
+  if (context == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT &&
+      IsAdOrTrackerUrl(uri)) {
+    return true;
+  }
+  return false;
+}
+
+}  // namespace vela_sniffer
+
+using namespace vela_sniffer;
+
+void WebViewSnifferHost::Impl::RequestCompletion(
+    Session* session,
+    flutter::EncodableMap result) {
+  if (session == nullptr || session->completing) return;
+  session->completing = true;
+  KillTimers(session);
+  if (session->webview) session->webview->Stop();
+  if (session->hwnd != nullptr &&
+      session->challenge_window_visible) {
+    ShowWindow(session->hwnd, SW_HIDE);
+    session->challenge_window_visible = false;
+  }
+  auto* payload = new CompletePayload();
+  payload->session_id = session->id;
+  payload->result = std::move(result);
+  PostPayload(ui, kMsgComplete, payload);
+}
+
+void WebViewSnifferHost::Impl::OnPendingMediaTimeout(Session* session) {
+  if (session == nullptr || session->completing || session->media_found) {
+    return;
+  }
+  if (session->pending_media_timer_active && session->hwnd != nullptr) {
+    KillTimer(session->hwnd, kPendingMediaTimerId);
+  }
+  session->pending_media_timer_active = false;
+  if (!session->pending_media_active) return;
+  session->pending_media_active = false;
+  OnMediaFound(
+      session,
+      session->pending_media_url,
+      session->pending_media_match,
+      session->pending_media_referer,
+      session->pending_media_origin,
+      session->pending_media_user_agent,
+      session->pending_media_cookie);
+}
+
+void WebViewSnifferHost::Impl::ReadRequestMediaHeaders(
+    ICoreWebView2WebResourceRequest* request,
+    std::wstring* referer,
+    std::wstring* origin,
+    std::wstring* user_agent,
+    std::wstring* cookie) {
+  if (request == nullptr) return;
+  ComPtr<ICoreWebView2HttpRequestHeaders> headers;
+  if (FAILED(request->get_Headers(&headers)) || !headers) return;
+  auto read_header = [&headers](const wchar_t* name, std::wstring* out) {
+    if (out == nullptr) return;
+    LPWSTR raw_value = nullptr;
+    if (SUCCEEDED(headers->GetHeader(name, &raw_value)) &&
+        raw_value != nullptr) {
+      *out = raw_value;
+      CoTaskMemFree(raw_value);
+    }
+  };
+  read_header(L"Referer", referer);
+  read_header(L"Origin", origin);
+  read_header(L"User-Agent", user_agent);
+  read_header(L"Cookie", cookie);
+}
+
+void WebViewSnifferHost::Impl::OnDownloadStarting(
+    const std::string& session_id,
+    ICoreWebView2DownloadStartingEventArgs* args) {
+  if (args == nullptr) return;
+  args->put_Cancel(TRUE);
+  args->put_Handled(TRUE);
+  Session* session = FindSession(session_id);
+  if (session == nullptr || session->completing || session->media_found ||
+      session->capture_html) {
+    return;
+  }
+  ComPtr<ICoreWebView2DownloadOperation> op;
+  if (FAILED(args->get_DownloadOperation(&op)) || !op) return;
+  LPWSTR raw_uri = nullptr;
+  if (FAILED(op->get_Uri(&raw_uri)) || raw_uri == nullptr) return;
+  std::wstring uri(raw_uri);
+  CoTaskMemFree(raw_uri);
+  std::wstring mime;
+  LPWSTR raw_mime = nullptr;
+  if (SUCCEEDED(op->get_MimeType(&raw_mime)) && raw_mime != nullptr) {
+    mime = raw_mime;
+    CoTaskMemFree(raw_mime);
+  }
+  INT64 total_bytes = 0;
+  op->get_TotalBytesToReceive(&total_bytes);
+  if (!vela_webview_internal::ValidateWebViewUrl(uri)) return;
+  std::optional<MediaMatch> match = ClassifyMediaUrl(uri, mime);
+  if (!match || !IsSupportedMediaMatch(*match)) {
+    const std::wstring lower_mime = AsciiLower(mime);
+    const bool is_video_mime = lower_mime.rfind(L"video/", 0) == 0;
+    const bool is_large_stream =
+        total_bytes >= kLargeMediaStreamMinBytes &&
+        !IsStaticOrScriptPath(uri) && !IsAdOrTrackerUrl(uri);
+    if (is_video_mime || is_large_stream) {
+      match = MediaMatch{L"mp4"};
+    }
+  }
+  if (match && IsSupportedMediaMatch(*match)) {
+    OnMediaFound(session, uri, *match);
+  }
+}
+
+void WebViewSnifferHost::Impl::OnWebResourceRequested(
+    const std::string& session_id,
+    ICoreWebView2* /*sender*/,
+    ICoreWebView2WebResourceRequestedEventArgs* args) {
+  Session* session = FindSession(session_id);
+  if (session == nullptr || session->completing || session->media_found) {
+    return;
+  }
+  COREWEBVIEW2_WEB_RESOURCE_CONTEXT context =
+      COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL;
+  args->get_ResourceContext(&context);
+  ComPtr<ICoreWebView2WebResourceRequest> request;
+  if (FAILED(args->get_Request(&request)) || !request) return;
+  LPWSTR raw_uri = nullptr;
+  if (FAILED(request->get_Uri(&raw_uri)) || raw_uri == nullptr) return;
+  std::wstring uri(raw_uri);
+  CoTaskMemFree(raw_uri);
+
+  if (!session->capture_html && !session->challenge_window_visible &&
+      shared_environment && ShouldBlockStaticResource(context, uri)) {
+    ComPtr<ICoreWebView2WebResourceResponse> empty_response;
+    if (SUCCEEDED(shared_environment->CreateWebResourceResponse(
+            nullptr, 204, L"No Content", L"", &empty_response)) &&
+        empty_response) {
+      session->blocked_static_resource = true;
+      args->put_Response(empty_response.Get());
+      return;
+    }
+  }
+
+  if (context == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT) {
+    const bool had_document = !session->document_uri.empty();
+    const bool is_main_or_followed =
+        !had_document || uri == session->document_uri ||
+        uri == session->target_url ||
+        session->visited_iframe_urls.count(uri) > 0;
+    if (is_main_or_followed) {
+      if (session->document_uri != uri) {
+        session->document_uri = uri;
+        session->last_page_url = uri;
+        session->document_status = 0;
+        session->document_loaded = false;
+        session->challenge_required_emitted = false;
+        session->page_has_video = false;
+        session->capture_stable_url.clear();
+        session->capture_stable_ticks = 0;
+        session->poll_ticks = 0;
+        session->http_block_poll_ticks = 0;
+        session->play_prompt_attempted = false;
+      }
+    }
+    EnsurePollTimer(session);
+  }
+
+  if (context == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT) {
+    if (!session->referer.empty()) {
+      ComPtr<ICoreWebView2HttpRequestHeaders> headers;
+      if (SUCCEEDED(request->get_Headers(&headers)) && headers) {
+        LPWSTR existing_referer = nullptr;
+        const bool has_referer =
+            SUCCEEDED(headers->GetHeader(L"Referer", &existing_referer)) &&
+            existing_referer != nullptr;
+        if (existing_referer != nullptr) CoTaskMemFree(existing_referer);
+        if (!has_referer) {
+          headers->SetHeader(L"Referer", session->referer.c_str());
+        }
+      }
+    }
+  } else if (!session->last_page_url.empty() &&
+             SameOrigin(uri, session->last_page_url)) {
+    ComPtr<ICoreWebView2HttpRequestHeaders> headers;
+    if (SUCCEEDED(request->get_Headers(&headers)) && headers) {
+      LPWSTR existing_referer = nullptr;
+      const bool has_referer =
+          SUCCEEDED(headers->GetHeader(L"Referer", &existing_referer)) &&
+          existing_referer != nullptr;
+      if (existing_referer != nullptr) CoTaskMemFree(existing_referer);
+      if (!has_referer) {
+        headers->SetHeader(L"Referer", session->last_page_url.c_str());
+      }
+    }
+  }
+
+  if (!session->capture_html) {
+    const auto pending_match = ClassifyMediaUrl(uri, L"");
+    if (pending_match && IsSupportedMediaMatch(*pending_match) &&
+        session->hwnd != nullptr) {
+      std::wstring pending_referer;
+      std::wstring pending_origin;
+      std::wstring pending_user_agent;
+      std::wstring pending_cookie;
+      ReadRequestMediaHeaders(
+          request.Get(),
+          &pending_referer,
+          &pending_origin,
+          &pending_user_agent,
+          &pending_cookie);
+      session->pending_media_active = true;
+      session->pending_media_url = uri;
+      session->pending_media_match = *pending_match;
+      session->pending_media_referer = pending_referer;
+      session->pending_media_origin = pending_origin;
+      session->pending_media_user_agent = pending_user_agent;
+      session->pending_media_cookie = pending_cookie;
+      if (session->pending_media_timer_active) {
+        KillTimer(session->hwnd, kPendingMediaTimerId);
+      }
+      if (SetTimer(session->hwnd, kPendingMediaTimerId,
+                   kPendingMediaFallbackMs, nullptr) != 0) {
+        session->pending_media_timer_active = true;
+      } else {
+        session->pending_media_timer_active = false;
+      }
+    }
+  }
+}
+
+void WebViewSnifferHost::Impl::OnWebResourceResponseReceived(
+    const std::string& session_id,
+    ICoreWebView2* sender,
+    ICoreWebView2WebResourceResponseReceivedEventArgs* args) {
+  (void)sender;
+  Session* session = FindSession(session_id);
+  if (session == nullptr || session->completing || session->media_found) {
+    return;
+  }
+  ComPtr<ICoreWebView2WebResourceRequest> request;
+  if (FAILED(args->get_Request(&request)) || !request) return;
+  LPWSTR raw_uri = nullptr;
+  if (FAILED(request->get_Uri(&raw_uri)) || raw_uri == nullptr) return;
+  std::wstring uri(raw_uri);
+  CoTaskMemFree(raw_uri);
+
+  ComPtr<ICoreWebView2WebResourceResponseView> response;
+  if (FAILED(args->get_Response(&response)) || !response) return;
+  int status = 0;
+  response->get_StatusCode(&status);
+  std::wstring content_type;
+  ComPtr<ICoreWebView2HttpResponseHeaders> headers;
+  if (SUCCEEDED(response->get_Headers(&headers)) && headers) {
+    LPWSTR raw_type = nullptr;
+    if (SUCCEEDED(headers->GetHeader(L"Content-Type", &raw_type)) &&
+        raw_type != nullptr) {
+      content_type = raw_type;
+      CoTaskMemFree(raw_type);
+    }
+  }
+
+  if (session->document_uri == uri || session->last_page_url == uri) {
+    session->document_status = status;
+    if (status == 403 || status == 503) {
+      EnsurePollTimer(session);
+    } else {
+      session->http_block_poll_ticks = 0;
+    }
+  }
+  if (session->pending_media_active &&
+      session->pending_media_url == uri) {
+    CancelPendingMedia(session);
+  }
+  if (session->capture_html) return;
+  if (status < 200 || status >= 400) return;
+  std::optional<MediaMatch> match = ClassifyMediaUrl(uri, content_type);
+  if ((!match || !IsSupportedMediaMatch(*match)) &&
+      (status == 200 || status == 206) && headers) {
+    std::wstring base_type = AsciiLower(content_type);
+    const size_t semi = base_type.find(L';');
+    if (semi != std::wstring::npos) base_type = base_type.substr(0, semi);
+    while (!base_type.empty() && base_type.back() == L' ') {
+      base_type.pop_back();
+    }
+    while (!base_type.empty() && base_type.front() == L' ') {
+      base_type.erase(base_type.begin());
+    }
+    if ((base_type == L"application/octet-stream" ||
+         base_type == L"binary/octet-stream") &&
+        vela_webview_internal::ValidateWebViewUrl(uri) &&
+        !IsStaticOrScriptPath(uri) && !IsAdOrTrackerUrl(uri)) {
+      const int64_t total_bytes = ParseLargeStreamBytes(headers.Get());
+      if (total_bytes >= kLargeMediaStreamMinBytes) {
+        match = MediaMatch{L"mp4"};
+      }
+    }
+  }
+  if (!match || !IsSupportedMediaMatch(*match)) return;
+  std::wstring request_referer;
+  std::wstring request_origin;
+  std::wstring request_user_agent;
+  std::wstring request_cookie;
+  ReadRequestMediaHeaders(
+      request.Get(),
+      &request_referer,
+      &request_origin,
+      &request_user_agent,
+      &request_cookie);
+  OnMediaFound(
+      session,
+      uri,
+      *match,
+      request_referer,
+      request_origin,
+      request_user_agent,
+      request_cookie);
+}
+
+void WebViewSnifferHost::Impl::OnNavigationCompleted(
+    const std::string& session_id,
+    ICoreWebView2* sender,
+    ICoreWebView2NavigationCompletedEventArgs* args) {
+  (void)sender;
+  Session* session = FindSession(session_id);
+  if (session == nullptr || session->completing || session->media_found) {
+    return;
+  }
+  if (session->document_uri.empty()) return;
+  BOOL success = FALSE;
+  args->get_IsSuccess(&success);
+  if (!success) {
+    if (session->document_status == 403 ||
+        session->document_status == 503) {
+      EnsurePollTimer(session);
+      RunPageScripts(session);
+      return;
+    }
+    COREWEBVIEW2_WEB_ERROR_STATUS web_error =
+        COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN;
+    args->get_WebErrorStatus(&web_error);
+    if (web_error == COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED ||
+        web_error == COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED) {
+      return;
+    }
+    if (session->pending_media_active) {
+      OnPendingMediaTimeout(session);
+      return;
+    }
+    flutter::EncodableMap error = ErrorMap("navigation_failed");
+    error[flutter::EncodableValue("web_error")] =
+        flutter::EncodableValue(static_cast<int>(web_error));
+    error[flutter::EncodableValue("http_status")] =
+        flutter::EncodableValue(session->document_status);
+    RequestCompletion(session, std::move(error));
+    return;
+  }
+  session->document_loaded = true;
+  if (session->capture_html) {
+    session->poll_ticks = 0;
+    session->play_prompt_attempted = false;
+    session->capture_stable_url.clear();
+    session->capture_stable_ticks = 0;
+  }
+  EnsurePollTimer(session);
+  RunPageScripts(session);
+}
+
+void WebViewSnifferHost::Impl::RunPageScripts(Session* session) {
+  if (session == nullptr || session->completing || session->media_found ||
+      !session->webview) {
+    return;
+  }
+  const bool is_http_block_status =
+      session->document_status == 403 || session->document_status == 503;
+  if (is_http_block_status && !session->challenge_required_emitted &&
+      !session->media_found && !session->challenge_window_visible &&
+      !session->page_has_video) {
+    session->http_block_poll_ticks += 1;
+    if (session->http_block_poll_ticks >= kHttpBlockPollTicksThreshold) {
+      PlanBLog(L"webview sniffer http block fast-fail session=%s status=%d",
+               Utf8ToWide(session->id).c_str(), session->document_status);
+      RequestCompletion(session, ErrorMap("site_blocked"));
+      return;
+    }
+  } else {
+    session->http_block_poll_ticks = 0;
+  }
+  if (session->capture_html) {
+    if (!session->challenge_required_emitted) {
+      RunChallengeScript(session);
+    }
+    RunPageCaptureScript(session);
+    return;
+  }
+  session->poll_ticks += 1;
+  if (session->iframe_follow_count < kMaxIframeFollowDepth &&
+      !session->fallback_iframe_url.empty() &&
+      session->poll_ticks >= kIframeFollowPollTicksThreshold) {
+    const std::wstring url = session->fallback_iframe_url;
+    session->fallback_iframe_url.clear();
+    if (session->visited_iframe_urls.count(url) == 0) {
+      session->visited_iframe_urls.insert(url);
+      session->iframe_follow_count += 1;
+      session->document_loaded = false;
+      session->poll_ticks = 0;
+      session->http_block_poll_ticks = 0;
+      session->play_prompt_attempted = false;
+      PlanBLog(L"webview sniffer follow iframe session=%s depth=%d",
+               Utf8ToWide(session->id).c_str(),
+               session->iframe_follow_count);
+      CancelPendingMedia(session);
+      session->webview->Navigate(url.c_str());
+      return;
+    }
+  }
+  RunMediaScript(session);
+  if (!session->play_prompt_attempted && session->poll_ticks >= 4 &&
+      !session->play_prompt_in_flight) {
+    RunPlayPromptScript(session);
+  }
+  RunChallengeScript(session);
+}
+
+void WebViewSnifferHost::Impl::RunPlayPromptScript(Session* session) {
+  if (session == nullptr || session->play_prompt_in_flight ||
+      session->play_prompt_attempted) {
+    return;
+  }
+  session->play_prompt_attempted = true;
+  session->play_prompt_in_flight = true;
+  const std::shared_ptr<UiPost> post = ui;
+  const std::string session_id = session->id;
+  auto handler = Microsoft::WRL::Callback<
+      ICoreWebView2ExecuteScriptCompletedHandler>(
+      [post, session_id](HRESULT error, LPCWSTR result) -> HRESULT {
+        auto* payload = new ScriptPayload();
+        payload->session_id = session_id;
+        payload->play_prompt = true;
+        payload->hr = error;
+        if (SUCCEEDED(error) && result != nullptr) {
+          payload->json = result;
+        }
+        PostPayload(post, kMsgScriptResult, payload);
+        return S_OK;
+      });
+  const HRESULT hr =
+      session->webview->ExecuteScript(kPlayPromptScript, handler.Get());
+  if (FAILED(hr)) session->play_prompt_in_flight = false;
+}
+
+void WebViewSnifferHost::Impl::RunPageCaptureScript(Session* session) {
+  if (session->page_script_in_flight) return;
+  session->page_script_in_flight = true;
+  const std::shared_ptr<UiPost> post = ui;
+  const std::string session_id = session->id;
+  auto handler = Microsoft::WRL::Callback<
+      ICoreWebView2ExecuteScriptCompletedHandler>(
+      [post, session_id](HRESULT error, LPCWSTR result) -> HRESULT {
+        auto* payload = new ScriptPayload();
+        payload->session_id = session_id;
+        payload->page_capture = true;
+        payload->hr = error;
+        if (SUCCEEDED(error) && result != nullptr) {
+          payload->json = result;
+        }
+        PostPayload(post, kMsgScriptResult, payload);
+        return S_OK;
+      });
+  const HRESULT hr =
+      session->webview->ExecuteScript(kPageCaptureScript, handler.Get());
+  if (FAILED(hr)) session->page_script_in_flight = false;
+}
+
+void WebViewSnifferHost::Impl::RunMediaScript(Session* session) {
+  if (session->media_script_in_flight) return;
+  session->media_script_in_flight = true;
+  const std::shared_ptr<UiPost> post = ui;
+  const std::string session_id = session->id;
+  auto handler = Microsoft::WRL::Callback<
+      ICoreWebView2ExecuteScriptCompletedHandler>(
+      [post, session_id](HRESULT error, LPCWSTR result) -> HRESULT {
+        auto* payload = new ScriptPayload();
+        payload->session_id = session_id;
+        payload->challenge = false;
+        payload->hr = error;
+        if (SUCCEEDED(error) && result != nullptr) {
+          payload->json = result;
+        }
+        PostPayload(post, kMsgScriptResult, payload);
+        return S_OK;
+      });
+  const HRESULT hr =
+      session->webview->ExecuteScript(kMediaScript, handler.Get());
+  if (FAILED(hr)) session->media_script_in_flight = false;
+}
+
+void WebViewSnifferHost::Impl::RunChallengeScript(Session* session) {
+  if (session->challenge_script_in_flight) return;
+  session->challenge_script_in_flight = true;
+  const std::shared_ptr<UiPost> post = ui;
+  const std::string session_id = session->id;
+  auto handler = Microsoft::WRL::Callback<
+      ICoreWebView2ExecuteScriptCompletedHandler>(
+      [post, session_id](HRESULT error, LPCWSTR result) -> HRESULT {
+        auto* payload = new ScriptPayload();
+        payload->session_id = session_id;
+        payload->challenge = true;
+        payload->hr = error;
+        if (SUCCEEDED(error) && result != nullptr) {
+          payload->json = result;
+        }
+        PostPayload(post, kMsgScriptResult, payload);
+        return S_OK;
+      });
+  const HRESULT hr =
+      session->webview->ExecuteScript(kChallengeScript, handler.Get());
+  if (FAILED(hr)) session->challenge_script_in_flight = false;
+}
+
+void WebViewSnifferHost::Impl::OnScriptResult(
+    std::unique_ptr<ScriptPayload> payload) {
+  Session* session = FindSession(payload->session_id);
+  if (session == nullptr) return;
+  if (payload->play_prompt) {
+    session->play_prompt_in_flight = false;
+    return;
+  }
+  if (payload->page_capture) {
+    session->page_script_in_flight = false;
+    if (session->completing || session->media_found || FAILED(payload->hr)) {
+      return;
+    }
+    std::vector<std::wstring> parts;
+    if (!ParseJsonStringArray(payload->json, &parts) || parts.size() < 2) {
+      return;
+    }
+    const std::wstring& html = parts[0];
+    const std::wstring& text = parts[1];
+    const std::wstring ready_state =
+        parts.size() >= 3 ? parts[2] : L"";
+    if (html.empty() && text.empty()) return;
+    const bool has_video = ContainsVideoTag(html);
+    if (has_video) {
+      session->page_has_video = true;
+      session->http_block_poll_ticks = 0;
+    }
+    if (!has_video && ContainsHardBlockMarker(text)) {
+      RequestCompletion(session, ErrorMap("site_blocked"));
+      return;
+    }
+    if (!has_video && ContainsChallengeMarker(text)) {
+      session->capture_stable_url.clear();
+      session->capture_stable_ticks = 0;
+      MaybeEmitChallenge(session);
+      return;
+    }
+    if (ready_state != L"complete") {
+      session->capture_stable_ticks = 0;
+      return;
+    }
+    std::wstring final_url =
+        !session->last_page_url.empty() ? session->last_page_url
+                                        : session->target_url;
+    if (session->challenge_was_required) {
+      if (session->capture_stable_url != final_url) {
+        session->capture_stable_url = final_url;
+        session->capture_stable_ticks = 1;
+        return;
+      }
+      session->capture_stable_ticks += 1;
+      if (session->capture_stable_ticks < 2) return;
+    }
+    flutter::EncodableMap result;
+    result[flutter::EncodableValue("status")] =
+        flutter::EncodableValue("page");
+    result[flutter::EncodableValue("html")] =
+        flutter::EncodableValue(WideToUtf8(html));
+    result[flutter::EncodableValue("bodyText")] =
+        flutter::EncodableValue(WideToUtf8(text));
+    result[flutter::EncodableValue("finalUrl")] =
+        flutter::EncodableValue(WideToUtf8(final_url));
+    result[flutter::EncodableValue("statusCode")] =
+        flutter::EncodableValue(200);
+    PlanBLog(L"webview sniffer page session=%s",
+             Utf8ToWide(session->id).c_str());
+    RequestCompletion(session, std::move(result));
+    return;
+  }
+  if (payload->challenge) {
+    session->challenge_script_in_flight = false;
+    if (session->completing || session->media_found || FAILED(payload->hr)) {
+      return;
+    }
+    std::wstring text;
+    if (ParseJsonStringLiteral(payload->json, &text)) {
+      const bool has_video =
+          text.size() >= 2 && text[0] == L'1' && text[1] == L'\n';
+      session->page_has_video = has_video;
+      if (has_video) {
+        session->http_block_poll_ticks = 0;
+      }
+      if (!has_video && ContainsHardBlockMarker(text)) {
+        RequestCompletion(session, ErrorMap("site_blocked"));
+        return;
+      }
+      if (session->challenge_required_emitted) return;
+      if (has_video) return;
+      if (ContainsChallengeMarker(text)) {
+        MaybeEmitChallenge(session);
+      }
+    }
+    return;
+  }
+  session->media_script_in_flight = false;
+  if (session->completing || session->media_found || FAILED(payload->hr)) {
+    return;
+  }
+  std::vector<std::wstring> urls;
+  if (!ParseJsonStringArray(payload->json, &urls)) return;
+  for (const auto& url : urls) {
+    const auto match = ClassifyMediaUrl(url, L"");
+    if (match) {
+      OnMediaFound(session, url, *match);
+      return;
+    }
+  }
+  if (session->iframe_follow_count < kMaxIframeFollowDepth &&
+      session->fallback_iframe_url.empty()) {
+    const std::wstring current =
+        !session->document_uri.empty() ? session->document_uri
+                                       : session->target_url;
+    for (const auto& url : urls) {
+      if (session->visited_iframe_urls.count(url) == 0 &&
+          ValidateFollowIframeUrl(url, current)) {
+        session->fallback_iframe_url = url;
+        break;
+      }
+    }
+  }
+}
+
+void WebViewSnifferHost::Impl::OnMediaFound(
+    Session* session,
+    const std::wstring& url,
+    const MediaMatch& match,
+    const std::wstring& request_referer,
+    const std::wstring& request_origin,
+    const std::wstring& request_user_agent,
+    const std::wstring& request_cookie) {
+  if (session == nullptr || session->completing || session->media_found) {
+    return;
+  }
+  if (!IsSupportedMediaMatch(match)) return;
+  session->media_found = true;
+  CancelPendingMedia(session);
+  if (session->webview) session->webview->Stop();
+  std::wstring cookie =
+      IsSafeCookieValue(request_cookie) ? request_cookie : L"";
+  session->found_media_url = url;
+  session->found_media_match = match;
+  session->found_media_referer = request_referer;
+  session->found_media_origin = request_origin;
+  session->found_media_user_agent = request_user_agent;
+  if (cookie.empty() && session->webview2) {
+    ComPtr<ICoreWebView2CookieManager> cookie_manager;
+    if (SUCCEEDED(session->webview2->get_CookieManager(&cookie_manager)) &&
+        cookie_manager) {
+      session->cookie_fetch_pending = true;
+      if (session->hwnd != nullptr &&
+          SetTimer(session->hwnd, kCookieTimerId, kCookieFetchTimeoutMs,
+                   nullptr) != 0) {
+        session->cookie_timer_active = true;
+      }
+      const std::shared_ptr<UiPost> post = ui;
+      const std::string session_id = session->id;
+      auto handler = Microsoft::WRL::Callback<
+          ICoreWebView2GetCookiesCompletedHandler>(
+          [post, session_id](HRESULT hr,
+                             ICoreWebView2CookieList* list) -> HRESULT {
+            auto* payload = new CookiesPayload();
+            payload->session_id = session_id;
+            payload->hr = hr;
+            if (SUCCEEDED(hr) && list != nullptr) {
+              UINT count = 0;
+              if (SUCCEEDED(list->get_Count(&count))) {
+                std::wstring joined;
+                for (UINT i = 0; i < count; ++i) {
+                  ComPtr<ICoreWebView2Cookie> item;
+                  if (FAILED(list->GetValueAtIndex(i, &item)) || !item) {
+                    continue;
+                  }
+                  LPWSTR raw_name = nullptr;
+                  LPWSTR raw_value = nullptr;
+                  const HRESULT name_hr = item->get_Name(&raw_name);
+                  const HRESULT val_hr = item->get_Value(&raw_value);
+                  std::wstring name;
+                  std::wstring value;
+                  if (SUCCEEDED(name_hr) && raw_name != nullptr) {
+                    name = raw_name;
+                  }
+                  if (SUCCEEDED(val_hr) && raw_value != nullptr) {
+                    value = raw_value;
+                  }
+                  if (raw_name != nullptr) CoTaskMemFree(raw_name);
+                  if (raw_value != nullptr) CoTaskMemFree(raw_value);
+                  if (name.empty()) continue;
+                  std::wstring pair = name + L"=" + value;
+                  if (!IsSafeCookieValue(pair)) continue;
+                  const size_t extra =
+                      (joined.empty() ? 0 : 2) + pair.size();
+                  if (joined.size() + extra > kMaxCookieHeaderLength) break;
+                  if (!joined.empty()) joined += L"; ";
+                  joined += pair;
+                }
+                payload->cookie_header = std::move(joined);
+              }
+            }
+            PostPayload(post, kMsgCookiesReady, payload);
+            return S_OK;
+          });
+      if (SUCCEEDED(cookie_manager->GetCookies(url.c_str(), handler.Get()))) {
+        return;
+      }
+      session->cookie_fetch_pending = false;
+      if (session->cookie_timer_active && session->hwnd != nullptr) {
+        KillTimer(session->hwnd, kCookieTimerId);
+        session->cookie_timer_active = false;
+      }
+    }
+  }
+  FinishMediaFound(session, cookie);
+}
+
+void WebViewSnifferHost::Impl::OnCookiesReady(
+    std::unique_ptr<CookiesPayload> payload) {
+  Session* session = FindSession(payload->session_id);
+  if (session == nullptr || session->completing ||
+      !session->cookie_fetch_pending) {
+    return;
+  }
+  session->cookie_fetch_pending = false;
+  if (session->cookie_timer_active && session->hwnd != nullptr) {
+    KillTimer(session->hwnd, kCookieTimerId);
+    session->cookie_timer_active = false;
+  }
+  const std::wstring cookie =
+      (SUCCEEDED(payload->hr) && IsSafeCookieValue(payload->cookie_header))
+          ? payload->cookie_header
+          : L"";
+  FinishMediaFound(session, cookie);
+}
+
+void WebViewSnifferHost::Impl::OnCookieFetchTimeout(Session* session) {
+  if (session == nullptr || session->completing ||
+      !session->cookie_fetch_pending) {
+    return;
+  }
+  session->cookie_fetch_pending = false;
+  if (session->cookie_timer_active && session->hwnd != nullptr) {
+    KillTimer(session->hwnd, kCookieTimerId);
+    session->cookie_timer_active = false;
+  }
+  FinishMediaFound(session, L"");
+}
+
+void WebViewSnifferHost::Impl::FinishMediaFound(
+    Session* session,
+    const std::wstring& cookie) {
+  if (session == nullptr || session->completing) return;
+  std::wstring referer = session->found_media_referer;
+  if (!IsSafeHeaderValue(referer) || !ValidateWebViewUrl(referer)) {
+    referer.clear();
+  }
+  if (referer.empty()) referer = session->referer;
+  if (referer.empty()) referer = session->last_page_url;
+  std::wstring origin = session->found_media_origin;
+  if (!IsSafeHeaderValue(origin) || !ValidateWebViewUrl(origin)) {
+    origin.clear();
+  }
+  std::wstring user_agent =
+      IsSafeHeaderValue(session->found_media_user_agent)
+          ? session->found_media_user_agent
+          : L"";
+  if (user_agent.empty()) user_agent = session->user_agent;
+  if (user_agent.empty()) user_agent = session->effective_user_agent;
+  flutter::EncodableMap headers;
+  if (!referer.empty() && ValidateWebViewUrl(referer)) {
+    headers[flutter::EncodableValue("Referer")] =
+        flutter::EncodableValue(WideToUtf8(referer));
+  }
+  if (!origin.empty() && ValidateWebViewUrl(origin)) {
+    headers[flutter::EncodableValue("Origin")] =
+        flutter::EncodableValue(WideToUtf8(origin));
+  }
+  if (!user_agent.empty()) {
+    headers[flutter::EncodableValue("User-Agent")] =
+        flutter::EncodableValue(WideToUtf8(user_agent));
+  }
+  if (IsSafeCookieValue(cookie)) {
+    headers[flutter::EncodableValue("Cookie")] =
+        flutter::EncodableValue(WideToUtf8(cookie));
+  }
+  flutter::EncodableMap result;
+  result[flutter::EncodableValue("status")] =
+      flutter::EncodableValue("found");
+  result[flutter::EncodableValue("mediaUrl")] =
+      flutter::EncodableValue(WideToUtf8(session->found_media_url));
+  result[flutter::EncodableValue("mediaKind")] =
+      flutter::EncodableValue(WideToUtf8(session->found_media_match.kind));
+  result[flutter::EncodableValue("headers")] =
+      flutter::EncodableValue(std::move(headers));
+  PlanBLog(L"webview sniffer media session=%s kind=%s",
+           Utf8ToWide(session->id).c_str(),
+           session->found_media_match.kind);
+  RequestCompletion(session, std::move(result));
+}
+
+void WebViewSnifferHost::Impl::OnComplete(
+    std::unique_ptr<CompletePayload> payload) {
+  Session* session = FindSession(payload->session_id);
+  if (session != nullptr) {
+    if (session->pending_result) {
+      auto result = std::move(session->pending_result);
+      result->Success(
+          flutter::EncodableValue(std::move(payload->result)));
+    }
+  }
+  CleanupSession(payload->session_id);
+}
