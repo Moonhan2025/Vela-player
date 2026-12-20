@@ -307,6 +307,7 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
   /// Fetches danmaku directly for a known `(serverUrl, bangumiId, episodeNumber)`
   /// without running anime search.
   Future<DanmuMatchFetchResult?> fetchEpisodeByBangumiId({
+    int? labelOffset,
     required String sourceId,
     required int bangumiId,
     required int episodeNumber,
@@ -316,6 +317,7 @@ class DanmuApiSidecarClient implements SidecarLifecycle {
     Duration? deadlineOverride,
   }) =>
       _match.fetchEpisodeByBangumiId(
+        labelOffset: labelOffset,
         sourceId: sourceId,
         bangumiId: bangumiId,
         episodeNumber: episodeNumber,

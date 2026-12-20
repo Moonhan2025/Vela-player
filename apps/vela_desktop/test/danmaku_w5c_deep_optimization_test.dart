@@ -245,6 +245,7 @@ void main() {
       final tie = await match(true);
       expect(tie, isNotNull);
       expect(tie, isNot(isA<VerifiedSeriesMatch>()));
+      expect(tie!.trusted, isFalse);
     },
   );
   for (final tag in ['OVA', 'OAD', 'SP']) {

@@ -452,16 +452,99 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
   Future<void>? _personalWrites;
 
   String? _pendingMediaCanonicalId;
+  DanmakuEpisodeBinding? Function()? _bindingForRestore;
+  int? _subjectId;
+  int? _releaseYear;
+  DateTime? _calibratedAt;
+  bool _trustedPrimary = true;
+  final _archiveWrites = <Future<void>>{};
+
+  bool _validPrimary(OfflineDanmakuIndexEntry entry, _DecodedArchiveBucket body) {
+    if (entry.sourceId != 'danmu_api' || entry.providerKey.isNotEmpty) return true;
+    final bound = _bindingForRestore?.call();
+    if (bound != null && (bound.episodeId != body.episodeId ||
+        bound.serverUrl != body.serverUrl)) {
+      return false;
+    }
+    if (bound?.isManual == true) return true;
+    final calibration = _calibratedAt;
+    if (calibration != null && entry.archivedAt.isBefore(calibration)) return false;
+    if (_bindingForRestore != null && entry.bindingFingerprint == 'manual') return false;
+    final fingerprint = entry.bindingFingerprint.split(':');
+    if (fingerprint.length == 3 && fingerprint.first == 'auto') {
+      final subject = int.tryParse(fingerprint[1]);
+      final year = int.tryParse(fingerprint[2]);
+      if (_subjectId != null && subject != null && subject != _subjectId) return false;
+      if (_releaseYear != null && year != null && year != _releaseYear) return false;
+    }
+    final year = DanmuSearchTerms.featureYear(body.bangumiTitle ?? body.label.split(' · ').first);
+    return year == null || _releaseYear == null || year == _releaseYear;
+  }
+
+  Future<void> invalidateRemoteArchives({
+    required Set<DanmakuBindingKey> keys,
+    required bool Function(DanmakuBindingKey) includes,
+    required bool Function(DanmakuBindingKey) protected,
+    bool includeManual = false,
+  }) async {
+    final archive = _offlineArchive;
+    final active = DanmakuBindingKey(mediaCanonicalId: _activeMediaCanonicalId ?? '',
+        episodeKey: _activeEpisodeKey ?? '');
+    bool selected(DanmakuBindingKey key) =>
+        (keys.contains(key) || includes(key)) && !protected(key);
+    final cached = _cachedRemote;
+    final cachedSelected = cached != null && selected(cached.key);
+    if (cachedSelected) _cachedRemote = null;
+    if ((selected(active) || (!active.isValid && cachedSelected)) &&
+        _sources['danmu_api']?.platformId == null) {
+      _sources.remove('danmu_api');
+      _sources.remove(supplementalSourceId);
+      _restoredArchiveEntries.remove('danmu_api');
+      _restoredArchiveEntries.remove(supplementalSourceId);
+      _lastMatchedEpisodeId = null;
+      _lastMatchedBangumiId = null;
+      _lastMatchedBangumiTitle = null;
+      _lastRestoreDecision = null;
+      await _rebuildMergedTimeline();
+      _emitSources();
+    }
+    if (archive == null) return;
+    // An install already inside the archive's write lock must finish first.
+    await Future.wait(_archiveWrites.toList());
+    final entries = archive is OfflineDanmakuArchiveManagement
+        ? await archive.listAllEntries()
+        : [for (final key in {...keys, if (active.isValid) active})
+            if (selected(key)) ...await archive.list(key)];
+    final keep = {for (final entry in entries)
+        if (entry.sourceId == 'danmu_api' &&
+            (entry.providerKey.isNotEmpty ||
+             (!includeManual && entry.bindingFingerprint == 'manual'))) entry.episode};
+    for (final entry in entries) {
+      if ((entry.sourceId == 'danmu_api' || entry.sourceId == supplementalSourceId) &&
+          !keep.contains(entry.episode) && selected(entry.episode)) {
+        await archive.remove(entry.episode, entry.sourceId);
+      }
+    }
+  }
+
   Iterable<String>? _pendingExpectedSourceIds;
 
   /// Primes the logical media identity and expected external source IDs for the
   /// upcoming [loadLocalOnly] / [loadForEpisode] call without changing their
   /// backward-compatible method signatures.
   void prepareEpisodeContext({
+    DanmakuEpisodeBinding? Function()? bindingForRestore,
+    int? subjectId,
+    int? releaseYear,
+    DateTime? calibratedAt,
     DanmakuBindingKey? personalKey,
     String? mediaCanonicalId,
     Iterable<String>? expectedSourceIds,
   }) {
+    _bindingForRestore = bindingForRestore;
+    _subjectId = subjectId;
+    _releaseYear = releaseYear;
+    _calibratedAt = calibratedAt;
     _pendingPersonalKey = personalKey;
     _pendingMediaCanonicalId = mediaCanonicalId;
     _pendingExpectedSourceIds = expectedSourceIds;
@@ -835,6 +918,7 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
           corruptedIds.add(entry.sourceId);
           continue;
         }
+        if (!_validPrimary(entry, decoded)) continue;
         _applyRestoredArchiveBucket(entry, decoded);
         restoredIds.add(entry.sourceId);
         _activeArchiveHashes.add(entry.sha256);
@@ -946,6 +1030,7 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
   ) {
     final sourceId = entry.sourceId;
     if (sourceId == 'danmu_api') {
+      _trustedPrimary = true;
       _lastMatchedEpisodeId = decoded.episodeId;
       _lastMatchedLabel = decoded.label;
       _lastMatchedServerUrl = decoded.serverUrl;
@@ -1017,6 +1102,7 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
       return null;
     }
     return DanmuMatchFetchResult(
+      trusted: _trustedPrimary,
       label: _lastMatchedLabel,
       episodeId: _lastMatchedEpisodeId!,
       comments: List.unmodifiable(primary.rawComments),
@@ -1090,6 +1176,7 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
       episodeKey: episodeKey,
       expectedFence: expectedFence,
       sourceId: supplementalSourceId,
+      persistToArchive: _trustedPrimary,
       canonicalTargetKey: fingerprint,
       comments: comments,
       label: result.label,
@@ -1178,7 +1265,11 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
         _sources.remove(supplementalSourceId);
         _restoredArchiveEntries.remove(supplementalSourceId);
       }
-      if (sourceId == 'danmu_api' && episodeId != null) {
+      if (sourceId == 'danmu_api') {
+        _trustedPrimary = persistToArchive;
+        if (!persistToArchive) _cachedRemote = null;
+      }
+      if (sourceId == 'danmu_api' && episodeId != null && persistToArchive) {
         _cacheAndSetRemote(
           DanmakuBindingKey(
             mediaCanonicalId: effectiveCanonicalId,
@@ -1225,7 +1316,8 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
             // A different primary fingerprint also blocks stale restoration.
           }
         }
-        await _archiveCommentsIfCurrent(
+        final manual = manualBinding || _bindingForRestore?.call()?.isManual == true;
+        final write = _archiveCommentsIfCurrent(
           fence: fence,
           mediaCanonicalId: effectiveCanonicalId,
           episodeKey: episodeKey,
@@ -1239,8 +1331,16 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
           bangumiId: bangumiId,
           bangumiTitle: bangumiTitle,
           platformId: platformId,
-          canonicalTargetKey: canonicalTargetKey,
+          canonicalTargetKey: canonicalTargetKey ??
+              (sourceId != 'danmu_api' ? null : manual ? 'manual'
+                  : 'auto:${_subjectId ?? ""}:${_releaseYear ?? ""}'),
         );
+        _archiveWrites.add(write);
+        try {
+          await write;
+        } finally {
+          _archiveWrites.remove(write);
+        }
       }
     }
     return DanmakuLoadResult(
@@ -1470,7 +1570,7 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
     _bindingRevision++;
     final fence = currentFence;
     final effectiveCanonicalId = _normalizeCanonicalId(
-      _activeMediaCanonicalId,
+      _pendingMediaCanonicalId ?? _activeMediaCanonicalId,
       episodeKey,
     );
     if (mediaDuration != null && mediaDuration > Duration.zero) {
@@ -1816,6 +1916,7 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
               sourceId: 'danmu_api',
               bangumiId: seriesBinding.bangumiId,
               episodeNumber: mappedNumber!,
+              labelOffset: seriesBinding.labelOffset,
               bangumiTitle: seriesBinding.bangumiTitle,
               serverUrl: seriesBinding.serverUrl,
               serverLabel: seriesBinding.serverLabel,
@@ -1827,7 +1928,8 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
               (seriesBinding.isManual || client.lastCommentRateLimited)) {
             return false;
           }
-          fetched ??= await client.matchAndFetch(
+          if (fetched == null) {
+            fetched = await client.matchAndFetch(
             sourceId: 'danmu_api',
             fileName: fileName ?? mediaTitle ?? episodeKey,
             fileHash16Mb: fileHash16Mb,
@@ -1838,7 +1940,9 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
             fallbackSeasonNumber: _seasonForEpisode(episodeKey),
             extraTitles: extraTitles,
             deadlineOverride: timeoutOverride,
-          );
+            );
+            if (fetched?.trusted != true) return false;
+          }
         }
       }
     } catch (_) {
@@ -1872,6 +1976,7 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
       episodeKey: episodeKey,
       mediaCanonicalId: mediaCanonicalId,
       expectedFence: fence,
+      manualBinding: boundEpisode?.isManual == true,
       comments: fetched.comments,
       label: fetched.label,
       serverUrl: fetched.serverUrl,
@@ -2053,6 +2158,7 @@ class VelaDanmakuPipeline implements DanmakuPipeline {
         if (!matchesFence(fence) || decoded == null || decoded.comments.isEmpty) {
           return;
         }
+        if (!_validPrimary(entry, decoded)) return;
         final fingerprint = sourceId == 'danmu_api'
             ? _fingerprint(decoded.serverUrl, decoded.episodeId)
             : null;

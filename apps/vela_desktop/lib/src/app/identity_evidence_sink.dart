@@ -114,6 +114,7 @@ class IdentityEvidenceSink {
     }
     final id = info.bangumiSubjectId;
     if ((_manualBindingExplicit || _manualId != null) && _manualId != id) return;
+    final previous = _identity;
     final changed = id != null && id > 0 ? _commit(id) : null;
     final subject = _identity?.series.bangumiId;
     display.publishBackfill(id == null && subject != null
@@ -122,7 +123,7 @@ class IdentityEvidenceSink {
     _refreshBinding(changed);
     if (_accepts(token) && (info.source == DisplayTitleSource.bangumiMatched ||
         info.source == DisplayTitleSource.manualOverride)) {
-      unawaited(danmaku.retryWithDisplayInfo(info: info, rawPath: path));
+      unawaited(danmaku.retryWithDisplayInfo(info: info, rawPath: path, previous: previous));
     }
   }
 
@@ -222,7 +223,11 @@ class IdentityEvidenceSink {
         dandanAnimeId: series.dandanAnimeId,
         coverUri: series.coverUri,
         librarySeriesId: series.librarySeriesId,
-        externalIds: series.externalIds,
+        externalIds: Map.unmodifiable({
+          for (final entry in series.externalIds.entries)
+            if (entry.key != 'bangumi') entry.key: entry.value,
+          if (id != null) 'bangumi': '$id',
+        }),
       ),
       episodeIndex: source == null ? identity.episodeIndex : number ?? identity.episodeIndex,
       episodeNumber: number,

@@ -508,7 +508,6 @@ class DisplayInfoCoordinator {
         if (e.bangumiChineseTitle != null &&
             e.bangumiChineseTitle!.trim().isNotEmpty)
           e.bangumiChineseTitle!.trim(),
-        if (e.episodeKey.trim().isNotEmpty) e.episodeKey.trim(),
       ],
     };
     final oldBangumiIds = <int>{

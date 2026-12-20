@@ -55,6 +55,47 @@ class DanmuEpisodeInfo {
   // its own title. A separately verified cour can still use the title itself.
   int? get labelledNumber => DanmuSearchTerms.episodeEvidence(episodeTitle).number;
 
+  /// Resolve a structured episode against one independent or merged run.
+  /// An offset is evidence only if supplied by the caller or a unique anchor.
+  static DanmuEpisodeInfo? resolveNumbering({
+    required List<DanmuEpisodeInfo> episodes,
+    required int season,
+    required int local,
+    required int? absolute,
+    required int? preceding,
+    required bool complete,
+    required bool merged,
+  }) {
+    if (local <= 0) return null;
+    final main = episodes.where((ep) => ep.parsedEpisodeNumber != null &&
+        !DanmuSearchTerms.nonTvEpisode(ep.episodeTitle, season: season)).toList();
+    final anchors = merged ? main.where((ep) =>
+        ep.labelledNumber == 1 && DanmuSearchTerms.seasonOf(ep.episodeTitle) == season)
+        .toList() : const <DanmuEpisodeInfo>[];
+    if (anchors.length > 1) return null;
+    final anchor = anchors.isEmpty ? null : anchors.single.parsedEpisodeNumber! - 1;
+    if (anchor != null && (anchor <= 0 || (preceding != null && preceding != anchor))) {
+      return null;
+    }
+    final offset = preceding ?? anchor;
+    if (absolute != null && offset != null && absolute != local + offset) return null;
+    final target = absolute ?? (offset == null ? null : local + offset);
+    final canTranslate = offset != null || (complete && absolute != null);
+    if (merged && (!canTranslate || target == null)) return null;
+
+    final startsLocally = !merged && main.any((ep) => ep.parsedEpisodeNumber == 1);
+    final hits = main.where((ep) {
+      final ordinal = ep.parsedEpisodeNumber!;
+      if (!merged && ordinal == local) {
+        if (target != null && ep.labelledNumber == target) return true;
+        return (absolute == null || canTranslate) && ep.matchesOrdinal(local);
+      }
+      if (startsLocally || target == null || ordinal != target) return false;
+      return ep.matchesOrdinal(target) || (anchor != null && ep.labelledNumber == local);
+    });
+    return hits.length == 1 ? hits.single : null;
+  }
+
   bool matchesOrdinal(int number) {
     if (parsedEpisodeNumber != number) return false;
     final evidence = DanmuSearchTerms.episodeEvidence(episodeTitle);
@@ -84,6 +125,7 @@ class DanmuMatchFetchResult {
     required this.serverLabel,
     this.bangumiId,
     this.bangumiTitle,
+    this.trusted = false,
     this.fetchSupplement,
     this.quality,
     this.posterHintUrl,
@@ -96,6 +138,9 @@ class DanmuMatchFetchResult {
   final String serverLabel;
   final int? bangumiId;
   final String? bangumiTitle;
+
+  /// Only unique automatic matches or confirmed bindings may be reused.
+  final bool trusted;
 
   /// Optional one-shot lookup. The caller decides whether the first pool is sparse.
   final Future<DanmuMatchFetchResult?> Function()? fetchSupplement;
@@ -128,6 +173,7 @@ class DanmuEpisodeCandidate {
     this.provider = '',
     this.posterHintUrl,
     this.providerEpisodeNumber,
+    this.mappedOrdinal = false,
     this.confirmedLocalized = false,
     this.courPeer,
     this.episodeNumber,
@@ -144,6 +190,7 @@ class DanmuEpisodeCandidate {
   final String? posterHintUrl;
   // Unlike episodeNumber, this has not been mapped to a season or cour.
   final int? providerEpisodeNumber;
+  final bool mappedOrdinal;
   final bool confirmedLocalized;
   // Cross-numbered equivalent for a managed local tie only, never a search hit.
   final DanmuEpisodeCandidate? courPeer;

@@ -1098,11 +1098,29 @@ final class _Transaction extends _View implements LibraryM4Transaction, BindingE
   }
 
   @override
-  Future<void> setSeriesBinding(String seriesKey, DanmakuSeriesBinding? value) =>
-      value == null ? _delete('danmaku_series_bindings', {'series_key': seriesKey}) :
-          _put('danmaku_series_bindings', {
-            'series_key': seriesKey, 'payload': jsonEncode(value.toJson()),
-          });
+  Future<void> setSeriesBinding(String seriesKey, DanmakuSeriesBinding? value) async {
+    final key = value?.storageKey ?? seriesKey;
+    // Legacy rows can already contain a season in their JSON payload.
+    // Retire only the row belonging to this exact scope on update or removal.
+    final suffix = key.lastIndexOf('::season=');
+    if (suffix > 0) {
+      final base = key.substring(0, suffix);
+      final rows = await _query(
+        'SELECT payload FROM danmaku_series_bindings WHERE series_key=?', [base],
+      );
+      if (rows.isNotEmpty &&
+          DanmakuSeriesBinding.fromJson(_json(rows.first['payload']))?.storageKey == key) {
+        await _delete('danmaku_series_bindings', {'series_key': base});
+      }
+    }
+    if (value == null) {
+      await _delete('danmaku_series_bindings', {'series_key': key});
+    } else {
+      await _put('danmaku_series_bindings', {
+        'series_key': key, 'payload': jsonEncode(value.toJson()),
+      });
+    }
+  }
 
   @override
   Future<void> setDisplayOverride(String key, String? title) =>

@@ -1618,6 +1618,8 @@ class MultiSourcePlaybackCoordinator {
       series: MediaIdentity(
         canonicalId: logicalKey.resolvedSeriesId,
         librarySeriesId: logicalKey.resolvedSeriesId,
+        seriesKey: logicalKey.resolvedSeriesId,
+        bangumiId: int.tryParse(series?.externalIds['bangumi'] ?? ''),
         title: seriesTitle.isNotEmpty ? seriesTitle : displayTitle,
         coverUri: series?.coverUri,
         externalIds: series?.externalIds ?? const <String, String>{},
@@ -1633,6 +1635,14 @@ class MultiSourcePlaybackCoordinator {
           ? Duration(milliseconds: episode!.durationMs)
           : null,
       episodeIdentity: identity,
+      metadata: {
+        'originalTitle': ?series?.originalTitle,
+        if (episode?.seasonNumber case final season?) 'seasonNumber': '$season',
+        if (epNum != null) 'seasonEpisodeNumber': '$epNum',
+        if (series != null)
+          for (final pair in series.externalIds.entries)
+            if (pair.key.startsWith('alias_auto_')) pair.key: pair.value,
+      },
     );
   }
 

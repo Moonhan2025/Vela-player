@@ -6,6 +6,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
 import 'package:vela_desktop/src/config/vela_data_dir.dart';
+import 'package:vela_desktop/src/danmaku/danmaku_binding_store.dart';
+import 'package:vela_desktop/src/danmaku/vela_danmaku_pipeline.dart';
 import 'package:vela_desktop/src/storage/file_offline_danmaku_archive.dart';
 import 'package:vela_desktop/src/storage/sqlite_library_repository.dart';
 
@@ -31,6 +33,87 @@ void main() {
       await db.close();
       await dir.delete(recursive: true);
     });
+  });
+
+  test('SQLite keeps multiple seasons and deletes only the requested scope', () async {
+    final store = DiskDanmakuBindingStore(repository: db);
+    for (final season in [1, 2]) {
+      await store.putSeries(DanmakuSeriesBinding(
+        seriesKey: 'Orbit', seasonNumber: season, numberingMode: 'season',
+        startEpisode: 3, bangumiId: season, bangumiTitle: 'Orbit',
+        serverUrl: '', serverLabel: '', updatedAt: DateTime.now(),
+      ));
+    }
+    final reopened = DiskDanmakuBindingStore(repository: db);
+    await reopened.load();
+    expect(reopened.seriesLength, 2);
+    await reopened.removeSeries(DanmakuSeriesBinding.scopedKey('orbit', 1, null));
+    final rows = await db.readSnapshot((view) => view.seriesBindings());
+    expect(rows.single.seasonNumber, 2);
+    expect(rows.single.startEpisode, 3);
+  });
+
+  test('targeted archive reset keeps manual, direct, imported and foreign sources', () async {
+    final pipeline = VelaDanmakuPipeline(offlineArchive: archive, userDanmakuDir: file.parent.path);
+    addTearDown(pipeline.dispose);
+    for (final source in ['danmu_api', VelaDanmakuPipeline.supplementalSourceId, 'file_xml']) {
+      await archive.write(entry('1', source), bytes);
+    }
+    await archive.write(entry('2', 'danmu_api'), bytes);
+    for (final (id, ep, platform) in [('A','3','bilibili'), ('B','1','')]) {
+      await archive.write(OfflineDanmakuIndexEntry(
+        episode: DanmakuBindingKey(mediaCanonicalId: id, episodeKey: ep),
+        sourceId: 'danmu_api', providerKey: platform,
+        sha256: hash, byteCount: bytes.length, archivedAt: DateTime.utc(2026),
+      ), bytes);
+    }
+    await pipeline.invalidateRemoteArchives(keys: {},
+        includes: (key) => key.mediaCanonicalId.toLowerCase() == 'a',
+        protected: (key) => key.episodeKey == '2');
+    expect((await archive.list(a.episode)).single.sourceId, 'file_xml');
+    expect(await archive.listAllEntries(), hasLength(4));
+    expect(await file.exists(), isTrue);
+  });
+
+  test('fresh primary cannot survive a subject or release change', () async {
+    final pipeline = VelaDanmakuPipeline(
+      offlineArchive: archive,
+      userDanmakuDir: file.parent.path,
+    );
+    addTearDown(pipeline.dispose);
+    Future<void> load(int subject, int year) async {
+      pipeline.prepareEpisodeContext(
+        mediaCanonicalId: 'A',
+        subjectId: subject,
+        releaseYear: year,
+      );
+      await pipeline.loadLocalOnly(episodeKey: '1');
+    }
+
+    await load(42, 2008);
+    await pipeline.applyRemoteArchiveComments(
+      episodeKey: '1',
+      label: 'Show',
+      episodeId: 8,
+      serverUrl: 'https://mock.invalid',
+      serverLabel: 'test',
+      comments: [
+        const DanmakuComment(
+          id: '1',
+          sourceId: 'danmu_api',
+          timestamp: Duration.zero,
+          text: 'ok',
+          mode: DanmakuMode.scrollRtl,
+          colorArgb: 0xffffffff,
+        ),
+      ],
+    );
+    await load(42, 2008);
+    expect(pipeline.lastMatchedEpisodeId, 8);
+    await load(43, 2008);
+    expect(pipeline.lastMatchedEpisodeId, isNull);
+    await load(42, 2024);
+    expect(pipeline.lastMatchedEpisodeId, isNull);
   });
 
   test('shared SHA survives first removal until last reference', () async {

@@ -110,9 +110,10 @@ class DanmuApiTransport {
         countsAsBreakerFailure: false,
       );
     }
-    if (resp.statusCode >= 500) {
+    if (resp.statusCode >= 500 || resp.statusCode == 403 || resp.statusCode == 404) {
       throw DanmuHttpStatusException(
         statusCode: resp.statusCode,
+        countsAsBreakerFailure: resp.statusCode >= 500,
         errorCode: 'http_${resp.statusCode}',
       );
     }
@@ -169,13 +170,13 @@ class DanmuApiTransport {
     final out = <DanmuServerMatch>[];
     for (final raw in matches.take(2)) {
       if (raw is! Map<Object?, Object?>) continue;
-      final episodeId = (raw['episodeId'] as num?)?.toInt();
-      if (episodeId == null) continue;
+      final episodeId = parseBangumiId(raw['episodeId']);
+      if (episodeId == null || episodeId <= 0) continue;
       out.add(
         (
           episodeId: episodeId,
-          animeTitle: (raw['animeTitle'] as String? ?? '').trim(),
-          episodeTitle: (raw['episodeTitle'] as String? ?? '').trim(),
+          animeTitle: (raw['animeTitle']?.toString() ?? '').trim(),
+          episodeTitle: (raw['episodeTitle']?.toString() ?? '').trim(),
           bangumiId: parseBangumiId(raw['bangumiId'] ?? raw['animeId']),
           posterHintUrl: _posterHint(raw, direct: true),
           durationMs: parseBangumiId(raw['durationMs']),
@@ -210,7 +211,7 @@ class DanmuApiTransport {
     for (final raw in animes) {
       if (raw is! Map<Object?, Object?>) continue;
       final rawId = raw['bangumiId'] ?? raw['animeId'];
-      final title = (raw['animeTitle'] as String? ?? '').trim();
+      final title = (raw['animeTitle']?.toString() ?? '').trim();
       if (rawId == null || title.isEmpty) continue;
       final aliasesRaw = raw['aliases'];
       final aliases = aliasesRaw is List<Object?>
@@ -222,10 +223,10 @@ class DanmuApiTransport {
           animeTitle: title,
           posterHintUrl: _posterHint(raw),
           typeDescription:
-              (raw['typeDescription'] as String? ?? raw['type'] as String? ?? '')
+              (raw['typeDescription'] ?? raw['type'] ?? '').toString()
                   .trim(),
-          episodeCount: (raw['episodeCount'] as num?)?.toInt() ?? 0,
-          source: (raw['source'] as String? ?? '').trim(),
+          episodeCount: parseBangumiId(raw['episodeCount']) ?? 0,
+          source: (raw['source']?.toString() ?? '').trim(),
           aliases: aliases,
           serverUrl: server.url,
           serverLabel: server.label,
@@ -261,10 +262,10 @@ class DanmuApiTransport {
     final list = <DanmuEpisodeInfo>[];
     for (final ep in episodes) {
       if (ep is! Map<Object?, Object?>) continue;
-      final epId = (ep['episodeId'] as num?)?.toInt();
-      if (epId == null) continue;
+      final epId = parseBangumiId(ep['episodeId']);
+      if (epId == null || epId <= 0) continue;
       final epNumRaw = '${ep['episodeNumber'] ?? ''}'.trim();
-      final epTitle = (ep['episodeTitle'] as String? ?? '').trim();
+      final epTitle = (ep['episodeTitle']?.toString() ?? '').trim();
       final parsedNum = MediaTitleSanitizer.parseEpisodeNumberFromLabel(
         epNumRaw,
         episodeTitle: epTitle,
@@ -280,6 +281,9 @@ class DanmuApiTransport {
           durationMs: parseBangumiId(ep['durationMs']),
         ),
       );
+    }
+    if (episodes.isNotEmpty && list.isEmpty) {
+      throw const FormatException('Invalid episode list');
     }
     return list;
   }
@@ -338,6 +342,7 @@ class DanmuApiTransport {
       );
     }
     if (resp.statusCode == 400 ||
+        resp.statusCode == 404 ||
         resp.statusCode == 403 ||
         resp.statusCode == 429) {
       final code = _extractSanitizedErrorCodeFromBody(resp.bodyBytes) ??

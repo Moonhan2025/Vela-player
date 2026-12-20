@@ -99,7 +99,11 @@ abstract final class DanmakuParser {
     if (decoded is Map<String, Object?>) {
       final commentsField = decoded['comments'];
       if (commentsField is List<Object?>) {
-        return _parseApiComments(commentsField, sourceId: sourceId);
+        final parsed = _parseApiComments(commentsField, sourceId: sourceId);
+        if (commentsField.isNotEmpty && parsed.isEmpty) {
+          throw const FormatException('Invalid danmaku comments');
+        }
+        return parsed;
       }
       final danmukuField = decoded['danmuku'];
       if (danmukuField is List<Object?>) {
@@ -118,7 +122,9 @@ abstract final class DanmakuParser {
     var idx = 0;
     for (final item in list) {
       if (item is! Map<Object?, Object?>) continue;
-      final text = (item['m'] as String? ?? item['text'] as String? ?? '').trim();
+      final message = item['m'] ?? item['text'];
+      if (message is! String) continue;
+      final text = message.trim();
       if (text.isEmpty) continue;
 
       if (item['c'] is String) {
@@ -128,7 +134,7 @@ abstract final class DanmakuParser {
         final colorDec = int.tryParse(parts[1].trim()) ?? 0xFFFFFF;
         final modeCode = int.tryParse(parts[2].trim()) ?? 1;
         final fontSize = double.tryParse(parts[3].trim()) ?? 25.0;
-        if (timeSec == null || timeSec < 0) continue;
+        if (timeSec == null || !timeSec.isFinite || timeSec < 0) continue;
         result.add(
           DanmakuComment(
             id: '$sourceId#$idx',
@@ -143,11 +149,11 @@ abstract final class DanmakuParser {
         );
       } else if (item['timestampMs'] is num) {
         final tsMs = (item['timestampMs']! as num).toInt();
-        final modeName = item['mode'] as String? ?? 'scrollRtl';
-        final colorArgb = (item['colorArgb'] as num?)?.toInt() ?? 0xFFFFFFFF;
+        final modeName = item['mode']?.toString() ?? 'scrollRtl';
+        final colorArgb = int.tryParse('${item['colorArgb']}') ?? 0xFFFFFFFF;
         result.add(
           DanmakuComment(
-            id: (item['id'] as String?) ?? '$sourceId#$idx',
+            id: item['id']?.toString() ?? '$sourceId#$idx',
             sourceId: sourceId,
             timestamp: Duration(milliseconds: math.max(0, tsMs)),
             text: text,
@@ -156,7 +162,7 @@ abstract final class DanmakuParser {
               orElse: () => DanmakuMode.scrollRtl,
             ),
             colorArgb: colorArgb,
-            fontSize: (item['fontSize'] as num?)?.toDouble() ?? 25.0,
+            fontSize: double.tryParse('${item['fontSize']}') ?? 25.0,
             isSelf: isSelfDefault || item['isSelf'] == true,
           ),
         );
@@ -175,14 +181,16 @@ abstract final class DanmakuParser {
     var idx = 0;
     for (final item in list) {
       if (item is! Map<Object?, Object?>) continue;
-      final pStr = item['p'] as String?;
-      final text = (item['m'] as String? ?? '').trim();
-      if (pStr == null || text.isEmpty) continue;
+      final pStr = item['p'];
+      final message = item['m'];
+      if (pStr is! String || message is! String) continue;
+      final text = message.trim();
+      if (text.isEmpty) continue;
       final parts = pStr.split(',');
       if (parts.length < 3) continue;
-      final shift = (item['shift'] as num?)?.toDouble() ?? 0.0;
+      final shift = double.tryParse('${item['shift']}') ?? 0.0;
       final baseTime = double.tryParse(parts[0].trim());
-      if (baseTime == null) continue;
+      if (baseTime == null || !(baseTime + shift).isFinite) continue;
       final timeSec = math.max(0.0, baseTime + shift);
       final modeCode = int.tryParse(parts[1].trim()) ?? 1;
       final colorDec = int.tryParse(parts[2].trim()) ?? 0xFFFFFF;
@@ -211,9 +219,8 @@ abstract final class DanmakuParser {
     var idx = 0;
     for (final item in list) {
       if (item is! List<Object?> || item.length < 5) continue;
-      final timeSec = (item[0] as num?)?.toDouble() ??
-          double.tryParse('${item[0]}') ??
-          0.0;
+      final timeSec = double.tryParse('${item[0]}');
+      if (timeSec == null || !timeSec.isFinite) continue;
       final pos = '${item[1] ?? 'right'}'.toLowerCase();
       final colorRaw = item[2];
       final text = '${item[4] ?? item[3] ?? ''}'.trim();

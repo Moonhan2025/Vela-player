@@ -2,6 +2,28 @@ import 'package:test/test.dart';
 import 'package:vela_core/vela_core.dart';
 
 void main() {
+  test('season and part coexist, manual range starts on the selected clock', () async {
+    final store = InMemoryDanmakuBindingCacheStore();
+    for (final (season, part) in [(1, 1), (2, 1), (2, 2)]) {
+      final binding = DanmakuSeriesBinding(
+        seriesKey: 'Orbit', seasonNumber: season, partNumber: part,
+        numberingMode: 'season', startEpisode: 3, episodeOffset: -2,
+        labelOffset: 28, bangumiId: season * 10 + part, bangumiTitle: 'Orbit',
+        isManual: true, serverUrl: '', serverLabel: '', updatedAt: DateTime.now(),
+      );
+      await store.putSeries(DanmakuSeriesBinding.fromJson(binding.toJson())!);
+    }
+    expect(store.seriesLength, 3);
+    final selected = store.getSeries(DanmakuSeriesBinding.scopedKey('orbit', 2, 1))!;
+    expect(selected.bangumiId, 21);
+    expect(selected.labelOffset, 28);
+    expect(selected.startEpisode, 3);
+    expect(selected.mapEpisode(30, season: 2, part: 1, seasonEpisode: 2), isNull);
+    expect(selected.mapEpisode(32, season: 2, part: 1, seasonEpisode: 4), 2);
+    await store.removeSeries(selected.storageKey);
+    expect(store.seriesLength, 2);
+  });
+
   group('DanmakuSeriesBinding & DanmakuSeriesBindingStore', () {
     test('JSON roundtrip preserves all fields and malformed JSON returns null', () {
       final now = DateTime.utc(2026, 12, 1, 8, 30, 0);

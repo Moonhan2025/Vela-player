@@ -232,7 +232,7 @@ class DiskDanmakuBindingStore
   };
 
   Map<String, DanmakuSeriesBinding> _series() => {
-    for (final b in _memory.exportAllSeries()) b.seriesKey.trim().toLowerCase(): b,
+    for (final b in _memory.exportAllSeries()) b.storageKey: b,
   };
 
   Future<void> _loadFromDisk({bool replace = false}) async {
@@ -344,10 +344,19 @@ class DiskDanmakuBindingStore
     _loaded = true;
   }
 
+  // Volatile sessions can display their current selection through get().
+  // This slot never enters the LRU, inheritance, export or either disk format.
+  DanmakuEpisodeBinding? _preview;
+  void showPreview(DanmakuEpisodeBinding? preview) {
+    if (!persistToDisk && repository == null) _preview = preview;
+  }
+
+  DanmakuEpisodeBinding? confirmed(DanmakuBindingKey key) => _memory.get(key);
+
   @override
   DanmakuEpisodeBinding? get(DanmakuBindingKey key) {
     if (!_loaded) warmUp();
-    return _memory.get(key);
+    return confirmed(key) ?? (_preview?.key == key ? _preview : null);
   }
 
   @override
@@ -359,7 +368,7 @@ class DiskDanmakuBindingStore
       episodeKey: binding.episodeKey,
       partialHash16Mb: _hashFromEpisodeKey(binding.episodeKey),
     );
-    await _persist();
+    await _persist(requireSave: binding.isManual);
   });
 
   /// Stores [binding] together with the confirmed identity evidence used to
@@ -377,10 +386,27 @@ class DiskDanmakuBindingStore
           _hashFromEpisodeKey(binding.episodeKey),
       seriesKey: _normalizedSeriesKeyValue(identity.series.seriesKey),
       episodeNumber: _positiveIdentityId(identity.episodeNumber),
-      bangumiId: _positiveIdentityId(identity.series.bangumiId),
+      bangumiId: _positiveIdentityId(identity.series.bangumiId ??
+          int.tryParse(identity.series.externalIds['bangumi'] ?? '')),
     );
-    await _persist();
+    await _persist(requireSave: binding.isManual);
   });
+
+  /// A catalogue id from the sidecar is never a Bangumi subject id.
+  /// Share an offline body only when the stored subject and logical episode
+  /// agree, and never guess between multiple library projections.
+  DanmakuBindingKey? archiveKeyForSubject(int subject, String episode) {
+    final matches = _identityIndex.values.where((record) =>
+        record.bangumiId == subject && record.episodeKey == episode);
+    if (matches.length != 1) return null;
+    return DanmakuBindingKey(mediaCanonicalId: matches.single.mediaCanonicalId,
+        episodeKey: episode);
+  }
+
+  bool conflictsWithSubject(DanmakuBindingKey key, int? subject) {
+    final previous = _identityIndex[key.storageKey]?.bangumiId;
+    return subject != null && previous != null && previous != subject;
+  }
 
   /// Exact-key lookup first; on a miss, inherits the unique exact episode
   /// match from another file and re-keys it under [key].
@@ -394,7 +420,7 @@ class DiskDanmakuBindingStore
   }) async {
     if (!key.isValid) return null;
     await load();
-    final direct = get(key);
+    final direct = confirmed(key);
     if (direct != null) return direct;
 
     final now = DateTime.now();
@@ -403,7 +429,14 @@ class DiskDanmakuBindingStore
         binding.key.storageKey: binding,
     };
     final candidates = <_BindCandidate>[];
+    final season = RegExp(r'^s(\d+)e\d+$', caseSensitive: false);
+    final expectedSeason = season.firstMatch(key.episodeKey)?[1];
     for (final record in _identityIndex.values) {
+      final recordedSeason = season.firstMatch(record.episodeKey)?[1];
+      if (expectedSeason != null && recordedSeason != null &&
+          int.parse(recordedSeason) != int.parse(expectedSeason)) {
+        continue;
+      }
       final binding = bindings[record.storageKey];
       if (binding == null || binding.isExpired(now)) continue;
       candidates.add(
@@ -435,6 +468,7 @@ class DiskDanmakuBindingStore
   @override
   Future<void> remove(DanmakuBindingKey key) => _mutate(() async {
     if (!_loaded) await load();
+    if (_preview?.key == key) _preview = null;
     await _memory.remove(key);
     _identityIndex.remove(key.storageKey);
     await _persist();
@@ -443,6 +477,7 @@ class DiskDanmakuBindingStore
   @override
   Future<void> clear() => _mutate(() async {
     if (!_loaded) await load();
+    _preview = null;
     await _memory.clear();
     _identityIndex.clear();
     _directTargets.clear();
@@ -450,27 +485,28 @@ class DiskDanmakuBindingStore
   });
 
   @override
-  DanmakuSeriesBinding? getSeries(String seriesKey) {
+  DanmakuSeriesBinding? getSeries(String seriesKey, {int? seasonNumber, int? partNumber}) {
     if (!_loaded) warmUp();
-    return _memory.getSeries(seriesKey);
+    return _memory.getSeries(seriesKey, seasonNumber: seasonNumber, partNumber: partNumber);
   }
 
   @override
   Future<void> putSeries(DanmakuSeriesBinding binding) => _mutate(() async {
     await _memory.putSeries(binding);
-    await _persist();
+    await _persist(requireSave: binding.isManual);
   });
 
   @override
-  Future<void> removeSeries(String seriesKey) => _mutate(() async {
+  Future<void> removeSeries(String seriesKey, {int? seasonNumber, int? partNumber}) => _mutate(() async {
     if (!_loaded) await load();
-    await _memory.removeSeries(seriesKey);
+    await _memory.removeSeries(seriesKey, seasonNumber: seasonNumber, partNumber: partNumber);
     await _persist();
   });
 
   /// Removes non-manual (`!isManual`) episode and series danmaku bindings
   /// associated with a series while preserving manual danmaku bindings.
   Future<int> invalidateAutoBindingsForSeries({
+    Set<DanmakuBindingKey>? removedKeys,
     Iterable<String> episodeKeys = const <String>[],
     Iterable<String> seriesKeys = const <String>[],
     int? oldBangumiId,
@@ -488,22 +524,28 @@ class DiskDanmakuBindingStore
       if (normalized != null) seriesKeySet.add(normalized);
     }
     final targetBangumiId = _positiveIdentityId(oldBangumiId);
-    if (epKeySet.isEmpty && seriesKeySet.isEmpty && targetBangumiId == null) {
+    if (targetBangumiId != null) {
+      seriesKeySet.addAll(['bangumi:$targetBangumiId', '$targetBangumiId']);
+    }
+    if (seriesKeySet.isEmpty) {
       return 0;
     }
 
     var removedCount = 0;
+    _preview = null;
     for (final binding in _memory.exportAll()) {
       if (binding.isManual) continue;
       final storageKey = binding.key.storageKey;
       final identity = _identityIndex[storageKey];
-      final matchesEpisode = epKeySet.contains(binding.episodeKey.trim());
+      final canonical = seriesKeySet.contains(binding.mediaCanonicalId.trim().toLowerCase());
       final matchesSeries =
           identity?.seriesKey != null &&
           seriesKeySet.contains(identity!.seriesKey!);
       final matchesBangumi =
           targetBangumiId != null && identity?.bangumiId == targetBangumiId;
-      if (matchesEpisode || matchesSeries || matchesBangumi) {
+      if ((canonical || matchesSeries || matchesBangumi) &&
+          (epKeySet.isEmpty || epKeySet.contains(binding.episodeKey.trim()) || matchesBangumi)) {
+        removedKeys?.add(binding.key);
         await _memory.remove(binding.key);
         _identityIndex.remove(storageKey);
         removedCount++;
@@ -520,7 +562,7 @@ class DiskDanmakuBindingStore
       // Series bindings carry a server-local anime ID. Only the episode
       // identity index above carries a comparable Bangumi subject ID.
       if (matchesSeries) {
-        await _memory.removeSeries(seriesBinding.seriesKey);
+        await _memory.removeSeries(seriesBinding.storageKey);
         removedCount++;
       }
     }
@@ -556,18 +598,18 @@ class DiskDanmakuBindingStore
 
   /// Serializes writes so a fast episode switch cannot interleave two
   /// half-written documents.
-  Future<void> _persist() async {
+  Future<void> _persist({bool requireSave = false}) async {
     if (repository case final repo?) return _saveLibrary(repo);
     if (!persistToDisk) return;
     final previous = _pendingWrite;
-    final next = (previous ?? Future<void>.value()).then((_) => _writeOnce());
+    final next = (previous ?? Future<void>.value()).then((_) => _writeOnce(requireSave));
     _pendingWrite = next;
     await next.whenComplete(() {
       if (identical(_pendingWrite, next)) _pendingWrite = null;
     });
   }
 
-  Future<void> _writeOnce() async {
+  Future<void> _writeOnce(bool requireSave) async {
     try {
       await load();
       final barrier = writeBarrier;
@@ -601,6 +643,7 @@ class DiskDanmakuBindingStore
       };
       await _fileStore.write(payload);
     } catch (_) {
+      if (requireSave) rethrow;
       // Non-fatal persistence failure; the in-memory cache still serves the
       // current session.
     }

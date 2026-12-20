@@ -143,6 +143,9 @@ void main() {
   test('transport strips request and response details from failures', () async {
     const marker = 'private-sentinel';
     for (final (failure, expected) in <(Object, Matcher)>[
+      for (final code in [403, 404])
+        (http.Response(marker, code), isA<DanmuHttpStatusException>()
+            .having((e) => e.errorCode, 'status', 'http_$code')),
       (http.Response(marker, 503), isA<http.ClientException>()
           .having((e) => e.message, 'status', 'HTTP 503')),
       (http.Response(marker, 200), isA<FormatException>()),

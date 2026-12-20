@@ -3,11 +3,7 @@ import 'dart:async';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:vela_core/vela_core.dart';
-import 'package:path/path.dart' as p;
 
-import '../app/danmaku_session_coordinator.dart';
-import '../app/display_info_coordinator.dart';
-import '../media/local_file_media_source_provider.dart';
 import '../app/vela_player_controller.dart';
 import '../danmaku/danmu_search_terms.dart';
 import '../danmaku/danmu_api_sidecar_client.dart';
@@ -322,39 +318,13 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
     if (!mounted || accepted != true || ctrl.currentItem != item || ctrl.currentIdentity != identity) return;
     setState(() => _binding = true);
     try {
-      final series = DanmakuSessionCoordinator.seriesIdFor(item, identity);
-      final localName = p.basenameWithoutExtension(item.locator);
-      final online = DanmakuSessionCoordinator.isOnline(item);
-      final seriesKey = identity != null
-          ? series.toLowerCase()
-          : DisplayInfoCoordinator.seriesKeyFor(
-              item,
-              null,
-              fallbackTitle: LocalFileMediaSourceProvider.parseTitleAndEpisode(
-                online ? item.displayTitle : localName,
-              ).title,
-            );
-      var episode = item.metadata['danmakuEpisodeKey'] ?? identity?.episodeKey ?? item.id;
-      final number = identity?.episodeNumber;
-      if (number != null &&
-          number > 0 &&
-          item.metadata['nonMain'] != 'true' &&
-          item.metadata['danmakuEpisodeKey'] == null &&
-          (RegExp(r'^bangumi:[0-9]+:ep:[0-9]+$').hasMatch(episode) ||
-              (series.startsWith('bangumi:') && (episode.startsWith('md5-') || episode.startsWith('local-'))))) {
-        final season =
-            int.tryParse(item.metadata['seasonNumber'] ?? '') ??
-            (online ? null : MediaTitleSanitizer.parseFilename(localName).seasonNumber) ??
-            1;
-        episode = 's${season.toString().padLeft(2, "0")}e${number.toString().padLeft(2, "0")}';
-      }
-      final key = DanmakuBindingKey(mediaCanonicalId: series, episodeKey: episode);
-      await store.load();
-      if (store.get(key)?.isManual == true) await store.remove(key);
-      if (store.getSeries(seriesKey)?.isManual == true) await store.removeSeries(seriesKey);
+      final ok = await ctrl.danmakuSessionCoordinator.restoreAutomaticMatch();
       if (!mounted || ctrl.currentItem != item) return;
-      await ctrl.danmakuSessionCoordinator.refreshCurrentDanmaku();
-      if (mounted) Navigator.pop(context, true);
+      if (ok) {
+        Navigator.pop(context, true);
+      } else {
+        setState(() => _errorText = '自动匹配未成功，请重试或手动选择分集');
+      }
     } catch (_) {
       if (mounted) setState(() => _errorText = '暂时无法恢复，请稍后重试');
     } finally {
@@ -366,15 +336,17 @@ class _DanmakuSearchDialogState extends State<DanmakuSearchDialog> {
     if (_binding) return;
     final anime = _selectedAnime;
     if (anime == null) return;
-    final provider = episode.labelledNumber ?? episode.parsedEpisodeNumber;
+    final provider = episode.parsedEpisodeNumber ?? episode.labelledNumber;
     final item = widget.controller.currentItem;
     final inherit = await showDialog<bool>(
       context: context,
       builder: (_) => DanmakuScopeDialog(
         video: widget.guessedEpisodeNumber,
         provider: provider,
-        title: '${anime.animeTitle} · ${episode.episodeTitle}',
+        title: '${anime.animeTitle} · ${episode.episodeTitle}'
+            '${episode.labelledNumber != null && episode.labelledNumber != provider ? "（目录序号 $provider）" : ""}',
         special:
+            provider == null ||
             item?.metadata['nonMain'] == 'true' ||
             episode.episodeTitle.contains('特殊篇') ||
             DanmuSearchTerms.special.hasMatch(

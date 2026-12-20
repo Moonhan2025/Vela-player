@@ -65,6 +65,12 @@ class _ServerBreaker {
     _lastOutcome = DanmakuSourceHealthState.hit;
   }
 
+  void recordRejection(String code) {
+    _lastErrorCode = code;
+    _lastOutcome = DanmakuSourceHealthState.unavailable;
+    releaseProbe();
+  }
+
   void releaseProbe() {
     _probeInFlight = false;
   }
@@ -296,6 +302,8 @@ class DanmuRequestPolicy {
             ? DanmakuSourceHealthState.timeout
             : DanmakuSourceHealthState.unavailable;
         breaker.recordFailure(code, outcome: outcome);
+      } else if (code == 'http_403' || code == 'http_404') {
+        breaker.recordRejection(code);
       } else {
         // A rejected request is not a transport failure. A half-open probe
         // still has to release its slot for the next legitimate request.

@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:vela_core/vela_core.dart';
 import 'package:vela_desktop/src/app/danmaku_session_coordinator.dart';
 import 'package:vela_desktop/src/danmaku/danmu_api_sidecar_client.dart';
+import 'package:vela_desktop/src/danmaku/danmu_search_terms.dart';
 import 'package:vela_desktop/src/danmaku/vela_danmaku_pipeline.dart';
 import 'package:vela_desktop/src/media/local_file_media_source_provider.dart';
 import 'package:vela_desktop/src/ui/vela_toast.dart';
@@ -45,6 +46,7 @@ class _SessionPipeline extends VelaDanmakuPipeline {
   }) async {
     queryEpisode = fallbackEpisodeNumber;
     return DanmuMatchFetchResult(
+      trusted: true,
       label: 'primary',
       episodeId: 101,
       comments: _comments(14),
@@ -86,6 +88,7 @@ class _Client extends DanmuApiSidecarClient {
 
   @override
   Future<DanmuMatchFetchResult?> fetchEpisodeByBangumiId({
+    int? labelOffset,
     required String sourceId,
     required int bangumiId,
     required int episodeNumber,
@@ -105,6 +108,8 @@ class _Client extends DanmuApiSidecarClient {
   bool limited = false;
   bool missingSupplement = false;
   int poolSize = 14;
+  bool trusted = true;
+  String? catalogue;
   String? title;
   final matching = Completer<void>();
   final coldStart = Completer<bool>();
@@ -131,6 +136,8 @@ class _Client extends DanmuApiSidecarClient {
   }
 
   DanmuMatchFetchResult result(int id) => DanmuMatchFetchResult(
+    trusted: trusted,
+    bangumiTitle: catalogue,
     label: 'pool $id',
     episodeId: id,
     comments: _comments(poolSize),
@@ -317,6 +324,41 @@ void main() {
       ),
     );
 
+    test('library aliases and both W1 clocks reach the search context', () {
+      item = MediaItem(
+        id: 'orbit',
+        providerId: 'library',
+        kind: MediaSourceKind.localFile,
+        locator: item.locator,
+        displayTitle: 'Orbit',
+        metadata: const {
+          'catalogComplete': 'true',
+          'year': '2024',
+          'originalTitle': 'Original',
+          'seasonNumber': '2',
+          'seasonEpisodeNumber': '1',
+          'absoluteEpisodeNumber': '29',
+          'alias_auto_1': 'Alias A',
+        },
+        episodeIdentity: const MediaEpisodeIdentity(
+          series: MediaIdentity(
+            canonicalId: 'series',
+            librarySeriesId: 'series',
+            title: 'Orbit',
+            externalIds: {'alias_auto_2': 'Alias B', 'bangumi': '42'},
+          ),
+          episodeIndex: 1,
+          episodeNumber: 1,
+          episodeKey: 's02e01',
+        ),
+      );
+      final titles = session.danmakuSearchTitles as DanmuSearchContext;
+      expect(titles, containsAll(['Original', 'Alias A', 'Alias B']));
+      expect((titles.season, titles.seasonEpisode, titles.absolute), (2, 1, 29));
+      expect(titles.complete, isTrue);
+      expect(titles.year, 2024);
+    });
+
     test('D10 only confirms local saves after a successful write', () async {
       session.loadForCurrent(item, generation);
       await settle();
@@ -332,6 +374,43 @@ void main() {
       expect(pipeline.mergedComments.where((c) => c.isSelf).single.text, 'saved');
     });
 
+    test('unverified automatic pool stays temporary across refresh', () async {
+      client.trusted = false;
+      session.loadForCurrent(item, generation);
+      await settle();
+      expect(pipeline.lastMatchedEpisodeId, 101);
+      expect(cache.get(key), isNull);
+      expect(archive.writes, isEmpty);
+      await session.refreshCurrentDanmaku();
+      await pumpEventQueue();
+      expect(cache.get(key), isNull);
+      expect(archive.writes, isEmpty);
+    });
+
+    test('restore auto admits a smaller verified pool after manual selection', () async {
+      session.loadForCurrent(item, generation);
+      await settle();
+      expect(await bind(), isTrue);
+      expect(cache.get(key)?.isManual, isTrue);
+      client.poolSize = 3;
+      expect(await session.restoreAutomaticMatch(), isTrue);
+      expect(pipeline.activeRemotePool?.comments, hasLength(3));
+      expect(cache.get(key)?.isManual, isFalse);
+    });
+
+    test('confirmed late subject conflict rechecks the automatic pool', () async {
+      client.catalogue = 'Wrong version';
+      session.loadForCurrent(item, generation);
+      await settle();
+      client.catalogue = 'Bangumi Title';
+      await session.retryWithDisplayInfo(
+        info: info.copyWith(bangumiSubjectId: 42), rawPath: item.locator,
+      );
+      await settle();
+      expect(client.matches, 2);
+      expect(cache.get(key)?.episodeId, 102);
+    });
+
     test('manual 26 to 1 carries to 27 but not OVA', () async {
       item = online(26);
       expect(
@@ -345,9 +424,20 @@ void main() {
         isTrue,
       );
       await pumpEventQueue();
-      expect(cache.getSeries('series')?.episodeOffset, -25);
+      expect(cache.getSeries('series')?.episodeOffset, 0);
+      expect(cache.getSeries('series')?.numberingMode, 'season');
+      expect(cache.getSeries('series')?.startEpisode, 1);
       session.cancelLoad();
       item = online(27);
+      await cache.put(DanmakuEpisodeBinding(
+        mediaCanonicalId: 'series',
+        episodeKey: 'ep27',
+        episodeId: 12,
+        label: 'old automatic choice',
+        serverUrl: 'https://old.example',
+        serverLabel: 'old',
+        updatedAt: DateTime.now().subtract(const Duration(days: 1)),
+      ));
       session.loadForCurrent(item, ++generation);
       await settle();
       expect(client.seriesNumber, 2);
@@ -514,7 +604,7 @@ void main() {
       expect(await bind(), isFalse);
       expect(cache.get(key)?.isManual, isFalse);
       expect(pipeline.lastMatchedEpisodeId, 101);
-      // The stub returns an unscored pool, so only the episode may be cached.
+      // The stub confirms only the current episode, with no series mapping.
       expect(cache.exportAllSeries(), isEmpty);
     });
 

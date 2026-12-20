@@ -7,6 +7,7 @@ import 'package:vela_core/vela_core.dart';
 final class DanmuSearchContext extends UnmodifiableListView<String> {
   DanmuSearchContext(
     Iterable<String> names, {
+    this.year,
     this.absolute,
     this.seasonEpisode,
     this.season,
@@ -16,6 +17,7 @@ final class DanmuSearchContext extends UnmodifiableListView<String> {
     this.episodeTitle = '',
   }) : super(List<String>.unmodifiable(names));
 
+  final int? year;
   final int? absolute;
   final int? seasonEpisode;
   final int? season;
@@ -25,7 +27,7 @@ final class DanmuSearchContext extends UnmodifiableListView<String> {
   final String episodeTitle;
 
   int? mapped(DanmakuSeriesBinding binding, int number) => binding.mapEpisode(
-    number,
+    absolute ?? number,
     season: season,
     part: part,
     seasonEpisode: seasonEpisode,
@@ -285,7 +287,8 @@ abstract final class DanmuSearchTerms {
     final stem = suffix == null ? clean : clean.substring(0, suffix.start).trim();
     return (
       base: baseTitleOf(stem),
-      season: MediaTitleSanitizer.extractSeasonHint(stem),
+      season: MediaTitleSanitizer.extractSeasonHint(stem) ??
+          (seasonOf(stem) > 1 ? seasonOf(stem) : null),
       part: suffix == null ? null : int.tryParse(suffix[1] ?? suffix[2]!),
     );
   }
@@ -368,6 +371,9 @@ abstract final class DanmuSearchTerms {
       addKeyword(tier1, latinSubtitleRoot(trimmedPrimary));
     }
 
+    if (extraTitles is DanmuSearchContext && (extraTitles.season ?? 1) > 1) {
+      addKeyword(tier2, baseTitleOf(trimmedPrimary));
+    }
     addKeyword(tier2, original);
     addKeyword(tier2, romanized);
     if (extraTitles is DanmuSearchContext || original != null) {
@@ -497,7 +503,7 @@ abstract final class DanmuSearchTerms {
   static String baseTitleOf(String raw) {
     var value = cleanProviderTitle(raw);
     value = value.replaceAll(
-      RegExp(r'第\s*[一二三四五六七八九十百\d]+\s*[季部]\s*$'),
+      RegExp(r'第\s*[一二三四五六七八九十百\d]+\s*[季部期]\s*$'),
       ' ',
     );
     value = value.replaceAll(
@@ -505,7 +511,7 @@ abstract final class DanmuSearchTerms {
       ' ',
     );
     value = value.replaceAll(
-      RegExp(r'\bS\d+\s*$', caseSensitive: false),
+      RegExp(r'(?:\b(?:Season|S)\s*\d+|[Ⅰ-Ⅹ]|(?<![a-z])(II|III|IV|VI{0,3}|IX|X))\s*$', caseSensitive: false),
       ' ',
     );
     return value
@@ -523,7 +529,7 @@ abstract final class DanmuSearchTerms {
     if (trailing != null) {
       return MediaTitleSanitizer.extractSeasonHint('Series ${trailing[1]}') ?? 1;
     }
-    final chinese = RegExp(r'第\s*([一二三四五六七八九十百\d]+)\s*(?:季|部(?!分))')
+    final chinese = RegExp(r'第\s*([一二三四五六七八九十百\d]+)\s*(?:季|期|部(?!分))')
         .firstMatch(raw);
     if (chinese != null) {
       final parsed = _parseNumberToken(chinese.group(1)!);
@@ -580,7 +586,8 @@ abstract final class DanmuSearchTerms {
   }
 
   static String _titleKey(String title) =>
-      MediaTitleSanitizer.normalizeTitleSymbols(title).toLowerCase()
+      DanmakuTextConverter.convert(MediaTitleSanitizer.normalizeTitleSymbols(title),
+              DanmakuScriptMode.toSimplified).toLowerCase()
           .replaceAll(RegExp(r'[\s\p{P}\u200b△]+', unicode: true), '');
 
   static bool similarTitle(

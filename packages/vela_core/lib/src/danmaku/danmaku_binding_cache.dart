@@ -117,6 +117,8 @@ class DanmakuSeriesBinding {
     required this.updatedAt,
     this.seasonNumber,
     this.partNumber,
+    this.startEpisode,
+    this.labelOffset,
     this.numberingMode,
     this.episodeOffset,
     this.mappingEvidence,
@@ -131,7 +133,18 @@ class DanmakuSeriesBinding {
   final DateTime updatedAt;
   final int? seasonNumber;
   final int? partNumber;
+  final int? startEpisode;
+  // Display number minus catalogue ordinal for a confirmed split clock.
+  final int? labelOffset;
   final String? numberingMode;
+
+  static String scopedKey(String key, int? season, int? part) {
+    final base = key.trim().toLowerCase();
+    if (base.isEmpty || (season == null && part == null)) return base;
+    return '$base::season=${season ?? ""}::part=${part ?? ""}';
+  }
+
+  String get storageKey => scopedKey(seriesKey, seasonNumber, partNumber);
   final int? episodeOffset;
   final String? mappingEvidence;
   final bool isManual;
@@ -156,7 +169,7 @@ class DanmakuSeriesBinding {
       'season' => seasonEpisode,
       _ => null,
     };
-    if (base == null || base <= 0) return null;
+    if (base == null || base <= 0 || base < (startEpisode ?? 1)) return null;
     final target = base + (episodeOffset ?? 0);
     return target > 0 ? target : null;
   }
@@ -179,6 +192,8 @@ class DanmakuSeriesBinding {
     'updatedAt': updatedAt.toUtc().toIso8601String(),
     if (seasonNumber != null) 'seasonNumber': seasonNumber,
     if (partNumber != null) 'partNumber': partNumber,
+    if (startEpisode != null) 'startEpisode': startEpisode,
+    if (labelOffset != null) 'labelOffset': labelOffset,
     if (numberingMode != null) 'numberingMode': numberingMode,
     if (episodeOffset != null) 'episodeOffset': episodeOffset,
     if (mappingEvidence != null) 'mappingEvidence': mappingEvidence,
@@ -215,6 +230,8 @@ class DanmakuSeriesBinding {
           ? raw['seasonNumber'] as int
           : null,
       partNumber: raw['partNumber'] is int ? raw['partNumber'] as int : null,
+      startEpisode: int.tryParse('${raw['startEpisode']}'),
+      labelOffset: int.tryParse('${raw['labelOffset']}'),
       numberingMode: raw['numberingMode'] is String
           ? raw['numberingMode'] as String
           : null,
@@ -242,11 +259,11 @@ abstract interface class DanmakuBindingCacheStore {
 
 /// Pluggable persistence contract for series-level danmaku bangumi bindings.
 abstract interface class DanmakuSeriesBindingStore {
-  DanmakuSeriesBinding? getSeries(String seriesKey);
+  DanmakuSeriesBinding? getSeries(String seriesKey, {int? seasonNumber, int? partNumber});
 
   Future<void> putSeries(DanmakuSeriesBinding binding);
 
-  Future<void> removeSeries(String seriesKey);
+  Future<void> removeSeries(String seriesKey, {int? seasonNumber, int? partNumber});
 }
 
 /// Pure-Dart LRU in-memory binding cache (used directly in tests or wrapped by
@@ -295,18 +312,23 @@ class InMemoryDanmakuBindingCacheStore
   }
 
   @override
-  DanmakuSeriesBinding? getSeries(String seriesKey) {
-    final norm = _normalizeSeriesKey(seriesKey);
+  DanmakuSeriesBinding? getSeries(String seriesKey, {int? seasonNumber, int? partNumber}) {
+    final norm = DanmakuSeriesBinding.scopedKey(seriesKey, seasonNumber, partNumber);
     if (norm.isEmpty) return null;
-    final existing = _seriesEntries.remove(norm);
+    final matches = _seriesEntries.values
+        .where((b) => _normalizeSeriesKey(b.seriesKey) == norm);
+    final key = _seriesEntries.containsKey(norm) ? norm :
+        matches.length == 1 ? matches.single.storageKey : null;
+    if (key == null) return null;
+    final existing = _seriesEntries.remove(key);
     if (existing == null) return null;
-    _seriesEntries[norm] = existing;
+    _seriesEntries[key] = existing;
     return existing;
   }
 
   @override
   Future<void> putSeries(DanmakuSeriesBinding binding) async {
-    final norm = _normalizeSeriesKey(binding.seriesKey);
+    final norm = binding.storageKey;
     if (norm.isEmpty) return;
     _seriesEntries.remove(norm);
     _seriesEntries[norm] = binding;
@@ -314,10 +336,11 @@ class InMemoryDanmakuBindingCacheStore
   }
 
   @override
-  Future<void> removeSeries(String seriesKey) async {
-    final norm = _normalizeSeriesKey(seriesKey);
+  Future<void> removeSeries(String seriesKey, {int? seasonNumber, int? partNumber}) async {
+    final norm = DanmakuSeriesBinding.scopedKey(seriesKey, seasonNumber, partNumber);
     if (norm.isEmpty) return;
-    _seriesEntries.remove(norm);
+    final target = getSeries(norm);
+    if (target != null) _seriesEntries.remove(target.storageKey);
   }
 
   @override
@@ -346,7 +369,7 @@ class InMemoryDanmakuBindingCacheStore
   void importAllSeries(Iterable<DanmakuSeriesBinding> bindings) {
     _seriesEntries.clear();
     for (final b in bindings) {
-      final norm = _normalizeSeriesKey(b.seriesKey);
+      final norm = b.storageKey;
       if (norm.isEmpty) continue;
       _seriesEntries.remove(norm);
       _seriesEntries[norm] = b;
