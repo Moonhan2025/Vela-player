@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:vela_desktop/src/quality/network_settings.dart';
+
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -97,6 +99,51 @@ Future<void> _tapVisible(WidgetTester tester, Finder finder) async {
 }
 
 void main() {
+  testWidgets('network revision aborts old requests and reloads visited tabs', (
+    tester,
+  ) async {
+    final old = VelaNetworkSettingsStore.instance;
+    addTearDown(() => VelaNetworkSettingsStore.instance = old);
+    final store = VelaNetworkSettingsStore.instance = VelaNetworkSettingsStore(
+      persistToDisk: false,
+    );
+    final pending = Completer<StreamDiscoveryPageResult>();
+    final requests = <StreamDiscoveryPageRequest>[];
+    var cancelled = 0;
+    Future<StreamDiscoveryPageResult> load(StreamDiscoveryPageRequest r) {
+      requests.add(r);
+      if (!r.refresh) {
+        r.abortTrigger.then((_) => cancelled++);
+        return pending.future;
+      }
+      return Future.value(_result([_subject(42)]));
+    }
+
+    await tester.pumpWidget(
+      _host(
+        StreamDiscoveryView(
+          onOpenSubject: (_) {},
+          onManageSources: () {},
+          onBack: () {},
+          hasConfiguredSources: false,
+          loadCurrentSeason: load,
+          loadPopular: load,
+        ),
+      ),
+    );
+    await _tapVisible(tester, _tab(StreamDiscoverySection.popular));
+    await store.update(store.value.copyWith(proxyMode: VelaProxyMode.direct));
+    await tester.pump();
+    expect(cancelled, 2);
+    expect(requests.last.refresh, isTrue);
+    pending.complete(_result([_subject(1)]));
+    await tester.pumpAndSettle();
+    expect(_subjectKey(StreamDiscoverySection.popular, 42), findsOneWidget);
+    await _tapVisible(tester, _tab(StreamDiscoverySection.currentSeason));
+    expect(requests.length, 4);
+    expect(requests.last.refresh, isTrue);
+  });
+
   testWidgets('shows discovery entries, loads only the active section and routes callbacks',
       (tester) async {
     final requests = <StreamDiscoveryPageRequest>[];

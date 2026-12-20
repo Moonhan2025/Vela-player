@@ -4,6 +4,8 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:vela_core/vela_core.dart';
 
+import '../../../quality/network_settings.dart';
+import '../../../media/stream_cover_cache.dart';
 import 'models.dart';
 import 'view.dart';
 
@@ -41,11 +43,42 @@ abstract class DiscoveryRequestState extends State<StreamDiscoveryView> {
   int? selectedCalendarDayIndex;
   bool calendarSortByScore = false;
 
+  final _network = VelaNetworkSettingsStore.instance;
+  late int _revision = _network.revision;
+  final _dirty = <StreamDiscoverySection>{};
+
+  bool _visible = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _visible = TickerMode.valuesOf(context).enabled;
+    if (_visible && _dirty.remove(active)) refresh(active);
+  }
+
+  void _networkChanged() {
+    _revision = _network.revision;
+    StreamCoverCache.instance.syncNetwork();
+    for (final entry in sections.entries) {
+      if (!entry.value.visited || entry.key == StreamDiscoverySection.favorites) {
+        continue;
+      }
+      _invalidateInFlight(entry.value);
+      entry.value
+        ..loading = false
+        ..refreshing = false
+        ..loadingMore = false;
+      _dirty.add(entry.key);
+    }
+    if (_visible && _dirty.remove(active)) refresh(active);
+  }
+
   int get _pageSize => widget.pageSize < 1 ? 20 : widget.pageSize;
 
   @override
   void initState() {
     super.initState();
+    _network.listenable.addListener(_networkChanged);
     active = widget.initialSection;
     searchController = TextEditingController(
       text: widget.initialSearchQuery ?? '',
@@ -79,6 +112,7 @@ abstract class DiscoveryRequestState extends State<StreamDiscoveryView> {
 
   @override
   void dispose() {
+    _network.listenable.removeListener(_networkChanged);
     for (final state in sections.values) {
       final abort = state.abort;
       state.abort = null;
@@ -102,7 +136,9 @@ abstract class DiscoveryRequestState extends State<StreamDiscoveryView> {
     if (active == section) return;
     setState(() => active = section);
     final state = sections[section]!;
-    if (!state.visited) {
+    if (_dirty.remove(section)) {
+      refresh(section);
+    } else if (!state.visited) {
       state.visited = true;
       if (section != StreamDiscoverySection.search) {
         _startRequest(section, page: 0, refresh: false, more: false);
@@ -184,6 +220,7 @@ abstract class DiscoveryRequestState extends State<StreamDiscoveryView> {
     StreamDiscoveryPageRequest request,
     int id,
   ) async {
+    final revision = _revision;
     StreamDiscoveryPageResult result;
     try {
       result = await loader(request);
@@ -193,7 +230,12 @@ abstract class DiscoveryRequestState extends State<StreamDiscoveryView> {
         status: StreamDiscoveryPageStatus.failed,
       );
     }
-    if (!mounted || state.requestId != id) return;
+    if (!mounted ||
+        state.requestId != id ||
+        (request.section != StreamDiscoverySection.favorites &&
+            revision != _revision)) {
+      return;
+    }
     state.abort = null;
     state.offline = result.offline;
     final more = request.page > 0;

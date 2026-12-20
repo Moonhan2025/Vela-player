@@ -4,6 +4,8 @@ import 'dart:io';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
+import '../../quality/network_settings.dart';
+import '../../media/remote/auth/stream_transport/request_context.dart';
 import '../../media/stream_cover_cache.dart';
 import '../appearance_tokens_ext.dart';
 
@@ -34,6 +36,37 @@ class StreamCoverImage extends StatefulWidget {
 }
 
 class _StreamCoverImageState extends State<StreamCoverImage> {
+  final _network = VelaNetworkSettingsStore.instance;
+  StreamRequestCancellation? _reader;
+  bool _visible = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final visible = TickerMode.valuesOf(context).enabled;
+    if (_visible == visible) return;
+    _visible = visible;
+    if (visible) {
+      if (_file == null || _invalid != null) _syncFromWidget();
+    } else {
+      _generation++;
+      _reader?.cancel();
+      _reader = null;
+    }
+  }
+
+  void _networkChanged() {
+    StreamCoverCache.instance.syncNetwork();
+    if (_file == null || _invalid != null) setState(_syncFromWidget);
+  }
+
+  @override
+  void dispose() {
+    _network.listenable.removeListener(_networkChanged);
+    _reader?.cancel();
+    super.dispose();
+  }
+
   File? _file;
   bool _failed = false;
   bool _instantInitial = false;
@@ -72,7 +105,7 @@ class _StreamCoverImageState extends State<StreamCoverImage> {
   @override
   void initState() {
     super.initState();
-    _syncFromWidget();
+    _network.listenable.addListener(_networkChanged);
   }
 
   @override
@@ -84,6 +117,8 @@ class _StreamCoverImageState extends State<StreamCoverImage> {
   }
 
   void _syncFromWidget({bool retry = false}) {
+    _reader?.cancel();
+    _reader = null;
     if (!retry) _retried = false;
     _invalid = null;
     final generation = ++_generation;
@@ -99,16 +134,18 @@ class _StreamCoverImageState extends State<StreamCoverImage> {
     _file = hit;
     _failed = false;
     _instantInitial = hit != null;
-    if (hit != null) return;
+    if (hit != null || !_visible) return;
     unawaited(
-      cache.resolve(raw).then((file) {
-        if (!mounted || generation != _generation) return;
-        setState(() {
-          _file = file;
-          _failed = file == null;
-        });
-        if (file == null) widget.onFailure?.call();
-      }),
+      cache
+          .resolve(raw, cancellation: _reader = StreamRequestCancellation())
+          .then((file) {
+            if (!mounted || generation != _generation) return;
+            setState(() {
+              _file = file;
+              _failed = file == null;
+            });
+            if (file == null) widget.onFailure?.call();
+          }),
     );
   }
 

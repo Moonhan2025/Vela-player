@@ -106,7 +106,10 @@ class _NetworkSettingsPaneState extends State<NetworkSettingsPane> {
     if (current.usesCustomBangumiBaseUrl && !_customBangumiSelected) {
       _customBangumiSelected = true;
     }
-    setState(() {});
+    setState(() {
+      _connectivityResult = null;
+      _diagnostics = null;
+    });
     unawaited(_refreshResolvedProxy());
   }
 
@@ -263,6 +266,7 @@ class _NetworkSettingsPaneState extends State<NetworkSettingsPane> {
       _diagnostics = null;
     });
     final settings = _store.value;
+    final revision = _store.revision;
     final targets = {
       if (settings.usesCustomBangumiBaseUrl) '自定义镜像': settings.bangumiBaseUrl,
       '官方源': '',
@@ -280,14 +284,19 @@ class _NetworkSettingsPaneState extends State<NetworkSettingsPane> {
     if (!mounted) return;
     setState(() {
       _testingConnectivity = false;
+      if (revision != _store.revision) return;
       _connectivityResult = results.first.result;
       _diagnostics = [
-        for (final row in results)
+        for (final row in results) ...[
           '${row.label} ${row.result.ok ? '可连接' : '连接失败'} · ${row.result.elapsedMs} ms',
-        if (settings.bangumiFallbackBaseUrl.isEmpty) '备用镜像未设置',
+          ...row.result.details,
+        ],
+        if (!settings.bangumiAutoFallback ||
+            settings.bangumiFallbackBaseUrl.isEmpty)
+          '备用镜像未启用',
         if (results.any((row) => !row.result.ok))
           '没有代理时，可选择直连并设置可信的备用镜像，或在发现页直接搜索播放来源。',
-      ].join('  ');
+      ].join('\n');
     });
   }
 
@@ -350,7 +359,7 @@ class _NetworkSettingsPaneState extends State<NetworkSettingsPane> {
       children: <Widget>[
         Row(
           children: <Widget>[
-            const Expanded(child: ControlCenterSectionTitle(title: '代理模式')),
+            const Expanded(child: ControlCenterSectionTitle(title: '全局网络代理')),
             Container(
               key: const ValueKey<String>('network-proxy-status-badge'),
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
@@ -462,6 +471,14 @@ class _NetworkSettingsPaneState extends State<NetworkSettingsPane> {
         ),
         const SizedBox(height: 18),
         const ControlCenterSectionTitle(title: '访问加速 · Bangumi 数据源'),
+        Text(
+          '当前连接方式：${switch (settings.proxyMode) {
+            VelaProxyMode.direct => '全部直连',
+            VelaProxyMode.system => '跟随系统代理',
+            VelaProxyMode.custom => '自定义代理',
+          }}',
+        ),
+        const Text('数据源、封面和离线放送表均遵循全局网络代理。', style: controlCenterSecondaryText),
         const SizedBox(height: 8),
         ControlCenterCard(
           child: Column(

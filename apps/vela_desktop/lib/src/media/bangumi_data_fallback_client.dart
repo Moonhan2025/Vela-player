@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
@@ -7,6 +8,7 @@ import 'package:http/http.dart' as http;
 import 'package:vela_core/vela_core.dart';
 
 import '../config/vela_data_dir.dart';
+import '../quality/network_settings.dart';
 import '../quality/vela_http_client_factory.dart';
 
 typedef BroadcastEntry = ({int weekday, BangumiSubjectCandidate subject});
@@ -19,54 +21,121 @@ final class BangumiDataFallbackClient {
   final File? cache;
   final Future<Uint8List> Function()? download;
   static const _limit = 16 * 1024 * 1024;
-  Future<List<BroadcastEntry>>? _pending;
+  final _pending = <(int, int, int), Future<List<BroadcastEntry>>>{};
+  final _updates = <(int, int, int), Future<List<BroadcastEntry>>>{};
+  bool usingStale = false;
+  String diagnostic = '未检测';
+  File get _file =>
+      cache ?? File(VelaDataDir.current().child('bangumi_data.json'));
 
-  Future<List<BroadcastEntry>> load({DateTime? now}) =>
-      _pending ??= _load(now ?? DateTime.now())
-          .whenComplete(() => _pending = null);
+  Future<List<BroadcastEntry>> load({DateTime? now}) {
+    final date = now ?? DateTime.now();
+    final key = (
+      VelaNetworkSettingsStore.instance.revision,
+      date.year,
+      (date.month - 1) ~/ 3,
+    );
+    return _pending.putIfAbsent(
+      key,
+      () => _load(date, key).whenComplete(() {
+        _pending.remove(key);
+      }),
+    );
+  }
 
-  Future<List<BroadcastEntry>> _load(DateTime now) async {
-    final file =
-        cache ?? File(VelaDataDir.current().child('bangumi_data.json'));
-    List<BroadcastEntry> stale = [];
+  Future<List<BroadcastEntry>> _local(DateTime now) async {
     try {
-      final stat = await file.stat();
-      if (stat.size > 0 && stat.size <= _limit) {
-        stale = await _decode(await file.readAsBytes(), now);
-        final age = now.difference(stat.modified);
-        if (stale.isNotEmpty &&
-            !age.isNegative &&
-            age < const Duration(hours: 12)) {
-          return stale;
-        }
+      final size = await _file.length();
+      if (size > 0 && size <= _limit) {
+        return await _decode(await _file.readAsBytes(), now);
       }
     } catch (_) {
       // A corrupt cache can be replaced by a valid download.
     }
+    return [];
+  }
+
+  Future<String> localStatus() async {
+    final now = DateTime.now();
+    if ((await _local(now)).isEmpty) return '无可用本地缓存';
+    return await _fresh(now) ? '本地缓存可用' : '本地缓存已过期，可离线使用';
+  }
+
+  Future<bool> _fresh(DateTime now) async {
+    final age = now.difference((await _file.stat()).modified);
+    return !age.isNegative && age < const Duration(hours: 12);
+  }
+
+  Future<List<BroadcastEntry>> _load(DateTime now, (int, int, int) key) async {
+    final rows = await _local(now);
+    final fresh = rows.isNotEmpty && await _fresh(now);
+    if (key.$1 != VelaNetworkSettingsStore.instance.revision) return [];
+    usingStale = rows.isNotEmpty && !fresh;
+    if (fresh) {
+      diagnostic = '本地缓存可用';
+      return rows;
+    }
+    final update = _updates.putIfAbsent(
+      key,
+      () => _update(now, key.$1).whenComplete(() {
+        _updates.remove(key);
+      }),
+    );
+    if (rows.isEmpty) return update;
+    diagnostic = '使用过期放送表，后台更新中';
+    return rows;
+  }
+
+  Future<List<BroadcastEntry>> _update(DateTime now, int revision) async {
+    bool current() => revision == VelaNetworkSettingsStore.instance.revision;
     try {
       final bytes = await (download ?? _fetch)();
-      if (bytes.length > _limit) return stale;
+      if (!current()) return [];
+      if (bytes.length > _limit) throw const FormatException('oversize');
       final entries = await _decode(bytes, now);
-      if (entries.isEmpty) return stale;
+      if (!current()) return [];
+      if (entries.isEmpty) {
+        diagnostic = '当季筛选为空';
+        return [];
+      }
       try {
+        final file = _file;
         await file.parent.create(recursive: true);
-        final temp = File('${file.path}.tmp');
+        final temp = File(
+          '${file.path}.$revision.${now.year}.${now.month}.tmp',
+        );
         await temp.writeAsBytes(bytes, flush: true);
-        await temp.rename(file.path);
+        if (!current()) {
+          await temp.delete();
+          return [];
+        }
+        temp.renameSync(file.path);
       } on FileSystemException {
         // Read-only profiles can still use the downloaded schedule.
       }
+      if (current()) diagnostic = '放送表下载成功';
       return entries;
-    } catch (_) {
-      return stale;
+    } catch (error) {
+      if (current()) {
+        diagnostic = switch (error) {
+          TimeoutException() => '下载超时',
+          HttpException(:final message) => message,
+          FormatException() => '放送表解析失败',
+          _ => '放送表下载失败',
+        };
+      }
+      return [];
     }
   }
 
   static Future<Uint8List> _fetch() async {
     final client = VelaHttpClientFactory.create();
+    final settings = VelaNetworkSettingsStore.instance.listenable;
+    settings.addListener(client.close);
     try {
       return await _read(client).timeout(const Duration(seconds: 10));
     } finally {
+      settings.removeListener(client.close);
       client.close();
     }
   }
@@ -77,7 +146,10 @@ final class BangumiDataFallbackClient {
       Uri.parse('https://cdn.jsdelivr.net/npm/bangumi-data@0.3/dist/data.json'),
     )..followRedirects = false;
     final response = await client.send(request);
-    if (response.statusCode != 200 || (response.contentLength ?? 0) > _limit) {
+    if (response.statusCode != 200) {
+      throw HttpException('HTTP ${response.statusCode}');
+    }
+    if ((response.contentLength ?? 0) > _limit) {
       throw const FormatException();
     }
     final bytes = BytesBuilder(copy: false);
@@ -89,7 +161,13 @@ final class BangumiDataFallbackClient {
   }
 
   static Future<List<BroadcastEntry>> _decode(Uint8List bytes, DateTime now) =>
-      Isolate.run(() => parse(jsonDecode(utf8.decode(bytes)), now));
+      Isolate.run(() {
+        final data = jsonDecode(utf8.decode(bytes));
+        if (data is! Map || data['items'] is! List) {
+          throw const FormatException();
+        }
+        return parse(data, now);
+      });
 
   static List<BroadcastEntry> parse(Object? data, DateTime now) {
     final rows = <BroadcastEntry>[];

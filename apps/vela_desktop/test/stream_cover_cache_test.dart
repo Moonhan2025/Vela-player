@@ -13,6 +13,7 @@ import 'package:vela_desktop/src/media/bangumi_search_client.dart';
 import 'package:vela_desktop/src/media/stream_cover_cache.dart';
 import 'package:vela_desktop/src/media/remote/auth/stream_transport.dart';
 import 'package:vela_desktop/src/quality/windows_proxy_resolver.dart';
+import 'package:vela_desktop/src/quality/network_settings.dart';
 import 'package:vela_desktop/src/ui/workspace/stream_cover_image.dart';
 
 final class _CoverTrackingClient extends http.BaseClient {
@@ -47,6 +48,85 @@ final _png = base64Decode(
 );
 
 void main() {
+  for (final unmount in [true, false]) {
+    testWidgets('${unmount ? "unmount" : "offstage"} cancels the last StreamCoverImage reader', (
+      tester,
+    ) async {
+      final old = StreamCoverCache.instance;
+      final root = Directory.systemTemp.createTempSync('r3-cover');
+      final sent = Completer<void>();
+      final aborted = Completer<void>();
+      final client = _CoverTrackingClient((r) async {
+        sent.complete();
+        await (r as http.AbortableRequest).abortTrigger;
+        aborted.complete();
+        throw http.RequestAbortedException();
+      });
+      final cache = StreamCoverCache.instance = StreamCoverCache(
+        dataDir: VelaDataDir.resolve({'LOCALAPPDATA': root.path}),
+        clientFactory: () async => client,
+      );
+      addTearDown(() async {
+        StreamCoverCache.instance = old;
+        cache.close();
+        await root.delete(recursive: true);
+      });
+      Widget cover(bool visible) => MaterialApp(
+        home: TickerMode(
+          enabled: visible,
+          child: const StreamCoverImage(url: 'https://lain.bgm.tv/a.jpg'),
+        ),
+      );
+      await tester.pumpWidget(cover(true));
+      for (var i = 0; i < 50 && !sent.isCompleted; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+        await tester.pump();
+      }
+      expect(sent.isCompleted, isTrue);
+      await tester.pumpWidget(unmount ? const SizedBox() : cover(false));
+      await tester.pump();
+      expect(aborted.isCompleted, isTrue);
+    });
+  }
+
+  test(
+    'revision clears negative entries but keeps successful covers',
+    () async {
+      final old = VelaNetworkSettingsStore.instance;
+      addTearDown(() => VelaNetworkSettingsStore.instance = old);
+      final store = VelaNetworkSettingsStore.instance =
+          VelaNetworkSettingsStore(persistToDisk: false);
+      final root = await Directory.systemTemp.createTemp();
+      addTearDown(() => root.delete(recursive: true));
+      var calls = 0;
+      final client = MockClient((r) async {
+        calls++;
+        return http.Response.bytes(
+          _png,
+          calls == 2 ? 503 : 200,
+          headers: {'content-type': 'image/png'},
+        );
+      });
+      final cache = StreamCoverCache(
+        dataDir: VelaDataDir.resolve({'LOCALAPPDATA': root.path}),
+        clientFactory: () async => client,
+      );
+      addTearDown(cache.close);
+      const a = 'https://lain.bgm.tv/a.jpg', b = 'https://lain.bgm.tv/b.jpg';
+      final hit = await cache.resolve(a);
+      expect(hit, isNotNull);
+      expect(await cache.resolve(b), isNull);
+      expect(await cache.resolve(b), isNull);
+      expect(calls, 2);
+      await store.update(store.value.copyWith(proxyMode: VelaProxyMode.direct));
+      expect(await cache.resolve(b), isNotNull);
+      expect(cache.peek(a), same(hit));
+      expect(calls, 3);
+    },
+  );
+
   test('only the last offscreen subscriber aborts a shared cover', () async {
     final root = await Directory.systemTemp.createTemp('r2-cover');
     addTearDown(() => root.delete(recursive: true));

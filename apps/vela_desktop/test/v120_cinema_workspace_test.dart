@@ -614,12 +614,19 @@ void main() {
         client: HttpBangumiSearchClient(
           client: MockClient((request) async {
             final isCalendar = request.url.path.endsWith('/calendar');
+            // An empty season now starts a real disk fallback. Keep this
+            // layout fixture self-contained with a valid discovery response.
+            const items = [
+              {'id': 1, 'name': 'Fixture', 'eps': 12},
+            ];
             final payload = isCalendar
-                ? const <Object?>[]
-                : const <String, Object?>{
-                    'total': 0,
-                    'data': <Object?>[],
-                  };
+                ? const [
+                    {
+                      'weekday': {'id': 1},
+                      'items': items,
+                    },
+                  ]
+                : const {'total': 1, 'data': items};
             return http.Response.bytes(
               utf8.encode(jsonEncode(payload)),
               200,

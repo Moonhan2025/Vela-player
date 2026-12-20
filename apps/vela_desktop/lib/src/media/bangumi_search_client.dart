@@ -7,10 +7,12 @@ import 'package:http/io_client.dart';
 import 'package:vela_core/vela_core.dart';
 
 import '../app/app_version.dart';
+import '../quality/vela_http_client_factory.dart';
 import '../quality/network_acceleration_policy.dart';
 import '../quality/network_settings.dart';
 import '../quality/windows_proxy_resolver.dart';
 import '../startup/session_events.dart';
+import 'bangumi_data_fallback_client.dart';
 import 'bangumi_discovery_cache.dart';
 import 'remote/auth/stream_transport/http_hop_client.dart' show HttpHopClient;
 import 'remote/auth/stream_transport/request_context.dart' show RequestContext;
@@ -400,8 +402,10 @@ class BangumiConnectivityResult {
     required this.elapsedMs,
     this.statusCode,
     this.errorMessage,
+    this.details = const [],
   });
 
+  final List<String> details;
   final bool ok;
   final int elapsedMs;
   final int? statusCode;
@@ -474,13 +478,11 @@ final class ProxyAwareHttpClientProvider {
   }
 
   static http.Client _defaultCreateDirectClient() {
-    return IOClient(HttpClient()..findProxy = (_) => 'DIRECT');
+    return IOClient(VelaHttpClientFactory.open(ResolvedProxy.direct));
   }
 
   static http.Client _defaultCreateClient(ResolvedProxy resolved) {
-    final ioClient = IOClient(
-      HttpClient()..findProxy = resolved.findProxyString,
-    );
+    final ioClient = IOClient(VelaHttpClientFactory.open(resolved));
     if (resolved.diagnosticMode == DiagnosticProxyMode.system &&
         !resolved.isDirect &&
         !resolved.hasError) {
@@ -549,6 +551,9 @@ final class ProxyAwareHttpClientProvider {
       resolved = await _resolve();
     } catch (_) {
       resolved = ResolvedProxy.direct;
+    }
+    if (revisionAtStart != VelaNetworkSettingsStore.instance.revision) {
+      return _resolveAndSwap();
     }
     var signature = resolved.hasError || resolved.isDirect
         ? directSignature
@@ -638,57 +643,119 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
   /// The exact endpoint queried; exposed so tests can assert the contract.
   Uri get searchUri => Uri.parse('$baseUrl/v0/search/subjects?limit=10');
 
-  /// Sends a lightweight probe request to verify Bangumi API reachability
-  /// under the active network settings.
   Future<BangumiConnectivityResult> testConnectivity({
     Duration? timeout,
   }) async {
-    final stopwatch = Stopwatch()..start();
-    final effectiveTimeout = timeout ?? this.timeout;
-    try {
-      final client = await _ensureClient();
-      final request = http.Request('GET', Uri.parse('$baseUrl/calendar'))
-        ..followRedirects = false
-        ..headers['User-Agent'] = userAgent
-        ..headers['Accept'] = 'application/json';
-      final response = await client.send(request).timeout(effectiveTimeout);
-      unawaited(response.stream.drain<void>().catchError((_) {}));
-      stopwatch.stop();
-      if (response.statusCode == 200) {
-        return BangumiConnectivityResult(
-          ok: true,
-          elapsedMs: stopwatch.elapsedMilliseconds,
-          statusCode: response.statusCode,
-        );
+    final watch = Stopwatch()..start();
+    final limit = timeout ?? this.timeout;
+    final details = <String>[];
+    final failures = <String>[];
+    Uri? cover;
+    int? status;
+    Future<void> probe(
+      String label,
+      http.Request request,
+      void Function(http.Response) check,
+    ) async {
+      final timer = Stopwatch()..start();
+      request.followRedirects = false;
+      request.headers['User-Agent'] = userAgent;
+      try {
+        final response = await _ensureClient()
+            .then((client) => client.send(request))
+            .then(http.Response.fromStream)
+            .timeout(limit);
+        if (response.statusCode != 200) {
+          status ??= response.statusCode;
+          throw HttpException('HTTP ${response.statusCode}');
+        }
+        check(response);
+        details.add('$label ✓ 200 · ${timer.elapsedMilliseconds} ms');
+      } catch (error) {
+        final reason = switch (error) {
+          TimeoutException() => '超时',
+          TlsException() => 'TLS 握手失败',
+          SocketException(:final message) =>
+            message.toLowerCase().contains('lookup') ? 'DNS 解析失败' : 'TCP 连接失败',
+          HttpException(:final message) => message,
+          FormatException() => '数据解析失败或为空',
+          ProxyUnavailable() => '代理不可用',
+          _ => '网络连接失败',
+        };
+        failures.add('$label $reason');
+        details.add(failures.last);
       }
-      return BangumiConnectivityResult(
-        ok: false,
-        elapsedMs: stopwatch.elapsedMilliseconds,
-        statusCode: response.statusCode,
-        errorMessage: 'HTTP ${response.statusCode}',
-      );
-    } on TimeoutException {
-      stopwatch.stop();
-      return BangumiConnectivityResult(
-        ok: false,
-        elapsedMs: stopwatch.elapsedMilliseconds,
-        errorMessage: '请求超时（>${effectiveTimeout.inSeconds}s）',
-      );
-    } on SocketException {
-      stopwatch.stop();
-      return BangumiConnectivityResult(
-        ok: false,
-        elapsedMs: stopwatch.elapsedMilliseconds,
-        errorMessage: '网络连接失败',
-      );
-    } catch (_) {
-      stopwatch.stop();
-      return BangumiConnectivityResult(
-        ok: false,
-        elapsedMs: stopwatch.elapsedMilliseconds,
-        errorMessage: '连接异常',
-      );
     }
+
+    void validate(Iterable<Object?> items) {
+      final parsed = items
+          .map(_parseCandidate)
+          .whereType<BangumiSubjectCandidate>();
+      if (parsed.isEmpty) throw const FormatException();
+      for (final item in parsed) {
+        final uri = Uri.tryParse(item.coverUrl ?? '');
+        if (uri != null &&
+            uri.userInfo.isEmpty &&
+            uri.port == 443 &&
+            uri.scheme == 'https' &&
+            (uri.host == 'bgm.tv' || uri.host.endsWith('.bgm.tv'))) {
+          cover ??= uri;
+        }
+      }
+    }
+
+    await Future.wait([
+      probe('日历', http.Request('GET', Uri.parse('$baseUrl/calendar')), (r) {
+        final data = jsonDecode(utf8.decode(r.bodyBytes));
+        if (data is! List ||
+            !data.every(
+              (d) =>
+                  d is Map &&
+                  d['weekday'] is Map &&
+                  d['weekday']['id'] is int &&
+                  d['items'] is List,
+            )) {
+          throw const FormatException();
+        }
+        validate(data.expand((d) => d['items'] as List));
+      }),
+      probe(
+        '当季新番',
+        http.Request(
+            'POST',
+            Uri.parse('$baseUrl/v0/search/subjects?limit=20&offset=0'),
+          )
+          ..headers['Content-Type'] = 'application/json'
+          ..body = jsonEncode(_seasonBody(_clock())),
+        (r) {
+          final data = jsonDecode(utf8.decode(r.bodyBytes));
+          if (data is! Map || data['total'] is! int || data['data'] is! List) {
+            throw const FormatException();
+          }
+          validate(data['data'] as List);
+        },
+      ),
+    ]);
+    if (cover != null) {
+      await probe('封面', http.Request('GET', cover!), (r) {
+        if (r.bodyBytes.isEmpty ||
+            !(r.headers['content-type'] ?? '').startsWith('image/')) {
+          throw const FormatException();
+        }
+      });
+    } else {
+      details.add('封面未检测（无官方图片地址）');
+    }
+    details.add(
+      '离线放送表 · ${await BangumiDataFallbackClient.shared.localStatus()}',
+    );
+    return BangumiConnectivityResult(
+      ok: failures.isEmpty,
+      elapsedMs: watch.elapsedMilliseconds,
+      statusCode: status ?? (failures.isEmpty ? 200 : null),
+      errorMessage: failures.isEmpty ? null : failures.join('，'),
+      details: details,
+    );
   }
 
   /// Resolves the owned client; honours unified [VelaNetworkSettings] and
@@ -704,14 +771,7 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
   }
 
   static Future<http.Client> createProxiedClient() async {
-    try {
-      final resolved = await WindowsProxyResolver().resolveFromSettings();
-      return IOClient(
-        HttpClient()..findProxy = resolved.findProxyString,
-      );
-    } catch (_) {
-      return http.Client();
-    }
+    return VelaHttpClientFactory.create();
   }
 
   @override
@@ -808,6 +868,26 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
     );
   }
 
+  static final _malIds = <int, int>{};
+  static int? _linkedMalId(Map<Object?, Object?> body) {
+    final fields = body['infobox'];
+    if (fields is! List) return null;
+    final ids = <int>{};
+    for (final field in fields.whereType<Map<Object?, Object?>>()) {
+      final value = field['value'];
+      for (final entry in value is List ? value : [value]) {
+        final raw = entry is Map ? entry['v'] : entry;
+        if (raw is! String) continue;
+        final link = RegExp(
+          r'^https?://(?:www\.)?myanimelist\.net/anime/([1-9]\d*)(?:[/?#]|$)',
+        ).firstMatch(raw.trim());
+        final id = int.tryParse(link?.group(1) ?? '');
+        if (id != null) ids.add(id);
+      }
+    }
+    return ids.length == 1 ? ids.single : null;
+  }
+
   static final Map<int, BangumiSubjectDetail> _sessionDetailCache =
       <int, BangumiSubjectDetail>{};
 
@@ -833,7 +913,10 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
       final response = await _readResponse(request);
       if (response.status != 200 || response.body == null) return null;
       final detail = BangumiSubjectDetail.tryParse(response.body);
-      if (detail != null) {
+      if (detail != null && detail.subjectId == subjectId) {
+        _malIds.remove(subjectId);
+        final mal = _linkedMalId(response.body!);
+        if (mal != null) _malIds[subjectId] = mal;
         _sessionDetailCache[subjectId] = detail;
       }
       return detail;
@@ -1035,6 +1118,20 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
   }
 
   /// On-demand current-season discovery (quarter derived from [now]/clock).
+  Map<String, Object?> _seasonBody(DateTime date) {
+    final startMonth = ((date.month - 1) ~/ 3) * 3 + 1;
+    final start = DateTime.utc(date.year, startMonth, 1);
+    final end = DateTime.utc(date.year, startMonth + 3, 1);
+    return <String, Object?>{
+      'keyword': '',
+      'sort': 'heat',
+      'filter': <String, Object?>{
+        'type': <int>[2],
+        'air_date': <String>['>=${_formatDate(start)}', '<${_formatDate(end)}'],
+      },
+    };
+  }
+
   Future<BangumiSubjectPage> fetchCurrentSeason({
     int limit = 20,
     int offset = 0,
@@ -1051,24 +1148,13 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
         issue: BangumiFetchIssue.invalidArgument,
       );
     }
-    final date = now ?? _clock();
-    final startMonth = ((date.month - 1) ~/ 3) * 3 + 1;
-    final start = DateTime.utc(date.year, startMonth, 1);
-    final end = DateTime.utc(date.year, startMonth + 3, 1);
     final page = await _fetchSubjectPage(
-      <String, Object?>{
-        'keyword': '',
-        'sort': 'heat',
-        'filter': <String, Object?>{
-          'type': <int>[2],
-          'air_date': <String>['>=${_formatDate(start)}', '<${_formatDate(end)}'],
-        },
-      },
+      _seasonBody(now ?? _clock()),
       limit: limit,
       offset: offset,
       abortTrigger: abortTrigger,
     );
-    if (page.status != BangumiFetchStatus.complete || page.items.isEmpty) {
+    if (page.status != BangumiFetchStatus.complete) {
       return page;
     }
     final clean = <BangumiSubjectCandidate>[];
@@ -1090,8 +1176,12 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
       total: page.total,
       offset: page.offset,
       limit: page.limit,
-      status: page.status,
-      issue: page.issue,
+      status: offset == 0 && ordered.isEmpty
+          ? BangumiFetchStatus.failed
+          : page.status,
+      issue: offset == 0 && ordered.isEmpty
+          ? BangumiFetchIssue.invalidPayload
+          : page.issue,
       httpStatus: page.httpStatus,
     );
   }
@@ -1159,7 +1249,9 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
         return failed(BangumiFetchIssue.invalidPayload);
       }
       final weekdayId = weekday['id'];
-      if (weekdayId is! int) return failed(BangumiFetchIssue.invalidPayload);
+      if (weekdayId is! int || weekdayId < 1 || weekdayId > 7) {
+        return failed(BangumiFetchIssue.invalidPayload);
+      }
       final items = <BangumiSubjectCandidate>[];
       for (final rawItem in itemsRaw) {
         final candidate = _parseCandidate(rawItem);
@@ -1175,6 +1267,9 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
         weekdayJa: ja is String ? ja : '',
         items: List<BangumiSubjectCandidate>.unmodifiable(items),
       ));
+    }
+    if (!days.any((day) => day.items.isNotEmpty)) {
+      return failed(BangumiFetchIssue.invalidPayload);
     }
     return BangumiCalendarResult(
       days: List<BangumiCalendarDay>.unmodifiable(days),
@@ -1271,11 +1366,13 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
       '${date.day.toString().padLeft(2, '0')}';
 
   // Share the production budget between search, subject and episode requests.
-  static final _budget = _BangumiBudget();
+  static var _budget = _BangumiBudget();
+  static int _budgetRevision = -1;
   static String? _lastRequest;
   static DateTime? _searchUnavailableUntil;
   static bool get searchUnavailable =>
-      _searchUnavailableUntil?.isAfter(DateTime.now()) ?? false;
+      _budgetRevision == VelaNetworkSettingsStore.instance.revision &&
+      (_searchUnavailableUntil?.isAfter(DateTime.now()) ?? false);
   static String get requestDiagnostics => _lastRequest ?? 'idle';
   final _testBudget = _BangumiBudget(spacing: Duration.zero);
 
@@ -1314,9 +1411,17 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
     http.BaseRequest request, {
     bool rethrowTransportErrors = false,
   }) async {
+    final revision = VelaNetworkSettingsStore.instance.revision;
+    if (_budgetRevision != revision) {
+      _budgetRevision = revision;
+      _budget = _BangumiBudget();
+      _searchUnavailableUntil = null;
+    }
     final budget = _ownsClient ? _budget : _testBudget;
     final abort = request is http.AbortableRequest ? request.abortTrigger : null;
-    if (!await budget.enter(abort)) return (status: 0, body: null);
+    if (!await budget.enter(abort)) {
+      return (status: budget.throttled ? 429 : 0, body: null);
+    }
     try {
       ({int status, Object? body}) result;
       try {
@@ -1327,6 +1432,9 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
       } on http.ClientException {
         if (rethrowTransportErrors) rethrow;
         result = (status: 0, body: null);
+      }
+      if (revision != VelaNetworkSettingsStore.instance.revision) {
+        return (status: 0, body: null);
       }
       if (_ownsClient) {
         final endpoint = request.method == 'POST' ? 'search' :
@@ -1466,6 +1574,12 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
       rethrow;
     } on http.ClientException {
       rethrow;
+    } on FormatException {
+      if (request.url.host == 'graphql.anilist.co' ||
+          request.url.host == 'api.ani.zip') {
+        rethrow;
+      }
+      return (status: 200, body: null);
     } catch (error) {
       if (reportTransport && (error is TimeoutException || error is IOException)) rethrow;
       return (status: 0, body: null);
@@ -1554,12 +1668,18 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
     );
   }
 
-  final _episodeStillsCache = <int, ({
-    DateTime expires,
-    int? finishedCount,
-    int lastNumber,
-    Map<int, ({String url, DateTime? date})> rows,
-  })>{};
+  static const _stillEvidenceVersion = 2;
+  final _episodeStillsCache =
+      <
+        int,
+        ({
+          String evidence,
+          DateTime expires,
+          int? finishedCount,
+          int lastNumber,
+          Map<int, ({String url, DateTime? date})> rows,
+        })
+      >{};
 
   void clearEpisodeStillsCache(int subjectId) =>
       _episodeStillsCache.remove(subjectId);
@@ -1577,7 +1697,7 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
     query ($title: String) {
       Page(perPage: 10) {
         media(search: $title, type: ANIME) {
-          id seasonYear startDate { year } format episodes status synonyms
+          id idMal seasonYear startDate { year month day } format episodes status synonyms
           title { native romaji english }
         }
       }
@@ -1611,15 +1731,21 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
 
   Future<({int id, int? count, bool finished})?> _resolveAniListId(
     Set<String> candidates,
+    Set<String> names,
+    int? malId,
+    DateTime? premiere,
     int? year,
     int? count,
     String? format,
     _AbortWatcher watcher,
     Future<void>? abortTrigger,
   ) async {
-    final names = candidates.take(8).map(_normalizeStillTitle).toSet()
-      ..remove('');
-    for (final query in candidates.take(8)) {
+    final scores = <int, ({int score, int? count, bool finished})>{};
+    var unavailable = false;
+    final original = candidates.firstOrNull;
+    final season = MediaTitleSanitizer.extractSeasonHint(original ?? '');
+    for (final query in [if (malId != null) null, ...candidates.take(8)]) {
+      final exact = query == null;
       if (await watcher.settled()) return null;
       final request =
           http.AbortableRequest(
@@ -1629,17 +1755,26 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
             )
             ..headers['Content-Type'] = 'application/json; charset=utf-8'
             ..body = jsonEncode({
-              'query': _aniListQuery,
-              'variables': {'title': query},
+              'query': exact
+                  ? _aniListQuery
+                        .replaceFirst(r'$title: String', r'$mal: Int!')
+                        .replaceFirst(r'search: $title', r'idMal: $mal')
+                  : _aniListQuery,
+              'variables': exact ? {'mal': malId} : {'title': query},
             });
-      final body = await _stillJson(request);
+      Object? body;
+      try {
+        body = await _stillJson(request);
+      } on FormatException {
+        unavailable = true;
+        continue;
+      }
       if (body is Map && body['errors'] != null) {
-        throw const FormatException('AniList errors');
+        unavailable = true;
+        continue;
       }
       if (body case {'data': {'Page': {'media': final List<Object?> media}}}) {
-        var best = 0;
-        var tied = false;
-        ({int id, int? count, bool finished})? winner;
+        int? nativeMatch;
         for (final item in media) {
           if (item is! Map || item['id'] is! int) continue;
           final id = item['id'] as int;
@@ -1649,50 +1784,106 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
           final aired =
               item['seasonYear'] ?? (start is Map ? start['year'] : null);
           final type = item['format'];
-          if (id <= 0 || (year != null && aired != null && aired != year)) {
+          const separate = {'MOVIE', 'MUSIC'};
+          if (id <= 0 ||
+              (type != format &&
+                  type != null &&
+                  (separate.contains(type) || separate.contains(format)))) {
             continue;
           }
-          if (format != null &&
-              type != null &&
-              type != format &&
-              !(format == 'TV' && type == 'TV_SHORT')) {
+          if (malId != null && item['idMal'] != null && item['idMal'] != malId) {
+            continue;
+          }
+          final eps = item['episodes'] is int ? item['episodes'] as int : null;
+          final finished = item['status'] == 'FINISHED';
+          if (exact) {
+            if (item['idMal'] == malId && media.length == 1) {
+              return (id: id, count: eps, finished: finished);
+            }
             continue;
           }
           bool matches(Iterable<Object?> values) => values
               .whereType<String>()
               .map(_normalizeStillTitle)
               .any(names.contains);
+          if (season != null && titles is Map) {
+            final conflictingSeason = titles.values
+                .whereType<String>()
+                .map(MediaTitleSanitizer.extractSeasonHint)
+                .whereType<int>()
+                .any((other) => other != season);
+            if (conflictingSeason) continue;
+          }
           final primary = titles is Map && matches(titles.values);
           if (!primary && !(aliases is List && matches(aliases))) continue;
-          final eps = item['episodes'] as int?;
-          // Permit small catalogue differences (e.g. an inserted OVA).
-          if (count != null && count > 0 && eps != null &&
-              (count - eps).abs() > 1 && aired == null) {
+          final sameYear = year != null && aired == year;
+          final sameCount = count != null && count > 0 && eps == count;
+          var proximity = 0;
+          if ((premiere, start) case (
+            DateTime first,
+            {'year': int y, 'month': int m, 'day': int d},
+          )) {
+            final gap = DateTime.utc(y, m, d).difference(first).inDays.abs();
+            proximity = gap <= 1
+                ? 3
+                : gap <= 14
+                ? 2
+                : gap <= 45
+                ? 1
+                : -2;
+          }
+          if (year != null &&
+              aired is int &&
+              !sameYear &&
+              ((year - aired).abs() > 1 || proximity <= 0 || !sameCount)) {
             continue;
           }
+          if (count != null &&
+              count > 0 &&
+              eps != null &&
+              (count - eps).abs() > 1 &&
+              proximity <= 0) {
+            continue;
+          }
+          if (!primary && !sameYear && !sameCount && proximity <= 0) continue;
           final score =
-              (primary ? 5 : 4) +
-              (year != null && aired == year ? 4 : 0) +
-              (count != null && eps == count ? 2 : 0) +
-              (format != null && type == format ? 1 : 0);
-          if (score > best) {
-            best = score;
-            tied = false;
-            winner = (
-              id: id,
-              count: eps,
-              finished: item['status'] == 'FINISHED',
-            );
-          } else if (score == best && winner?.id != id) {
-            tied = true;
+              (primary ? 6 : 4) +
+              (sameYear ? 4 : 0) +
+              (sameCount ? 3 : 0) +
+              (format != null && type == format ? 1 : 0) +
+              proximity;
+          if (score >= 6) {
+            scores[id] = (score: score, count: eps, finished: finished);
+            if (query == original &&
+                titles is Map &&
+                titles['native'] == original) {
+              nativeMatch = id;
+            }
           }
         }
-        if (!tied && winner != null) return winner;
+        // A unique exact original name needs no additional alias requests.
+        if (nativeMatch != null && scores.length == 1) break;
       } else {
-        throw const FormatException('Invalid AniList response');
+        unavailable = true;
       }
     }
-    return null;
+    if (scores.isEmpty) {
+      if (unavailable) throw const FormatException('AniList unavailable');
+      return null;
+    }
+    final best = scores.entries.reduce(
+      (a, b) => a.value.score > b.value.score ? a : b,
+    );
+    if (scores.entries.any(
+      (e) => e.key != best.key && best.value.score - e.value.score < 2,
+    )) {
+      return null;
+    }
+    return (
+      id: best.key,
+      count: best.value.count,
+      finished: best.value.finished,
+    );
   }
 
   // Re-project cached rows on every catalogue change. A date can move a
@@ -1709,29 +1900,69 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
     final result = <int, String>{};
     final used = <int>{};
     int? divergence;
-    bool near(DateTime a, DateTime b) => a.difference(b).inDays.abs() <= 1;
-    for (final n in dates.keys.toList()..sort()) {
+    int day(DateTime d) =>
+        DateTime.utc(d.year, d.month, d.day).millisecondsSinceEpoch ~/
+        Duration.millisecondsPerDay;
+    // Zero marks a non-unique bucket, including bulk releases.
+    Map<int, int> index(Map<int, DateTime?> input) {
+      final buckets = <int, int>{};
+      input.forEach((n, date) {
+        if (date != null) {
+          buckets.update(day(date), (_) => 0, ifAbsent: () => n);
+        }
+      });
+      return buckets;
+    }
+
+    int? unique(Map<int, int> buckets, int center) {
+      int? hit;
+      for (var d = center - 1; d <= center + 1; d++) {
+        final n = buckets[d];
+        if (n == null) continue;
+        if (n <= 0 || hit != null) return null;
+        hit = n;
+      }
+      return hit;
+    }
+
+    final source = index(rows.map((n, r) => MapEntry(n, r.date)));
+    final target = index(dates);
+    // Learn stable web/TV offsets from corresponding episode numbers.
+    final votes = <int, int>{};
+    var paired = 0;
+    for (final entry in dates.entries) {
+      final direct = rows[entry.key]?.date;
+      if (direct == null || entry.value == null) continue;
+      paired++;
+      final delta = day(direct) - day(entry.value!);
+      if (delta.abs() <= 14) votes[delta] = (votes[delta] ?? 0) + 1;
+    }
+    final shift =
+        votes.entries
+            .where(
+              (e) =>
+                  e.value >= 3 &&
+                  e.value * 5 >= paired * 4 &&
+                  rows.length == dates.length &&
+                  paired == dates.length,
+            )
+            .firstOrNull
+            ?.key ??
+        0;
+    for (final n in dates.keys) {
       final date = dates[n];
       if (date == null) continue;
+      final center = day(date) + shift;
       final direct = rows[n]?.date;
-      if (direct != null && !near(direct, date)) divergence ??= n;
-      final matches = rows.keys.where((k) {
-        final day = rows[k]?.date;
-        return day != null && near(day, date);
-      });
-      if (matches.length != 1) continue;
-      final key = matches.first;
-      final row = rows[key]!;
-      if (dates.values
-              .whereType<DateTime>()
-              .where((d) => near(d, row.date!))
-              .length !=
-          1) {
-        continue;
+      final key = unique(source, center);
+      if (key != null && unique(target, day(rows[key]!.date!) - shift) == n) {
+        used.add(key);
+        result[n] = rows[key]!.url;
       }
-      if (key != n) divergence ??= n;
-      used.add(key);
-      result[n] = row.url;
+      if ((result.containsKey(n) && key != n) ||
+          (direct != null && (day(direct) - center).abs() > 14)) {
+        if (divergence == null || n < divergence) divergence = n;
+      }
     }
     // A finished shorter sequence may omit an inserted episode anywhere.
     // Without a date anchor, the numeric suffix cannot identify that cut.
@@ -1760,8 +1991,22 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
     Future<void>? abortTrigger,
   }) async {
     if (subjectId <= 0) return const {};
+    final malId = _malIds[subjectId];
+    final evidence = jsonEncode([
+      _stillEvidenceVersion,
+      malId,
+      name,
+      nameCn,
+      aliases,
+      year,
+      episodeCount,
+      format,
+      airDates[1]?.toIso8601String(),
+    ]);
     final cached = _episodeStillsCache[subjectId];
-    if (cached != null && _clock().isBefore(cached.expires)) {
+    if (cached != null &&
+        cached.evidence == evidence &&
+        _clock().isBefore(cached.expires)) {
       return _alignStills(
         cached.rows, airDates, cached.finishedCount, cached.lastNumber,
       );
@@ -1774,11 +2019,15 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
       nameCn?.trim() ?? '',
       ...aliases.map((a) => a.trim()),
     }..remove('');
-    if (candidates.isEmpty) return const {};
+    if (candidates.isEmpty && malId == null) return const {};
     final watcher = _AbortWatcher(abortTrigger);
     try {
       final match = await _resolveAniListId(
         candidates,
+        [original, nameCn ?? '', ...aliases].map(_normalizeStillTitle).toSet()
+          ..remove(''),
+        malId,
+        airDates[1],
         year,
         episodeCount,
         format,
@@ -1800,6 +2049,17 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
         );
         if (await watcher.settled() || body is! Map || body['episodes'] is! Map) {
           return const {};
+        }
+        final mappings = body['mappings'];
+        if (mappings is Map) {
+          final linked = mappings['anilist_id'];
+          if (linked != null && linked.toString() != match.id.toString()) {
+            return const {};
+          }
+          final mal = mappings['mal_id'];
+          if (malId != null && mal != null && mal.toString() != malId.toString()) {
+            return const {};
+          }
         }
         for (final entry in (body['episodes'] as Map).entries) {
           final key = entry.key;
@@ -1846,6 +2106,7 @@ class HttpBangumiSearchClient implements AbortableBangumiSearchClient {
         _episodeStillsCache.remove(_episodeStillsCache.keys.first);
       }
       _episodeStillsCache[subjectId] = (
+        evidence: evidence,
         expires: _clock().add(ttl),
         rows: rows,
         finishedCount: finishedCount,
@@ -1896,6 +2157,8 @@ final class _BangumiBudget {
     });
     return ready.future;
   }
+
+  bool get throttled => DateTime.now().isBefore(_blocked);
 
   void throttle(String? value) {
     final now = DateTime.now();
@@ -2173,6 +2436,16 @@ class BangumiDiscoveryStore {
           int? httpStatus,
         })> Function() fetch,
   }) async {
+    final revision = VelaNetworkSettingsStore.instance.revision;
+    BangumiDiscoveryRefresh<T> cancelled() => BangumiDiscoveryRefresh<T>(
+      status: BangumiFetchStatus.failed,
+      issue: BangumiFetchIssue.cancelled,
+      httpStatus: null,
+      snapshot: null,
+      attemptedValue: null,
+      preservedPrevious: false,
+      stale: false,
+    );
     var previous = _cache[key] as BangumiDiscoverySnapshot<T>?;
     final nowBeforeFetch = _clock();
     if (readDisk != null && !forceRefresh) {
@@ -2188,6 +2461,9 @@ class BangumiDiscoveryStore {
         );
       }
       final diskEntry = await readDisk();
+      if (revision != VelaNetworkSettingsStore.instance.revision) {
+        return cancelled();
+      }
       if (diskEntry != null) {
         final diskSnapshot = BangumiDiscoverySnapshot<T>(
           value: diskEntry.value,
@@ -2211,7 +2487,11 @@ class BangumiDiscoveryStore {
     }
     final attempt = await fetch();
     final now = _clock();
-    if (attempt.status == BangumiFetchStatus.complete && attempt.attemptedValue != null) {
+    if (revision != VelaNetworkSettingsStore.instance.revision) {
+      return cancelled();
+    }
+    if (attempt.status == BangumiFetchStatus.complete &&
+        attempt.attemptedValue != null) {
       final value = attempt.attemptedValue as T;
       final effectiveTtl = writeDisk != null ? (diskCache?.ttl ?? ttl) : ttl;
       final snapshot = BangumiDiscoverySnapshot<T>(

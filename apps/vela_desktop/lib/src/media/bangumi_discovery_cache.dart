@@ -6,6 +6,7 @@ import 'package:path/path.dart' as p;
 import 'package:vela_core/vela_core.dart';
 
 import '../config/vela_data_dir.dart';
+import '../quality/network_settings.dart';
 import 'bangumi_search_client.dart';
 
 /// Disk cache snapshot for a Bangumi discovery payload.
@@ -81,7 +82,10 @@ final class BangumiDiscoveryCache {
     final payload = envelope.payload;
     if (payload is! Map<Object?, Object?>) return null;
     final page = _decodeSubjectPage(payload);
-    if (page == null) return null;
+    if (page == null ||
+        (key.startsWith('season:') && page.offset == 0 && page.items.isEmpty)) {
+      return null;
+    }
     return BangumiDiscoveryCacheEntry<BangumiSubjectPage>(
       value: page,
       cachedAt: envelope.cachedAt,
@@ -102,7 +106,9 @@ final class BangumiDiscoveryCache {
     final payload = envelope.payload;
     if (payload is! Map<Object?, Object?>) return null;
     final calendar = _decodeCalendar(payload);
-    if (calendar == null) return null;
+    if (calendar == null || !calendar.days.any((day) => day.items.isNotEmpty)) {
+      return null;
+    }
     return BangumiDiscoveryCacheEntry<BangumiCalendarResult>(
       value: calendar,
       cachedAt: envelope.cachedAt,
@@ -174,6 +180,7 @@ final class BangumiDiscoveryCache {
 
   Future<void> _writeEnvelope(String key, Map<String, Object?> payload) async {
     try {
+      final revision = VelaNetworkSettingsStore.instance.revision;
       await directory.create(recursive: true);
       final now = _clock();
       final doc = <String, Object?>{
@@ -186,14 +193,11 @@ final class BangumiDiscoveryCache {
       final target = _fileForKey(key);
       final temp = File('${target.path}.tmp.${++_tempSeq}');
       await temp.writeAsString(jsonEncode(doc), flush: true);
-      try {
-        await temp.rename(target.path);
-      } catch (_) {
-        if (await target.exists()) {
-          await target.delete();
-        }
-        await temp.rename(target.path);
+      if (revision != VelaNetworkSettingsStore.instance.revision) {
+        await temp.delete();
+        return;
       }
+      temp.renameSync(target.path);
     } catch (_) {
       // Cache write failure is always fail-open.
     }

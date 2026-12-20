@@ -88,6 +88,149 @@ final class _Frames implements ThumbnailFrameDecoder {
 }
 
 void main() {
+  test(
+    'verified MAL link outranks search and replaces a negative cache entry',
+    () async {
+      final queries = <Object?>[];
+      final client = HttpBangumiSearchClient(
+        client: MockClient((r) async {
+          if (r.url.host == 'api.bgm.tv') {
+            return json({
+              'id': 90001,
+              'infobox': [
+                {
+                  'key': 'MyAnimeList',
+                  'value': 'https://myanimelist.net/anime/123',
+                },
+              ],
+            });
+          }
+          if (r.url.host == 'api.ani.zip') {
+            return json({
+              'episodes': {'1': image(1)},
+            });
+          }
+          final variables = jsonDecode(r.body)['variables'];
+          queries.add(variables);
+          return json({
+            'data': {
+              'Page': {
+                'media': [
+                  if (variables['mal'] == 123) {'id': 22, 'idMal': 123},
+                ],
+              },
+            },
+          });
+        }),
+      );
+      expect(await client.fetchEpisodeStills(90001, name: 'Test'), isEmpty);
+      await client.fetchSubjectDetail(90001);
+      expect(
+        await client.fetchEpisodeStills(90001, name: 'Test'),
+        hasLength(1),
+      );
+      expect(queries, [
+        {'title': 'Test'},
+        {'mal': 123},
+      ]);
+    },
+  );
+  test('near tied same-name TV and ONA candidates remain unresolved', () async {
+    final client = clientFor(
+      {'1': image(1)},
+      search: (_) => [
+        for (final id in [1, 2])
+          {
+            'id': id,
+            'title': {'native': 'Test'},
+            'format': id == 1 ? 'TV' : 'ONA',
+            'seasonYear': 2026,
+          },
+      ],
+    );
+    expect(
+      await client.fetchEpisodeStills(
+        2,
+        name: 'Test',
+        year: 2026,
+        format: 'TV',
+      ),
+      isEmpty,
+    );
+  });
+
+  test('装备我最强 657656 matches ONA 212888 with early web dates, rejects films and music', () async {
+    const title = 'テムパル～アイテムの力～';
+    for (final format in ['ONA', 'TV_SHORT', 'MOVIE', 'MUSIC']) {
+      final client = clientFor(
+        {
+          '1': {...image(1), 'airDate': '2026-01-01'},
+        },
+        search: (_) => [
+          {
+            'id': 212888,
+            'title': {'native': title},
+            'seasonYear': 2026,
+            'episodes': 12,
+            'format': format,
+          },
+        ],
+      );
+      final rows = await client.fetchEpisodeStills(
+        657656,
+        name: title,
+        year: 2026,
+        episodeCount: 12,
+        format: 'TV',
+        airDates: {1: DateTime.utc(2026, 1, 5)},
+      );
+      expect(
+        rows[1],
+        ['ONA', 'TV_SHORT'].contains(format) ? image(1)['image'] : null,
+      );
+    }
+  });
+  test('a shared alias cannot override an explicit season conflict', () async {
+    final client = clientFor({'1': image(1)}, title: 'Series S2');
+    final rows = await client.fetchEpisodeStills(
+      101,
+      name: 'Series S3',
+      aliases: ['Series S2'],
+    );
+    expect(rows, isEmpty);
+  });
+
+  test('a stable week of web lead does not shift every episode', () async {
+    DateTime day(int n) => DateTime.utc(2026, 1, 1 + 7 * n);
+    final client = clientFor({
+      for (var n = 1; n <= 12; n++)
+        '$n': {...image(n), 'airDate': day(n).toIso8601String()},
+    });
+    final rows = await client.fetchEpisodeStills(
+      101,
+      name: 'Test',
+      airDates: {for (var n = 1; n <= 12; n++) n: day(n + 1)},
+    );
+    for (var n = 1; n <= 12; n++) {
+      expect(rows[n], image(n)['image']);
+    }
+  });
+
+  test('weekly 3000 episode index preserves unique date alignment', () async {
+    DateTime day(int n) => DateTime.utc(2000, 1, 1 + 7 * n);
+    final client = clientFor({
+      for (var i = 1; i <= 3000; i++)
+        '$i': {...image(i), 'airDate': day(i).toIso8601String()},
+    });
+    final rows = await client.fetchEpisodeStills(
+      1,
+      name: 'Test',
+      airDates: {for (var i = 3000; i > 0; i--) i + 1: day(i)},
+    );
+    expect(rows.length, 3000);
+    expect(rows[3001], image(3000)['image']);
+  });
+
   TestWidgetsFlutterBinding.ensureInitialized();
   test('resolver reuses one still and invalidates on source, chapter or file change', () async {
     final temp = await Directory.systemTemp.createTemp('episode-frames-');

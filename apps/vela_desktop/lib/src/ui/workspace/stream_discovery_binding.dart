@@ -304,13 +304,26 @@ extension BangumiDiscoveryStoreStreamLoaders on BangumiDiscoveryStore {
             request.section != StreamDiscoverySection.currentSeason)) {
       return primary;
     }
-    final rows = await (fallback ?? BangumiDataFallbackClient.shared).load(
-      now: now,
-    );
-    if (rows.isEmpty || cancelled) return primary;
+    final schedule = fallback ?? BangumiDataFallbackClient.shared;
+    final rows = await schedule.load(now: now);
+    if (cancelled) {
+      return const StreamDiscoveryPageResult(
+        items: [],
+        status: StreamDiscoveryPageStatus.cancelled,
+      );
+    }
+    if (rows.isEmpty) {
+      return StreamDiscoveryPageResult(
+        items: const [],
+        status: StreamDiscoveryPageStatus.failed,
+        offline: true,
+        message: '${primary.message ?? "数据源不可用"} · ${schedule.diagnostic}',
+      );
+    }
     return StreamDiscoveryPageResult(
       status: StreamDiscoveryPageStatus.complete,
       offline: true,
+      stale: schedule.usingStale,
       items: calendar ? const [] : rows.map((r) => r.subject).toList(),
       calendarDays: [
         if (calendar)
@@ -329,6 +342,7 @@ extension BangumiDiscoveryStoreStreamLoaders on BangumiDiscoveryStore {
 }
 
 bool _unavailable<T>(BangumiDiscoveryRefresh<T> refresh) =>
+    refresh.issue == BangumiFetchIssue.invalidPayload ||
     refresh.issue == BangumiFetchIssue.offline ||
     (refresh.httpStatus ?? 0) >= 500;
 

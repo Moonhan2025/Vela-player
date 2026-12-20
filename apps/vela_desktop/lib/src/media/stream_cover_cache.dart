@@ -101,12 +101,27 @@ final class StreamCoverCache {
     }
   }
 
+  int _revision = VelaNetworkSettingsStore.instance.revision;
+
+  void syncNetwork() {
+    final current = VelaNetworkSettingsStore.instance.revision;
+    if (_revision == current) return;
+    _revision = current;
+    _failedUntil.clear();
+    final obsolete = _inFlight.values.toList();
+    _inFlight.clear();
+    for (final job in obsolete) {
+      job.cancellation.cancel();
+    }
+  }
+
   Future<File?> resolve(
     String? rawUrl, {
     StreamRequestCancellation? cancellation,
   }) async {
     final url = _normalize(rawUrl);
     if (url == null || (cancellation?.isCancelled ?? false)) return null;
+    syncNetwork();
     final job = _inFlight.putIfAbsent(url, () {
       final task = _CoverJob();
       task.result = _load(url, task.cancellation).whenComplete(() {

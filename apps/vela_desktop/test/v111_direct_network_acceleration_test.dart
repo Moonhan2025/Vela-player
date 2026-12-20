@@ -71,6 +71,161 @@ void main() {
         persistToDisk: false,
       );
     });
+    test(
+      'probe validates seasonal POST even after calendar succeeds',
+      () async {
+        final calls = <String>[];
+        final client = HttpBangumiSearchClient(
+          client: MockClient((r) async {
+            calls.add('${r.method} ${r.url.path}');
+            if (r.method == 'POST') {
+              return http.Response('{"data":[],"total":0}', 200);
+            }
+            if (r.url.host == 'lain.bgm.tv') {
+              return http.Response.bytes(
+                [1],
+                200,
+                headers: {'content-type': 'image/png'},
+              );
+            }
+            return http.Response(
+              '[{"weekday":{"id":1},"items":[{"id":1,"name":"test","images":{"large":"https://lain.bgm.tv/a.jpg"}}]}]',
+              200,
+            );
+          }),
+        );
+        final result = await client.testConnectivity();
+        expect(
+          calls,
+          unorderedEquals([
+            'GET /calendar',
+            'POST /v0/search/subjects',
+            'GET /a.jpg',
+          ]),
+        );
+        expect(result.ok, isFalse);
+        expect(result.errorMessage, contains('当季新番'));
+        expect(result.details.last, contains('离线放送表'));
+      },
+    );
+
+    test('pending schedules never cross network revisions; invalid and empty pages fall back', () async {
+      final root = await Directory.systemTemp.createTemp();
+      addTearDown(() => root.delete(recursive: true));
+      final started = Completer<void>(), release = Completer<void>();
+      var calls = 0;
+      final now = DateTime(2026, 10, 5);
+      final file = File('${root.path}/schedule.json');
+      final fallback = BangumiDataFallbackClient(
+        cache: file,
+        download: () async {
+          final n = ++calls;
+          if (n == 1) {
+            started.complete();
+            await release.future;
+          }
+          return utf8.encode(
+            '{"items":[{"type":"web","begin":"2026-10-01","title":"show$n"}]}',
+          );
+        },
+      );
+      final old = fallback.load(now: now);
+      await started.future;
+      await store.update(store.value.copyWith(proxyMode: VelaProxyMode.system));
+      expect((await fallback.load(now: now)).single.subject.name, 'show2');
+      release.complete();
+      expect(await old, isEmpty);
+      await file.setLastModified(now);
+      final discovery = BangumiDiscoveryStore(
+        client: HttpBangumiSearchClient(
+          client: MockClient(
+            (r) async => http.Response(
+              r.method == 'POST' ? '{"data":[],"total":0}' : '{}',
+              200,
+            ),
+          ),
+        ),
+      );
+      for (final section in [
+        StreamDiscoverySection.calendar,
+        StreamDiscoverySection.currentSeason,
+      ]) {
+        final loader = section == StreamDiscoverySection.calendar
+            ? discovery.calendarLoader(now: now, fallback: fallback)
+            : discovery.currentSeasonLoader(now: now, fallback: fallback);
+        final page = await loader(
+          StreamDiscoveryPageRequest(
+            section: section,
+            page: 0,
+            pageSize: 20,
+            query: '',
+            refresh: true,
+            abortTrigger: Completer<void>().future,
+          ),
+        );
+        expect(page.offline, isTrue);
+        expect(
+          (page.items.isEmpty ? page.calendarDays.single.items : page.items)
+              .single
+              .name,
+          'show2',
+        );
+      }
+      expect(calls, 2);
+    });
+    test('expired local schedule displays before the online update', () async {
+      final root = await Directory.systemTemp.createTemp();
+      addTearDown(() => root.delete(recursive: true));
+      final file = File('${root.path}/schedule.json');
+      await file.writeAsString(
+        '{"items":[{"type":"web","begin":"2026-10-04","title":"Local"}]}',
+      );
+      await file.setLastModified(DateTime(2026, 10, 5));
+      final release = Completer<void>();
+      final fallback = BangumiDataFallbackClient(
+        cache: file,
+        download: () async {
+          await release.future;
+          throw TimeoutException('unavailable');
+        },
+      );
+      final rows = await fallback.load(now: DateTime(2026, 10, 8))
+          .timeout(const Duration(seconds: 2));
+      expect(rows.single.subject.name, 'Local');
+      expect(fallback.usingStale, isTrue);
+      release.complete();
+      await Future<void>.delayed(Duration.zero);
+      expect(fallback.diagnostic, '下载超时');
+    });
+
+    test('429 and its cooldown never download the schedule', () async {
+      var downloads = 0;
+      final fallback = BangumiDataFallbackClient(download: () async {
+        downloads++;
+        return utf8.encode('{}');
+      });
+      final discovery = BangumiDiscoveryStore(
+        client: HttpBangumiSearchClient(
+          client: MockClient((r) async => http.Response('', 429)),
+        ),
+      );
+      for (var i = 0; i < 2; i++) {
+        final page = await discovery.currentSeasonLoader(fallback: fallback)(
+          StreamDiscoveryPageRequest(
+            section: StreamDiscoverySection.currentSeason,
+            page: 0,
+            pageSize: 20,
+            query: '',
+            refresh: true,
+            abortTrigger: Completer<void>().future,
+          ),
+        );
+        expect(page.offline, isFalse);
+        expect(page.status, StreamDiscoveryPageStatus.failed);
+      }
+      expect(downloads, 0);
+    });
+
     test('calendar retries only once and probes stay independent', () async {
       final hosts = <String>[];
       final client = HttpBangumiSearchClient(
@@ -88,7 +243,7 @@ void main() {
       expect(probe.ok, isFalse);
       expect(probe.errorMessage, isNot(contains('sensitive')));
       expect(hosts.last, 'api.bgm.tv');
-      expect(hosts, hasLength(3));
+      expect(hosts.skip(2), ['api.bgm.tv', 'api.bgm.tv']);
     });
     for (final mode in [
       'timeout',

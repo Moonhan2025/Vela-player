@@ -101,11 +101,14 @@ void main() {
         // System proxy status badge reflects active Windows registry proxy.
         expect(find.text('当前：系统代理 127.0.0.1:7897'), findsOneWidget);
 
+        expect(find.text('当前连接方式：跟随系统代理'), findsOneWidget);
+
         // Switch to direct mode.
         await tester.tap(find.byKey(const ValueKey<String>('proxy-mode-direct')));
         await tester.pumpAndSettle();
         expect(store.value.proxyMode, VelaProxyMode.direct);
         expect(find.text('当前：直连'), findsOneWidget);
+        expect(find.text('当前连接方式：全部直连'), findsOneWidget);
 
         // Switch to custom mode and verify invalid vs valid proxy input.
         await tester.tap(find.byKey(const ValueKey<String>('proxy-mode-custom')));
@@ -125,6 +128,8 @@ void main() {
         await tester.pumpAndSettle();
         expect(store.value.customProxyUrl, 'http://127.0.0.1:7890');
         expect(find.text('当前：自定义代理 127.0.0.1:7890'), findsOneWidget);
+
+        expect(find.text('当前连接方式：自定义代理'), findsOneWidget);
 
         // Custom Bangumi source: reject non-HTTPS and private IP, accept public HTTPS.
         final customBangumiTile = find.byKey(
