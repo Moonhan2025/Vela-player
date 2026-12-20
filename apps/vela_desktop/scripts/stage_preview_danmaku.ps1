@@ -28,16 +28,6 @@ $node = Resolve-ToolPath -Explicit $NodePath -EnvName 'VELA_NODE_BIN' -Candidate
 if (!$node -or (& $node --version) -notmatch '^v(\d+)\.' -or [int]$Matches[1] -lt 20) {
     throw 'Node.js 20+ is required.'
 }
-$order = $null
-$installedEnv = Join-Path $source 'config/.env'
-if (Test-Path -LiteralPath $installedEnv) {
-    foreach ($line in Get-Content -LiteralPath $installedEnv) {
-        if ($line -match '^\s*(?:export\s+)?SOURCE_ORDER\s*=(.*)$') {
-            $order = ($Matches[1] -split '#', 2)[0].Trim().Trim('"', "'")
-            if ($order -notmatch '^[a-zA-Z0-9_., -]+$') { throw 'Unexpected SOURCE_ORDER format.' }
-        }
-    }
-}
 Stage-DanmuSidecar -SourceFiles @(Get-DanmuCopyFiles -Root $source) `
     -DependencyFiles @(Get-DanmuDependencyFiles -Root $source) `
     -SidecarDir $target -PwshExe (Get-Process -Id $PID).Path
@@ -54,9 +44,8 @@ foreach ($entry in $markers.GetEnumerator()) {
     $file = Join-Path $target "danmu_api/$($entry.Key)"
     if (![IO.File]::ReadAllText($file).Contains($entry.Value)) { throw "Missing protection in $($entry.Key)" }
 }
-# Supply only the preview's own token and the explicit source preference.
+# Like release staging, leave SOURCE_ORDER unset for managed startup.
 $lines = @("TOKEN=$($endpoint.AbsolutePath.Trim('/'))", "DANMU_API_PORT=$($endpoint.Port)")
-if ($order) { $lines += "SOURCE_ORDER=$order" }
 [IO.File]::WriteAllLines((Join-Path $target 'config/.env'), [string[]]$lines)
 $cfg.danmuApiLauncherPath = 'danmu_api/start_hidden.vbs'
 $pending = "$runtime.$([guid]::NewGuid()).tmp"

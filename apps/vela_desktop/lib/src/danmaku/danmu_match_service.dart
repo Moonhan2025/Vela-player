@@ -6,6 +6,13 @@ import 'danmu_request_policy.dart';
 import 'danmu_search_service.dart';
 import 'danmu_search_terms.dart';
 
+typedef _ScoredPool = ({
+  DanmuEpisodeCandidate candidate,
+  List<DanmakuComment> comments,
+  DanmakuMatchScore score,
+  DanmuPoolQuality quality,
+});
+
 /// An unambiguous high-confidence main-series search. Direct lookups keep
 /// their original mapping and cannot grant new persistence authority.
 final class VerifiedSeriesMatch extends DanmuMatchFetchResult {
@@ -96,6 +103,26 @@ class DanmuMatchService {
     final breadth = q.coverage ?? 1.0;
     return q.effectiveCount * (1 + breadth) * (1 + clean) /
         (1 + q.priorFailures.clamp(0, 3) * 0.05 + (q.latencyMs ~/ 250).clamp(0, 10) * 0.01);
+  }
+
+  static const _lastEagerPriority = 4;
+  static int _priority(DanmuEpisodeCandidate c) => switch (_platform(c)) {
+    'dandan' => 0,
+    'bilibili' => 1,
+    'bahamut' => 2,
+    'tencent' || 'iqiyi' || 'youku' || 'imgo' => 3,
+    'renren' => _lastEagerPriority,
+    'animeko' => 5,
+    _ => 6,
+  };
+
+  static String _platform(DanmuEpisodeCandidate c) =>
+      _feed(c.bangumiTitle ?? '', c.provider);
+
+  static bool _sparse(DanmuPoolQuality quality, int seconds) {
+    // Match needsSupplement's rate, using the measured twelve-bin coverage.
+    final minutes = seconds > 0 ? (seconds + 59) ~/ 60 : 24;
+    return quality.effectiveCount < minutes * 12 || (quality.coverage ?? 1) < 0.5;
   }
 
   /// Resolves the best (richest) comment pool for [fileName] across
@@ -256,15 +283,8 @@ class DanmuMatchService {
     final seenEpisodeKeys = <String>{};
     final reserves = <DanmuEpisodeCandidate>[];
     final confidence = <DanmuEpisodeCandidate, double>{};
-    final scoredPool =
-        <
-          ({
-            DanmuEpisodeCandidate candidate,
-            List<DanmakuComment> comments,
-            DanmakuMatchScore score,
-            DanmuPoolQuality quality,
-          })
-        >[];
+    final scoredPool = <_ScoredPool>[];
+    final limitedProbes = <String>{};
     var discoveredAnyCandidate = false;
     var ambiguousRelease = false;
 
@@ -318,11 +338,44 @@ class DanmuMatchService {
         return;
       }
       ranked.removeWhere((r) => ambiguous(r.$2));
+      bool samePool(DanmuEpisodeCandidate a, DanmuEpisodeCandidate b) =>
+          scores[a]!.totalScore == scores[b]!.totalScore &&
+          (requestedEpisode == null
+              ? _sameFeature(a, b)
+              : _sameRelease(a, b, requestedEpisode));
+
+      // Sort only the slots of the same local edition before the six-probe
+      // cutoff. Never use provider rank to compare unrelated releases.
+      final local = ranked.where((r) => _isLoopback(r.$2.server.url)).toList();
+      final prefer = (local.length > 1 || local.any((r) => r.$2.courPeer != null)) &&
+          (await preferDandan?.call() ?? false);
+      if (!active()) return;
+      if (prefer) {
+        final visited = <String>{};
+        for (final (_, anchor) in local) {
+          if (!visited.add(anchor.server.url)) continue;
+          // Movies use exact same-year feature evidence (no TV episode score).
+          // For weaker TV scores retain only the original Dandan preference.
+          final high = requestedEpisode == null || scores[anchor]!.isHighConfidence;
+          final slots = <int>[
+            for (var i = 0; i < ranked.length; i++)
+              if (ranked[i].$2 == anchor ||
+                  ((high || _platform(ranked[i].$2) == 'dandan') &&
+                      samePool(anchor, ranked[i].$2))) i,
+          ];
+          final ties = slots.map((i) => ranked[i]).toList()
+            ..sort((a, b) {
+              final order = _priority(a.$2).compareTo(_priority(b.$2));
+              return order != 0 ? order : a.$1.compareTo(b.$1);
+            });
+          for (final (i, slot) in slots.indexed) {
+            ranked[slot] = ties[i];
+          }
+        }
+      }
       final commentTimeouts = <String>{};
       reserves.addAll(ranked.map((entry) => entry.$2));
-      // Keep independent servers parallel. A local aggregator shares a
-      // comment quota across its catalogues, so try ranked alternatives
-      // only after a miss instead of consuming several slots per episode.
+      // Keep independent servers parallel and local catalogue probes serial.
       final groups = <String, List<DanmuEpisodeCandidate>>{};
       for (final (index, candidate) in ranked.take(6)) {
         final url = candidate.server.url;
@@ -330,23 +383,9 @@ class DanmuMatchService {
         (groups[local ? url : '$url#$index'] ??= []).add(candidate);
       }
       await Future.wait(groups.values.map((group) async {
-        // Reorder only a demonstrated tie within this local quota group.
-        // Do not alter endpoint order or move a different edition ahead.
-        final prefer = _isLoopback(group.first.server.url) &&
-            (group.length > 1 || group.first.courPeer != null) &&
-            (await preferDandan?.call() ?? false);
-        if (prefer && group.length > 1) {
-          final first = group.first;
-          final index = group.indexWhere((c) =>
-              _feed(c.bangumiTitle ?? '', c.provider) == 'dandan' &&
-              scores[c]!.totalScore == scores[first]!.totalScore &&
-              (requestedEpisode == null
-                  ? _sameFeature(first, c)
-                  : _sameRelease(first, c, requestedEpisode)));
-          if (index > 0) group.insert(0, group.removeAt(index));
-        }
         final peer = group.first.courPeer;
-        if (prefer && peer != null && _isLoopback(peer.server.url)) {
+        if (prefer && peer != null && _isLoopback(group.first.server.url) &&
+            _isLoopback(peer.server.url)) {
           // A verified prior run may already have contributed the local
           // episode. Move that scored object rather than dispatching twice.
           final existing = group.indexWhere((c) =>
@@ -372,14 +411,37 @@ class DanmuMatchService {
             }
           }
         }
+        DanmuEpisodeCandidate? sparse;
+        late DateTime extraStart;
+        final triedFeeds = <String>{};
+        var extras = 0;
         for (final candidate in group) {
           if (!active() || probes >= 6) return;
-          final budget = _policy.remainingBudget(
+          var budget = _policy.remainingBudget(
             startedAt,
             effectiveDeadline,
             _policy.commentRequestTimeout,
           );
           if (budget <= Duration.zero) return;
+          if (sparse != null) {
+            if (extras >= 2 || run.rateLimited || _policy.rateLimited(candidate.server)) {
+              break;
+            }
+            // Leave lower-yield sources to the lazy supplement. Don't spend
+            // the tail of the auto-load deadline waiting for a slow peer.
+            if (_priority(candidate) > _lastEagerPriority ||
+                triedFeeds.contains(_platform(candidate)) || !samePool(sparse, candidate)) {
+              continue;
+            }
+            budget = _policy.remainingBudget(
+              extraStart,
+              const Duration(milliseconds: 1250),
+              budget - const Duration(milliseconds: 250),
+            );
+            if (budget < const Duration(milliseconds: 250)) break;
+            extras++;
+          }
+          triedFeeds.add(_platform(candidate));
           probes++;
           final begin = _policy.clock();
           final outcome = await _policy.guarded(
@@ -396,6 +458,7 @@ class DanmuMatchService {
           );
           if (outcome.errorCode == 'http_429') {
             run.rateLimited = true;
+            limitedProbes.add(candidate.server.url);
           }
           if (!active()) return;
           final comments = outcome.value ?? const <DanmakuComment>[];
@@ -411,26 +474,27 @@ class DanmuMatchService {
             score: scores[candidate]!,
             quality: quality,
           ));
-          if (outcome.errorCode == 'http_429' || quality.effectiveCount > 0) {
+          if (outcome.errorCode == 'http_429' ||
+              (sparse != null && outcome.errorCode == 'timeout')) {
             break;
+          }
+          if (quality.effectiveCount == 0) continue;
+          // External servers and explicit source orders retain lazy fallback.
+          if (!prefer || !_sparse(quality, videoDurationSeconds) ||
+              (requestedEpisode != null && !scores[candidate]!.isHighConfidence)) {
+            break;
+          }
+          if (sparse == null) {
+            sparse = candidate;
+            extraStart = _policy.clock();
           }
         }
       }));
     }
 
-    ({
-      DanmuEpisodeCandidate candidate,
-      List<DanmakuComment> comments,
-      DanmakuMatchScore score,
-      DanmuPoolQuality quality,
-    })? bestFromPool() {
-      ({
-        DanmuEpisodeCandidate candidate,
-        List<DanmakuComment> comments,
-        DanmakuMatchScore score,
-        DanmuPoolQuality quality,
-      })? best;
-      for (final entry in scoredPool) {
+    _ScoredPool? bestFromPool([Iterable<_ScoredPool>? candidates]) {
+      _ScoredPool? best;
+      for (final entry in candidates ?? scoredPool) {
         if (entry.quality.effectiveCount == 0) continue;
         if (best == null) {
           best = entry;
@@ -597,8 +661,9 @@ class DanmuMatchService {
     if (best == null || best.comments.isEmpty || ambiguous(best.candidate)) {
       return null;
     }
-    run.rateLimited = false;
     final primary = best.candidate;
+    // A parallel preload may have cooled down this endpoint independently.
+    run.rateLimited = limitedProbes.contains(primary.server.url);
     final unique = confidence.entries.every((entry) =>
         identical(entry.key, primary) || entry.value < best.score.totalScore - 0.03);
     final trusted = unique && (best.score.isHighConfidence || primary.hasHashMatch);
@@ -611,6 +676,15 @@ class DanmuMatchService {
             : (best.score.isHighConfidence || localized) &&
                 _verifiedEpisode(primary, requestedEpisode));
     final attempted = scoredPool.map((e) => e.candidate).toSet();
+    // Keep at most one runner-up, subject to the same supplement checks as
+    // an untried reserve. A second network fetch would waste shared quota.
+    final runnerUp = eligible && _sparse(best.quality, videoDurationSeconds)
+        ? bestFromPool(scoredPool.where((e) =>
+            e.score.totalScore == best.score.totalScore &&
+            (requestedEpisode == null
+                ? _sameFeature(primary, e.candidate)
+                : _sameRelease(primary, e.candidate, requestedEpisode))))
+        : null;
     late final DanmuMatchFetchResult result;
     result = DanmuMatchFetchResult(
       trusted: trusted,
@@ -643,6 +717,7 @@ class DanmuMatchService {
           aliases: primary.aliases,
           reserves: reserves,
           attempted: attempted,
+          runnerUp: runnerUp,
           durationSeconds: videoDurationSeconds,
         );
       },
@@ -786,6 +861,7 @@ class DanmuMatchService {
     List<String> aliases = const [],
     List<DanmuEpisodeCandidate> reserves = const [],
     Set<DanmuEpisodeCandidate> attempted = const {},
+    _ScoredPool? runnerUp,
     int durationSeconds = 0,
   }) async {
     final server = _servers.where((s) =>
@@ -847,14 +923,29 @@ class DanmuMatchService {
     final previouslyTried = attempted.where((c) => c.server.url == server.url);
     final triedEpisodes = {primary.episodeId, ...previouslyTried.map((c) => c.episodeId)};
     final triedShows = {primary.bangumiId, ...previouslyTried.map((c) => c.bangumiId)};
-    var candidate = reserves.where((c) =>
-        c.server.url == server.url && !triedEpisodes.contains(c.episodeId) &&
+    bool compatible(DanmuEpisodeCandidate c) =>
+        c.server.url == server.url &&
         alternate(c.bangumiTitle ?? '', c.provider, c.bangumiId) &&
         (movie
             ? c.providerEpisodeNumber == 1 &&
                 DanmuSearchTerms.featureEpisode(c.label, catalogue: c.bangumiTitle)
             : _verifiedEpisode(c, episodeNumber) &&
-                _compatibleSubtitle(primary.label, c.label))).firstOrNull;
+                _compatibleSubtitle(primary.label, c.label));
+    if (runnerUp != null && compatible(runnerUp.candidate)) {
+      final c = runnerUp.candidate;
+      return DanmuMatchFetchResult(
+        label: c.label,
+        episodeId: c.episodeId,
+        comments: runnerUp.comments,
+        quality: runnerUp.quality,
+        serverUrl: server.url,
+        serverLabel: server.label,
+        bangumiId: c.bangumiId,
+        bangumiTitle: c.bangumiTitle,
+      );
+    }
+    var candidate = reserves.where((c) =>
+        !triedEpisodes.contains(c.episodeId) && compatible(c)).firstOrNull;
 
     // At most one new catalogue, one episode list and one comment request.
     // resolveViaSearch fans out over arbitrary catalogues and maps offsets,

@@ -1014,10 +1014,10 @@ ready.catch((error) => {
     env['PROXY_URL'] = '';
     env['DANMU_API_HOST'] = '127.0.0.1';
     env['DANMU_API_PORT'] = '$port';
-    // The generic sidecar defaults omit both anime catalogues. Only supply
-    // defaults to a managed child, never override a user's source selection.
+    // Only supply defaults to a managed child without a configured order.
     if (!await hasConfiguredSourceOrder()) {
-      env['SOURCE_ORDER'] = 'animeko,dandan,douban,360,renren,hanjutv';
+      env['SOURCE_ORDER'] = 'dandan,bilibili,bahamut,tencent,youku,iqiyi,imgo,'
+          'animeko,renren,360,douban,hanjutv';
     }
     env['VELA_ADMIN_TOKEN'] = _adminToken ?? '';
 

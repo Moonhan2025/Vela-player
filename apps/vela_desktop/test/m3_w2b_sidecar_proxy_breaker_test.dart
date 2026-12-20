@@ -644,7 +644,8 @@ void main() {
       expect(client.adminToken, matches(RegExp(r'^[0-9a-f]{64}$')));
 
       final env = capturedEnvs.single;
-      expect(env['SOURCE_ORDER'], 'animeko,dandan,douban,360,renren,hanjutv');
+      expect(env['SOURCE_ORDER'], 'dandan,bilibili,bahamut,tencent,youku,iqiyi,imgo,'
+          'animeko,renren,360,douban,hanjutv');
       expect(env['HTTP_PROXY'], '');
       expect(env['http_proxy'], '');
       expect(env['https_proxy'], '');

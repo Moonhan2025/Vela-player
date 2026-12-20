@@ -12,6 +12,8 @@ void main() {
   final calls = <String>[];
   var now = DateTime.utc(2026);
   var status = 200;
+  var counts = <int>[];
+  var commentDelay = Duration.zero;
   var delay = Duration.zero;
   var secondEpisode = 1;
   var firstEpisode = 1;
@@ -33,6 +35,8 @@ void main() {
     secondVisible = true;
     originalTitle = peerAlias = '';
     status = 200;
+    counts = [];
+    commentDelay = Duration.zero;
     delay = Duration.zero;
     http.Response json(Object data, [int code = 200]) =>
         http.Response.bytes(utf8.encode(jsonEncode(data)), code);
@@ -79,9 +83,14 @@ void main() {
           });
         }
         if (path.contains('/comment/')) {
+          now = now.add(commentDelay);
           return json({
             'comments': [
-              {'p': '1,1,16777215', 'm': id},
+              if (counts.isEmpty)
+                {'p': '1,1,16777215', 'm': id}
+              else
+                for (var i = 0; i < counts[int.parse(id) - 1]; i++)
+                  {'p': '1,1,16777215', 'm': '$id-$i'},
             ],
           }, id == '1' ? 200 : status);
         }
@@ -98,6 +107,7 @@ void main() {
     String title = '彻夜之歌',
     int? ep = 1,
     int? year,
+    int duration = 0,
   }) =>
       client.matchAndFetch(
         execution: execution,
@@ -105,7 +115,120 @@ void main() {
         fileName: year == null ? '$title.mkv' : '$title ($year).mkv',
         fallbackTitle: title,
         fallbackEpisodeNumber: ep,
+        videoDurationSeconds: duration,
       );
+
+  List<String> probes() => calls.where((p) => p.contains('/comment/')).toList();
+
+  for (final (source, count) in [('bilibili', 13170), ('dandan', 3000)]) {
+    test('managed movie prefers $source over 21 animeko comments', () async {
+      configure(launcher: 'managed');
+      const title = '剧场版 星之声';
+      shows = [
+        '$title(2002)【电影】from animeko',
+        '$title(2002)【电影】from $source',
+      ];
+      counts = [21, count];
+      final best = await load(title: title, ep: null);
+      expect(best?.episodeId, 2);
+      expect(best?.quality?.effectiveCount, count);
+      expect(probes(), ['/api/v2/comment/2']);
+    });
+  }
+
+  test('rich TV ties are ranked before the six-probe cutoff', () async {
+    configure(launcher: 'managed');
+    shows = [
+      for (final feed in ['animeko', 'renren', 'imgo', 'tencent', 'bahamut', 'bilibili', 'dandan'])
+        '$tv$feed',
+    ];
+    counts = [21, 600, 400, 500, 700, 800, 3000];
+    expect((await load())?.episodeId, 7);
+    expect(probes(), ['/api/v2/comment/7']);
+  });
+
+  test('80 comments yield to 600 on renren and stop at a dense pool', () async {
+    configure(launcher: 'managed');
+    shows = ['${tv}bilibili', '${tv}renren', '${tv}animeko'];
+    counts = [80, 600, 21];
+    expect((await load())?.quality?.effectiveCount, 600);
+    expect(probes(), ['/api/v2/comment/1', '/api/v2/comment/2']);
+  });
+
+  test('empty feeds retain tier order and the global probe ceiling', () async {
+    configure(launcher: 'managed');
+    shows = [
+      for (final feed in ['animeko', 'renren', 'youku', 'iqiyi', 'bahamut', 'bilibili', 'dandan'])
+        '$tv$feed',
+    ];
+    counts = [21, 600, 80, 0, 0, 0, 0];
+    expect((await load())?.episodeId, 2);
+    expect(probes(), [for (final id in [7, 6, 5, 3, 4, 2]) '/api/v2/comment/$id']);
+  });
+
+  test('low coverage permits two extra platforms and reuses one reserve', () async {
+    configure(launcher: 'managed');
+    shows = ['${tv}dandan', '${tv}bahamut', '${tv}bahamut', '${tv}youku', '${tv}renren'];
+    counts = [300, 400, 900, 500, 800];
+    final best = (await load(duration: 1440))!;
+    expect(best.episodeId, 4);
+    expect(probes(), ['/api/v2/comment/1', '/api/v2/comment/2', '/api/v2/comment/4']);
+    calls.clear();
+    expect((await best.fetchSupplement!())?.episodeId, 2);
+    expect(await best.fetchSupplement!(), isNull);
+    expect(calls, isEmpty);
+  });
+
+  test('sparse fallback stops with little time left', () async {
+    configure(launcher: 'managed');
+    shows = ['${tv}bilibili', '${tv}renren'];
+    commentDelay = const Duration(milliseconds: 14900);
+    counts = [80, 600];
+    expect((await load())?.episodeId, 1);
+    expect(probes(), ['/api/v2/comment/1']);
+  });
+
+  test('optional probes share one short time budget', () async {
+    configure(launcher: 'managed');
+    shows = ['${tv}dandan', '${tv}bilibili', '${tv}renren'];
+    commentDelay = const Duration(milliseconds: 1100);
+    counts = [80, 100, 600];
+    expect((await load())?.episodeId, 2);
+    expect(probes(), ['/api/v2/comment/1', '/api/v2/comment/2']);
+  });
+
+  test('429 on an optional probe preserves the primary and blocks retries', () async {
+    configure(launcher: 'managed');
+    shows = ['${tv}bilibili', '${tv}bahamut', '${tv}renren'];
+    counts = [80, 600, 900];
+    status = 429;
+    final run = DanmuMatchRun();
+    final best = (await load(execution: run))!;
+    expect(best.episodeId, 1);
+    expect(run.rateLimited, isTrue);
+    expect(probes(), ['/api/v2/comment/1', '/api/v2/comment/2']);
+    calls.clear();
+    expect(await best.fetchSupplement!(), isNull);
+    expect(await load(), isNull);
+    expect(calls, isEmpty);
+  });
+
+  test('richer candidates cannot override edition, season or episode evidence', () async {
+    configure(launcher: 'managed');
+    shows = [
+      '${tv}animeko',
+      '${tv}dandan',
+      '彻夜之歌 第二季(2022)【TV动画】from bilibili',
+      '彻夜之歌 Q版小剧场(2022)【TV动画】from bahamut',
+      '彻夜之歌(2022)【WEB】from renren',
+      '另一个故事(2022)【TV动画】from iqiyi',
+    ];
+    firstLabel = '第1话 初次';
+    secondLabel = '第1话 别集';
+    counts = [21, 3000, 5000, 4000, 800, 700];
+    expect((await load())?.episodeId, 1);
+    expect(probes(), ['/api/v2/comment/1']);
+  });
 
   test(
     'a reserve is lazy, one-shot, and skips duplicate feeds and remakes',
