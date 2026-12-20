@@ -86,6 +86,11 @@ final class SafeRedirectGuard {
       }
       final value = entry.value;
       if (value.isEmpty) return false;
+      // Context headers can be prefixes of the target URI. Unknown
+      // headers remain confidential by default, including custom API keys.
+      final context = const {'referer', 'origin', 'user-agent', 'accept',
+        'accept-language', 'accept-encoding', 'content-type'}.contains(entry.key.toLowerCase());
+      if (context && !_sensitive.hasMatch(value)) continue;
       if (entry.key.toLowerCase() == 'x-emby-token' ||
           entry.key.toLowerCase() == 'x-mediabrowser-token') {
         addCredential(value);
@@ -96,7 +101,11 @@ final class SafeRedirectGuard {
           value.toLowerCase().startsWith('mediabrowser ')) {
         for (final match in _parts.allMatches(value)) {
           final part = match[1]!;
-          if (part.length >= 8) secrets.add(part);
+          if (entry.key.toLowerCase() == 'cookie') {
+            addCredential(part);
+          } else if (part.length >= 8) {
+            secrets.add(part);
+          }
         }
       }
       if (value.toLowerCase().startsWith('basic ')) {

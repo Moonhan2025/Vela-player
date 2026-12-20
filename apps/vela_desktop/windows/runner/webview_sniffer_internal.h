@@ -82,6 +82,7 @@ struct PostedPayload {
 };
 
 struct EnvPayload : PostedPayload {
+  uint64_t epoch = 0;
   std::string session_id;
   HRESULT hr = E_FAIL;
   ComPtr<ICoreWebView2Environment> env;
@@ -100,6 +101,8 @@ struct CompletePayload : PostedPayload {
 
 struct ScriptPayload : PostedPayload {
   std::string session_id;
+  UINT64 epoch = 0;
+  bool child_frame = false;
   bool challenge = false;
   bool page_capture = false;
   bool play_prompt = false;
@@ -145,6 +148,23 @@ struct WebViewSnifferHost::Impl {
     ComPtr<ICoreWebView2> webview;
     ComPtr<ICoreWebView2_2> webview2;
     ComPtr<ICoreWebView2_4> webview4;
+    ComPtr<ICoreWebView2_22> webview22;
+    EventRegistrationToken starting{}, frame_created{}, frame_start{}, frame_end{};
+    bool has_starting = false, has_frame_created = false;
+    bool has_frame_start = false, has_frame_end = false;
+    UINT64 navigation_id = 0, epoch = 0, follow_id = 0;
+    bool follow_pending = false;
+    int follow_attempts = 0, frames_created = 0;
+    std::vector<ComPtr<ICoreWebView2Frame2>> frames;
+    size_t frame_scripts_pending = 0;
+    std::set<std::wstring> discovered;
+    std::set<UINT64> loading_frames;
+    std::multiset<std::wstring> active_media;
+    std::set<std::wstring> transient_failures;
+    ULONGLONG quiet_after = 0, capture_started = 0;
+    int html_length = 0;
+    bool truncated = false;
+    std::string playback = "no_video";
     bool waiting_environment = false;
     EventRegistrationToken token_requested{};
     EventRegistrationToken token_response{};
@@ -217,6 +237,8 @@ struct WebViewSnifferHost::Impl {
   std::map<std::string, std::unique_ptr<Session>> sessions;
   ComPtr<ICoreWebView2Environment> shared_environment;
   std::wstring shared_user_data_dir;
+  std::wstring proxy_arguments;
+  uint64_t environment_epoch = 0;
   bool environment_creating = false;
   uint64_t generation = 0;
   uint64_t parked_generation = 0;

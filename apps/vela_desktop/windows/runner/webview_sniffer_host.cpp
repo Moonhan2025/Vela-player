@@ -1,4 +1,5 @@
 #include "webview_sniffer_internal.h"
+#include <WebView2EnvironmentOptions.h>
 
 namespace vela_sniffer {
 
@@ -378,7 +379,9 @@ void WebViewSnifferHost::Impl::OnChallengeWindowClosed(Session* session) {
     EnsurePollTimer(session);
     if (!session->target_url.empty() &&
         session->last_page_url != session->target_url) {
-      session->webview->Navigate(session->target_url.c_str());
+      if (FAILED(session->webview->Navigate(session->target_url.c_str()))) {
+        RequestCompletion(session, ErrorMap("navigation_failed"));
+      }
     }
     return;
   }
@@ -473,10 +476,17 @@ void WebViewSnifferHost::Impl::StartSharedEnvironmentCreation(
     if (fail_waiting_on_error) FailWaitingSessionsForEnvironment();
     return;
   }
-  const std::filesystem::path shared_dir = base / L"webview_sniff_shared";
+  const std::filesystem::path shared_dir = base /
+      (L"webview_sniff_shared_" + std::to_wstring(GetCurrentProcessId()) +
+       L"_" + std::to_wstring(environment_epoch));
   std::error_code ec;
   std::filesystem::create_directories(shared_dir, ec);
   if (ec) {
+    if (fail_waiting_on_error) FailWaitingSessionsForEnvironment();
+    return;
+  }
+  auto options = Microsoft::WRL::Make<CoreWebView2EnvironmentOptions>();
+  if (!options || FAILED(options->put_AdditionalBrowserArguments(proxy_arguments.c_str()))) {
     if (fail_waiting_on_error) FailWaitingSessionsForEnvironment();
     return;
   }
@@ -485,15 +495,16 @@ void WebViewSnifferHost::Impl::StartSharedEnvironmentCreation(
   const std::shared_ptr<UiPost> post = ui;
   auto handler = Microsoft::WRL::Callback<
       ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
-      [post](HRESULT result, ICoreWebView2Environment* env) -> HRESULT {
+      [post, epoch = environment_epoch](HRESULT result, ICoreWebView2Environment* env) -> HRESULT {
         auto* payload = new EnvPayload();
+        payload->epoch = epoch;
         payload->hr = result;
         if (SUCCEEDED(result) && env != nullptr) payload->env = env;
         PostPayload(post, kMsgEnvCreated, payload);
         return S_OK;
       });
   const HRESULT hr = CreateCoreWebView2EnvironmentWithOptions(
-      nullptr, shared_user_data_dir.c_str(), nullptr, handler.Get());
+      nullptr, shared_user_data_dir.c_str(), options.Get(), handler.Get());
   if (FAILED(hr)) {
     environment_creating = false;
     if (fail_waiting_on_error) FailWaitingSessionsForEnvironment();
@@ -520,7 +531,7 @@ void WebViewSnifferHost::Impl::CreateEnvironment(Session* session) {
 
 void WebViewSnifferHost::Impl::OnEnvCreated(
     std::unique_ptr<EnvPayload> payload) {
-  if (shut_down) return;
+  if (shut_down || payload->epoch != environment_epoch) return;
   environment_creating = false;
   if (FAILED(payload->hr) || !payload->env) {
     shared_environment.Reset();
@@ -616,7 +627,8 @@ void WebViewSnifferHost::Impl::OnControllerCreated(
   Session* session = FindSession(payload->session_id);
   if (session == nullptr || session->completing) {
     if (payload->controller) payload->controller->Close();
-    if (created && !sessions.empty()) StartController(sessions.begin()->second.get());
+    if (created && !sessions.empty() && !sessions.begin()->second->waiting_environment)
+      StartController(sessions.begin()->second.get());
     return;
   }
   if (FAILED(payload->hr) || !payload->controller) {
@@ -648,8 +660,106 @@ void WebViewSnifferHost::Impl::OnControllerCreated(
           requested_handler.Get(), &session->token_requested))) {
     session->has_token_requested = true;
   }
-  session->webview->AddWebResourceRequestedFilter(
-      L"*", COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
+  if (FAILED(session->webview.As(&session->webview22)) ||
+      FAILED(session->webview22->AddWebResourceRequestedFilterWithRequestSourceKinds(
+          L"*", COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+          COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL))) {
+    session->webview22.Reset();
+    session->webview->AddWebResourceRequestedFilter(
+        L"*", COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
+  }
+
+  // DOCUMENT requests include child frames. Only main navigation establishes
+  // a new capture epoch, including redirects with the same navigation id.
+  auto starting = Microsoft::WRL::Callback<ICoreWebView2NavigationStartingEventHandler>(
+      [this, post = ui, session_id](ICoreWebView2*,
+          ICoreWebView2NavigationStartingEventArgs* args) -> HRESULT {
+        auto* s = post->alive ? FindSession(session_id) : nullptr;
+        if (!s || s->completing) return S_OK;
+        LPWSTR raw = nullptr;
+        args->get_Uri(&raw);
+        std::wstring uri = raw ? raw : L"";
+        CoTaskMemFree(raw);
+        if (uri != L"about:blank" && !ValidateWebViewUrl(uri)) {
+          args->put_Cancel(TRUE);
+          return S_OK;
+        }
+        if (FAILED(args->get_NavigationId(&s->navigation_id))) {
+          args->put_Cancel(TRUE);
+          return S_OK;
+        }
+        if (s->follow_pending) {
+          if (uri == s->fallback_iframe_url) s->follow_id = s->navigation_id;
+          s->follow_pending = false;
+        }
+        ++s->epoch;
+        s->document_uri = s->last_page_url = uri;
+        s->document_loaded = false;
+        s->playback = "no_video";
+        s->document_status = s->poll_ticks = s->http_block_poll_ticks = 0;
+        s->capture_started = 0;
+        s->capture_stable_ticks = s->html_length = 0;
+        s->capture_stable_url.clear();
+        s->fallback_iframe_url.clear();
+        s->challenge_required_emitted = s->page_has_video = false;
+        s->play_prompt_attempted = s->play_prompt_in_flight = false;
+        s->page_script_in_flight = s->media_script_in_flight = false;
+        s->challenge_script_in_flight = false;
+        s->loading_frames.clear();
+        s->frames.clear();
+        s->frame_scripts_pending = 0;
+        s->truncated = false;
+        s->active_media.clear();
+        EnsurePollTimer(s);
+        return S_OK;
+      });
+  session->has_starting = SUCCEEDED(session->webview->add_NavigationStarting(
+      starting.Get(), &session->starting));
+  if (!session->has_starting) {
+    RequestCompletion(session, ErrorMap("navigation_failed"));
+    return;
+  }
+  if (session->webview4) {
+    auto created_handler = Microsoft::WRL::Callback<ICoreWebView2FrameCreatedEventHandler>(
+        [this, post = ui, session_id](ICoreWebView2*, ICoreWebView2FrameCreatedEventArgs* args) -> HRESULT {
+          if (auto* s = post->alive ? FindSession(session_id) : nullptr) {
+            ++s->frames_created;
+            ComPtr<ICoreWebView2Frame> frame;
+            ComPtr<ICoreWebView2Frame2> scriptable;
+            if (!s->capture_html && s->frames.size() < 16 &&
+                SUCCEEDED(args->get_Frame(&frame)) && frame &&
+                SUCCEEDED(frame.As(&scriptable))) {
+              s->frames.push_back(std::move(scriptable));
+            }
+            s->quiet_after = GetTickCount64() + 1500;
+          }
+          return S_OK;
+        });
+    session->has_frame_created = SUCCEEDED(session->webview4->add_FrameCreated(
+        created_handler.Get(), &session->frame_created));
+  }
+  // Controller-level events also cover frames on runtimes without Frame2.
+  auto frame_start = Microsoft::WRL::Callback<ICoreWebView2NavigationStartingEventHandler>(
+      [this, post = ui, session_id](ICoreWebView2*, ICoreWebView2NavigationStartingEventArgs* args) -> HRESULT {
+        if (auto* s = post->alive ? FindSession(session_id) : nullptr) {
+          UINT64 id = 0;
+          if (SUCCEEDED(args->get_NavigationId(&id))) s->loading_frames.insert(id);
+        }
+        return S_OK;
+      });
+  auto frame_end = Microsoft::WRL::Callback<ICoreWebView2NavigationCompletedEventHandler>(
+      [this, post = ui, session_id](ICoreWebView2*, ICoreWebView2NavigationCompletedEventArgs* args) -> HRESULT {
+        if (auto* s = post->alive ? FindSession(session_id) : nullptr) {
+          UINT64 id = 0;
+          if (SUCCEEDED(args->get_NavigationId(&id)) && s->loading_frames.erase(id))
+            s->quiet_after = GetTickCount64() + 1800;
+        }
+        return S_OK;
+      });
+  session->has_frame_start = SUCCEEDED(session->webview->add_FrameNavigationStarting(
+      frame_start.Get(), &session->frame_start));
+  session->has_frame_end = SUCCEEDED(session->webview->add_FrameNavigationCompleted(
+      frame_end.Get(), &session->frame_end));
 
   auto navigation_handler = Microsoft::WRL::Callback<
       ICoreWebView2NavigationCompletedEventHandler>(
@@ -841,9 +951,20 @@ void WebViewSnifferHost::Impl::CleanupSession(const std::string& id) {
   Session* raw = session.get();
   KillTimers(raw);
   auto pending = std::move(raw->pending_result);
+  raw->frames.clear();
   if (raw->webview) {
-    raw->webview->RemoveWebResourceRequestedFilter(
-        L"*", COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
+    if (raw->has_starting) raw->webview->remove_NavigationStarting(raw->starting);
+    if (raw->has_frame_created) raw->webview4->remove_FrameCreated(raw->frame_created);
+    if (raw->has_frame_start) raw->webview->remove_FrameNavigationStarting(raw->frame_start);
+    if (raw->has_frame_end) raw->webview->remove_FrameNavigationCompleted(raw->frame_end);
+    if (raw->webview22) {
+      raw->webview22->RemoveWebResourceRequestedFilterWithRequestSourceKinds(
+          L"*", COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+          COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL);
+    } else {
+      raw->webview->RemoveWebResourceRequestedFilter(
+          L"*", COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
+    }
     if (raw->has_token_requested) {
       raw->webview->remove_WebResourceRequested(raw->token_requested);
       raw->has_token_requested = false;
@@ -915,6 +1036,35 @@ void WebViewSnifferHost::Impl::Sniff(
       return;
     }
     CleanupSession(current->id);
+  }
+
+  const auto mode = ReadStringArg(args, "proxyMode");
+  std::wstring arguments;
+  if (mode == "direct") {
+    arguments = L"--no-proxy-server";
+  } else if (mode == "custom") {
+    const auto endpoint = Utf8ToWide(ReadStringArg(args, "proxyUrl"));
+    std::wstring host;
+    if (!vela_webview_internal::ParseWebViewHost(endpoint, &host) ||
+        endpoint.find_first_of(L"/?#", endpoint.find(L"://") + 3) != std::wstring::npos ||
+        host.find_first_not_of(L"abcdefghijklmnopqrstuvwxyz0123456789.-:[]") != std::wstring::npos ||
+        !vela_webview_internal::SameOrigin(endpoint, endpoint)) {
+      result->Success(flutter::EncodableValue(ErrorMap("invalid_proxy")));
+      return;
+    }
+    arguments = L"--proxy-server=" + endpoint;
+  } else if (!mode.empty() && mode != "system") {
+    result->Success(flutter::EncodableValue(ErrorMap("invalid_proxy")));
+    return;
+  }
+  if (arguments != proxy_arguments) {
+    DropIdle();
+    shared_environment.Reset();
+    if (!shared_user_data_dir.empty()) DeleteUserDataDirAsync(shared_user_data_dir);
+    shared_user_data_dir.clear();
+    ++environment_epoch;
+    environment_creating = false;
+    proxy_arguments = std::move(arguments);
   }
 
   std::wstring referer;

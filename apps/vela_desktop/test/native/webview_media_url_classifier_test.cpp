@@ -44,6 +44,12 @@ void ExpectKind(const char* name, const std::wstring& url,
 }  // namespace
 
 int main() {
+  using vela_webview_internal::SameOrigin;
+  if (!SameOrigin(L"https://EXAMPLE.test/path", L"https://example.test:443/") ||
+      SameOrigin(L"http://example.test/", L"https://example.test/") ||
+      SameOrigin(L"https://example.test:81/", L"https://example.test/")) {
+    ++failures;
+  }
   ExpectKind("reject TS", L"https://fixture.test/clip.ts", L"video/mp2t", nullptr);
   ExpectKind("reject key", L"https://fixture.test/file.key", L"video/mp4", nullptr);
   ExpectKind("reject fragment", L"https://fixture.test/seq.m4s", L"video/mp4", nullptr);

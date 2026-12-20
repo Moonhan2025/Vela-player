@@ -210,6 +210,23 @@ inline bool ParseWebViewHost(const std::wstring& url, std::wstring* host_out) {
   return true;
 }
 
+inline bool SameOrigin(const std::wstring& left, const std::wstring& right) {
+  auto origin = [](const std::wstring& url) -> std::wstring {
+    std::wstring host;
+    if (!ParseWebViewHost(url, &host)) return {};
+    const auto scheme = AsciiLower(url.substr(0, url.find(L':')));
+    const auto end = scheme.size() + 3 + host.size();
+    long port = scheme == L"https" ? 443 : 80;
+    if (end < url.size() && url[end] == L':') {
+      port = std::wcstol(url.c_str() + end + 1, nullptr, 10);
+      if (port <= 0 || port > 65535) return {};
+    }
+    return scheme + L"://" + host + L":" + std::to_wstring(port);
+  };
+  const auto a = origin(left);
+  return !a.empty() && a == origin(right);
+}
+
 inline bool ValidateWebViewUrl(const std::wstring& url) {
   std::wstring host;
   if (!ParseWebViewHost(url, &host)) return false;

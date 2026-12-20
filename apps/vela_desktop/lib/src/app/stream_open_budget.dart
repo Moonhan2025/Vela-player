@@ -63,6 +63,20 @@ final class StreamOpenBudgetConfig {
   final Duration outputTimeout;
   final Duration totalTimeout;
   final Duration feedbackDelay;
+
+  StreamOpenBudgetConfig forAutomaticWebView() {
+    const normal = StreamOpenBudgetConfig();
+    Duration cap(Duration value, Duration limit) => value > limit ? limit : value;
+    return StreamOpenBudgetConfig(
+      maxConcurrentProbes: maxConcurrentProbes, maxProbes: maxProbes,
+      maxConcurrentResolves: maxConcurrentResolves, maxDirectoryRequests: maxDirectoryRequests,
+      maxOpenAttempts: maxOpenAttempts, maxAuthRefreshes: maxAuthRefreshes,
+      feedbackDelay: feedbackDelay, outputTimeout: outputTimeout,
+      queryTimeout: cap(queryTimeout, normal.queryTimeout),
+      resolveTimeout: cap(resolveTimeout, normal.resolveTimeout),
+      totalTimeout: cap(totalTimeout, normal.totalTimeout),
+    );
+  }
 }
 
 @immutable
@@ -210,12 +224,30 @@ final class StreamOpenTaskControl {
   bool get timedOut => _timedOut;
   bool _timedOut = false;
   void Function(bool)? _pauseDeadline;
+  void Function(Duration)? _extendStage;
+
+  // Only a confirmed visible verification window may restore the original
+  // interactive allowance. Repeated show/hide never restarts a deadline.
+  void allowVerification(StreamOpenBudgetConfig interactive) {
+    if (cancelled || _session._verification) return;
+    _session._verification = true;
+    if (interactive.totalTimeout > _session.config.totalTimeout) {
+      _session._totalTimer?.cancel();
+      _session._totalTimer = Timer(interactive.totalTimeout - _session._elapsed.elapsed,
+          () => _session.requestStop(_StopReason.totalTimeout));
+    }
+    _extendStage?.call(interactive.resolveTimeout);
+    if (interactive.queryTimeout > _session.config.queryTimeout) {
+      _session._extendQuery?.call(interactive.queryTimeout);
+    }
+  }
+  int _waiting = 0;
   Future<void> waitForSlot(Future<void> available) async {
-    _pauseDeadline?.call(true);
+    if (++_waiting == 1) _pauseDeadline?.call(true);
     try {
       await available;
     } finally {
-      _pauseDeadline?.call(false);
+      if (--_waiting == 0) _pauseDeadline?.call(false);
     }
   }
 
@@ -283,6 +315,7 @@ final class StreamOpenCallbacks {
     required this.open,
     this.refreshAuth,
     this.trackHttpSearch = false,
+    this.immediatePhases = false,
     this.deferPlayerAttempt = false,
     this.hasRemainingRoad,
     this.awaitUnloadBarrier,
@@ -290,6 +323,7 @@ final class StreamOpenCallbacks {
   });
 
   final bool trackHttpSearch, deferPlayerAttempt;
+  final bool immediatePhases;
   final bool Function(SourceItemRef)? hasRemainingRoad;
   final StreamProbeCallback probe;
   final StreamResolveCallback resolve;
@@ -386,6 +420,7 @@ Future<StreamOpenResult> openStreamWithBudget({
     selected = List<SourceItemRef>.unmodifiable(allowed);
   }
   session._stats.selectableCandidates = selected.length;
+  if (callbacks.immediatePhases) session._emitFeedback();
   if (selected.isEmpty) {
     if (intent.automatic && intent.isPlaying && intent.candidates.isNotEmpty) {
       session._recordBusiness(StreamOpenBusinessFailure.crossVersionBlocked);
@@ -402,7 +437,13 @@ Future<StreamOpenResult> openStreamWithBudget({
   final signal = _ProbeSignal();
   final done = Completer<void>();
   final expired = Completer<void>();
-  final queryTimer = Timer(config.queryTimeout, expired.complete);
+  final queryWatch = Stopwatch()..start();
+  var queryTimer = Timer(config.queryTimeout, expired.complete);
+  session._extendQuery = (limit) {
+    if (!queryTimer.isActive) return;
+    queryTimer.cancel();
+    queryTimer = Timer(limit - queryWatch.elapsed, expired.complete);
+  };
   final matched = <SourceItemRef>[];
   final ready = <(SourceItemRef, StreamResolvedRequest)>[];
   var cursor = 0, probing = 0, resolving = 0, native = 0;
@@ -704,18 +745,27 @@ Future<_RaceOutcome<T>> _race<T>(
   final completer = Completer<_RaceOutcome<T>>();
   Timer? timer;
   if (timeout != null) {
+    final active = Stopwatch();
+    var limit = timeout;
     void arm(bool paused) {
+      active.stop();
       timer?.cancel();
       if (paused || completer.isCompleted) return;
-      timer = Timer(timeout, () {
+      active.start();
+      timer = Timer(limit - active.elapsed, () {
         if (!completer.isCompleted) {
           completer.complete(_RaceOutcome<T>.timeout());
         }
       });
     }
 
+    control?._extendStage = (duration) {
+      if (duration <= limit) return;
+      limit = duration;
+      arm(control._waiting > 0);
+    };
     control?._pauseDeadline = arm;
-    arm(false);
+    arm((control?._waiting ?? 0) > 0);
   }
   unawaited(
     operation.then(
@@ -771,7 +821,9 @@ final class _StreamOpenSession {
     _totalTimer = Timer(config.totalTimeout, () {
       requestStop(_StopReason.totalTimeout);
     });
-    _feedbackTimer = Timer(config.feedbackDelay, _emitFeedback);
+    if (!callbacks.immediatePhases) {
+      _feedbackTimer = Timer(config.feedbackDelay, _emitFeedback);
+    }
   }
 
   final StreamOpenLifecycle lifecycle;
@@ -794,11 +846,20 @@ final class _StreamOpenSession {
   final List<_ActiveOp> _activeOps = <_ActiveOp>[];
   _StopReason? _stopReason;
   Future<void>? _cleanupFuture;
+  final _elapsed = Stopwatch()..start();
+  bool _verification = false;
+  void Function(Duration)? _extendQuery;
   Timer? _totalTimer;
   Timer? _feedbackTimer;
   bool _completed = false;
 
-  StreamOpenFeedbackPhase phase = StreamOpenFeedbackPhase.querying;
+  StreamOpenFeedbackPhase _phase = StreamOpenFeedbackPhase.querying;
+  StreamOpenFeedbackPhase get phase => _phase;
+  set phase(StreamOpenFeedbackPhase value) {
+    if (_phase == value) return;
+    _phase = value;
+    if (callbacks.immediatePhases) _emitFeedback();
+  }
 
   bool get isStopped => _stopReason != null;
 

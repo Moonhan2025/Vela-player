@@ -260,6 +260,7 @@ final class StreamRuleChapter {
     required this.name,
     this.url,
     this.rawUrl,
+    this.episodeIndex = 0,
     this.roadIndex = 0,
     this.roadNumber = 1,
     this.roadName,
@@ -270,6 +271,7 @@ final class StreamRuleChapter {
   final String name;
   final Uri? url;
   final String? rawUrl;
+  final int episodeIndex;
   final int roadIndex;
   final int roadNumber;
   final String? roadName;

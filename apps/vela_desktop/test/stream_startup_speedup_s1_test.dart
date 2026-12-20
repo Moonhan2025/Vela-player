@@ -91,6 +91,22 @@ class Sniffer extends StreamWebViewSniffer {
   Future<void> hideChallengeWindow(String sessionId) async {}
 }
 
+class _HttpPageSniffer extends Sniffer {
+  _HttpPageSniffer(this.body);
+  final String Function(WebViewPageRequest) body;
+  final pageRequests = <WebViewPageRequest>[];
+
+  @override
+  Future<WebViewPageResult> capturePage(WebViewPageRequest request) async {
+    pageRequests.add(request);
+    final html = body(request);
+    return WebViewPageResult.page(html: html, text: html, finalUrl: request.url, statusCode: 200);
+  }
+
+  @override
+  Future<WebViewSniffResult> sniff(WebViewSniffRequest request) => PageFallbackSniffer(body).sniff(request);
+}
+
 class Scenario {
   final client = Client();
   final lifecycle = StreamOpenLifecycle();
@@ -553,7 +569,7 @@ void main() {
       }
       return fixtureOk('<video src="/media/dom.m3u8"></video>');
     });
-    final sniffer = PageFallbackSniffer((request) {
+    final sniffer = _HttpPageSniffer((request) {
       if (request.url.path == '/r1/search') {
         return fixtureSearchBody('Target Work 第二季', '/r1/work/1');
       }
@@ -656,7 +672,7 @@ void main() {
       }
       return fixtureOk('<video src="/media/dom.m3u8"></video>');
     });
-    final sniffer = PageFallbackSniffer(
+    final sniffer = _HttpPageSniffer(
       (request) => request.url.path == '/r1/search' ? fixtureSearchBody('Target Work 第二季', '/r1/work/1') : '',
     );
     final leases = FakeLeaseFactory();
@@ -690,7 +706,7 @@ void main() {
       }
       return fixtureOk('<video src="/media/dom.m3u8"></video>');
     });
-    final sniffer = PageFallbackSniffer((request) => request.url.path == '/r1/work/1' ? fixtureChapterBody() : '');
+    final sniffer = _HttpPageSniffer((request) => request.url.path == '/r1/work/1' ? fixtureChapterBody() : '');
     final leases = FakeLeaseFactory();
     final result = await openStreamPlayRequest(
       StreamPlayRequest(
@@ -810,7 +826,7 @@ void main() {
         StreamRuleTransportResponse(statusCode: 403, bodyText: '<html>blocked</html>', finalUri: request.uri),
       );
     });
-    final sniffer = PageFallbackSniffer((_) => '<html><body>empty spa</body></html>');
+    final sniffer = _HttpPageSniffer((_) => '<html><body>empty spa</body></html>');
     final result = await openStreamPlayRequest(
       StreamPlayRequest(
         lifecycle: StreamOpenLifecycle(),
@@ -940,7 +956,7 @@ void main() {
     'probe falls back to WebView capturePage on GET 429/networkError but skips fallback on POST or timeout',
     () async {
       final getRule = fixtureCompile(fixtureRulePayload(name: 'Get Fallback Rule'));
-      final sniffer = PageFallbackSniffer((_) => fixtureSearchBody('Target Work 第二季', '/r1/work/1'));
+      final sniffer = _HttpPageSniffer((_) => fixtureSearchBody('Target Work 第二季', '/r1/work/1'));
 
       final client429 = FakeRuleHttpClient((request) async {
         if (request.uri.path == '/r1/search') {

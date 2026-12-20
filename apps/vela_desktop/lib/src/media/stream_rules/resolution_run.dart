@@ -81,7 +81,9 @@ final class _ResolutionRun {
         return _failure(StreamRuleResolutionStatus.parseFailed);
       }
       if (_cancelled) return _cancelledFailure();
-      if (searchItems.isEmpty && rule.requiresWebview) {
+      if (searchItems.isEmpty &&
+          rule.requiresWebview &&
+          searchRequest.method == 'GET') {
         final captured = await _captureStagePage(
           searchRequest,
           responseFormat:
@@ -99,7 +101,13 @@ final class _ResolutionRun {
               _ruleParserResponse(capturedResponse),
             );
             if (reparsed.isNotEmpty) searchItems = reparsed;
-          } catch (_) {}
+          } on StreamRuleFormatException catch (error) {
+            return _ruleError(error);
+          } catch (_) {
+            return _failure(StreamRuleResolutionStatus.parseFailed);
+          }
+        } else if (capturedResponse != null) {
+          return _checkHttpStatus(capturedResponse.statusCode)!;
         }
       }
       if (searchItems.isEmpty) {
@@ -167,7 +175,9 @@ final class _ResolutionRun {
         return _failure(StreamRuleResolutionStatus.parseFailed);
       }
       if (_cancelled) return _cancelledFailure();
-      if (roads.isEmpty && rule.requiresWebview) {
+      if (roads.isEmpty &&
+          rule.requiresWebview &&
+          chapterRequest.method == 'GET') {
         final captured = await _captureStagePage(
           chapterRequest,
           responseFormat:
@@ -185,7 +195,13 @@ final class _ResolutionRun {
               _ruleParserResponse(capturedResponse),
             );
             if (reparsed.isNotEmpty) roads = reparsed;
-          } catch (_) {}
+          } on StreamRuleFormatException catch (error) {
+            return _ruleError(error);
+          } catch (_) {
+            return _failure(StreamRuleResolutionStatus.parseFailed);
+          }
+        } else if (capturedResponse != null) {
+          return _checkHttpStatus(capturedResponse.statusCode)!;
         }
       }
     }
@@ -351,9 +367,14 @@ final class _ResolutionRun {
           final staticTags = challenge
               ? const <_StaticMediaTag>[]
               : _extractStaticMediaTags(pageBody.bodyText);
-          final tags = (!challenge && staticTags.isEmpty)
-              ? _extractInlinePlayerMediaUrls(pageBody.bodyText)
-              : staticTags;
+          final direct = !challenge && adapter.preferDirectMedia
+              ? adapter.directMediaUri(pageBody, baseUri: pageRequest.uri)
+              : null;
+          final tags = [
+            if (direct != null) _StaticMediaTag(src: direct.toString()),
+            ...staticTags,
+            if (!challenge) ..._extractInlinePlayerMediaUrls(pageBody.bodyText),
+          ];
           if (tags.isNotEmpty) {
             final baseUri = _mediaBaseUri(pageBody, pageRequest.uri);
             if (baseUri == null) {
@@ -378,8 +399,21 @@ final class _ResolutionRun {
                   declaredType: tag.type,
                 );
                 if (validation.candidate != null) {
-                  media = validation.candidate;
-                  break;
+                  final candidate = validation.candidate!;
+                  if (media == null) {
+                    media = candidate;
+                  } else if (candidate.uri != media.uri &&
+                      !_alternatives.any((e) => e.mediaUri == candidate.uri)) {
+                    _alternatives = [
+                      ..._alternatives,
+                      WebViewSniffResult.found(
+                        mediaUrl: candidate.uri.toString(),
+                        mediaKind: candidate.kind,
+                        headers: mediaHeaders,
+                      ),
+                    ];
+                    if (_alternatives.length >= 11) break;
+                  }
                 }
                 if (validation.unsafe) sawUnsafe = true;
               }
@@ -408,7 +442,7 @@ final class _ResolutionRun {
     final now = resolver._clock();
     final lease = StreamRuleMediaLease._(
       mediaUri: media.uri,
-      alternatives: _alternatives,
+      alternatives: List.unmodifiable(_alternatives),
       kind: media.kind,
       workName: selected.name,
       roadName: road.name.trim().isEmpty

@@ -408,6 +408,22 @@ void main() {
       expect(page.ok, isTrue);
       expect(page.html, contains('rendered'));
       expect(page.text, '{"ok":true}');
+      expect(page.statusCode, 200);
+      nextResponse = <String,Object?>{
+        'status': 'page', 'html': '<html/>', 'htmlLength': 1500000, 'truncated': true,
+      };
+      final unknown = await sniffer.capturePage(WebViewPageRequest(
+        sessionId: 'page-unknown', url: Uri.parse('https://alpha.example.test/')));
+      expect(unknown.httpStatusCode, isNull);
+      expect(unknown.statusCode, 0);
+      expect(unknown.htmlLength, 1500000);
+      expect(unknown.truncated, isTrue);
+      nextResponse = <String,Object?>{
+        'status': 'page', 'html': '<html/>', 'finalUrl': 'about:blank',
+      };
+      final blank = await sniffer.capturePage(WebViewPageRequest(
+        sessionId: 'page-blank', url: Uri.parse('https://alpha.example.test/')));
+      expect(blank.ok, isFalse);
       expect(page.finalUrl.toString(), 'https://alpha.example.test/search?q=1');
 
       nextResponse = <String, Object?>{
@@ -471,16 +487,24 @@ void main() {
       const channel = MethodChannel('vela/webview_sniffer');
       final messenger =
           TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final pending = Completer<Object?>();
       final calls = <MethodCall>[];
       messenger.setMockMethodCallHandler(channel, (call) async {
         calls.add(call);
         if (call.method == 'showChallengeWindow') return true;
+        if (call.method == 'sniffMediaPage') return pending.future;
         return null;
       });
       addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
       final sniffer = MethodChannelWebViewSniffer(channel: channel);
       final events = <WebViewChallengeEvent>[];
       final closed = <String>[];
+      final active = sniffer.sniff(WebViewSniffRequest(
+        sessionId: 'session-9', url: Uri.parse('https://alpha.example.test/')));
+      final diagnostic = MethodChannelWebViewSniffer(channel: channel);
+      await diagnostic.capturePage(WebViewPageRequest(
+        sessionId: 'diag-9', url: Uri.parse('https://alpha.example.test/')));
+      await diagnostic.dispose();
       final sub1 = sniffer.challengeRequired.listen(events.add);
       final sub2 = sniffer.challengeWindowClosed.listen(closed.add);
       addTearDown(() async {
@@ -514,9 +538,14 @@ void main() {
       expect(await sniffer.showChallengeWindow('session-9'), isTrue);
       await sniffer.hideChallengeWindow('session-9');
       await sniffer.cancelSession('session-9');
+      pending.complete(null);
+      await active;
+      await sniffer.dispose();
       expect(
         calls.map((call) => call.method).toList(),
         <String>[
+          'sniffMediaPage',
+          'capturePage',
           'showChallengeWindow',
           'hideChallengeWindow',
           'cancelSession',
@@ -536,12 +565,14 @@ void main() {
         pageHandler: (request) async {
           if (request.url.path == '/r1/search') {
             return WebViewPageResult.page(
+              statusCode: 200,
               html: _searchBody,
               text: '',
               finalUrl: request.url,
             );
           }
           return WebViewPageResult.page(
+              statusCode: 200,
             html: _chapterBody,
             text: '',
             finalUrl: request.url,
@@ -591,12 +622,14 @@ void main() {
         pageHandler: (request) async {
           if (request.url.path == '/r1/search') {
             return WebViewPageResult.page(
+              statusCode: 200,
               html: _searchBody,
               text: '',
               finalUrl: request.url,
             );
           }
           return WebViewPageResult.page(
+              statusCode: 200,
             html: _chapterBody,
             text: '',
             finalUrl: request.url,
@@ -1326,6 +1359,7 @@ void main() {
         pageHandler: (request) async {
           captureCalls++;
           return WebViewPageResult.page(
+              statusCode: 200,
             html:
                 '<li class="hit"><span class="name">Target</span><a href="/r1/work/1">go</a></li>',
             text: 'Target',

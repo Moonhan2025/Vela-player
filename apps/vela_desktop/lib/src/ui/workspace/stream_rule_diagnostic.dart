@@ -38,8 +38,9 @@ final class StreamRuleDiagnosticStep {
   final String detail;
 }
 
-typedef StreamRuleDiagnosticProgress =
-    void Function(StreamRuleDiagnosticStep step);
+typedef StreamRuleDiagnosticProgress = void Function(
+  StreamRuleDiagnosticStep step,
+);
 
 final class _CountingSniffer extends StreamWebViewSniffer {
   _CountingSniffer(this._inner);
@@ -47,6 +48,8 @@ final class _CountingSniffer extends StreamWebViewSniffer {
   final StreamWebViewSniffer? _inner;
   int captureCalls = 0;
   int sniffCalls = 0;
+  Map<String, Object> metrics = const {};
+  WebViewPageResult? lastPage;
 
   @override
   Stream<WebViewChallengeEvent> get challengeRequired =>
@@ -65,7 +68,9 @@ final class _CountingSniffer extends StreamWebViewSniffer {
         errorCode: kWebViewRuntimeMissingErrorCode,
       );
     }
-    return inner.sniff(request);
+    final result = await inner.sniff(request);
+    metrics = result.diagnostics;
+    return result;
   }
 
   @override
@@ -77,7 +82,7 @@ final class _CountingSniffer extends StreamWebViewSniffer {
         errorCode: kWebViewRuntimeMissingErrorCode,
       );
     }
-    return inner.capturePage(request);
+    return lastPage = await inner.capturePage(request);
   }
 
   @override
@@ -101,6 +106,7 @@ Future<void> runStreamRuleDiagnostic({
   required StreamRuleDiagnosticInput input,
   required StreamRuleDiagnosticProgress onProgress,
   StreamWebViewSniffer? webViewSniffer,
+  StreamRuleHttpClient? httpClient,
 }) async {
   final runner = _DiagnosticRun(
     rule: rule,
@@ -108,6 +114,7 @@ Future<void> runStreamRuleDiagnostic({
     onProgress: onProgress,
     sniffer: _CountingSniffer(webViewSniffer),
     webViewAvailable: webViewSniffer != null,
+    httpClient: httpClient,
   );
   await runner.run();
 }
@@ -119,6 +126,7 @@ final class _DiagnosticRun {
     required this.onProgress,
     required this.sniffer,
     required this.webViewAvailable,
+    this.httpClient,
   });
 
   final CompiledStreamRule rule;
@@ -130,10 +138,34 @@ final class _DiagnosticRun {
   final StreamRuleAdapter adapter = const StreamRuleAdapter();
   late final Set<String> approvedHosts;
   late final StreamTransport transport;
-  late final StreamTransportRuleHttpClient client;
-  int _sessionSeq = 0;
+  final StreamRuleHttpClient? httpClient;
+  late final StreamRuleHttpClient client;
+  final notes = <String>[];
+
+  List<StreamRuleSearchItem> _parseSearch(
+    StreamRuleTransportResponse response,
+  ) => adapter.parseSearchResponse(
+    rule,
+    response,
+    onStats: (stats) {
+      notes.add(
+        '列表节点 ${stats.nodes}，缺名称 ${stats.missingName}，缺链接 ${stats.missingLink}，安全校验丢弃 ${stats.unsafe}',
+      );
+    },
+  );
+
+  String _http(int? code) => code == null || code == 0 ? '未知' : '$code';
 
   void _emit(int index, String title, String detail) {
+    if (index == 4 && sniffer.metrics.isNotEmpty) {
+      notes.add(
+        sniffer.metrics.entries.map((e) => '${e.key}=${e.value}').join(' '),
+      );
+    }
+    if (notes.isNotEmpty) {
+      detail = [detail, ...notes].join('\n');
+      notes.clear();
+    }
     onProgress(
       StreamRuleDiagnosticStep(index: index, title: title, detail: detail),
     );
@@ -145,7 +177,7 @@ final class _DiagnosticRun {
       allowedHosts: approvedHosts,
       addressPolicy: const StreamAddressPolicy.desktop(),
     );
-    client = StreamTransportRuleHttpClient(transport);
+    client = httpClient ?? StreamTransportRuleHttpClient(transport);
     final work = StreamEpisodeQuery(
       aliases: <String>[input.title.trim()],
       seasonNumber: input.season,
@@ -157,10 +189,7 @@ final class _DiagnosticRun {
     int? confirmedSeasonNumber;
     var items = <StreamRuleSearchItem>[];
     var roads = <StreamRuleChapterRoad>[];
-    var selection = const StreamRuleChapterSelection(
-      roadIndex: 0,
-      episodeIndex: 0,
-    );
+    StreamRuleChapterSelection? selection;
     try {
       final searchStage = rule.stages[StreamRuleStageKind.search];
       if (searchStage == null) {
@@ -197,33 +226,39 @@ final class _DiagnosticRun {
               1,
               '搜索',
               '方法 ${request.method} 域名 ${request.uri.host}\n'
-                  'HTTP 状态：${response.statusCode}\n'
+                  'HTTP 状态：${_http(response.statusCode)}\n'
                   'WebView：${usedWebView ? '是' : '否'}',
             );
           } else {
             String? parseError;
             try {
-              items = adapter.parseSearchResponse(rule, response);
+              items = _parseSearch(response);
             } on StreamRuleFormatException catch (error) {
               parseError = error.code;
             }
-            if (items.isEmpty && rule.requiresWebview) {
+            if (items.isEmpty &&
+                !usedWebView &&
+                request.method == 'GET' &&
+                rule.requiresWebview &&
+                webViewAvailable) {
+              notes.add('回退原因 ${parseError ?? "空列表"}');
+              usedWebView = true;
               final captured = await _capturePage(
-                request.uri,
+                request,
                 searchStage.responseFormat,
               );
               final capturedResponse = captured.response;
               if (captured.ok && capturedResponse != null) {
                 try {
-                  final reparsed = adapter.parseSearchResponse(
-                    rule,
-                    capturedResponse,
-                  );
+                  final reparsed = _parseSearch(capturedResponse);
                   if (reparsed.isNotEmpty) {
                     items = reparsed;
                     usedWebView = true;
                   }
-                } catch (_) {}
+                } catch (error) {
+                  parseError = _safeError(error);
+                  notes.add('二次解析失败 $parseError');
+                }
               }
             }
             if (items.isEmpty) {
@@ -231,7 +266,7 @@ final class _DiagnosticRun {
                 1,
                 '搜索',
                 '方法 ${request.method} 域名 ${request.uri.host}\n'
-                    'HTTP 状态：${response.statusCode}\n'
+                    'HTTP 状态：${_http(response.statusCode)}\n'
                     'WebView：${usedWebView ? '是' : '否'}\n'
                     '格式：${searchStage.responseFormat.name}；抠出 0 条'
                     '${parseError == null ? '' : '；解析错误：$parseError'}',
@@ -245,7 +280,7 @@ final class _DiagnosticRun {
                 1,
                 '搜索',
                 '方法 ${request.method} 域名 ${request.uri.host}\n'
-                    'HTTP 状态：${response.statusCode}\n'
+                    'HTTP 状态：${_http(response.statusCode)}\n'
                     'WebView：${usedWebView ? '是' : '否'}\n'
                     '格式：${searchStage.responseFormat.name}；抠出 ${items.length} 条\n'
                     '前 3 条：${titles.join(' | ')}',
@@ -279,8 +314,7 @@ final class _DiagnosticRun {
         } else {
           final reasons = <String>{
             for (final match in matchResult.matches)
-              if (match.tier != StreamMatchTier.exactAllowed)
-                match.reason.name,
+              if (match.tier != StreamMatchTier.exactAllowed) match.reason.name,
           };
           _emit(
             2,
@@ -333,9 +367,15 @@ final class _DiagnosticRun {
             } on StreamRuleFormatException catch (error) {
               parseError = error.code;
             }
-            if (roads.isEmpty && rule.requiresWebview) {
+            if (roads.isEmpty &&
+                !usedWebView &&
+                request.method == 'GET' &&
+                rule.requiresWebview &&
+                webViewAvailable) {
+              notes.add('回退原因 ${parseError ?? "空列表"}');
+              usedWebView = true;
               final captured = await _capturePage(
-                request.uri,
+                request,
                 chapterStage.responseFormat,
               );
               final capturedResponse = captured.response;
@@ -349,14 +389,17 @@ final class _DiagnosticRun {
                     roads = reparsed;
                     usedWebView = true;
                   }
-                } catch (_) {}
+                } catch (error) {
+                  parseError = _safeError(error);
+                  notes.add('二次解析失败 $parseError');
+                }
               }
             }
             if (roads.isEmpty) {
               _emit(
                 3,
                 '章节',
-                'HTTP ${response.statusCode}；WebView：${usedWebView ? '是' : '否'}；'
+                'HTTP ${_http(response.statusCode)}；WebView：${usedWebView ? '是' : '否'}；'
                     '抠出 0 条线路'
                     '${parseError == null ? '' : '；解析错误：$parseError'}',
               );
@@ -385,7 +428,6 @@ final class _DiagnosticRun {
                 roads: chapterRoads,
                 confirmedSeasonNumber: confirmedSeasonNumber,
               );
-              var chapterMatched = false;
               for (final result in roadMatches) {
                 if (result.tier == StreamMatchTier.exactAllowed &&
                     result.uniqueAllowedChapterIndex != null) {
@@ -393,46 +435,58 @@ final class _DiagnosticRun {
                     roadIndex: result.roadIndex,
                     episodeIndex: result.uniqueAllowedChapterIndex!,
                   );
-                  chapterMatched = true;
                   break;
                 }
               }
               _emit(
                 3,
                 '章节',
-                'HTTP ${response.statusCode}；WebView：${usedWebView ? '是' : '否'}\n'
+                'HTTP ${_http(response.statusCode)}；WebView：${usedWebView ? '是' : '否'}\n'
                     '线路 ${roads.length} 条，集数 $episodeCount 集\n'
                     '前 3 章：${names.join(' | ')}\n'
-                    '章节匹配：${chapterMatched ? '命中第 ${selection.episodeIndex + 1} 章' : '未命中'}',
+                    '章节匹配：${selection != null ? '命中第 ${selection.episodeIndex + 1} 章' : '未命中'}',
               );
             }
           }
         }
       }
 
-      if (matchedIndex < 0 || roads.isEmpty) {
+      if (matchedIndex < 0 || roads.isEmpty || selection == null) {
         _emit(4, '嗅探/解析', '跳过：未找到匹配作品或章节');
         _emit(5, '租约校验', '跳过：无媒体候选');
         return;
       }
       final beforeCapture = sniffer.captureCalls;
       final beforeSniff = sniffer.sniffCalls;
-      final resolver = StreamRuleResolver.forTransport(
-        transport,
-        requestTimeout: const Duration(seconds: 12),
-        webViewSniffer: sniffer,
-      );
+      final selectedChapter = selection;
+      Future<StreamRuleResolutionResult> resolve(bool sniff) =>
+          StreamRuleResolver(
+            transport: client,
+            approvedHosts: approvedHosts,
+            adapter: const StreamRuleAdapter(preferDirectMedia: true),
+            requestTimeout: rule.requiresWebview
+                ? const Duration(milliseconds: 2500)
+                : const Duration(seconds: 10),
+            webViewSniffer: sniff ? sniffer : null,
+          ).resolve(
+            rule: rule,
+            keyword: input.title.trim(),
+            workMatchIndex: StreamRuleCallbackWorkMatchIndex(
+              (_) => matchedIndex,
+            ),
+            chapterSelection: selectedChapter,
+            preloadedWorkItem: items[matchedIndex],
+            preloadedChapterRoads: roads,
+            forceWebViewSniff: sniff,
+            cancellation: cancellation,
+          );
       StreamRuleResolutionResult resolution;
       try {
-        resolution = await resolver.resolve(
-          rule: rule,
-          keyword: input.title.trim(),
-          workMatchIndex: StreamRuleCallbackWorkMatchIndex(
-            (_) => matchedIndex,
-          ),
-          chapterSelection: selection,
-          cancellation: cancellation,
-        );
+        resolution = await resolve(false);
+        if (!resolution.ok && rule.requiresWebview && webViewAvailable) {
+          notes.add('静态解析 ${resolution.status.name}，回退 WebView');
+          resolution = await resolve(true);
+        }
       } catch (error) {
         _emit(4, '嗅探/解析', '解析异常：${_safeError(error)}');
         _emit(5, '租约校验', '跳过：未获得媒体候选');
@@ -468,7 +522,13 @@ final class _DiagnosticRun {
             '媒体类型：${grant.kind.name}\n'
             '媒体特征：${_sanitizeUri(grant.mediaUri)}',
       );
-      _emit(5, '租约校验', await _validateLease(grant));
+      final checks = <String>[];
+      for (final candidate in grant.candidates) {
+        final result = await _validateLease(candidate);
+        checks.add(result.message);
+        if (result.ok) break;
+      }
+      _emit(5, '租约校验', checks.join('\n'));
     } finally {
       transport.close();
     }
@@ -478,31 +538,41 @@ final class _DiagnosticRun {
     StreamRuleTransportRequest request,
     StreamRuleResponseFormat responseFormat,
   ) async {
-    var result = await client.send(request, cancellation: cancellation);
-    if (!webViewAvailable || !_blocked(result)) {
+    final result = await client.send(request, cancellation: cancellation);
+    final code = result.response?.statusCode ?? result.statusCode;
+    notes.add('首轮 HTTP ${_http(code)}（${result.status.name}）');
+    if (!webViewAvailable || request.method != 'GET' || !_blocked(result)) {
       return (result: result, usedWebView: false);
     }
-    final captured = await _capturePage(request.uri, responseFormat);
-    if (captured.ok && captured.response != null) {
-      return (result: captured, usedWebView: true);
-    }
-    return (result: result, usedWebView: false);
+    notes.add(
+      '回退原因 ${result.ok && code == 200 ? "页面验证" : code ?? result.status.name}',
+    );
+    final captured = await _capturePage(request, responseFormat);
+    return (result: captured, usedWebView: true);
   }
 
   Future<StreamRuleHttpResult> _capturePage(
-    Uri url,
+    StreamRuleTransportRequest request,
     StreamRuleResponseFormat responseFormat,
   ) async {
+    sniffer.lastPage = null;
     final captured = await captureStreamRulePage(
       sniffer: sniffer,
-      url: url,
+      url: request.uri,
       approvedHosts: approvedHosts,
       preferText: responseFormat == StreamRuleResponseFormat.api,
-      headers: const <String, String>{},
+      headers: request.headers,
       timeout: const Duration(seconds: 30),
       cancel: cancellation,
-      sessionId: 'diag-${rule.document.id}-${++_sessionSeq}',
+      sessionId: nextPageCaptureSessionId(rule),
     );
+    final page = sniffer.lastPage;
+    notes.add(
+      'WebView HTTP ${_http(page?.statusCode)}，htmlLength=${page?.htmlLength ?? "未知"}，truncated=${page?.truncated ?? false}',
+    );
+    if (!captured.ok) {
+      notes.add('抓页失败 ${captured.diagnosticCode ?? captured.status?.name}');
+    }
     if (captured.ok && captured.response != null) {
       return StreamRuleHttpResult.success(captured.response!);
     }
@@ -512,18 +582,24 @@ final class _DiagnosticRun {
   }
 
   bool _blocked(StreamRuleHttpResult result) {
-    if (result.ok && result.response != null) {
-      final response = result.response!;
-      if (response.statusCode == 403 || response.statusCode == 503) {
-        return true;
-      }
-      return streamRuleLooksLikeChallenge(response.headers, response.bodyText);
-    }
-    final code = result.statusCode;
-    return code == 403 || code == 503;
+    final response = result.response;
+    final code = response?.statusCode ?? result.statusCode;
+    return const {403, 429, 503, 520, 521, 522, 525}.contains(code) ||
+        (response != null &&
+            streamRuleLooksLikeChallenge(
+              response.headers,
+              response.bodyText,
+            )) ||
+        const {
+          StreamFetchStatus.tlsError,
+          StreamFetchStatus.unreachable,
+          StreamFetchStatus.protocolError,
+        }.contains(result.status);
   }
 
-  Future<String> _validateLease(StreamMediaLeaseGrant grant) async {
+  Future<({bool ok, String message})> _validateLease(
+    StreamMediaLeaseGrant grant,
+  ) async {
     final mediaTransport = StreamTransport(
       allowedHosts: const <String>{},
       addressPolicy: const StreamAddressPolicy.desktop(),
@@ -539,13 +615,17 @@ final class _DiagnosticRun {
               sourceUri: grant.mediaUri,
               headers: grant.headers,
             );
-            return 'HLS 租约成功（manifest 已建立）';
+            return (ok: true, message: 'HLS 租约成功（manifest 已建立）');
           } on StreamMediaLeaseException catch (error) {
-            return 'HLS 租约失败：StreamMediaLeaseError.${error.error.name}'
-                '（${error.safeMessage}）'
-                '${error.detailCode == null ? '' : '；detail=${error.detailCode}'}';
+            return (
+              ok: false,
+              message:
+                  'HLS 租约失败：StreamMediaLeaseError.${error.error.name}'
+                  '（${error.safeMessage}）'
+                  '${error.detailCode == null ? '' : '；detail=${error.detailCode}'}',
+            );
           } catch (error) {
-            return 'HLS 租约失败：${_safeError(error)}';
+            return (ok: false, message: 'HLS 租约失败：${_safeError(error)}');
           } finally {
             await mediaLease?.release();
           }
@@ -562,12 +642,16 @@ final class _DiagnosticRun {
               headers: grant.headers,
               cancellation: cancellation,
             );
-            return 'Range 租约成功（固定 MP4 已通过探测）';
+            return (ok: true, message: 'Range 租约成功（固定 MP4 已通过探测）');
           } on StreamRangeLeaseException catch (error) {
-            return 'Range 租约失败：StreamRangeLeaseError.${error.reason.name}'
-                '（${error.safeMessage}）';
+            return (
+              ok: false,
+              message:
+                  'Range 租约失败：StreamRangeLeaseError.${error.reason.name}'
+                  '（${error.safeMessage}）',
+            );
           } catch (error) {
-            return 'Range 租约失败：${_safeError(error)}';
+            return (ok: false, message: 'Range 租约失败：${_safeError(error)}');
           } finally {
             await rangeLease?.release();
             await manager?.close();
@@ -598,11 +682,13 @@ Set<String> _approvedHosts(CompiledStreamRule rule) {
     hosts.add(baseUri.host.toLowerCase());
   }
   for (final stage in rule.stages.values) {
-    for (final template in <String?>[stage.urlTemplate, stage.itemUrlTemplate]) {
+    for (final template in <String?>[
+      stage.urlTemplate,
+      stage.itemUrlTemplate,
+    ]) {
       if (template == null) continue;
-      final match = RegExp(
-        r'^([A-Za-z][A-Za-z0-9+.-]*)://([^/?#]+)',
-      ).firstMatch(template.trim());
+      final match = RegExp(r'^([A-Za-z][A-Za-z0-9+.-]*)://([^/?#]+)')
+          .firstMatch(template.trim());
       if (match == null) continue;
       final scheme = match.group(1)!.toLowerCase();
       if (scheme != 'http' && scheme != 'https') continue;

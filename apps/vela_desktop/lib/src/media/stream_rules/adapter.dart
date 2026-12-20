@@ -120,6 +120,8 @@ final class StreamRuleAdapter {
     'roadNumber': '${chapter.roadNumber}',
     'roadIndex': '${chapter.roadIndex}',
     'episodeUrl': chapter.rawUrl ?? '',
+    'episodeIndex': '${chapter.episodeIndex}',
+    'episodeNumber': '${chapter.episodeIndex + 1}',
   });
 
   StreamRuleTransportRequest buildRequest(
@@ -160,7 +162,28 @@ final class StreamRuleAdapter {
     }
 
     Object? body;
-    if (stage.bodyTemplate != null) {
+    if (stage.formBody &&
+        stage.bodyTemplate == null &&
+        stage.method == 'POST') {
+      // Move the already substituted query into the form, preserving
+      // duplicate fields, literal plus signs and their original ordering.
+      body = uri.query
+          .split('&')
+          .where((pair) => pair.isNotEmpty)
+          .map((pair) {
+            final eq = pair.indexOf('=');
+            String encode(String text) =>
+                Uri.encodeQueryComponent(Uri.decodeQueryComponent(text));
+            final key = encode(eq < 0 ? pair : pair.substring(0, eq));
+            final value = encode(eq < 0 ? '' : pair.substring(eq + 1));
+            return '$key=$value';
+          })
+          .join('&');
+      uri = Uri.parse(uri.toString().split('?').first);
+      headers.removeWhere((name, _) => name.toLowerCase() == 'content-type');
+      headers['Content-Type'] =
+          'application/x-www-form-urlencoded; charset=utf-8';
+    } else if (stage.bodyTemplate != null) {
       if (stage.formBody) {
         final template = stage.bodyTemplate;
         if (template is String) {
@@ -240,8 +263,10 @@ final class StreamRuleAdapter {
 
   List<StreamRuleSearchItem> parseSearchResponse(
     CompiledStreamRule rule,
-    StreamRuleTransportResponse response,
-  ) {
+    StreamRuleTransportResponse response, {
+    void Function(({int nodes, int missingName, int missingLink, int unsafe}))?
+    onStats,
+  }) {
     final stage = _stage(rule, StreamRuleStageKind.search);
     final document = _parseDocument(stage, response);
     final baseUri = _baseUriFor(rule, response);
@@ -250,11 +275,14 @@ final class StreamRuleAdapter {
       throw const StreamRuleFormatException('too_many_items');
     }
     final items = <StreamRuleSearchItem>[];
+    var missingName = 0, missingLink = 0, unsafe = 0;
     for (final context in contexts) {
+      var hasName = false;
       try {
         final name = _requireText(
           _cleanText(_extract(document, stage.fieldPlans['name'], context)),
         );
+        hasName = true;
         final source = _cleanOptional(
           _extract(document, stage.fieldPlans['source'], context),
         );
@@ -319,10 +347,22 @@ final class StreamRuleAdapter {
             extra: _extractExtras(document, stage, context),
           ),
         );
-      } on StreamRuleFormatException {
-        continue;
+      } on StreamRuleFormatException catch (error) {
+        if (error.code != 'missing_field') {
+          unsafe++;
+        } else if (!hasName) {
+          missingName++;
+        } else {
+          missingLink++;
+        }
       }
     }
+    onStats?.call((
+      nodes: contexts.length,
+      missingName: missingName,
+      missingLink: missingLink,
+      unsafe: unsafe,
+    ));
     return List.unmodifiable(items);
   }
 
@@ -449,6 +489,7 @@ final class StreamRuleAdapter {
         );
         chapters.add(
           _makeChapter(
+            episodeIndex: chapters.length,
             name: name,
             rawUrl: _requireRaw(rawUrl),
             baseUri: baseUri,
@@ -528,6 +569,7 @@ final class StreamRuleAdapter {
           final name = _requireText(_cleanText(rawName));
           episodes.add(
             _makeChapter(
+              episodeIndex: episodes.length,
               name: name,
               rawUrl: _requireRaw(rawUrl),
               baseUri: baseUri,
@@ -601,6 +643,7 @@ final class StreamRuleAdapter {
         );
         episodes.add(
           _makeChapter(
+            episodeIndex: episodes.length,
             name: name,
             rawUrl: rawUrl,
             baseUri: baseUri,
@@ -692,6 +735,7 @@ final class StreamRuleAdapter {
           final name = _requireText(_cleanText(rawName));
           episodes.add(
             _makeChapter(
+              episodeIndex: episodes.length,
               name: name,
               rawUrl: _requireRaw(rawUrl),
               baseUri: baseUri,
@@ -715,6 +759,7 @@ final class StreamRuleAdapter {
   }
 
   StreamRuleChapter _makeChapter({
+    required int episodeIndex,
     required String name,
     required String rawUrl,
     required Uri? baseUri,
@@ -734,6 +779,7 @@ final class StreamRuleAdapter {
       normalized = trimmed.replaceAll(' ', '%20');
     }
     return StreamRuleChapter(
+      episodeIndex: episodeIndex,
       name: name,
       url: StreamRuleUrlGuard.resolveUrl(normalized, baseUri: baseUri),
       rawUrl: trimmed,
@@ -783,6 +829,13 @@ final class StreamRuleAdapter {
         _isChallenge(response.headers, body) ||
         _entityDeclaration.hasMatch(body) ||
         _systemDoctype.hasMatch(body)) {
+      return null;
+    }
+    // A single-URL shortcut would discard the rest of a mixed page.
+    // Leave that page intact for the playback resolver's candidate pass.
+    if (!preferDirectMedia && RegExp(
+      r'<(?:video|source|iframe)\b', caseSensitive: false,
+    ).hasMatch(body) && RegExp(r'<script\b',caseSensitive:false).hasMatch(body)) {
       return null;
     }
     return extractDirectMedia(body, response.finalUri ?? baseUri);
@@ -854,18 +907,35 @@ final class StreamRuleAdapter {
       throw const StreamRuleFormatException('challenge_detected');
     }
     if (stage.responseFormat == StreamRuleResponseFormat.xpath) {
-      return ExtractionDocument.dom(_parseMarkup(body));
+      final mime = response.headers.entries
+          .where((e) => e.key.toLowerCase() == 'content-type')
+          .firstOrNull
+          ?.value
+          .split(';')
+          .first
+          .trim()
+          .toLowerCase();
+      final xml =
+          mime?.endsWith('xml') == true || body.trimLeft().startsWith('<?xml');
+      final html =
+          !xml &&
+          (mime == 'text/html' ||
+              RegExp(
+                r'^\s*(?:<!doctype\s+html\b|<html\b|<body\b|<head\b)',
+                caseSensitive: false,
+              ).hasMatch(body));
+      return ExtractionDocument.dom(_parseMarkup(body, html: html));
     }
     return ExtractionDocument.json(_parseJson(body));
   }
 
-  DomNode _parseMarkup(String body) {
+  DomNode _parseMarkup(String body, {required bool html}) {
     if (_entityDeclaration.hasMatch(body) || _systemDoctype.hasMatch(body)) {
       throw const StreamRuleFormatException('external_entity_rejected');
     }
     DomNode? document;
     try {
-      document = domNodeFromXml(XmlDocument.parse(body));
+      if (!html) document = domNodeFromXml(XmlDocument.parse(body));
     } catch (_) {
       document = null;
     }

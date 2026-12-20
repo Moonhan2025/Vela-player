@@ -1612,7 +1612,8 @@ void main() {
         keyword: _k1Word,
       );
       expect(request.method, 'POST');
-      expect(request.uri.queryParameters['q'], _k1Word);
+      expect(request.uri.hasQuery, isFalse);
+      expect(Uri.splitQueryString(request.bodyText!)['q'], _k1Word);
       expect(request.headers['Referer'], 'https://example.org/referrer');
 
       final getEntry = importer
@@ -1766,6 +1767,7 @@ void main() {
           'request': <String, Object?>{
             'method': 'GET',
             'url': '$base/api/episodes',
+            'headers': {'X-Chapter': 'detail'},
             'query': <String, Object?>{'subject_id': '@source'},
           },
           'format': 'nested',
@@ -1776,7 +1778,7 @@ void main() {
           'episodeUrlPath': r'$.sort',
           'episodePage': <String, Object?>{
             'url': '$base/subject/@source',
-            'query': <String, Object?>{'ep': '@episodeUrl'},
+            'query': <String, Object?>{'ep': '@episodeUrl', 'index': '@episodeIndex', 'number': '@episodeNumber'},
           },
         },
       };
@@ -1839,6 +1841,11 @@ void main() {
       );
       expect(playRequest.uri.path, '/subject/42');
       expect(playRequest.uri.queryParameters['ep'], '1');
+      expect(chapterRequest.headers['X-Chapter'], 'detail');
+      expect(playRequest.headers['X-Chapter'], 'detail');
+      final second = adapter.buildEpisodePageRequest(compiled, source: '42', chapter: roads.single.episodes.last);
+      expect(second.uri.queryParameters['index'], '1');
+      expect(second.uri.queryParameters['number'], '2');
     });
 
     test('API search id resolves chapter detail URL from baseURL', () {

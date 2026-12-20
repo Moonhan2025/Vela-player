@@ -176,6 +176,20 @@ final class StreamMediaLeaseGrant {
     required this.headers,
   });
 
+  Iterable<StreamMediaLeaseGrant> get candidates sync* {
+    yield this;
+    final seen = {mediaUri};
+    for (final option in alternatives) {
+      final uri = option.mediaUri;
+      if (!option.found || uri == null || !seen.add(uri)) continue;
+      yield StreamMediaLeaseGrant._(
+        mediaUri: uri, kind: option.mediaKind!, headers: option.headers,
+        workName: workName, roadName: roadName, chapterName: chapterName,
+        expiresAt: expiresAt, alternatives: const [],
+      );
+    }
+  }
+
   final Uri mediaUri;
   final List<WebViewSniffResult> alternatives;
   final StreamMediaKind kind;
@@ -766,10 +780,18 @@ Future<StreamRulePageCaptureResult> captureStreamRulePage({
             StreamRuleUrlGuard.isSafeUri(rawFinal)) {
           finalUri = rawFinal;
         }
+        if (rawFinal != null && finalUri == null) {
+          completeWith(const StreamRulePageCaptureResult.failure(
+            StreamRuleResolutionStatus.transportFailure,
+            fetchStatus: StreamFetchStatus.invalidRequest,
+            diagnosticCode: 'invalid_page_url',
+          ));
+          return;
+        }
         completeWith(
           StreamRulePageCaptureResult.success(
             StreamRuleTransportResponse(
-              statusCode: 200,
+              statusCode: result.statusCode,
               bodyText: body,
               headers: const <String, String>{},
               finalUri: finalUri,

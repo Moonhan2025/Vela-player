@@ -52,7 +52,7 @@ final class StreamPlayRequest extends StreamEpisodeProbeInput {
     this.onFeedback,
     this.awaitUnloadBarrier,
     this.onCancel,
-    super.budgetConfig,
+    StreamOpenBudgetConfig budgetConfig = const StreamOpenBudgetConfig(),
     super.clock,
     this.webViewSniffer,
     super.webViewTimeout,
@@ -64,13 +64,18 @@ final class StreamPlayRequest extends StreamEpisodeProbeInput {
     this.healthStore,
     this.prefetcher,
     super.next,
-  }) : super(
+  }) : _interactiveBudget = budgetConfig,
+       super(
+         budgetConfig: (manualRuleId?.trim().isEmpty ?? true) &&
+             rules.length == 1 && rules.single.requiresWebview
+             ? budgetConfig.forAutomaticWebView() : budgetConfig,
          rules: (manualRuleId?.trim().isNotEmpty ?? false)
              ? rules
              : (healthStore ?? StreamSourceHealthStore.shared).rank(rules, (r) => r.document.id, preferredRuleId: preferredRuleId),
        );
 
   final void Function(StreamEpisodeProbeMatch)? onWinner;
+  final StreamOpenBudgetConfig _interactiveBudget;
   final StreamOpenLifecycle lifecycle;
   final StreamPlayOpenCallback open;
   final bool deferPlayerAttempt;
@@ -162,6 +167,7 @@ final class _OpenState {
       callbacks: StreamOpenCallbacks(
         probe: _probe,
         trackHttpSearch: true,
+        immediatePhases: true,
         deferPlayerAttempt: request.deferPlayerAttempt,
         hasRemainingRoad: (c) => _bindings[c.key]!.retry,
         resolve: _resolve,
@@ -196,10 +202,16 @@ final class _OpenState {
 
   late final health = request.healthStore ?? StreamSourceHealthStore.shared;
 
-  void _announce(_RuleCandidate b) {
-    if (b.cancel.isCancelled || _order.length < 2) return;
+  void _announce(_RuleCandidate b, String stage) {
+    if (b.cancel.isCancelled) return;
+    // A queued background probe must not overwrite the active native owner.
+    if (!b.nativeTime.isRunning && stage != '代理租约' && stage != '准备播放' &&
+        _order.any((other) => other.nativeTime.isRunning)) {
+      return;
+    }
     final doc = b.rule.document;
-    request.onSourceAttempt?.call(doc.name.trim().isEmpty ? doc.id : doc.name, _order.indexOf(b) + 1, _order.length);
+    final label = doc.name.trim().isEmpty ? doc.id : doc.name;
+    request.onSourceAttempt?.call('$label · $stage', _order.indexOf(b) + 1, _order.length);
   }
 
   StreamEpisodeProbe _probeFor(_RuleCandidate b) {
@@ -269,9 +281,10 @@ final class _OpenState {
     }
     if (!b.admitted.isCompleted) b.admitted.complete();
     if (control.cancelled) return const StreamProbeResult.shard(StreamOpenShardFailure.probeTimeout);
+    b.directory = control;
     b.session.directoryControl = control;
     b.watch.start();
-    if (index == 0) _announce(b);
+    _announce(b, '目录');
     StreamProbeResult result;
     try {
       final outcome = b.cached == null
@@ -300,6 +313,7 @@ final class _OpenState {
       var force = false;
       while (!cancellation.isCancelled) {
         if (!await b.resolution!.resumeStaticResolution()) break;
+        if (!force) _announce(b, '静态解析');
         b.sniff.start();
         final cached = b.cached;
         final useCache = cached != null && cached.lease.isValid && !force && selection == match.chapterSelection;
@@ -324,8 +338,8 @@ final class _OpenState {
           }
           if (cancellation.isCancelled) break;
         }
-        final grant = result.lease?.consume().grant;
-        if (grant == null) {
+        final primary = result.lease?.consume().grant;
+        if (primary == null) {
           code = result.diagnosticCode ?? result.status.name;
           failure ??= _ResolveFailure(
             result.status,
@@ -343,49 +357,53 @@ final class _OpenState {
           }
           break;
         }
-        if (b.failedMedia.contains(grant.mediaUri)) break;
-        b.issue.start();
-        try {
-          final factory = request.leaseFactory;
-          final issued = factory == null
-              ? await _defaultLeaseFactory(
-                  grant,
-                  transport: b.session.transport,
-                  addressPolicy: request.addressPolicy,
-                  cancellation: cancellation,
-                  resolveProxyForTesting: request.resolveProxyForTesting,
-                )
-              : await factory(
-                  grant,
-                  transport: b.session.transport,
-                  addressPolicy: request.addressPolicy,
-                  cancellation: cancellation,
-                );
-          final ownership = _LeaseOwnership(issued, onTransferredReleased: b.session.closeOwnedOnce);
-          if (cancellation.isCancelled) {
-            await ownership.release();
-            break;
+        for (final grant in primary.candidates) {
+          if (cancellation.isCancelled) break;
+          if (b.failedMedia.contains(grant.mediaUri)) continue;
+          _announce(b, '代理租约');
+          b.issue.start();
+          try {
+            final factory = request.leaseFactory;
+            final issued = factory == null
+                ? await _defaultLeaseFactory(
+                    grant,
+                    transport: b.session.transport,
+                    addressPolicy: request.addressPolicy,
+                    cancellation: cancellation,
+                    resolveProxyForTesting: request.resolveProxyForTesting,
+                  )
+                : await factory(
+                    grant,
+                    transport: b.session.transport,
+                    addressPolicy: request.addressPolicy,
+                    cancellation: cancellation,
+                  );
+            final ownership = _LeaseOwnership(issued, onTransferredReleased: b.session.closeOwnedOnce);
+            if (cancellation.isCancelled) {
+              await ownership.release();
+              break;
+            }
+            _leases.add(ownership);
+            b.media = grant.mediaUri;
+            b.ownership = ownership;
+            final selected = _probeFor(b).selectRoad(match, selection);
+            b.match = selected;
+            _matches[b.candidate.key] = selected;
+            return (match: selected, binding: b, grant: grant, issued: issued, ownership: ownership);
+          } catch (error) {
+            b.failedMedia.add(grant.mediaUri);
+            code = _leaseFailureCode(error);
+            failure ??= _ResolveFailure(StreamRuleResolutionStatus.transportFailure, hint: _leaseFailureHint(error));
+          } finally {
+            b.issue.stop();
+            if (!b.issued.isCompleted) b.issued.complete();
           }
-          _leases.add(ownership);
-          b.media = grant.mediaUri;
-          b.ownership = ownership;
-          final selected = _probeFor(b).selectRoad(match, selection);
-          b.match = selected;
-          _matches[b.candidate.key] = selected;
-          return (match: selected, binding: b, grant: grant, issued: issued, ownership: ownership);
-        } catch (error) {
-          if (!force && match.rule.requiresWebview && request.webViewSniffer != null) {
-            force = true;
-            continue;
-          }
-          if (useCache) continue; // consumed already, refresh a stale direct link once
-          code = _leaseFailureCode(error);
-          failure ??= _ResolveFailure(StreamRuleResolutionStatus.transportFailure, hint: _leaseFailureHint(error));
-          break;
-        } finally {
-          b.issue.stop();
-          if (!b.issued.isCompleted) b.issued.complete();
         }
+        if (!force && match.rule.requiresWebview && request.webViewSniffer != null) {
+          force = true;
+          continue;
+        }
+        if (!useCache) break;
       }
       if (cancellation.isCancelled) throw const _ResolveFailure(StreamRuleResolutionStatus.cancelled);
     }
@@ -405,7 +423,7 @@ final class _OpenState {
     });
     try {
       final win = await _acquire(b);
-      _announce(b);
+      _announce(b, '准备播放');
       return await _handoff(candidate, win);
     } catch (_) {
       if (!control.cancelled) _report(b, false, 'resolve_error');
@@ -602,7 +620,7 @@ final class _RuleCandidate extends StreamProbeSource {
   final cancel = StreamRequestCancellation();
   final nativeTime = Stopwatch();
   final watch = Stopwatch(), sniff = Stopwatch(), issue = Stopwatch();
-  StreamOpenTaskControl? resolution;
+  StreamOpenTaskControl? directory, resolution;
   final admitted = Completer<void>(), issued = Completer<void>();
   final failedMedia = <Uri>{};
   Uri? media;
@@ -935,23 +953,33 @@ final class _ExclusiveSniffer extends StreamWebViewSniffer {
   Future<T> _run<T>(String id, Future<T> Function() start, T timeout) async {
     final stopped = _stopped = Completer<void>();
     active = id;
-    final previous = _webTail ?? Future<void>.value();
+    final previous = _webTail;
     final released = Completer<void>();
     _webTail = released.future;
+    StreamSubscription<String>? shown;
+    if (previous != null) owner._announce(source, '排队');
     final control = source.resolution;
     if (control != null) {
       control.enterNativeResolution();
-      await control.waitForSlot(previous);
-    } else {
+      if (previous != null) await control.waitForSlot(previous);
+    } else if (previous != null) {
       await previous;
     }
     try {
       if (source.cancel.isCancelled || stopped.isCompleted) return timeout;
       final remaining = _limit;
       if (remaining <= Duration.zero) return timeout;
+      final channel = inner;
+      if (channel is MethodChannelWebViewSniffer && owner._order.length == 1) {
+        shown = channel.challengeWindowShown.listen((session) {
+          if (session == id && active == id && !stopped.isCompleted) {
+            (control ?? source.directory)?.allowVerification(owner.request._interactiveBudget);
+          }
+        });
+      }
       _started = true;
       source.nativeTime.start();
-      owner._announce(source);
+      owner._announce(source, source.resolution == null ? '目录抓页' : '嗅探');
       return await Future.any([start(), stopped.future.then((_) => timeout)]).timeout(
         remaining,
         onTimeout: () async {
@@ -962,6 +990,7 @@ final class _ExclusiveSniffer extends StreamWebViewSniffer {
         },
       );
     } finally {
+      unawaited(shown?.cancel());
       source.nativeTime.stop();
       _started = false;
       active = null;
@@ -979,6 +1008,7 @@ final class _ExclusiveSniffer extends StreamWebViewSniffer {
         sessionId: r.sessionId,
         url: r.url,
         headers: r.headers,
+        excludedUrls: {...r.excludedUrls, ...source.failedMedia.map((uri) => uri.toString())},
         interactiveChallengeAllowed: r.interactiveChallengeAllowed,
         timeoutMs: _limit.inMilliseconds.clamp(1, r.timeoutMs),
       ),

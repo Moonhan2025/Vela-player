@@ -277,6 +277,7 @@ class _StreamWorkspaceState extends StreamNavigationState {
 
   @override
   void dispose() {
+    unawaited(_diagnosticSniffer.dispose());
     widget.controller?._detach(openSubject);
     widget.webViewChallengeListenable?.removeListener(
       _onWebViewChallengeChanged,
@@ -347,22 +348,19 @@ class _StreamWorkspaceState extends StreamNavigationState {
     SourcesTab.manage => StreamRepositoryTab.manage,
   };
 
+  final _diagnosticSniffer = MethodChannelWebViewSniffer();
+
   Future<void> _runRuleDiagnostic(
     StreamRuleStoredRule stored,
     StreamRuleDiagnosticInput input,
     StreamRuleDiagnosticProgress onProgress,
   ) async {
-    final sniffer = MethodChannelWebViewSniffer();
-    try {
-      await runStreamRuleDiagnostic(
-        rule: stored.compiled,
-        input: input,
-        onProgress: onProgress,
-        webViewSniffer: sniffer,
-      );
-    } finally {
-      await sniffer.dispose();
-    }
+    await runStreamRuleDiagnostic(
+      rule: stored.compiled,
+      input: input,
+      onProgress: onProgress,
+      webViewSniffer: _diagnosticSniffer,
+    );
   }
 
   Widget _buildRulesPane() {

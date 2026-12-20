@@ -14,9 +14,9 @@ using vela_webview_internal::IsBlockedWebViewHost;
 
 constexpr wchar_t kMediaScript[] =
     L"(function(){"
-    L"var out=[];"
-    L"function add(u){if(typeof u!=='string')return;u=u.trim();"
-    L"if(/^https?:\\/\\//i.test(u)&&out.indexOf(u)<0)out.push(u);}"
+    L"var out=[],iframeUrls=[];"
+    L"function add(u){if(out.length>=64||typeof u!=='string')return;u=u.trim();"
+    L"if(u.length<=4096&&/^https?:\\/\\//i.test(u)&&out.indexOf(u)<0)out.push(u);}"
     L"var videos=document.querySelectorAll('video');"
     L"for(var i=0;i<videos.length;i++){add(videos[i].currentSrc);"
     L"add(videos[i].src);"
@@ -27,9 +27,9 @@ constexpr wchar_t kMediaScript[] =
     L"var tags=document.querySelectorAll('source');"
     L"for(var k=0;k<tags.length;k++){add(tags[k].src);add(tags[k].getAttribute('src'));}"
     L"var remaining=64;function scan(doc,depth){if(depth>3||!doc||out.length>=64||remaining--<=0)return;"
-    L"var lazy=doc.querySelectorAll('video,source,[data-src]');"
+    L"var lazy=doc.querySelectorAll('video,source');"
     L"for(var j=0;j<lazy.length&&j<64;j++){var e=lazy[j];"
-    L"add(e.currentSrc);add(e.src);add(e.getAttribute('data-src'));}"
+    L"if(e.tagName==='IFRAME')continue;add(e.currentSrc);add(e.src);add(e.getAttribute('data-src'));}"
     L"var nested=doc.querySelectorAll('iframe');"
     L"for(var i=0;i<nested.length&&i<8;i++){try{scan(nested[i].contentDocument,depth+1);}catch(e){}}}"
     L"scan(document,0);"
@@ -38,7 +38,7 @@ constexpr wchar_t kMediaScript[] =
     L"var resolved='';if(src){try{resolved=new URL(src,location.href).href;}catch(e){resolved=src;}}"
     L"if(src){try{var parsed=new URL(src,location.href);"
     L"parsed.searchParams.forEach(function(v){add(v);});}catch(e){}}"
-    L"if(!/^https?:\\/\\//i.test(resolved))continue;"
+    L"if(resolved.length>4096||!/^https?:\\/\\//i.test(resolved))continue;"
     L"var cls=(typeof el.className==='string')?el.className:'';"
     L"var meta=(resolved+' '+(el.id||'')+' '+cls).toLowerCase();"
     L"var hasKey=/(player|play|video|embed|jx|parse|m3u8|dplayer|artplayer)/i.test(meta);"
@@ -48,14 +48,16 @@ constexpr wchar_t kMediaScript[] =
     L"scored.push({u:resolved,s:(hasKey?1000000:0)+Math.min(w*h,900000)});"
     L"}catch(e){}}"
     L"scored.sort(function(a,b){return b.s-a.s;});"
-    L"for(var si=0;si<scored.length;si++){add(scored[si].u);}"
-    L"try{var media=document.querySelectorAll('video [data-src],a[data-src],div[data-url]');"
+    L"for(var si=0;si<scored.length&&si<16;si++){iframeUrls.push(scored[si].u);add(scored[si].u);}"
+    L"try{var media=document.querySelectorAll('[data-src]:not(iframe),div[data-url]');"
     L"for(var d=0;d<media.length;d++){add(media[d].getAttribute('data-src'));"
     L"add(media[d].getAttribute('data-url'));}}catch(e){}"
     L"try{var res=performance.getEntriesByType('resource')||[];"
     L"for(var r=0;r<res.length;r++){var n=res[r]&&res[r].name;"
     L"if(typeof n==='string'&&/[.](m3u8|mp4|webm|flv)([?#]|$)/i.test(n))add(n);}}catch(e){}"
-    L"return out.slice(0,64);"
+    L"return {mediaUrls:out,iframeUrls:iframeUrls,playback:"
+    L"Array.from(document.querySelectorAll('video')).some(v=>!v.paused)?'play_started':"
+    L"String(window.__velaPlayback||'no_video').slice(0,32)};"
     L"})()";
 
 constexpr wchar_t kPageCaptureScript[] =
@@ -67,16 +69,29 @@ constexpr wchar_t kPageCaptureScript[] =
     L"document.body.innerText:((document.documentElement&&document.documentElement.textContent)||''));}"
     L"catch(e){t=(document.title||'');}"
     L"var r=String(document.readyState||'');"
-    L"return [h.slice(0,1048576),t.slice(0,1048576),r];"
+    L"return [h.slice(0,1048576),t.slice(0,1048576),r,location.href,String(h.length),String(t.length>1048576)];"
     L"}catch(e){return ['','',''];}})()";
+
+constexpr wchar_t kFramePlayScript[] =
+    LR"((function(){
+      const rejected = e => window.__velaPlayback =
+          e && e.name === 'NotAllowedError' ? 'activation_required' : 'play_rejected';
+      for (const video of document.querySelectorAll('video')) {
+        if (!video.paused) continue;
+        try { video.play().then(() => window.__velaPlayback='play_started', rejected); }
+        catch (error) { rejected(error); }
+      }
+    })())";
 
 constexpr wchar_t kPlayPromptScript[] =
     L"(function(){"
     L"var clicked=0;"
+    L"function rejected(e){window.__velaPlayback=e&&e.name==='NotAllowedError'?"
+    L"'activation_required':'play_rejected';}"
     L"try{var videos=document.querySelectorAll('video');"
     L"for(var v=0;v<videos.length;v++){try{if(videos[v].paused&&videos[v].play){"
-    L"var p=videos[v].play();if(p&&typeof p.catch==='function')p.catch(function(){});"
-    L"clicked++;}}catch(e){}}}catch(e){}"
+    L"var p=videos[v].play();if(p)p.then(()=>window.__velaPlayback='play_started',rejected);"
+    L"clicked++;}}catch(e){rejected(e);}}}catch(e){}"
     L"try{var nodes=document.querySelectorAll('button,[role=button],a,div,span');"
     L"var count=0;"
     L"for(var i=0;i<nodes.length&&count<4;i++){var el=nodes[i];"
@@ -251,14 +266,19 @@ inline void SkipJsonWhitespace(const std::wstring& text, size_t* cursor) {
 }
 
 inline bool ParseJsonStringArray(const std::wstring& json,
-                          std::vector<std::wstring>* out) {
-  size_t i = 0;
+                          std::vector<std::wstring>* out,
+                          size_t* cursor = nullptr) {
+  size_t i = cursor ? *cursor : 0;
+  auto done = [&]() {
+    if (cursor) *cursor = i + 1;
+    return true;
+  };
   SkipJsonWhitespace(json, &i);
   if (i >= json.size() || json[i] != L'[') return false;
   ++i;
   while (i < json.size()) {
     SkipJsonWhitespace(json, &i);
-    if (i < json.size() && json[i] == L']') return true;
+    if (i < json.size() && json[i] == L']') return done();
     std::wstring value;
     if (!ParseJsonStringAt(json, &i, &value)) return false;
     out->push_back(std::move(value));
@@ -267,10 +287,47 @@ inline bool ParseJsonStringArray(const std::wstring& json,
       ++i;
       continue;
     }
-    if (i < json.size() && json[i] == L']') return true;
+    if (i < json.size() && json[i] == L']') return done();
     return false;
   }
   return false;
+}
+
+// Read only the fixed schema emitted by kMediaScript. A URL containing
+// escaped JSON punctuation must never change which list it belongs to.
+inline bool ParseMediaResult(const std::wstring& json,
+                             std::vector<std::wstring>* media,
+                             std::vector<std::wstring>* frames,
+                             std::wstring* playback) {
+  size_t i = 0;
+  auto take = [&](wchar_t c) {
+    SkipJsonWhitespace(json, &i);
+    return i < json.size() && json[i++] == c;
+  };
+  if (!take(L'{')) return false;
+  unsigned seen = 0;
+  do {
+    SkipJsonWhitespace(json, &i);
+    std::wstring field;
+    if (!ParseJsonStringAt(json, &i, &field) || !take(L':')) return false;
+    SkipJsonWhitespace(json, &i);
+    if (field == L"mediaUrls" && !(seen & 1)) {
+      if (!ParseJsonStringArray(json, media, &i) || media->size() > 64) return false;
+      seen |= 1;
+    } else if (field == L"iframeUrls" && !(seen & 2)) {
+      if (!ParseJsonStringArray(json, frames, &i) || frames->size() > 16) return false;
+      seen |= 2;
+    } else if (field == L"playback" && !(seen & 4)) {
+      if (!ParseJsonStringAt(json, &i, playback)) return false;
+      seen |= 4;
+    } else {
+      return false;
+    }
+    SkipJsonWhitespace(json, &i);
+    if (i >= json.size() || json[i] != L',') break;
+    ++i;
+  } while (true);
+  return take(L'}') && seen == 7;
 }
 
 inline bool ParseJsonStringLiteral(const std::wstring& json, std::wstring* out) {

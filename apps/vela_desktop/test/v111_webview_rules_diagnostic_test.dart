@@ -1,0 +1,235 @@
+import 'package:vela_desktop/src/media/remote/auth/stream_transport.dart';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:vela_core/vela_core.dart';
+import 'package:vela_desktop/src/app/stream_open_budget.dart';
+import 'package:vela_desktop/src/app/stream_play_request.dart';
+import 'package:vela_desktop/src/media/remote/auth/safe_redirect_guard.dart';
+import 'package:vela_desktop/src/media/stream_rule_adapter.dart';
+import 'package:vela_desktop/src/media/stream_rule_resolution.dart';
+import 'package:vela_desktop/src/media/webview_media_sniffer.dart';
+import 'package:vela_desktop/src/ui/workspace/stream_rule_diagnostic.dart';
+
+import 'stream_startup_speedup_s1_test.dart'
+    show Client, Scenario, Sniffer, rule;
+
+class _RecordingSniffer extends Sniffer {
+  final requests = <WebViewSniffRequest>[];
+  final pages = <WebViewPageRequest>[];
+  @override
+  Future<WebViewPageResult> capturePage(WebViewPageRequest request) async {
+    pages.add(request);
+    return WebViewPageResult.page(
+      finalUrl: request.url,
+      text: '',
+      statusCode: 203,
+      html:
+          '<li><span>Example</span><a href="/work">x</a></li>'
+          '<li><span></span></li><li><span>Bad</span></li>'
+          '<li><span>Blocked</span><a href="file:///bad">x</a></li>',
+    );
+  }
+
+  @override
+  Future<WebViewSniffResult> sniff(WebViewSniffRequest request) async {
+    requests.add(request);
+    if (requests.length > 1) {
+      return const WebViewSniffResult.found(
+        mediaUrl: 'https://fixture.test/third.mp4',
+        mediaKind: StreamMediaKind.mp4,
+      );
+    }
+    return const WebViewSniffResult.found(
+      mediaUrl: 'https://fixture.test/first.mp4',
+      mediaKind: StreamMediaKind.mp4,
+      alternatives: [
+        WebViewSniffResult.found(
+          mediaUrl: 'https://fixture.test/second.mp4',
+          mediaKind: StreamMediaKind.mp4,
+        ),
+      ],
+    );
+  }
+}
+
+class _BlockedSearch extends Client {
+  @override
+  Future<StreamRuleHttpResult> send(
+    StreamRuleTransportRequest request, {
+    required StreamRequestCancellation cancellation,
+  }) async {
+    if (request.uri.path == '/search') {
+      requests.add(request.uri);
+      return const StreamRuleHttpResult.failure(
+        StreamFetchStatus.httpError,
+        statusCode: 403,
+      );
+    }
+    return super.send(request, cancellation: cancellation);
+  }
+}
+
+void main() {
+  for (final episode in [1, 9]) {
+    test(
+      'diagnostic preserves HTTP history, reuses exact chapter or stops for episode $episode',
+      () async {
+        final client = _BlockedSearch()..page = (_) => '<html></html>';
+        final web = _RecordingSniffer();
+        final steps = <StreamRuleDiagnosticStep>[];
+        await runStreamRuleDiagnostic(
+          rule: rule('fixture'),
+          input: StreamRuleDiagnosticInput(
+            title: 'Example',
+            season: 1,
+            episode: episode,
+          ),
+          onProgress: steps.add,
+          webViewSniffer: web,
+          httpClient: client,
+        );
+        expect(steps.first.detail, contains('403'));
+        expect(steps.first.detail, contains('203'));
+        expect(steps.first.detail, contains('列表节点 4'));
+        expect(steps.first.detail, contains('缺名称 1'));
+        expect(steps.first.detail, contains('缺链接 1'));
+        expect(steps.first.detail, contains('安全校验丢弃 1'));
+        expect(web.pages.single.headers['User-Agent'], 'VelaFixture/1.0');
+        expect(client.requests.map((e) => e.path), [
+          '/search',
+          '/work',
+          if (episode == 1) '/play/1',
+        ]);
+        expect(web.requests, isEmpty);
+        if (episode == 9) expect(steps[3].detail, contains('跳过'));
+      },
+    );
+  }
+  test('automatic WebView budget is bounded and manual budget survives', () {
+    final source = rule('demo', web: true);
+    final sample = Scenario().request([source]);
+    StreamOpenBudgetConfig config(String? manual) => StreamPlayRequest(
+      rules: [source],
+      work: sample.work,
+      episode: sample.episode,
+      lifecycle: sample.lifecycle,
+      open: sample.open,
+      manualRuleId: manual,
+      budgetConfig: const StreamOpenBudgetConfig(
+        queryTimeout: Duration(seconds: 105),
+        resolveTimeout: Duration(seconds: 105),
+        totalTimeout: Duration(seconds: 120),
+      ),
+    ).budgetConfig;
+    expect(config(null).resolveTimeout.inSeconds, 10);
+    expect(config(null).queryTimeout.inSeconds, 12);
+    expect(config(null).totalTimeout.inSeconds, 30);
+    expect(config(source.document.id).totalTimeout.inSeconds, 120);
+  });
+  test('resuming a native lock wait only grants unspent time', () async {
+    final item = SourceItemRef(
+      endpointId: 'fixture',
+      providerItemId: 'work',
+      kind: MediaSourceKind.localFile,
+      locator: 'fixture.mkv',
+      seriesCanonicalId: 'series',
+      episodeKey: 'ep',
+    );
+    final result = await openStreamWithBudget(
+      lifecycle: StreamOpenLifecycle(),
+      intent: StreamOpenIntent(
+        episode: LogicalEpisodeKey('series', 'ep'),
+        candidates: [item],
+        selection: SourceSelectionPolicy(
+          identity: IdentityResolutionEngine(const <IdentityOverride>[]),
+        ),
+      ),
+      config: const StreamOpenBudgetConfig(
+        resolveTimeout: Duration(milliseconds: 300),
+      ),
+      callbacks: StreamOpenCallbacks(
+        probe: (_, _) async => const StreamProbeResult.matched(),
+        resolve: (candidate, control) async {
+          await Future<void>.delayed(const Duration(milliseconds: 190));
+          await control.waitForSlot(
+            Future<void>.delayed(const Duration(milliseconds: 150)),
+          );
+          await Future<void>.delayed(const Duration(milliseconds: 190));
+          return StreamResolvedRequest(sourceKey: candidate.key);
+        },
+        open: (_, _, _) async => const StreamOpenAttemptResult.opened(),
+      ),
+    );
+    expect(
+      result.shardFailures,
+      contains(StreamOpenShardFailure.resolveTimeout),
+    );
+  });
+
+  test('home referer is context, encoded credential echoes are rejected', () {
+    final uri = Uri.parse('https://fixture.test/search');
+    expect(
+      SafeRedirectGuard.accepts(uri, {'Referer': 'https://fixture.test/'}),
+      isTrue,
+    );
+    for (final header in ['Authorization', 'X-Api-Key', 'X-Token', 'Cookie']) {
+      final secret = switch (header) {
+        'Authorization' => 'Bearer private-data',
+        'Cookie' => 'sid=private-data',
+        _ => 'private-data',
+      };
+      expect(
+        SafeRedirectGuard.accepts(uri.replace(query: 'q=private%252Ddata'), {
+          header: secret,
+        }),
+        isFalse,
+      );
+    }
+  });
+
+  test(
+    'use validated alternatives before a new sniff, exclude every failed URL',
+    () async {
+      final web = _RecordingSniffer();
+      final s = Scenario()..sniffer = web;
+      s.client.page = (_) => '<html></html>';
+      s.wait = (uri) async {
+        if (uri.path != '/third.mp4') throw StateError('rejected');
+      };
+      final result = await openStreamPlayRequest(
+        s.request([rule('demo', web: true)]),
+      );
+      expect(result.opened, isTrue);
+      expect(s.grants.map((e) => e.path), [
+        '/first.mp4',
+        '/second.mp4',
+        '/third.mp4',
+      ]);
+      expect(web.requests, hasLength(2));
+      expect(
+        web.requests.last.excludedUrls,
+        s.grants.take(2).map((e) => e.toString()).toSet(),
+      );
+      await s.handoffs.single.release();
+    },
+  );
+
+  test('static and inline candidates share one grant', () async {
+    final web = _RecordingSniffer();
+    final s = Scenario()..sniffer = web;
+    s.client.page = (_) =>
+        '<video src="/first.mp4"></video>'
+        '<script>var player_aaaa={"url":"https://fixture.test/second.mp4"};</script>';
+    s.wait = (uri) async {
+      if (uri.path == '/first.mp4') throw StateError('rejected');
+    };
+    expect(
+      (await openStreamPlayRequest(s.request([rule('demo', web: true)])))
+          .opened,
+      isTrue,
+    );
+    expect(s.grants.map((e) => e.path), ['/first.mp4', '/second.mp4']);
+    expect(web.requests, isEmpty);
+    await s.handoffs.single.release();
+  });
+}

@@ -76,6 +76,7 @@ mixin K1Compilation on RuleCompilation {
         method: method,
         headers: Map.unmodifiable(headers),
         bodyTemplate: null,
+        formBody: usePost,
         fieldSelectors: Map.unmodifiable(<String, String>{
           'name': nameRaw,
           'url': resultRaw,
@@ -293,6 +294,11 @@ mixin K1Compilation on RuleCompilation {
       return null;
     }
     final request = castMap(requestRaw);
+    headers = {...headers};
+    if (!mergeHeaders(headers, config['headers']) ||
+        !mergeHeaders(headers, request['headers'])) {
+      return null;
+    }
     final url = firstString(
       <Map<String, Object?>?>[request],
       const <String>['url'],
@@ -522,6 +528,14 @@ mixin K1Compilation on RuleCompilation {
       return null;
     }
     final episodePage = castMap(episodePageRaw);
+    headers = {...headers};
+    final chapterRequest = config['request'];
+    if (!mergeHeaders(headers, config['headers']) ||
+        (chapterRequest is Map &&
+            !mergeHeaders(headers, chapterRequest['headers'])) ||
+        !mergeHeaders(headers, episodePage['headers'])) {
+      return null;
+    }
     final url = firstString(
       <Map<String, Object?>?>[episodePage],
       const <String>['url'],

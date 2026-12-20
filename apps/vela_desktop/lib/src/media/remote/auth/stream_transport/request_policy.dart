@@ -246,7 +246,8 @@ final class RequestPolicy {
     }
     final host = uri.host.toLowerCase();
     if (publicMediaOnly) {
-      if (!_isValidHostName(host)) {
+      if (!_isValidHostName(host) ||
+          !SafeRedirectGuard.accepts(uri, headers, allowSensitiveQuery: true)) {
         throw const TransportFailure(StreamFetchStatus.invalidRequest);
       }
       final literal = InternetAddress.tryParse(host);

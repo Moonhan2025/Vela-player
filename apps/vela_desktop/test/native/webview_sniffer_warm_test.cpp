@@ -9,6 +9,7 @@
 #undef private
 #include "../../windows/runner/webview_sniffer_internal.h"
 #include <cstdio>
+#include <shlwapi.h>
 
 using Host = WebViewSnifferHost::Impl;
 using namespace vela_sniffer;
@@ -18,7 +19,13 @@ std::filesystem::path ResolveVelaDataDir() {
          (L"vela-warm-test-" + std::to_wstring(GetCurrentProcessId()));
 }
 void PlanBLog(const wchar_t*, ...) {}
-std::string Utf8FromUtf16(const wchar_t*) { return {}; }
+std::string Utf8FromUtf16(const wchar_t* input) {
+  const int bytes = WideCharToMultiByte(CP_UTF8, 0, input, -1, nullptr, 0, nullptr, nullptr);
+  std::string result(bytes, 0);
+  WideCharToMultiByte(CP_UTF8, 0, input, -1, result.data(), bytes, nullptr, nullptr);
+  if (bytes) result.pop_back();
+  return result;
+}
 
 void Check(bool ok, const char* message) {
   printf("%s %s\n", ok ? "PASS" : "FAIL", message);
@@ -39,6 +46,17 @@ bool Pump(F condition, ULONGLONG wait_ms = 12000) {
   }
   return condition();
 }
+
+using Value = flutter::EncodableValue;
+struct CaptureResult : flutter::MethodResult<Value> {
+  explicit CaptureResult(flutter::EncodableMap& data) : output(data) {}
+  flutter::EncodableMap& output;
+  void SuccessInternal(const Value* value) override {
+    if (value) output = std::get<flutter::EncodableMap>(*value);
+  }
+  void ErrorInternal(const std::string&, const std::string&, const Value*) override {}
+  void NotImplementedInternal() override {}
+};
 
 int main() {
   Check(SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED)), "STA");
@@ -82,11 +100,23 @@ int main() {
     script->page_capture = true;
     host.OnScriptResult(std::move(script));
     Check(second->page_script_in_flight, "late script ignored");
-    // NavigateToString has no HTTP document request to arm the poller.
-    second->document_uri = L"about:blank";
-    host.EnsurePollTimer(second);
-    Check(SUCCEEDED(second->webview->NavigateToString(
-        LR"(<html><body><script>
+    // Intercept the fixture before any network access, exercising actual
+    // WebView2 HTTP navigation ids and response status.
+    EventRegistrationToken fixture{};
+    auto intercept = Microsoft::WRL::Callback<ICoreWebView2WebResourceRequestedEventHandler>(
+        [&host](ICoreWebView2*, ICoreWebView2WebResourceRequestedEventArgs* event) -> HRESULT {
+        Microsoft::WRL::ComPtr<ICoreWebView2WebResourceRequest> request;
+        event->get_Request(&request);
+        LPWSTR raw = nullptr;
+        request->get_Uri(&raw);
+        const std::wstring uri(raw);
+        CoTaskMemFree(raw);
+        std::string html = R"(<html><body><iframe src="https://child.test/player"></iframe><script>
+        for (let i=0; i<90; ++i) {
+          const lazy=document.createElement('div');
+          lazy.dataset.src='https://fixture.test/not-frame/'+i;
+          document.body.appendChild(lazy);
+        }
         var doc = document;
         for (let depth = 0; depth < 3; depth++) {
           const frame = doc.createElement('iframe');
@@ -98,10 +128,55 @@ int main() {
           video.dataset.src = 'https://fixture.test/delayed.mp4';
           doc.body.appendChild(video);
         }, 500);
-        </script></body></html>)")), "offline iframe page");
-    Check(Pump([&] { return !second->candidates.empty(); }, 5000) &&
+        </script></body></html>)";
+        if (uri == L"https://child.test/player") {
+          html = R"(<video></video><script>
+            document.querySelector('video').play=()=>Promise.reject({name:'NotAllowedError'});
+          </script>)";
+        } else if (uri == L"https://fixture.test/capture") {
+          html = R"(<html><body><script>
+            setTimeout(()=>document.body.append('rendered'+'-late'),650);
+          </script></body></html>)";
+        }
+        Microsoft::WRL::ComPtr<IStream> stream;
+        stream.Attach(SHCreateMemStream(reinterpret_cast<const BYTE*>(html.data()), static_cast<UINT>(html.size())));
+        Microsoft::WRL::ComPtr<ICoreWebView2WebResourceResponse> response;
+        host.shared_environment->CreateWebResourceResponse(stream.Get(), 203,
+            L"Non-Authoritative Information", L"Content-Type: text/html", &response);
+        return event->put_Response(response.Get());
+    });
+    Check(SUCCEEDED(second->webview->add_WebResourceRequested(intercept.Get(), &fixture)),
+          "install offline fixture");
+    Check(SUCCEEDED(second->webview->Navigate(L"https://fixture.test/")), "offline iframe page");
+    const bool observed = Pump([&] { return !second->candidates.empty(); }, 5000);
+    if (!observed) printf("epoch %llu polls %d loaded %d frames %d active %d\n",
+        second->epoch, second->poll_ticks, second->document_loaded, second->frames_created,
+        second->media_script_in_flight);
+    Check(observed &&
           second->candidates.front().url == L"https://fixture.test/delayed.mp4",
           "delayed control in three nested frames");
+    Check(second->document_status == 203 && second->frames_created >= 1 &&
+          second->fallback_iframe_url == L"https://child.test/player",
+          "real status and no lazy URL follow");
+    Check(Pump([&] { return second->playback == "activation_required"; }, 2200) &&
+          second->follow_attempts == 0, "child playback rejection, no follow during candidate grace");
+    second->webview->remove_WebResourceRequested(fixture);
+    host.CancelPendingMedia(second);
+    second->candidates.clear();
+    auto stale = std::make_unique<ScriptPayload>();
+    stale->session_id = second->id;
+    stale->epoch = second->epoch - 1;
+    second->page_script_in_flight = true;
+    stale->page_capture = true;
+    host.OnScriptResult(std::move(stale));
+    Check(second->page_script_in_flight, "old document ignored");
+    second->page_script_in_flight = false;
+    const std::wstring retry = L"https://fixture.test/retry.mp4";
+    second->transient_failures.insert(retry);
+    host.Offer(second, {retry, {L"mp4"}, 10, 0, {}, {}, {}, {}});
+    Check(second->candidates.empty(), "DOM cannot revive failed response");
+    host.Offer(second, {retry, {L"mp4"}, 80, 200, {}, {}, {}, {}});
+    Check(second->candidates.size() == 1, "confirmed retry after temporary failure");
     host.CancelPendingMedia(second);
     second->candidates.clear();
     const auto limit = second->hard_deadline;
@@ -131,7 +206,18 @@ int main() {
               GetTickCount64() - now >= 59900, "60 second idle retirement");
     auto* last = start();
     const auto last_hwnd = last->hwnd;
-    host.CleanupSession(last->id);
+    flutter::EncodableMap captured;
+    last->capture_html = true;
+    last->pending_result = std::make_unique<CaptureResult>(captured);
+    Check(SUCCEEDED(last->webview->add_WebResourceRequested(intercept.Get(), &fixture)),
+          "install capture fixture");
+    Check(SUCCEEDED(last->webview->Navigate(L"https://fixture.test/capture")),
+          "start delayed capture");
+    Check(Pump([&] { return !captured.empty(); }, 6000) &&
+          std::get<int>(captured.at(Value("httpStatusCode"))) == 203 &&
+          std::get<std::string>(captured.at(Value("html"))).find("rendered-late") != std::string::npos,
+          "capture waits for dynamic DOM and keeps real status");
+    if (host.blank_view) host.blank_view->remove_WebResourceRequested(fixture);
     host.Shutdown();
     Check(!IsWindow(last_hwnd), "shutdown retires warm host");
   }

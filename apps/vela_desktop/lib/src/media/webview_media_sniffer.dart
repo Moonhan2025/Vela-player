@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
+import '../quality/network_settings.dart';
 import 'remote/auth/stream_transport.dart';
 import 'stream_rule_adapter.dart';
 
@@ -139,6 +140,26 @@ Map<String, String> safeWebViewResponseHeaders(Object? raw) {
   return Map<String, String>.unmodifiable(sanitized);
 }
 
+Map<String, String> _proxyArguments() {
+  final settings = VelaNetworkSettingsStore.instance.value;
+  final custom = settings.proxyMode == VelaProxyMode.custom;
+  final uri = custom ? Uri.tryParse(settings.customProxyUrl.trim()) : null;
+  return {
+    'proxyMode': settings.proxyMode.name,
+    if (custom)
+      'proxyUrl':
+          uri != null &&
+              const {'http', 'https'}.contains(uri.scheme) &&
+              uri.host.isNotEmpty &&
+              uri.userInfo.isEmpty &&
+              !uri.hasQuery &&
+              !uri.hasFragment &&
+              (uri.path.isEmpty || uri.path == '/')
+          ? uri.origin
+          : '',
+  };
+}
+
 @immutable
 final class WebViewSniffRequest {
   const WebViewSniffRequest({
@@ -160,6 +181,7 @@ final class WebViewSniffRequest {
   Map<String, Object?> toChannelArguments() => <String, Object?>{
     'sessionId': sessionId,
     'url': url.toString(),
+    ..._proxyArguments(),
     'headers': sanitizeWebViewSniffHeaders(headers),
     'excludedUrls': excludedUrls.take(32).toList(),
     'initialTimeoutMs': (timeoutMs * 3 ~/ 4).clamp(10, 18000),
@@ -176,6 +198,7 @@ final class WebViewSniffResult {
     this.headers = const <String, String>{},
     this.alternatives = const [],
     this.iframeDepth,
+    this.diagnostics = const {},
   }) : status = 'found',
        errorCode = null,
        errorMessage = null;
@@ -184,6 +207,7 @@ final class WebViewSniffResult {
     required this.errorCode,
     String? message,
     this.iframeDepth,
+    this.diagnostics = const {},
   }) : alternatives = const [],
        status = 'error',
        mediaUrl = null,
@@ -199,6 +223,7 @@ final class WebViewSniffResult {
   final String? errorCode;
   final String? errorMessage;
   final int? iframeDepth;
+  final Map<String, Object> diagnostics;
 
   bool get found => status == 'found' && mediaUrl != null && mediaKind != null;
 
@@ -234,6 +259,7 @@ final class WebViewPageRequest {
   Map<String, Object?> toChannelArguments() => <String, Object?>{
     'sessionId': sessionId,
     'url': url.toString(),
+    ..._proxyArguments(),
     'headers': sanitizeWebViewSniffHeaders(headers),
     'timeoutMs': timeoutMs,
     'interactiveChallengeAllowed': interactiveChallengeAllowed,
@@ -248,24 +274,33 @@ final class WebViewPageResult {
     required this.html,
     required this.text,
     this.finalUrl,
-    this.statusCode = 200,
+    this.statusCode = 0,
+    this.truncated = false,
+    this.htmlLength,
   }) : status = 'page',
        errorCode = null,
        errorMessage = null;
 
-  const WebViewPageResult.error({required this.errorCode, String? message})
-    : status = 'error',
-      html = null,
-      text = null,
-      finalUrl = null,
-      statusCode = 0,
-      errorMessage = message;
+  const WebViewPageResult.error({
+    required this.errorCode,
+    String? message,
+    this.statusCode = 0,
+    this.truncated = false,
+    this.htmlLength,
+  }) : status = 'error',
+       html = null,
+       text = null,
+       finalUrl = null,
+       errorMessage = message;
 
   final String status;
   final String? html;
   final String? text;
   final Uri? finalUrl;
   final int statusCode;
+  int? get httpStatusCode => statusCode == 0 ? null : statusCode;
+  final bool truncated;
+  final int? htmlLength;
   final String? errorCode;
   final String? errorMessage;
 
@@ -320,7 +355,11 @@ final class MethodChannelWebViewSniffer extends StreamWebViewSniffer {
       StreamController<WebViewChallengeEvent>.broadcast();
   final StreamController<String> _challengeClosedController =
       StreamController<String>.broadcast();
-  bool _handlerInstalled = false;
+  static final _routes =
+      <(BinaryMessenger, String), Map<String, MethodChannelWebViewSniffer>>{};
+  (BinaryMessenger, String)? _key;
+  final _windowShown = StreamController<String>.broadcast();
+  Stream<String> get challengeWindowShown => _windowShown.stream;
   bool _disposed = false;
   Future<void>? _disposeFuture;
 
@@ -328,20 +367,46 @@ final class MethodChannelWebViewSniffer extends StreamWebViewSniffer {
 
   Future<void> _dispose() async {
     _disposed = true;
-    _handlerInstalled = false;
-    try {
+    final routes = _routes[_key];
+    routes?.removeWhere((_, owner) => identical(owner, this));
+    if (routes != null && routes.isEmpty) {
+      _routes.remove(_key);
       _channel.setMethodCallHandler(null);
-    } catch (_) {}
+    }
     await Future.wait<void>(<Future<void>>[
+      _windowShown.close(),
       _challengeController.close(),
       _challengeClosedController.close(),
     ]);
   }
 
-  void _ensureHandler() {
-    if (_handlerInstalled || _disposed) return;
-    _handlerInstalled = true;
-    _channel.setMethodCallHandler(_handlePlatformCall);
+  Future<Object?> _invoke(
+    String id,
+    String method,
+    Map<String, Object?> args,
+  ) async {
+    if (_disposed) return const {'errorCode': 'cancelled'};
+    final key = _key ??= (_channel.binaryMessenger, _channel.name);
+    final routes = _routes.putIfAbsent(key, () {
+      final owners = <String, MethodChannelWebViewSniffer>{};
+      _channel.setMethodCallHandler((call) async {
+        final args = call.arguments;
+        if (args is! Map) return null;
+        return owners[args['sessionId']]?._handlePlatformCall(call);
+      });
+      return owners;
+    });
+    if (routes.containsKey(id)) return const {'errorCode': 'busy'};
+    routes[id] = this;
+    try {
+      return await _channel.invokeMethod<Object?>(method, args);
+    } finally {
+      if (identical(routes[id], this)) routes.remove(id);
+      if (routes.isEmpty && identical(_routes[key], routes)) {
+        _routes.remove(key);
+        _channel.setMethodCallHandler(null);
+      }
+    }
   }
 
   Future<Object?> _handlePlatformCall(MethodCall call) async {
@@ -364,13 +429,11 @@ final class MethodChannelWebViewSniffer extends StreamWebViewSniffer {
 
   @override
   Stream<WebViewChallengeEvent> get challengeRequired {
-    _ensureHandler();
     return _challengeController.stream;
   }
 
   @override
   Stream<String> get challengeWindowClosed {
-    _ensureHandler();
     return _challengeClosedController.stream;
   }
 
@@ -406,7 +469,8 @@ final class MethodChannelWebViewSniffer extends StreamWebViewSniffer {
       return const WebViewSniffResult.error(errorCode: 'invalid_url');
     }
     try {
-      final raw = await _channel.invokeMethod<Object?>(
+      final raw = await _invoke(
+        request.sessionId,
         'sniffMediaPage',
         request.toChannelArguments(),
       );
@@ -433,6 +497,24 @@ final class MethodChannelWebViewSniffer extends StreamWebViewSniffer {
       return const WebViewSniffResult.error(errorCode: 'invalid_response');
     }
     final status = raw['status']?.toString();
+    final diagnostics = Map<String, Object>.unmodifiable({
+      for (final key in [
+        'iframeDiscovered',
+        'framesCreated',
+        'followAttempted',
+        'navigationCommitted',
+        'candidateCount',
+        'httpStatusCode',
+      ])
+        if (raw[key] is int) key: raw[key] as int,
+      if (const {
+        'no_video',
+        'play_started',
+        'play_rejected',
+        'activation_required',
+      }.contains(raw['playback']))
+        'playback': raw['playback'] as String,
+    });
     if (status == 'found') {
       final seen = {...excluded};
       final valid = <WebViewSniffResult>[];
@@ -471,6 +553,7 @@ final class MethodChannelWebViewSniffer extends StreamWebViewSniffer {
         mediaKind: first.mediaKind,
         headers: first.headers,
         alternatives: List.unmodifiable(valid.skip(1)),
+        diagnostics: diagnostics,
         iframeDepth: raw['iframeDepth'] as int?,
       );
     }
@@ -485,6 +568,7 @@ final class MethodChannelWebViewSniffer extends StreamWebViewSniffer {
     return WebViewSniffResult.error(
       errorCode: resolvedCode,
 
+      diagnostics: diagnostics,
       iframeDepth: iframeDepth,
     );
   }
@@ -502,7 +586,8 @@ final class MethodChannelWebViewSniffer extends StreamWebViewSniffer {
       return const WebViewPageResult.error(errorCode: 'invalid_url');
     }
     try {
-      final raw = await _channel.invokeMethod<Object?>(
+      final raw = await _invoke(
+        request.sessionId,
         'capturePage',
         request.toChannelArguments(),
       );
@@ -542,22 +627,33 @@ final class MethodChannelWebViewSniffer extends StreamWebViewSniffer {
               parsedFinal.userInfo.isEmpty
           ? parsedFinal
           : null;
-      final codeRaw = raw['statusCode'];
+      if (finalRaw.isNotEmpty &&
+          (safeFinal == null || _isBlockedWebViewHost(safeFinal.host))) {
+        return const WebViewPageResult.error(errorCode: 'invalid_page_url');
+      }
+      final codeRaw = raw['httpStatusCode'] ?? raw['statusCode'];
       final statusCode = codeRaw is int
           ? codeRaw
-          : int.tryParse(codeRaw?.toString() ?? '') ?? 200;
+          : int.tryParse(codeRaw?.toString() ?? '') ?? 0;
       return WebViewPageResult.page(
         html: html,
         text: text,
         finalUrl: safeFinal,
         statusCode: statusCode,
+        truncated: raw['truncated'] == true,
+        htmlLength: raw['htmlLength'] as int?,
       );
     }
     final code = raw['errorCode']?.toString().trim();
     final webError = raw['web_error'];
     final httpStatus = raw['http_status'];
     final resolvedCode = _formatPlatformErrorCode(code, webError, httpStatus);
-    return WebViewPageResult.error(errorCode: resolvedCode);
+    return WebViewPageResult.error(
+      errorCode: resolvedCode,
+      statusCode: (raw['httpStatusCode'] ?? httpStatus) as int? ?? 0,
+      truncated: raw['truncated'] == true,
+      htmlLength: raw['htmlLength'] as int?,
+    );
   }
 
   static String _formatPlatformErrorCode(
@@ -588,6 +684,7 @@ final class MethodChannelWebViewSniffer extends StreamWebViewSniffer {
         'showChallengeWindow',
         <String, Object?>{'sessionId': sessionId},
       );
+      if (shown == true && !_disposed) _windowShown.add(sessionId);
       return shown == true;
     } on MissingPluginException {
       return false;

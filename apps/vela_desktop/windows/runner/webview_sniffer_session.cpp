@@ -3,17 +3,7 @@
 
 namespace vela_sniffer {
 
-std::wstring UrlHost(const std::wstring& url) {
-  std::wstring host;
-  if (!ParseHttpsHost(url, &host)) return {};
-  return host;
-}
-
-bool SameOrigin(const std::wstring& left, const std::wstring& right) {
-  const std::wstring a = UrlHost(left);
-  const std::wstring b = UrlHost(right);
-  return !a.empty() && a == b;
-}
+using vela_webview_internal::SameOrigin;
 
 bool IsSafeHeaderValue(const std::wstring& value) {
   if (value.empty() || value.size() > 512) return false;
@@ -161,6 +151,16 @@ void WebViewSnifferHost::Impl::RequestCompletion(
     Session* session,
     flutter::EncodableMap result) {
   if (session == nullptr || session->completing) return;
+  using Value = flutter::EncodableValue;
+  result[Value("iframeDiscovered")] = Value(static_cast<int>(session->discovered.size()));
+  result[Value("framesCreated")] = Value(session->frames_created);
+  result[Value("followAttempted")] = Value(session->follow_attempts);
+  result[Value("navigationCommitted")] = Value(session->iframe_follow_count);
+  result[Value("playback")] = Value(session->playback);
+  result[Value("candidateCount")] = Value(static_cast<int>(session->candidates.size()));
+  result[Value("httpStatusCode")] = Value(session->document_status);
+  result[Value("truncated")] = Value(session->truncated);
+  result[Value("htmlLength")] = Value(session->html_length);
   session->completing = true;
   KillTimers(session);
   if (session->webview) session->webview->Stop();
@@ -196,6 +196,8 @@ void WebViewSnifferHost::Impl::Offer(Session* session, Session::Candidate item) 
       !IsSupportedMediaMatch(item.match) ||
       vela_webview_internal::IsUnsupportedMedia(item.url, L"") ||
       (item.status && item.status != 200 && item.status != 206)) return;
+  if (!item.status && session->transient_failures.count(item.url)) return;
+  if (item.status) session->transient_failures.erase(item.url);
   auto& pool = session->candidates;
   const auto old = std::find_if(pool.begin(), pool.end(),
       [&](const auto& other) { return other.url == item.url; });
@@ -303,32 +305,14 @@ void WebViewSnifferHost::Impl::OnWebResourceRequested(
     }
   }
 
-  if (context == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT) {
-    const bool had_document = !session->document_uri.empty();
-    const bool is_main_or_followed =
-        !had_document || uri == session->document_uri ||
-        uri == session->target_url ||
-        session->visited_iframe_urls.count(uri) > 0;
-    if (is_main_or_followed) {
-      if (session->document_uri != uri) {
-        session->document_uri = uri;
-        session->last_page_url = uri;
-        session->document_status = 0;
-        session->document_loaded = false;
-        session->challenge_required_emitted = false;
-        session->page_has_video = false;
-        session->capture_stable_url.clear();
-        session->capture_stable_ticks = 0;
-        session->poll_ticks = 0;
-        session->http_block_poll_ticks = 0;
-        session->play_prompt_attempted = false;
-      }
-    }
-    EnsurePollTimer(session);
+  if (!session->capture_html &&
+      (context == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA ||
+       IsLikelyMediaSegmentPath(uri)) && session->active_media.size() < 128) {
+    session->active_media.insert(uri);
   }
 
   if (context == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT) {
-    if (!session->referer.empty()) {
+    if (uri == session->target_url && !session->referer.empty()) {
       ComPtr<ICoreWebView2HttpRequestHeaders> headers;
       if (SUCCEEDED(request->get_Headers(&headers)) && headers) {
         LPWSTR existing_referer = nullptr;
@@ -389,13 +373,10 @@ void WebViewSnifferHost::Impl::OnWebResourceResponseReceived(
     }
   }
 
-  if (session->document_uri == uri || session->last_page_url == uri) {
-    session->document_status = status;
-    if (status == 403 || status == 503) {
-      EnsurePollTimer(session);
-    } else {
-      session->http_block_poll_ticks = 0;
-    }
+  auto active = session->active_media.find(uri);
+  if (active != session->active_media.end()) {
+    session->active_media.erase(active);
+    session->quiet_after = GetTickCount64() + 1500;
   }
   if (session->capture_html) return;
   if ((status != 200 && status != 206) ||
@@ -405,8 +386,10 @@ void WebViewSnifferHost::Impl::OnWebResourceResponseReceived(
     pool.erase(std::remove_if(pool.begin(), pool.end(),
         [&](const auto& item) { return item.url == uri; }), pool.end());
     if (pool.empty()) CancelPendingMedia(session);
-    if (session->excluded.size() < 256 && ClassifyMediaUrl(uri, L"")) {
-      session->excluded.insert(uri);
+    // Suppress stale DOM hints, but never blacklist a later confirmed
+    // success. Unsupported formats and caller exclusions remain hard vetoes.
+    if (session->transient_failures.size() < 256 && ClassifyMediaUrl(uri, L"")) {
+      session->transient_failures.insert(uri);
     }
     return;
   }
@@ -463,7 +446,13 @@ void WebViewSnifferHost::Impl::OnNavigationCompleted(
   if (session == nullptr || session->completing || session->media_found) {
     return;
   }
-  if (session->document_uri.empty()) return;
+  UINT64 id = 0;
+  if (FAILED(args->get_NavigationId(&id)) || id != session->navigation_id ||
+      session->document_uri.empty()) return;
+  ComPtr<ICoreWebView2NavigationCompletedEventArgs2> extended;
+  if (SUCCEEDED(args->QueryInterface(IID_PPV_ARGS(&extended)))) {
+    extended->get_HttpStatusCode(&session->document_status);
+  }
   BOOL success = FALSE;
   args->get_IsSuccess(&success);
   if (!success) {
@@ -491,6 +480,11 @@ void WebViewSnifferHost::Impl::OnNavigationCompleted(
         flutter::EncodableValue(session->document_status);
     RequestCompletion(session, std::move(error));
     return;
+  }
+  if (id && session->follow_id == id) {
+    ++session->iframe_follow_count;
+    session->follow_id = 0;
+    NoteProgress(session);
   }
   session->document_loaded = true;
   if (session->capture_html) {
@@ -527,30 +521,10 @@ void WebViewSnifferHost::Impl::RunPageScripts(Session* session) {
     if (!session->challenge_required_emitted) {
       RunChallengeScript(session);
     }
-    RunPageCaptureScript(session);
+    if (session->document_loaded) RunPageCaptureScript(session);
     return;
   }
   session->poll_ticks += 1;
-  if (session->iframe_follow_count < kMaxIframeFollowDepth &&
-      !session->fallback_iframe_url.empty() &&
-      session->poll_ticks >= kIframeFollowPollTicksThreshold) {
-    const std::wstring url = session->fallback_iframe_url;
-    session->fallback_iframe_url.clear();
-    if (session->visited_iframe_urls.count(url) == 0) {
-      session->visited_iframe_urls.insert(url);
-      session->iframe_follow_count += 1;
-      NoteProgress(session);
-      session->document_loaded = false;
-      session->poll_ticks = 0;
-      session->http_block_poll_ticks = 0;
-      session->play_prompt_attempted = false;
-      PlanBLog(L"webview sniffer follow iframe session=%s depth=%d",
-               Utf8ToWide(session->id).c_str(),
-               session->iframe_follow_count);
-      session->webview->Navigate(url.c_str());
-      return;
-    }
-  }
   RunMediaScript(session);
   if (!session->play_prompt_attempted && session->poll_ticks >= 4 &&
       !session->play_prompt_in_flight) {
@@ -570,8 +544,9 @@ void WebViewSnifferHost::Impl::RunPlayPromptScript(Session* session) {
   const std::string session_id = session->id;
   auto handler = Microsoft::WRL::Callback<
       ICoreWebView2ExecuteScriptCompletedHandler>(
-      [post, session_id](HRESULT error, LPCWSTR result) -> HRESULT {
+      [post, session_id, epoch = session->epoch](HRESULT error, LPCWSTR result) -> HRESULT {
         auto* payload = new ScriptPayload();
+        payload->epoch = epoch;
         payload->session_id = session_id;
         payload->play_prompt = true;
         payload->hr = error;
@@ -593,8 +568,9 @@ void WebViewSnifferHost::Impl::RunPageCaptureScript(Session* session) {
   const std::string session_id = session->id;
   auto handler = Microsoft::WRL::Callback<
       ICoreWebView2ExecuteScriptCompletedHandler>(
-      [post, session_id](HRESULT error, LPCWSTR result) -> HRESULT {
+      [post, session_id, epoch = session->epoch](HRESULT error, LPCWSTR result) -> HRESULT {
         auto* payload = new ScriptPayload();
+        payload->epoch = epoch;
         payload->session_id = session_id;
         payload->page_capture = true;
         payload->hr = error;
@@ -616,8 +592,9 @@ void WebViewSnifferHost::Impl::RunMediaScript(Session* session) {
   const std::string session_id = session->id;
   auto handler = Microsoft::WRL::Callback<
       ICoreWebView2ExecuteScriptCompletedHandler>(
-      [post, session_id](HRESULT error, LPCWSTR result) -> HRESULT {
+      [post, session_id, epoch = session->epoch](HRESULT error, LPCWSTR result) -> HRESULT {
         auto* payload = new ScriptPayload();
+        payload->epoch = epoch;
         payload->session_id = session_id;
         payload->challenge = false;
         payload->hr = error;
@@ -627,6 +604,32 @@ void WebViewSnifferHost::Impl::RunMediaScript(Session* session) {
         PostPayload(post, kMsgScriptResult, payload);
         return S_OK;
       });
+  // Frame2 can execute in a child document even when contentDocument is
+  // inaccessible to the parent. One-shot scripts leave no registered code
+  // on a parked controller. Only the main snapshot can initiate a follow.
+  if (!session->frame_scripts_pending && !session->frames.empty() &&
+      (session->poll_ticks < kIframeFollowPollTicksThreshold ||
+       session->poll_ticks % 2 == 0)) {
+    auto frame_handler = Microsoft::WRL::Callback<ICoreWebView2ExecuteScriptCompletedHandler>(
+        [post, session_id, epoch = session->epoch](HRESULT hr, LPCWSTR json) -> HRESULT {
+          auto* payload = new ScriptPayload();
+          payload->session_id = session_id;
+          payload->epoch = epoch;
+          payload->child_frame = true;
+          payload->hr = hr;
+          if (SUCCEEDED(hr) && json) payload->json = json;
+          PostPayload(post, kMsgScriptResult, payload);
+          return S_OK;
+        });
+    for (const auto& frame : session->frames) {
+      BOOL destroyed = TRUE;
+      if (FAILED(frame->IsDestroyed(&destroyed)) || destroyed) continue;
+      if (!session->play_prompt_attempted && session->poll_ticks >= 4)
+        frame->ExecuteScript(kFramePlayScript, nullptr);
+      if (SUCCEEDED(frame->ExecuteScript(kMediaScript, frame_handler.Get())))
+        ++session->frame_scripts_pending;
+    }
+  }
   const HRESULT hr =
       session->webview->ExecuteScript(kMediaScript, handler.Get());
   if (FAILED(hr)) session->media_script_in_flight = false;
@@ -639,8 +642,9 @@ void WebViewSnifferHost::Impl::RunChallengeScript(Session* session) {
   const std::string session_id = session->id;
   auto handler = Microsoft::WRL::Callback<
       ICoreWebView2ExecuteScriptCompletedHandler>(
-      [post, session_id](HRESULT error, LPCWSTR result) -> HRESULT {
+      [post, session_id, epoch = session->epoch](HRESULT error, LPCWSTR result) -> HRESULT {
         auto* payload = new ScriptPayload();
+        payload->epoch = epoch;
         payload->session_id = session_id;
         payload->challenge = true;
         payload->hr = error;
@@ -658,7 +662,7 @@ void WebViewSnifferHost::Impl::RunChallengeScript(Session* session) {
 void WebViewSnifferHost::Impl::OnScriptResult(
     std::unique_ptr<ScriptPayload> payload) {
   Session* session = FindSession(payload->session_id);
-  if (session == nullptr) return;
+  if (!session || session->epoch != payload->epoch || session->completing) return;
   if (payload->play_prompt) {
     session->play_prompt_in_flight = false;
     return;
@@ -696,18 +700,23 @@ void WebViewSnifferHost::Impl::OnScriptResult(
       session->capture_stable_ticks = 0;
       return;
     }
-    std::wstring final_url =
-        !session->last_page_url.empty() ? session->last_page_url
-                                        : session->target_url;
-    if (session->challenge_was_required) {
-      if (session->capture_stable_url != final_url) {
-        session->capture_stable_url = final_url;
-        session->capture_stable_ticks = 1;
-        return;
-      }
-      session->capture_stable_ticks += 1;
-      if (session->capture_stable_ticks < 2) return;
+    if (parts.size() < 6 || !session->document_loaded ||
+        !ValidateWebViewUrl(parts[3]) || !SameOrigin(parts[3], session->document_uri)) return;
+    const auto& final_url = parts[3];
+    const auto now = GetTickCount64();
+    if (!session->capture_started) session->capture_started = now;
+    const int length = static_cast<int>(std::wcstol(parts[4].c_str(), nullptr, 10));
+    if (session->capture_stable_url != final_url || session->html_length != length) {
+      session->capture_stable_url = final_url;
+      session->capture_stable_ticks = 0;
     }
+    session->html_length = length;
+    session->truncated = length > 1048576 || parts[5] == L"true";
+    const bool skeleton = text.size() < 48 || length < 512;
+    ++session->capture_stable_ticks;
+    if (now + kPollIntervalMs < session->stage_deadline &&
+        now - session->capture_started < 3200 &&
+        session->capture_stable_ticks < (skeleton ? 6 : 3)) return;
     flutter::EncodableMap result;
     result[flutter::EncodableValue("status")] =
         flutter::EncodableValue("page");
@@ -718,7 +727,7 @@ void WebViewSnifferHost::Impl::OnScriptResult(
     result[flutter::EncodableValue("finalUrl")] =
         flutter::EncodableValue(WideToUtf8(final_url));
     result[flutter::EncodableValue("statusCode")] =
-        flutter::EncodableValue(200);
+        flutter::EncodableValue(session->document_status);
     PlanBLog(L"webview sniffer page session=%s",
              Utf8ToWide(session->id).c_str());
     RequestCompletion(session, std::move(result));
@@ -749,30 +758,55 @@ void WebViewSnifferHost::Impl::OnScriptResult(
     }
     return;
   }
-  session->media_script_in_flight = false;
+  if (payload->child_frame) {
+    if (session->frame_scripts_pending) --session->frame_scripts_pending;
+  } else {
+    session->media_script_in_flight = false;
+  }
   if (session->completing || session->media_found || FAILED(payload->hr)) {
     return;
   }
   std::vector<std::wstring> urls;
-  if (!ParseJsonStringArray(payload->json, &urls)) return;
+  std::vector<std::wstring> frames;
+  std::wstring playback;
+  if (!ParseMediaResult(payload->json, &urls, &frames, &playback)) return;
+  for (const auto* state : {L"no_video", L"play_started", L"play_rejected", L"activation_required"}) {
+    if (playback == state && playback != L"no_video" && session->playback != "play_started")
+      session->playback = WideToUtf8(playback);
+  }
   for (const auto& url : urls) {
     const auto match = ClassifyMediaUrl(url, L"");
     if (match) {
       Offer(session, {url, *match, 10, 0, {}, {}, {}, {}});
     }
   }
-  if (session->iframe_follow_count < kMaxIframeFollowDepth &&
-      session->fallback_iframe_url.empty()) {
-    const std::wstring current =
-        !session->document_uri.empty() ? session->document_uri
-                                       : session->target_url;
-    for (const auto& url : urls) {
-      if (session->visited_iframe_urls.count(url) == 0 &&
-          ValidateFollowIframeUrl(url, current)) {
-        session->fallback_iframe_url = url;
-        break;
-      }
-    }
+  if (payload->child_frame || session->follow_pending) return;
+  // Revalidate the current DOM snapshot before a destructive top-level navigation.
+  session->fallback_iframe_url.clear();
+  for (const auto& url : frames) {
+    if (!ValidateFollowIframeUrl(url, session->document_uri)) continue;
+    if (session->discovered.size() < 64 && session->discovered.insert(url).second)
+      session->quiet_after = GetTickCount64() + 1800;
+    if (session->fallback_iframe_url.empty() && !session->visited_iframe_urls.count(url))
+      session->fallback_iframe_url = url;
+  }
+  if (session->fallback_iframe_url.empty() || !session->document_loaded ||
+      session->follow_pending || session->follow_attempts >= kMaxIframeFollowDepth ||
+      session->poll_ticks < kIframeFollowPollTicksThreshold ||
+      session->challenge_window_visible || session->challenge_required_emitted ||
+      session->frame_scripts_pending || session->play_prompt_in_flight ||
+      session->playback == "play_started" ||
+      session->pending_media_active || !session->candidates.empty() ||
+      !session->active_media.empty() || !session->loading_frames.empty() ||
+      GetTickCount64() < session->quiet_after) return;
+  const auto url = session->fallback_iframe_url;
+  session->visited_iframe_urls.insert(url);
+  ++session->follow_attempts;
+  if (SUCCEEDED(session->webview->Navigate(url.c_str()))) {
+    session->follow_pending = true;
+    session->document_loaded = false;
+    ++session->epoch;
+    session->challenge_script_in_flight = false;
   }
 }
 

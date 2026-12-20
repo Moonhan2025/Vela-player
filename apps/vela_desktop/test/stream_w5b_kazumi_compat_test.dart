@@ -140,13 +140,22 @@ Uri _entry(Uri uri, String text) => uri.resolve(
       .firstWhere((e) => e.isNotEmpty && !e.startsWith('#')),
 );
 void main() {
+  test('delimiter keyword and duplicate form values preserve encoding', () {
+    final request = _adapter.buildSearchRequest(_rule({
+      'searchURL':'/find--@keyword--?q=@keyword&tag=a&tag=b',
+      'usePost':true,
+    }), keyword:'A + B');
+    expect(request.uri.path, '/find--A%20%2B%20B--');
+    expect(request.uri.hasQuery,isFalse);
+    expect(request.bodyText,'q=A+%2B+B&tag=a&tag=b');
+  });
   TestWidgetsFlutterBinding.ensureInitialized();
   HttpOverrides.global = null;
   for (final api in [false, true]) {
     test(
       api
           ? 'B02 nested JSON and merged headers'
-          : 'B01 compiled empty POST reaches server',
+          : 'B01 compiled form POST reaches server',
       () async {
         final rule = _rule(
           api
@@ -196,7 +205,7 @@ void main() {
         expect(result.status, StreamFetchStatus.ok);
         expect(
           received,
-          api ? 'POST|{"filter":{"q":"test"}}|alpha|beta' : 'POST|',
+          api ? 'POST|{"filter":{"q":"test"}}|alpha|beta' : 'POST|q=test',
         );
       },
     );
