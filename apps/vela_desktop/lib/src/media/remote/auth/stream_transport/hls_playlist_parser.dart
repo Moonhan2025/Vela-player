@@ -355,7 +355,7 @@ abstract final class HlsPlaylistParser {
         mark(HlsPlaylistKind.media);
         final duration = pendingDuration;
         final title = pendingTitle;
-        final byteRange = pendingByteRange;
+        var byteRange = pendingByteRange;
         final discontinuity = pendingDiscontinuity;
         pendingDuration = null;
         pendingTitle = null;
@@ -368,6 +368,17 @@ abstract final class HlsPlaylistParser {
           limits,
           allowPublicHttps: allowPublicHttps,
         );
+        if (byteRange != null && byteRange.offset == null) {
+          final previous = segments.lastOrNull;
+          final prior = previous?.byteRange;
+          if (previous?.uri != uri || prior == null || prior.offset == null) {
+            _hlsFail(HlsPlaylistError.invalidByteRange);
+          }
+          byteRange = HlsByteRange(
+            length: byteRange.length,
+            offset: prior.offset! + prior.length,
+          );
+        }
         if (segments.length >= limits.maxSegments) {
           _hlsFail(HlsPlaylistError.tooManySegments);
         }
@@ -774,6 +785,20 @@ final class HlsVodLoadResult {
   final HlsVariant? variant;
 }
 
+/// Only non-credential playback context may follow cross-origin HLS links.
+Map<String, String> scopedHlsHeaders(
+  Map<String, String> headers,
+  String origin,
+  Uri target,
+) {
+  if (target.origin == origin) return headers;
+  return Map.unmodifiable({
+    for (final entry in headers.entries)
+      if (const {'origin', 'user-agent'}.contains(entry.key.toLowerCase()))
+        entry.key: entry.value,
+  });
+}
+
 final class HlsVodLoader {
   const HlsVodLoader(this.transport, {this.limits = const HlsPlaylistLimits()});
 
@@ -786,19 +811,21 @@ final class HlsVodLoader {
     int? variantIndex,
     StreamRequestCancellation? cancellation,
   }) async {
-    final visited = <String>{};
+    var remaining = 10;
     Future<({HlsPlaylist playlist, Uri uri})> fetch(
       Uri target,
       int depth,
+      Set<String> visited,
     ) async {
-      if (depth > limits.maxDepth) {
+      if (depth > limits.maxDepth || --remaining < 0) {
         _hlsFail(HlsPlaylistError.depthExceeded);
       }
       final key = _hlsUriKey(target);
       if (!visited.add(key)) _hlsFail(HlsPlaylistError.playlistLoop);
       final result = await transport.get(
         target,
-        headers: headers,
+        headers: scopedHlsHeaders(headers, uri.origin, target),
+        allowSensitiveQuery: true,
         cancellation: cancellation,
       );
       if (!result.ok || result.response == null) {
@@ -844,34 +871,62 @@ final class HlsVodLoader {
       return (playlist: playlist, uri: response.uri);
     }
 
-    final root = await fetch(uri, 1);
-    if (root.playlist.kind == HlsPlaylistKind.media) {
-      return HlsVodLoadResult(playlist: root.playlist, playlistUri: root.uri);
-    }
-    final variants = root.playlist.variants;
-    if (variants.isEmpty) _hlsFail(HlsPlaylistError.emptyPlaylist);
-    final HlsVariant selected;
-    if (variantIndex != null) {
-      if (variantIndex < 0 || variantIndex >= variants.length) {
-        _hlsFail(HlsPlaylistError.invalidAttribute);
+    Future<HlsVodLoadResult> descend(
+      Uri target,
+      int depth,
+      Set<String> ancestors,
+    ) async {
+      final branch = {...ancestors};
+      final page = await fetch(target, depth, branch);
+      if (page.playlist.kind == HlsPlaylistKind.media) {
+        return HlsVodLoadResult(playlist: page.playlist, playlistUri: page.uri);
       }
-      selected = variants[variantIndex];
-    } else {
-      selected = variants.reduce((best, candidate) {
-        if (best.isIFrameOnly && !candidate.isIFrameOnly) return candidate;
-        if (!best.isIFrameOnly && candidate.isIFrameOnly) return best;
-        return candidate.bandwidth > best.bandwidth ? candidate : best;
-      });
+      final variants = [...page.playlist.variants];
+      if (depth == 1 && variantIndex != null) {
+        if (variantIndex < 0 || variantIndex >= variants.length) {
+          _hlsFail(HlsPlaylistError.invalidAttribute);
+        }
+        final chosen = variants[variantIndex];
+        variants
+          ..clear()
+          ..add(chosen);
+      } else {
+        variants.sort(
+          (a, b) => a.isIFrameOnly == b.isIFrameOnly
+              ? b.bandwidth.compareTo(a.bandwidth)
+              : a.isIFrameOnly
+              ? 1
+              : -1,
+        );
+      }
+      for (final variant in variants.take(3)) {
+        try {
+          final child = await descend(variant.uri, depth + 1, branch);
+          return HlsVodLoadResult(
+            playlist: child.playlist,
+            playlistUri: child.playlistUri,
+            master: child.master ?? page.playlist,
+            variant: child.variant ?? variant,
+          );
+        } on HlsFetchException catch (error) {
+          if (error.status == StreamFetchStatus.cancelled ||
+              error.status == StreamFetchStatus.closed ||
+              variant == variants.last ||
+              variant == variants.elementAtOrNull(2) ||
+              remaining <= 0) {
+            rethrow;
+          }
+        } on HlsPlaylistException {
+          if (variant == variants.last ||
+              variant == variants.elementAtOrNull(2) ||
+              remaining <= 0) {
+            rethrow;
+          }
+        }
+      }
+      _hlsFail(HlsPlaylistError.emptyPlaylist);
     }
-    final media = await fetch(selected.uri, 2);
-    if (media.playlist.kind != HlsPlaylistKind.media) {
-      _hlsFail(HlsPlaylistError.wrongPlaylistKind);
-    }
-    return HlsVodLoadResult(
-      playlist: media.playlist,
-      playlistUri: media.uri,
-      master: root.playlist,
-      variant: selected,
-    );
+
+    return descend(uri, 1, {});
   }
 }

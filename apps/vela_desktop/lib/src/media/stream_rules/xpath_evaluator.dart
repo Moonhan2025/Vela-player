@@ -37,14 +37,17 @@ final class XPathExpression {
   }
 
   List<DomNode> evaluate(DomNode context, {DomNode? document}) {
+    final value = evaluateValue(context, document: document);
+    return value is List<DomNode> ? value : const [];
+  }
+
+  Object? evaluateValue(DomNode context, {DomNode? document}) {
     final doc = document ?? context.root;
     final value = _evalXPathAst(
       _ast,
       _XPathEvalContext(document: doc, node: context, position: 1, size: 1),
     );
-    if (value is List<DomNode>) return value;
-    if (value is DomNode) return <DomNode>[value];
-    return const <DomNode>[];
+    return value;
   }
 }
 
@@ -52,6 +55,33 @@ Object? _evalXPathAst(XPathAst ast, _XPathEvalContext context) {
   if (ast is XPathLiteralAst) return ast.value;
   if (ast is XPathNumberAst) return ast.value;
   if (ast is XPathPathAst) return _evalXPathPath(ast, context);
+  if (ast is XPathFilterAst) {
+    final input = _evalXPathAst(ast.input, context);
+    if (input is! List<DomNode>) return const <DomNode>[];
+    var nodes = input;
+    for (final predicate in ast.predicates) {
+      nodes = _applyXPathPredicate(nodes, predicate, context.document);
+    }
+    final tail = ast.tail;
+    if (tail is! XPathPathAst) return nodes;
+    final relative = XPathPathAst(
+      absolute: false,
+      descendantStart: false,
+      steps: tail.steps,
+    );
+    return <DomNode>{
+      for (final node in nodes)
+        ..._evalXPathPath(
+          relative,
+          _XPathEvalContext(
+            document: context.document,
+            node: node,
+            position: 1,
+            size: 1,
+          ),
+        ),
+    }.toList();
+  }
   if (ast is XPathUnionAst) {
     final result = <DomNode>[];
     final seen = <DomNode>{};
@@ -122,7 +152,7 @@ List<DomNode> _evalXPathPath(XPathPathAst path, _XPathEvalContext context) {
       }
       next.addAll(candidates);
     }
-    current = next;
+    current = next.toSet().toList();
     if (current.isEmpty) break;
   }
   return current;
@@ -330,6 +360,23 @@ Object? _evalXPathFunction(
       return text(0).startsWith(text(1));
     case 'contains':
       return text(0).contains(text(1));
+    case 'concat':
+      return List.generate(function.args.length, text).join();
+    case 'substring':
+      final start = _xpathNumberValue(arg(1));
+      final length = function.args.length > 2
+          ? _xpathNumberValue(arg(2))
+          : double.infinity;
+      if (!start.isFinite || length.isNaN || length <= 0) return '';
+      final first = (start + 0.5).floor();
+      final end = length.isInfinite ? length : first + (length + 0.5).floor();
+      var i = 0;
+      return String.fromCharCodes(
+        text(0).runes.where((_) {
+          i++;
+          return i >= first && i < end;
+        }),
+      );
     case 'normalize-space':
       final source = function.args.isEmpty
           ? context.node.rawValue

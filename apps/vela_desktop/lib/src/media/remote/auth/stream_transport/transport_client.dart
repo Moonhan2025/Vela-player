@@ -128,12 +128,14 @@ final class StreamTransport {
 
   Future<StreamFetchResult> get(
     Uri uri, {
+    bool allowSensitiveQuery = false,
     Map<String, String> headers = const <String, String>{},
     int? maxBytes,
     StreamRequestCancellation? cancellation,
   }) {
     return _dispatch(
       method: 'GET',
+      allowSensitiveQuery: allowSensitiveQuery,
       initialUri: uri,
       headers: headers,
       body: null,
@@ -224,6 +226,8 @@ final class StreamTransport {
   /// same transport rules as [getRange].
   Future<StreamRangeOpenResult> openRange(
     Uri uri, {
+    bool allowSensitiveQuery = false,
+    bool allowSequential = false,
     required int start,
     required int end,
     Map<String, String> headers = const <String, String>{},
@@ -305,7 +309,11 @@ final class StreamTransport {
               ? _policy.crossOriginHeaders(initialHeaders)
               : initialHeaders;
           try {
-            _policy.validateUri(currentUri, activeHeaders);
+            _policy.validateUri(
+              currentUri,
+              activeHeaders,
+              allowSensitiveQuery: allowSensitiveQuery,
+            );
           } on TransportFailure catch (error) {
             if (redirects > 0) {
               throw const TransportFailure(StreamFetchStatus.blockedRedirect);
@@ -386,7 +394,14 @@ final class StreamTransport {
                 redirects: redirects,
               );
             }
-            if (status != 206) {
+            final sequential =
+                allowSequential &&
+                status == 200 &&
+                start == 0 &&
+                response.contentLength >= range.length &&
+                response.contentLength <= 8 * 1024 * 1024 * 1024 &&
+                response.headers.value('content-range') == null;
+            if (!sequential && status != 206) {
               await response.listen(null).cancel();
               throw const TransportFailure(StreamFetchStatus.protocolError);
             }
@@ -400,17 +415,18 @@ final class StreamTransport {
               await response.listen(null).cancel();
               throw const TransportFailure(StreamFetchStatus.protocolError);
             }
-            final parsedRange = parseContentRange(
-              response.headers.value('content-range'),
-            );
+            final expected = sequential ? response.contentLength : range.length;
+            final parsedRange = sequential
+                ? ParsedContentRange(0, expected - 1, expected)
+                : parseContentRange(response.headers.value('content-range'));
             if (parsedRange == null ||
                 parsedRange.start != range.start ||
-                parsedRange.end != range.end) {
+                parsedRange.end != range.start + expected - 1) {
               await response.listen(null).cancel();
               throw const TransportFailure(StreamFetchStatus.protocolError);
             }
             final declared = response.contentLength;
-            if (declared >= 0 && declared != range.length) {
+            if (declared >= 0 && declared != expected) {
               await response.listen(null).cancel();
               throw const TransportFailure(StreamFetchStatus.protocolError);
             }
@@ -443,7 +459,7 @@ final class StreamTransport {
                       return;
                     }
                     received += chunk.length;
-                    if (received > range.length) {
+                    if (received > expected) {
                       finish(
                         error: const TransportFailure(
                           StreamFetchStatus.responseTooLarge,
@@ -464,7 +480,7 @@ final class StreamTransport {
                       finish(error: const Cancelled());
                       return;
                     }
-                    if (received != range.length) {
+                    if (received != expected) {
                       finish(
                         error: const TransportFailure(
                           StreamFetchStatus.protocolError,
@@ -477,6 +493,8 @@ final class StreamTransport {
                   cancelOnError: true,
                 );
             subscription = sub;
+            bodyController.onPause = sub.pause;
+            bodyController.onResume = sub.resume;
             bodyController.onCancel = teardown;
             handedOff = true;
             return StreamRangeOpenResult._(
@@ -517,6 +535,18 @@ final class StreamTransport {
     } on TransportFailure catch (error) {
       return StreamRangeOpenResult._(
         status: context.cancelled ? StreamFetchStatus.cancelled : error.status,
+      );
+    } on TlsException {
+      return StreamRangeOpenResult._(
+        status: context.cancelled
+            ? StreamFetchStatus.cancelled
+            : StreamFetchStatus.tlsError,
+      );
+    } on SocketException {
+      return StreamRangeOpenResult._(
+        status: context.cancelled
+            ? StreamFetchStatus.cancelled
+            : StreamFetchStatus.unreachable,
       );
     } catch (_) {
       if (context.cancelled) {
@@ -562,6 +592,35 @@ final class StreamTransport {
     } on TransportFailure catch (error) {
       return StreamFetchResult.failure(error.status);
     }
+    return postBody(
+      uri: uri,
+      body: rendered,
+      contentType: contentType,
+      headers: headers,
+      maxBytes: maxBytes,
+      cancellation: cancellation,
+    );
+  }
+
+  /// Serialized by the rule adapter. Braces here are data.
+  Future<StreamFetchResult> postBody({
+    required Uri uri,
+    required String body,
+    required String contentType,
+    Map<String, String> headers = const {},
+    int? maxBytes,
+    StreamRequestCancellation? cancellation,
+  }) async {
+    final bytes = utf8.encode(body);
+    if (bytes.length > 256 * 1024 ||
+        !const {
+          'application/json',
+          'application/x-www-form-urlencoded',
+        }.contains(contentType.split(';').first.trim().toLowerCase())) {
+      return const StreamFetchResult.failure(
+        StreamFetchStatus.blockedPostTemplate,
+      );
+    }
     final postHeaders = <String, String>{};
     for (final entry in headers.entries) {
       if (entry.key.toLowerCase() == 'content-type') continue;
@@ -572,7 +631,7 @@ final class StreamTransport {
       method: 'POST',
       initialUri: uri,
       headers: postHeaders,
-      body: utf8.encode(rendered),
+      body: bytes,
       maxBytes: maxBytes ?? maxResponseBytes,
       cancellation: cancellation,
     );

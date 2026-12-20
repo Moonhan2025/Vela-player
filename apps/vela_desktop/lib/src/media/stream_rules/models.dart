@@ -59,7 +59,9 @@ final class StreamRuleCompileResult {
 enum StreamMediaKind { mp4, hls }
 
 final class CompiledStreamRule {
+  final bool? multiSources;
   const CompiledStreamRule({
+    this.multiSources,
     required this.document,
     required this.stages,
     required this.baseUri,

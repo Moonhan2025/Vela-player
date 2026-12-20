@@ -180,10 +180,11 @@ final class ExtractionDocument {
     bool urlAsHref = false,
   }) {
     if (plan is StreamRuleXPathFieldPlan) {
-      final nodes = plan._expression.evaluate(
-        context as DomNode,
+      final nodes = plan._expression.evaluateValue(
+        (context as DomNode?) ?? _dom!,
         document: _dom,
       );
+      if (nodes is! List<DomNode>) return nodes?.toString().trim();
       if (nodes.isEmpty) return null;
       final node = nodes.first;
       if (urlAsHref && node.isElement) {
@@ -207,7 +208,8 @@ final class ExtractionDocument {
 
   Object? selectRootValue(StreamRuleFieldPlan plan) {
     if (plan is StreamRuleXPathFieldPlan) {
-      final nodes = plan._expression.evaluate(_dom!, document: _dom);
+      final nodes = plan._expression.evaluateValue(_dom!, document: _dom);
+      if (nodes is! List<DomNode>) return nodes;
       if (nodes.isEmpty) return null;
       return nodes.first.rawValue;
     }

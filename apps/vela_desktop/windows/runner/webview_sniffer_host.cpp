@@ -385,13 +385,35 @@ void WebViewSnifferHost::Impl::OnChallengeWindowClosed(Session* session) {
   EmitChallengeWindowClosedAndComplete(session);
 }
 
+void WebViewSnifferHost::Impl::NoteProgress(Session* session) {
+  if (!session->hwnd || session->challenge_window_visible ||
+      session->challenge_resume_attempted || session->completing) return;
+  const auto now = GetTickCount64();
+  const auto until = std::min(session->hard_deadline, session->stage_deadline + 1500);
+  if (until <= now || until <= session->stage_deadline) return;
+  if (SetTimer(session->hwnd, session->TimerId(kTimeoutTimerId),
+               static_cast<UINT>(until - now), nullptr)) {
+    session->stage_deadline = until;
+  }
+}
+
 void WebViewSnifferHost::Impl::OnTimeout(Session* session) {
   if (session == nullptr || session->completing) return;
   if (session->challenge_resume_attempted) {
     EmitChallengeWindowClosedAndComplete(session);
     return;
   }
+  if (session->media_found) {
+    OnCookieFetchTimeout(session);
+    return;
+  }
+  if (session->pending_media_active) {
+    OnPendingMediaTimeout(session);
+    return;
+  }
   flutter::EncodableMap error = ErrorMap("timeout");
+  error[flutter::EncodableValue("stage")] = flutter::EncodableValue(
+      session->capture_html ? "dom" : (session->iframe_follow_count ? "iframe" : "playback"));
   if (session->iframe_follow_count > 0) {
     error[flutter::EncodableValue("iframeDepth")] =
         flutter::EncodableValue(session->iframe_follow_count);
@@ -549,8 +571,16 @@ void WebViewSnifferHost::Impl::StartController(Session* session) {
         PostPayload(post, kMsgControllerCreated, next);
         return S_OK;
       });
-  const HRESULT hr = shared_environment->CreateCoreWebView2Controller(
-      session->hwnd, handler.Get());
+  // Signed URLs and cookies belong to this ephemeral browser session.
+  ComPtr<ICoreWebView2Environment10> environment;
+  ComPtr<ICoreWebView2ControllerOptions> options;
+  HRESULT hr = shared_environment.As(&environment);
+  if (SUCCEEDED(hr)) hr = environment->CreateCoreWebView2ControllerOptions(&options);
+  if (SUCCEEDED(hr)) hr = options->put_IsInPrivateModeEnabled(TRUE);
+  if (SUCCEEDED(hr)) {
+    hr = environment->CreateCoreWebView2ControllerWithOptions(
+        session->hwnd, options.Get(), handler.Get());
+  }
   if (FAILED(hr)) {
     creating_id.clear();
     RequestCompletion(session, ErrorMap("controller_failed"));
@@ -894,8 +924,9 @@ void WebViewSnifferHost::Impl::Sniff(
   if (timeout_ms <= 0) timeout_ms = kDefaultSniffTimeoutMs;
   if (timeout_ms < 10) timeout_ms = 10;
   if (timeout_ms > kMaxSniffTimeoutMs) timeout_ms = kMaxSniffTimeoutMs;
-  const int initial_timeout_ms =
-      std::min<int>(timeout_ms, kSilentSniffTimeoutCapMs);
+  const int initial_timeout_ms = std::clamp(
+      ReadIntArg(args, "initialTimeoutMs", kSilentSniffTimeoutCapMs),
+      10, std::min(timeout_ms, kSilentSniffTimeoutCapMs));
 
   const std::filesystem::path base = ResolveVelaDataDir();
   if (base.empty()) {
@@ -913,6 +944,19 @@ void WebViewSnifferHost::Impl::Sniff(
   session->referer = referer;
   session->user_agent = user_agent;
   session->full_timeout_ms = timeout_ms;
+  const auto now = GetTickCount64();
+  session->hard_deadline = now + std::min(timeout_ms, kSilentSniffTimeoutCapMs + 6000);
+  session->stage_deadline = now + initial_timeout_ms;
+  const auto excluded = args.find(flutter::EncodableValue("excludedUrls"));
+  if (excluded != args.end()) {
+    if (auto list = std::get_if<flutter::EncodableList>(&excluded->second)) {
+      for (const auto& item : *list) {
+        if (session->excluded.size() >= 32) break;
+        const auto* text = std::get_if<std::string>(&item);
+        if (text && text->size() <= 4096) session->excluded.insert(Utf8ToWide(*text));
+      }
+    }
+  }
   session->capture_html = ReadBoolArg(args, "captureHtml", false);
   session->interactive_challenge_allowed =
       ReadBoolArg(args, "interactiveChallengeAllowed", true);

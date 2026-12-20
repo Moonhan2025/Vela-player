@@ -29,6 +29,13 @@ sealed class XPathAst {
   const XPathAst();
 }
 
+final class XPathFilterAst extends XPathAst {
+  const XPathFilterAst(this.input, this.predicates, this.tail);
+  final XPathAst input;
+  final List<XPathAst> predicates;
+  final XPathAst? tail;
+}
+
 final class XPathUnionAst extends XPathAst {
   const XPathUnionAst(this.branches);
 
@@ -292,6 +299,8 @@ final class XPathParser {
     'starts-with',
     'contains',
     'normalize-space',
+    'concat',
+    'substring',
     'position',
     'last',
     'text',
@@ -401,7 +410,23 @@ final class XPathParser {
         throw const SelectorSyntaxException();
       }
       _advance();
-      return inner;
+      final predicates = <XPathAst>[];
+      while (_current.kind == _XPathTokenKind.lBracket) {
+        _advance();
+        predicates.add(_parseUnion());
+        if (_current.kind != _XPathTokenKind.rBracket) {
+          throw const SelectorSyntaxException();
+        }
+        _advance();
+      }
+      final tail =
+          _current.kind == _XPathTokenKind.slash ||
+              _current.kind == _XPathTokenKind.doubleSlash
+          ? _parsePath()
+          : null;
+      return predicates.isEmpty && tail == null
+          ? inner
+          : XPathFilterAst(inner, predicates, tail);
     }
     if (token.kind == _XPathTokenKind.name &&
         _peek().kind == _XPathTokenKind.lParen) {
@@ -509,7 +534,7 @@ final class XPathParser {
       }
       if (pendingDescendant) {
         descendantStart = true;
-        if (axis == XPathAxis.child) axis = XPathAxis.descendant;
+        steps.add(const XPathStep(XPathAxis.descendantOrSelf, 'node()', []));
         pendingDescendant = false;
       }
       final predicates = <XPathAst>[];

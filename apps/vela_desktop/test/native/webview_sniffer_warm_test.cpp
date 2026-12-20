@@ -82,6 +82,46 @@ int main() {
     script->page_capture = true;
     host.OnScriptResult(std::move(script));
     Check(second->page_script_in_flight, "late script ignored");
+    // NavigateToString has no HTTP document request to arm the poller.
+    second->document_uri = L"about:blank";
+    host.EnsurePollTimer(second);
+    Check(SUCCEEDED(second->webview->NavigateToString(
+        LR"(<html><body><script>
+        var doc = document;
+        for (let depth = 0; depth < 3; depth++) {
+          const frame = doc.createElement('iframe');
+          doc.body.appendChild(frame);
+          doc = frame.contentDocument;
+        }
+        window.setTimeout(() => {
+          const video = doc.createElement('video');
+          video.dataset.src = 'https://fixture.test/delayed.mp4';
+          doc.body.appendChild(video);
+        }, 500);
+        </script></body></html>)")), "offline iframe page");
+    Check(Pump([&] { return !second->candidates.empty(); }, 5000) &&
+          second->candidates.front().url == L"https://fixture.test/delayed.mp4",
+          "delayed control in three nested frames");
+    host.CancelPendingMedia(second);
+    second->candidates.clear();
+    const auto limit = second->hard_deadline;
+    second->stage_deadline = limit - 6000;
+    for (int depth = 1; depth <= 3; ++depth) {
+      second->iframe_follow_count = depth;
+      host.NoteProgress(second);
+    }
+    Check(second->stage_deadline == limit - 1500, "three iframe extensions");
+    host.Offer(second, {L"https://fixture.test/ad/clip.mp4", {L"mp4"}, 99, 200, {}, {}, {}, {}});
+    host.Offer(second, {L"https://fixture.test/file.ts", {L"mp4"}, 99, 206, {}, {}, {}, {}});
+    host.Offer(second, {L"https://fixture.test/jump.mp4", {L"mp4"}, 99, 302, {}, {}, {}, {}});
+    Check(second->candidates.empty(), "reject ad, TS and redirect");
+    second->excluded.insert(L"https://fixture.test/failed.mp4");
+    host.Offer(second, {L"https://fixture.test/failed.mp4", {L"mp4"}, 99, 200, {}, {}, {}, {}});
+    host.Offer(second, {L"https://fixture.test/short.mp4", {L"mp4"}, 70, 200, {}, {}, {}, {}});
+    Check(!second->media_found, "wait for stronger evidence");
+    host.Offer(second, {L"https://fixture.test/full.m3u8", {L"hls"}, 95, 200, {}, {}, {}, {}});
+    Check(second->stage_deadline == limit && second->candidates.size() == 2 &&
+          second->candidates.front().score == 95, "bounded deadline and ranked backup");
     const auto id = second->id;
     const auto now = GetTickCount64();
     host.CleanupSession(id);

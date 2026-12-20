@@ -44,6 +44,9 @@ void ExpectKind(const char* name, const std::wstring& url,
 }  // namespace
 
 int main() {
+  ExpectKind("reject TS", L"https://fixture.test/clip.ts", L"video/mp2t", nullptr);
+  ExpectKind("reject key", L"https://fixture.test/file.key", L"video/mp4", nullptr);
+  ExpectKind("reject fragment", L"https://fixture.test/seq.m4s", L"video/mp4", nullptr);
   ExpectKind("hls path with query",
              L"https://cdn.example.test/playlist/master.m3u8?expires=1&sign=2",
              L"", L"hls");
@@ -74,9 +77,9 @@ int main() {
              L"https://cdn.example.test/media/01.bin", L"video/webm", L"webm");
   ExpectKind("allow flv content type",
              L"https://cdn.example.test/media/01.bin", L"video/x-flv", L"flv");
-  ExpectKind("allow dash content type",
+  ExpectKind("reject dash content type",
              L"https://cdn.example.test/media/01.mpd",
-             L"application/dash+xml", L"dash");
+             L"application/dash+xml", nullptr);
   ExpectKind("reject static js suffix",
              L"https://cdn.example.test/app.m3u8.js", L"", nullptr);
   ExpectKind("reject static png suffix",
@@ -153,8 +156,8 @@ int main() {
              L"webm");
   ExpectKind("allow flv path", L"https://cdn.example.test/video/01.flv", L"",
              L"flv");
-  ExpectKind("allow mpd path without mime",
-             L"https://cdn.example.test/video/manifest.mpd", L"", L"dash");
+  ExpectKind("reject mpd path without mime",
+             L"https://cdn.example.test/video/manifest.mpd", L"", nullptr);
 
   if (failures != 0) {
     std::cout << failures << " failure(s)\n";

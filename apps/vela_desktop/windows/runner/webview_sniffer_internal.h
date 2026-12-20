@@ -189,14 +189,20 @@ struct WebViewSnifferHost::Impl {
     int poll_ticks = 0;
     int http_block_poll_ticks = 0;
     std::wstring fallback_iframe_url;
+    bool waiting_for_response = false;
     bool pending_media_active = false;
     bool pending_media_timer_active = false;
-    std::wstring pending_media_url;
-    MediaMatch pending_media_match;
-    std::wstring pending_media_referer;
-    std::wstring pending_media_origin;
-    std::wstring pending_media_user_agent;
-    std::wstring pending_media_cookie;
+    struct Candidate {
+      std::wstring url;
+      MediaMatch match;
+      int score;
+      int status;
+      std::wstring referer, origin, user_agent, cookie;
+    };
+    std::vector<Candidate> candidates;
+    std::set<std::wstring> excluded;
+    ULONGLONG hard_deadline = 0;
+    ULONGLONG stage_deadline = 0;
     bool cookie_fetch_pending = false;
     bool cookie_timer_active = false;
     std::wstring found_media_url;
@@ -245,6 +251,8 @@ struct WebViewSnifferHost::Impl {
   void OnChallengeWindowClosed(Session* session);
   void OnTimeout(Session* session);
   void OnPendingMediaTimeout(Session* session);
+  void NoteProgress(Session* session);
+  void Offer(Session* session, Session::Candidate candidate);
   static void ReadRequestMediaHeaders(
       ICoreWebView2WebResourceRequest* request,
       std::wstring* referer,

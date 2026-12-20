@@ -224,9 +224,26 @@ inline bool ValidateHttpsUrl(const std::wstring& url) {
   return ValidateWebViewUrl(url);
 }
 
+inline bool IsUnsupportedMedia(const std::wstring& url, const std::wstring& mime) {
+  const auto path = AsciiLower(url.substr(0, url.find_first_of(L"?#")));
+  auto type = AsciiLower(mime.substr(0, mime.find(L';')));
+  const auto first = type.find_first_not_of(L" 	");
+  if (first != std::wstring::npos) {
+    type = type.substr(first, type.find_last_not_of(L" 	") - first + 1);
+  }
+  if (type == L"application/dash+xml" || type == L"video/mp2t" ||
+      type == L"application/json" || type == L"text/html") return true;
+  for (const auto* ext : {L".ts", L".mts", L".m4s", L".mpd", L".key",
+                          L".aac", L".vtt", L".cmfv", L".cmfa"}) {
+    const auto n = std::wcslen(ext);
+    if (path.size() >= n && path.compare(path.size() - n, n, ext) == 0) return true;
+  }
+  return false;
+}
+
 inline std::optional<MediaMatch> ClassifyMediaUrl(
     const std::wstring& raw_url, const std::wstring& content_type) {
-  if (!ValidateWebViewUrl(raw_url)) return std::nullopt;
+  if (!ValidateWebViewUrl(raw_url) || IsUnsupportedMedia(raw_url, content_type)) return std::nullopt;
   std::wstring type = AsciiLower(content_type);
   const size_t semi = type.find(L';');
   if (semi != std::wstring::npos) type = type.substr(0, semi);
@@ -313,9 +330,6 @@ inline std::optional<MediaMatch> ClassifyMediaUrl(
   if (has_suffix(L".flv")) {
     return MediaMatch{L"flv"};
   }
-  if (has_suffix(L".mpd")) {
-    return MediaMatch{L"dash"};
-  }
   if (type == L"application/vnd.apple.mpegurl" ||
       type == L"application/x-mpegurl" || type == L"audio/mpegurl" ||
       type == L"audio/x-mpegurl") {
@@ -325,7 +339,6 @@ inline std::optional<MediaMatch> ClassifyMediaUrl(
   if (type == L"video/webm") return MediaMatch{L"webm"};
   if (type == L"video/x-flv") return MediaMatch{L"flv"};
   if (type.rfind(L"video/", 0) == 0) return MediaMatch{L"mp4"};
-  if (type == L"application/dash+xml") return MediaMatch{L"dash"};
   return std::nullopt;
 }
 
@@ -334,8 +347,7 @@ inline bool IsSupportedMediaMatch(const MediaMatch& match) {
   return std::wcscmp(match.kind, L"hls") == 0 ||
          std::wcscmp(match.kind, L"mp4") == 0 ||
          std::wcscmp(match.kind, L"webm") == 0 ||
-         std::wcscmp(match.kind, L"flv") == 0 ||
-         std::wcscmp(match.kind, L"dash") == 0;
+         std::wcscmp(match.kind, L"flv") == 0;
 }
 
 }  // namespace vela_webview_internal

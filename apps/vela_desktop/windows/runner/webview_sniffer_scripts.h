@@ -26,6 +26,13 @@ constexpr wchar_t kMediaScript[] =
     L"add(sources[j].getAttribute('src'));}}"
     L"var tags=document.querySelectorAll('source');"
     L"for(var k=0;k<tags.length;k++){add(tags[k].src);add(tags[k].getAttribute('src'));}"
+    L"var remaining=64;function scan(doc,depth){if(depth>3||!doc||out.length>=64||remaining--<=0)return;"
+    L"var lazy=doc.querySelectorAll('video,source,[data-src]');"
+    L"for(var j=0;j<lazy.length&&j<64;j++){var e=lazy[j];"
+    L"add(e.currentSrc);add(e.src);add(e.getAttribute('data-src'));}"
+    L"var nested=doc.querySelectorAll('iframe');"
+    L"for(var i=0;i<nested.length&&i<8;i++){try{scan(nested[i].contentDocument,depth+1);}catch(e){}}}"
+    L"scan(document,0);"
     L"var frames=document.querySelectorAll('iframe');var scored=[];"
     L"for(var f=0;f<frames.length;f++){try{var el=frames[f];var src=el.src||'';"
     L"var resolved='';if(src){try{resolved=new URL(src,location.href).href;}catch(e){resolved=src;}}"
@@ -47,7 +54,7 @@ constexpr wchar_t kMediaScript[] =
     L"add(media[d].getAttribute('data-url'));}}catch(e){}"
     L"try{var res=performance.getEntriesByType('resource')||[];"
     L"for(var r=0;r<res.length;r++){var n=res[r]&&res[r].name;"
-    L"if(typeof n==='string'&&/[.](m3u8|mp4|webm|flv|mpd)([?#]|$)/i.test(n))add(n);}}catch(e){}"
+    L"if(typeof n==='string'&&/[.](m3u8|mp4|webm|flv)([?#]|$)/i.test(n))add(n);}}catch(e){}"
     L"return out.slice(0,64);"
     L"})()";
 
@@ -96,7 +103,8 @@ bool IsAdOrTrackerUrl(const std::wstring& uri);
 inline bool ValidateFollowIframeUrl(const std::wstring& url,
                              const std::wstring& current_url) {
   if (!vela_webview_internal::ValidateWebViewUrl(url) || url == current_url ||
-      IsAdOrTrackerUrl(url)) {
+      IsAdOrTrackerUrl(url) || vela_webview_internal::IsUnsupportedMedia(url, L"") ||
+      vela_webview_internal::ClassifyMediaUrl(url, L"").has_value()) {
     return false;
   }
   const std::wstring lower = AsciiLower(url);

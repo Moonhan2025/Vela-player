@@ -15,6 +15,53 @@ abstract class RuleCompilation {
 
   Map<String, Object?> get payload => document.payload;
 
+  bool mergeHeaders(Map<String, String> headers, Object? rawHeaders) {
+    if (rawHeaders != null) {
+      if (rawHeaders is! Map) {
+        reportError('invalid_field', '请求头必须为对象');
+        return false;
+      }
+      final map = castMap(rawHeaders);
+      if (map.length > 24) {
+        reportError('too_many_headers', '请求头数量超限');
+        return false;
+      }
+      for (final entry in map.entries) {
+        if (entry.value is! String) {
+          reportError('invalid_header', '请求头名称和值必须为字符串');
+          return false;
+        }
+        final name = entry.key;
+        final value = entry.value as String;
+        if (StreamRuleSafety.isSensitiveKey(name) ||
+            StreamRuleSafety.containsSecretValue(value, headerContext: true)) {
+          reportError('secret_field', '规则包含敏感请求头，已拒绝导入');
+          return false;
+        }
+        if (StreamRuleSafety.isDangerousKey(name) ||
+            StreamRuleSafety.containsDangerousValue(value)) {
+          reportError('dangerous_field', '规则包含危险字段，已拒绝导入');
+          return false;
+        }
+        try {
+          StreamRuleSafety.validateHeader(name, value);
+        } on StreamRuleFormatException catch (error) {
+          reportError(error.code, '请求头不安全');
+          return false;
+        }
+        final lower = name.toLowerCase();
+        headers.removeWhere((key, _) => key.toLowerCase() == lower);
+        headers[name] = value;
+      }
+    }
+
+    if (headers.length > 24) {
+      reportError('too_many_headers', '请求头数量超限');
+      return false;
+    }
+    return true;
+  }
+
   bool validateUrlTemplate(String template, Uri? baseUri) {
     if (template.length > StreamRuleUrlGuard.maxUrlLength ||
         RegExp(r'[\x00-\x20\x7f\\<>"]').hasMatch(template)) {

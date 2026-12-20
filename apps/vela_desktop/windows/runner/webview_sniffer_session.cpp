@@ -43,7 +43,7 @@ bool IsAdOrTrackerUrl(const std::wstring& uri) {
       L"51.la",
       L"umeng.com",
       L"pagead",
-      L"/ads/",
+      L"/ads/", L"/ad/", L"/banner", L"advert",
       L"adserver",
       L"taboola",
       L"outbrain",
@@ -183,16 +183,43 @@ void WebViewSnifferHost::Impl::OnPendingMediaTimeout(Session* session) {
     KillTimer(session->hwnd, session->TimerId(kPendingMediaTimerId));
   }
   session->pending_media_timer_active = false;
-  if (!session->pending_media_active) return;
+  if (!session->pending_media_active || session->candidates.empty()) return;
   session->pending_media_active = false;
-  OnMediaFound(
-      session,
-      session->pending_media_url,
-      session->pending_media_match,
-      session->pending_media_referer,
-      session->pending_media_origin,
-      session->pending_media_user_agent,
-      session->pending_media_cookie);
+  const auto& best = session->candidates.front();
+  OnMediaFound(session, best.url, best.match, best.referer, best.origin,
+               best.user_agent, best.cookie);
+}
+
+void WebViewSnifferHost::Impl::Offer(Session* session, Session::Candidate item) {
+  if (session->capture_html || session->completing || session->media_found ||
+      session->excluded.count(item.url) || IsAdOrTrackerUrl(item.url) ||
+      !IsSupportedMediaMatch(item.match) ||
+      vela_webview_internal::IsUnsupportedMedia(item.url, L"") ||
+      (item.status && item.status != 200 && item.status != 206)) return;
+  auto& pool = session->candidates;
+  const auto old = std::find_if(pool.begin(), pool.end(),
+      [&](const auto& other) { return other.url == item.url; });
+  if (old != pool.end()) {
+    if (old->score >= item.score) return;
+    pool.erase(old);
+  }
+  if (pool.size() >= 12 && pool.back().score >= item.score) return;
+  const bool confirmed = item.status != 0;
+  pool.push_back(std::move(item));
+  std::stable_sort(pool.begin(), pool.end(),
+      [](const auto& a, const auto& b) { return a.score > b.score; });
+  if (pool.size() > 12) pool.pop_back();
+  NoteProgress(session);
+  // A burst of network responses shares one collection window. A DOM-only
+  // hit gets a longer grace period, leaving time for an iframe to load.
+  session->pending_media_active = true;
+  if (session->hwnd && (!session->pending_media_timer_active ||
+      (confirmed && session->waiting_for_response))) {
+    session->waiting_for_response = !confirmed;
+    session->pending_media_timer_active = SetTimer(
+        session->hwnd, session->TimerId(kPendingMediaTimerId),
+        confirmed ? kPendingMediaFallbackMs : 3200, nullptr) != 0;
+  }
 }
 
 void WebViewSnifferHost::Impl::ReadRequestMediaHeaders(
@@ -242,23 +269,8 @@ void WebViewSnifferHost::Impl::OnDownloadStarting(
     mime = raw_mime;
     CoTaskMemFree(raw_mime);
   }
-  INT64 total_bytes = 0;
-  op->get_TotalBytesToReceive(&total_bytes);
-  if (!vela_webview_internal::ValidateWebViewUrl(uri)) return;
-  std::optional<MediaMatch> match = ClassifyMediaUrl(uri, mime);
-  if (!match || !IsSupportedMediaMatch(*match)) {
-    const std::wstring lower_mime = AsciiLower(mime);
-    const bool is_video_mime = lower_mime.rfind(L"video/", 0) == 0;
-    const bool is_large_stream =
-        total_bytes >= kLargeMediaStreamMinBytes &&
-        !IsStaticOrScriptPath(uri) && !IsAdOrTrackerUrl(uri);
-    if (is_video_mime || is_large_stream) {
-      match = MediaMatch{L"mp4"};
-    }
-  }
-  if (match && IsSupportedMediaMatch(*match)) {
-    OnMediaFound(session, uri, *match);
-  }
+  const auto match = ClassifyMediaUrl(uri, mime);
+  if (match) Offer(session, {uri, *match, 20, 0, {}, {}, {}, {}});
 }
 
 void WebViewSnifferHost::Impl::OnWebResourceRequested(
@@ -344,38 +356,6 @@ void WebViewSnifferHost::Impl::OnWebResourceRequested(
     }
   }
 
-  if (!session->capture_html) {
-    const auto pending_match = ClassifyMediaUrl(uri, L"");
-    if (pending_match && IsSupportedMediaMatch(*pending_match) &&
-        session->hwnd != nullptr) {
-      std::wstring pending_referer;
-      std::wstring pending_origin;
-      std::wstring pending_user_agent;
-      std::wstring pending_cookie;
-      ReadRequestMediaHeaders(
-          request.Get(),
-          &pending_referer,
-          &pending_origin,
-          &pending_user_agent,
-          &pending_cookie);
-      session->pending_media_active = true;
-      session->pending_media_url = uri;
-      session->pending_media_match = *pending_match;
-      session->pending_media_referer = pending_referer;
-      session->pending_media_origin = pending_origin;
-      session->pending_media_user_agent = pending_user_agent;
-      session->pending_media_cookie = pending_cookie;
-      if (session->pending_media_timer_active) {
-        KillTimer(session->hwnd, session->TimerId(kPendingMediaTimerId));
-      }
-      if (SetTimer(session->hwnd, session->TimerId(kPendingMediaTimerId),
-                   kPendingMediaFallbackMs, nullptr) != 0) {
-        session->pending_media_timer_active = true;
-      } else {
-        session->pending_media_timer_active = false;
-      }
-    }
-  }
 }
 
 void WebViewSnifferHost::Impl::OnWebResourceResponseReceived(
@@ -417,12 +397,19 @@ void WebViewSnifferHost::Impl::OnWebResourceResponseReceived(
       session->http_block_poll_ticks = 0;
     }
   }
-  if (session->pending_media_active &&
-      session->pending_media_url == uri) {
-    CancelPendingMedia(session);
-  }
   if (session->capture_html) return;
-  if (status < 200 || status >= 400) return;
+  if ((status != 200 && status != 206) ||
+      vela_webview_internal::IsUnsupportedMedia(uri, content_type) ||
+      IsAdOrTrackerUrl(uri)) {
+    auto& pool = session->candidates;
+    pool.erase(std::remove_if(pool.begin(), pool.end(),
+        [&](const auto& item) { return item.url == uri; }), pool.end());
+    if (pool.empty()) CancelPendingMedia(session);
+    if (session->excluded.size() < 256 && ClassifyMediaUrl(uri, L"")) {
+      session->excluded.insert(uri);
+    }
+    return;
+  }
   std::optional<MediaMatch> match = ClassifyMediaUrl(uri, content_type);
   if ((!match || !IsSupportedMediaMatch(*match)) &&
       (status == 200 || status == 206) && headers) {
@@ -456,14 +443,15 @@ void WebViewSnifferHost::Impl::OnWebResourceResponseReceived(
       &request_origin,
       &request_user_agent,
       &request_cookie);
-  OnMediaFound(
-      session,
-      uri,
-      *match,
-      request_referer,
-      request_origin,
-      request_user_agent,
-      request_cookie);
+  const auto type = AsciiLower(content_type);
+  const bool hls = std::wcscmp(match->kind, L"hls") == 0;
+  const bool mime = type.find(L"mpegurl") != std::wstring::npos ||
+                    type.rfind(L"video/", 0) == 0;
+  const bool large = headers && ParseLargeStreamBytes(headers.Get()) >= kLargeMediaStreamMinBytes;
+  const int score = 40 + (mime ? 30 : 0) + (hls ? 25 : 0) +
+                    (large ? 12 : 0) + (status == 206 ? 5 : 0);
+  Offer(session, {uri, *match, score, status, request_referer,
+                  request_origin, request_user_agent, request_cookie});
 }
 
 void WebViewSnifferHost::Impl::OnNavigationCompleted(
@@ -493,7 +481,7 @@ void WebViewSnifferHost::Impl::OnNavigationCompleted(
       return;
     }
     if (session->pending_media_active) {
-      OnPendingMediaTimeout(session);
+      // Leave the collection window open for later responses.
       return;
     }
     flutter::EncodableMap error = ErrorMap("navigation_failed");
@@ -551,6 +539,7 @@ void WebViewSnifferHost::Impl::RunPageScripts(Session* session) {
     if (session->visited_iframe_urls.count(url) == 0) {
       session->visited_iframe_urls.insert(url);
       session->iframe_follow_count += 1;
+      NoteProgress(session);
       session->document_loaded = false;
       session->poll_ticks = 0;
       session->http_block_poll_ticks = 0;
@@ -558,7 +547,6 @@ void WebViewSnifferHost::Impl::RunPageScripts(Session* session) {
       PlanBLog(L"webview sniffer follow iframe session=%s depth=%d",
                Utf8ToWide(session->id).c_str(),
                session->iframe_follow_count);
-      CancelPendingMedia(session);
       session->webview->Navigate(url.c_str());
       return;
     }
@@ -770,8 +758,7 @@ void WebViewSnifferHost::Impl::OnScriptResult(
   for (const auto& url : urls) {
     const auto match = ClassifyMediaUrl(url, L"");
     if (match) {
-      OnMediaFound(session, url, *match);
-      return;
+      Offer(session, {url, *match, 10, 0, {}, {}, {}, {}});
     }
   }
   if (session->iframe_follow_count < kMaxIframeFollowDepth &&
@@ -959,6 +946,24 @@ void WebViewSnifferHost::Impl::FinishMediaFound(
       flutter::EncodableValue(WideToUtf8(session->found_media_match.kind));
   result[flutter::EncodableValue("headers")] =
       flutter::EncodableValue(std::move(headers));
+  flutter::EncodableList backups;
+  for (const auto& item : session->candidates) {
+    if (item.url == session->found_media_url) continue;
+    flutter::EncodableMap entry;
+    using Value = flutter::EncodableValue;
+    entry[Value("mediaUrl")] = Value(WideToUtf8(item.url));
+    entry[Value("mediaKind")] = Value(WideToUtf8(item.match.kind));
+    if (item.status) entry[Value("httpStatus")] = Value(item.status);
+    flutter::EncodableMap context;
+    if (IsSafeCookieValue(item.cookie)) context[Value("Cookie")] = Value(WideToUtf8(item.cookie));
+    if (ValidateWebViewUrl(item.referer)) context[Value("Referer")] = Value(WideToUtf8(item.referer));
+    if (ValidateWebViewUrl(item.origin)) context[Value("Origin")] = Value(WideToUtf8(item.origin));
+    if (IsSafeHeaderValue(item.user_agent)) context[Value("User-Agent")] = Value(WideToUtf8(item.user_agent));
+    entry[Value("headers")] = Value(std::move(context));
+    backups.emplace_back(std::move(entry));
+  }
+  result[flutter::EncodableValue("iframeDepth")] = flutter::EncodableValue(session->iframe_follow_count);
+  result[flutter::EncodableValue("candidates")] = flutter::EncodableValue(std::move(backups));
   PlanBLog(L"webview sniffer media session=%s kind=%s",
            Utf8ToWide(session->id).c_str(),
            session->found_media_match.kind);

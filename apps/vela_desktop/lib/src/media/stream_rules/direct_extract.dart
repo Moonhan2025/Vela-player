@@ -10,13 +10,16 @@ final _assignment = RegExp(
   r'(?:^|[;\s])(?:window\.)?(?:player_aaaa|player_data|playerConfig|config)\s*=\s*(?=\{)',
   caseSensitive: false,
 );
-final _media = RegExp(r'\.(?:mp4|m3u8|m4v|webm|mkv|mov|flv)$', caseSensitive: false);
+final _media = RegExp(
+  r'\.(?:mp4|m3u8|m4v|webm|mkv|mov|flv)$',
+  caseSensitive: false,
+);
 
 Uri? extractDirectMedia(String body, Uri? base) {
   Uri? validate(String? value) {
     if (value == null) return null;
     try {
-      final uri = StreamRuleUrlGuard.resolveUrl(value, baseUri: base);
+      final uri = StreamRuleUrlGuard.resolveMediaUrl(value, baseUri: base);
       if (!uri.hasFragment && _media.hasMatch(uri.path)) return uri;
     } on StreamRuleFormatException {
       // A later source can still be valid.
@@ -38,16 +41,35 @@ Uri? extractDirectMedia(String body, Uri? base) {
   }
 
   final trimmed = body.trimLeft();
-  if (trimmed.startsWith('https://') || trimmed.startsWith('http://') || trimmed.startsWith('/')) {
+  if (trimmed.startsWith('https://') ||
+      trimmed.startsWith('http://') ||
+      trimmed.startsWith('/')) {
     final direct = validate(trimmed);
     if (direct != null) return direct;
   }
-  if (trimmed.startsWith('{') || trimmed.startsWith('[')) return config(trimmed);
-  if (!RegExp(r'<(?:video|source|script)\b', caseSensitive: false).hasMatch(body)) return null;
+  if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+    return config(trimmed);
+  }
+  if (!RegExp(
+    r'<(?:video|source|script)\b',
+    caseSensitive: false,
+  ).hasMatch(body)) {
+    return null;
+  }
   final doc = html.parse(body);
-  for (final element in doc.querySelectorAll('video[src], source[src]').take(32)) {
-    if (element.parent?.localName == 'picture' || element.parent?.localName == 'audio') continue;
-    final result = validate(element.attributes['src']);
+  for (final element
+      in doc
+          .querySelectorAll(
+            'video[src], source[src], video[data-src], source[data-src]',
+          )
+          .take(32)) {
+    if (element.parent?.localName == 'picture' ||
+        element.parent?.localName == 'audio') {
+      continue;
+    }
+    final result =
+        validate(element.attributes['src']) ??
+        validate(element.attributes['data-src']);
     if (result != null) return result;
   }
   for (final script in doc.querySelectorAll('script:not([src])').take(64)) {
@@ -106,7 +128,14 @@ Iterable<String> _urls(Object? node, int depth) sync* {
         // Invalid percent escapes.
       }
     }
-    for (final key in const ['player', 'player_data', 'config', 'data', 'sources', 'video']) {
+    for (final key in const [
+      'player',
+      'player_data',
+      'config',
+      'data',
+      'sources',
+      'video',
+    ]) {
       if (node.containsKey(key)) yield* _urls(node[key], depth + 1);
     }
   }

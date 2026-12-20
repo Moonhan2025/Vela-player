@@ -39,6 +39,15 @@ StreamMediaKind? classifyWebViewMediaUrl(String rawUrl, {String? contentType}) {
   if (uri.host.isEmpty || uri.userInfo.isNotEmpty) return null;
   if (_isBlockedWebViewHost(uri.host)) return null;
   final path = uri.path.toLowerCase();
+  if (RegExp(r'\.(?:ts|mts|key|mpd|m4s|aac|vtt|cmfv|cmfa)$').hasMatch(path) ||
+      const {
+        'video/mp2t',
+        'application/dash+xml',
+        'text/html',
+        'application/json',
+      }.contains(contentType?.split(';').first.trim().toLowerCase())) {
+    return null;
+  }
   if (path.contains('blob:') || path.isEmpty) return null;
   const adMarkers = <String>[
     '/ads/',
@@ -136,6 +145,7 @@ final class WebViewSniffRequest {
     required this.sessionId,
     required this.url,
     this.headers = const <String, String>{},
+    this.excludedUrls = const {},
     this.timeoutMs = 30000,
     this.interactiveChallengeAllowed = true,
   });
@@ -143,6 +153,7 @@ final class WebViewSniffRequest {
   final String sessionId;
   final Uri url;
   final Map<String, String> headers;
+  final Set<String> excludedUrls;
   final int timeoutMs;
   final bool interactiveChallengeAllowed;
 
@@ -150,6 +161,8 @@ final class WebViewSniffRequest {
     'sessionId': sessionId,
     'url': url.toString(),
     'headers': sanitizeWebViewSniffHeaders(headers),
+    'excludedUrls': excludedUrls.take(32).toList(),
+    'initialTimeoutMs': (timeoutMs * 3 ~/ 4).clamp(10, 18000),
     'timeoutMs': timeoutMs,
     'interactiveChallengeAllowed': interactiveChallengeAllowed,
   };
@@ -161,6 +174,7 @@ final class WebViewSniffResult {
     required this.mediaUrl,
     required this.mediaKind,
     this.headers = const <String, String>{},
+    this.alternatives = const [],
     this.iframeDepth,
   }) : status = 'found',
        errorCode = null,
@@ -170,12 +184,14 @@ final class WebViewSniffResult {
     required this.errorCode,
     String? message,
     this.iframeDepth,
-  }) : status = 'error',
+  }) : alternatives = const [],
+       status = 'error',
        mediaUrl = null,
        mediaKind = null,
        headers = const <String, String>{},
        errorMessage = message;
 
+  final List<WebViewSniffResult> alternatives;
   final String status;
   final String? mediaUrl;
   final StreamMediaKind? mediaKind;
@@ -221,6 +237,7 @@ final class WebViewPageRequest {
     'headers': sanitizeWebViewSniffHeaders(headers),
     'timeoutMs': timeoutMs,
     'interactiveChallengeAllowed': interactiveChallengeAllowed,
+    'initialTimeoutMs': (timeoutMs * 2 ~/ 3).clamp(10, 9000),
     'captureHtml': true,
   };
 }
@@ -236,15 +253,13 @@ final class WebViewPageResult {
        errorCode = null,
        errorMessage = null;
 
-  const WebViewPageResult.error({
-    required this.errorCode,
-    String? message,
-  }) : status = 'error',
-       html = null,
-       text = null,
-       finalUrl = null,
-       statusCode = 0,
-       errorMessage = message;
+  const WebViewPageResult.error({required this.errorCode, String? message})
+    : status = 'error',
+      html = null,
+      text = null,
+      finalUrl = null,
+      statusCode = 0,
+      errorMessage = message;
 
   final String status;
   final String? html;
@@ -272,8 +287,9 @@ final class WebViewChallengeEvent {
   String toString() => 'WebViewChallengeEvent(sessionId: $sessionId)';
 }
 
-typedef WebViewChallengeCallback =
-    FutureOr<void> Function(WebViewChallengeEvent event);
+typedef WebViewChallengeCallback = FutureOr<void> Function(
+  WebViewChallengeEvent event,
+);
 
 abstract class StreamWebViewSniffer {
   Stream<WebViewChallengeEvent> get challengeRequired =>
@@ -394,7 +410,7 @@ final class MethodChannelWebViewSniffer extends StreamWebViewSniffer {
         'sniffMediaPage',
         request.toChannelArguments(),
       );
-      return _parsePlatformResult(raw);
+      return _parsePlatformResult(raw, request.excludedUrls);
     } on MissingPluginException {
       return const WebViewSniffResult.error(
         errorCode: kWebViewRuntimeMissingErrorCode,
@@ -402,39 +418,60 @@ final class MethodChannelWebViewSniffer extends StreamWebViewSniffer {
       );
     } on PlatformException catch (error) {
       return WebViewSniffResult.error(
-        errorCode: error.code.trim().isEmpty
-            ? kWebViewRuntimeMissingErrorCode
-            : error.code.trim(),
-        message: error.message,
+        errorCode: _formatPlatformErrorCode(error.code, null, null),
       );
     } catch (_) {
       return const WebViewSniffResult.error(errorCode: 'platform_error');
     }
   }
 
-  static WebViewSniffResult _parsePlatformResult(Object? raw) {
+  static WebViewSniffResult _parsePlatformResult(
+    Object? raw,
+    Set<String> excluded,
+  ) {
     if (raw is! Map) {
       return const WebViewSniffResult.error(errorCode: 'invalid_response');
     }
     final status = raw['status']?.toString();
     if (status == 'found') {
-      final mediaUrl = raw['mediaUrl']?.toString().trim() ?? '';
-      final kindRaw = raw['mediaKind']?.toString().trim().toLowerCase();
-      final contentType = kindRaw == 'hls'
-          ? 'application/vnd.apple.mpegurl'
-          : (kindRaw == 'mp4' || kindRaw == 'webm' || kindRaw == 'flv'
-              ? 'video/mp4'
-              : null);
-      final kind = classifyWebViewMediaUrl(mediaUrl, contentType: contentType);
-      if (kind == null) {
-        return const WebViewSniffResult.error(
-          errorCode: 'invalid_media_url',
+      final seen = {...excluded};
+      final valid = <WebViewSniffResult>[];
+      final others = raw['candidates'];
+      for (final item in [
+        raw,
+        if (others is List)
+          ...others.whereType<Map<Object?, Object?>>().take(12),
+      ]) {
+        final status = item['httpStatus'];
+        if (status != null && status != 200 && status != 206) continue;
+        final url = item['mediaUrl']?.toString().trim() ?? '';
+        if (!seen.add(url) || url.contains('#')) continue;
+        final hint = switch (item['mediaKind']) {
+          'dash' => 'application/dash+xml',
+          'hls' => 'application/vnd.apple.mpegurl',
+          'mp4' || 'webm' || 'flv' => 'video/mp4',
+          _ => null,
+        };
+        final kind = classifyWebViewMediaUrl(url, contentType: hint);
+        if (kind == null) continue;
+        valid.add(
+          WebViewSniffResult.found(
+            mediaUrl: url,
+            mediaKind: kind,
+            headers: safeWebViewResponseHeaders(item['headers']),
+          ),
         );
       }
+      if (valid.isEmpty) {
+        return const WebViewSniffResult.error(errorCode: 'invalid_media_url');
+      }
+      final first = valid.first;
       return WebViewSniffResult.found(
-        mediaUrl: mediaUrl,
-        mediaKind: kind,
-        headers: safeWebViewResponseHeaders(raw['headers']),
+        mediaUrl: first.mediaUrl,
+        mediaKind: first.mediaKind,
+        headers: first.headers,
+        alternatives: List.unmodifiable(valid.skip(1)),
+        iframeDepth: raw['iframeDepth'] as int?,
       );
     }
     final code = raw['errorCode']?.toString().trim();
@@ -447,8 +484,7 @@ final class MethodChannelWebViewSniffer extends StreamWebViewSniffer {
     final resolvedCode = _formatPlatformErrorCode(code, webError, httpStatus);
     return WebViewSniffResult.error(
       errorCode: resolvedCode,
-      message: raw['errorMessage']?.toString() ??
-          (webError == null ? null : 'web_error=$webError'),
+
       iframeDepth: iframeDepth,
     );
   }
@@ -478,10 +514,7 @@ final class MethodChannelWebViewSniffer extends StreamWebViewSniffer {
       );
     } on PlatformException catch (error) {
       return WebViewPageResult.error(
-        errorCode: error.code.trim().isEmpty
-            ? kWebViewRuntimeMissingErrorCode
-            : error.code.trim(),
-        message: error.message,
+        errorCode: _formatPlatformErrorCode(error.code, null, null),
       );
     } catch (_) {
       return const WebViewPageResult.error(errorCode: 'platform_error');
@@ -501,7 +534,8 @@ final class MethodChannelWebViewSniffer extends StreamWebViewSniffer {
       }
       final finalRaw = raw['finalUrl']?.toString().trim() ?? '';
       final parsedFinal = finalRaw.isEmpty ? null : Uri.tryParse(finalRaw);
-      final safeFinal = parsedFinal != null &&
+      final safeFinal =
+          parsedFinal != null &&
               (parsedFinal.scheme.toLowerCase() == 'http' ||
                   parsedFinal.scheme.toLowerCase() == 'https') &&
               parsedFinal.host.isNotEmpty &&
@@ -523,11 +557,7 @@ final class MethodChannelWebViewSniffer extends StreamWebViewSniffer {
     final webError = raw['web_error'];
     final httpStatus = raw['http_status'];
     final resolvedCode = _formatPlatformErrorCode(code, webError, httpStatus);
-    return WebViewPageResult.error(
-      errorCode: resolvedCode,
-      message: raw['errorMessage']?.toString() ??
-          (webError == null ? null : 'web_error=$webError'),
-    );
+    return WebViewPageResult.error(errorCode: resolvedCode);
   }
 
   static String _formatPlatformErrorCode(
@@ -537,10 +567,13 @@ final class MethodChannelWebViewSniffer extends StreamWebViewSniffer {
   ) {
     final code = rawCode?.trim();
     if (code == null || code.isEmpty) return 'no_media';
+    if (!RegExp(r'^[a-zA-Z0-9_-]{1,64}$').hasMatch(code)) {
+      return 'platform_error';
+    }
     if (code != 'navigation_failed') return code;
     final parts = <String>[
-      if (webError != null) 'web_error=$webError',
-      if (httpStatus != null) 'http=$httpStatus',
+      if (webError is int) 'web_error=$webError',
+      if (httpStatus is int) 'http=$httpStatus',
     ];
     return parts.isEmpty
         ? 'navigation_failed'
@@ -567,9 +600,10 @@ final class MethodChannelWebViewSniffer extends StreamWebViewSniffer {
   Future<void> hideChallengeWindow(String sessionId) async {
     if (!_validSessionId(sessionId)) return;
     try {
-      await _channel.invokeMethod<Object?>('hideChallengeWindow', <String, Object?>{
-        'sessionId': sessionId,
-      });
+      await _channel.invokeMethod<Object?>(
+        'hideChallengeWindow',
+        <String, Object?>{'sessionId': sessionId},
+      );
     } on MissingPluginException {
       return;
     } on PlatformException {

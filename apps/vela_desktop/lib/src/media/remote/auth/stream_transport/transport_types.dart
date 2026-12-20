@@ -2,6 +2,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'gbk_decoder.dart';
+
 /// Production policy rejects loopback, private, link-local, multicast,
 /// documentation and otherwise reserved addresses. The isolated loopback
 /// policy exists only for offline tests and permits loopback only. Desktop
@@ -37,6 +39,7 @@ final class StreamAddressPolicy {
   final bool _allowInsecureHttp;
   final bool _allowTunFakeIp;
   final bool _useSystemProxy;
+
   /// Opt into the user's proxy for HTTPS no-redirect fetches only.
   /// Ordinary production playback keeps its direct-only policy.
   final bool useRepositoryProxy;
@@ -192,7 +195,43 @@ final class StreamFetchResponse {
   final int? rangeEnd;
   final int? totalBytes;
 
-  String get text => utf8.decode(bodyBytes, allowMalformed: true);
+  static final _charset = RegExp(
+    r'''\bcharset\s*=\s*["']?([a-z0-9_-]+)''',
+    caseSensitive: false,
+  );
+  String get text {
+    final contentType =
+        headers['content-type'] ?? headers['Content-Type'] ?? '';
+    final prefix = String.fromCharCodes(
+      bodyBytes,
+      0,
+      bodyBytes.length.clamp(0, 4096),
+    );
+    final meta = RegExp(
+      r'<meta\b[^>]*charset[^>]*>',
+      caseSensitive: false,
+    ).firstMatch(prefix)?.group(0);
+    final charset =
+        (_charset.firstMatch(contentType) ?? _charset.firstMatch(meta ?? ''))
+            ?.group(1)
+            ?.toLowerCase();
+    if (const {
+      'gb2312',
+      'gbk',
+      'gb18030',
+      'cp936',
+      'x-gbk',
+    }.contains(charset)) {
+      final decoded = tryDecodeGbk(bodyBytes);
+      if (decoded != null) return decoded;
+    }
+    try {
+      return utf8.decode(bodyBytes);
+    } on FormatException {
+      return tryDecodeGbk(bodyBytes) ??
+          utf8.decode(bodyBytes, allowMalformed: true);
+    }
+  }
 
   @override
   String toString() =>

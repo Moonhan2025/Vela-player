@@ -38,12 +38,15 @@ final class _CompileState extends RuleCompilation with K1Compilation {
       'chapterResult',
       'chapterApiConfig',
       'usePost',
+      'deprecated',
+      'multiSources',
       'userAgent',
       'referer',
     ];
     final names = {
       for (final field in fields) field.toLowerCase(): field,
       'searchlink': 'searchResult',
+      'mulisources': 'multiSources',
       'chapterlist': 'chapterRoads',
     };
     final result = {...raw};
@@ -71,6 +74,25 @@ final class _CompileState extends RuleCompilation with K1Compilation {
   }
 
   StreamRuleCompileResult compile() {
+    bool? flag(String name) {
+      final value = payload[name];
+      if (value == null) return null;
+      switch (value.toString().trim().toLowerCase()) {
+        case 'true':
+        case '1':
+          return true;
+        case 'false':
+        case '0':
+        case '':
+          return false;
+        default:
+          reportError('invalid_field', '规则开关值无效');
+          return null;
+      }
+    }
+
+    final multi = flag('multiSources');
+    if (flag('deprecated') == true) reportError('deprecated', '作者已停用此规则');
     final baseUri = _parseBaseUri();
     final commonHeaders = _commonHeaders();
     final stages = <StreamRuleStageKind, CompiledStreamRuleStage>{};
@@ -124,6 +146,7 @@ final class _CompileState extends RuleCompilation with K1Compilation {
     }
     final compiled = CompiledStreamRule(
       document: document,
+      multiSources: multi,
       stages: Map.unmodifiable(stages),
       baseUri: baseUri,
       diagnostics: List.unmodifiable(diagnostics),
@@ -302,45 +325,7 @@ final class _CompileState extends RuleCompilation with K1Compilation {
 
     final headers = <String, String>{...commonHeaders};
     final rawHeaders = requestMap['headers'] ?? stageRaw['headers'];
-    if (rawHeaders != null) {
-      if (rawHeaders is! Map) {
-        reportError('invalid_field', '请求头必须为对象');
-        return null;
-      }
-      final map = castMap(rawHeaders);
-      if (map.length > 24) {
-        reportError('too_many_headers', '请求头数量超限');
-        return null;
-      }
-      for (final entry in map.entries) {
-        if (entry.value is! String) {
-          reportError('invalid_header', '请求头名称和值必须为字符串');
-          return null;
-        }
-        final name = entry.key;
-        final value = entry.value as String;
-        if (StreamRuleSafety.isSensitiveKey(name) ||
-            StreamRuleSafety.containsSecretValue(value, headerContext: true)) {
-          reportError('secret_field', '规则包含敏感请求头，已拒绝导入');
-          return null;
-        }
-        if (StreamRuleSafety.isDangerousKey(name) ||
-            StreamRuleSafety.containsDangerousValue(value)) {
-          reportError('dangerous_field', '规则包含危险字段，已拒绝导入');
-          return null;
-        }
-        try {
-          StreamRuleSafety.validateHeader(name, value);
-        } on StreamRuleFormatException catch (error) {
-          reportError(error.code, '请求头不安全');
-          return null;
-        }
-        final lower = name.toLowerCase();
-        headers.removeWhere((key, _) => key.toLowerCase() == lower);
-        headers[name] = value;
-      }
-    }
-
+    if (!mergeHeaders(headers, rawHeaders)) return null;
     final listSelector = firstString(
       <Map<String, Object?>?>[responseMap, stageRaw],
       const <String>['list', 'items', 'results', 'chapterList'],

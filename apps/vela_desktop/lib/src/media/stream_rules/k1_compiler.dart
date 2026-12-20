@@ -105,6 +105,11 @@ mixin K1Compilation on RuleCompilation {
       return null;
     }
     final request = castMap(requestRaw);
+    headers = {...headers};
+    if (!mergeHeaders(headers, config['headers']) ||
+        !mergeHeaders(headers, request['headers'])) {
+      return null;
+    }
     final url = firstString(
       <Map<String, Object?>?>[request],
       const <String>['url'],

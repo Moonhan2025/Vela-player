@@ -13,6 +13,7 @@ import 'templates.dart';
 
 final class StreamRuleAdapter {
   const StreamRuleAdapter({
+    this.onDiagnostic,
     this.preferDirectMedia = false,
     this.maxResponseBytes = 2 * 1024 * 1024,
     this.maxXmlDepth = 32,
@@ -24,6 +25,7 @@ final class StreamRuleAdapter {
     this.maxExtractedText = 2048,
   });
 
+  final void Function(StreamRuleDiagnostic)? onDiagnostic;
   final int maxResponseBytes;
   final int maxXmlDepth;
   final int maxJsonDepth;
@@ -377,7 +379,7 @@ final class StreamRuleAdapter {
     if (config == null) {
       return _parseLegacyChapterRoads(document, stage, baseUri);
     }
-    return switch (config.layout) {
+    final roads = switch (config.layout) {
       StreamRuleChapterLayout.itemList => _parseLegacyChapterRoads(
         document,
         stage,
@@ -401,6 +403,27 @@ final class StreamRuleAdapter {
         baseUri,
       ),
     };
+    // The declaration is a hint. Do not discard usable fallback roads.
+    if (rule.multiSources != null && rule.multiSources != (roads.length > 1)) {
+      onDiagnostic?.call(
+        const StreamRuleDiagnostic(
+          code: 'road_count_mismatch',
+          message: '实际线路数量与规则声明不符',
+          severity: StreamRuleDiagnosticSeverity.warning,
+        ),
+      );
+    }
+    return roads;
+  }
+
+  void _reportChapter(StreamRuleFormatException error, int index) {
+    onDiagnostic?.call(
+      StreamRuleDiagnostic(
+        code: error.code,
+        message: '已跳过第 $index 条无效章节',
+        severity: StreamRuleDiagnosticSeverity.warning,
+      ),
+    );
   }
 
   List<StreamRuleChapterRoad> _parseLegacyChapterRoads(
@@ -413,29 +436,34 @@ final class StreamRuleAdapter {
       throw const StreamRuleFormatException('too_many_chapters');
     }
     final chapters = <StreamRuleChapter>[];
-    for (final context in contexts) {
-      final name = _requireText(
-        _cleanText(_extract(document, stage.fieldPlans['name'], context)),
-      );
-      final rawUrl = _extract(
-        document,
-        stage.fieldPlans['url'],
-        context,
-        urlAsHref: true,
-      );
-      chapters.add(
-        _makeChapter(
-          name: name,
-          rawUrl: _requireRaw(rawUrl),
-          baseUri: baseUri,
-          roadIndex: 0,
-          roadNumber: 1,
-          id: _cleanOptional(
-            _extract(document, stage.fieldPlans['id'], context),
+    for (final (index, context) in contexts.indexed) {
+      try {
+        final name = _requireText(
+          _cleanText(_extract(document, stage.fieldPlans['name'], context)),
+        );
+        final rawUrl = _extract(
+          document,
+          stage.fieldPlans['url'],
+          context,
+          urlAsHref: true,
+        );
+        chapters.add(
+          _makeChapter(
+            name: name,
+            rawUrl: _requireRaw(rawUrl),
+            baseUri: baseUri,
+            roadIndex: 0,
+            roadNumber: 1,
+            id: _cleanOptional(
+              _extract(document, stage.fieldPlans['id'], context),
+            ),
+            extra: _extractExtras(document, stage, context),
           ),
-          extra: _extractExtras(document, stage, context),
-        ),
-      );
+        );
+      } on StreamRuleFormatException catch (error) {
+        if (stage.responseFormat != StreamRuleResponseFormat.xpath) rethrow;
+        _reportChapter(error, index + 1);
+      }
     }
     return <StreamRuleChapterRoad>[
       StreamRuleChapterRoad(
@@ -474,30 +502,43 @@ final class StreamRuleAdapter {
         if (totalEpisodes > maxChapters) {
           throw const StreamRuleFormatException('too_many_chapters');
         }
-        final String rawName;
-        final String rawUrl;
-        if (node is DomNode) {
-          rawName = node.rawValue;
-          rawUrl = node.isElement
-              ? (node.attribute('href') ??
-                    node.attribute('src') ??
-                    node.rawValue)
-              : node.rawValue;
-        } else {
-          rawName = node?.toString() ?? '';
-          rawUrl = rawName;
+        try {
+          final String rawName;
+          final String rawUrl;
+          if (node is DomNode) {
+            final element = node.isElement ? node : node.parent;
+            final label = element?.rawValue.trim() ?? '';
+            rawName = label.isEmpty
+                ? (element?.attribute('title') ?? '')
+                : label;
+            rawUrl = node.isElement
+                ? [
+                    node.attribute('href'),
+                    node.attribute('src'),
+                    node.attribute('data-src'),
+                  ].whereType<String>().firstWhere(
+                    (s) => s.trim().isNotEmpty,
+                    orElse: () => node.rawValue,
+                  )
+                : node.rawValue;
+          } else {
+            rawName = node?.toString() ?? '';
+            rawUrl = rawName;
+          }
+          final name = _requireText(_cleanText(rawName));
+          episodes.add(
+            _makeChapter(
+              name: name,
+              rawUrl: _requireRaw(rawUrl),
+              baseUri: baseUri,
+              roadIndex: roadIndex,
+              roadNumber: roadIndex + 1,
+              roadName: roadName.isEmpty ? null : roadName,
+            ),
+          );
+        } on StreamRuleFormatException catch (error) {
+          _reportChapter(error, totalEpisodes);
         }
-        final name = _requireText(_cleanText(rawName));
-        episodes.add(
-          _makeChapter(
-            name: name,
-            rawUrl: _requireRaw(rawUrl),
-            baseUri: baseUri,
-            roadIndex: roadIndex,
-            roadNumber: roadIndex + 1,
-            roadName: roadName.isEmpty ? null : roadName,
-          ),
-        );
       }
       roads.add(
         StreamRuleChapterRoad(
@@ -769,7 +810,7 @@ final class StreamRuleAdapter {
       final name = _requireText(
         _cleanText(_extract(document, stage.fieldPlans['name'], context)),
       );
-      final url = StreamRuleUrlGuard.resolveUrl(
+      final url = StreamRuleUrlGuard.resolveMediaUrl(
         _requireRaw(_extract(document, stage.fieldPlans['url'], context)),
         baseUri: baseUri,
       );
@@ -891,12 +932,11 @@ final class StreamRuleAdapter {
     CompiledStreamRule rule,
     StreamRuleTransportResponse response,
   ) {
-    if (rule.baseUri != null) return rule.baseUri;
     final finalUri = response.finalUri;
     if (finalUri != null && StreamRuleUrlGuard.isSafeUri(finalUri)) {
       return finalUri;
     }
-    return null;
+    return rule.baseUri;
   }
 
   List<Object?> _extractContexts(

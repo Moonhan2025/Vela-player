@@ -2,7 +2,7 @@ import 'diagnostics.dart';
 
 abstract final class StreamRuleSafety {
   static final RegExp _sensitiveQuery = RegExp(
-    r'[?&](?:token|access_token|refresh_token|api_?key|password|passwd|secret|signature|sig|auth|cookie)=[^&#\s]+',
+    r'[?&](?:token|access_token|refresh_token|api_?key|password|passwd|secret|expires|signature|sig|auth|cookie)=[^&#\s]+',
     caseSensitive: false,
   );
   static final RegExp _userInfoUrl = RegExp(r'://[^/\s@]+@');
@@ -224,7 +224,12 @@ abstract final class StreamRuleUrlGuard {
     return true;
   }
 
-  static Uri resolveUrl(String raw, {Uri? baseUri}) {
+  static Uri resolveUrl(String raw, {Uri? baseUri}) =>
+      _resolve(raw, baseUri, false);
+  static Uri resolveMediaUrl(String raw, {Uri? baseUri}) =>
+      _resolve(raw, baseUri, true);
+
+  static Uri _resolve(String raw, Uri? baseUri, bool media) {
     final trimmed = raw.trim();
     if (trimmed.isEmpty ||
         trimmed.length > maxUrlLength ||
@@ -232,7 +237,9 @@ abstract final class StreamRuleUrlGuard {
       throw const StreamRuleFormatException('unsafe_url');
     }
     if (StreamRuleSafety.containsDangerousValue(trimmed) ||
-        StreamRuleSafety.containsSecretValue(trimmed)) {
+        StreamRuleSafety.containsSecretValue(
+          media ? trimmed.split("?").first : trimmed,
+        )) {
       throw const StreamRuleFormatException('unsafe_url');
     }
     final parsed = Uri.tryParse(trimmed);
@@ -250,7 +257,7 @@ abstract final class StreamRuleUrlGuard {
     } else {
       throw const StreamRuleFormatException('unsafe_url');
     }
-    if (!isSafeUri(resolved)) {
+    if ((media && resolved.hasFragment) || !isSafeUri(resolved)) {
       throw const StreamRuleFormatException('unsafe_url');
     }
     return resolved;

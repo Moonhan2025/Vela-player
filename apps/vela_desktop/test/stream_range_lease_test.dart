@@ -513,7 +513,7 @@ void main() {
         );
         await manager.close();
       }
-      for (final status in <int>[200, 301, 302, 304, 416]) {
+      for (final status in <int>[301, 302, 304, 403, 416]) {
         final upstream = await _startUpstream();
         upstream.statusOverride = status;
         final manager = _newManager();
@@ -523,7 +523,9 @@ void main() {
             isA<StreamRangeLeaseException>().having(
               (error) => error.reason,
               'reason',
-              StreamRangeLeaseError.upstreamRejected,
+              status == 403
+                  ? equals(StreamRangeLeaseError.upstreamRejected)
+                  : isNot(StreamRangeLeaseError.upstreamRejected),
             ),
           ),
         );
@@ -1098,9 +1100,6 @@ void main() {
         'wrongLength': (upstream) {
           upstream.contentLengthOverride = '99';
         },
-        'missingLength': (upstream) {
-          upstream.contentLengthOverride = '';
-        },
         'changedType': (upstream) {
           upstream.contentType = 'text/html';
         },
@@ -1139,8 +1138,9 @@ void main() {
       }
     });
 
-    test('ignores changed or missing ETag and Last-Modified across range chunks', () async {
+    test('accepts exact ranges with missing length or changed validators', () async {
       for (final mutate in <void Function(_RawUpstream)>[
+        (upstream) => upstream.contentLengthOverride = '',
         (upstream) => upstream.etag = '"v2"',
         (upstream) => upstream.etag = null,
         (upstream) => upstream.etag = 'W/"v1"',
