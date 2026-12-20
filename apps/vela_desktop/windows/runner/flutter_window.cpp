@@ -398,6 +398,7 @@ bool FlutterWindow::OnCreate() {
   }
   RegisterPlugins(flutter_controller_->engine());
   SetupSurfaceChannel();
+  SetupWebViewSnifferChannel();
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
   SubclassChildContent();
 
@@ -695,6 +696,67 @@ void FlutterWindow::SetupSurfaceChannel() {
             PostMessage(hwnd, WM_CLOSE, 0, 0);
           }
           result->Success();
+          return;
+        }
+        result->NotImplemented();
+      });
+}
+
+void FlutterWindow::SetupWebViewSnifferChannel() {
+  webview_sniffer_channel_ =
+      std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
+          flutter_controller_->engine()->messenger(),
+          "vela/webview_sniffer",
+          &flutter::StandardMethodCodec::GetInstance());
+  webview_sniffer_.SetEventCallback(
+      [this](const char* method, flutter::EncodableMap args) {
+        if (webview_sniffer_channel_) {
+          webview_sniffer_channel_->InvokeMethod(
+              method,
+              std::make_unique<flutter::EncodableValue>(std::move(args)));
+        }
+      });
+  webview_sniffer_channel_->SetMethodCallHandler(
+      [this](const flutter::MethodCall<flutter::EncodableValue>& call,
+             std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>
+                 result) {
+        const auto* args =
+            std::get_if<flutter::EncodableMap>(call.arguments());
+        const flutter::EncodableMap empty;
+        const flutter::EncodableMap& map = args != nullptr ? *args : empty;
+        if (call.method_name() == "sniffMediaPage" ||
+            call.method_name() == "capturePage") {
+          if (args == nullptr) {
+            flutter::EncodableMap error{
+                {flutter::EncodableValue("status"),
+                 flutter::EncodableValue("error")},
+                {flutter::EncodableValue("errorCode"),
+                 flutter::EncodableValue("invalid_args")},
+            };
+            result->Success(flutter::EncodableValue(std::move(error)));
+            return;
+          }
+          webview_sniffer_.Sniff(map, std::move(result));
+          return;
+        }
+        if (call.method_name() == "showChallengeWindow") {
+          result->Success(
+              flutter::EncodableValue(webview_sniffer_.ShowChallenge(map)));
+          return;
+        }
+        if (call.method_name() == "hideChallengeWindow") {
+          result->Success(
+              flutter::EncodableValue(webview_sniffer_.HideChallenge(map)));
+          return;
+        }
+        if (call.method_name() == "cancelSession") {
+          result->Success(
+              flutter::EncodableValue(webview_sniffer_.Cancel(map)));
+          return;
+        }
+        if (call.method_name() == "prewarm") {
+          webview_sniffer_.Prewarm();
+          result->Success(flutter::EncodableValue(true));
           return;
         }
         result->NotImplemented();
@@ -1167,6 +1229,12 @@ void FlutterWindow::OnDestroy() {
     repaint_timer_active_ = false;
   }
   UnsubclassChildContent();
+  // Win32Window::Create() invokes Destroy() -> OnDestroy() before the HWND
+  // exists; only tear down the WebView sniffer once the controller is live.
+  if (flutter_controller_) {
+    webview_sniffer_.Shutdown();
+    webview_sniffer_channel_.reset();
+  }
   surface_channel_.reset();
   video_host_.Destroy();
   if (flutter_controller_) {

@@ -1,5 +1,7 @@
 #include "video_host_window.h"
 
+#include <cmath>
+
 #include "utils.h"
 
 namespace {
@@ -61,6 +63,10 @@ void VideoHostWindow::Destroy() {
     DestroyWindow(hwnd_);
     hwnd_ = nullptr;
   }
+  last_rgn_rounded_ = false;
+  last_rgn_width_ = 0;
+  last_rgn_height_ = 0;
+  last_rgn_diameter_ = 0;
 }
 
 void VideoHostWindow::Hide() {
@@ -100,6 +106,54 @@ void VideoHostWindow::SyncToOwner(HWND flutter_hwnd,
                  height_px,
                  show ? (SWP_NOACTIVATE | SWP_SHOWWINDOW)
                       : (SWP_NOACTIVATE | SWP_NOZORDER | SWP_HIDEWINDOW));
+
+    HWND top_hwnd = GetAncestor(flutter_hwnd, GA_ROOT);
+    if (top_hwnd == nullptr) {
+      top_hwnd = flutter_hwnd;
+    }
+    const bool is_zoomed = IsZoomed(top_hwnd) != FALSE;
+    bool is_fullscreen = false;
+    RECT top_rect{};
+    MONITORINFO monitor_info{};
+    monitor_info.cbSize = sizeof(monitor_info);
+    HMONITOR monitor = MonitorFromWindow(top_hwnd, MONITOR_DEFAULTTONEAREST);
+    if (GetWindowRect(top_hwnd, &top_rect) != FALSE &&
+        monitor != nullptr &&
+        GetMonitorInfoW(monitor, &monitor_info) != FALSE) {
+      is_fullscreen =
+          top_rect.left <= monitor_info.rcMonitor.left &&
+          top_rect.top <= monitor_info.rcMonitor.top &&
+          top_rect.right >= monitor_info.rcMonitor.right &&
+          top_rect.bottom >= monitor_info.rcMonitor.bottom;
+    }
+    const bool should_round = !is_zoomed && !is_fullscreen;
+    if (should_round) {
+      const UINT raw_dpi = GetDpiForWindow(top_hwnd);
+      const UINT dpi = raw_dpi > 0 ? raw_dpi : 96;
+      const int diameter =
+          static_cast<int>(std::lround(16.0 * static_cast<double>(dpi) / 96.0));
+      if (!last_rgn_rounded_ || last_rgn_width_ != width_px ||
+          last_rgn_height_ != height_px || last_rgn_diameter_ != diameter) {
+        HRGN rgn = CreateRoundRectRgn(0, 0, width_px + 1, height_px + 1,
+                                      diameter, diameter);
+        if (rgn != nullptr) {
+          if (SetWindowRgn(hwnd_, rgn, TRUE) == 0) {
+            DeleteObject(rgn);
+          } else {
+            last_rgn_rounded_ = true;
+            last_rgn_width_ = width_px;
+            last_rgn_height_ = height_px;
+            last_rgn_diameter_ = diameter;
+          }
+        }
+      }
+    } else if (last_rgn_rounded_) {
+      SetWindowRgn(hwnd_, nullptr, TRUE);
+      last_rgn_rounded_ = false;
+      last_rgn_width_ = 0;
+      last_rgn_height_ = 0;
+      last_rgn_diameter_ = 0;
+    }
   } else {
     ShowWindow(hwnd_, SW_HIDE);
   }

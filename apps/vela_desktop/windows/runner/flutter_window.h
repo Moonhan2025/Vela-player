@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "video_host_window.h"
+#include "webview_sniffer_host.h"
 #include "win32_window.h"
 
 class DropTarget;
@@ -50,6 +51,7 @@ class FlutterWindow : public Win32Window {
   bool SetWindowBounds(const StoredWindowBounds& bounds);
   void EnableTransparentBackdrop();
   void SetupSurfaceChannel();
+  void SetupWebViewSnifferChannel();
   void SubclassChildContent();
   void UnsubclassChildContent();
   LRESULT HitTestBorder(HWND hwnd, LPARAM lparam) const;
@@ -73,6 +75,9 @@ class FlutterWindow : public Win32Window {
   std::unique_ptr<flutter::FlutterViewController> flutter_controller_;
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
       surface_channel_;
+  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
+      webview_sniffer_channel_;
+  WebViewSnifferHost webview_sniffer_;
   HMONITOR display_monitor_ = nullptr;
   VideoHostWindow video_host_;
   HWND child_hwnd_ = nullptr;

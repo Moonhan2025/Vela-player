@@ -40,6 +40,10 @@ class VideoHostWindow {
   int last_log_width_ = 0;
   int last_log_height_ = 0;
   bool last_log_visible_ = false;
+  bool last_rgn_rounded_ = false;
+  int last_rgn_width_ = 0;
+  int last_rgn_height_ = 0;
+  int last_rgn_diameter_ = 0;
 };
 
 #endif  // RUNNER_VIDEO_HOST_WINDOW_H_
