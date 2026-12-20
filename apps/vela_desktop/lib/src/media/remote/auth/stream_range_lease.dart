@@ -470,7 +470,7 @@ final class StreamRangeLease {
   bool get seekable => _metadata.seekable;
   int get totalBytes => _metadata.totalBytes;
 
-  String? get validatedStrongEtag => _metadata.etag;
+  String? get validatedStrongEtag => _released ? null : _metadata.etag;
 
   Uri get uri {
     final value = _uri;
@@ -561,6 +561,14 @@ final class StreamRangeLease {
     try {
       final headerBytes = await headerCompleter.future;
       await _processRequest(socket, headerBytes, cancellation);
+    } on _LeaseFailure catch (failure) {
+      if (failure.reason == StreamRangeLeaseError.entityChanged) {
+        // Revoke every reader synchronously, keeping only the error socket
+        // alive until the caller has received the safe diagnostic.
+        _clientSockets.remove(socket);
+        await release();
+      }
+      await _writeError(socket, HttpStatus.badGateway, failure.reason);
     } on _BadRequest {
       await _writeError(
         socket,
@@ -803,6 +811,7 @@ final class StreamRangeLease {
         final length = _validateRangeResponse(
           response,
           _metadata,
+          sourceUri,
           cursor,
           chunkEnd,
         );
@@ -833,16 +842,13 @@ final class StreamRangeLease {
         cursor += length;
       } catch (error) {
         cancellation.cancel();
-        if (headersWritten) {
-          socket.destroy();
+        if (!headersWritten) rethrow;
+        // A 206 has already started. Truncate it instead of appending a
+        // second HTTP response or any bytes from the replacement entity.
+        if (error is _LeaseFailure && error.reason == StreamRangeLeaseError.entityChanged) {
+          await release();
         } else {
-          await _writeError(
-            socket,
-            HttpStatus.badGateway,
-            error is _LeaseFailure
-                ? error.reason
-                : StreamRangeLeaseError.protocolError,
-          );
+          socket.destroy();
         }
         return;
       }
@@ -887,8 +893,9 @@ final class StreamRangeLease {
       seekable: false,
     );
     if (headOnly) return head();
+    final source = _sourceUri!;
     final response = (await _transport.openRange(
-      _sourceUri!,
+      source,
       start: 0,
       end: _probeLength - 1,
       headers: _fixedHeaders,
@@ -896,23 +903,17 @@ final class StreamRangeLease {
       allowSensitiveQuery: true,
       cancellation: cancellation,
     )).response;
-    if (response == null) {
+    if (response == null || response.statusCode != HttpStatus.ok) {
       throw const _LeaseFailure(StreamRangeLeaseError.protocolError);
     }
+    final headers = _normalizeHeaders(response.headers);
+    _validateContentLength(headers['content-length'], response.totalBytes);
+    _validateEntity(_metadata, source, headers, response.totalBytes);
     var sent = false;
     final prefix = BytesBuilder();
     try {
       await for (final chunk in response.body) {
         if (!sent) {
-          if (response.statusCode != 200 ||
-              response.totalBytes != totalBytes ||
-              _parseMp4MediaType(
-                    response.headers['content-type'],
-                    probe: false,
-                  ) !=
-                  _metadata.upstreamContentType) {
-            throw const _LeaseFailure(StreamRangeLeaseError.entityChanged);
-          }
           prefix.add(chunk);
           if (prefix.length < _probeLength) continue;
           final first = prefix.takeBytes();

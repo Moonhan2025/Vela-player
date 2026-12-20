@@ -267,6 +267,13 @@ void WebViewSnifferHost::Impl::OnDownloadStarting(
   if (FAILED(op->get_Uri(&raw_uri)) || raw_uri == nullptr) return;
   std::wstring uri(raw_uri);
   CoTaskMemFree(raw_uri);
+  // A delayed DownloadStarting must not revive an old document's URL.
+  const auto fingerprint = std::hash<std::wstring>{}(uri);
+  if (uri != session->document_uri && !session->active_media.count(uri) &&
+      std::none_of(session->resource_requests.begin(), session->resource_requests.end(),
+          [&](const auto& entry) {
+            return entry.first.first == fingerprint && entry.second.epoch == session->epoch;
+          })) return;
   std::wstring mime;
   LPWSTR raw_mime = nullptr;
   if (SUCCEEDED(op->get_MimeType(&raw_mime)) && raw_mime != nullptr) {
@@ -294,12 +301,6 @@ void WebViewSnifferHost::Impl::OnWebResourceRequested(
   if (FAILED(request->get_Uri(&raw_uri)) || raw_uri == nullptr) return;
   std::wstring uri(raw_uri);
   CoTaskMemFree(raw_uri);
-
-  if (!session->capture_html &&
-      (context == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA ||
-       IsLikelyMediaSegmentPath(uri)) && session->active_media.size() < 128) {
-    session->active_media.insert(uri);
-  }
 
   if (context == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT) {
     if (uri == session->target_url && !session->referer.empty()) {
@@ -330,6 +331,22 @@ void WebViewSnifferHost::Impl::OnWebResourceRequested(
     }
   }
 
+  if (session->capture_html) return;
+  std::wstring referer;
+  ReadRequestMediaHeaders(request.Get(), &referer, nullptr, nullptr);
+  const std::hash<std::wstring> hash;
+  const auto key = std::make_pair(hash(uri), hash(referer));
+  auto& requests = session->resource_requests;
+  if (requests.size() >= 512 && !requests.count(key)) return;
+  auto& observed = requests.try_emplace(key, Session::ResourceRequest{session->epoch, 0}).first->second;
+  ++observed.outstanding;
+  // Overlapping requests indistinguishable across navigations are unsafe
+  // in either arrival order. Ignore both until the outstanding group drains.
+  if (observed.epoch != session->epoch) return;
+  if ((context == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA ||
+       IsLikelyMediaSegmentPath(uri)) && session->active_media.size() < 128) {
+    session->active_media.insert(uri);
+  }
 }
 
 void WebViewSnifferHost::Impl::OnWebResourceResponseReceived(
@@ -347,6 +364,16 @@ void WebViewSnifferHost::Impl::OnWebResourceResponseReceived(
   if (FAILED(request->get_Uri(&raw_uri)) || raw_uri == nullptr) return;
   std::wstring uri(raw_uri);
   CoTaskMemFree(raw_uri);
+
+  std::wstring request_referer;
+  ReadRequestMediaHeaders(request.Get(), &request_referer, nullptr, nullptr);
+  const std::hash<std::wstring> hash;
+  auto& requests = session->resource_requests;
+  const auto observed = requests.find({hash(uri), hash(request_referer)});
+  if (observed == requests.end()) return;
+  const bool current = observed->second.epoch == session->epoch;
+  if (--observed->second.outstanding == 0) requests.erase(observed);
+  if (!current) return;
 
   ComPtr<ICoreWebView2WebResourceResponseView> response;
   if (FAILED(args->get_Response(&response)) || !response) return;
@@ -406,13 +433,12 @@ void WebViewSnifferHost::Impl::OnWebResourceResponseReceived(
     }
   }
   if (!match || !IsSupportedMediaMatch(*match)) return;
-  std::wstring request_referer;
   std::wstring request_origin;
   std::wstring request_user_agent;
   std::wstring request_cookie;
   ReadRequestMediaHeaders(
       request.Get(),
-      &request_referer,
+      nullptr,
       &request_origin,
       &request_user_agent,
       &request_cookie);
@@ -935,9 +961,10 @@ void WebViewSnifferHost::Impl::OnMediaFound(
       const std::string session_id = session->id;
       auto handler = Microsoft::WRL::Callback<
           ICoreWebView2GetCookiesCompletedHandler>(
-          [post, session_id](HRESULT hr,
+          [post, session_id, epoch = session->epoch](HRESULT hr,
                              ICoreWebView2CookieList* list) -> HRESULT {
             auto* payload = new CookiesPayload();
+            payload->epoch = epoch;
             payload->session_id = session_id;
             payload->hr = hr;
             if (SUCCEEDED(hr) && list != nullptr) {
@@ -994,7 +1021,7 @@ void WebViewSnifferHost::Impl::OnMediaFound(
 void WebViewSnifferHost::Impl::OnCookiesReady(
     std::unique_ptr<CookiesPayload> payload) {
   Session* session = FindSession(payload->session_id);
-  if (session == nullptr || session->completing ||
+  if (session == nullptr || session->epoch != payload->epoch || session->completing ||
       !session->cookie_fetch_pending) {
     return;
   }

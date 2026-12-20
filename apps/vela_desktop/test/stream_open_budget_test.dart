@@ -77,6 +77,29 @@ final class _HintedFailure implements Exception, StreamOpenFailureHint {
 }
 
 void main() {
+  test('throwing open unloads once and releases even if the barrier fails', () async {
+    final events = <String>[];
+    final result = await openStreamWithBudget(
+      lifecycle: StreamOpenLifecycle(),
+      intent: _intent([_item('failed')]),
+      callbacks: _callbacks(
+        probe: (_, _) async => const StreamProbeResult.matched(),
+        open: (_, _, control) async {
+          control.registerClose(() async => events.add('cancel'));
+          control.releaseAfterUnload(() async => events.add('release'));
+          throw StateError('open failed');
+        },
+        barrier: (_) async {
+          events.add('unload');
+          throw StateError('stop failed');
+        },
+      ),
+    );
+    expect(result.outcome, StreamOpenOutcome.failed);
+    expect(result.shardFailures, contains(StreamOpenShardFailure.unloadBarrierFailed));
+    expect(events, ['cancel', 'unload', 'release']);
+  });
+
   test('defaults and candidate statistics stay distinct', () async {
     const config = StreamOpenBudgetConfig();
     expect(config.maxConcurrentProbes, 4);

@@ -1,6 +1,8 @@
 #include "webview_sniffer_internal.h"
 #include "webview_sniffer_scripts.h"
 #include <WebView2EnvironmentOptions.h>
+#include <flutter/method_result_functions.h>
+#include <cstdio>
 
 namespace vela_sniffer {
 
@@ -333,6 +335,7 @@ void WebViewSnifferHost::Impl::CancelPendingMedia(Session* session) {
   }
   session->pending_media_timer_active = false;
   session->pending_media_active = false;
+  session->waiting_for_response = false;
 }
 
 void WebViewSnifferHost::Impl::KillTimers(Session* session) {
@@ -699,6 +702,19 @@ void WebViewSnifferHost::Impl::OnControllerCreated(
           if (uri == s->fallback_iframe_url) s->follow_id = s->navigation_id;
           s->follow_pending = false;
         }
+        CancelPendingMedia(s);
+        s->candidates.clear();
+        s->transient_failures.clear();
+        s->quiet_after = 0;
+        if (s->cookie_timer_active) KillTimer(s->hwnd, s->TimerId(kCookieTimerId));
+        s->cookie_timer_active = s->cookie_fetch_pending = s->media_found = false;
+        s->found_media_url.clear();
+        s->found_media_match = {};
+        s->found_media_referer.clear();
+        s->found_media_origin.clear();
+        s->found_media_user_agent.clear();
+        // KillTimer cannot retract a WM_TIMER already in the message queue.
+        s->document_timer_base = ++document_sequence * 8;
         ++s->epoch;
         s->document_uri = s->last_page_url = uri;
         s->document_loaded = false;
@@ -1033,6 +1049,20 @@ void WebViewSnifferHost::Impl::Sniff(
     const flutter::EncodableMap& args,
     std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>
                result) {
+  // Standalone callers can observe the session without a Flutter channel.
+  // Give early failures (including a missing runtime) a diagnostic sink too.
+  if (!result) {
+    using Value = flutter::EncodableValue;
+    result = std::make_unique<flutter::MethodResultFunctions<Value>>(
+        [](const Value* value) {
+          const auto* map = value ? std::get_if<flutter::EncodableMap>(value) : nullptr;
+          if (!map) return;
+          const auto error = map->find(Value("errorCode"));
+          if (error == map->end()) return;
+          const auto* code = std::get_if<std::string>(&error->second);
+          if (code && *code != "cancelled") std::fprintf(stderr, "Sniff: %s\n", code->c_str());
+        }, nullptr, nullptr);
+  }
   const std::string session_id = ReadStringArg(args, "sessionId");
   const std::wstring url_utf8 = Utf8ToWide(ReadStringArg(args, "url"));
   if (!IsValidSessionId(session_id)) {
@@ -1230,8 +1260,7 @@ void WebViewSnifferHost::Sniff(
     const flutter::EncodableMap& args,
     std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result) {
   if (!impl_) {
-    result->Success(
-        flutter::EncodableValue(ErrorMap("platform_error")));
+    if (result) result->Success(flutter::EncodableValue(ErrorMap("platform_error")));
     return;
   }
   impl_->Sniff(args, std::move(result));

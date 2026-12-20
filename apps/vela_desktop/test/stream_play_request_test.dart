@@ -236,6 +236,44 @@ final class PageFallbackSniffer extends StreamWebViewSniffer {
 }
 
 void main() {
+  test('total timeout unloads before lease release even with a late open result', () async {
+    final leases = FakeLeaseFactory();
+    final late = Completer<bool>();
+    final events = <String>[];
+    final result = await openStreamPlayRequest(
+      StreamPlayRequest(
+        lifecycle: StreamOpenLifecycle(),
+        rules: [fixtureCompile(fixtureRulePayload(name: 'Timeout Rule'))],
+        work: fixtureWork(),
+        episode: fixtureEpisode,
+        httpClient: FakeRuleHttpClient((request) => switch (request.uri.path) {
+          '/r1/search' => fixtureOk(fixtureSearchBody('Target Work S2', '/r1/work/1')),
+          '/r1/work/1' => fixtureOk(fixtureChapterBody()),
+          _ => fixtureOk('<video src="/media/timeout.m3u8"></video>'),
+        }),
+        leaseFactory: leases.open,
+        budgetConfig: const StreamOpenBudgetConfig(
+          totalTimeout: Duration(milliseconds: 350),
+          outputTimeout: Duration(seconds: 3),
+        ),
+        open: (_) {
+          events.add('open');
+          return late.future;
+        },
+        onCancel: (_) => events.add('cancel'),
+        awaitUnloadBarrier: (_) async {
+          events.add('unload:${leases.releaseCalls}');
+        },
+      ),
+    );
+    expect(result.shardFailures, contains(StreamOpenShardFailure.totalTimeout));
+    expect(events, ['open', 'cancel', 'unload:0']);
+    expect(leases.releaseCalls, 1);
+    late.complete(true);
+    await Future<void>.delayed(Duration.zero);
+    expect(leases.releaseCalls, 1);
+  });
+
   test('probe rejects a wrong season without resolving or opening', () async {
     final rule = fixtureCompile(fixtureRulePayload(name: 'Season Rule'));
     final client = FakeRuleHttpClient(

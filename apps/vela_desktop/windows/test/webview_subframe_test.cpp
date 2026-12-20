@@ -57,10 +57,21 @@ int main() {
   args[Value("sessionId")] = Value("nested");
   args[Value("url")] = Value("https://fixture.test/");
   args[Value("timeoutMs")] = Value(30000);
-  host.Sniff(args, nullptr);
-  auto* s = host.sessions.begin()->second.get();
+  flutter::EncodableMap initial_result;
+  host.Sniff(args, std::make_unique<flutter::MethodResultFunctions<Value>>(
+      [&initial_result](const Value* value) {
+        if (value) initial_result = std::get<flutter::EncodableMap>(*value);
+        const auto error = initial_result.find(Value("errorCode"));
+        if (error != initial_result.end())
+          printf("Sniff: %s\n", std::get<std::string>(error->second).c_str());
+      }, nullptr, nullptr));
+  const auto initial_id = std::to_string(host.generation);
+  auto* s = host.FindSession(initial_id);
+  Check(s && initial_result.empty(), "sniff session created");
   s->target_url = L"about:blank";
-  Check(Pump([&] { return s->controller && s->document_loaded; }), "ready");
+  Check(Pump([&] {
+    return !host.FindSession(initial_id) || (s->controller && s->document_loaded);
+  }) && host.FindSession(initial_id), "ready");
   LPWSTR version = nullptr;
   Check(SUCCEEDED(host.shared_environment->get_BrowserVersionString(&version)) &&
         version, "real WebView2 runtime");
@@ -93,8 +104,65 @@ int main() {
     Check(SUCCEEDED(mapping->SetVirtualHostNameToFolderMapping(
         name, root.c_str(), COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_DENY_CORS)), "offline mapping");
   }
-  s->webview->Navigate(L"https://fixture.test/index.html");
-  bool found = Pump([&] { return s->playback == "activation_required"; }, 7500);
+  std::ofstream(root / "dom.html") << R"(<video data-src="https://fixture.test/dom.mp4"></video>)";
+  Check(SUCCEEDED(s->webview->Navigate(L"https://fixture.test/dom.html")) &&
+        Pump([&] { return !host.FindSession(initial_id) || s->waiting_for_response; }) &&
+        host.FindSession(initial_id) && s->pending_media_timer_active &&
+        !s->candidates.empty(), "DOM candidate waits for network confirmation");
+  const auto dom_epoch = s->epoch;
+  // Keep the real response event so we can replay late delivery after
+  // main-document changes, without depending on network cancellation timing.
+  std::ofstream(root / "a.html") << "<script>fetch('/old.m3u8')</script>";
+  std::ofstream(root / "old.m3u8") << "#EXTM3U\n";
+  std::ofstream(root / "b.html") << "<script>location.replace('/c.html')</script>";
+  std::ofstream(root / "c.html") << "<script>location.replace('/index.html')</script>";
+  ComPtr<ICoreWebView2WebResourceResponseReceivedEventArgs> late;
+  EventRegistrationToken observer{};
+  auto capture = Microsoft::WRL::Callback<ICoreWebView2WebResourceResponseReceivedEventHandler>(
+      [&late](ICoreWebView2*, ICoreWebView2WebResourceResponseReceivedEventArgs* event) -> HRESULT {
+        ComPtr<ICoreWebView2WebResourceRequest> request;
+        LPWSTR raw = nullptr;
+        if (SUCCEEDED(event->get_Request(&request)) && request &&
+            SUCCEEDED(request->get_Uri(&raw)) && raw &&
+            std::wstring(raw) == L"https://fixture.test/old.m3u8") late = event;
+        CoTaskMemFree(raw);
+        return S_OK;
+      });
+  Check(s->webview2 && SUCCEEDED(s->webview2->add_WebResourceResponseReceived(
+      capture.Get(), &observer)), "watch document A response");
+  Check(SUCCEEDED(s->webview->Navigate(L"https://fixture.test/a.html")) &&
+        Pump([&] { return !host.FindSession(initial_id) || s->epoch > dom_epoch; }) &&
+        host.FindSession(initial_id) && !s->waiting_for_response &&
+        !s->pending_media_timer_active && s->candidates.empty(),
+        "main navigation cancels DOM grace period");
+  Check(Pump([&] { return !host.FindSession(initial_id) || (late && !s->candidates.empty()); }) &&
+        host.FindSession(initial_id) && s->pending_media_active && s->pending_media_timer_active &&
+        s->candidates.front().url == L"https://fixture.test/old.m3u8",
+        "document A has a live network candidate and timer");
+  s->webview2->remove_WebResourceResponseReceived(observer);
+  const auto old_epoch = s->epoch;
+  const auto old_timer = s->TimerId(kPendingMediaTimerId);
+  s->transient_failures.insert(L"https://fixture.test/stream.m3u8");
+  s->excluded.insert(L"https://fixture.test/excluded.mp4");
+  Check(SUCCEEDED(s->webview->Navigate(L"https://fixture.test/b.html")) &&
+        Pump([&] { return !host.FindSession(initial_id) || s->epoch > old_epoch; }) &&
+        host.FindSession(initial_id) && s->candidates.empty() &&
+        !s->pending_media_active && !s->pending_media_timer_active &&
+        !s->waiting_for_response && s->transient_failures.empty() &&
+        s->excluded.count(L"https://fixture.test/excluded.mp4"),
+        "navigation clears A's candidates and waits, preserving session exclusions");
+  Check(Pump([&] { return !host.FindSession(initial_id) ||
+      (s->epoch >= old_epoch + 3 && s->document_loaded &&
+       s->document_uri == L"https://fixture.test/index.html"); }) &&
+      host.FindSession(initial_id), "successive redirects reached new main document");
+  host.OnWebResourceResponseReceived(initial_id, s->webview.Get(), late.Get());
+  late.Reset();
+  Check(s->candidates.empty() && !s->pending_media_active, "late A response ignored");
+  bool found = Pump([&] {
+    return !host.FindSession(initial_id) || s->playback == "activation_required";
+  }, 7500);
+  Check(host.FindSession(initial_id) && initial_result.empty(),
+        "old candidate cannot finish the session during new document playback");
   printf("frames %d, samples %d, failures %d, urls %zu, video %d, playback %s, follow %d\n",
          s->frames_created, s->frame_samples, s->frame_failures, s->discovered.size(),
          s->videos, s->playback.c_str(), s->follow_attempts);
@@ -108,9 +176,12 @@ int main() {
     entry.second.view->ExecuteScript(
         L"if (document.querySelector('video')) fetch('/stream.m3u8')", nullptr);
   }
-  Check(Pump([&] { return !s->candidates.empty(); }, 3000) &&
-        s->candidates.front().url == L"https://three.test/stream.m3u8",
+  Check(Pump([&] { return !host.FindSession(initial_id) || !s->candidates.empty(); }, 3000) &&
+        host.FindSession(initial_id) && s->candidates.front().url == L"https://three.test/stream.m3u8",
         "nested frame network candidate retained");
+  SendMessageW(s->hwnd, WM_TIMER, old_timer, 0);
+  Check(!s->media_found && s->pending_media_timer_active,
+        "queued timer from A cannot consume a new document candidate");
   host.CancelPendingMedia(s);
   s->candidates.clear();
   // Isolate Destroyed from the polling fallback while a sample is in flight.
@@ -210,7 +281,7 @@ int main() {
         GetTickCount64() - idle_start >= 59900 && !host.idle_controller &&
         !host.idle_timer && !host.blank_view, "60 second idle retirement after switches");
   host.Shutdown();
-  for (auto file : {"index.html", "player.html", "embed.html", "video.html",
+  for (auto file : {"dom.html", "a.html", "b.html", "c.html", "old.m3u8", "index.html", "player.html", "embed.html", "video.html",
                     "empty.html", "empty-player.html", "stream.m3u8"}) {
     std::filesystem::remove(root / file);
   }

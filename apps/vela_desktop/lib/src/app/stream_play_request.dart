@@ -543,9 +543,10 @@ final class _OpenState {
     }
     final ownership = payload.ownership;
     final binding = payload.binding;
-    control.registerClose(() async {
+    control.releaseAfterUnload(() async {
       if (!ownership.transferred) await ownership.release();
-
+    });
+    control.registerClose(() async {
       _notifyCancelled(binding);
       if (control.timedOut) _failOutput(binding);
     });
@@ -565,11 +566,11 @@ final class _OpenState {
     try {
       accepted = await request.open(handoff);
     } catch (_) {
-      await ownership.release();
+      if (!control.cancelled) await ownership.release();
       return const StreamOpenAttemptResult.shard(StreamOpenShardFailure.unexpected);
     }
     if (!accepted || control.cancelled) {
-      await ownership.release();
+      if (!control.cancelled) await ownership.release();
       return const StreamOpenAttemptResult.shard(StreamOpenShardFailure.outputInvalid);
     }
     ownership.transfer();
@@ -674,16 +675,12 @@ final class _LeaseOwnership {
   final released = Completer<void>();
   bool _released = false;
   bool _hookCalled = false;
-  Future<void>? _releaseFuture;
 
   bool get transferred => _transferred;
 
   Future<void> release() {
-    final existing = _releaseFuture;
-    if (existing != null) return existing;
-    final future = _release();
-    _releaseFuture = future;
-    return future;
+    if (!_released) unawaited(_release());
+    return released.future;
   }
 
   Future<void> _release() async {

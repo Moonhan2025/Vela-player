@@ -14,19 +14,24 @@ final class _ParsedRequest {
 
 final class _EntityMetadata {
   final bool seekable;
-  const _EntityMetadata({
+  _EntityMetadata({
     this.seekable = true,
     required this.totalBytes,
     required this.contentType,
     required this.upstreamContentType,
     required this.etag,
+    required this.resource,
     required this.lastModified,
   });
 
   final int totalBytes;
   final String contentType;
   final String upstreamContentType;
+  // Only the probe can supply playback identity. A validator first seen
+  // during a later read can still protect subsequent reads of this lease.
   final String? etag;
+  late String? pinnedEtag = etag;
+  String? resource;
   final String? lastModified;
 }
 
@@ -329,13 +334,48 @@ _EntityMetadata _validateProbeResponse(StreamFetchResponse response) {
     contentType: servedContentType,
     upstreamContentType: upstreamContentType,
     etag: etag,
+    resource: _resourceIdentity(response.uri, headers['content-location']),
     lastModified: lastModified,
   );
+}
+
+// Content-Location can be relative or signed. Do not retain query tokens
+// or treat a refreshed signature as a different resource.
+String? _resourceIdentity(Uri source, String? location) {
+  if (location == null || location.trim().isEmpty) return null;
+  final uri = Uri.tryParse(location.trim());
+  if (uri == null) return null;
+  final resolved = source.resolveUri(uri);
+  if ((resolved.scheme != 'http' && resolved.scheme != 'https') ||
+      resolved.host.isEmpty || resolved.userInfo.isNotEmpty) {
+    return null;
+  }
+  return '${resolved.origin}${resolved.path}';
+}
+
+void _validateEntity(
+  _EntityMetadata metadata,
+  Uri source,
+  Map<String, String> headers,
+  int totalBytes,
+) {
+  final etag = _parseStrongEtag(headers['etag']);
+  final resource = _resourceIdentity(source, headers['content-location']);
+  if (totalBytes != metadata.totalBytes ||
+      (etag != null && metadata.pinnedEtag != null && etag != metadata.pinnedEtag) ||
+      (resource != null && metadata.resource != null && resource != metadata.resource) ||
+      _parseMp4MediaType(headers['content-type'], probe: false) != metadata.upstreamContentType) {
+    throw const _LeaseFailure(StreamRangeLeaseError.entityChanged);
+  }
+  _validateIdentityEncoding(headers['content-encoding']);
+  metadata.pinnedEtag ??= etag;
+  metadata.resource ??= resource;
 }
 
 int _validateRangeResponse(
   StreamRangeOpenResponse response,
   _EntityMetadata metadata,
+  Uri source,
   int start,
   int maxEnd,
 ) {
@@ -356,15 +396,8 @@ int _validateRangeResponse(
       response.totalBytes != contentRange.total) {
     throw const _LeaseFailure(StreamRangeLeaseError.protocolError);
   }
-  if (contentRange.total != metadata.totalBytes) {
-    throw const _LeaseFailure(StreamRangeLeaseError.entityChanged);
-  }
   _validateContentLength(headers['content-length'], expected);
-  final mediaType = _parseMp4MediaType(headers['content-type'], probe: false);
-  if (mediaType != metadata.upstreamContentType) {
-    throw const _LeaseFailure(StreamRangeLeaseError.entityChanged);
-  }
-  _validateIdentityEncoding(headers['content-encoding']);
+  _validateEntity(metadata, source, headers, contentRange.total);
   return expected;
 }
 
@@ -456,11 +489,7 @@ void _validateIdentityEncoding(String? raw) {
 String? _parseStrongEtag(String? raw) {
   if (raw == null) return null;
   final value = raw.trim();
-  if (value.length < 2 ||
-      value.toLowerCase().startsWith('w/') ||
-      !value.startsWith('"') ||
-      !value.endsWith('"') ||
-      RegExp(r'[\x00-\x1f\x7f]').hasMatch(value)) {
+  if (!RegExp(r'^"[\x21\x23-\x7e\x80-\xff]*"$').hasMatch(value)) {
     return null;
   }
   return value;

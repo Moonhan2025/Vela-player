@@ -54,6 +54,7 @@ final class _RawUpstream {
   String? etag = '"v1"';
   String? lastModified = 'Wed, 21 Oct 2015 07:28:00 GMT';
   String contentType = 'video/mp4';
+  String? location;
   int? totalOverride;
   int? statusOverride;
   bool rejectRefererOrOrigin = false;
@@ -162,6 +163,7 @@ final class _RawUpstream {
     final mutateCall = mutateEtagOnCall;
     if (mutateCall != null && calls == mutateCall) {
       etag = '"v2"';
+      bytes.fillRange(16, bytes.length, 0xee);
     }
     final pendingGate = gate;
     if (pendingGate != null) {
@@ -207,9 +209,11 @@ final class _RawUpstream {
     if (statusOverride != null) {
       final status = statusOverride!;
       final body = status == 200 ? bytes : Uint8List(0);
+      final validator = etag == null ? '' : 'ETag: $etag\r\n';
       socket.add(
         latin1.encode(
           'HTTP/1.1 $status X\r\n'
+          '$validator'
           'Content-Type: video/mp4\r\n'
           'Content-Length: ${body.length}\r\n'
           'Connection: close\r\n\r\n',
@@ -283,6 +287,7 @@ final class _RawUpstream {
     if (lengthHeader != null) {
       head.write('Content-Length: $lengthHeader\r\n');
     }
+    if (location != null) head.write('Content-Location: $location\r\n');
     if (etag != null) {
       head.write('ETag: ${etag!}\r\n');
     }
@@ -1146,10 +1151,10 @@ void main() {
       }
     });
 
-    test('accepts exact ranges with missing length or changed validators', () async {
+    test('accepts exact ranges with missing length or weak validator changes', () async {
       for (final mutate in <void Function(_RawUpstream)>[
         (upstream) => upstream.contentLengthOverride = '',
-        (upstream) => upstream.etag = '"v2"',
+        (upstream) => upstream.etag = 'W/"v2"',
         (upstream) => upstream.etag = null,
         (upstream) => upstream.etag = 'W/"v1"',
         (upstream) => upstream.etag = 'w/"v1"',
@@ -1441,7 +1446,32 @@ void main() {
       expect(fallbackResponse.headers.containsKey('last-modified'), isFalse);
     });
 
-    test('mid-stream entity ETag change does not abort the byte range stream', () async {
+    test('entity conflict revokes concurrent readers and blocks further seeks', () async {
+      final upstream = await _startUpstream();
+      final lease = (await _startLease(upstream)).lease;
+      final uri = lease.uri;
+      final gate = upstream.gate = Completer<void>();
+      final first = expectLater(
+        _get(uri, headers: _range(0, 15)),
+        throwsA(isA<IOException>()),
+      );
+      try {
+        await _waitUntil(() => upstream.calls == 2, reason: 'blocked reader');
+        upstream.gate = null;
+        upstream.etag = '"replacement"';
+        upstream.bytes.fillRange(16, upstream.bytes.length, 0xee);
+        final rejected = await _get(uri, headers: _range(16, 31));
+        expect(rejected.status, 502);
+        expect(utf8.decode(rejected.body), StreamRangeLeaseError.entityChanged.safeMessage);
+        await first.timeout(const Duration(seconds: 2));
+        await expectLater(_get(uri, headers: _range(32, 47)), throwsA(isA<IOException>()));
+        expect(upstream.calls, 3);
+      } finally {
+        gate.complete();
+      }
+    });
+
+    test('mid-stream strong ETag change truncates before replacement bytes', () async {
       final upstream = await _startUpstream();
       final started = await _startLease(
         upstream,
@@ -1461,9 +1491,43 @@ void main() {
       );
       expect(response.status, 206);
       expect(response.headers['content-length'], '32');
-      expect(response.body, orderedEquals(_mp4.sublist(0, 32)));
-      expect(lease.validatedStrongEtag, '"v1"');
+      expect(response.body, orderedEquals(_mp4.sublist(0, 16)));
+      expect(lease.isReleased, isTrue);
+      expect(lease.validatedStrongEtag, isNull);
+      expect(upstream.calls, 3);
     });
+
+    for (final change in ['strong ETag', 'total length', 'resource path', 'sequential ETag', 'late strong ETag']) {
+      test('entity conflict invalidates lease before forwarding $change', () async {
+        final upstream = await _startUpstream();
+        final sequential = change == 'sequential ETag';
+        if (sequential) upstream.statusOverride = 200;
+        if (change == 'late strong ETag') upstream.etag = null;
+        if (change == 'resource path') upstream.location = '/assets/a.mp4?sig=1';
+        final lease = (await _startLease(upstream)).lease;
+        final uri = lease.uri;
+        upstream.etag = '"v1"';
+        if (upstream.location != null) upstream.location = '/assets/a.mp4?sig=2';
+        final headers = sequential ? <String, String>{} : _range(16, 31);
+        final first = await _get(uri, headers: headers);
+        expect(first.status, sequential ? 200 : 206);
+        upstream.bytes.fillRange(16, upstream.bytes.length, 0xee);
+        if (change == 'total length') {
+          upstream.totalOverride = _mp4.length + 1;
+        } else if (change == 'resource path') {
+          upstream.location = '/assets/b.mp4?sig=3';
+        } else {
+          upstream.etag = '"v2"';
+        }
+        final rejected = await _get(uri, headers: headers);
+        expect(rejected.status, 502);
+        expect(utf8.decode(rejected.body), StreamRangeLeaseError.entityChanged.safeMessage);
+        expect(lease.isReleased, isTrue);
+        expect(lease.validatedStrongEtag, isNull);
+        expect(() => lease.uri, throwsStateError);
+        await lease.release();
+      });
+    }
 
     test('probe retries without Origin while preserving Referer on 403', () async {
       final upstream = await _startUpstream();

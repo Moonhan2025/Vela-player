@@ -215,6 +215,13 @@ final class StreamOpenTaskControl {
 
   final _StreamOpenSession _session;
   final List<Future<void> Function()> _closers = <Future<void> Function()>[];
+  Future<void> Function()? _afterUnload;
+
+  /// Keep the player's lease alive until the generation has been stopped.
+  void releaseAfterUnload(Future<void> Function() release) {
+    _afterUnload = release;
+  }
+
   bool _closed = false;
   bool _searched = false;
   bool _opened = false;
@@ -656,8 +663,10 @@ Future<StreamOpenResult> openStreamWithBudget({
         candidateFinished = true;
         break;
       }
-      session._releaseOp(openOp);
       if (openRace.isFailure) {
+        await openOp.abort();
+        session._releaseOp(openOp);
+        if (session.isStopped) return finishStopped();
         session._recordShard(StreamOpenShardFailure.unexpected);
         final error = openRace.error;
         if (error is StreamOpenFailureHint) {
@@ -666,6 +675,7 @@ Future<StreamOpenResult> openStreamWithBudget({
         candidateFinished = true;
         break;
       }
+      session._releaseOp(openOp);
       final attempt = openRace.value!;
       if (attempt.kind == StreamOpenAttemptKind.opened) {
         await stopProbesAndWait();
@@ -834,16 +844,24 @@ final class _ActiveOp {
   late final StreamOpenTaskControl control = StreamOpenTaskControl._(session);
   Future<void>? _abortFuture;
 
-  Future<void> abort() => _abortFuture ??= _abort();
+  Future<void> abort() {
+    final existing = _abortFuture;
+    if (existing != null) return existing;
+    final done = Completer<void>();
+    _abortFuture = done.future;
+    done.complete(_abort());
+    return done.future;
+  }
 
   Future<void> _abort() async {
     await control._closeActive();
-    final callback = barrier;
-    if (callback == null) return;
     try {
-      await callback(candidate);
+      await barrier?.call(candidate);
     } catch (_) {
       session._recordShard(StreamOpenShardFailure.unloadBarrierFailed);
+    } finally {
+      final release = control._afterUnload;
+      if (release != null) await _swallow(release);
     }
   }
 }

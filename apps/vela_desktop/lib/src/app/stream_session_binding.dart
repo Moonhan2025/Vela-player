@@ -60,7 +60,6 @@ final class StreamSessionBinding {
        _transport = transport,
        _addressPolicy = addressPolicy,
        _budgetConfig = budgetConfig,
-       _activeAttemptBudget = budgetConfig,
        _clock = clock,
        _abortUnconfirmedPlayback = abortUnconfirmedPlayback,
        _webViewSniffer = webViewSniffer ?? MethodChannelWebViewSniffer(),
@@ -85,7 +84,6 @@ final class StreamSessionBinding {
   final StreamTransport? _transport;
   final StreamAddressPolicy _addressPolicy;
   final StreamOpenBudgetConfig _budgetConfig;
-  StreamOpenBudgetConfig _activeAttemptBudget;
   final DateTime Function()? _clock;
   final Future<void> Function(int generation, Duration timeout)? _abortUnconfirmedPlayback;
   final StreamWebViewSniffer _webViewSniffer;
@@ -293,10 +291,10 @@ final class StreamSessionBinding {
     }
     _cancelActiveWebViewSession();
     _opening = true;
-    final previousPending = _pendingHandoff;
+    final previousPending = _pendingHandoff ?? _terminatingHandoff;
     _pendingHandoff = null;
     if (previousPending != null) {
-      await _terminatePending(previousPending, stopBackend: previousPending.generation != null);
+      await _terminatePending(previousPending);
       if (_disposed || attempt != _attemptSeq) {
         return const StreamSessionResult(outcome: StreamSessionOutcome.superseded);
       }
@@ -396,7 +394,6 @@ final class StreamSessionBinding {
     final lifecycle = StreamOpenLifecycle();
     _lifecycle = lifecycle;
     final effectiveBudget = _effectiveBudget(rules);
-    _activeAttemptBudget = effectiveBudget;
     unawaited(projection.then((local) {
       if (current()) _preloadDanmaku?.call(_queueEntry(chapter, intent.workId, local: local).item, current);
     }));
@@ -613,13 +610,7 @@ final class StreamSessionBinding {
     _advanceAttempt();
     final pending = _pendingHandoff;
     if (pending != null) {
-      pending.aborted = true;
-      pending.completeOutput(false);
-      unawaited(
-        _terminatePending(pending, stopBackend: pending.generation != null).whenComplete(() {
-          if (identical(_pendingHandoff, pending)) _pendingHandoff = null;
-        }),
-      );
+      unawaited(_terminatePending(pending));
     }
     _lifecycle?.cancel();
     _opening = false;
@@ -862,9 +853,7 @@ final class StreamSessionBinding {
     final pending = _pendingHandoff;
     _pendingHandoff = null;
     if (pending != null) {
-      pending.aborted = true;
-      pending.completeOutput(false);
-      unawaited(pending.releaseOnce());
+      unawaited(_terminatePending(pending));
     }
     _lifecycle?.cancel();
     _lifecycle = null;
@@ -973,40 +962,23 @@ final class StreamSessionBinding {
         startPositionMs: intent.startPositionMs,
       );
     } catch (_) {
-      if (identical(_pendingHandoff, pending)) _pendingHandoff = null;
-      _invalidateActiveFor(pending);
-      await _terminatePending(pending, stopBackend: pending.generation != null);
+      await _terminatePending(pending);
       return false;
     }
     if (!identical(_pendingHandoff, pending) || _disposed || attempt != _attemptSeq || pending.aborted || !result.succeeded) {
-      if (identical(_pendingHandoff, pending)) _pendingHandoff = null;
-      _invalidateActiveFor(pending);
-      await _terminatePending(pending, stopBackend: pending.generation != null);
+      await _terminatePending(pending);
       return false;
     }
-    final remaining = _remainingAttemptBudget();
-    final waitLimit = remaining < _activeAttemptBudget.outputTimeout ? remaining : _activeAttemptBudget.outputTimeout;
-    var confirmed = false;
-    if (pending.generation != null && waitLimit > Duration.zero) {
-      try {
-        confirmed = await pending.output.future.timeout(waitLimit, onTimeout: () => false);
-      } catch (_) {
-        confirmed = false;
-      }
-    }
+    // StreamOpenBudget owns both deadlines, including any WebView extension.
+    // Cancellation and the unload barrier both wake this waiter.
+    final confirmed = pending.generation != null && await pending.output.future;
     if (!confirmed || pending.aborted || _disposed || attempt != _attemptSeq || !identical(_pendingHandoff, pending)) {
-      pending.aborted = true;
-      pending.completeOutput(false);
-      if (identical(_pendingHandoff, pending)) _pendingHandoff = null;
-      _invalidateActiveFor(pending);
-      await _terminatePending(pending, stopBackend: pending.generation != null);
+      await _terminatePending(pending);
       return false;
     }
     final active = _activePlayback;
     if (active == null || active.attempt != pending.attempt || active.generation != pending.generation || active.invalidated) {
-      if (identical(_pendingHandoff, pending)) _pendingHandoff = null;
-      _invalidateActiveFor(pending);
-      await _terminatePending(pending, stopBackend: pending.generation != null);
+      await _terminatePending(pending);
       return false;
     }
     _pendingHandoff = null;
@@ -1020,45 +992,40 @@ final class StreamSessionBinding {
 
   void _invalidateActiveFor(_PendingStreamHandoff pending) {
     final active = _activePlayback;
-    if (active != null && active.attempt == pending.attempt) {
+    if (active != null && active.attempt == pending.attempt && active.generation == pending.generation) {
       active.invalidated = true;
     }
   }
 
-  Duration _remainingAttemptBudget() {
-    if (!_attemptWatch.isRunning) return Duration.zero;
-    final remaining = _activeAttemptBudget.totalTimeout - _attemptWatch.elapsed;
-    return remaining.isNegative ? Duration.zero : remaining;
-  }
-
-  Future<void> _terminatePending(_PendingStreamHandoff pending, {required bool stopBackend}) {
+  Future<void> _terminatePending(_PendingStreamHandoff pending) {
     final existing = pending.terminateFuture;
     if (existing != null) return existing;
+    // Publish before invoking the backend: close may synchronously re-enter.
+    final done = Completer<void>();
+    pending.terminateFuture = done.future;
     _terminatingHandoff = pending;
-    final future = _runTerminatePending(pending, stopBackend: stopBackend);
-    pending.terminateFuture = future;
-    return future;
+    done.complete(_runTerminatePending(pending));
+    return done.future;
   }
 
-  Future<void> _runTerminatePending(_PendingStreamHandoff pending, {required bool stopBackend}) async {
+  Future<void> _runTerminatePending(_PendingStreamHandoff pending) async {
     pending.aborted = true;
     pending.completeOutput(false);
     final active = _activePlayback;
-    final matchingActive = active != null && active.attempt == pending.attempt ? active : null;
-    if (matchingActive != null) matchingActive.invalidated = true;
     final generation = pending.generation;
-    final abort = _abortUnconfirmedPlayback;
-    final remaining = _remainingAttemptBudget();
-    if (stopBackend && generation != null && abort != null && !_disposed && remaining > Duration.zero) {
-      try {
-        await abort(generation, remaining);
-      } catch (_) {}
-    }
-    final current = _activePlayback;
-    if (current != null && current.attempt == pending.attempt) {
+    if (active != null && active.attempt == pending.attempt && active.generation == generation) {
+      active.invalidated = true;
       _activePlayback = null;
     }
-    if (matchingActive != null) await matchingActive.releaseOnce();
+    // The runtime checks the generation before stopping. Its close path
+    // re-enters releaseForClose after stop, so never await this future there.
+    final abort = _abortUnconfirmedPlayback;
+    if (generation != null && abort != null) {
+      const cleanupTimeout = Duration(seconds: 1);
+      try {
+        await abort(generation, cleanupTimeout).timeout(cleanupTimeout);
+      } catch (_) {}
+    }
     await pending.releaseOnce();
     if (identical(_pendingHandoff, pending)) _pendingHandoff = null;
     if (identical(_terminatingHandoff, pending)) _terminatingHandoff = null;
@@ -1066,19 +1033,11 @@ final class StreamSessionBinding {
 
   Future<void> _handleUnloadBarrier(SourceItemRef candidate, int attempt) async {
     final pending = _pendingHandoff?.attempt == attempt ? _pendingHandoff : _terminatingHandoff;
-    if (pending == null || _disposed) return;
+    if (pending == null || pending.attempt != attempt) return;
     if (pending.handoff.source.key != candidate.key && pending.handoff.source.endpointId != candidate.endpointId) {
       return;
     }
-    final activeTermination = pending.terminateFuture;
-    if (activeTermination != null) {
-      await activeTermination;
-      return;
-    }
-    pending.aborted = true;
-    pending.completeOutput(false);
-    _invalidateActiveFor(pending);
-    await _terminatePending(pending, stopBackend: pending.generation != null);
+    await _terminatePending(pending);
   }
 
   void _handleOpenCancel(SourceItemRef candidate) {

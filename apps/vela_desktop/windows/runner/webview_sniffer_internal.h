@@ -116,6 +116,7 @@ struct ScriptPayload : PostedPayload {
 };
 
 struct CookiesPayload : PostedPayload {
+  UINT64 epoch = 0;
   std::string session_id;
   HRESULT hr = E_FAIL;
   std::wstring cookie_header;
@@ -147,7 +148,12 @@ struct WebViewSnifferHost::Impl {
     std::string id;
     std::string caller_id;
     UINT_PTR timer_base = 0;
-    UINT_PTR TimerId(UINT_PTR kind) const { return timer_base + kind; }
+    UINT_PTR document_timer_base = 0;
+    UINT_PTR TimerId(UINT_PTR kind) const {
+      const bool document = kind == vela_sniffer::kPendingMediaTimerId ||
+                            kind == vela_sniffer::kCookieTimerId;
+      return (document ? document_timer_base : timer_base) + kind;
+    }
     HWND hwnd = nullptr;
     ComPtr<ICoreWebView2Controller> controller;
     ComPtr<ICoreWebView2> webview;
@@ -203,6 +209,13 @@ struct WebViewSnifferHost::Impl {
     std::set<std::wstring> discovered;
     std::set<UINT64> loading_frames;
     std::multiset<std::wstring> active_media;
+    // WebView2 responses have no navigation id. Retain only fingerprints
+    // of outstanding requests (URL, Referer), never stale signed URLs.
+    struct ResourceRequest {
+      UINT64 epoch;
+      size_t outstanding;
+    };
+    std::map<std::pair<size_t, size_t>, ResourceRequest> resource_requests;
     std::set<std::wstring> transient_failures;
     ULONGLONG quiet_after = 0, capture_started = 0;
     int html_length = 0;
@@ -282,6 +295,7 @@ struct WebViewSnifferHost::Impl {
   uint64_t environment_epoch = 0;
   bool environment_creating = false;
   uint64_t generation = 0;
+  UINT_PTR document_sequence = 0;
   uint64_t parked_generation = 0;
   std::string creating_id;
   HWND idle_hwnd = nullptr;

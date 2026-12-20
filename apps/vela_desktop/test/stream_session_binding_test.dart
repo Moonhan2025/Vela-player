@@ -2236,6 +2236,38 @@ void main() {
     timeout: const Timeout(Duration(seconds: 30)),
   );
 
+  test('total budget expires before output and stops the pending generation once', () async {
+    final h = await _Harness.start(
+      budgetConfig: const StreamOpenBudgetConfig(
+        outputTimeout: Duration(seconds: 5),
+        totalTimeout: Duration(milliseconds: 450),
+      ),
+    );
+    final stops = <PlaybackState>[];
+    final subscription = h.backend.states.stream
+        .where((state) => state.status == PlaybackStatus.idle)
+        .listen(stops.add);
+    try {
+      final rule = _compileRule(name: 'Alpha Rule', host: 'alpha');
+      final opening = h.controller.openStreamPlay(_intent(rules: [rule]));
+      await _waitUntil(() => h.backend.openRequests.isNotEmpty);
+      expect(h.backend.currentState.status, PlaybackStatus.playing);
+      stops.clear();
+      final result = await opening.timeout(const Duration(seconds: 3));
+      expect(result.outcome, StreamSessionOutcome.failed);
+      expect(stops, hasLength(1));
+      expect(h.backend.currentState.status, PlaybackStatus.idle);
+      expect(h.leases.released, [1]);
+      h.controller.streamPlaybackSession.streamSessionBinding.cancelPending();
+      await _settle(50);
+      expect(stops, hasLength(1));
+      expect(h.leases.released, [1]);
+    } finally {
+      await subscription.cancel();
+      await h.close();
+    }
+  });
+
   test(
     'pending stream without any output fails at a bounded deadline and late output cannot record playback',
     () async {
